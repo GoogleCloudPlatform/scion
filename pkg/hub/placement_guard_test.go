@@ -457,6 +457,10 @@ var placementGuardClassification = map[string]placementGuardOp{
 	"DispatchAgentStop": {call: func(ctx context.Context, d *HTTPAgentDispatcher, a *store.Agent) error {
 		return d.DispatchAgentStop(ctx, a)
 	}},
+	"DispatchAgentSuspend": {call: func(ctx context.Context, d *HTTPAgentDispatcher, a *store.Agent) error {
+		_, err := d.DispatchAgentSuspend(ctx, a)
+		return err
+	}},
 	"DispatchAgentRestart": {guardFirst: true, call: func(ctx context.Context, d *HTTPAgentDispatcher, a *store.Agent) error {
 		return d.DispatchAgentRestart(ctx, a)
 	}},
@@ -532,6 +536,7 @@ func classifiedDispatcherInterfaces() []reflect.Type {
 		reflect.TypeOf((*AgentDispatcher)(nil)).Elem(),
 		reflect.TypeOf((*agentkeys.Dispatcher)(nil)).Elem(),
 		reflect.TypeOf((*agentMoveDispatcher)(nil)).Elem(),
+		reflect.TypeOf((*agentSuspendDispatcher)(nil)).Elem(),
 		reflect.TypeOf((*startOptionsDispatcher)(nil)).Elem(),
 	}
 }

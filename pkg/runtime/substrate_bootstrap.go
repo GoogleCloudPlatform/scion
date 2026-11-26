@@ -355,6 +355,10 @@ func substrateSecretCandidates(cfg RunConfig) map[string]string {
 		}
 	}
 
+	if hubToken, cond := readCloudRunHubToken(cfg.HomeDir); cond == "" && hubToken != "" {
+		add("hub_token", cloudRunHubTokenRel, hubToken)
+	}
+
 	return secrets
 }
 

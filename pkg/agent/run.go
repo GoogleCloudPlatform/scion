@@ -294,6 +294,17 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 					return &a, nil
 				}
 			}
+			// A no-task resume of an entry its runtime suspended natively keeps
+			// it — provided its agent_id label does not belong to a different
+			// agent (ptone/scion#8080): Run's resume branch restores it in place,
+			// with its checkpointed memory and workspace. Only runtimes that
+			// implement the optional Suspender capability report the phase this
+			// way, so every other runtime keeps the delete.
+			if opts.Resume && opts.Task == "" && a.Phase == string(state.PhaseSuspended) && runningContainerMatchesAgent(a, hubDispatchedAgentID) {
+				if _, ok := runtime.AsSuspender(m.Runtime); ok {
+					continue
+				}
+			}
 			// If it exists but not running (or we have a new task, or it is a
 			// stale container for another agent ID), we delete it so we can
 			// recreate it.

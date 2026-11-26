@@ -248,6 +248,7 @@ type fakeActorServer struct {
 	execStatus      int
 	execResp        execResponse
 	lastExec        *execRequest
+	onExec          func(req execRequest, authHeader string)
 }
 
 func newFakeActorServer(rec *callRecorder) *fakeActorServer {
@@ -286,6 +287,12 @@ func (s *fakeActorServer) handler() http.Handler {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		s.mu.Lock()
 		s.lastExec = &req
+		onExec := s.onExec
+		s.mu.Unlock()
+		if onExec != nil {
+			onExec(req, r.Header.Get("Authorization"))
+		}
+		s.mu.Lock()
 		code := s.execStatus
 		resp := s.execResp
 		s.mu.Unlock()
@@ -1427,8 +1434,8 @@ func TestSubstrateList_MappingAndLabelFilter(t *testing.T) {
 	if byName["agent-a"].Phase != "running" {
 		t.Errorf("agent-a phase = %q, want running", byName["agent-a"].Phase)
 	}
-	if byName["agent-b"].Phase != "stopped" {
-		t.Errorf("agent-b phase = %q, want stopped", byName["agent-b"].Phase)
+	if byName["agent-b"].Phase != "suspended" {
+		t.Errorf("agent-b phase = %q, want suspended", byName["agent-b"].Phase)
 	}
 	if byName["agent-c"].Phase != "error" {
 		t.Errorf("agent-c phase = %q, want error", byName["agent-c"].Phase)

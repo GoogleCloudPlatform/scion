@@ -4637,8 +4637,14 @@ func dispatchTemplateIdentity(agent *store.Agent) (id, hash string) {
 	return agent.AppliedConfig.TemplateID, agent.AppliedConfig.TemplateHash
 }
 
-// DispatchAgentStop stops an agent on the runtime broker.
+// DispatchAgentStop stops an agent on the runtime broker. It delegates to
+// dispatchAgentStop so DispatchAgentSuspend's non-suspend-client fallback can
+// share the stop flow without one guarded lifecycle method calling another.
 func (d *HTTPAgentDispatcher) DispatchAgentStop(ctx context.Context, agent *store.Agent) error {
+	return d.dispatchAgentStop(ctx, agent)
+}
+
+func (d *HTTPAgentDispatcher) dispatchAgentStop(ctx context.Context, agent *store.Agent) error {
 	if err := requireRuntimeBrokerAssigned(agent); err != nil {
 		return err
 	}

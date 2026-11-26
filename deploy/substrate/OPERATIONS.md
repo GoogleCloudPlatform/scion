@@ -453,6 +453,16 @@ this broker are:
 - `worker_selector` matching the wrong label silently reporting "no free
   workers" instead of a selector-mismatch error — see `cluster/README.md`,
   "`worker_selector`".
+- `worker_selector` map keys in YAML settings files should avoid `.` (dots)
+  (for example, prefer `worker-pool: scion-agents` over
+  `example.dev/pool: scion-agents`), because `koanf` splits dot-delimited keys
+  into nested maps during settings loading before
+  `ValidateOperatorOnlySubstrateProfile` runs.
+- In-cluster `hub.endpoint` URLs (and `server.broker.hub_endpoint`) used by
+  Substrate microVM actors must specify the full `.svc.cluster.local` FQDN
+  (for example, `https://scion-hub.<ns>.svc.cluster.local`) rather than short
+  `.svc` hostnames, because Cloud-Hypervisor guest `/etc/resolv.conf` does not
+  populate Kubernetes `search svc.cluster.local` domains.
 - An actor's egress allowlist admits only the operator-configured hub
   endpoint, never an agent- or template-supplied `SCION_HUB_ENDPOINT`
   override — an override still changes which endpoint the agent itself

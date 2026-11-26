@@ -37,6 +37,7 @@ var lifecycleDispatchMethods = map[string]bool{
 	"DispatchAgentProvision":        true,
 	// The start-options entry point (ptone/scion#4669) is a start.
 	"DispatchAgentStartWithOptions": true,
+	"DispatchAgentSuspend":          true,
 }
 
 // How a function that calls a lifecycle dispatch method keeps the agent's

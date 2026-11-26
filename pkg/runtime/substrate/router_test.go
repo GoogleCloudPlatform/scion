@@ -892,8 +892,23 @@ func TestRouterClient_ConnectFailedTunnelDoesNotRetainOrphanedPool(t *testing.T)
 		if okCount.Load() == 0 {
 			t.Fatal("expected concurrent 200 responses after initial 404")
 		}
+		// If the goroutine that hit the initial 404 releases the pool last,
+		// releaseConnectPool clears everOK and evicts the pool (0); otherwise a
+		// concurrent 200 keeps it (1). Either outcome is valid under -race
+		// scheduling as long as at most one pool exists.
+		if n := poolCount(c); n > 1 {
+			t.Fatalf("pools after concurrent requests = %d, want <= 1", n)
+		}
+
+		resp, err := c.Do(testCtx(t), "space", "shared", 8080, http.MethodGet, "/ping", nil, nil)
+		if err != nil {
+			t.Fatalf("sequential Do() error = %v", err)
+		}
+		if body := readBody(t, resp); resp.StatusCode != http.StatusOK || body != "GET /ping " {
+			t.Fatalf("sequential Do() = %d %q, want 200 %q", resp.StatusCode, body, "GET /ping ")
+		}
 		if n := poolCount(c); n != 1 {
-			t.Errorf("pools after concurrent 200s = %d, want 1", n)
+			t.Errorf("pools after sequential 200 = %d, want 1", n)
 		}
 	})
 }
