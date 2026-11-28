@@ -15,14 +15,16 @@
 package telemetry
 
 import (
-	"bufio"
 	"context"
 	"errors"
-	"fmt"
-	"io"
-	"os"
 	"time"
 )
+
+// ErrOutboxHardLinkRefused is returned by DrainOutboxOnce when running as root
+// (euid == 0) and an outbox file has st_nlink > 1 (hard-linked aliasing).
+var ErrOutboxHardLinkRefused = errors.New("analytics outbox: hard-linked file refused when running as root")
+
+const hubAnalyticsOutboxName = "analytics-outbox-hub"
 
 // DrainStats summarizes a one-shot broker harvest drain of the Hub usage outbox.
 type DrainStats struct {
@@ -44,22 +46,34 @@ type DrainStats struct {
 	OldestPending time.Time
 }
 
-// DrainOutboxOnce performs a one-shot, broker-safe finalize and drain of the
+// DrainOutboxOnce performs a one-shot, broker-safe, symlink-safe drain of the
 // Hub analytics outbox under homeDir (<home>/.scion/analytics-outbox-hub).
 //
-// Contract:
-//  1. Returns DrainStats{NoOutbox: true}, nil without creating any files or
-//     directories if <home>/.scion/analytics-outbox-hub is absent.
-//  2. Takes the outbox lock with a bounded wait (never stealing the lock).
-//  3. Checks the outbox's pinned hub_id and relocation marker; if pinned differs
-//     from verifiedHubID or relocated is set, returns DrainStats{HubMismatch: true},
-//     nil and drains nothing (never stamping a different hub_id).
-//  4. Finalizes any crash-left staging.jsonl / finalizing-*.jsonl into ready
-//     files using the verified pinned hub_id.
-//  5. Drains ready-*.jsonl via HubUsageSink + DrainBatch until empty or ctx
-//     expires.
-//  6. Preserves file ownership when running as root (inferring owner from the
-//     outbox directory if owner is nil).
+// # Hostile-Home Contract (Broker Harvest)
+//
+// Because the Runtime Broker invokes DrainOutboxOnce on the host against an
+// agent-controlled home directory (bind-mounted or NFS), every directory and
+// file inside homeDir is treated as untrusted input:
+//
+//  1. On Unix, homeDir -> .scion -> analytics-outbox-hub are opened strictly
+//     with openat(2) + O_DIRECTORY|O_NOFOLLOW; symlinks or non-directories are
+//     refused with privatefs.ErrReparsePoint, and directories not owned by the
+//     home owner (when root) or the broker's euid (when non-root) are refused
+//     with privatefs.ErrNotPrivate.
+//  2. Every file open, read, atomic cursor update, and unlink operates
+//     strictly relative to the pinned outbox directory fd with O_NOFOLLOW and
+//     O_NONBLOCK. Non-regular files (FIFOs, sockets, devices, directories) are
+//     refused, and when running as root (euid == 0) files with st_nlink > 1
+//     are refused with ErrOutboxHardLinkRefused.
+//  3. DrainOutboxOnce never creates files or directories when .scion or
+//     analytics-outbox-hub is absent, never follows or appends to
+//     dead_letter.jsonl / dead_letters (and fails closed if either is a
+//     symlink or hard link as root), and preserves owner ownership via fchown
+//     on any created lock/cursor temp file when running as root.
+//  4. It never stamps a hub_id other than the outbox's pinned hub_id; on a
+//     pinned-hub mismatch or relocation marker it returns HubMismatch=true and
+//     drains nothing.
+//  5. On non-Unix platforms it fails closed with errors.ErrUnsupported.
 func DrainOutboxOnce(
 	ctx context.Context,
 	homeDir string,
@@ -67,188 +81,5 @@ func DrainOutboxOnce(
 	post UsageIngestPostFunc,
 	verifiedHubID string,
 ) (DrainStats, error) {
-	if err := ctx.Err(); err != nil {
-		return DrainStats{}, err
-	}
-	dir := HubAnalyticsOutboxDirFor(homeDir)
-	if dir == "" {
-		return DrainStats{NoOutbox: true}, nil
-	}
-	info, err := os.Stat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return DrainStats{NoOutbox: true}, nil
-	}
-	if err != nil {
-		return DrainStats{}, fmt.Errorf("analytics outbox: stat %s: %w", dir, err)
-	}
-	if !info.IsDir() {
-		return DrainStats{}, fmt.Errorf("analytics outbox: %s is not a directory", dir)
-	}
-	if post == nil {
-		return DrainStats{}, errors.New("analytics outbox: post func is required")
-	}
-
-	if owner == nil {
-		owner = inferOutboxOwner(dir)
-	}
-
-	o := newOutboxHandle(dir, owner)
-	if deadline, ok := ctx.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return DrainStats{}, ctx.Err()
-		}
-		if remaining < analyticsLockWait {
-			o.lockWait = remaining
-		}
-	}
-
-	// Step 1: check pin/relocation and emptiness under the bounded lock before
-	// mutating or draining anything.
-	unlock, err := o.lock()
-	if err != nil {
-		return DrainStats{}, err
-	}
-	relocated, rerr := o.readTrimmed("relocated")
-	if rerr != nil {
-		unlock()
-		return DrainStats{}, rerr
-	}
-	if relocated != "" {
-		stats := o.pendingStatsLocked()
-		stats.HubMismatch = true
-		unlock()
-		return stats, nil
-	}
-	pinned, perr := o.readTrimmed("hub_id")
-	if perr != nil {
-		unlock()
-		return DrainStats{}, perr
-	}
-	if pinned != "" && verifiedHubID != "" && pinned != verifiedHubID {
-		stats := o.pendingStatsLocked()
-		stats.HubMismatch = true
-		unlock()
-		return stats, nil
-	}
-	initialStats := o.pendingStatsLocked()
-	unlock()
-
-	// If nothing is pending at all and the hub_id isn't mismatched, return
-	// immediately without touching any files.
-	if initialStats.PendingBytes == 0 && initialStats.EventsPending == 0 {
-		return DrainStats{}, nil
-	}
-
-	// Step 2: finalize any crash-left staging.jsonl / finalizing-*.jsonl.
-	// finalize refuses if verifiedHubID is empty or doesn't match the pinned
-	// hub_id, and never stamps a different hub_id.
-	_, finErr := o.finalize(ctx, verifiedHubID)
-	if errors.Is(finErr, ErrAnalyticsOutboxRelocated) {
-		return DrainStats{HubMismatch: true}, nil
-	}
-	if errors.Is(finErr, ErrAnalyticsHubNotVerified) {
-		return o.snapshotPendingStats(0), finErr
-	}
-	if errors.Is(finErr, ErrAnalyticsOutboxLocked) || errors.Is(finErr, context.Canceled) || errors.Is(finErr, context.DeadlineExceeded) {
-		return o.snapshotPendingStats(0), finErr
-	}
-
-	// Step 3: drain ready-*.jsonl via HubUsageSink + DrainBatch.
-	sink := &HubUsageSink{
-		cfg: HubUsageSinkConfig{
-			Post:  post,
-			HubID: verifiedHubID,
-		},
-		outbox: o,
-		now:    time.Now,
-	}
-	drained, drainErr := o.DrainBatch(ctx, sink.cfg.maxBatchEvents(), sink.EffectiveMaxBatchBytes(), sink.SendBatch)
-
-	stats := o.snapshotPendingStats(drained)
-	return stats, errors.Join(finErr, drainErr)
-}
-
-func (o *AnalyticsOutbox) snapshotPendingStats(drained int) DrainStats {
-	stats := DrainStats{EventsDrained: drained}
-	unlock, err := o.lock()
-	if err != nil {
-		return stats
-	}
-	defer unlock()
-	p := o.pendingStatsLocked()
-	p.EventsDrained = drained
-	return p
-}
-
-func (o *AnalyticsOutbox) pendingStatsLocked() DrainStats {
-	pendingBytes, oldest, err := o.pendingBytes()
-	if err != nil {
-		return DrainStats{}
-	}
-	return DrainStats{
-		EventsPending: o.countPendingEventsLocked(),
-		PendingBytes:  pendingBytes,
-		OldestPending: oldest,
-	}
-}
-
-func (o *AnalyticsOutbox) countPendingEventsLocked() int {
-	total := 0
-	total += countNonEmptyLinesFrom(o.path("staging.jsonl"), 0)
-	if fin, err := o.finalizingFiles(); err == nil {
-		for _, name := range fin {
-			total += countNonEmptyLinesFrom(o.path(name), 0)
-		}
-	}
-	curFile, curOffset, err := o.readCursor()
-	if err != nil {
-		return total
-	}
-	files, err := o.readyFiles()
-	if err != nil {
-		return total
-	}
-	for _, n := range files {
-		if n < curFile {
-			continue
-		}
-		var offset int64
-		if n == curFile {
-			offset = curOffset
-		}
-		total += countNonEmptyLinesFrom(o.path(readyName(n)), offset)
-	}
-	return total
-}
-
-func countNonEmptyLinesFrom(path string, offset int64) int {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0
-	}
-	defer func() { _ = f.Close() }()
-	if offset > 0 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return 0
-		}
-	}
-	r := bufio.NewReaderSize(f, 32<<10)
-	count := 0
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(line) > 0 {
-			trimmed := line
-			if trimmed[len(trimmed)-1] == '\n' {
-				trimmed = trimmed[:len(trimmed)-1]
-			}
-			if len(trimmed) > 0 {
-				count++
-			}
-		}
-		if err != nil {
-			break
-		}
-	}
-	return count
+	return drainOutboxOncePlatform(ctx, homeDir, owner, post, verifiedHubID)
 }

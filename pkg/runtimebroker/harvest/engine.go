@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -604,6 +605,10 @@ func classifyOutboxError(err error) string {
 		return ErrCodeHubNotVerified
 	case errors.Is(err, telemetry.ErrAnalyticsOutboxLocked):
 		return ErrCodeLockTimeout
+	case errors.Is(err, privatefs.ErrNotPrivate):
+		return ErrCodeUIDMismatch
+	case errors.Is(err, privatefs.ErrReparsePoint), errors.Is(err, telemetry.ErrOutboxHardLinkRefused):
+		return ErrCodeHomeUnreadable
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return ErrCodeDeadline
 	default:
@@ -670,7 +675,20 @@ func sanitizeReportError(msg, homeDir string) string {
 	}
 	msg = strings.Join(fields, " ")
 	if len(msg) > maxReportErrorBytes {
-		msg = msg[:maxReportErrorBytes]
+		msg = truncateUTF8Bytes(msg, maxReportErrorBytes)
 	}
 	return msg
+}
+
+// truncateUTF8Bytes trims s to at most maxBytes bytes without splitting a
+// multi-byte UTF-8 rune.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

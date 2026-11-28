@@ -287,6 +287,13 @@ type AnalyticsOutboxStats struct {
 // AnalyticsOutbox is a handle on one outbox directory. It is safe for use
 // by one goroutine for finalize/Drain and any number of goroutines and
 // processes for AppendUsage.
+//
+// Hostile-home contract: AnalyticsOutbox path-based operations assume they run
+// inside the agent container's own mount namespace. Host-side Runtime Broker
+// harvest MUST use DrainOutboxOnce, which pins <home> -> .scion ->
+// analytics-outbox-hub with openat(O_DIRECTORY|O_NOFOLLOW), validates file
+// ownership and link count, and never follows symlinks or appends to host
+// dead-letter files.
 type AnalyticsOutbox struct {
 	dir        string
 	maxPending int64

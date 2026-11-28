@@ -43,13 +43,14 @@ import (
 )
 
 type seamFakeHub struct {
-	mu        sync.Mutex
-	reports   []harvest.Report
-	segs      int
-	onPrepare func(ctx context.Context)
+	mu             sync.Mutex
+	reports        []harvest.Report
+	segs           int
+	preparedRunIDs []string
+	onPrepare      func(ctx context.Context)
 }
 
-func (f *seamFakeHub) PrepareTrajectorySegment(ctx context.Context, _ string, _ harvest.PrepareSegmentRequest) (*telemetrycontract.TrajectorySegmentPrepareResponse, error) {
+func (f *seamFakeHub) PrepareTrajectorySegment(ctx context.Context, _ string, req harvest.PrepareSegmentRequest) (*telemetrycontract.TrajectorySegmentPrepareResponse, error) {
 	if f.onPrepare != nil {
 		f.onPrepare(ctx)
 	}
@@ -59,6 +60,7 @@ func (f *seamFakeHub) PrepareTrajectorySegment(ctx context.Context, _ string, _ 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.segs++
+	f.preparedRunIDs = append(f.preparedRunIDs, req.RunID)
 	return &telemetrycontract.TrajectorySegmentPrepareResponse{
 		SegmentID: "seg-1",
 		State:     telemetrycontract.TrajectorySegmentStateCommitted,
@@ -153,7 +155,7 @@ func TestExitHarvestTracker_TransitionsDebounceAndPrune(t *testing.T) {
 	// 1. Agent already exited on first sight -> must NOT trigger.
 	tracker.observe([]api.AgentInfo{
 		{Name: "ag-1", ProjectID: "p1", RunID: "r0", ContainerStatus: "exited (0)", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	})
+	}, true)
 	if len(scheduled) != 0 {
 		t.Fatalf("expected 0 scheduled for already-exited agent, got %d", len(scheduled))
 	}
@@ -161,10 +163,10 @@ func TestExitHarvestTracker_TransitionsDebounceAndPrune(t *testing.T) {
 	// 2. Agent running -> then OOM killed (exited 137) -> triggers once.
 	tracker.observe([]api.AgentInfo{
 		{Name: "ag-1", ProjectID: "p1", RunID: "r1", ContainerStatus: "Up 5 seconds", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	})
+	}, true)
 	tracker.observe([]api.AgentInfo{
 		{Name: "ag-1", ProjectID: "p1", RunID: "r1", ContainerStatus: "Exited (137) 1 second ago", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	})
+	}, true)
 	if len(scheduled) != 1 || scheduled[0].RunID != "r1" {
 		t.Fatalf("expected 1 scheduled for r1, got %+v", scheduled)
 	}
@@ -172,24 +174,27 @@ func TestExitHarvestTracker_TransitionsDebounceAndPrune(t *testing.T) {
 	// 3. Repeated exited heartbeat for same (agent, run) -> debounced.
 	tracker.observe([]api.AgentInfo{
 		{Name: "ag-1", ProjectID: "p1", RunID: "r1", ContainerStatus: "Exited (137) 30 seconds ago", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	})
+	}, true)
 	if len(scheduled) != 1 {
 		t.Fatalf("expected debounce to keep count at 1, got %d", len(scheduled))
 	}
 
-	// 4. New run starts and stops normally -> triggers for r2.
+	// 4. New run starts, then a transient listing error (complete=false, empty
+	//    list) must NOT prune lastRunning, so the subsequent exit still fires
+	//    post_exit (O1).
 	tracker.observe([]api.AgentInfo{
 		{Name: "ag-1", ProjectID: "p1", RunID: "r2", ContainerStatus: "running", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	})
+	}, true)
+	tracker.observe(nil, false)
 	tracker.observe([]api.AgentInfo{
 		{Name: "ag-1", ProjectID: "p1", RunID: "r2", ContainerStatus: "stopped", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	})
+	}, true)
 	if len(scheduled) != 2 || scheduled[1].RunID != "r2" {
-		t.Fatalf("expected 2 scheduled (r1, r2), got %+v", scheduled)
+		t.Fatalf("expected 2 scheduled (r1, r2) across transient list error, got %+v", scheduled)
 	}
 
-	// 5. Agent vanishes from listing -> maps are pruned (O4).
-	tracker.observe(nil)
+	// 5. Agent vanishes from a complete listing -> maps are pruned (O4).
+	tracker.observe(nil, true)
 	tracker.mu.Lock()
 	lr, tr := len(tracker.lastRunning), len(tracker.triggered)
 	tracker.mu.Unlock()
@@ -537,6 +542,100 @@ func TestCreateAgent_ReprovisionResetHome_HarvestsBeforeReset(t *testing.T) {
 	}
 	if fakeHub.reportCount() != 1 || fakeHub.lastReport().Trigger != string(harvest.TriggerPreReset) {
 		t.Fatalf("expected 1 pre_reset report, got count=%d", fakeHub.reportCount())
+	}
+}
+
+// TestCreateAgent_ReprovisionResetHome_NoRunIDResolvesFromHostState defeats R1:
+// a Hub-shaped reprovision CreateAgentRequest carries NO RunID; pre_reset must
+// resolve the recorded run from broker host state and ship trajectory segments.
+func TestCreateAgent_ReprovisionResetHome_NoRunIDResolvesFromHostState(t *testing.T) {
+	agentUUID := api.NewUUID()
+	projID := api.NewUUID()
+	projDir, _, _, _ := setupHarvestTestAgentHome(t, "ag-reset-norun", projID)
+
+	const recordedRunID = "run-recorded-before-reset"
+	if err := agent.RecordRunOwner(agent.RunOwnerTarget{
+		ProjectPath:  projDir,
+		AgentName:    "ag-reset-norun",
+		HubProjectID: projID,
+	}, recordedRunID); err != nil {
+		t.Fatalf("RecordRunOwner: %v", err)
+	}
+
+	rt := scionrt.NewDockerRuntime()
+	mgr := &harvestHandlerManager{rt: rt}
+	fakeHub := &seamFakeHub{}
+	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+	// Hub-shaped reprovision request: RunID is intentionally omitted ("").
+	body, err := json.Marshal(CreateAgentRequest{
+		ID:            agentUUID,
+		Name:          "ag-reset-norun",
+		Slug:          "ag-reset-norun",
+		ProjectID:     projID,
+		ProjectPath:   projDir,
+		ProvisionOnly: true,
+		Reprovision:   true,
+		ResetHome:     true,
+		ResetHomeID:   "reset-2",
+		Config:        &CreateAgentConfig{HarnessConfig: "claude"},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+	}
+	fakeHub.mu.Lock()
+	runs := append([]string(nil), fakeHub.preparedRunIDs...)
+	fakeHub.mu.Unlock()
+	if len(runs) != 1 || runs[0] != recordedRunID {
+		t.Fatalf("prepared run_ids = %v, want [%s]", runs, recordedRunID)
+	}
+	if rep := fakeHub.lastReport(); rep.Outcome != harvest.OutcomeComplete || rep.RunID != recordedRunID {
+		t.Fatalf("expected outcome=complete run_id=%s, got %+v", recordedRunID, rep)
+	}
+}
+
+// TestPreDeleteHarvest_EmptyRunIDResolvesFromHostState covers the R1 related
+// gap for purgeRetained / file-only deletes when no container or query runId
+// is present.
+func TestPreDeleteHarvest_EmptyRunIDResolvesFromHostState(t *testing.T) {
+	agentUUID := api.NewUUID()
+	projID := api.NewUUID()
+	projDir, _, _, _ := setupHarvestTestAgentHome(t, "ag-purge-norun", projID)
+
+	const recordedRunID = "run-recorded-before-purge"
+	if err := agent.RecordRunOwner(agent.RunOwnerTarget{
+		ProjectPath:  projDir,
+		AgentName:    "ag-purge-norun",
+		HubProjectID: projID,
+	}, recordedRunID); err != nil {
+		t.Fatalf("RecordRunOwner: %v", err)
+	}
+
+	fakeHub := &seamFakeHub{}
+	rt := scionrt.NewDockerRuntime()
+	mgr := agent.NewManager(rt)
+	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+	dt := &deleteTarget{
+		mgr:         mgr,
+		name:        "ag-purge-norun",
+		agentID:     agentUUID,
+		projectPath: projDir,
+		projectID:   projID,
+	}
+	rep := srv.runPreDeleteHarvest(context.Background(), nil, deleteFence{}, dt, agentUUID, projID, "", projDir)
+	if rep == nil || rep.Outcome != harvest.OutcomeComplete || rep.RunID != recordedRunID {
+		t.Fatalf("expected outcome=complete run_id=%s, got %+v", recordedRunID, rep)
 	}
 }
 

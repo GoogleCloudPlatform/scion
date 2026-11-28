@@ -29,6 +29,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -443,13 +444,16 @@ func TestEngine_Harvest_OutboxHubMismatch(t *testing.T) {
 
 func TestSanitizeReportError(t *testing.T) {
 	home := "/var/lib/scion/projects/p1/agents/a1/home"
-	raw := "failed to open " + home + "/.scion/state.json and /etc/secret/path: " + strings.Repeat("x", 2000)
+	raw := "failed to open " + home + "/.scion/state.json and /etc/secret/path: " + strings.Repeat("é", 700)
 	got := sanitizeReportError(raw, home)
 	if strings.Contains(got, home) || strings.Contains(got, "/etc/secret/path") {
 		t.Fatalf("absolute path leaked: %q", got)
 	}
 	if len(got) > maxReportErrorBytes {
 		t.Fatalf("len(got) = %d, want <= %d", len(got), maxReportErrorBytes)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated Report.Error is not valid UTF-8")
 	}
 }
 
@@ -587,5 +591,49 @@ func TestClassifyShipperError_LocalVsHTTP(t *testing.T) {
 	httpErr := &HTTPError{Operation: "prepare", StatusCode: http.StatusServiceUnavailable}
 	if got := classifyShipperError(httpErr); got != ErrCodeHubUnavailable {
 		t.Fatalf("HTTP error code = %q, want %q", got, ErrCodeHubUnavailable)
+	}
+}
+
+func TestEngine_Harvest_HostileOutboxSymlinkReportsUsageError(t *testing.T) {
+	homeDir := t.TempDir()
+	outboxDir := telemetry.HubAnalyticsOutboxDirFor(homeDir)
+	if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+		t.Fatalf("write hub_id: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outboxDir, "staging.jsonl"), []byte("ssh-ed25519 ATTACKER evil\n"), 0o600); err != nil {
+		t.Fatalf("write staging: %v", err)
+	}
+	const victimInitial = "ssh-ed25519 LEGITIMATE user@host\n"
+	victimFile := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(victimFile, []byte(victimInitial), 0o600); err != nil {
+		t.Fatalf("write victim: %v", err)
+	}
+	if err := os.Symlink(victimFile, filepath.Join(outboxDir, "dead_letter.jsonl")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	hub := newFakeHub()
+	eng := New(Config{Hub: hub, HubID: "hub-1"})
+	rep := eng.Harvest(context.Background(), Target{
+		AgentID:      "agent-1",
+		RunID:        "run-1",
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, TriggerPostExit)
+
+	if rep.Usage != UsageError || rep.ErrorCode != ErrCodeHomeUnreadable || rep.Outcome != OutcomeFailed {
+		t.Fatalf("expected usage=error error_code=home_unreadable outcome=failed, got %+v", rep)
+	}
+	got, err := os.ReadFile(victimFile)
+	if err != nil {
+		t.Fatalf("read victim: %v", err)
+	}
+	if string(got) != victimInitial {
+		t.Fatalf("victim file was modified: %q", string(got))
 	}
 }

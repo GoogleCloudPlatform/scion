@@ -253,6 +253,17 @@ func (s *Server) runPreDeleteHarvest(
 	if effectiveProjectID == "" {
 		effectiveProjectID = target.projectID
 	}
+	// Fallback for purgeRetained / file-only deletes where no container carries
+	// scion.run_id: read the recorded files-owner run from broker host state.
+	if effectiveRunID == "" {
+		if owner, err := agent.RecordedRunOwner(agent.RunOwnerTarget{
+			ProjectPath:  projectPath,
+			AgentName:    target.name,
+			HubProjectID: effectiveProjectID,
+		}); err == nil && owner != "" {
+			effectiveRunID = owner
+		}
+	}
 
 	harvestCtx := ctx
 	var cancel context.CancelFunc
@@ -289,7 +300,10 @@ func (s *Server) runPreDeleteHarvest(
 
 	// Stop the container only when the runtime's home is readable and resolved
 	// (avoiding a graceful stop on non-readable runtimes solely to report
-	// unavailable).
+	// unavailable). Note (O2): this stop intentionally runs before
+	// beginOwnedDelete so that if the post-harvest notAfter fence recheck
+	// refuses the delete, ownership state remains unmutated; in that rare
+	// deadline race the container is left stopped and the Hub retries the delete.
 	if ht.HomeReadable && ht.HomeDir != "" && target.containerID != "" && target.mgr != nil {
 		_ = target.mgr.StopTarget(harvestCtx, deleteRunRef(target, runID))
 	}
@@ -331,6 +345,15 @@ func (s *Server) runPreResetHarvest(
 	if slug == "" {
 		slug = opts.Name
 	}
+	effectiveRunID := opts.RunID
+	// Real Hub reprovision dispatches send no RunID ("A provision starts no
+	// run"); resolve the prior run from broker host state so pre_reset can
+	// ship unshipped trajectory bytes before resetAgentHome moves the home.
+	if effectiveRunID == "" {
+		if owner, err := agent.RecordedRunOwner(agent.RunOwnerTargetFor(opts)); err == nil && owner != "" {
+			effectiveRunID = owner
+		}
+	}
 	harnessHint := ""
 	if req.Config != nil {
 		harnessHint = req.Config.HarnessConfig
@@ -342,7 +365,7 @@ func (s *Server) runPreResetHarvest(
 		slug,
 		req.ID,
 		req.ProjectID,
-		opts.RunID,
+		effectiveRunID,
 		opts.ProjectPath,
 		harnessHint,
 	)
@@ -355,7 +378,7 @@ func (s *Server) runPreResetHarvest(
 			"agent_id", req.ID,
 			"slug", slug,
 			"project_id", req.ProjectID,
-			"run_id", opts.RunID,
+			"run_id", effectiveRunID,
 			"outcome", rep.Outcome,
 			"trajectory", rep.Trajectory,
 			"usage", rep.Usage,
@@ -422,9 +445,11 @@ func isAgentExitedForHarvest(ag api.AgentInfo) bool {
 }
 
 // observe records the latest heartbeat snapshot, prunes entries for agents
-// absent from the listing, and schedules asynchronous post_exit harvests for
-// any agent that transitioned running -> exited/stopped.
-func (t *exitHarvestTracker) observe(agents []api.AgentInfo) {
+// absent from the listing when complete is true (skipping pruning on partial
+// listings when any runtime target returned a list error), and schedules
+// asynchronous post_exit harvests for any agent that transitioned
+// running -> exited/stopped.
+func (t *exitHarvestTracker) observe(agents []api.AgentInfo, complete bool) {
 	if t == nil {
 		return
 	}
@@ -450,14 +475,16 @@ func (t *exitHarvestTracker) observe(agents []api.AgentInfo) {
 			}
 		}
 	}
-	for k := range t.lastRunning {
-		if _, ok := present[k]; !ok {
-			delete(t.lastRunning, k)
+	if complete {
+		for k := range t.lastRunning {
+			if _, ok := present[k]; !ok {
+				delete(t.lastRunning, k)
+			}
 		}
-	}
-	for k := range t.triggered {
-		if _, ok := present[k]; !ok {
-			delete(t.triggered, k)
+		for k := range t.triggered {
+			if _, ok := present[k]; !ok {
+				delete(t.triggered, k)
+			}
 		}
 	}
 	schedule := t.schedule
@@ -481,11 +508,11 @@ func (s *Server) ensureExitHarvestTracker() *exitHarvestTracker {
 
 // observeHeartbeatAgentsForHarvest is the synchronous, non-blocking
 // HeartbeatService hook.
-func (s *Server) observeHeartbeatAgentsForHarvest(agents []api.AgentInfo) {
+func (s *Server) observeHeartbeatAgentsForHarvest(agents []api.AgentInfo, complete bool) {
 	if s.getHarvestEngine() == nil && len(s.hubConnectionList()) == 0 {
 		return
 	}
-	s.ensureExitHarvestTracker().observe(agents)
+	s.ensureExitHarvestTracker().observe(agents, complete)
 }
 
 func (s *Server) schedulePostExitHarvest(ag api.AgentInfo) {

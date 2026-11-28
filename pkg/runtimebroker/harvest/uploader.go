@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
@@ -147,69 +146,5 @@ func mapBrokerShipError(err error) (shipper.ShipResult, error) {
 			Message: err.Error(),
 		}, err
 	}
-
-	msg := code
-	if msg == "" {
-		msg = message
-	}
-	if msg == "" {
-		msg = err.Error()
-	}
-
-	switch status {
-	case http.StatusNotFound:
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeCaptureUnavailable,
-			Message: msg,
-		}, nil
-
-	case http.StatusConflict:
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeConflict,
-			Message: msg,
-		}, err
-
-	case http.StatusBadRequest:
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeRejected,
-			Message: msg,
-		}, err
-
-	case http.StatusRequestEntityTooLarge:
-		if code == telemetrycontract.TrajectoryErrRunCapExceeded {
-			return shipper.ShipResult{
-				Outcome: shipper.OutcomeRunCapExceeded,
-				Message: msg,
-			}, nil
-		}
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeRejected,
-			Message: msg,
-		}, err
-
-	case http.StatusForbidden:
-		if code == telemetrycontract.TrajectoryErrCaptureDisabled ||
-			code == telemetrycontract.TrajectoryErrCaptureMetadataOnly {
-			return shipper.ShipResult{
-				Outcome: shipper.OutcomePolicyRefused,
-				Message: code,
-			}, nil
-		}
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeRetryable,
-			Message: msg,
-		}, err
-
-	case http.StatusGone, http.StatusUnprocessableEntity:
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeRetryable,
-			Message: msg,
-		}, err
-
-	default:
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeRetryable,
-			Message: msg,
-		}, err
-	}
+	return shipper.MapHTTPStatusToShipResult(status, code, message, err)
 }
