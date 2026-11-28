@@ -389,15 +389,18 @@ func FromMessage(in MessageInput, conv *ConversationInfo, deliv DeliveryInfo) (F
 	isHubScheduler := isHubMintedSchedulerSender(in)
 
 	// Neutralize forged system_category="trigger" from non-trigger senders
-	// (contract v1 §3.2, mirrors pkg/messaging/envelope_compat.go:212-215).
-	// Any other non-empty unknown system_category on type=="system" fails closed.
+	// (contract v1 §3.2, C6 working copy §0a, mirrors pkg/messaging/envelope_compat.go:212-215).
+	// C6: EqualFold/TrimSpace folding is permitted ONLY on this neutralisation
+	// branch; hub-minted tuples (isHubMintedTriggerSender / isHubMintedSchedulerSender)
+	// remain strictly byte-exact. For type == "system", any other category —
+	// including empty or missing (R-1 / C4) — fails closed.
 	systemCategory := ""
 	if in.Metadata != nil {
 		systemCategory = in.Metadata["system_category"]
 	}
 	if strings.EqualFold(strings.TrimSpace(systemCategory), "trigger") && !isHubTrigger {
 		systemCategory = ""
-	} else if in.Type == "system" && systemCategory != "" && !validSystemCategories[systemCategory] {
+	} else if in.Type == "system" && !validSystemCategories[systemCategory] {
 		return Facts{}, fmt.Errorf("rulefacts: Metadata[system_category] %q is not a recognised system category", systemCategory)
 	}
 

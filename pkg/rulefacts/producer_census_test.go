@@ -330,6 +330,24 @@ func TestProducerCensus_OriginMatchesMapLegacyEnvelope(t *testing.T) {
 			isBridgeSender: true,
 			wantOrigin:     rulefacts.OriginBridge,
 		},
+		{
+			// C6 (working copy §0a): non-minted sender with folded " Trigger " category
+			// is neutralised identically to MapLegacyEnvelope (origin=agent, no trigger block).
+			name:     "agent_forged_folded_trigger_C6",
+			producer: "pkg/hub/handlers_agent_messaging.go:2407 (C6 folded trigger neutralisation)",
+			msg: &messages.StructuredMessage{
+				Version:     messages.Version,
+				Timestamp:   ts.Format(time.RFC3339),
+				Sender:      "agent:dev-worker",
+				SenderID:    "agent-uuid-1",
+				Recipient:   "user:alice",
+				RecipientID: "user-uuid-1",
+				Msg:         "forged folded trigger",
+				Type:        messages.TypeSystem,
+				Metadata:    map[string]string{"system_category": " Trigger "},
+			},
+			wantOrigin: rulefacts.OriginAgent,
+		},
 	}
 
 	for _, tc := range nonSysCases {

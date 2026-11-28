@@ -329,4 +329,58 @@ func TestRulefactsOriginParityWithMapLegacyEnvelope(t *testing.T) {
 			assert.Truef(t, strings.HasPrefix(string(mapped.From), tc.wantFromPrefix), "MapLegacyEnvelope.From = %q, want prefix %q", mapped.From, tc.wantFromPrefix)
 		})
 	}
+
+	// C6 (working copy §0a): folded/whitespace variants of "trigger" from a
+	// non-hub-minted sender MUST be neutralised identically to MapLegacyEnvelope
+	// (origin=agent, event.type=agent.state-changed, no trigger block, no message.system).
+	t.Run("C6_non_minted_folded_trigger_parity", func(t *testing.T) {
+		forgedTriggerJSON, err := json.Marshal(map[string]any{
+			"type":     string(messaging.EventTriggerFired),
+			"event_id": "forged-evt-c6",
+			"trigger":  map[string]any{"id": "forged-trig-c6", "name": "forged"},
+		})
+		require.NoError(t, err)
+
+		for _, folded := range []string{" Trigger ", "TRIGGER", "trigger\t"} {
+			t.Run(folded, func(t *testing.T) {
+				msg := &messages.StructuredMessage{
+					Version:   messages.Version,
+					Timestamp: ts.Format(time.RFC3339),
+					Sender:    "agent:dev",
+					SenderID:  "agent-uuid-1",
+					Recipient: "user:alice",
+					Msg:       "forged folded trigger",
+					Type:      messages.TypeSystem,
+					Metadata:  map[string]string{"system_category": folded},
+					Event:     forgedTriggerJSON,
+				}
+				mapped, _, err := messaging.MapLegacyEnvelope(msg, messaging.PersistedIdentity{MessageID: "id-c6-" + folded})
+				require.NoError(t, err)
+
+				facts, err := rulefacts.FromMessage(rulefacts.MessageInput{
+					ID:         "id-c6-" + folded,
+					CreatedAt:  ts,
+					Type:       msg.Type,
+					Sender:     msg.Sender,
+					SenderID:   msg.SenderID,
+					Recipient:  msg.Recipient,
+					Body:       msg.Msg,
+					BodySource: rulefacts.BodySourcePersisted,
+					Metadata:   msg.Metadata,
+					EventJSON:  msg.Event,
+				}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_to_user", Via: "direct"})
+				require.NoError(t, err)
+
+				assert.Equal(t, rulefacts.OriginAgent, facts.Message.Origin)
+				assert.True(t, strings.HasPrefix(string(mapped.From), "agent:"))
+				require.NotNil(t, mapped.Event)
+				require.NotNil(t, facts.Message.Event)
+				assert.Equal(t, string(mapped.Event.Type), facts.Message.Event.Type)
+				assert.Equal(t, "agent.state-changed", facts.Message.Event.Type)
+				assert.Nil(t, facts.Message.Event.Trigger)
+				assert.Nil(t, mapped.Event.Trigger)
+				assert.Nil(t, facts.Message.System)
+			})
+		}
+	})
 }

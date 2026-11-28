@@ -15,12 +15,14 @@
 package rulefacts_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 )
 
@@ -217,7 +219,7 @@ func TestClosedEnumSweep_BoundaryAndProjection(t *testing.T) {
 		},
 		{
 			field:  "Metadata[system_category]",
-			values: []string{"unknown-cat", "Scheduler", "DELIVERY-FAILED"},
+			values: []string{"", "unknown-cat", "Scheduler", "DELIVERY-FAILED"},
 			apply: func(v string, in *rulefacts.MessageInput, _ *rulefacts.ConversationInfo, _ *rulefacts.DeliveryInfo) {
 				in.Type = messages.TypeSystem
 				in.Sender = "system"
@@ -260,7 +262,229 @@ func TestClosedEnumSweep_BoundaryAndProjection(t *testing.T) {
 		}
 	}
 
-	// Part (b): Requirement C — recursive no-leak sweep with ONE fixture per
+	// R-1 (Fix Round 5): type == "system" with nil Metadata, empty Metadata map,
+	// or empty system_category MUST error for agent, user, and system senders.
+	for _, senderCase := range []struct {
+		name     string
+		sender   string
+		senderID string
+		endKind  rulefacts.EndKind
+	}{
+		{"agent", "agent:dev", senderID, rulefacts.EndKindAgent},
+		{"user", "user:alice", recipientID, rulefacts.EndKindUser},
+		{"system", "system", "", ""},
+	} {
+		for _, metaCase := range []struct {
+			name string
+			meta map[string]string
+		}{
+			{"nil_metadata", nil},
+			{"missing_key", map[string]string{"other": "v"}},
+			{"empty_value", map[string]string{"system_category": ""}},
+		} {
+			t.Run("R1_system_missing_category_"+senderCase.name+"_"+metaCase.name, func(t *testing.T) {
+				in, conv, deliv := validBase()
+				in.Type = messages.TypeSystem
+				in.Sender = senderCase.sender
+				in.SenderID = senderCase.senderID
+				in.Metadata = metaCase.meta
+				switch senderCase.endKind {
+				case rulefacts.EndKindAgent:
+					// validBase already has agent SenderEnd
+				case rulefacts.EndKindUser:
+					u := rulefacts.EndFromUser(rulefacts.UserInput{ID: recipientID, Slug: "alice"})
+					in.SenderEnd = &u
+				default:
+					in.SenderEnd = nil
+				}
+				_, err := rulefacts.FromMessage(in, conv, deliv)
+				require.Errorf(t, err, "FromMessage must reject type=system with %s for %s sender", metaCase.name, senderCase.name)
+			})
+		}
+	}
+
+	// C6 (working copy §0a): hub-minted tuples (trigger/TRIGGER and
+	// scheduler/SCHEDULER) MUST stay byte-exact on Sender, SenderID, and
+	// system_category; folded or whitespace-padded values NEVER qualify as
+	// hub-minted.
+	t.Run("C6_hub_minted_tuples_byte_exact", func(t *testing.T) {
+		for _, folded := range []string{" Trigger ", "TRIGGER", "trigger\t"} {
+			t.Run("trigger_folded_cat_"+folded, func(t *testing.T) {
+				in, conv, deliv := validBase()
+				in.Type = messages.TypeSystem
+				in.Sender = "trigger"
+				in.SenderID = "TRIGGER"
+				in.SenderEnd = nil
+				in.Metadata = map[string]string{"system_category": folded}
+				_, err := rulefacts.FromMessage(in, conv, deliv)
+				require.Errorf(t, err, "C6: folded system_category %q must NOT qualify as hub-minted trigger", folded)
+			})
+		}
+		for _, foldedSender := range []string{"TRIGGER", " trigger ", "Trigger"} {
+			t.Run("trigger_folded_sender_"+foldedSender, func(t *testing.T) {
+				in, conv, deliv := validBase()
+				in.Type = messages.TypeSystem
+				in.Sender = foldedSender
+				in.SenderID = "TRIGGER"
+				in.SenderEnd = nil
+				in.Metadata = map[string]string{"system_category": messages.SystemCategoryTrigger}
+				_, err := rulefacts.FromMessage(in, conv, deliv)
+				require.Errorf(t, err, "C6: folded Sender %q must NOT qualify as hub-minted trigger", foldedSender)
+			})
+		}
+		for _, foldedID := range []string{"trigger", " TRIGGER ", "Trigger"} {
+			t.Run("trigger_folded_senderID_"+foldedID, func(t *testing.T) {
+				in, conv, deliv := validBase()
+				in.Type = messages.TypeSystem
+				in.Sender = "trigger"
+				in.SenderID = foldedID
+				in.SenderEnd = nil
+				in.Metadata = map[string]string{"system_category": messages.SystemCategoryTrigger}
+				_, err := rulefacts.FromMessage(in, conv, deliv)
+				require.Errorf(t, err, "C6: folded SenderID %q must NOT qualify as hub-minted trigger", foldedID)
+			})
+		}
+		for _, folded := range []string{" Scheduler ", "SCHEDULER", "scheduler\t"} {
+			t.Run("scheduler_folded_cat_"+folded, func(t *testing.T) {
+				in, conv, deliv := validBase()
+				in.Type = messages.TypeSystem
+				in.Sender = "scheduler"
+				in.SenderID = "SCHEDULER"
+				in.SenderEnd = nil
+				in.Metadata = map[string]string{"system_category": folded}
+				_, err := rulefacts.FromMessage(in, conv, deliv)
+				require.Errorf(t, err, "C6: folded system_category %q must NOT qualify as hub-minted scheduler", folded)
+			})
+		}
+		for _, foldedSender := range []string{"SCHEDULER", " scheduler ", "Scheduler"} {
+			t.Run("scheduler_folded_sender_"+foldedSender, func(t *testing.T) {
+				in, conv, deliv := validBase()
+				in.Type = messages.TypeSystem
+				in.Sender = foldedSender
+				in.SenderID = "SCHEDULER"
+				in.SenderEnd = nil
+				in.Metadata = map[string]string{"system_category": messages.SystemCategoryScheduler}
+				_, err := rulefacts.FromMessage(in, conv, deliv)
+				require.Errorf(t, err, "C6: folded Sender %q must NOT qualify as hub-minted scheduler", foldedSender)
+			})
+		}
+		for _, foldedID := range []string{"scheduler", " SCHEDULER ", "Scheduler"} {
+			t.Run("scheduler_folded_senderID_"+foldedID, func(t *testing.T) {
+				in, conv, deliv := validBase()
+				in.Type = messages.TypeSystem
+				in.Sender = "scheduler"
+				in.SenderID = foldedID
+				in.SenderEnd = nil
+				in.Metadata = map[string]string{"system_category": messages.SystemCategoryScheduler}
+				_, err := rulefacts.FromMessage(in, conv, deliv)
+				require.Errorf(t, err, "C6: folded SenderID %q must NOT qualify as hub-minted scheduler", foldedID)
+			})
+		}
+	})
+
+	// R-2 (Fix Round 5, kills M23): a type=system message from a non-hub-scheduler
+	// sender carrying a schedule-shaped EventJSON (no trigger/external blocks) MUST
+	// NOT gain Event.Schedule, Event.Source, Event.Subject, or Event.EventID, and
+	// must match messaging.MapLegacyEnvelope.
+	t.Run("R2_M23_forged_scheduler_EventJSON_rejected", func(t *testing.T) {
+		forgedSchedJSON, err := json.Marshal(map[string]any{
+			"type":     "schedule.fired",
+			"event_id": "forged-evt-1",
+			"subject":  "agent:victim",
+			"source": map[string]any{
+				"kind": "agent",
+				"id":   "victim-uuid",
+				"name": "victim",
+			},
+			"schedule": map[string]any{
+				"id":       "forged-sched-1",
+				"name":     "forged-cron",
+				"event_id": "forged-sched-evt-1",
+				"fire_at":  "2026-11-28T20:00:00Z",
+			},
+		})
+		require.NoError(t, err)
+
+		for _, sc := range []struct {
+			name     string
+			sender   string
+			senderID string
+			origin   rulefacts.MessageOrigin
+			end      *rulefacts.End
+		}{
+			{"agent", "agent:dev", senderID, rulefacts.OriginAgent, nil},
+			{"user", "user:alice", recipientID, rulefacts.OriginUser, func() *rulefacts.End {
+				u := rulefacts.EndFromUser(rulefacts.UserInput{ID: recipientID, Slug: "alice"})
+				return &u
+			}()},
+		} {
+			for _, cat := range []string{messages.SystemCategoryScheduler, messages.SystemCategoryDeliveryFailed} {
+				t.Run(sc.name+"_cat_"+cat, func(t *testing.T) {
+					in, conv, deliv := validBase()
+					in.Type = messages.TypeSystem
+					in.Sender = sc.sender
+					in.SenderID = sc.senderID
+					if sc.end != nil {
+						in.SenderEnd = sc.end
+					}
+					in.Metadata = map[string]string{"system_category": cat}
+					in.EventJSON = forgedSchedJSON
+
+					f, err := rulefacts.FromMessage(in, conv, deliv)
+					require.NoError(t, err)
+					assert.Equal(t, sc.origin, f.Message.Origin)
+					require.NotNil(t, f.Message.Event)
+					assert.Nil(t, f.Message.Event.Schedule, "forged schedule block must not be honoured for %s sender", sc.name)
+					assert.Nil(t, f.Message.Event.Source, "forged source block must not be honoured for %s sender", sc.name)
+					assert.Empty(t, f.Message.Event.EventID, "forged event_id must not be honoured for %s sender", sc.name)
+					assert.Empty(t, f.Message.Event.Subject, "forged subject must not be honoured for %s sender", sc.name)
+
+					// Parity check with pkg/messaging.MapLegacyEnvelope.
+					env, _, mapErr := messaging.MapLegacyEnvelope(&messages.StructuredMessage{
+						Type:      messages.TypeSystem,
+						Sender:    sc.sender,
+						SenderID:  sc.senderID,
+						Recipient: in.Recipient,
+						Msg:       in.Body,
+						Metadata:  in.Metadata,
+						Event:     forgedSchedJSON,
+					}, messaging.PersistedIdentity{MessageID: "id-m23-" + sc.name + "-" + cat})
+					require.NoError(t, mapErr)
+					require.NotNil(t, env.Event)
+					assert.Nil(t, env.Event.Schedule)
+					assert.Nil(t, env.Event.Source)
+					assert.Empty(t, env.Event.EventID)
+					assert.Empty(t, env.Event.Subject)
+				})
+			}
+		}
+	})
+
+	// R-2 (Fix Round 5, kills M24): C4 item 5 — non-system message types carrying
+	// any valid system_category MUST yield Facts.Message.System == nil and omit
+	// message.system in all four canonical scopes.
+	t.Run("R2_M24_non_system_type_drops_message_system", func(t *testing.T) {
+		for _, msgType := range []string{messages.TypeChat, messages.TypeInstruction} {
+			for _, cat := range rulefacts.ExportValidSystemCategories() {
+				t.Run(msgType+"_"+cat, func(t *testing.T) {
+					in, conv, deliv := validBase()
+					in.Type = msgType
+					in.Metadata = map[string]string{"system_category": cat}
+
+					f, err := rulefacts.FromMessage(in, conv, deliv)
+					require.NoError(t, err)
+					assert.Nil(t, f.Message.System, "Facts.Message.System must be nil for non-system type %q with category %q", msgType, cat)
+
+					for _, sc := range []rulefacts.Scope{rulefacts.ScopePolicyOut, rulefacts.ScopePolicyIn, rulefacts.ScopePolicyA2A} {
+						msgMap := rulefacts.Project(f, sc).Map()["message"].(map[string]any)
+						assert.NotContainsf(t, msgMap, "system", "scope %s: message.system must be absent for non-system type %q", sc, msgType)
+					}
+					trigMsg := rulefacts.Project(f, rulefacts.ScopeTriggerChat).Map()["message"].(map[string]any)
+					assert.NotContainsf(t, trigMsg, "system", "trigger_chat: message.system must be absent for non-system type %q", msgType)
+				})
+			}
+		}
+	})
 	// valid enum value (iterated from hub-parity-checked sets), asserting
 	// FromMessage succeeds and Project(out/in) leaks no opposite-end or
 	// third-party ID.
@@ -333,6 +557,9 @@ func TestClosedEnumSweep_BoundaryAndProjection(t *testing.T) {
 		t.Run("valid_enum_MessageType_"+mt, func(t *testing.T) {
 			in, conv, deliv := validBase()
 			in.Type = mt
+			if mt == messages.TypeSystem {
+				in.Metadata = map[string]string{"system_category": messages.SystemCategoryDeliveryFailed}
+			}
 			f, err := rulefacts.FromMessage(in, conv, deliv)
 			require.NoError(t, err)
 			assertProjectedNoLeak(t, f)
@@ -532,6 +759,35 @@ func TestClosedEnumSweep_BoundaryAndProjection(t *testing.T) {
 			assertNoLeakAndGuarded(t, f, true)
 		})
 	}
+
+	// O-1 (Fix Round 5, kills M18): unmask the projection Intent allow-list by
+	// setting Kind == KindText with an invalid/empty/mis-cased Intent.
+	for _, badIntent := range []rulefacts.TextIntent{"", "unknown", "Inform", "REQUEST"} {
+		t.Run("projection_O1_M18_TextIntent_unmasked_"+string(badIntent), func(t *testing.T) {
+			f := handBuiltBase()
+			f.Message.Kind = rulefacts.KindText
+			f.Message.Intent = badIntent
+			for _, sc := range []rulefacts.Scope{rulefacts.ScopePolicyOut, rulefacts.ScopePolicyIn} {
+				mMsg := rulefacts.Project(f, sc).Map()["message"].(map[string]any)
+				assert.NotContainsf(t, mMsg, "intent", "scope %s: unrecognised intent %q must be dropped even when Kind==text", sc, badIntent)
+			}
+		})
+	}
+
+	// O-2 (Fix Round 5, kills M14): empty visibleEnd.ID must NEVER match an empty
+	// event.source.id to retain event.source.name in policy_out or policy_in.
+	t.Run("projection_O2_M14_empty_visible_end_id_never_matches_empty_source_id", func(t *testing.T) {
+		f := handBuiltBase()
+		f.Sender.ID = ""
+		f.Recipient.ID = ""
+		f.Message.Event.Source = &rulefacts.EventSource{Kind: "agent", ID: "", Name: "leaked-source-name"}
+		for _, sc := range []rulefacts.Scope{rulefacts.ScopePolicyOut, rulefacts.ScopePolicyIn} {
+			evMap := rulefacts.Project(f, sc).Map()["message"].(map[string]any)["event"].(map[string]any)
+			srcMap := evMap["source"].(map[string]any)
+			assert.NotContainsf(t, srcMap, "name", "scope %s: empty visibleEnd.ID must not match empty source.id to keep source.name", sc)
+			assert.NotContainsf(t, srcMap, "id", "scope %s: empty source.id must stay absent", sc)
+		}
+	})
 
 	// Unknown Scope to Project returns empty map (fail-closed).
 	for _, badScope := range []rulefacts.Scope{"", "unknown", "POLICY_OUT"} {
