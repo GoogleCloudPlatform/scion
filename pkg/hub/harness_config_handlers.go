@@ -1528,32 +1528,6 @@ func (s *Server) handleHarnessConfigReimport(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var req ReimportHarnessConfigRequest
-	if r.Body != nil && r.Body != http.NoBody {
-		if err := readJSON(r, &req); err != nil {
-			BadRequest(w, "Invalid request body: "+err.Error())
-			return
-		}
-	}
-
-	// A sourceUrl override gets the same validation as finalize, before it
-	// is normalized or fetched.
-	sourceURL := strings.TrimSpace(req.SourceURL)
-	if sourceURL != "" && !validReimportSourceURL(sourceURL) {
-		ValidationError(w, invalidSourceURLMessage, nil)
-		return
-	}
-	if sourceURL == "" {
-		sourceURL = hc.SourceURL
-	}
-	if sourceURL == "" {
-		writeError(w, http.StatusBadRequest, "no_source_url",
-			"No source URL stored and none provided. Use the sourceUrl field to specify one.", nil)
-		return
-	}
-
-	sourceURL = config.NormalizeTemplateSourceURL(sourceURL)
-
 	// Authorize: same as import — harness_config:create on the owning scope.
 	switch hc.Scope {
 	case store.HarnessConfigScopeGlobal:
@@ -1592,6 +1566,32 @@ func (s *Server) handleHarnessConfigReimport(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Reimport is not supported for this resource scope", nil)
 		return
 	}
+
+	var req ReimportHarnessConfigRequest
+	if r.Body != nil && r.Body != http.NoBody {
+		if err := readJSON(r, &req); err != nil {
+			BadRequest(w, "Invalid request body: "+err.Error())
+			return
+		}
+	}
+
+	// A sourceUrl override gets the same validation as finalize, before it
+	// is normalized or fetched.
+	sourceURL := strings.TrimSpace(req.SourceURL)
+	if sourceURL != "" && !validReimportSourceURL(sourceURL) {
+		ValidationError(w, invalidSourceURLMessage, nil)
+		return
+	}
+	if sourceURL == "" {
+		sourceURL = hc.SourceURL
+	}
+	if sourceURL == "" {
+		writeError(w, http.StatusBadRequest, "no_source_url",
+			"No source URL stored and none provided. Use the sourceUrl field to specify one.", nil)
+		return
+	}
+
+	sourceURL = config.NormalizeTemplateSourceURL(sourceURL)
 
 	if s.GetStorage() == nil {
 		writeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage is not configured", nil)

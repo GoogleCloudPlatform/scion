@@ -107,37 +107,14 @@ func (s *Server) handleSetMessageMode(w http.ResponseWriter, r *http.Request, id
 	// 0. Check for dryRun query parameter.
 	dryRun := r.URL.Query().Get("dryRun") == "true"
 
-	// 1. Parse request body.
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024) // 64KB limit
-	var req SetMessageModeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		ValidationError(w, "invalid request body", nil)
-		return
-	}
-
-	// When dryRun=true, treat as implicit cascade — the purpose of dry-run
-	// is to preview cascade effects.
-	if dryRun && !req.Cascade {
-		req.Cascade = true
-	}
-
-	// 2. Validate mode value.
-	if !store.IsValidMessageMode(req.Mode) {
-		msg := fmt.Sprintf("invalid message mode: must be one of %s%s",
-			strings.Join(store.MessageModes(), ", "),
-			retiredMessageModeHintSuffix(req.Mode, false))
-		ValidationError(w, msg, nil)
-		return
-	}
-
-	// 3. Fetch the target agent.
+	// 1. Fetch the target agent.
 	agent, err := s.store.GetAgent(ctx, id)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
 
-	// 4. D7 (amended): allow "user", "dev", "federated_user", and
+	// 2. D7 (amended): allow "user", "dev", "federated_user", and
 	// "agent" callers with full role. All other identity types denied.
 	identity := GetIdentityFromContext(ctx)
 	if identity == nil {
@@ -191,9 +168,9 @@ func (s *Server) handleSetMessageMode(w http.ResponseWriter, r *http.Request, id
 	}
 
 	if !agentCallerAuthorized {
-		// 5. D7: DENY project admins (non-owners). A user access token is
+		// 3. D7: DENY project admins (non-owners). A user access token is
 		// checked against its holder's membership here, and against its
-		// selector and boundary by the authorization in step 6.
+		// selector and boundary by the authorization in step 4.
 		// The generic authz bypass grants project admins full access, but D7
 		// restricts set_message_mode to project owners, lineage owners, and
 		// super-admins. Project admins who are NOT super-admins must be denied.
@@ -227,13 +204,36 @@ func (s *Server) handleSetMessageMode(w http.ResponseWriter, r *http.Request, id
 			}
 		}
 
-		// 6. Authorize: agent.set_message_mode permission (CapabilityResource).
+		// 4. Authorize: agent.set_message_mode permission (CapabilityResource).
 		// This checks: lineage owner (ancestry), project owner, super-admin,
 		// and for a user access token the agent:set_message_mode selector
 		// and the token boundary.
 		if !s.authorize(w, r, agentResource(agent), ActionSetMessageMode) {
 			return // authorize writes 403
 		}
+	}
+
+	// 5. Parse request body (after target-level authorization).
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024) // 64KB limit
+	var req SetMessageModeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		ValidationError(w, "invalid request body", nil)
+		return
+	}
+
+	// When dryRun=true, treat as implicit cascade — the purpose of dry-run
+	// is to preview cascade effects.
+	if dryRun && !req.Cascade {
+		req.Cascade = true
+	}
+
+	// 6. Validate mode value.
+	if !store.IsValidMessageMode(req.Mode) {
+		msg := fmt.Sprintf("invalid message mode: must be one of %s%s",
+			strings.Join(store.MessageModes(), ", "),
+			retiredMessageModeHintSuffix(req.Mode, false))
+		ValidationError(w, msg, nil)
+		return
 	}
 
 	// 7. Hub-mode grant guard: if the requested mode is hub and the agent

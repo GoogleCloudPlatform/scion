@@ -227,17 +227,17 @@ const workspaceSyncManifestTooLargeMsg = fileManifestTooLargeMsg
 func (s *Server) handleWorkspaceSyncFrom(w http.ResponseWriter, r *http.Request, agentID string) {
 	ctx := r.Context()
 
+	agent := s.getAuthorizedWorkspaceAgent(w, r, agentID, ActionUpdate)
+	if agent == nil {
+		return
+	}
+
 	// Parse optional request body
 	var req SyncFromRequest
 	if r.ContentLength > 0 {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-	}
-
-	agent := s.getAuthorizedWorkspaceAgent(w, r, agentID, ActionUpdate)
-	if agent == nil {
-		return
 	}
 
 	// Check agent is running
@@ -340,6 +340,11 @@ func (s *Server) handleWorkspaceSyncFrom(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleWorkspaceSyncTo(w http.ResponseWriter, r *http.Request, agentID string) {
 	ctx := r.Context()
 
+	agent := s.getAuthorizedWorkspaceAgent(w, r, agentID, ActionUpdate)
+	if agent == nil {
+		return
+	}
+
 	// Parse request body
 	var req SyncToRequest
 	if !decodeJSONWithLimit(w, r, maxWorkspaceSyncManifestBodySize, workspaceSyncManifestTooLargeMsg, &req) {
@@ -349,11 +354,6 @@ func (s *Server) handleWorkspaceSyncTo(w http.ResponseWriter, r *http.Request, a
 	// Validate files list is not empty
 	if len(req.Files) == 0 {
 		ValidationError(w, "files list is required", nil)
-		return
-	}
-
-	agent := s.getAuthorizedWorkspaceAgent(w, r, agentID, ActionUpdate)
-	if agent == nil {
 		return
 	}
 
@@ -434,6 +434,11 @@ func (s *Server) handleWorkspaceSyncTo(w http.ResponseWriter, r *http.Request, a
 func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Request, agentID string) {
 	ctx := r.Context()
 
+	agent := s.getAuthorizedWorkspaceAgent(w, r, agentID, ActionUpdate)
+	if agent == nil {
+		return
+	}
+
 	// Parse request body
 	var req SyncToFinalizeRequest
 	if !decodeJSONWithLimit(w, r, maxWorkspaceSyncManifestBodySize, workspaceSyncManifestTooLargeMsg, &req) {
@@ -443,11 +448,6 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 	// Validate manifest
 	if req.Manifest == nil {
 		ValidationError(w, "manifest is required", nil)
-		return
-	}
-
-	agent := s.getAuthorizedWorkspaceAgent(w, r, agentID, ActionUpdate)
-	if agent == nil {
 		return
 	}
 
