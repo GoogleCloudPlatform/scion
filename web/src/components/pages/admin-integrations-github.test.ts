@@ -59,16 +59,18 @@ const LOADED_APP = {
 };
 
 describe('GITHUB_ADMIN_SECTIONS registry', () => {
-  it('registers app, installations, associations, and routing in order', () => {
+  it('registers app, installations, readiness, associations, and routing in order', () => {
     expect(GITHUB_ADMIN_SECTIONS.map((s) => s.id)).toEqual([
       'app',
       'installations',
+      'readiness',
       'associations',
       'routing',
     ]);
     expect(GITHUB_ADMIN_SECTIONS.map((s) => s.tag)).toEqual([
       'scion-admin-github-app-config',
       'scion-admin-github-installations',
+      'scion-admin-github-readiness',
       'scion-admin-github-associations',
       'scion-admin-github-routing',
     ]);
@@ -108,6 +110,7 @@ describe('GITHUB_ADMIN_SECTIONS registry', () => {
     expect(mounted.map((m) => m.getAttribute('data-github-section'))).toEqual([
       'app',
       'installations',
+      'readiness',
       'associations',
       'routing',
     ]);
