@@ -35,6 +35,7 @@ import {
   isProjectGitHubVisible,
 } from '../../client/project-github.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
+import { replaceSearch } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, githubTriggersEnabled } from '../../utils/feature-flags.js';
@@ -280,8 +281,7 @@ export class ScionPageProjectGithub extends LitElement {
       if (!/\/projects\/[^/]+\/github\/?$/.test(url.pathname)) return;
       if (url.searchParams.get('tab') === tabId) return;
       url.searchParams.set('tab', tabId);
-      const next = `${url.pathname}${url.search}${url.hash}`;
-      window.history.replaceState(window.history.state, '', next);
+      replaceSearch(url.searchParams);
     } catch {
       // Ignore invalid location URLs in constrained test environments.
     }
