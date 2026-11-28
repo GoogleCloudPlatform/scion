@@ -922,7 +922,7 @@ describe('Project GitHub page shell (M1.5)', () => {
     expect(slot.querySelector('scion-integration-readiness')).toBeNull();
   });
 
-  it('renders the header readiness summary and Automation link when triggers_readiness is present', async () => {
+  it('renders the header readiness summary without the Automation link when no automation tab is registered', async () => {
     stubProjectFetch(
       makeProjectGitHub({
         triggers_readiness: {
@@ -957,14 +957,13 @@ describe('Project GitHub page shell (M1.5)', () => {
         ?.textContent
     ).toBe('Missing 1 event, 2 permissions');
 
-    const link = renderer.shadowRoot!.querySelector(
-      '[data-testid="integration-readiness-link"]'
-    ) as HTMLAnchorElement;
-    expect(link).not.toBeNull();
-    expect(link.getAttribute('href')).toBe('/projects/proj-gh-1/github?tab=automation');
+    // Until M5.1 registers the automation tab, no Automation link is shown.
+    expect(
+      renderer.shadowRoot!.querySelector('[data-testid="integration-readiness-link"]')
+    ).toBeNull();
   });
 
-  it('switches to the registered automation tab when clicking the header readiness link', async () => {
+  it('shows the Automation link and switches tabs on plain click, while letting modified/middle clicks through', async () => {
     registerProjectGitHubTab({
       id: 'automation',
       label: 'Automation',
@@ -1001,9 +1000,41 @@ describe('Project GitHub page shell (M1.5)', () => {
     const link = renderer.shadowRoot!.querySelector(
       '[data-testid="integration-readiness-link"]'
     ) as HTMLAnchorElement;
-    link.click();
+    expect(link).not.toBeNull();
+    expect(link.getAttribute('href')).toBe('/projects/proj-gh-1/github?tab=automation');
+    expect(link.textContent?.trim()).toBe('Automation →');
+
+    // Ctrl, Cmd (meta), Shift, and middle-clicks must not call preventDefault or switch tabs.
+    const modifiedCases: Array<{ name: string; init: MouseEventInit }> = [
+      { name: 'ctrl+click', init: { button: 0, ctrlKey: true } },
+      { name: 'meta+click', init: { button: 0, metaKey: true } },
+      { name: 'shift+click', init: { button: 0, shiftKey: true } },
+      { name: 'middle-click', init: { button: 1 } },
+    ];
+    for (const tc of modifiedCases) {
+      const ev = new MouseEvent('click', {
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+        ...tc.init,
+      });
+      link.dispatchEvent(ev);
+      await el.updateComplete;
+      expect(ev.defaultPrevented, tc.name).toBe(false);
+      expect(connTab.hasAttribute('active'), tc.name).toBe(true);
+    }
+
+    // Plain primary click calls preventDefault and switches to the automation tab.
+    const plainClick = new MouseEvent('click', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+      button: 0,
+    });
+    link.dispatchEvent(plainClick);
     await el.updateComplete;
 
+    expect(plainClick.defaultPrevented).toBe(true);
     const autoTab = el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')!;
     expect(autoTab.hasAttribute('active')).toBe(true);
   });

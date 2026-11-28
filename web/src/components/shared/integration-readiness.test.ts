@@ -116,9 +116,12 @@ describe('scion-integration-readiness', () => {
     });
     const block = el.shadowRoot!.querySelector('[data-testid="integration-readiness-block"]')!;
     expect(block.getAttribute('data-state')).toBe('missing');
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="integration-readiness-not-ready"]')?.textContent
-    ).toContain('not ready');
+    const fallbackText = el.shadowRoot!.querySelector(
+      '[data-testid="integration-readiness-not-ready"]'
+    )?.textContent;
+    expect(fallbackText).toContain('not ready');
+    expect(fallbackText).toContain('hub administrator');
+    expect(fallbackText).not.toContain('webhook configuration');
   });
 
   it('renders error state in full block mode', async () => {

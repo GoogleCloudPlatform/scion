@@ -401,6 +401,11 @@ export class ScionPageProjectGithub extends LitElement {
   }
 
   private handleReadinessLinkClick(e: Event): void {
+    if (e instanceof MouseEvent) {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+        return;
+      }
+    }
     const target = e
       .composedPath()
       .find((n): n is HTMLAnchorElement => n instanceof HTMLAnchorElement);
@@ -476,18 +481,23 @@ export class ScionPageProjectGithub extends LitElement {
             `
           : nothing}
         ${info.triggers_readiness
-          ? html`
-              <div class="status-header-item" data-testid="github-header-readiness">
-                <scion-integration-readiness
-                  compact
-                  label="Triggers"
-                  .readiness=${info.triggers_readiness}
-                  linkHref=${`/projects/${encodeURIComponent(this.projectId)}/github?tab=automation`}
-                  linkLabel="Automation →"
-                  @click=${(e: Event) => this.handleReadinessLinkClick(e)}
-                ></scion-integration-readiness>
-              </div>
-            `
+          ? (() => {
+              const hasAutomationTab = this.getTabs().some((t) => t.id === 'automation');
+              return html`
+                <div class="status-header-item" data-testid="github-header-readiness">
+                  <scion-integration-readiness
+                    compact
+                    label="Triggers"
+                    .readiness=${info.triggers_readiness}
+                    linkHref=${hasAutomationTab
+                      ? `/projects/${encodeURIComponent(this.projectId)}/github?tab=automation`
+                      : ''}
+                    linkLabel=${hasAutomationTab ? 'Automation →' : ''}
+                    @click=${(e: Event) => this.handleReadinessLinkClick(e)}
+                  ></scion-integration-readiness>
+                </div>
+              `;
+            })()
           : html`<div
               class="status-header-item"
               data-testid="github-header-readiness"

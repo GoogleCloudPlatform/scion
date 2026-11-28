@@ -318,7 +318,8 @@ export class ScionIntegrationReadiness extends LitElement {
                 : nothing}
               ${missingEvents.length === 0 && missingPermissions.length === 0
                 ? html`<p class="block-message" data-testid="integration-readiness-not-ready">
-                    Integration is not ready yet. Check hub webhook configuration.
+                    Integration is not ready yet. Ask a hub administrator to complete the
+                    integration setup.
                   </p>`
                 : nothing}
             `
