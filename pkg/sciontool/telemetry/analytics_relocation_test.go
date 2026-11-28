@@ -315,3 +315,196 @@ func TestRelocationCrashSafetyMidPark(t *testing.T) {
 		})
 	}
 }
+
+// TestRelocationParkedDrainPreservesQuarantine verifies R1: a torn ready file
+// inside either the base relocated/<hub>/ unit or a relocated/<hub>/period-N/
+// unit is quarantined and moved byte-for-byte into the parent outbox rather
+// than deleted by parked unit cleanup.
+func TestRelocationParkedDrainPreservesQuarantine(t *testing.T) {
+	o := testOutbox(t)
+	if _, err := o.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	// First period on hub-A: 1 valid ready line + 1 torn trailing fragment.
+	ev1 := mustAppend(t, o, draftFor("a", "rid1:q1", outboxTestTS), AppendWritten)
+	if _, err := o.finalize(context.Background(), "hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ready1Path := filepath.Join(o.Dir(), readyName(1))
+	f1, err := os.OpenFile(ready1Path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f1.WriteString(`{"torn":1`); err != nil {
+		_ = f1.Close()
+		t.Fatal(err)
+	}
+	_ = f1.Close()
+	wantQuarantine1, err := os.ReadFile(ready1Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Park into relocated/hub-A/ (base unit).
+	if _, err := o.relocateToHub("hub-B"); err != nil {
+		t.Fatal(err)
+	}
+	// Relocate back to hub-A without draining relocated/hub-A/, write another
+	// torn ready file, and park again into relocated/hub-A/period-1/.
+	if _, err := o.relocateToHub("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ev2 := mustAppend(t, o, draftFor("a", "rid1:q2", outboxTestTS.Add(time.Second)), AppendWritten)
+	if _, err := o.finalize(context.Background(), "hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ready2Path := filepath.Join(o.Dir(), readyName(1))
+	f2, err := os.OpenFile(ready2Path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f2.WriteString(`{"torn":2`); err != nil {
+		_ = f2.Close()
+		t.Fatal(err)
+	}
+	_ = f2.Close()
+	wantQuarantine2, err := os.ReadFile(ready2Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.relocateToHub("hub-B"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Confirm both base unit and period-1 exist before relink drain.
+	if _, err := os.Stat(filepath.Join(o.Dir(), "relocated", "hub-A", "period-1")); err != nil {
+		t.Fatalf("expected period-1 parked dir: %v", err)
+	}
+
+	// Relink to hub-A and drain both parked units.
+	r := reopen(t, o)
+	c := &capture{}
+	dA := NewAnalyticsDrainer(r, c.send, trustedHub("hub-A"))
+	runConfirmed(dA)
+
+	if len(c.lines) != 2 {
+		t.Fatalf("delivered %d valid lines, want 2", len(c.lines))
+	}
+	gotIDs := map[string]bool{}
+	for _, line := range c.lines {
+		gotIDs[decodeUsage(t, line).EventID] = true
+	}
+	if !gotIDs[ev1.EventID] || !gotIDs[ev2.EventID] {
+		t.Fatalf("delivered IDs = %v, want %s and %s", gotIDs, ev1.EventID, ev2.EventID)
+	}
+	if s := r.Stats(); s.Quarantined != 2 {
+		t.Fatalf("Quarantined = %d, want 2", s.Quarantined)
+	}
+
+	// Both quarantined ready files must be preserved byte-for-byte in the parent outbox.
+	matches, err := filepath.Glob(filepath.Join(r.Dir(), "quarantine-*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("quarantine files in parent outbox = %v (count %d), want 2", matches, len(matches))
+	}
+	gotContents := map[string]bool{}
+	for _, m := range matches {
+		b, rerr := os.ReadFile(m)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		gotContents[string(b)] = true
+	}
+	if !gotContents[string(wantQuarantine1)] || !gotContents[string(wantQuarantine2)] {
+		t.Fatalf("preserved quarantine bytes do not match original torn ready files byte-for-byte")
+	}
+	if l := ledger(t, r); l.QuarantineFiles != 2 || l.RelocatedUndelivered != 0 || l.RelocatedHubCount != 0 {
+		t.Fatalf("ledger after quarantine drain = %+v (want QuarantineFiles=2, RelocatedUndelivered=0, RelocatedHubCount=0)", l)
+	}
+}
+
+// TestRelocationDualRunHubOutboxRequiresConfirm verifies O1: when the primary
+// (GCP) outbox pins immediately (e.g. fresh primary outbox) while the secondary
+// Hub outbox is pinned to a different hub, the Hub outbox is NOT relocated on
+// the first reading; it waits for the same 5-minute confirmation window.
+func TestRelocationDualRunHubOutboxRequiresConfirm(t *testing.T) {
+	gcpOutbox := testOutbox(t) // unpinned fresh primary
+	hubOutbox := testOutbox(t)
+	if _, err := hubOutbox.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ev := draftFor("agent-A", "rid1:dual-a", outboxTestTS)
+	ev.RunID = "run-A"
+	mustAppend(t, hubOutbox, ev, AppendWritten)
+	if _, err := hubOutbox.finalize(context.Background(), "hub-A"); err != nil {
+		t.Fatal(err)
+	}
+
+	var hubSent []telemetrycontract.UsageEvent
+	sink := NewHubUsageSink(hubOutbox, HubUsageSinkConfig{
+		Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			hubSent = append(hubSent, req.Events...)
+			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+		},
+		RunID: "run-B",
+	})
+	d := NewDualAnalyticsDrainer(gcpOutbox, (&capture{}).send, sink, trustedHub("hub-B"))
+	clock := time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)
+	d.now = func() time.Time { return clock }
+
+	// First tick: primary pins to hub-B, but hubOutbox stays pinned to hub-A
+	// and sends nothing to hub-B while awaiting 5-minute confirmation.
+	d.RunOnce(context.Background())
+	if l := ledger(t, hubOutbox); l.PinnedHubID != "hub-A" || l.RelocatedUndelivered != 0 {
+		t.Fatalf("hubOutbox relocated too early: %+v", l)
+	}
+	if len(hubSent) != 0 {
+		t.Fatalf("hubOutbox drained %d events before confirmation", len(hubSent))
+	}
+
+	// After 5-minute confirmation, hubOutbox parks hub-A's event and re-pins to hub-B.
+	clock = clock.Add(analyticsRelocationConfirm)
+	d.RunOnce(context.Background())
+	if l := ledger(t, hubOutbox); l.PinnedHubID != "hub-B" || l.RelocatedUndelivered != 1 || l.RelocatedHubCount != 1 {
+		t.Fatalf("hubOutbox after 5m confirm = %+v, want pin=hub-B undelivered=1 hubs=1", l)
+	}
+	if len(hubSent) != 0 {
+		t.Fatalf("hub-A event must never reach hub-B: got %d", len(hubSent))
+	}
+}
+
+// TestRelocationParkedErrorDoesNotBlockActiveDrain verifies O2: a local error
+// confined to a parked directory does not prevent the active outbox from
+// draining new-period usage events.
+func TestRelocationParkedErrorDoesNotBlockActiveDrain(t *testing.T) {
+	o := testOutbox(t)
+	if _, err := o.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	mustAppend(t, o, draftFor("a", "rid1:old-parked", outboxTestTS), AppendWritten)
+	if _, err := o.relocateToHub("hub-B"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.relocateToHub("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Corrupt the parked cursor so draining relocated/hub-A/ returns a local error.
+	parkCursor := filepath.Join(o.Dir(), "relocated", "hub-A", "cursor")
+	if err := os.WriteFile(parkCursor, []byte("not-a-cursor"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Append a new active-period event on hub-A.
+	activeEv := mustAppend(t, o, draftFor("a", "rid1:active-new", outboxTestTS.Add(time.Second)), AppendWritten)
+
+	c := &capture{}
+	d := NewAnalyticsDrainer(o, c.send, trustedHub("hub-A"))
+	d.RunOnce(context.Background())
+
+	if len(c.lines) != 1 || decodeUsage(t, c.lines[0]).EventID != activeEv.EventID {
+		t.Fatalf("active outbox was blocked by parked drain error: sent=%v, want [%s]", c.lines, activeEv.EventID)
+	}
+}

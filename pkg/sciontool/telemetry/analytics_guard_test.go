@@ -384,6 +384,20 @@ func TestGuardT9TwoDrainersAndConcurrentAppends(t *testing.T) {
 	if n, err := o.finalize(context.Background(), dA.VerifiedHubID()); !errors.Is(err, ErrAnalyticsHubNotVerified) || n != 0 {
 		t.Fatalf("A's stale verification bypassed the relocation: %d, %v", n, err)
 	}
+	// Pin two-process behaviour (O3): a stale drainer verified on hub-A
+	// cannot finalize active staging lines after B re-pinned to hub-B. Any
+	// line dA drains from relocated/hub-A/ belongs to hub-A; active hub-B
+	// staging lines stay unstamped and undelivered by dA.
+	stagedBefore := stagingLines(t, o)
+	dA.RunOnce(context.Background())
+	for _, line := range ca.lines {
+		if gotHub := decodeUsage(t, line).HubID; gotHub != "hub-A" {
+			t.Errorf("stale drainer A delivered line for hub %q, want only hub-A", gotHub)
+		}
+	}
+	if len(stagingLines(t, o)) != len(stagedBefore) {
+		t.Errorf("stale drainer A finalized active hub-B staging lines: before=%d after=%d", len(stagedBefore), len(stagingLines(t, o)))
+	}
 }
 
 // The per-file commit re-checks the pin under the lock: a relocation

@@ -1608,6 +1608,9 @@ func (o *AnalyticsOutbox) executeRelocateIntentLocked(in *relocateIntent) error 
 	return o.fsyncDir(o.dir)
 }
 
+// countFileLinesFrom counts non-empty lines from offset to EOF. A torn
+// trailing fragment without a newline is counted conservatively as a line so
+// relocated_undelivered never under-reports parked material.
 func countFileLinesFrom(path string, offset int64) (int64, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -1851,20 +1854,26 @@ func (o *AnalyticsOutbox) drainParkedUnits(ctx context.Context, verifiedHub stri
 		o.torn.Add(po.torn.Load())
 		o.invalidLines.Add(po.invalidLines.Load())
 
-		// Preserve any dead-lettered lines in the parent outbox before cleanup.
+		// Preserve any dead-lettered lines and quarantined ready files in the
+		// parent outbox before cleaning up bookkeeping files in unitDir.
 		o.mergeParkedDeadLetters(unitDir)
+		quarantineErr := o.mergeParkedQuarantines(unitDir)
+		if quarantineErr != nil && firstErr == nil {
+			firstErr = quarantineErr
+		}
 
 		remaining := countPendingEventsInDir(unitDir)
-		if remaining == 0 {
-			if unitDir != parkRoot {
-				_ = os.RemoveAll(unitDir)
-			} else {
-				// Remove unit files in parkRoot; remove parkRoot itself below if empty.
-				for _, name := range []string{"staging.jsonl", "cursor", "hub_id", parkedEventCountName, "lock", "dead_letter.jsonl", "dead_letters"} {
-					_ = os.Remove(filepath.Join(unitDir, name))
-				}
+		if remaining == 0 && quarantineErr == nil {
+			// Delete only an explicit allow-list of bookkeeping files and then
+			// attempt os.Remove (which only succeeds if the directory is empty),
+			// so kept or unknown files can never be silently lost.
+			for _, name := range []string{"staging.jsonl", "cursor", "hub_id", parkedEventCountName, "lock", "dead_letter.jsonl", "dead_letters"} {
+				_ = os.Remove(filepath.Join(unitDir, name))
 			}
-		} else {
+			if unitDir != parkRoot {
+				_ = os.Remove(unitDir)
+			}
+		} else if remaining > 0 {
 			_ = po.writeFileAtomic(parkedEventCountName, []byte(strconv.FormatInt(remaining, 10)))
 		}
 		if derr != nil {
@@ -1875,26 +1884,14 @@ func (o *AnalyticsOutbox) drainParkedUnits(ctx context.Context, verifiedHub stri
 		}
 	}
 
-	// Clean up parkRoot if it has no remaining pending files or period subdirs.
-	if !dirHasPendingOutboxFiles(parkRoot) {
-		hasPeriod := false
-		if entries, err := os.ReadDir(parkRoot); err == nil {
-			for _, e := range entries {
-				if e.IsDir() && strings.HasPrefix(e.Name(), "period-") {
-					hasPeriod = true
-					break
-				}
-			}
-		}
-		if !hasPeriod {
-			_ = os.RemoveAll(parkRoot)
-			_ = o.fsyncDir(filepath.Join(o.dir, relocatedDirName))
-		}
+	// Remove parkRoot only if it is completely empty (os.Remove fails if any
+	// pending files, period-* subdirs, or kept files remain).
+	if err := os.Remove(parkRoot); err == nil {
+		_ = o.fsyncDir(filepath.Join(o.dir, relocatedDirName))
 	}
 	// Remove relocated/ root if completely empty.
 	relocRoot := filepath.Join(o.dir, relocatedDirName)
-	if entries, err := os.ReadDir(relocRoot); err == nil && len(entries) == 0 {
-		_ = os.Remove(relocRoot)
+	if err := os.Remove(relocRoot); err == nil {
 		_ = o.fsyncDir(o.dir)
 	}
 
@@ -1903,6 +1900,44 @@ func (o *AnalyticsOutbox) drainParkedUnits(ctx context.Context, verifiedHub stri
 		unlock()
 	}
 	return totalSent, firstErr
+}
+
+// mergeParkedQuarantines moves every quarantine-*.jsonl file created inside a
+// parked unit into the parent outbox directory under the parent lock using
+// collision-safe names, preserving quarantined bytes byte-for-byte.
+func (o *AnalyticsOutbox) mergeParkedQuarantines(unitDir string) error {
+	matches, err := filepath.Glob(filepath.Join(unitDir, "quarantine-*.jsonl"))
+	if err != nil {
+		return fmt.Errorf("analytics outbox: listing parked quarantines: %w", err)
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	unlock, err := o.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	moved := false
+	for _, src := range matches {
+		base := filepath.Base(src)
+		dst := o.path(base)
+		if _, serr := os.Stat(dst); serr == nil {
+			stem := strings.TrimSuffix(base, ".jsonl")
+			dst = o.path(fmt.Sprintf("%s.%d.jsonl", stem, o.now().UnixNano()))
+		}
+		if rerr := os.Rename(src, dst); rerr != nil {
+			return fmt.Errorf("analytics outbox: preserving parked quarantine %s: %w", base, rerr)
+		}
+		moved = true
+	}
+	if moved {
+		if err := o.fsyncDir(o.dir); err != nil {
+			return err
+		}
+		_ = o.fsyncDir(unitDir)
+	}
+	return nil
 }
 
 func (o *AnalyticsOutbox) mergeParkedDeadLetters(unitDir string) {
