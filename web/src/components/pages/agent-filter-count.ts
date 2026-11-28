@@ -15,7 +15,217 @@
  */
 
 import type { AgentListWindow } from '../../client/agent-list-window.js';
+import type { Agent } from '../../shared/types.js';
 import { formatFilterResultCount } from '../shared/filter-box/filter-count.js';
+
+export interface UnfilteredTotalStats {
+  total: number;
+  totalApproximate?: boolean | undefined;
+  agents?: ReadonlyArray<readonly [string, string]> | undefined;
+}
+
+export interface CompleteLoadInput {
+  /** Raw server `?q=` sent in the request (`''` when unfiltered). */
+  serverQ: string;
+  /** Phase-stripped refusal key (`''` when unfiltered or phase-only). */
+  loadedQ: string;
+  /** Adopted local agent rows after epoch seeding. */
+  agents: ReadonlyArray<Pick<Agent, 'id'>>;
+  /** True when the response came from sorted-mode `complete: true` (or complete-set adoption). */
+  sortedComplete: boolean;
+  /** Response `stats` block when present (sorted mode with `stats=1`). */
+  stats?: UnfilteredTotalStats | undefined;
+}
+
+export interface PagedLoadInput {
+  /** Raw server `?q=` sent in the request (`''` when unfiltered). */
+  serverQ: string;
+  /** Phase-stripped refusal key (`''` when unfiltered or phase-only). */
+  loadedQ: string;
+  /** Response `totalCount` (phase-filtered when a phase filter is active). */
+  totalCount: number | null;
+  /** Response `totalCountApproximate`. */
+  totalCountApproximate: boolean;
+  /** Response `stats` block when present (phase-independent). */
+  stats?: UnfilteredTotalStats | undefined;
+}
+
+export interface DrainLoadInput {
+  /** Server `?q=` used for the drain (`''` when unfiltered). */
+  drainQ: string;
+  /** Adopted local agent rows from the drain. */
+  agents: ReadonlyArray<Pick<Agent, 'id'>>;
+  complete: boolean;
+  capped: boolean;
+  error: unknown;
+}
+
+/**
+ * Shared unfiltered-total tracker for `AgentListWindow`-backed pages
+ * (`<scion-page-agents>` and `<scion-page-project-detail>`).
+ *
+ * Maintains the unfiltered denominator across complete loads, paged loads,
+ * drains, and live SSE `agent-created` / `agents-changed` events. Tracks known
+ * live agent IDs whenever the hub provides the full population (complete loads,
+ * complete drains, or non-approximate `stats.agents`) so live create/delete
+ * adjustments stay idempotent by agent ID — ignoring duplicate `deleted`
+ * events and agents created+deleted within a single store flush.
+ */
+export class UnfilteredAgentTotalTracker {
+  private _unfilteredTotal: number | null = null;
+  private _unfilteredTotalApproximate = false;
+  private _agentsIsUnfiltered = false;
+  private knownIds: Set<string> | null = null;
+  private createdIds = new Set<string>();
+  private deletedIds = new Set<string>();
+
+  get unfilteredTotal(): number | null {
+    return this._unfilteredTotal;
+  }
+
+  get unfilteredTotalApproximate(): boolean {
+    return this._unfilteredTotalApproximate;
+  }
+
+  get agentsIsUnfiltered(): boolean {
+    return this._agentsIsUnfiltered;
+  }
+
+  reset(): void {
+    this._unfilteredTotal = null;
+    this._unfilteredTotalApproximate = false;
+    this._agentsIsUnfiltered = false;
+    this.knownIds = null;
+    this.createdIds.clear();
+    this.deletedIds.clear();
+  }
+
+  onCompleteLoad(input: CompleteLoadInput): void {
+    // In sorted mode with `stats=1`, the hub decides `complete` on the
+    // phase-independent candidate set and returns the whole unphased readable
+    // set even when `serverQ` has `phase:` terms (`loadedQ === ''`). When
+    // `stats` is absent (legacy or hypothetical filtered-complete response),
+    // only an empty `serverQ` is guaranteed unfiltered.
+    const isUnfilteredSet =
+      input.serverQ === '' ||
+      (input.loadedQ === '' && input.sortedComplete && input.stats !== undefined);
+    if (isUnfilteredSet) {
+      this._agentsIsUnfiltered = true;
+      this._unfilteredTotal = input.agents.length;
+      this._unfilteredTotalApproximate = false;
+      this.knownIds = new Set(input.agents.map((a) => a.id));
+      this.createdIds.clear();
+      this.deletedIds.clear();
+    } else {
+      this._agentsIsUnfiltered = false;
+    }
+  }
+
+  onPagedLoad(input: PagedLoadInput): void {
+    this._agentsIsUnfiltered = false;
+    if (input.serverQ === '') {
+      this._unfilteredTotal = input.totalCount;
+      this._unfilteredTotalApproximate = input.totalCountApproximate;
+      this.seedKnownIdsFromStats(input.stats, input.totalCountApproximate);
+    } else if (input.loadedQ === '' && input.stats !== undefined) {
+      // Phase-only paged load: `stats.total` is the phase-independent unfiltered total.
+      this._unfilteredTotal = input.stats.total;
+      this._unfilteredTotalApproximate = Boolean(input.stats.totalApproximate);
+      this.seedKnownIdsFromStats(input.stats, Boolean(input.stats.totalApproximate));
+    }
+  }
+
+  onDrainLoad(input: DrainLoadInput): void {
+    if (input.drainQ === '') {
+      this._agentsIsUnfiltered = true;
+      if (input.complete && !input.capped && !input.error) {
+        this._unfilteredTotal = input.agents.length;
+        this._unfilteredTotalApproximate = false;
+        this.knownIds = new Set(input.agents.map((a) => a.id));
+        this.createdIds.clear();
+        this.deletedIds.clear();
+      } else if (input.capped) {
+        this._unfilteredTotal = input.agents.length;
+        this._unfilteredTotalApproximate = true;
+        this.knownIds = null;
+        this.createdIds.clear();
+        this.deletedIds.clear();
+      }
+    } else {
+      this._agentsIsUnfiltered = false;
+    }
+  }
+
+  onMerged(
+    agents: ReadonlyArray<Pick<Agent, 'id'>>,
+    incompleteReason: 'capped' | 'failed' | null
+  ): void {
+    if (!this._agentsIsUnfiltered) return;
+    if (incompleteReason === null) {
+      this._unfilteredTotal = agents.length;
+      this._unfilteredTotalApproximate = false;
+      this.knownIds = new Set(agents.map((a) => a.id));
+      this.createdIds.clear();
+      this.deletedIds.clear();
+    } else if (incompleteReason === 'capped') {
+      this._unfilteredTotal = agents.length;
+      this._unfilteredTotalApproximate = true;
+      this.knownIds = null;
+    }
+  }
+
+  onCreated(agentId: string): boolean {
+    if (this._unfilteredTotal === null || this._agentsIsUnfiltered) {
+      return false;
+    }
+    if (this.knownIds !== null) {
+      if (this.knownIds.has(agentId)) return false;
+      this.knownIds.add(agentId);
+      this._unfilteredTotal += 1;
+      return true;
+    }
+    if (this.createdIds.has(agentId)) return false;
+    this.createdIds.add(agentId);
+    this.deletedIds.delete(agentId);
+    this._unfilteredTotal += 1;
+    return true;
+  }
+
+  onDeleted(agentIds: readonly string[]): boolean {
+    if (this._unfilteredTotal === null || this._agentsIsUnfiltered || agentIds.length === 0) {
+      return false;
+    }
+    let delta = 0;
+    for (const id of agentIds) {
+      if (this.knownIds !== null) {
+        if (this.knownIds.delete(id)) {
+          delta += 1;
+        }
+      } else {
+        if (this.deletedIds.has(id)) continue;
+        this.deletedIds.add(id);
+        this.createdIds.delete(id);
+        delta += 1;
+      }
+    }
+    if (delta === 0) return false;
+    this._unfilteredTotal = Math.max(0, this._unfilteredTotal - delta);
+    return true;
+  }
+
+  private seedKnownIdsFromStats(
+    stats: UnfilteredTotalStats | undefined,
+    approximate: boolean
+  ): void {
+    if (!approximate && stats && !stats.totalApproximate && stats.agents) {
+      this.knownIds = new Set(stats.agents.map(([id]) => id));
+    } else {
+      this.knownIds = null;
+    }
+    this.createdIds.clear();
+    this.deletedIds.clear();
+  }
+}
 
 export interface AgentWindowFilterCountInput {
   window: Pick<
@@ -30,24 +240,22 @@ export interface AgentWindowFilterCountInput {
   >;
   /** Length of the page's local `agents` array (used when `agentsIsUnfiltered` is true). */
   agentsLength: number;
-  /** True only when the local `agents` array was fetched with no server `?q=` filter (including no `phase:`). */
+  /** True only when the local `agents` array holds the unphased unfiltered set. */
   agentsIsUnfiltered: boolean;
   /** True when the committed query has no non-phase server predicates (so `stats.total` is the phase-independent total). */
   phaseOnlyServerFilter: boolean;
-  /** Cached unfiltered total from an earlier unfiltered load, or `null` when unknown. */
+  /** Cached unfiltered total from an earlier unfiltered/phase-only load, or `null` when unknown. */
   unfilteredTotal: number | null;
   /** True when `unfilteredTotal` is a lower bound (`+`). */
   unfilteredTotalApproximate: boolean;
-  /** Optional fallback total (e.g. `project.agentCount`) when no unfiltered load total is cached. */
-  fallbackTotal?: number | null;
 }
 
 /**
  * Computes and formats the active filter match count for an `AgentListWindow`-backed
  * page (`<scion-page-agents>` and `<scion-page-project-detail>`).
  *
- * Never trusts `stateManager.isAgentSetComplete()` as a denominator because
- * phase-filtered complete loads can mark the store complete with a subset.
+ * Never trusts `stateManager.isAgentSetComplete()` or `project.agentCount` as a
+ * denominator.
  */
 export function formatAgentWindowFilterCount(input: AgentWindowFilterCountInput): string {
   const { window: win } = input;
@@ -65,8 +273,6 @@ export function formatAgentWindowFilterCount(input: AgentWindowFilterCountInput)
     } else if (input.unfilteredTotal !== null) {
       total = input.unfilteredTotal;
       totalApproximate = input.unfilteredTotalApproximate;
-    } else if (typeof input.fallbackTotal === 'number') {
-      total = input.fallbackTotal;
     }
   } else {
     matched = win.display.length;
@@ -77,14 +283,10 @@ export function formatAgentWindowFilterCount(input: AgentWindowFilterCountInput)
       } else if (win.incompleteReason === 'capped') {
         total = input.agentsLength;
         totalApproximate = true;
-      } else if (typeof input.fallbackTotal === 'number') {
-        total = input.fallbackTotal;
       }
     } else if (input.unfilteredTotal !== null) {
       total = input.unfilteredTotal;
       totalApproximate = input.unfilteredTotalApproximate;
-    } else if (typeof input.fallbackTotal === 'number') {
-      total = input.fallbackTotal;
     }
   }
 

@@ -126,7 +126,7 @@ import { formatNumber } from '../../utils/format-number.js';
 import { replaceSearch } from '../../client/navigation.js';
 import '../shared/filter-box/filter-box.js';
 import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box/filter-box.js';
-import { formatAgentWindowFilterCount } from './agent-filter-count.js';
+import { UnfilteredAgentTotalTracker, formatAgentWindowFilterCount } from './agent-filter-count.js';
 import {
   buildAgentValueSuggestions,
   canLiveAddAgent,
@@ -467,10 +467,7 @@ export class ScionPageProjectDetail extends LitElement {
   private serverQBeforeCommit = '';
   private filterQueryBeforeCommit: FilterQuery | null = null;
   private hasClientOnlyBeforeCommit = false;
-  private unfilteredTotal: number | null = null;
-  private unfilteredTotalApproximate = false;
-  /** True only when `this.agents` was fetched with no server `?q=` filter (including no `phase:`). */
-  private agentsIsUnfiltered = false;
+  private totalTracker = new UnfilteredAgentTotalTracker();
   @state()
   private pendingFilterFetch = false;
 
@@ -580,6 +577,17 @@ export class ScionPageProjectDetail extends LitElement {
     this.windowTick++;
   };
 
+  private boundOnAgentCreated = (e: Event): void => {
+    const detail = (e as CustomEvent<{ data?: { agentId?: string } }>).detail?.data;
+    const agentId = detail?.agentId;
+    if (!agentId) return;
+    const agent = stateManager.getAgent(agentId);
+    if (!agent || agent.projectId !== this.projectId) return;
+    if (this.totalTracker.onCreated(agentId)) {
+      this.requestUpdate();
+    }
+  };
+
   private boundOnAgentsChanged = (e: Event) => {
     // `notifyWithData` wraps the payload as `{state, data}` (state.ts); the
     // `AgentsChangedDetail` itself is `detail.data`. The paged state merges
@@ -588,6 +596,9 @@ export class ScionPageProjectDetail extends LitElement {
     // replaces the old `onAgentsUpdated`).
     const detail = (e as CustomEvent<{ data: AgentsChangedDetail }>).detail.data;
     this.agentWindow.applyChanges(detail);
+    if (this.totalTracker.onDeleted(detail.deleted)) {
+      this.requestUpdate();
+    }
     if (this.agentWindow.state !== 'paged') {
       const prevAgents = this.agents;
       this.mergeAgentsChanged(detail);
@@ -1567,6 +1578,7 @@ export class ScionPageProjectDetail extends LitElement {
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
     stateManager.addEventListener('projects-updated', this.boundOnProjectsUpdated);
     stateManager.addEventListener('agents-changed', this.boundOnAgentsChanged);
+    stateManager.addEventListener('agent-created', this.boundOnAgentCreated);
     stateManager.addEventListener('agents-resync', this.boundOnAgentsResync);
     stateManager.addEventListener('decision-updated', this.boundOnDecisionUpdated);
     stateManager.addEventListener('chat-message-received', this.boundOnChatMessageReceived);
@@ -1584,6 +1596,7 @@ export class ScionPageProjectDetail extends LitElement {
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
     stateManager.removeEventListener('projects-updated', this.boundOnProjectsUpdated);
     stateManager.removeEventListener('agents-changed', this.boundOnAgentsChanged);
+    stateManager.removeEventListener('agent-created', this.boundOnAgentCreated);
     stateManager.removeEventListener('agents-resync', this.boundOnAgentsResync);
     stateManager.removeEventListener('decision-updated', this.boundOnDecisionUpdated);
     stateManager.removeEventListener('chat-message-received', this.boundOnChatMessageReceived);
@@ -1630,6 +1643,7 @@ export class ScionPageProjectDetail extends LitElement {
       void this.loadAdminStatusForUser();
     }
     if (changed.has('projectId')) {
+      this.totalTracker.reset();
       this.cancelGraphAncestorsFetch();
       this.attemptedGraphAncestorIds.clear();
     }
@@ -1847,6 +1861,7 @@ export class ScionPageProjectDetail extends LitElement {
     });
     if (merged !== this.agents) {
       this.agents = merged;
+      this.totalTracker.onMerged(merged, this.agentWindow.incompleteReason);
     }
   }
 
@@ -2301,21 +2316,19 @@ export class ScionPageProjectDetail extends LitElement {
     // page's own copies (`this.agents`, the window).
     if (data.complete) {
       // The complete set: the response plus live creates it predates.
-      this.loadedServerQ = refusalKeyForQuery(
-        this.committedFilterQuery,
-        PROJECT_AGENTS_FILTER_SCHEMA
-      );
+      const loadedQ = refusalKeyForQuery(this.committedFilterQuery, PROJECT_AGENTS_FILTER_SCHEMA);
+      this.loadedServerQ = loadedQ;
       this.agents = epoch.seed(data.agents || [], {
         partial: false,
         isMember: (agent) => this.isProjectMember(agent),
       }).agents;
-      if (serverQ === '') {
-        this.agentsIsUnfiltered = true;
-        this.unfilteredTotal = this.agents.length;
-        this.unfilteredTotalApproximate = false;
-      } else {
-        this.agentsIsUnfiltered = false;
-      }
+      this.totalTracker.onCompleteLoad({
+        serverQ,
+        loadedQ,
+        agents: this.agents,
+        sortedComplete: true,
+        stats: data.stats,
+      });
       if (!this.agentScopeCapabilities) {
         this.agentScopeCapabilities = this.agents.find((a) => a._capabilities)?._capabilities;
       }
@@ -2324,11 +2337,13 @@ export class ScionPageProjectDetail extends LitElement {
       // Paged: `this.agents` stays empty; stats and Stop-all read the
       // member index through `agentStats` instead.
       this.agents = [];
-      this.agentsIsUnfiltered = false;
-      if (serverQ === '') {
-        this.unfilteredTotal = data.totalCount;
-        this.unfilteredTotalApproximate = Boolean(data.totalCountApproximate);
-      }
+      this.totalTracker.onPagedLoad({
+        serverQ,
+        loadedQ: refusalKeyForQuery(this.committedFilterQuery, PROJECT_AGENTS_FILTER_SCHEMA),
+        totalCount: data.totalCount,
+        totalCountApproximate: Boolean(data.totalCountApproximate),
+        stats: data.stats,
+      });
       this.agentWindow.setPaged(this.seedPage(epoch, data), ticket.key);
     }
     return true;
@@ -2379,18 +2394,13 @@ export class ScionPageProjectDetail extends LitElement {
 
     this.loadedServerQ = drainQ;
     this.agents = result.agents;
-    if (drainQ === '') {
-      this.agentsIsUnfiltered = true;
-      if (result.complete && !result.capped && !result.error) {
-        this.unfilteredTotal = result.agents.length;
-        this.unfilteredTotalApproximate = false;
-      } else if (result.capped) {
-        this.unfilteredTotal = result.agents.length;
-        this.unfilteredTotalApproximate = true;
-      }
-    } else {
-      this.agentsIsUnfiltered = false;
-    }
+    this.totalTracker.onDrainLoad({
+      drainQ,
+      agents: result.agents,
+      complete: result.complete,
+      capped: result.capped,
+      error: result.error,
+    });
     this.agentScopeCapabilities =
       result.capabilities ?? this.agents.find((a) => a._capabilities)?._capabilities;
     this.agentWindow.adoptDrain(result);
@@ -2980,14 +2990,13 @@ export class ScionPageProjectDetail extends LitElement {
     return formatAgentWindowFilterCount({
       window: this.agentWindow,
       agentsLength: this.agents.length,
-      agentsIsUnfiltered: this.agentsIsUnfiltered,
+      agentsIsUnfiltered: this.totalTracker.agentsIsUnfiltered,
       phaseOnlyServerFilter: !hasNonPhaseServerPredicate(
         this.committedFilterQuery,
         PROJECT_AGENTS_FILTER_SCHEMA
       ),
-      unfilteredTotal: this.unfilteredTotal,
-      unfilteredTotalApproximate: this.unfilteredTotalApproximate,
-      fallbackTotal: typeof this.project?.agentCount === 'number' ? this.project.agentCount : null,
+      unfilteredTotal: this.totalTracker.unfilteredTotal,
+      unfilteredTotalApproximate: this.totalTracker.unfilteredTotalApproximate,
     });
   }
 

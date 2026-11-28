@@ -431,7 +431,41 @@ describe('Filter match count across agent views (ptone/scion#9926)', () => {
     expect(readResultCount(el)).toBe('0 of 4 agents');
   });
 
-  it('<scion-page-agents> deep-linked phase:running served as a complete fit set shows "16 matching", never "16 of 16 agents"', async () => {
+  it('<scion-page-agents> deep-linked phase:running served as a real hub complete fit (all phases + stats) shows "16 of 40 agents"', async () => {
+    window.history.replaceState(null, '', '/agents?q=phase%3Arunning');
+    const allAgents = Array.from({ length: 40 }, (_, i) =>
+      mkAgent({ id: `a-${i + 1}`, phase: i < 16 ? 'running' : 'stopped' })
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: allAgents,
+              complete: true,
+              totalCount: allAgents.length,
+              stats: {
+                total: allAgents.length,
+                running: 16,
+                agents: allAgents.map((a) => [a.id, a.phase]),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        )
+      )
+    );
+
+    const el = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    expect(readResultCount(el)).toBe('16 of 40 agents');
+  });
+
+  it('<scion-page-agents> deep-linked phase:running with complete:true and no stats shows "16 matching", never "16 of 16 agents"', async () => {
     window.history.replaceState(null, '', '/agents?q=phase%3Arunning');
     const runningAgents = Array.from({ length: 16 }, (_, i) =>
       mkAgent({ id: `run-${i + 1}`, phase: 'running' })
@@ -460,16 +494,157 @@ describe('Filter match count across agent views (ptone/scion#9926)', () => {
     expect(readResultCount(el)).toBe('16 matching');
   });
 
-  it('<scion-page-agents> unfiltered paged load (1,200) followed by phase:running complete fit (480) shows "480 of 1,200 agents", never store size', async () => {
-    const runningAgents = Array.from({ length: 480 }, (_, i) =>
+  it('<scion-page-agents> deep-linked non-phase server query served as complete fit shows "N matching", never "N of N agents"', async () => {
+    window.history.replaceState(null, '', '/agents?q=label%3Aenv%3Dprod');
+    const matchingAgents = Array.from({ length: 5 }, (_, i) =>
+      mkAgent({ id: `prod-${i + 1}`, phase: 'running', labels: { env: 'prod' } })
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: matchingAgents,
+              complete: true,
+              totalCount: matchingAgents.length,
+              stats: {
+                total: matchingAgents.length,
+                running: 5,
+                agents: matchingAgents.map((a) => [a.id, a.phase]),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        )
+      )
+    );
+
+    const el = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    expect(readResultCount(el)).toBe('5 matching');
+  });
+
+  it('<scion-page-agents> live SSE create while filtered increments denominator, create+delete in one flush and duplicate deleted stay idempotent, and unfiltered create persists into filtered view', async () => {
+    const allAgents = Array.from({ length: 4 }, (_, i) =>
+      mkAgent({
+        id: `a-${i + 1}`,
+        name: i < 2 ? `Alpha ${i + 1}` : `Beta ${i + 1}`,
+        phase: 'running',
+        labels: i < 2 ? { env: 'prod' } : { env: 'dev' },
+      })
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('q=label%3Aenv%3Dprod')) {
+          const matched = allAgents.filter((a) => a.labels?.env === 'prod');
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: matched,
+                complete: true,
+                totalCount: matched.length,
+                stats: {
+                  total: matched.length,
+                  running: matched.length,
+                  agents: matched.map((a) => [a.id, a.phase]),
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: allAgents,
+              complete: true,
+              totalCount: allAgents.length,
+              stats: {
+                total: allAgents.length,
+                running: allAgents.length,
+                agents: allAgents.map((a) => [a.id, a.phase]),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    // Live create while unfiltered: total goes 4 -> 5, then committing a server filter shows "2 of 5 agents".
+    const es = eventSources[eventSources.length - 1];
+    es?.emitUpdate('project.proj-1.agent.created', {
+      agentId: 'a-5',
+      name: 'Gamma 5',
+      projectId: 'proj-1',
+      phase: 'stopped',
+    });
+    await flushRender(el);
+
+    typeFilter(el, 'label:env=prod', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('2 of 5 agents');
+
+    // Live create of a non-matching agent while filtered increments denominator 5 -> 6.
+    es?.emitUpdate('project.proj-1.agent.created', {
+      agentId: 'a-6',
+      name: 'Delta 6',
+      projectId: 'proj-1',
+      phase: 'stopped',
+    });
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('2 of 6 agents');
+
+    // Create + delete in one flush (before rAF/100ms flush): total stays 6.
+    es?.emitUpdate('project.proj-1.agent.created', {
+      agentId: 'a-ephemeral',
+      name: 'Ephemeral',
+      projectId: 'proj-1',
+      phase: 'running',
+    });
+    es?.emitUpdate('project.proj-1.agent.deleted', {
+      agentId: 'a-ephemeral',
+      projectId: 'proj-1',
+    });
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('2 of 6 agents');
+
+    // Delete of a known non-matching agent decrements 6 -> 5; duplicate deleted stays 5.
+    es?.emitUpdate('project.proj-1.agent.deleted', {
+      agentId: 'a-3',
+      projectId: 'proj-1',
+    });
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('2 of 5 agents');
+
+    es?.emitUpdate('project.proj-1.agent.deleted', {
+      agentId: 'a-3',
+      projectId: 'proj-1',
+    });
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('2 of 5 agents');
+  });
+
+  it('<scion-page-agents> unfiltered paged load (1,200) followed by phase:running paged load (480) shows "480 of 1,200 agents"', async () => {
+    const runningPage = Array.from({ length: 25 }, (_, i) =>
       mkAgent({ id: `run-${i + 1}`, phase: 'running' })
     );
-    const otherAgents = Array.from({ length: 15 }, (_, i) =>
+    const otherPage = Array.from({ length: 15 }, (_, i) =>
       mkAgent({ id: `stop-${i + 1}`, phase: 'stopped' })
     );
-    // Initial paged response seeds 15 non-running + 10 running into stateManager;
-    // then the complete fit response for phase:running seeds 480 running -> stateManager has 495.
-    const firstPage = [...otherAgents, ...runningAgents.slice(0, 10)];
+    const firstPage = [...otherPage, ...runningPage.slice(0, 10)];
 
     vi.stubGlobal(
       'fetch',
@@ -480,9 +655,11 @@ describe('Filter match count across agent views (ptone/scion#9926)', () => {
           return Promise.resolve(
             new Response(
               JSON.stringify({
-                agents: runningAgents,
-                complete: true,
-                totalCount: runningAgents.length,
+                agents: runningPage,
+                complete: false,
+                nextCursor: 'cursor-run-2',
+                totalCount: 480,
+                stats: { total: 1200, running: 480 },
               }),
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             )
@@ -511,6 +688,324 @@ describe('Filter match count across agent views (ptone/scion#9926)', () => {
     typeFilter(el, 'phase:running', 'enter');
     await flushRender(el);
     expect(readResultCount(el)).toBe('480 of 1,200 agents');
+  });
+
+  it('<scion-page-project-detail> keeps unfiltered denominator live on SSE create/delete (same project only) and across unfiltered->filtered transition', async () => {
+    window.history.replaceState(null, '', '/projects/proj-1');
+    const project: Project = {
+      id: 'proj-1',
+      name: 'Alpha Project',
+      slug: 'alpha',
+      agentCount: 39,
+      created: '2026-01-01T00:00:00Z',
+      updated: '2026-01-01T00:00:00Z',
+    };
+    const allAgents: Agent[] = Array.from({ length: 39 }, (_, i) =>
+      mkAgent({
+        id: `p1-${i + 1}`,
+        name: i < 5 ? `agent-001-${i + 1}` : `other-${i + 1}`,
+        projectId: 'proj-1',
+        phase: i < 16 ? 'running' : 'stopped',
+      })
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/projects/proj-1')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(project), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        if (url.includes('/api/v1/projects/proj-1/agents')) {
+          if (url.includes('q=agent-001')) {
+            const matched = allAgents.slice(0, 5);
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  agents: matched,
+                  complete: true,
+                  totalCount: matched.length,
+                  stats: {
+                    total: matched.length,
+                    running: matched.length,
+                    agents: matched.map((a) => [a.id, a.phase]),
+                  },
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: allAgents,
+                complete: true,
+                totalCount: allAgents.length,
+                stats: {
+                  total: allAgents.length,
+                  running: 16,
+                  agents: allAgents.map((a) => [a.id, a.phase]),
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    const es = eventSources[eventSources.length - 1];
+
+    // (3) SSE create while unfiltered (39 -> 40), then commit server query -> "5 of 40 agents".
+    es?.emitUpdate('project.proj-1.agent.created', {
+      agentId: 'p1-40',
+      name: 'other-40',
+      projectId: 'proj-1',
+      phase: 'stopped',
+    });
+    await flushRender(el);
+
+    typeFilter(el, 'agent-001', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('5 of 40 agents');
+
+    // (1) SSE create of a non-matching agent in this project -> "5 of 41 agents".
+    es?.emitUpdate('project.proj-1.agent.created', {
+      agentId: 'p1-41',
+      name: 'other-41',
+      projectId: 'proj-1',
+      phase: 'stopped',
+    });
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('5 of 41 agents');
+
+    // (4) SSE create in ANOTHER project must NOT change denominator (still 41).
+    es?.emitUpdate('project.proj-2.agent.created', {
+      agentId: 'p2-1',
+      name: 'foreign-1',
+      projectId: 'proj-2',
+      phase: 'running',
+    });
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('5 of 41 agents');
+
+    // (2) SSE delete of 2 non-matching agents in this project -> "5 of 39 agents".
+    es?.emitUpdate('project.proj-1.agent.deleted', {
+      agentId: 'p1-10',
+      projectId: 'proj-1',
+    });
+    es?.emitUpdate('project.proj-1.agent.deleted', {
+      agentId: 'p1-11',
+      projectId: 'proj-1',
+    });
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('5 of 39 agents');
+  });
+
+  it('<scion-page-project-detail> never uses stale soft-deleted project.agentCount as fallback', async () => {
+    window.history.replaceState(null, '', '/projects/proj-1?q=phase%3Arunning');
+    // 40 active agents + 3 soft-deleted -> project.agentCount is 43.
+    const project: Project = {
+      id: 'proj-1',
+      name: 'Alpha Project',
+      slug: 'alpha',
+      agentCount: 43,
+      created: '2026-01-01T00:00:00Z',
+      updated: '2026-01-01T00:00:00Z',
+    };
+    const activeAgents: Agent[] = Array.from({ length: 40 }, (_, i) =>
+      mkAgent({
+        id: `p1-${i + 1}`,
+        projectId: 'proj-1',
+        phase: i < 16 ? 'running' : 'stopped',
+        labels: i < 5 ? { env: 'prod' } : { env: 'dev' },
+      })
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/projects/proj-1')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(project), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        if (url.includes('/api/v1/projects/proj-1/agents')) {
+          if (url.includes('q=label%3Aenv%3Dprod')) {
+            const matched = activeAgents.slice(0, 5);
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  agents: matched,
+                  complete: true,
+                  totalCount: matched.length,
+                  stats: {
+                    total: matched.length,
+                    running: matched.length,
+                    agents: matched.map((a) => [a.id, a.phase]),
+                  },
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          // Real hub complete response for phase:running returns all 40 active agents.
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: activeAgents,
+                complete: true,
+                totalCount: activeAgents.length,
+                stats: {
+                  total: activeAgents.length,
+                  running: 16,
+                  agents: activeAgents.map((a) => [a.id, a.phase]),
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('16 of 40 agents');
+
+    // Now test a deep-linked non-phase query on a fresh element: must show "5 matching", never "5 of 43 agents".
+    el.remove();
+    window.history.replaceState(null, '', '/projects/proj-1?q=label%3Aenv%3Dprod');
+    const el2 = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
+    el2.projectId = 'proj-1';
+    document.body.appendChild(el2);
+    await flushRender(el2);
+    expect(readResultCount(el2)).toBe('5 matching');
+  });
+
+  it('<scion-page-project-detail> suppresses count while a label-commit filter fetch is in flight', async () => {
+    window.history.replaceState(null, '', '/projects/proj-1');
+    const project: Project = {
+      id: 'proj-1',
+      name: 'Alpha Project',
+      slug: 'alpha',
+      agentCount: 4,
+      created: '2026-01-01T00:00:00Z',
+      updated: '2026-01-01T00:00:00Z',
+    };
+    const allAgents: Agent[] = Array.from({ length: 4 }, (_, i) =>
+      mkAgent({
+        id: `p1-${i + 1}`,
+        projectId: 'proj-1',
+        phase: 'running',
+        labels: i < 2 ? { env: 'prod' } : { env: 'dev' },
+      })
+    );
+    let resolveFiltered!: (res: Response) => void;
+    const filteredPromise = new Promise<Response>((resolve) => {
+      resolveFiltered = resolve;
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/projects/proj-1')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(project), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        if (url.includes('/api/v1/projects/proj-1/agents')) {
+          if (url.includes('q=label%3Aenv%3Dprod')) {
+            return filteredPromise;
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: allAgents,
+                complete: true,
+                totalCount: allAgents.length,
+                stats: {
+                  total: allAgents.length,
+                  running: allAgents.length,
+                  agents: allAgents.map((a) => [a.id, a.phase]),
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    typeFilter(el, 'label:env=prod', 'enter');
+    await flushRender(el);
+    // While in flight, pendingFilterFetch hides the count instead of flashing stale/zero numbers.
+    expect(readResultCount(el)).toBe('');
+
+    const matched = allAgents.slice(0, 2);
+    resolveFiltered(
+      new Response(
+        JSON.stringify({
+          agents: matched,
+          complete: true,
+          totalCount: matched.length,
+          stats: {
+            total: matched.length,
+            running: matched.length,
+            agents: matched.map((a) => [a.id, a.phase]),
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('2 of 4 agents');
   });
 
   it('<scion-page-project-detail> honors totalCountApproximate on paged unfiltered and filtered loads', async () => {
