@@ -757,3 +757,188 @@ func TestSandboxExecutor_UIDDrop(t *testing.T) {
 		t.Errorf("uid/gid output = %q, want %q", res.StdoutLines, "65534 65534")
 	}
 }
+
+func TestSandboxExecutor_StreamingOneMillionLinesFlatMemory(t *testing.T) {
+	awkPath, err := exec.LookPath("awk")
+	if err != nil {
+		t.Skip("awk not found on PATH")
+	}
+	absAwk, err := filepath.Abs(awkPath)
+	if err != nil {
+		t.Fatalf("abs awk path: %v", err)
+	}
+
+	e := newTestExecutor(t)
+
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	const wantLines = 1_000_000
+	var gotLines int
+	var totalBytes int64
+	res, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command: []string{
+			absAwk,
+			`BEGIN { for (i = 0; i < 1000000; i++) printf "{\"type\":\"step\",\"i\":%d,\"pad\":\"0123456789abcdef\"}\n", i }`,
+		},
+		Limits:              NormalizeLimits{CPUSeconds: 30, MaxAddressSpaceMiB: 1024},
+		Timeout:             30 * time.Second,
+		MaxStdoutTotalBytes: 256 << 20, // > 64 MiB default
+		OnStdoutLine: func(line []byte) error {
+			gotLines++
+			totalBytes += int64(len(line))
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("ExitCode = %d, stderr = %q", res.ExitCode, string(res.Stderr))
+	}
+	if res.StdoutExceeded || res.TimedOut {
+		t.Fatalf("unexpected flags: stdoutExceeded=%v timedOut=%v", res.StdoutExceeded, res.TimedOut)
+	}
+	if res.StdoutLines != nil {
+		t.Errorf("expected res.StdoutLines == nil in streaming mode, got %d buffered lines", len(res.StdoutLines))
+	}
+	if gotLines != wantLines {
+		t.Fatalf("gotLines = %d, want %d", gotLines, wantLines)
+	}
+	if totalBytes < 40<<20 {
+		t.Fatalf("totalBytes = %d, expected > 40 MiB streamed", totalBytes)
+	}
+
+	runtime.GC()
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+
+	// Buffering 1M lines (~47 MiB payload + 24 MiB slice headers) would retain
+	// > 70 MiB on the heap; streaming should stay flat (< 16 MiB growth).
+	if after.HeapAlloc > before.HeapAlloc+(16<<20) {
+		t.Errorf("heap grew by %d bytes after streaming 1M lines (before=%d after=%d); expected flat memory (< 16 MiB)",
+			after.HeapAlloc-before.HeapAlloc, before.HeapAlloc, after.HeapAlloc)
+	}
+}
+
+func TestSandboxExecutor_StreamingHandlerErrorCancels(t *testing.T) {
+	e := newTestExecutor(t)
+	sentinel := errors.New("stop-streaming-now")
+
+	var childPID int
+	var seen int
+	res, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command: []string{"/bin/sh", "-c", "sleep 30 & echo $!; echo line2; wait"},
+		Timeout: 10 * time.Second,
+		OnStdoutLine: func(line []byte) error {
+			seen++
+			if seen == 1 {
+				pid, convErr := strconv.Atoi(strings.TrimSpace(string(line)))
+				if convErr != nil || pid <= 0 {
+					return errors.New("bad pid line: " + string(line))
+				}
+				childPID = pid
+				return nil
+			}
+			return sentinel
+		},
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("Execute err = %v, want sentinel %v", err, sentinel)
+	}
+	if res == nil {
+		t.Fatal("expected partial result alongside handler error")
+	}
+	if res.StdoutLines != nil {
+		t.Errorf("expected res.StdoutLines == nil in streaming mode, got %d lines", len(res.StdoutLines))
+	}
+	if res.TimedOut || res.StdoutExceeded {
+		t.Errorf("unexpected flags: timedOut=%v stdoutExceeded=%v", res.TimedOut, res.StdoutExceeded)
+	}
+	if childPID <= 0 {
+		t.Fatal("never captured child PID before handler error")
+	}
+	assertPIDGone(t, childPID)
+}
+
+func TestSandboxExecutor_PerRequestMaxStdoutTotalBytes(t *testing.T) {
+	e := newTestExecutor(t)
+
+	if _, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command:             []string{"/bin/true"},
+		MaxStdoutTotalBytes: -1,
+		Timeout:             5 * time.Second,
+	}); err == nil {
+		t.Fatal("expected error for negative MaxStdoutTotalBytes")
+	}
+
+	awkPath, err := exec.LookPath("awk")
+	if err != nil {
+		t.Skip("awk not found on PATH")
+	}
+	absAwk, err := filepath.Abs(awkPath)
+	if err != nil {
+		t.Fatalf("abs awk path: %v", err)
+	}
+	// Emits ~100 KiB of stdout (1000 lines of 100 chars + newline).
+	emit100K := []string{absAwk, `BEGIN { s = sprintf("%0100d", 0); for (i = 0; i < 1000; i++) print s }`}
+
+	t.Run("streaming cap exceeded cancels", func(t *testing.T) {
+		var seen int
+		res, err := e.Execute(context.Background(), NormalizeExecRequest{
+			Command:             emit100K,
+			MaxStdoutTotalBytes: 32 * 1024,
+			Timeout:             10 * time.Second,
+			OnStdoutLine: func(_ []byte) error {
+				seen++
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !res.StdoutExceeded {
+			t.Errorf("StdoutExceeded = false, want true (seen=%d)", seen)
+		}
+		if res.StdoutLines != nil {
+			t.Errorf("expected nil StdoutLines in streaming mode")
+		}
+	})
+
+	t.Run("buffered cap exceeded cancels", func(t *testing.T) {
+		res, err := e.Execute(context.Background(), NormalizeExecRequest{
+			Command:             emit100K,
+			MaxStdoutTotalBytes: 32 * 1024,
+			Timeout:             10 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !res.StdoutExceeded {
+			t.Errorf("StdoutExceeded = false, want true")
+		}
+	})
+
+	t.Run("larger per-request cap succeeds", func(t *testing.T) {
+		var seen int
+		res, err := e.Execute(context.Background(), NormalizeExecRequest{
+			Command:             emit100K,
+			MaxStdoutTotalBytes: 256 * 1024,
+			Timeout:             10 * time.Second,
+			OnStdoutLine: func(_ []byte) error {
+				seen++
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if res.ExitCode != 0 || res.StdoutExceeded {
+			t.Fatalf("ExitCode=%d StdoutExceeded=%v, want (0, false)", res.ExitCode, res.StdoutExceeded)
+		}
+		if seen != 1000 {
+			t.Errorf("seen = %d, want 1000", seen)
+		}
+	})
+}

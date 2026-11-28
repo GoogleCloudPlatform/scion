@@ -46,7 +46,7 @@ type SandboxExecutor struct {
 	// test-only knobs; never exported.
 	geteuidFn           func() int
 	maxStdoutLineBytes  int
-	maxStdoutTotalBytes int
+	maxStdoutTotalBytes int64
 	maxStderrBytes      int
 }
 
@@ -187,6 +187,10 @@ func (e *SandboxExecutor) buildCommand(ctx context.Context, req NormalizeExecReq
 // Execute runs req inside the normalizer sandbox using procreap.RunManaged so
 // PID 1's zombie reaper never races cmd.Wait().
 func (e *SandboxExecutor) Execute(ctx context.Context, req NormalizeExecRequest) (*NormalizeExecResult, error) {
+	if req.MaxStdoutTotalBytes < 0 {
+		return nil, fmt.Errorf("trajectory normalize executor: max_stdout_total_bytes must be non-negative, got %d", req.MaxStdoutTotalBytes)
+	}
+
 	timeout := req.Timeout
 	if timeout <= 0 {
 		timeout = DefaultNormalizeTimeout
@@ -207,7 +211,10 @@ func (e *SandboxExecutor) Execute(ctx context.Context, req NormalizeExecRequest)
 	if maxLine <= 0 {
 		maxLine = MaxNormalizeStdoutLineBytes
 	}
-	maxTotal := e.maxStdoutTotalBytes
+	maxTotal := req.MaxStdoutTotalBytes
+	if maxTotal == 0 {
+		maxTotal = e.maxStdoutTotalBytes
+	}
 	if maxTotal <= 0 {
 		maxTotal = MaxNormalizeStdoutTotalBytes
 	}
@@ -216,7 +223,7 @@ func (e *SandboxExecutor) Execute(ctx context.Context, req NormalizeExecRequest)
 		maxStderr = MaxNormalizeStderrBytes
 	}
 
-	stdoutW := newCappedLineWriter(maxLine, maxTotal, runCancel)
+	stdoutW := newCappedLineWriter(maxLine, maxTotal, req.OnStdoutLine, runCancel)
 	stderrW := newCappedBuffer(maxStderr)
 
 	cmd.Stdin = bytes.NewReader(req.Input)
@@ -232,7 +239,7 @@ func (e *SandboxExecutor) Execute(ctx context.Context, req NormalizeExecRequest)
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 
-	lines, stdoutExceeded := stdoutW.finalize()
+	lines, stdoutExceeded, handlerErr := stdoutW.finalize()
 	stderrBytes, stderrTruncated := stderrW.result()
 
 	res := &NormalizeExecResult{
@@ -260,6 +267,11 @@ func (e *SandboxExecutor) Execute(ctx context.Context, req NormalizeExecRequest)
 		}
 	}
 
+	// Surface a streaming OnStdoutLine handler error first, since it triggered
+	// cancellation of the child process group.
+	if handlerErr != nil {
+		return res, handlerErr
+	}
 	// If the process never started (no ProcessState) and was not timed out or
 	// cap-killed, surface the start error to the caller.
 	if runErr != nil && cmd.ProcessState == nil && !res.TimedOut && !res.StdoutExceeded {

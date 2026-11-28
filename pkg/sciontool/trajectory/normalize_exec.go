@@ -43,9 +43,11 @@ const (
 	// normalizer (contract §2: 1 MiB).
 	MaxNormalizeStdoutLineBytes = 1 << 20
 
-	// MaxNormalizeStdoutTotalBytes caps total stdout bytes emitted by a
-	// normalizer in one round (64 MiB).
-	MaxNormalizeStdoutTotalBytes = 64 << 20
+	// MaxNormalizeStdoutTotalBytes is the default cap on total stdout bytes
+	// emitted by a normalizer in one round (64 MiB). Callers may override this
+	// per request via NormalizeExecRequest.MaxStdoutTotalBytes (for example,
+	// >= 8 GiB in streaming converter jobs).
+	MaxNormalizeStdoutTotalBytes int64 = 64 << 20
 
 	// MaxNormalizeStderrBytes caps captured stderr bytes for diagnostics
 	// (contract §2: 64 KiB).
@@ -84,6 +86,18 @@ type NormalizeExecRequest struct {
 	// allowedNormalizeExtraEnv (GOMEMLIMIT, GOGC) are accepted; any other key
 	// is rejected.
 	ExtraEnv map[string]string
+	// MaxStdoutTotalBytes overrides the default total stdout byte cap
+	// (MaxNormalizeStdoutTotalBytes = 64 MiB) for this request. Zero uses the
+	// default; negative values are rejected. The per-line 1 MiB cap
+	// (MaxNormalizeStdoutLineBytes) is always enforced.
+	MaxStdoutTotalBytes int64
+	// OnStdoutLine, when non-nil, receives each stdout line (without trailing
+	// \n or \r\n) as it arrives, and NormalizeExecResult.StdoutLines is not
+	// buffered. The byte slice passed to OnStdoutLine is only valid for the
+	// duration of the call; callers must copy it if retaining it. Returning a
+	// non-nil error cancels the run (killing the process group) and is
+	// surfaced as Execute's returned error.
+	OnStdoutLine func([]byte) error
 }
 
 // NormalizeExecResult captures the outcome of a sandboxed normalizer execution.
@@ -191,25 +205,32 @@ func BuildNormalizeEnvWithExtra(homeDir string, extra map[string]string) ([]stri
 }
 
 // cappedLineWriter splits stdout into lines while enforcing both a per-line
-// byte cap and a total byte cap. When either cap is exceeded, onExceed is
-// invoked once (typically to cancel the process context) and further bytes are
-// drained without error so the child does not stall before SIGKILL lands.
+// byte cap and a total byte cap. When onLine is non-nil, lines are delivered
+// in streaming fashion without buffering into lines; otherwise lines are
+// accumulated in memory. When either cap is exceeded or onLine returns an
+// error, onCancel is invoked once (typically to cancel the process context)
+// and further bytes are drained without error so the child does not stall
+// before SIGKILL lands.
 type cappedLineWriter struct {
-	mu       sync.Mutex
-	maxLine  int
-	maxTotal int
-	total    int
-	buf      []byte
-	lines    [][]byte
-	exceeded bool
-	onExceed func()
+	mu         sync.Mutex
+	maxLine    int
+	maxTotal   int64
+	total      int64
+	buf        []byte
+	lines      [][]byte
+	onLine     func([]byte) error
+	exceeded   bool
+	handlerErr error
+	cancelled  bool
+	onCancel   func()
 }
 
-func newCappedLineWriter(maxLine, maxTotal int, onExceed func()) *cappedLineWriter {
+func newCappedLineWriter(maxLine int, maxTotal int64, onLine func([]byte) error, onCancel func()) *cappedLineWriter {
 	return &cappedLineWriter{
 		maxLine:  maxLine,
 		maxTotal: maxTotal,
-		onExceed: onExceed,
+		onLine:   onLine,
+		onCancel: onCancel,
 	}
 }
 
@@ -217,22 +238,26 @@ func (w *cappedLineWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.exceeded {
+	if w.exceeded || w.handlerErr != nil {
 		return len(p), nil
 	}
 
-	if w.total+len(p) > w.maxTotal {
-		w.triggerExceedLocked()
+	if w.total+int64(len(p)) > w.maxTotal {
+		w.exceeded = true
+		w.buf = nil
+		w.triggerCancelLocked()
 		return len(p), nil
 	}
-	w.total += len(p)
+	w.total += int64(len(p))
 
 	rem := p
 	for len(rem) > 0 {
 		idx := bytes.IndexByte(rem, '\n')
 		if idx < 0 {
 			if len(w.buf)+len(rem) > w.maxLine {
-				w.triggerExceedLocked()
+				w.exceeded = true
+				w.buf = nil
+				w.triggerCancelLocked()
 				return len(p), nil
 			}
 			w.buf = append(w.buf, rem...)
@@ -240,46 +265,75 @@ func (w *cappedLineWriter) Write(p []byte) (int, error) {
 		}
 		chunk := rem[:idx]
 		if len(w.buf)+len(chunk) > w.maxLine {
-			w.triggerExceedLocked()
+			w.exceeded = true
+			w.buf = nil
+			w.triggerCancelLocked()
 			return len(p), nil
 		}
-		line := make([]byte, len(w.buf)+len(chunk))
-		copy(line, w.buf)
-		copy(line[len(w.buf):], chunk)
-		w.buf = w.buf[:0]
-		if len(line) > 0 && line[len(line)-1] == '\r' {
-			line = line[:len(line)-1]
+		if w.onLine != nil {
+			var line []byte
+			if len(w.buf) == 0 {
+				line = chunk
+			} else {
+				w.buf = append(w.buf, chunk...)
+				line = w.buf
+			}
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			err := w.onLine(line)
+			w.buf = w.buf[:0]
+			if err != nil {
+				w.handlerErr = err
+				w.buf = nil
+				w.triggerCancelLocked()
+				return len(p), nil
+			}
+		} else {
+			line := make([]byte, len(w.buf)+len(chunk))
+			copy(line, w.buf)
+			copy(line[len(w.buf):], chunk)
+			w.buf = w.buf[:0]
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			w.lines = append(w.lines, line)
 		}
-		w.lines = append(w.lines, line)
 		rem = rem[idx+1:]
 	}
 	return len(p), nil
 }
 
-func (w *cappedLineWriter) triggerExceedLocked() {
-	if w.exceeded {
+func (w *cappedLineWriter) triggerCancelLocked() {
+	if w.cancelled {
 		return
 	}
-	w.exceeded = true
-	w.buf = nil
-	if w.onExceed != nil {
-		w.onExceed()
+	w.cancelled = true
+	if w.onCancel != nil {
+		w.onCancel()
 	}
 }
 
-func (w *cappedLineWriter) finalize() ([][]byte, bool) {
+func (w *cappedLineWriter) finalize() ([][]byte, bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if !w.exceeded && len(w.buf) > 0 {
-		line := append([]byte(nil), w.buf...)
+	if !w.exceeded && w.handlerErr == nil && len(w.buf) > 0 {
+		line := w.buf
 		if line[len(line)-1] == '\r' {
 			line = line[:len(line)-1]
 		}
-		w.lines = append(w.lines, line)
+		if w.onLine != nil {
+			if err := w.onLine(line); err != nil {
+				w.handlerErr = err
+				w.triggerCancelLocked()
+			}
+		} else {
+			w.lines = append(w.lines, append([]byte(nil), line...))
+		}
 		w.buf = nil
 	}
-	return w.lines, w.exceeded
+	return w.lines, w.exceeded, w.handlerErr
 }
 
 // cappedBuffer captures up to maxBytes and discards any excess without error.
