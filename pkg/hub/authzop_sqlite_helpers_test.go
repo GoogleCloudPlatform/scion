@@ -106,6 +106,7 @@ type idFixtures struct {
 	githubInstallationID    string
 	roleDefinition          string
 	roleDefinitionDel       string
+	roleDefinitionDup       string
 	roleBindingDel          string
 	projectMembership       string
 	projectMembershipUpdate string
@@ -438,6 +439,7 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 		githubInstallationID: "900000001",
 		roleDefinition:       tid("li-role"),
 		roleDefinitionDel:    tid("li-role-del"),
+		roleDefinitionDup:    tid("li-role-dup"),
 		roleBindingDel:       tid("li-role-binding-del"),
 		integrationName:      "telegram",
 		lifecycleHook:        tid("li-lifecycle-hook"),
@@ -679,6 +681,11 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	_, err = s.CreateRoleDefinition(ctx, &store.RoleDefinition{ID: f.roleDefinition, Name: "li-role", Description: "live inventory test role", ScopeType: store.RoleScopeSystem, Permissions: []string{"agent.read"}, CreatedAt: now, UpdatedAt: now})
 	require.NoError(t, err)
 	rdDel, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{ID: f.roleDefinitionDel, Name: "li-role-del", Description: "live inventory test role (delete)", ScopeType: store.RoleScopeSystem, Permissions: []string{"agent.read"}, CreatedAt: now, UpdatedAt: now})
+	require.NoError(t, err)
+	// A project-scoped custom role with empty permissions so a hub-scoped UAT
+	// carrying only role:create passes CanDelegate when probing duplicate
+	// (system-scoped grants are forbidden to scoped credentials).
+	_, err = s.CreateRoleDefinition(ctx, &store.RoleDefinition{ID: f.roleDefinitionDup, Name: "li-role-dup", Description: "live inventory test role (duplicate)", ScopeType: store.RoleScopeProject, Permissions: []string{}, CreatedAt: now, UpdatedAt: now})
 	require.NoError(t, err)
 	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{ID: f.roleBindingDel, RoleDefinitionID: rdDel.ID, PrincipalType: store.RoleBindingPrincipalUser, PrincipalID: f.userDel, ScopeType: store.RoleScopeSystem, CreatedBy: f.user, CreatedAt: now})
 	require.NoError(t, err)
@@ -1168,6 +1175,7 @@ func opPatternOverrides(f idFixtures) map[overrideKey]map[string]string {
 		{"broker.delete", "/api/v1/runtime-brokers/{id}"}:                         {"id": f.runtimeBrokerDel},
 		{"gcp.identity.delete", "/api/v1/gcp-service-accounts/{id}"}:              {"id": f.gcpSADel},
 		{"role.definition.delete", "/api/v1/admin/roles/{id}"}:                    {"id": f.roleDefinitionDel},
+		{"role.definition.create", "/api/v1/admin/roles/{id}/duplicate"}:          {"id": f.roleDefinitionDup},
 		{"quota.update", "/api/v1/admin/limits/{id}"}:                             {"id": f.limitUD},
 		{"quota.delete", "/api/v1/admin/limits/{id}"}:                             {"id": f.limitUD},
 		{"quota.update", "/api/v1/admin/entitlements/{id}"}:                       {"id": f.entitlementUD},
