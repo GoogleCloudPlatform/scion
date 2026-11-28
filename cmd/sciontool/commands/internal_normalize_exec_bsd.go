@@ -1,4 +1,4 @@
-//go:build unix && !linux
+//go:build darwin
 
 // Copyright 2026 Google LLC
 //
@@ -20,6 +20,10 @@ import (
 	"os"
 	"syscall"
 )
+
+func setNoNewPrivs() error {
+	return nil
+}
 
 // rawExecve falls back to syscall.Exec on non-Linux Unix platforms (e.g.
 // macOS) where raw SYS_EXECVE is unsupported and RLIMIT_AS is not enforced

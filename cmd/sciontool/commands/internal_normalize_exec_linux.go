@@ -23,6 +23,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// setNoNewPrivs sets PR_SET_NO_NEW_PRIVS=1 on Linux so the exec'd child cannot
+// gain privileges via setuid/setgid binaries or file capabilities.
+func setNoNewPrivs() error {
+	return unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+}
+
 // rawExecve invokes SYS_EXECVE using pre-allocated C-string pointers so no Go
 // heap allocation occurs after RLIMIT_AS has been lowered.
 func rawExecve(argv0 *byte, argv, envv []*byte) error {

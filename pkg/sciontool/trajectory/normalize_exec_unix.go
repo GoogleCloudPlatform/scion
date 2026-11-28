@@ -39,6 +39,11 @@ import (
 // current non-root identity when AllowCurrentNonRoot is set in a non-root job
 // container), a clean from-scratch environment, rlimits, process-group timeout
 // termination, and bounded stdout/stderr capture.
+//
+// Process-group termination (Setpgid + kill(-pgid, SIGKILL)) only reaches
+// descendants that remain in the child's process group; a descendant that
+// calls setsid() or setpgid() leaves the group and is not killed. Untrusted
+// third-party exporters (P7.5) must add seccomp/cgroup containment.
 type SandboxExecutor struct {
 	cfg     SandboxExecutorConfig
 	selfExe string
@@ -232,9 +237,11 @@ func (e *SandboxExecutor) Execute(ctx context.Context, req NormalizeExecRequest)
 
 	runErr := procreap.RunManaged(cmd)
 
-	// Always SIGKILL the entire process group after Wait returns (ignoring
-	// ESRCH when no descendants remain) so backgrounded grandchildren cannot
-	// outlive a normal leader exit.
+	// Always SIGKILL the child process group after Wait returns (ignoring
+	// ESRCH when no members remain) so backgrounded descendants in the same
+	// process group do not outlive a normal leader exit. Note: a descendant
+	// that calls setsid() or setpgid() leaves the process group and is not
+	// killed here; P7.5 untrusted exporters must add seccomp/cgroup containment.
 	if cmd.Process != nil && cmd.Process.Pid > 0 {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}

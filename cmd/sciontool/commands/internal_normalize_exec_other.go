@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !(linux || darwin)
 
 // Copyright 2026 Google LLC
 //

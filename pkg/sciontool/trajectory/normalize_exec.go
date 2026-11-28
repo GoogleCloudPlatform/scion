@@ -97,6 +97,13 @@ type NormalizeExecRequest struct {
 	// duration of the call; callers must copy it if retaining it. Returning a
 	// non-nil error cancels the run (killing the process group) and is
 	// surfaced as Execute's returned error.
+	//
+	// The handler runs synchronously on the stdout reader and applies
+	// backpressure; it must be fast because Timeout bounds the child process,
+	// not the handler, and Execute returns only after the handler completes.
+	// Panics inside OnStdoutLine are recovered, converted into a handler
+	// error that cancels the run (killing the process group), and surfaced
+	// from Execute so a handler panic never crashes the parent process.
 	OnStdoutLine func([]byte) error
 }
 
@@ -142,10 +149,13 @@ type SandboxExecutorConfig struct {
 	// When this mode is active on Linux, NewSandboxExecutor sets
 	// prctl(PR_SET_DUMPABLE, 0) on the parent process (process-wide) so the
 	// same-UID child cannot read /proc/$PPID/{environ,fd,mem}. Note that
-	// non-root mode provides resource limits only, with no filesystem or
-	// identity separation: the child shares the parent's UID, and
+	// non-root mode provides resource limits only, with no filesystem, signal,
+	// or identity separation: the child shares the parent's UID, and
 	// RLIMIT_FSIZE=0 does not prevent unlinking, renaming, or O_TRUNC on
-	// writable job-owned files.
+	// writable job-owned files. Process-group cleanup also only reaches
+	// descendants that stay in the child's process group; a descendant that
+	// calls setsid() or setpgid() leaves the group and is not killed (P7.5
+	// untrusted exporters must add seccomp/cgroup containment).
 	//
 	// Fails closed when geteuid() == 0: a root process can never skip the
 	// credential drop, even if AllowCurrentNonRoot is true.
@@ -222,6 +232,7 @@ type cappedLineWriter struct {
 	exceeded   bool
 	handlerErr error
 	cancelled  bool
+	closed     bool
 	onCancel   func()
 }
 
@@ -238,7 +249,7 @@ func (w *cappedLineWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.exceeded || w.handlerErr != nil {
+	if w.closed || w.exceeded || w.handlerErr != nil {
 		return len(p), nil
 	}
 
@@ -281,7 +292,7 @@ func (w *cappedLineWriter) Write(p []byte) (int, error) {
 			if len(line) > 0 && line[len(line)-1] == '\r' {
 				line = line[:len(line)-1]
 			}
-			err := w.onLine(line)
+			err := w.callOnLine(line)
 			w.buf = w.buf[:0]
 			if err != nil {
 				w.handlerErr = err
@@ -304,6 +315,15 @@ func (w *cappedLineWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (w *cappedLineWriter) callOnLine(line []byte) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("trajectory normalize executor: OnStdoutLine panicked: %v", r)
+		}
+	}()
+	return w.onLine(line)
+}
+
 func (w *cappedLineWriter) triggerCancelLocked() {
 	if w.cancelled {
 		return
@@ -318,13 +338,13 @@ func (w *cappedLineWriter) finalize() ([][]byte, bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if !w.exceeded && w.handlerErr == nil && len(w.buf) > 0 {
+	if !w.closed && !w.exceeded && w.handlerErr == nil && len(w.buf) > 0 {
 		line := w.buf
 		if line[len(line)-1] == '\r' {
 			line = line[:len(line)-1]
 		}
 		if w.onLine != nil {
-			if err := w.onLine(line); err != nil {
+			if err := w.callOnLine(line); err != nil {
 				w.handlerErr = err
 				w.triggerCancelLocked()
 			}
@@ -333,6 +353,7 @@ func (w *cappedLineWriter) finalize() ([][]byte, bool, error) {
 		}
 		w.buf = nil
 	}
+	w.closed = true
 	return w.lines, w.exceeded, w.handlerErr
 }
 
@@ -342,6 +363,7 @@ type cappedBuffer struct {
 	maxBytes  int
 	buf       bytes.Buffer
 	truncated bool
+	closed    bool
 }
 
 func newCappedBuffer(maxBytes int) *cappedBuffer {
@@ -351,6 +373,10 @@ func newCappedBuffer(maxBytes int) *cappedBuffer {
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	if b.closed {
+		return len(p), nil
+	}
 
 	if b.buf.Len() < b.maxBytes {
 		avail := b.maxBytes - b.buf.Len()
@@ -369,6 +395,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 func (b *cappedBuffer) result() ([]byte, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.closed = true
 	if b.buf.Len() == 0 {
 		return nil, b.truncated
 	}

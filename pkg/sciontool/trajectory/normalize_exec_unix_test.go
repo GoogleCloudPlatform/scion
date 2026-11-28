@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -862,6 +863,42 @@ func TestSandboxExecutor_StreamingHandlerErrorCancels(t *testing.T) {
 	assertPIDGone(t, childPID)
 }
 
+func TestSandboxExecutor_StreamingHandlerPanicRecovered(t *testing.T) {
+	e := newTestExecutor(t)
+
+	var childPID int
+	var seen int
+	res, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command: []string{"/bin/sh", "-c", "sleep 30 & echo $!; echo trigger-panic; wait"},
+		Timeout: 10 * time.Second,
+		OnStdoutLine: func(line []byte) error {
+			seen++
+			if seen == 1 {
+				pid, convErr := strconv.Atoi(strings.TrimSpace(string(line)))
+				if convErr != nil || pid <= 0 {
+					return errors.New("bad pid line: " + string(line))
+				}
+				childPID = pid
+				return nil
+			}
+			panic("boom-in-handler")
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "boom-in-handler") {
+		t.Fatalf("Execute err = %v, want recovered panic containing %q", err, "boom-in-handler")
+	}
+	if res == nil {
+		t.Fatal("expected partial result alongside recovered handler panic")
+	}
+	if res.StdoutLines != nil {
+		t.Errorf("expected res.StdoutLines == nil in streaming mode, got %d lines", len(res.StdoutLines))
+	}
+	if childPID <= 0 {
+		t.Fatal("never captured child PID before handler panic")
+	}
+	assertPIDGone(t, childPID)
+}
+
 func TestSandboxExecutor_PerRequestMaxStdoutTotalBytes(t *testing.T) {
 	e := newTestExecutor(t)
 
@@ -939,6 +976,150 @@ func TestSandboxExecutor_PerRequestMaxStdoutTotalBytes(t *testing.T) {
 		}
 		if seen != 1000 {
 			t.Errorf("seen = %d, want 1000", seen)
+		}
+	})
+}
+
+func TestSandboxExecutor_NoNewPrivsLinux(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PR_SET_NO_NEW_PRIVS /proc/self/status check is Linux-only")
+	}
+	e := newTestExecutor(t)
+	res, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command: []string{"/bin/sh", "-c", `grep "^NoNewPrivs:" /proc/self/status`},
+		Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("ExitCode = %d, stderr = %q", res.ExitCode, string(res.Stderr))
+	}
+	if len(res.StdoutLines) != 1 || strings.TrimSpace(string(res.StdoutLines[0])) != "NoNewPrivs:\t1" {
+		t.Fatalf("stdout = %q, want %q", res.StdoutLines, "NoNewPrivs:\t1")
+	}
+}
+
+func TestCappedWriters_NoWritesAfterFinalize(t *testing.T) {
+	t.Run("streaming OnStdoutLine never called after finalize", func(t *testing.T) {
+		var finalized atomic.Bool
+		var afterFinalize atomic.Bool
+		w := newCappedLineWriter(MaxNormalizeStdoutLineBytes, MaxNormalizeStdoutTotalBytes, func(_ []byte) error {
+			if finalized.Load() {
+				afterFinalize.Store(true)
+			}
+			return nil
+		}, nil)
+
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				payload := []byte("line-payload\n")
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						_, _ = w.Write(payload)
+					}
+				}
+			}()
+		}
+
+		time.Sleep(10 * time.Millisecond)
+		_, _, _ = w.finalize()
+		finalized.Store(true)
+		time.Sleep(10 * time.Millisecond)
+		close(stop)
+		wg.Wait()
+
+		if afterFinalize.Load() {
+			t.Fatal("OnStdoutLine was invoked after finalize() returned")
+		}
+	})
+
+	t.Run("buffered lines and stderr buffer immutable after finalize", func(t *testing.T) {
+		w := newCappedLineWriter(MaxNormalizeStdoutLineBytes, MaxNormalizeStdoutTotalBytes, nil, nil)
+		b := newCappedBuffer(MaxNormalizeStderrBytes)
+
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_, _ = w.Write([]byte("buffered\n"))
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_, _ = b.Write([]byte("err-chunk\n"))
+				}
+			}
+		}()
+
+		time.Sleep(10 * time.Millisecond)
+		lines, _, _ := w.finalize()
+		stderr, _ := b.result()
+		wantLines := len(lines)
+		wantStderr := len(stderr)
+
+		time.Sleep(10 * time.Millisecond)
+		close(stop)
+		wg.Wait()
+
+		if len(lines) != wantLines {
+			t.Fatalf("buffered lines mutated after finalize: got %d, want %d", len(lines), wantLines)
+		}
+		if len(stderr) != wantStderr {
+			t.Fatalf("stderr mutated after result: got %d, want %d", len(stderr), wantStderr)
+		}
+	})
+
+	t.Run("live ErrWaitDelay streaming does not invoke handler after Execute returns", func(t *testing.T) {
+		e := newTestExecutor(t)
+		var returned atomic.Bool
+		var calledAfterReturn atomic.Bool
+		var pidVal atomic.Int64
+
+		_, err := e.Execute(context.Background(), NormalizeExecRequest{
+			Command: []string{"/bin/sh", "-c", `(echo $$; while :; do echo late; sleep 0.05; done) &`},
+			Timeout: 10 * time.Second,
+			OnStdoutLine: func(line []byte) error {
+				if returned.Load() {
+					calledAfterReturn.Store(true)
+				}
+				if pidVal.Load() == 0 {
+					if pid, convErr := strconv.Atoi(strings.TrimSpace(string(line))); convErr == nil && pid > 0 {
+						pidVal.Store(int64(pid))
+					}
+				}
+				return nil
+			},
+		})
+		returned.Store(true)
+		if !errors.Is(err, exec.ErrWaitDelay) {
+			t.Fatalf("Execute err = %v, want exec.ErrWaitDelay", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if calledAfterReturn.Load() {
+			t.Fatal("OnStdoutLine was invoked after Execute returned on ErrWaitDelay")
+		}
+		if pid := int(pidVal.Load()); pid > 0 {
+			assertPIDGone(t, pid)
 		}
 	})
 }

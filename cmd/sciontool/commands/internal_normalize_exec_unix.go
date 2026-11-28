@@ -1,4 +1,4 @@
-//go:build unix
+//go:build linux || darwin
 
 // Copyright 2026 Google LLC
 //
@@ -68,6 +68,9 @@ func execWithNormalizeLimits(args []string, asMiB, cpuSeconds int) error {
 		return fmt.Errorf("normalize-exec: envv: %w", err)
 	}
 
+	if err := setNoNewPrivs(); err != nil {
+		return fmt.Errorf("normalize-exec: set PR_SET_NO_NEW_PRIVS: %w", err)
+	}
 	if err := setRlimitClamped(unix.RLIMIT_NOFILE, normalizeExecNoFileLimit, normalizeExecNoFileLimit); err != nil {
 		return fmt.Errorf("normalize-exec: set RLIMIT_NOFILE: %w", err)
 	}
