@@ -173,7 +173,9 @@ func TestValidateUsageRecordLine(t *testing.T) {
 	})
 
 	t.Run("returns zero strippedDims on error", func(t *testing.T) {
-		line := `{"type":"usage_record","hub_id":"evil-hub","project_id":"evil-proj","dedupe_key":"claude:msg_1:req_1","event_ts":"2026-11-28T12:00:00Z","status":"ok","calls":1,"token_status":"not_reported","disallowed":"x"}`
+		// Error occurs after the field-stripping loop ("calls": 0) so both
+		// dimension keys are guaranteed to be visited before failing.
+		line := `{"type":"usage_record","hub_id":"evil-hub","project_id":"evil-proj","dedupe_key":"claude:msg_1:req_1","event_ts":"2026-11-28T12:00:00Z","status":"ok","calls":0,"token_status":"not_reported"}`
 		_, stripped, err := ValidateUsageRecordLine([]byte(line), "claude")
 		if err == nil {
 			t.Fatal("expected error, got nil")
@@ -254,6 +256,28 @@ func TestValidateSessionMetaLine(t *testing.T) {
 		}
 	})
 
+	t.Run("strips case-variant agent.extra scion keys", func(t *testing.T) {
+		line := `{"type":"session_meta","session_id":"sess-2","native_relative_path":".claude/projects/-workspace/sess-2.jsonl","agent":{"name":"claude-code","extra":{"vendor":"anthropic","Scion":{"hub_id":"evil-1"},"SCION":{"project_id":"evil-2","run_id":"evil-3"}}},"is_subagent":true,"parent_session_id":"sess-1"}`
+		meta, stripped, err := ValidateSessionMetaLine([]byte(line), "claude")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if stripped != 3 {
+			t.Fatalf("stripped = %d, want 3", stripped)
+		}
+		for k := range meta.Agent.Extra {
+			if strings.EqualFold(k, "scion") {
+				t.Fatalf("case-variant scion key %q was not stripped", k)
+			}
+		}
+		if meta.Agent.Extra["vendor"] != "anthropic" {
+			t.Fatalf("non-scion agent.extra key lost: %+v", meta.Agent.Extra)
+		}
+		if !meta.IsSubagent || meta.ParentSessionID == nil || *meta.ParentSessionID != "sess-1" {
+			t.Fatalf("unexpected subagent fields: is_subagent=%v parent=%v", meta.IsSubagent, meta.ParentSessionID)
+		}
+	})
+
 	t.Run("error cases", func(t *testing.T) {
 		oversizedStats := `{"type":"session_meta","session_id":"s","native_relative_path":".claude/projects/-w/s.jsonl","agent":{"name":"claude"},"stats":{"pad":"` + strings.Repeat("a", MaxSessionMetaStatsBytes) + `"}}`
 		cases := []struct {
@@ -269,6 +293,10 @@ func TestValidateSessionMetaLine(t *testing.T) {
 			{"missing agent", "claude", `{"type":"session_meta","session_id":"s","native_relative_path":".claude/projects/-w/s.jsonl"}`},
 			{"missing agent name", "claude", `{"type":"session_meta","session_id":"s","native_relative_path":".claude/projects/-w/s.jsonl","agent":{"version":"1"}}`},
 			{"disallowed agent field", "claude", `{"type":"session_meta","session_id":"s","native_relative_path":".claude/projects/-w/s.jsonl","agent":{"name":"claude","prompt":"leak"}}`},
+			{"non-subagent with parent_session_id", "claude", `{"type":"session_meta","session_id":"s","native_relative_path":".claude/projects/-w/s.jsonl","agent":{"name":"claude"},"is_subagent":false,"parent_session_id":"parent-1"}`},
+			{"subagent missing parent_session_id", "claude", `{"type":"session_meta","session_id":"s","native_relative_path":".claude/projects/-w/s.jsonl","agent":{"name":"claude"},"is_subagent":true}`},
+			{"subagent null parent_session_id", "claude", `{"type":"session_meta","session_id":"s","native_relative_path":".claude/projects/-w/s.jsonl","agent":{"name":"claude"},"is_subagent":true,"parent_session_id":null}`},
+			{"subagent empty parent_session_id", "claude", `{"type":"session_meta","session_id":"s","native_relative_path":".claude/projects/-w/s.jsonl","agent":{"name":"claude"},"is_subagent":true,"parent_session_id":""}`},
 			{"oversized stats", "claude", oversizedStats},
 			{"stats not object", "claude", `{"type":"session_meta","session_id":"s","native_relative_path":".claude/projects/-w/s.jsonl","agent":{"name":"claude"},"stats":[1,2]}`},
 			{"trailing garbage", "claude", `{"type":"session_meta","session_id":"s","native_relative_path":".claude/projects/-w/s.jsonl","agent":{"name":"claude"}} xyz`},

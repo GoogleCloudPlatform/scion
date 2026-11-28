@@ -657,6 +657,12 @@ func ValidateSessionMetaLine(line []byte, harness string) (SessionMeta, int, err
 		}
 		parentSessionID = &p
 	}
+	if !isSubagent && parentSessionID != nil {
+		return SessionMeta{}, 0, errors.New("session_meta: parent_session_id must be null when is_subagent is false")
+	}
+	if isSubagent && (parentSessionID == nil || *parentSessionID == "") {
+		return SessionMeta{}, 0, errors.New("session_meta: parent_session_id is required when is_subagent is true")
+	}
 
 	var stats map[string]any
 	if statsRaw, has := rawObj["stats"]; has && !isJSONNull(statsRaw) {
@@ -715,15 +721,18 @@ func validateSessionMetaAgent(agentRaw []byte) (ATIFAgent, int, error) {
 		if err != nil {
 			return ATIFAgent{}, 0, fmt.Errorf("agent.extra: %w", err)
 		}
-		if scionRaw, hasScion := extraObj["scion"]; hasScion {
+		for k, scionRaw := range extraObj {
+			if !strings.EqualFold(k, "scion") {
+				continue
+			}
 			if !isJSONNull(scionRaw) {
 				scionObj, err := decodeJSONObjectStrict(scionRaw)
 				if err != nil {
-					return ATIFAgent{}, 0, fmt.Errorf("agent.extra.scion: %w", err)
+					return ATIFAgent{}, 0, fmt.Errorf("agent.extra.%s: %w", k, err)
 				}
-				strippedScion = len(scionObj)
+				strippedScion += len(scionObj)
 			}
-			delete(extraObj, "scion")
+			delete(extraObj, k)
 		}
 		if len(extraObj) > 0 {
 			extra = make(map[string]any, len(extraObj))
