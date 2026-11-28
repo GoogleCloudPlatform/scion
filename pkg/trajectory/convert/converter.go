@@ -1,0 +1,101 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package convert defines the whole-run, streaming, deterministic converter
+// interface for transforming L0 native harness transcripts into Track 2 L1
+// usage records, ATIF-v1.8 steps, and session metadata.
+//
+// Isolation invariant (AC8): this package and its subpackages must never be
+// imported by pkg/hub or pkg/runtimebroker.
+package convert
+
+import (
+	"context"
+	"io"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
+)
+
+// Record type constants matching contract v1 §2 JSONL framing.
+const (
+	RecordTypeUsage       = "usage_record"
+	RecordTypeATIFStep    = "atif_step"
+	RecordTypeSessionMeta = "session_meta"
+)
+
+// File represents a single L0 native transcript file streamed in byte order.
+type File struct {
+	// NativeRelativePath is the home-relative path (e.g.
+	// ".claude/projects/-workspace/<uuid>.jsonl").
+	NativeRelativePath string
+	// Generation is the L0 file generation ordinal (0-based).
+	Generation int
+	// Reader streams the file's full content in byte order.
+	Reader io.Reader
+	// EndOffset is the optional end byte offset in the native file. When <= 0,
+	// callers may derive the offset from bytes read.
+	EndOffset int64
+}
+
+// Input holds the whole-run inputs passed to a Converter.
+type Input struct {
+	Files          []File
+	HarnessVersion string
+	RunID          string
+	AgentID        string
+}
+
+// ParseErrorStats summarizes malformed or skipped lines encountered while
+// parsing a session.
+type ParseErrorStats struct {
+	Count      int    `json:"count"`
+	FirstError string `json:"first_error,omitempty"`
+}
+
+// SessionMeta carries per-session metadata emitted by a Converter.
+type SessionMeta struct {
+	SessionID          string           `json:"session_id"`
+	NativeRelativePath string           `json:"native_relative_path"`
+	Agent              atifv18.Agent    `json:"agent"`
+	IsSubagent         bool             `json:"is_subagent"`
+	ParentSessionID    *string          `json:"parent_session_id"`
+	Stats              map[string]any   `json:"stats,omitempty"`
+	ParseError         *ParseErrorStats `json:"parse_error,omitempty"`
+}
+
+// Record is one streamed output record from a Converter.
+type Record struct {
+	// Type is one of RecordTypeUsage, RecordTypeATIFStep, or RecordTypeSessionMeta.
+	Type string
+	// Usage is populated when Type == RecordTypeUsage.
+	Usage *telemetrycontract.UsageRecordInput
+	// SessionID identifies the session for Type == RecordTypeATIFStep.
+	SessionID string
+	// ATIFStep is populated when Type == RecordTypeATIFStep.
+	ATIFStep *atifv18.Step
+	// SessionMeta is populated when Type == RecordTypeSessionMeta.
+	SessionMeta *SessionMeta
+}
+
+// Converter transforms a run's native L0 transcript files into canonical L1
+// usage records, ATIF-v1.8 steps, and session metadata.
+//
+// Implementations must be whole-run, stateless, streaming (bounded memory),
+// and deterministic (identical inputs produce byte-identical outputs).
+type Converter interface {
+	Harness() string
+	ParserVersion() string
+	Convert(ctx context.Context, in Input, emit func(Record) error) error
+}

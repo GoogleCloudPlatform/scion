@@ -1,0 +1,186 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "sess-alpha",
+  "agent": {
+    "name": "claude-code",
+    "version": "2.1.296",
+    "model_name": "claude-sonnet-4-6",
+    "extra": {
+      "scion": {
+        "parser_version": "claude-1"
+      }
+    }
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-11-28T10:00:00Z",
+      "source": "user",
+      "message": "Inspect workspace layout.",
+      "extra": {
+        "scion": {
+          "scion_input_channel": "unknown"
+        }
+      }
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-11-28T10:00:01Z",
+      "source": "agent",
+      "model_name": "claude-sonnet-4-6",
+      "message": "Running ls tool.",
+      "reasoning_content": "Checking directory contents first.",
+      "tool_calls": [
+        {
+          "tool_call_id": "toolu_01LS",
+          "function_name": "Bash",
+          "arguments": {
+            "command": "ls -la"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "toolu_01LS",
+            "content": "README.md\ngo.mod"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 225,
+        "completion_tokens": 45,
+        "cached_tokens": 80,
+        "cost_usd": 0.0025,
+        "extra": {
+          "scion": {
+            "cache_read": 80,
+            "cache_write": 25,
+            "cache_write_1h": 20,
+            "dedupe_key": "claude:msg_01A:req_01ALPHA001",
+            "input": 120,
+            "input_derivation": "reported",
+            "native_request_id": "rid1:6c0be8c6f1b5f2494d2819f2e983630156107643a982394ec0a4e194d858eab5",
+            "output": 45,
+            "service_tier": "fast",
+            "token_status": "reported"
+          }
+        }
+      },
+      "llm_call_count": 1
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-11-28T10:00:06Z",
+      "source": "agent",
+      "model_name": "claude-sonnet-4-6",
+      "message": "Summarized after advisor check.",
+      "metrics": {
+        "prompt_tokens": 245,
+        "completion_tokens": 60,
+        "cached_tokens": 40,
+        "cost_usd": 0.0045,
+        "extra": {
+          "scion": {
+            "cache_read": 40,
+            "cache_write": 5,
+            "dedupe_key": "claude:msg_02ITER:req_01ITER001:iter:1",
+            "input": 200,
+            "input_derivation": "reported",
+            "native_request_id": "rid1:fd088f6ab47149dc46b4a3016db01f35e3b9877fd58e6a44b3aa581b39e40fbb",
+            "output": 60,
+            "token_status": "reported"
+          }
+        }
+      },
+      "llm_call_count": 2,
+      "extra": {
+        "stop_reason": "end_turn"
+      }
+    },
+    {
+      "step_id": 4,
+      "timestamp": "2026-11-28T10:00:07Z",
+      "source": "system",
+      "message": "Compacted earlier directory listing.",
+      "is_copied_context": true
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 530,
+    "total_completion_tokens": 117,
+    "total_cached_tokens": 130,
+    "total_cost_usd": 0.0075,
+    "total_steps": 6
+  },
+  "subagent_trajectories": [
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "sess-alpha:subagent:sub01",
+      "trajectory_id": "sess-alpha:subagent:sub01",
+      "agent": {
+        "name": "claude-code",
+        "version": "2.1.296",
+        "model_name": "claude-haiku-4-5",
+        "extra": {
+          "scion": {
+            "parser_version": "claude-1"
+          }
+        }
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "timestamp": "2026-11-28T10:00:04.5Z",
+          "source": "user",
+          "message": "Check go.mod module path.",
+          "extra": {
+            "agent_id": "sub01",
+            "is_sidechain": true,
+            "scion": {
+              "scion_input_channel": "unknown"
+            }
+          }
+        },
+        {
+          "step_id": 2,
+          "timestamp": "2026-11-28T10:00:05Z",
+          "source": "agent",
+          "model_name": "claude-haiku-4-5",
+          "message": "Module path verified.",
+          "metrics": {
+            "prompt_tokens": 60,
+            "completion_tokens": 12,
+            "cached_tokens": 10,
+            "cost_usd": 0.0005,
+            "extra": {
+              "scion": {
+                "cache_read": 10,
+                "cache_write": 0,
+                "dedupe_key": "claude:msg_sub1:req_01SUB001",
+                "input": 50,
+                "input_derivation": "reported",
+                "native_request_id": "rid1:2cc73aacb3b3f5a1242cbe55e8a96b45a723553259c926d905f0b426e7b8d2ab",
+                "output": 12,
+                "token_status": "reported"
+              }
+            }
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "agent_id": "sub01",
+            "is_sidechain": true,
+            "stop_reason": "end_turn"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 60,
+        "total_completion_tokens": 12,
+        "total_cached_tokens": 10,
+        "total_cost_usd": 0.0005,
+        "total_steps": 2
+      }
+    }
+  ]
+}
