@@ -312,7 +312,7 @@ func prepareConduitSSH(r sshHostKeyReporter, enabled bool, ptyUser conduit.PTYUs
 	cancel()
 	if err != nil {
 		log.Info("Conduit: SSH host key report continues in the background (%v)", err)
-		go reportSSHHostKey(r, key)
+		go reportSSHHostKeyWithTimeout(r, key, reportSSHHostKeyTimeout)
 	}
 	return ssh
 }
@@ -322,7 +322,11 @@ func prepareConduitSSH(r sshHostKeyReporter, enabled bool, ptyUser conduit.PTYUs
 // sshHostKey. The reported host key is bound to the reporting agent's
 // current run. A failure is logged and otherwise ignored.
 func reportSSHHostKey(r sshHostKeyReporter, publicKey string) {
-	ctx, cancel := context.WithTimeout(context.Background(), reportSSHHostKeyTimeout)
+	reportSSHHostKeyWithTimeout(r, publicKey, reportSSHHostKeyTimeout)
+}
+
+func reportSSHHostKeyWithTimeout(r sshHostKeyReporter, publicKey string, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if err := r.ReportSSHHostKey(ctx, publicKey); err != nil {
 		log.Warn("Conduit: SSH host key not reported: %v", err)
