@@ -1564,11 +1564,23 @@ func checkContainerWalkBound(v ref.Val, b *formatBudget, depth int) {
 	case types.Bytes:
 		b.chargeBytes(int64(len(c)))
 	case *celObjectVal:
-		fields := c.obj.ObjectFields()
-		b.chargeElems(int64(len(fields)))
-		for k := range fields {
-			b.chargeBytes(int64(len(k)))
-			checkContainerWalkBound(c.Get(types.String(k)), b, depth+1)
+		if c.declared != nil {
+			for _, fn := range c.declared.fieldNames {
+				raw, present := c.obj.ObjectField(fn)
+				if !present || isAbsentRawValue(raw) {
+					continue
+				}
+				b.chargeElems(1)
+				b.chargeBytes(int64(len(fn)))
+				checkContainerWalkBound(c.adapter.NativeToValue(raw), b, depth+1)
+			}
+		} else {
+			fields := c.visibleFields()
+			b.chargeElems(int64(len(fields)))
+			for k := range fields {
+				b.chargeBytes(int64(len(k)))
+				checkContainerWalkBound(c.Get(types.String(k)), b, depth+1)
+			}
 		}
 	case traits.Lister:
 		szVal, ok := c.Size().(types.Int)

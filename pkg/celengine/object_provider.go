@@ -225,6 +225,17 @@ func isNilObjectValue(ov ObjectValue) bool {
 	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
 
+func isAbsentRawValue(raw any) bool {
+	if raw == nil {
+		return true
+	}
+	if ov, ok := raw.(ObjectValue); ok && isNilObjectValue(ov) {
+		return true
+	}
+	rv := reflect.ValueOf(raw)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
+}
+
 // --- celObjectVal: ref.Val + traits.Indexer + traits.FieldTester ---
 
 type celObjectVal struct {
@@ -245,8 +256,43 @@ func (v *celObjectVal) Type() ref.Type {
 	return v.celType
 }
 
+// visibleFields returns a map view of present, non-nil, DECLARED fields only
+// (recursively filtering nested declared objects). Undeclared fields are never
+// exposed via Value() or ConvertToNative().
+func (v *celObjectVal) visibleFields() map[string]any {
+	if v.declared != nil {
+		out := make(map[string]any, len(v.declared.fieldNames))
+		for _, fn := range v.declared.fieldNames {
+			raw, present := v.obj.ObjectField(fn)
+			if !present || isAbsentRawValue(raw) {
+				continue
+			}
+			out[fn] = v.visibleFieldValue(raw)
+		}
+		return out
+	}
+	rawFields := v.obj.ObjectFields()
+	out := make(map[string]any, len(rawFields))
+	for k, raw := range rawFields {
+		if isAbsentRawValue(raw) {
+			continue
+		}
+		out[k] = v.visibleFieldValue(raw)
+	}
+	return out
+}
+
+func (v *celObjectVal) visibleFieldValue(raw any) any {
+	if ov, ok := raw.(ObjectValue); ok && !isNilObjectValue(ov) {
+		if adapted, ok := v.adapter.NativeToValue(ov).(*celObjectVal); ok {
+			return adapted.visibleFields()
+		}
+	}
+	return raw
+}
+
 func (v *celObjectVal) Value() any {
-	return v.obj.ObjectFields()
+	return v.visibleFields()
 }
 
 func (v *celObjectVal) Equal(other ref.Val) ref.Val {
@@ -257,8 +303,29 @@ func (v *celObjectVal) Equal(other ref.Val) ref.Val {
 	if v.typeName != o.typeName {
 		return types.False
 	}
-	vf := v.obj.ObjectFields()
-	of := o.obj.ObjectFields()
+	if v.declared != nil {
+		for _, fn := range v.declared.fieldNames {
+			lRaw, lPres := v.obj.ObjectField(fn)
+			rRaw, rPres := o.obj.ObjectField(fn)
+			lHas := lPres && !isAbsentRawValue(lRaw)
+			rHas := rPres && !isAbsentRawValue(rRaw)
+			if lHas != rHas {
+				return types.False
+			}
+			if !lHas {
+				continue
+			}
+			lv := v.adapter.NativeToValue(lRaw)
+			rv := o.adapter.NativeToValue(rRaw)
+			eq := lv.Equal(rv)
+			if eq != types.True {
+				return eq
+			}
+		}
+		return types.True
+	}
+	vf := v.visibleFields()
+	of := o.visibleFields()
 	if len(vf) != len(of) {
 		return types.False
 	}
@@ -283,7 +350,7 @@ var (
 
 func (v *celObjectVal) ConvertToNative(typeDesc reflect.Type) (any, error) {
 	if typeDesc == mapStringAnyType || typeDesc == anyInterfaceType {
-		return v.obj.ObjectFields(), nil
+		return v.visibleFields(), nil
 	}
 	return nil, fmt.Errorf("unsupported native conversion from %s to %v", v.typeName, typeDesc)
 }
@@ -300,7 +367,8 @@ func (v *celObjectVal) ConvertToType(typeValue ref.Type) ref.Val {
 }
 
 // IsSet implements traits.FieldTester for CEL has() macro evaluation.
-// Returns true iff field is declared on the object type AND present at runtime.
+// Returns true iff field is declared on the object type AND present with a
+// non-nil value at runtime.
 func (v *celObjectVal) IsSet(field ref.Val) ref.Val {
 	name, ok := field.(types.String)
 	if !ok {
@@ -312,16 +380,17 @@ func (v *celObjectVal) IsSet(field ref.Val) ref.Val {
 			return types.False
 		}
 	}
-	if _, present := v.obj.ObjectField(fn); present {
-		return types.True
+	raw, present := v.obj.ObjectField(fn)
+	if !present || isAbsentRawValue(raw) {
+		return types.False
 	}
-	return types.False
+	return types.True
 }
 
 // Get implements traits.Indexer for CEL field selection.
-// Present fields return their adapted value; absent (or undeclared) fields
-// return a "no such field" error classified as ReasonMissingInput — never a
-// zero value.
+// Present non-nil fields return their adapted value; absent, nil, or
+// undeclared fields return a "no such field" error classified as
+// ReasonMissingInput — never a zero value or null.
 func (v *celObjectVal) Get(index ref.Val) ref.Val {
 	name, ok := index.(types.String)
 	if !ok {
@@ -334,7 +403,7 @@ func (v *celObjectVal) Get(index ref.Val) ref.Val {
 		}
 	}
 	raw, present := v.obj.ObjectField(fn)
-	if !present {
+	if !present || isAbsentRawValue(raw) {
 		return types.NewErr("no such field: %s", fn)
 	}
 	return v.adapter.NativeToValue(raw)

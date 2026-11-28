@@ -517,13 +517,18 @@ func (e *Engine) classifyCheckIssues(parsed *cel.Ast, iss *cel.Issues, kind Kind
 		}
 	}
 
+	var path string
+	if strings.HasPrefix(msg, "undefined field '") || strings.HasPrefix(msg, "undeclared reference to '") {
+		path = extractExprPath(parsed, first.ExprID)
+	}
+
 	return &CompileError{
 		Line:     line,
 		Column:   col,
 		Message:  msg,
 		Kind:     kind.Name,
 		Category: cat,
-		Path:     extractExprPath(parsed, first.ExprID),
+		Path:     path,
 	}
 }
 

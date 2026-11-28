@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -43,16 +44,28 @@ type Object struct {
 var _ celengine.ObjectValue = (*Object)(nil)
 
 // NewObject constructs an immutable declared-object runtime value. Only present
-// fields should be included in fields; nil or omitted keys are absent.
+// fields are stored; untyped nil values and typed-nil pointers (such as
+// (*Object)(nil)) are treated as absent and omitted.
 func NewObject(typeName string, fields map[string]any) *Object {
 	copied := make(map[string]any, len(fields))
 	for k, v := range fields {
+		if isNilFieldValue(v) {
+			continue
+		}
 		copied[k] = cloneObjectFieldValue(v)
 	}
 	return &Object{
 		typeName: typeName,
 		fields:   copied,
 	}
+}
+
+func isNilFieldValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
 
 // TypeName returns the declared CEL object type name (e.g. "policy_a2a.End").
@@ -72,7 +85,9 @@ func (o *Object) Has(name string) bool {
 	return ok
 }
 
-// Get returns the value of field name if present on o.
+// Get returns the value of field name if present on o. Immutable nested
+// *Object values are returned directly without deep-cloning; mutable Go maps
+// and slices are copied so callers cannot mutate o through returned values.
 func (o *Object) Get(name string) (any, bool) {
 	if o == nil {
 		return nil, false
@@ -81,7 +96,7 @@ func (o *Object) Get(name string) (any, bool) {
 	if !ok {
 		return nil, false
 	}
-	return cloneObjectFieldValue(v), true
+	return safeReturnFieldValue(v), true
 }
 
 // ObjectTypeName implements celengine.ObjectValue.
@@ -89,9 +104,43 @@ func (o *Object) ObjectTypeName() string {
 	return o.TypeName()
 }
 
-// ObjectField implements celengine.ObjectValue.
+// ObjectField implements celengine.ObjectValue. Returns the stored value
+// directly without cloning (Object is immutable and CEL does not mutate
+// maps or slices).
 func (o *Object) ObjectField(name string) (any, bool) {
-	return o.Get(name)
+	if o == nil {
+		return nil, false
+	}
+	v, ok := o.fields[name]
+	return v, ok
+}
+
+func safeReturnFieldValue(v any) any {
+	switch x := v.(type) {
+	case *Object:
+		// *Object is immutable; return directly without deep-cloning its subtree.
+		return x
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, mv := range x {
+			out[k] = safeReturnFieldValue(mv)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(x))
+		maps.Copy(out, x)
+		return out
+	case []string:
+		return slices.Clone(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = safeReturnFieldValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // ObjectFields implements celengine.ObjectValue, returning a map view of
@@ -228,14 +277,24 @@ func TypeSet(scope Scope) []celengine.ObjectTypeDecl {
 }
 
 func typeSetForRoots(scope Scope, roots []string) []celengine.ObjectTypeDecl {
+	decls, err := typeSetForFields(scope, Schema.Fields, roots)
+	if err != nil {
+		panic(err)
+	}
+	return decls
+}
+
+func typeSetForFields(scope Scope, schemaFields []Field, roots []string) ([]celengine.ObjectTypeDecl, error) {
 	if !scope.Valid() || scope == ScopeLegacyPolicyV1 {
-		return nil
+		return nil, nil
 	}
 
-	// Collect object paths under the requested roots that are statically visible
-	// in scope (excluding content-only fields).
+	// Collect each object path and its own visible direct child fields first,
+	// then assert structural equality whenever two paths share a scoped type
+	// name (R3 design §3.1: structural dedupe only, never silent unioning).
 	pathToType := make(map[string]string)
-	declsByName := make(map[string]map[string]celengine.Type)
+	fieldsByPath := make(map[string]map[string]celengine.Type)
+	var objectPaths []string
 
 	matchesRoot := func(path string) bool {
 		for _, r := range roots {
@@ -247,7 +306,7 @@ func typeSetForRoots(scope Scope, roots []string) []celengine.ObjectTypeDecl {
 	}
 
 	// First pass: register every visible object path and its scoped type name.
-	for _, f := range Schema.Fields {
+	for _, f := range schemaFields {
 		if !matchesRoot(f.Path) {
 			continue
 		}
@@ -257,14 +316,13 @@ func typeSetForRoots(scope Scope, roots []string) []celengine.ObjectTypeDecl {
 		if f.Type.Kind == CELKindObject {
 			scopedName := ScopedTypeName(scope, f.Type.ObjectName)
 			pathToType[f.Path] = scopedName
-			if _, exists := declsByName[scopedName]; !exists {
-				declsByName[scopedName] = make(map[string]celengine.Type)
-			}
+			fieldsByPath[f.Path] = make(map[string]celengine.Type)
+			objectPaths = append(objectPaths, f.Path)
 		}
 	}
 
-	// Second pass: attach each visible direct child field to its parent object type.
-	for _, f := range Schema.Fields {
+	// Second pass: attach each visible direct child field to its parent path.
+	for _, f := range schemaFields {
 		if !matchesRoot(f.Path) {
 			continue
 		}
@@ -277,11 +335,23 @@ func typeSetForRoots(scope Scope, roots []string) []celengine.ObjectTypeDecl {
 		}
 		parentPath := f.Path[:dot]
 		fieldName := f.Path[dot+1:]
-		parentType, ok := pathToType[parentPath]
-		if !ok {
+		if parentFields, ok := fieldsByPath[parentPath]; ok {
+			parentFields[fieldName] = f.Type.toScopedCELType(scope)
+		}
+	}
+
+	// Third pass: deduplicate by scoped type name ONLY when structurally equal.
+	declsByName := make(map[string]map[string]celengine.Type, len(objectPaths))
+	for _, path := range objectPaths {
+		scopedName := pathToType[path]
+		fields := fieldsByPath[path]
+		if existing, dup := declsByName[scopedName]; dup {
+			if !maps.EqualFunc(existing, fields, func(a, b celengine.Type) bool { return a.Equal(b) }) {
+				return nil, fmt.Errorf("rulefacts: conflicting field sets for scoped type %q at path %q", scopedName, path)
+			}
 			continue
 		}
-		declsByName[parentType][fieldName] = f.Type.toScopedCELType(scope)
+		declsByName[scopedName] = fields
 	}
 
 	out := make([]celengine.ObjectTypeDecl, 0, len(declsByName))
@@ -294,7 +364,7 @@ func typeSetForRoots(scope Scope, roots []string) []celengine.ObjectTypeDecl {
 	slices.SortFunc(out, func(a, b celengine.ObjectTypeDecl) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
-	return out
+	return out, nil
 }
 
 // FormatCompileError enriches a celengine.CompileError when the failing path

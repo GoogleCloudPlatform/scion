@@ -17,6 +17,7 @@ package celengine_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"testing"
 
@@ -336,4 +337,227 @@ func TestLegacyEnvsUnchanged(t *testing.T) {
 	b, err := res.Bool()
 	require.NoError(t, err)
 	assert.True(t, b)
+}
+
+// TestObject_NilRawFieldIsAbsent pins R1 defence-in-depth at the celengine
+// boundary: even if an ObjectValue implementation returns (nil, true) or a
+// typed-nil pointer for a declared field, IsSet returns false and Get returns
+// ReasonMissingInput — never null.
+func TestObject_NilRawFieldIsAbsent(t *testing.T) {
+	eng := newTestObjectEngine(t)
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+
+	objWithNils := &testObjectVal{
+		typeName: "policy_a2a.Sample",
+		fields: map[string]any{
+			"str":    nil,
+			"nested": (*testObjectVal)(nil),
+		},
+	}
+	act := map[string]any{"obj": objWithNils}
+
+	for _, expr := range []string{`has(obj.str)`, `has(obj.nested)`} {
+		prog, err := eng.Compile(expr, boolKind)
+		require.NoError(t, err, expr)
+		res, _, err := prog.Eval(context.Background(), act)
+		require.NoError(t, err, expr)
+		b, err := res.Bool()
+		require.NoError(t, err)
+		assert.False(t, b, "nil raw field must report has()==false for %s", expr)
+	}
+
+	for _, expr := range []string{
+		`obj.str == ""`,
+		`string(obj.str) == "null"`,
+		`obj.nested.id == ""`,
+		`has(obj.nested.id)`,
+	} {
+		prog, err := eng.Compile(expr, boolKind)
+		require.NoError(t, err, expr)
+		res, _, err := prog.Eval(context.Background(), act)
+		require.Error(t, err, "nil raw field must fail with missing_input for %s", expr)
+		assert.Nil(t, res)
+		var evalErr *celengine.EvalError
+		require.ErrorAs(t, err, &evalErr)
+		assert.Equal(t, celengine.ReasonMissingInput, evalErr.Reason, expr)
+	}
+}
+
+// TestObject_BoundsWalkChargedOnEqualityAndIn pins O1 (defeats M7): equality
+// and `in` over declared objects charge the full nested container walk against
+// the cost tracker and hit ReasonCostLimit on large nested maps.
+func TestObject_BoundsWalkChargedOnEqualityAndIn(t *testing.T) {
+	eng := newTestObjectEngine(t)
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+
+	makeLabels := func(n int, valPad string) map[string]string {
+		m := make(map[string]string, n)
+		for i := range n {
+			m[fmt.Sprintf("key_%05d", i)] = fmt.Sprintf("val_%05d_%s", i, valPad)
+		}
+		return m
+	}
+
+	// 1. Medium map: object equality/`in` must cost at least as much as bare map equality.
+	medLabelsA := makeLabels(200, "pad")
+	medLabelsB := makeLabels(200, "pad")
+	medA := &testObjectVal{typeName: "policy_a2a.Sample", fields: map[string]any{"str": "x", "labels": medLabelsA}}
+	medB := &testObjectVal{typeName: "policy_a2a.Sample", fields: map[string]any{"str": "x", "labels": medLabelsB}}
+
+	mapEqProg, err := eng.Compile(`obj.labels == other.labels`, boolKind)
+	require.NoError(t, err)
+	_, mapStats, err := mapEqProg.Eval(context.Background(), map[string]any{"obj": medA, "other": medB})
+	require.NoError(t, err)
+
+	objEqProg, err := eng.Compile(`obj == other`, boolKind)
+	require.NoError(t, err)
+	_, objEqStats, err := objEqProg.Eval(context.Background(), map[string]any{"obj": medA, "other": medB})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, objEqStats.Cost, mapStats.Cost, "object equality must charge at least as much as bare map equality")
+
+	objInProg, err := eng.Compile(`obj in [other]`, boolKind)
+	require.NoError(t, err)
+	_, objInStats, err := objInProg.Eval(context.Background(), map[string]any{"obj": medA, "other": medB})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, objInStats.Cost, mapStats.Cost, "object `in` must charge at least as much as bare map equality")
+
+	// 2. Large map: object equality and `in` must hit ReasonCostLimit under DefaultLimits.
+	valPad := string(make([]byte, 128))
+	bigLabelsA := makeLabels(10_000, valPad)
+	bigLabelsB := makeLabels(10_000, valPad)
+	bigA := &testObjectVal{typeName: "policy_a2a.Sample", fields: map[string]any{"str": "x", "labels": bigLabelsA}}
+	bigB := &testObjectVal{typeName: "policy_a2a.Sample", fields: map[string]any{"str": "x", "labels": bigLabelsB}}
+
+	for _, tc := range []struct {
+		name string
+		prog celengine.Program
+	}{
+		{name: "equality", prog: objEqProg},
+		{name: "in_list", prog: objInProg},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, err := tc.prog.Eval(context.Background(), map[string]any{"obj": bigA, "other": bigB})
+			require.Error(t, err)
+			assert.Nil(t, res)
+			var evalErr *celengine.EvalError
+			require.ErrorAs(t, err, &evalErr)
+			assert.Equal(t, celengine.ReasonCostLimit, evalErr.Reason)
+		})
+	}
+}
+
+// TestObject_NestedInListAndMapActivations pins O2 (defeats M11): declared
+// objects nested inside []any and map[string]any activations adapt through
+// objectTypeAdapter so list equality, map equality, and field access work.
+func TestObject_NestedInListAndMapActivations(t *testing.T) {
+	env := celengine.Environment{
+		Name:    "test_nested_containers",
+		Version: 1,
+		Types: []celengine.ObjectTypeDecl{
+			{
+				Name: "policy_a2a.Sample",
+				Fields: map[string]celengine.Type{
+					"str": celengine.String(),
+					"num": celengine.Int(),
+				},
+			},
+		},
+		Variables: []celengine.Variable{
+			{Name: "sender", Type: celengine.Object("policy_a2a.Sample")},
+			{Name: "recipient", Type: celengine.Object("policy_a2a.Sample")},
+			{Name: "ends", Type: celengine.List(celengine.Object("policy_a2a.Sample"))},
+			{Name: "bag", Type: celengine.Map(celengine.String(), celengine.Dyn())},
+		},
+		Macros: celengine.MacrosStandard,
+	}
+	eng, err := celengine.New(env, celengine.DefaultLimits(), celengine.DefaultCacheConfig())
+	require.NoError(t, err)
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+
+	sender := &testObjectVal{typeName: "policy_a2a.Sample", fields: map[string]any{"str": "alice"}}
+	recipient := &testObjectVal{typeName: "policy_a2a.Sample", fields: map[string]any{"str": "bob"}}
+	act := map[string]any{
+		"sender":    sender,
+		"recipient": recipient,
+		"ends":      []any{sender, recipient},
+		"bag":       map[string]any{"s": sender, "r": recipient},
+	}
+
+	cases := []struct {
+		expr string
+		want bool
+	}{
+		{expr: `ends == [recipient, sender]`, want: false},
+		{expr: `ends == [sender, recipient]`, want: true},
+		{expr: `ends[0].str == "alice" && ends[1].str == "bob"`, want: true},
+		{expr: `bag["s"] == sender && bag["s"] != recipient`, want: true},
+		{expr: `bag["s"].str == "alice" && !has(bag["s"].num)`, want: true},
+	}
+	for _, tc := range cases {
+		prog, err := eng.Compile(tc.expr, boolKind)
+		require.NoError(t, err, tc.expr)
+		res, _, err := prog.Eval(context.Background(), act)
+		require.NoError(t, err, tc.expr)
+		b, err := res.Bool()
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, b, tc.expr)
+	}
+
+	// Absent field on an object inside map[string]any still yields missing_input.
+	prog, err := eng.Compile(`bag["s"].num == 0`, boolKind)
+	require.NoError(t, err)
+	_, _, err = prog.Eval(context.Background(), act)
+	var evalErr *celengine.EvalError
+	require.ErrorAs(t, err, &evalErr)
+	assert.Equal(t, celengine.ReasonMissingInput, evalErr.Reason)
+}
+
+// TestObject_UndeclaredFieldsIgnoredByEqualAndBounds pins O6: undeclared fields
+// carried by an ObjectValue must not affect equality or the bounds walk.
+func TestObject_UndeclaredFieldsIgnoredByEqualAndBounds(t *testing.T) {
+	eng := newTestObjectEngine(t)
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+
+	hugeUndeclared := make(map[string]string, 20_000)
+	for i := range 20_000 {
+		hugeUndeclared[fmt.Sprintf("u_%05d", i)] = "hidden"
+	}
+
+	clean := &testObjectVal{
+		typeName: "policy_a2a.Sample",
+		fields:   map[string]any{"str": "same"},
+	}
+	withUndeclared := &testObjectVal{
+		typeName: "policy_a2a.Sample",
+		fields: map[string]any{
+			"str":             "same",
+			"secret":          "invisible-value",
+			"huge_undeclared": hugeUndeclared,
+		},
+	}
+
+	prog, err := eng.Compile(`obj == other`, boolKind)
+	require.NoError(t, err)
+	res, _, err := prog.Eval(context.Background(), map[string]any{
+		"obj":   clean,
+		"other": withUndeclared,
+	})
+	require.NoError(t, err, "undeclared fields must not trigger cost_limit or affect equality")
+	b, err := res.Bool()
+	require.NoError(t, err)
+	assert.True(t, b, "objects with identical declared fields must compare equal despite undeclared fields")
+}
+
+// TestCompileError_PathOnlyForFieldAndIdentIssues pins N1: CompileError.Path
+// is populated only for undefined-field and undeclared-reference issues, not
+// for unrelated type/overload errors located on an identifier.
+func TestCompileError_PathOnlyForFieldAndIdentIssues(t *testing.T) {
+	eng := newTestObjectEngine(t)
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+
+	_, err := eng.Compile(`"%s".format([obj]) == ""`, boolKind)
+	require.Error(t, err)
+	var ce *celengine.CompileError
+	require.ErrorAs(t, err, &ce)
+	assert.Empty(t, ce.Path, "non-field/non-ident error must not populate CompileError.Path")
 }
