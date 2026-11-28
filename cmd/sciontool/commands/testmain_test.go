@@ -44,6 +44,10 @@ var sandboxHomeDir string
 // running this process, not group- or world-writable.
 var realHomeDir string
 
+// postTestMainScionEnv snapshots every SCION_* env var still set right after
+// TestMain finishes scrubbing and configuring the sandbox, before m.Run().
+var postTestMainScionEnv map[string]string
+
 // resolveRealGoCaches finds this machine's real GOCACHE, GOMODCACHE and
 // GOPATH before TestMain redirects HOME and XDG_CACHE_HOME to a throwaway
 // directory, and exports them explicitly so any child `go` process this
@@ -188,8 +192,26 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 
-	// The log level variables are cleared so tests that read agent.log do
-	// not depend on the caller's SCION_LOG_LEVEL / SCION_DEBUG.
+	// Scrub every ambient SCION_* variable from the host/agent container
+	// (including SCION_HARNESS, SCION_HARNESS_READY,
+	// SCION_HARNESS_DELIVERY_DISABLED, SCION_LAUNCH_ID,
+	// SCION_USAGE_HUB_INGEST, SCION_USAGE_SOURCE, SCION_MODEL, telemetry and
+	// metadata settings), preserving only explicit test-runner/helper controls.
+	for _, entry := range os.Environ() {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || !strings.HasPrefix(key, "SCION_") {
+			continue
+		}
+		if key == "SCION_INTEGRATION_TEST" ||
+			key == skipRootfsFixupEnv ||
+			strings.HasPrefix(key, "SCION_TEST_") {
+			continue
+		}
+		_ = os.Unsetenv(key)
+	}
+
+	// Clear remaining non-SCION_* ambient variables (plus explicit lists as
+	// defense in depth).
 	envVarsToClear := append(testutil.HubEnvKeys(),
 		"SCION_HOST_UID", "SCION_HOST_GID", "SCION_KEEPID_UID",
 		"SCION_METADATA_MODE", "SCION_METADATA_PORT", "SCION_METADATA_BIND_ADDRESS",
@@ -274,6 +296,13 @@ func TestMain(m *testing.M) {
 	// privateRootTmpDir var. Point it at this throwaway directory via the
 	// exported test seam instead of the real, root-owned "/run/scion/tmp".
 	restorePrivateRootTmpDir := substrate.SetPrivateRootTmpDirForTest(filepath.Join(privateTmpBase, "run", "scion", "tmp"))
+
+	postTestMainScionEnv = make(map[string]string)
+	for _, entry := range os.Environ() {
+		if key, val, ok := strings.Cut(entry, "="); ok && strings.HasPrefix(key, "SCION_") {
+			postTestMainScionEnv[key] = val
+		}
+	}
 
 	code := m.Run()
 	restoreTokenHome()
@@ -454,5 +483,43 @@ func TestRemoveSandboxHome_DoesNotTouchSymlinkTargetsOutsideTree(t *testing.T) {
 	}
 	if string(raw) != "do not touch" {
 		t.Errorf("the symlink target %s content changed to %q", outsideFile, raw)
+	}
+}
+
+// TestHermetic_AmbientScionEnvCleared pins that TestMain scrubs ambient
+// SCION_* variables (such as harness-predicate, launch-ID, and usage-ingest
+// variables set by agent containers) while pointing SCION_WORKSPACE_PATH at
+// the per-binary sandbox home.
+func TestHermetic_AmbientScionEnvCleared(t *testing.T) {
+	if postTestMainScionEnv == nil {
+		t.Fatal("postTestMainScionEnv was not captured by TestMain")
+	}
+	for key, val := range postTestMainScionEnv {
+		if key == "SCION_WORKSPACE_PATH" {
+			want := filepath.Join(sandboxHomeDir, "workspace")
+			if val != want {
+				t.Errorf("SCION_WORKSPACE_PATH = %q, want %q", val, want)
+			}
+			continue
+		}
+		if key == "SCION_INTEGRATION_TEST" ||
+			key == skipRootfsFixupEnv ||
+			strings.HasPrefix(key, "SCION_TEST_") {
+			continue
+		}
+		t.Errorf("ambient %s is set after TestMain scrub; TestMain must clear it", key)
+	}
+	for _, key := range []string{
+		"SCION_HARNESS",
+		"SCION_HARNESS_READY",
+		"SCION_HARNESS_DELIVERY_DISABLED",
+		"SCION_LAUNCH_ID",
+		"SCION_USAGE_HUB_INGEST",
+		"SCION_USAGE_SOURCE",
+		"SCION_MODEL",
+	} {
+		if _, set := postTestMainScionEnv[key]; set {
+			t.Errorf("%s is set after TestMain scrub; TestMain must clear it", key)
+		}
 	}
 }

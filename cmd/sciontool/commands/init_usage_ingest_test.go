@@ -245,6 +245,8 @@ func TestProbeAndConfigureUsageIngest_Transient503Then200(t *testing.T) {
 	})
 
 	t.Run("init retry recovers from 503 then 200", func(t *testing.T) {
+		t.Setenv(hub.EnvLaunchID, "")
+		t.Setenv(telemetry.EnvUsageHubIngest, "")
 		var calls int
 		var mu sync.Mutex
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -287,6 +289,8 @@ func TestProbeAndConfigureUsageIngest_Transient503Then200(t *testing.T) {
 	})
 
 	t.Run("Hub-only negative after init retries stays off Hub ledger with no heartbeats", func(t *testing.T) {
+		t.Setenv(hub.EnvLaunchID, "")
+		t.Setenv(telemetry.EnvUsageHubIngest, "")
 		var mu sync.Mutex
 		var probeCalls int
 		var ingestCalls int
