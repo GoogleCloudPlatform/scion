@@ -82,6 +82,7 @@ var agentAllowed = map[string]bool{
 	"suspend":                     true,
 	"unexpose":                    true, // acts only as the calling agent (ptone/scion#4728)
 	"usage":                       true, // own project or own agent usage; Hub enforces scope (ptone/scion#9239)
+	"usage.budgets":               true, // own project token budgets; Hub enforces scope (ptone/scion#9240); usage.budgets.override is deliberately absent (human/admin only)
 	"version":                     true,
 	"whoami":                      true,
 	"global-flags":                true,
