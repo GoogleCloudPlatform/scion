@@ -175,12 +175,17 @@ func TestConversationLifecycle_DeleteDM_AuthzMatrix(t *testing.T) {
 	// Turn experiment ON for remaining checks.
 	enableConversationLifecycleExperiment(t, srv, true)
 
-	// 2. Agent principal -> 403 forbidden (D3: human-only).
+	// 2. Real minted agent JWT -> 403 forbidden (D3: human-only guard) and conversation stays live.
+	agentTok, err := srv.GenerateAgentToken(agent.ID, agent.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
 	agentReq := httptest.NewRequest(http.MethodDelete, "/api/v1/conversations/"+conv.ID, nil)
-	agentReq = agentReq.WithContext(contextWithIdentity(agentReq.Context(), newTestAgentIdentity(agent.ID, agent.ProjectID, nil)))
+	agentReq.Header.Set("Authorization", "Bearer "+agentTok)
 	rec = httptest.NewRecorder()
-	srv.mux.ServeHTTP(rec, agentReq)
+	srv.Handler().ServeHTTP(rec, agentReq)
 	assert.Equal(t, http.StatusForbidden, rec.Code, "agent principal must get 403")
+	stillLive, err := s.GetConversation(ctx, conv.ID)
+	require.NoError(t, err, "conversation must remain live after agent 403")
+	assert.Equal(t, conv.ID, stillLive.ID)
 
 	// 3. Non-participant user -> 404.
 	rec = doRequestAsUser(t, srv, bob, http.MethodDelete, "/api/v1/conversations/"+conv.ID, nil)
@@ -567,4 +572,85 @@ func TestConversationLifecycle_DeleteDM_AgentMessageMintsFreshConversation(t *te
 	require.NoError(t, err)
 	require.Len(t, dms, 1)
 	assert.Equal(t, dmKey, dms[0].ConversationKey)
+}
+
+// TestConversationLifecycle_SendDeleteRaceCosmeticOutcome documents the known
+// send-vs-delete race from design §3.2: an in-flight send resolves the old
+// conversation ID before DELETE commits, then CreateMessage lands in the
+// tombstoned conversation and UpsertDM re-adds the registry rows. The racy
+// message stays invisible (eligible for Phase B), and the next real send mints
+// a fresh conversation whose history contains only the new message.
+func TestConversationLifecycle_SendDeleteRaceCosmeticOutcome(t *testing.T) {
+	ctx := context.Background()
+	srv, s, wcs, db, alice, _, project, agent, _ := setupLifecycleHub(t)
+	enableConversationLifecycleExperiment(t, srv, true)
+
+	dmKey := makeDMKey(agent.ID, alice.ID)
+	oldConv := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", dmKey, "user", alice.ID, "agent", agent.ID)
+
+	// 1. In-flight send has already resolved oldConv.ID before DELETE commits.
+	resolvedConvID := oldConv.ID
+
+	// 2. Concurrent DELETE commits: tombstones oldConv and clears webchat_dm.
+	rec := doRequestAsUser(t, srv, alice, http.MethodDelete, "/api/v1/conversations/"+oldConv.ID, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	// 3. The in-flight send finishes writing its message into the tombstoned
+	// conversation and re-registers the DM row (cosmetic outcome).
+	racyMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		Sender:         "user:" + alice.Email,
+		SenderID:       alice.ID,
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "in-flight message racing delete",
+		Type:           "chat",
+		Channel:        "web",
+		ThreadID:       dmKey,
+		ConversationID: resolvedConvID,
+		DispatchState:  store.MessageDispatchDispatched,
+	}
+	require.NoError(t, s.CreateMessage(ctx, racyMsg))
+	require.NoError(t, wcs.UpsertDM(ctx, WebChatDM{
+		ConversationKey: dmKey,
+		ParticipantID:   alice.ID,
+		PeerID:          agent.ID,
+		PeerKind:        "agent",
+		LastMessageID:   racyMsg.ID,
+		LastActivityAt:  time.Now().UTC(),
+	}))
+
+	// Old conversation remains tombstoned (GET -> 404); racy message sits on it
+	// in DB (for Phase B purge), and the DM registry row was re-added.
+	rec = doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/conversations/"+oldConv.ID, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	var racyRowCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE id = ? AND conversation_id = ?`, racyMsg.ID, oldConv.ID).Scan(&racyRowCount))
+	assert.Equal(t, 1, racyRowCount)
+
+	dms, err := wcs.ListDMs(ctx, alice.ID)
+	require.NoError(t, err)
+	require.Len(t, dms, 1)
+
+	// 4. The next real send mints a fresh conversation ID and shows only the new
+	// message, never the racy message from the tombstoned conversation.
+	rec = doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/chat/conversations/"+dmKey+"/messages", map[string]string{
+		"content": "next message after race",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	newConv, err := s.GetConversationByExternalRef(ctx, "native", dmKey)
+	require.NoError(t, err)
+	assert.NotEqual(t, oldConv.ID, newConv.ID)
+
+	rec = doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/conversations/"+newConv.ID+"/messages", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var msgList struct {
+		Items []store.Message `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &msgList))
+	require.Len(t, msgList.Items, 1)
+	assert.Equal(t, "next message after race", msgList.Items[0].Msg)
 }

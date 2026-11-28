@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 func testSoftDeleteDMParity(t *testing.T, wcs WebChatStore, db *sql.DB, isPostgres bool) {
@@ -118,7 +119,7 @@ func testSoftDeleteDMParity(t *testing.T, wcs WebChatStore, db *sql.DB, isPostgr
 
 	// 1. Predicate that does NOT match (cutoff older than last_activity_at) -> ErrLifecycleSkipped and rollback.
 	tooOldCutoff := oldActivity.Add(-time.Hour)
-	gotID, err := wcs.SoftDeleteDM(ctx, dmKey, &tooOldCutoff)
+	gotID, err := wcs.SoftDeleteDM(ctx, dmKey, convID, &tooOldCutoff)
 	require.ErrorIs(t, err, ErrLifecycleSkipped)
 	assert.Empty(t, gotID)
 
@@ -134,7 +135,7 @@ func testSoftDeleteDMParity(t *testing.T, wcs WebChatStore, db *sql.DB, isPostgr
 
 	// 2. Predicate that DOES match (cutoff newer than last_activity_at) -> soft-deleted.
 	matchingCutoff := oldActivity.Add(time.Hour)
-	gotID, err = wcs.SoftDeleteDM(ctx, dmKey, &matchingCutoff)
+	gotID, err = wcs.SoftDeleteDM(ctx, dmKey, convID, &matchingCutoff)
 	require.NoError(t, err)
 	assert.Equal(t, convID, gotID)
 
@@ -173,7 +174,40 @@ func testSoftDeleteDMParity(t *testing.T, wcs WebChatStore, db *sql.DB, isPostgr
 	require.NoError(t, db.QueryRowContext(ctx, rebind(`SELECT COUNT(*) FROM webchat_mention WHERE conversation_key = ?`), dmKey).Scan(&mentionCount))
 	assert.Zero(t, mentionCount)
 
-	// 3. Legacy DM (registry rows only, no live conversation row):
+	// 3. Stale-ID race guard: convID is tombstoned; mint conv2 for the same dmKey
+	// with fresh webchat_dm rows, then call SoftDeleteDM addressed to convID.
+	// It must return store.ErrNotFound and leave conv2 and its registry intact.
+	conv2ID := uuid.NewString()
+	insertConv(conv2ID, "native", dmKey, now)
+	require.NoError(t, wcs.UpsertDM(ctx, WebChatDM{
+		ConversationKey: dmKey,
+		ParticipantID:   userA,
+		PeerID:          agentA,
+		PeerKind:        "agent",
+		LastActivityAt:  now,
+	}))
+	require.NoError(t, wcs.UpsertDM(ctx, WebChatDM{
+		ConversationKey: dmKey,
+		ParticipantID:   agentA,
+		PeerID:          userA,
+		PeerKind:        "user",
+		LastActivityAt:  now,
+	}))
+	staleGotID, err := wcs.SoftDeleteDM(ctx, dmKey, convID, nil)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	assert.Empty(t, staleGotID)
+
+	var conv2DeletedAt sql.NullTime
+	require.NoError(t, db.QueryRowContext(ctx, rebind(`SELECT deleted_at FROM conversations WHERE id = ?`), conv2ID).Scan(&conv2DeletedAt))
+	assert.False(t, conv2DeletedAt.Valid, "fresh conv2 must remain live when delete targets tombstoned conv1")
+	dms, err = wcs.ListDMs(ctx, userA)
+	require.NoError(t, err)
+	assert.Len(t, dms, 2, "conv2 webchat_dm row must remain intact")
+	agentDMs, err = wcs.ListDMs(ctx, agentA)
+	require.NoError(t, err)
+	assert.Len(t, agentDMs, 1, "agent's conv2 webchat_dm row must remain intact")
+
+	// 4. Legacy DM (registry rows only, no live conversation row):
 	legacyKey := fmt.Sprintf("dm:agent:%s:user:%s", uuid.NewString(), userA)
 	require.NoError(t, wcs.UpsertDM(ctx, WebChatDM{
 		ConversationKey: legacyKey,
@@ -183,15 +217,15 @@ func testSoftDeleteDMParity(t *testing.T, wcs WebChatStore, db *sql.DB, isPostgr
 		LastActivityAt:  oldActivity,
 	}))
 	// With predicate -> ErrLifecycleSkipped (no live conversation matched).
-	_, err = wcs.SoftDeleteDM(ctx, legacyKey, &matchingCutoff)
+	_, err = wcs.SoftDeleteDM(ctx, legacyKey, "", &matchingCutoff)
 	require.ErrorIs(t, err, ErrLifecycleSkipped)
-	// Without predicate -> clears registry and returns "".
-	gotID, err = wcs.SoftDeleteDM(ctx, legacyKey, nil)
+	// Without predicate or expectConvID -> clears registry and returns "".
+	gotID, err = wcs.SoftDeleteDM(ctx, legacyKey, "", nil)
 	require.NoError(t, err)
 	assert.Empty(t, gotID)
 	dms, err = wcs.ListDMs(ctx, userA)
 	require.NoError(t, err)
-	assert.Len(t, dms, 1)
+	assert.Len(t, dms, 2)
 }
 
 func TestSoftDeleteDM_SQLite(t *testing.T) {

@@ -2364,30 +2364,31 @@ func (s *pgWebChatStore) UpdateThreadID(ctx context.Context, oldThreadID, newThr
 	return int(n), nil
 }
 
-// hasTable reports whether the named table exists in the store's current schema.
-func (s *pgWebChatStore) hasTable(ctx context.Context, name string) (bool, string, error) {
-	qualified, err := s.table(ctx, name)
-	if err != nil {
-		return false, "", err
-	}
-	var reg sql.NullString
-	if err := s.db.QueryRowContext(ctx, `SELECT to_regclass($1)`, qualified).Scan(&reg); err != nil {
-		return false, "", fmt.Errorf("webchat store: check table %s: %w", name, err)
-	}
-	return reg.Valid && reg.String != "", qualified, nil
-}
-
 // SoftDeleteDM atomically soft-deletes a native DM's live conversation row,
 // removes its thread-group membership, and clears its webchat_dm,
 // webchat_read_state, and webchat_mention rows.
-func (s *pgWebChatStore) SoftDeleteDM(ctx context.Context, dmKey string, inactiveBefore *time.Time) (string, error) {
-	hasConv, conversationsTable, err := s.hasTable(ctx, "conversations")
+func (s *pgWebChatStore) SoftDeleteDM(ctx context.Context, dmKey, expectConvID string, inactiveBefore *time.Time) (string, error) {
+	hasConv, err := s.tableExists(ctx, "conversations")
 	if err != nil {
 		return "", err
 	}
-	hasTGM, tgmTable, err := s.hasTable(ctx, "thread_group_members")
+	var conversationsTable string
+	if hasConv {
+		conversationsTable, err = s.table(ctx, "conversations")
+		if err != nil {
+			return "", err
+		}
+	}
+	hasTGM, err := s.tableExists(ctx, "thread_group_members")
 	if err != nil {
 		return "", err
+	}
+	var tgmTable string
+	if hasTGM {
+		tgmTable, err = s.table(ctx, "thread_group_members")
+		if err != nil {
+			return "", err
+		}
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -2400,11 +2401,20 @@ func (s *pgWebChatStore) SoftDeleteDM(ctx context.Context, dmKey string, inactiv
 	if hasConv {
 		var id string
 		var lastActivity sql.NullTime
-		err := tx.QueryRowContext(ctx,
-			`SELECT id::text, last_activity_at FROM `+conversationsTable+`
-			  WHERE surface = 'native' AND external_ref = $1 AND deleted_at IS NULL
-			  FOR UPDATE`,
-			dmKey).Scan(&id, &lastActivity)
+		var err error
+		if expectConvID != "" {
+			err = tx.QueryRowContext(ctx,
+				`SELECT id::text, last_activity_at FROM `+conversationsTable+`
+				  WHERE id = $1::uuid AND surface = 'native' AND external_ref = $2 AND deleted_at IS NULL
+				  FOR UPDATE`,
+				expectConvID, dmKey).Scan(&id, &lastActivity)
+		} else {
+			err = tx.QueryRowContext(ctx,
+				`SELECT id::text, last_activity_at FROM `+conversationsTable+`
+				  WHERE surface = 'native' AND external_ref = $1 AND deleted_at IS NULL
+				  FOR UPDATE`,
+				dmKey).Scan(&id, &lastActivity)
+		}
 		switch {
 		case err == nil:
 			if inactiveBefore != nil {
@@ -2419,19 +2429,32 @@ func (s *pgWebChatStore) SoftDeleteDM(ctx context.Context, dmKey string, inactiv
 			if err != nil {
 				return "", fmt.Errorf("webchat store: soft-delete DM conversation: %w", err)
 			}
-			if n, _ := res.RowsAffected(); n == 0 && inactiveBefore != nil {
-				return "", ErrLifecycleSkipped
+			if n, _ := res.RowsAffected(); n == 0 {
+				if expectConvID != "" {
+					return "", store.ErrNotFound
+				}
+				if inactiveBefore != nil {
+					return "", ErrLifecycleSkipped
+				}
 			}
 			convID = id
 		case errors.Is(err, sql.ErrNoRows):
+			if expectConvID != "" {
+				return "", store.ErrNotFound
+			}
 			if inactiveBefore != nil {
 				return "", ErrLifecycleSkipped
 			}
 		default:
 			return "", fmt.Errorf("webchat store: soft-delete DM lookup: %w", err)
 		}
-	} else if inactiveBefore != nil {
-		return "", ErrLifecycleSkipped
+	} else {
+		if expectConvID != "" {
+			return "", store.ErrNotFound
+		}
+		if inactiveBefore != nil {
+			return "", ErrLifecycleSkipped
+		}
 	}
 
 	if convID != "" && hasTGM {

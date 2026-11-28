@@ -291,13 +291,20 @@ type WebChatStore interface {
 	// (when present), removes its thread-group membership, and clears its
 	// webchat_dm, webchat_read_state, and webchat_mention rows.
 	//
-	// If inactiveBefore is non-nil, the delete only proceeds when a live native
-	// conversation row exists with last_activity_at < *inactiveBefore; otherwise
-	// the transaction rolls back and ErrLifecycleSkipped is returned.
+	// If expectConvID is non-empty, only the live native conversation row with
+	// that exact ID is tombstoned; if no live row matches (for example, a
+	// concurrent delete already tombstoned it and a new message minted a fresh
+	// conversation for the same key), the transaction rolls back and
+	// store.ErrNotFound is returned without touching webchat_dm or the new row.
+	//
+	// If inactiveBefore is non-nil, the delete only proceeds when the live native
+	// conversation row has last_activity_at < *inactiveBefore; otherwise the
+	// transaction rolls back and ErrLifecycleSkipped is returned.
 	//
 	// A pre-conversation legacy DM with registry rows but no conversation row
-	// (when inactiveBefore is nil) still clears the registry and returns "".
-	SoftDeleteDM(ctx context.Context, dmKey string, inactiveBefore *time.Time) (convID string, err error)
+	// (when expectConvID == "" and inactiveBefore == nil) still clears the
+	// registry and returns "".
+	SoftDeleteDM(ctx context.Context, dmKey, expectConvID string, inactiveBefore *time.Time) (convID string, err error)
 
 	// MigrateReadState re-keys all webchat_read_state rows from oldKey to newKey.
 	// Uses UPDATE rather than DELETE+INSERT to preserve pinned/muted flags.
@@ -3023,7 +3030,7 @@ func parseSQLiteTimestamp(v any) (time.Time, bool) {
 // SoftDeleteDM atomically soft-deletes a native DM's live conversation row,
 // removes its thread-group membership, and clears its webchat_dm,
 // webchat_read_state, and webchat_mention rows.
-func (s *sqliteWebChatStore) SoftDeleteDM(ctx context.Context, dmKey string, inactiveBefore *time.Time) (string, error) {
+func (s *sqliteWebChatStore) SoftDeleteDM(ctx context.Context, dmKey, expectConvID string, inactiveBefore *time.Time) (string, error) {
 	// Check for optional Ent tables BEFORE starting the transaction to avoid
 	// ambient pool access inside the tx (INVARIANT U-TX-1).
 	hasConv := s.hasTable("conversations")
@@ -3039,11 +3046,20 @@ func (s *sqliteWebChatStore) SoftDeleteDM(ctx context.Context, dmKey string, ina
 	if hasConv {
 		var id string
 		var rawLastActivity any
-		err := tx.QueryRowContext(ctx,
-			`SELECT id, last_activity_at FROM conversations
-			  WHERE surface = 'native' AND external_ref = ? AND deleted_at IS NULL
-			  LIMIT 1`,
-			dmKey).Scan(&id, &rawLastActivity)
+		var err error
+		if expectConvID != "" {
+			err = tx.QueryRowContext(ctx,
+				`SELECT id, last_activity_at FROM conversations
+				  WHERE id = ? AND surface = 'native' AND external_ref = ? AND deleted_at IS NULL
+				  LIMIT 1`,
+				expectConvID, dmKey).Scan(&id, &rawLastActivity)
+		} else {
+			err = tx.QueryRowContext(ctx,
+				`SELECT id, last_activity_at FROM conversations
+				  WHERE surface = 'native' AND external_ref = ? AND deleted_at IS NULL
+				  LIMIT 1`,
+				dmKey).Scan(&id, &rawLastActivity)
+		}
 		switch {
 		case err == nil:
 			if inactiveBefore != nil {
@@ -3059,19 +3075,32 @@ func (s *sqliteWebChatStore) SoftDeleteDM(ctx context.Context, dmKey string, ina
 			if err != nil {
 				return "", fmt.Errorf("webchat store: soft-delete DM conversation: %w", err)
 			}
-			if n, _ := res.RowsAffected(); n == 0 && inactiveBefore != nil {
-				return "", ErrLifecycleSkipped
+			if n, _ := res.RowsAffected(); n == 0 {
+				if expectConvID != "" {
+					return "", store.ErrNotFound
+				}
+				if inactiveBefore != nil {
+					return "", ErrLifecycleSkipped
+				}
 			}
 			convID = id
 		case errors.Is(err, sql.ErrNoRows):
+			if expectConvID != "" {
+				return "", store.ErrNotFound
+			}
 			if inactiveBefore != nil {
 				return "", ErrLifecycleSkipped
 			}
 		default:
 			return "", fmt.Errorf("webchat store: soft-delete DM lookup: %w", err)
 		}
-	} else if inactiveBefore != nil {
-		return "", ErrLifecycleSkipped
+	} else {
+		if expectConvID != "" {
+			return "", store.ErrNotFound
+		}
+		if inactiveBefore != nil {
+			return "", ErrLifecycleSkipped
+		}
 	}
 
 	if convID != "" && hasTGM {

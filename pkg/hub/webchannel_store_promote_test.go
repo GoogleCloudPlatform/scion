@@ -314,7 +314,7 @@ func TestSoftDeleteDM_LegacyRegistryOnly(t *testing.T) {
 	require.Len(t, dms, 1)
 
 	// SoftDeleteDM with nil predicate clears registry and returns "".
-	convID, err := store.SoftDeleteDM(ctx, dmKey, nil)
+	convID, err := store.SoftDeleteDM(ctx, dmKey, "", nil)
 	require.NoError(t, err)
 	require.Empty(t, convID)
 

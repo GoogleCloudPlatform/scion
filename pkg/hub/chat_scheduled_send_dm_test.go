@@ -257,7 +257,7 @@ func TestScheduledSend_DMDelete_DeletesScheduled(t *testing.T) {
 	key := scheduledDMKey(t, "agent", f.agent.ID, "user", f.bob.ID)
 	sm := f.scheduleIn(t, f.bob, key, "doomed dm")
 	topic := f.schedule(t, f.bob, "topic survives", time.Now().Add(time.Hour))
-	_, err := f.wcs.SoftDeleteDM(context.Background(), key, nil)
+	_, err := f.wcs.SoftDeleteDM(context.Background(), key, "", nil)
 	require.NoError(t, err)
 	f.srv.deleteScheduledMessagesOfConversation(context.Background(), key)
 	got, err := f.sms.GetScheduledMessage(context.Background(), f.bob.ID, sm.ID)

@@ -475,7 +475,7 @@ func TestMessageStarStore_SQLite_DeleteDMClearsStars(t *testing.T) {
 	_, _, err := stars.AddMessageStar(ctx, "user-uuid-1", StarTarget{MessageID: "msg-2",
 		Selector: StarSelector{ConversationKey: dmKey, Channel: "web", ThreadID: dmKey}})
 	require.NoError(t, err)
-	_, err = wcs.SoftDeleteDM(ctx, dmKey, nil)
+	_, err = wcs.SoftDeleteDM(ctx, dmKey, "", nil)
 	require.NoError(t, err)
 	n, err := stars.DeleteMessageStarsForConversation(ctx, dmKey)
 	require.NoError(t, err)

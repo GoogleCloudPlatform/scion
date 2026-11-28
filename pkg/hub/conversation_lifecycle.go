@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -95,6 +96,10 @@ func (l *conversationLifecycle) Delete(w http.ResponseWriter, r *http.Request, i
 
 	// 6. Action check: for DMs, canonical participation was already verified in step 3.
 	if err := l.deleteNativeDM(ctx, conv.ExternalRef, conv.ID, nil); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Conversation")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete conversation", nil)
 		return
 	}
@@ -141,28 +146,28 @@ func (l *conversationLifecycle) authorizeTokenConversationWrite(w http.ResponseW
 
 // deleteNativeDM soft-deletes a native DM conversation in the webchat store and
 // runs post-commit cleanup (scheduled messages, stars, and live lifecycle event).
-func (l *conversationLifecycle) deleteNativeDM(ctx context.Context, dmKey, fallbackConvID string, inactiveBefore *time.Time) error {
+func (l *conversationLifecycle) deleteNativeDM(ctx context.Context, dmKey, expectConvID string, inactiveBefore *time.Time) error {
 	l.s.mu.RLock()
 	wcs := l.s.webChatStore
 	l.s.mu.RUnlock()
 	if wcs == nil {
 		// Fallback when webchat store is not initialized (e.g. minimal hub tests):
 		// still soft-delete the Ent conversation row.
-		if fallbackConvID != "" {
-			if err := l.s.store.DeleteConversation(ctx, fallbackConvID); err != nil {
+		if expectConvID != "" {
+			if err := l.s.store.DeleteConversation(ctx, expectConvID); err != nil {
 				return err
 			}
-			l.s.events.PublishChatDMLifecycleEvent(ctx, dmKey, "deleted", fallbackConvID)
+			l.s.events.PublishChatDMLifecycleEvent(ctx, dmKey, "deleted", expectConvID)
 		}
 		return nil
 	}
 
-	deletedConvID, err := wcs.SoftDeleteDM(ctx, dmKey, inactiveBefore)
+	deletedConvID, err := wcs.SoftDeleteDM(ctx, dmKey, expectConvID, inactiveBefore)
 	if err != nil {
 		return err
 	}
 	if deletedConvID == "" {
-		deletedConvID = fallbackConvID
+		deletedConvID = expectConvID
 	}
 
 	// Best-effort post-commit side effects (logged on error).
