@@ -48,6 +48,7 @@ func TestHoldOrDispatchCallSites(t *testing.T) {
 		"notifications.go:dispatchToAgent:dispatchWithBrokerRetry":                              "status/inbox notification fan-out (has its own notification_sweep retry); no store.Message row",
 		"notification_sweep.go:retryDispatch:dispatchWithBrokerRetry":                           "notification fan-out retry; no store.Message row",
 		"reconcile.go:deliverMessage:dispatchMarkedAgentMessage":                                "dead code seam (ptone/scion#7949); never invoked in production",
+		"token_budget_breach.go:sendSuspendNotices:DispatchAgentMessage":                        "ephemeral hub-authored token budget exhaustion grace-period notice; no store.Message row",
 	}
 
 	hubDir := findHubDir(t)
