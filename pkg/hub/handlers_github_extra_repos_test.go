@@ -21,9 +21,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -300,18 +303,21 @@ func TestGitHubExtraRepos_AuthzMatrixAndExperimentGate(t *testing.T) {
 	path := "/api/v1/projects/" + f.project.ID + "/github-extra-repos"
 	emptyVer := store.HashGitHubExtraRepos(nil)
 
-	// 1. Experiment OFF (default): routes return 404, read model omits extra_repos,
+	// 1. Experiment OFF (default): routes return 404 BEFORE authz (even for a
+	// project viewer who lacks project.update), read model omits extra_repos,
 	// and mint refuses with ErrExtraReposDisabled.
-	rec := doRequestAsUser(t, f.srv, f.hubAdmin, http.MethodPut, path, map[string]any{
-		"repos":            []string{"acme/lib-a"},
-		"expected_version": emptyVer,
-	})
-	assert.Equal(t, http.StatusNotFound, rec.Code)
+	for _, actor := range []*store.User{f.hubAdmin, f.projectView} {
+		rec := doRequestAsUser(t, f.srv, actor, http.MethodPut, path, map[string]any{
+			"repos":            []string{"acme/lib-a"},
+			"expected_version": emptyVer,
+		})
+		assert.Equal(t, http.StatusNotFound, rec.Code, "experiment off must return 404 before authz for %s", actor.ID)
 
-	rec = doRequestAsUser(t, f.srv, f.hubAdmin, http.MethodDelete, path, nil)
-	assert.Equal(t, http.StatusNotFound, rec.Code)
+		rec = doRequestAsUser(t, f.srv, actor, http.MethodDelete, path, nil)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "experiment off must return 404 before authz for %s", actor.ID)
+	}
 
-	rec = doRequestAsUser(t, f.srv, f.projectAdmin, http.MethodGet, "/api/v1/projects/"+f.project.ID+"/github", nil)
+	rec := doRequestAsUser(t, f.srv, f.projectAdmin, http.MethodGet, "/api/v1/projects/"+f.project.ID+"/github", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	var raw map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
@@ -408,6 +414,19 @@ func TestGitHubExtraRepos_AuthzMatrixAndExperimentGate(t *testing.T) {
 	primaryTok, _, primaryErr := f.srv.mintGitHubAppToken(ctx, reloaded)
 	require.NoError(t, primaryErr)
 	assert.NotEmpty(t, primaryTok)
+
+	// 5. Unknown/unrecognised policy values set directly on config must fail
+	// closed on MintGitHubAppExtraReadToken (defence in depth).
+	mintsBefore := f.fakeGH.mintCount()
+	for _, badPolicy := range []string{"OFF", "unknown_policy", "all"} {
+		f.srv.mu.Lock()
+		f.srv.config.GitHubAppConfig.ExtraReposPolicy = badPolicy
+		f.srv.mu.Unlock()
+
+		_, _, _, err := f.srv.MintGitHubAppExtraReadToken(ctx, reloaded)
+		assert.ErrorIs(t, err, ErrExtraReposDisabled, "unrecognised policy %q must fail closed", badPolicy)
+	}
+	assert.Equal(t, mintsBefore, f.fakeGH.mintCount(), "unrecognised policy must never contact GitHub")
 }
 
 func TestGitHubExtraRepos_ValidationAndCASConflict(t *testing.T) {
@@ -591,13 +610,36 @@ func TestGitHubExtraRepos_NeverInEnvOrDisk(t *testing.T) {
 	}
 
 	// Verify agent GitHub token delivery only mints/delivers the primary repo token,
-	// never the extra-read token.
+	// never the extra-read token, and that neither logs nor mutation audit records
+	// contain the minted extra-read token.
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	f.srv.githubTokenCache.invalidateProject(proj.ID)
+	extraTok2, _, _, err := f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	require.NoError(t, err)
+	require.NotEmpty(t, extraTok2)
+	assert.NotContains(t, logBuf.String(), extraTok2, "extra-read token must never be logged")
+
+	auditRecs, _, err := f.st.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: mutationTypeProjectGitHubExtraReposUpdate,
+		TargetID:     proj.ID,
+	})
+	require.NoError(t, err)
+	for _, rec := range auditRecs {
+		assert.NotContains(t, rec.BeforeSummary, extraTok)
+		assert.NotContains(t, rec.AfterSummary, extraTok)
+		assert.NotContains(t, rec.AfterSummary, extraTok2)
+	}
+
 	agent := &store.Agent{
 		ID:        tid("er-agent"),
 		Slug:      tid("er-agent"),
 		Name:      "er-agent",
 		ProjectID: proj.ID,
-		OwnerID:   f.hubAdmin.ID,
+		OwnerID:   f.projectAdmin.ID,
 	}
 	require.NoError(t, f.st.CreateAgent(ctx, agent))
 
@@ -609,8 +651,32 @@ func TestGitHubExtraRepos_NeverInEnvOrDisk(t *testing.T) {
 	envClassifications := map[string]api.EnvKind{}
 	_, _, ownAppTok := disp.deliverGitHubToken(ctx, agent, envMap, &envClassifications, nil, nil, "create")
 	assert.NotEqual(t, extraTok, ownAppTok, "deliverGitHubToken must never deliver the extra-read token")
+	assert.NotEqual(t, extraTok2, ownAppTok, "deliverGitHubToken must never deliver the extra-read token")
 	for k, v := range envMap {
 		assert.NotEqual(t, extraTok, v, "extra-read token must never be delivered in env key %s", k)
+		assert.NotEqual(t, extraTok2, v, "extra-read token must never be delivered in env key %s", k)
+	}
+
+	// Structural caller-census: MintGitHubAppExtraReadToken must only be
+	// referenced in its definition file and the HTTP refresh-token handler so
+	// no launch/env/file delivery path can silently start calling it.
+	entries, err := os.ReadDir(".")
+	require.NoError(t, err)
+	allowedCallFiles := map[string]bool{
+		"handlers_github_extra_repos.go": true,
+		"handlers_agent_messaging.go":    true,
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(".", name))
+		require.NoError(t, readErr)
+		if strings.Contains(string(data), "MintGitHubAppExtraReadToken") {
+			assert.True(t, allowedCallFiles[name],
+				"unexpected production reference to MintGitHubAppExtraReadToken in %s (extra-read tokens are HTTP-only)", name)
+		}
 	}
 }
 
@@ -691,6 +757,28 @@ func TestGitHubExtraRepos_RefreshTokenScope(t *testing.T) {
 		},
 	}, agentToken)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// 4b. Repo configured in store but filtered out at mint time (owner_mismatch)
+	// while another extra repo IS valid -> mint succeeds for acme/lib-a, but the
+	// refresh handler's repo-matched re-check must still return 404 not_extra_repo.
+	curProj, err := f.st.GetProject(ctx, f.project.ID)
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	_, err = f.st.UpdateProjectGitHubExtraRepos(ctx, f.project.ID, store.HashGitHubExtraRepos(curProj.GitHubExtraRepos), []store.GitHubExtraRepo{
+		{Repo: "acme/lib-a", AddedBy: f.projectAdmin.ID, AddedAt: now},
+		{Repo: "otherorg/bad", AddedBy: f.projectAdmin.ID, AddedAt: now},
+	})
+	require.NoError(t, err)
+	f.srv.githubTokenCache.invalidateProject(f.project.ID)
+
+	rec = doRequestWithAgentToken(t, f.srv, http.MethodPost, endpoint, map[string]any{
+		"scope": map[string]any{
+			"purpose": "extra_read",
+			"repo":    "otherorg/bad",
+		},
+	}, agentToken)
+	assert.Equal(t, http.StatusNotFound, rec.Code, "repo filtered out at mint time must return 404 not_extra_repo")
+	assert.Contains(t, rec.Body.String(), ErrCodeNotExtraRepo)
 
 	// 5. Policy off -> 404 not_extra_repo.
 	f.srv.mu.Lock()
@@ -817,4 +905,273 @@ func TestGitHubExtraRepos_ReadModelStatusesWebhookHookAuditAndAdminReport(t *tes
 	proj, err = f.st.GetProject(ctx, f.project.ID)
 	require.NoError(t, err)
 	assert.Empty(t, proj.GitHubExtraRepos)
+}
+
+// TestGitHubExtraRepos_R2Guards_AppGrantAndStatusIsolation pins the three
+// credential-path guards identified in R2:
+//  1. App grant without contents: fails closed with ErrCodePermissionDenied,
+//     no GitHub mint, stored GitHubAppStatus unchanged (and contents-only grant
+//     mints strictly {"contents":"read"}).
+//  2. Successful extra-read mint on a project whose status is error: stored
+//     GitHubAppStatus remains unchanged.
+//  3. Association refusal on the extra-read path: returns error, makes no
+//     GitHub mint, leaves stored GitHubAppStatus unchanged, and refresh-token
+//     does not return 200.
+func TestGitHubExtraRepos_R2Guards_AppGrantAndStatusIsolation(t *testing.T) {
+	t.Run("app grant without contents fails closed with zero mints", func(t *testing.T) {
+		f := setupExtraReposFixture(t, map[string]string{
+			"metadata": "read",
+			"issues":   "write",
+		})
+		setGitHubExtraReposExperiment(t, f.srv, true)
+		ctx := context.Background()
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		_, err := f.st.UpdateProjectGitHubExtraRepos(ctx, f.project.ID, store.HashGitHubExtraRepos(nil), []store.GitHubExtraRepo{
+			{Repo: "acme/lib-a", AddedBy: f.projectAdmin.ID, AddedAt: now},
+		})
+		require.NoError(t, err)
+
+		initialStatus := &store.GitHubAppProjectStatus{
+			State:       store.GitHubAppStateOK,
+			LastChecked: now,
+		}
+		require.NoError(t, f.st.UpdateProjectGitHubAppStatus(ctx, f.project.ID, initialStatus))
+
+		proj, err := f.st.GetProject(ctx, f.project.ID)
+		require.NoError(t, err)
+
+		_, _, _, err = f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+		require.Error(t, err)
+		var mintErr *githubapp.TokenMintError
+		require.ErrorAs(t, err, &mintErr)
+		assert.Equal(t, githubapp.ErrCodePermissionDenied, mintErr.ErrorCode)
+		assert.Equal(t, 0, f.fakeGH.mintCount(), "missing contents grant must fail closed without contacting GitHub")
+
+		after, err := f.st.GetProject(ctx, f.project.ID)
+		require.NoError(t, err)
+		require.NotNil(t, after.GitHubAppStatus)
+		assert.Equal(t, store.GitHubAppStateOK, after.GitHubAppStatus.State)
+	})
+
+	t.Run("app grant with contents only omits metadata", func(t *testing.T) {
+		f := setupExtraReposFixture(t, map[string]string{
+			"contents": "read",
+		})
+		setGitHubExtraReposExperiment(t, f.srv, true)
+		ctx := context.Background()
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		_, err := f.st.UpdateProjectGitHubExtraRepos(ctx, f.project.ID, store.HashGitHubExtraRepos(nil), []store.GitHubExtraRepo{
+			{Repo: "acme/lib-a", AddedBy: f.projectAdmin.ID, AddedAt: now},
+		})
+		require.NoError(t, err)
+
+		proj, err := f.st.GetProject(ctx, f.project.ID)
+		require.NoError(t, err)
+
+		tok, _, _, err := f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+		require.NoError(t, err)
+		assert.NotEmpty(t, tok)
+		assert.Equal(t, map[string]string{"contents": "read"}, f.fakeGH.lastMint().Permissions)
+	})
+
+	t.Run("successful extra-read mint leaves error GitHubAppStatus unchanged", func(t *testing.T) {
+		f := setupExtraReposFixture(t, nil)
+		setGitHubExtraReposExperiment(t, f.srv, true)
+		ctx := context.Background()
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		_, err := f.st.UpdateProjectGitHubExtraRepos(ctx, f.project.ID, store.HashGitHubExtraRepos(nil), []store.GitHubExtraRepo{
+			{Repo: "acme/lib-a", AddedBy: f.projectAdmin.ID, AddedAt: now},
+		})
+		require.NoError(t, err)
+
+		errStatus := &store.GitHubAppProjectStatus{
+			State:        store.GitHubAppStateError,
+			ErrorCode:    githubapp.ErrCodeRepoNotAccessible,
+			ErrorMessage: "Primary repo removed",
+			LastChecked:  now,
+			LastError:    &now,
+		}
+		require.NoError(t, f.st.UpdateProjectGitHubAppStatus(ctx, f.project.ID, errStatus))
+		f.srv.githubTokenCache.invalidateProject(f.project.ID)
+
+		proj, err := f.st.GetProject(ctx, f.project.ID)
+		require.NoError(t, err)
+
+		tok, _, _, err := f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+		require.NoError(t, err)
+		assert.NotEmpty(t, tok)
+
+		after, err := f.st.GetProject(ctx, f.project.ID)
+		require.NoError(t, err)
+		require.NotNil(t, after.GitHubAppStatus)
+		assert.Equal(t, store.GitHubAppStateError, after.GitHubAppStatus.State,
+			"successful extra-read mint must not overwrite project error status with ok")
+		assert.Equal(t, githubapp.ErrCodeRepoNotAccessible, after.GitHubAppStatus.ErrorCode)
+	})
+
+	t.Run("association refusal on extra-read path makes zero mints and preserves status", func(t *testing.T) {
+		f := setupExtraReposFixture(t, nil)
+		setGitHubExtraReposExperiment(t, f.srv, true)
+		ctx := context.Background()
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		_, err := f.st.UpdateProjectGitHubExtraRepos(ctx, f.project.ID, store.HashGitHubExtraRepos(nil), []store.GitHubExtraRepo{
+			{Repo: "acme/lib-a", AddedBy: f.projectAdmin.ID, AddedAt: now},
+		})
+		require.NoError(t, err)
+
+		okStatus := &store.GitHubAppProjectStatus{
+			State:       store.GitHubAppStateOK,
+			LastChecked: now,
+		}
+		require.NoError(t, f.st.UpdateProjectGitHubAppStatus(ctx, f.project.ID, okStatus))
+
+		// Remove the admin binding annotation so authorizeGitHubAppAssociation refuses.
+		proj, err := f.st.GetProject(ctx, f.project.ID)
+		require.NoError(t, err)
+		proj.Annotations = map[string]string{}
+		require.NoError(t, f.st.UpdateProject(ctx, proj))
+		f.srv.invalidateGitHubAssociation(f.project.ID)
+
+		proj, err = f.st.GetProject(ctx, f.project.ID)
+		require.NoError(t, err)
+
+		_, _, _, err = f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+		require.Error(t, err)
+		assert.Equal(t, 0, f.fakeGH.mintCount(), "association refusal must never contact GitHub")
+
+		after, err := f.st.GetProject(ctx, f.project.ID)
+		require.NoError(t, err)
+		require.NotNil(t, after.GitHubAppStatus)
+		assert.Equal(t, store.GitHubAppStateOK, after.GitHubAppStatus.State,
+			"association refusal on extra-read path must not mutate project.GitHubAppStatus")
+
+		// Also verify refresh-token with extra_read does not return 200.
+		agent := &store.Agent{
+			ID:        tid("er-refused-agent"),
+			Slug:      tid("er-refused-agent"),
+			Name:      "er-refused-agent",
+			ProjectID: f.project.ID,
+			OwnerID:   f.projectAdmin.ID,
+		}
+		require.NoError(t, f.st.CreateAgent(ctx, agent))
+		agentToken := f.srv.generateRecordedAgentToken(t,
+			agent.ID, f.project.ID, []AgentTokenScope{ScopeAgentTokenRefresh}, nil,
+		)
+		rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/refresh-token", map[string]any{
+			"scope": map[string]any{
+				"purpose": "extra_read",
+				"repo":    "acme/lib-a",
+			},
+		}, agentToken)
+		assert.NotEqual(t, http.StatusOK, rec.Code)
+	})
+}
+
+// TestGitHubExtraRepos_ScopedTokens pins bearer-token boundary and selector
+// enforcement for PUT and DELETE /api/v1/projects/{id}/github-extra-repos
+// across project_admin and hub_admin policies.
+func TestGitHubExtraRepos_ScopedTokens(t *testing.T) {
+	f := setupExtraReposFixture(t, nil)
+	setGitHubExtraReposExperiment(t, f.srv, true)
+	ctx := context.Background()
+
+	otherProj := &store.Project{
+		ID:        tid("er-other-proj"),
+		Name:      "Other Project",
+		Slug:      tid("er-other-proj"),
+		CreatedBy: f.hubAdmin.ID,
+		OwnerID:   f.hubAdmin.ID,
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	require.NoError(t, f.st.CreateProject(ctx, otherProj))
+	if rd, err := f.st.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject); err == nil && rd != nil {
+		_, err = f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: rd.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      f.projectAdmin.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          otherProj.ID,
+			CreatedBy:        f.hubAdmin.ID,
+			CreatedAt:        time.Now(),
+		})
+		require.NoError(t, err)
+	}
+
+	mintProj := func(userID, targetProjID string, scopes ...string) string {
+		key, _, err := f.srv.uatService.CreateTokenWithParams(rs4MintContext(userID), CreateTokenParams{
+			UserID: userID, Name: "er-proj-" + tid("tok"), Boundary: projectBoundary(targetProjID), Scopes: scopes,
+		})
+		require.NoError(t, err)
+		return key
+	}
+	mintHub := func(userID string, scopes ...string) string {
+		key, _, err := f.srv.uatService.CreateTokenWithParams(rs4MintContext(userID), CreateTokenParams{
+			UserID: userID, Name: "er-hub-" + tid("tok"), Boundary: hubBoundary(), Scopes: scopes,
+		})
+		require.NoError(t, err)
+		return key
+	}
+
+	path := "/api/v1/projects/" + f.project.ID + "/github-extra-repos"
+	emptyVer := store.HashGitHubExtraRepos(nil)
+
+	projReadOnly := mintProj(f.projectAdmin.ID, f.project.ID, "project:read")
+	projUpdate := mintProj(f.projectAdmin.ID, f.project.ID, "project:update")
+	otherProjUpdate := mintProj(f.projectAdmin.ID, otherProj.ID, "project:update")
+	hubUpdate := mintHub(f.hubAdmin.ID, "project:update")
+	hubUpdateWithGH := mintHub(f.hubAdmin.ID, "project:update", "hub_github_app:update")
+
+	// Under project_admin policy:
+	// - project:read only -> 403
+	// - other project boundary -> 403
+	// - project:update on target project -> 200 (PUT and DELETE)
+	// - hub boundary with project:update -> 200
+	rec := doRequestWithToken(t, f.srv, projReadOnly, http.MethodPut, path, map[string]any{
+		"repos": []string{"acme/lib-a"}, "expected_version": emptyVer,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doRequestWithToken(t, f.srv, otherProjUpdate, http.MethodPut, path, map[string]any{
+		"repos": []string{"acme/lib-a"}, "expected_version": emptyVer,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doRequestWithToken(t, f.srv, projUpdate, http.MethodPut, path, map[string]any{
+		"repos": []string{"acme/lib-a"}, "expected_version": emptyVer,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = doRequestWithToken(t, f.srv, projReadOnly, http.MethodDelete, path, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doRequestWithToken(t, f.srv, projUpdate, http.MethodDelete, path, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Under hub_admin policy:
+	// - project-boundary UAT with project:update -> 403 (lacks hub.github_app.update)
+	// - hub-boundary UAT with project:update only -> 403 (lacks hub_github_app:update)
+	// - hub-boundary UAT with project:update + hub_github_app:update -> 200
+	f.srv.mu.Lock()
+	f.srv.config.GitHubAppConfig.ExtraReposPolicy = config.GitHubExtraReposPolicyHubAdmin
+	f.srv.mu.Unlock()
+
+	rec = doRequestWithToken(t, f.srv, projUpdate, http.MethodPut, path, map[string]any{
+		"repos": []string{"acme/lib-a"}, "expected_version": emptyVer,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doRequestWithToken(t, f.srv, hubUpdate, http.MethodPut, path, map[string]any{
+		"repos": []string{"acme/lib-a"}, "expected_version": emptyVer,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doRequestWithToken(t, f.srv, hubUpdateWithGH, http.MethodPut, path, map[string]any{
+		"repos": []string{"acme/lib-a"}, "expected_version": emptyVer,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }

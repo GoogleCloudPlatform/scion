@@ -456,7 +456,9 @@ func (s *Server) emitGitHubExtraReposAudit(ctx context.Context, projectID, actor
 // health is the project's health); they are logged and counted via
 // scion_github_extra_read_mints_total{result}.
 func (s *Server) MintGitHubAppExtraReadToken(ctx context.Context, project *store.Project) (string, string, []string, error) {
-	if !s.experimentEnabled(experiments.GitHubExtraRepos) || s.githubExtraReposPolicy() == config.GitHubExtraReposPolicyOff {
+	policy := s.githubExtraReposPolicy()
+	if !s.experimentEnabled(experiments.GitHubExtraRepos) ||
+		(policy != config.GitHubExtraReposPolicyProjectAdmin && policy != config.GitHubExtraReposPolicyHubAdmin) {
 		s.recordGitHubExtraReadMint(ctx, "disabled")
 		return "", "", nil, ErrExtraReposDisabled
 	}

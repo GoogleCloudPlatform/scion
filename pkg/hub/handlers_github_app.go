@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -627,6 +628,13 @@ func (s *Server) handleGitHubAppInstallationByID(w http.ResponseWriter, r *http.
 // git-identity). The project is loaded and authorized once here; the leaf
 // handlers receive the authorized project.
 func (s *Server) handleProjectGitHubRoutes(w http.ResponseWriter, r *http.Request, projectID, subPath string) {
+	// Experiment gate runs before project lookup and authorization so a
+	// disabled route always answers 404 without revealing existence.
+	if subPath == "github-extra-repos" && !s.experimentEnabled(experiments.GitHubExtraRepos) {
+		NotFound(w, "route")
+		return
+	}
+
 	project, err := s.store.GetProject(r.Context(), projectID)
 	if err != nil {
 		if err == store.ErrNotFound {

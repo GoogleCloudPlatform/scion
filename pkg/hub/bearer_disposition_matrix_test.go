@@ -78,12 +78,12 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Pin:    "TestProjectGitHubTriggerSettings_ScopedTokens",
 	},
 	{OperationID: "project.github.write", Method: "PUT", Pattern: "/api/v1/projects/{id}/github-extra-repos"}: {
-		Reason: "the route answers 404 while the hub.github_extra_repos experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives PUT across project_admin, hub_admin, and off policies",
-		Pin:    "TestGitHubExtraRepos_AuthzMatrixAndExperimentGate",
+		Reason: "the route answers 404 while the hub.github_extra_repos experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives PUT with project- and hub-boundary UATs carrying and lacking project:update and hub_github_app:update across project_admin and hub_admin policies",
+		Pin:    "TestGitHubExtraRepos_ScopedTokens",
 	},
 	{OperationID: "project.github.write", Method: "DELETE", Pattern: "/api/v1/projects/{id}/github-extra-repos"}: {
-		Reason: "the route answers 404 while the hub.github_extra_repos experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives DELETE",
-		Pin:    "TestGitHubExtraRepos_ReadModelStatusesWebhookHookAuditAndAdminReport",
+		Reason: "the route answers 404 while the hub.github_extra_repos experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives DELETE with project- and hub-boundary UATs carrying and lacking project:update",
+		Pin:    "TestGitHubExtraRepos_ScopedTokens",
 	},
 	{OperationID: "role.binding.effectivepermissions", Method: "GET", Pattern: "/api/v1/admin/effective-permissions"}: {
 		Reason: "the route answers 404 while the hub.effective_permissions experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET and HEAD with hub- and project-boundary tokens carrying and lacking role_binding:read",
