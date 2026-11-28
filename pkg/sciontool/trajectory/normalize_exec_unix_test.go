@@ -19,10 +19,12 @@ package trajectory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -325,12 +327,67 @@ func TestSandboxExecutor_ExecNonPythonBinary(t *testing.T) {
 	}
 }
 
-func TestSandboxExecutor_RLimitCPU(t *testing.T) {
-	py := findPython3(t)
+func parseSinglePIDLine(t *testing.T, lines [][]byte) int {
+	t.Helper()
+	if len(lines) == 0 {
+		t.Fatalf("expected child PID on stdout, got no stdout lines")
+	}
+	raw := strings.TrimSpace(string(lines[0]))
+	pid, err := strconv.Atoi(raw)
+	if err != nil || pid <= 0 {
+		t.Fatalf("expected positive child PID on stdout, got %q (err=%v)", raw, err)
+	}
+	return pid
+}
+
+func assertPIDGone(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); err != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	t.Fatalf("descendant pid %d survived after Execute returned", pid)
+}
+
+func TestSandboxExecutor_RLimitNofileAndCore(t *testing.T) {
 	e := newTestExecutor(t)
 
 	res, err := e.Execute(context.Background(), NormalizeExecRequest{
-		Command: []string{py, "-I", "-c", "while True:\n    pass\n"},
+		Command: []string{"/bin/sh", "-c", `echo "nofile=$(ulimit -n) core=$(ulimit -c)"`},
+		Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("ExitCode = %d, stderr = %q", res.ExitCode, string(res.Stderr))
+	}
+	if len(res.StdoutLines) != 1 || string(res.StdoutLines[0]) != "nofile=256 core=0" {
+		t.Fatalf("stdout = %q, want %q", res.StdoutLines, "nofile=256 core=0")
+	}
+
+	// Verify the hard limit cannot be raised back above 256.
+	resRaise, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command: []string{"/bin/sh", "-c", "ulimit -Sn 512"},
+		Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Execute raise: %v", err)
+	}
+	if resRaise.ExitCode == 0 {
+		t.Fatalf("ulimit -Sn 512 unexpectedly succeeded; hard NOFILE cap did not hold")
+	}
+}
+
+func TestSandboxExecutor_RLimitCPU(t *testing.T) {
+	e := newTestExecutor(t)
+
+	res, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command: []string{"/bin/sh", "-c", "while :; do :; done"},
 		Limits:  NormalizeLimits{CPUSeconds: 1, MaxAddressSpaceMiB: 512},
 		Timeout: 10 * time.Second,
 	})
@@ -379,17 +436,11 @@ except MemoryError:
 }
 
 func TestSandboxExecutor_RLimitFSIZE(t *testing.T) {
-	py := findPython3(t)
 	e := newTestExecutor(t)
 
 	target := filepath.Join(t.TempDir(), "out.txt")
-	script := `import sys
-with open(sys.argv[1], "wb") as f:
-    f.write(b"hello")
-    f.flush()
-`
 	res, err := e.Execute(context.Background(), NormalizeExecRequest{
-		Command: []string{py, "-I", "-c", script, target},
+		Command: []string{"/bin/sh", "-c", `printf x > "$1"`, "_", target},
 		Timeout: 10 * time.Second,
 	})
 	if err != nil {
@@ -404,20 +455,14 @@ with open(sys.argv[1], "wb") as f:
 }
 
 func TestSandboxExecutor_TimeoutKillsProcessGroup(t *testing.T) {
-	py := findPython3(t)
 	e := newTestExecutor(t)
 
-	// Spawn a child sleep process and print its PID so we can verify the
-	// entire process group is killed on timeout.
-	script := `import subprocess, sys, time
-p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-print(p.pid, flush=True)
-time.sleep(30)
-`
+	// Spawn a background child sleep process, print its PID, and wait so the
+	// timeout kills the entire process group.
 	start := time.Now()
 	res, err := e.Execute(context.Background(), NormalizeExecRequest{
-		Command: []string{py, "-I", "-c", script},
-		Timeout: 400 * time.Millisecond,
+		Command: []string{"/bin/sh", "-c", "sleep 30 & echo $!; wait"},
+		Timeout: 600 * time.Millisecond,
 	})
 	elapsed := time.Since(start)
 	if err != nil {
@@ -429,21 +474,90 @@ time.sleep(30)
 	if elapsed > 5*time.Second {
 		t.Errorf("timeout took %v, expected prompt process-group kill", elapsed)
 	}
-	if len(res.StdoutLines) > 0 {
-		if childPID, convErr := strconv.Atoi(strings.TrimSpace(string(res.StdoutLines[0]))); convErr == nil && childPID > 0 {
-			// Give kernel a brief moment to clean up the killed process group member.
-			deadline := time.Now().Add(1 * time.Second)
-			for time.Now().Before(deadline) {
-				if err := syscall.Kill(childPID, 0); err != nil {
-					break
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
-			if err := syscall.Kill(childPID, 0); err == nil {
-				_ = syscall.Kill(childPID, syscall.SIGKILL)
-				t.Errorf("grandchild pid %d survived process-group kill", childPID)
-			}
+	childPID := parseSinglePIDLine(t, res.StdoutLines)
+	assertPIDGone(t, childPID)
+}
+
+func TestSandboxExecutor_NormalExitKillsDescendants(t *testing.T) {
+	t.Run("grandchild with stdio redirected away", func(t *testing.T) {
+		e := newTestExecutor(t)
+		res, err := e.Execute(context.Background(), NormalizeExecRequest{
+			Command: []string{"/bin/sh", "-c", "sleep 30 >/dev/null 2>&1 </dev/null & echo $!"},
+			Timeout: 10 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
 		}
+		if res.ExitCode != 0 {
+			t.Fatalf("ExitCode = %d, want 0 (stderr=%q)", res.ExitCode, string(res.Stderr))
+		}
+		childPID := parseSinglePIDLine(t, res.StdoutLines)
+		assertPIDGone(t, childPID)
+	})
+
+	t.Run("grandchild holding stdout surfaces ErrWaitDelay and is killed", func(t *testing.T) {
+		e := newTestExecutor(t)
+		res, err := e.Execute(context.Background(), NormalizeExecRequest{
+			Command: []string{"/bin/sh", "-c", "sleep 30 & echo $!"},
+			Timeout: 10 * time.Second,
+		})
+		if !errors.Is(err, exec.ErrWaitDelay) {
+			t.Fatalf("Execute err = %v, want exec.ErrWaitDelay (res=%+v)", err, res)
+		}
+		if res == nil {
+			t.Fatal("expected partial result alongside ErrWaitDelay")
+		}
+		childPID := parseSinglePIDLine(t, res.StdoutLines)
+		assertPIDGone(t, childPID)
+	})
+}
+
+func TestSandboxExecutor_NonRootBlocksProcPPID(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PR_SET_DUMPABLE /proc/$PPID test is Linux-only")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("non-root mode regression test requires non-root euid")
+	}
+
+	t.Setenv("SCION_PROC_CANARY", "secret-proc-canary-value")
+
+	e := newTestExecutor(t)
+
+	// Verify /proc/$PPID/environ returns EACCES (Permission denied) and does
+	// not leak the parent's canary env var.
+	resEnv, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command: []string{"/bin/sh", "-c", `cat "/proc/$PPID/environ"`},
+		Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Execute environ probe: %v", err)
+	}
+	if resEnv.ExitCode == 0 {
+		t.Fatalf("child unexpectedly read /proc/$PPID/environ (stdout=%q)", resEnv.StdoutLines)
+	}
+	if !strings.Contains(strings.ToLower(string(resEnv.Stderr)), "permission denied") {
+		t.Errorf("expected Permission denied (EACCES) reading /proc/$PPID/environ, got stderr=%q", string(resEnv.Stderr))
+	}
+	for _, line := range resEnv.StdoutLines {
+		if strings.Contains(string(line), "secret-proc-canary-value") {
+			t.Fatal("parent canary leaked via /proc/$PPID/environ")
+		}
+	}
+
+	// Verify listing /proc/$PPID/fd also returns EACCES (Permission denied).
+	resFD, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command: []string{"/bin/sh", "-c", `ls "/proc/$PPID/fd"`},
+		Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Execute fd probe: %v", err)
+	}
+	if resFD.ExitCode == 0 {
+		t.Fatalf("child unexpectedly listed /proc/$PPID/fd (stdout=%q)", resFD.StdoutLines)
+	}
+	if !strings.Contains(strings.ToLower(string(resFD.Stderr)), "permission denied") {
+		t.Errorf("expected Permission denied (EACCES) listing /proc/$PPID/fd, got stderr=%q", string(resFD.Stderr))
 	}
 }
 

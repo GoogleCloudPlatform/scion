@@ -26,7 +26,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -58,7 +57,7 @@ func (e *SandboxExecutor) currentEUID() int {
 	return os.Geteuid()
 }
 
-// shouldDropCredentials reports whether the child must have
+// validateCredentialMode reports whether the child must have
 // SysProcAttr.Credential set, or returns an error if the configuration must
 // fail closed (for example, running as root with no valid WorkloadUID/GID).
 func validateCredentialMode(cfg SandboxExecutorConfig, euid int) (dropCred bool, err error) {
@@ -80,13 +79,15 @@ func validateCredentialMode(cfg SandboxExecutorConfig, euid int) (dropCred bool,
 // NewSandboxExecutor constructs a SandboxExecutor, failing closed if
 // WorkloadUID or WorkloadGID is <= 0 (unless AllowCurrentNonRoot is true and
 // the current process is already non-root) or if SelfExe (when set) is not
-// absolute.
+// absolute. When AllowCurrentNonRoot is active (geteuid() > 0), it sets
+// prctl(PR_SET_DUMPABLE, 0) on the parent process (process-wide) on Linux.
 func NewSandboxExecutor(cfg SandboxExecutorConfig) (*SandboxExecutor, error) {
 	return newSandboxExecutorWithEUID(cfg, os.Geteuid)
 }
 
 func newSandboxExecutorWithEUID(cfg SandboxExecutorConfig, geteuidFn func() int) (*SandboxExecutor, error) {
-	if _, err := validateCredentialMode(cfg, geteuidFn()); err != nil {
+	dropCred, err := validateCredentialMode(cfg, geteuidFn())
+	if err != nil {
 		return nil, err
 	}
 	if cfg.HomeDir == "" {
@@ -95,8 +96,13 @@ func newSandboxExecutorWithEUID(cfg SandboxExecutorConfig, geteuidFn func() int)
 	selfExe := cfg.SelfExe
 	if selfExe == "" {
 		selfExe = rootexec.SelfExe()
-	} else if !filepath.IsAbs(selfExe) || !strings.HasPrefix(selfExe, "/") {
+	} else if !filepath.IsAbs(selfExe) {
 		return nil, fmt.Errorf("trajectory normalize executor: SelfExe must be an absolute path, got %q", selfExe)
+	}
+	if !dropCred {
+		if err := setParentNonDumpable(); err != nil {
+			return nil, err
+		}
 	}
 	return &SandboxExecutor{
 		cfg:                 cfg,
@@ -115,7 +121,7 @@ func (e *SandboxExecutor) buildCommand(ctx context.Context, req NormalizeExecReq
 	if len(req.Command) == 0 || req.Command[0] == "" {
 		return nil, errors.New("trajectory normalize executor: command is required")
 	}
-	if !filepath.IsAbs(req.Command[0]) || !strings.HasPrefix(req.Command[0], "/") {
+	if !filepath.IsAbs(req.Command[0]) {
 		return nil, fmt.Errorf("trajectory normalize executor: command[0] must be an absolute path, got %q", req.Command[0])
 	}
 
@@ -140,11 +146,6 @@ func (e *SandboxExecutor) buildCommand(ctx context.Context, req NormalizeExecReq
 		return nil, err
 	}
 
-	selfExe := e.selfExe
-	if selfExe == "" {
-		selfExe = rootexec.SelfExe()
-	}
-
 	shimArgs := make([]string, 0, 7+len(req.Command))
 	shimArgs = append(shimArgs,
 		"internal", "normalize-exec",
@@ -154,7 +155,7 @@ func (e *SandboxExecutor) buildCommand(ctx context.Context, req NormalizeExecReq
 	)
 	shimArgs = append(shimArgs, req.Command...)
 
-	cmd := exec.CommandContext(ctx, selfExe, shimArgs...)
+	cmd := exec.CommandContext(ctx, e.selfExe, shimArgs...)
 	cmd.Dir = "/"
 	cmd.Env = BuildNormalizeEnv(e.cfg.HomeDir)
 
@@ -218,6 +219,13 @@ func (e *SandboxExecutor) Execute(ctx context.Context, req NormalizeExecRequest)
 
 	runErr := procreap.RunManaged(cmd)
 
+	// Always SIGKILL the entire process group after Wait returns (ignoring
+	// ESRCH when no descendants remain) so backgrounded grandchildren cannot
+	// outlive a normal leader exit.
+	if cmd.Process != nil && cmd.Process.Pid > 0 {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+
 	lines, stdoutExceeded := stdoutW.finalize()
 	stderrBytes, stderrTruncated := stderrW.result()
 
@@ -248,6 +256,11 @@ func (e *SandboxExecutor) Execute(ctx context.Context, req NormalizeExecRequest)
 	// cap-killed, surface the start error to the caller.
 	if runErr != nil && cmd.ProcessState == nil && !res.TimedOut && !res.StdoutExceeded {
 		return nil, fmt.Errorf("trajectory normalize executor: %w", runErr)
+	}
+	// Surface exec.ErrWaitDelay (e.g. a descendant held stdio open after the
+	// leader exited) as an explicit failure rather than a clean exit 0.
+	if errors.Is(runErr, exec.ErrWaitDelay) && !res.TimedOut && !res.StdoutExceeded {
+		return res, fmt.Errorf("trajectory normalize executor: %w", runErr)
 	}
 	// If the caller's parent context was canceled (distinct from our own
 	// per-round timeout), propagate the cancellation alongside partial results.

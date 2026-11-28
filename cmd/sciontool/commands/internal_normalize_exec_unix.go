@@ -28,6 +28,7 @@ import (
 const (
 	normalizeExecNoFileLimit uint64 = 256
 	normalizeExecFSizeLimit  uint64 = 0
+	normalizeExecCoreLimit   uint64 = 0
 )
 
 func setRlimitClamped(resource int, soft, hard uint64) error {
@@ -58,6 +59,9 @@ func execWithNormalizeLimits(args []string, asMiB, cpuSeconds int) error {
 	}
 	if err := setRlimitClamped(unix.RLIMIT_FSIZE, normalizeExecFSizeLimit, normalizeExecFSizeLimit); err != nil {
 		return fmt.Errorf("normalize-exec: set RLIMIT_FSIZE: %w", err)
+	}
+	if err := setRlimitClamped(unix.RLIMIT_CORE, normalizeExecCoreLimit, normalizeExecCoreLimit); err != nil {
+		return fmt.Errorf("normalize-exec: set RLIMIT_CORE: %w", err)
 	}
 	// Set soft = cpuSeconds and hard = cpuSeconds+1 so the kernel delivers
 	// SIGXCPU at the soft limit (terminating default-disposition processes

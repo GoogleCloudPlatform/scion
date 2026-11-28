@@ -12,7 +12,7 @@ This suite runs in under a second inside a container and needs no special build 
 
 On substrate, `sciontool` runs root-context operations with an inherited `PATH` that includes workload-owned directories (such as `/usr/local/share/npm-global/bin`) ahead of `/usr/bin`. Resolving a bare command name against `PATH`—or a relative path against cwd—can execute a workload-planted binary as root.
 
-`TestNoRootContextExecUsesABareUnresolvedCommandName` (`pkg/sciontool/rootexec/guard_test.go`) statically sweeps `guardedDirs` (`cmd/sciontool`, `cmd/sciontool/commands`, and `pkg/sciontool/{substrate,hooks,hooks/dialects,hooks/handlers,metadata,supervisor,services,telemetry}`) and enforces:
+`TestNoRootContextExecUsesABareUnresolvedCommandName` (`pkg/sciontool/rootexec/guard_test.go`) statically sweeps `guardedDirs` (`cmd/sciontool`, `cmd/sciontool/commands`, and `pkg/sciontool/{substrate,hooks,hooks/dialects,hooks/handlers,metadata,supervisor,services,telemetry,trajectory}`) and enforces:
 
 - Every `exec.Command` / `exec.CommandContext` call (direct or via a package-level alias) uses an argument that is provably safe—an inline `rootexec.Resolve(...)` call, an absolute string literal starting with `/`, or a local identifier whose nearest preceding assignment in the smallest enclosing function/closure is one of those—or matches an entry in `execSiteAllowlist`.
 - Guarded files import `os/exec` plainly (no renamed or dot imports) and do not pass exec constructors as values the static check cannot trace.

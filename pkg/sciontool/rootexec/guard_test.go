@@ -189,15 +189,17 @@ var execSiteAllowlist = map[execSite]string{
 		Call: `execCommandContext(runCtx, shPath, "-c", cmdString)`,
 	}: "shPath comes from execResolve (rootexec.Resolve) a few lines above",
 
-	// trajectory/normalize_exec_unix.go's buildCommand: selfExe defaults to
+	// trajectory/normalize_exec_unix.go's buildCommand: e.selfExe defaults to
 	// rootexec.SelfExe() ("/proc/self/exe") and is validated as an absolute
 	// path in NewSandboxExecutor; the child runs with dropped workload
-	// Credential (failing closed if UID/GID <= 0) and a from-scratch env.
+	// Credential when root (failing closed if UID/GID <= 0) or under the
+	// current non-root UID with PR_SET_DUMPABLE=0 when AllowCurrentNonRoot is
+	// set (resource limits only, no filesystem/identity separation).
 	{
 		File: "pkg/sciontool/trajectory/normalize_exec_unix.go",
 		Func: "SandboxExecutor.buildCommand",
-		Call: `exec.CommandContext(ctx, selfExe, shimArgs...)`,
-	}: "selfExe defaults to rootexec.SelfExe() (/proc/self/exe), validated absolute, and runs with dropped workload Credential",
+		Call: `exec.CommandContext(ctx, e.selfExe, shimArgs...)`,
+	}: "e.selfExe defaults to rootexec.SelfExe() (/proc/self/exe), validated absolute, and drops credentials when root",
 }
 
 // aliasKind records what kind of exec constructor a package-level var

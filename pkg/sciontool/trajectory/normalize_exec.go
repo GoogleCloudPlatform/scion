@@ -111,6 +111,14 @@ type SandboxExecutorConfig struct {
 	// (geteuid() > 0, e.g. inside a non-root, read-only-rootfs converter job
 	// container without CAP_SETUID/CAP_SETGID).
 	//
+	// When this mode is active on Linux, NewSandboxExecutor sets
+	// prctl(PR_SET_DUMPABLE, 0) on the parent process (process-wide) so the
+	// same-UID child cannot read /proc/$PPID/{environ,fd,mem}. Note that
+	// non-root mode provides resource limits only, with no filesystem or
+	// identity separation: the child shares the parent's UID, and
+	// RLIMIT_FSIZE=0 does not prevent unlinking, renaming, or O_TRUNC on
+	// writable job-owned files.
+	//
 	// Fails closed when geteuid() == 0: a root process can never skip the
 	// credential drop, even if AllowCurrentNonRoot is true.
 	AllowCurrentNonRoot bool
