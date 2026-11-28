@@ -1,0 +1,117 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "sess-valid-1",
+  "trajectory_id": "traj-valid-1",
+  "agent": {
+    "name": "claude-code",
+    "version": "2.1.296",
+    "model_name": "claude-sonnet-4-6",
+    "extra": {
+      "scion": {
+        "parser_version": "claude-1"
+      }
+    }
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-11-28T20:00:00Z",
+      "source": "user",
+      "message": [
+        {
+          "type": "text",
+          "text": "Review the attached image and audio."
+        },
+        {
+          "type": "image",
+          "source": {
+            "media_type": "image/png",
+            "path": "images/1.png"
+          }
+        },
+        {
+          "type": "audio",
+          "source": {
+            "media_type": "audio/wav",
+            "path": "audio/1.wav",
+            "duration_sec": 2.5
+          }
+        }
+      ],
+      "extra": {
+        "scion": {
+          "scion_input_channel": "initial_task"
+        }
+      }
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-11-28T20:00:05Z",
+      "source": "agent",
+      "model_name": "claude-sonnet-4-6",
+      "reasoning_effort": 0.75,
+      "message": "Checked media.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_1",
+          "function_name": "Bash",
+          "arguments": {
+            "command": "echo ok"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call_1",
+            "content": "ok",
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "sub-valid-1",
+                "session_id": "sess-valid-1"
+              }
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 150,
+        "completion_tokens": 42,
+        "cached_tokens": 100,
+        "cost_usd": 0.0012
+      },
+      "llm_call_count": 1
+    }
+  ],
+  "notes": "Cross-checked valid fixture.",
+  "final_metrics": {
+    "total_prompt_tokens": 150,
+    "total_completion_tokens": 42,
+    "total_cached_tokens": 100,
+    "total_cost_usd": 0.0012,
+    "total_steps": 3
+  },
+  "continued_trajectory_ref": "next.atif.json",
+  "extra": {
+    "source": "valid-fixture"
+  },
+  "subagent_trajectories": [
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "sess-valid-1",
+      "trajectory_id": "sub-valid-1",
+      "agent": {
+        "name": "claude-code",
+        "version": "2.1.296"
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "timestamp": "2026-11-28T20:00:02Z",
+          "source": "user",
+          "message": "subagent task"
+        }
+      ]
+    }
+  ]
+}
