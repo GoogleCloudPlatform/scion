@@ -189,7 +189,6 @@ const USED_ICONS = [
   'plus-lg',
   'power',
   'printer',
-  'puzzle',
   'question-circle',
   'reply',
   'reply-all',

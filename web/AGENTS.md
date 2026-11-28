@@ -145,7 +145,7 @@ All icons use the Shoelace `<sl-icon>` component, which provides [Bootstrap Icon
 | **Dashboard** | `house` | Navigation |
 | **Console** | `grid-1x2` | Header mode switcher |
 | **Skills** | `book` | Navigation, profile nav, skill list, detail header, create page, injected-skills panel |
-| **Triggers** | `lightning-charge` | Project detail button, triggers page header, trigger and webhook lists |
+| **Triggers** | `lightning-charge` | Project detail button, triggers page header, trigger and webhook lists (also used for the agent thinking state and the chat composer) |
 
 ### Project Variant Icons
 
