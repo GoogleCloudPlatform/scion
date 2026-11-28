@@ -19,7 +19,12 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 )
+
+// brokerDispatchOpMessage is the broker_dispatch op for cross-node message
+// forwarding (ptone/scion#9944).
+const brokerDispatchOpMessage = "message"
 
 // StartDispatchArgs carries the parameters for a cross-node agent start.
 // Only fields that the owner's DispatchAgentStart cannot re-derive are
@@ -159,6 +164,37 @@ type CreateWithGatherDispatchArgs struct {
 	HomeFiles []api.HomeFile `json:"homeFiles,omitempty"`
 }
 
+// MessageDispatchArgs carries the full payload for a cross-node message
+// dispatch (op "message", ptone/scion#9944). Stored in broker_dispatch.args
+// (never in the scion_broker_cmd NOTIFY payload, which stays a tiny
+// {broker_id, kind} wakeup signal). Hub-internal fields on StructuredMessage
+// (StoredMessageID and AttachmentPlan) are json:"-" on StructuredMessage and
+// therefore carried explicitly here so the owning hub preserves Conduit row
+// binding and issues fresh attachment capabilities.
+type MessageDispatchArgs struct {
+	MessageID       string                         `json:"messageId,omitempty"`
+	Message         string                         `json:"message"`
+	Interrupt       bool                           `json:"interrupt,omitempty"`
+	StructuredMsg   *messages.StructuredMessage    `json:"structuredMsg,omitempty"`
+	StoredMessageID string                         `json:"storedMessageId,omitempty"`
+	AttachmentPlan  []messages.AttachmentPlanEntry `json:"attachmentPlan,omitempty"`
+}
+
+// RehydratedStructuredMessage returns a copy of a.StructuredMsg with the
+// hub-internal json:"-" fields (StoredMessageID, AttachmentPlan) restored, or
+// nil when StructuredMsg is nil.
+func (a *MessageDispatchArgs) RehydratedStructuredMessage() *messages.StructuredMessage {
+	if a == nil || a.StructuredMsg == nil {
+		return nil
+	}
+	cp := *a.StructuredMsg
+	cp.StoredMessageID = a.StoredMessageID
+	if len(a.AttachmentPlan) > 0 {
+		cp.AttachmentPlan = append([]messages.AttachmentPlanEntry(nil), a.AttachmentPlan...)
+	}
+	return &cp
+}
+
 // CheckPromptResult is serialized into broker_dispatch.result by the owner.
 type CheckPromptResult struct {
 	HasPrompt bool `json:"hasPrompt"`
@@ -242,6 +278,15 @@ func MarshalDispatchArgs(v interface{}) (string, error) {
 // UnmarshalStartArgs deserializes start dispatch args from the broker_dispatch row.
 func UnmarshalStartArgs(raw string) (*StartDispatchArgs, error) {
 	var a StartDispatchArgs
+	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// UnmarshalMessageArgs deserializes message dispatch args from the broker_dispatch row.
+func UnmarshalMessageArgs(raw string) (*MessageDispatchArgs, error) {
+	var a MessageDispatchArgs
 	if err := json.Unmarshal([]byte(raw), &a); err != nil {
 		return nil, err
 	}

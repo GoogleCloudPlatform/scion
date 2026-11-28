@@ -5128,7 +5128,115 @@ func (d *HTTPAgentDispatcher) DispatchAgentMessage(ctx context.Context, agent *s
 		return err
 	}
 
-	return d.client.MessageAgent(ctx, agent.RuntimeBrokerID, endpoint, agent.Slug, agent.ProjectID, message, interrupt, structuredMsg)
+	err = d.client.MessageAgent(ctx, agent.RuntimeBrokerID, endpoint, agent.Slug, agent.ProjectID, message, interrupt, structuredMsg)
+	if errors.Is(err, errMessageForward) && d.events != nil && d.commandBus != nil {
+		return d.deferredMessage(ctx, agent, message, interrupt, structuredMsg)
+	}
+	return err
+}
+
+// deferredMessage forwards a message to the hub replica that owns the target
+// broker's control channel via a durable broker_dispatch row (op "message")
+// and a tiny scion_broker_cmd NOTIFY wakeup, then waits synchronously for the
+// owning hub to finish (ptone/scion#9944).
+//
+// Caller-timeout safety: on context.DeadlineExceeded or ErrDispatchFailed,
+// deferredMessage re-reads the dispatch row once (in case the completion event
+// raced the timeout) and otherwise returns ErrBrokerTimeout — never
+// ErrMessageDeferred — so dispatchWithBrokerRetry does not retry and insert a
+// second broker_dispatch row while the owning hub may still be executing.
+func (d *HTTPAgentDispatcher) deferredMessage(
+	ctx context.Context,
+	agent *store.Agent,
+	message string,
+	interrupt bool,
+	structuredMsg *messages.StructuredMessage,
+) error {
+	if d.events == nil || d.commandBus == nil {
+		return fmt.Errorf("cross-node message dispatch not available: events or command bus not configured")
+	}
+
+	msgID := dispatchMessageIDFromContext(ctx)
+	if msgID == "" && structuredMsg != nil {
+		msgID = structuredMsg.StoredMessageID
+	}
+	args := &MessageDispatchArgs{
+		MessageID:     msgID,
+		Message:       message,
+		Interrupt:     interrupt,
+		StructuredMsg: structuredMsg,
+	}
+	if structuredMsg != nil {
+		args.StoredMessageID = structuredMsg.StoredMessageID
+		if len(structuredMsg.AttachmentPlan) > 0 {
+			args.AttachmentPlan = append([]messages.AttachmentPlanEntry(nil), structuredMsg.AttachmentPlan...)
+		}
+	}
+
+	argsJSON, err := MarshalDispatchArgs(args)
+	if err != nil {
+		return fmt.Errorf("marshal message dispatch args: %w", err)
+	}
+
+	dispatchID := uuid.NewString()
+
+	// 1. Subscribe BEFORE writing intent so we don't miss the completion event.
+	eventCh, unsub := d.events.Subscribe("broker.dispatch." + dispatchID + ".done")
+
+	// 2. Insert the durable intent row (bounded by the caller's deadline when
+	//    set so an already-expired row is skipped on the owning hub).
+	dispatch := &store.BrokerDispatch{
+		ID:        dispatchID,
+		BrokerID:  agent.RuntimeBrokerID,
+		AgentID:   agent.ID,
+		AgentSlug: agent.Slug,
+		ProjectID: agent.ProjectID,
+		Op:        brokerDispatchOpMessage,
+		Args:      argsJSON,
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		dispatch.DeadlineAt = &dl
+	}
+	setBrokerDispatchInitiator(ctx, dispatch)
+	if err := d.store.InsertBrokerDispatch(ctx, dispatch); err != nil {
+		unsub()
+		return fmt.Errorf("insert message dispatch intent: %w", err)
+	}
+	if rec := d.dispatchMetrics; rec != nil {
+		rec.IncPublished(ctx, 1, attribute.String("op", brokerDispatchOpMessage))
+	}
+
+	// 3. Best-effort NOTIFY wakeup (carries only {broker_id, kind}, never args).
+	if err := d.commandBus.SignalBrokerCmd(ctx, agent.RuntimeBrokerID); err != nil {
+		d.log.Warn("deferredMessage: signal failed (durable intent is backstop)",
+			"brokerID", agent.RuntimeBrokerID, "dispatchID", dispatchID, "error", err)
+	}
+
+	// 4. Wait synchronously for the owning hub to complete, bounded by ctx.
+	result, err := waitForDispatchDone(ctx, eventCh, unsub, d.store, dispatchID)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDispatchFailed) {
+			// Bounded re-read: if the owning hub finished right as the deadline
+			// expired, report the authoritative DB outcome instead of a 504.
+			finCtx, finCancel := finalizationContext(ctx)
+			row, rerr := d.store.GetBrokerDispatch(finCtx, dispatchID)
+			finCancel()
+			if rerr == nil && row != nil {
+				if row.State == store.DispatchStateDone {
+					return nil
+				}
+				if row.State == store.DispatchStateFailed {
+					return dispatchFailureError(row)
+				}
+			}
+			return ErrBrokerTimeout
+		}
+		return err
+	}
+	if result.State == store.DispatchStateFailed {
+		return dispatchFailureError(result)
+	}
+	return nil
 }
 
 // DispatchAgentKeys implements agentkeys.Dispatcher: it looks up the target

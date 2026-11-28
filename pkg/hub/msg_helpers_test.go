@@ -196,6 +196,11 @@ var effectCallSiteClassifications = []effectCallSiteEntry{
 	{file: "reconcile.go", function: "execDispatchCreate", symbol: "DispatchAgentCreateWithGather",
 		class: "exempt", reason: "durable-intent replay of previously authorized dispatch"},
 
+	// reconcile.go: execDispatchMessage (via dispatchMarkedAgentMessage) —
+	// durable-intent replay of a cross-node message dispatch (op "message").
+	{file: "reconcile.go", function: "execDispatchMessage", symbol: "dispatchMarkedAgentMessage",
+		class: "exempt", reason: "durable-intent replay of previously authorized message dispatch (ptone/scion#9944)"},
+
 	// start_claim.go: startAgentCore — the shared start path that runs a
 	// start under its start claim. Its callers authorize before calling it:
 	// handleAgentLifecycle and handleExistingAgent (guarded by their routers'

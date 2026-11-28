@@ -232,6 +232,8 @@ func (s *Server) executeDispatch(ctx context.Context, d store.BrokerDispatch) (r
 		return s.execDispatchFinalizeEnv(ctx, d)
 	case "create":
 		return s.execDispatchCreate(ctx, d)
+	case brokerDispatchOpMessage:
+		return s.execDispatchMessage(ctx, d)
 	default:
 		return "", fmt.Errorf("broker dispatch op %q not yet wired on this node", d.Op)
 	}
@@ -729,6 +731,76 @@ func (s *Server) execDispatchCreate(ctx context.Context, d store.BrokerDispatch)
 		return "", fmt.Errorf("marshal create result: %w", err)
 	}
 	return string(result), nil
+}
+
+// execDispatchMessage executes a cross-node message dispatch (op "message",
+// ptone/scion#9944) on the hub replica that owns the target broker's control
+// channel. It preserves the full StructuredMessage, AttachmentPlan, and hub
+// message ID (withDispatchMessageID) so Conduit row binding and fresh
+// attachment capability issuance work identically to local dispatch.
+//
+// Idempotency / stale-dispatch guard:
+//   - If the dispatch row's DeadlineAt has already passed, the caller has
+//     timed out and must not trigger a late delivery.
+//   - If args.MessageID names a persisted message row that is already
+//     delivered, delivering, or partial, this returns nil without re-sending
+//     (no duplicate delivery).
+//   - If the row was already moved to failed, deferred, or awaiting_session
+//     (e.g. caller timed out and marked it failed), this skips dispatch.
+func (s *Server) execDispatchMessage(ctx context.Context, d store.BrokerDispatch) (string, error) {
+	if d.DeadlineAt != nil && time.Now().After(*d.DeadlineAt) {
+		return "", fmt.Errorf("message dispatch expired before execution: %w", ErrBrokerTimeout)
+	}
+	args, err := UnmarshalMessageArgs(d.Args)
+	if err != nil {
+		return "", fmt.Errorf("unmarshal message args: %w", err)
+	}
+	agent, err := s.resolveDispatchAgent(ctx, d)
+	if err != nil {
+		return "", err
+	}
+	if agent.RuntimeBrokerID == "" {
+		return "", fmt.Errorf("agent %s has no runtime broker", agent.ID)
+	}
+	if args.MessageID != "" {
+		msgRow, gerr := s.store.GetMessage(ctx, args.MessageID)
+		if gerr == nil && msgRow != nil {
+			switch msgRow.DispatchState {
+			case store.MessageDispatchDelivered, store.MessageDispatchDelivering, store.MessageDispatchPartial:
+				return "", nil
+			case store.MessageDispatchFailed, store.MessageDispatchDeferred, store.MessageDispatchAwaitingSession:
+				return "", fmt.Errorf("message %s is %s; skipping stale cross-node dispatch", args.MessageID, msgRow.DispatchState)
+			}
+		}
+	}
+	// A held agent (ptone/scion#3433) is never delivered to.
+	if held, err := s.agentHeld(ctx, agent.ID); err != nil {
+		return "", fmt.Errorf("agent %s hold lookup: %w", agent.ID, err)
+	} else if held {
+		return "", fmt.Errorf("agent %s is suspended", agent.ID)
+	}
+	dispatcher := s.GetDispatcher()
+	if dispatcher == nil {
+		return "", fmt.Errorf("no dispatcher available for message delivery")
+	}
+
+	sm := args.RehydratedStructuredMessage()
+	dispatchCtx := ctx
+	if args.MessageID != "" {
+		dispatchCtx = withDispatchMessageID(ctx, args.MessageID)
+	}
+	if d.DeadlineAt != nil {
+		var cancel context.CancelFunc
+		dispatchCtx, cancel = context.WithDeadline(dispatchCtx, *d.DeadlineAt)
+		defer cancel()
+	}
+
+	if _, err := s.holdOrDispatch(dispatchCtx, agent, args.MessageID, nil, func() error {
+		return dispatchMarkedAgentMessage(dispatchCtx, s.deliveryMarker(), nil, nil, dispatcher, agent, args.Message, args.Interrupt, sm)
+	}); err != nil {
+		return "", fmt.Errorf("dispatch message: %w", err)
+	}
+	return "", nil
 }
 
 // resolveDispatchAgent loads the agent from the store by slug (used as the

@@ -432,6 +432,15 @@ event stream** (which already fans DB-state changes across nodes via
 
 ### 6.1 Fire-and-forget (message, broadcast, set[])
 
+> **Implementation note (ptone/scion#9944):** Cross-hub messages are forwarded
+> synchronously through `broker_dispatch` (`op = "message"`) and
+> `scion_broker_cmd` (`HTTPAgentDispatcher.deferredMessage` →
+> `Server.execDispatchMessage`), waiting on `waitForDispatchDone` bounded by
+> the caller's context. This preserves existing HTTP `200` and typed error
+> (`409`/`503`/`504`) contracts across all message callers without fire-and-forget
+> `202` or pending-message drain in `reconcileBroker`. `routeUndeliverable`
+> remains on the local retry/timeout path.
+
 The message row is durable *before* dispatch (today, and still). So:
 - Originator writes `dispatch_state=pending` + NOTIFY (one tx), returns **202** at once.
 - Owner reconciles: tunnels the message, sets `dispatch_state=dispatched, dispatched_at`.
