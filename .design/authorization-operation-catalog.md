@@ -2315,9 +2315,9 @@
 |------|--------|---------|
 | http_route | GET | `/api/v1/projects/{id}/members` |
 
-**Principals:** `user`
+**Principals:** `user`, `agent`
 
-**Credentials:** `session_jwt`, `scoped_uat`
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
@@ -2332,6 +2332,7 @@
 ### Tests
 
 - `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestAgentProjectReadScopeMatrix_CatalogEntryPoints`
 
 ---
 
@@ -5925,9 +5926,9 @@
 |------|--------|---------|
 | http_route | GET | `/api/v1/projects/{id}/messaging-policy` |
 
-**Principals:** `user`
+**Principals:** `user`, `agent`
 
-**Credentials:** `session_jwt`, `scoped_uat`
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
@@ -5942,6 +5943,7 @@
 ### Tests
 
 - `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+- `pkg/hub:TestAgentProjectReadScopeMatrix_CatalogEntryPoints`
 
 ---
 
@@ -6472,9 +6474,9 @@
 | http_route | GET | `/api/v1/projects/{id}/github-permissions` |
 | http_route | GET | `/api/v1/projects/{id}/git-identity` |
 
-**Principals:** `user`
+**Principals:** `user`, `agent`
 
-**Credentials:** `session_jwt`, `scoped_uat`
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
@@ -6489,6 +6491,7 @@
 ### Tests
 
 - `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+- `pkg/hub:TestAgentProjectReadScopeMatrix_CatalogEntryPoints`
 
 ---
 
