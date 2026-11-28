@@ -78,4 +78,28 @@ func TestTrajectoryConvertCmd_FlagsAndJSONSummary(t *testing.T) {
 			t.Fatalf("ExitError mismatch: %+v", target)
 		}
 	})
+
+	t.Run("text summary quotes IDs", func(t *testing.T) {
+		var buf bytes.Buffer
+		sum := &convjob.Summary{
+			HubID:         "hub-1",
+			ConvertedRuns: 1,
+			Runs: []convjob.RunOutcome{{
+				Status:        convjob.RunStatusConverted,
+				ProjectID:     "proj\n1",
+				AgentID:       "agent-1",
+				RunID:         "run-1",
+				Harness:       "claude",
+				ParserVersion: "claude-1",
+				InventorySeq:  1,
+			}},
+		}
+		if err := writeTrajectoryConvertSummary(&buf, sum, "text"); err != nil {
+			t.Fatalf("writeTrajectoryConvertSummary: %v", err)
+		}
+		out := buf.String()
+		if !strings.Contains(out, `hub="hub-1"`) || !strings.Contains(out, `project="proj\n1"`) || !strings.Contains(out, `run="run-1"`) {
+			t.Fatalf("expected quoted IDs in text summary, got:\n%s", out)
+		}
+	})
 }

@@ -396,18 +396,51 @@ func TestATIFBuildAt64MiBCapPeakHeap(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 
+	// Sample HeapAlloc continuously during streaming ATIF build to capture the
+	// true peak live heap (not just post-build heap).
+	stopSample := make(chan struct{})
+	peakDone := make(chan uint64, 1)
+	go func() {
+		var maxHeap uint64
+		ticker := time.NewTicker(2 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			if ms.HeapAlloc > maxHeap {
+				maxHeap = ms.HeapAlloc
+			}
+			select {
+			case <-stopSample:
+				peakDone <- maxHeap
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
 	outPath := filepath.Join(dir, "out.atif.json.gz")
-	if err := buildAndValidateATIFToFile(sa, attr, "claude-1", outPath); err != nil {
+	err = buildAndValidateATIFToFile(sa, attr, "claude-1", outPath)
+	close(stopSample)
+	sampledPeak := <-peakDone
+	if err != nil {
 		t.Fatalf("buildAndValidateATIFToFile: %v", err)
 	}
 
 	runtime.ReadMemStats(&after)
 	peakDeltaMiB := float64(0)
-	if after.HeapAlloc > before.HeapAlloc {
-		peakDeltaMiB = float64(after.HeapAlloc-before.HeapAlloc) / (1 << 20)
+	if sampledPeak > before.HeapAlloc {
+		peakDeltaMiB = float64(sampledPeak-before.HeapAlloc) / (1 << 20)
 	}
-	t.Logf("60 MiB ATIF streaming build: HeapInuse=%.1f MiB, HeapAlloc delta=%.1f MiB",
-		float64(after.HeapInuse)/(1<<20), peakDeltaMiB)
+	totalAllocDeltaMiB := float64(after.TotalAlloc-before.TotalAlloc) / (1 << 20)
+	t.Logf("60 MiB ATIF streaming build: sampledPeakDelta=%.1f MiB, totalAllocDelta=%.1f MiB, HeapInuse=%.1f MiB",
+		peakDeltaMiB, totalAllocDeltaMiB, float64(after.HeapInuse)/(1<<20))
+	if peakDeltaMiB > 32 {
+		t.Errorf("60 MiB ATIF streaming build peak HeapAlloc delta = %.1f MiB, want <= 32 MiB", peakDeltaMiB)
+	}
+	if totalAllocDeltaMiB > 128 {
+		t.Errorf("60 MiB ATIF streaming build TotalAlloc delta = %.1f MiB, want <= 128 MiB", totalAllocDeltaMiB)
+	}
 
 	// Verify the output is valid gzipped JSON with all 600 steps.
 	gzFile, err := os.Open(outPath)

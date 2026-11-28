@@ -36,7 +36,7 @@ type StorageTarget struct {
 	LocalDir string
 	HubID    string
 	// BaseURI is the scheme+authority prefix used to build trajectory_gcs_uri
-	// values (e.g. "gs://my-bucket" or "file:///var/lib/scion/storage").
+	// values (e.g. "gs://my-bucket" or location-independent "local://").
 	BaseURI string
 }
 
@@ -85,7 +85,10 @@ func ParseStorageURL(raw string) (StorageTarget, error) {
 			Provider: storage.ProviderLocal,
 			LocalDir: rootDir,
 			HubID:    hubID,
-			BaseURI:  "file://" + filepath.ToSlash(rootDir),
+			// Location-independent URI so converting the same storage from
+			// different host/container mount paths produces byte-identical
+			// usage_records chunks.
+			BaseURI: "local://",
 		}, nil
 
 	default:

@@ -359,11 +359,7 @@ func convertRunIsolated(
 			telemetrycontract.TrajectoryContentEncodingGzip,
 		)
 		atifPathByID[sa.meta.SessionID] = objPath
-		if cfg.baseURI != "" {
-			sessionURIByID[sa.meta.SessionID] = strings.TrimRight(cfg.baseURI, "/") + "/" + objPath
-		} else {
-			sessionURIByID[sa.meta.SessionID] = objPath
-		}
+		sessionURIByID[sa.meta.SessionID] = buildTrajectoryURI(cfg.baseURI, objPath)
 	}
 
 	// 4. Stream-build and validate all eligible ATIF objects to disk before
@@ -1386,6 +1382,17 @@ func extractStatsParseError(stats map[string]any) (int, string) {
 	}
 	firstErr, _ := m["first_error"].(string)
 	return count, firstErr
+}
+
+func buildTrajectoryURI(baseURI, objPath string) string {
+	cleanObj := strings.TrimLeft(objPath, "/")
+	if baseURI == "" {
+		return cleanObj
+	}
+	if strings.HasSuffix(baseURI, "://") {
+		return baseURI + cleanObj
+	}
+	return strings.TrimRight(baseURI, "/") + "/" + cleanObj
 }
 
 func orderSessions(sessions map[string]*sessionAccum, harness, harnessVersion string) []*sessionAccum {

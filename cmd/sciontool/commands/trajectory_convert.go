@@ -50,6 +50,7 @@ type trajectoryConvertFlags struct {
 	cpuSeconds         int
 	maxAddressSpaceMiB int
 	maxStdoutBytes     int64
+	maxRunMemoryBytes  int64
 	goMemLimit         string
 }
 
@@ -66,6 +67,7 @@ func newTrajectoryConvertCmd() *cobra.Command {
 		cpuSeconds:         convjob.DefaultConverterCPUSeconds,
 		maxAddressSpaceMiB: convjob.DefaultConverterMaxAddressSpaceMiB,
 		maxStdoutBytes:     convjob.DefaultConverterMaxStdoutBytes,
+		maxRunMemoryBytes:  convjob.DefaultMaxRunMemoryBytes,
 		goMemLimit:         convjob.DefaultConverterGoMemLimit,
 	}
 
@@ -111,6 +113,7 @@ Exit codes:
 	f.IntVar(&flags.cpuSeconds, "cpu-seconds", convjob.DefaultConverterCPUSeconds, "Per-run converter subprocess RLIMIT_CPU ceiling in seconds")
 	f.IntVar(&flags.maxAddressSpaceMiB, "max-address-space-mib", convjob.DefaultConverterMaxAddressSpaceMiB, "Per-run converter subprocess RLIMIT_AS ceiling in MiB")
 	f.Int64Var(&flags.maxStdoutBytes, "max-stdout-bytes", convjob.DefaultConverterMaxStdoutBytes, "Per-run streaming converter stdout byte cap")
+	f.Int64Var(&flags.maxRunMemoryBytes, "max-run-memory-bytes", convjob.DefaultMaxRunMemoryBytes, "Per-run parent state memory budget in bytes")
 	f.StringVar(&flags.goMemLimit, "gomemlimit", convjob.DefaultConverterGoMemLimit, "GOMEMLIMIT value passed to Go converter subprocesses via ExtraEnv")
 
 	return cmd
@@ -139,9 +142,10 @@ func runTrajectoryConvert(cmd *cobra.Command, flags *trajectoryConvertFlags) err
 		MaxRuns:        flags.maxRuns,
 		WorkDir:        flags.workDir,
 		DryRun:         flags.dryRun,
-		Timeout:        flags.timeout,
-		MaxStdoutBytes: flags.maxStdoutBytes,
-		GoMemLimit:     flags.goMemLimit,
+		Timeout:           flags.timeout,
+		MaxStdoutBytes:    flags.maxStdoutBytes,
+		MaxRunMemoryBytes: flags.maxRunMemoryBytes,
+		GoMemLimit:        flags.goMemLimit,
 		Limits: trajectory.NormalizeLimits{
 			CPUSeconds:         flags.cpuSeconds,
 			MaxAddressSpaceMiB: flags.maxAddressSpaceMiB,
@@ -166,11 +170,12 @@ func runTrajectoryConvert(cmd *cobra.Command, flags *trajectoryConvertFlags) err
 	}
 
 	summary, err := convjob.Run(cmd.Context(), opts)
-	if err != nil {
-		return err
+	if summary != nil {
+		if wErr := writeTrajectoryConvertSummary(cmd.OutOrStdout(), summary, flags.format); wErr != nil && err == nil {
+			return wErr
+		}
 	}
-
-	if err := writeTrajectoryConvertSummary(cmd.OutOrStdout(), summary, flags.format); err != nil {
+	if err != nil {
 		return err
 	}
 
@@ -186,13 +191,13 @@ func writeTrajectoryConvertSummary(w io.Writer, summary *convjob.Summary, format
 		enc.SetIndent("", "  ")
 		return enc.Encode(summary)
 	}
-	_, err := fmt.Fprintf(w, "hub=%s discovered=%d converted=%d parse_failed=%d skipped=%d dry_run=%v\n",
+	_, err := fmt.Fprintf(w, "hub=%q discovered=%d converted=%d parse_failed=%d skipped=%d dry_run=%v\n",
 		summary.HubID, summary.DiscoveredRuns, summary.ConvertedRuns, summary.ParseFailedRuns, summary.SkippedRuns, summary.DryRun)
 	if err != nil {
 		return err
 	}
 	for _, r := range summary.Runs {
-		line := fmt.Sprintf("  %s project=%s agent=%s run=%s harness=%s pv=%s seq=%d",
+		line := fmt.Sprintf("  %s project=%q agent=%q run=%q harness=%q pv=%q seq=%d",
 			r.Status, r.ProjectID, r.AgentID, r.RunID, r.Harness, r.ParserVersion, r.InventorySeq)
 		if r.Status == convjob.RunStatusConverted {
 			line += fmt.Sprintf(" usage=%d sessions=%d written=%d verified=%d",

@@ -30,6 +30,10 @@ import (
 // DefaultSettleDuration is the default --settle window (contract-v3 §C).
 const DefaultSettleDuration = 2 * time.Hour
 
+// manifestListClockSkew is the tolerance applied when pre-filtering runs by
+// listed manifest object timestamps before downloading manifests (contract-v3 §E).
+const manifestListClockSkew = 5 * time.Minute
+
 // Per-run converter subprocess resource defaults (contract-v3 §E).
 // Go runtimes reserve virtual address space for heap arenas, so 4096 MiB
 // RLIMIT_AS paired with GOMEMLIMIT=768MiB avoids startup failures while
@@ -511,8 +515,48 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 			}
 		}
 
+		// 3b. Listing-only pre-filters (contract-v3 §E: read manifests only for
+		// runs that will actually be converted). When the storage listing
+		// reports plausible manifest creation timestamps (not in the future
+		// relative to now, e.g. from synthetic clocks), pre-filter unsettled and
+		// --since/--until runs before downloading any manifests.
+		if opts.MaxRuns > 0 && processed >= opts.MaxRuns {
+			summary.SkippedRuns++
+			summary.Runs = append(summary.Runs, RunOutcome{
+				ProjectID:     cand.Key.ProjectID,
+				AgentID:       cand.Key.AgentID,
+				RunID:         cand.Key.RunID,
+				Harness:       cand.Harness,
+				ParserVersion: pv,
+				InventorySeq:  cand.InventorySeq,
+				Status:        RunStatusSkippedMaxRunsReached,
+			})
+			continue
+		}
+		if listedAt := cand.NewestManifestListedAt; !listedAt.IsZero() && !listedAt.After(now.Add(manifestListClockSkew)) {
+			if opts.Since != nil && listedAt.Add(manifestListClockSkew).Before(*opts.Since) {
+				continue
+			}
+			if opts.Until != nil && listedAt.Add(-manifestListClockSkew).After(*opts.Until) {
+				continue
+			}
+			if settle > 0 && !listedAt.After(now) && now.Sub(listedAt) < settle {
+				summary.SkippedRuns++
+				summary.Runs = append(summary.Runs, RunOutcome{
+					ProjectID:     cand.Key.ProjectID,
+					AgentID:       cand.Key.AgentID,
+					RunID:         cand.Key.RunID,
+					Harness:       cand.Harness,
+					ParserVersion: pv,
+					InventorySeq:  cand.InventorySeq,
+					Status:        RunStatusSkippedUnsettled,
+				})
+				continue
+			}
+		}
+
 		// 4. Download & cross-check manifests only for candidate runs that need
-		// settle/time evaluation and conversion.
+		// settle/time confirmation and conversion.
 		snap, err := LoadRunSnapshot(ctx, store, hubID, cand)
 		if err != nil {
 			return summary, err

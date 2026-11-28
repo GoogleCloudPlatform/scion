@@ -811,7 +811,7 @@ func TestParseStorageURL(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseStorageURL: %v", err)
 		}
-		if got.Provider != storage.ProviderLocal || got.LocalDir != "/var/lib/scion/storage" || got.HubID != "hub-123" {
+		if got.Provider != storage.ProviderLocal || got.LocalDir != "/var/lib/scion/storage" || got.HubID != "hub-123" || got.BaseURI != "local://" {
 			t.Fatalf("unexpected target: %+v", got)
 		}
 	})

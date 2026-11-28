@@ -62,11 +62,12 @@ type ListedSegment struct {
 // Its InventorySeq is the count of manifest-backed segments, allowing filters
 // and completion-marker checks to run before downloading any manifests.
 type RunCandidate struct {
-	Key            RunKey
-	Harness        string
-	InventorySeq   int
-	ListedSegments []ListedSegment
-	ListingErr     error
+	Key                    RunKey
+	Harness                string
+	InventorySeq           int
+	ListedSegments         []ListedSegment
+	NewestManifestListedAt time.Time
+	ListingErr             error
 }
 
 // VerifiedSegment pairs a downloaded, cross-checked manifest with its
@@ -105,6 +106,7 @@ func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, pr
 
 	segSet := make(map[string]struct{})
 	manifestPaths := make([]string, 0)
+	manifestTimes := make(map[string]time.Time)
 
 	startOffset := ""
 	for {
@@ -119,6 +121,13 @@ func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, pr
 			switch {
 			case strings.HasSuffix(obj.Name, segmentSuffix+manifestSuffix):
 				manifestPaths = append(manifestPaths, obj.Name)
+				ts := obj.Created
+				if ts.IsZero() {
+					ts = obj.Updated
+				}
+				if !ts.IsZero() {
+					manifestTimes[obj.Name] = ts.UTC()
+				}
 			case strings.HasSuffix(obj.Name, segmentSuffix):
 				segSet[obj.Name] = struct{}{}
 			}
@@ -176,6 +185,9 @@ func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, pr
 			c.ListingErr = fmt.Errorf("run %s has mixed harnesses in raw paths (%q vs %q)", key.RunID, c.Harness, ls.Harness)
 		}
 		c.ListedSegments = append(c.ListedSegments, ls)
+		if ts, ok := manifestTimes[mp]; ok && ts.After(c.NewestManifestListedAt) {
+			c.NewestManifestListedAt = ts
+		}
 	}
 
 	candidates := make([]RunCandidate, 0, len(byRun))
@@ -287,7 +299,10 @@ func LoadRunSnapshot(ctx context.Context, store storage.Storage, hubID string, c
 // coordinates against the listed object path so forged or corrupted manifests
 // cannot redirect reads or escape storage roots (contract-v3 §E).
 func validateManifestAgainstListedPath(hubID string, m l1.SegmentManifest, ls ListedSegment) error {
-	if m.HubID != "" && m.HubID != hubID {
+	if m.HubID == "" {
+		return fmt.Errorf("manifest missing required hub_id (expected %q)", hubID)
+	}
+	if m.HubID != hubID {
 		return fmt.Errorf("hub_id %q does not match storage hub_id %q", m.HubID, hubID)
 	}
 	if m.ProjectID != ls.ProjectID {
