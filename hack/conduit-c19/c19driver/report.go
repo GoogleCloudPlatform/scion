@@ -48,6 +48,7 @@ const (
 	BarBrokerRPCErrors          = "broker_rpc_errors"
 	BarBrokerSessionConcurrency = "broker_session_concurrency"
 	BarHubRSSPeak               = "hub_rss_peak"
+	BarStalledTunnel            = "stalled_tunnel_backpressure"
 	BarPlannedDrain4503         = "planned_drain_4503"
 	BarPlannedDrainRefusesNew   = "planned_drain_refuses_new_streams"
 	BarRotateTokenMix           = "rotate_token_mix"
@@ -118,10 +119,19 @@ type EvalOptions struct {
 	ClockSkew time.Duration
 	// HubURL is recorded in the report metadata.
 	HubURL string
+	// MessageHubURL and BrokerHubURL record optional per-role hub pins (R1).
+	MessageHubURL string
+	BrokerHubURL  string
+	// DrainedRelayInstanceID records the relay expected to own the bounded
+	// pre-trigger accepted stream during planned drain (R5).
+	DrainedRelayInstanceID string
 	// RunTag overrides res.RunTag if set.
 	RunTag string
-	// MessageRowsCreated is the total number of Hub message rows created.
+	// MessageRowsCreated is the count of Hub message rows whose POST returned 2xx.
 	MessageRowsCreated int64
+	// MessagePOSTAttempts is the total number of POST /message attempts issued
+	// (including timeouts/504s that may still have persisted a row in PG).
+	MessagePOSTAttempts int64
 	// LargeBodyRowsPerDelivery records how many Hub message rows are bound per
 	// 512 KiB delivery (e.g. 33 for ceil(512KiB/15886) with \n\n join).
 	LargeBodyRowsPerDelivery int
@@ -150,6 +160,9 @@ type Report struct {
 	Mode                       Mode     `json:"mode"`
 	RunTag                     string   `json:"run_tag,omitempty"`
 	HubURL                     string   `json:"hub_url,omitempty"`
+	MessageHubURL              string   `json:"message_hub_url,omitempty"`
+	BrokerHubURL               string   `json:"broker_hub_url,omitempty"`
+	HubPinDisclosure           string   `json:"hub_pin_disclosure,omitempty"`
 	DurationMS                 int64    `json:"duration_ms"`
 	AgentCount                 int      `json:"agent_count"`
 	RPCConcurrency             int      `json:"rpc_concurrency,omitempty"`
@@ -165,10 +178,12 @@ type Report struct {
 		DeliverSucceeded               int64 `json:"deliver_succeeded"`
 		DeliverNonDelivered            int64 `json:"deliver_non_delivered"`
 		DeliverErrors                  int64 `json:"deliver_errors"`
+		DrainExcusedDeliverErrors      int64 `json:"drain_excused_deliver_errors,omitempty"`
 		LargeBodySucceeded             int64 `json:"large_body_succeeded"`
 		LargeBodyErrors                int64 `json:"large_body_errors"`
 		LargeBodyRowsPerDelivery       int   `json:"large_body_rows_per_delivery,omitempty"`
 		MessageRowsCreated             int64 `json:"message_rows_created,omitempty"`
+		MessagePOSTAttempts            int64 `json:"message_post_attempts,omitempty"`
 		RotateTokenSucceeded           int64 `json:"rotate_token_succeeded"`
 		RotateTokenErrors              int64 `json:"rotate_token_errors"`
 		BrokerRPCSucceeded             int64 `json:"broker_rpc_succeeded"`
@@ -237,6 +252,7 @@ type Report struct {
 		DeadlineEvaluated       bool     `json:"deadline_evaluated"`
 		AcceptedStreamAttempted bool     `json:"accepted_stream_attempted"`
 		AcceptedStreamFinished  bool     `json:"accepted_stream_finished"`
+		AcceptedStreamRelay     string   `json:"accepted_stream_relay,omitempty"`
 		PostDrainWork           int64    `json:"post_drain_work_succeeded"`
 		ReplacementWork         int64    `json:"post_drain_replacement_work"`
 		ReplacementEvaluated    bool     `json:"replacement_evaluated"`
@@ -250,6 +266,8 @@ type Report struct {
 		Delivered int64  `json:"delivered_rows,omitempty"`
 		Error     string `json:"error,omitempty"`
 	} `json:"pg_check"`
+
+	PTYCloseEvents []PTYCloseEvent `json:"pty_close_events,omitempty"`
 
 	FirstError string      `json:"first_error,omitempty"`
 	Bars       []BarResult `json:"bars"`
@@ -268,6 +286,11 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		r.RunTag = opts.RunTag
 	}
 	r.HubURL = opts.HubURL
+	r.MessageHubURL = opts.MessageHubURL
+	r.BrokerHubURL = opts.BrokerHubURL
+	if (opts.MessageHubURL != "" && opts.MessageHubURL != opts.HubURL) || (opts.BrokerHubURL != "" && opts.BrokerHubURL != opts.HubURL) {
+		r.HubPinDisclosure = "message POSTs and/or broker dial pinned off --hub-url (PTY/probe/logs remain on --hub-url)"
+	}
 	r.DurationMS = res.Duration.Milliseconds()
 	r.AgentCount = res.AgentCount
 	r.RPCConcurrency = res.ExpectedBrokerRPCConcurrency
@@ -290,10 +313,12 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Counts.DeliverSucceeded = res.DeliverSucceeded
 	r.Counts.DeliverNonDelivered = res.DeliverNonDelivered
 	r.Counts.DeliverErrors = res.DeliverErrors
+	r.Counts.DrainExcusedDeliverErrors = res.DrainExcusedDeliverErrors
 	r.Counts.LargeBodySucceeded = res.LargeBodySucceeded
 	r.Counts.LargeBodyErrors = res.LargeBodyErrors
 	r.Counts.LargeBodyRowsPerDelivery = opts.LargeBodyRowsPerDelivery
 	r.Counts.MessageRowsCreated = opts.MessageRowsCreated
+	r.Counts.MessagePOSTAttempts = opts.MessagePOSTAttempts
 	r.Counts.RotateTokenSucceeded = res.RotateTokenSucceeded
 	r.Counts.RotateTokenErrors = res.RotateTokenErrors
 	r.Counts.BrokerRPCSucceeded = res.BrokerRPCSucceeded
@@ -357,6 +382,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Drain.OtherReasons = res.Drain4503OtherReasons
 	r.Drain.AcceptedStreamAttempted = res.DrainAcceptedStreamAttempted
 	r.Drain.AcceptedStreamFinished = res.DrainAcceptedStreamFinished
+	r.Drain.AcceptedStreamRelay = res.DrainAcceptedStreamRelay
 	r.Drain.PostDrainWork = res.PostDrainWorkSucceeded
 	r.Drain.ReplacementWork = res.PostDrainReplacementWork
 	r.Drain.Reconnects = res.SessionReconnections
@@ -369,10 +395,13 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	}
 
 	r.PGCheck.Checked = opts.PGRowsChecked
-	r.PGCheck.Expected = opts.MessageRowsCreated
+	r.PGCheck.Expected = max(opts.MessageRowsCreated, opts.MessagePOSTAttempts)
 	r.PGCheck.Total = opts.PGRowsTotal
 	r.PGCheck.Delivered = opts.PGRowsDelivered
 	r.PGCheck.Error = opts.PGRowsQueryErr
+	if len(res.PTYCloseEvents) > 0 {
+		r.PTYCloseEvents = append([]PTYCloseEvent(nil), res.PTYCloseEvents...)
+	}
 
 	if res.FirstError != nil {
 		r.FirstError = res.FirstError.Error()
@@ -472,15 +501,24 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 	}
 
 	// 1b. Session stall gate (L6a/L6c: "no session-window stall"). Required in all modes.
-	//     Gates non-drain control-probe (baseline + load) and PTY echo errors.
+	//     Gates non-drain control-probe (baseline + load), PTY echo errors, and
+	//     any unexcused PTY WebSocket close (primary or replacement stream).
+	var unexcusedCloses int64
+	var closeSummaries []string
+	for _, ev := range r.PTYCloseEvents {
+		if !ev.Excused {
+			unexcusedCloses++
+			closeSummaries = append(closeSummaries, fmt.Sprintf("%s:%d(%s)", ev.Stream, ev.Code, ev.Reason))
+		}
+	}
 	stallAttempts := int64(r.Latencies.ControlBaseline.Count) + r.Counts.BaselineControlErrors +
 		r.Counts.ControlProbeSucceeded + r.Counts.ControlProbeErrors + r.Counts.DrainExcusedControlErrors +
-		r.Counts.PTYEchoSucceeded + r.Counts.PTYEchoErrors + r.Counts.DrainExcusedPTYErrors
-	stallNonDrainErrs := r.Counts.BaselineControlErrors + r.Counts.ControlProbeErrors + r.Counts.PTYEchoErrors
+		r.Counts.PTYEchoSucceeded + r.Counts.PTYEchoErrors + r.Counts.DrainExcusedPTYErrors + int64(len(r.PTYCloseEvents))
+	stallNonDrainErrs := r.Counts.BaselineControlErrors + r.Counts.ControlProbeErrors + r.Counts.PTYEchoErrors + unexcusedCloses
 	if stallAttempts == 0 {
 		bars = append(bars, BarResult{
 			Name:      BarSessionStall,
-			Threshold: "0 non-drain probe/PTY errors",
+			Threshold: "0 non-drain probe/PTY errors or unexcused closes",
 			Observed:  "unevaluated (0 probes/echoes)",
 			Unit:      "count",
 			Required:  true,
@@ -489,21 +527,24 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			Note:      "no agent-session control probes or PTY echoes attempted",
 		})
 	} else {
-		obs := fmt.Sprintf("base_err=%d probe_err=%d pty_err=%d",
-			r.Counts.BaselineControlErrors, r.Counts.ControlProbeErrors, r.Counts.PTYEchoErrors)
+		obs := fmt.Sprintf("base_err=%d probe_err=%d pty_err=%d unexcused_closes=%d",
+			r.Counts.BaselineControlErrors, r.Counts.ControlProbeErrors, r.Counts.PTYEchoErrors, unexcusedCloses)
+		if len(closeSummaries) > 0 {
+			obs += fmt.Sprintf(" [%s]", strings.Join(closeSummaries, ","))
+		}
 		if r.Counts.DrainExcusedControlErrors > 0 || r.Counts.DrainExcusedPTYErrors > 0 {
 			obs += fmt.Sprintf(" (drain_excused: probe=%d pty=%d)", r.Counts.DrainExcusedControlErrors, r.Counts.DrainExcusedPTYErrors)
 		}
 		bars = append(bars, BarResult{
 			Name:      BarSessionStall,
-			Threshold: "0 non-drain probe/PTY errors",
+			Threshold: "0 non-drain probe/PTY errors or unexcused closes",
 			Observed:  obs,
 			Value:     float64(stallNonDrainErrs),
 			Unit:      "count",
 			Required:  true,
 			Evaluated: true,
 			Pass:      stallNonDrainErrs == 0,
-			Note:      "fails on any baseline/load control-probe or PTY echo error outside the planned-drain window",
+			Note:      "fails on any baseline/load control-probe error, PTY echo error, or non-excused PTY close (primary or replacement stream)",
 		})
 	}
 
@@ -622,7 +663,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 				Required:  true,
 				Evaluated: true,
 				Pass:      paste512.P99MS <= BarDeliverPasteP99MaxMS,
-				Note:      "33 x 15,000-byte rows + Hub envelopes (~507-520 KiB); measures fake-agent RecordingTmuxRunner handler time (includes extra submits, not real tmux)",
+				Note:      "33 x 15,000-byte rows + Hub envelopes (~498 KiB / ~97% of 512 KiB); measures fake-agent RecordingTmuxRunner handler time (includes extra submits, not real tmux)",
 			})
 		}
 
@@ -723,23 +764,26 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			Note:      "broker-observed /deliver HTTP outcomes only (not PG row state; Postgres terminal state is checked by pg_rows_delivered)",
 		})
 
-		// Postgres terminal state check for all recorded message IDs (L6c: "100% PG message rows terminal delivered").
+		// Postgres terminal state check for ALL run rows (selected independently
+		// of client-side HTTP success via run_tag + recipients + time window;
+		// found count must be >= POST attempts and 100% must be delivered).
+		expectedMin := max(r.Counts.MessageRowsCreated, r.Counts.MessagePOSTAttempts)
 		switch {
 		case !opts.PGRowsChecked:
 			bars = append(bars, BarResult{
 				Name:      BarPGRowsDelivered,
-				Threshold: "100% recorded rows delivered in PG",
-				Observed:  fmt.Sprintf("unevaluated (no --pg-dsn; recorded_ids=%d)", r.Counts.MessageRowsCreated),
+				Threshold: "100% run rows delivered in PG (found >= POST attempts)",
+				Observed:  fmt.Sprintf("unevaluated (no --pg-dsn; post_attempts=%d recorded_ids=%d)", r.Counts.MessagePOSTAttempts, r.Counts.MessageRowsCreated),
 				Unit:      "rows",
 				Required:  true,
 				Evaluated: false,
 				Pass:      false,
-				Note:      "pass --pg-dsn (env C19_PG_DSN) to verify directly, or run psql against --message-ids-file: SELECT dispatch_state, COUNT(*) FROM messages WHERE id = ANY(string_to_array(pg_read_file('<ids-file>'), E'\\n')) GROUP BY dispatch_state;",
+				Note:      "pass --pg-dsn (env C19_PG_DSN) to verify directly, or run psql by run_tag: SELECT dispatch_state, COUNT(*) FROM messages WHERE msg LIKE '%<run_tag>%' GROUP BY dispatch_state;",
 			})
 		case opts.PGRowsQueryErr != "":
 			bars = append(bars, BarResult{
 				Name:      BarPGRowsDelivered,
-				Threshold: "100% recorded rows delivered in PG",
+				Threshold: "100% run rows delivered in PG (found >= POST attempts)",
 				Observed:  fmt.Sprintf("query_error=%s", opts.PGRowsQueryErr),
 				Unit:      "rows",
 				Required:  true,
@@ -748,18 +792,17 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 				Note:      "Postgres verification query failed",
 			})
 		default:
-			expected := r.Counts.MessageRowsCreated
-			pass := expected > 0 && opts.PGRowsTotal == expected && opts.PGRowsDelivered == expected
+			pass := expectedMin > 0 && opts.PGRowsTotal >= expectedMin && opts.PGRowsDelivered == opts.PGRowsTotal
 			bars = append(bars, BarResult{
 				Name:      BarPGRowsDelivered,
-				Threshold: fmt.Sprintf("delivered == %d (100%% of recorded rows)", expected),
-				Observed:  fmt.Sprintf("delivered=%d found=%d recorded=%d", opts.PGRowsDelivered, opts.PGRowsTotal, expected),
+				Threshold: fmt.Sprintf("delivered == found >= %d (100%% of run rows)", expectedMin),
+				Observed:  fmt.Sprintf("delivered=%d found=%d post_attempts=%d recorded=%d", opts.PGRowsDelivered, opts.PGRowsTotal, r.Counts.MessagePOSTAttempts, r.Counts.MessageRowsCreated),
 				Value:     float64(opts.PGRowsDelivered),
 				Unit:      "rows",
 				Required:  true,
 				Evaluated: true,
 				Pass:      pass,
-				Note:      "direct Postgres query over all message IDs recorded in --message-ids-file",
+				Note:      "direct Postgres query over all run rows (by run_tag, recipients, and run window) independent of client HTTP success",
 			})
 		}
 
@@ -922,12 +965,50 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 		})
 	}
 
+	// 5b. Stalled bulk TCP tunnel backpressure bar (R6: L6a/b/c require one bulk
+	//     tunnel stream with a stalled reader; disabled => INCOMPLETE, never
+	//     stalled => FAIL).
+	if !res.StalledTunnelEnabled {
+		bars = append(bars, BarResult{
+			Name:      BarStalledTunnel,
+			Threshold: fmt.Sprintf("at_start >= %d && written <= at_start + %d", conduit.DefaultStreamWindow, conduit.DefaultStreamWindow),
+			Observed:  "unevaluated (stalled tunnel disabled)",
+			Unit:      "bytes",
+			Required:  true,
+			Evaluated: false,
+			Pass:      false,
+			Note:      "stalled bulk TCP tunnel was disabled (--stalled-tunnel=false); waive via --allow-unevaluated=stalled_tunnel_backpressure only for diagnostic runs",
+		})
+	} else {
+		filled := res.StalledBulkBytesAtStart >= conduit.DefaultStreamWindow
+		stayedStalled := res.StalledBulkBytesWritten <= res.StalledBulkBytesAtStart+conduit.DefaultStreamWindow
+		pass := filled && stayedStalled
+		note := "stalled bulk TCP tunnel filled receive window and remained backpressured"
+		if !filled {
+			note = fmt.Sprintf("stalled tunnel only filled %d bytes (< DefaultStreamWindow %d)", res.StalledBulkBytesAtStart, conduit.DefaultStreamWindow)
+		} else if !stayedStalled {
+			note = fmt.Sprintf("stalled tunnel kept flowing (%d -> %d bytes, delta > 1 stream window)", res.StalledBulkBytesAtStart, res.StalledBulkBytesWritten)
+		}
+		bars = append(bars, BarResult{
+			Name:      BarStalledTunnel,
+			Threshold: fmt.Sprintf("at_start >= %d && written <= at_start + %d", conduit.DefaultStreamWindow, conduit.DefaultStreamWindow),
+			Observed:  fmt.Sprintf("at_start=%d written=%d", res.StalledBulkBytesAtStart, res.StalledBulkBytesWritten),
+			Value:     float64(res.StalledBulkBytesWritten),
+			Unit:      "bytes",
+			Required:  true,
+			Evaluated: true,
+			Pass:      pass,
+			Note:      note,
+		})
+	}
+
 	// 6. Planned drain 4503 observation: evaluates relay_restart, lower+upper
 	//    deadline window [deadline-tol, deadline+tol], bounded pre-trigger
-	//    accepted stream completion, session reconnection, and replacement work.
-	drainObs := fmt.Sprintf("relay_restart=%d other_4503=%d delay=%.0f..%.0fms accepted_ok=%t replacement_work=%d reconnects=%d",
+	//    accepted stream completion ON THE DRAINED RELAY, session reconnection,
+	//    and replacement work.
+	drainObs := fmt.Sprintf("relay_restart=%d other_4503=%d delay=%.0f..%.0fms accepted_ok=%t(relay=%s) replacement_work=%d reconnects=%d",
 		r.Drain.RelayRestartCount, r.Drain.OtherCount, r.Drain.TriggerTo4503MinMS, r.Drain.TriggerTo4503MaxMS,
-		r.Drain.AcceptedStreamFinished, r.Drain.ReplacementWork, r.Drain.Reconnects)
+		r.Drain.AcceptedStreamFinished, nonEmpty(r.Drain.AcceptedStreamRelay, "none"), r.Drain.ReplacementWork, r.Drain.Reconnects)
 	if !opts.ExpectDrain {
 		bars = append(bars, BarResult{
 			Name:      BarPlannedDrain4503,
@@ -990,17 +1071,20 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			minDelay := cp[0]
 			maxDelay := cp[len(cp)-1]
 			withinDeadline := len(cp) > 0 && minDelay >= minBound && maxDelay <= maxBound
-			acceptedOK := res.DrainAcceptedStreamFinished
+			acceptedRelayOK := opts.DrainedRelayInstanceID == "" || res.DrainAcceptedStreamRelay == opts.DrainedRelayInstanceID
+			acceptedOK := res.DrainAcceptedStreamFinished && acceptedRelayOK
 			reconnected := r.Drain.Reconnects >= 1
 			replacementOK := r.Drain.ReplacementWork >= 1
 			pass := withinDeadline && acceptedOK && reconnected && replacementOK
-			note := fmt.Sprintf("window=[%s, %s], accepted_ok=%t, reconnects=%d, replacement_work=%d", minBound, maxBound, acceptedOK, r.Drain.Reconnects, r.Drain.ReplacementWork)
+			note := fmt.Sprintf("window=[%s, %s], accepted_ok=%t(relay=%s), reconnects=%d, replacement_work=%d", minBound, maxBound, acceptedOK, nonEmpty(res.DrainAcceptedStreamRelay, "none"), r.Drain.Reconnects, r.Drain.ReplacementWork)
 			switch {
 			case minDelay < minBound:
 				note = fmt.Sprintf("4503 close delay %.0fms arrived before deadline lower bound %s (immediate kill, not graceful drain)", durMS(minDelay), minBound)
 			case maxDelay > maxBound:
 				note = fmt.Sprintf("4503 close delay %.0fms exceeded deadline upper bound %s", durMS(maxDelay), maxBound)
-			case !acceptedOK:
+			case !acceptedRelayOK:
+				note = fmt.Sprintf("bounded accepted stream ran on relay %q, not drained relay %q", res.DrainAcceptedStreamRelay, opts.DrainedRelayInstanceID)
+			case !res.DrainAcceptedStreamFinished:
 				note = "bounded pre-trigger accepted stream failed to complete during drain window"
 			case !reconnected:
 				note = "no agent session re-admitted after drain trigger (reconnects == 0)"

@@ -124,9 +124,13 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		Drain4503Delays:                []time.Duration{11 * time.Second, 14 * time.Second},
 		DrainAcceptedStreamAttempted:   true,
 		DrainAcceptedStreamFinished:    true,
+		DrainAcceptedStreamRelay:       "hub-b",
 		PostDrainWorkSucceeded:         12,
 		PostDrainReplacementWork:       5,
 		SessionReconnections:           2,
+		StalledTunnelEnabled:           true,
+		StalledBulkBytesAtStart:        256 * 1024,
+		StalledBulkBytesWritten:        256 * 1024,
 	}
 
 	rep := BuildReport(res, EvalOptions{
@@ -134,8 +138,10 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		ExpectDrain:              true,
 		DrainDeadline:            15 * time.Second,
 		DrainDeadlineTolerance:   5 * time.Second,
+		DrainedRelayInstanceID:   "hub-b",
 		HubURL:                   "https://lb.test",
 		MessageRowsCreated:       314,
+		MessagePOSTAttempts:      314,
 		PGRowsChecked:            true,
 		PGRowsTotal:              314,
 		PGRowsDelivered:          314,
@@ -219,7 +225,7 @@ func TestBuildReport_UnevaluatedRequiredBarsIncomplete(t *testing.T) {
 	assert.Contains(t, FormatTable(rep), "[INCOMPLETE]")
 
 	// Explicitly waiving those unevaluated bars is echoed in report and allows PASS.
-	waivers := []string{BarControlP99Added, BarSessionStall, BarHubRSSPeak, BarPlannedDrain4503, BarPlannedDrainRefusesNew, BarRotateTokenMix, BarPGRowsDelivered}
+	waivers := []string{BarControlP99Added, BarSessionStall, BarHubRSSPeak, BarStalledTunnel, BarPlannedDrain4503, BarPlannedDrainRefusesNew, BarRotateTokenMix, BarPGRowsDelivered}
 	repWaived := BuildReport(res, EvalOptions{
 		AllowUnevaluated: waivers,
 	})
@@ -253,6 +259,10 @@ func TestBuildReport_PlannedDrainClauses(t *testing.T) {
 			Drain4503Reasons:             []string{"relay_restart"},
 			DrainAcceptedStreamAttempted: true,
 			DrainAcceptedStreamFinished:  true,
+			DrainAcceptedStreamRelay:     "hub-b",
+			StalledTunnelEnabled:         true,
+			StalledBulkBytesAtStart:      256 * 1024,
+			StalledBulkBytesWritten:      256 * 1024,
 		}
 	}
 

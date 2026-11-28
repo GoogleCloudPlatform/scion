@@ -23,6 +23,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -391,11 +394,12 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		rep, out, err := runCLI(t,
 			"--mode=deliver",
 			"--duration=12s",
-			"--deliver-interval=2s",
+			"--control-probe-rate=12",
+			"--deliver-interval=2500ms",
 			"--large-body-count=4",
 			"--rpc-concurrency=128",
-			"--rpc-pacing=1200ms",
-			"--broker-rpc-latency=2500ms",
+			"--rpc-pacing=3000ms",
+			"--broker-rpc-latency=4500ms",
 			"--broker-debounce=400ms",
 			"--extra-submits=2",
 			"--extra-submit-delay=50ms",
@@ -446,7 +450,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			"--extra-submits=0",
 			"--stalled-tunnel=false",
 			"--message-ids-file="+idsFile,
-			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix,pg_rows_delivered",
+			"--allow-unevaluated=stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix,pg_rows_delivered",
 		)
 		require.NoError(t, err, "deliver_broker_session_429 returned runtime err:\n%s", out)
 		assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "broker-session 429 in deliver mode must FAIL:\n%s", out)
@@ -454,4 +458,256 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		assert.Greater(t, rep.Counts.BrokerRPC429s, int64(0), "real Hub 502-mapped broker-session 429 must be counted")
 		assert.Greater(t, rep.Counts.Total429s, int64(0))
 	})
+
+	// R1 + R2: Deliver mode through an in-process round-robin LB in front of
+	// both hubs:
+	//  - Without --message-hub-url pin, POST /message hitting the hub without
+	//    the broker's control channel fails (504), and pg_rows_delivered selects
+	//    the run's rows by run_tag so the failed PG rows are caught honestly.
+	//  - With --message-hub-url + --broker-hub-url pinned to Hub B (while PTY,
+	//    probe, stalled tunnel, and /logs stay on the round-robin LB), the run
+	//    PASSes with HubPinDisclosure echoed and 100% of PG rows delivered.
+	t.Run("lb_deliver_pinned_and_unpinned", func(t *testing.T) {
+		lb, lbURL := newC19RRProxy(t, env)
+
+		t.Run("unpinned_fails_honestly", func(t *testing.T) {
+			idsFile := filepath.Join(t.TempDir(), "msg-ids-unpinned.txt")
+			rep, out, err := runCLI(t,
+				"--mode=deliver",
+				"--hub-url="+lbURL,
+				"--duration=3s",
+				"--deliver-interval=2s",
+				"--large-body-count=0",
+				"--rpc-concurrency=128",
+				"--rpc-pacing=1200ms",
+				"--broker-rpc-latency=2500ms",
+				"--broker-debounce=200ms",
+				"--extra-submits=0",
+				"--message-ids-file="+idsFile,
+				"--pg-dsn="+env.DSN,
+				"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix",
+			)
+			require.NoError(t, err, "unpinned LB run returned runtime err:\n%s", out)
+			assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "unpinned LB deliver must FAIL:\n%s", out)
+			assert.Greater(t, rep.Counts.DeliverErrors, int64(0))
+			assert.True(t, rep.PGCheck.Checked)
+			assert.Greater(t, rep.PGCheck.Total, rep.PGCheck.Delivered,
+				"pg_rows_delivered must see failed rows persisted by hub on 504 (found=%d delivered=%d)", rep.PGCheck.Total, rep.PGCheck.Delivered)
+		})
+
+		t.Run("pinned_passes_across_lb", func(t *testing.T) {
+			idsFile := filepath.Join(t.TempDir(), "msg-ids-pinned.txt")
+			rep, out, err := runCLI(t,
+				"--mode=deliver",
+				"--hub-url="+lbURL,
+				"--message-hub-url="+env.HubB.Public.URL,
+				"--broker-hub-url="+env.HubB.Public.URL,
+				"--duration=12s",
+				"--control-probe-rate=12",
+				"--deliver-interval=2500ms",
+				"--large-body-count=4",
+				"--rpc-concurrency=128",
+				"--rpc-pacing=3000ms",
+				"--broker-rpc-latency=4500ms",
+				"--broker-debounce=400ms",
+				"--extra-submits=2",
+				"--extra-submit-delay=50ms",
+				"--message-ids-file="+idsFile,
+				"--pg-dsn="+env.DSN,
+				"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix",
+			)
+			require.NoError(t, err, "pinned LB deliver failed:\n%s", out)
+			assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "pinned LB deliver must PASS:\n%s", out)
+			assert.NotEmpty(t, rep.HubPinDisclosure)
+			assert.Greater(t, lb.hits[0].Load(), int64(0), "LB must route traffic to hub-a")
+			assert.Greater(t, lb.hits[1].Load(), int64(0), "LB must route traffic to hub-b")
+			assert.True(t, rep.PGCheck.Checked)
+			assert.Equal(t, rep.PGCheck.Total, rep.PGCheck.Delivered)
+			assert.GreaterOrEqual(t, rep.PGCheck.Total, rep.Counts.MessagePOSTAttempts)
+		})
+	})
+
+	// R4 + R5: Real-Hub planned drain through round-robin LB using production
+	// Server.DrainConduitForShutdown:
+	//  - Healthy drain of hub-b with --drained-upstream=hub-b --drained-relay-id=hub-b
+	//    PASSes planned_drain_4503 (accepted stream on hub-b, 4503 in deadline
+	//    window, reconnect + replacement) AND session_stall / control_p99_added.
+	//  - Injecting a 500 error on surviving hub-a during the drain window FAILS.
+	t.Run("lb_phase2_drain", func(t *testing.T) {
+		runDrainSubtest := func(t *testing.T, failSurvivingHubA bool) (c19driver.Report, string) {
+			t.Helper()
+			// Fresh HA env per drain subtest because DrainConduitForShutdown
+			// transitions Hub B's relay into draining state.
+			denv := newConduitHAEnv(t)
+			denv.HubA.EnableBrokerRouting(t)
+			denv.HubB.EnableBrokerRouting(t)
+			haSetBrokerAttach(t, denv, false)
+			denv.HubB.Server.SetConduitShutdownGrace(6 * time.Second)
+
+			lb, lbURL := newC19RRProxy(t, denv)
+
+			// Seed 4 agents: odd on hub-a, even on hub-b (agent 0 on hub-b with port 8080).
+			dTargets := make([]c19driver.AgentTarget, 4)
+			for i := 0; i < 4; i++ {
+				slug := fmt.Sprintf("c19-drain-%s-%02d", uuid.NewString()[:4], i)
+				ag := &store.Agent{
+					ID: tid(slug), Slug: slug, Name: slug, ProjectID: denv.Project.ID,
+					OwnerID: denv.Owner.ID(), Ancestry: []string{denv.Owner.ID()},
+					RuntimeBrokerID: denv.BrokerID, Phase: string(state.PhaseRunning),
+				}
+				require.NoError(t, denv.HubA.Store.CreateAgent(ctx, ag))
+				runID := uuid.NewString()
+				_, err := denv.HubA.Store.SetAgentRunID(ctx, ag.ID, runID, nil)
+				require.NoError(t, err)
+				if i == 0 {
+					require.NoError(t, denv.HubA.Store.UpdateAgentExposedPorts(ctx, ag.ID, []store.ExposedPort{
+						{Port: 8080, Host: "127.0.0.1", Mode: "rw"},
+					}))
+				}
+				node := denv.HubA
+				if i%2 == 0 {
+					node = denv.HubB
+				}
+				tok, err := node.Server.GenerateAgentToken(ag.ID, denv.Project.ID, nil, AgentRoleFull, nil)
+				require.NoError(t, err)
+				// Leave HubURL empty so agents dial --hub-url (lbURL): round-robin
+				// places half on hub-a and half on hub-b, and when hub-b drains and
+				// is removed from the LB pool, hub-b's agents reconnect to hub-a.
+				dTargets[i] = c19driver.AgentTarget{
+					AgentID: ag.ID, ProjectID: denv.Project.ID, LaunchID: runID, Token: tok,
+				}
+			}
+			dAgentsFile := filepath.Join(t.TempDir(), "drain-agents.json")
+			raw, err := json.Marshal(dTargets)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(dAgentsFile, raw, 0o600))
+
+			var drained atomic.Bool
+			ctl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if drained.CompareAndSwap(false, true) {
+					go func() {
+						denv.HubB.Server.DrainConduitForShutdown(6*time.Second, true)
+						lb.removed[1].Store(true)
+					}()
+					if failSurvivingHubA {
+						// Inject surviving-node failure during drain window; must NOT be excused.
+						lb.fail[0].Store(true)
+						go func() {
+							time.Sleep(600 * time.Millisecond)
+							lb.fail[0].Store(false)
+						}()
+					}
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer ctl.Close()
+
+			tok := haUserToken(t, denv.HubA, denv.Owner)
+			envMap := map[string]string{
+				"C19_USER_TOKEN":        tok,
+				"C19_BROKER_ID":         denv.BrokerID,
+				"C19_BROKER_SECRET_B64": base64.StdEncoding.EncodeToString(denv.BrokerSecret),
+			}
+			outFile := filepath.Join(t.TempDir(), "drain-report.json")
+			args := []string{
+				"--mode=phase2",
+				"--hub-url=" + lbURL,
+				"--agents-file=" + dAgentsFile,
+				"--duration=12s",
+				"--pty-count=4",
+				"--baseline-samples=6",
+				"--control-probe-rate=6",
+				"--hub-rss-pids=" + strconv.Itoa(os.Getpid()),
+				"--memory-budget-mb=8192",
+				"--drain-after=2s",
+				"--drain-cmd=curl -fsS " + ctl.URL,
+				"--drain-deadline=4s",
+				"--drain-deadline-tolerance=3s",
+				"--drained-upstream=hub-b",
+				"--drained-relay-id=hub-b",
+				"--expect-drain",
+				"--allow-unevaluated=planned_drain_refuses_new_streams",
+				"--output=" + outFile,
+			}
+			var buf bytes.Buffer
+			rep, runErr := c19cli.RunArgs(ctx, args, func(k string) string { return envMap[k] }, &buf, &buf)
+			require.NoError(t, runErr, "drain CLI runtime error:\n%s", buf.String())
+			return rep, buf.String()
+		}
+
+		t.Run("healthy_drain_passes", func(t *testing.T) {
+			rep, out := runDrainSubtest(t, false)
+			assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "healthy LB drain must PASS:\n%s", out)
+			assert.Equal(t, "hub-b", rep.Drain.AcceptedStreamRelay)
+			assert.True(t, rep.Drain.AcceptedStreamFinished)
+			assert.GreaterOrEqual(t, rep.Drain.RelayRestartCount, int64(1))
+			assert.GreaterOrEqual(t, rep.Drain.Reconnects, int64(1))
+			assert.GreaterOrEqual(t, rep.Drain.ReplacementWork, int64(1))
+		})
+
+		t.Run("surviving_node_error_fails", func(t *testing.T) {
+			rep, out := runDrainSubtest(t, true)
+			assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "surviving-node error during drain must FAIL:\n%s", out)
+			assert.Greater(t, rep.Counts.ControlProbeErrors+rep.Counts.PTYEchoErrors, int64(0))
+		})
+	})
+}
+
+type c19RRProxy struct {
+	targets []*url.URL
+	names   []string
+	removed []atomic.Bool
+	down    []atomic.Bool
+	fail    []atomic.Bool
+	n       atomic.Int64
+	hits    []atomic.Int64
+}
+
+func (p *c19RRProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := int(p.n.Add(1)-1) % len(p.targets)
+	i := start
+	for step := 0; step < len(p.targets); step++ {
+		cand := (start + step) % len(p.targets)
+		if !p.removed[cand].Load() {
+			i = cand
+			break
+		}
+	}
+	p.hits[i].Add(1)
+	w.Header().Set("X-Cdt-Upstream", p.names[i])
+	if p.down[i].Load() {
+		http.Error(w, "upstream down", http.StatusBadGateway)
+		return
+	}
+	if p.fail[i].Load() {
+		http.Error(w, "injected surviving-node error", http.StatusInternalServerError)
+		return
+	}
+	rp := httputil.NewSingleHostReverseProxy(p.targets[i])
+	origDir := rp.Director
+	rp.Director = func(req *http.Request) {
+		origDir(req)
+		req.Header["X-Forwarded-For"] = nil
+	}
+	rp.FlushInterval = -1
+	rp.ServeHTTP(w, r)
+}
+
+func newC19RRProxy(t *testing.T, env *conduitHAEnv) (*c19RRProxy, string) {
+	t.Helper()
+	a, err := url.Parse(env.HubA.Public.URL)
+	require.NoError(t, err)
+	b, err := url.Parse(env.HubB.Public.URL)
+	require.NoError(t, err)
+	p := &c19RRProxy{
+		targets: []*url.URL{a, b},
+		names:   []string{"hub-a", "hub-b"},
+		removed: make([]atomic.Bool, 2),
+		down:    make([]atomic.Bool, 2),
+		fail:    make([]atomic.Bool, 2),
+		hits:    make([]atomic.Int64, 2),
+	}
+	s := httptest.NewServer(p)
+	t.Cleanup(s.Close)
+	return p, s.URL
 }

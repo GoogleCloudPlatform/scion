@@ -62,16 +62,22 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		Drain4503Delays:              []time.Duration{29 * time.Second},
 		DrainAcceptedStreamAttempted: true,
 		DrainAcceptedStreamFinished:  true,
+		DrainAcceptedStreamRelay:     "hub-b",
 		PostDrainWorkSucceeded:       10,
 		PostDrainReplacementWork:     4,
 		SessionReconnections:         2,
+		StalledTunnelEnabled:         true,
+		StalledBulkBytesAtStart:      256 * 1024,
+		StalledBulkBytesWritten:      256 * 1024,
 	}
 	opts := EvalOptions{
 		MemoryBudgetBytes:      512 * 1024 * 1024,
 		ExpectDrain:            true,
 		DrainDeadline:          30 * time.Second,
 		DrainDeadlineTolerance: 5 * time.Second,
+		DrainedRelayInstanceID: "hub-b",
 		MessageRowsCreated:     1080,
+		MessagePOSTAttempts:    1080,
 		PGRowsChecked:          true,
 		PGRowsTotal:            1080,
 		PGRowsDelivered:        1080,
@@ -453,6 +459,79 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 				} else {
 					res.ControlProbeErrors = 1
 				}
+			},
+		},
+		{
+			name:        "stalled_tunnel_reader_never_stalled_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.StalledTunnelEnabled = true
+				res.StalledBulkBytesAtStart = 256 * 1024
+				res.StalledBulkBytesWritten = 256*1024 + 10*256*1024
+			},
+		},
+		{
+			name:        "stalled_tunnel_disabled_unwaived_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.StalledTunnelEnabled = false
+				res.StalledBulkBytesAtStart = 0
+				res.StalledBulkBytesWritten = 0
+			},
+		},
+		{
+			name:        "pg_rows_delivered_unrecorded_failed_row_from_504_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.MessageRowsCreated = 100
+				opts.MessagePOSTAttempts = 107
+				opts.PGRowsTotal = 107
+				opts.PGRowsDelivered = 100
+			},
+		},
+		{
+			name:        "pg_rows_delivered_fewer_found_than_post_attempts_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.MessageRowsCreated = 100
+				opts.MessagePOSTAttempts = 107
+				opts.PGRowsTotal = 100
+				opts.PGRowsDelivered = 100
+			},
+		},
+		{
+			name:        "pty_non_4503_close_1011_primary_stream_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.PTYCloseEvents = []PTYCloseEvent{{Code: 1011, Reason: "boom", Stream: "primary", Excused: false}}
+			},
+		},
+		{
+			name:        "pty_close_on_replacement_stream_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.PTYCloseEvents = []PTYCloseEvent{{Code: 4503, Reason: "relay_restart", Stream: "replacement", Excused: false}}
+			},
+		},
+		{
+			name:        "drain_window_surviving_upstream_header_not_excused",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// Even if the agent's session is on hub-b, an HTTP/WS error
+				// served by surviving upstream hub-a MUST NOT be excused.
+				errFromHubA := &HTTPStatusError{Status: 502, Upstream: "hub-a"}
+				if ShouldExcuseServingNodeError(true, errFromHubA, "hub-b", "hub-b", "hub-b") {
+					res.DrainExcusedControlErrors = 1
+				} else {
+					res.ControlProbeErrors = 1
+				}
+			},
+		},
+		{
+			name:        "planned_drain_accepted_stream_on_non_draining_relay_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.DrainAcceptedStreamRelay = "hub-a"
 			},
 		},
 		{

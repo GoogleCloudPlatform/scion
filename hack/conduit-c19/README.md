@@ -12,7 +12,7 @@ go build -buildvcs=false -o /tmp/conduit-c19 ./hack/conduit-c19
 
 Before running `conduit-c19` against a live HA Hub:
 
-1. **Broker record:** Register a dedicated runtime broker (`--broker-id` / `C19_BROKER_ID`) with an HMAC secret (`C19_BROKER_SECRET_B64`), and set its capability `attach = false` so PTY attaches route over each agent's Conduit session (required for the agent-session control probe and Phase 2 PTY workers). Do **not** connect a second broker process with the same `--broker-id` while `conduit-c19` is running — `conduit-c19` connects both the Conduit session and the control channel for `--broker-id`.
+1. **Broker record & proxy trust:** Register a dedicated runtime broker (`--broker-id` / `C19_BROKER_ID`) with an HMAC secret (`C19_BROKER_SECRET_B64`), and set its capability `attach = false` so PTY attaches route over each agent's Conduit session (required for the agent-session control probe and Phase 2 PTY workers). Do **not** connect a second broker process with the same `--broker-id` while `conduit-c19` is running — `conduit-c19` connects both the Conduit session and the control channel for `--broker-id`. When routing broker HMAC requests through a reverse proxy (e.g. Caddy, which sets `X-Forwarded-For`), configure `server.trusted_proxies` on both hubs or HMAC requests will be refused with `403`.
 2. **Pre-seeded agents (`--agents-file`):** Seed N agents (e.g. N=50) assigned to `--broker-id`, in `running` phase with a non-empty `run_id`, and expose port `8080` (`127.0.0.1`, `rw`) on `agents[0]` for the stalled bulk TCP tunnel. Mint an agent JWT for each and write a JSON array:
 
 ```json
@@ -50,11 +50,14 @@ C19_USER_TOKEN="<user-jwt>" \
   --memory-budget-mb=1024 \
   --drain-after=15s \
   --drain-cmd='docker kill -s INT hub-b' \
-  --drain-deadline=15s \
+  --drain-deadline=13s \
+  --drained-upstream=hub-b \
+  --drained-relay-id=cdt-hub-b \
   --expect-drain \
   --allow-unevaluated=planned_drain_refuses_new_streams \
   --output=/tmp/c19-phase2.json
 ```
+*(Note: the Hub's Conduit drain cap is `shutdown_grace - 2s`, e.g. `13s` for `shutdown_grace=15s`. Set `--drained-upstream` to the Caddy `X-Cdt-Upstream` value and `--drained-relay-id` to `server.hub.conduit.instance_id` of the drained hub; if `--drained-relay-id` is omitted, it defaults to `--drained-upstream`.)*
 
 ### 2. Broker RPC traffic (`--mode=broker-rpc`)
 High-concurrency hub-to-broker RPC churn (`GET /api/v1/agents/{id}/logs?tail=1` routed over the broker's Conduit session) with client concurrency `--rpc-concurrency=128` (default) and optional `--rpc-pacing` for smooth pacing across the window. Pass `--broker-rpc-latency` to hold RPCs inside the fake broker handler so in-flight RPCs overlap on the broker session (reported separately as `counts.max_concurrent_broker_session_rpcs` and evaluated against `conduit.DefaultMaxConcurrentRPCs = 128`).
@@ -83,16 +86,21 @@ C19_BROKER_SECRET_B64="<broker-hmac-secret-b64>" \
 
 ### 3. `deliver-message` traffic (`--mode=deliver`, v2.22 §6.2)
 Exercises the full product delivery path:
-- The CLI posts real user messages via `POST /api/v1/agents/{id}/message`. For each 512 KiB delivery, it posts **33 × 15,000-byte rows** (495,000 raw bytes, each tagged with `run_tag`); combined with the Hub's per-row `RenderDeliveryText` envelope, the coalesced `/deliver` payload lands around **507–520 KiB** (classified when `>= 496 KiB`; actual min/max bytes are recorded in `latencies.deliver_paste_512k_min_bytes` / `max_bytes` and in `deliver_paste_p99.observed`). Large bodies are scheduled at absolute offsets `loadStart + i * Duration/(count+1)` so delivery latency does not overrun the window. **Prerequisite:** `messaging.offload_threshold_runes` must be disabled on the Hub so rows are not offloaded to stubs.
-- The Hub persists real Postgres rows and dispatches them over the broker's **control channel** (`/api/v1/runtime-brokers/connect`).
-- The CLI's fake broker receives the control-channel dispatches, coalesces them through a mirrored v2.22 debounced flusher (`"\n\n"` join, 512 KiB / 64-id sub-flush splitting, per-agent lock, 3-attempt pre-paste retry including pre-send connection errors), and calls `POST /api/v1/runtime-brokers/{brokerId}/agents/{agentId}/deliver` itself (with shipped `ExtraSubmits=2, 300ms`). The CLI never calls `/deliver` directly.
-- `--message-ids-file` is **mandatory** in `deliver` mode. Pass `C19_PG_DSN` (or `--pg-dsn`) so `pg_rows_delivered` queries Postgres directly, or verify externally with `psql`:
+- The CLI posts real user messages via `POST /api/v1/agents/{id}/message`. For each 512 KiB delivery, it posts **33 × 15,000-byte rows** (495,000 raw bytes, each tagged with `run_tag`); combined with the Hub's per-row `RenderDeliveryText` envelope, the coalesced `/deliver` payload lands around **498 KiB** (~509,947 bytes, ~97% of 512 KiB; classified when `>= 496 KiB`; actual min/max bytes are recorded in `latencies.deliver_paste_512k_min_bytes` / `max_bytes` and in `deliver_paste_p99.observed`). Large bodies are scheduled at absolute offsets `loadStart + i * Duration/(count+1)` so delivery latency does not overrun the window. **Prerequisite:** `messaging.offload_threshold_runes` must be disabled on the Hub so rows are not offloaded to stubs.
+- **Hub pin for message POSTs (`--message-hub-url` / `--broker-hub-url`, pending decision on HA message forwarding):** Because `POST /api/v1/agents/{id}/message` currently retries locally and returns `504` when it lands on a Hub node that does not hold the broker's control channel, pass `--message-hub-url` and `--broker-hub-url` pointing at the surviving/broker Hub (e.g. `hub-a`) while keeping `--hub-url` on the round-robin LB so PTY, control probes, stalled tunnel, and `/logs` churn still traverse the LB and cross-node relay hop. Any pin differing from `--hub-url` is echoed top-level (`message_hub_url`, `broker_hub_url`, `hub_pin_disclosure`) in the JSON report.
+- `--message-ids-file` is **mandatory** in `deliver` mode (flushed in a `defer` even on runtime error). Pass `C19_PG_DSN` (or `--pg-dsn`) so `pg_rows_delivered` queries Postgres directly across all rows for the run (`run_tag` + recipients + window, independent of client HTTP success), or verify externally with `psql`:
 
 ```sql
+-- Independent of client-side HTTP success (catches 504/failed rows):
 SELECT dispatch_state, COUNT(*)
 FROM messages
-WHERE id = ANY(string_to_array(trim(pg_read_file('/tmp/c19-deliver-msg-ids.txt')), E'\n'))
+WHERE msg LIKE '%<run_tag>%'
 GROUP BY dispatch_state;
+
+-- Optional cross-check against client-recorded IDs file (run from driver host):
+CREATE TEMP TABLE c19_ids (id uuid);
+\copy c19_ids FROM '/tmp/c19-deliver-msg-ids.txt'
+SELECT m.dispatch_state, COUNT(*) FROM c19_ids i LEFT JOIN messages m ON m.id = i.id GROUP BY m.dispatch_state;
 ```
 
 ```bash
@@ -103,6 +111,8 @@ C19_PG_DSN="postgres://postgres@pg.internal:5432/scion?sslmode=disable" \
 /tmp/conduit-c19 \
   --mode=deliver \
   --hub-url=https://lb.internal \
+  --message-hub-url=https://hub-a.internal:8443 \
+  --broker-hub-url=https://hub-a.internal:8443 \
   --agents-file=/tmp/agents.json \
   --duration=45s \
   --deliver-interval=2s \
@@ -115,12 +125,15 @@ C19_PG_DSN="postgres://postgres@pg.internal:5432/scion?sslmode=disable" \
   --memory-budget-mb=1024 \
   --drain-after=20s \
   --drain-cmd='docker kill -s INT hub-b' \
-  --drain-deadline=15s \
+  --drain-deadline=13s \
+  --drained-upstream=hub-b \
+  --drained-relay-id=cdt-hub-b \
   --expect-drain \
   --allow-unevaluated=rotate_token_mix,planned_drain_refuses_new_streams \
   --message-ids-file=/tmp/c19-deliver-msg-ids.txt \
   --output=/tmp/c19-deliver.json
 ```
+*(Pending decision on HA message forwarding: `--message-hub-url` / `--broker-hub-url` pin message POSTs and broker control-channel to `hub-a` while PTY, probes, stalled tunnel, and `/logs` remain on `https://lb.internal`.)*
 
 ## Measurement Semantics & Claim Boundaries
 

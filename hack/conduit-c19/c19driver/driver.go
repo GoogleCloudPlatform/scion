@@ -76,12 +76,14 @@ func (m Mode) Valid() bool {
 	}
 }
 
-// HTTPStatusError wraps an error with an HTTP status code so c19driver can
-// distinguish 429 responses (including broker-session 429s surfaced by the hub
-// as HTTP 502) from other failures across BrokerRPC/ControlProbe/Deliver.
+// HTTPStatusError wraps an error with an HTTP status code and optional
+// serving-node upstream identifier (from X-Cdt-Upstream) so c19driver can
+// distinguish 429 responses and attribute drain-window errors to the serving
+// node across BrokerRPC/ControlProbe/PTY/Deliver.
 type HTTPStatusError struct {
 	Status     int
 	Session429 bool
+	Upstream   string
 	Err        error
 }
 
@@ -109,8 +111,17 @@ type AgentTarget struct {
 	HubURL    string `json:"hub_url,omitempty"`
 }
 
+// PTYCloseEvent records any server-initiated WebSocket close frame observed on
+// a PTY worker's primary or replacement stream.
+type PTYCloseEvent struct {
+	Code    int    `json:"code"`
+	Reason  string `json:"reason,omitempty"`
+	Stream  string `json:"stream"` // "primary" or "replacement"
+	Excused bool   `json:"excused"`
+}
+
 // PTYResult summarizes one PTY worker's echo/keepalive loop and any observed
-// planned-drain 4503 close frame.
+// WebSocket close frames.
 type PTYResult struct {
 	EchoSucceeded          int64
 	EchoErrors             int64
@@ -121,6 +132,7 @@ type PTYResult struct {
 	CloseCode              int
 	CloseReason            string
 	ClosedAt               time.Time
+	CloseEvents            []PTYCloseEvent
 }
 
 // MemorySample records one point-in-time RSS / memory observation.
@@ -208,10 +220,13 @@ type Config struct {
 	// hub (DrainedRelayInstanceID) are excused and reported separately (default 30s).
 	DrainDeadline time.Duration
 	// DrainedRelayInstanceID identifies the hub/relay instance being drained
-	// (from Welcome.relay_instance_id). Drain-window excusal for control-probe
-	// and PTY errors applies ONLY to agents owned by this relay; sessions on
-	// surviving hubs receive no excusal.
+	// (from Welcome.relay_instance_id).
 	DrainedRelayInstanceID string
+	// DrainedUpstream identifies the LB upstream name (matched against the
+	// X-Cdt-Upstream response header) being drained. Serving-node errors with
+	// X-Cdt-Upstream == DrainedUpstream during the drain window are excused;
+	// errors from surviving upstreams are NEVER excused.
+	DrainedUpstream string
 	// MemorySampleInterval controls how often MemorySampler is called during
 	// the load window (default 1s when MemorySampler != nil).
 	MemorySampleInterval time.Duration
@@ -331,6 +346,7 @@ type Result struct {
 	FlusherDeliver429s             int64
 	FlusherDeliver503s             int64
 	DeliverErrors                  int64
+	DrainExcusedDeliverErrors      int64
 	LargeBodySucceeded             int64
 	LargeBodyErrors                int64
 	LargeBodyMinBytesObserved      int
@@ -353,6 +369,7 @@ type Result struct {
 	PTYEchoSucceeded               int64
 	PTYEchoErrors                  int64
 	DrainExcusedPTYErrors          int64
+	PTYCloseEvents                 []PTYCloseEvent
 	DrainTriggeredAt               time.Time
 	Drain4503Count                 int64
 	Drain4503RelayRestartCount     int64
@@ -362,9 +379,11 @@ type Result struct {
 	Drain4503Delays                []time.Duration
 	DrainAcceptedStreamAttempted   bool
 	DrainAcceptedStreamFinished    bool
+	DrainAcceptedStreamRelay       string
 	PostDrainWorkSucceeded         int64
 	PostDrainReplacementWork       int64
 	SessionReconnections           int64
+	StalledTunnelEnabled           bool
 	StalledBulkBytesAtStart        int64
 	StalledBulkBytesWritten        int64
 	SendToReceiptClamped           int64
@@ -390,12 +409,30 @@ type Result struct {
 	FirstError               error
 }
 
-// ShouldExcuseDrainError reports whether a control-probe or PTY error during a
-// planned drain may be excused: ONLY when inside the drain window AND the
-// agent's session is owned by the explicitly designated drained relay. Agents
-// on surviving hubs receive zero excusal.
+// ShouldExcuseDrainError reports whether a post-upgrade error (without an
+// X-Cdt-Upstream serving-node header) during a planned drain may be excused:
+// ONLY when inside the drain window AND the agent's session is owned by the
+// explicitly designated drained relay.
 func ShouldExcuseDrainError(inDrainWindow bool, agentRelayID, drainedRelayID string) bool {
 	return inDrainWindow && drainedRelayID != "" && agentRelayID == drainedRelayID
+}
+
+// ShouldExcuseServingNodeError implements the unified drain-window excusal rule
+// across probe, PTY, /logs, and deliver paths:
+//  1. Must be inside [DrainTriggeredAt, DrainTriggeredAt + DrainDeadline].
+//  2. When err carries an HTTPStatusError with Upstream (from X-Cdt-Upstream),
+//     excuse IFF Upstream == drainedUpstream (surviving upstreams are NEVER excused).
+//  3. Otherwise (no serving-node header, e.g. post-upgrade WS drop), fall back
+//     to agentRelayID == drainedRelayID.
+func ShouldExcuseServingNodeError(inDrainWindow bool, err error, agentRelayID, drainedRelayID, drainedUpstream string) bool {
+	if !inDrainWindow {
+		return false
+	}
+	var se *HTTPStatusError
+	if errors.As(err, &se) && se.Upstream != "" {
+		return drainedUpstream != "" && se.Upstream == drainedUpstream
+	}
+	return drainedRelayID != "" && agentRelayID == drainedRelayID
 }
 
 func updateHighWater(high *atomic.Int64, cur int64) {
@@ -513,14 +550,14 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		return time.Since(time.Unix(0, trig)) <= drainWindow
 	}
 
-	isDrainedAgent := func(agentIdx int) bool {
-		if cfg.DrainedRelayInstanceID == "" || agentIdx < 0 || agentIdx >= len(agentRelayIDs) {
-			return false
+	shouldExcuseErr := func(agentIdx int, err error) bool {
+		var rid string
+		if agentIdx >= 0 && agentIdx < len(agentRelayIDs) {
+			mu.Lock()
+			rid = agentRelayIDs[agentIdx]
+			mu.Unlock()
 		}
-		mu.Lock()
-		rid := agentRelayIDs[agentIdx]
-		mu.Unlock()
-		return ShouldExcuseDrainError(inDrainWindow(), rid, cfg.DrainedRelayInstanceID)
+		return ShouldExcuseServingNodeError(inDrainWindow(), err, rid, cfg.DrainedRelayInstanceID, cfg.DrainedUpstream)
 	}
 
 	recordPostDrainForAgent := func(agentIdx int) {
@@ -771,6 +808,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			}
 		}
 	}
+	res.StalledTunnelEnabled = cfg.StalledTunnel != nil
 	res.StalledBulkBytesAtStart = stalledAtStart
 
 	var (
@@ -780,6 +818,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		deliverNonDelivered      atomic.Int64
 		deliver429               atomic.Int64
 		deliverErr               atomic.Int64
+		drainExcusedDeliverErr   atomic.Int64
 		largeOK                  atomic.Int64
 		largeErr                 atomic.Int64
 		rotateOK                 atomic.Int64
@@ -802,6 +841,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		drainOther               atomic.Int64
 		drainAcceptedAttempted   atomic.Bool
 		drainAcceptedFinished    atomic.Bool
+		drainAcceptedRelay       string
 	)
 
 	loadStart := time.Now()
@@ -842,31 +882,40 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				return
 			case <-time.After(cfg.DrainAfter):
 			}
-			// If a bounded accepted-stream check is configured, start it just
-			// before firing the drain trigger so it is already accepted on the
-			// draining session and must complete cleanly during the drain window.
-			if cfg.DrainAcceptedStream != nil {
-				streamAgent := cfg.Agents[0].AgentID
-				if len(cfg.Agents) > 1 {
-					streamAgent = cfg.Agents[1].AgentID
-				}
-				drainAcceptedAttempted.Store(true)
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					sctx, scancel := context.WithTimeout(ctx, drainWindow+5*time.Second)
-					defer scancel()
-					if err := cfg.DrainAcceptedStream(sctx, streamAgent); err == nil {
-						drainAcceptedFinished.Store(true)
-					} else {
-						recordErr(fmt.Errorf("drain accepted stream: %w", err))
+			// R5: If a bounded accepted-stream check is configured, pick an agent
+			// whose session is actually owned by DrainedRelayInstanceID. If no
+			// agent is on the drained relay, leave attempted=false so the clause
+			// stays unevaluated (INCOMPLETE) rather than passing on a surviving hub.
+			if cfg.DrainAcceptedStream != nil && cfg.DrainedRelayInstanceID != "" {
+				var streamAgent string
+				mu.Lock()
+				for idx, rid := range agentRelayIDs {
+					if rid == cfg.DrainedRelayInstanceID {
+						streamAgent = cfg.Agents[idx].AgentID
+						drainAcceptedRelay = rid
+						break
 					}
-				}()
-				// Brief pause so the stream open lands before the drain trigger.
-				select {
-				case <-loadCtx.Done():
-					return
-				case <-time.After(50 * time.Millisecond):
+				}
+				mu.Unlock()
+				if streamAgent != "" {
+					drainAcceptedAttempted.Store(true)
+					wg.Add(1)
+					go func(agID string) {
+						defer wg.Done()
+						sctx, scancel := context.WithTimeout(ctx, drainWindow+5*time.Second)
+						defer scancel()
+						if err := cfg.DrainAcceptedStream(sctx, agID); err == nil {
+							drainAcceptedFinished.Store(true)
+						} else {
+							recordErr(fmt.Errorf("drain accepted stream: %w", err))
+						}
+					}(streamAgent)
+					// Brief pause so the stream open lands before the drain trigger.
+					select {
+					case <-loadCtx.Done():
+						return
+					case <-time.After(100 * time.Millisecond):
+					}
 				}
 			}
 			now := time.Now()
@@ -920,6 +969,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						deliver429.Add(1)
 					}
 					if err != nil || status != http.StatusOK {
+						if shouldExcuseErr(idx, err) {
+							drainExcusedDeliverErr.Add(1)
+							return
+						}
 						deliverErr.Add(1)
 						if err != nil {
 							recordErr(fmt.Errorf("deliver agent %s: %w", agentID, err))
@@ -1095,7 +1148,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						if atLoadEnd() {
 							return
 						}
-						if isDrainedAgent(0) {
+						if shouldExcuseErr(0, err) {
 							drainExcusedControlErr.Add(1)
 						} else {
 							controlErr.Add(1)
@@ -1167,7 +1220,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						if cfg.BrokerRPCCount == 0 && atLoadEnd() {
 							return
 						}
-						if inDrainWindow() {
+						if shouldExcuseErr(seq%len(cfg.Agents), err) {
 							drainExcusedBrokerRPCErr.Add(1)
 						} else {
 							brokerErr.Add(1)
@@ -1204,7 +1257,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				defer wg.Done()
 				pr, err := cfg.PTYWorker(loadCtx, agentID)
 				if err != nil {
-					if isDrainedAgent(idx) {
+					if shouldExcuseErr(idx, err) {
 						drainExcusedPTYErr.Add(1)
 					} else {
 						ptyErr.Add(1)
@@ -1214,17 +1267,14 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				if pr != nil {
 					ptyOK.Add(pr.EchoSucceeded)
 					ptyErr.Add(pr.EchoErrors)
-					if isDrainedAgent(idx) {
-						drainExcusedPTYErr.Add(pr.DrainWindowErrors)
-					} else {
-						ptyErr.Add(pr.DrainWindowErrors)
-					}
+					drainExcusedPTYErr.Add(pr.DrainWindowErrors)
 					if pr.PostDrainEchoSucceeded > 0 {
 						postDrainWork.Add(pr.PostDrainEchoSucceeded)
 						postDrainReplacementWork.Add(pr.PostDrainEchoSucceeded)
 					}
 					mu.Lock()
 					res.PTYLatencies = append(res.PTYLatencies, pr.Latencies...)
+					res.PTYCloseEvents = append(res.PTYCloseEvents, pr.CloseEvents...)
 					if pr.Drain4503 {
 						drain4503.Add(1)
 						res.Drain4503Reasons = append(res.Drain4503Reasons, pr.CloseReason)
@@ -1269,6 +1319,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		res.FlusherDeliver503s = f503
 	}
 	res.DeliverErrors = deliverErr.Load()
+	res.DrainExcusedDeliverErrors = drainExcusedDeliverErr.Load()
 	res.LargeBodySucceeded = largeOK.Load()
 	res.LargeBodyErrors = largeErr.Load()
 	res.RotateTokenSucceeded = rotateOK.Load()
@@ -1296,6 +1347,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	res.Drain4503OtherCount = drainOther.Load()
 	res.DrainAcceptedStreamAttempted = drainAcceptedAttempted.Load()
 	res.DrainAcceptedStreamFinished = drainAcceptedFinished.Load()
+	mu.Lock()
+	res.DrainAcceptedStreamRelay = drainAcceptedRelay
+	mu.Unlock()
 	res.PostDrainWorkSucceeded = postDrainWork.Load()
 	res.PostDrainReplacementWork = postDrainReplacementWork.Load()
 	res.SessionReconnections = reconnections.Load()

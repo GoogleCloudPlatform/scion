@@ -375,6 +375,7 @@ type fakePlumbingHub struct {
 	mu             sync.Mutex
 	brokerSession  conduit.LocalSession
 	agentSessions  []conduit.LocalSession
+	drainedPTY     map[string]bool
 	drainPTYAfter  int
 	drainPTYReason string
 	ptyEchoDelayNS atomic.Int64
@@ -387,6 +388,7 @@ func newFakePlumbingHub(t *testing.T, drainPTYAfter int, drainPTYReason string) 
 		drainPTYReason = "relay_restart"
 	}
 	h := &fakePlumbingHub{
+		drainedPTY:     make(map[string]bool),
 		drainPTYAfter:  drainPTYAfter,
 		drainPTYReason: drainPTYReason,
 	}
@@ -516,14 +518,23 @@ func newFakePlumbingHub(t *testing.T, drainPTYAfter int, drainPTYReason string) 
 					return
 				}
 				echoes++
-				// Only close long-lived PTY workers (not control probes or bounded accepted-stream checks).
+				// Only close the first long-lived PTY worker per agent (not control
+				// probes, bounded accepted-stream checks, or replacement streams).
 				if h.drainPTYAfter > 0 && echoes >= h.drainPTYAfter &&
 					!strings.Contains(string(msg.Data), "c19-ctrl-probe") &&
 					!strings.Contains(string(msg.Data), "c19-accepted-") {
-					_ = conn.WriteControl(websocket.CloseMessage,
-						websocket.FormatCloseMessage(wsprotocol.ClosePTYUpstreamUnavailable, h.drainPTYReason),
-						time.Now().Add(time.Second))
-					return
+					h.mu.Lock()
+					alreadyDrained := h.drainedPTY[agentID]
+					if !alreadyDrained {
+						h.drainedPTY[agentID] = true
+					}
+					h.mu.Unlock()
+					if !alreadyDrained {
+						_ = conn.WriteControl(websocket.CloseMessage,
+							websocket.FormatCloseMessage(wsprotocol.ClosePTYUpstreamUnavailable, h.drainPTYReason),
+							time.Now().Add(time.Second))
+						return
+					}
 				}
 			}
 		default:
@@ -575,7 +586,7 @@ func TestCLI_Plumbing_BrokerRPCConcurrency(t *testing.T) {
 		"--baseline-samples=4",
 		"--control-probe-rate=10",
 		"--stalled-tunnel=false",
-		"--allow-unevaluated=hub_rss_peak,planned_drain_4503,planned_drain_refuses_new_streams",
+		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)
 
@@ -611,7 +622,7 @@ func TestCLI_Plumbing_BrokerSession429Detected(t *testing.T) {
 		"--broker-max-concurrent-rpcs=2",
 		"--baseline-samples=2",
 		"--stalled-tunnel=false",
-		"--allow-unevaluated=hub_rss_peak,planned_drain_4503,planned_drain_refuses_new_streams",
+		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)
 
@@ -643,7 +654,7 @@ func TestCLI_Plumbing_ControlProbeDetectsSessionDelay(t *testing.T) {
 		"--baseline-samples=4",
 		"--control-probe-rate=8",
 		"--stalled-tunnel=false",
-		"--allow-unevaluated=hub_rss_peak,planned_drain_4503,planned_drain_refuses_new_streams",
+		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)
 
@@ -683,8 +694,9 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-cmd=true",
 			"--drain-deadline=500ms",
 			"--drain-deadline-tolerance=500ms",
+			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,planned_drain_refuses_new_streams",
+			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -728,8 +740,9 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-after=100ms",
 			"--drain-cmd=true",
 			"--drain-deadline=5s",
+			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,planned_drain_refuses_new_streams",
+			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -758,8 +771,9 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-after=100ms",
 			"--drain-cmd=true",
 			"--drain-deadline=5s",
+			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,planned_drain_refuses_new_streams",
+			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -770,5 +784,92 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 		assert.Equal(t, int64(0), rep.Drain.RelayRestartCount)
 		assert.GreaterOrEqual(t, rep.Drain.OtherCount, int64(2))
 		assert.Contains(t, rep.Drain.OtherReasons, "broker_disconnected")
+	})
+}
+
+// R3: Any PTY close other than an in-window 4503 relay_restart on the primary
+// stream (e.g. 1011 internal error, or 4503 outside drain, or any close on the
+// replacement stream) must increment EchoErrors, record CloseEvents, and FAIL
+// session_stall.
+func TestPTYNon4503CloseAndReplacementCloseAreErrors(t *testing.T) {
+	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
+	t.Run("non_4503_1011_primary_close_fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+			for i := 0; i < 2; i++ {
+				var m wsprotocol.PTYDataMessage
+				if err := c.ReadJSON(&m); err != nil {
+					return
+				}
+				_ = c.WriteJSON(wsprotocol.NewPTYDataMessage(m.Data))
+			}
+			_ = c.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "boom"),
+				time.Now().Add(time.Second))
+			time.Sleep(200 * time.Millisecond)
+		}))
+		defer srv.Close()
+
+		cfg := &cliConfig{HubURL: srv.URL, UserToken: "x"}
+		w := makeLivePTYWorker(cfg, nil, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		pr, err := w(ctx, "agent-0")
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, pr.EchoErrors, int64(1), "1011 close must increment EchoErrors")
+		require.Len(t, pr.CloseEvents, 1)
+		assert.Equal(t, websocket.CloseInternalServerErr, pr.CloseEvents[0].Code)
+		assert.Equal(t, "boom", pr.CloseEvents[0].Reason)
+		assert.Equal(t, "primary", pr.CloseEvents[0].Stream)
+		assert.False(t, pr.CloseEvents[0].Excused)
+
+		rep := c19driver.BuildReport(&c19driver.Result{
+			Mode:             c19driver.ModePhase2,
+			PTYEchoSucceeded: pr.EchoSucceeded,
+			PTYEchoErrors:    pr.EchoErrors,
+			PTYCloseEvents:   pr.CloseEvents,
+		}, c19driver.EvalOptions{})
+		assert.Equal(t, c19driver.VerdictFail, rep.Verdict)
+	})
+
+	t.Run("4503_close_on_replacement_stream_fails", func(t *testing.T) {
+		var connNum atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+			_ = connNum.Add(1)
+			var m wsprotocol.PTYDataMessage
+			if err := c.ReadJSON(&m); err != nil {
+				return
+			}
+			_ = c.WriteJSON(wsprotocol.NewPTYDataMessage(m.Data))
+			_ = c.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(wsprotocol.ClosePTYUpstreamUnavailable, "relay_restart"),
+				time.Now().Add(time.Second))
+			time.Sleep(150 * time.Millisecond)
+		}))
+		defer srv.Close()
+
+		var trigNS atomic.Int64
+		trigNS.Store(time.Now().UnixNano())
+		cfg := &cliConfig{HubURL: srv.URL, UserToken: "x", DrainDeadline: 5 * time.Second, DrainDeadlineTolerance: 2 * time.Second}
+		w := makeLivePTYWorker(cfg, nil, &trigNS)
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		pr, err := w(ctx, "agent-0")
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, pr.EchoErrors, int64(1), "close on replacement stream must be an error")
+		require.Len(t, pr.CloseEvents, 2)
+		assert.True(t, pr.CloseEvents[0].Excused, "first in-window 4503 relay_restart is excused")
+		assert.False(t, pr.CloseEvents[1].Excused, "replacement stream close is NEVER excused")
+		assert.Equal(t, "replacement", pr.CloseEvents[1].Stream)
 	})
 }
