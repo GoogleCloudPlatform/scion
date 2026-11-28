@@ -18,6 +18,6 @@
  * Provider bootstrap module for Project Triggers source extensions.
  *
  * Source providers register themselves here with one side-effect import per
- * provider (e.g., `import './github/register.js';`). Kept empty in Stage 2 P6.
+ * provider (e.g., `import './github/register.js';`).
  */
-export {};
+import './github/register.js';

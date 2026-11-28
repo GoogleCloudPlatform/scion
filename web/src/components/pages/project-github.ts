@@ -37,55 +37,30 @@ import {
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
+import { FEATURE_FLAGS_CHANGED_EVENT } from '../../utils/feature-flags.js';
 import '../shared/breadcrumb.js';
 import '../shared/integration-readiness.js';
 import '../shared/project-github-card.js';
 import './not-found.js';
+import '../triggers/github/register.js';
+import {
+  clearProjectGitHubTabsForTests,
+  getRegisteredProjectGitHubTabs,
+  registerProjectGitHubTab,
+  subscribeProjectGitHubTabs,
+  type ProjectGitHubSummary,
+  type ProjectGitHubTabContext,
+  type ProjectGitHubTabExtension,
+} from './project-github-tabs.js';
 
-interface ProjectSummary {
-  id: string;
-  name: string;
-  slug?: string;
-}
+export {
+  clearProjectGitHubTabsForTests,
+  registerProjectGitHubTab,
+  type ProjectGitHubTabContext,
+  type ProjectGitHubTabExtension,
+};
 
-export interface ProjectGitHubTabContext {
-  projectId: string;
-  project: ProjectSummary | null;
-  info: ProjectGitHubInfo;
-  onInfoChanged: (info: ProjectGitHubInfo) => void;
-}
-
-export interface ProjectGitHubTabExtension {
-  id: string;
-  label: string;
-  /** Lower numbers appear first. Built-in tabs use 20 (agent-access) and 30 (connection). */
-  order: number;
-  /** Whether the tab requires an active GitHub App connection. Defaults to true. */
-  requiresConnection?: boolean;
-  /** Optional visibility gate (e.g. experiment flag for Automation in M5.1). */
-  isEnabled?: () => boolean;
-  /** Render the tab panel body. */
-  render: (ctx: ProjectGitHubTabContext) => TemplateResult;
-}
-
-const registeredTabExtensions: ProjectGitHubTabExtension[] = [];
-
-/**
- * Register an additional tab on `/projects/{id}/github` (extension point for M5.1 Automation).
- */
-export function registerProjectGitHubTab(ext: ProjectGitHubTabExtension): void {
-  const idx = registeredTabExtensions.findIndex((t) => t.id === ext.id);
-  if (idx >= 0) {
-    registeredTabExtensions[idx] = ext;
-  } else {
-    registeredTabExtensions.push(ext);
-  }
-}
-
-/** Remove all registered tab extensions (for unit tests). */
-export function clearProjectGitHubTabsForTests(): void {
-  registeredTabExtensions.length = 0;
-}
+type ProjectSummary = ProjectGitHubSummary;
 
 @customElement('scion-page-project-github')
 export class ScionPageProjectGithub extends LitElement {
@@ -103,6 +78,19 @@ export class ScionPageProjectGithub extends LitElement {
   @state() private activeTab = 'agent-access';
 
   private requestedTabParam: string | null = null;
+  private userSelectedTab = false;
+  private unsubscribeTabs: (() => void) | null = null;
+
+  private boundOnTabsOrFlagsChanged = (): void => {
+    if (this.githubInfo) {
+      const tabs = this.getTabs();
+      const activeStillExists = tabs.some((t) => t.id === this.activeTab);
+      if (!this.userSelectedTab || !activeStillExists) {
+        this.activeTab = this.resolveActiveTab(this.githubInfo, this.requestedTabParam);
+      }
+    }
+    this.requestUpdate();
+  };
 
   static override styles = css`
     :host {
@@ -246,8 +234,17 @@ export class ScionPageProjectGithub extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.unsubscribeTabs = subscribeProjectGitHubTabs(this.boundOnTabsOrFlagsChanged);
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnTabsOrFlagsChanged);
     this.extractRouteParams();
     void this.loadData();
+  }
+
+  override disconnectedCallback(): void {
+    this.unsubscribeTabs?.();
+    this.unsubscribeTabs = null;
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnTabsOrFlagsChanged);
+    super.disconnectedCallback();
   }
 
   private extractRouteParams(): void {
@@ -304,7 +301,7 @@ export class ScionPageProjectGithub extends LitElement {
       },
     ];
 
-    const extras = registeredTabExtensions.filter((t) => !t.isEnabled || t.isEnabled());
+    const extras = getRegisteredProjectGitHubTabs();
     return [...extras, ...builtIn].sort((a, b) => a.order - b.order);
   }
 
@@ -571,6 +568,7 @@ export class ScionPageProjectGithub extends LitElement {
           const targetTab = tabs.find((t) => t.id === name);
           if (!targetTab) return;
           if (!connected && targetTab.requiresConnection !== false) return;
+          this.userSelectedTab = true;
           this.activeTab = name;
         }}
       >

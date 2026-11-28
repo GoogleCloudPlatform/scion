@@ -394,6 +394,42 @@ describe('Project GitHub page shell (M1.5)', () => {
     ).toBe(true);
   });
 
+  it('reactively renders and activates a lower-order tab registered after initial render', async () => {
+    stubProjectFetch(makeProjectGitHub());
+
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="github-tab-agent-access"]')
+      ).not.toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')).toBeNull();
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="github-tab-agent-access"]')
+        ?.hasAttribute('active')
+    ).toBe(true);
+
+    // Register Automation after the page has already rendered
+    registerProjectGitHubTab({
+      id: 'automation',
+      label: 'Automation',
+      order: 10,
+      requiresConnection: true,
+      render: () => html`<div data-testid="late-automation">Late automation</div>`,
+    });
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="github-tab-automation"]')).not.toBeNull();
+    });
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')?.hasAttribute('active')
+    ).toBe(true);
+    expect(el.shadowRoot!.querySelector('[data-testid="late-automation"]')).not.toBeNull();
+  });
+
   it('renders 404 when the project remote is not on the App host', async () => {
     stubProjectFetch(
       makeProjectGitHub({
