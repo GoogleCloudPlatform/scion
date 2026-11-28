@@ -15,6 +15,7 @@
 package c19driver
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -407,7 +408,18 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "planned_drain_accepted_stream_failed_during_drain",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
+				res.DrainAcceptedStreamEstablished = true
 				res.DrainAcceptedStreamFinished = false
+			},
+		},
+		{
+			name:        "planned_drain_accepted_stream_never_established_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.DrainAcceptedStreamAttempted = true
+				res.DrainAcceptedStreamEstablished = false
+				res.DrainAcceptedStreamFinished = false
+				res.DrainAcceptedStreamErr = "dial accepted stream PTY (HTTP 503, upstream=\"hub-b\"): websocket: bad handshake"
 			},
 		},
 		{
@@ -539,6 +551,51 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			wantVerdict: VerdictIncomplete,
 			degrade: func(res *Result, _ *EvalOptions) {
 				res.DrainTriggeredAt = time.Time{}
+			},
+		},
+		{
+			name:        "planned_drain_empty_delays_no_panic_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// O2: relay_restart >= 1 with empty Drain4503Delays must not panic.
+				res.Drain4503Delays = nil
+			},
+		},
+		{
+			name:        "planned_drain_broker_rpc_only_post_drain_no_agent_replacement_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R3: Post-drain work from broker RPCs alone does NOT count as
+				// agent replacement work; replacement_work == 0 must FAIL.
+				res.PostDrainWorkSucceeded = 2500
+				res.PostDrainReplacementWork = 0
+			},
+		},
+		{
+			name:        "broker_rpc_headerless_error_on_surviving_broker_not_excused",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R3: Even if agent seq%N sits on hub-b, a header-less broker
+				// RPC error when the broker's session is on surviving hub-a
+				// MUST NOT be excused.
+				if ShouldExcuseServingNodeError(true, context.DeadlineExceeded, "hub-a", "hub-b", "hub-b") {
+					res.DrainExcusedBrokerRPCErrors = 1
+				} else {
+					res.BrokerRPCErrors = 1
+				}
+			},
+		},
+		{
+			name:        "pty_headerless_replacement_redial_failure_not_excused",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R3: A header-less PTY replacement re-dial failure inside the
+				// drain window passes empty agentRelayID and MUST NOT be excused.
+				if ShouldExcuseServingNodeError(true, context.DeadlineExceeded, "", "hub-b", "hub-b") {
+					res.DrainExcusedPTYErrors = 1
+				} else {
+					res.PTYEchoErrors = 1
+				}
 			},
 		},
 	}

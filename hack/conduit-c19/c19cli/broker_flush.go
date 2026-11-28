@@ -53,10 +53,12 @@ type flushOutcome struct {
 }
 
 type agentFlushQueue struct {
-	mu      sync.Mutex
-	flushMu sync.Mutex // serializes /deliver calls per agent (mirrors msgbuffer flushGate)
-	pending []queuedMsg
-	timer   *time.Timer
+	mu            sync.Mutex
+	flushMu       sync.Mutex // serializes /deliver calls per agent (mirrors msgbuffer flushGate)
+	pending       []queuedMsg
+	timer         *time.Timer
+	groupExpected int           // when > 0, hold debounce up to groupMaxWait until this many messages arrive
+	groupMaxWait  time.Duration // bounded safety cap while waiting for a multi-row large-body group
 }
 
 // c19BrokerFlusher is the fake broker's control-channel HTTP handler +
@@ -180,16 +182,63 @@ func (f *c19BrokerFlusher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"status":"accepted"}`))
 }
 
+// BeginGroup tells the flusher that expectedCount rows for agentID are being
+// posted sequentially as a single coalesced large body. Until expectedCount
+// rows arrive (or maxWait elapses), the flusher uses maxWait instead of the
+// short sliding debounce so slow /message POSTs under churn cannot split a
+// 512 KiB delivery into sub-threshold flushes.
+func (f *c19BrokerFlusher) BeginGroup(agentID string, expectedCount int, maxWait time.Duration) {
+	if expectedCount <= 1 {
+		return
+	}
+	if maxWait <= 0 {
+		maxWait = 15 * time.Second
+	}
+	q := f.queueFor(agentID)
+	q.mu.Lock()
+	q.groupExpected = expectedCount
+	q.groupMaxWait = maxWait
+	q.mu.Unlock()
+}
+
+// EndGroup clears an active large-body group expectation for agentID (e.g. if
+// posting aborted early) and flushes any buffered rows so WaitForMessages
+// never hangs.
+func (f *c19BrokerFlusher) EndGroup(agentID string) {
+	q := f.queueFor(agentID)
+	q.mu.Lock()
+	wasGrouped := q.groupExpected > 0
+	q.groupExpected = 0
+	q.groupMaxWait = 0
+	if !wasGrouped || len(q.pending) == 0 {
+		q.mu.Unlock()
+		return
+	}
+	if q.timer != nil {
+		q.timer.Stop()
+		q.timer = nil
+	}
+	batch := q.pending
+	q.pending = nil
+	q.mu.Unlock()
+	f.spawnFlush(agentID, q, batch)
+}
+
 func (f *c19BrokerFlusher) enqueue(agentID string, msg queuedMsg, immediate bool) {
 	q := f.queueFor(agentID)
 	q.mu.Lock()
 	q.pending = append(q.pending, msg)
 	totalLen := joinedBytes(q.pending)
-	shouldFlushNow := immediate || len(q.pending) >= agentcontrol.MaxDeliverMessageIDs || totalLen >= agentcontrol.MaxDeliverText
+	groupReady := q.groupExpected > 0 && len(q.pending) >= q.groupExpected
+	shouldFlushNow := immediate || groupReady || len(q.pending) >= agentcontrol.MaxDeliverMessageIDs || totalLen >= agentcontrol.MaxDeliverText
 	if shouldFlushNow {
 		if q.timer != nil {
 			q.timer.Stop()
 			q.timer = nil
+		}
+		if groupReady || totalLen >= agentcontrol.MaxDeliverText {
+			q.groupExpected = 0
+			q.groupMaxWait = 0
 		}
 		batch := q.pending
 		q.pending = nil
@@ -200,11 +249,17 @@ func (f *c19BrokerFlusher) enqueue(agentID string, msg queuedMsg, immediate bool
 	if q.timer != nil {
 		q.timer.Stop()
 	}
-	q.timer = time.AfterFunc(f.debounce, func() {
+	wait := f.debounce
+	if q.groupExpected > 0 && q.groupMaxWait > wait {
+		wait = q.groupMaxWait
+	}
+	q.timer = time.AfterFunc(wait, func() {
 		q.mu.Lock()
 		batch := q.pending
 		q.pending = nil
 		q.timer = nil
+		q.groupExpected = 0
+		q.groupMaxWait = 0
 		q.mu.Unlock()
 		if len(batch) > 0 {
 			f.spawnFlush(agentID, q, batch)

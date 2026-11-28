@@ -215,10 +215,11 @@ type Config struct {
 	ClockSkew time.Duration
 	// DrainAfter triggers OnDrainTrigger after this offset into Duration.
 	DrainAfter time.Duration
-	// DrainDeadline defines the drain window [DrainTriggeredAt, DrainTriggeredAt+DrainDeadline]
-	// during which control-probe and PTY errors on sessions owned by the drained
-	// hub (DrainedRelayInstanceID) are excused and reported separately (default 30s).
+	// DrainDeadline defines the drain window [DrainTriggeredAt, DrainTriggeredAt+DrainDeadline+Tolerance]
+	// during which serving-node errors from the drained hub are excused and reported separately (default 30s).
 	DrainDeadline time.Duration
+	// DrainDeadlineTolerance is added to DrainDeadline for the drain excusal window (default 5s).
+	DrainDeadlineTolerance time.Duration
 	// DrainedRelayInstanceID identifies the hub/relay instance being drained
 	// (from Welcome.relay_instance_id).
 	DrainedRelayInstanceID string
@@ -248,6 +249,12 @@ type Config struct {
 	// BrokerSessionHighWater optionally returns the broker-side inbound
 	// conduit RPC in-flight high-water mark observed inside the broker handler.
 	BrokerSessionHighWater func() int64
+	// BrokerSessionStats optionally returns the broker Conduit session's current
+	// Welcome.relay_instance_id, the chronological list of admitted relay IDs,
+	// and the count of broker Conduit session reconnections. Used to attribute
+	// broker placement in reports (R4) and key broker-RPC drain excusal on the
+	// broker's relay rather than an unrelated agent's relay (R3).
+	BrokerSessionStats func() (currentRelay string, relays []string, reconnects int64)
 	// ControlProbe invokes one lightweight control-plane probe crossing the
 	// agent's conduit session (off the broker-RPC churn path) for baseline vs
 	// under-load p99 measurement. Never falls back to RotateToken or BrokerRPC.
@@ -264,11 +271,12 @@ type Config struct {
 	// OnDrainTrigger is invoked once at DrainAfter into the load window to
 	// initiate a planned hub drain (e.g. SIGINT to hub-b). Optional.
 	OnDrainTrigger func(ctx context.Context) error
-	// DrainAcceptedStream, when set alongside OnDrainTrigger, is started just
-	// before the drain trigger to execute a bounded exchange that must complete
-	// cleanly within the drain window ("accepted streams finish within drain
-	// deadline"). Optional.
-	DrainAcceptedStream func(ctx context.Context, agentID string) error
+	// DrainAcceptedStream, when set alongside OnDrainTrigger, is started before
+	// the drain trigger to execute a bounded exchange on an agent owned by
+	// DrainedRelayInstanceID. It must close ready after its first echo round-trip
+	// succeeds; Run waits (bounded) for ready before firing OnDrainTrigger. If
+	// ready never fires, the clause is reported INCOMPLETE with the dial error.
+	DrainAcceptedStream func(ctx context.Context, agentID string, ready chan<- struct{}) error
 }
 
 // LatencyStats summarizes a slice of recorded durations.
@@ -378,8 +386,14 @@ type Result struct {
 	Drain4503OtherReasons          []string
 	Drain4503Delays                []time.Duration
 	DrainAcceptedStreamAttempted   bool
+	DrainAcceptedStreamEstablished bool
 	DrainAcceptedStreamFinished    bool
 	DrainAcceptedStreamRelay       string
+	DrainAcceptedStreamErr         string
+	BrokerInitialRelay             string
+	BrokerCurrentRelay             string
+	BrokerRelays                   []string
+	BrokerReconnects               int64
 	PostDrainWorkSucceeded         int64
 	PostDrainReplacementWork       int64
 	SessionReconnections           int64
@@ -509,6 +523,11 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	if drainWindow <= 0 {
 		drainWindow = 30 * time.Second
 	}
+	drainTol := cfg.DrainDeadlineTolerance
+	if drainTol <= 0 {
+		drainTol = 5 * time.Second
+	}
+	excusalWindow := drainWindow + drainTol
 	effMaxConc := cfg.BrokerMaxConcurrentRPCs
 	if effMaxConc <= 0 {
 		effMaxConc = conduit.DefaultMaxConcurrentRPCs
@@ -547,7 +566,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		if trig <= 0 {
 			return false
 		}
-		return time.Since(time.Unix(0, trig)) <= drainWindow
+		return time.Since(time.Unix(0, trig)) <= excusalWindow
 	}
 
 	shouldExcuseErr := func(agentIdx int, err error) bool {
@@ -558,6 +577,14 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			mu.Unlock()
 		}
 		return ShouldExcuseServingNodeError(inDrainWindow(), err, rid, cfg.DrainedRelayInstanceID, cfg.DrainedUpstream)
+	}
+
+	shouldExcuseBrokerRPCErr := func(err error) bool {
+		var brokerRelay string
+		if cfg.BrokerSessionStats != nil {
+			brokerRelay, _, _ = cfg.BrokerSessionStats()
+		}
+		return ShouldExcuseServingNodeError(inDrainWindow(), err, brokerRelay, cfg.DrainedRelayInstanceID, cfg.DrainedUpstream)
 	}
 
 	recordPostDrainForAgent := func(agentIdx int) {
@@ -840,8 +867,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		drainRelayRestart        atomic.Int64
 		drainOther               atomic.Int64
 		drainAcceptedAttempted   atomic.Bool
+		drainAcceptedEstablished atomic.Bool
 		drainAcceptedFinished    atomic.Bool
 		drainAcceptedRelay       string
+		drainAcceptedErr         string
 	)
 
 	loadStart := time.Now()
@@ -882,10 +911,11 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				return
 			case <-time.After(cfg.DrainAfter):
 			}
-			// R5: If a bounded accepted-stream check is configured, pick an agent
-			// whose session is actually owned by DrainedRelayInstanceID. If no
-			// agent is on the drained relay, leave attempted=false so the clause
-			// stays unevaluated (INCOMPLETE) rather than passing on a surviving hub.
+			// R1 + R5: Pick an agent whose session is owned by DrainedRelayInstanceID,
+			// start DrainAcceptedStream, and wait (bounded by min(5s, deadline/2))
+			// until its first echo round-trip succeeds before firing OnDrainTrigger.
+			// If the stream never establishes, leave Established=false and record the
+			// dial error so planned_drain_4503 reports INCOMPLETE rather than FAIL.
 			if cfg.DrainAcceptedStream != nil && cfg.DrainedRelayInstanceID != "" {
 				var streamAgent string
 				mu.Lock()
@@ -899,22 +929,48 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				mu.Unlock()
 				if streamAgent != "" {
 					drainAcceptedAttempted.Store(true)
+					readyCh := make(chan struct{})
+					probeDone := make(chan error, 1)
 					wg.Add(1)
 					go func(agID string) {
 						defer wg.Done()
-						sctx, scancel := context.WithTimeout(ctx, drainWindow+5*time.Second)
+						sctx, scancel := context.WithTimeout(ctx, excusalWindow+5*time.Second)
 						defer scancel()
-						if err := cfg.DrainAcceptedStream(sctx, agID); err == nil {
+						err := cfg.DrainAcceptedStream(sctx, agID, readyCh)
+						probeDone <- err
+						if err == nil {
 							drainAcceptedFinished.Store(true)
 						} else {
+							mu.Lock()
+							if drainAcceptedErr == "" {
+								drainAcceptedErr = err.Error()
+							}
+							mu.Unlock()
 							recordErr(fmt.Errorf("drain accepted stream: %w", err))
 						}
 					}(streamAgent)
-					// Brief pause so the stream open lands before the drain trigger.
+					readyTimeout := min(5*time.Second, drainWindow/2)
+					if readyTimeout < 500*time.Millisecond {
+						readyTimeout = 500 * time.Millisecond
+					}
 					select {
 					case <-loadCtx.Done():
 						return
-					case <-time.After(100 * time.Millisecond):
+					case <-readyCh:
+						drainAcceptedEstablished.Store(true)
+					case perr := <-probeDone:
+						// Probe exited before signalling ready (e.g. dial 503).
+						if perr != nil {
+							mu.Lock()
+							drainAcceptedErr = perr.Error()
+							mu.Unlock()
+						}
+					case <-time.After(readyTimeout):
+						mu.Lock()
+						if drainAcceptedErr == "" {
+							drainAcceptedErr = fmt.Sprintf("accepted stream did not establish within %s", readyTimeout)
+						}
+						mu.Unlock()
 					}
 				}
 			}
@@ -1006,9 +1062,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			}(i, target.AgentID)
 		}
 
-		// 2. Large (512 KiB) deliver-message bodies scheduled at absolute
-		//    offsets from loadStart so delivery latency does not drift the
-		//    schedule past Duration.
+		// 2. Large (512 KiB) deliver-message bodies: one goroutine per body
+		//    dispatched at its absolute offset from loadStart so a slow body
+		//    cannot shift or drop later bodies (R2).
 		if cfg.LargeBodyCount > 0 {
 			largePayload := strings.Repeat("X", LargeBodyBytes)
 			pacing := cfg.LargeBodyPacing
@@ -1018,12 +1074,12 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			if pacing < 0 {
 				pacing = 0
 			}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for i := 0; i < cfg.LargeBodyCount; i++ {
-					if i > 0 && pacing > 0 {
-						targetTime := loadStart.Add(time.Duration(i) * pacing)
+			for i := 0; i < cfg.LargeBodyCount; i++ {
+				wg.Add(1)
+				go func(idx int) {
+					defer wg.Done()
+					if idx > 0 && pacing > 0 {
+						targetTime := loadStart.Add(time.Duration(idx) * pacing)
 						if wait := time.Until(targetTime); wait > 0 {
 							select {
 							case <-loadCtx.Done():
@@ -1035,7 +1091,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					if loadCtx.Err() != nil {
 						return
 					}
-					targetIdx := i % len(cfg.Agents)
+					targetIdx := idx % len(cfg.Agents)
 					target := cfg.Agents[targetIdx]
 					agentDeliverMu[targetIdx].Lock()
 					callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -1056,13 +1112,13 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						} else {
 							recordErr(fmt.Errorf("large deliver agent %s: status %d", target.AgentID, status))
 						}
-						continue
+						return
 					}
 					if outcome != "delivered" {
 						largeErr.Add(1)
 						deliverNonDelivered.Add(1)
 						recordErr(fmt.Errorf("large deliver agent %s: outcome %q, want delivered", target.AgentID, outcome))
-						continue
+						return
 					}
 					largeOK.Add(1)
 					deliverOK.Add(1)
@@ -1070,8 +1126,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					mu.Lock()
 					res.DeliverLatencies = append(res.DeliverLatencies, elapsed)
 					mu.Unlock()
-				}
-			}()
+				}(i)
+			}
 		}
 	}
 
@@ -1220,7 +1276,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						if cfg.BrokerRPCCount == 0 && atLoadEnd() {
 							return
 						}
-						if shouldExcuseErr(seq%len(cfg.Agents), err) {
+						// R3: Broker /logs RPCs ride the broker's Conduit session,
+						// never an agent's session; key fallback excusal on the
+						// broker's relay (or matching X-Cdt-Upstream).
+						if shouldExcuseBrokerRPCErr(err) {
 							drainExcusedBrokerRPCErr.Add(1)
 						} else {
 							brokerErr.Add(1)
@@ -1228,7 +1287,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						}
 					} else {
 						brokerOK.Add(1)
-						recordPostDrainForAgent(seq % len(cfg.Agents))
+						// R3: Never count broker /logs RPCs as agent replacement work.
+						if drainTriggered.Load() > 0 {
+							postDrainWork.Add(1)
+						}
 						mu.Lock()
 						res.BrokerRPCLatencies = append(res.BrokerRPCLatencies, elapsed)
 						mu.Unlock()
@@ -1346,10 +1408,23 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	res.Drain4503RelayRestartCount = drainRelayRestart.Load()
 	res.Drain4503OtherCount = drainOther.Load()
 	res.DrainAcceptedStreamAttempted = drainAcceptedAttempted.Load()
+	res.DrainAcceptedStreamEstablished = drainAcceptedEstablished.Load()
 	res.DrainAcceptedStreamFinished = drainAcceptedFinished.Load()
 	mu.Lock()
 	res.DrainAcceptedStreamRelay = drainAcceptedRelay
+	res.DrainAcceptedStreamErr = drainAcceptedErr
 	mu.Unlock()
+	if cfg.BrokerSessionStats != nil {
+		cur, relays, reconn := cfg.BrokerSessionStats()
+		res.BrokerCurrentRelay = cur
+		res.BrokerRelays = relays
+		if len(relays) > 0 {
+			res.BrokerInitialRelay = relays[0]
+		} else {
+			res.BrokerInitialRelay = cur
+		}
+		res.BrokerReconnects = reconn
+	}
 	res.PostDrainWorkSucceeded = postDrainWork.Load()
 	res.PostDrainReplacementWork = postDrainReplacementWork.Load()
 	res.SessionReconnections = reconnections.Load()

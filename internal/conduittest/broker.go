@@ -51,6 +51,10 @@ type BrokerOptions struct {
 	// as POST /api/v1/agents/{slug}/message are dispatched over the product
 	// control channel alongside the Conduit session.
 	ControlChannelHandler http.Handler
+	// OnSession, when non-nil, is invoked each time the broker's Conduit
+	// session is admitted by a Hub, with the admitted session ID and
+	// Welcome.relay_instance_id.
+	OnSession func(sessionID, relayInstanceID string)
 }
 
 // Broker is a fake broker wired with the real runtimebroker.ConduitDialer, an
@@ -65,8 +69,73 @@ type Broker struct {
 	ws             *FaultWSDialer
 	ccConnected    atomic.Bool
 
+	relayMu      sync.RWMutex
+	relayID      string
+	relays       []string
+	sessionCount atomic.Int64
+
 	stopOnce sync.Once
 	stopFn   func() error
+}
+
+// RelayInstanceID returns the most recently admitted Welcome.relay_instance_id
+// for the broker's Conduit session ("" if not yet admitted).
+func (b *Broker) RelayInstanceID() string {
+	b.relayMu.RLock()
+	defer b.relayMu.RUnlock()
+	return b.relayID
+}
+
+// Relays returns a copy of every Welcome.relay_instance_id observed across the
+// broker's Conduit session admissions in chronological order.
+func (b *Broker) Relays() []string {
+	b.relayMu.RLock()
+	defer b.relayMu.RUnlock()
+	return append([]string(nil), b.relays...)
+}
+
+// Reconnects returns the number of broker Conduit session re-admissions
+// (admissions beyond the first).
+func (b *Broker) Reconnects() int64 {
+	n := b.sessionCount.Load()
+	if n <= 1 {
+		return 0
+	}
+	return n - 1
+}
+
+type brokerSessionLogHandler struct {
+	next slog.Handler
+	onOK func(sessionID, relay string)
+}
+
+func (h *brokerSessionLogHandler) Enabled(ctx context.Context, lvl slog.Level) bool {
+	return h.next.Enabled(ctx, lvl)
+}
+
+func (h *brokerSessionLogHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == "Conduit session established alongside the control channel" && h.onOK != nil {
+		var sid, relay string
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "session_id":
+				sid = a.Value.String()
+			case "relay":
+				relay = a.Value.String()
+			}
+			return true
+		})
+		h.onOK(sid, relay)
+	}
+	return h.next.Handle(ctx, r)
+}
+
+func (h *brokerSessionLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &brokerSessionLogHandler{next: h.next.WithAttrs(attrs), onOK: h.onOK}
+}
+
+func (h *brokerSessionLogHandler) WithGroup(name string) slog.Handler {
+	return &brokerSessionLogHandler{next: h.next.WithGroup(name), onOK: h.onOK}
 }
 
 // StartBroker starts a fake broker dialing opts.HubURL. Call WaitHealthy to
@@ -90,6 +159,27 @@ func StartBroker(opts BrokerOptions) (*Broker, error) {
 	if opts.TLSClientConfig != nil {
 		wsDialer.Dialer().TLSClientConfig = opts.TLSClientConfig
 	}
+	fb := &Broker{
+		BrokerID: opts.BrokerID,
+		ws:       wsDialer,
+	}
+
+	sessionLog := slog.New(&brokerSessionLogHandler{
+		next: slog.Default().Handler(),
+		onOK: func(sid, relay string) {
+			fb.sessionCount.Add(1)
+			if relay != "" {
+				fb.relayMu.Lock()
+				fb.relayID = relay
+				fb.relays = append(fb.relays, relay)
+				fb.relayMu.Unlock()
+			}
+			if opts.OnSession != nil {
+				opts.OnSession(sid, relay)
+			}
+		},
+	})
+
 	d, err := runtimebroker.NewConduitDialer(runtimebroker.ConduitDialConfig{
 		HubEndpoint: opts.HubURL,
 		BrokerID:    opts.BrokerID,
@@ -100,6 +190,7 @@ func StartBroker(opts BrokerOptions) (*Broker, error) {
 		Session:     opts.Session,
 		WS:          wsDialer.Dialer(),
 		Rand:        randFn,
+		Log:         sessionLog,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("conduittest: NewConduitDialer: %w", err)
@@ -114,19 +205,15 @@ func StartBroker(opts BrokerOptions) (*Broker, error) {
 		return nil, fmt.Errorf("conduittest: hubclient.New: %w", err)
 	}
 
+	fb.Dialer = d
+	fb.HubClient = hc
+
 	runCtx, cancel := context.WithCancel(context.Background())
 	exited := make(chan struct{})
 	go func() {
 		defer close(exited)
 		_ = d.Run(runCtx)
 	}()
-
-	fb := &Broker{
-		BrokerID:  opts.BrokerID,
-		Dialer:    d,
-		HubClient: hc,
-		ws:        wsDialer,
-	}
 
 	var ccExited chan struct{}
 	if opts.ControlChannelHandler != nil {

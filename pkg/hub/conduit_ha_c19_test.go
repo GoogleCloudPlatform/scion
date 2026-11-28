@@ -384,6 +384,8 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		assert.Equal(t, int64(0), rep.Counts.BrokerRPCErrors)
 		assert.Equal(t, int64(0), rep.Counts.Total429s)
 		assert.GreaterOrEqual(t, rep.Counts.MaxConcurrentBrokerSessionRPCs, int64(116))
+		assert.NotEmpty(t, rep.BrokerInitialRelay, "R4: report must record broker initial relay")
+		assert.NotEmpty(t, rep.BrokerCurrentRelay, "R4: report must record broker current relay")
 	})
 
 	t.Run("deliver", func(t *testing.T) {
@@ -459,40 +461,82 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		assert.Greater(t, rep.Counts.Total429s, int64(0))
 	})
 
-	// R1 + R2: Deliver mode through an in-process round-robin LB in front of
-	// both hubs:
-	//  - Without --message-hub-url pin, POST /message hitting the hub without
-	//    the broker's control channel fails (504), and pg_rows_delivered selects
-	//    the run's rows by run_tag so the failed PG rows are caught honestly.
-	//  - With --message-hub-url + --broker-hub-url pinned to Hub B (while PTY,
-	//    probe, stalled tunnel, and /logs stay on the round-robin LB), the run
-	//    PASSes with HubPinDisclosure echoed and 100% of PG rows delivered.
+	// R1 + R2 + R5: Deliver mode through an in-process round-robin LB in front
+	// of both hubs:
+	//  - persisted_failed_row_caught_by_pg (R5): seeds an agent assigned to an
+	//    offline broker ID (no control channel or Conduit session on either hub),
+	//    so POST /message persists the row and fails dispatch via a product-defined
+	//    path independent of ptone/scion#9944. pg_rows_delivered queries Postgres
+	//    by run_tag and catches the failed row honestly.
+	//  - pinned_passes_across_lb: with --message-hub-url + --broker-hub-url pinned
+	//    to Hub B (while PTY, probe, stalled tunnel, and /logs stay on the
+	//    round-robin LB), the run PASSes with HubPinDisclosure, BrokerInitialRelay,
+	//    and 100% of PG rows delivered.
 	t.Run("lb_deliver_pinned_and_unpinned", func(t *testing.T) {
 		lb, lbURL := newC19RRProxy(t, env)
 
-		t.Run("unpinned_fails_honestly", func(t *testing.T) {
-			idsFile := filepath.Join(t.TempDir(), "msg-ids-unpinned.txt")
+		t.Run("persisted_failed_row_caught_by_pg", func(t *testing.T) {
+			// Register a second broker with no control channel or HTTP endpoint
+			// anywhere, and seed one agent on it so POST /message persists the
+			// row in Postgres and fails dispatch deterministically on any hub.
+			offlineBrokerID := "offline-broker-" + uuid.NewString()[:8]
+			require.NoError(t, env.HubA.Store.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+				ID:     offlineBrokerID,
+				Name:   offlineBrokerID,
+				Status: store.BrokerStatusOffline,
+			}))
+			offlineSlug := "c19-offline-" + uuid.NewString()[:6]
+			offlineAg := &store.Agent{
+				ID: tid(offlineSlug), Slug: offlineSlug, Name: offlineSlug,
+				ProjectID: env.Project.ID, OwnerID: env.Owner.ID(),
+				Ancestry:        []string{env.Owner.ID()},
+				RuntimeBrokerID: offlineBrokerID,
+				Phase:           string(state.PhaseRunning),
+			}
+			require.NoError(t, env.HubA.Store.CreateAgent(ctx, offlineAg))
+			offlineRunID := uuid.NewString()
+			_, err := env.HubA.Store.SetAgentRunID(ctx, offlineAg.ID, offlineRunID, nil)
+			require.NoError(t, err)
+			offlineTok, err := env.HubB.Server.GenerateAgentToken(offlineAg.ID, env.Project.ID, nil, AgentRoleFull, nil)
+			require.NoError(t, err)
+
+			// Mix the offline-broker agent alongside the first online agent so
+			// agent 0's PTY/control probe stays healthy while deliveries to the
+			// offline-broker agent persist-then-fail in Postgres.
+			mixed := []c19driver.AgentTarget{
+				targets[0],
+				{AgentID: offlineAg.ID, ProjectID: env.Project.ID, LaunchID: offlineRunID, Token: offlineTok, HubURL: env.HubB.Public.URL},
+			}
+			mixedFile := filepath.Join(t.TempDir(), "mixed-agents.json")
+			raw, err := json.Marshal(mixed)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(mixedFile, raw, 0o600))
+
+			idsFile := filepath.Join(t.TempDir(), "msg-ids-offline.txt")
 			rep, out, err := runCLI(t,
 				"--mode=deliver",
 				"--hub-url="+lbURL,
+				"--message-hub-url="+env.HubB.Public.URL,
+				"--broker-hub-url="+env.HubB.Public.URL,
+				"--agents-file="+mixedFile,
 				"--duration=3s",
-				"--deliver-interval=2s",
+				"--deliver-interval=1s",
 				"--large-body-count=0",
-				"--rpc-concurrency=128",
-				"--rpc-pacing=1200ms",
-				"--broker-rpc-latency=2500ms",
+				"--rpc-concurrency=8",
+				"--broker-rpc-latency=50ms",
 				"--broker-debounce=200ms",
 				"--extra-submits=0",
+				"--stalled-tunnel=false",
 				"--message-ids-file="+idsFile,
 				"--pg-dsn="+env.DSN,
-				"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix",
+				"--allow-unevaluated=stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix",
 			)
-			require.NoError(t, err, "unpinned LB run returned runtime err:\n%s", out)
-			assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "unpinned LB deliver must FAIL:\n%s", out)
+			require.NoError(t, err, "offline-broker LB run returned runtime err:\n%s", out)
+			assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "persisted-then-failed row must FAIL:\n%s", out)
 			assert.Greater(t, rep.Counts.DeliverErrors, int64(0))
 			assert.True(t, rep.PGCheck.Checked)
 			assert.Greater(t, rep.PGCheck.Total, rep.PGCheck.Delivered,
-				"pg_rows_delivered must see failed rows persisted by hub on 504 (found=%d delivered=%d)", rep.PGCheck.Total, rep.PGCheck.Delivered)
+				"pg_rows_delivered must catch failed rows persisted by hub (found=%d delivered=%d)", rep.PGCheck.Total, rep.PGCheck.Delivered)
 		})
 
 		t.Run("pinned_passes_across_lb", func(t *testing.T) {
@@ -519,6 +563,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			require.NoError(t, err, "pinned LB deliver failed:\n%s", out)
 			assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "pinned LB deliver must PASS:\n%s", out)
 			assert.NotEmpty(t, rep.HubPinDisclosure)
+			assert.NotEmpty(t, rep.BrokerInitialRelay)
 			assert.Greater(t, lb.hits[0].Load(), int64(0), "LB must route traffic to hub-a")
 			assert.Greater(t, lb.hits[1].Load(), int64(0), "LB must route traffic to hub-b")
 			assert.True(t, rep.PGCheck.Checked)

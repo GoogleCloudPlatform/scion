@@ -69,6 +69,7 @@ C19_BROKER_SECRET_B64="<broker-hmac-secret-b64>" \
 /tmp/conduit-c19 \
   --mode=broker-rpc \
   --hub-url=https://lb.internal \
+  --broker-hub-url=https://hub-a.internal:8443 \
   --agents-file=/tmp/agents.json \
   --duration=30s \
   --rpc-concurrency=128 \
@@ -78,16 +79,19 @@ C19_BROKER_SECRET_B64="<broker-hmac-secret-b64>" \
   --memory-budget-mb=1024 \
   --drain-after=15s \
   --drain-cmd='docker kill -s INT hub-b' \
-  --drain-deadline=15s \
+  --drain-deadline=13s \
+  --drained-upstream=hub-b \
+  --drained-relay-id=cdt-hub-b \
   --expect-drain \
   --allow-unevaluated=planned_drain_refuses_new_streams \
   --output=/tmp/c19-broker-rpc.json
 ```
+*(Note: `--broker-hub-url` pins the broker Conduit session to the surviving hub `hub-a` for L6b so the verdict does not depend on round-robin LB placement; `/logs` requests, PTY workers, control probes, and the stalled tunnel still traverse `https://lb.internal`. The report always records `broker_initial_relay`, `broker_current_relay`, `broker_relays`, and `broker_reconnects`. Broker-on-drained-hub relocation during a hub drain is covered separately under L2.)*
 
 ### 3. `deliver-message` traffic (`--mode=deliver`, v2.22 §6.2)
 Exercises the full product delivery path:
 - The CLI posts real user messages via `POST /api/v1/agents/{id}/message`. For each 512 KiB delivery, it posts **33 × 15,000-byte rows** (495,000 raw bytes, each tagged with `run_tag`); combined with the Hub's per-row `RenderDeliveryText` envelope, the coalesced `/deliver` payload lands around **498 KiB** (~509,947 bytes, ~97% of 512 KiB; classified when `>= 496 KiB`; actual min/max bytes are recorded in `latencies.deliver_paste_512k_min_bytes` / `max_bytes` and in `deliver_paste_p99.observed`). Large bodies are scheduled at absolute offsets `loadStart + i * Duration/(count+1)` so delivery latency does not overrun the window. **Prerequisite:** `messaging.offload_threshold_runes` must be disabled on the Hub so rows are not offloaded to stubs.
-- **Hub pin for message POSTs (`--message-hub-url` / `--broker-hub-url`, pending decision on HA message forwarding):** Because `POST /api/v1/agents/{id}/message` currently retries locally and returns `504` when it lands on a Hub node that does not hold the broker's control channel, pass `--message-hub-url` and `--broker-hub-url` pointing at the surviving/broker Hub (e.g. `hub-a`) while keeping `--hub-url` on the round-robin LB so PTY, control probes, stalled tunnel, and `/logs` churn still traverse the LB and cross-node relay hop. Any pin differing from `--hub-url` is echoed top-level (`message_hub_url`, `broker_hub_url`, `hub_pin_disclosure`) in the JSON report.
+- **Hub pin for message POSTs (`--message-hub-url` / `--broker-hub-url`, `ptone/scion#9944`):** Because `POST /api/v1/agents/{id}/message` currently retries locally and returns `504` when it lands on a Hub node that does not hold the broker's control channel (`ptone/scion#9944`), pass `--message-hub-url` and `--broker-hub-url` pointing at the surviving/broker Hub (e.g. `hub-a`) while keeping `--hub-url` on the round-robin LB so PTY, control probes, stalled tunnel, and `/logs` churn still traverse the LB and cross-node relay hop. The pin remains valid and harmless after `ptone/scion#9944` lands. Any pin differing from `--hub-url` is echoed top-level (`message_hub_url`, `broker_hub_url`, `hub_pin_disclosure`) in the JSON report.
 - `--message-ids-file` is **mandatory** in `deliver` mode (flushed in a `defer` even on runtime error). Pass `C19_PG_DSN` (or `--pg-dsn`) so `pg_rows_delivered` queries Postgres directly across all rows for the run (`run_tag` + recipients + window, independent of client HTTP success), or verify externally with `psql`:
 
 ```sql
@@ -133,7 +137,7 @@ C19_PG_DSN="postgres://postgres@pg.internal:5432/scion?sslmode=disable" \
   --message-ids-file=/tmp/c19-deliver-msg-ids.txt \
   --output=/tmp/c19-deliver.json
 ```
-*(Pending decision on HA message forwarding: `--message-hub-url` / `--broker-hub-url` pin message POSTs and broker control-channel to `hub-a` while PTY, probes, stalled tunnel, and `/logs` remain on `https://lb.internal`.)*
+*(Note (`ptone/scion#9944`): `--message-hub-url` / `--broker-hub-url` pin message POSTs and the broker control channel to `hub-a` while PTY, probes, stalled tunnel, and `/logs` remain on `https://lb.internal`; the pin remains valid and harmless after `ptone/scion#9944` lands.)*
 
 ## Measurement Semantics & Claim Boundaries
 
@@ -144,9 +148,9 @@ See [BARS.md](BARS.md) for the complete per-bar audit table (every bar across al
   - Baseline runs 2 discarded warmup probes followed by `--baseline-samples` (default 30) recorded probes before opening the stalled tunnel or load loops; under-load probes run at a fixed configurable rate (`--control-probe-rate`, default `4.0`/s).
   - Any baseline or non-drain under-load control-probe or PTY echo failure fails both `session_stall` and `control_p99_added` (drain-window failures in `[trigger, trigger + drain_deadline]` are excused and reported separately).
 - **Broker flush deviation (`broker_flush_mode`, `broker_debounce_ms`):**
-  - The fake broker mirrors `pkg/agent/msgbuffer.go`'s v2.22 flush logic (`"\n\n"` join, 512 KiB / 64-id sub-flush splitting, per-agent lock, 3-attempt / 500ms pre-paste retry including pre-send connection errors). The one deviation from production's fixed 2 s debounce is a configurable shorter `--broker-debounce` (default `500ms`) so C19 runs drain cleanly within the window; both `broker_flush_mode` and `broker_debounce_ms` are echoed in the JSON report.
+  - The fake broker mirrors `pkg/agent/msgbuffer.go`'s v2.22 flush logic (`"\n\n"` join, 512 KiB / 64-id sub-flush splitting, per-agent lock, 3-attempt / 500ms pre-paste retry including pre-send connection errors). Deviations from production's fixed 2 s debounce: (1) configurable shorter `--broker-debounce` (default `500ms`) for regular deliveries, and (2) deterministic bounded group coalescing (up to 15 s) for 33-row large bodies so slow `/message` POSTs under 128-way churn cannot split a 512 KiB delivery into sub-threshold flushes. Both `broker_flush_mode` (`mirrored_v2_22_short_debounce_with_large_group_coalesce`) and `broker_debounce_ms` are echoed in the JSON report.
 - **Percentiles:** Nearest-rank (`idx = ceil(p*n) - 1`), so p99 equals the maximum for `n <= 100`.
-- **512 KiB paste bar (`deliver_paste_p99`):** Evaluated strictly on 512 KiB deliveries (`deliver_paste_512k`, 33 × 15,000-byte rows + Hub `RenderDeliveryText` envelopes ≈ 507–520 KiB, offload disabled) and fails if fewer than `--large-body-count` samples are recorded or if observed payload bytes are below 496 KiB. Measures the fake-agent `RecordingTmuxRunner` handler time (including extra submits, not real `tmux`), disclosed in the JSON bar `note`.
+- **512 KiB paste bar (`deliver_paste_p99`):** Evaluated strictly on 512 KiB deliveries (`deliver_paste_512k`, 33 × 15,000-byte rows + Hub `RenderDeliveryText` envelopes ≈ **498 KiB** / 509,947 bytes, offload disabled), dispatched in per-body goroutines at absolute offsets `loadStart + i * Duration/(count+1)`. Fails if fewer than `--large-body-count` samples are recorded or if observed payload bytes are below 496 KiB. Measures the fake-agent `RecordingTmuxRunner` handler time (including extra submits, not real `tmux`), disclosed in the JSON bar `note`.
 - **Offered load (`offered_load`) & broker-session concurrency (`broker_session_concurrency`):**
   - `offered_load` requires `deliver_periodic_attempts >= 90%` of `agents * duration / deliver_interval` (excludes large-body injections; catches closed-loop slowdown / dropped ticks).
   - `broker_session_concurrency` is always evaluated against `conduit.DefaultMaxConcurrentRPCs` (`>= 116`, i.e., `90%` of `128`) so low `--rpc-concurrency` or `--broker-rpc-latency=0` cannot vacuously pass.

@@ -163,6 +163,10 @@ type Report struct {
 	MessageHubURL              string   `json:"message_hub_url,omitempty"`
 	BrokerHubURL               string   `json:"broker_hub_url,omitempty"`
 	HubPinDisclosure           string   `json:"hub_pin_disclosure,omitempty"`
+	BrokerInitialRelay         string   `json:"broker_initial_relay,omitempty"`
+	BrokerCurrentRelay         string   `json:"broker_current_relay,omitempty"`
+	BrokerRelays               []string `json:"broker_relays,omitempty"`
+	BrokerReconnects           int64    `json:"broker_reconnects,omitempty"`
 	DurationMS                 int64    `json:"duration_ms"`
 	AgentCount                 int      `json:"agent_count"`
 	RPCConcurrency             int      `json:"rpc_concurrency,omitempty"`
@@ -240,23 +244,25 @@ type Report struct {
 	} `json:"memory"`
 
 	Drain struct {
-		Expected                bool     `json:"expected"`
-		Count4503               int64    `json:"count_4503"`
-		RelayRestartCount       int64    `json:"relay_restart_4503"`
-		OtherCount              int64    `json:"other_4503"`
-		Reasons                 []string `json:"reasons,omitempty"`
-		OtherReasons            []string `json:"other_reasons,omitempty"`
-		TriggerTo4503MinMS      float64  `json:"trigger_to_4503_min_ms,omitempty"`
-		TriggerTo4503MaxMS      float64  `json:"trigger_to_4503_max_ms,omitempty"`
-		DeadlineMS              int64    `json:"deadline_ms,omitempty"`
-		DeadlineEvaluated       bool     `json:"deadline_evaluated"`
-		AcceptedStreamAttempted bool     `json:"accepted_stream_attempted"`
-		AcceptedStreamFinished  bool     `json:"accepted_stream_finished"`
-		AcceptedStreamRelay     string   `json:"accepted_stream_relay,omitempty"`
-		PostDrainWork           int64    `json:"post_drain_work_succeeded"`
-		ReplacementWork         int64    `json:"post_drain_replacement_work"`
-		ReplacementEvaluated    bool     `json:"replacement_evaluated"`
-		Reconnects              int64    `json:"session_reconnections"`
+		Expected                  bool     `json:"expected"`
+		Count4503                 int64    `json:"count_4503"`
+		RelayRestartCount         int64    `json:"relay_restart_4503"`
+		OtherCount                int64    `json:"other_4503"`
+		Reasons                   []string `json:"reasons,omitempty"`
+		OtherReasons              []string `json:"other_reasons,omitempty"`
+		TriggerTo4503MinMS        float64  `json:"trigger_to_4503_min_ms,omitempty"`
+		TriggerTo4503MaxMS        float64  `json:"trigger_to_4503_max_ms,omitempty"`
+		DeadlineMS                int64    `json:"deadline_ms,omitempty"`
+		DeadlineEvaluated         bool     `json:"deadline_evaluated"`
+		AcceptedStreamAttempted   bool     `json:"accepted_stream_attempted"`
+		AcceptedStreamEstablished bool     `json:"accepted_stream_established"`
+		AcceptedStreamFinished    bool     `json:"accepted_stream_finished"`
+		AcceptedStreamRelay       string   `json:"accepted_stream_relay,omitempty"`
+		AcceptedStreamErr         string   `json:"accepted_stream_err,omitempty"`
+		PostDrainWork             int64    `json:"post_drain_work_succeeded"`
+		ReplacementWork           int64    `json:"post_drain_replacement_work"`
+		ReplacementEvaluated      bool     `json:"replacement_evaluated"`
+		Reconnects                int64    `json:"session_reconnections"`
 	} `json:"drain"`
 
 	PGCheck struct {
@@ -291,6 +297,12 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	if (opts.MessageHubURL != "" && opts.MessageHubURL != opts.HubURL) || (opts.BrokerHubURL != "" && opts.BrokerHubURL != opts.HubURL) {
 		r.HubPinDisclosure = "message POSTs and/or broker dial pinned off --hub-url (PTY/probe/logs remain on --hub-url)"
 	}
+	r.BrokerInitialRelay = res.BrokerInitialRelay
+	r.BrokerCurrentRelay = res.BrokerCurrentRelay
+	if len(res.BrokerRelays) > 0 {
+		r.BrokerRelays = append([]string(nil), res.BrokerRelays...)
+	}
+	r.BrokerReconnects = res.BrokerReconnects
 	r.DurationMS = res.Duration.Milliseconds()
 	r.AgentCount = res.AgentCount
 	r.RPCConcurrency = res.ExpectedBrokerRPCConcurrency
@@ -381,8 +393,10 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Drain.Reasons = res.Drain4503Reasons
 	r.Drain.OtherReasons = res.Drain4503OtherReasons
 	r.Drain.AcceptedStreamAttempted = res.DrainAcceptedStreamAttempted
+	r.Drain.AcceptedStreamEstablished = res.DrainAcceptedStreamEstablished || res.DrainAcceptedStreamFinished
 	r.Drain.AcceptedStreamFinished = res.DrainAcceptedStreamFinished
 	r.Drain.AcceptedStreamRelay = res.DrainAcceptedStreamRelay
+	r.Drain.AcceptedStreamErr = res.DrainAcceptedStreamErr
 	r.Drain.PostDrainWork = res.PostDrainWorkSucceeded
 	r.Drain.ReplacementWork = res.PostDrainReplacementWork
 	r.Drain.Reconnects = res.SessionReconnections
@@ -1049,15 +1063,20 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 				Pass:      false,
 				Note:      "no 4503 relay_restart close observed",
 			})
-		case !hasTrigger || !hasDeadline || !res.DrainAcceptedStreamAttempted:
+		case !hasTrigger || !hasDeadline || !res.DrainAcceptedStreamAttempted || !r.Drain.AcceptedStreamEstablished:
 			note := "deadline/replacement clauses unmeasurable without --drain-cmd/--drain-after and --drain-deadline"
+			obs := drainObs
 			if hasTrigger && hasDeadline && !res.DrainAcceptedStreamAttempted {
 				note = "bounded pre-trigger accepted-stream check was not attempted"
+			} else if hasTrigger && hasDeadline && !r.Drain.AcceptedStreamEstablished {
+				errDetail := nonEmpty(res.DrainAcceptedStreamErr, "stream did not establish before trigger")
+				note = fmt.Sprintf("bounded pre-trigger accepted stream never established on relay %s: %s", nonEmpty(res.DrainAcceptedStreamRelay, "none"), errDetail)
+				obs = fmt.Sprintf("%s accepted_err=%q", drainObs, errDetail)
 			}
 			bars = append(bars, BarResult{
 				Name:      BarPlannedDrain4503,
 				Threshold: fmt.Sprintf(">= 1 relay_restart in [%s, %s] + accepted stream + reconnect + replacement", minBound, maxBound),
-				Observed:  drainObs,
+				Observed:  obs,
 				Value:     float64(r.Drain.RelayRestartCount),
 				Unit:      "count",
 				Required:  true,
@@ -1068,9 +1087,13 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 		default:
 			cp := append([]time.Duration(nil), res.Drain4503Delays...)
 			slices.Sort(cp)
-			minDelay := cp[0]
-			maxDelay := cp[len(cp)-1]
-			withinDeadline := len(cp) > 0 && minDelay >= minBound && maxDelay <= maxBound
+			var minDelay, maxDelay time.Duration
+			hasDelays := len(cp) > 0
+			if hasDelays {
+				minDelay = cp[0]
+				maxDelay = cp[len(cp)-1]
+			}
+			withinDeadline := hasDelays && minDelay >= minBound && maxDelay <= maxBound
 			acceptedRelayOK := opts.DrainedRelayInstanceID == "" || res.DrainAcceptedStreamRelay == opts.DrainedRelayInstanceID
 			acceptedOK := res.DrainAcceptedStreamFinished && acceptedRelayOK
 			reconnected := r.Drain.Reconnects >= 1
@@ -1078,6 +1101,8 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			pass := withinDeadline && acceptedOK && reconnected && replacementOK
 			note := fmt.Sprintf("window=[%s, %s], accepted_ok=%t(relay=%s), reconnects=%d, replacement_work=%d", minBound, maxBound, acceptedOK, nonEmpty(res.DrainAcceptedStreamRelay, "none"), r.Drain.Reconnects, r.Drain.ReplacementWork)
 			switch {
+			case !hasDelays:
+				note = "no 4503 close delay recorded after drain trigger"
 			case minDelay < minBound:
 				note = fmt.Sprintf("4503 close delay %.0fms arrived before deadline lower bound %s (immediate kill, not graceful drain)", durMS(minDelay), minBound)
 			case maxDelay > maxBound:
@@ -1151,8 +1176,12 @@ func FormatTable(r Report) string {
 			verdict = VerdictFail
 		}
 	}
-	fmt.Fprintf(&sb, "C19 Load Report [%s] mode=%s run_tag=%s agents=%d duration=%dms client_rpc_conc=%d broker_session_rpc_conc=%d\n",
-		verdict, r.Mode, r.RunTag, r.AgentCount, r.DurationMS, r.Counts.MaxConcurrentBrokerRPCs, r.Counts.MaxConcurrentBrokerSessionRPCs)
+	brokerMeta := ""
+	if r.BrokerInitialRelay != "" || r.BrokerCurrentRelay != "" {
+		brokerMeta = fmt.Sprintf(" broker_relay=%s->%s(reconn=%d)", nonEmpty(r.BrokerInitialRelay, "none"), nonEmpty(r.BrokerCurrentRelay, "none"), r.BrokerReconnects)
+	}
+	fmt.Fprintf(&sb, "C19 Load Report [%s] mode=%s run_tag=%s agents=%d duration=%dms client_rpc_conc=%d broker_session_rpc_conc=%d%s\n",
+		verdict, r.Mode, r.RunTag, r.AgentCount, r.DurationMS, r.Counts.MaxConcurrentBrokerRPCs, r.Counts.MaxConcurrentBrokerSessionRPCs, brokerMeta)
 	tw := tabwriter.NewWriter(&sb, 0, 2, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "BAR\tTHRESHOLD\tOBSERVED\tSTATUS")
 	for _, b := range r.Bars {

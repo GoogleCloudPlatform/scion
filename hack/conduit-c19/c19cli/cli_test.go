@@ -372,14 +372,16 @@ func (a *fakeAdmitter) Refresh(_ context.Context, _ *conduitv1.AuthRefresh) erro
 type fakePlumbingHub struct {
 	server *httptest.Server
 
-	mu             sync.Mutex
-	brokerSession  conduit.LocalSession
-	agentSessions  []conduit.LocalSession
-	drainedPTY     map[string]bool
-	drainPTYAfter  int
-	drainPTYReason string
-	ptyEchoDelayNS atomic.Int64
-	brokerRPCCalls atomic.Int64
+	mu                sync.Mutex
+	brokerSession     conduit.LocalSession
+	agentSessions     []conduit.LocalSession
+	drainedPTY        map[string]bool
+	drainPTYAfter     int
+	drainPTYReason    string
+	ptyEchoDelayNS    atomic.Int64
+	ptyDialDelayNS    atomic.Int64
+	ptyDialFailStatus atomic.Int32
+	brokerRPCCalls    atomic.Int64
 }
 
 func newFakePlumbingHub(t *testing.T, drainPTYAfter int, drainPTYReason string) *fakePlumbingHub {
@@ -498,6 +500,14 @@ func newFakePlumbingHub(t *testing.T, drainPTYAfter int, drainPTYReason string) 
 		case "pty":
 			if !websocket.IsWebSocketUpgrade(r) {
 				http.Error(w, "upgrade required", http.StatusUpgradeRequired)
+				return
+			}
+			if d := time.Duration(h.ptyDialDelayNS.Load()); d > 0 {
+				time.Sleep(d)
+			}
+			if st := int(h.ptyDialFailStatus.Load()); st >= 400 {
+				w.Header().Set("X-Cdt-Upstream", "fake-hub-a")
+				http.Error(w, "injected pty dial failure", st)
 				return
 			}
 			conn, err := upgrader.Upgrade(w, r, nil)
@@ -872,4 +882,227 @@ func TestPTYNon4503CloseAndReplacementCloseAreErrors(t *testing.T) {
 		assert.False(t, pr.CloseEvents[1].Excused, "replacement stream close is NEVER excused")
 		assert.Equal(t, "replacement", pr.CloseEvents[1].Stream)
 	})
+
+	// R3: A header-less PTY replacement re-dial failure (no X-Cdt-Upstream)
+	// inside the drain window must count as EchoErrors, never DrainWindowErrors.
+	t.Run("headerless_replacement_redial_failure_is_error", func(t *testing.T) {
+		var connNum atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := connNum.Add(1)
+			if n > 1 {
+				// Hijack and drop TCP conn with no HTTP response / no X-Cdt-Upstream.
+				if hj, ok := w.(http.Hijacker); ok {
+					nc, _, herr := hj.Hijack()
+					if herr == nil {
+						_ = nc.Close()
+						return
+					}
+				}
+				http.Error(w, "no header", http.StatusBadGateway)
+				return
+			}
+			c, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+			var m wsprotocol.PTYDataMessage
+			if err := c.ReadJSON(&m); err != nil {
+				return
+			}
+			_ = c.WriteJSON(wsprotocol.NewPTYDataMessage(m.Data))
+			_ = c.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(wsprotocol.ClosePTYUpstreamUnavailable, "relay_restart"),
+				time.Now().Add(time.Second))
+			time.Sleep(100 * time.Millisecond)
+		}))
+		defer srv.Close()
+
+		var trigNS atomic.Int64
+		trigNS.Store(time.Now().UnixNano())
+		cfg := &cliConfig{
+			HubURL:                 srv.URL,
+			UserToken:              "x",
+			DrainDeadline:          5 * time.Second,
+			DrainDeadlineTolerance: 2 * time.Second,
+			DrainedRelayID:         "hub-b",
+			DrainedUpstream:        "hub-b",
+		}
+		w := makeLivePTYWorker(cfg, nil, &trigNS)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		pr, err := w(ctx, "agent-0")
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, pr.EchoErrors, int64(1), "header-less replacement re-dial failure must count as EchoErrors")
+		assert.Equal(t, int64(0), pr.DrainWindowErrors, "header-less replacement re-dial failure must NOT be excused")
+	})
+}
+
+// R1: Accepted-stream probe waits for its first echo before firing --drain-cmd
+// (defeating a 400ms slow PTY dial), and reports INCOMPLETE with dial HTTP
+// status when the stream never establishes.
+func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
+	t.Run("slow_400ms_pty_dial_waits_and_passes", func(t *testing.T) {
+		hub := newFakePlumbingHub(t, 2, "relay_restart")
+		agentsFile := writeAgentsFixture(t, 2)
+
+		var drainFired atomic.Bool
+		ctl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			drainFired.Store(true)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer ctl.Close()
+
+		// Inject a 400ms slow PTY dial before the run starts (so baseline and
+		// load share the same dial latency) — would have raced the old 100ms pause.
+		hub.ptyDialDelayNS.Store(int64(400 * time.Millisecond))
+		// Close an agent session after drain fires so it reconnects.
+		go func() {
+			for !drainFired.Load() {
+				time.Sleep(25 * time.Millisecond)
+			}
+			hub.mu.Lock()
+			for _, s := range hub.agentSessions {
+				_ = s.Close()
+				break
+			}
+			hub.mu.Unlock()
+		}()
+
+		cfg, err := parseFlags([]string{
+			"--mode=phase2",
+			"--hub-url=" + hub.server.URL,
+			"--agents-file=" + agentsFile,
+			"--user-token=user-tok",
+			"--duration=4s",
+			"--pty-count=2",
+			"--baseline-samples=2",
+			"--control-probe-rate=4",
+			"--stalled-tunnel=false",
+			"--drain-after=300ms",
+			"--drain-cmd=curl -fsS " + ctl.URL,
+			"--drain-deadline=1500ms",
+			"--drain-deadline-tolerance=1500ms",
+			"--drained-relay-id=fake-hub-a",
+			"--expect-drain",
+			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams",
+		}, func(string) string { return "" }, io.Discard)
+		require.NoError(t, err)
+
+		var stdout, stderr bytes.Buffer
+		rep, err := run(context.Background(), cfg, &stdout, &stderr)
+		require.NoError(t, err)
+		assert.True(t, rep.Drain.AcceptedStreamEstablished, "slow dial must establish before trigger:\n%s", stdout.String())
+		assert.True(t, rep.Drain.AcceptedStreamFinished, "established accepted stream must finish:\n%s", stdout.String())
+		assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "slow dial must PASS:\n%s", stdout.String())
+	})
+
+	t.Run("dial_503_never_establishes_yields_incomplete_with_status", func(t *testing.T) {
+		hub := newFakePlumbingHub(t, 2, "relay_restart")
+		agentsFile := writeAgentsFixture(t, 2)
+
+		// Direct probe test via makeLiveAcceptedStreamProbe + BuildReport:
+		hub.ptyDialFailStatus.Store(http.StatusServiceUnavailable)
+		probe := makeLiveAcceptedStreamProbe(&cliConfig{
+			HubURL:        hub.server.URL,
+			UserToken:     "user-tok",
+			DrainDeadline: 2 * time.Second,
+		}, nil)
+		ready := make(chan struct{})
+		perr := probe(context.Background(), "agent-0", ready)
+		require.Error(t, perr)
+		assert.Contains(t, perr.Error(), "HTTP 503", "dial error must include HTTP status code")
+		select {
+		case <-ready:
+			t.Fatal("ready must not be closed when dial fails")
+		default:
+		}
+
+		// When Driver records Established=false + Err, planned_drain_4503 is INCOMPLETE.
+		_ = agentsFile
+		rep := c19driver.BuildReport(&c19driver.Result{
+			Mode:                           c19driver.ModePhase2,
+			Duration:                       5 * time.Second,
+			AgentCount:                     2,
+			BaselineControlLatencies:       []time.Duration{time.Millisecond},
+			LoadControlLatencies:           []time.Duration{2 * time.Millisecond},
+			PTYEchoSucceeded:               4,
+			DrainTriggeredAt:               time.Now().Add(-2 * time.Second),
+			Drain4503Count:                 1,
+			Drain4503RelayRestartCount:     1,
+			Drain4503Delays:                []time.Duration{1 * time.Second},
+			DrainAcceptedStreamAttempted:   true,
+			DrainAcceptedStreamEstablished: false,
+			DrainAcceptedStreamRelay:       "fake-hub-a",
+			DrainAcceptedStreamErr:         perr.Error(),
+			SessionReconnections:           1,
+			PostDrainReplacementWork:       1,
+		}, c19driver.EvalOptions{
+			ExpectDrain:            true,
+			DrainDeadline:          2 * time.Second,
+			DrainDeadlineTolerance: 2 * time.Second,
+			DrainedRelayInstanceID: "fake-hub-a",
+			AllowUnevaluated:       []string{c19driver.BarHubRSSPeak, c19driver.BarStalledTunnel, c19driver.BarPlannedDrainRefusesNew},
+		})
+		assert.Equal(t, c19driver.VerdictIncomplete, rep.Verdict, "unestablished accepted stream must yield INCOMPLETE:\n%s", c19driver.FormatTable(rep))
+		assert.Contains(t, rep.Drain.AcceptedStreamErr, "HTTP 503")
+	})
+}
+
+// R2: Deterministic large-body group coalescing holds the flusher until all 33
+// chunks arrive even when inter-chunk gaps exceed the short sliding debounce.
+func TestR2_LargeGroupDeterministicCoalescing(t *testing.T) {
+	var deliverCalls atomic.Int32
+	var lastTextLen atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/deliver") {
+			deliverCalls.Add(1)
+			var req agentcontrol.DeliverRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Text != nil {
+				lastTextLen.Store(int64(len(*req.Text)))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"v":1,"delivery_id":"d1","outcome":"delivered"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	b, err := conduittest.StartBroker(conduittest.BrokerOptions{
+		HubURL:       srv.URL,
+		BrokerID:     "b-r2",
+		BrokerSecret: []byte("01234567890123456789012345678901"),
+		HTTPClient:   srv.Client(),
+	})
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+
+	// Short 20ms debounce, but 35ms gaps between chunks inside BeginGroup:
+	// without deterministic coalescing this would split into 5 flushes!
+	flusher := newC19BrokerFlusher(map[string]string{"ag-0": "ag-0"}, 20*time.Millisecond, 0, 0)
+	flusher.SetBroker(b)
+	const nChunks = 5
+	flusher.BeginGroup("ag-0", nChunks, 5*time.Second)
+	ids := make([]string, nChunks)
+	for i := 0; i < nChunks; i++ {
+		if i > 0 {
+			time.Sleep(35 * time.Millisecond)
+		}
+		id := fmt.Sprintf("grp-%d", i)
+		ids[i] = id
+		flusher.enqueue("ag-0", queuedMsg{id: id, text: strings.Repeat("Z", 100)}, false)
+	}
+	flusher.EndGroup("ag-0")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, outcome, werr := flusher.WaitForMessages(ctx, ids)
+	require.NoError(t, werr)
+	assert.Equal(t, http.StatusOK, st)
+	assert.Equal(t, string(agentcontrol.OutcomeDelivered), outcome)
+	assert.Equal(t, int32(1), deliverCalls.Load(), "all grouped chunks must coalesce into a single /deliver call")
+	assert.GreaterOrEqual(t, lastTextLen.Load(), int64(nChunks*100))
 }

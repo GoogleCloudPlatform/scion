@@ -657,6 +657,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		ClockSkew:                cfg.ClockSkew,
 		DrainAfter:               cfg.DrainAfter,
 		DrainDeadline:            cfg.DrainDeadline,
+		DrainDeadlineTolerance:   cfg.DrainDeadlineTolerance,
 		DrainedRelayInstanceID:   cfg.DrainedRelayID,
 		DrainedUpstream:          cfg.DrainedUpstream,
 		MemorySampler:            makeMemorySampler(cfg.HubRSSPIDs, cfg.HubRSSCmd, cfg.DrainedHubPID, &drainTriggered),
@@ -672,6 +673,9 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	}
 	if broker != nil {
 		driverCfg.BrokerRPC = makeLiveBrokerRPC(httpClient, cfg, targets)
+		driverCfg.BrokerSessionStats = func() (string, []string, int64) {
+			return broker.RelayInstanceID(), broker.Relays(), broker.Reconnects()
+		}
 	}
 	if cfg.StalledTunnel {
 		driverCfg.StalledTunnel = makeLiveStalledTunnel(cfg, userID, tlsCfg)
@@ -725,7 +729,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		ExpectedLargeBodyCount:   cfg.LargeBodyCount,
 	}
 	if cfg.Mode == c19driver.ModeDeliver {
-		evalOpts.BrokerFlushMode = "mirrored_v2_22_short_debounce"
+		evalOpts.BrokerFlushMode = "mirrored_v2_22_short_debounce_with_large_group_coalesce"
 		evalOpts.BrokerDebounceMS = cfg.BrokerDebounce.Milliseconds()
 		if cfg.PGDSN != "" {
 			evalOpts.PGRowsChecked = true
@@ -768,13 +772,14 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 }
 
 // makeLiveDeliver posts real user messages via POST /api/v1/agents/{id}/message
-// (posting 33 x 15,000-byte rows sequentially for 512 KiB deliveries so the
-// broker flusher's sliding debounce timer coalesces them with Hub
-// RenderDeliveryText envelopes into a single ~507-520 KiB v2.22 /deliver flush)
-// and waits for the fake broker (which receives the Hub's control-channel
-// dispatch) to flush and call /deliver itself. The CLI never calls /deliver
-// directly. Each created message ID is recorded via onID immediately after its
-// POST succeeds so partial failures still populate --message-ids-file.
+// (posting 33 x 15,000-byte rows sequentially for 512 KiB deliveries while the
+// broker flusher holds a bounded deterministic group window so all 33 rows
+// coalesce with Hub RenderDeliveryText envelopes into a single ~498 KiB
+// (~509,947 B) v2.22 /deliver flush) and waits for the fake broker (which
+// receives the Hub's control-channel dispatch) to flush and call /deliver
+// itself. The CLI never calls /deliver directly. Each created message ID is
+// recorded via onID immediately after its POST succeeds so partial failures
+// still populate --message-ids-file.
 func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher, onID func(string), postAttempts *atomic.Int64) func(context.Context, string, string) (int, string, error) {
 	return func(ctx context.Context, agentID, body string) (int, string, error) {
 		var chunks []string
@@ -796,9 +801,16 @@ func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher,
 			chunks = splitChunksForJoin(body, maxMessageChunkBytes, brokerFlushSeparator)
 		}
 
+		// R2: For multi-row 512 KiB deliveries, hold the flusher's debounce
+		// (bounded to 15s) until all 33 rows arrive so slow /message POSTs
+		// under 128-way churn cannot split a large body into sub-threshold flushes.
+		if len(chunks) > 1 {
+			flusher.BeginGroup(agentID, len(chunks), 15*time.Second)
+			defer flusher.EndGroup(agentID)
+		}
+
 		// Post chunks sequentially so chunk order is preserved and small
-		// single-host testbeds are not CPU-stampeded; the broker flusher's
-		// sliding debounce timer coalesces all chunks into one ~498 KiB flush.
+		// single-host testbeds are not CPU-stampeded.
 		msgIDs := make([]string, 0, len(chunks))
 		for _, ch := range chunks {
 			if postAttempts != nil {
@@ -1224,7 +1236,10 @@ func makeLivePTYWorker(cfg *cliConfig, tlsCfg *tls.Config, drainTriggeredNS *ato
 					Err:      derr,
 				}
 			}
-			if c19driver.ShouldExcuseServingNodeError(inDrainWindow(), dialErr, cfg.DrainedRelayID, cfg.DrainedRelayID, cfg.DrainedUpstream) {
+			// R3: Pass empty agentRelayID on replacement PTY re-dial so header-less
+			// re-dial failures are NEVER silently excused; only responses carrying
+			// X-Cdt-Upstream == DrainedUpstream inside the drain window are excused.
+			if c19driver.ShouldExcuseServingNodeError(inDrainWindow(), dialErr, "", cfg.DrainedRelayID, cfg.DrainedUpstream) {
 				pr.DrainWindowErrors++
 			} else {
 				pr.EchoErrors++
@@ -1334,18 +1349,23 @@ func makeMemorySampler(pids []int, cmdStr string, drainedPID int, drainTriggered
 }
 
 // makeLiveAcceptedStreamProbe opens a bounded PTY exchange on an agent whose
-// session is owned by the drained relay just before the planned drain trigger,
-// and keeps exchanging echoes for a meaningful portion of --drain-deadline
-// (at least 1s, up to min(DrainDeadline/2, 4s)) before closing cleanly.
-func makeLiveAcceptedStreamProbe(cfg *cliConfig, tlsCfg *tls.Config) func(context.Context, string) error {
-	return func(ctx context.Context, agentID string) error {
+// session is owned by the drained relay before the planned drain trigger. After
+// the first echo round-trip succeeds it closes ready so Run can fire
+// --drain-cmd without racing the stream open, then keeps exchanging echoes for
+// min(max(500ms, DrainDeadline/2), 4s) before closing cleanly.
+func makeLiveAcceptedStreamProbe(cfg *cliConfig, tlsCfg *tls.Config) func(context.Context, string, chan<- struct{}) error {
+	return func(ctx context.Context, agentID string, ready chan<- struct{}) error {
 		dialer := &websocket.Dialer{
 			HandshakeTimeout: 10 * time.Second,
 			TLSClientConfig:  tlsCfg,
 		}
 		u := httpToWSURL(cfg.HubURL) + "/api/v1/agents/" + agentID + "/pty?cols=80&rows=24"
-		conn, _, err := dialer.DialContext(ctx, u, http.Header{"Authorization": {"Bearer " + cfg.UserToken}})
+		conn, resp, err := dialer.DialContext(ctx, u, http.Header{"Authorization": {"Bearer " + cfg.UserToken}})
 		if err != nil {
+			if resp != nil {
+				defer func() { _ = resp.Body.Close() }()
+				return fmt.Errorf("dial accepted stream PTY (HTTP %d, upstream=%q): %w", resp.StatusCode, resp.Header.Get("X-Cdt-Upstream"), err)
+			}
 			return fmt.Errorf("dial accepted stream PTY: %w", err)
 		}
 		defer func() { _ = conn.Close() }()
@@ -1357,7 +1377,15 @@ func makeLiveAcceptedStreamProbe(cfg *cliConfig, tlsCfg *tls.Config) func(contex
 		if targetDur < 500*time.Millisecond {
 			targetDur = 500 * time.Millisecond
 		}
-		endAt := time.Now().Add(targetDur)
+		var endAt time.Time
+		var readyOnce sync.Once
+		signalReady := func() {
+			readyOnce.Do(func() {
+				if ready != nil {
+					close(ready)
+				}
+			})
+		}
 
 		for i := 0; i == 0 || time.Now().Before(endAt); i++ {
 			if i > 0 {
@@ -1382,6 +1410,10 @@ func makeLiveAcceptedStreamProbe(cfg *cliConfig, tlsCfg *tls.Config) func(contex
 				if msg.Type == wsprotocol.TypeData {
 					got.Write(msg.Data)
 				}
+			}
+			if i == 0 {
+				endAt = time.Now().Add(targetDur)
+				signalReady()
 			}
 		}
 		_ = conn.WriteControl(websocket.CloseMessage,
