@@ -97,6 +97,7 @@ func (r *DockerRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 	if err != nil {
 		return "", err
 	}
+	newArgs = appendContainerGoRuntimeEnvArgs(newArgs, config.Resources, args)
 
 	newArgs = appendSharedDirGroupArgs(newArgs, config, "docker", true)
 

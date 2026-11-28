@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1943,6 +1944,74 @@ func appendContainerResourceArgs(args []string, resources *api.ResourceSpec) ([]
 		args = append(args, "--cpus", util.FormatCPU(cores))
 	}
 	return args, nil
+}
+
+// appendContainerGoRuntimeEnvArgs appends -e GOMAXPROCS=<N> and -e
+// GOMEMLIMIT=<M>MiB derived from resources.Limits for Docker and Podman
+// containers, matching Kubernetes's appendGoRuntimeEnvFromLimits semantics.
+//
+// Each variable is added only when its limit is set and no -e/--env flag in
+// args or existingArgs already sets that name, so explicit agent/template env
+// (such as GOMEMLIMIT=off or a custom GOMAXPROCS) always wins.
+func appendContainerGoRuntimeEnvArgs(args []string, resources *api.ResourceSpec, existingArgs []string) []string {
+	if resources == nil {
+		return args
+	}
+	present := collectContainerEnvKeys(args, existingArgs)
+
+	if resources.Limits.CPU != "" {
+		if _, ok := present["GOMAXPROCS"]; !ok {
+			if cores, err := util.ParseCPU(resources.Limits.CPU); err == nil && cores > 0 {
+				procs := math.Ceil(cores)
+				if procs >= 1 && procs <= math.MaxInt32 {
+					args = append(args, "-e", fmt.Sprintf("GOMAXPROCS=%d", int64(procs)))
+				}
+			}
+		}
+	}
+
+	if resources.Limits.Memory != "" {
+		if _, ok := present["GOMEMLIMIT"]; !ok {
+			if bytes, err := util.ParseMemory(resources.Limits.Memory); err == nil && bytes > 0 {
+				mib := (bytes / 100 * goMemLimitPercent) / (1 << 20)
+				if mib > 0 {
+					args = append(args, "-e", fmt.Sprintf("GOMEMLIMIT=%dMiB", mib))
+				}
+			}
+		}
+	}
+
+	return args
+}
+
+// collectContainerEnvKeys returns the set of environment variable names
+// already specified via -e / --env flags across the provided arg slices.
+func collectContainerEnvKeys(argSlices ...[]string) map[string]struct{} {
+	present := make(map[string]struct{})
+	for _, slice := range argSlices {
+		for i := 0; i < len(slice); i++ {
+			a := slice[i]
+			switch {
+			case (a == "-e" || a == "--env") && i+1 < len(slice):
+				i++
+				key, _, _ := strings.Cut(slice[i], "=")
+				if key != "" {
+					present[key] = struct{}{}
+				}
+			case strings.HasPrefix(a, "--env="):
+				key, _, _ := strings.Cut(strings.TrimPrefix(a, "--env="), "=")
+				if key != "" {
+					present[key] = struct{}{}
+				}
+			case strings.HasPrefix(a, "-e="):
+				key, _, _ := strings.Cut(strings.TrimPrefix(a, "-e="), "=")
+				if key != "" {
+					present[key] = struct{}{}
+				}
+			}
+		}
+	}
+	return present
 }
 
 // runtimeLog returns the structured logger for the runtime subsystem.

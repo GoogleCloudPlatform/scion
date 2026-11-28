@@ -1382,6 +1382,12 @@ func RunInit(args []string, opts InitRunOptions) int {
 	stopHeldReportSender := runStartHeldReportSender(agentHome, harnessEnvOverlay, hub.NewClient)
 	defer stopHeldReportSender()
 
+	// Detect effective container CPU/memory limits from Linux cgroups, set
+	// unset GOMAXPROCS/GOMEMLIMIT so child processes (harness, builds, tests,
+	// SSH sessions) size themselves to the cgroup rather than the host, and
+	// format the startup banner line.
+	resourceBanner := detectAndApplyResourceLimits()
+
 	// Create supervisor with configuration
 	config := harnessSupervisorConfig(opts, gracePeriod, targetUID, targetGID, rootless, harnessEnvOverlay, nativeTelemetryPolicy, secretOverrides)
 	config.AuthEnv = resolvedAuthEnv
@@ -1435,9 +1441,11 @@ func RunInit(args []string, opts InitRunOptions) int {
 	readyMode := state.ReadyModeForStrategy(readySpec.Strategy)
 	removeStaleHarnessExitFiles()
 
-	// Best-effort tmux first-line capture notice: check injectable shape before
-	// contacting the Hub and before taking harnessLaunchedAt so Hub latency is
-	// not counted as harness launch time.
+	// Best-effort tmux first-line startup banners: resource limits and
+	// trajectory capture notice. Check injectable shape before contacting the
+	// Hub and before taking harnessLaunchedAt so Hub latency is not counted as
+	// harness launch time.
+	childArgs = injectTmuxResourceBanner(childArgs, resourceBanner)
 	childArgs = maybeInjectTmuxTrajectoryNotice(ctx, hubClient, childArgs, trajectoryNoticeFetchTimeout)
 
 	harnessLaunchedAt := time.Now()
