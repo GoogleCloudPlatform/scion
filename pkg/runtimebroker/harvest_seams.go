@@ -17,19 +17,27 @@ package runtimebroker
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker/harvest"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
+// deleteHarvestFenceMargin is reserved before a delete's notAfter deadline so
+// the broker has headroom to recheck the fence and complete DeleteTarget.
+const deleteHarvestFenceMargin = 2 * time.Second
+
 // SetHarvestEngine installs the broker's trajectory+usage harvest engine
-// (Tokenomics P6.1). Passing nil disables harvesting.
+// (Tokenomics P6.1). Passing nil clears any explicitly injected engine.
 func (s *Server) SetHarvestEngine(eng *harvest.Engine) {
 	s.harvestEngineMu.Lock()
 	s.harvestEngine = eng
@@ -41,6 +49,95 @@ func (s *Server) getHarvestEngine() *harvest.Engine {
 	eng := s.harvestEngine
 	s.harvestEngineMu.RUnlock()
 	return eng
+}
+
+// resolveHarvestEngineAndHub returns the Engine to run and, when using live
+// HubConnections, resolves the owning connection's current HubClient, BrokerID,
+// and verified HubID at harvest time (supporting multi-hub routing and
+// credential rotation via Reinitialize).
+//
+// If a test explicitly injected an Engine via SetHarvestEngine, that engine
+// is returned directly (with hubClient/hubID overridden only if a matching
+// HubConnection exists). If no engine was injected and no HubConnection has a
+// BrokerHarvestClient, returns (nil, nil, "").
+func (s *Server) resolveHarvestEngineAndHub(ctx context.Context, r *http.Request, projectID string) (*harvest.Engine, harvest.HubClient, string) {
+	eng := s.getHarvestEngine()
+
+	conn := s.resolveHubConnectionForHarvest(r, projectID)
+	var (
+		hubAdapter harvest.HubClient
+		hubID      string
+	)
+	if conn != nil {
+		conn.mu.RLock()
+		hc := conn.HubClient
+		bid := conn.BrokerID
+		conn.mu.RUnlock()
+		if hc != nil && bid != "" {
+			if bhc, ok := hc.(hubclient.BrokerHarvestClient); ok {
+				hubAdapter = harvest.NewHubClientAdapter(bhc, bid)
+				hubID = conn.resolveVerifiedHubID(ctx, s.config.ColocatedHubID)
+			}
+		}
+	}
+
+	if eng != nil {
+		return eng, hubAdapter, hubID
+	}
+	if hubAdapter == nil {
+		return nil, nil, ""
+	}
+
+	s.harvestEngineMu.Lock()
+	if s.harvestEngine == nil {
+		s.harvestEngine = harvest.New(harvest.Config{
+			Logger: logging.Subsystem("broker.harvest"),
+		})
+	}
+	eng = s.harvestEngine
+	s.harvestEngineMu.Unlock()
+	return eng, hubAdapter, hubID
+}
+
+// resolveHubConnectionForHarvest selects the HubConnection owning a harvest
+// target in order:
+//  1. Request header X-Scion-Hub-Connection (when r != nil);
+//  2. Authenticating hub connection from request context (when r != nil);
+//  3. Connection whose project filter owns projectID (multi-hub mode);
+//  4. Single configured HubConnection with a HubClient.
+func (s *Server) resolveHubConnectionForHarvest(r *http.Request, projectID string) *HubConnection {
+	if r != nil {
+		if name := s.resolveHubNameForLaunch(r); name != "" {
+			s.hubMu.RLock()
+			conn := s.hubConnections[name]
+			s.hubMu.RUnlock()
+			if conn != nil {
+				return conn
+			}
+		}
+	}
+
+	conns := s.hubConnectionList()
+	var withClient []*HubConnection
+	for _, c := range conns {
+		c.mu.RLock()
+		hasClient := c.HubClient != nil && c.BrokerID != ""
+		endpoint := c.HubEndpoint
+		c.mu.RUnlock()
+		if !hasClient {
+			continue
+		}
+		withClient = append(withClient, c)
+		if projectID != "" && endpoint != "" {
+			if filter := s.buildProjectFilterForHub(endpoint); filter != nil && filter(projectID) {
+				return c
+			}
+		}
+	}
+	if len(withClient) == 1 {
+		return withClient[0]
+	}
+	return nil
 }
 
 func runtimeForManager(mgr agent.Manager, fallback scionrt.Runtime) scionrt.Runtime {
@@ -128,24 +225,20 @@ func readHarnessFromAgentDir(agentDir string) string {
 	return cfg.HarnessConfig
 }
 
-// runPreDeleteHarvest runs a bounded pre_delete harvest after ensuring the
-// container is stopped and before DeleteTarget or RemoveNFSAgentFiles remove
-// files. Returns the *harvest.Report as the P6.2 custody-hold hook; in P6.1
-// the delete path always proceeds.
+// runPreDeleteHarvest runs a bounded pre_delete harvest before DeleteTarget or
+// RemoveNFSAgentFiles remove files. When fence.set is true, the harvest (and
+// any pre-harvest StopTarget) is bounded by min(60s, notAfter - now - margin).
+// Returns the *harvest.Report as the P6.2 custody-hold hook; in P6.1 the
+// delete path proceeds unless the subsequent fence check refuses it.
 func (s *Server) runPreDeleteHarvest(
 	ctx context.Context,
+	r *http.Request,
+	fence deleteFence,
 	target *deleteTarget,
 	hubAgentID, projectID, runID, projectPath string,
 ) *harvest.Report {
-	eng := s.getHarvestEngine()
-	if eng == nil || target == nil {
+	if target == nil {
 		return nil
-	}
-
-	// Ensure the container is stopped before reading the home so no live
-	// shipper holds state.lock or writes to native artifacts.
-	if target.containerID != "" && target.mgr != nil {
-		_ = target.mgr.StopTarget(ctx, deleteRunRef(target, runID))
 	}
 
 	effectiveAgentID := hubAgentID
@@ -161,8 +254,27 @@ func (s *Server) runPreDeleteHarvest(
 		effectiveProjectID = target.projectID
 	}
 
+	harvestCtx := ctx
+	var cancel context.CancelFunc
+	if fence.set {
+		budget := fence.notAfter.Sub(s.deleteNow()) - deleteHarvestFenceMargin
+		if budget <= 0 {
+			return nil
+		}
+		if budget > harvest.DefaultAttemptTimeout {
+			budget = harvest.DefaultAttemptTimeout
+		}
+		harvestCtx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+
+	eng, hubAdapter, hubID := s.resolveHarvestEngineAndHub(harvestCtx, r, effectiveProjectID)
+	if eng == nil {
+		return nil
+	}
+
 	ht := s.resolveHarvestTarget(
-		ctx,
+		harvestCtx,
 		target.mgr,
 		"",
 		target.name,
@@ -172,8 +284,17 @@ func (s *Server) runPreDeleteHarvest(
 		projectPath,
 		target.harness,
 	)
+	ht.Hub = hubAdapter
+	ht.HubID = hubID
 
-	rep := eng.Harvest(ctx, ht, harvest.TriggerPreDelete)
+	// Stop the container only when the runtime's home is readable and resolved
+	// (avoiding a graceful stop on non-readable runtimes solely to report
+	// unavailable).
+	if ht.HomeReadable && ht.HomeDir != "" && target.containerID != "" && target.mgr != nil {
+		_ = target.mgr.StopTarget(harvestCtx, deleteRunRef(target, runID))
+	}
+
+	rep := eng.Harvest(harvestCtx, ht, harvest.TriggerPreDelete)
 	if s.agentLifecycleLog != nil {
 		s.agentLifecycleLog.Info("Agent pre_delete harvest completed",
 			"agent_id", effectiveAgentID,
@@ -195,12 +316,13 @@ func (s *Server) runPreDeleteHarvest(
 // clears an NFS home leaf on Cloud Run / K8s NFS).
 func (s *Server) runPreResetHarvest(
 	ctx context.Context,
+	r *http.Request,
 	mgr agent.Manager,
 	runtimeType string,
 	req CreateAgentRequest,
 	opts api.StartOptions,
 ) *harvest.Report {
-	eng := s.getHarvestEngine()
+	eng, hubAdapter, hubID := s.resolveHarvestEngineAndHub(ctx, r, req.ProjectID)
 	if eng == nil {
 		return nil
 	}
@@ -224,6 +346,8 @@ func (s *Server) runPreResetHarvest(
 		opts.ProjectPath,
 		harnessHint,
 	)
+	ht.Hub = hubAdapter
+	ht.HubID = hubID
 
 	rep := eng.Harvest(ctx, ht, harvest.TriggerPreReset)
 	if s.agentLifecycleLog != nil {
@@ -248,7 +372,7 @@ func (s *Server) runPreResetHarvest(
 type exitHarvestTracker struct {
 	mu          sync.Mutex
 	lastRunning map[string]bool
-	triggered   map[string]struct{}
+	triggered   map[string]string // agentKey -> last triggered runID
 	// schedule overrides goroutine dispatch in unit tests when non-nil.
 	schedule func(ag api.AgentInfo)
 }
@@ -256,7 +380,7 @@ type exitHarvestTracker struct {
 func newExitHarvestTracker(schedule func(ag api.AgentInfo)) *exitHarvestTracker {
 	return &exitHarvestTracker{
 		lastRunning: make(map[string]bool),
-		triggered:   make(map[string]struct{}),
+		triggered:   make(map[string]string),
 		schedule:    schedule,
 	}
 }
@@ -297,13 +421,15 @@ func isAgentExitedForHarvest(ag api.AgentInfo) bool {
 	return false
 }
 
-// observe records the latest heartbeat snapshot and schedules asynchronous
-// post_exit harvests for any agent that transitioned running -> exited/stopped.
+// observe records the latest heartbeat snapshot, prunes entries for agents
+// absent from the listing, and schedules asynchronous post_exit harvests for
+// any agent that transitioned running -> exited/stopped.
 func (t *exitHarvestTracker) observe(agents []api.AgentInfo) {
 	if t == nil {
 		return
 	}
 	var toSchedule []api.AgentInfo
+	present := make(map[string]struct{}, len(agents))
 
 	t.mu.Lock()
 	for _, ag := range agents {
@@ -311,17 +437,27 @@ func (t *exitHarvestTracker) observe(agents []api.AgentInfo) {
 		if key == "" {
 			continue
 		}
+		present[key] = struct{}{}
 		if isAgentRunningForHarvest(ag) {
 			t.lastRunning[key] = true
 			continue
 		}
 		if isAgentExitedForHarvest(ag) && t.lastRunning[key] {
 			t.lastRunning[key] = false
-			debounceKey := key + "|" + ag.RunID
-			if _, already := t.triggered[debounceKey]; !already {
-				t.triggered[debounceKey] = struct{}{}
+			if lastRun, already := t.triggered[key]; !already || lastRun != ag.RunID {
+				t.triggered[key] = ag.RunID
 				toSchedule = append(toSchedule, ag)
 			}
+		}
+	}
+	for k := range t.lastRunning {
+		if _, ok := present[k]; !ok {
+			delete(t.lastRunning, k)
+		}
+	}
+	for k := range t.triggered {
+		if _, ok := present[k]; !ok {
+			delete(t.triggered, k)
 		}
 	}
 	schedule := t.schedule
@@ -343,9 +479,10 @@ func (s *Server) ensureExitHarvestTracker() *exitHarvestTracker {
 	return s.exitHarvestTracker
 }
 
-// observeHeartbeatAgentsForHarvest is the non-blocking HeartbeatService hook.
+// observeHeartbeatAgentsForHarvest is the synchronous, non-blocking
+// HeartbeatService hook.
 func (s *Server) observeHeartbeatAgentsForHarvest(agents []api.AgentInfo) {
-	if s.getHarvestEngine() == nil {
+	if s.getHarvestEngine() == nil && len(s.hubConnectionList()) == 0 {
 		return
 	}
 	s.ensureExitHarvestTracker().observe(agents)
@@ -353,15 +490,15 @@ func (s *Server) observeHeartbeatAgentsForHarvest(agents []api.AgentInfo) {
 
 func (s *Server) schedulePostExitHarvest(ag api.AgentInfo) {
 	go func() {
-		eng := s.getHarvestEngine()
-		if eng == nil {
-			return
-		}
 		ctx := context.Background()
 		agentID := heartbeatAgentID(ag)
 		projectID := ag.ProjectID
 		if projectID == "" {
 			projectID = ag.Project
+		}
+		eng, hubAdapter, hubID := s.resolveHarvestEngineAndHub(ctx, nil, projectID)
+		if eng == nil {
+			return
 		}
 		harnessHint := ag.Harness
 		if harnessHint == "" {
@@ -393,6 +530,8 @@ func (s *Server) schedulePostExitHarvest(ag api.AgentInfo) {
 			projectPath,
 			harnessHint,
 		)
+		ht.Hub = hubAdapter
+		ht.HubID = hubID
 		rep := eng.Harvest(ctx, ht, harvest.TriggerPostExit)
 		if s.agentLifecycleLog != nil {
 			s.agentLifecycleLog.Info("Agent post_exit harvest completed",

@@ -579,19 +579,20 @@ type Server struct {
 	// loadMappingSettings, when set before the server starts, replaces the
 	// settings loader of the heartbeat's service account report
 	// (loadHeartbeatMappingSettings). Tests use it.
+	loadMappingSettings  func() (*config.VersionedSettings, error)
+	saDiscoveryOnce      sync.Once
+	saDiscoveryClients   map[string]kubernetes.Interface
+	saDiscoveryClientsMu sync.Mutex
 
 	// harvestEngine performs bounded post_exit, pre_delete, and pre_reset
-	// trajectory + usage harvests (Tokenomics P6.1). Nil disables harvesting.
+	// trajectory + usage harvests (Tokenomics P6.1). When nil, harvest seams
+	// lazily construct a default engine if any HubConnection is configured.
 	harvestEngineMu sync.RWMutex
 	harvestEngine   *harvest.Engine
 	// exitHarvestTracker tracks running->exited transitions fed by
 	// HeartbeatService and schedules at most one async post_exit harvest per
 	// (agent, run).
-	exitHarvestTracker   *exitHarvestTracker
-	loadMappingSettings  func() (*config.VersionedSettings, error)
-	saDiscoveryOnce      sync.Once
-	saDiscoveryClients   map[string]kubernetes.Interface
-	saDiscoveryClientsMu sync.Mutex
+	exitHarvestTracker *exitHarvestTracker
 	// newDiscoveryClient, when set, replaces the Kubernetes client builder
 	// of saDiscoveryClientset (kubeconfig path, context, timeout). Tests
 	// use it.

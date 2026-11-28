@@ -68,6 +68,7 @@ const (
 	ErrCodeHomeUnreadable = "home_unreadable"
 	ErrCodeHubUnavailable = "hub_unavailable"
 	ErrCodeHubMismatch    = "hub_mismatch"
+	ErrCodeHubNotVerified = "hub_not_verified"
 	ErrCodeDeadline       = "deadline"
 	ErrCodeMissingRunID   = "missing_run_id"
 )
@@ -82,6 +83,13 @@ type Target struct {
 	HomeDir      string
 	RuntimeName  string
 	HomeReadable bool
+
+	// Hub, when non-nil, overrides the Engine's default HubClient for this
+	// harvest attempt (used by multi-hub brokers to route per connection).
+	Hub HubClient
+	// HubID, when non-empty, overrides the Engine's default HubID for this
+	// harvest attempt (resolved per connection).
+	HubID string
 }
 
 // Report is the wire payload posted to

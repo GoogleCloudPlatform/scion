@@ -2205,7 +2205,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			opts.ResetHome = req.ResetHome
 			opts.ResetHomeID = req.ResetHomeID
 			if req.ResetHome {
-				s.runPreResetHarvest(ctx, sc.Manager, sc.RuntimeType, req, opts)
+				s.runPreResetHarvest(ctx, r, sc.Manager, sc.RuntimeType, req, opts)
 			}
 			cfg, err = sc.Manager.Reprovision(ctx, opts)
 			if err != nil && errors.Is(err, agent.ErrHomeResetApplied) {
@@ -3743,6 +3743,23 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 		}
 	}
 
+	// Tokenomics P6.1 pre_delete harvest: runs before ownership transitions
+	// and file removal whenever files will be deleted (including purgeRetained)
+	// and at soft-delete time — skipped for localOnly deletes (where a moved
+	// agent's shared NFS home is now owned by another broker).
+	//
+	// Bounded by the delete's notAfter fence (if set), and the fence is
+	// rechecked immediately after harvest before beginOwnedDelete/DeleteTarget
+	// so a slow harvest never pushes file deletion past the Hub's deadline.
+	// [P6.2 hook]: returns *harvest.Report for future custody-hold checks; in
+	// P6.1 the delete proceeds unless the fence has expired.
+	if (filesToDelete || softDelete) && !filesOfOtherRun && !localOnly {
+		_ = s.runPreDeleteHarvest(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
+		if s.refuseStaleDelete(w, fence, "harvested", id, projectID, runID) {
+			return
+		}
+	}
+
 	// Move what this delete acts on to deleting before anything is removed:
 	// a delete fenced to a run never transitions the record, another run,
 	// or the slug while another run is live, nor when the files are another
@@ -3758,15 +3775,6 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	s.agentLifecycleLog.Debug("Agent delete: resolved target",
 		"agent_id", id, "project_id", agentProjectID, "run_id", runID,
 		"container_id", target.containerID, "target_run_id", target.runID)
-
-	// Tokenomics P6.1 pre_delete harvest: runs after the container is stopped
-	// and before DeleteTarget or RemoveNFSAgentFiles remove files, whenever
-	// files will be deleted (including purgeRetained) and at soft-delete time.
-	// [P6.2 hook]: returns *harvest.Report for future custody-hold checks; in
-	// P6.1 the delete always proceeds regardless of outcome.
-	if (filesToDelete || softDelete) && !filesOfOtherRun {
-		_ = s.runPreDeleteHarvest(ctx, target, hubAgentID, deleteHubProjectID, runID, projectPath)
-	}
 
 	// The request's project ID is the Hub project ID the agent was started
 	// with (opts.HubProjectID); file deletion resolves the agent's state

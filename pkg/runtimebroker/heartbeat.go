@@ -88,9 +88,10 @@ type HeartbeatService struct {
 	// (Server.startsInFlightSnapshot). Optional: when nil, the heartbeat
 	// neither lists starts nor advertises the capability.
 	startsInFlight func() []launchKey
-	// onAgentListing, when set, is notified asynchronously after each
-	// heartbeat listing with the listed agents (used by post_exit harvest
-	// transition tracking). Must not block the heartbeat loop.
+	// onAgentListing, when set, is called synchronously after each heartbeat
+	// listing with the listed agents (used by post_exit harvest transition
+	// tracking). The callback must return quickly without blocking the
+	// heartbeat loop; the harvest itself runs asynchronously.
 	onAgentListing func(agents []api.AgentInfo)
 	log            *slog.Logger
 

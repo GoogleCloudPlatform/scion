@@ -452,3 +452,140 @@ func TestSanitizeReportError(t *testing.T) {
 		t.Fatalf("len(got) = %d, want <= %d", len(got), maxReportErrorBytes)
 	}
 }
+
+func TestEngine_Harvest_StateHarnessPreferredOverHint(t *testing.T) {
+	homeDir := t.TempDir()
+	sessDir := filepath.Join(homeDir, ".claude", "projects", "p")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	sh, err := shipper.New(shipper.Config{HomeDir: homeDir, Harness: "claude"})
+	if err != nil {
+		t.Fatalf("shipper.New: %v", err)
+	}
+	if _, err := sh.Baseline(context.Background()); err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "s.jsonl"), []byte("{\"ok\":true}\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	hub := newFakeHub()
+	eng := New(Config{Hub: hub, HubID: "hub-1"})
+	rep := eng.Harvest(context.Background(), Target{
+		AgentID:      "agent-1",
+		RunID:        "run-1",
+		Harness:      "claude-custom", // config name hint, not canonical harness
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, TriggerPreDelete)
+	if rep.Trajectory != TrajectoryShipped || rep.Outcome != OutcomeComplete || rep.SegmentsCommitted != 1 {
+		t.Fatalf("expected state harness claude to ship despite hint claude-custom, got %+v", rep)
+	}
+}
+
+func TestEngine_Harvest_PendingBytesTrajectoryOnlyAndHubNotVerified(t *testing.T) {
+	homeDir := t.TempDir()
+	writeTestUsageEvent(t, homeDir, "hub-1", "ev-1", "run-1", "agent-1")
+
+	hub := newFakeHub()
+	// Empty HubID triggers ErrAnalyticsHubNotVerified in DrainOutboxOnce.
+	eng := New(Config{Hub: hub, HubID: ""})
+	rep := eng.Harvest(context.Background(), Target{
+		AgentID:      "agent-1",
+		RunID:        "run-1",
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, TriggerPreDelete)
+
+	if rep.Usage != UsageError || rep.ErrorCode != ErrCodeHubNotVerified {
+		t.Fatalf("expected usage=error error_code=hub_not_verified, got %+v", rep)
+	}
+	if rep.PendingBytes != 0 {
+		t.Fatalf("PendingBytes = %d, want 0 (trajectory-only; usage tracked in UsageEventsPending)", rep.PendingBytes)
+	}
+	if rep.UsageEventsPending != 1 {
+		t.Fatalf("UsageEventsPending = %d, want 1", rep.UsageEventsPending)
+	}
+}
+
+func TestEngine_Harvest_CtxAwareAgentLockAndPrune(t *testing.T) {
+	homeDir := t.TempDir()
+	sessDir := filepath.Join(homeDir, ".claude", "projects", "p")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	sh, _ := shipper.New(shipper.Config{HomeDir: homeDir, Harness: "claude"})
+	if _, err := sh.Baseline(context.Background()); err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "s.jsonl"), []byte("{\"a\":1}\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	hub := newFakeHub()
+	hub.onPrepare = func(_ string, _ PrepareSegmentRequest) (*telemetrycontract.TrajectorySegmentPrepareResponse, error) {
+		close(entered)
+		<-release
+		return &telemetrycontract.TrajectorySegmentPrepareResponse{
+			SegmentID: "seg-1",
+			State:     telemetrycontract.TrajectorySegmentStateCommitted,
+		}, nil
+	}
+
+	eng := New(Config{Hub: hub, HubID: "hub-1"})
+	target := Target{
+		AgentID:      "agent-lock-1",
+		RunID:        "run-1",
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}
+
+	done1 := make(chan Report, 1)
+	go func() {
+		done1 <- eng.Harvest(context.Background(), target, TriggerPostExit)
+	}()
+	<-entered
+
+	// Second harvest for the same agent with a short deadline must abort on ctx
+	// instead of blocking for 60s.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel2()
+	start := time.Now()
+	rep2 := eng.Harvest(ctx2, target, TriggerPreDelete)
+	elapsed := time.Since(start)
+	if rep2.Outcome != OutcomeFailed || rep2.ErrorCode != ErrCodeDeadline {
+		t.Fatalf("expected failed/deadline while lock held, got %+v", rep2)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected ctx-bounded lock wait, took %v", elapsed)
+	}
+
+	close(release)
+	<-done1
+
+	// Agent lock map entry must be pruned once released.
+	eng.mu.Lock()
+	remaining := len(eng.agentLocks)
+	eng.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected agentLocks map to be pruned to 0, got %d", remaining)
+	}
+}
+
+func TestClassifyShipperError_LocalVsHTTP(t *testing.T) {
+	if got := classifyShipperError(fmt.Errorf("refusing symlink leaf")); got != ErrCodeHomeUnreadable {
+		t.Fatalf("local error code = %q, want %q", got, ErrCodeHomeUnreadable)
+	}
+	httpErr := &HTTPError{Operation: "prepare", StatusCode: http.StatusServiceUnavailable}
+	if got := classifyShipperError(httpErr); got != ErrCodeHubUnavailable {
+		t.Fatalf("HTTP error code = %q, want %q", got, ErrCodeHubUnavailable)
+	}
+}

@@ -44,7 +44,16 @@ const (
 
 	// maxReportErrorBytes is the maximum byte length of Report.Error (contract §3).
 	maxReportErrorBytes = 1024
+
+	// maxUnavailableTracked caps unavailableReported so a long-lived broker
+	// cannot accumulate unbounded entries.
+	maxUnavailableTracked = 4096
 )
+
+type agentLockEntry struct {
+	ch   chan struct{}
+	refs int
+}
 
 // Config configures a broker harvest Engine.
 type Config struct {
@@ -72,7 +81,7 @@ type Engine struct {
 	now            func() time.Time
 
 	mu                  sync.Mutex
-	agentLocks          map[string]*sync.Mutex
+	agentLocks          map[string]*agentLockEntry
 	unavailableReported map[string]struct{}
 }
 
@@ -101,20 +110,44 @@ func New(cfg Config) *Engine {
 		lockTimeout:         lockTimeout,
 		log:                 logger,
 		now:                 nowFn,
-		agentLocks:          make(map[string]*sync.Mutex),
+		agentLocks:          make(map[string]*agentLockEntry),
 		unavailableReported: make(map[string]struct{}),
 	}
 }
 
-func (e *Engine) lockForAgent(key string) *sync.Mutex {
+// acquireAgentLock acquires the per-agent semaphore while respecting ctx
+// cancellation/deadlines, and prunes the map entry once no callers hold or
+// wait on it.
+func (e *Engine) acquireAgentLock(ctx context.Context, key string) (func(), error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	m, ok := e.agentLocks[key]
+	entry, ok := e.agentLocks[key]
 	if !ok {
-		m = &sync.Mutex{}
-		e.agentLocks[key] = m
+		entry = &agentLockEntry{ch: make(chan struct{}, 1)}
+		e.agentLocks[key] = entry
 	}
-	return m
+	entry.refs++
+	e.mu.Unlock()
+
+	select {
+	case entry.ch <- struct{}{}:
+		return func() {
+			<-entry.ch
+			e.mu.Lock()
+			entry.refs--
+			if entry.refs == 0 {
+				delete(e.agentLocks, key)
+			}
+			e.mu.Unlock()
+		}, nil
+	case <-ctx.Done():
+		e.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(e.agentLocks, key)
+		}
+		e.mu.Unlock()
+		return nil, ctx.Err()
+	}
 }
 
 func (e *Engine) agentKey(t Target) string {
@@ -131,8 +164,23 @@ func (e *Engine) markUnavailableReported(agentKey, runID string, trigger Trigger
 	if _, exists := e.unavailableReported[k]; exists {
 		return false
 	}
+	if len(e.unavailableReported) >= maxUnavailableTracked {
+		clear(e.unavailableReported)
+	}
 	e.unavailableReported[k] = struct{}{}
 	return true
+}
+
+func (e *Engine) effectiveHub(target Target) (HubClient, string) {
+	hub := target.Hub
+	if hub == nil {
+		hub = e.hub
+	}
+	hubID := target.HubID
+	if hubID == "" {
+		hubID = e.hubID
+	}
+	return hub, hubID
 }
 
 // Harvest runs a single bounded harvest for target and trigger, POSTs the
@@ -158,13 +206,23 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 		return report
 	}
 
-	agentKey := e.agentKey(target)
-	agentMu := e.lockForAgent(agentKey)
-	agentMu.Lock()
-	defer agentMu.Unlock()
-
 	attemptCtx, cancel := context.WithTimeout(ctx, e.attemptTimeout)
 	defer cancel()
+
+	hubClient, hubID := e.effectiveHub(target)
+	agentKey := e.agentKey(target)
+	releaseLock, lockErr := e.acquireAgentLock(attemptCtx, agentKey)
+	if lockErr != nil {
+		report.Outcome = OutcomeFailed
+		report.Trajectory = TrajectoryError
+		report.Usage = UsageError
+		report.ErrorCode = ErrCodeDeadline
+		report.Error = sanitizeReportError(lockErr.Error(), target.HomeDir)
+		report.FinishedAt = e.now().UTC().Format(time.RFC3339)
+		e.postReportBestEffort(ctx, hubClient, target.AgentID, report)
+		return report
+	}
+	defer releaseLock()
 
 	// Check runtime readability and home existence/readability.
 	if !target.HomeReadable || strings.TrimSpace(target.HomeDir) == "" {
@@ -179,7 +237,7 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 		}
 		report.FinishedAt = e.now().UTC().Format(time.RFC3339)
 		if e.markUnavailableReported(agentKey, target.RunID, trigger) {
-			e.postReportBestEffort(ctx, target.AgentID, report)
+			e.postReportBestEffort(ctx, hubClient, target.AgentID, report)
 		}
 		return report
 	}
@@ -197,7 +255,7 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 		}
 		report.FinishedAt = e.now().UTC().Format(time.RFC3339)
 		if e.markUnavailableReported(agentKey, target.RunID, trigger) {
-			e.postReportBestEffort(ctx, target.AgentID, report)
+			e.postReportBestEffort(ctx, hubClient, target.AgentID, report)
 		}
 		return report
 	}
@@ -225,14 +283,15 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 	}
 
 	// 1. Trajectory harvest (raw-only, never invents a baseline).
-	trajPendingBytes, trajOldest, trajTruncated, trajCode, trajErrMsg := e.harvestTrajectory(attemptCtx, target, trigger, &report)
-	report.PendingBytes += trajPendingBytes
+	// PendingBytes reports trajectory pending bytes only (usage pending count
+	// is tracked separately in UsageEventsPending).
+	trajPendingBytes, trajOldest, trajTruncated, trajCode, trajErrMsg := e.harvestTrajectory(attemptCtx, hubClient, hubID, target, trigger, &report)
+	report.PendingBytes = trajPendingBytes
 	updateOldest(trajOldest)
 	recordErr(trajCode, trajErrMsg)
 
 	// 2. Usage outbox drain (always runs even when trajectory=no_state/skipped/refused).
-	usagePendingBytes, usageOldest, usageCode, usageErrMsg := e.harvestUsage(attemptCtx, target, &report)
-	report.PendingBytes += usagePendingBytes
+	_, usageOldest, usageCode, usageErrMsg := e.harvestUsage(attemptCtx, hubClient, hubID, target, &report)
 	updateOldest(usageOldest)
 	recordErr(usageCode, usageErrMsg)
 
@@ -268,37 +327,40 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 	}
 
 	report.FinishedAt = e.now().UTC().Format(time.RFC3339)
-	e.postReportBestEffort(ctx, target.AgentID, report)
+	e.postReportBestEffort(ctx, hubClient, target.AgentID, report)
 	return report
 }
 
 func (e *Engine) harvestTrajectory(
 	ctx context.Context,
+	hubClient HubClient,
+	hubID string,
 	target Target,
 	trigger Trigger,
 	report *Report,
 ) (pendingBytes int64, oldest time.Time, truncated bool, errCode string, errMsg string) {
-	harness := strings.TrimSpace(target.Harness)
-	if harness != "" {
-		if _, ok := shipper.HarnessSpecFor(harness); !ok {
-			report.Trajectory = TrajectorySkipped
-			return 0, time.Time{}, false, "", ""
-		}
-	}
-
 	// Never invent a baseline or create .scion/trajectory-shipper/ if absent.
+	// Load state before evaluating target.Harness so st.Harness takes
+	// precedence over a harness_config name hint (e.g. "claude-vertex").
 	st, exists, err := shipper.LoadState(target.HomeDir)
 	if err != nil {
 		report.Trajectory = TrajectoryError
 		return 0, time.Time{}, false, classifyShipperError(err), err.Error()
 	}
 	if !exists || st == nil || !st.Baselined {
+		if hint := strings.TrimSpace(target.Harness); hint != "" {
+			if _, ok := shipper.HarnessSpecFor(hint); !ok {
+				report.Trajectory = TrajectorySkipped
+				return 0, time.Time{}, false, "", ""
+			}
+		}
 		report.Trajectory = TrajectoryNoState
 		return 0, time.Time{}, false, "", ""
 	}
 
+	harness := strings.TrimSpace(st.Harness)
 	if harness == "" {
-		harness = strings.TrimSpace(st.Harness)
+		harness = strings.TrimSpace(target.Harness)
 	}
 	if harness == "" {
 		report.Trajectory = TrajectorySkipped
@@ -316,7 +378,7 @@ func (e *Engine) harvestTrajectory(
 		return pb, ot, false, ErrCodeMissingRunID, "run_id is required for broker trajectory harvest"
 	}
 
-	if e.hub == nil {
+	if hubClient == nil {
 		pb, ot := estimateTrajectoryPending(target.HomeDir, spec, st)
 		report.Trajectory = TrajectoryError
 		return pb, ot, false, ErrCodeHubUnavailable, "hub client not configured"
@@ -333,10 +395,10 @@ func (e *Engine) harvestTrajectory(
 		HomeDir:     target.HomeDir,
 		RunID:       target.RunID,
 		Harness:     harness,
-		OriginHubID: e.hubID,
+		OriginHubID: hubID,
 		LockTimeout: lockTimeout,
 		Uploader: &brokerUploader{
-			hub:     e.hub,
+			hub:     hubClient,
 			agentID: target.AgentID,
 			runID:   target.RunID,
 		},
@@ -443,17 +505,19 @@ func (e *Engine) harvestTrajectory(
 
 func (e *Engine) harvestUsage(
 	ctx context.Context,
+	hubClient HubClient,
+	hubID string,
 	target Target,
 	report *Report,
 ) (pendingBytes int64, oldest time.Time, errCode string, errMsg string) {
 	var post telemetry.UsageIngestPostFunc
-	if e.hub != nil {
+	if hubClient != nil {
 		post = func(pctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
-			return e.hub.IngestUsageEvents(pctx, target.AgentID, req)
+			return hubClient.IngestUsageEvents(pctx, target.AgentID, req)
 		}
 	}
 
-	stats, err := telemetry.DrainOutboxOnce(ctx, target.HomeDir, nil, post, e.hubID)
+	stats, err := telemetry.DrainOutboxOnce(ctx, target.HomeDir, nil, post, hubID)
 	report.UsageEventsDrained = stats.EventsDrained
 	report.UsageEventsPending = stats.EventsPending
 
@@ -481,17 +545,28 @@ func (e *Engine) harvestUsage(
 	return 0, time.Time{}, "", ""
 }
 
-func (e *Engine) postReportBestEffort(parentCtx context.Context, agentID string, report Report) {
-	if e.hub == nil || agentID == "" {
+func (e *Engine) postReportBestEffort(parentCtx context.Context, hubClient HubClient, agentID string, report Report) {
+	if hubClient == nil || agentID == "" {
 		return
 	}
-	postCtx := parentCtx
-	if postCtx == nil || postCtx.Err() != nil {
-		postCtx = context.Background()
+	var postCtx context.Context
+	var cancel context.CancelFunc
+	if parentCtx != nil {
+		if _, hasDeadline := parentCtx.Deadline(); hasDeadline {
+			// Respect caller deadlines (such as the pre_delete notAfter fence):
+			// if already expired, do not block past the deadline.
+			if parentCtx.Err() != nil {
+				return
+			}
+			postCtx, cancel = context.WithTimeout(parentCtx, defaultReportPostTimeout)
+		} else {
+			postCtx, cancel = context.WithTimeout(context.Background(), defaultReportPostTimeout)
+		}
+	} else {
+		postCtx, cancel = context.WithTimeout(context.Background(), defaultReportPostTimeout)
 	}
-	postCtx, cancel := context.WithTimeout(postCtx, defaultReportPostTimeout)
 	defer cancel()
-	if err := e.hub.ReportTrajectoryHarvest(postCtx, agentID, report); err != nil {
+	if err := hubClient.ReportTrajectoryHarvest(postCtx, agentID, report); err != nil {
 		e.log.Warn("Broker harvest: failed to post harvest report to Hub",
 			"agent_id", agentID,
 			"harvest_id", report.HarvestID,
@@ -516,7 +591,7 @@ func classifyShipperError(err error) string {
 		if _, _, _, ok := extractHTTPStatusAndCode(err); ok {
 			return ErrCodeHubUnavailable
 		}
-		return ErrCodeHubUnavailable
+		return ErrCodeHomeUnreadable
 	}
 }
 
@@ -525,6 +600,8 @@ func classifyOutboxError(err error) string {
 		return ""
 	}
 	switch {
+	case errors.Is(err, telemetry.ErrAnalyticsHubNotVerified):
+		return ErrCodeHubNotVerified
 	case errors.Is(err, telemetry.ErrAnalyticsOutboxLocked):
 		return ErrCodeLockTimeout
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
