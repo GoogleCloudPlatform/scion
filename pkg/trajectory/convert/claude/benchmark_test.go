@@ -16,6 +16,7 @@ package claude_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"runtime"
@@ -184,6 +185,7 @@ func run200MBBenchmark(b *testing.B, smallLines bool) {
 		reader := newSyntheticTranscriptReader(targetBytes, smallLines)
 		start := time.Now()
 		var steps, usage int
+		var encodedBytes int64
 		var peakHeapAlloc uint64
 
 		err := conv.Convert(context.Background(), convert.Input{
@@ -197,6 +199,13 @@ func run200MBBenchmark(b *testing.B, smallLines bool) {
 			HarnessVersion: "2.1.296",
 			RunID:          "run-bench-200mb",
 		}, func(rec convert.Record) error {
+			// Include JSON encoding in the benchmark so wall time and peak RSS
+			// reflect the full converter + serialization path.
+			if encoded, err := json.Marshal(rec); err != nil {
+				return err
+			} else {
+				encodedBytes += int64(len(encoded)) + 1
+			}
 			switch rec.Type {
 			case convert.RecordTypeATIFStep:
 				steps++
@@ -221,14 +230,16 @@ func run200MBBenchmark(b *testing.B, smallLines bool) {
 		if ms.HeapAlloc > peakHeapAlloc {
 			peakHeapAlloc = ms.HeapAlloc
 		}
+		rssMiB := osPeakRSSMiB()
 
 		b.SetBytes(reader.written)
 		b.ReportMetric(float64(peakHeapAlloc)/(1<<20), "peak_heap_MiB")
 		b.ReportMetric(float64(ms.Sys)/(1<<20), "runtime_sys_MiB")
+		b.ReportMetric(rssMiB, "os_peak_rss_MiB")
 		b.ReportMetric(elapsed.Seconds(), "wall_s")
-		b.Logf("converted %.1f MiB (smallLines=%v) in %s: steps=%d usage=%d peak_heap=%.1f MiB runtime_sys=%.1f MiB",
+		b.Logf("converted %.1f MiB (smallLines=%v) in %s: steps=%d usage=%d encoded=%.1f MiB peak_heap=%.1f MiB runtime_sys=%.1f MiB os_peak_rss=%.1f MiB",
 			float64(reader.written)/(1<<20), smallLines, elapsed.Round(time.Millisecond), steps, usage,
-			float64(peakHeapAlloc)/(1<<20), float64(ms.Sys)/(1<<20))
+			float64(encodedBytes)/(1<<20), float64(peakHeapAlloc)/(1<<20), float64(ms.Sys)/(1<<20), rssMiB)
 	}
 }
 

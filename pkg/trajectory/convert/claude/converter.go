@@ -38,6 +38,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -155,9 +156,15 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	})
 
 	forceUnverified := !IsTestedHarnessVersion(in.HarnessVersion)
-	// Preserve strictly increasing step_id per session across generations of
-	// the same path (O3: prevents per-session prevStepID rejection downstream).
-	stepIDBySession := make(map[string]int)
+	// Run-scoped state shared across all files and generations:
+	// - stepIDBySession keeps step_id strictly increasing per session across generations.
+	// - emittedDedupeKeys guarantees run-wide dedupe_key uniqueness using fixed 16-byte hashes.
+	// - emittedATIFBaseKeys prevents reopened turns from double-counting ATIF step metrics.
+	runState := &runSharedState{
+		stepIDBySession:     make(map[string]int),
+		emittedDedupeKeys:   make(map[[16]byte]struct{}),
+		emittedATIFBaseKeys: make(map[[16]byte]struct{}),
+	}
 
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
@@ -166,11 +173,24 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if f.Reader == nil {
 			continue
 		}
-		if err := c.convertFile(ctx, f, in.HarnessVersion, forceUnverified, stepIDBySession, emit); err != nil {
+		if err := c.convertFile(ctx, f, in.HarnessVersion, forceUnverified, runState, emit); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+type runSharedState struct {
+	stepIDBySession     map[string]int
+	emittedDedupeKeys   map[[16]byte]struct{}
+	emittedATIFBaseKeys map[[16]byte]struct{}
+}
+
+func hashKey16(s string) [16]byte {
+	sum := sha256.Sum256([]byte(s))
+	var out [16]byte
+	copy(out[:], sum[:16])
+	return out
 }
 
 // boundedSet is a fixed-capacity FIFO string set with O(1) lookup and O(1)
@@ -334,9 +354,9 @@ type fileState struct {
 	defaultModel    string
 	forceUnverified bool
 
-	stepIDBySession map[string]int
-	stepsEmitted    int
-	usageEmitted    int
+	run          *runSharedState
+	stepsEmitted int
+	usageEmitted int
 
 	// Bounded working sets for streaming conversion (R4).
 	openTurns      []*turnState
@@ -350,14 +370,15 @@ type fileState struct {
 	usageByKey map[string]*baseUsageEntry
 
 	// Counters for session_meta.stats.
-	linesRead            int
-	parseErrors          int
-	firstParseError      string
-	partialTrailingLines int
-	skippedSidechain     int
-	droppedSynthetic     int
-	compactionEvents     int
-	apiErrorEvents       int
+	linesRead             int
+	parseErrors           int
+	firstParseError       string
+	partialTrailingLines  int
+	skippedSidechain      int
+	droppedSynthetic      int
+	compactionEvents      int
+	apiErrorEvents        int
+	duplicateUsageSkipped int
 }
 
 func parseClaudePath(relPath string) (isSubagent bool, parentSessionID, subagentID string) {
@@ -374,7 +395,7 @@ func parseClaudePath(relPath string) (isSubagent bool, parentSessionID, subagent
 	return false, base, ""
 }
 
-func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVersion string, forceUnverified bool, stepIDBySession map[string]int, emit func(convert.Record) error) error {
+func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVersion string, forceUnverified bool, runState *runSharedState, emit func(convert.Record) error) error {
 	isSub, pathParent, pathSubID := parseClaudePath(f.NativeRelativePath)
 
 	st := &fileState{
@@ -384,7 +405,7 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 		parentSessionID: pathParent,
 		agentVersion:    harnessVersion,
 		forceUnverified: forceUnverified,
-		stepIDBySession: stepIDBySession,
+		run:             runState,
 		turnByMsgID:     make(map[string]*turnState),
 		pendingCalls:    make(map[string]*toolCallState),
 		completedCalls:  newBoundedSet(maxCompletedCalls),
@@ -468,14 +489,15 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 		parentPtr = &p
 	}
 	stats := map[string]any{
-		"lines_read":             st.linesRead,
-		"steps_emitted":          st.stepsEmitted,
-		"usage_records_emitted":  st.usageEmitted,
-		"partial_trailing_lines": st.partialTrailingLines,
-		"skipped_sidechain":      st.skippedSidechain,
-		"dropped_synthetic":      st.droppedSynthetic,
-		"compaction_events":      st.compactionEvents,
-		"api_error_events":       st.apiErrorEvents,
+		"lines_read":              st.linesRead,
+		"steps_emitted":           st.stepsEmitted,
+		"usage_records_emitted":   st.usageEmitted,
+		"partial_trailing_lines":  st.partialTrailingLines,
+		"skipped_sidechain":       st.skippedSidechain,
+		"dropped_synthetic":       st.droppedSynthetic,
+		"compaction_events":       st.compactionEvents,
+		"api_error_events":        st.apiErrorEvents,
+		"duplicate_usage_skipped": st.duplicateUsageSkipped,
 	}
 	if st.parseErrors > 0 {
 		stats["parse_error"] = map[string]any{
@@ -519,9 +541,9 @@ func truncateRunes(s string, maxRunes int) string {
 }
 
 func (st *fileState) nextStepID() int {
-	st.stepIDBySession[st.sessionID]++
+	st.run.stepIDBySession[st.sessionID]++
 	st.stepsEmitted++
-	return st.stepIDBySession[st.sessionID]
+	return st.run.stepIDBySession[st.sessionID]
 }
 
 func (st *fileState) recordParseError(msg string) {
@@ -614,7 +636,15 @@ func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error)
 
 func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(convert.Record) error) error {
 	msg := ev.Message
+	// Claude Code 2.1 writes API errors as type:"assistant" with
+	// isApiErrorMessage:true and model:"<synthetic>". Record them as
+	// status:"error" usage rows rather than dropping them with ordinary
+	// non-error <synthetic> placeholders, and skip emitting a synthetic ATIF step.
 	if msg.Model == syntheticModel {
+		if isAPIError {
+			st.apiErrorEvents++
+			return st.recordAPIErrorUsage(ev, emit)
+		}
 		st.droppedSynthetic++
 		return nil
 	}
@@ -941,9 +971,23 @@ func (st *fileState) emitBoundedStep(step *atifv18.Step, emit func(convert.Recor
 	})
 }
 
+// enforceStepLineBudget guarantees that the JSON-encoded Step (including HTML
+// and control-character escaping) fits within maxBytes while preserving
+// step.Metrics and step.Metrics.Extra intact.
+//
+// It iteratively halves the largest encoded offender (observation content,
+// message, reasoning_content, or oversized tool_call arguments) and finishes
+// with an unconditional last-resort marker replacement if needed so encoding
+// can never exceed telemetrycontract.MaxNormalizerLineBytes.
 func enforceStepLineBudget(step *atifv18.Step, maxBytes int) {
-	b, err := atifv18.EncodeStep(step)
-	if err == nil && len(b) <= maxBytes {
+	encodedLen := func() int {
+		b, err := atifv18.EncodeStep(step)
+		if err != nil {
+			return maxBytes + 1
+		}
+		return len(b)
+	}
+	if encodedLen() <= maxBytes {
 		return
 	}
 
@@ -952,53 +996,106 @@ func enforceStepLineBudget(step *atifv18.Step, maxBytes int) {
 		step.Extra["truncated"] = true
 	}
 
-	// Pass 1: shrink observation result contents proportionally.
-	if step.Observation != nil && len(step.Observation.Results) > 0 {
-		perResultCap := maxBytes / (2 * len(step.Observation.Results))
-		if perResultCap < 256 {
-			perResultCap = 256
-		}
-		for i := range step.Observation.Results {
-			c := step.Observation.Results[i].Content
-			if c != nil && !c.IsParts && len(c.Text) > perResultCap {
-				trimmed, _ := truncateText(c.Text, perResultCap)
-				mc := atifv18.TextMessage(trimmed)
-				step.Observation.Results[i].Content = &mc
-				step.Observation.Results[i].Extra = ensureExtraMap(step.Observation.Results[i].Extra)
-				step.Observation.Results[i].Extra["truncated"] = true
-				markTruncated()
+	// Iteratively shrink the largest field by encoded size until the step fits.
+	for iter := 0; iter < 64 && encodedLen() > maxBytes; iter++ {
+		bestKind := ""
+		bestIdx := -1
+		bestEncLen := 0
+
+		if step.Observation != nil {
+			for i := range step.Observation.Results {
+				c := step.Observation.Results[i].Content
+				if c != nil && !c.IsParts && len(c.Text) > len(truncationMarker)+16 {
+					if eb, err := json.Marshal(c.Text); err == nil && len(eb) > bestEncLen {
+						bestEncLen = len(eb)
+						bestKind = "obs"
+						bestIdx = i
+					}
+				}
 			}
 		}
-		if b, err := atifv18.EncodeStep(step); err == nil && len(b) <= maxBytes {
-			return
+		if !step.Message.IsParts && len(step.Message.Text) > len(truncationMarker)+16 {
+			if eb, err := json.Marshal(step.Message.Text); err == nil && len(eb) > bestEncLen {
+				bestEncLen = len(eb)
+				bestKind = "msg"
+			}
 		}
-	}
+		if step.ReasoningContent != nil && len(*step.ReasoningContent) > len(truncationMarker)+16 {
+			if eb, err := json.Marshal(*step.ReasoningContent); err == nil && len(eb) > bestEncLen {
+				bestEncLen = len(eb)
+				bestKind = "reason"
+			}
+		}
+		for i := range step.ToolCalls {
+			if _, already := step.ToolCalls[i].Arguments["_truncated"]; already {
+				continue
+			}
+			if eb, err := json.Marshal(step.ToolCalls[i].Arguments); err == nil && len(eb) > 256 && len(eb) > bestEncLen {
+				bestEncLen = len(eb)
+				bestKind = "args"
+				bestIdx = i
+			}
+		}
 
-	// Pass 2: shrink message and reasoning_content.
-	if !step.Message.IsParts && len(step.Message.Text) > 4096 {
-		trimmed, _ := truncateText(step.Message.Text, 4096)
-		step.Message = atifv18.TextMessage(trimmed)
-		markTruncated()
-	}
-	if step.ReasoningContent != nil && len(*step.ReasoningContent) > 4096 {
-		trimmed, _ := truncateText(*step.ReasoningContent, 4096)
-		step.ReasoningContent = &trimmed
-		markTruncated()
-	}
-	if b, err := atifv18.EncodeStep(step); err == nil && len(b) <= maxBytes {
-		return
-	}
-
-	// Pass 3: replace oversized tool_call arguments with a compact summary.
-	for i := range step.ToolCalls {
-		ab, err := json.Marshal(step.ToolCalls[i].Arguments)
-		if err != nil || len(ab) > 4096 {
-			step.ToolCalls[i].Arguments = map[string]any{
+		if bestKind == "" {
+			break
+		}
+		switch bestKind {
+		case "obs":
+			c := step.Observation.Results[bestIdx].Content
+			newCap := len(c.Text) / 2
+			if newCap < len(truncationMarker)+16 {
+				newCap = len(truncationMarker) + 16
+			}
+			trimmed, _ := truncateText(c.Text, newCap)
+			mc := atifv18.TextMessage(trimmed)
+			step.Observation.Results[bestIdx].Content = &mc
+			step.Observation.Results[bestIdx].Extra = ensureExtraMap(step.Observation.Results[bestIdx].Extra)
+			step.Observation.Results[bestIdx].Extra["truncated"] = true
+			markTruncated()
+		case "msg":
+			newCap := len(step.Message.Text) / 2
+			if newCap < len(truncationMarker)+16 {
+				newCap = len(truncationMarker) + 16
+			}
+			trimmed, _ := truncateText(step.Message.Text, newCap)
+			step.Message = atifv18.TextMessage(trimmed)
+			markTruncated()
+		case "reason":
+			newCap := len(*step.ReasoningContent) / 2
+			if newCap < len(truncationMarker)+16 {
+				newCap = len(truncationMarker) + 16
+			}
+			trimmed, _ := truncateText(*step.ReasoningContent, newCap)
+			step.ReasoningContent = &trimmed
+			markTruncated()
+		case "args":
+			ab, _ := json.Marshal(step.ToolCalls[bestIdx].Arguments)
+			step.ToolCalls[bestIdx].Arguments = map[string]any{
 				"_truncated":      true,
 				"_original_bytes": len(ab),
 			}
 			markTruncated()
 		}
+	}
+
+	// Unconditional last-resort fallback: replace bulky content with minimal
+	// markers while preserving step.Metrics and step.Metrics.Extra intact.
+	if encodedLen() > maxBytes {
+		const fallbackMarker = "[truncated: line exceeded 1 MiB limit]"
+		step.Message = atifv18.TextMessage(fallbackMarker)
+		step.ReasoningContent = nil
+		for i := range step.ToolCalls {
+			step.ToolCalls[i].Arguments = map[string]any{"_truncated": true}
+		}
+		if step.Observation != nil {
+			for i := range step.Observation.Results {
+				mc := atifv18.TextMessage(fallbackMarker)
+				step.Observation.Results[i].Content = &mc
+				step.Observation.Results[i].Extra = map[string]any{"truncated": true}
+			}
+		}
+		markTruncated()
 	}
 }
 
@@ -1094,6 +1191,48 @@ func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit fu
 		if len(expanded) == 0 {
 			return "", nil
 		}
+		// If iterations lack per-iteration costUSD but the event/message carries
+		// costUSD, allocate total reported_cost_micros proportionally by total
+		// tokens across iterations (remainder on last iteration) so cost is
+		// preserved without double-counting.
+		anyIterCost := false
+		for i := range expanded {
+			if expanded[i].rec.ReportedCostMicros != nil {
+				anyIterCost = true
+				break
+			}
+		}
+		eventCost := ev.CostUSD
+		if eventCost == nil {
+			eventCost = msg.CostUSD
+		}
+		if !anyIterCost && eventCost != nil && !math.IsNaN(*eventCost) && !math.IsInf(*eventCost, 0) && *eventCost >= 0 {
+			totalMicros := int64(math.Round(*eventCost * 1e6))
+			var totalWeight int64
+			weights := make([]int64, len(expanded))
+			for i := range expanded {
+				w := ptrVal(expanded[i].rec.Input) + ptrVal(expanded[i].rec.Output) +
+					ptrVal(expanded[i].rec.CacheRead) + ptrVal(expanded[i].rec.CacheWrite)
+				weights[i] = w
+				totalWeight += w
+			}
+			allocated := int64(0)
+			for i := range expanded {
+				var share int64
+				if i == len(expanded)-1 {
+					share = totalMicros - allocated
+				} else if totalWeight > 0 {
+					share = (totalMicros * weights[i]) / totalWeight
+				} else {
+					share = totalMicros / int64(len(expanded))
+				}
+				allocated += share
+				s := share
+				expanded[i].rec.ReportedCostMicros = &s
+				expanded[i].rec.ReportedCostCurrency = "USD"
+				expanded[i].rec.ReportedCostSource = "provider"
+			}
+		}
 		if err := st.mergeBaseIterations(baseKey, expanded, emit); err != nil {
 			return "", err
 		}
@@ -1142,7 +1281,7 @@ func (st *fileState) recordAPIErrorUsage(ev *rawEvent, emit func(convert.Record)
 		rawReqID = firstNonEmpty(rawReqID, ev.Message.RequestID)
 	}
 	if model == syntheticModel {
-		return nil
+		model = ""
 	}
 	eventTS := normalizeTimestampStrict(ev.Timestamp)
 	if eventTS == "" {
@@ -1238,6 +1377,15 @@ func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry, emit func(convert
 		return nil
 	}
 	for _, rec := range entry.records() {
+		// Guarantee run-wide dedupe_key uniqueness across all files,
+		// generations, and post-eviction late chunks.
+		kh := hashKey16(rec.DedupeKey)
+		if _, seen := st.run.emittedDedupeKeys[kh]; seen {
+			st.duplicateUsageSkipped++
+			continue
+		}
+		st.run.emittedDedupeKeys[kh] = struct{}{}
+
 		recCopy := rec
 		st.usageEmitted++
 		if err := emit(convert.Record{
@@ -1315,10 +1463,18 @@ func (st *fileState) buildStepMetrics(usageBaseKeys []string) (*atifv18.Metrics,
 	)
 
 	for _, bk := range usageBaseKeys {
+		// Prevent reopened turns (e.g. tool_result arriving between two chunks
+		// of the same message.id) from attributing the same base key's metrics
+		// to two flushed ATIF steps.
+		bh := hashKey16(bk)
+		if _, already := st.run.emittedATIFBaseKeys[bh]; already {
+			continue
+		}
 		entry, ok := st.usageByKey[bk]
 		if !ok {
 			continue
 		}
+		st.run.emittedATIFBaseKeys[bh] = struct{}{}
 		if primaryBaseKey == "" {
 			primaryBaseKey = entry.baseKey
 		}
@@ -1708,15 +1864,15 @@ func resolveModel(model string) (string, string) {
 	return "unknown", telemetrycontract.ModelSourceUnknown
 }
 
+func ptrVal(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
 func normalizeTimestamp(ts string) string {
-	ts = strings.TrimSpace(ts)
-	if ts == "" {
-		return ""
-	}
-	if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-		return t.UTC().Format(time.RFC3339Nano)
-	}
-	return ts
+	return normalizeTimestampStrict(ts)
 }
 
 // normalizeTimestampStrict returns a canonical UTC RFC3339Nano timestamp only

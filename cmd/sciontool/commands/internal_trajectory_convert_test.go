@@ -394,6 +394,89 @@ func TestInternalTrajectoryConvert_MalformedNativeLineAndZeroStepSession(t *test
 	}
 }
 
+// TestInternalTrajectoryConvert_EscapedPayloadLineCap verifies payloads
+// that expand up to 6x under JSON HTML/control-byte escaping ('<', '&',
+// '\u0001', invalid UTF-8) in single/multiple observations, message text, and
+// reasoning still exit 0 with every output line <= MaxNormalizerLineBytes and
+// step metrics preserved.
+func TestInternalTrajectoryConvert_EscapedPayloadLineCap(t *testing.T) {
+	dir := t.TempDir()
+	transcriptPath := filepath.Join(dir, "escaped.jsonl")
+
+	lt250k := strings.Repeat("<", 250_000)
+	ctrl250k := strings.Repeat(`\u0001`, 250_000)
+	amp150k := strings.Repeat("&", 150_000)
+	// Raw invalid UTF-8 bytes embedded in a JSON string (Go json.Unmarshal turns
+	// invalid UTF-8 into U+FFFD, expanding 1 byte -> 3 bytes).
+	invalidUTF8 := strings.Repeat("\xff", 180_000)
+
+	lines := []string{
+		// 1. Single observation with 250k '<' (1.5 MB escaped):
+		`{"type":"assistant","uuid":"e1","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:01Z","requestId":"req_01ESC000000000000001","message":{"id":"msg_e1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"html"},{"type":"tool_use","id":"toolu_lt","name":"Read","input":{"path":"a.html"}}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"user","uuid":"e2","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_lt","content":"` + lt250k + `"}]}}`,
+		// 2. Single observation with 250k \u0001 control bytes (1.5 MB escaped):
+		`{"type":"assistant","uuid":"e3","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:03Z","requestId":"req_01ESC000000000000002","message":{"id":"msg_e2","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"bin"},{"type":"tool_use","id":"toolu_ctrl","name":"Bash","input":{"command":"cat"}}],"usage":{"input_tokens":20,"output_tokens":5}}}`,
+		`{"type":"user","uuid":"e4","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_ctrl","content":"` + ctrl250k + `"}]}}`,
+		// 3. Multiple observations of '&' + message & reasoning of '<'/invalid UTF-8:
+		`{"type":"assistant","uuid":"e5","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:05Z","requestId":"req_01ESC000000000000003","message":{"id":"msg_e3","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"thinking","thinking":"` + lt250k + `"},{"type":"text","text":"` + lt250k + invalidUTF8 + `"},{"type":"tool_use","id":"toolu_m1","name":"Bash","input":{"command":"a"}},{"type":"tool_use","id":"toolu_m2","name":"Bash","input":{"command":"b"}}],"usage":{"input_tokens":30,"output_tokens":5}}}`,
+		`{"type":"user","uuid":"e6","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:06Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_m1","content":"` + amp150k + `"},{"type":"tool_result","tool_use_id":"toolu_m2","content":"` + amp150k + `"}]}}`,
+		"",
+	}
+	if err := os.WriteFile(transcriptPath, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatalf("write escaped transcript: %v", err)
+	}
+
+	req := trajectoryConvertRequest{
+		InterfaceVersion: 1,
+		Harness:          "claude",
+		HarnessVersion:   "2.1.296",
+		ParserVersion:    "claude-1",
+		Artifacts: []trajectoryConvertArtifact{
+			{Key: ".claude/projects/-workspace/sess-esc.jsonl", Path: transcriptPath, Kind: "jsonl_append"},
+		},
+	}
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal req: %v", err)
+	}
+
+	cmd := newInternalTrajectoryConvertCmd()
+	cmd.SetIn(bytes.NewReader(reqBytes))
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"--harness", "claude", "--parser-version", "claude-1"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute trajectory-convert on escaped payloads failed: %v", err)
+	}
+
+	stepCount := 0
+	for i, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		if len(line) > telemetrycontract.MaxNormalizerLineBytes {
+			t.Fatalf("line %d exceeded MaxNormalizerLineBytes: %d > %d", i, len(line), telemetrycontract.MaxNormalizerLineBytes)
+		}
+		var env struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(line), &env); err != nil {
+			t.Fatalf("line %d invalid JSON: %v", i, err)
+		}
+		if env.Type == "atif_step" {
+			stepCount++
+			_, step, err := telemetrycontract.ValidateATIFStepLine([]byte(line), stepCount-1)
+			if err != nil {
+				t.Fatalf("line %d failed ValidateATIFStepLine: %v", i, err)
+			}
+			if step.Metrics == nil || step.Metrics.PromptTokens == nil {
+				t.Fatalf("step %d lost metrics under escaped-size bounding", stepCount)
+			}
+		}
+	}
+	if stepCount != 3 {
+		t.Fatalf("got %d atif_step lines, want 3", stepCount)
+	}
+}
+
 func TestInternalTrajectoryConvert_HiddenAndSuppressesLogging(t *testing.T) {
 	cmd := newInternalTrajectoryConvertCmd()
 	if !cmd.Hidden {

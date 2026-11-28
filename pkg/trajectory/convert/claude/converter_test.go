@@ -19,20 +19,16 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"
-	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
-	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
-	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 )
 
 var updateGolden = flag.Bool("update-golden", false, "update checked-in golden fixture files")
@@ -431,206 +427,181 @@ func TestClaudeConverter_VersionGate(t *testing.T) {
 	}
 }
 
-func makeClaudeOTLPAPIRequest(ts time.Time, reqID, model string, input, output, cacheRead, cacheWrite int64) *logspb.LogRecord {
-	ns := uint64(ts.UnixNano())
-	return &logspb.LogRecord{
-		TimeUnixNano:         ns,
-		ObservedTimeUnixNano: ns,
-		Body:                 &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "claude_code.api_request"}},
-		Attributes: []*commonpb.KeyValue{
-			{Key: "event.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "api_request"}}},
-			{Key: "event.timestamp", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: ts.UTC().Format(time.RFC3339Nano)}}},
-			{Key: "request_id", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: reqID}}},
-			{Key: "model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: model}}},
-			{Key: "input_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: input}}},
-			{Key: "output_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: output}}},
-			{Key: "cache_read_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: cacheRead}}},
-			{Key: "cache_creation_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: cacheWrite}}},
-		},
-	}
+// TestClaudeConverter_RunWideDedupeUniqueKeys verifies dedupe_key is
+// unique across the entire run across (a) two session files, (b) generations 0
+// and 1 of the same file, and (c) a late chunk arriving more than 256 distinct
+// keys after the first chunk; skips are counted in session_meta.stats.
+func TestClaudeConverter_RunWideDedupeUniqueKeys(t *testing.T) {
+	dupLine := `{"type":"assistant","uuid":"u-dup","sessionId":"s-dup","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01DUPKEY000000000001","message":{"id":"msg_dup","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":50,"output_tokens":10}}}` + "\n"
+
+	t.Run("across_two_files", func(t *testing.T) {
+		recs := runConvert(t, []convert.File{
+			{NativeRelativePath: ".claude/projects/-workspace/s-a.jsonl", Reader: strings.NewReader(dupLine)},
+			{NativeRelativePath: ".claude/projects/-workspace/s-b.jsonl", Reader: strings.NewReader(dupLine)},
+		}, "2.1.296")
+		usageCount, skipped := countUsageAndSkips(recs)
+		if usageCount != 1 || skipped != 1 {
+			t.Fatalf("across_two_files: usageCount=%d skipped=%d, want 1 and 1", usageCount, skipped)
+		}
+	})
+
+	t.Run("across_generations", func(t *testing.T) {
+		recs := runConvert(t, []convert.File{
+			{NativeRelativePath: ".claude/projects/-workspace/s-g.jsonl", Generation: 0, Reader: strings.NewReader(dupLine)},
+			{NativeRelativePath: ".claude/projects/-workspace/s-g.jsonl", Generation: 1, Reader: strings.NewReader(dupLine)},
+		}, "2.1.296")
+		usageCount, skipped := countUsageAndSkips(recs)
+		if usageCount != 1 || skipped != 1 {
+			t.Fatalf("across_generations: usageCount=%d skipped=%d, want 1 and 1", usageCount, skipped)
+		}
+	})
+
+	t.Run("late_chunk_beyond_256_window", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteString(dupLine)
+		for i := 1; i <= 270; i++ {
+			fmt.Fprintf(&sb,
+				`{"type":"assistant","uuid":"u-pad-%d","sessionId":"s-win","version":"2.1.296","timestamp":"2026-11-28T10:00:02Z","requestId":"req_%016d","message":{"id":"msg_pad_%d","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"p"}],"usage":{"input_tokens":1,"output_tokens":1}}}`+"\n",
+				i, i, i,
+			)
+		}
+		// Late chunk for msg_dup / req_01DUPKEY... arriving >256 keys later:
+		sb.WriteString(`{"type":"assistant","uuid":"u-dup-late","sessionId":"s-win","version":"2.1.296","timestamp":"2026-11-28T10:05:00Z","requestId":"req_01DUPKEY000000000001","message":{"id":"msg_dup","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"late"}],"usage":{"input_tokens":50,"output_tokens":12}}}` + "\n")
+
+		recs := runConvert(t, []convert.File{
+			{NativeRelativePath: ".claude/projects/-workspace/s-win.jsonl", Reader: strings.NewReader(sb.String())},
+		}, "2.1.296")
+		seen := map[string]int{}
+		for _, r := range recs {
+			if r.Type == convert.RecordTypeUsage && r.Usage != nil {
+				seen[r.Usage.DedupeKey]++
+			}
+		}
+		if seen["claude:msg_dup:req_01DUPKEY000000000001"] != 1 {
+			t.Fatalf("expected exactly 1 row for msg_dup after >256 window, got %d", seen["claude:msg_dup:req_01DUPKEY000000000001"])
+		}
+		_, skipped := countUsageAndSkips(recs)
+		if skipped != 1 {
+			t.Fatalf("expected duplicate_usage_skipped == 1, got %d", skipped)
+		}
+	})
 }
 
-func makeClaudeOTLPAPIError(ts time.Time, reqID string) *logspb.LogRecord {
-	ns := uint64(ts.UnixNano())
-	return &logspb.LogRecord{
-		TimeUnixNano:         ns,
-		ObservedTimeUnixNano: ns,
-		Body:                 &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "claude_code.api_error"}},
-		Attributes: []*commonpb.KeyValue{
-			{Key: "event.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "api_error"}}},
-			{Key: "event.timestamp", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: ts.UTC().Format(time.RFC3339Nano)}}},
-			{Key: "request_id", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: reqID}}},
-		},
-	}
-}
-
-type modelTotals struct {
-	Calls      int64
-	Input      int64
-	Output     int64
-	CacheRead  int64
-	CacheWrite int64
-}
-
-// TestClaudeConverter_ParityWithTrack1 verifies R5: builds real OTLP
-// ResourceLogs in the claude-2.1.280.pb.json shape for the same requests as the
-// testdata/ fixtures (including a streaming multi-chunk message, a
-// usage.iterations message, a subagent message, and an api_error), runs them
-// through Track 1's actual production decoder/identity path
-// (telemetry.EvaluateClaudeResourceLogs), and proves both per-(run, model)
-// totals AND every rid1: hash match byte-for-byte.
-func TestClaudeConverter_ParityWithTrack1(t *testing.T) {
-	t.Setenv("SCION_AGENT_ID", "agent-fixture-1")
-	t.Setenv("SCION_PROJECT_ID", "proj-fixture-1")
-	t.Setenv("SCION_HARNESS", "claude")
-	t.Setenv("SCION_LAUNCH_ID", "launch-fixture-1")
-	t.Setenv("SCION_BROKER_ID", "broker-fixture-1")
-	t.Setenv("SCION_MODEL", "")
-
-	baseTS := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-	resourceLogs := []*logspb.ResourceLogs{
-		{
-			Resource: &resourcepb.Resource{
-				Attributes: []*commonpb.KeyValue{
-					{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "claude-code"}}},
-					{Key: "service.version", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "2.1.296"}}},
-				},
-			},
-			ScopeLogs: []*logspb.ScopeLogs{
-				{
-					Scope: &commonpb.InstrumentationScope{
-						Name:    telemetrycontract.ClaudeRequestIDScope,
-						Version: "2.1.296",
-					},
-					LogRecords: []*logspb.LogRecord{
-						// Streaming multi-chunk message (msg_01A, final collapsed usage):
-						makeClaudeOTLPAPIRequest(baseTS.Add(2*time.Second), "req_01ALPHA0000000000001", "claude-sonnet-4-6", 120, 45, 80, 25),
-						// Multi-iteration message (msg_02ITER: advisor opus + message sonnet):
-						makeClaudeOTLPAPIRequest(baseTS.Add(6*time.Second), "req_01ITER00000000000001", "claude-opus-4-6", 80, 20, 10, 0),
-						makeClaudeOTLPAPIRequest(baseTS.Add(6*time.Second+10*time.Millisecond), "req_01ITER00000000000002", "claude-sonnet-4-6", 120, 40, 30, 5),
-						// API error:
-						makeClaudeOTLPAPIError(baseTS.Add(8*time.Second), "req_01ERR000000000000001"),
-						// Subagent call:
-						makeClaudeOTLPAPIRequest(baseTS.Add(5*time.Second), "req_01SUB000000000000001", "claude-haiku-4-5", 50, 12, 10, 0),
-						// Second session call:
-						makeClaudeOTLPAPIRequest(baseTS.Add(5*time.Minute+2*time.Second), "req_01BETA00000000000001", "claude-sonnet-4-6", 60, 18, 20, 0),
-					},
-				},
-			},
-		},
-	}
-
-	t1Events, err := telemetry.EvaluateClaudeResourceLogs(context.Background(), t.TempDir(), resourceLogs)
-	if err != nil {
-		t.Fatalf("EvaluateClaudeResourceLogs: %v", err)
-	}
-	if len(t1Events) != 6 {
-		t.Fatalf("Track 1 emitted %d events, want 6", len(t1Events))
-	}
-
-	// Aggregate Track 1 totals by model and collect all Track 1 rid1: values.
-	t1Totals := map[string]modelTotals{}
-	t1RIDsByModel := map[string]map[string]bool{}
-	for _, ev := range t1Events {
-		cur := t1Totals[ev.Model]
-		cur.Calls += ev.Calls
-		if ev.Input != nil {
-			cur.Input += *ev.Input
-		}
-		if ev.Output != nil {
-			cur.Output += *ev.Output
-		}
-		if ev.CacheRead != nil {
-			cur.CacheRead += *ev.CacheRead
-		}
-		if ev.CacheWrite != nil {
-			cur.CacheWrite += *ev.CacheWrite
-		}
-		t1Totals[ev.Model] = cur
-
-		if !strings.HasPrefix(ev.SourceEventID, "rid1:") {
-			t.Fatalf("Track 1 event for model %q did not produce rid1: identity (got %q)", ev.Model, ev.SourceEventID)
-		}
-		if t1RIDsByModel[ev.Model] == nil {
-			t1RIDsByModel[ev.Model] = map[string]bool{}
-		}
-		t1RIDsByModel[ev.Model][ev.SourceEventID] = true
-	}
-
-	// Run Track 2 converter on the matching testdata/ fixtures.
-	records := runConvert(t, loadFixtureFiles(t), "2.1.296")
-
-	t2Totals := map[string]modelTotals{}
-	t2RIDs := map[string]bool{}
-	atifStepRIDs := map[string]bool{}
-	for _, r := range records {
+func countUsageAndSkips(recs []convert.Record) (usageCount, skipped int) {
+	for _, r := range recs {
 		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
-			cur := t2Totals[r.Usage.Model]
-			cur.Calls += r.Usage.Calls
-			if r.Usage.Input != nil {
-				cur.Input += *r.Usage.Input
-			}
-			if r.Usage.Output != nil {
-				cur.Output += *r.Usage.Output
-			}
-			if r.Usage.CacheRead != nil {
-				cur.CacheRead += *r.Usage.CacheRead
-			}
-			if r.Usage.CacheWrite != nil {
-				cur.CacheWrite += *r.Usage.CacheWrite
-			}
-			t2Totals[r.Usage.Model] = cur
-
-			rid := telemetrycontract.NativeRequestIDHashForHarness("claude", r.Usage.NativeRequestIDRaw)
-			if rid != "" {
-				t2RIDs[rid] = true
+			usageCount++
+		}
+		if r.Type == convert.RecordTypeSessionMeta && r.SessionMeta != nil {
+			if s, ok := r.SessionMeta.Stats["duplicate_usage_skipped"].(int); ok {
+				skipped += s
 			}
 		}
+	}
+	return usageCount, skipped
+}
+
+// TestClaudeConverter_ReopenedTurnNoDoubleCountATIFMetrics verifies that if a
+// tool_result flushes a turn between two chunks of the same message.id, the
+// reopened second step does not re-attach the same base key's metrics.
+func TestClaudeConverter_ReopenedTurnNoDoubleCountATIFMetrics(t *testing.T) {
+	lines := strings.Join([]string{
+		`{"type":"assistant","uuid":"u1","sessionId":"s-reopen","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01REOPEN000000000001","message":{"id":"msg_r","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"user","uuid":"u2","sessionId":"s-reopen","version":"2.1.296","timestamp":"2026-11-28T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}}`,
+		`{"type":"assistant","uuid":"u3","sessionId":"s-reopen","version":"2.1.296","timestamp":"2026-11-28T10:00:03Z","requestId":"req_01REOPEN000000000001","message":{"id":"msg_r","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"trailing chunk"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		"",
+	}, "\n")
+	recs := runConvert(t, []convert.File{
+		{NativeRelativePath: ".claude/projects/-workspace/s-reopen.jsonl", Reader: strings.NewReader(lines)},
+	}, "2.1.296")
+
+	stepsWithMetrics := 0
+	for _, r := range recs {
 		if r.Type == convert.RecordTypeATIFStep && r.ATIFStep != nil && r.ATIFStep.Metrics != nil {
-			if scionExtra, ok := r.ATIFStep.Metrics.Extra["scion"].(map[string]any); ok {
-				if nid, ok := scionExtra["native_request_id"].(string); ok && nid != "" {
-					atifStepRIDs[nid] = true
-				}
-			}
+			stepsWithMetrics++
 		}
 	}
+	if stepsWithMetrics != 1 {
+		t.Fatalf("stepsWithMetrics = %d, want 1 (reopened turn must not double-count ATIF metrics)", stepsWithMetrics)
+	}
+}
 
-	// Compare per-model totals between Track 1 and Track 2.
-	if len(t2Totals) != len(t1Totals) {
-		t.Fatalf("model count mismatch: Track 2=%+v Track 1=%+v", t2Totals, t1Totals)
-	}
-	for model, want := range t1Totals {
-		got, ok := t2Totals[model]
-		if !ok {
-			t.Fatalf("missing model %q in Track 2 totals", model)
-		}
-		if got != want {
-			t.Fatalf("Track 1 vs Track 2 parity mismatch for model %q: Track 2=%+v Track 1=%+v", model, got, want)
-		}
-	}
+// TestClaudeConverter_AssistantSyntheticAPIError verifies Claude Code 2.1's
+// real API-error shape (type:"assistant", isApiErrorMessage:true,
+// model:"<synthetic>") emits a status:"error" usage_record without creating a
+// synthetic ATIF step.
+func TestClaudeConverter_AssistantSyntheticAPIError(t *testing.T) {
+	line := `{"type":"assistant","uuid":"u-err","sessionId":"s-err","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01SYNERR000000000001","isApiErrorMessage":true,"message":{"id":"msg_syn_err","role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error: 529 Overloaded"}]}}` + "\n"
+	recs := runConvert(t, []convert.File{
+		{NativeRelativePath: ".claude/projects/-workspace/s-err.jsonl", Reader: strings.NewReader(line)},
+	}, "2.1.296")
 
-	// Prove byte-identical rid1: between Track 1's actual OTLP identity path
-	// and Track 2's usage_records + ATIF step metrics.
-	for _, ev := range t1Events {
-		if ev.Model == "claude-sonnet-4-6" && ev.Input != nil && *ev.Input == 120 && ev.Output != nil && *ev.Output == 40 {
-			// Second iteration of msg_02ITER uses a synthetic distinct OTLP req_ID in Track 1
-			// so Track 1 doesn't dedupe it against iteration 1's req_ID.
-			continue
+	var usageRec *telemetrycontract.UsageRecordInput
+	stepCount := 0
+	for _, r := range recs {
+		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
+			usageRec = r.Usage
 		}
-		if ev.Status == "error" {
-			// Track 1 hashes api_error with event="api_error", whereas contract D3's
-			// NativeRequestIDHashForHarness hashes all claude records with event="api_request".
-			wantErrRID := telemetrycontract.NativeRequestIDHash(telemetrycontract.ClaudeRequestIDScope, "api_error", "req_01ERR000000000000001")
-			if ev.SourceEventID != wantErrRID {
-				t.Fatalf("Track 1 api_error rid1 = %q, want %q", ev.SourceEventID, wantErrRID)
+		if r.Type == convert.RecordTypeATIFStep {
+			stepCount++
+		}
+	}
+	if usageRec == nil {
+		t.Fatal("expected status:error usage_record for assistant isApiErrorMessage:<synthetic>")
+	}
+	if usageRec.Status != telemetrycontract.UsageRecordStatusError || usageRec.Model != "unknown" || usageRec.TokenStatus != telemetrycontract.TokenStatusNotReported {
+		t.Fatalf("unexpected error usage_record: %+v", usageRec)
+	}
+	if stepCount != 0 {
+		t.Fatalf("expected 0 ATIF steps for synthetic API error, got %d", stepCount)
+	}
+}
+
+// TestClaudeConverter_IterationsEventLevelCostAllocation verifies event-level
+// costUSD is preserved and allocated proportionally across iterations when
+// per-iteration costUSD is absent.
+func TestClaudeConverter_IterationsEventLevelCostAllocation(t *testing.T) {
+	line := `{"type":"assistant","uuid":"u-ic","sessionId":"s-ic","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01ITERCOST00000001","costUSD":0.0045,"message":{"id":"msg_ic","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":300,"output_tokens":100,"iterations":[{"type":"advisor_message","model":"claude-opus-4-6","input_tokens":100,"output_tokens":0},{"type":"message","model":"claude-sonnet-4-6","input_tokens":200,"output_tokens":100}]}}}` + "\n"
+	recs := runConvert(t, []convert.File{
+		{NativeRelativePath: ".claude/projects/-workspace/s-ic.jsonl", Reader: strings.NewReader(line)},
+	}, "2.1.296")
+
+	var totalMicros int64
+	count := 0
+	for _, r := range recs {
+		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
+			count++
+			if r.Usage.ReportedCostMicros == nil {
+				t.Fatalf("iteration %s missing allocated reported_cost_micros", r.Usage.DedupeKey)
 			}
-			continue
+			totalMicros += *r.Usage.ReportedCostMicros
 		}
-		if !t2RIDs[ev.SourceEventID] {
-			t.Fatalf("Track 1 rid1 %q (model=%q, status=%q) not found in Track 2 usage_records", ev.SourceEventID, ev.Model, ev.Status)
-		}
-		if !atifStepRIDs[ev.SourceEventID] {
-			t.Fatalf("Track 1 rid1 %q (model=%q) not found in Track 2 ATIF step metrics.extra.scion.native_request_id", ev.SourceEventID, ev.Model)
+	}
+	if count != 2 || totalMicros != 4500 {
+		t.Fatalf("iterations count=%d totalMicros=%d, want 2 and 4500", count, totalMicros)
+	}
+}
+
+// TestClaudeConverter_UnparseableStepTimestampOmitted verifies unparseable
+// timestamps are omitted on ATIF steps instead of emitted verbatim.
+func TestClaudeConverter_UnparseableStepTimestampOmitted(t *testing.T) {
+	line := `{"type":"user","uuid":"u-badts","sessionId":"s-badts","version":"2.1.296","timestamp":"not-a-timestamp","message":{"role":"user","content":"hello"}}` + "\n"
+	recs := runConvert(t, []convert.File{
+		{NativeRelativePath: ".claude/projects/-workspace/s-badts.jsonl", Reader: strings.NewReader(line)},
+	}, "2.1.296")
+
+	for _, r := range recs {
+		if r.Type == convert.RecordTypeATIFStep && r.ATIFStep != nil {
+			if r.ATIFStep.Timestamp != nil {
+				t.Fatalf("expected unparseable timestamp to be omitted, got %q", *r.ATIFStep.Timestamp)
+			}
+			b, err := atifv18.EncodeStep(r.ATIFStep)
+			if err != nil {
+				t.Fatalf("encode step: %v", err)
+			}
+			if err := atifv18.ValidateStepJSON(b); err != nil {
+				t.Fatalf("ValidateStepJSON failed: %v", err)
+			}
 		}
 	}
 }

@@ -177,8 +177,12 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 		return fmt.Errorf("request parser_version %q does not match converter %q", req.ParserVersion, conv.ParserVersion())
 	}
 
+	type trackerKey struct {
+		key string
+		gen int
+	}
 	files := make([]convert.File, 0, len(req.Artifacts))
-	trackers := make(map[string]*lastNewlineTracker, len(req.Artifacts))
+	trackers := make(map[trackerKey]*lastNewlineTracker, len(req.Artifacts))
 	var opened []*os.File
 	defer func() {
 		for _, f := range opened {
@@ -200,7 +204,7 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 			r:          f,
 			baseOffset: art.FileOffsetBase,
 		}
-		trackers[art.Key] = tracker
+		trackers[trackerKey{key: art.Key, gen: art.Generation}] = tracker
 
 		files = append(files, convert.File{
 			NativeRelativePath: art.Key,
@@ -274,9 +278,14 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 	}
 
 	offsets := make(map[string]int64, len(req.Artifacts))
+	maxGenByKey := make(map[string]int, len(req.Artifacts))
 	for _, art := range req.Artifacts {
-		if tr, ok := trackers[art.Key]; ok {
-			offsets[art.Key] = tr.ParsedOffset()
+		if tr, ok := trackers[trackerKey{key: art.Key, gen: art.Generation}]; ok {
+			prevGen, seen := maxGenByKey[art.Key]
+			if !seen || art.Generation >= prevGen {
+				maxGenByKey[art.Key] = art.Generation
+				offsets[art.Key] = tr.ParsedOffset()
+			}
 		}
 	}
 
