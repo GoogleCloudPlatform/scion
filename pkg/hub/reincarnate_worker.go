@@ -1526,6 +1526,13 @@ func (s *Server) writeFailedAgentWithMessage(ctx context.Context, agentID, reinc
 	// restore, the assignment and delegation edge restores are lost with it:
 	// all roll back together.
 	agent, err := s.updateReincarnationStep(ctx, agentID, upd, reincarnationStepMaxAttempts+3)
+	if errors.Is(err, store.ErrNotFound) {
+		if softErr := s.restoreFailedReincarnationOnSoftDeletedAgent(ctx, agentID, restoreConfig, now, upd.txWork, reincarnationStepMaxAttempts+3); softErr == nil {
+			return
+		} else if !errors.Is(softErr, store.ErrNotFound) {
+			err = softErr
+		}
+	}
 	if err != nil {
 		if restoreConfig != nil {
 			s.agentLifecycleLog.Error("failReincarnation: failed to update agent after retries; the agent write and authority restores are not applied, and the agent is left for the orphaned agent-state sweep",
@@ -1537,6 +1544,55 @@ func (s *Server) writeFailedAgentWithMessage(ctx context.Context, agentID, reinc
 	} else if s.events != nil {
 		s.events.PublishAgentStatus(ctx, agent)
 	}
+}
+
+// restoreFailedReincarnationOnSoftDeletedAgent records reincarnation_state="failed"
+// (and, when restoreConfig is non-nil, restores applied_config) and re-marks
+// delegation edges and service-account assignments inside one transaction when
+// the agent has been soft-deleted. UpdateAgent intentionally refuses soft-deleted
+// rows (ptone/scion#9871), so writeFailedAgentWithMessage falls back here on
+// ErrNotFound without touching deleted_at, last_seen, phase, or status.
+func (s *Server) restoreFailedReincarnationOnSoftDeletedAgent(
+	ctx context.Context,
+	agentID string,
+	restoreConfig *store.AgentAppliedConfig,
+	now time.Time,
+	txWork func(ctx context.Context, tx store.Store, agent *store.Agent) error,
+	maxAttempts int,
+) error {
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		err := s.store.WithTx(ctx, func(tx store.Store) error {
+			row, err := tx.GetAgent(ctx, agentID)
+			if err != nil {
+				return err
+			}
+			if row.DeletedAt.IsZero() {
+				return store.ErrNotFound
+			}
+			var cfgCopy *store.AgentAppliedConfig
+			if restoreConfig != nil {
+				c := *restoreConfig
+				cfgCopy = &c
+			}
+			if _, err := tx.FailSoftDeletedAgentReincarnation(ctx, row.ID, row.StateVersion, cfgCopy, now); err != nil {
+				return err
+			}
+			if txWork != nil {
+				return txWork(ctx, tx, row)
+			}
+			return nil
+		})
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, store.ErrVersionConflict) {
+			lastErr = err
+			continue
+		}
+		return err
+	}
+	return lastErr
 }
 
 // failListedReincarnationRecordOnly CASes an already-listed stale record

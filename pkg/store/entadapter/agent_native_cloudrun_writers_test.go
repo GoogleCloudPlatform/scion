@@ -56,6 +56,7 @@ var appliedConfigWriters = map[string]appliedConfigWriterKind{
 	"buildAgentUpdate":                    writerChokePoint,
 	"UpdateAgentConfig":                   writerChokePoint,
 	"UpdateAgentAppliedConfigMaintenance": writerChokePoint,
+	"FailSoftDeletedAgentReincarnation":   writerChokePoint,
 	"clearRuntimeTargetOnce":              writerKeyEdit,
 	"SetAgentRuntimeTarget":               writerKeyEdit,
 	"setAgentNativeCloudRunOnce":          writerNativeSetter,

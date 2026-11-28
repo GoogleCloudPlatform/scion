@@ -3153,6 +3153,78 @@ func (s *AgentStore) UpdateAgentAppliedConfigMaintenance(ctx context.Context, ag
 	return newVersion, nil
 }
 
+// FailSoftDeletedAgentReincarnation marks reincarnation_state="failed" (and,
+// when applied is non-nil, restores applied_config and its harness_config
+// shadow) on a soft-deleted agent row, compare-and-set on expectedVersion.
+// Matches only rows with deleted_at IS NOT NULL and never touches deleted_at,
+// last_seen, phase, status, or pending_config.
+func (s *AgentStore) FailSoftDeletedAgentReincarnation(ctx context.Context, agentID string, expectedVersion int64, applied *store.AgentAppliedConfig, now time.Time) (int64, error) {
+	uid, err := parseUUID(agentID)
+	if err != nil {
+		return 0, err
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	newVersion := expectedVersion + 1
+	write := func(ac *ent.AgentClient) (int, error) {
+		update := ac.Update().
+			Where(agent.IDEQ(uid), agent.StateVersionEQ(expectedVersion), agent.DeletedAtNotNil()).
+			SetReincarnationState(store.ReincarnationStateFailed).
+			SetReincarnationUpdatedAt(now).
+			SetStateVersion(newVersion).
+			SetUpdated(time.Now())
+		if applied != nil {
+			appliedRaw, native, keepNative, prior, err := appliedConfigForWrite(ctx, ac, uid, applied, s.usesRowLocks())
+			if err != nil {
+				return 0, err
+			}
+			applied.NativeCloudRun = native
+			update.Where(keepNative)
+			hc := harnessConfigOf(applied)
+			if prior != nil && prior.HarnessConfig == config.ShellHarnessConfigName {
+				hc = prior.HarnessConfig
+			}
+			update.SetHarnessConfig(hc)
+			if appliedRaw != "" {
+				update.SetAppliedConfig(appliedRaw)
+			} else {
+				update.ClearAppliedConfig()
+			}
+		}
+		n, err := update.Save(ctx)
+		return n, mapError(err)
+	}
+	var affected int
+	if obs := s.lifecycle.load(); obs != nil {
+		octx := lifecycleevents.WithoutResolution(ctx)
+		affected, err = s.observedAgentWrite(octx, obs, uid, store.AgentWriteUpdate, store.AgentWriteHints{},
+			func(c *ent.Client) (int, error) { return write(c.Agent) })
+	} else {
+		affected, err = write(s.client.Agent)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if affected == 0 {
+		var rows []agentVersionAndDeletedAt
+		if err := s.client.Agent.Query().
+			Where(agent.IDEQ(uid)).
+			Select(agent.FieldStateVersion, agent.FieldDeletedAt).
+			Scan(ctx, &rows); err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 || rows[0].DeletedAt == nil {
+			return 0, store.ErrNotFound
+		}
+		if rows[0].StateVersion != expectedVersion {
+			return 0, store.ErrVersionConflict
+		}
+		return 0, store.ErrVersionConflict
+	}
+	return newVersion, nil
+}
+
 // setPendingConfig sets the pending_config column of an agent update to
 // pending's storage encoding, or clears it to NULL when pending holds no
 // edit.
