@@ -49,7 +49,7 @@ type fixtureCase struct {
 	name   string
 	legacy *messages.StructuredMessage
 	input  rulefacts.MessageInput
-	conv   rulefacts.ConversationInfo
+	conv   *rulefacts.ConversationInfo
 	deliv  rulefacts.DeliveryInfo
 }
 
@@ -298,7 +298,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				EventJSON:    legacyTrigger.Event,
 				RecipientEnd: &agentWorker,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "conv-group-1",
 				ID:                  "conv-group-1",
 				Kind:                "group",
@@ -327,7 +327,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				EventJSON:    legacySched.Event,
 				RecipientEnd: &agentWorker,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "conv-group-1",
 				ID:                  "conv-group-1",
 				Kind:                "group",
@@ -356,7 +356,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				Metadata:     legacyDeliveryFailed.Metadata,
 				RecipientEnd: &agentWorker,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "conv-group-1",
 				ID:                  "conv-group-1",
 				Kind:                "group",
@@ -385,7 +385,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				Metadata:     legacyDeliveryDeferred.Metadata,
 				RecipientEnd: &agentWorker,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "conv-group-1",
 				ID:                  "conv-group-1",
 				Kind:                "group",
@@ -414,7 +414,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				Metadata:     legacyDeliveryUnconfirmed.Metadata,
 				RecipientEnd: &agentWorker,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "conv-group-1",
 				ID:                  "conv-group-1",
 				Kind:                "group",
@@ -442,7 +442,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				Metadata:     legacyArtifactReview.Metadata,
 				RecipientEnd: &agentWorker,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "conv-group-1",
 				ID:                  "conv-group-1",
 				Kind:                "group",
@@ -471,7 +471,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				SenderEnd:    &agentWorker,
 				RecipientEnd: &agentLead,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "dm:agent:agent-uuid-lead:agent:agent-uuid-worker",
 				ID:                  "conv-dm-agents-1",
 				Kind:                "direct",
@@ -501,7 +501,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				SenderEnd:    &agentWorker,
 				RecipientEnd: &userAlice,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "dm:agent:agent-uuid-worker:user:user-uuid-alice",
 				ID:                  "conv-dm-1",
 				Kind:                "direct",
@@ -538,7 +538,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 					UserIDs:    []string{},
 				},
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                   "conv-group-1",
 				ID:                    "conv-group-1",
 				Kind:                  "group",
@@ -571,7 +571,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				SenderEnd:    &agentWorker,
 				RecipientEnd: &userAlice,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "dm:agent:agent-uuid-worker:user:user-uuid-alice",
 				ID:                  "conv-dm-1",
 				Kind:                "direct",
@@ -601,7 +601,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				SenderEnd:    &agentWorker,
 				RecipientEnd: &agentLead,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "dm:agent:agent-uuid-lead:agent:agent-uuid-worker",
 				ID:                  "", // not-yet-created DM (v1 §3.2a)
 				Kind:                "direct",
@@ -632,7 +632,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				SenderEnd:        &agentWorker,
 				RecipientEnd:     &userAlice,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "dm:agent:agent-uuid-worker:user:user-uuid-alice",
 				ID:                  "conv-dm-1",
 				Kind:                "direct",
@@ -663,7 +663,7 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 				SenderEnd:      &userAlice,
 				RecipientEnd:   &agentWorker,
 			},
-			conv: rulefacts.ConversationInfo{
+			conv: &rulefacts.ConversationInfo{
 				Ref:                 "conv-slack-1",
 				ID:                  "conv-slack-1",
 				Kind:                "group",
@@ -692,6 +692,10 @@ func goldenFixtureCases(t *testing.T) []fixtureCase {
 // text_agent_mention_copy uses BodySourceCopyBody).
 func buildGolden(t *testing.T, tc fixtureCase) goldenFixture {
 	t.Helper()
+	// Default BodySource for post-persist golden fixtures (BodySource is now required at FromMessage boundary).
+	if tc.input.BodySource == "" {
+		tc.input.BodySource = rulefacts.BodySourcePersisted
+	}
 	facts, err := rulefacts.FromMessage(tc.input, tc.conv, tc.deliv)
 	require.NoError(t, err)
 

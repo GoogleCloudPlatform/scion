@@ -134,10 +134,13 @@ func Project(f Facts, scope Scope) Activation {
 
 func projectPolicy(f Facts, scope Scope, visibleEnd *End) map[string]any {
 	vars := map[string]any{
-		"message":      projectMessage(f.Message, scope, visibleEnd),
-		"conversation": projectConversation(f.Conversation, scope),
-		"mentions":     projectMentions(f.Mentions, scope),
-		"delivery":     projectDelivery(f.Delivery, scope),
+		"message":  projectMessage(f.Message, scope, visibleEnd),
+		"mentions": projectMentions(f.Mentions, scope),
+		"delivery": projectDelivery(f.Delivery, scope),
+	}
+	// C4 (working copy §0a): conversation block is absent in every scope when f.Conversation == nil.
+	if f.Conversation != nil {
+		vars["conversation"] = projectConversation(*f.Conversation, scope)
 	}
 	if (scope == ScopePolicyOut || scope == ScopePolicyA2A) && f.Sender != nil {
 		vars["sender"] = projectEnd(*f.Sender)
@@ -150,11 +153,15 @@ func projectPolicy(f Facts, scope Scope, visibleEnd *End) map[string]any {
 
 func projectTriggerChat(f Facts) map[string]any {
 	msgMap := projectMessage(f.Message, ScopeTriggerChat, nil)
-	msgMap["context"] = map[string]any{
-		"conversation": projectConversation(f.Conversation, ScopeTriggerChat),
-		"mentions":     projectMentions(f.Mentions, ScopeTriggerChat),
-		"delivery":     projectDelivery(f.Delivery, ScopeTriggerChat),
+	ctxMap := map[string]any{
+		"mentions": projectMentions(f.Mentions, ScopeTriggerChat),
+		"delivery": projectDelivery(f.Delivery, ScopeTriggerChat),
 	}
+	// C4 (working copy §0a): conversation block is absent in every scope when f.Conversation == nil.
+	if f.Conversation != nil {
+		ctxMap["conversation"] = projectConversation(*f.Conversation, ScopeTriggerChat)
+	}
+	msgMap["context"] = ctxMap
 	eventMap := map[string]any{
 		"message": msgMap,
 	}
@@ -198,6 +205,14 @@ func projectLegacyPolicyV1(f Facts) map[string]any {
 		recipientMap["slug"] = f.Recipient.Slug
 	}
 
+	convKind := ""
+	var convAgentIDs, convUserIDs []string
+	if f.Conversation != nil {
+		convKind = f.Conversation.Kind
+		convAgentIDs = f.Conversation.AgentParticipantIDs
+		convUserIDs = f.Conversation.UserParticipantIDs
+	}
+
 	return map[string]any{
 		"surface":   f.Delivery.Surface,
 		"sender":    senderMap,
@@ -214,9 +229,9 @@ func projectLegacyPolicyV1(f Facts) map[string]any {
 		"mentioned_agent_ids": cloneStringsNonNil(f.Mentions.AgentIDs),
 		"mentioned_user_ids":  cloneStringsNonNil(f.Mentions.UserIDs),
 		"conversation": map[string]any{
-			"kind":                  f.Conversation.Kind,
-			"agent_participant_ids": cloneStringsNonNil(f.Conversation.AgentParticipantIDs),
-			"user_participant_ids":  cloneStringsNonNil(f.Conversation.UserParticipantIDs),
+			"kind":                  convKind,
+			"agent_participant_ids": cloneStringsNonNil(convAgentIDs),
+			"user_participant_ids":  cloneStringsNonNil(convUserIDs),
 		},
 	}
 }
@@ -269,19 +284,19 @@ func projectMessage(m MessageFacts, scope Scope, visibleEnd *End) map[string]any
 		}
 	}
 
-	if m.Kind == KindText && m.Intent != "" {
+	if m.Kind == KindText && validTextIntents[m.Intent] {
 		out["intent"] = string(m.Intent)
 	}
 	if m.Kind == KindEvent && m.Event != nil {
 		out["event"] = projectEvent(*m.Event, scope, visibleEnd)
 	}
-	if m.Interaction != nil {
+	if m.Interaction != nil && validInteractionKinds[m.Interaction.Kind] {
 		out["interaction"] = map[string]any{
 			"kind":  string(m.Interaction.Kind),
 			"count": m.Interaction.Count,
 		}
 	}
-	if m.System != nil && m.System.Category != "" {
+	if m.System != nil && validSystemCategories[m.System.Category] {
 		out["system"] = map[string]any{
 			"category": m.System.Category,
 		}
@@ -290,7 +305,10 @@ func projectMessage(m MessageFacts, scope Scope, visibleEnd *End) map[string]any
 }
 
 func projectEvent(e EventFacts, scope Scope, visibleEnd *End) map[string]any {
-	restrictValueDep := scope == ScopePolicyOut || scope == ScopePolicyIn
+	// Allow-list: only policy_a2a and trigger_chat retain value_dependent
+	// event fields unconditionally; policy_out, policy_in, and any unknown
+	// scope drop them by default (defence in depth, A1 §B.2).
+	allowAllIdentities := scope == ScopePolicyA2A || scope == ScopeTriggerChat
 
 	out := map[string]any{
 		"type": e.Type,
@@ -308,9 +326,9 @@ func projectEvent(e EventFacts, scope Scope, visibleEnd *End) map[string]any {
 		out["status"] = e.Status
 	}
 
-	// Amendment A1 §B.2 (defence in depth alongside static Schema.Visible):
-	// subject, reason, and templated_vars are DROPPED in policy_out and policy_in.
-	if !restrictValueDep {
+	// Amendment A1 §B.2 (allow-list alongside static Schema.Visible):
+	// subject, reason, and templated_vars are kept ONLY in policy_a2a and trigger_chat.
+	if allowAllIdentities {
 		if e.Reason != "" {
 			out["reason"] = e.Reason
 		}
@@ -322,15 +340,16 @@ func projectEvent(e EventFacts, scope Scope, visibleEnd *End) map[string]any {
 		}
 	}
 
-	// Amendment A1 §B.2: in policy_out and policy_in, event.source is kept in
-	// full ONLY when source.kind in {agent, user} AND source.id == visibleEnd.ID;
-	// otherwise only source.kind remains.
+	// Amendment A1 §B.2 (allow-list): event.source keeps id/name ONLY in
+	// policy_a2a/trigger_chat, or in policy_out/policy_in when source.kind is
+	// "agent" or "user" AND source.id equals the visible end's ID.
 	if e.Source != nil {
 		src := map[string]any{
 			"kind": e.Source.Kind,
 		}
-		keepSourceIdentity := !restrictValueDep ||
-			((e.Source.Kind == "agent" || e.Source.Kind == "user") &&
+		keepSourceIdentity := allowAllIdentities ||
+			((scope == ScopePolicyOut || scope == ScopePolicyIn) &&
+				(e.Source.Kind == "agent" || e.Source.Kind == "user") &&
 				visibleEnd != nil && visibleEnd.ID != "" && e.Source.ID == visibleEnd.ID)
 		if keepSourceIdentity {
 			if e.Source.ID != "" {
@@ -387,9 +406,10 @@ func projectEnd(e End) map[string]any {
 		"name":   e.Attributes.Name,
 		"labels": cloneStringMapNonNil(e.Attributes.Labels),
 	}
-	// v1 §3.3b: attributes.template is present ONLY when template_lookup == ok
-	// and template is non-empty; absent on not_found or error.
-	if e.Attributes.TemplateLookup != "" {
+	// v1 §3.3b: attributes.template_lookup is emitted only for recognised
+	// statuses; attributes.template is present ONLY when template_lookup == ok
+	// and template is non-empty; absent on not_found, error, or unknown.
+	if validTemplateLookupStatuses[e.Attributes.TemplateLookup] {
 		attrs["template_lookup"] = string(e.Attributes.TemplateLookup)
 	}
 	if e.Attributes.TemplateLookup == TemplateLookupOK && e.Attributes.Template != "" {
@@ -430,11 +450,12 @@ func projectConversation(c ConversationFacts, scope Scope) map[string]any {
 		"user_count":  c.UserCount,
 	}
 
-	// D1 (v1 §3.2a, A1 §B.2): in policy_out and policy_in, when
-	// conversation.kind == "direct", both conversation.ref and conversation.id
-	// are ABSENT because either identifies the opposite end.
-	dropDirectIdentity := (scope == ScopePolicyOut || scope == ScopePolicyIn) && c.Kind == "direct"
-	if !dropDirectIdentity {
+	// D1 (v1 §3.2a, A1 §B.2, Fix4 R-1 allow-list): keep conversation.ref and
+	// conversation.id in policy_out/policy_in ONLY when c.Kind == "group" (never
+	// for "direct" or any unknown/empty kind); keep in policy_a2a and trigger_chat.
+	keepConvIdentity := scope == ScopePolicyA2A || scope == ScopeTriggerChat ||
+		((scope == ScopePolicyOut || scope == ScopePolicyIn) && c.Kind == "group")
+	if keepConvIdentity {
 		if c.Ref != "" {
 			out["ref"] = c.Ref
 		}

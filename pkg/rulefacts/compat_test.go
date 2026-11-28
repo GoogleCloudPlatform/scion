@@ -113,7 +113,7 @@ func TestPolicyMirror_LegacyV1ExactActivationAndDeclParity(t *testing.T) {
 				UserIDs:  mpFacts.MentionedUserIDs,
 			},
 		},
-		rulefacts.ConversationInfo{
+		&rulefacts.ConversationInfo{
 			Ref:                   "dm:agent:agent-uuid-1:user:user-uuid-1",
 			ID:                    "conv-dm-1",
 			Kind:                  mpFacts.Conversation.Kind,
@@ -263,17 +263,21 @@ func TestPolicyMirror_LegacyV1ParityAllSharedFixturesAndEdges(t *testing.T) {
 
 	for _, tc := range goldenFixtureCases(t) {
 		t.Run("fixture_"+tc.name, func(t *testing.T) {
-			f, err := rulefacts.FromMessage(tc.input, tc.conv, tc.deliv)
+			in := tc.input
+			if in.BodySource == "" {
+				in.BodySource = rulefacts.BodySourcePersisted
+			}
+			f, err := rulefacts.FromMessage(in, tc.conv, tc.deliv)
 			require.NoError(t, err)
-			assertParity(t, f, tc.input.Body)
+			assertParity(t, f, in.Body)
 		})
 	}
 
 	t.Run("edge_nil_sender_and_recipient", func(t *testing.T) {
 		f, err := rulefacts.FromMessage(
-			rulefacts.MessageInput{Type: "chat", Sender: "system:hub", Body: "notice"},
-			rulefacts.ConversationInfo{Kind: "group", ID: "c-1"},
-			rulefacts.DeliveryInfo{Surface: "group_post"},
+			rulefacts.MessageInput{Type: "chat", Sender: "system:hub", Body: "notice", BodySource: rulefacts.BodySourceEvaluatedInput},
+			&rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"},
+			rulefacts.DeliveryInfo{Surface: "group_post", Via: "explicit"},
 		)
 		require.NoError(t, err)
 		assertParity(t, f, "notice")
@@ -282,9 +286,9 @@ func TestPolicyMirror_LegacyV1ParityAllSharedFixturesAndEdges(t *testing.T) {
 	t.Run("edge_truncated_utf8_body", func(t *testing.T) {
 		rawBody := strings.Repeat("a", rulefacts.MaxBodyBytes-2) + "🚀overflow"
 		f, err := rulefacts.FromMessage(
-			rulefacts.MessageInput{Type: "instruction", Sender: "agent:dev", Body: rawBody},
-			rulefacts.ConversationInfo{Kind: "direct", Ref: "dm:a:b"},
-			rulefacts.DeliveryInfo{Surface: "agent_to_user"},
+			rulefacts.MessageInput{Type: "instruction", Sender: "agent:dev", Body: rawBody, BodySource: rulefacts.BodySourceEvaluatedInput},
+			&rulefacts.ConversationInfo{Kind: "direct", Ref: "dm:a:b", Surface: "native"},
+			rulefacts.DeliveryInfo{Surface: "agent_to_user", Via: "direct"},
 		)
 		require.NoError(t, err)
 		assertParity(t, f, rawBody)
@@ -385,7 +389,7 @@ func TestPolicyMirror_LegacyV1AndSyntheticChainShapeSmoke(t *testing.T) {
 				UserIDs:  []string{"user-uuid-1"},
 			},
 		},
-		rulefacts.ConversationInfo{
+		&rulefacts.ConversationInfo{
 			Ref:                 "dm:agent:agent-uuid-1:user:user-uuid-1",
 			ID:                  "conv-dm-1",
 			Kind:                "direct",

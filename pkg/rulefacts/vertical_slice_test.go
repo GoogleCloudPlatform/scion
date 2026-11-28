@@ -106,11 +106,12 @@ func TestVerticalSlice_EventKind(t *testing.T) {
 			SenderID:     legacy.SenderID,
 			Recipient:    legacy.Recipient,
 			Body:         legacy.Msg,
+			BodySource:   rulefacts.BodySourcePersisted,
 			Metadata:     legacy.Metadata,
 			EventJSON:    legacy.Event,
 			RecipientEnd: &recipient,
 		},
-		rulefacts.ConversationInfo{
+		&rulefacts.ConversationInfo{
 			Ref:                 "conv-group-1",
 			ID:                  "conv-group-1",
 			Kind:                "group",

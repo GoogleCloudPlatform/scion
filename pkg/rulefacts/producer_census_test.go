@@ -43,6 +43,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -58,41 +59,50 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 )
 
-// discoverSystemCategoryConstants parses pkg/messages/types.go and returns all
-// exported SystemCategory* string constant values so adding a new category in
-// pkg/messages fails this census test until covered.
+// discoverSystemCategoryConstants parses all non-test Go files in pkg/messages
+// via os.ReadDir + parser.ParseFile (O-3) and returns all exported
+// SystemCategory* string constant values so adding a new category in any file
+// of pkg/messages fails this census test until covered.
 func discoverSystemCategoryConstants(t *testing.T) map[string]string {
 	t.Helper()
 	root := moduleRoot(t)
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, filepath.Join(root, "pkg", "messages", "types.go"), nil, 0)
+	msgDir := filepath.Join(root, "pkg", "messages")
+	entries, err := os.ReadDir(msgDir)
 	require.NoError(t, err)
 
+	fset := token.NewFileSet()
 	found := make(map[string]string)
-	for _, decl := range f.Decls {
-		gd, ok := decl.(*ast.GenDecl)
-		if !ok || gd.Tok != token.CONST {
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") || strings.HasSuffix(ent.Name(), "_test.go") {
 			continue
 		}
-		for _, spec := range gd.Specs {
-			vs, ok := spec.(*ast.ValueSpec)
-			if !ok {
+		f, err := parser.ParseFile(fset, filepath.Join(msgDir, ent.Name()), nil, 0)
+		require.NoError(t, err)
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
 				continue
 			}
-			for i, name := range vs.Names {
-				if !strings.HasPrefix(name.Name, "SystemCategory") {
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
 					continue
 				}
-				require.Less(t, i, len(vs.Values))
-				bl, ok := vs.Values[i].(*ast.BasicLit)
-				require.Truef(t, ok && bl.Kind == token.STRING, "constant %s must be a string literal", name.Name)
-				val, err := strconv.Unquote(bl.Value)
-				require.NoError(t, err)
-				found[name.Name] = val
+				for i, name := range vs.Names {
+					if !strings.HasPrefix(name.Name, "SystemCategory") {
+						continue
+					}
+					require.Less(t, i, len(vs.Values))
+					bl, ok := vs.Values[i].(*ast.BasicLit)
+					require.Truef(t, ok && bl.Kind == token.STRING, "constant %s must be a string literal", name.Name)
+					val, err := strconv.Unquote(bl.Value)
+					require.NoError(t, err)
+					found[name.Name] = val
+				}
 			}
 		}
 	}
-	require.NotEmpty(t, found, "expected SystemCategory* constants in pkg/messages/types.go")
+	require.NotEmpty(t, found, "expected SystemCategory* constants in pkg/messages")
 	return found
 }
 
@@ -181,17 +191,18 @@ func TestProducerCensus_OriginMatchesMapLegacyEnvelope(t *testing.T) {
 			require.NoError(t, err)
 
 			got, err := rulefacts.FromMessage(rulefacts.MessageInput{
-				ID:        "id-" + catVal,
-				CreatedAt: ts,
-				Type:      msg.Type,
-				Sender:    msg.Sender,
-				SenderID:  msg.SenderID,
-				Recipient: msg.Recipient,
-				Status:    msg.Status,
-				Body:      msg.Msg,
-				Metadata:  msg.Metadata,
-				EventJSON: msg.Event,
-			}, rulefacts.ConversationInfo{Kind: "group", ID: "conv-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+				ID:         "id-" + catVal,
+				CreatedAt:  ts,
+				Type:       msg.Type,
+				Sender:     msg.Sender,
+				SenderID:   msg.SenderID,
+				Recipient:  msg.Recipient,
+				Status:     msg.Status,
+				Body:       msg.Msg,
+				BodySource: rulefacts.BodySourcePersisted,
+				Metadata:   msg.Metadata,
+				EventJSON:  msg.Event,
+			}, &rulefacts.ConversationInfo{Kind: "group", ID: "conv-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 			require.NoError(t, err)
 			assert.Equal(t, wantOrigin, got.Message.Origin)
 
@@ -282,6 +293,36 @@ func TestProducerCensus_OriginMatchesMapLegacyEnvelope(t *testing.T) {
 			wantOrigin: rulefacts.OriginUser,
 		},
 		{
+			name:     "user_decision_response",
+			producer: "pkg/hub/decisions_answer.go:630",
+			msg: &messages.StructuredMessage{
+				Version:     messages.Version,
+				Timestamp:   ts.Format(time.RFC3339),
+				Sender:      "user:alice@example.com",
+				SenderID:    "user-uuid-1",
+				Recipient:   "agent:dev-worker",
+				RecipientID: "agent-uuid-1",
+				Msg:         "Selected Staging",
+				Type:        messages.TypeDecisionResponse,
+			},
+			wantOrigin: rulefacts.OriginUser,
+		},
+		{
+			name:     "user_unknown_fallback",
+			producer: "pkg/hub/handlers_agent_messaging.go:2407",
+			msg: &messages.StructuredMessage{
+				Version:     messages.Version,
+				Timestamp:   ts.Format(time.RFC3339),
+				Sender:      "user:unknown",
+				SenderID:    "",
+				Recipient:   "agent:dev-worker",
+				RecipientID: "agent-uuid-1",
+				Msg:         "Unattributed message",
+				Type:        messages.TypeChat,
+			},
+			wantOrigin: rulefacts.OriginUser,
+		},
+		{
 			name:           "bridge_inbound_slack",
 			producer:       "pkg/hub/handlers_broker_inbound_routed.go:472",
 			msg:            bridgeMention,
@@ -309,10 +350,11 @@ func TestProducerCensus_OriginMatchesMapLegacyEnvelope(t *testing.T) {
 				Recipient:      tc.msg.Recipient,
 				Status:         tc.msg.Status,
 				Body:           tc.msg.Msg,
+				BodySource:     rulefacts.BodySourcePersisted,
 				Metadata:       tc.msg.Metadata,
 				EventJSON:      tc.msg.Event,
 				IsBridgeSender: tc.isBridgeSender,
-			}, rulefacts.ConversationInfo{Kind: "group", ID: "conv-1", Surface: surf}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+			}, &rulefacts.ConversationInfo{Kind: "group", ID: "conv-1", Surface: surf}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 			require.NoErrorf(t, err, "producer %s: FromMessage failed", tc.producer)
 			assert.Equal(t, tc.wantOrigin, got.Message.Origin, "producer %s", tc.producer)
 

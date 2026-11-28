@@ -226,11 +226,15 @@ type DeliveryFacts struct {
 
 // Facts is the complete, unprojected, typed message-facts record built from
 // hub-loaded state before scope projection (v1 §4.1).
+//
+// C4 (working copy §0a): Conversation is nil for notification-style deliveries
+// with no conversation row; Project omits the "conversation" block in every
+// scope when Conversation is nil.
 type Facts struct {
-	Message      MessageFacts      `json:"message"`
-	Sender       *End              `json:"sender,omitempty"`
-	Recipient    *End              `json:"recipient,omitempty"`
-	Conversation ConversationFacts `json:"conversation"`
-	Mentions     MentionsFacts     `json:"mentions"`
-	Delivery     DeliveryFacts     `json:"delivery"`
+	Message      MessageFacts       `json:"message"`
+	Sender       *End               `json:"sender,omitempty"`
+	Recipient    *End               `json:"recipient,omitempty"`
+	Conversation *ConversationFacts `json:"conversation,omitempty"`
+	Mentions     MentionsFacts      `json:"mentions"`
+	Delivery     DeliveryFacts      `json:"delivery"`
 }

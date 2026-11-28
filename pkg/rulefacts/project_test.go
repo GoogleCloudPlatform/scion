@@ -138,7 +138,7 @@ func TestProject_NoOppositeEndLeak(t *testing.T) {
 			},
 			Sender:    &sender,
 			Recipient: &recipient,
-			Conversation: rulefacts.ConversationFacts{
+			Conversation: &rulefacts.ConversationFacts{
 				Ref:                   "dm:agent:" + senderID + ":user:" + recipientID,
 				ID:                    "conv-direct-" + recipientID,
 				Kind:                  "direct",
@@ -253,7 +253,7 @@ func TestProject_NoOppositeEndLeak(t *testing.T) {
 			},
 			Sender:    &sender,
 			Recipient: &recipient,
-			Conversation: rulefacts.ConversationFacts{
+			Conversation: &rulefacts.ConversationFacts{
 				Ref:       "conv-group-1",
 				ID:        "conv-group-1",
 				Kind:      "group",
@@ -289,7 +289,7 @@ func TestProject_NoOppositeEndLeak(t *testing.T) {
 			},
 			Sender:    &sender,
 			Recipient: &recipient,
-			Conversation: rulefacts.ConversationFacts{
+			Conversation: &rulefacts.ConversationFacts{
 				Ref:  "conv-group-1",
 				ID:   "conv-group-1",
 				Kind: "group",
@@ -368,7 +368,7 @@ func TestProject_OutOfScopeCompileFailsWithLineColumn(t *testing.T) {
 		require.NoError(t, err)
 		_, _, evalErr := prog.Eval(context.Background(), rulefacts.Project(rulefacts.Facts{
 			Message:      rulefacts.MessageFacts{Kind: rulefacts.KindText, Type: "chat", Origin: rulefacts.OriginAgent, BodySource: rulefacts.BodySourceEvaluatedInput},
-			Conversation: rulefacts.ConversationFacts{Kind: "group", ID: "c-1", ThreadID: "t1"},
+			Conversation: &rulefacts.ConversationFacts{Kind: "group", ID: "c-1", ThreadID: "t1"},
 			Delivery:     rulefacts.DeliveryFacts{Surface: "agent_to_user", CrossProject: true},
 		}, rulefacts.ScopePolicyOut).Map())
 		var ee *celengine.EvalError
@@ -428,7 +428,7 @@ func TestProject_RecipientInvariance_Out(t *testing.T) {
 
 	// Group conversation: hold End.Kind, ConversationInfo, and DeliveryInfo constant (A2 §2.1 + C3).
 	t.Run("group_constant_conversation", func(t *testing.T) {
-		fixedGroupConv := rulefacts.ConversationInfo{
+		fixedGroupConv := &rulefacts.ConversationInfo{
 			Ref:        "conv-group-1",
 			ID:         "conv-group-1",
 			Kind:       "group",
@@ -481,7 +481,7 @@ func TestProject_RecipientInvariance_Out(t *testing.T) {
 					SenderEnd:    &sender,
 					RecipientEnd: recip,
 				},
-				rulefacts.ConversationInfo{
+				&rulefacts.ConversationInfo{
 					Ref:        dmKey,
 					ID:         "conv-dm-" + recip.ID,
 					Kind:       "direct",
@@ -546,14 +546,19 @@ func diffPaths(a, b map[string]string) []string {
 	return diff
 }
 
-// TestProject_RecipientKindVariation_Out_C3 verifies joint ruling C3
-// (working-copy §0a alongside A2 dab1ced9): varying ONLY the recipient kind
-// (agent <-> user, with realistic hub delivery path for each) in policy_out
-// may differ ONLY on the exact allow-list:
-//   - {delivery.surface, delivery.via} for non-reply message types
-//   - {delivery.surface, delivery.via, message.intent} for message.type == reply
+// TestProject_RecipientKindVariation_Out_C3 verifies joint rulings C3 and C5
+// (working-copy §0a alongside A2 dab1ced9):
+//   - Group conversation (fixed-conversation variant): varying ONLY the
+//     recipient kind (agent <-> user) in policy_out may differ ONLY on
+//     {delivery.surface, delivery.via} (+ message.intent for reply).
+//     conversation.agent_count and conversation.user_count are NOT allow-listed.
+//   - Direct conversation (C5 coupled variant): re-deriving conversation.ref,
+//     conversation.id, conversation.thread_id, conversation.agent_count, and
+//     conversation.user_count from the varied end, policy_out may differ ONLY on
+//     {delivery.surface, delivery.via, conversation.agent_count,
+//     conversation.user_count} (+ message.intent for reply).
 //
-// and recipient.* is absent in both variants.
+// recipient.* is absent in all variants.
 func TestProject_RecipientKindVariation_Out_C3(t *testing.T) {
 	sender := rulefacts.EndFromAgentWithLookup(
 		rulefacts.AgentInput{
@@ -573,50 +578,93 @@ func TestProject_RecipientKindVariation_Out_C3(t *testing.T) {
 	recipUser := rulefacts.EndFromUser(rulefacts.UserInput{
 		ID: "recip-1", Slug: "peer", DisplayName: "Peer", ProjectID: "proj-A",
 	})
-	fixedConv := rulefacts.ConversationInfo{
-		Ref: "dm:fixed", ID: "conv-fixed", Kind: "direct", Surface: "native", ProjectID: "proj-A", AgentCount: 1, UserCount: 1,
+	groupConv := &rulefacts.ConversationInfo{
+		Ref: "group:proj-A:room-1", ID: "conv-group-1", Kind: "group", Surface: "native", ProjectID: "proj-A", AgentCount: 2, UserCount: 1,
+	}
+	directConvAgent := &rulefacts.ConversationInfo{
+		Ref:        "dm:agent:" + sender.ID + ":agent:" + recipAgent.ID,
+		ID:         "conv-dm-aa",
+		Kind:       "direct",
+		Surface:    "native",
+		ThreadID:   "dm:agent:" + sender.ID + ":agent:" + recipAgent.ID,
+		AgentCount: 2,
+		UserCount:  0,
+	}
+	directConvUser := &rulefacts.ConversationInfo{
+		Ref:        "dm:agent:" + sender.ID + ":user:" + recipUser.ID,
+		ID:         "conv-dm-au",
+		Kind:       "direct",
+		Surface:    "native",
+		ThreadID:   "dm:agent:" + sender.ID + ":user:" + recipUser.ID,
+		AgentCount: 1,
+		UserCount:  1,
 	}
 
-	for _, msgType := range []string{messages.TypeInstruction, messages.TypeChat, messages.TypeReply} {
-		t.Run("type_"+msgType, func(t *testing.T) {
-			fAgent, err := rulefacts.FromMessage(rulefacts.MessageInput{
-				Type: msgType, Sender: "agent:dev-worker", SenderID: sender.ID,
-				Recipient: "agent:peer", Body: "hello", BodySource: rulefacts.BodySourceEvaluatedInput,
-				SenderEnd: &sender, RecipientEnd: &recipAgent,
-			}, fixedConv, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
-			require.NoError(t, err)
+	variants := []struct {
+		name           string
+		convAgent      *rulefacts.ConversationInfo
+		convUser       *rulefacts.ConversationInfo
+		allowConvCount bool
+	}{
+		{name: "group_fixed", convAgent: groupConv, convUser: groupConv, allowConvCount: false},
+		{name: "direct_coupled_C5", convAgent: directConvAgent, convUser: directConvUser, allowConvCount: true},
+	}
 
-			fUser, err := rulefacts.FromMessage(rulefacts.MessageInput{
-				Type: msgType, Sender: "agent:dev-worker", SenderID: sender.ID,
-				Recipient: "user:peer", Body: "hello", BodySource: rulefacts.BodySourceEvaluatedInput,
-				SenderEnd: &sender, RecipientEnd: &recipUser,
-			}, fixedConv, rulefacts.DeliveryInfo{Surface: "agent_to_user", Via: "direct"})
-			require.NoError(t, err)
+	for _, v := range variants {
+		for _, msgType := range []string{messages.TypeInstruction, messages.TypeChat, messages.TypeReply} {
+			t.Run(v.name+"_type_"+msgType, func(t *testing.T) {
+				fAgent, err := rulefacts.FromMessage(rulefacts.MessageInput{
+					Type: msgType, Sender: "agent:dev-worker", SenderID: sender.ID,
+					Recipient: "agent:peer", Body: "hello", BodySource: rulefacts.BodySourceEvaluatedInput,
+					SenderEnd: &sender, RecipientEnd: &recipAgent,
+				}, v.convAgent, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
+				require.NoError(t, err)
 
-			outAgent := rulefacts.Project(fAgent, rulefacts.ScopePolicyOut).Map()
-			outUser := rulefacts.Project(fUser, rulefacts.ScopePolicyOut).Map()
-			assert.NotContains(t, outAgent, "recipient")
-			assert.NotContains(t, outUser, "recipient")
+				fUser, err := rulefacts.FromMessage(rulefacts.MessageInput{
+					Type: msgType, Sender: "agent:dev-worker", SenderID: sender.ID,
+					Recipient: "user:peer", Body: "hello", BodySource: rulefacts.BodySourceEvaluatedInput,
+					SenderEnd: &sender, RecipientEnd: &recipUser,
+				}, v.convUser, rulefacts.DeliveryInfo{Surface: "agent_to_user", Via: "direct"})
+				require.NoError(t, err)
 
-			allowed := map[string]bool{
-				"delivery.surface": true,
-				"delivery.via":     true,
-			}
-			if msgType == messages.TypeReply {
-				allowed["message.intent"] = true
-			}
-			for _, p := range diffPaths(flattenLeafPaths(t, outAgent), flattenLeafPaths(t, outUser)) {
-				assert.Truef(t, allowed[p], "type=%s: unexpected differing path %q in policy_out when varying recipient kind (allowed: %v)", msgType, p, allowed)
-			}
-		})
+				outAgent := rulefacts.Project(fAgent, rulefacts.ScopePolicyOut).Map()
+				outUser := rulefacts.Project(fUser, rulefacts.ScopePolicyOut).Map()
+				assert.NotContains(t, outAgent, "recipient")
+				assert.NotContains(t, outUser, "recipient")
+
+				allowed := map[string]bool{
+					"delivery.surface": true,
+					"delivery.via":     true,
+				}
+				if msgType == messages.TypeReply {
+					allowed["message.intent"] = true
+				}
+				if v.allowConvCount {
+					// C5: direct conversations only allow conversation.{agent,user}_count to vary.
+					allowed["conversation.agent_count"] = true
+					allowed["conversation.user_count"] = true
+				}
+				for _, p := range diffPaths(flattenLeafPaths(t, outAgent), flattenLeafPaths(t, outUser)) {
+					assert.Truef(t, allowed[p], "variant=%s type=%s: unexpected differing path %q in policy_out when varying recipient kind (allowed: %v)", v.name, msgType, p, allowed)
+				}
+			})
+		}
 	}
 }
 
-// TestProject_SenderKindVariation_In_C3 verifies joint ruling C3 for policy_in:
-// varying ONLY the sender kind (agent <-> user, with realistic hub delivery
-// path for each) may differ ONLY on the exact allow-list {delivery.surface,
-// delivery.via, message.intent (only when reply)}, and sender.* is absent in
-// both variants.
+// TestProject_SenderKindVariation_In_C3 verifies joint rulings C3 (updated
+// 20:57Z) and C5 (working-copy §0a) for policy_in:
+//   - Group conversation (fixed-conversation variant): varying ONLY the sender
+//     kind (agent <-> user) may differ ONLY on {delivery.surface, delivery.via,
+//     message.origin}. conversation.agent_count and conversation.user_count are
+//     NOT allow-listed.
+//   - Direct conversation (C5 coupled variant): re-deriving conversation.ref,
+//     conversation.id, conversation.thread_id, conversation.agent_count, and
+//     conversation.user_count from the varied sender end, policy_in may differ
+//     ONLY on {delivery.surface, delivery.via, message.origin,
+//     conversation.agent_count, conversation.user_count}.
+//
+// sender.* is absent in all variants.
 func TestProject_SenderKindVariation_In_C3(t *testing.T) {
 	recipient := rulefacts.EndFromAgentWithLookup(
 		rulefacts.AgentInput{
@@ -636,43 +684,78 @@ func TestProject_SenderKindVariation_In_C3(t *testing.T) {
 	senderUser := rulefacts.EndFromUser(rulefacts.UserInput{
 		ID: "sender-1", Slug: "peer", DisplayName: "Peer", ProjectID: "proj-A",
 	})
-	fixedConv := rulefacts.ConversationInfo{
-		Ref: "dm:fixed", ID: "conv-fixed", Kind: "direct", Surface: "native", ProjectID: "proj-A", AgentCount: 1, UserCount: 1,
+	groupConv := &rulefacts.ConversationInfo{
+		Ref: "group:proj-A:room-1", ID: "conv-group-1", Kind: "group", Surface: "native", ProjectID: "proj-A", AgentCount: 2, UserCount: 1,
+	}
+	directConvAgent := &rulefacts.ConversationInfo{
+		Ref:        "dm:agent:" + senderAgent.ID + ":agent:" + recipient.ID,
+		ID:         "conv-dm-aa",
+		Kind:       "direct",
+		Surface:    "native",
+		ThreadID:   "dm:agent:" + senderAgent.ID + ":agent:" + recipient.ID,
+		AgentCount: 2,
+		UserCount:  0,
+	}
+	directConvUser := &rulefacts.ConversationInfo{
+		Ref:        "dm:user:" + senderUser.ID + ":agent:" + recipient.ID,
+		ID:         "conv-dm-ua",
+		Kind:       "direct",
+		Surface:    "native",
+		ThreadID:   "dm:user:" + senderUser.ID + ":agent:" + recipient.ID,
+		AgentCount: 1,
+		UserCount:  1,
 	}
 
-	for _, msgType := range []string{messages.TypeInstruction, messages.TypeReply} {
-		t.Run("type_"+msgType, func(t *testing.T) {
-			fAgent, err := rulefacts.FromMessage(rulefacts.MessageInput{
-				Type: msgType, Sender: "agent:peer", SenderID: senderAgent.ID,
-				Recipient: "agent:dev-worker", Body: "hello", BodySource: rulefacts.BodySourceEvaluatedInput,
-				SenderEnd: &senderAgent, RecipientEnd: &recipient,
-			}, fixedConv, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
-			require.NoError(t, err)
+	variants := []struct {
+		name           string
+		convAgent      *rulefacts.ConversationInfo
+		convUser       *rulefacts.ConversationInfo
+		allowConvCount bool
+	}{
+		{name: "group_fixed", convAgent: groupConv, convUser: groupConv, allowConvCount: false},
+		{name: "direct_coupled_C5", convAgent: directConvAgent, convUser: directConvUser, allowConvCount: true},
+	}
 
-			fUser, err := rulefacts.FromMessage(rulefacts.MessageInput{
-				Type: msgType, Sender: "user:peer", SenderID: senderUser.ID,
-				Recipient: "agent:dev-worker", Body: "hello", BodySource: rulefacts.BodySourceEvaluatedInput,
-				SenderEnd: &senderUser, RecipientEnd: &recipient,
-			}, fixedConv, rulefacts.DeliveryInfo{Surface: "web_chat", Via: "explicit"})
-			require.NoError(t, err)
+	for _, v := range variants {
+		for _, msgType := range []string{messages.TypeInstruction, messages.TypeReply} {
+			t.Run(v.name+"_type_"+msgType, func(t *testing.T) {
+				fAgent, err := rulefacts.FromMessage(rulefacts.MessageInput{
+					Type: msgType, Sender: "agent:peer", SenderID: senderAgent.ID,
+					Recipient: "agent:dev-worker", Body: "hello", BodySource: rulefacts.BodySourceEvaluatedInput,
+					SenderEnd: &senderAgent, RecipientEnd: &recipient,
+				}, v.convAgent, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
+				require.NoError(t, err)
 
-			inAgent := rulefacts.Project(fAgent, rulefacts.ScopePolicyIn).Map()
-			inUser := rulefacts.Project(fUser, rulefacts.ScopePolicyIn).Map()
-			assert.NotContains(t, inAgent, "sender")
-			assert.NotContains(t, inUser, "sender")
+				fUser, err := rulefacts.FromMessage(rulefacts.MessageInput{
+					Type: msgType, Sender: "user:peer", SenderID: senderUser.ID,
+					Recipient: "agent:dev-worker", Body: "hello", BodySource: rulefacts.BodySourceEvaluatedInput,
+					SenderEnd: &senderUser, RecipientEnd: &recipient,
+				}, v.convUser, rulefacts.DeliveryInfo{Surface: "web_chat", Via: "explicit"})
+				require.NoError(t, err)
 
-			// R-2 / updated C3 (20:57Z): policy_in allow-list tightened to
-			// {delivery.surface, delivery.via, message.origin} — message.intent
-			// cannot vary when the recipient is held fixed.
-			allowed := map[string]bool{
-				"delivery.surface": true,
-				"delivery.via":     true,
-				"message.origin":   true,
-			}
-			for _, p := range diffPaths(flattenLeafPaths(t, inAgent), flattenLeafPaths(t, inUser)) {
-				assert.Truef(t, allowed[p], "type=%s: unexpected differing path %q in policy_in when varying sender kind (allowed: %v)", msgType, p, allowed)
-			}
-		})
+				inAgent := rulefacts.Project(fAgent, rulefacts.ScopePolicyIn).Map()
+				inUser := rulefacts.Project(fUser, rulefacts.ScopePolicyIn).Map()
+				assert.NotContains(t, inAgent, "sender")
+				assert.NotContains(t, inUser, "sender")
+
+				// R-2 / updated C3 (20:57Z): policy_in allow-list tightened to
+				// {delivery.surface, delivery.via, message.origin} — message.intent
+				// cannot vary when the recipient is held fixed.
+				allowed := map[string]bool{
+					"delivery.surface": true,
+					"delivery.via":     true,
+					"message.origin":   true,
+				}
+				if v.allowConvCount {
+					// C5: direct conversations only allow conversation.{agent,user}_count to vary.
+					allowed["conversation.agent_count"] = true
+					allowed["conversation.user_count"] = true
+				}
+				for _, p := range diffPaths(flattenLeafPaths(t, inAgent), flattenLeafPaths(t, inUser)) {
+					assert.Truef(t, allowed[p], "variant=%s type=%s: unexpected differing path %q in policy_in when varying sender kind (allowed: %v)", v.name, msgType, p, allowed)
+				}
+			})
+		}
 	}
 }
 
@@ -725,7 +808,7 @@ func TestProject_SenderInvariance_In(t *testing.T) {
 	)
 
 	t.Run("group_constant_conversation", func(t *testing.T) {
-		fixedGroupConv := rulefacts.ConversationInfo{
+		fixedGroupConv := &rulefacts.ConversationInfo{
 			Ref:        "conv-group-1",
 			ID:         "conv-group-1",
 			Kind:       "group",
@@ -778,7 +861,7 @@ func TestProject_SenderInvariance_In(t *testing.T) {
 					SenderEnd:    s,
 					RecipientEnd: &recipient,
 				},
-				rulefacts.ConversationInfo{
+				&rulefacts.ConversationInfo{
 					Ref:        dmKey,
 					ID:         "conv-dm-" + s.ID,
 					Kind:       "direct",
@@ -842,7 +925,7 @@ func TestProject_SameEndProvenanceKeptWhenEqualToOppositeEnd(t *testing.T) {
 			SenderEnd:    &sender,
 			RecipientEnd: &recipient,
 		},
-		rulefacts.ConversationInfo{
+		&rulefacts.ConversationInfo{
 			Ref:       "dm:agent:agent-uuid-1:user:" + creatorUserID,
 			ID:        "conv-dm-1",
 			Kind:      "direct",
@@ -1014,9 +1097,10 @@ func TestFromMessage_AllLegacyTypesParityWithMapLegacyEnvelope(t *testing.T) {
 				Broadcasted: tc.msg.Broadcasted,
 				Status:      tc.msg.Status,
 				Body:        tc.msg.Msg,
+				BodySource:  rulefacts.BodySourcePersisted,
 				Metadata:    tc.msg.Metadata,
 				EventJSON:   tc.msg.Event,
-			}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+			}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 			require.NoError(t, err)
 
 			assert.Equal(t, rulefacts.MessageKind(mapped.Kind), got.Message.Kind)
@@ -1053,10 +1137,11 @@ func TestProject_BodyTruncationUTF8Safe(t *testing.T) {
 		rawBody := prefix + "🚀tail"
 
 		facts, err := rulefacts.FromMessage(rulefacts.MessageInput{
-			Type:   messages.TypeInstruction,
-			Sender: "agent:dev",
-			Body:   rawBody,
-		}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_to_user"})
+			Type:       messages.TypeInstruction,
+			Sender:     "agent:dev",
+			Body:       rawBody,
+			BodySource: rulefacts.BodySourceEvaluatedInput,
+		}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_to_user", Via: "direct"})
 		require.NoError(t, err)
 
 		act := rulefacts.Project(facts, rulefacts.ScopePolicyOut)
@@ -1076,10 +1161,11 @@ func TestProject_BodyTruncationUTF8Safe(t *testing.T) {
 		require.Equal(t, rulefacts.MaxBodyBytes+1, len(rawBody))
 
 		facts, err := rulefacts.FromMessage(rulefacts.MessageInput{
-			Type:   messages.TypeInstruction,
-			Sender: "agent:dev",
-			Body:   rawBody,
-		}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_to_user"})
+			Type:       messages.TypeInstruction,
+			Sender:     "agent:dev",
+			Body:       rawBody,
+			BodySource: rulefacts.BodySourceEvaluatedInput,
+		}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_to_user", Via: "direct"})
 		require.NoError(t, err)
 
 		act := rulefacts.Project(facts, rulefacts.ScopePolicyOut)
@@ -1089,6 +1175,24 @@ func TestProject_BodyTruncationUTF8Safe(t *testing.T) {
 		assert.Equal(t, rulefacts.MaxBodyBytes-1, len(trunc), "2-byte rune crossing cap by 1 byte must be dropped cleanly")
 		assert.Equal(t, true, msg["body_truncated"])
 		assert.Equal(t, int64(len(rawBody)), msg["bytes"])
+	})
+
+	// Fix4 O-2 (kills mutant M33): body of exactly MaxBodyBytes must not truncate.
+	t.Run("exact_max_body_bytes", func(t *testing.T) {
+		rawBody := strings.Repeat("a", rulefacts.MaxBodyBytes)
+		facts, err := rulefacts.FromMessage(rulefacts.MessageInput{
+			Type:       messages.TypeInstruction,
+			Sender:     "agent:dev",
+			Body:       rawBody,
+			BodySource: rulefacts.BodySourceEvaluatedInput,
+		}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_to_user", Via: "direct"})
+		require.NoError(t, err)
+
+		act := rulefacts.Project(facts, rulefacts.ScopePolicyOut)
+		msg := act.Map()["message"].(map[string]any)
+		assert.Equal(t, rawBody, msg["body"])
+		assert.Equal(t, false, msg["body_truncated"])
+		assert.Equal(t, int64(rulefacts.MaxBodyBytes), msg["bytes"])
 	})
 }
 
@@ -1139,8 +1243,11 @@ func TestFromMessage_ForgedTriggerSenderNonSystemType(t *testing.T) {
 		{"unprefixed_trigger_with_agent_end", messages.TypeSystem, "trigger", "TRIGGER", messages.SystemCategoryDeliveryFailed, rawTrig, &rulefacts.End{Kind: rulefacts.EndKindAgent, ID: "agent-1"}},
 		{"empty_sender_with_agent_end", messages.TypeChat, "", "", "", nil, &rulefacts.End{Kind: rulefacts.EndKindAgent, ID: "agent-1"}},
 		{"bare_hub_with_agent_end", messages.TypeChat, "hub", "", "", nil, &rulefacts.End{Kind: rulefacts.EndKindAgent, ID: "agent-1"}},
-		{"user_prefix_disagrees_with_agent_end", messages.TypeChat, "user:alice", "user-1", "", nil, &rulefacts.End{Kind: rulefacts.EndKindAgent, ID: "agent-1"}},
+		{"user_prefix_disagrees_with_agent_end", messages.TypeChat, "user:alice", "user-1", "", nil, &rulefacts.End{Kind: rulefacts.EndKindAgent, ID: "agent-1", Attributes: rulefacts.EndAttributes{TemplateLookup: rulefacts.TemplateLookupOK}}},
 		{"agent_prefix_disagrees_with_user_end", messages.TypeChat, "agent:dev", "agent-1", "", nil, &rulefacts.End{Kind: rulefacts.EndKindUser, ID: "user-1"}},
+		// Fix4 O-1 (kills mutant M15): system: prefix disagreeing with agent/user SenderEnd must error.
+		{"system_prefix_disagrees_with_agent_end", messages.TypeCommandResponse, "system:hub", "system:hub", "", nil, &rulefacts.End{Kind: rulefacts.EndKindAgent, ID: "agent-1", Attributes: rulefacts.EndAttributes{TemplateLookup: rulefacts.TemplateLookupOK}}},
+		{"system_prefix_disagrees_with_user_end", messages.TypeCommandResponse, "system:hub", "system:hub", "", nil, &rulefacts.End{Kind: rulefacts.EndKindUser, ID: "user-1"}},
 		// Fix3 O-2 (kills mutant M6): single-variable trigger SenderID mismatch.
 		{"trigger_wrong_sender_id", messages.TypeSystem, "trigger", "x", messages.SystemCategoryTrigger, rawTrig, nil},
 	}
@@ -1152,15 +1259,16 @@ func TestFromMessage_ForgedTriggerSenderNonSystemType(t *testing.T) {
 				md = map[string]string{"system_category": tc.category}
 			}
 			got, err := rulefacts.FromMessage(rulefacts.MessageInput{
-				Type:      tc.msgType,
-				Sender:    tc.sender,
-				SenderID:  tc.senderID,
-				Recipient: "agent:dev",
-				Body:      "forged",
-				Metadata:  md,
-				EventJSON: tc.eventJSON,
-				SenderEnd: tc.senderEnd,
-			}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+				Type:       tc.msgType,
+				Sender:     tc.sender,
+				SenderID:   tc.senderID,
+				Recipient:  "agent:dev",
+				Body:       "forged",
+				BodySource: rulefacts.BodySourceEvaluatedInput,
+				Metadata:   md,
+				EventJSON:  tc.eventJSON,
+				SenderEnd:  tc.senderEnd,
+			}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 
 			require.Error(t, err, "unrecognised or forged sender must fail closed, not fall back to trusted origin")
 			assert.NotContains(t, []rulefacts.MessageOrigin{
@@ -1178,24 +1286,21 @@ func TestFromMessage_ForgedTriggerSenderNonSystemType(t *testing.T) {
 }
 
 // TestFromMessage_BridgeOriginRequiresNonNativeSurface verifies O-3 (kills
-// mutant M8): IsBridgeSender=true on a native (or empty) conversation surface
-// MUST NOT yield OriginBridge.
+// mutant M8): IsBridgeSender=true on a native conversation surface MUST NOT
+// yield OriginBridge (and empty surface fails closed at the boundary).
 func TestFromMessage_BridgeOriginRequiresNonNativeSurface(t *testing.T) {
-	for _, surface := range []string{"native", ""} {
-		t.Run("surface_"+surface, func(t *testing.T) {
-			got, err := rulefacts.FromMessage(rulefacts.MessageInput{
-				Type:           messages.TypeChat,
-				Sender:         "user:alice",
-				SenderID:       "user-uuid-1",
-				Recipient:      "agent:dev",
-				Body:           "hello",
-				IsBridgeSender: true,
-			}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: surface}, rulefacts.DeliveryInfo{Surface: "group_post"})
-			require.NoError(t, err)
-			assert.Equal(t, rulefacts.OriginUser, got.Message.Origin)
-			assert.NotEqual(t, rulefacts.OriginBridge, got.Message.Origin)
-		})
-	}
+	got, err := rulefacts.FromMessage(rulefacts.MessageInput{
+		Type:           messages.TypeChat,
+		Sender:         "user:alice",
+		SenderID:       "user-uuid-1",
+		Recipient:      "agent:dev",
+		Body:           "hello",
+		BodySource:     rulefacts.BodySourceEvaluatedInput,
+		IsBridgeSender: true,
+	}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "group_post", Via: "explicit"})
+	require.NoError(t, err)
+	assert.Equal(t, rulefacts.OriginUser, got.Message.Origin)
+	assert.NotEqual(t, rulefacts.OriginBridge, got.Message.Origin)
 }
 
 // TestFromMessage_SchedulerCategoryGuardParity verifies O-3 (kills mutant M15):
@@ -1235,13 +1340,14 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 
 	// 1. Without SenderEnd, bare Sender="scheduler" with wrong category fails closed (R-1 + M15).
 	_, err = rulefacts.FromMessage(rulefacts.MessageInput{
-		Type:      legacy.Type,
-		Sender:    legacy.Sender,
-		SenderID:  legacy.SenderID,
-		Recipient: legacy.Recipient,
-		Metadata:  legacy.Metadata,
-		EventJSON: legacy.Event,
-	}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+		Type:       legacy.Type,
+		Sender:     legacy.Sender,
+		SenderID:   legacy.SenderID,
+		Recipient:  legacy.Recipient,
+		BodySource: rulefacts.BodySourceEvaluatedInput,
+		Metadata:   legacy.Metadata,
+		EventJSON:  legacy.Event,
+	}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 	require.Error(t, err)
 
 	// 2. Fix3 O-1: even with an agent SenderEnd, unprefixed Sender="scheduler"
@@ -1253,14 +1359,15 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 		func() (string, rulefacts.TemplateLookupStatus) { return "developer", rulefacts.TemplateLookupOK },
 	)
 	_, err = rulefacts.FromMessage(rulefacts.MessageInput{
-		Type:      legacy.Type,
-		Sender:    legacy.Sender,
-		SenderID:  legacy.SenderID,
-		Recipient: legacy.Recipient,
-		Metadata:  legacy.Metadata,
-		EventJSON: legacy.Event,
-		SenderEnd: &agentEnd,
-	}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+		Type:       legacy.Type,
+		Sender:     legacy.Sender,
+		SenderID:   legacy.SenderID,
+		Recipient:  legacy.Recipient,
+		BodySource: rulefacts.BodySourceEvaluatedInput,
+		Metadata:   legacy.Metadata,
+		EventJSON:  legacy.Event,
+		SenderEnd:  &agentEnd,
+	}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 	require.Error(t, err, "unprefixed Sender=scheduler failing guard must error even with SenderEnd")
 
 	// 3. O-1 (kills mutant M1c): single-variable SenderID mismatch —
@@ -1282,13 +1389,14 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 	assert.Nil(t, mappedBadID.Event.Schedule, "MapLegacyEnvelope must ignore schedule.fired EventJSON when SenderID != SCHEDULER")
 
 	_, err = rulefacts.FromMessage(rulefacts.MessageInput{
-		Type:      legacyBadID.Type,
-		Sender:    legacyBadID.Sender,
-		SenderID:  legacyBadID.SenderID,
-		Recipient: legacyBadID.Recipient,
-		Metadata:  legacyBadID.Metadata,
-		EventJSON: legacyBadID.Event,
-	}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+		Type:       legacyBadID.Type,
+		Sender:     legacyBadID.Sender,
+		SenderID:   legacyBadID.SenderID,
+		Recipient:  legacyBadID.Recipient,
+		BodySource: rulefacts.BodySourceEvaluatedInput,
+		Metadata:   legacyBadID.Metadata,
+		EventJSON:  legacyBadID.Event,
+	}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 	require.Error(t, err, "Sender=scheduler with wrong SenderID must fail closed")
 
 	// 4. Fix3 O-2 (kills mutant M6): single-variable trigger SenderID mismatch —
@@ -1316,13 +1424,14 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 	assert.Nil(t, mappedTrigBadID.Event.Trigger, "MapLegacyEnvelope must ignore trigger EventJSON when SenderID != TRIGGER")
 
 	gotTrigBadID, err := rulefacts.FromMessage(rulefacts.MessageInput{
-		Type:      legacyTrigBadID.Type,
-		Sender:    legacyTrigBadID.Sender,
-		SenderID:  legacyTrigBadID.SenderID,
-		Recipient: legacyTrigBadID.Recipient,
-		Metadata:  legacyTrigBadID.Metadata,
-		EventJSON: legacyTrigBadID.Event,
-	}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+		Type:       legacyTrigBadID.Type,
+		Sender:     legacyTrigBadID.Sender,
+		SenderID:   legacyTrigBadID.SenderID,
+		Recipient:  legacyTrigBadID.Recipient,
+		BodySource: rulefacts.BodySourceEvaluatedInput,
+		Metadata:   legacyTrigBadID.Metadata,
+		EventJSON:  legacyTrigBadID.Event,
+	}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 	require.Error(t, err, "Sender=trigger with wrong SenderID must fail closed")
 	assert.NotEqual(t, rulefacts.OriginTrigger, gotTrigBadID.Message.Origin)
 
@@ -1355,13 +1464,14 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 	assert.Nil(t, mappedSchedTrig.Event.Schedule)
 
 	gotSchedTrig, err := rulefacts.FromMessage(rulefacts.MessageInput{
-		Type:      legacySchedTrig.Type,
-		Sender:    legacySchedTrig.Sender,
-		SenderID:  legacySchedTrig.SenderID,
-		Recipient: legacySchedTrig.Recipient,
-		Metadata:  legacySchedTrig.Metadata,
-		EventJSON: legacySchedTrig.Event,
-	}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+		Type:       legacySchedTrig.Type,
+		Sender:     legacySchedTrig.Sender,
+		SenderID:   legacySchedTrig.SenderID,
+		Recipient:  legacySchedTrig.Recipient,
+		BodySource: rulefacts.BodySourceEvaluatedInput,
+		Metadata:   legacySchedTrig.Metadata,
+		EventJSON:  legacySchedTrig.Event,
+	}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 	require.NoError(t, err)
 	assert.Equal(t, rulefacts.OriginScheduler, gotSchedTrig.Message.Origin)
 	require.NotNil(t, gotSchedTrig.Message.Event)
@@ -1415,7 +1525,11 @@ func TestProject_AllEmittedPathsMatchSchema(t *testing.T) {
 	}
 
 	for _, tc := range goldenFixtureCases(t) {
-		facts, err := rulefacts.FromMessage(tc.input, tc.conv, tc.deliv)
+		in := tc.input
+		if in.BodySource == "" {
+			in.BodySource = rulefacts.BodySourcePersisted
+		}
+		facts, err := rulefacts.FromMessage(in, tc.conv, tc.deliv)
 		require.NoError(t, err, "fixture %s", tc.name)
 		for _, sc := range rulefacts.AllScopes {
 			m := rulefacts.Project(facts, sc).Map()
@@ -1436,13 +1550,14 @@ func TestProject_AllEmittedPathsMatchSchema(t *testing.T) {
 // emitted in any projected CEL activation map.
 func TestProject_UnmentionedAgentSlugsContentOnly(t *testing.T) {
 	facts, err := rulefacts.FromMessage(
-		rulefacts.MessageInput{Type: messages.TypeChat, Sender: "user:alice", Body: "hi"},
-		rulefacts.ConversationInfo{
+		rulefacts.MessageInput{Type: messages.TypeChat, Sender: "user:alice", Body: "hi", BodySource: rulefacts.BodySourceEvaluatedInput},
+		&rulefacts.ConversationInfo{
 			Kind:                  "group",
 			ID:                    "conv-1",
+			Surface:               "native",
 			UnmentionedAgentSlugs: []string{"lead", "reviewer"},
 		},
-		rulefacts.DeliveryInfo{Surface: "group_post"},
+		rulefacts.DeliveryInfo{Surface: "group_post", Via: "explicit"},
 	)
 	require.NoError(t, err)
 
@@ -1475,13 +1590,14 @@ func TestProject_ScheduleFireAtIsTimestamp(t *testing.T) {
 	require.NoError(t, err)
 
 	facts, err := rulefacts.FromMessage(rulefacts.MessageInput{
-		Type:      messages.TypeSystem,
-		Sender:    "scheduler",
-		SenderID:  "SCHEDULER",
-		Recipient: "agent:dev",
-		Metadata:  map[string]string{"system_category": messages.SystemCategoryScheduler},
-		EventJSON: rawSched,
-	}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+		Type:       messages.TypeSystem,
+		Sender:     "scheduler",
+		SenderID:   "SCHEDULER",
+		Recipient:  "agent:dev",
+		BodySource: rulefacts.BodySourcePersisted,
+		Metadata:   map[string]string{"system_category": messages.SystemCategoryScheduler},
+		EventJSON:  rawSched,
+	}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 	require.NoError(t, err)
 	require.NotNil(t, facts.Message.Event.Schedule)
 	assert.True(t, facts.Message.Event.Schedule.FireAt.Equal(ts))
@@ -1514,12 +1630,13 @@ func TestActivation_MapDeepCopyImmutable(t *testing.T) {
 		func() (string, rulefacts.TemplateLookupStatus) { return "developer", rulefacts.TemplateLookupOK },
 	)
 	facts, err := rulefacts.FromMessage(rulefacts.MessageInput{
-		Type:      messages.TypeInstruction,
-		Sender:    "agent:dev",
-		Body:      "hello",
-		SenderEnd: &sender,
-		Mentions:  rulefacts.MentionsFacts{AgentIDs: []string{"a-2"}},
-	}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+		Type:       messages.TypeInstruction,
+		Sender:     "agent:dev",
+		Body:       "hello",
+		BodySource: rulefacts.BodySourceEvaluatedInput,
+		SenderEnd:  &sender,
+		Mentions:   rulefacts.MentionsFacts{AgentIDs: []string{"a-2"}},
+	}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 	require.NoError(t, err)
 
 	act := rulefacts.Project(facts, rulefacts.ScopePolicyA2A)

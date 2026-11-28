@@ -16,7 +16,6 @@ package rulefacts
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -75,11 +74,24 @@ type MessageInput struct {
 }
 
 // ConversationInfo carries already-loaded conversation metadata for FromMessage.
+//
+// C4 (working copy §0a): pass nil to FromMessage for notification-style
+// deliveries with no conversation row; the conversation block is then omitted
+// in every scope. When non-nil, Kind MUST be a closed ent enum value ("direct"
+// | "group") and Surface MUST be a closed ent surface enum value; empty or
+// unknown values return an error.
+//
+// ProjectID invariant (A2/F-1): callers MUST populate ProjectID from the
+// CONVERSATION row, NEVER from the message row. Direct-message conversations
+// are global (empty ProjectID); on agent-to-agent DMs the message row can carry
+// the target's project ID, which would recreate the A2 cross_project leak.
 type ConversationInfo struct {
-	Ref                   string
-	ID                    string
-	Kind                  string // "direct" | "group"
-	Surface               string // "native" | "discord" | "slack" | "telegram" | "gchat" | "teams"
+	Ref string
+	ID  string
+	// Kind is a closed enum ("direct" | "group", matching pkg/ent/schema/conversation.go).
+	// rulefacts performs no normalisation or case folding; mapping hub spellings is the hub adapter's job (R2/R4).
+	Kind                  string
+	Surface               string // closed enum: "native" | "discord" | "slack" | "telegram" | "gchat" | "teams"
 	ProjectID             string
 	ThreadID              string
 	AgentCount            int
@@ -91,8 +103,8 @@ type ConversationInfo struct {
 
 // DeliveryInfo carries delivery routing metadata for FromMessage.
 type DeliveryInfo struct {
-	Surface      string
-	Via          string
+	Surface      string // closed enum: agent_to_user | agent_to_conversation | agent_dm | group_post | group_set | mention_fanout | mention_delivery | web_chat | broadcast
+	Via          string // closed enum: explicit | body-mention | default-agent | direct
 	Copy         bool
 	CrossProject bool
 	Delegated    bool
@@ -214,16 +226,162 @@ func TruncateBodyUTF8(body string, maxBytes int) (string, int, bool) {
 	return body[:end], origBytes, true
 }
 
+// Closed-enum validation tables (contract v1 §3.1, §3.2, §3.2a, §3.3b).
+var (
+	validMessageTypes = map[string]bool{
+		"instruction":       true,
+		"input-needed":      true,
+		"state-change":      true,
+		"assistant-reply":   true,
+		"group-set":         true,
+		"mention":           true,
+		"system":            true,
+		"chat":              true,
+		"reply":             true,
+		"decision-prompt":   true,
+		"decision-response": true,
+		"secret-request":    true,
+		"secret-response":   true,
+		"command-request":   true,
+		"command-response":  true,
+	}
+
+	validConversationKinds = map[string]bool{
+		"direct": true,
+		"group":  true,
+	}
+
+	validConversationSurfaces = map[string]bool{
+		"native":   true,
+		"discord":  true,
+		"slack":    true,
+		"telegram": true,
+		"gchat":    true,
+		"teams":    true,
+	}
+
+	validDeliverySurfaces = map[string]bool{
+		"agent_to_user":         true,
+		"agent_to_conversation": true,
+		"agent_dm":              true,
+		"group_post":            true,
+		"group_set":             true,
+		"mention_fanout":        true,
+		"mention_delivery":      true,
+		"web_chat":              true,
+		"broadcast":             true,
+	}
+
+	validDeliveryVias = map[string]bool{
+		"explicit":      true,
+		"body-mention":  true,
+		"default-agent": true,
+		"direct":        true,
+	}
+
+	validBodySources = map[BodySource]bool{
+		BodySourceEvaluatedInput: true,
+		BodySourceCopyBody:       true,
+		BodySourcePersisted:      true,
+	}
+
+	validSystemCategories = map[string]bool{
+		"scheduler":            true,
+		"port-forward":         true,
+		"delivery-failed":      true,
+		"delivery-deferred":    true,
+		"delivery-unconfirmed": true,
+		"artifact-review":      true,
+		"trigger":              true,
+	}
+
+	validEndKinds = map[EndKind]bool{
+		EndKindAgent:        true,
+		EndKindUser:         true,
+		EndKindSystem:       true,
+		EndKindConversation: true,
+	}
+
+	validTemplateLookupStatuses = map[TemplateLookupStatus]bool{
+		TemplateLookupOK:       true,
+		TemplateLookupNotFound: true,
+		TemplateLookupError:    true,
+	}
+
+	validTextIntents = map[TextIntent]bool{
+		IntentInform:   true,
+		IntentRequest:  true,
+		IntentQuestion: true,
+	}
+
+	validInteractionKinds = map[InteractionKind]bool{
+		InteractionDecisionPrompt:   true,
+		InteractionDecisionResponse: true,
+		InteractionSecretRequest:    true,
+		InteractionSecretResponse:   true,
+		InteractionCommandRequest:   true,
+		InteractionCommandResponse:  true,
+	}
+)
+
+func validateEnd(label string, e *End) error {
+	if e == nil {
+		return nil
+	}
+	if !validEndKinds[e.Kind] {
+		return fmt.Errorf("rulefacts: %s.Kind %q is not a recognised end kind", label, e.Kind)
+	}
+	if e.Kind == EndKindAgent {
+		if !validTemplateLookupStatuses[e.Attributes.TemplateLookup] {
+			return fmt.Errorf("rulefacts: %s.Attributes.TemplateLookup %q is not a recognised template lookup status", label, e.Attributes.TemplateLookup)
+		}
+	} else if e.Attributes.TemplateLookup != "" && !validTemplateLookupStatuses[e.Attributes.TemplateLookup] {
+		return fmt.Errorf("rulefacts: %s.Attributes.TemplateLookup %q is not a recognised template lookup status", label, e.Attributes.TemplateLookup)
+	}
+	return nil
+}
+
 // FromMessage builds typed, unprojected Facts from an in-flight message
 // envelope and already-loaded conversation/delivery metadata (v1 §3.2, §4.1).
 //
-// It mirrors pkg/messaging.MapLegacyEnvelope's kind/intent/event mapping and
-// hub-minted sender guards so an agent-sent type=system message (or a non-system
-// message carrying Sender="trigger"/SenderID="TRIGGER") never yields
-// origin="trigger" or hub-stamped event sub-blocks.
-func FromMessage(in MessageInput, conv ConversationInfo, deliv DeliveryInfo) (Facts, error) {
-	if strings.TrimSpace(in.Type) == "" {
-		return Facts{}, errors.New("rulefacts: MessageInput.Type must not be empty")
+// It validates every closed-enum input at the boundary (failing closed on
+// unknown, empty, or mis-cased values, with no normalisation or case folding)
+// and mirrors pkg/messaging.MapLegacyEnvelope's kind/intent/event mapping and
+// hub-minted sender guards.
+//
+// C4 (working copy §0a) closed list of neutral fallbacks (absence):
+//   - conv == nil -> Facts.Conversation is nil (conversation block absent in every scope);
+//     a non-nil conv with empty or unknown Kind or Surface returns an error.
+//   - attributes.template -> absent when TemplateLookup != ok (§3.3b).
+//   - RecipientEnd == nil -> recipient absent (conversation posts).
+//   - MessageInput.ID / CreatedAt -> absent pre-persist.
+//   - Metadata["system_category"] -> empty when type != "system".
+func FromMessage(in MessageInput, conv *ConversationInfo, deliv DeliveryInfo) (Facts, error) {
+	if !validMessageTypes[in.Type] {
+		return Facts{}, fmt.Errorf("rulefacts: MessageInput.Type %q is not a recognised message type", in.Type)
+	}
+	if conv != nil {
+		if !validConversationKinds[conv.Kind] {
+			return Facts{}, fmt.Errorf("rulefacts: ConversationInfo.Kind %q must be \"direct\" or \"group\"", conv.Kind)
+		}
+		if !validConversationSurfaces[conv.Surface] {
+			return Facts{}, fmt.Errorf("rulefacts: ConversationInfo.Surface %q is not a recognised conversation surface", conv.Surface)
+		}
+	}
+	if !validDeliverySurfaces[deliv.Surface] {
+		return Facts{}, fmt.Errorf("rulefacts: DeliveryInfo.Surface %q is not a recognised delivery surface", deliv.Surface)
+	}
+	if !validDeliveryVias[deliv.Via] {
+		return Facts{}, fmt.Errorf("rulefacts: DeliveryInfo.Via %q is not a recognised delivery via", deliv.Via)
+	}
+	if !validBodySources[in.BodySource] {
+		return Facts{}, fmt.Errorf("rulefacts: MessageInput.BodySource %q is not a recognised body source", in.BodySource)
+	}
+	if err := validateEnd("SenderEnd", in.SenderEnd); err != nil {
+		return Facts{}, err
+	}
+	if err := validateEnd("RecipientEnd", in.RecipientEnd); err != nil {
+		return Facts{}, err
 	}
 
 	hasAddressee := in.Recipient != "" && !in.Broadcasted
@@ -231,13 +389,16 @@ func FromMessage(in MessageInput, conv ConversationInfo, deliv DeliveryInfo) (Fa
 	isHubScheduler := isHubMintedSchedulerSender(in)
 
 	// Neutralize forged system_category="trigger" from non-trigger senders
-	// (mirrors pkg/messaging/envelope_compat.go:212-215).
+	// (contract v1 §3.2, mirrors pkg/messaging/envelope_compat.go:212-215).
+	// Any other non-empty unknown system_category on type=="system" fails closed.
 	systemCategory := ""
 	if in.Metadata != nil {
 		systemCategory = in.Metadata["system_category"]
 	}
 	if strings.EqualFold(strings.TrimSpace(systemCategory), "trigger") && !isHubTrigger {
 		systemCategory = ""
+	} else if in.Type == "system" && systemCategory != "" && !validSystemCategories[systemCategory] {
+		return Facts{}, fmt.Errorf("rulefacts: Metadata[system_category] %q is not a recognised system category", systemCategory)
 	}
 
 	kind, intent, ev := mapLegacyType(in.Type, systemCategory, hasAddressee)
@@ -272,24 +433,18 @@ func FromMessage(in MessageInput, conv ConversationInfo, deliv DeliveryInfo) (Fa
 		}
 	}
 
-	origin, err := deriveOrigin(in, conv.Surface, isHubTrigger, isHubScheduler)
+	convSurface := ""
+	if conv != nil {
+		convSurface = conv.Surface
+	}
+	origin, err := deriveOrigin(in, convSurface, isHubTrigger, isHubScheduler)
 	if err != nil {
 		return Facts{}, err
 	}
 
-	// Body truncation & body_source.
+	// Body truncation & body_source (validated above).
 	truncBody, origBytes, wasTruncated := TruncateBodyUTF8(in.Body, MaxBodyBytes)
 	bodySource := in.BodySource
-	if bodySource == "" {
-		switch {
-		case in.ID != "":
-			bodySource = BodySourcePersisted
-		case deliv.Copy:
-			bodySource = BodySourceCopyBody
-		default:
-			bodySource = BodySourceEvaluatedInput
-		}
-	}
 
 	var interaction *InteractionFacts
 	if ik, ok := mapInteractionKind(in.Type); ok {
@@ -304,22 +459,33 @@ func FromMessage(in MessageInput, conv ConversationInfo, deliv DeliveryInfo) (Fa
 		sysFacts = &SystemFacts{Category: systemCategory}
 	}
 
-	convRef := conv.Ref
-	if convRef == "" && conv.Kind == "group" {
-		convRef = conv.ID
-	}
-	convSurface := conv.Surface
-	if convSurface == "" {
-		convSurface = "native"
-	}
-
-	agentCount := int64(conv.AgentCount)
-	if agentCount == 0 && len(conv.AgentParticipantIDs) > 0 {
-		agentCount = int64(len(conv.AgentParticipantIDs))
-	}
-	userCount := int64(conv.UserCount)
-	if userCount == 0 && len(conv.UserParticipantIDs) > 0 {
-		userCount = int64(len(conv.UserParticipantIDs))
+	var convFacts *ConversationFacts
+	if conv != nil {
+		convRef := conv.Ref
+		if convRef == "" && conv.Kind == "group" {
+			convRef = conv.ID
+		}
+		agentCount := int64(conv.AgentCount)
+		if agentCount == 0 && len(conv.AgentParticipantIDs) > 0 {
+			agentCount = int64(len(conv.AgentParticipantIDs))
+		}
+		userCount := int64(conv.UserCount)
+		if userCount == 0 && len(conv.UserParticipantIDs) > 0 {
+			userCount = int64(len(conv.UserParticipantIDs))
+		}
+		convFacts = &ConversationFacts{
+			Ref:                   convRef,
+			ID:                    conv.ID,
+			Kind:                  conv.Kind,
+			Surface:               conv.Surface,
+			ProjectID:             conv.ProjectID,
+			ThreadID:              conv.ThreadID,
+			AgentCount:            agentCount,
+			UserCount:             userCount,
+			AgentParticipantIDs:   slices.Clone(conv.AgentParticipantIDs),
+			UserParticipantIDs:    slices.Clone(conv.UserParticipantIDs),
+			UnmentionedAgentSlugs: slices.Clone(conv.UnmentionedAgentSlugs),
+		}
 	}
 
 	mentionAgentCount := in.Mentions.AgentCount
@@ -358,21 +524,9 @@ func FromMessage(in MessageInput, conv ConversationInfo, deliv DeliveryInfo) (Fa
 			Interaction:     interaction,
 			System:          sysFacts,
 		},
-		Sender:    cloneEnd(in.SenderEnd),
-		Recipient: cloneEnd(in.RecipientEnd),
-		Conversation: ConversationFacts{
-			Ref:                   convRef,
-			ID:                    conv.ID,
-			Kind:                  conv.Kind,
-			Surface:               convSurface,
-			ProjectID:             conv.ProjectID,
-			ThreadID:              conv.ThreadID,
-			AgentCount:            agentCount,
-			UserCount:             userCount,
-			AgentParticipantIDs:   slices.Clone(conv.AgentParticipantIDs),
-			UserParticipantIDs:    slices.Clone(conv.UserParticipantIDs),
-			UnmentionedAgentSlugs: slices.Clone(conv.UnmentionedAgentSlugs),
-		},
+		Sender:       cloneEnd(in.SenderEnd),
+		Recipient:    cloneEnd(in.RecipientEnd),
+		Conversation: convFacts,
 		Mentions: MentionsFacts{
 			AgentCount: mentionAgentCount,
 			UserCount:  mentionUserCount,

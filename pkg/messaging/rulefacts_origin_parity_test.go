@@ -54,31 +54,39 @@ func messagingModuleRoot(t *testing.T) string {
 func discoverSystemCategoriesForParity(t *testing.T) map[string]string {
 	t.Helper()
 	root := messagingModuleRoot(t)
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, filepath.Join(root, "pkg", "messages", "types.go"), nil, 0)
+	msgDir := filepath.Join(root, "pkg", "messages")
+	entries, err := os.ReadDir(msgDir)
 	require.NoError(t, err)
 
+	fset := token.NewFileSet()
 	found := make(map[string]string)
-	for _, decl := range f.Decls {
-		gd, ok := decl.(*ast.GenDecl)
-		if !ok || gd.Tok != token.CONST {
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") || strings.HasSuffix(ent.Name(), "_test.go") {
 			continue
 		}
-		for _, spec := range gd.Specs {
-			vs, ok := spec.(*ast.ValueSpec)
-			if !ok {
+		f, err := parser.ParseFile(fset, filepath.Join(msgDir, ent.Name()), nil, 0)
+		require.NoError(t, err)
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
 				continue
 			}
-			for i, name := range vs.Names {
-				if !strings.HasPrefix(name.Name, "SystemCategory") {
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
 					continue
 				}
-				require.Less(t, i, len(vs.Values))
-				bl, ok := vs.Values[i].(*ast.BasicLit)
-				require.Truef(t, ok && bl.Kind == token.STRING, "constant %s must be a string literal", name.Name)
-				val, err := strconv.Unquote(bl.Value)
-				require.NoError(t, err)
-				found[name.Name] = val
+				for i, name := range vs.Names {
+					if !strings.HasPrefix(name.Name, "SystemCategory") {
+						continue
+					}
+					require.Less(t, i, len(vs.Values))
+					bl, ok := vs.Values[i].(*ast.BasicLit)
+					require.Truef(t, ok && bl.Kind == token.STRING, "constant %s must be a string literal", name.Name)
+					val, err := strconv.Unquote(bl.Value)
+					require.NoError(t, err)
+					found[name.Name] = val
+				}
 			}
 		}
 	}
@@ -165,17 +173,18 @@ func TestRulefactsOriginParityWithMapLegacyEnvelope(t *testing.T) {
 			require.NoError(t, err)
 
 			facts, err := rulefacts.FromMessage(rulefacts.MessageInput{
-				ID:        "id-" + catVal,
-				CreatedAt: ts,
-				Type:      msg.Type,
-				Sender:    msg.Sender,
-				SenderID:  msg.SenderID,
-				Recipient: msg.Recipient,
-				Status:    msg.Status,
-				Body:      msg.Msg,
-				Metadata:  msg.Metadata,
-				EventJSON: msg.Event,
-			}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+				ID:         "id-" + catVal,
+				CreatedAt:  ts,
+				Type:       msg.Type,
+				Sender:     msg.Sender,
+				SenderID:   msg.SenderID,
+				Recipient:  msg.Recipient,
+				Status:     msg.Status,
+				Body:       msg.Msg,
+				BodySource: rulefacts.BodySourcePersisted,
+				Metadata:   msg.Metadata,
+				EventJSON:  msg.Event,
+			}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 			require.NoError(t, err)
 
 			assert.Equal(t, wantOrigin, facts.Message.Origin)
@@ -258,6 +267,36 @@ func TestRulefactsOriginParityWithMapLegacyEnvelope(t *testing.T) {
 			wantFromPrefix: "user:",
 		},
 		{
+			name: "user_decision_response",
+			msg: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: ts.Format(time.RFC3339),
+				Sender:    "user:alice@example.com",
+				SenderID:  "user-uuid-1",
+				Recipient: "agent:dev",
+				Msg:       "Selected Staging",
+				Type:      messages.TypeDecisionResponse,
+			},
+			surface:        "native",
+			wantOrigin:     rulefacts.OriginUser,
+			wantFromPrefix: "user:",
+		},
+		{
+			name: "user_unknown_fallback",
+			msg: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: ts.Format(time.RFC3339),
+				Sender:    "user:unknown",
+				SenderID:  "",
+				Recipient: "agent:dev",
+				Msg:       "Unattributed",
+				Type:      messages.TypeChat,
+			},
+			surface:        "native",
+			wantOrigin:     rulefacts.OriginUser,
+			wantFromPrefix: "user:",
+		},
+		{
 			name:           "bridge_sender",
 			msg:            messages.NewMention("user:slack-u1", "agent:dev", "hi @dev", "conv-slack"),
 			surface:        "slack",
@@ -280,9 +319,10 @@ func TestRulefactsOriginParityWithMapLegacyEnvelope(t *testing.T) {
 				SenderID:       tc.msg.SenderID,
 				Recipient:      tc.msg.Recipient,
 				Body:           tc.msg.Msg,
+				BodySource:     rulefacts.BodySourcePersisted,
 				Metadata:       tc.msg.Metadata,
 				IsBridgeSender: tc.isBridgeSender,
-			}, rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: tc.surface}, rulefacts.DeliveryInfo{Surface: "agent_dm"})
+			}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: tc.surface}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.wantOrigin, facts.Message.Origin)
