@@ -21,6 +21,17 @@
 // Harbor's Claude Code adapter (harbor-framework/harbor, Apache-2.0,
 // src/harbor/agents/installed/claude_code.py @ harbor==0.27.0), adapted to
 // bounded-memory streaming and Scion's exclusive token + usage_records contract.
+//
+// Bounded-memory trade-offs:
+//   - Streaming usage deduplication keeps a FIFO window of maxRecentUsageKeys
+//     (256) distinct base keys (message.id + requestId) and emits each entry
+//     upon eviction (or at EOF). Claude Code emits streaming chunks for a
+//     single API call consecutively, so 256 distinct API calls comfortably
+//     covers late or out-of-order chunks while keeping memory O(1). Chunks for
+//     the same message arriving more than 256 API calls apart would not merge.
+//   - Event UUID deduplication and completed tool_call tracking each use a
+//     bounded FIFO ring set of 4096 entries so retained heap stays O(1) on
+//     multi-hundred-MB transcripts.
 package claude
 
 import (
@@ -34,6 +45,7 @@ import (
 	"math"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -54,10 +66,38 @@ const (
 	// memory at once so streaming RSS stays bounded even on pathological logs.
 	maxOpenTurns = 64
 
+	// maxRecentUsageKeys bounds the FIFO deduplication window for distinct
+	// (message.id, requestId) base keys before emitting finalized usage records.
+	// Must be > maxOpenTurns so an open turn's usage entry is still present
+	// when the turn flushes.
+	maxRecentUsageKeys = 256
+
+	// maxSeenUUIDs and maxCompletedCalls bound the FIFO dedupe ring buffers so
+	// memory stays O(1) regardless of transcript length.
+	maxSeenUUIDs      = 4096
+	maxCompletedCalls = 4096
+
+	// maxFieldTextBytes caps individual text/observation fields before encoding
+	// so typical steps stay far below telemetrycontract.MaxNormalizerLineBytes.
+	maxFieldTextBytes = 256 << 10 // 256 KiB
+
+	// maxStepLinePayloadBytes leaves headroom for the outer atif_step JSONL
+	// envelope (`{"type":"atif_step","session_id":"...","step":...}\n`) so
+	// every emitted line stays <= telemetrycontract.MaxNormalizerLineBytes.
+	maxStepLinePayloadBytes = telemetrycontract.MaxNormalizerLineBytes - 4096
+
 	// syntheticModel is Claude Code's placeholder model name for non-LLM
 	// synthetic messages, which must be dropped.
 	syntheticModel = "<synthetic>"
+
+	truncationMarker = "... [truncated]"
 )
+
+// anthropicRequestIDPattern matches Track 1's trusted Anthropic request ID
+// shape (pkg/sciontool/telemetry/usage_analytics.go:698). Only IDs matching
+// this shape are hashed into rid1: so Track 2 never emits a rid1: that Track 1
+// cannot produce.
+var anthropicRequestIDPattern = regexp.MustCompile(`^req_[A-Za-z0-9]{16,}$`)
 
 // TestedHarnessVersions lists the glob patterns of Claude Code versions
 // verified against this converter (contract-v2 §F). When Input.HarnessVersion
@@ -115,6 +155,9 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	})
 
 	forceUnverified := !IsTestedHarnessVersion(in.HarnessVersion)
+	// Preserve strictly increasing step_id per session across generations of
+	// the same path (O3: prevents per-session prevStepID rejection downstream).
+	stepIDBySession := make(map[string]int)
 
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
@@ -123,11 +166,48 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if f.Reader == nil {
 			continue
 		}
-		if err := c.convertFile(ctx, f, in.HarnessVersion, forceUnverified, emit); err != nil {
+		if err := c.convertFile(ctx, f, in.HarnessVersion, forceUnverified, stepIDBySession, emit); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// boundedSet is a fixed-capacity FIFO string set with O(1) lookup and O(1)
+// eviction so dedupe tracking uses strictly bounded memory.
+type boundedSet struct {
+	cap   int
+	ring  []string
+	head  int
+	count int
+	items map[string]struct{}
+}
+
+func newBoundedSet(capacity int) *boundedSet {
+	return &boundedSet{
+		cap:   capacity,
+		ring:  make([]string, capacity),
+		items: make(map[string]struct{}, capacity),
+	}
+}
+
+func (s *boundedSet) Has(v string) bool {
+	_, ok := s.items[v]
+	return ok
+}
+
+func (s *boundedSet) Add(v string) {
+	if _, ok := s.items[v]; ok {
+		return
+	}
+	if s.count == s.cap {
+		delete(s.items, s.ring[s.head])
+	} else {
+		s.count++
+	}
+	s.ring[s.head] = v
+	s.head = (s.head + 1) % s.cap
+	s.items[v] = struct{}{}
 }
 
 // rawEvent is the minimal top-level JSON structure of a Claude Code JSONL line.
@@ -196,9 +276,34 @@ type rawUsageIterItem struct {
 	CostUSD                  *float64          `json:"costUSD"`
 }
 
-// usageAgg holds the collapsed max-per-channel usage state for one dedupe key.
-type usageAgg struct {
-	rec telemetrycontract.UsageRecordInput
+// baseUsageEntry holds the streaming-collapsed usage state for one logical API
+// call base key (`claude:<message.id>:<requestId>`). When any chunk for this
+// base key carries `usage.iterations`, iteration expansion permanently
+// supersedes the plain aggregate regardless of chunk order (R1).
+type baseUsageEntry struct {
+	baseKey       string
+	hasIterations bool
+	aggregate     *telemetrycontract.UsageRecordInput
+	iterations    map[int]*telemetrycontract.UsageRecordInput // 1-based iteration index
+}
+
+func (e *baseUsageEntry) records() []telemetrycontract.UsageRecordInput {
+	if e.hasIterations {
+		indices := make([]int, 0, len(e.iterations))
+		for idx := range e.iterations {
+			indices = append(indices, idx)
+		}
+		sort.Ints(indices)
+		out := make([]telemetrycontract.UsageRecordInput, 0, len(indices))
+		for _, idx := range indices {
+			out = append(out, *e.iterations[idx])
+		}
+		return out
+	}
+	if e.aggregate != nil {
+		return []telemetrycontract.UsageRecordInput{*e.aggregate}
+	}
+	return nil
 }
 
 type toolCallState struct {
@@ -208,14 +313,15 @@ type toolCallState struct {
 }
 
 type turnState struct {
-	msgID      string
-	timestamp  string
-	modelName  string
-	textParts  []string
-	reasonPart []string
-	toolCalls  []*toolCallState
-	extra      map[string]any
-	usageKeys  []string // dedupe keys associated with this turn (usually 1, >1 for iterations)
+	msgID         string
+	timestamp     string
+	modelName     string
+	textParts     []string
+	reasonPart    []string
+	toolCalls     []*toolCallState
+	extra         map[string]any
+	usageBaseKeys []string
+	truncated     bool
 }
 
 type fileState struct {
@@ -228,19 +334,20 @@ type fileState struct {
 	defaultModel    string
 	forceUnverified bool
 
-	stepID int
+	stepIDBySession map[string]int
+	stepsEmitted    int
+	usageEmitted    int
 
-	// Bounded working set for streaming turn bundling.
+	// Bounded working sets for streaming conversion (R4).
 	openTurns      []*turnState
 	turnByMsgID    map[string]*turnState
 	pendingCalls   map[string]*toolCallState
-	completedCalls map[string]struct{}
-	seenEventUUIDs map[string]struct{}
+	completedCalls *boundedSet
+	seenEventUUIDs *boundedSet
 
-	// Compact per-dedupe-key usage table (~200 B per API call) emitted in
-	// deterministic order of first appearance.
-	usageOrder []string
-	usageByKey map[string]*usageAgg
+	// Bounded FIFO window of recent base usage entries (maxRecentUsageKeys).
+	usageFIFO  []string
+	usageByKey map[string]*baseUsageEntry
 
 	// Counters for session_meta.stats.
 	linesRead            int
@@ -267,7 +374,7 @@ func parseClaudePath(relPath string) (isSubagent bool, parentSessionID, subagent
 	return false, base, ""
 }
 
-func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVersion string, forceUnverified bool, emit func(convert.Record) error) error {
+func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVersion string, forceUnverified bool, stepIDBySession map[string]int, emit func(convert.Record) error) error {
 	isSub, pathParent, pathSubID := parseClaudePath(f.NativeRelativePath)
 
 	st := &fileState{
@@ -277,11 +384,12 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 		parentSessionID: pathParent,
 		agentVersion:    harnessVersion,
 		forceUnverified: forceUnverified,
+		stepIDBySession: stepIDBySession,
 		turnByMsgID:     make(map[string]*turnState),
 		pendingCalls:    make(map[string]*toolCallState),
-		completedCalls:  make(map[string]struct{}),
-		seenEventUUIDs:  make(map[string]struct{}),
-		usageByKey:      make(map[string]*usageAgg),
+		completedCalls:  newBoundedSet(maxCompletedCalls),
+		seenEventUUIDs:  newBoundedSet(maxSeenUUIDs),
+		usageByKey:      make(map[string]*baseUsageEntry, maxRecentUsageKeys),
 	}
 	if isSub {
 		st.sessionID = fmt.Sprintf("%s:subagent:%s", pathParent, pathSubID)
@@ -336,25 +444,16 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 		}
 	}
 
-	// Flush all remaining open turns.
+	// Flush all remaining open turns, then drain remaining usage entries in FIFO order.
 	if err := st.flushAllTurns(emit); err != nil {
 		return err
 	}
-
-	// Emit deduplicated usage records in deterministic order of first appearance.
-	for _, key := range st.usageOrder {
-		agg := st.usageByKey[key]
-		recCopy := agg.rec
-		if err := emit(convert.Record{
-			Type:  convert.RecordTypeUsage,
-			Usage: &recCopy,
-		}); err != nil {
-			return err
-		}
+	if err := st.drainUsageFIFO(emit); err != nil {
+		return err
 	}
 
 	// Emit session_meta if the file produced any steps, usage, or parse errors.
-	if st.stepID > 0 || len(st.usageOrder) > 0 || st.parseErrors > 0 {
+	if st.stepsEmitted > 0 || st.usageEmitted > 0 || st.parseErrors > 0 {
 		ver := st.agentVersion
 		if ver == "" {
 			ver = "unknown"
@@ -386,8 +485,8 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 			ParentSessionID: parentPtr,
 			Stats: map[string]any{
 				"lines_read":             st.linesRead,
-				"steps_emitted":          st.stepID,
-				"usage_records_emitted":  len(st.usageOrder),
+				"steps_emitted":          st.stepsEmitted,
+				"usage_records_emitted":  st.usageEmitted,
 				"partial_trailing_lines": st.partialTrailingLines,
 				"skipped_sidechain":      st.skippedSidechain,
 				"dropped_synthetic":      st.droppedSynthetic,
@@ -412,6 +511,12 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 	return nil
 }
 
+func (st *fileState) nextStepID() int {
+	st.stepIDBySession[st.sessionID]++
+	st.stepsEmitted++
+	return st.stepIDBySession[st.sessionID]
+}
+
 func (st *fileState) recordParseError(msg string) {
 	st.parseErrors++
 	if st.firstParseError == "" {
@@ -420,12 +525,13 @@ func (st *fileState) recordParseError(msg string) {
 }
 
 func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error) error {
-	// Deduplicate exact replayed event UUIDs (Harbor claude_code.py:1347-1359).
+	// Deduplicate exact replayed event UUIDs within the bounded window
+	// (Harbor claude_code.py:1347-1359).
 	if ev.UUID != "" {
-		if _, dup := st.seenEventUUIDs[ev.UUID]; dup {
+		if st.seenEventUUIDs.Has(ev.UUID) {
 			return nil
 		}
-		st.seenEventUUIDs[ev.UUID] = struct{}{}
+		st.seenEventUUIDs.Add(ev.UUID)
 	}
 
 	// Skip sidechain lines in parent files; they are read from subagents/agent-*.jsonl.
@@ -462,19 +568,18 @@ func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error)
 		}
 		if strings.TrimSpace(ev.Summary) != "" {
 			copied := true
-			st.stepID++
+			summaryText, wasTrunc := truncateText(ev.Summary, maxFieldTextBytes)
 			step := &atifv18.Step{
-				StepID:          st.stepID,
+				StepID:          st.nextStepID(),
 				Timestamp:       optStrPtr(normalizeTimestamp(ev.Timestamp)),
 				Source:          "system",
-				Message:         atifv18.TextMessage(ev.Summary),
+				Message:         atifv18.TextMessage(summaryText),
 				IsCopiedContext: &copied,
 			}
-			return emit(convert.Record{
-				Type:      convert.RecordTypeATIFStep,
-				SessionID: st.sessionID,
-				ATIFStep:  step,
-			})
+			if wasTrunc {
+				step.Extra = map[string]any{"truncated": true}
+			}
+			return st.emitBoundedStep(step, emit)
 		}
 		return nil
 	}
@@ -483,8 +588,7 @@ func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error)
 	isAPIError := ev.IsAPIErrorMessage || ev.Type == "api_error" || hasNonNullJSON(ev.Error)
 	if isAPIError && ev.Type != "assistant" {
 		st.apiErrorEvents++
-		st.recordAPIErrorUsage(ev)
-		return nil
+		return st.recordAPIErrorUsage(ev, emit)
 	}
 
 	if ev.Message == nil {
@@ -515,13 +619,16 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 	}
 
 	// Record usage (including iterations expansion and max-per-channel dedupe).
-	usageKeys := st.recordAssistantUsage(ev, isAPIError)
+	baseKey, err := st.recordAssistantUsage(ev, isAPIError, emit)
+	if err != nil {
+		return err
+	}
 
 	// Extract text, reasoning, and tool_use blocks (Harbor claude_code.py:993-1076).
-	text, reasoning, toolBlocks := extractAssistantContent(msg.Content)
+	text, reasoning, toolBlocks, contentTrunc := extractAssistantContent(msg.Content)
 
 	// Skip empty non-tool assistant lines (e.g. pure API error stub without content).
-	if text == "" && reasoning == "" && len(toolBlocks) == 0 && len(usageKeys) == 0 {
+	if text == "" && reasoning == "" && len(toolBlocks) == 0 && baseKey == "" {
 		return nil
 	}
 
@@ -558,16 +665,17 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 		}
 	}
 
+	if contentTrunc {
+		turn.truncated = true
+	}
 	if text != "" {
 		turn.textParts = append(turn.textParts, text)
 	}
 	if reasoning != "" {
 		turn.reasonPart = append(turn.reasonPart, reasoning)
 	}
-	for _, uk := range usageKeys {
-		if !containsString(turn.usageKeys, uk) {
-			turn.usageKeys = append(turn.usageKeys, uk)
-		}
+	if baseKey != "" && !containsString(turn.usageBaseKeys, baseKey) {
+		turn.usageBaseKeys = append(turn.usageBaseKeys, baseKey)
 	}
 
 	for _, tb := range toolBlocks {
@@ -581,7 +689,7 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 		if _, pending := st.pendingCalls[callID]; pending {
 			continue
 		}
-		if _, done := st.completedCalls[callID]; done {
+		if st.completedCalls.Has(callID) {
 			continue
 		}
 		args := map[string]any{}
@@ -630,7 +738,9 @@ func (st *fileState) handleUser(ev *rawEvent, emit func(convert.Record) error) e
 	// Array of content blocks (may contain tool_result and/or text blocks).
 	if raw[0] == '[' {
 		var blocks []any
-		if err := json.Unmarshal(raw, &blocks); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&blocks); err != nil {
 			return nil
 		}
 		var textParts []string
@@ -647,10 +757,10 @@ func (st *fileState) handleUser(ev *rawEvent, emit func(convert.Record) error) e
 				}
 			case "tool_result":
 				callID := stringField(m, "tool_use_id")
-				formatted := formatToolResult(m, ev.ToolUseResult)
+				formatted, wasTrunc := formatToolResult(m, ev.ToolUseResult)
 				if tc, ok := st.pendingCalls[callID]; ok && callID != "" {
 					delete(st.pendingCalls, callID)
-					st.completedCalls[callID] = struct{}{}
+					st.completedCalls.Add(callID)
 					cid := callID
 					tc.hasResult = true
 					tc.result = atifv18.ObservationResult{
@@ -660,8 +770,15 @@ func (st *fileState) handleUser(ev *rawEvent, emit func(convert.Record) error) e
 						mc := atifv18.TextMessage(formatted)
 						tc.result.Content = &mc
 					}
+					resExtra := map[string]any{}
 					if isErr, ok := m["is_error"]; ok && isErr != nil {
-						tc.result.Extra = map[string]any{"tool_result_is_error": isErr}
+						resExtra["tool_result_is_error"] = isErr
+					}
+					if wasTrunc {
+						resExtra["truncated"] = true
+					}
+					if len(resExtra) > 0 {
+						tc.result.Extra = resExtra
 					}
 				}
 			}
@@ -685,11 +802,14 @@ func (st *fileState) handleUser(ev *rawEvent, emit func(convert.Record) error) e
 }
 
 func (st *fileState) emitUserStep(ev *rawEvent, text string, emit func(convert.Record) error) error {
-	st.stepID++
+	text, wasTrunc := truncateText(text, maxFieldTextBytes)
 	extra := map[string]any{
 		"scion": map[string]any{
 			"scion_input_channel": "unknown",
 		},
+	}
+	if wasTrunc {
+		extra["truncated"] = true
 	}
 	if st.isSubagent {
 		extra["is_sidechain"] = true
@@ -703,18 +823,14 @@ func (st *fileState) emitUserStep(ev *rawEvent, text string, emit func(convert.R
 		copiedPtr = &b
 	}
 	step := &atifv18.Step{
-		StepID:          st.stepID,
+		StepID:          st.nextStepID(),
 		Timestamp:       optStrPtr(normalizeTimestamp(ev.Timestamp)),
 		Source:          "user",
 		Message:         atifv18.TextMessage(text),
 		IsCopiedContext: copiedPtr,
 		Extra:           extra,
 	}
-	return emit(convert.Record{
-		Type:      convert.RecordTypeATIFStep,
-		SessionID: st.sessionID,
-		ATIFStep:  step,
-	})
+	return st.emitBoundedStep(step, emit)
 }
 
 func (st *fileState) turnHasPendingCalls(t *turnState) bool {
@@ -757,24 +873,35 @@ func (st *fileState) flushOldestTurn(emit func(convert.Record) error) error {
 		delete(st.pendingCalls, tc.call.ToolCallID)
 	}
 
-	st.stepID++
-	llmCalls := 1
-	if len(turn.usageKeys) > 1 {
-		llmCalls = len(turn.usageKeys)
+	metrics, llmCalls := st.buildStepMetrics(turn.usageBaseKeys)
+	if llmCalls < 1 {
+		llmCalls = 1
+	}
+
+	msgText, msgTrunc := truncateText(strings.Join(turn.textParts, "\n\n"), maxFieldTextBytes)
+	extra := turn.extra
+	if turn.truncated || msgTrunc {
+		extra = ensureExtraMap(extra)
+		extra["truncated"] = true
 	}
 
 	step := &atifv18.Step{
-		StepID:       st.stepID,
+		StepID:       st.nextStepID(),
 		Timestamp:    optStrPtr(turn.timestamp),
 		Source:       "agent",
 		ModelName:    optStrPtr(turn.modelName),
-		Message:      atifv18.TextMessage(strings.Join(turn.textParts, "\n\n")),
+		Message:      atifv18.TextMessage(msgText),
 		LLMCallCount: &llmCalls,
-		Extra:        turn.extra,
+		Metrics:      metrics,
+		Extra:        extra,
 	}
 	if len(turn.reasonPart) > 0 {
-		r := strings.Join(turn.reasonPart, "\n\n")
+		r, rTrunc := truncateText(strings.Join(turn.reasonPart, "\n\n"), maxFieldTextBytes)
 		step.ReasoningContent = &r
+		if rTrunc {
+			step.Extra = ensureExtraMap(step.Extra)
+			step.Extra["truncated"] = true
+		}
 	}
 	if len(turn.toolCalls) > 0 {
 		tcs := make([]atifv18.ToolCall, 0, len(turn.toolCalls))
@@ -791,10 +918,15 @@ func (st *fileState) flushOldestTurn(emit func(convert.Record) error) error {
 		}
 	}
 
-	if metrics := st.buildStepMetrics(turn.usageKeys); metrics != nil {
-		step.Metrics = metrics
-	}
+	return st.emitBoundedStep(step, emit)
+}
 
+// emitBoundedStep guarantees that the serialized Step fits comfortably within
+// telemetrycontract.MaxNormalizerLineBytes (1 MiB) by shrinking observation
+// results, message/reasoning, and oversized tool_call arguments if needed,
+// while preserving step.Metrics and step.Metrics.Extra verbatim (R3).
+func (st *fileState) emitBoundedStep(step *atifv18.Step, emit func(convert.Record) error) error {
+	enforceStepLineBudget(step, maxStepLinePayloadBytes)
 	return emit(convert.Record{
 		Type:      convert.RecordTypeATIFStep,
 		SessionID: st.sessionID,
@@ -802,58 +934,137 @@ func (st *fileState) flushOldestTurn(emit func(convert.Record) error) error {
 	})
 }
 
-func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool) []string {
-	msg := ev.Message
-	reqID := firstNonEmpty(ev.RequestID, msg.RequestID)
-	baseKey := buildDedupeKey(msg.ID, reqID, st.sessionID, ev.UUID)
-	eventTS := normalizeTimestamp(ev.Timestamp)
-	if eventTS == "" {
-		eventTS = time.Unix(0, 0).UTC().Format(time.RFC3339)
+func enforceStepLineBudget(step *atifv18.Step, maxBytes int) {
+	b, err := atifv18.EncodeStep(step)
+	if err == nil && len(b) <= maxBytes {
+		return
 	}
+
+	markTruncated := func() {
+		step.Extra = ensureExtraMap(step.Extra)
+		step.Extra["truncated"] = true
+	}
+
+	// Pass 1: shrink observation result contents proportionally.
+	if step.Observation != nil && len(step.Observation.Results) > 0 {
+		perResultCap := maxBytes / (2 * len(step.Observation.Results))
+		if perResultCap < 256 {
+			perResultCap = 256
+		}
+		for i := range step.Observation.Results {
+			c := step.Observation.Results[i].Content
+			if c != nil && !c.IsParts && len(c.Text) > perResultCap {
+				trimmed, _ := truncateText(c.Text, perResultCap)
+				mc := atifv18.TextMessage(trimmed)
+				step.Observation.Results[i].Content = &mc
+				step.Observation.Results[i].Extra = ensureExtraMap(step.Observation.Results[i].Extra)
+				step.Observation.Results[i].Extra["truncated"] = true
+				markTruncated()
+			}
+		}
+		if b, err := atifv18.EncodeStep(step); err == nil && len(b) <= maxBytes {
+			return
+		}
+	}
+
+	// Pass 2: shrink message and reasoning_content.
+	if !step.Message.IsParts && len(step.Message.Text) > 4096 {
+		trimmed, _ := truncateText(step.Message.Text, 4096)
+		step.Message = atifv18.TextMessage(trimmed)
+		markTruncated()
+	}
+	if step.ReasoningContent != nil && len(*step.ReasoningContent) > 4096 {
+		trimmed, _ := truncateText(*step.ReasoningContent, 4096)
+		step.ReasoningContent = &trimmed
+		markTruncated()
+	}
+	if b, err := atifv18.EncodeStep(step); err == nil && len(b) <= maxBytes {
+		return
+	}
+
+	// Pass 3: replace oversized tool_call arguments with a compact summary.
+	for i := range step.ToolCalls {
+		ab, err := json.Marshal(step.ToolCalls[i].Arguments)
+		if err != nil || len(ab) > 4096 {
+			step.ToolCalls[i].Arguments = map[string]any{
+				"_truncated":      true,
+				"_original_bytes": len(ab),
+			}
+			markTruncated()
+		}
+	}
+}
+
+func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit func(convert.Record) error) (string, error) {
+	msg := ev.Message
+	rawReqID := firstNonEmpty(ev.RequestID, msg.RequestID)
+	shapedReqID := shapeGateRequestID(rawReqID)
+	baseKey := buildDedupeKey(msg.ID, rawReqID, st.sessionID, ev.UUID)
+	eventTS := normalizeTimestampStrict(ev.Timestamp)
+	if eventTS == "" {
+		// O6: never fabricate 1970-01-01T00:00:00Z; mark as parse error and
+		// skip emitting a usage_record with a synthetic timestamp.
+		if msg.Usage != nil || isAPIError {
+			st.recordParseError(fmt.Sprintf("line %d: missing or invalid timestamp %q on assistant usage event", st.linesRead, ev.Timestamp))
+		}
+		return "", nil
+	}
+
 	status := telemetrycontract.UsageRecordStatusOK
 	if isAPIError {
 		status = telemetrycontract.UsageRecordStatusError
 	}
 
+	modelName, modelSrc := resolveModel(msg.Model)
 	usage := msg.Usage
 	if usage == nil {
 		if isAPIError {
-			st.mergeUsage(baseKey, telemetrycontract.UsageRecordInput{
+			if err := st.mergeBaseAggregate(baseKey, telemetrycontract.UsageRecordInput{
 				SessionID:          st.sessionID,
-				NativeRequestIDRaw: reqID,
+				NativeRequestIDRaw: shapedReqID,
 				DedupeKey:          baseKey,
 				EventTS:            eventTS,
-				Model:              msg.Model,
-				ModelSource:        modelSourceFor(msg.Model),
-				ServiceTier:        firstNonEmpty(msg.Speed, ev.Speed),
+				Model:              modelName,
+				ModelSource:        modelSrc,
+				ServiceTier:        resolveServiceTier(msg.Speed, ev.Speed, ""),
 				Status:             status,
 				Calls:              1,
 				TokenStatus:        st.effectiveTokenStatus(telemetrycontract.TokenStatusNotReported),
 				IsSubagent:         st.isSubagent,
 				SubagentID:         st.subagentID,
-			})
-			return []string{baseKey}
+			}, emit); err != nil {
+				return "", err
+			}
+			return baseKey, nil
 		}
-		return nil
+		return "", nil
 	}
 
-	// Expand usage.iterations when present (design §5.3).
+	// Expand usage.iterations when present (design §5.3, R1).
 	if len(usage.Iterations) > 0 {
-		keys := make([]string, 0, len(usage.Iterations))
+		var expanded []struct {
+			idx int
+			rec telemetrycontract.UsageRecordInput
+		}
 		for idx, iter := range usage.Iterations {
 			iterModel := firstNonEmpty(iter.Model, msg.Model)
 			if iterModel == syntheticModel {
 				continue
 			}
 			iterKey := fmt.Sprintf("%s:iter:%d", baseKey, idx+1)
-			tier := firstNonEmpty(iter.ServiceTier, iter.Speed, usage.ServiceTier, usage.Speed, msg.Speed, ev.Speed)
+			tier := resolveServiceTier(
+				firstNonEmpty(iter.Speed, usage.Speed, msg.Speed, ev.Speed),
+				"",
+				firstNonEmpty(iter.ServiceTier, usage.ServiceTier),
+			)
+			iterModelName, iterModelSrc := resolveModel(iterModel)
 			rec := telemetrycontract.UsageRecordInput{
 				SessionID:          st.sessionID,
-				NativeRequestIDRaw: reqID,
+				NativeRequestIDRaw: shapedReqID,
 				DedupeKey:          iterKey,
 				EventTS:            eventTS,
-				Model:              iterModel,
-				ModelSource:        modelSourceFor(iterModel),
+				Model:              iterModelName,
+				ModelSource:        iterModelSrc,
 				ServiceTier:        tier,
 				Status:             status,
 				Calls:              1,
@@ -868,24 +1079,32 @@ func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool) []strin
 				SubagentID:         st.subagentID,
 			}
 			applyCost(&rec, iter.CostUSD)
-			st.mergeUsage(iterKey, rec)
-			keys = append(keys, iterKey)
+			expanded = append(expanded, struct {
+				idx int
+				rec telemetrycontract.UsageRecordInput
+			}{idx: idx + 1, rec: rec})
 		}
-		return keys
+		if len(expanded) == 0 {
+			return "", nil
+		}
+		if err := st.mergeBaseIterations(baseKey, expanded, emit); err != nil {
+			return "", err
+		}
+		return baseKey, nil
 	}
 
-	tier := firstNonEmpty(usage.ServiceTier, usage.Speed, msg.Speed, ev.Speed)
+	tier := resolveServiceTier(firstNonEmpty(usage.Speed, msg.Speed, ev.Speed), "", usage.ServiceTier)
 	costPtr := ev.CostUSD
 	if costPtr == nil {
 		costPtr = msg.CostUSD
 	}
 	rec := telemetrycontract.UsageRecordInput{
 		SessionID:          st.sessionID,
-		NativeRequestIDRaw: reqID,
+		NativeRequestIDRaw: shapedReqID,
 		DedupeKey:          baseKey,
 		EventTS:            eventTS,
-		Model:              msg.Model,
-		ModelSource:        modelSourceFor(msg.Model),
+		Model:              modelName,
+		ModelSource:        modelSrc,
 		ServiceTier:        tier,
 		Status:             status,
 		Calls:              1,
@@ -900,35 +1119,39 @@ func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool) []strin
 		SubagentID:         st.subagentID,
 	}
 	applyCost(&rec, costPtr)
-	st.mergeUsage(baseKey, rec)
-	return []string{baseKey}
+	if err := st.mergeBaseAggregate(baseKey, rec, emit); err != nil {
+		return "", err
+	}
+	return baseKey, nil
 }
 
-func (st *fileState) recordAPIErrorUsage(ev *rawEvent) {
-	reqID := ev.RequestID
+func (st *fileState) recordAPIErrorUsage(ev *rawEvent, emit func(convert.Record) error) error {
+	rawReqID := ev.RequestID
 	msgID := ""
 	model := ""
 	if ev.Message != nil {
 		msgID = ev.Message.ID
 		model = ev.Message.Model
-		reqID = firstNonEmpty(reqID, ev.Message.RequestID)
+		rawReqID = firstNonEmpty(rawReqID, ev.Message.RequestID)
 	}
 	if model == syntheticModel {
-		return
+		return nil
 	}
-	key := buildDedupeKey(msgID, reqID, st.sessionID, ev.UUID)
-	eventTS := normalizeTimestamp(ev.Timestamp)
+	eventTS := normalizeTimestampStrict(ev.Timestamp)
 	if eventTS == "" {
-		eventTS = time.Unix(0, 0).UTC().Format(time.RFC3339)
+		st.recordParseError(fmt.Sprintf("line %d: missing or invalid timestamp %q on api_error event", st.linesRead, ev.Timestamp))
+		return nil
 	}
+	baseKey := buildDedupeKey(msgID, rawReqID, st.sessionID, ev.UUID)
+	modelName, modelSrc := resolveModel(model)
 	rec := telemetrycontract.UsageRecordInput{
 		SessionID:          st.sessionID,
-		NativeRequestIDRaw: reqID,
-		DedupeKey:          key,
+		NativeRequestIDRaw: shapeGateRequestID(rawReqID),
+		DedupeKey:          baseKey,
 		EventTS:            eventTS,
-		Model:              model,
-		ModelSource:        modelSourceFor(model),
-		ServiceTier:        ev.Speed,
+		Model:              modelName,
+		ModelSource:        modelSrc,
+		ServiceTier:        resolveServiceTier(ev.Speed, "", ""),
 		Status:             telemetrycontract.UsageRecordStatusError,
 		Calls:              1,
 		TokenStatus:        st.effectiveTokenStatus(telemetrycontract.TokenStatusNotReported),
@@ -936,7 +1159,100 @@ func (st *fileState) recordAPIErrorUsage(ev *rawEvent) {
 		SubagentID:         st.subagentID,
 	}
 	applyCost(&rec, ev.CostUSD)
-	st.mergeUsage(key, rec)
+	return st.mergeBaseAggregate(baseKey, rec, emit)
+}
+
+func (st *fileState) ensureBaseUsageEntry(baseKey string, emit func(convert.Record) error) (*baseUsageEntry, error) {
+	if existing, ok := st.usageByKey[baseKey]; ok {
+		return existing, nil
+	}
+	// Evict oldest entry when the bounded FIFO reaches capacity (R4).
+	for len(st.usageFIFO) >= maxRecentUsageKeys {
+		oldestKey := st.usageFIFO[0]
+		st.usageFIFO = st.usageFIFO[1:]
+		oldest := st.usageByKey[oldestKey]
+		delete(st.usageByKey, oldestKey)
+		if err := st.emitBaseUsageEntry(oldest, emit); err != nil {
+			return nil, err
+		}
+	}
+	entry := &baseUsageEntry{baseKey: baseKey}
+	st.usageFIFO = append(st.usageFIFO, baseKey)
+	st.usageByKey[baseKey] = entry
+	return entry, nil
+}
+
+func (st *fileState) mergeBaseAggregate(baseKey string, next telemetrycontract.UsageRecordInput, emit func(convert.Record) error) error {
+	entry, err := st.ensureBaseUsageEntry(baseKey, emit)
+	if err != nil {
+		return err
+	}
+	// R1: once iterations have been seen for this base key, ignore plain
+	// aggregate chunks so reverse chunk order never resurrects double-counting.
+	if entry.hasIterations {
+		return nil
+	}
+	if entry.aggregate == nil {
+		recCopy := next
+		entry.aggregate = &recCopy
+		return nil
+	}
+	mergeUsageRecord(entry.aggregate, &next)
+	return nil
+}
+
+func (st *fileState) mergeBaseIterations(baseKey string, items []struct {
+	idx int
+	rec telemetrycontract.UsageRecordInput
+}, emit func(convert.Record) error) error {
+	entry, err := st.ensureBaseUsageEntry(baseKey, emit)
+	if err != nil {
+		return err
+	}
+	// R1: iteration expansion supersedes any earlier plain aggregate chunk.
+	entry.hasIterations = true
+	entry.aggregate = nil
+	if entry.iterations == nil {
+		entry.iterations = make(map[int]*telemetrycontract.UsageRecordInput, len(items))
+	}
+	for _, it := range items {
+		if existing, ok := entry.iterations[it.idx]; ok {
+			mergeUsageRecord(existing, &it.rec)
+		} else {
+			recCopy := it.rec
+			entry.iterations[it.idx] = &recCopy
+		}
+	}
+	return nil
+}
+
+func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry, emit func(convert.Record) error) error {
+	if entry == nil {
+		return nil
+	}
+	for _, rec := range entry.records() {
+		recCopy := rec
+		st.usageEmitted++
+		if err := emit(convert.Record{
+			Type:  convert.RecordTypeUsage,
+			Usage: &recCopy,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (st *fileState) drainUsageFIFO(emit func(convert.Record) error) error {
+	for _, key := range st.usageFIFO {
+		entry := st.usageByKey[key]
+		delete(st.usageByKey, key)
+		if err := st.emitBaseUsageEntry(entry, emit); err != nil {
+			return err
+		}
+	}
+	st.usageFIFO = st.usageFIFO[:0]
+	return nil
 }
 
 func (st *fileState) effectiveTokenStatus(base string) string {
@@ -946,14 +1262,7 @@ func (st *fileState) effectiveTokenStatus(base string) string {
 	return base
 }
 
-func (st *fileState) mergeUsage(key string, next telemetrycontract.UsageRecordInput) {
-	existing, ok := st.usageByKey[key]
-	if !ok {
-		st.usageOrder = append(st.usageOrder, key)
-		st.usageByKey[key] = &usageAgg{rec: next}
-		return
-	}
-	dst := &existing.rec
+func mergeUsageRecord(dst, next *telemetrycontract.UsageRecordInput) {
 	dst.Input = maxInt64Ptr(dst.Input, next.Input)
 	dst.Output = maxInt64Ptr(dst.Output, next.Output)
 	dst.CacheRead = maxInt64Ptr(dst.CacheRead, next.CacheRead)
@@ -969,7 +1278,7 @@ func (st *fileState) mergeUsage(key string, next telemetrycontract.UsageRecordIn
 		dst.Model = next.Model
 		dst.ModelSource = next.ModelSource
 	}
-	if dst.ServiceTier == "" && next.ServiceTier != "" {
+	if next.ServiceTier != "" && (dst.ServiceTier == "" || (dst.ServiceTier == "standard" && next.ServiceTier != "standard")) {
 		dst.ServiceTier = next.ServiceTier
 	}
 	if dst.NativeRequestIDRaw == "" && next.NativeRequestIDRaw != "" {
@@ -980,9 +1289,9 @@ func (st *fileState) mergeUsage(key string, next telemetrycontract.UsageRecordIn
 	}
 }
 
-func (st *fileState) buildStepMetrics(usageKeys []string) *atifv18.Metrics {
-	if len(usageKeys) == 0 {
-		return nil
+func (st *fileState) buildStepMetrics(usageBaseKeys []string) (*atifv18.Metrics, int) {
+	if len(usageBaseKeys) == 0 {
+		return nil, 0
 	}
 	var (
 		sumInput, sumOutput, sumCacheRead, sumCacheWrite int64
@@ -992,45 +1301,62 @@ func (st *fileState) buildStepMetrics(usageKeys []string) *atifv18.Metrics {
 		sumCostMicros                                    int64
 		hasCost                                          bool
 		allHaveCost                                      = true
+		llmCalls                                         int
+		firstRec                                         *telemetrycontract.UsageRecordInput
+		multiIter                                        bool
+		primaryBaseKey                                   string
 	)
 
-	firstAgg := st.usageByKey[usageKeys[0]]
-	for _, k := range usageKeys {
-		agg, ok := st.usageByKey[k]
+	for _, bk := range usageBaseKeys {
+		entry, ok := st.usageByKey[bk]
 		if !ok {
 			continue
 		}
-		r := &agg.rec
-		if r.Input != nil {
-			sumInput += *r.Input
-			hasInput = true
+		if primaryBaseKey == "" {
+			primaryBaseKey = entry.baseKey
 		}
-		if r.Output != nil {
-			sumOutput += *r.Output
-			hasOutput = true
+		recs := entry.records()
+		if entry.hasIterations || len(recs) > 1 {
+			multiIter = true
 		}
-		if r.CacheRead != nil {
-			sumCacheRead += *r.CacheRead
-			hasCacheRead = true
-		}
-		if r.CacheWrite != nil {
-			sumCacheWrite += *r.CacheWrite
-			hasCacheWrite = true
-		}
-		if r.CacheWrite1h != nil {
-			sumCacheWrite1h += *r.CacheWrite1h
-			hasCacheWrite1h = true
-		}
-		if r.ReportedCostMicros != nil {
-			sumCostMicros += *r.ReportedCostMicros
-			hasCost = true
-		} else {
-			allHaveCost = false
+		for i := range recs {
+			r := &recs[i]
+			if firstRec == nil {
+				recCopy := *r
+				firstRec = &recCopy
+			}
+			llmCalls++
+			if r.Input != nil {
+				sumInput += *r.Input
+				hasInput = true
+			}
+			if r.Output != nil {
+				sumOutput += *r.Output
+				hasOutput = true
+			}
+			if r.CacheRead != nil {
+				sumCacheRead += *r.CacheRead
+				hasCacheRead = true
+			}
+			if r.CacheWrite != nil {
+				sumCacheWrite += *r.CacheWrite
+				hasCacheWrite = true
+			}
+			if r.CacheWrite1h != nil {
+				sumCacheWrite1h += *r.CacheWrite1h
+				hasCacheWrite1h = true
+			}
+			if r.ReportedCostMicros != nil {
+				sumCostMicros += *r.ReportedCostMicros
+				hasCost = true
+			} else {
+				allHaveCost = false
+			}
 		}
 	}
 
 	if !hasInput && !hasOutput && !hasCacheRead && !hasCacheWrite && !hasCost {
-		return nil
+		return nil, llmCalls
 	}
 
 	m := &atifv18.Metrics{}
@@ -1067,32 +1393,51 @@ func (st *fileState) buildStepMetrics(usageKeys []string) *atifv18.Metrics {
 	if hasCacheWrite1h {
 		scionExtra["cache_write_1h"] = sumCacheWrite1h
 	}
-	if firstAgg != nil {
-		r := &firstAgg.rec
-		if r.InputDerivation != "" {
-			scionExtra["input_derivation"] = r.InputDerivation
+	if firstRec != nil {
+		if firstRec.InputDerivation != "" {
+			scionExtra["input_derivation"] = firstRec.InputDerivation
 		}
-		if r.TokenStatus != "" {
-			scionExtra["token_status"] = r.TokenStatus
+		if firstRec.TokenStatus != "" {
+			scionExtra["token_status"] = firstRec.TokenStatus
 		}
-		if r.ServiceTier != "" {
-			scionExtra["service_tier"] = r.ServiceTier
+		if firstRec.ServiceTier != "" {
+			scionExtra["service_tier"] = firstRec.ServiceTier
 		}
-		if r.DedupeKey != "" {
-			scionExtra["dedupe_key"] = r.DedupeKey
+		// O2: use the base key on multi-iteration steps so metrics.extra.scion
+		// does not label an aggregated multi-iteration sum with ":iter:1".
+		if multiIter && primaryBaseKey != "" {
+			scionExtra["dedupe_key"] = primaryBaseKey
+		} else if firstRec.DedupeKey != "" {
+			scionExtra["dedupe_key"] = firstRec.DedupeKey
 		}
-		if r.NativeRequestIDRaw != "" {
+		// O1: only hash shape-gated Anthropic request IDs matching Track 1.
+		if firstRec.NativeRequestIDRaw != "" {
 			scionExtra["native_request_id"] = telemetrycontract.NativeRequestIDHash(
 				telemetrycontract.ClaudeRequestIDScope,
 				telemetrycontract.ClaudeRequestIDEvent,
-				r.NativeRequestIDRaw,
+				firstRec.NativeRequestIDRaw,
 			)
 		}
 	}
 	if len(scionExtra) > 0 {
 		m.Extra = map[string]any{"scion": scionExtra}
 	}
-	return m
+	return m, llmCalls
+}
+
+// resolveServiceTier maps Claude Code's `speed` and `service_tier` fields to
+// canonical `service_tier`. Claude Code writes `"service_tier": "standard"` on
+// all responses and sets `"speed": "fast"` for fast-mode billing multipliers,
+// so `speed` takes precedence over `service_tier` (R2).
+func resolveServiceTier(speedPrimary, speedFallback, serviceTier string) string {
+	return firstNonEmpty(speedPrimary, speedFallback, serviceTier)
+}
+
+func shapeGateRequestID(raw string) string {
+	if anthropicRequestIDPattern.MatchString(raw) {
+		return raw
+	}
+	return ""
 }
 
 func buildDedupeKey(msgID, reqID, sessionID, uuid string) string {
@@ -1105,27 +1450,28 @@ func buildDedupeKey(msgID, reqID, sessionID, uuid string) string {
 	return fmt.Sprintf("claude:%s:unknown", sessionID)
 }
 
-func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolBlocks []map[string]any) {
+func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolBlocks []map[string]any, truncated bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return "", "", nil
+		return "", "", nil, false
 	}
 	if trimmed[0] == '"' {
 		var s string
 		if err := json.Unmarshal(trimmed, &s); err == nil {
-			return strings.TrimSpace(s), "", nil
+			out, tr := truncateText(strings.TrimSpace(s), maxFieldTextBytes)
+			return out, "", nil, tr
 		}
-		return "", "", nil
+		return "", "", nil, false
 	}
 	if trimmed[0] != '[' {
-		return "", "", nil
+		return "", "", nil, false
 	}
 
 	var blocks []any
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	if err := dec.Decode(&blocks); err != nil {
-		return "", "", nil
+		return "", "", nil, false
 	}
 
 	var textParts []string
@@ -1142,6 +1488,8 @@ func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolB
 		switch btype {
 		case "tool_use":
 			toolBlocks = append(toolBlocks, m)
+		case "image", "document":
+			textParts = append(textParts, formatBinaryBlockPlaceholder(btype, m))
 		case "thinking", "reasoning", "analysis":
 			val := stringField(m, "text")
 			if val == "" {
@@ -1177,10 +1525,36 @@ func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolB
 			}
 		}
 	}
-	return strings.Join(textParts, "\n\n"), strings.Join(reasonParts, "\n\n"), toolBlocks
+	joinedText, tr1 := truncateText(strings.Join(textParts, "\n\n"), maxFieldTextBytes)
+	joinedReason, tr2 := truncateText(strings.Join(reasonParts, "\n\n"), maxFieldTextBytes)
+	return joinedText, joinedReason, toolBlocks, tr1 || tr2
 }
 
-func formatToolResult(block map[string]any, toolUseResult map[string]any) string {
+// formatBinaryBlockPlaceholder replaces inline base64 image/document payloads
+// with a compact, deterministic placeholder so ATIF steps never blow past
+// telemetrycontract.MaxNormalizerLineBytes (R3).
+func formatBinaryBlockPlaceholder(blockType string, block map[string]any) string {
+	mediaType := ""
+	dataBytes := 0
+	if src, ok := block["source"].(map[string]any); ok {
+		mediaType = stringField(src, "media_type")
+		if d, ok := src["data"].(string); ok {
+			dataBytes = len(d)
+		}
+	}
+	if mediaType != "" && dataBytes > 0 {
+		return fmt.Sprintf("[%s omitted: media_type=%s, base64_bytes=%d]", blockType, mediaType, dataBytes)
+	}
+	if mediaType != "" {
+		return fmt.Sprintf("[%s omitted: media_type=%s]", blockType, mediaType)
+	}
+	if dataBytes > 0 {
+		return fmt.Sprintf("[%s omitted: base64_bytes=%d]", blockType, dataBytes)
+	}
+	return fmt.Sprintf("[%s omitted]", blockType)
+}
+
+func formatToolResult(block map[string]any, toolUseResult map[string]any) (string, bool) {
 	var parts []string
 	switch v := block["content"].(type) {
 	case string:
@@ -1190,6 +1564,11 @@ func formatToolResult(block map[string]any, toolUseResult map[string]any) string
 	case []any:
 		for _, item := range v {
 			if m, ok := item.(map[string]any); ok {
+				btype := stringField(m, "type")
+				if btype == "image" || btype == "document" {
+					parts = append(parts, formatBinaryBlockPlaceholder(btype, m))
+					continue
+				}
 				if txt, ok := m["text"].(string); ok && strings.TrimSpace(txt) != "" {
 					parts = append(parts, strings.TrimSpace(txt))
 					continue
@@ -1218,7 +1597,29 @@ func formatToolResult(block map[string]any, toolUseResult map[string]any) string
 			parts = append(parts, strings.Join(chunks, "\n"))
 		}
 	}
-	return strings.Join(parts, "\n")
+	return truncateText(strings.Join(parts, "\n"), maxFieldTextBytes)
+}
+
+func truncateText(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	keep := maxBytes - len(truncationMarker)
+	if keep < 0 {
+		keep = 0
+	}
+	// Avoid splitting a multi-byte UTF-8 rune at the cut boundary.
+	for keep > 0 && (s[keep]&0xC0) == 0x80 {
+		keep--
+	}
+	return s[:keep] + truncationMarker, true
+}
+
+func ensureExtraMap(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
 }
 
 func buildAssistantExtra(ev *rawEvent, isSubagent bool, subagentID string) map[string]any {
@@ -1291,11 +1692,13 @@ func maxInt64Ptr(a, b *int64) *int64 {
 	return &v
 }
 
-func modelSourceFor(model string) string {
+// resolveModel matches Track 1's resolveModelWithSource semantics: an event
+// model yields (model, "event"); an absent model yields ("unknown", "unknown").
+func resolveModel(model string) (string, string) {
 	if model != "" {
-		return telemetrycontract.ModelSourceEvent
+		return model, telemetrycontract.ModelSourceEvent
 	}
-	return telemetrycontract.ModelSourceUnknown
+	return "unknown", telemetrycontract.ModelSourceUnknown
 }
 
 func normalizeTimestamp(ts string) string {
@@ -1307,6 +1710,20 @@ func normalizeTimestamp(ts string) string {
 		return t.UTC().Format(time.RFC3339Nano)
 	}
 	return ts
+}
+
+// normalizeTimestampStrict returns a canonical UTC RFC3339Nano timestamp only
+// when ts parses cleanly as RFC3339/RFC3339Nano with year >= 1; otherwise "".
+func normalizeTimestampStrict(ts string) string {
+	ts = strings.TrimSpace(ts)
+	if ts == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil || t.Year() < 1 {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 func optStrPtr(s string) *string {

@@ -16,6 +16,7 @@ package commands
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +38,7 @@ type trajectoryConvertRequest struct {
 	Harness          string                      `json:"harness"`
 	HarnessVersion   string                      `json:"harness_version"`
 	ParserVersion    string                      `json:"parser_version"`
-	Mode             string                      `json:"mode"` // ignored (contract-v2)
+	Mode             string                      `json:"mode"` // ignored (contract-v2/v3)
 	Run              trajectoryConvertRunInfo    `json:"run"`
 	Artifacts        []trajectoryConvertArtifact `json:"artifacts"`
 	State            json.RawMessage             `json:"state"`
@@ -58,30 +59,11 @@ type trajectoryConvertArtifact struct {
 	FileOffsetBase int64  `json:"file_offset_base"`
 }
 
+// usageRecordLine embeds telemetrycontract.UsageRecordInput so wire fields stay
+// in lockstep with the L1 contract without duplication (O5).
 type usageRecordLine struct {
-	Type                 string `json:"type"`
-	SessionID            string `json:"session_id,omitempty"`
-	NativeRequestIDRaw   string `json:"native_request_id_raw,omitempty"`
-	DedupeKey            string `json:"dedupe_key"`
-	EventTS              string `json:"event_ts"`
-	Model                string `json:"model,omitempty"`
-	ModelSource          string `json:"model_source,omitempty"`
-	ServiceTier          string `json:"service_tier,omitempty"`
-	Status               string `json:"status"`
-	Calls                int64  `json:"calls"`
-	Input                *int64 `json:"input,omitempty"`
-	Output               *int64 `json:"output,omitempty"`
-	CacheRead            *int64 `json:"cache_read,omitempty"`
-	CacheWrite           *int64 `json:"cache_write,omitempty"`
-	CacheWrite1h         *int64 `json:"cache_write_1h,omitempty"`
-	Reasoning            *int64 `json:"reasoning,omitempty"`
-	InputDerivation      string `json:"input_derivation,omitempty"`
-	TokenStatus          string `json:"token_status"`
-	ReportedCostMicros   *int64 `json:"reported_cost_micros,omitempty"`
-	ReportedCostCurrency string `json:"reported_cost_currency,omitempty"`
-	ReportedCostSource   string `json:"reported_cost_source,omitempty"`
-	IsSubagent           bool   `json:"is_subagent,omitempty"`
-	SubagentID           string `json:"subagent_id,omitempty"`
+	Type string `json:"type"`
+	telemetrycontract.UsageRecordInput
 }
 
 type atifStepLine struct {
@@ -109,6 +91,34 @@ type parsedOffsetsLine struct {
 type stateLine struct {
 	Type  string         `json:"type"`
 	State map[string]any `json:"state"`
+}
+
+// lastNewlineTracker wraps an io.Reader and tracks the byte offset immediately
+// after the last '\n' consumed, so parsed_offsets always sits on a line
+// boundary and excludes any ignored partial trailing line (O4).
+type lastNewlineTracker struct {
+	r              io.Reader
+	baseOffset     int64
+	bytesRead      int64
+	lastNewlineEnd int64
+}
+
+func (t *lastNewlineTracker) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if n > 0 {
+		if idx := bytes.LastIndexByte(p[:n], '\n'); idx >= 0 {
+			t.lastNewlineEnd = t.baseOffset + t.bytesRead + int64(idx) + 1
+		}
+		t.bytesRead += int64(n)
+	}
+	return n, err
+}
+
+func (t *lastNewlineTracker) ParsedOffset() int64 {
+	if t.lastNewlineEnd > 0 {
+		return t.lastNewlineEnd
+	}
+	return t.baseOffset
 }
 
 func newInternalTrajectoryConvertCmd() *cobra.Command {
@@ -169,7 +179,7 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 	}
 
 	files := make([]convert.File, 0, len(req.Artifacts))
-	offsets := make(map[string]int64, len(req.Artifacts))
+	trackers := make(map[string]*lastNewlineTracker, len(req.Artifacts))
 	var opened []*os.File
 	defer func() {
 		for _, f := range opened {
@@ -187,19 +197,17 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 		}
 		opened = append(opened, f)
 
-		endOff := art.EndOffset
-		if endOff <= 0 {
-			if info, statErr := f.Stat(); statErr == nil {
-				endOff = art.FileOffsetBase + info.Size()
-			}
+		tracker := &lastNewlineTracker{
+			r:          f,
+			baseOffset: art.FileOffsetBase,
 		}
-		offsets[art.Key] = endOff
+		trackers[art.Key] = tracker
 
 		files = append(files, convert.File{
 			NativeRelativePath: art.Key,
 			Generation:         art.Generation,
-			Reader:             f,
-			EndOffset:          endOff,
+			Reader:             tracker,
+			EndOffset:          art.EndOffset,
 		})
 	}
 
@@ -208,6 +216,9 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 		b, err := json.Marshal(v)
 		if err != nil {
 			return err
+		}
+		if len(b) > telemetrycontract.MaxNormalizerLineBytes {
+			return fmt.Errorf("emitted JSONL line exceeds MaxNormalizerLineBytes (%d > %d)", len(b), telemetrycontract.MaxNormalizerLineBytes)
 		}
 		if _, err := bw.Write(b); err != nil {
 			return err
@@ -228,31 +239,9 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 			if rec.Usage == nil {
 				return nil
 			}
-			u := rec.Usage
 			return writeLine(usageRecordLine{
-				Type:                 convert.RecordTypeUsage,
-				SessionID:            u.SessionID,
-				NativeRequestIDRaw:   u.NativeRequestIDRaw,
-				DedupeKey:            u.DedupeKey,
-				EventTS:              u.EventTS,
-				Model:                u.Model,
-				ModelSource:          u.ModelSource,
-				ServiceTier:          u.ServiceTier,
-				Status:               u.Status,
-				Calls:                u.Calls,
-				Input:                u.Input,
-				Output:               u.Output,
-				CacheRead:            u.CacheRead,
-				CacheWrite:           u.CacheWrite,
-				CacheWrite1h:         u.CacheWrite1h,
-				Reasoning:            u.Reasoning,
-				InputDerivation:      u.InputDerivation,
-				TokenStatus:          u.TokenStatus,
-				ReportedCostMicros:   u.ReportedCostMicros,
-				ReportedCostCurrency: u.ReportedCostCurrency,
-				ReportedCostSource:   u.ReportedCostSource,
-				IsSubagent:           u.IsSubagent,
-				SubagentID:           u.SubagentID,
+				Type:             convert.RecordTypeUsage,
+				UsageRecordInput: *rec.Usage,
 			})
 		case convert.RecordTypeATIFStep:
 			if rec.ATIFStep == nil {
@@ -284,6 +273,13 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 	})
 	if err != nil {
 		return err
+	}
+
+	offsets := make(map[string]int64, len(req.Artifacts))
+	for _, art := range req.Artifacts {
+		if tr, ok := trackers[art.Key]; ok {
+			offsets[art.Key] = tr.ParsedOffset()
+		}
 	}
 
 	// Emit parsed_offsets and state per contract v1 §2 / contract-v2 §F.

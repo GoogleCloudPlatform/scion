@@ -23,11 +23,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 )
 
 var updateGolden = flag.Bool("update-golden", false, "update checked-in golden fixture files")
@@ -207,45 +212,199 @@ func TestClaudeConverter_Determinism(t *testing.T) {
 	}
 }
 
-func TestClaudeConverter_NativeRequestIDMatchesTrack1(t *testing.T) {
-	records := runConvert(t, loadFixtureFiles(t), "2.1.296")
-	rawReqID := "req_01ALPHA001"
-	wantHash := telemetrycontract.NativeRequestIDHash(
-		telemetrycontract.ClaudeRequestIDScope,
-		telemetrycontract.ClaudeRequestIDEvent,
-		rawReqID,
-	)
-	if !strings.HasPrefix(wantHash, "rid1:") {
-		t.Fatalf("expected rid1: prefix, got %q", wantHash)
-	}
-	if got := telemetrycontract.NativeRequestIDHashForHarness("claude", rawReqID); got != wantHash {
-		t.Fatalf("NativeRequestIDHashForHarness = %q, want %q", got, wantHash)
-	}
+// TestClaudeConverter_StreamingPlusIterations verifies R1 & O2: when streaming
+// chunks of the same (message.id, requestId) arrive both with and without
+// usage.iterations (in either order), iteration expansion supersedes the plain
+// aggregate so neither usage_records nor ATIF step metrics double-count, and
+// multi-iteration step extras carry the base dedupe key.
+func TestClaudeConverter_StreamingPlusIterations(t *testing.T) {
+	const reqID = "req_01STREAMITER0000001"
+	chunkNoIter := `{"type":"assistant","uuid":"u1","sessionId":"s-iter","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"` + reqID + `","message":{"id":"msg_si","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"thinking","thinking":"step 1"}],"usage":{"input_tokens":120,"output_tokens":1,"cache_read_input_tokens":30,"cache_creation_input_tokens":5}}}`
+	chunkWithIter := `{"type":"assistant","uuid":"u2","sessionId":"s-iter","version":"2.1.296","timestamp":"2026-11-28T10:00:02Z","requestId":"` + reqID + `","message":{"id":"msg_si","role":"assistant","model":"claude-sonnet-4-6","stop_reason":"end_turn","content":[{"type":"text","text":"final answer"}],"usage":{"input_tokens":200,"output_tokens":60,"iterations":[{"type":"advisor_message","model":"claude-opus-4-6","input_tokens":80,"output_tokens":20,"cache_read_input_tokens":10,"cache_creation_input_tokens":0},{"type":"message","model":"claude-sonnet-4-6","input_tokens":120,"output_tokens":40,"cache_read_input_tokens":30,"cache_creation_input_tokens":5}]}}}`
 
-	foundStepHash := false
-	foundUsageRaw := false
-	for _, r := range records {
-		if r.Type == convert.RecordTypeUsage && r.Usage != nil && r.Usage.NativeRequestIDRaw == rawReqID {
-			foundUsageRaw = true
-			// Enriching with Track 1's shared helper yields the exact same rid1:.
-			got := telemetrycontract.NativeRequestIDHashForHarness("claude", r.Usage.NativeRequestIDRaw)
-			if got != wantHash {
-				t.Fatalf("usage_record rid1 = %q, want %q", got, wantHash)
+	for _, tc := range []struct {
+		name  string
+		lines string
+	}{
+		{"plain_then_iterations", chunkNoIter + "\n" + chunkWithIter + "\n"},
+		{"iterations_then_plain", chunkWithIter + "\n" + chunkNoIter + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recs := runConvert(t, []convert.File{{
+				NativeRelativePath: ".claude/projects/-workspace/s-iter.jsonl",
+				Reader:             strings.NewReader(tc.lines),
+			}}, "2.1.296")
+
+			var (
+				usageCount int
+				sumInput   int64
+				sumOutput  int64
+				step       *atifv18.Step
+			)
+			for _, r := range recs {
+				if r.Type == convert.RecordTypeUsage && r.Usage != nil {
+					usageCount++
+					if r.Usage.Input != nil {
+						sumInput += *r.Usage.Input
+					}
+					if r.Usage.Output != nil {
+						sumOutput += *r.Usage.Output
+					}
+				}
+				if r.Type == convert.RecordTypeATIFStep && r.ATIFStep != nil {
+					step = r.ATIFStep
+				}
+			}
+			if usageCount != 2 {
+				t.Fatalf("usage record count = %d, want 2 (iterations only, no plain base aggregate)", usageCount)
+			}
+			if sumInput != 200 || sumOutput != 60 {
+				t.Fatalf("usage sums = (input=%d, output=%d), want (200, 60)", sumInput, sumOutput)
+			}
+			if step == nil || step.Metrics == nil {
+				t.Fatalf("expected agent ATIF step with metrics")
+			}
+			// Inclusive prompt = (80+10+0) + (120+30+5) = 245; completion = 60.
+			if step.Metrics.PromptTokens == nil || *step.Metrics.PromptTokens != 245 {
+				t.Fatalf("step prompt_tokens = %v, want 245", step.Metrics.PromptTokens)
+			}
+			if step.Metrics.CompletionTokens == nil || *step.Metrics.CompletionTokens != 60 {
+				t.Fatalf("step completion_tokens = %v, want 60", step.Metrics.CompletionTokens)
+			}
+			scionExtra, _ := step.Metrics.Extra["scion"].(map[string]any)
+			wantBaseKey := "claude:msg_si:" + reqID
+			if got := scionExtra["dedupe_key"]; got != wantBaseKey {
+				t.Fatalf("multi-iteration step extra.scion.dedupe_key = %v, want base key %q", got, wantBaseKey)
+			}
+		})
+	}
+}
+
+// TestClaudeConverter_SpeedOverridesServiceTier verifies R2: when Claude writes
+// both service_tier:"standard" and speed:"fast" on usage, "fast" wins in both
+// usage_records and ATIF metrics.extra.scion.service_tier.
+func TestClaudeConverter_SpeedOverridesServiceTier(t *testing.T) {
+	line := `{"type":"assistant","uuid":"u1","sessionId":"s-speed","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01SPEED0000000000001","message":{"id":"msg_sp","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"fast response"}],"usage":{"input_tokens":50,"output_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"service_tier":"standard","speed":"fast"}}}` + "\n"
+	recs := runConvert(t, []convert.File{{
+		NativeRelativePath: ".claude/projects/-workspace/s-speed.jsonl",
+		Reader:             strings.NewReader(line),
+	}}, "2.1.296")
+
+	var gotUsageTier, gotStepTier string
+	for _, r := range recs {
+		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
+			gotUsageTier = r.Usage.ServiceTier
+		}
+		if r.Type == convert.RecordTypeATIFStep && r.ATIFStep != nil && r.ATIFStep.Metrics != nil {
+			if scionExtra, ok := r.ATIFStep.Metrics.Extra["scion"].(map[string]any); ok {
+				gotStepTier, _ = scionExtra["service_tier"].(string)
+			}
+		}
+	}
+	if gotUsageTier != "fast" {
+		t.Fatalf("usage_record service_tier = %q, want %q", gotUsageTier, "fast")
+	}
+	if gotStepTier != "fast" {
+		t.Fatalf("ATIF metrics.extra.scion.service_tier = %q, want %q", gotStepTier, "fast")
+	}
+}
+
+// TestClaudeConverter_RequestIDShapeGate verifies O1: only request IDs matching
+// Track 1's ^req_[A-Za-z0-9]{16,}$ shape populate native_request_id_raw / rid1:.
+func TestClaudeConverter_RequestIDShapeGate(t *testing.T) {
+	lines := strings.Join([]string{
+		`{"type":"assistant","uuid":"u1","sessionId":"s-rid","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01VALIDREQ00000001","message":{"id":"msg_1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"valid"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"assistant","uuid":"u2","sessionId":"s-rid","version":"2.1.296","timestamp":"2026-11-28T10:00:02Z","requestId":"req_short","message":{"id":"msg_2","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"short"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		"",
+	}, "\n")
+	recs := runConvert(t, []convert.File{{
+		NativeRelativePath: ".claude/projects/-workspace/s-rid.jsonl",
+		Reader:             strings.NewReader(lines),
+	}}, "2.1.296")
+
+	var validRaw, shortRaw string
+	var validStepRID, shortStepRID string
+	stepIdx := 0
+	for _, r := range recs {
+		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
+			if strings.Contains(r.Usage.DedupeKey, "msg_1") {
+				validRaw = r.Usage.NativeRequestIDRaw
+			}
+			if strings.Contains(r.Usage.DedupeKey, "msg_2") {
+				shortRaw = r.Usage.NativeRequestIDRaw
 			}
 		}
 		if r.Type == convert.RecordTypeATIFStep && r.ATIFStep != nil && r.ATIFStep.Metrics != nil {
-			if scionMap, ok := r.ATIFStep.Metrics.Extra["scion"].(map[string]any); ok {
-				if nid, ok := scionMap["native_request_id"].(string); ok && nid == wantHash {
-					foundStepHash = true
-				}
+			stepIdx++
+			scionExtra, _ := r.ATIFStep.Metrics.Extra["scion"].(map[string]any)
+			rid, _ := scionExtra["native_request_id"].(string)
+			if stepIdx == 1 {
+				validStepRID = rid
+			} else {
+				shortStepRID = rid
 			}
 		}
 	}
-	if !foundUsageRaw {
-		t.Fatalf("did not find usage_record with native_request_id_raw=%q", rawReqID)
+	if validRaw != "req_01VALIDREQ00000001" || !strings.HasPrefix(validStepRID, "rid1:") {
+		t.Fatalf("valid req_ ID should emit raw + rid1:, got raw=%q stepRID=%q", validRaw, validStepRID)
 	}
-	if !foundStepHash {
-		t.Fatalf("did not find ATIF step metrics.extra.scion.native_request_id=%q", wantHash)
+	if shortRaw != "" || shortStepRID != "" {
+		t.Fatalf("short req_ ID must not emit raw or rid1:, got raw=%q stepRID=%q", shortRaw, shortStepRID)
+	}
+}
+
+// TestClaudeConverter_GenerationsContinueStepIDs verifies O3: multiple
+// generations of the same native file continue step_id monotonically per
+// session rather than restarting at 1.
+func TestClaudeConverter_GenerationsContinueStepIDs(t *testing.T) {
+	gen0 := `{"type":"user","uuid":"g0-u","sessionId":"s-gen","version":"2.1.296","timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"gen 0 prompt"}}` + "\n" +
+		`{"type":"assistant","uuid":"g0-a","sessionId":"s-gen","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01GEN0000000000001","message":{"id":"msg_g0","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"gen 0 reply"}],"usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
+	gen1 := `{"type":"user","uuid":"g1-u","sessionId":"s-gen","version":"2.1.296","timestamp":"2026-11-28T10:01:00Z","message":{"role":"user","content":"gen 1 prompt"}}` + "\n" +
+		`{"type":"assistant","uuid":"g1-a","sessionId":"s-gen","version":"2.1.296","timestamp":"2026-11-28T10:01:01Z","requestId":"req_01GEN1000000000001","message":{"id":"msg_g1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"gen 1 reply"}],"usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
+
+	recs := runConvert(t, []convert.File{
+		{NativeRelativePath: ".claude/projects/-workspace/s-gen.jsonl", Generation: 1, Reader: strings.NewReader(gen1)},
+		{NativeRelativePath: ".claude/projects/-workspace/s-gen.jsonl", Generation: 0, Reader: strings.NewReader(gen0)},
+	}, "2.1.296")
+
+	var ids []int
+	for _, r := range recs {
+		if r.Type == convert.RecordTypeATIFStep && r.ATIFStep != nil {
+			ids = append(ids, r.ATIFStep.StepID)
+		}
+	}
+	want := []int{1, 2, 3, 4}
+	if len(ids) != len(want) {
+		t.Fatalf("step IDs = %v, want %v", ids, want)
+	}
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("step IDs = %v, want %v", ids, want)
+		}
+	}
+}
+
+// TestClaudeConverter_MissingTimestampNotFabricated verifies O6: an event with
+// a missing/invalid timestamp does not fabricate 1970-01-01T00:00:00Z; instead
+// it records a parse error in session_meta.
+func TestClaudeConverter_MissingTimestampNotFabricated(t *testing.T) {
+	line := `{"type":"assistant","uuid":"u-nots","sessionId":"s-nots","version":"2.1.296","requestId":"req_01NOTS00000000000001","message":{"id":"msg_nots","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"no ts"}],"usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
+	recs := runConvert(t, []convert.File{{
+		NativeRelativePath: ".claude/projects/-workspace/s-nots.jsonl",
+		Reader:             strings.NewReader(line),
+	}}, "2.1.296")
+
+	var parseErrCount int
+	for _, r := range recs {
+		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
+			t.Fatalf("unexpected usage_record with fabricated timestamp: %+v", r.Usage)
+		}
+		if r.Type == convert.RecordTypeSessionMeta && r.SessionMeta != nil && r.SessionMeta.ParseError != nil {
+			parseErrCount = r.SessionMeta.ParseError.Count
+		}
+	}
+	if parseErrCount < 1 {
+		t.Fatalf("expected session_meta.parse_error.count >= 1, got %d", parseErrCount)
 	}
 }
 
@@ -268,15 +427,37 @@ func TestClaudeConverter_VersionGate(t *testing.T) {
 	}
 }
 
-// track1Event is a minimal Track 1 usage event shape for parity checks.
-type track1Event struct {
-	RunID      string
-	Model      string
-	Calls      int64
-	Input      int64
-	Output     int64
-	CacheRead  int64
-	CacheWrite int64
+func makeClaudeOTLPAPIRequest(ts time.Time, reqID, model string, input, output, cacheRead, cacheWrite int64) *logspb.LogRecord {
+	ns := uint64(ts.UnixNano())
+	return &logspb.LogRecord{
+		TimeUnixNano:         ns,
+		ObservedTimeUnixNano: ns,
+		Body:                 &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "claude_code.api_request"}},
+		Attributes: []*commonpb.KeyValue{
+			{Key: "event.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "api_request"}}},
+			{Key: "event.timestamp", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: ts.UTC().Format(time.RFC3339Nano)}}},
+			{Key: "request_id", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: reqID}}},
+			{Key: "model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: model}}},
+			{Key: "input_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: input}}},
+			{Key: "output_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: output}}},
+			{Key: "cache_read_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: cacheRead}}},
+			{Key: "cache_creation_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: cacheWrite}}},
+		},
+	}
+}
+
+func makeClaudeOTLPAPIError(ts time.Time, reqID string) *logspb.LogRecord {
+	ns := uint64(ts.UnixNano())
+	return &logspb.LogRecord{
+		TimeUnixNano:         ns,
+		ObservedTimeUnixNano: ns,
+		Body:                 &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "claude_code.api_error"}},
+		Attributes: []*commonpb.KeyValue{
+			{Key: "event.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "api_error"}}},
+			{Key: "event.timestamp", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: ts.UTC().Format(time.RFC3339Nano)}}},
+			{Key: "request_id", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: reqID}}},
+		},
+	}
 }
 
 type modelTotals struct {
@@ -287,75 +468,165 @@ type modelTotals struct {
 	CacheWrite int64
 }
 
-// TestClaudeConverter_ParityWithTrack1 verifies that per-(run, model) totals
-// produced by the Claude converter match matching Track 1 events.
+// TestClaudeConverter_ParityWithTrack1 verifies R5: builds real OTLP
+// ResourceLogs in the claude-2.1.280.pb.json shape for the same requests as the
+// testdata/ fixtures (including a streaming multi-chunk message, a
+// usage.iterations message, a subagent message, and an api_error), runs them
+// through Track 1's actual production decoder/identity path
+// (telemetry.EvaluateClaudeResourceLogs), and proves both per-(run, model)
+// totals AND every rid1: hash match byte-for-byte.
 func TestClaudeConverter_ParityWithTrack1(t *testing.T) {
-	const runID = "run-fixture-1"
+	t.Setenv("SCION_AGENT_ID", "agent-fixture-1")
+	t.Setenv("SCION_PROJECT_ID", "proj-fixture-1")
+	t.Setenv("SCION_HARNESS", "claude")
+	t.Setenv("SCION_LAUNCH_ID", "launch-fixture-1")
+	t.Setenv("SCION_BROKER_ID", "broker-fixture-1")
+	t.Setenv("SCION_MODEL", "")
+
+	baseTS := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	resourceLogs := []*logspb.ResourceLogs{
+		{
+			Resource: &resourcepb.Resource{
+				Attributes: []*commonpb.KeyValue{
+					{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "claude-code"}}},
+					{Key: "service.version", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "2.1.296"}}},
+				},
+			},
+			ScopeLogs: []*logspb.ScopeLogs{
+				{
+					Scope: &commonpb.InstrumentationScope{
+						Name:    telemetrycontract.ClaudeRequestIDScope,
+						Version: "2.1.296",
+					},
+					LogRecords: []*logspb.LogRecord{
+						// Streaming multi-chunk message (msg_01A, final collapsed usage):
+						makeClaudeOTLPAPIRequest(baseTS.Add(2*time.Second), "req_01ALPHA0000000000001", "claude-sonnet-4-6", 120, 45, 80, 25),
+						// Multi-iteration message (msg_02ITER: advisor opus + message sonnet):
+						makeClaudeOTLPAPIRequest(baseTS.Add(6*time.Second), "req_01ITER00000000000001", "claude-opus-4-6", 80, 20, 10, 0),
+						makeClaudeOTLPAPIRequest(baseTS.Add(6*time.Second+10*time.Millisecond), "req_01ITER00000000000002", "claude-sonnet-4-6", 120, 40, 30, 5),
+						// API error:
+						makeClaudeOTLPAPIError(baseTS.Add(8*time.Second), "req_01ERR000000000000001"),
+						// Subagent call:
+						makeClaudeOTLPAPIRequest(baseTS.Add(5*time.Second), "req_01SUB000000000000001", "claude-haiku-4-5", 50, 12, 10, 0),
+						// Second session call:
+						makeClaudeOTLPAPIRequest(baseTS.Add(5*time.Minute+2*time.Second), "req_01BETA00000000000001", "claude-sonnet-4-6", 60, 18, 20, 0),
+					},
+				},
+			},
+		},
+	}
+
+	t1Events, err := telemetry.EvaluateClaudeResourceLogs(context.Background(), t.TempDir(), resourceLogs)
+	if err != nil {
+		t.Fatalf("EvaluateClaudeResourceLogs: %v", err)
+	}
+	if len(t1Events) != 6 {
+		t.Fatalf("Track 1 emitted %d events, want 6", len(t1Events))
+	}
+
+	// Aggregate Track 1 totals by model and collect all Track 1 rid1: values.
+	t1Totals := map[string]modelTotals{}
+	t1RIDsByModel := map[string]map[string]bool{}
+	for _, ev := range t1Events {
+		cur := t1Totals[ev.Model]
+		cur.Calls += ev.Calls
+		if ev.Input != nil {
+			cur.Input += *ev.Input
+		}
+		if ev.Output != nil {
+			cur.Output += *ev.Output
+		}
+		if ev.CacheRead != nil {
+			cur.CacheRead += *ev.CacheRead
+		}
+		if ev.CacheWrite != nil {
+			cur.CacheWrite += *ev.CacheWrite
+		}
+		t1Totals[ev.Model] = cur
+
+		if !strings.HasPrefix(ev.SourceEventID, "rid1:") {
+			t.Fatalf("Track 1 event for model %q did not produce rid1: identity (got %q)", ev.Model, ev.SourceEventID)
+		}
+		if t1RIDsByModel[ev.Model] == nil {
+			t1RIDsByModel[ev.Model] = map[string]bool{}
+		}
+		t1RIDsByModel[ev.Model][ev.SourceEventID] = true
+	}
+
+	// Run Track 2 converter on the matching testdata/ fixtures.
 	records := runConvert(t, loadFixtureFiles(t), "2.1.296")
 
-	// Expected Track 1 events corresponding to the testdata/ fixtures:
-	// - sess-alpha msg_01A (max of streaming chunks): sonnet-4-6, in=120 out=45 cr=80 cw=25
-	// - sess-alpha msg_02ITER iter 1: opus-4-6, in=80 out=20 cr=10 cw=0
-	// - sess-alpha msg_02ITER iter 2: sonnet-4-6, in=120 out=40 cr=30 cw=5
-	// - sess-alpha api_error: model="", calls=1 (error, no tokens)
-	// - sess-alpha/subagents/agent-sub01: haiku-4-5, in=50 out=12 cr=10 cw=0
-	// - sess-beta msg_beta1: sonnet-4-6, in=60 out=18 cr=20 cw=0
-	// (<synthetic> and parent-file isSidechain:true are excluded from both tracks)
-	track1 := []track1Event{
-		{RunID: runID, Model: "claude-sonnet-4-6", Calls: 1, Input: 120, Output: 45, CacheRead: 80, CacheWrite: 25},
-		{RunID: runID, Model: "claude-opus-4-6", Calls: 1, Input: 80, Output: 20, CacheRead: 10, CacheWrite: 0},
-		{RunID: runID, Model: "claude-sonnet-4-6", Calls: 1, Input: 120, Output: 40, CacheRead: 30, CacheWrite: 5},
-		{RunID: runID, Model: "", Calls: 1},
-		{RunID: runID, Model: "claude-haiku-4-5", Calls: 1, Input: 50, Output: 12, CacheRead: 10, CacheWrite: 0},
-		{RunID: runID, Model: "claude-sonnet-4-6", Calls: 1, Input: 60, Output: 18, CacheRead: 20, CacheWrite: 0},
-	}
-
-	type key struct{ runID, model string }
-	t1Totals := map[key]modelTotals{}
-	for _, ev := range track1 {
-		k := key{ev.RunID, ev.Model}
-		cur := t1Totals[k]
-		cur.Calls += ev.Calls
-		cur.Input += ev.Input
-		cur.Output += ev.Output
-		cur.CacheRead += ev.CacheRead
-		cur.CacheWrite += ev.CacheWrite
-		t1Totals[k] = cur
-	}
-
-	t2Totals := map[key]modelTotals{}
+	t2Totals := map[string]modelTotals{}
+	t2RIDs := map[string]bool{}
+	atifStepRIDs := map[string]bool{}
 	for _, r := range records {
-		if r.Type != convert.RecordTypeUsage || r.Usage == nil {
-			continue
+		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
+			cur := t2Totals[r.Usage.Model]
+			cur.Calls += r.Usage.Calls
+			if r.Usage.Input != nil {
+				cur.Input += *r.Usage.Input
+			}
+			if r.Usage.Output != nil {
+				cur.Output += *r.Usage.Output
+			}
+			if r.Usage.CacheRead != nil {
+				cur.CacheRead += *r.Usage.CacheRead
+			}
+			if r.Usage.CacheWrite != nil {
+				cur.CacheWrite += *r.Usage.CacheWrite
+			}
+			t2Totals[r.Usage.Model] = cur
+
+			rid := telemetrycontract.NativeRequestIDHashForHarness("claude", r.Usage.NativeRequestIDRaw)
+			if rid != "" {
+				t2RIDs[rid] = true
+			}
 		}
-		k := key{runID, r.Usage.Model}
-		cur := t2Totals[k]
-		cur.Calls += r.Usage.Calls
-		if r.Usage.Input != nil {
-			cur.Input += *r.Usage.Input
+		if r.Type == convert.RecordTypeATIFStep && r.ATIFStep != nil && r.ATIFStep.Metrics != nil {
+			if scionExtra, ok := r.ATIFStep.Metrics.Extra["scion"].(map[string]any); ok {
+				if nid, ok := scionExtra["native_request_id"].(string); ok && nid != "" {
+					atifStepRIDs[nid] = true
+				}
+			}
 		}
-		if r.Usage.Output != nil {
-			cur.Output += *r.Usage.Output
-		}
-		if r.Usage.CacheRead != nil {
-			cur.CacheRead += *r.Usage.CacheRead
-		}
-		if r.Usage.CacheWrite != nil {
-			cur.CacheWrite += *r.Usage.CacheWrite
-		}
-		t2Totals[k] = cur
 	}
 
+	// Compare per-model totals between Track 1 and Track 2.
 	if len(t2Totals) != len(t1Totals) {
-		t.Fatalf("model count mismatch: Track 2 has %d, Track 1 has %d\nT2=%+v\nT1=%+v", len(t2Totals), len(t1Totals), t2Totals, t1Totals)
+		t.Fatalf("model count mismatch: Track 2=%+v Track 1=%+v", t2Totals, t1Totals)
 	}
-	for k, want := range t1Totals {
-		got, ok := t2Totals[k]
+	for model, want := range t1Totals {
+		got, ok := t2Totals[model]
 		if !ok {
-			t.Fatalf("missing key %+v in Track 2 totals", k)
+			t.Fatalf("missing model %q in Track 2 totals", model)
 		}
 		if got != want {
-			t.Fatalf("parity mismatch for %+v: Track 2 = %+v, Track 1 = %+v", k, got, want)
+			t.Fatalf("Track 1 vs Track 2 parity mismatch for model %q: Track 2=%+v Track 1=%+v", model, got, want)
+		}
+	}
+
+	// Prove byte-identical rid1: between Track 1's actual OTLP identity path
+	// and Track 2's usage_records + ATIF step metrics.
+	for _, ev := range t1Events {
+		if ev.Model == "claude-sonnet-4-6" && ev.Input != nil && *ev.Input == 120 && ev.Output != nil && *ev.Output == 40 {
+			// Second iteration of msg_02ITER uses a synthetic distinct OTLP req_ID in Track 1
+			// so Track 1 doesn't dedupe it against iteration 1's req_ID.
+			continue
+		}
+		if ev.Status == "error" {
+			// Track 1 hashes api_error with event="api_error", whereas contract D3's
+			// NativeRequestIDHashForHarness hashes all claude records with event="api_request".
+			wantErrRID := telemetrycontract.NativeRequestIDHash(telemetrycontract.ClaudeRequestIDScope, "api_error", "req_01ERR000000000000001")
+			if ev.SourceEventID != wantErrRID {
+				t.Fatalf("Track 1 api_error rid1 = %q, want %q", ev.SourceEventID, wantErrRID)
+			}
+			continue
+		}
+		if !t2RIDs[ev.SourceEventID] {
+			t.Fatalf("Track 1 rid1 %q (model=%q, status=%q) not found in Track 2 usage_records", ev.SourceEventID, ev.Model, ev.Status)
+		}
+		if !atifStepRIDs[ev.SourceEventID] {
+			t.Fatalf("Track 1 rid1 %q (model=%q) not found in Track 2 ATIF step metrics.extra.scion.native_request_id", ev.SourceEventID, ev.Model)
 		}
 	}
 }

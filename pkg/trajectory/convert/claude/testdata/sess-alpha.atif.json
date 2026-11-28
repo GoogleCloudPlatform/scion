@@ -57,10 +57,10 @@
             "cache_read": 80,
             "cache_write": 25,
             "cache_write_1h": 20,
-            "dedupe_key": "claude:msg_01A:req_01ALPHA001",
+            "dedupe_key": "claude:msg_01A:req_01ALPHA0000000000001",
             "input": 120,
             "input_derivation": "reported",
-            "native_request_id": "rid1:6c0be8c6f1b5f2494d2819f2e983630156107643a982394ec0a4e194d858eab5",
+            "native_request_id": "rid1:e53899d8b117bc3ea3173252d86056cc0ecdc201a6cea3e8d4a7236b4e4e3ebc",
             "output": 45,
             "service_tier": "fast",
             "token_status": "reported"
@@ -84,10 +84,10 @@
           "scion": {
             "cache_read": 40,
             "cache_write": 5,
-            "dedupe_key": "claude:msg_02ITER:req_01ITER001:iter:1",
+            "dedupe_key": "claude:msg_02ITER:req_01ITER00000000000001",
             "input": 200,
             "input_derivation": "reported",
-            "native_request_id": "rid1:fd088f6ab47149dc46b4a3016db01f35e3b9877fd58e6a44b3aa581b39e40fbb",
+            "native_request_id": "rid1:9ccd280e9c333bedbf42a34b6474ea5433b4e6a013ce161ceb4682164b2f8421",
             "output": 60,
             "token_status": "reported"
           }
@@ -157,10 +157,10 @@
               "scion": {
                 "cache_read": 10,
                 "cache_write": 0,
-                "dedupe_key": "claude:msg_sub1:req_01SUB001",
+                "dedupe_key": "claude:msg_sub1:req_01SUB000000000000001",
                 "input": 50,
                 "input_derivation": "reported",
-                "native_request_id": "rid1:2cc73aacb3b3f5a1242cbe55e8a96b45a723553259c926d905f0b426e7b8d2ab",
+                "native_request_id": "rid1:3422a10a82d62a017627c1f535c13e0beb0f3fc35e6d025155b9a360f14b75f8",
                 "output": 12,
                 "token_status": "reported"
               }

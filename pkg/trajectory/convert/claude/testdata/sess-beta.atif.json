@@ -38,10 +38,10 @@
           "scion": {
             "cache_read": 20,
             "cache_write": 0,
-            "dedupe_key": "claude:msg_beta1:req_01BETA001",
+            "dedupe_key": "claude:msg_beta1:req_01BETA00000000000001",
             "input": 60,
             "input_derivation": "reported",
-            "native_request_id": "rid1:286f3ae4c13b0c19aec92d58ef3f04464e07f35adc15ee4fdee6b4f3af71c5f1",
+            "native_request_id": "rid1:5c596a95e066691d217580e7d4c86283e8b41ad6075370a69280ff35045bf8a4",
             "output": 18,
             "token_status": "reported"
           }
