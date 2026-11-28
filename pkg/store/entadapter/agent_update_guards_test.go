@@ -186,3 +186,69 @@ func TestAgentStore_RestoreAgent(t *testing.T) {
 	_, err = s.RestoreAgent(ctx, deleted.ID, deleted.StateVersion)
 	assert.ErrorIs(t, err, store.ErrVersionConflict)
 }
+
+// TestAgentStore_UpdateAgentAppliedConfigMaintenance pins the narrow
+// maintenance writer added for ptone/scion#9871: it rewrites applied_config on
+// both live and soft-deleted rows under state_version CAS while leaving
+// deleted_at, last_seen, phase, and pending_config untouched.
+func TestAgentStore_UpdateAgentAppliedConfigMaintenance(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+
+	lastSeen := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	a := makeAgent(projectID, "maint-applied-config")
+	a.Phase = string(state.PhaseStopped)
+	a.LastSeen = lastSeen
+	a.AppliedConfig = &store.AgentAppliedConfig{
+		Env: map[string]string{"GITHUB_TOKEN": "secret", "KEEP": "1"},
+	}
+	require.NoError(t, s.CreateAgent(ctx, a))
+
+	// Missing agent -> ErrNotFound.
+	_, err := s.UpdateAgentAppliedConfigMaintenance(ctx, uuid.NewString(), 1, &store.AgentAppliedConfig{})
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Live agent: stale version -> ErrVersionConflict.
+	live, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	_, err = s.UpdateAgentAppliedConfigMaintenance(ctx, live.ID, live.StateVersion+1, live.AppliedConfig)
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+	// Live agent: matching version succeeds and bumps state_version.
+	liveUpdatedCfg := &store.AgentAppliedConfig{Env: map[string]string{"KEEP": "1"}}
+	v2, err := s.UpdateAgentAppliedConfigMaintenance(ctx, live.ID, live.StateVersion, liveUpdatedCfg)
+	require.NoError(t, err)
+	assert.Equal(t, live.StateVersion+1, v2)
+
+	// Soft-delete the agent.
+	deletedAt := time.Now().UTC().Truncate(time.Microsecond)
+	softDeleteAgentAt(t, ctx, s, a.ID, deletedAt)
+
+	deleted, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	require.False(t, deleted.DeletedAt.IsZero())
+
+	// Stale version on soft-deleted row -> ErrVersionConflict.
+	_, err = s.UpdateAgentAppliedConfigMaintenance(ctx, deleted.ID, v2, &store.AgentAppliedConfig{Env: map[string]string{"STALE": "1"}})
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+	// Matching version on soft-deleted row succeeds and preserves deleted_at, last_seen, phase.
+	scrubbedCfg := &store.AgentAppliedConfig{
+		ExplicitTimezone:       "Australia/Adelaide",
+		ExplicitTimezoneLegacy: true,
+		Env:                    map[string]string{"KEEP": "1"},
+	}
+	vNext, err := s.UpdateAgentAppliedConfigMaintenance(ctx, deleted.ID, deleted.StateVersion, scrubbedCfg)
+	require.NoError(t, err)
+	assert.Equal(t, deleted.StateVersion+1, vNext)
+
+	got, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, vNext, got.StateVersion)
+	assert.True(t, got.DeletedAt.Equal(deleted.DeletedAt), "maintenance write must preserve DeletedAt (got %v, want %v)", got.DeletedAt, deleted.DeletedAt)
+	assert.True(t, got.LastSeen.Equal(lastSeen), "maintenance write must preserve LastSeen (got %v, want %v)", got.LastSeen, lastSeen)
+	assert.Equal(t, deleted.Phase, got.Phase)
+	require.NotNil(t, got.AppliedConfig)
+	assert.Equal(t, "Australia/Adelaide", got.AppliedConfig.ExplicitTimezone)
+	assert.Equal(t, map[string]string{"KEEP": "1"}, got.AppliedConfig.Env)
+}

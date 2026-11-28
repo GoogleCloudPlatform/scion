@@ -203,7 +203,7 @@ func (e *AppliedConfigTZCleanupExecutor) adoptWithRetry(ctx context.Context, age
 		if outcome == tzAdoptNone {
 			return tzAdoptNone, nil
 		}
-		err = e.Store.UpdateAgent(ctx, agent)
+		_, err = e.Store.UpdateAgentAppliedConfigMaintenance(ctx, agent.ID, agent.StateVersion, agent.AppliedConfig)
 		if err == nil {
 			return outcome, nil
 		}

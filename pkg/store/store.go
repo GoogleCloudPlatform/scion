@@ -711,6 +711,18 @@ type AgentStore interface {
 	// soft-deleted; ErrVersionConflict if the version doesn't match.
 	UpdateAgentConfig(ctx context.Context, agentID string, expectedVersion int64, applied *AgentAppliedConfig, pending *AgentPendingConfig) (int64, error)
 
+	// UpdateAgentAppliedConfigMaintenance writes only the agent's applied
+	// config (and its harness_config shadow) for maintenance migrations,
+	// compare-and-set on expectedVersion, and bumps state_version. Unlike
+	// UpdateAgent and UpdateAgentConfig, it permits soft-deleted rows (no
+	// deleted_at IS NULL predicate) so maintenance sweeps scanning
+	// IncludeDeleted: true can rewrite persisted config on retained
+	// soft-deleted agents without touching deleted_at, last_seen, phase,
+	// status, or pending_config. Preserves the row's recorded native Cloud
+	// Run decision. Returns the new state version; ErrNotFound if the agent
+	// does not exist; ErrVersionConflict if expectedVersion does not match.
+	UpdateAgentAppliedConfigMaintenance(ctx context.Context, agentID string, expectedVersion int64, applied *AgentAppliedConfig) (int64, error)
+
 	// SetAgentSoftDeleteOpID sets the agent's soft_delete_op_id to opID, or
 	// clears it to NULL when opID is empty. It is the only writer of that
 	// column: UpdateAgent and CreateAgent leave it untouched. It does not

@@ -376,8 +376,8 @@ type failingUpdateStore struct {
 	store.Store
 }
 
-func (s *failingUpdateStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
-	return errors.New("update rejected")
+func (s *failingUpdateStore) UpdateAgentAppliedConfigMaintenance(ctx context.Context, agentID string, expectedVersion int64, applied *store.AgentAppliedConfig) (int64, error) {
+	return 0, errors.New("update rejected")
 }
 
 // TestAutoExposeEnvNormalize_CountsOnlyWrites covers N4: an agent
@@ -471,22 +471,22 @@ type aeConflictOnceStore struct {
 	conflicted      bool
 }
 
-func (s *aeConflictOnceStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
+func (s *aeConflictOnceStore) UpdateAgentAppliedConfigMaintenance(ctx context.Context, agentID string, expectedVersion int64, applied *store.AgentAppliedConfig) (int64, error) {
 	if s.conflicted {
-		return s.Store.UpdateAgent(ctx, a)
+		return s.Store.UpdateAgentAppliedConfigMaintenance(ctx, agentID, expectedVersion, applied)
 	}
 	s.conflicted = true
 	if s.concurrentPatch {
-		latest, err := s.GetAgent(ctx, a.ID)
+		latest, err := s.GetAgent(ctx, agentID)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		latest.AppliedConfig.CreateInputs.InlineConfig.Env[aeKey] = "true"
 		if err := s.Store.UpdateAgent(ctx, latest); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return store.ErrVersionConflict
+	return 0, store.ErrVersionConflict
 }
 
 // TestAutoExposeEnvNormalize_RetriesVersionConflict covers the

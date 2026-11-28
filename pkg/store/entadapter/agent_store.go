@@ -859,6 +859,9 @@ func (s *AgentStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
 		return store.ErrVersionConflict
 	}
 	if probeDeleted {
+		// Short-circuit before the fast-path retry and transactional path:
+		// a current-version write on a soft-deleted row always fails with
+		// ErrNotFound, so avoid opening a transaction.
 		return store.ErrNotFound
 	}
 	if probeLaunchState != store.LaunchStateActive {
@@ -3080,6 +3083,69 @@ func (s *AgentStore) UpdateAgentConfig(ctx context.Context, agentID string, expe
 			return 0, mapError(err)
 		}
 		if row.DeletedAt != nil {
+			return 0, store.ErrNotFound
+		}
+		return 0, store.ErrVersionConflict
+	}
+	return newVersion, nil
+}
+
+// UpdateAgentAppliedConfigMaintenance writes only applied_config (and its
+// harness_config shadow) for maintenance migrations, compare-and-set on
+// expectedVersion, bumping state_version. Unlike UpdateAgent and
+// UpdateAgentConfig, it has no deleted_at IS NULL predicate so maintenance
+// sweeps scanning soft-deleted rows can rewrite persisted config while leaving
+// deleted_at, last_seen, phase, status, and pending_config untouched.
+func (s *AgentStore) UpdateAgentAppliedConfigMaintenance(ctx context.Context, agentID string, expectedVersion int64, applied *store.AgentAppliedConfig) (int64, error) {
+	uid, err := parseUUID(agentID)
+	if err != nil {
+		return 0, err
+	}
+	newVersion := expectedVersion + 1
+	write := func(ac *ent.AgentClient) (int, error) {
+		appliedRaw, native, keepNative, prior, err := appliedConfigForWrite(ctx, ac, uid, applied, s.usesRowLocks())
+		if err != nil {
+			return 0, err
+		}
+		if applied != nil {
+			applied.NativeCloudRun = native
+		}
+		update := ac.Update().
+			Where(agent.IDEQ(uid), agent.StateVersionEQ(expectedVersion), keepNative).
+			SetStateVersion(newVersion).
+			SetUpdated(time.Now())
+		if applied != nil {
+			hc := harnessConfigOf(applied)
+			if prior != nil && prior.HarnessConfig == config.ShellHarnessConfigName {
+				hc = prior.HarnessConfig
+			}
+			update.SetHarnessConfig(hc)
+		}
+		if appliedRaw != "" {
+			update.SetAppliedConfig(appliedRaw)
+		} else {
+			update.ClearAppliedConfig()
+		}
+		n, err := update.Save(ctx)
+		return n, mapError(err)
+	}
+	var affected int
+	if obs := s.lifecycle.load(); obs != nil {
+		octx := lifecycleevents.WithoutResolution(ctx)
+		affected, err = s.observedAgentWrite(octx, obs, uid, store.AgentWriteUpdate, store.AgentWriteHints{},
+			func(c *ent.Client) (int, error) { return write(c.Agent) })
+	} else {
+		affected, err = write(s.client.Agent)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if affected == 0 {
+		exists, err := s.client.Agent.Query().Where(agent.IDEQ(uid)).Exist(ctx)
+		if err != nil {
+			return 0, mapError(err)
+		}
+		if !exists {
 			return 0, store.ErrNotFound
 		}
 		return 0, store.ErrVersionConflict

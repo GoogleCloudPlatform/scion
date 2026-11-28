@@ -142,7 +142,7 @@ func (e *AutoExposeEnvNormalizeExecutor) normalizeWithRetry(ctx context.Context,
 		if !normalizeAutoExposeEnv(agent.AppliedConfig, src) {
 			return false, nil
 		}
-		err = e.Store.UpdateAgent(ctx, agent)
+		_, err = e.Store.UpdateAgentAppliedConfigMaintenance(ctx, agent.ID, agent.StateVersion, agent.AppliedConfig)
 		if err == nil {
 			return true, nil
 		}
