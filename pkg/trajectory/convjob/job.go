@@ -56,6 +56,7 @@ const (
 	RunStatusParseFailed           = "parse_failed"
 	RunStatusSkippedUnsettled      = "skipped_unsettled"
 	RunStatusSkippedAlreadyDone    = "skipped_already_converted"
+	RunStatusSkippedPreviouslyFail = "skipped_previously_failed"
 	RunStatusSkippedNoConverter    = "skipped_no_converter"
 	RunStatusSkippedFiltered       = "skipped_filtered"
 	RunStatusSkippedMaxRunsReached = "skipped_max_runs"
@@ -357,7 +358,7 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	processed := 0
 	for _, cand := range candidates {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return summary, err
 		}
 		// 1. Listing-only scope filters (zero manifest downloads).
 		if opts.ProjectID != "" && cand.Key.ProjectID != opts.ProjectID {
@@ -370,25 +371,53 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 			continue
 		}
 
-		// Listing-level path error on a selected run -> parse_failed.
-		if cand.ListingErr != nil {
-			summary.ParseFailedRuns++
-			summary.Runs = append(summary.Runs, RunOutcome{
-				ProjectID:    cand.Key.ProjectID,
-				AgentID:      cand.Key.AgentID,
-				RunID:        cand.Key.RunID,
-				Harness:      cand.Harness,
-				InventorySeq: cand.InventorySeq,
-				Status:       RunStatusParseFailed,
-				Error:        cand.ListingErr.Error(),
-			})
-			continue
-		}
-
 		// 2. Resolve parser version from registry + optional --parser-version.
 		// When --parser-version is set without --harness, skip harnesses that
 		// do not implement it rather than aborting the batch (contract-v3 §E).
 		pv, supported := resolveParserVersion(cand.Harness, opts.ParserVersion, opts.SupportedParserVersions)
+		if cand.ListingErr != nil {
+			if pv != "" && supported && !opts.Reconvert {
+				failedPath := l1.FailedMarkerObjectPath(
+					hubID, cand.Key.ProjectID, cand.Key.AgentID, cand.Key.RunID, pv, cand.InventorySeq,
+				)
+				failedExists, err := store.Exists(ctx, failedPath)
+				if err != nil && IsStorageAuthError(err) {
+					return summary, err
+				}
+				if err == nil && failedExists {
+					summary.SkippedRuns++
+					summary.Runs = append(summary.Runs, RunOutcome{
+						ProjectID:     cand.Key.ProjectID,
+						AgentID:       cand.Key.AgentID,
+						RunID:         cand.Key.RunID,
+						Harness:       cand.Harness,
+						ParserVersion: pv,
+						InventorySeq:  cand.InventorySeq,
+						Status:        RunStatusSkippedPreviouslyFail,
+						MarkerPath:    failedPath,
+					})
+					continue
+				}
+			}
+			out := RunOutcome{
+				ProjectID:     cand.Key.ProjectID,
+				AgentID:       cand.Key.AgentID,
+				RunID:         cand.Key.RunID,
+				Harness:       cand.Harness,
+				ParserVersion: pv,
+				InventorySeq:  cand.InventorySeq,
+				Status:        RunStatusParseFailed,
+				Error:         cand.ListingErr.Error(),
+			}
+			if !opts.DryRun && pv != "" && supported {
+				if mErr := writeFailedMarker(ctx, store, cfg, cand.Key, pv, cand.InventorySeq, FailureClassListingError, &out); mErr != nil {
+					return summary, mErr
+				}
+			}
+			summary.ParseFailedRuns++
+			summary.Runs = append(summary.Runs, out)
+			continue
+		}
 		if pv == "" || !supported {
 			status := RunStatusSkippedNoConverter
 			if opts.ParserVersion != "" {
@@ -406,16 +435,19 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 			continue
 		}
 
-		// 3. Listing-only completion-marker check (zero manifest downloads for
-		// already-converted runs!).
+		// 3. Listing-only completion-marker and failed-marker checks (zero
+		// manifest downloads for already-converted or previously-failed runs).
 		markerPath := l1.CompletionMarkerObjectPath(
+			hubID, cand.Key.ProjectID, cand.Key.AgentID, cand.Key.RunID, pv, cand.InventorySeq,
+		)
+		failedMarkerPath := l1.FailedMarkerObjectPath(
 			hubID, cand.Key.ProjectID, cand.Key.AgentID, cand.Key.RunID, pv, cand.InventorySeq,
 		)
 		if !opts.Reconvert {
 			exists, err := store.Exists(ctx, markerPath)
 			if err != nil {
 				if IsStorageAuthError(err) {
-					return nil, err
+					return summary, err
 				}
 				summary.ParseFailedRuns++
 				summary.Runs = append(summary.Runs, RunOutcome{
@@ -444,17 +476,49 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 				})
 				continue
 			}
+
+			failedExists, err := store.Exists(ctx, failedMarkerPath)
+			if err != nil {
+				if IsStorageAuthError(err) {
+					return summary, err
+				}
+				summary.ParseFailedRuns++
+				summary.Runs = append(summary.Runs, RunOutcome{
+					ProjectID:     cand.Key.ProjectID,
+					AgentID:       cand.Key.AgentID,
+					RunID:         cand.Key.RunID,
+					Harness:       cand.Harness,
+					ParserVersion: pv,
+					InventorySeq:  cand.InventorySeq,
+					Status:        RunStatusParseFailed,
+					Error:         fmt.Sprintf("check failed marker: %v", err),
+				})
+				continue
+			}
+			if failedExists {
+				summary.SkippedRuns++
+				summary.Runs = append(summary.Runs, RunOutcome{
+					ProjectID:     cand.Key.ProjectID,
+					AgentID:       cand.Key.AgentID,
+					RunID:         cand.Key.RunID,
+					Harness:       cand.Harness,
+					ParserVersion: pv,
+					InventorySeq:  cand.InventorySeq,
+					Status:        RunStatusSkippedPreviouslyFail,
+					MarkerPath:    failedMarkerPath,
+				})
+				continue
+			}
 		}
 
 		// 4. Download & cross-check manifests only for candidate runs that need
 		// settle/time evaluation and conversion.
 		snap, err := LoadRunSnapshot(ctx, store, hubID, cand)
 		if err != nil {
-			return nil, err
+			return summary, err
 		}
 		if snap.DiscoveryErr != nil {
-			summary.ParseFailedRuns++
-			summary.Runs = append(summary.Runs, RunOutcome{
+			out := RunOutcome{
 				ProjectID:     snap.Key.ProjectID,
 				AgentID:       snap.Key.AgentID,
 				RunID:         snap.Key.RunID,
@@ -464,7 +528,14 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 				DT:            snap.DT,
 				Status:        RunStatusParseFailed,
 				Error:         snap.DiscoveryErr.Error(),
-			})
+			}
+			if !opts.DryRun && snap.DiscoveryFailureClass != "" {
+				if mErr := writeFailedMarker(ctx, store, cfg, snap.Key, pv, snap.InventorySeq, snap.DiscoveryFailureClass, &out); mErr != nil {
+					return summary, mErr
+				}
+			}
+			summary.ParseFailedRuns++
+			summary.Runs = append(summary.Runs, out)
 			continue
 		}
 
@@ -524,15 +595,20 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 
 		ex, err := ensureExecutor()
 		if err != nil {
-			return nil, err
+			return summary, err
 		}
 
-		outcome, fatalErr := convertRunIsolated(ctx, store, cfg, ex, snap, pv)
+		outcome, failClass, fatalErr := convertRunIsolated(ctx, store, cfg, ex, snap, pv)
 		if fatalErr != nil {
-			return nil, fatalErr
+			return summary, fatalErr
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return summary, err
+		}
+		if outcome.Status == RunStatusParseFailed && failClass != "" {
+			if mErr := writeFailedMarker(ctx, store, cfg, snap.Key, pv, snap.InventorySeq, failClass, &outcome); mErr != nil {
+				return summary, mErr
+			}
 		}
 		switch outcome.Status {
 		case RunStatusConverted:

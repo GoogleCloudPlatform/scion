@@ -90,6 +90,10 @@ type RunSnapshot struct {
 	// or failed identity/path cross-checking; the run is kept so fault
 	// isolation reports it as parse_failed without aborting the batch.
 	DiscoveryErr error
+	// DiscoveryFailureClass is non-empty when DiscoveryErr is a deterministic
+	// failure (as opposed to a transient storage read error) and should persist
+	// a negative marker.
+	DiscoveryFailureClass string
 }
 
 // DiscoverRunCandidates lists {hub_id}/trajectories/v1/raw/ (optionally
@@ -217,6 +221,7 @@ func LoadRunSnapshot(ctx context.Context, store storage.Storage, hubID string, c
 	}
 	if cand.ListingErr != nil {
 		snap.DiscoveryErr = cand.ListingErr
+		snap.DiscoveryFailureClass = FailureClassListingError
 		return snap, nil
 	}
 
@@ -231,11 +236,13 @@ func LoadRunSnapshot(ctx context.Context, store storage.Storage, hubID string, c
 				return RunSnapshot{}, err
 			}
 			snap.DiscoveryErr = fmt.Errorf("read manifest %s: %w", ls.ManifestPath, err)
+			snap.DiscoveryFailureClass = deterministicFailureClass(err)
 			return snap, nil
 		}
 
 		if err := validateManifestAgainstListedPath(hubID, m, ls); err != nil {
 			snap.DiscoveryErr = fmt.Errorf("manifest %s: %w", ls.ManifestPath, err)
+			snap.DiscoveryFailureClass = FailureClassManifestInvalid
 			return snap, nil
 		}
 		if m.ObjectPath == "" {
@@ -245,6 +252,7 @@ func LoadRunSnapshot(ctx context.Context, store storage.Storage, hubID string, c
 		ts, err := m.CommittedAtTime()
 		if err != nil {
 			snap.DiscoveryErr = fmt.Errorf("manifest %s: %w", ls.ManifestPath, err)
+			snap.DiscoveryFailureClass = FailureClassManifestInvalid
 			return snap, nil
 		}
 		if ts.After(snap.NewestCommittedAt) {
@@ -323,11 +331,11 @@ func readManifest(ctx context.Context, store storage.Storage, path string) (l1.S
 		return l1.SegmentManifest{}, closeErr
 	}
 	if len(data) > maxManifestBytes {
-		return l1.SegmentManifest{}, fmt.Errorf("manifest exceeds %d bytes", maxManifestBytes)
+		return l1.SegmentManifest{}, deterministicErr(FailureClassManifestInvalid, fmt.Errorf("manifest exceeds %d bytes", maxManifestBytes))
 	}
 	var m l1.SegmentManifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return l1.SegmentManifest{}, fmt.Errorf("decode manifest JSON: %w", err)
+		return l1.SegmentManifest{}, deterministicErr(FailureClassManifestInvalid, fmt.Errorf("decode manifest JSON: %w", err))
 	}
 	return m, nil
 }

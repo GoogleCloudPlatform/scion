@@ -59,6 +59,12 @@ func TestObjectPathsAndIDs(t *testing.T) {
 	if gotMarker != wantMarker {
 		t.Fatalf("CompletionMarkerObjectPath = %q, want %q", gotMarker, wantMarker)
 	}
+
+	gotFailed := FailedMarkerObjectPath("hub-1", "proj-1", "agent-1", "run-1", "claude-1", 3)
+	wantFailed := "hub-1/trajectories/v1/atif/project=proj-1/agent=agent-1/run=run-1/sessions.pclaude-1.s3.failed.json"
+	if gotFailed != wantFailed {
+		t.Fatalf("FailedMarkerObjectPath = %q, want %q", gotFailed, wantFailed)
+	}
 }
 
 func TestResolveRunAttribution_V1AndV2AndConflicts(t *testing.T) {

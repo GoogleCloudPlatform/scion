@@ -19,15 +19,92 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/googleapi"
 )
+
+// Failure classification for poison persistence:
+//
+//   - Fatal (batch abort, NO failed marker written):
+//       * Storage authentication/authorization errors (IsStorageAuthError:
+//         401/403, storage.ErrAccessDenied, OAuth retrieve errors).
+//       * Parent context cancellation or deadline exceeded.
+//
+//   - Deterministic (run marked parse_failed, create-if-absent failed marker
+//     written at sessions.p{pv}.s{seq}.failed.json so subsequent invocations
+//     skip this snapshot from listing alone until --reconvert or a higher seq):
+//       * FailureClassListingError: malformed raw path or mixed harnesses.
+//       * FailureClassManifestInvalid: corrupt manifest JSON, identity or
+//         object_path mismatch, missing committed_at, attribution error.
+//       * FailureClassReassemblyInvalid: contiguity gap, invalid byte range,
+//         missing raw_sha256, declared size cap breach, corrupt gzip/trailer,
+//         decompression bomb (> declared length), length or raw_sha256 mismatch.
+//       * FailureClassBudgetExceeded: per-run parent memory budget exceeded.
+//       * FailureClassConverterTimeout: converter subprocess timed out while
+//         the parent job context is still active.
+//       * FailureClassConverterStdoutExceeded: converter exceeded stdout cap.
+//       * FailureClassConverterExit: converter exited non-zero or by signal.
+//       * FailureClassProtocolError: invalid converter JSONL output or missing
+//         required parsed_offsets / state trailer lines.
+//       * FailureClassHashConflict: existing output object has a differing
+//         SHA-256 (never overwritten).
+//       * FailureClassPanic: recovered panic during run conversion.
+//
+//   - Transient (run marked parse_failed, NO failed marker written; eligible
+//     for automatic retry on the next invocation):
+//       * Storage 5xx, 429, network/transport errors, or non-auth I/O failures
+//         during Exists, Download, or Upload.
+//       * Local work-dir / temp-file filesystem I/O failures.
+const (
+	FailureClassListingError            = "listing_error"
+	FailureClassManifestInvalid         = "manifest_invalid"
+	FailureClassReassemblyInvalid       = "reassembly_invalid"
+	FailureClassBudgetExceeded          = "budget_exceeded"
+	FailureClassConverterTimeout        = "converter_timeout"
+	FailureClassConverterStdoutExceeded = "converter_stdout_exceeded"
+	FailureClassConverterExit           = "converter_exit"
+	FailureClassProtocolError           = "protocol_error"
+	FailureClassHashConflict            = "hash_conflict"
+	FailureClassPanic                   = "panic"
+)
+
+// deterministicFailureError tags an error with a deterministic FailureClass
+// so callers can persist a negative marker while leaving transient storage or
+// local filesystem errors retryable.
+type deterministicFailureError struct {
+	class string
+	err   error
+}
+
+func (e *deterministicFailureError) Error() string { return e.err.Error() }
+func (e *deterministicFailureError) Unwrap() error { return e.err }
+
+func deterministicErr(class string, err error) error {
+	return &deterministicFailureError{class: class, err: err}
+}
+
+func deterministicFailureClass(err error) string {
+	if err == nil {
+		return ""
+	}
+	var det *deterministicFailureError
+	if errors.As(err, &det) {
+		return det.class
+	}
+	var hc *HashConflictError
+	if errors.As(err, &hc) {
+		return FailureClassHashConflict
+	}
+	return ""
+}
 
 // HashConflictError is returned when a create-if-absent write encounters an
 // existing object whose SHA-256 differs from the expected content.
@@ -203,4 +280,62 @@ func IsStorageAuthError(err error) bool {
 		}
 	}
 	return false
+}
+
+// writeFailedMarker persists a deterministic, create-if-absent negative marker
+// for a deterministically failed (run_id, parser_version, inventory_seq)
+// snapshot. Storage auth errors abort the batch; transient or conflict errors
+// on the marker itself do not obscure the run's parse_failed outcome.
+func writeFailedMarker(
+	ctx context.Context,
+	store storage.Storage,
+	cfg resolvedConfig,
+	key RunKey,
+	parserVersion string,
+	inventorySeq int,
+	failureClass string,
+	outcome *RunOutcome,
+) error {
+	if failureClass == "" || parserVersion == "" || ctx.Err() != nil {
+		return nil
+	}
+	failedPath := l1.FailedMarkerObjectPath(
+		cfg.hubID, key.ProjectID, key.AgentID, key.RunID, parserVersion, inventorySeq,
+	)
+	marker := l1.FailedMarker{
+		SchemaVersion:        l1.FailedMarkerSchemaVersion,
+		RunID:                key.RunID,
+		ParserVersion:        parserVersion,
+		InventorySeq:         inventorySeq,
+		Status:               RunStatusParseFailed,
+		FailureClass:         failureClass,
+		Reason:               outcome.Error,
+		AttributionConflicts: outcome.AttributionConflicts,
+		DroppedLines:         outcome.DroppedLines,
+		StrippedDimensions:   outcome.StrippedDimensions,
+		DuplicateUsageMerged: outcome.DuplicateUsageMerged,
+		ConverterVersion:     cfg.converterVersion,
+	}
+	data, err := json.Marshal(marker)
+	if err != nil {
+		return nil
+	}
+	written, _, err := WriteIfAbsentVerify(ctx, store, failedPath, data, "application/json")
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		var authErr *fatalStorageAuthError
+		if errors.As(err, &authErr) {
+			return authErr
+		}
+		return nil
+	}
+	if written {
+		outcome.ObjectsWritten++
+	} else {
+		outcome.ObjectsVerified++
+	}
+	outcome.MarkerPath = failedPath
+	return nil
 }

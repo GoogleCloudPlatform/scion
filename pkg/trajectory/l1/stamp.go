@@ -54,6 +54,31 @@ var reservedUsageRecordKeys = map[string]struct{}{
 // marker / session index documents (contract-v3 §C).
 const SessionIndexSchemaVersion = 1
 
+// FailedMarkerSchemaVersion is the schema_version stamped onto negative
+// (poison-persistence) failure marker documents.
+const FailedMarkerSchemaVersion = 1
+
+// FailedMarker is written at
+// trajectories/v1/atif/project={p}/agent={a}/run={r}/sessions.p{pv}.s{seq}.failed.json
+// when a run fails deterministically so subsequent invocations skip the
+// snapshot from listing/existence checks without re-downloading raw segments.
+// It contains no wall-clock timestamp so concurrent or repeated failures of
+// the same snapshot produce byte-identical markers under create-if-absent.
+type FailedMarker struct {
+	SchemaVersion        int    `json:"schema_version"`
+	RunID                string `json:"run_id"`
+	ParserVersion        string `json:"parser_version"`
+	InventorySeq         int    `json:"inventory_seq"`
+	Status               string `json:"status"`
+	FailureClass         string `json:"failure_class"`
+	Reason               string `json:"reason"`
+	AttributionConflicts int    `json:"attribution_conflicts,omitempty"`
+	DroppedLines         int    `json:"dropped_lines,omitempty"`
+	StrippedDimensions   int    `json:"stripped_dimensions,omitempty"`
+	DuplicateUsageMerged int    `json:"duplicate_usage_merged,omitempty"`
+	ConverterVersion     string `json:"converter_version"`
+}
+
 // SessionIndexEntry describes one session in a run's completion marker
 // (contract-v3 §C, §E, amendment §0.2 item 7). For zero-step sessions,
 // ATIFObject is nil (encoded as JSON null) and no ATIF object is written.

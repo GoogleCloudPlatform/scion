@@ -136,7 +136,7 @@ func convertRunIsolated(
 	executor trajectory.NormalizeExecutor,
 	snap RunSnapshot,
 	parserVersion string,
-) (outcome RunOutcome, fatalErr error) {
+) (outcome RunOutcome, failClass string, fatalErr error) {
 	outcome = RunOutcome{
 		ProjectID:     snap.Key.ProjectID,
 		AgentID:       snap.Key.AgentID,
@@ -151,17 +151,18 @@ func convertRunIsolated(
 		if r := recover(); r != nil {
 			outcome.Status = RunStatusParseFailed
 			outcome.Error = fmt.Sprintf("panic during conversion: %v", r)
+			failClass = FailureClassPanic
 		}
 	}()
 
 	if err := ctx.Err(); err != nil {
-		return outcome, err
+		return outcome, "", err
 	}
 
 	if snap.DiscoveryErr != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = snap.DiscoveryErr.Error()
-		return outcome, nil
+		return outcome, snap.DiscoveryFailureClass, nil
 	}
 
 	manifests := make([]l1.SegmentManifest, len(snap.Segments))
@@ -172,7 +173,7 @@ func convertRunIsolated(
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("resolve attribution: %v", err)
-		return outcome, nil
+		return outcome, FailureClassManifestInvalid, nil
 	}
 	outcome.AttributionConflicts = attr.Conflicts
 	outcome.AttributionIncomplete = attr.Incomplete
@@ -181,7 +182,7 @@ func convertRunIsolated(
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create work dir: %v", err)
-		return outcome, nil
+		return outcome, "", nil
 	}
 	defer func() {
 		_ = makeTreeWritable(runDir)
@@ -192,7 +193,7 @@ func convertRunIsolated(
 	if err := os.MkdirAll(spoolDir, 0o700); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create spool dir: %v", err)
-		return outcome, nil
+		return outcome, "", nil
 	}
 
 	// 1. Reassemble and verify contiguity, length bounds, and raw_sha256,
@@ -200,15 +201,15 @@ func convertRunIsolated(
 	artifacts, err := reassembleSegments(ctx, store, snap.Segments, spoolDir)
 	if err != nil {
 		if err := ctx.Err(); err != nil {
-			return outcome, err
+			return outcome, "", err
 		}
 		var authErr *fatalStorageAuthError
 		if errors.As(err, &authErr) {
-			return outcome, authErr
+			return outcome, "", authErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = err.Error()
-		return outcome, nil
+		return outcome, deterministicFailureClass(err), nil
 	}
 
 	// 2. Run converter subprocess under sandbox executor with incremental
@@ -231,28 +232,28 @@ func convertRunIsolated(
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("marshal converter request: %v", err)
-		return outcome, nil
+		return outcome, FailureClassProtocolError, nil
 	}
 
 	cmdArgs, err := cfg.converterCommand(snap.Harness, parserVersion)
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("resolve converter command: %v", err)
-		return outcome, nil
+		return outcome, "", nil
 	}
 
 	stepsDir := filepath.Join(runDir, "atif-steps")
 	if err := os.MkdirAll(stepsDir, 0o700); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create steps dir: %v", err)
-		return outcome, nil
+		return outcome, "", nil
 	}
 	usageSpoolPath := filepath.Join(runDir, "usage-spool.jsonl")
 	streamParser, err := newOutputStreamParser(snap.Harness, stepsDir, usageSpoolPath, cfg.maxRunMemoryBytes, cfg.maxATIFBytes)
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("init output stream parser: %v", err)
-		return outcome, nil
+		return outcome, "", nil
 	}
 	defer func() { _ = streamParser.Close() }()
 	streamParser.onLineHook = cfg.onStdoutLineHook
@@ -265,7 +266,7 @@ func convertRunIsolated(
 	safeOnStdoutLine := func(b []byte) (lineErr error) {
 		defer func() {
 			if r := recover(); r != nil {
-				lineErr = fmt.Errorf("panic while processing converter output: %v", r)
+				lineErr = deterministicErr(FailureClassPanic, fmt.Errorf("panic while processing converter output: %v", r))
 			}
 		}()
 		return streamParser.ProcessLine(b)
@@ -282,25 +283,29 @@ func convertRunIsolated(
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return outcome, ctxErr
+			return outcome, "", ctxErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("execute converter: %v", err)
-		return outcome, nil
+		fc := deterministicFailureClass(err)
+		if fc == "" {
+			fc = FailureClassConverterExit
+		}
+		return outcome, fc, nil
 	}
 	outcome.PeakRSSBytes = execRes.PeakRSSBytes
 	if execRes.TimedOut {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return outcome, ctxErr
+			return outcome, "", ctxErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = "converter subprocess timed out"
-		return outcome, nil
+		return outcome, FailureClassConverterTimeout, nil
 	}
 	if execRes.StdoutExceeded {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = "converter subprocess exceeded stdout limit"
-		return outcome, nil
+		return outcome, FailureClassConverterStdoutExceeded, nil
 	}
 	if execRes.ExitCode != 0 {
 		msg := fmt.Sprintf("converter subprocess exited with code %d", execRes.ExitCode)
@@ -316,14 +321,14 @@ func convertRunIsolated(
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = msg
-		return outcome, nil
+		return outcome, FailureClassConverterExit, nil
 	}
 
 	parsed, err := streamParser.Finalize()
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = err.Error()
-		return outcome, nil
+		return outcome, deterministicFailureClass(err), nil
 	}
 	outcome.DroppedLines = parsed.droppedLines
 	outcome.FirstDropError = parsed.firstDropErr
@@ -372,7 +377,7 @@ func convertRunIsolated(
 	if err := os.MkdirAll(atifOutDir, 0o700); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create atif out dir: %v", err)
-		return outcome, nil
+		return outcome, "", nil
 	}
 	preparedSessions := make([]preparedSession, 0, len(orderedSessions))
 	for i, sa := range orderedSessions {
@@ -417,15 +422,15 @@ func convertRunIsolated(
 	)
 	if streamErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return outcome, ctxErr
+			return outcome, "", ctxErr
 		}
 		var authErr *fatalStorageAuthError
 		if errors.As(streamErr, &authErr) {
-			return outcome, authErr
+			return outcome, "", authErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = streamErr.Error()
-		return outcome, nil
+		return outcome, deterministicFailureClass(streamErr), nil
 	}
 	objectsWritten += wCount
 	objectsVerified += vCount
@@ -435,7 +440,7 @@ func convertRunIsolated(
 	indexEntries := make([]l1.SessionIndexEntry, 0, len(preparedSessions))
 	for _, ps := range preparedSessions {
 		if err := ctx.Err(); err != nil {
-			return outcome, err
+			return outcome, "", err
 		}
 		var atifObjPtr *string
 		stepCount := ps.session.stepCount
@@ -443,15 +448,15 @@ func convertRunIsolated(
 			w, _, err := WriteFileIfAbsentVerify(ctx, store, ps.objPath, ps.gzPath, "application/gzip")
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return outcome, ctxErr
+					return outcome, "", ctxErr
 				}
 				var authErr *fatalStorageAuthError
 				if errors.As(err, &authErr) {
-					return outcome, authErr
+					return outcome, "", authErr
 				}
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = err.Error()
-				return outcome, nil
+				return outcome, deterministicFailureClass(err), nil
 			}
 			if w {
 				objectsWritten++
@@ -513,7 +518,7 @@ func convertRunIsolated(
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("marshal completion marker: %v", err)
-		return outcome, nil
+		return outcome, "", nil
 	}
 	markerPath := l1.CompletionMarkerObjectPath(
 		cfg.hubID, snap.Key.ProjectID, snap.Key.AgentID, snap.Key.RunID,
@@ -522,15 +527,15 @@ func convertRunIsolated(
 	w, _, err := WriteIfAbsentVerify(ctx, store, markerPath, markerBytes, "application/json")
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return outcome, ctxErr
+			return outcome, "", ctxErr
 		}
 		var authErr *fatalStorageAuthError
 		if errors.As(err, &authErr) {
-			return outcome, authErr
+			return outcome, "", authErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = err.Error()
-		return outcome, nil
+		return outcome, deterministicFailureClass(err), nil
 	}
 	if w {
 		objectsWritten++
@@ -542,7 +547,7 @@ func convertRunIsolated(
 	outcome.ObjectsWritten = objectsWritten
 	outcome.ObjectsVerified = objectsVerified
 	outcome.MarkerPath = markerPath
-	return outcome, nil
+	return outcome, "", nil
 }
 
 // streamUsageChunksAndInventory reads validated usage records from usageSpoolPath
@@ -841,28 +846,28 @@ func reassembleSegments(
 			listedPath := vs.ListedPath
 			if seg.ByteEnd < seg.ByteStart {
 				_ = outFile.Close()
-				return nil, fmt.Errorf("segment %s has invalid byte range [%d,%d)", listedPath, seg.ByteStart, seg.ByteEnd)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s has invalid byte range [%d,%d)", listedPath, seg.ByteStart, seg.ByteEnd))
 			}
 			if seg.ByteStart != expectedOffset {
 				_ = outFile.Close()
-				return nil, fmt.Errorf("segment contiguity error for %s gen %d: got byte_start=%d, want %d",
-					k.path, k.gen, seg.ByteStart, expectedOffset)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment contiguity error for %s gen %d: got byte_start=%d, want %d",
+					k.path, k.gen, seg.ByteStart, expectedOffset))
 			}
 			if strings.TrimSpace(seg.RawSHA256) == "" {
 				_ = outFile.Close()
-				return nil, fmt.Errorf("segment %s missing required raw_sha256", listedPath)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s missing required raw_sha256", listedPath))
 			}
 			wantLen := seg.ByteEnd - seg.ByteStart
 			if wantLen > telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes {
 				_ = outFile.Close()
-				return nil, fmt.Errorf("segment %s declared raw length %d exceeds per-segment cap %d",
-					listedPath, wantLen, telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s declared raw length %d exceeds per-segment cap %d",
+					listedPath, wantLen, telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes))
 			}
 			totalDeclaredBytes += wantLen
 			if totalDeclaredBytes > telemetrycontract.DefaultTrajectoryMaxRunRawBytes {
 				_ = outFile.Close()
-				return nil, fmt.Errorf("run declared raw size %d exceeds per-run cap %d",
-					totalDeclaredBytes, telemetrycontract.DefaultTrajectoryMaxRunRawBytes)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("run declared raw size %d exceeds per-run cap %d",
+					totalDeclaredBytes, telemetrycontract.DefaultTrajectoryMaxRunRawBytes))
 			}
 
 			// Always read from the authoritative listedPath, never trusting
@@ -880,7 +885,7 @@ func reassembleSegments(
 			if err != nil {
 				_ = rc.Close()
 				_ = outFile.Close()
-				return nil, fmt.Errorf("corrupt gzip segment %s: %w", listedPath, err)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("corrupt gzip segment %s: %w", listedPath, err))
 			}
 
 			h := sha256.New()
@@ -891,17 +896,17 @@ func reassembleSegments(
 				_ = gz.Close()
 				_ = rc.Close()
 				_ = outFile.Close()
-				return nil, fmt.Errorf("segment %s decompressed size exceeds declared length %d", listedPath, wantLen)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s decompressed size exceeds declared length %d", listedPath, wantLen))
 			}
 			gzCloseErr := gz.Close()
 			rcCloseErr := rc.Close()
 			if copyErr != nil {
 				_ = outFile.Close()
-				return nil, fmt.Errorf("decompress segment %s: %w", listedPath, copyErr)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("decompress segment %s: %w", listedPath, copyErr))
 			}
 			if gzCloseErr != nil {
 				_ = outFile.Close()
-				return nil, fmt.Errorf("corrupt gzip trailer %s: %w", listedPath, gzCloseErr)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("corrupt gzip trailer %s: %w", listedPath, gzCloseErr))
 			}
 			if rcCloseErr != nil {
 				_ = outFile.Close()
@@ -910,12 +915,12 @@ func reassembleSegments(
 
 			if n != wantLen {
 				_ = outFile.Close()
-				return nil, fmt.Errorf("segment %s raw length mismatch: got %d, manifest says %d", listedPath, n, wantLen)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw length mismatch: got %d, manifest says %d", listedPath, n, wantLen))
 			}
 			gotSHA := hex.EncodeToString(h.Sum(nil))
 			if !strings.EqualFold(gotSHA, seg.RawSHA256) {
 				_ = outFile.Close()
-				return nil, fmt.Errorf("segment %s raw_sha256 mismatch: got %s, manifest says %s", listedPath, gotSHA, seg.RawSHA256)
+				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw_sha256 mismatch: got %s, manifest says %s", listedPath, gotSHA, seg.RawSHA256))
 			}
 			expectedOffset = seg.ByteEnd
 		}
@@ -1013,8 +1018,8 @@ func (p *outputStreamParser) checkMemoryBudget(additional int64) error {
 		return nil
 	}
 	if p.estimatedMemoryBytes()+additional > p.maxRunMemoryBytes {
-		return fmt.Errorf("per-run memory budget exceeded (%d bytes limit; %d usage records, %d sessions)",
-			p.maxRunMemoryBytes, len(p.seenDedupeKeys), len(p.out.sessions))
+		return deterministicErr(FailureClassBudgetExceeded, fmt.Errorf("per-run memory budget exceeded (%d bytes limit; %d usage records, %d sessions)",
+			p.maxRunMemoryBytes, len(p.seenDedupeKeys), len(p.out.sessions)))
 	}
 	return nil
 }
@@ -1155,10 +1160,10 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 		return nil
 	}
 	if p.sawState {
-		return fmt.Errorf("protocol error: output line %d appeared after final state line", p.linesSeen)
+		return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: output line %d appeared after final state line", p.linesSeen))
 	}
 	if len(line) > telemetrycontract.MaxNormalizerLineBytes {
-		return fmt.Errorf("protocol error: line %d exceeds %d bytes", p.linesSeen, telemetrycontract.MaxNormalizerLineBytes)
+		return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: line %d exceeds %d bytes", p.linesSeen, telemetrycontract.MaxNormalizerLineBytes))
 	}
 
 	var env struct {
@@ -1166,7 +1171,7 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 		SessionID string `json:"session_id"`
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
-		return fmt.Errorf("protocol error: invalid JSON on line %d: %w", p.linesSeen, err)
+		return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid JSON on line %d: %w", p.linesSeen, err))
 	}
 
 	switch env.Type {
@@ -1281,7 +1286,7 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 		sm, stripped, err := telemetrycontract.ValidateSessionMetaLine(line, p.harness)
 		p.out.strippedDims += stripped
 		if err != nil {
-			return fmt.Errorf("protocol error: invalid session_meta on line %d: %w", p.linesSeen, err)
+			return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid session_meta on line %d: %w", p.linesSeen, err))
 		}
 		sa, err := p.getSession(sm.SessionID)
 		if err != nil {
@@ -1295,32 +1300,32 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 
 	case "parsed_offsets":
 		if p.sawParsedOffsets {
-			return errors.New("protocol error: duplicate parsed_offsets line")
+			return deterministicErr(FailureClassProtocolError, errors.New("protocol error: duplicate parsed_offsets line"))
 		}
 		var po struct {
 			Offsets map[string]int64 `json:"offsets"`
 		}
 		if err := json.Unmarshal(line, &po); err != nil || po.Offsets == nil {
-			return fmt.Errorf("protocol error: invalid parsed_offsets on line %d", p.linesSeen)
+			return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid parsed_offsets on line %d", p.linesSeen))
 		}
 		p.sawParsedOffsets = true
 
 	case "state":
 		if p.sawState {
-			return errors.New("protocol error: duplicate state line")
+			return deterministicErr(FailureClassProtocolError, errors.New("protocol error: duplicate state line"))
 		}
 		var st struct {
 			State json.RawMessage `json:"state"`
 		}
 		if err := json.Unmarshal(line, &st); err != nil || len(bytes.TrimSpace(st.State)) == 0 {
-			return fmt.Errorf("protocol error: invalid state on line %d", p.linesSeen)
+			return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid state on line %d", p.linesSeen))
 		}
 		if len(st.State) > maxNormalizerStateBytes {
-			return fmt.Errorf("protocol error: state exceeds %d bytes", maxNormalizerStateBytes)
+			return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: state exceeds %d bytes", maxNormalizerStateBytes))
 		}
 		var stateObj map[string]any
 		if err := json.Unmarshal(st.State, &stateObj); err != nil || stateObj == nil {
-			return fmt.Errorf("protocol error: state must be a JSON object")
+			return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: state must be a JSON object"))
 		}
 		p.sawState = true
 
@@ -1340,10 +1345,10 @@ func (p *outputStreamParser) Finalize() (*parsedOutput, error) {
 	p.seenDedupeKeys = nil
 
 	if !p.sawParsedOffsets {
-		return nil, errors.New("protocol error: missing required parsed_offsets line")
+		return nil, deterministicErr(FailureClassProtocolError, errors.New("protocol error: missing required parsed_offsets line"))
 	}
 	if !p.sawState {
-		return nil, errors.New("protocol error: missing required state line")
+		return nil, deterministicErr(FailureClassProtocolError, errors.New("protocol error: missing required state line"))
 	}
 	return p.out, nil
 }

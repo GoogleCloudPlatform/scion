@@ -104,3 +104,12 @@ func CompletionMarkerObjectPath(hubID, projectID, agentID, runID, parserVersion 
 	return fmt.Sprintf("%s/trajectories/v1/atif/project=%s/agent=%s/run=%s/sessions.p%s.s%d.json",
 		hubID, projectID, agentID, runID, parserVersion, inventorySeq)
 }
+
+// FailedMarkerObjectPath returns the canonical per-release negative
+// (poison-persistence) marker path written when a run fails deterministically:
+//
+//	{hub_id}/trajectories/v1/atif/project={p}/agent={a}/run={r}/sessions.p{pv}.s{seq}.failed.json
+func FailedMarkerObjectPath(hubID, projectID, agentID, runID, parserVersion string, inventorySeq int) string {
+	return fmt.Sprintf("%s/trajectories/v1/atif/project=%s/agent=%s/run=%s/sessions.p%s.s%d.failed.json",
+		hubID, projectID, agentID, runID, parserVersion, inventorySeq)
+}
