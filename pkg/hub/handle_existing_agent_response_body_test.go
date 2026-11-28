@@ -219,8 +219,10 @@ func TestHandleExistingAgent_ResumeAnchorsLastActivityEvent(t *testing.T) {
 			agent := f.agent(t, "hea-lae-"+string(tc.phase), string(tc.phase))
 			staleAct := time.Now().Add(-6 * time.Hour)
 			agent.LastActivityEvent = staleAct
-			agent.LastSeen = time.Now()
 			require.NoError(t, f.store.UpdateAgent(ctx, agent))
+			require.NoError(t, f.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+				Heartbeat: true,
+			}))
 
 			beforeResume := time.Now().Add(-time.Second)
 			rec := doRequestAsUser(t, f.srv, f.owner, http.MethodPost, "/api/v1/agents", map[string]interface{}{

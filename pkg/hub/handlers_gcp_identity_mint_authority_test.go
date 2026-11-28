@@ -695,7 +695,7 @@ func TestParentSourceActAsPrincipal(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, p.ServiceAccountEmail, "a passthrough agent has no account of its own")
 
-	f.mutateAgent(t, func(a *store.Agent) { a.DeletedAt = time.Now() })
+	f.softDeleteAgent(t)
 	_, err = f.Server.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
 	assert.Error(t, err)
 
