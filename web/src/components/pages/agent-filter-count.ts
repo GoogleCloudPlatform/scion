@@ -35,6 +35,8 @@ export interface CompleteLoadInput {
   sortedComplete: boolean;
   /** Response `stats` block when present (sorted mode with `stats=1`). */
   stats?: UnfilteredTotalStats | undefined;
+  /** True when an SSE resync happened while this request was in flight. */
+  sawResync?: boolean | undefined;
 }
 
 export interface PagedLoadInput {
@@ -48,6 +50,8 @@ export interface PagedLoadInput {
   totalCountApproximate: boolean;
   /** Response `stats` block when present (phase-independent). */
   stats?: UnfilteredTotalStats | undefined;
+  /** True when an SSE resync happened while this request was in flight. */
+  sawResync?: boolean | undefined;
 }
 
 export interface DrainLoadInput {
@@ -75,6 +79,7 @@ export class UnfilteredAgentTotalTracker {
   private _unfilteredTotal: number | null = null;
   private _unfilteredTotalApproximate = false;
   private _agentsIsUnfiltered = false;
+  private _invalidated = false;
   private knownIds: Set<string> | null = null;
   private createdIds = new Set<string>();
   private deletedIds = new Set<string>();
@@ -91,16 +96,41 @@ export class UnfilteredAgentTotalTracker {
     return this._agentsIsUnfiltered;
   }
 
+  get invalidated(): boolean {
+    return this._invalidated;
+  }
+
   reset(): void {
     this._unfilteredTotal = null;
     this._unfilteredTotalApproximate = false;
     this._agentsIsUnfiltered = false;
+    this._invalidated = false;
+    this.knownIds = null;
+    this.createdIds.clear();
+    this.deletedIds.clear();
+  }
+
+  /**
+   * Drops the cached unfiltered total when live SSE continuity is broken,
+   * the tab regains visibility, a load errors, or an explicit refresh cannot
+   * confirm the unfiltered fleet. The display falls back honestly to
+   * `"N matching"` until a subsequent confirming server load clears it.
+   */
+  invalidate(): void {
+    this._unfilteredTotal = null;
+    this._unfilteredTotalApproximate = false;
+    this._agentsIsUnfiltered = false;
+    this._invalidated = true;
     this.knownIds = null;
     this.createdIds.clear();
     this.deletedIds.clear();
   }
 
   onCompleteLoad(input: CompleteLoadInput): void {
+    if (input.sawResync) {
+      this.invalidate();
+      return;
+    }
     // In sorted mode with `stats=1`, the hub decides `complete` on the
     // phase-independent candidate set and returns the whole unphased readable
     // set even when `serverQ` has `phase:` terms (`loadedQ === ''`). When
@@ -113,6 +143,7 @@ export class UnfilteredAgentTotalTracker {
       this._agentsIsUnfiltered = true;
       this._unfilteredTotal = input.agents.length;
       this._unfilteredTotalApproximate = false;
+      this._invalidated = false;
       this.knownIds = new Set(input.agents.map((a) => a.id));
       this.createdIds.clear();
       this.deletedIds.clear();
@@ -122,34 +153,49 @@ export class UnfilteredAgentTotalTracker {
   }
 
   onPagedLoad(input: PagedLoadInput): void {
+    if (input.sawResync) {
+      this.invalidate();
+      return;
+    }
     this._agentsIsUnfiltered = false;
     if (input.serverQ === '') {
       this._unfilteredTotal = input.totalCount;
       this._unfilteredTotalApproximate = input.totalCountApproximate;
+      this._invalidated = false;
       this.seedKnownIdsFromStats(input.stats, input.totalCountApproximate);
     } else if (input.loadedQ === '' && input.stats !== undefined) {
       // Phase-only paged load: `stats.total` is the phase-independent unfiltered total.
       this._unfilteredTotal = input.stats.total;
       this._unfilteredTotalApproximate = Boolean(input.stats.totalApproximate);
+      this._invalidated = false;
       this.seedKnownIdsFromStats(input.stats, Boolean(input.stats.totalApproximate));
     }
   }
 
   onDrainLoad(input: DrainLoadInput): void {
+    if (input.error) {
+      this.invalidate();
+      return;
+    }
     if (input.drainQ === '') {
-      this._agentsIsUnfiltered = true;
-      if (input.complete && !input.capped && !input.error) {
+      if (input.complete && !input.capped) {
+        this._agentsIsUnfiltered = true;
         this._unfilteredTotal = input.agents.length;
         this._unfilteredTotalApproximate = false;
+        this._invalidated = false;
         this.knownIds = new Set(input.agents.map((a) => a.id));
         this.createdIds.clear();
         this.deletedIds.clear();
       } else if (input.capped) {
+        this._agentsIsUnfiltered = true;
         this._unfilteredTotal = input.agents.length;
         this._unfilteredTotalApproximate = true;
+        this._invalidated = false;
         this.knownIds = null;
         this.createdIds.clear();
         this.deletedIds.clear();
+      } else {
+        this.invalidate();
       }
     } else {
       this._agentsIsUnfiltered = false;
@@ -160,16 +206,22 @@ export class UnfilteredAgentTotalTracker {
     agents: ReadonlyArray<Pick<Agent, 'id'>>,
     incompleteReason: 'capped' | 'failed' | null
   ): void {
+    if (incompleteReason === 'failed') {
+      this.invalidate();
+      return;
+    }
     if (!this._agentsIsUnfiltered) return;
     if (incompleteReason === null) {
       this._unfilteredTotal = agents.length;
       this._unfilteredTotalApproximate = false;
+      this._invalidated = false;
       this.knownIds = new Set(agents.map((a) => a.id));
       this.createdIds.clear();
       this.deletedIds.clear();
     } else if (incompleteReason === 'capped') {
       this._unfilteredTotal = agents.length;
       this._unfilteredTotalApproximate = true;
+      this._invalidated = false;
       this.knownIds = null;
     }
   }
@@ -248,6 +300,8 @@ export interface AgentWindowFilterCountInput {
   unfilteredTotal: number | null;
   /** True when `unfilteredTotal` is a lower bound (`+`). */
   unfilteredTotalApproximate: boolean;
+  /** True when the tracker has been invalidated (SSE gap, disconnect, visibility regain, error, or non-confirming refresh). */
+  invalidated?: boolean | undefined;
 }
 
 /**
@@ -267,26 +321,30 @@ export function formatAgentWindowFilterCount(input: AgentWindowFilterCountInput)
   if (win.state === 'paged') {
     matched = typeof win.total === 'number' ? win.total : 0;
     matchedApproximate = win.totalApproximate;
-    if (input.phaseOnlyServerFilter && (win.memberIndex.countOnly || win.memberIndex.size > 0)) {
-      total = win.stats.total;
-      totalApproximate = win.memberIndex.approximate;
-    } else if (input.unfilteredTotal !== null) {
-      total = input.unfilteredTotal;
-      totalApproximate = input.unfilteredTotalApproximate;
+    if (!input.invalidated) {
+      if (input.phaseOnlyServerFilter && (win.memberIndex.countOnly || win.memberIndex.size > 0)) {
+        total = win.stats.total;
+        totalApproximate = win.memberIndex.approximate;
+      } else if (input.unfilteredTotal !== null) {
+        total = input.unfilteredTotal;
+        totalApproximate = input.unfilteredTotalApproximate;
+      }
     }
   } else {
     matched = win.display.length;
     matchedApproximate = win.incompleteReason !== null;
-    if (input.agentsIsUnfiltered) {
-      if (win.incompleteReason === null) {
-        total = input.agentsLength;
-      } else if (win.incompleteReason === 'capped') {
-        total = input.agentsLength;
-        totalApproximate = true;
+    if (!input.invalidated) {
+      if (input.agentsIsUnfiltered) {
+        if (win.incompleteReason === null) {
+          total = input.agentsLength;
+        } else if (win.incompleteReason === 'capped') {
+          total = input.agentsLength;
+          totalApproximate = true;
+        }
+      } else if (input.unfilteredTotal !== null) {
+        total = input.unfilteredTotal;
+        totalApproximate = input.unfilteredTotalApproximate;
       }
-    } else if (input.unfilteredTotal !== null) {
-      total = input.unfilteredTotal;
-      totalApproximate = input.unfilteredTotalApproximate;
     }
   }
 

@@ -578,12 +578,36 @@ export class ScionPageProjectDetail extends LitElement {
   };
 
   private boundOnAgentCreated = (e: Event): void => {
-    const detail = (e as CustomEvent<{ data?: { agentId?: string } }>).detail?.data;
+    const detail = (e as CustomEvent<{ data?: { agentId?: string; projectId?: string } }>).detail
+      ?.data;
     const agentId = detail?.agentId;
-    if (!agentId) return;
+    if (!agentId) {
+      this.totalTracker.invalidate();
+      this.requestUpdate();
+      return;
+    }
     const agent = stateManager.getAgent(agentId);
-    if (!agent || agent.projectId !== this.projectId) return;
+    if (!agent) {
+      if (!detail?.projectId || detail.projectId === this.projectId) {
+        this.totalTracker.invalidate();
+        this.requestUpdate();
+      }
+      return;
+    }
+    if (agent.projectId !== this.projectId) return;
     if (this.totalTracker.onCreated(agentId)) {
+      this.requestUpdate();
+    }
+  };
+
+  private boundOnDisconnected = (): void => {
+    this.totalTracker.invalidate();
+    this.requestUpdate();
+  };
+
+  private boundOnVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      this.totalTracker.invalidate();
       this.requestUpdate();
     }
   };
@@ -609,7 +633,9 @@ export class ScionPageProjectDetail extends LitElement {
   };
 
   private boundOnAgentsResync = () => {
+    this.totalTracker.invalidate();
     this.agentWindow.markResync();
+    this.requestUpdate();
     this.cancelGraphAncestorsFetch();
     this.attemptedGraphAncestorIds.clear();
     if (this.viewMode === 'graph') {
@@ -1580,8 +1606,12 @@ export class ScionPageProjectDetail extends LitElement {
     stateManager.addEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.addEventListener('agent-created', this.boundOnAgentCreated);
     stateManager.addEventListener('agents-resync', this.boundOnAgentsResync);
+    stateManager.addEventListener('disconnected', this.boundOnDisconnected);
     stateManager.addEventListener('decision-updated', this.boundOnDecisionUpdated);
     stateManager.addEventListener('chat-message-received', this.boundOnChatMessageReceived);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.boundOnVisibilityChange);
+    }
     this.agentWindow.addEventListener('change', this.boundOnWindowChange);
     this.removeLeaveGuard?.();
     this.removeLeaveGuard = addLeaveGuard(
@@ -1598,8 +1628,12 @@ export class ScionPageProjectDetail extends LitElement {
     stateManager.removeEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.removeEventListener('agent-created', this.boundOnAgentCreated);
     stateManager.removeEventListener('agents-resync', this.boundOnAgentsResync);
+    stateManager.removeEventListener('disconnected', this.boundOnDisconnected);
     stateManager.removeEventListener('decision-updated', this.boundOnDecisionUpdated);
     stateManager.removeEventListener('chat-message-received', this.boundOnChatMessageReceived);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.boundOnVisibilityChange);
+    }
     this.agentWindow.removeEventListener('change', this.boundOnWindowChange);
     this.cancelAgentsLoad();
     this.cancelGraphAncestorsFetch();
@@ -2146,6 +2180,7 @@ export class ScionPageProjectDetail extends LitElement {
    * with the current client filter predicate applied to it.
    */
   private onAgentsLoadFailed(trigger: AgentsViewTrigger): void {
+    this.totalTracker.invalidate();
     if (trigger === 'page-load' || !this.hasAgentsResult) {
       this.agentsLoadError = 'Could not load agents.';
     }
@@ -2193,6 +2228,9 @@ export class ScionPageProjectDetail extends LitElement {
     const refusalKey = refusalKeyForQuery(this.committedFilterQuery, PROJECT_AGENTS_FILTER_SCHEMA);
     const plan = this.agentWindow.planRequest(trigger, refusalKey);
     if (plan === 'none') return;
+    if (trigger === 'chip' || trigger === 'lifecycle-refresh') {
+      this.totalTracker.invalidate();
+    }
     if (plan === 'page') {
       await this.agentWindow.refresh();
       return;
@@ -2328,6 +2366,7 @@ export class ScionPageProjectDetail extends LitElement {
         agents: this.agents,
         sortedComplete: true,
         stats: data.stats,
+        sawResync: epoch.sawResync,
       });
       if (!this.agentScopeCapabilities) {
         this.agentScopeCapabilities = this.agents.find((a) => a._capabilities)?._capabilities;
@@ -2343,6 +2382,7 @@ export class ScionPageProjectDetail extends LitElement {
         totalCount: data.totalCount,
         totalCountApproximate: Boolean(data.totalCountApproximate),
         stats: data.stats,
+        sawResync: epoch.sawResync,
       });
       this.agentWindow.setPaged(this.seedPage(epoch, data), ticket.key);
     }
@@ -2524,10 +2564,28 @@ export class ScionPageProjectDetail extends LitElement {
         }
       );
       if (!response.ok) {
+        this.totalTracker.invalidate();
         throw new Error(await extractApiError(response, 'Failed to load agents'));
       }
       const data = (await response.json()) as SortedAgentsResponse;
+      if (params.wantStats) {
+        this.totalTracker.onPagedLoad({
+          serverQ: this.committedServerQ,
+          loadedQ: refusalKeyForQuery(this.committedFilterQuery, PROJECT_AGENTS_FILTER_SCHEMA),
+          totalCount: data.totalCount,
+          totalCountApproximate: Boolean(data.totalCountApproximate),
+          stats: data.stats,
+          sawResync: epoch.sawResync,
+        });
+      } else if (epoch.sawResync) {
+        this.totalTracker.invalidate();
+      }
       return this.seedPage(epoch, data);
+    } catch (err) {
+      if (!this.isAbortError(err)) {
+        this.totalTracker.invalidate();
+      }
+      throw err;
     } finally {
       epoch.close();
     }
@@ -2997,6 +3055,7 @@ export class ScionPageProjectDetail extends LitElement {
       ),
       unfilteredTotal: this.totalTracker.unfilteredTotal,
       unfilteredTotalApproximate: this.totalTracker.unfilteredTotalApproximate,
+      invalidated: this.totalTracker.invalidated,
     });
   }
 

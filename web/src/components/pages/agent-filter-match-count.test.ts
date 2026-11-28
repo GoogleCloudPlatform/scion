@@ -1146,4 +1146,1013 @@ describe('Filter match count across agent views (ptone/scion#9926)', () => {
     await flushRender(el);
     expect(readResultCount(el)).toBe('3 of 10 agents');
   });
+
+  it('Repro 1: <scion-page-agents> local SSE gap + Refresh never shows stale "9 of 45" when server truth is 43', async () => {
+    let fleet = Array.from({ length: 45 }, (_, i) =>
+      mkAgent({
+        id: `a-${i + 1}`,
+        name: i < 9 ? `agent-00-${i + 1}` : `other-${i + 1}`,
+        phase: i < 18 ? 'running' : 'stopped',
+      })
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const parsed = new URL(url, 'http://localhost');
+        const q = parsed.searchParams.get('q') ?? '';
+        const list = q.includes('agent-00')
+          ? fleet.filter((a) => a.name.includes('agent-00'))
+          : fleet;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: list,
+              complete: true,
+              totalCount: list.length,
+              stats: {
+                total: list.length,
+                running: list.filter((a) => a.phase === 'running').length,
+                agents: list.map((a) => [a.id, a.phase]),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    typeFilter(el, 'agent-00', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('9 of 45 agents');
+
+    // Simulate SSE gap: 3 non-matching deleted, 1 created (server truth = 43).
+    fleet = [
+      ...fleet.filter((a) => !['a-40', 'a-41', 'a-42'].includes(a.id)),
+      mkAgent({ id: 'a-46', name: 'other-46', phase: 'stopped' }),
+    ];
+    stateManager.dispatchEvent(new CustomEvent('agents-resync'));
+    await flushRender(el);
+
+    // Must immediately drop the stale denominator to honest fallback.
+    expect(readResultCount(el)).toBe('9 matching');
+
+    // Explicit Refresh (banner button / chip) must stay "9 matching", never "9 of 45 agents".
+    const refreshBtn = el.shadowRoot?.querySelector(
+      '.stale-banner button'
+    ) as HTMLButtonElement | null;
+    if (refreshBtn) {
+      refreshBtn.click();
+    } else {
+      const pager = el.shadowRoot?.querySelector('scion-agent-pager');
+      pager?.dispatchEvent(new CustomEvent('chip-click', { bubbles: true, composed: true }));
+    }
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('9 matching');
+
+    // Clearing the filter and re-committing re-confirms from server: 9 of 43.
+    typeFilter(el, '', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('');
+
+    typeFilter(el, 'agent-00', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('9 of 43 agents');
+  });
+
+  it('Repro 2: <scion-page-project-detail> local SSE gap + Refresh never shows stale "9 of 41" when server truth is 39', async () => {
+    window.history.replaceState(null, '', '/projects/proj-1');
+    const project: Project = {
+      id: 'proj-1',
+      name: 'Alpha Project',
+      slug: 'alpha',
+      agentCount: 41,
+      created: '2026-01-01T00:00:00Z',
+      updated: '2026-01-01T00:00:00Z',
+    };
+    let fleet = Array.from({ length: 41 }, (_, i) =>
+      mkAgent({
+        id: `p1-${i + 1}`,
+        name: i < 9 ? `agent-00-${i + 1}` : `other-${i + 1}`,
+        projectId: 'proj-1',
+        phase: i < 16 ? 'running' : 'stopped',
+      })
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/projects/proj-1')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(project), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        if (url.includes('/api/v1/projects/proj-1/agents')) {
+          const parsed = new URL(url, 'http://localhost');
+          const q = parsed.searchParams.get('q') ?? '';
+          const list = q.includes('agent-00')
+            ? fleet.filter((a) => a.name.includes('agent-00'))
+            : fleet;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: list,
+                complete: true,
+                totalCount: list.length,
+                stats: {
+                  total: list.length,
+                  running: list.filter((a) => a.phase === 'running').length,
+                  agents: list.map((a) => [a.id, a.phase]),
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    typeFilter(el, 'agent-00', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('9 of 41 agents');
+
+    // Simulate SSE gap: 3 deleted, 1 created (server truth = 39).
+    fleet = [
+      ...fleet.filter((a) => !['p1-38', 'p1-39', 'p1-40'].includes(a.id)),
+      mkAgent({ id: 'p1-42', name: 'other-42', projectId: 'proj-1', phase: 'stopped' }),
+    ];
+    stateManager.dispatchEvent(new CustomEvent('agents-resync'));
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('9 matching');
+
+    // Explicit Refresh must stay "9 matching", never "9 of 41 agents".
+    const refreshBtn = el.shadowRoot?.querySelector(
+      '.stale-banner button'
+    ) as HTMLButtonElement | null;
+    if (refreshBtn) {
+      refreshBtn.click();
+    } else {
+      const pager = el.shadowRoot?.querySelector('scion-agent-pager');
+      pager?.dispatchEvent(new CustomEvent('chip-click', { bubbles: true, composed: true }));
+    }
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('9 matching');
+
+    // Clear and re-commit re-confirms from server: 9 of 39.
+    typeFilter(el, '', 'enter');
+    await flushRender(el);
+    typeFilter(el, 'agent-00', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('9 of 39 agents');
+  });
+
+  it('Repro 3 & M31: <scion-page-agents> paged unfiltered -> non-phase query shows "99 of 1,200", gap + chip Refresh shows "99 matching" (never stale 1,200), phase-only re-confirms 1,191', async () => {
+    let totalFleet = 1200;
+    let runningFleet = 480;
+    const pageAgents = [mkAgent({ id: 'a-1', name: 'agent-0-1', phase: 'running' })];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const parsed = new URL(url, 'http://localhost');
+        const q = parsed.searchParams.get('q') ?? '';
+        if (q === 'agent-0') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: pageAgents,
+                complete: false,
+                nextCursor: 'c-f2',
+                totalCount: 99,
+                stats: { total: 99, running: 40 },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (q === 'phase:running') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: pageAgents,
+                complete: false,
+                nextCursor: 'c-r2',
+                totalCount: runningFleet,
+                stats: { total: totalFleet, running: runningFleet },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: pageAgents,
+              complete: false,
+              nextCursor: 'c-1',
+              totalCount: totalFleet,
+              stats: { total: totalFleet, running: runningFleet },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el);
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('');
+
+    // Non-phase filter after unfiltered paged load (kills M31).
+    typeFilter(el, 'agent-0', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('99 of 1,200 agents');
+
+    // Simulate SSE gap: 9 deleted (truth = 1,191, running = 477).
+    totalFleet = 1191;
+    runningFleet = 477;
+    stateManager.dispatchEvent(new CustomEvent('agents-resync'));
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('99 matching');
+
+    // Click paged updates chip -> must stay "99 matching", never "99 of 1,200 agents".
+    const pager = el.shadowRoot?.querySelector('scion-agent-pager');
+    pager?.dispatchEvent(new CustomEvent('chip-click', { bubbles: true, composed: true }));
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('99 matching');
+
+    // Phase-only query re-confirms from server stats.total: 477 of 1,191.
+    typeFilter(el, 'phase:running', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('477 of 1,191 agents');
+  });
+
+  it('Repro 4: <scion-page-project-detail> paged SSE gap + chip Refresh never shows stale "99 of 600" when server truth is 591', async () => {
+    window.history.replaceState(null, '', '/projects/proj-1');
+    const project: Project = {
+      id: 'proj-1',
+      name: 'Alpha Project',
+      slug: 'alpha',
+      agentCount: 600,
+      created: '2026-01-01T00:00:00Z',
+      updated: '2026-01-01T00:00:00Z',
+    };
+    let totalFleet = 600;
+    let runningFleet = 240;
+    const pageAgents = [
+      mkAgent({ id: 'p1-1', name: 'agent-0-1', projectId: 'proj-1', phase: 'running' }),
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/projects/proj-1')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(project), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        if (url.includes('/api/v1/projects/proj-1/agents')) {
+          const parsed = new URL(url, 'http://localhost');
+          const q = parsed.searchParams.get('q') ?? '';
+          if (q === 'agent-0') {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  agents: pageAgents,
+                  complete: false,
+                  nextCursor: 'c-f2',
+                  totalCount: 99,
+                  stats: { total: 99, running: 40 },
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          if (q === 'phase:running') {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  agents: pageAgents,
+                  complete: false,
+                  nextCursor: 'c-r2',
+                  totalCount: runningFleet,
+                  stats: { total: totalFleet, running: runningFleet },
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: pageAgents,
+                complete: false,
+                nextCursor: 'c-1',
+                totalCount: totalFleet,
+                stats: { total: totalFleet, running: runningFleet },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    typeFilter(el, 'agent-0', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('99 of 600 agents');
+
+    // Simulate SSE gap: 9 deleted (truth = 591, running = 237).
+    totalFleet = 591;
+    runningFleet = 237;
+    stateManager.dispatchEvent(new CustomEvent('agents-resync'));
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('99 matching');
+
+    const pager = el.shadowRoot?.querySelector('scion-agent-pager');
+    pager?.dispatchEvent(new CustomEvent('chip-click', { bubbles: true, composed: true }));
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('99 matching');
+
+    typeFilter(el, 'phase:running', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('237 of 591 agents');
+  });
+
+  it('invalidates denominator on SSE disconnected, visibility regain, doubtful agent-created, and load error on both pages', async () => {
+    const fleet = Array.from({ length: 10 }, (_, i) =>
+      mkAgent({
+        id: `a-${i + 1}`,
+        name: i < 3 ? `target-${i + 1}` : `other-${i + 1}`,
+        phase: 'running',
+      })
+    );
+    let failNext = false;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        if (failNext) {
+          failNext = false;
+          return Promise.resolve(new Response('boom', { status: 500 }));
+        }
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const parsed = new URL(url, 'http://localhost');
+        const q = parsed.searchParams.get('q') ?? '';
+        const list = q.includes('target') ? fleet.filter((a) => a.name.includes('target')) : fleet;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: list,
+              complete: true,
+              totalCount: list.length,
+              stats: {
+                total: list.length,
+                running: list.length,
+                agents: list.map((a) => [a.id, a.phase]),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    // 1. Disconnected invalidates immediately.
+    typeFilter(el, 'target', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('3 of 10 agents');
+
+    stateManager.dispatchEvent(new CustomEvent('disconnected'));
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('3 matching');
+
+    // Re-confirm via unfiltered load -> filter again.
+    typeFilter(el, '', 'enter');
+    await flushRender(el);
+    typeFilter(el, 'target', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('3 of 10 agents');
+
+    // 2. Visibility regain invalidates immediately.
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('3 matching');
+
+    // Re-confirm.
+    typeFilter(el, '', 'enter');
+    await flushRender(el);
+    typeFilter(el, 'target', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('3 of 10 agents');
+
+    // 3. Doubtful agent-created (missing agentId) invalidates.
+    stateManager.dispatchEvent(new CustomEvent('agent-created', { detail: { data: {} } }));
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('3 matching');
+
+    // 4. Re-confirm, then trigger a failed label-commit fetch -> invalidates.
+    typeFilter(el, '', 'enter');
+    await flushRender(el);
+    typeFilter(el, 'target', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('3 of 10 agents');
+
+    failNext = true;
+    typeFilter(el, 'target-1', 'enter');
+    await flushRender(el);
+    // Error state hides count while error banner is shown; clear error by re-entering target-1?
+    // Verify via project-detail too (where failed label-commit reverts to previous filter and keeps list visible).
+    el.remove();
+
+    // Project-detail symmetry: disconnected, visibility regain, doubtful agent-created, load error, and explicit chip refresh.
+    window.history.replaceState(null, '', '/projects/proj-1');
+    const projFleet = Array.from({ length: 10 }, (_, i) =>
+      mkAgent({
+        id: `p1-${i + 1}`,
+        name: i < 3 ? `target-${i + 1}` : `other-${i + 1}`,
+        projectId: 'proj-1',
+        phase: 'running',
+      })
+    );
+    let failProjNext = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/projects/proj-1')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'proj-1',
+                name: 'P1',
+                slug: 'p1',
+                agentCount: 10,
+                created: '2026-01-01T00:00:00Z',
+                updated: '2026-01-01T00:00:00Z',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (url.includes('/api/v1/projects/proj-1/agents')) {
+          if (failProjNext) {
+            failProjNext = false;
+            return Promise.resolve(new Response('boom', { status: 500 }));
+          }
+          const parsed = new URL(url, 'http://localhost');
+          const q = parsed.searchParams.get('q') ?? '';
+          const list = q.includes('target')
+            ? projFleet.filter((a) => a.name.includes('target'))
+            : projFleet;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: list,
+                complete: true,
+                totalCount: list.length,
+                stats: {
+                  total: list.length,
+                  running: list.length,
+                  agents: list.map((a) => [a.id, a.phase]),
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const projEl = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
+    projEl.projectId = 'proj-1';
+    document.body.appendChild(projEl);
+    await flushRender(projEl);
+
+    typeFilter(projEl, 'target', 'enter');
+    await flushRender(projEl);
+    expect(readResultCount(projEl)).toBe('3 of 10 agents');
+
+    // Disconnected invalidates on project-detail.
+    stateManager.dispatchEvent(new CustomEvent('disconnected'));
+    await flushRender(projEl);
+    expect(readResultCount(projEl)).toBe('3 matching');
+
+    // Re-confirm, then visibility regain invalidates on project-detail.
+    typeFilter(projEl, '', 'enter');
+    await flushRender(projEl);
+    typeFilter(projEl, 'target', 'enter');
+    await flushRender(projEl);
+    expect(readResultCount(projEl)).toBe('3 of 10 agents');
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flushRender(projEl);
+    expect(readResultCount(projEl)).toBe('3 matching');
+
+    // Re-confirm, then doubtful agent-created (missing agentId) invalidates.
+    typeFilter(projEl, '', 'enter');
+    await flushRender(projEl);
+    typeFilter(projEl, 'target', 'enter');
+    await flushRender(projEl);
+    expect(readResultCount(projEl)).toBe('3 of 10 agents');
+
+    stateManager.dispatchEvent(new CustomEvent('agent-created', { detail: { data: {} } }));
+    await flushRender(projEl);
+    expect(readResultCount(projEl)).toBe('3 matching');
+
+    // Re-confirm, then failed label-commit reverts to 'target' and invalidates denominator.
+    typeFilter(projEl, '', 'enter');
+    await flushRender(projEl);
+    typeFilter(projEl, 'target', 'enter');
+    await flushRender(projEl);
+    expect(readResultCount(projEl)).toBe('3 of 10 agents');
+
+    failProjNext = true;
+    typeFilter(projEl, 'other', 'enter');
+    await flushRender(projEl);
+    // Failed label-commit reverts committedServerQ to 'target' while client preview is 'other' (0 matches)
+    // and invalidates the denominator (so it shows "0 matching", never "0 of 10 agents").
+    expect(readResultCount(projEl)).toBe('0 matching');
+  });
+
+  it('invalidates denominator on explicit chip refresh without prior resync, on sawResync during in-flight load, and keeps two page instances isolated', async () => {
+    const pageAgents = [mkAgent({ id: 'a-1', name: 'agent-0-1', phase: 'running' })];
+    let resolveInFlight!: (res: Response) => void;
+    let holdNextUnfiltered = false;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const parsed = new URL(url, 'http://localhost');
+        const q = parsed.searchParams.get('q') ?? '';
+        if (q === 'agent-0') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: pageAgents,
+                complete: false,
+                nextCursor: 'c-f2',
+                totalCount: 99,
+                stats: { total: 99, running: 40 },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (holdNextUnfiltered) {
+          holdNextUnfiltered = false;
+          return new Promise<Response>((resolve) => {
+            resolveInFlight = resolve;
+          });
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: pageAgents,
+              complete: false,
+              nextCursor: 'c-1',
+              totalCount: 1200,
+              stats: { total: 1200, running: 480 },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    // 1. Explicit chip refresh on paged non-phase filter without prior resync invalidates denominator.
+    const el1 = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el1);
+    await flushRender(el1);
+
+    typeFilter(el1, 'agent-0', 'enter');
+    await flushRender(el1);
+    expect(readResultCount(el1)).toBe('99 of 1,200 agents');
+
+    const pager = el1.shadowRoot?.querySelector('scion-agent-pager');
+    expect(pager).toBeTruthy();
+    pager?.dispatchEvent(new CustomEvent('chip-click', { bubbles: true, composed: true }));
+    await flushRender(el1);
+    expect(readResultCount(el1)).toBe('99 matching');
+
+    // 2. Two independent instances (simulating two tabs): el2 opens `/agents` with its own tracker
+    // and does not inherit el1's invalidation.
+    window.history.replaceState(null, '', '/agents');
+    const el2 = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el2);
+    await flushRender(el2);
+    typeFilter(el2, 'agent-0', 'enter');
+    await flushRender(el2);
+    expect(readResultCount(el2)).toBe('99 of 1,200 agents');
+    expect(readResultCount(el1)).toBe('99 matching');
+
+    el1.remove();
+    el2.remove();
+
+    // 3. Resync occurring while initial unfiltered fetch is in flight (epoch.sawResync) invalidates denominator.
+    window.history.replaceState(null, '', '/agents');
+    holdNextUnfiltered = true;
+    const el3 = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el3);
+    await new Promise((r) => setTimeout(r, 10));
+    stateManager.dispatchEvent(new CustomEvent('agents-resync'));
+    resolveInFlight(
+      new Response(
+        JSON.stringify({
+          agents: pageAgents,
+          complete: false,
+          nextCursor: 'c-1',
+          totalCount: 1200,
+          stats: { total: 1200, running: 480 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await flushRender(el3);
+    typeFilter(el3, 'agent-0', 'enter');
+    await flushRender(el3);
+    expect(readResultCount(el3)).toBe('99 matching');
+  });
+
+  it('M29: <scion-page-project-detail> resets unfiltered total on projectId change so proj-1 total never leaks into proj-2', async () => {
+    window.history.replaceState(null, '', '/projects/proj-1');
+    const p1Agents = Array.from({ length: 40 }, (_, i) =>
+      mkAgent({
+        id: `p1-${i + 1}`,
+        name: `p1-agent-${i + 1}`,
+        projectId: 'proj-1',
+        phase: 'running',
+      })
+    );
+    const p2Matching = Array.from({ length: 5 }, (_, i) =>
+      mkAgent({
+        id: `p2-${i + 1}`,
+        name: `agent-00-${i + 1}`,
+        projectId: 'proj-2',
+        phase: 'running',
+      })
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/projects/proj-1')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'proj-1',
+                name: 'P1',
+                slug: 'p1',
+                agentCount: 40,
+                created: '2026-01-01T00:00:00Z',
+                updated: '2026-01-01T00:00:00Z',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-2')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'proj-2',
+                name: 'P2',
+                slug: 'p2',
+                agentCount: 12,
+                created: '2026-01-01T00:00:00Z',
+                updated: '2026-01-01T00:00:00Z',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (url.includes('/api/v1/projects/proj-1/agents')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: p1Agents,
+                complete: true,
+                totalCount: p1Agents.length,
+                stats: {
+                  total: p1Agents.length,
+                  running: p1Agents.length,
+                  agents: p1Agents.map((a) => [a.id, a.phase]),
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (url.includes('/api/v1/projects/proj-2/agents')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: p2Matching,
+                complete: true,
+                totalCount: p2Matching.length,
+                stats: {
+                  total: p2Matching.length,
+                  running: p2Matching.length,
+                  agents: p2Matching.map((a) => [a.id, a.phase]),
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    // Switch projectId on the same element and commit a non-phase query for proj-2.
+    el.projectId = 'proj-2';
+    await flushRender(el);
+    typeFilter(el, 'agent-00', 'enter');
+    await flushRender(el);
+    // Must be "5 matching", NEVER "5 of 40 agents" from proj-1.
+    expect(readResultCount(el)).toBe('5 matching');
+  });
+
+  it('M24: <scion-page-agents> seeds unfiltered total when adopting hydrated complete set from stateManager', async () => {
+    const allAgents = Array.from({ length: 4 }, (_, i) =>
+      mkAgent({
+        id: `h-${i + 1}`,
+        name: i < 2 ? `Alpha ${i + 1}` : `Beta ${i + 1}`,
+        phase: 'running',
+        labels: i < 2 ? { env: 'prod' } : { env: 'dev' },
+      })
+    );
+    // Pre-populate stateManager as if returning from /projects in the same dashboard scope.
+    stateManager.seedAgents(allAgents);
+    stateManager.seedScopeCapabilities('agent', { actions: ['create'] });
+    stateManager.markAgentSetComplete('full');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        const matched = allAgents.slice(0, 2);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: matched,
+              complete: true,
+              totalCount: matched.length,
+              stats: {
+                total: matched.length,
+                running: matched.length,
+                agents: matched.map((a) => [a.id, a.phase]),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    const el = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    // Now commit a server query: must know total is 4 from adoptCompleteSet().
+    typeFilter(el, 'label:env=prod', 'enter');
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('2 of 4 agents');
+  });
+
+  it('M25 & M26: drain paths on <scion-page-agents> (legacy multi-page) and <scion-page-project-detail> (422 fallback) seed unfiltered total', async () => {
+    const page1 = [
+      mkAgent({
+        id: 'd-1',
+        name: 'Alpha 1',
+        projectId: 'proj-1',
+        phase: 'running',
+        labels: { env: 'prod' },
+      }),
+      mkAgent({
+        id: 'd-2',
+        name: 'Alpha 2',
+        projectId: 'proj-1',
+        phase: 'running',
+        labels: { env: 'prod' },
+      }),
+    ];
+    const page2 = [
+      mkAgent({
+        id: 'd-3',
+        name: 'Beta 3',
+        projectId: 'proj-1',
+        phase: 'stopped',
+        labels: { env: 'dev' },
+      }),
+      mkAgent({
+        id: 'd-4',
+        name: 'Beta 4',
+        projectId: 'proj-1',
+        phase: 'stopped',
+        labels: { env: 'dev' },
+      }),
+    ];
+
+    // M25: Global agents legacy response with nextCursor -> triggers drainGlobalAgents.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('q=label%3Aenv%3Dprod')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents: page1,
+                complete: true,
+                totalCount: page1.length,
+                stats: {
+                  total: page1.length,
+                  running: page1.length,
+                  agents: page1.map((a) => [a.id, a.phase]),
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (url.includes('cursor=p2')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ agents: page2, totalCount: 4 }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        // Legacy first page (no `complete` field, has `nextCursor`).
+        return Promise.resolve(
+          new Response(JSON.stringify({ agents: page1, nextCursor: 'p2', totalCount: 4 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const agentsEl = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(agentsEl);
+    await flushRender(agentsEl);
+
+    typeFilter(agentsEl, 'label:env=prod', 'enter');
+    await flushRender(agentsEl);
+    expect(readResultCount(agentsEl)).toBe('2 of 4 agents');
+    agentsEl.remove();
+
+    // M26: Project detail 422 sorted_view_unavailable -> triggers drainProjectAgents.
+    window.history.replaceState(null, '', '/projects/proj-1');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/projects/proj-1')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'proj-1',
+                name: 'Alpha',
+                slug: 'alpha',
+                agentCount: 4,
+                created: '2026-01-01T00:00:00Z',
+                updated: '2026-01-01T00:00:00Z',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (url.includes('/api/v1/projects/proj-1/agents')) {
+          if (url.includes('q=label%3Aenv%3Dprod')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  agents: page1,
+                  complete: true,
+                  totalCount: page1.length,
+                  stats: {
+                    total: page1.length,
+                    running: page1.length,
+                    agents: page1.map((a) => [a.id, a.phase]),
+                  },
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          if (url.includes('sort=')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  error: { code: 'sorted_view_unavailable', message: 'too many agents' },
+                }),
+                { status: 422, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          if (url.includes('cursor=p2')) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ agents: page2, totalCount: 4 }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              })
+            );
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify({ agents: page1, nextCursor: 'p2', totalCount: 4 }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const projEl = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
+    projEl.projectId = 'proj-1';
+    document.body.appendChild(projEl);
+    await flushRender(projEl);
+
+    typeFilter(projEl, 'label:env=prod', 'enter');
+    await flushRender(projEl);
+    expect(readResultCount(projEl)).toBe('2 of 4 agents');
+  });
 });

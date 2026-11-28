@@ -179,6 +179,154 @@ describe('UnfilteredAgentTotalTracker', () => {
     expect(tracker.unfilteredTotal).toBe(41);
     expect(tracker.unfilteredTotalApproximate).toBe(false);
   });
+
+  it('seeds exact total and knownIds on complete uncapped drain and invalidates on drain or merge error (kills M5)', () => {
+    const tracker = new UnfilteredAgentTotalTracker();
+    tracker.onDrainLoad({
+      drainQ: '',
+      agents: makeIds(25),
+      complete: true,
+      capped: false,
+      error: null,
+    });
+    expect(tracker.agentsIsUnfiltered).toBe(true);
+    expect(tracker.unfilteredTotal).toBe(25);
+    expect(tracker.unfilteredTotalApproximate).toBe(false);
+    expect(tracker.invalidated).toBe(false);
+
+    // Switch to filtered drain, confirm knownIds was seeded from the complete drain.
+    tracker.onDrainLoad({
+      drainQ: 'agent-0',
+      agents: makeIds(5),
+      complete: true,
+      capped: false,
+      error: null,
+    });
+    expect(tracker.agentsIsUnfiltered).toBe(false);
+    expect(tracker.onDeleted(['unknown-id'])).toBe(false);
+    expect(tracker.unfilteredTotal).toBe(25);
+    expect(tracker.onDeleted(['a-1'])).toBe(true);
+    expect(tracker.unfilteredTotal).toBe(24);
+
+    // Drain error invalidates cached total even on a filtered drain (kills N13).
+    tracker.onDrainLoad({
+      drainQ: 'agent-0',
+      agents: makeIds(5),
+      complete: false,
+      capped: false,
+      error: new Error('network error'),
+    });
+    expect(tracker.unfilteredTotal).toBeNull();
+    expect(tracker.agentsIsUnfiltered).toBe(false);
+    expect(tracker.invalidated).toBe(true);
+
+    // Complete load with sawResync invalidates instead of trusting the snapshot (kills N11).
+    tracker.onCompleteLoad({
+      serverQ: '',
+      loadedQ: '',
+      agents: makeIds(20),
+      sortedComplete: true,
+      stats: { total: 20, running: 5 },
+      sawResync: true,
+    });
+    expect(tracker.unfilteredTotal).toBeNull();
+    expect(tracker.agentsIsUnfiltered).toBe(false);
+    expect(tracker.invalidated).toBe(true);
+
+    // Failed merge also invalidates.
+    tracker.onCompleteLoad({
+      serverQ: '',
+      loadedQ: '',
+      agents: makeIds(20),
+      sortedComplete: true,
+      stats: { total: 20, running: 5 },
+    });
+    expect(tracker.invalidated).toBe(false);
+    tracker.onMerged(makeIds(20), 'failed');
+    expect(tracker.unfilteredTotal).toBeNull();
+    expect(tracker.agentsIsUnfiltered).toBe(false);
+    expect(tracker.invalidated).toBe(true);
+  });
+
+  it('deduplicates onCreated in approximate mode and ignores stats.agents when approximate (kills M10, M14)', () => {
+    const tracker = new UnfilteredAgentTotalTracker();
+    // Even if stats.agents is present, approximate=true must NOT seed knownIds.
+    tracker.onPagedLoad({
+      serverQ: '',
+      loadedQ: '',
+      totalCount: 2000,
+      totalCountApproximate: true,
+      stats: {
+        total: 2000,
+        running: 500,
+        totalApproximate: false,
+        agents: makeIds(5).map((a) => [a.id, 'running'] as const),
+      },
+    });
+    expect(tracker.unfilteredTotal).toBe(2000);
+    expect(tracker.unfilteredTotalApproximate).toBe(true);
+
+    // Because knownIds is null (not seeded from the 5-item stats.agents), deleting an
+    // unseen ID decrements the lower bound once and deduplicates repeats.
+    expect(tracker.onDeleted(['unseen-999'])).toBe(true);
+    expect(tracker.unfilteredTotal).toBe(1999);
+    expect(tracker.onDeleted(['unseen-999'])).toBe(false);
+    expect(tracker.unfilteredTotal).toBe(1999);
+
+    // Duplicate onCreated in approximate mode must be deduplicated via createdIds.
+    expect(tracker.onCreated('new-1')).toBe(true);
+    expect(tracker.unfilteredTotal).toBe(2000);
+    expect(tracker.onCreated('new-1')).toBe(false);
+    expect(tracker.unfilteredTotal).toBe(2000);
+  });
+
+  it('invalidate() clears cached total, knownIds, and agentsIsUnfiltered until next confirming load', () => {
+    const tracker = new UnfilteredAgentTotalTracker();
+    tracker.onCompleteLoad({
+      serverQ: '',
+      loadedQ: '',
+      agents: makeIds(40),
+      sortedComplete: true,
+      stats: { total: 40, running: 16 },
+    });
+    expect(tracker.unfilteredTotal).toBe(40);
+    expect(tracker.agentsIsUnfiltered).toBe(true);
+    expect(tracker.invalidated).toBe(false);
+
+    tracker.invalidate();
+    expect(tracker.unfilteredTotal).toBeNull();
+    expect(tracker.unfilteredTotalApproximate).toBe(false);
+    expect(tracker.agentsIsUnfiltered).toBe(false);
+    expect(tracker.invalidated).toBe(true);
+
+    // SSE deltas while invalidated are no-ops.
+    expect(tracker.onCreated('a-41')).toBe(false);
+    expect(tracker.onDeleted(['a-1'])).toBe(false);
+    expect(tracker.unfilteredTotal).toBeNull();
+
+    // A non-phase filtered load does NOT re-confirm.
+    tracker.onCompleteLoad({
+      serverQ: 'agent-00',
+      loadedQ: 'agent-00',
+      agents: makeIds(9),
+      sortedComplete: true,
+      stats: { total: 9, running: 3 },
+    });
+    expect(tracker.unfilteredTotal).toBeNull();
+    expect(tracker.invalidated).toBe(true);
+
+    // A confirming load (phase-only with stats) clears invalidated and restores server total.
+    tracker.onCompleteLoad({
+      serverQ: 'phase:running',
+      loadedQ: '',
+      agents: makeIds(38),
+      sortedComplete: true,
+      stats: { total: 38, running: 12 },
+    });
+    expect(tracker.unfilteredTotal).toBe(38);
+    expect(tracker.agentsIsUnfiltered).toBe(true);
+    expect(tracker.invalidated).toBe(false);
+  });
 });
 
 describe('formatAgentWindowFilterCount', () => {
@@ -202,6 +350,45 @@ describe('formatAgentWindowFilterCount', () => {
       unfilteredTotalApproximate: false,
     });
     expect(out).toBe('480 of 1,200 agents');
+  });
+
+  it('falls back to "N matching" on phase-only paged views when invalidated', () => {
+    const out = formatAgentWindowFilterCount({
+      window: makeWindow({
+        state: 'paged',
+        total: 480,
+        totalApproximate: false,
+        stats: { total: 1200, running: 480 },
+        memberIndex: {
+          countOnly: false,
+          size: 1200,
+          approximate: false,
+        } as AgentWindowFilterCountInput['window']['memberIndex'],
+      }),
+      agentsLength: 0,
+      agentsIsUnfiltered: false,
+      phaseOnlyServerFilter: true,
+      unfilteredTotal: null,
+      unfilteredTotalApproximate: false,
+      invalidated: true,
+    });
+    expect(out).toBe('480 matching');
+  });
+
+  it('does not use agentsLength as total when local unfiltered set failed mid-drain (kills M17)', () => {
+    const out = formatAgentWindowFilterCount({
+      window: makeWindow({
+        state: 'capped',
+        display: makeIds(15) as AgentWindowFilterCountInput['window']['display'],
+        incompleteReason: 'failed',
+      }),
+      agentsLength: 40,
+      agentsIsUnfiltered: true,
+      phaseOnlyServerFilter: true,
+      unfilteredTotal: null,
+      unfilteredTotalApproximate: false,
+    });
+    expect(out).toBe('15+ matching');
   });
 
   it('marks both matched and total approximate when local unfiltered set is capped', () => {
