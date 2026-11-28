@@ -133,19 +133,20 @@ func buildFuzzTranscripts(data []byte) ([]convert.File, string) {
 		body string
 	}
 	built := make([]builtFile, 0, numFiles)
+	nextGenByRel := make(map[string]int, numFiles)
 	var prevLines []string
 
 	for fi := 0; fi < numFiles; fi++ {
 		isSub := cur.nextByte()%4 == 0
-		gen := int(cur.nextByte() % 2)
 		rel := fmt.Sprintf(".claude/projects/-workspace/sess-%d.jsonl", fi)
 		if isSub {
 			rel = fmt.Sprintf(".claude/projects/-workspace/sess-0/subagents/agent-sub%d.jsonl", fi)
 		} else if fi > 0 && cur.nextByte()%2 == 0 {
-			// Same path, different generation.
+			// Same path, strictly increasing generation (unique (rel, gen) per contract).
 			rel = ".claude/projects/-workspace/sess-0.jsonl"
-			gen = fi
 		}
+		gen := nextGenByRel[rel]
+		nextGenByRel[rel] = gen + 1
 
 		var sb strings.Builder
 		numEvents := 1 + int(cur.nextByte()%18)
