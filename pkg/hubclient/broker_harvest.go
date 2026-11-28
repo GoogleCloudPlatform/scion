@@ -51,6 +51,12 @@ var ErrBrokerTrajectoryPrepareDecode = errors.New("broker trajectory prepare res
 // All requests authenticate via the client's configured authenticator (broker
 // HMAC via WithHMACAuth) and are sent once without transport retries so the
 // harvest engine owns its retry and deadline budget.
+//
+// Because Hub-proxied content PUTs (local storage and GCS without signBlob)
+// traverse BrokerAuthMiddleware's 2 MiB signed-body cap
+// (apiclient.MaxSignedRequestBodyBytes), broker shippers using this client MUST
+// set shipper.Config.MaxSegmentBytes to
+// telemetrycontract.BrokerProxiedUploadMaxRawBytes.
 type BrokerHarvestClient interface {
 	// PostBrokerAgentUsageEvents sends a batch of harvested usage events to
 	// POST /api/v1/brokers/{bid}/agents/{id}/usage/events.
@@ -65,11 +71,15 @@ type BrokerHarvestClient interface {
 	// inst.Headers verbatim.
 	//
 	// When inst.URL targets this Hub's proxied broker content endpoint (same
-	// origin as the client's BaseURL and path under /api/v1/brokers/), broker
-	// HMAC authentication is attached via the client's transport. External
+	// origin as the client's BaseURL and path under <BaseURL.Path>/api/v1/brokers/),
+	// broker HMAC authentication is attached via the client's transport. External
 	// signed URLs (such as GCS V4 signed PUTs) are sent with a clean HTTP
 	// client without Hub credentials or redirects so broker credentials are
 	// never leaked off-origin.
+	//
+	// Callers driving shipper must configure shipper.Config.MaxSegmentBytes =
+	// telemetrycontract.BrokerProxiedUploadMaxRawBytes so compressed payloads
+	// stay within apiclient.MaxSignedRequestBodyBytes (2 MiB) on Hub-proxied PUTs.
 	//
 	// HTTP 2xx and HTTP 412 Precondition Failed (immutable object already
 	// exists) both return a nil error so the caller proceeds to commit.
@@ -206,9 +216,10 @@ func (c *client) isHubProxiedBrokerUploadURL(rawURL string) bool {
 	if err != nil || targetU.Scheme == "" || targetU.Host == "" {
 		return false
 	}
+	prefix := strings.TrimRight(hubU.Path, "/") + "/api/v1/brokers/"
 	return strings.EqualFold(hubU.Scheme, targetU.Scheme) &&
 		strings.EqualFold(hubU.Host, targetU.Host) &&
-		strings.HasPrefix(targetU.Path, "/api/v1/brokers/")
+		strings.HasPrefix(targetU.Path, prefix)
 }
 
 func redactSignedUploadURL(rawURL string) string {

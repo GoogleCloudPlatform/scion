@@ -28,6 +28,14 @@ const (
 	// raw byte length of a single trajectory segment (16 MiB).
 	DefaultTrajectoryMaxSegmentRawBytes int64 = 16 * 1024 * 1024
 
+	// BrokerProxiedUploadMaxRawBytes is the maximum uncompressed raw byte length
+	// a broker shipper should pack into one segment so that even incompressible
+	// gzipped output stays within the Hub's worst-case deflate bound and the
+	// 2 MiB HMAC signed-request body cap (apiclient.MaxSignedRequestBodyBytes)
+	// enforced on Hub-proxied broker content PUTs (local storage and GCS without
+	// signBlob).
+	BrokerProxiedUploadMaxRawBytes int64 = 2_090_000
+
 	// DefaultTrajectoryMaxRunRawBytes is the default maximum cumulative
 	// charged bytes (MAX(raw, compressed) per segment) across all segments of
 	// a single run (2 GiB).

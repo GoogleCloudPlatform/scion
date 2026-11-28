@@ -208,6 +208,41 @@ func TestBrokerHarvestClient_UploadHubProxiedAndExternalSigned(t *testing.T) {
 		assert.Equal(t, "0", extGenMatch)
 	})
 
+	t.Run("hub_proxied_honours_base_url_path_prefix", func(t *testing.T) {
+		var gotBrokerID, gotSig string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotBrokerID = r.Header.Get(apiclient.HeaderBrokerID)
+			gotSig = r.Header.Get(apiclient.HeaderSignature)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		bh := newTestBrokerHarvestClient(t, srv.URL+"/hub")
+		prefixedURL := srv.URL + "/hub" + telemetrycontract.TrajectorySegmentContentBrokerPath("broker-1", "agent-1", "seg-1") + "?exp=9999999999&sig=abc"
+		status, err := bh.UploadBrokerTrajectorySegment(context.Background(), telemetrycontract.TrajectorySegmentUploadInstruction{
+			Method:  http.MethodPut,
+			URL:     prefixedURL,
+			Headers: map[string]string{"Content-Type": "application/gzip"},
+		}, payload)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, "broker-1", gotBrokerID)
+		assert.NotEmpty(t, gotSig)
+
+		// Different path prefix on same host must NOT receive broker HMAC.
+		gotBrokerID, gotSig = "", ""
+		wrongPrefixURL := srv.URL + "/other" + telemetrycontract.TrajectorySegmentContentBrokerPath("broker-1", "agent-1", "seg-1") + "?exp=9999999999&sig=abc"
+		status, err = bh.UploadBrokerTrajectorySegment(context.Background(), telemetrycontract.TrajectorySegmentUploadInstruction{
+			Method:  http.MethodPut,
+			URL:     wrongPrefixURL,
+			Headers: map[string]string{"Content-Type": "application/gzip"},
+		}, payload)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, status)
+		assert.Empty(t, gotBrokerID)
+		assert.Empty(t, gotSig)
+	})
+
 	t.Run("structured_api_error_preserved_and_signed_query_redacted", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

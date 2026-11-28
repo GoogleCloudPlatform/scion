@@ -19,6 +19,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -407,4 +408,60 @@ func TestBrokerTrajectoryHarvests_ReportReplayAndValidation(t *testing.T) {
 	expOff := doBrokerSignedRequest(t, srv, broker1.ID, key1, "", http.MethodPost,
 		telemetrycontract.TrajectoryHarvestsBrokerPath(broker1.ID, agent.ID), req)
 	assert.Equal(t, http.StatusNotFound, expOff.Code)
+}
+
+func TestBrokerProxiedUploadMaxRawBytes_FitsWithinSignedBodyLimit(t *testing.T) {
+	worstCase := maxTrajectoryCompressedSizeForRaw(telemetrycontract.BrokerProxiedUploadMaxRawBytes)
+	assert.LessOrEqual(t, worstCase, apiclient.MaxSignedRequestBodyBytes,
+		"worst-case compressed size (%d) for BrokerProxiedUploadMaxRawBytes (%d) must stay <= apiclient.MaxSignedRequestBodyBytes (%d)",
+		worstCase, telemetrycontract.BrokerProxiedUploadMaxRawBytes, apiclient.MaxSignedRequestBodyBytes)
+}
+
+func TestBrokerTrajectorySegments_ProxiedPutAtMaxRawCapSucceeds(t *testing.T) {
+	ctx := context.Background()
+	srv, s, _, _, agent, broker1, key1, _, _ := setupBrokerTrajectoryFixture(t)
+
+	// Incompressible random payload at exactly BrokerProxiedUploadMaxRawBytes
+	// must compress within apiclient.MaxSignedRequestBodyBytes and succeed end
+	// to end through broker prepare -> HMAC-signed proxied PUT -> commit.
+	raw := make([]byte, telemetrycontract.BrokerProxiedUploadMaxRawBytes)
+	_, err := rand.Read(raw)
+	require.NoError(t, err)
+	comp, rawSHA, compSHA := gzipAndHash(t, raw)
+	require.LessOrEqual(t, int64(len(comp)), apiclient.MaxSignedRequestBodyBytes)
+
+	prepReq := telemetrycontract.TrajectorySegmentPrepareRequest{
+		RunID:              agent.RunID,
+		Harness:            "claude",
+		NativeRelativePath: ".claude/projects/-workspace/sess-maxcap.jsonl",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            int64(len(raw)),
+		RawSHA256:          rawSHA,
+		CompressedSize:     int64(len(comp)),
+		CompressedSHA256:   compSHA,
+		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+	}
+
+	prepRec := doBrokerSignedRequest(t, srv, broker1.ID, key1, "", http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareBrokerPath(broker1.ID, agent.ID), prepReq)
+	require.Equal(t, http.StatusOK, prepRec.Code, prepRec.Body.String())
+
+	var prepResp telemetrycontract.TrajectorySegmentPrepareResponse
+	require.NoError(t, json.Unmarshal(prepRec.Body.Bytes(), &prepResp))
+	require.NotNil(t, prepResp.Upload)
+
+	putRec := doBrokerSignedPut(t, srv, broker1.ID, key1, prepResp.Upload.URL, comp, prepResp.Upload.Headers)
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	commitRec := doBrokerSignedRequest(t, srv, broker1.ID, key1, "", http.MethodPost,
+		telemetrycontract.TrajectorySegmentsCommitBrokerPath(broker1.ID, agent.ID),
+		telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: prepResp.SegmentID})
+	require.Equal(t, http.StatusOK, commitRec.Code, commitRec.Body.String())
+
+	segRow, err := s.GetTrajectorySegment(ctx, prepResp.SegmentID)
+	require.NoError(t, err)
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStatusCommitted, segRow.Status)
+	assert.Equal(t, int64(len(comp)), segRow.CompressedSize)
 }
