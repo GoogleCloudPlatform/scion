@@ -861,8 +861,14 @@ func RunInit(args []string, opts InitRunOptions) int {
 
 	// Start Track 2 raw trajectory shipper (self-gating against the Hub: backs
 	// off cleanly on 404 when tokenomics.trajectory_capture is off).
+	var harnessVersionFn func() string
+	if telemetryPipeline != nil {
+		harnessVersionFn = func() string {
+			return telemetryPipeline.UsageDiagnostics().HarnessVersion
+		}
+	}
 	trajectoryCtx, trajectoryCancel := context.WithCancel(context.Background())
-	trajectoryRunner := startTrajectoryRunner(trajectoryCtx, agentHome, targetUID, targetGID, hub.NewClient)
+	trajectoryRunner := startTrajectoryRunner(trajectoryCtx, agentHome, targetUID, targetGID, hub.NewClient, harnessVersionFn)
 	defer func() {
 		if trajectoryRunner != nil {
 			trajectoryRunner.PreStop(context.Background())

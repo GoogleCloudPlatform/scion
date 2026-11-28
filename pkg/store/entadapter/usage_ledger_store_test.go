@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -417,6 +418,64 @@ func TestRunAttribution_EnsureImmutableAndFillOnceDigests(t *testing.T) {
 	assert.ErrorIs(t, cs.FillRunAttributionDigests(ctx, "nonexistent", store.RunAttributionDigestUpdate{
 		HarnessConfigDigest: &hcd,
 	}), store.ErrNotFound)
+}
+
+func TestRunAttribution_SetHarnessBuildIfUnset(t *testing.T) {
+	ctx := context.Background()
+	cs := NewCompositeStore(enttest.NewClient(t))
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "attr-hb")
+	agentID := api.NewUUID()
+	runID := "run-hb-1"
+
+	created, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:     runID,
+		HubID:     "hub-hb",
+		ProjectID: projectID,
+		AgentID:   agentID,
+		Harness:   "claude",
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+
+	// Empty harnessBuild is a no-op.
+	require.NoError(t, cs.SetRunAttributionHarnessBuildIfUnset(ctx, runID, ""))
+	got, err := cs.GetRunAttribution(ctx, runID)
+	require.NoError(t, err)
+	assert.Nil(t, got.HarnessBuild)
+
+	// First writer wins under concurrent updates with two different versions.
+	versions := []string{"2.1.280", "2.1.281"}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, len(versions))
+	for i, v := range versions {
+		wg.Add(1)
+		go func(idx int, ver string) {
+			defer wg.Done()
+			<-start
+			errs[idx] = cs.SetRunAttributionHarnessBuildIfUnset(ctx, runID, ver)
+		}(i, v)
+	}
+	close(start)
+	wg.Wait()
+	for i, e := range errs {
+		require.NoError(t, e, "concurrent write %d failed", i)
+	}
+
+	got, err = cs.GetRunAttribution(ctx, runID)
+	require.NoError(t, err)
+	require.NotNil(t, got.HarnessBuild)
+	winner := *got.HarnessBuild
+	assert.Contains(t, versions, winner)
+
+	// Subsequent write with a third version does not overwrite the winner.
+	require.NoError(t, cs.SetRunAttributionHarnessBuildIfUnset(ctx, runID, "2.2.0"))
+	got, err = cs.GetRunAttribution(ctx, runID)
+	require.NoError(t, err)
+	require.NotNil(t, got.HarnessBuild)
+	assert.Equal(t, winner, *got.HarnessBuild)
 }
 
 func TestRunAttribution_AtomicOnMintSwapAdoptRevertAndLaunch(t *testing.T) {

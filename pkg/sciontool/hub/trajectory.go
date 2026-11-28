@@ -352,7 +352,8 @@ func (c *Client) CommitTrajectorySegment(
 
 // TrajectoryUploader adapts a sciontool Hub Client to shipper.Uploader.
 type TrajectoryUploader struct {
-	newClient func() *Client
+	newClient      func() *Client
+	harnessVersion func() string
 }
 
 // NewTrajectoryUploader returns a shipper.Uploader backed by client.
@@ -367,6 +368,16 @@ func NewTrajectoryUploader(client *Client) *TrajectoryUploader {
 // call.
 func NewTrajectoryUploaderWithProvider(newClient func() *Client) *TrajectoryUploader {
 	return &TrajectoryUploader{newClient: newClient}
+}
+
+// WithHarnessVersion configures an optional provider returning the detected
+// harness version (for example from Track 1 telemetry resource attributes) to
+// send on segments:prepare. Empty or invalid values are omitted.
+func (u *TrajectoryUploader) WithHarnessVersion(fn func() string) *TrajectoryUploader {
+	if u != nil {
+		u.harnessVersion = fn
+	}
+	return u
 }
 
 // Probe checks whether the Hub currently accepts trajectory capture by calling
@@ -384,7 +395,7 @@ func (u *TrajectoryUploader) Probe(ctx context.Context, seg shipper.Segment) (sh
 		return shipper.ShipResult{Outcome: shipper.OutcomeRetryable, Message: "hub client not configured"},
 			errors.New("trajectory uploader: hub client not configured")
 	}
-	prepReq := buildPrepareRequest(seg)
+	prepReq := u.buildPrepareRequest(seg)
 	prepResp, err := client.PrepareTrajectorySegment(ctx, prepReq)
 	if err != nil {
 		return mapTrajectoryShipError(err)
@@ -395,8 +406,8 @@ func (u *TrajectoryUploader) Probe(ctx context.Context, seg shipper.Segment) (sh
 	}, nil
 }
 
-func buildPrepareRequest(seg shipper.Segment) telemetrycontract.TrajectorySegmentPrepareRequest {
-	return telemetrycontract.TrajectorySegmentPrepareRequest{
+func (u *TrajectoryUploader) buildPrepareRequest(seg shipper.Segment) telemetrycontract.TrajectorySegmentPrepareRequest {
+	req := telemetrycontract.TrajectorySegmentPrepareRequest{
 		Harness:            seg.Harness,
 		NativeRelativePath: seg.NativeRelativePath,
 		ArtifactKind:       string(seg.ArtifactKind),
@@ -414,6 +425,12 @@ func buildPrepareRequest(seg shipper.Segment) telemetrycontract.TrajectorySegmen
 		ArtifactSHA256:     seg.ArtifactSHA256,
 		SnapshotMethod:     seg.SnapshotMethod,
 	}
+	if u != nil && u.harnessVersion != nil {
+		if v := u.harnessVersion(); v != "" && telemetrycontract.ValidateTrajectoryHarnessVersion(v) == nil {
+			req.HarnessVersion = v
+		}
+	}
+	return req
 }
 
 // Ship delivers a prepared segment to the Hub (prepare -> PUT -> commit) and
@@ -429,7 +446,7 @@ func (u *TrajectoryUploader) Ship(ctx context.Context, seg shipper.Segment) (shi
 			errors.New("trajectory uploader: hub client not configured")
 	}
 
-	prepReq := buildPrepareRequest(seg)
+	prepReq := u.buildPrepareRequest(seg)
 
 	prepResp, err := client.PrepareTrajectorySegment(ctx, prepReq)
 	if err != nil {
