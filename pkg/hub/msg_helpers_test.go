@@ -116,7 +116,7 @@ var effectCallSiteClassifications = []effectCallSiteEntry{
 	// token_budget_breach.go: sendSuspendNotices — hub-authored budget
 	// exhaustion grace-period notice to running agents in scope of a
 	// suspend_and_pause crossing (Tokenomics P3.2 B2); no user/external text.
-	{file: "token_budget_breach.go", function: "sendSuspendNotices", symbol: "DispatchAgentMessage",
+	{file: "token_budget_breach.go", function: "sendSuspendNotices", symbol: "dispatchWithBrokerRetry",
 		class: "exempt", reason: "hub-authored token budget exhaustion grace-period notice before suspend_and_pause; no user-controlled text or target"},
 
 	// messagebroker.go: publishDeliveryDeferred — derivative notice (design

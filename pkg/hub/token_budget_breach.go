@@ -368,8 +368,11 @@ func (h *BudgetBreachHandler) handleCrossing(baseCtx context.Context, crossing B
 
 	// 2. Deduplicated threshold notifications via CAS on thresholds_notified
 	// under their own independent timeout (never starved by broker notices).
-	// Bit claim happens in the same step immediately before sending; a process
-	// crash between CAS-claim and notification write is the only loss mode.
+	// Loss window: because handleCrossing runs in memory after the evaluator's
+	// CAS, a process crash or transient DB error before enqueue/claim can lose
+	// that crossing's sweep or notifications (durable sweep-level enqueue is
+	// tracked as a follow-up), and a crash between CAS-claim and notification
+	// write loses that notification.
 	notifyCtx, notifyCancel := context.WithTimeout(baseCtx, budgetNotifyTaskTimeout)
 	h.claimAndSendNotifications(notifyCtx, crossing, crossedBits, skippedNeverSuspendSlugs, skippedCannotSuspendSlugs)
 	notifyCancel()
@@ -832,11 +835,10 @@ func (h *BudgetBreachHandler) enqueueSuspendSweep(
 			continue
 		}
 
-		toNotice = append(toNotice, a)
-
 		if h.queue == nil {
 			continue
 		}
+		toNotice = append(toNotice, a)
 		payload := BudgetSuspendPayload{
 			CrossingID:     cid,
 			StateID:        crossing.StateID,
@@ -899,7 +901,7 @@ func (h *BudgetBreachHandler) sendSuspendNotices(
 		timeout = budgetNoticeDispatchTimeout
 	}
 	noticeMsg := fmt.Sprintf(
-		"Token budget exhausted (%s: %d/%d tokens). This agent will be gracefully suspended in %s; please wrap up and save your work.",
+		"Token budget exhausted (%s: %d/%d tokens). This agent will be gracefully suspended shortly (grace period %s); please wrap up and save your work.",
 		crossing.LimitName, crossing.Consumed, crossing.Cap, h.gracePeriod.Truncate(time.Second),
 	)
 
@@ -922,7 +924,7 @@ func (h *BudgetBreachHandler) sendSuspendNotices(
 			defer func() { <-sem }()
 			noticeCtx, cancel := context.WithTimeout(baseCtx, timeout)
 			defer cancel()
-			if err := dispatcher.DispatchAgentMessage(noticeCtx, &agent, noticeMsg, false, nil); err != nil {
+			if err := dispatchWithBrokerRetry(noticeCtx, h.server.deliveryMarker(), h.server.recordLog(), dispatcher, &agent, noticeMsg, false, nil); err != nil {
 				h.logger.Warn("token budget suspend sweep: failed to send running-agent notice",
 					"agent_id", agent.ID, "run_id", agent.RunID, "error", err)
 			}
@@ -977,7 +979,12 @@ func (h *BudgetBreachHandler) findRunningAgentsInScope(
 
 			var billingUserID string
 			var generation int
-			if attr, attrErr := h.store.GetRunAttribution(ctx, a.RunID); attrErr == nil && attr != nil {
+			if attr, attrErr := h.store.GetRunAttribution(ctx, a.RunID); attrErr != nil {
+				if !errors.Is(attrErr, store.ErrNotFound) {
+					h.logger.Warn("token budget suspend sweep: failed to load run attribution",
+						"agent_id", a.ID, "run_id", a.RunID, "error", attrErr)
+				}
+			} else if attr != nil {
 				if attr.BillingUserID != nil {
 					billingUserID = *attr.BillingUserID
 				}
@@ -1294,6 +1301,12 @@ func (s *Server) budgetSuspendAgent(ctx context.Context, agent *store.Agent, res
 	s.completeAutoSuspendRecord(ctx, agent, stopRunID, reason)
 	s.persistSuspendScreen(ctx, agent.ID, captured)
 	releaseClaim()
+	endAutoSuspend()
+	// Non-blocking in-memory publish; final step of budget suspend so live UIs
+	// and NotificationDispatcher watchers receive SUSPENDED with budget_exhausted.
+	if s.events != nil {
+		s.events.PublishAgentStatus(ctx, agent)
+	}
 	return nil
 }
 

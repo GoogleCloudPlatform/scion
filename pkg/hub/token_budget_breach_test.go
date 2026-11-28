@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -663,16 +664,20 @@ func TestBudgetBreach_SuspendReverifySkips(t *testing.T) {
 		wantSkippedCnt int64
 	}{
 		{
-			// O2: real counter rows keep consumed=1200 >= cap=1000 after override,
-			// so this independently pins the OverrideUntil re-check.
+			// O2: OverrideUntil active while State remains exhausted and
+			// consumed=1200 >= cap=1000, independently pinning the OverrideUntil
+			// re-check (defeating a mutant that removes the OverrideUntil guard).
 			name:       "override_added_during_grace",
 			payloadGen: 1,
 			agentGen:   1,
-			setup: func(t *testing.T, srv *Server, _ store.Store, _ *BudgetBreachHandler, _ *store.EntitlementBinding, stRow *store.UsageBudgetState, _ *store.Agent) {
+			setup: func(t *testing.T, _ *Server, s store.Store, _ *BudgetBreachHandler, _ *store.EntitlementBinding, stRow *store.UsageBudgetState, _ *store.Agent) {
 				until := now.Add(2 * time.Hour)
-				res, err := srv.TokenBudgetEvaluator().OverrideBudgetState(ctx, stRow, &until, stRow.StateVersion)
+				cand := *stRow
+				cand.State = store.UsageBudgetStateExhausted
+				cand.ConsumedAtEval = 1200
+				cand.OverrideUntil = &until
+				_, err := s.CompareAndSwapUsageBudgetState(ctx, stRow.StateVersion, &cand)
 				require.NoError(t, err)
-				require.GreaterOrEqual(t, res.After.ConsumedAtEval, int64(1000), "consumed must remain >= cap so override check is tested independently")
 			},
 		},
 		{
@@ -1365,4 +1370,148 @@ func TestBudgetBreach_ScopeSweeps_UserUserProjectGroup(t *testing.T) {
 		queuedAgents = append(queuedAgents, p.AgentID)
 	}
 	assert.ElementsMatch(t, []string{aP1.ID, aP2.ID}, queuedAgents)
+}
+
+type budgetStatusRecordingPublisher struct {
+	EventPublisher
+	mu      sync.Mutex
+	records []*store.Agent
+}
+
+func (p *budgetStatusRecordingPublisher) PublishAgentStatus(ctx context.Context, agent *store.Agent) {
+	if agent != nil {
+		cp := *agent
+		p.mu.Lock()
+		p.records = append(p.records, &cp)
+		p.mu.Unlock()
+	}
+	if p.EventPublisher != nil {
+		p.EventPublisher.PublishAgentStatus(ctx, agent)
+	}
+}
+
+func (p *budgetStatusRecordingPublisher) snapshot() []*store.Agent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]*store.Agent, len(p.records))
+	copy(out, p.records)
+	return out
+}
+
+// TestBudgetBreach_SuspendPublishesStatusAndNotifiesWatchers verifies R2:
+// budgetSuspendAgent publishes the SUSPENDED agent status event (with
+// suspend_reason=budget_exhausted) so live UIs update and NotificationDispatcher
+// delivers the budget_exhausted message to subscribed watchers.
+func TestBudgetBreach_SuspendPublishesStatusAndNotifiesWatchers(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	srv, s, h, disp, _ := setupBudgetBreachServer(t, now)
+	eval := srv.TokenBudgetEvaluator()
+
+	// Wrap srv.events with a real ChannelEventPublisher + recorder and attach
+	// NotificationDispatcher so we verify both the published status event and
+	// the end-to-end watcher notification text.
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	rec := &budgetStatusRecordingPublisher{EventPublisher: pub}
+	srv.events = rec
+
+	nd := NewNotificationDispatcher(s, pub, func() AgentDispatcher { return disp }, slog.Default())
+	nd.Start()
+	t.Cleanup(nd.Stop)
+
+	watcherUID := uuid.NewString()
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: watcherUID, Email: "watcher@example.com", DisplayName: "Watcher", Role: store.UserRoleMember, Status: store.UserStatusActive,
+	}))
+	projID := uuid.NewString()
+	require.NoError(t, s.CreateProject(ctx, &store.Project{ID: projID, Name: "p-watch", Slug: "p-watch"}))
+	agent := createBudgetTestRunningAgent(t, s, projID, "watched-agent", tbStrPtr(watcherUID), "run-watch-1", 1, false, false)
+
+	// Subscribe watcherUID to agent's SUSPENDED transitions.
+	require.NoError(t, s.CreateNotificationSubscription(ctx, &store.NotificationSubscription{
+		ID:                uuid.NewString(),
+		Scope:             store.SubscriptionScopeAgent,
+		AgentID:           agent.ID,
+		ProjectID:         projID,
+		SubscriberType:    store.SubscriberTypeUser,
+		SubscriberID:      watcherUID,
+		TriggerActivities: []string{"SUSPENDED"},
+		CreatedBy:         watcherUID,
+	}))
+
+	projDayDef, err := s.GetLimitDefinitionByName(ctx, store.LimitLLMTokensPerProjectDay)
+	require.NoError(t, err)
+	_, err = s.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: projDayDef.ID,
+		SubjectType:       store.EntitlementSubjectSystemDefault,
+		ScopeType:         store.QuotaScopeProject,
+		ScopeID:           projID,
+		Value:             1000,
+		TokenAction:       tbStrPtr(store.TokenActionSuspendAndPause),
+	})
+	require.NoError(t, err)
+
+	ev := ingestTestTokens(t, s, projID, tbStrPtr(watcherUID), now, 1200, false)
+	eval.EvaluateIngestedEvents(ctx, []*store.UsageEvent{ev})
+	h.Wait()
+
+	afterGrace := now.Add(h.gracePeriod + time.Second)
+	h.nowFn = func() time.Time { return afterGrace }
+	eval.nowFn = func() time.Time { return afterGrace }
+
+	dqs, ok := s.(store.DurableQueueStore)
+	require.True(t, ok)
+	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+
+	require.NoError(t, h.HandleSuspendQueueItem(ctx, durablequeue.Item{
+		Seq:       items[0].Seq,
+		Kind:      items[0].Kind,
+		DedupKey:  items[0].DedupKey,
+		Payload:   items[0].Payload,
+		NotBefore: items[0].NotBefore,
+	}))
+
+	// 1. Status publisher saw SUSPENDED with SuspendReasonBudgetExhausted.
+	published := rec.snapshot()
+	require.NotEmpty(t, published, "budgetSuspendAgent must publish agent status")
+	var found bool
+	for _, a := range published {
+		if a.ID == agent.ID &&
+			a.Phase == string(state.PhaseSuspended) &&
+			a.SuspendReason == string(state.SuspendReasonBudgetExhausted) {
+			found = true
+			break
+		}
+	}
+	assert.True(t, found, "expected published agent status with phase=suspended and suspend_reason=budget_exhausted")
+
+	// 2. NotificationDispatcher delivered the budget_exhausted watcher notice.
+	require.Eventually(t, func() bool {
+		notifs, nErr := s.GetNotifications(ctx, store.SubscriberTypeUser, watcherUID, false)
+		if nErr != nil {
+			return false
+		}
+		for _, n := range notifs {
+			if n.AgentID == agent.ID &&
+				n.Status == "SUSPENDED" &&
+				assert.ObjectsAreEqual(true, len(n.Message) > 0) {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 25*time.Millisecond, "watcher should receive SUSPENDED notification")
+
+	notifs, err := s.GetNotifications(ctx, store.SubscriberTypeUser, watcherUID, false)
+	require.NoError(t, err)
+	var watcherMsg string
+	for _, n := range notifs {
+		if n.AgentID == agent.ID && n.Status == "SUSPENDED" {
+			watcherMsg = n.Message
+			break
+		}
+	}
+	assert.Contains(t, watcherMsg, "token budget exhausted; resume with 'scion resume watched-agent'")
 }
