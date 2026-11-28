@@ -241,10 +241,57 @@ export class ScionPageProjectGithub extends LitElement {
     }
   `;
 
+  private boundOnPopState = (): void => {
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    this.requestedTabParam = tabParam;
+    if (!this.githubInfo) return;
+    const resolved = this.resolveActiveTab(this.githubInfo, tabParam);
+    this.userSelectedTab = Boolean(tabParam);
+    if (resolved !== this.activeTab) {
+      this.activeTab = resolved;
+    }
+  };
+
+  /**
+   * Switches the active tab and keeps `?tab=<id>` in sync via `replaceState`
+   * (so browser Back leaves the page instead of stepping through every tab click).
+   * Used by tab clicks and header links (e.g. readiness → Automation).
+   */
+  selectTab(tabId: string): boolean {
+    if (!tabId) return false;
+    const tabs = this.getTabs();
+    const targetTab = tabs.find((t) => t.id === tabId);
+    if (!targetTab) return false;
+    if (this.githubInfo) {
+      const connected = isProjectGitHubConnected(this.githubInfo);
+      if (!connected && targetTab.requiresConnection !== false) return false;
+    }
+    this.userSelectedTab = true;
+    this.requestedTabParam = tabId;
+    this.activeTab = tabId;
+    this.syncTabInUrl(tabId);
+    return true;
+  }
+
+  private syncTabInUrl(tabId: string): void {
+    try {
+      const url = new URL(window.location.href);
+      if (!/\/projects\/[^/]+\/github\/?$/.test(url.pathname)) return;
+      if (url.searchParams.get('tab') === tabId) return;
+      url.searchParams.set('tab', tabId);
+      const next = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState(window.history.state, '', next);
+    } catch {
+      // Ignore invalid location URLs in constrained test environments.
+    }
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
     this.unsubscribeTabs = subscribeProjectGitHubTabs(this.boundOnTabsOrFlagsChanged);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnTabsOrFlagsChanged);
+    window.addEventListener('popstate', this.boundOnPopState);
     this.maybeLoadAutomationTab();
     this.extractRouteParams();
     void this.loadData();
@@ -254,7 +301,19 @@ export class ScionPageProjectGithub extends LitElement {
     this.unsubscribeTabs?.();
     this.unsubscribeTabs = null;
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnTabsOrFlagsChanged);
+    window.removeEventListener('popstate', this.boundOnPopState);
     super.disconnectedCallback();
+  }
+
+  override updated(changed: Map<string, unknown>): void {
+    if (changed.has('pageData') && this.githubInfo) {
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get('tab');
+      if (tabParam !== this.requestedTabParam) {
+        this.requestedTabParam = tabParam;
+        this.activeTab = this.resolveActiveTab(this.githubInfo, tabParam);
+      }
+    }
   }
 
   private extractRouteParams(): void {
@@ -466,7 +525,14 @@ export class ScionPageProjectGithub extends LitElement {
     }
 
     return html`
-      <div class="status-header" data-testid="github-status-header">
+      <div
+        class="status-header"
+        data-testid="github-status-header"
+        @select-github-tab=${(e: CustomEvent<{ tab?: string }>) => {
+          const tab = e.detail?.tab;
+          if (tab) this.selectTab(tab);
+        }}
+      >
         <div class="status-header-item" data-testid="github-header-connection">
           <span class="status-dot ${dotClass}"></span>
           <strong>${statusText}</strong>
@@ -575,11 +641,7 @@ export class ScionPageProjectGithub extends LitElement {
           if (e.target !== e.currentTarget) return;
           const name = e.detail?.name;
           if (!name) return;
-          const targetTab = tabs.find((t) => t.id === name);
-          if (!targetTab) return;
-          if (!connected && targetTab.requiresConnection !== false) return;
-          this.userSelectedTab = true;
-          this.activeTab = name;
+          this.selectTab(name);
         }}
       >
         ${tabs.map((tab) => {
