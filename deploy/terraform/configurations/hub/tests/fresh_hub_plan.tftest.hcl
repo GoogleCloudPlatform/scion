@@ -150,10 +150,10 @@ run "fresh_h2_plans_clean" {
     condition = anytrue([
       for r in output.bucket_lifecycle_rules :
       r.action.type == "Delete" &&
-      r.condition.age == 2 &&
+      r.condition.age == 8 &&
       try(r.condition.matches_prefix, null) == ["uploads-staging/"]
     ])
-    error_message = "expected a Delete lifecycle rule on the artifacts bucket with age = 2 and matches_prefix = [\"uploads-staging/\"] (ptone/scion#8654 §3.13)."
+    error_message = "expected a Delete lifecycle rule on the artifacts bucket with age = 8 and matches_prefix = [\"uploads-staging/\"] (ptone/scion#8654 §3.13, p4-staging-lifecycle-age)."
   }
 }
 

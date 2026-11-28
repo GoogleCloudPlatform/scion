@@ -208,11 +208,11 @@ run "client_id_set_installs_the_hub" {
     condition = anytrue([
       for r in google_storage_bucket.artifacts.lifecycle_rule :
       one(r.action).type == "Delete" &&
-      one(r.condition).age == 2 &&
+      one(r.condition).age == 8 &&
       one(r.condition).with_state == "ANY" &&
       one(r.condition).matches_prefix == tolist(["uploads-staging/"])
     ])
-    error_message = "artifacts bucket must include a Delete lifecycle rule with age = 2 and matches_prefix = [\"uploads-staging/\"] (ptone/scion#8654 §3.13)."
+    error_message = "artifacts bucket must include a Delete lifecycle rule with age = 8 and matches_prefix = [\"uploads-staging/\"] (ptone/scion#8654 §3.13, p4-staging-lifecycle-age)."
   }
 }
 

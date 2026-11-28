@@ -73,13 +73,13 @@ Every non-final chunk (`offset + contentLength < declaredSize`) must be at least
 - **Chat attachments (object storage):** chunks are staged under the top-level prefix `uploads-staging/{hub_id}/{session_id}/` in the Hub's artifacts bucket, then server-side composed into the content-addressed blob at finalize.
 - **Workspaces and shared directories (filesystem):** bytes are written to `.scion-upload-{session_id}.partial` in the target's parent directory and atomically renamed into place on completion, so failed or aborted uploads never truncate an existing file.
 - **Hub sweeper:** the singleton job `upload-session-sweep` runs every 1 minute (regardless of whether `hub.large_uploads` is enabled) to expire idle or hard-expired sessions, mark stuck finalizing sessions failed, and delete staged objects/partials and terminal session rows after a 15-minute replay retention window.
-- **GCS bucket lifecycle rule (backstop):** both the `hub-cloudrun` and `hub-gke` Terraform modules configure a lifecycle rule on the artifacts bucket that deletes objects under `uploads-staging/` after **2 days**:
+- **GCS bucket lifecycle rule (backstop):** both the `hub-cloudrun` and `hub-gke` Terraform modules configure a lifecycle rule on the artifacts bucket that deletes objects under `uploads-staging/` after **8 days**:
   - `action.type = "Delete"`
-  - `condition.age = 2`
+  - `condition.age = 8`
   - `condition.with_state = "ANY"`
   - `condition.matches_prefix = ["uploads-staging/"]`
 
-  If you manage your GCS artifacts bucket outside the Scion Terraform modules, add an equivalent lifecycle rule so orphaned staging objects are reclaimed even if a Hub is offline. No bucket CORS configuration and no Cloud Run memory or GKE ephemeral-storage bump are needed.
+  The 8-day age strictly exceeds the 7-day maximum `server.hub.uploads.session_max_lifetime` (with headroom for GCS lifecycle evaluation lag) so early parts of a live, long-running upload session are never deleted before finalize; the Hub's `upload-session-sweep` job remains the primary cleanup for normal expirations and aborts. If you manage your GCS artifacts bucket outside the Scion Terraform modules, add an equivalent lifecycle rule so orphaned staging objects are reclaimed even if a Hub is offline. No bucket CORS configuration and no Cloud Run memory or GKE ephemeral-storage bump are needed.
 
 ## Mixed-version rollout note
 

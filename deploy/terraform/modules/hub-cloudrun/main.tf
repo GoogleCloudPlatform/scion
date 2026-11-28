@@ -92,13 +92,16 @@ locals {
     },
     {
       # Backstop for resumable large-upload staging parts (ptone/scion#8654
-      # §3.13): the hub's upload-session-sweep deletes staging prefixes
-      # normally, and this rule expires any orphaned staging objects after
-      # 2 days. Scoped strictly to uploads-staging/ so live artifacts,
+      # §3.13, ptone decision p4-staging-lifecycle-age): the hub's
+      # upload-session-sweep is the primary cleanup and deletes staging
+      # prefixes normally. The bucket rule uses age = 8 days so it strictly
+      # exceeds the maximum uploads.session_max_lifetime of 7d (plus up to
+      # 24h GCS lifecycle lag) and can never delete early parts of a live
+      # session. Scoped strictly to uploads-staging/ so live artifacts,
       # templates, skills, and workspace objects are untouched.
       condition = {
         with_state     = "ANY"
-        age            = 2
+        age            = 8
         matches_prefix = ["uploads-staging/"]
       }
       action = {

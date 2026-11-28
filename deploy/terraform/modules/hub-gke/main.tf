@@ -54,9 +54,11 @@ locals {
   # Same rules as hub-cloudrun's artifacts bucket: noncurrent ARCHIVED
   # versions expire after 30 days, stalled multipart uploads are aborted
   # after 7 days, and abandoned large-upload staging objects under
-  # uploads-staging/ expire after 2 days (ptone/scion#8654 §3.13). See that
-  # module for why no blanket rule touches CURRENT objects and why
-  # with_state = "ANY" is spelled out.
+  # uploads-staging/ expire after 8 days (ptone/scion#8654 §3.13, ptone
+  # decision p4-staging-lifecycle-age: must exceed the 7d maximum
+  # uploads.session_max_lifetime while the hub sweeper remains the primary
+  # cleanup). See that module for why no blanket rule touches CURRENT
+  # objects and why with_state = "ANY" is spelled out.
   artifacts_lifecycle_rules = [
     {
       condition = { with_state = "ARCHIVED", age = 30 }
@@ -67,7 +69,10 @@ locals {
       action    = { type = "AbortIncompleteMultipartUpload" }
     },
     {
-      condition = { with_state = "ANY", age = 2, matches_prefix = ["uploads-staging/"] }
+      # Backstop only (hub upload-session-sweep is primary cleanup); age = 8
+      # exceeds the 7d max uploads.session_max_lifetime (ptone decision
+      # p4-staging-lifecycle-age).
+      condition = { with_state = "ANY", age = 8, matches_prefix = ["uploads-staging/"] }
       action    = { type = "Delete" }
     },
   ]
