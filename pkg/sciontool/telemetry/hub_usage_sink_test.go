@@ -1779,10 +1779,19 @@ func TestDualAnalyticsDrainer_HubRejectionsNeverStarveGCPOrPolluteCounters(t *te
 				RunID: "run-reject",
 			})
 			d := NewDualAnalyticsDrainer(gcpOutbox, gcp.send, sink, trustedHub("hub-1"))
+			clock := time.Date(2026, 11, 25, 20, 0, 0, 0, time.UTC)
+			d.now = func() time.Time { return clock }
 
 			for i := 1; i <= 200; i++ {
 				if out, err := dual.Record(makeObs(i)); err != nil || out != AppendWritten {
 					t.Fatalf("Record(%d) = (%v, %v), want (AppendWritten, nil)", i, out, err)
+				}
+				// Whole-batch 400/422 responses also fail the initial empty
+				// heartbeat and set hubRetryAfter; advance the synthetic clock
+				// past any Hub backoff so each tick drains hubOutbox instead of
+				// racing wall-clock time against analyticsBackoffMin.
+				if bo := d.HubBackoff(); bo > 0 {
+					clock = clock.Add(bo + time.Second)
 				}
 				d.RunOnce(context.Background())
 			}
@@ -1826,6 +1835,9 @@ func TestDualAnalyticsDrainer_HubRejectionsNeverStarveGCPOrPolluteCounters(t *te
 			}
 			if hubStats.Overflow == 0 || hubStats.PersistedOverflow == 0 {
 				t.Errorf("hub Overflow = %d (persisted %d), want > 0 once Hub dead_letter.jsonl hits 16 KiB cap", hubStats.Overflow, hubStats.PersistedOverflow)
+			}
+			if hubStats.PendingBytes != 0 {
+				t.Errorf("hub PendingBytes = %d, want 0", hubStats.PendingBytes)
 			}
 			if hubStats.DeadLetters+hubStats.Overflow != 200 {
 				t.Errorf("hub DeadLetters(%d) + Overflow(%d) = %d, want 200", hubStats.DeadLetters, hubStats.Overflow, hubStats.DeadLetters+hubStats.Overflow)
