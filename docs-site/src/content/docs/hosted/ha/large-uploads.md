@@ -31,7 +31,7 @@ Enabling `hub.large_uploads` does not automatically raise per-file size caps. Ra
 - **`server.hub.uploads.max_workspace_file_size`**:
   - **Default:** `52428800` (50 MiB)
   - **Maximum:** `1073741824` (1 GiB)
-- The legacy single-request multipart workspace upload route remains clamped at `104857600` (100 MiB) regardless of `max_workspace_file_size`. Files larger than `chunk_bytes` (including everything above 100 MiB) use the chunked upload protocol when `hub.large_uploads` is enabled.
+- The legacy single-request multipart workspace upload route remains clamped at `104857600` (100 MiB) regardless of `max_workspace_file_size`. When `hub.large_uploads` is enabled, the web client sends a single multipart request only when the whole request body fits within a fixed **8 MiB** threshold (`DEFAULT_CHUNK_BYTES` / `fitsSingleMultipartRequest` in `web/src/client/chunked-upload.ts`), and uses resumable chunked upload sessions for larger requests (including everything above 100 MiB).
 
 ### Chat attachments
 
@@ -47,7 +47,7 @@ All `server.hub.uploads.*` keys are live Layer-1 operational settings stored in 
 
 | Key | Default | Valid range / rule | Notes |
 | :--- | :--- | :--- | :--- |
-| `server.hub.uploads.chunk_bytes` | `8388608` (8 MiB) | `1048576` (1 MiB) – `16777216` (16 MiB) | Maximum body size of each chunk `PUT` and threshold for switching from single-request to chunked uploads. |
+| `server.hub.uploads.chunk_bytes` | `8388608` (8 MiB) | `1048576` (1 MiB) – `16777216` (16 MiB) | Maximum body size of each chunk `PUT` once a chunked session starts. Does not change the web client's fixed 8 MiB single-request threshold (`DEFAULT_CHUNK_BYTES` in `web/src/client/chunked-upload.ts`). |
 | `server.hub.uploads.session_idle_ttl` | `1h` | `5m` – `24h` | Idle expiry window; advanced only on start and on a successful chunk commit (refused calls and status `GET` never extend it). |
 | `server.hub.uploads.session_max_lifetime` | `24h` | ≥ `session_idle_ttl`, ≤ `7d` (`168h`) | Hard lifetime cap from session start; never extended. Accepts Go durations (`24h`, `168h`) and whole-day shorthands (`7d`). |
 | `server.hub.uploads.max_sessions_per_user` | `4` | `1` – `64` | Maximum concurrent active (`uploading` / `finalizing`) sessions per user. |
@@ -62,10 +62,11 @@ Every non-final chunk (`offset + contentLength < declaredSize`) must be at least
 
 ## Reverse proxy body limits
 
-- Every chunk `PUT` body is at most `server.hub.uploads.chunk_bytes` (default **8 MiB**, hard maximum **16 MiB**).
+- When `hub.large_uploads` is enabled, the web client uses a fixed **8 MiB** whole-request threshold (`DEFAULT_CHUNK_BYTES` / `fitsSingleMultipartRequest` in `web/src/client/chunked-upload.ts`) to decide whether to try a single multipart `POST` or start chunked sessions.
+- Once a chunked session starts, every chunk `PUT` body is at most the server's `server.hub.uploads.chunk_bytes` (default **8 MiB**, hard maximum **16 MiB**).
 - The 16 MiB ceiling leaves 2× headroom under Cloud Run's 32 MiB HTTP/1.1 request body limit.
-- If a front proxy (such as nginx or an enterprise ingress) enforces a smaller body limit down to 1 MiB and returns `413`, the Web UI automatically halves its chunk size (down to the 1 MiB floor) and retries from the server's committed offset.
-- For the fewest retries behind a proxy with a small limit (for example `client_max_body_size 4m`), set `server.hub.uploads.chunk_bytes` at or below that proxy limit.
+- If a front proxy (such as nginx or an enterprise ingress) enforces a smaller body limit down to 1 MiB and answers `413` to a single multipart request or a chunk `PUT`, the web client automatically falls back to chunked uploads or halves its chunk size (down to the 1 MiB floor) and retries from the server's committed offset (`web/src/client/chunked-upload.ts`).
+- Lowering `server.hub.uploads.chunk_bytes` to match a smaller proxy limit (for example `4194304` behind `client_max_body_size 4m`) avoids `413` retries on chunk `PUT` requests once a chunked session has started; single multipart requests up to 8 MiB still attempt one `POST` first and fall back to chunked automatically on `413`.
 
 ## Staging storage and lifecycle cleanup
 
