@@ -158,9 +158,7 @@ func New(opts Options) (*Server, error) {
 		s.hubHealth = newHubHealthTracker(opts.HubHealthProbe, opts.HubHealthInterval, opts.HubUnhealthyAfter, opts.Now)
 	}
 
-	caps := &mcp.ServerCapabilities{
-		Logging: &mcp.LoggingCapabilities{},
-	}
+	caps := &mcp.ServerCapabilities{}
 	caps.AddExtension(EventsExtensionID, map[string]any{})
 
 	mcpSrv := mcp.NewServer(&mcp.Implementation{
