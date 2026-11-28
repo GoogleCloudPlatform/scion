@@ -73,14 +73,13 @@ type atifStepLine struct {
 }
 
 type sessionMetaLine struct {
-	Type               string                   `json:"type"`
-	SessionID          string                   `json:"session_id"`
-	NativeRelativePath string                   `json:"native_relative_path"`
-	Agent              atifv18.Agent            `json:"agent"`
-	IsSubagent         bool                     `json:"is_subagent"`
-	ParentSessionID    *string                  `json:"parent_session_id"`
-	Stats              map[string]any           `json:"stats,omitempty"`
-	ParseError         *convert.ParseErrorStats `json:"parse_error,omitempty"`
+	Type               string         `json:"type"`
+	SessionID          string         `json:"session_id"`
+	NativeRelativePath string         `json:"native_relative_path"`
+	Agent              atifv18.Agent  `json:"agent"`
+	IsSubagent         bool           `json:"is_subagent"`
+	ParentSessionID    *string        `json:"parent_session_id"`
+	Stats              map[string]any `json:"stats,omitempty"`
 }
 
 type parsedOffsetsLine struct {
@@ -265,7 +264,6 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 				IsSubagent:         m.IsSubagent,
 				ParentSessionID:    m.ParentSessionID,
 				Stats:              m.Stats,
-				ParseError:         m.ParseError,
 			})
 		default:
 			return fmt.Errorf("unknown converter record type %q", rec.Type)

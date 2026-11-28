@@ -452,63 +452,70 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 		return err
 	}
 
-	// Emit session_meta if the file produced any steps, usage, or parse errors.
-	if st.stepsEmitted > 0 || st.usageEmitted > 0 || st.parseErrors > 0 {
-		ver := st.agentVersion
-		if ver == "" {
-			ver = "unknown"
+	// Always emit session_meta (including zero-step sessions, contract-v3 §E).
+	ver := st.agentVersion
+	if ver == "" {
+		ver = "unknown"
+	}
+	var modelPtr *string
+	if st.defaultModel != "" {
+		m := st.defaultModel
+		modelPtr = &m
+	}
+	var parentPtr *string
+	if st.isSubagent && st.parentSessionID != "" {
+		p := st.parentSessionID
+		parentPtr = &p
+	}
+	stats := map[string]any{
+		"lines_read":             st.linesRead,
+		"steps_emitted":          st.stepsEmitted,
+		"usage_records_emitted":  st.usageEmitted,
+		"partial_trailing_lines": st.partialTrailingLines,
+		"skipped_sidechain":      st.skippedSidechain,
+		"dropped_synthetic":      st.droppedSynthetic,
+		"compaction_events":      st.compactionEvents,
+		"api_error_events":       st.apiErrorEvents,
+	}
+	if st.parseErrors > 0 {
+		stats["parse_error"] = map[string]any{
+			"count":       st.parseErrors,
+			"first_error": truncateRunes(st.firstParseError, 256),
 		}
-		var modelPtr *string
-		if st.defaultModel != "" {
-			m := st.defaultModel
-			modelPtr = &m
-		}
-		var parentPtr *string
-		if st.isSubagent && st.parentSessionID != "" {
-			p := st.parentSessionID
-			parentPtr = &p
-		}
-		meta := &convert.SessionMeta{
-			SessionID:          st.sessionID,
-			NativeRelativePath: st.relPath,
-			Agent: atifv18.Agent{
-				Name:      "claude-code",
-				Version:   ver,
-				ModelName: modelPtr,
-				Extra: map[string]any{
-					"scion": map[string]any{
-						"parser_version": ParserVersion,
-					},
+	}
+	meta := &convert.SessionMeta{
+		SessionID:          st.sessionID,
+		NativeRelativePath: st.relPath,
+		Agent: atifv18.Agent{
+			Name:      "claude-code",
+			Version:   ver,
+			ModelName: modelPtr,
+			Extra: map[string]any{
+				"scion": map[string]any{
+					"parser_version": ParserVersion,
 				},
 			},
-			IsSubagent:      st.isSubagent,
-			ParentSessionID: parentPtr,
-			Stats: map[string]any{
-				"lines_read":             st.linesRead,
-				"steps_emitted":          st.stepsEmitted,
-				"usage_records_emitted":  st.usageEmitted,
-				"partial_trailing_lines": st.partialTrailingLines,
-				"skipped_sidechain":      st.skippedSidechain,
-				"dropped_synthetic":      st.droppedSynthetic,
-				"compaction_events":      st.compactionEvents,
-				"api_error_events":       st.apiErrorEvents,
-			},
-		}
-		if st.parseErrors > 0 {
-			meta.ParseError = &convert.ParseErrorStats{
-				Count:      st.parseErrors,
-				FirstError: st.firstParseError,
-			}
-		}
-		if err := emit(convert.Record{
-			Type:        convert.RecordTypeSessionMeta,
-			SessionMeta: meta,
-		}); err != nil {
-			return err
-		}
+		},
+		IsSubagent:      st.isSubagent,
+		ParentSessionID: parentPtr,
+		Stats:           stats,
+	}
+	if err := emit(convert.Record{
+		Type:        convert.RecordTypeSessionMeta,
+		SessionMeta: meta,
+	}); err != nil {
+		return err
 	}
 
 	return nil
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
 }
 
 func (st *fileState) nextStepID() int {

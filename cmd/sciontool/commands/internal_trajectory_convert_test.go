@@ -289,6 +289,111 @@ func TestInternalTrajectoryConvert_PartialTrailingLineParsedOffset(t *testing.T)
 	}
 }
 
+// TestInternalTrajectoryConvert_MalformedNativeLineAndZeroStepSession verifies
+// contract-v3 §E: native-line parse errors are reported under
+// session_meta.stats.parse_error ({"count": N, "first_error": "<=256 chars"})
+// with NO top-level parse_error field, zero-step sessions still emit
+// session_meta, and every emitted line passes the L1 validators.
+func TestInternalTrajectoryConvert_MalformedNativeLineAndZeroStepSession(t *testing.T) {
+	dir := t.TempDir()
+	mixedPath := filepath.Join(dir, "mixed.jsonl")
+	mixed := strings.Join([]string{
+		`{not valid json at all ` + strings.Repeat("x", 400),
+		`{"type":"user","uuid":"u1","sessionId":"sess-mix","version":"2.1.296","timestamp":"2026-11-28T20:00:00Z","message":{"role":"user","content":"hello"}}`,
+		`{"type":"assistant","uuid":"a1","sessionId":"sess-mix","version":"2.1.296","timestamp":"2026-11-28T20:00:01Z","requestId":"req_01MIX000000000000001","message":{"id":"msg_mix","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		"",
+	}, "\n")
+	if err := os.WriteFile(mixedPath, []byte(mixed), 0o600); err != nil {
+		t.Fatalf("write mixed: %v", err)
+	}
+
+	zeroStepPath := filepath.Join(dir, "zerostep.jsonl")
+	zeroStep := "{corrupt-only-line\n"
+	if err := os.WriteFile(zeroStepPath, []byte(zeroStep), 0o600); err != nil {
+		t.Fatalf("write zerostep: %v", err)
+	}
+
+	req := trajectoryConvertRequest{
+		InterfaceVersion: 1,
+		Harness:          "claude",
+		HarnessVersion:   "2.1.296",
+		ParserVersion:    "claude-1",
+		Artifacts: []trajectoryConvertArtifact{
+			{Key: ".claude/projects/-workspace/sess-mix.jsonl", Path: mixedPath, Kind: "jsonl_append"},
+			{Key: ".claude/projects/-workspace/sess-zero.jsonl", Path: zeroStepPath, Kind: "jsonl_append"},
+		},
+	}
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal req: %v", err)
+	}
+
+	cmd := newInternalTrajectoryConvertCmd()
+	cmd.SetIn(bytes.NewReader(reqBytes))
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"--harness", "claude", "--parser-version", "claude-1"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute trajectory-convert: %v", err)
+	}
+
+	prevStepBySession := map[string]int{}
+	metaBySession := map[string]map[string]any{}
+	for i, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			t.Fatalf("line %d invalid JSON: %v", i, err)
+		}
+		typ, _ := raw["type"].(string)
+		switch typ {
+		case "usage_record":
+			if _, _, err := telemetrycontract.ValidateUsageRecordLine([]byte(line), "claude"); err != nil {
+				t.Fatalf("line %d failed ValidateUsageRecordLine: %v", i, err)
+			}
+		case "atif_step":
+			sid, _ := raw["session_id"].(string)
+			_, step, err := telemetrycontract.ValidateATIFStepLine([]byte(line), prevStepBySession[sid])
+			if err != nil {
+				t.Fatalf("line %d failed ValidateATIFStepLine: %v", i, err)
+			}
+			prevStepBySession[sid] = step.StepID
+		case "session_meta":
+			if _, hasTopLevel := raw["parse_error"]; hasTopLevel {
+				t.Fatalf("line %d has disallowed top-level parse_error field: %s", i, line)
+			}
+			if _, _, err := telemetrycontract.ValidateSessionMetaLine([]byte(line), "claude"); err != nil {
+				t.Fatalf("line %d failed ValidateSessionMetaLine: %v\nline: %s", i, err, line)
+			}
+			sid, _ := raw["session_id"].(string)
+			metaBySession[sid] = raw
+		case "parsed_offsets", "state":
+			// framing lines
+		default:
+			t.Fatalf("unexpected record type %q on line %d", typ, i)
+		}
+	}
+
+	for _, sid := range []string{"sess-mix", "sess-zero"} {
+		meta, ok := metaBySession[sid]
+		if !ok {
+			t.Fatalf("missing session_meta for session %q (got %v)", sid, metaBySession)
+		}
+		stats, _ := meta["stats"].(map[string]any)
+		pe, ok := stats["parse_error"].(map[string]any)
+		if !ok {
+			t.Fatalf("session %q missing stats.parse_error: %v", sid, stats)
+		}
+		if cnt, _ := pe["count"].(float64); cnt != 1 {
+			t.Fatalf("session %q stats.parse_error.count = %v, want 1", sid, pe["count"])
+		}
+		fe, _ := pe["first_error"].(string)
+		if fe == "" || len([]rune(fe)) > 256 {
+			t.Fatalf("session %q stats.parse_error.first_error len=%d, want 1..256", sid, len([]rune(fe)))
+		}
+	}
+}
+
 func TestInternalTrajectoryConvert_HiddenAndSuppressesLogging(t *testing.T) {
 	cmd := newInternalTrajectoryConvertCmd()
 	if !cmd.Hidden {

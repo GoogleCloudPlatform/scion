@@ -399,8 +399,12 @@ func TestClaudeConverter_MissingTimestampNotFabricated(t *testing.T) {
 		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
 			t.Fatalf("unexpected usage_record with fabricated timestamp: %+v", r.Usage)
 		}
-		if r.Type == convert.RecordTypeSessionMeta && r.SessionMeta != nil && r.SessionMeta.ParseError != nil {
-			parseErrCount = r.SessionMeta.ParseError.Count
+		if r.Type == convert.RecordTypeSessionMeta && r.SessionMeta != nil {
+			if pe, ok := r.SessionMeta.Stats["parse_error"].(map[string]any); ok {
+				if cnt, ok := pe["count"].(int); ok {
+					parseErrCount = cnt
+				}
+			}
 		}
 	}
 	if parseErrCount < 1 {

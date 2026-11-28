@@ -65,14 +65,16 @@ type ParseErrorStats struct {
 }
 
 // SessionMeta carries per-session metadata emitted by a Converter.
+// Native-line parse errors are reported under Stats["parse_error"] as
+// {"count": N, "first_error": "<=256 chars"} rather than a top-level field,
+// matching the closed telemetrycontract session_meta allowlist (contract-v3 §E).
 type SessionMeta struct {
-	SessionID          string           `json:"session_id"`
-	NativeRelativePath string           `json:"native_relative_path"`
-	Agent              atifv18.Agent    `json:"agent"`
-	IsSubagent         bool             `json:"is_subagent"`
-	ParentSessionID    *string          `json:"parent_session_id"`
-	Stats              map[string]any   `json:"stats,omitempty"`
-	ParseError         *ParseErrorStats `json:"parse_error,omitempty"`
+	SessionID          string         `json:"session_id"`
+	NativeRelativePath string         `json:"native_relative_path"`
+	Agent              atifv18.Agent  `json:"agent"`
+	IsSubagent         bool           `json:"is_subagent"`
+	ParentSessionID    *string        `json:"parent_session_id"`
+	Stats              map[string]any `json:"stats,omitempty"`
 }
 
 // Record is one streamed output record from a Converter.
