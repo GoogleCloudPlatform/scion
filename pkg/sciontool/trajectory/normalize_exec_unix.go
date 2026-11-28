@@ -146,6 +146,11 @@ func (e *SandboxExecutor) buildCommand(ctx context.Context, req NormalizeExecReq
 		return nil, err
 	}
 
+	env, err := BuildNormalizeEnvWithExtra(e.cfg.HomeDir, req.ExtraEnv)
+	if err != nil {
+		return nil, err
+	}
+
 	shimArgs := make([]string, 0, 7+len(req.Command))
 	shimArgs = append(shimArgs,
 		"internal", "normalize-exec",
@@ -157,11 +162,12 @@ func (e *SandboxExecutor) buildCommand(ctx context.Context, req NormalizeExecReq
 
 	cmd := exec.CommandContext(ctx, e.selfExe, shimArgs...)
 	cmd.Dir = "/"
-	cmd.Env = BuildNormalizeEnv(e.cfg.HomeDir)
+	cmd.Env = env
 
 	sysAttr := &syscall.SysProcAttr{
 		Setpgid: true,
 	}
+	setChildPdeathsig(sysAttr)
 	if dropCred {
 		sysAttr.Credential = suppgroups.Credential(uint32(e.cfg.WorkloadUID), uint32(e.cfg.WorkloadGID))
 	}
@@ -234,8 +240,10 @@ func (e *SandboxExecutor) Execute(ctx context.Context, req NormalizeExecRequest)
 		Stderr:          stderrBytes,
 		StderrTruncated: stderrTruncated,
 		ExitCode:        -1,
-		TimedOut:        errors.Is(timeoutCtx.Err(), context.DeadlineExceeded),
-		StdoutExceeded:  stdoutExceeded,
+		// Only mark TimedOut when the executor's own per-round timeout fired,
+		// not when the caller's parent context deadline expired first.
+		TimedOut:       ctx.Err() == nil && errors.Is(timeoutCtx.Err(), context.DeadlineExceeded),
+		StdoutExceeded: stdoutExceeded,
 	}
 
 	if cmd.ProcessState != nil {

@@ -19,6 +19,7 @@ package commands
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -50,9 +51,22 @@ func execWithNormalizeLimits(args []string, asMiB, cpuSeconds int) error {
 		return fmt.Errorf("normalize-exec: command must be an absolute path")
 	}
 
-	// Capture environment before lowering RLIMIT_AS so small test limits do
-	// not fail Go allocations prior to execve.
+	// Pre-build the environment and C-string argv/envp pointer arrays BEFORE
+	// lowering RLIMIT_AS so nothing allocates on the Go heap after RLIMIT_AS
+	// drops (avoiding Go runtime OOM crashes inside syscall.Exec).
 	env := os.Environ()
+	argv0, err := syscall.BytePtrFromString(args[0])
+	if err != nil {
+		return fmt.Errorf("normalize-exec: argv0: %w", err)
+	}
+	argv, err := syscall.SlicePtrFromStrings(args)
+	if err != nil {
+		return fmt.Errorf("normalize-exec: argv: %w", err)
+	}
+	envv, err := syscall.SlicePtrFromStrings(env)
+	if err != nil {
+		return fmt.Errorf("normalize-exec: envv: %w", err)
+	}
 
 	if err := setRlimitClamped(unix.RLIMIT_NOFILE, normalizeExecNoFileLimit, normalizeExecNoFileLimit); err != nil {
 		return fmt.Errorf("normalize-exec: set RLIMIT_NOFILE: %w", err)
@@ -77,5 +91,8 @@ func execWithNormalizeLimits(args []string, asMiB, cpuSeconds int) error {
 		return fmt.Errorf("normalize-exec: set RLIMIT_AS: %w", err)
 	}
 
-	return syscall.Exec(args[0], args, env)
+	if runtime.GOOS == "linux" {
+		return rawExecve(argv0, argv, envv)
+	}
+	return execFallback(args, env)
 }

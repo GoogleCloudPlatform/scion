@@ -17,6 +17,9 @@ package trajectory
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -54,6 +57,12 @@ const (
 )
 
 // NormalizeLimits holds the resource limits for one normalizer invocation.
+//
+// Note for Go converter payloads: the Go runtime reserves large virtual
+// address arenas at startup, so the default 1024 MiB RLIMIT_AS is marginal for
+// Go binaries. Go converter jobs should set MaxAddressSpaceMiB to a larger
+// ceiling (for example 4096 MiB) paired with GOMEMLIMIT via ExtraEnv (for
+// example "768MiB") and rely on PeakRSSBytes for soft-budget accounting.
 type NormalizeLimits struct {
 	CPUSeconds         int
 	MaxAddressSpaceMiB int
@@ -70,6 +79,11 @@ type NormalizeExecRequest struct {
 	Limits NormalizeLimits
 	// Timeout is the wall-clock timeout; <= 0 falls back to DefaultNormalizeTimeout.
 	Timeout time.Duration
+	// ExtraEnv supplies optional non-secret runtime tuning environment
+	// variables appended to the from-scratch clean environment. Only keys in
+	// allowedNormalizeExtraEnv (GOMEMLIMIT, GOGC) are accepted; any other key
+	// is rejected.
+	ExtraEnv map[string]string
 }
 
 // NormalizeExecResult captures the outcome of a sandboxed normalizer execution.
@@ -127,6 +141,13 @@ type SandboxExecutorConfig struct {
 	SelfExe string
 }
 
+// allowedNormalizeExtraEnv is the strict allowlist of non-secret runtime
+// tuning variables that callers may pass via NormalizeExecRequest.ExtraEnv.
+var allowedNormalizeExtraEnv = map[string]bool{
+	"GOMEMLIMIT": true,
+	"GOGC":       true,
+}
+
 // BuildNormalizeEnv builds the from-scratch environment for a normalizer
 // subprocess per contract D5. Nothing from os.Environ() and no SCION_*
 // variables pass through.
@@ -140,6 +161,33 @@ func BuildNormalizeEnv(homeDir string) []string {
 		"PYTHONSAFEPATH=1",
 		"TZ=UTC",
 	}
+}
+
+// BuildNormalizeEnvWithExtra builds the from-scratch environment plus
+// validated extra runtime tuning variables from allowedNormalizeExtraEnv
+// (GOMEMLIMIT, GOGC only). Any unlisted key, empty value, or value containing
+// NUL/newline characters is rejected.
+func BuildNormalizeEnvWithExtra(homeDir string, extra map[string]string) ([]string, error) {
+	env := BuildNormalizeEnv(homeDir)
+	if len(extra) == 0 {
+		return env, nil
+	}
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
+		if !allowedNormalizeExtraEnv[k] {
+			return nil, fmt.Errorf("trajectory normalize executor: ExtraEnv key %q is not in allowlist (only GOMEMLIMIT, GOGC permitted)", k)
+		}
+		v := extra[k]
+		if v == "" || strings.ContainsAny(v, "\x00\r\n") {
+			return nil, fmt.Errorf("trajectory normalize executor: ExtraEnv[%q] has invalid value", k)
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		env = append(env, k+"="+extra[k])
+	}
+	return env, nil
 }
 
 // cappedLineWriter splits stdout into lines while enforcing both a per-line

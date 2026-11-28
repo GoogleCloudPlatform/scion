@@ -18,6 +18,7 @@ package trajectory
 
 import (
 	"fmt"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -30,4 +31,11 @@ func setParentNonDumpable() error {
 		return fmt.Errorf("trajectory normalize executor: prctl(PR_SET_DUMPABLE, 0): %w", err)
 	}
 	return nil
+}
+
+// setChildPdeathsig configures the child to receive SIGKILL if the parent
+// process dies unexpectedly (e.g. OOM or job cancellation). Go applies
+// Pdeathsig after the credential change, so it survives UID drops.
+func setChildPdeathsig(attr *syscall.SysProcAttr) {
+	attr.Pdeathsig = syscall.SIGKILL
 }

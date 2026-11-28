@@ -16,8 +16,14 @@
 
 package trajectory
 
+import "syscall"
+
 // setParentNonDumpable is a no-op on non-Linux Unix platforms where
 // PR_SET_DUMPABLE and /proc/<pid>/{environ,fd} do not apply.
 func setParentNonDumpable() error {
 	return nil
 }
+
+// setChildPdeathsig is a no-op on non-Linux Unix platforms where
+// SysProcAttr.Pdeathsig is unavailable.
+func setChildPdeathsig(_ *syscall.SysProcAttr) {}

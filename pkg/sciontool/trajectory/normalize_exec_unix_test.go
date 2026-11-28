@@ -47,11 +47,21 @@ func buildTestSciontool(t *testing.T) string {
 			testSciontoolErr = err
 			return
 		}
+		// Ensure dropped non-root UIDs (e.g. 65534 when tests run as root) can
+		// traverse dir and execute the compiled sciontool binary.
+		if err := os.Chmod(dir, 0o755); err != nil {
+			testSciontoolErr = err
+			return
+		}
 		bin := filepath.Join(dir, "sciontool")
 		cmd := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "../../../cmd/sciontool")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			testSciontoolErr = &buildErr{err: err, out: string(out)}
+			return
+		}
+		if err := os.Chmod(bin, 0o755); err != nil {
+			testSciontoolErr = err
 			return
 		}
 		testSciontoolPath = bin
@@ -85,11 +95,15 @@ func findPython3(t *testing.T) string {
 func newTestExecutor(t *testing.T) *SandboxExecutor {
 	t.Helper()
 	bin := buildTestSciontool(t)
+	home := t.TempDir()
 	cfg := SandboxExecutorConfig{
-		HomeDir: t.TempDir(),
+		HomeDir: home,
 		SelfExe: bin,
 	}
 	if os.Geteuid() == 0 {
+		if err := os.Chmod(home, 0o755); err != nil {
+			t.Fatalf("chmod test home: %v", err)
+		}
 		cfg.WorkloadUID = 65534
 		cfg.WorkloadGID = 65534
 	} else {
@@ -311,10 +325,73 @@ sys.stderr.write("diag-line\n")
 
 func TestSandboxExecutor_ExecNonPythonBinary(t *testing.T) {
 	e := newTestExecutor(t)
+	res, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command: []string{"/bin/sh", "-c", "echo ok"},
+		Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("ExitCode = %d, stderr = %q", res.ExitCode, string(res.Stderr))
+	}
+	if len(res.StdoutLines) != 1 || string(res.StdoutLines[0]) != "ok" {
+		t.Errorf("stdout = %q, want %q", res.StdoutLines, "ok")
+	}
+}
+
+func TestSandboxExecutor_ExtraEnvAllowlist(t *testing.T) {
+	e := newTestExecutor(t)
+
+	// Disallowed keys and malformed values must be rejected.
+	for _, tc := range []struct {
+		name  string
+		extra map[string]string
+	}{
+		{"SCION var", map[string]string{"SCION_AGENT_TOKEN": "tok"}},
+		{"LD_PRELOAD", map[string]string{"LD_PRELOAD": "/tmp/evil.so"}},
+		{"PATH override", map[string]string{"PATH": "/tmp"}},
+		{"HOME override", map[string]string{"HOME": "/root"}},
+		{"GODEBUG", map[string]string{"GODEBUG": "gctrace=1"}},
+		{"empty value", map[string]string{"GOMEMLIMIT": ""}},
+		{"newline in value", map[string]string{"GOMEMLIMIT": "512MiB\nEVIL=1"}},
+	} {
+		t.Run("reject "+tc.name, func(t *testing.T) {
+			if _, err := e.Execute(context.Background(), NormalizeExecRequest{
+				Command:  []string{"/bin/true"},
+				ExtraEnv: tc.extra,
+				Timeout:  5 * time.Second,
+			}); err == nil {
+				t.Errorf("Execute with ExtraEnv=%v succeeded, want rejection error", tc.extra)
+			}
+		})
+	}
+
+	// Allowed tuning keys (GOMEMLIMIT, GOGC) must be passed through.
+	res, err := e.Execute(context.Background(), NormalizeExecRequest{
+		Command:  []string{"/bin/sh", "-c", `echo "GOMEMLIMIT=$GOMEMLIMIT GOGC=$GOGC"`},
+		ExtraEnv: map[string]string{"GOMEMLIMIT": "768MiB", "GOGC": "40"},
+		Timeout:  10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("ExitCode = %d, stderr = %q", res.ExitCode, string(res.Stderr))
+	}
+	if len(res.StdoutLines) != 1 || string(res.StdoutLines[0]) != "GOMEMLIMIT=768MiB GOGC=40" {
+		t.Errorf("stdout = %q, want %q", res.StdoutLines, "GOMEMLIMIT=768MiB GOGC=40")
+	}
+}
+
+func TestSandboxExecutor_GoPayloadWithAS4096AndGOMEMLIMIT(t *testing.T) {
+	e := newTestExecutor(t)
 	bin := buildTestSciontool(t)
 	res, err := e.Execute(context.Background(), NormalizeExecRequest{
-		Command: []string{bin, "version"},
-		Timeout: 10 * time.Second,
+		Command:  []string{bin, "version"},
+		Limits:   NormalizeLimits{CPUSeconds: 10, MaxAddressSpaceMiB: 4096},
+		ExtraEnv: map[string]string{"GOMEMLIMIT": "768MiB", "GOGC": "40"},
+		Timeout:  10 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -324,6 +401,23 @@ func TestSandboxExecutor_ExecNonPythonBinary(t *testing.T) {
 	}
 	if len(res.StdoutLines) == 0 {
 		t.Errorf("expected version output on stdout, got empty")
+	}
+}
+
+func TestSandboxExecutor_ParentContextDeadlineNotTimedOut(t *testing.T) {
+	e := newTestExecutor(t)
+	parentCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	res, err := e.Execute(parentCtx, NormalizeExecRequest{
+		Command: []string{"/bin/sh", "-c", "sleep 30"},
+		Timeout: 10 * time.Second,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Execute err = %v, want context.DeadlineExceeded", err)
+	}
+	if res != nil && res.TimedOut {
+		t.Errorf("res.TimedOut = true, want false when caller context deadline fired before runner timeout")
 	}
 }
 
@@ -438,7 +532,15 @@ except MemoryError:
 func TestSandboxExecutor_RLimitFSIZE(t *testing.T) {
 	e := newTestExecutor(t)
 
-	target := filepath.Join(t.TempDir(), "out.txt")
+	dir := t.TempDir()
+	if os.Geteuid() == 0 {
+		// Allow dropped UID 65534 to create the file so failure is caused by
+		// RLIMIT_FSIZE=0 rather than directory permissions.
+		if err := os.Chmod(dir, 0o777); err != nil {
+			t.Fatalf("chmod fsize temp dir: %v", err)
+		}
+	}
+	target := filepath.Join(dir, "out.txt")
 	res, err := e.Execute(context.Background(), NormalizeExecRequest{
 		Command: []string{"/bin/sh", "-c", `printf x > "$1"`, "_", target},
 		Timeout: 10 * time.Second,
@@ -628,8 +730,12 @@ func TestSandboxExecutor_UIDDrop(t *testing.T) {
 	}
 	py := findPython3(t)
 	bin := buildTestSciontool(t)
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o755); err != nil {
+		t.Fatalf("chmod test home: %v", err)
+	}
 	e, err := NewSandboxExecutor(SandboxExecutorConfig{
-		HomeDir:     t.TempDir(),
+		HomeDir:     home,
 		WorkloadUID: 65534,
 		WorkloadGID: 65534,
 		SelfExe:     bin,
