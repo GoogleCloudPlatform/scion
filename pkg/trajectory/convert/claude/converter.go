@@ -22,16 +22,18 @@
 // src/harbor/agents/installed/claude_code.py @ harbor==0.27.0), adapted to
 // bounded-memory streaming and Scion's exclusive token + usage_records contract.
 //
-// Bounded-memory trade-offs:
-//   - Streaming usage deduplication keeps a FIFO window of maxRecentUsageKeys
-//     (256) distinct base keys (message.id + requestId) and emits each entry
-//     upon eviction (or at EOF). Claude Code emits streaming chunks for a
-//     single API call consecutively, so 256 distinct API calls comfortably
-//     covers late or out-of-order chunks while keeping memory O(1). Chunks for
-//     the same message arriving more than 256 API calls apart would not merge.
-//   - Event UUID deduplication and completed tool_call tracking each use a
-//     bounded FIFO ring set of 4096 entries so retained heap stays O(1) on
-//     multi-hundred-MB transcripts.
+// Memory and deduplication trade-offs:
+//   - Windowed per-file state stays O(1) / flat regardless of transcript size:
+//     streaming usage deduplication keeps a FIFO window of maxRecentUsageKeys
+//     (256) distinct base keys, open unresolved turns are capped at
+//     maxOpenTurns (64), and event UUID / completed tool_call sets each use a
+//     bounded FIFO ring set of 4096 entries.
+//   - Run-wide deduplication sets (emittedDedupeKeys and emittedATIFBaseKeys)
+//     are O(requests) using fixed 16-byte SHA-256 prefix keys: roughly 59 B
+//     per distinct request (~100 MiB at the 2 GiB raw transcript cap), well
+//     within the converter job's 768 MiB GOMEMLIMIT.
+//   - Cross-file, cross-generation, and post-eviction (>256 API calls apart)
+//     deduplication is first-seen wins, not max.
 package claude
 
 import (
@@ -81,11 +83,6 @@ const (
 	// maxFieldTextBytes caps individual text/observation fields before encoding
 	// so typical steps stay far below telemetrycontract.MaxNormalizerLineBytes.
 	maxFieldTextBytes = 256 << 10 // 256 KiB
-
-	// maxStepLinePayloadBytes leaves headroom for the outer atif_step JSONL
-	// envelope (`{"type":"atif_step","session_id":"...","step":...}\n`) so
-	// every emitted line stays <= telemetrycontract.MaxNormalizerLineBytes.
-	maxStepLinePayloadBytes = telemetrycontract.MaxNormalizerLineBytes - 4096
 
 	// syntheticModel is Claude Code's placeholder model name for non-LLM
 	// synthetic messages, which must be dropped.
@@ -155,15 +152,19 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		return files[i].Generation < files[j].Generation
 	})
 
-	forceUnverified := !IsTestedHarnessVersion(in.HarnessVersion)
 	// Run-scoped state shared across all files and generations:
 	// - stepIDBySession keeps step_id strictly increasing per session across generations.
-	// - emittedDedupeKeys guarantees run-wide dedupe_key uniqueness using fixed 16-byte hashes.
-	// - emittedATIFBaseKeys prevents reopened turns from double-counting ATIF step metrics.
+	// - lastValidatedStepID tracks the last emitted step_id per session for the emit choke point.
+	// - emittedDedupeKeys guarantees run-wide dedupe_key uniqueness using fixed 16-byte hashes (O(requests)).
+	// - emittedATIFBaseKeys prevents reopened turns from double-counting ATIF step metrics (O(requests)).
+	explicitVer := capIdentifier(in.HarnessVersion, maxIdentifierBytes)
 	runState := &runSharedState{
-		stepIDBySession:     make(map[string]int),
-		emittedDedupeKeys:   make(map[[16]byte]struct{}),
-		emittedATIFBaseKeys: make(map[[16]byte]struct{}),
+		explicitHarnessVersion: explicitVer,
+		explicitForceUnverif:   !IsTestedHarnessVersion(in.HarnessVersion),
+		stepIDBySession:        make(map[string]int),
+		lastValidatedStepID:    make(map[string]int),
+		emittedDedupeKeys:      make(map[[16]byte]struct{}),
+		emittedATIFBaseKeys:    make(map[[16]byte]struct{}),
 	}
 
 	for _, f := range files {
@@ -173,7 +174,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if f.Reader == nil {
 			continue
 		}
-		if err := c.convertFile(ctx, f, in.HarnessVersion, forceUnverified, runState, emit); err != nil {
+		if err := c.convertFile(ctx, f, runState, emit); err != nil {
 			return err
 		}
 	}
@@ -181,9 +182,13 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 }
 
 type runSharedState struct {
-	stepIDBySession     map[string]int
-	emittedDedupeKeys   map[[16]byte]struct{}
-	emittedATIFBaseKeys map[[16]byte]struct{}
+	explicitHarnessVersion string
+	explicitForceUnverif   bool
+	firstTranscriptVersion string
+	stepIDBySession        map[string]int
+	lastValidatedStepID    map[string]int
+	emittedDedupeKeys      map[[16]byte]struct{}
+	emittedATIFBaseKeys    map[[16]byte]struct{}
 }
 
 func hashKey16(s string) [16]byte {
@@ -333,32 +338,59 @@ type toolCallState struct {
 }
 
 type turnState struct {
-	msgID         string
-	timestamp     string
-	modelName     string
-	textParts     []string
-	reasonPart    []string
-	toolCalls     []*toolCallState
-	extra         map[string]any
-	usageBaseKeys []string
-	truncated     bool
+	msgID              string
+	timestamp          string
+	modelName          string
+	textParts          []string
+	textBytes          int
+	reasonPart         []string
+	reasonBytes        int
+	toolCalls          []*toolCallState
+	truncatedToolCalls int
+	extra              map[string]any
+	usageBaseKeys      []string
+	truncated          bool
+}
+
+type sessionSummary struct {
+	sessionID             string
+	isSubagent            bool
+	parentSessionID       string
+	subagentID            string
+	agentVersion          string
+	defaultModel          string
+	linesRead             int
+	stepsEmitted          int
+	usageEmitted          int
+	parseErrors           int
+	firstParseError       string
+	partialTrailingLines  int
+	skippedSidechain      int
+	droppedSynthetic      int
+	compactionEvents      int
+	apiErrorEvents        int
+	duplicateUsageSkipped int
+	degradedRecords       int
 }
 
 type fileState struct {
-	relPath         string
-	isSubagent      bool
-	subagentID      string
-	parentSessionID string
-	sessionID       string
-	agentVersion    string
-	defaultModel    string
-	forceUnverified bool
+	relPath             string
+	fileTag             string
+	isSubagent          bool
+	subagentID          string
+	parentSessionID     string
+	sessionID           string
+	hasSessionFromEvent bool
 
-	run          *runSharedState
-	stepsEmitted int
-	usageEmitted int
+	run                *runSharedState
+	idlessErrorOrdinal int
 
-	// Bounded working sets for streaming conversion (R4).
+	// Per-session metadata & counters in deterministic first-seen order.
+	sessionOrder []string
+	sessions     map[string]*sessionSummary
+	curSession   *sessionSummary
+
+	// Bounded working sets for streaming conversion.
 	openTurns      []*turnState
 	turnByMsgID    map[string]*turnState
 	pendingCalls   map[string]*toolCallState
@@ -368,17 +400,6 @@ type fileState struct {
 	// Bounded FIFO window of recent base usage entries (maxRecentUsageKeys).
 	usageFIFO  []string
 	usageByKey map[string]*baseUsageEntry
-
-	// Counters for session_meta.stats.
-	linesRead             int
-	parseErrors           int
-	firstParseError       string
-	partialTrailingLines  int
-	skippedSidechain      int
-	droppedSynthetic      int
-	compactionEvents      int
-	apiErrorEvents        int
-	duplicateUsageSkipped int
 }
 
 func parseClaudePath(relPath string) (isSubagent bool, parentSessionID, subagentID string) {
@@ -387,35 +408,45 @@ func parseClaudePath(relPath string) (isSubagent bool, parentSessionID, subagent
 	base := strings.TrimSuffix(path.Base(norm), ".jsonl")
 	for i := 0; i < len(parts); i++ {
 		if parts[i] == "subagents" && i > 0 {
-			parent := parts[i-1]
-			aid := strings.TrimPrefix(base, "agent-")
+			parent := capIdentifier(parts[i-1], maxIdentifierBytes)
+			aid := capIdentifier(strings.TrimPrefix(base, "agent-"), maxIdentifierBytes)
 			return true, parent, aid
 		}
 	}
-	return false, base, ""
+	return false, capIdentifier(base, maxIdentifierBytes), ""
 }
 
-func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVersion string, forceUnverified bool, runState *runSharedState, emit func(convert.Record) error) error {
+func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *runSharedState, emit func(convert.Record) error) error {
 	isSub, pathParent, pathSubID := parseClaudePath(f.NativeRelativePath)
+
+	initSID := pathParent
+	if isSub {
+		initSID = fmt.Sprintf("%s:subagent:%s", pathParent, pathSubID)
+	}
+	initSess := &sessionSummary{
+		sessionID:       initSID,
+		isSubagent:      isSub,
+		parentSessionID: pathParent,
+		subagentID:      pathSubID,
+		agentVersion:    runState.explicitHarnessVersion,
+	}
 
 	st := &fileState{
 		relPath:         f.NativeRelativePath,
+		fileTag:         sha256Hex16(fmt.Sprintf("%s#%d", f.NativeRelativePath, f.Generation)),
 		isSubagent:      isSub,
 		subagentID:      pathSubID,
 		parentSessionID: pathParent,
-		agentVersion:    harnessVersion,
-		forceUnverified: forceUnverified,
+		sessionID:       initSID,
 		run:             runState,
+		sessionOrder:    []string{initSID},
+		sessions:        map[string]*sessionSummary{initSID: initSess},
+		curSession:      initSess,
 		turnByMsgID:     make(map[string]*turnState),
 		pendingCalls:    make(map[string]*toolCallState),
 		completedCalls:  newBoundedSet(maxCompletedCalls),
 		seenEventUUIDs:  newBoundedSet(maxSeenUUIDs),
 		usageByKey:      make(map[string]*baseUsageEntry, maxRecentUsageKeys),
-	}
-	if isSub {
-		st.sessionID = fmt.Sprintf("%s:subagent:%s", pathParent, pathSubID)
-	} else {
-		st.sessionID = pathParent
 	}
 
 	br := bufio.NewReaderSize(f.Reader, 64*1024)
@@ -430,7 +461,7 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 		if readErr == io.EOF {
 			// Ignore partial final line lacking a terminating newline.
 			if len(line) > 0 && line[len(line)-1] != '\n' {
-				st.partialTrailingLines++
+				st.curSession.partialTrailingLines++
 				break
 			}
 			if len(line) == 0 {
@@ -445,11 +476,11 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 			}
 			continue
 		}
-		st.linesRead++
+		st.curSession.linesRead++
 
 		var ev rawEvent
 		if err := json.Unmarshal(trimmed, &ev); err != nil {
-			st.recordParseError(fmt.Sprintf("line %d: %v", st.linesRead, err))
+			st.recordParseError(fmt.Sprintf("line %d: %v", st.curSession.linesRead, err))
 			if readErr == io.EOF {
 				break
 			}
@@ -473,40 +504,61 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 		return err
 	}
 
-	// Always emit session_meta (including zero-step sessions, contract-v3 §E).
-	ver := st.agentVersion
+	// Always emit session_meta for every session seen in this file (including
+	// zero-step sessions, contract-v3 §E) in deterministic first-seen order.
+	for _, sid := range st.sessionOrder {
+		sess := st.sessions[sid]
+		if sess == nil {
+			continue
+		}
+		if err := st.emitSessionMeta(sess, emit); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (st *fileState) emitSessionMeta(sess *sessionSummary, emit func(convert.Record) error) error {
+	ver := sess.agentVersion
+	if ver == "" {
+		ver = st.run.firstTranscriptVersion
+	}
 	if ver == "" {
 		ver = "unknown"
 	}
 	var modelPtr *string
-	if st.defaultModel != "" {
-		m := st.defaultModel
+	if sess.defaultModel != "" {
+		m := sess.defaultModel
 		modelPtr = &m
 	}
 	var parentPtr *string
-	if st.isSubagent && st.parentSessionID != "" {
-		p := st.parentSessionID
+	if sess.isSubagent && sess.parentSessionID != "" {
+		p := sess.parentSessionID
 		parentPtr = &p
 	}
 	stats := map[string]any{
-		"lines_read":              st.linesRead,
-		"steps_emitted":           st.stepsEmitted,
-		"usage_records_emitted":   st.usageEmitted,
-		"partial_trailing_lines":  st.partialTrailingLines,
-		"skipped_sidechain":       st.skippedSidechain,
-		"dropped_synthetic":       st.droppedSynthetic,
-		"compaction_events":       st.compactionEvents,
-		"api_error_events":        st.apiErrorEvents,
-		"duplicate_usage_skipped": st.duplicateUsageSkipped,
+		"lines_read":              sess.linesRead,
+		"steps_emitted":           sess.stepsEmitted,
+		"usage_records_emitted":   sess.usageEmitted,
+		"partial_trailing_lines":  sess.partialTrailingLines,
+		"skipped_sidechain":       sess.skippedSidechain,
+		"dropped_synthetic":       sess.droppedSynthetic,
+		"compaction_events":       sess.compactionEvents,
+		"api_error_events":        sess.apiErrorEvents,
+		"duplicate_usage_skipped": sess.duplicateUsageSkipped,
 	}
-	if st.parseErrors > 0 {
+	if sess.degradedRecords > 0 {
+		stats["degraded_records"] = sess.degradedRecords
+	}
+	if sess.parseErrors > 0 {
 		stats["parse_error"] = map[string]any{
-			"count":       st.parseErrors,
-			"first_error": truncateRunes(st.firstParseError, 256),
+			"count":       sess.parseErrors,
+			"first_error": truncateRunes(sess.firstParseError, 256),
 		}
 	}
 	meta := &convert.SessionMeta{
-		SessionID:          st.sessionID,
+		SessionID:          sess.sessionID,
 		NativeRelativePath: st.relPath,
 		Agent: atifv18.Agent{
 			Name:      "claude-code",
@@ -518,17 +570,92 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, harnessVers
 				},
 			},
 		},
-		IsSubagent:      st.isSubagent,
+		IsSubagent:      sess.isSubagent,
 		ParentSessionID: parentPtr,
 		Stats:           stats,
 	}
-	if err := emit(convert.Record{
+	return st.emitRecord(convert.Record{
 		Type:        convert.RecordTypeSessionMeta,
 		SessionMeta: meta,
-	}); err != nil {
+	}, emit)
+}
+
+func (st *fileState) recordDegraded(sessionID string) {
+	if sess, ok := st.sessions[sessionID]; ok && sess != nil {
+		sess.degradedRecords++
+		return
+	}
+	if st.curSession != nil {
+		st.curSession.degradedRecords++
+	}
+}
+
+func (st *fileState) switchSessionIfNeeded(nextSID, nextParent, nextSubID string, emit func(convert.Record) error) error {
+	if nextSID == "" {
+		return nil
+	}
+	if !st.hasSessionFromEvent {
+		st.hasSessionFromEvent = true
+		if nextSID == st.sessionID {
+			st.parentSessionID = nextParent
+			st.subagentID = nextSubID
+			st.curSession.parentSessionID = nextParent
+			st.curSession.subagentID = nextSubID
+			return nil
+		}
+		// Before any steps or usage were emitted under the filename-derived
+		// default session, rename that initial bucket in place so early parse
+		// errors or line counts stay attached to the real session ID.
+		if st.curSession.stepsEmitted == 0 && st.curSession.usageEmitted == 0 && len(st.openTurns) == 0 && len(st.usageFIFO) == 0 {
+			oldSID := st.sessionID
+			delete(st.sessions, oldSID)
+			st.curSession.sessionID = nextSID
+			st.curSession.parentSessionID = nextParent
+			st.curSession.subagentID = nextSubID
+			st.sessions[nextSID] = st.curSession
+			for i, s := range st.sessionOrder {
+				if s == oldSID {
+					st.sessionOrder[i] = nextSID
+					break
+				}
+			}
+			st.sessionID = nextSID
+			st.parentSessionID = nextParent
+			st.subagentID = nextSubID
+			return nil
+		}
+	}
+
+	if nextSID == st.sessionID {
+		return nil
+	}
+
+	// Mid-file sessionId switch: flush open turns and drain usage under the
+	// previous session before switching so turns are never misattributed.
+	if err := st.flushAllTurns(emit); err != nil {
+		return err
+	}
+	if err := st.drainUsageFIFO(emit); err != nil {
 		return err
 	}
 
+	st.sessionID = nextSID
+	st.parentSessionID = nextParent
+	st.subagentID = nextSubID
+	if existing, ok := st.sessions[nextSID]; ok {
+		st.curSession = existing
+		return nil
+	}
+	sess := &sessionSummary{
+		sessionID:       nextSID,
+		isSubagent:      st.isSubagent,
+		parentSessionID: nextParent,
+		subagentID:      nextSubID,
+		agentVersion:    st.run.explicitHarnessVersion,
+	}
+	st.sessions[nextSID] = sess
+	st.sessionOrder = append(st.sessionOrder, nextSID)
+	st.curSession = sess
 	return nil
 }
 
@@ -542,18 +669,50 @@ func truncateRunes(s string, maxRunes int) string {
 
 func (st *fileState) nextStepID() int {
 	st.run.stepIDBySession[st.sessionID]++
-	st.stepsEmitted++
+	st.curSession.stepsEmitted++
 	return st.run.stepIDBySession[st.sessionID]
 }
 
 func (st *fileState) recordParseError(msg string) {
-	st.parseErrors++
-	if st.firstParseError == "" {
-		st.firstParseError = msg
+	st.curSession.parseErrors++
+	if st.curSession.firstParseError == "" {
+		st.curSession.firstParseError = msg
 	}
 }
 
 func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error) error {
+	// Normalize and cap free-form identifiers at ingestion so no downstream
+	// key, extra field, or envelope can grow unbounded.
+	ev.UUID = capIdentifier(ev.UUID, maxIdentifierBytes)
+	ev.SessionID = capIdentifier(ev.SessionID, maxIdentifierBytes)
+	ev.AgentID = capIdentifier(ev.AgentID, maxIdentifierBytes)
+	ev.Version = capIdentifier(ev.Version, maxIdentifierBytes)
+	ev.RequestID = capIdentifier(ev.RequestID, maxIdentifierBytes)
+	ev.Speed = capIdentifier(ev.Speed, maxIdentifierBytes)
+	ev.CWD = capIdentifier(ev.CWD, maxCWDBytes)
+	if ev.Message != nil {
+		ev.Message.ID = capIdentifier(ev.Message.ID, maxIdentifierBytes)
+		if ev.Message.Model != syntheticModel {
+			ev.Message.Model = capIdentifier(ev.Message.Model, maxIdentifierBytes)
+		}
+		ev.Message.RequestID = capIdentifier(ev.Message.RequestID, maxIdentifierBytes)
+		ev.Message.Speed = capIdentifier(ev.Message.Speed, maxIdentifierBytes)
+		ev.Message.StopReason = capIdentifier(ev.Message.StopReason, maxIdentifierBytes)
+		ev.Message.StopSequence = capIdentifier(ev.Message.StopSequence, maxIdentifierBytes)
+		if ev.Message.Usage != nil {
+			ev.Message.Usage.Speed = capIdentifier(ev.Message.Usage.Speed, maxIdentifierBytes)
+			ev.Message.Usage.ServiceTier = capIdentifier(ev.Message.Usage.ServiceTier, maxIdentifierBytes)
+			for i := range ev.Message.Usage.Iterations {
+				it := &ev.Message.Usage.Iterations[i]
+				if it.Model != syntheticModel {
+					it.Model = capIdentifier(it.Model, maxIdentifierBytes)
+				}
+				it.Speed = capIdentifier(it.Speed, maxIdentifierBytes)
+				it.ServiceTier = capIdentifier(it.ServiceTier, maxIdentifierBytes)
+			}
+		}
+	}
+
 	// Deduplicate exact replayed event UUIDs within the bounded window
 	// (Harbor claude_code.py:1347-1359).
 	if ev.UUID != "" {
@@ -565,33 +724,47 @@ func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error)
 
 	// Skip sidechain lines in parent files; they are read from subagents/agent-*.jsonl.
 	if !st.isSubagent && ev.IsSidechain {
-		st.skippedSidechain++
+		st.curSession.skippedSidechain++
 		return nil
 	}
 
-	// Adopt session/version/subagent identity from the first event that carries it.
-	if ev.SessionID != "" {
-		if st.isSubagent {
-			st.parentSessionID = ev.SessionID
-			if ev.AgentID != "" {
-				st.subagentID = ev.AgentID
+	// Adopt or switch session identity. On a mid-file sessionId change, flush
+	// open turns under the old session before switching so turns are never
+	// misattributed and every session seen gets a session_meta.
+	if ev.SessionID != "" || (ev.AgentID != "" && st.isSubagent) {
+		nextParent := st.parentSessionID
+		nextSub := st.subagentID
+		if ev.SessionID != "" {
+			if st.isSubagent {
+				nextParent = ev.SessionID
+			} else {
+				nextParent = ev.SessionID
 			}
-			st.sessionID = fmt.Sprintf("%s:subagent:%s", st.parentSessionID, st.subagentID)
-		} else {
-			st.sessionID = ev.SessionID
+		}
+		if ev.AgentID != "" && st.isSubagent {
+			nextSub = ev.AgentID
+		}
+		nextSID := nextParent
+		if st.isSubagent {
+			nextSID = fmt.Sprintf("%s:subagent:%s", nextParent, nextSub)
+		}
+		if err := st.switchSessionIfNeeded(nextSID, nextParent, nextSub, emit); err != nil {
+			return err
 		}
 	}
-	if ev.AgentID != "" && st.isSubagent {
-		st.subagentID = ev.AgentID
-		st.sessionID = fmt.Sprintf("%s:subagent:%s", st.parentSessionID, st.subagentID)
-	}
-	if ev.Version != "" && st.agentVersion == "" {
-		st.agentVersion = ev.Version
+
+	if ev.Version != "" {
+		if st.curSession.agentVersion == "" {
+			st.curSession.agentVersion = ev.Version
+		}
+		if st.run.firstTranscriptVersion == "" {
+			st.run.firstTranscriptVersion = ev.Version
+		}
 	}
 
 	// Handle summary / compaction boundary lines.
 	if ev.Type == "summary" || (ev.Type == "system" && ev.Subtype == "compact_boundary") {
-		st.compactionEvents++
+		st.curSession.compactionEvents++
 		if err := st.flushAllTurns(emit); err != nil {
 			return err
 		}
@@ -616,7 +789,7 @@ func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error)
 	// Handle standalone API error lines.
 	isAPIError := ev.IsAPIErrorMessage || ev.Type == "api_error" || hasNonNullJSON(ev.Error)
 	if isAPIError && ev.Type != "assistant" {
-		st.apiErrorEvents++
+		st.curSession.apiErrorEvents++
 		return st.recordAPIErrorUsage(ev, emit)
 	}
 
@@ -642,17 +815,17 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 	// non-error <synthetic> placeholders, and skip emitting a synthetic ATIF step.
 	if msg.Model == syntheticModel {
 		if isAPIError {
-			st.apiErrorEvents++
+			st.curSession.apiErrorEvents++
 			return st.recordAPIErrorUsage(ev, emit)
 		}
-		st.droppedSynthetic++
+		st.curSession.droppedSynthetic++
 		return nil
 	}
 	if isAPIError {
-		st.apiErrorEvents++
+		st.curSession.apiErrorEvents++
 	}
-	if msg.Model != "" && st.defaultModel == "" {
-		st.defaultModel = msg.Model
+	if msg.Model != "" && st.curSession.defaultModel == "" {
+		st.curSession.defaultModel = msg.Model
 	}
 
 	// Record usage (including iterations expansion and max-per-channel dedupe).
@@ -687,7 +860,7 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 
 		modelName := msg.Model
 		if modelName == "" {
-			modelName = st.defaultModel
+			modelName = st.curSession.defaultModel
 		}
 		extra := buildAssistantExtra(ev, st.isSubagent, st.subagentID)
 		turn = &turnState{
@@ -706,19 +879,29 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 		turn.truncated = true
 	}
 	if text != "" {
-		turn.textParts = append(turn.textParts, text)
+		if turn.textBytes < maxFieldTextBytes {
+			turn.textParts = append(turn.textParts, text)
+			turn.textBytes += len(text) + 2
+		} else {
+			turn.truncated = true
+		}
 	}
 	if reasoning != "" {
-		turn.reasonPart = append(turn.reasonPart, reasoning)
+		if turn.reasonBytes < maxFieldTextBytes {
+			turn.reasonPart = append(turn.reasonPart, reasoning)
+			turn.reasonBytes += len(reasoning) + 2
+		} else {
+			turn.truncated = true
+		}
 	}
-	if baseKey != "" && !containsString(turn.usageBaseKeys, baseKey) {
+	if baseKey != "" && len(turn.usageBaseKeys) < maxRecentUsageKeys && !containsString(turn.usageBaseKeys, baseKey) {
 		turn.usageBaseKeys = append(turn.usageBaseKeys, baseKey)
 	}
 
 	for _, tb := range toolBlocks {
-		callID := stringField(tb, "id")
+		callID := capIdentifier(stringField(tb, "id"), maxIdentifierBytes)
 		if callID == "" {
-			callID = stringField(tb, "tool_use_id")
+			callID = capIdentifier(stringField(tb, "tool_use_id"), maxIdentifierBytes)
 		}
 		if callID == "" {
 			continue
@@ -727,6 +910,12 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 			continue
 		}
 		if st.completedCalls.Has(callID) {
+			continue
+		}
+		if len(turn.toolCalls) >= maxToolCallsPerTurn {
+			turn.truncatedToolCalls++
+			turn.truncated = true
+			st.completedCalls.Add(callID)
 			continue
 		}
 		args := map[string]any{}
@@ -740,7 +929,7 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 		tc := &toolCallState{
 			call: atifv18.ToolCall{
 				ToolCallID:   callID,
-				FunctionName: stringField(tb, "name"),
+				FunctionName: capIdentifier(stringField(tb, "name"), maxIdentifierBytes),
 				Arguments:    args,
 			},
 		}
@@ -793,7 +982,7 @@ func (st *fileState) handleUser(ev *rawEvent, emit func(convert.Record) error) e
 					textParts = append(textParts, txt)
 				}
 			case "tool_result":
-				callID := stringField(m, "tool_use_id")
+				callID := capIdentifier(stringField(m, "tool_use_id"), maxIdentifierBytes)
 				formatted, wasTrunc := formatToolResult(m, ev.ToolUseResult)
 				if tc, ok := st.pendingCalls[callID]; ok && callID != "" {
 					delete(st.pendingCalls, callID)
@@ -808,7 +997,7 @@ func (st *fileState) handleUser(ev *rawEvent, emit func(convert.Record) error) e
 						tc.result.Content = &mc
 					}
 					resExtra := map[string]any{}
-					if isErr, ok := m["is_error"]; ok && isErr != nil {
+					if isErr, ok := m["is_error"].(bool); ok {
 						resExtra["tool_result_is_error"] = isErr
 					}
 					if wasTrunc {
@@ -921,6 +1110,10 @@ func (st *fileState) flushOldestTurn(emit func(convert.Record) error) error {
 		extra = ensureExtraMap(extra)
 		extra["truncated"] = true
 	}
+	if turn.truncatedToolCalls > 0 {
+		extra = ensureExtraMap(extra)
+		extra["truncated_tool_calls"] = turn.truncatedToolCalls
+	}
 
 	step := &atifv18.Step{
 		StepID:       st.nextStepID(),
@@ -958,161 +1151,31 @@ func (st *fileState) flushOldestTurn(emit func(convert.Record) error) error {
 	return st.emitBoundedStep(step, emit)
 }
 
-// emitBoundedStep guarantees that the serialized Step fits comfortably within
-// telemetrycontract.MaxNormalizerLineBytes (1 MiB) by shrinking observation
-// results, message/reasoning, and oversized tool_call arguments if needed,
-// while preserving step.Metrics and step.Metrics.Extra verbatim (R3).
+// emitBoundedStep routes every ATIF step through the single emitRecord choke
+// point, which enforces full-envelope size <= MaxNormalizerLineBytes, L1 +
+// ATIF-v1.8 schema validity, and lossless-metrics degradation on overflow.
 func (st *fileState) emitBoundedStep(step *atifv18.Step, emit func(convert.Record) error) error {
-	enforceStepLineBudget(step, maxStepLinePayloadBytes)
-	return emit(convert.Record{
+	return st.emitRecord(convert.Record{
 		Type:      convert.RecordTypeATIFStep,
 		SessionID: st.sessionID,
 		ATIFStep:  step,
-	})
-}
-
-// enforceStepLineBudget guarantees that the JSON-encoded Step (including HTML
-// and control-character escaping) fits within maxBytes while preserving
-// step.Metrics and step.Metrics.Extra intact.
-//
-// It iteratively halves the largest encoded offender (observation content,
-// message, reasoning_content, or oversized tool_call arguments) and finishes
-// with an unconditional last-resort marker replacement if needed so encoding
-// can never exceed telemetrycontract.MaxNormalizerLineBytes.
-func enforceStepLineBudget(step *atifv18.Step, maxBytes int) {
-	encodedLen := func() int {
-		b, err := atifv18.EncodeStep(step)
-		if err != nil {
-			return maxBytes + 1
-		}
-		return len(b)
-	}
-	if encodedLen() <= maxBytes {
-		return
-	}
-
-	markTruncated := func() {
-		step.Extra = ensureExtraMap(step.Extra)
-		step.Extra["truncated"] = true
-	}
-
-	// Iteratively shrink the largest field by encoded size until the step fits.
-	for iter := 0; iter < 64 && encodedLen() > maxBytes; iter++ {
-		bestKind := ""
-		bestIdx := -1
-		bestEncLen := 0
-
-		if step.Observation != nil {
-			for i := range step.Observation.Results {
-				c := step.Observation.Results[i].Content
-				if c != nil && !c.IsParts && len(c.Text) > len(truncationMarker)+16 {
-					if eb, err := json.Marshal(c.Text); err == nil && len(eb) > bestEncLen {
-						bestEncLen = len(eb)
-						bestKind = "obs"
-						bestIdx = i
-					}
-				}
-			}
-		}
-		if !step.Message.IsParts && len(step.Message.Text) > len(truncationMarker)+16 {
-			if eb, err := json.Marshal(step.Message.Text); err == nil && len(eb) > bestEncLen {
-				bestEncLen = len(eb)
-				bestKind = "msg"
-			}
-		}
-		if step.ReasoningContent != nil && len(*step.ReasoningContent) > len(truncationMarker)+16 {
-			if eb, err := json.Marshal(*step.ReasoningContent); err == nil && len(eb) > bestEncLen {
-				bestEncLen = len(eb)
-				bestKind = "reason"
-			}
-		}
-		for i := range step.ToolCalls {
-			if _, already := step.ToolCalls[i].Arguments["_truncated"]; already {
-				continue
-			}
-			if eb, err := json.Marshal(step.ToolCalls[i].Arguments); err == nil && len(eb) > 256 && len(eb) > bestEncLen {
-				bestEncLen = len(eb)
-				bestKind = "args"
-				bestIdx = i
-			}
-		}
-
-		if bestKind == "" {
-			break
-		}
-		switch bestKind {
-		case "obs":
-			c := step.Observation.Results[bestIdx].Content
-			newCap := len(c.Text) / 2
-			if newCap < len(truncationMarker)+16 {
-				newCap = len(truncationMarker) + 16
-			}
-			trimmed, _ := truncateText(c.Text, newCap)
-			mc := atifv18.TextMessage(trimmed)
-			step.Observation.Results[bestIdx].Content = &mc
-			step.Observation.Results[bestIdx].Extra = ensureExtraMap(step.Observation.Results[bestIdx].Extra)
-			step.Observation.Results[bestIdx].Extra["truncated"] = true
-			markTruncated()
-		case "msg":
-			newCap := len(step.Message.Text) / 2
-			if newCap < len(truncationMarker)+16 {
-				newCap = len(truncationMarker) + 16
-			}
-			trimmed, _ := truncateText(step.Message.Text, newCap)
-			step.Message = atifv18.TextMessage(trimmed)
-			markTruncated()
-		case "reason":
-			newCap := len(*step.ReasoningContent) / 2
-			if newCap < len(truncationMarker)+16 {
-				newCap = len(truncationMarker) + 16
-			}
-			trimmed, _ := truncateText(*step.ReasoningContent, newCap)
-			step.ReasoningContent = &trimmed
-			markTruncated()
-		case "args":
-			ab, _ := json.Marshal(step.ToolCalls[bestIdx].Arguments)
-			step.ToolCalls[bestIdx].Arguments = map[string]any{
-				"_truncated":      true,
-				"_original_bytes": len(ab),
-			}
-			markTruncated()
-		}
-	}
-
-	// Unconditional last-resort fallback: replace bulky content with minimal
-	// markers while preserving step.Metrics and step.Metrics.Extra intact.
-	if encodedLen() > maxBytes {
-		const fallbackMarker = "[truncated: line exceeded 1 MiB limit]"
-		step.Message = atifv18.TextMessage(fallbackMarker)
-		step.ReasoningContent = nil
-		for i := range step.ToolCalls {
-			step.ToolCalls[i].Arguments = map[string]any{"_truncated": true}
-		}
-		if step.Observation != nil {
-			for i := range step.Observation.Results {
-				mc := atifv18.TextMessage(fallbackMarker)
-				step.Observation.Results[i].Content = &mc
-				step.Observation.Results[i].Extra = map[string]any{"truncated": true}
-			}
-		}
-		markTruncated()
-	}
+	}, emit)
 }
 
 func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit func(convert.Record) error) (string, error) {
 	msg := ev.Message
 	rawReqID := firstNonEmpty(ev.RequestID, msg.RequestID)
 	shapedReqID := shapeGateRequestID(rawReqID)
-	baseKey := buildDedupeKey(msg.ID, rawReqID, st.sessionID, ev.UUID)
 	eventTS := normalizeTimestampStrict(ev.Timestamp)
 	if eventTS == "" {
-		// O6: never fabricate 1970-01-01T00:00:00Z; mark as parse error and
+		// Never fabricate 1970-01-01T00:00:00Z; mark as parse error and
 		// skip emitting a usage_record with a synthetic timestamp.
 		if msg.Usage != nil || isAPIError {
-			st.recordParseError(fmt.Sprintf("line %d: missing or invalid timestamp %q on assistant usage event", st.linesRead, ev.Timestamp))
+			st.recordParseError(fmt.Sprintf("line %d: missing or invalid timestamp %q on assistant usage event", st.curSession.linesRead, ev.Timestamp))
 		}
 		return "", nil
 	}
+	baseKey := st.buildDedupeKey(msg.ID, rawReqID, st.sessionID, ev.UUID)
 
 	status := telemetrycontract.UsageRecordStatusOK
 	if isAPIError {
@@ -1285,10 +1348,10 @@ func (st *fileState) recordAPIErrorUsage(ev *rawEvent, emit func(convert.Record)
 	}
 	eventTS := normalizeTimestampStrict(ev.Timestamp)
 	if eventTS == "" {
-		st.recordParseError(fmt.Sprintf("line %d: missing or invalid timestamp %q on api_error event", st.linesRead, ev.Timestamp))
+		st.recordParseError(fmt.Sprintf("line %d: missing or invalid timestamp %q on api_error event", st.curSession.linesRead, ev.Timestamp))
 		return nil
 	}
-	baseKey := buildDedupeKey(msgID, rawReqID, st.sessionID, ev.UUID)
+	baseKey := st.buildDedupeKey(msgID, rawReqID, st.sessionID, ev.UUID)
 	modelName, modelSrc := resolveModel(model)
 	rec := telemetrycontract.UsageRecordInput{
 		SessionID:          st.sessionID,
@@ -1381,17 +1444,25 @@ func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry, emit func(convert
 		// generations, and post-eviction late chunks.
 		kh := hashKey16(rec.DedupeKey)
 		if _, seen := st.run.emittedDedupeKeys[kh]; seen {
-			st.duplicateUsageSkipped++
+			if sess, ok := st.sessions[rec.SessionID]; ok && sess != nil {
+				sess.duplicateUsageSkipped++
+			} else {
+				st.curSession.duplicateUsageSkipped++
+			}
 			continue
 		}
 		st.run.emittedDedupeKeys[kh] = struct{}{}
 
 		recCopy := rec
-		st.usageEmitted++
-		if err := emit(convert.Record{
+		if sess, ok := st.sessions[rec.SessionID]; ok && sess != nil {
+			sess.usageEmitted++
+		} else {
+			st.curSession.usageEmitted++
+		}
+		if err := st.emitRecord(convert.Record{
 			Type:  convert.RecordTypeUsage,
 			Usage: &recCopy,
-		}); err != nil {
+		}, emit); err != nil {
 			return err
 		}
 	}
@@ -1410,8 +1481,19 @@ func (st *fileState) drainUsageFIFO(emit func(convert.Record) error) error {
 	return nil
 }
 
+func (st *fileState) effectiveForceUnverified() bool {
+	if st.run.explicitHarnessVersion != "" {
+		return st.run.explicitForceUnverif
+	}
+	ver := st.curSession.agentVersion
+	if ver == "" {
+		ver = st.run.firstTranscriptVersion
+	}
+	return !IsTestedHarnessVersion(ver)
+}
+
 func (st *fileState) effectiveTokenStatus(base string) string {
-	if st.forceUnverified {
+	if st.effectiveForceUnverified() {
 		return telemetrycontract.TokenStatusUnverified
 	}
 	return base
@@ -1597,20 +1679,25 @@ func resolveServiceTier(speedPrimary, speedFallback, serviceTier string) string 
 }
 
 func shapeGateRequestID(raw string) string {
-	if anthropicRequestIDPattern.MatchString(raw) {
+	if len(raw) <= maxIdentifierBytes && anthropicRequestIDPattern.MatchString(raw) {
 		return raw
 	}
 	return ""
 }
 
-func buildDedupeKey(msgID, reqID, sessionID, uuid string) string {
+// buildDedupeKey constructs an injective, deterministic dedupe key whose
+// components are %-escaped so raw ':' or ':iter:N' substrings cannot collide
+// across fields or with iteration suffixes. Events without any ID receive a
+// deterministic per-file ordinal so N id-less API errors remain N distinct rows.
+func (st *fileState) buildDedupeKey(msgID, reqID, sessionID, uuid string) string {
 	if msgID != "" || reqID != "" {
-		return fmt.Sprintf("claude:%s:%s", msgID, reqID)
+		return fmt.Sprintf("claude:%s:%s", escapeDedupePart(msgID), escapeDedupePart(reqID))
 	}
 	if uuid != "" {
-		return fmt.Sprintf("claude:%s:%s", sessionID, uuid)
+		return fmt.Sprintf("claude:u:%s:%s", escapeDedupePart(sessionID), escapeDedupePart(uuid))
 	}
-	return fmt.Sprintf("claude:%s:unknown", sessionID)
+	st.idlessErrorOrdinal++
+	return fmt.Sprintf("claude:e:%s:%s:%d", escapeDedupePart(sessionID), st.fileTag, st.idlessErrorOrdinal)
 }
 
 func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolBlocks []map[string]any, truncated bool) {
@@ -1700,7 +1787,7 @@ func formatBinaryBlockPlaceholder(blockType string, block map[string]any) string
 	mediaType := ""
 	dataBytes := 0
 	if src, ok := block["source"].(map[string]any); ok {
-		mediaType = stringField(src, "media_type")
+		mediaType = capIdentifier(stringField(src, "media_type"), maxIdentifierBytes)
 		if d, ok := src["data"].(string); ok {
 			dataBytes = len(d)
 		}

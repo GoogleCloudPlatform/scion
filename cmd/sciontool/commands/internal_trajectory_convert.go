@@ -25,7 +25,6 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
-	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude" // register built-in claude converter
 	"github.com/spf13/cobra"
@@ -57,29 +56,6 @@ type trajectoryConvertArtifact struct {
 	ParsedOffset   int64  `json:"parsed_offset"`
 	EndOffset      int64  `json:"end_offset"`
 	FileOffsetBase int64  `json:"file_offset_base"`
-}
-
-// usageRecordLine embeds telemetrycontract.UsageRecordInput so wire fields stay
-// in lockstep with the L1 contract without duplication (O5).
-type usageRecordLine struct {
-	Type string `json:"type"`
-	telemetrycontract.UsageRecordInput
-}
-
-type atifStepLine struct {
-	Type      string        `json:"type"`
-	SessionID string        `json:"session_id"`
-	Step      *atifv18.Step `json:"step"`
-}
-
-type sessionMetaLine struct {
-	Type               string         `json:"type"`
-	SessionID          string         `json:"session_id"`
-	NativeRelativePath string         `json:"native_relative_path"`
-	Agent              atifv18.Agent  `json:"agent"`
-	IsSubagent         bool           `json:"is_subagent"`
-	ParentSessionID    *string        `json:"parent_session_id"`
-	Stats              map[string]any `json:"stats,omitempty"`
 }
 
 type parsedOffsetsLine struct {
@@ -215,18 +191,21 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 	}
 
 	bw := bufio.NewWriterSize(cmd.OutOrStdout(), 64*1024)
-	writeLine := func(v any) error {
-		b, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
-		if len(b) > telemetrycontract.MaxNormalizerLineBytes {
-			return fmt.Errorf("emitted JSONL line exceeds MaxNormalizerLineBytes (%d > %d)", len(b), telemetrycontract.MaxNormalizerLineBytes)
+	writeRawLine := func(b []byte) error {
+		if len(b) == 0 {
+			return nil
 		}
 		if _, err := bw.Write(b); err != nil {
 			return err
 		}
 		return bw.WriteByte('\n')
+	}
+	writeLine := func(v any) error {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		return writeRawLine(b)
 	}
 
 	in := convert.Input{
@@ -237,41 +216,11 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 	}
 
 	err := conv.Convert(cmd.Context(), in, func(rec convert.Record) error {
-		switch rec.Type {
-		case convert.RecordTypeUsage:
-			if rec.Usage == nil {
-				return nil
-			}
-			return writeLine(usageRecordLine{
-				Type:             convert.RecordTypeUsage,
-				UsageRecordInput: *rec.Usage,
-			})
-		case convert.RecordTypeATIFStep:
-			if rec.ATIFStep == nil {
-				return nil
-			}
-			return writeLine(atifStepLine{
-				Type:      convert.RecordTypeATIFStep,
-				SessionID: rec.SessionID,
-				Step:      rec.ATIFStep,
-			})
-		case convert.RecordTypeSessionMeta:
-			if rec.SessionMeta == nil {
-				return nil
-			}
-			m := rec.SessionMeta
-			return writeLine(sessionMetaLine{
-				Type:               convert.RecordTypeSessionMeta,
-				SessionID:          m.SessionID,
-				NativeRelativePath: m.NativeRelativePath,
-				Agent:              m.Agent,
-				IsSubagent:         m.IsSubagent,
-				ParentSessionID:    m.ParentSessionID,
-				Stats:              m.Stats,
-			})
-		default:
-			return fmt.Errorf("unknown converter record type %q", rec.Type)
+		b, err := convert.MarshalRecord(rec)
+		if err != nil {
+			return err
 		}
+		return writeRawLine(b)
 	})
 	if err != nil {
 		return err

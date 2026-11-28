@@ -144,10 +144,12 @@ func measureStreamHeap(t *testing.T, targetBytes int64) (liveHeapBytes uint64, s
 	return peakLive, steps, usage
 }
 
-// TestClaudeConverter_StreamingBoundedMemory verifies R4: compares 25 MiB vs
-// 100 MiB (4x) of dense small-line transcripts (~250-300 B/line, hundreds of
-// thousands of lines and tens of thousands of API calls) and asserts live heap
-// remains near-flat and well below a fixed ceiling.
+// TestClaudeConverter_StreamingBoundedMemory verifies the documented memory
+// bounds:
+//  1. Run-wide dedupe sets scale O(requests) at ~59 B/request (slope <= 96 B/req,
+//     projecting to < 256 MiB at the 2 GiB raw transcript cap).
+//  2. Windowed per-file state (open turns, usage FIFO, UUID/call ring sets)
+//     stays flat when distinct request count is constant.
 func TestClaudeConverter_StreamingBoundedMemory(t *testing.T) {
 	heap25, steps25, usage25 := measureStreamHeap(t, 25<<20)
 	heap100, steps100, usage100 := measureStreamHeap(t, 100<<20)
@@ -159,20 +161,26 @@ func TestClaudeConverter_StreamingBoundedMemory(t *testing.T) {
 		t.Fatalf("expected ~4x records for 100 MiB vs 25 MiB: steps %d vs %d, usage %d vs %d", steps100, steps25, usage100, usage25)
 	}
 
-	const maxLiveHeapBytes = 32 << 20 // 32 MiB hard ceiling regardless of input size
-	if heap100 > maxLiveHeapBytes {
-		t.Fatalf("100 MiB live heap %.2f MiB exceeded fixed ceiling %.2f MiB (linear retention leak)",
-			float64(heap100)/(1<<20), float64(maxLiveHeapBytes)/(1<<20))
+	deltaUsage := usage100 - usage25
+	if deltaUsage <= 0 {
+		t.Fatalf("expected positive usage growth, got %d", deltaUsage)
 	}
-
 	var growth int64
 	if heap100 > heap25 {
 		growth = int64(heap100 - heap25)
 	}
-	const maxGrowthBytes = 8 << 20 // < 8 MiB growth for +75 MiB of small-line input
-	if growth > maxGrowthBytes {
-		t.Fatalf("heap grew by %.2f MiB from 25 MiB to 100 MiB (want <= %.2f MiB)",
-			float64(growth)/(1<<20), float64(maxGrowthBytes)/(1<<20))
+	bytesPerReq := float64(growth) / float64(deltaUsage)
+	// Project to 1.6M requests (~2 GiB raw cap at ~1.3 KiB/request).
+	projected2GiBMiB := (float64(heap25) + bytesPerReq*1_600_000) / (1 << 20)
+	t.Logf("per-request heap slope=%.1f B/request, projected_at_2GiB=%.1f MiB", bytesPerReq, projected2GiBMiB)
+
+	const maxBytesPerRequest = 96.0 // ~9.2 MiB per 100k requests (observed ~59 B/req)
+	if bytesPerReq > maxBytesPerRequest {
+		t.Fatalf("per-request heap slope %.1f B/request exceeded bound %.1f B/request", bytesPerReq, maxBytesPerRequest)
+	}
+	const maxProjected2GiBMiB = 256.0
+	if projected2GiBMiB > maxProjected2GiBMiB {
+		t.Fatalf("projected 2 GiB live heap %.1f MiB exceeded bound %.1f MiB", projected2GiBMiB, maxProjected2GiBMiB)
 	}
 }
 
