@@ -4612,9 +4612,20 @@ func (s *Server) handleConversationPromote(w http.ResponseWriter, r *http.Reques
 	}
 
 	// 9. Check for in-flight dispatches
-	dmConvID, _ := s.conversationIDForKey(ctx, wcs, key)
+	dmConvID, err := s.conversationIDForKey(ctx, wcs, key)
+	if err != nil {
+		slog.ErrorContext(ctx, "direct conversation lookup failed",
+			"dm_key", key, "error", err)
+		writeError(w, http.StatusServiceUnavailable, "LOOKUP_FAILED",
+			"unable to resolve DM conversation; retry", nil)
+		return
+	}
 	pendingCount, err := wcs.CountPendingMessages(ctx, dmConvID)
-	if err == nil && pendingCount > 0 {
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	if pendingCount > 0 {
 		writeError(w, http.StatusConflict, "IN_FLIGHT_MESSAGES",
 			"agent has pending replies — try again in a few seconds", nil)
 		return
@@ -4622,7 +4633,11 @@ func (s *Server) handleConversationPromote(w http.ResponseWriter, r *http.Reques
 
 	// 10. Idempotency check: if DM has no messages left and a matching topic exists,
 	// the promotion already succeeded.
-	msgCount, _ := wcs.CountMessages(ctx, dmConvID)
+	msgCount, err := wcs.CountMessages(ctx, dmConvID)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
 	if msgCount == 0 {
 		// DM has no messages — check if promotion already happened
 		topics, listErr := wcs.ListTopics(ctx, projectID)
