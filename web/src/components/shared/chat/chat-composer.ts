@@ -327,7 +327,8 @@ export class ScionChatComposer extends LitElement {
 
   private _nextUploadBatchId = 0;
 
-  private _legacyUploadCount = 0;
+  /** Active legacy upload IDs for the current conversation. */
+  @state() private _legacyUploadIds: number[] = [];
 
   /** Artifacts picked with "Attach artifact", sent as references. */
   @state() private pendingArtifacts: PendingArtifact[] = [];
@@ -1438,7 +1439,7 @@ export class ScionChatComposer extends LitElement {
                 >
               </div>`
           )}
-          ${this._legacyUploadCount > 0
+          ${this._legacyUploadIds.length > 0
             ? html`<div class="upload-progress" role="status">
                 <span>Uploading...</span>
               </div>`
@@ -2025,7 +2026,7 @@ export class ScionChatComposer extends LitElement {
   }
 
   private syncUploadingState(): void {
-    this.uploading = this._uploadBatches.length > 0 || this._legacyUploadCount > 0;
+    this.uploading = this._uploadBatches.length > 0 || this._legacyUploadIds.length > 0;
   }
 
   private abortAllUploads(): void {
@@ -2033,7 +2034,7 @@ export class ScionChatComposer extends LitElement {
       batch.controller.abort();
     }
     this._uploadBatches = [];
-    this._legacyUploadCount = 0;
+    this._legacyUploadIds = [];
     this.uploading = false;
   }
 
@@ -2148,7 +2149,8 @@ export class ScionChatComposer extends LitElement {
       return;
     }
 
-    this._legacyUploadCount += 1;
+    const legacyId = ++this._nextUploadBatchId;
+    this._legacyUploadIds = [...this._legacyUploadIds, legacyId];
     this.syncUploadingState();
     try {
       const { apiFetch } = await import('../../../client/api.js');
@@ -2233,9 +2235,9 @@ export class ScionChatComposer extends LitElement {
         })
       );
     } finally {
-      // After a switch the indicator belongs to the new conversation, which
-      // the switch already reset; an upload started there may be running.
-      this._legacyUploadCount = Math.max(0, this._legacyUploadCount - 1);
+      // Remove only this upload's own ID so a settle from an earlier
+      // conversation cannot corrupt an active upload in the current one.
+      this._legacyUploadIds = this._legacyUploadIds.filter((id) => id !== legacyId);
       if (!switchedAway()) this.syncUploadingState();
     }
   }

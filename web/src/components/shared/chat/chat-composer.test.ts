@@ -917,13 +917,21 @@ describe('composer — conversation switch', () => {
 
     settleA(() => new Response(JSON.stringify({ attachments: [STORED] }), { status: 201 }));
     await uploadA;
+    el.requestUpdate();
+    await el.updateComplete;
     expect(el.uploading).toBe(true);
+    expect(el.shadowRoot?.querySelectorAll('.upload-progress')).toHaveLength(1);
+    expect(el.shadowRoot?.querySelector('.upload-progress')?.textContent).toContain('Uploading...');
+    expect(el.shadowRoot?.querySelector('.send-btn')?.hasAttribute('disabled')).toBe(true);
     expect(el.pendingFiles).toEqual([]);
 
     const bodyB = JSON.stringify({ attachments: [{ ...STORED, id: 'att-b' }] });
     settleB(() => new Response(bodyB, { status: 201 }));
     await uploadB;
+    await el.updateComplete;
     expect(el.uploading).toBe(false);
+    expect(el.shadowRoot?.querySelectorAll('.upload-progress')).toHaveLength(0);
+    expect(el.shadowRoot?.querySelector('.send-btn')?.hasAttribute('disabled')).toBe(false);
     expect(el.pendingFiles.map((f: { id: string }) => f.id)).toEqual(['att-b']);
   });
 
