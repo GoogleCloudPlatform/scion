@@ -1,0 +1,582 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { LitElement, html } from 'lit';
+import { customElement, property } from 'lit/decorators.js';
+import './step-trace.js';
+import type { ScionStepTrace, StepTraceOutcomeLabels, StepTraceStep } from './step-trace.js';
+
+const TRIGGER_LABELS: StepTraceOutcomeLabels = {
+  matched: { label: 'Matched', variant: 'success' },
+  no_match: { label: 'No match', variant: 'neutral' },
+  uncertain: { label: 'Uncertain', variant: 'warning' },
+  failed: { label: 'Failed', variant: 'danger' },
+  not_evaluated: { label: 'Not evaluated', variant: 'neutral' },
+};
+
+const POLICY_LABELS: StepTraceOutcomeLabels = {
+  pass: { label: 'Pass', variant: 'success' },
+  fail: { label: 'Fail', variant: 'danger' },
+  uncertain: { label: 'Uncertain', variant: 'warning' },
+  allow: { label: 'Allow', variant: 'success' },
+  deny: { label: 'Deny', variant: 'danger' },
+  escalate: { label: 'Escalate', variant: 'warning' },
+  continue: { label: 'Continue', variant: 'neutral' },
+  halt_deny: { label: 'Halt (Deny)', variant: 'danger' },
+};
+
+/** Collects every attribute name and value across a shadow root for leak assertions. */
+function collectAllAttributes(root: ShadowRoot | null): string[] {
+  if (!root) return [];
+  const out: string[] = [];
+  for (const el of root.querySelectorAll('*')) {
+    for (const attr of Array.from(el.attributes)) {
+      out.push(`${attr.name}=${attr.value}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Minimal test-only Triggers consumer demonstrating how a RuleTrace-shaped
+ * payload maps onto `<scion-step-trace>` without any triggers imports in Base B.
+ */
+interface TestTriggerRuleTrace {
+  elements: Array<{
+    i: number;
+    dialect: string;
+    class: string;
+    reason?: string;
+    duration_ms?: number;
+    provenance?: string;
+  }>;
+  unexecutedCount: number;
+  budget_remaining_ms?: number;
+}
+
+@customElement('test-triggers-trace-consumer')
+class TestTriggersTraceConsumer extends LitElement {
+  @property({ type: Object })
+  trace: TestTriggerRuleTrace = { elements: [], unexecutedCount: 0 };
+
+  @property({ type: String })
+  candidateLabel = 'trigger-alpha';
+
+  override render() {
+    const steps: StepTraceStep[] = this.trace.elements.map((el) => ({
+      index: el.i,
+      dialect: el.dialect,
+      class: el.class,
+      reason: el.reason,
+      durationMs: el.duration_ms,
+      provenance: el.provenance,
+    }));
+    const lastExecuted = steps.length > 0 ? steps[steps.length - 1].index : -1;
+    const unexecuted: number[] = [];
+    for (let k = 1; k <= this.trace.unexecutedCount; k++) {
+      unexecuted.push(lastExecuted + k);
+    }
+    return html`
+      <scion-step-trace
+        .steps=${steps}
+        .through=${steps.length}
+        .decidingIndex=${lastExecuted >= 0 ? lastExecuted : undefined}
+        .unexecuted=${unexecuted}
+        .budgetRemainingMs=${this.trace.budget_remaining_ms}
+        .outcomeLabels=${TRIGGER_LABELS}
+        mode="expanded"
+      >
+        <div slot="header" data-consumer-header="triggers">${this.candidateLabel}</div>
+      </scion-step-trace>
+    `;
+  }
+}
+
+/**
+ * Minimal test-only System One consumer demonstrating how a
+ * ChainDecisionProvenance-shaped payload maps onto `<scion-step-trace>`.
+ */
+interface TestPolicyTrace {
+  steps: Array<{
+    index: number;
+    id: string;
+    role: string;
+    dialect: string;
+    class: string;
+    handling: string;
+    reason?: string;
+    durationMs?: number;
+  }>;
+  through: number;
+  decidingIndex?: number;
+  unexecuted: number[];
+  verdict: string;
+}
+
+@customElement('test-policy-trace-consumer')
+class TestPolicyTraceConsumer extends LitElement {
+  @property({ type: Object })
+  provenance!: TestPolicyTrace;
+
+  override render() {
+    return html`
+      <scion-step-trace
+        .steps=${this.provenance.steps}
+        .through=${this.provenance.through}
+        .decidingIndex=${this.provenance.decidingIndex}
+        .unexecuted=${this.provenance.unexecuted}
+        .verdict=${this.provenance.verdict}
+        .outcomeLabels=${POLICY_LABELS}
+        mode="expanded"
+      >
+        <div slot="header" data-consumer-header="policy">policy-chain-v1</div>
+      </scion-step-trace>
+    `;
+  }
+}
+
+describe('scion-step-trace', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  it('renders both compact and expanded modes', async () => {
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [
+      {
+        index: 0,
+        dialect: 'cel',
+        class: 'matched',
+        reason: 'ok',
+        durationMs: 4,
+        id: 'step-0',
+        role: 'filter',
+        provenance: 'cel_v1',
+      },
+    ];
+    el.outcomeLabels = TRIGGER_LABELS;
+    el.through = 1;
+    el.budgetRemainingMs = 96;
+    el.mode = 'compact';
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const container = el.shadowRoot?.querySelector('.trace-container');
+    expect(container?.getAttribute('data-mode')).toBe('compact');
+    expect(el.shadowRoot?.querySelector('[data-step-class]')?.textContent?.trim()).toBe('Matched');
+    // Compact mode omits expanded-only metadata and per-step detail slots.
+    expect(el.shadowRoot?.querySelector('[data-step-meta="0"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('slot[name="step-detail-0"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-step-id]')).toBeNull();
+
+    // Switch to expanded mode -> metadata, id, and detail slot appear.
+    el.mode = 'expanded';
+    await el.updateComplete;
+    expect(container?.getAttribute('data-mode')).toBe('expanded');
+    expect(el.shadowRoot?.querySelector('[data-step-meta="0"]')).toBeTruthy();
+    expect(el.shadowRoot?.querySelector('[data-step-reason]')?.textContent).toContain('ok');
+    expect(el.shadowRoot?.querySelector('[data-step-duration]')?.textContent).toContain('4ms');
+    expect(el.shadowRoot?.querySelector('[data-step-provenance]')?.textContent).toContain('cel_v1');
+    expect(el.shadowRoot?.querySelector('[data-step-id="step-0"]')).toBeTruthy();
+    expect(el.shadowRoot?.querySelector('slot[name="step-detail-0"]')).toBeTruthy();
+    expect(el.shadowRoot?.querySelector('[data-trace-through]')?.textContent).toContain('1');
+    expect(el.shadowRoot?.querySelector('[data-trace-budget]')?.textContent).toContain('96ms');
+  });
+
+  it('highlights the deciding step and renders unexecuted steps as not run', async () => {
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [
+      { index: 0, dialect: 'cel', class: 'matched', durationMs: 2 },
+      { index: 1, dialect: 'cel', class: 'no_match', durationMs: 3 },
+    ];
+    el.decidingIndex = 1;
+    el.unexecuted = [2, 3];
+    el.outcomeLabels = TRIGGER_LABELS;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const row0 = el.shadowRoot?.querySelector('[data-step-row="0"]');
+    const row1 = el.shadowRoot?.querySelector('[data-step-row="1"]');
+    const row2 = el.shadowRoot?.querySelector('[data-step-row="2"]');
+    const row3 = el.shadowRoot?.querySelector('[data-step-row="3"]');
+
+    expect(row0?.hasAttribute('data-step-deciding')).toBe(false);
+    expect(row1?.hasAttribute('data-step-deciding')).toBe(true);
+    expect(row1?.classList.contains('is-deciding')).toBe(true);
+    expect(row1?.querySelector('.deciding-badge')?.textContent?.trim()).toBe('Deciding');
+
+    expect(row2?.hasAttribute('data-step-unexecuted')).toBe(true);
+    expect(row2?.querySelector('[data-step-not-run]')?.textContent?.trim()).toBe('Not run');
+    expect(row3?.hasAttribute('data-step-unexecuted')).toBe(true);
+    expect(row3?.querySelector('[data-step-not-run]')?.textContent?.trim()).toBe('Not run');
+  });
+
+  it('renders engine class, consumer handling, and verdict as separate fields', async () => {
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [
+      {
+        index: 0,
+        dialect: 'system_one',
+        class: 'fail',
+        handling: 'halt_deny',
+        role: 'gate',
+      },
+    ];
+    el.verdict = 'deny';
+    el.outcomeLabels = POLICY_LABELS;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const classChip = el.shadowRoot?.querySelector('[data-step-class]');
+    const handlingChip = el.shadowRoot?.querySelector('[data-step-handling]');
+    const verdictChip = el.shadowRoot?.querySelector('[data-trace-verdict]');
+
+    expect(classChip?.textContent?.trim()).toBe('Fail');
+    expect(handlingChip?.textContent?.trim()).toBe('Halt (Deny)');
+    expect(verdictChip?.textContent?.trim()).toBe('Deny');
+
+    // All three are distinct DOM nodes.
+    expect(classChip).not.toBe(handlingChip);
+    expect(classChip).not.toBe(verdictChip);
+    expect(handlingChip).not.toBe(verdictChip);
+  });
+
+  it('emits step-select on click and via keyboard (Enter and Space) on the labelled button', async () => {
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [
+      { index: 0, dialect: 'cel', class: 'matched' },
+      { index: 1, dialect: 'cel', class: 'no_match' },
+    ];
+    el.unexecuted = [2];
+    el.outcomeLabels = TRIGGER_LABELS;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const selected: number[] = [];
+    el.addEventListener('step-select', (e: Event) => {
+      selected.push((e as CustomEvent<{ index: number }>).detail.index);
+    });
+
+    // Click on row 0
+    (el.shadowRoot?.querySelector('[data-step-row="0"]') as HTMLElement).click();
+    expect(selected).toEqual([0]);
+
+    // Click on button for step 1 (must not double-fire)
+    const btn1 = el.shadowRoot?.querySelector('[data-step-select="1"]') as HTMLButtonElement;
+    expect(btn1.tagName).toBe('BUTTON');
+    expect(btn1.getAttribute('aria-label')).toBe('Select step 1');
+    btn1.click();
+    expect(selected).toEqual([0, 1]);
+
+    // Keyboard Enter and Space on button for step 1
+    btn1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(selected).toEqual([0, 1, 1]);
+    btn1.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    expect(selected).toEqual([0, 1, 1, 1]);
+
+    // Unexecuted step 2 is also keyboard-selectable
+    const btn2 = el.shadowRoot?.querySelector('[data-step-select="2"]') as HTMLButtonElement;
+    btn2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(selected).toEqual([0, 1, 1, 1, 2]);
+  });
+
+  it('renders header and per-step detail slots keyed by step.index', async () => {
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [
+      { index: 0, dialect: 'cel', class: 'matched' },
+      { index: 2, dialect: 'cel', class: 'no_match' },
+    ];
+    el.outcomeLabels = TRIGGER_LABELS;
+
+    const header = document.createElement('div');
+    header.slot = 'header';
+    header.textContent = 'Candidate header row';
+    el.appendChild(header);
+
+    const detail0 = document.createElement('div');
+    detail0.slot = 'step-detail-0';
+    detail0.textContent = 'Step 0 custom detail';
+    el.appendChild(detail0);
+
+    const detail2 = document.createElement('div');
+    detail2.slot = 'step-detail-2';
+    detail2.textContent = 'Step 2 custom detail';
+    el.appendChild(detail2);
+
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('slot[name="header"]')).toBeTruthy();
+    expect(el.shadowRoot?.querySelector('slot[name="step-detail-0"]')).toBeTruthy();
+    expect(el.shadowRoot?.querySelector('slot[name="step-detail-2"]')).toBeTruthy();
+    expect(el.querySelector('[slot="header"]')?.textContent).toBe('Candidate header row');
+    expect(el.querySelector('[slot="step-detail-0"]')?.textContent).toBe('Step 0 custom detail');
+    expect(el.querySelector('[slot="step-detail-2"]')?.textContent).toBe('Step 2 custom detail');
+  });
+
+  it('is content-free by default: renders no values DOM and performs no fetches when values is omitted', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [{ index: 0, dialect: 'cel', class: 'matched', durationMs: 1 }];
+    el.outcomeLabels = TRIGGER_LABELS;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-trace-values]')).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('enforces the typed operational values allow-list and drops all free text (message, body, prompt, author, disguised numeric string)', async () => {
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [{ index: 0, dialect: 'system_one', class: 'pass' }];
+    el.outcomeLabels = POLICY_LABELS;
+    el.values = {
+      // Valid allow-listed operational fields -> MUST render
+      outcome: 'ok',
+      cached: true,
+      attempt: 2,
+      latency_ms: 17,
+      instance_id: 'pol-inst-99',
+      spec_hash: 'deadbeef01234567',
+      // Forbidden free-text fields -> MUST be dropped
+      message: 'SECRET_MESSAGE_CANARY',
+      body: 'SECRET_BODY_CANARY',
+      prompt: 'SECRET_PROMPT_CANARY',
+      author: 'SECRET_AUTHOR_CANARY',
+      // Disguised free text in a numeric/duration field -> MUST be dropped
+      duration_ms: '42 SECRET_NUMERIC_DISGUISE',
+      status_code: '200 SECRET_STATUS_DISGUISE',
+      // Disguised free text in an ID / enum / hash field -> MUST be dropped
+      policy_id: 'has spaces SECRET_ID_DISGUISE',
+      domain: 'SECRET_ENUM_DISGUISE',
+      config_hash: 'SECRET_HASH_DISGUISE',
+    };
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const valuesSection = el.shadowRoot?.querySelector('[data-trace-values]');
+    expect(valuesSection).toBeTruthy();
+
+    // Valid operational fields rendered
+    expect(valuesSection?.querySelector('[data-trace-value-key="outcome"] dd')?.textContent).toBe(
+      'ok'
+    );
+    expect(valuesSection?.querySelector('[data-trace-value-key="cached"] dd')?.textContent).toBe(
+      'true'
+    );
+    expect(valuesSection?.querySelector('[data-trace-value-key="attempt"] dd')?.textContent).toBe(
+      '2'
+    );
+    expect(
+      valuesSection?.querySelector('[data-trace-value-key="latency_ms"] dd')?.textContent
+    ).toBe('17ms');
+    expect(
+      valuesSection?.querySelector('[data-trace-value-key="instance_id"] dd')?.textContent
+    ).toBe('pol-inst-99');
+    expect(valuesSection?.querySelector('[data-trace-value-key="spec_hash"] dd')?.textContent).toBe(
+      'deadbeef01234567'
+    );
+
+    // No forbidden or disguised strings anywhere in textContent, innerHTML, or attributes
+    const text = el.shadowRoot?.textContent ?? '';
+    const htmlStr = el.shadowRoot?.innerHTML ?? '';
+    const attrs = collectAllAttributes(el.shadowRoot).join('\n');
+    const canaries = [
+      'SECRET_MESSAGE_CANARY',
+      'SECRET_BODY_CANARY',
+      'SECRET_PROMPT_CANARY',
+      'SECRET_AUTHOR_CANARY',
+      'SECRET_NUMERIC_DISGUISE',
+      'SECRET_STATUS_DISGUISE',
+      'SECRET_ID_DISGUISE',
+      'SECRET_ENUM_DISGUISE',
+      'SECRET_HASH_DISGUISE',
+    ];
+    for (const canary of canaries) {
+      expect(text).not.toContain(canary);
+      expect(htmlStr).not.toContain(canary);
+      expect(attrs).not.toContain(canary);
+    }
+    // Dropped keys must not render either
+    expect(valuesSection?.querySelector('[data-trace-value-key="message"]')).toBeNull();
+    expect(valuesSection?.querySelector('[data-trace-value-key="body"]')).toBeNull();
+    expect(valuesSection?.querySelector('[data-trace-value-key="prompt"]')).toBeNull();
+    expect(valuesSection?.querySelector('[data-trace-value-key="author"]')).toBeNull();
+    expect(valuesSection?.querySelector('[data-trace-value-key="duration_ms"]')).toBeNull();
+  });
+
+  it('omits the values section entirely when values contains only forbidden/invalid fields', async () => {
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [{ index: 0, dialect: 'cel', class: 'matched' }];
+    el.outcomeLabels = TRIGGER_LABELS;
+    el.values = {
+      body: 'only secret text',
+      prompt: 'hidden prompt',
+      latency_ms: 'not-a-number',
+    };
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-trace-values]')).toBeNull();
+    expect(el.shadowRoot?.textContent ?? '').not.toContain('only secret text');
+  });
+
+  it('renders unknown class, handling, and verdict tokens as neutral "unknown" chips without echoing raw strings', async () => {
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [
+      {
+        index: 0,
+        dialect: 'cel',
+        class: 'RAW_UNKNOWN_CLASS_LEAK',
+        handling: 'RAW_UNKNOWN_HANDLING_LEAK',
+      },
+      {
+        index: 1,
+        dialect: 'cel',
+        // Prototype property name must also fail closed as unknown
+        class: 'toString',
+      },
+    ];
+    el.verdict = 'RAW_UNKNOWN_VERDICT_LEAK';
+    el.outcomeLabels = TRIGGER_LABELS;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const classChips = el.shadowRoot?.querySelectorAll('[data-step-class]') ?? [];
+    expect(classChips.length).toBe(2);
+    for (const chip of Array.from(classChips)) {
+      expect(chip.textContent?.trim()).toBe('unknown');
+      expect(chip.getAttribute('data-variant')).toBe('neutral');
+      expect(chip.hasAttribute('data-unknown-token')).toBe(true);
+    }
+
+    const handlingChip = el.shadowRoot?.querySelector('[data-step-handling]');
+    expect(handlingChip?.textContent?.trim()).toBe('unknown');
+    expect(handlingChip?.getAttribute('data-variant')).toBe('neutral');
+    expect(handlingChip?.hasAttribute('data-unknown-token')).toBe(true);
+
+    const verdictChip = el.shadowRoot?.querySelector('[data-trace-verdict]');
+    expect(verdictChip?.textContent?.trim()).toBe('unknown');
+    expect(verdictChip?.getAttribute('data-variant')).toBe('neutral');
+    expect(verdictChip?.hasAttribute('data-unknown-token')).toBe(true);
+
+    const text = el.shadowRoot?.textContent ?? '';
+    const htmlStr = el.shadowRoot?.innerHTML ?? '';
+    const attrs = collectAllAttributes(el.shadowRoot).join('\n');
+    for (const raw of [
+      'RAW_UNKNOWN_CLASS_LEAK',
+      'RAW_UNKNOWN_HANDLING_LEAK',
+      'RAW_UNKNOWN_VERDICT_LEAK',
+    ]) {
+      expect(text).not.toContain(raw);
+      expect(htmlStr).not.toContain(raw);
+      expect(attrs).not.toContain(raw);
+    }
+  });
+
+  it('fits a minimal Triggers consumer (RuleTrace shape) and a minimal System One consumer (ChainDecisionProvenance shape)', async () => {
+    const trig = document.createElement(
+      'test-triggers-trace-consumer'
+    ) as TestTriggersTraceConsumer;
+    trig.trace = {
+      elements: [
+        { i: 0, dialect: 'cel', class: 'matched', duration_ms: 1 },
+        { i: 1, dialect: 'cel', class: 'no_match', reason: 'missing_input', duration_ms: 2 },
+      ],
+      unexecutedCount: 2,
+      budget_remaining_ms: 47,
+    };
+    document.body.appendChild(trig);
+    await trig.updateComplete;
+    const trigBase = trig.shadowRoot?.querySelector('scion-step-trace') as ScionStepTrace;
+    await trigBase.updateComplete;
+
+    expect(trigBase.shadowRoot?.querySelectorAll('[data-step-row]').length).toBe(4);
+    expect(
+      trigBase.shadowRoot?.querySelector('[data-step-row="1"]')?.hasAttribute('data-step-deciding')
+    ).toBe(true);
+    expect(
+      trigBase.shadowRoot
+        ?.querySelector('[data-step-row="2"]')
+        ?.hasAttribute('data-step-unexecuted')
+    ).toBe(true);
+    expect(
+      trigBase.shadowRoot
+        ?.querySelector('[data-step-row="3"]')
+        ?.hasAttribute('data-step-unexecuted')
+    ).toBe(true);
+    expect(trig.shadowRoot?.querySelector('[data-consumer-header="triggers"]')?.textContent).toBe(
+      'trigger-alpha'
+    );
+
+    const pol = document.createElement('test-policy-trace-consumer') as TestPolicyTraceConsumer;
+    pol.provenance = {
+      steps: [
+        {
+          index: 0,
+          id: 'pol-step-1',
+          role: 'guard',
+          dialect: 'cel',
+          class: 'pass',
+          handling: 'continue',
+          durationMs: 1,
+        },
+        {
+          index: 1,
+          id: 'pol-step-2',
+          role: 'gate',
+          dialect: 'system_one',
+          class: 'fail',
+          handling: 'halt_deny',
+          reason: 'policy_violation',
+          durationMs: 12,
+        },
+      ],
+      through: 2,
+      decidingIndex: 1,
+      unexecuted: [2],
+      verdict: 'deny',
+    };
+    document.body.appendChild(pol);
+    await pol.updateComplete;
+    const polBase = pol.shadowRoot?.querySelector('scion-step-trace') as ScionStepTrace;
+    await polBase.updateComplete;
+
+    expect(polBase.shadowRoot?.querySelector('[data-trace-verdict]')?.textContent?.trim()).toBe(
+      'Deny'
+    );
+    expect(
+      polBase.shadowRoot
+        ?.querySelector('[data-step-row="1"] [data-step-class]')
+        ?.textContent?.trim()
+    ).toBe('Fail');
+    expect(
+      polBase.shadowRoot
+        ?.querySelector('[data-step-row="1"] [data-step-handling]')
+        ?.textContent?.trim()
+    ).toBe('Halt (Deny)');
+    expect(
+      polBase.shadowRoot?.querySelector('[data-step-row="2"]')?.hasAttribute('data-step-unexecuted')
+    ).toBe(true);
+    expect(pol.shadowRoot?.querySelector('[data-consumer-header="policy"]')?.textContent).toBe(
+      'policy-chain-v1'
+    );
+  });
+});
