@@ -4,6 +4,7 @@ Copyright 2025 The Scion Authors.
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -11,6 +12,23 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging/loglevel"
 	"github.com/spf13/cobra"
 )
+
+// ExitError signals that the command completed with a specific non-zero exit
+// code. When Err is nil, Execute exits silently with Code (used when structured
+// output such as a JSON summary has already been written to stdout).
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+func (e *ExitError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("exit status %d", e.Code)
+}
+
+func (e *ExitError) Unwrap() error { return e.Err }
 
 var (
 	logLevel string
@@ -50,6 +68,13 @@ func Execute() {
 	}
 	log.Init()
 	if err := rootCmd.Execute(); err != nil {
+		var exitErr *ExitError
+		if errors.As(err, &exitErr) {
+			if exitErr.Err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", exitErr.Err)
+			}
+			os.Exit(exitErr.Code)
+		}
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

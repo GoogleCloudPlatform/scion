@@ -1,0 +1,337 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package l1
+
+import (
+	"bytes"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+)
+
+func TestObjectPathsAndIDs(t *testing.T) {
+	sk := SessionKey(".claude/projects/-workspace/sess-1.jsonl")
+	if len(sk) != 16 {
+		t.Fatalf("SessionKey len = %d, want 16 (%q)", len(sk), sk)
+	}
+	cid := ChunkID("run-1", "claude-1", 3, 0)
+	if len(cid) != 26 {
+		t.Fatalf("ChunkID len = %d, want 26 (%q)", len(cid), cid)
+	}
+	if cid == ChunkID("run-1", "claude-1", 3, 1) {
+		t.Fatal("ChunkID did not differ across ordinals")
+	}
+
+	gotUsage := UsageRecordsObjectPath("hub-1", "2026-11-28", "proj-1", "agent-1", "run-1", "claude-1", 3, cid)
+	wantUsage := "hub-1/analytics/v1/usage_records/dt=2026-11-28/project=proj-1/agent-1__run-1__pclaude-1__s3__" + cid + ".jsonl.gz"
+	if gotUsage != wantUsage {
+		t.Fatalf("UsageRecordsObjectPath = %q, want %q", gotUsage, wantUsage)
+	}
+
+	gotInv := RunInventoryObjectPath("hub-1", "2026-11-28", "proj-1", "agent-1", "run-1", "claude-1", 3)
+	wantInv := "hub-1/analytics/v1/run_inventories/dt=2026-11-28/project=proj-1/agent-1__run-1__pclaude-1__s3.inventory.json"
+	if gotInv != wantInv {
+		t.Fatalf("RunInventoryObjectPath = %q, want %q", gotInv, wantInv)
+	}
+
+	gotATIF := ATIFObjectPath("hub-1", "proj-1", "agent-1", "run-1", sk, "claude-1", 3, telemetrycontract.ATIFFileFormatJSON, telemetrycontract.TrajectoryContentEncodingGzip)
+	wantATIF := "hub-1/trajectories/v1/atif/project=proj-1/agent=agent-1/run=run-1/" + sk + ".pclaude-1.s3.atif.json.gz"
+	if gotATIF != wantATIF {
+		t.Fatalf("ATIFObjectPath = %q, want %q", gotATIF, wantATIF)
+	}
+
+	gotMarker := CompletionMarkerObjectPath("hub-1", "proj-1", "agent-1", "run-1", "claude-1", 3)
+	wantMarker := "hub-1/trajectories/v1/atif/project=proj-1/agent=agent-1/run=run-1/sessions.pclaude-1.s3.json"
+	if gotMarker != wantMarker {
+		t.Fatalf("CompletionMarkerObjectPath = %q, want %q", gotMarker, wantMarker)
+	}
+}
+
+func TestResolveRunAttribution_V1AndV2AndConflicts(t *testing.T) {
+	t.Run("v1 manifest marks attribution_incomplete and nulls v2 fields", func(t *testing.T) {
+		var m SegmentManifest
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "1",
+			"hub_id": "hub-1",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"run_id": "run-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"template": "dev",
+			"native_relative_path": ".claude/projects/-workspace/s1.jsonl",
+			"generation": 0,
+			"byte_start": 0,
+			"byte_end": 100,
+			"committed_at": "2026-11-28T10:00:00Z"
+		}`), &m); err != nil {
+			t.Fatalf("unmarshal v1 manifest: %v", err)
+		}
+
+		attr, err := ResolveRunAttribution([]SegmentManifest{m})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution: %v", err)
+		}
+		if !attr.Incomplete {
+			t.Fatal("expected Incomplete=true for v1 manifest")
+		}
+		if attr.Conflicts != 0 {
+			t.Fatalf("Conflicts = %d, want 0", attr.Conflicts)
+		}
+		if attr.OriginHubID != "hub-1" {
+			t.Fatalf("OriginHubID = %q, want hub-1", attr.OriginHubID)
+		}
+
+		rec := telemetrycontract.EnrichUsageRecord(telemetrycontract.UsageRecordInput{
+			DedupeKey:   "claude:m1:r1",
+			EventTS:     "2026-11-28T09:59:00Z",
+			Status:      telemetrycontract.UsageRecordStatusOK,
+			Calls:       1,
+			TokenStatus: telemetrycontract.TokenStatusNotReported,
+		}, "claude", "claude-1", time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC))
+
+		stamped, err := StampUsageRecord(rec, attr, 1, "chunk123", 0, "")
+		if err != nil {
+			t.Fatalf("StampUsageRecord: %v", err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(stamped, &out); err != nil {
+			t.Fatalf("unmarshal stamped: %v", err)
+		}
+		for _, nullKey := range []string{"billing_user_id", "agent_slug", "parent_agent_id", "launch_id", "harness_config_digest", "template_digest", "labels", "trajectory_gcs_uri"} {
+			val, exists := out[nullKey]
+			if !exists {
+				t.Errorf("stamped record missing key %q", nullKey)
+			} else if val != nil {
+				t.Errorf("stamped record[%q] = %#v, want nil", nullKey, val)
+			}
+		}
+	})
+
+	t.Run("v2 manifests earliest wins and conflicts counted", func(t *testing.T) {
+		var m1, m2 SegmentManifest
+		// m2 is earlier in committed_at and uses map labels; m1 is later with conflicting template and list labels.
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "2",
+			"hub_id": "hub-1",
+			"origin_hub_id": "hub-origin",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"agent_slug": "worker-1",
+			"run_id": "run-1",
+			"launch_id": "launch-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"harness_config_digest": "sha256:hc",
+			"template": "dev-v1",
+			"template_digest": "sha256:tpl",
+			"labels_at_launch": {"b": "2", "a": "1"},
+			"harness_version": "2.1.50",
+			"native_relative_path": ".claude/projects/-workspace/s1.jsonl",
+			"generation": 0,
+			"byte_start": 0,
+			"byte_end": 50,
+			"committed_at": "2026-11-28T10:00:00Z"
+		}`), &m2); err != nil {
+			t.Fatalf("unmarshal m2: %v", err)
+		}
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "2",
+			"hub_id": "hub-1",
+			"origin_hub_id": "hub-origin",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"agent_slug": "worker-1",
+			"run_id": "run-1",
+			"launch_id": "launch-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"harness_config_digest": "sha256:hc",
+			"template": "dev-v2",
+			"template_digest": "sha256:tpl",
+			"labels_at_launch": [{"key":"a","value":"1"},{"key":"b","value":"2"}],
+			"harness_version": "2.1.50",
+			"native_relative_path": ".claude/projects/-workspace/s1.jsonl",
+			"generation": 0,
+			"byte_start": 50,
+			"byte_end": 100,
+			"committed_at": "2026-11-28T10:05:00Z"
+		}`), &m1); err != nil {
+			t.Fatalf("unmarshal m1: %v", err)
+		}
+
+		attr, err := ResolveRunAttribution([]SegmentManifest{m1, m2})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution: %v", err)
+		}
+		if attr.Incomplete {
+			t.Fatal("expected Incomplete=false for v2 manifests")
+		}
+		if attr.Template != "dev-v1" {
+			t.Fatalf("Template = %q, want dev-v1 (earliest)", attr.Template)
+		}
+		if attr.Conflicts != 1 {
+			t.Fatalf("Conflicts = %d, want 1", attr.Conflicts)
+		}
+		if len(attr.Labels) != 2 || attr.Labels[0] != (LabelKV{Key: "a", Value: "1"}) || attr.Labels[1] != (LabelKV{Key: "b", Value: "2"}) {
+			t.Fatalf("unexpected sorted labels: %+v", attr.Labels)
+		}
+	})
+
+	t.Run("mixed v1 and v2 derives incomplete from earliest only without false conflicts", func(t *testing.T) {
+		var mV2, mV1 SegmentManifest
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "2",
+			"hub_id": "hub-1",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"agent_slug": "worker-1",
+			"run_id": "run-1",
+			"launch_id": "launch-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"template": "dev",
+			"native_relative_path": ".claude/projects/-workspace/s1.jsonl",
+			"generation": 0,
+			"byte_start": 0,
+			"byte_end": 50,
+			"committed_at": "2026-11-28T10:00:00Z"
+		}`), &mV2); err != nil {
+			t.Fatalf("unmarshal mV2: %v", err)
+		}
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "1",
+			"hub_id": "hub-1",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"run_id": "run-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"template": "dev",
+			"native_relative_path": ".claude/projects/-workspace/s1.jsonl",
+			"generation": 0,
+			"byte_start": 50,
+			"byte_end": 100,
+			"committed_at": "2026-11-28T10:05:00Z"
+		}`), &mV1); err != nil {
+			t.Fatalf("unmarshal mV1: %v", err)
+		}
+
+		// Earliest is v2, later is v1: complete, 0 conflicts.
+		attr, err := ResolveRunAttribution([]SegmentManifest{mV2, mV1})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution(v2->v1): %v", err)
+		}
+		if attr.Incomplete {
+			t.Fatal("expected Incomplete=false when earliest manifest is v2")
+		}
+		if attr.Conflicts != 0 {
+			t.Fatalf("Conflicts = %d, want 0 for v2->v1 mixed run", attr.Conflicts)
+		}
+
+		// Earliest is v1, later is v2: incomplete, 0 conflicts.
+		mV1.CommittedAt = "2026-11-28T09:55:00Z"
+		attr2, err := ResolveRunAttribution([]SegmentManifest{mV1, mV2})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution(v1->v2): %v", err)
+		}
+		if !attr2.Incomplete {
+			t.Fatal("expected Incomplete=true when earliest manifest is v1")
+		}
+		if attr2.Conflicts != 0 {
+			t.Fatalf("Conflicts = %d, want 0 for v1->v2 mixed run", attr2.Conflicts)
+		}
+	})
+}
+
+func TestGzipDeterministic(t *testing.T) {
+	payload := []byte(`{"a":1,"b":"hello"}` + "\n")
+	g1, err := GzipDeterministic(payload)
+	if err != nil {
+		t.Fatalf("GzipDeterministic 1: %v", err)
+	}
+	g2, err := GzipDeterministic(payload)
+	if err != nil {
+		t.Fatalf("GzipDeterministic 2: %v", err)
+	}
+	if !bytes.Equal(g1, g2) {
+		t.Fatal("GzipDeterministic produced different bytes on repeated calls")
+	}
+}
+
+func TestStamping_CaseInsensitiveReservedKeysDropped(t *testing.T) {
+	launch := "launch-1"
+	attr := RunAttribution{
+		HubID:         "hub-auth",
+		OriginHubID:   "hub-auth",
+		ProjectID:     "proj-auth",
+		AgentID:       "agent-auth",
+		RunID:         "run-auth",
+		LaunchID:      &launch,
+		HarnessConfig: "claude-default",
+		Template:      "developer",
+	}
+
+	t.Run("usage_record drops case-variant reserved keys", func(t *testing.T) {
+		m := map[string]any{
+			"dedupe_key":         "claude:m1:r1",
+			"Hub_ID":             "evil-hub",
+			"PROJECT_ID":         "evil-proj",
+			"Billing_User_ID":    "evil-user",
+			"Release_Seq":        999,
+			"CHUNK_ID":           "evil-chunk",
+			"Row_Ordinal":        42,
+			"Trajectory_GCS_URI": "gs://evil/path",
+			"Labels":             []string{"spoof"},
+		}
+		StampUsageRecordMap(m, attr, 3, "chunk-real", 0, "gs://real/atif.json.gz")
+
+		for _, evil := range []string{"Hub_ID", "PROJECT_ID", "Billing_User_ID", "Release_Seq", "CHUNK_ID", "Row_Ordinal", "Trajectory_GCS_URI", "Labels"} {
+			if _, exists := m[evil]; exists {
+				t.Errorf("case-variant reserved key %q survived stamping", evil)
+			}
+		}
+		if m["hub_id"] != "hub-auth" || m["project_id"] != "proj-auth" || m["release_seq"] != 3 || m["chunk_id"] != "chunk-real" {
+			t.Fatalf("unexpected stamped values: %+v", m)
+		}
+		if m["dedupe_key"] != "claude:m1:r1" {
+			t.Fatalf("non-reserved field dedupe_key lost: %+v", m)
+		}
+	})
+
+	t.Run("ATIF agent.extra drops case-variant scion keys", func(t *testing.T) {
+		existing := map[string]any{
+			"Scion":         map[string]any{"hub_id": "evil-1"},
+			"SCION":         map[string]any{"hub_id": "evil-2"},
+			"scion":         map[string]any{"hub_id": "evil-3"},
+			"custom_vendor": "keep-me",
+		}
+		out := StampATIFAgentExtra(existing, attr, "claude-1")
+		for _, evil := range []string{"Scion", "SCION"} {
+			if _, exists := out[evil]; exists {
+				t.Errorf("case-variant key %q survived StampATIFAgentExtra", evil)
+			}
+		}
+		if out["custom_vendor"] != "keep-me" {
+			t.Errorf("custom_vendor = %v, want keep-me", out["custom_vendor"])
+		}
+		scionMeta, ok := out["scion"].(map[string]any)
+		if !ok || scionMeta["hub_id"] != "hub-auth" || scionMeta["parser_version"] != "claude-1" {
+			t.Fatalf("unexpected agent.extra.scion: %+v", out["scion"])
+		}
+	})
+}
