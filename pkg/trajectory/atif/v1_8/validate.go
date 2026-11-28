@@ -18,6 +18,7 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -83,6 +84,9 @@ func compileSchemas() (*jsonschema.Schema, *jsonschema.Schema, error) {
 // Harbor ATIF-v1.8 JSON Schema (via santhosh-tekuri/jsonschema/v6) and Harbor's
 // cross-field Pydantic semantic invariants.
 func ValidateTrajectoryJSON(data []byte) error {
+	if err := rejectLoneUTF16Surrogates(data); err != nil {
+		return fmt.Errorf("ATIF-v1.8 trajectory JSON validation failed: %w", err)
+	}
 	if err := validateTrajectorySchemaOnly(data); err != nil {
 		return err
 	}
@@ -113,6 +117,9 @@ func validateTrajectorySchemaOnly(data []byte) error {
 // Step-level semantic invariants (timestamp format, agent-only fields,
 // llm_call_count == 0 rules, and ContentPart text/source constraints).
 func ValidateStepJSON(data []byte) error {
+	if err := rejectLoneUTF16Surrogates(data); err != nil {
+		return fmt.Errorf("ATIF-v1.8 step JSON validation failed: %w", err)
+	}
 	_, schema, err := compileSchemas()
 	if err != nil {
 		return err
@@ -281,12 +288,21 @@ func validateContentPart(p *ContentPart) error {
 	return nil
 }
 
-// iso8601Layouts covers the common ISO 8601 forms accepted by Python's
-// datetime.fromisoformat(v.replace("Z", "+00:00")): RFC 3339 (with/without
-// fractional seconds), space-separated datetime, naive datetime, and date-only.
-// Note: Go is intentionally slightly stricter than Python 3.11+ fromisoformat
-// on esoteric forms (e.g. week dates like 2026-W01-1); Scion producers always
-// emit RFC 3339 UTC timestamps.
+// iso8601Layouts covers the canonical ISO 8601 forms accepted here: RFC 3339
+// (with/without fractional seconds), space-separated datetime, naive datetime,
+// and date-only.
+//
+// Go validation is intentionally stricter than Harbor Pydantic in several
+// areas:
+//   - Timestamps: Go rejects offset forms without colons (+0000, +05),
+//     minute/hour-only precision (2026-11-28T20:00, 2026-11-28T20), basic
+//     format (20261128T200000), space before Z, and week dates. Scion
+//     producers always emit RFC 3339 UTC timestamps.
+//   - AudioSource media_type: Harbor's before-validator normalizes aliases
+//     (e.g. audio/mp3, audio/x-wav, uppercase/whitespace spellings) that the
+//     exported JSON Schema enum rejects; Go enforces the canonical enum.
+//   - Scalar types: Go rejects Pydantic lax coercions (e.g. stringified ints
+//     or bools, floats for integer fields, NaN, or empty subagent trajectory_id).
 var iso8601Layouts = []string{
 	time.RFC3339Nano,
 	time.RFC3339,
@@ -304,9 +320,75 @@ func validateISO8601Timestamp(v string) error {
 		return fmt.Errorf("invalid ISO 8601 timestamp %q", v)
 	}
 	for _, layout := range iso8601Layouts {
-		if _, err := time.Parse(layout, v); err == nil {
-			return nil
+		t, err := time.Parse(layout, v)
+		if err != nil {
+			continue
 		}
+		// Python datetime has no year 0 (valid years are 1..9999) and requires
+		// UTC offsets strictly within (-24h, +24h).
+		if t.Year() < 1 {
+			return fmt.Errorf("invalid ISO 8601 timestamp %q: year must be >= 1", v)
+		}
+		_, offset := t.Zone()
+		if offset >= 24*3600 || offset <= -24*3600 {
+			return fmt.Errorf("invalid ISO 8601 timestamp %q: timezone offset must be strictly less than 24h", v)
+		}
+		return nil
 	}
 	return fmt.Errorf("invalid ISO 8601 timestamp %q", v)
+}
+
+// rejectLoneUTF16Surrogates scans JSON string literals in data and rejects any
+// \uD800-\uDFFF escape that is not part of a valid high+low surrogate pair.
+// Go's encoding/json silently replaces lone surrogates with U+FFFD, whereas
+// pydantic-core rejects them.
+func rejectLoneUTF16Surrogates(data []byte) error {
+	inString := false
+	for i := 0; i < len(data); i++ {
+		b := data[i]
+		if !inString {
+			if b == '"' {
+				inString = true
+			}
+			continue
+		}
+		if b == '"' {
+			inString = false
+			continue
+		}
+		if b != '\\' {
+			continue
+		}
+		i++
+		if i >= len(data) {
+			break
+		}
+		if data[i] != 'u' {
+			continue
+		}
+		if i+4 >= len(data) {
+			continue
+		}
+		code, err := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
+		if err != nil {
+			continue
+		}
+		if code >= 0xDC00 && code <= 0xDFFF {
+			return fmt.Errorf("lone low UTF-16 surrogate \\u%04x", code)
+		}
+		if code >= 0xD800 && code <= 0xDBFF {
+			// High surrogate must be immediately followed by \uDC00-\uDFFF.
+			if i+10 >= len(data) || data[i+5] != '\\' || data[i+6] != 'u' {
+				return fmt.Errorf("lone high UTF-16 surrogate \\u%04x", code)
+			}
+			low, err := strconv.ParseUint(string(data[i+7:i+11]), 16, 16)
+			if err != nil || low < 0xDC00 || low > 0xDFFF {
+				return fmt.Errorf("lone high UTF-16 surrogate \\u%04x", code)
+			}
+			i += 10
+		} else {
+			i += 4
+		}
+	}
+	return nil
 }

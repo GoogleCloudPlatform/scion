@@ -101,6 +101,44 @@ if failed:
 EOF
 fi
 
+# Verify Harbor Pydantic accepts every valid fixture under testdata/valid/.
+VALID_DIR="${REPO_ROOT}/pkg/trajectory/atif/v1_8/testdata/valid"
+if [ -d "${VALID_DIR}" ]; then
+    VALID_FILES=()
+    while IFS= read -r -d '' f; do
+        VALID_FILES+=("$f")
+    done < <(find "${VALID_DIR}" -maxdepth 1 -name '*.json' -print0 | sort -z)
+
+    if [ "${#VALID_FILES[@]}" -gt 0 ]; then
+        "${VENV}/bin/python" - "${VALID_FILES[@]}" <<'EOF'
+import sys
+from pathlib import Path
+from harbor.models.trajectories import Step, Trajectory
+
+failed = 0
+for path_str in sys.argv[1:]:
+    p = Path(path_str)
+    raw = p.read_text(encoding="utf-8")
+    if p.name.endswith(".step.json"):
+        model = Step
+    elif p.name.endswith(".trajectory.json"):
+        model = Trajectory
+    else:
+        print(f"FAIL: unknown valid fixture naming convention: {p}", file=sys.stderr)
+        failed += 1
+        continue
+    try:
+        model.model_validate_json(raw)
+        print(f"OK (Harbor accepted valid fixture): {p.name}")
+    except Exception as exc:
+        print(f"FAIL (Harbor rejected valid fixture): {p}: {exc}", file=sys.stderr)
+        failed += 1
+if failed:
+    sys.exit(1)
+EOF
+    fi
+fi
+
 # Verify Harbor Pydantic rejects every negative fixture (proves Go and Pydantic agree).
 INVALID_DIR="${REPO_ROOT}/pkg/trajectory/atif/v1_8/testdata/invalid"
 if [ -d "${INVALID_DIR}" ]; then

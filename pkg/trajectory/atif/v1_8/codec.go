@@ -23,14 +23,18 @@ import (
 )
 
 // ParseTrajectory decodes JSON bytes into a Trajectory using json.Decoder with
-// UseNumber so integers above 2^53 inside map[string]any fields (extra,
-// tool_calls[].arguments, tool_definitions) are preserved verbatim as
-// json.Number instead of losing precision via float64.
+// UseNumber and DisallowUnknownFields so integers above 2^53 inside
+// map[string]any fields (extra, tool_calls[].arguments, tool_definitions) are
+// preserved verbatim as json.Number instead of losing precision via float64.
 //
-// Callers decoding external or stored ATIF JSON MUST use ParseTrajectory rather
-// than plain json.Unmarshal. Note that empty maps (e.g. "extra": {}) are
-// omitted on re-encode because optional map fields use omitempty; this is
-// semantically equivalent in Harbor (empty dict vs absent).
+// Callers decoding external or stored ATIF JSON MUST call ValidateTrajectoryJSON
+// before ParseTrajectory: ParseTrajectory is lossless only for input that passes
+// ValidateTrajectoryJSON (Go's encoding/json matches struct field names
+// case-insensitively even under DisallowUnknownFields, whereas JSON Schema
+// enforces exact-case additionalProperties: false). Note also that empty
+// optional maps (e.g. "extra": {}) and empty optional arrays (e.g.
+// "tool_calls": [], "prompt_token_ids": []) are omitted on re-encode because
+// optional fields use omitempty.
 func ParseTrajectory(data []byte) (*Trajectory, error) {
 	var t Trajectory
 	if err := decodeUseNumber(data, &t); err != nil {
@@ -40,9 +44,10 @@ func ParseTrajectory(data []byte) (*Trajectory, error) {
 }
 
 // ParseStep decodes JSON bytes into a Step using json.Decoder with UseNumber
-// so integers above 2^53 inside extra and tool_calls[].arguments are preserved
-// verbatim. Callers decoding external ATIF steps MUST use ParseStep rather than
-// plain json.Unmarshal.
+// and DisallowUnknownFields so integers above 2^53 inside extra and
+// tool_calls[].arguments are preserved verbatim. Callers decoding external ATIF
+// steps MUST call ValidateStepJSON first and use ParseStep rather than plain
+// json.Unmarshal.
 func ParseStep(data []byte) (*Step, error) {
 	var s Step
 	if err := decodeUseNumber(data, &s); err != nil {
@@ -81,8 +86,12 @@ func EncodeStep(s *Step) ([]byte, error) {
 }
 
 func decodeUseNumber(data []byte, dst any) error {
+	if err := rejectLoneUTF16Surrogates(data); err != nil {
+		return err
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return err
 	}

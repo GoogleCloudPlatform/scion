@@ -135,7 +135,8 @@ func TestTrajectory_RoundTripAndSchemaValidation(t *testing.T) {
 			TotalCostUSD:          float64Ptr(0.0012),
 			TotalSteps:            intPtr(4),
 		},
-		Extra: map[string]any{"custom": "val"},
+		ContinuedTrajectoryRef: strPtr("next.atif.json"),
+		Extra:                  map[string]any{"custom": "val"},
 		SubagentTrajectories: []Trajectory{
 			{
 				SchemaVersion: SchemaVersionV18,
@@ -180,7 +181,7 @@ func TestTrajectory_RoundTripAndSchemaValidation(t *testing.T) {
 	}
 
 	// Verify Harbor model_fields declaration order on Trajectory root keys:
-	// schema_version, session_id, trajectory_id, agent, steps, notes, final_metrics, extra, subagent_trajectories.
+	// schema_version, session_id, trajectory_id, agent, steps, notes, final_metrics, continued_trajectory_ref, extra, subagent_trajectories.
 	wantKeys := []string{
 		"schema_version",
 		"session_id",
@@ -189,6 +190,7 @@ func TestTrajectory_RoundTripAndSchemaValidation(t *testing.T) {
 		"steps",
 		"notes",
 		"final_metrics",
+		"continued_trajectory_ref",
 		"extra",
 		"subagent_trajectories",
 	}
@@ -327,6 +329,22 @@ func TestValidateSemantics_BothEntryPoints(t *testing.T) {
 			stepJSON: `{"step_id":1,"source":"user","timestamp":"yesterday","message":"hi"}`,
 		},
 		{
+			name:     "timestamp_year_zero",
+			stepJSON: `{"step_id":1,"source":"user","timestamp":"0000-01-01T00:00:00Z","message":"hi"}`,
+		},
+		{
+			name:     "timestamp_offset_24h",
+			stepJSON: `{"step_id":1,"source":"user","timestamp":"2026-11-28T20:00:00+24:00","message":"hi"}`,
+		},
+		{
+			name:     "timestamp_offset_2360",
+			stepJSON: `{"step_id":1,"source":"user","timestamp":"2026-11-28T20:00:00+23:60","message":"hi"}`,
+		},
+		{
+			name:     "lone_utf16_surrogate",
+			stepJSON: `{"step_id":1,"source":"user","message":"\ud800"}`,
+		},
+		{
 			name:     "user_step_with_model_name",
 			stepJSON: `{"step_id":1,"source":"user","model_name":"claude-sonnet-4-6","message":"hi"}`,
 		},
@@ -360,6 +378,73 @@ func TestValidateSemantics_BothEntryPoints(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestValidFixtures_AcceptedByGo validates every checked-in valid fixture under
+// testdata/valid/ passes Go validation (hack/check-atif-schema.sh verifies
+// Harbor Pydantic accepts the exact same files).
+func TestValidFixtures_AcceptedByGo(t *testing.T) {
+	entries, err := os.ReadDir(filepath.Join("testdata", "valid"))
+	if err != nil {
+		t.Fatalf("read testdata/valid: %v", err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("expected valid fixtures in testdata/valid")
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		t.Run(e.Name(), func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", "valid", e.Name()))
+			if err != nil {
+				t.Fatalf("read fixture: %v", err)
+			}
+			switch {
+			case strings.HasSuffix(e.Name(), ".step.json"):
+				if err := ValidateStepJSON(raw); err != nil {
+					t.Fatalf("ValidateStepJSON rejected valid fixture %s: %v", e.Name(), err)
+				}
+			case strings.HasSuffix(e.Name(), ".trajectory.json"):
+				if err := ValidateTrajectoryJSON(raw); err != nil {
+					t.Fatalf("ValidateTrajectoryJSON rejected valid fixture %s: %v", e.Name(), err)
+				}
+			default:
+				t.Fatalf("unknown valid fixture suffix: %s", e.Name())
+			}
+		})
+	}
+}
+
+// TestParse_DisallowUnknownFieldsAndTrailingContent verifies Parse* rejects
+// unknown fields and trailing tokens, and Validate*JSON rejects case-folded
+// unknown keys like "Extra".
+func TestParse_DisallowUnknownFieldsAndTrailingContent(t *testing.T) {
+	unknownFields := `{"schema_version":"ATIF-v1.9","agent":{"name":"a","version":"1","new_field":1},"steps":[{"step_id":1,"source":"user","message":"hi"}],"future":{"x":1}}`
+	if _, err := ParseTrajectory([]byte(unknownFields)); err == nil {
+		t.Fatal("ParseTrajectory unexpectedly accepted unknown fields")
+	}
+	if err := ValidateTrajectoryJSON([]byte(unknownFields)); err == nil {
+		t.Fatal("ValidateTrajectoryJSON unexpectedly accepted ATIF-v1.9 with unknown fields")
+	}
+
+	caseFolded := `{"schema_version":"ATIF-v1.8","agent":{"name":"a","version":"1","Extra":{"k":1}},"steps":[{"step_id":1,"source":"user","message":"hi"}]}`
+	if err := ValidateTrajectoryJSON([]byte(caseFolded)); err == nil {
+		t.Fatal("ValidateTrajectoryJSON unexpectedly accepted case-folded key \"Extra\"")
+	}
+
+	validTraj := `{"schema_version":"ATIF-v1.8","agent":{"name":"a","version":"1"},"steps":[{"step_id":1,"source":"user","message":"hi"}]}`
+	if _, err := ParseTrajectory([]byte(validTraj + " {}")); err == nil {
+		t.Fatal("ParseTrajectory unexpectedly accepted trailing JSON content")
+	}
+
+	validStep := `{"step_id":1,"source":"user","message":"hi"}`
+	if _, err := ParseStep([]byte(validStep + " {}")); err == nil {
+		t.Fatal("ParseStep unexpectedly accepted trailing JSON content")
+	}
+	if _, err := ParseStep([]byte(`{"step_id":1,"source":"user","message":"hi","unknown_field":true}`)); err == nil {
+		t.Fatal("ParseStep unexpectedly accepted unknown field")
 	}
 }
 
