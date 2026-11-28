@@ -41,6 +41,12 @@ const (
 	DefaultConverterMaxAddressSpaceMiB = 4096
 	DefaultConverterGoMemLimit         = "768MiB"
 	DefaultConverterMaxStdoutBytes     = int64(8) << 30 // 8 GiB
+
+	// DefaultMaxRunMemoryBytes caps estimated per-run parent state memory
+	// (dedupe key hash set + session accumulators). At 32 B/dedupe entry this
+	// allows ~4.19M unique usage records per run while preventing a hostile
+	// event-dense run from exhausting parent heap.
+	DefaultMaxRunMemoryBytes = int64(128) << 20 // 128 MiB
 )
 
 // Per-run outcome statuses reported in the job summary.
@@ -98,10 +104,18 @@ type Options struct {
 	GoMemLimit string
 	// MaxStdoutBytes caps total streaming stdout bytes per run (default
 	// DefaultConverterMaxStdoutBytes = 8 GiB).
-	MaxStdoutBytes   int64
-	Timeout          time.Duration
-	MaxRowsPerChunk  int
-	ConverterVersion string
+	MaxStdoutBytes int64
+	// MaxRunMemoryBytes caps estimated per-run parent state memory (default
+	// DefaultMaxRunMemoryBytes = 128 MiB). Exceeding it marks only that run
+	// parse_failed and continues the batch.
+	MaxRunMemoryBytes int64
+	// MaxATIFAccumulationBytes optionally overrides the per-session ATIF
+	// accumulation cap (default 64 MiB). Exceeding it degrades only that
+	// session to an index-only entry while keeping Tier A usage_records.
+	MaxATIFAccumulationBytes int64
+	Timeout                  time.Duration
+	MaxRowsPerChunk          int
+	ConverterVersion         string
 
 	// onStdoutLineHook is an unexported test hook invoked inside ProcessLine
 	// to exercise real-executor goroutine panic recovery.
@@ -154,17 +168,19 @@ func (s *Summary) ExitCode() int {
 }
 
 type resolvedConfig struct {
-	hubID            string
-	baseURI          string
-	workDir          string
-	converterCommand func(harness, parserVersion string) ([]string, error)
-	limits           trajectory.NormalizeLimits
-	goMemLimit       string
-	maxStdoutBytes   int64
-	timeout          time.Duration
-	maxRowsPerChunk  int
-	converterVersion string
-	onStdoutLineHook func([]byte) error
+	hubID             string
+	baseURI           string
+	workDir           string
+	converterCommand  func(harness, parserVersion string) ([]string, error)
+	limits            trajectory.NormalizeLimits
+	goMemLimit        string
+	maxStdoutBytes    int64
+	maxRunMemoryBytes int64
+	maxATIFBytes      int64
+	timeout           time.Duration
+	maxRowsPerChunk   int
+	converterVersion  string
+	onStdoutLineHook  func([]byte) error
 }
 
 // Run executes one standalone storage-to-storage trajectory conversion batch
@@ -205,6 +221,12 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	}
 	if opts.MaxStdoutBytes < 0 {
 		return nil, fmt.Errorf("--max-stdout-bytes must be non-negative (got %d)", opts.MaxStdoutBytes)
+	}
+	if opts.MaxRunMemoryBytes < 0 {
+		return nil, fmt.Errorf("--max-run-memory-bytes must be non-negative (got %d)", opts.MaxRunMemoryBytes)
+	}
+	if opts.MaxATIFAccumulationBytes < 0 {
+		return nil, fmt.Errorf("max ATIF accumulation bytes must be non-negative (got %d)", opts.MaxATIFAccumulationBytes)
 	}
 
 	store := opts.Storage
@@ -290,19 +312,29 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	if maxStdout == 0 {
 		maxStdout = DefaultConverterMaxStdoutBytes
 	}
+	maxRunMem := opts.MaxRunMemoryBytes
+	if maxRunMem == 0 {
+		maxRunMem = DefaultMaxRunMemoryBytes
+	}
+	maxATIF := opts.MaxATIFAccumulationBytes
+	if maxATIF == 0 {
+		maxATIF = maxATIFAccumulationBytes
+	}
 
 	cfg := resolvedConfig{
-		hubID:            hubID,
-		baseURI:          baseURI,
-		workDir:          opts.WorkDir,
-		converterCommand: cmdFn,
-		limits:           limits,
-		goMemLimit:       goMemLimit,
-		maxStdoutBytes:   maxStdout,
-		timeout:          timeout,
-		maxRowsPerChunk:  opts.MaxRowsPerChunk,
-		converterVersion: convVer,
-		onStdoutLineHook: opts.onStdoutLineHook,
+		hubID:             hubID,
+		baseURI:           baseURI,
+		workDir:           opts.WorkDir,
+		converterCommand:  cmdFn,
+		limits:            limits,
+		goMemLimit:        goMemLimit,
+		maxStdoutBytes:    maxStdout,
+		maxRunMemoryBytes: maxRunMem,
+		maxATIFBytes:      maxATIF,
+		timeout:           timeout,
+		maxRowsPerChunk:   opts.MaxRowsPerChunk,
+		converterVersion:  convVer,
+		onStdoutLineHook:  opts.onStdoutLineHook,
 	}
 
 	if err := ctx.Err(); err != nil {

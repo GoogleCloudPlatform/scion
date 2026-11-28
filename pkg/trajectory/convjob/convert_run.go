@@ -50,7 +50,25 @@ const (
 	maxNormalizerStateBytes = 1 << 20
 
 	// maxATIFAccumulationBytes caps per-session spooled ATIF steps (64 MiB).
+	// Exceeding this cap degrades only that session to an index-only entry
+	// (atif_object: null) so Tier A usage_records are never lost.
 	maxATIFAccumulationBytes = 64 << 20
+
+	// estimatedBytesPerDedupeEntry is the conservative per-request parent
+	// memory cost of seenDedupeKeys (map[[16]byte]struct{}): 16-byte truncated
+	// SHA-256 key + SwissTable control byte + load-factor/growth slack (~19.4 B
+	// steady-state, ~32 B worst-case right after 2x table growth). At the
+	// default 128 MiB per-run memory budget this bounds a single run to
+	// ~4.19M unique usage records before marking the run failed.
+	estimatedBytesPerDedupeEntry = 32
+
+	// estimatedBytesPerSessionEntry is the conservative per-session parent
+	// memory cost of sessionAccum + SessionMeta + ParseErrorSummary map entries.
+	estimatedBytesPerSessionEntry = 1024
+
+	// maxOpenStepWriters caps simultaneously open ATIF step spool file
+	// descriptors per run to avoid hitting ulimit -n while keeping I/O fast.
+	maxOpenStepWriters = 8
 )
 
 // converterRequest matches contract v1 §2 stdin JSON protocol.
@@ -81,7 +99,8 @@ type converterArtifact struct {
 }
 
 type parsedOutput struct {
-	usageRecords         []telemetrycontract.UsageRecordInput
+	usageSpoolPath       string
+	usageRecordCount     int
 	sessions             map[string]*sessionAccum
 	sessionErrors        map[string]*telemetrycontract.ParseErrorSummary
 	strippedDims         int
@@ -97,6 +116,7 @@ type sessionAccum struct {
 	stepsBytes       int64
 	stepCount        int
 	droppedStepCount int
+	atifDegraded     bool
 	prevStepID       int
 	promptSum        int64
 	compSum          int64
@@ -106,7 +126,7 @@ type sessionAccum struct {
 }
 
 func (sa *sessionAccum) shouldEmitATIF() bool {
-	return sa.stepCount > 0 && sa.droppedStepCount == 0
+	return sa.stepCount > 0 && sa.droppedStepCount == 0 && !sa.atifDegraded
 }
 
 func convertRunIsolated(
@@ -227,7 +247,14 @@ func convertRunIsolated(
 		outcome.Error = fmt.Sprintf("create steps dir: %v", err)
 		return outcome, nil
 	}
-	streamParser := newOutputStreamParser(snap.Harness, stepsDir)
+	usageSpoolPath := filepath.Join(runDir, "usage-spool.jsonl")
+	streamParser, err := newOutputStreamParser(snap.Harness, stepsDir, usageSpoolPath, cfg.maxRunMemoryBytes, cfg.maxATIFBytes)
+	if err != nil {
+		outcome.Status = RunStatusParseFailed
+		outcome.Error = fmt.Sprintf("init output stream parser: %v", err)
+		return outcome, nil
+	}
+	defer func() { _ = streamParser.Close() }()
 	streamParser.onLineHook = cfg.onStdoutLineHook
 
 	var extraEnv map[string]string
@@ -290,18 +317,6 @@ func convertRunIsolated(
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = msg
 		return outcome, nil
-	}
-
-	// Support test executors that populate StdoutLines instead of invoking
-	// OnStdoutLine directly.
-	if streamParser.linesSeen == 0 && len(execRes.StdoutLines) > 0 {
-		for _, line := range execRes.StdoutLines {
-			if err := safeOnStdoutLine(line); err != nil {
-				outcome.Status = RunStatusParseFailed
-				outcome.Error = err.Error()
-				return outcome, nil
-			}
-		}
 	}
 
 	parsed, err := streamParser.Finalize()
@@ -385,117 +400,36 @@ func convertRunIsolated(
 	}
 
 	// 5. Write order (contract-v3 §C):
-	//    (a) usage_records chunks
-	//    (b) run_inventory
+	//    (a) usage_records chunks (streamed from disk spool -> gzip temp file -> storage)
+	//    (b) run_inventory (streamed to temp file -> storage, final=true in Phase 1)
 	//    (c) ATIF objects (non-empty, non-degraded sessions only)
 	//    (d) completion marker last
 	var objectsWritten int
 	var objectsVerified int
 
-	inventoryChunks := make([]telemetrycontract.RunInventoryChunk, 0)
 	maxPerChunk := cfg.maxRowsPerChunk
 	if maxPerChunk <= 0 {
 		maxPerChunk = DefaultMaxUsageRecordsPerChunk
 	}
-	for ordinal, start := 0, 0; start < len(parsed.usageRecords); ordinal, start = ordinal+1, start+maxPerChunk {
-		if err := ctx.Err(); err != nil {
-			return outcome, err
-		}
-		end := start + maxPerChunk
-		if end > len(parsed.usageRecords) {
-			end = len(parsed.usageRecords)
-		}
-		slice := parsed.usageRecords[start:end]
-		chunkID := l1.ChunkID(snap.Key.RunID, parserVersion, snap.InventorySeq, ordinal)
-
-		var rawBuf bytes.Buffer
-		for rowIdx, in := range slice {
-			enriched := telemetrycontract.EnrichUsageRecord(in, snap.Harness, parserVersion, snap.NewestCommittedAt)
-			trajURI := sessionURIByID[in.SessionID]
-			line, err := l1.StampUsageRecord(enriched, attr, snap.InventorySeq, chunkID, int64(rowIdx), trajURI)
-			if err != nil {
-				outcome.Status = RunStatusParseFailed
-				outcome.Error = fmt.Sprintf("stamp usage record %d: %v", rowIdx, err)
-				return outcome, nil
-			}
-			rawBuf.Write(line)
-			rawBuf.WriteByte('\n')
-		}
-
-		gzBytes, err := l1.GzipDeterministic(rawBuf.Bytes())
-		if err != nil {
-			outcome.Status = RunStatusParseFailed
-			outcome.Error = fmt.Sprintf("gzip usage_records chunk %d: %v", ordinal, err)
-			return outcome, nil
-		}
-
-		chunkPath := l1.UsageRecordsObjectPath(
-			cfg.hubID, snap.DT, snap.Key.ProjectID, snap.Key.AgentID, snap.Key.RunID,
-			parserVersion, snap.InventorySeq, chunkID,
-		)
-		written, sha, err := WriteIfAbsentVerify(ctx, store, chunkPath, gzBytes, "application/gzip")
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return outcome, ctxErr
-			}
-			var authErr *fatalStorageAuthError
-			if errors.As(err, &authErr) {
-				return outcome, authErr
-			}
-			outcome.Status = RunStatusParseFailed
-			outcome.Error = err.Error()
-			return outcome, nil
-		}
-		if written {
-			objectsWritten++
-		} else {
-			objectsVerified++
-		}
-		inventoryChunks = append(inventoryChunks, telemetrycontract.RunInventoryChunk{
-			ChunkID:          chunkID,
-			ExpectedRowCount: len(slice),
-			SHA256:           sha,
-		})
-	}
-	outcome.UsageRecordCount = len(parsed.usageRecords)
-
-	// (b) run_inventory (final=true in Phase 1 per contract-v3 §C).
-	inv := telemetrycontract.RunInventory{
-		SchemaVersion: telemetrycontract.TrajectoryL1InventorySchemaVersion,
-		RunID:         snap.Key.RunID,
-		ParserVersion: parserVersion,
-		InventorySeq:  snap.InventorySeq,
-		Chunks:        inventoryChunks,
-		Final:         true,
-	}
-	invBytes, err := json.Marshal(inv)
-	if err != nil {
-		outcome.Status = RunStatusParseFailed
-		outcome.Error = fmt.Sprintf("marshal run_inventory: %v", err)
-		return outcome, nil
-	}
-	invPath := l1.RunInventoryObjectPath(
-		cfg.hubID, snap.DT, snap.Key.ProjectID, snap.Key.AgentID, snap.Key.RunID,
-		parserVersion, snap.InventorySeq,
+	wCount, vCount, streamErr := streamUsageChunksAndInventory(
+		ctx, store, cfg, snap, parserVersion, attr, sessionURIByID,
+		parsed.usageSpoolPath, runDir, maxPerChunk,
 	)
-	written, _, err := WriteIfAbsentVerify(ctx, store, invPath, invBytes, "application/json")
-	if err != nil {
+	if streamErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return outcome, ctxErr
 		}
 		var authErr *fatalStorageAuthError
-		if errors.As(err, &authErr) {
+		if errors.As(streamErr, &authErr) {
 			return outcome, authErr
 		}
 		outcome.Status = RunStatusParseFailed
-		outcome.Error = err.Error()
+		outcome.Error = streamErr.Error()
 		return outcome, nil
 	}
-	if written {
-		objectsWritten++
-	} else {
-		objectsVerified++
-	}
+	objectsWritten += wCount
+	objectsVerified += vCount
+	outcome.UsageRecordCount = parsed.usageRecordCount
 
 	// (c) ATIF objects streamed from disk (skipped for zero-step or degraded sessions).
 	indexEntries := make([]l1.SessionIndexEntry, 0, len(preparedSessions))
@@ -609,6 +543,242 @@ func convertRunIsolated(
 	outcome.ObjectsVerified = objectsVerified
 	outcome.MarkerPath = markerPath
 	return outcome, nil
+}
+
+// streamUsageChunksAndInventory reads validated usage records from usageSpoolPath
+// in chunks of at most maxPerChunk rows, streams each chunk directly into a
+// deterministic gzip temp file and uploads it via WriteFileIfAbsentVerify, and
+// streams the run_inventory JSON to a temp file before uploading it last.
+// Parent memory stays O(1) regardless of total row or chunk count.
+func streamUsageChunksAndInventory(
+	ctx context.Context,
+	store storage.Storage,
+	cfg resolvedConfig,
+	snap RunSnapshot,
+	parserVersion string,
+	attr l1.RunAttribution,
+	sessionURIByID map[string]string,
+	usageSpoolPath string,
+	runDir string,
+	maxPerChunk int,
+) (objectsWritten int, objectsVerified int, err error) {
+	invFilePath := filepath.Join(runDir, "run_inventory.json")
+	invFile, err := os.OpenFile(invFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return 0, 0, fmt.Errorf("create run_inventory temp file: %w", err)
+	}
+	invClosed := false
+	defer func() {
+		if !invClosed {
+			_ = invFile.Close()
+		}
+		_ = os.Remove(invFilePath)
+	}()
+
+	invBuf := bufio.NewWriterSize(invFile, 64*1024)
+	runIDJSON, err := json.Marshal(snap.Key.RunID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("marshal run_id: %w", err)
+	}
+	pvJSON, err := json.Marshal(parserVersion)
+	if err != nil {
+		return 0, 0, fmt.Errorf("marshal parser_version: %w", err)
+	}
+	if _, err := fmt.Fprintf(invBuf, `{"schema_version":%d,"run_id":%s,"parser_version":%s,"inventory_seq":%d,"chunks":[`,
+		telemetrycontract.TrajectoryL1InventorySchemaVersion, runIDJSON, pvJSON, snap.InventorySeq); err != nil {
+		return 0, 0, fmt.Errorf("write run_inventory header: %w", err)
+	}
+
+	spoolFile, err := os.Open(usageSpoolPath)
+	if err != nil {
+		return 0, 0, fmt.Errorf("open usage spool: %w", err)
+	}
+	defer func() { _ = spoolFile.Close() }()
+
+	scanner := bufio.NewScanner(spoolFile)
+	scanner.Buffer(make([]byte, 0, 64*1024), telemetrycontract.MaxNormalizerLineBytes+1024)
+
+	chunkDir := filepath.Join(runDir, "usage-chunks")
+	if err := os.MkdirAll(chunkDir, 0o700); err != nil {
+		return 0, 0, fmt.Errorf("create usage chunks dir: %w", err)
+	}
+
+	ordinal := 0
+	var (
+		chunkID       string
+		chunkFilePath string
+		chunkFile     *os.File
+		chunkBuf      *bufio.Writer
+		chunkGZ       *gzip.Writer
+		chunkRows     int
+	)
+
+	openChunk := func() error {
+		chunkID = l1.ChunkID(snap.Key.RunID, parserVersion, snap.InventorySeq, ordinal)
+		chunkFilePath = filepath.Join(chunkDir, fmt.Sprintf("chunk-%06d.jsonl.gz", ordinal))
+		f, oErr := os.OpenFile(chunkFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if oErr != nil {
+			return fmt.Errorf("create usage chunk temp file: %w", oErr)
+		}
+		chunkFile = f
+		chunkBuf = bufio.NewWriterSize(f, 64*1024)
+		chunkGZ = gzip.NewWriter(chunkBuf)
+		chunkGZ.ModTime = time.Time{}
+		chunkGZ.Name = ""
+		chunkGZ.Comment = ""
+		chunkGZ.Extra = nil
+		chunkGZ.OS = 255
+		chunkRows = 0
+		return nil
+	}
+
+	abortOpenChunk := func() {
+		if chunkGZ != nil {
+			_ = chunkGZ.Close()
+			chunkGZ = nil
+		}
+		if chunkFile != nil {
+			_ = chunkFile.Close()
+			chunkFile = nil
+		}
+		if chunkFilePath != "" {
+			_ = os.Remove(chunkFilePath)
+			chunkFilePath = ""
+		}
+		chunkBuf = nil
+	}
+
+	flushChunk := func() error {
+		if chunkFile == nil {
+			return nil
+		}
+		gzErr := chunkGZ.Close()
+		bufErr := chunkBuf.Flush()
+		closeErr := chunkFile.Close()
+		pathToUpload := chunkFilePath
+		cid := chunkID
+		rows := chunkRows
+		chunkGZ = nil
+		chunkBuf = nil
+		chunkFile = nil
+		chunkFilePath = ""
+		defer func() { _ = os.Remove(pathToUpload) }()
+
+		if gzErr != nil {
+			return fmt.Errorf("close gzip usage chunk %d: %w", ordinal, gzErr)
+		}
+		if bufErr != nil {
+			return fmt.Errorf("flush usage chunk %d: %w", ordinal, bufErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close usage chunk %d: %w", ordinal, closeErr)
+		}
+
+		chunkObjPath := l1.UsageRecordsObjectPath(
+			cfg.hubID, snap.DT, snap.Key.ProjectID, snap.Key.AgentID, snap.Key.RunID,
+			parserVersion, snap.InventorySeq, cid,
+		)
+		written, sha, upErr := WriteFileIfAbsentVerify(ctx, store, chunkObjPath, pathToUpload, "application/gzip")
+		if upErr != nil {
+			return upErr
+		}
+		if written {
+			objectsWritten++
+		} else {
+			objectsVerified++
+		}
+
+		if ordinal > 0 {
+			if err := invBuf.WriteByte(','); err != nil {
+				return fmt.Errorf("write run_inventory separator: %w", err)
+			}
+		}
+		chunkEntryBytes, mErr := json.Marshal(telemetrycontract.RunInventoryChunk{
+			ChunkID:          cid,
+			ExpectedRowCount: rows,
+			SHA256:           sha,
+		})
+		if mErr != nil {
+			return fmt.Errorf("marshal run_inventory chunk %d: %w", ordinal, mErr)
+		}
+		if _, wErr := invBuf.Write(chunkEntryBytes); wErr != nil {
+			return fmt.Errorf("write run_inventory chunk %d: %w", ordinal, wErr)
+		}
+		ordinal++
+		return nil
+	}
+
+	defer abortOpenChunk()
+
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return objectsWritten, objectsVerified, err
+		}
+		if chunkFile == nil {
+			if err := openChunk(); err != nil {
+				return objectsWritten, objectsVerified, err
+			}
+		}
+		var in telemetrycontract.UsageRecordInput
+		if err := json.Unmarshal(line, &in); err != nil {
+			return objectsWritten, objectsVerified, fmt.Errorf("decode spooled usage_record: %w", err)
+		}
+		enriched := telemetrycontract.EnrichUsageRecord(in, snap.Harness, parserVersion, snap.NewestCommittedAt)
+		trajURI := sessionURIByID[in.SessionID]
+		stamped, err := l1.StampUsageRecord(enriched, attr, snap.InventorySeq, chunkID, int64(chunkRows), trajURI)
+		if err != nil {
+			return objectsWritten, objectsVerified, fmt.Errorf("stamp usage record %d: %w", chunkRows, err)
+		}
+		if _, err := chunkGZ.Write(stamped); err != nil {
+			return objectsWritten, objectsVerified, fmt.Errorf("write usage chunk %d: %w", ordinal, err)
+		}
+		if _, err := chunkGZ.Write([]byte{'\n'}); err != nil {
+			return objectsWritten, objectsVerified, fmt.Errorf("write usage chunk newline %d: %w", ordinal, err)
+		}
+		chunkRows++
+		if chunkRows >= maxPerChunk {
+			if err := flushChunk(); err != nil {
+				return objectsWritten, objectsVerified, err
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return objectsWritten, objectsVerified, fmt.Errorf("read usage spool: %w", err)
+	}
+	if err := flushChunk(); err != nil {
+		return objectsWritten, objectsVerified, err
+	}
+
+	// Finish and upload run_inventory (final=true in Phase 1 per contract-v3 §C).
+	if _, err := invBuf.WriteString(`],"final":true}`); err != nil {
+		return objectsWritten, objectsVerified, fmt.Errorf("write run_inventory footer: %w", err)
+	}
+	if err := invBuf.Flush(); err != nil {
+		return objectsWritten, objectsVerified, fmt.Errorf("flush run_inventory: %w", err)
+	}
+	invClosed = true
+	if err := invFile.Close(); err != nil {
+		return objectsWritten, objectsVerified, fmt.Errorf("close run_inventory: %w", err)
+	}
+
+	invPath := l1.RunInventoryObjectPath(
+		cfg.hubID, snap.DT, snap.Key.ProjectID, snap.Key.AgentID, snap.Key.RunID,
+		parserVersion, snap.InventorySeq,
+	)
+	written, _, err := WriteFileIfAbsentVerify(ctx, store, invPath, invFilePath, "application/json")
+	if err != nil {
+		return objectsWritten, objectsVerified, err
+	}
+	if written {
+		objectsWritten++
+	} else {
+		objectsVerified++
+	}
+	return objectsWritten, objectsVerified, nil
 }
 
 // reassembleSegments groups segments by (native_relative_path, generation),
@@ -771,35 +941,170 @@ func reassembleSegments(
 	return artifacts, nil
 }
 
-// outputStreamParser parses converter JSONL stdout incrementally via
-// OnStdoutLine without buffering the whole run's output in memory.
-type outputStreamParser struct {
-	harness          string
-	stepsDir         string
-	out              *parsedOutput
-	usageByDedupe    map[string]telemetrycontract.UsageRecordInput
-	sawParsedOffsets bool
-	sawState         bool
-	stepFileCounter  int
-	linesSeen        int
-	onLineHook       func([]byte) error
+type openStepWriter struct {
+	file *os.File
+	buf  *bufio.Writer
 }
 
-func newOutputStreamParser(harness, stepsDir string) *outputStreamParser {
+// outputStreamParser parses converter JSONL stdout incrementally via
+// OnStdoutLine without holding a run's usage records or ATIF steps in memory.
+// Validated usage records are spooled straight to usageSpoolPath while
+// deduplication tracks only a 16-byte truncated SHA-256 per unique dedupe_key.
+type outputStreamParser struct {
+	harness           string
+	stepsDir          string
+	usageSpoolPath    string
+	usageSpoolFile    *os.File
+	usageSpoolWriter  *bufio.Writer
+	out               *parsedOutput
+	seenDedupeKeys    map[[16]byte]struct{}
+	stepWriters       map[string]*openStepWriter
+	stepWriterOrder   []string
+	maxRunMemoryBytes int64
+	maxATIFBytes      int64
+	sawParsedOffsets  bool
+	sawState          bool
+	stepFileCounter   int
+	linesSeen         int
+	closed            bool
+	onLineHook        func([]byte) error
+}
+
+func newOutputStreamParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxATIFBytes int64) (*outputStreamParser, error) {
+	f, err := os.OpenFile(usageSpoolPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create usage spool: %w", err)
+	}
+	if maxATIFBytes <= 0 {
+		maxATIFBytes = maxATIFAccumulationBytes
+	}
 	return &outputStreamParser{
-		harness:  harness,
-		stepsDir: stepsDir,
+		harness:          harness,
+		stepsDir:         stepsDir,
+		usageSpoolPath:   usageSpoolPath,
+		usageSpoolFile:   f,
+		usageSpoolWriter: bufio.NewWriterSize(f, 64*1024),
 		out: &parsedOutput{
-			sessions:      make(map[string]*sessionAccum),
-			sessionErrors: make(map[string]*telemetrycontract.ParseErrorSummary),
+			usageSpoolPath: usageSpoolPath,
+			sessions:       make(map[string]*sessionAccum),
+			sessionErrors:  make(map[string]*telemetrycontract.ParseErrorSummary),
 		},
-		usageByDedupe: make(map[string]telemetrycontract.UsageRecordInput),
+		seenDedupeKeys:    make(map[[16]byte]struct{}),
+		stepWriters:       make(map[string]*openStepWriter, maxOpenStepWriters),
+		maxRunMemoryBytes: maxRunMemoryBytes,
+		maxATIFBytes:      maxATIFBytes,
+	}, nil
+}
+
+func dedupeKeyHash(dedupeKey string) [16]byte {
+	sum := sha256.Sum256([]byte(dedupeKey))
+	var out [16]byte
+	copy(out[:], sum[:16])
+	return out
+}
+
+func (p *outputStreamParser) estimatedMemoryBytes() int64 {
+	return int64(len(p.seenDedupeKeys))*estimatedBytesPerDedupeEntry +
+		int64(len(p.out.sessions))*estimatedBytesPerSessionEntry
+}
+
+func (p *outputStreamParser) checkMemoryBudget(additional int64) error {
+	if p.maxRunMemoryBytes <= 0 {
+		return nil
+	}
+	if p.estimatedMemoryBytes()+additional > p.maxRunMemoryBytes {
+		return fmt.Errorf("per-run memory budget exceeded (%d bytes limit; %d usage records, %d sessions)",
+			p.maxRunMemoryBytes, len(p.seenDedupeKeys), len(p.out.sessions))
+	}
+	return nil
+}
+
+func (p *outputStreamParser) Close() error {
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	var firstErr error
+	if p.usageSpoolWriter != nil {
+		if err := p.usageSpoolWriter.Flush(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		p.usageSpoolWriter = nil
+	}
+	if p.usageSpoolFile != nil {
+		if err := p.usageSpoolFile.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		p.usageSpoolFile = nil
+	}
+	for id, w := range p.stepWriters {
+		if err := w.buf.Flush(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if err := w.file.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		delete(p.stepWriters, id)
+	}
+	p.stepWriterOrder = nil
+	return firstErr
+}
+
+func (p *outputStreamParser) writeStepLine(sessionID, stepsFile string, line []byte) error {
+	w, ok := p.stepWriters[sessionID]
+	if !ok {
+		if len(p.stepWriters) >= maxOpenStepWriters && len(p.stepWriterOrder) > 0 {
+			evictID := p.stepWriterOrder[0]
+			p.stepWriterOrder = p.stepWriterOrder[1:]
+			if ew, exists := p.stepWriters[evictID]; exists {
+				fErr := ew.buf.Flush()
+				cErr := ew.file.Close()
+				delete(p.stepWriters, evictID)
+				if fErr != nil {
+					return fErr
+				}
+				if cErr != nil {
+					return cErr
+				}
+			}
+		}
+		f, err := os.OpenFile(stepsFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
+		w = &openStepWriter{file: f, buf: bufio.NewWriterSize(f, 64*1024)}
+		p.stepWriters[sessionID] = w
+		p.stepWriterOrder = append(p.stepWriterOrder, sessionID)
+	}
+	if _, err := w.buf.Write(line); err != nil {
+		return err
+	}
+	return w.buf.WriteByte('\n')
+}
+
+func (p *outputStreamParser) closeAndRemoveStepWriter(sessionID, stepsFile string) {
+	if w, ok := p.stepWriters[sessionID]; ok {
+		_ = w.buf.Flush()
+		_ = w.file.Close()
+		delete(p.stepWriters, sessionID)
+		for i, id := range p.stepWriterOrder {
+			if id == sessionID {
+				p.stepWriterOrder = append(p.stepWriterOrder[:i], p.stepWriterOrder[i+1:]...)
+				break
+			}
+		}
+	}
+	if stepsFile != "" {
+		_ = os.Remove(stepsFile)
 	}
 }
 
-func (p *outputStreamParser) getSession(sessionID string) *sessionAccum {
+func (p *outputStreamParser) getSession(sessionID string) (*sessionAccum, error) {
 	sa, ok := p.out.sessions[sessionID]
 	if !ok {
+		if err := p.checkMemoryBudget(estimatedBytesPerSessionEntry); err != nil {
+			return nil, err
+		}
 		p.stepFileCounter++
 		sa = &sessionAccum{
 			meta: telemetrycontract.SessionMeta{
@@ -809,7 +1114,7 @@ func (p *outputStreamParser) getSession(sessionID string) *sessionAccum {
 		}
 		p.out.sessions[sessionID] = sa
 	}
-	return sa
+	return sa, nil
 }
 
 func (p *outputStreamParser) recordLineErr(sessionID, errMsg string) {
@@ -872,14 +1177,35 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 			p.recordLineErr(env.SessionID, err.Error())
 			return nil
 		}
-		if existing, dup := p.usageByDedupe[rec.DedupeKey]; dup {
-			p.usageByDedupe[rec.DedupeKey] = mergeUsageRecord(existing, rec)
+		key := dedupeKeyHash(rec.DedupeKey)
+		if _, dup := p.seenDedupeKeys[key]; dup {
+			// Contract-v3 §E: converters guarantee run-wide dedupe_key
+			// uniqueness; duplicates are skipped and counted in stats.
 			p.out.duplicateUsageMerged++
-		} else {
-			p.usageByDedupe[rec.DedupeKey] = rec
+			return nil
 		}
+		if err := p.checkMemoryBudget(estimatedBytesPerDedupeEntry); err != nil {
+			return err
+		}
+		p.seenDedupeKeys[key] = struct{}{}
+		recBytes, err := json.Marshal(rec)
+		if err != nil {
+			return fmt.Errorf("marshal usage_record for spool: %w", err)
+		}
+		if _, err := p.usageSpoolWriter.Write(recBytes); err != nil {
+			return fmt.Errorf("spool usage_record: %w", err)
+		}
+		if err := p.usageSpoolWriter.WriteByte('\n'); err != nil {
+			return fmt.Errorf("spool usage_record newline: %w", err)
+		}
+		p.out.usageRecordCount++
 
 	case "atif_step":
+		if sa, ok := p.out.sessions[env.SessionID]; ok && sa.atifDegraded {
+			// Session already degraded (e.g. exceeded ATIF cap); skip remaining
+			// steps without failing the run or losing Tier A usage records.
+			return nil
+		}
 		prevStepID := 0
 		if sa, ok := p.out.sessions[env.SessionID]; ok {
 			prevStepID = sa.prevStepID
@@ -888,16 +1214,26 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 		if err != nil {
 			p.recordLineErr(env.SessionID, err.Error())
 			if env.SessionID != "" {
-				p.getSession(env.SessionID).droppedStepCount++
+				sa, bErr := p.getSession(env.SessionID)
+				if bErr != nil {
+					return bErr
+				}
+				sa.droppedStepCount++
 			}
+			return nil
+		}
+		sa, err := p.getSession(sessionID)
+		if err != nil {
+			return err
+		}
+		if sa.atifDegraded {
 			return nil
 		}
 		if err := v1_8.ValidateStepJSON(step.Raw); err != nil {
 			p.recordLineErr(sessionID, err.Error())
-			p.getSession(sessionID).droppedStepCount++
+			sa.droppedStepCount++
 			return nil
 		}
-		sa := p.getSession(sessionID)
 		// Harbor ATIF-v1.8 requires sequential step_id starting from 1.
 		if step.StepID != sa.stepCount+1 {
 			p.recordLineErr(sessionID, fmt.Sprintf("atif_step: step_id %d is not sequential (expected %d)", step.StepID, sa.stepCount+1))
@@ -910,11 +1246,16 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 			sa.droppedStepCount++
 			return nil
 		}
-		if sa.stepsBytes+int64(len(compactStep))+1 > maxATIFAccumulationBytes {
-			return fmt.Errorf("session %s exceeded max ATIF accumulation size (%d bytes)",
-				sessionID, maxATIFAccumulationBytes)
+		if sa.stepsBytes+int64(len(compactStep))+1 > p.maxATIFBytes {
+			// Degrade ONLY this session to an index-only entry (atif_object: null)
+			// and keep processing the run's Tier A usage_records and other sessions.
+			p.closeAndRemoveStepWriter(sessionID, sa.stepsFile)
+			sa.atifDegraded = true
+			sa.droppedStepCount++
+			p.recordLineErr(sessionID, fmt.Sprintf("ATIF exceeds %d byte cap", p.maxATIFBytes))
+			return nil
 		}
-		if err := appendLineFile(sa.stepsFile, compactStep); err != nil {
+		if err := p.writeStepLine(sessionID, sa.stepsFile, compactStep); err != nil {
 			return fmt.Errorf("spool ATIF step: %w", err)
 		}
 		sa.stepsBytes += int64(len(compactStep)) + 1
@@ -942,7 +1283,10 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 		if err != nil {
 			return fmt.Errorf("protocol error: invalid session_meta on line %d: %w", p.linesSeen, err)
 		}
-		sa := p.getSession(sm.SessionID)
+		sa, err := p.getSession(sm.SessionID)
+		if err != nil {
+			return err
+		}
 		sa.meta = sm
 		sa.hasMeta = true
 		if cnt, firstErr := extractStatsParseError(sm.Stats); cnt > 0 {
@@ -988,24 +1332,19 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 }
 
 func (p *outputStreamParser) Finalize() (*parsedOutput, error) {
+	if err := p.Close(); err != nil {
+		return nil, fmt.Errorf("flush output spool: %w", err)
+	}
+	// Release the dedupe key set immediately so GC can reclaim its memory
+	// before chunk streaming and ATIF assembly.
+	p.seenDedupeKeys = nil
+
 	if !p.sawParsedOffsets {
 		return nil, errors.New("protocol error: missing required parsed_offsets line")
 	}
 	if !p.sawState {
 		return nil, errors.New("protocol error: missing required state line")
 	}
-
-	records := make([]telemetrycontract.UsageRecordInput, 0, len(p.usageByDedupe))
-	for _, r := range p.usageByDedupe {
-		records = append(records, r)
-	}
-	sort.Slice(records, func(i, j int) bool {
-		if records[i].EventTS != records[j].EventTS {
-			return records[i].EventTS < records[j].EventTS
-		}
-		return records[i].DedupeKey < records[j].DedupeKey
-	})
-	p.out.usageRecords = records
 	return p.out, nil
 }
 
@@ -1042,56 +1381,6 @@ func extractStatsParseError(stats map[string]any) (int, string) {
 	}
 	firstErr, _ := m["first_error"].(string)
 	return count, firstErr
-}
-
-// mergeUsageRecord merges duplicate dedupe_key records within a run using
-// per-channel max (contract v1 §3).
-func mergeUsageRecord(a, b telemetrycontract.UsageRecordInput) telemetrycontract.UsageRecordInput {
-	out := a
-	if b.Calls > out.Calls {
-		out.Calls = b.Calls
-	}
-	out.Input = maxInt64Ptr(out.Input, b.Input)
-	out.Output = maxInt64Ptr(out.Output, b.Output)
-	out.CacheRead = maxInt64Ptr(out.CacheRead, b.CacheRead)
-	out.CacheWrite = maxInt64Ptr(out.CacheWrite, b.CacheWrite)
-	out.CacheWrite1h = maxInt64Ptr(out.CacheWrite1h, b.CacheWrite1h)
-	out.Reasoning = maxInt64Ptr(out.Reasoning, b.Reasoning)
-	out.ReportedCostMicros = maxInt64Ptr(out.ReportedCostMicros, b.ReportedCostMicros)
-	if out.Model == "" {
-		out.Model = b.Model
-		out.ModelSource = b.ModelSource
-	}
-	if out.ServiceTier == "" {
-		out.ServiceTier = b.ServiceTier
-	}
-	if out.NativeRequestIDRaw == "" {
-		out.NativeRequestIDRaw = b.NativeRequestIDRaw
-	}
-	if out.SessionID == "" {
-		out.SessionID = b.SessionID
-	}
-	return out
-}
-
-func maxInt64Ptr(a, b *int64) *int64 {
-	if a == nil && b == nil {
-		return nil
-	}
-	if a == nil {
-		v := *b
-		return &v
-	}
-	if b == nil {
-		v := *a
-		return &v
-	}
-	if *b > *a {
-		v := *b
-		return &v
-	}
-	v := *a
-	return &v
 }
 
 func orderSessions(sessions map[string]*sessionAccum, harness, harnessVersion string) []*sessionAccum {
@@ -1313,22 +1602,6 @@ func compactCanonicalJSON(raw []byte) ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(v)
-}
-
-func appendLineFile(path string, line []byte) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	_, wErr := f.Write(line)
-	if wErr == nil {
-		_, wErr = f.Write([]byte{'\n'})
-	}
-	cErr := f.Close()
-	if wErr != nil {
-		return wErr
-	}
-	return cErr
 }
 
 func createPrivateRunDir(baseWorkDir, runID string) (string, error) {

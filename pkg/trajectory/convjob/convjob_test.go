@@ -521,11 +521,13 @@ func TestConvertJob_SectionD_EndToEnd(t *testing.T) {
 		t.Fatalf("unexpected write order for run-v2:\n%v", v2Writes)
 	}
 
-	// Verify run-v2 usage_records contents (merged max output=55, rid1 hash, stamped v2 dims, deterministic capture_ts).
+	// Verify run-v2 usage_records contents (contract-v3 §E: first-seen kept on
+	// duplicate dedupe_key, duplicate counted in stats; rid1 hash, stamped v2
+	// dims, deterministic capture_ts).
 	usageRaw := gunzipBytes(t, readAllObject(t, loc, v2Writes[0]))
 	usageLines := bytes.Split(bytes.TrimSpace(usageRaw), []byte("\n"))
 	if len(usageLines) != 1 {
-		t.Fatalf("expected 1 merged usage_record row, got %d", len(usageLines))
+		t.Fatalf("expected 1 deduplicated usage_record row, got %d", len(usageLines))
 	}
 	var uRow map[string]any
 	if err := json.Unmarshal(usageLines[0], &uRow); err != nil {
@@ -534,8 +536,8 @@ func TestConvertJob_SectionD_EndToEnd(t *testing.T) {
 	if uRow["hub_id"] != hubID {
 		t.Errorf("hub_id = %v, want %q (untrusted hub_id must be stripped)", uRow["hub_id"], hubID)
 	}
-	if uRow["output"] != float64(55) {
-		t.Errorf("output = %v, want 55 (per-channel max merge)", uRow["output"])
+	if uRow["output"] != float64(40) {
+		t.Errorf("output = %v, want 40 (first-seen kept on duplicate dedupe_key per §E)", uRow["output"])
 	}
 	if uRow["context_input_total"] != float64(300) {
 		t.Errorf("context_input_total = %v, want 300", uRow["context_input_total"])
