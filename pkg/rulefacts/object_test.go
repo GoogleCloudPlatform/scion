@@ -464,6 +464,20 @@ func TestDynErasure_UndeclaredRootStillCompileError(t *testing.T) {
 	assert.Equal(t, "sender is not visible in policy_in (opposite-end rule)", ce.Message)
 }
 
+// TestObject_GetUndeclaredIsAbsent pins R3 design §6: Object.Get on an
+// undeclared name returns (nil, false) directly.
+func TestObject_GetUndeclaredIsAbsent(t *testing.T) {
+	sender := rulefacts.EndObject(rulefacts.ScopePolicyA2A, rulefacts.End{
+		Kind: rulefacts.EndKindAgent,
+		ID:   "agent-1",
+		Slug: "worker-1",
+	})
+
+	v, ok := sender.Get("bogus")
+	assert.False(t, ok)
+	assert.Nil(t, v)
+}
+
 // TestDynErasure_FailsClosedAtRuntime pins O4 (R3 design §1 G1, §6): when an
 // author opts into dyn() or heterogeneous list erasure on a declared root,
 // undeclared or scope-invisible field selects fail closed at runtime with
@@ -477,11 +491,6 @@ func TestDynErasure_FailsClosedAtRuntime(t *testing.T) {
 		ID:   "agent-1",
 		Slug: "worker-1",
 	})
-
-	// Direct unit test: Object.Get on an undeclared name returns (nil, false).
-	v, ok := sender.Get("bogus")
-	assert.False(t, ok)
-	assert.Nil(t, v)
 
 	act := map[string]any{"sender": sender}
 

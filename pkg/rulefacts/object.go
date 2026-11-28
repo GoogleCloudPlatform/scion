@@ -106,7 +106,8 @@ func (o *Object) ObjectTypeName() string {
 
 // ObjectField implements celengine.ObjectValue. Returns the stored value
 // directly without cloning (Object is immutable and CEL does not mutate
-// maps or slices).
+// maps or slices). Returned maps and slices are shared with o, and callers
+// must not mutate them.
 func (o *Object) ObjectField(name string) (any, bool) {
 	if o == nil {
 		return nil, false
