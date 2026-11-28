@@ -433,6 +433,8 @@ func (d *AnalyticsDrainer) runOnce(ctx context.Context, final bool) int {
 			pinned, err = primary.PinHubID(id)
 		}
 		confirmed := err == nil && pinned == id
+		relocated := false
+		var parkedCount int64
 		if err == nil && pinned != id {
 			switch {
 			case d.candidate != id:
@@ -443,8 +445,9 @@ func (d *AnalyticsDrainer) runOnce(ctx context.Context, final bool) int {
 			case d.now().Before(d.candidateSince.Add(analyticsRelocationConfirm)):
 				d.resolveAfter = d.candidateSince.Add(analyticsRelocationConfirm)
 			default:
-				err = primary.recordRelocation(id)
+				parkedCount, err = primary.relocateToHub(id)
 				confirmed = err == nil
+				relocated = err == nil
 			}
 		}
 		switch {
@@ -465,19 +468,21 @@ func (d *AnalyticsDrainer) runOnce(ctx context.Context, final bool) int {
 			d.resolveBackoff, d.resolveAfter = 0, time.Time{}
 			d.candidate, d.candidateSince = "", time.Time{}
 			d.resolved = true
-			if pinned == id {
-				if hubOutbox := d.HubOutbox(); hubOutbox != nil && hubOutbox != primary {
-					_, _ = hubOutbox.PinHubID(id)
+			if hubOutbox := d.HubOutbox(); hubOutbox != nil && hubOutbox != primary {
+				if hubPinned, herr := hubOutbox.PinHubID(id); herr == nil && hubPinned != id {
+					if n, rerr := hubOutbox.relocateToHub(id); rerr != nil {
+						log.Warn("Analytics drainer: relocating Hub outbox from %q to %q failed: %v", hubPinned, id, rerr)
+					} else {
+						parkedCount += n
+					}
 				}
 			}
 			d.hubMu.Lock()
 			d.observedHub = id
-			if pinned == id {
-				d.verifiedHub = id
-			}
+			d.verifiedHub = id
 			d.hubMu.Unlock()
-			if pinned != id {
-				log.Warn("Analytics outbox relocated: pinned hub %q, current hub %q; new usage is refused and provisional lines are held", pinned, id)
+			if relocated {
+				log.Warn("Analytics outbox relocated from hub %q to %q: parked %d pending event(s) and started new reporting period", pinned, id, parkedCount)
 			}
 		}
 	}
@@ -552,7 +557,9 @@ func (d *AnalyticsDrainer) runOnce(ctx context.Context, final bool) int {
 					if sink != nil {
 						hubOutbox.markHubActive()
 						if verified := d.VerifiedHubID(); verified != "" {
-							_, _ = hubOutbox.PinHubID(verified)
+							if hubPinned, perr := hubOutbox.PinHubID(verified); perr == nil && hubPinned != verified {
+								_, _ = hubOutbox.relocateToHub(verified)
+							}
 							finalizeOutbox(hubOutbox, verified)
 						}
 						d.mu.Lock()
@@ -613,7 +620,12 @@ func (d *AnalyticsDrainer) runOnce(ctx context.Context, final bool) int {
 				d.hubBackoff, d.hubRetryAfter = 0, time.Time{}
 				d.mu.Unlock()
 			}
-			if !hubWaiting {
+			// When a hub resolver is configured, wait until the current hub is
+			// verified (or relocation completes and re-pins) before draining the
+			// Hub outbox, so pre-move ready events from an old hub are never
+			// sent to the new hub during the relocation confirmation window.
+			verifiedForHub := d.VerifiedHubID()
+			if !hubWaiting && (d.resolve == nil || verifiedForHub != "") {
 				drainCtx := hubCtx
 				var drainCancel context.CancelFunc
 				if final && hubBudget > 0 {
@@ -624,7 +636,16 @@ func (d *AnalyticsDrainer) runOnce(ctx context.Context, final bool) int {
 					}
 					drainCtx, drainCancel = context.WithTimeout(hubCtx, drainBudget)
 				}
-				hubSent, hubDrainErr = hubOutbox.DrainBatch(drainCtx, d.hubSink.cfg.maxBatchEvents(), d.hubSink.EffectiveMaxBatchBytes(), d.batchSend)
+				if verifiedForHub != "" && hubOutbox.hasParkedForHub(verifiedForHub) {
+					parkSent, parkErr := hubOutbox.drainParkedBatchForHub(drainCtx, verifiedForHub, d.hubSink.cfg.maxBatchEvents(), d.hubSink.EffectiveMaxBatchBytes(), d.batchSend)
+					hubSent += parkSent
+					hubDrainErr = parkErr
+				}
+				if hubDrainErr == nil {
+					activeSent, activeErr := hubOutbox.DrainBatch(drainCtx, d.hubSink.cfg.maxBatchEvents(), d.hubSink.EffectiveMaxBatchBytes(), d.batchSend)
+					hubSent += activeSent
+					hubDrainErr = activeErr
+				}
 				if drainCancel != nil {
 					drainCancel()
 				}
@@ -707,7 +728,18 @@ func (d *AnalyticsDrainer) runOnce(ctx context.Context, final bool) int {
 		waiting := d.now().Before(d.retryAfter)
 		d.mu.Unlock()
 		if !waiting {
-			n, err := d.outbox.Drain(ctx, d.send)
+			var n int
+			var err error
+			if verified := d.VerifiedHubID(); verified != "" && d.outbox.hasParkedForHub(verified) {
+				parkSent, parkErr := d.outbox.drainParkedForHub(ctx, verified, d.send)
+				n += parkSent
+				err = parkErr
+			}
+			if err == nil {
+				activeSent, activeErr := d.outbox.Drain(ctx, d.send)
+				n += activeSent
+				err = activeErr
+			}
 			sent += n
 			d.mu.Lock()
 			if err != nil && ctx.Err() == nil {

@@ -312,6 +312,8 @@ type MeterHealth struct {
 	SupportedSignals     []string   `json:"supportedSignals,omitempty"`
 	AnomalousCount       int64      `json:"anomalousCount"`
 	SchemaDriftDetected  bool       `json:"schemaDriftDetected"`
+	RelocatedUndelivered int64      `json:"relocatedUndelivered"`
+	RelocatedHubCount    int64      `json:"relocatedHubCount"`
 	FinalState           string     `json:"finalState"`
 	UpdatedAt            time.Time  `json:"updatedAt"`
 }
@@ -374,6 +376,8 @@ type UsageMeterHealthUpdate struct {
 	LastSourceActivityAt *time.Time
 	SupportedSignals     []string
 	SchemaDriftDetected  bool
+	RelocatedUndelivered int64
+	RelocatedHubCount    int64
 	FinalState           string
 }
 

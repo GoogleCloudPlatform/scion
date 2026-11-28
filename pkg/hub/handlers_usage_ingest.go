@@ -673,6 +673,15 @@ func buildMeterHealthUpdate(
 		rejectedSeqs = rejectedSeqsFor(mhRunID, mhEpoch)
 	}
 
+	relocUndelivered := req.RelocatedUndelivered
+	if relocUndelivered < 0 {
+		relocUndelivered = 0
+	}
+	relocHubCount := req.RelocatedHubCount
+	if relocHubCount < 0 {
+		relocHubCount = 0
+	}
+
 	return &store.UsageMeterHealthUpdate{
 		AgentID:              agentID,
 		RunID:                mhRunID,
@@ -684,6 +693,8 @@ func buildMeterHealthUpdate(
 		LastSourceActivityAt: lastSourceActivity,
 		SupportedSignals:     append([]string(nil), req.SupportedSignals...),
 		SchemaDriftDetected:  req.SchemaDriftDetected,
+		RelocatedUndelivered: relocUndelivered,
+		RelocatedHubCount:    relocHubCount,
 		FinalState:           req.FinalState,
 	}, nil
 }

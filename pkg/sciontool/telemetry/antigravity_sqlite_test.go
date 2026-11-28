@@ -2949,8 +2949,8 @@ func TestAntigravitySQLiteTailer_OutboxRetryBackoff(t *testing.T) {
 		if _, err := hubOutbox.PinHubID("hub-A"); err != nil {
 			t.Fatalf("PinHubID hub-A: %v", err)
 		}
-		if err := hubOutbox.recordRelocation("hub-B"); err != nil {
-			t.Fatalf("recordRelocation hub-B: %v", err)
+		if err := os.WriteFile(filepath.Join(hubOutbox.Dir(), "relocated"), []byte("hub-B"), 0o600); err != nil {
+			t.Fatalf("write legacy relocated marker: %v", err)
 		}
 
 		now := time.Date(2026, 11, 27, 16, 10, 0, 0, time.UTC)

@@ -425,13 +425,6 @@ func (s *Server) handleAgentTrajectorySegmentsPrepare(w http.ResponseWriter, r *
 	originHubID := strings.TrimSpace(req.OriginHubID)
 	if originHubID == "" {
 		originHubID = hubID
-	} else if originHubID != hubID {
-		// P5 wave 1 has no relocation records (P6). Reject any client-supplied
-		// origin_hub_id other than this Hub's ID so Hub-authored manifests
-		// never carry unverified foreign provenance.
-		writeError(w, http.StatusBadRequest, telemetrycontract.TrajectoryErrInvalidSegment,
-			"origin_hub_id must be empty or match this Hub's ID", nil)
-		return
 	}
 
 	// Check existing segment first so idempotent replays of already-committed
@@ -638,11 +631,35 @@ func validateTrajectoryPrepareRequest(req *telemetrycontract.TrajectorySegmentPr
 	if !isPrintableTrajectoryField(req.SessionID) {
 		return fmt.Errorf("session_id must contain only printable UTF-8 characters")
 	}
-	if len(req.OriginHubID) > trajectoryMetadataFieldMaxLen {
+	if req.OriginHubID != "" {
+		if err := validateTrajectoryOriginHubID(req.OriginHubID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTrajectoryOriginHubID validates a client-supplied origin_hub_id
+// using the same syntax rules as hub IDs (1..128 bytes of [A-Za-z0-9._:-],
+// excluding "." and "..").
+func validateTrajectoryOriginHubID(raw string) error {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return nil
+	}
+	if id != raw {
+		return fmt.Errorf("origin_hub_id must not have leading or trailing whitespace")
+	}
+	if len(id) > trajectoryMetadataFieldMaxLen {
 		return fmt.Errorf("origin_hub_id exceeds maximum length of %d bytes", trajectoryMetadataFieldMaxLen)
 	}
-	if !isPrintableTrajectoryField(req.OriginHubID) {
-		return fmt.Errorf("origin_hub_id must contain only printable UTF-8 characters")
+	if id == "." || id == ".." {
+		return fmt.Errorf("origin_hub_id %q is not permitted", id)
+	}
+	for _, c := range id {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("._:-", c) {
+			return fmt.Errorf("origin_hub_id contains invalid character %q; want [A-Za-z0-9._:-]", c)
+		}
 	}
 	return nil
 }

@@ -216,6 +216,48 @@ func (_u *MeterHealthUpdate) SetNillableSchemaDriftDetected(v *bool) *MeterHealt
 	return _u
 }
 
+// SetRelocatedUndelivered sets the "relocated_undelivered" field.
+func (_u *MeterHealthUpdate) SetRelocatedUndelivered(v int64) *MeterHealthUpdate {
+	_u.mutation.ResetRelocatedUndelivered()
+	_u.mutation.SetRelocatedUndelivered(v)
+	return _u
+}
+
+// SetNillableRelocatedUndelivered sets the "relocated_undelivered" field if the given value is not nil.
+func (_u *MeterHealthUpdate) SetNillableRelocatedUndelivered(v *int64) *MeterHealthUpdate {
+	if v != nil {
+		_u.SetRelocatedUndelivered(*v)
+	}
+	return _u
+}
+
+// AddRelocatedUndelivered adds value to the "relocated_undelivered" field.
+func (_u *MeterHealthUpdate) AddRelocatedUndelivered(v int64) *MeterHealthUpdate {
+	_u.mutation.AddRelocatedUndelivered(v)
+	return _u
+}
+
+// SetRelocatedHubCount sets the "relocated_hub_count" field.
+func (_u *MeterHealthUpdate) SetRelocatedHubCount(v int64) *MeterHealthUpdate {
+	_u.mutation.ResetRelocatedHubCount()
+	_u.mutation.SetRelocatedHubCount(v)
+	return _u
+}
+
+// SetNillableRelocatedHubCount sets the "relocated_hub_count" field if the given value is not nil.
+func (_u *MeterHealthUpdate) SetNillableRelocatedHubCount(v *int64) *MeterHealthUpdate {
+	if v != nil {
+		_u.SetRelocatedHubCount(*v)
+	}
+	return _u
+}
+
+// AddRelocatedHubCount adds value to the "relocated_hub_count" field.
+func (_u *MeterHealthUpdate) AddRelocatedHubCount(v int64) *MeterHealthUpdate {
+	_u.mutation.AddRelocatedHubCount(v)
+	return _u
+}
+
 // SetFinalState sets the "final_state" field.
 func (_u *MeterHealthUpdate) SetFinalState(v string) *MeterHealthUpdate {
 	_u.mutation.SetFinalState(v)
@@ -354,6 +396,18 @@ func (_u *MeterHealthUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	}
 	if value, ok := _u.mutation.SchemaDriftDetected(); ok {
 		_spec.SetField(meterhealth.FieldSchemaDriftDetected, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.RelocatedUndelivered(); ok {
+		_spec.SetField(meterhealth.FieldRelocatedUndelivered, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRelocatedUndelivered(); ok {
+		_spec.AddField(meterhealth.FieldRelocatedUndelivered, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.RelocatedHubCount(); ok {
+		_spec.SetField(meterhealth.FieldRelocatedHubCount, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRelocatedHubCount(); ok {
+		_spec.AddField(meterhealth.FieldRelocatedHubCount, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.FinalState(); ok {
 		_spec.SetField(meterhealth.FieldFinalState, field.TypeString, value)
@@ -567,6 +621,48 @@ func (_u *MeterHealthUpdateOne) SetNillableSchemaDriftDetected(v *bool) *MeterHe
 	return _u
 }
 
+// SetRelocatedUndelivered sets the "relocated_undelivered" field.
+func (_u *MeterHealthUpdateOne) SetRelocatedUndelivered(v int64) *MeterHealthUpdateOne {
+	_u.mutation.ResetRelocatedUndelivered()
+	_u.mutation.SetRelocatedUndelivered(v)
+	return _u
+}
+
+// SetNillableRelocatedUndelivered sets the "relocated_undelivered" field if the given value is not nil.
+func (_u *MeterHealthUpdateOne) SetNillableRelocatedUndelivered(v *int64) *MeterHealthUpdateOne {
+	if v != nil {
+		_u.SetRelocatedUndelivered(*v)
+	}
+	return _u
+}
+
+// AddRelocatedUndelivered adds value to the "relocated_undelivered" field.
+func (_u *MeterHealthUpdateOne) AddRelocatedUndelivered(v int64) *MeterHealthUpdateOne {
+	_u.mutation.AddRelocatedUndelivered(v)
+	return _u
+}
+
+// SetRelocatedHubCount sets the "relocated_hub_count" field.
+func (_u *MeterHealthUpdateOne) SetRelocatedHubCount(v int64) *MeterHealthUpdateOne {
+	_u.mutation.ResetRelocatedHubCount()
+	_u.mutation.SetRelocatedHubCount(v)
+	return _u
+}
+
+// SetNillableRelocatedHubCount sets the "relocated_hub_count" field if the given value is not nil.
+func (_u *MeterHealthUpdateOne) SetNillableRelocatedHubCount(v *int64) *MeterHealthUpdateOne {
+	if v != nil {
+		_u.SetRelocatedHubCount(*v)
+	}
+	return _u
+}
+
+// AddRelocatedHubCount adds value to the "relocated_hub_count" field.
+func (_u *MeterHealthUpdateOne) AddRelocatedHubCount(v int64) *MeterHealthUpdateOne {
+	_u.mutation.AddRelocatedHubCount(v)
+	return _u
+}
+
 // SetFinalState sets the "final_state" field.
 func (_u *MeterHealthUpdateOne) SetFinalState(v string) *MeterHealthUpdateOne {
 	_u.mutation.SetFinalState(v)
@@ -735,6 +831,18 @@ func (_u *MeterHealthUpdateOne) sqlSave(ctx context.Context) (_node *MeterHealth
 	}
 	if value, ok := _u.mutation.SchemaDriftDetected(); ok {
 		_spec.SetField(meterhealth.FieldSchemaDriftDetected, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.RelocatedUndelivered(); ok {
+		_spec.SetField(meterhealth.FieldRelocatedUndelivered, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRelocatedUndelivered(); ok {
+		_spec.AddField(meterhealth.FieldRelocatedUndelivered, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.RelocatedHubCount(); ok {
+		_spec.SetField(meterhealth.FieldRelocatedHubCount, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRelocatedHubCount(); ok {
+		_spec.AddField(meterhealth.FieldRelocatedHubCount, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.FinalState(); ok {
 		_spec.SetField(meterhealth.FieldFinalState, field.TypeString, value)

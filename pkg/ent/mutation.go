@@ -82214,35 +82214,39 @@ func (m *MessagePolicyDecisionMutation) ResetEdge(name string) error {
 // MeterHealthMutation represents an operation that mutates the MeterHealth nodes in the graph.
 type MeterHealthMutation struct {
 	config
-	op                      Op
-	typ                     string
-	id                      *uuid.UUID
-	agent_id                *string
-	run_id                  *string
-	producer_epoch          *string
-	last_receipt_at         *time.Time
-	last_contiguous_seq     *int64
-	addlast_contiguous_seq  *int64
-	max_seq_seen            *int64
-	addmax_seq_seen         *int64
-	missing_ranges          *[]store.SeqRange
-	appendmissing_ranges    []store.SeqRange
-	rejected_count          *int64
-	addrejected_count       *int64
-	rejected_ranges         *[]store.SeqRange
-	appendrejected_ranges   []store.SeqRange
-	last_source_activity_at *time.Time
-	supported_signals       *[]string
-	appendsupported_signals []string
-	anomalous_count         *int64
-	addanomalous_count      *int64
-	schema_drift_detected   *bool
-	final_state             *string
-	updated_at              *time.Time
-	clearedFields           map[string]struct{}
-	done                    bool
-	oldValue                func(context.Context) (*MeterHealth, error)
-	predicates              []predicate.MeterHealth
+	op                       Op
+	typ                      string
+	id                       *uuid.UUID
+	agent_id                 *string
+	run_id                   *string
+	producer_epoch           *string
+	last_receipt_at          *time.Time
+	last_contiguous_seq      *int64
+	addlast_contiguous_seq   *int64
+	max_seq_seen             *int64
+	addmax_seq_seen          *int64
+	missing_ranges           *[]store.SeqRange
+	appendmissing_ranges     []store.SeqRange
+	rejected_count           *int64
+	addrejected_count        *int64
+	rejected_ranges          *[]store.SeqRange
+	appendrejected_ranges    []store.SeqRange
+	last_source_activity_at  *time.Time
+	supported_signals        *[]string
+	appendsupported_signals  []string
+	anomalous_count          *int64
+	addanomalous_count       *int64
+	schema_drift_detected    *bool
+	relocated_undelivered    *int64
+	addrelocated_undelivered *int64
+	relocated_hub_count      *int64
+	addrelocated_hub_count   *int64
+	final_state              *string
+	updated_at               *time.Time
+	clearedFields            map[string]struct{}
+	done                     bool
+	oldValue                 func(context.Context) (*MeterHealth, error)
+	predicates               []predicate.MeterHealth
 }
 
 var _ ent.Mutation = (*MeterHealthMutation)(nil)
@@ -82997,6 +83001,118 @@ func (m *MeterHealthMutation) ResetSchemaDriftDetected() {
 	m.schema_drift_detected = nil
 }
 
+// SetRelocatedUndelivered sets the "relocated_undelivered" field.
+func (m *MeterHealthMutation) SetRelocatedUndelivered(i int64) {
+	m.relocated_undelivered = &i
+	m.addrelocated_undelivered = nil
+}
+
+// RelocatedUndelivered returns the value of the "relocated_undelivered" field in the mutation.
+func (m *MeterHealthMutation) RelocatedUndelivered() (r int64, exists bool) {
+	v := m.relocated_undelivered
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRelocatedUndelivered returns the old "relocated_undelivered" field's value of the MeterHealth entity.
+// If the MeterHealth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MeterHealthMutation) OldRelocatedUndelivered(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRelocatedUndelivered is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRelocatedUndelivered requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRelocatedUndelivered: %w", err)
+	}
+	return oldValue.RelocatedUndelivered, nil
+}
+
+// AddRelocatedUndelivered adds i to the "relocated_undelivered" field.
+func (m *MeterHealthMutation) AddRelocatedUndelivered(i int64) {
+	if m.addrelocated_undelivered != nil {
+		*m.addrelocated_undelivered += i
+	} else {
+		m.addrelocated_undelivered = &i
+	}
+}
+
+// AddedRelocatedUndelivered returns the value that was added to the "relocated_undelivered" field in this mutation.
+func (m *MeterHealthMutation) AddedRelocatedUndelivered() (r int64, exists bool) {
+	v := m.addrelocated_undelivered
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRelocatedUndelivered resets all changes to the "relocated_undelivered" field.
+func (m *MeterHealthMutation) ResetRelocatedUndelivered() {
+	m.relocated_undelivered = nil
+	m.addrelocated_undelivered = nil
+}
+
+// SetRelocatedHubCount sets the "relocated_hub_count" field.
+func (m *MeterHealthMutation) SetRelocatedHubCount(i int64) {
+	m.relocated_hub_count = &i
+	m.addrelocated_hub_count = nil
+}
+
+// RelocatedHubCount returns the value of the "relocated_hub_count" field in the mutation.
+func (m *MeterHealthMutation) RelocatedHubCount() (r int64, exists bool) {
+	v := m.relocated_hub_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRelocatedHubCount returns the old "relocated_hub_count" field's value of the MeterHealth entity.
+// If the MeterHealth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MeterHealthMutation) OldRelocatedHubCount(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRelocatedHubCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRelocatedHubCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRelocatedHubCount: %w", err)
+	}
+	return oldValue.RelocatedHubCount, nil
+}
+
+// AddRelocatedHubCount adds i to the "relocated_hub_count" field.
+func (m *MeterHealthMutation) AddRelocatedHubCount(i int64) {
+	if m.addrelocated_hub_count != nil {
+		*m.addrelocated_hub_count += i
+	} else {
+		m.addrelocated_hub_count = &i
+	}
+}
+
+// AddedRelocatedHubCount returns the value that was added to the "relocated_hub_count" field in this mutation.
+func (m *MeterHealthMutation) AddedRelocatedHubCount() (r int64, exists bool) {
+	v := m.addrelocated_hub_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRelocatedHubCount resets all changes to the "relocated_hub_count" field.
+func (m *MeterHealthMutation) ResetRelocatedHubCount() {
+	m.relocated_hub_count = nil
+	m.addrelocated_hub_count = nil
+}
+
 // SetFinalState sets the "final_state" field.
 func (m *MeterHealthMutation) SetFinalState(s string) {
 	m.final_state = &s
@@ -83103,7 +83219,7 @@ func (m *MeterHealthMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MeterHealthMutation) Fields() []string {
-	fields := make([]string, 0, 15)
+	fields := make([]string, 0, 17)
 	if m.agent_id != nil {
 		fields = append(fields, meterhealth.FieldAgentID)
 	}
@@ -83142,6 +83258,12 @@ func (m *MeterHealthMutation) Fields() []string {
 	}
 	if m.schema_drift_detected != nil {
 		fields = append(fields, meterhealth.FieldSchemaDriftDetected)
+	}
+	if m.relocated_undelivered != nil {
+		fields = append(fields, meterhealth.FieldRelocatedUndelivered)
+	}
+	if m.relocated_hub_count != nil {
+		fields = append(fields, meterhealth.FieldRelocatedHubCount)
 	}
 	if m.final_state != nil {
 		fields = append(fields, meterhealth.FieldFinalState)
@@ -83183,6 +83305,10 @@ func (m *MeterHealthMutation) Field(name string) (ent.Value, bool) {
 		return m.AnomalousCount()
 	case meterhealth.FieldSchemaDriftDetected:
 		return m.SchemaDriftDetected()
+	case meterhealth.FieldRelocatedUndelivered:
+		return m.RelocatedUndelivered()
+	case meterhealth.FieldRelocatedHubCount:
+		return m.RelocatedHubCount()
 	case meterhealth.FieldFinalState:
 		return m.FinalState()
 	case meterhealth.FieldUpdatedAt:
@@ -83222,6 +83348,10 @@ func (m *MeterHealthMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldAnomalousCount(ctx)
 	case meterhealth.FieldSchemaDriftDetected:
 		return m.OldSchemaDriftDetected(ctx)
+	case meterhealth.FieldRelocatedUndelivered:
+		return m.OldRelocatedUndelivered(ctx)
+	case meterhealth.FieldRelocatedHubCount:
+		return m.OldRelocatedHubCount(ctx)
 	case meterhealth.FieldFinalState:
 		return m.OldFinalState(ctx)
 	case meterhealth.FieldUpdatedAt:
@@ -83326,6 +83456,20 @@ func (m *MeterHealthMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetSchemaDriftDetected(v)
 		return nil
+	case meterhealth.FieldRelocatedUndelivered:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRelocatedUndelivered(v)
+		return nil
+	case meterhealth.FieldRelocatedHubCount:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRelocatedHubCount(v)
+		return nil
 	case meterhealth.FieldFinalState:
 		v, ok := value.(string)
 		if !ok {
@@ -83360,6 +83504,12 @@ func (m *MeterHealthMutation) AddedFields() []string {
 	if m.addanomalous_count != nil {
 		fields = append(fields, meterhealth.FieldAnomalousCount)
 	}
+	if m.addrelocated_undelivered != nil {
+		fields = append(fields, meterhealth.FieldRelocatedUndelivered)
+	}
+	if m.addrelocated_hub_count != nil {
+		fields = append(fields, meterhealth.FieldRelocatedHubCount)
+	}
 	return fields
 }
 
@@ -83376,6 +83526,10 @@ func (m *MeterHealthMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedRejectedCount()
 	case meterhealth.FieldAnomalousCount:
 		return m.AddedAnomalousCount()
+	case meterhealth.FieldRelocatedUndelivered:
+		return m.AddedRelocatedUndelivered()
+	case meterhealth.FieldRelocatedHubCount:
+		return m.AddedRelocatedHubCount()
 	}
 	return nil, false
 }
@@ -83412,6 +83566,20 @@ func (m *MeterHealthMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddAnomalousCount(v)
+		return nil
+	case meterhealth.FieldRelocatedUndelivered:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRelocatedUndelivered(v)
+		return nil
+	case meterhealth.FieldRelocatedHubCount:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRelocatedHubCount(v)
 		return nil
 	}
 	return fmt.Errorf("unknown MeterHealth numeric field %s", name)
@@ -83505,6 +83673,12 @@ func (m *MeterHealthMutation) ResetField(name string) error {
 		return nil
 	case meterhealth.FieldSchemaDriftDetected:
 		m.ResetSchemaDriftDetected()
+		return nil
+	case meterhealth.FieldRelocatedUndelivered:
+		m.ResetRelocatedUndelivered()
+		return nil
+	case meterhealth.FieldRelocatedHubCount:
+		m.ResetRelocatedHubCount()
 		return nil
 	case meterhealth.FieldFinalState:
 		m.ResetFinalState()

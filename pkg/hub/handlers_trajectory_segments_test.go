@@ -731,15 +731,23 @@ func TestTrajectorySegments_ProvenanceValidation(t *testing.T) {
 		SessionID:          "sess-harden",
 	}
 
-	// Foreign origin_hub_id, oversize origin_hub_id/session_id, and
-	// non-printable characters are all rejected with 400 invalid_segment.
+	// Malformed or oversize origin_hub_id/session_id and non-printable
+	// characters are all rejected with 400 invalid_segment.
 	for _, tc := range []struct {
 		name   string
 		mutate func(*telemetrycontract.TrajectorySegmentPrepareRequest)
 	}{
 		{
-			name:   "foreign origin_hub_id",
-			mutate: func(r *telemetrycontract.TrajectorySegmentPrepareRequest) { r.OriginHubID = "other-hub" },
+			name:   "slash in origin_hub_id",
+			mutate: func(r *telemetrycontract.TrajectorySegmentPrepareRequest) { r.OriginHubID = "other/hub" },
+		},
+		{
+			name:   "dotdot origin_hub_id",
+			mutate: func(r *telemetrycontract.TrajectorySegmentPrepareRequest) { r.OriginHubID = ".." },
+		},
+		{
+			name:   "leading space in origin_hub_id",
+			mutate: func(r *telemetrycontract.TrajectorySegmentPrepareRequest) { r.OriginHubID = " other-hub" },
 		},
 		{
 			name: "oversize origin_hub_id (10 KiB)",
@@ -769,6 +777,36 @@ func TestTrajectorySegments_ProvenanceValidation(t *testing.T) {
 			assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, rec))
 		})
 	}
+
+	// Well-formed foreign origin_hub_id is accepted (P6.3a R2): object path
+	// stays under this Hub's prefix, while row and manifest stamp origin_hub_id.
+	foreignReq := baseReq
+	foreignReq.NativeRelativePath = ".claude/projects/foreign-origin.jsonl"
+	foreignReq.OriginHubID = "origin-hub-a:prod_1"
+	recForeign := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, foreignReq)
+	require.Equal(t, http.StatusOK, recForeign.Code, recForeign.Body.String())
+	var foreignPrep telemetrycontract.TrajectorySegmentPrepareResponse
+	require.NoError(t, json.Unmarshal(recForeign.Body.Bytes(), &foreignPrep))
+	assert.Contains(t, foreignPrep.ObjectPath, srv.usageLedgerHubID(), "object path must still use current hub prefix")
+
+	putForeign := doTrajectoryAgentPut(t, srv, foreignPrep.Upload.URL, tok, comp, foreignPrep.Upload.Headers)
+	require.Equal(t, http.StatusOK, putForeign.Code, putForeign.Body.String())
+	commitForeign := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsCommitAgentPath(agent.ID), tok,
+		telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: foreignPrep.SegmentID})
+	require.Equal(t, http.StatusOK, commitForeign.Code, commitForeign.Body.String())
+	var foreignCommitResp telemetrycontract.TrajectorySegmentCommitResponse
+	require.NoError(t, json.Unmarshal(commitForeign.Body.Bytes(), &foreignCommitResp))
+
+	rcForeign, _, err := loc.Download(ctx, foreignCommitResp.ManifestPath)
+	require.NoError(t, err)
+	defer func() { _ = rcForeign.Close() }()
+	var foreignManifest telemetrycontract.TrajectorySegmentManifest
+	require.NoError(t, json.NewDecoder(rcForeign).Decode(&foreignManifest))
+	assert.Equal(t, srv.usageLedgerHubID(), foreignManifest.HubID)
+	assert.Equal(t, "origin-hub-a:prod_1", foreignManifest.OriginHubID)
+	assert.Equal(t, "sess-harden", foreignManifest.SessionID)
 
 	// Matching this Hub's ID succeeds and stamps this Hub's ID into the manifest.
 	ownHubReq := baseReq

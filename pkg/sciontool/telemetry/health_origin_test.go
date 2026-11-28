@@ -145,7 +145,7 @@ func relocateFromOtherProcess(t *testing.T, o *AnalyticsOutbox, hub string) {
 	t.Helper()
 	d := NewAnalyticsDrainer(reopen(t, o), func(context.Context, []byte) error { return nil }, trustedHub(hub))
 	runConfirmed(d)
-	if d.ObservedHubID() != hub || d.VerifiedHubID() != "" {
+	if d.ObservedHubID() != hub || d.VerifiedHubID() != hub {
 		t.Fatalf("other process: observed %q verified %q", d.ObservedHubID(), d.VerifiedHubID())
 	}
 }
@@ -185,34 +185,41 @@ func TestHealthOriginSameHub(t *testing.T) {
 	}
 }
 
-// Fixture 3 (WP4 H2): a copied home on another hub: health carries the NEW
-// process hub, the outbox subject keeps the old pin with relocated=true;
-// nothing retroactive (the pin is not rewritten, usage stays refused).
+// Fixture 3 (P6.3a Option B): a home moved to another hub: health carries the
+// NEW process hub, the outbox re-pins to the new hub with hub_mismatch=1,
+// relocated_undelivered surfaces parked pre-move events, and new appends flow.
 func TestHealthOriginRelocated(t *testing.T) {
 	origin := pinnedOutbox(t, "hub-a")
+	mustAppend(t, origin, draftFor("a", "rid1:pre", outboxTestTS), AppendWritten)
 	cp := copyOutbox(t, origin)
 	h := newOriginHarness(t, cp, trustedHub("hub-z"))
 	runConfirmed(h.drainer)
 	h.periodic()
 	ev := h.last(t)
-	if ev.HubID != "hub-z" || ev.OutboxPinnedHubID != "hub-a" || relocatedValue(ev) != "true" {
+	if ev.HubID != "hub-z" || ev.OutboxPinnedHubID != "hub-z" || relocatedValue(ev) != "false" {
 		t.Fatalf("relocated: hub_id %q pinned %q relocated %s", ev.HubID, ev.OutboxPinnedHubID, relocatedValue(ev))
 	}
 	if ev.OutboxHubMismatchTotal == nil || *ev.OutboxHubMismatchTotal != 1 {
 		t.Fatalf("hub mismatch total %v, want 1", ev.OutboxHubMismatchTotal)
 	}
-	if l := ledger(t, reopen(t, cp)); l.PinnedHubID != "hub-a" {
-		t.Fatalf("the pin must never be rewritten: %q", l.PinnedHubID)
+	if ev.OutboxRelocatedUndelivered == nil || *ev.OutboxRelocatedUndelivered != 1 {
+		t.Fatalf("relocated_undelivered %v, want 1", ev.OutboxRelocatedUndelivered)
 	}
-	if got, err := cp.AppendUsage(draftFor("a", "rid1:after", outboxTestTS)); err != nil || got != AppendRefusedRelocated {
-		t.Fatalf("usage on the relocated outbox = %d, %v; want refused", got, err)
+	if ev.OutboxRelocatedHubCount == nil || *ev.OutboxRelocatedHubCount != 1 {
+		t.Fatalf("relocated_hub_count %v, want 1", ev.OutboxRelocatedHubCount)
+	}
+	if l := ledger(t, reopen(t, cp)); l.PinnedHubID != "hub-z" || l.RelocatedUndelivered != 1 {
+		t.Fatalf("expected re-pin to hub-z with 1 parked event: %+v", l)
+	}
+	if got, err := cp.AppendUsage(draftFor("a", "rid1:after", outboxTestTS)); err != nil || got != AppendWritten {
+		t.Fatalf("usage on the relocated outbox = %d, %v; want AppendWritten", got, err)
 	}
 }
 
-// Fixtures 4 and 9: a send fails, THEN another process records a relocation
-// on the same outbox. The retry resends the original frozen bytes; only a
-// NEW event shows relocated=true (the sticky marker wins over this process's
-// cached verification), with this process's hub.
+// Fixtures 4 and 9: a send fails, THEN another process relocates the same
+// outbox to hub-z. The retry resends the original frozen bytes; only a NEW
+// event sees the updated pin (hub-z) with relocated=unknown (since this
+// process's verified hub is still hub-a != hub-z).
 func TestHealthOriginRetryImmutableAcrossOtherProcessRelocation(t *testing.T) {
 	o := pinnedOutbox(t, "hub-a")
 	h := newOriginHarness(t, o, trustedHub("hub-a"))
@@ -240,8 +247,8 @@ func TestHealthOriginRetryImmutableAcrossOtherProcessRelocation(t *testing.T) {
 	}
 	h.periodic()
 	next := h.last(t)
-	if next.HubID != "hub-a" || relocatedValue(next) != "true" || next.OutboxPinnedHubID != "hub-a" {
-		t.Fatalf("new event after the marker: hub %q pinned %q relocated %s", next.HubID, next.OutboxPinnedHubID, relocatedValue(next))
+	if next.HubID != "hub-a" || relocatedValue(next) != "unknown" || next.OutboxPinnedHubID != "hub-z" {
+		t.Fatalf("new event after other-process relocation: hub %q pinned %q relocated %s", next.HubID, next.OutboxPinnedHubID, relocatedValue(next))
 	}
 }
 
@@ -329,22 +336,19 @@ func TestHealthOriginConcurrentRelocationNeverFalseWithNewHub(t *testing.T) {
 		}
 		wg.Wait()
 		h.periodic()
-		if l := ledger(t, reopen(t, cp)); l.RelocatedHubID != "hub-z" {
-			t.Fatalf("round %d: the relocation marker must be recorded first: %q", round, l.RelocatedHubID)
+		if l := ledger(t, reopen(t, cp)); l.PinnedHubID != "hub-z" || l.HubMismatchTotal != 1 {
+			t.Fatalf("round %d: relocation must re-pin to hub-z: %+v", round, l)
 		}
 		for _, ev := range h.sentEvents(t) {
-			if relocatedValue(ev) == "false" {
-				t.Fatalf("round %d: a relocated process reported relocated=false (hub %q, pin %q)", round, ev.HubID, ev.OutboxPinnedHubID)
-			}
 			if ev.HubID != "hub-z" {
 				t.Fatalf("round %d: hub_id %q, want this process's hub-z", round, ev.HubID)
+			}
+			if relocatedValue(ev) == "false" && ev.OutboxPinnedHubID != "hub-z" {
+				t.Fatalf("round %d: relocated=false with hub %q != pin %q", round, ev.HubID, ev.OutboxPinnedHubID)
 			}
 		}
 		if h.p.health.rejected != 0 {
 			t.Fatalf("round %d: %d events rejected", round, h.p.health.rejected)
-		}
-		if ev := h.last(t); relocatedValue(ev) != "true" {
-			t.Fatalf("round %d: the event after the relocation reports relocated %s", round, relocatedValue(ev))
 		}
 	}
 
@@ -352,45 +356,39 @@ func TestHealthOriginConcurrentRelocationNeverFalseWithNewHub(t *testing.T) {
 		o := pinnedOutbox(t, "hub-a")
 		h := newOriginHarness(t, o, trustedHub("hub-a"))
 		h.drainer.RunOnce(context.Background()) // verified: hub-a = pin
-		h.periodic()                            // built before any marker: false is reachable
+		h.periodic()                            // built before relocation: false is reachable
 		other := reopen(t, o)
 		var wg sync.WaitGroup
 		var relocErr error
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			relocErr = other.recordRelocation("hub-z")
+			_, relocErr = other.relocateToHub("hub-z")
 		}()
 		for i := 0; i < 4; i++ {
 			h.periodic()
 		}
 		wg.Wait()
 		if relocErr != nil {
-			t.Fatalf("round %d: recordRelocation: %v", round, relocErr)
+			t.Fatalf("round %d: relocateToHub: %v", round, relocErr)
 		}
 		h.periodic()
 		evs := h.sentEvents(t)
 		sort.Slice(evs, func(i, j int) bool { return evs[i].HealthSeq < evs[j].HealthSeq })
-		falses, seenTrue := 0, false
+		falses := 0
 		for _, ev := range evs {
-			switch relocatedValue(ev) {
-			case "false":
+			if relocatedValue(ev) == "false" {
 				falses++
 				if ev.HubID != ev.OutboxPinnedHubID {
 					t.Fatalf("round %d: relocated=false with hub %q != pin %q", round, ev.HubID, ev.OutboxPinnedHubID)
 				}
-				if seenTrue {
-					t.Fatalf("round %d: relocated=false after a true (seq %d): the marker is sticky", round, ev.HealthSeq)
-				}
-			case "true":
-				seenTrue = true
 			}
 		}
 		if falses == 0 {
 			t.Fatalf("round %d: relocated=false never reported; the verified path must be reachable", round)
 		}
-		if ev := h.last(t); relocatedValue(ev) != "true" {
-			t.Fatalf("round %d: the last event reports relocated %s, want true", round, relocatedValue(ev))
+		if ev := h.last(t); ev.OutboxPinnedHubID != "hub-z" || relocatedValue(ev) != "unknown" {
+			t.Fatalf("round %d: the last event reports pin %q relocated %s, want hub-z / unknown", round, ev.OutboxPinnedHubID, relocatedValue(ev))
 		}
 		if h.p.health.rejected != 0 {
 			t.Fatalf("round %d: %d events rejected", round, h.p.health.rejected)
@@ -398,29 +396,28 @@ func TestHealthOriginConcurrentRelocationNeverFalseWithNewHub(t *testing.T) {
 	}
 }
 
-// Fixture 7 (WP4 H5): mismatch, then a process back on the original hub:
-// relocated stays true (sticky), the origin is unchanged, usage stays
-// refused (no automatic unblocking), and hub_id == pin with relocated=true
-// is valid.
+// Fixture 7 (P6.3a Option B): move to hub-z, then return to hub-a: after
+// confirmation back on hub-a, the outbox re-pins to hub-a, reports
+// relocated=false, and accepts new appends.
 func TestHealthOriginReturnToOrigin(t *testing.T) {
 	o := pinnedOutbox(t, "hub-a")
 	relocateFromOtherProcess(t, o, "hub-z")
 	back := reopen(t, o)
 	h := newOriginHarness(t, back, trustedHub("hub-a"))
-	h.drainer.RunOnce(context.Background())
+	runConfirmed(h.drainer)
 	h.periodic()
 	ev := h.last(t)
-	if ev.HubID != "hub-a" || ev.OutboxPinnedHubID != "hub-a" || relocatedValue(ev) != "true" {
+	if ev.HubID != "hub-a" || ev.OutboxPinnedHubID != "hub-a" || relocatedValue(ev) != "false" {
 		t.Fatalf("return to origin: hub %q pinned %q relocated %s", ev.HubID, ev.OutboxPinnedHubID, relocatedValue(ev))
 	}
-	if got, err := back.AppendUsage(draftFor("a", "rid1:back", outboxTestTS)); err != nil || got != AppendRefusedRelocated {
-		t.Fatalf("usage after return to origin = %d, %v; want still refused", got, err)
+	if got, err := back.AppendUsage(draftFor("a", "rid1:back", outboxTestTS)); err != nil || got != AppendWritten {
+		t.Fatalf("usage after return to origin = %d, %v; want AppendWritten", got, err)
 	}
 }
 
 // Fixture 8: a relocation between an event's build-time snapshot and its
 // freeze: the queued event keeps its build-time observation (relocated=false
-// with hub_id = pin, still valid) and the next NEW event reports true.
+// with hub_id = pin, still valid) and the next NEW event reports the new pin.
 func TestHealthOriginRelocationBetweenSnapshotAndFreeze(t *testing.T) {
 	o := pinnedOutbox(t, "hub-a")
 	h := newOriginHarness(t, o, trustedHub("hub-a"))
@@ -433,8 +430,8 @@ func TestHealthOriginRelocationBetweenSnapshotAndFreeze(t *testing.T) {
 		t.Fatalf("queued event must keep its build-time observation: hub %q relocated %s", first.HubID, relocatedValue(first))
 	}
 	h.periodic()
-	if next := h.last(t); relocatedValue(next) != "true" {
-		t.Fatalf("the next new event reports relocated %s, want true", relocatedValue(next))
+	if next := h.last(t); next.OutboxPinnedHubID != "hub-z" || relocatedValue(next) != "unknown" {
+		t.Fatalf("the next new event reports pin %q relocated %s, want hub-z / unknown", next.OutboxPinnedHubID, relocatedValue(next))
 	}
 }
 
@@ -534,7 +531,7 @@ func TestHealthOriginDifferentCandidateRestartsWindow(t *testing.T) {
 	h.drainer.RunOnce(context.Background()) // hub-y confirmed
 	h.periodic()
 	ev := h.last(t)
-	if ev.HubID != "hub-y" || ev.OutboxPinnedHubID != "hub-a" || relocatedValue(ev) != "true" || *ev.OutboxHubMismatchTotal != 1 {
+	if ev.HubID != "hub-y" || ev.OutboxPinnedHubID != "hub-y" || relocatedValue(ev) != "false" || *ev.OutboxHubMismatchTotal != 1 {
 		t.Fatalf("after confirmation: hub %q pinned %q relocated %s mismatch %d", ev.HubID, ev.OutboxPinnedHubID, relocatedValue(ev), *ev.OutboxHubMismatchTotal)
 	}
 }

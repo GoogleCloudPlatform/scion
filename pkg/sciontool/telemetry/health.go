@@ -569,6 +569,8 @@ func outboxSubject(ledger OutboxLedger, observed, verifiedBefore, verifiedAfter 
 		PinnedHubID:           ledger.PinnedHubID,
 		HubMismatchTotal:      ledger.HubMismatchTotal,
 		RelocatedRefusedTotal: ledger.RelocatedRefusedTotal,
+		RelocatedUndelivered:  ledger.RelocatedUndelivered,
+		RelocatedHubCount:     ledger.RelocatedHubCount,
 	}
 	switch {
 	case ledger.RelocatedHubID != "":
@@ -1053,6 +1055,7 @@ func (h analyticsHandles) hubCounters(now time.Time) (*telemetrycontract.HealthH
 	}
 	pending, retained := ledger.PendingBytes, ledger.RetainedBytes
 	deadTotal, overflowTotal, appendFailedTotal := ledger.DeadLettersTotal, ledger.OverflowTotal, ledger.AppendFailedTotal
+	relocUndelivered, relocHubCount := ledger.RelocatedUndelivered, ledger.RelocatedHubCount
 	held := ledger.Held
 	ha.PendingBytes = &pending
 	ha.RetainedBytes = &retained
@@ -1060,6 +1063,8 @@ func (h analyticsHandles) hubCounters(now time.Time) (*telemetrycontract.HealthH
 	ha.DeadLettersTotal = &deadTotal
 	ha.OverflowTotal = &overflowTotal
 	ha.AppendFailedTotal = &appendFailedTotal
+	ha.RelocatedUndelivered = &relocUndelivered
+	ha.RelocatedHubCount = &relocHubCount
 	if ledger.PendingBytes > 0 && !ledger.OldestPending.IsZero() {
 		age := now.Sub(ledger.OldestPending).Milliseconds()
 		if age < 0 {

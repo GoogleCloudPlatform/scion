@@ -866,8 +866,10 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 		res.RefusedPaths = refused
 	}
 
+	originHubDirty := false
 	if st.OriginHubID == "" && s.cfg.OriginHubID != "" {
 		st.OriginHubID = s.cfg.OriginHubID
+		originHubDirty = true
 	}
 
 	// Run-cap truncation applies only to the capped run. When a new run_id
@@ -905,7 +907,7 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 
 	n := len(disc.Artifacts)
 	completedFullScan := true
-	stateDirty := false
+	stateDirty := originHubDirty
 	if n > 0 {
 		start := 0
 		if st.NextStartPath != "" {

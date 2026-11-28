@@ -386,6 +386,8 @@ func (s *UsageLedgerStore) ingestUsageBatchTx(ctx context.Context, client *ent.C
 			LastSourceActivityAt: mhUpd.LastSourceActivityAt,
 			SupportedSignals:     mhUpd.SupportedSignals,
 			SchemaDriftDetected:  mhUpd.SchemaDriftDetected,
+			RelocatedUndelivered: mhUpd.RelocatedUndelivered,
+			RelocatedHubCount:    mhUpd.RelocatedHubCount,
 			FinalState:           mhUpd.FinalState,
 		}
 		effSignals, effDrift, err := s.upsertMeterHealthTx(ctx, client, mh, anomalousDelta, receivedSeqs, rejectedSeqs)

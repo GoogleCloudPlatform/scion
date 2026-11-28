@@ -40,6 +40,10 @@ const (
 	FieldAnomalousCount = "anomalous_count"
 	// FieldSchemaDriftDetected holds the string denoting the schema_drift_detected field in the database.
 	FieldSchemaDriftDetected = "schema_drift_detected"
+	// FieldRelocatedUndelivered holds the string denoting the relocated_undelivered field in the database.
+	FieldRelocatedUndelivered = "relocated_undelivered"
+	// FieldRelocatedHubCount holds the string denoting the relocated_hub_count field in the database.
+	FieldRelocatedHubCount = "relocated_hub_count"
 	// FieldFinalState holds the string denoting the final_state field in the database.
 	FieldFinalState = "final_state"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
@@ -64,6 +68,8 @@ var Columns = []string{
 	FieldSupportedSignals,
 	FieldAnomalousCount,
 	FieldSchemaDriftDetected,
+	FieldRelocatedUndelivered,
+	FieldRelocatedHubCount,
 	FieldFinalState,
 	FieldUpdatedAt,
 }
@@ -95,6 +101,10 @@ var (
 	DefaultAnomalousCount int64
 	// DefaultSchemaDriftDetected holds the default value on creation for the "schema_drift_detected" field.
 	DefaultSchemaDriftDetected bool
+	// DefaultRelocatedUndelivered holds the default value on creation for the "relocated_undelivered" field.
+	DefaultRelocatedUndelivered int64
+	// DefaultRelocatedHubCount holds the default value on creation for the "relocated_hub_count" field.
+	DefaultRelocatedHubCount int64
 	// DefaultFinalState holds the default value on creation for the "final_state" field.
 	DefaultFinalState string
 	// DefaultUpdatedAt holds the default value on creation for the "updated_at" field.
@@ -161,6 +171,16 @@ func ByAnomalousCount(opts ...sql.OrderTermOption) OrderOption {
 // BySchemaDriftDetected orders the results by the schema_drift_detected field.
 func BySchemaDriftDetected(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSchemaDriftDetected, opts...).ToFunc()
+}
+
+// ByRelocatedUndelivered orders the results by the relocated_undelivered field.
+func ByRelocatedUndelivered(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRelocatedUndelivered, opts...).ToFunc()
+}
+
+// ByRelocatedHubCount orders the results by the relocated_hub_count field.
+func ByRelocatedHubCount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRelocatedHubCount, opts...).ToFunc()
 }
 
 // ByFinalState orders the results by the final_state field.

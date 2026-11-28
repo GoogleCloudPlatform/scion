@@ -105,6 +105,16 @@ func SchemaDriftDetected(v bool) predicate.MeterHealth {
 	return predicate.MeterHealth(sql.FieldEQ(FieldSchemaDriftDetected, v))
 }
 
+// RelocatedUndelivered applies equality check predicate on the "relocated_undelivered" field. It's identical to RelocatedUndeliveredEQ.
+func RelocatedUndelivered(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldEQ(FieldRelocatedUndelivered, v))
+}
+
+// RelocatedHubCount applies equality check predicate on the "relocated_hub_count" field. It's identical to RelocatedHubCountEQ.
+func RelocatedHubCount(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldEQ(FieldRelocatedHubCount, v))
+}
+
 // FinalState applies equality check predicate on the "final_state" field. It's identical to FinalStateEQ.
 func FinalState(v string) predicate.MeterHealth {
 	return predicate.MeterHealth(sql.FieldEQ(FieldFinalState, v))
@@ -598,6 +608,86 @@ func SchemaDriftDetectedEQ(v bool) predicate.MeterHealth {
 // SchemaDriftDetectedNEQ applies the NEQ predicate on the "schema_drift_detected" field.
 func SchemaDriftDetectedNEQ(v bool) predicate.MeterHealth {
 	return predicate.MeterHealth(sql.FieldNEQ(FieldSchemaDriftDetected, v))
+}
+
+// RelocatedUndeliveredEQ applies the EQ predicate on the "relocated_undelivered" field.
+func RelocatedUndeliveredEQ(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldEQ(FieldRelocatedUndelivered, v))
+}
+
+// RelocatedUndeliveredNEQ applies the NEQ predicate on the "relocated_undelivered" field.
+func RelocatedUndeliveredNEQ(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldNEQ(FieldRelocatedUndelivered, v))
+}
+
+// RelocatedUndeliveredIn applies the In predicate on the "relocated_undelivered" field.
+func RelocatedUndeliveredIn(vs ...int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldIn(FieldRelocatedUndelivered, vs...))
+}
+
+// RelocatedUndeliveredNotIn applies the NotIn predicate on the "relocated_undelivered" field.
+func RelocatedUndeliveredNotIn(vs ...int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldNotIn(FieldRelocatedUndelivered, vs...))
+}
+
+// RelocatedUndeliveredGT applies the GT predicate on the "relocated_undelivered" field.
+func RelocatedUndeliveredGT(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldGT(FieldRelocatedUndelivered, v))
+}
+
+// RelocatedUndeliveredGTE applies the GTE predicate on the "relocated_undelivered" field.
+func RelocatedUndeliveredGTE(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldGTE(FieldRelocatedUndelivered, v))
+}
+
+// RelocatedUndeliveredLT applies the LT predicate on the "relocated_undelivered" field.
+func RelocatedUndeliveredLT(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldLT(FieldRelocatedUndelivered, v))
+}
+
+// RelocatedUndeliveredLTE applies the LTE predicate on the "relocated_undelivered" field.
+func RelocatedUndeliveredLTE(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldLTE(FieldRelocatedUndelivered, v))
+}
+
+// RelocatedHubCountEQ applies the EQ predicate on the "relocated_hub_count" field.
+func RelocatedHubCountEQ(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldEQ(FieldRelocatedHubCount, v))
+}
+
+// RelocatedHubCountNEQ applies the NEQ predicate on the "relocated_hub_count" field.
+func RelocatedHubCountNEQ(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldNEQ(FieldRelocatedHubCount, v))
+}
+
+// RelocatedHubCountIn applies the In predicate on the "relocated_hub_count" field.
+func RelocatedHubCountIn(vs ...int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldIn(FieldRelocatedHubCount, vs...))
+}
+
+// RelocatedHubCountNotIn applies the NotIn predicate on the "relocated_hub_count" field.
+func RelocatedHubCountNotIn(vs ...int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldNotIn(FieldRelocatedHubCount, vs...))
+}
+
+// RelocatedHubCountGT applies the GT predicate on the "relocated_hub_count" field.
+func RelocatedHubCountGT(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldGT(FieldRelocatedHubCount, v))
+}
+
+// RelocatedHubCountGTE applies the GTE predicate on the "relocated_hub_count" field.
+func RelocatedHubCountGTE(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldGTE(FieldRelocatedHubCount, v))
+}
+
+// RelocatedHubCountLT applies the LT predicate on the "relocated_hub_count" field.
+func RelocatedHubCountLT(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldLT(FieldRelocatedHubCount, v))
+}
+
+// RelocatedHubCountLTE applies the LTE predicate on the "relocated_hub_count" field.
+func RelocatedHubCountLTE(v int64) predicate.MeterHealth {
+	return predicate.MeterHealth(sql.FieldLTE(FieldRelocatedHubCount, v))
 }
 
 // FinalStateEQ applies the EQ predicate on the "final_state" field.
