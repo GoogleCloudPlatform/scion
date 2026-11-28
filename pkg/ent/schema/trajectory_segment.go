@@ -93,6 +93,9 @@ func (TrajectorySegment) Fields() []ent.Field {
 		field.String("snapshot_method").
 			Optional().
 			Nillable(),
+		field.String("upload_source").
+			NotEmpty().
+			Default("agent"),
 		field.String("object_path").
 			NotEmpty().
 			Immutable(),

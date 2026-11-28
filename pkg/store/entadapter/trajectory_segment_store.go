@@ -88,6 +88,7 @@ func entTrajectorySegmentToStore(row *ent.TrajectorySegment) *store.TrajectorySe
 		ArtifactSize:       artifactSize,
 		ArtifactSHA256:     artifactSHA256,
 		SnapshotMethod:     snapshotMethod,
+		UploadSource:       row.UploadSource,
 		ObjectPath:         row.ObjectPath,
 		ManifestPath:       row.ManifestPath,
 		Status:             row.Status,
@@ -136,6 +137,10 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 	if normStatus == "" {
 		normStatus = telemetrycontract.TrajectoryNormalizeStatusPending
 	}
+	uploadSource := seg.UploadSource
+	if uploadSource == "" {
+		uploadSource = telemetrycontract.TrajectoryUploadSourceAgent
+	}
 
 	reqCharged := max(seg.ByteEnd-seg.ByteStart, seg.CompressedSize)
 	if seg.ChargedBytes > reqCharged {
@@ -167,6 +172,7 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 			trajectorysegment.FieldArtifactSize,
 			trajectorysegment.FieldArtifactSha256,
 			trajectorysegment.FieldSnapshotMethod,
+			trajectorysegment.FieldUploadSource,
 			trajectorysegment.FieldObjectPath,
 			trajectorysegment.FieldManifestPath,
 			trajectorysegment.FieldStatus,
@@ -196,6 +202,7 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 			nullableTrajectoryInt64(seg.ArtifactSize),
 			nullableTrajectoryString(seg.ArtifactSHA256),
 			nullableTrajectoryString(seg.SnapshotMethod),
+			uploadSource,
 			seg.ObjectPath,
 			"",
 			status,
@@ -228,6 +235,7 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 		out := *seg
 		out.ID = id
 		out.ChargedBytes = reqCharged
+		out.UploadSource = uploadSource
 		out.Status = status
 		out.NormalizeStatus = normStatus
 		out.CreatedAt = now
@@ -278,6 +286,7 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 		SetCompressedSha256(seg.CompressedSHA256).
 		SetIncompleteTail(seg.IncompleteTail).
 		SetSessionID(seg.SessionID).
+		SetUploadSource(uploadSource).
 		SetOriginHubID(seg.OriginHubID).
 		SetPrepareExpiresAt(expiresAt)
 	if seg.ArtifactSize != nil {
