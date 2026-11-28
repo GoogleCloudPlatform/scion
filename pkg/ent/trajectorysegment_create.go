@@ -157,6 +157,48 @@ func (_c *TrajectorySegmentCreate) SetNillableSessionID(v *string) *TrajectorySe
 	return _c
 }
 
+// SetArtifactSize sets the "artifact_size" field.
+func (_c *TrajectorySegmentCreate) SetArtifactSize(v int64) *TrajectorySegmentCreate {
+	_c.mutation.SetArtifactSize(v)
+	return _c
+}
+
+// SetNillableArtifactSize sets the "artifact_size" field if the given value is not nil.
+func (_c *TrajectorySegmentCreate) SetNillableArtifactSize(v *int64) *TrajectorySegmentCreate {
+	if v != nil {
+		_c.SetArtifactSize(*v)
+	}
+	return _c
+}
+
+// SetArtifactSha256 sets the "artifact_sha256" field.
+func (_c *TrajectorySegmentCreate) SetArtifactSha256(v string) *TrajectorySegmentCreate {
+	_c.mutation.SetArtifactSha256(v)
+	return _c
+}
+
+// SetNillableArtifactSha256 sets the "artifact_sha256" field if the given value is not nil.
+func (_c *TrajectorySegmentCreate) SetNillableArtifactSha256(v *string) *TrajectorySegmentCreate {
+	if v != nil {
+		_c.SetArtifactSha256(*v)
+	}
+	return _c
+}
+
+// SetSnapshotMethod sets the "snapshot_method" field.
+func (_c *TrajectorySegmentCreate) SetSnapshotMethod(v string) *TrajectorySegmentCreate {
+	_c.mutation.SetSnapshotMethod(v)
+	return _c
+}
+
+// SetNillableSnapshotMethod sets the "snapshot_method" field if the given value is not nil.
+func (_c *TrajectorySegmentCreate) SetNillableSnapshotMethod(v *string) *TrajectorySegmentCreate {
+	if v != nil {
+		_c.SetSnapshotMethod(*v)
+	}
+	return _c
+}
+
 // SetObjectPath sets the "object_path" field.
 func (_c *TrajectorySegmentCreate) SetObjectPath(v string) *TrajectorySegmentCreate {
 	_c.mutation.SetObjectPath(v)
@@ -570,6 +612,18 @@ func (_c *TrajectorySegmentCreate) createSpec() (*TrajectorySegment, *sqlgraph.C
 		_spec.SetField(trajectorysegment.FieldSessionID, field.TypeString, value)
 		_node.SessionID = value
 	}
+	if value, ok := _c.mutation.ArtifactSize(); ok {
+		_spec.SetField(trajectorysegment.FieldArtifactSize, field.TypeInt64, value)
+		_node.ArtifactSize = &value
+	}
+	if value, ok := _c.mutation.ArtifactSha256(); ok {
+		_spec.SetField(trajectorysegment.FieldArtifactSha256, field.TypeString, value)
+		_node.ArtifactSha256 = &value
+	}
+	if value, ok := _c.mutation.SnapshotMethod(); ok {
+		_spec.SetField(trajectorysegment.FieldSnapshotMethod, field.TypeString, value)
+		_node.SnapshotMethod = &value
+	}
 	if value, ok := _c.mutation.ObjectPath(); ok {
 		_spec.SetField(trajectorysegment.FieldObjectPath, field.TypeString, value)
 		_node.ObjectPath = value
@@ -773,6 +827,66 @@ func (u *TrajectorySegmentUpsert) UpdateSessionID() *TrajectorySegmentUpsert {
 // ClearSessionID clears the value of the "session_id" field.
 func (u *TrajectorySegmentUpsert) ClearSessionID() *TrajectorySegmentUpsert {
 	u.SetNull(trajectorysegment.FieldSessionID)
+	return u
+}
+
+// SetArtifactSize sets the "artifact_size" field.
+func (u *TrajectorySegmentUpsert) SetArtifactSize(v int64) *TrajectorySegmentUpsert {
+	u.Set(trajectorysegment.FieldArtifactSize, v)
+	return u
+}
+
+// UpdateArtifactSize sets the "artifact_size" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsert) UpdateArtifactSize() *TrajectorySegmentUpsert {
+	u.SetExcluded(trajectorysegment.FieldArtifactSize)
+	return u
+}
+
+// AddArtifactSize adds v to the "artifact_size" field.
+func (u *TrajectorySegmentUpsert) AddArtifactSize(v int64) *TrajectorySegmentUpsert {
+	u.Add(trajectorysegment.FieldArtifactSize, v)
+	return u
+}
+
+// ClearArtifactSize clears the value of the "artifact_size" field.
+func (u *TrajectorySegmentUpsert) ClearArtifactSize() *TrajectorySegmentUpsert {
+	u.SetNull(trajectorysegment.FieldArtifactSize)
+	return u
+}
+
+// SetArtifactSha256 sets the "artifact_sha256" field.
+func (u *TrajectorySegmentUpsert) SetArtifactSha256(v string) *TrajectorySegmentUpsert {
+	u.Set(trajectorysegment.FieldArtifactSha256, v)
+	return u
+}
+
+// UpdateArtifactSha256 sets the "artifact_sha256" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsert) UpdateArtifactSha256() *TrajectorySegmentUpsert {
+	u.SetExcluded(trajectorysegment.FieldArtifactSha256)
+	return u
+}
+
+// ClearArtifactSha256 clears the value of the "artifact_sha256" field.
+func (u *TrajectorySegmentUpsert) ClearArtifactSha256() *TrajectorySegmentUpsert {
+	u.SetNull(trajectorysegment.FieldArtifactSha256)
+	return u
+}
+
+// SetSnapshotMethod sets the "snapshot_method" field.
+func (u *TrajectorySegmentUpsert) SetSnapshotMethod(v string) *TrajectorySegmentUpsert {
+	u.Set(trajectorysegment.FieldSnapshotMethod, v)
+	return u
+}
+
+// UpdateSnapshotMethod sets the "snapshot_method" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsert) UpdateSnapshotMethod() *TrajectorySegmentUpsert {
+	u.SetExcluded(trajectorysegment.FieldSnapshotMethod)
+	return u
+}
+
+// ClearSnapshotMethod clears the value of the "snapshot_method" field.
+func (u *TrajectorySegmentUpsert) ClearSnapshotMethod() *TrajectorySegmentUpsert {
+	u.SetNull(trajectorysegment.FieldSnapshotMethod)
 	return u
 }
 
@@ -1073,6 +1187,76 @@ func (u *TrajectorySegmentUpsertOne) UpdateSessionID() *TrajectorySegmentUpsertO
 func (u *TrajectorySegmentUpsertOne) ClearSessionID() *TrajectorySegmentUpsertOne {
 	return u.Update(func(s *TrajectorySegmentUpsert) {
 		s.ClearSessionID()
+	})
+}
+
+// SetArtifactSize sets the "artifact_size" field.
+func (u *TrajectorySegmentUpsertOne) SetArtifactSize(v int64) *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.SetArtifactSize(v)
+	})
+}
+
+// AddArtifactSize adds v to the "artifact_size" field.
+func (u *TrajectorySegmentUpsertOne) AddArtifactSize(v int64) *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.AddArtifactSize(v)
+	})
+}
+
+// UpdateArtifactSize sets the "artifact_size" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsertOne) UpdateArtifactSize() *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.UpdateArtifactSize()
+	})
+}
+
+// ClearArtifactSize clears the value of the "artifact_size" field.
+func (u *TrajectorySegmentUpsertOne) ClearArtifactSize() *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.ClearArtifactSize()
+	})
+}
+
+// SetArtifactSha256 sets the "artifact_sha256" field.
+func (u *TrajectorySegmentUpsertOne) SetArtifactSha256(v string) *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.SetArtifactSha256(v)
+	})
+}
+
+// UpdateArtifactSha256 sets the "artifact_sha256" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsertOne) UpdateArtifactSha256() *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.UpdateArtifactSha256()
+	})
+}
+
+// ClearArtifactSha256 clears the value of the "artifact_sha256" field.
+func (u *TrajectorySegmentUpsertOne) ClearArtifactSha256() *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.ClearArtifactSha256()
+	})
+}
+
+// SetSnapshotMethod sets the "snapshot_method" field.
+func (u *TrajectorySegmentUpsertOne) SetSnapshotMethod(v string) *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.SetSnapshotMethod(v)
+	})
+}
+
+// UpdateSnapshotMethod sets the "snapshot_method" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsertOne) UpdateSnapshotMethod() *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.UpdateSnapshotMethod()
+	})
+}
+
+// ClearSnapshotMethod clears the value of the "snapshot_method" field.
+func (u *TrajectorySegmentUpsertOne) ClearSnapshotMethod() *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.ClearSnapshotMethod()
 	})
 }
 
@@ -1552,6 +1736,76 @@ func (u *TrajectorySegmentUpsertBulk) UpdateSessionID() *TrajectorySegmentUpsert
 func (u *TrajectorySegmentUpsertBulk) ClearSessionID() *TrajectorySegmentUpsertBulk {
 	return u.Update(func(s *TrajectorySegmentUpsert) {
 		s.ClearSessionID()
+	})
+}
+
+// SetArtifactSize sets the "artifact_size" field.
+func (u *TrajectorySegmentUpsertBulk) SetArtifactSize(v int64) *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.SetArtifactSize(v)
+	})
+}
+
+// AddArtifactSize adds v to the "artifact_size" field.
+func (u *TrajectorySegmentUpsertBulk) AddArtifactSize(v int64) *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.AddArtifactSize(v)
+	})
+}
+
+// UpdateArtifactSize sets the "artifact_size" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsertBulk) UpdateArtifactSize() *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.UpdateArtifactSize()
+	})
+}
+
+// ClearArtifactSize clears the value of the "artifact_size" field.
+func (u *TrajectorySegmentUpsertBulk) ClearArtifactSize() *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.ClearArtifactSize()
+	})
+}
+
+// SetArtifactSha256 sets the "artifact_sha256" field.
+func (u *TrajectorySegmentUpsertBulk) SetArtifactSha256(v string) *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.SetArtifactSha256(v)
+	})
+}
+
+// UpdateArtifactSha256 sets the "artifact_sha256" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsertBulk) UpdateArtifactSha256() *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.UpdateArtifactSha256()
+	})
+}
+
+// ClearArtifactSha256 clears the value of the "artifact_sha256" field.
+func (u *TrajectorySegmentUpsertBulk) ClearArtifactSha256() *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.ClearArtifactSha256()
+	})
+}
+
+// SetSnapshotMethod sets the "snapshot_method" field.
+func (u *TrajectorySegmentUpsertBulk) SetSnapshotMethod(v string) *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.SetSnapshotMethod(v)
+	})
+}
+
+// UpdateSnapshotMethod sets the "snapshot_method" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsertBulk) UpdateSnapshotMethod() *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.UpdateSnapshotMethod()
+	})
+}
+
+// ClearSnapshotMethod clears the value of the "snapshot_method" field.
+func (u *TrajectorySegmentUpsertBulk) ClearSnapshotMethod() *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.ClearSnapshotMethod()
 	})
 }
 

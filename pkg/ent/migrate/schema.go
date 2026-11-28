@@ -4395,6 +4395,9 @@ var (
 		{Name: "compressed_sha256", Type: field.TypeString},
 		{Name: "incomplete_tail", Type: field.TypeBool, Default: false},
 		{Name: "session_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "artifact_size", Type: field.TypeInt64, Nullable: true},
+		{Name: "artifact_sha256", Type: field.TypeString, Nullable: true},
+		{Name: "snapshot_method", Type: field.TypeString, Nullable: true},
 		{Name: "object_path", Type: field.TypeString},
 		{Name: "manifest_path", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "status", Type: field.TypeString, Default: "pending"},
@@ -4422,7 +4425,7 @@ var (
 			{
 				Name:    "trajectorysegment_agent_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{TrajectorySegmentsColumns[4], TrajectorySegmentsColumns[22]},
+				Columns: []*schema.Column{TrajectorySegmentsColumns[4], TrajectorySegmentsColumns[25]},
 			},
 		},
 	}

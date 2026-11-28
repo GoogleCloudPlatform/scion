@@ -1598,3 +1598,197 @@ func TestTrajectorySegments_GCSConditionalCommitSucceedsFirstAttempt(t *testing.
 	mu.Unlock()
 	assert.Equal(t, 2, objCount, "expected both raw segment and commit manifest objects in fake GCS")
 }
+
+func TestTrajectorySegments_SnapshotAndExportValidation(t *testing.T) {
+	srv, _, loc, _, agent, tok := setupTrajectorySegmentFixture(t)
+	ctx := context.Background()
+
+	raw := []byte("SQLite format 3\x00snapshot-payload-bytes")
+	comp, rawSHA, compSHA := gzipAndHash(t, raw)
+	artSize := int64(len(raw))
+
+	validSnap := telemetrycontract.TrajectorySegmentPrepareRequest{
+		Harness:            "antigravity",
+		NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-1.db",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindSnapshot,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            artSize,
+		RawSHA256:          rawSHA,
+		CompressedSize:     int64(len(comp)),
+		CompressedSHA256:   compSHA,
+		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+		ArtifactSize:       &artSize,
+		ArtifactSHA256:     rawSHA,
+		SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+	}
+
+	// 1. Valid snapshot prepare -> PUT -> commit stamps artifact_size, artifact_sha256,
+	// artifact_kind, and snapshot_method into the manifest (schema_version stays "1").
+	prepRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, validSnap)
+	require.Equal(t, http.StatusOK, prepRec.Code, prepRec.Body.String())
+	var prepResp telemetrycontract.TrajectorySegmentPrepareResponse
+	require.NoError(t, json.Unmarshal(prepRec.Body.Bytes(), &prepResp))
+	require.NotNil(t, prepResp.Upload)
+
+	putRec := doTrajectoryAgentPut(t, srv, prepResp.Upload.URL, tok, comp, prepResp.Upload.Headers)
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	commitRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsCommitAgentPath(agent.ID), tok,
+		telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: prepResp.SegmentID})
+	require.Equal(t, http.StatusOK, commitRec.Code, commitRec.Body.String())
+	var commitResp telemetrycontract.TrajectorySegmentCommitResponse
+	require.NoError(t, json.Unmarshal(commitRec.Body.Bytes(), &commitResp))
+
+	mrc, _, err := loc.Download(ctx, commitResp.ManifestPath)
+	require.NoError(t, err)
+	defer func() { _ = mrc.Close() }()
+	var manifest telemetrycontract.TrajectorySegmentManifest
+	require.NoError(t, json.NewDecoder(mrc).Decode(&manifest))
+	assert.Equal(t, "1", manifest.SchemaVersion)
+	assert.Equal(t, telemetrycontract.TrajectoryArtifactKindSnapshot, manifest.ArtifactKind)
+	require.NotNil(t, manifest.ArtifactSize)
+	assert.Equal(t, artSize, *manifest.ArtifactSize)
+	assert.Equal(t, rawSHA, manifest.ArtifactSHA256)
+	assert.Equal(t, telemetrycontract.TrajectorySnapshotMethodVacuumInto, manifest.SnapshotMethod)
+
+	// 2. Valid antigravity brain jsonl_append and opencode snapshot prepare succeed.
+	brainReq := telemetrycontract.TrajectorySegmentPrepareRequest{
+		Harness:            "antigravity",
+		NativeRelativePath: ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            artSize,
+		RawSHA256:          rawSHA,
+		CompressedSize:     int64(len(comp)),
+		CompressedSHA256:   compSHA,
+		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+	}
+	brainRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, brainReq)
+	require.Equal(t, http.StatusOK, brainRec.Code, brainRec.Body.String())
+
+	ocReq := validSnap
+	ocReq.Harness = "opencode"
+	ocReq.NativeRelativePath = ".local/share/opencode/opencode.db"
+	ocRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, ocReq)
+	require.Equal(t, http.StatusOK, ocRec.Code, ocRec.Body.String())
+
+	// 3. Invalid requests all rejected with 400 invalid_segment.
+	zeroSize := int64(0)
+	smallSize := artSize - 1
+	invalidCases := []struct {
+		name string
+		req  telemetrycontract.TrajectorySegmentPrepareRequest
+	}{
+		{
+			name: "snapshot missing artifact_size",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := validSnap
+				r.ArtifactSize = nil
+				return r
+			}(),
+		},
+		{
+			name: "snapshot zero artifact_size",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := validSnap
+				r.ArtifactSize = &zeroSize
+				return r
+			}(),
+		},
+		{
+			name: "snapshot byte_end exceeds artifact_size",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := validSnap
+				r.ArtifactSize = &smallSize
+				return r
+			}(),
+		},
+		{
+			name: "snapshot missing artifact_sha256",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := validSnap
+				r.ArtifactSHA256 = ""
+				return r
+			}(),
+		},
+		{
+			name: "snapshot incomplete_tail true",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := validSnap
+				r.IncompleteTail = true
+				return r
+			}(),
+		},
+		{
+			name: "snapshot unsupported snapshot_method",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := validSnap
+				r.SnapshotMethod = "bogus"
+				return r
+			}(),
+		},
+		{
+			name: "jsonl_append with artifact_size rejected",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := brainReq
+				r.ArtifactSize = &artSize
+				return r
+			}(),
+		},
+		{
+			name: "jsonl_append with artifact_sha256 rejected",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := brainReq
+				r.ArtifactSHA256 = rawSHA
+				return r
+			}(),
+		},
+		{
+			name: "jsonl_append with snapshot_method rejected",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := brainReq
+				r.SnapshotMethod = telemetrycontract.TrajectorySnapshotMethodVacuumInto
+				return r
+			}(),
+		},
+		{
+			name: "kind/rule mismatch: snapshot on brain jsonl",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := validSnap
+				r.NativeRelativePath = brainReq.NativeRelativePath
+				return r
+			}(),
+		},
+		{
+			name: "kind/rule mismatch: jsonl_append on conversations db",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := brainReq
+				r.NativeRelativePath = validSnap.NativeRelativePath
+				return r
+			}(),
+		},
+		{
+			name: "opencode non-matching db name rejected",
+			req: func() telemetrycontract.TrajectorySegmentPrepareRequest {
+				r := ocReq
+				r.NativeRelativePath = ".local/share/opencode/other.db"
+				return r
+			}(),
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+				telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, tc.req)
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, rec))
+		})
+	}
+}

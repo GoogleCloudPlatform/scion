@@ -47,6 +47,12 @@ const (
 	FieldIncompleteTail = "incomplete_tail"
 	// FieldSessionID holds the string denoting the session_id field in the database.
 	FieldSessionID = "session_id"
+	// FieldArtifactSize holds the string denoting the artifact_size field in the database.
+	FieldArtifactSize = "artifact_size"
+	// FieldArtifactSha256 holds the string denoting the artifact_sha256 field in the database.
+	FieldArtifactSha256 = "artifact_sha256"
+	// FieldSnapshotMethod holds the string denoting the snapshot_method field in the database.
+	FieldSnapshotMethod = "snapshot_method"
 	// FieldObjectPath holds the string denoting the object_path field in the database.
 	FieldObjectPath = "object_path"
 	// FieldManifestPath holds the string denoting the manifest_path field in the database.
@@ -85,6 +91,9 @@ var Columns = []string{
 	FieldCompressedSha256,
 	FieldIncompleteTail,
 	FieldSessionID,
+	FieldArtifactSize,
+	FieldArtifactSha256,
+	FieldSnapshotMethod,
 	FieldObjectPath,
 	FieldManifestPath,
 	FieldStatus,
@@ -250,6 +259,21 @@ func ByIncompleteTail(opts ...sql.OrderTermOption) OrderOption {
 // BySessionID orders the results by the session_id field.
 func BySessionID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSessionID, opts...).ToFunc()
+}
+
+// ByArtifactSize orders the results by the artifact_size field.
+func ByArtifactSize(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldArtifactSize, opts...).ToFunc()
+}
+
+// ByArtifactSha256 orders the results by the artifact_sha256 field.
+func ByArtifactSha256(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldArtifactSha256, opts...).ToFunc()
+}
+
+// BySnapshotMethod orders the results by the snapshot_method field.
+func BySnapshotMethod(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSnapshotMethod, opts...).ToFunc()
 }
 
 // ByObjectPath orders the results by the object_path field.

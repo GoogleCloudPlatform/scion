@@ -443,7 +443,11 @@ func (s *Server) handleAgentTrajectorySegmentsPrepare(w http.ResponseWriter, r *
 		return
 	}
 	if existing != nil && existing.Status == telemetrycontract.TrajectorySegmentStatusCommitted {
-		if existing.RawSHA256 == req.RawSHA256 && existing.ByteEnd == req.ByteEnd {
+		if existing.RawSHA256 == req.RawSHA256 &&
+			existing.ByteEnd == req.ByteEnd &&
+			equalOptionalInt64(existing.ArtifactSize, req.ArtifactSize) &&
+			existing.ArtifactSHA256 == req.ArtifactSHA256 &&
+			existing.SnapshotMethod == req.SnapshotMethod {
 			writeJSON(w, http.StatusOK, telemetrycontract.TrajectorySegmentPrepareResponse{
 				SegmentID:  existing.ID,
 				State:      telemetrycontract.TrajectorySegmentStateCommitted,
@@ -457,19 +461,22 @@ func (s *Server) handleAgentTrajectorySegmentsPrepare(w http.ResponseWriter, r *
 	}
 
 	// If a pending row already exists and the re-prepare changes content
-	// (hashes, compressed_size, byte_end, or incomplete_tail), verify no object
-	// has been uploaded at the immutable ObjectPath yet. Once an object exists
-	// at ObjectPath, it can never be overwritten or committed with different
-	// content, and refreshing the pending row to smaller values would shrink its
-	// apparent size while leaving the uploaded object behind. Same-content
-	// re-prepares (e.g. lost-ACK replays) remain idempotent, and probes that
-	// prepared without uploading can still refresh freely.
+	// (hashes, compressed_size, byte_end, incomplete_tail, or snapshot metadata),
+	// verify no object has been uploaded at the immutable ObjectPath yet. Once an
+	// object exists at ObjectPath, it can never be overwritten or committed with
+	// different content, and refreshing the pending row to smaller values would
+	// shrink its apparent size while leaving the uploaded object behind.
+	// Same-content re-prepares (e.g. lost-ACK replays) remain idempotent, and
+	// probes that prepared without uploading can still refresh freely.
 	if existing != nil && existing.Status == telemetrycontract.TrajectorySegmentStatusPending {
 		contentChanged := existing.RawSHA256 != req.RawSHA256 ||
 			existing.CompressedSHA256 != req.CompressedSHA256 ||
 			existing.CompressedSize != req.CompressedSize ||
 			existing.ByteEnd != req.ByteEnd ||
-			existing.IncompleteTail != req.IncompleteTail
+			existing.IncompleteTail != req.IncompleteTail ||
+			!equalOptionalInt64(existing.ArtifactSize, req.ArtifactSize) ||
+			existing.ArtifactSHA256 != req.ArtifactSHA256 ||
+			existing.SnapshotMethod != req.SnapshotMethod
 		if contentChanged {
 			exists, existsErr := stor.Exists(ctx, existing.ObjectPath)
 			if existsErr != nil {
@@ -551,6 +558,9 @@ func (s *Server) handleAgentTrajectorySegmentsPrepare(w http.ResponseWriter, r *
 		CompressedSHA256:   req.CompressedSHA256,
 		IncompleteTail:     req.IncompleteTail,
 		SessionID:          req.SessionID,
+		ArtifactSize:       copyOptionalInt64(req.ArtifactSize),
+		ArtifactSHA256:     req.ArtifactSHA256,
+		SnapshotMethod:     req.SnapshotMethod,
 		ObjectPath:         objectPath,
 		Status:             telemetrycontract.TrajectorySegmentStatusPending,
 		NormalizeStatus:    telemetrycontract.TrajectoryNormalizeStatusPending,
@@ -593,14 +603,12 @@ func (s *Server) handleAgentTrajectorySegmentsPrepare(w http.ResponseWriter, r *
 }
 
 func validateTrajectoryPrepareRequest(req *telemetrycontract.TrajectorySegmentPrepareRequest) error {
-	if req.Harness != "claude" {
-		return fmt.Errorf("unsupported harness %q", req.Harness)
-	}
-	if err := telemetrycontract.ValidateTrajectoryRelativePath(req.Harness, req.NativeRelativePath); err != nil {
+	rule, err := telemetrycontract.MatchTrajectoryArtifactRule(req.Harness, req.NativeRelativePath)
+	if err != nil {
 		return err
 	}
-	if req.ArtifactKind != telemetrycontract.TrajectoryArtifactKindJSONLAppend {
-		return fmt.Errorf("unsupported artifact_kind %q", req.ArtifactKind)
+	if req.ArtifactKind != rule.Kind {
+		return fmt.Errorf("artifact_kind %q does not match rule kind %q", req.ArtifactKind, rule.Kind)
 	}
 	if req.ContentEncoding != telemetrycontract.TrajectoryContentEncodingGzip {
 		return fmt.Errorf("unsupported content_encoding %q", req.ContentEncoding)
@@ -610,6 +618,42 @@ func validateTrajectoryPrepareRequest(req *telemetrycontract.TrajectorySegmentPr
 	}
 	if req.ByteStart < 0 || req.ByteEnd <= req.ByteStart {
 		return fmt.Errorf("invalid byte range [%d, %d)", req.ByteStart, req.ByteEnd)
+	}
+	switch req.ArtifactKind {
+	case telemetrycontract.TrajectoryArtifactKindJSONLAppend:
+		if req.ArtifactSize != nil {
+			return fmt.Errorf("artifact_size is not allowed for artifact_kind %q", req.ArtifactKind)
+		}
+		if req.ArtifactSHA256 != "" {
+			return fmt.Errorf("artifact_sha256 is not allowed for artifact_kind %q", req.ArtifactKind)
+		}
+		if req.SnapshotMethod != "" {
+			return fmt.Errorf("snapshot_method is not allowed for artifact_kind %q", req.ArtifactKind)
+		}
+	case telemetrycontract.TrajectoryArtifactKindSnapshot, telemetrycontract.TrajectoryArtifactKindExport:
+		if req.ArtifactSize == nil || *req.ArtifactSize <= 0 {
+			return fmt.Errorf("artifact_size must be positive for artifact_kind %q", req.ArtifactKind)
+		}
+		if req.ByteEnd > *req.ArtifactSize {
+			return fmt.Errorf("byte_end %d exceeds artifact_size %d", req.ByteEnd, *req.ArtifactSize)
+		}
+		if !isValidHexSHA256(req.ArtifactSHA256) {
+			return fmt.Errorf("artifact_sha256 must be a 64-character lowercase hex digest")
+		}
+		if req.IncompleteTail {
+			return fmt.Errorf("incomplete_tail must be false for artifact_kind %q", req.ArtifactKind)
+		}
+		if req.ArtifactKind == telemetrycontract.TrajectoryArtifactKindSnapshot {
+			if req.SnapshotMethod != "" &&
+				req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodVacuumInto &&
+				req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodRawCopy {
+				return fmt.Errorf("unsupported snapshot_method %q", req.SnapshotMethod)
+			}
+		} else if req.SnapshotMethod != "" {
+			return fmt.Errorf("snapshot_method is not allowed for artifact_kind %q", req.ArtifactKind)
+		}
+	default:
+		return fmt.Errorf("unsupported artifact_kind %q", req.ArtifactKind)
 	}
 	if req.CompressedSize <= 0 {
 		return fmt.Errorf("compressed_size must be positive")
@@ -1146,6 +1190,9 @@ func (s *Server) handleAgentTrajectorySegmentsCommit(w http.ResponseWriter, r *h
 		CompressedSHA256: seg.CompressedSHA256,
 		IncompleteTail:   seg.IncompleteTail,
 		SessionID:        seg.SessionID,
+		ArtifactSize:     copyOptionalInt64(seg.ArtifactSize),
+		ArtifactSHA256:   seg.ArtifactSHA256,
+		SnapshotMethod:   seg.SnapshotMethod,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrTrajectorySegmentConflict) {
@@ -1260,6 +1307,9 @@ func buildTrajectorySegmentManifestJSON(seg *store.TrajectorySegment, attr *stor
 		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
 		IncompleteTail:     seg.IncompleteTail,
 		SessionID:          seg.SessionID,
+		ArtifactSize:       copyOptionalInt64(seg.ArtifactSize),
+		ArtifactSHA256:     seg.ArtifactSHA256,
+		SnapshotMethod:     seg.SnapshotMethod,
 		ObjectPath:         seg.ObjectPath,
 		CommittedAt:        committedAt.UTC().Format(time.RFC3339),
 	}
@@ -1270,6 +1320,24 @@ func buildTrajectorySegmentManifestJSON(seg *store.TrajectorySegment, attr *stor
 	digest := sha256.Sum256(canonical)
 	m.ManifestDigest = hex.EncodeToString(digest[:])
 	return json.Marshal(m)
+}
+
+func copyOptionalInt64(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
+func equalOptionalInt64(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
 
 func verifyExistingTrajectoryManifest(ctx context.Context, stor storage.Storage, manifestPath string, seg *store.TrajectorySegment, attr *store.RunAttribution) (time.Time, error) {
@@ -1295,6 +1363,7 @@ func verifyExistingTrajectoryManifest(ctx context.Context, stor storage.Storage,
 		m.RunID != attr.RunID ||
 		m.Harness != seg.Harness ||
 		m.NativeRelativePath != seg.NativeRelativePath ||
+		m.ArtifactKind != seg.ArtifactKind ||
 		m.Generation != seg.Generation ||
 		m.ByteStart != seg.ByteStart ||
 		m.ByteEnd != seg.ByteEnd ||
@@ -1303,6 +1372,9 @@ func verifyExistingTrajectoryManifest(ctx context.Context, stor storage.Storage,
 		m.CompressedSHA256 != seg.CompressedSHA256 ||
 		m.IncompleteTail != seg.IncompleteTail ||
 		m.SessionID != seg.SessionID ||
+		!equalOptionalInt64(m.ArtifactSize, seg.ArtifactSize) ||
+		m.ArtifactSHA256 != seg.ArtifactSHA256 ||
+		m.SnapshotMethod != seg.SnapshotMethod ||
 		m.ObjectPath != seg.ObjectPath {
 		return time.Time{}, fmt.Errorf("existing manifest identity or hashes do not match segment")
 	}

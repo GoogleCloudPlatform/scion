@@ -115,11 +115,23 @@ func NativeRequestIDHashForHarness(harness, rawID string) string {
 }
 
 // TrajectoryArtifactRule describes one allow-listed home-relative root, file
-// suffix, and capture kind for a harness's native trajectory artifacts.
+// suffix, optional path pattern, and capture kind for a harness's native
+// trajectory artifacts.
 type TrajectoryArtifactRule struct {
 	Root   string
 	Suffix string
 	Kind   string
+	// PathPattern is an optional slash-separated glob pattern (path.Match
+	// syntax) matched against the path relative to Root (e.g.
+	// "*/.system_generated/logs/transcript_full.jsonl" or "opencode*.db").
+	PathPattern string
+	// SnapshotMinInterval bounds how frequently snapshot/export artifacts are
+	// re-captured during periodic rounds (default 5m when <= 0).
+	SnapshotMinInterval time.Duration
+	// ExportCommand is an argv template with "{out}" as the output-path
+	// placeholder, required for Kind == TrajectoryArtifactKindExport. Executed
+	// directly without a shell.
+	ExportCommand []string
 }
 
 // HarnessTrajectorySpec is the single Go registry entry for a harness's
@@ -150,6 +162,35 @@ var harnessTrajectoryRegistry = map[string]HarnessTrajectorySpec{
 		RequestIDScope:         ClaudeRequestIDScope,
 		RequestIDEvent:         ClaudeRequestIDEvent,
 	},
+	"antigravity": {
+		Harness: "antigravity",
+		Rules: []TrajectoryArtifactRule{
+			{
+				Root:                ".gemini/antigravity-cli/conversations",
+				Suffix:              ".db",
+				Kind:                TrajectoryArtifactKindSnapshot,
+				SnapshotMinInterval: DefaultTrajectorySnapshotMinInterval,
+			},
+			{
+				Root:        ".gemini/antigravity-cli/brain",
+				Suffix:      ".jsonl",
+				PathPattern: "*/.system_generated/logs/transcript_full.jsonl",
+				Kind:        TrajectoryArtifactKindJSONLAppend,
+			},
+		},
+	},
+	"opencode": {
+		Harness: "opencode",
+		Rules: []TrajectoryArtifactRule{
+			{
+				Root:                ".local/share/opencode",
+				Suffix:              ".db",
+				PathPattern:         "opencode*.db",
+				Kind:                TrajectoryArtifactKindSnapshot,
+				SnapshotMinInterval: DefaultTrajectorySnapshotMinInterval,
+			},
+		},
+	},
 }
 
 // HarnessTrajectorySpecFor returns a defensive copy of the built-in trajectory
@@ -160,7 +201,14 @@ func HarnessTrajectorySpecFor(harness string) (HarnessTrajectorySpec, bool) {
 		return HarnessTrajectorySpec{}, false
 	}
 	rulesCopy := make([]TrajectoryArtifactRule, len(spec.Rules))
-	copy(rulesCopy, spec.Rules)
+	for i, r := range spec.Rules {
+		if len(r.ExportCommand) > 0 {
+			cmdCopy := make([]string, len(r.ExportCommand))
+			copy(cmdCopy, r.ExportCommand)
+			r.ExportCommand = cmdCopy
+		}
+		rulesCopy[i] = r
+	}
 	spec.Rules = rulesCopy
 	return spec, true
 }

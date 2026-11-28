@@ -39,6 +39,9 @@ type TrajectorySegmentCommitExpectation struct {
 	CompressedSHA256 string
 	IncompleteTail   bool
 	SessionID        string
+	ArtifactSize     *int64
+	ArtifactSHA256   string
+	SnapshotMethod   string
 }
 
 // TrajectorySegmentIdentity is the unique natural key of a raw trajectory
@@ -72,6 +75,9 @@ type TrajectorySegment struct {
 	CompressedSHA256   string     `json:"compressedSha256"`
 	IncompleteTail     bool       `json:"incompleteTail"`
 	SessionID          string     `json:"sessionId,omitempty"`
+	ArtifactSize       *int64     `json:"artifactSize,omitempty"`
+	ArtifactSHA256     string     `json:"artifactSha256,omitempty"`
+	SnapshotMethod     string     `json:"snapshotMethod,omitempty"`
 	ObjectPath         string     `json:"objectPath"`
 	ManifestPath       string     `json:"manifestPath,omitempty"`
 	Status             string     `json:"status"`

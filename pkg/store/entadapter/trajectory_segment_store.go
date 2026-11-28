@@ -53,6 +53,19 @@ func entTrajectorySegmentToStore(row *ent.TrajectorySegment) *store.TrajectorySe
 		t := row.CommittedAt.UTC()
 		committedAt = &t
 	}
+	var artifactSize *int64
+	if row.ArtifactSize != nil {
+		v := *row.ArtifactSize
+		artifactSize = &v
+	}
+	var artifactSHA256 string
+	if row.ArtifactSha256 != nil {
+		artifactSHA256 = *row.ArtifactSha256
+	}
+	var snapshotMethod string
+	if row.SnapshotMethod != nil {
+		snapshotMethod = *row.SnapshotMethod
+	}
 	return &store.TrajectorySegment{
 		ID:                 row.ID,
 		HubID:              row.HubID,
@@ -72,6 +85,9 @@ func entTrajectorySegmentToStore(row *ent.TrajectorySegment) *store.TrajectorySe
 		CompressedSHA256:   row.CompressedSha256,
 		IncompleteTail:     row.IncompleteTail,
 		SessionID:          row.SessionID,
+		ArtifactSize:       artifactSize,
+		ArtifactSHA256:     artifactSHA256,
+		SnapshotMethod:     snapshotMethod,
 		ObjectPath:         row.ObjectPath,
 		ManifestPath:       row.ManifestPath,
 		Status:             row.Status,
@@ -148,6 +164,9 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 			trajectorysegment.FieldCompressedSha256,
 			trajectorysegment.FieldIncompleteTail,
 			trajectorysegment.FieldSessionID,
+			trajectorysegment.FieldArtifactSize,
+			trajectorysegment.FieldArtifactSha256,
+			trajectorysegment.FieldSnapshotMethod,
 			trajectorysegment.FieldObjectPath,
 			trajectorysegment.FieldManifestPath,
 			trajectorysegment.FieldStatus,
@@ -174,6 +193,9 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 			seg.CompressedSHA256,
 			seg.IncompleteTail,
 			seg.SessionID,
+			nullableTrajectoryInt64(seg.ArtifactSize),
+			nullableTrajectoryString(seg.ArtifactSHA256),
+			nullableTrajectoryString(seg.SnapshotMethod),
 			seg.ObjectPath,
 			"",
 			status,
@@ -229,7 +251,11 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 	}
 
 	if existing.Status == telemetrycontract.TrajectorySegmentStatusCommitted {
-		if existing.RawSHA256 == seg.RawSHA256 && existing.ByteEnd == seg.ByteEnd {
+		if existing.RawSHA256 == seg.RawSHA256 &&
+			existing.ByteEnd == seg.ByteEnd &&
+			equalOptionalInt64Ptr(existing.ArtifactSize, seg.ArtifactSize) &&
+			existing.ArtifactSHA256 == seg.ArtifactSHA256 &&
+			existing.SnapshotMethod == seg.SnapshotMethod {
 			return existing, nil
 		}
 		return nil, store.ErrTrajectorySegmentConflict
@@ -240,7 +266,7 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 	// charged_bytes is strictly monotonic (high-water mark) so a pending
 	// refresh can never shrink a row's contribution to the per-run cap.
 	highWater := max(existing.ChargedBytes, max(existing.ByteEnd-existing.ByteStart, existing.CompressedSize), reqCharged)
-	n, err := s.client.TrajectorySegment.Update().
+	upd := s.client.TrajectorySegment.Update().
 		Where(
 			trajectorysegment.IDEQ(existing.ID),
 			trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusPending),
@@ -253,8 +279,23 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 		SetIncompleteTail(seg.IncompleteTail).
 		SetSessionID(seg.SessionID).
 		SetOriginHubID(seg.OriginHubID).
-		SetPrepareExpiresAt(expiresAt).
-		Save(ctx)
+		SetPrepareExpiresAt(expiresAt)
+	if seg.ArtifactSize != nil {
+		upd.SetArtifactSize(*seg.ArtifactSize)
+	} else {
+		upd.ClearArtifactSize()
+	}
+	if seg.ArtifactSHA256 != "" {
+		upd.SetArtifactSha256(seg.ArtifactSHA256)
+	} else {
+		upd.ClearArtifactSha256()
+	}
+	if seg.SnapshotMethod != "" {
+		upd.SetSnapshotMethod(seg.SnapshotMethod)
+	} else {
+		upd.ClearSnapshotMethod()
+	}
+	n, err := upd.Save(ctx)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -264,7 +305,11 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 	}
 	if n == 0 && refreshed.Status == telemetrycontract.TrajectorySegmentStatusCommitted {
 		// Committed concurrently between read and update.
-		if refreshed.RawSHA256 == seg.RawSHA256 && refreshed.ByteEnd == seg.ByteEnd {
+		if refreshed.RawSHA256 == seg.RawSHA256 &&
+			refreshed.ByteEnd == seg.ByteEnd &&
+			equalOptionalInt64Ptr(refreshed.ArtifactSize, seg.ArtifactSize) &&
+			refreshed.ArtifactSHA256 == seg.ArtifactSHA256 &&
+			refreshed.SnapshotMethod == seg.SnapshotMethod {
 			return refreshed, nil
 		}
 		return nil, store.ErrTrajectorySegmentConflict
@@ -314,7 +359,7 @@ func (s *TrajectorySegmentStore) CommitTrajectorySegment(ctx context.Context, se
 	}
 	committedAt = committedAt.UTC().Truncate(time.Microsecond)
 
-	n, err := s.client.TrajectorySegment.Update().
+	upd := s.client.TrajectorySegment.Update().
 		Where(
 			trajectorysegment.IDEQ(segmentID),
 			trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusPending),
@@ -324,7 +369,23 @@ func (s *TrajectorySegmentStore) CommitTrajectorySegment(ctx context.Context, se
 			trajectorysegment.CompressedSha256EQ(expect.CompressedSHA256),
 			trajectorysegment.IncompleteTailEQ(expect.IncompleteTail),
 			trajectorysegment.SessionIDEQ(expect.SessionID),
-		).
+		)
+	if expect.ArtifactSize != nil {
+		upd.Where(trajectorysegment.ArtifactSizeEQ(*expect.ArtifactSize))
+	} else {
+		upd.Where(trajectorysegment.ArtifactSizeIsNil())
+	}
+	if expect.ArtifactSHA256 != "" {
+		upd.Where(trajectorysegment.ArtifactSha256EQ(expect.ArtifactSHA256))
+	} else {
+		upd.Where(trajectorysegment.ArtifactSha256IsNil())
+	}
+	if expect.SnapshotMethod != "" {
+		upd.Where(trajectorysegment.SnapshotMethodEQ(expect.SnapshotMethod))
+	} else {
+		upd.Where(trajectorysegment.SnapshotMethodIsNil())
+	}
+	n, err := upd.
 		SetStatus(telemetrycontract.TrajectorySegmentStatusCommitted).
 		SetManifestPath(manifestPath).
 		SetCommittedAt(committedAt).
@@ -344,7 +405,10 @@ func (s *TrajectorySegmentStore) CommitTrajectorySegment(ctx context.Context, se
 				row.CompressedSize == expect.CompressedSize &&
 				row.CompressedSHA256 == expect.CompressedSHA256 &&
 				row.IncompleteTail == expect.IncompleteTail &&
-				row.SessionID == expect.SessionID {
+				row.SessionID == expect.SessionID &&
+				equalOptionalInt64Ptr(row.ArtifactSize, expect.ArtifactSize) &&
+				row.ArtifactSHA256 == expect.ArtifactSHA256 &&
+				row.SnapshotMethod == expect.SnapshotMethod {
 				return row, nil
 			}
 			return nil, store.ErrTrajectorySegmentConflict
@@ -355,6 +419,30 @@ func (s *TrajectorySegmentStore) CommitTrajectorySegment(ctx context.Context, se
 		return nil, fmt.Errorf("unexpected trajectory segment status %q", row.Status)
 	}
 	return row, nil
+}
+
+func nullableTrajectoryInt64(v *int64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+func nullableTrajectoryString(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
+func equalOptionalInt64Ptr(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
 
 // SumTrajectoryRunRawBytes implements store.TrajectorySegmentStore using a

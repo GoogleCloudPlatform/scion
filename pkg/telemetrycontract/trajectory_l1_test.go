@@ -84,6 +84,47 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 	if _, ok := HarnessTrajectorySpecFor("unknown-harness"); ok {
 		t.Fatal("expected unknown harness to return false")
 	}
+	// hermes is intentionally owned by P7 and must not be registered here.
+	if _, ok := HarnessTrajectorySpecFor("hermes"); ok {
+		t.Fatal("expected hermes harness not to be registered in P6.3b")
+	}
+
+	// Antigravity: SQLite conversations (snapshot) + brain transcript_full.jsonl (jsonl_append).
+	agy, ok := HarnessTrajectorySpecFor("antigravity")
+	if !ok {
+		t.Fatal("HarnessTrajectorySpecFor(antigravity) = false, want true")
+	}
+	if agy.ConverterParserVersion != "" {
+		t.Fatalf("antigravity ConverterParserVersion = %q, want empty", agy.ConverterParserVersion)
+	}
+	if len(agy.Rules) != 2 {
+		t.Fatalf("antigravity rules len = %d, want 2: %+v", len(agy.Rules), agy.Rules)
+	}
+	if agy.Rules[0].Root != ".gemini/antigravity-cli/conversations" ||
+		agy.Rules[0].Suffix != ".db" ||
+		agy.Rules[0].Kind != TrajectoryArtifactKindSnapshot {
+		t.Fatalf("unexpected antigravity rule[0]: %+v", agy.Rules[0])
+	}
+	if agy.Rules[1].Root != ".gemini/antigravity-cli/brain" ||
+		agy.Rules[1].PathPattern != "*/.system_generated/logs/transcript_full.jsonl" ||
+		agy.Rules[1].Kind != TrajectoryArtifactKindJSONLAppend {
+		t.Fatalf("unexpected antigravity rule[1]: %+v", agy.Rules[1])
+	}
+
+	// OpenCode: opencode*.db (snapshot).
+	oc, ok := HarnessTrajectorySpecFor("opencode")
+	if !ok {
+		t.Fatal("HarnessTrajectorySpecFor(opencode) = false, want true")
+	}
+	if oc.ConverterParserVersion != "" {
+		t.Fatalf("opencode ConverterParserVersion = %q, want empty", oc.ConverterParserVersion)
+	}
+	if len(oc.Rules) != 1 ||
+		oc.Rules[0].Root != ".local/share/opencode" ||
+		oc.Rules[0].PathPattern != "opencode*.db" ||
+		oc.Rules[0].Kind != TrajectoryArtifactKindSnapshot {
+		t.Fatalf("unexpected opencode rules: %+v", oc.Rules)
+	}
 }
 
 // TestRegistryHasNoConverterDependency enforces contract-v2 §B (AC8): the

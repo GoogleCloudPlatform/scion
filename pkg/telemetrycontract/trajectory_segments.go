@@ -17,6 +17,7 @@ package telemetrycontract
 import (
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -56,12 +57,22 @@ const (
 	// TrajectoryManifestSchemaVersion is the current schema_version stamped
 	// into Hub-authored .manifest.json sidecars.
 	TrajectoryManifestSchemaVersion = "1"
+
+	// DefaultTrajectorySnapshotMinInterval is the default minimum interval
+	// between periodic snapshot/export captures of the same artifact.
+	DefaultTrajectorySnapshotMinInterval = 5 * time.Minute
 )
 
-// Artifact kinds and encodings for raw trajectory segments.
+// Artifact kinds, snapshot methods, and encodings for raw trajectory segments.
 const (
 	TrajectoryArtifactKindJSONLAppend = "jsonl_append"
-	TrajectoryContentEncodingGzip     = "gzip"
+	TrajectoryArtifactKindSnapshot    = "snapshot"
+	TrajectoryArtifactKindExport      = "export"
+
+	TrajectorySnapshotMethodVacuumInto = "vacuum_into"
+	TrajectorySnapshotMethodRawCopy    = "raw_copy"
+
+	TrajectoryContentEncodingGzip = "gzip"
 )
 
 // Segment prepare/commit states and persisted status values.
@@ -164,43 +175,49 @@ func TrajectoryRawManifestPath(objectPath string) string {
 }
 
 // ValidateTrajectoryRelativePath validates native_relative_path for a given
-// harness per the P5 wire contract:
+// harness per the wire contract:
 //   - non-empty, <= 1024 bytes
 //   - no leading/trailing slash (relative path), no empty segments ("//"), no "." or ".." elements
 //   - no backslashes, no NUL or ASCII control characters (< 0x20 or 0x7f)
-//   - must match the harness allow-listed root and suffix (for "claude": prefix
-//     ".claude/projects/" and suffix ".jsonl")
+//   - must match an allow-listed rule (root, suffix, and optional path pattern)
 func ValidateTrajectoryRelativePath(harness, relPath string) error {
+	_, err := MatchTrajectoryArtifactRule(harness, relPath)
+	return err
+}
+
+// MatchTrajectoryArtifactRule validates native_relative_path for harness and
+// returns the matching TrajectoryArtifactRule from the harness registry.
+func MatchTrajectoryArtifactRule(harness, relPath string) (TrajectoryArtifactRule, error) {
 	if relPath == "" {
-		return fmt.Errorf("native_relative_path is required")
+		return TrajectoryArtifactRule{}, fmt.Errorf("native_relative_path is required")
 	}
 	if len(relPath) > TrajectoryMaxRelativePathBytes {
-		return fmt.Errorf("native_relative_path exceeds maximum length of %d bytes", TrajectoryMaxRelativePathBytes)
+		return TrajectoryArtifactRule{}, fmt.Errorf("native_relative_path exceeds maximum length of %d bytes", TrajectoryMaxRelativePathBytes)
 	}
 	if strings.HasPrefix(relPath, "/") || strings.HasSuffix(relPath, "/") {
-		return fmt.Errorf("native_relative_path must be a relative path without leading or trailing slash")
+		return TrajectoryArtifactRule{}, fmt.Errorf("native_relative_path must be a relative path without leading or trailing slash")
 	}
 	if strings.ContainsRune(relPath, '\\') {
-		return fmt.Errorf("native_relative_path must not contain backslashes")
+		return TrajectoryArtifactRule{}, fmt.Errorf("native_relative_path must not contain backslashes")
 	}
 	for i := 0; i < len(relPath); i++ {
 		b := relPath[i]
 		if b < 0x20 || b == 0x7f {
-			return fmt.Errorf("native_relative_path contains invalid control character")
+			return TrajectoryArtifactRule{}, fmt.Errorf("native_relative_path contains invalid control character")
 		}
 	}
 	for _, elem := range strings.Split(relPath, "/") {
 		if elem == "" || elem == "." || elem == ".." {
-			return fmt.Errorf("native_relative_path contains invalid path element %q", elem)
+			return TrajectoryArtifactRule{}, fmt.Errorf("native_relative_path contains invalid path element %q", elem)
 		}
 		if strings.HasSuffix(elem, ".seg.gz") || strings.HasSuffix(elem, ".manifest.json") {
-			return fmt.Errorf("native_relative_path element %q must not end with .seg.gz or .manifest.json", elem)
+			return TrajectoryArtifactRule{}, fmt.Errorf("native_relative_path element %q must not end with .seg.gz or .manifest.json", elem)
 		}
 	}
 
 	spec, ok := HarnessTrajectorySpecFor(harness)
 	if !ok {
-		return fmt.Errorf("unsupported trajectory harness %q", harness)
+		return TrajectoryArtifactRule{}, fmt.Errorf("unsupported trajectory harness %q", harness)
 	}
 	for _, rule := range spec.Rules {
 		root := strings.Trim(rule.Root, "/")
@@ -216,11 +233,17 @@ func ValidateTrajectoryRelativePath(harness, relPath string) error {
 		}
 		rest := strings.TrimPrefix(relPath, prefix)
 		if rule.Suffix != "" && rest == rule.Suffix {
-			return fmt.Errorf("native_relative_path for %s must name a session file", harness)
+			return TrajectoryArtifactRule{}, fmt.Errorf("native_relative_path for %s must name a session file", harness)
 		}
-		return nil
+		if rule.PathPattern != "" {
+			matched, err := path.Match(rule.PathPattern, rest)
+			if err != nil || !matched {
+				continue
+			}
+		}
+		return rule, nil
 	}
-	return fmt.Errorf("native_relative_path %q does not match any allow-listed root for harness %q", relPath, harness)
+	return TrajectoryArtifactRule{}, fmt.Errorf("native_relative_path %q does not match any allow-listed root for harness %q", relPath, harness)
 }
 
 // TrajectorySegmentPrepareRequest is the wire payload for
@@ -239,6 +262,9 @@ type TrajectorySegmentPrepareRequest struct {
 	IncompleteTail     bool   `json:"incomplete_tail"`
 	SessionID          string `json:"session_id,omitempty"`
 	OriginHubID        string `json:"origin_hub_id,omitempty"`
+	ArtifactSize       *int64 `json:"artifact_size,omitempty"`
+	ArtifactSHA256     string `json:"artifact_sha256,omitempty"`
+	SnapshotMethod     string `json:"snapshot_method,omitempty"`
 }
 
 // TrajectorySegmentUploadInstruction describes how the client must PUT the
@@ -297,6 +323,9 @@ type TrajectorySegmentManifest struct {
 	ContentEncoding    string  `json:"content_encoding"`
 	IncompleteTail     bool    `json:"incomplete_tail"`
 	SessionID          string  `json:"session_id,omitempty"`
+	ArtifactSize       *int64  `json:"artifact_size,omitempty"`
+	ArtifactSHA256     string  `json:"artifact_sha256,omitempty"`
+	SnapshotMethod     string  `json:"snapshot_method,omitempty"`
 	ObjectPath         string  `json:"object_path"`
 	CommittedAt        string  `json:"committed_at"`
 	// ManifestDigest is the lowercase hex SHA-256 of the JSON encoding of this

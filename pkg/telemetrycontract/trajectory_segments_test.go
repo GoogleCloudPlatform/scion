@@ -80,6 +80,40 @@ func TestValidateTrajectoryRelativePath(t *testing.T) {
 			t.Errorf("%s: expected error for (%q, %q), got nil", tc.name, tc.harness, tc.path)
 		}
 	}
+
+	// Antigravity and OpenCode path matching and rule kind resolution.
+	ruleTests := []struct {
+		harness  string
+		path     string
+		wantKind string
+		wantErr  bool
+	}{
+		{"antigravity", ".gemini/antigravity-cli/conversations/conv-1.db", TrajectoryArtifactKindSnapshot, false},
+		{"antigravity", ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl", TrajectoryArtifactKindJSONLAppend, false},
+		{"antigravity", ".gemini/antigravity-cli/brain/conv-1/other.jsonl", "", true},
+		{"antigravity", ".gemini/antigravity-cli/brain/a/b/.system_generated/logs/transcript_full.jsonl", "", true},
+		{"antigravity", ".gemini/antigravity-cli/conversations/conv-1.db-wal", "", true},
+		{"opencode", ".local/share/opencode/opencode.db", TrajectoryArtifactKindSnapshot, false},
+		{"opencode", ".local/share/opencode/opencode-dev.db", TrajectoryArtifactKindSnapshot, false},
+		{"opencode", ".local/share/opencode/other.db", "", true},
+		{"opencode", ".local/share/opencode/sub/opencode.db", "", true},
+	}
+	for _, tc := range ruleTests {
+		rule, err := MatchTrajectoryArtifactRule(tc.harness, tc.path)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("MatchTrajectoryArtifactRule(%q, %q) = %+v, want error", tc.harness, tc.path, rule)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("MatchTrajectoryArtifactRule(%q, %q) unexpected error: %v", tc.harness, tc.path, err)
+			continue
+		}
+		if rule.Kind != tc.wantKind {
+			t.Errorf("MatchTrajectoryArtifactRule(%q, %q).Kind = %q, want %q", tc.harness, tc.path, rule.Kind, tc.wantKind)
+		}
+	}
 }
 
 func TestTrajectoryCapturePolicyValidationAndStatusJSON(t *testing.T) {
