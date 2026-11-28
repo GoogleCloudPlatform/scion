@@ -35,13 +35,39 @@ import type { CompiledTriggerPreset } from './types.js';
 import type { ScionGithubAutomationTab } from './github-automation-tab.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const COMMAND_DEFAULT_GOLDEN_PATH = resolve(
+const PRESETS_TESTDATA_DIR = resolve(
   __dirname,
-  '../../../../../pkg/hub/trigger/github/testdata/presets/command__default.golden.json'
+  '../../../../../pkg/hub/trigger/github/testdata/presets'
 );
 const COMMAND_DEFAULT_COMPILED = JSON.parse(
-  readFileSync(COMMAND_DEFAULT_GOLDEN_PATH, 'utf8')
+  readFileSync(resolve(PRESETS_TESTDATA_DIR, 'command__default.golden.json'), 'utf8')
 ) as CompiledTriggerPreset;
+const CLI_CREATE_DISPATCH_GOLDEN = JSON.parse(
+  readFileSync(
+    resolve(PRESETS_TESTDATA_DIR, 'cli_create_request__command_review_dispatch.golden.json'),
+    'utf8'
+  )
+) as Record<string, unknown>;
+const CLI_CREATE_MESSAGE_GOLDEN = JSON.parse(
+  readFileSync(
+    resolve(PRESETS_TESTDATA_DIR, 'cli_create_request__command_review_message.golden.json'),
+    'utf8'
+  )
+) as Record<string, unknown>;
+
+/**
+ * Normalizes a CLI `CreateTriggerRequest` golden (`action: {...}`) to the P9
+ * `actions: [{...}]` shape, mirroring `pkg/hub/handlers_triggers.go:resolveRequestTriggerActions`.
+ */
+function normalizeCliCreateGoldenToActionsArray(
+  cliGolden: Record<string, unknown>
+): Record<string, unknown> {
+  const { action, ...rest } = cliGolden;
+  return {
+    ...rest,
+    actions: [action],
+  };
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -166,16 +192,20 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     document.body.innerHTML = '';
   });
 
-  it('produces a byte-identical create request to CLI preset apply for /review (dispatch_agent and message)', async () => {
+  it('produces a create request equivalent to CLI preset apply after hub normalization for /review (dispatch_agent and message)', async () => {
     setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
 
-    const createdBodies: string[] = [];
+    const compileBodies: Array<Record<string, unknown>> = [];
+    const createdBodies: Array<Record<string, unknown>> = [];
     const fetchMock = vi
       .fn()
       .mockImplementation((url: string | URL | Request, init?: RequestInit) => {
         const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
         const method = init?.method || 'GET';
         if (path.includes('/api/v1/trigger-presets/compile') && method === 'POST') {
+          compileBodies.push(
+            JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>
+          );
           return Promise.resolve(jsonResponse(COMMAND_DEFAULT_COMPILED));
         }
         if (path.includes('/api/v1/trigger-presets') && method === 'GET') {
@@ -194,7 +224,9 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
           );
         }
         if (path.includes('/triggers') && method === 'POST') {
-          createdBodies.push(bodyToString(init?.body));
+          createdBodies.push(
+            JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>
+          );
           return Promise.resolve(jsonResponse(makeCommandTrigger(), 201));
         }
         if (path.includes('/triggers') && method === 'GET') {
@@ -217,23 +249,23 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
       expect(el.shadowRoot?.querySelector('[data-testid="add-command-btn"]')).not.toBeNull();
     });
 
-    // Open Add command dialog
+    // --- Case 1: dispatch_agent ---
     (el.shadowRoot!.querySelector('[data-testid="add-command-btn"]') as HTMLElement).click();
     await el.updateComplete;
 
-    // Enter command "review" (auto-names trigger "github-review")
-    const cmdInput = el.shadowRoot!.querySelector('[data-testid="command-input"]')!;
-    setSlInputValue(cmdInput, 'review');
+    setSlInputValue(el.shadowRoot!.querySelector('[data-testid="command-input"]')!, 'review');
 
-    // Fill dispatch_agent action fields in the embedded ScionTriggerActionEditor
     const actionEditor = el.shadowRoot!.querySelector('[data-testid="command-action-editor"]')!;
     await (actionEditor as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-    const tmplInput = actionEditor.shadowRoot!.querySelector('[data-action-template="0"]')!;
-    setSlInputValue(tmplInput, 'code-reviewer');
-    const taskInput = actionEditor.shadowRoot!.querySelector('[data-action-task="0"]')!;
-    setSlInputValue(taskInput, 'Review this PR');
+    setSlInputValue(
+      actionEditor.shadowRoot!.querySelector('[data-action-template="0"]')!,
+      'code-reviewer'
+    );
+    setSlInputValue(
+      actionEditor.shadowRoot!.querySelector('[data-action-task="0"]')!,
+      'Review this PR'
+    );
 
-    // Wait for compile to complete and Save button to enable
     await vi.waitFor(() => {
       const saveBtn = el.shadowRoot?.querySelector(
         '[data-testid="save-command-btn"]'
@@ -248,33 +280,65 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
       expect(createdBodies.length).toBe(1);
     });
 
-    // Expected CLI CreateTriggerRequest built from the exact same compile golden
-    // using the P9 actions[] API shape (matching cmd/trigger_preset.go:buildTriggerCreateRequestFromPreset).
-    const expectedCliRequest = {
-      name: 'github-review',
-      source: {
-        kind: 'github',
-        id: '',
+    // Assert compile request body matches github.command defaults for command=review
+    expect(compileBodies[0]).toEqual({
+      preset: 'github.command',
+      fields: {
+        command: 'review',
+        on: 'pull_request',
+        allowed_associations: ['OWNER', 'MEMBER', 'COLLABORATOR'],
+        allow_bots: false,
+        include_review_comments: true,
+        include_forks: false,
+        include_body: false,
       },
-      match: {
-        types: COMMAND_DEFAULT_COMPILED.match.types,
-        rules: COMMAND_DEFAULT_COMPILED.match.rules,
-        form: COMMAND_DEFAULT_COMPILED.form,
-      },
-      actions: [
-        {
-          type: 'dispatch_agent',
-          template: 'code-reviewer',
-          task: 'Review this PR',
-        },
-      ],
-      subject: {
-        mode: COMMAND_DEFAULT_COMPILED.subject.mode,
-      },
-    };
+    });
 
-    expect(createdBodies[0]).toBe(JSON.stringify(expectedCliRequest));
-    expect(JSON.parse(createdBodies[0])).toEqual(expectedCliRequest);
+    // Compare against the Go-generated CLI golden after normalizing scalar `action` -> `actions[]`
+    expect(createdBodies[0]).toEqual(
+      normalizeCliCreateGoldenToActionsArray(CLI_CREATE_DISPATCH_GOLDEN)
+    );
+
+    // --- Case 2: message ---
+    (el.shadowRoot!.querySelector('[data-testid="add-command-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    setSlInputValue(el.shadowRoot!.querySelector('[data-testid="command-input"]')!, 'review');
+
+    const msgActionEditor = el.shadowRoot!.querySelector('[data-testid="command-action-editor"]')!;
+    await (msgActionEditor as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    setSlRadioValue(
+      msgActionEditor.shadowRoot!.querySelector('[data-action-type="0"]')!,
+      'message'
+    );
+    await (msgActionEditor as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    setSlInputValue(msgActionEditor.shadowRoot!.querySelector('[data-action-agent="0"]')!, 'lead');
+    setSlInputValue(
+      msgActionEditor.shadowRoot!.querySelector('[data-action-message="0"]')!,
+      'Handle /review'
+    );
+    setSlCheckboxChecked(
+      msgActionEditor.shadowRoot!.querySelector('[data-action-wake="0"]')!,
+      true
+    );
+
+    await vi.waitFor(() => {
+      const saveBtn = el.shadowRoot?.querySelector(
+        '[data-testid="save-command-btn"]'
+      ) as HTMLElement | null;
+      expect(saveBtn).not.toBeNull();
+      expect(saveBtn!.hasAttribute('disabled')).toBe(false);
+    });
+
+    (el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(createdBodies.length).toBe(2);
+    });
+
+    expect(createdBodies[1]).toEqual(
+      normalizeCliCreateGoldenToActionsArray(CLI_CREATE_MESSAGE_GOLDEN)
+    );
   });
 
   it('lists only github.command triggers and supports pause, resume, edit diff, and delete', async () => {
@@ -574,5 +638,283 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
 
     expect(el.shadowRoot?.querySelector('[data-testid="github-commands-section"]')).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale compile responses when inputs change during an in-flight compile (add and edit paths)', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+
+    const pendingCompiles: Array<{
+      fields: Record<string, unknown>;
+      resolve: (res: Response) => void;
+    }> = [];
+    const postedBodies: Array<Record<string, unknown>> = [];
+    const patchedBodies: Array<Record<string, unknown>> = [];
+
+    const existingWithNone = makeCommandTrigger({
+      id: 'tr-wide',
+      name: 'github-review',
+      match: {
+        types: [...COMMAND_DEFAULT_COMPILED.match.types],
+        rules: COMMAND_DEFAULT_COMPILED.match.rules.map((r) => ({ ...r })),
+        form: {
+          preset: 'github.command',
+          version: 1,
+          fields: {
+            command: 'review',
+            on: 'pull_request',
+            allowed_associations: ['OWNER', 'MEMBER', 'COLLABORATOR', 'NONE'],
+            allow_bots: false,
+            include_review_comments: true,
+            include_forks: false,
+            include_body: false,
+          },
+        },
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = init?.method || 'GET';
+        if (path.includes('/trigger-presets/compile') && method === 'POST') {
+          const reqBody = JSON.parse(bodyToString(init?.body) || '{}') as {
+            fields?: Record<string, unknown>;
+          };
+          return new Promise<Response>((resolve) => {
+            pendingCompiles.push({ fields: reqBody.fields ?? {}, resolve });
+          });
+        }
+        if (path.includes('/triggers/tr-wide') && method === 'PATCH') {
+          patchedBodies.push(
+            JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>
+          );
+          return Promise.resolve(jsonResponse(existingWithNone));
+        }
+        if (path.includes('/triggers') && method === 'POST') {
+          postedBodies.push(
+            JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>
+          );
+          return Promise.resolve(jsonResponse(existingWithNone, 201));
+        }
+        if (path.includes('/triggers') && method === 'GET') {
+          return Promise.resolve(jsonResponse({ triggers: [existingWithNone], totalCount: 1 }));
+        }
+        return Promise.resolve(jsonResponse([]));
+      })
+    );
+
+    const el = document.createElement('scion-github-automation-tab') as ScionGithubAutomationTab;
+    el.projectId = 'proj-gh-1';
+    el.info = makeGitHubInfo();
+    el.compileDebounceMs = 30;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="add-command-btn"]')).not.toBeNull();
+    });
+
+    // --- Add path race: type "review", wait for compile #1 in-flight, change to "deploy" ---
+    (el.shadowRoot!.querySelector('[data-testid="add-command-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    setSlInputValue(el.shadowRoot!.querySelector('[data-testid="command-input"]')!, 'review');
+    await vi.waitFor(() => {
+      expect(pendingCompiles.length).toBe(1);
+    });
+
+    // Change command to "deploy" while compile #1 is still in flight
+    setSlInputValue(el.shadowRoot!.querySelector('[data-testid="command-input"]')!, 'deploy');
+    await el.updateComplete;
+
+    // Resolve stale compile #1 ("review") during the debounce window
+    pendingCompiles[0].resolve(jsonResponse(COMMAND_DEFAULT_COMPILED));
+    await Promise.resolve();
+    await el.updateComplete;
+
+    // Save MUST remain disabled because compile #1 is stale
+    const saveBtnAdd = el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!;
+    expect(saveBtnAdd.hasAttribute('disabled')).toBe(true);
+
+    // Wait for compile #2 ("deploy") to fire and resolve it
+    await vi.waitFor(() => {
+      expect(pendingCompiles.length).toBe(2);
+    });
+    expect(pendingCompiles[1].fields['command']).toBe('deploy');
+    const deployCompiled: CompiledTriggerPreset = {
+      ...COMMAND_DEFAULT_COMPILED,
+      match: {
+        ...COMMAND_DEFAULT_COMPILED.match,
+        rules: [{ dialect: 'cel', expr: "event.attributes.command == 'deploy'" }],
+      },
+      form: {
+        ...COMMAND_DEFAULT_COMPILED.form,
+        fields: { ...COMMAND_DEFAULT_COMPILED.form.fields, command: 'deploy' },
+      },
+    };
+    pendingCompiles[1].resolve(jsonResponse(deployCompiled));
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!.hasAttribute('disabled')
+      ).toBe(false);
+    });
+    (el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(postedBodies.length).toBe(1);
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="command-dialog"]')!.hasAttribute('open')
+      ).toBe(false);
+    });
+    expect(postedBodies[0]['name']).toBe('github-deploy');
+    expect(
+      (postedBodies[0]['match'] as { form: { fields: { command: string } } }).form.fields.command
+    ).toBe('deploy');
+
+    // --- Edit/PATCH path race: narrow associations by unchecking NONE while compile #3 is pending ---
+    const editBtn = el.shadowRoot!.querySelector('[data-testid="edit-command-btn"]') as HTMLElement;
+    editBtn.click();
+    await vi.waitFor(() => {
+      expect(pendingCompiles.length).toBe(3);
+    });
+
+    // Uncheck NONE while initial edit compile (#3) is still pending
+    const noneCb = el.shadowRoot!.querySelector('[data-assoc="NONE"]')!;
+    setSlCheckboxChecked(noneCb, false);
+    await el.updateComplete;
+
+    // Resolve stale compile #3 (which still includes NONE)
+    const wideCompiled: CompiledTriggerPreset = {
+      ...COMMAND_DEFAULT_COMPILED,
+      form: {
+        ...COMMAND_DEFAULT_COMPILED.form,
+        fields: {
+          ...COMMAND_DEFAULT_COMPILED.form.fields,
+          allowed_associations: ['OWNER', 'MEMBER', 'COLLABORATOR', 'NONE'],
+        },
+      },
+    };
+    pendingCompiles[2].resolve(jsonResponse(wideCompiled));
+    await Promise.resolve();
+    await el.updateComplete;
+
+    // Save MUST remain disabled until the narrowed compile (#4) returns
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!.hasAttribute('disabled')
+    ).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(pendingCompiles.length).toBe(4);
+    });
+    expect(pendingCompiles[3].fields['allowed_associations']).toEqual([
+      'OWNER',
+      'MEMBER',
+      'COLLABORATOR',
+    ]);
+    pendingCompiles[3].resolve(jsonResponse(COMMAND_DEFAULT_COMPILED));
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!.hasAttribute('disabled')
+      ).toBe(false);
+    });
+    (el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(patchedBodies.length).toBe(1);
+    });
+    const patchedAssocs = (
+      patchedBodies[0]['match'] as { form: { fields: { allowed_associations: string[] } } }
+    ).form.fields.allowed_associations;
+    expect(patchedAssocs).toEqual(['OWNER', 'MEMBER', 'COLLABORATOR']);
+  });
+
+  it('closes without PATCH on a no-op edit and omits unchanged actions on a field-only edit', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+
+    const existing = makeCommandTrigger({ id: 'tr-diff', name: 'github-review' });
+    const patchCalls: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = init?.method || 'GET';
+        if (path.includes('/trigger-presets/compile') && method === 'POST') {
+          const reqBody = JSON.parse(bodyToString(init?.body) || '{}') as {
+            fields?: Record<string, unknown>;
+          };
+          const includeBody = Boolean(reqBody.fields?.['include_body']);
+          return Promise.resolve(
+            jsonResponse({
+              ...COMMAND_DEFAULT_COMPILED,
+              form: {
+                ...COMMAND_DEFAULT_COMPILED.form,
+                fields: {
+                  ...COMMAND_DEFAULT_COMPILED.form.fields,
+                  include_body: includeBody,
+                },
+              },
+            })
+          );
+        }
+        if (path.endsWith('/triggers/tr-diff') && method === 'PATCH') {
+          patchCalls.push(JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>);
+          return Promise.resolve(jsonResponse(existing));
+        }
+        if (path.includes('/triggers') && method === 'GET') {
+          return Promise.resolve(jsonResponse({ triggers: [existing], totalCount: 1 }));
+        }
+        return Promise.resolve(jsonResponse([]));
+      })
+    );
+
+    const el = document.createElement('scion-github-automation-tab') as ScionGithubAutomationTab;
+    el.projectId = 'proj-gh-1';
+    el.info = makeGitHubInfo();
+    el.compileDebounceMs = 0;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="edit-command-btn"]')).not.toBeNull();
+    });
+
+    // 1. No-op edit: open dialog, wait for compile, click Save -> dialog closes with 0 PATCHes
+    (el.shadowRoot!.querySelector('[data-testid="edit-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!.hasAttribute('disabled')
+      ).toBe(false);
+    });
+    (el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="command-dialog"]')!.hasAttribute('open')
+      ).toBe(false);
+    });
+    expect(patchCalls.length).toBe(0);
+
+    // 2. Field-only edit: toggle include_body -> PATCH sends match and omits unchanged actions
+    (el.shadowRoot!.querySelector('[data-testid="edit-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!.hasAttribute('disabled')
+      ).toBe(false);
+    });
+    setSlCheckboxChecked(
+      el.shadowRoot!.querySelector('[data-testid="command-include-body"]')!,
+      true
+    );
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!.hasAttribute('disabled')
+      ).toBe(false);
+    });
+    (el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(patchCalls.length).toBe(1);
+    });
+    expect(patchCalls[0]['match']).toBeDefined();
+    expect(patchCalls[0]['actions']).toBeUndefined();
+    expect(patchCalls[0]['name']).toBeUndefined();
   });
 });

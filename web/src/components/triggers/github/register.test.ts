@@ -21,6 +21,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { render } from 'lit';
 import {
   clearSourceExtensionsForTests,
   getEventColumns,
@@ -101,7 +102,22 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(cols[2].render(sampleEvent)).toBe('@alice');
     expect(cols[3].render(sampleEvent)).toBe('/review');
 
-    expect(getEventDetail('github')).toBeDefined();
+    const detailExt = getEventDetail('github');
+    expect(detailExt).toBeDefined();
+
+    // Verify enriched badge reads the hub's `enriched` attribute ("true" | "failed")
+    const container = document.createElement('div');
+    render(
+      detailExt!.render({
+        ...sampleEvent,
+        attributes: { ...sampleEvent.attributes, enriched: 'failed' },
+      }),
+      container
+    );
+    const badge = container.querySelector('[data-testid="github-event-enriched-badge"]');
+    expect(badge).not.toBeNull();
+    expect(badge!.textContent).toContain('enriched: failed');
+    expect(badge!.getAttribute('variant')).toBe('danger');
 
     const tabs = getRegisteredProjectGitHubTabs();
     expect(tabs.map((t) => t.id)).toEqual(['automation']);

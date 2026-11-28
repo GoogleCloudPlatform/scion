@@ -25,9 +25,9 @@ import {
   type TriggerMatchRuleSpec,
 } from '../types.js';
 import { canonicalDeepEqual } from '../trigger-list.js';
+import { GITHUB_COMMAND_PRESET_ID, GITHUB_SOURCE_KIND } from './constants.js';
 
-export const GITHUB_SOURCE_KIND = 'github';
-export const GITHUB_COMMAND_PRESET_ID = 'github.command';
+export { GITHUB_COMMAND_PRESET_ID, GITHUB_SOURCE_KIND };
 
 export const AUTHOR_ASSOCIATIONS = [
   'OWNER',

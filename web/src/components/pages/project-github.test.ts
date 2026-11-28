@@ -430,6 +430,28 @@ describe('Project GitHub page shell (M1.5)', () => {
     expect(el.shadowRoot!.querySelector('[data-testid="late-automation"]')).not.toBeNull();
   });
 
+  it('renders no Automation tab and makes zero trigger or preset requests when hub.github_triggers is off', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': false });
+    const fetchMock = stubProjectFetch(makeProjectGitHub());
+
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="github-tabs"]')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('scion-github-automation-tab')).toBeNull();
+
+    const requestedUrls = fetchMock.mock.calls.map(([url]) =>
+      typeof url === 'string' ? url : url instanceof URL ? url.pathname : (url as Request).url
+    );
+    expect(
+      requestedUrls.some((u) => u.includes('/triggers') || u.includes('/trigger-presets'))
+    ).toBe(false);
+  });
+
   it('renders 404 when the project remote is not on the App host', async () => {
     stubProjectFetch(
       makeProjectGitHub({

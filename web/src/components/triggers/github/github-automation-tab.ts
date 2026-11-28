@@ -441,6 +441,7 @@ export class ScionGithubAutomationTab extends LitElement {
 
   private scheduleCompile(): void {
     this.clearCompileTimer();
+    this.compileSeq++;
     const word = normalizeCommandWord(this.formFields.command);
     if (!word) {
       this.compiled = null;
@@ -450,6 +451,7 @@ export class ScionGithubAutomationTab extends LitElement {
       return;
     }
     this.compiled = null;
+    this.compiling = true;
     this.compileError = null;
     this.compileFieldErrors = {};
     const delay = Math.max(0, this.compileDebounceMs);

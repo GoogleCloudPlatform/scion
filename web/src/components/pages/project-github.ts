@@ -37,12 +37,11 @@ import {
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
-import { FEATURE_FLAGS_CHANGED_EVENT } from '../../utils/feature-flags.js';
+import { FEATURE_FLAGS_CHANGED_EVENT, githubTriggersEnabled } from '../../utils/feature-flags.js';
 import '../shared/breadcrumb.js';
 import '../shared/integration-readiness.js';
 import '../shared/project-github-card.js';
 import './not-found.js';
-import '../triggers/github/register.js';
 import {
   clearProjectGitHubTabsForTests,
   getRegisteredProjectGitHubTabs,
@@ -80,8 +79,18 @@ export class ScionPageProjectGithub extends LitElement {
   private requestedTabParam: string | null = null;
   private userSelectedTab = false;
   private unsubscribeTabs: (() => void) | null = null;
+  private automationRegisterRequested = false;
+
+  private maybeLoadAutomationTab(): void {
+    if (this.automationRegisterRequested || !githubTriggersEnabled()) return;
+    this.automationRegisterRequested = true;
+    void import('../triggers/github/register.js').catch(() => {
+      this.automationRegisterRequested = false;
+    });
+  }
 
   private boundOnTabsOrFlagsChanged = (): void => {
+    this.maybeLoadAutomationTab();
     if (this.githubInfo) {
       const tabs = this.getTabs();
       const activeStillExists = tabs.some((t) => t.id === this.activeTab);
@@ -236,6 +245,7 @@ export class ScionPageProjectGithub extends LitElement {
     super.connectedCallback();
     this.unsubscribeTabs = subscribeProjectGitHubTabs(this.boundOnTabsOrFlagsChanged);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnTabsOrFlagsChanged);
+    this.maybeLoadAutomationTab();
     this.extractRouteParams();
     void this.loadData();
   }

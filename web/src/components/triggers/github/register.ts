@@ -38,7 +38,7 @@ import {
 } from '../source-extensions.js';
 import type { TriggerEventDetail, TriggerEventSummary } from '../types.js';
 import { registerProjectGitHubTab } from '../../pages/project-github-tabs.js';
-import { GITHUB_SOURCE_KIND } from './types.js';
+import { GITHUB_SOURCE_KIND } from './constants.js';
 
 function formatGitHubRepoNumber(event: TriggerEventSummary): string {
   const repo = event.attributes?.['repo'] || '';
@@ -55,7 +55,10 @@ function renderGitHubEventDetail(event: TriggerEventDetail): TemplateResult | ty
   const attrEntries = Object.entries(attrs).sort(([a], [b]) => a.localeCompare(b));
   const listEntries = Object.entries(lists).sort(([a], [b]) => a.localeCompare(b));
 
-  const enrichmentState = attrs['enrichment'] || attrs['enrichment_state'] || '';
+  // `enriched` ("true" | "failed") is emitted by pkg/hub/trigger/github/enrich.go
+  // (ApplyPullRequestEnrichment / ApplyPullRequestEnrichmentFailure) and
+  // pkg/hub/trigger/dispatcher.go; `mention_detection` and `stale` by normalize.go.
+  const enriched = attrs['enriched'] || '';
   const mentionDetection = attrs['mention_detection'] || '';
   const stale = attrs['stale'] === 'true';
 
@@ -65,11 +68,15 @@ function renderGitHubEventDetail(event: TriggerEventDetail): TemplateResult | ty
 
   return html`
     <div data-testid="github-event-detail">
-      ${enrichmentState || mentionDetection || stale
+      ${enriched || mentionDetection || stale
         ? html`
             <div style="display: flex; flex-wrap: wrap; gap: 0.375rem; margin-bottom: 0.5rem;">
-              ${enrichmentState
-                ? html`<sl-badge variant="neutral">enrichment: ${enrichmentState}</sl-badge>`
+              ${enriched
+                ? html`<sl-badge
+                    variant=${enriched === 'failed' ? 'danger' : 'success'}
+                    data-testid="github-event-enriched-badge"
+                    >enriched: ${enriched}</sl-badge
+                  >`
                 : nothing}
               ${mentionDetection
                 ? html`<sl-badge variant="warning"
