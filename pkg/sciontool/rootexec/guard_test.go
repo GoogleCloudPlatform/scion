@@ -200,6 +200,26 @@ var execSiteAllowlist = map[execSite]string{
 		Func: "SandboxExecutor.buildCommand",
 		Call: `exec.CommandContext(ctx, e.selfExe, shimArgs...)`,
 	}: "e.selfExe defaults to rootexec.SelfExe() (/proc/self/exe), validated absolute, and drops credentials when root",
+
+	// trajectory's newSnapshotProducer re-execs rootexec.SelfExe()
+	// ("/proc/self/exe") with Credential dropped to ownerUID:ownerGID (failing
+	// closed if ownerUID <= 0) so root never parses agent-writable SQLite
+	// databases in-process.
+	{
+		File: "pkg/sciontool/trajectory/privexec_unix.go",
+		Func: "newSnapshotProducer",
+		Call: `exec.CommandContext(ctx, selfExe, "internal", "vacuum-sqlite", "--src", srcPath, "--dst", dstPath)`,
+	}: "selfExe comes from rootexec.SelfExe() (/proc/self/exe) and drops privileges via Credential",
+
+	// trajectory's newExportRunner executes a harness's configured export CLI
+	// template directly without a shell; when running as root (euid == 0), it
+	// drops privileges via Credential to ownerUID:ownerGID (failing closed with
+	// shipper.ErrRootExportRefused if ownerUID <= 0) with a clean rootexec.Env.
+	{
+		File: "pkg/sciontool/trajectory/privexec_unix.go",
+		Func: "newExportRunner",
+		Call: `exec.CommandContext(runCtx, expanded[0], expanded[1:]...)`,
+	}: reasonDropOrFailClosed,
 }
 
 // aliasKind records what kind of exec constructor a package-level var

@@ -38,6 +38,15 @@ const (
 	// LockFileName is the filename of the exclusive inter-process lock file.
 	LockFileName = "state.lock"
 
+	// TmpDirName is the private 0700 subdirectory under StateDirRel holding
+	// temporary snapshot and export artifacts while they are shipped.
+	TmpDirName = "tmp"
+
+	// MaxAbsentRoundsBeforePrune is the number of consecutive full-scan rounds
+	// an absent entry with nothing pending may remain before being pruned
+	// (pruned once AbsentRounds > MaxAbsentRoundsBeforePrune).
+	MaxAbsentRoundsBeforePrune = 2
+
 	// GuardWindowBytes is the number of trailing bytes before
 	// raw_committed_offset hashed with 64-bit FNV-1a to detect rewrites.
 	GuardWindowBytes = 64
@@ -49,11 +58,13 @@ const (
 
 // Generation bump reasons recorded on ArtifactState.LastGenerationReason.
 const (
-	GenReasonTruncated     = "truncated"
-	GenReasonGuardMismatch = "guard_mismatch"
-	GenReasonInodeChanged  = "inode_changed"
-	GenReasonConflict      = "segment_conflict"
-	GenReasonRebaseline    = "rebaseline"
+	GenReasonTruncated         = "truncated"
+	GenReasonGuardMismatch     = "guard_mismatch"
+	GenReasonInodeChanged      = "inode_changed"
+	GenReasonConflict          = "segment_conflict"
+	GenReasonRebaseline        = "rebaseline"
+	GenReasonSnapshot          = "snapshot"
+	GenReasonSnapshotAbandoned = "snapshot_abandoned"
 )
 
 // Sentinel errors returned by shipper filesystem safety checks.
@@ -70,11 +81,34 @@ var (
 
 	// ErrStateTooLarge is returned when state.json exceeds MaxStateFileBytes.
 	ErrStateTooLarge = errors.New("shipper: state file exceeds maximum allowed size")
+
+	// ErrRootSQLiteRefused is returned when the shipper runs as root (euid == 0)
+	// without a privilege-dropped SnapshotProducer; root must never parse
+	// agent-writable SQLite databases in-process.
+	ErrRootSQLiteRefused = errors.New("shipper: refusing to open agent-writable SQLite database as root in-process")
+
+	// ErrRootExportRefused is returned when the shipper runs as root (euid == 0)
+	// without a privilege-dropped ExportRunner.
+	ErrRootExportRefused = errors.New("shipper: refusing to run export command as root without privilege drop")
+
+	// ErrExportRunnerNotConfigured is returned when an export rule is
+	// encountered without Config.ExportRunner configured.
+	ErrExportRunnerNotConfigured = errors.New("shipper: export runner is not configured")
+
+	// ErrExportOutputCapExceeded is returned when an export command's output
+	// exceeds the remaining per-run raw byte cap.
+	ErrExportOutputCapExceeded = errors.New("shipper: export output exceeds remaining run cap")
 )
 
 // StateDir returns the absolute path to the shipper state directory under homeDir.
 func StateDir(homeDir string) string {
 	return filepath.Join(homeDir, filepath.FromSlash(StateDirRel))
+}
+
+// TmpDir returns the absolute path to the private snapshot/export temp
+// directory under homeDir (<home>/.scion/trajectory-shipper/tmp).
+func TmpDir(homeDir string) string {
+	return filepath.Join(StateDir(homeDir), TmpDirName)
 }
 
 // StatePath returns the absolute path to the shipper state file under homeDir.
@@ -105,6 +139,22 @@ type PendingSegment struct {
 	IncompleteTail bool   `json:"incomplete_tail"`
 }
 
+// InProgressSnapshot tracks an in-flight multi-segment snapshot or export
+// generation so a crash or round-budget stop mid-generation can resume from
+// raw_committed_offset using the same verified temp file, or abandon the
+// generation cleanly if the temp file is missing or corrupted.
+type InProgressSnapshot struct {
+	TempName       string `json:"temp_name"`
+	ArtifactSize   int64  `json:"artifact_size"`
+	ArtifactSHA256 string `json:"artifact_sha256"`
+	SnapshotMethod string `json:"snapshot_method,omitempty"`
+	SourceSize     int64  `json:"source_size"`
+	SourceMtimeNS  int64  `json:"source_mtime_ns"`
+	WALSize        int64  `json:"wal_size,omitempty"`
+	WALMtimeNS     int64  `json:"wal_mtime_ns,omitempty"`
+	HasWAL         bool   `json:"has_wal,omitempty"`
+}
+
 // State is the durable state persisted to <home>/.scion/trajectory-shipper/state.json.
 // Unknown top-level JSON fields are preserved in Extra across load/save cycles.
 type State struct {
@@ -122,6 +172,8 @@ type State struct {
 	Truncated                bool                      `json:"truncated,omitempty"`
 	TruncatedRunID           string                    `json:"truncated_run_id,omitempty"`
 	TruncatedReason          string                    `json:"truncated_reason,omitempty"`
+	RunBytesShipped          int64                     `json:"run_bytes_shipped,omitempty"`
+	RunBytesShippedRunID     string                    `json:"run_bytes_shipped_run_id,omitempty"`
 	Artifacts                map[string]*ArtifactState `json:"artifacts"`
 
 	// Extra preserves unknown JSON fields for forward compatibility.
@@ -131,38 +183,48 @@ type State struct {
 // ArtifactState holds durable per-artifact watermark and guard metadata.
 // Unknown JSON fields are preserved in Extra across load/save cycles.
 type ArtifactState struct {
-	NativeRelativePath    string          `json:"native_relative_path"`
-	ArtifactKind          ArtifactKind    `json:"artifact_kind"`
-	Inode                 uint64          `json:"inode,omitempty"`
-	Device                uint64          `json:"device,omitempty"`
-	FileID                string          `json:"file_id,omitempty"`
-	Generation            int             `json:"generation"`
-	GenerationStartOffset *int64          `json:"generation_start_offset,omitempty"`
-	RawCommittedOffset    int64           `json:"raw_committed_offset"`
-	ParsedOffset          int64           `json:"parsed_offset"`
-	GuardHash             string          `json:"guard_hash,omitempty"`
-	GuardLen              int             `json:"guard_len,omitempty"`
-	Pending               *PendingSegment `json:"pending,omitempty"`
-	Baseline              bool            `json:"baseline"`
-	BaselineSet           bool            `json:"baseline_set,omitempty"`
-	BaselineOffset        int64           `json:"baseline_offset,omitempty"`
-	BaselineGuardHash     string          `json:"baseline_guard_hash,omitempty"`
-	BaselineGuardLen      int             `json:"baseline_guard_len,omitempty"`
-	RebaselineOffset      int64           `json:"rebaseline_offset,omitempty"`
-	RebaselineGuardHash   string          `json:"rebaseline_guard_hash,omitempty"`
-	RebaselineGuardLen    int             `json:"rebaseline_guard_len,omitempty"`
-	NeedsBaseline         bool            `json:"needs_baseline,omitempty"`
-	SkipToNextNewline     bool            `json:"skip_to_next_newline,omitempty"`
-	OriginHubID           string          `json:"origin_hub_id,omitempty"`
-	ConsecutiveFailures   int             `json:"consecutive_failures"`
-	LastError             string          `json:"last_error,omitempty"`
-	LastGenerationReason  string          `json:"last_generation_reason,omitempty"`
-	Rejected              bool            `json:"rejected,omitempty"`
-	RejectedReason        string          `json:"rejected_reason,omitempty"`
-	RejectedRunID         string          `json:"rejected_run_id,omitempty"`
-	Truncated             bool            `json:"truncated"`
-	TruncatedRunID        string          `json:"truncated_run_id,omitempty"`
-	UpdatedAt             *time.Time      `json:"updated_at,omitempty"`
+	NativeRelativePath    string              `json:"native_relative_path"`
+	ArtifactKind          ArtifactKind        `json:"artifact_kind"`
+	Inode                 uint64              `json:"inode,omitempty"`
+	Device                uint64              `json:"device,omitempty"`
+	FileID                string              `json:"file_id,omitempty"`
+	Generation            int                 `json:"generation"`
+	GenerationStartOffset *int64              `json:"generation_start_offset,omitempty"`
+	RawCommittedOffset    int64               `json:"raw_committed_offset"`
+	ParsedOffset          int64               `json:"parsed_offset"`
+	GuardHash             string              `json:"guard_hash,omitempty"`
+	GuardLen              int                 `json:"guard_len,omitempty"`
+	Pending               *PendingSegment     `json:"pending,omitempty"`
+	Baseline              bool                `json:"baseline"`
+	BaselineSet           bool                `json:"baseline_set,omitempty"`
+	BaselineOffset        int64               `json:"baseline_offset,omitempty"`
+	BaselineGuardHash     string              `json:"baseline_guard_hash,omitempty"`
+	BaselineGuardLen      int                 `json:"baseline_guard_len,omitempty"`
+	RebaselineOffset      int64               `json:"rebaseline_offset,omitempty"`
+	RebaselineGuardHash   string              `json:"rebaseline_guard_hash,omitempty"`
+	RebaselineGuardLen    int                 `json:"rebaseline_guard_len,omitempty"`
+	NeedsBaseline         bool                `json:"needs_baseline,omitempty"`
+	SkipToNextNewline     bool                `json:"skip_to_next_newline,omitempty"`
+	OriginHubID           string              `json:"origin_hub_id,omitempty"`
+	ConsecutiveFailures   int                 `json:"consecutive_failures"`
+	LastError             string              `json:"last_error,omitempty"`
+	LastGenerationReason  string              `json:"last_generation_reason,omitempty"`
+	Rejected              bool                `json:"rejected,omitempty"`
+	RejectedReason        string              `json:"rejected_reason,omitempty"`
+	RejectedRunID         string              `json:"rejected_run_id,omitempty"`
+	Truncated             bool                `json:"truncated"`
+	TruncatedRunID        string              `json:"truncated_run_id,omitempty"`
+	SnapshotSHA256        string              `json:"snapshot_sha256,omitempty"`
+	SnapshotSize          int64               `json:"snapshot_size,omitempty"`
+	SnapshotCommittedAt   *time.Time          `json:"snapshot_committed_at,omitempty"`
+	SnapshotSourceSize    int64               `json:"snapshot_source_size,omitempty"`
+	SnapshotSourceMtimeNS int64               `json:"snapshot_source_mtime_ns,omitempty"`
+	SnapshotWALSize       int64               `json:"snapshot_wal_size,omitempty"`
+	SnapshotWALMtimeNS    int64               `json:"snapshot_wal_mtime_ns,omitempty"`
+	SnapshotHasWAL        bool                `json:"snapshot_has_wal,omitempty"`
+	SnapshotInProgress    *InProgressSnapshot `json:"snapshot_in_progress,omitempty"`
+	AbsentRounds          int                 `json:"absent_rounds,omitempty"`
+	UpdatedAt             *time.Time          `json:"updated_at,omitempty"`
 
 	// Extra preserves unknown JSON fields for forward compatibility.
 	Extra map[string]json.RawMessage `json:"-"`
@@ -194,6 +256,8 @@ var knownStateFields = map[string]struct{}{
 	"truncated":                  {},
 	"truncated_run_id":           {},
 	"truncated_reason":           {},
+	"run_bytes_shipped":          {},
+	"run_bytes_shipped_run_id":   {},
 	"artifacts":                  {},
 }
 
@@ -248,38 +312,48 @@ func (s State) MarshalJSON() ([]byte, error) {
 type artifactStateAlias ArtifactState
 
 var knownArtifactStateFields = map[string]struct{}{
-	"native_relative_path":    {},
-	"artifact_kind":           {},
-	"inode":                   {},
-	"device":                  {},
-	"file_id":                 {},
-	"generation":              {},
-	"generation_start_offset": {},
-	"raw_committed_offset":    {},
-	"parsed_offset":           {},
-	"guard_hash":              {},
-	"guard_len":               {},
-	"pending":                 {},
-	"baseline":                {},
-	"baseline_set":            {},
-	"baseline_offset":         {},
-	"baseline_guard_hash":     {},
-	"baseline_guard_len":      {},
-	"rebaseline_offset":       {},
-	"rebaseline_guard_hash":   {},
-	"rebaseline_guard_len":    {},
-	"needs_baseline":          {},
-	"skip_to_next_newline":    {},
-	"origin_hub_id":           {},
-	"consecutive_failures":    {},
-	"last_error":              {},
-	"last_generation_reason":  {},
-	"rejected":                {},
-	"rejected_reason":         {},
-	"rejected_run_id":         {},
-	"truncated":               {},
-	"truncated_run_id":        {},
-	"updated_at":              {},
+	"native_relative_path":     {},
+	"artifact_kind":            {},
+	"inode":                    {},
+	"device":                   {},
+	"file_id":                  {},
+	"generation":               {},
+	"generation_start_offset":  {},
+	"raw_committed_offset":     {},
+	"parsed_offset":            {},
+	"guard_hash":               {},
+	"guard_len":                {},
+	"pending":                  {},
+	"baseline":                 {},
+	"baseline_set":             {},
+	"baseline_offset":          {},
+	"baseline_guard_hash":      {},
+	"baseline_guard_len":       {},
+	"rebaseline_offset":        {},
+	"rebaseline_guard_hash":    {},
+	"rebaseline_guard_len":     {},
+	"needs_baseline":           {},
+	"skip_to_next_newline":     {},
+	"origin_hub_id":            {},
+	"consecutive_failures":     {},
+	"last_error":               {},
+	"last_generation_reason":   {},
+	"rejected":                 {},
+	"rejected_reason":          {},
+	"rejected_run_id":          {},
+	"truncated":                {},
+	"truncated_run_id":         {},
+	"snapshot_sha256":          {},
+	"snapshot_size":            {},
+	"snapshot_committed_at":    {},
+	"snapshot_source_size":     {},
+	"snapshot_source_mtime_ns": {},
+	"snapshot_wal_size":        {},
+	"snapshot_wal_mtime_ns":    {},
+	"snapshot_has_wal":         {},
+	"snapshot_in_progress":     {},
+	"absent_rounds":            {},
+	"updated_at":               {},
 }
 
 // UnmarshalJSON decodes ArtifactState while preserving unknown fields in Extra.

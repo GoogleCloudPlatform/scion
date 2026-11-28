@@ -55,6 +55,9 @@ type Segment struct {
 	IncompleteTail     bool
 	SessionID          string
 	OriginHubID        string
+	ArtifactSize       *int64
+	ArtifactSHA256     string
+	SnapshotMethod     string
 }
 
 // PlanSegment computes the next raw byte slice to ship from r starting at
@@ -123,6 +126,41 @@ func PlanSegment(
 	return nil, offset, false, false, nil
 }
 
+// PlanFixedChunk reads the next contiguous byte chunk [offset, byteEnd) from
+// a fixed-size snapshot or export artifact of totalSize bytes, bounded by
+// maxSegmentBytes and roundBudget. Unlike PlanSegment, it does not align on
+// newlines and never sets incomplete_tail.
+func PlanFixedChunk(
+	r io.ReaderAt,
+	totalSize int64,
+	offset int64,
+	maxSegmentBytes int64,
+	roundBudget int64,
+) (raw []byte, byteEnd int64, ok bool, err error) {
+	if maxSegmentBytes <= 0 {
+		maxSegmentBytes = DefaultMaxSegmentBytes
+	}
+	if totalSize <= offset || roundBudget <= 0 {
+		return nil, offset, false, nil
+	}
+	avail := totalSize - offset
+	capBytes := min(maxSegmentBytes, roundBudget)
+	readLen := min(avail, capBytes)
+	if readLen <= 0 {
+		return nil, offset, false, nil
+	}
+	buf := make([]byte, readLen)
+	n, readErr := r.ReadAt(buf, offset)
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return nil, offset, false, readErr
+	}
+	buf = buf[:n]
+	if len(buf) == 0 {
+		return nil, offset, false, nil
+	}
+	return buf, offset + int64(len(buf)), true, nil
+}
+
 // SegmentMeta supplies the non-content metadata for BuildSegment.
 type SegmentMeta struct {
 	Harness            string
@@ -133,6 +171,9 @@ type SegmentMeta struct {
 	IncompleteTail     bool
 	SessionID          string
 	OriginHubID        string
+	ArtifactSize       *int64
+	ArtifactSHA256     string
+	SnapshotMethod     string
 }
 
 // BuildSegment compresses raw bytes with deterministic gzip framing and
@@ -159,6 +200,12 @@ func BuildSegment(meta SegmentMeta, raw []byte) (Segment, error) {
 	compressed := gzBuf.Bytes()
 	compSum := sha256.Sum256(compressed)
 
+	var artSize *int64
+	if meta.ArtifactSize != nil {
+		v := *meta.ArtifactSize
+		artSize = &v
+	}
+
 	return Segment{
 		Harness:            meta.Harness,
 		NativeRelativePath: meta.NativeRelativePath,
@@ -175,5 +222,8 @@ func BuildSegment(meta SegmentMeta, raw []byte) (Segment, error) {
 		IncompleteTail:     meta.IncompleteTail,
 		SessionID:          meta.SessionID,
 		OriginHubID:        meta.OriginHubID,
+		ArtifactSize:       artSize,
+		ArtifactSHA256:     meta.ArtifactSHA256,
+		SnapshotMethod:     meta.SnapshotMethod,
 	}, nil
 }

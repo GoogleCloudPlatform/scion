@@ -196,13 +196,15 @@ func NewRunner(cfg Config) (*Runner, error) {
 	}
 
 	s, err := shipper.New(shipper.Config{
-		HomeDir:     cfg.HomeDir,
-		RunID:       cfg.RunID,
-		Harness:     cfg.Harness,
-		OriginHubID: cfg.OriginHubID,
-		LockTimeout: cfg.LockTimeout,
-		Uploader:    cfg.Uploader,
-		Now:         nowFn,
+		HomeDir:          cfg.HomeDir,
+		RunID:            cfg.RunID,
+		Harness:          cfg.Harness,
+		OriginHubID:      cfg.OriginHubID,
+		LockTimeout:      cfg.LockTimeout,
+		Uploader:         cfg.Uploader,
+		SnapshotProducer: newSnapshotProducer(cfg.HomeDir, cfg.OwnerUID, cfg.OwnerGID),
+		ExportRunner:     newExportRunner(cfg.HomeDir, cfg.OwnerUID, cfg.OwnerGID),
+		Now:              nowFn,
 	})
 	if err != nil {
 		return nil, err

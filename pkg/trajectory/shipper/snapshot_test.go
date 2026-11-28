@@ -1,0 +1,551 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build unix
+
+package shipper
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
+)
+
+type recordingUploader struct {
+	segments []Segment
+	fn       func(ctx context.Context, seg Segment) (ShipResult, error)
+}
+
+func newRecordingUploader(fn func(ctx context.Context, seg Segment) (ShipResult, error)) *recordingUploader {
+	return &recordingUploader{fn: fn}
+}
+
+func (u *recordingUploader) Ship(ctx context.Context, seg Segment) (ShipResult, error) {
+	u.segments = append(u.segments, seg)
+	if u.fn != nil {
+		return u.fn(ctx, seg)
+	}
+	return ShipResult{Outcome: OutcomeCommitted, SegmentID: "seg-ok"}, nil
+}
+
+func createTestSQLiteDB(t *testing.T, dbPath string, rows []string, walMode bool) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	if walMode {
+		_, err = db.Exec(`PRAGMA journal_mode=WAL;`)
+		require.NoError(t, err)
+	}
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL);`)
+	require.NoError(t, err)
+	for _, r := range rows {
+		_, err = db.Exec(`INSERT INTO events(body) VALUES (?);`, r)
+		require.NoError(t, err)
+	}
+}
+
+func insertSQLiteRow(t *testing.T, dbPath, body string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	_, err = db.Exec(`INSERT INTO events(body) VALUES (?);`, body)
+	require.NoError(t, err)
+}
+
+func decompressSegments(t *testing.T, segs []Segment, gen int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	var expectedStart int64
+	for _, s := range segs {
+		if s.Generation != gen {
+			continue
+		}
+		require.Equal(t, expectedStart, s.ByteStart, "segments must be contiguous")
+		gz, err := gzip.NewReader(bytes.NewReader(s.Compressed))
+		require.NoError(t, err)
+		raw, err := io.ReadAll(gz)
+		require.NoError(t, gz.Close())
+		require.NoError(t, err)
+		require.Equal(t, s.RawSize, int64(len(raw)))
+		buf.Write(raw)
+		expectedStart = s.ByteEnd
+	}
+	return buf.Bytes()
+}
+
+func TestDiscover_AntigravityAndOpenCodeRules(t *testing.T) {
+	home := t.TempDir()
+
+	// Antigravity files: matching .db, matching brain transcript_full.jsonl,
+	// and non-matching files that must be ignored.
+	agyDB := filepath.Join(home, ".gemini/antigravity-cli/conversations/sess-1.db")
+	agyBrainOK := filepath.Join(home, ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl")
+	agyBrainSkip := filepath.Join(home, ".gemini/antigravity-cli/brain/conv-1/other.jsonl")
+	agyBrainDeepSkip := filepath.Join(home, ".gemini/antigravity-cli/brain/a/b/.system_generated/logs/transcript_full.jsonl")
+	for _, p := range []string{agyDB, agyBrainOK, agyBrainSkip, agyBrainDeepSkip} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte("x\n"), 0o600))
+	}
+
+	agySpec, ok := HarnessSpecFor("antigravity")
+	require.True(t, ok)
+	res, err := Discover(home, agySpec)
+	require.NoError(t, err)
+	require.Len(t, res.Artifacts, 2)
+	assert.Equal(t, ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl", res.Artifacts[0].NativeRelativePath)
+	assert.Equal(t, ArtifactKindJSONLAppend, res.Artifacts[0].Kind)
+	assert.Equal(t, ".gemini/antigravity-cli/conversations/sess-1.db", res.Artifacts[1].NativeRelativePath)
+	assert.Equal(t, ArtifactKindSnapshot, res.Artifacts[1].Kind)
+
+	// OpenCode files: opencode.db and opencode-dev.db match; other.db and sub/opencode.db do not.
+	ocOK1 := filepath.Join(home, ".local/share/opencode/opencode.db")
+	ocOK2 := filepath.Join(home, ".local/share/opencode/opencode-dev.db")
+	ocSkip1 := filepath.Join(home, ".local/share/opencode/other.db")
+	ocSkip2 := filepath.Join(home, ".local/share/opencode/sub/opencode.db")
+	for _, p := range []string{ocOK1, ocOK2, ocSkip1, ocSkip2} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte("x"), 0o600))
+	}
+
+	ocSpec, ok := HarnessSpecFor("opencode")
+	require.True(t, ok)
+	ocRes, err := Discover(home, ocSpec)
+	require.NoError(t, err)
+	require.Len(t, ocRes.Artifacts, 2)
+	assert.Equal(t, ".local/share/opencode/opencode-dev.db", ocRes.Artifacts[0].NativeRelativePath)
+	assert.Equal(t, ".local/share/opencode/opencode.db", ocRes.Artifacts[1].NativeRelativePath)
+	assert.Equal(t, ArtifactKindSnapshot, ocRes.Artifacts[0].Kind)
+}
+
+func TestSnapshotRoundTrip_ReassemblesByteIdenticallyAndOpens(t *testing.T) {
+	home := t.TempDir()
+	rel := ".gemini/antigravity-cli/conversations/conv-rt.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+	up := newRecordingUploader(nil)
+	now := time.Date(2026, 11, 28, 23, 0, 0, 0, time.UTC)
+	s, err := New(Config{
+		HomeDir:         home,
+		RunID:           "run-snap-1",
+		Harness:         "antigravity",
+		MaxSegmentBytes: 4096, // force multiple segments
+		MaxRoundBytes:   1 << 20,
+		Uploader:        up,
+		Now:             func() time.Time { return now },
+	})
+	require.NoError(t, err)
+	_, err = s.Baseline(context.Background())
+	require.NoError(t, err)
+
+	// Create DB after baseline with enough data to exceed 4 KiB.
+	var rows []string
+	for i := 0; i < 40; i++ {
+		rows = append(rows, strings.Repeat("payload-row-", 20)+string(rune('A'+i%26)))
+	}
+	createTestSQLiteDB(t, dbPath, rows, true)
+
+	res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Empty(t, res.ArtifactErrors)
+	require.Greater(t, res.SegmentsShipped, 1, "expected multi-segment snapshot")
+
+	// Every segment must carry artifact_size, artifact_sha256, snapshot_method, incomplete_tail=false.
+	var wantSize int64
+	var wantHash string
+	for _, seg := range up.segments {
+		assert.Equal(t, ArtifactKindSnapshot, seg.ArtifactKind)
+		assert.Equal(t, 0, seg.Generation)
+		assert.False(t, seg.IncompleteTail)
+		assert.Equal(t, SnapshotMethodVacuumInto, seg.SnapshotMethod)
+		require.NotNil(t, seg.ArtifactSize)
+		assert.Greater(t, *seg.ArtifactSize, int64(0))
+		assert.Len(t, seg.ArtifactSHA256, 64)
+		if wantSize == 0 {
+			wantSize = *seg.ArtifactSize
+			wantHash = seg.ArtifactSHA256
+		} else {
+			assert.Equal(t, wantSize, *seg.ArtifactSize)
+			assert.Equal(t, wantHash, seg.ArtifactSHA256)
+		}
+	}
+
+	// Reassemble generation 0 and verify exact hash, size, and SQLite readability.
+	reassembled := decompressSegments(t, up.segments, 0)
+	require.Equal(t, wantSize, int64(len(reassembled)))
+	sum := sha256.Sum256(reassembled)
+	require.Equal(t, wantHash, hex.EncodeToString(sum[:]))
+
+	outDB := filepath.Join(t.TempDir(), "reassembled.db")
+	require.NoError(t, os.WriteFile(outDB, reassembled, 0o600))
+	opened, err := sql.Open("sqlite", outDB)
+	require.NoError(t, err)
+	defer func() { _ = opened.Close() }()
+	var count int
+	require.NoError(t, opened.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&count))
+	assert.Equal(t, len(rows), count)
+
+	// Temp directory must be empty after completion.
+	entries, err := os.ReadDir(TmpDir(home))
+	require.NoError(t, err)
+	assert.Empty(t, entries, "temp dir should be clean after snapshot commit")
+}
+
+func TestSnapshotDedupeAndIntervalRules(t *testing.T) {
+	home := t.TempDir()
+	rel := ".local/share/opencode/opencode.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+	var vacuumCalls atomic.Int32
+	up := newRecordingUploader(nil)
+	now := time.Date(2026, 11, 28, 23, 0, 0, 0, time.UTC)
+
+	s, err := New(Config{
+		HomeDir:  home,
+		RunID:    "run-snap-2",
+		Harness:  "opencode",
+		Uploader: up,
+		SnapshotProducer: func(ctx context.Context, srcPath, dstPath string) error {
+			vacuumCalls.Add(1)
+			return VacuumSQLiteSnapshot(ctx, srcPath, dstPath)
+		},
+		Now: func() time.Time { return now },
+	})
+	require.NoError(t, err)
+	_, err = s.Baseline(context.Background())
+	require.NoError(t, err)
+
+	createTestSQLiteDB(t, dbPath, []string{"initial-row"}, false)
+
+	// Round 1: ships generation 0.
+	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Equal(t, 1, r1.SegmentsShipped)
+	assert.Equal(t, int32(1), vacuumCalls.Load())
+
+	// Round 2 (unchanged stat, even after interval): ships nothing and doesn't even run VACUUM.
+	now = now.Add(10 * time.Minute)
+	r2, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Equal(t, 0, r2.SegmentsShipped)
+	assert.Equal(t, int32(1), vacuumCalls.Load())
+
+	// Touch mtime without changing DB content: runs VACUUM, dedupes by hash, ships nothing!
+	future := time.Now().Add(time.Minute)
+	require.NoError(t, os.Chtimes(dbPath, future, future))
+	r3, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Equal(t, 0, r3.SegmentsShipped)
+	assert.Equal(t, int32(2), vacuumCalls.Load())
+
+	// Modify DB content after interval has passed (> 5m since round 1): ships generation 1!
+	insertSQLiteRow(t, dbPath, "second-row")
+	r4, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Greater(t, r4.SegmentsShipped, 0)
+	assert.Equal(t, int32(3), vacuumCalls.Load())
+
+	// Modify DB content again, but only 1 minute elapsed (< 5m SnapshotMinInterval): periodic skips!
+	insertSQLiteRow(t, dbPath, "third-row")
+	now = now.Add(1 * time.Minute)
+	r5, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Equal(t, 0, r5.SegmentsShipped)
+	assert.Equal(t, int32(3), vacuumCalls.Load())
+
+	// session_end ignores SnapshotMinInterval and ships generation 2 immediately!
+	r6, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonSessionEnd})
+	require.NoError(t, err)
+	assert.Greater(t, r6.SegmentsShipped, 0)
+	assert.Equal(t, int32(4), vacuumCalls.Load())
+
+	st, exists, err := LoadState(home)
+	require.NoError(t, err)
+	require.True(t, exists)
+	assert.Equal(t, 2, st.Artifacts[rel].Generation)
+
+	// session_end when unchanged still keeps change detection and ships nothing!
+	r7, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonSessionEnd})
+	require.NoError(t, err)
+	assert.Equal(t, 0, r7.SegmentsShipped)
+	assert.Equal(t, int32(4), vacuumCalls.Load())
+}
+
+func TestSnapshotCrashMidGenerationResumeAndAbandon(t *testing.T) {
+	home := t.TempDir()
+	rel := ".gemini/antigravity-cli/conversations/conv-resume.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+	var vacuumCalls atomic.Int32
+	var shipCalls atomic.Int32
+	failSecond := true
+
+	up := newRecordingUploader(func(_ context.Context, _ Segment) (ShipResult, error) {
+		n := shipCalls.Add(1)
+		if failSecond && n == 2 {
+			return ShipResult{Outcome: OutcomeRetryable, Message: "simulated crash mid-generation"}, errors.New("network drop")
+		}
+		return ShipResult{Outcome: OutcomeCommitted, SegmentID: "seg-ok"}, nil
+	})
+	now := time.Date(2026, 11, 28, 23, 0, 0, 0, time.UTC)
+	s, err := New(Config{
+		HomeDir:         home,
+		RunID:           "run-resume",
+		Harness:         "antigravity",
+		MaxSegmentBytes: 4096,
+		MaxRoundBytes:   1 << 20,
+		Uploader:        up,
+		SnapshotProducer: func(ctx context.Context, srcPath, dstPath string) error {
+			vacuumCalls.Add(1)
+			return VacuumSQLiteSnapshot(ctx, srcPath, dstPath)
+		},
+		Now: func() time.Time { return now },
+	})
+	require.NoError(t, err)
+	_, err = s.Baseline(context.Background())
+	require.NoError(t, err)
+
+	var rows []string
+	for i := 0; i < 40; i++ {
+		rows = append(rows, strings.Repeat("resume-payload-", 20))
+	}
+	createTestSQLiteDB(t, dbPath, rows, false)
+
+	// Round 1: commits chunk 0, fails on chunk 1 -> SnapshotInProgress remains.
+	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Equal(t, 1, r1.SegmentsShipped)
+	assert.Contains(t, r1.ArtifactErrors, rel)
+	assert.Equal(t, int32(1), vacuumCalls.Load())
+
+	st, exists, err := LoadState(home)
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.NotNil(t, st.Artifacts[rel].SnapshotInProgress)
+	assert.Equal(t, int64(4096), st.Artifacts[rel].RawCommittedOffset)
+
+	// Round 2: resumes from chunk 1 without re-running VACUUM INTO and completes generation 0!
+	failSecond = false
+	r2, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Empty(t, r2.ArtifactErrors)
+	assert.Greater(t, r2.SegmentsShipped, 0)
+	assert.Equal(t, int32(1), vacuumCalls.Load(), "resume must reuse verified temp file without re-vacuuming")
+
+	st, _, err = LoadState(home)
+	require.NoError(t, err)
+	assert.Nil(t, st.Artifacts[rel].SnapshotInProgress)
+	assert.Equal(t, 0, st.Artifacts[rel].Generation)
+
+	// Now test abandon: modify DB, fail chunk 1 of generation 1, delete temp file ->
+	// next round must abandon generation 1 (bump to generation 2) and produce a fresh snapshot.
+	insertSQLiteRow(t, dbPath, "trigger-gen-1")
+	now = now.Add(10 * time.Minute)
+	shipCalls.Store(0)
+	failSecond = true
+	_, err = s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+
+	st, _, err = LoadState(home)
+	require.NoError(t, err)
+	require.NotNil(t, st.Artifacts[rel].SnapshotInProgress)
+	assert.Equal(t, 1, st.Artifacts[rel].Generation)
+	// Remove the temp file to simulate container restart / missing temp file.
+	require.NoError(t, os.Remove(filepath.Join(TmpDir(home), st.Artifacts[rel].SnapshotInProgress.TempName)))
+
+	failSecond = false
+	r3, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Empty(t, r3.ArtifactErrors)
+	assert.Greater(t, r3.SegmentsShipped, 0)
+
+	st, _, err = LoadState(home)
+	require.NoError(t, err)
+	assert.Nil(t, st.Artifacts[rel].SnapshotInProgress)
+	assert.Equal(t, 2, st.Artifacts[rel].Generation, "abandoned generation 1 must bump to generation 2")
+}
+
+func TestPruneAbsentEntries(t *testing.T) {
+	home := t.TempDir()
+	rel1 := ".claude/projects/-workspace/sess-gone.jsonl"
+	rel2 := ".claude/projects/-workspace/sess-pending.jsonl"
+	p1 := filepath.Join(home, filepath.FromSlash(rel1))
+	p2 := filepath.Join(home, filepath.FromSlash(rel2))
+	require.NoError(t, os.MkdirAll(filepath.Dir(p1), 0o755))
+	require.NoError(t, os.WriteFile(p1, []byte("{\"line\":1}\n"), 0o600))
+	require.NoError(t, os.WriteFile(p2, []byte("{\"line\":2}\n"), 0o600))
+
+	failP2 := true
+	up := newRecordingUploader(func(_ context.Context, seg Segment) (ShipResult, error) {
+		if failP2 && seg.NativeRelativePath == rel2 {
+			return ShipResult{Outcome: OutcomeRetryable, Message: "keep pending"}, errors.New("transient")
+		}
+		return ShipResult{Outcome: OutcomeCommitted, SegmentID: "seg-ok"}, nil
+	})
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-prune",
+		Harness:          "claude",
+		BackfillExisting: true,
+		Uploader:         up,
+	})
+	require.NoError(t, err)
+
+	// Round 1: p1 commits cleanly; p2 fails and retains Pending != nil.
+	_, err = s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+
+	// Delete both files from disk.
+	require.NoError(t, os.Remove(p1))
+	require.NoError(t, os.Remove(p2))
+
+	// Absent round 1 & 2: both still present in state.json.
+	for round := 1; round <= 2; round++ {
+		_, err = s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		st, _, lerr := LoadState(home)
+		require.NoError(t, lerr)
+		require.Contains(t, st.Artifacts, rel1, "should not prune at absent round %d", round)
+		assert.Equal(t, round, st.Artifacts[rel1].AbsentRounds)
+		require.Contains(t, st.Artifacts, rel2)
+	}
+
+	// Absent round 3 (> 2): rel1 pruned; rel2 STILL kept because Pending != nil!
+	_, err = s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	st, _, err := LoadState(home)
+	require.NoError(t, err)
+	assert.NotContains(t, st.Artifacts, rel1, "entry absent >2 rounds with nothing pending must be pruned")
+	assert.Contains(t, st.Artifacts, rel2, "entry with Pending != nil must never be pruned")
+}
+
+func TestExportArtifact_FakeRunnerCapAndTimeout(t *testing.T) {
+	home := t.TempDir()
+
+	triggerRel := ".fake-export/state.marker"
+	triggerPath := filepath.Join(home, filepath.FromSlash(triggerRel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(triggerPath), 0o755))
+	require.NoError(t, os.WriteFile(triggerPath, []byte("v1"), 0o600))
+
+	spec := &HarnessSpec{
+		Name: "fake-export",
+		Rules: []ArtifactRule{
+			{
+				Root:                ".fake-export",
+				Suffix:              ".marker",
+				Kind:                ArtifactKindExport,
+				SnapshotMinInterval: 5 * time.Minute,
+				ExportCommand:       []string{"fake-export", "--out={out}"},
+			},
+		},
+	}
+
+	var gotArgv []string
+	up := newRecordingUploader(nil)
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-exp-1",
+		Spec:             spec,
+		BackfillExisting: true,
+		MaxRunBytes:      10 * 1024, // 10 KiB cap
+		Uploader:         up,
+		ExportRunner: func(_ context.Context, argv []string, dstPath string, _ int64) error {
+			expanded, eerr := ExpandExportCommand(argv, dstPath)
+			if eerr != nil {
+				return eerr
+			}
+			gotArgv = expanded
+			return os.WriteFile(dstPath, []byte("{\"exported\":true,\"msg\":\"hello\"}\n"), 0o600)
+		},
+	})
+	require.NoError(t, err)
+
+	// 1. Normal export succeeds, expands {out}, ships ArtifactKindExport.
+	res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Empty(t, res.ArtifactErrors)
+	require.Len(t, gotArgv, 2)
+	assert.Equal(t, "fake-export", gotArgv[0])
+	assert.True(t, strings.HasPrefix(gotArgv[1], "--out="+TmpDir(home)))
+	require.Len(t, up.segments, 1)
+	assert.Equal(t, ArtifactKindExport, up.segments[0].ArtifactKind)
+	assert.Empty(t, up.segments[0].SnapshotMethod)
+	assert.False(t, up.segments[0].IncompleteTail)
+	require.NotNil(t, up.segments[0].ArtifactSize)
+	got := decompressSegments(t, up.segments, 0)
+	assert.Equal(t, "{\"exported\":true,\"msg\":\"hello\"}\n", string(got))
+
+	// 2. Output exceeding MaxRunBytes fails with ErrExportOutputCapExceeded and cleans up temp file.
+	homeBig := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(homeBig, ".fake-export"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(homeBig, ".fake-export/state.marker"), []byte("v1"), 0o600))
+	sBig, err := New(Config{
+		HomeDir:          homeBig,
+		RunID:            "run-exp-big",
+		Spec:             spec,
+		BackfillExisting: true,
+		MaxRunBytes:      4 * 1024, // 4 KiB < 20 KiB output
+		Uploader:         newRecordingUploader(nil),
+		ExportRunner: func(_ context.Context, _ []string, dstPath string, _ int64) error {
+			return os.WriteFile(dstPath, make([]byte, 20*1024), 0o600)
+		},
+	})
+	require.NoError(t, err)
+	rBig, err := sBig.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Contains(t, rBig.ArtifactErrors, triggerRel)
+	assert.ErrorIs(t, rBig.ArtifactErrors[triggerRel], ErrExportOutputCapExceeded)
+	tmpEntries, _ := os.ReadDir(TmpDir(homeBig))
+	assert.Empty(t, tmpEntries)
+
+	// 3. Missing ExportRunner fails closed with ErrExportRunnerNotConfigured.
+	sNoRunner, err := New(Config{
+		HomeDir:          homeBig,
+		RunID:            "run-exp-none",
+		Spec:             spec,
+		BackfillExisting: true,
+		Uploader:         newRecordingUploader(nil),
+	})
+	require.NoError(t, err)
+	rNone, err := sNoRunner.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Contains(t, rNone.ArtifactErrors, triggerRel)
+	assert.ErrorIs(t, rNone.ArtifactErrors[triggerRel], ErrExportRunnerNotConfigured)
+}
+
+func TestRootRefusesInProcessSQLite(t *testing.T) {
+	orig := geteuidFn
+	geteuidFn = func() int { return 0 }
+	defer func() { geteuidFn = orig }()
+
+	err := VacuumSQLiteSnapshot(context.Background(), "/tmp/a.db", "/tmp/b.db")
+	assert.ErrorIs(t, err, ErrRootSQLiteRefused)
+}

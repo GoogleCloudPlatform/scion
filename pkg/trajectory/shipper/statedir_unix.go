@@ -26,9 +26,14 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
 	"golang.org/x/sys/unix"
 )
+
+func isRootUser() bool {
+	return geteuidFn() == 0
+}
 
 // Injectable seams for cross-UID and owner-UID testing (production defaults
 // call the real OS syscalls using os.Geteuid consistently).
@@ -404,4 +409,146 @@ func randomStateTmpName() (string, error) {
 		return "", err
 	}
 	return "state-" + hex.EncodeToString(b[:]) + ".tmp", nil
+}
+
+func randomSnapshotTmpName(prefix, ext string) (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return prefix + "-" + hex.EncodeToString(b[:]) + ext, nil
+}
+
+// openPinnedTmpDir opens (and optionally creates with mode 0700, chowned to
+// homeUID:homeGID when root) <home>/.scion/trajectory-shipper/tmp via pinned
+// O_DIRECTORY|O_NOFOLLOW descriptors.
+func openPinnedTmpDir(homeDir string, create bool) (tmpFD int, homeUID, homeGID uint32, err error) {
+	dirFD, homeUID, homeGID, err := openPinnedStateDir(homeDir, create)
+	if err != nil {
+		return -1, 0, 0, err
+	}
+	defer func() { _ = unix.Close(dirFD) }()
+
+	tmpPath := TmpDir(homeDir)
+	tmpFD, err = openOrCreateDirNoFollow(dirFD, TmpDirName, tmpPath, homeUID, homeGID, create)
+	if err != nil {
+		return -1, 0, 0, err
+	}
+	return tmpFD, homeUID, homeGID, nil
+}
+
+// ensureTmpDir ensures <home>/.scion/trajectory-shipper/tmp exists with mode
+// 0700 (chowned to homeUID:homeGID when root) and returns its path.
+func ensureTmpDir(homeDir string) (string, error) {
+	tmpFD, _, _, err := openPinnedTmpDir(homeDir, true)
+	if err != nil {
+		return "", err
+	}
+	_ = unix.Close(tmpFD)
+	return TmpDir(homeDir), nil
+}
+
+// openTmpFileNoFollow opens name inside <home>/.scion/trajectory-shipper/tmp
+// via openat(O_NOFOLLOW), verifying regular file, owner UID, and Nlink == 1
+// when running as root.
+func openTmpFileNoFollow(homeDir, name string) (*os.File, os.FileInfo, error) {
+	if err := pathcanon.ValidName(name); err != nil {
+		return nil, nil, fmt.Errorf("invalid temp filename %q: %w", name, err)
+	}
+	tmpFD, homeUID, _, err := openPinnedTmpDir(homeDir, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = unix.Close(tmpFD) }()
+
+	fullPath := filepath.Join(TmpDir(homeDir), name)
+	fd, err := unix.Openat(tmpFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) {
+			return nil, nil, os.ErrNotExist
+		}
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, nil, fmt.Errorf("refusing symlink temp file %s: %w", fullPath, privatefs.ErrReparsePoint)
+		}
+		return nil, nil, fmt.Errorf("openat temp file %s: %w", fullPath, err)
+	}
+
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = unix.Close(fd)
+		return nil, nil, fmt.Errorf("fstat temp file %s: %w", fullPath, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = unix.Close(fd)
+		return nil, nil, fmt.Errorf("refusing temp file %s: not a regular file", fullPath)
+	}
+	if geteuidFn() == 0 && st.Nlink != 1 {
+		_ = unix.Close(fd)
+		return nil, nil, fmt.Errorf("refusing hard-linked temp file %s (nlink=%d): %w", fullPath, st.Nlink, ErrHardLinkRefused)
+	}
+	ownerUID, _ := statOwnerFn(fullPath, &st)
+	if err := checkOwnerUID("temp file "+fullPath, ownerUID, homeUID); err != nil {
+		_ = unix.Close(fd)
+		return nil, nil, err
+	}
+
+	f := os.NewFile(uintptr(fd), fullPath)
+	if f == nil {
+		_ = unix.Close(fd)
+		return nil, nil, errors.New("failed to wrap temp file descriptor")
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("stat temp file %s: %w", fullPath, err)
+	}
+	return f, fi, nil
+}
+
+// removeTmpFileNoFollow removes name inside <home>/.scion/trajectory-shipper/tmp
+// via unlinkat on the pinned tmp directory descriptor.
+func removeTmpFileNoFollow(homeDir, name string) error {
+	if name == "" {
+		return nil
+	}
+	if err := pathcanon.ValidName(name); err != nil {
+		return err
+	}
+	tmpFD, _, _, err := openPinnedTmpDir(homeDir, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = unix.Close(tmpFD) }()
+	if err := unix.Unlinkat(tmpFD, name, 0); err != nil && !errors.Is(err, syscall.ENOENT) {
+		return err
+	}
+	return nil
+}
+
+// cleanupOrphanTmpFiles removes any files in <home>/.scion/trajectory-shipper/tmp
+// that are not in keep.
+func cleanupOrphanTmpFiles(homeDir string, keep map[string]struct{}) {
+	tmpFD, _, _, err := openPinnedTmpDir(homeDir, false)
+	if err != nil {
+		return
+	}
+	defer func() { _ = unix.Close(tmpFD) }()
+
+	entries, err := os.ReadDir(TmpDir(homeDir))
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if _, ok := keep[name]; ok {
+			continue
+		}
+		if err := pathcanon.ValidName(name); err != nil {
+			continue
+		}
+		_ = unix.Unlinkat(tmpFD, name, 0)
+	}
 }
