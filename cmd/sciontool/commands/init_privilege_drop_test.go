@@ -1327,6 +1327,14 @@ var scionMetadataAndSecretEnvVars = []string{
 	// Hub fetch, but it is a secret-handling input RunInit reads on this
 	// path.
 	"SCION_STAGED_SECRETS",
+	// Harness-predicate and usage-ingest variables that alter RunInit's
+	// shell-isolation, pane-tail, and usage-reporting behavior.
+	"SCION_HARNESS",
+	"SCION_HARNESS_READY",
+	"SCION_HARNESS_DELIVERY_DISABLED",
+	"SCION_LAUNCH_ID",
+	"SCION_USAGE_HUB_INGEST",
+	"SCION_USAGE_SOURCE",
 }
 
 // setupRunInitAsRootlessScion configures the environment a single RunInit
@@ -1389,6 +1397,12 @@ var setupRunInitAsRootlessScionEnvVarsUnderTest = []string{
 	"SCION_METADATA_INTERCEPTION_SOURCE",
 	"SCION_SECRET_KEYS",
 	"SCION_STAGED_SECRETS",
+	"SCION_HARNESS",
+	"SCION_HARNESS_READY",
+	"SCION_HARNESS_DELIVERY_DISABLED",
+	"SCION_LAUNCH_ID",
+	"SCION_USAGE_HUB_INGEST",
+	"SCION_USAGE_SOURCE",
 }
 
 // TestSetupRunInitAsRootlessScion_DisablesMetadataServerAndTelemetry pins

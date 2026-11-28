@@ -76,6 +76,9 @@ func withHarnessExitFiles(t *testing.T) (exitCodeFile, tailFile string) {
 }
 
 func TestReadHarnessTail(t *testing.T) {
+	t.Setenv("SCION_HARNESS", "")
+	t.Setenv(state.HarnessReadyEnv, "")
+	t.Setenv(state.HarnessDeliveryDisabledEnv, "")
 	_, tailFile := withHarnessExitFiles(t)
 	if got := readHarnessTail(); got != "" {
 		t.Errorf("missing file: readHarnessTail() = %q, want empty", got)
