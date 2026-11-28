@@ -181,14 +181,14 @@ func TestDescendantRead_OtherPermissionsUnchanged(t *testing.T) {
 	requireBoundedWithoutAgentRead(t, d.mEdge)
 	res := agentStatusReadResource(d.c)
 
-	c, _ := hopEffectCeilingDenyFor(d.mEdge, permissionAgentRead, res, d.m.ID, false, true)
+	c, _ := hopEffectCeilingDenyFor(d.mEdge, permissionAgentRead, res, d.m.ID, false, true, false)
 	assert.Empty(t, c, "agent.read for a descendant passes the bounded hop")
-	c, _ = hopEffectCeilingDenyFor(d.mEdge, permissionAgentRead, res, d.m.ID, false, false)
+	c, _ = hopEffectCeilingDenyFor(d.mEdge, permissionAgentRead, res, d.m.ID, false, false, false)
 	assert.Equal(t, DenyCauseCeilingEffectExceeded, c, "agent.read without the descendant read")
 
 	for _, perm := range []string{"agent.update", "agent.list", "agent.message", "agent.port_access"} {
 		require.False(t, slices.Contains(d.mEdge.PermissionIDs, perm), "%s is not in the frozen ceiling", perm)
-		c, _ := hopEffectCeilingDenyFor(d.mEdge, perm, res, d.m.ID, false, true)
+		c, _ := hopEffectCeilingDenyFor(d.mEdge, perm, res, d.m.ID, false, true, false)
 		assert.Equal(t, DenyCauseCeilingEffectExceeded, c, perm)
 	}
 }
@@ -238,12 +238,12 @@ func TestDescendantRead_UnknownKindOrVersionFailsClosed(t *testing.T) {
 
 	future := *d.mEdge
 	future.Kind = store.EffectCeilingKind("future")
-	c, _ := hopEffectCeilingDenyFor(&future, permissionAgentRead, res, d.m.ID, false, true)
+	c, _ := hopEffectCeilingDenyFor(&future, permissionAgentRead, res, d.m.ID, false, true, false)
 	assert.Equal(t, DenyCauseCeilingEffectExceeded, c, "unknown edge kind")
 
 	newer := *d.mEdge
 	newer.Version = permissions.CeilingVersionV1 + 1
-	c, _ = hopEffectCeilingDenyFor(&newer, permissionAgentRead, res, d.m.ID, false, true)
+	c, _ = hopEffectCeilingDenyFor(&newer, permissionAgentRead, res, d.m.ID, false, true, false)
 	assert.Equal(t, DenyCauseCeilingEffectExceeded, c, "unknown ceiling version")
 }
 
@@ -316,7 +316,7 @@ func TestDescendantRead_CeilingHoldingAgentReadNeedsNoException(t *testing.T) {
 
 	holds := *d.mEdge
 	holds.PermissionIDs = append(slices.Clone(d.mEdge.PermissionIDs), permissionAgentRead)
-	c, _ := hopEffectCeilingDenyFor(&holds, permissionAgentRead, res, d.m.ID, false, true)
+	c, _ := hopEffectCeilingDenyFor(&holds, permissionAgentRead, res, d.m.ID, false, true, false)
 	assert.Empty(t, c, "a ceiling holding agent.read allows it")
 	assert.False(t, descendantReadPassesHop(&holds, permissionAgentRead, true), "no descendant-read exception, so no marker")
 	assert.True(t, descendantReadPassesHop(d.mEdge, permissionAgentRead, true), "control: a ceiling without agent.read uses the exception")
