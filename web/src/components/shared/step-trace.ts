@@ -17,15 +17,19 @@
 /**
  * Shared consumer-neutral per-step trace / outcome viewer (`scion-step-trace`).
  *
- * Implements UI-SH rev 2 Component B:
- * - Content-free by default: renders only mapped outcome labels, operational
- *   tokens/IDs validated by token grammar, and finite numbers. No fetches; no
- *   imports from triggers or System One code.
+ * Implements UI-SH rev 2 Component B + rev 3 §2a:
+ * - Content-free by default: renders only consumer-mapped labels from closed
+ *   vocabularies (`outcomeLabels`, `dialectLabels`, `roleLabels`,
+ *   `reasonLabels`), validated operational IDs, and finite numbers. No fetches;
+ *   no imports from triggers or System One code.
  * - Engine `class`, consumer `handling`, and overall `verdict` are separate
  *   fields, rendered in separate DOM elements.
- * - Unknown tokens: any `class`, `handling`, or `verdict` value missing from
- *   `outcomeLabels` (own-property lookup) renders as a neutral `"unknown"` chip
- *   and never echoes the raw string in `textContent` or attributes.
+ * - Unknown / unmapped tokens: any `class`, `handling`, `verdict`, `dialect`,
+ *   `role`, or `reason` value missing from its consumer label map (own-property
+ *   lookup) renders as a neutral `"unknown"` chip and never echoes the raw
+ *   string in `textContent` or attributes. When `debugRawTokens` is explicitly
+ *   enabled (`true`, default `false`), the raw token is exposed ONLY in a
+ *   `data-debug-raw-token` attribute on the `"unknown"` chip, never in text.
  * - Optional `values` block (OFF by default): even when passed, renders ONLY
  *   fields explicitly declared in `STEP_TRACE_VALUE_ALLOWLIST` whose runtime
  *   values pass strict typed validation (closed enum, boolean, integer range,
@@ -46,15 +50,16 @@
  *    `STEP_TRACE_VALUE_ALLOWLIST` (strict type/range/enum/id/hash checks;
  *    unknown keys and invalid values dropped without rendering key or value).
  * 2. `step.class`, `step.handling`, `verdict` -> guarded by `resolveOutcome()`
- *    (own-property lookup in `outcomeLabels`; misses render neutral `"unknown"`
- *    without echoing the raw token to text or attributes; `variant` is checked
- *    at runtime against `StepTraceVariant`).
- * 3. `step.dialect`, `step.reason` -> guarded by `sanitizeClosedToken()`
- *    (token grammar check `^[A-Za-z0-9][A-Za-z0-9._:-]*$`, max length; invalid
- *    falls back to `"unknown"`). Note: this enforces token grammar, not
- *    membership in a closed vocabulary.
- * 4. `step.id`, `step.role` -> guarded by `isValidTraceId()` /
- *    `isValidClosedToken()` (token grammar check; omitted if invalid).
+ *    against `outcomeLabels` (own-property lookup; misses render neutral
+ *    `"unknown"` without echoing the raw token to text or attributes; `variant`
+ *    is checked at runtime against `StepTraceVariant`).
+ * 3. `step.dialect`, `step.role`, `step.reason` -> guarded by `resolveOutcome()`
+ *    against consumer-supplied closed vocabularies (`dialectLabels`,
+ *    `roleLabels`, `reasonLabels`, UI-SH rev 3 §2a). Unmapped tokens render as
+ *    a neutral `"unknown"` chip; raw token is never emitted unless
+ *    `debugRawTokens` is `true`, and then only in `data-debug-raw-token`.
+ * 4. `step.id` -> guarded by `isValidTraceId()` (operational ID grammar;
+ *    omitted if invalid).
  * 5. `step.provenance` -> string guarded by `isValidTraceId()`; object record
  *    guarded by `filterAllowedTraceValues()`.
  * 6. Numeric metadata (`through`, `decidingIndex`, `unexecuted`,
@@ -224,15 +229,6 @@ export function isValidTraceId(val: unknown, maxLen = 128): val is string {
   return (
     typeof val === 'string' && val.length >= 1 && val.length <= maxLen && TRACE_ID_RE.test(val)
   );
-}
-
-/** Validates an operational token against the token grammar (dialect, reason, role). */
-export function isValidClosedToken(val: unknown, maxLen = 64): val is string {
-  return isValidTraceId(val, maxLen);
-}
-
-function sanitizeClosedToken(val: unknown, maxLen = 64): string {
-  return isValidClosedToken(val, maxLen) ? val : 'unknown';
 }
 
 export interface AllowedTraceValueEntry {
@@ -652,6 +648,26 @@ export class ScionStepTrace extends LitElement {
   @property({ type: Object })
   outcomeLabels: StepTraceOutcomeLabels = {};
 
+  /** Consumer map from closed reason token -> display label/variant (UI-SH rev 3 §2a). */
+  @property({ type: Object })
+  reasonLabels: StepTraceOutcomeLabels = {};
+
+  /** Consumer map from closed role token -> display label/variant (UI-SH rev 3 §2a). */
+  @property({ type: Object })
+  roleLabels: StepTraceOutcomeLabels = {};
+
+  /** Consumer map from closed dialect token -> display label/variant (UI-SH rev 3 §2a). */
+  @property({ type: Object })
+  dialectLabels: StepTraceOutcomeLabels = {};
+
+  /**
+   * Opt-in debug flag (default `false`): when `true`, unmapped tokens expose
+   * their raw string ONLY in `data-debug-raw-token` on the `"unknown"` chip
+   * (never in `textContent`).
+   */
+  @property({ type: Boolean })
+  debugRawTokens = false;
+
   /** Display density: `compact` or `expanded`. */
   @property({ type: String })
   mode: StepTraceMode = 'expanded';
@@ -719,23 +735,46 @@ export class ScionStepTrace extends LitElement {
     return rows;
   }
 
-  private renderOutcomeChip(
+  private renderTokenChip(
     rawToken: unknown,
-    roleAttr: 'data-step-class' | 'data-step-handling' | 'data-trace-verdict'
+    labels: StepTraceOutcomeLabels | undefined,
+    roleAttr:
+      | 'data-step-class'
+      | 'data-step-handling'
+      | 'data-trace-verdict'
+      | 'data-step-dialect'
+      | 'data-step-role'
+      | 'data-step-reason'
   ): TemplateResult {
-    const resolved = resolveOutcome(rawToken, this.outcomeLabels);
+    const resolved = resolveOutcome(rawToken, labels);
+    const debugRaw =
+      this.debugRawTokens && !resolved.known && typeof rawToken === 'string' && rawToken.length > 0
+        ? rawToken
+        : nothing;
+    const tokenAttr = resolved.known && resolved.token ? resolved.token : 'unknown';
     return html`
       <span
         class="outcome-chip"
         data-variant=${resolved.variant}
-        data-outcome-token=${resolved.known && resolved.token ? resolved.token : 'unknown'}
+        data-outcome-token=${tokenAttr}
         ?data-unknown-token=${!resolved.known}
+        data-debug-raw-token=${debugRaw}
         ?data-step-class=${roleAttr === 'data-step-class'}
         ?data-step-handling=${roleAttr === 'data-step-handling'}
         ?data-trace-verdict=${roleAttr === 'data-trace-verdict'}
+        data-step-dialect=${roleAttr === 'data-step-dialect' ? tokenAttr : nothing}
+        data-step-role=${roleAttr === 'data-step-role' ? tokenAttr : nothing}
+        ?data-step-reason=${roleAttr === 'data-step-reason'}
         >${resolved.label}</span
       >
     `;
+  }
+
+  private renderOutcomeChip(
+    rawToken: unknown,
+    roleAttr: 'data-step-class' | 'data-step-handling' | 'data-trace-verdict'
+  ): TemplateResult {
+    return this.renderTokenChip(rawToken, this.outcomeLabels, roleAttr);
   }
 
   private renderProvenance(
@@ -770,13 +809,10 @@ export class ScionStepTrace extends LitElement {
       Number.isInteger(this.decidingIndex) &&
       row.index === this.decidingIndex;
     const step = row.step;
-    const dialect = step ? sanitizeClosedToken(step.dialect, 64) : undefined;
-    const role = step && isValidClosedToken(step.role, 64) ? step.role : undefined;
+    const hasDialect = step !== undefined && step.dialect !== undefined && step.dialect !== '';
+    const hasRole = step !== undefined && step.role !== undefined && step.role !== '';
     const stepId = step && isValidTraceId(step.id, 128) ? step.id : undefined;
-    const reason =
-      step && step.reason !== undefined && step.reason !== ''
-        ? sanitizeClosedToken(step.reason, 128)
-        : undefined;
+    const hasReason = step !== undefined && step.reason !== undefined && step.reason !== '';
     const durationMs =
       step &&
       typeof step.durationMs === 'number' &&
@@ -816,9 +852,9 @@ export class ScionStepTrace extends LitElement {
           >
             #${row.index}
           </button>
-          ${role ? html`<span class="role-badge" data-step-role=${role}>${role}</span>` : nothing}
-          ${dialect
-            ? html`<span class="dialect-tag" data-step-dialect=${dialect}>${dialect}</span>`
+          ${hasRole ? this.renderTokenChip(step.role, this.roleLabels, 'data-step-role') : nothing}
+          ${hasDialect
+            ? this.renderTokenChip(step.dialect, this.dialectLabels, 'data-step-dialect')
             : nothing}
           ${row.unexecuted
             ? html`
@@ -842,14 +878,18 @@ export class ScionStepTrace extends LitElement {
         </div>
         ${!compact && !row.unexecuted && step
           ? html`
-              ${reason !== undefined || durationMs !== undefined || step.provenance !== undefined
+              ${hasReason || durationMs !== undefined || step.provenance !== undefined
                 ? html`
                     <div class="step-meta" data-step-meta=${row.index}>
-                      ${reason !== undefined
+                      ${hasReason
                         ? html`
-                            <span class="field-group" data-step-reason>
+                            <span class="field-group">
                               <span class="field-label">reason:</span>
-                              <span class="mono-token">${reason}</span>
+                              ${this.renderTokenChip(
+                                step.reason,
+                                this.reasonLabels,
+                                'data-step-reason'
+                              )}
                             </span>
                           `
                         : nothing}
