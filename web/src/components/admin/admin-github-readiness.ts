@@ -39,7 +39,6 @@ interface GitHubAppReadinessResponse {
 
 @customElement('scion-admin-github-readiness')
 export class ScionAdminGitHubReadiness extends LitElement {
-  @property({ type: Boolean }) appConfigured = false;
   @property({ type: Number }) configSaveCounter = 0;
 
   @state() private enabled = false;
@@ -230,7 +229,7 @@ export class ScionAdminGitHubReadiness extends LitElement {
       (Array.isArray(triggers.missing_permissions) && triggers.missing_permissions.length > 0);
     if (hasMissingAppItems) {
       hints.push(
-        'Update the GitHub App subscribed events and permissions in GitHub, then click Refresh.'
+        'Update the GitHub App subscribed events and permissions in GitHub, then click "Sync Permissions" in the Installations section above (or wait for the new_permissions_accepted webhook) and click Refresh.'
       );
     }
     return hints;
@@ -289,7 +288,7 @@ export class ScionAdminGitHubReadiness extends LitElement {
     `;
   }
 
-  override render() {
+  override render(): TemplateResult | typeof nothing {
     if (!this.enabled) {
       return nothing;
     }
@@ -303,7 +302,9 @@ export class ScionAdminGitHubReadiness extends LitElement {
             ?loading=${this.refreshing}
             ?disabled=${this.loading || this.refreshing}
             data-action="refresh-readiness"
-            @click=${() => void this.loadReadiness({ refresh: true })}
+            @click=${(): void => {
+              void this.loadReadiness({ refresh: true });
+            }}
           >
             <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
             Refresh

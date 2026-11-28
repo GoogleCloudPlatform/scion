@@ -57,6 +57,7 @@ describe('scion-admin-github-readiness', () => {
     element = null;
     delete window.__SCION_FEATURES__;
     resetServerFlagStateForTests();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -192,7 +193,9 @@ describe('scion-admin-github-readiness', () => {
     const hintsText = query(el, '[data-testid="admin-readiness-hints"]')?.textContent ?? '';
     expect(hintsText).toContain('Webhooks are disabled');
     expect(hintsText).toContain('Webhook secret is not configured');
-    expect(hintsText).toContain('subscribed events and permissions');
+    expect(hintsText).toContain('Sync Permissions');
+    expect(hintsText).toContain('Installations section above');
+    expect(hintsText).toContain('new_permissions_accepted');
   });
 
   it('renders error state from .triggers.error', async () => {
@@ -264,7 +267,7 @@ describe('scion-admin-github-readiness', () => {
           ready: callCount >= 2,
           webhooks_enabled: callCount >= 2,
           has_webhook_secret: true,
-          missing_events: callCount >= 2 ? [] : ['issues'],
+          missing_events: [],
           missing_permissions: [],
         },
       });
@@ -279,7 +282,7 @@ describe('scion-admin-github-readiness', () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Config saved in App config card increments configSaveCounter -> triggers reload
+    // Config saved in App config card (e.g. enabling webhooks) increments configSaveCounter -> triggers reload
     element.configSaveCounter = 1;
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -293,11 +296,89 @@ describe('scion-admin-github-readiness', () => {
         ?.getAttribute('data-state')
     ).toBe('ready');
 
-    // Manual Refresh button click
+    // Manual Refresh button click re-reads the hub's current readiness view
     (query(element, 'sl-button[data-action="refresh-readiness"]') as HTMLElement).click();
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(3);
     });
+  });
+
+  it('ignores stale responses when an earlier request resolves after a newer refresh', async () => {
+    enableGitHubTriggers();
+    const pending: Array<(res: Response) => void> = [];
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          pending.push(resolve);
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    element = document.createElement('scion-admin-github-readiness') as ScionAdminGitHubReadiness;
+    document.body.appendChild(element);
+    await element.updateComplete;
+    expect(pending).toHaveLength(1);
+
+    // Trigger a newer refresh before the initial load resolves
+    element.configSaveCounter = 1;
+    await element.updateComplete;
+    expect(pending).toHaveLength(2);
+
+    // Resolve the newer refresh first (ready)
+    pending[1]!(
+      new Response(
+        JSON.stringify({
+          configured: true,
+          triggers: {
+            ready: true,
+            webhooks_enabled: true,
+            has_webhook_secret: true,
+            missing_events: [],
+            missing_permissions: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    await vi.waitFor(() => {
+      const renderer = query(
+        element!,
+        'scion-integration-readiness'
+      ) as ScionIntegrationReadiness | null;
+      const block = renderer?.shadowRoot?.querySelector(
+        '[data-testid="integration-readiness-block"]'
+      );
+      expect(block?.getAttribute('data-state')).toBe('ready');
+    });
+
+    // Now resolve the stale initial request (missing) — must not overwrite the newer state
+    pending[0]!(
+      new Response(
+        JSON.stringify({
+          configured: true,
+          triggers: {
+            ready: false,
+            webhooks_enabled: false,
+            has_webhook_secret: false,
+            missing_events: ['issue_comment'],
+            missing_permissions: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    await Promise.resolve();
+    await element.updateComplete;
+    const renderer = query(element, 'scion-integration-readiness') as ScionIntegrationReadiness;
+    await renderer.updateComplete;
+    expect(
+      renderer.shadowRoot
+        ?.querySelector('[data-testid="integration-readiness-block"]')
+        ?.getAttribute('data-state')
+    ).toBe('ready');
+    expect(query(element, '[data-testid="admin-readiness-hints"]')).toBeNull();
   });
 
   it('loads when hub.github_triggers is enabled dynamically after mount', async () => {
