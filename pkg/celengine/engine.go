@@ -42,15 +42,16 @@ var (
 // Engine compiles, caches, and evaluates CEL expressions for a single immutable
 // consumer Environment and ceiling Limits.
 type Engine struct {
-	env       Environment
-	limits    Limits
-	celEnv    *cel.Env
-	rawFormat cel.Program
-	tzCache   *tzLRUCache
-	functions []string
-	fnSetMap  map[string]struct{}
-	fnSetHash [32]byte
-	cache     *programCache
+	env           Environment
+	limits        Limits
+	celEnv        *cel.Env
+	declaredTypes map[string]struct{}
+	rawFormat     cel.Program
+	tzCache       *tzLRUCache
+	functions     []string
+	fnSetMap      map[string]struct{}
+	fnSetHash     [32]byte
+	cache         *programCache
 }
 
 // New validates env, limits, and cache configuration, and builds the underlying
@@ -105,6 +106,16 @@ func New(env Environment, limits Limits, cache CacheConfig) (*Engine, error) {
 		}
 	}
 
+	var declaredTypes map[string]struct{}
+	if len(env.Types) > 0 {
+		prov, adap, nameSet, err := newObjectTypeRegistry(env.Types)
+		if err != nil {
+			return nil, err
+		}
+		declaredTypes = nameSet
+		opts = append(opts, cel.CustomTypeProvider(prov), cel.CustomTypeAdapter(adap))
+	}
+
 	seenVars := make(map[string]bool, len(env.Variables))
 	varsCopy := make([]Variable, len(env.Variables))
 	for i, v := range env.Variables {
@@ -115,6 +126,9 @@ func New(env Environment, limits Limits, cache CacheConfig) (*Engine, error) {
 			return nil, fmt.Errorf("celengine: duplicate Variable.Name %q", v.Name)
 		}
 		seenVars[v.Name] = true
+		if err := validateObjectTypeRefs(v.Type, declaredTypes); err != nil {
+			return nil, fmt.Errorf("celengine: variable %q: %w", v.Name, err)
+		}
 		ct, err := v.Type.toCELType()
 		if err != nil {
 			return nil, fmt.Errorf("celengine: variable %q: %w", v.Name, err)
@@ -141,6 +155,7 @@ func New(env Environment, limits Limits, cache CacheConfig) (*Engine, error) {
 		Name:       env.Name,
 		Version:    env.Version,
 		Variables:  varsCopy,
+		Types:      cloneObjectTypeDecls(env.Types),
 		Extensions: slices.Clone(env.Extensions),
 		Macros:     env.Macros,
 	}
@@ -149,15 +164,16 @@ func New(env Environment, limits Limits, cache CacheConfig) (*Engine, error) {
 	}
 
 	return &Engine{
-		env:       envCopy,
-		limits:    limits,
-		celEnv:    celEnv,
-		rawFormat: rawFormat,
-		tzCache:   newTZLRUCache(maxCachedTimezones),
-		functions: fns,
-		fnSetMap:  fnSetMap,
-		fnSetHash: fnSetHash,
-		cache:     newProgramCache(normCache),
+		env:           envCopy,
+		limits:        limits,
+		celEnv:        celEnv,
+		declaredTypes: declaredTypes,
+		rawFormat:     rawFormat,
+		tzCache:       newTZLRUCache(maxCachedTimezones),
+		functions:     fns,
+		fnSetMap:      fnSetMap,
+		fnSetHash:     fnSetHash,
+		cache:         newProgramCache(normCache),
 	}, nil
 }
 
@@ -220,6 +236,7 @@ func (e *Engine) Functions() []string {
 func (e *Engine) Environment() Environment {
 	out := e.env
 	out.Variables = slices.Clone(e.env.Variables)
+	out.Types = cloneObjectTypeDecls(e.env.Types)
 	out.Extensions = slices.Clone(e.env.Extensions)
 	return out
 }
@@ -362,6 +379,12 @@ func (e *Engine) compileInternal(expr string, kind Kind, maxBytes int) (Program,
 		return Program{}, e.classifyCheckIssues(parsed, iss, kind)
 	}
 
+	if len(e.declaredTypes) > 0 {
+		if cerr := rejectDeclaredObjectConstruction(checked, e.declaredTypes, kind); cerr != nil {
+			return Program{}, cerr
+		}
+	}
+
 	outType := checked.OutputType()
 	if !kind.Result.matchesStaticOutput(outType) {
 		line, col := rootLocation(checked)
@@ -500,7 +523,84 @@ func (e *Engine) classifyCheckIssues(parsed *cel.Ast, iss *cel.Issues, kind Kind
 		Message:  msg,
 		Kind:     kind.Name,
 		Category: cat,
+		Path:     extractExprPath(parsed, first.ExprID),
 	}
+}
+
+func rejectDeclaredObjectConstruction(checked *cel.Ast, declared map[string]struct{}, kind Kind) *CompileError {
+	if checked == nil || checked.NativeRep() == nil || checked.NativeRep().Expr() == nil {
+		return nil
+	}
+	rep := checked.NativeRep()
+	nav := celast.NavigateAST(rep)
+	var rejected celast.NavigableExpr
+	celast.MatchDescendants(nav, func(n celast.NavigableExpr) bool {
+		if rejected != nil {
+			return false
+		}
+		if n.Kind() == celast.StructKind {
+			if _, ok := declared[n.AsStruct().TypeName()]; ok {
+				rejected = n
+				return true
+			}
+		}
+		return false
+	})
+	if rejected == nil {
+		return nil
+	}
+	line, col := 1, 1
+	if rep.SourceInfo() != nil {
+		line, col = oneBasedPos(rep.SourceInfo().GetStartLocation(rejected.ID()))
+	}
+	return &CompileError{
+		Line:     line,
+		Column:   col,
+		Message:  fmt.Sprintf("object type %q cannot be constructed in rules", rejected.AsStruct().TypeName()),
+		Kind:     kind.Name,
+		Category: CategoryType,
+	}
+}
+
+// extractExprPath returns the dotted identifier/select path for exprID in
+// parsed (e.g. "message.event.subject" or "recipient"), or "" if exprID does
+// not denote a plain identifier or field-selection chain.
+func extractExprPath(parsed *cel.Ast, exprID int64) string {
+	if parsed == nil || exprID == 0 {
+		return ""
+	}
+	rep := parsed.NativeRep()
+	if rep == nil || rep.Expr() == nil {
+		return ""
+	}
+	nav := celast.NavigateAST(rep)
+	matched := celast.MatchDescendants(nav, func(n celast.NavigableExpr) bool {
+		return n.ID() == exprID
+	})
+	if len(matched) == 0 {
+		return ""
+	}
+	return dottedSelectPath(matched[0])
+}
+
+func dottedSelectPath(e celast.Expr) string {
+	var parts []string
+	cur := e
+	for cur != nil {
+		switch cur.Kind() {
+		case celast.SelectKind:
+			sel := cur.AsSelect()
+			parts = append(parts, sel.FieldName())
+			cur = sel.Operand()
+		case celast.IdentKind:
+			parts = append(parts, cur.AsIdent())
+			slices.Reverse(parts)
+			return strings.Join(parts, ".")
+		default:
+			return ""
+		}
+	}
+	return ""
 }
 
 func exprNodeIsCall(parsed *cel.Ast, exprID int64) bool {

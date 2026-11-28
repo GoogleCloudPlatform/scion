@@ -1546,7 +1546,7 @@ func boundedStringConv(maxBytes int) functions.FunctionOp {
 
 func isContainerVal(v ref.Val) bool {
 	switch v.(type) {
-	case traits.Lister, traits.Mapper:
+	case traits.Lister, traits.Mapper, *celObjectVal:
 		return true
 	default:
 		return false
@@ -1563,6 +1563,13 @@ func checkContainerWalkBound(v ref.Val, b *formatBudget, depth int) {
 		b.chargeBytes(int64(len(c)))
 	case types.Bytes:
 		b.chargeBytes(int64(len(c)))
+	case *celObjectVal:
+		fields := c.obj.ObjectFields()
+		b.chargeElems(int64(len(fields)))
+		for k := range fields {
+			b.chargeBytes(int64(len(k)))
+			checkContainerWalkBound(c.Get(types.String(k)), b, depth+1)
+		}
 	case traits.Lister:
 		szVal, ok := c.Size().(types.Int)
 		if !ok || szVal < 0 {
