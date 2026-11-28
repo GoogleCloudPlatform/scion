@@ -15,10 +15,16 @@
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { LitElement, html } from 'lit';
+import { LitElement, html, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import './step-trace.js';
-import type { ScionStepTrace, StepTraceOutcomeLabels, StepTraceStep } from './step-trace.js';
+import {
+  filterAllowedTraceValues,
+  type ScionStepTrace,
+  type StepTraceOutcomeLabels,
+  type StepTraceStep,
+  type StepTraceVariant,
+} from './step-trace.js';
 
 const TRIGGER_LABELS: StepTraceOutcomeLabels = {
   matched: { label: 'Matched', variant: 'success' },
@@ -76,7 +82,7 @@ class TestTriggersTraceConsumer extends LitElement {
   @property({ type: String })
   candidateLabel = 'trigger-alpha';
 
-  override render() {
+  override render(): TemplateResult {
     const steps: StepTraceStep[] = this.trace.elements.map((el) => ({
       index: el.i,
       dialect: el.dialect,
@@ -132,7 +138,7 @@ class TestPolicyTraceConsumer extends LitElement {
   @property({ type: Object })
   provenance!: TestPolicyTrace;
 
-  override render() {
+  override render(): TemplateResult {
     return html`
       <scion-step-trace
         .steps=${this.provenance.steps}
@@ -577,6 +583,166 @@ describe('scion-step-trace', () => {
     ).toBe(true);
     expect(pol.shadowRoot?.querySelector('[data-consumer-header="policy"]')?.textContent).toBe(
       'policy-chain-v1'
+    );
+  });
+
+  it('sanitizes every step field against free-text canaries and rejects prototype keys in values (O1)', async () => {
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    const protoValues = JSON.parse(
+      '{"__proto__":{"latency_ms":5},"constructor":"CANARY_CONSTRUCTOR","toString":"CANARY_TOSTRING"}'
+    ) as Record<string, unknown>;
+    expect(filterAllowedTraceValues(protoValues)).toEqual([]);
+
+    el.steps = [
+      {
+        index: 0,
+        id: 'a b',
+        role: 'x y',
+        dialect: 'x y',
+        class: 'matched',
+        reason: 'CANARY reason with spaces',
+        provenance: 'https://evil.example/CANARY_URL',
+      },
+      {
+        index: 1,
+        id: 'CANARY id spaces',
+        role: 'CANARY role spaces',
+        dialect: 'CANARY dialect spaces',
+        class: 'matched',
+        reason: `${'x'.repeat(129)}CANARY_LONG_REASON`,
+        provenance: {
+          message: 'CANARY_PROV_MESSAGE',
+          rule_id: 'rule-ok-1',
+          instance_id: { nested: 'CANARY_PROV_NESTED' },
+        },
+      },
+    ];
+    el.outcomeLabels = TRIGGER_LABELS;
+    el.values = protoValues;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // Prototype-keyed values object must produce no values block DOM.
+    expect(el.shadowRoot?.querySelector('[data-trace-values]')).toBeNull();
+
+    // Valid allow-listed provenance field survives while message and nested object drop.
+    expect(
+      el.shadowRoot?.querySelector('[data-step-row="1"] [data-step-provenance]')?.textContent
+    ).toContain('rule_id=rule-ok-1');
+    // Invalid dialect falls back to 'unknown'; invalid id/role omitted.
+    expect(
+      el.shadowRoot?.querySelector('[data-step-row="0"] [data-step-dialect]')?.textContent?.trim()
+    ).toBe('unknown');
+    expect(el.shadowRoot?.querySelector('[data-step-row="0"] [data-step-id]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-step-row="0"] [data-step-role]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-step-row="0"] [data-step-reason]')?.textContent
+    ).toContain('unknown');
+    expect(
+      el.shadowRoot?.querySelector('[data-step-row="1"] [data-step-reason]')?.textContent
+    ).toContain('unknown');
+    expect(el.shadowRoot?.querySelector('[data-step-row="0"] [data-step-provenance]')).toBeNull();
+
+    // Zero canaries in textContent, innerHTML, or any attribute.
+    const text = el.shadowRoot?.textContent ?? '';
+    const htmlStr = el.shadowRoot?.innerHTML ?? '';
+    const attrs = collectAllAttributes(el.shadowRoot).join('\n');
+    const canaries = [
+      'a b',
+      'x y',
+      'CANARY',
+      'evil.example',
+      'CANARY_CONSTRUCTOR',
+      'CANARY_TOSTRING',
+      'CANARY_URL',
+      'CANARY_LONG_REASON',
+      'CANARY_PROV_MESSAGE',
+      'CANARY_PROV_NESTED',
+    ];
+    for (const canary of canaries) {
+      expect(text).not.toContain(canary);
+      expect(htmlStr).not.toContain(canary);
+      expect(attrs).not.toContain(canary);
+    }
+  });
+
+  it('ignores clicks originating from slotted step-detail content while firing on row clicks (O2)', async () => {
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [{ index: 3, dialect: 'cel', class: 'matched' }];
+    el.outcomeLabels = TRIGGER_LABELS;
+
+    const slottedBtn = document.createElement('button');
+    slottedBtn.slot = 'step-detail-3';
+    slottedBtn.textContent = 'Open fire';
+    el.appendChild(slottedBtn);
+
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const selected: number[] = [];
+    el.addEventListener('step-select', (e: Event) => {
+      selected.push((e as CustomEvent<{ index: number }>).detail.index);
+    });
+
+    const row = el.shadowRoot?.querySelector('[data-step-row="3"]') as HTMLElement;
+    const slot = el.shadowRoot?.querySelector('slot[name="step-detail-3"]') as HTMLSlotElement;
+    expect(row).toBeTruthy();
+    expect(slot).toBeTruthy();
+
+    // Simulate real-browser composedPath for a click on slotted light-DOM content
+    // (HappyDOM does not route slotted events through shadow DOM).
+    const slottedClick = new MouseEvent('click', { bubbles: true, composed: true });
+    Object.defineProperty(slottedClick, 'composedPath', {
+      value: () => [slottedBtn, slot, row, el.shadowRoot, el, document.body, document, window],
+    });
+    row.dispatchEvent(slottedClick);
+    expect(selected).toEqual([]);
+
+    // Direct click on the slotted button also emits 0 events.
+    slottedBtn.click();
+    expect(selected).toEqual([]);
+
+    // Clicking the shadow-DOM row itself fires exactly 1 step-select event.
+    row.click();
+    expect(selected).toEqual([3]);
+  });
+
+  it('deduplicates duplicate step.index with a warning, formats ms as integers, rejects negative through, and validates variant at runtime (N2, N3, N5)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [
+      { index: 0, dialect: 'cel', class: 'matched', durationMs: 12.6 },
+      { index: 0, dialect: 'cel', class: 'failed', durationMs: 99 },
+    ];
+    el.through = -1;
+    el.budgetRemainingMs = 1e-7;
+    el.values = { duration_ms: 1e-7, latency_ms: 4.4 };
+    el.outcomeLabels = {
+      matched: { label: 'Matched', variant: 'bogus-variant' as StepTraceVariant },
+    };
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // N2: duplicate step.index deduped (first wins) with console.warn and single detail slot.
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(el.shadowRoot?.querySelectorAll('[data-step-row="0"]').length).toBe(1);
+    expect(el.shadowRoot?.querySelectorAll('slot[name="step-detail-0"]').length).toBe(1);
+
+    // N3: integer ms formatting and negative through rejected.
+    expect(el.shadowRoot?.querySelector('[data-trace-through]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-step-duration]')?.textContent).toContain('13ms');
+    expect(el.shadowRoot?.querySelector('[data-trace-budget]')?.textContent).toContain('0ms');
+    expect(
+      el.shadowRoot?.querySelector('[data-trace-value-key="duration_ms"] dd')?.textContent
+    ).toBe('0ms');
+    expect(
+      el.shadowRoot?.querySelector('[data-trace-value-key="latency_ms"] dd')?.textContent
+    ).toBe('4ms');
+
+    // N5: invalid runtime variant falls back to 'neutral'.
+    expect(el.shadowRoot?.querySelector('[data-step-class]')?.getAttribute('data-variant')).toBe(
+      'neutral'
     );
   });
 });

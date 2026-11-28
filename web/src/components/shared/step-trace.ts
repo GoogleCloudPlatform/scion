@@ -18,8 +18,9 @@
  * Shared consumer-neutral per-step trace / outcome viewer (`scion-step-trace`).
  *
  * Implements UI-SH rev 2 Component B:
- * - Content-free by default: renders only closed tokens, operational IDs, and
- *   finite numbers. No fetches; no imports from triggers or System One code.
+ * - Content-free by default: renders only mapped outcome labels, operational
+ *   tokens/IDs validated by token grammar, and finite numbers. No fetches; no
+ *   imports from triggers or System One code.
  * - Engine `class`, consumer `handling`, and overall `verdict` are separate
  *   fields, rendered in separate DOM elements.
  * - Unknown tokens: any `class`, `handling`, or `verdict` value missing from
@@ -32,9 +33,12 @@
  *   body, prompt, author, or strings disguised in numeric/ID fields) is dropped.
  * - Slots: `header` (consumer candidate/policy row) and per-step
  *   `step-detail-${step.index}` (keyed by `step.index`, which is stable in a
- *   trace; rendered in `expanded` mode).
- * - Events: `step-select` with `{ index: number }`, triggered by row click or
- *   by the labelled focusable button via click / Enter / Space.
+ *   trace; rendered in `expanded` mode). Each `step.index` must be unique per
+ *   trace; duplicate indices are deduplicated (first entry wins) with a
+ *   `console.warn` so duplicate same-named slots are never rendered.
+ * - Events: `step-select` with `{ index: number }`, triggered by row click
+ *   (ignoring clicks originating in slotted light-DOM content) or by the
+ *   labelled focusable button via click / Enter / Space.
  *
  * Security sink inventory (content-free invariant — no untrusted free text may
  * reach DOM `textContent` or attributes):
@@ -43,17 +47,20 @@
  *    unknown keys and invalid values dropped without rendering key or value).
  * 2. `step.class`, `step.handling`, `verdict` -> guarded by `resolveOutcome()`
  *    (own-property lookup in `outcomeLabels`; misses render neutral `"unknown"`
- *    without echoing the raw token to text or attributes).
+ *    without echoing the raw token to text or attributes; `variant` is checked
+ *    at runtime against `StepTraceVariant`).
  * 3. `step.dialect`, `step.reason` -> guarded by `sanitizeClosedToken()`
- *    (strict operational token charset, max length; invalid falls back to
- *    `"unknown"`).
+ *    (token grammar check `^[A-Za-z0-9][A-Za-z0-9._:-]*$`, max length; invalid
+ *    falls back to `"unknown"`). Note: this enforces token grammar, not
+ *    membership in a closed vocabulary.
  * 4. `step.id`, `step.role` -> guarded by `isValidTraceId()` /
- *    `isValidClosedToken()` (omitted if invalid).
+ *    `isValidClosedToken()` (token grammar check; omitted if invalid).
  * 5. `step.provenance` -> string guarded by `isValidTraceId()`; object record
  *    guarded by `filterAllowedTraceValues()`.
  * 6. Numeric metadata (`through`, `decidingIndex`, `unexecuted`,
  *    `budgetRemainingMs`, `step.durationMs`) -> strict finite number / integer
- *    checks; non-numeric values ignored.
+ *    checks (`through >= 0`; ms values formatted as integers); non-numeric or
+ *    out-of-range values ignored.
  */
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
@@ -204,6 +211,13 @@ export const STEP_TRACE_VALUE_ALLOWLIST: Readonly<Record<string, TraceValueField
 
 const TRACE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 const LOWER_HEX_RE = /^[0-9a-f]+$/;
+const VALID_STEP_TRACE_VARIANTS: ReadonlySet<string> = new Set<StepTraceVariant>([
+  'primary',
+  'success',
+  'neutral',
+  'warning',
+  'danger',
+]);
 
 /** Matches `pkg/ruleengine/chain_trace.go` `isValidTraceID`: operational handles with no whitespace or control chars. */
 export function isValidTraceId(val: unknown, maxLen = 128): val is string {
@@ -212,7 +226,7 @@ export function isValidTraceId(val: unknown, maxLen = 128): val is string {
   );
 }
 
-/** Validates a closed token (dialect, reason, role). */
+/** Validates an operational token against the token grammar (dialect, reason, role). */
 export function isValidClosedToken(val: unknown, maxLen = 64): val is string {
   return isValidTraceId(val, maxLen);
 }
@@ -248,7 +262,7 @@ export function validateTraceFieldValue(spec: TraceValueFieldSpec, raw: unknown)
     case 'duration_ms':
       if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
       if (raw < spec.min || raw > spec.max) return null;
-      return `${raw}ms`;
+      return `${Math.round(raw)}ms`;
 
     case 'id':
       return isValidTraceId(raw, spec.maxLen) ? raw : null;
@@ -313,9 +327,13 @@ export function resolveOutcome(
       return { label: mapped, variant: 'neutral', known: true, token: rawToken };
     }
     if (mapped && typeof mapped === 'object' && typeof mapped.label === 'string' && mapped.label) {
+      const variant: StepTraceVariant =
+        typeof mapped.variant === 'string' && VALID_STEP_TRACE_VARIANTS.has(mapped.variant)
+          ? mapped.variant
+          : 'neutral';
       return {
         label: mapped.label,
-        variant: mapped.variant ?? 'neutral',
+        variant,
         known: true,
         token: rawToken,
       };
@@ -658,6 +676,12 @@ export class ScionStepTrace extends LitElement {
     );
   }
 
+  private isFromSlottedContent(e: Event): boolean {
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    const origin = path.length > 0 ? path[0] : e.target;
+    return origin instanceof Node && origin.getRootNode() !== this.renderRoot;
+  }
+
   private buildRows(): TraceDisplayRow[] {
     const unexecSet = new Set<number>();
     for (const idx of this.unexecuted ?? []) {
@@ -671,6 +695,10 @@ export class ScionStepTrace extends LitElement {
 
     for (const step of this.steps ?? []) {
       if (typeof step.index !== 'number' || !Number.isInteger(step.index)) {
+        continue;
+      }
+      if (seen.has(step.index)) {
+        console.warn(`scion-step-trace: ignoring duplicate step.index ${step.index}`);
         continue;
       }
       seen.add(step.index);
@@ -763,7 +791,10 @@ export class ScionStepTrace extends LitElement {
         data-step-row=${row.index}
         ?data-step-deciding=${isDeciding}
         ?data-step-unexecuted=${row.unexecuted}
-        @click=${() => this.emitSelect(row.index)}
+        @click=${(e: Event): void => {
+          if (this.isFromSlottedContent(e)) return;
+          this.emitSelect(row.index);
+        }}
       >
         <div class="step-row-main">
           <button
@@ -771,11 +802,11 @@ export class ScionStepTrace extends LitElement {
             class="step-index-btn"
             aria-label=${`Select step ${row.index}`}
             data-step-select=${row.index}
-            @click=${(e: Event) => {
+            @click=${(e: Event): void => {
               e.stopPropagation();
               this.emitSelect(row.index);
             }}
-            @keydown=${(e: KeyboardEvent) => {
+            @keydown=${(e: KeyboardEvent): void => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 e.stopPropagation();
@@ -826,7 +857,7 @@ export class ScionStepTrace extends LitElement {
                         ? html`
                             <span class="field-group" data-step-duration>
                               <span class="field-label">duration:</span>
-                              <span class="mono-token">${durationMs}ms</span>
+                              <span class="mono-token">${Math.round(durationMs)}ms</span>
                             </span>
                           `
                         : nothing}
@@ -868,10 +899,11 @@ export class ScionStepTrace extends LitElement {
     `;
   }
 
-  override render() {
+  override render(): TemplateResult {
     const compact = this.mode === 'compact';
     const rows = this.buildRows();
-    const hasThrough = typeof this.through === 'number' && Number.isInteger(this.through);
+    const hasThrough =
+      typeof this.through === 'number' && Number.isInteger(this.through) && this.through >= 0;
     const hasBudget =
       typeof this.budgetRemainingMs === 'number' &&
       Number.isFinite(this.budgetRemainingMs) &&
@@ -905,7 +937,9 @@ export class ScionStepTrace extends LitElement {
                     ? html`
                         <span class="summary-item" data-trace-budget>
                           <span class="summary-label">Budget left:</span>
-                          <span class="summary-value">${this.budgetRemainingMs}ms</span>
+                          <span class="summary-value"
+                            >${Math.round(this.budgetRemainingMs!)}ms</span
+                          >
                         </span>
                       `
                     : nothing}
