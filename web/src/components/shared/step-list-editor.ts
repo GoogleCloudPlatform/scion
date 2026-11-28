@@ -27,6 +27,9 @@
  * - Index-keyed `rowErrors` are dropped on any structural change (add/remove/move)
  *   so an error is never displayed against a shifted row.
  * - Per-row named slots (`row-badge-{i}`, `row-detail-{i}`, `row-help-{i}`).
+ *   Index-named slots follow row index, not step identity: consumers must
+ *   re-render slot content from the emitted array and key stateful slotted
+ *   elements by step identity.
  * - Data in, events out (`steps-changed`, `step-select`); no fetches; no consumer imports.
  */
 
@@ -247,6 +250,7 @@ export const stepListEditorStyles = css`
     background: var(--scion-surface);
     border: 1px solid var(--scion-border);
     border-radius: var(--scion-radius-sm);
+    cursor: pointer;
   }
 
   .role-badge {
@@ -620,7 +624,26 @@ export function renderStepListEditor<T extends StepListStep>(
                   }}
                 >
                   <div class="step-row-top">
-                    <span class="order-badge" title="Evaluation order">${index + 1}</span>
+                    <button
+                      type="button"
+                      class="order-badge"
+                      title="Evaluation order"
+                      aria-label=${`Select step ${index + 1}`}
+                      data-step-select=${index}
+                      @click=${(e: Event) => {
+                        e.stopPropagation();
+                        onStepSelect(index);
+                      }}
+                      @keydown=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onStepSelect(index);
+                        }
+                      }}
+                    >
+                      ${index + 1}
+                    </button>
                     ${step.role
                       ? html`
                           <span
@@ -787,6 +810,11 @@ export class ScionStepListEditor extends LitElement {
   @property({ type: Array })
   admittedDialects: readonly StepDialectAdmission[] = [];
 
+  /**
+   * Per-row (0-based) validation or compile errors.
+   * Invalidation after structural changes tracks object identity:
+   * pass a NEW object to re-supply errors; never re-wrap stale ones.
+   */
   @property({ type: Object })
   rowErrors: Record<number, StepRowError> = {};
 

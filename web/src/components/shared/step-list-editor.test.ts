@@ -333,4 +333,130 @@ describe('scion-step-list-editor', () => {
     expect(el.steps.length).toBe(1);
     expect(addBtn.hasAttribute('disabled')).toBe(false);
   });
+
+  it('preserves reference identity and JSON of untouched rows when changing a row dialect (O1a)', async () => {
+    const stepA: TestExprStep = Object.freeze({ dialect: 'cel', expr: 'a == 1' });
+    const stepB: TestExprStep = Object.freeze({ dialect: 'glob', expr: '*.ts' });
+    const stepS1 = Object.freeze({
+      id: 'pol-1',
+      role: 'gate',
+      dialect: 'system_one',
+      spec: { level: 2 },
+      reason: 'policy',
+    });
+    const jsonB = JSON.stringify(stepB);
+    const jsonS1 = JSON.stringify(stepS1);
+
+    const el = document.createElement('scion-step-list-editor') as ScionStepListEditor;
+    el.steps = [stepA, stepB, stepS1];
+    el.admittedDialects = ADMITTED_TWO;
+    el.renderers = TEST_RENDERERS;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    let latest: StepListStep[] = el.steps;
+    el.addEventListener('steps-changed', (e: Event) => {
+      latest = (e as CustomEvent<{ steps: StepListStep[] }>).detail.steps;
+    });
+
+    const dialectSelect = el.shadowRoot?.querySelector(
+      '[data-step-dialect="0"]'
+    ) as HTMLSelectElement;
+    dialectSelect.value = 'glob';
+    dialectSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+
+    expect(latest[0]).toEqual({ dialect: 'glob', expr: 'a == 1' });
+    expect(latest[1]).toBe(stepB);
+    expect(latest[2]).toBe(stepS1);
+    expect(JSON.stringify(latest[1])).toBe(jsonB);
+    expect(JSON.stringify(latest[2])).toBe(jsonS1);
+  });
+
+  it('keeps the edited row body DOM node stable across keystrokes via transferKey (O1b)', async () => {
+    const el = document.createElement('scion-step-list-editor') as ScionStepListEditor;
+    el.steps = [{ dialect: 'cel', expr: 'a' } as TestExprStep];
+    el.admittedDialects = ADMITTED_TWO;
+    el.renderers = TEST_RENDERERS;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const beforeBody = el.shadowRoot?.querySelector('[data-test-body="0"]') as HTMLInputElement;
+    expect(beforeBody).toBeTruthy();
+
+    beforeBody.value = 'a == 1';
+    beforeBody.dispatchEvent(new Event('input', { bubbles: true }));
+    await el.updateComplete;
+
+    const afterBody = el.shadowRoot?.querySelector('[data-test-body="0"]') as HTMLInputElement;
+    expect(afterBody).toBe(beforeBody);
+  });
+
+  it('blocks edits to a non-admitted row even when a renderer calls onChange unconditionally (O2)', async () => {
+    const stepA: TestExprStep = { dialect: 'cel', expr: 'ok' };
+    const stepS1 = Object.freeze({
+      id: 'pol-2',
+      dialect: 'system_one',
+      spec: { rule: 'deny' },
+    });
+
+    const el = document.createElement('scion-step-list-editor') as ScionStepListEditor;
+    el.steps = [stepA, stepS1];
+    el.admittedDialects = ADMITTED_TWO;
+    el.renderers = {
+      ...TEST_RENDERERS,
+      system_one: ({ step, index, onChange }) => html`
+        <button
+          type="button"
+          data-hostile-edit=${index}
+          @click=${() => onChange({ ...step, dialect: 'cel' })}
+        >
+          Force edit
+        </button>
+      `,
+    };
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    let emitted = 0;
+    el.addEventListener('steps-changed', () => {
+      emitted++;
+    });
+
+    const hostileBtn = el.shadowRoot?.querySelector('[data-hostile-edit="1"]') as HTMLButtonElement;
+    expect(hostileBtn).toBeTruthy();
+    hostileBtn.click();
+    await el.updateComplete;
+
+    expect(emitted).toBe(0);
+    expect(el.steps[1]).toBe(stepS1);
+  });
+
+  it('exposes a labeled focusable row affordance that fires one step-select on Enter and Space (O3)', async () => {
+    const el = document.createElement('scion-step-list-editor') as ScionStepListEditor;
+    el.steps = [
+      { dialect: 'cel', expr: 'first' } as TestExprStep,
+      { dialect: 'cel', expr: 'second' } as TestExprStep,
+    ];
+    el.admittedDialects = ADMITTED_TWO;
+    el.renderers = TEST_RENDERERS;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const selected: number[] = [];
+    el.addEventListener('step-select', (e: Event) => {
+      selected.push((e as CustomEvent<{ index: number }>).detail.index);
+    });
+
+    const handle1 = el.shadowRoot?.querySelector('[data-step-select="1"]') as HTMLButtonElement;
+    expect(handle1).toBeTruthy();
+    expect(handle1.tagName).toBe('BUTTON');
+    expect(handle1.getAttribute('aria-label')).toBe('Select step 2');
+
+    handle1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(selected).toEqual([1]);
+
+    handle1.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    expect(selected).toEqual([1, 1]);
+  });
 });
