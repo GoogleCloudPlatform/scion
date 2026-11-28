@@ -906,4 +906,136 @@ describe('Project GitHub page shell (M1.5)', () => {
 
     expect(requestedUrls.filter((u) => u.includes('/github'))).toEqual([]);
   });
+
+  it('hides the header readiness slot when triggers_readiness is absent', async () => {
+    stubProjectFetch(makeProjectGitHub());
+
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="github-status-header"]')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    const slot = el.shadowRoot!.querySelector('[data-testid="github-header-readiness"]')!;
+    expect(slot.hasAttribute('hidden')).toBe(true);
+    expect(slot.querySelector('scion-integration-readiness')).toBeNull();
+  });
+
+  it('renders the header readiness summary without the Automation link when no automation tab is registered', async () => {
+    stubProjectFetch(
+      makeProjectGitHub({
+        triggers_readiness: {
+          ready: false,
+          missing_events: ['issue_comment'],
+          missing_permissions: ['issues:write', 'pull_requests:write'],
+        },
+      })
+    );
+
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-integration-readiness')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    const slot = el.shadowRoot!.querySelector('[data-testid="github-header-readiness"]')!;
+    expect(slot.hasAttribute('hidden')).toBe(false);
+
+    const renderer = slot.querySelector('scion-integration-readiness') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    await renderer.updateComplete;
+
+    const summary = renderer.shadowRoot!.querySelector(
+      '[data-testid="integration-readiness-summary"]'
+    )!;
+    expect(summary.getAttribute('data-state')).toBe('missing');
+    expect(
+      renderer.shadowRoot!.querySelector('[data-testid="integration-readiness-summary-text"]')
+        ?.textContent
+    ).toBe('Missing 1 event, 2 permissions');
+
+    // Until M5.1 registers the automation tab, no Automation link is shown.
+    expect(
+      renderer.shadowRoot!.querySelector('[data-testid="integration-readiness-link"]')
+    ).toBeNull();
+  });
+
+  it('shows the Automation link and switches tabs on plain click, while letting modified/middle clicks through', async () => {
+    registerProjectGitHubTab({
+      id: 'automation',
+      label: 'Automation',
+      order: 10,
+      requiresConnection: true,
+      render: () => html`<div data-testid="automation-panel">Automation content</div>`,
+    });
+
+    stubProjectFetch(
+      makeProjectGitHub({
+        triggers_readiness: {
+          ready: true,
+          missing_events: [],
+          missing_permissions: [],
+        },
+      })
+    );
+
+    window.history.replaceState({}, '', '/projects/proj-gh-1/github?tab=connection');
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-integration-readiness')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    const connTab = el.shadowRoot!.querySelector('[data-testid="github-tab-connection"]')!;
+    expect(connTab.hasAttribute('active')).toBe(true);
+
+    const renderer = el.shadowRoot!.querySelector('scion-integration-readiness') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    await renderer.updateComplete;
+    const link = renderer.shadowRoot!.querySelector(
+      '[data-testid="integration-readiness-link"]'
+    ) as HTMLAnchorElement;
+    expect(link).not.toBeNull();
+    expect(link.getAttribute('href')).toBe('/projects/proj-gh-1/github?tab=automation');
+    expect(link.textContent?.trim()).toBe('Automation →');
+
+    // Ctrl, Cmd (meta), Shift, and middle-clicks must not call preventDefault or switch tabs.
+    const modifiedCases: Array<{ name: string; init: MouseEventInit }> = [
+      { name: 'ctrl+click', init: { button: 0, ctrlKey: true } },
+      { name: 'meta+click', init: { button: 0, metaKey: true } },
+      { name: 'shift+click', init: { button: 0, shiftKey: true } },
+      { name: 'middle-click', init: { button: 1 } },
+    ];
+    for (const tc of modifiedCases) {
+      const ev = new MouseEvent('click', {
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+        ...tc.init,
+      });
+      link.dispatchEvent(ev);
+      await el.updateComplete;
+      expect(ev.defaultPrevented, tc.name).toBe(false);
+      expect(connTab.hasAttribute('active'), tc.name).toBe(true);
+    }
+
+    // Plain primary click calls preventDefault and switches to the automation tab.
+    const plainClick = new MouseEvent('click', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+      button: 0,
+    });
+    link.dispatchEvent(plainClick);
+    await el.updateComplete;
+
+    expect(plainClick.defaultPrevented).toBe(true);
+    const autoTab = el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')!;
+    expect(autoTab.hasAttribute('active')).toBe(true);
+  });
 });
