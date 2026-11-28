@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
+	systemonespec "github.com/GoogleCloudPlatform/scion/pkg/systemone/spec"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
 
@@ -225,8 +226,16 @@ func (s *Server) registerTriggerRules() error {
 	if err := s.rules.AllowConsumerDialects(
 		triggerrule.ConsumerName,
 		ruleengine.Grant(ruleengine.DialectCEL),
+		ruleengine.GrantIO(systemone.DialectName),
 	); err != nil {
-		return fmt.Errorf("grant trigger CEL dialect: %w", err)
+		return fmt.Errorf("grant trigger rule dialects: %w", err)
+	}
+	if err := systemone.RegisterConsumerEnvironment(
+		s.rules,
+		triggerrule.ConsumerName,
+		trigger.SystemOneContentEnv(),
+	); err != nil {
+		return fmt.Errorf("register trigger system_one content environment: %w", err)
 	}
 	trRules, err := triggerrule.New(s.rules)
 	if err != nil {
@@ -711,13 +720,17 @@ func (*Server) authorizeNewOrChangedTriggerMatchElement(_ context.Context, elemN
 func (s *Server) writeAndValidateTriggerMatch(
 	w http.ResponseWriter,
 	ctx context.Context,
+	projectID string,
 	spec *TriggerMatchSpec,
 	opts triggerMatchValidationOpts,
 ) ([]string, []store.TriggerMatchRule, bool) {
 	defaultTypes := opts.defaultTypes
 	explicitScalarDialect := opts.explicitScalarDialect
 	isAgent := isTriggerAgentCaller(ctx)
-
+	compileCtx := ctx
+	if strings.TrimSpace(projectID) != "" {
+		compileCtx = systemone.WithProjectID(ctx, projectID)
+	}
 	var types []string
 	if spec != nil {
 		types = spec.Types
@@ -763,7 +776,19 @@ func (s *Server) writeAndValidateTriggerMatch(
 					}})
 					return nil, nil, false
 				}
-				if err := s.compileTriggerMatchRule(ctx, scalarDialect, ""); err != nil {
+				if scalarDialect == systemone.DialectName && isAgentCaller {
+					writeTriggerMatchElementErrors(w, []triggerElementFailure{{
+						entry: map[string]any{
+							"element": 1,
+							"dialect": scalarDialect,
+							"reason":  trigger.AuditReasonAgentNotAllowed,
+						},
+						summary:  fmt.Sprintf("agent principals may not author %q match rules [element 1]", scalarDialect),
+						consumer: triggerrule.ConsumerName,
+					}})
+					return nil, nil, false
+				}
+				if err := s.compileTriggerMatchRule(compileCtx, scalarDialect, ""); err != nil {
 					var unsup *ruleengine.UnsupportedDialectError
 					if errors.As(err, &unsup) {
 						writeTriggerMatchElementErrors(w, []triggerElementFailure{makeUnsupportedDialectFailure(1, unsup)})
@@ -795,7 +820,7 @@ func (s *Server) writeAndValidateTriggerMatch(
 			}
 		}
 		// Verify the trigger rule engine is initialized and consumer "trigger" is admitted.
-		if err := s.compileTriggerMatchRule(ctx, ruleengine.DialectCEL, ""); err != nil {
+		if err := s.compileTriggerMatchRule(compileCtx, ruleengine.DialectCEL, ""); err != nil {
 			writeTriggerRuleError(w, "match", err)
 			return nil, nil, false
 		}
@@ -893,7 +918,7 @@ func (s *Server) writeAndValidateTriggerMatch(
 
 		// For new or changed elements (including all elements on create and
 		// resume, where unchanged is nil), enforce T2 authoring hooks (D2 agent
-		// carve-out on system_one, and D1 allowlist once T2 lands).
+		// carve-out on system_one, and D1 allowlist via compileCtx below).
 		if !isUnchanged {
 			if authzFailure := s.authorizeNewOrChangedTriggerMatchElement(ctx, elemNum, elem, isAgent); authzFailure != nil {
 				failures = append(failures, *authzFailure)
@@ -908,7 +933,7 @@ func (s *Server) writeAndValidateTriggerMatch(
 		// Unchanged stored elements on PATCH skip UnsupportedDialectError admission
 		// failures while still running empty/size checks below.
 		admissionSkipped := false
-		if err := s.compileTriggerMatchRule(ctx, d, ""); err != nil {
+		if err := s.compileTriggerMatchRule(compileCtx, d, ""); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				writeErrorFromErr(w, err, "")
 				return nil, nil, false
@@ -965,7 +990,7 @@ func (s *Server) writeAndValidateTriggerMatch(
 			continue
 		}
 
-		if err := s.compileTriggerMatchRule(ctx, d, elem.Expr); err != nil {
+		if err := s.compileTriggerMatchRule(compileCtx, d, elem.Expr); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				writeErrorFromErr(w, err, "")
 				return nil, nil, false
@@ -983,6 +1008,26 @@ func (s *Server) writeAndValidateTriggerMatch(
 					summary: fmt.Sprintf("invalid match rule [element %d] at line %d, column %d (%s): %s",
 						elemNum, ce.Line, ce.Column, ce.Category, ce.Message),
 					kind: ruleengine.Kind(ce.Kind),
+				})
+				continue
+			}
+			var soCE *systemonespec.CompileError
+			if errors.As(err, &soCE) {
+				entry := map[string]any{
+					"element":  elemNum,
+					"dialect":  d,
+					"category": string(soCE.Category),
+					"message":  soCE.Message,
+					"line":     1,
+					"column":   1,
+				}
+				if soCE.Path != "" {
+					entry["path"] = soCE.Path
+				}
+				failures = append(failures, triggerElementFailure{
+					entry:   entry,
+					summary: fmt.Sprintf("invalid match rule [element %d] (%s): %s", elemNum, soCE.Category, soCE.Message),
+					kind:    ruleengine.KindFilter,
 				})
 				continue
 			}
@@ -1104,6 +1149,21 @@ func writeTriggerRuleError(w http.ResponseWriter, slot string, err error) {
 			"message":  ce.Message,
 			"line":     ce.Line,
 			"column":   ce.Column,
+		}
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, msg, details)
+		return
+	}
+
+	var soCE *systemonespec.CompileError
+	if errors.As(err, &soCE) {
+		msg := fmt.Sprintf("invalid %s rule (%s): %s", slot, soCE.Category, soCE.Message)
+		details := map[string]any{
+			"field":    slot,
+			"category": string(soCE.Category),
+			"message":  soCE.Message,
+		}
+		if soCE.Path != "" {
+			details["path"] = soCE.Path
 		}
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, msg, details)
 		return
