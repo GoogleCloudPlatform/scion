@@ -2029,6 +2029,11 @@ export class ScionChatComposer extends LitElement {
     this.uploading = this._uploadBatches.length > 0 || this._legacyUploadIds.length > 0;
   }
 
+  private recordUploadFailures(newFailures: UploadFailure[]): void {
+    if (newFailures.length === 0) return;
+    this.uploadFailures = [...this.uploadFailures, ...newFailures];
+  }
+
   private abortAllUploads(): void {
     for (const batch of this._uploadBatches) {
       batch.controller.abort();
@@ -2072,6 +2077,13 @@ export class ScionChatComposer extends LitElement {
     const uploadKey = this.conversationKey;
     const switchedAway = (): boolean => this.conversationKey !== uploadKey;
 
+    // Clear stale failures from a previous completed upload when no other
+    // batch is currently in flight; overlapping batches append instead of
+    // replacing each other's failures.
+    if (this._uploadBatches.length === 0 && this._legacyUploadIds.length === 0) {
+      this.uploadFailures = [];
+    }
+
     if (isFeatureEnabled('hub.large_uploads')) {
       const batchId = ++this._nextUploadBatchId;
       const controller = new AbortController();
@@ -2106,7 +2118,7 @@ export class ScionChatComposer extends LitElement {
         }
 
         if (accepted.length === 0) {
-          this.uploadFailures = failures;
+          this.recordUploadFailures(failures);
           return;
         }
 
@@ -2124,7 +2136,7 @@ export class ScionChatComposer extends LitElement {
         });
         if (switchedAway()) return;
 
-        this.uploadFailures = [...failures, ...result.failures];
+        this.recordUploadFailures([...failures, ...result.failures]);
         if (result.attachments.length > 0) {
           this.pendingFiles = [...this.pendingFiles, ...result.attachments];
         }
@@ -2175,7 +2187,7 @@ export class ScionChatComposer extends LitElement {
       }
 
       if (accepted.length === 0) {
-        this.uploadFailures = failures;
+        this.recordUploadFailures(failures);
         return;
       }
 
@@ -2210,13 +2222,14 @@ export class ScionChatComposer extends LitElement {
       // The server reports per file: some may be stored while others are
       // refused. Anything it did take is attached, and the refusals are named
       // rather than collapsed into one "upload failed".
-      this.uploadFailures = [...failures, ...(data.failures ?? [])];
+      const batchFailures = [...failures, ...(data.failures ?? [])];
+      this.recordUploadFailures(batchFailures);
       if (data.attachments?.length) {
         this.pendingFiles = [...this.pendingFiles, ...data.attachments];
       }
 
       // A failure with no per-file detail is about the request itself.
-      if (!res.ok && this.uploadFailures.length === 0) {
+      if (!res.ok && batchFailures.length === 0) {
         this.dispatchEvent(
           new CustomEvent('composer-error', {
             detail: { message: data.error?.message || data.message || 'Upload failed' },
