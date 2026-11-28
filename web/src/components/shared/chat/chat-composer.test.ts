@@ -1462,4 +1462,85 @@ describe('composer — large uploads (hub.large_uploads)', () => {
       },
     ]);
   });
+
+  it('aborts in-flight chunked batches on conversation switch and on unmount (el.remove)', async () => {
+    const { setFeatureFlag } = await import('../../../utils/feature-flags.js');
+    setFeatureFlag('hub.large_uploads', true);
+
+    async function runAbortScenario(
+      sessionId: string,
+      trigger: (el: ReturnType<typeof createComposer>) => Promise<void>
+    ): Promise<void> {
+      const el = createComposer();
+      el.projectId = 'proj-large';
+      el.conversationMode = 'thread';
+      el.conversationKey = `topic:proj-large:${sessionId}`;
+      document.body.appendChild(el);
+      await el.updateComplete;
+
+      const big = new File([new Uint8Array(9 * 1024 * 1024)], `${sessionId}.bin`, {
+        type: 'application/octet-stream',
+      });
+
+      const deletedIds: string[] = [];
+      let putStarted!: () => void;
+      const putStartedPromise = new Promise<void>((r) => {
+        putStarted = r;
+      });
+
+      apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/v1/chat/attachments/uploads' && method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              id: sessionId,
+              transport: 'hub_chunked',
+              chunkBytes: 8 * 1024 * 1024,
+              maxBytes: 1024 * 1024 * 1024,
+              received: 0,
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (method === 'PUT') {
+          putStarted();
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            );
+          });
+        }
+        if (method === 'DELETE' && url === `/api/v1/chat/attachments/uploads/${sessionId}`) {
+          deletedIds.push(sessionId);
+          return new Response(null, { status: 204 });
+        }
+        return new Response('{}', { status: 500 });
+      });
+
+      const uploadPromise = el.uploadFiles([big]);
+      await putStartedPromise;
+      await el.updateComplete;
+      expect((el as unknown as { _uploadBatches: unknown[] })._uploadBatches).toHaveLength(1);
+
+      await trigger(el);
+      await uploadPromise;
+      await el.updateComplete;
+
+      expect(deletedIds).toEqual([sessionId]);
+      expect((el as unknown as { _uploadBatches: unknown[] })._uploadBatches).toEqual([]);
+      expect(el.uploading).toBe(false);
+    }
+
+    // 1. Conversation switch aborts in-flight chunked batch.
+    await runAbortScenario('upl_switch', async (el) => {
+      el.conversationKey = 'dm:other';
+      await el.updateComplete;
+    });
+
+    // 2. Unmounting (el.remove()) aborts in-flight chunked batch.
+    await runAbortScenario('upl_unmount', async (el) => {
+      el.remove();
+    });
+  });
 });
