@@ -2506,10 +2506,29 @@ describe('scion-chat-decisions set-card optional comment (ptone/scion#9839)', ()
       { ...answered('yes', { id: 'u-me', name: 'Me' }), rowId: 'r1', key: 'region' },
       { ...answered('no', { id: 'u-me', name: 'Me' }), rowId: 'r2', key: 'notify' },
     ];
-    apiFetch.mockResolvedValueOnce(
-      res(200, { decisions: doneViews, responseMessageId: 'resp-set-2', batchId: 'b-2' })
-    );
+    apiFetch
+      .mockResolvedValueOnce(
+        res(200, { decisions: doneViews, responseMessageId: 'resp-set-2a', batchId: 'b-2a' })
+      )
+      .mockResolvedValueOnce(
+        res(200, { decisions: doneViews, responseMessageId: 'resp-set-2b', batchId: 'b-2b' })
+      );
 
+    // 1. Never-opened comment field omits comment key.
+    const elNeverOpened = await mount(setViews());
+    await settle(elNeverOpened);
+    const rows0 = root(elNeverOpened).querySelectorAll('.row');
+    rows0[0]!.querySelector<HTMLButtonElement>('[data-choice="yes"]')!.click();
+    rows0[1]!.querySelector<HTMLButtonElement>('[data-choice="no"]')!.click();
+    await elNeverOpened.updateComplete;
+    root(elNeverOpened).querySelector<HTMLElement>('.card-foot sl-button.submit')!.click();
+    await settle(elNeverOpened);
+
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    const body0 = JSON.parse(apiFetch.mock.calls[0]![1]!.body as string) as Record<string, unknown>;
+    expect('comment' in body0).toBe(false);
+
+    // 2. Opened field with whitespace-only draft also omits comment key.
     const el = await mount(setViews());
     await settle(el);
 
@@ -2528,9 +2547,74 @@ describe('scion-chat-decisions set-card optional comment (ptone/scion#9839)', ()
     root(el).querySelector<HTMLElement>('.card-foot sl-button.submit')!.click();
     await settle(el);
 
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    const body = JSON.parse(apiFetch.mock.calls[1]![1]!.body as string) as Record<string, unknown>;
+    expect('comment' in body).toBe(false);
+  });
+
+  it('keeps a non-empty draft visible after answerability goes blocked -> ok and sends it on submit', async () => {
+    const doneViews: DecisionView[] = [
+      {
+        ...answered('yes', { id: 'u-me', name: 'Me' }),
+        rowId: 'r1',
+        key: 'region',
+        decision: {
+          ...answered('yes', { id: 'u-me', name: 'Me' }).decision!,
+          batchId: 'b-unblock',
+          comment: 'Still visible after unblock',
+        },
+      },
+      {
+        ...answered('no', { id: 'u-me', name: 'Me' }),
+        rowId: 'r2',
+        key: 'notify',
+        decision: {
+          ...answered('no', { id: 'u-me', name: 'Me' }).decision!,
+          batchId: 'b-unblock',
+          comment: 'Still visible after unblock',
+        },
+      },
+    ];
+    apiFetch.mockResolvedValueOnce(
+      res(200, { decisions: doneViews, responseMessageId: 'resp-unblock', batchId: 'b-unblock' })
+    );
+
+    const el = await mount(setViews());
+    await settle(el);
+
+    root(el).querySelector<HTMLButtonElement>('.card-cmt [data-action="add-comment"]')!.click();
+    await el.updateComplete;
+    const input = root(el).querySelector<HTMLElement & { value: string }>('.card-cmt sl-input')!;
+    input.value = 'Still visible after unblock';
+    input.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+
+    const rows = root(el).querySelectorAll('.row');
+    rows[0]!.querySelector<HTMLButtonElement>('[data-choice="yes"]')!.click();
+    rows[1]!.querySelector<HTMLButtonElement>('[data-choice="no"]')!.click();
+    await el.updateComplete;
+
+    // Transition answerability blocked -> ok.
+    el.answerability = { state: 'blocked', reason: 'Messaging temporarily disabled' };
+    await settle(el);
+    expect(root(el).querySelector('.card-cmt')).toBeNull();
+
+    el.answerability = { state: 'ok' };
+    await settle(el);
+
+    // Non-empty draft must be visible immediately (not hidden behind "Add comment").
+    const visibleInput = root(el).querySelector<HTMLElement & { value: string }>(
+      '.card-cmt sl-input'
+    );
+    expect(visibleInput).toBeTruthy();
+    expect(visibleInput!.value).toBe('Still visible after unblock');
+
+    root(el).querySelector<HTMLElement>('.card-foot sl-button.submit')!.click();
+    await settle(el);
+
     expect(apiFetch).toHaveBeenCalledTimes(1);
     const body = JSON.parse(apiFetch.mock.calls[0]![1]!.body as string) as Record<string, unknown>;
-    expect('comment' in body).toBe(false);
+    expect(body.comment).toBe('Still visible after unblock');
   });
 
   it('keeps draft on network error and on 409 answer_set_changed when actionable rows remain', async () => {
@@ -2616,15 +2700,27 @@ describe('scion-chat-decisions set-card optional comment (ptone/scion#9839)', ()
 
     // 403 message_denied also drops draft and appends "Your comment was not sent."
     showToast.mockClear();
-    apiFetch.mockResolvedValueOnce(
-      res(403, {
-        error: {
-          code: 'message_denied',
-          message: 'denied',
-          details: { reason: 'recipient_no_messages' },
-        },
-      })
-    );
+    const okAfterUnblock: DecisionView[] = [
+      { ...answered('yes', { id: 'u-me', name: 'Me' }), rowId: 'r1', key: 'region' },
+      { ...answered('no', { id: 'u-me', name: 'Me' }), rowId: 'r2', key: 'notify' },
+    ];
+    apiFetch
+      .mockResolvedValueOnce(
+        res(403, {
+          error: {
+            code: 'message_denied',
+            message: 'denied',
+            details: { reason: 'recipient_no_messages' },
+          },
+        })
+      )
+      .mockResolvedValueOnce(
+        res(200, {
+          decisions: okAfterUnblock,
+          responseMessageId: 'resp-403-next',
+          batchId: 'b-403',
+        })
+      );
     const el2 = await mount(setViews());
     await settle(el2);
     root(el2).querySelector<HTMLButtonElement>('.card-cmt [data-action="add-comment"]')!.click();
@@ -2644,6 +2740,25 @@ describe('scion-chat-decisions set-card optional comment (ptone/scion#9839)', ()
       expect.stringContaining('Your comment was not sent.'),
       'warning'
     );
+
+    // Observe the cleared draft directly: restore answerability, reopen comment field,
+    // verify value is '' and a subsequent submit omits the comment key.
+    (el2 as unknown as { denied: null }).denied = null;
+    el2.answerability = { state: 'ok' };
+    await settle(el2);
+    expect(root(el2).querySelector('.card-cmt sl-input')).toBeNull();
+    root(el2).querySelector<HTMLButtonElement>('.card-cmt [data-action="add-comment"]')!.click();
+    await el2.updateComplete;
+    const reopened = root(el2).querySelector<HTMLElement & { value: string }>(
+      '.card-cmt sl-input'
+    )!;
+    expect(reopened.value).toBe('');
+    root(el2).querySelector<HTMLElement>('.card-foot sl-button.submit')!.click();
+    await settle(el2);
+    const nextBody = JSON.parse(
+      apiFetch.mock.calls[apiFetch.mock.calls.length - 1]![1]!.body as string
+    ) as Record<string, unknown>;
+    expect('comment' in nextBody).toBe(false);
 
     // Done footer renders Markdown, HTML, and @mentions as literal plain text.
     const literal = '**bold** <img src=x onerror="window.__setCmtXss=1"> @alice';

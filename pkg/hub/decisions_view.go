@@ -594,12 +594,13 @@ func decisionResponseSetViewOf(as []*store.DecisionAnswer, prompts map[string]*s
 		}
 		return pi < pj
 	})
-	v := DecisionResponseSetView{BatchID: sorted[0].BatchID, Answers: make([]DecisionResponseSetAnswer, 0, len(sorted))}
+	v := DecisionResponseSetView{
+		BatchID: sorted[0].BatchID,
+		Comment: firstSetComment(sorted),
+		Answers: make([]DecisionResponseSetAnswer, 0, len(sorted)),
+	}
 	multiPrompt := false
 	for _, a := range sorted {
-		if v.Comment == "" && a.Comment != "" {
-			v.Comment = a.Comment
-		}
 		item := decisionResponseSetAnswerOf(a, prompts[a.DecisionRowID])
 		if item.PromptMessageID != "" {
 			if v.PromptMessageID == "" && !multiPrompt {

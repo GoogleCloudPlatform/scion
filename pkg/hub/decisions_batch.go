@@ -528,9 +528,7 @@ func (s *Server) decisionSetResponseStoreMessage(ctx context.Context, user UserI
 		noun = "decision"
 	}
 	body := fmt.Sprintf("%s answered %d %s: %s", userDisplay(user), len(parts), noun, strings.Join(parts, " · "))
-	if comment != "" {
-		body += fmt.Sprintf(" — comment: \"%s\"", messages.EscapeMarkdownPlain(comment))
-	}
+	body += decisionCommentStoredSuffix(comment)
 	m := &store.Message{
 		ID:             api.NewUUID(),
 		ProjectID:      ds[0].ProjectID,

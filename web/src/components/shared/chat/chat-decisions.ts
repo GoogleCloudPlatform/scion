@@ -4111,7 +4111,7 @@ export class ScionChatDecisions extends LitElement {
   }
 
   private renderSetCommentControl(actionable: DecisionView[]): TemplateResult {
-    if (!this.commentOpen) {
+    if (!this.commentOpen && !this.commentDraft) {
       return html`<div class="card-cmt">
         <button
           type="button"
