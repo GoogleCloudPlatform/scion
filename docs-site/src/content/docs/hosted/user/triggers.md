@@ -324,6 +324,33 @@ Runs a command (`argv`, executed directly via `execve` with no shell) inside a r
 - **Context via `SCION_TRIGGER_CONTEXT`:** the Hub passes fixed JSON (`event_id`, `trigger_id`, `fire_id`, plus opt-in `subject` and allow-listed `attributes` via `contextAttributes`, ≤ 16 KiB total) in the `SCION_TRIGGER_CONTEXT` environment variable. Requires a `sciontool` advertising `exec_context.v1`.
 - **Argv redaction:** `command` is revealed in API/CLI responses only to callers holding live `agent.attach` on the target; other readers see `commandRedacted: true`, `argc`, and `commandSha256`. Command output is never stored.
 
+### `github.comment` action
+
+Posts a comment on the triggering GitHub issue, pull request, or review comment thread (requires a `--github` source and `hub.github_triggers`). Pass `--comment <template>` (and optionally `--reply-in-thread` to reply inside a pull request review thread).
+
+Because a trigger executes up to 8 ordered `actions[]`, you can chain `github.comment`, `dispatch-agent`, and `message` in one trigger:
+
+```bash
+# 1) Acknowledge on GitHub, 2) dispatch a reviewer agent, 3) notify the project lead
+scion trigger create \
+  --name pr-opened-workflow \
+  --github \
+  --type github.pull_request.opened \
+  --where 'has(event.payload.pull_request) && !event.payload.pull_request.draft' \
+  --action github.comment \
+    --comment 'Starting automated review for PR #${event.attributes.number}.' \
+  --action dispatch-agent \
+    --template reviewer \
+    --agent-name 'pr-${event.attributes.number}' \
+    --task 'Review PR #${event.attributes.number}: ${event.payload.pull_request.title}' \
+  --action message \
+    --agent lead \
+    --message 'Dispatched reviewer for PR #${event.attributes.number}' \
+    --wake
+```
+
+Note that `scion trigger update` does not register `--comment` or `--reply-in-thread`, and single-action `update` supports `message` and `dispatch-agent` only; update triggers containing `github.comment` via the Hub API or recreate them.
+
 ## Large Payloads (> 64 KiB, up to 1 MiB)
 
 By default, webhook endpoints accept JSON bodies up to **64 KiB**, stored inline in `trigger_events.payload`. You can raise an endpoint's `--max-body` up to **1 MiB**:
@@ -384,6 +411,72 @@ When `hub.triggers` is enabled, each project displays a **Triggers** button in i
 
 Hub administrators can also inspect durable queue health (`durableQueues`) on the Admin Scheduler page.
 
+## Trigger Presets
+
+Trigger presets compile validated event types, CEL match rules, and subject policies from structured `--field key=value` inputs. Presets require `hub.github_triggers` (and `hub.triggers`).
+
+| Command | Description |
+| :--- | :--- |
+| `scion trigger preset list [--source github]` | List available server-defined trigger presets. |
+| `scion trigger preset show <id>` | Inspect a preset's description, supported action kinds, and field schema (types, defaults, enums). |
+| `scion trigger preset apply <id>` | Compile a preset on the Hub and create a trigger (or preview with `--dry-run`). |
+
+Built-in GitHub presets:
+
+| Preset ID | Matches |
+| :--- | :--- |
+| `github.command` | Slash command mention (for example `@<app-slug> /review`) on issues or pull requests |
+| `github.pr_opened` | Pull request opened, reopened, or marked ready for review |
+| `github.pr_updated` | Pull request updated with new commits pushed |
+| `github.issue_opened` | Issue opened |
+| `github.label_added` | Label added to an issue or pull request |
+| `github.review_submitted` | Pull request review submitted |
+
+Use `--dry-run` to inspect the compiled CEL rules before creating a trigger, and pass `--strict` to fail if your field values widen eligibility beyond trusted defaults (author associations outside `OWNER`, `MEMBER`, `COLLABORATOR`, or enabling `include_forks` / `allow_bots` with a `dispatch-agent` action):
+
+```bash
+# Preview compiled rules for a slash-command trigger
+scion trigger preset apply github.command \
+  --field command=review \
+  --field on=pull_request \
+  --dry-run
+
+# Create a trigger from the preset with --strict safety enforcement
+scion trigger preset apply github.command \
+  --name pr-review-cmd \
+  --field command=review \
+  --field on=pull_request \
+  --strict \
+  --agent lead \
+  --message "Handle /review command" \
+  --wake
+```
+
+## GitHub App Event Triggers
+
+To trigger agents from GitHub pull requests, issues, reviews, and slash-command comments, configure a GitHub App with webhooks active and the required repository permissions (`contents`, `pull_requests`, `issues` read/write, and `metadata` read-only) plus event subscriptions (`pull_request`, `issues`, `issue_comment`, `pull_request_review`, `pull_request_review_comment`, and optionally `push`). See [GitHub App Setup](/scion/hosted/single-node/github-app/) and [Auth & Tenancy: Permissions and Events for GitHub Triggers](/scion/hosted/single-node/auth/#permissions-and-events-for-github-triggers) for setup details.
+
+Manage and diagnose GitHub App trigger integration with `scion trigger github`:
+
+| Command | Scope | Description |
+| :--- | :--- | :--- |
+| `scion trigger github status` | Project (+ Hub admin details) | Show GitHub App trigger readiness (`ready`, missing events/permissions), project installation association, repository routing status (`ok`, `none`, `stale_primary`), and unmatched-command settings. |
+| `scion trigger github settings` | Project | View or update unmatched `/command` reply behavior (`--unmatched-command-reply on\|off`, `--unmatched-command-text <text>`; pass `""` to reset text to default). |
+| `scion trigger github primary list` | Hub admin | List repository primary-project routing entries (optional `--installation <id>`). |
+| `scion trigger github primary set <owner/repo> --project <id\|slug>` | Hub admin | Pin the primary project that receives GitHub trigger webhooks when multiple projects share a repository (optional `--installation <id>`). |
+| `scion trigger github primary unset <owner/repo>` | Hub admin | Remove the primary-project routing entry for a repository (optional `--installation <id>`). |
+
+```bash
+# Verify App readiness and repository routing for the current project
+scion trigger github status
+
+# Enable replies when a @<app-slug> /command matches no active trigger
+scion trigger github settings --unmatched-command-reply on
+
+# (Hub admin) Pin one project as primary when multiple projects track acme/backend
+scion trigger github primary set acme/backend --project backend-prod
+```
+
 ## Security Notes
 
 - **Anyone with `trigger.read` can read event bodies** sent to any webhook endpoint in the project. Do not send unencrypted secrets or sensitive personal data in webhook payloads unless every project reader is authorized to see them.
@@ -423,3 +516,10 @@ Hub administrators can also inspect durable queue health (`durableQueues`) on th
 ## CLI Reference
 
 See [`scion trigger`](/scion/reference/cli/#scion-trigger) in the CLI Reference for the complete list of subcommands and flags.
+
+## See also
+
+- [Scheduling & Events](/scion/hosted/user/scheduling/) — time-based one-shot and recurring cron automation.
+- [GitHub App Setup](/scion/hosted/single-node/github-app/) — registering and installing the Hub's GitHub App.
+- [Auth & Tenancy: Permissions and Events for GitHub Triggers](/scion/hosted/single-node/auth/#permissions-and-events-for-github-triggers) — GitHub App permissions, mention identity, and routing rules.
+- [Experiments Reference](/scion/reference/experiments/#server-experiments-with-notes) — enabling `hub.triggers` and `hub.github_triggers`.
