@@ -625,7 +625,9 @@ func TestHubAdminRoutesRejectScopedAdminUAT(t *testing.T) {
 
 // hubAdminRouteCatalogOperations returns the catalog operations with an
 // HTTP, SSE or WebSocket entry point on route; a route ending in "/" also
-// matches every entry point below it.
+// matches every entry point below it, except entry points dispatched to a more
+// specific registered mux route in routePermissionClassifications (for example
+// /api/v1/metrics/session/ under /api/v1/metrics/).
 func hubAdminRouteCatalogOperations(route string) []authzop.OperationSpec {
 	var out []authzop.OperationSpec
 	for _, spec := range authzop.Catalog {
@@ -635,13 +637,32 @@ func hubAdminRouteCatalogOperations(route string) []authzop.OperationSpec {
 			default:
 				continue
 			}
-			if ep.Pattern == route || (strings.HasSuffix(route, "/") && strings.HasPrefix(ep.Pattern, route)) {
+			if ep.Pattern == route || (strings.HasSuffix(route, "/") && strings.HasPrefix(ep.Pattern, route) && !entryPointClaimedByMoreSpecificRoute(route, ep.Pattern)) {
 				out = append(out, spec)
 				break
 			}
 		}
 	}
 	return out
+}
+
+// entryPointClaimedByMoreSpecificRoute reports whether pattern matches a
+// longer registered mux route in routePermissionClassifications than route,
+// mirroring http.ServeMux longest-prefix dispatch.
+func entryPointClaimedByMoreSpecificRoute(route, pattern string) bool {
+	for registered := range routePermissionClassifications {
+		path := registered
+		if i := strings.Index(path, " /"); i >= 0 {
+			path = path[i+1:]
+		}
+		if len(path) <= len(route) {
+			continue
+		}
+		if pattern == path || (strings.HasSuffix(path, "/") && strings.HasPrefix(pattern, path)) {
+			return true
+		}
+	}
+	return false
 }
 
 func scopedAdminUATRouteRequest(route string) (string, string, *bytes.Reader) {
