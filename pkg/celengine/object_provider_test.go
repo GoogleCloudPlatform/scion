@@ -561,3 +561,32 @@ func TestCompileError_PathOnlyForFieldAndIdentIssues(t *testing.T) {
 	require.ErrorAs(t, err, &ce)
 	assert.Empty(t, ce.Path, "non-field/non-ident error must not populate CompileError.Path")
 }
+
+// TestObjectProvider_CacheKeyInvariance pins R3 design §3.2 & §6:
+// environment identity for the compile cache stays (Name, Version); CacheScope
+// is untouched. Compiling under the same (Name, Version) hits the cache and
+// bumping Version produces a distinct engine identity.
+func TestObjectProvider_CacheKeyInvariance(t *testing.T) {
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+	engV1 := newTestObjectEngine(t)
+
+	scope := celengine.CacheScope{Consumer: "test", ProjectID: "proj-1", ID: "rule-1", Revision: 1}
+	_, err := engV1.Cached(context.Background(), scope, `obj.str == "a"`, boolKind)
+	require.NoError(t, err)
+	statsAfterFirst := engV1.CacheStats()
+	assert.Equal(t, uint64(1), statsAfterFirst.Misses)
+	assert.Equal(t, uint64(0), statsAfterFirst.Hits)
+
+	_, err = engV1.Cached(context.Background(), scope, `obj.str == "a"`, boolKind)
+	require.NoError(t, err)
+	statsAfterSecond := engV1.CacheStats()
+	assert.Equal(t, uint64(1), statsAfterSecond.Hits)
+
+	// Bumping Version on an otherwise identical environment changes Environment().Version.
+	envV2 := engV1.Environment()
+	envV2.Version = 2
+	engV2, err := celengine.New(envV2, celengine.DefaultLimits(), celengine.DefaultCacheConfig())
+	require.NoError(t, err)
+	assert.Equal(t, 1, engV1.Environment().Version)
+	assert.Equal(t, 2, engV2.Environment().Version)
+}

@@ -266,6 +266,10 @@ type ObjectTypeDecl struct {
 // (such as rulefacts.Object). Only present fields are returned by ObjectField;
 // absent fields return (nil, false) so CEL evaluates has() to false and direct
 // field reads to a missing_input error rather than a zero value.
+//
+// Producer contract (RN2): untyped nil values and typed-nil pointers, maps,
+// and slices are treated as absent; an empty non-nil map or slice is present
+// (has() == true, size() == 0).
 type ObjectValue interface {
 	ObjectTypeName() string
 	ObjectField(name string) (any, bool)

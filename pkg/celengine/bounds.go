@@ -1553,6 +1553,11 @@ func isContainerVal(v ref.Val) bool {
 	}
 }
 
+// checkContainerWalkBound charges container-walk cost for equality and membership
+// checks. Declared object values (*celObjectVal) are charged as containers during
+// equality and membership walks: each present, non-nil declared field charges one
+// element, its field-name bytes, and the recursive walk of its adapted value
+// (undeclared and absent fields are skipped).
 func checkContainerWalkBound(v ref.Val, b *formatBudget, depth int) {
 	if depth > MaxContainerDepth {
 		abortOutputLimit()

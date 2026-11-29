@@ -233,7 +233,12 @@ func isAbsentRawValue(raw any) bool {
 		return true
 	}
 	rv := reflect.ValueOf(raw)
-	return rv.Kind() == reflect.Pointer && rv.IsNil()
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice:
+		return rv.IsNil()
+	default:
+		return false
+	}
 }
 
 // --- celObjectVal: ref.Val + traits.Indexer + traits.FieldTester ---
