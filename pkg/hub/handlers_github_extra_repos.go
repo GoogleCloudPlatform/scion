@@ -590,11 +590,14 @@ func (s *Server) MintGitHubAppExtraReadToken(ctx context.Context, project *store
 			continue
 		}
 		if requiresCreatorProof {
+			cacheKey := githubAccessCacheKey(project.ID, *project.GitHubInstallationID, apiBase, owner, repoName, project.CreatedBy, creatorToken)
 			if checkCtx.Err() != nil {
+				if ctx.Err() == nil {
+					s.githubExtraReposInconclusive.putWithTTL(cacheKey, project.ID, githubExtraReposInconclusiveTTL)
+				}
 				excludedOnTimeout++
 				continue
 			}
-			cacheKey := githubAccessCacheKey(project.ID, *project.GitHubInstallationID, apiBase, owner, repoName, project.CreatedBy, creatorToken)
 			if s.githubExtraReposInconclusive.recent(cacheKey) {
 				continue
 			}

@@ -203,8 +203,10 @@ func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, 
 				}
 			}
 			if mintErr != nil {
-				s.resourceLog.Warn("GitHub App token mint failed; falling through to fallback credential",
-					"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+				if s.resourceLog != nil {
+					s.resourceLog.Warn("GitHub App token mint failed; falling through to fallback credential",
+						"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+				}
 				hint = "GitHub App token could not be minted"
 			}
 		} else if allowExtraRepos && projectHasActiveExtraRepo(project, owner, repo) {

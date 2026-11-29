@@ -1964,6 +1964,146 @@ func TestGitHubExtraRepos_CreatorCheckDeadlineAndNegativeCache(t *testing.T) {
 	mu.Lock()
 	assert.Equal(t, 2, calls["acme/lib-b"], "lib-b should be re-checked after negative-cache TTL expiry")
 	mu.Unlock()
+
+	// Grant creator the project-admin role on proj for HTTP resolve & PUT tests below.
+	if rd, rdErr := f.st.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject); rdErr == nil && rd != nil {
+		_, rbErr := f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: rd.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      creator.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          proj.ID,
+			CreatedBy:        creator.ID,
+			CreatedAt:        time.Now(),
+		})
+		require.NoError(t, rbErr)
+	}
+
+	// Subtest 4: Multi-skill POST /api/v1/skills/resolve with N extra-repo URIs
+	// against a hanging GitHub completes within roughly one deadline budget
+	// (because deadline-skipped repos are negatively cached for the TTL).
+	// A mutant that does not negative-cache skipped repos runs ~5 budgets (>500ms)
+	// and calls every repo.
+	f.srv.invalidateGitHubAssociation(proj.ID)
+	f.srv.githubTokenCache.invalidateProject(proj.ID)
+	f.srv.githubExtraReposCreatorCheckTimeout = budget
+
+	// Wire fake skill GitHub to f.fakeGH.srv.URL (which returns 404 fast for
+	// /repos/... so anon fallback never touches the network).
+	wireFakeSkillGitHub(f.srv, f.fakeGH.srv.URL)
+	entClient := enttest.NewClient(t)
+	f.srv.ghResolutionStore = NewGitHubResolutionStore(entClient)
+
+	mu.Lock()
+	calls = map[string]int{}
+	mu.Unlock()
+	f.srv.githubRepoAccessCheck = func(checkCtx context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		slug := strings.ToLower(owner + "/" + repo)
+		mu.Lock()
+		calls[slug]++
+		mu.Unlock()
+		if slug == "acme/primary" {
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		<-checkCtx.Done()
+		return githubapp.RepoAccess{}, checkCtx.Err()
+	}
+
+	mintsBeforeMulti := f.fakeGH.mintCount()
+	start = time.Now()
+	resolveRec := doRequestAsUser(t, f.srv, creator, http.MethodPost, "/api/v1/skills/resolve",
+		ResolveSkillsRequest{
+			ProjectID: proj.ID,
+			Skills: []ResolveSkillRef{
+				{URI: "gh://acme/lib-a/s@main"},
+				{URI: "gh://acme/lib-b/s@main"},
+				{URI: "gh://acme/lib-c/s@main"},
+				{URI: "gh://acme/lib-d/s@main"},
+				{URI: "gh://acme/lib-e/s@main"},
+			},
+		})
+	elapsed = time.Since(start)
+	require.Equal(t, http.StatusOK, resolveRec.Code, resolveRec.Body.String())
+	assert.Less(t, elapsed, 350*time.Millisecond,
+		"multi-skill /skills/resolve against hanging GitHub must complete within ~1 deadline budget (elapsed=%s)", elapsed)
+	assert.Equal(t, mintsBeforeMulti, f.fakeGH.mintCount(), "hanging extra repos must never mint")
+	mu.Lock()
+	assert.Equal(t, 1, calls["acme/lib-a"], "only the first hanging extra repo should hit GitHub before the deadline")
+	assert.Equal(t, 0, calls["acme/lib-b"], "deadline-skipped lib-b must be negatively cached across subsequent mints in the request")
+	assert.Equal(t, 0, calls["acme/lib-c"], "deadline-skipped lib-c must be negatively cached across subsequent mints in the request")
+	assert.Equal(t, 0, calls["acme/lib-d"], "deadline-skipped lib-d must be negatively cached across subsequent mints in the request")
+	assert.Equal(t, 0, calls["acme/lib-e"], "deadline-skipped lib-e must be negatively cached across subsequent mints in the request")
+	mu.Unlock()
+
+	// Subtest 5: Updating the extra-repo list via PUT /github-extra-repos
+	// invalidates githubExtraReposInconclusive so a recovered repo is re-checked
+	// immediately without waiting for the 30s negative-cache TTL (catches m8).
+	f.srv.invalidateGitHubAssociation(proj.ID)
+	f.srv.githubTokenCache.invalidateProject(proj.ID)
+	f.srv.githubExtraReposCreatorCheckTimeout = 5 * time.Second
+
+	mu.Lock()
+	calls = map[string]int{}
+	inconclusive = true
+	mu.Unlock()
+	f.srv.githubRepoAccessCheck = func(_ context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		slug := strings.ToLower(owner + "/" + repo)
+		mu.Lock()
+		calls[slug]++
+		inc := inconclusive
+		mu.Unlock()
+		if slug == "acme/primary" {
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		if slug == "acme/lib-b" {
+			if inc {
+				return githubapp.RepoAccess{}, errors.New("github 503 service unavailable")
+			}
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		return githubapp.RepoAccess{}, githubapp.ErrRepoAccessDenied
+	}
+
+	// Mint while lib-b is inconclusive -> excluded and negatively cached.
+	_, _, _, err = f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	assert.ErrorIs(t, err, ErrNoExtraRepos)
+	mu.Lock()
+	assert.Equal(t, 1, calls["acme/lib-b"])
+	mu.Unlock()
+
+	// GitHub recovers for lib-b, clock does NOT advance (still within TTL),
+	// and project admin re-saves the extra-repos list.
+	mu.Lock()
+	inconclusive = false
+	mu.Unlock()
+
+	putRec := doRequestAsUser(t, f.srv, creator, http.MethodPut,
+		"/api/v1/projects/"+proj.ID+"/github-extra-repos",
+		map[string]any{
+			"repos":            []string{"acme/lib-b"},
+			"expected_version": store.HashGitHubExtraRepos(proj.GitHubExtraRepos),
+		})
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	// PUT itself checks creator access for acme/lib-b (which caches the grant in
+	// githubAccessCache); clear githubAccessCache only (NOT githubExtraReposInconclusive)
+	// so the mint below proves PUT actually cleared githubExtraReposInconclusive.
+	f.srv.githubAccessCache.invalidateProject(proj.ID)
+	reloadedProj, err := f.st.GetProject(ctx, proj.ID)
+	require.NoError(t, err)
+
+	callsBeforeMint := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls["acme/lib-b"]
+	}()
+	tok, _, repos, err = f.srv.MintGitHubAppExtraReadToken(ctx, reloadedProj)
+	require.NoError(t, err, "re-saving extra-repos list must invalidate githubExtraReposInconclusive")
+	assert.NotEmpty(t, tok)
+	assert.Equal(t, []string{"acme/lib-b"}, repos)
+	mu.Lock()
+	assert.Equal(t, callsBeforeMint+1, calls["acme/lib-b"], "mint must re-check lib-b after PUT invalidates negative cache")
+	mu.Unlock()
 }
 
 // TestGitHubExtraRepos_PolicyEmptyStringRejectedNoDivergence verifies that
