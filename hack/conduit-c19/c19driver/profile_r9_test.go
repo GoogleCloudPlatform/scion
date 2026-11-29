@@ -381,7 +381,7 @@ func (a captureAdmitter) Refresh(_ context.Context, _ *conduitv1.AuthRefresh) er
 // startFakeRelayWithTunnel starts a fake Conduit relay with a real Ed25519
 // grant key so tests can open authorized TCP tunnel streams into the agent's
 // DialLocal bulk producer.
-func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.Server, func(agentID string) (conduit.Stream, conduit.LocalSession, error)) {
+func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.Server, func(ctx context.Context, agentID string) (conduit.Stream, conduit.LocalSession, error)) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -391,6 +391,7 @@ func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.S
 	var (
 		mu       sync.Mutex
 		sessions = make(map[string]admittedAgentSess)
+		notifyCh = make(chan struct{})
 	)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -419,6 +420,8 @@ func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.S
 			ls := s.(conduit.LocalSession)
 			mu.Lock()
 			sessions[principalID] = admittedAgentSess{ls: ls, sessionID: sid, inc: inc}
+			close(notifyCh)
+			notifyCh = make(chan struct{})
 			mu.Unlock()
 			<-ls.Done()
 		default:
@@ -427,12 +430,24 @@ func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.S
 	}))
 	t.Cleanup(srv.Close)
 
-	openTCP := func(agentID string) (conduit.Stream, conduit.LocalSession, error) {
-		mu.Lock()
-		as, ok := sessions[agentID]
-		mu.Unlock()
-		if !ok {
-			return nil, nil, errors.New("agent session not admitted")
+	openTCP := func(ctx context.Context, agentID string) (conduit.Stream, conduit.LocalSession, error) {
+		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var as admittedAgentSess
+		for {
+			mu.Lock()
+			var ok bool
+			as, ok = sessions[agentID]
+			ch := notifyCh
+			mu.Unlock()
+			if ok {
+				break
+			}
+			select {
+			case <-ch:
+			case <-waitCtx.Done():
+				return nil, nil, errors.New("agent session not admitted")
+			}
 		}
 		params := map[string]string{grant.ParamHost: "127.0.0.1", grant.ParamPort: "8080"}
 		now := time.Now().Truncate(time.Second)
@@ -478,24 +493,39 @@ func TestStalledTunnel_MidRunDeathAndNoResumeKilled(t *testing.T) {
 		targets := []AgentTarget{
 			{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: srv.URL},
 		}
-		var openedStream conduit.Stream
+		var (
+			openedStream conduit.Stream
+			sessionMu    sync.Mutex
+			openedSess   conduit.LocalSession
+			closeOnce    sync.Once
+		)
 		res, err := Run(context.Background(), Config{
-			Mode:                     ModePhase2,
-			Agents:                   targets,
-			Duration:                 600 * time.Millisecond,
-			MemorySampleInterval:     100 * time.Millisecond,
-			MemorySampler:            func(context.Context) (MemorySample, error) { return MemorySample{Bytes: 1024, Source: "test"}, nil },
+			Mode:                 ModePhase2,
+			Agents:               targets,
+			Duration:             600 * time.Millisecond,
+			MemorySampleInterval: 100 * time.Millisecond,
+			MemorySampler: func(context.Context) (MemorySample, error) {
+				// The initial sample runs before StalledTunnel opens; the first
+				// periodic sample runs strictly inside the load window after the
+				// 500ms backpressure settle completes, so closing the session here
+				// deterministically triggers a mid-run tunnel loss without a
+				// wall-clock sleep.
+				sessionMu.Lock()
+				ls := openedSess
+				sessionMu.Unlock()
+				if ls != nil {
+					closeOnce.Do(func() { _ = ls.Close() })
+				}
+				return MemorySample{Bytes: 1024, Source: "test"}, nil
+			},
 			EnableBulkTunnelOnAgent0: true,
-			StalledTunnel: func(_ context.Context, agentID string) (StalledTunnelHandle, error) {
-				st, ls, oerr := openTCP(agentID)
+			StalledTunnel: func(ctx context.Context, agentID string) (StalledTunnelHandle, error) {
+				st, ls, oerr := openTCP(ctx, agentID)
 				require.NoError(t, oerr)
 				openedStream = st
-				// Tear down the session 800ms after open (300ms into the 600ms
-				// load window, after the 500ms initial backpressure settle completes).
-				go func() {
-					time.Sleep(800 * time.Millisecond)
-					_ = ls.Close()
-				}()
+				sessionMu.Lock()
+				openedSess = ls
+				sessionMu.Unlock()
 				return StalledTunnelHandle{
 					// Return synthetic positive bytes so ONLY StalledTunnelLostAt
 					// can catch the mid-run death.
@@ -522,8 +552,8 @@ func TestStalledTunnel_MidRunDeathAndNoResumeKilled(t *testing.T) {
 			Agents:                   targets,
 			Duration:                 300 * time.Millisecond,
 			EnableBulkTunnelOnAgent0: true,
-			StalledTunnel: func(_ context.Context, agentID string) (StalledTunnelHandle, error) {
-				st, _, oerr := openTCP(agentID)
+			StalledTunnel: func(ctx context.Context, agentID string) (StalledTunnelHandle, error) {
+				st, _, oerr := openTCP(ctx, agentID)
 				require.NoError(t, oerr)
 				return StalledTunnelHandle{
 					// Do not read any bytes from st: producer stays blocked and
@@ -552,6 +582,7 @@ func TestDriver_RelayClassificationInversionKillsEqualityMutant(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		sessions = map[string]conduit.LocalSession{}
+		notifyCh = make(chan struct{})
 	)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -577,6 +608,8 @@ func TestDriver_RelayClassificationInversionKillsEqualityMutant(t *testing.T) {
 		ls := s.(conduit.LocalSession)
 		mu.Lock()
 		sessions[principal] = ls
+		close(notifyCh)
+		notifyCh = make(chan struct{})
 		mu.Unlock()
 		<-ls.Done()
 	}))
@@ -598,11 +631,22 @@ func TestDriver_RelayClassificationInversionKillsEqualityMutant(t *testing.T) {
 		},
 		ControlProbe: func(_ context.Context, _ string) error { return nil },
 		Deliver: func(ctx context.Context, agentID, body string) (int, string, error) {
-			mu.Lock()
-			ls := sessions[agentID]
-			mu.Unlock()
-			if ls == nil {
-				return 503, "", errors.New("agent not connected")
+			waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			var ls conduit.LocalSession
+			for {
+				mu.Lock()
+				ls = sessions[agentID]
+				ch := notifyCh
+				mu.Unlock()
+				if ls != nil {
+					break
+				}
+				select {
+				case <-ch:
+				case <-waitCtx.Done():
+					return 503, "", errors.New("agent not connected")
+				}
 			}
 			seqStr := time.Now().Format("150405")
 			idNum := delSeq.Add(1)

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1433,10 +1434,10 @@ func TestDriver_DrainedUpstreamMislabelDoesNotExcuseSurvivor(t *testing.T) {
 func TestDriver_EndWindowStallLast10PctFails(t *testing.T) {
 	hubA := startFakeRelayServer(t, "hub-a")
 	var total atomic.Int64
-	// 4s @ 25 Hz = 100 expected ticks; stall from load call 91 (last 10%, ~400ms = ~10 ticks).
+	// 4.2s @ 25 Hz = 104 expected ticks; stall from load call 91 (final ~13%, ~560ms = ~14 ticks).
 	cfg := Config{
 		Mode:                   ModePhase2,
-		Duration:               4 * time.Second,
+		Duration:               4200 * time.Millisecond,
 		ControlProbeRate:       25.0,
 		BaselineControlSamples: 25,
 		Agents:                 []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL}},
@@ -1690,6 +1691,8 @@ func TestDriver_DrainRefuseProbeAcceptsFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hubB := startFakeRelayServer(t, "hub-b")
+			var probeOnce sync.Once
+			probeRan := make(chan struct{})
 			res, err := Run(context.Background(), Config{
 				Mode:                   ModePhase2,
 				Duration:               1500 * time.Millisecond,
@@ -1704,10 +1707,14 @@ func TestDriver_DrainRefuseProbeAcceptsFails(t *testing.T) {
 				OnDrainTrigger:         func(context.Context) error { return nil },
 				DrainAcceptedStream: func(ctx context.Context, _ string, ready chan<- struct{}) error {
 					close(ready)
-					<-ctx.Done()
+					select {
+					case <-probeRan:
+					case <-ctx.Done():
+					}
 					return nil
 				},
 				DrainRefuseProbe: func(context.Context, string) error {
+					probeOnce.Do(func() { close(probeRan) })
 					return tc.probeErr
 				},
 			})

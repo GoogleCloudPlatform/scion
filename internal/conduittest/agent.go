@@ -261,12 +261,12 @@ func StartAgent(opts AgentOptions) (*Agent, error) {
 			fa.mu.Lock()
 			fa.lastWel = w
 			fa.mu.Unlock()
+			if opts.OnSession != nil {
+				opts.OnSession(w)
+			}
 			select {
 			case fa.admitted <- w:
 			default:
-			}
-			if opts.OnSession != nil {
-				opts.OnSession(w)
 			}
 		},
 		Backoff:   backoff,
