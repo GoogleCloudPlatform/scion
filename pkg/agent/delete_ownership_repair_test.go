@@ -7,11 +7,14 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
@@ -345,4 +348,177 @@ func TestDeleteTarget_NormalDeletionDoesNotCallRepair(t *testing.T) {
 	if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
 	}
+}
+
+func TestDeleteTarget_NonPermissionAndRefusedErrorsDoNotTriggerRepair(t *testing.T) {
+	cases := []struct {
+		name      string
+		removeErr error
+		wantErr   error
+	}{
+		{
+			name:      "non-permission error (fs.ErrInvalid)",
+			removeErr: &fs.PathError{Op: "RemoveAll", Path: "alpha", Err: fs.ErrInvalid},
+			wantErr:   fs.ErrInvalid,
+		},
+		{
+			name:      "guard refusal wrapping fs.ErrPermission",
+			removeErr: fmt.Errorf("%w: %w", ErrAgentFilesDeleteRefused, fs.ErrPermission),
+			wantErr:   ErrAgentFilesDeleteRefused,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			projectDir, _, _ := setupDeleteRepairProject(t, "alpha", `{"image":"scion-agent:local"}`)
+
+			setSeam(t, &agentFilesRemoveAll, func(rootDir, rel string) error {
+				return tc.removeErr
+			})
+
+			rt := &deleteRepairingRuntime{
+				MockRuntime: &runtime.MockRuntime{},
+				localImages: map[string]bool{"scion-agent:local": true},
+			}
+			mgr := NewManager(rt)
+
+			_, err := mgr.DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{}, true, projectDir, false)
+			if err == nil {
+				t.Fatal("expected DeleteTarget to fail")
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("error = %v, want wrapping %v", err, tc.wantErr)
+			}
+			if len(rt.repairs) != 0 {
+				t.Errorf("RepairAgentHomeOwnership must not run for %s; got %+v", tc.name, rt.repairs)
+			}
+			if len(rt.imageChecks) != 0 {
+				t.Errorf("ImageExists must not run for %s; got %+v", tc.name, rt.imageChecks)
+			}
+		})
+	}
+}
+
+func TestDeleteTarget_NotEmptyErrorRepairsHomeAndRetries(t *testing.T) {
+	projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", `{"image":"scion-agent:local"}`)
+
+	repaired := false
+	origRemove := agentFilesRemoveAll
+	setSeam(t, &agentFilesRemoveAll, func(rootDir, rel string) error {
+		if !repaired {
+			return &fs.PathError{Op: "RemoveAll", Path: "alpha", Err: syscall.ENOTEMPTY}
+		}
+		return origRemove(rootDir, rel)
+	})
+
+	rt := &deleteRepairingRuntime{
+		MockRuntime: &runtime.MockRuntime{},
+		localImages: map[string]bool{"scion-agent:local": true},
+		onRepair: func(req runtime.AgentHomeOwnershipRepair) error {
+			repaired = true
+			return nil
+		},
+	}
+	mgr := NewManager(rt)
+
+	_, err := mgr.DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{}, true, projectDir, false)
+	if err != nil {
+		t.Fatalf("DeleteTarget failed on ENOTEMPTY after repair: %v", err)
+	}
+	if len(rt.repairs) != 1 || rt.repairs[0].HomeDir != homeDir {
+		t.Fatalf("repairs = %+v, want 1 repair for %q", rt.repairs, homeDir)
+	}
+	if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+	}
+}
+
+// TestResolveDeleteRepairCandidateHomes_EachContainmentLayerIndependently
+// pins each containment check in resolveDeleteRepairCandidateHomes so that
+// removing any single layer alone causes a test failure (not masked by
+// another layer).
+func TestResolveDeleteRepairCandidateHomes_EachContainmentLayerIndependently(t *testing.T) {
+	t.Run("home Lstat rejects symlink even when target is inside agent dir", func(t *testing.T) {
+		// Target is inside agentDir, so guard.check would allow it; only the
+		// home Lstat symlink check rejects agentDir/home.
+		projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", "")
+		realTarget := filepath.Join(agentDir, "real-home")
+		if err := os.MkdirAll(realTarget, 0o755); err != nil {
+			t.Fatalf("mkdir real-home: %v", err)
+		}
+		if err := os.RemoveAll(homeDir); err != nil {
+			t.Fatalf("remove home: %v", err)
+		}
+		if err := os.Symlink(realTarget, homeDir); err != nil {
+			t.Fatalf("symlink home: %v", err)
+		}
+
+		homes, _ := resolveDeleteRepairCandidateHomes(context.Background(), "alpha", "", projectDir, "")
+		if len(homes) != 0 {
+			t.Fatalf("expected symlinked home inside agent dir to be rejected by home Lstat, got %v", homes)
+		}
+	})
+
+	t.Run("guard.check rejects real home dir when agents root is symlinked into project workspace", func(t *testing.T) {
+		// Both agentDir and agentDir/home are real directories (not symlinks),
+		// so both Lstat checks pass; only guard.check rejects the path because
+		// projectDir/agents is a symlink into the project workspace.
+		tmp := t.TempDir()
+		if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
+			tmp = resolved
+		}
+		t.Setenv("HOME", tmp)
+
+		projectRoot := filepath.Join(tmp, "proj")
+		projectDir := filepath.Join(projectRoot, config.DotScion)
+		if err := os.MkdirAll(projectDir, 0o755); err != nil {
+			t.Fatalf("mkdir projectDir: %v", err)
+		}
+		wsAgents := filepath.Join(projectRoot, "src")
+		realHome := filepath.Join(wsAgents, "alpha", "home")
+		if err := os.MkdirAll(realHome, 0o755); err != nil {
+			t.Fatalf("mkdir realHome: %v", err)
+		}
+		if err := os.Symlink(wsAgents, filepath.Join(projectDir, "agents")); err != nil {
+			t.Fatalf("symlink agents: %v", err)
+		}
+
+		homes, _ := resolveDeleteRepairCandidateHomes(context.Background(), "alpha", "", projectDir, "")
+		if len(homes) != 0 {
+			t.Fatalf("expected real home under symlinked agents root to be rejected by guard.check, got %v", homes)
+		}
+	})
+
+	t.Run("agent-dir Lstat rejects symlinked hub state dir even when target is inside agent dir", func(t *testing.T) {
+		// In-project agents/alpha is a real dir without home/ (so
+		// checkAgentDirContained passes). The hub state dir is a symlink to
+		// agents/alpha/sub, which holds a real home/ dir. Both home Lstat and
+		// guard.check would allow agents/alpha/sub/home; only the agent-dir
+		// Lstat symlink check rejects the symlinked hub state dir.
+		projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", "")
+		if err := os.RemoveAll(homeDir); err != nil {
+			t.Fatalf("remove home: %v", err)
+		}
+		nestedTarget := filepath.Join(agentDir, "sub")
+		if err := os.MkdirAll(filepath.Join(nestedTarget, "home"), 0o755); err != nil {
+			t.Fatalf("mkdir nested home: %v", err)
+		}
+
+		hubProjectID := "11111111-2222-3333-4444-555555555555"
+		hubAgentDir := hubStateDirToRemove(projectDir, "alpha", hubProjectID, "")
+		if hubAgentDir == "" {
+			t.Fatal("expected non-empty hubAgentDir for hubProjectID")
+		}
+		if err := os.MkdirAll(filepath.Dir(hubAgentDir), 0o755); err != nil {
+			t.Fatalf("mkdir hub agents parent: %v", err)
+		}
+		if err := os.Symlink(nestedTarget, hubAgentDir); err != nil {
+			t.Fatalf("symlink hubAgentDir: %v", err)
+		}
+
+		homes, _ := resolveDeleteRepairCandidateHomes(context.Background(), "alpha", "", projectDir, hubProjectID)
+		if len(homes) != 0 {
+			t.Fatalf("expected symlinked hubAgentDir to be rejected by agent-dir Lstat, got %v", homes)
+		}
+	})
 }

@@ -21,16 +21,23 @@ import (
 
 // AgentHomeOwnershipRepairer is implemented by runtimes that can give the
 // agent runtime process back ownership of an agent home it can no longer
-// write (ptone/scion#4330). An agent home is bind-mounted into the agent
-// container, and the files the harness writes there are owned by the uid
-// the harness ran as. When that uid differs from the agent runtime's own
-// uid, the runtime cannot update its state in the home on the next start
-// (for example, removing a stale provisioner hook).
+// write or remove (ptone/scion#4330, ptone/scion#10032). An agent home is
+// bind-mounted into the agent container, and files written or chowned inside
+// the container may be owned by a uid other than the agent runtime's own uid,
+// preventing start-time writes or delete-time removal.
 //
-// This is a stopgap. The intended end state is that the agent runtime no
-// longer writes its own state into the agent home at all
-// (ptone/scion#4402), which removes the need for this repair; do not
-// extend it to other uses.
+// Sanctioned callers are strictly limited to:
+//   - start-time writes in pkg/agent/home_ownership.go (writeAgentHome), a
+//     stopgap until the agent runtime stops writing its own state into the
+//     agent home (ptone/scion#4402);
+//   - delete-time EACCES/ENOTEMPTY fallback in pkg/agent/delete_ownership_repair.go
+//     (repairAgentHomesForDelete), which must only pass an existing,
+//     non-symlink home/ directory inside the deleted agent's own verified
+//     non-symlink directory that passed agentFilesGuard.check (never '/',
+//     $HOME, or the agents root), only for local-UID workspace owners, and
+//     only with an already-present local image (never pulling).
+//
+// Do not extend this interface to other uses.
 type AgentHomeOwnershipRepairer interface {
 	// RepairAgentHomeOwnership changes the ownership of every entry under
 	// req.HomeDir (the directory itself included) to req.UID and req.GID,

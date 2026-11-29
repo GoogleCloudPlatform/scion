@@ -241,6 +241,8 @@ const (
 	// BrokerRuntimeCauseFileOwnershipMismatch: agent or project file deletion
 	// failed with EACCES because files inside the agent directory are owned by
 	// a different host UID than the runtime broker process (ptone/scion#10032).
+	// Matched directly by pkg/hub/agent_delete_engine.go (not in
+	// IsBrokerRuntimeCause, which is the launch-report cause allowlist).
 	BrokerRuntimeCauseFileOwnershipMismatch = "file_ownership_mismatch"
 )
 
