@@ -584,6 +584,10 @@ func (c *PresetCatalog) List() []source.Preset {
 	for i, p := range raw {
 		fields := make([]source.PresetField, len(p.Fields))
 		for j, f := range p.Fields {
+			var opts *source.FieldOptions
+			if f.Options != nil {
+				opts = &source.FieldOptions{Source: f.Options.Source}
+			}
 			fields[j] = source.PresetField{
 				Name:     f.Name,
 				Type:     f.Type,
@@ -591,6 +595,7 @@ func (c *PresetCatalog) List() []source.Preset {
 				Default:  f.Default,
 				Required: f.Required,
 				Help:     f.Help,
+				Options:  opts,
 			}
 		}
 		out[i] = source.Preset{

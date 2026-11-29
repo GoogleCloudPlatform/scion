@@ -3210,6 +3210,9 @@ type Server struct {
 	// (project_id, permission_set) until expires_at - 5m
 	// (github_trigger_client_support.go).
 	githubTokenCache githubInstallationTokenCache
+	// githubOptionsCache caches per-project GitHub label and branch option lists
+	// in memory for 60 s per replica (handlers_project_github_options.go).
+	githubOptionsCache githubOptionsCache
 	// githubCommentLimiter bounds outbound GitHub App comments per project
 	// at 1/s, burst 5 (github_trigger_client_support.go).
 	githubCommentLimiter githubCommentRateLimiter

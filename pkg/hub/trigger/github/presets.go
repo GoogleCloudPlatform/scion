@@ -132,14 +132,21 @@ type Preset struct {
 	ActionKinds []string      `json:"action_kinds"`
 }
 
+// FieldOptions points a preset field at a provider-backed option source.
+// Source is an opaque "<provider>.<kind>" identifier (e.g. "github.labels").
+type FieldOptions struct {
+	Source string `json:"source"`
+}
+
 // PresetField describes one configurable field in a Preset's form schema (§9.2).
 type PresetField struct {
-	Name     string   `json:"name"`
-	Type     string   `json:"type"`
-	Enum     []string `json:"enum,omitempty"`
-	Default  any      `json:"default,omitempty"`
-	Required bool     `json:"required"`
-	Help     string   `json:"help"`
+	Name     string        `json:"name"`
+	Type     string        `json:"type"`
+	Enum     []string      `json:"enum,omitempty"`
+	Default  any           `json:"default,omitempty"`
+	Required bool          `json:"required"`
+	Help     string        `json:"help"`
+	Options  *FieldOptions `json:"options,omitempty"`
 }
 
 // CompilePresetRequest is the input to CompilePreset and
@@ -254,6 +261,7 @@ var presetRegistry = []Preset{
 				Type:     FieldTypeString,
 				Required: true,
 				Help:     "Command word without leading slash (lowercase letters, digits, '_' or '-', e.g. review).",
+				Options:  &FieldOptions{Source: "github.commands_in_use"},
 			},
 			{
 				Name:     "on",
@@ -315,6 +323,7 @@ var presetRegistry = []Preset{
 				Default:  []string{DefaultBaseBranchSentinel},
 				Required: false,
 				Help:     "Target base branches to match ('default' matches the repository's default branch, not a branch literally named default; empty matches any base branch).",
+				Options:  &FieldOptions{Source: "github.branches"},
 			},
 			{
 				Name:     "include_drafts",
@@ -361,6 +370,7 @@ var presetRegistry = []Preset{
 				Default:  []string{DefaultBaseBranchSentinel},
 				Required: false,
 				Help:     "Target base branches to match ('default' matches the repository's default branch, not a branch literally named default; empty matches any base branch).",
+				Options:  &FieldOptions{Source: "github.branches"},
 			},
 			{
 				Name:     "include_drafts",
@@ -414,6 +424,7 @@ var presetRegistry = []Preset{
 				Default:  []string{},
 				Required: false,
 				Help:     "Optional list of issue labels; when non-empty, at least one label must be present on the issue.",
+				Options:  &FieldOptions{Source: "github.labels"},
 			},
 			{
 				Name:     "allowed_associations",
@@ -445,6 +456,7 @@ var presetRegistry = []Preset{
 				Type:     FieldTypeString,
 				Required: true,
 				Help:     "Exact GitHub label name that triggers this rule when added.",
+				Options:  &FieldOptions{Source: "github.labels"},
 			},
 			{
 				Name:     "on",
@@ -548,6 +560,10 @@ func clonePreset(p Preset) Preset {
 			}
 			if defSlice, ok := f.Default.([]string); ok && defSlice != nil {
 				cf.Default = append([]string(nil), defSlice...)
+			}
+			if f.Options != nil {
+				opt := *f.Options
+				cf.Options = &opt
 			}
 			cp.Fields[i] = cf
 		}

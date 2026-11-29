@@ -2954,6 +2954,27 @@ var projectOperations = []OperationSpec{
 		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
 	},
 	{
+		ID:          "trigger.github.options.read",
+		Domain:      "trigger",
+		Description: "Read GitHub preset field options (labels, branches, or commands_in_use) for a project behind requireGitHubTriggers",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/github/options", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver: "project-from-url",
+		BasePermission:   "trigger.create",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestProjectGitHubOptions_AuthzGatingAndKinds"},
+			{Package: "pkg/hub", Function: "TestProjectGitHubOptions_ScopedTokens"},
+		},
+		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
+	},
+	{
 		ID:          "project.github.installation.bind",
 		Domain:      "project",
 		Description: "Bind a GitHub App installation to a project (admin only: also requires hub.github_app.update)",

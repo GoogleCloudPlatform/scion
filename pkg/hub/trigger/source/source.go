@@ -301,14 +301,21 @@ type Readiness interface {
 	Check(ctx context.Context) (Report, error)
 }
 
+// FieldOptions points a preset field at a provider-backed option source.
+// Source is an opaque "<provider>.<kind>" identifier (e.g. "github.labels").
+type FieldOptions struct {
+	Source string `json:"source"`
+}
+
 // PresetField describes one configurable field in a Preset's form schema.
 type PresetField struct {
-	Name     string   `json:"name"`
-	Type     string   `json:"type"`
-	Enum     []string `json:"enum,omitempty"`
-	Default  any      `json:"default,omitempty"`
-	Required bool     `json:"required"`
-	Help     string   `json:"help"`
+	Name     string        `json:"name"`
+	Type     string        `json:"type"`
+	Enum     []string      `json:"enum,omitempty"`
+	Default  any           `json:"default,omitempty"`
+	Required bool          `json:"required"`
+	Help     string        `json:"help"`
+	Options  *FieldOptions `json:"options,omitempty"`
 }
 
 // Preset describes a server-side trigger rule preset schema.

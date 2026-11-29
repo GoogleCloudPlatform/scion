@@ -628,6 +628,13 @@ func (s *Server) handleGitHubAppInstallationByID(w http.ResponseWriter, r *http.
 // git-identity). The project is loaded and authorized once here; the leaf
 // handlers receive the authorized project.
 func (s *Server) handleProjectGitHubRoutes(w http.ResponseWriter, r *http.Request, projectID, subPath string) {
+	// Preset field options route has its own experiment gate (requireGitHubTriggers)
+	// and authorization (trigger.create, not project.read; agents refused).
+	if subPath == "github/options" {
+		s.handleProjectGitHubOptions(w, r, projectID)
+		return
+	}
+
 	// Experiment gate runs before project lookup and authorization so a
 	// disabled route always answers 404 without revealing existence.
 	if subPath == "github-extra-repos" && !s.experimentEnabled(experiments.GitHubExtraRepos) {

@@ -98,6 +98,10 @@ export function createDefaultCommandFields(): GitHubCommandFormFields {
   };
 }
 
+export interface TriggerPresetFieldOptions {
+  source: string;
+}
+
 export interface TriggerPresetFieldSchema {
   name: string;
   type: string;
@@ -105,6 +109,34 @@ export interface TriggerPresetFieldSchema {
   default?: unknown;
   required: boolean;
   help: string;
+  options?: TriggerPresetFieldOptions;
+}
+
+export type GitHubOptionsKind = 'labels' | 'branches' | 'commands_in_use';
+
+export interface ProjectGitHubOptionsResponse {
+  kind: string;
+  values: string[];
+  truncated?: boolean;
+  fetched_at?: string;
+  error?: string;
+}
+
+/**
+ * Extracts the `kind` query parameter for `/api/v1/projects/{id}/github/options`
+ * from a preset field's opaque `options.source` string (e.g. `"github.labels"` -> `"labels"`).
+ */
+export function parseGitHubOptionsKind(source: string | undefined): GitHubOptionsKind | null {
+  switch (source) {
+    case 'github.labels':
+      return 'labels';
+    case 'github.branches':
+      return 'branches';
+    case 'github.commands_in_use':
+      return 'commands_in_use';
+    default:
+      return null;
+  }
 }
 
 export interface TriggerPresetSchema {

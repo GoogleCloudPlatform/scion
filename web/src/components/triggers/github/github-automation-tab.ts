@@ -522,6 +522,7 @@ export class ScionGithubAutomationTab extends LitElement {
     this.compileFieldErrors = {};
     this.saveError = null;
     this.dialogOpen = true;
+    void import('./github-options-combobox.js');
   }
 
   openEditDialog(tr: TriggerDefinition): void {
@@ -569,6 +570,7 @@ export class ScionGithubAutomationTab extends LitElement {
     this.compileFieldErrors = {};
     this.saveError = null;
     this.dialogOpen = true;
+    void import('./github-options-combobox.js');
   }
 
   private closeDialog(): void {
@@ -907,19 +909,23 @@ export class ScionGithubAutomationTab extends LitElement {
 
           <div class="field-grid">
             <div class="field-group">
-              <sl-input
+              <scion-github-options-combobox
                 label="Command"
-                size="small"
                 placeholder="review"
-                help-text="Command word without leading slash (e.g. review, fix, plan)."
-                required
+                helpText="Command word without leading slash (e.g. review, fix, plan)."
+                ?required=${true}
+                .projectId=${this.projectId}
+                .optionSource=${this.dialogOpen
+                  ? (this.presetSchema?.fields.find((f) => f.name === 'command')?.options?.source ??
+                    'github.commands_in_use')
+                  : ''}
                 .value=${this.formFields.command}
                 data-testid="command-input"
                 @sl-input=${(e: Event) => {
                   const val = (e.target as HTMLInputElement).value;
                   this.updateFields({ command: val });
                 }}
-              ></sl-input>
+              ></scion-github-options-combobox>
               ${this.compileFieldErrors['command']
                 ? html`<div class="field-error" data-testid="command-field-error">
                     ${this.compileFieldErrors['command']}

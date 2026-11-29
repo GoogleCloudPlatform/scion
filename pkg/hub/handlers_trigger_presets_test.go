@@ -102,13 +102,30 @@ func TestTriggerPresets_Routes(t *testing.T) {
 	rr = doAsMember(http.MethodGet, "/api/v1/trigger-presets/compile", nil)
 	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
 
-	// 4. GET /api/v1/trigger-presets?source=github returns the six preset schemas.
+	// 4. GET /api/v1/trigger-presets?source=github returns the six preset schemas
+	// with field options annotations on the five annotated fields only (M5 §3.1).
 	rr = doAsMember(http.MethodGet, "/api/v1/trigger-presets?source=github", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	var schemas []hubclient.TriggerPreset
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &schemas))
 	require.Len(t, schemas, 6)
 	assert.Equal(t, "github.command", schemas[0].ID)
+	wantOptions := map[string]string{
+		"github.command.command":          "github.commands_in_use",
+		"github.pr_opened.base_branches":  "github.branches",
+		"github.pr_updated.base_branches": "github.branches",
+		"github.issue_opened.labels_any":  "github.labels",
+		"github.label_added.label":        "github.labels",
+	}
+	gotOptions := make(map[string]string)
+	for _, p := range schemas {
+		for _, f := range p.Fields {
+			if f.Options != nil {
+				gotOptions[p.ID+"."+f.Name] = f.Options.Source
+			}
+		}
+	}
+	assert.Equal(t, wantOptions, gotOptions)
 
 	// Unfiltered GET also returns all registered presets; unknown valid source returns [].
 	rr = doAsMember(http.MethodGet, "/api/v1/trigger-presets", nil)

@@ -1,0 +1,201 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// @vitest-environment happy-dom
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  clearResolvedExperiments,
+  setResolvedExperiments,
+} from '../../../utils/feature-flags.js';
+import type { ScionGithubOptionsCombobox } from './github-options-combobox.js';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function setGitHubTriggersFlag(on: boolean): void {
+  setResolvedExperiments([
+    { name: 'hub.triggers', enabled: on, layer: 'both', default: false },
+    { name: 'hub.github_triggers', enabled: on, layer: 'both', default: false },
+  ]);
+}
+
+describe('scion-github-options-combobox (M5.2)', () => {
+  beforeEach(async () => {
+    await import('./github-options-combobox.js');
+    clearResolvedExperiments();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearResolvedExperiments();
+    document.body.innerHTML = '';
+  });
+
+  it('shows fetched options and emits value on selection', async () => {
+    setGitHubTriggersFlag(true);
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : (input as Request).url;
+      requestedUrls.push(url);
+      return jsonResponse({
+        kind: 'commands_in_use',
+        values: ['fix', 'plan', 'review'],
+        truncated: false,
+        fetched_at: '2026-11-29T12:00:00Z',
+      });
+    });
+
+    const el = document.createElement(
+      'scion-github-options-combobox'
+    ) as ScionGithubOptionsCombobox;
+    el.projectId = 'proj-1';
+    el.optionSource = 'github.commands_in_use';
+    el.label = 'Command';
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(requestedUrls).toEqual(['/api/v1/projects/proj-1/github/options?kind=commands_in_use']);
+    });
+
+    const input = el.shadowRoot!.querySelector('[data-testid="combobox-input"]')!;
+    input.dispatchEvent(new CustomEvent('sl-focus', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    const options = Array.from(
+      el.shadowRoot!.querySelectorAll<HTMLButtonElement>('[data-testid="combobox-option"]')
+    );
+    expect(options.map((b) => b.dataset['value'])).toEqual(['fix', 'plan', 'review']);
+
+    let receivedValue = '';
+    el.addEventListener('sl-input', (e: Event) => {
+      receivedValue = (e.target as ScionGithubOptionsCombobox).value;
+    });
+
+    options[2].dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    await el.updateComplete;
+
+    expect(el.value).toBe('review');
+    expect(receivedValue).toBe('review');
+    expect(el.shadowRoot!.querySelector('[data-testid="combobox-listbox"]')).toBeNull();
+  });
+
+  it('supports multi-value selection, free-text entry, and truncated hint for labels/branches', async () => {
+    setGitHubTriggersFlag(true);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({
+        kind: 'labels',
+        values: ['bug', 'agent:review'],
+        truncated: true,
+        fetched_at: '2026-11-29T12:00:00Z',
+      })
+    );
+
+    const el = document.createElement(
+      'scion-github-options-combobox'
+    ) as ScionGithubOptionsCombobox;
+    el.projectId = 'proj-2';
+    el.optionSource = 'github.labels';
+    el.multiple = true;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="combobox-truncated-hint"]')).not.toBeNull();
+    });
+
+    const input = el.shadowRoot!.querySelector('[data-testid="combobox-input"]')!;
+    input.dispatchEvent(new CustomEvent('sl-focus', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    let latestValues: string[] = [];
+    el.addEventListener('values-changed', (e: Event) => {
+      latestValues = (e as CustomEvent<{ values: string[] }>).detail.values;
+    });
+
+    const opt = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid="combobox-option"][data-value="bug"]'
+    )!;
+    opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    await el.updateComplete;
+    expect(latestValues).toEqual(['bug']);
+
+    // Add a custom free-text label via Enter.
+    (input as unknown as { value: string }).value = 'custom-label';
+    input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await el.updateComplete;
+    expect(latestValues).toEqual(['bug', 'custom-label']);
+  });
+
+  it('falls back to free text when options API returns unavailable', async () => {
+    setGitHubTriggersFlag(true);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({
+        kind: 'branches',
+        values: [],
+        error: 'unavailable',
+      })
+    );
+
+    const el = document.createElement(
+      'scion-github-options-combobox'
+    ) as ScionGithubOptionsCombobox;
+    el.projectId = 'proj-3';
+    el.optionSource = 'github.branches';
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="combobox-unavailable-hint"]')
+      ).not.toBeNull();
+    });
+
+    const input = el.shadowRoot!.querySelector('[data-testid="combobox-input"]')!;
+    input.dispatchEvent(new CustomEvent('sl-focus', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('[data-testid="combobox-listbox"]')).toBeNull();
+
+    // Free text typing still works and emits sl-input.
+    let typed = '';
+    el.addEventListener('sl-input', (e: Event) => {
+      typed = (e.target as ScionGithubOptionsCombobox).value;
+    });
+    (input as unknown as { value: string }).value = 'main';
+    input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(typed).toBe('main');
+  });
+
+  it('makes no options request when hub.github_triggers flag is off', async () => {
+    setGitHubTriggersFlag(false);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const el = document.createElement(
+      'scion-github-options-combobox'
+    ) as ScionGithubOptionsCombobox;
+    el.projectId = 'proj-4';
+    el.optionSource = 'github.labels';
+    document.body.appendChild(el);
+
+    await el.updateComplete;
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});

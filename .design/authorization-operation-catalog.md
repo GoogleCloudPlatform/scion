@@ -159,6 +159,7 @@
 - [project.workspace.read](#projectworkspaceread) — Read a project's workspace: archive and file reads
 - [project.workspace.write](#projectworkspacewrite) — Change a project's workspace: file upload, write and delete, and git pull
 - [project.github.read](#projectgithubread) — Read a project's GitHub integration overview, status, permissions and git identity
+- [trigger.github.options.read](#triggergithuboptionsread) — Read GitHub preset field options (labels, branches, or commands_in_use) for a project behind requireGitHubTriggers
 - [project.github.installation.bind](#projectgithubinstallationbind) — Bind a GitHub App installation to a project (admin only: also requires hub.github_app.update)
 - [project.github.write](#projectgithubwrite) — Change a project's GitHub installation, status check, GitHub permissions and git identity
 - [project.members.assignableroles](#projectmembersassignableroles) — List the roles the caller may assign in a project
@@ -6501,6 +6502,39 @@
 
 - `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
 - `pkg/hub:TestAgentProjectReadScopeMatrix_CatalogEntryPoints`
+
+---
+
+## trigger.github.options.read
+
+**Domain:** trigger
+
+**Description:** Read GitHub preset field options (labels, branches, or commands_in_use) for a project behind requireGitHubTriggers
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/github/options` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
+
+**Base Permission:** `trigger.create`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestProjectGitHubOptions_AuthzGatingAndKinds`
+- `pkg/hub:TestProjectGitHubOptions_ScopedTokens`
 
 ---
 
