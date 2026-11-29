@@ -72,13 +72,14 @@ const (
 	Stage1CacheMaxBytesPerProject = 256 << 10 // 256 KiB (1/4 of DefaultCacheMaxBytes)
 )
 
-// MatchResult outcome classes (§3.1).
+// MatchResult outcome classes (§3.1; dry-run simulate §3.1).
 const (
-	MatchClassMatched   = "matched"
-	MatchClassFalse     = "false"
-	MatchClassUncertain = "uncertain"
-	MatchClassFailed    = "failed"
-	MatchClassBudget    = "budget"
+	MatchClassMatched      = "matched"
+	MatchClassFalse        = "false"
+	MatchClassUncertain    = "uncertain"
+	MatchClassFailed       = "failed"
+	MatchClassBudget       = "budget"
+	MatchClassNotEvaluated = "not_evaluated"
 )
 
 // Closed content-free MatchResult.Reason codes (separate from MatchResult.Class
@@ -91,6 +92,7 @@ const (
 	MatchReasonEvalFailed             = "eval_failed"
 	MatchReasonCompileError           = "compile_error"
 	MatchReasonUnsupportedDialect     = "unsupported_dialect"
+	MatchReasonNotEvaluated           = "not_evaluated"
 )
 
 // Dialect-level FailedError / UncertainError reason codes mirrored here so
@@ -153,6 +155,7 @@ var allowedMatchReasons = map[string]bool{
 	MatchReasonEvalFailed:                  true,
 	MatchReasonCompileError:                true,
 	MatchReasonUnsupportedDialect:          true,
+	MatchReasonNotEvaluated:                true,
 	reasonUninitializedProgram:             true,
 	reasonInvalidCompiledProgram:           true,
 	reasonSystemOneAbstain:                 true,
@@ -710,6 +713,7 @@ type evalConfig struct {
 	payload         any
 	evalCompileCtx  func(context.Context) context.Context
 	errorProvenance func(error) map[string]any
+	dryRun          bool
 }
 
 // WithPayload attaches a typed dialect payload (for example a systemone.Request
@@ -737,6 +741,17 @@ func WithEvalCompileContext(fn func(context.Context) context.Context) EvalOption
 func WithErrorProvenance(fn func(error) map[string]any) EvalOption {
 	return func(c *evalConfig) {
 		c.errorProvenance = fn
+	}
+}
+
+// WithDryRun evaluates match rules in dry-run mode: foreign/IO dialects (such
+// as system_one or any dialect declaring PerformsIO) are never compiled or
+// invoked; if reached after earlier elements pass, evaluation stops with
+// MatchClassNotEvaluated ("not_evaluated") and marks remaining elements
+// unexecuted.
+func WithDryRun() EvalOption {
+	return func(c *evalConfig) {
+		c.dryRun = true
 	}
 }
 
@@ -1030,9 +1045,10 @@ func (r *Rules) MatchAllWithTrace(
 	// through ChainRun and the defect at k is surfaced only if all earlier
 	// elements pass (preserving exact short-circuit and trace parity).
 	type prefixDefect struct {
-		index   int
-		dialect string
-		err     error
+		index        int
+		dialect      string
+		err          error
+		notEvaluated bool
 	}
 	var defect *prefixDefect
 
@@ -1060,12 +1076,22 @@ func (r *Rules) MatchAllWithTrace(
 			}
 			break
 		}
+		if cfg.dryRun && rawDialect == "system_one" {
+			// Dry run never compiles or invokes System One elements (test-events-and-simulate-design §2, §3.1).
+			defect = &prefixDefect{index: through, dialect: dialect, notEvaluated: true}
+			break
+		}
 		d, err := r.engine.DialectFor(ConsumerName, rawDialect)
 		if err != nil {
 			defect = &prefixDefect{index: through, dialect: dialect, err: err}
 			break
 		}
 		if d.Declares().PerformsIO {
+			if cfg.dryRun {
+				// Dry run never compiles or invokes IO/foreign dialects (test-events-and-simulate-design §3.1).
+				defect = &prefixDefect{index: through, dialect: dialect, notEvaluated: true}
+				break
+			}
 			// IO elements are pre-compiled in pure spec form (A1 §4 / P18) and
 			// execute synchronously via EvaluatePending on reach. Live instance,
 			// allowlist, enabled, and admission checks run in EvaluatePending.
@@ -1264,6 +1290,24 @@ func (r *Rules) MatchAllWithTrace(
 				Class:   MatchClassBudget,
 				Reason:  MatchReasonBudgetExhausted,
 			}, trace, ruleengine.ErrBudgetExhausted
+		}
+
+		if defect.notEvaluated {
+			trace.Elements = append(trace.Elements, RuleTraceElement{
+				Index:   defect.index,
+				Dialect: defect.dialect,
+				Class:   MatchClassNotEvaluated,
+				Reason:  MatchReasonNotEvaluated,
+			})
+			trace.Unexecuted = unexecutedIndices(defect.index, len(rules))
+			trace.BudgetRemainingMs = budgetRemainingMsPtr(cfg.tracker)
+			return MatchResult{
+				Matched: false,
+				Through: defect.index,
+				Dialect: defect.dialect,
+				Class:   MatchClassNotEvaluated,
+				Reason:  MatchReasonNotEvaluated,
+			}, trace, nil
 		}
 
 		cls, reason := classifyMatchError(defect.err)

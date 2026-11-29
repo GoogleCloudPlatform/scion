@@ -49,6 +49,14 @@ type SubjectClaims interface {
 	Live(ctx context.Context, triggerID string, actionIndex int, subject string) (*Claim, error)
 }
 
+// ReadOnlySubjectClaims is an optional capability implemented by SubjectClaims
+// implementations to inspect live bound claims without lazily releasing
+// terminal or deleted claims. Evaluate(EvalDryRun) uses PeekLive so dry-run
+// simulation never writes to trigger_subject_claims.
+type ReadOnlySubjectClaims interface {
+	PeekLive(ctx context.Context, triggerID string, actionIndex int, subject string) (*Claim, error)
+}
+
 // AgentLookup is the narrow read-only interface SubjectClaims uses to check
 // whether a bound claim's agent still exists and is non-terminal.
 type AgentLookup interface {
@@ -69,7 +77,10 @@ type StoreSubjectClaims struct {
 	metrics  SubjectClaimsMetrics
 }
 
-var _ SubjectClaims = (*StoreSubjectClaims)(nil)
+var (
+	_ SubjectClaims         = (*StoreSubjectClaims)(nil)
+	_ ReadOnlySubjectClaims = (*StoreSubjectClaims)(nil)
+)
 
 // NewSubjectClaims constructs a StoreSubjectClaims backed by triggers and agents.
 // If now is nil, time.Now is used.
@@ -187,6 +198,38 @@ func (s *StoreSubjectClaims) Live(ctx context.Context, triggerID string, actionI
 			s.metrics.RecordSubjectClaim("active", -int64(n))
 			s.metrics.RecordSubjectClaim("released", int64(n))
 		}
+		return nil, nil
+	}
+	claim.Agent = ag
+	return claim, nil
+}
+
+// PeekLive returns the active bound claim for (triggerID, actionIndex, subject)
+// whose bound agent exists, is not soft-deleted, and is not in a terminal phase,
+// without performing any lazy-release writes. Used by dry-run evaluation.
+func (s *StoreSubjectClaims) PeekLive(ctx context.Context, triggerID string, actionIndex int, subject string) (*Claim, error) {
+	if s == nil || s.triggers == nil || s.agents == nil {
+		return nil, fmt.Errorf("%w: subject claims store is nil", store.ErrInvalidInput)
+	}
+	claim, err := s.triggers.GetActiveTriggerSubjectClaim(ctx, triggerID, actionIndex, subject)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if claim.AgentID == "" {
+		return nil, nil
+	}
+
+	ag, err := s.agents.GetAgent(ctx, claim.AgentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if ag == nil || !ag.DeletedAt.IsZero() || isTerminalClaimAgentPhase(ag.Phase) {
 		return nil, nil
 	}
 	claim.Agent = ag
