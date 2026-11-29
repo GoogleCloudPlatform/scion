@@ -791,37 +791,26 @@ func TestTriggerSimulate(t *testing.T) {
 			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
 			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi"},
 		})
-		// Create a dedicated user for CanDelegate deny: starts as project-owner so they can author
-		// trDispatchCanDelegate with agentRole:"full", then is demoted to a custom project role with
-		// ONLY ["agent.read", "agent.create"] so resolveRecordedAuthority and agentCreateDecision PASS
-		// while CanDelegate(AgentRoleFull) DENIES (defeating MH1b).
-		createOnlyUser := &store.User{
-			ID:          api.NewUUID(),
-			Email:       "create-only-author@triggers.example.com",
-			DisplayName: "CreateOnly Author",
-			Role:        store.UserRoleMember,
-			Status:      store.UserStatusActive,
-			Created:     time.Now().UTC(),
-		}
-		require.NoError(t, f.store.CreateUser(ctx, createOnlyUser))
-		createOnlyAuth := NewAuthenticatedUser(createOnlyUser.ID, createOnlyUser.Email, createOnlyUser.DisplayName, createOnlyUser.Role, "api")
-		createOnlyBinding, err := f.store.CreateRoleBinding(ctx, &store.RoleBinding{
-			ID:               api.NewUUID(),
-			PrincipalType:    "user",
-			PrincipalID:      createOnlyUser.ID,
-			RoleDefinitionID: projOwnerRD.ID,
-			ScopeType:        store.RoleScopeProject,
-			ScopeID:          f.projectID,
-			CreatedAt:        time.Now().UTC(),
-		})
-		require.NoError(t, err)
-
-		trDispatchCanDelegate := createTrig(createOnlyAuth, CreateTriggerRequest{
+		// Author trDispatchCanDelegate as f.agentA (which holds AgentRoleBaseline + ScopeAgentCreate)
+		// on agentEp with agentRole:"baseline", then patch ONLY SourceID/ActionPayload to request
+		// agentRole:"full" on ep. At simulate time, resolveRecordedAuthority and agentCreateDecision
+		// PASS for f.agentA, and CanDelegate(AgentRoleFull) enters canAgentDelegateToAgent and DENIES
+		// because baseline cannot delegate full (defeating MH1b).
+		trDispatchCanDelegateRec := f.doTrigger(t, f.agentAAuth, "", http.MethodPost, CreateTriggerRequest{
 			Name:   "purity-dispatch-candelegate",
-			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: agentEp.ID},
 			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
-			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi", AgentRole: string(AgentRoleFull)},
+			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi", AgentRole: string(AgentRoleBaseline)},
 		})
+		require.Equal(t, http.StatusCreated, trDispatchCanDelegateRec.Code, trDispatchCanDelegateRec.Body.String())
+		var trDispatchCanDelegate TriggerResponse
+		require.NoError(t, json.Unmarshal(trDispatchCanDelegateRec.Body.Bytes(), &trDispatchCanDelegate))
+		storedCD, err := f.store.GetTrigger(ctx, trDispatchCanDelegate.ID)
+		require.NoError(t, err)
+		storedCD.SourceID = ep.ID
+		storedCD.ActionPayload = `{"template":"default","task":"hi","agentRole":"full"}`
+		storedCD.Actions = []store.TriggerAction{{Type: store.TriggerActionDispatchAgent, Payload: storedCD.ActionPayload}}
+		require.NoError(t, f.store.UpdateTrigger(ctx, storedCD, store.TriggerFieldMask{SourceID: true, ActionPayload: true, Actions: true}, storedCD.AuthorizationRevision, storedCD.AuthorizationRevision != 0, nil))
 
 		trDispatchLostCreate := createTrig(revokedAuth, CreateTriggerRequest{
 			Name:   "purity-dispatch-lost-create",
@@ -878,30 +867,6 @@ func TestTriggerSimulate(t *testing.T) {
 			PrincipalType:    "user",
 			PrincipalID:      revokedUser.ID,
 			RoleDefinitionID: projViewerRD.ID,
-			ScopeType:        store.RoleScopeProject,
-			ScopeID:          f.projectID,
-			CreatedAt:        time.Now().UTC(),
-		})
-		require.NoError(t, err)
-
-		// Demote createOnlyUser from project-owner to a custom role with ONLY agent.read + agent.create
-		// so resolveRecordedAuthority and agentCreateDecision PASS while CanDelegate(full) DENIES.
-		require.NoError(t, f.store.DeleteRoleBinding(ctx, createOnlyBinding.ID))
-		createOnlyRD, err := f.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
-			ID:          api.NewUUID(),
-			Name:        "sim-create-only-role",
-			Description: "test role with agent.create only (cannot delegate full)",
-			ScopeType:   store.RoleScopeProject,
-			Permissions: []string{"agent.read", "agent.create"},
-			CreatedAt:   time.Now().UTC(),
-			UpdatedAt:   time.Now().UTC(),
-		})
-		require.NoError(t, err)
-		_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
-			ID:               api.NewUUID(),
-			PrincipalType:    "user",
-			PrincipalID:      createOnlyUser.ID,
-			RoleDefinitionID: createOnlyRD.ID,
 			ScopeType:        store.RoleScopeProject,
 			ScopeID:          f.projectID,
 			CreatedAt:        time.Now().UTC(),
@@ -986,8 +951,11 @@ func TestTriggerSimulate(t *testing.T) {
 			MatchTypes: []string{"deploy.started"},
 			MatchRules: s1MatchRules,
 			InitiatorAttribution: store.InitiatorAttribution{
-				InitiatorPrincipalKind: "agent",
-				InitiatorPrincipalID:   f.agentA.ID,
+				InitiatorPrincipalKind:  "agent",
+				InitiatorPrincipalID:    f.agentA.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				AttributionVersion:      1,
+				AuthorizationRevision:   1,
 			},
 			ActionType:    store.TriggerActionMessage,
 			ActionPayload: `{"agentId":"` + f.agentA.ID + `","message":"hi"}`,
