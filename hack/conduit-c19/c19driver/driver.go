@@ -1722,6 +1722,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						parentCtx = loadCtx
 					}
 					callCtx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
+					startedPreDrain := drainTriggered.Load() <= 0
 					start := time.Now()
 					var (
 						upstream string
@@ -1771,8 +1772,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					} else {
 						brokerOK.Add(1)
 						// Never count broker /logs RPCs as agent replacement work.
-						preDrain := drainTriggered.Load() <= 0
-						if !preDrain {
+						if drainTriggered.Load() > 0 {
 							postDrainWork.Add(1)
 						}
 						var brokerRelay string
@@ -1790,12 +1790,12 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 							}
 							if sameNode {
 								res.BrokerRPCsLocal++
-								if preDrain {
+								if startedPreDrain {
 									res.BrokerRPCsLocalPreDrain++
 								}
 							} else {
 								res.BrokerRPCsRemote++
-								if preDrain {
+								if startedPreDrain {
 									res.BrokerRPCsRemotePreDrain++
 								}
 							}

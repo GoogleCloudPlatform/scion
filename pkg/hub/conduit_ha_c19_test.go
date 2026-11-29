@@ -400,7 +400,15 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		assert.Contains(t, rep.Workload.ProfileDeviations, "agents=6<50")
 		assertBarPass(t, rep, c19driver.BarSessionStall)
 		assertBarPass(t, rep, c19driver.BarHTTP429Count)
-		assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
+		// Direct single-hub subtest has no LB X-Cdt-Upstream header, so
+		// broker_rpc_errors is downgraded to INCOMPLETE by the broker-RPC
+		// relay-hop floor (lb_broker_rpc_drain asserts BarBrokerRPCErrors PASS).
+		for _, b := range rep.Bars {
+			if b.Name == c19driver.BarBrokerRPCErrors {
+				assert.False(t, b.Evaluated)
+				assert.Contains(t, b.Observed, "broker_rpc_relay_hop_floor_not_met")
+			}
+		}
 		assertBarPass(t, rep, c19driver.BarHubRSSPeak)
 		assertBarPass(t, rep, c19driver.BarStalledTunnel)
 		t.Logf("broker-rpc control_p99_added=%.2fms sustained=%.0f%%", rep.Latencies.ControlP99AddedMS, rep.Counts.BrokerSessionConcSustainedShare*100)
@@ -712,6 +720,21 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		return rep, buf.String()
 	}
 
+	assertDrainShortDeadlineIncomplete := func(t *testing.T, rep c19driver.Report) {
+		t.Helper()
+		for _, b := range rep.Bars {
+			if b.Name == c19driver.BarPlannedDrain4503 {
+				// All 4 drain clauses pass; the 4s CI deadline is downgraded
+				// from PASS to non-waivable INCOMPLETE solely by the frozen L6
+				// drain_deadline profile check (never a FAIL).
+				assert.False(t, b.Evaluated, "short CI drain deadline must be INCOMPLETE due to profile deviation: %+v", b)
+				assert.Contains(t, b.Observed, "profile_deviations: drain_deadline_ms=4000!=13000")
+				return
+			}
+		}
+		t.Fatalf("bar %q not found in report", c19driver.BarPlannedDrain4503)
+	}
+
 	t.Run("lb_phase2_drain", func(t *testing.T) {
 		extra := func(_ *conduitHAEnv) []string {
 			return []string{"--allow-unevaluated=planned_drain_refuses_new_streams"}
@@ -722,7 +745,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			assertBarPass(t, rep, c19driver.BarHTTP429Count)
 			assertBarPass(t, rep, c19driver.BarHubRSSPeak)
 			assertBarPass(t, rep, c19driver.BarStalledTunnel)
-			assertBarPass(t, rep, c19driver.BarPlannedDrain4503)
+			assertDrainShortDeadlineIncomplete(t, rep)
 			t.Logf("lb_phase2_drain control_p99_added=%.2fms", rep.Latencies.ControlP99AddedMS)
 			assert.Equal(t, "hub-b", rep.Drain.AcceptedStreamRelay)
 			assert.True(t, rep.Drain.AcceptedStreamEstablished)
@@ -757,7 +780,8 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
 			assertBarPass(t, rep, c19driver.BarHubRSSPeak)
 			assertBarPass(t, rep, c19driver.BarStalledTunnel)
-			assertBarPass(t, rep, c19driver.BarPlannedDrain4503)
+			assertDrainShortDeadlineIncomplete(t, rep)
+			assert.Greater(t, rep.Counts.BrokerRPCsRemote, int64(0))
 			assert.GreaterOrEqual(t, rep.Counts.MaxConcurrentBrokerSessionRPCs, int64(116))
 			assert.GreaterOrEqual(t, rep.Counts.BrokerSessionConcSustainedShare, c19driver.L6MinSustainedConcShare)
 			assert.Equal(t, "hub-b", rep.Drain.AcceptedStreamRelay)
@@ -801,7 +825,11 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
 			assertBarPass(t, rep, c19driver.BarHubRSSPeak)
 			assertBarPass(t, rep, c19driver.BarStalledTunnel)
-			assertBarPass(t, rep, c19driver.BarPlannedDrain4503)
+			assertDrainShortDeadlineIncomplete(t, rep)
+			assert.GreaterOrEqual(t, rep.Latencies.DeliverCallBaseline.Count, 25)
+			assert.Greater(t, rep.Latencies.DeliverCallLoad.Count, 0)
+			t.Logf("lb_deliver_drain deliver_call_p99_added=%.2fms (base=%.2fms load=%.2fms)",
+				rep.Latencies.DeliverCallP99AddedMS, rep.Latencies.DeliverCallBaselineRobustP99, rep.Latencies.DeliverCallLoad.P99MS)
 			assert.Equal(t, "hub-b", rep.Drain.AcceptedStreamRelay)
 			assert.True(t, rep.Drain.AcceptedStreamFinished)
 			assert.Equal(t, int64(2), rep.Counts.LargeBodySucceeded)
