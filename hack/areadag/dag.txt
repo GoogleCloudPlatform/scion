@@ -39,6 +39,7 @@ leaf        unitdrift               # imported by maintenance
 area        maintenance
 area        oidckeys
 area        trigger                 # imports apierr, hubfire, trigger/source
+area        webchat
 
 testsupport internal/hubtestutil
 

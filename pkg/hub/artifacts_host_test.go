@@ -428,7 +428,7 @@ func TestArtifactHostNoEdgeAgentDeniedArtifacts(t *testing.T) {
 
 func TestArtifactHostMessageRoute(t *testing.T) {
 	srv, s := testServer(t)
-	wcs, db := newTestWebChatStoreV2(t)
+	wcs, db := hubNewTestWebChatStoreWithConversations(t)
 	defer db.Close() //nolint:errcheck
 	srv.webChatStore = wcs
 	host := newArtifactHost(srv)

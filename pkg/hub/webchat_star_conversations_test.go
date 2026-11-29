@@ -18,7 +18,6 @@ package hub
 
 import (
 	"context"
-	"database/sql"
 	"sort"
 	"strings"
 	"testing"
@@ -402,11 +401,7 @@ func TestStarredConversations_SQLiteActivityKey(t *testing.T) {
 // index on (surface, external_ref) of the real ent schema, never by scanning
 // conversations.
 func TestStarredConversations_SQLiteUsesUserIndex(t *testing.T) {
-	_, s := testServer(t)
-	dbp, ok := s.(interface{ DB() *sql.DB })
-	require.True(t, ok)
-	db := dbp.DB()
-	require.NoError(t, NewWebChatStore(db, "sqlite").Init())
+	_, _, db := newEntWebChatStore(t)
 	for _, f := range []StarredConversationFilter{
 		{UserID: "u", Channel: "web", Sort: StarredConversationsByActivity, Limit: 30},
 		{UserID: "u", Channel: "web", Sort: StarredConversationsByName, Limit: 30, ProjectID: "p",

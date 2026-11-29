@@ -254,7 +254,7 @@ func TestSearchChatMessages_ReadOnlyHandle(t *testing.T) {
 	insertTestMessage(t, main, "dm", "proj-1", "dm:agent:x:user:other", "user:a", "needle in a dm", now.Add(2*time.Second))
 
 	sq := wcs.(*sqliteWebChatStore)
-	require.NotNil(t, sq.searchDB, "the store must search on the reader")
+	require.NotNil(t, sq.SearchDB(), "the store must search on the reader")
 	assert.Equal(t, []string{"p1"}, searchIDs(t, wcs, ChatSearchFilter{Query: "needle", ProjectID: "proj-1", DMParticipantUserID: "me"}))
 	assert.Equal(t, []string{"p2", "p1"}, searchIDs(t, wcs, ChatSearchFilter{Query: "needle", ProjectIDs: []string{"proj-1", "proj-2"}, DMParticipantUserID: "me"}))
 
@@ -632,7 +632,7 @@ func TestChatSearch_ScopeLookupDeadlineKeepsScope(t *testing.T) {
 // rows that share a timestamp, newest first.
 func TestSearchChatMessages_ReaderPagesWithCursor(t *testing.T) {
 	wcs, main := newReaderBackedSearchStore(t)
-	require.NotNil(t, wcs.(*sqliteWebChatStore).searchDB, "the store must search on the reader")
+	require.NotNil(t, wcs.(*sqliteWebChatStore).SearchDB(), "the store must search on the reader")
 	base := time.Date(2026, 11, 9, 12, 0, 0, 123456789, time.UTC)
 	for i := 0; i < 7; i++ {
 		insertTestMessage(t, main, fmt.Sprintf("m%d", i), "proj-1", "topic-1", "user:a", "needle", base.Add(time.Duration(i)*time.Second))

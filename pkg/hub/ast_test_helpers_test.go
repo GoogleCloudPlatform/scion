@@ -42,6 +42,7 @@ var guardScanSubdirs = []string{
 	"internal/principal",
 	"maintenance",
 	"oidckeys",
+	"webchat",
 }
 
 // guardScanDirs returns the directories a guard test scans for base, the

@@ -34,9 +34,6 @@ import (
 // a principal runs at most one search at a time, and a small hub-wide cap
 // applies.
 const (
-	// DefaultChatSearchTimeout bounds one search when server config
-	// hub.chat.search.timeout is unset.
-	DefaultChatSearchTimeout = 3 * time.Second
 	// DefaultChatSearchMaxConcurrent is the configured default of the
 	// hub-wide cap, on both backends (design v4 erratum E1). On SQLite it is
 	// also the search reader's connection cap (entc.SQLiteSearchReaderMaxOpen),

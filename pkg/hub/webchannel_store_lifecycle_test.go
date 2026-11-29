@@ -229,17 +229,8 @@ func testSoftDeleteDMParity(t *testing.T, wcs WebChatStore, db *sql.DB, isPostgr
 }
 
 func TestSoftDeleteDM_SQLite(t *testing.T) {
-	_, s := testServer(t)
-	type dbProvider interface {
-		DB() *sql.DB
-	}
-	p, ok := s.(dbProvider)
-	require.True(t, ok)
-
-	wcs := NewWebChatStore(p.DB(), "sqlite")
-	require.NoError(t, wcs.Init())
-
-	testSoftDeleteDMParity(t, wcs, p.DB(), false)
+	wcs, _, db := newEntWebChatStore(t)
+	testSoftDeleteDMParity(t, wcs, db, false)
 }
 
 func TestSoftDeleteDM_Postgres(t *testing.T) {

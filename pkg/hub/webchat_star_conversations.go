@@ -159,6 +159,30 @@ func sqliteStarActivityKey(col string) string {
 	      ELSE '' END)`
 }
 
+// Neutral labels of the star routes, for a sender or DM peer whose record
+// has no name or no longer exists. A failed lookup never selects one: it
+// fails the request instead.
+const (
+	starLabelUser         = "User"
+	starLabelDeletedUser  = "Deleted user"
+	starLabelAgent        = "Agent"
+	starLabelDeletedAgent = "Deleted agent"
+	starLabelSomeone      = "Someone"
+	starLabelDM           = "DM"
+)
+
+// starUserLabel labels a looked-up user: its display name, "User" when
+// that is blank, "Deleted user" when it has no record.
+func starUserLabel(u *store.User) string {
+	if u == nil {
+		return starLabelDeletedUser
+	}
+	if name := strings.TrimSpace(u.DisplayName); name != "" {
+		return name
+	}
+	return starLabelUser
+}
+
 // starLabelSpace is every character strings.TrimSpace strips (Unicode
 // White_Space), so the SQL sort label trims a name as the displayed label
 // does. Both dialects' trim functions take it as a character set.

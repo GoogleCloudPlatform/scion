@@ -105,7 +105,7 @@ func TestArtifactAndAttachmentUploads_ExtendDeadlinesThroughHubMiddleware(t *tes
 	srv.SetStorage(&slowHubBlobStorage{Storage: blobs, delay: phaseDelay})
 
 	// Install web chat + attachment stores for POST /api/v1/chat/attachments.
-	wcs, _ := newTestWebChatStoreV2(t)
+	wcs, _ := hubNewTestWebChatStoreWithConversations(t)
 	srv.SetWebChatStore(wcs)
 	las, err := NewLocalDiskAttachmentStore(t.TempDir())
 	require.NoError(t, err)

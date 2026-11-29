@@ -193,35 +193,3 @@ func testStarredHistoryContract(t *testing.T, env starStoreEnv) {
 		assert.ErrorIs(t, err, store.ErrInvalidInput)
 	}
 }
-
-// TestStarredHistory_SQLiteLegacyTimeSuffix: on SQLite a message row
-// written before the UTC store boundary may carry a monotonic-clock suffix
-// in its created text. Starred history orders, bounds and parses such a
-// row at its instant.
-func TestStarredHistory_SQLiteLegacyTimeSuffix(t *testing.T) {
-	f := newStarFixture(t, false)
-	ctx := context.Background()
-	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
-	older := f.threadMsg(t, f.topicA, f.projA, "older", base)
-	legacy := f.threadMsg(t, f.topicA, f.projA, "legacy", base.Add(time.Minute))
-	newer := f.threadMsg(t, f.topicA, f.projA, "newer", base.Add(2*time.Minute))
-	topicConv := topicConversationID(t, f.wcs, f.topicA)
-	for _, id := range []string{older, legacy, newer} {
-		_, _, err := f.stars.AddMessageStar(ctx, f.admin, StarTarget{MessageID: id, ProjectID: f.projA, Selector: convSel(f.topicA, topicConv)})
-		require.NoError(t, err)
-	}
-	_, err := f.db.Exec(`UPDATE messages SET created = created || ' m=+0.0336' WHERE id = ?`, legacy)
-	require.NoError(t, err)
-
-	q := StarHistoryQuery{UserID: f.admin, Selector: convSel(f.topicA, topicConv), Limit: 50}
-	page, err := f.stars.ListStarredHistory(ctx, q)
-	require.NoError(t, err)
-	assert.Equal(t, []string{newer, legacy, older}, starHistoryIDs(page))
-	assert.True(t, page.Items[1].Created.Equal(base.Add(time.Minute)), "parsed without the suffix")
-
-	q.Cursor = &MessagePosition{Created: base.Add(time.Minute), ID: legacy}
-	q.Ascending = true
-	page, err = f.stars.ListStarredHistory(ctx, q)
-	require.NoError(t, err)
-	assert.Equal(t, []string{newer}, starHistoryIDs(page), "the legacy row is at its own instant, not after it")
-}

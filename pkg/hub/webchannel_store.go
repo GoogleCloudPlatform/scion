@@ -551,6 +551,12 @@ type sqliteWebChatStore struct {
 	searchDB *sql.DB
 }
 
+// SearchDB returns the separate read-only search handle configured via
+// WithSearchDB, or nil if searches run on the main handle.
+func (s *sqliteWebChatStore) SearchDB() *sql.DB {
+	return s.searchDB
+}
+
 // searchHandle returns the handle SearchChatMessages reads through.
 func (s *sqliteWebChatStore) searchHandle() *sql.DB {
 	if s.searchDB != nil {
@@ -558,6 +564,10 @@ func (s *sqliteWebChatStore) searchHandle() *sql.DB {
 	}
 	return s.db
 }
+
+// DefaultChatSearchTimeout bounds one search when server config
+// hub.chat.search.timeout is unset.
+const DefaultChatSearchTimeout = 3 * time.Second
 
 // DefaultMigrationBatchSize is the number of rows updated per batch
 // during the thread_id backfill migration.

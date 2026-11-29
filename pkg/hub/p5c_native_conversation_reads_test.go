@@ -37,7 +37,7 @@ import (
 // empty, preserves already-set conversation_ids, and is idempotent on repeat
 // runs (even if re-executed after removing the migration marker).
 func TestBackfillNativeMessageConversations_Idempotent(t *testing.T) {
-	wcs, db := newPromoteTestStoreWithConversations(t)
+	wcs, db := hubNewPromoteTestStoreWithConversations(t)
 	defer func() { _ = db.Close() }()
 
 	projID := uuid.NewString()

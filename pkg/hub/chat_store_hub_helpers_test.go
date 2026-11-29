@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
@@ -90,4 +91,82 @@ func hubGetPrefs(t *testing.T, wcs WebChatStore, userID string) *WebChatUserPref
 	p, err := wcs.GetUserPrefs(context.Background(), userID)
 	require.NoError(t, err)
 	return p
+}
+
+// hubNewPromoteTestStoreWithConversations is newPromoteTestStoreWithConversations
+// (webchannel_helpers_test.go): a WebChatStore on an in-memory SQLite DB with
+// both the messages and conversations tables.
+func hubNewPromoteTestStoreWithConversations(t *testing.T) (WebChatStore, *sql.DB) {
+	t.Helper()
+	db := openTestMemorySQLite(t, "sqlite")
+
+	_, err := db.Exec(`
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL DEFAULT '',
+    sender TEXT NOT NULL,
+    sender_id TEXT NOT NULL DEFAULT '',
+    recipient TEXT NOT NULL,
+    recipient_id TEXT NOT NULL DEFAULT '',
+    channel TEXT,
+    thread_id TEXT,
+    conversation_id TEXT NOT NULL DEFAULT '',
+    msg TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT 'chat',
+    dispatch_state TEXT NOT NULL DEFAULT 'dispatched',
+    created TEXT NOT NULL DEFAULT ''
+)
+`)
+	require.NoError(t, err)
+
+	_, err = db.Exec(conversationsTableDDL)
+	require.NoError(t, err)
+
+	s := NewWebChatStore(db, "sqlite")
+	require.NoError(t, s.Init())
+
+	return s, db
+}
+
+// hubTopicConvIdentitySnapshot is topicConvIdentitySnapshot
+// (webchannel_store_identity_ownership_test.go).
+type hubTopicConvIdentitySnapshot struct {
+	topicName      string
+	topicAgent     string
+	topicDeletedAt *time.Time
+	convName       string
+	convAgentID    string
+	convDeletedAt  *time.Time
+}
+
+// hubReadIdentitySnapshot is readIdentitySnapshot
+// (webchannel_store_identity_ownership_test.go) for pkg/hub tests.
+func hubReadIdentitySnapshot(t *testing.T, db *sql.DB, dialect, topicID, convID string) hubTopicConvIdentitySnapshot {
+	t.Helper()
+	var snap hubTopicConvIdentitySnapshot
+	if dialect == "postgres" {
+		err := db.QueryRow(
+			`SELECT name, COALESCE(default_agent, ''), deleted_at FROM webchat_topic WHERE id = $1`,
+			topicID).Scan(&snap.topicName, &snap.topicAgent, &snap.topicDeletedAt)
+		require.NoError(t, err)
+		err = db.QueryRow(
+			`SELECT COALESCE(display_name, ''), COALESCE(default_agent_id::text, ''), deleted_at FROM conversations WHERE id = $1`,
+			convID).Scan(&snap.convName, &snap.convAgentID, &snap.convDeletedAt)
+		require.NoError(t, err)
+		return snap
+	}
+
+	var tDelRaw, cDelRaw any
+	err := db.QueryRow(
+		`SELECT name, COALESCE(default_agent, ''), deleted_at FROM webchat_topic WHERE id = ?`,
+		topicID).Scan(&snap.topicName, &snap.topicAgent, &tDelRaw)
+	require.NoError(t, err)
+	snap.topicDeletedAt = parseSQLiteNullableTime(tDelRaw)
+
+	err = db.QueryRow(
+		`SELECT COALESCE(display_name, ''), COALESCE(default_agent_id, ''), deleted_at FROM conversations WHERE id = ?`,
+		convID).Scan(&snap.convName, &snap.convAgentID, &cDelRaw)
+	require.NoError(t, err)
+	snap.convDeletedAt = parseSQLiteNullableTime(cDelRaw)
+	return snap
 }
