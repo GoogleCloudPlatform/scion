@@ -53,6 +53,53 @@ func TestNativeRequestIDHash_Golden(t *testing.T) {
 	}
 }
 
+func TestIsTrustedClaudeRequestID(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "first_party_typical", raw: "req_011CP9XYZ0123456789a", want: true},
+		{name: "first_party_min_16", raw: "req_0123456789abcdef", want: true},
+		{name: "first_party_max_256", raw: "req_" + strings.Repeat("a", MaxClaudeRequestIDBytes-len("req_")), want: true},
+		{name: "vertex_typical", raw: "req_vrtx_011ChXRHzxUQJQZkQ74Mh4uk", want: true},
+		{name: "vertex_min_16", raw: "req_vrtx_0123456789abcdef", want: true},
+		{name: "vertex_max_256", raw: "req_vrtx_" + strings.Repeat("b", MaxClaudeRequestIDBytes-len("req_vrtx_")), want: true},
+		{name: "bedrock_typical", raw: "req_bdrk_011ChXRHzxUQJQZkQ74Mh4uk", want: true},
+		{name: "bedrock_min_16", raw: "req_bdrk_0123456789abcdef", want: true},
+		{name: "bedrock_max_256", raw: "req_bdrk_" + strings.Repeat("c", MaxClaudeRequestIDBytes-len("req_bdrk_")), want: true},
+
+		{name: "empty", raw: "", want: false},
+		{name: "redacted", raw: "<REDACTED>", want: false},
+		{name: "placeholder", raw: "scrubbed-request-id", want: false},
+		{name: "first_party_short_15", raw: "req_0123456789abcde", want: false},
+		{name: "vertex_short_15", raw: "req_vrtx_0123456789abcde", want: false},
+		{name: "bedrock_short_15", raw: "req_bdrk_0123456789abcde", want: false},
+		{name: "prefix_only_first_party", raw: "req_", want: false},
+		{name: "prefix_only_vertex", raw: "req_vrtx_", want: false},
+		{name: "prefix_only_bedrock", raw: "req_bdrk_", want: false},
+		{name: "unknown_provider_tag", raw: "req_other_0123456789abcdef", want: false},
+		{name: "double_provider_tag", raw: "req_vrtx_vrtx_0123456789abcdef", want: false},
+		{name: "mixed_provider_tag", raw: "req_vrtx_bdrk_0123456789abcdef", want: false},
+		{name: "uppercase_provider_tag", raw: "req_VRTX_0123456789abcdef", want: false},
+		{name: "underscore_in_suffix", raw: "req_01234567_89abcdef", want: false},
+		{name: "hyphen_in_vertex_suffix", raw: "req_vrtx_01234567-89abcdef", want: false},
+		{name: "leading_space", raw: " req_0123456789abcdef", want: false},
+		{name: "trailing_newline", raw: "req_0123456789abcdef\n", want: false},
+		{name: "overlength_first_party", raw: "req_" + strings.Repeat("a", MaxClaudeRequestIDBytes-len("req_")+1), want: false},
+		{name: "overlength_vertex", raw: "req_vrtx_" + strings.Repeat("b", MaxClaudeRequestIDBytes-len("req_vrtx_")+1), want: false},
+		{name: "overlength_bedrock", raw: "req_bdrk_" + strings.Repeat("c", MaxClaudeRequestIDBytes-len("req_bdrk_")+1), want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsTrustedClaudeRequestID(tc.raw); got != tc.want {
+				t.Fatalf("IsTrustedClaudeRequestID(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestHarnessTrajectorySpecFor(t *testing.T) {
 	spec, ok := HarnessTrajectorySpecFor("claude")
 	if !ok {

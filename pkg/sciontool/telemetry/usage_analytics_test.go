@@ -755,3 +755,125 @@ func TestUsageAnalytics_DisabledAndInactiveNeverReturnAppendWritten(t *testing.T
 		}
 	})
 }
+
+// TestUsageAnalyticsClaudeRequestIDShapes verifies Track 1 accepts first-party,
+// Vertex (req_vrtx_...) and Bedrock (req_bdrk_...) request IDs with the shared
+// shape gate, keeps the first-party rid1: golden byte-identical, deduplicates
+// replays, and rejects malformed IDs into composite identity without merging
+// distinct calls.
+func TestUsageAnalyticsClaudeRequestIDShapes(t *testing.T) {
+	accepted := []struct {
+		name      string
+		reqID     string
+		goldenRID string // non-empty for pinned golden check
+	}{
+		{
+			name:      "first_party_golden",
+			reqID:     "req_011CP9XYZ0123456789a",
+			goldenRID: "rid1:e7621aaff5f6b34add9c00ffe30648a02fe67c2f53c1a02b1cffdc382526a22c",
+		},
+		{
+			name:  "vertex",
+			reqID: "req_vrtx_011ChXRHzxUQJQZkQ74Mh4uk",
+		},
+		{
+			name:  "bedrock",
+			reqID: "req_bdrk_011ChXRHzxUQJQZkQ74Mh4uk",
+		},
+	}
+
+	for _, tc := range accepted {
+		t.Run("accept_"+tc.name, func(t *testing.T) {
+			setAnalyticsEnv(t, "claude")
+			dir := filepath.Join(t.TempDir(), "ob")
+			rec := claudeRecord(tc.reqID, "1", 1_000, fullClaudeTokens)
+			d, o := analyticsDeriver(t, dir, claudeUsageRule{})
+			feed(d, claudeLogs(rec, proto.Clone(rec).(*logspb.LogRecord)))
+
+			evs := stagedEvents(t, o)
+			wantRID := telemetrycontract.NativeRequestIDHash(claudeUsageScope, "api_request", tc.reqID)
+			if len(evs) != 1 || evs[0].SourceIdentity != telemetrycontract.SourceIdentityRequestID || evs[0].SourceEventID != wantRID {
+				t.Fatalf("events = %+v, want 1 request_id event with SourceEventID=%q", evs, wantRID)
+			}
+			if tc.goldenRID != "" && evs[0].SourceEventID != tc.goldenRID {
+				t.Fatalf("first-party rid1: golden mismatch: got %q, want %q", evs[0].SourceEventID, tc.goldenRID)
+			}
+			if d.Diagnostics().Derived != 1 || d.Diagnostics().Duplicate != 1 {
+				t.Fatalf("counters = %+v, want derived=1 duplicate=1", d.Diagnostics())
+			}
+		})
+	}
+
+	rejected := []string{
+		"req_short",
+		"req_vrtx_short",
+		"req_bdrk_short",
+		"req_other_0123456789abcdef",
+		"req_vrtx_01234567-89abcdef",
+		"req_" + strings.Repeat("a", telemetrycontract.MaxClaudeRequestIDBytes-len("req_")+1),
+	}
+	for _, bad := range rejected {
+		t.Run("reject_"+bad[:min(len(bad), 24)], func(t *testing.T) {
+			setAnalyticsEnv(t, "claude")
+			d, o := analyticsDeriver(t, filepath.Join(t.TempDir(), "ob"), claudeUsageRule{})
+			feed(d, claudeLogs(
+				claudeRecord(bad, "1", 5_000, fullClaudeTokens),
+				claudeRecord(bad, "2", 5_000, fullClaudeTokens),
+			))
+			evs := stagedEvents(t, o)
+			if len(evs) != 2 {
+				t.Fatalf("got %d events, want 2 distinct composite events", len(evs))
+			}
+			for _, ev := range evs {
+				if ev.SourceIdentity != telemetrycontract.SourceIdentityComposite || !strings.HasPrefix(ev.SourceEventID, "cmp1:") {
+					t.Fatalf("malformed request_id %q must use composite identity, got %+v", bad, ev)
+				}
+			}
+			if evs[0].SourceEventID == evs[1].SourceEventID {
+				t.Fatalf("distinct calls with malformed request_id %q merged into same composite ID %q", bad, evs[0].SourceEventID)
+			}
+		})
+	}
+}
+
+// TestUsageAnalyticsOutboxReplayPreservesPreUpgradeCompositeEventID proves that
+// events staged before a sciontool upgrade (when Vertex/Bedrock request IDs
+// fell back to composite cmp1: identity) keep their original event_id,
+// source_identity, and source_event_id verbatim through finalize and Drain, so
+// replaying them against Hub ON CONFLICT (hub_id, event_id) never double-counts
+// or drops pre-upgrade events.
+func TestUsageAnalyticsOutboxReplayPreservesPreUpgradeCompositeEventID(t *testing.T) {
+	o := testOutbox(t)
+	if _, err := o.PinHubID("hub-upgrade"); err != nil {
+		t.Fatalf("PinHubID: %v", err)
+	}
+	preUpgrade := mustAppend(t, o, draftUsage(telemetrycontract.SourceIdentityComposite, "cmp1:preupgradevertexevent", 10), AppendWritten)
+	wantEventID := preUpgrade.EventID
+	wantSourceEventID := preUpgrade.SourceEventID
+
+	// Reopen the outbox as an upgraded sciontool process and finalize + drain.
+	upgraded, err := OpenAnalyticsOutbox(o.Dir())
+	if err != nil {
+		t.Fatalf("OpenAnalyticsOutbox: %v", err)
+	}
+	if n, err := upgraded.finalize(context.Background(), "hub-upgrade"); err != nil || n != 1 {
+		t.Fatalf("finalize = (%d, %v), want (1, nil)", n, err)
+	}
+	c := &capture{}
+	if n, err := upgraded.Drain(context.Background(), c.send); err != nil || n != 1 {
+		t.Fatalf("Drain = (%d, %v), want (1, nil)", n, err)
+	}
+	if len(c.lines) != 1 {
+		t.Fatalf("drained %d lines, want 1", len(c.lines))
+	}
+	got := decodeUsage(t, c.lines[0])
+	if got.EventID != wantEventID {
+		t.Fatalf("drained event_id = %q, want preserved pre-upgrade %q", got.EventID, wantEventID)
+	}
+	if got.SourceIdentity != telemetrycontract.SourceIdentityComposite || got.SourceEventID != wantSourceEventID {
+		t.Fatalf("drained identity = (%q, %q), want (%q, %q)", got.SourceIdentity, got.SourceEventID, telemetrycontract.SourceIdentityComposite, wantSourceEventID)
+	}
+	if got.HubID != "hub-upgrade" {
+		t.Fatalf("drained hub_id = %q, want %q", got.HubID, "hub-upgrade")
+	}
+}
