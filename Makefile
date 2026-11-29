@@ -20,7 +20,7 @@ GOLANGCI_LINT         ?= $(GOLANGCI_LINT_PATCHED)
 
 .DEFAULT_GOAL := help
 
-.PHONY: all build build-a2a-bridge test-a2a-integration install test test-fast test-hub-sqlite test-sqlite-nonhub test-cmd-sqlite test-fast-ci test-launch-store-postgres test-store-postgres test-store-postgres-others test-store-postgres-env-check test-store-postgres-integrationtest test-store-postgres-entadapter test-store-postgres-tail testpart-selftest hubshard-skip-summary-selftest hubshard-shard-run-selftest test-hub-postgres test-hub-postgres-env-check test-hub-postgres-default test-hub-postgres-integration hub-postgres-integration-shards test-webchat-postgres test-conduit-authz-postgres test-artifacts-postgres test-fixture-coverage hubshard-parity hub-dupcheck build-hub-shard test-hub-shard test-hub-shards vet-hub-shard vet lint lint-ci vet-integration vet-integration-ci vet-integration-extras compat-literals check-annotation-prefix check-authz-guards check-conversation-upsert-guard check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-security-marker-gates check-agent-mutators check-trigger-reattribution cli-time-zones time-literals check-raw-sql-predicates check-setenv-guard check-harness-coverage check-atif-schema test-image-scripts check-image-go-dirs check-authorization-catalog check-route-authz-manifest check-method-not-allowed check-debug-defaults check-sqlite-coverage sqlite-ci-pkgs check-extras-go-images check-downgrade-floor-selftest check-docs-links check-custom golangci-lint golangci-lint-build golangci-lint-split-selftest web web-budget web-typecheck web-lint web-test fmt fmt-check tidy-extras ci ci-full clean help container-sciontool container-scion container-binaries proto proto-check ent-check tidy-check check-entsql-driver-assert
+.PHONY: all build build-a2a-bridge test-a2a-integration install test test-fast test-hub-sqlite test-sqlite-nonhub test-cmd-sqlite test-fast-ci test-launch-store-postgres test-store-postgres test-store-postgres-others test-store-postgres-env-check test-store-postgres-integrationtest test-store-postgres-entadapter test-store-postgres-tail testpart-selftest hubshard-skip-summary-selftest hubshard-shard-run-selftest test-hub-postgres test-hub-postgres-env-check test-hub-postgres-default test-hub-postgres-integration hub-postgres-integration-shards test-webchat-postgres test-conduit-authz-postgres test-artifacts-postgres test-fixture-coverage hubshard-parity hub-dupcheck build-hub-shard test-hub-shard test-hub-shards vet-hub-shard vet lint lint-ci vet-integration vet-integration-ci vet-integration-extras compat-literals check-annotation-prefix check-authz-guards check-conversation-upsert-guard check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-winsec-guard check-security-marker-gates check-agent-mutators check-trigger-reattribution cli-time-zones time-literals check-raw-sql-predicates check-setenv-guard check-harness-coverage check-atif-schema test-image-scripts check-image-go-dirs check-authorization-catalog check-route-authz-manifest check-method-not-allowed check-debug-defaults check-sqlite-coverage sqlite-ci-pkgs check-extras-go-images check-downgrade-floor-selftest check-docs-links check-custom golangci-lint golangci-lint-build golangci-lint-split-selftest web web-budget web-typecheck web-lint web-test fmt fmt-check tidy-extras ci ci-full clean help container-sciontool container-scion container-binaries proto proto-check ent-check tidy-check check-entsql-driver-assert
 
 ## all: Build the web frontend and compile the Go binary (run 'make install' separately to install)
 all: web build
@@ -999,6 +999,14 @@ check-areadag:
 	@./hack/check-areadag.sh --self-test
 	@./hack/check-areadag.sh
 
+## check-winsec-guard: Verify Windows file-protection rules (hack/winsec-guard.sh; self-test first)
+# NOTE: same caveat as check-authz-guards above -- make collapses the
+# script's exit 1 (findings) and exit 2 (tool or list error) into one
+# code. CI invokes the script directly to tell those apart.
+check-winsec-guard:
+	@bash ./hack/winsec-guard.sh --self-test
+	@bash ./hack/winsec-guard.sh
+
 ## check-security-marker-gates: Verify security symbols (authenticatedSender, validateDefaultAgent, ActionAttach) remain in handler code
 check-security-marker-gates:
 	@./hack/check-security-marker-gates.sh
@@ -1105,7 +1113,7 @@ check-docs-links:
 	@node ./hack/check-docs-links.mjs
 
 ## check-custom: Run all custom CI lint checks (see hack/LINT-CONVENTIONS.md)
-check-custom: hubshard-parity hub-dupcheck hubshard-skip-summary-selftest hubshard-shard-run-selftest testpart-selftest compat-literals check-annotation-prefix check-authz-guards check-setenv-guard check-conversation-upsert-guard check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-security-marker-gates check-image-go-dirs check-authorization-catalog check-route-authz-manifest cli-time-zones time-literals check-raw-sql-predicates check-method-not-allowed check-entsql-driver-assert check-debug-defaults check-sqlite-coverage check-extras-go-images check-downgrade-floor-selftest check-docs-links test-image-scripts
+check-custom: hubshard-parity hub-dupcheck hubshard-skip-summary-selftest hubshard-shard-run-selftest testpart-selftest compat-literals check-annotation-prefix check-authz-guards check-setenv-guard check-conversation-upsert-guard check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-winsec-guard check-security-marker-gates check-image-go-dirs check-authorization-catalog check-route-authz-manifest cli-time-zones time-literals check-raw-sql-predicates check-method-not-allowed check-entsql-driver-assert check-debug-defaults check-sqlite-coverage check-extras-go-images check-downgrade-floor-selftest check-docs-links test-image-scripts
 	@echo "All custom checks passed."
 
 ## golangci-lint-build: Build the patched golangci-lint CI uses into ./build/tools/ (skipped when up to date)
@@ -1221,7 +1229,15 @@ ci: fmt-check tidy-check lint check-custom test-fast build
 	@echo ""
 	@echo "CI passed."
 
-## ci-full: Run the local CI mirror (includes web, tidy/ent checks, golangci-lint, tz-contract; omits DB/hub-shard/E2E/platform-runner suites)
+## ci-full: Run the local CI mirror (non-exhaustive; see .github/workflows/ci.yml)
+# Serialize ci-full's prerequisites under `make -j`: ent-check regenerates
+# pkg/ent in place and must finish before Go builds/tests/linters run, and web
+# must finish before web-budget, test-tz-contract, and build. Guarded on
+# MAKECMDGOALS so GNU Make < 4.4 (where .NOTPARALLEL ignores target lists and
+# disables parallelism globally) keeps -j working for all other targets.
+ifneq ($(filter ci-full,$(MAKECMDGOALS)),)
+.NOTPARALLEL: ci-full
+endif
 ci-full: fmt-check tidy-check ent-check web web-budget web-typecheck web-lint web-test lint vet-integration vet-integration-extras check-custom check-agent-mutators check-trigger-reattribution golangci-lint-split-selftest golangci-lint test-fast test-fixture-coverage test-tz-contract build
 	@echo ""
 	@echo "CI (full) passed."
@@ -1237,13 +1253,15 @@ proto:
 	@echo "Proto generation done."
 
 ## ent-check: Verify generated ent code (pkg/ent) matches pkg/ent/schema
-# Regenerates in place, then fails if anything under pkg/ent (tracked diff
-# or new untracked files -- a new schema adds new directories, which
-# git diff alone does not see) or go.mod/go.sum changed. The generator is
-# declared as a module tool (the tool directive in go.mod) and runs through
+# Snapshots pkg/ent, go.mod and go.sum before regenerating in place, then fails
+# if `go generate ./pkg/ent` changed, added or removed anything in those paths
+# (including new directories from a new schema). Comparing against the pre-run
+# snapshot rather than the git index avoids false drift when go.mod, go.sum or
+# pkg/ent already have unstaged edits before committing, while still catching
+# stale generated code on both clean (CI) and dirty working trees. The generator
+# is declared as a module tool (the tool directive in go.mod) and runs through
 # go tool ent, so go mod tidy keeps the go.sum lines it needs (see tidy-check;
-# ptone/scion#4799). Run on a clean pkg/ent tree:
-# uncommitted pkg/ent edits read as drift (ptone/scion#2746).
+# ptone/scion#4799).
 # Exit codes: 1 = drift; 3 = go generate itself failed (not drift), shown by
 # make as "Error 3". Besides a schema compile or module download error, exit 3
 # also covers a go.sum entry the generator needs but is missing: go tool runs
@@ -1252,10 +1270,15 @@ proto:
 # it greps for the "go generate ./pkg/ent failed (not drift)" line below.
 ent-check:
 	@echo "Checking ent generated code is up to date..."
-	@go generate ./pkg/ent || { echo "go generate ./pkg/ent failed (not drift)"; exit 3; }
-	@untracked="$$(git status --porcelain --untracked-files=all -- pkg/ent | grep '^??' || true)"; \
-	if ! git diff --exit-code --stat -- pkg/ent go.mod go.sum || [ -n "$$untracked" ]; then \
-		[ -z "$$untracked" ] || { echo "Untracked generated files:"; echo "$$untracked"; }; \
+	@snap="$$(mktemp -d)"; \
+	trap 'rm -rf "$$snap"' EXIT; \
+	cp -Rp pkg/ent go.mod go.sum "$$snap/" || { echo "go generate ./pkg/ent failed (not drift)"; exit 3; }; \
+	go generate ./pkg/ent || { echo "go generate ./pkg/ent failed (not drift)"; exit 3; }; \
+	dirty=0; \
+	if ! diff -rq "$$snap/ent" pkg/ent; then dirty=1; fi; \
+	if ! diff -q "$$snap/go.mod" go.mod; then dirty=1; fi; \
+	if ! diff -q "$$snap/go.sum" go.sum; then dirty=1; fi; \
+	if [ "$$dirty" -ne 0 ]; then \
 		echo "ent generated code is out of date. Run 'go generate ./pkg/ent' and commit the result."; \
 		exit 1; \
 	fi; \
