@@ -460,6 +460,29 @@ func (s *Server) handleAgentTrajectorySegmentsPrepare(w http.ResponseWriter, r *
 		return
 	}
 
+	// For snapshot/export kinds, every segment of a generation must agree on
+	// artifact_size, artifact_sha256, and snapshot_method so downstream
+	// converters can unambiguously verify completeness from manifests alone.
+	if req.ArtifactKind == telemetrycontract.TrajectoryArtifactKindSnapshot ||
+		req.ArtifactKind == telemetrycontract.TrajectoryArtifactKindExport {
+		genSeg, gerr := s.store.GetTrajectorySegmentForGeneration(
+			ctx, attr.AgentID, attr.RunID, req.Harness, req.NativeRelativePath, req.Generation,
+		)
+		if gerr != nil && !errors.Is(gerr, store.ErrNotFound) {
+			writeErrorFromErr(w, gerr, "")
+			return
+		}
+		if genSeg != nil && (existing == nil || genSeg.ID != existing.ID) {
+			if !equalOptionalInt64(genSeg.ArtifactSize, req.ArtifactSize) ||
+				genSeg.ArtifactSHA256 != req.ArtifactSHA256 ||
+				genSeg.SnapshotMethod != req.SnapshotMethod {
+				writeError(w, http.StatusBadRequest, telemetrycontract.TrajectoryErrInvalidSegment,
+					"artifact_size, artifact_sha256, and snapshot_method must match existing segments of the same generation", nil)
+				return
+			}
+		}
+	}
+
 	// If a pending row already exists and the re-prepare changes content
 	// (hashes, compressed_size, byte_end, incomplete_tail, or snapshot metadata),
 	// verify no object has been uploaded at the immutable ObjectPath yet. Once an

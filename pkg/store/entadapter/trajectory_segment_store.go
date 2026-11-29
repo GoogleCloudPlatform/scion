@@ -349,6 +349,28 @@ func (s *TrajectorySegmentStore) GetTrajectorySegmentByIdentity(ctx context.Cont
 	return entTrajectorySegmentToStore(row), nil
 }
 
+// GetTrajectorySegmentForGeneration implements store.TrajectorySegmentStore.
+func (s *TrajectorySegmentStore) GetTrajectorySegmentForGeneration(ctx context.Context, agentID, runID, harness, nativeRelativePath string, generation int) (*store.TrajectorySegment, error) {
+	row, err := s.client.TrajectorySegment.Query().
+		Where(
+			trajectorysegment.AgentIDEQ(agentID),
+			trajectorysegment.RunIDEQ(runID),
+			trajectorysegment.HarnessEQ(harness),
+			trajectorysegment.NativeRelativePathEQ(nativeRelativePath),
+			trajectorysegment.GenerationEQ(generation),
+		).
+		Order(
+			ent.Asc(trajectorysegment.FieldStatus), // "committed" < "pending"
+			ent.Asc(trajectorysegment.FieldByteStart),
+			ent.Asc(trajectorysegment.FieldID),
+		).
+		First(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entTrajectorySegmentToStore(row), nil
+}
+
 // CommitTrajectorySegment implements store.TrajectorySegmentStore.
 func (s *TrajectorySegmentStore) CommitTrajectorySegment(ctx context.Context, segmentID, manifestPath string, committedAt time.Time, expect store.TrajectorySegmentCommitExpectation) (*store.TrajectorySegment, error) {
 	if segmentID == "" {

@@ -1148,6 +1148,12 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 				}
 				continue
 			}
+			// Never prune an entry whose path (or an ancestor) was refused
+			// during discovery (e.g. transient EACCES or symlinked ancestor):
+			// it is unreadable, not confirmed absent.
+			if isRefusedPath(path, disc.Refused) {
+				continue
+			}
 			// Never prune an entry with pending or uncommitted bytes.
 			if entry.Pending != nil || entry.SnapshotInProgress != nil {
 				continue

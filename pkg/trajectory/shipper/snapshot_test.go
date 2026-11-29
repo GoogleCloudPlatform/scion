@@ -549,3 +549,151 @@ func TestRootRefusesInProcessSQLite(t *testing.T) {
 	err := VacuumSQLiteSnapshot(context.Background(), "/tmp/a.db", "/tmp/b.db")
 	assert.ErrorIs(t, err, ErrRootSQLiteRefused)
 }
+
+func TestPrune_RefusedPathNeverPruned(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 000 does not block root ReadDir")
+	}
+	home := t.TempDir()
+	rel := ".claude/projects/-workspace/sess-refused.jsonl"
+	fullPath := filepath.Join(home, filepath.FromSlash(rel))
+	parentDir := filepath.Dir(fullPath)
+	require.NoError(t, os.MkdirAll(parentDir, 0o755))
+	require.NoError(t, os.WriteFile(fullPath, []byte("line001\n"), 0o600))
+
+	up := newRecordingUploader(nil)
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-refused",
+		Harness:          "claude",
+		BackfillExisting: true,
+		Uploader:         up,
+	})
+	require.NoError(t, err)
+
+	// Ship [0, 8) in gen 0.
+	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, r1.SegmentsShipped)
+	require.Equal(t, int64(8), r1.BytesShipped)
+
+	// Append a second line, then make the parent directory unreadable for 4 rounds.
+	f, err := os.OpenFile(fullPath, os.O_WRONLY|os.O_APPEND, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString("line002\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	require.NoError(t, os.Chmod(parentDir, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(parentDir, 0o755) })
+
+	for i := 0; i < 4; i++ {
+		rr, rerr := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, rerr)
+		require.NotEmpty(t, rr.RefusedPaths, "round %d must report refused path", i)
+		st, _, lerr := LoadState(home)
+		require.NoError(t, lerr)
+		require.Contains(t, st.Artifacts, rel, "refused path must never be pruned (round %d)", i)
+		assert.Equal(t, 0, st.Artifacts[rel].AbsentRounds)
+	}
+
+	// Restore permissions: entry must still be at offset 8 and ship ONLY [8, 16) in gen 0.
+	require.NoError(t, os.Chmod(parentDir, 0o755))
+	up.segments = nil
+	rAfter, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, rAfter.SegmentsShipped)
+	require.Len(t, up.segments, 1)
+	assert.Equal(t, 0, up.segments[0].Generation)
+	assert.Equal(t, int64(8), up.segments[0].ByteStart)
+	assert.Equal(t, int64(16), up.segments[0].ByteEnd)
+}
+
+func TestPrune_SnapshotInProgressNeverPruned(t *testing.T) {
+	home := t.TempDir()
+	rel := ".gemini/antigravity-cli/conversations/conv-inprog.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+	var rows []string
+	for i := 0; i < 40; i++ {
+		rows = append(rows, strings.Repeat("inprog-prune-guard-", 20))
+	}
+	createTestSQLiteDB(t, dbPath, rows, false)
+
+	up := newRecordingUploader(nil)
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-inprog-prune",
+		Harness:          "antigravity",
+		BackfillExisting: true,
+		MaxSegmentBytes:  4096,
+		MaxRoundBytes:    4096, // commit chunk 0, leaving SnapshotInProgress != nil and Pending == nil
+		Uploader:         up,
+	})
+	require.NoError(t, err)
+
+	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, r1.SegmentsShipped)
+
+	st, _, err := LoadState(home)
+	require.NoError(t, err)
+	require.NotNil(t, st.Artifacts[rel].SnapshotInProgress)
+	require.Nil(t, st.Artifacts[rel].Pending, "Pending must be nil so only SnapshotInProgress guards against pruning")
+
+	// Delete the source DB file and run 4 full-scan rounds.
+	require.NoError(t, os.Remove(dbPath))
+	for i := 0; i < 4; i++ {
+		_, rerr := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, rerr)
+		st, _, lerr := LoadState(home)
+		require.NoError(t, lerr)
+		require.Contains(t, st.Artifacts, rel, "entry with SnapshotInProgress != nil must never be pruned (round %d)", i)
+	}
+}
+
+func TestSnapshotTempDiskCap_AggregateAcrossMultipleDBs(t *testing.T) {
+	home := t.TempDir()
+	// Create 5 SQLite DBs (~50-120 KiB each) with MaxRunBytes = 200_000 and an
+	// uploader that always returns OutcomeRetryable so each produced snapshot
+	// remains in-progress in tmp/.
+	var rows []string
+	for i := 0; i < 200; i++ {
+		rows = append(rows, strings.Repeat("temp-cap-payload-", 25))
+	}
+	for i := 0; i < 5; i++ {
+		p := filepath.Join(home, ".gemini/antigravity-cli/conversations", "conv-"+string(rune('a'+i))+".db")
+		createTestSQLiteDB(t, p, rows, false)
+	}
+
+	const runCap int64 = 200_000
+	up := newRecordingUploader(func(_ context.Context, _ Segment) (ShipResult, error) {
+		return ShipResult{Outcome: OutcomeRetryable, Message: "hub unreachable"}, errors.New("hub unreachable")
+	})
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-temp-cap",
+		Harness:          "antigravity",
+		BackfillExisting: true,
+		MaxRunBytes:      runCap,
+		Uploader:         up,
+	})
+	require.NoError(t, err)
+
+	for round := 0; round < 3; round++ {
+		_, err = s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+
+		entries, rerr := os.ReadDir(TmpDir(home))
+		require.NoError(t, rerr)
+		var totalBytes int64
+		for _, e := range entries {
+			fi, ierr := e.Info()
+			require.NoError(t, ierr)
+			totalBytes += fi.Size()
+		}
+		assert.LessOrEqual(t, totalBytes, runCap,
+			"round %d: aggregate tmp/ size (%d) must not exceed MaxRunBytes (%d)", round, totalBytes, runCap)
+		assert.Greater(t, totalBytes, int64(0), "at least one snapshot temp file should be retained for retry")
+	}
+}

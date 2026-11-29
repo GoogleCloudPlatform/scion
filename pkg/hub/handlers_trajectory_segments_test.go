@@ -1791,4 +1791,79 @@ func TestTrajectorySegments_SnapshotAndExportValidation(t *testing.T) {
 			assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, rec))
 		})
 	}
+
+	// 4. Consistency across segments of the same generation: a second chunk of
+	// generation 0 with a different artifact_size, artifact_sha256, or
+	// snapshot_method is rejected with 400 invalid_segment, while matching
+	// metadata succeeds.
+	part1 := []byte("chunk-one-bytes")
+	part2 := []byte("chunk-two-bytes")
+	full := append(append([]byte{}, part1...), part2...)
+	fullSum := sha256.Sum256(full)
+	fullSHA := hex.EncodeToString(fullSum[:])
+	fullSize := int64(len(full))
+
+	comp1, rawSHA1, compSHA1 := gzipAndHash(t, part1)
+	comp2, rawSHA2, compSHA2 := gzipAndHash(t, part2)
+
+	chunk0Req := telemetrycontract.TrajectorySegmentPrepareRequest{
+		Harness:            "antigravity",
+		NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-multi.db",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindSnapshot,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            int64(len(part1)),
+		RawSHA256:          rawSHA1,
+		CompressedSize:     int64(len(comp1)),
+		CompressedSHA256:   compSHA1,
+		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+		ArtifactSize:       &fullSize,
+		ArtifactSHA256:     fullSHA,
+		SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+	}
+	rec0 := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, chunk0Req)
+	require.Equal(t, http.StatusOK, rec0.Code, rec0.Body.String())
+
+	chunk1Base := telemetrycontract.TrajectorySegmentPrepareRequest{
+		Harness:            "antigravity",
+		NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-multi.db",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindSnapshot,
+		Generation:         0,
+		ByteStart:          int64(len(part1)),
+		ByteEnd:            fullSize,
+		RawSHA256:          rawSHA2,
+		CompressedSize:     int64(len(comp2)),
+		CompressedSHA256:   compSHA2,
+		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+		ArtifactSize:       &fullSize,
+		ArtifactSHA256:     fullSHA,
+		SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+	}
+
+	otherSize := fullSize + 10
+	mismatchSize := chunk1Base
+	mismatchSize.ArtifactSize = &otherSize
+	recBadSize := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, mismatchSize)
+	require.Equal(t, http.StatusBadRequest, recBadSize.Code, recBadSize.Body.String())
+	assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, recBadSize))
+
+	mismatchHash := chunk1Base
+	mismatchHash.ArtifactSHA256 = strings.Repeat("a", 64)
+	recBadHash := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, mismatchHash)
+	require.Equal(t, http.StatusBadRequest, recBadHash.Code, recBadHash.Body.String())
+	assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, recBadHash))
+
+	mismatchMethod := chunk1Base
+	mismatchMethod.SnapshotMethod = telemetrycontract.TrajectorySnapshotMethodRawCopy
+	recBadMethod := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, mismatchMethod)
+	require.Equal(t, http.StatusBadRequest, recBadMethod.Code, recBadMethod.Body.String())
+	assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, recBadMethod))
+
+	recGood := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, chunk1Base)
+	require.Equal(t, http.StatusOK, recGood.Code, recGood.Body.String())
 }

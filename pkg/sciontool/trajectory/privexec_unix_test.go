@@ -20,6 +20,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -32,15 +35,18 @@ import (
 func TestNewExportRunner_FakeCommandNoSecretsCapAndTimeout(t *testing.T) {
 	home := t.TempDir()
 	binDir := t.TempDir()
+	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
 	fakeExporter := filepath.Join(binDir, "fake-export")
 	script := `#!/bin/sh
 out=""
 mode="normal"
+pidfile=""
 for arg in "$@"; do
   case "$arg" in
     --out=*) out="${arg#--out=}" ;;
     --big) mode="big" ;;
     --sleep) mode="sleep" ;;
+    --pidfile=*) pidfile="${arg#--pidfile=}" ;;
   esac
 done
 if [ -n "$SUPER_SECRET_TOKEN" ]; then
@@ -48,7 +54,9 @@ if [ -n "$SUPER_SECRET_TOKEN" ]; then
   exit 1
 fi
 if [ "$mode" = "sleep" ]; then
-  sleep 5
+  sleep 30 &
+  echo $! > "$pidfile"
+  wait
   exit 0
 fi
 if [ "$mode" = "big" ]; then
@@ -70,17 +78,63 @@ printf '{"exported":true}\n' > "$out"
 	require.NoError(t, err)
 	assert.Equal(t, "{\"exported\":true}\n", string(got))
 
-	// 2. Output exceeding cap returns ErrExportOutputCapExceeded and removes output file.
+	// 2. Output exceeding cap returns ErrExportOutputCapExceeded.
 	out2 := filepath.Join(t.TempDir(), "exp2.out")
 	err = runner(context.Background(), []string{fakeExporter, "--big", "--out={out}"}, out2, 4096)
 	assert.ErrorIs(t, err, shipper.ErrExportOutputCapExceeded)
-	_, statErr := os.Stat(out2)
-	assert.True(t, os.IsNotExist(statErr))
 
-	// 3. Context timeout cancels the export process cleanly.
+	// 3. Context timeout kills the entire process group including grandchildren.
 	out3 := filepath.Join(t.TempDir(), "exp3.out")
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	err = runner(ctx, []string{fakeExporter, "--sleep", "--out={out}"}, out3, 4096)
+	err = runner(ctx, []string{fakeExporter, "--sleep", "--pidfile=" + pidFile, "--out={out}"}, out3, 4096)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+
+	pidBytes, rerr := os.ReadFile(pidFile)
+	require.NoError(t, rerr, "grandchild should have recorded its PID before timeout")
+	grandchildPID, perr := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+	require.NoError(t, perr)
+	require.Greater(t, grandchildPID, 0)
+	// Poll briefly for kernel teardown of the SIGKILLed grandchild.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		kerr := syscall.Kill(grandchildPID, 0)
+		if kerr == syscall.ESRCH {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(grandchildPID, syscall.SIGKILL)
+			t.Fatalf("grandchild PID %d survived process-group kill (kill 0 err=%v)", grandchildPID, kerr)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestNewSnapshotProducerAndExportRunner_RootCredentialDrop(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root (euid == 0) to exercise SysProcAttr.Credential privilege drop")
+	}
+	home := t.TempDir()
+	const nobodyUID, nobodyGID = 65534, 65534
+	require.NoError(t, os.Chown(home, nobodyUID, nobodyGID))
+
+	// Fail closed when ownerUID <= 0.
+	prodZero := newSnapshotProducer(home, 0, 0)
+	require.NotNil(t, prodZero)
+	assert.ErrorIs(t, prodZero(context.Background(), "/tmp/a.db", "/tmp/b.db"), shipper.ErrRootSQLiteRefused)
+
+	expZero := newExportRunner(home, 0, 0)
+	assert.ErrorIs(t, expZero(context.Background(), []string{"/bin/true", "{out}"}, "/tmp/b.out", 1024), shipper.ErrRootExportRefused)
+
+	// Export runner drops to nobodyUID:nobodyGID.
+	binDir := t.TempDir()
+	require.NoError(t, os.Chmod(binDir, 0o755))
+	scriptPath := filepath.Join(binDir, "print-uid")
+	require.NoError(t, os.WriteFile(scriptPath, []byte("#!/bin/sh\nid -u > \"$1\"\n"), 0o755))
+	outPath := filepath.Join(home, "uid.out")
+	expDropped := newExportRunner(home, nobodyUID, nobodyGID)
+	require.NoError(t, expDropped(context.Background(), []string{scriptPath, "{out}"}, outPath, 1024))
+	uidBytes, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	assert.Equal(t, strconv.Itoa(nobodyUID), strings.TrimSpace(string(uidBytes)))
 }

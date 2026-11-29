@@ -109,6 +109,14 @@ type TrajectorySegmentStore interface {
 	// the given natural identity, or ErrNotFound if no row exists.
 	GetTrajectorySegmentByIdentity(ctx context.Context, id TrajectorySegmentIdentity) (*TrajectorySegment, error)
 
+	// GetTrajectorySegmentForGeneration returns an existing trajectory_segments
+	// row (pending or committed, preferring committed) for
+	// (agentID, runID, harness, nativeRelativePath, generation), or ErrNotFound
+	// if no row exists for that generation. Used to enforce consistent
+	// artifact_size and artifact_sha256 across all segments of a snapshot/export
+	// generation.
+	GetTrajectorySegmentForGeneration(ctx context.Context, agentID, runID, harness, nativeRelativePath string, generation int) (*TrajectorySegment, error)
+
 	// CommitTrajectorySegment marks a pending segment as committed with the
 	// Hub-authored manifest path and commit timestamp, conditionally matching
 	// the verified snapshot in expect. Idempotent when the segment is already

@@ -19,7 +19,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	_ "modernc.org/sqlite" // Pure-Go SQLite driver ("sqlite")
@@ -67,7 +66,6 @@ func vacuumSQLiteSnapshotUnchecked(ctx context.Context, srcPath, dstPath string)
 	db.SetMaxOpenConns(1)
 
 	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", dstPath); err != nil {
-		_ = os.Remove(dstPath)
 		return fmt.Errorf("sqlite VACUUM INTO: %w", err)
 	}
 	return nil

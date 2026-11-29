@@ -89,10 +89,17 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 		cmd := exec.CommandContext(runCtx, expanded[0], expanded[1:]...)
 		cmd.Dir = homeDir
 		cmd.Env = rootexec.Env("HOME=" + homeDir)
+		sysProcAttr := &syscall.SysProcAttr{Setpgid: true}
 		if os.Geteuid() == 0 {
-			cmd.SysProcAttr = &syscall.SysProcAttr{
-				Credential: suppgroups.Credential(uint32(ownerUID), uint32(ownerGID)),
+			sysProcAttr.Credential = suppgroups.Credential(uint32(ownerUID), uint32(ownerGID))
+		}
+		cmd.SysProcAttr = sysProcAttr
+		cmd.WaitDelay = 5 * time.Second
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
 			}
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 
 		capExceeded := make(chan struct{}, 1)
@@ -126,13 +133,14 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 
 		select {
 		case <-capExceeded:
-			_ = os.Remove(dstPath)
 			return shipper.ErrExportOutputCapExceeded
 		default:
 		}
 
 		if runErr != nil {
-			_ = os.Remove(dstPath)
+			if ctx.Err() != nil {
+				return fmt.Errorf("export command cancelled: %w", ctx.Err())
+			}
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 				return fmt.Errorf("export command timed out after %s: %w", shipper.DefaultExportTimeout, context.DeadlineExceeded)
 			}
@@ -141,7 +149,6 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 
 		if maxBytes > 0 {
 			if fi, serr := os.Lstat(dstPath); serr == nil && fi.Size() > maxBytes {
-				_ = os.Remove(dstPath)
 				return shipper.ErrExportOutputCapExceeded
 			}
 		}

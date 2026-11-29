@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // SnapshotProducer produces a consistent point-in-time SQLite snapshot of
@@ -100,6 +101,32 @@ func (s *Shipper) runExport(ctx context.Context, _ string, argv []string, dstPat
 	return s.cfg.ExportRunner(ctx, argv, dstPath, maxBytes)
 }
 
+func isRefusedPath(artPath string, refused []RefusedPath) bool {
+	for _, r := range refused {
+		prefix := strings.Trim(r.NativeRelativePath, "/")
+		if prefix == "" {
+			continue
+		}
+		if artPath == prefix || strings.HasPrefix(artPath, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func inProgressTempBytes(st *State) int64 {
+	if st == nil {
+		return 0
+	}
+	var total int64
+	for _, entry := range st.Artifacts {
+		if entry != nil && entry.SnapshotInProgress != nil && entry.SnapshotInProgress.ArtifactSize > 0 {
+			total += entry.SnapshotInProgress.ArtifactSize
+		}
+	}
+	return total
+}
+
 func (s *Shipper) remainingRunCap(st *State) int64 {
 	maxRun := s.cfg.MaxRunBytes
 	if maxRun <= 0 {
@@ -113,6 +140,15 @@ func (s *Shipper) remainingRunCap(st *State) int64 {
 		return 0
 	}
 	return maxRun - used
+}
+
+func (s *Shipper) remainingTempCap(st *State) int64 {
+	rem := s.remainingRunCap(st)
+	inProg := inProgressTempBytes(st)
+	if inProg >= rem {
+		return 0
+	}
+	return rem - inProg
 }
 
 func (s *Shipper) recordRunBytesShipped(st *State, n int64) {
@@ -292,10 +328,18 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			return false, nil
 		}
 
-		remCap := s.remainingRunCap(st)
-		if remCap <= 0 {
+		remRunCap := s.remainingRunCap(st)
+		if remRunCap <= 0 {
 			res.Truncated = true
 			return true, nil
+		}
+		// Bound aggregate temp disk use across all in-progress snapshots by the
+		// remaining run cap. If existing in-progress temp files already occupy
+		// the available headroom, skip producing a new snapshot so those
+		// in-progress generations can resume and release their temp files.
+		remTempCap := s.remainingTempCap(st)
+		if remTempCap <= 0 {
+			return false, nil
 		}
 
 		tmpDir, err := ensureTmpDir(resolvedHome)
@@ -319,7 +363,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 
 		var prodErr error
 		if art.Kind == ArtifactKindExport {
-			prodErr = s.runExport(ctx, resolvedHome, art.ExportCommand, dstPath, remCap)
+			prodErr = s.runExport(ctx, resolvedHome, art.ExportCommand, dstPath, remTempCap)
 		} else {
 			srcAbs := filepath.Join(resolvedHome, filepath.FromSlash(art.NativeRelativePath))
 			prodErr = s.produceSnapshot(ctx, srcAbs, dstPath)
@@ -350,10 +394,10 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			res.ArtifactErrors[art.NativeRelativePath] = errors.New("produced snapshot is empty")
 			return false, nil
 		}
-		if tmpSize > remCap {
+		if tmpSize > remTempCap {
 			_ = f.Close()
 			_ = removeTmpFileNoFollow(resolvedHome, tmpName)
-			res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: size %d exceeds remaining run cap %d", ErrExportOutputCapExceeded, tmpSize, remCap)
+			res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: size %d exceeds remaining temp/run cap %d", ErrExportOutputCapExceeded, tmpSize, remTempCap)
 			return false, nil
 		}
 
