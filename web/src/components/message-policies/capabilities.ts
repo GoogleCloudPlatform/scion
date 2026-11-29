@@ -179,13 +179,14 @@ export function sanitizeChainAuthoringCapabilities(
 }
 
 /**
- * Extracts and sanitizes `chain_authoring` from a GET list message-policy
- * response (`policy-list.ts`). When the field is absent (older hub) or
- * `enabled: false`, returns `DISABLED_CHAIN_CAPABILITIES` so no chain-authoring
- * choices are offered while legacy authoring stays available.
+ * Extracts and sanitizes `chain_authoring` from a GET list (`ListMessagePoliciesResponse`)
+ * or GET single (`MessagePolicyResponse`) message-policy response (CAP contract,
+ * merged in GoogleCloudPlatform/scion#5980 / `pkg/messagepolicy/validate.go`
+ * `ChainAuthoringScopeInfo`).
  *
- * TODO(cap-signal): Once CAP lands on main, verify live GET list responses
- * hydrate `chain_authoring` end-to-end against the real Hub (no new endpoint).
+ * When the field is absent (older hub) or `enabled: false` (chains experiment off),
+ * returns `DISABLED_CHAIN_CAPABILITIES` so no chain-authoring choices are offered
+ * while legacy CEL authoring stays available.
  */
 export function extractChainAuthoringCapabilities(
   response: { chain_authoring?: Partial<ChainAuthoringCapabilities> | null } | null | undefined

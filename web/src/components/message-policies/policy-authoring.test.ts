@@ -1093,3 +1093,141 @@ describe('scion-message-policy-list confirmation dialogs (mode, enable/disable, 
     expect(patchBody).toEqual({ enabled: false, expected_revision: 2 });
   });
 });
+
+/**
+ * Exact server response goldens captured from `pkg/hub/message_policy_chain_cap_test.go`
+ * (`TestMessagePolicyChainAuthoring_ResponseGoldens` & `TestMessagePolicyChainAuthoring_ExperimentOff`,
+ * merged in GoogleCloudPlatform/scion#5980 / f68ab257).
+ *
+ * Evidence label: MOCK/component against real server response golden shapes (stubbed `fetch`;
+ * REAL/API browser journeys run in C-UI).
+ */
+const CAP_GOLDEN_ENABLED_JSON =
+  '{"enabled":true,"chain_version":1,"surfaces":["agent_to_user","agent_to_conversation"],"modes":["enforce"],"step_kinds":[{"role":"guard","dialect":"cel"},{"role":"violation","dialect":"cel"}],"max_steps":8}';
+
+const CAP_GOLDEN_OFF_JSON =
+  '{"enabled":false,"chain_version":1,"surfaces":[],"modes":[],"step_kinds":[],"max_steps":0}';
+
+describe('CAP real-response-shape wiring (GET list + GET single, MOCK/component)', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    fetchSpy = vi.spyOn(globalThis, 'fetch');
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    document.body.innerHTML = '';
+  });
+
+  it('hydrates chain_authoring from real-shape CAP GET list and GET single responses', async () => {
+    const capPreW = JSON.parse(CAP_GOLDEN_ENABLED_JSON) as Record<string, unknown>;
+    const capOff = JSON.parse(CAP_GOLDEN_OFF_JSON) as Record<string, unknown>;
+
+    const goldenPolicy: MessagePolicy = {
+      id: '00000000-0000-4000-8000-000000000042',
+      project_id: 'proj-1',
+      name: 'golden-chain-policy',
+      description: 'Pre-W golden policy',
+      enabled: true,
+      mode: 'enforce',
+      scope: {
+        surfaces: ['agent_to_user', 'agent_to_conversation'],
+        sender: { all_agents: true },
+      },
+      violation_rule: '',
+      chain_source: 'authored',
+      steps: [
+        {
+          id: 'only_user',
+          role: 'guard',
+          dialect: 'cel',
+          expr: 'surface == "agent_to_user"',
+        },
+        {
+          id: 'no_secret',
+          role: 'violation',
+          dialect: 'cel',
+          expr: 'message.body.contains("SECRET")',
+          reason: 'Blocked secret.',
+        },
+      ],
+      on_failed: 'reject',
+      reject_reason: 'Default reject.',
+      revision: 1,
+      created_at: '2026-11-01T12:00:00Z',
+      updated_at: '2026-11-01T12:00:00Z',
+    };
+
+    fetchSpy.mockImplementation((input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes(`/message-policies/${goldenPolicy.id}`)) {
+        // Simulate hub turning chains experiment off on subsequent GET single
+        return Promise.resolve(
+          jsonResponse({
+            ...goldenPolicy,
+            coverage: COVERAGE,
+            chain_authoring: capOff,
+          })
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({
+          policies: [{ ...goldenPolicy, coverage: COVERAGE, chain_authoring: capPreW }],
+          coverage: COVERAGE,
+          chain_authoring: capPreW,
+          total_count: 1,
+        })
+      );
+    });
+
+    const list = document.createElement('scion-message-policy-list') as ScionMessagePolicyList;
+    list.projectId = 'proj-1';
+    list.canManage = true;
+    document.body.appendChild(list);
+
+    await vi.waitFor(() => {
+      expect(
+        list.shadowRoot!.querySelector(`[data-policy-row="${goldenPolicy.id}"]`)
+      ).not.toBeNull();
+    });
+
+    // 1. Hydrated from GET list CAP Pre-W golden: create form offers chain with Pre-W surfaces & enforce only.
+    list.openCreateForm();
+    await list.updateComplete;
+    const form = list.shadowRoot!.querySelector(
+      'scion-message-policy-form'
+    ) as ScionMessagePolicyForm;
+    await form.updateComplete;
+    expect(form.shadowRoot!.querySelector('[data-format-chain]')).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-mode-option="enforce"]')).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-mode-option="shadow"]')).toBeNull();
+    expect(
+      form.shadowRoot!.querySelector('[data-surface-checkbox="agent_to_user"]')
+    ).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-surface-checkbox="agent_dm"]')).toBeNull();
+
+    // 2. Opening policy detail triggers GET single which returns CAP experiment-off golden -> hydrates disabled.
+    const nameBtn = list.shadowRoot!.querySelector(
+      `[data-policy-name="${goldenPolicy.name}"]`
+    ) as HTMLElement;
+    nameBtn.click();
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`/message-policies/${goldenPolicy.id}`),
+        expect.anything()
+      );
+    });
+    await list.updateComplete;
+
+    // Now opening edit on the authored chain shows the read-only unavailable state (enabled: false).
+    list.openEditForm(goldenPolicy);
+    await list.updateComplete;
+    const editForm = list.shadowRoot!.querySelector(
+      'scion-message-policy-form'
+    ) as ScionMessagePolicyForm;
+    await editForm.updateComplete;
+    expect(editForm.shadowRoot!.querySelector('[data-chain-authoring-unavailable]')).not.toBeNull();
+  });
+});

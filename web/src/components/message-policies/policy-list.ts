@@ -588,6 +588,7 @@ export class ScionMessagePolicyList extends LitElement {
       const fresh = (await res.json()) as MessagePolicy;
       if (!this.isConnected || !this.detailOpen || seq !== this.detailSeq) return;
       this.detailPolicy = fresh;
+      this.chainCapabilities = extractChainAuthoringCapabilities(fresh);
     } catch (err) {
       if (!this.isConnected || !this.detailOpen || seq !== this.detailSeq) return;
       this.detailError = err instanceof Error ? err.message : 'Failed to load policy details';
@@ -1080,6 +1081,7 @@ ${p.system_one_rule}</pre
                 }}
                 @policy-reloaded=${(e: CustomEvent<{ policy: MessagePolicy }>) => {
                   this.editingPolicy = e.detail.policy;
+                  this.chainCapabilities = extractChainAuthoringCapabilities(e.detail.policy);
                   void this.loadPolicies();
                 }}
                 @form-cancel=${() => {
