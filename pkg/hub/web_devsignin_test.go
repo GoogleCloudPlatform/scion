@@ -95,8 +95,39 @@ func (e *devSignInEnv) mintCode(t *testing.T) devLaunchResponse {
 	return resp
 }
 
-func (e *devSignInEnv) signIn(path string) *httptest.ResponseRecorder {
+func (e *devSignInEnv) signInPage(path string) *httptest.ResponseRecorder {
 	return e.serve(httptest.NewRequest(http.MethodGet, path, nil))
+}
+
+func (e *devSignInEnv) signInPost(code, next string, headers map[string]string) *httptest.ResponseRecorder {
+	form := url.Values{}
+	if code != "" {
+		form.Set("code", code)
+	}
+	if next != "" {
+		form.Set("next", next)
+	}
+	req := httptest.NewRequest(http.MethodPost, devSignInPath, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	return e.serve(req)
+}
+
+func (e *devSignInEnv) signIn(path string) *httptest.ResponseRecorder {
+	u, err := url.Parse(path)
+	if err != nil {
+		return e.signInPost("", "", map[string]string{
+			"Origin":         "http://example.com",
+			"Sec-Fetch-Site": "same-origin",
+		})
+	}
+	q := u.Query()
+	return e.signInPost(q.Get("code"), q.Get("next"), map[string]string{
+		"Origin":         "http://example.com",
+		"Sec-Fetch-Site": "same-origin",
+	})
 }
 
 func (e *devSignInEnv) lastHub() (calls int, auth, agent, cookie string) {
@@ -405,6 +436,15 @@ func TestDevSignIn_NotServedWithoutDevAuth(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Empty(t, rec.Result().Cookies())
 
+	rec = httptest.NewRecorder()
+	postReq := httptest.NewRequest(http.MethodPost, devSignInPath, strings.NewReader("code=x"))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.Header.Set("Origin", "http://example.com")
+	postReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	h.ServeHTTP(rec, postReq)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Empty(t, rec.Result().Cookies())
+
 	page := httptest.NewRequest(http.MethodGet, "/projects", nil)
 	page.Header.Set("Accept", "text/html")
 	rec = httptest.NewRecorder()
@@ -500,12 +540,18 @@ func TestDevSignIn_RecordsLastLogin(t *testing.T) {
 	assert.NotNil(t, sessionCookieOf(rec))
 }
 
-// The code never appears in the web server's logs, for a used or a refused
-// link.
+// The code never appears in the web server's logs, for a confirm page, a
+// used link, a refused link, or an origin-refused POST.
 func TestDevSignIn_CodeNotLogged(t *testing.T) {
 	e := newDevSignInEnv(t)
 	launch := e.mintCode(t)
+	require.Equal(t, http.StatusOK, e.signInPage(launch.SignInPath).Code)
+	require.Equal(t, http.StatusForbidden, e.signInPost(launch.Code, "/", map[string]string{
+		"Origin":         "https://evil.example",
+		"Sec-Fetch-Site": "cross-site",
+	}).Code)
 	require.Equal(t, http.StatusSeeOther, e.signIn(launch.SignInPath).Code)
+	require.Equal(t, http.StatusUnauthorized, e.signInPage(launch.SignInPath).Code)
 	require.Equal(t, http.StatusUnauthorized, e.signIn(launch.SignInPath).Code)
 
 	e.logs.mu.Lock()
@@ -723,6 +769,240 @@ func TestOAuthLogin_ProviderStoresLocalReturnTo(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, sess.Values[sessKeyReturnTo], returnTo)
 	}
+}
+
+// GET /auth/dev-signin renders a minimal zero-JS confirmation page without
+// consuming the code: repeated GETs (including link-preview bot user agents)
+// and HEAD leave the code valid for a subsequent POST, which redeems it once.
+func TestDevSignIn_GetConfirmPageDoesNotConsume(t *testing.T) {
+	e := newDevSignInEnv(t)
+	launch := e.mintCode(t)
+	path := launch.SignInPath + "&next=" + url.QueryEscape("/projects")
+
+	const wantCSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+
+	for i, ua := range []string{"Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)", "Mozilla/5.0"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("User-Agent", ua)
+		rec := e.serve(req)
+		require.Equal(t, http.StatusOK, rec.Code, "GET #%d (%s): %s", i+1, ua, rec.Body.String())
+		assert.Equal(t, "text/html; charset=utf-8", rec.Header().Get("Content-Type"))
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
+		assert.Equal(t, wantCSP, rec.Header().Get("Content-Security-Policy"))
+		assert.Equal(t, "DENY", rec.Header().Get("X-Frame-Options"))
+		assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+		assert.Nil(t, sessionCookieOf(rec), "GET must never set a session cookie")
+
+		body := rec.Body.String()
+		assert.Contains(t, body, `<form method="POST" action="/auth/dev-signin">`)
+		assert.Contains(t, body, `<input type="hidden" name="code" value="`+launch.Code+`">`)
+		assert.Contains(t, body, `<input type="hidden" name="next" value="/projects">`)
+		assert.Contains(t, body, "Continue to sign in")
+		assert.NotContains(t, strings.ToLower(body), "<script")
+	}
+
+	// HEAD also does not consume.
+	headRec := e.serve(httptest.NewRequest(http.MethodHead, path, nil))
+	assert.Equal(t, http.StatusMethodNotAllowed, headRec.Code)
+	assert.Nil(t, sessionCookieOf(headRec))
+
+	// POST now consumes once and signs in.
+	postRec := e.signIn(path)
+	require.Equal(t, http.StatusSeeOther, postRec.Code, postRec.Body.String())
+	assert.Equal(t, "/projects", postRec.Header().Get("Location"))
+	sess := sessionCookieOf(postRec)
+	require.NotNil(t, sess)
+	assert.True(t, sess.HttpOnly)
+	assert.Equal(t, http.SameSiteStrictMode, sess.SameSite)
+
+	// After POST consumption, both GET and POST refuse with 401.
+	getAfter := e.signInPage(path)
+	assert.Equal(t, http.StatusUnauthorized, getAfter.Code)
+	assert.Contains(t, getAfter.Body.String(), "already used or it has expired")
+	assert.Equal(t, "no-store", getAfter.Header().Get("Cache-Control"))
+	assert.Equal(t, "no-referrer", getAfter.Header().Get("Referrer-Policy"))
+	assert.Nil(t, sessionCookieOf(getAfter))
+
+	postAfter := e.signIn(path)
+	assert.Equal(t, http.StatusUnauthorized, postAfter.Code)
+	assert.Contains(t, postAfter.Body.String(), "already used or it has expired")
+	assert.Nil(t, sessionCookieOf(postAfter))
+}
+
+// GET /auth/dev-signin refuses missing, unknown, tampered, and expired codes
+// immediately without rendering the confirm form or affecting valid codes.
+func TestDevSignIn_GetInvalidAndExpiredRefused(t *testing.T) {
+	e := newDevSignInEnv(t)
+	now := time.Now()
+	e.ws.devSignIn.now = func() time.Time { return now }
+
+	valid := e.mintCode(t)
+	for _, path := range []string{
+		devSignInPath,
+		devSignInPath + "?code=",
+		devSignInPath + "?code=not-a-code",
+		devSignInPath + "?code=" + url.QueryEscape(valid.Code+"x"),
+	} {
+		rec := e.signInPage(path)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, path)
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"), path)
+		assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"), path)
+		assert.NotContains(t, rec.Body.String(), "<form", path)
+		assert.Nil(t, sessionCookieOf(rec), path)
+	}
+
+	// Valid code still renders confirm page.
+	assert.Equal(t, http.StatusOK, e.signInPage(valid.SignInPath).Code)
+
+	// Once expired, GET refuses with 401.
+	now = now.Add(devSignInCodeTTL)
+	rec := e.signInPage(valid.SignInPath)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Contains(t, rec.Body.String(), "already used or it has expired")
+	assert.NotContains(t, rec.Body.String(), "<form")
+	assert.Nil(t, sessionCookieOf(rec))
+}
+
+// Cross-origin, same-site, sandboxed (Origin: null), and missing-origin POSTs
+// to /auth/dev-signin are refused with 403 before consuming the code.
+func TestDevSignIn_PostOriginCheckRefusesWithoutConsuming(t *testing.T) {
+	e := newDevSignInEnv(t)
+	launch := e.mintCode(t)
+
+	refusedCases := []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"cross-site sec-fetch and evil origin", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}},
+		{"cross-site sec-fetch with matching origin", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "http://example.com"}},
+		{"cross-site sec-fetch with null origin (sandboxed iframe)", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "null"}},
+		{"same-site sec-fetch", map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "http://sub.example.com"}},
+		{"evil origin without sec-fetch", map[string]string{"Origin": "https://evil.example"}},
+		{"null origin without sec-fetch", map[string]string{"Origin": "null"}},
+		{"missing origin and sec-fetch", map[string]string{}},
+		{"same-origin sec-fetch with evil origin", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "https://evil.example"}},
+		{"unrecognized sec-fetch with matching origin", map[string]string{"Sec-Fetch-Site": "weird", "Origin": "http://example.com"}},
+	}
+
+	for _, tc := range refusedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := e.signInPost(launch.Code, "/", tc.headers)
+			assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+			assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
+			assert.Nil(t, sessionCookieOf(rec))
+		})
+	}
+
+	// None of the refused POSTs consumed the code; a same-origin POST with
+	// Origin: null (what browsers send from a Referrer-Policy: no-referrer
+	// confirm page) still succeeds.
+	okRec := e.signInPost(launch.Code, "/", map[string]string{
+		"Origin":         "null",
+		"Sec-Fetch-Site": "same-origin",
+	})
+	require.Equal(t, http.StatusSeeOther, okRec.Code, okRec.Body.String())
+	assert.NotNil(t, sessionCookieOf(okRec))
+}
+
+// TLS-terminating tunnels (https Origin matching Host) and configured BaseURL
+// work for same-origin POSTs, while scheme downgrades against https BaseURL
+// are refused.
+func TestDevSignIn_PostOriginMatchesTunnelAndBaseURL(t *testing.T) {
+	t.Run("tls tunnel matching host", func(t *testing.T) {
+		e := newDevSignInEnv(t)
+		launch := e.mintCode(t)
+		form := url.Values{"code": {launch.Code}, "next": {"/"}}
+		req := httptest.NewRequest(http.MethodPost, devSignInPath, strings.NewReader(form.Encode()))
+		req.Host = "try.example.com"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "https://try.example.com")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := e.serve(req)
+		require.Equal(t, http.StatusSeeOther, rec.Code, rec.Body.String())
+		assert.NotNil(t, sessionCookieOf(rec))
+	})
+
+	t.Run("configured https BaseURL allows exact match and refuses http downgrade", func(t *testing.T) {
+		e := newDevSignInEnv(t, func(cfg *WebServerConfig) {
+			cfg.BaseURL = "https://try.example.com"
+		})
+		launch := e.mintCode(t)
+
+		// HTTP downgrade refused without consuming.
+		form := url.Values{"code": {launch.Code}, "next": {"/"}}
+		bad := httptest.NewRequest(http.MethodPost, devSignInPath, strings.NewReader(form.Encode()))
+		bad.Host = "127.0.0.1:8080"
+		bad.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		bad.Header.Set("Origin", "http://try.example.com")
+		bad.Header.Set("Sec-Fetch-Site", "same-origin")
+		badRec := e.serve(bad)
+		assert.Equal(t, http.StatusForbidden, badRec.Code)
+		assert.Nil(t, sessionCookieOf(badRec))
+
+		// Exact HTTPS BaseURL match succeeds.
+		good := httptest.NewRequest(http.MethodPost, devSignInPath, strings.NewReader(form.Encode()))
+		good.Host = "127.0.0.1:8080"
+		good.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		good.Header.Set("Origin", "https://try.example.com")
+		good.Header.Set("Sec-Fetch-Site", "same-origin")
+		goodRec := e.serve(good)
+		require.Equal(t, http.StatusSeeOther, goodRec.Code, goodRec.Body.String())
+		assert.NotNil(t, sessionCookieOf(goodRec))
+	})
+}
+
+// POST /auth/dev-signin reads the code from the form body only, never from
+// query parameters.
+func TestDevSignIn_PostIgnoresQueryCode(t *testing.T) {
+	e := newDevSignInEnv(t)
+	launch := e.mintCode(t)
+
+	req := httptest.NewRequest(http.MethodPost, launch.SignInPath, strings.NewReader(""))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "http://example.com")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec := e.serve(req)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Nil(t, sessionCookieOf(rec))
+
+	// Code is still unconsumed and redeemable via form body.
+	okRec := e.signIn(launch.SignInPath)
+	require.Equal(t, http.StatusSeeOther, okRec.Code)
+	assert.NotNil(t, sessionCookieOf(okRec))
+}
+
+// Open-redirect attempts on next are neutralized on both the GET confirm page
+// hidden field and the POST redirect, and special characters in next are HTML
+// escaped on the confirm page.
+func TestDevSignIn_OpenRedirectAndEscapingOnConfirmPage(t *testing.T) {
+	e := newDevSignInEnv(t)
+	launch := e.mintCode(t)
+
+	for _, badNext := range []string{"https://evil.example/", "//evil.example/", "/\\evil.example", devSignInPath + "?code=x"} {
+		rec := e.signInPage(launch.SignInPath + "&next=" + url.QueryEscape(badNext))
+		require.Equal(t, http.StatusOK, rec.Code, badNext)
+		body := rec.Body.String()
+		assert.Contains(t, body, `<input type="hidden" name="next" value="/">`, badNext)
+		assert.NotContains(t, body, "evil.example", badNext)
+	}
+
+	// Special characters in a valid local next path are HTML-escaped.
+	xssNext := `/projects?a=1&b="><script>alert(1)</script>`
+	rec := e.signInPage(launch.SignInPath + "&next=" + url.QueryEscape(xssNext))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.NotContains(t, body, "<script>alert(1)</script>")
+	assert.Contains(t, body, "&lt;script&gt;")
+
+	// Open-redirect attempt on POST is also neutralized to "/".
+	postRec := e.signInPost(launch.Code, "https://evil.example/", map[string]string{
+		"Origin":         "http://example.com",
+		"Sec-Fetch-Site": "same-origin",
+	})
+	require.Equal(t, http.StatusSeeOther, postRec.Code)
+	assert.Equal(t, "/", postRec.Header().Get("Location"))
 }
 
 // Outside dev sign-in, an OAuth server stores the return path in the
