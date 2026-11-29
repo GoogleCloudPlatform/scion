@@ -18,12 +18,18 @@ package convjob
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -448,5 +454,235 @@ func TestRealSandboxExecutor_OnStdoutLinePanicIsolated(t *testing.T) {
 	}
 	if sum.Runs[1].RunID != "run-b-ok" || sum.Runs[1].Status != RunStatusConverted {
 		t.Errorf("run-b-ok = %+v, want converted", sum.Runs[1])
+	}
+}
+
+// TestRealClaudeConverter_500MBRawPeakRSS is the acceptance measurement test
+// for a >= 500 MB raw synthetic Claude transcript converted end-to-end by the
+// real `sciontool trajectory convert` CLI, real SandboxExecutor, and real
+// Claude Go converter. It verifies that:
+//   - total raw input is >= 500 MiB (520 MiB across 9 sessions, including one
+//     session exceeding the 64 MiB ATIF accumulation cap that degrades to
+//     index-only while keeping all Tier A usage_records);
+//   - the parent job process peak RSS (kernel ru_maxrss) stays <= 1 GiB;
+//   - the converter subprocess peak RSS stays <= 1 GiB;
+//   - peak RSS and wall time are reported in the test log.
+func TestRealClaudeConverter_500MBRawPeakRSS(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 500 MB raw scale measurement in -short mode")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("AllowCurrentNonRoot requires non-root euid")
+	}
+
+	binDir := t.TempDir()
+	sciontoolBin := filepath.Join(binDir, "sciontool")
+	buildTool := exec.Command("go", "build", "-buildvcs=false", "-o", sciontoolBin, "../../../cmd/sciontool")
+	if out, err := buildTool.CombinedOutput(); err != nil {
+		t.Fatalf("build sciontool: %v\n%s", err, out)
+	}
+
+	const (
+		hubID          = "hub-scale-500m"
+		normalSessions = 8
+		targetSegBytes = 14 << 20 // 14 MiB per segment (< 16 MiB per-segment cap)
+		segsPerNormal  = 4        // 56 MiB per normal session * 8 = 448 MiB
+		segsPerOversz  = 6        // 84 MiB oversized session (> 64 MiB ATIF cap) -> total ~532 MiB
+	)
+
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+
+	// Realistic synthetic Claude user+assistant turn (~32 KiB per turn pair).
+	toolResultPayload := strings.Repeat("line of synthetic tool output for scale measurement 0123456789abcdef\n", 450)
+	var totalRawBytes int64
+	var expectedUsageRows int
+	var segSeq int
+
+	writeSyntheticSession := func(sessIdx, numSegs int) {
+		sessID := fmt.Sprintf("sess-scale-%02d", sessIdx)
+		relPath := fmt.Sprintf(".claude/projects/-workspace/%s.jsonl", sessID)
+		var byteStart int64
+		turnIdx := 0
+
+		for seg := 0; seg < numSegs; seg++ {
+			var rawBuf bytes.Buffer
+			rawBuf.Grow(targetSegBytes + 64*1024)
+			for rawBuf.Len() < targetSegBytes {
+				turnIdx++
+				ts := tCommit.Add(time.Duration(turnIdx) * time.Second).Format(time.RFC3339)
+				fmt.Fprintf(&rawBuf,
+					`{"type":"user","sessionId":%q,"uuid":"u-%d-%d","timestamp":%q,"message":{"role":"user","content":%q}}`+"\n",
+					sessID, sessIdx, turnIdx, ts, toolResultPayload,
+				)
+				fmt.Fprintf(&rawBuf,
+					`{"type":"assistant","sessionId":%q,"uuid":"a-%d-%d","requestId":"req_%d_%d","timestamp":%q,"message":{"id":"msg_%d_%d","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Processed tool output cleanly."}],"usage":{"input_tokens":1200,"output_tokens":180,"cache_read_input_tokens":400,"cache_creation_input_tokens":50}}}`+"\n",
+					sessID, sessIdx, turnIdx, sessIdx, turnIdx, ts, sessIdx, turnIdx,
+				)
+				expectedUsageRows++
+			}
+			raw := rawBuf.Bytes()
+			rawLen := int64(len(raw))
+			totalRawBytes += rawLen
+			segSeq++
+
+			objPath := telemetrycontract.TrajectoryRawObjectPath(
+				hubID, "proj-scale", "agent-scale", "run-scale-500m", "claude", relPath, 0, byteStart,
+			)
+			var gzBuf bytes.Buffer
+			gz := gzip.NewWriter(&gzBuf)
+			if _, err := gz.Write(raw); err != nil {
+				t.Fatalf("gzip segment: %v", err)
+			}
+			if err := gz.Close(); err != nil {
+				t.Fatalf("close gzip segment: %v", err)
+			}
+			zero := int64(0)
+			if _, err := loc.Upload(context.Background(), objPath, bytes.NewReader(gzBuf.Bytes()), storage.UploadOptions{
+				ContentType:       "application/gzip",
+				IfGenerationMatch: &zero,
+			}); err != nil {
+				t.Fatalf("upload segment: %v", err)
+			}
+
+			rawSum := sha256.Sum256(raw)
+			compSum := sha256.Sum256(gzBuf.Bytes())
+			manBytes, err := json.Marshal(map[string]any{
+				"schema_version":       "2",
+				"hub_id":               hubID,
+				"origin_hub_id":        hubID,
+				"project_id":           "proj-scale",
+				"agent_id":             "agent-scale",
+				"run_id":               "run-scale-500m",
+				"harness":              "claude",
+				"harness_config":       "claude-default",
+				"template":             "developer",
+				"native_relative_path": relPath,
+				"artifact_kind":        telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+				"generation":           0,
+				"byte_start":           byteStart,
+				"byte_end":             byteStart + rawLen,
+				"raw_sha256":           hex.EncodeToString(rawSum[:]),
+				"compressed_size":      int64(gzBuf.Len()),
+				"compressed_sha256":    hex.EncodeToString(compSum[:]),
+				"content_encoding":     "gzip",
+				"object_path":          objPath,
+				"committed_at":         tCommit.Add(time.Duration(segSeq) * time.Second).Format(time.RFC3339Nano),
+				"launch_id":            "launch-scale-500m",
+				"harness_version":      "2.1.0",
+			})
+			if err != nil {
+				t.Fatalf("marshal manifest: %v", err)
+			}
+			if _, err := loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(objPath), bytes.NewReader(manBytes), storage.UploadOptions{
+				ContentType:       "application/json",
+				IfGenerationMatch: &zero,
+			}); err != nil {
+				t.Fatalf("upload manifest: %v", err)
+			}
+			byteStart += rawLen
+		}
+	}
+
+	genStart := time.Now()
+	for i := 0; i < normalSessions; i++ {
+		writeSyntheticSession(i, segsPerNormal)
+	}
+	// Session 8 is ~84 MiB (> 64 MiB ATIF accumulation cap).
+	writeSyntheticSession(normalSessions, segsPerOversz)
+	genDur := time.Since(genStart)
+
+	const minRawBytes = int64(500) << 20 // 500 MiB
+	if totalRawBytes < minRawBytes {
+		t.Fatalf("generated raw bytes = %d (< 500 MiB)", totalRawBytes)
+	}
+	t.Logf("generated %.1f MiB raw synthetic Claude transcript (%d segments, %d usage rows) in %s",
+		float64(totalRawBytes)/(1<<20), segSeq, expectedUsageRows, genDur.Round(time.Millisecond))
+
+	workDir := t.TempDir()
+	cmd := exec.Command(
+		sciontoolBin, "trajectory", "convert",
+		"--storage", "file://"+filepath.Join(rootDir, hubID),
+		"--settle", "0s",
+		"--work-dir", workDir,
+		"--format", "json",
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	runStart := time.Now()
+	err = cmd.Run()
+	wallTime := time.Since(runStart)
+	if err != nil {
+		t.Fatalf("sciontool trajectory convert failed after %s: %v\nstderr:\n%s\nstdout:\n%s",
+			wallTime, err, stderr.String(), stdout.String())
+	}
+
+	var jobPeakRSSBytes int64
+	if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok && ru != nil {
+		if runtime.GOOS == "darwin" {
+			jobPeakRSSBytes = int64(ru.Maxrss)
+		} else {
+			jobPeakRSSBytes = int64(ru.Maxrss) * 1024
+		}
+	}
+
+	var sum Summary
+	if err := json.Unmarshal(stdout.Bytes(), &sum); err != nil {
+		t.Fatalf("unmarshal CLI JSON summary: %v\n%s", err, stdout.String())
+	}
+	if sum.ConvertedRuns != 1 || sum.ParseFailedRuns != 0 || len(sum.Runs) != 1 {
+		t.Fatalf("unexpected scale summary: %+v", sum)
+	}
+	runOut := sum.Runs[0]
+	if runOut.UsageRecordCount != expectedUsageRows {
+		t.Fatalf("UsageRecordCount = %d, want %d (no Tier A rows may be lost)", runOut.UsageRecordCount, expectedUsageRows)
+	}
+	if runOut.SessionCount != normalSessions+1 {
+		t.Fatalf("SessionCount = %d, want %d", runOut.SessionCount, normalSessions+1)
+	}
+
+	// Verify the oversized session degraded to index-only while normal sessions
+	// produced ATIF objects.
+	var marker l1.SessionIndex
+	if err := json.Unmarshal(readAllObject(t, loc, runOut.MarkerPath), &marker); err != nil {
+		t.Fatalf("unmarshal marker: %v", err)
+	}
+	var atifWritten, atifDegraded int
+	for _, s := range marker.Sessions {
+		if s.ATIFObject != nil {
+			atifWritten++
+		} else if s.NormalizeStatus == telemetrycontract.NormalizeStatusParseFailed && strings.Contains(s.FirstError, "ATIF exceeds") {
+			atifDegraded++
+		}
+	}
+	if atifWritten != normalSessions || atifDegraded != 1 {
+		t.Errorf("ATIF sessions written=%d degraded=%d, want %d/1", atifWritten, atifDegraded, normalSessions)
+	}
+
+	t.Logf("500 MB+ raw E2E measurement: raw=%.1f MiB, wall=%s, job_peak_rss=%.1f MiB, converter_peak_rss=%.1f MiB, usage_rows=%d, sessions=%d (atif=%d, degraded=%d)",
+		float64(totalRawBytes)/(1<<20),
+		wallTime.Round(time.Millisecond),
+		float64(jobPeakRSSBytes)/(1<<20),
+		float64(runOut.PeakRSSBytes)/(1<<20),
+		runOut.UsageRecordCount,
+		runOut.SessionCount,
+		atifWritten,
+		atifDegraded,
+	)
+
+	const maxPeakRSSBytes = int64(1) << 30 // 1 GiB
+	if jobPeakRSSBytes <= 0 {
+		t.Errorf("failed to measure parent job peak RSS (got %d)", jobPeakRSSBytes)
+	} else if jobPeakRSSBytes > maxPeakRSSBytes {
+		t.Errorf("parent job peak RSS = %.1f MiB, exceeds 1 GiB cap", float64(jobPeakRSSBytes)/(1<<20))
+	}
+	if runOut.PeakRSSBytes > maxPeakRSSBytes {
+		t.Errorf("converter subprocess peak RSS = %.1f MiB, exceeds 1 GiB cap", float64(runOut.PeakRSSBytes)/(1<<20))
 	}
 }

@@ -70,11 +70,19 @@ func TestIsStorageAuthError_TypedOnly(t *testing.T) {
 }
 
 // TestConvertJob_HostileBatchIsolationProperty verifies the per-run fault
-// isolation property across a single batch containing hostile runs (gap with
-// auth-looking filenames "permission denied" / "unauthenticated" /
-// "invalid_grant", gzip bomb, forged object_path redirecting to another run,
-// panic-inducing line) interleaved with healthy runs. All healthy runs must
-// complete cleanly, all hostile runs must end parse_failed, and ExitCode == 2.
+// isolation and poison-persistence properties across a single batch containing
+// healthy runs before and after hostile ones:
+//   - an oversized ATIF session (degrades to index-only, keeps Tier A usage)
+//   - a run that blows the per-run memory budget
+//   - auth-looking filenames ("permission denied", "unauthenticated", "invalid_grant") with contiguity gaps
+//   - a gzip decompression bomb
+//   - a forged object_path redirecting to another run
+//   - a panic-inducing output line
+//
+// Pass 1: every healthy run (and the oversized-ATIF run) converts with valid
+// outputs; every hostile run ends parse_failed with a deterministic failed
+// marker. Pass 2: every healthy run is skipped_already_converted, every hostile
+// run is skipped_previously_failed, with zero downloads and zero converter calls.
 func TestConvertJob_HostileBatchIsolationProperty(t *testing.T) {
 	const hubID = "hub-iso"
 	rootDir := t.TempDir()
@@ -97,7 +105,33 @@ func TestConvertJob_HostileBatchIsolationProperty(t *testing.T) {
 		raw: goodRaw, committedAt: tCommit, v2: true,
 	})
 
-	// Hostile 1–3: auth-looking native_relative_path combined with contiguity gap / SHA mismatch.
+	// Run with an oversized ATIF session (above the test ATIF cap): degrades
+	// that session to index-only while preserving Tier A usage_records.
+	var bigATIFRaw bytes.Buffer
+	bigText := strings.Repeat("A", 4096)
+	for i := 0; i < 6; i++ {
+		fmt.Fprintf(&bigATIFRaw, `{"kind":"user","text":%q}`+"\n", bigText)
+	}
+	fmt.Fprintf(&bigATIFRaw, `{"kind":"assistant","req_id":"r-big","msg_id":"m-big","ts":"2026-11-26T09:59:00Z","input":100,"output":50,"cache_read":0,"text":"done"}`+"\n")
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "p1", agentID: "a0b", runID: "run-0b-oversized-atif",
+		harness: "claude", relPath: healthyRel, generation: 0, byteStart: 0,
+		raw: bigATIFRaw.Bytes(), committedAt: tCommit, v2: true,
+	})
+
+	// Hostile 0: run that blows the per-run parent memory budget (1200 unique
+	// usage records * 32 B = 38.4 KiB > 32 KiB test budget).
+	var budgetRaw bytes.Buffer
+	for i := 0; i < 1200; i++ {
+		fmt.Fprintf(&budgetRaw, `{"kind":"assistant","req_id":"rb-%d","msg_id":"mb-%d","ts":"2026-11-26T09:59:00Z","input":1,"output":1,"cache_read":0,"text":"x"}`+"\n", i, i)
+	}
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "p1", agentID: "a0c", runID: "run-0c-budget-blow",
+		harness: "claude", relPath: healthyRel, generation: 0, byteStart: 0,
+		raw: budgetRaw.Bytes(), committedAt: tCommit, v2: true,
+	})
+
+	// Hostile 1–3: auth-looking native_relative_path combined with contiguity gap.
 	for i, hostileName := range []string{"permission denied", "unauthenticated", "invalid_grant"} {
 		writeRawSegment(t, loc, testSegmentSpec{
 			hubID: hubID, projectID: "p1", agentID: fmt.Sprintf("a%d", i+1),
@@ -125,7 +159,7 @@ func TestConvertJob_HostileBatchIsolationProperty(t *testing.T) {
 	})
 	_, _ = loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(bombObj), bytes.NewReader(bombMan), storage.UploadOptions{IfGenerationMatch: &zero})
 
-	// Hostile 5 (O2): manifest object_path points at healthyObj while all other identity fields match run-3-redirect.
+	// Hostile 5: manifest object_path points at healthyObj while all other identity fields match run-3-redirect.
 	redirObj := writeRawSegment(t, loc, testSegmentSpec{
 		hubID: hubID, projectID: "p1", agentID: "a5", runID: "run-3-redirect",
 		harness: "claude", relPath: healthyRel, generation: 0, byteStart: 0,
@@ -155,44 +189,111 @@ func TestConvertJob_HostileBatchIsolationProperty(t *testing.T) {
 		raw: goodRaw, committedAt: tCommit, v2: true,
 	})
 
-	sum, err := Run(context.Background(), Options{
-		Storage:          loc,
-		HubID:            hubID,
-		Settle:           time.Hour,
-		SettleSet:        true,
-		Now:              func() time.Time { return tCommit.Add(4 * time.Hour) },
-		Executor:         &fakeClaudeExecutor{},
-		ConverterCommand: func(h, pv string) ([]string, error) { return []string{"/fake"}, nil },
+	recStore := &recordingStorage{Storage: loc}
+	exec := &fakeClaudeExecutor{}
+	opts := Options{
+		Storage:                  recStore,
+		HubID:                    hubID,
+		Settle:                   time.Hour,
+		SettleSet:                true,
+		Now:                      func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:                 exec,
+		ConverterCommand:         func(h, pv string) ([]string, error) { return []string{"/fake"}, nil },
+		MaxRunMemoryBytes:        32 << 10, // 32 KiB test budget
+		MaxATIFAccumulationBytes: 16 << 10, // 16 KiB test ATIF cap
 		onStdoutLineHook: func(line []byte) error {
 			if bytes.Contains(line, []byte("TRIGGER_PANIC_LINE")) {
 				panic("simulated validator panic on hostile line")
 			}
 			return nil
 		},
-	})
+	}
+
+	// Pass 1: healthy + oversized-ATIF runs convert; hostile runs fail with failed markers.
+	sum, err := Run(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("batch aborted fatally instead of isolating hostile runs: %v", err)
 	}
 	if sum.ExitCode() != ExitCodeParseFailed {
 		t.Fatalf("ExitCode = %d, want %d (sum=%+v)", sum.ExitCode(), ExitCodeParseFailed, sum)
 	}
-	if sum.ConvertedRuns != 2 || sum.ParseFailedRuns != 6 {
-		t.Fatalf("ConvertedRuns=%d ParseFailedRuns=%d, want 2/6; runs=%+v", sum.ConvertedRuns, sum.ParseFailedRuns, sum.Runs)
+	if sum.ConvertedRuns != 3 || sum.ParseFailedRuns != 7 {
+		t.Fatalf("ConvertedRuns=%d ParseFailedRuns=%d, want 3/7; runs=%+v", sum.ConvertedRuns, sum.ParseFailedRuns, sum.Runs)
 	}
 	byRun := make(map[string]RunOutcome, len(sum.Runs))
 	for _, r := range sum.Runs {
 		byRun[r.RunID] = r
 	}
-	for _, okID := range []string{"run-0-healthy-first", "run-9-healthy-last"} {
-		if byRun[okID].Status != RunStatusConverted {
-			t.Errorf("healthy run %s status = %q, want converted", okID, byRun[okID].Status)
+	for _, okID := range []string{"run-0-healthy-first", "run-0b-oversized-atif", "run-9-healthy-last"} {
+		r := byRun[okID]
+		if r.Status != RunStatusConverted || r.UsageRecordCount != 1 {
+			t.Errorf("run %s = %+v, want converted with 1 usage record", okID, r)
 		}
+	}
+	// Verify oversized ATIF session degraded to index-only while preserving Tier A usage.
+	var bigMarker l1.SessionIndex
+	if err := json.Unmarshal(readAllObject(t, loc, byRun["run-0b-oversized-atif"].MarkerPath), &bigMarker); err != nil {
+		t.Fatalf("unmarshal oversized-atif marker: %v", err)
+	}
+	if len(bigMarker.Sessions) != 1 || bigMarker.Sessions[0].ATIFObject != nil || bigMarker.Sessions[0].NormalizeStatus != telemetrycontract.NormalizeStatusParseFailed {
+		t.Errorf("oversized-atif marker expected degraded index-only session, got %+v", bigMarker.Sessions)
+	}
+	if !strings.Contains(byRun["run-0c-budget-blow"].Error, "per-run memory budget exceeded") {
+		t.Errorf("run-0c-budget-blow error = %q, want budget exceeded", byRun["run-0c-budget-blow"].Error)
 	}
 	if !strings.Contains(byRun["run-3-redirect"].Error, "object_path") {
 		t.Errorf("run-3-redirect error = %q, want object_path mismatch", byRun["run-3-redirect"].Error)
 	}
 	if !strings.Contains(byRun["run-4-panicline"].Error, "panic while processing converter output") {
 		t.Errorf("run-4-panicline error = %q, want recovered panic message", byRun["run-4-panicline"].Error)
+	}
+
+	hostileIDs := []string{
+		"run-0c-budget-blow",
+		"run-1-authstr-0", "run-1-authstr-1", "run-1-authstr-2",
+		"run-2-bomb", "run-3-redirect", "run-4-panicline",
+	}
+	for _, hid := range hostileIDs {
+		r := byRun[hid]
+		if !strings.HasSuffix(r.MarkerPath, ".failed.json") {
+			t.Errorf("hostile run %s missing failed marker path: %+v", hid, r)
+			continue
+		}
+		if exists, err := loc.Exists(context.Background(), r.MarkerPath); err != nil || !exists {
+			t.Errorf("hostile run %s failed marker %s not persisted (exists=%v err=%v)", hid, r.MarkerPath, exists, err)
+		}
+	}
+
+	// Pass 2: every healthy run is skipped_already_converted and every hostile
+	// run is skipped_previously_failed with ZERO downloads and ZERO converter calls.
+	recStore.resetDownloads()
+	callsBefore := exec.calls.Load()
+	sum2, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Pass 2 fatal error: %v", err)
+	}
+	if sum2.ExitCode() != ExitCodeOK || sum2.ConvertedRuns != 0 || sum2.ParseFailedRuns != 0 || sum2.SkippedRuns != 10 {
+		t.Fatalf("Pass 2 unexpected summary: %+v", sum2)
+	}
+	if exec.calls.Load() != callsBefore {
+		t.Fatalf("Pass 2 invoked converter %d times, want 0", exec.calls.Load()-callsBefore)
+	}
+	if dls := recStore.downloadedPaths(); len(dls) != 0 {
+		t.Fatalf("Pass 2 downloaded %d objects despite completion/failed markers: %v", len(dls), dls)
+	}
+	byRun2 := make(map[string]RunOutcome, len(sum2.Runs))
+	for _, r := range sum2.Runs {
+		byRun2[r.RunID] = r
+	}
+	for _, okID := range []string{"run-0-healthy-first", "run-0b-oversized-atif", "run-9-healthy-last"} {
+		if byRun2[okID].Status != RunStatusSkippedAlreadyDone {
+			t.Errorf("Pass 2 %s status = %q, want %q", okID, byRun2[okID].Status, RunStatusSkippedAlreadyDone)
+		}
+	}
+	for _, hid := range hostileIDs {
+		if byRun2[hid].Status != RunStatusSkippedPreviouslyFail {
+			t.Errorf("Pass 2 %s status = %q, want %q", hid, byRun2[hid].Status, RunStatusSkippedPreviouslyFail)
+		}
 	}
 }
 
