@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -42,7 +41,7 @@ type AgentLimitsSettings struct {
 
 // IsEmpty reports whether no ceiling is configured.
 func (s AgentLimitsSettings) IsEmpty() bool {
-	return s.MaxTurns <= 0 && s.MaxModelCalls <= 0 && strings.TrimSpace(s.MaxDuration) == ""
+	return s.MaxTurns <= 0 && s.MaxModelCalls <= 0 && s.MaxDuration == ""
 }
 
 // ToAPI converts s into the wire LimitCeilings form, returning nil when no
@@ -54,7 +53,7 @@ func (s AgentLimitsSettings) ToAPI() *api.LimitCeilings {
 	return &api.LimitCeilings{
 		MaxTurns:      s.MaxTurns,
 		MaxModelCalls: s.MaxModelCalls,
-		MaxDuration:   strings.TrimSpace(s.MaxDuration),
+		MaxDuration:   s.MaxDuration,
 	}
 }
 
@@ -77,10 +76,10 @@ func ParseAgentLimitsDoc(raw json.RawMessage) (AgentLimitsSettings, error) {
 	if doc.MaxModelCalls < 0 {
 		return AgentLimitsSettings{}, fmt.Errorf("agent_limits settings: max_model_calls must be >= 0, got %d", doc.MaxModelCalls)
 	}
-	if strings.TrimSpace(doc.MaxDuration) == "" {
-		doc.MaxDuration = ""
-	} else if d := api.ParseDuration(doc.MaxDuration); d <= 0 {
-		return AgentLimitsSettings{}, fmt.Errorf("agent_limits settings: max_duration must be a positive duration (leave empty for no ceiling), got %q", doc.MaxDuration)
+	if doc.MaxDuration != "" {
+		if d, err := api.ParseDuration(doc.MaxDuration); err != nil || d <= 0 {
+			return AgentLimitsSettings{}, fmt.Errorf("agent_limits settings: max_duration must be a positive duration (leave empty for no ceiling), got %q", doc.MaxDuration)
+		}
 	}
 	return doc, nil
 }
@@ -173,37 +172,35 @@ func validateAgentDefaultsAgainstLimits(
 		}
 	}
 
-	if ceilingStr := strings.TrimSpace(limits.MaxDuration); ceilingStr != "" {
-		if ceilingDur := api.ParseDuration(ceilingStr); ceilingDur > 0 {
-			switch {
-			case strings.TrimSpace(defaults.DefaultMaxDuration) != "":
-				defDur := api.ParseDuration(defaults.DefaultMaxDuration)
-				if defDur <= 0 {
-					errs = append(errs, config.ValidationError{
-						Path: "default_max_duration",
-						Message: fmt.Sprintf(
-							"agent_defaults.default_max_duration (%q) must be a positive duration while agent_limits.max_duration ceiling (%s) is set",
-							defaults.DefaultMaxDuration, ceilingStr,
-						),
-					})
-				} else if defDur > ceilingDur {
-					errs = append(errs, config.ValidationError{
-						Path: "default_max_duration",
-						Message: fmt.Sprintf(
-							"agent_defaults.default_max_duration (%s) exceeds agent_limits.max_duration ceiling (%s)",
-							defaults.DefaultMaxDuration, ceilingStr,
-						),
-					})
-				}
-			case explicitDuration:
+	if ceilingDur, err := api.ParseDuration(limits.MaxDuration); err == nil && ceilingDur > 0 {
+		switch {
+		case defaults.DefaultMaxDuration != "":
+			defDur, err := api.ParseDuration(defaults.DefaultMaxDuration)
+			if err != nil || defDur <= 0 {
 				errs = append(errs, config.ValidationError{
 					Path: "default_max_duration",
 					Message: fmt.Sprintf(
-						"agent_defaults.default_max_duration cannot be empty (unlimited) while agent_limits.max_duration ceiling (%s) is set",
-						ceilingStr,
+						"agent_defaults.default_max_duration (%q) must be a positive duration while agent_limits.max_duration ceiling (%s) is set",
+						defaults.DefaultMaxDuration, limits.MaxDuration,
+					),
+				})
+			} else if defDur > ceilingDur {
+				errs = append(errs, config.ValidationError{
+					Path: "default_max_duration",
+					Message: fmt.Sprintf(
+						"agent_defaults.default_max_duration (%s) exceeds agent_limits.max_duration ceiling (%s)",
+						defaults.DefaultMaxDuration, limits.MaxDuration,
 					),
 				})
 			}
+		case explicitDuration:
+			errs = append(errs, config.ValidationError{
+				Path: "default_max_duration",
+				Message: fmt.Sprintf(
+					"agent_defaults.default_max_duration cannot be empty (unlimited) while agent_limits.max_duration ceiling (%s) is set",
+					limits.MaxDuration,
+				),
+			})
 		}
 	}
 

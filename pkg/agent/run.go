@@ -3224,7 +3224,10 @@ authDone:
 	}
 	var runDeadlineStr string
 	if api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.AgentPolicyDurationBackstop) {
-		if effDur := finalScionCfg.ParseMaxDuration(); effDur > 0 {
+		if effDur, err := finalScionCfg.ParseMaxDuration(); err != nil {
+			slog.Warn("agent start: ignoring invalid max_duration for duration backstop",
+				"agent", opts.Name, "max_duration", finalScionCfg.MaxDuration, "error", err)
+		} else if effDur > 0 {
 			totalBudget := effDur + api.DurationBackstopTotalGrace
 			deadline := time.Now().UTC().Add(totalBudget)
 			runCfg.RunDeadline = deadline

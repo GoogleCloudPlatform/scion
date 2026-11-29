@@ -15,8 +15,6 @@
 package config
 
 import (
-	"strings"
-
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
@@ -98,18 +96,12 @@ func ClampLimits(cfg *api.ScionConfig, ceilings *api.LimitCeilings) (clamped []s
 		}
 	}
 
-	if ceilingStr := strings.TrimSpace(ceilings.MaxDuration); ceilingStr != "" {
-		if ceilingDur := api.ParseDuration(ceilingStr); ceilingDur > 0 {
-			// Treat blank/whitespace-only as unset (fill to ceiling), but parse
-			// non-blank values untrimmed so whitespace-padded durations (e.g.
-			// " 5m", "5m ", "1h\t") that sciontool would parse as 0 (no limit)
-			// are clamped to the ceiling and reported in clamped.
-			if strings.TrimSpace(cfg.MaxDuration) == "" {
-				cfg.MaxDuration = ceilingStr
-			} else if curDur := api.ParseDuration(cfg.MaxDuration); curDur <= 0 || curDur > ceilingDur {
-				cfg.MaxDuration = ceilingStr
-				clamped = append(clamped, "max_duration")
-			}
+	if ceilingDur, err := api.ParseDuration(ceilings.MaxDuration); err == nil && ceilingDur > 0 {
+		if cfg.MaxDuration == "" {
+			cfg.MaxDuration = ceilings.MaxDuration
+		} else if curDur, err := api.ParseDuration(cfg.MaxDuration); err != nil || curDur <= 0 || curDur > ceilingDur {
+			cfg.MaxDuration = ceilings.MaxDuration
+			clamped = append(clamped, "max_duration")
 		}
 	}
 

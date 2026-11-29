@@ -25,16 +25,23 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
 )
 
-// ParseDuration parses a duration string, returning 0 for empty or invalid input.
-func ParseDuration(s string) time.Duration {
+// ParseDuration strictly parses a non-negative Go duration string with no
+// silent whitespace trimming. An empty string returns (0, nil) meaning
+// unset/no limit; "0" and zero-valued durations (e.g. "0s") also return
+// (0, nil) meaning an explicit no-limit. Negative, whitespace-padded,
+// whitespace-only, and malformed strings return a non-nil error.
+func ParseDuration(s string) (time.Duration, error) {
 	if s == "" {
-		return 0
+		return 0, nil
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("invalid duration %q: %w", s, err)
 	}
-	return d
+	if d < 0 {
+		return 0, fmt.Errorf("invalid duration %q: must be non-negative", s)
+	}
+	return d, nil
 }
 
 // ServiceSpec defines a sidecar process to run alongside the main harness.
@@ -660,8 +667,14 @@ type ScionConfig struct {
 	Info *AgentInfo `json:"-" yaml:"-"`
 }
 
-// ParseMaxDuration returns the parsed max duration, or 0 for empty/invalid values.
-func (c *ScionConfig) ParseMaxDuration() time.Duration {
+// ParseMaxDuration strictly parses c.MaxDuration via ParseDuration. It returns
+// (0, nil) when c is nil or c.MaxDuration is empty ("") or zero ("0", "0s"),
+// (d, nil) for a positive duration, and a non-nil error for negative,
+// whitespace-padded, whitespace-only, or malformed values.
+func (c *ScionConfig) ParseMaxDuration() (time.Duration, error) {
+	if c == nil {
+		return 0, nil
+	}
 	return ParseDuration(c.MaxDuration)
 }
 

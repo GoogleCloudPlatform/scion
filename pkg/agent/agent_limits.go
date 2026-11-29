@@ -155,8 +155,8 @@ func effectiveLimitsFromConfig(cfg *api.ScionConfig) (maxTurns, maxModelCalls in
 	if n, ok := cfg.ModelCallLimit(); ok {
 		maxModelCalls = n
 	}
-	if d := strings.TrimSpace(cfg.MaxDuration); d != "" && api.ParseDuration(d) > 0 {
-		maxDuration = d
+	if d, err := api.ParseDuration(cfg.MaxDuration); err == nil && d > 0 {
+		maxDuration = cfg.MaxDuration
 	}
 	return maxTurns, maxModelCalls, maxDuration
 }

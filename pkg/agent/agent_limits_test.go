@@ -432,7 +432,7 @@ func TestStart_LimitCeilingsClampStoredOverCeiling(t *testing.T) {
 }
 
 func TestEffectiveLimitsFromConfig_NormalizesUnlimitedDuration(t *testing.T) {
-	for _, raw := range []string{"", "0", "0s", "-5m", "bogus"} {
+	for _, raw := range []string{"", "0", "0s", "-5m", "bogus", " 5m", "5m ", "5m\t", "   "} {
 		_, _, dur := effectiveLimitsFromConfig(&api.ScionConfig{MaxDuration: raw})
 		if dur != "" {
 			t.Errorf("MaxDuration=%q: got %q, want empty", raw, dur)

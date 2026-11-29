@@ -624,6 +624,8 @@ func TestAgentLimits_CreateFailFastAllLimits(t *testing.T) {
 		{"duration leading whitespace", map[string]interface{}{"max_duration": " 5m"}, "max_duration"},
 		{"duration trailing whitespace", map[string]interface{}{"max_duration": "5m "}, "max_duration"},
 		{"duration tab padded", map[string]interface{}{"max_duration": "1h\t"}, "max_duration"},
+		{"duration whitespace only", map[string]interface{}{"max_duration": "   "}, "max_duration"},
+		{"duration zero seconds", map[string]interface{}{"max_duration": "0s"}, "max_duration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", map[string]interface{}{
@@ -695,6 +697,9 @@ func TestAgentLimits_ProjectSettingsPutCeilingsAndUnlimitedAudit(t *testing.T) {
 		{"duration leading whitespace", `{"defaultMaxDuration":" 5m"}`, projectSettingsFieldMaxDuration},
 		{"duration trailing whitespace", `{"defaultMaxDuration":"5m "}`, projectSettingsFieldMaxDuration},
 		{"duration tab padded", `{"defaultMaxDuration":"1h\t"}`, projectSettingsFieldMaxDuration},
+		{"duration whitespace only", `{"defaultMaxDuration":"   "}`, projectSettingsFieldMaxDuration},
+		{"duration negative", `{"defaultMaxDuration":"-5m"}`, projectSettingsFieldMaxDuration},
+		{"duration zero seconds", `{"defaultMaxDuration":"0s"}`, projectSettingsFieldMaxDuration},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := putSettings(tc.body)
@@ -786,6 +791,8 @@ func TestAgentLimits_AgentPatchCeilings(t *testing.T) {
 		{"duration leading whitespace", map[string]interface{}{"max_duration": " 5m"}, "max_duration"},
 		{"duration trailing whitespace", map[string]interface{}{"max_duration": "5m "}, "max_duration"},
 		{"duration tab padded", map[string]interface{}{"max_duration": "1h\t"}, "max_duration"},
+		{"duration whitespace only", map[string]interface{}{"max_duration": "   "}, "max_duration"},
+		{"duration zero seconds", map[string]interface{}{"max_duration": "0s"}, "max_duration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+agentID, map[string]interface{}{

@@ -637,7 +637,9 @@ func TestAgentEditGoldens(t *testing.T) {
 		{name: "unlimited", unlimitedBroker: true, applied: []string{"config.max_duration", "config.max_turns"}, notWarned: []string{"config.max_duration", "config.max_turns"}, check: func(t *testing.T, inline *api.ScionConfig) {
 			assert.Equal(t, api.IntPtr(0), inline.MaxTurns)
 			assert.Equal(t, "0", inline.MaxDuration)
-			assert.Zero(t, inline.ParseMaxDuration(), `"0" is no duration limit`)
+			dur, err := inline.ParseMaxDuration()
+			require.NoError(t, err)
+			assert.Zero(t, dur, `"0" is no duration limit`)
 		}},
 		{name: "typed", applied: []string{"config.max_duration", "config.max_turns", "config.model"}, check: func(t *testing.T, inline *api.ScionConfig) {
 			assert.Equal(t, "claude-sonnet", inline.Model)

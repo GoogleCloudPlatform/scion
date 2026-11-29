@@ -478,20 +478,50 @@ func TestValidateServices(t *testing.T) {
 
 func TestParseDuration(t *testing.T) {
 	tests := []struct {
-		input string
-		want  time.Duration
+		name    string
+		input   string
+		want    time.Duration
+		wantErr bool
 	}{
-		{"2h", 2 * time.Hour},
-		{"30m", 30 * time.Minute},
-		{"1h30m", 90 * time.Minute},
-		{"", 0},
-		{"invalid", 0},
-		{"abc123", 0},
+		{name: "empty unset", input: "", want: 0},
+		{name: "zero bare", input: "0", want: 0},
+		{name: "zero seconds", input: "0s", want: 0},
+		{name: "zero composite", input: "0h0m0s", want: 0},
+		{name: "hours", input: "2h", want: 2 * time.Hour},
+		{name: "minutes", input: "30m", want: 30 * time.Minute},
+		{name: "composite", input: "1h30m", want: 90 * time.Minute},
+		{name: "milliseconds", input: "500ms", want: 500 * time.Millisecond},
+		{name: "negative minutes", input: "-5m", wantErr: true},
+		{name: "negative seconds", input: "-1s", wantErr: true},
+		{name: "leading space", input: " 10m", wantErr: true},
+		{name: "trailing space", input: "10m ", wantErr: true},
+		{name: "both spaces", input: " 10m ", wantErr: true},
+		{name: "trailing tab", input: "10m\t", wantErr: true},
+		{name: "leading newline", input: "\n10m", wantErr: true},
+		{name: "padded zero", input: " 0", wantErr: true},
+		{name: "whitespace only spaces", input: "   ", wantErr: true},
+		{name: "whitespace only tab", input: "\t", wantErr: true},
+		{name: "invalid word", input: "invalid", wantErr: true},
+		{name: "invalid alnum", input: "abc123", wantErr: true},
+		{name: "missing unit", input: "10", wantErr: true},
+		{name: "unsupported unit", input: "1d", wantErr: true},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got := ParseDuration(tt.input)
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseDuration(tt.input)
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("ParseDuration(%q) = (%v, nil), want error", tt.input, got)
+				}
+				if got != 0 {
+					t.Errorf("ParseDuration(%q) duration = %v on error, want 0", tt.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseDuration(%q) unexpected error: %v", tt.input, err)
+			}
 			if got != tt.want {
 				t.Errorf("ParseDuration(%q) = %v, want %v", tt.input, got, tt.want)
 			}
@@ -504,21 +534,42 @@ func TestScionConfig_ParseMaxDuration(t *testing.T) {
 		name        string
 		maxDuration string
 		want        time.Duration
+		wantErr     bool
 	}{
-		{"2 hours", "2h", 2 * time.Hour},
-		{"30 minutes", "30m", 30 * time.Minute},
-		{"empty", "", 0},
-		{"invalid", "not-a-duration", 0},
+		{"2 hours", "2h", 2 * time.Hour, false},
+		{"30 minutes", "30m", 30 * time.Minute, false},
+		{"empty", "", 0, false},
+		{"zero", "0", 0, false},
+		{"zero seconds", "0s", 0, false},
+		{"negative", "-5m", 0, true},
+		{"leading space", " 5m", 0, true},
+		{"trailing space", "5m ", 0, true},
+		{"whitespace only", "   ", 0, true},
+		{"invalid", "not-a-duration", 0, true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &ScionConfig{MaxDuration: tt.maxDuration}
-			got := c.ParseMaxDuration()
+			got, err := c.ParseMaxDuration()
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("ParseMaxDuration() = (%v, nil), want error", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseMaxDuration() unexpected error: %v", err)
+			}
 			if got != tt.want {
 				t.Errorf("ParseMaxDuration() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+
+	var nilCfg *ScionConfig
+	if got, err := nilCfg.ParseMaxDuration(); err != nil || got != 0 {
+		t.Errorf("(*ScionConfig)(nil).ParseMaxDuration() = (%v, %v), want (0, nil)", got, err)
 	}
 }
 
