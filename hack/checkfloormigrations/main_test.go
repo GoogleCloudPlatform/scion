@@ -1,0 +1,365 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// baseSchema mirrors the layout of the generated pkg/ent/migrate/schema.go.
+const baseSchema = `package migrate
+
+var (
+	AgentsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "name", Type: field.TypeString},
+		{Name: "mode", Type: field.TypeEnum, Enums: []string{"none", "project"}, Default: "project"},
+		{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+	}
+	AgentsTable = &schema.Table{
+		Name:       "agents",
+		Columns:    AgentsColumns,
+		PrimaryKey: []*schema.Column{AgentsColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "agents_projects_agents",
+				Columns:    []*schema.Column{AgentsColumns[3]},
+				RefColumns: []*schema.Column{ProjectsColumns[0]},
+				OnDelete:   schema.SetNull,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				Name:    "agent_name",
+				Unique:  true,
+				Columns: []*schema.Column{AgentsColumns[1]},
+			},
+			{
+				Name:    "agent_mode",
+				Unique:  false,
+				Columns: []*schema.Column{AgentsColumns[2]},
+			},
+		},
+	}
+	ProjectsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+	}
+	ProjectsTable = &schema.Table{
+		Name:       "projects",
+		Columns:    ProjectsColumns,
+		PrimaryKey: []*schema.Column{ProjectsColumns[0]},
+	}
+)
+
+func init() {
+	AgentsTable.ForeignKeys[0].RefTable = ProjectsTable
+	AgentsTable.Annotation = &entsql.Annotation{}
+	AgentsTable.Annotation.Checks = map[string]string{
+		"agents_name_check": "(name <> '')",
+	}
+}
+`
+
+func classify(t *testing.T, after string) []string {
+	t.Helper()
+	b, err := parseSchema([]byte(baseSchema))
+	if err != nil {
+		t.Fatalf("parse base: %v", err)
+	}
+	a, err := parseSchema([]byte(after))
+	if err != nil {
+		t.Fatalf("parse after: %v", err)
+	}
+	return diffSchema(b, a)
+}
+
+func edit(t *testing.T, old, new string) string {
+	t.Helper()
+	if !strings.Contains(baseSchema, old) {
+		t.Fatalf("fixture lacks %q", old)
+	}
+	return strings.Replace(baseSchema, old, new, 1)
+}
+
+func TestDiffSchema(t *testing.T) {
+	cases := []struct {
+		name  string
+		after string
+		want  []string // nil: safe
+	}{
+		{"identical", baseSchema, nil},
+		{
+			"new defaulted column appended",
+			edit(t, `{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+	}`, `{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "count", Type: field.TypeInt, Default: 0},
+	}`),
+			nil,
+		},
+		{
+			"new NOT NULL column without a default",
+			edit(t, `{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+	}`, `{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "owner", Type: field.TypeString},
+	}`),
+			[]string{"column added NOT NULL without a default: agents.owner"},
+		},
+		{
+			"column made nullable (loosened)",
+			edit(t, `{Name: "name", Type: field.TypeString},`, `{Name: "name", Type: field.TypeString, Nullable: true},`),
+			[]string{`column changed: agents.name (Type: field.TypeString -> Nullable: true, Type: field.TypeString)`},
+		},
+		{
+			"enum value added",
+			edit(t, `[]string{"none", "project"}`, `[]string{"none", "project", "hub"}`),
+			nil,
+		},
+		{
+			"enum value renamed",
+			edit(t, `[]string{"none", "project"}`, `[]string{"none", "proj"}`),
+			[]string{`column changed: agents.mode (Default: "project", Enums: []string{"none", "project"}, Type: field.TypeEnum -> Default: "project", Enums: []string{"none", "proj"}, Type: field.TypeEnum)`},
+		},
+		{
+			"enum value added with a default change",
+			edit(t, `Enums: []string{"none", "project"}, Default: "project"`, `Enums: []string{"none", "project", "hub"}, Default: "hub"`),
+			[]string{`column changed: agents.mode (Default: "project", Enums: []string{"none", "project"}, Type: field.TypeEnum -> Default: "hub", Enums: []string{"none", "project", "hub"}, Type: field.TypeEnum)`},
+		},
+		{
+			"table removed",
+			edit(t, `	ProjectsTable = &schema.Table{
+		Name:       "projects",`, `	ProjectsTable = &schema.Table{
+		Name:       "projects_v2",`),
+			// The foreign key's target table name changes with it.
+			[]string{"foreign key changed: agents.agents_projects_agents", "table removed: projects"},
+		},
+		{
+			"new table",
+			edit(t, `)
+
+func init()`, `	EventsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+	}
+	EventsTable = &schema.Table{
+		Name:       "events",
+		Columns:    EventsColumns,
+		PrimaryKey: []*schema.Column{EventsColumns[0]},
+	}
+)
+
+func init()`),
+			nil,
+		},
+		{
+			"non-unique index added, changed and removed",
+			edit(t, `Name:    "agent_mode",
+				Unique:  false,
+				Columns: []*schema.Column{AgentsColumns[2]},`, `Name:    "agent_mode_v2",
+				Unique:  false,
+				Columns: []*schema.Column{AgentsColumns[2], AgentsColumns[1]},`),
+			nil,
+		},
+		{
+			"unique index removed and added under a new name",
+			edit(t, `Name:    "agent_name",`, `Name:    "agent_name_v2",`),
+			[]string{"unique index removed: agents.agent_name", "unique index added on existing table: agents.agent_name_v2"},
+		},
+		{
+			"index made unique",
+			edit(t, `Name:    "agent_mode",
+				Unique:  false,`, `Name:    "agent_mode",
+				Unique:  true,`),
+			[]string{"unique index changed: agents.agent_mode"},
+		},
+		{
+			"foreign key on-delete changed",
+			edit(t, `OnDelete:   schema.SetNull,`, `OnDelete:   schema.Cascade,`),
+			[]string{"foreign key changed: agents.agents_projects_agents"},
+		},
+		{
+			"foreign key retargeted in init",
+			edit(t, `AgentsTable.ForeignKeys[0].RefTable = ProjectsTable`, `AgentsTable.ForeignKeys[0].RefTable = AgentsTable`),
+			[]string{"foreign key changed: agents.agents_projects_agents"},
+		},
+		{
+			"CHECK removed",
+			edit(t, `		"agents_name_check": "(name <> '')",
+`, ``),
+			[]string{"CHECK removed: agents.agents_name_check"},
+		},
+		{
+			"CHECK added",
+			edit(t, `		"agents_name_check": "(name <> '')",
+`, `		"agents_name_check": "(name <> '')",
+		"agents_mode_check": "(mode <> 'none')",
+`),
+			[]string{"CHECK added on existing table: agents.agents_mode_check"},
+		},
+		{
+			"primary key changed",
+			edit(t, `PrimaryKey: []*schema.Column{AgentsColumns[0]},`, `PrimaryKey: []*schema.Column{AgentsColumns[0], AgentsColumns[1]},`),
+			[]string{"primary key changed: agents (id -> id,name)"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classify(t, tc.after)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Generated code renumbers XColumns[i] references when a column is inserted;
+// indexes and foreign keys are matched by resolved column name, not position.
+func TestInsertedColumnRenumbered(t *testing.T) {
+	after := edit(t, `{Name: "id", Type: field.TypeUUID},
+		{Name: "name"`, `{Name: "id", Type: field.TypeUUID},
+		{Name: "nick", Type: field.TypeString, Nullable: true},
+		{Name: "name"`)
+	after = strings.NewReplacer(
+		"AgentsColumns[1]}", "AgentsColumns[2]}",
+		"AgentsColumns[2]}", "AgentsColumns[3]}",
+		"AgentsColumns[3]}", "AgentsColumns[4]}",
+	).Replace(after)
+	if got := classify(t, after); got != nil {
+		t.Errorf("got %q, want nothing destructive", got)
+	}
+}
+
+func TestColumnRemoved(t *testing.T) {
+	after := edit(t, `		{Name: "name", Type: field.TypeString},
+`, ``)
+	// Generated code would renumber the references; mimic it.
+	after = strings.NewReplacer(
+		"AgentsColumns[1]}", "AgentsColumns[0]}",
+		"AgentsColumns[2]}", "AgentsColumns[1]}",
+		"AgentsColumns[3]}", "AgentsColumns[2]}",
+	).Replace(after)
+	got := classify(t, after)
+	want := []string{"column removed: agents.name", "unique index changed: agents.agent_name"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestParseErrorsFailClosed(t *testing.T) {
+	for name, src := range map[string]string{
+		"syntax":           "package migrate\nvar (",
+		"unknown columns":  strings.Replace(baseSchema, "Columns:    AgentsColumns,", "Columns:    MissingColumns,", 1),
+		"bad column index": strings.Replace(baseSchema, "AgentsColumns[3]}", "AgentsColumns[9]}", 1),
+		"column without name": strings.Replace(baseSchema, `{Name: "id", Type: field.TypeUUID},
+		{Name: "name"`, `{Type: field.TypeUUID},
+		{Name: "name"`, 1),
+	} {
+		if _, err := parseSchema([]byte(src)); err == nil {
+			t.Errorf("%s: parseSchema succeeded, want an error", name)
+		}
+	}
+}
+
+func TestParseRealSchema(t *testing.T) {
+	root := filepath.Join("..", "..")
+	src, err := os.ReadFile(filepath.Join(root, schemaPath))
+	if err != nil {
+		t.Skipf("no generated schema: %v", err)
+	}
+	m, err := parseSchema(src)
+	if err != nil {
+		t.Fatalf("parse %s: %v", schemaPath, err)
+	}
+	if len(m) < 50 {
+		t.Fatalf("parsed only %d tables", len(m))
+	}
+	if got := diffSchema(m, m); got != nil {
+		t.Fatalf("self-diff not empty: %q", got)
+	}
+}
+
+func TestHandWritten(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(path, content string) {
+		t.Helper()
+		full := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write("pkg/ent/entc/client.go", "package entc\n// keep\n")
+	write("pkg/ent/entc/migrate_old.go", "package entc\n")
+	write("pkg/ent/entc/old_drop.go", "package entc\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	base := git("rev-parse", "HEAD")
+
+	write("pkg/ent/entc/migrate_new.go", "package entc\n")
+	write("pkg/ent/entc/migrate_new_test.go", "package entc\n")
+	write("pkg/ent/entc/old_drop.go", "package entc\n// changed\n")
+	write("pkg/ent/entc/client.go", "package entc\n// keep\n// DROP TABLE legacy\n")
+	if err := os.Remove(filepath.Join(dir, "pkg/ent/entc/migrate_old.go")); err != nil {
+		t.Fatal(err)
+	}
+	write("pkg/ent/entc/fk_reconcile.go", "package entc\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "head")
+
+	wd, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(wd) }()
+	got, err := handWritten(base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"drop logic changed in pkg/ent/entc/client.go",
+		"hand-written migration added: pkg/ent/entc/migrate_new.go",
+		"hand-written migration modified: pkg/ent/entc/old_drop.go",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+
+	// A missing schema.go at both revisions is not an error and not destructive.
+	findings, err := check(base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != len(want) {
+		t.Errorf("check: got %q", findings)
+	}
+}

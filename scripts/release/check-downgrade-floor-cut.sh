@@ -21,6 +21,12 @@
 # refuse to tag (check-downgrade-floor.sh); an earlier floor lets a nightly
 # without the migration through as a downgrade target.
 #
+# When the floor is unchanged, hack/checkfloormigrations classifies the schema
+# and migration changes (ptone/scion#9981). A destructive change then needs a
+# floor no earlier than the first nightly to contain the commit, or a
+# "Downgrade-Floor: not-needed: <reason>" trailer in a commit message in the
+# checked range. Changes to what stored values mean stay invisible here.
+#
 # The cut time comes from the single daily cron in build-nightly.yml. GitHub
 # starts scheduled runs late, so a landing time within --grace-minutes after
 # the cut accepts either that day's or the next day's nightly.
@@ -42,14 +48,19 @@
 #                        (default .github/workflows/build-nightly.yml).
 #   --floor-file PATH    Default pkg/version/downgrade_floor.go.
 #   --grace-minutes N    Default 60.
+#   --classifier CMD     Migration classifier, run as CMD --base B --head H
+#                        (default: hack/checkfloormigrations, built with go).
+#   --no-migrations      Skip the migration classification.
 #   -h, --help           Show this help message.
 #
 # Before merging a pull request that changes the floor, run it locally:
 #   ./scripts/release/check-downgrade-floor-cut.sh --at <expected merge time>
 #
 # Exit status:
-#   0  The floor is unchanged, empty, or names an accepted nightly.
-#   1  The floor names the wrong nightly, or a file could not be parsed.
+#   0  The floor is unchanged with no destructive change, empty, or names an
+#      accepted nightly.
+#   1  The floor names the wrong nightly, a destructive change lacks a floor
+#      bump, or a file could not be parsed.
 #   2  Usage error.
 
 set -euo pipefail
@@ -62,9 +73,11 @@ LANDED=false
 WORKFLOW=".github/workflows/build-nightly.yml"
 FLOOR_FILE="pkg/version/downgrade_floor.go"
 GRACE_MINUTES=60
+CLASSIFIER=""
+MIGRATIONS=true
 
 usage() {
-  sed -n '16,53p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '16,63p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 emit_error() {
@@ -88,6 +101,8 @@ while [ $# -gt 0 ]; do
     --workflow) need_value "$1" $#; WORKFLOW="$2"; shift 2 ;;
     --floor-file) need_value "$1" $#; FLOOR_FILE="$2"; shift 2 ;;
     --grace-minutes) need_value "$1" $#; GRACE_MINUTES="$2"; shift 2 ;;
+    --classifier) need_value "$1" $#; CLASSIFIER="$2"; shift 2 ;;
+    --no-migrations) MIGRATIONS=false; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -214,11 +229,46 @@ fi
 HEAD_FLOOR="$(read_floor "$HEAD_REV")" || exit 1
 BASE_FLOOR="$(read_floor "$BASE_REV")" || exit 1
 
+MODE=changed
 if [ "$HEAD_FLOOR" = "$BASE_FLOOR" ]; then
-  echo "DowngradeFloor unchanged ('${HEAD_FLOOR}'); nothing to check."
-  exit 0
-fi
-if [ "$HEAD_FLOOR" = "<absent>" ] || [ -z "$HEAD_FLOOR" ]; then
+  if [ "$MIGRATIONS" = false ]; then
+    echo "DowngradeFloor unchanged ('${HEAD_FLOOR}'); migration check skipped."
+    exit 0
+  fi
+  if [ -z "$CLASSIFIER" ]; then
+    bindir="$(mktemp -d)"
+    trap 'rm -rf "$bindir"' EXIT
+    if ! (cd "$(git rev-parse --show-toplevel)" && go build -buildvcs=false -o "$bindir/checkfloormigrations" ./hack/checkfloormigrations); then
+      emit_error "Could not build hack/checkfloormigrations."
+      exit 1
+    fi
+    CLASSIFIER="$bindir/checkfloormigrations"
+  fi
+  rc=0
+  # Word splitting of CLASSIFIER is intended: it is a command with args.
+  # shellcheck disable=SC2086
+  FINDINGS="$($CLASSIFIER --base "$BASE_REV" --head "$HEAD_REV")" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "DowngradeFloor unchanged ('${HEAD_FLOOR}') and no destructive schema or migration change; nothing to check."
+    exit 0
+  fi
+  if [ "$rc" -ne 1 ]; then
+    emit_error "Migration classifier failed (exit ${rc}): ${CLASSIFIER}."
+    exit 1
+  fi
+  echo "Destructive schema or migration changes between ${BASE_REV} and ${HEAD_REV}:"
+  printf '  %s\n' "${FINDINGS//$'\n'/$'\n'  }"
+  TRAILER_RE='^Downgrade-Floor:[[:space:]]*not-needed:[[:space:]]*[^[:space:]]'
+  if git log --format=%B "${BASE_REV}..${HEAD_REV}" | grep -Eq "$TRAILER_RE"; then
+    echo "A 'Downgrade-Floor: not-needed:' trailer in ${BASE_REV}..${HEAD_REV} accepts these changes without a floor bump."
+    exit 0
+  fi
+  if [ "$HEAD_FLOOR" = "<absent>" ] || [ -z "$HEAD_FLOOR" ]; then
+    emit_error "Destructive schema or migration change, but pkg/version.DowngradeFloor is empty: set it to the first nightly that contains this commit."
+    exit 1
+  fi
+  MODE=destructive
+elif [ "$HEAD_FLOOR" = "<absent>" ] || [ -z "$HEAD_FLOOR" ]; then
   echo "DowngradeFloor removed or emptied (was '${BASE_FLOOR}'); nothing to check."
   exit 0
 fi
@@ -276,13 +326,6 @@ else
   ACCEPTED=("$TOMORROW")
 fi
 
-for d in "${ACCEPTED[@]}"; do
-  if [ "$FLOOR_DATE" = "$d" ]; then
-    echo "DowngradeFloor check passed: '${HEAD_FLOOR}' is the first nightly to contain a commit landing at ${AT} (cut ${CUT_HHMM} UTC, grace ${GRACE_MINUTES} min)."
-    exit 0
-  fi
-done
-
 WANT=""
 for d in "${ACCEPTED[@]}"; do
   WANT="${WANT:+${WANT} or }nightly-${d}"
@@ -292,6 +335,26 @@ if [ "$LANDED" = true ]; then
 else
   WHEN="landing now (${AT})"
 fi
+
+if [ "$MODE" = destructive ]; then
+  # An unchanged floor already covers the commit when it names a nightly at or
+  # after the first one to contain it (e.g. an earlier commit the same day
+  # bumped it).
+  if [[ ! "$FLOOR_DATE" < "${ACCEPTED[0]}" ]]; then
+    echo "DowngradeFloor check passed: the unchanged floor '${HEAD_FLOOR}' already covers a commit ${WHEN} (cut ${CUT_HHMM} UTC)."
+    exit 0
+  fi
+  emit_error "Destructive schema or migration change ${WHEN}, but pkg/version.DowngradeFloor is still '${HEAD_FLOOR}' ($(format_date "$FLOOR_DATE")): bump it to ${WANT} (cut ${CUT_HHMM} UTC), or add a 'Downgrade-Floor: not-needed: <reason>' trailer if older binaries can ignore the change."
+  exit 1
+fi
+
+for d in "${ACCEPTED[@]}"; do
+  if [ "$FLOOR_DATE" = "$d" ]; then
+    echo "DowngradeFloor check passed: '${HEAD_FLOOR}' is the first nightly to contain a commit landing at ${AT} (cut ${CUT_HHMM} UTC, grace ${GRACE_MINUTES} min)."
+    exit 0
+  fi
+done
+
 if [[ "$FLOOR_DATE" > "${ACCEPTED[${#ACCEPTED[@]}-1]}" ]]; then
   emit_error "pkg/version.DowngradeFloor '${HEAD_FLOOR}' ($(format_date "$FLOOR_DATE")) is later than the first nightly to contain this commit, ${WHEN} (cut ${CUT_HHMM} UTC): set it to ${WANT}. Otherwise that nightly refuses to tag."
 else
