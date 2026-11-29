@@ -1820,3 +1820,240 @@ func TestNormalize_EnvelopeAttributeBoundsAllFamilies(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalize_PullRequestRefEscaping(t *testing.T) {
+	baseNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	ts := baseNow.Add(-time.Minute).Format(time.RFC3339)
+
+	makePRPayload := func(event, baseRef, headRef string, extraAttrs map[string]any) []byte {
+		prObj := map[string]any{
+			"number":     42,
+			"title":      "PR ref escaping test",
+			"state":      "open",
+			"draft":      false,
+			"merged":     false,
+			"created_at": ts,
+			"updated_at": ts,
+			"user":       map[string]any{"login": "alice", "id": 3, "type": "User"},
+			"base":       map[string]any{"ref": baseRef, "sha": strings.Repeat("0", 40)},
+			"head": map[string]any{
+				"ref":  headRef,
+				"sha":  strings.Repeat("a", 40),
+				"repo": map[string]any{"full_name": "octo-org/octo-repo"},
+			},
+		}
+		for k, v := range extraAttrs {
+			prObj[k] = v
+		}
+		root := map[string]any{
+			"action":       "opened",
+			"number":       42,
+			"pull_request": prObj,
+			"repository":   map[string]any{"id": 1, "name": "octo-repo", "full_name": "octo-org/octo-repo", "default_branch": "main"},
+			"sender":       map[string]any{"login": "alice", "id": 3, "type": "User"},
+			"installation": map[string]any{"id": 10},
+		}
+		switch event {
+		case EventPullRequestReview:
+			root["action"] = "submitted"
+			root["review"] = map[string]any{"id": 7, "state": "approved", "submitted_at": ts}
+		case EventPullRequestReviewComment:
+			root["action"] = "created"
+			root["comment"] = map[string]any{"id": 8, "body": "note", "path": "a.go", "created_at": ts}
+		}
+		raw, err := json.Marshal(root)
+		require.NoError(t, err)
+		return raw
+	}
+
+	t.Run("printable_refs_with_slashes_and_special_chars_unchanged", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			baseRef string
+			headRef string
+		}{
+			{"plain", "main", "feat/widget"},
+			{"nested_slashes_and_symbols", "release/v1.2+rc-1_final", "users/alice/fix@123~1:test"},
+			{"printable_unicode", "main/日本語", "feat/café-🚀"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				res, err := Normalize(EventPullRequest, "d-norm-"+tc.name, makePRPayload(EventPullRequest, tc.baseRef, tc.headRef, nil), Options{ReceivedAt: baseNow})
+				require.NoError(t, err)
+				assert.True(t, res.Handled)
+				assert.Equal(t, tc.baseRef, res.Attributes["base_ref"])
+				assert.Equal(t, tc.headRef, res.Attributes["head_ref"])
+				assert.NotContains(t, res.Attributes, "base_ref_escaped")
+				assert.NotContains(t, res.Attributes, "head_ref_escaped")
+			})
+		}
+	})
+
+	t.Run("non_printable_unicode_and_backslashes_escaped_per_field", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			baseRef     string
+			headRef     string
+			wantBase    string
+			wantBaseEsc bool
+			wantHead    string
+			wantHeadEsc bool
+		}{
+			{
+				name:        "head_zwsp_only",
+				baseRef:     "main",
+				headRef:     "feat/main\u200b",
+				wantBase:    "main",
+				wantBaseEsc: false,
+				wantHead:    `feat/main\u{200b}`,
+				wantHeadEsc: true,
+			},
+			{
+				name:        "base_bidi_only",
+				baseRef:     "release/\u202emain",
+				headRef:     "feat/clean",
+				wantBase:    `release/\u{202e}main`,
+				wantBaseEsc: true,
+				wantHead:    "feat/clean",
+				wantHeadEsc: false,
+			},
+			{
+				name:        "both_zwj_and_c1_control",
+				baseRef:     "base/a\u0090b",
+				headRef:     "feat/👨\u200d👩",
+				wantBase:    `base/a\u{0090}b`,
+				wantBaseEsc: true,
+				wantHead:    `feat/👨\u{200d}👩`,
+				wantHeadEsc: true,
+			},
+			{
+				name:        "escape_character_backslash_doubled",
+				baseRef:     `base\branch`,
+				headRef:     `feat/a\b\\c`,
+				wantBase:    `base\\branch`,
+				wantBaseEsc: true,
+				wantHead:    `feat/a\\b\\\\c`,
+				wantHeadEsc: true,
+			},
+			{
+				name:        "ascii_control_escaped_without_rejection",
+				baseRef:     "main\x00",
+				headRef:     "feat/line\nbreak",
+				wantBase:    `main\u{0000}`,
+				wantBaseEsc: true,
+				wantHead:    `feat/line\u{000a}break`,
+				wantHeadEsc: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, ev := range []string{EventPullRequest, EventPullRequestReview, EventPullRequestReviewComment} {
+					res, err := Normalize(ev, "d-"+tc.name+"-"+ev, makePRPayload(ev, tc.baseRef, tc.headRef, nil), Options{ReceivedAt: baseNow})
+					require.NoError(t, err, "event=%s", ev)
+					assert.True(t, res.Handled)
+					assert.Equal(t, tc.wantBase, res.Attributes["base_ref"])
+					assert.Equal(t, tc.wantHead, res.Attributes["head_ref"])
+					assert.True(t, allPrintable(res.Attributes["base_ref"]))
+					assert.True(t, allPrintable(res.Attributes["head_ref"]))
+					if tc.wantBaseEsc {
+						assert.Equal(t, "true", res.Attributes["base_ref_escaped"])
+					} else {
+						assert.NotContains(t, res.Attributes, "base_ref_escaped")
+					}
+					if tc.wantHeadEsc {
+						assert.Equal(t, "true", res.Attributes["head_ref_escaped"])
+					} else {
+						assert.NotContains(t, res.Attributes, "head_ref_escaped")
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("injectivity_distinct_refs_never_collide", func(t *testing.T) {
+		refs := []string{
+			"main",
+			"main\u200b",
+			`main\u{200b}`,
+			`main\\u{200b}`,
+			"feat/a\u202eb",
+			`feat/a\u{202e}b`,
+			`feat/a\b`,
+			`feat/a\\b`,
+		}
+		seenHead := make(map[string]string, len(refs))
+		seenBase := make(map[string]string, len(refs))
+		for i, r := range refs {
+			res, err := Normalize(EventPullRequest, fmt.Sprintf("d-inj-%d", i), makePRPayload(EventPullRequest, r, r, nil), Options{ReceivedAt: baseNow})
+			require.NoError(t, err)
+			gotHead := res.Attributes["head_ref"]
+			gotBase := res.Attributes["base_ref"]
+			assert.Equal(t, gotHead, gotBase)
+			if prev, dup := seenHead[gotHead]; dup {
+				t.Fatalf("head_ref collision: %q and %q both mapped to %q", prev, r, gotHead)
+			}
+			seenHead[gotHead] = r
+			if prev, dup := seenBase[gotBase]; dup {
+				t.Fatalf("base_ref collision: %q and %q both mapped to %q", prev, r, gotBase)
+			}
+			seenBase[gotBase] = r
+		}
+	})
+
+	t.Run("escaped_flags_are_protected_under_attributes_ceiling", func(t *testing.T) {
+		// Pin that head_ref_escaped and base_ref_escaped are in the protected set:
+		// with no unprotected keys present and protected keys exceeding the ceiling
+		// by less than the encoded size of either flag, enforceAttributesCeiling
+		// must fail closed with ErrAttributesCeilingExceeded instead of deleting
+		// either flag to fit under the limit.
+		for _, flag := range []string{"head_ref_escaped", "base_ref_escaped"} {
+			t.Run(flag, func(t *testing.T) {
+				attrs := map[string]string{
+					"provider": "github",
+					"head_ref": strings.Repeat("a", DefaultMaxAttributesBytes-60),
+					flag:       "true",
+				}
+				// Ensure encoded JSON exceeds DefaultMaxAttributesBytes by only a few
+				// bytes so deleting the ~25-byte flag entry would otherwise bring it
+				// under the ceiling.
+				for {
+					enc, err := encodeCompactJSON(attrs)
+					require.NoError(t, err)
+					if len(enc) > DefaultMaxAttributesBytes {
+						require.Less(t, len(enc)-DefaultMaxAttributesBytes, len(flag)+len(`"":"true",`))
+						break
+					}
+					attrs["head_ref"] += "a"
+				}
+				err := enforceAttributesCeiling(attrs, DefaultMaxAttributesBytes)
+				require.ErrorIs(t, err, ErrAttributesCeilingExceeded)
+				assert.Equal(t, "true", attrs[flag])
+			})
+		}
+	})
+
+	t.Run("escaped_ref_growth_exceeding_ceiling_fails_while_printable_4_5kib_accepted", func(t *testing.T) {
+		// 900 ZWSP runes (2.7 KiB raw) expand to 7.2 KiB escaped (plus JSON
+		// backslash escaping -> >8 KiB) and fail with ErrAttributesCeilingExceeded.
+		zwspOverflow := "feat/" + strings.Repeat("\u200b", 900)
+		_, err := Normalize(EventPullRequest, "d-zwsp-overflow", makePRPayload(EventPullRequest, "main", zwspOverflow, nil), Options{ReceivedAt: baseNow})
+		require.ErrorIs(t, err, ErrAttributesCeilingExceeded)
+
+		// Same check for base_ref.
+		_, err = Normalize(EventPullRequest, "d-base-zwsp-overflow", makePRPayload(EventPullRequest, zwspOverflow, "feat/ok", nil), Options{ReceivedAt: baseNow})
+		require.ErrorIs(t, err, ErrAttributesCeilingExceeded)
+
+		// A shorter escaped ref that fits under the ceiling is accepted.
+		zwspOK := "feat/" + strings.Repeat("\u200b", 200)
+		resShort, err := Normalize(EventPullRequest, "d-zwsp-ok", makePRPayload(EventPullRequest, "main", zwspOK, nil), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, "true", resShort.Attributes["head_ref_escaped"])
+
+		// A 4.5 KiB printable ref is still accepted without truncation.
+		printable4500 := "feat/" + strings.Repeat("a", 4500)
+		resPrint, err := Normalize(EventPullRequest, "d-print-4500", makePRPayload(EventPullRequest, "main", printable4500, nil), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, printable4500, resPrint.Attributes["head_ref"])
+		assert.NotContains(t, resPrint.Attributes, "head_ref_escaped")
+	})
+}

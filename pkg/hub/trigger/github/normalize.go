@@ -1009,9 +1009,17 @@ func populatePRCommon(
 	if state := optCleanString(prMap, "state"); state != "" {
 		attrs["state"] = state
 	}
-	attrs["base_ref"] = cleanUTF8(baseRef)
+	escapedBaseRef, baseRefEscaped := escapeNonPrintableRef(cleanUTF8(baseRef))
+	attrs["base_ref"] = escapedBaseRef
+	if baseRefEscaped {
+		attrs["base_ref_escaped"] = "true"
+	}
 	attrs["base_sha"] = cleanUTF8(baseSHA)
-	attrs["head_ref"] = cleanUTF8(headRef)
+	escapedHeadRef, headRefEscaped := escapeNonPrintableRef(cleanUTF8(headRef))
+	attrs["head_ref"] = escapedHeadRef
+	if headRefEscaped {
+		attrs["head_ref_escaped"] = "true"
+	}
 	attrs["head_sha"] = cleanUTF8(headSHA)
 	attrs["head_repo"] = headRepo
 	attrs["is_fork"] = strconv.FormatBool(isFork)
@@ -1168,7 +1176,7 @@ func enforceAttributesCeiling(attrs map[string]string, maxBytes int) error {
 		"state": true, "mergeable_state": true, "head_repo": true, "enriched": true,
 		"stale": true, "payload_truncated": true, "lists_truncated": true,
 		"mention_detection": true, "mention": true, "command": true,
-		"head_ref": true, "head_sha": true, "base_ref": true, "base_sha": true,
+		"head_ref": true, "head_ref_escaped": true, "head_sha": true, "base_ref": true, "base_ref_escaped": true, "base_sha": true,
 		"ref": true, "ref_truncated": true, "ref_escaped": true, "before": true, "after": true, "is_default_branch": true,
 		"forced": true, "created": true, "deleted": true, "commit_count": true,
 		"comment_id": true, "review_id": true, "line": true, "path": true,

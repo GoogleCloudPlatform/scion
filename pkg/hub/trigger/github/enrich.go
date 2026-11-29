@@ -121,9 +121,19 @@ func ApplyPullRequestEnrichment(
 		"draft",
 		"merged",
 	}
-	attrs["base_ref"] = cleanUTF8(baseRef)
+	escapedBaseRef, baseRefEscaped := escapeNonPrintableRef(cleanUTF8(baseRef))
+	attrs["base_ref"] = escapedBaseRef
+	if baseRefEscaped {
+		attrs["base_ref_escaped"] = "true"
+		fetchedKeys = append(fetchedKeys, "base_ref_escaped")
+	}
 	attrs["base_sha"] = cleanUTF8(baseSHA)
-	attrs["head_ref"] = cleanUTF8(headRef)
+	escapedHeadRef, headRefEscaped := escapeNonPrintableRef(cleanUTF8(headRef))
+	attrs["head_ref"] = escapedHeadRef
+	if headRefEscaped {
+		attrs["head_ref_escaped"] = "true"
+		fetchedKeys = append(fetchedKeys, "head_ref_escaped")
+	}
 	attrs["head_sha"] = cleanUTF8(headSHA)
 	attrs["head_repo"] = headRepo
 	attrs["is_fork"] = strconv.FormatBool(isFork)

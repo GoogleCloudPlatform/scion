@@ -271,3 +271,133 @@ func TestApplyPullRequestEnrichment_Ceilings(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyPullRequestEnrichment_RefEscaping(t *testing.T) {
+	baseAttrs := map[string]string{
+		"provider":        "github",
+		"repo":            "octo-org/octo-repo",
+		"event":           "issue_comment",
+		"action":          "created",
+		"is_pull_request": "true",
+		"number":          "42",
+	}
+
+	t.Run("escapes_non_printable_unicode_and_backslashes_per_field", func(t *testing.T) {
+		prJSON := []byte(`{
+			"state": "open",
+			"draft": false,
+			"merged": false,
+			"base": {"ref": "release/v1\u202e", "sha": "base111"},
+			"head": {"ref": "feat/a\\b\u200b", "sha": "head222", "repo": {"full_name": "octo-org/octo-repo"}}
+		}`)
+		attrs, lists, err := ApplyPullRequestEnrichment(baseAttrs, nil, prJSON)
+		if err != nil {
+			t.Fatalf("ApplyPullRequestEnrichment: %v", err)
+		}
+		if got, want := attrs["base_ref"], `release/v1\u{202e}`; got != want {
+			t.Errorf("base_ref = %q, want %q", got, want)
+		}
+		if attrs["base_ref_escaped"] != "true" {
+			t.Errorf("base_ref_escaped = %q, want true", attrs["base_ref_escaped"])
+		}
+		if got, want := attrs["head_ref"], `feat/a\\b\u{200b}`; got != want {
+			t.Errorf("head_ref = %q, want %q", got, want)
+		}
+		if attrs["head_ref_escaped"] != "true" {
+			t.Errorf("head_ref_escaped = %q, want true", attrs["head_ref_escaped"])
+		}
+		enrichedSet := make(map[string]bool, len(lists[ListEnriched]))
+		for _, k := range lists[ListEnriched] {
+			enrichedSet[k] = true
+		}
+		for _, wantKey := range []string{"base_ref_escaped", "head_ref_escaped"} {
+			if !enrichedSet[wantKey] {
+				t.Errorf("lists.enriched missing %q: %v", wantKey, lists[ListEnriched])
+			}
+		}
+	})
+
+	t.Run("injectivity_distinct_refs_never_collide", func(t *testing.T) {
+		prZWSP := []byte(`{
+			"state": "open", "draft": false, "merged": false,
+			"base": {"ref": "main", "sha": "b1"},
+			"head": {"ref": "main\u200b", "sha": "h1", "repo": {"full_name": "octo-org/octo-repo"}}
+		}`)
+		prLiteral := []byte(`{
+			"state": "open", "draft": false, "merged": false,
+			"base": {"ref": "main", "sha": "b1"},
+			"head": {"ref": "main\\u{200b}", "sha": "h1", "repo": {"full_name": "octo-org/octo-repo"}}
+		}`)
+		attrsZWSP, _, err := ApplyPullRequestEnrichment(baseAttrs, nil, prZWSP)
+		if err != nil {
+			t.Fatalf("ApplyPullRequestEnrichment(zwsp): %v", err)
+		}
+		attrsLit, _, err := ApplyPullRequestEnrichment(baseAttrs, nil, prLiteral)
+		if err != nil {
+			t.Fatalf("ApplyPullRequestEnrichment(literal): %v", err)
+		}
+		if attrsZWSP["head_ref"] == attrsLit["head_ref"] {
+			t.Fatalf("head_ref collision: both mapped to %q", attrsZWSP["head_ref"])
+		}
+		if attrsZWSP["head_ref"] != `main\u{200b}` || attrsLit["head_ref"] != `main\\u{200b}` {
+			t.Errorf("unexpected escaped values: zwsp=%q literal=%q", attrsZWSP["head_ref"], attrsLit["head_ref"])
+		}
+		if _, has := attrsZWSP["base_ref_escaped"]; has {
+			t.Errorf("printable base_ref must not set base_ref_escaped")
+		}
+	})
+
+	t.Run("printable_refs_with_slashes_and_special_chars_unchanged", func(t *testing.T) {
+		prJSON := []byte(`{
+			"state": "open", "draft": false, "merged": false,
+			"base": {"ref": "release/v1.2+rc-1_final", "sha": "b1"},
+			"head": {"ref": "users/alice/café-🚀", "sha": "h1", "repo": {"full_name": "octo-org/octo-repo"}}
+		}`)
+		attrs, _, err := ApplyPullRequestEnrichment(baseAttrs, nil, prJSON)
+		if err != nil {
+			t.Fatalf("ApplyPullRequestEnrichment: %v", err)
+		}
+		if attrs["base_ref"] != "release/v1.2+rc-1_final" {
+			t.Errorf("base_ref = %q", attrs["base_ref"])
+		}
+		if attrs["head_ref"] != "users/alice/café-🚀" {
+			t.Errorf("head_ref = %q", attrs["head_ref"])
+		}
+		if _, has := attrs["base_ref_escaped"]; has {
+			t.Errorf("unexpected base_ref_escaped")
+		}
+		if _, has := attrs["head_ref_escaped"]; has {
+			t.Errorf("unexpected head_ref_escaped")
+		}
+	})
+
+	t.Run("escaped_ref_growth_exceeding_ceiling_returns_ceiling_error", func(t *testing.T) {
+		zwsp900 := "feat/" + strings.Repeat(`\u200b`, 900)
+		prOverflow := []byte(`{
+			"state": "open", "draft": false, "merged": false,
+			"base": {"ref": "main", "sha": "b1"},
+			"head": {"ref": "` + zwsp900 + `", "sha": "h1", "repo": {"full_name": "octo-org/octo-repo"}}
+		}`)
+		_, _, err := ApplyPullRequestEnrichment(baseAttrs, nil, prOverflow)
+		if !errors.Is(err, ErrAttributesCeilingExceeded) {
+			t.Fatalf("err = %v, want ErrAttributesCeilingExceeded", err)
+		}
+
+		printable4500 := "feat/" + strings.Repeat("a", 4500)
+		prPrintable := []byte(`{
+			"state": "open", "draft": false, "merged": false,
+			"base": {"ref": "main", "sha": "b1"},
+			"head": {"ref": "` + printable4500 + `", "sha": "h1", "repo": {"full_name": "octo-org/octo-repo"}}
+		}`)
+		attrs, _, err := ApplyPullRequestEnrichment(baseAttrs, nil, prPrintable)
+		if err != nil {
+			t.Fatalf("ApplyPullRequestEnrichment(4.5 KiB printable): %v", err)
+		}
+		if attrs["head_ref"] != printable4500 {
+			t.Errorf("head_ref len = %d, want %d", len(attrs["head_ref"]), len(printable4500))
+		}
+		if _, has := attrs["head_ref_escaped"]; has {
+			t.Errorf("unexpected head_ref_escaped for printable ref")
+		}
+	})
+}
