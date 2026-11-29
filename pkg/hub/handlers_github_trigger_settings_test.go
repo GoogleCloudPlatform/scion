@@ -784,3 +784,99 @@ func TestProjectGitHubTriggerSettings_ScopedTokens(t *testing.T) {
 	rec = doRequestWithToken(t, srv, hubConfigureTok, http.MethodPut, path, putBody)
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
+
+func TestProjectGitHubTriggerSettings_Capabilities(t *testing.T) {
+	srv, s, _ := tsaServer(t)
+	setGitHubTriggersExperimentForRouting(t, srv, true)
+
+	ctx := context.Background()
+	projID := tid("ght-cap-proj")
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID:      projID,
+		Name:    "ght-cap-proj",
+		Slug:    "ght-cap-proj",
+		Created: time.Now(),
+		Updated: time.Now(),
+	}))
+
+	adminUser := createUserForGitHubTriggerTest(t, s, "ght-cap-admin", store.UserRoleMember)
+	bindProjectRoleForGitHubTriggerTest(t, s, projID, adminUser.ID, store.ProjectRoleAdmin)
+
+	viewerUser := createUserForGitHubTriggerTest(t, s, "ght-cap-viewer", store.UserRoleMember)
+	bindProjectRoleForGitHubTriggerTest(t, s, projID, viewerUser.ID, store.ProjectRoleViewer)
+
+	// test_super_admin holds project.update (via super_admin bypass on non-denied perms)
+	// but is explicitly denied github_trigger.configure by test_admin_policy.go.
+	issuer := taUser(t, s, "ght-cap-issuer", store.SystemRoleSuperAdmin)
+	testSuper := tsaIssue(t, srv, issuer, testAdminRoleSuperAdmin)
+	testSuperIdent := tsaIdentity(t, s, testSuper.Identity.ID)
+
+	path := "/api/v1/projects/" + projID + "/trigger-sources/github"
+
+	// 1. Configurer (project admin) gets "configure" on GET and PUT.
+	rec := doRawTriggerSettingsAsUser(t, srv, adminUser, http.MethodGet, path, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var adminGet ProjectGitHubTriggerSettingsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &adminGet))
+	require.NotNil(t, adminGet.Cap)
+	assert.Contains(t, adminGet.Cap.Actions, permissions.ActionConfigure)
+
+	// Verify GET did not mutate project state or write a mutation audit record.
+	storedBefore, err := s.GetProject(ctx, projID)
+	require.NoError(t, err)
+	assert.Empty(t, storedBefore.Annotations)
+	auditsBefore, totalBefore, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: githubTriggerSettingsAuditMutation,
+		TargetID:     projID,
+	})
+	require.NoError(t, err)
+	assert.Zero(t, totalBefore, "GET capability computation must not write mutation audit records")
+	assert.Empty(t, auditsBefore, "GET capability computation must not write mutation audit records")
+
+	putBody, err := json.Marshal(ProjectGitHubTriggerSettingsUpdateRequest{
+		UnmatchedCommandReply: true,
+		UnmatchedCommandText:  "Updated by admin",
+	})
+	require.NoError(t, err)
+	rec = doRawTriggerSettingsAsUser(t, srv, adminUser, http.MethodPut, path, putBody)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var adminPut ProjectGitHubTriggerSettingsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &adminPut))
+	require.NotNil(t, adminPut.Cap)
+	assert.Contains(t, adminPut.Cap.Actions, permissions.ActionConfigure)
+
+	// 2. Reader (project viewer) gets _capabilities without "configure" on GET, and 403 on PUT.
+	rec = doRawTriggerSettingsAsUser(t, srv, viewerUser, http.MethodGet, path, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var viewerGet ProjectGitHubTriggerSettingsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &viewerGet))
+	require.NotNil(t, viewerGet.Cap)
+	assert.NotContains(t, viewerGet.Cap.Actions, permissions.ActionConfigure)
+
+	rec = doRawTriggerSettingsAsUser(t, srv, viewerUser, http.MethodPut, path, putBody)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 3. Divergence case: test_super_admin has project.update allowed, but
+	// github_trigger.configure denied by test-admin policy. _capabilities must
+	// follow github_trigger.configure (absent), matching PUT 403.
+	projUpdateDecision := srv.authzService.CheckAccess(
+		ctx,
+		testSuperIdent,
+		projectResource(storedBefore),
+		ActionUpdate,
+	)
+	require.True(t, projUpdateDecision.Allowed, "precondition: test_super_admin should have project.update")
+
+	rec = doRequestWithToken(t, srv, testSuper.AccessToken, http.MethodGet, path, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var tsaGet ProjectGitHubTriggerSettingsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tsaGet))
+	require.NotNil(t, tsaGet.Cap)
+	assert.NotContains(t, tsaGet.Cap.Actions, permissions.ActionConfigure)
+
+	rec = doRequestWithToken(t, srv, testSuper.AccessToken, http.MethodPut, path, ProjectGitHubTriggerSettingsUpdateRequest{
+		UnmatchedCommandReply: true,
+		UnmatchedCommandText:  "Attempt by test_super_admin",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+}

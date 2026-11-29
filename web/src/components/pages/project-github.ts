@@ -41,8 +41,15 @@ import { projectDisplayName, projectLabelNow } from '../../client/project-label.
 import { FEATURE_FLAGS_CHANGED_EVENT, githubTriggersEnabled } from '../../utils/feature-flags.js';
 import '../shared/breadcrumb.js';
 import '../shared/integration-readiness.js';
+import type { IntegrationReadiness } from '../shared/integration-readiness.js';
 import '../shared/project-github-card.js';
+import { formatGitHubAssociationSummary } from '../shared/project-github-card.js';
 import './not-found.js';
+import {
+  formatGitHubRoutingSummary,
+  type ProjectGitHubTriggerRoutingView,
+  type ProjectGitHubTriggerSettings,
+} from '../triggers/github/source-settings-types.js';
 import {
   clearProjectGitHubTabsForTests,
   getRegisteredProjectGitHubTabs,
@@ -76,6 +83,9 @@ export class ScionPageProjectGithub extends LitElement {
   @state() private error: string | null = null;
   @state() private notFound = false;
   @state() private activeTab = 'agent-access';
+  @state() private triggerReadiness: IntegrationReadiness | null = null;
+  @state() private triggerRouting: ProjectGitHubTriggerRoutingView | null = null;
+  @state() private triggerWarnings: string[] = [];
 
   private requestedTabParam: string | null = null;
   private userSelectedTab = false;
@@ -92,6 +102,11 @@ export class ScionPageProjectGithub extends LitElement {
 
   private boundOnTabsOrFlagsChanged = (): void => {
     this.maybeLoadAutomationTab();
+    if (!githubTriggersEnabled()) {
+      this.triggerReadiness = null;
+      this.triggerRouting = null;
+      this.triggerWarnings = [];
+    }
     if (this.githubInfo) {
       const tabs = this.getTabs();
       const activeStillExists = tabs.some((t) => t.id === this.activeTab);
@@ -184,6 +199,15 @@ export class ScionPageProjectGithub extends LitElement {
       color: var(--scion-text-muted);
       border: 1px solid var(--scion-border);
       white-space: nowrap;
+    }
+
+    .routing-warning-chip {
+      font-size: 0.75rem;
+      padding: 0.125rem 0.5rem;
+      border-radius: var(--scion-radius-full, 9999px);
+      background: var(--scion-badge-warning-bg);
+      color: var(--scion-warning-text);
+      border: 1px solid var(--scion-warning-border);
     }
 
     .tab-disabled-hint {
@@ -485,11 +509,30 @@ export class ScionPageProjectGithub extends LitElement {
     }
   }
 
+  private handleTriggerSettingsChanged(settings: ProjectGitHubTriggerSettings): void {
+    if (!githubTriggersEnabled()) return;
+    this.triggerReadiness = settings.readiness ?? null;
+    this.triggerRouting = settings.routing ?? null;
+    this.triggerWarnings = Array.isArray(settings.warnings) ? settings.warnings : [];
+  }
+
   private renderStatusHeader(info: ProjectGitHubInfo): TemplateResult {
     const connected = isProjectGitHubConnected(info);
     const repo =
       info.remote.owner && info.remote.repo ? `${info.remote.owner}/${info.remote.repo}` : '';
     const statusState = info.status?.state;
+    const associationSummary = connected ? formatGitHubAssociationSummary(info.association) : '';
+    const installationLabel =
+      connected && info.association.installation_id != null
+        ? info.association.account_login
+          ? `${info.association.account_login} · #${info.association.installation_id}`
+          : `#${info.association.installation_id}`
+        : '';
+    const effectiveReadiness = this.triggerReadiness ?? info.triggers_readiness ?? null;
+    const routingSummary =
+      connected && githubTriggersEnabled()
+        ? formatGitHubRoutingSummary(repo, this.triggerRouting, this.triggerWarnings)
+        : null;
 
     let dotClass = 'disconnected';
     let statusText = 'Not connected';
@@ -559,7 +602,20 @@ export class ScionPageProjectGithub extends LitElement {
               </div>
             `
           : nothing}
-        ${info.triggers_readiness
+        ${connected && (installationLabel || associationSummary)
+          ? html`
+              <div class="status-header-item" data-testid="github-header-association">
+                <span class="status-header-label">Association</span>
+                ${installationLabel ? html`<code>${installationLabel}</code>` : nothing}
+                ${associationSummary
+                  ? html`<span data-testid="github-header-association-basis"
+                      >${associationSummary}</span
+                    >`
+                  : nothing}
+              </div>
+            `
+          : nothing}
+        ${effectiveReadiness
           ? (() => {
               const hasAutomationTab = this.getTabs().some((t) => t.id === 'automation');
               return html`
@@ -567,7 +623,7 @@ export class ScionPageProjectGithub extends LitElement {
                   <scion-integration-readiness
                     compact
                     label="Triggers"
-                    .readiness=${info.triggers_readiness}
+                    .readiness=${effectiveReadiness}
                     linkHref=${hasAutomationTab
                       ? `/projects/${encodeURIComponent(this.projectId)}/github?tab=automation`
                       : ''}
@@ -582,8 +638,26 @@ export class ScionPageProjectGithub extends LitElement {
               data-testid="github-header-readiness"
               hidden
             ></div>`}
-        <!-- Extension point populated by M5 (routing) -->
-        <div class="status-header-item" data-testid="github-header-routing" hidden></div>
+        <div
+          class="status-header-item"
+          data-testid="github-header-routing"
+          ?hidden=${!routingSummary}
+        >
+          ${routingSummary
+            ? html`
+                <span class="status-header-label">Routing</span>
+                ${routingSummary.isWarning
+                  ? html`<span
+                      class="routing-warning-chip"
+                      data-testid="github-header-routing-warning"
+                      >${routingSummary.text}</span
+                    >`
+                  : html`<span data-testid="github-header-routing-text"
+                      >${routingSummary.text}</span
+                    >`}
+              `
+            : nothing}
+        </div>
       </div>
     `;
   }
@@ -642,6 +716,13 @@ export class ScionPageProjectGithub extends LitElement {
 
       <sl-tab-group
         data-testid="github-tabs"
+        @github-trigger-settings-changed=${(
+          e: CustomEvent<{ settings: ProjectGitHubTriggerSettings }>
+        ) => {
+          if (e.detail?.settings) {
+            this.handleTriggerSettingsChanged(e.detail.settings);
+          }
+        }}
         @sl-tab-show=${(e: CustomEvent<{ name: string }>) => {
           if (e.target !== e.currentTarget) return;
           const name = e.detail?.name;

@@ -85,6 +85,7 @@ type ProjectGitHubTriggerSettingsResponse struct {
 	Readiness             GitHubTriggersProjectReadiness  `json:"readiness"`
 	Routing               ProjectGitHubTriggerRoutingView `json:"routing"`
 	Warnings              []string                        `json:"warnings,omitempty"`
+	Cap                   *Capabilities                   `json:"_capabilities,omitempty"`
 }
 
 // ProjectGitHubTriggerSettingsUpdateRequest is the request body for
@@ -331,12 +332,17 @@ func (s *Server) buildProjectGitHubTriggerSettingsResponse(
 	if err != nil {
 		return ProjectGitHubTriggerSettingsResponse{}, err
 	}
+	var caps *Capabilities
+	if identity := GetIdentityFromContext(ctx); identity != nil && s.authzService != nil {
+		caps = s.authzService.ComputeCapabilities(ctx, identity, githubTriggerResource(project))
+	}
 	return ProjectGitHubTriggerSettingsResponse{
 		UnmatchedCommandReply: reply,
 		UnmatchedCommandText:  text,
 		Readiness:             readiness,
 		Routing:               routing,
 		Warnings:              warnings,
+		Cap:                   caps,
 	}, nil
 }
 
