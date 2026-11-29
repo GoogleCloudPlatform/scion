@@ -29,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/spf13/cobra"
 )
 
@@ -69,10 +70,39 @@ func hasBulkModeFlag(cmd *cobra.Command) bool {
 	return false
 }
 
+func explicitBulkProjectFlag(cmd *cobra.Command) string {
+	if !cmd.Flags().Changed("project") || projectSource == targetSourceContext {
+		return ""
+	}
+	return strings.TrimSpace(projectPath)
+}
+
+func resolveBulkProjectID(ctx context.Context, client hubclient.Client, uat bool, ref string) (string, error) {
+	if hubsync.IsHubProjectRef(ref) {
+		id, _, err := resolveHubProjectByRef(ctx, client, ref, uat)
+		if err != nil {
+			return "", err
+		}
+		return id, nil
+	}
+	res, err := resolveHubProject(ctx, client, uat, true)
+	if err != nil {
+		return "", err
+	}
+	if res.UnlinkedDir != "" {
+		return "", unlinkedScopeProjectError(res.UnlinkedDir)
+	}
+	if res.ID == "" {
+		return "", fmt.Errorf("could not resolve project %q on the hub", ref)
+	}
+	return res.ID, nil
+}
+
 func executeConversationBulk(
 	ctx context.Context,
 	cmd *cobra.Command,
 	client hubclient.Client,
+	uat bool,
 	action string,
 	opts conversationBulkFlags,
 ) error {
@@ -105,18 +135,27 @@ func executeConversationBulk(
 		return fmt.Errorf("invalid --peer-kind %q: must be agent, user, or any", peerKind)
 	}
 
-	projectID := strings.TrimSpace(opts.project)
-	if wantGroup {
-		if projectID == "" {
-			return fmt.Errorf("--project is required when --kind is %q", opts.kind)
-		}
-	} else if projectID != "" {
-		return fmt.Errorf("--project is only valid when --kind is group or all")
-	}
-
 	limit := opts.limit
 	if limit < 1 {
 		return fmt.Errorf("--limit must be >= 1")
+	}
+
+	// Direct-only bulk ignores any project flag/context entirely.
+	// Group/all bulk requires an explicitly passed --project/-g and resolves
+	// slug, name, UUID, git URL, or linked path to the Hub project UUID.
+	projectID := ""
+	if wantGroup {
+		ref := strings.TrimSpace(opts.project)
+		if ref == "" {
+			return fmt.Errorf("--kind %s requires an explicit --project/-g", opts.kind)
+		}
+		resolveCtx, resolveCancel := context.WithTimeout(ctx, bulkPreviewTimeout)
+		resolvedID, err := resolveBulkProjectID(resolveCtx, client, uat, ref)
+		resolveCancel()
+		if err != nil {
+			return err
+		}
+		projectID = resolvedID
 	}
 
 	days := opts.inactiveDays

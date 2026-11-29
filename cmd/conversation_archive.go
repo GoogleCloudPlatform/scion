@@ -105,16 +105,23 @@ func runConversationArchive(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("requires at least 1 conversation reference, or --inactive-days for bulk mode")
 	}
 
-	hubCtx, client, err := requireHubClient()
-	if err != nil {
-		return err
-	}
-
 	if bulkMode {
 		opts := convArchiveBulk
 		opts.yes = convArchiveYes
-		opts.project = projectPath
-		return executeConversationBulk(cmdContext(cmd), cmd, client, "archive", opts)
+		opts.project = explicitBulkProjectFlag(cmd)
+		if (opts.kind == "group" || opts.kind == "all") && opts.project == "" {
+			return fmt.Errorf("--kind %s requires an explicit --project/-g", opts.kind)
+		}
+		client, uat, err := loadHubClientForProjectResolution()
+		if err != nil {
+			return err
+		}
+		return executeConversationBulk(cmdContext(cmd), cmd, client, uat, "archive", opts)
+	}
+
+	hubCtx, client, err := requireHubClient()
+	if err != nil {
+		return err
 	}
 
 	ctx, cancel := context.WithTimeout(cmdContext(cmd), 30*time.Second)
