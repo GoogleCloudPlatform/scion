@@ -217,6 +217,47 @@ func TestDetectFromProc_NestedAndParentLimits(t *testing.T) {
 			t.Errorf("MemoryBytes = %d, want %d", got.MemoryBytes, int64(2<<30))
 		}
 	})
+
+	t.Run("v2 traversal path never reads decoy parent outside cgroupRoot", func(t *testing.T) {
+		outer := t.TempDir()
+		// Decoy limits placed outside cgroupRoot (both parent and grandparent).
+		writeFakeFile(t, outer, "cpu.max", "100000 100000\n")
+		writeFakeFile(t, outer, "memory.max", "536870912\n")
+		writeFakeFile(t, outer, "sub/cpu.max", "100000 100000\n")
+		writeFakeFile(t, outer, "sub/memory.max", "536870912\n")
+
+		cgRoot := filepath.Join(outer, "sub", "cgroup")
+		writeFakeFile(t, cgRoot, "cpu.max", "max 100000\n")
+		writeFakeFile(t, cgRoot, "memory.max", "max\n")
+
+		procCgroup := filepath.Join(t.TempDir(), "cgroup")
+		writeFakeFile(t, filepath.Dir(procCgroup), "cgroup", "0::/../..\n")
+
+		got := DetectFromProc(cgRoot, procCgroup, "", 16)
+		if got.CPUCores != 0 {
+			t.Errorf("CPUCores = %v, want 0 (decoy outside cgroupRoot must not be read)", got.CPUCores)
+		}
+		if got.MemoryBytes != 0 {
+			t.Errorf("MemoryBytes = %d, want 0 (decoy outside cgroupRoot must not be read)", got.MemoryBytes)
+		}
+	})
+
+	t.Run("v2 mixed traversal path a/../../x never reads decoy outside cgroupRoot", func(t *testing.T) {
+		outer := t.TempDir()
+		writeFakeFile(t, outer, "x/cpu.max", "100000 100000\n")
+		writeFakeFile(t, outer, "cpu.max", "100000 100000\n")
+
+		cgRoot := filepath.Join(outer, "cgroup")
+		writeFakeFile(t, cgRoot, "cpu.max", "200000 100000\n")
+
+		procCgroup := filepath.Join(t.TempDir(), "cgroup")
+		writeFakeFile(t, filepath.Dir(procCgroup), "cgroup", "0::/a/../../x\n")
+
+		got := DetectFromProc(cgRoot, procCgroup, "", 16)
+		if got.CPUCores != 2 {
+			t.Errorf("CPUCores = %v, want 2 (decoy outside cgroupRoot must not be read)", got.CPUCores)
+		}
+	})
 }
 
 func TestDetectFrom_CgroupV1Fallback(t *testing.T) {
