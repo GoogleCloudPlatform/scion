@@ -32,6 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/google/uuid"
@@ -382,6 +383,25 @@ func (s *Server) createGCPServiceAccount(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	// Verify project exists and authorize before reading the request body.
+	project, err := s.store.GetProject(r.Context(), projectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Project")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	// Authorization: project owners and admins can manage GCP service accounts
+	decision := s.projectGCPServiceAccountManageDecision(r.Context(), user, project)
+	if !decision.Allowed {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"You don't have permission to manage GCP service accounts in this project", nil)
+		return
+	}
+
 	var req createGCPServiceAccountRequest
 	if err := readJSON(r, &req); err != nil {
 		slog.Debug("GCP SA create: failed to parse request body",
@@ -416,25 +436,6 @@ func (s *Server) createGCPServiceAccount(w http.ResponseWriter, r *http.Request,
 		)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			"could not infer projectId from email; please provide it explicitly", nil)
-		return
-	}
-
-	// Verify project exists
-	project, err := s.store.GetProject(r.Context(), projectID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Project")
-			return
-		}
-		writeErrorFromErr(w, err, "")
-		return
-	}
-
-	// Authorization: project owners and admins can manage GCP service accounts
-	decision := s.projectGCPServiceAccountManageDecision(r.Context(), user, project)
-	if !decision.Allowed {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden,
-			"You don't have permission to manage GCP service accounts in this project", nil)
 		return
 	}
 
@@ -953,15 +954,7 @@ func (s *Server) mintGCPServiceAccount(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 
-	var req mintGCPServiceAccountRequest
-	if r.Body != nil {
-		if err := readJSON(r, &req); err != nil {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
-			return
-		}
-	}
-
-	// Verify project exists
+	// Verify project exists and authorize before reading the request body.
 	project, err := s.store.GetProject(r.Context(), projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -978,6 +971,14 @@ func (s *Server) mintGCPServiceAccount(w http.ResponseWriter, r *http.Request, p
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"You don't have permission to manage GCP service accounts in this project", nil)
 		return
+	}
+
+	var req mintGCPServiceAccountRequest
+	if r.Body != nil {
+		if err := readJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
+			return
+		}
 	}
 
 	// Enforce per-project mint cap
@@ -1557,7 +1558,11 @@ func (s *Server) handleAgentGCPToken(w http.ResponseWriter, r *http.Request) {
 	// Parse requested scopes (or default)
 	var req gcpTokenRequest
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		r.Body = http.MaxBytesReader(w, r.Body, apierr.DefaultMaxJSONBodyBytes)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && apierr.IsMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+			return
+		}
 	}
 	scopes := req.Scopes
 	if len(scopes) == 0 {

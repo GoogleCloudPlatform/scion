@@ -678,6 +678,14 @@ func (s *Server) handleProjectGitHubInstallation(w http.ResponseWriter, r *http.
 		if !s.enforceRoutePermission(w, r, githubInstallationBindPermission) {
 			return
 		}
+		boundBy := ""
+		if user := GetUserIdentityFromContext(r.Context()); user != nil {
+			boundBy = user.ID()
+		}
+		if boundBy == "" {
+			Forbidden(w)
+			return
+		}
 		var req struct {
 			InstallationID int64 `json:"installation_id"`
 		}
@@ -720,14 +728,6 @@ func (s *Server) handleProjectGitHubInstallation(w http.ResponseWriter, r *http.
 			return
 		}
 
-		boundBy := ""
-		if user := GetUserIdentityFromContext(r.Context()); user != nil {
-			boundBy = user.ID()
-		}
-		if boundBy == "" {
-			Forbidden(w)
-			return
-		}
 		binding, err := json.Marshal(githubInstallationBinding{
 			InstallationID: req.InstallationID,
 			Remote:         util.NormalizeGitRemote(project.GitRemote),

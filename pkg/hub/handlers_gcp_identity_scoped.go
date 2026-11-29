@@ -607,6 +607,24 @@ func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http
 		return
 	}
 
+	// Authorization: current hub member may register (BYO) a hub-scoped SA.
+	// Users with gcp_service_account.create permission bypass the hub-member
+	// check; others must be current hub members. Checked before reading the body.
+	isAdmin := s.authzService.Decide(r.Context(), AuthzRequest{
+		Principal:  principalContextForIdentity(user),
+		Credential: credentialContextForIdentity(user),
+		Resource:   Resource{Type: "gcp_service_account", ID: "hub"},
+		Action:     Action("create"),
+		Permission: "gcp_service_account.create",
+	}).Allowed
+	if !isAdmin {
+		if !s.authzService.isCurrentHubMember(r.Context(), user.ID()) {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				"You must be a hub member to register a hub-scoped service account", nil)
+			return
+		}
+	}
+
 	var req createGCPServiceAccountRequest
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
@@ -631,24 +649,6 @@ func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			"could not infer projectId from email; please provide it explicitly", nil)
 		return
-	}
-
-	// Authorization: current hub member may register (BYO) a hub-scoped SA.
-	// Users with gcp_service_account.create permission bypass the hub-member
-	// check; others must be current hub members.
-	isAdmin := s.authzService.Decide(r.Context(), AuthzRequest{
-		Principal:  principalContextForIdentity(user),
-		Credential: credentialContextForIdentity(user),
-		Resource:   Resource{Type: "gcp_service_account", ID: "hub"},
-		Action:     Action("create"),
-		Permission: "gcp_service_account.create",
-	}).Allowed
-	if !isAdmin {
-		if !s.authzService.isCurrentHubMember(r.Context(), user.ID()) {
-			writeError(w, http.StatusForbidden, ErrCodeForbidden,
-				"You must be a hub member to register a hub-scoped service account", nil)
-			return
-		}
 	}
 
 	code, msg, refused, err := s.gcpServiceAccountEmailRefusal(r.Context(), req.Email)
@@ -770,18 +770,11 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	var req mintGCPServiceAccountRequest
-	if r.Body != nil {
-		if err := readJSON(r, &req); err != nil {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
-			return
-		}
-	}
-
 	// Authorization: admin-only. Uses gcp_service_account.create permission
 	// on {Type: "gcp_service_account", ID: "hub"} — the same resource as
 	// createHubScopedGCPServiceAccount but WITHOUT the hub-member fallback.
-	// Only users with explicit admin-level permission can mint.
+	// Only users with explicit admin-level permission can mint. Checked before
+	// reading the request body.
 	decision := s.authzService.Decide(r.Context(), AuthzRequest{
 		Principal:  principalContextForIdentity(user),
 		Credential: credentialContextForIdentity(user),
@@ -793,6 +786,14 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"You don't have permission to mint hub-scoped GCP service accounts", nil)
 		return
+	}
+
+	var req mintGCPServiceAccountRequest
+	if r.Body != nil {
+		if err := readJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
+			return
+		}
 	}
 
 	// Enforce per-hub mint cap
