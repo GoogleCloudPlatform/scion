@@ -161,12 +161,100 @@ func TestDiscoverContext_EntryCapAndCanceledCtx(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 
-	// Tight entry cap fails closed with ErrDiscoverLimitExceeded.
+	// Tight opt-in entry cap stops walking cleanly (non-fatal) and sets LimitReached,
+	// and an in-container RunRound still ships already-tracked artifacts (O1).
 	origMax := maxDiscoverEntries
 	t.Cleanup(func() { maxDiscoverEntries = origMax })
 	maxDiscoverEntries = 10
-	if _, err := DiscoverContext(context.Background(), home, spec); !errors.Is(err, ErrDiscoverLimitExceeded) {
-		t.Fatalf("expected ErrDiscoverLimitExceeded, got %v", err)
+	disc, err := DiscoverContext(context.Background(), home, spec)
+	if err != nil {
+		t.Fatalf("DiscoverContext with opt-in cap must degrade non-fatally, got error: %v", err)
+	}
+	if !disc.LimitReached {
+		t.Fatalf("expected LimitReached=true when entries exceed cap")
+	}
+
+	// Baseline one tracked file with cap off, then tighten cap below file count and
+	// verify RunRound still ships the tracked artifact even when discovery stops early.
+	maxDiscoverEntries = 0
+	trackedPath := filepath.Join(projDir, "s-19.jsonl")
+	baseSh, err := New(Config{HomeDir: home, RunID: "run-1", Harness: "claude"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := baseSh.Baseline(context.Background()); err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	f, err := os.OpenFile(trackedPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open tracked: %v", err)
+	}
+	_, _ = f.WriteString("{\"after_cap\":true}\n")
+	_ = f.Close()
+
+	maxDiscoverEntries = 2
+	var shipped []string
+	sh, err := New(Config{
+		HomeDir: home,
+		RunID:   "run-1",
+		Harness: "claude",
+		Uploader: &stubShipperUploader{
+			shipFn: func(_ context.Context, seg Segment) (ShipResult, error) {
+				shipped = append(shipped, seg.NativeRelativePath)
+				return ShipResult{Outcome: OutcomeCommitted, SegmentID: "seg-cap"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	res, err := sh.RunRound(context.Background(), RoundOptions{Final: true, Reason: ReasonPeriodic})
+	if err != nil {
+		t.Fatalf("RunRound over discovery cap must not fail, got: %v", err)
+	}
+	if res.SegmentsShipped != 1 || len(shipped) != 1 || shipped[0] != ".claude/projects/p/s-19.jsonl" {
+		t.Fatalf("expected tracked artifact s-19.jsonl shipped despite cap, got res=%+v shipped=%v", res, shipped)
+	}
+}
+
+func TestShipper_NoCreateStateDir_ExistingUnbaselinedReturnsErrNoState(t *testing.T) {
+	home := t.TempDir()
+	// Create state dir, state.lock, and state.json with baselined=false.
+	if err := SaveState(home, &State{Version: StateVersion, Harness: "claude", Baselined: false}); err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+	lk, err := acquireStateLock(context.Background(), home, 0)
+	if err != nil {
+		t.Fatalf("acquireStateLock: %v", err)
+	}
+	lk.Unlock()
+
+	before, err := os.ReadFile(StatePath(home))
+	if err != nil {
+		t.Fatalf("ReadFile state.json: %v", err)
+	}
+
+	sh, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-1",
+		Harness:          "claude",
+		NoCreateStateDir: true,
+		Uploader:         &stubShipperUploader{},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = sh.RunRound(context.Background(), RoundOptions{Final: true, Reason: "broker_harvest_pre_delete"})
+	if !errors.Is(err, ErrNoState) {
+		t.Fatalf("expected ErrNoState for existing unbaselined state, got %v", err)
+	}
+
+	after, err := os.ReadFile(StatePath(home))
+	if err != nil {
+		t.Fatalf("ReadFile state.json after: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("state.json was modified on NoCreateStateDir unbaselined guard:\nbefore=%s\nafter=%s", before, after)
 	}
 }
 

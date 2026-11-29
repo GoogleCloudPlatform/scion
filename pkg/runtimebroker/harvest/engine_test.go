@@ -689,3 +689,163 @@ func TestEngine_Harvest_HostileOutboxSymlinkReportsUsageError(t *testing.T) {
 		t.Fatalf("victim file was modified: %q", string(got))
 	}
 }
+
+// TestEngine_Harvest_OversizedPendingRunCapExceededReportsPartialAndPendingBytes
+// defeats Pass 5 R1: a crash-left Pending segment larger than
+// BrokerProxiedUploadMaxRawBytes (<= 16 MiB) whose prepare returns 413
+// run_cap_exceeded must report outcome=partial and pending_bytes > 0 (never
+// nothing_pending).
+func TestEngine_Harvest_OversizedPendingRunCapExceededReportsPartialAndPendingBytes(t *testing.T) {
+	homeDir := t.TempDir()
+	sessDir := filepath.Join(homeDir, ".claude", "projects", "p")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	sessPath := filepath.Join(sessDir, "s.jsonl")
+	if err := os.WriteFile(sessPath, nil, 0o600); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// Simulate an in-container shipper (16 MiB cap) persisting a 2.35 MB Pending
+	// segment and failing mid-Ship.
+	const pendingLen = 2_352_144
+	payload := append(bytes.Repeat([]byte("x"), pendingLen-1), '\n')
+	failHub := newFakeHub()
+	failHub.prepareErr = &HTTPError{Operation: "prepare", StatusCode: http.StatusServiceUnavailable}
+	inContainerSh, err := shipper.New(shipper.Config{
+		HomeDir:  homeDir,
+		RunID:    "run-r1",
+		Harness:  "claude",
+		Uploader: &brokerUploader{hub: failHub, agentID: "agent-1", runID: "run-r1"},
+	})
+	if err != nil {
+		t.Fatalf("shipper.New: %v", err)
+	}
+	if _, err := inContainerSh.Baseline(context.Background()); err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	if err := os.WriteFile(sessPath, payload, 0o600); err != nil {
+		t.Fatalf("write payload: %v", err)
+	}
+	if _, err := inContainerSh.RunRound(context.Background(), shipper.RoundOptions{Final: false, Reason: shipper.ReasonPeriodic}); err != nil {
+		t.Fatalf("in-container RunRound: %v", err)
+	}
+
+	hub := newFakeHub()
+	hub.prepareErr = &HTTPError{
+		Operation:  "prepare",
+		StatusCode: http.StatusRequestEntityTooLarge,
+		Code:       telemetrycontract.TrajectoryErrRunCapExceeded,
+	}
+	eng := New(Config{Hub: hub, HubID: "hub-1"})
+	rep := eng.Harvest(context.Background(), Target{
+		AgentID:      "agent-1",
+		RunID:        "run-r1",
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, TriggerPreDelete)
+
+	if rep.Outcome != OutcomePartial {
+		t.Fatalf("outcome = %q, want %q (report=%+v)", rep.Outcome, OutcomePartial, rep)
+	}
+	if rep.PendingBytes != pendingLen {
+		t.Fatalf("PendingBytes = %d, want %d (report=%+v)", rep.PendingBytes, pendingLen, rep)
+	}
+}
+
+// TestEngine_Harvest_DeadlineExpiredStillReportsPendingBytesAndUsagePending
+// defeats Pass 5 R2: an attempt cut by its AttemptTimeout with tracked
+// unshipped trajectory bytes and pending outbox lines must still report
+// non-zero pending_bytes, oldest_pending_at set, and non-zero usage_events_pending.
+func TestEngine_Harvest_DeadlineExpiredStillReportsPendingBytesAndUsagePending(t *testing.T) {
+	homeDir := t.TempDir()
+	sessDir := filepath.Join(homeDir, ".claude", "projects", "p")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	sessPath := filepath.Join(sessDir, "s.jsonl")
+	if err := os.WriteFile(sessPath, nil, 0o600); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	sh, err := shipper.New(shipper.Config{HomeDir: homeDir, Harness: "claude"})
+	if err != nil {
+		t.Fatalf("shipper.New: %v", err)
+	}
+	if _, err := sh.Baseline(context.Background()); err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	pendingData := bytes.Repeat([]byte("{\"k\":\"v\"}\n"), 800) // 8,000 bytes
+	if err := os.WriteFile(sessPath, pendingData, 0o600); err != nil {
+		t.Fatalf("write pending: %v", err)
+	}
+	writeTestUsageEvent(t, homeDir, "hub-1", "ev-dl-1", "run-dl", "agent-1")
+
+	hub := newFakeHub()
+	hub.onPrepare = func(_ string, _ PrepareSegmentRequest) (*telemetrycontract.TrajectorySegmentPrepareResponse, error) {
+		time.Sleep(250 * time.Millisecond)
+		return nil, context.DeadlineExceeded
+	}
+	eng := New(Config{
+		Hub:            hub,
+		HubID:          "hub-1",
+		AttemptTimeout: 60 * time.Millisecond,
+	})
+	rep := eng.Harvest(context.Background(), Target{
+		AgentID:      "agent-1",
+		RunID:        "run-dl",
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, TriggerPreDelete)
+
+	if rep.Outcome != OutcomeFailed || rep.ErrorCode != ErrCodeDeadline {
+		t.Fatalf("expected outcome=failed error_code=deadline, got %+v", rep)
+	}
+	if rep.PendingBytes != int64(len(pendingData)) {
+		t.Fatalf("PendingBytes = %d, want %d (report=%+v)", rep.PendingBytes, len(pendingData), rep)
+	}
+	if rep.OldestPendingAt == nil || *rep.OldestPendingAt == "" {
+		t.Fatalf("expected OldestPendingAt to be set on deadline expiry, got %+v", rep)
+	}
+	if rep.UsageEventsPending != 1 {
+		t.Fatalf("UsageEventsPending = %d, want 1 (report=%+v)", rep.UsageEventsPending, rep)
+	}
+}
+
+// TestEngine_Harvest_Usage413MapsToPayloadTooLargeAndBisects verifies Pass 5 O6:
+// a Hub 413 on a multi-event usage batch is wrapped as telemetry.ErrPayloadTooLarge
+// so HubUsageSink bisects the batch and drains each event cleanly.
+func TestEngine_Harvest_Usage413MapsToPayloadTooLargeAndBisects(t *testing.T) {
+	homeDir := t.TempDir()
+	writeTestUsageEvent(t, homeDir, "hub-1", "ev-413-1", "run-1", "agent-1")
+	writeTestUsageEvent(t, homeDir, "hub-1", "ev-413-2", "run-1", "agent-1")
+
+	hub := &bisect413Hub{fakeHub: newFakeHub()}
+	eng := New(Config{Hub: hub, HubID: "hub-1"})
+	rep := eng.Harvest(context.Background(), Target{
+		AgentID:      "agent-1",
+		RunID:        "run-1",
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, TriggerPreDelete)
+
+	if rep.Outcome != OutcomeComplete || rep.Usage != UsageDrained || rep.UsageEventsDrained != 2 {
+		t.Fatalf("expected 413 batch bisection to drain both events, got %+v", rep)
+	}
+}
+
+type bisect413Hub struct {
+	*fakeHub
+}
+
+func (b *bisect413Hub) IngestUsageEvents(ctx context.Context, agentID string, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+	if len(req.Events) > 1 {
+		return nil, &HTTPError{Operation: "usage", StatusCode: http.StatusRequestEntityTooLarge, Code: "payload_too_large"}
+	}
+	return b.fakeHub.IngestUsageEvents(ctx, agentID, req)
+}

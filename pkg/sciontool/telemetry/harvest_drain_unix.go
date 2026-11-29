@@ -608,14 +608,22 @@ func drainOutboxOncePlatform(
 	post UsageIngestPostFunc,
 	verifiedHubID string,
 ) (DrainStats, error) {
-	if err := ctx.Err(); err != nil {
-		return DrainStats{}, err
-	}
 	if strings.TrimSpace(homeDir) == "" {
+		if err := ctx.Err(); err != nil {
+			return DrainStats{}, err
+		}
 		return DrainStats{NoOutbox: true}, nil
 	}
 	if post == nil {
 		return DrainStats{}, errors.New("analytics outbox: post func is required")
+	}
+
+	// accountingCtx creates a short bounded context detached from attempt
+	// cancellation so post-deadline pending accounting still reports accurate
+	// usage_events_pending and oldest_pending_at (Pass 5 R2).
+	const outboxAccountingTimeout = 2 * time.Second
+	newAccountingCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), outboxAccountingTimeout)
 	}
 
 	dirFD, homeUID, homeGID, err := openPinnedOutboxDir(homeDir)
@@ -626,6 +634,16 @@ func drainOutboxOncePlatform(
 		return DrainStats{}, err
 	}
 	defer func() { _ = unix.Close(dirFD) }()
+
+	if err := ctx.Err(); err != nil {
+		// Attempt deadline already expired (e.g. consumed by trajectory phase):
+		// do not post any batches, but compute bounded pending stats under a
+		// short detached context so the report reflects pending usage events.
+		acctCtx, cancel := newAccountingCtx()
+		defer cancel()
+		stats, _ := computePinnedPendingStats(acctCtx, dirFD, homeUID)
+		return stats, err
+	}
 
 	if owner == nil {
 		owner = &OutboxOwner{UID: int(homeUID), GID: int(homeGID)}
@@ -798,11 +816,11 @@ func drainOutboxOncePlatform(
 				return fmt.Errorf("analytics outbox: read %s: %w", name, rerr)
 			}
 			if eof {
-				if oversized {
-					// Oversized trailing line without '\n': count as dropped.
+				if consumed > 0 {
+					// Trailing torn fragment (or oversized line) without '\n' cannot
+					// be delivered and will be removed on unlink: count as dropped (O4).
 					dropped++
 				}
-				// Normal trailing torn fragment without '\n' is ignored, matching finalizeFile/DrainBatch.
 				break
 			}
 			offset += consumed
@@ -899,8 +917,10 @@ func drainOutboxOncePlatform(
 
 	var stats DrainStats
 	var statErr error
-	if ctx.Err() == nil && !errors.Is(drainErr, ErrOutboxTooLarge) {
-		stats, statErr = computePinnedPendingStats(ctx, dirFD, homeUID)
+	if !errors.Is(drainErr, ErrOutboxTooLarge) {
+		acctCtx, cancel := newAccountingCtx()
+		stats, statErr = computePinnedPendingStats(acctCtx, dirFD, homeUID)
+		cancel()
 	}
 	stats.EventsDrained = drained
 	stats.EventsDropped = dropped

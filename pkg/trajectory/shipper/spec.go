@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -30,24 +31,18 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 )
 
-// Discovery safety bounds (R2).
+// Discovery safety bounds (O1: opt-in, 0 = unlimited by default so large
+// in-container homes never lose capture; when set non-zero, discovery stops
+// early with DiscoveryResult.LimitReached=true rather than failing the round).
 const (
-	// DefaultMaxDiscoverEntries caps total directory entries visited across a
-	// single DiscoverContext call so hostile homes with huge file counts cannot
-	// hang discovery or exhaust broker memory.
-	DefaultMaxDiscoverEntries = 100_000
-
-	// DefaultMaxDiscoverArtifacts caps total matched artifacts returned by a
-	// single DiscoverContext call.
-	DefaultMaxDiscoverArtifacts = 10_000
-
 	discoverReadDirBatch = 256
 )
 
-// Test seams for tightening discovery limits without creating huge fixtures.
+// Optional discovery caps (0 = unlimited by default; configurable in tests or
+// by callers that want bounded walks).
 var (
-	maxDiscoverEntries   = DefaultMaxDiscoverEntries
-	maxDiscoverArtifacts = DefaultMaxDiscoverArtifacts
+	maxDiscoverEntries   = 0
+	maxDiscoverArtifacts = 0
 )
 
 // ArtifactKind describes how a native harness artifact is captured.
@@ -171,6 +166,10 @@ type RefusedPath struct {
 type DiscoveryResult struct {
 	Artifacts []DiscoveredArtifact
 	Refused   []RefusedPath
+	// LimitReached is true when an opt-in entry or artifact discovery cap
+	// stopped the walk early; already-discovered and already-tracked artifacts
+	// continue to be shipped.
+	LimitReached bool
 }
 
 // ValidateNativeRelativePath validates a candidate native_relative_path against
@@ -417,9 +416,12 @@ func walkRuleDir(
 		entries, rerr := dirFile.ReadDir(discoverReadDirBatch)
 		for _, entry := range entries {
 			*entriesVisited++
-			if *entriesVisited > maxDiscoverEntries {
+			if maxDiscoverEntries > 0 && *entriesVisited > maxDiscoverEntries {
+				res.LimitReached = true
+				slog.Warn("trajectory shipper: discovery entry cap reached; stopping walk early",
+					"cap", maxDiscoverEntries, "dir", relPrefix)
 				_ = dirFile.Close()
-				return fmt.Errorf("%w: visited more than %d entries", ErrDiscoverLimitExceeded, maxDiscoverEntries)
+				return nil
 			}
 			name := entry.Name()
 			childRel := relPrefix + "/" + name
@@ -480,9 +482,12 @@ func walkRuleDir(
 			if _, dup := seenRel[childRel]; dup {
 				continue
 			}
-			if len(res.Artifacts) >= maxDiscoverArtifacts {
+			if maxDiscoverArtifacts > 0 && len(res.Artifacts) >= maxDiscoverArtifacts {
+				res.LimitReached = true
+				slog.Warn("trajectory shipper: discovery artifact cap reached; stopping walk early",
+					"cap", maxDiscoverArtifacts, "dir", relPrefix)
 				_ = dirFile.Close()
-				return fmt.Errorf("%w: matched more than %d artifacts", ErrDiscoverLimitExceeded, maxDiscoverArtifacts)
+				return nil
 			}
 			seenRel[childRel] = struct{}{}
 			var exportCmd []string

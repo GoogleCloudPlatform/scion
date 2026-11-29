@@ -695,4 +695,39 @@ func TestDrainOutboxOnce_EventsDroppedAndNoCursorContentEcho(t *testing.T) {
 			t.Fatalf("error echoed agent file content: %v", err)
 		}
 	})
+
+	t.Run("torn_trailing_fragment_counted_as_dropped", func(t *testing.T) {
+		homeDir := t.TempDir()
+		outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+		if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+			t.Fatalf("write hub_id: %v", err)
+		}
+		// One valid event followed by an unterminated torn fragment (no '\n').
+		evValid := makeHarvestTestUsageEvent("ev-before-torn", "run-1", "agent-1")
+		evValid.ProducerEpoch = "ep-1"
+		evValid.ProducerSeq = 1
+		evValid.SourceOccurrence = 1
+		validLine, _ := json.Marshal(evValid)
+		var content bytes.Buffer
+		content.Write(validLine)
+		content.WriteByte('\n')
+		content.WriteString(`{"event_id":"torn-no-newline`)
+		if err := os.WriteFile(filepath.Join(outboxDir, "staging.jsonl"), content.Bytes(), 0o600); err != nil {
+			t.Fatalf("write staging: %v", err)
+		}
+
+		postOK := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+		}
+		stats, err := DrainOutboxOnce(context.Background(), homeDir, nil, postOK, "hub-1")
+		if err != nil {
+			t.Fatalf("DrainOutboxOnce error: %v", err)
+		}
+		if stats.EventsDrained != 1 || stats.EventsDropped != 1 || stats.EventsPending != 0 {
+			t.Fatalf("expected drained=1 dropped=1 pending=0 for torn fragment, got %+v", stats)
+		}
+	})
 }

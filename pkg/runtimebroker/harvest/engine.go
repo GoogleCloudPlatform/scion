@@ -43,6 +43,10 @@ const (
 	// the main harvest attempt context has already expired.
 	defaultReportPostTimeout = 5 * time.Second
 
+	// defaultAccountingTimeout bounds the post-attempt stat-only pending bytes
+	// pass when the attempt deadline has already expired (Pass 5 R2).
+	defaultAccountingTimeout = 2 * time.Second
+
 	// maxReportErrorBytes is the maximum byte length of Report.Error (contract §3).
 	maxReportErrorBytes = 1024
 
@@ -286,7 +290,7 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 	// 1. Trajectory harvest (raw-only, never invents a baseline).
 	// PendingBytes reports trajectory pending bytes only (usage pending count
 	// is tracked separately in UsageEventsPending).
-	trajPendingBytes, trajOldest, trajTruncated, trajCode, trajErrMsg := e.harvestTrajectory(attemptCtx, hubClient, hubID, target, trigger, &report)
+	trajPendingBytes, trajOldest, trajTruncated, trajCode, trajErrMsg := e.harvestTrajectory(ctx, attemptCtx, hubClient, hubID, target, trigger, &report)
 	report.PendingBytes = trajPendingBytes
 	updateOldest(trajOldest)
 	recordErr(trajCode, trajErrMsg)
@@ -332,7 +336,27 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 	return report
 }
 
+// accountingContext returns a short bounded context for post-attempt pending
+// accounting detached from attempt cancellation, capped by parentCtx's deadline
+// (such as a pre_delete notAfter fence) when one is present and unexpired.
+func accountingContext(parentCtx context.Context) (context.Context, context.CancelFunc) {
+	base := context.Background()
+	if parentCtx != nil {
+		base = context.WithoutCancel(parentCtx)
+	}
+	timeout := defaultAccountingTimeout
+	if parentCtx != nil {
+		if dl, ok := parentCtx.Deadline(); ok {
+			if rem := time.Until(dl); rem > 0 && rem < timeout {
+				timeout = rem
+			}
+		}
+	}
+	return context.WithTimeout(base, timeout)
+}
+
 func (e *Engine) harvestTrajectory(
+	parentCtx context.Context,
 	ctx context.Context,
 	hubClient HubClient,
 	hubID string,
@@ -374,13 +398,17 @@ func (e *Engine) harvestTrajectory(
 	}
 
 	if target.RunID == "" {
-		pb, ot := shipper.PendingBytesForTracked(ctx, target.HomeDir, spec, st)
+		acctCtx, cancel := accountingContext(parentCtx)
+		pb, ot := shipper.PendingBytesForTracked(acctCtx, target.HomeDir, spec, st)
+		cancel()
 		report.Trajectory = TrajectoryError
 		return pb, ot, false, ErrCodeMissingRunID, "run_id is required for broker trajectory harvest"
 	}
 
 	if hubClient == nil {
-		pb, ot := shipper.PendingBytesForTracked(ctx, target.HomeDir, spec, st)
+		acctCtx, cancel := accountingContext(parentCtx)
+		pb, ot := shipper.PendingBytesForTracked(acctCtx, target.HomeDir, spec, st)
+		cancel()
 		report.Trajectory = TrajectoryError
 		return pb, ot, false, ErrCodeHubUnavailable, "hub client not configured"
 	}
@@ -483,6 +511,15 @@ func (e *Engine) harvestTrajectory(
 	report.SegmentsCommitted = totalSegments
 	report.BytesCommitted = totalBytes
 
+	computePostPending := func() (int64, time.Time) {
+		if stAfter, okAfter, _ := shipper.LoadState(target.HomeDir); okAfter && stAfter != nil {
+			acctCtx, cancel := accountingContext(parentCtx)
+			defer cancel()
+			return shipper.PendingBytesForTracked(acctCtx, target.HomeDir, spec, stAfter)
+		}
+		return 0, time.Time{}
+	}
+
 	switch {
 	case noState:
 		report.Trajectory = TrajectoryNoState
@@ -496,26 +533,34 @@ func (e *Engine) harvestTrajectory(
 		} else {
 			report.Trajectory = TrajectoryNothingPending
 		}
-		if stAfter, okAfter, _ := shipper.LoadState(target.HomeDir); okAfter && stAfter != nil {
-			pb, ot := shipper.PendingBytesForTracked(ctx, target.HomeDir, spec, stAfter)
-			return pb, ot, true, "", ""
-		}
-		return 0, time.Time{}, true, "", ""
+		pb, ot := computePostPending()
+		return pb, ot, true, "", ""
 	case hadError:
 		report.Trajectory = TrajectoryError
-		if stAfter, okAfter, _ := shipper.LoadState(target.HomeDir); okAfter && stAfter != nil {
-			pendingBytes, oldest = shipper.PendingBytesForTracked(ctx, target.HomeDir, spec, stAfter)
-		}
+		pendingBytes, oldest = computePostPending()
 		code := classifyShipperError(firstErr)
 		msg := ""
 		if firstErr != nil {
 			msg = firstErr.Error()
 		}
 		return pendingBytes, oldest, false, code, msg
-	case totalSegments > 0:
-		report.Trajectory = TrajectoryShipped
-		return 0, time.Time{}, false, "", ""
 	default:
+		// Defence in depth (Pass 5 R1): compute post-round tracked pending bytes
+		// even on a nominally clean path so unshipped tracked bytes are never
+		// masked as nothing_pending/complete.
+		pendingBytes, oldest = computePostPending()
+		if pendingBytes > 0 {
+			report.Trajectory = TrajectoryError
+			code := ErrCodeHubUnavailable
+			if ctx.Err() != nil {
+				code = ErrCodeDeadline
+			}
+			return pendingBytes, oldest, false, code, "tracked trajectory bytes remain unshipped after harvest round"
+		}
+		if totalSegments > 0 {
+			report.Trajectory = TrajectoryShipped
+			return 0, time.Time{}, false, "", ""
+		}
 		report.Trajectory = TrajectoryNothingPending
 		return 0, time.Time{}, false, "", ""
 	}
@@ -531,7 +576,13 @@ func (e *Engine) harvestUsage(
 	var post telemetry.UsageIngestPostFunc
 	if hubClient != nil {
 		post = func(pctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
-			return hubClient.IngestUsageEvents(pctx, target.AgentID, req)
+			resp, perr := hubClient.IngestUsageEvents(pctx, target.AgentID, req)
+			if perr != nil {
+				if status, _, _, ok := extractHTTPStatusAndCode(perr); ok && status == http.StatusRequestEntityTooLarge {
+					return nil, fmt.Errorf("%w: %w", telemetry.ErrPayloadTooLarge, perr)
+				}
+			}
+			return resp, perr
 		}
 	}
 

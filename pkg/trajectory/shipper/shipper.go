@@ -1100,6 +1100,35 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 		if err != nil {
 			return nil, err
 		}
+		// If an opt-in discovery cap stopped the walk early, merge any already-tracked
+		// artifacts so capture never stops for tracked files in large homes.
+		if disc.LimitReached && len(st.Artifacts) > 0 {
+			seen := make(map[string]struct{}, len(disc.Artifacts))
+			for _, a := range disc.Artifacts {
+				seen[a.NativeRelativePath] = struct{}{}
+			}
+			for rel, entry := range st.Artifacts {
+				if entry == nil || entry.NeedsBaseline {
+					continue
+				}
+				if _, ok := seen[rel]; ok {
+					continue
+				}
+				kind, verr := ValidateNativeRelativePath(rel, s.spec)
+				if verr != nil {
+					continue
+				}
+				seen[rel] = struct{}{}
+				disc.Artifacts = append(disc.Artifacts, DiscoveredArtifact{
+					NativeRelativePath: rel,
+					Kind:               kind,
+					SessionID:          extractSessionID(s.spec.Name, rel),
+				})
+			}
+			sort.Slice(disc.Artifacts, func(i, j int) bool {
+				return disc.Artifacts[i].NativeRelativePath < disc.Artifacts[j].NativeRelativePath
+			})
+		}
 	}
 	res.RefusedPaths = disc.Refused
 	res.ArtifactsScanned = len(disc.Artifacts)
@@ -1630,6 +1659,26 @@ func (s *Shipper) shipArtifactLocked(
 						}
 						res.PolicyRefused = true
 						res.PolicyRefusedReason = msg
+						return true, nil
+					case probeRes.Outcome == OutcomeRunCapExceeded:
+						msg := probeRes.Message
+						if msg == "" && probeErr != nil {
+							msg = probeErr.Error()
+						}
+						if msg == "" {
+							msg = "run_cap_exceeded"
+						}
+						now := s.now().UTC()
+						st.Truncated = true
+						st.TruncatedRunID = s.cfg.RunID
+						st.TruncatedReason = msg
+						entry.Truncated = true
+						entry.TruncatedRunID = s.cfg.RunID
+						entry.UpdatedAt = &now
+						if serr := s.saveState(st); serr != nil {
+							return true, serr
+						}
+						res.Truncated = true
 						return true, nil
 					case probeRes.Outcome == OutcomeConflict:
 						msg := probeRes.Message
