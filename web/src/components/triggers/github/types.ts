@@ -328,9 +328,10 @@ export function normalizeCommandWord(raw: string): string {
 }
 
 /**
- * Normalizes an action for POST/PATCH so omitted/default fields match Go's
+ * Preset-generic action sanitizer for POST/PATCH across all GitHub presets
+ * (`github.command` and event automation presets). Matches Go's
  * `hubclient.TriggerActionSpec` `omitempty` JSON serialization while preserving
- * any unknown keys (such as `ackComment` or `githubToken` on edit).
+ * any unknown keys. Kept under the M5.1 `*Command*` name for compatibility.
  */
 export function sanitizeCommandActionForSave(action: TriggerActionSpec): Record<string, unknown> {
   const raw = action as unknown as Record<string, unknown>;
@@ -439,8 +440,9 @@ export interface BuildCreateCommandTriggerParams {
 }
 
 /**
- * Builds the `POST /api/v1/projects/{id}/triggers` request body for a compiled
- * `github.command` preset using the P9 `actions[]` shape.
+ * Preset-generic `POST /api/v1/projects/{id}/triggers` request builder for any
+ * compiled GitHub preset (`github.command` and event automation presets) using
+ * the P9 `actions[]` shape. Aliased as `buildGitHubPresetCreateRequest`.
  */
 export function buildGitHubCommandCreateRequest(
   params: BuildCreateCommandTriggerParams
@@ -486,8 +488,10 @@ export interface BuildPatchCommandTriggerParams {
 }
 
 /**
- * Builds a minimal `PATCH /api/v1/projects/{id}/triggers/{id}` payload sending
- * only fields that actually changed from `original`, using P6's `canonicalDeepEqual`.
+ * Preset-generic minimal `PATCH /api/v1/projects/{id}/triggers/{id}` builder
+ * for any GitHub preset (`github.command` and event automation presets),
+ * sending only fields that changed from `original` via P6's `canonicalDeepEqual`.
+ * Aliased as `buildGitHubPresetPatchRequest`.
  */
 export function buildGitHubCommandPatchRequest(
   params: BuildPatchCommandTriggerParams
@@ -600,6 +604,19 @@ export function setActionAckComment(
     copy['ackComment'] = { body };
   }
   return copy as unknown as TriggerActionSpec;
+}
+
+/**
+ * Returns true if any `dispatch_agent` action has `ackComment` enabled with a
+ * blank body. Callers disable Save and show an inline validation error so an
+ * enabled ack is never silently dropped during sanitization.
+ */
+export function hasBlankAckComment(actions: readonly TriggerActionSpec[]): boolean {
+  return actions.some((a) => {
+    if (a.type !== 'dispatch_agent') return false;
+    const body = getActionAckCommentBody(a);
+    return body !== null && body.trim() === '';
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -970,5 +987,6 @@ export function buildEventFiresOnSentence(
   }
 }
 
+// Preset-generic aliases for the M5.1 `*Command*` request builders above.
 export const buildGitHubPresetCreateRequest = buildGitHubCommandCreateRequest;
 export const buildGitHubPresetPatchRequest = buildGitHubCommandPatchRequest;

@@ -145,6 +145,11 @@ export class ScionGithubActionOptions extends LitElement {
       font-size: 0.75rem;
       color: var(--scion-text-muted);
     }
+
+    .field-error {
+      font-size: 0.75rem;
+      color: var(--sl-color-danger-700);
+    }
   `;
 
   private emitActions(next: TriggerActionSpec[]): void {
@@ -257,16 +262,39 @@ export class ScionGithubActionOptions extends LitElement {
                   );
                 }}
               ></sl-textarea>
+              ${ackBody.trim() === ''
+                ? html`
+                    <div
+                      class="field-error"
+                      data-testid="dispatch-ack-error"
+                      data-action-index=${index}
+                    >
+                      Acknowledgement comment body is required while enabled. Enter a comment body
+                      or uncheck this option.
+                    </div>
+                  `
+                : nothing}
             `
           : nothing}
       </div>
     `;
   }
 
-  private renderCommentRow(action: TriggerActionSpec, index: number) {
+  private renderCommentRow(action: TriggerActionSpec, index: number, isMixedList: boolean) {
     const multi = this.actions.length > 1;
     return html`
       <div class="comment-card" data-testid="github-comment-row" data-action-index=${index}>
+        ${multi
+          ? html`<div class="extras-title">Action #${index + 1} — GitHub comment</div>`
+          : nothing}
+        ${isMixedList
+          ? html`
+              <div class="help-text" data-testid="github-comment-mixed-hint">
+                Edit action #${index + 1} here (the read-only summary in the list above reflects
+                these settings).
+              </div>
+            `
+          : nothing}
         <div class="comment-card-header">
           <div class="comment-card-left">
             ${multi ? html`<span class="order-badge">${index + 1}</span>` : nothing}
@@ -324,10 +352,11 @@ export class ScionGithubActionOptions extends LitElement {
       .filter(({ action }) => action.type === GITHUB_COMMENT_ACTION_TYPE);
     const allComments =
       this.actions.length > 0 && this.actions.every((a) => a.type === GITHUB_COMMENT_ACTION_TYPE);
+    const isMixedList = !allComments && commentRows.length > 0;
 
     return html`
       <div class="extras-stack" data-testid="github-action-options">
-        ${commentRows.map(({ action, index }) => this.renderCommentRow(action, index))}
+        ${commentRows.map(({ action, index }) => this.renderCommentRow(action, index, isMixedList))}
         ${dispatchRows.map(({ action, index }) => this.renderDispatchGitHubControls(action, index))}
         ${!this.readonly
           ? html`

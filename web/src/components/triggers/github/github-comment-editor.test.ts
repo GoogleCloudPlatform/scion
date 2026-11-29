@@ -358,4 +358,57 @@ describe('ScionGithubActionOptions — ackComment and githubToken (M5.3a)', () =
       githubToken: 'installation',
     });
   });
+
+  it('shows an inline error when ack comment is enabled with a blank body', async () => {
+    const { createDefaultGitHubDispatchAction } = await import('./github-action-options.js');
+    const { hasBlankAckComment } = await import('./types.js');
+    const emitted: TriggerActionSpec[][] = [];
+    const el = document.createElement('scion-github-action-options') as ScionGithubActionOptions;
+    el.actions = [createDefaultGitHubDispatchAction()];
+    el.addEventListener('actions-changed', (e: Event) => {
+      emitted.push((e as CustomEvent<{ actions: TriggerActionSpec[] }>).detail.actions);
+    });
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // Enable ack, then clear the body to whitespace
+    setSlCheckboxChecked(
+      el.shadowRoot!.querySelector('[data-testid="dispatch-ack-toggle"]')!,
+      true
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="dispatch-ack-error"]')).toBeNull();
+
+    setSlInputValue(el.shadowRoot!.querySelector('[data-testid="dispatch-ack-body"]')!, '   ');
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('[data-testid="dispatch-ack-error"]')).not.toBeNull();
+    expect(hasBlankAckComment(emitted[emitted.length - 1])).toBe(true);
+
+    // Restoring non-blank text clears the error
+    setSlInputValue(el.shadowRoot!.querySelector('[data-testid="dispatch-ack-body"]')!, 'Started!');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="dispatch-ack-error"]')).toBeNull();
+    expect(hasBlankAckComment(emitted[emitted.length - 1])).toBe(false);
+  });
+
+  it('labels numbered cards and clarifies the editable comment surface in mixed action lists', async () => {
+    const { createDefaultGitHubDispatchAction } = await import('./github-action-options.js');
+    const el = document.createElement('scion-github-action-options') as ScionGithubActionOptions;
+    el.actions = [
+      createDefaultGitHubDispatchAction(),
+      { type: 'github.comment', body: 'Hello', target: 'event' },
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const dispatchCard = el.shadowRoot!.querySelector('[data-testid="dispatch-github-options"]')!;
+    const commentCard = el.shadowRoot!.querySelector('[data-testid="github-comment-row"]')!;
+    const mixedHint = el.shadowRoot!.querySelector('[data-testid="github-comment-mixed-hint"]')!;
+
+    expect(dispatchCard.textContent).toContain('Action #1');
+    expect(commentCard.textContent).toContain('Action #2 — GitHub comment');
+    expect(mixedHint).not.toBeNull();
+    expect(mixedHint.textContent).toContain('action #2');
+  });
 });

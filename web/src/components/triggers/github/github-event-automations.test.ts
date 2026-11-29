@@ -587,4 +587,72 @@ describe('ScionGithubEventAutomations (M5.3a)', () => {
     expect(tabEl.shadowRoot?.querySelector('[data-testid="github-event-automations"]')).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('disables Save and blocks silent ack drop when ack is enabled with a blank body', async () => {
+    const postCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = init?.method || 'GET';
+        if (path.includes('/trigger-presets/compile')) {
+          return Promise.resolve(jsonResponse(COMPILED_GOLDENS['github.pr_opened']));
+        }
+        if (path.includes('/triggers') && method === 'POST') {
+          postCalls.push(path);
+          return Promise.resolve(jsonResponse({ id: 'tr-new' }, 201));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const el = document.createElement(
+      'scion-github-event-automations'
+    ) as ScionGithubEventAutomations;
+    el.enabled = true;
+    el.projectId = 'proj-gh-1';
+    el.compileDebounceMs = 0;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    el.openAddDialog('github.pr_opened');
+    await vi.waitFor(() => {
+      const btn = el.shadowRoot?.querySelector('[data-testid="save-event-automation-btn"]');
+      expect(btn?.hasAttribute('disabled')).toBe(false);
+    });
+
+    const extras = el.shadowRoot!.querySelector('[data-testid="event-github-action-options"]')!;
+    await (extras as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    // Toggle ack on, then clear body
+    setSlCheckboxChecked(
+      extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-toggle"]')!,
+      true
+    );
+    await el.updateComplete;
+    await (extras as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    setSlInputValue(extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-body"]')!, '');
+    await el.updateComplete;
+    await (extras as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    expect(extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-error"]')).not.toBeNull();
+    const saveBtn = el.shadowRoot!.querySelector(
+      '[data-testid="save-event-automation-btn"]'
+    ) as HTMLElement;
+    expect(saveBtn.hasAttribute('disabled')).toBe(true);
+
+    // Even if invoked, Save must not silently drop the enabled ack
+    saveBtn.click();
+    await el.updateComplete;
+    expect(postCalls).toHaveLength(0);
+
+    // Unchecking ack re-enables Save
+    setSlCheckboxChecked(
+      extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-toggle"]')!,
+      false
+    );
+    await el.updateComplete;
+    expect(saveBtn.hasAttribute('disabled')).toBe(false);
+  });
 });

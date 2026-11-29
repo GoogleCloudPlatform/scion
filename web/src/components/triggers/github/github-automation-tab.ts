@@ -66,6 +66,7 @@ import {
   buildGitHubCommandPatchRequest,
   computeWideningReasons,
   createDefaultCommandFields,
+  hasBlankAckComment,
   isGitHubCommandTrigger,
   isGitHubEventAutomationTrigger,
   normalizeCommandWord,
@@ -654,6 +655,10 @@ export class ScionGithubAutomationTab extends LitElement {
       this.saveError = 'Trigger name is required.';
       return;
     }
+    if (hasBlankAckComment(this.formActions)) {
+      this.saveError = 'Acknowledgement comment body is required while enabled.';
+      return;
+    }
 
     this.saving = true;
     this.saveError = null;
@@ -825,6 +830,7 @@ export class ScionGithubAutomationTab extends LitElement {
       !this.compiling &&
       Boolean(this.compiled) &&
       Boolean(this.formName.trim()) &&
+      !hasBlankAckComment(this.formActions) &&
       Object.keys(this.compileFieldErrors).length === 0;
 
     return html`
