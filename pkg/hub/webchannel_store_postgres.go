@@ -730,10 +730,12 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	return topics, nil
 }
 
-// UpdateTopic applies partial updates to a topic. Identity fields (display_name
-// for Name, default_agent_id for DefaultAgentID) are written to the
-// authoritative conversations row first and mirrored to webchat_topic in the
-// same transaction.
+// UpdateTopic applies partial updates to a topic. The webchat_topic row is
+// locked FOR UPDATE first (matching the webchat_topic -> conversations lock
+// order used by DeleteTopic and archive transactions to avoid deadlocks), then
+// identity fields (display_name for Name, default_agent_id for DefaultAgentID)
+// are written to the authoritative conversations row and mirrored to
+// webchat_topic in the same transaction.
 func (s *pgWebChatStore) UpdateTopic(ctx context.Context, topicID string, updates TopicUpdate) error {
 	var sets []string
 	var args []interface{}
@@ -785,21 +787,37 @@ func (s *pgWebChatStore) UpdateTopic(ctx context.Context, topicID string, update
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	if len(convSets) > 0 {
-		// Update authoritative conversations row first, then mirror to
+	// Lock the webchat_topic row first (before touching conversations) to match
+	// the webchat_topic -> conversations lock order used by DeleteTopic and
+	// archive transactions, preventing lock-order inversion deadlocks.
+	//
+	// If the topic does not exist or is soft-deleted (including when a
+	// concurrent DeleteTopic committed while we waited on the row lock),
+	// SELECT ... FOR UPDATE returns sql.ErrNoRows and we no-op cleanly.
+	var convID sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT conversation_id FROM webchat_topic WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		topicID).Scan(&convID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("webchat store: lock topic for update: %w", err)
+	}
+
+	if len(convSets) > 0 && convID.Valid && convID.String != "" {
+		// Update authoritative conversations row, then mirror to
 		// webchat_topic below in the same transaction.
 		//
-		// The subquery naturally no-ops (zero rows affected, not an error)
-		// when the topic's conversation_id is NULL — a legacy unlinked
-		// topic. Its "AND deleted_at IS NULL" ensures a soft-deleted topic
-		// cannot modify a conversation it no longer represents.
+		// Skipping when convID is NULL/empty preserves legacy unlinked
+		// topics as a no-op on conversations.
 		//
 		// conversations.id is a native Postgres uuid column (Ent field.UUID),
 		// while webchat_topic.conversation_id is TEXT, so we cast ::uuid.
-		cArgs := append(append([]interface{}{}, convArgs...), topicID)
+		cArgs := append(append([]interface{}{}, convArgs...), convID.String)
 		convQuery := fmt.Sprintf(
 			`UPDATE `+conversationsTable+` SET %s
-			  WHERE id = (SELECT conversation_id::uuid FROM webchat_topic WHERE id = $%d AND deleted_at IS NULL)
+			  WHERE id = $%d::uuid
 			    AND deleted_at IS NULL`,
 			strings.Join(convSets, ", "), convIdx)
 		if _, err := tx.ExecContext(ctx, convQuery, cArgs...); err != nil {

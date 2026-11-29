@@ -21,6 +21,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -461,5 +462,132 @@ func TestTopicReconcile_Postgres(t *testing.T) {
 	db, _ := setupPostgresWithConversations(t)
 	assertReconcileConvergenceAndIdempotence(t, db, "postgres", func() WebChatStore {
 		return NewWebChatStore(db, "postgres")
+	})
+}
+
+// TestUpdateTopic_ConcurrentLockOrder_Postgres verifies that UpdateTopic
+// acquires locks in the same webchat_topic -> conversations order as
+// DeleteTopic and archive-style transactions, preventing Postgres deadlocks
+// (SQLSTATE 40P01) under concurrent rename || delete and rename || archive.
+func TestUpdateTopic_ConcurrentLockOrder_Postgres(t *testing.T) {
+	db, wcs := setupPostgresWithConversations(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	t.Run("RenameRacingDelete", func(t *testing.T) {
+		const iterations = 40
+		projectID := uuid.NewString()
+		require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+			ID:        uuid.NewString(),
+			ProjectID: projectID,
+			Name:      "keeper",
+			CreatedBy: "user-1",
+			CreatedAt: now,
+		}))
+
+		for i := 0; i < iterations; i++ {
+			topicID := uuid.NewString()
+			convID := uuid.NewString()
+			initialName := fmt.Sprintf("topic-%d", i)
+			renamed := fmt.Sprintf("renamed-%d", i)
+			require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+				ID:             topicID,
+				ProjectID:      projectID,
+				Name:           initialName,
+				ConversationID: convID,
+				CreatedBy:      "user-1",
+				CreatedAt:      now,
+			}))
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var renameErr, deleteErr error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				renameErr = wcs.UpdateTopic(ctx, topicID, TopicUpdate{Name: &renamed})
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				deleteErr = wcs.DeleteTopic(ctx, topicID)
+			}()
+			close(start)
+			wg.Wait()
+
+			require.NoError(t, renameErr, "iteration %d: UpdateTopic failed (possible deadlock)", i)
+			require.NoError(t, deleteErr, "iteration %d: DeleteTopic failed (possible deadlock)", i)
+
+			snap := readIdentitySnapshot(t, db, "postgres", topicID, convID)
+			require.NotNil(t, snap.topicDeletedAt, "iteration %d: topic must be soft-deleted", i)
+			require.NotNil(t, snap.convDeletedAt, "iteration %d: conversation must be soft-deleted", i)
+			assert.Equal(t, snap.topicName, snap.convName, "iteration %d: topic and conversation names must stay in sync", i)
+		}
+	})
+
+	t.Run("RenameRacingArchiveLockOrder", func(t *testing.T) {
+		const iterations = 40
+		projectID := uuid.NewString()
+		for i := 0; i < iterations; i++ {
+			topicID := uuid.NewString()
+			convID := uuid.NewString()
+			initialName := fmt.Sprintf("archive-topic-%d", i)
+			renamed := fmt.Sprintf("archive-renamed-%d", i)
+			require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+				ID:             topicID,
+				ProjectID:      projectID,
+				Name:           initialName,
+				ConversationID: convID,
+				CreatedBy:      "user-1",
+				CreatedAt:      now,
+			}))
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var renameErr, archiveErr error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				renameErr = wcs.UpdateTopic(ctx, topicID, TopicUpdate{Name: &renamed})
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					archiveErr = err
+					return
+				}
+				defer tx.Rollback() //nolint:errcheck
+				var lockedID string
+				if err := tx.QueryRowContext(ctx,
+					`SELECT id FROM webchat_topic WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+					topicID).Scan(&lockedID); err != nil {
+					archiveErr = err
+					return
+				}
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE conversations SET archived_at = $1 WHERE id = $2::uuid AND deleted_at IS NULL`,
+					now, convID); err != nil {
+					archiveErr = err
+					return
+				}
+				archiveErr = tx.Commit()
+			}()
+			close(start)
+			wg.Wait()
+
+			require.NoError(t, renameErr, "iteration %d: UpdateTopic failed (possible deadlock)", i)
+			require.NoError(t, archiveErr, "iteration %d: archive tx failed (possible deadlock)", i)
+
+			snap := readIdentitySnapshot(t, db, "postgres", topicID, convID)
+			assert.Equal(t, renamed, snap.topicName, "iteration %d: topic rename must persist", i)
+			assert.Equal(t, renamed, snap.convName, "iteration %d: conversation display_name must match", i)
+			var archivedAt *time.Time
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT archived_at FROM conversations WHERE id = $1::uuid`, convID).Scan(&archivedAt))
+			assert.NotNil(t, archivedAt, "iteration %d: conversation archived_at must be set", i)
+		}
 	})
 }
