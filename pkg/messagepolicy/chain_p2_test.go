@@ -306,11 +306,12 @@ func TestEvaluateChain_InEngineBudgetExhaustion(t *testing.T) {
 	ev := newTestChainEvaluator(t)
 
 	// Warm up the compile cache with empty facts so warm-up never approaches the
-	// per-rule timeout under -race, then evaluate a modest comprehension (20x20
-	// = 400 iterations, ~1-2ms under -race) against a 1ns positive tracker.
-	// A 1ns tracker deterministically passes the Exhausted() precheck (0 < 1ns)
-	// and exhausts inside the engine's budget accounting without relying on a
-	// fragile wall-clock margin.
+	// per-rule timeout under -race, then pass a 1ns positive tracker. A 1ns
+	// tracker deterministically passes the Exhausted() precheck (0 < 1ns);
+	// CachedCompile's elapsed charge then exhausts the tracker so the engine
+	// fails at its step-entry budget check (ruleengine/chain.go:817, or
+	// source-compile accounting for legacy Source-form) with Through == 1,
+	// without relying on a fragile mid-evaluation wall-clock margin.
 	warmFacts := messagepolicy.Facts{
 		Surface: messagepolicy.SurfaceAgentToUser,
 	}

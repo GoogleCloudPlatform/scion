@@ -54,7 +54,18 @@ func (a *daCountingAdapter) Capabilities(provider.InstanceView) (provider.Capabi
 func (a *daCountingAdapter) Validate(provider.InstanceView, provider.RuleSpec) error { return nil }
 func (a *daCountingAdapter) Invoke(context.Context, provider.Transport, provider.InstanceView, provider.ModelRequest) (provider.ModelResult, error) {
 	a.calls.Add(1)
-	return provider.ModelResult{}, errors.New("unexpected provider call")
+	b := true
+	return provider.ModelResult{
+		Answers: map[string]provider.Answer{
+			"q1": {
+				QuestionID:   "q1",
+				Primitive:    s1spec.PrimitiveBinary,
+				Status:       provider.AnswerStatusAnswered,
+				Bool:         &b,
+				Distribution: map[string]float64{"true": 0.9, "false": 0.1},
+			},
+		},
+	}, nil
 }
 
 type daAllowlist map[string][]string
@@ -115,14 +126,6 @@ func TestAdmittedInputKey_EncodeErrorFailsClosedBeforeNewChainRun(t *testing.T) 
 	ev, err := New(eng)
 	require.NoError(t, err)
 
-	origEncode := encodeAdmittedInputPayload
-	encodeAdmittedInputPayload = func(canonicalAdmittedInputPayload) ([]byte, error) {
-		return nil, errors.New("forced encode error")
-	}
-	t.Cleanup(func() {
-		encodeAdmittedInputPayload = origEncode
-	})
-
 	facts := Facts{
 		Surface: SurfaceAgentToUser,
 		Message: MessageFacts{Body: "hello world"},
@@ -137,15 +140,16 @@ func TestAdmittedInputKey_EncodeErrorFailsClosedBeforeNewChainRun(t *testing.T) 
 		AllowlistRef: "proj-da",
 		MaxEvalTime:  DefaultSystemOneSendBudget,
 	}
-	require.Empty(t, AdmittedInputKey(baseReq, keyCfg), "forced encode error must yield empty AdmittedInputKey")
 
+	// Use a valid System One judgment spec (N-D2) so that without the encode
+	// error the two policies actually compile, group, and make 1 provider call.
 	s1Rule := json.RawMessage(`{
-		"version": 1,
-		"instance": "da-inst",
-		"inputs": ["message.body"],
-		"questions": [
-			{"id": "q1", "kind": "bool", "prompt": "Is this a violation?"}
-		]
+		"spec": {
+			"version": 1,
+			"binding": {"instance": "da-inst"},
+			"questions": [{"id": "q1", "type": "binary", "instructions": "Is this a violation?"}]
+		},
+		"inputs": ["message.body"]
 	}`)
 	steps := []ChainStepInput{
 		{
@@ -163,6 +167,35 @@ func TestAdmittedInputKey_EncodeErrorFailsClosedBeforeNewChainRun(t *testing.T) 
 	}
 
 	soCtx := systemone.WithProjectID(context.Background(), "proj-da")
+
+	// Control (N-D2): without the encode error, both policies compile cleanly,
+	// coalesce into a single group (1 provider call total), and both reject.
+	controlResults := ev.RunChainPartition(
+		soCtx,
+		[]ChainPartitionPolicy{
+			{PolicyID: "pol-ctrl-1", PolicyName: "policy-a", Revision: 1, Steps: steps, Digest: "sha256:ctrl1"},
+			{PolicyID: "pol-ctrl-2", PolicyName: "policy-b", Revision: 1, Steps: steps, Digest: "sha256:ctrl2"},
+		},
+		"proj-da",
+		facts,
+		NewSendBudget(),
+		DefaultSystemOneSendBudget,
+	)
+	require.Len(t, controlResults, 2)
+	for i, res := range controlResults {
+		require.Equal(t, ClassViolation, res.Classification.Class, "control policy %d must reach judgment and reject", i)
+	}
+	require.Equal(t, int64(1), adapter.calls.Load(), "control must coalesce both policies into 1 provider call")
+	adapter.calls.Store(0)
+
+	origEncode := encodeAdmittedInputPayload
+	encodeAdmittedInputPayload = func(canonicalAdmittedInputPayload) ([]byte, error) {
+		return nil, errors.New("forced encode error")
+	}
+	t.Cleanup(func() {
+		encodeAdmittedInputPayload = origEncode
+	})
+	require.Empty(t, AdmittedInputKey(baseReq, keyCfg), "forced encode error must yield empty AdmittedInputKey")
 
 	// 1. Direct newPolicyChainRun guard: returns nil run and failed classification before NewChainRun.
 	run, rec, preCls := ev.newPolicyChainRun(soCtx, chainRunBuildOptions{
