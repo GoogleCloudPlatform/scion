@@ -239,10 +239,8 @@ func IsSecretConfigKey(key string) bool {
 // included automatically.
 func HubProducerSecretKeys() []string {
 	seen := map[string]struct{}{
-		SecretGitHubAppPrivateKey:       {},
-		SecretGitHubAppWebhookSecret:    {},
-		SecretJiraWebhookSecret:         {},
-		SecretJiraWebhookSecretPrevious: {},
+		SecretGitHubAppPrivateKey:    {},
+		SecretGitHubAppWebhookSecret: {},
 	}
 	for _, mappings := range PluginSecretKeyMap {
 		for _, m := range mappings {

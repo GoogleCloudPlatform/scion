@@ -119,22 +119,34 @@ func NormalizeJiraCloudID(raw string) (string, error) {
 
 // Validate checks the cross-field URL and UUID invariants on JiraSettings.
 // Empty values are permitted so an unconfigured site remains valid.
+// Non-empty values must already be in canonical normalized form so generic
+// settings writers cannot store unnormalized URLs or UUIDs.
 func (j JiraSettings) Validate() []config.ValidationError {
 	var errs []config.ValidationError
-	if _, err := NormalizeJiraSiteURL(j.SiteURL); err != nil {
+	if norm, err := NormalizeJiraSiteURL(j.SiteURL); err != nil {
 		errs = append(errs, config.ValidationError{Path: "site_url", Message: err.Error()})
+	} else if j.SiteURL != "" && norm != j.SiteURL {
+		errs = append(errs, config.ValidationError{Path: "site_url", Message: fmt.Sprintf("site_url must be canonical (want %q)", norm)})
 	}
-	if _, err := NormalizeJiraCloudID(j.CloudID); err != nil {
+	if norm, err := NormalizeJiraCloudID(j.CloudID); err != nil {
 		errs = append(errs, config.ValidationError{Path: "cloud_id", Message: err.Error()})
+	} else if j.CloudID != "" && norm != j.CloudID {
+		errs = append(errs, config.ValidationError{Path: "cloud_id", Message: fmt.Sprintf("cloud_id must be canonical lowercase UUID (want %q)", norm)})
 	}
-	if _, err := NormalizeJiraHTTPSURL("mcp_url", j.MCPURL); err != nil {
+	if norm, err := NormalizeJiraHTTPSURL("mcp_url", j.MCPURL); err != nil {
 		errs = append(errs, config.ValidationError{Path: "mcp_url", Message: err.Error()})
+	} else if j.MCPURL != "" && norm != j.MCPURL {
+		errs = append(errs, config.ValidationError{Path: "mcp_url", Message: fmt.Sprintf("mcp_url must be canonical (want %q)", norm)})
 	}
-	if _, err := NormalizeJiraHTTPSURL("api_base_url", j.APIBaseURL); err != nil {
+	if norm, err := NormalizeJiraHTTPSURL("api_base_url", j.APIBaseURL); err != nil {
 		errs = append(errs, config.ValidationError{Path: "api_base_url", Message: err.Error()})
+	} else if j.APIBaseURL != "" && norm != j.APIBaseURL {
+		errs = append(errs, config.ValidationError{Path: "api_base_url", Message: fmt.Sprintf("api_base_url must be canonical (want %q)", norm)})
 	}
-	if _, err := NormalizeJiraHTTPSURL("auth_url", j.AuthURL); err != nil {
+	if norm, err := NormalizeJiraHTTPSURL("auth_url", j.AuthURL); err != nil {
 		errs = append(errs, config.ValidationError{Path: "auth_url", Message: err.Error()})
+	} else if j.AuthURL != "" && norm != j.AuthURL {
+		errs = append(errs, config.ValidationError{Path: "auth_url", Message: fmt.Sprintf("auth_url must be canonical (want %q)", norm)})
 	}
 	return errs
 }

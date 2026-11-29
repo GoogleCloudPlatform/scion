@@ -376,16 +376,58 @@ func TestJiraAPI_ServerConfigRejectsInvalidJiraSection(t *testing.T) {
 		{"ftp api_base_url", map[string]any{"api_base_url": "ftp://api.atlassian.com"}},
 		{"http auth_url", map[string]any{"auth_url": "http://127.0.0.1"}},
 		{"ftp auth_url", map[string]any{"auth_url": "ftp://auth.atlassian.com"}},
+		{"non-canonical site_url with path query fragment", map[string]any{"site_url": "HTTPS://ACME.atlassian.net/foo?x=1#y"}},
+		{"non-canonical site_url with whitespace and slash", map[string]any{"site_url": " https://acme.atlassian.net/ "}},
+		{"non-canonical mcp_url with slash and query", map[string]any{"mcp_url": "https://mcp.atlassian.com/v2/mcp/?q=1"}},
+		{"non-canonical uppercase cloud_id", map[string]any{"cloud_id": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"}},
 	}
 
 	for _, tc := range invalidBodies {
-		t.Run("reject_"+tc.name, func(t *testing.T) {
+		t.Run("db_reject_"+tc.name, func(t *testing.T) {
 			rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
 				"server": map[string]any{"jira": tc.jira},
 			})
 			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, "body=%s", rec.Body.String())
 		})
 	}
+
+	// File-mode PUT /api/v1/admin/server-config must also reject invalid and
+	// non-canonical values without writing them to settings.yaml, and accept a
+	// valid canonical document.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".scion"), 0o700))
+
+	fileSrv, _ := testServer(t)
+	fileSrv.SetOperationalSettings(nil)
+	for _, tc := range invalidBodies {
+		t.Run("file_reject_"+tc.name, func(t *testing.T) {
+			rec := doJiraAdminReq(t, fileSrv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+				"server": map[string]any{"jira": tc.jira},
+			})
+			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, "body=%s", rec.Body.String())
+		})
+	}
+	settingsPath := filepath.Join(home, ".scion", "settings.yaml")
+	if data, readErr := os.ReadFile(settingsPath); readErr == nil {
+		assert.NotContains(t, string(data), "169.254.169.254")
+		assert.NotContains(t, string(data), "HTTPS://ACME.atlassian.net/foo?x=1#y")
+	}
+
+	fileValidRec := doJiraAdminReq(t, fileSrv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"server": map[string]any{
+			"jira": map[string]any{
+				"site_url":         "https://acme.atlassian.net",
+				"cloud_id":         "33333333-4444-5555-6666-777777777777",
+				"webhooks_enabled": true,
+				"mcp_enabled":      true,
+				"mcp_url":          opsettings.JiraDefaultMCPURL,
+				"api_base_url":     opsettings.JiraDefaultAPIBaseURL,
+				"auth_url":         opsettings.JiraDefaultAuthURL,
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, fileValidRec.Code, fileValidRec.Body.String())
 
 	// Valid normalized doc saves cleanly through server-config PUT.
 	validUUID := "33333333-4444-5555-6666-777777777777"
@@ -458,22 +500,26 @@ func TestJiraAPI_TenantInfoRedirectRefused(t *testing.T) {
 	resolvedUUID := "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
 
 	for _, tc := range []struct {
-		name     string
-		location string
+		name      string
+		location  string
+		wantError string
 	}{
-		{"off-host redirect", "https://evil.example.com/_edge/tenant_info"},
-		{"downgrade to http redirect", "http://acme.atlassian.net/_edge/tenant_info"},
+		{"off-host redirect", "https://evil.example.com/resolved", "redirect off site host refused"},
+		{"downgrade to http redirect", "http://acme.atlassian.net/resolved", "redirect to non-https scheme refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := testServer(t)
 			setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
 
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("X-Redirected") == "" && r.URL.Path == "/_edge/tenant_info" {
+				if r.URL.Path == "/_edge/tenant_info" {
 					w.Header().Set("Location", tc.location)
 					w.WriteHeader(http.StatusFound)
 					return
 				}
+				// Redirect target serves a valid cloudId JSON payload so that
+				// if CheckRedirect were disabled, resolution would succeed and
+				// this test would fail.
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"cloudId":"` + resolvedUUID + `"}`))
 			}))
@@ -490,7 +536,7 @@ func TestJiraAPI_TenantInfoRedirectRefused(t *testing.T) {
 			assert.Equal(t, "https://acme.atlassian.net", resp.SiteURL)
 			assert.Empty(t, resp.CloudID, "redirected lookup must not resolve cloud_id")
 			assert.False(t, resp.Readiness.CloudIDResolved)
-			assert.NotEmpty(t, resp.CloudIDError)
+			assert.Contains(t, resp.CloudIDError, tc.wantError)
 		})
 	}
 }

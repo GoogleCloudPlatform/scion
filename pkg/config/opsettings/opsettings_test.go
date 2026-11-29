@@ -664,6 +664,13 @@ func TestJiraValidateCrossField(t *testing.T) {
 		{"ftp api_base_url", `{"api_base_url":"ftp://api.atlassian.com"}`},
 		{"http auth_url", `{"auth_url":"http://127.0.0.1"}`},
 		{"ftp auth_url", `{"auth_url":"ftp://auth.atlassian.com"}`},
+		{"non-canonical site_url with uppercase path query fragment", `{"site_url":"HTTPS://ACME.atlassian.net/foo?x=1#y"}`},
+		{"non-canonical site_url with whitespace and trailing slash", `{"site_url":" https://acme.atlassian.net/ "}`},
+		{"non-canonical mcp_url with trailing slash and query", `{"mcp_url":"https://mcp.atlassian.com/v2/mcp/?q=1"}`},
+		{"non-canonical uppercase cloud_id", `{"cloud_id":"11111111-2222-3333-4444-555555555555 "`},
+		{"non-canonical uppercase cloud_id hex", `{"cloud_id":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"}`},
+		{"non-canonical api_base_url trailing slash", `{"api_base_url":"https://api.atlassian.com/"}`},
+		{"non-canonical auth_url trailing slash", `{"auth_url":"https://auth.atlassian.com/"}`},
 	}
 	for _, tc := range invalidCases {
 		t.Run("reject_"+tc.name, func(t *testing.T) {
