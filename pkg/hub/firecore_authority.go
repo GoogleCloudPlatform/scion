@@ -389,3 +389,53 @@ func (s *Server) fireEffectCeiling(ctx context.Context, auth FireAuthority) (sto
 		InitiatorCredentialID:       attr.InitiatorCredentialID,
 	}, nil
 }
+
+// checkRecordedTriggerCreateAuthority validates the recorded authority of a
+// System One-bearing trigger before any model evaluation or egress (T2 M1).
+// Contained in firecore_authority.go per Stage 1 §16.4
+// (TestFireCoreAuthorityCallersContained) and takes hubfire.RecordedAuthority
+// (never store.Trigger) per TestFireCoreContainment.
+// Terminal authority denials return (false, nil); transient lookup or context
+// errors return (false, err) so the queue retries without recording a terminal
+// refusal and with zero provider I/O.
+func (s *Server) checkRecordedTriggerCreateAuthority(ctx context.Context, projectID string, rec hubfire.RecordedAuthority) (bool, error) {
+	if s == nil {
+		return false, errors.New("trigger recorded authority checker unavailable")
+	}
+	// Use trigger.create (not trigger.update): project members and trigger:create-only
+	// UATs hold create as their authoring authority; composes with D2 and runtime D1.
+	const permID = "trigger.create"
+	auth, identity, err := s.resolveRecordedAuthority(ctx, rec, projectID, permID)
+	if err != nil {
+		if errors.Is(err, errScheduledAuthorityDenied) || errors.Is(err, errScheduledAuthorityUnrecorded) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !EffectCeilingAllows(auth.Ceiling, permID, false) {
+		return false, nil
+	}
+	if auth.PrincipalKind == store.DelegationPrincipalUser {
+		userIdent, ok := identity.(UserIdentity)
+		if !ok {
+			return false, nil
+		}
+		if s.authzService == nil {
+			return false, errors.New("authorization service is uninitialized")
+		}
+		decision := s.authzService.Decide(ctx, AuthzRequest{
+			Principal:  principalContextForIdentity(userIdent),
+			Credential: credentialContextForIdentity(userIdent),
+			Resource:   triggerResource(projectID),
+			Action:     ActionCreate,
+			Permission: permID,
+		})
+		if !decision.Allowed {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return false, ctxErr
+			}
+			return false, nil
+		}
+	}
+	return true, nil
+}

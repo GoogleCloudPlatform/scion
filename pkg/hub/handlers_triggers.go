@@ -879,7 +879,7 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 
 	defaultTypes := sourceKind == store.TriggerSourceKindWebhook
 	explicitMatchDialect := req.Match != nil && req.Match.Rules == nil && strings.TrimSpace(req.Match.Dialect) != ""
-	matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, req.Match, triggerMatchValidationOpts{
+	matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, req.Match, triggerMatchValidationOpts{
 		defaultTypes:          defaultTypes,
 		explicitScalarDialect: explicitMatchDialect,
 	})
@@ -1323,7 +1323,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			}
 			merged.Rules = triggerRulesToSpecs(existingRules)
 		}
-		matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, &merged, triggerMatchValidationOpts{
+		matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &merged, triggerMatchValidationOpts{
 			explicitScalarDialect:    explicitMatchDialect,
 			allowStoredAdmissionSkip: true,
 			storedRules:              existingRules,
@@ -1512,7 +1512,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 				writeCorruptTriggerMatchRulesError(w)
 				return
 			}
-			if _, _, ok := s.writeAndValidateTriggerMatch(w, ctx, &TriggerMatchSpec{
+			if _, _, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &TriggerMatchSpec{
 				Types: tr.MatchTypes,
 				Rules: triggerRulesToSpecs(existingRules),
 			}, triggerMatchValidationOpts{
@@ -1806,7 +1806,7 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 		writeCorruptTriggerMatchRulesError(w)
 		return
 	}
-	if _, _, ok := s.writeAndValidateTriggerMatch(w, ctx, &TriggerMatchSpec{
+	if _, _, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &TriggerMatchSpec{
 		Types: tr.MatchTypes,
 		Rules: triggerRulesToSpecs(existingRules),
 	}, triggerMatchValidationOpts{}); !ok {

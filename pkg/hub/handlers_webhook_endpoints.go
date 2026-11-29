@@ -574,7 +574,7 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 			actionSpec.AgentName = dtAgentName
 		}
 
-		matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, nil, triggerMatchValidationOpts{
+		matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, nil, triggerMatchValidationOpts{
 			defaultTypes: true,
 		})
 		if !ok {
