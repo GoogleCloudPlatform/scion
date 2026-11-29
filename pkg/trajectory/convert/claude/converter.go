@@ -159,9 +159,11 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 
 	explicitVer := kit.CapIdentifier(in.HarnessVersion, maxIdentifierBytes)
 	// Preserve claude-1 byte-identical legacy limits (528-byte session_id cap,
-	// no 10k index-only session cap). New converters inherit contract-v3 §F
-	// defaults (256-byte session_id, 10,000 sessions/run).
+	// no 10k index-only session cap, legacy literal "h:" session_id prefix).
+	// New converters inherit contract-v3 §F defaults (256-byte session_id,
+	// 10,000 sessions/run, and "h:" prefix hashing).
 	sessions := kit.NewSessionTrackerWithLimits(kit.UnlimitedSessions, claudeLegacyMaxSessionIDBytes, explicitVer)
+	sessions.SetAllowLegacySessionIDPrefix(true)
 	runState := &runSharedState{
 		explicitHarnessVersion: explicitVer,
 		explicitForceUnverif:   !IsTestedHarnessVersion(in.HarnessVersion),
@@ -176,13 +178,17 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		return runState.curSession
 	}
 	emitter, err := kit.NewEmitter(kit.Config{
-		Harness:            HarnessName,
-		ParserVersion:      ParserVersion,
-		AgentName:          "claude-code",
-		MaxSessionIDBytes:  claudeLegacyMaxSessionIDBytes,
-		MaxSessionsPerRun:  kit.UnlimitedSessions,
-		Sessions:           sessions,
-		ShapeGateRequestID: shapeGateRequestID,
+		Harness:                    HarnessName,
+		ParserVersion:              ParserVersion,
+		AgentName:                  "claude-code",
+		MaxSessionIDBytes:          claudeLegacyMaxSessionIDBytes,
+		MaxSessionsPerRun:          kit.UnlimitedSessions,
+		AllowLegacySessionIDPrefix: true,
+		Sessions:                   sessions,
+		ShapeGateRequestID:         shapeGateRequestID,
+		// Claude defers registering a file's filename-derived pending session
+		// until an event binds sessionId or EOF folds it into sessions.
+		OnUnensuredSession: func(string, string) error { return nil },
 		OnDegraded: func(sid string) {
 			if s := resolveSession(sid); s != nil {
 				s.DegradedRecords++

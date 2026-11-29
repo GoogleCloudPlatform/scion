@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -66,11 +67,23 @@ func HashKey16(s string) [16]byte {
 	return out
 }
 
-// CapIdentifier normalizes an ingested identifier string. If len(s) <= maxBytes,
-// s is returned unchanged. Otherwise it is replaced with a deterministic hash
+// sanitizeUTF8 replaces invalid UTF-8 byte sequences with U+FFFD (matching
+// encoding/json's wire representation) with zero allocations when s is already
+// valid UTF-8.
+func sanitizeUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return strings.ToValidUTF8(s, "\ufffd")
+}
+
+// CapIdentifier normalizes an ingested identifier string to valid UTF-8 and
+// caps its length at maxBytes. If len(s) <= maxBytes, the UTF-8-sanitized
+// string is returned. Otherwise it is replaced with a deterministic hash
 // stand-in ("h:<32-hex-chars>") so uniqueness and determinism survive while
 // bounding encoded line size.
 func CapIdentifier(s string, maxBytes int) string {
+	s = sanitizeUTF8(s)
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxIdentifierBytes
 	}
@@ -80,18 +93,38 @@ func CapIdentifier(s string, maxBytes int) string {
 	return "h:" + SHA256Hex16(s)
 }
 
-// NormalizeSessionID normalizes a session_id in one place for all record types
-// (atif_step, usage_record, session_meta) and SessionTracker: an empty value
-// maps to DefaultUnknownSessionID ("unknown"), and values exceeding maxBytes
-// are deterministically hashed to "h:<32-hex-chars>".
-func NormalizeSessionID(s string, maxBytes int) string {
+// normalizeSessionID is the internal single implementation of session_id
+// normalization used across SessionTracker and Emitter:
+//  1. Normalizes invalid UTF-8 to U+FFFD (matching JSON wire form).
+//  2. Maps "" to DefaultUnknownSessionID ("unknown").
+//  3. When !allowLegacyHPrefix, hashes inputs that already start with "h:" so
+//     attacker-controlled literal "h:<sha(L)>" IDs cannot collide with hashed
+//     oversized IDs.
+//  4. Caps values longer than maxBytes to "h:<32-hex-sha256>".
+func normalizeSessionID(s string, maxBytes int, allowLegacyHPrefix bool) string {
+	s = sanitizeUTF8(s)
 	if s == "" {
 		return DefaultUnknownSessionID
 	}
 	if maxBytes <= 0 {
 		maxBytes = MaxSessionIDBytes
 	}
-	return CapIdentifier(s, maxBytes)
+	if !allowLegacyHPrefix && strings.HasPrefix(s, "h:") {
+		return "h:" + SHA256Hex16(s)
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	return "h:" + SHA256Hex16(s)
+}
+
+// NormalizeSessionID normalizes a session_id in one place for all record types
+// (atif_step, usage_record, session_meta) and SessionTracker: invalid UTF-8 is
+// sanitized to U+FFFD, empty maps to DefaultUnknownSessionID ("unknown"),
+// literal "h:" prefixes are hashed to prevent hash-form collisions, and values
+// exceeding maxBytes are deterministically hashed to "h:<32-hex-chars>".
+func NormalizeSessionID(s string, maxBytes int) string {
+	return normalizeSessionID(s, maxBytes, false)
 }
 
 // CapSessionID enforces contract-v3 §F's 256-byte cap and non-empty invariant
@@ -178,27 +211,40 @@ func NewDedupeGuard() *DedupeGuard {
 	}
 }
 
-// Has reports whether key has already been marked in this run.
-func (g *DedupeGuard) Has(key string) bool {
+// HasHash reports whether the precomputed 16-byte key hash has already been
+// marked in this run.
+func (g *DedupeGuard) HasHash(kh [16]byte) bool {
 	if g == nil {
 		return false
 	}
-	_, ok := g.seen[HashKey16(key)]
+	_, ok := g.seen[kh]
 	return ok
 }
 
-// CheckAndMark checks whether key has already been seen. If it has NOT been
-// seen, it marks key and returns true. If it is a duplicate, it returns false.
-func (g *DedupeGuard) CheckAndMark(key string) bool {
+// CheckAndMarkHash marks the precomputed 16-byte key hash if absent (returning
+// true) or returns false if it was already marked.
+func (g *DedupeGuard) CheckAndMarkHash(kh [16]byte) bool {
 	if g == nil {
 		return true
 	}
-	kh := HashKey16(key)
 	if _, dup := g.seen[kh]; dup {
 		return false
 	}
 	g.seen[kh] = struct{}{}
 	return true
+}
+
+// Has reports whether key (after UTF-8 wire normalization) has already been
+// marked in this run.
+func (g *DedupeGuard) Has(key string) bool {
+	return g.HasHash(HashKey16(sanitizeUTF8(key)))
+}
+
+// CheckAndMark checks whether key (after UTF-8 wire normalization) has already
+// been seen. If it has NOT been seen, it marks key and returns true. If it is
+// a duplicate, it returns false.
+func (g *DedupeGuard) CheckAndMark(key string) bool {
+	return g.CheckAndMarkHash(HashKey16(sanitizeUTF8(key)))
 }
 
 // AllocateUnique returns base if it has not yet been seen, or appends ":1",

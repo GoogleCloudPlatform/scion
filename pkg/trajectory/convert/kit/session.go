@@ -161,6 +161,7 @@ func (s *Session) MergeFrom(src *Session) {
 type SessionTracker struct {
 	maxSessions          int // >0 caps sessions, <0 disables cap (UnlimitedSessions)
 	maxSessionIDBytes    int
+	allowLegacyHPrefix   bool
 	explicitAgentVersion string
 	order                []string
 	sessions             map[string]*Session
@@ -214,10 +215,53 @@ func (t *SessionTracker) MaxSessionsPerRun() int {
 	return t.maxSessions
 }
 
+// SetAllowLegacySessionIDPrefix controls whether literal "h:" session IDs are
+// preserved without re-hashing (for legacy claude-1 byte-identity only). New
+// converters must leave this false (default).
+func (t *SessionTracker) SetAllowLegacySessionIDPrefix(allow bool) {
+	if t != nil {
+		t.allowLegacyHPrefix = allow
+	}
+}
+
+// AllowLegacySessionIDPrefix reports whether literal "h:" session IDs are
+// preserved without re-hashing.
+func (t *SessionTracker) AllowLegacySessionIDPrefix() bool {
+	if t == nil {
+		return false
+	}
+	return t.allowLegacyHPrefix
+}
+
+func (t *SessionTracker) normalizeSID(sid string) string {
+	return normalizeSessionID(sid, t.maxSessionIDBytes, t.allowLegacyHPrefix)
+}
+
+// resolveSID resolves either an already-normalized Session.SessionID (such as
+// an "h:<hash>" ID returned by Ensure) or a raw session ID. Ensure itself
+// always calls normalizeSID so a raw "h:..." string cannot collide with a
+// previously hashed session ID.
+func (t *SessionTracker) resolveSID(sid string) string {
+	if t != nil {
+		sanitized := sanitizeUTF8(sid)
+		if _, ok := t.sessions[sanitized]; ok {
+			return sanitized
+		}
+	}
+	return t.normalizeSID(sid)
+}
+
+func (t *SessionTracker) getNormalized(normSID string) *Session {
+	if t == nil {
+		return nil
+	}
+	return t.sessions[normSID]
+}
+
 // Ensure returns the existing Session for sid (after normalizing sid via
-// NormalizeSessionID) or creates and registers a new one in first-seen order.
+// normalizeSessionID) or creates and registers a new one in first-seen order.
 func (t *SessionTracker) Ensure(sid, relPath string, isSub bool, parentSID, subID string) *Session {
-	normSID := NormalizeSessionID(sid, t.maxSessionIDBytes)
+	normSID := t.normalizeSID(sid)
 	if existing, ok := t.sessions[normSID]; ok {
 		return existing
 	}
@@ -236,12 +280,13 @@ func (t *SessionTracker) Ensure(sid, relPath string, isSub bool, parentSID, subI
 	return sess
 }
 
-// Get returns the tracked Session for sid (after normalizing), or nil if absent.
+// Get returns the tracked Session for sid (accepting either a raw session ID
+// or an already-normalized Session.SessionID), or nil if absent.
 func (t *SessionTracker) Get(sid string) *Session {
 	if t == nil {
 		return nil
 	}
-	return t.sessions[NormalizeSessionID(sid, t.maxSessionIDBytes)]
+	return t.sessions[t.resolveSID(sid)]
 }
 
 // IsIndexOnly reports whether sid was marked index-only due to exceeding
@@ -257,7 +302,7 @@ func (t *SessionTracker) IsIndexOnly(sid string) bool {
 // sid across all files and generations, incrementing StepsEmitted on the
 // tracked session (unless it is index-only).
 func (t *SessionTracker) NextStepID(sid string) int {
-	normSID := NormalizeSessionID(sid, t.maxSessionIDBytes)
+	normSID := t.resolveSID(sid)
 	t.stepIDBySession[normSID]++
 	if sess := t.sessions[normSID]; sess != nil && !sess.IndexOnly {
 		sess.StepsEmitted++

@@ -58,6 +58,10 @@ type Config struct {
 	// MaxSessionsPerRun caps full ATIF-emitting sessions per run (defaults to
 	// DefaultMaxSessionsPerRun = 10,000). Ignored when Sessions is supplied.
 	MaxSessionsPerRun int
+	// AllowLegacySessionIDPrefix preserves literal "h:" session IDs without
+	// re-hashing (intended only for legacy claude-1 byte identity; new
+	// converters must leave this false).
+	AllowLegacySessionIDPrefix bool
 	// DefaultDegradedRelPath optionally produces a valid harness-specific
 	// native_relative_path when a session_meta's path fails allowlist
 	// validation. When nil, derived from telemetrycontract.HarnessTrajectorySpecFor.
@@ -71,6 +75,10 @@ type Config struct {
 	Dedupe *DedupeGuard
 	// Sessions is the run-wide session aggregator. Created automatically if nil.
 	Sessions *SessionTracker
+	// OnUnensuredSession is called when EmitStep or EmitUsage receives a
+	// session_id that was never registered via Sessions().Ensure. When nil
+	// (default), Emitter returns an error so orphan emissions cannot slip past.
+	OnUnensuredSession func(sessionID, recordType string) error
 	// OnDegraded optionally overrides where degraded_records increments are
 	// recorded (defaults to Sessions.RecordDegraded).
 	OnDegraded func(sessionID string)
@@ -139,10 +147,16 @@ func NewEmitter(cfg Config, emit func(convert.Record) error) (*Emitter, error) {
 	sessions := cfg.Sessions
 	if sessions == nil {
 		sessions = NewSessionTrackerWithLimits(cfg.MaxSessionsPerRun, cfg.MaxSessionIDBytes, "")
+		sessions.SetAllowLegacySessionIDPrefix(cfg.AllowLegacySessionIDPrefix)
 	} else {
 		// Keep Emitter and caller-supplied SessionTracker in lockstep so
 		// steps, usage, and session_meta always resolve to the same key.
 		cfg.MaxSessionIDBytes = sessions.MaxSessionIDBytes()
+		if cfg.AllowLegacySessionIDPrefix {
+			sessions.SetAllowLegacySessionIDPrefix(true)
+		} else {
+			cfg.AllowLegacySessionIDPrefix = sessions.AllowLegacySessionIDPrefix()
+		}
 	}
 	return &Emitter{
 		cfg:                 cfg,
@@ -160,36 +174,61 @@ func (e *Emitter) Dedupe() *DedupeGuard { return e.dedupe }
 // Sessions returns the Emitter's run-wide SessionTracker.
 func (e *Emitter) Sessions() *SessionTracker { return e.sessions }
 
-func (e *Emitter) recordDegraded(sid string) {
+func (e *Emitter) resolveSID(sid string) string {
+	if e.sessions != nil {
+		return e.sessions.resolveSID(sid)
+	}
+	return normalizeSessionID(sid, e.cfg.MaxSessionIDBytes, e.cfg.AllowLegacySessionIDPrefix)
+}
+
+func (e *Emitter) checkEnsured(normSID, recordType string) error {
+	if e.sessions.getNormalized(normSID) != nil {
+		return nil
+	}
+	if e.cfg.OnUnensuredSession != nil {
+		return e.cfg.OnUnensuredSession(normSID, recordType)
+	}
+	return fmt.Errorf("kit.Emitter: session %q was not registered via Sessions().Ensure before emitting %s", normSID, recordType)
+}
+
+func (e *Emitter) recordDegraded(normSID string) {
 	if e.cfg.OnDegraded != nil {
-		e.cfg.OnDegraded(sid)
+		e.cfg.OnDegraded(normSID)
 		return
 	}
-	e.sessions.RecordDegraded(sid)
+	if sess := e.sessions.getNormalized(normSID); sess != nil {
+		sess.DegradedRecords++
+	}
 }
 
-func (e *Emitter) recordParseError(sid, msg string) {
+func (e *Emitter) recordParseError(normSID, msg string) {
 	if e.cfg.OnParseError != nil {
-		e.cfg.OnParseError(sid, msg)
+		e.cfg.OnParseError(normSID, msg)
 		return
 	}
-	e.sessions.RecordParseError(sid, msg)
+	if sess := e.sessions.getNormalized(normSID); sess != nil {
+		sess.RecordParseError(msg)
+	}
 }
 
-func (e *Emitter) recordDuplicateUsage(sid string) {
+func (e *Emitter) recordDuplicateUsage(normSID string) {
 	if e.cfg.OnDuplicateUsage != nil {
-		e.cfg.OnDuplicateUsage(sid)
+		e.cfg.OnDuplicateUsage(normSID)
 		return
 	}
-	e.sessions.RecordDuplicateUsage(sid)
+	if sess := e.sessions.getNormalized(normSID); sess != nil {
+		sess.DuplicateUsageSkipped++
+	}
 }
 
-func (e *Emitter) recordUsageEmitted(sid string) {
+func (e *Emitter) recordUsageEmitted(normSID string) {
 	if e.cfg.OnUsageEmitted != nil {
-		e.cfg.OnUsageEmitted(sid)
+		e.cfg.OnUsageEmitted(normSID)
 		return
 	}
-	e.sessions.RecordUsageEmitted(sid)
+	if sess := e.sessions.getNormalized(normSID); sess != nil {
+		sess.UsageEmitted++
+	}
 }
 
 // EmitStep routes an ATIF step through EmitRecord.
@@ -231,30 +270,61 @@ func (e *Emitter) EmitAllSessionMeta(fallbackAgentVersion string, defaultZeroSta
 }
 
 // EmitRecord is the single emit choke point for every usage_record, atif_step,
-// and session_meta leaving a converter.
+// and session_meta leaving a converter. It enforces wire-form validity for
+// every record type (normal, degraded, and minimal fallback) against the same
+// L1 validators and 1 MiB cap used by the convert job.
 func (e *Emitter) EmitRecord(rec convert.Record) error {
 	switch rec.Type {
 	case convert.RecordTypeATIFStep:
 		if rec.ATIFStep == nil {
 			return nil
 		}
-		rec.SessionID = NormalizeSessionID(rec.SessionID, e.cfg.MaxSessionIDBytes)
-		if sess := e.sessions.Get(rec.SessionID); sess != nil && sess.IndexOnly {
+		normSID := e.resolveSID(rec.SessionID)
+		if err := e.checkEnsured(normSID, convert.RecordTypeATIFStep); err != nil {
+			return err
+		}
+		rec.SessionID = normSID
+		if sess := e.sessions.getNormalized(normSID); sess != nil && sess.IndexOnly {
 			sess.SuppressedSteps++
 			return nil
 		}
-		prevStepID := e.lastValidatedStepID[rec.SessionID]
+		prevStepID := e.lastValidatedStepID[normSID]
+		expectedStepID := prevStepID + 1
+		if expectedStepID > math.MaxInt32 {
+			e.recordParseError(normSID, "dropped atif_step: step_id exceeded int32 maximum")
+			e.recordDegraded(normSID)
+			return nil
+		}
 
-		line, err := EnforceStepEnvelopeBudget(rec.SessionID, rec.ATIFStep, e.cfg.MaxLineBytes, e.cfg.MaxIdentifierBytes)
-		if err != nil || convert.ValidateRecordLine(convert.RecordTypeATIFStep, line, e.cfg.Harness, prevStepID) != nil {
+		// Copy step struct before any repair/truncation; enforce sequential
+		// 1-based step_id per session so the convert job never drops steps.
+		stepCopy := *rec.ATIFStep
+		rec.ATIFStep = &stepCopy
+		degraded := false
+		if rec.ATIFStep.StepID != expectedStepID {
+			rec.ATIFStep.StepID = expectedStepID
+			degraded = true
+		}
+
+		line, err := EnforceStepEnvelopeBudget(normSID, rec.ATIFStep, e.cfg.MaxLineBytes, e.cfg.MaxIdentifierBytes)
+		if err != nil || len(line) > e.cfg.MaxLineBytes || convert.ValidateRecordLine(convert.RecordTypeATIFStep, line, e.cfg.Harness, prevStepID) != nil {
 			rec.ATIFStep = degradeATIFStep(rec.ATIFStep, prevStepID, e.cfg.MaxIdentifierBytes)
-			e.recordDegraded(rec.SessionID)
+			degraded = true
 			line, err = convert.MarshalRecord(rec)
-			if err != nil || convert.ValidateRecordLine(convert.RecordTypeATIFStep, line, e.cfg.Harness, prevStepID) != nil {
-				rec.ATIFStep = minimalATIFStep(rec.ATIFStep.StepID, prevStepID, rec.ATIFStep.Source)
+			if err != nil || len(line) > e.cfg.MaxLineBytes || convert.ValidateRecordLine(convert.RecordTypeATIFStep, line, e.cfg.Harness, prevStepID) != nil {
+				rec.ATIFStep = minimalATIFStep(expectedStepID, prevStepID, rec.ATIFStep.Source)
+				line, err = convert.MarshalRecord(rec)
+				if err != nil || len(line) > e.cfg.MaxLineBytes || convert.ValidateRecordLine(convert.RecordTypeATIFStep, line, e.cfg.Harness, prevStepID) != nil {
+					e.recordParseError(normSID, "dropped atif_step: minimal fallback failed validation")
+					e.recordDegraded(normSID)
+					return nil
+				}
 			}
 		}
-		e.lastValidatedStepID[rec.SessionID] = rec.ATIFStep.StepID
+		if degraded {
+			e.recordDegraded(normSID)
+		}
+		e.lastValidatedStepID[normSID] = rec.ATIFStep.StepID
 		return e.emit(rec)
 
 	case convert.RecordTypeUsage:
@@ -262,31 +332,54 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 			return nil
 		}
 		u := *rec.Usage
-		u.SessionID = NormalizeSessionID(u.SessionID, e.cfg.MaxSessionIDBytes)
-		// Check whether the original dedupe_key was already emitted before
-		// marshalling/validating, but only mark keys for records that are
-		// actually emitted (not records dropped for lacking a valid timestamp).
-		if e.dedupe.Has(u.DedupeKey) {
-			e.recordDuplicateUsage(u.SessionID)
+		normSID := e.resolveSID(u.SessionID)
+		if err := e.checkEnsured(normSID, convert.RecordTypeUsage); err != nil {
+			return err
+		}
+		u.SessionID = normSID
+		// Normalize dedupe_key to wire UTF-8 form and hash once so keys
+		// differing only in invalid UTF-8 bytes cannot create wire duplicates.
+		u.DedupeKey = sanitizeUTF8(u.DedupeKey)
+		origHash := HashKey16(u.DedupeKey)
+		if e.dedupe.HasHash(origHash) {
+			e.recordDuplicateUsage(normSID)
 			return nil
 		}
 		rec.Usage = &u
 		line, err := convert.MarshalRecord(rec)
-		if err == nil && len(line) <= e.cfg.MaxLineBytes && convert.ValidateRecordLine(convert.RecordTypeUsage, line, e.cfg.Harness, 0) == nil {
-			e.dedupe.CheckAndMark(u.DedupeKey)
-			e.recordUsageEmitted(u.SessionID)
-			return e.emit(rec)
+		if err == nil && len(line) <= e.cfg.MaxLineBytes {
+			if _, strippedDims, vErr := telemetrycontract.ValidateUsageRecordLine(line, e.cfg.Harness); vErr == nil && strippedDims == 0 {
+				e.dedupe.CheckAndMarkHash(origHash)
+				e.recordUsageEmitted(normSID)
+				return e.emit(rec)
+			}
 		}
+		// Degrade invalid or oversized usage_record and validate the encoded
+		// wire line before emitting, falling back to a minimal form if needed.
 		degraded, ok := e.degradeUsageRecord(u)
 		if !ok {
-			e.recordParseError(u.SessionID, "dropped usage_record without valid timestamp during degradation")
-			e.recordDegraded(u.SessionID)
+			e.recordParseError(normSID, "dropped usage_record without valid timestamp during degradation")
+			e.recordDegraded(normSID)
 			return nil
 		}
-		e.dedupe.CheckAndMark(u.DedupeKey)
 		rec.Usage = &degraded
-		e.recordDegraded(degraded.SessionID)
-		e.recordUsageEmitted(degraded.SessionID)
+		line, err = convert.MarshalRecord(rec)
+		if err != nil || len(line) > e.cfg.MaxLineBytes || convert.ValidateRecordLine(convert.RecordTypeUsage, line, e.cfg.Harness, 0) != nil {
+			minimal := e.minimalUsageRecord(degraded)
+			rec.Usage = &minimal
+			line, err = convert.MarshalRecord(rec)
+			if err != nil || len(line) > e.cfg.MaxLineBytes || convert.ValidateRecordLine(convert.RecordTypeUsage, line, e.cfg.Harness, 0) != nil {
+				e.recordParseError(normSID, "dropped usage_record: minimal fallback failed validation")
+				e.recordDegraded(normSID)
+				return nil
+			}
+		}
+		e.dedupe.CheckAndMarkHash(origHash)
+		if rec.Usage.DedupeKey != u.DedupeKey {
+			e.dedupe.CheckAndMarkHash(HashKey16(rec.Usage.DedupeKey))
+		}
+		e.recordDegraded(normSID)
+		e.recordUsageEmitted(normSID)
 		return e.emit(rec)
 
 	case convert.RecordTypeSessionMeta:
@@ -294,15 +387,25 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 			return nil
 		}
 		m := *rec.SessionMeta
-		m.SessionID = NormalizeSessionID(m.SessionID, e.cfg.MaxSessionIDBytes)
-		if e.emittedMeta[m.SessionID] {
-			return fmt.Errorf("kit.Emitter: duplicate session_meta for session %q (call EmitAllSessionMeta once at end of run)", m.SessionID)
+		normSID := e.resolveSID(m.SessionID)
+		m.SessionID = normSID
+		if e.emittedMeta[normSID] {
+			return fmt.Errorf("kit.Emitter: duplicate session_meta for session %q (call EmitAllSessionMeta once at end of run)", normSID)
 		}
 		rec.SessionMeta = &m
 		line, err := convert.MarshalRecord(rec)
 		if err != nil || len(line) > e.cfg.MaxLineBytes || convert.ValidateRecordLine(convert.RecordTypeSessionMeta, line, e.cfg.Harness, 0) != nil {
 			degraded := e.degradeSessionMeta(m)
 			rec.SessionMeta = &degraded
+			line, err = convert.MarshalRecord(rec)
+			if err != nil || len(line) > e.cfg.MaxLineBytes || convert.ValidateRecordLine(convert.RecordTypeSessionMeta, line, e.cfg.Harness, 0) != nil {
+				minimal := e.minimalSessionMeta(degraded)
+				rec.SessionMeta = &minimal
+				line, err = convert.MarshalRecord(rec)
+				if err != nil || len(line) > e.cfg.MaxLineBytes || convert.ValidateRecordLine(convert.RecordTypeSessionMeta, line, e.cfg.Harness, 0) != nil {
+					return fmt.Errorf("kit.Emitter: session_meta %q failed validation even after minimal fallback: %w", normSID, err)
+				}
+			}
 		}
 		e.emittedMeta[rec.SessionMeta.SessionID] = true
 		return e.emit(rec)
@@ -792,10 +895,7 @@ func normalizeStepSource(src string) string {
 }
 
 func degradeATIFStep(orig *atifv18.Step, prevStepID, maxIdentifierBytes int) *atifv18.Step {
-	stepID := orig.StepID
-	if stepID <= prevStepID {
-		stepID = prevStepID + 1
-	}
+	stepID := prevStepID + 1
 	src := normalizeStepSource(orig.Source)
 	extra := map[string]any{"degraded": true}
 	if src == "user" {
@@ -917,13 +1017,16 @@ func (e *Emitter) degradeUsageRecord(orig telemetrycontract.UsageRecordInput) (o
 		// Never fabricate a synthetic timestamp on usage_record.
 		return telemetrycontract.UsageRecordInput{}, false
 	}
+	maxID := e.cfg.MaxIdentifierBytes
 	reqID := ""
 	if e.cfg.ShapeGateRequestID != nil {
-		reqID = e.cfg.ShapeGateRequestID(orig.NativeRequestIDRaw)
+		cand := sanitizeUTF8(e.cfg.ShapeGateRequestID(orig.NativeRequestIDRaw))
+		if len(cand) <= maxID {
+			reqID = cand
+		}
 	}
-	maxID := e.cfg.MaxIdentifierBytes
 	out = telemetrycontract.UsageRecordInput{
-		SessionID:          NormalizeSessionID(orig.SessionID, e.cfg.MaxSessionIDBytes),
+		SessionID:          e.resolveSID(orig.SessionID),
 		NativeRequestIDRaw: reqID,
 		DedupeKey:          orig.DedupeKey,
 		EventTS:            eventTS,
@@ -979,6 +1082,29 @@ func (e *Emitter) degradeUsageRecord(orig telemetrycontract.UsageRecordInput) (o
 	return out, true
 }
 
+// minimalUsageRecord strips optional string metadata while keeping token
+// metrics, status, calls, event_ts, session_id, and dedupe_key intact so a
+// degraded usage line can never exceed MaxLineBytes or fail validation.
+func (e *Emitter) minimalUsageRecord(deg telemetrycontract.UsageRecordInput) telemetrycontract.UsageRecordInput {
+	key := deg.DedupeKey
+	prefix := e.cfg.Harness + ":"
+	if !strings.HasPrefix(key, prefix) || len(key) <= len(prefix) || len(key) > e.cfg.MaxIdentifierBytes*3 {
+		key = e.dedupe.AllocateUnique(prefix + "h:" + SHA256Hex16(deg.DedupeKey))
+	}
+	return telemetrycontract.UsageRecordInput{
+		SessionID:   e.resolveSID(deg.SessionID),
+		DedupeKey:   key,
+		EventTS:     deg.EventTS,
+		Status:      deg.Status,
+		Calls:       deg.Calls,
+		Input:       deg.Input,
+		Output:      deg.Output,
+		CacheRead:   deg.CacheRead,
+		CacheWrite:  deg.CacheWrite,
+		TokenStatus: telemetrycontract.TokenStatusMalformed,
+	}
+}
+
 func (e *Emitter) defaultDegradedRelPath(origRelPath string) string {
 	if e.cfg.DefaultDegradedRelPath != nil {
 		return e.cfg.DefaultDegradedRelPath(origRelPath)
@@ -999,7 +1125,7 @@ func (e *Emitter) defaultDegradedRelPath(origRelPath string) string {
 
 func (e *Emitter) degradeSessionMeta(orig convert.SessionMeta) convert.SessionMeta {
 	maxID := e.cfg.MaxIdentifierBytes
-	sid := NormalizeSessionID(orig.SessionID, e.cfg.MaxSessionIDBytes)
+	sid := e.resolveSID(orig.SessionID)
 	relPath := orig.NativeRelativePath
 	if err := telemetrycontract.ValidateTrajectoryRelativePath(e.cfg.Harness, relPath); err != nil || len(relPath) > 4096 {
 		relPath = e.defaultDegradedRelPath(orig.NativeRelativePath)
@@ -1088,5 +1214,22 @@ func (e *Emitter) degradeSessionMeta(orig convert.SessionMeta) convert.SessionMe
 		IsSubagent:      isSub,
 		ParentSessionID: parentPtr,
 		Stats:           compactStats,
+	}
+}
+
+func (e *Emitter) minimalSessionMeta(deg convert.SessionMeta) convert.SessionMeta {
+	sid := e.resolveSID(deg.SessionID)
+	relPath := deg.NativeRelativePath
+	if err := telemetrycontract.ValidateTrajectoryRelativePath(e.cfg.Harness, relPath); err != nil || len(relPath) > 4096 {
+		relPath = e.defaultDegradedRelPath(deg.NativeRelativePath)
+	}
+	return convert.SessionMeta{
+		SessionID:          sid,
+		NativeRelativePath: relPath,
+		Agent: atifv18.Agent{
+			Name:    CapIdentifier(e.cfg.AgentName, e.cfg.MaxIdentifierBytes),
+			Version: "unknown",
+		},
+		Stats: map[string]any{"degraded_records": 1},
 	}
 }

@@ -700,3 +700,173 @@ func TestEmitter_DroppedBadTimestampDoesNotConsumeDedupeKey(t *testing.T) {
 		t.Fatalf("expected second valid record to be emitted after dropped bad-ts record, got %+v", emitted)
 	}
 }
+
+func TestEmitter_InvalidUTF8DedupeAndSessionCollisions(t *testing.T) {
+	var lines [][]byte
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:       "claude",
+		ParserVersion: "claude-1",
+		AgentName:     "claude-code",
+	}, func(r convert.Record) error {
+		b, err := convert.MarshalRecord(r)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, b)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+
+	// Sessions differing only in invalid UTF-8 bytes or literal U+FFFD must
+	// normalize to ONE session_id and produce sequential steps 1, 2, 3 and ONE meta.
+	for _, sid := range []string{"a\xff", "a\xfe", "a\ufffd"} {
+		em.Sessions().Ensure(sid, ".claude/projects/-w/a.jsonl", false, "", "")
+		if err := em.EmitStep(sid, &atifv18.Step{
+			StepID:  em.Sessions().NextStepID(sid),
+			Source:  "user",
+			Message: atifv18.TextMessage("hi"),
+			Extra:   map[string]any{"scion": map[string]any{"scion_input_channel": "unknown"}},
+		}); err != nil {
+			t.Fatalf("EmitStep(%q): %v", sid, err)
+		}
+	}
+
+	// Usage keys differing only in invalid UTF-8 bytes or literal U+FFFD must
+	// collapse to a single emitted row with duplicate_usage_skipped == 2.
+	inTok := int64(10)
+	for _, rawKey := range []string{
+		kit.BuildDedupeKey("claude", "msg\xff", "r"),
+		kit.BuildDedupeKey("claude", "msg\xfe", "r"),
+		kit.BuildDedupeKey("claude", "msg\ufffd", "r"),
+	} {
+		if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
+			SessionID:   "a\xff",
+			DedupeKey:   rawKey,
+			EventTS:     "2026-11-28T10:00:00Z",
+			Model:       "claude-sonnet-4-6",
+			Status:      telemetrycontract.UsageRecordStatusOK,
+			Calls:       1,
+			Input:       &inTok,
+			TokenStatus: telemetrycontract.TokenStatusReported,
+		}); err != nil {
+			t.Fatalf("EmitUsage(%q): %v", rawKey, err)
+		}
+	}
+	if err := em.EmitAllSessionMeta("2.1.296", nil); err != nil {
+		t.Fatalf("EmitAllSessionMeta: %v", err)
+	}
+
+	// Expect 3 steps + 1 usage + 1 meta = 5 lines.
+	if len(lines) != 5 {
+		t.Fatalf("got %d lines, want 5 (3 steps + 1 deduped usage + 1 meta)", len(lines))
+	}
+}
+
+func TestEmitter_HostileShapeGateAndDegradedWireValidation(t *testing.T) {
+	var lines [][]byte
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:            "claude",
+		ParserVersion:      "claude-1",
+		AgentName:          "claude-code",
+		ShapeGateRequestID: func(raw string) string { return raw }, // hostile pass-through
+	}, func(r convert.Record) error {
+		b, err := convert.MarshalRecord(r)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, b)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+	em.Sessions().Ensure("s1", ".claude/projects/-w/s1.jsonl", false, "", "")
+
+	inTok := int64(25)
+	// 300 KB of '<' expands 6x to 1.8 MB in JSON; hostile ShapeGate returns it verbatim.
+	if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
+		SessionID:            "s1",
+		NativeRequestIDRaw:   strings.Repeat("<", 300_000),
+		DedupeKey:            "claude:hostile-sg",
+		EventTS:              "2026-11-28T10:00:00Z",
+		Model:                "claude-sonnet-4-6",
+		ServiceTier:          strings.Repeat("<", 200_000),
+		ReportedCostCurrency: strings.Repeat("<", 200_000),
+		ReportedCostSource:   strings.Repeat("<", 200_000),
+		Status:               telemetrycontract.UsageRecordStatusOK,
+		Calls:                1,
+		Input:                &inTok,
+		TokenStatus:          telemetrycontract.TokenStatusReported,
+	}); err != nil {
+		t.Fatalf("EmitUsage: %v", err)
+	}
+	if err := em.EmitAllSessionMeta("2.1.296", nil); err != nil {
+		t.Fatalf("EmitAllSessionMeta: %v", err)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines, want 2", len(lines))
+	}
+	for i, l := range lines {
+		if len(l) > telemetrycontract.MaxNormalizerLineBytes {
+			t.Fatalf("line %d exceeded 1 MiB: %d bytes", i, len(l))
+		}
+	}
+}
+
+func TestEmitter_SequentialStepIDRepairAndUnensuredGuardAndHashPrefix(t *testing.T) {
+	var emitted []convert.Record
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:       "claude",
+		ParserVersion: "claude-1",
+		AgentName:     "claude-code",
+	}, func(r convert.Record) error {
+		emitted = append(emitted, r)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+
+	// O1: un-ensured session must return an error.
+	if err := em.EmitStep("ghost", &atifv18.Step{StepID: 1, Source: "agent", Message: atifv18.TextMessage("x")}); err == nil {
+		t.Fatal("expected error for EmitStep on un-ensured session")
+	}
+	inTok := int64(1)
+	if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
+		SessionID: "ghost2", DedupeKey: "claude:g", EventTS: "2026-11-28T10:00:00Z",
+		Status: "ok", Calls: 1, Input: &inTok, TokenStatus: telemetrycontract.TokenStatusReported,
+	}); err == nil {
+		t.Fatal("expected error for EmitUsage on un-ensured session")
+	}
+
+	// O2: literal "h:<sha(long)>" must NOT collide with long session id.
+	longSID := strings.Repeat("L", 300)
+	litSID := "h:" + kit.SHA256Hex16(longSID)
+	a := em.Sessions().Ensure(longSID, ".claude/projects/-w/a.jsonl", false, "", "")
+	b := em.Sessions().Ensure(litSID, ".claude/projects/-w/b.jsonl", false, "", "")
+	if a == b || a.SessionID == b.SessionID {
+		t.Fatalf("literal h: session_id collided with hashed long session_id: %q == %q", a.SessionID, b.SessionID)
+	}
+
+	// R3: non-sequential step IDs (5, then 10, then MaxInt32) are repaired to 1, 2, 3.
+	em.Sessions().Ensure("seq", ".claude/projects/-w/seq.jsonl", false, "", "")
+	for _, rawID := range []int{5, 10, 2147483647} {
+		if err := em.EmitStep("seq", &atifv18.Step{
+			StepID:  rawID,
+			Source:  "agent",
+			Message: atifv18.TextMessage("ok"),
+		}); err != nil {
+			t.Fatalf("EmitStep(%d): %v", rawID, err)
+		}
+	}
+	if len(emitted) != 3 {
+		t.Fatalf("got %d steps, want 3", len(emitted))
+	}
+	for i, rec := range emitted {
+		if rec.ATIFStep.StepID != i+1 {
+			t.Fatalf("step %d has StepID=%d, want %d", i, rec.ATIFStep.StepID, i+1)
+		}
+	}
+}
