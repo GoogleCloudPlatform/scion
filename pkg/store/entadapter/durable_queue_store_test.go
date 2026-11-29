@@ -1774,4 +1774,60 @@ func TestDurableQueuePoisonBound_NudgeAndClaims(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, idleFair.Rows)
 	assert.False(t, idleFair.Exhausted, "poisoned due row beyond probe budget must not set Exhausted=true")
+
+	// 4. Liveness: poisoned due rows sitting at the head of a limit=1 claim window
+	//    must not starve healthy due rows behind them on either FIFO or fair claim.
+	enqDue := func(kind, proj, key string, perm int, due time.Time) {
+		t.Helper()
+		seq, err := cs.EnqueueDurableItem(ctx, nil, store.DurableQueueRow{
+			Kind:      kind,
+			ProjectID: proj,
+			DedupKey:  key,
+			Payload:   []byte(`{}`),
+			CreatedAt: due,
+			NotBefore: due,
+		})
+		require.NoError(t, err)
+		if perm > 0 {
+			require.NoError(t, cs.client.DurableQueueItem.UpdateOneID(seq).
+				SetPermanentFailures(perm).
+				SetAttempts(perm).
+				Exec(ctx))
+		}
+	}
+
+	// 4a. FIFO liveness: 3 poisoned due rows earlier in (next_attempt_at, seq) order
+	//     than 1 healthy due row; limit=1 must skip the poisoned head and claim the healthy row.
+	enqDue("test.poison_liveness_fifo", "proj-a", "fifo-poison-1", 2, now.Add(-3*time.Second))
+	enqDue("test.poison_liveness_fifo", "proj-a", "fifo-poison-2", 2, now.Add(-2*time.Second))
+	enqDue("test.poison_liveness_fifo", "proj-a", "fifo-poison-3", 5, now.Add(-1*time.Second))
+	enqDue("test.poison_liveness_fifo", "proj-a", "fifo-healthy", 1, now)
+
+	fifoLive, err := cs.ClaimDurableItems(ctx, "test.poison_liveness_fifo", "worker-live-fifo", now, now.Add(time.Minute), 1, 2)
+	require.NoError(t, err)
+	require.Len(t, fifoLive, 1, "poisoned due rows at head of FIFO limit=1 window must not starve healthy row")
+	assert.Equal(t, "fifo-healthy", fifoLive[0].DedupKey)
+
+	// 4b. Fair liveness (single project): 3 poisoned due rows ahead of 1 healthy due row
+	//     in the same project; limit=1 must skip them and return the healthy row.
+	enqDue("test.poison_liveness_fair", "proj-a", "fair-poison-1", 2, now.Add(-3*time.Second))
+	enqDue("test.poison_liveness_fair", "proj-a", "fair-poison-2", 2, now.Add(-2*time.Second))
+	enqDue("test.poison_liveness_fair", "proj-a", "fair-poison-3", 5, now.Add(-1*time.Second))
+	enqDue("test.poison_liveness_fair", "proj-a", "fair-healthy", 1, now)
+
+	fairLive, err := cs.ClaimDurableItemsFair(ctx, "test.poison_liveness_fair", "worker-live-fair", "", now, now.Add(time.Minute), 1, 2)
+	require.NoError(t, err)
+	require.Len(t, fairLive.Rows, 1, "poisoned due rows at head of fair limit=1 window must not starve healthy row")
+	assert.Equal(t, "fair-healthy", fairLive.Rows[0].DedupKey)
+
+	// 4c. Fair liveness (cross-project discovery): a poisoned-only project sorted before
+	//     a healthy project must not consume the limit=1 project discovery slot.
+	enqDue("test.poison_liveness_fair_proj", "proj-0-poison", "p0-poison-1", 2, now.Add(-2*time.Second))
+	enqDue("test.poison_liveness_fair_proj", "proj-0-poison", "p0-poison-2", 3, now.Add(-1*time.Second))
+	enqDue("test.poison_liveness_fair_proj", "proj-1-healthy", "p1-healthy", 1, now)
+
+	fairProjLive, err := cs.ClaimDurableItemsFair(ctx, "test.poison_liveness_fair_proj", "worker-live-fair-proj", "", now, now.Add(time.Minute), 1, 2)
+	require.NoError(t, err)
+	require.Len(t, fairProjLive.Rows, 1, "poisoned-only project ahead in cursor order must not starve healthy project at limit=1")
+	assert.Equal(t, "p1-healthy", fairProjLive.Rows[0].DedupKey)
 }
