@@ -293,6 +293,7 @@ export class ScionPageProjectGithub extends LitElement {
         render: (ctx) => html`
           <scion-project-github-card
             .projectId=${ctx.projectId}
+            .projectSlug=${ctx.project?.slug || ''}
             .info=${ctx.info}
             section="connection"
             @github-info-changed=${(e: CustomEvent<{ info: ProjectGitHubInfo }>) => {

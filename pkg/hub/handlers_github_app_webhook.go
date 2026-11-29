@@ -465,11 +465,10 @@ func (s *Server) handleGitHubAppSetup(w http.ResponseWriter, r *http.Request) {
 	matchedProjects := s.matchProjectsToInstallation(ctx, installation)
 
 	// Redirect to the GitHub App setup page so the user can see their projects
-	// and configure installations. Pass the installation ID for context.
-	redirectURL := fmt.Sprintf("/github-app/installed?installation_id=%d", installationID)
+	// and configure installations. Pass the installation ID and matched project
+	// count for context.
+	redirectURL := fmt.Sprintf("/github-app/installed?installation_id=%d&matched=%d", installationID, len(matchedProjects))
 	http.Redirect(w, r, redirectURL, http.StatusFound)
-
-	_ = matchedProjects // consumed by matchProjectsToInstallation side effects
 }
 
 // handleGitHubAppDiscover handles POST /api/v1/github-app/installations/discover.
