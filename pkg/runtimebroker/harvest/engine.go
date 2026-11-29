@@ -211,29 +211,15 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 		return report
 	}
 
-	// Reserve defaultAccountingTimeout inside any caller/fence deadline so that
-	// if the attempt hits its deadline, post-attempt trajectory + usage pending
-	// accounting still has headroom without ever extending past ctx's deadline
-	// (Pass 5 F1).
-	attemptBudget := e.attemptTimeout
-	if parentDL, hasParentDL := ctx.Deadline(); hasParentDL {
-		rem := time.Until(parentDL)
-		switch {
-		case rem <= 0:
-			attemptBudget = 0
-		case rem > defaultAccountingTimeout:
-			if reserved := rem - defaultAccountingTimeout; reserved < attemptBudget {
-				attemptBudget = reserved
-			}
-		default:
-			if half := rem / 2; half < attemptBudget {
-				attemptBudget = half
-			}
-		}
-	}
+	// Reserve min(defaultAccountingTimeout, rem/2) inside any caller/fence
+	// deadline so post-attempt trajectory + usage pending accounting has
+	// headroom without ever extending past ctx's deadline, and the attempt
+	// budget stays strictly monotonic with remaining fence time.
+	parentDL, hasParentDL := ctx.Deadline()
+	attemptBudget := computeAttemptBudget(e.attemptTimeout, parentDL, time.Now())
 	attemptCtx, cancel := context.WithTimeout(ctx, attemptBudget)
 	defer cancel()
-	if parentDL, hasParentDL := ctx.Deadline(); hasParentDL {
+	if hasParentDL {
 		attemptCtx = telemetry.WithOutboxAccountingDeadline(attemptCtx, parentDL)
 	}
 
@@ -357,6 +343,29 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 	report.FinishedAt = e.now().UTC().Format(time.RFC3339)
 	e.postReportBestEffort(ctx, hubClient, target.AgentID, report)
 	return report
+}
+
+// computeAttemptBudget returns the attempt timeout bounded by configured and
+// any non-zero parentDL. When parentDL is set, it reserves
+// min(defaultAccountingTimeout, rem/2) for post-attempt accounting so the
+// available attempt budget is strictly monotonic with remaining time.
+func computeAttemptBudget(configured time.Duration, parentDL, now time.Time) time.Duration {
+	budget := configured
+	if parentDL.IsZero() {
+		return budget
+	}
+	rem := parentDL.Sub(now)
+	if rem <= 0 {
+		return 0
+	}
+	reserve := defaultAccountingTimeout
+	if half := rem / 2; half < reserve {
+		reserve = half
+	}
+	if avail := rem - reserve; avail < budget {
+		budget = avail
+	}
+	return budget
 }
 
 // accountingContext returns a short bounded context for post-attempt pending
@@ -731,10 +740,11 @@ func classifyOutboxError(err error) string {
 	}
 }
 
-// sanitizeReportError removes absolute host paths (especially homeDir) and
-// truncates to maxReportErrorBytes (1024 bytes) per contract §3.
+// sanitizeReportError removes absolute host paths (especially homeDir),
+// strips invalid UTF-8 sequences, and truncates to maxReportErrorBytes (1024
+// bytes) per contract §3.
 func sanitizeReportError(msg, homeDir string) string {
-	msg = strings.TrimSpace(msg)
+	msg = strings.ToValidUTF8(strings.TrimSpace(msg), "")
 	if msg == "" {
 		return ""
 	}

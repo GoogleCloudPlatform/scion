@@ -22,7 +22,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 type stubShipperUploader struct {
@@ -361,4 +364,96 @@ func TestShipper_UploaderErrorsWrappedWithSentinels(t *testing.T) {
 	if !errors.Is(artErr2, ErrUploader) || !errors.Is(artErr2, ErrSegmentConflict) {
 		t.Fatalf("expected ErrUploader+ErrSegmentConflict on 409, got %v", artErr2)
 	}
+}
+
+func TestShipper_RefusesCharDeviceWithoutOpening(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("mknod char device test requires root (euid == 0)")
+	}
+
+	t.Run("char_device_at_state_lock", func(t *testing.T) {
+		home := t.TempDir()
+		projDir := filepath.Join(home, ".claude", "projects", "p")
+		if err := os.MkdirAll(projDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(projDir, "s.jsonl"), []byte("{\"turn\":1}\n"), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		baseSh, err := New(Config{HomeDir: home, RunID: "run-1", Harness: "claude"})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if _, err := baseSh.Baseline(context.Background()); err != nil {
+			t.Fatalf("Baseline: %v", err)
+		}
+		lockPath := LockPath(home)
+		if err := os.Remove(lockPath); err != nil {
+			t.Fatalf("remove lock: %v", err)
+		}
+		if err := unix.Mknod(lockPath, unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+			t.Fatalf("mknod state.lock: %v", err)
+		}
+
+		sh, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-1",
+			Harness:          "claude",
+			HarvestMode:      true,
+			NoCreateStateDir: true,
+			Uploader:         &stubShipperUploader{},
+		})
+		if err != nil {
+			t.Fatalf("New harvest: %v", err)
+		}
+		_, err = sh.RunRound(context.Background(), RoundOptions{Final: true, Reason: "test"})
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("expected non-regular refusal for char device at state.lock, got %v", err)
+		}
+	})
+
+	t.Run("char_device_at_artifact_leaf", func(t *testing.T) {
+		home := t.TempDir()
+		projDir := filepath.Join(home, ".claude", "projects", "p")
+		if err := os.MkdirAll(projDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		sessPath := filepath.Join(projDir, "s.jsonl")
+		if err := os.WriteFile(sessPath, []byte("{\"turn\":1}\n"), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		baseSh, err := New(Config{HomeDir: home, RunID: "run-1", Harness: "claude"})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if _, err := baseSh.Baseline(context.Background()); err != nil {
+			t.Fatalf("Baseline: %v", err)
+		}
+		if err := os.Remove(sessPath); err != nil {
+			t.Fatalf("remove artifact: %v", err)
+		}
+		if err := unix.Mknod(sessPath, unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+			t.Fatalf("mknod artifact: %v", err)
+		}
+
+		sh, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-1",
+			Harness:          "claude",
+			HarvestMode:      true,
+			NoCreateStateDir: true,
+			Uploader:         &stubShipperUploader{},
+		})
+		if err != nil {
+			t.Fatalf("New harvest: %v", err)
+		}
+		res, err := sh.RunRound(context.Background(), RoundOptions{Final: true, Reason: "test"})
+		if err != nil {
+			t.Fatalf("RunRound: %v", err)
+		}
+		artErr := res.ArtifactErrors[".claude/projects/p/s.jsonl"]
+		if artErr == nil || !strings.Contains(artErr.Error(), "not a regular file") {
+			t.Fatalf("expected non-regular refusal for char device artifact, got %v", artErr)
+		}
+	})
 }

@@ -951,3 +951,40 @@ func TestEngine_Harvest_DefenceInDepthDowngradesCleanResultWhenTrackedBytesRemai
 		t.Fatalf("PendingBytes = %d, want %d (report=%+v)", rep.PendingBytes, len(pendingBytes), rep)
 	}
 }
+
+func TestComputeAttemptBudget_MonotonicReserve(t *testing.T) {
+	now := time.Date(2026, 11, 29, 6, 0, 0, 0, time.UTC)
+	configured := DefaultAttemptTimeout
+
+	b2000 := computeAttemptBudget(configured, now.Add(2000*time.Millisecond), now)
+	b2050 := computeAttemptBudget(configured, now.Add(2050*time.Millisecond), now)
+	b4000 := computeAttemptBudget(configured, now.Add(4000*time.Millisecond), now)
+	b10000 := computeAttemptBudget(configured, now.Add(10*time.Second), now)
+
+	if b2000 != 1000*time.Millisecond {
+		t.Fatalf("budget(2.0s) = %v, want 1s", b2000)
+	}
+	if b2050 != 1025*time.Millisecond {
+		t.Fatalf("budget(2.05s) = %v, want 1.025s", b2050)
+	}
+	if b2050 < b2000 {
+		t.Fatalf("attempt budget is non-monotonic: budget(2.05s)=%v < budget(2.0s)=%v", b2050, b2000)
+	}
+	if b4000 != 2000*time.Millisecond {
+		t.Fatalf("budget(4.0s) = %v, want 2s", b4000)
+	}
+	if b10000 != 8*time.Second {
+		t.Fatalf("budget(10s) = %v, want 8s", b10000)
+	}
+}
+
+func TestSanitizeReportError_StripsInvalidUTF8(t *testing.T) {
+	raw := "analytics outbox: bad \xff\xfe bytes"
+	got := sanitizeReportError(raw, "")
+	if !utf8.ValidString(got) {
+		t.Fatalf("sanitizeReportError returned invalid UTF-8: %q", got)
+	}
+	if got != "analytics outbox: bad bytes" {
+		t.Fatalf("sanitizeReportError = %q, want %q", got, "analytics outbox: bad bytes")
+	}
+}

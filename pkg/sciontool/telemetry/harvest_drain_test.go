@@ -27,9 +27,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
+	"golang.org/x/sys/unix"
 )
 
 func makeHarvestTestUsageEvent(id, runID, agentID string) *telemetrycontract.UsageEvent {
@@ -728,6 +730,150 @@ func TestDrainOutboxOnce_EventsDroppedAndNoCursorContentEcho(t *testing.T) {
 		}
 		if stats.EventsDrained != 1 || stats.EventsDropped != 1 || stats.EventsPending != 0 {
 			t.Fatalf("expected drained=1 dropped=1 pending=0 for torn fragment, got %+v", stats)
+		}
+	})
+
+	t.Run("invalid_utf8_filename_not_echoed_in_error", func(t *testing.T) {
+		homeDir := t.TempDir()
+		outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+		if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+			t.Fatalf("write hub_id: %v", err)
+		}
+		// Plant a symlink with invalid UTF-8 bytes and an agent-chosen marker.
+		evilName := "finalizing-\xff\xfe-evil.jsonl"
+		if err := os.Symlink("/etc/hosts", filepath.Join(outboxDir, evilName)); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		postOK := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+		}
+		_, err := DrainOutboxOnce(context.Background(), homeDir, nil, postOK, "hub-1")
+		if !errors.Is(err, privatefs.ErrReparsePoint) {
+			t.Fatalf("expected ErrReparsePoint for symlinked finalizing file, got %v", err)
+		}
+		if strings.Contains(err.Error(), "evil") {
+			t.Fatalf("error echoed agent-chosen filename: %q", err.Error())
+		}
+		if !utf8.ValidString(err.Error()) {
+			t.Fatalf("error string contains invalid UTF-8: %q", err.Error())
+		}
+	})
+}
+
+func TestDrainOutboxOnce_LockTimeoutDoesNotLeakGoroutinesOrFDs(t *testing.T) {
+	homeDir := t.TempDir()
+	outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+	if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+		t.Fatalf("write hub_id: %v", err)
+	}
+	lockPath := filepath.Join(outboxDir, "lock")
+	holder, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open lock holder: %v", err)
+	}
+	defer func() {
+		_ = unix.Flock(int(holder.Fd()), unix.LOCK_UN)
+		_ = holder.Close()
+	}()
+	if err := unix.Flock(int(holder.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatalf("flock holder: %v", err)
+	}
+
+	postOK := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+		return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+	}
+
+	countFDs := func() (int, bool) {
+		entries, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			return 0, false
+		}
+		return len(entries), true
+	}
+
+	// Warm up once before taking baselines.
+	ctx0, cancel0 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	_, err0 := DrainOutboxOnce(ctx0, homeDir, nil, postOK, "hub-1")
+	cancel0()
+	if !errors.Is(err0, ErrAnalyticsOutboxLocked) && !errors.Is(err0, context.DeadlineExceeded) {
+		t.Fatalf("warmup expected lock timeout or deadline exceeded, got %v", err0)
+	}
+	runtime.GC()
+	baseGoroutines := runtime.NumGoroutine()
+	baseFDs, hasProcFD := countFDs()
+
+	const attempts = 6
+	for i := 0; i < attempts; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+		_, derr := DrainOutboxOnce(ctx, homeDir, nil, postOK, "hub-1")
+		cancel()
+		if !errors.Is(derr, ErrAnalyticsOutboxLocked) && !errors.Is(derr, context.DeadlineExceeded) {
+			t.Fatalf("attempt %d: expected lock timeout or deadline exceeded, got %v", i, derr)
+		}
+	}
+
+	runtime.GC()
+	afterGoroutines := runtime.NumGoroutine()
+	if afterGoroutines > baseGoroutines+2 {
+		t.Fatalf("goroutines leaked across %d timed-out lock attempts: before=%d after=%d", attempts, baseGoroutines, afterGoroutines)
+	}
+	if hasProcFD {
+		afterFDs, _ := countFDs()
+		if afterFDs > baseFDs+1 {
+			t.Fatalf("file descriptors leaked across %d timed-out lock attempts: before=%d after=%d", attempts, baseFDs, afterFDs)
+		}
+	}
+}
+
+func TestDrainOutboxOnce_RefusesCharDeviceWithoutOpening(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("mknod char device test requires root (euid == 0)")
+	}
+	postOK := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+		return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+	}
+
+	t.Run("char_device_at_lock", func(t *testing.T) {
+		homeDir := t.TempDir()
+		outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+		if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+			t.Fatalf("write hub_id: %v", err)
+		}
+		// Char device 1:3 (/dev/null) planted at outbox lock must be refused
+		// via O_PATH+fstat before any open() call.
+		if err := unix.Mknod(filepath.Join(outboxDir, "lock"), unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+			t.Fatalf("mknod lock: %v", err)
+		}
+		_, err := DrainOutboxOnce(context.Background(), homeDir, nil, postOK, "hub-1")
+		if err == nil || !strings.Contains(err.Error(), "non-regular") {
+			t.Fatalf("expected non-regular refusal for char device at lock, got %v", err)
+		}
+	})
+
+	t.Run("char_device_at_staging", func(t *testing.T) {
+		homeDir := t.TempDir()
+		outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+		if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+			t.Fatalf("write hub_id: %v", err)
+		}
+		if err := unix.Mknod(filepath.Join(outboxDir, "staging.jsonl"), unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+			t.Fatalf("mknod staging.jsonl: %v", err)
+		}
+		_, err := DrainOutboxOnce(context.Background(), homeDir, nil, postOK, "hub-1")
+		if err == nil || !strings.Contains(err.Error(), "non-regular") {
+			t.Fatalf("expected non-regular refusal for char device at staging.jsonl, got %v", err)
 		}
 	})
 }

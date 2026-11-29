@@ -29,7 +29,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -139,38 +138,24 @@ func validatePinnedFileName(name string) error {
 }
 
 // openPinnedFileNoFollow opens an existing regular file strictly under dirFD
-// with O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC and verifies regular-file type, owner
-// UID, and (when root) st_nlink == 1.
+// without ever calling open() on a non-regular inode (device node, FIFO,
+// socket, directory, or symlink), and verifies regular-file type, owner UID,
+// and (when root) st_nlink == 1.
 func openPinnedFileNoFollow(dirFD int, name string, flags int, homeUID uint32) (*os.File, unix.Stat_t, error) {
 	if err := validatePinnedFileName(name); err != nil {
 		return nil, unix.Stat_t{}, err
 	}
-	fd, err := unix.Openat(dirFD, name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	fd, st, err := openPinnedRegularFD(dirFD, name, flags)
 	if err != nil {
-		if errors.Is(err, syscall.ENOENT) {
-			return nil, unix.Stat_t{}, os.ErrNotExist
-		}
-		if errors.Is(err, syscall.ELOOP) {
-			return nil, unix.Stat_t{}, fmt.Errorf("analytics outbox: refusing symlink %s: %w", name, privatefs.ErrReparsePoint)
-		}
-		return nil, unix.Stat_t{}, fmt.Errorf("analytics outbox: openat %s: %w", name, err)
+		return nil, unix.Stat_t{}, err
 	}
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		_ = unix.Close(fd)
-		return nil, unix.Stat_t{}, fmt.Errorf("analytics outbox: fstat %s: %w", name, err)
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		_ = unix.Close(fd)
-		return nil, unix.Stat_t{}, fmt.Errorf("analytics outbox: refusing non-regular file %s", name)
-	}
-	if err := checkPinnedOutboxOwnerUID(name, st.Uid, homeUID); err != nil {
+	if err := checkPinnedOutboxOwnerUID("outbox file", st.Uid, homeUID); err != nil {
 		_ = unix.Close(fd)
 		return nil, unix.Stat_t{}, err
 	}
 	if outboxGeteuid() == 0 && st.Nlink > 1 {
 		_ = unix.Close(fd)
-		return nil, unix.Stat_t{}, fmt.Errorf("analytics outbox: refusing hard-linked file %s (nlink=%d): %w", name, st.Nlink, ErrOutboxHardLinkRefused)
+		return nil, unix.Stat_t{}, fmt.Errorf("analytics outbox: refusing hard-linked file (nlink=%d): %w", st.Nlink, ErrOutboxHardLinkRefused)
 	}
 	return os.NewFile(uintptr(fd), name), st, nil
 }
@@ -201,7 +186,7 @@ func readPinnedTrimmed(dirFD int, name string, homeUID uint32) (string, error) {
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, maxPinnedMetaBytes))
 	if err != nil {
-		return "", fmt.Errorf("analytics outbox: read %s: %w", name, err)
+		return "", fmt.Errorf("analytics outbox: read metadata file: %w", err)
 	}
 	return strings.TrimSpace(string(data)), nil
 }
@@ -282,10 +267,10 @@ func writePinnedAtomic(dirFD int, name string, data []byte, owner *OutboxOwner, 
 	return nil
 }
 
-func lockPinnedOutbox(dirFD int, wait time.Duration, owner *OutboxOwner, homeUID uint32) (func(), error) {
+func lockPinnedOutbox(ctx context.Context, dirFD int, wait time.Duration, owner *OutboxOwner, homeUID uint32) (func(), error) {
 	f, _, err := openPinnedFileNoFollow(dirFD, "lock", unix.O_RDWR, homeUID)
 	if errors.Is(err, os.ErrNotExist) {
-		fd, cerr := unix.Openat(dirFD, "lock", unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		fd, cerr := unix.Openat(dirFD, "lock", unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_NOCTTY|unix.O_CLOEXEC, 0o600)
 		if errors.Is(cerr, syscall.EEXIST) {
 			f, _, err = openPinnedFileNoFollow(dirFD, "lock", unix.O_RDWR, homeUID)
 			if err != nil {
@@ -312,60 +297,57 @@ func lockPinnedOutbox(dirFD int, wait time.Duration, owner *OutboxOwner, homeUID
 		return nil, err
 	}
 
-	const (
-		waiting = iota
-		delivered
-		abandoned
-	)
-	var mu sync.Mutex
-	state := waiting
-	done := make(chan error, 1)
-	go func() {
-		var lerr error
-		for {
-			lerr = unix.Flock(int(f.Fd()), unix.LOCK_EX)
-			if !errors.Is(lerr, unix.EINTR) {
-				break
-			}
-		}
-		mu.Lock()
-		if state == abandoned {
-			mu.Unlock()
-			if lerr == nil {
-				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-			}
-			_ = f.Close()
-			return
-		}
-		state = delivered
-		mu.Unlock()
-		done <- lerr
-	}()
-
 	if wait <= 0 {
 		wait = analyticsLockWait
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case lerr := <-done:
-		if lerr != nil {
+	deadline := time.Now().Add(wait)
+	backoff := 2 * time.Millisecond
+	const maxBackoff = 50 * time.Millisecond
+	for {
+		lerr := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if lerr == nil {
+			break
+		}
+		if errors.Is(lerr, unix.EINTR) {
+			continue
+		}
+		if !errors.Is(lerr, unix.EWOULDBLOCK) && !errors.Is(lerr, unix.EAGAIN) {
 			_ = f.Close()
 			return nil, fmt.Errorf("analytics outbox: locking: %w", lerr)
 		}
-	case <-timer.C:
-		mu.Lock()
-		if state == delivered {
-			mu.Unlock()
-			if lerr := <-done; lerr == nil {
-				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-			}
+		rem := time.Until(deadline)
+		if rem <= 0 {
 			_ = f.Close()
 			return nil, ErrAnalyticsOutboxLocked
 		}
-		state = abandoned
-		mu.Unlock()
-		return nil, ErrAnalyticsOutboxLocked
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			_ = f.Close()
+			if errors.Is(ctxErr, context.DeadlineExceeded) {
+				return nil, ErrAnalyticsOutboxLocked
+			}
+			return nil, ctxErr
+		}
+		sleep := backoff
+		if rem < sleep {
+			sleep = rem
+		}
+		timer := time.NewTimer(sleep)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			_ = f.Close()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, ErrAnalyticsOutboxLocked
+			}
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
 	}
 
 	return func() {
@@ -545,7 +527,7 @@ func computePinnedPendingStats(ctx context.Context, dirFD int, homeUID uint32) (
 		}
 		remBytes := st.Size - offset
 		if remBytes > brokerMaxFileBytes {
-			return fmt.Errorf("analytics outbox: %s exceeds per-file limit: %w", name, ErrOutboxTooLarge)
+			return fmt.Errorf("analytics outbox: file exceeds per-file limit: %w", ErrOutboxTooLarge)
 		}
 		if remBytes > drainRem {
 			return fmt.Errorf("analytics outbox: pending files exceed per-drain limit: %w", ErrOutboxTooLarge)
@@ -665,7 +647,7 @@ func drainOutboxOncePlatform(
 		}
 	}
 
-	unlock, err := lockPinnedOutbox(dirFD, lockWait, owner, homeUID)
+	unlock, err := lockPinnedOutbox(ctx, dirFD, lockWait, owner, homeUID)
 	if err != nil {
 		return DrainStats{}, err
 	}
@@ -765,12 +747,12 @@ func drainOutboxOncePlatform(
 		defer func() { _ = f.Close() }()
 
 		if st.Size > startOffset && st.Size-startOffset > brokerMaxFileBytes {
-			return fmt.Errorf("analytics outbox: %s exceeds per-file limit: %w", name, ErrOutboxTooLarge)
+			return fmt.Errorf("analytics outbox: file exceeds per-file limit: %w", ErrOutboxTooLarge)
 		}
 
 		if startOffset > 0 {
 			if _, err := f.Seek(startOffset, io.SeekStart); err != nil {
-				return fmt.Errorf("analytics outbox: seek %s: %w", name, err)
+				return fmt.Errorf("analytics outbox: seek file: %w", err)
 			}
 		}
 
@@ -818,7 +800,7 @@ func drainOutboxOncePlatform(
 				if errors.Is(rerr, context.Canceled) || errors.Is(rerr, context.DeadlineExceeded) || errors.Is(rerr, ErrOutboxTooLarge) {
 					return rerr
 				}
-				return fmt.Errorf("analytics outbox: read %s: %w", name, rerr)
+				return fmt.Errorf("analytics outbox: read file: %w", rerr)
 			}
 			if eof {
 				if consumed > 0 {
@@ -870,7 +852,7 @@ func drainOutboxOncePlatform(
 		}
 
 		if err := unix.Unlinkat(dirFD, name, 0); err != nil && !errors.Is(err, syscall.ENOENT) {
-			return fmt.Errorf("analytics outbox: unlinkat %s: %w", name, err)
+			return fmt.Errorf("analytics outbox: unlinkat file: %w", err)
 		}
 		if readyFileNum >= 0 {
 			cursorData := []byte(fmt.Sprintf("%d 0\n", readyFileNum+1))

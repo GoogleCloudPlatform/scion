@@ -75,13 +75,10 @@ func openArtifactNoFollow(resolvedHome, nativeRelativePath string) (*os.File, os
 	}
 
 	leaf := parts[len(parts)-1]
-	leafFD, err := unix.Openat(dirFD, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	leafFD, st, err := openPinnedRegularFD(dirFD, leaf, unix.O_RDONLY, "artifact "+nativeRelativePath)
 	_ = unix.Close(dirFD)
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) {
-			return nil, nil, fmt.Errorf("refusing symlink leaf %q: %w", leaf, privatefs.ErrReparsePoint)
-		}
-		return nil, nil, fmt.Errorf("open artifact leaf %q: %w", leaf, err)
+		return nil, nil, err
 	}
 
 	f := os.NewFile(uintptr(leafFD), resolvedHome+"/"+nativeRelativePath)
@@ -100,11 +97,6 @@ func openArtifactNoFollow(resolvedHome, nativeRelativePath string) (*os.File, os
 		return nil, nil, fmt.Errorf("refusing %s: not a regular file", nativeRelativePath)
 	}
 	if geteuidFn() == 0 {
-		var st unix.Stat_t
-		if err := unix.Fstat(leafFD, &st); err != nil {
-			_ = f.Close()
-			return nil, nil, fmt.Errorf("fstat artifact: %w", err)
-		}
 		if st.Nlink != 1 {
 			_ = f.Close()
 			return nil, nil, fmt.Errorf("refusing hard-linked artifact %s (nlink=%d): %w", nativeRelativePath, st.Nlink, ErrHardLinkRefused)
