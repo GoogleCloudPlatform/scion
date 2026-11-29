@@ -24,7 +24,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
-	"github.com/GoogleCloudPlatform/scion/pkg/version"
 )
 
 // DefaultSettleDuration is the default --settle window (contract-v3 §C).
@@ -118,9 +117,24 @@ type Options struct {
 	// accumulation cap (default 64 MiB). Exceeding it degrades only that
 	// session to an index-only entry while keeping Tier A usage_records.
 	MaxATIFAccumulationBytes int64
-	Timeout                  time.Duration
-	MaxRowsPerChunk          int
-	ConverterVersion         string
+	// MaxSessionsPerRun optionally overrides the per-run ATIF session cap
+	// (default DefaultMaxSessionsPerRun = 10,000, contract-v3 §F).
+	MaxSessionsPerRun int
+	// SingleRunLimits configures resource limits for per-run child worker
+	// processes (default RLIMIT_AS 2048 MiB, RLIMIT_FSIZE 4096 MiB, contract-v3 §F).
+	SingleRunLimits trajectory.NormalizeLimits
+	// SingleRunExecutor optionally overrides the sandbox executor used by the
+	// parent orchestrator to spawn per-run `--single-run` child processes.
+	SingleRunExecutor trajectory.NormalizeExecutor
+	// SelfExe optionally overrides os.Executable() when spawning `--single-run`
+	// child processes (used in tests pointing at a built sciontool binary).
+	SelfExe string
+	// InProcess forces per-run conversion to run in-process even when
+	// StorageURL is provided (for tests using custom in-process hooks/executors).
+	InProcess        bool
+	Timeout          time.Duration
+	MaxRowsPerChunk  int
+	ConverterVersion string
 
 	// onStdoutLineHook is an unexported test hook invoked inside ProcessLine
 	// to exercise real-executor goroutine panic recovery.
@@ -142,6 +156,7 @@ type RunOutcome struct {
 	ObjectsWritten        int    `json:"objects_written,omitempty"`
 	ObjectsVerified       int    `json:"objects_verified,omitempty"`
 	PeakRSSBytes          int64  `json:"peak_rss_bytes,omitempty"`
+	ChildPeakRSSBytes     int64  `json:"child_peak_rss_bytes,omitempty"`
 	AttributionConflicts  int    `json:"attribution_conflicts,omitempty"`
 	AttributionIncomplete bool   `json:"attribution_incomplete,omitempty"`
 	DroppedLines          int    `json:"dropped_lines,omitempty"`
@@ -182,10 +197,63 @@ type resolvedConfig struct {
 	maxStdoutBytes    int64
 	maxRunMemoryBytes int64
 	maxATIFBytes      int64
+	maxSessionsPerRun int
 	timeout           time.Duration
 	maxRowsPerChunk   int
-	converterVersion  string
 	onStdoutLineHook  func([]byte) error
+}
+
+func buildResolvedConfig(opts Options, hubID, baseURI string) resolvedConfig {
+	cmdFn := opts.ConverterCommand
+	if cmdFn == nil {
+		cmdFn = defaultConverterCommand
+	}
+	limits := opts.Limits
+	if limits.CPUSeconds == 0 {
+		limits.CPUSeconds = DefaultConverterCPUSeconds
+	}
+	if limits.MaxAddressSpaceMiB <= 0 {
+		limits.MaxAddressSpaceMiB = DefaultConverterMaxAddressSpaceMiB
+	}
+	timeout := opts.Timeout
+	if timeout == 0 {
+		timeout = DefaultConverterTimeout
+	}
+	goMemLimit := opts.GoMemLimit
+	if goMemLimit == "" {
+		goMemLimit = DefaultConverterGoMemLimit
+	}
+	maxStdout := opts.MaxStdoutBytes
+	if maxStdout == 0 {
+		maxStdout = DefaultConverterMaxStdoutBytes
+	}
+	maxRunMem := opts.MaxRunMemoryBytes
+	if maxRunMem == 0 {
+		maxRunMem = DefaultMaxRunMemoryBytes
+	}
+	maxATIF := opts.MaxATIFAccumulationBytes
+	if maxATIF == 0 {
+		maxATIF = maxATIFAccumulationBytes
+	}
+	maxSessions := opts.MaxSessionsPerRun
+	if maxSessions == 0 {
+		maxSessions = DefaultMaxSessionsPerRun
+	}
+	return resolvedConfig{
+		hubID:             hubID,
+		baseURI:           baseURI,
+		workDir:           opts.WorkDir,
+		converterCommand:  cmdFn,
+		limits:            limits,
+		goMemLimit:        goMemLimit,
+		maxStdoutBytes:    maxStdout,
+		maxRunMemoryBytes: maxRunMem,
+		maxATIFBytes:      maxATIF,
+		maxSessionsPerRun: maxSessions,
+		timeout:           timeout,
+		maxRowsPerChunk:   opts.MaxRowsPerChunk,
+		onStdoutLineHook:  opts.onStdoutLineHook,
+	}
 }
 
 // Run executes one standalone storage-to-storage trajectory conversion batch
@@ -233,6 +301,9 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	if opts.MaxATIFAccumulationBytes < 0 {
 		return nil, fmt.Errorf("max ATIF accumulation bytes must be non-negative (got %d)", opts.MaxATIFAccumulationBytes)
 	}
+	if opts.MaxSessionsPerRun < 0 {
+		return nil, fmt.Errorf("--max-sessions-per-run must be non-negative (got %d)", opts.MaxSessionsPerRun)
+	}
 
 	store := opts.Storage
 	hubID := opts.HubID
@@ -268,86 +339,28 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	// Build SandboxExecutor lazily on the first actual conversion (once per
 	// job process), so --dry-run and all-skipped batches work without spawning
 	// or requiring non-root process-wide PR_SET_DUMPABLE setup.
-	executor := opts.Executor
-	ensureExecutor := func() (trajectory.NormalizeExecutor, error) {
-		if executor != nil {
-			return executor, nil
-		}
-		workHome := opts.WorkDir
-		if workHome == "" {
-			workHome = os.TempDir()
-		}
-		ex, err := trajectory.NewSandboxExecutor(trajectory.SandboxExecutorConfig{
-			HomeDir:             workHome,
-			AllowCurrentNonRoot: true,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("init sandbox executor (job must run as a non-root user): %w", err)
-		}
-		executor = ex
-		return executor, nil
-	}
+	ensureExecutor := makeLazySandboxExecutor(opts.Executor, opts.WorkDir, opts.SelfExe)
+	ensureChildExecutor := makeLazySandboxExecutor(opts.SingleRunExecutor, opts.WorkDir, opts.SelfExe)
 
-	cmdFn := opts.ConverterCommand
-	if cmdFn == nil {
-		cmdFn = defaultConverterCommand
-	}
+	cfg := buildResolvedConfig(opts, hubID, baseURI)
 
-	convVer := opts.ConverterVersion
-	if convVer == "" {
-		convVer = version.Short()
-	}
-
-	limits := opts.Limits
-	if limits.CPUSeconds == 0 {
-		limits.CPUSeconds = DefaultConverterCPUSeconds
-	}
-	if limits.MaxAddressSpaceMiB <= 0 {
-		limits.MaxAddressSpaceMiB = DefaultConverterMaxAddressSpaceMiB
-	}
-	timeout := opts.Timeout
-	if timeout == 0 {
-		timeout = DefaultConverterTimeout
-	}
-	goMemLimit := opts.GoMemLimit
-	if goMemLimit == "" {
-		goMemLimit = DefaultConverterGoMemLimit
-	}
-	maxStdout := opts.MaxStdoutBytes
-	if maxStdout == 0 {
-		maxStdout = DefaultConverterMaxStdoutBytes
-	}
-	maxRunMem := opts.MaxRunMemoryBytes
-	if maxRunMem == 0 {
-		maxRunMem = DefaultMaxRunMemoryBytes
-	}
-	maxATIF := opts.MaxATIFAccumulationBytes
-	if maxATIF == 0 {
-		maxATIF = maxATIFAccumulationBytes
-	}
-
-	cfg := resolvedConfig{
-		hubID:             hubID,
-		baseURI:           baseURI,
-		workDir:           opts.WorkDir,
-		converterCommand:  cmdFn,
-		limits:            limits,
-		goMemLimit:        goMemLimit,
-		maxStdoutBytes:    maxStdout,
-		maxRunMemoryBytes: maxRunMem,
-		maxATIFBytes:      maxATIF,
-		timeout:           timeout,
-		maxRowsPerChunk:   opts.MaxRowsPerChunk,
-		converterVersion:  convVer,
-		onStdoutLineHook:  opts.onStdoutLineHook,
-	}
+	// Process-per-run isolation (contract-v3 §F): use a sandboxed child
+	// `sciontool trajectory convert --single-run` process whenever StorageURL
+	// is configured (unless InProcess is forced or a custom in-process Storage/
+	// Executor/onStdoutLineHook mock is supplied by unit tests).
+	useSubprocess := !opts.InProcess && (opts.SingleRunExecutor != nil || (opts.Storage == nil && opts.StorageURL != "" && opts.Executor == nil && opts.onStdoutLineHook == nil))
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	// Discover runs from listing alone — zero manifest downloads yet.
+	// Discover runs and ATIF markers from listings alone — zero manifest
+	// downloads and zero per-run Exists/HEAD calls (contract-v3 §E, §F).
 	candidates, err := DiscoverRunCandidates(ctx, store, hubID, opts.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	markerIdx, err := DiscoverATIFMarkers(ctx, store, hubID, opts.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -379,29 +392,31 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 		// When --parser-version is set without --harness, skip harnesses that
 		// do not implement it rather than aborting the batch (contract-v3 §E).
 		pv, supported := resolveParserVersion(cand.Harness, opts.ParserVersion, opts.SupportedParserVersions)
+		mk := MarkerKey{
+			ProjectID:     cand.Key.ProjectID,
+			AgentID:       cand.Key.AgentID,
+			RunID:         cand.Key.RunID,
+			ParserVersion: pv,
+			InventorySeq:  cand.InventorySeq,
+		}
+		completedPath, hasCompletionMarker := markerIdx.Completed[mk]
+		failedPath, hasFailedMarker := markerIdx.Failed[mk]
+		existingAttempts := markerIdx.Attempts[mk]
+
 		if cand.ListingErr != nil {
-			if pv != "" && supported && !opts.Reconvert {
-				failedPath := l1.FailedMarkerObjectPath(
-					hubID, cand.Key.ProjectID, cand.Key.AgentID, cand.Key.RunID, pv, cand.InventorySeq,
-				)
-				failedExists, err := store.Exists(ctx, failedPath)
-				if err != nil && IsStorageAuthError(err) {
-					return summary, err
-				}
-				if err == nil && failedExists {
-					summary.SkippedRuns++
-					summary.Runs = append(summary.Runs, RunOutcome{
-						ProjectID:     cand.Key.ProjectID,
-						AgentID:       cand.Key.AgentID,
-						RunID:         cand.Key.RunID,
-						Harness:       cand.Harness,
-						ParserVersion: pv,
-						InventorySeq:  cand.InventorySeq,
-						Status:        RunStatusSkippedPreviouslyFail,
-						MarkerPath:    failedPath,
-					})
-					continue
-				}
+			if pv != "" && supported && !opts.Reconvert && hasFailedMarker {
+				summary.SkippedRuns++
+				summary.Runs = append(summary.Runs, RunOutcome{
+					ProjectID:     cand.Key.ProjectID,
+					AgentID:       cand.Key.AgentID,
+					RunID:         cand.Key.RunID,
+					Harness:       cand.Harness,
+					ParserVersion: pv,
+					InventorySeq:  cand.InventorySeq,
+					Status:        RunStatusSkippedPreviouslyFail,
+					MarkerPath:    failedPath,
+				})
+				continue
 			}
 			out := RunOutcome{
 				ProjectID:     cand.Key.ProjectID,
@@ -414,7 +429,7 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 				Error:         cand.ListingErr.Error(),
 			}
 			if !opts.DryRun && pv != "" && supported {
-				if mErr := writeFailedMarker(ctx, store, cfg, cand.Key, pv, cand.InventorySeq, FailureClassListingError, &out); mErr != nil {
+				if mErr := persistRunFailureMarker(ctx, store, hubID, cand.Key, pv, cand.InventorySeq, existingAttempts, hasCompletionMarker, FailureKindPermanent, FailureClassListingError, &out); mErr != nil {
 					return summary, mErr
 				}
 			}
@@ -440,33 +455,9 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 		}
 
 		// 3. Listing-only completion-marker and failed-marker checks (zero
-		// manifest downloads for already-converted or previously-failed runs).
-		markerPath := l1.CompletionMarkerObjectPath(
-			hubID, cand.Key.ProjectID, cand.Key.AgentID, cand.Key.RunID, pv, cand.InventorySeq,
-		)
-		failedMarkerPath := l1.FailedMarkerObjectPath(
-			hubID, cand.Key.ProjectID, cand.Key.AgentID, cand.Key.RunID, pv, cand.InventorySeq,
-		)
+		// per-run HEAD/Exists calls and zero manifest downloads, contract-v3 §F).
 		if !opts.Reconvert {
-			exists, err := store.Exists(ctx, markerPath)
-			if err != nil {
-				if IsStorageAuthError(err) {
-					return summary, err
-				}
-				summary.ParseFailedRuns++
-				summary.Runs = append(summary.Runs, RunOutcome{
-					ProjectID:     cand.Key.ProjectID,
-					AgentID:       cand.Key.AgentID,
-					RunID:         cand.Key.RunID,
-					Harness:       cand.Harness,
-					ParserVersion: pv,
-					InventorySeq:  cand.InventorySeq,
-					Status:        RunStatusParseFailed,
-					Error:         fmt.Sprintf("check completion marker: %v", err),
-				})
-				continue
-			}
-			if exists {
+			if hasCompletionMarker {
 				summary.SkippedRuns++
 				summary.Runs = append(summary.Runs, RunOutcome{
 					ProjectID:     cand.Key.ProjectID,
@@ -476,30 +467,11 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 					ParserVersion: pv,
 					InventorySeq:  cand.InventorySeq,
 					Status:        RunStatusSkippedAlreadyDone,
-					MarkerPath:    markerPath,
+					MarkerPath:    completedPath,
 				})
 				continue
 			}
-
-			failedExists, err := store.Exists(ctx, failedMarkerPath)
-			if err != nil {
-				if IsStorageAuthError(err) {
-					return summary, err
-				}
-				summary.ParseFailedRuns++
-				summary.Runs = append(summary.Runs, RunOutcome{
-					ProjectID:     cand.Key.ProjectID,
-					AgentID:       cand.Key.AgentID,
-					RunID:         cand.Key.RunID,
-					Harness:       cand.Harness,
-					ParserVersion: pv,
-					InventorySeq:  cand.InventorySeq,
-					Status:        RunStatusParseFailed,
-					Error:         fmt.Sprintf("check failed marker: %v", err),
-				})
-				continue
-			}
-			if failedExists {
+			if hasFailedMarker {
 				summary.SkippedRuns++
 				summary.Runs = append(summary.Runs, RunOutcome{
 					ProjectID:     cand.Key.ProjectID,
@@ -509,35 +481,19 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 					ParserVersion: pv,
 					InventorySeq:  cand.InventorySeq,
 					Status:        RunStatusSkippedPreviouslyFail,
-					MarkerPath:    failedMarkerPath,
+					MarkerPath:    failedPath,
 				})
 				continue
 			}
 		}
 
-		// 3b. Listing-only pre-filters (contract-v3 §E: read manifests only for
-		// runs that will actually be converted). When the storage listing
-		// reports plausible manifest creation timestamps (not in the future
-		// relative to now, e.g. from synthetic clocks), pre-filter unsettled and
-		// --since/--until runs before downloading any manifests.
-		if opts.MaxRuns > 0 && processed >= opts.MaxRuns {
-			summary.SkippedRuns++
-			summary.Runs = append(summary.Runs, RunOutcome{
-				ProjectID:     cand.Key.ProjectID,
-				AgentID:       cand.Key.AgentID,
-				RunID:         cand.Key.RunID,
-				Harness:       cand.Harness,
-				ParserVersion: pv,
-				InventorySeq:  cand.InventorySeq,
-				Status:        RunStatusSkippedMaxRunsReached,
-			})
-			continue
-		}
+		// 3b. Listing-only pre-filters (contract-v3 §E). Note: --until is NOT
+		// pre-filtered on object Created time because bucket copies/migrations
+		// set Created > committed_at; --since and --settle are safe because
+		// Created >= committed_at. Checked before --max-runs so unsettled runs
+		// are reported as skipped_unsettled rather than skipped_max_runs.
 		if listedAt := cand.NewestManifestListedAt; !listedAt.IsZero() && !listedAt.After(now.Add(manifestListClockSkew)) {
 			if opts.Since != nil && listedAt.Add(manifestListClockSkew).Before(*opts.Since) {
-				continue
-			}
-			if opts.Until != nil && listedAt.Add(-manifestListClockSkew).After(*opts.Until) {
 				continue
 			}
 			if settle > 0 && !listedAt.After(now) && now.Sub(listedAt) < settle {
@@ -554,106 +510,75 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 				continue
 			}
 		}
-
-		// 4. Download & cross-check manifests only for candidate runs that need
-		// settle/time confirmation and conversion.
-		snap, err := LoadRunSnapshot(ctx, store, hubID, cand)
-		if err != nil {
-			return summary, err
-		}
-		if snap.DiscoveryErr != nil {
-			out := RunOutcome{
-				ProjectID:     snap.Key.ProjectID,
-				AgentID:       snap.Key.AgentID,
-				RunID:         snap.Key.RunID,
-				Harness:       snap.Harness,
-				ParserVersion: pv,
-				InventorySeq:  snap.InventorySeq,
-				DT:            snap.DT,
-				Status:        RunStatusParseFailed,
-				Error:         snap.DiscoveryErr.Error(),
-			}
-			if !opts.DryRun && snap.DiscoveryFailureClass != "" {
-				if mErr := writeFailedMarker(ctx, store, cfg, snap.Key, pv, snap.InventorySeq, snap.DiscoveryFailureClass, &out); mErr != nil {
-					return summary, mErr
-				}
-			}
-			summary.ParseFailedRuns++
-			summary.Runs = append(summary.Runs, out)
-			continue
-		}
-
-		if opts.Since != nil && snap.NewestCommittedAt.Before(*opts.Since) {
-			continue
-		}
-		if opts.Until != nil && snap.NewestCommittedAt.After(*opts.Until) {
-			continue
-		}
-
-		// Settle window check.
-		if settle > 0 && now.Sub(snap.NewestCommittedAt) < settle {
-			summary.SkippedRuns++
-			summary.Runs = append(summary.Runs, RunOutcome{
-				ProjectID:     snap.Key.ProjectID,
-				AgentID:       snap.Key.AgentID,
-				RunID:         snap.Key.RunID,
-				Harness:       snap.Harness,
-				ParserVersion: pv,
-				InventorySeq:  snap.InventorySeq,
-				DT:            snap.DT,
-				Status:        RunStatusSkippedUnsettled,
-			})
-			continue
-		}
-
 		if opts.MaxRuns > 0 && processed >= opts.MaxRuns {
 			summary.SkippedRuns++
 			summary.Runs = append(summary.Runs, RunOutcome{
-				ProjectID:     snap.Key.ProjectID,
-				AgentID:       snap.Key.AgentID,
-				RunID:         snap.Key.RunID,
-				Harness:       snap.Harness,
+				ProjectID:     cand.Key.ProjectID,
+				AgentID:       cand.Key.AgentID,
+				RunID:         cand.Key.RunID,
+				Harness:       cand.Harness,
 				ParserVersion: pv,
-				InventorySeq:  snap.InventorySeq,
-				DT:            snap.DT,
+				InventorySeq:  cand.InventorySeq,
 				Status:        RunStatusSkippedMaxRunsReached,
 			})
 			continue
 		}
-		processed++
 
-		if opts.DryRun {
-			summary.Runs = append(summary.Runs, RunOutcome{
-				ProjectID:     snap.Key.ProjectID,
-				AgentID:       snap.Key.AgentID,
-				RunID:         snap.Key.RunID,
-				Harness:       snap.Harness,
-				ParserVersion: pv,
-				InventorySeq:  snap.InventorySeq,
-				DT:            snap.DT,
-				Status:        RunStatusDryRun,
-				MarkerPath:    markerPath,
-			})
+		// 4. Execute run conversion (in a sandboxed --single-run child process
+		// under process-per-run isolation, or in-process for mock-storage tests).
+		var singleRes SingleRunResult
+		if useSubprocess && !opts.DryRun {
+			childExec, err := ensureChildExecutor()
+			if err != nil {
+				return summary, err
+			}
+			singleRes, err = executeSingleRunChild(ctx, childExec, opts, cfg, cand, pv, settle, now)
+			if err != nil {
+				return summary, err
+			}
+		} else {
+			singleRes = executeSingleRunInProcess(ctx, store, cfg, ensureExecutor, cand, pv, opts.Since, opts.Until, settle, now, opts.DryRun)
+		}
+
+		if singleRes.FilteredOut {
+			continue
+		}
+		if singleRes.FailureKind == FailureKindFatalCancel {
+			if ctx.Err() != nil {
+				return summary, ctx.Err()
+			}
+			return summary, context.Canceled
+		}
+		if singleRes.FailureKind == FailureKindFatalAuth {
+			return summary, fmt.Errorf("%w: %s", storage.ErrAccessDenied, singleRes.FatalError)
+		}
+
+		outcome := singleRes.Outcome
+		if outcome.Status == RunStatusSkippedUnsettled {
+			summary.SkippedRuns++
+			summary.Runs = append(summary.Runs, outcome)
 			continue
 		}
 
-		ex, err := ensureExecutor()
-		if err != nil {
-			return summary, err
+		processed++
+		if opts.DryRun {
+			outcome.MarkerPath = l1.CompletionMarkerObjectPath(
+				hubID, cand.Key.ProjectID, cand.Key.AgentID, cand.Key.RunID, pv, cand.InventorySeq,
+			)
+			summary.Runs = append(summary.Runs, outcome)
+			continue
 		}
 
-		outcome, failClass, fatalErr := convertRunIsolated(ctx, store, cfg, ex, snap, pv)
-		if fatalErr != nil {
-			return summary, fatalErr
-		}
-		if err := ctx.Err(); err != nil {
-			return summary, err
-		}
-		if outcome.Status == RunStatusParseFailed && failClass != "" {
-			if mErr := writeFailedMarker(ctx, store, cfg, snap.Key, pv, snap.InventorySeq, failClass, &outcome); mErr != nil {
+		if outcome.Status == RunStatusParseFailed && singleRes.FailureKind != "" && singleRes.FailureKind != FailureKindTransient {
+			if mErr := persistRunFailureMarker(
+				ctx, store, hubID, cand.Key, pv, cand.InventorySeq,
+				existingAttempts, hasCompletionMarker,
+				singleRes.FailureKind, singleRes.FailureClass, &outcome,
+			); mErr != nil {
 				return summary, mErr
 			}
 		}
+
 		switch outcome.Status {
 		case RunStatusConverted:
 			summary.ConvertedRuns++

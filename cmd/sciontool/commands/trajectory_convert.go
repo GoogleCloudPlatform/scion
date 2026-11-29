@@ -33,25 +33,28 @@ import (
 const defaultJobProcessMemoryLimitBytes int64 = 768 << 20
 
 type trajectoryConvertFlags struct {
-	storageURL         string
-	projectID          string
-	runID              string
-	harness            string
-	since              string
-	until              string
-	settle             time.Duration
-	parserVersion      string
-	reconvert          bool
-	maxRuns            int
-	workDir            string
-	dryRun             bool
-	format             string
-	timeout            time.Duration
-	cpuSeconds         int
-	maxAddressSpaceMiB int
-	maxStdoutBytes     int64
-	maxRunMemoryBytes  int64
-	goMemLimit         string
+	storageURL                  string
+	projectID                   string
+	runID                       string
+	singleRun                   string
+	harness                     string
+	since                       string
+	until                       string
+	settle                      time.Duration
+	parserVersion               string
+	reconvert                   bool
+	maxRuns                     int
+	workDir                     string
+	dryRun                      bool
+	format                      string
+	timeout                     time.Duration
+	cpuSeconds                  int
+	maxAddressSpaceMiB          int
+	singleRunMaxAddressSpaceMiB int
+	maxStdoutBytes              int64
+	maxRunMemoryBytes           int64
+	maxSessionsPerRun           int
+	goMemLimit                  string
 }
 
 var trajectoryCmd = &cobra.Command{
@@ -61,14 +64,16 @@ var trajectoryCmd = &cobra.Command{
 
 func newTrajectoryConvertCmd() *cobra.Command {
 	flags := &trajectoryConvertFlags{
-		settle:             convjob.DefaultSettleDuration,
-		format:             "text",
-		timeout:            convjob.DefaultConverterTimeout,
-		cpuSeconds:         convjob.DefaultConverterCPUSeconds,
-		maxAddressSpaceMiB: convjob.DefaultConverterMaxAddressSpaceMiB,
-		maxStdoutBytes:     convjob.DefaultConverterMaxStdoutBytes,
-		maxRunMemoryBytes:  convjob.DefaultMaxRunMemoryBytes,
-		goMemLimit:         convjob.DefaultConverterGoMemLimit,
+		settle:                      convjob.DefaultSettleDuration,
+		format:                      "text",
+		timeout:                     convjob.DefaultConverterTimeout,
+		cpuSeconds:                  convjob.DefaultConverterCPUSeconds,
+		maxAddressSpaceMiB:          convjob.DefaultConverterMaxAddressSpaceMiB,
+		singleRunMaxAddressSpaceMiB: convjob.DefaultSingleRunMaxAddressSpaceMiB,
+		maxStdoutBytes:              convjob.DefaultConverterMaxStdoutBytes,
+		maxRunMemoryBytes:           convjob.DefaultMaxRunMemoryBytes,
+		maxSessionsPerRun:           convjob.DefaultMaxSessionsPerRun,
+		goMemLimit:                  convjob.DefaultConverterGoMemLimit,
 	}
 
 	cmd := &cobra.Command{
@@ -99,6 +104,7 @@ Exit codes:
 	f.StringVar(&flags.storageURL, "storage", "", "Storage root URL (gs://<bucket>/<hub_id>/ or file:///path/<hub_id>/)")
 	f.StringVar(&flags.projectID, "project", "", "Filter to a single project ID")
 	f.StringVar(&flags.runID, "run", "", "Filter to a single run ID")
+	f.StringVar(&flags.singleRun, "single-run", "", "Internal process-per-run worker mode for <project>/<agent>/<run>")
 	f.StringVar(&flags.harness, "harness", "", "Filter to a single harness name")
 	f.StringVar(&flags.since, "since", "", "Include runs with newest manifest committed_at >= RFC3339 timestamp")
 	f.StringVar(&flags.until, "until", "", "Include runs with newest manifest committed_at <= RFC3339 timestamp")
@@ -112,8 +118,10 @@ Exit codes:
 	f.DurationVar(&flags.timeout, "timeout", convjob.DefaultConverterTimeout, "Per-run converter subprocess wall-clock timeout")
 	f.IntVar(&flags.cpuSeconds, "cpu-seconds", convjob.DefaultConverterCPUSeconds, "Per-run converter subprocess RLIMIT_CPU ceiling in seconds")
 	f.IntVar(&flags.maxAddressSpaceMiB, "max-address-space-mib", convjob.DefaultConverterMaxAddressSpaceMiB, "Per-run converter subprocess RLIMIT_AS ceiling in MiB")
+	f.IntVar(&flags.singleRunMaxAddressSpaceMiB, "single-run-max-address-space-mib", convjob.DefaultSingleRunMaxAddressSpaceMiB, "Per-run worker child RLIMIT_AS ceiling in MiB")
 	f.Int64Var(&flags.maxStdoutBytes, "max-stdout-bytes", convjob.DefaultConverterMaxStdoutBytes, "Per-run streaming converter stdout byte cap")
 	f.Int64Var(&flags.maxRunMemoryBytes, "max-run-memory-bytes", convjob.DefaultMaxRunMemoryBytes, "Per-run parent state memory budget in bytes")
+	f.IntVar(&flags.maxSessionsPerRun, "max-sessions-per-run", convjob.DefaultMaxSessionsPerRun, "Maximum full ATIF sessions per run before degrading extras to index-only")
 	f.StringVar(&flags.goMemLimit, "gomemlimit", convjob.DefaultConverterGoMemLimit, "GOMEMLIMIT value passed to Go converter subprocesses via ExtraEnv")
 
 	return cmd
@@ -145,10 +153,16 @@ func runTrajectoryConvert(cmd *cobra.Command, flags *trajectoryConvertFlags) err
 		Timeout:           flags.timeout,
 		MaxStdoutBytes:    flags.maxStdoutBytes,
 		MaxRunMemoryBytes: flags.maxRunMemoryBytes,
+		MaxSessionsPerRun: flags.maxSessionsPerRun,
 		GoMemLimit:        flags.goMemLimit,
 		Limits: trajectory.NormalizeLimits{
 			CPUSeconds:         flags.cpuSeconds,
 			MaxAddressSpaceMiB: flags.maxAddressSpaceMiB,
+		},
+		SingleRunLimits: trajectory.NormalizeLimits{
+			CPUSeconds:         flags.cpuSeconds,
+			MaxAddressSpaceMiB: flags.singleRunMaxAddressSpaceMiB,
+			MaxFileSizeMiB:     convjob.DefaultSingleRunMaxFileSizeMiB,
 		},
 	}
 
@@ -167,6 +181,21 @@ func runTrajectoryConvert(cmd *cobra.Command, flags *trajectoryConvertFlags) err
 		}
 		utc := t.UTC()
 		opts.Until = &utc
+	}
+
+	if flags.singleRun != "" {
+		res, err := convjob.RunSingle(cmd.Context(), opts, flags.singleRun, cmd.InOrStdin())
+		if err != nil {
+			return err
+		}
+		line, err := json.Marshal(res)
+		if err != nil {
+			return fmt.Errorf("marshal single-run result: %w", err)
+		}
+		if _, err := fmt.Fprintln(cmd.OutOrStdout(), string(line)); err != nil {
+			return err
+		}
+		return nil
 	}
 
 	summary, err := convjob.Run(cmd.Context(), opts)
@@ -205,6 +234,9 @@ func writeTrajectoryConvertSummary(w io.Writer, summary *convjob.Summary, format
 		}
 		if r.PeakRSSBytes > 0 {
 			line += fmt.Sprintf(" peak_rss_bytes=%d", r.PeakRSSBytes)
+		}
+		if r.ChildPeakRSSBytes > 0 {
+			line += fmt.Sprintf(" child_peak_rss_bytes=%d", r.ChildPeakRSSBytes)
 		}
 		if r.Error != "" {
 			line += fmt.Sprintf(" error=%q", r.Error)

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
@@ -31,18 +32,17 @@ import (
 	"google.golang.org/api/googleapi"
 )
 
-// Failure classification for poison persistence:
+// Failure classification per contract-v3 §F:
 //
-//   - Fatal (batch abort, NO failed marker written):
+//   - Fatal (batch abort, partial summary preserved, NO marker written):
 //
-//   - Storage authentication/authorization errors (IsStorageAuthError:
-//     401/403, storage.ErrAccessDenied, OAuth retrieve errors).
+//   - FailureKindFatalAuth: typed storage auth/authz errors
+//     (storage.ErrAccessDenied, *googleapi.Error 401/403, *oauth2.RetrieveError).
 //
-//   - Parent context cancellation or deadline exceeded.
+//   - FailureKindFatalCancel: parent context cancellation or deadline.
 //
-//   - Deterministic (run marked parse_failed, create-if-absent failed marker
-//     written at sessions.p{pv}.s{seq}.failed.json so subsequent invocations
-//     skip this snapshot from listing alone until --reconvert or a higher seq):
+//   - Permanent (run marked parse_failed; create-if-absent failed.p{pv}.s{seq}.json
+//     written immediately unless a completion marker already exists):
 //
 //   - FailureClassListingError: malformed raw path or mixed harnesses.
 //
@@ -53,15 +53,6 @@ import (
 //     missing raw_sha256, declared size cap breach, corrupt gzip/trailer,
 //     decompression bomb (> declared length), length or raw_sha256 mismatch.
 //
-//   - FailureClassBudgetExceeded: per-run parent memory budget exceeded.
-//
-//   - FailureClassConverterTimeout: converter subprocess timed out while
-//     the parent job context is still active.
-//
-//   - FailureClassConverterStdoutExceeded: converter exceeded stdout cap.
-//
-//   - FailureClassConverterExit: converter exited non-zero or by signal.
-//
 //   - FailureClassProtocolError: invalid converter JSONL output or missing
 //     required parsed_offsets / state trailer lines.
 //
@@ -70,13 +61,44 @@ import (
 //
 //   - FailureClassPanic: recovered panic during run conversion.
 //
-//   - Transient (run marked parse_failed, NO failed marker written; eligible
-//     for automatic retry on the next invocation):
+//   - Attempt-counted (run marked parse_failed; create-if-absent
+//     attempt.p{pv}.s{seq}.n{1..3}.json written on each attempt, and
+//     failed.p{pv}.s{seq}.json written on attempt 3, unless a completion marker
+//     already exists):
 //
-//   - Storage 5xx, 429, network/transport errors, or non-auth I/O failures
-//     during Exists, Download, or Upload.
+//   - FailureClassBudgetExceeded: per-run parent memory budget exceeded.
 //
-//   - Local work-dir / temp-file filesystem I/O failures.
+//   - FailureClassConverterTimeout: converter or single-run child wall-clock
+//     timeout while the parent job context is still active.
+//
+//   - FailureClassConverterStdoutExceeded: converter exceeded stdout cap.
+//
+//   - FailureClassConverterExit: converter subprocess exited non-zero or by signal.
+//
+//   - FailureClassChildCrash: single-run worker child crashed, OOM-killed, or
+//     exited without a valid result.
+//
+//   - Transient (run marked parse_failed, NO attempt or failed marker written;
+//     automatically retried on the next invocation):
+//
+//   - Storage 5xx, 429, network/transport errors, mid-body read errors, or
+//     other non-auth I/O failures during List, Download, or Upload.
+//
+//   - Local work-dir / temp-file filesystem I/O failures (ENOSPC, EIO).
+//
+//   - Subprocess start failures (EAGAIN, ENOMEM).
+//
+//   - Any unclassified error defaults to Transient.
+const (
+	FailureKindPermanent   = "permanent"
+	FailureKindAttempt     = "attempt"
+	FailureKindTransient   = "transient"
+	FailureKindFatalAuth   = "fatal_auth"
+	FailureKindFatalCancel = "fatal_cancel"
+
+	MaxRetryAttempts = 3
+)
+
 const (
 	FailureClassListingError            = "listing_error"
 	FailureClassManifestInvalid         = "manifest_invalid"
@@ -85,39 +107,53 @@ const (
 	FailureClassConverterTimeout        = "converter_timeout"
 	FailureClassConverterStdoutExceeded = "converter_stdout_exceeded"
 	FailureClassConverterExit           = "converter_exit"
+	FailureClassChildCrash              = "child_crash"
 	FailureClassProtocolError           = "protocol_error"
 	FailureClassHashConflict            = "hash_conflict"
 	FailureClassPanic                   = "panic"
 )
 
-// deterministicFailureError tags an error with a deterministic FailureClass
-// so callers can persist a negative marker while leaving transient storage or
-// local filesystem errors retryable.
-type deterministicFailureError struct {
+// Idempotent upload retry parameters (contract-v3 §F).
+var (
+	uploadRetryMaxAttempts = 4
+	uploadRetryBaseDelay   = 50 * time.Millisecond
+)
+
+// classifiedRunError tags an error with an explicit FailureKind and
+// FailureClass. Unclassified errors always default to FailureKindTransient.
+type classifiedRunError struct {
+	kind  string
 	class string
 	err   error
 }
 
-func (e *deterministicFailureError) Error() string { return e.err.Error() }
-func (e *deterministicFailureError) Unwrap() error { return e.err }
+func (e *classifiedRunError) Error() string { return e.err.Error() }
+func (e *classifiedRunError) Unwrap() error { return e.err }
 
-func deterministicErr(class string, err error) error {
-	return &deterministicFailureError{class: class, err: err}
+func permanentErr(class string, err error) error {
+	return &classifiedRunError{kind: FailureKindPermanent, class: class, err: err}
 }
 
-func deterministicFailureClass(err error) string {
+func attemptErr(class string, err error) error {
+	return &classifiedRunError{kind: FailureKindAttempt, class: class, err: err}
+}
+
+// classifyRunFailure returns the explicit FailureKind and FailureClass for err.
+// Any error that is not explicitly classified defaults to FailureKindTransient
+// so transient storage/local I/O errors can never poison a healthy run.
+func classifyRunFailure(err error) (kind, class string) {
 	if err == nil {
-		return ""
+		return "", ""
 	}
-	var det *deterministicFailureError
-	if errors.As(err, &det) {
-		return det.class
+	var ce *classifiedRunError
+	if errors.As(err, &ce) {
+		return ce.kind, ce.class
 	}
 	var hc *HashConflictError
 	if errors.As(err, &hc) {
-		return FailureClassHashConflict
+		return FailureKindPermanent, FailureClassHashConflict
 	}
-	return ""
+	return FailureKindTransient, ""
 }
 
 // HashConflictError is returned when a create-if-absent write encounters an
@@ -144,9 +180,37 @@ type fatalStorageAuthError struct {
 func (e *fatalStorageAuthError) Error() string { return e.err.Error() }
 func (e *fatalStorageAuthError) Unwrap() error { return e.err }
 
+func isRetryableUploadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, storage.ErrPreconditionFailed) || IsStorageAuthError(err) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	return true
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 // WriteIfAbsentVerify writes content to objectPath using create-if-absent
-// (IfGenerationMatch=0). If the object already exists, it reads the existing
-// object and verifies its SHA-256 matches content:
+// (IfGenerationMatch=0) with bounded retries on transient upload errors
+// (contract-v3 §F). If the object already exists, it reads the existing object
+// and verifies its SHA-256 matches content:
 //   - matching hash -> (written=false, sha256Hex, nil)
 //   - differing hash -> (written=false, "", *HashConflictError)
 func WriteIfAbsentVerify(
@@ -160,8 +224,9 @@ func WriteIfAbsentVerify(
 }
 
 // WriteFileIfAbsentVerify streams a file from disk into objectPath using
-// create-if-absent (IfGenerationMatch=0) and verifies SHA-256 on precondition
-// failure without buffering the entire file in memory.
+// create-if-absent (IfGenerationMatch=0) with bounded retries on transient
+// upload errors, and verifies SHA-256 on precondition failure without buffering
+// the entire file in memory.
 func WriteFileIfAbsentVerify(
 	ctx context.Context,
 	store storage.Storage,
@@ -174,19 +239,35 @@ func WriteFileIfAbsentVerify(
 		return false, "", fmt.Errorf("hash %s: %w", filePath, err)
 	}
 
-	f, err := openFileReadOnly(filePath)
-	if err != nil {
-		return false, "", fmt.Errorf("open %s: %w", filePath, err)
-	}
 	zero := int64(0)
-	_, upErr := store.Upload(ctx, objectPath, f, storage.UploadOptions{
-		ContentType:       contentType,
-		IfGenerationMatch: &zero,
-		Idempotent:        true,
-	})
-	_ = f.Close()
-	if upErr == nil {
-		return true, wantHash, nil
+	maxAttempts := uploadRetryMaxAttempts
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	var upErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := uploadRetryBaseDelay << (attempt - 1)
+			if sErr := sleepWithContext(ctx, delay); sErr != nil {
+				return false, "", sErr
+			}
+		}
+		f, oErr := openFileReadOnly(filePath)
+		if oErr != nil {
+			return false, "", fmt.Errorf("open %s: %w", filePath, oErr)
+		}
+		_, upErr = store.Upload(ctx, objectPath, f, storage.UploadOptions{
+			ContentType:       contentType,
+			IfGenerationMatch: &zero,
+			Idempotent:        true,
+		})
+		_ = f.Close()
+		if upErr == nil {
+			return true, wantHash, nil
+		}
+		if !isRetryableUploadError(upErr) {
+			break
+		}
 	}
 	return handleWritePreconditionOrErr(ctx, store, objectPath, wantHash, upErr)
 }
@@ -203,18 +284,34 @@ func writeIfAbsentVerifyReader(
 		return false, "", err
 	}
 	wantHash := hex.EncodeToString(h.Sum(nil))
-	if _, err := r.Seek(0, io.SeekStart); err != nil {
-		return false, "", err
-	}
 
 	zero := int64(0)
-	_, upErr := store.Upload(ctx, objectPath, r, storage.UploadOptions{
-		ContentType:       contentType,
-		IfGenerationMatch: &zero,
-		Idempotent:        true,
-	})
-	if upErr == nil {
-		return true, wantHash, nil
+	maxAttempts := uploadRetryMaxAttempts
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	var upErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := uploadRetryBaseDelay << (attempt - 1)
+			if sErr := sleepWithContext(ctx, delay); sErr != nil {
+				return false, "", sErr
+			}
+		}
+		if _, err := r.Seek(0, io.SeekStart); err != nil {
+			return false, "", err
+		}
+		_, upErr = store.Upload(ctx, objectPath, r, storage.UploadOptions{
+			ContentType:       contentType,
+			IfGenerationMatch: &zero,
+			Idempotent:        true,
+		})
+		if upErr == nil {
+			return true, wantHash, nil
+		}
+		if !isRetryableUploadError(upErr) {
+			break
+		}
 	}
 	return handleWritePreconditionOrErr(ctx, store, objectPath, wantHash, upErr)
 }
@@ -296,17 +393,111 @@ func IsStorageAuthError(err error) bool {
 	return false
 }
 
-// writeFailedMarker persists a deterministic, create-if-absent negative marker
-// for a deterministically failed (run_id, parser_version, inventory_seq)
-// snapshot. Storage auth errors abort the batch; transient or conflict errors
-// on the marker itself do not obscure the run's parse_failed outcome.
-func writeFailedMarker(
+// persistRunFailureMarker writes the appropriate create-if-absent marker(s)
+// per contract-v3 §F:
+//   - Permanent: writes failed.p{pv}.s{seq}.json immediately.
+//   - Attempt-counted: writes attempt.p{pv}.s{seq}.n{next}.json, and on
+//     attempt >= MaxRetryAttempts (3), also writes failed.p{pv}.s{seq}.json.
+//   - Transient: writes nothing.
+//
+// Never writes a failure or attempt marker when hasCompletionMarker is true.
+func persistRunFailureMarker(
 	ctx context.Context,
 	store storage.Storage,
-	cfg resolvedConfig,
+	hubID string,
 	key RunKey,
 	parserVersion string,
 	inventorySeq int,
+	existingAttempts int,
+	hasCompletionMarker bool,
+	failureKind string,
+	failureClass string,
+	outcome *RunOutcome,
+) error {
+	if hasCompletionMarker || parserVersion == "" || ctx.Err() != nil {
+		return nil
+	}
+	switch failureKind {
+	case FailureKindPermanent:
+		return writeFailedMarker(ctx, store, hubID, key, parserVersion, inventorySeq, 0, failureClass, outcome)
+	case FailureKindAttempt:
+		nextAttempt := existingAttempts + 1
+		if nextAttempt > MaxRetryAttempts {
+			nextAttempt = MaxRetryAttempts
+		}
+		if err := writeAttemptMarker(ctx, store, hubID, key, parserVersion, inventorySeq, nextAttempt, failureClass, outcome); err != nil {
+			return err
+		}
+		if nextAttempt >= MaxRetryAttempts {
+			return writeFailedMarker(ctx, store, hubID, key, parserVersion, inventorySeq, nextAttempt, failureClass, outcome)
+		}
+		return nil
+	default:
+		// Transient or unclassified: never write a failed/attempt marker.
+		return nil
+	}
+}
+
+func writeAttemptMarker(
+	ctx context.Context,
+	store storage.Storage,
+	hubID string,
+	key RunKey,
+	parserVersion string,
+	inventorySeq int,
+	attempt int,
+	failureClass string,
+	outcome *RunOutcome,
+) error {
+	attemptPath := l1.AttemptMarkerObjectPath(
+		hubID, key.ProjectID, key.AgentID, key.RunID, parserVersion, inventorySeq, attempt,
+	)
+	marker := l1.AttemptMarker{
+		SchemaVersion: l1.AttemptMarkerSchemaVersion,
+		RunID:         key.RunID,
+		ParserVersion: parserVersion,
+		InventorySeq:  inventorySeq,
+		Attempt:       attempt,
+		Status:        RunStatusParseFailed,
+		FailureClass:  failureClass,
+		Reason:        outcome.Error,
+	}
+	data, err := json.Marshal(marker)
+	if err != nil {
+		return nil
+	}
+	written, _, err := WriteIfAbsentVerify(ctx, store, attemptPath, data, "application/json")
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		var authErr *fatalStorageAuthError
+		if errors.As(err, &authErr) {
+			return authErr
+		}
+		return nil
+	}
+	if written {
+		outcome.ObjectsWritten++
+	} else {
+		outcome.ObjectsVerified++
+	}
+	outcome.MarkerPath = attemptPath
+	return nil
+}
+
+// writeFailedMarker persists a deterministic, create-if-absent negative marker
+// at failed.p{pv}.s{seq}.json. Storage auth errors abort the batch; transient
+// or conflict errors on the marker itself do not obscure the run's parse_failed
+// outcome.
+func writeFailedMarker(
+	ctx context.Context,
+	store storage.Storage,
+	hubID string,
+	key RunKey,
+	parserVersion string,
+	inventorySeq int,
+	attempts int,
 	failureClass string,
 	outcome *RunOutcome,
 ) error {
@@ -314,7 +505,7 @@ func writeFailedMarker(
 		return nil
 	}
 	failedPath := l1.FailedMarkerObjectPath(
-		cfg.hubID, key.ProjectID, key.AgentID, key.RunID, parserVersion, inventorySeq,
+		hubID, key.ProjectID, key.AgentID, key.RunID, parserVersion, inventorySeq,
 	)
 	marker := l1.FailedMarker{
 		SchemaVersion:        l1.FailedMarkerSchemaVersion,
@@ -324,11 +515,11 @@ func writeFailedMarker(
 		Status:               RunStatusParseFailed,
 		FailureClass:         failureClass,
 		Reason:               outcome.Error,
+		Attempts:             attempts,
 		AttributionConflicts: outcome.AttributionConflicts,
 		DroppedLines:         outcome.DroppedLines,
 		StrippedDimensions:   outcome.StrippedDimensions,
 		DuplicateUsageMerged: outcome.DuplicateUsageMerged,
-		ConverterVersion:     cfg.converterVersion,
 	}
 	data, err := json.Marshal(marker)
 	if err != nil {

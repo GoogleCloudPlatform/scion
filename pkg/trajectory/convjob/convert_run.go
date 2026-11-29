@@ -54,6 +54,19 @@ const (
 	// (atif_object: null) so Tier A usage_records are never lost.
 	maxATIFAccumulationBytes = 64 << 20
 
+	// MaxSessionIDBytes caps raw session_id length (contract-v3 §F). Longer
+	// values are deterministically hashed to "h:<sha256-32-hex>" at the parse
+	// boundary so attacker-controlled IDs cannot bypass memory budgets.
+	MaxSessionIDBytes = 256
+
+	// DefaultMaxSessionsPerRun caps full ATIF-emitting sessions per run
+	// (contract-v3 §F). Sessions beyond this cap degrade immediately to
+	// index-only entries with a counted reason.
+	DefaultMaxSessionsPerRun = 10_000
+
+	// maxErrorSnippetBytes caps stored first_error strings per session/run.
+	maxErrorSnippetBytes = 256
+
 	// estimatedBytesPerDedupeEntry is the conservative per-request parent
 	// memory cost of seenDedupeKeys (map[[16]byte]struct{}): 16-byte truncated
 	// SHA-256 key + SwissTable control byte + load-factor/growth slack (~19.4 B
@@ -62,14 +75,46 @@ const (
 	// ~4.19M unique usage records before marking the run failed.
 	estimatedBytesPerDedupeEntry = 32
 
-	// estimatedBytesPerSessionEntry is the conservative per-session parent
-	// memory cost of sessionAccum + SessionMeta + ParseErrorSummary map entries.
-	estimatedBytesPerSessionEntry = 1024
+	// sessionStructOverheadBytes is the fixed struct/map overhead charged per
+	// session in addition to exact attacker-controlled string/extra byte sizes.
+	sessionStructOverheadBytes = 256
+
+	// sessionErrorOverheadBytes is the fixed struct/map overhead charged per
+	// sessionErrors entry in addition to exact key and first_error byte sizes.
+	sessionErrorOverheadBytes = 64
 
 	// maxOpenStepWriters caps simultaneously open ATIF step spool file
 	// descriptors per run to avoid hitting ulimit -n while keeping I/O fast.
 	maxOpenStepWriters = 8
 )
+
+// atifValidationError distinguishes ATIF schema-validation failures (which
+// degrade only that session to index-only) from local I/O errors during ATIF
+// assembly (which must fail the run as transient so a complete release is
+// never published with a degraded session due to ENOSPC/I/O).
+type atifValidationError struct {
+	err error
+}
+
+func (e *atifValidationError) Error() string { return e.err.Error() }
+func (e *atifValidationError) Unwrap() error { return e.err }
+
+// normalizeSessionID enforces contract-v3 §F's 256-byte cap on session_id by
+// hashing longer values deterministically to "h:<32-hex-sha256-prefix>".
+func normalizeSessionID(id string) string {
+	if len(id) <= MaxSessionIDBytes {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return "h:" + hex.EncodeToString(sum[:16])
+}
+
+func truncateErrorSnippet(s string) string {
+	if len(s) <= maxErrorSnippetBytes {
+		return s
+	}
+	return s[:maxErrorSnippetBytes]
+}
 
 // converterRequest matches contract v1 §2 stdin JSON protocol.
 type converterRequest struct {
@@ -136,7 +181,7 @@ func convertRunIsolated(
 	executor trajectory.NormalizeExecutor,
 	snap RunSnapshot,
 	parserVersion string,
-) (outcome RunOutcome, failClass string, fatalErr error) {
+) (outcome RunOutcome, failKind string, failClass string, fatalErr error) {
 	outcome = RunOutcome{
 		ProjectID:     snap.Key.ProjectID,
 		AgentID:       snap.Key.AgentID,
@@ -151,18 +196,23 @@ func convertRunIsolated(
 		if r := recover(); r != nil {
 			outcome.Status = RunStatusParseFailed
 			outcome.Error = fmt.Sprintf("panic during conversion: %v", r)
+			failKind = FailureKindPermanent
 			failClass = FailureClassPanic
 		}
 	}()
 
 	if err := ctx.Err(); err != nil {
-		return outcome, "", err
+		return outcome, FailureKindFatalCancel, "", err
 	}
 
 	if snap.DiscoveryErr != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = snap.DiscoveryErr.Error()
-		return outcome, snap.DiscoveryFailureClass, nil
+		fk := snap.DiscoveryFailureKind
+		if fk == "" {
+			fk = FailureKindTransient
+		}
+		return outcome, fk, snap.DiscoveryFailureClass, nil
 	}
 
 	manifests := make([]l1.SegmentManifest, len(snap.Segments))
@@ -173,7 +223,7 @@ func convertRunIsolated(
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("resolve attribution: %v", err)
-		return outcome, FailureClassManifestInvalid, nil
+		return outcome, FailureKindPermanent, FailureClassManifestInvalid, nil
 	}
 	outcome.AttributionConflicts = attr.Conflicts
 	outcome.AttributionIncomplete = attr.Incomplete
@@ -182,7 +232,7 @@ func convertRunIsolated(
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create work dir: %v", err)
-		return outcome, "", nil
+		return outcome, FailureKindTransient, "", nil
 	}
 	defer func() {
 		_ = makeTreeWritable(runDir)
@@ -193,7 +243,7 @@ func convertRunIsolated(
 	if err := os.MkdirAll(spoolDir, 0o700); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create spool dir: %v", err)
-		return outcome, "", nil
+		return outcome, FailureKindTransient, "", nil
 	}
 
 	// 1. Reassemble and verify contiguity, length bounds, and raw_sha256,
@@ -201,20 +251,21 @@ func convertRunIsolated(
 	artifacts, err := reassembleSegments(ctx, store, snap.Segments, spoolDir)
 	if err != nil {
 		if err := ctx.Err(); err != nil {
-			return outcome, "", err
+			return outcome, FailureKindFatalCancel, "", err
 		}
 		var authErr *fatalStorageAuthError
 		if errors.As(err, &authErr) {
-			return outcome, "", authErr
+			return outcome, FailureKindFatalAuth, "", authErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = err.Error()
-		return outcome, deterministicFailureClass(err), nil
+		fk, fc := classifyRunFailure(err)
+		return outcome, fk, fc, nil
 	}
 
 	// 2. Run converter subprocess under sandbox executor with incremental
 	// streaming stdout parsing. Recover panics inside the OnStdoutLine
-	// goroutine so validator panics never crash the job process.
+	// goroutine so validator panics never crash the worker process.
 	req := converterRequest{
 		InterfaceVersion: normalizerInterfaceVersion,
 		Harness:          snap.Harness,
@@ -232,28 +283,31 @@ func convertRunIsolated(
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("marshal converter request: %v", err)
-		return outcome, FailureClassProtocolError, nil
+		return outcome, FailureKindPermanent, FailureClassProtocolError, nil
 	}
 
 	cmdArgs, err := cfg.converterCommand(snap.Harness, parserVersion)
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("resolve converter command: %v", err)
-		return outcome, "", nil
+		return outcome, FailureKindTransient, "", nil
 	}
 
 	stepsDir := filepath.Join(runDir, "atif-steps")
 	if err := os.MkdirAll(stepsDir, 0o700); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create steps dir: %v", err)
-		return outcome, "", nil
+		return outcome, FailureKindTransient, "", nil
 	}
 	usageSpoolPath := filepath.Join(runDir, "usage-spool.jsonl")
-	streamParser, err := newOutputStreamParser(snap.Harness, stepsDir, usageSpoolPath, cfg.maxRunMemoryBytes, cfg.maxATIFBytes)
+	streamParser, err := newOutputStreamParser(
+		snap.Harness, stepsDir, usageSpoolPath,
+		cfg.maxRunMemoryBytes, cfg.maxATIFBytes, cfg.maxSessionsPerRun,
+	)
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("init output stream parser: %v", err)
-		return outcome, "", nil
+		return outcome, FailureKindTransient, "", nil
 	}
 	defer func() { _ = streamParser.Close() }()
 	streamParser.onLineHook = cfg.onStdoutLineHook
@@ -266,7 +320,7 @@ func convertRunIsolated(
 	safeOnStdoutLine := func(b []byte) (lineErr error) {
 		defer func() {
 			if r := recover(); r != nil {
-				lineErr = deterministicErr(FailureClassPanic, fmt.Errorf("panic while processing converter output: %v", r))
+				lineErr = permanentErr(FailureClassPanic, fmt.Errorf("panic while processing converter output: %v", r))
 			}
 		}()
 		return streamParser.ProcessLine(b)
@@ -283,29 +337,28 @@ func convertRunIsolated(
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return outcome, "", ctxErr
+			return outcome, FailureKindFatalCancel, "", ctxErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("execute converter: %v", err)
-		fc := deterministicFailureClass(err)
-		if fc == "" {
-			fc = FailureClassConverterExit
-		}
-		return outcome, fc, nil
+		// Unclassified errors (e.g. local spool ENOSPC or fork EAGAIN/ENOMEM)
+		// remain FailureKindTransient per contract-v3 §F.
+		fk, fc := classifyRunFailure(err)
+		return outcome, fk, fc, nil
 	}
 	outcome.PeakRSSBytes = execRes.PeakRSSBytes
 	if execRes.TimedOut {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return outcome, "", ctxErr
+			return outcome, FailureKindFatalCancel, "", ctxErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = "converter subprocess timed out"
-		return outcome, FailureClassConverterTimeout, nil
+		return outcome, FailureKindAttempt, FailureClassConverterTimeout, nil
 	}
 	if execRes.StdoutExceeded {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = "converter subprocess exceeded stdout limit"
-		return outcome, FailureClassConverterStdoutExceeded, nil
+		return outcome, FailureKindAttempt, FailureClassConverterStdoutExceeded, nil
 	}
 	if execRes.ExitCode != 0 {
 		msg := fmt.Sprintf("converter subprocess exited with code %d", execRes.ExitCode)
@@ -321,14 +374,15 @@ func convertRunIsolated(
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = msg
-		return outcome, FailureClassConverterExit, nil
+		return outcome, FailureKindAttempt, FailureClassConverterExit, nil
 	}
 
 	parsed, err := streamParser.Finalize()
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = err.Error()
-		return outcome, deterministicFailureClass(err), nil
+		fk, fc := classifyRunFailure(err)
+		return outcome, fk, fc, nil
 	}
 	outcome.DroppedLines = parsed.droppedLines
 	outcome.FirstDropError = parsed.firstDropErr
@@ -336,17 +390,28 @@ func convertRunIsolated(
 	outcome.DuplicateUsageMerged = parsed.duplicateUsageMerged
 
 	// 3. Order sessions deterministically and precompute ATIF paths/URIs for
-	// sessions that will emit an ATIF object (zero-step sessions and sessions
-	// with dropped ATIF steps degrade to index-only entries without losing
+	// sessions that will emit an ATIF object (zero-step sessions, sessions
+	// over the per-run cap, sessions with dropped ATIF steps, and sessions
+	// colliding on session_key degrade to index-only entries without losing
 	// Tier A usage_records).
 	orderedSessions := orderSessions(parsed.sessions, snap.Harness, attr.HarnessVersion)
 	sessionURIByID := make(map[string]string, len(orderedSessions))
 	atifPathByID := make(map[string]string, len(orderedSessions))
+	usedSessionKeys := make(map[string]struct{}, len(orderedSessions))
 	for _, sa := range orderedSessions {
 		if !sa.shouldEmitATIF() {
 			continue
 		}
 		sk := l1.SessionKey(sa.meta.NativeRelativePath)
+		if _, dupKey := usedSessionKeys[sk]; dupKey {
+			// Degrade colliding session to index-only rather than failing the
+			// run with a HashConflictError on the shared ATIF object path.
+			streamParser.addSessionErrors(sa.meta.SessionID, 1, "session_key collision")
+			sa.atifDegraded = true
+			sa.droppedStepCount++
+			continue
+		}
+		usedSessionKeys[sk] = struct{}{}
 		objPath := l1.ATIFObjectPath(
 			cfg.hubID,
 			snap.Key.ProjectID,
@@ -373,7 +438,7 @@ func convertRunIsolated(
 	if err := os.MkdirAll(atifOutDir, 0o700); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create atif out dir: %v", err)
-		return outcome, "", nil
+		return outcome, FailureKindTransient, "", nil
 	}
 	preparedSessions := make([]preparedSession, 0, len(orderedSessions))
 	for i, sa := range orderedSessions {
@@ -383,13 +448,22 @@ func convertRunIsolated(
 		}
 		outFile := filepath.Join(atifOutDir, fmt.Sprintf("%04d.atif.json.gz", i))
 		if err := buildAndValidateATIFToFile(sa, attr, parserVersion, outFile); err != nil {
-			// Degrade only this session to an index-only entry rather than
-			// losing the run's Tier A usage records.
+			_ = os.Remove(outFile)
+			var valErr *atifValidationError
+			if !errors.As(err, &valErr) {
+				// Local I/O error (e.g. ENOSPC) while building ATIF must NEVER
+				// complete a release with a degraded session; abort as transient.
+				outcome.Status = RunStatusParseFailed
+				outcome.Error = fmt.Sprintf("build ATIF for session %s: %v", sa.meta.SessionID, err)
+				return outcome, FailureKindTransient, "", nil
+			}
+			// Schema validation failure: degrade ONLY this session to an
+			// index-only entry rather than losing the run's Tier A usage records.
 			streamParser.addSessionErrors(sa.meta.SessionID, 1, fmt.Sprintf("ATIF validation failed: %v", err))
+			sa.atifDegraded = true
 			sa.droppedStepCount++
 			delete(sessionURIByID, sa.meta.SessionID)
 			delete(atifPathByID, sa.meta.SessionID)
-			_ = os.Remove(outFile)
 			preparedSessions = append(preparedSessions, preparedSession{session: sa})
 			continue
 		}
@@ -404,7 +478,7 @@ func convertRunIsolated(
 	//    (a) usage_records chunks (streamed from disk spool -> gzip temp file -> storage)
 	//    (b) run_inventory (streamed to temp file -> storage, final=true in Phase 1)
 	//    (c) ATIF objects (non-empty, non-degraded sessions only)
-	//    (d) completion marker last
+	//    (d) completion marker last (streamed to temp file -> storage, no converter_version)
 	var objectsWritten int
 	var objectsVerified int
 
@@ -418,25 +492,48 @@ func convertRunIsolated(
 	)
 	if streamErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return outcome, "", ctxErr
+			return outcome, FailureKindFatalCancel, "", ctxErr
 		}
 		var authErr *fatalStorageAuthError
 		if errors.As(streamErr, &authErr) {
-			return outcome, "", authErr
+			return outcome, FailureKindFatalAuth, "", authErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = streamErr.Error()
-		return outcome, deterministicFailureClass(streamErr), nil
+		fk, fc := classifyRunFailure(streamErr)
+		return outcome, fk, fc, nil
 	}
 	objectsWritten += wCount
 	objectsVerified += vCount
 	outcome.UsageRecordCount = parsed.usageRecordCount
 
-	// (c) ATIF objects streamed from disk (skipped for zero-step or degraded sessions).
-	indexEntries := make([]l1.SessionIndexEntry, 0, len(preparedSessions))
-	for _, ps := range preparedSessions {
+	// (c) ATIF objects streamed from disk (skipped for zero-step or degraded sessions),
+	// while streaming the session index entries straight to a temp file so we
+	// never hold or json.Marshal the full sessions array in memory (contract-v3 §F).
+	markerFilePath := filepath.Join(runDir, "sessions-index.json")
+	markerFile, err := os.OpenFile(markerFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		outcome.Status = RunStatusParseFailed
+		outcome.Error = fmt.Sprintf("create session index temp file: %v", err)
+		return outcome, FailureKindTransient, "", nil
+	}
+	markerClosed := false
+	defer func() {
+		if !markerClosed {
+			_ = markerFile.Close()
+		}
+		_ = os.Remove(markerFilePath)
+	}()
+	markerBuf := bufio.NewWriterSize(markerFile, 64*1024)
+	if err := writeSessionIndexHeader(markerBuf, snap.Key.RunID, parserVersion, snap.InventorySeq); err != nil {
+		outcome.Status = RunStatusParseFailed
+		outcome.Error = fmt.Sprintf("write session index header: %v", err)
+		return outcome, FailureKindTransient, "", nil
+	}
+
+	for idx, ps := range preparedSessions {
 		if err := ctx.Err(); err != nil {
-			return outcome, "", err
+			return outcome, FailureKindFatalCancel, "", err
 		}
 		var atifObjPtr *string
 		stepCount := ps.session.stepCount
@@ -444,15 +541,16 @@ func convertRunIsolated(
 			w, _, err := WriteFileIfAbsentVerify(ctx, store, ps.objPath, ps.gzPath, "application/gzip")
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return outcome, "", ctxErr
+					return outcome, FailureKindFatalCancel, "", ctxErr
 				}
 				var authErr *fatalStorageAuthError
 				if errors.As(err, &authErr) {
-					return outcome, "", authErr
+					return outcome, FailureKindFatalAuth, "", authErr
 				}
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = err.Error()
-				return outcome, deterministicFailureClass(err), nil
+				fk, fc := classifyRunFailure(err)
+				return outcome, fk, fc, nil
 			}
 			if w {
 				objectsWritten++
@@ -475,7 +573,7 @@ func convertRunIsolated(
 		if ps.objPath == "" && (errCount > 0 || ps.session.droppedStepCount > 0) {
 			normStatus = telemetrycontract.NormalizeStatusParseFailed
 		}
-		indexEntries = append(indexEntries, l1.SessionIndexEntry{
+		entry := l1.SessionIndexEntry{
 			SessionID:          ps.session.meta.SessionID,
 			NativeRelativePath: ps.session.meta.NativeRelativePath,
 			IsSubagent:         ps.session.meta.IsSubagent,
@@ -485,53 +583,65 @@ func convertRunIsolated(
 			NormalizeStatus:    normStatus,
 			ParseErrorCount:    errCount,
 			FirstError:         firstErr,
-		})
+		}
+		if idx > 0 {
+			if err := markerBuf.WriteByte(','); err != nil {
+				outcome.Status = RunStatusParseFailed
+				outcome.Error = fmt.Sprintf("write session index separator: %v", err)
+				return outcome, FailureKindTransient, "", nil
+			}
+		}
+		entryBytes, err := json.Marshal(entry)
+		if err != nil {
+			outcome.Status = RunStatusParseFailed
+			outcome.Error = fmt.Sprintf("marshal session index entry: %v", err)
+			return outcome, FailureKindTransient, "", nil
+		}
+		if _, err := markerBuf.Write(entryBytes); err != nil {
+			outcome.Status = RunStatusParseFailed
+			outcome.Error = fmt.Sprintf("write session index entry: %v", err)
+			return outcome, FailureKindTransient, "", nil
+		}
 	}
-	outcome.SessionCount = len(indexEntries)
+	outcome.SessionCount = len(preparedSessions)
 
-	// (d) Completion marker written LAST.
-	marker := l1.SessionIndex{
-		SchemaVersion:         l1.SessionIndexSchemaVersion,
-		RunID:                 snap.Key.RunID,
-		ParserVersion:         parserVersion,
-		InventorySeq:          snap.InventorySeq,
-		ATIFSchemaVersion:     telemetrycontract.ATIFSchemaVersionV18,
-		FileFormat:            telemetrycontract.ATIFFileFormatJSON,
-		Sessions:              indexEntries,
-		AttributionConflicts:  attr.Conflicts,
-		AttributionIncomplete: attr.Incomplete,
-		DroppedLines:          parsed.droppedLines,
-		FirstDropError:        parsed.firstDropErr,
-		StrippedDimensions:    parsed.strippedDims,
-		DuplicateUsageMerged:  parsed.duplicateUsageMerged,
-		// ConvertedAt uses the snapshot's newest committed_at so two runs of
-		// the same snapshot (including --reconvert) produce byte-identical
-		// completion markers and pass hash verification.
-		ConvertedAt:      snap.NewestCommittedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00"),
-		ConverterVersion: cfg.converterVersion,
-	}
-	markerBytes, err := json.Marshal(marker)
-	if err != nil {
+	// (d) Finish spooled completion marker and upload LAST (no converter_version
+	// or wall-clock fields per contract-v3 §F).
+	convertedAt := snap.NewestCommittedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
+	if err := writeSessionIndexFooter(markerBuf, attr.Conflicts, attr.Incomplete, parsed, convertedAt); err != nil {
 		outcome.Status = RunStatusParseFailed
-		outcome.Error = fmt.Sprintf("marshal completion marker: %v", err)
-		return outcome, "", nil
+		outcome.Error = fmt.Sprintf("write session index footer: %v", err)
+		return outcome, FailureKindTransient, "", nil
 	}
+	if err := markerBuf.Flush(); err != nil {
+		outcome.Status = RunStatusParseFailed
+		outcome.Error = fmt.Sprintf("flush session index: %v", err)
+		return outcome, FailureKindTransient, "", nil
+	}
+	markerClosed = true
+	if err := markerFile.Close(); err != nil {
+		outcome.Status = RunStatusParseFailed
+		outcome.Error = fmt.Sprintf("close session index: %v", err)
+		return outcome, FailureKindTransient, "", nil
+	}
+
 	markerPath := l1.CompletionMarkerObjectPath(
 		cfg.hubID, snap.Key.ProjectID, snap.Key.AgentID, snap.Key.RunID,
 		parserVersion, snap.InventorySeq,
 	)
-	w, _, err := WriteIfAbsentVerify(ctx, store, markerPath, markerBytes, "application/json")
+	w, _, err := WriteFileIfAbsentVerify(ctx, store, markerPath, markerFilePath, "application/json")
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return outcome, "", ctxErr
+			return outcome, FailureKindFatalCancel, "", ctxErr
 		}
 		var authErr *fatalStorageAuthError
 		if errors.As(err, &authErr) {
-			return outcome, "", authErr
+			return outcome, FailureKindFatalAuth, "", authErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = err.Error()
-		return outcome, deterministicFailureClass(err), nil
+		fk, fc := classifyRunFailure(err)
+		return outcome, fk, fc, nil
 	}
 	if w {
 		objectsWritten++
@@ -543,7 +653,66 @@ func convertRunIsolated(
 	outcome.ObjectsWritten = objectsWritten
 	outcome.ObjectsVerified = objectsVerified
 	outcome.MarkerPath = markerPath
-	return outcome, "", nil
+	return outcome, "", "", nil
+}
+
+func writeSessionIndexHeader(w *bufio.Writer, runID, parserVersion string, inventorySeq int) error {
+	runIDJSON, err := json.Marshal(runID)
+	if err != nil {
+		return err
+	}
+	pvJSON, err := json.Marshal(parserVersion)
+	if err != nil {
+		return err
+	}
+	atifVerJSON, err := json.Marshal(telemetrycontract.ATIFSchemaVersionV18)
+	if err != nil {
+		return err
+	}
+	fileFmtJSON, err := json.Marshal(telemetrycontract.ATIFFileFormatJSON)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w,
+		`{"schema_version":%d,"run_id":%s,"parser_version":%s,"inventory_seq":%d,"atif_schema_version":%s,"file_format":%s,"sessions":[`,
+		l1.SessionIndexSchemaVersion, runIDJSON, pvJSON, inventorySeq, atifVerJSON, fileFmtJSON)
+	return err
+}
+
+func writeSessionIndexFooter(w *bufio.Writer, attrConflicts int, attrIncomplete bool, parsed *parsedOutput, convertedAt string) error {
+	if _, err := fmt.Fprintf(w, `],"attribution_conflicts":%d,"attribution_incomplete":%t`, attrConflicts, attrIncomplete); err != nil {
+		return err
+	}
+	if parsed.droppedLines > 0 {
+		if _, err := fmt.Fprintf(w, `,"dropped_lines":%d`, parsed.droppedLines); err != nil {
+			return err
+		}
+	}
+	if parsed.firstDropErr != "" {
+		b, err := json.Marshal(parsed.firstDropErr)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, `,"first_drop_error":%s`, b); err != nil {
+			return err
+		}
+	}
+	if parsed.strippedDims > 0 {
+		if _, err := fmt.Fprintf(w, `,"stripped_dimensions":%d`, parsed.strippedDims); err != nil {
+			return err
+		}
+	}
+	if parsed.duplicateUsageMerged > 0 {
+		if _, err := fmt.Fprintf(w, `,"duplicate_usage_merged":%d`, parsed.duplicateUsageMerged); err != nil {
+			return err
+		}
+	}
+	tsJSON, err := json.Marshal(convertedAt)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, `,"converted_at":%s}`, tsJSON)
+	return err
 }
 
 // streamUsageChunksAndInventory reads validated usage records from usageSpoolPath
@@ -782,6 +951,32 @@ func streamUsageChunksAndInventory(
 	return objectsWritten, objectsVerified, nil
 }
 
+type sourceTrackingReader struct {
+	r   io.Reader
+	err error
+}
+
+func (s *sourceTrackingReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && s.err == nil {
+		s.err = err
+	}
+	return n, err
+}
+
+type spoolTrackingWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (s *spoolTrackingWriter) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	if err != nil && s.err == nil {
+		s.err = err
+	}
+	return n, err
+}
+
 // reassembleSegments groups segments by (native_relative_path, generation),
 // checks contiguity starting at byte_start=0, enforces per-segment and per-run
 // raw byte budgets, downloads strictly from the authoritative listed path,
@@ -842,27 +1037,27 @@ func reassembleSegments(
 			listedPath := vs.ListedPath
 			if seg.ByteEnd < seg.ByteStart {
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s has invalid byte range [%d,%d)", listedPath, seg.ByteStart, seg.ByteEnd))
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s has invalid byte range [%d,%d)", listedPath, seg.ByteStart, seg.ByteEnd))
 			}
 			if seg.ByteStart != expectedOffset {
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment contiguity error for %s gen %d: got byte_start=%d, want %d",
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment contiguity error for %s gen %d: got byte_start=%d, want %d",
 					k.path, k.gen, seg.ByteStart, expectedOffset))
 			}
 			if strings.TrimSpace(seg.RawSHA256) == "" {
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s missing required raw_sha256", listedPath))
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s missing required raw_sha256", listedPath))
 			}
 			wantLen := seg.ByteEnd - seg.ByteStart
 			if wantLen > telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes {
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s declared raw length %d exceeds per-segment cap %d",
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s declared raw length %d exceeds per-segment cap %d",
 					listedPath, wantLen, telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes))
 			}
 			totalDeclaredBytes += wantLen
 			if totalDeclaredBytes > telemetrycontract.DefaultTrajectoryMaxRunRawBytes {
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("run declared raw size %d exceeds per-run cap %d",
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("run declared raw size %d exceeds per-run cap %d",
 					totalDeclaredBytes, telemetrycontract.DefaultTrajectoryMaxRunRawBytes))
 			}
 
@@ -877,32 +1072,67 @@ func reassembleSegments(
 				return nil, fmt.Errorf("download segment %s: %w", listedPath, dlErr)
 			}
 
-			gz, err := gzip.NewReader(rc)
+			srcR := &sourceTrackingReader{r: rc}
+			gz, err := gzip.NewReader(srcR)
 			if err != nil {
 				_ = rc.Close()
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("corrupt gzip segment %s: %w", listedPath, err))
+				if srcR.err != nil {
+					if IsStorageAuthError(srcR.err) {
+						return nil, &fatalStorageAuthError{err: fmt.Errorf("read segment %s: %w", listedPath, srcR.err)}
+					}
+					// Source read error (e.g. mid-stream 503/reset) is transient.
+					return nil, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
+				}
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("corrupt gzip segment %s: %w", listedPath, err))
 			}
 
 			h := sha256.New()
+			dstW := &spoolTrackingWriter{w: outFile}
 			// Bound decompression to wantLen+1 bytes (contract-v3 §E) so an
 			// agent-uploaded gzip bomb cannot fill disk or OOM the job.
-			n, copyErr := io.Copy(io.MultiWriter(outFile, h), io.LimitReader(gz, wantLen+1))
+			n, copyErr := io.Copy(io.MultiWriter(dstW, h), io.LimitReader(gz, wantLen+1))
+			if srcR.err != nil {
+				_ = gz.Close()
+				_ = rc.Close()
+				_ = outFile.Close()
+				if IsStorageAuthError(srcR.err) {
+					return nil, &fatalStorageAuthError{err: fmt.Errorf("read segment %s: %w", listedPath, srcR.err)}
+				}
+				// Mid-body storage read error is transient (never poisons the run).
+				return nil, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
+			}
+			if dstW.err != nil {
+				_ = gz.Close()
+				_ = rc.Close()
+				_ = outFile.Close()
+				// Local work-dir spool write error (e.g. ENOSPC) is transient.
+				return nil, fmt.Errorf("write spool segment %s: %w", listedPath, dstW.err)
+			}
 			if n > wantLen {
 				_ = gz.Close()
 				_ = rc.Close()
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s decompressed size exceeds declared length %d", listedPath, wantLen))
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s decompressed size exceeds declared length %d", listedPath, wantLen))
 			}
 			gzCloseErr := gz.Close()
 			rcCloseErr := rc.Close()
 			if copyErr != nil {
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("decompress segment %s: %w", listedPath, copyErr))
+				if srcR.err != nil {
+					return nil, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
+				}
+				if dstW.err != nil {
+					return nil, fmt.Errorf("write spool segment %s: %w", listedPath, dstW.err)
+				}
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("decompress segment %s: %w", listedPath, copyErr))
 			}
 			if gzCloseErr != nil {
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("corrupt gzip trailer %s: %w", listedPath, gzCloseErr))
+				if srcR.err != nil {
+					return nil, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
+				}
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("corrupt gzip trailer %s: %w", listedPath, gzCloseErr))
 			}
 			if rcCloseErr != nil {
 				_ = outFile.Close()
@@ -911,12 +1141,12 @@ func reassembleSegments(
 
 			if n != wantLen {
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw length mismatch: got %d, manifest says %d", listedPath, n, wantLen))
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw length mismatch: got %d, manifest says %d", listedPath, n, wantLen))
 			}
 			gotSHA := hex.EncodeToString(h.Sum(nil))
 			if !strings.EqualFold(gotSHA, seg.RawSHA256) {
 				_ = outFile.Close()
-				return nil, deterministicErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw_sha256 mismatch: got %s, manifest says %s", listedPath, gotSHA, seg.RawSHA256))
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw_sha256 mismatch: got %s, manifest says %s", listedPath, gotSHA, seg.RawSHA256))
 			}
 			expectedOffset = seg.ByteEnd
 		}
@@ -963,6 +1193,8 @@ type outputStreamParser struct {
 	stepWriterOrder   []string
 	maxRunMemoryBytes int64
 	maxATIFBytes      int64
+	maxSessionsPerRun int
+	trackedBytes      int64
 	sawParsedOffsets  bool
 	sawState          bool
 	stepFileCounter   int
@@ -971,13 +1203,16 @@ type outputStreamParser struct {
 	onLineHook        func([]byte) error
 }
 
-func newOutputStreamParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxATIFBytes int64) (*outputStreamParser, error) {
+func newOutputStreamParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxATIFBytes int64, maxSessionsPerRun int) (*outputStreamParser, error) {
 	f, err := os.OpenFile(usageSpoolPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("create usage spool: %w", err)
 	}
 	if maxATIFBytes <= 0 {
 		maxATIFBytes = maxATIFAccumulationBytes
+	}
+	if maxSessionsPerRun <= 0 {
+		maxSessionsPerRun = DefaultMaxSessionsPerRun
 	}
 	return &outputStreamParser{
 		harness:          harness,
@@ -994,6 +1229,7 @@ func newOutputStreamParser(harness, stepsDir, usageSpoolPath string, maxRunMemor
 		stepWriters:       make(map[string]*openStepWriter, maxOpenStepWriters),
 		maxRunMemoryBytes: maxRunMemoryBytes,
 		maxATIFBytes:      maxATIFBytes,
+		maxSessionsPerRun: maxSessionsPerRun,
 	}, nil
 }
 
@@ -1004,19 +1240,15 @@ func dedupeKeyHash(dedupeKey string) [16]byte {
 	return out
 }
 
-func (p *outputStreamParser) estimatedMemoryBytes() int64 {
-	return int64(len(p.seenDedupeKeys))*estimatedBytesPerDedupeEntry +
-		int64(len(p.out.sessions))*estimatedBytesPerSessionEntry
-}
-
-func (p *outputStreamParser) checkMemoryBudget(additional int64) error {
-	if p.maxRunMemoryBytes <= 0 {
+func (p *outputStreamParser) chargeMemory(additional int64) error {
+	if additional <= 0 {
 		return nil
 	}
-	if p.estimatedMemoryBytes()+additional > p.maxRunMemoryBytes {
-		return deterministicErr(FailureClassBudgetExceeded, fmt.Errorf("per-run memory budget exceeded (%d bytes limit; %d usage records, %d sessions)",
-			p.maxRunMemoryBytes, len(p.seenDedupeKeys), len(p.out.sessions)))
+	if p.maxRunMemoryBytes > 0 && p.trackedBytes+additional > p.maxRunMemoryBytes {
+		return attemptErr(FailureClassBudgetExceeded, fmt.Errorf("per-run memory budget exceeded (%d bytes limit; %d tracked, %d usage records, %d sessions)",
+			p.maxRunMemoryBytes, p.trackedBytes+additional, len(p.seenDedupeKeys), len(p.out.sessions)))
 	}
+	p.trackedBytes += additional
 	return nil
 }
 
@@ -1100,25 +1332,43 @@ func (p *outputStreamParser) closeAndRemoveStepWriter(sessionID, stepsFile strin
 	}
 }
 
-func (p *outputStreamParser) getSession(sessionID string) (*sessionAccum, error) {
+func (p *outputStreamParser) getSession(rawSessionID string) (*sessionAccum, error) {
+	sessionID := normalizeSessionID(rawSessionID)
 	sa, ok := p.out.sessions[sessionID]
 	if !ok {
-		if err := p.checkMemoryBudget(estimatedBytesPerSessionEntry); err != nil {
+		overCap := p.maxSessionsPerRun > 0 && len(p.out.sessions) >= p.maxSessionsPerRun
+		stepsFile := ""
+		if !overCap {
+			p.stepFileCounter++
+			stepsFile = filepath.Join(p.stepsDir, fmt.Sprintf("sess-%04d.jsonl", p.stepFileCounter))
+		}
+		// Charge fixed struct overhead plus exact attacker-controlled key/path lengths
+		// (using only the deterministic basename of stepsFile so budget accounting
+		// does not depend on random temp-dir path length).
+		cost := sessionStructOverheadBytes + int64(len(sessionID)) + int64(len(filepath.Base(stepsFile)))
+		if err := p.chargeMemory(cost); err != nil {
 			return nil, err
 		}
-		p.stepFileCounter++
 		sa = &sessionAccum{
 			meta: telemetrycontract.SessionMeta{
 				SessionID: sessionID,
 			},
-			stepsFile: filepath.Join(p.stepsDir, fmt.Sprintf("sess-%04d.jsonl", p.stepFileCounter)),
+			stepsFile: stepsFile,
 		}
 		p.out.sessions[sessionID] = sa
+		if overCap {
+			sa.atifDegraded = true
+			sa.droppedStepCount++
+			if err := p.addSessionErrorsBudgeted(sessionID, 1, fmt.Sprintf("session count exceeds %d per-run cap", p.maxSessionsPerRun)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return sa, nil
 }
 
 func (p *outputStreamParser) recordLineErr(sessionID, errMsg string) {
+	errMsg = truncateErrorSnippet(errMsg)
 	p.out.droppedLines++
 	if p.out.firstDropErr == "" {
 		p.out.firstDropErr = errMsg
@@ -1126,22 +1376,37 @@ func (p *outputStreamParser) recordLineErr(sessionID, errMsg string) {
 	if sessionID == "" {
 		return
 	}
-	p.addSessionErrors(sessionID, 1, errMsg)
+	p.addSessionErrors(normalizeSessionID(sessionID), 1, errMsg)
 }
 
 func (p *outputStreamParser) addSessionErrors(sessionID string, count int, firstErr string) {
+	_ = p.addSessionErrorsBudgeted(sessionID, count, firstErr)
+}
+
+func (p *outputStreamParser) addSessionErrorsBudgeted(sessionID string, count int, firstErr string) error {
 	if count <= 0 || sessionID == "" {
-		return
+		return nil
 	}
+	sessionID = normalizeSessionID(sessionID)
+	firstErr = truncateErrorSnippet(firstErr)
 	pe, ok := p.out.sessionErrors[sessionID]
 	if !ok {
+		cost := sessionErrorOverheadBytes + int64(len(sessionID)) + int64(len(firstErr))
+		if err := p.chargeMemory(cost); err != nil {
+			return err
+		}
 		pe = &telemetrycontract.ParseErrorSummary{}
 		p.out.sessionErrors[sessionID] = pe
+	} else if pe.FirstError == "" && firstErr != "" {
+		if err := p.chargeMemory(int64(len(firstErr))); err != nil {
+			return err
+		}
 	}
 	pe.Count += count
 	if pe.FirstError == "" && firstErr != "" {
 		pe.FirstError = firstErr
 	}
+	return nil
 }
 
 func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
@@ -1156,10 +1421,10 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 		return nil
 	}
 	if p.sawState {
-		return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: output line %d appeared after final state line", p.linesSeen))
+		return permanentErr(FailureClassProtocolError, fmt.Errorf("protocol error: output line %d appeared after final state line", p.linesSeen))
 	}
 	if len(line) > telemetrycontract.MaxNormalizerLineBytes {
-		return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: line %d exceeds %d bytes", p.linesSeen, telemetrycontract.MaxNormalizerLineBytes))
+		return permanentErr(FailureClassProtocolError, fmt.Errorf("protocol error: line %d exceeds %d bytes", p.linesSeen, telemetrycontract.MaxNormalizerLineBytes))
 	}
 
 	var env struct {
@@ -1167,17 +1432,19 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 		SessionID string `json:"session_id"`
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
-		return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid JSON on line %d: %w", p.linesSeen, err))
+		return permanentErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid JSON on line %d: %w", p.linesSeen, err))
 	}
+	normEnvSessionID := normalizeSessionID(env.SessionID)
 
 	switch env.Type {
 	case "usage_record":
 		rec, stripped, err := telemetrycontract.ValidateUsageRecordLine(line, p.harness)
 		p.out.strippedDims += stripped
 		if err != nil {
-			p.recordLineErr(env.SessionID, err.Error())
+			p.recordLineErr(normEnvSessionID, err.Error())
 			return nil
 		}
+		rec.SessionID = normalizeSessionID(rec.SessionID)
 		key := dedupeKeyHash(rec.DedupeKey)
 		if _, dup := p.seenDedupeKeys[key]; dup {
 			// Contract-v3 §E: converters guarantee run-wide dedupe_key
@@ -1185,7 +1452,7 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 			p.out.duplicateUsageMerged++
 			return nil
 		}
-		if err := p.checkMemoryBudget(estimatedBytesPerDedupeEntry); err != nil {
+		if err := p.chargeMemory(estimatedBytesPerDedupeEntry); err != nil {
 			return err
 		}
 		p.seenDedupeKeys[key] = struct{}{}
@@ -1202,20 +1469,20 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 		p.out.usageRecordCount++
 
 	case "atif_step":
-		if sa, ok := p.out.sessions[env.SessionID]; ok && sa.atifDegraded {
-			// Session already degraded (e.g. exceeded ATIF cap); skip remaining
-			// steps without failing the run or losing Tier A usage records.
+		if sa, ok := p.out.sessions[normEnvSessionID]; ok && sa.atifDegraded {
+			// Session already degraded (e.g. exceeded ATIF cap or session count
+			// cap); skip remaining steps without failing the run or losing Tier A.
 			return nil
 		}
 		prevStepID := 0
-		if sa, ok := p.out.sessions[env.SessionID]; ok {
+		if sa, ok := p.out.sessions[normEnvSessionID]; ok {
 			prevStepID = sa.prevStepID
 		}
-		sessionID, step, err := telemetrycontract.ValidateATIFStepLine(line, prevStepID)
+		rawSessionID, step, err := telemetrycontract.ValidateATIFStepLine(line, prevStepID)
 		if err != nil {
-			p.recordLineErr(env.SessionID, err.Error())
-			if env.SessionID != "" {
-				sa, bErr := p.getSession(env.SessionID)
+			p.recordLineErr(normEnvSessionID, err.Error())
+			if normEnvSessionID != "" {
+				sa, bErr := p.getSession(normEnvSessionID)
 				if bErr != nil {
 					return bErr
 				}
@@ -1223,6 +1490,7 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 			}
 			return nil
 		}
+		sessionID := normalizeSessionID(rawSessionID)
 		sa, err := p.getSession(sessionID)
 		if err != nil {
 			return err
@@ -1282,51 +1550,74 @@ func (p *outputStreamParser) ProcessLine(rawLine []byte) error {
 		sm, stripped, err := telemetrycontract.ValidateSessionMetaLine(line, p.harness)
 		p.out.strippedDims += stripped
 		if err != nil {
-			return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid session_meta on line %d: %w", p.linesSeen, err))
+			return permanentErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid session_meta on line %d: %w", p.linesSeen, err))
+		}
+		sm.SessionID = normalizeSessionID(sm.SessionID)
+		if sm.ParentSessionID != nil {
+			normParent := normalizeSessionID(*sm.ParentSessionID)
+			sm.ParentSessionID = &normParent
 		}
 		sa, err := p.getSession(sm.SessionID)
 		if err != nil {
 			return err
 		}
+		// Charge attacker-sized metadata fields to the per-run memory budget.
+		metaBytes := int64(len(sm.NativeRelativePath) + len(sm.Agent.Name) + len(sm.Agent.Version) + len(sm.Agent.ModelName))
+		if sm.ParentSessionID != nil {
+			metaBytes += int64(len(*sm.ParentSessionID))
+		}
+		if len(sm.Agent.Extra) > 0 {
+			if eb, mErr := json.Marshal(sm.Agent.Extra); mErr == nil {
+				metaBytes += int64(len(eb))
+			}
+		}
+		if err := p.chargeMemory(metaBytes); err != nil {
+			return err
+		}
+		cnt, firstErr := extractStatsParseError(sm.Stats)
+		// Drop opaque stats map after extracting parse_error so it cannot bloat memory.
+		sm.Stats = nil
 		sa.meta = sm
 		sa.hasMeta = true
-		if cnt, firstErr := extractStatsParseError(sm.Stats); cnt > 0 {
-			p.addSessionErrors(sm.SessionID, cnt, firstErr)
+		if cnt > 0 {
+			if err := p.addSessionErrorsBudgeted(sm.SessionID, cnt, firstErr); err != nil {
+				return err
+			}
 		}
 
 	case "parsed_offsets":
 		if p.sawParsedOffsets {
-			return deterministicErr(FailureClassProtocolError, errors.New("protocol error: duplicate parsed_offsets line"))
+			return permanentErr(FailureClassProtocolError, errors.New("protocol error: duplicate parsed_offsets line"))
 		}
 		var po struct {
 			Offsets map[string]int64 `json:"offsets"`
 		}
 		if err := json.Unmarshal(line, &po); err != nil || po.Offsets == nil {
-			return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid parsed_offsets on line %d", p.linesSeen))
+			return permanentErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid parsed_offsets on line %d", p.linesSeen))
 		}
 		p.sawParsedOffsets = true
 
 	case "state":
 		if p.sawState {
-			return deterministicErr(FailureClassProtocolError, errors.New("protocol error: duplicate state line"))
+			return permanentErr(FailureClassProtocolError, errors.New("protocol error: duplicate state line"))
 		}
 		var st struct {
 			State json.RawMessage `json:"state"`
 		}
 		if err := json.Unmarshal(line, &st); err != nil || len(bytes.TrimSpace(st.State)) == 0 {
-			return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid state on line %d", p.linesSeen))
+			return permanentErr(FailureClassProtocolError, fmt.Errorf("protocol error: invalid state on line %d", p.linesSeen))
 		}
 		if len(st.State) > maxNormalizerStateBytes {
-			return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: state exceeds %d bytes", maxNormalizerStateBytes))
+			return permanentErr(FailureClassProtocolError, fmt.Errorf("protocol error: state exceeds %d bytes", maxNormalizerStateBytes))
 		}
 		var stateObj map[string]any
 		if err := json.Unmarshal(st.State, &stateObj); err != nil || stateObj == nil {
-			return deterministicErr(FailureClassProtocolError, fmt.Errorf("protocol error: state must be a JSON object"))
+			return permanentErr(FailureClassProtocolError, fmt.Errorf("protocol error: state must be a JSON object"))
 		}
 		p.sawState = true
 
 	default:
-		p.recordLineErr(env.SessionID, fmt.Sprintf("unknown output line type %q", env.Type))
+		p.recordLineErr(normEnvSessionID, fmt.Sprintf("unknown output line type %q", env.Type))
 	}
 
 	return nil
@@ -1341,10 +1632,10 @@ func (p *outputStreamParser) Finalize() (*parsedOutput, error) {
 	p.seenDedupeKeys = nil
 
 	if !p.sawParsedOffsets {
-		return nil, deterministicErr(FailureClassProtocolError, errors.New("protocol error: missing required parsed_offsets line"))
+		return nil, permanentErr(FailureClassProtocolError, errors.New("protocol error: missing required parsed_offsets line"))
 	}
 	if !p.sawState {
-		return nil, deterministicErr(FailureClassProtocolError, errors.New("protocol error: missing required state line"))
+		return nil, permanentErr(FailureClassProtocolError, errors.New("protocol error: missing required state line"))
 	}
 	return p.out, nil
 }
@@ -1417,6 +1708,9 @@ func orderSessions(sessions map[string]*sessionAccum, harness, harnessVersion st
 		if list[i].meta.NativeRelativePath != list[j].meta.NativeRelativePath {
 			return list[i].meta.NativeRelativePath < list[j].meta.NativeRelativePath
 		}
+		if list[i].hasMeta != list[j].hasMeta {
+			return list[i].hasMeta
+		}
 		return list[i].meta.SessionID < list[j].meta.SessionID
 	})
 	return list
@@ -1434,7 +1728,7 @@ func orderSessions(sessions map[string]*sessionAccum, harness, harnessVersion st
 // 64 MiB session.
 func buildAndValidateATIFToFile(sa *sessionAccum, attr l1.RunAttribution, parserVersion, outPath string) error {
 	if sa.stepCount <= 0 {
-		return errors.New("cannot build ATIF trajectory with 0 steps")
+		return &atifValidationError{err: errors.New("cannot build ATIF trajectory with 0 steps")}
 	}
 
 	agent := telemetrycontract.ATIFAgent{
@@ -1469,7 +1763,7 @@ func buildAndValidateATIFToFile(sa *sessionAccum, attr l1.RunAttribution, parser
 		return fmt.Errorf("marshal ATIF envelope: %w", err)
 	}
 	if err := v1_8.ValidateTrajectoryJSON(envJSON); err != nil {
-		return err
+		return &atifValidationError{err: err}
 	}
 
 	// Pre-marshal the small header/footer fragments matching ATIFTrajectory's

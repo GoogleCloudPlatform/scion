@@ -68,6 +68,26 @@ type RunCandidate struct {
 	ListedSegments         []ListedSegment
 	NewestManifestListedAt time.Time
 	ListingErr             error
+	malformedCount         int
+}
+
+// MarkerKey uniquely identifies a (run, parser_version, inventory_seq) release
+// marker in ATIFMarkerIndex.
+type MarkerKey struct {
+	ProjectID     string
+	AgentID       string
+	RunID         string
+	ParserVersion string
+	InventorySeq  int
+}
+
+// ATIFMarkerIndex holds completion, failed, and attempt marker presence
+// populated from a single paginated listing of {hub_id}/trajectories/v1/atif/
+// (contract-v3 §F: never a per-run HEAD).
+type ATIFMarkerIndex struct {
+	Completed map[MarkerKey]string
+	Failed    map[MarkerKey]string
+	Attempts  map[MarkerKey]int
 }
 
 // VerifiedSegment pairs a downloaded, cross-checked manifest with its
@@ -91,9 +111,9 @@ type RunSnapshot struct {
 	// or failed identity/path cross-checking; the run is kept so fault
 	// isolation reports it as parse_failed without aborting the batch.
 	DiscoveryErr error
-	// DiscoveryFailureClass is non-empty when DiscoveryErr is a deterministic
-	// failure (as opposed to a transient storage read error) and should persist
-	// a negative marker.
+	// DiscoveryFailureKind and DiscoveryFailureClass classify DiscoveryErr
+	// per contract-v3 §F (Permanent vs Transient).
+	DiscoveryFailureKind  string
 	DiscoveryFailureClass string
 }
 
@@ -167,7 +187,7 @@ func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, pr
 				if c.ListingErr == nil {
 					c.ListingErr = fmt.Errorf("malformed raw segment object path %q", segPath)
 				}
-				c.InventorySeq++
+				c.malformedCount++
 			}
 			continue
 		}
@@ -202,9 +222,7 @@ func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, pr
 			}
 			return a.ByteStart < b.ByteStart
 		})
-		if c.InventorySeq == 0 {
-			c.InventorySeq = len(c.ListedSegments)
-		}
+		c.InventorySeq = len(c.ListedSegments) + c.malformedCount
 		candidates = append(candidates, *c)
 	}
 
@@ -233,6 +251,7 @@ func LoadRunSnapshot(ctx context.Context, store storage.Storage, hubID string, c
 	}
 	if cand.ListingErr != nil {
 		snap.DiscoveryErr = cand.ListingErr
+		snap.DiscoveryFailureKind = FailureKindPermanent
 		snap.DiscoveryFailureClass = FailureClassListingError
 		return snap, nil
 	}
@@ -248,12 +267,13 @@ func LoadRunSnapshot(ctx context.Context, store storage.Storage, hubID string, c
 				return RunSnapshot{}, err
 			}
 			snap.DiscoveryErr = fmt.Errorf("read manifest %s: %w", ls.ManifestPath, err)
-			snap.DiscoveryFailureClass = deterministicFailureClass(err)
+			snap.DiscoveryFailureKind, snap.DiscoveryFailureClass = classifyRunFailure(err)
 			return snap, nil
 		}
 
 		if err := validateManifestAgainstListedPath(hubID, m, ls); err != nil {
 			snap.DiscoveryErr = fmt.Errorf("manifest %s: %w", ls.ManifestPath, err)
+			snap.DiscoveryFailureKind = FailureKindPermanent
 			snap.DiscoveryFailureClass = FailureClassManifestInvalid
 			return snap, nil
 		}
@@ -264,6 +284,7 @@ func LoadRunSnapshot(ctx context.Context, store storage.Storage, hubID string, c
 		ts, err := m.CommittedAtTime()
 		if err != nil {
 			snap.DiscoveryErr = fmt.Errorf("manifest %s: %w", ls.ManifestPath, err)
+			snap.DiscoveryFailureKind = FailureKindPermanent
 			snap.DiscoveryFailureClass = FailureClassManifestInvalid
 			return snap, nil
 		}
@@ -346,13 +367,131 @@ func readManifest(ctx context.Context, store storage.Storage, path string) (l1.S
 		return l1.SegmentManifest{}, closeErr
 	}
 	if len(data) > maxManifestBytes {
-		return l1.SegmentManifest{}, deterministicErr(FailureClassManifestInvalid, fmt.Errorf("manifest exceeds %d bytes", maxManifestBytes))
+		return l1.SegmentManifest{}, permanentErr(FailureClassManifestInvalid, fmt.Errorf("manifest exceeds %d bytes", maxManifestBytes))
 	}
 	var m l1.SegmentManifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return l1.SegmentManifest{}, deterministicErr(FailureClassManifestInvalid, fmt.Errorf("decode manifest JSON: %w", err))
+		return l1.SegmentManifest{}, permanentErr(FailureClassManifestInvalid, fmt.Errorf("decode manifest JSON: %w", err))
 	}
 	return m, nil
+}
+
+// DiscoverATIFMarkers lists {hub_id}/trajectories/v1/atif/ (optionally narrowed
+// by projectID) once to index all completion, failed, and attempt markers
+// without issuing any per-run Exists/HEAD requests (contract-v3 §F).
+func DiscoverATIFMarkers(ctx context.Context, store storage.Storage, hubID, projectID string) (*ATIFMarkerIndex, error) {
+	prefix := l1.ATIFPrefix(hubID, projectID)
+	idx := &ATIFMarkerIndex{
+		Completed: make(map[MarkerKey]string),
+		Failed:    make(map[MarkerKey]string),
+		Attempts:  make(map[MarkerKey]int),
+	}
+
+	startOffset := ""
+	for {
+		res, err := store.List(ctx, storage.ListOptions{
+			Prefix:      prefix,
+			StartOffset: startOffset,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list atif prefix %s: %w", prefix, err)
+		}
+		for _, obj := range res.Objects {
+			kind, mk, attempt, ok := parseATIFMarkerPath(hubID, obj.Name)
+			if !ok {
+				continue
+			}
+			switch kind {
+			case "sessions":
+				idx.Completed[mk] = obj.Name
+			case "failed":
+				idx.Failed[mk] = obj.Name
+			case "attempt":
+				if attempt > idx.Attempts[mk] {
+					idx.Attempts[mk] = attempt
+				}
+			}
+		}
+		if res.NextOffset == "" || res.NextOffset == startOffset {
+			break
+		}
+		startOffset = res.NextOffset
+	}
+	return idx, nil
+}
+
+// parseATIFMarkerPath parses marker filenames under
+// {hub_id}/trajectories/v1/atif/project={p}/agent={a}/run={r}/:
+//   - sessions.p{pv}.s{seq}.json
+//   - failed.p{pv}.s{seq}.json
+//   - attempt.p{pv}.s{seq}.n{attempt}.json
+func parseATIFMarkerPath(hubID, objectPath string) (kind string, mk MarkerKey, attempt int, ok bool) {
+	prefix := strings.TrimRight(hubID, "/") + "/trajectories/v1/atif/"
+	if !strings.HasPrefix(objectPath, prefix) {
+		return "", MarkerKey{}, 0, false
+	}
+	rest := strings.TrimPrefix(objectPath, prefix)
+	parts := strings.SplitN(rest, "/", 4)
+	if len(parts) != 4 {
+		return "", MarkerKey{}, 0, false
+	}
+	if !strings.HasPrefix(parts[0], "project=") ||
+		!strings.HasPrefix(parts[1], "agent=") ||
+		!strings.HasPrefix(parts[2], "run=") {
+		return "", MarkerKey{}, 0, false
+	}
+	projectID := strings.TrimPrefix(parts[0], "project=")
+	agentID := strings.TrimPrefix(parts[1], "agent=")
+	runID := strings.TrimPrefix(parts[2], "run=")
+	fileName := parts[3]
+	if strings.Contains(fileName, "/") || !strings.HasSuffix(fileName, ".json") {
+		return "", MarkerKey{}, 0, false
+	}
+	base := strings.TrimSuffix(fileName, ".json")
+	switch {
+	case strings.HasPrefix(base, "sessions.p"):
+		pv, seq, valid := parsePVSeq(strings.TrimPrefix(base, "sessions.p"))
+		if !valid {
+			return "", MarkerKey{}, 0, false
+		}
+		return "sessions", MarkerKey{ProjectID: projectID, AgentID: agentID, RunID: runID, ParserVersion: pv, InventorySeq: seq}, 0, true
+	case strings.HasPrefix(base, "failed.p"):
+		pv, seq, valid := parsePVSeq(strings.TrimPrefix(base, "failed.p"))
+		if !valid {
+			return "", MarkerKey{}, 0, false
+		}
+		return "failed", MarkerKey{ProjectID: projectID, AgentID: agentID, RunID: runID, ParserVersion: pv, InventorySeq: seq}, 0, true
+	case strings.HasPrefix(base, "attempt.p"):
+		rem := strings.TrimPrefix(base, "attempt.p")
+		nIdx := strings.LastIndex(rem, ".n")
+		if nIdx <= 0 {
+			return "", MarkerKey{}, 0, false
+		}
+		n, err := strconv.Atoi(rem[nIdx+2:])
+		if err != nil || n <= 0 {
+			return "", MarkerKey{}, 0, false
+		}
+		pv, seq, valid := parsePVSeq(rem[:nIdx])
+		if !valid {
+			return "", MarkerKey{}, 0, false
+		}
+		return "attempt", MarkerKey{ProjectID: projectID, AgentID: agentID, RunID: runID, ParserVersion: pv, InventorySeq: seq}, n, true
+	default:
+		return "", MarkerKey{}, 0, false
+	}
+}
+
+func parsePVSeq(s string) (pv string, seq int, ok bool) {
+	sIdx := strings.LastIndex(s, ".s")
+	if sIdx <= 0 {
+		return "", 0, false
+	}
+	pv = s[:sIdx]
+	n, err := strconv.Atoi(s[sIdx+2:])
+	if err != nil || n < 0 {
+		return "", 0, false
+	}
+	return pv, n, true
 }
 
 // parseRawSegmentPath parses a canonical raw segment object path:
