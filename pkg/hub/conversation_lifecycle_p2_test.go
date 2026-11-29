@@ -737,11 +737,15 @@ func TestConversationLifecycle_GroupArchiveAndDelete_PositiveUAT(t *testing.T) {
 
 type failingDMConversationsStore struct {
 	store.Store
-	err error
+	fault *storeFaultSwitch
+	err   error
 }
 
-func (s *failingDMConversationsStore) GetConversationsByExternalRefs(context.Context, string, []string) (map[string]*store.Conversation, error) {
-	return nil, s.err
+func (s *failingDMConversationsStore) GetConversationsByExternalRefs(ctx context.Context, surface string, refs []string) (map[string]*store.Conversation, error) {
+	if s.fault.Active() {
+		return nil, s.err
+	}
+	return s.Store.GetConversationsByExternalRefs(ctx, surface, refs)
 }
 
 func TestConversationLifecycle_ChatDMs_ConversationLookupFault(t *testing.T) {
@@ -750,7 +754,14 @@ func TestConversationLifecycle_ChatDMs_ConversationLookupFault(t *testing.T) {
 
 	dmKey := makeDMKey(agent.ID, alice.ID)
 	_ = seedLifecycleDirectConversation(t, ctx, s, wcs, "native", dmKey, "user", alice.ID, "agent", agent.ID)
-	srv.store = &failingDMConversationsStore{Store: srv.store, err: errors.New("injected conversations lookup failure")}
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *failingDMConversationsStore {
+		return &failingDMConversationsStore{
+			Store: inner,
+			fault: f,
+			err:   errors.New("injected conversations lookup failure"),
+		}
+	})
+	fault.Arm()
 
 	// 1. Experiment OFF: degrades to 200 with the DM list (no conversation enrichment).
 	enableConversationLifecycleExperiment(t, srv, false)
