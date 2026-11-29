@@ -37,6 +37,8 @@ import {
 } from '../../pages/project-github-tabs.js';
 import { setProjectGitHubVisibility } from '../../../client/project-github.js';
 import { resetServerFlagStateForTests, setServerFlags } from '../../../utils/feature-flags.js';
+import { isGitHubPageManagedTrigger } from './constants.js';
+import { isAdvancedGitHubRule } from './source-settings-types.js';
 import { registerGitHubExtensions } from './register.js';
 import type { TriggerDefinition, TriggerEventDetail } from '../types.js';
 import '../trigger-list.js';
@@ -149,7 +151,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       '/projects/proj-1/github?add=github.command'
     );
     expect(getCreateRedirectUrl('github', 'proj-1', 'github.pr_opened')).toBe(
-      '/projects/proj-1/github'
+      '/projects/proj-1/github?add=github.pr_opened'
     );
     expect(getCreateRedirectUrl('github', 'proj-1', 'unknown.preset')).toBe(
       '/projects/proj-1/github'
@@ -216,10 +218,15 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       label: 'Edit on GitHub page',
       badge: 'Managed on GitHub page',
     });
+    // CLI-created event-preset rules (github.pr_opened) are now editable on the GitHub page (M5.3a)
+    // and therefore managed on the Triggers page.
+    expect(getManagedRuleLink(cliEventPresetRule)).toEqual({
+      href: '/projects/proj-1/github',
+      label: 'Edit on GitHub page',
+      badge: 'Managed on GitHub page',
+    });
     expect(getManagedRuleLink(celOnlyRule)).toBeNull();
-    // CLI-created event-preset rules and malformed github.command forms cannot yet be edited on the
-    // GitHub page, so they stay editable on the Triggers page (R1).
-    expect(getManagedRuleLink(cliEventPresetRule)).toBeNull();
+    // Malformed github.command forms and whitespace-only presets stay editable on the Triggers page.
     expect(getManagedRuleLink(malformedCommandRule)).toBeNull();
     expect(
       getManagedRuleLink({
@@ -227,6 +234,12 @@ describe('GitHub trigger extension registration (M5.1)', () => {
         match: { ...formManagedRule.match, form: { preset: 'github.command' } },
       })
     ).toBeNull();
+    const whitespacePresetRule: TriggerDefinition = {
+      ...formManagedRule,
+      id: 'tr-gh-ws',
+      match: { ...formManagedRule.match, form: { preset: '   ', version: 1, fields: {} } },
+    };
+    expect(getManagedRuleLink(whitespacePresetRule)).toBeNull();
     // A form object without a non-empty preset is not treated as managed.
     expect(
       getManagedRuleLink({
@@ -234,6 +247,26 @@ describe('GitHub trigger extension registration (M5.1)', () => {
         match: { ...formManagedRule.match, form: {} },
       })
     ).toBeNull();
+
+    // Exact complement invariant: for every GitHub rule, managed and advanced are exact complements;
+    // for non-GitHub rules, both are false.
+    const ghRules = [
+      formManagedRule,
+      cliEventPresetRule,
+      celOnlyRule,
+      malformedCommandRule,
+      whitespacePresetRule,
+    ];
+    for (const r of ghRules) {
+      expect(isGitHubPageManagedTrigger(r)).toBe(!isAdvancedGitHubRule(r));
+    }
+    const webhookRule: TriggerDefinition = {
+      ...formManagedRule,
+      id: 'tr-wh',
+      source: { kind: 'webhook', id: 'ep-1' },
+    };
+    expect(isGitHubPageManagedTrigger(webhookRule)).toBe(false);
+    expect(isAdvancedGitHubRule(webhookRule)).toBe(false);
 
     const apiCalls: Array<{ url: string; method: string }> = [];
     vi.stubGlobal(
@@ -314,12 +347,12 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     });
     await listEl.updateComplete;
 
-    // CEL-only, CLI event-preset, and malformed command GitHub rules stay editable on the Triggers page.
+    // CLI-created github.pr_opened event preset is managed; CEL-only and malformed command rules stay editable.
     expect(listEl.shadowRoot?.querySelector('[data-managed-rule-link="tr-gh-cel"]')).toBeNull();
     expect(
       listEl.shadowRoot?.querySelector('[data-managed-rule-badge="tr-gh-pr-opened"]')
-    ).toBeNull();
-    expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-gh-pr-opened"]')).toBeTruthy();
+    ).toBeTruthy();
+    expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-gh-pr-opened"]')).toBeNull();
     expect(
       listEl.shadowRoot?.querySelector('[data-managed-rule-badge="tr-gh-malformed"]')
     ).toBeNull();

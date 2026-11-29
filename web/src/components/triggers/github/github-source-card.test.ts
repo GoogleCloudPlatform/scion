@@ -174,7 +174,7 @@ describe('scion-github-source-card (M5.4)', () => {
       ?.textContent?.replace(/\s+/g, ' ')
       .trim();
     expect(el.hidden).toBe(false);
-    expect(countsText).toBe('2 commands · 0 event automations');
+    expect(countsText).toBe('2 commands · 1 event automation');
 
     const readinessEl = el.shadowRoot?.querySelector(
       '[data-testid="github-source-card-readiness"]'

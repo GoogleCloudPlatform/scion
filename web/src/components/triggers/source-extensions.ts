@@ -213,7 +213,14 @@ export interface ActionEditorRegistration {
   isEnabled?: () => boolean;
   /** Optional lazy loader invoked once before rendering. */
   load?: () => Promise<unknown>;
-  /** Renders the per-row editor for a single action. */
+  /**
+   * Renders the per-row editor for a single action.
+   *
+   * Note: a synchronous throw in `render` (including before `load()` settles)
+   * disables this registration for the session and falls back to the read-only
+   * renderer. Providers using `load()` should render a custom-element tag or
+   * lightweight placeholder until `load()` resolves.
+   */
   render: (ctx: ActionEditorContext) => TemplateResult | typeof nothing;
 }
 
@@ -286,6 +293,11 @@ const failedActionEditors = new WeakSet<ActionEditorRegistration>();
  */
 export function markActionEditorFailed(entry: ActionEditorRegistration): void {
   failedActionEditors.add(entry);
+}
+
+/** Returns true if a custom action editor registration has failed at runtime. */
+export function isActionEditorFailed(entry: ActionEditorRegistration): boolean {
+  return failedActionEditors.has(entry);
 }
 
 /**

@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { html } from 'lit';
+import { html, nothing } from 'lit';
 import {
   clearSourceExtensionsForTests,
   ensureExtensionLoaded,
@@ -2256,7 +2256,18 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     await vi.waitFor(() => {
       expect(brokenEditor.shadowRoot?.querySelector('[data-action-row="0"]')).toBeTruthy();
       expect(brokenEditor.shadowRoot?.querySelector('[data-action-readonly="1"]')).toBeTruthy();
+      // O-1: failed editor must be hidden from row 0's type radio group.
+      const row0Type = brokenEditor.shadowRoot?.querySelector('[data-action-type="0"]');
+      expect(row0Type?.querySelector('sl-radio-button[value="demo.throw_render"]')).toBeNull();
     });
+
+    // O-2: render failure is bounded — a second update cycle must not re-invoke the throwing render.
+    brokenEditor.requestUpdate();
+    await brokenEditor.updateComplete;
+    const renderErrCalls = errSpy.mock.calls.filter(
+      (args) => typeof args[0] === 'string' && args[0].includes('action editor render failed')
+    );
+    expect(renderErrCalls.length).toBe(1);
 
     const nameInput = listEl.shadowRoot?.querySelector(
       '[data-trigger-name-input]'
@@ -2397,5 +2408,197 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
       );
       expect(lastCell?.textContent?.trim()).toBe('tag-ev-14');
     });
+  });
+
+  it('O-4: ignores stale onChange calls after editor failure or action identity change', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let shouldThrow = false;
+    let capturedOnChange: ((next: { type: string; body?: string }) => void) | null = null;
+
+    registerActionEditor('demo.flaky', {
+      label: 'Demo Flaky',
+      ownedKeys: ['body'],
+      render: ({ action, onChange }) => {
+        if (shouldThrow) {
+          throw new Error('boom later');
+        }
+        capturedOnChange = onChange;
+        return html`<span data-flaky-body>${action.body ?? ''}</span>`;
+      },
+    });
+
+    const editor = document.createElement(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    const emitted: Array<Array<Record<string, unknown>>> = [];
+    editor.addEventListener('actions-changed', (e) => {
+      emitted.push((e as CustomEvent<{ actions: Array<Record<string, unknown>> }>).detail.actions);
+    });
+
+    const originalAction = { type: 'demo.flaky', body: 'v1' };
+    editor.actions = [originalAction];
+    document.body.appendChild(editor);
+    await editor.updateComplete;
+    expect(capturedOnChange).toBeTypeOf('function');
+    const firstOnChange = capturedOnChange!;
+
+    // (a) Replacing the action at index 0 invalidates the old closure.
+    const replacedAction = { type: 'demo.flaky', body: 'v2' };
+    editor.actions = [replacedAction];
+    await editor.updateComplete;
+    const secondOnChange = capturedOnChange!;
+
+    firstOnChange({ type: 'demo.flaky', body: 'stale-from-v1' });
+    expect(emitted.length).toBe(0);
+
+    // (b) Trigger a render failure; invoking the previously captured onChange must be ignored.
+    shouldThrow = true;
+    editor.requestUpdate();
+    await editor.updateComplete;
+    expect(editor.shadowRoot?.querySelector('[data-action-readonly="0"]')).toBeTruthy();
+
+    secondOnChange({ type: 'demo.flaky', body: 'stale-after-fail' });
+    expect(emitted.length).toBe(0);
+  });
+
+  it('O-5 (eventFetchGen): switching projectId mid-flight isolates old generation from new concurrency cap', async () => {
+    registerEventColumns('demo-source', {
+      columns: () => [
+        {
+          id: 'tag',
+          header: 'Tag',
+          render: (ev) => ev.attributes?.['tag'] || '—',
+        },
+      ],
+    });
+
+    const makeTriggers = (projectId: string) => [
+      {
+        id: `tr-${projectId}`,
+        projectId,
+        name: `rule-${projectId}`,
+        source: { kind: 'demo-source', id: '' },
+        match: { types: ['demo.ev'], rules: [] },
+        actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
+        subject: { mode: 'new' },
+        status: 'active',
+        authorizationRevision: 1,
+        fireCount: 8,
+        errorCount: 0,
+        createdAt: '2026-11-28T10:00:00Z',
+        updatedAt: '2026-11-28T10:00:00Z',
+      },
+    ];
+    const makeFires = (projectId: string) =>
+      Array.from({ length: 8 }, (_, i) => ({
+        id: `f-${projectId}-${i}`,
+        triggerId: `tr-${projectId}`,
+        eventId: `ev-${projectId}-${i}`,
+        projectId,
+        actionType: 'message',
+        actionIndex: 0,
+        status: 'fired',
+        startedAt: '2026-11-28T10:00:01Z',
+      }));
+
+    const p1Resolvers: Array<() => void> = [];
+    const p2Resolvers: Array<() => void> = [];
+    let p2InFlight = 0;
+    let p2MaxInFlight = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/projects/proj-1/trigger-events/ev-proj-1-')) {
+          return new Promise<Response>((resolve) => {
+            p1Resolvers.push(() =>
+              resolve(jsonResponse({ id: 'old', attributes: { tag: 'old' } }))
+            );
+          });
+        }
+        if (url.includes('/projects/proj-2/trigger-events/ev-proj-2-')) {
+          const eventId = url.slice(url.lastIndexOf('/') + 1);
+          p2InFlight++;
+          if (p2InFlight > p2MaxInFlight) p2MaxInFlight = p2InFlight;
+          return new Promise<Response>((resolve) => {
+            p2Resolvers.push(() => {
+              p2InFlight--;
+              resolve(jsonResponse({ id: eventId, attributes: { tag: `tag-${eventId}` } }));
+            });
+          });
+        }
+        if (url.includes('/projects/proj-1/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: makeFires('proj-1'), totalCount: 8 }));
+        }
+        return Promise.resolve(jsonResponse({ fires: makeFires('proj-2'), totalCount: 8 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-1';
+    el.triggers = makeTriggers('proj-1');
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(p1Resolvers.length).toBe(6);
+    });
+
+    // Switch project mid-flight while all 6 proj-1 fetches are still pending.
+    el.projectId = 'proj-2';
+    el.triggers = makeTriggers('proj-2');
+    await vi.waitFor(() => {
+      expect(p2Resolvers.length).toBe(6);
+    });
+    expect(p2MaxInFlight).toBe(6);
+
+    // Resolve all 6 stale proj-1 fetches: they must NOT decrement proj-2's active counter
+    // or start additional proj-2 fetches beyond 6 concurrent.
+    while (p1Resolvers.length > 0) {
+      p1Resolvers.shift()!();
+    }
+    await el.updateComplete;
+    await Promise.resolve();
+    expect(p2InFlight).toBe(6);
+    expect(p2MaxInFlight).toBe(6);
+    expect(p2Resolvers.length).toBe(6);
+
+    // Drain remaining proj-2 fetches cleanly.
+    while (p2Resolvers.length > 0) {
+      p2Resolvers.shift()!();
+      await Promise.resolve();
+    }
+  });
+
+  it('O-5 (source card): omits empty sources-header when registered card renders nothing', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    registerSourceCard('empty-source', {
+      render: () => nothing,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/triggers'))
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        if (url.includes('/webhook-endpoints'))
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        if (url.includes('/trigger-events'))
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        if (url.includes('/trigger-fires'))
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        if (url.includes('/agents')) return Promise.resolve(jsonResponse({ agents: [] }));
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Demo Project' }));
+      })
+    );
+
+    const pageEl = document.createElement(
+      'scion-page-project-triggers'
+    ) as ScionPageProjectTriggers;
+    pageEl.projectId = 'proj-1';
+    document.body.appendChild(pageEl);
+    await vi.waitFor(() => {
+      expect(pageEl.shadowRoot?.querySelector('sl-tab-group')).toBeTruthy();
+    });
+    expect(pageEl.shadowRoot?.querySelector('[data-sources-header]')).toBeNull();
   });
 });

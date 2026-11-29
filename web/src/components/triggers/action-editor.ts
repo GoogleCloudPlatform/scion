@@ -39,6 +39,7 @@ import {
   ensureExtensionLoaded,
   getActionEditor,
   getRegisteredActionEditors,
+  isActionEditorFailed,
   markActionEditorFailed,
   mergeCustomActionUpdate,
   type ActionEditorRegistration,
@@ -169,6 +170,7 @@ export class ScionTriggerActionEditor extends LitElement {
   multiActionEnabled = true;
 
   private loadedActionEditors = new WeakSet<object>();
+  private failedRenderNotified = new WeakSet<ActionEditorRegistration>();
 
   static override styles = css`
     :host {
@@ -715,6 +717,8 @@ export class ScionTriggerActionEditor extends LitElement {
         readonly: this.readonly,
         onChange: (updated) => {
           if (this.readonly) return;
+          if (isActionEditorFailed(customEditor)) return;
+          if (this.actions[index] !== action) return;
           const merged = mergeCustomActionUpdate(action, updated, customEditor.ownedKeys);
           const next = this.actions.map((a, i) => (i === index ? merged : a));
           this.emitActions(next);
@@ -728,7 +732,10 @@ export class ScionTriggerActionEditor extends LitElement {
     } catch (err) {
       console.error(`[triggers] action editor render failed for ${action.type}:`, err);
       markActionEditorFailed(customEditor);
-      queueMicrotask(() => this.requestUpdate());
+      if (!this.failedRenderNotified.has(customEditor)) {
+        this.failedRenderNotified.add(customEditor);
+        queueMicrotask(() => this.requestUpdate());
+      }
       return this.renderReadOnlyOtherAction(action, index);
     }
   }

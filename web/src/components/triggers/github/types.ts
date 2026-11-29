@@ -36,7 +36,9 @@ import {
   GITHUB_PR_UPDATED_PRESET_ID,
   GITHUB_REVIEW_SUBMITTED_PRESET_ID,
   GITHUB_SOURCE_KIND,
+  isGitHubEventPresetId,
   isWellFormedGitHubCommandForm,
+  isWellFormedGitHubEventForm,
   type GitHubEventPresetId,
   type GitHubTokenPolicy,
 } from './constants.js';
@@ -52,6 +54,7 @@ export {
   GITHUB_PR_UPDATED_PRESET_ID,
   GITHUB_REVIEW_SUBMITTED_PRESET_ID,
   GITHUB_SOURCE_KIND,
+  isGitHubEventPresetId,
   type GitHubEventPresetId,
   type GitHubTokenPolicy,
 };
@@ -726,12 +729,6 @@ export const EVENT_PRESET_META: Record<GitHubEventPresetId, EventPresetMeta> = {
   },
 };
 
-const EVENT_PRESET_SET = new Set<string>(GITHUB_EVENT_PRESET_IDS);
-
-export function isGitHubEventPresetId(id: unknown): id is GitHubEventPresetId {
-  return typeof id === 'string' && EVENT_PRESET_SET.has(id);
-}
-
 export function createDefaultEventFields(presetId: GitHubEventPresetId): GitHubEventFormFields {
   switch (presetId) {
     case GITHUB_PR_OPENED_PRESET_ID:
@@ -780,10 +777,9 @@ function asStringList(raw: unknown, fallback: readonly string[]): string[] {
 }
 
 export function parseGitHubEventForm(form: unknown): ParsedGitHubEventForm | null {
-  if (!form || typeof form !== 'object') return null;
+  if (!isWellFormedGitHubEventForm(form)) return null;
   const rec = form as Record<string, unknown>;
-  const preset = rec['preset'];
-  if (!isGitHubEventPresetId(preset)) return null;
+  const preset = rec['preset'] as GitHubEventPresetId;
   const version = typeof rec['version'] === 'number' ? rec['version'] : 1;
   const rawFields =
     rec['fields'] && typeof rec['fields'] === 'object'
