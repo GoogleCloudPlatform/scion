@@ -119,6 +119,7 @@ var windowsAllowed = map[string]bool{
 	"trigger.pause":                 true,
 	"trigger.resume":                true,
 	"trigger.render":                true,
+	"trigger.simulate":              true,
 	"trigger.history":               true,
 	"trigger.event":                 true,
 	"trigger.event.list":            true,

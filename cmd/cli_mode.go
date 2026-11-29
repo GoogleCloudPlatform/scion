@@ -277,8 +277,9 @@ var agentAllowed = map[string]bool{
 	"trigger.delete":  true,
 	"trigger.pause":   true,
 	"trigger.resume":  true,
-	"trigger.render":  true,
-	"trigger.history": true,
+	"trigger.render":   true,
+	"trigger.simulate": true,
+	"trigger.history":  true,
 	// trigger.update is deliberately absent: agent callers cannot PATCH
 	// trigger definitions (agentTriggerEditAllowed = false).
 	"trigger.event":                 true,
