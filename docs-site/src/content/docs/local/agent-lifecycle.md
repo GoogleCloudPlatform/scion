@@ -89,6 +89,27 @@ CLI resume behavior.
 | :--- | :--- |
 | `-a, --attach` | Attach to the agent's session immediately after resuming. |
 
+### What survives suspend and resume
+
+Because `scion suspend` (including idle and stalled auto-suspend) stops and
+removes the container and `scion resume` launches a fresh container from the
+image, only durable mounts survive across a suspend/resume cycle:
+
+- **Survives:** the agent's **workspace** (on durable storage — host bind-mounts,
+  clones, worktrees, or NFS; ephemeral pod storage is lost with the container),
+  **mounted volumes** (such as shared directories under `/scion-volumes/`), and
+  the agent's **home directory** (`$HOME`, where harness session state lives) on
+  runtimes with a persistent home (see [Runtime caveats](#runtime-caveats)).
+- **Discarded:** the **container root filesystem** (the writable overlay layer,
+  including packages installed at runtime with `apt` or files written outside
+  mounted paths) and **`/tmp`** (including scratch worktrees, build caches, or
+  temporary scripts under `/tmp`).
+
+Keep worktrees, scripts, handoffs, or other files you need after a suspend in
+the workspace or a mounted volume rather than under `/tmp` or the container root
+filesystem. Moving `/tmp` off the container overlay filesystem is tracked in
+[ptone/scion#1874](https://github.com/ptone/scion/issues/1874).
+
 ### `start` vs. `resume`
 
 `scion start` and `scion resume` have distinct responsibilities:
