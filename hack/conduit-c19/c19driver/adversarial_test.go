@@ -16,6 +16,7 @@ package c19driver
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -598,6 +599,50 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:        "broker_relocation_502_beyond_window_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R4: Broker-relocation 502 beyond reconnect_after_ms + tolerance
+				// (inRelocWindow=false) MUST NOT be excused and must FAIL.
+				err502 := &HTTPStatusError{
+					Status:   502,
+					Upstream: "hub-a",
+					Err:      errors.New(`runtime broker "b1" has no HTTP endpoint configured`),
+				}
+				if ShouldExcuseBrokerRelocationError(false, err502) {
+					res.BrokerRelocationErrors = 1
+				} else {
+					res.BrokerRPCErrors = 1
+				}
+			},
+		},
+		{
+			name:        "broker_relocation_503_beyond_window_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R4: Future retryable 503 beyond relocation window MUST FAIL.
+				err503 := &HTTPStatusError{Status: 503, Upstream: "hub-a"}
+				if ShouldExcuseBrokerRelocationError(false, err503) {
+					res.BrokerRelocationErrors = 1
+				} else {
+					res.BrokerRPCErrors = 1
+				}
+			},
+		},
+		{
+			name:        "broker_relocation_500_inside_window_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R4: Non-relocation 500 error inside the relocation window MUST FAIL.
+				err500 := &HTTPStatusError{Status: 500, Upstream: "hub-a"}
+				if ShouldExcuseBrokerRelocationError(true, err500) {
+					res.BrokerRelocationErrors = 1
+				} else {
+					res.BrokerRPCErrors = 1
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -609,4 +654,27 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			assert.Equal(t, tc.wantVerdict, rep.Verdict, "degraded case %s verdict mismatch:\n%s", tc.name, FormatTable(rep))
 		})
 	}
+
+	// R4 positive counterpart: 502 ("no HTTP endpoint configured") and 503
+	// inside the bounded broker relocation window are classified into
+	// BrokerRelocationErrors and PASS.
+	t.Run("broker_relocation_in_window_502_and_503_excused_passes", func(t *testing.T) {
+		err502 := &HTTPStatusError{
+			Status:   502,
+			Upstream: "hub-a",
+			Err:      errors.New(`runtime broker "b1" has no HTTP endpoint configured (control channel may be required)`),
+		}
+		err503 := &HTTPStatusError{Status: 503, Upstream: "hub-a"}
+		assert.True(t, ShouldExcuseBrokerRelocationError(true, err502))
+		assert.True(t, ShouldExcuseBrokerRelocationError(true, err503))
+
+		res, opts := healthyDeliverResult()
+		res.BrokerRelocationErrors = 12
+		res.BrokerRelocationWindow = 1200 * time.Millisecond
+		res.BrokerRelocationBudget = 8 * time.Second
+		rep := BuildReport(res, opts)
+		assert.True(t, rep.Pass, "in-window broker relocation 502/503 must PASS:\n%s", FormatTable(rep))
+		assert.Equal(t, int64(12), rep.Counts.BrokerRelocationErrors)
+		assert.InDelta(t, 1200.0, rep.Counts.BrokerRelocationWindowMS, 1.0)
+	})
 }

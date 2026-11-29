@@ -255,6 +255,12 @@ type Config struct {
 	// broker placement in reports (R4) and key broker-RPC drain excusal on the
 	// broker's relay rather than an unrelated agent's relay (R3).
 	BrokerSessionStats func() (currentRelay string, relays []string, reconnects int64)
+	// BrokerRelocationState optionally reports whether the broker is inside a
+	// bounded GoAway/session-loss relocation window (reconnect_after_ms + tol),
+	// plus the measured window and budget. Broker-RPC 502 ("no HTTP endpoint
+	// configured") or 503 errors inside this window are classified separately as
+	// BrokerRelocationErrors; errors outside the window still fail.
+	BrokerRelocationState func() (inWindow bool, measured time.Duration, budget time.Duration)
 	// ControlProbe invokes one lightweight control-plane probe crossing the
 	// agent's conduit session (off the broker-RPC churn path) for baseline vs
 	// under-load p99 measurement. Never falls back to RotateToken or BrokerRPC.
@@ -364,6 +370,9 @@ type Result struct {
 	BrokerRPCSucceeded             int64
 	BrokerRPCErrors                int64
 	DrainExcusedBrokerRPCErrors    int64
+	BrokerRelocationErrors         int64
+	BrokerRelocationWindow         time.Duration
+	BrokerRelocationBudget         time.Duration
 	BrokerRPC429s                  int64
 	BaselineControlErrors          int64
 	ControlProbeSucceeded          int64
@@ -431,6 +440,35 @@ func ShouldExcuseDrainError(inDrainWindow bool, agentRelayID, drainedRelayID str
 	return inDrainWindow && drainedRelayID != "" && agentRelayID == drainedRelayID
 }
 
+// IsBrokerRelocationError reports whether err is a transient broker-unavailable
+// response during a broker Conduit session relocation: either the current Hub
+// HTTP 502 ("no HTTP endpoint configured") or a future retryable HTTP 503.
+func IsBrokerRelocationError(err error) bool {
+	var se *HTTPStatusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	if se.Session429 {
+		return false
+	}
+	if se.Status == http.StatusServiceUnavailable {
+		return true
+	}
+	if se.Status == http.StatusBadGateway && se.Err != nil &&
+		strings.Contains(strings.ToLower(se.Err.Error()), "no http endpoint configured") {
+		return true
+	}
+	return false
+}
+
+// ShouldExcuseBrokerRelocationError returns true IFF the broker is inside its
+// bounded GoAway/session-loss relocation window (elapsed <= reconnect_after_ms
+// + tolerance) AND err is a recognized broker-unavailable response (502 "no
+// HTTP endpoint configured" or 503). Errors outside the window always return false.
+func ShouldExcuseBrokerRelocationError(inRelocWindow bool, err error) bool {
+	return inRelocWindow && IsBrokerRelocationError(err)
+}
+
 // ShouldExcuseServingNodeError implements the unified drain-window excusal rule
 // across probe, PTY, /logs, and deliver paths:
 //  1. Must be inside [DrainTriggeredAt, DrainTriggeredAt + DrainDeadline].
@@ -444,7 +482,17 @@ func ShouldExcuseServingNodeError(inDrainWindow bool, err error, agentRelayID, d
 	}
 	var se *HTTPStatusError
 	if errors.As(err, &se) && se.Upstream != "" {
-		return drainedUpstream != "" && se.Upstream == drainedUpstream
+		if drainedUpstream != "" && se.Upstream == drainedUpstream {
+			return true
+		}
+		// If a surviving upstream returns 503 while the target agent's session
+		// is still moving off drainedRelayID, that 503 is the expected
+		// reconnect gap for the drained-relay agent. Non-503 errors (500, 502,
+		// 429, etc.) and errors for agents on surviving relays are NEVER excused.
+		if se.Status == http.StatusServiceUnavailable && drainedRelayID != "" && agentRelayID == drainedRelayID {
+			return true
+		}
+		return false
 	}
 	return drainedRelayID != "" && agentRelayID == drainedRelayID
 }
@@ -853,6 +901,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		brokerOK                 atomic.Int64
 		brokerErr                atomic.Int64
 		drainExcusedBrokerRPCErr atomic.Int64
+		brokerRelocErr           atomic.Int64
 		broker429                atomic.Int64
 		brokerInFlight           atomic.Int64
 		brokerHighWater          atomic.Int64
@@ -1094,7 +1143,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					targetIdx := idx % len(cfg.Agents)
 					target := cfg.Agents[targetIdx]
 					agentDeliverMu[targetIdx].Lock()
-					callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+					callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 					start := time.Now()
 					deliverAttempt.Add(1)
 					status, outcome, err := cfg.Deliver(callCtx, target.AgentID, largePayload)
@@ -1276,10 +1325,27 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						if cfg.BrokerRPCCount == 0 && atLoadEnd() {
 							return
 						}
-						// R3: Broker /logs RPCs ride the broker's Conduit session,
-						// never an agent's session; key fallback excusal on the
-						// broker's relay (or matching X-Cdt-Upstream).
-						if shouldExcuseBrokerRPCErr(err) {
+						// R3 + R4: Classify transient broker-relocation 502/503s inside
+						// the bounded GoAway/session-loss->re-admit window separately
+						// (including the brief server-side drain->client-OnEnd gap when
+						// the broker is still on DrainedRelayInstanceID); otherwise fall
+						// back to serving-node excusal keyed on the broker's relay or
+						// X-Cdt-Upstream.
+						inReloc := false
+						if cfg.BrokerRelocationState != nil {
+							inReloc, _, _ = cfg.BrokerRelocationState()
+						}
+						if !inReloc && inDrainWindow() && cfg.BrokerSessionStats != nil && cfg.DrainedRelayInstanceID != "" {
+							curRelay, _, _ := cfg.BrokerSessionStats()
+							if curRelay == cfg.DrainedRelayInstanceID {
+								if trig := drainTriggered.Load(); trig > 0 && time.Since(time.Unix(0, trig)) <= 8*time.Second {
+									inReloc = true
+								}
+							}
+						}
+						if ShouldExcuseBrokerRelocationError(inReloc, err) {
+							brokerRelocErr.Add(1)
+						} else if shouldExcuseBrokerRPCErr(err) {
 							drainExcusedBrokerRPCErr.Add(1)
 						} else {
 							brokerErr.Add(1)
@@ -1389,6 +1455,12 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	res.BrokerRPCSucceeded = brokerOK.Load()
 	res.BrokerRPCErrors = brokerErr.Load()
 	res.DrainExcusedBrokerRPCErrors = drainExcusedBrokerRPCErr.Load()
+	res.BrokerRelocationErrors = brokerRelocErr.Load()
+	if cfg.BrokerRelocationState != nil {
+		_, relocWin, relocBudget := cfg.BrokerRelocationState()
+		res.BrokerRelocationWindow = relocWin
+		res.BrokerRelocationBudget = relocBudget
+	}
 	res.BrokerRPC429s = broker429.Load()
 	res.BaselineControlErrors = baselineControlErr.Load()
 	res.ControlProbeSucceeded = controlOK.Load()

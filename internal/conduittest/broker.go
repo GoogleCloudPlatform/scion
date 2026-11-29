@@ -69,13 +69,39 @@ type Broker struct {
 	ws             *FaultWSDialer
 	ccConnected    atomic.Bool
 
-	relayMu      sync.RWMutex
-	relayID      string
-	relays       []string
-	sessionCount atomic.Int64
+	relayMu        sync.RWMutex
+	relayID        string
+	relays         []string
+	sessionCount   atomic.Int64
+	relocActive    bool
+	relocStart     time.Time
+	relocEnd       time.Time
+	relocMaxWindow time.Duration
+	relocBudget    time.Duration
 
 	stopOnce sync.Once
 	stopFn   func() error
+}
+
+// RelocationState reports whether the broker is currently in (or within 500ms
+// post-admit propagation grace of) a bounded GoAway/session-loss relocation
+// window (reconnect_after_ms + 3s tolerance), along with the measured window
+// length and the budget. Errors beyond budget return inWindow=false.
+func (b *Broker) RelocationState() (inWindow bool, measured time.Duration, budget time.Duration) {
+	b.relayMu.RLock()
+	defer b.relayMu.RUnlock()
+	if b.relocStart.IsZero() {
+		return false, 0, 0
+	}
+	budget = b.relocBudget
+	if b.relocActive {
+		elapsed := time.Since(b.relocStart)
+		measured = max(b.relocMaxWindow, elapsed)
+		return elapsed <= budget, measured, budget
+	}
+	measured = b.relocMaxWindow
+	inGrace := !b.relocEnd.IsZero() && time.Since(b.relocEnd) <= 500*time.Millisecond && time.Since(b.relocStart) <= budget
+	return inGrace, measured, budget
 }
 
 // RelayInstanceID returns the most recently admitted Welcome.relay_instance_id
@@ -168,12 +194,20 @@ func StartBroker(opts BrokerOptions) (*Broker, error) {
 		next: slog.Default().Handler(),
 		onOK: func(sid, relay string) {
 			fb.sessionCount.Add(1)
+			now := time.Now()
+			fb.relayMu.Lock()
 			if relay != "" {
-				fb.relayMu.Lock()
 				fb.relayID = relay
 				fb.relays = append(fb.relays, relay)
-				fb.relayMu.Unlock()
 			}
+			if fb.relocActive {
+				fb.relocActive = false
+				fb.relocEnd = now
+				if d := now.Sub(fb.relocStart); d > fb.relocMaxWindow {
+					fb.relocMaxWindow = d
+				}
+			}
+			fb.relayMu.Unlock()
 			if opts.OnSession != nil {
 				opts.OnSession(sid, relay)
 			}
@@ -191,6 +225,24 @@ func StartBroker(opts BrokerOptions) (*Broker, error) {
 		WS:          wsDialer.Dialer(),
 		Rand:        randFn,
 		Log:         sessionLog,
+		OnEnd: func(end conduit.End, _ time.Duration, _ error) {
+			if fb.sessionCount.Load() == 0 || end.DialErr != nil {
+				return
+			}
+			reconnectAfter := 5 * time.Second
+			if end.GoAway != nil && end.GoAway.GetReconnectAfterMs() > 0 {
+				reconnectAfter = time.Duration(end.GoAway.GetReconnectAfterMs()) * time.Millisecond
+			}
+			const relocTolerance = 3 * time.Second
+			fb.relayMu.Lock()
+			if !fb.relocActive {
+				fb.relocActive = true
+				fb.relocStart = time.Now()
+				fb.relocEnd = time.Time{}
+				fb.relocBudget = reconnectAfter + relocTolerance
+			}
+			fb.relayMu.Unlock()
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("conduittest: NewConduitDialer: %w", err)

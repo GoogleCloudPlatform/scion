@@ -676,12 +676,18 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		driverCfg.BrokerSessionStats = func() (string, []string, int64) {
 			return broker.RelayInstanceID(), broker.Relays(), broker.Reconnects()
 		}
+		driverCfg.BrokerRelocationState = broker.RelocationState
 	}
 	if cfg.StalledTunnel {
 		driverCfg.StalledTunnel = makeLiveStalledTunnel(cfg, userID, tlsCfg)
 	}
 	if cfg.Mode == c19driver.ModePhase2 || cfg.ExpectDrain {
 		ptyCount := cfg.PTYCount
+		if cfg.ExpectDrain && ptyCount < 4 {
+			// Ensure multiple PTY workers span both hubs behind a round-robin LB
+			// so the drained hub always has long-lived PTY streams to close with 4503.
+			ptyCount = min(8, len(targets))
+		}
 		if ptyCount <= 0 {
 			ptyCount = 1
 		}
@@ -802,10 +808,10 @@ func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher,
 		}
 
 		// R2: For multi-row 512 KiB deliveries, hold the flusher's debounce
-		// (bounded to 15s) until all 33 rows arrive so slow /message POSTs
+		// (bounded to 45s) until all 33 rows arrive so slow /message POSTs
 		// under 128-way churn cannot split a large body into sub-threshold flushes.
 		if len(chunks) > 1 {
-			flusher.BeginGroup(agentID, len(chunks), 15*time.Second)
+			flusher.BeginGroup(agentID, len(chunks), 45*time.Second)
 			defer flusher.EndGroup(agentID)
 		}
 

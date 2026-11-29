@@ -177,42 +177,45 @@ type Report struct {
 	AllowUnevaluated           []string `json:"allow_unevaluated,omitempty"`
 
 	Counts struct {
-		DeliverAttempts                int64 `json:"deliver_attempts"`
-		DeliverPeriodicAttempts        int64 `json:"deliver_periodic_attempts"`
-		DeliverSucceeded               int64 `json:"deliver_succeeded"`
-		DeliverNonDelivered            int64 `json:"deliver_non_delivered"`
-		DeliverErrors                  int64 `json:"deliver_errors"`
-		DrainExcusedDeliverErrors      int64 `json:"drain_excused_deliver_errors,omitempty"`
-		LargeBodySucceeded             int64 `json:"large_body_succeeded"`
-		LargeBodyErrors                int64 `json:"large_body_errors"`
-		LargeBodyRowsPerDelivery       int   `json:"large_body_rows_per_delivery,omitempty"`
-		MessageRowsCreated             int64 `json:"message_rows_created,omitempty"`
-		MessagePOSTAttempts            int64 `json:"message_post_attempts,omitempty"`
-		RotateTokenSucceeded           int64 `json:"rotate_token_succeeded"`
-		RotateTokenErrors              int64 `json:"rotate_token_errors"`
-		BrokerRPCSucceeded             int64 `json:"broker_rpc_succeeded"`
-		BrokerRPCErrors                int64 `json:"broker_rpc_errors"`
-		DrainExcusedBrokerRPCErrors    int64 `json:"drain_excused_broker_rpc_errors,omitempty"`
-		BaselineControlErrors          int64 `json:"baseline_control_errors"`
-		ControlProbeSucceeded          int64 `json:"control_probe_succeeded"`
-		ControlProbeErrors             int64 `json:"control_probe_errors"`
-		DrainExcusedControlErrors      int64 `json:"drain_excused_control_errors,omitempty"`
-		PTYEchoSucceeded               int64 `json:"pty_echo_succeeded"`
-		PTYEchoErrors                  int64 `json:"pty_echo_errors"`
-		DrainExcusedPTYErrors          int64 `json:"drain_excused_pty_errors,omitempty"`
-		Deliver429s                    int64 `json:"deliver_429s"`
-		FlusherDeliver429s             int64 `json:"flusher_deliver_429s"`
-		FlusherDeliver503s             int64 `json:"flusher_deliver_503s,omitempty"`
-		BrokerRPC429s                  int64 `json:"broker_rpc_429s"`
-		Control429s                    int64 `json:"control_429s"`
-		Total429s                      int64 `json:"total_429s"`
-		MaxConcurrentBrokerRPCs        int64 `json:"max_concurrent_broker_rpcs"`
-		MaxConcurrentBrokerSessionRPCs int64 `json:"max_concurrent_broker_session_rpcs"`
-		MaxConcurrentControls          int64 `json:"max_concurrent_controls"`
-		StalledBulkBytesAtStart        int64 `json:"stalled_bulk_bytes_at_start"`
-		StalledBulkBytesWritten        int64 `json:"stalled_bulk_bytes_written"`
-		SendToReceiptClamped           int64 `json:"send_to_receipt_clamped"`
-		SessionReconnections           int64 `json:"session_reconnections"`
+		DeliverAttempts                int64   `json:"deliver_attempts"`
+		DeliverPeriodicAttempts        int64   `json:"deliver_periodic_attempts"`
+		DeliverSucceeded               int64   `json:"deliver_succeeded"`
+		DeliverNonDelivered            int64   `json:"deliver_non_delivered"`
+		DeliverErrors                  int64   `json:"deliver_errors"`
+		DrainExcusedDeliverErrors      int64   `json:"drain_excused_deliver_errors,omitempty"`
+		LargeBodySucceeded             int64   `json:"large_body_succeeded"`
+		LargeBodyErrors                int64   `json:"large_body_errors"`
+		LargeBodyRowsPerDelivery       int     `json:"large_body_rows_per_delivery,omitempty"`
+		MessageRowsCreated             int64   `json:"message_rows_created,omitempty"`
+		MessagePOSTAttempts            int64   `json:"message_post_attempts,omitempty"`
+		RotateTokenSucceeded           int64   `json:"rotate_token_succeeded"`
+		RotateTokenErrors              int64   `json:"rotate_token_errors"`
+		BrokerRPCSucceeded             int64   `json:"broker_rpc_succeeded"`
+		BrokerRPCErrors                int64   `json:"broker_rpc_errors"`
+		DrainExcusedBrokerRPCErrors    int64   `json:"drain_excused_broker_rpc_errors,omitempty"`
+		BrokerRelocationErrors         int64   `json:"broker_relocation_errors,omitempty"`
+		BrokerRelocationWindowMS       float64 `json:"broker_relocation_window_ms,omitempty"`
+		BrokerRelocationBudgetMS       float64 `json:"broker_relocation_budget_ms,omitempty"`
+		BaselineControlErrors          int64   `json:"baseline_control_errors"`
+		ControlProbeSucceeded          int64   `json:"control_probe_succeeded"`
+		ControlProbeErrors             int64   `json:"control_probe_errors"`
+		DrainExcusedControlErrors      int64   `json:"drain_excused_control_errors,omitempty"`
+		PTYEchoSucceeded               int64   `json:"pty_echo_succeeded"`
+		PTYEchoErrors                  int64   `json:"pty_echo_errors"`
+		DrainExcusedPTYErrors          int64   `json:"drain_excused_pty_errors,omitempty"`
+		Deliver429s                    int64   `json:"deliver_429s"`
+		FlusherDeliver429s             int64   `json:"flusher_deliver_429s"`
+		FlusherDeliver503s             int64   `json:"flusher_deliver_503s,omitempty"`
+		BrokerRPC429s                  int64   `json:"broker_rpc_429s"`
+		Control429s                    int64   `json:"control_429s"`
+		Total429s                      int64   `json:"total_429s"`
+		MaxConcurrentBrokerRPCs        int64   `json:"max_concurrent_broker_rpcs"`
+		MaxConcurrentBrokerSessionRPCs int64   `json:"max_concurrent_broker_session_rpcs"`
+		MaxConcurrentControls          int64   `json:"max_concurrent_controls"`
+		StalledBulkBytesAtStart        int64   `json:"stalled_bulk_bytes_at_start"`
+		StalledBulkBytesWritten        int64   `json:"stalled_bulk_bytes_written"`
+		SendToReceiptClamped           int64   `json:"send_to_receipt_clamped"`
+		SessionReconnections           int64   `json:"session_reconnections"`
 	} `json:"counts"`
 
 	Latencies struct {
@@ -336,6 +339,9 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Counts.BrokerRPCSucceeded = res.BrokerRPCSucceeded
 	r.Counts.BrokerRPCErrors = res.BrokerRPCErrors
 	r.Counts.DrainExcusedBrokerRPCErrors = res.DrainExcusedBrokerRPCErrors
+	r.Counts.BrokerRelocationErrors = res.BrokerRelocationErrors
+	r.Counts.BrokerRelocationWindowMS = durMS(res.BrokerRelocationWindow)
+	r.Counts.BrokerRelocationBudgetMS = durMS(res.BrokerRelocationBudget)
 	r.Counts.BaselineControlErrors = res.BaselineControlErrors
 	r.Counts.ControlProbeSucceeded = res.ControlProbeSucceeded
 	r.Counts.ControlProbeErrors = res.ControlProbeErrors
@@ -896,6 +902,9 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 		brokerObs := fmt.Sprintf("errors=%d succeeded=%d client_conc=%d broker_session_conc=%d", r.Counts.BrokerRPCErrors, r.Counts.BrokerRPCSucceeded, r.Counts.MaxConcurrentBrokerRPCs, r.Counts.MaxConcurrentBrokerSessionRPCs)
 		if r.Counts.DrainExcusedBrokerRPCErrors > 0 {
 			brokerObs += fmt.Sprintf(" (drain_excused=%d)", r.Counts.DrainExcusedBrokerRPCErrors)
+		}
+		if r.Counts.BrokerRelocationErrors > 0 || r.Counts.BrokerRelocationWindowMS > 0 {
+			brokerObs += fmt.Sprintf(" (broker_reloc_err=%d window=%.0fms/%.0fms)", r.Counts.BrokerRelocationErrors, r.Counts.BrokerRelocationWindowMS, r.Counts.BrokerRelocationBudgetMS)
 		}
 		bars = append(bars, BarResult{
 			Name:      BarBrokerRPCErrors,
