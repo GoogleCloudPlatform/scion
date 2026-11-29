@@ -41,3 +41,15 @@ export {
   createDefaultNotifySpec,
   normalizeNotifySpec,
 } from './notify-editor.js';
+export {
+  ScionTriggerMatchTrace,
+  TRIGGER_OUTCOME_LABELS,
+  TRIGGER_REASON_LABELS,
+  TRIGGER_ROLE_LABELS,
+  TRIGGER_DIALECT_LABELS,
+  MAX_TRACE_CANDIDATES,
+  MAX_TRACE_STEPS_PER_CANDIDATE,
+  MAX_TRACE_UNEXECUTED_PER_CANDIDATE,
+  adaptCandidateToStepTrace,
+  capCandidates,
+} from './trigger-match-trace.js';

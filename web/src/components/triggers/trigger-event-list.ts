@@ -22,13 +22,16 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
+import { triggersEnabled } from '../../utils/feature-flags.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
+import './trigger-match-trace.js';
 import {
   fireStatusBadgeVariant,
   type ListTriggerEventsResponse,
   type ListTriggerFiresResponse,
+  type SimulateTriggersResponse,
   type TriggerEventDetail,
   type TriggerEventSummary,
   type TriggerFire,
@@ -73,7 +76,15 @@ export class ScionTriggerEventList extends LitElement {
   @state() private detailEvent: TriggerEventDetail | null = null;
   @state() private detailFires: TriggerFire[] = [];
 
+  // Explain (dry-run simulate) state
+  @state() private explainLoading = false;
+  @state() private explainError: string | null = null;
+  @state() private explainResult: SimulateTriggersResponse | null = null;
+
   private loadSeq = 0;
+  private detailSeq = 0;
+  private explainSeq = 0;
+  private detailEventId = '';
 
   static override styles = [
     resourceStyles,
@@ -146,6 +157,18 @@ export class ScionTriggerEventList extends LitElement {
       .kv-table td {
         padding: 0.375rem 0.5rem;
         border-bottom: 1px solid var(--scion-border);
+      }
+
+      .explain-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        margin-bottom: 0.5rem;
+      }
+
+      .explain-header .detail-title {
+        margin-bottom: 0;
       }
     `,
   ];
@@ -233,13 +256,24 @@ export class ScionTriggerEventList extends LitElement {
     }
   }
 
-  async openEventDetail(eventId: string): Promise<void> {
+  async openEventDetail(eventId: string, opts?: { explain?: boolean }): Promise<void> {
     if (!this.projectId || !eventId) return;
+    const seq = ++this.detailSeq;
+    this.explainSeq++;
+    this.detailEventId = eventId;
     this.detailOpen = true;
     this.detailLoading = true;
     this.detailError = null;
     this.detailEvent = null;
     this.detailFires = [];
+    this.explainLoading = false;
+    this.explainError = null;
+    this.explainResult = null;
+
+    const shouldExplain = Boolean(opts?.explain) && triggersEnabled();
+    if (shouldExplain) {
+      void this.explainEvent(eventId);
+    }
 
     try {
       const base = `/api/v1/projects/${encodeURIComponent(this.projectId)}`;
@@ -247,11 +281,13 @@ export class ScionTriggerEventList extends LitElement {
         apiFetch(`${base}/trigger-events/${encodeURIComponent(eventId)}`),
         apiFetch(`${base}/trigger-fires?eventId=${encodeURIComponent(eventId)}&limit=50`),
       ]);
+      if (seq !== this.detailSeq) return;
       if (!evRes.ok) {
         this.detailError = await extractApiError(evRes, `HTTP ${evRes.status}`);
         return;
       }
       const ev = (await evRes.json()) as TriggerEventDetail;
+      if (seq !== this.detailSeq) return;
       this.detailEvent = ev;
 
       const detailExt = getEventDetail(ev.source.kind);
@@ -265,12 +301,53 @@ export class ScionTriggerEventList extends LitElement {
 
       if (firesRes.ok) {
         const firesData = (await firesRes.json()) as ListTriggerFiresResponse;
+        if (seq !== this.detailSeq) return;
         this.detailFires = Array.isArray(firesData.fires) ? firesData.fires : [];
       }
     } catch (err) {
+      if (seq !== this.detailSeq) return;
       this.detailError = err instanceof Error ? err.message : 'Failed to load event detail';
     } finally {
-      this.detailLoading = false;
+      if (seq === this.detailSeq) {
+        this.detailLoading = false;
+      }
+    }
+  }
+
+  async explainEvent(eventId: string): Promise<void> {
+    if (!this.projectId || !eventId || !triggersEnabled()) return;
+    const seq = ++this.explainSeq;
+    this.explainLoading = true;
+    this.explainError = null;
+    this.explainResult = null;
+
+    try {
+      const res = await apiFetch(
+        `/api/v1/projects/${encodeURIComponent(this.projectId)}/triggers/simulate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ eventId }),
+        }
+      );
+      if (seq !== this.explainSeq || this.detailEventId !== eventId) return;
+      if (!res.ok) {
+        const msg = await extractApiError(res, `HTTP ${res.status}`);
+        if (seq !== this.explainSeq || this.detailEventId !== eventId) return;
+        this.explainError = msg;
+        return;
+      }
+      const data = (await res.json()) as SimulateTriggersResponse;
+      if (seq !== this.explainSeq || this.detailEventId !== eventId) return;
+      this.explainResult = data;
+    } catch (err) {
+      if (seq !== this.explainSeq || this.detailEventId !== eventId) return;
+      this.explainError =
+        err instanceof Error ? err.message : 'Failed to explain trigger evaluation';
+    } finally {
+      if (seq === this.explainSeq) {
+        this.explainLoading = false;
+      }
     }
   }
 
@@ -315,6 +392,7 @@ export class ScionTriggerEventList extends LitElement {
 
   override render() {
     const extraCols = this.collectExtraColumns();
+    const canExplain = triggersEnabled();
     return html`
       <div class="filter-bar">
         <sl-select
@@ -409,6 +487,7 @@ export class ScionTriggerEventList extends LitElement {
                       ${extraCols.map(
                         (col) => html`<th data-ext-col-header=${col.id}>${col.header}</th>`
                       )}
+                      ${canExplain ? html`<th>Actions</th>` : nothing}
                     </tr>
                   </thead>
                   <tbody>
@@ -440,6 +519,25 @@ export class ScionTriggerEventList extends LitElement {
                             const text = renderEventColumnCell(col, ev);
                             return html`<td data-ext-col-cell=${col.id}>${text}</td>`;
                           })}
+                          ${canExplain
+                            ? html`
+                                <td>
+                                  <sl-button
+                                    size="small"
+                                    variant=${ev.matchCount === 0 ? 'primary' : 'default'}
+                                    data-explain-event=${ev.id}
+                                    ?data-explain-highlighted=${ev.matchCount === 0}
+                                    @click=${(e: Event) => {
+                                      e.stopPropagation();
+                                      void this.openEventDetail(ev.id, { explain: true });
+                                    }}
+                                  >
+                                    <sl-icon slot="prefix" name="search"></sl-icon>
+                                    Explain
+                                  </sl-button>
+                                </td>
+                              `
+                            : nothing}
                         </tr>
                       `
                     )}
@@ -467,6 +565,7 @@ export class ScionTriggerEventList extends LitElement {
 
   private renderDetailDialog() {
     const ev = this.detailEvent;
+    const canExplain = triggersEnabled();
     const detailExt = ev ? getEventDetail(ev.source.kind) : undefined;
     const detailExtContent =
       ev && detailExt ? renderEventDetail(ev.source.kind, detailExt, ev) : nothing;
@@ -482,9 +581,15 @@ export class ScionTriggerEventList extends LitElement {
         data-event-detail-dialog
         @sl-after-hide=${(e: Event) => {
           if (e.target !== e.currentTarget) return;
+          this.detailSeq++;
+          this.explainSeq++;
+          this.detailEventId = '';
           this.detailOpen = false;
           this.detailEvent = null;
           this.detailFires = [];
+          this.explainLoading = false;
+          this.explainError = null;
+          this.explainResult = null;
         }}
       >
         ${this.detailLoading
@@ -612,6 +717,58 @@ ${this.formatPayload(ev.payload)}</pre
                           </table>
                         `}
                   </div>
+
+                  ${canExplain
+                    ? html`
+                        <div class="detail-section" data-event-explain-section>
+                          <div class="explain-header">
+                            <div class="detail-title">Match Explanation</div>
+                            <sl-button
+                              size="small"
+                              variant=${ev.matchCount === 0 ? 'primary' : 'default'}
+                              ?loading=${this.explainLoading}
+                              data-detail-explain-btn
+                              ?data-explain-highlighted=${ev.matchCount === 0}
+                              @click=${() => void this.explainEvent(ev.id)}
+                            >
+                              <sl-icon slot="prefix" name="search"></sl-icon>
+                              ${this.explainResult ? 'Re-run Explain' : 'Explain'}
+                            </sl-button>
+                          </div>
+                          ${this.explainLoading
+                            ? html`
+                                <div class="loading-state" data-explain-loading>
+                                  <sl-spinner></sl-spinner>
+                                  <p>Explaining trigger evaluation...</p>
+                                </div>
+                              `
+                            : this.explainError
+                              ? html`
+                                  <sl-alert variant="danger" open data-explain-error>
+                                    <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                                    ${this.explainError}
+                                  </sl-alert>
+                                `
+                              : this.explainResult
+                                ? html`
+                                    <scion-trigger-match-trace
+                                      .candidates=${this.explainResult.candidates}
+                                      .notes=${this.explainResult.notes ?? []}
+                                      .budgetUsedMs=${this.explainResult.budgetUsedMs}
+                                      .event=${this.explainResult.event}
+                                    ></scion-trigger-match-trace>
+                                  `
+                                : ev.matchCount === 0
+                                  ? html`
+                                      <div class="muted" data-explain-nomatch-hint>
+                                        No triggers matched this event. Click Explain to see why
+                                        each candidate did not match.
+                                      </div>
+                                    `
+                                  : nothing}
+                        </div>
+                      `
+                    : nothing}
                 `
               : nothing}
 
