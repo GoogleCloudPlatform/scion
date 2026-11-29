@@ -46,9 +46,6 @@ const (
 	// normalizerInterfaceVersion is the stdin/stdout protocol version (v1 §2).
 	normalizerInterfaceVersion = 1
 
-	// maxNormalizerStateBytes caps the serialized opaque state object (1 MiB).
-	maxNormalizerStateBytes = stream.MaxNormalizerStateBytes
-
 	// maxATIFAccumulationBytes caps per-session spooled ATIF steps (64 MiB).
 	// Exceeding this cap degrades only that session to an index-only entry
 	// (atif_object: null) so Tier A usage_records are never lost.
