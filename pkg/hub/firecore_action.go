@@ -387,3 +387,105 @@ func (s *Server) fireActionWithRawError(ctx context.Context, req hubfire.FireReq
 	}
 	return out, nil
 }
+
+// fireActionPreviewResult carries the dry-run validation and recorded-authority
+// outcome from previewFireAction without invoking action.Fire or emitting
+// fire-refusal audit records.
+type fireActionPreviewResult struct {
+	Validate  string // "ok" | "failed"
+	Authority string // "ok" | "refused" | "skipped"
+	Note      string
+}
+
+// previewFireAction runs payload validation, optional preauthorization,
+// recorded-authority resolution, and action.Authorize without executing
+// action.Fire. Kept in firecore_action.go so resolveRecordedAuthority stays
+// strictly contained inside firecore_*/action_*.go.
+func (s *Server) previewFireAction(ctx context.Context, req hubfire.FireRequest) fireActionPreviewResult {
+	if s == nil {
+		return fireActionPreviewResult{
+			Validate: "failed",
+			Note:     "server not configured",
+		}
+	}
+	action, ok := s.LookupAction(req.ActionType)
+	if !ok {
+		return fireActionPreviewResult{
+			Validate:  "failed",
+			Authority: "skipped",
+			Note:      "unknown action type",
+		}
+	}
+
+	if pv, ok := action.(FirePayloadValidator); ok {
+		if err := pv.ValidatePayload(req); err != nil {
+			return fireActionPreviewResult{
+				Validate:  "failed",
+				Authority: "skipped",
+				Note:      "invalid action payload",
+			}
+		}
+	}
+
+	if pa, ok := action.(FirePreauthorizer); ok {
+		refusal, err := pa.Preauthorize(ctx, req)
+		if err != nil {
+			if reason, skipped := asScheduledSkip(err); skipped {
+				return fireActionPreviewResult{
+					Validate:  "ok",
+					Authority: "skipped",
+					Note:      reason,
+				}
+			}
+			return fireActionPreviewResult{
+				Validate:  "failed",
+				Authority: "skipped",
+				Note:      "preauthorization check failed",
+			}
+		}
+		if refusal != nil {
+			return fireActionPreviewResult{
+				Validate:  "ok",
+				Authority: "refused",
+				Note:      refusal.Reason,
+			}
+		}
+	}
+
+	auth, identity, err := s.resolveRecordedAuthority(ctx, req.Authority, req.ProjectID, action.Permission())
+	if err != nil {
+		return fireActionPreviewResult{
+			Validate:  "ok",
+			Authority: "refused",
+			Note:      fireAuthorityRefusalText(req, err),
+		}
+	}
+
+	_, refusal, err := action.Authorize(ctx, req, auth, identity)
+	if err != nil {
+		if reason, skipped := asScheduledSkip(err); skipped {
+			return fireActionPreviewResult{
+				Validate:  "ok",
+				Authority: "ok",
+				Note:      reason,
+			}
+		}
+		return fireActionPreviewResult{
+			Validate:  "ok",
+			Authority: "refused",
+			Note:      "authority check failed",
+		}
+	}
+	if refusal != nil {
+		return fireActionPreviewResult{
+			Validate:  "ok",
+			Authority: "refused",
+			Note:      refusal.Reason,
+		}
+	}
+
+	return fireActionPreviewResult{
+		Validate:  "ok",
+		Authority: "ok",
+	}
+}

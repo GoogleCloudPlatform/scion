@@ -393,24 +393,6 @@ func (p dryRunActionPreviewer) PreviewAction(
 	act store.TriggerAction,
 	ev *hubfire.FireEvent,
 ) trigger.CandidateActionTrace {
-	res := trigger.CandidateActionTrace{
-		Index:    actionIdx,
-		Type:     act.Type,
-		Validate: trigger.ActionCheckOK,
-	}
-	if p.srv == nil {
-		res.Validate = trigger.ActionCheckFailed
-		res.Note = "server not configured"
-		return res
-	}
-	action, ok := p.srv.LookupAction(act.Type)
-	if !ok {
-		res.Validate = trigger.ActionCheckFailed
-		res.Authority = trigger.ActionCheckSkipped
-		res.Note = "unknown action type"
-		return res
-	}
-
 	evCopy := *ev
 	evCopy.Trigger = &hubfire.FireTriggerRef{
 		ID:                      tr.ID,
@@ -434,62 +416,18 @@ func (p dryRunActionPreviewer) PreviewAction(
 		FireAt:     ev.ReceivedAt,
 	}
 
-	if pv, ok := action.(FirePayloadValidator); ok {
-		if err := pv.ValidatePayload(req); err != nil {
-			res.Validate = trigger.ActionCheckFailed
-			res.Authority = trigger.ActionCheckSkipped
-			res.Note = "invalid action payload"
-			return res
-		}
+	prev := p.srv.previewFireAction(ctx, req)
+	note := prev.Note
+	if note == "" && prev.Validate == trigger.ActionCheckOK && prev.Authority == trigger.ActionCheckOK {
+		note = summarizeActionPreviewNote(act)
 	}
-
-	if pa, ok := action.(FirePreauthorizer); ok {
-		refusal, err := pa.Preauthorize(ctx, req)
-		if err != nil {
-			if reason, skipped := asScheduledSkip(err); skipped {
-				res.Authority = trigger.ActionCheckSkipped
-				res.Note = reason
-				return res
-			}
-			res.Validate = trigger.ActionCheckFailed
-			res.Authority = trigger.ActionCheckSkipped
-			res.Note = "preauthorization check failed"
-			return res
-		}
-		if refusal != nil {
-			res.Authority = trigger.ActionCheckRefused
-			res.Note = refusal.Reason
-			return res
-		}
+	return trigger.CandidateActionTrace{
+		Index:     actionIdx,
+		Type:      act.Type,
+		Validate:  prev.Validate,
+		Authority: prev.Authority,
+		Note:      note,
 	}
-
-	auth, identity, err := p.srv.resolveRecordedAuthority(ctx, req.Authority, req.ProjectID, action.Permission())
-	if err != nil {
-		res.Authority = trigger.ActionCheckRefused
-		res.Note = fireAuthorityRefusalText(req, err)
-		return res
-	}
-
-	_, refusal, err := action.Authorize(ctx, req, auth, identity)
-	if err != nil {
-		if reason, skipped := asScheduledSkip(err); skipped {
-			res.Authority = trigger.ActionCheckOK
-			res.Note = reason
-			return res
-		}
-		res.Authority = trigger.ActionCheckRefused
-		res.Note = "authority check failed"
-		return res
-	}
-	if refusal != nil {
-		res.Authority = trigger.ActionCheckRefused
-		res.Note = refusal.Reason
-		return res
-	}
-
-	res.Authority = trigger.ActionCheckOK
-	res.Note = summarizeActionPreviewNote(act)
-	return res
 }
 
 // summarizeActionPreviewNote builds an action-kind-level description without
