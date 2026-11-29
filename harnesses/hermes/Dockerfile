@@ -62,9 +62,9 @@ RUN --mount=type=secret,id=pipconf,target=/etc/pip.conf,required=false \
     fi
 
 # Build-time smoke check: prove the freshly installed CLI imports, runs,
-# and advertises every flag configured in config.yaml (command.base and
-# command.resume_flag) before the layer is considered good, rather than
-# discovering an import-time or CLI-flag break at container start.
+# advertises every configured flag in --help, and parses the full argv
+# combinations Scion builds from config.yaml before the layer is considered
+# good, rather than discovering an import-time or CLI-flag break at start.
 RUN --mount=type=bind,source=config.yaml,target=/tmp/config.yaml,readonly \
     --mount=type=bind,source=check_cli_flags.py,target=/tmp/check_cli_flags.py,readonly \
     hermes --version && python3 /tmp/check_cli_flags.py /tmp/config.yaml

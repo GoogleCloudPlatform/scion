@@ -675,14 +675,38 @@ class CliFlagSmokeCheckTest(unittest.TestCase):
 
     # Realistic excerpt of `hermes chat --help` from hermes-agent 0.19.0.
     _HERMES_0_19_0_CHAT_HELP = """\
-usage: hermes chat [-h] [-q QUERY] [-c [SESSION_NAME]] [--yolo]
+usage: hermes chat [-h] [-q QUERY] [-m MODEL] [-c [SESSION_NAME]] [--yolo]
 
 options:
   -h, --help            show this help message and exit
+  -m, --model MODEL     Model to use (e.g., anthropic/claude-sonnet-4)
   -c, --continue [SESSION_NAME]
                         Resume a session by name, or the most recent if no name given
   --yolo                Bypass all dangerous command approval prompts
 """
+
+    @staticmethod
+    def _build_hermes_0_19_0_parser(extra_chat_flags: tuple[str, ...] = ()):
+        """Mirror hermes-agent 0.19.0's top-level + chat argparse grammar."""
+        import argparse
+
+        parser = argparse.ArgumentParser(prog="hermes")
+        subparsers = parser.add_subparsers(dest="command")
+        chat = subparsers.add_parser("chat")
+        chat.add_argument("-q", "--query")
+        chat.add_argument("-m", "--model", default=argparse.SUPPRESS)
+        chat.add_argument(
+            "--continue",
+            "-c",
+            dest="continue_last",
+            nargs="?",
+            const=True,
+            default=argparse.SUPPRESS,
+        )
+        chat.add_argument("--yolo", action="store_true", default=argparse.SUPPRESS)
+        for flag in extra_chat_flags:
+            chat.add_argument(flag)
+        return parser
 
     def test_config_yaml_uses_0_19_0_supported_flags(self) -> None:
         config_path = os.path.join(os.path.dirname(__file__), "config.yaml")
@@ -694,7 +718,7 @@ options:
         self.assertIn("-c", flags)
         self.assertNotIn("--create-if-missing", flags)
         self.assertEqual(
-            self.check_cli_flags.check_help_output(self._HERMES_0_19_0_CHAT_HELP, flags),
+            self.check_cli_flags.check_help_output(self._HERMES_0_19_0_CHAT_HELP, [*flags, "--model"]),
             [],
         )
 
@@ -707,7 +731,57 @@ options:
         missing = self.check_cli_flags.check_help_output(self._HERMES_0_19_0_CHAT_HELP, flags)
         self.assertEqual(missing, ["--create-if-missing"])
 
-    def test_verify_config_runs_help_and_passes(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "unrecognized arguments: --create-if-missing"):
+            self.check_cli_flags.verify_argv_parsing(
+                drifted_cfg, parser_factory=self._build_hermes_0_19_0_parser
+            )
+
+    def test_verify_argv_parsing_checks_full_scion_scenarios(self) -> None:
+        config_path = os.path.join(os.path.dirname(__file__), "config.yaml")
+        cmd_cfg = self.check_cli_flags.load_command_config(config_path)
+        checked = self.check_cli_flags.verify_argv_parsing(
+            cmd_cfg, parser_factory=self._build_hermes_0_19_0_parser
+        )
+        self.assertEqual(
+            checked,
+            [
+                ("fresh-start", ["hermes", "chat", "--yolo"]),
+                (
+                    "fresh-start-with-model",
+                    ["hermes", "chat", "--yolo", "--model", self.check_cli_flags.SAMPLE_MODEL],
+                ),
+                ("resume", ["hermes", "chat", "--yolo", "-c"]),
+                (
+                    "resume-with-model",
+                    ["hermes", "chat", "--yolo", "-c", "--model", self.check_cli_flags.SAMPLE_MODEL],
+                ),
+            ],
+        )
+
+    def test_verify_argv_parsing_catches_positional_task_and_session_swallow(self) -> None:
+        config_path = os.path.join(os.path.dirname(__file__), "config.yaml")
+        cmd_cfg = self.check_cli_flags.load_command_config(config_path)
+
+        # Fresh start with positional task fails with unrecognized arguments.
+        with self.assertRaisesRegex(RuntimeError, "unrecognized arguments"):
+            self.check_cli_flags.verify_argv_parsing(
+                cmd_cfg,
+                parser_factory=self._build_hermes_0_19_0_parser,
+                include_tasked=True,
+            )
+
+        # If a future release supports an interactive task_flag, tasked fresh + resume pass.
+        task_flag_cfg = {**cmd_cfg, "task_flag": "--prompt"}
+        checked = self.check_cli_flags.verify_argv_parsing(
+            task_flag_cfg,
+            parser_factory=lambda: self._build_hermes_0_19_0_parser(("--prompt",)),
+        )
+        names = [name for name, _ in checked]
+        self.assertIn("fresh-start-with-task", names)
+        self.assertIn("resume-with-task", names)
+        self.assertIn("resume-with-model-and-task", names)
+
+    def test_verify_config_runs_help_and_full_argv_and_passes(self) -> None:
         import subprocess
 
         config_path = os.path.join(os.path.dirname(__file__), "config.yaml")
@@ -719,7 +793,11 @@ options:
                 cmd, 0, stdout=self._HERMES_0_19_0_CHAT_HELP, stderr=""
             )
 
-        self.check_cli_flags.verify_config(config_path, runner=fake_runner)
+        self.check_cli_flags.verify_config(
+            config_path,
+            runner=fake_runner,
+            parser_factory=self._build_hermes_0_19_0_parser,
+        )
         self.assertEqual(calls, [["hermes", "chat", "--help"]])
 
     def test_verify_config_fails_on_nonzero_help_exit(self) -> None:
@@ -731,7 +809,11 @@ options:
             return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="broken cli")
 
         with self.assertRaisesRegex(RuntimeError, "exited with status 2"):
-            self.check_cli_flags.verify_config(config_path, runner=failing_runner)
+            self.check_cli_flags.verify_config(
+                config_path,
+                runner=failing_runner,
+                parser_factory=self._build_hermes_0_19_0_parser,
+            )
 
     def test_dockerfile_pins_hermes_version_and_runs_smoke_check(self) -> None:
         dockerfile_path = os.path.join(os.path.dirname(__file__), "Dockerfile")
@@ -740,8 +822,14 @@ options:
 
         import re
 
-        m = re.search(r"^ARG HERMES_VERSION=(\S+)$", content, flags=re.MULTILINE)
-        self.assertIsNotNone(m, "Dockerfile must pin ARG HERMES_VERSION=<version>")
+        m = re.search(
+            r"^ARG HERMES_VERSION=(\d+\.\d+\.\d+(?:(?:a|b|rc|\.post|\.dev)\d+)?)$",
+            content,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            m, "Dockerfile must pin ARG HERMES_VERSION=<semver> (e.g. 0.19.0), not empty or 'latest'"
+        )
         self.assertIn("check_cli_flags.py", content)
 
 

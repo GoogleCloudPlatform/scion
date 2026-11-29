@@ -787,8 +787,22 @@ func TestSeedHarnessConfigFromDir_HermesSkipsBuildCheckScript(t *testing.T) {
 		t.Fatalf("SeedHarnessConfigFromDir(hermes) failed: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(targetDir, "check_cli_flags.py")); err == nil {
-		t.Errorf("expected build-only check_cli_flags.py to be skipped during seeding")
+	// Walk the entire seeded tree (including home/.hermes/, where unskipped
+	// non-root files are routed by mapEmbedFileToHarnessConfigPath) and verify
+	// check_cli_flags.py does not appear anywhere.
+	if err := filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Name() == "check_cli_flags.py" {
+			t.Errorf("expected build-only check_cli_flags.py to be skipped during seeding, found at %s", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkDir(%s) failed: %v", targetDir, err)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "home", ".hermes", "check_cli_flags.py")); err == nil {
+		t.Errorf("expected build-only check_cli_flags.py to be absent from home/.hermes/")
 	}
 	if _, err := os.Stat(filepath.Join(targetDir, "provision.py")); err != nil {
 		t.Errorf("expected hermes provision.py to be seeded, got: %v", err)

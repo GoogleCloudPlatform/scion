@@ -55,6 +55,9 @@ model_aliases:
 command:
   # hermes-agent 0.19.0 (latest PyPI release) does not support
   # --create-if-missing; use base chat + resume_flag "-c" instead.
+  # Note: hermes chat 0.19.0 also has no interactive initial-prompt CLI flag
+  # or positional prompt argument (-q/--query is single-query non-interactive),
+  # so tasked starts remain a separate follow-up.
   base: ["hermes", "chat", "--yolo"]
   resume_flag: "-c"
   task_position: after_base_args
