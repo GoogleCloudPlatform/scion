@@ -16,7 +16,7 @@
 
 /**
  * Ordered `where` match-rules list editor for Triggers (Stage 2 §9.1,
- * mixed-rule-arrays §2–§4, J16-0 host prep).
+ * mixed-rule-arrays §2–§4, J16-0 host prep, J16-2 System One integration).
  *
  * Thin Triggers consumer of the shared `scion-step-list-editor` base
  * (`web/src/components/shared/step-list-editor.ts`): supplies a per-dialect
@@ -24,17 +24,18 @@
  * DIAL-driven dialect options (showing non-admitted dialects as disabled with
  * closed reason labels).
  *
- * Until J16-1 (`web/src/components/shared/system-one/`) and J16-2 land,
- * `system_one` uses a read-only J16c-style stub renderer that never mutates
- * or re-serialises the rule. J16-2 can drop in `<scion-system-one-spec-editor>`
- * and `<scion-system-one-instance-picker>` via `dialectRenderers` (or by
- * replacing `SYSTEM_ONE_STUB_RENDERER`) without changing the host.
+ * For `system_one` rows, mounts the shared System One components from
+ * `web/src/components/shared/system-one/` (`<scion-system-one-spec-editor>` in
+ * Base A's `detail` slot and `<scion-system-one-instance-picker>` in `help`),
+ * suppresses duplicate Base A row-error display, and keeps `instances-loaded`
+ * state in the host so the reachability/instance hint updates without adding
+ * state to the pure renderer.
  *
  * Exported so source form-authoring panes can render compiled rules read-only.
  */
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
-import { customElement, property } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import {
   StepListEditorController,
   renderStepListEditor,
@@ -45,6 +46,8 @@ import {
   type StepListAttrNames,
   type StepRowSlotRenderers,
 } from '../shared/step-list-editor.js';
+import '../shared/system-one/index.js';
+import type { InstancesLoadedDetail, SystemOneSpecError } from '../shared/system-one/index.js';
 import {
   FALLBACK_TRIGGER_DIALECTS,
   formatTriggerDialectReason,
@@ -53,6 +56,13 @@ import {
   type TriggerMatchRuleSpec,
   type TriggerRuleRowError,
 } from './types.js';
+
+/** Per-element UTF-8 byte cap for trigger match rules (`triggerrule.MaxMatchRuleBytes`). */
+export const TRIGGER_SYSTEM_ONE_MAX_BYTES = 4096;
+
+/** Trigger-oriented placeholder for the System One spec JSON editor. */
+const TRIGGER_SYSTEM_ONE_PLACEHOLDER =
+  '{"inputs":["event.type"],"spec":{"version":1,"questions":[...]}}';
 
 /** Reachability and cost hint rendered in the help slot for `system_one` rows (J16 §2). */
 export const SYSTEM_ONE_REACHABILITY_HINT =
@@ -72,12 +82,173 @@ function formatDialectBadgeLabel(dialect: string): string | undefined {
     : undefined;
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return val !== null && typeof val === 'object' && !Array.isArray(val);
+}
+
+/**
+ * Pure read-only helper that extracts the bound instance name from a System One
+ * rule `expr` JSON string (`spec.binding.instance`, or `binding.instance` for
+ * bare specs). Never mutates or re-serialises `expr`.
+ */
+export function readSystemOneSpecInstance(expr: string): string | undefined {
+  const trimmed = (expr ?? '').trim();
+  if (!trimmed) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (!isPlainObject(parsed)) return undefined;
+  const specObj = isPlainObject(parsed['spec']) ? parsed['spec'] : parsed;
+  const binding = specObj['binding'];
+  if (!isPlainObject(binding)) return undefined;
+  const inst = binding['instance'];
+  if (typeof inst !== 'string') return undefined;
+  const normalized = inst.trim();
+  return normalized ? normalized : undefined;
+}
+
+/**
+ * Pure read-only helper that extracts the bound pool name from a System One
+ * rule `expr` JSON string (`spec.binding.pool`, or `binding.pool` for bare
+ * specs). Never mutates or re-serialises `expr`.
+ */
+export function readSystemOneSpecPool(expr: string): string | undefined {
+  const trimmed = (expr ?? '').trim();
+  if (!trimmed) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (!isPlainObject(parsed)) return undefined;
+  const specObj = isPlainObject(parsed['spec']) ? parsed['spec'] : parsed;
+  const binding = specObj['binding'];
+  if (!isPlainObject(binding)) return undefined;
+  const pool = binding['pool'];
+  if (typeof pool !== 'string') return undefined;
+  const normalized = pool.trim();
+  return normalized ? normalized : undefined;
+}
+
+/**
+ * Writes or clears `spec.binding.instance` (or `binding.instance` for bare
+ * specs) in a System One rule `expr` JSON string. Called ONLY when the user
+ * explicitly changes the instance picker.
+ *
+ * - Preserves compact vs. indented style (`!trimmed.includes('\n')` -> compact,
+ *   otherwise 2-space indent) and preserves a trailing newline (`\r\n` or `\n`)
+ *   so picking an instance never inflates a compact spec past the 4,096-byte
+ *   trigger element cap.
+ * - Picking an instance replaces `binding` with `{ instance }` because
+ *   `binding.instance` and `binding.pool` are mutually exclusive on the hub.
+ * - Returns `expr` unchanged on invalid/non-object JSON, non-object `spec`,
+ *   unrecognised root shape, or a no-op clear (no `instance` binding present).
+ * - Known JSON round-trip limits: ECMAScript `JSON.parse`/`JSON.stringify`
+ *   hoists integer-like object keys and collapses duplicate keys (the hub
+ *   rejects duplicate JSON keys on save).
+ */
+export function writeSystemOneSpecInstance(expr: string, instanceRef: string | undefined): string {
+  const raw = expr ?? '';
+  const trimmed = raw.trim();
+  const nextInst = typeof instanceRef === 'string' ? instanceRef.trim() : '';
+  const isCompact = !trimmed.includes('\n');
+  const trailingNewline = raw.endsWith('\r\n') ? '\r\n' : raw.endsWith('\n') ? '\n' : '';
+
+  if (!trimmed) {
+    if (!nextInst) return raw;
+    const created = { spec: { version: 1, binding: { instance: nextInst }, questions: [] } };
+    const serialized = isCompact ? JSON.stringify(created) : JSON.stringify(created, null, 2);
+    return `${serialized}${trailingNewline}`;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return raw;
+  }
+  if (!isPlainObject(parsed)) return raw;
+  const root = parsed;
+
+  let target: Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(root, 'spec')) {
+    if (!isPlainObject(root['spec'])) return raw;
+    target = root['spec'];
+  } else if (
+    Object.prototype.hasOwnProperty.call(root, 'version') ||
+    Object.prototype.hasOwnProperty.call(root, 'questions') ||
+    Object.prototype.hasOwnProperty.call(root, 'binding')
+  ) {
+    target = root;
+  } else {
+    return raw;
+  }
+
+  if (nextInst) {
+    // `binding.instance` and `binding.pool` are mutually exclusive; picking an
+    // instance replaces the binding with `{ instance }` and drops any `pool`.
+    target['binding'] = { instance: nextInst };
+  } else {
+    if (
+      !isPlainObject(target['binding']) ||
+      !Object.prototype.hasOwnProperty.call(target['binding'], 'instance')
+    ) {
+      return raw;
+    }
+    const remaining: Record<string, unknown> = { ...target['binding'] };
+    delete remaining['instance'];
+    if (Object.keys(remaining).length === 0) {
+      delete target['binding'];
+    } else {
+      target['binding'] = remaining;
+    }
+  }
+
+  const serialized = isCompact ? JSON.stringify(root) : JSON.stringify(root, null, 2);
+  return `${serialized}${trailingNewline}`;
+}
+
+function toSystemOneSpecError(
+  err: TriggerRuleRowError | undefined
+): SystemOneSpecError | undefined {
+  if (!err || !err.message) return undefined;
+  const message = err.category ? `[${err.category}] ${err.message}` : err.message;
+  return {
+    ...(err.path !== undefined ? { path: err.path } : {}),
+    ...(err.line !== undefined ? { line: err.line } : {}),
+    ...(err.column !== undefined ? { column: err.column } : {}),
+    message,
+  };
+}
+
+function formatInstancesLoadedHint(info: InstancesLoadedDetail | null | undefined): string | null {
+  if (!info || info.total === 0) return null;
+  if (info.usable === 0) {
+    return `No usable System One instance (0 of ${info.total} enabled and allow-listed for this project).`;
+  }
+  return `${info.usable} usable System One instance${info.usable === 1 ? '' : 's'} allow-listed for this project.`;
+}
+
 /** Context passed to each per-dialect row renderer in `scion-trigger-where-editor`. */
 export interface WhereDialectRenderContext extends StepBodyRenderContext<TriggerMatchRuleSpec> {
   /** Project ID for project-scoped row controls (e.g. `<scion-system-one-instance-picker>`). */
   projectId: string;
   /** Per-row compile/validation error from the hub (already cleared on structural edits). */
   error?: TriggerRuleRowError | undefined;
+  /** Host-tracked summary from the last `instances-loaded` event for the current project. */
+  instancesInfo?: InstancesLoadedDetail | null | undefined;
+  /** Callback to update host-tracked `instances-loaded` state. */
+  onInstancesLoaded?: ((detail: InstancesLoadedDetail) => void) | undefined;
+  /** True when the user explicitly revealed the instance picker on a pool-bound row. */
+  poolPickerRevealed?: boolean | undefined;
+  /** Callback to reveal the instance picker for this pool-bound row in host state. */
+  onRevealPoolPicker?: (() => void) | undefined;
+  /** Callback to collapse the instance picker and keep the current pool binding. */
+  onKeepPool?: (() => void) | undefined;
 }
 
 /**
@@ -89,9 +260,14 @@ export interface WhereDialectRowRenderer {
    * When true, rows of this dialect are read-only at the host level: existing
    * rows render a locked display-only dialect pill (no select) and no row may
    * switch into or be created with this dialect until a non-readonly renderer
-   * is supplied (e.g. J16-2 via `dialectRenderers`).
+   * is supplied.
    */
   readonly?: boolean;
+  /**
+   * When true, this renderer displays `ctx.error` inside its own component, so
+   * Base A's `.row-error` banner is suppressed to avoid duplicate error display.
+   */
+  handlesErrors?: boolean;
   badge?: (ctx: WhereDialectRenderContext) => TemplateResult | typeof nothing;
   body?: (ctx: WhereDialectRenderContext) => TemplateResult | typeof nothing;
   detail?: (ctx: WhereDialectRenderContext) => TemplateResult | typeof nothing;
@@ -124,7 +300,7 @@ const WHERE_LIST_COPY = {
   removeLabel: 'Remove rule',
 };
 
-function renderWhereRuleBody(ctx: WhereDialectRenderContext) {
+function renderWhereRuleBody(ctx: WhereDialectRenderContext): TemplateResult {
   const { step, index, readonly, nonAdmitted, admission, onChange } = ctx;
   return html`
     <sl-textarea
@@ -141,7 +317,7 @@ function renderWhereRuleBody(ctx: WhereDialectRenderContext) {
       ?readonly=${readonly}
       .value=${step.expr}
       data-where-expr=${index}
-      @sl-input=${(e: Event) => {
+      @sl-input=${(e: Event): void => {
         if (readonly) return;
         const ta = e.target as HTMLTextAreaElement;
         onChange({ ...step, expr: ta.value });
@@ -151,27 +327,19 @@ function renderWhereRuleBody(ctx: WhereDialectRenderContext) {
 }
 
 /**
- * J16-0 read-only stub renderer for `system_one` rows.
- *
- * Uses Base A's three per-row slots:
+ * J16-2 System One row renderer mounting the shared System One components
+ * (`web/src/components/shared/system-one/`) across Base A's three per-row slots:
  * - `badge`: host-rendered dialect badge from the closed label map (I1).
- * - `detail`: read-only J16c-style opaque summary; never editable, never
- *   mutates or re-serialises `step.expr`.
- * - `help`: reachability/cost hint (and the slot where J16-2 mounts
- *   `<scion-system-one-instance-picker>`).
+ * - `detail`: `<scion-system-one-spec-editor>` with `.maxBytes=${4096}`,
+ *   server error mapping, and read-only enforcement when non-admitted.
+ * - `help`: `<scion-system-one-instance-picker>` bound to `spec.binding.instance`,
+ *   reachability/cost hint, and host-tracked `instances-loaded` hint.
  *
- * TODO(J16-2): Replace this stub with the J16-1 components exported from
- * `web/src/components/shared/system-one/` (barrel `index.ts`):
- * - `detail`: `<scion-system-one-spec-editor>` (structured spec editor) with
- *   `.value=${step.expr}`, `.errors=${error}`, `.readonly=${readonly}`,
- *   `.maxBytes=${4096}`, `.placeholder=...`, `@value-changed`.
- * - `help`: `<scion-system-one-instance-picker>` with `.projectId=${projectId}`,
- *   `.value=<picked instance ref from spec per design §2>`, `.readonly=${readonly}`,
- *   `@value-changed`, `@instances-loaded` (wire host state/re-render for the
- *   reachability hint and suppress duplicate Base A `row-error` display).
+ * TODO(P10): Wire the dry-run "Test" affordance to P10 `simulate` (where
+ * System One rows report `not_evaluated` by design) once P10 A1 lands on main.
  */
-export const SYSTEM_ONE_STUB_RENDERER: WhereDialectRowRenderer = {
-  readonly: true,
+export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
+  handlesErrors: true,
   badge: ({ step, index }) => {
     const label = formatDialectBadgeLabel(step.dialect);
     if (!label) return nothing;
@@ -182,34 +350,125 @@ export const SYSTEM_ONE_STUB_RENDERER: WhereDialectRowRenderer = {
     `;
   },
   body: () => nothing,
-  detail: ({ step, index, nonAdmitted, admission }) => html`
-    <div class="system-one-stub" data-system-one-stub=${index}>
-      <sl-textarea
-        class="expr-input"
-        size="small"
-        rows="2"
-        resize="auto"
-        readonly
-        help-text=${nonAdmitted
-          ? admission?.reason
-            ? `This rule uses ${step.dialect} (${admission.reason}); edit it with the CLI or API.`
-            : `This rule uses ${step.dialect}; edit it with the CLI or API.`
-          : 'This System One rule is read-only until the System One editor is enabled; edit it with the CLI or API.'}
+  detail: ({ step, index, readonly, nonAdmitted, admission, error, onChange }) => html`
+    <div class="system-one-detail" data-where-system-one-detail=${index}>
+      <scion-system-one-spec-editor
         .value=${step.expr}
-        data-where-expr=${index}
-      ></sl-textarea>
+        .errors=${toSystemOneSpecError(error)}
+        .readonly=${readonly}
+        .maxBytes=${TRIGGER_SYSTEM_ONE_MAX_BYTES}
+        .placeholder=${TRIGGER_SYSTEM_ONE_PLACEHOLDER}
+        data-where-system-one-spec=${index}
+        @value-changed=${(e: CustomEvent<{ value: string }>): void => {
+          if (readonly) return;
+          onChange({ ...step, expr: e.detail.value });
+        }}
+      ></scion-system-one-spec-editor>
+      ${nonAdmitted
+        ? html`
+            <div class="non-admitted-notice" data-where-non-admitted-notice=${index}>
+              ${admission?.reason
+                ? `This rule uses ${step.dialect} (${admission.reason}); edit it with the CLI or API.`
+                : `This rule uses ${step.dialect}; edit it with the CLI or API.`}
+            </div>
+          `
+        : nothing}
     </div>
   `,
-  help: ({ index }) => html`
-    <div class="system-one-hint" data-where-system-one-hint=${index}>
-      ${SYSTEM_ONE_REACHABILITY_HINT}
-    </div>
-  `,
+  help: ({
+    step,
+    index,
+    readonly,
+    projectId,
+    instancesInfo,
+    onChange,
+    onInstancesLoaded,
+    poolPickerRevealed,
+    onRevealPoolPicker,
+    onKeepPool,
+  }) => {
+    const instancesHint = formatInstancesLoadedHint(instancesInfo);
+    const boundInstance = readSystemOneSpecInstance(step.expr);
+    const boundPool = !boundInstance ? readSystemOneSpecPool(step.expr) : undefined;
+    const showPicker = !boundPool || (!readonly && Boolean(poolPickerRevealed));
+    return html`
+      <div class="system-one-help" data-where-system-one-help=${index}>
+        ${boundPool
+          ? html`
+              <div class="pool-binding-row" data-where-system-one-pool-hint=${index}>
+                <span
+                  >${showPicker
+                    ? `Pool ${boundPool} remains bound until you pick an instance, or Keep pool`
+                    : `Bound to pool ${boundPool}`}</span
+                >
+                ${!readonly
+                  ? showPicker
+                    ? html`
+                        <sl-button
+                          size="small"
+                          variant="default"
+                          data-where-keep-pool=${index}
+                          @click=${(): void => {
+                            onKeepPool?.();
+                          }}
+                        >
+                          Keep pool
+                        </sl-button>
+                      `
+                    : html`
+                        <sl-button
+                          size="small"
+                          variant="default"
+                          data-where-use-instance=${index}
+                          @click=${(): void => {
+                            onRevealPoolPicker?.();
+                          }}
+                        >
+                          Use an instance instead
+                        </sl-button>
+                      `
+                  : nothing}
+              </div>
+            `
+          : nothing}
+        ${showPicker
+          ? html`
+              <scion-system-one-instance-picker
+                .projectId=${projectId}
+                .value=${boundInstance}
+                .readonly=${readonly}
+                data-where-system-one-picker=${index}
+                @value-changed=${(e: CustomEvent<{ value: string | undefined }>): void => {
+                  if (readonly) return;
+                  const nextExpr = writeSystemOneSpecInstance(step.expr, e.detail.value);
+                  if (nextExpr !== step.expr) {
+                    onChange({ ...step, expr: nextExpr });
+                  }
+                }}
+                @instances-loaded=${(e: CustomEvent<InstancesLoadedDetail>): void => {
+                  onInstancesLoaded?.(e.detail);
+                }}
+              ></scion-system-one-instance-picker>
+            `
+          : nothing}
+        <div class="system-one-hint" data-where-system-one-hint=${index}>
+          ${SYSTEM_ONE_REACHABILITY_HINT}
+        </div>
+        ${showPicker && instancesHint
+          ? html`
+              <div class="system-one-hint" data-where-system-one-instances-hint=${index}>
+                ${instancesHint}
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  },
 };
 
 export const DEFAULT_WHERE_DIALECT_RENDERERS: WhereDialectRendererMap = {
   cel: { body: renderWhereRuleBody },
-  system_one: SYSTEM_ONE_STUB_RENDERER,
+  system_one: SYSTEM_ONE_ROW_RENDERER,
   '*': { body: renderWhereRuleBody },
 };
 
@@ -234,11 +493,21 @@ export class ScionTriggerWhereEditor extends LitElement {
 
   /**
    * Optional per-dialect row renderer overrides merged over
-   * `DEFAULT_WHERE_DIALECT_RENDERERS`. Lets J16-2 swap in the System One
-   * spec-editor and instance-picker components without changing this host.
+   * `DEFAULT_WHERE_DIALECT_RENDERERS`.
    */
   @property({ attribute: false })
   dialectRenderers?: Partial<WhereDialectRendererMap>;
+
+  /** Host-tracked summary from `<scion-system-one-instance-picker>` `instances-loaded`. */
+  @state()
+  private systemOneInstancesInfo: InstancesLoadedDetail | null = null;
+
+  /**
+   * Host-tracked step keys where the user explicitly chose "Use an instance
+   * instead" on a pool-bound `system_one` row, revealing the instance picker.
+   */
+  @state()
+  private poolPickerRevealedKeys = new Set<number>();
 
   private readonly ctrl = new StepListEditorController<TriggerMatchRuleSpec>(this);
 
@@ -267,10 +536,24 @@ export class ScionTriggerWhereEditor extends LitElement {
         flex-shrink: 0;
       }
 
-      .system-one-stub {
+      .system-one-detail,
+      .system-one-help {
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
         width: 100%;
       }
 
+      .pool-binding-row {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+        font-size: 0.8125rem;
+        color: var(--scion-text);
+      }
+
+      .non-admitted-notice,
       .system-one-hint {
         font-size: 0.75rem;
         color: var(--scion-text-muted);
@@ -278,7 +561,37 @@ export class ScionTriggerWhereEditor extends LitElement {
     `,
   ];
 
+  override willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('projectId')) {
+      this.systemOneInstancesInfo = null;
+    }
+  }
+
   private emitRules(next: TriggerMatchRuleSpec[]): void {
+    if (this.poolPickerRevealedKeys.size > 0) {
+      const liveKeys = new Set<number>(
+        next
+          .filter(
+            (r) =>
+              r.dialect === 'system_one' &&
+              !readSystemOneSpecInstance(r.expr) &&
+              Boolean(readSystemOneSpecPool(r.expr))
+          )
+          .map((r) => this.ctrl.getStepKey(r))
+      );
+      let changed = false;
+      const pruned = new Set<number>();
+      for (const k of this.poolPickerRevealedKeys) {
+        if (liveKeys.has(k)) {
+          pruned.add(k);
+        } else {
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.poolPickerRevealedKeys = pruned;
+      }
+    }
     this.rules = next;
     this.dispatchEvent(
       new CustomEvent<{ rules: TriggerMatchRuleSpec[] }>('rules-changed', {
@@ -319,9 +632,27 @@ export class ScionTriggerWhereEditor extends LitElement {
   private toWhereContext(
     ctx: StepBodyRenderContext<TriggerMatchRuleSpec>
   ): WhereDialectRenderContext {
+    const stepKey = this.ctrl.getStepKey(ctx.step);
     return {
       ...ctx,
       projectId: this.projectId,
+      instancesInfo: this.systemOneInstancesInfo,
+      onInstancesLoaded: (detail: InstancesLoadedDetail): void => {
+        this.systemOneInstancesInfo = detail;
+      },
+      poolPickerRevealed: this.poolPickerRevealedKeys.has(stepKey),
+      onRevealPoolPicker: (): void => {
+        if (this.poolPickerRevealedKeys.has(stepKey)) return;
+        const next = new Set(this.poolPickerRevealedKeys);
+        next.add(stepKey);
+        this.poolPickerRevealedKeys = next;
+      },
+      onKeepPool: (): void => {
+        if (!this.poolPickerRevealedKeys.has(stepKey)) return;
+        const next = new Set(this.poolPickerRevealedKeys);
+        next.delete(stepKey);
+        this.poolPickerRevealedKeys = next;
+      },
     };
   }
 
@@ -366,7 +697,7 @@ export class ScionTriggerWhereEditor extends LitElement {
     };
   }
 
-  override render() {
+  override render(): TemplateResult {
     return renderStepListEditor<TriggerMatchRuleSpec>({
       controller: this.ctrl,
       steps: this.rules,
@@ -374,6 +705,7 @@ export class ScionTriggerWhereEditor extends LitElement {
       rowErrors: this.rowErrors,
       readonly: this.readonly,
       showDisabledDialects: true,
+      suppressRowError: (step) => Boolean(this.getRowRenderer(step.dialect)?.handlesErrors),
       renderers: this.buildBaseRenderers(),
       rowSlots: this.buildBaseRowSlots(),
       createStep: (dialect) => ({ dialect, expr: '' }),

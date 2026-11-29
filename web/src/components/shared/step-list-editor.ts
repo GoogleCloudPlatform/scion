@@ -544,6 +544,11 @@ export interface RenderStepListOptions<T extends StepListStep = StepListStep> {
   renderers: StepDialectRenderers<T>;
   rowSlots?: StepRowSlotRenderers<T> | undefined;
   showDisabledDialects?: boolean | undefined;
+  /**
+   * Optional predicate returning true when a step's own renderer/slot displays
+   * `rowErrors[index]`, suppressing Base A's duplicate `.row-error` banner.
+   */
+  suppressRowError?: ((step: T, index: number) => boolean) | undefined;
   createStep?: ((dialect: string) => T) | undefined;
   copy?: Partial<StepListCopy> | undefined;
   attrs?: StepListAttrNames | undefined;
@@ -569,6 +574,7 @@ export function renderStepListEditor<T extends StepListStep>(
     renderers,
     rowSlots,
     showDisabledDialects,
+    suppressRowError,
     createStep,
     onStepsChanged,
     onStepSelect,
@@ -807,7 +813,7 @@ export function renderStepListEditor<T extends StepListStep>(
                   <slot name="row-detail-${index}"
                     >${rowSlots?.detail ? rowSlots.detail(rowCtx) : nothing}</slot
                   >
-                  ${err
+                  ${err && !suppressRowError?.(step, index)
                     ? html`
                         <div
                           class="row-error"

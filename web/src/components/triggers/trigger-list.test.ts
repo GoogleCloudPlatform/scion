@@ -1326,4 +1326,115 @@ describe('scion-trigger-list', () => {
 
     resolveB(jsonResponse([{ dialect: 'cel', admitted: true }]));
   });
+
+  it('edits, reorders, and saves admitted system_one rows end to end, and does not block save on 403 picker reads (J16-2)', async () => {
+    const celRule = { dialect: 'cel', expr: 'event.attributes.env == "prod"' };
+    const s1Rule = {
+      dialect: 'system_one',
+      expr: '{\n  "inputs": ["event.type"],\n  "spec": {\n    "version": 1,\n    "binding": { "instance": "hidden-prod" },\n    "questions": []\n  }\n}',
+    };
+    const stored: TriggerDefinition = {
+      ...execTrigger,
+      id: 'tr-j16-2',
+      name: 's1-admitted-rule',
+      action: { type: 'message', agentId: 'ag-1', message: 'hi' },
+      match: {
+        types: ['webhook.received'],
+        rules: [{ ...celRule }, { ...s1Rule }],
+      },
+    };
+
+    const patchBodies: Array<Record<string, unknown>> = [];
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        requestedUrls.push(url);
+        if (url.includes('/triggers/dialects')) {
+          return Promise.resolve(
+            jsonResponse([
+              { dialect: 'cel', admitted: true },
+              { dialect: 'system_one', admitted: true },
+            ])
+          );
+        }
+        if (url.includes('/system-one/')) {
+          // 403 from instance endpoints must show neutral hint, preserve unseen value, and never block save.
+          return Promise.resolve(new Response('{}', { status: 403 }));
+        }
+        if (init?.method === 'PATCH' && url.includes('/triggers/tr-j16-2')) {
+          const rawBody = typeof init.body === 'string' ? init.body : '';
+          patchBodies.push(JSON.parse(rawBody) as Record<string, unknown>);
+          return Promise.resolve(jsonResponse(stored));
+        }
+        return Promise.resolve(jsonResponse({ triggers: [stored], totalCount: 1 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    // 1. Open edit dialog: 403 on picker must NOT block saving an edit to the CEL row; unseen S1 row stays byte-identical.
+    (el.shadowRoot?.querySelector('[data-edit-trigger="tr-j16-2"]') as HTMLElement).click();
+    await el.updateComplete;
+    const where1 = el.shadowRoot?.querySelector('scion-trigger-where-editor') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    await where1.updateComplete;
+    await new Promise((r) => setTimeout(r, 20));
+
+    const expr0 = where1.shadowRoot?.querySelector('[data-where-expr="0"]') as HTMLTextAreaElement;
+    expr0.value = 'event.attributes.env == "staging"';
+    expr0.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+
+    (el.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(patchBodies.length).toBe(1);
+    const match1 = patchBodies[0]?.['match'] as {
+      rules: Array<{ dialect: string; expr: string }>;
+    };
+    expect(match1.rules).toEqual([
+      { dialect: 'cel', expr: 'event.attributes.env == "staging"' },
+      s1Rule,
+    ]);
+
+    // 2. Edit the admitted S1 row via spec-editor, reorder it ahead of CEL, and save.
+    (el.shadowRoot?.querySelector('[data-edit-trigger="tr-j16-2"]') as HTMLElement).click();
+    await el.updateComplete;
+    const where2 = el.shadowRoot?.querySelector('scion-trigger-where-editor') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    await where2.updateComplete;
+
+    const updatedS1Expr =
+      '{"inputs":["event.type"],"spec":{"version":1,"binding":{"instance":"hidden-prod"},"questions":[{"id":"q1"}]}}';
+    const specEditor = where2.shadowRoot?.querySelector(
+      '[data-where-system-one-spec="1"]'
+    ) as HTMLElement;
+    specEditor.dispatchEvent(
+      new CustomEvent('value-changed', { detail: { value: updatedS1Expr }, bubbles: true })
+    );
+    await where2.updateComplete;
+
+    (where2.shadowRoot?.querySelector('[data-where-up="1"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    (el.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(patchBodies.length).toBe(2);
+    const match2 = patchBodies[1]?.['match'] as {
+      rules: Array<{ dialect: string; expr: string }>;
+    };
+    expect(match2.rules).toEqual([{ dialect: 'system_one', expr: updatedS1Expr }, celRule]);
+
+    // No provider/probe calls ever left the browser.
+    expect(requestedUrls.some((u) => u.includes('/test') || u.includes('/probe'))).toBe(false);
+  });
 });
