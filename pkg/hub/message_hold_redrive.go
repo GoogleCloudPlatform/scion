@@ -951,11 +951,12 @@ func (s *Server) processClaimedHeldRow(
 		}
 	}
 	sm.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-		MessageID:  row.ID,
-		ConvResult: convRes,
-		Msg:        sm,
-		CreatedAt:  row.CreatedAt,
-		IsMention:  row.Type == messages.TypeMention,
+		MessageID:     row.ID,
+		ConvResult:    convRes,
+		Msg:           sm,
+		CreatedAt:     row.CreatedAt,
+		IsMention:     row.Type == messages.TypeMention,
+		FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, target, row.ID),
 	})
 
 	if ctx.Err() != nil {

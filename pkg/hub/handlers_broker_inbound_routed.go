@@ -585,11 +585,12 @@ func (s *Server) dispatchRoutedRecipient(
 
 	// --- Render delivery envelope ---
 	renderInput := messaging.RenderDeliveryInput{
-		MessageID:  msgID,
-		ConvResult: effectiveConv,
-		Msg:        msg,
-		CreatedAt:  params.now,
-		IsMention:  !params.isPrimary,
+		MessageID:     msgID,
+		ConvResult:    effectiveConv,
+		Msg:           msg,
+		CreatedAt:     params.now,
+		IsMention:     !params.isPrimary,
+		FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, agent, msgID),
 	}
 	if len(params.coAddressees) > 0 {
 		renderInput.CoAddressees = params.coAddressees

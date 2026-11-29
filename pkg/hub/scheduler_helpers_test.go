@@ -155,6 +155,22 @@ func (m *mockScheduledEventStore) GetMessage(_ context.Context, id string) (*sto
 	return nil, store.ErrNotFound
 }
 
+func (m *mockScheduledEventStore) ListMessages(_ context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var items []store.Message
+	for _, msg := range m.messages {
+		if filter.RecipientID != "" && msg.RecipientID != filter.RecipientID {
+			continue
+		}
+		items = append(items, *msg)
+	}
+	if opts.Limit > 0 && len(items) > opts.Limit {
+		items = items[:opts.Limit]
+	}
+	return &store.ListResult[store.Message]{Items: items, TotalCount: len(items)}, nil
+}
+
 func (m *mockScheduledEventStore) MarkMessageFailed(_ context.Context, id, reason string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -1609,10 +1609,11 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 	// Render the delivery envelope from the persisted message row and
 	// conversation result. The broker delivers DeliveryText verbatim.
 	msg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-		MessageID:  storeMsg.ID,
-		ConvResult: convResult,
-		Msg:        msg,
-		CreatedAt:  storeMsg.CreatedAt,
+		MessageID:     storeMsg.ID,
+		ConvResult:    convResult,
+		Msg:           msg,
+		CreatedAt:     storeMsg.CreatedAt,
+		FirstDelivery: isFirstDeliveryForAgent(ctx, p.store, agent, storeMsg.ID),
 	})
 
 	// The hub's message record, written before the gate and the dispatch

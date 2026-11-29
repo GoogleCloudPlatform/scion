@@ -23,6 +23,12 @@ import (
 // delimiters when delivering structured messages to agents.
 const DeliveryIntro = "You are receiving a message from the orchestration system (read the scion-messaging skill before replying):"
 
+// FirstDeliveryPreamble is prepended before DeliveryIntro on the first
+// structured message ever delivered to an agent record, stating that the
+// scion-messaging skill is required for operating in this environment and
+// must be read before replying.
+const FirstDeliveryPreamble = "IMPORTANT: This is your first message in this Scion environment. The scion-messaging skill is required for operating here and must be read before replying."
+
 const (
 	beginDelimiter = "---BEGIN SCION MESSAGE---"
 	endDelimiter   = "---END SCION MESSAGE---"

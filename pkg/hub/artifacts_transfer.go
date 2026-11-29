@@ -345,6 +345,10 @@ func (s *Server) dispatchTransferNotice(ctx context.Context, agent *store.Agent,
 	if t, err := time.Parse(time.RFC3339, msg.Timestamp); err == nil {
 		ts = t
 	}
-	msg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{Msg: msg, CreatedAt: ts})
+	msg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
+		Msg:           msg,
+		CreatedAt:     ts,
+		FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, agent, ""),
+	})
 	return dispatchWithBrokerRetry(ctx, s.deliveryMarker(), s.recordLog(), dispatcher, agent, text, false, msg)
 }

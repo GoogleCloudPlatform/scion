@@ -64,7 +64,8 @@ type DeliveryEnvelope struct {
 // DeliveryOptions captures transport-level options that are not part of the
 // message envelope itself (per design section 2.8).
 type DeliveryOptions struct {
-	Plain bool // deliver the message text only, no JSON wrapper
+	Plain         bool // deliver the message text only, no JSON wrapper
+	FirstDelivery bool // prepend the first-delivery scion-messaging preamble
 }
 
 // FormatNewDelivery formats a new-style Message with its Addressees and
@@ -158,6 +159,9 @@ func FormatNewDelivery(
 	jsonBytes := strings.TrimSuffix(buf.String(), "\n")
 
 	intro := messages.DeliveryIntro
+	if opts.FirstDelivery {
+		intro = messages.FirstDeliveryPreamble + "\n\n" + intro
+	}
 	if env.Type == "event" && env.Event != nil {
 		if len(env.Event.TemplatedVars) > 0 {
 			intro += "\n" + templatedVarsIntro

@@ -3697,13 +3697,16 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		// The attachments delivered with this message are planned for the
 		// agent once, before any render (ptone/scion#4596).
 		s.applyAttachmentPlan(ctx, agent, structuredMsg)
+		firstDelivery := false
 		if persistedMsgID != "" {
+			firstDelivery = isFirstDeliveryForAgent(ctx, s.store, agent, storeMsg.ID)
 			structuredMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-				MessageID:  storeMsg.ID,
-				ConvResult: convResult,
-				Msg:        structuredMsg,
-				CreatedAt:  storeMsg.CreatedAt,
-				Plan:       structuredMsg.AttachmentPlan,
+				MessageID:     storeMsg.ID,
+				ConvResult:    convResult,
+				Msg:           structuredMsg,
+				CreatedAt:     storeMsg.CreatedAt,
+				Plan:          structuredMsg.AttachmentPlan,
+				FirstDelivery: firstDelivery,
 			})
 		}
 
@@ -3731,11 +3734,12 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			}, pol)
 			if off.Offloaded {
 				deliverMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-					MessageID:  storeMsg.ID,
-					ConvResult: convResult,
-					Msg:        deliverMsg,
-					CreatedAt:  storeMsg.CreatedAt,
-					Plan:       deliverMsg.AttachmentPlan,
+					MessageID:     storeMsg.ID,
+					ConvResult:    convResult,
+					Msg:           deliverMsg,
+					CreatedAt:     storeMsg.CreatedAt,
+					Plan:          deliverMsg.AttachmentPlan,
+					FirstDelivery: firstDelivery,
 				})
 				dispatchMsg = deliverMsg
 			}
@@ -4317,10 +4321,11 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 			// each naming a different DM conversation.
 			if persisted {
 				agentMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-					MessageID:  storeMsg.ID,
-					ConvResult: convResult,
-					Msg:        &agentMsg,
-					CreatedAt:  storeMsg.CreatedAt,
+					MessageID:     storeMsg.ID,
+					ConvResult:    convResult,
+					Msg:           &agentMsg,
+					CreatedAt:     storeMsg.CreatedAt,
+					FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, agent, storeMsg.ID),
 				})
 			}
 
@@ -4927,10 +4932,11 @@ func (s *Server) broadcastDirect(w http.ResponseWriter, r *http.Request, project
 			renderID = storeMsg.ID
 		}
 		agentMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-			MessageID:  renderID,
-			ConvResult: nil,
-			Msg:        &agentMsg,
-			CreatedAt:  storeMsg.CreatedAt,
+			MessageID:     renderID,
+			ConvResult:    nil,
+			Msg:           &agentMsg,
+			CreatedAt:     storeMsg.CreatedAt,
+			FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, &agent, renderID),
 		})
 
 		// ptone/scion#1839: carry the per-agent persisted message ID
@@ -5276,10 +5282,11 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		// for Phase 9b.
 		if persisted {
 			mentionMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-				MessageID:  storeMsg.ID,
-				ConvResult: nil,
-				Msg:        mentionMsg,
-				CreatedAt:  storeMsg.CreatedAt,
+				MessageID:     storeMsg.ID,
+				ConvResult:    nil,
+				Msg:           mentionMsg,
+				CreatedAt:     storeMsg.CreatedAt,
+				FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, mentionAgent, storeMsg.ID),
 			})
 		}
 

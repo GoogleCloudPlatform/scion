@@ -72,6 +72,13 @@ type RenderDeliveryInput struct {
 	// each entry the recipient's runtime cannot receive gets a
 	// not-delivered line in the body. Withheld entries are not mentioned.
 	Plan []messages.AttachmentPlanEntry
+
+	// FirstDelivery, when true, indicates this is the first message ever
+	// delivered to the recipient agent record. The renderer prepends a
+	// short preamble before DeliveryIntro stating that the scion-messaging
+	// skill is required for operating in this environment and must be read
+	// before replying.
+	FirstDelivery bool
 }
 
 // RenderDeliveryText is the single shared rendering entry point for all hub
@@ -150,7 +157,8 @@ func RenderDeliveryText(in RenderDeliveryInput) string {
 
 	// FormatNewDelivery handles the envelope framing.
 	opts := DeliveryOptions{
-		Plain: in.Msg.Plain,
+		Plain:         in.Msg.Plain,
+		FirstDelivery: in.FirstDelivery,
 	}
 	return FormatNewDelivery(msg, addrs, convInfo, opts, in.IsMention, in.ReplyToID != "")
 }
