@@ -1,0 +1,186 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package c19driver
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
+)
+
+// Frozen Phase 8 L6 profile constants (phase8-testbed-package.md §3.2 rows
+// L6a, L6b, L6c and v2.17 / v2.22 §6.2). All workload-profile gating and
+// deviation disclosure is driven from these definitions in one place so no bar
+// can vacuously PASS on weakened flags.
+const (
+	L6MinAgents                = 50
+	L6MinBaselineSamples       = MinRobustBaselineSamples // 25
+	L6MinControlProbeRate      = DefaultControlProbeRate  // 4.0 Hz
+	L6Phase2MinPTYCount        = 4
+	L6MaxDeliverInterval       = 2 * time.Second
+	L6RequiredExtraSubmits     = 2
+	L6RequiredExtraSubmitDelay = 300 * time.Millisecond
+	L6MinLargeBodyCount        = 10
+	L6MinRPCConcurrency        = conduit.DefaultMaxConcurrentRPCs // 128
+	L6MinSustainedConcShare    = 0.70                             // >= 70% of 100ms steady-state samples >= 116
+	L6MinRemotePeriodicShare   = 0.25                             // >= 25% of periodic deliveries cross a relay hop
+	L6MinRemoteLargeCount      = int64(1)                         // >= 1 512 KiB delivery crosses a relay hop
+)
+
+// L6Profile describes the frozen acceptance workload requirements for a C19 mode.
+type L6Profile struct {
+	Name                     string        `json:"name"`
+	MinAgents                int           `json:"min_agents"`
+	MinBaselineSamples       int           `json:"min_baseline_samples"`
+	MinControlProbeRate      float64       `json:"min_control_probe_rate"`
+	MinPTYCount              int           `json:"min_pty_count,omitempty"`
+	MaxConcurrentRPCsDefault int           `json:"max_concurrent_rpcs_default"`
+	RequireBrokerRPC         bool          `json:"require_broker_rpc,omitempty"`
+	MinRPCConcurrency        int           `json:"min_rpc_concurrency,omitempty"`
+	MinSustainedConcShare    float64       `json:"min_sustained_conc_share,omitempty"`
+	MaxDeliverInterval       time.Duration `json:"max_deliver_interval,omitempty"`
+	RequiredExtraSubmits     int           `json:"required_extra_submits,omitempty"`
+	RequiredExtraSubmitDelay time.Duration `json:"required_extra_submit_delay,omitempty"`
+	MinLargeBodyCount        int           `json:"min_large_body_count,omitempty"`
+	MinRemotePeriodicShare   float64       `json:"min_remote_periodic_share,omitempty"`
+	MinRemoteLargeCount      int64         `json:"min_remote_large_count,omitempty"`
+}
+
+// L6ProfileForMode returns the frozen L6 profile specification for mode.
+func L6ProfileForMode(mode Mode) L6Profile {
+	base := L6Profile{
+		MinAgents:                L6MinAgents,
+		MinBaselineSamples:       L6MinBaselineSamples,
+		MinControlProbeRate:      L6MinControlProbeRate,
+		MaxConcurrentRPCsDefault: conduit.DefaultMaxConcurrentRPCs,
+	}
+	switch mode {
+	case ModePhase2:
+		base.Name = "L6a"
+		base.MinPTYCount = L6Phase2MinPTYCount
+	case ModeBrokerRPC:
+		base.Name = "L6b"
+		base.RequireBrokerRPC = true
+		base.MinRPCConcurrency = L6MinRPCConcurrency
+		base.MinSustainedConcShare = L6MinSustainedConcShare
+	default: // ModeDeliver
+		base.Name = "L6c"
+		base.RequireBrokerRPC = true
+		base.MinRPCConcurrency = L6MinRPCConcurrency
+		base.MinSustainedConcShare = L6MinSustainedConcShare
+		base.MaxDeliverInterval = L6MaxDeliverInterval
+		base.RequiredExtraSubmits = L6RequiredExtraSubmits
+		base.RequiredExtraSubmitDelay = L6RequiredExtraSubmitDelay
+		base.MinLargeBodyCount = L6MinLargeBodyCount
+		base.MinRemotePeriodicShare = L6MinRemotePeriodicShare
+		base.MinRemoteLargeCount = L6MinRemoteLargeCount
+	}
+	return base
+}
+
+// WorkloadParams echoes every workload configuration parameter in the JSON
+// report alongside any deviations from the selected mode's frozen L6 profile.
+type WorkloadParams struct {
+	Profile                    string   `json:"profile"`
+	Agents                     int      `json:"agents"`
+	DurationMS                 int64    `json:"duration_ms"`
+	DeliverIntervalMS          int64    `json:"deliver_interval_ms,omitempty"`
+	ExtraSubmits               int      `json:"extra_submits"`
+	ExtraSubmitDelayMS         int64    `json:"extra_submit_delay_ms"`
+	LargeBodyCount             int      `json:"large_body_count"`
+	LargeBodyPacingMS          int64    `json:"large_body_pacing_ms"`
+	PTYCount                   int      `json:"pty_count"`
+	BaselineSamples            int      `json:"baseline_samples"`
+	ControlProbeRate           float64  `json:"control_probe_rate"`
+	RPCConcurrency             int      `json:"rpc_concurrency"`
+	RPCPacingMS                int64    `json:"rpc_pacing_ms"`
+	BrokerRPCLatencyMS         int64    `json:"broker_rpc_latency_ms"`
+	BrokerRPCCount             int      `json:"broker_rpc_count,omitempty"`
+	EffectiveMaxConcurrentRPCs int      `json:"effective_max_concurrent_rpcs"`
+	BrokerDebounceMS           int64    `json:"broker_debounce_ms,omitempty"`
+	StalledTunnel              bool     `json:"stalled_tunnel"`
+	ProfileDeviations          []string `json:"profile_deviations,omitempty"`
+}
+
+// EvaluateProfileDeviations compares the echoed workload parameters against the
+// frozen L6 profile for mode. It returns the complete ordered list of deviation
+// labels and a map from canonical bar name to the specific deviations that make
+// that bar INCOMPLETE (unless the bar already failed).
+func EvaluateProfileDeviations(mode Mode, w WorkloadParams) (all []string, byBar map[string][]string) {
+	p := L6ProfileForMode(mode)
+	byBar = make(map[string][]string)
+	add := func(label string, bars ...string) {
+		all = append(all, label)
+		for _, b := range bars {
+			byBar[b] = append(byBar[b], label)
+		}
+	}
+
+	if w.Agents < p.MinAgents {
+		bars := []string{BarControlP99Added}
+		switch mode {
+		case ModeBrokerRPC:
+			bars = append(bars, BarBrokerSessionConcurrency)
+		case ModeDeliver:
+			bars = append(bars, BarOfferedLoad, BarDeliverPasteP99, BarSendToReceiptMax, BarCombinedDeliver)
+		}
+		add(fmt.Sprintf("agents=%d<%d", w.Agents, p.MinAgents), bars...)
+	}
+
+	if w.ControlProbeRate > 0 && w.ControlProbeRate < p.MinControlProbeRate {
+		add(fmt.Sprintf("control_probe_rate=%.2f<%.2f", w.ControlProbeRate, p.MinControlProbeRate), BarControlP99Added)
+	}
+
+	if p.MinPTYCount > 0 && w.PTYCount < p.MinPTYCount {
+		add(fmt.Sprintf("pty_count=%d<%d", w.PTYCount, p.MinPTYCount), BarSessionStall, BarControlP99Added)
+	}
+
+	if w.EffectiveMaxConcurrentRPCs != p.MaxConcurrentRPCsDefault {
+		add(fmt.Sprintf("non_default_max_concurrent_rpcs=%d", w.EffectiveMaxConcurrentRPCs), BarHTTP429Count)
+	}
+
+	if p.RequireBrokerRPC {
+		if w.RPCConcurrency < p.MinRPCConcurrency {
+			add(fmt.Sprintf("rpc_concurrency=%d<%d", w.RPCConcurrency, p.MinRPCConcurrency), BarBrokerSessionConcurrency)
+		}
+		if w.BrokerRPCCount > 0 {
+			add(fmt.Sprintf("bounded_broker_rpc_count=%d", w.BrokerRPCCount), BarBrokerSessionConcurrency)
+		}
+	}
+
+	if mode == ModeDeliver {
+		maxIntMS := p.MaxDeliverInterval.Milliseconds()
+		if w.DeliverIntervalMS > maxIntMS {
+			add(fmt.Sprintf("deliver_interval_ms=%d>%d", w.DeliverIntervalMS, maxIntMS),
+				BarOfferedLoad, BarControlP99Added, BarDeliverPasteP99, BarSendToReceiptMax, BarCombinedDeliver)
+		}
+		if w.ExtraSubmits != p.RequiredExtraSubmits {
+			add(fmt.Sprintf("extra_submits=%d!=%d", w.ExtraSubmits, p.RequiredExtraSubmits),
+				BarDeliverPasteP99, BarCombinedDeliver)
+		}
+		reqDelayMS := p.RequiredExtraSubmitDelay.Milliseconds()
+		if w.ExtraSubmitDelayMS != reqDelayMS {
+			add(fmt.Sprintf("extra_submit_delay_ms=%d!=%d", w.ExtraSubmitDelayMS, reqDelayMS),
+				BarDeliverPasteP99, BarCombinedDeliver)
+		}
+		if w.LargeBodyCount < p.MinLargeBodyCount {
+			add(fmt.Sprintf("large_body_count=%d<%d", w.LargeBodyCount, p.MinLargeBodyCount),
+				BarDeliverPasteP99)
+		}
+	}
+
+	return all, byBar
+}

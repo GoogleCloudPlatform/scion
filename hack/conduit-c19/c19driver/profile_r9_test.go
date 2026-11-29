@@ -1,0 +1,498 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package c19driver
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/grant"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport/ws"
+	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
+)
+
+type fakeRelayAdmitter struct{ relayID string }
+
+func (a fakeRelayAdmitter) Admit(_ context.Context, h *conduitv1.Hello) (*conduitv1.Welcome, error) {
+	return &conduitv1.Welcome{
+		SessionId:       "sess-" + h.GetPrincipalId(),
+		RelayInstanceId: a.relayID,
+	}, nil
+}
+
+func (a fakeRelayAdmitter) Refresh(_ context.Context, _ *conduitv1.AuthRefresh) error {
+	return nil
+}
+
+// startFakeRelayServer starts a minimal Conduit WebSocket hub that admits agent
+// sessions with the given relayInstanceID.
+func startFakeRelayServer(t *testing.T, relayInstanceID string) *httptest.Server {
+	t.Helper()
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/conduit" {
+			http.NotFound(w, r)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		tr := ws.New(conn, ws.Options{})
+		s, err := conduit.Accept(r.Context(), tr, conduit.Config{Clock: clock.Real()}, fakeRelayAdmitter{relayID: relayInstanceID})
+		if err != nil {
+			_ = conn.Close()
+			return
+		}
+		<-s.(conduit.LocalSession).Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestWorkloadJSONEchoesAllParameters verifies that every L6 workload parameter
+// is echoed in the JSON report's workload object.
+func TestWorkloadJSONEchoesAllParameters(t *testing.T) {
+	res, opts := healthyDeliverResult()
+	res.LargeBodyPacing = 4 * time.Second
+	res.PTYCount = 8
+	res.BaselineControlSamples = 30
+	res.BrokerRPCPacing = 300 * time.Millisecond
+	res.BrokerRPCLatency = 4500 * time.Millisecond
+	opts.BrokerDebounceMS = 500
+
+	rep := BuildReport(res, opts)
+	require.Equal(t, VerdictPass, rep.Verdict, FormatTable(rep))
+	assert.Empty(t, rep.Workload.ProfileDeviations)
+
+	raw, err := json.Marshal(rep)
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	w, ok := decoded["workload"].(map[string]any)
+	require.True(t, ok, "report must include workload object")
+	for _, key := range []string{
+		"profile", "agents", "duration_ms", "deliver_interval_ms",
+		"extra_submits", "extra_submit_delay_ms", "large_body_count",
+		"large_body_pacing_ms", "pty_count", "baseline_samples",
+		"control_probe_rate", "rpc_concurrency", "rpc_pacing_ms",
+		"broker_rpc_latency_ms", "effective_max_concurrent_rpcs",
+		"broker_debounce_ms", "stalled_tunnel",
+	} {
+		assert.Contains(t, w, key, "workload JSON must echo %q", key)
+	}
+}
+
+// TestProbeAndTunnelNeverFallBackToDrainedAgent verifies the R3 must-defeat
+// case: agents 0 and 1 are both admitted on the drained hub (hub-b), and only
+// agents 0 and 1 expose the tunnel port. The driver must NEVER open the stalled
+// tunnel on a drained agent, must report stalled_tunnel_backpressure as
+// INCOMPLETE with a clear reason, and must probe the same non-drained agent for
+// both baseline and load.
+func TestProbeAndTunnelNeverFallBackToDrainedAgent(t *testing.T) {
+	hubA := startFakeRelayServer(t, "hub-a")
+	hubB := startFakeRelayServer(t, "hub-b")
+
+	targets := []AgentTarget{
+		{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubB.URL},
+		{AgentID: "agent-1", ProjectID: "p1", LaunchID: "l1", Token: "t1", HubURL: hubB.URL},
+		{AgentID: "agent-2", ProjectID: "p1", LaunchID: "l2", Token: "t2", HubURL: hubA.URL},
+		{AgentID: "agent-3", ProjectID: "p1", LaunchID: "l3", Token: "t3", HubURL: hubA.URL},
+	}
+
+	var (
+		mu             sync.Mutex
+		tunnelTriedIDs []string
+		probeIDs       []string
+	)
+
+	res, err := Run(context.Background(), Config{
+		Mode:                   ModePhase2,
+		Agents:                 targets,
+		Duration:               400 * time.Millisecond,
+		BaselineControlSamples: 25,
+		ControlProbeRate:       10,
+		DrainedRelayInstanceID: "hub-b",
+		ControlProbe: func(_ context.Context, agentID string) error {
+			mu.Lock()
+			probeIDs = append(probeIDs, agentID)
+			mu.Unlock()
+			return nil
+		},
+		StalledTunnel: func(_ context.Context, agentID string) (StalledTunnelHandle, error) {
+			mu.Lock()
+			tunnelTriedIDs = append(tunnelTriedIDs, agentID)
+			mu.Unlock()
+			// Only drained agents 0 and 1 have port 8080 exposed; non-drained
+			// agents 2 and 3 refuse the port.
+			if agentID == "agent-0" || agentID == "agent-1" {
+				return StalledTunnelHandle{Close: func() {}}, nil
+			}
+			return StalledTunnelHandle{}, errors.New("port 8080 is not an authorized target")
+		},
+	})
+	require.NoError(t, err)
+
+	assert.NotContains(t, tunnelTriedIDs, "agent-0", "must never try stalled tunnel on drained agent-0")
+	assert.NotContains(t, tunnelTriedIDs, "agent-1", "must never try stalled tunnel on drained agent-1")
+	assert.Equal(t, []string{"agent-2", "agent-3"}, tunnelTriedIDs, "must try non-drained candidates in order")
+	assert.Equal(t, "agent-2", res.ProbeAgentID)
+	assert.Equal(t, "hub-a", res.ProbeAgentRelay)
+	assert.Empty(t, res.StalledTunnelAgentID)
+	assert.Contains(t, res.StalledTunnelSetupErr, "no non-drained agent accepted stalled tunnel")
+
+	require.NotEmpty(t, probeIDs)
+	for _, id := range probeIDs {
+		assert.Equal(t, "agent-2", id, "baseline and load probes must target the exact same non-drained agent")
+	}
+
+	rep := BuildReport(res, EvalOptions{})
+	stalledBar := findBar(t, rep.Bars, BarStalledTunnel)
+	assert.False(t, stalledBar.Evaluated, "stalled_tunnel_backpressure must be INCOMPLETE when no non-drained candidate works")
+	assert.False(t, stalledBar.Pass)
+	assert.Contains(t, stalledBar.Observed, "no non-drained agent accepted stalled tunnel")
+}
+
+// TestTunnelFallbackWithinNonDrainedRealignsBaseline verifies that when
+// candidate 0 (non-drained) lacks the tunnel port and candidate 1 (non-drained)
+// succeeds, baseline is re-run on candidate 1 so baseline, load, and stalled
+// tunnel all target the same non-drained agent.
+func TestTunnelFallbackWithinNonDrainedRealignsBaseline(t *testing.T) {
+	hubA := startFakeRelayServer(t, "hub-a")
+	hubB := startFakeRelayServer(t, "hub-b")
+
+	targets := []AgentTarget{
+		{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubB.URL},
+		{AgentID: "agent-1", ProjectID: "p1", LaunchID: "l1", Token: "t1", HubURL: hubA.URL},
+		{AgentID: "agent-2", ProjectID: "p1", LaunchID: "l2", Token: "t2", HubURL: hubA.URL},
+	}
+
+	var (
+		mu           sync.Mutex
+		loadPhase    atomic.Bool
+		loadProbeIDs []string
+		tunnelOpens  []string
+	)
+
+	res, err := Run(context.Background(), Config{
+		Mode:                   ModePhase2,
+		Agents:                 targets,
+		Duration:               350 * time.Millisecond,
+		BaselineControlSamples: 25,
+		ControlProbeRate:       10,
+		DrainedRelayInstanceID: "hub-b",
+		ControlProbe: func(_ context.Context, agentID string) error {
+			if loadPhase.Load() {
+				mu.Lock()
+				loadProbeIDs = append(loadProbeIDs, agentID)
+				mu.Unlock()
+			}
+			return nil
+		},
+		StalledTunnel: func(_ context.Context, agentID string) (StalledTunnelHandle, error) {
+			mu.Lock()
+			tunnelOpens = append(tunnelOpens, agentID)
+			mu.Unlock()
+			if agentID != "agent-2" {
+				return StalledTunnelHandle{}, errors.New("port 8080 is not an authorized target")
+			}
+			return StalledTunnelHandle{
+				ResumeAndRead: func(context.Context) (int64, error) { return 320 * 1024, nil },
+				Close:         func() { loadPhase.Store(true) },
+			}, nil
+		},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, "agent-2", res.ProbeAgentID)
+	assert.Equal(t, "agent-2", res.StalledTunnelAgentID)
+	assert.Equal(t, "hub-a", res.ProbeAgentRelay)
+	assert.Equal(t, "hub-a", res.StalledTunnelAgentRelay)
+	assert.NotContains(t, tunnelOpens, "agent-0", "drained agent-0 must never be tried")
+	assert.Equal(t, 25, len(res.BaselineControlLatencies), "baseline must be re-run cleanly on agent-2")
+	require.NotEmpty(t, loadProbeIDs)
+	for _, id := range loadProbeIDs {
+		assert.Equal(t, "agent-2", id, "load probes must target the same agent as baseline and stalled tunnel")
+	}
+}
+
+// TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses proves
+// that full-cycle staggering with pacing << latency (4.5:0.3 ratio) sustains
+// >= 70% occupancy at >= 116 in-flight (PASS), whereas the old square-wave
+// ratio (4.5:3.0) cannot hold >= 116 steady and FAILS broker_session_concurrency.
+func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *testing.T) {
+	hubA := startFakeRelayServer(t, "hub-a")
+	targets := []AgentTarget{
+		{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL},
+	}
+
+	runProfile := func(t *testing.T, latency, pacing time.Duration) (*Result, BarResult) {
+		t.Helper()
+		var inFlight, hw atomic.Int64
+		res, err := Run(context.Background(), Config{
+			Mode:                   ModeBrokerRPC,
+			Agents:                 targets,
+			Duration:               2200 * time.Millisecond,
+			BrokerRPCContinuous:    true,
+			BrokerRPCConcurrency:   128,
+			BrokerRPCLatency:       latency,
+			BrokerRPCPacing:        pacing,
+			BrokerSessionHighWater: func() int64 { return hw.Load() },
+			BrokerSessionInFlight:  func() int64 { return inFlight.Load() },
+			BrokerRPC: func(ctx context.Context, _ int) error {
+				cur := inFlight.Add(1)
+				updateHighWater(&hw, cur)
+				defer inFlight.Add(-1)
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(latency):
+					return nil
+				}
+			},
+		})
+		require.NoError(t, err)
+		// Set AgentCount=50 so profile deviation does not mask the concurrency
+		// bar's own PASS/FAIL evaluation.
+		res.AgentCount = L6MinAgents
+		rep := BuildReport(res, EvalOptions{})
+		return res, findBar(t, rep.Bars, BarBrokerSessionConcurrency)
+	}
+
+	// Old README ratio (4500ms latency / 3000ms pacing, scaled 10x faster):
+	// expected steady-state in-flight = 128 * 450/750 = 76.8 < 116 -> FAIL.
+	sqRes, sqBar := runProfile(t, 450*time.Millisecond, 300*time.Millisecond)
+	assert.True(t, sqBar.Evaluated)
+	assert.False(t, sqBar.Pass, "4.5:3.0 ratio must FAIL sustained concurrency bar (hw=%d, at_target=%d/%d)",
+		sqRes.MaxConcurrentBrokerSessionRPCs, sqRes.BrokerSessionConcAtTarget, sqRes.BrokerSessionConcSamples)
+
+	// New README ratio (4500ms latency / 300ms pacing, scaled 10x faster):
+	// expected steady-state in-flight = 128 * 450/480 = 120 >= 116 -> PASS.
+	okRes, okBar := runProfile(t, 450*time.Millisecond, 30*time.Millisecond)
+	assert.True(t, okBar.Evaluated)
+	assert.True(t, okBar.Pass, "4.5:0.3 ratio must PASS sustained concurrency bar (hw=%d, at_target=%d/%d, p10=%d, p50=%d)",
+		okRes.MaxConcurrentBrokerSessionRPCs, okRes.BrokerSessionConcAtTarget, okRes.BrokerSessionConcSamples,
+		okRes.BrokerSessionConcP10, okRes.BrokerSessionConcP50)
+}
+
+type admittedAgentSess struct {
+	ls        conduit.LocalSession
+	sessionID string
+	inc       string
+}
+
+type captureAdmitter struct {
+	relayID string
+	onAdmit func(principalID, sessionID, inc string)
+}
+
+func (a captureAdmitter) Admit(_ context.Context, h *conduitv1.Hello) (*conduitv1.Welcome, error) {
+	sid := "sess-" + h.GetPrincipalId()
+	inc := h.GetCapabilities().GetEndpointIncarnation()
+	if inc == "" {
+		inc = "l0"
+	}
+	if a.onAdmit != nil {
+		a.onAdmit(h.GetPrincipalId(), sid, inc)
+	}
+	return &conduitv1.Welcome{
+		SessionId:           sid,
+		RelayInstanceId:     a.relayID,
+		ConnectionEpoch:     1,
+		EndpointIncarnation: inc,
+	}, nil
+}
+
+func (a captureAdmitter) Refresh(_ context.Context, _ *conduitv1.AuthRefresh) error { return nil }
+
+// startFakeRelayWithTunnel starts a fake Conduit relay with a real Ed25519
+// grant key so tests can open authorized TCP tunnel streams into the agent's
+// DialLocal bulk producer.
+func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.Server, func(agentID string) (conduit.Stream, conduit.LocalSession, error)) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer := grant.Signer{KeyID: "k-test", Key: priv}
+	pubKey := grant.PublicKey{KeyID: "k-test", Key: pub}
+
+	var (
+		mu       sync.Mutex
+		sessions = make(map[string]admittedAgentSess)
+	)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/conduit/grant-keys":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": grant.ToWire([]grant.PublicKey{pubKey})})
+			return
+		case "/api/v1/conduit":
+			conn, uerr := upgrader.Upgrade(w, r, nil)
+			if uerr != nil {
+				return
+			}
+			tr := ws.New(conn, ws.Options{})
+			var principalID, sid, inc string
+			s, aerr := conduit.Accept(r.Context(), tr, conduit.Config{Clock: clock.Real()}, captureAdmitter{
+				relayID: relayInstanceID,
+				onAdmit: func(id, sID, incarnation string) {
+					principalID, sid, inc = id, sID, incarnation
+				},
+			})
+			if aerr != nil {
+				_ = conn.Close()
+				return
+			}
+			ls := s.(conduit.LocalSession)
+			mu.Lock()
+			sessions[principalID] = admittedAgentSess{ls: ls, sessionID: sid, inc: inc}
+			mu.Unlock()
+			<-ls.Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	openTCP := func(agentID string) (conduit.Stream, conduit.LocalSession, error) {
+		mu.Lock()
+		as, ok := sessions[agentID]
+		mu.Unlock()
+		if !ok {
+			return nil, nil, errors.New("agent session not admitted")
+		}
+		params := map[string]string{grant.ParamHost: "127.0.0.1", grant.ParamPort: "8080"}
+		now := time.Now().Truncate(time.Second)
+		tok, merr := grant.Mint(&signer, grant.Claims{
+			Issuer:    "scion-hub",
+			Subject:   "user:u1",
+			ProjectID: "p1",
+			Target: grant.Target{
+				Kind:                grant.TargetKindAgent,
+				ID:                  agentID,
+				EndpointIncarnation: as.inc,
+				SessionID:           as.sessionID,
+				ConnectionEpoch:     1,
+			},
+			Stream:    grant.StreamHeader{Kind: grant.StreamKindTCP, Params: params},
+			NotBefore: now,
+			Expiry:    now.Add(50 * time.Second),
+		})
+		if merr != nil {
+			return nil, nil, merr
+		}
+		st, serr := as.ls.OpenStream(context.Background(), &conduitv1.StreamOpen{
+			Kind:   conduitv1.StreamKind_STREAM_KIND_TCP,
+			Params: params,
+			Grant:  tok,
+		})
+		return st, as.ls, serr
+	}
+	return srv, openTCP
+}
+
+// TestStalledTunnel_MidRunDeathAndNoResumeKilled exercises the real DialLocal
+// bulk producer and load-end ResumeAndRead liveness check inside c19driver.Run:
+//   - Subtest 1 (kills mR1a): closing the real tunnel stream mid-run causes the
+//     DialLocal producer to exit early, recording StalledTunnelLostAt and
+//     failing stalled_tunnel_backpressure.
+//   - Subtest 2 (kills mR1b): if ResumeAndRead does not drain bytes / unblock
+//     the producer at load end, StalledTunnelLiveAtEnd is false and
+//     stalled_tunnel_backpressure FAILS.
+func TestStalledTunnel_MidRunDeathAndNoResumeKilled(t *testing.T) {
+	t.Run("midrun_stream_close_sets_lost_at_and_fails", func(t *testing.T) {
+		srv, openTCP := startFakeRelayWithTunnel(t, "hub-a")
+		targets := []AgentTarget{
+			{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: srv.URL},
+		}
+		var openedStream conduit.Stream
+		res, err := Run(context.Background(), Config{
+			Mode:                     ModePhase2,
+			Agents:                   targets,
+			Duration:                 600 * time.Millisecond,
+			MemorySampleInterval:     100 * time.Millisecond,
+			MemorySampler:            func(context.Context) (MemorySample, error) { return MemorySample{Bytes: 1024, Source: "test"}, nil },
+			EnableBulkTunnelOnAgent0: true,
+			StalledTunnel: func(_ context.Context, agentID string) (StalledTunnelHandle, error) {
+				st, ls, oerr := openTCP(agentID)
+				require.NoError(t, oerr)
+				openedStream = st
+				// Tear down the session 800ms after open (300ms into the 600ms
+				// load window, after the 500ms initial backpressure settle completes).
+				go func() {
+					time.Sleep(800 * time.Millisecond)
+					_ = ls.Close()
+				}()
+				return StalledTunnelHandle{
+					// Return synthetic positive bytes so ONLY StalledTunnelLostAt
+					// can catch the mid-run death (directly kills mR1a).
+					ResumeAndRead: func(context.Context) (int64, error) { return 320 * 1024, nil },
+					Close:         func() { _ = openedStream.Close() },
+				}, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.False(t, res.StalledTunnelLostAt.IsZero(), "mid-run stream close must record StalledTunnelLostAt")
+		rep := BuildReport(res, EvalOptions{})
+		bar := findBar(t, rep.Bars, BarStalledTunnel)
+		assert.True(t, bar.Evaluated)
+		assert.False(t, bar.Pass, "mid-run stalled tunnel death must FAIL:\n%s", FormatTable(rep))
+	})
+
+	t.Run("no_resume_at_load_end_sets_live_false_and_fails", func(t *testing.T) {
+		srv, openTCP := startFakeRelayWithTunnel(t, "hub-a")
+		targets := []AgentTarget{
+			{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: srv.URL},
+		}
+		res, err := Run(context.Background(), Config{
+			Mode:                     ModePhase2,
+			Agents:                   targets,
+			Duration:                 300 * time.Millisecond,
+			EnableBulkTunnelOnAgent0: true,
+			StalledTunnel: func(_ context.Context, agentID string) (StalledTunnelHandle, error) {
+				st, _, oerr := openTCP(agentID)
+				require.NoError(t, oerr)
+				return StalledTunnelHandle{
+					// Do not read any bytes from st: producer stays blocked and
+					// readBytes == 0, so LiveAtEnd MUST be false (kills mR1b).
+					ResumeAndRead: func(context.Context) (int64, error) { return 0, nil },
+					Close:         func() { _ = st.Close() },
+				}, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.True(t, res.StalledTunnelLivenessChecked)
+		assert.False(t, res.StalledTunnelLiveAtEnd, "stalled tunnel that does not resume must have LiveAtEnd=false")
+		rep := BuildReport(res, EvalOptions{})
+		bar := findBar(t, rep.Bars, BarStalledTunnel)
+		assert.True(t, bar.Evaluated)
+		assert.False(t, bar.Pass, "stalled tunnel failing load-end resume must FAIL:\n%s", FormatTable(rep))
+	})
+}

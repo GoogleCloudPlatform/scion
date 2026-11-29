@@ -596,7 +596,7 @@ func TestCLI_Plumbing_BrokerRPCConcurrency(t *testing.T) {
 		"--baseline-samples=25",
 		"--control-probe-rate=10",
 		"--stalled-tunnel=false",
-		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams",
+		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams,control_p99_added,broker_session_concurrency",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)
 
@@ -604,9 +604,12 @@ func TestCLI_Plumbing_BrokerRPCConcurrency(t *testing.T) {
 	rep, err := run(context.Background(), cfg, &stdout, &stderr)
 	require.NoError(t, err)
 	assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "table:\n%s", stdout.String())
+	assert.Contains(t, rep.Workload.ProfileDeviations, "agents=4<50")
 	const minExpected int64 = 116 // ceil(0.9 * 128)
 	assert.GreaterOrEqual(t, rep.Counts.MaxConcurrentBrokerSessionRPCs, minExpected,
 		"broker-side session high-water must reach >= 0.9x default 128 (%d), got %d", minExpected, rep.Counts.MaxConcurrentBrokerSessionRPCs)
+	assert.GreaterOrEqual(t, rep.Counts.BrokerSessionConcSustainedShare, c19driver.L6MinSustainedConcShare,
+		"sustained concurrency share must reach >= 70%%")
 	assert.Greater(t, rep.Counts.BrokerRPCSucceeded, int64(wantConc))
 	assert.Equal(t, int64(0), rep.Counts.BrokerRPCErrors)
 	assert.Equal(t, int64(0), rep.Counts.Total429s)
@@ -706,7 +709,7 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-deadline-tolerance=500ms",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams",
+			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams,control_p99_added,session_stall",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -752,7 +755,7 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-deadline=5s",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams",
+			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams,control_p99_added,session_stall",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -783,7 +786,7 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-deadline=5s",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams",
+			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams,control_p99_added,session_stall",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -994,7 +997,7 @@ func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
 			"--drain-deadline-tolerance=1500ms",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams",
+			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams,control_p99_added,session_stall",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -1175,9 +1178,10 @@ func TestR3_OpenLoopOfferedLoadWith2sDebounce(t *testing.T) {
 	assert.Equal(t, res.DeliverPeriodicAttempts, res.DeliverSucceeded, "all scheduled deliveries must complete")
 
 	rep := c19driver.BuildReport(res, c19driver.EvalOptions{})
+	assert.Contains(t, rep.Workload.ProfileDeviations, "agents=2<50")
 	for _, bar := range rep.Bars {
 		if bar.Name == c19driver.BarOfferedLoad {
-			assert.True(t, bar.Pass, "offered_load bar must PASS at 2s debounce:\n%s", c19driver.FormatTable(rep))
+			assert.Contains(t, bar.Observed, "100% of 6", "open-loop schedule must reach 100%% of 6 at 2s debounce:\n%s", c19driver.FormatTable(rep))
 		}
 	}
 }

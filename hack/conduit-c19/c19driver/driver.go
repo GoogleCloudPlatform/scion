@@ -50,6 +50,11 @@ const (
 // DefaultControlProbeRate is the default under-load control probe frequency (Hz).
 const DefaultControlProbeRate = 4.0
 
+// brokerDrainOnEndGap bounds the brief interval between a server-side hub drain
+// trigger and the broker client's OnEnd GoAway callback when the broker sits on
+// the drained relay.
+const brokerDrainOnEndGap = 8 * time.Second
+
 // Mode selects which Criterion 19 traffic mix to execute.
 type Mode string
 
@@ -186,9 +191,17 @@ type Config struct {
 	// BrokerRPCPacing optionally sleeps for this duration between successive
 	// BrokerRPC calls within each worker (0 = no sleep).
 	BrokerRPCPacing time.Duration
+	// BrokerRPCLatency records the configured broker RPC handler latency so
+	// worker phases can be staggered evenly across one full cycle
+	// (BrokerRPCLatency + BrokerRPCPacing) and echoed in the report.
+	BrokerRPCLatency time.Duration
 	// BrokerMaxConcurrentRPCs records the effective MaxConcurrentRPCs on the
 	// broker conduit session (0 = default 128) for the broker_session_concurrency bar.
 	BrokerMaxConcurrentRPCs int
+	// ExtraSubmits and ExtraSubmitDelay record the configured deliver-message
+	// submit settings (shipped default: 2, 300ms) for L6c profile enforcement.
+	ExtraSubmits     int
+	ExtraSubmitDelay time.Duration
 	// ControlConcurrency is the number of concurrent workers for RotateToken
 	// during load (default 1).
 	ControlConcurrency int
@@ -249,6 +262,10 @@ type Config struct {
 	// BrokerSessionHighWater optionally returns the broker-side inbound
 	// conduit RPC in-flight high-water mark observed inside the broker handler.
 	BrokerSessionHighWater func() int64
+	// BrokerSessionInFlight optionally returns the current broker-side inbound
+	// conduit RPC in-flight count, sampled every 100ms during steady-state load
+	// to verify sustained concurrency rather than transient peaks.
+	BrokerSessionInFlight func() int64
 	// BrokerSessionStats optionally returns the broker Conduit session's current
 	// Welcome.relay_instance_id, the chronological list of admitted relay IDs,
 	// and the count of broker Conduit session reconnections. Used to attribute
@@ -385,6 +402,15 @@ type Result struct {
 	DeliverInterval                time.Duration
 	AgentCount                     int
 	ExpectedLargeBodyCount         int
+	LargeBodyPacing                time.Duration
+	ExtraSubmits                   int
+	ExtraSubmitDelay               time.Duration
+	PTYCount                       int
+	BaselineControlSamples         int
+	ControlProbeRate               float64
+	BrokerRPCCount                 int
+	BrokerRPCPacing                time.Duration
+	BrokerRPCLatency               time.Duration
 	ExpectedRotateTokenCount       int
 	ExpectedBrokerRPCConcurrency   int
 	EffectiveMaxConcurrentRPCs     int
@@ -393,6 +419,10 @@ type Result struct {
 	DeliverPeriodicAttempts        int64
 	DeliverSucceeded               int64
 	DeliverNonDelivered            int64
+	DeliveriesRemote               int64
+	DeliveriesLocal                int64
+	LargeDeliveriesRemote          int64
+	LargeDeliveriesLocal           int64
 	Deliver429s                    int64
 	FlusherDeliver429s             int64
 	FlusherDeliver503s             int64
@@ -419,6 +449,11 @@ type Result struct {
 	Total429s                      int64
 	MaxConcurrentBrokerRPCs        int64
 	MaxConcurrentBrokerSessionRPCs int64
+	BrokerSessionConcSamples       int
+	BrokerSessionConcAtTarget      int
+	BrokerSessionConcRelocSkipped  int
+	BrokerSessionConcP10           int64
+	BrokerSessionConcP50           int64
 	MaxConcurrentControls          int64
 	PTYEchoSucceeded               int64
 	PTYEchoErrors                  int64
@@ -444,6 +479,12 @@ type Result struct {
 	PostDrainReplacementWork       int64
 	SessionReconnections           int64
 	StalledTunnelEnabled           bool
+	StalledTunnelAgentID           string
+	StalledTunnelAgentRelay        string
+	StalledTunnelSetupErr          string
+	ProbeAgentID                   string
+	ProbeAgentRelay                string
+	ProbeAgentSelectionErr         string
 	StalledBulkBytesAtStart        int64
 	StalledBulkBytesWritten        int64
 	StalledTunnelLostAt            time.Time
@@ -514,24 +555,24 @@ func ShouldExcuseBrokerRelocationError(inRelocWindow bool, err error) bool {
 
 // ShouldExcuseServingNodeError implements the unified drain-window excusal rule
 // across probe, PTY, /logs, and deliver paths:
-//  1. Must be inside [DrainTriggeredAt, DrainTriggeredAt + DrainDeadline].
-//  2. When err carries an HTTPStatusError with Upstream (from X-Cdt-Upstream),
-//     excuse IFF Upstream == drainedUpstream (surviving upstreams are NEVER excused).
-//  3. Otherwise (no serving-node header, e.g. post-upgrade WS drop), fall back
-//     to agentRelayID == drainedRelayID.
+//  1. Must be inside [DrainTriggeredAt, DrainTriggeredAt + DrainDeadline + Tolerance].
+//  2. When err carries an HTTPStatusError with Upstream (from X-Cdt-Upstream):
+//     - excuse if Upstream == drainedUpstream;
+//     - excuse if Status == 503 and agentRelayID == drainedRelayID (brief reconnect gap);
+//     - all other surviving-node errors (500, 502, 409, 429, etc.) are NEVER excused.
+//  3. When err carries an HTTPStatusError without Upstream: excuse ONLY if
+//     Status == 503 and agentRelayID == drainedRelayID (never 500, 409, 429).
+//  4. Otherwise (transport error / post-upgrade WS drop), excuse if
+//     agentRelayID == drainedRelayID.
 func ShouldExcuseServingNodeError(inDrainWindow bool, err error, agentRelayID, drainedRelayID, drainedUpstream string) bool {
 	if !inDrainWindow {
 		return false
 	}
 	var se *HTTPStatusError
-	if errors.As(err, &se) && se.Upstream != "" {
-		if drainedUpstream != "" && se.Upstream == drainedUpstream {
+	if errors.As(err, &se) {
+		if se.Upstream != "" && drainedUpstream != "" && se.Upstream == drainedUpstream {
 			return true
 		}
-		// If a surviving upstream returns 503 while the target agent's session
-		// is still moving off drainedRelayID, that 503 is the expected
-		// reconnect gap for the drained-relay agent. Non-503 errors (500, 502,
-		// 429, etc.) and errors for agents on surviving relays are NEVER excused.
 		if se.Status == http.StatusServiceUnavailable && drainedRelayID != "" && agentRelayID == drainedRelayID {
 			return true
 		}
@@ -648,6 +689,15 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			Duration:                     cfg.Duration,
 			DeliverInterval:              cfg.DeliverInterval,
 			ExpectedLargeBodyCount:       cfg.LargeBodyCount,
+			LargeBodyPacing:              cfg.LargeBodyPacing,
+			ExtraSubmits:                 cfg.ExtraSubmits,
+			ExtraSubmitDelay:             cfg.ExtraSubmitDelay,
+			PTYCount:                     cfg.PTYCount,
+			BaselineControlSamples:       cfg.BaselineControlSamples,
+			ControlProbeRate:             cfg.ControlProbeRate,
+			BrokerRPCCount:               cfg.BrokerRPCCount,
+			BrokerRPCPacing:              cfg.BrokerRPCPacing,
+			BrokerRPCLatency:             cfg.BrokerRPCLatency,
 			ExpectedRotateTokenCount:     cfg.RotateTokenCount,
 			ExpectedBrokerRPCConcurrency: cfg.BrokerRPCConcurrency,
 			EffectiveMaxConcurrentRPCs:   effMaxConc,
@@ -729,15 +779,37 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				if clamped {
 					clampedDelays.Add(1)
 				}
+				var brokerRelay string
+				if cfg.BrokerSessionStats != nil {
+					brokerRelay, _, _ = cfg.BrokerSessionStats()
+				}
 				mu.Lock()
+				agentRelay := agentRelayIDs[agentIdx]
 				res.DeliverPasteLatencies = append(res.DeliverPasteLatencies, dt.PasteDuration)
-				if dt.TextBytes >= LargeBodyMinBytes {
+				isLarge := dt.TextBytes >= LargeBodyMinBytes
+				if isLarge {
 					res.LargePasteLatencies = append(res.LargePasteLatencies, dt.PasteDuration)
 					if res.LargeBodyMinBytesObserved == 0 || dt.TextBytes < res.LargeBodyMinBytesObserved {
 						res.LargeBodyMinBytesObserved = dt.TextBytes
 					}
 					if dt.TextBytes > res.LargeBodyMaxBytesObserved {
 						res.LargeBodyMaxBytesObserved = dt.TextBytes
+					}
+				}
+				if agentRelay != "" && brokerRelay != "" {
+					isRemote := agentRelay != brokerRelay
+					if isLarge {
+						if isRemote {
+							res.LargeDeliveriesRemote++
+						} else {
+							res.LargeDeliveriesLocal++
+						}
+					} else {
+						if isRemote {
+							res.DeliveriesRemote++
+						} else {
+							res.DeliveriesLocal++
+						}
 					}
 				}
 				if hasDelay {
@@ -748,7 +820,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				mu.Unlock()
 			},
 		}
-		if i < 6 && cfg.EnableBulkTunnelOnAgent0 {
+		if cfg.EnableBulkTunnelOnAgent0 {
 			opt.DialLocal = func(_ context.Context, _, _ string) (net.Conn, error) {
 				serverConn, clientConn := net.Pipe()
 				go func() {
@@ -797,29 +869,38 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}()
 	res.AgentCount = len(agents)
 
-	// Pick the agent for the stalled bulk tunnel and agent-session control probe:
-	// default agent 0, preferring the first agent in [0..min(6,N)) whose session
-	// is not on DrainedRelayInstanceID (falls back to agent 0 if tunnel open fails).
-	probeAgentIdx := 0
-	if cfg.DrainedRelayInstanceID != "" && len(cfg.Agents) > 1 {
-		limit := min(6, len(cfg.Agents))
-		mu.Lock()
-		for cand := 0; cand < limit; cand++ {
-			if r := agentRelayIDs[cand]; r != "" && r != cfg.DrainedRelayInstanceID {
-				probeAgentIdx = cand
-				break
+	// Pick candidate agents for the stalled bulk tunnel and agent-session
+	// control probe. When DrainedRelayInstanceID is set, ONLY non-drained
+	// agents are eligible; we never fall back onto a draining relay.
+	var candidates []int
+	mu.Lock()
+	for i := range cfg.Agents {
+		if cfg.DrainedRelayInstanceID != "" {
+			if r := agentRelayIDs[i]; r == "" || r == cfg.DrainedRelayInstanceID {
+				continue
 			}
 		}
-		mu.Unlock()
+		candidates = append(candidates, i)
+	}
+	mu.Unlock()
+
+	probeAgentIdx := -1
+	if len(candidates) > 0 {
+		probeAgentIdx = candidates[0]
+	} else {
+		res.ProbeAgentSelectionErr = fmt.Sprintf("no non-drained candidate agent available (all %d agents on drained relay %q)", len(cfg.Agents), cfg.DrainedRelayInstanceID)
+		if cfg.StalledTunnel != nil {
+			res.StalledTunnelSetupErr = res.ProbeAgentSelectionErr
+		}
 	}
 
-	// Baseline control-plane latency phase (before stalled tunnel and load).
-	// Uses only cfg.ControlProbe (never RotateToken or BrokerRPC) so baseline
-	// measures the agent's conduit session without side effects or churn overlap.
-	// Warmup probes discard initial TCP/TLS setup latency so baseline p99 is not
-	// biased high.
-	if cfg.ControlProbe != nil && cfg.BaselineControlSamples > 0 {
-		probeAgentID := cfg.Agents[probeAgentIdx].AgentID
+	runBaselineProbes := func(idx int) {
+		if cfg.ControlProbe == nil || cfg.BaselineControlSamples <= 0 || idx < 0 {
+			return
+		}
+		res.BaselineControlLatencies = nil
+		baselineControlErr.Store(0)
+		probeAgentID := cfg.Agents[idx].AgentID
 		for i := 0; i < warmupSamples; i++ {
 			callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			_ = cfg.ControlProbe(callCtx, probeAgentID)
@@ -843,6 +924,13 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			res.BaselineControlLatencies = append(res.BaselineControlLatencies, elapsed)
 		}
 	}
+
+	// Baseline control-plane latency phase (before stalled tunnel and load).
+	// Uses only cfg.ControlProbe (never RotateToken or BrokerRPC) so baseline
+	// measures the agent's conduit session without side effects or churn overlap.
+	// Warmup probes discard initial TCP/TLS setup latency so baseline p99 is not
+	// biased high.
+	runBaselineProbes(probeAgentIdx)
 
 	recordErr := func(e error) {
 		if e == nil {
@@ -899,70 +987,125 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 
 	// Open the stalled bulk tunnel stream before the load window starts so its
 	// receive window fills and backpressures before any workload begins.
+	// Only non-drained candidates are tried in order. If a later candidate
+	// succeeds (selectedIdx != probeAgentIdx), we close the probe tunnel,
+	// re-run baseline probes on selectedIdx (unloaded), and re-open the tunnel
+	// on selectedIdx so baseline and load always probe the exact same agent.
+	// If no non-drained candidate accepts the tunnel, we record
+	// StalledTunnelSetupErr so stalled_tunnel_backpressure reports INCOMPLETE
+	// rather than silently falling back onto a draining hub.
 	var stalledAtStart int64
 	var stalledHandle StalledTunnelHandle
 	var hasStalledHandle bool
-	if cfg.StalledTunnel != nil {
-		h, err := cfg.StalledTunnel(ctx, cfg.Agents[probeAgentIdx].AgentID)
-		if err != nil && probeAgentIdx != 0 {
-			// Fallback to agent 0 if agent 1 did not expose the tunnel port.
-			probeAgentIdx = 0
-			h, err = cfg.StalledTunnel(ctx, cfg.Agents[0].AgentID)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("c19driver: open stalled tunnel: %w", err)
-		}
-		stalledHandle = h
-		hasStalledHandle = true
-		if stalledHandle.Close != nil {
-			defer func() {
-				loadFinished.Store(true)
-				stalledHandle.Close()
-			}()
-		}
-
-		if cfg.EnableBulkTunnelOnAgent0 {
-			deadline := time.Now().Add(10 * time.Second)
-			for bulkWritten.Load() < conduit.DefaultStreamWindow {
-				if time.Now().After(deadline) {
-					return nil, fmt.Errorf("c19driver: stalled tunnel only wrote %d bytes (< %d)", bulkWritten.Load(), conduit.DefaultStreamWindow)
-				}
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-time.After(15 * time.Millisecond):
-				}
+	if cfg.StalledTunnel != nil && len(candidates) > 0 {
+		var (
+			selectedIdx = -1
+			lastErr     error
+		)
+		tryDeadline := time.Now().Add(20 * time.Second)
+		tried := 0
+		for _, cand := range candidates {
+			if tried > 0 && time.Now().After(tryDeadline) {
+				break
 			}
-			// Wait until the bulk producer is actually backpressured (5
-			// consecutive 100ms quiet windows = 500ms with zero byte progress)
-			// so staged window fills under CPU load do not trigger mid-fill.
-			stallDeadline := time.Now().Add(20 * time.Second)
-			const requiredQuietWindows = 5
-			quietCount := 0
-			lastBytes := bulkWritten.Load()
-			for {
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-time.After(100 * time.Millisecond):
+			tried++
+			h, herr := cfg.StalledTunnel(ctx, cfg.Agents[cand].AgentID)
+			if herr != nil {
+				lastErr = herr
+				continue
+			}
+			selectedIdx = cand
+			stalledHandle = h
+			break
+		}
+		if selectedIdx < 0 {
+			res.StalledTunnelSetupErr = fmt.Sprintf("no non-drained agent accepted stalled tunnel (tried %d/%d non-drained candidates; last error: %v)", tried, len(candidates), lastErr)
+		} else {
+			if selectedIdx != probeAgentIdx {
+				// Re-align baseline onto the selected non-drained agent without
+				// the stalled tunnel open, then re-open the stalled tunnel.
+				if stalledHandle.Close != nil {
+					loadFinished.Store(true)
+					stalledHandle.Close()
+					loadFinished.Store(false)
 				}
-				nowBytes := bulkWritten.Load()
-				if nowBytes == lastBytes {
-					quietCount++
-					if quietCount >= requiredQuietWindows {
+				bulkWritten.Store(0)
+				bulkProducerLostAtNS.Store(0)
+				bulkProducerLostInDrain.Store(false)
+				probeAgentIdx = selectedIdx
+				runBaselineProbes(probeAgentIdx)
+				h, herr := cfg.StalledTunnel(ctx, cfg.Agents[selectedIdx].AgentID)
+				if herr != nil {
+					res.StalledTunnelSetupErr = fmt.Sprintf("re-open stalled tunnel on agent %s after baseline alignment: %v", cfg.Agents[selectedIdx].AgentID, herr)
+				} else {
+					stalledHandle = h
+					hasStalledHandle = true
+				}
+			} else {
+				hasStalledHandle = true
+			}
+		}
+		if hasStalledHandle {
+			res.StalledTunnelAgentID = cfg.Agents[selectedIdx].AgentID
+			mu.Lock()
+			res.StalledTunnelAgentRelay = agentRelayIDs[selectedIdx]
+			mu.Unlock()
+			if stalledHandle.Close != nil {
+				defer func() {
+					loadFinished.Store(true)
+					stalledHandle.Close()
+				}()
+			}
+
+			if cfg.EnableBulkTunnelOnAgent0 {
+				deadline := time.Now().Add(10 * time.Second)
+				for bulkWritten.Load() < conduit.DefaultStreamWindow {
+					if time.Now().After(deadline) {
+						return nil, fmt.Errorf("c19driver: stalled tunnel only wrote %d bytes (< %d)", bulkWritten.Load(), conduit.DefaultStreamWindow)
+					}
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(15 * time.Millisecond):
+					}
+				}
+				// Wait until the bulk producer is actually backpressured (5
+				// consecutive 100ms quiet windows = 500ms with zero byte progress)
+				// so staged window fills under CPU load do not trigger mid-fill.
+				stallDeadline := time.Now().Add(20 * time.Second)
+				const requiredQuietWindows = 5
+				quietCount := 0
+				lastBytes := bulkWritten.Load()
+				for {
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(100 * time.Millisecond):
+					}
+					nowBytes := bulkWritten.Load()
+					if nowBytes == lastBytes {
+						quietCount++
+						if quietCount >= requiredQuietWindows {
+							stalledAtStart = nowBytes
+							break
+						}
+					} else {
+						quietCount = 0
+						lastBytes = nowBytes
+					}
+					if time.Now().After(stallDeadline) {
 						stalledAtStart = nowBytes
 						break
 					}
-				} else {
-					quietCount = 0
-					lastBytes = nowBytes
-				}
-				if time.Now().After(stallDeadline) {
-					stalledAtStart = nowBytes
-					break
 				}
 			}
 		}
+	}
+	if probeAgentIdx >= 0 {
+		res.ProbeAgentID = cfg.Agents[probeAgentIdx].AgentID
+		mu.Lock()
+		res.ProbeAgentRelay = agentRelayIDs[probeAgentIdx]
+		mu.Unlock()
 	}
 	res.StalledTunnelEnabled = cfg.StalledTunnel != nil
 	res.StalledBulkBytesAtStart = stalledAtStart
@@ -1163,7 +1306,11 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 							deliver429.Add(1)
 						}
 						if err != nil || status != http.StatusOK {
-							if shouldExcuseErr(idx, err) {
+							checkErr := err
+							if checkErr == nil {
+								checkErr = &HTTPStatusError{Status: status}
+							}
+							if shouldExcuseErr(idx, checkErr) {
 								drainExcusedDeliverErr.Add(1)
 								return
 							}
@@ -1219,7 +1366,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					if loadCtx.Err() != nil {
 						return
 					}
-					targetIdx := idx % len(cfg.Agents)
+					targetIdx := (idx * len(cfg.Agents) / max(1, cfg.LargeBodyCount)) % len(cfg.Agents)
 					target := cfg.Agents[targetIdx]
 					callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 					start := time.Now()
@@ -1299,7 +1446,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 
 	// 3b. Fixed-rate under-load control probe loop on probeAgentIdx (shares its
 	//     conduit session with the stalled tunnel, off the broker-RPC churn path).
-	if cfg.ControlProbe != nil && cfg.BaselineControlSamples > 0 {
+	if cfg.ControlProbe != nil && cfg.BaselineControlSamples > 0 && probeAgentIdx >= 0 {
 		probeAgentID := cfg.Agents[probeAgentIdx].AgentID
 		probeInterval := time.Duration(float64(time.Second) / cfg.ControlProbeRate)
 		if probeInterval < 10*time.Millisecond {
@@ -1349,19 +1496,63 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	// 4. Concurrent broker RPC churn (list/status/logs) over the broker's
-	//    conduit session with configurable concurrency and smooth pacing.
+	//    conduit session with full-cycle worker phase staggering and 100ms
+	//    steady-state concurrency sampling.
+	var (
+		brokerConcSamples      []int64
+		brokerConcRelocSkipped int
+	)
 	if runBrokerRPC {
 		workers := cfg.BrokerRPCConcurrency
 		if cfg.BrokerRPCCount > 0 && workers > cfg.BrokerRPCCount {
 			workers = cfg.BrokerRPCCount
+		}
+		cycle := cfg.BrokerRPCLatency + cfg.BrokerRPCPacing
+		if cycle <= 0 {
+			cycle = cfg.BrokerRPCPacing
+		}
+		if cfg.BrokerSessionInFlight != nil {
+			rampUp := min(cycle, cfg.Duration/2)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if rampUp > 0 {
+					select {
+					case <-loadCtx.Done():
+						return
+					case <-time.After(rampUp):
+					}
+				}
+				tick := time.NewTicker(100 * time.Millisecond)
+				defer tick.Stop()
+				for {
+					select {
+					case <-loadCtx.Done():
+						return
+					case <-tick.C:
+						if cfg.BrokerRelocationState != nil {
+							if inReloc, _, _ := cfg.BrokerRelocationState(); inReloc {
+								mu.Lock()
+								brokerConcRelocSkipped++
+								mu.Unlock()
+								continue
+							}
+						}
+						cur := cfg.BrokerSessionInFlight()
+						mu.Lock()
+						brokerConcSamples = append(brokerConcSamples, cur)
+						mu.Unlock()
+					}
+				}
+			}()
 		}
 		var brokerSeq atomic.Int64
 		for w := 0; w < workers; w++ {
 			wg.Add(1)
 			go func(workerID int) {
 				defer wg.Done()
-				if cfg.BrokerRPCPacing > 0 && workers > 1 {
-					stagger := time.Duration(workerID) * cfg.BrokerRPCPacing / time.Duration(workers)
+				if cycle > 0 && workers > 1 {
+					stagger := time.Duration(workerID) * cycle / time.Duration(workers)
 					if stagger > 0 {
 						select {
 						case <-loadCtx.Done():
@@ -1415,7 +1606,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						if !inReloc && inDrainWindow() && cfg.BrokerSessionStats != nil && cfg.DrainedRelayInstanceID != "" {
 							curRelay, _, _ := cfg.BrokerSessionStats()
 							if curRelay == cfg.DrainedRelayInstanceID {
-								if trig := drainTriggered.Load(); trig > 0 && time.Since(time.Unix(0, trig)) <= 8*time.Second {
+								if trig := drainTriggered.Load(); trig > 0 && time.Since(time.Unix(0, trig)) <= brokerDrainOnEndGap {
 									inReloc = true
 								}
 							}
@@ -1616,6 +1807,32 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	res.MaxConcurrentBrokerRPCs = brokerHighWater.Load()
 	if cfg.BrokerSessionHighWater != nil {
 		res.MaxConcurrentBrokerSessionRPCs = cfg.BrokerSessionHighWater()
+	}
+	if len(brokerConcSamples) > 0 {
+		minHW := int64(math.Ceil(0.9 * float64(conduit.DefaultMaxConcurrentRPCs)))
+		cp := append([]int64(nil), brokerConcSamples...)
+		slices.Sort(cp)
+		atTarget := 0
+		for _, v := range cp {
+			if v >= minHW {
+				atTarget++
+			}
+		}
+		pctVal := func(p float64) int64 {
+			idx := int(math.Ceil(p*float64(len(cp)))) - 1
+			if idx < 0 {
+				idx = 0
+			}
+			if idx >= len(cp) {
+				idx = len(cp) - 1
+			}
+			return cp[idx]
+		}
+		res.BrokerSessionConcSamples = len(cp)
+		res.BrokerSessionConcAtTarget = atTarget
+		res.BrokerSessionConcRelocSkipped = brokerConcRelocSkipped
+		res.BrokerSessionConcP10 = pctVal(0.10)
+		res.BrokerSessionConcP50 = pctVal(0.50)
 	}
 	res.MaxConcurrentControls = controlHighWater.Load()
 	res.PTYEchoSucceeded = ptyOK.Load()

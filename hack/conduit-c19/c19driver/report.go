@@ -142,6 +142,10 @@ type EvalOptions struct {
 	BrokerFlushMode string
 	// BrokerDebounceMS records the fake broker's debounce delay in milliseconds.
 	BrokerDebounceMS int64
+	// ExtraSubmits and ExtraSubmitDelay optionally override res.ExtraSubmits /
+	// res.ExtraSubmitDelay for L6c profile verification.
+	ExtraSubmits     *int
+	ExtraSubmitDelay *time.Duration
 	// PGRowsChecked is true when --pg-dsn was provided and the driver queried
 	// Postgres messages.dispatch_state for all recorded message IDs.
 	PGRowsChecked bool
@@ -156,73 +160,92 @@ type EvalOptions struct {
 
 // Report is the machine-readable JSON output emitted by hack/conduit-c19.
 type Report struct {
-	TimestampUTC               string   `json:"timestamp_utc"`
-	Mode                       Mode     `json:"mode"`
-	RunTag                     string   `json:"run_tag,omitempty"`
-	HubURL                     string   `json:"hub_url,omitempty"`
-	MessageHubURL              string   `json:"message_hub_url,omitempty"`
-	BrokerHubURL               string   `json:"broker_hub_url,omitempty"`
-	HubPinDisclosure           string   `json:"hub_pin_disclosure,omitempty"`
-	BrokerInitialRelay         string   `json:"broker_initial_relay,omitempty"`
-	BrokerCurrentRelay         string   `json:"broker_current_relay,omitempty"`
-	BrokerRelays               []string `json:"broker_relays,omitempty"`
-	BrokerReconnects           int64    `json:"broker_reconnects,omitempty"`
-	DurationMS                 int64    `json:"duration_ms"`
-	AgentCount                 int      `json:"agent_count"`
-	RPCConcurrency             int      `json:"rpc_concurrency,omitempty"`
-	EffectiveMaxConcurrentRPCs int      `json:"effective_max_concurrent_rpcs,omitempty"`
-	ClockSkewMS                float64  `json:"clock_skew_ms"`
-	BrokerFlushMode            string   `json:"broker_flush_mode,omitempty"`
-	BrokerDebounceMS           int64    `json:"broker_debounce_ms,omitempty"`
-	AllowUnevaluated           []string `json:"allow_unevaluated,omitempty"`
+	TimestampUTC               string         `json:"timestamp_utc"`
+	Mode                       Mode           `json:"mode"`
+	RunTag                     string         `json:"run_tag,omitempty"`
+	HubURL                     string         `json:"hub_url,omitempty"`
+	MessageHubURL              string         `json:"message_hub_url,omitempty"`
+	BrokerHubURL               string         `json:"broker_hub_url,omitempty"`
+	HubPinDisclosure           string         `json:"hub_pin_disclosure,omitempty"`
+	BrokerInitialRelay         string         `json:"broker_initial_relay,omitempty"`
+	BrokerCurrentRelay         string         `json:"broker_current_relay,omitempty"`
+	BrokerRelays               []string       `json:"broker_relays,omitempty"`
+	BrokerReconnects           int64          `json:"broker_reconnects,omitempty"`
+	ProbeAgentID               string         `json:"probe_agent_id,omitempty"`
+	ProbeAgentRelay            string         `json:"probe_agent_relay,omitempty"`
+	StalledTunnelAgentID       string         `json:"stalled_tunnel_agent_id,omitempty"`
+	StalledTunnelAgentRelay    string         `json:"stalled_tunnel_agent_relay,omitempty"`
+	DurationMS                 int64          `json:"duration_ms"`
+	AgentCount                 int            `json:"agent_count"`
+	RPCConcurrency             int            `json:"rpc_concurrency,omitempty"`
+	EffectiveMaxConcurrentRPCs int            `json:"effective_max_concurrent_rpcs,omitempty"`
+	ClockSkewMS                float64        `json:"clock_skew_ms"`
+	BrokerFlushMode            string         `json:"broker_flush_mode,omitempty"`
+	BrokerDebounceMS           int64          `json:"broker_debounce_ms,omitempty"`
+	Workload                   WorkloadParams `json:"workload"`
+	AllowUnevaluated           []string       `json:"allow_unevaluated,omitempty"`
 
 	Counts struct {
-		DeliverAttempts                int64   `json:"deliver_attempts"`
-		DeliverPeriodicAttempts        int64   `json:"deliver_periodic_attempts"`
-		DeliverSucceeded               int64   `json:"deliver_succeeded"`
-		DeliverNonDelivered            int64   `json:"deliver_non_delivered"`
-		DeliverErrors                  int64   `json:"deliver_errors"`
-		DrainExcusedDeliverErrors      int64   `json:"drain_excused_deliver_errors,omitempty"`
-		LargeBodySucceeded             int64   `json:"large_body_succeeded"`
-		LargeBodyErrors                int64   `json:"large_body_errors"`
-		LargeBodyRowsPerDelivery       int     `json:"large_body_rows_per_delivery,omitempty"`
-		MessageRowsCreated             int64   `json:"message_rows_created,omitempty"`
-		MessagePOSTAttempts            int64   `json:"message_post_attempts,omitempty"`
-		RotateTokenSucceeded           int64   `json:"rotate_token_succeeded"`
-		RotateTokenErrors              int64   `json:"rotate_token_errors"`
-		BrokerRPCSucceeded             int64   `json:"broker_rpc_succeeded"`
-		BrokerRPCErrors                int64   `json:"broker_rpc_errors"`
-		DrainExcusedBrokerRPCErrors    int64   `json:"drain_excused_broker_rpc_errors,omitempty"`
-		BrokerRelocationErrors         int64   `json:"broker_relocation_errors,omitempty"`
-		BrokerRelocationWindowMS       float64 `json:"broker_relocation_window_ms,omitempty"`
-		BrokerRelocationBudgetMS       float64 `json:"broker_relocation_budget_ms,omitempty"`
-		BrokerRPCRPS                   float64 `json:"broker_rpc_rps,omitempty"`
-		BaselineControlErrors          int64   `json:"baseline_control_errors"`
-		ControlProbeSucceeded          int64   `json:"control_probe_succeeded"`
-		ControlProbeErrors             int64   `json:"control_probe_errors"`
-		DrainExcusedControlErrors      int64   `json:"drain_excused_control_errors,omitempty"`
-		PTYEchoSucceeded               int64   `json:"pty_echo_succeeded"`
-		PTYEchoErrors                  int64   `json:"pty_echo_errors"`
-		DrainExcusedPTYErrors          int64   `json:"drain_excused_pty_errors,omitempty"`
-		Deliver429s                    int64   `json:"deliver_429s"`
-		FlusherDeliver429s             int64   `json:"flusher_deliver_429s"`
-		FlusherDeliver503s             int64   `json:"flusher_deliver_503s,omitempty"`
-		BrokerRPC429s                  int64   `json:"broker_rpc_429s"`
-		Control429s                    int64   `json:"control_429s"`
-		Total429s                      int64   `json:"total_429s"`
-		MaxConcurrentBrokerRPCs        int64   `json:"max_concurrent_broker_rpcs"`
-		MaxConcurrentBrokerSessionRPCs int64   `json:"max_concurrent_broker_session_rpcs"`
-		MaxConcurrentControls          int64   `json:"max_concurrent_controls"`
-		StalledBulkBytesAtStart        int64   `json:"stalled_bulk_bytes_at_start"`
-		StalledBulkBytesWritten        int64   `json:"stalled_bulk_bytes_written"`
-		StalledTunnelLostAt            string  `json:"stalled_tunnel_lost_at,omitempty"`
-		StalledTunnelLostInDrain       bool    `json:"stalled_tunnel_lost_in_drain,omitempty"`
-		StalledTunnelLivenessChecked   bool    `json:"stalled_tunnel_liveness_checked,omitempty"`
-		StalledTunnelLiveAtEnd         bool    `json:"stalled_tunnel_live_at_end,omitempty"`
-		StalledTunnelResumedBytes      int64   `json:"stalled_tunnel_resumed_bytes,omitempty"`
-		StalledTunnelLivenessErr       string  `json:"stalled_tunnel_liveness_err,omitempty"`
-		SendToReceiptClamped           int64   `json:"send_to_receipt_clamped"`
-		SessionReconnections           int64   `json:"session_reconnections"`
+		DeliverAttempts                 int64   `json:"deliver_attempts"`
+		DeliverPeriodicAttempts         int64   `json:"deliver_periodic_attempts"`
+		DeliverSucceeded                int64   `json:"deliver_succeeded"`
+		DeliverNonDelivered             int64   `json:"deliver_non_delivered"`
+		DeliveriesRemote                int64   `json:"deliveries_remote"`
+		DeliveriesLocal                 int64   `json:"deliveries_local"`
+		DeliveriesRemoteShare           float64 `json:"deliveries_remote_share"`
+		LargeDeliveriesRemote           int64   `json:"large_remote"`
+		LargeDeliveriesLocal            int64   `json:"large_local"`
+		DeliverErrors                   int64   `json:"deliver_errors"`
+		DrainExcusedDeliverErrors       int64   `json:"drain_excused_deliver_errors,omitempty"`
+		LargeBodySucceeded              int64   `json:"large_body_succeeded"`
+		LargeBodyErrors                 int64   `json:"large_body_errors"`
+		LargeBodyRowsPerDelivery        int     `json:"large_body_rows_per_delivery,omitempty"`
+		MessageRowsCreated              int64   `json:"message_rows_created,omitempty"`
+		MessagePOSTAttempts             int64   `json:"message_post_attempts,omitempty"`
+		RotateTokenSucceeded            int64   `json:"rotate_token_succeeded"`
+		RotateTokenErrors               int64   `json:"rotate_token_errors"`
+		BrokerRPCSucceeded              int64   `json:"broker_rpc_succeeded"`
+		BrokerRPCErrors                 int64   `json:"broker_rpc_errors"`
+		DrainExcusedBrokerRPCErrors     int64   `json:"drain_excused_broker_rpc_errors,omitempty"`
+		BrokerRelocationErrors          int64   `json:"broker_relocation_errors,omitempty"`
+		BrokerRelocationWindowMS        float64 `json:"broker_relocation_window_ms,omitempty"`
+		BrokerRelocationBudgetMS        float64 `json:"broker_relocation_budget_ms,omitempty"`
+		BrokerRPCRPS                    float64 `json:"broker_rpc_rps,omitempty"`
+		BaselineControlErrors           int64   `json:"baseline_control_errors"`
+		ControlProbeExpected            int64   `json:"control_probe_expected,omitempty"`
+		ControlProbeSucceeded           int64   `json:"control_probe_succeeded"`
+		ControlProbeErrors              int64   `json:"control_probe_errors"`
+		DrainExcusedControlErrors       int64   `json:"drain_excused_control_errors,omitempty"`
+		PTYEchoSucceeded                int64   `json:"pty_echo_succeeded"`
+		PTYEchoErrors                   int64   `json:"pty_echo_errors"`
+		DrainExcusedPTYErrors           int64   `json:"drain_excused_pty_errors,omitempty"`
+		Deliver429s                     int64   `json:"deliver_429s"`
+		FlusherDeliver429s              int64   `json:"flusher_deliver_429s"`
+		FlusherDeliver503s              int64   `json:"flusher_deliver_503s,omitempty"`
+		BrokerRPC429s                   int64   `json:"broker_rpc_429s"`
+		Control429s                     int64   `json:"control_429s"`
+		Total429s                       int64   `json:"total_429s"`
+		MaxConcurrentBrokerRPCs         int64   `json:"max_concurrent_broker_rpcs"`
+		MaxConcurrentBrokerSessionRPCs  int64   `json:"max_concurrent_broker_session_rpcs"`
+		BrokerSessionConcSamples        int     `json:"broker_session_conc_samples,omitempty"`
+		BrokerSessionConcAtTarget       int     `json:"broker_session_conc_at_target,omitempty"`
+		BrokerSessionConcRelocSkipped   int     `json:"broker_session_conc_reloc_skipped,omitempty"`
+		BrokerSessionConcSustainedShare float64 `json:"broker_session_conc_sustained_share,omitempty"`
+		BrokerSessionConcP10            int64   `json:"broker_session_conc_p10,omitempty"`
+		BrokerSessionConcP50            int64   `json:"broker_session_conc_p50,omitempty"`
+		MaxConcurrentControls           int64   `json:"max_concurrent_controls"`
+		StalledBulkBytesAtStart         int64   `json:"stalled_bulk_bytes_at_start"`
+		StalledBulkBytesWritten         int64   `json:"stalled_bulk_bytes_written"`
+		StalledTunnelSetupErr           string  `json:"stalled_tunnel_setup_err,omitempty"`
+		ProbeAgentSelectionErr          string  `json:"probe_agent_selection_err,omitempty"`
+		StalledTunnelLostAt             string  `json:"stalled_tunnel_lost_at,omitempty"`
+		StalledTunnelLostInDrain        bool    `json:"stalled_tunnel_lost_in_drain,omitempty"`
+		StalledTunnelLivenessChecked    bool    `json:"stalled_tunnel_liveness_checked,omitempty"`
+		StalledTunnelLiveAtEnd          bool    `json:"stalled_tunnel_live_at_end,omitempty"`
+		StalledTunnelResumedBytes       int64   `json:"stalled_tunnel_resumed_bytes,omitempty"`
+		StalledTunnelLivenessErr        string  `json:"stalled_tunnel_liveness_err,omitempty"`
+		SendToReceiptClamped            int64   `json:"send_to_receipt_clamped"`
+		SessionReconnections            int64   `json:"session_reconnections"`
 	} `json:"counts"`
 
 	Latencies struct {
@@ -314,6 +337,10 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		r.BrokerRelays = append([]string(nil), res.BrokerRelays...)
 	}
 	r.BrokerReconnects = res.BrokerReconnects
+	r.ProbeAgentID = res.ProbeAgentID
+	r.ProbeAgentRelay = res.ProbeAgentRelay
+	r.StalledTunnelAgentID = res.StalledTunnelAgentID
+	r.StalledTunnelAgentRelay = res.StalledTunnelAgentRelay
 	r.DurationMS = res.Duration.Milliseconds()
 	r.AgentCount = res.AgentCount
 	r.RPCConcurrency = res.ExpectedBrokerRPCConcurrency
@@ -331,10 +358,57 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		r.AllowUnevaluated = append([]string(nil), opts.AllowUnevaluated...)
 	}
 
+	extraSubmits := res.ExtraSubmits
+	if opts.ExtraSubmits != nil {
+		extraSubmits = *opts.ExtraSubmits
+	}
+	extraSubmitDelay := res.ExtraSubmitDelay
+	if opts.ExtraSubmitDelay != nil {
+		extraSubmitDelay = *opts.ExtraSubmitDelay
+	}
+	wantLargeCfg := res.ExpectedLargeBodyCount
+	if opts.ExpectedLargeBodyCount > 0 {
+		wantLargeCfg = opts.ExpectedLargeBodyCount
+	}
+	delivInt := res.DeliverInterval
+	if delivInt <= 0 && r.Mode == ModeDeliver {
+		delivInt = L6MaxDeliverInterval
+	}
+	prof := L6ProfileForMode(r.Mode)
+	r.Workload = WorkloadParams{
+		Profile:                    prof.Name,
+		Agents:                     r.AgentCount,
+		DurationMS:                 r.DurationMS,
+		DeliverIntervalMS:          delivInt.Milliseconds(),
+		ExtraSubmits:               extraSubmits,
+		ExtraSubmitDelayMS:         extraSubmitDelay.Milliseconds(),
+		LargeBodyCount:             wantLargeCfg,
+		LargeBodyPacingMS:          res.LargeBodyPacing.Milliseconds(),
+		PTYCount:                   res.PTYCount,
+		BaselineSamples:            res.BaselineControlSamples,
+		ControlProbeRate:           res.ControlProbeRate,
+		RPCConcurrency:             r.RPCConcurrency,
+		RPCPacingMS:                res.BrokerRPCPacing.Milliseconds(),
+		BrokerRPCLatencyMS:         res.BrokerRPCLatency.Milliseconds(),
+		BrokerRPCCount:             res.BrokerRPCCount,
+		EffectiveMaxConcurrentRPCs: r.EffectiveMaxConcurrentRPCs,
+		BrokerDebounceMS:           r.BrokerDebounceMS,
+		StalledTunnel:              res.StalledTunnelEnabled,
+	}
+	allDevs, devsByBar := EvaluateProfileDeviations(r.Mode, r.Workload)
+	r.Workload.ProfileDeviations = allDevs
+
 	r.Counts.DeliverAttempts = res.DeliverAttempts
 	r.Counts.DeliverPeriodicAttempts = res.DeliverPeriodicAttempts
 	r.Counts.DeliverSucceeded = res.DeliverSucceeded
 	r.Counts.DeliverNonDelivered = res.DeliverNonDelivered
+	r.Counts.DeliveriesRemote = res.DeliveriesRemote
+	r.Counts.DeliveriesLocal = res.DeliveriesLocal
+	if totalClassified := res.DeliveriesRemote + res.DeliveriesLocal; totalClassified > 0 {
+		r.Counts.DeliveriesRemoteShare = float64(res.DeliveriesRemote) / float64(totalClassified)
+	}
+	r.Counts.LargeDeliveriesRemote = res.LargeDeliveriesRemote
+	r.Counts.LargeDeliveriesLocal = res.LargeDeliveriesLocal
 	r.Counts.DeliverErrors = res.DeliverErrors
 	r.Counts.DrainExcusedDeliverErrors = res.DrainExcusedDeliverErrors
 	r.Counts.LargeBodySucceeded = res.LargeBodySucceeded
@@ -357,6 +431,9 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		}
 	}
 	r.Counts.BaselineControlErrors = res.BaselineControlErrors
+	if res.Duration > 0 && res.ControlProbeRate > 0 {
+		r.Counts.ControlProbeExpected = int64(math.Floor(res.Duration.Seconds() * res.ControlProbeRate))
+	}
 	r.Counts.ControlProbeSucceeded = res.ControlProbeSucceeded
 	r.Counts.ControlProbeErrors = res.ControlProbeErrors
 	r.Counts.DrainExcusedControlErrors = res.DrainExcusedControlErrors
@@ -372,9 +449,19 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Counts.Total429s = max(res.Total429s, sum429)
 	r.Counts.MaxConcurrentBrokerRPCs = res.MaxConcurrentBrokerRPCs
 	r.Counts.MaxConcurrentBrokerSessionRPCs = res.MaxConcurrentBrokerSessionRPCs
+	r.Counts.BrokerSessionConcSamples = res.BrokerSessionConcSamples
+	r.Counts.BrokerSessionConcAtTarget = res.BrokerSessionConcAtTarget
+	r.Counts.BrokerSessionConcRelocSkipped = res.BrokerSessionConcRelocSkipped
+	if res.BrokerSessionConcSamples > 0 {
+		r.Counts.BrokerSessionConcSustainedShare = float64(res.BrokerSessionConcAtTarget) / float64(res.BrokerSessionConcSamples)
+	}
+	r.Counts.BrokerSessionConcP10 = res.BrokerSessionConcP10
+	r.Counts.BrokerSessionConcP50 = res.BrokerSessionConcP50
 	r.Counts.MaxConcurrentControls = res.MaxConcurrentControls
 	r.Counts.StalledBulkBytesAtStart = res.StalledBulkBytesAtStart
 	r.Counts.StalledBulkBytesWritten = res.StalledBulkBytesWritten
+	r.Counts.StalledTunnelSetupErr = res.StalledTunnelSetupErr
+	r.Counts.ProbeAgentSelectionErr = res.ProbeAgentSelectionErr
 	if !res.StalledTunnelLostAt.IsZero() {
 		r.Counts.StalledTunnelLostAt = res.StalledTunnelLostAt.UTC().Format(time.RFC3339Nano)
 	}
@@ -454,7 +541,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		r.FirstError = res.FirstError.Error()
 	}
 
-	r.Bars = evaluateBars(&r, res, opts)
+	r.Bars = evaluateBars(&r, res, opts, devsByBar)
 
 	hasFail := false
 	hasIncomplete := false
@@ -491,7 +578,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	return r
 }
 
-func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
+func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string][]string) []BarResult {
 	var bars []BarResult
 
 	// 1. Control RPC p99 added vs robust baseline (< 100 ms, v2.17). Required in all modes.
@@ -536,6 +623,9 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 		obs := fmt.Sprintf("%.2f ms (base %.2f [raw %.2f] -> load %.2f, n=%d/%d",
 			val, baseRefMS, r.Latencies.ControlBaseline.P99MS, r.Latencies.ControlLoad.P99MS,
 			r.Latencies.ControlBaseline.Count, r.Latencies.ControlLoad.Count)
+		if r.Counts.ControlProbeExpected > 0 {
+			obs += fmt.Sprintf("/%d_exp", r.Counts.ControlProbeExpected)
+		}
 		if r.Counts.DrainExcusedControlErrors > 0 {
 			obs += fmt.Sprintf(", drain_excused=%d", r.Counts.DrainExcusedControlErrors)
 		}
@@ -552,15 +642,21 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			Note:      fmt.Sprintf("agent conduit session PTY open+echo probe; baseline_n=%d (5-window median p99=%.2fms, raw_p99=%.2fms), load_n=%d (p99=%.2fms)", r.Latencies.ControlBaseline.Count, baseRefMS, r.Latencies.ControlBaseline.P99MS, r.Latencies.ControlLoad.Count, r.Latencies.ControlLoad.P99MS),
 		})
 	default:
+		note := "missing baseline or under-load agent-session control probe samples"
+		obs := "unevaluated"
+		if res.ProbeAgentSelectionErr != "" {
+			note = res.ProbeAgentSelectionErr
+			obs = fmt.Sprintf("unevaluated (%s)", res.ProbeAgentSelectionErr)
+		}
 		bars = append(bars, BarResult{
 			Name:      BarControlP99Added,
 			Threshold: "< 100 ms",
-			Observed:  "unevaluated",
+			Observed:  obs,
 			Unit:      "ms",
 			Required:  true,
 			Evaluated: false,
 			Pass:      false,
-			Note:      "missing baseline or under-load agent-session control probe samples",
+			Note:      note,
 		})
 	}
 
@@ -963,20 +1059,68 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 		})
 
 		// Always evaluate broker_session_concurrency against conduit.DefaultMaxConcurrentRPCs (128)
-		// so lowering --rpc-concurrency cannot vacuously pass "exercising MaxConcurrentRPCs (128)".
+		// for BOTH high-water (>= 116) AND sustained time-weighted occupancy (>= 70%
+		// of 100ms steady-state samples >= 116), so transient square-wave peaks or
+		// lowered flags cannot vacuously pass.
 		defaultTarget := conduit.DefaultMaxConcurrentRPCs
 		minHW := int64(math.Ceil(0.9 * float64(defaultTarget)))
-		bars = append(bars, BarResult{
-			Name:      BarBrokerSessionConcurrency,
-			Threshold: fmt.Sprintf(">= %d (90%% of default %d)", minHW, defaultTarget),
-			Observed:  fmt.Sprintf("broker_session_conc=%d (client_conc=%d, rpc_concurrency=%d, default_max=%d)", r.Counts.MaxConcurrentBrokerSessionRPCs, r.Counts.MaxConcurrentBrokerRPCs, r.RPCConcurrency, defaultTarget),
-			Value:     float64(r.Counts.MaxConcurrentBrokerSessionRPCs),
-			Unit:      "count",
-			Required:  true,
-			Evaluated: true,
-			Pass:      r.Counts.MaxConcurrentBrokerSessionRPCs >= minHW,
-			Note:      "evaluated against conduit.DefaultMaxConcurrentRPCs (128) so low --rpc-concurrency or --broker-rpc-latency=0 cannot vacuously pass",
-		})
+		concThreshold := fmt.Sprintf("hw >= %d && >= %.0f%% of 100ms samples >= %d", minHW, L6MinSustainedConcShare*100, minHW)
+		concObs := fmt.Sprintf("hw=%d sustained=%.0f%% (%d/%d >= %d, p10=%d, p50=%d, client_conc=%d)",
+			r.Counts.MaxConcurrentBrokerSessionRPCs,
+			r.Counts.BrokerSessionConcSustainedShare*100,
+			r.Counts.BrokerSessionConcAtTarget,
+			r.Counts.BrokerSessionConcSamples,
+			minHW,
+			r.Counts.BrokerSessionConcP10,
+			r.Counts.BrokerSessionConcP50,
+			r.Counts.MaxConcurrentBrokerRPCs)
+		if r.Counts.BrokerSessionConcRelocSkipped > 0 {
+			concObs += fmt.Sprintf(" [reloc_skipped=%d]", r.Counts.BrokerSessionConcRelocSkipped)
+		}
+		switch {
+		case r.Counts.MaxConcurrentBrokerSessionRPCs < minHW:
+			bars = append(bars, BarResult{
+				Name:      BarBrokerSessionConcurrency,
+				Threshold: concThreshold,
+				Observed:  concObs,
+				Value:     float64(r.Counts.MaxConcurrentBrokerSessionRPCs),
+				Unit:      "count",
+				Required:  true,
+				Evaluated: true,
+				Pass:      false,
+				Note:      "high-water inbound broker-session RPC concurrency below 90% of default MaxConcurrentRPCs (128)",
+			})
+		case r.Counts.BrokerSessionConcSamples == 0:
+			bars = append(bars, BarResult{
+				Name:      BarBrokerSessionConcurrency,
+				Threshold: concThreshold,
+				Observed:  fmt.Sprintf("hw=%d (sustained concurrency not sampled)", r.Counts.MaxConcurrentBrokerSessionRPCs),
+				Value:     float64(r.Counts.MaxConcurrentBrokerSessionRPCs),
+				Unit:      "count",
+				Required:  true,
+				Evaluated: false,
+				Pass:      false,
+				Note:      "100ms steady-state broker-session concurrency sampler did not record samples",
+			})
+		default:
+			sustainedOK := r.Counts.BrokerSessionConcSustainedShare >= L6MinSustainedConcShare
+			note := "evaluated against default MaxConcurrentRPCs=128 for both high-water and sustained 100ms steady-state occupancy"
+			if !sustainedOK {
+				note = fmt.Sprintf("sustained concurrency %.1f%% (%d/%d samples >= %d) is below %.0f%% floor (bursty/square-wave churn cannot pass on peak alone)",
+					r.Counts.BrokerSessionConcSustainedShare*100, r.Counts.BrokerSessionConcAtTarget, r.Counts.BrokerSessionConcSamples, minHW, L6MinSustainedConcShare*100)
+			}
+			bars = append(bars, BarResult{
+				Name:      BarBrokerSessionConcurrency,
+				Threshold: concThreshold,
+				Observed:  concObs,
+				Value:     float64(r.Counts.MaxConcurrentBrokerSessionRPCs),
+				Unit:      "count",
+				Required:  true,
+				Evaluated: true,
+				Pass:      sustainedOK,
+				Note:      note,
+			})
+		}
 	}
 
 	// 5. Aggregate session memory / hub RSS. Required in all L6 modes.
@@ -1051,6 +1195,17 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			Evaluated: false,
 			Pass:      false,
 			Note:      "stalled bulk TCP tunnel was disabled (--stalled-tunnel=false); waive via --allow-unevaluated=stalled_tunnel_backpressure only for diagnostic runs",
+		})
+	case res.StalledTunnelSetupErr != "":
+		bars = append(bars, BarResult{
+			Name:      BarStalledTunnel,
+			Threshold: stalledThreshold,
+			Observed:  fmt.Sprintf("unevaluated (%s)", res.StalledTunnelSetupErr),
+			Unit:      "bytes",
+			Required:  true,
+			Evaluated: false,
+			Pass:      false,
+			Note:      "stalled tunnel could not open on any non-drained candidate agent (never falls back onto a draining hub)",
 		})
 	case !res.StalledTunnelLostAt.IsZero() && res.StalledTunnelLostInDrain:
 		bars = append(bars, BarResult{
@@ -1230,6 +1385,48 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 		Pass:      false,
 		Note:      "verify via direct-node L2/L3 drain check and waive via --allow-unevaluated=planned_drain_refuses_new_streams",
 	})
+
+	// 7. Single-mechanism post-pass for R2 (relay-hop floor in deliver mode) and
+	//    R1 (frozen L6 profile deviations). Never downgrades a FAIL to INCOMPLETE;
+	//    only turns an otherwise-PASSing bar into INCOMPLETE with the exact reason.
+	if r.Mode == ModeDeliver {
+		totalPeriodic := r.Counts.DeliveriesRemote + r.Counts.DeliveriesLocal
+		totalLarge := r.Counts.LargeDeliveriesRemote + r.Counts.LargeDeliveriesLocal
+		relayHopOK := totalPeriodic > 0 &&
+			r.Counts.DeliveriesRemoteShare >= L6MinRemotePeriodicShare &&
+			r.Counts.LargeDeliveriesRemote >= L6MinRemoteLargeCount
+		if !relayHopOK {
+			reason := fmt.Sprintf("relay_hop_floor_not_met: periodic_remote=%d/%d (%.1f%% < %.0f%%), large_remote=%d/%d (< %d)",
+				r.Counts.DeliveriesRemote, totalPeriodic, r.Counts.DeliveriesRemoteShare*100, L6MinRemotePeriodicShare*100,
+				r.Counts.LargeDeliveriesRemote, totalLarge, L6MinRemoteLargeCount)
+			for i := range bars {
+				b := &bars[i]
+				if b.Evaluated && b.Pass && (b.Name == BarDeliverPasteP99 || b.Name == BarSendToReceiptMax || b.Name == BarCombinedDeliver) {
+					b.Evaluated = false
+					b.Pass = false
+					b.Observed += " [" + reason + "]"
+					if b.Note != "" {
+						b.Note += "; "
+					}
+					b.Note += reason
+				}
+			}
+		}
+	}
+
+	for i := range bars {
+		b := &bars[i]
+		if devs := devsByBar[b.Name]; len(devs) > 0 && b.Evaluated && b.Pass {
+			label := "profile_deviations: " + strings.Join(devs, ", ")
+			b.Evaluated = false
+			b.Pass = false
+			b.Observed += " [" + label + "]"
+			if b.Note != "" {
+				b.Note += "; "
+			}
+			b.Note += label
+		}
+	}
 
 	return bars
 }

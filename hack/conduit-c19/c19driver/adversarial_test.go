@@ -40,12 +40,19 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		DeliverInterval:                2 * time.Second,
 		AgentCount:                     50,
 		ExpectedLargeBodyCount:         10,
+		ExtraSubmits:                   2,
+		ExtraSubmitDelay:               300 * time.Millisecond,
+		ControlProbeRate:               4.0,
 		ExpectedBrokerRPCConcurrency:   128,
 		EffectiveMaxConcurrentRPCs:     128,
 		BrokerRPCEnabled:               true,
 		DeliverAttempts:                760,
 		DeliverPeriodicAttempts:        750,
 		DeliverSucceeded:               760,
+		DeliveriesRemote:               375,
+		DeliveriesLocal:                375,
+		LargeDeliveriesRemote:          5,
+		LargeDeliveriesLocal:           5,
 		LargeBodySucceeded:             10,
 		LargeBodyMinBytesObserved:      509000,
 		LargeBodyMaxBytesObserved:      511000,
@@ -54,6 +61,10 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		PTYEchoSucceeded:               40,
 		MaxConcurrentBrokerRPCs:        128,
 		MaxConcurrentBrokerSessionRPCs: 128,
+		BrokerSessionConcSamples:       200,
+		BrokerSessionConcAtTarget:      190,
+		BrokerSessionConcP10:           118,
+		BrokerSessionConcP50:           121,
 		BaselineControlLatencies:       makeBaselineSamples(30, 5*time.Millisecond),
 		LoadControlLatencies:           []time.Duration{8 * time.Millisecond, 9 * time.Millisecond},
 		DeliverPasteLatencies:          []time.Duration{700 * time.Millisecond},
@@ -706,8 +717,153 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "control_p99_small_baseline_n_is_incomplete",
 			wantVerdict: VerdictIncomplete,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R2: baseline_n < MinRobustBaselineSamples (25) -> INCOMPLETE.
+				// baseline_n < MinRobustBaselineSamples (25) -> INCOMPLETE.
 				res.BaselineControlLatencies = makeBaselineSamples(10, 5*time.Millisecond)
+			},
+		},
+		{
+			name:        "profile_deliver_interval_1h_alone_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// Weakening --deliver-interval=1h must never PASS L6c.
+				res.DeliverInterval = time.Hour
+				res.DeliverPeriodicAttempts = 1
+				res.DeliverAttempts = 11
+			},
+		},
+		{
+			name:        "profile_extra_submits_0_alone_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// Weakening --extra-submits=0 removes 600ms of paste time; must not PASS.
+				res.ExtraSubmits = 0
+			},
+		},
+		{
+			name:        "profile_extra_submit_delay_50ms_alone_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// Weakening --extra-submit-delay=50ms deviates from shipped 300ms.
+				res.ExtraSubmitDelay = 50 * time.Millisecond
+			},
+		},
+		{
+			name:        "profile_agents_2_alone_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// Weakening --agents=2 below L6 N=50 must not PASS.
+				res.AgentCount = 2
+				res.DeliverPeriodicAttempts = 30
+				res.DeliverAttempts = 40
+			},
+		},
+		{
+			name:        "profile_large_body_count_1_alone_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// Weakening --large-body-count=1 below L6 floor (10) must not PASS.
+				res.ExpectedLargeBodyCount = 1
+				res.LargeBodySucceeded = 1
+				res.LargePasteLatencies = []time.Duration{time.Second}
+			},
+		},
+		{
+			name:        "profile_control_probe_rate_low_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.ControlProbeRate = 1.0
+			},
+		},
+		{
+			name:        "profile_deviation_never_downgrades_fail_to_incomplete",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.AgentCount = 2
+				res.LargePasteLatencies = makeBaselineSamples(10, 9*time.Second)
+			},
+		},
+		{
+			name:        "relay_hop_all_local_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// All agents on broker hub -> 0 remote deliveries -> timing bars INCOMPLETE.
+				res.DeliveriesRemote = 0
+				res.DeliveriesLocal = 750
+				res.LargeDeliveriesRemote = 0
+				res.LargeDeliveriesLocal = 10
+			},
+		},
+		{
+			name:        "relay_hop_periodic_below_25pct_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.DeliveriesRemote = 100
+				res.DeliveriesLocal = 650
+				res.LargeDeliveriesRemote = 2
+				res.LargeDeliveriesLocal = 8
+			},
+		},
+		{
+			name:        "relay_hop_zero_large_remote_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.DeliveriesRemote = 375
+				res.DeliveriesLocal = 375
+				res.LargeDeliveriesRemote = 0
+				res.LargeDeliveriesLocal = 10
+			},
+		},
+		{
+			name:        "stalled_tunnel_no_non_drained_candidate_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.StalledTunnelSetupErr = "no non-drained agent accepted stalled tunnel (tried 2/2)"
+			},
+		},
+		{
+			name:        "broker_session_concurrency_square_wave_peak_only_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// Peak hits 128, but sustained 100ms occupancy is only 20% (< 70%) -> FAIL.
+				res.MaxConcurrentBrokerSessionRPCs = 128
+				res.BrokerSessionConcSamples = 200
+				res.BrokerSessionConcAtTarget = 40
+				res.BrokerSessionConcP10 = 12
+				res.BrokerSessionConcP50 = 65
+			},
+		},
+		{
+			name:        "broker_session_concurrency_unsampled_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.MaxConcurrentBrokerSessionRPCs = 128
+				res.BrokerSessionConcSamples = 0
+				res.BrokerSessionConcAtTarget = 0
+			},
+		},
+		{
+			name:        "deliver_drain_excusal_headerless_500_not_excused",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// Header-less HTTP 500 for drained-relay agent during drain window must NOT be excused.
+				err500 := &HTTPStatusError{Status: 500}
+				if ShouldExcuseServingNodeError(true, err500, "hub-b", "hub-b", "hub-b") {
+					res.DrainExcusedDeliverErrors = 1
+				} else {
+					res.DeliverErrors = 1
+				}
+			},
+		},
+		{
+			name:        "deliver_drain_excusal_headerless_409_not_excused",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				err409 := &HTTPStatusError{Status: 409}
+				if ShouldExcuseServingNodeError(true, err409, "hub-b", "hub-b", "hub-b") {
+					res.DrainExcusedDeliverErrors = 1
+				} else {
+					res.DeliverErrors = 1
+				}
 			},
 		},
 	}

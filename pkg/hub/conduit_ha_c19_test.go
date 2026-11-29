@@ -351,14 +351,31 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		return rep, buf.String(), runErr
 	}
 
+	assertBarPass := func(t *testing.T, rep c19driver.Report, name string) {
+		t.Helper()
+		for _, b := range rep.Bars {
+			if b.Name == name {
+				assert.True(t, b.Evaluated, "bar %s must be evaluated:\n%s", name, c19driver.FormatTable(rep))
+				assert.True(t, b.Pass, "bar %s must PASS:\n%s", name, c19driver.FormatTable(rep))
+				return
+			}
+		}
+		t.Fatalf("bar %s not found in report", name)
+	}
+
 	t.Run("phase2", func(t *testing.T) {
 		rep, out, err := runCLI(t,
 			"--mode=phase2",
-			"--pty-count=2",
-			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams",
+			"--pty-count=4",
+			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,control_p99_added",
 		)
 		require.NoError(t, err, "phase2 CLI failed:\n%s", out)
-		assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "output:\n%s", out)
+		assert.Contains(t, rep.Workload.ProfileDeviations, "agents=6<50")
+		assertBarPass(t, rep, c19driver.BarSessionStall)
+		assertBarPass(t, rep, c19driver.BarHTTP429Count)
+		assertBarPass(t, rep, c19driver.BarHubRSSPeak)
+		assertBarPass(t, rep, c19driver.BarStalledTunnel)
+		t.Logf("phase2 control_p99_added=%.2fms (logged, not asserted on CI loopback)", rep.Latencies.ControlP99AddedMS)
 		assert.GreaterOrEqual(t, rep.Counts.StalledBulkBytesAtStart, int64(conduit.DefaultStreamWindow),
 			"stalled tunnel must fill >= DefaultStreamWindow")
 		assert.Equal(t, rep.Counts.StalledBulkBytesAtStart, rep.Counts.StalledBulkBytesWritten,
@@ -375,49 +392,68 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			"--mode=broker-rpc",
 			"--duration=5s",
 			"--rpc-concurrency=128",
-			"--rpc-pacing=1200ms",
+			"--rpc-pacing=150ms",
 			"--broker-rpc-latency=2500ms",
-			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams",
+			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,control_p99_added,broker_session_concurrency",
 		)
 		require.NoError(t, err, "broker-rpc CLI failed:\n%s", out)
-		assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "output:\n%s", out)
+		assert.Contains(t, rep.Workload.ProfileDeviations, "agents=6<50")
+		assertBarPass(t, rep, c19driver.BarSessionStall)
+		assertBarPass(t, rep, c19driver.BarHTTP429Count)
+		assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
+		assertBarPass(t, rep, c19driver.BarHubRSSPeak)
+		assertBarPass(t, rep, c19driver.BarStalledTunnel)
+		t.Logf("broker-rpc control_p99_added=%.2fms sustained=%.0f%%", rep.Latencies.ControlP99AddedMS, rep.Counts.BrokerSessionConcSustainedShare*100)
 		assert.GreaterOrEqual(t, rep.Counts.StalledBulkBytesAtStart, int64(conduit.DefaultStreamWindow))
 		assert.GreaterOrEqual(t, rep.Counts.BrokerRPCSucceeded, int64(128))
 		assert.Equal(t, int64(0), rep.Counts.BrokerRPCErrors)
 		assert.Equal(t, int64(0), rep.Counts.Total429s)
 		assert.GreaterOrEqual(t, rep.Counts.MaxConcurrentBrokerSessionRPCs, int64(116))
-		assert.NotEmpty(t, rep.BrokerInitialRelay, "R4: report must record broker initial relay")
-		assert.NotEmpty(t, rep.BrokerCurrentRelay, "R4: report must record broker current relay")
+		assert.GreaterOrEqual(t, rep.Counts.BrokerSessionConcSustainedShare, c19driver.L6MinSustainedConcShare)
+		assert.NotEmpty(t, rep.BrokerInitialRelay, "report must record broker initial relay")
+		assert.NotEmpty(t, rep.BrokerCurrentRelay, "report must record broker current relay")
 	})
 
 	t.Run("deliver", func(t *testing.T) {
 		idsFile := filepath.Join(t.TempDir(), "msg-ids.txt")
-		// Exercises default large-body pacing with count=4 (R3), default
-		// MaxConcurrentRPCs=128 overlap (O1), and direct PG row verification
-		// via --pg-dsn (R2a).
 		rep, out, err := runCLI(t,
 			"--mode=deliver",
 			"--duration=12s",
 			"--control-probe-rate=12",
-			"--deliver-interval=2500ms",
+			"--deliver-interval=2s",
 			"--large-body-count=4",
 			"--rpc-concurrency=128",
-			"--rpc-pacing=3000ms",
+			"--rpc-pacing=300ms",
 			"--broker-rpc-latency=4500ms",
 			"--broker-debounce=400ms",
 			"--extra-submits=2",
 			"--extra-submit-delay=50ms",
 			"--message-ids-file="+idsFile,
 			"--pg-dsn="+env.DSN,
-			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix",
+			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix,control_p99_added,offered_load,deliver_paste_p99,send_to_receipt_max,combined_deliver_max",
 		)
 		require.NoError(t, err, "deliver CLI failed:\n%s", out)
-		assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "output:\n%s", out)
+		assert.Contains(t, rep.Workload.ProfileDeviations, "agents=6<50")
+		assertBarPass(t, rep, c19driver.BarSessionStall)
+		assertBarPass(t, rep, c19driver.BarHTTP429Count)
+		assertBarPass(t, rep, c19driver.BarDeliverErrors)
+		assertBarPass(t, rep, c19driver.BarPGRowsDelivered)
+		assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
+		assertBarPass(t, rep, c19driver.BarBrokerSessionConcurrency)
+		assertBarPass(t, rep, c19driver.BarHubRSSPeak)
+		assertBarPass(t, rep, c19driver.BarStalledTunnel)
+		t.Logf("deliver latencies (logged, not asserted on CI loopback): control_added=%.2fms paste512k_p99=%.2fms send_to_receipt_max=%.2fms remote=%d/%d large_remote=%d/%d",
+			rep.Latencies.ControlP99AddedMS, rep.Latencies.DeliverPaste512K.P99MS, rep.Latencies.SendToReceipt.MaxMS,
+			rep.Counts.DeliveriesRemote, rep.Counts.DeliveriesRemote+rep.Counts.DeliveriesLocal,
+			rep.Counts.LargeDeliveriesRemote, rep.Counts.LargeDeliveriesRemote+rep.Counts.LargeDeliveriesLocal)
 		assert.GreaterOrEqual(t, rep.Counts.StalledBulkBytesAtStart, int64(conduit.DefaultStreamWindow))
 		assert.GreaterOrEqual(t, rep.Counts.DeliverSucceeded, int64(numAgents))
+		assert.Greater(t, rep.Counts.DeliveriesRemote, int64(0), "deliveries must cross the relay hop")
+		assert.GreaterOrEqual(t, rep.Counts.LargeDeliveriesRemote, int64(1), "at least one 512 KiB delivery must cross the relay hop")
 		assert.Equal(t, int64(4), rep.Counts.LargeBodySucceeded)
 		assert.GreaterOrEqual(t, rep.Latencies.DeliverPaste512KMinBytes, c19driver.LargeBodyMinBytes)
 		assert.GreaterOrEqual(t, rep.Counts.MaxConcurrentBrokerSessionRPCs, int64(116))
+		assert.GreaterOrEqual(t, rep.Counts.BrokerSessionConcSustainedShare, c19driver.L6MinSustainedConcShare)
 		assert.Equal(t, int64(0), rep.Counts.DeliverErrors)
 		assert.Equal(t, int64(0), rep.Counts.Total429s)
 		assert.Equal(t, 4, rep.Latencies.DeliverPaste512K.Count)
@@ -534,22 +570,31 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 				"--broker-hub-url="+env.HubB.Public.URL,
 				"--duration=12s",
 				"--control-probe-rate=12",
-				"--deliver-interval=2500ms",
+				"--deliver-interval=2s",
 				"--large-body-count=4",
 				"--rpc-concurrency=128",
-				"--rpc-pacing=3000ms",
+				"--rpc-pacing=300ms",
 				"--broker-rpc-latency=4500ms",
 				"--broker-debounce=400ms",
 				"--extra-submits=2",
 				"--extra-submit-delay=50ms",
 				"--message-ids-file="+idsFile,
 				"--pg-dsn="+env.DSN,
-				"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix",
+				"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix,control_p99_added,offered_load,deliver_paste_p99,send_to_receipt_max,combined_deliver_max",
 			)
 			require.NoError(t, err, "pinned LB deliver failed:\n%s", out)
-			assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "pinned LB deliver must PASS:\n%s", out)
+			assertBarPass(t, rep, c19driver.BarSessionStall)
+			assertBarPass(t, rep, c19driver.BarHTTP429Count)
+			assertBarPass(t, rep, c19driver.BarDeliverErrors)
+			assertBarPass(t, rep, c19driver.BarPGRowsDelivered)
+			assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
+			assertBarPass(t, rep, c19driver.BarBrokerSessionConcurrency)
+			assertBarPass(t, rep, c19driver.BarHubRSSPeak)
+			assertBarPass(t, rep, c19driver.BarStalledTunnel)
 			assert.NotEmpty(t, rep.HubPinDisclosure)
 			assert.NotEmpty(t, rep.BrokerInitialRelay)
+			assert.Greater(t, rep.Counts.DeliveriesRemote, int64(0))
+			assert.GreaterOrEqual(t, rep.Counts.LargeDeliveriesRemote, int64(1))
 			assert.Greater(t, lb.hits[0].Load(), int64(0), "LB must route traffic to hub-a")
 			assert.Greater(t, lb.hits[1].Load(), int64(0), "LB must route traffic to hub-b")
 			assert.True(t, rep.PGCheck.Checked)
@@ -590,11 +635,9 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			runID := uuid.NewString()
 			_, err := denv.HubA.Store.SetAgentRunID(ctx, ag.ID, runID, nil)
 			require.NoError(t, err)
-			if i < 4 {
-				require.NoError(t, denv.HubA.Store.UpdateAgentExposedPorts(ctx, ag.ID, []store.ExposedPort{
-					{Port: 8080, Host: "127.0.0.1", Mode: "rw"},
-				}))
-			}
+			require.NoError(t, denv.HubA.Store.UpdateAgentExposedPorts(ctx, ag.ID, []store.ExposedPort{
+				{Port: 8080, Host: "127.0.0.1", Mode: "rw"},
+			}))
 			node := denv.HubA
 			if i%2 == 0 {
 				node = denv.HubB
@@ -671,19 +714,28 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 	}
 
 	t.Run("lb_phase2_drain", func(t *testing.T) {
+		extra := func(_ *conduitHAEnv) []string {
+			return []string{"--allow-unevaluated=planned_drain_refuses_new_streams,control_p99_added"}
+		}
 		t.Run("healthy_drain_passes", func(t *testing.T) {
-			rep, out := runLBDrainSubtest(t, "phase2", false, nil)
-			assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "healthy LB phase2 drain must PASS:\n%s", out)
+			rep, out := runLBDrainSubtest(t, "phase2", false, extra)
+			assertBarPass(t, rep, c19driver.BarSessionStall)
+			assertBarPass(t, rep, c19driver.BarHTTP429Count)
+			assertBarPass(t, rep, c19driver.BarHubRSSPeak)
+			assertBarPass(t, rep, c19driver.BarStalledTunnel)
+			assertBarPass(t, rep, c19driver.BarPlannedDrain4503)
+			t.Logf("lb_phase2_drain control_p99_added=%.2fms", rep.Latencies.ControlP99AddedMS)
 			assert.Equal(t, "hub-b", rep.Drain.AcceptedStreamRelay)
 			assert.True(t, rep.Drain.AcceptedStreamEstablished)
 			assert.True(t, rep.Drain.AcceptedStreamFinished)
 			assert.GreaterOrEqual(t, rep.Drain.RelayRestartCount, int64(1))
 			assert.GreaterOrEqual(t, rep.Drain.Reconnects, int64(1))
 			assert.GreaterOrEqual(t, rep.Drain.ReplacementWork, int64(1))
+			_ = out
 		})
 
 		t.Run("surviving_node_error_fails", func(t *testing.T) {
-			rep, out := runLBDrainSubtest(t, "phase2", true, nil)
+			rep, out := runLBDrainSubtest(t, "phase2", true, extra)
 			assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "surviving-node error during phase2 drain must FAIL:\n%s", out)
 			assert.Greater(t, rep.Counts.ControlProbeErrors+rep.Counts.PTYEchoErrors, int64(0))
 		})
@@ -694,18 +746,26 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			return []string{
 				"--broker-hub-url=" + denv.HubA.Public.URL,
 				"--rpc-concurrency=128",
-				"--rpc-pacing=3000ms",
+				"--rpc-pacing=300ms",
 				"--broker-rpc-latency=4500ms",
-				"--allow-unevaluated=planned_drain_refuses_new_streams",
+				"--allow-unevaluated=planned_drain_refuses_new_streams,control_p99_added,broker_session_concurrency",
 			}
 		}
 		t.Run("healthy_drain_passes", func(t *testing.T) {
 			rep, out := runLBDrainSubtest(t, "broker-rpc", false, extra)
-			assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "healthy LB broker-rpc drain must PASS:\n%s", out)
+			assertBarPass(t, rep, c19driver.BarSessionStall)
+			assertBarPass(t, rep, c19driver.BarHTTP429Count)
+			assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
+			assertBarPass(t, rep, c19driver.BarHubRSSPeak)
+			assertBarPass(t, rep, c19driver.BarStalledTunnel)
+			assertBarPass(t, rep, c19driver.BarPlannedDrain4503)
+			assert.GreaterOrEqual(t, rep.Counts.MaxConcurrentBrokerSessionRPCs, int64(116))
+			assert.GreaterOrEqual(t, rep.Counts.BrokerSessionConcSustainedShare, c19driver.L6MinSustainedConcShare)
 			assert.Equal(t, "hub-b", rep.Drain.AcceptedStreamRelay)
 			assert.True(t, rep.Drain.AcceptedStreamFinished)
 			assert.GreaterOrEqual(t, rep.Drain.ReplacementWork, int64(1))
 			assert.Equal(t, "hub-a", rep.BrokerInitialRelay)
+			_ = out
 		})
 
 		t.Run("surviving_node_error_fails", func(t *testing.T) {
@@ -720,26 +780,36 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			return []string{
 				"--message-hub-url=" + denv.HubA.Public.URL,
 				"--broker-hub-url=" + denv.HubA.Public.URL,
-				"--deliver-interval=2500ms",
+				"--deliver-interval=2s",
 				"--large-body-count=2",
 				"--rpc-concurrency=128",
-				"--rpc-pacing=3000ms",
+				"--rpc-pacing=300ms",
 				"--broker-rpc-latency=4500ms",
 				"--broker-debounce=400ms",
 				"--extra-submits=2",
 				"--extra-submit-delay=50ms",
 				"--message-ids-file=" + filepath.Join(t.TempDir(), "ids.txt"),
 				"--pg-dsn=" + denv.DSN,
-				"--allow-unevaluated=rotate_token_mix,planned_drain_refuses_new_streams",
+				"--allow-unevaluated=rotate_token_mix,planned_drain_refuses_new_streams,control_p99_added,offered_load,deliver_paste_p99,send_to_receipt_max,combined_deliver_max",
 			}
 		}
 		t.Run("healthy_drain_passes", func(t *testing.T) {
 			rep, out := runLBDrainSubtest(t, "deliver", false, extra)
-			assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "healthy LB deliver drain must PASS:\n%s", out)
+			assertBarPass(t, rep, c19driver.BarSessionStall)
+			assertBarPass(t, rep, c19driver.BarHTTP429Count)
+			assertBarPass(t, rep, c19driver.BarDeliverErrors)
+			assertBarPass(t, rep, c19driver.BarPGRowsDelivered)
+			assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
+			assertBarPass(t, rep, c19driver.BarBrokerSessionConcurrency)
+			assertBarPass(t, rep, c19driver.BarHubRSSPeak)
+			assertBarPass(t, rep, c19driver.BarStalledTunnel)
+			assertBarPass(t, rep, c19driver.BarPlannedDrain4503)
 			assert.Equal(t, "hub-b", rep.Drain.AcceptedStreamRelay)
 			assert.True(t, rep.Drain.AcceptedStreamFinished)
 			assert.Equal(t, int64(2), rep.Counts.LargeBodySucceeded)
+			assert.Greater(t, rep.Counts.DeliveriesRemote, int64(0))
 			assert.Equal(t, rep.PGCheck.Total, rep.PGCheck.Delivered)
+			_ = out
 		})
 
 		t.Run("surviving_node_error_fails", func(t *testing.T) {

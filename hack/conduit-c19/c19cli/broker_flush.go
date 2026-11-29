@@ -511,7 +511,7 @@ func splitSubFlushes(msgs []queuedMsg) [][]queuedMsg {
 // joining the chunks with sep ("\n\n") preserves len(body). Used for non-large
 // messages that exceed maxMessageChunkBytes; 512 KiB deliveries instead post
 // 33 x 15,000-byte rows whose coalesced Hub RenderDeliveryText envelopes land
-// around 507-520 KiB.
+// around 498 KiB (509,947 B).
 func splitChunksForJoin(body string, maxChunk int, sep string) []string {
 	if maxChunk <= 0 || len(body) <= maxChunk {
 		return []string{body}

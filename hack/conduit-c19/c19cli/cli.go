@@ -57,8 +57,8 @@ import (
 
 // maxMessageChunkBytes stays below messages.MaxMessageLength (16,000 chars)
 // with ~1,000 bytes of headroom per row for the Hub's structured DeliveryText
-// framing so that 33 coalesced rows total ~510-520 KiB and fit inside a single
-// 512 KiB (524,288-byte) v2.22 /deliver flush without splitting.
+// framing so that 33 coalesced rows total ~498 KiB (509,947 B) and fit inside
+// a single 512 KiB (524,288-byte) v2.22 /deliver flush without splitting.
 const maxMessageChunkBytes = 15000
 
 const largeBodyRowsPerDelivery = 33
@@ -647,8 +647,12 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		BrokerRPCContinuous:      cfg.Mode == c19driver.ModeBrokerRPC || (cfg.Mode == c19driver.ModeDeliver && cfg.BrokerRPCCount == 0 && broker != nil),
 		BrokerRPCConcurrency:     cfg.BrokerRPCConcurrency,
 		BrokerRPCPacing:          cfg.BrokerRPCPacing,
+		BrokerRPCLatency:         cfg.BrokerRPCLatency,
 		BrokerMaxConcurrentRPCs:  cfg.BrokerMaxConcurrentRPCs,
+		ExtraSubmits:             cfg.ExtraSubmits,
+		ExtraSubmitDelay:         cfg.ExtraSubmitDelay,
 		BrokerSessionHighWater:   func() int64 { return brokerSessionHighWater.Load() },
+		BrokerSessionInFlight:    func() int64 { return brokerSessionInFlight.Load() },
 		ControlConcurrency:       cfg.ControlConcurrency,
 		BaselineControlSamples:   cfg.BaselineControlSamples,
 		ControlProbeRate:         cfg.ControlProbeRate,
@@ -733,6 +737,8 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		MessagePOSTAttempts:      msgPOSTAttempts.Load(),
 		LargeBodyRowsPerDelivery: largeBodyRowsPerDelivery,
 		ExpectedLargeBodyCount:   cfg.LargeBodyCount,
+		ExtraSubmits:             &cfg.ExtraSubmits,
+		ExtraSubmitDelay:         &cfg.ExtraSubmitDelay,
 	}
 	if cfg.Mode == c19driver.ModeDeliver {
 		evalOpts.BrokerFlushMode = "mirrored_v2_22_short_debounce_with_large_group_coalesce"
