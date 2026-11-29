@@ -443,7 +443,7 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 			if consecutiveExpErrors >= maxConsecutiveExperimentCheckErrors {
 				resultLabel = "experiment_check_failed"
 				finalHubStatus = http.StatusServiceUnavailable
-				sendTerminated(jsonrpc.CodeInternalError, "unable to verify MCP server experiment status", "experiment_check_failed", expErr.Error(), nil)
+				sendTerminated(jsonrpc.CodeInternalError, "unable to verify MCP server experiment status", "experiment_check_failed", "experiment status check failed repeatedly", nil)
 				sendFinalResult()
 				return false
 			}

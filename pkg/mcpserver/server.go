@@ -79,11 +79,8 @@ type Server struct {
 	allowedOrigins map[string]struct{}
 	principalCache *principalCache
 	streams        *StreamLimiter
-<<<<<<< HEAD
 	hubHealth      *hubHealthTracker
-=======
 	streamWait     time.Duration
->>>>>>> 674747327 (feat(mcp): implement MCP Events (poll/stream) and Hub /watch SSE mode (ptone/scion#9664))
 	mcpServer      *mcp.Server
 	handler        http.Handler
 

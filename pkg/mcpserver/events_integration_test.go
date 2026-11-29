@@ -38,7 +38,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
-	"github.com/knadh/koanf/v2"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -106,7 +105,7 @@ type eventsFixture struct {
 func setupEventsFixture(t *testing.T, streamWait time.Duration) *eventsFixture {
 	t.Helper()
 	ctx := context.Background()
-	hubSrv, st := newIntegrationHub(t)
+	hubSrv, st, ops := newIntegrationHub(t)
 	rawExp, err := json.Marshal(map[string]map[string]bool{"overrides": {experiments.MCPServer: true}})
 	if err != nil {
 		t.Fatalf("marshal experiments: %v", err)
@@ -114,11 +113,9 @@ func setupEventsFixture(t *testing.T, streamWait time.Duration) *eventsFixture {
 	if _, err := st.UpsertHubSetting(ctx, "experiments", rawExp, "test", 0, "managed"); err != nil {
 		t.Fatalf("UpsertHubSetting(experiments): %v", err)
 	}
-	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
 	if _, err := ops.Refresh(ctx); err != nil {
 		t.Fatalf("ops.Refresh: %v", err)
 	}
-	hubSrv.SetOperationalSettings(ops)
 
 	user := &store.User{
 		ID:          uuid.NewString(),

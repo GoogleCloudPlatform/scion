@@ -1739,10 +1739,21 @@ func TestEventsStream_ExperimentRecheckPassesCallerCredentialAndFailsClosed(t *t
 			case "notifications/events/terminated":
 				var p struct {
 					Reason string `json:"reason"`
+					Error  struct {
+						Data struct {
+							Detail string `json:"detail"`
+						} `json:"data"`
+					} `json:"error"`
 				}
 				_ = json.Unmarshal(fr.Params, &p)
 				if p.Reason != "experiment_check_failed" {
 					t.Fatalf("terminated reason = %q, want experiment_check_failed", p.Reason)
+				}
+				if p.Error.Data.Detail != "experiment status check failed repeatedly" {
+					t.Fatalf("terminated detail = %q, want fixed message without raw checker error", p.Error.Data.Detail)
+				}
+				if strings.Contains(string(fr.Params), "hub experiment probe unavailable") {
+					t.Fatalf("terminated params must not echo raw checker error: %s", fr.Params)
 				}
 				gotTerminated = true
 			case "":
@@ -1761,6 +1772,218 @@ func TestEventsStream_ExperimentRecheckPassesCallerCredentialAndFailsClosed(t *t
 			t.Fatal("expected final StreamEventsResult before EOF")
 		}
 	})
+
+	t.Run("resets_consecutive_errors_on_success", func(t *testing.T) {
+		var recheckCalls atomic.Int32
+		var streamActive atomic.Bool
+		startHeartbeats := make(chan struct{})
+
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/auth/me" {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-rst", "email": "rst@example.com"})
+				return
+			}
+			fl := w.(http.Flusher)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			fl.Flush()
+			_, _ = fmt.Fprintf(w, "id: cur-1\nevent: active\ndata: {\"cursor\":\"cur-1\",\"truncated\":false}\n\n")
+			fl.Flush()
+			select {
+			case <-startHeartbeats:
+			case <-r.Context().Done():
+				return
+			}
+			// Emit 6 heartbeats: pattern err, err, ok, err, err, ok (never reaches 3 consecutive errors).
+			for i := 0; i < 6; i++ {
+				_, _ = fmt.Fprintf(w, "id: cur-1\nevent: heartbeat\ndata: {\"cursor\":\"cur-1\"}\n\n")
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		})
+
+		backend := NewBackend(BackendOptions{
+			HubBaseURL: "http://in-process",
+			Transport:  &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+				if !streamActive.Load() {
+					return true, nil
+				}
+				n := recheckCalls.Add(1)
+				// Calls 1, 2 fail; call 3 succeeds (resets counter); calls 4, 5 fail; call 6 succeeds.
+				if n%3 != 0 {
+					return false, fmt.Errorf("transient probe error #%d", n)
+				}
+				return true, nil
+			},
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{Backend: backend, StreamWait: time.Second})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+			`{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-rst"}}}`,
+		))
+		req.Header.Set("Authorization", "Bearer scion_pat_rst")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		frames := make(chan sseRPCMessage, 16)
+		go readSSEJSONRPCFrames(resp.Body, frames)
+
+		fr := <-frames
+		if fr.Method != "notifications/events/active" {
+			t.Fatalf("first frame = %q, want notifications/events/active", fr.Method)
+		}
+		streamActive.Store(true)
+		close(startHeartbeats)
+
+		var heartbeats int
+		for heartbeats < 6 {
+			select {
+			case fr, ok := <-frames:
+				if !ok {
+					t.Fatalf("stream closed prematurely after %d heartbeats (expected 6)", heartbeats)
+				}
+				if fr.Method == "notifications/events/terminated" {
+					t.Fatalf("stream terminated prematurely after %d heartbeats: %s", heartbeats, fr.Params)
+				}
+				if fr.Method == "notifications/events/heartbeat" {
+					heartbeats++
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("timed out after %d heartbeats, want 6", heartbeats)
+			}
+		}
+		cancel()
+	})
+}
+
+func TestStandaloneBackend_ExperimentEnabledRejectsEmptyCredential(t *testing.T) {
+	var hubCalls atomic.Int32
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hubCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"experiments": map[string]bool{experiments.MCPServer: true},
+		})
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		DisableTransportAuth: true,
+	})
+
+	// Empty credential before cache warm -> error, Hub never called.
+	enabled, err := backend.ExperimentEnabled(context.Background(), Credential{}, experiments.MCPServer)
+	if err == nil || enabled {
+		t.Fatalf("ExperimentEnabled(empty) = (%v, %v), want (false, error)", enabled, err)
+	}
+	if hubCalls.Load() != 0 {
+		t.Fatalf("Hub called %d times for empty credential, want 0", hubCalls.Load())
+	}
+
+	// Valid caller credential warms the standalone cache.
+	enabled, err = backend.ExperimentEnabled(context.Background(), Credential{Bearer: "scion_pat_valid"}, experiments.MCPServer)
+	if err != nil || !enabled {
+		t.Fatalf("ExperimentEnabled(valid) = (%v, %v), want (true, nil)", enabled, err)
+	}
+	if hubCalls.Load() != 1 {
+		t.Fatalf("Hub called %d times, want 1", hubCalls.Load())
+	}
+
+	// Empty credential even after cache is warm -> still refused (fail closed).
+	enabled, err = backend.ExperimentEnabled(context.Background(), Credential{}, experiments.MCPServer)
+	if err == nil || enabled {
+		t.Fatalf("ExperimentEnabled(empty, warm cache) = (%v, %v), want (false, error)", enabled, err)
+	}
+}
+
+func TestEventsStream_StandaloneFrontDoorCallerCredentialAndXFFPeerAppend(t *testing.T) {
+	var mu sync.Mutex
+	var expAuthHeader, watchXFF string
+
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/experiments":
+			mu.Lock()
+			expAuthHeader = r.Header.Get("Authorization")
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"experiments": map[string]bool{experiments.MCPServer: true},
+			})
+		case r.URL.Path == "/api/v1/auth/me":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-sa", "email": "sa@example.com"})
+		default:
+			mu.Lock()
+			watchXFF = r.Header.Get("X-Forwarded-For")
+			mu.Unlock()
+			fl := w.(http.Flusher)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			fl.Flush()
+			_, _ = fmt.Fprintf(w, "id: cur-sa\nevent: active\ndata: {\"cursor\":\"cur-sa\",\"truncated\":false}\n\n")
+			fl.Flush()
+			<-r.Context().Done()
+		}
+	})
+
+	// Standalone mode: DisableTransportAuth=false (no transport auth env set), no ExperimentChecker override.
+	backend := NewBackend(BackendOptions{
+		HubBaseURL: "http://in-process",
+		Transport:  &InProcessTransport{Handler: fakeHub},
+	})
+	srv, err := New(Options{Backend: backend, StreamWait: time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-sa"}}}`,
+	))
+	req.Header.Set("Authorization", "Bearer scion_pat_standalone")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", "198.51.100.7")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	frames := make(chan sseRPCMessage, 4)
+	go readSSEJSONRPCFrames(resp.Body, frames)
+	fr := <-frames
+	if fr.Method != "notifications/events/active" {
+		t.Fatalf("first frame = %q, want notifications/events/active", fr.Method)
+	}
+	cancel()
+	_ = resp.Body.Close()
+
+	mu.Lock()
+	gotExpAuth := expAuthHeader
+	gotXFF := watchXFF
+	mu.Unlock()
+	if gotExpAuth != "Bearer scion_pat_standalone" {
+		t.Fatalf("standalone /api/v1/experiments Authorization = %q, want %q", gotExpAuth, "Bearer scion_pat_standalone")
+	}
+	if !strings.HasPrefix(gotXFF, "198.51.100.7, ") || !strings.Contains(gotXFF, "127.0.0.1") {
+		t.Fatalf("standalone /watch X-Forwarded-For = %q, want \"198.51.100.7, 127.0.0.1\"", gotXFF)
+	}
 }
 
 func TestEvents_RejectsJSONRPCBatchContainingEventsMethod(t *testing.T) {

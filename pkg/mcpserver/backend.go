@@ -600,6 +600,9 @@ func (b *hubBackend) ExperimentEnabled(ctx context.Context, c Credential, name s
 	if b.expCheck != nil {
 		return b.expCheck(ctx, c, name)
 	}
+	if c.Bearer == "" && c.Federation == "" {
+		return false, errors.New("mcpserver: caller credential required for standalone experiment check")
+	}
 	if val, ok := b.expCache.get(name); ok {
 		return val, nil
 	}
