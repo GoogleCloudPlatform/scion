@@ -51,7 +51,7 @@ type EffectiveSystemOneEvaluationConfig struct {
 }
 
 // isValidSystemOneEvaluationMode reports whether mode is a valid non-empty
-// value for scion.io/system-one-evaluation.
+// value for projectSettingSystemOneEvaluation.
 func isValidSystemOneEvaluationMode(mode string) bool {
 	switch mode {
 	case SystemOneEvaluationModeOff, SystemOneEvaluationModeUsers, SystemOneEvaluationModeUsersAndAgents:
@@ -72,7 +72,7 @@ func normalizeSystemOneEvaluationMode(raw string) string {
 }
 
 // systemOneEvaluationInstancesFromAnnotations parses the JSON string list from
-// scion.io/system-one-evaluation-instances. Absent, empty, or malformed values
+// projectSettingSystemOneEvaluationInstances. Absent, empty, or malformed values
 // read back as nil.
 func systemOneEvaluationInstancesFromAnnotations(annotations map[string]string) []string {
 	if annotations == nil {
@@ -90,7 +90,7 @@ func systemOneEvaluationInstancesFromAnnotations(annotations map[string]string) 
 }
 
 // setSystemOneEvaluationInstancesAnnotation stores a normalized JSON string
-// list in scion.io/system-one-evaluation-instances, or deletes the key when
+// list in projectSettingSystemOneEvaluationInstances, or deletes the key when
 // list is empty.
 func setSystemOneEvaluationInstancesAnnotation(annotations map[string]string, list []string) {
 	norm := normalizeUniqueStringList(list)
@@ -132,7 +132,7 @@ func normalizeUniqueStringList(in []string) []string {
 
 // validateSystemOneEvaluationSettings enforces authority and write-time
 // invariants when a project settings PUT includes any of the three
-// scion.io/system-one-evaluation* fields (ptone/scion#10138, design §4.6):
+// standalone System One evaluation setting fields (ptone/scion#10138, design §4.6):
 //   - caller must pass projectSystemOneOwnerOrAdminRule (active project owner,
 //     project admin, or unscoped local Hub admin with human credentials;
 //     agents, members, federated users, and test admins are refused with 403);
