@@ -48,6 +48,12 @@ import {
 import { createDefaultDispatchAction } from '../action-editor.js';
 import '../action-editor.js';
 import '../where-editor.js';
+import './github-unmatched-settings.js';
+import './github-advanced-rules.js';
+import {
+  isAdvancedGitHubRule,
+  type ProjectGitHubTriggerSettings,
+} from './source-settings-types.js';
 import {
   AUTHOR_ASSOCIATIONS,
   DEFAULT_ALLOWED_ASSOCIATIONS,
@@ -84,8 +90,12 @@ export class ScionGithubAutomationTab extends LitElement {
 
   @state() private enabled = false;
   @state() private triggers: TriggerDefinition[] = [];
+  @state() private advancedTriggers: TriggerDefinition[] = [];
   @state() private agents: ProjectAgentOption[] = [];
   @state() private presetSchema: TriggerPresetSchema | null = null;
+  @state() private sourceSettings: ProjectGitHubTriggerSettings | null = null;
+  @state() private sourceSettingsLoading = false;
+  @state() private sourceSettingsError: string | null = null;
   @state() private loading = false;
   @state() private error: string | null = null;
 
@@ -129,7 +139,9 @@ export class ScionGithubAutomationTab extends LitElement {
     resourceStyles,
     css`
       :host {
-        display: block;
+        display: flex;
+        flex-direction: column;
+        gap: 1.25rem;
       }
 
       .section-card {
@@ -329,9 +341,54 @@ export class ScionGithubAutomationTab extends LitElement {
     this.loading = true;
     this.error = null;
     try {
-      await Promise.all([this.loadTriggersInternal(), this.loadPresetSchema(), this.loadAgents()]);
+      await Promise.all([
+        this.loadTriggersInternal(),
+        this.loadPresetSchema(),
+        this.loadAgents(),
+        this.loadSourceSettings(),
+      ]);
     } finally {
       this.loading = false;
+    }
+  }
+
+  private async loadSourceSettings(): Promise<void> {
+    if (!this.enabled || !this.projectId) return;
+    this.sourceSettingsLoading = true;
+    this.sourceSettingsError = null;
+    try {
+      const res = await apiFetch(
+        `/api/v1/projects/${encodeURIComponent(this.projectId)}/trigger-sources/github`,
+        { suppressAccessDeniedToast: true }
+      );
+      if (!this.isConnected) return;
+      if (res.status === 404) {
+        this.sourceSettings = null;
+        return;
+      }
+      if (!res.ok) {
+        this.sourceSettingsError = await extractApiError(res, `HTTP ${res.status}`);
+        return;
+      }
+      const data = (await res.json()) as ProjectGitHubTriggerSettings;
+      if (!this.isConnected) return;
+      this.sourceSettings = data;
+      this.dispatchEvent(
+        new CustomEvent<{ settings: ProjectGitHubTriggerSettings }>(
+          'github-trigger-settings-changed',
+          {
+            detail: { settings: data },
+            bubbles: true,
+            composed: true,
+          }
+        )
+      );
+    } catch (err) {
+      if (!this.isConnected) return;
+      this.sourceSettingsError =
+        err instanceof Error ? err.message : 'Failed to load unmatched-command settings';
+    } finally {
+      this.sourceSettingsLoading = false;
     }
   }
 
@@ -350,6 +407,7 @@ export class ScionGithubAutomationTab extends LitElement {
         },
       });
       this.triggers = items.filter(isGitHubCommandTrigger);
+      this.advancedTriggers = items.filter(isAdvancedGitHubRule);
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Failed to load GitHub commands';
     }
@@ -1214,6 +1272,27 @@ export class ScionGithubAutomationTab extends LitElement {
                 </div>
               `}
       </div>
+
+      <scion-github-unmatched-settings
+        .projectId=${this.projectId}
+        .appSlug=${appSlug}
+        .settings=${this.sourceSettings}
+        .loading=${this.sourceSettingsLoading}
+        .loadError=${this.sourceSettingsError}
+        @github-trigger-settings-changed=${(
+          e: CustomEvent<{ settings: ProjectGitHubTriggerSettings }>
+        ) => {
+          if (e.detail?.settings) {
+            this.sourceSettings = e.detail.settings;
+          }
+        }}
+      ></scion-github-unmatched-settings>
+
+      <scion-github-advanced-rules
+        .projectId=${this.projectId}
+        .rules=${this.advancedTriggers}
+        .loading=${this.loading}
+      ></scion-github-advanced-rules>
 
       ${this.renderCommandDialog()} ${this.renderDeleteDialog()}
     `;

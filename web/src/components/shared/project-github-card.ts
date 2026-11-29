@@ -107,6 +107,56 @@ export function formatMissingTriggerPermissions(missing: string[]): string {
     .join(', ');
 }
 
+/**
+ * Shared formatter for the M1.1 `ProjectGitHubInfo['association']` installation
+ * label (`account_login · #id` or `#id`), reused by both the Connection tab card
+ * and the Project GitHub page header.
+ */
+export function formatGitHubInstallationLabel(
+  assoc: ProjectGitHubInfo['association'] | null | undefined
+): string {
+  if (!assoc || assoc.installation_id == null) return '';
+  return assoc.account_login
+    ? `${assoc.account_login} · #${assoc.installation_id}`
+    : `#${assoc.installation_id}`;
+}
+
+/**
+ * Shared formatter for the M1.1 `ProjectGitHubInfo['association']` read model,
+ * used by both the Connection tab card and the Project GitHub page header so
+ * both surfaces present identical association status and authorization basis.
+ */
+export function formatGitHubAssociationSummary(
+  assoc: ProjectGitHubInfo['association'] | null | undefined,
+  options?: { includeBoundDate?: boolean; formatBoundDate?: (iso: string) => string }
+): string {
+  if (!assoc) return '';
+  if (!assoc.authorized) {
+    if (assoc.verified === false) {
+      return `Unverified${assoc.reason ? ` — ${assoc.reason}` : ''}`;
+    }
+    return `Not authorized${assoc.reason ? ` — ${assoc.reason}` : ''}`;
+  }
+  switch (assoc.basis) {
+    case 'admin_binding': {
+      const binder = assoc.bound_by_name || 'a hub admin';
+      if (options?.includeBoundDate && assoc.bound_at) {
+        const formatted = options.formatBoundDate
+          ? options.formatBoundDate(assoc.bound_at)
+          : assoc.bound_at;
+        return `Bound by ${binder} on ${formatted}`;
+      }
+      return `Bound by ${binder}`;
+    }
+    case 'creator_push':
+      return 'Creator proof (write allowed)';
+    case 'creator_pull':
+      return 'Creator proof (read-only)';
+    default:
+      return assoc.basis ?? 'Authorized';
+  }
+}
+
 export type ProjectGitHubCardSection = 'all' | 'connection' | 'permissions';
 
 @customElement('scion-project-github-card')
@@ -1045,29 +1095,14 @@ export class ScionProjectGithubCard extends LitElement {
 
     const renderAuthorizedBy = (): TemplateResult | string => {
       if (!assoc) return '';
-      if (!assoc.authorized) {
-        if (assoc.verified === false) {
-          return html`<span data-testid="github-association-unverified"
-            >Unverified${assoc.reason ? ` — ${assoc.reason}` : ''}</span
-          >`;
-        }
-        return html`<span>Not authorized${assoc.reason ? ` — ${assoc.reason}` : ''}</span>`;
+      const summary = formatGitHubAssociationSummary(assoc, {
+        includeBoundDate: true,
+        formatBoundDate: (iso) => formatInstantWithZone(iso),
+      });
+      if (!assoc.authorized && assoc.verified === false) {
+        return html`<span data-testid="github-association-unverified">${summary}</span>`;
       }
-      switch (assoc.basis) {
-        case 'admin_binding': {
-          const binder = assoc.bound_by_name || 'a hub admin';
-          return html`<span
-            >Bound by
-            ${binder}${assoc.bound_at ? ` on ${formatInstantWithZone(assoc.bound_at)}` : ''}</span
-          >`;
-        }
-        case 'creator_push':
-          return html`<span>Creator proof (write allowed)</span>`;
-        case 'creator_pull':
-          return html`<span>Creator proof (read-only)</span>`;
-        default:
-          return html`<span>${assoc.basis ?? 'Authorized'}</span>`;
-      }
+      return html`<span>${summary}</span>`;
     };
 
     const renderBindPicker = (): TemplateResult | string => {
@@ -1233,11 +1268,7 @@ export class ScionProjectGithubCard extends LitElement {
                   : ''}
                 <div class="github-status-item">
                   <span class="field-help">Installation</span>
-                  <span>
-                    ${assoc?.account_login ? `${assoc.account_login} · ` : ''}<code
-                      >#${installationId}</code
-                    >
-                  </span>
+                  <span><code>${formatGitHubInstallationLabel(assoc)}</code></span>
                 </div>
                 <div class="github-status-item">
                   <span class="field-help">Authorized by</span>

@@ -1350,4 +1350,91 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     });
     expect((patchCalls[1]['match'] as { form: { version: number } }).form.version).toBe(2);
   });
+
+  it('loads trigger-sources/github, renders unmatched settings and partitions CEL-only advanced rules (M5.3b)', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+
+    const commandTr = makeCommandTrigger();
+    const celTr: TriggerDefinition = {
+      id: 'tr-cel-1',
+      projectId: 'proj-gh-1',
+      name: 'nightly-release-label-check',
+      source: { kind: 'github', id: '' },
+      match: {
+        types: ['github.pull_request.labeled'],
+        rules: [{ dialect: 'cel', expr: 'event.attributes["label"] == "release"' }],
+      },
+      actions: [{ type: 'message', agentName: 'release-bot', text: 'Check label' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      createdAt: '2026-11-28T00:00:00Z',
+      updatedAt: '2026-11-28T00:00:00Z',
+    };
+
+    const settingsPayload = {
+      unmatched_command_reply: true,
+      unmatched_command_text: 'Use /review',
+      readiness: { ready: true },
+      routing: {
+        primary_project: { id: 'proj-gh-1', name: 'api' },
+        is_primary: true,
+        other_projects: [],
+        status: 'ok',
+      },
+      _capabilities: { actions: ['configure'] },
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        if (path.endsWith('/trigger-sources/github')) {
+          return Promise.resolve(jsonResponse(settingsPayload));
+        }
+        if (path.includes('/trigger-presets')) {
+          return Promise.resolve(jsonResponse([]));
+        }
+        if (path.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [commandTr, celTr], totalCount: 2 }));
+        }
+        if (path.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const el = document.createElement('scion-github-automation-tab') as ScionGithubAutomationTab;
+    el.projectId = 'proj-gh-1';
+    el.info = makeGitHubInfo();
+    const settingsEvents: unknown[] = [];
+    el.addEventListener('github-trigger-settings-changed', (e) => {
+      settingsEvents.push((e as CustomEvent).detail);
+    });
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-testid="command-row"]').length).toBe(1);
+      expect(settingsEvents.length).toBe(1);
+    });
+    await el.updateComplete;
+
+    // Unmatched settings child receives loaded settings
+    const unmatchedEl = el.shadowRoot!.querySelector(
+      'scion-github-unmatched-settings'
+    ) as HTMLElement & { settings?: unknown; updateComplete: Promise<boolean> };
+    expect(unmatchedEl).not.toBeNull();
+    await unmatchedEl.updateComplete;
+    expect(unmatchedEl.settings).toEqual(settingsPayload);
+
+    // Advanced rules child receives only the CEL-only GitHub rule (not the command preset rule)
+    const advEl = el.shadowRoot!.querySelector('scion-github-advanced-rules') as HTMLElement & {
+      rules?: TriggerDefinition[];
+      updateComplete: Promise<boolean>;
+    };
+    expect(advEl).not.toBeNull();
+    await advEl.updateComplete;
+    expect(advEl.rules?.map((r) => r.id)).toEqual(['tr-cel-1']);
+    expect(advEl.shadowRoot!.querySelectorAll('[data-testid="advanced-rule-row"]').length).toBe(1);
+  });
 });

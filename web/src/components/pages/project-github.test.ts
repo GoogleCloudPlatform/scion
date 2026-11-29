@@ -1246,4 +1246,175 @@ describe('Project GitHub page shell (M1.5)', () => {
     expect(requestedUrls.some((u) => u.includes('/api/v1/github-app/installations'))).toBe(false);
     expect(requestedUrls.some((u) => u.includes('/discover'))).toBe(false);
   });
+
+  it('shows association and readiness in the header consistent with the Connection tab (M5.3b)', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+    const info = makeProjectGitHub({
+      triggers_readiness: {
+        ready: false,
+        missing_events: ['pull_request_review'],
+        missing_permissions: ['issues:write'],
+      },
+    });
+    stubProjectFetch(info);
+
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="github-header-association"]')
+      ).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    const assocEl = el.shadowRoot!.querySelector('[data-testid="github-header-association"]')!;
+    expect(assocEl.textContent).toContain('acme · #4412');
+    expect(assocEl.textContent).toContain('Bound by Dana Admin');
+
+    // Connection tab renders the same association basis
+    const connCard = el.shadowRoot!.querySelector(
+      '[data-testid="github-panel-connection"] scion-project-github-card'
+    ) as HTMLElement & { updateComplete: Promise<boolean> };
+    await connCard.updateComplete;
+    expect(connCard.shadowRoot!.textContent).toContain('Bound by Dana Admin');
+
+    // Header readiness uses the M1.4 shared renderer with the same readiness payload
+    const readinessEl = el.shadowRoot!.querySelector(
+      '[data-testid="github-header-readiness"] scion-integration-readiness'
+    ) as HTMLElement & { readiness?: unknown; compact?: boolean };
+    expect(readinessEl).not.toBeNull();
+    expect(readinessEl.compact).toBe(true);
+    expect(readinessEl.readiness).toEqual(info.triggers_readiness);
+  });
+
+  it('populates header routing summary and multi-project warning from Automation tab settings event when flag is on, and hides it when flag is off (M5.3b)', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+    stubProjectFetch(makeProjectGitHub());
+
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="github-tabs"]')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    const tabGroup = el.shadowRoot!.querySelector('[data-testid="github-tabs"]')!;
+    // Primary project routing
+    tabGroup.dispatchEvent(
+      new CustomEvent('github-trigger-settings-changed', {
+        detail: {
+          settings: {
+            unmatched_command_reply: false,
+            unmatched_command_text: '',
+            readiness: { ready: true },
+            routing: {
+              primary_project: { id: 'proj-gh-1', name: 'api' },
+              is_primary: true,
+              other_projects: ['api-staging'],
+              status: 'ok',
+            },
+          },
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+
+    const routingSlot = el.shadowRoot!.querySelector('[data-testid="github-header-routing"]')!;
+    expect(routingSlot.hasAttribute('hidden')).toBe(false);
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-header-routing-text"]')?.textContent
+    ).toContain('Events for Acme/api go to api (primary project)');
+
+    // Multi-project warning
+    tabGroup.dispatchEvent(
+      new CustomEvent('github-trigger-settings-changed', {
+        detail: {
+          settings: {
+            unmatched_command_reply: false,
+            unmatched_command_text: '',
+            readiness: { ready: true },
+            routing: {
+              primary_project: null,
+              is_primary: false,
+              other_projects: ['api-staging'],
+              status: 'none',
+            },
+            warnings: ['multi_project_repo'],
+          },
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-header-routing-warning"]')?.textContent
+    ).toContain('Multiple projects share Acme/api');
+
+    // Single candidate (status === 'none', primary_project null, other_projects empty) -> "go to this project"
+    tabGroup.dispatchEvent(
+      new CustomEvent('github-trigger-settings-changed', {
+        detail: {
+          settings: {
+            unmatched_command_reply: false,
+            unmatched_command_text: '',
+            readiness: { ready: true },
+            routing: {
+              primary_project: null,
+              is_primary: false,
+              other_projects: [],
+              status: 'none',
+            },
+          },
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-header-routing"]')?.hasAttribute('hidden')
+    ).toBe(false);
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-header-routing-text"]')?.textContent
+    ).toContain('Events for Acme/api go to this project');
+
+    // Non-candidate project (empty status, primary_project null, other_projects empty) -> routing hidden
+    tabGroup.dispatchEvent(
+      new CustomEvent('github-trigger-settings-changed', {
+        detail: {
+          settings: {
+            unmatched_command_reply: false,
+            unmatched_command_text: '',
+            readiness: { ready: true },
+            routing: {
+              primary_project: null,
+              is_primary: false,
+              other_projects: [],
+              status: '',
+            },
+          },
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-header-routing"]')?.hasAttribute('hidden')
+    ).toBe(true);
+    expect(el.shadowRoot!.querySelector('[data-testid="github-header-routing-text"]')).toBeNull();
+
+    // Flag off clears and hides routing
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': false });
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-header-routing"]')?.hasAttribute('hidden')
+    ).toBe(true);
+  });
 });
