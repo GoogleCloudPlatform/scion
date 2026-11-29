@@ -91,6 +91,7 @@
 - [trigger.list](#triggerlist) — List triggers, trigger events, or trigger fires in a project. Agent callers see only triggers they hold, fires of triggers they hold, and events received on endpoints they own or fired by triggers they hold (scope=caller)
 - [trigger.read](#triggerread) — Read a trigger definition, a trigger's fire history, a trigger event, or the project's admitted trigger match-rule dialects. An agent caller reading an event it neither received on its own endpoint nor fired through a trigger it holds receives the same 404 as not-found
 - [trigger.render](#triggerrender) — Dry-run compile and render a trigger's template slots against a stored trigger event without firing or exercising recorded authority. Requires trigger.read on the trigger and read visibility on the event (agents without visibility on the event receive 404)
+- [trigger.simulate](#triggersimulate) — Dry-run evaluate a project's triggers against a stored trigger event without firing, claiming, or enqueuing. Requires trigger.read on the project and read visibility on the event (agents without visibility on the event receive 404); includeValues defaults to true for users and false for agents
 - [trigger.create](#triggercreate) — Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id="") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); all actions pass their target checks
 - [trigger.update](#triggerupdate) — Update or resume a trigger in a project. Agents cannot PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3) and record the caller's attribution and frozen ceiling
 - [trigger.pause](#triggerpause) — Pause an event trigger. Pausing only stops future fires, so a user access token with trigger:update is admitted
@@ -4035,6 +4036,39 @@
 ### Tests
 
 - `pkg/hub:TestTriggerRender`
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+
+---
+
+## trigger.simulate
+
+**Domain:** trigger
+
+**Description:** Dry-run evaluate a project's triggers against a stored trigger event without firing, claiming, or enqueuing. Requires trigger.read on the project and read visibility on the event (agents without visibility on the event receive 404); includeValues defaults to true for users and false for agents
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{projectId}/triggers/simulate` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
+
+**Base Permission:** `trigger.read`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestTriggerSimulate`
 - `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
 
 ---

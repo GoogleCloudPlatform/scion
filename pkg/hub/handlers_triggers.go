@@ -506,6 +506,12 @@ func (s *Server) handleTriggers(w http.ResponseWriter, r *http.Request, projectI
 				return
 			}
 			authzAction = ActionRead
+		} else if triggerPath == "simulate" {
+			if r.Method != http.MethodPost {
+				MethodNotAllowed(w, http.MethodPost)
+				return
+			}
+			authzAction = ActionRead
 		} else {
 			subAction := ""
 			if len(pathParts) > 1 {
@@ -580,6 +586,10 @@ func (s *Server) handleTriggers(w http.ResponseWriter, r *http.Request, projectI
 		}
 		if triggerPath == "dialects" {
 			s.listTriggerDialects(w, r, projectID)
+			return
+		}
+		if triggerPath == "simulate" {
+			s.simulateTriggers(w, r, projectID)
 			return
 		}
 

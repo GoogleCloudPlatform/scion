@@ -49,6 +49,7 @@ type triggerRuntime struct {
 	queue                *durablequeue.StoreQueue
 	ruleMetrics          *trigger.OTelRuleEvalMetrics
 	templateRefusalAudit trigger.TemplateRefusalAuditSink
+	simulateAudit        trigger.SimulateAuditSink
 	drainer              *durablequeue.Drainer
 	retryDrainer         *durablequeue.Drainer
 	cancel               context.CancelFunc
