@@ -504,8 +504,13 @@ func (s *ScheduleStore) FinishScheduledExecRun(ctx context.Context, fin store.Sc
 		finishedAt = time.Now()
 	}
 	finishedUTC := finishedAt.UTC().Truncate(time.Microsecond)
-	var won bool
+	var (
+		won            bool
+		releasedClaims int
+	)
 	err := runInEntTx(ctx, s.client, s.inTx, func(c *ent.Client) error {
+		won = false
+		releasedClaims = 0
 		runRow, err := c.ScheduledExecRun.Query().
 			Where(ownerPred, scheduledexecrun.FinishedAtIsNil()).
 			Only(ctx)
@@ -610,21 +615,26 @@ func (s *ScheduleStore) FinishScheduledExecRun(ctx context.Context, fin store.Sc
 					return err
 				}
 			}
-			if _, err := c.TriggerSubjectClaim.Update().
+			released, err := c.TriggerSubjectClaim.Update().
 				Where(
 					triggersubjectclaim.FireIDEQ(*runRow.FireID),
 					triggersubjectclaim.StateEQ(store.TriggerSubjectClaimStateActive),
 				).
 				SetState(store.TriggerSubjectClaimStateReleased).
 				SetReleasedAt(finishedUTC).
-				Save(ctx); err != nil {
+				Save(ctx)
+			if err != nil {
 				return mapError(err)
 			}
+			releasedClaims = released
 		}
 		return nil
 	})
 	if err != nil {
 		return false, err
+	}
+	if won && fin.ReleasedClaims != nil {
+		*fin.ReleasedClaims = releasedClaims
 	}
 	return won, nil
 }
