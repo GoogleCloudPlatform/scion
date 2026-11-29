@@ -15,14 +15,18 @@
 package authzop
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/hack/areadirs"
 )
 
 // writtenEventTypePattern matches an audit EventType that names a single
@@ -99,37 +103,119 @@ func TestHubWrittenMutationTypesResolvesKnownWriters(t *testing.T) {
 	}
 }
 
+// TestHubWrittenMutationTypesReachesAreaDirs plants a MutationType write in
+// every pkg/hub area directory listed in hack/area-dirs.txt, under a temporary
+// tree, and requires hubWrittenMutationTypesInRepo to find each one while
+// ignoring testsupport packages (ptone/scion#4275).
+func TestHubWrittenMutationTypesReachesAreaDirs(t *testing.T) {
+	entries, err := areadirs.Load(findRepoRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	type planted struct {
+		entry     areadirs.Entry
+		eventType string
+	}
+	var areas []planted
+	var testSupports []planted
+	for i, e := range entries {
+		dir := filepath.Join(root, "pkg", "hub", filepath.FromSlash(e.Dir))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ev := fmt.Sprintf("zz_planted_area_%d", i)
+		src := fmt.Sprintf("package planted\n\ntype rec struct{ MutationType string }\n\nfunc zzPlanted() rec { return rec{MutationType: %q} }\n", ev)
+		if err := os.WriteFile(filepath.Join(dir, "zz_planted.go"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if e.Kind == areadirs.Area {
+			areas = append(areas, planted{entry: e, eventType: ev})
+		} else {
+			testSupports = append(testSupports, planted{entry: e, eventType: ev})
+		}
+	}
+	if len(areas) == 0 {
+		t.Fatal("hack/area-dirs.txt has no area entries")
+	}
+
+	written := hubWrittenMutationTypesInRepo(t, root, entries)
+	for _, p := range areas {
+		if !written[p.eventType] {
+			t.Errorf("%s %s: planted mutation type %q not discovered", p.entry.Kind, p.entry.Dir, p.eventType)
+		}
+	}
+	for _, p := range testSupports {
+		if written[p.eventType] {
+			t.Errorf("%s %s: testsupport mutation type %q should not be counted as a production writer", p.entry.Kind, p.entry.Dir, p.eventType)
+		}
+	}
+}
+
 // hubWrittenMutationTypes returns the mutation types that non-test pkg/hub
-// code sets as MutationType, in a composite literal (MutationType: x) or an
-// assignment (r.MutationType = x). x resolves when it is a string literal,
-// a package-level string constant, or a parameter of the enclosing function;
-// a parameter resolves through the matching argument at each call of that
+// code (including every area directory listed in hack/area-dirs.txt) sets as
+// MutationType, in a composite literal (MutationType: x) or an assignment
+// (r.MutationType = x). x resolves when it is a string literal, a
+// package-level string constant, or a parameter of the enclosing function; a
+// parameter resolves through the matching argument at each call of that
 // function (one level). The source is read rather than imported because
 // authzop must not import pkg/hub.
 func hubWrittenMutationTypes(t *testing.T) map[string]bool {
 	t.Helper()
-	pkgDir := filepath.Join(findRepoRoot(t), "pkg", "hub")
-	paths, err := filepath.Glob(filepath.Join(pkgDir, "*.go"))
+	repoRoot := findRepoRoot(t)
+	entries, err := areadirs.Load(repoRoot)
 	if err != nil {
-		t.Fatalf("cannot list pkg/hub sources: %v", err)
+		t.Fatalf("cannot load %s: %v", areadirs.File, err)
 	}
+	return hubWrittenMutationTypesInRepo(t, repoRoot, entries)
+}
 
-	fset := token.NewFileSet()
-	var files []*ast.File
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
+func hubWrittenMutationTypesInRepo(t *testing.T, repoRoot string, entries []areadirs.Entry) map[string]bool {
+	t.Helper()
+	hubDir := filepath.Join(repoRoot, "pkg", "hub")
+	scanDirs := []string{hubDir}
+	for _, e := range entries {
+		if e.Kind != areadirs.Area {
 			continue
 		}
-		f, parseErr := parser.ParseFile(fset, path, nil, 0)
-		if parseErr != nil {
-			t.Fatalf("cannot parse %s: %v", path, parseErr)
-		}
-		files = append(files, f)
-	}
-	if len(files) == 0 {
-		t.Fatalf("no pkg/hub sources found in %s", pkgDir)
+		scanDirs = append(scanDirs, filepath.Join(hubDir, filepath.FromSlash(e.Dir)))
 	}
 
+	written := make(map[string]bool)
+	totalFiles := 0
+	for _, dir := range scanDirs {
+		paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			t.Fatalf("cannot list sources in %s: %v", dir, err)
+		}
+		fset := token.NewFileSet()
+		var files []*ast.File
+		for _, path := range paths {
+			if strings.HasSuffix(path, "_test.go") {
+				continue
+			}
+			f, parseErr := parser.ParseFile(fset, path, nil, 0)
+			if parseErr != nil {
+				t.Fatalf("cannot parse %s: %v", path, parseErr)
+			}
+			files = append(files, f)
+		}
+		totalFiles += len(files)
+		if len(files) == 0 {
+			continue
+		}
+		collectWrittenMutationTypes(files, written)
+	}
+	if totalFiles == 0 {
+		t.Fatalf("no pkg/hub sources found under %s", hubDir)
+	}
+	if len(written) == 0 {
+		t.Fatal("no mutation types found in pkg/hub sources")
+	}
+	return written
+}
+
+func collectWrittenMutationTypes(files []*ast.File, written map[string]bool) {
 	consts := packageStringConsts(files)
 	resolve := func(e ast.Expr) (string, bool) {
 		switch v := e.(type) {
@@ -146,7 +232,6 @@ func hubWrittenMutationTypes(t *testing.T) map[string]bool {
 		return "", false
 	}
 
-	written := make(map[string]bool)
 	// paramWriters maps a function name to the indexes of its parameters
 	// that are written as MutationType.
 	paramWriters := make(map[string][]int)
@@ -209,11 +294,6 @@ func hubWrittenMutationTypes(t *testing.T) map[string]bool {
 			return true
 		})
 	}
-
-	if len(written) == 0 {
-		t.Fatal("no mutation types found in pkg/hub sources")
-	}
-	return written
 }
 
 // packageStringConsts returns the package-level constants in files whose
