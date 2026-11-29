@@ -409,6 +409,33 @@ var messagingOperations = []OperationSpec{
 		Bearer: AdmitOn(BearerTargetSelfRecord, BearerBoundaryProject, BearerBoundaryHub),
 	},
 	{
+		ID:          "inbox.conversation.bulk",
+		Domain:      "inbox",
+		Description: "Preview (default dryRun=true) or execute bulk archive or soft-delete of inactive native DMs or project group threads behind hub.conversation_lifecycle. Human callers only (session or scoped UAT with inbox:write; group kinds also require project:read, project-scoped inbox:write, and project.chat_post). Never acts outside the caller's DMs or the named project, re-checks inactivity inside each item's transaction, and enforces last-active-thread protection per group item",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/conversations/bulk", Method: "POST"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver: "self-principal",
+		BasePermission:   "inbox.write",
+		Effects:          []SecurityEffect{EffectDeleteResource, EffectUpdateResource},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		AuditObligation: &AuditObligation{
+			EventType:              "inbox.conversation.bulk",
+			ContextFields:          []string{"actor_id"},
+			BeforeFields:           []string{"action", "inactive_before"},
+			NonAtomicJustification: "Bulk runs per-item transactions through the single-item lifecycle service so last-thread or became-active skips do not abort other items; lifecycle events publish per mutated item post-commit",
+		},
+		DenialCodes: []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestConversationLifecycle_Bulk_AuthzMatrix"},
+			{Package: "pkg/hub", Function: "TestConversationLifecycle_Bulk_DirectDryRunExecuteAndScoping"},
+		},
+		Bearer: AdmitOn(BearerTargetSelfRecord, BearerBoundaryProject, BearerBoundaryHub),
+	},
+	{
 		ID:          "inbox.conversation.resolve",
 		Domain:      "inbox",
 		Description: "Resolve a conversation reference. A group reference needs project:read on its project and an agent reference needs agent:read on the agent, for every user caller; a token also needs inbox:read for the result",

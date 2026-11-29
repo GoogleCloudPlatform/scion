@@ -396,6 +396,11 @@ scion conversation archive conv:a1b2c3d4-...
 scion conversation unarchive conv:a1b2c3d4-...
 scion conversation list --archived
 scion conversation delete conv:a1b2c3d4-...
+
+# Preview and bulk-archive or bulk-delete inactive conversations (defaults to agent DMs)
+scion conversation archive --inactive-days 90 --dry-run
+scion conversation archive --inactive-days 90 --yes
+scion conversation delete --inactive-days 90 --kind group --project <project-id> --dry-run
 ```
 
 Archived conversations are hidden from default lists and unread counts, remain readable and postable by reference, and automatically unarchive when they receive a new message. Deleting a conversation soft-deletes it for all participants; its messages are purged permanently only when the `hub.chat_retention` sweep is enabled.

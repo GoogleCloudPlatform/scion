@@ -33,6 +33,7 @@ import (
 var (
 	convDeleteYes  bool
 	convDeleteJSON bool
+	convDeleteBulk conversationBulkFlags
 
 	// conversationDeleteIsTerminal reports whether stdin is an interactive TTY.
 	// Tests override this hook to exercise TTY and non-TTY confirmation paths.
@@ -42,7 +43,7 @@ var (
 )
 
 var conversationDeleteCmd = &cobra.Command{
-	Use:   "delete <conversation-ref>...",
+	Use:   "delete [<conversation-ref>...]",
 	Short: "Delete one or more conversations",
 	Long: `Soft-delete one or more native direct-message or project group conversations for all participants.
 
@@ -50,14 +51,20 @@ Conversation references:
   conv:<uuid>     Direct conversation ID (full 36-character UUID)
   <uuid>          Bare 36-character conversation ID
 
+Bulk mode (mutually exclusive with positional references):
+  Pass --inactive-days N to preview and bulk-delete inactive conversations.
+  Defaults to agent DMs including already-archived conversations; use --kind,
+  --peer-kind, --project, --exclude-archived, and --dry-run to narrow scope.
+
 Requires confirmation on an interactive terminal unless --yes is passed.
 Running non-interactively without --yes returns an error.
 
 Examples:
   scion conversation delete conv:a1b2c3d4-...
   scion conversation delete a1b2c3d4-... --yes
-  scion conversation delete conv:a1b2c3d4-... --yes --json`,
-	Args: cobra.MinimumNArgs(1),
+  scion conversation delete --inactive-days 90 --dry-run
+  scion conversation delete --inactive-days 90 --kind group --project <id> --yes`,
+	Args: cobra.ArbitraryArgs,
 	RunE: runConversationDelete,
 }
 
@@ -65,6 +72,7 @@ func init() {
 	conversationCmd.AddCommand(conversationDeleteCmd)
 	conversationDeleteCmd.Flags().BoolVarP(&convDeleteYes, "yes", "y", false, "Skip confirmation prompt")
 	conversationDeleteCmd.Flags().BoolVar(&convDeleteJSON, "json", false, "Output in JSON format")
+	registerBulkFlags(conversationDeleteCmd, &convDeleteBulk, true)
 }
 
 type deleteTarget struct {
@@ -83,17 +91,34 @@ func runConversationDelete(cmd *cobra.Command, args []string) error {
 		outputFormat = "json"
 	}
 
+	bulkMode := hasBulkModeFlag(cmd)
+	if bulkMode && len(args) > 0 {
+		return errors.New("cannot combine positional conversation references with bulk flags")
+	}
+	if !bulkMode && len(args) == 0 {
+		return errors.New("requires at least 1 conversation reference, or --inactive-days for bulk mode")
+	}
+
 	hubCtx, client, err := requireHubClient()
 	if err != nil {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(cmdContext(cmd), 30*time.Second)
+	timeout := 30 * time.Second
+	if bulkMode {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(cmdContext(cmd), timeout)
 	defer cancel()
 
 	projectID := ""
 	if hubCtx != nil {
 		projectID = hubCtx.ProjectID
+	}
+	if bulkMode {
+		opts := convDeleteBulk
+		opts.yes = convDeleteYes
+		return executeConversationBulk(ctx, cmd, client, projectID, "delete", opts)
 	}
 	return executeConversationDelete(ctx, cmd, client, projectID, args, convDeleteYes)
 }

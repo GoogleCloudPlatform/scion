@@ -27,11 +27,13 @@ import (
 
 var (
 	convArchiveJSON   bool
+	convArchiveYes    bool
+	convArchiveBulk   conversationBulkFlags
 	convUnarchiveJSON bool
 )
 
 var conversationArchiveCmd = &cobra.Command{
-	Use:   "archive <conversation-ref>...",
+	Use:   "archive [<conversation-ref>...]",
 	Short: "Archive one or more conversations",
 	Long: `Archive one or more native direct-message or project group conversations.
 
@@ -42,10 +44,17 @@ Conversation references:
   conv:<uuid>     Direct conversation ID (full 36-character UUID)
   <uuid>          Bare 36-character conversation ID
 
+Bulk mode (mutually exclusive with positional references):
+  Pass --inactive-days N to preview and bulk-archive inactive conversations.
+  Defaults to agent DMs; use --kind, --peer-kind, --project, and --dry-run to
+  narrow scope. Bulk archive prompts for confirmation unless --yes is passed.
+
 Examples:
   scion conversation archive conv:a1b2c3d4-...
-  scion conversation archive a1b2c3d4-... --json`,
-	Args: cobra.MinimumNArgs(1),
+  scion conversation archive a1b2c3d4-... --json
+  scion conversation archive --inactive-days 90 --dry-run
+  scion conversation archive --inactive-days 90 --yes`,
+	Args: cobra.ArbitraryArgs,
 	RunE: runConversationArchive,
 }
 
@@ -67,7 +76,9 @@ Examples:
 
 func init() {
 	conversationCmd.AddCommand(conversationArchiveCmd)
+	conversationArchiveCmd.Flags().BoolVarP(&convArchiveYes, "yes", "y", false, "Skip confirmation prompt (bulk mode)")
 	conversationArchiveCmd.Flags().BoolVar(&convArchiveJSON, "json", false, "Output in JSON format")
+	registerBulkFlags(conversationArchiveCmd, &convArchiveBulk, false)
 
 	conversationCmd.AddCommand(conversationUnarchiveCmd)
 	conversationUnarchiveCmd.Flags().BoolVar(&convUnarchiveJSON, "json", false, "Output in JSON format")
@@ -86,17 +97,34 @@ func runConversationArchive(cmd *cobra.Command, args []string) error {
 		outputFormat = "json"
 	}
 
+	bulkMode := hasBulkModeFlag(cmd)
+	if bulkMode && len(args) > 0 {
+		return fmt.Errorf("cannot combine positional conversation references with bulk flags")
+	}
+	if !bulkMode && len(args) == 0 {
+		return fmt.Errorf("requires at least 1 conversation reference, or --inactive-days for bulk mode")
+	}
+
 	hubCtx, client, err := requireHubClient()
 	if err != nil {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(cmdContext(cmd), 30*time.Second)
+	timeout := 30 * time.Second
+	if bulkMode {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(cmdContext(cmd), timeout)
 	defer cancel()
 
 	projectID := ""
 	if hubCtx != nil {
 		projectID = hubCtx.ProjectID
+	}
+	if bulkMode {
+		opts := convArchiveBulk
+		opts.yes = convArchiveYes
+		return executeConversationBulk(ctx, cmd, client, projectID, "archive", opts)
 	}
 	return executeConversationArchive(ctx, cmd, client, projectID, args, true)
 }
