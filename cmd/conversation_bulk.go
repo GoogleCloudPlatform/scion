@@ -18,8 +18,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -28,6 +30,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/spf13/cobra"
 )
+
+const bulkLifecycleMaxInactiveDays = 36500
 
 type conversationBulkFlags struct {
 	inactiveDays    int
@@ -41,10 +45,10 @@ type conversationBulkFlags struct {
 }
 
 func registerBulkFlags(cmd *cobra.Command, f *conversationBulkFlags, allowExcludeArchived bool) {
-	cmd.Flags().IntVar(&f.inactiveDays, "inactive-days", 0, "Select conversations inactive for at least N days (bulk mode)")
+	cmd.Flags().IntVar(&f.inactiveDays, "inactive-days", 0, "Select conversations inactive for at least N days (bulk mode, 1-36500)")
 	cmd.Flags().StringVar(&f.kind, "kind", "direct", "Conversation kind for bulk mode: direct, group, or all")
 	cmd.Flags().StringVar(&f.peerKind, "peer-kind", "agent", "Direct-message peer kind for bulk mode: agent, user, or any")
-	cmd.Flags().StringVar(&f.project, "project", "", "Project ID for group conversations in bulk mode")
+	cmd.Flags().StringVar(&f.project, "project", "", "Project ID for group conversations in bulk mode (required when --kind is group or all)")
 	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "Preview matching conversations without making changes (bulk mode)")
 	cmd.Flags().IntVar(&f.limit, "limit", 100, "Maximum conversations per bulk request (default 100, max 500)")
 	if allowExcludeArchived {
@@ -65,12 +69,11 @@ func executeConversationBulk(
 	ctx context.Context,
 	cmd *cobra.Command,
 	client hubclient.Client,
-	defaultProjectID string,
 	action string,
 	opts conversationBulkFlags,
 ) error {
-	if opts.inactiveDays < 1 {
-		return fmt.Errorf("--inactive-days must be >= 1 when using bulk mode")
+	if opts.inactiveDays < 1 || opts.inactiveDays > bulkLifecycleMaxInactiveDays {
+		return fmt.Errorf("--inactive-days must be between 1 and %d", bulkLifecycleMaxInactiveDays)
 	}
 
 	var kinds []string
@@ -101,9 +104,6 @@ func executeConversationBulk(
 	projectID := strings.TrimSpace(opts.project)
 	if wantGroup {
 		if projectID == "" {
-			projectID = strings.TrimSpace(defaultProjectID)
-		}
-		if projectID == "" {
 			return fmt.Errorf("--project is required when --kind is %q", opts.kind)
 		}
 	} else if projectID != "" {
@@ -133,7 +133,7 @@ func executeConversationBulk(
 
 	preview, err := client.Conversations().Bulk(ctx, previewReq)
 	if err != nil {
-		return formatBulkLifecycleError(action, err)
+		return formatBulkLifecycleError(action, projectID, err)
 	}
 
 	if opts.dryRun {
@@ -165,6 +165,13 @@ func executeConversationBulk(
 		return nil
 	}
 
+	actionableCount := 0
+	for _, it := range preview.Items {
+		if strings.HasPrefix(it.Status, "would_") {
+			actionableCount++
+		}
+	}
+
 	// Print preview table before confirmation.
 	if !opts.yes {
 		if !conversationDeleteIsTerminal() {
@@ -179,16 +186,21 @@ func executeConversationBulk(
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Showing first %d matching conversations (more exist beyond --limit).\n", len(preview.Items))
 		}
 
+		if actionableCount == 0 && !preview.Truncated {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "No actionable conversations to %s.\n", action)
+			return nil
+		}
+
 		verb := "Archive"
 		if action == "delete" {
 			verb = "Delete"
 		}
-		countStr := fmt.Sprintf("%d", len(preview.Items))
+		countStr := fmt.Sprintf("%d", actionableCount)
 		if preview.Truncated {
 			countStr += "+"
 		}
 		plural := "conversations"
-		if len(preview.Items) == 1 && !preview.Truncated {
+		if actionableCount == 1 && !preview.Truncated {
 			plural = "conversation"
 		}
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s %s %s? [y/N]: ", verb, countStr, plural)
@@ -205,6 +217,8 @@ func executeConversationBulk(
 	}
 
 	// Execute loop: echo preview's inactiveBefore and page while truncated.
+	// Deduplicate by conversationId (keeping last status) so persistent skips
+	// or errors that reappear across pages are never double-counted.
 	dryRunFalse := false
 	cutoff := preview.InactiveBefore
 	execReq := hubclient.BulkLifecycleRequest{
@@ -218,14 +232,24 @@ func executeConversationBulk(
 		Limit:           &limit,
 	}
 
-	var allItems []hubclient.BulkLifecycleItem
+	itemOrder := make([]string, 0, len(preview.Items))
+	itemsByID := make(map[string]hubclient.BulkLifecycleItem, len(preview.Items))
 	lastTruncated := false
 	for {
 		page, err := client.Conversations().Bulk(ctx, execReq)
 		if err != nil {
-			return formatBulkLifecycleError(action, err)
+			return formatBulkLifecycleError(action, projectID, err)
 		}
-		allItems = append(allItems, page.Items...)
+		for _, it := range page.Items {
+			id := it.ConversationID
+			if id == "" {
+				id = it.Key
+			}
+			if _, seen := itemsByID[id]; !seen {
+				itemOrder = append(itemOrder, id)
+			}
+			itemsByID[id] = it
+		}
 		lastTruncated = page.Truncated
 
 		mutated := 0
@@ -239,8 +263,9 @@ func executeConversationBulk(
 		}
 	}
 
-	if allItems == nil {
-		allItems = []hubclient.BulkLifecycleItem{}
+	allItems := make([]hubclient.BulkLifecycleItem, 0, len(itemOrder))
+	for _, id := range itemOrder {
+		allItems = append(allItems, itemsByID[id])
 	}
 
 	if isJSONOutput() {
@@ -255,6 +280,9 @@ func executeConversationBulk(
 		}
 	} else {
 		printBulkSummary(cmd.OutOrStdout(), action, allItems)
+		if lastTruncated {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "More candidates remain; re-run to continue.")
+		}
 	}
 
 	failed := 0
@@ -269,9 +297,19 @@ func executeConversationBulk(
 	return nil
 }
 
-func formatBulkLifecycleError(action string, err error) error {
-	if apiclient.IsNotFoundError(err) {
-		return fmt.Errorf("conversation lifecycle is not enabled on this hub (experiment hub.conversation_lifecycle)")
+func formatBulkLifecycleError(action, projectID string, err error) error {
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		msgLower := strings.ToLower(apiErr.Message)
+		if strings.Contains(msgLower, "project") {
+			if projectID != "" {
+				return fmt.Errorf("project %q not found: %w", projectID, err)
+			}
+			return fmt.Errorf("project not found: %w", err)
+		}
+		if strings.Contains(msgLower, "conversation") {
+			return fmt.Errorf("conversation lifecycle is not enabled on this hub (experiment hub.conversation_lifecycle)")
+		}
 	}
 	return fmt.Errorf("bulk %s failed: %w", action, err)
 }
@@ -284,7 +322,7 @@ func writeBulkJSON(w io.Writer, resp *hubclient.BulkLifecycleResponse) error {
 
 func printBulkPreviewTable(w io.Writer, items []hubclient.BulkLifecycleItem) {
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "KIND\tPEER/THREAD\tLAST ACTIVITY\tARCHIVED")
+	_, _ = fmt.Fprintln(tw, "KIND\tPEER/THREAD\tLAST ACTIVITY\tARCHIVED\tSTATUS")
 	for _, it := range items {
 		label := bulkItemLabel(it)
 		lastAct := "-"
@@ -295,7 +333,11 @@ func printBulkPreviewTable(w io.Writer, items []hubclient.BulkLifecycleItem) {
 		if it.ArchivedAt != nil {
 			archived = it.ArchivedAt.UTC().Format("2006-01-02")
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", it.Kind, label, lastAct, archived)
+		status := it.Status
+		if status == "skipped" && it.Reason != nil && *it.Reason != "" {
+			status = fmt.Sprintf("skipped (%s)", *it.Reason)
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", it.Kind, label, lastAct, archived, status)
 	}
 	_ = tw.Flush()
 }

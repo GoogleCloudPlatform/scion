@@ -497,9 +497,22 @@ func (s *conversationService) Unarchive(ctx context.Context, conversationID stri
 	return envelope.Conversation, nil
 }
 
+const (
+	defaultWatchWaitFallback = 30 * time.Second
+	watchClientTimeoutGrace  = 15 * time.Second
+	bulkExecuteClientTimeout = 5 * time.Minute
+)
+
 // Bulk previews or executes bulk archive/delete of inactive conversations.
+// Execute requests (dryRun=false) extend the per-request HTTP timeout to
+// bulkExecuteClientTimeout so a full 500-item page does not hit the default
+// client timeout.
 func (s *conversationService) Bulk(ctx context.Context, req BulkLifecycleRequest) (*BulkLifecycleResponse, error) {
-	resp, err := s.c.post(ctx, "/api/v1/conversations/bulk", req, nil)
+	reqCtx := ctx
+	if req.DryRun != nil && !*req.DryRun {
+		reqCtx = apiclient.WithRequestTimeout(ctx, bulkExecuteClientTimeout)
+	}
+	resp, err := s.c.post(reqCtx, "/api/v1/conversations/bulk", req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -512,11 +525,6 @@ func (s *conversationService) Bulk(ctx context.Context, req BulkLifecycleRequest
 	}
 	return result, nil
 }
-
-const (
-	defaultWatchWaitFallback = 30 * time.Second
-	watchClientTimeoutGrace  = 15 * time.Second
-)
 
 // Watch performs one long-poll request against GET /api/v1/conversations/{id}/watch.
 // It extends the per-request HTTP timeout via apiclient.WithRequestTimeout to

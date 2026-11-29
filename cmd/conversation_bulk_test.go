@@ -55,6 +55,15 @@ func TestConversationBulk_DryRunPreviewTableAndNoMutation(t *testing.T) {
 					ArchivedAt:     &archivedAt,
 					Status:         "would_delete",
 				},
+				{
+					ConversationID: "conv-2",
+					Kind:           "group",
+					Key:            "t-last",
+					DisplayName:    "general",
+					LastActivityAt: cutoff.Add(-24 * time.Hour),
+					Status:         "skipped",
+					Reason:         strPtr("last_thread"),
+				},
 			},
 			Truncated: false,
 		})
@@ -73,7 +82,7 @@ func TestConversationBulk_DryRunPreviewTableAndNoMutation(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
 
-	err = executeConversationBulk(context.Background(), cmd, client, "", "delete", conversationBulkFlags{
+	err = executeConversationBulk(context.Background(), cmd, client, "delete", conversationBulkFlags{
 		inactiveDays: 90,
 		kind:         "direct",
 		peerKind:     "agent",
@@ -92,8 +101,11 @@ func TestConversationBulk_DryRunPreviewTableAndNoMutation(t *testing.T) {
 	assert.Contains(t, table, "PEER/THREAD")
 	assert.Contains(t, table, "LAST ACTIVITY")
 	assert.Contains(t, table, "ARCHIVED")
+	assert.Contains(t, table, "STATUS")
 	assert.Contains(t, table, "build-bot")
 	assert.Contains(t, table, "2026-08-01")
+	assert.Contains(t, table, "would_delete")
+	assert.Contains(t, table, "skipped (last_thread)")
 }
 
 func TestConversationBulk_NonTTYRequiresYesForArchiveAndDelete(t *testing.T) {
@@ -138,7 +150,7 @@ func TestConversationBulk_NonTTYRequiresYesForArchiveAndDelete(t *testing.T) {
 		cmd.SetOut(&out)
 		cmd.SetErr(&errOut)
 
-		err = executeConversationBulk(context.Background(), cmd, client, "", action, conversationBulkFlags{
+		err = executeConversationBulk(context.Background(), cmd, client, action, conversationBulkFlags{
 			inactiveDays: 30,
 			kind:         "direct",
 			peerKind:     "agent",
@@ -150,7 +162,7 @@ func TestConversationBulk_NonTTYRequiresYesForArchiveAndDelete(t *testing.T) {
 	assert.Equal(t, 0, execCalls, "non-TTY without --yes must never execute")
 }
 
-func TestConversationBulk_TTYPromptAndPagedExecuteLoop(t *testing.T) {
+func TestConversationBulk_TTYPromptCountsOnlyActionableAndPagedDedupe(t *testing.T) {
 	cutoff := time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)
 	var requests []hubclient.BulkLifecycleRequest
 	execPage := 0
@@ -168,7 +180,7 @@ func TestConversationBulk_TTYPromptAndPagedExecuteLoop(t *testing.T) {
 				InactiveBefore: cutoff,
 				Items: []hubclient.BulkLifecycleItem{
 					{ConversationID: "c1", Kind: "group", Key: "t1", DisplayName: "old-1", LastActivityAt: cutoff.Add(-48 * time.Hour), Status: "would_delete"},
-					{ConversationID: "c2", Kind: "group", Key: "t2", DisplayName: "old-2", LastActivityAt: cutoff.Add(-24 * time.Hour), Status: "would_delete"},
+					{ConversationID: "c3", Kind: "group", Key: "t3", DisplayName: "general", LastActivityAt: cutoff.Add(-12 * time.Hour), Status: "skipped", Reason: strPtr("last_thread")},
 				},
 				Truncated: true,
 			})
@@ -183,12 +195,14 @@ func TestConversationBulk_TTYPromptAndPagedExecuteLoop(t *testing.T) {
 				InactiveBefore: cutoff,
 				Items: []hubclient.BulkLifecycleItem{
 					{ConversationID: "c1", Kind: "group", Key: "t1", DisplayName: "old-1", LastActivityAt: cutoff.Add(-48 * time.Hour), Status: "deleted"},
-					{ConversationID: "c2", Kind: "group", Key: "t2", DisplayName: "old-2", LastActivityAt: cutoff.Add(-24 * time.Hour), Status: "skipped", Reason: strPtr("became_active")},
+					// Persistent skip that will reappear on page 2.
+					{ConversationID: "c3", Kind: "group", Key: "t3", DisplayName: "general", LastActivityAt: cutoff.Add(-12 * time.Hour), Status: "skipped", Reason: strPtr("last_thread")},
 				},
 				Truncated: true,
 			})
 			return
 		}
+		// Page 2 returns c3 again with 0 mutations and truncated still true.
 		_ = json.NewEncoder(w).Encode(hubclient.BulkLifecycleResponse{
 			DryRun:         false,
 			Action:         req.Action,
@@ -196,7 +210,7 @@ func TestConversationBulk_TTYPromptAndPagedExecuteLoop(t *testing.T) {
 			Items: []hubclient.BulkLifecycleItem{
 				{ConversationID: "c3", Kind: "group", Key: "t3", DisplayName: "general", LastActivityAt: cutoff.Add(-12 * time.Hour), Status: "skipped", Reason: strPtr("last_thread")},
 			},
-			Truncated: false,
+			Truncated: true,
 		})
 	}))
 	t.Cleanup(srv.Close)
@@ -212,40 +226,42 @@ func TestConversationBulk_TTYPromptAndPagedExecuteLoop(t *testing.T) {
 	outputFormat = ""
 	t.Cleanup(func() { outputFormat = origFmt })
 
-	// 1. Decline ("n") cancels after preview.
+	// 1. Decline ("n") cancels after preview; prompt counts only the 1 would_delete item (not the skipped item).
 	cmd := &cobra.Command{}
 	var out, errOut bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
 	cmd.SetIn(strings.NewReader("n\n"))
 
-	err = executeConversationBulk(context.Background(), cmd, client, "proj-1", "delete", conversationBulkFlags{
+	err = executeConversationBulk(context.Background(), cmd, client, "delete", conversationBulkFlags{
 		inactiveDays:    30,
 		kind:            "group",
+		project:         "proj-1",
 		excludeArchived: true,
 		limit:           2,
 	})
 	require.NoError(t, err)
-	assert.Contains(t, errOut.String(), "Delete 2+ conversations? [y/N]:")
+	assert.Contains(t, errOut.String(), "Delete 1+ conversations? [y/N]:")
 	assert.Contains(t, errOut.String(), "Cancelled.")
 	assert.Equal(t, 0, execPage)
 
-	// 2. Confirm ("y") executes with preview's inactiveBefore and pages until truncated=false.
+	// 2. Confirm ("y") executes with preview's inactiveBefore, deduplicates c3 across pages,
+	// and prints remainder notice when loop stops with truncated still true.
 	requests = nil
 	out.Reset()
 	errOut.Reset()
 	cmd.SetIn(strings.NewReader("y\n"))
 
-	err = executeConversationBulk(context.Background(), cmd, client, "proj-1", "delete", conversationBulkFlags{
+	err = executeConversationBulk(context.Background(), cmd, client, "delete", conversationBulkFlags{
 		inactiveDays:    30,
 		kind:            "group",
+		project:         "proj-1",
 		excludeArchived: true,
 		limit:           2,
 	})
 	require.NoError(t, err)
 	require.Len(t, requests, 3, "1 preview + 2 execute pages")
 
-	// Execute requests must echo preview's inactiveBefore and omit inactiveDays.
 	for _, r := range requests[1:] {
 		require.NotNil(t, r.DryRun)
 		assert.False(t, *r.DryRun)
@@ -257,7 +273,8 @@ func TestConversationBulk_TTYPromptAndPagedExecuteLoop(t *testing.T) {
 	}
 
 	assert.Contains(t, out.String(), "Deleted: 1")
-	assert.Contains(t, out.String(), "Skipped: 2 (became_active: 1, last_thread: 1)")
+	assert.Contains(t, out.String(), "Skipped: 1 (last_thread: 1)", "c3 must be deduplicated, not counted twice")
+	assert.Contains(t, out.String(), "More candidates remain")
 }
 
 func TestConversationBulk_NonSkippedFailureExitsNonZero(t *testing.T) {
@@ -298,7 +315,7 @@ func TestConversationBulk_NonSkippedFailureExitsNonZero(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
 
-	err = executeConversationBulk(context.Background(), cmd, client, "", "archive", conversationBulkFlags{
+	err = executeConversationBulk(context.Background(), cmd, client, "archive", conversationBulkFlags{
 		inactiveDays: 30,
 		kind:         "direct",
 		peerKind:     "agent",
@@ -310,10 +327,18 @@ func TestConversationBulk_NonSkippedFailureExitsNonZero(t *testing.T) {
 	assert.Contains(t, out.String(), "Failed: 1")
 }
 
-func TestConversationBulk_FlagValidationAndExperimentOff(t *testing.T) {
+func TestConversationBulk_FlagValidationAndErrorDiscrimination(t *testing.T) {
+	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var req hubclient.BulkLifecycleRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
+		if req.ProjectID == "missing-proj" {
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"Project not found"}}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"Conversation not found"}}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -326,9 +351,23 @@ func TestConversationBulk_FlagValidationAndExperimentOff(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
 
-	// Experiment off (404) -> helpful message.
-	err = executeConversationBulk(context.Background(), cmd, client, "", "archive", conversationBulkFlags{
-		inactiveDays: 30,
+	// Huge inactiveDays rejected locally before calling hub.
+	for _, days := range []int{0, 36501, 106752} {
+		err = executeConversationBulk(context.Background(), cmd, client, "archive", conversationBulkFlags{
+			inactiveDays: days,
+			kind:         "direct",
+			peerKind:     "agent",
+			dryRun:       true,
+			limit:        100,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "between 1 and 36500")
+	}
+	assert.Equal(t, 0, calls, "invalid inactiveDays must fail before calling hub")
+
+	// Experiment off ("Conversation not found") -> helpful experiment message.
+	err = executeConversationBulk(context.Background(), cmd, client, "archive", conversationBulkFlags{
+		inactiveDays: 36500, // max valid boundary reaches hub
 		kind:         "direct",
 		peerKind:     "agent",
 		dryRun:       true,
@@ -337,8 +376,20 @@ func TestConversationBulk_FlagValidationAndExperimentOff(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "experiment hub.conversation_lifecycle")
 
-	// Group without project fails locally before hitting hub.
-	err = executeConversationBulk(context.Background(), cmd, client, "", "delete", conversationBulkFlags{
+	// Unknown project ("Project not found") -> project-not-found message, NOT experiment-off message.
+	err = executeConversationBulk(context.Background(), cmd, client, "archive", conversationBulkFlags{
+		inactiveDays: 30,
+		kind:         "group",
+		project:      "missing-proj",
+		dryRun:       true,
+		limit:        100,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `project "missing-proj" not found`)
+	assert.NotContains(t, err.Error(), "experiment hub.conversation_lifecycle")
+
+	// Group without explicit --project fails locally (no silent fallback).
+	err = executeConversationBulk(context.Background(), cmd, client, "delete", conversationBulkFlags{
 		inactiveDays: 30,
 		kind:         "group",
 		limit:        100,
@@ -347,7 +398,7 @@ func TestConversationBulk_FlagValidationAndExperimentOff(t *testing.T) {
 	assert.Contains(t, err.Error(), "--project is required")
 
 	// Direct with --project fails locally.
-	err = executeConversationBulk(context.Background(), cmd, client, "", "delete", conversationBulkFlags{
+	err = executeConversationBulk(context.Background(), cmd, client, "delete", conversationBulkFlags{
 		inactiveDays: 30,
 		kind:         "direct",
 		project:      "proj-1",

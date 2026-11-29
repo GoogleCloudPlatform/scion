@@ -238,73 +238,318 @@ func TestConversationLifecycle_Bulk_DirectDryRunExecuteAndScoping(t *testing.T) 
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 }
 
-// TestConversationLifecycle_Bulk_BecameActiveSkip verifies that when a
-// conversation receives activity between preview (or candidate selection) and
-// the per-item transaction, bulk reports skipped/became_active without
-// aborting the rest of the batch.
-func TestConversationLifecycle_Bulk_BecameActiveSkip(t *testing.T) {
+// bulkRaceWCS wraps WebChatStore so tests can mutate last_activity_at right
+// before each store-level lifecycle transaction executes, proving the
+// in-transaction inactivity predicate is enforced for every item type.
+type bulkRaceWCS struct {
+	WebChatStore
+	onSoftDeleteDM func(ctx context.Context, dmKey, expectConvID string)
+	onDeleteTopic  func(ctx context.Context, topicID string)
+	onArchiveTopic func(ctx context.Context, topicID string)
+}
+
+func (w *bulkRaceWCS) SoftDeleteDM(ctx context.Context, dmKey, expectConvID string, inactiveBefore *time.Time) (string, error) {
+	if w.onSoftDeleteDM != nil {
+		w.onSoftDeleteDM(ctx, dmKey, expectConvID)
+	}
+	return w.WebChatStore.SoftDeleteDM(ctx, dmKey, expectConvID, inactiveBefore)
+}
+
+func (w *bulkRaceWCS) DeleteTopicWithOptions(ctx context.Context, topicID string, opts DeleteTopicOptions) error {
+	if w.onDeleteTopic != nil {
+		w.onDeleteTopic(ctx, topicID)
+	}
+	return w.WebChatStore.DeleteTopicWithOptions(ctx, topicID, opts)
+}
+
+func (w *bulkRaceWCS) ArchiveTopicGuarded(ctx context.Context, topicID string, at *time.Time, inactiveBefore *time.Time) error {
+	if w.onArchiveTopic != nil {
+		w.onArchiveTopic(ctx, topicID)
+	}
+	return w.WebChatStore.ArchiveTopicGuarded(ctx, topicID, at, inactiveBefore)
+}
+
+type hookEventPublisher struct {
+	*lifecycleEventRecorder
+	onDMLifecycle func(dmKey, action, convID string)
+}
+
+func (h *hookEventPublisher) PublishChatDMLifecycleEvent(ctx context.Context, dmKey, action, conversationID string) {
+	h.lifecycleEventRecorder.PublishChatDMLifecycleEvent(ctx, dmKey, action, conversationID)
+	if h.onDMLifecycle != nil {
+		h.onDMLifecycle(dmKey, action, conversationID)
+	}
+}
+
+// TestConversationLifecycle_Bulk_InactiveDaysBoundsAndFutureCutoff verifies
+// that huge inactiveDays values cannot overflow time.Duration into a future
+// cutoff and that explicit future inactiveBefore timestamps are refused.
+func TestConversationLifecycle_Bulk_InactiveDaysBoundsAndFutureCutoff(t *testing.T) {
 	ctx := context.Background()
-	srv, s, wcs, db, alice, _, project, agent1, events := setupLifecycleHub(t)
+	srv, s, wcs, db, alice, _, _, agent, _ := setupLifecycleHub(t)
 	enableConversationLifecycleExperiment(t, srv, true)
 
-	agent2 := &store.Agent{
-		ID:        api.NewUUID(),
-		Slug:      "active-bot-2",
-		Name:      "Active Bot Two",
-		ProjectID: project.ID,
-		OwnerID:   alice.ID,
+	// Seed a conversation active right now — must never be selected by valid max bounds.
+	dmKey := makeDMKey(agent.ID, alice.ID)
+	dmNow := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", dmKey, "user", alice.ID, "agent", agent.ID)
+	setConversationLastActivity(t, ctx, db, dmNow.ID, time.Now().UTC().Truncate(time.Microsecond))
+
+	// Overflow value (106752 * 24h overflows int64 nanoseconds) and above max (36501).
+	for _, days := range []int{0, -5, 36501, 106752, 1000000} {
+		rec := doBulkRequestAsUser(t, srv, alice, map[string]any{
+			"action":       "archive",
+			"inactiveDays": days,
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "days=%d body=%s", days, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "validation_error", "days=%d", days)
 	}
-	require.NoError(t, s.CreateAgent(ctx, agent2))
 
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	old100 := now.Add(-100 * 24 * time.Hour)
-	old90 := now.Add(-90 * 24 * time.Hour)
-	cutoff := now.Add(-30 * 24 * time.Hour)
-
-	dm1Key := makeDMKey(agent1.ID, alice.ID)
-	dm1 := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", dm1Key, "user", alice.ID, "agent", agent1.ID)
-	setConversationLastActivity(t, ctx, db, dm1.ID, old100)
-
-	dm2Key := makeDMKey(agent2.ID, alice.ID)
-	dm2 := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", dm2Key, "user", alice.ID, "agent", agent2.ID)
-	setConversationLastActivity(t, ctx, db, dm2.ID, old90)
-
-	// Wrap WebChatStore so dm1 becomes active right before its SoftDeleteDM tx runs.
-	raceWCS := &staleIDSoftDeleteWCS{
-		WebChatStore: wcs,
-		onSoftDelete: func(ctx context.Context, key, expectConvID string) {
-			if expectConvID == dm1.ID {
-				setConversationLastActivity(t, ctx, db, dm1.ID, now)
-			}
-		},
-	}
-	srv.SetWebChatStore(raceWCS)
-
+	// Explicit future inactiveBefore must be refused with 400 validation_error.
+	future := time.Now().UTC().Add(time.Hour)
 	rec := doBulkRequestAsUser(t, srv, alice, map[string]any{
 		"action":         "delete",
-		"inactiveBefore": cutoff.Format(time.RFC3339Nano),
-		"dryRun":         false,
+		"inactiveBefore": future.Format(time.RFC3339Nano),
 	})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "validation_error")
 
-	var resp bulkLifecycleResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	require.Len(t, resp.Items, 2)
-	assert.Equal(t, dm1.ID, resp.Items[0].ConversationID)
-	assert.Equal(t, "skipped", resp.Items[0].Status)
-	require.NotNil(t, resp.Items[0].Reason)
-	assert.Equal(t, "became_active", *resp.Items[0].Reason)
+	// Boundary values: inactiveDays=36500 and inactiveDays=1 succeed and select nothing active today.
+	for _, days := range []int{1, 36500} {
+		rec = doBulkRequestAsUser(t, srv, alice, map[string]any{
+			"action":       "archive",
+			"inactiveDays": days,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, "days=%d body=%s", days, rec.Body.String())
+		var resp bulkLifecycleResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Empty(t, resp.Items, "active conversation must not be selected for days=%d", days)
+		assert.False(t, resp.InactiveBefore.After(time.Now().UTC()))
+	}
+}
 
-	assert.Equal(t, dm2.ID, resp.Items[1].ConversationID)
-	assert.Equal(t, "deleted", resp.Items[1].Status)
-	assert.Nil(t, resp.Items[1].Reason)
+// TestConversationLifecycle_Bulk_BecameActiveSkip verifies that when a
+// conversation receives activity between candidate selection and the per-item
+// transaction, bulk reports skipped/became_active without aborting the rest of
+// the batch, across all four item paths: DM delete, DM archive, group delete,
+// and group archive.
+func TestConversationLifecycle_Bulk_BecameActiveSkip(t *testing.T) {
+	t.Run("direct_delete", func(t *testing.T) {
+		ctx := context.Background()
+		srv, s, wcs, db, alice, _, project, agent1, events := setupLifecycleHub(t)
+		enableConversationLifecycleExperiment(t, srv, true)
 
-	// dm1 stays live; dm2 is deleted; only 1 delete event emitted.
-	_, err := s.GetConversation(ctx, dm1.ID)
-	assert.NoError(t, err)
-	_, err = s.GetConversation(ctx, dm2.ID)
-	assert.ErrorIs(t, err, store.ErrNotFound)
-	assert.Len(t, events.snapshot(), 1)
+		agent2 := &store.Agent{
+			ID:        api.NewUUID(),
+			Slug:      "active-bot-2",
+			Name:      "Active Bot Two",
+			ProjectID: project.ID,
+			OwnerID:   alice.ID,
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent2))
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		cutoff := now.Add(-30 * 24 * time.Hour)
+
+		dm1 := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", makeDMKey(agent1.ID, alice.ID), "user", alice.ID, "agent", agent1.ID)
+		setConversationLastActivity(t, ctx, db, dm1.ID, now.Add(-100*24*time.Hour))
+
+		dm2 := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", makeDMKey(agent2.ID, alice.ID), "user", alice.ID, "agent", agent2.ID)
+		setConversationLastActivity(t, ctx, db, dm2.ID, now.Add(-90*24*time.Hour))
+
+		srv.SetWebChatStore(&bulkRaceWCS{
+			WebChatStore: wcs,
+			onSoftDeleteDM: func(ctx context.Context, key, expectConvID string) {
+				if expectConvID == dm1.ID {
+					setConversationLastActivity(t, ctx, db, dm1.ID, now)
+				}
+			},
+		})
+
+		rec := doBulkRequestAsUser(t, srv, alice, map[string]any{
+			"action":         "delete",
+			"inactiveBefore": cutoff.Format(time.RFC3339Nano),
+			"dryRun":         false,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp bulkLifecycleResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Items, 2)
+		assert.Equal(t, dm1.ID, resp.Items[0].ConversationID)
+		assert.Equal(t, "skipped", resp.Items[0].Status)
+		require.NotNil(t, resp.Items[0].Reason)
+		assert.Equal(t, "became_active", *resp.Items[0].Reason)
+		assert.Equal(t, dm2.ID, resp.Items[1].ConversationID)
+		assert.Equal(t, "deleted", resp.Items[1].Status)
+
+		_, err := s.GetConversation(ctx, dm1.ID)
+		assert.NoError(t, err)
+		_, err = s.GetConversation(ctx, dm2.ID)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+		assert.Len(t, events.snapshot(), 1)
+	})
+
+	t.Run("direct_archive", func(t *testing.T) {
+		ctx := context.Background()
+		srv, s, wcs, db, alice, _, project, agent1, events := setupLifecycleHub(t)
+		enableConversationLifecycleExperiment(t, srv, true)
+
+		agent2 := &store.Agent{
+			ID:        api.NewUUID(),
+			Slug:      "arch-race-bot-2",
+			Name:      "Arch Race Bot Two",
+			ProjectID: project.ID,
+			OwnerID:   alice.ID,
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent2))
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		cutoff := now.Add(-30 * 24 * time.Hour)
+
+		dm1 := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", makeDMKey(agent1.ID, alice.ID), "user", alice.ID, "agent", agent1.ID)
+		setConversationLastActivity(t, ctx, db, dm1.ID, now.Add(-100*24*time.Hour))
+
+		dm2 := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", makeDMKey(agent2.ID, alice.ID), "user", alice.ID, "agent", agent2.ID)
+		setConversationLastActivity(t, ctx, db, dm2.ID, now.Add(-90*24*time.Hour))
+
+		// After dm1 archives (its event publishes), bump dm2's last_activity_at
+		// right before dm2's SetConversationArchived executes.
+		srv.events = &hookEventPublisher{
+			lifecycleEventRecorder: events,
+			onDMLifecycle: func(dmKey, action, convID string) {
+				if convID == dm1.ID && action == "archived" {
+					setConversationLastActivity(t, ctx, db, dm2.ID, now)
+				}
+			},
+		}
+
+		rec := doBulkRequestAsUser(t, srv, alice, map[string]any{
+			"action":         "archive",
+			"inactiveBefore": cutoff.Format(time.RFC3339Nano),
+			"dryRun":         false,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp bulkLifecycleResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Items, 2)
+		assert.Equal(t, dm1.ID, resp.Items[0].ConversationID)
+		assert.Equal(t, "archived", resp.Items[0].Status)
+		assert.Equal(t, dm2.ID, resp.Items[1].ConversationID)
+		assert.Equal(t, "skipped", resp.Items[1].Status)
+		require.NotNil(t, resp.Items[1].Reason)
+		assert.Equal(t, "became_active", *resp.Items[1].Reason)
+
+		c1, err := s.GetConversation(ctx, dm1.ID)
+		require.NoError(t, err)
+		assert.NotNil(t, c1.ArchivedAt)
+		c2, err := s.GetConversation(ctx, dm2.ID)
+		require.NoError(t, err)
+		assert.Nil(t, c2.ArchivedAt, "dm2 became active and must remain unarchived")
+		assert.Len(t, events.snapshot(), 1)
+	})
+
+	t.Run("group_archive", func(t *testing.T) {
+		ctx := context.Background()
+		srv, s, wcs, db, alice, _, project, _, events := setupLifecycleHub(t)
+		enableConversationLifecycleExperiment(t, srv, true)
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		cutoff := now.Add(-30 * 24 * time.Hour)
+
+		t1, c1 := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "t-one", alice.ID, true)
+		t2, c2 := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "t-two", alice.ID, false)
+		_, c3 := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "t-three", alice.ID, false)
+		setConversationLastActivity(t, ctx, db, c1.ID, now.Add(-110*24*time.Hour))
+		setConversationLastActivity(t, ctx, db, c2.ID, now.Add(-100*24*time.Hour))
+		setConversationLastActivity(t, ctx, db, c3.ID, now.Add(-5*24*time.Hour)) // recent anchor
+
+		srv.SetWebChatStore(&bulkRaceWCS{
+			WebChatStore: wcs,
+			onArchiveTopic: func(ctx context.Context, topicID string) {
+				if topicID == t1.ID {
+					setConversationLastActivity(t, ctx, db, c1.ID, now)
+				}
+			},
+		})
+
+		rec := doBulkRequestAsUser(t, srv, alice, map[string]any{
+			"action":         "archive",
+			"inactiveBefore": cutoff.Format(time.RFC3339Nano),
+			"kinds":          []string{"group"},
+			"projectId":      project.ID,
+			"dryRun":         false,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp bulkLifecycleResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Items, 2)
+		assert.Equal(t, t1.ID, resp.Items[0].Key)
+		assert.Equal(t, "skipped", resp.Items[0].Status)
+		require.NotNil(t, resp.Items[0].Reason)
+		assert.Equal(t, "became_active", *resp.Items[0].Reason)
+		assert.Equal(t, t2.ID, resp.Items[1].Key)
+		assert.Equal(t, "archived", resp.Items[1].Status)
+
+		got1, err := s.GetConversation(ctx, c1.ID)
+		require.NoError(t, err)
+		assert.Nil(t, got1.ArchivedAt, "t1 became active and must remain unarchived")
+		got2, err := s.GetConversation(ctx, c2.ID)
+		require.NoError(t, err)
+		assert.NotNil(t, got2.ArchivedAt)
+		assert.Len(t, events.topicSnapshot(), 1)
+	})
+
+	t.Run("group_delete", func(t *testing.T) {
+		ctx := context.Background()
+		srv, s, wcs, db, alice, _, project, _, events := setupLifecycleHub(t)
+		enableConversationLifecycleExperiment(t, srv, true)
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		cutoff := now.Add(-30 * 24 * time.Hour)
+
+		t1, c1 := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "d-one", alice.ID, true)
+		t2, c2 := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "d-two", alice.ID, false)
+		_, c3 := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "d-three", alice.ID, false)
+		setConversationLastActivity(t, ctx, db, c1.ID, now.Add(-110*24*time.Hour))
+		setConversationLastActivity(t, ctx, db, c2.ID, now.Add(-100*24*time.Hour))
+		setConversationLastActivity(t, ctx, db, c3.ID, now.Add(-5*24*time.Hour)) // recent anchor
+
+		srv.SetWebChatStore(&bulkRaceWCS{
+			WebChatStore: wcs,
+			onDeleteTopic: func(ctx context.Context, topicID string) {
+				if topicID == t1.ID {
+					setConversationLastActivity(t, ctx, db, c1.ID, now)
+				}
+			},
+		})
+
+		rec := doBulkRequestAsUser(t, srv, alice, map[string]any{
+			"action":         "delete",
+			"inactiveBefore": cutoff.Format(time.RFC3339Nano),
+			"kinds":          []string{"group"},
+			"projectId":      project.ID,
+			"dryRun":         false,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp bulkLifecycleResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Items, 2)
+		assert.Equal(t, t1.ID, resp.Items[0].Key)
+		assert.Equal(t, "skipped", resp.Items[0].Status)
+		require.NotNil(t, resp.Items[0].Reason)
+		assert.Equal(t, "became_active", *resp.Items[0].Reason)
+		assert.Equal(t, t2.ID, resp.Items[1].Key)
+		assert.Equal(t, "deleted", resp.Items[1].Status)
+
+		_, err := s.GetConversation(ctx, c1.ID)
+		assert.NoError(t, err, "t1 became active and must remain live")
+		_, err = s.GetConversation(ctx, c2.ID)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+		assert.Len(t, events.topicSnapshot(), 1)
+	})
 }
 
 // TestConversationLifecycle_Bulk_GroupLastThreadAndProjectScoping covers

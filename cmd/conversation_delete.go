@@ -118,7 +118,7 @@ func runConversationDelete(cmd *cobra.Command, args []string) error {
 	if bulkMode {
 		opts := convDeleteBulk
 		opts.yes = convDeleteYes
-		return executeConversationBulk(ctx, cmd, client, projectID, "delete", opts)
+		return executeConversationBulk(ctx, cmd, client, "delete", opts)
 	}
 	return executeConversationDelete(ctx, cmd, client, projectID, args, convDeleteYes)
 }

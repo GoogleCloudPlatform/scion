@@ -124,7 +124,7 @@ func runConversationArchive(cmd *cobra.Command, args []string) error {
 	if bulkMode {
 		opts := convArchiveBulk
 		opts.yes = convArchiveYes
-		return executeConversationBulk(ctx, cmd, client, projectID, "archive", opts)
+		return executeConversationBulk(ctx, cmd, client, "archive", opts)
 	}
 	return executeConversationArchive(ctx, cmd, client, projectID, args, true)
 }

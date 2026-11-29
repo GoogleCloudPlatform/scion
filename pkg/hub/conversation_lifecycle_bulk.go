@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -29,8 +30,10 @@ import (
 )
 
 const (
-	bulkLifecycleDefaultLimit = 100
-	bulkLifecycleMaxLimit     = 500
+	bulkLifecycleDefaultLimit    = 100
+	bulkLifecycleMaxLimit        = 500
+	bulkLifecycleMaxInactiveDays = 36500
+	bulkLifecycleExecTimeout     = 5 * time.Minute
 )
 
 // bulkLifecycleRequest is the JSON request body for POST /api/v1/conversations/bulk.
@@ -130,22 +133,27 @@ func (l *conversationLifecycle) Bulk(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Resolve inactivity cutoff (inactiveBefore wins over inactiveDays).
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	var cutoff time.Time
 	switch {
 	case req.InactiveBefore != nil:
 		if req.InactiveBefore.IsZero() {
-			BadRequest(w, "inactiveBefore must be a valid timestamp")
+			ValidationError(w, "inactiveBefore must be a valid timestamp", nil)
 			return
 		}
 		cutoff = req.InactiveBefore.UTC().Truncate(time.Microsecond)
 	case req.InactiveDays != nil:
-		if *req.InactiveDays < 1 {
-			BadRequest(w, "inactiveDays must be >= 1")
+		if *req.InactiveDays < 1 || *req.InactiveDays > bulkLifecycleMaxInactiveDays {
+			ValidationError(w, fmt.Sprintf("inactiveDays must be between 1 and %d", bulkLifecycleMaxInactiveDays), nil)
 			return
 		}
-		cutoff = time.Now().UTC().Truncate(time.Microsecond).Add(-time.Duration(*req.InactiveDays) * 24 * time.Hour)
+		cutoff = now.AddDate(0, 0, -*req.InactiveDays)
 	default:
-		BadRequest(w, "either inactiveDays or inactiveBefore is required")
+		ValidationError(w, "either inactiveDays or inactiveBefore is required", nil)
+		return
+	}
+	if cutoff.After(now) {
+		ValidationError(w, "inactivity cutoff must not be in the future", nil)
 		return
 	}
 
@@ -226,7 +234,11 @@ func (l *conversationLifecycle) Bulk(w http.ResponseWriter, r *http.Request) {
 		var err error
 		project, err = l.s.store.GetProject(ctx, projectID)
 		if err != nil {
-			writeErrorFromErr(w, err, "Project")
+			if errors.Is(err, store.ErrNotFound) {
+				NotFound(w, "Project")
+				return
+			}
+			writeErrorFromErr(w, err, "")
 			return
 		}
 		if !l.s.authorize(w, r, projectResource(project), ActionRead) {
@@ -309,6 +321,9 @@ func (l *conversationLifecycle) Bulk(w http.ResponseWriter, r *http.Request) {
 			items = append(items, item)
 		}
 	} else {
+		// A 500-item execute page runs per-item transactions and side effects,
+		// which can exceed the server's default WriteTimeout.
+		extendWriteDeadline(ctx, w, l.s.config.WriteTimeout, bulkLifecycleExecTimeout)
 		for _, cand := range candidates {
 			item := l.executeBulkCandidate(ctx, wcs, req.Action, cutoff, cand)
 			items = append(items, item)
@@ -375,12 +390,6 @@ func (l *conversationLifecycle) selectBulkDMCandidates(
 		if !authorizeDMRead(conv, user.Type(), user.ID()) {
 			continue
 		}
-		if writeCheck != nil {
-			ok, err := l.s.tokenMayUseConversation(ctx, token, writeCheck, conv)
-			if err != nil || !ok {
-				continue
-			}
-		}
 		if action == "archive" && conv.ArchivedAt != nil {
 			continue
 		}
@@ -389,6 +398,12 @@ func (l *conversationLifecycle) selectBulkDMCandidates(
 		}
 		if conv.LastActivityAt.IsZero() || !conv.LastActivityAt.Before(cutoff) {
 			continue
+		}
+		if writeCheck != nil {
+			ok, err := l.s.tokenMayUseConversation(ctx, token, writeCheck, conv)
+			if err != nil || !ok {
+				continue
+			}
 		}
 		out = append(out, bulkCandidate{
 			conv:           conv,
