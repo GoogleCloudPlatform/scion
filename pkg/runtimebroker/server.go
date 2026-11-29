@@ -3130,6 +3130,8 @@ func (s *Server) LookupAgent(ctx context.Context, slug, projectID string) (*Agen
 	// default.
 	result := &AgentLookupResult{
 		ContainerID: containerID,
+		RunID:       ag.RunID,
+		AgentID:     ag.Labels["agent_id"],
 		RuntimeName: runtimeName,
 		ExecUser:    execUser,
 		// Phase is deliberately re-read from the runtime directly

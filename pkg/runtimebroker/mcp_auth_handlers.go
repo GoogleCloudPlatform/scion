@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
@@ -139,6 +140,8 @@ func (s *Server) resolveMCPAuthTarget(ctx context.Context, agentSlug, projectID 
 	return mcpAuthTarget{
 		RuntimeCmd:  runtimeCmd,
 		ContainerID: result.ContainerID,
+		RunID:       result.RunID,
+		AgentID:     result.AgentID,
 		ExecUser:    sanitizeExecUser(result.ExecUser),
 		WorkDir:     "/workspace",
 	}, nil
@@ -199,15 +202,19 @@ func (s *Server) handleMCPAuthStart(w http.ResponseWriter, r *http.Request, agen
 
 func (s *Server) handleMCPAuthGet(w http.ResponseWriter, r *http.Request, agentSlug, projectID, attemptID string) {
 	q := r.URL.Query()
+	gen, _ := strconv.Atoi(q.Get("agentGeneration"))
 	binding := mcpauth.BrokerBinding{
-		HubID:        q.Get("hubId"),
-		ProjectID:    projectID,
-		AgentID:      q.Get("agentId"),
-		AgentSlug:    agentSlug,
-		ContainerID:  q.Get("containerId"),
-		AttemptID:    attemptID,
-		ProcessNonce: q.Get("processNonce"),
-		ServerName:   q.Get("serverName"),
+		HubID:           q.Get("hubId"),
+		ProjectID:       projectID,
+		AgentID:         q.Get("agentId"),
+		AgentSlug:       agentSlug,
+		ContainerID:     q.Get("containerId"),
+		AgentRunID:      q.Get("agentRunId"),
+		AgentGeneration: gen,
+		ConfigSHA256:    q.Get("configSha256"),
+		AttemptID:       attemptID,
+		ProcessNonce:    q.Get("processNonce"),
+		ServerName:      q.Get("serverName"),
 	}
 	receipt, err := s.mcpAuthManager().GetStatus(binding)
 	if err != nil {
@@ -290,15 +297,19 @@ func (s *Server) handleMCPAuthCancel(w http.ResponseWriter, r *http.Request, age
 	}
 	if req.Binding.AttemptID == "" {
 		q := r.URL.Query()
+		gen, _ := strconv.Atoi(q.Get("agentGeneration"))
 		req.Binding = mcpauth.BrokerBinding{
-			HubID:        q.Get("hubId"),
-			ProjectID:    projectID,
-			AgentID:      q.Get("agentId"),
-			AgentSlug:    agentSlug,
-			ContainerID:  q.Get("containerId"),
-			AttemptID:    attemptID,
-			ProcessNonce: q.Get("processNonce"),
-			ServerName:   q.Get("serverName"),
+			HubID:           q.Get("hubId"),
+			ProjectID:       projectID,
+			AgentID:         q.Get("agentId"),
+			AgentSlug:       agentSlug,
+			ContainerID:     q.Get("containerId"),
+			AgentRunID:      q.Get("agentRunId"),
+			AgentGeneration: gen,
+			ConfigSHA256:    q.Get("configSha256"),
+			AttemptID:       attemptID,
+			ProcessNonce:    q.Get("processNonce"),
+			ServerName:      q.Get("serverName"),
 		}
 	}
 	if req.Binding.AttemptID != attemptID || (projectID != "" && req.Binding.ProjectID != "" && req.Binding.ProjectID != projectID) {

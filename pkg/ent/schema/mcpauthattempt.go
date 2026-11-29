@@ -62,8 +62,7 @@ func (MCPAuthAttempt) Fields() []ent.Field {
 			Immutable(),
 		field.String("container_id").
 			NotEmpty().
-			MaxLen(256).
-			Immutable(),
+			MaxLen(256),
 		field.Int("agent_generation").
 			Immutable(),
 		field.String("config_sha256").

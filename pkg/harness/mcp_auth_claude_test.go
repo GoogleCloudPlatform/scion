@@ -15,6 +15,7 @@
 package harness
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
@@ -54,19 +55,30 @@ func TestClaudeMCPAuthAdapter_VersionAndArgv(t *testing.T) {
 func TestClaudeMCPAuthAdapter_ExtractAuthURLAndLoginExit(t *testing.T) {
 	a := NewClaudeMCPAuthAdapter()
 
+	fullURL := "https://auth.example.test/auth/authorize?response_type=code&client_id=scion-mcp-auth-test&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=probe%3Aread&state=xyz789"
 	raw := "\x1b[1mOpen this URL in your browser:\x1b[0m\r\n" +
-		"https://auth.example.test/auth/authorize?response_type=code&client_id=scion-mcp-auth-test&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback&scope=probe%3Aread&state=xyz\r\n" +
+		fullURL + "\r\n" +
 		"Waiting for authorization… (^C to cancel)\r\n"
-	parsed, ok := a.ExtractAuthorizationURL(raw)
+	parsed, ok := a.ExtractAuthorizationURL(raw, 18541)
 	require.True(t, ok)
+	assert.Equal(t, fullURL, parsed.URL)
 	assert.Equal(t, "auth.example.test", parsed.AuthHost)
 	assert.Equal(t, "probe:read", parsed.RequestedScope)
 	assert.Equal(t, 18541, parsed.CallbackPort)
-	assert.Contains(t, parsed.URL, "response_type=code")
 
 	// Non-OAuth URLs are ignored.
-	_, ok = a.ExtractAuthorizationURL("See docs at https://docs.example.test/help")
+	_, ok = a.ExtractAuthorizationURL("See docs at https://docs.example.test/help\r\n", 18541)
 	assert.False(t, ok)
+
+	// Unterminated URL at EOF is rejected during streaming, accepted only with AllowEOF.
+	_, ok = a.ExtractAuthorizationURL("Open:\r\n"+fullURL, 18541)
+	assert.False(t, ok, "unterminated URL must not be accepted during streaming")
+	parsedEOF, ok := a.ExtractAuthorizationURLWithOptions("Open:\r\n"+fullURL, ExtractAuthURLOptions{
+		ExpectedCallbackPort: 18541,
+		AllowEOF:             true,
+	})
+	require.True(t, ok)
+	assert.Equal(t, fullURL, parsedEOF.URL)
 
 	// Login exit 0 -> authorized, NEVER ready.
 	st, ec := a.ClassifyLoginExit(0, true, raw)
@@ -84,6 +96,106 @@ func TestClaudeMCPAuthAdapter_ExtractAuthURLAndLoginExit(t *testing.T) {
 	assert.Equal(t, mcpauth.StateFailed, st)
 	require.NotNil(t, ec)
 	assert.Equal(t, mcpauth.ErrConfigurationMismatch, *ec)
+}
+
+func wrapAtColumns(s string, cols int) string {
+	var parts []string
+	for len(s) > cols {
+		parts = append(parts, s[:cols])
+		s = s[cols:]
+	}
+	if len(s) > 0 {
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, "\r\n")
+}
+
+func TestClaudeMCPAuthAdapter_ExtractAuthURL_ByteOffsetsAnd80ColWrap(t *testing.T) {
+	a := NewClaudeMCPAuthAdapter()
+
+	fullURL := "https://auth.example.test/auth/authorize?response_type=code&client_id=scion-mcp-auth-test&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=xyz789&scope=probe%3Aread"
+
+	t.Run("unwrapped split at every byte offset", func(t *testing.T) {
+		raw := "Open this URL in your browser:\r\n" + fullURL + "\r\nWaiting for authorization...\r\n"
+		matched := false
+		for i := 0; i <= len(raw); i++ {
+			parsed, ok := a.ExtractAuthorizationURL(raw[:i], 18541)
+			if ok {
+				matched = true
+				assert.Equal(t, fullURL, parsed.URL, "offset %d yielded truncated/corrupt URL", i)
+				assert.Equal(t, 18541, parsed.CallbackPort)
+				assert.Equal(t, "probe:read", parsed.RequestedScope)
+			}
+		}
+		assert.True(t, matched, "expected full URL to match once terminated")
+	})
+
+	t.Run("80-column CRLF wrap split at every byte offset", func(t *testing.T) {
+		wrapped := wrapAtColumns(fullURL, 80)
+		raw := "Open this URL in your browser:\r\n" + wrapped + "\r\nWaiting for authorization...\r\n"
+		matched := false
+		for i := 0; i <= len(raw); i++ {
+			parsed, ok := a.ExtractAuthorizationURL(raw[:i], 18541)
+			if ok {
+				matched = true
+				assert.Equal(t, fullURL, parsed.URL, "offset %d yielded truncated/corrupt URL", i)
+				assert.Equal(t, 18541, parsed.CallbackPort)
+				assert.Equal(t, "probe:read", parsed.RequestedScope)
+			}
+		}
+		assert.True(t, matched, "expected 80-col wrapped URL to match once terminated")
+	})
+
+	t.Run("80-column wrap where required params appear before final wrap line", func(t *testing.T) {
+		// Place state & PKCE early so line 2 already has all required params, while line 3 continues scope.
+		urlEarlyState := "https://auth.example.test/auth/authorize?response_type=code&code_challenge_method=S256&code_challenge=abc123def456&state=xyz789&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback&scope=probe%3Aread"
+		wrapped := wrapAtColumns(urlEarlyState, 80)
+		raw := "Open:\r\n" + wrapped + "\r\nWaiting for authorization...\r\n"
+		matched := false
+		for i := 0; i <= len(raw); i++ {
+			parsed, ok := a.ExtractAuthorizationURL(raw[:i], 18541)
+			if ok {
+				matched = true
+				assert.Equal(t, urlEarlyState, parsed.URL, "offset %d latched onto premature prefix", i)
+			}
+		}
+		assert.True(t, matched)
+	})
+}
+
+func TestClaudeMCPAuthAdapter_ExtractAuthURL_ParamValidation(t *testing.T) {
+	a := NewClaudeMCPAuthAdapter()
+
+	validBase := "https://auth.example.test/auth/authorize?response_type=code&code_challenge=abc123&code_challenge_method=S256&state=st1&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback\r\n"
+	parsed, ok := a.ExtractAuthorizationURL(validBase, 18541)
+	require.True(t, ok)
+	assert.Equal(t, 18541, parsed.CallbackPort)
+
+	// Localhost http fixture is explicitly allowed.
+	localHTTP := "http://127.0.0.1:19000/auth/authorize?response_type=code&code_challenge=abc123&code_challenge_method=S256&state=st1&redirect_uri=http%3A%2F%2F127.0.0.1%3A18541%2Fcallback\r\n"
+	parsed, ok = a.ExtractAuthorizationURL(localHTTP, 18541)
+	require.True(t, ok)
+	assert.Equal(t, "127.0.0.1:19000", parsed.AuthHost)
+
+	badCases := []struct {
+		name string
+		url  string
+		port int
+	}{
+		{"non-loopback http auth host", "http://auth.example.test/auth/authorize?response_type=code&code_challenge=abc&code_challenge_method=S256&state=s&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback\r\n", 18541},
+		{"wrong response_type", "https://auth.example.test/auth/authorize?response_type=token&code_challenge=abc&code_challenge_method=S256&state=s&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback\r\n", 18541},
+		{"missing code_challenge", "https://auth.example.test/auth/authorize?response_type=code&code_challenge_method=S256&state=s&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback\r\n", 18541},
+		{"wrong code_challenge_method", "https://auth.example.test/auth/authorize?response_type=code&code_challenge=abc&code_challenge_method=plain&state=s&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback\r\n", 18541},
+		{"missing state", "https://auth.example.test/auth/authorize?response_type=code&code_challenge=abc&code_challenge_method=S256&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback\r\n", 18541},
+		{"non-loopback redirect_uri", "https://auth.example.test/auth/authorize?response_type=code&code_challenge=abc&code_challenge_method=S256&state=s&redirect_uri=https%3A%2F%2Fevil.example%2Fcallback\r\n", 18541},
+		{"mismatched callback port", "https://auth.example.test/auth/authorize?response_type=code&code_challenge=abc&code_challenge_method=S256&state=s&redirect_uri=http%3A%2F%2Flocalhost%3A19999%2Fcallback\r\n", 18541},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ok := a.ExtractAuthorizationURL(tc.url, tc.port)
+			assert.False(t, ok, "expected %s to be rejected", tc.name)
+		})
+	}
 }
 
 func TestClaudeMCPAuthAdapter_ClassifyHealthCheck(t *testing.T) {
@@ -115,4 +227,19 @@ func TestClaudeMCPAuthAdapter_ClassifyHealthCheck(t *testing.T) {
 	assert.Equal(t, mcpauth.StateVerificationFailed, res.State)
 	require.NotNil(t, res.ErrorCode)
 	assert.Equal(t, mcpauth.ErrVerificationFailed, *res.ErrorCode)
+
+	// Port or timestamp containing "401" must NOT trigger spurious login_required.
+	port401URL := "https://127.0.0.1:14010/mcp"
+	port401Out := "auth-probe:\n  Status: ✓ Connected\n  URL: https://127.0.0.1:14010/mcp\n  Latency: 401ms\n"
+	res = a.ClassifyHealthCheck(0, port401Out, port401URL)
+	assert.Equal(t, mcpauth.StateReady, res.State)
+	assert.Nil(t, res.ErrorCode)
+
+	// Explicit HTTP 401 phrases still trigger login_required.
+	for _, phrase := range []string{"HTTP 401", "HTTP/1.1 401", "status: 401", "status code 401", "401 Unauthorized"} {
+		res = a.ClassifyHealthCheck(1, "auth-probe:\n  Error: "+phrase+"\n  URL: "+expectedURL+"\n", expectedURL)
+		assert.Equal(t, mcpauth.StateFailed, res.State, "phrase %q", phrase)
+		require.NotNil(t, res.ErrorCode, "phrase %q", phrase)
+		assert.Equal(t, mcpauth.ErrLoginRequired, *res.ErrorCode, "phrase %q", phrase)
+	}
 }

@@ -576,6 +576,18 @@ type (
 	}
 )
 
+// SetContainerID sets the "container_id" field.
+func (u *MCPAuthAttemptUpsert) SetContainerID(v string) *MCPAuthAttemptUpsert {
+	u.Set(mcpauthattempt.FieldContainerID, v)
+	return u
+}
+
+// UpdateContainerID sets the "container_id" field to the value that was provided on create.
+func (u *MCPAuthAttemptUpsert) UpdateContainerID() *MCPAuthAttemptUpsert {
+	u.SetExcluded(mcpauthattempt.FieldContainerID)
+	return u
+}
+
 // SetState sets the "state" field.
 func (u *MCPAuthAttemptUpsert) SetState(v mcpauthattempt.State) *MCPAuthAttemptUpsert {
 	u.Set(mcpauthattempt.FieldState, v)
@@ -743,9 +755,6 @@ func (u *MCPAuthAttemptUpsertOne) UpdateNewValues() *MCPAuthAttemptUpsertOne {
 		if _, exists := u.create.mutation.BrokerID(); exists {
 			s.SetIgnore(mcpauthattempt.FieldBrokerID)
 		}
-		if _, exists := u.create.mutation.ContainerID(); exists {
-			s.SetIgnore(mcpauthattempt.FieldContainerID)
-		}
 		if _, exists := u.create.mutation.AgentGeneration(); exists {
 			s.SetIgnore(mcpauthattempt.FieldAgentGeneration)
 		}
@@ -793,6 +802,20 @@ func (u *MCPAuthAttemptUpsertOne) Update(set func(*MCPAuthAttemptUpsert)) *MCPAu
 		set(&MCPAuthAttemptUpsert{UpdateSet: update})
 	}))
 	return u
+}
+
+// SetContainerID sets the "container_id" field.
+func (u *MCPAuthAttemptUpsertOne) SetContainerID(v string) *MCPAuthAttemptUpsertOne {
+	return u.Update(func(s *MCPAuthAttemptUpsert) {
+		s.SetContainerID(v)
+	})
+}
+
+// UpdateContainerID sets the "container_id" field to the value that was provided on create.
+func (u *MCPAuthAttemptUpsertOne) UpdateContainerID() *MCPAuthAttemptUpsertOne {
+	return u.Update(func(s *MCPAuthAttemptUpsert) {
+		s.UpdateContainerID()
+	})
 }
 
 // SetState sets the "state" field.
@@ -1150,9 +1173,6 @@ func (u *MCPAuthAttemptUpsertBulk) UpdateNewValues() *MCPAuthAttemptUpsertBulk {
 			if _, exists := b.mutation.BrokerID(); exists {
 				s.SetIgnore(mcpauthattempt.FieldBrokerID)
 			}
-			if _, exists := b.mutation.ContainerID(); exists {
-				s.SetIgnore(mcpauthattempt.FieldContainerID)
-			}
 			if _, exists := b.mutation.AgentGeneration(); exists {
 				s.SetIgnore(mcpauthattempt.FieldAgentGeneration)
 			}
@@ -1201,6 +1221,20 @@ func (u *MCPAuthAttemptUpsertBulk) Update(set func(*MCPAuthAttemptUpsert)) *MCPA
 		set(&MCPAuthAttemptUpsert{UpdateSet: update})
 	}))
 	return u
+}
+
+// SetContainerID sets the "container_id" field.
+func (u *MCPAuthAttemptUpsertBulk) SetContainerID(v string) *MCPAuthAttemptUpsertBulk {
+	return u.Update(func(s *MCPAuthAttemptUpsert) {
+		s.SetContainerID(v)
+	})
+}
+
+// UpdateContainerID sets the "container_id" field to the value that was provided on create.
+func (u *MCPAuthAttemptUpsertBulk) UpdateContainerID() *MCPAuthAttemptUpsertBulk {
+	return u.Update(func(s *MCPAuthAttemptUpsert) {
+		s.UpdateContainerID()
+	})
 }
 
 // SetState sets the "state" field.

@@ -350,6 +350,9 @@ func (s *MCPAuthAttemptStore) TransitionMCPAuthAttempt(ctx context.Context, in s
 	if in.NewBrokerEventSeq != nil {
 		upd = upd.SetBrokerEventSeq(*in.NewBrokerEventSeq)
 	}
+	if in.NewContainerID != "" {
+		upd = upd.SetContainerID(in.NewContainerID)
+	}
 	if in.CallbackPort != nil {
 		upd = upd.SetCallbackPort(*in.CallbackPort)
 	}
