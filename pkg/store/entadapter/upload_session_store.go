@@ -177,11 +177,12 @@ func (s *UploadSessionStore) CreateUploadSession(ctx context.Context, sess *stor
 			}
 		}
 
-		// Hub-wide pending bytes over all sessions still holding staging
-		// (state != completed; rows are deleted once staging is cleaned up).
+		// Hub-wide pending bytes: active sessions (uploading, finalizing)
+		// reserve their declared_size; terminal non-completed rows still
+		// awaiting staging cleanup count only their staged (received) bytes.
 		if q.MaxPendingBytesHub > 0 {
 			hubSel := entsql.Dialect(d).
-				Select("COALESCE(SUM(declared_size), 0)").
+				Select("COALESCE(SUM(CASE WHEN state IN ('uploading','finalizing') THEN declared_size ELSE received END), 0)").
 				From(entsql.Table(uploadsession.Table)).
 				Where(entsql.NEQ(uploadsession.FieldState, string(store.UploadStateCompleted)))
 			query, args := hubSel.Query()

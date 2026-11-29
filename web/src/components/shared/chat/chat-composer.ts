@@ -317,11 +317,18 @@ export class ScionChatComposer extends LitElement {
   /** W7: Upload in progress. */
   @state() private uploading = false;
 
-  /** Percent of the current large-upload batch sent, or null when using legacy upload. */
-  @state() private uploadPercent: number | null = null;
+  /** Active chunked chat attachment upload batches, each with its own AbortController. */
+  @state() private _uploadBatches: Array<{
+    id: number;
+    label: string;
+    percent: number;
+    controller: AbortController;
+  }> = [];
 
-  /** Abort controller for the active chunked chat attachment upload, if any. */
-  private _uploadAbortController: AbortController | null = null;
+  private _nextUploadBatchId = 0;
+
+  /** Active legacy upload IDs for the current conversation. */
+  @state() private _legacyUploadIds: number[] = [];
 
   /** Artifacts picked with "Attach artifact", sent as references. */
   @state() private pendingArtifacts: PendingArtifact[] = [];
@@ -389,13 +396,10 @@ export class ScionChatComposer extends LitElement {
       // made in: a topic upload carries the topic's project, which a DM
       // refuses at send. Drafts keep only text, so they are dropped rather
       // than carried over.
-      this._uploadAbortController?.abort();
-      this._uploadAbortController = null;
+      this.abortAllUploads();
       this.pendingFiles = [];
       this.uploadFailures = [];
       this.pendingArtifacts = [];
-      this.uploading = false;
-      this.uploadPercent = null;
       this.resetMentionTracking();
       this.restoreDraft();
     }
@@ -1176,8 +1180,7 @@ export class ScionChatComposer extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
-    this._uploadAbortController?.abort();
-    this._uploadAbortController = null;
+    this.abortAllUploads();
     // Flush any pending draft so it is not lost when the component unmounts.
     this.flushDraft(this.conversationKey);
   }
@@ -1418,22 +1421,27 @@ export class ScionChatComposer extends LitElement {
           ${this.pendingArtifacts.length > 0 ? this.renderPendingArtifacts() : nothing}
           ${this.pendingFiles.length > 0 ? this.renderPendingFiles() : nothing}
           ${this.uploadFailures.length > 0 ? this.renderUploadFailures() : nothing}
-          ${this.uploading
-            ? html`<div class="upload-progress" role="status">
+          ${this._uploadBatches.map(
+            (batch) =>
+              html`<div class="upload-progress" role="status" data-upload-batch=${batch.id}>
                 <span
-                  >${this.uploadPercent !== null
-                    ? `Uploading... ${this.uploadPercent}%`
-                    : 'Uploading...'}</span
+                  >${this._uploadBatches.length > 1
+                    ? `Uploading ${batch.label}... ${batch.percent}%`
+                    : `Uploading... ${batch.percent}%`}</span
                 >
-                ${this._uploadAbortController
-                  ? html`<sl-button
-                      size="small"
-                      variant="text"
-                      class="upload-cancel-btn"
-                      @click=${() => this.cancelUpload()}
-                      >Cancel</sl-button
-                    >`
-                  : nothing}
+                <sl-button
+                  size="small"
+                  variant="text"
+                  class="upload-cancel-btn"
+                  data-upload-batch=${batch.id}
+                  @click=${() => this.cancelUpload(batch.id)}
+                  >Cancel</sl-button
+                >
+              </div>`
+          )}
+          ${this._legacyUploadIds.length > 0
+            ? html`<div class="upload-progress" role="status">
+                <span>Uploading...</span>
               </div>`
             : nothing}
         </div>
@@ -2017,9 +2025,31 @@ export class ScionChatComposer extends LitElement {
     await this.uploadFiles(Array.from(files));
   }
 
-  /** Cancel an in-progress large attachment upload. */
-  private cancelUpload(): void {
-    this._uploadAbortController?.abort();
+  private syncUploadingState(): void {
+    this.uploading = this._uploadBatches.length > 0 || this._legacyUploadIds.length > 0;
+  }
+
+  private recordUploadFailures(newFailures: UploadFailure[]): void {
+    if (newFailures.length === 0) return;
+    this.uploadFailures = [...this.uploadFailures, ...newFailures];
+  }
+
+  private abortAllUploads(): void {
+    for (const batch of this._uploadBatches) {
+      batch.controller.abort();
+    }
+    this._uploadBatches = [];
+    this._legacyUploadIds = [];
+    this.uploading = false;
+  }
+
+  /** Cancel an in-progress large attachment upload batch (by ID, or latest if omitted). */
+  private cancelUpload(batchId?: number): void {
+    if (batchId !== undefined) {
+      this._uploadBatches.find((b) => b.id === batchId)?.controller.abort();
+      return;
+    }
+    this._uploadBatches[this._uploadBatches.length - 1]?.controller.abort();
   }
 
   /**
@@ -2047,11 +2077,22 @@ export class ScionChatComposer extends LitElement {
     const uploadKey = this.conversationKey;
     const switchedAway = (): boolean => this.conversationKey !== uploadKey;
 
+    // Clear stale failures from a previous completed upload when no other
+    // batch is currently in flight; overlapping batches append instead of
+    // replacing each other's failures.
+    if (this._uploadBatches.length === 0 && this._legacyUploadIds.length === 0) {
+      this.uploadFailures = [];
+    }
+
     if (isFeatureEnabled('hub.large_uploads')) {
+      const batchId = ++this._nextUploadBatchId;
       const controller = new AbortController();
-      this._uploadAbortController = controller;
-      this.uploading = true;
-      this.uploadPercent = 0;
+      const label = files.length === 1 ? files[0].name : `${files.length} files`;
+      this._uploadBatches = [
+        ...this._uploadBatches,
+        { id: batchId, label, percent: 0, controller },
+      ];
+      this.syncUploadingState();
       try {
         const [{ uploadChatAttachments }, { getUploadLimits, formatUploadSize }] =
           await Promise.all([
@@ -2077,7 +2118,7 @@ export class ScionChatComposer extends LitElement {
         }
 
         if (accepted.length === 0) {
-          this.uploadFailures = failures;
+          this.recordUploadFailures(failures);
           return;
         }
 
@@ -2086,13 +2127,16 @@ export class ScionChatComposer extends LitElement {
           legacyMaxFileSize: limits.maxAttachmentSize,
           onProgress: (sent, total) => {
             if (switchedAway()) return;
-            this.uploadPercent = total > 0 ? Math.min(100, Math.round((sent / total) * 100)) : 100;
+            const pct = total > 0 ? Math.min(100, Math.round((sent / total) * 100)) : 100;
+            this._uploadBatches = this._uploadBatches.map((b) =>
+              b.id === batchId ? { ...b, percent: pct } : b
+            );
           },
           signal: controller.signal,
         });
         if (switchedAway()) return;
 
-        this.uploadFailures = [...failures, ...result.failures];
+        this.recordUploadFailures([...failures, ...result.failures]);
         if (result.attachments.length > 0) {
           this.pendingFiles = [...this.pendingFiles, ...result.attachments];
         }
@@ -2109,18 +2153,17 @@ export class ScionChatComposer extends LitElement {
           })
         );
       } finally {
-        if (this._uploadAbortController === controller) {
-          this._uploadAbortController = null;
-        }
+        this._uploadBatches = this._uploadBatches.filter((b) => b.id !== batchId);
         if (!switchedAway()) {
-          this.uploading = false;
-          this.uploadPercent = null;
+          this.syncUploadingState();
         }
       }
       return;
     }
 
-    this.uploading = true;
+    const legacyId = ++this._nextUploadBatchId;
+    this._legacyUploadIds = [...this._legacyUploadIds, legacyId];
+    this.syncUploadingState();
     try {
       const { apiFetch } = await import('../../../client/api.js');
       const { getUploadLimits, formatUploadSize } =
@@ -2144,7 +2187,7 @@ export class ScionChatComposer extends LitElement {
       }
 
       if (accepted.length === 0) {
-        this.uploadFailures = failures;
+        this.recordUploadFailures(failures);
         return;
       }
 
@@ -2179,13 +2222,14 @@ export class ScionChatComposer extends LitElement {
       // The server reports per file: some may be stored while others are
       // refused. Anything it did take is attached, and the refusals are named
       // rather than collapsed into one "upload failed".
-      this.uploadFailures = [...failures, ...(data.failures ?? [])];
+      const batchFailures = [...failures, ...(data.failures ?? [])];
+      this.recordUploadFailures(batchFailures);
       if (data.attachments?.length) {
         this.pendingFiles = [...this.pendingFiles, ...data.attachments];
       }
 
       // A failure with no per-file detail is about the request itself.
-      if (!res.ok && this.uploadFailures.length === 0) {
+      if (!res.ok && batchFailures.length === 0) {
         this.dispatchEvent(
           new CustomEvent('composer-error', {
             detail: { message: data.error?.message || data.message || 'Upload failed' },
@@ -2204,9 +2248,10 @@ export class ScionChatComposer extends LitElement {
         })
       );
     } finally {
-      // After a switch the indicator belongs to the new conversation, which
-      // the switch already reset; an upload started there may be running.
-      if (!switchedAway()) this.uploading = false;
+      // Remove only this upload's own ID so a settle from an earlier
+      // conversation cannot corrupt an active upload in the current one.
+      this._legacyUploadIds = this._legacyUploadIds.filter((id) => id !== legacyId);
+      if (!switchedAway()) this.syncUploadingState();
     }
   }
 

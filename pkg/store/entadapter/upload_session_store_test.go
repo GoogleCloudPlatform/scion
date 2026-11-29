@@ -158,12 +158,23 @@ func TestUploadSessionStore_Quotas(t *testing.T) {
 		if err := st2.CreateUploadSession(ctx, newTestUploadSession("upl_q_hub_2", "u-h2", 800, now), q); !errors.Is(err, store.ErrQuotaExceeded) {
 			t.Fatalf("create 2 (800+800>1500) = %v, want ErrQuotaExceeded", err)
 		}
-		// Aborted session still holds staging until deleted, so it still counts toward hub bytes.
+		// Commit staged bytes before aborting: terminal rows awaiting cleanup
+		// still count their staged (received) bytes toward the hub quota.
+		if _, err := st2.ClaimUploadLease(ctx, "upl_q_hub_1", store.UploadStateUploading, 0, "tok-h1", time.Minute); err != nil {
+			t.Fatalf("claim h1: %v", err)
+		}
+		if err := st2.CommitUploadChunk(ctx, "upl_q_hub_1", "tok-h1", store.UploadChunkCommit{
+			Received:      800,
+			HashState:     []byte("h1"),
+			IdleExpiresAt: now.Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("commit h1: %v", err)
+		}
 		if err := st2.TransitionUploadSession(ctx, "upl_q_hub_1", []store.UploadSessionState{store.UploadStateUploading}, store.UploadStateAborted, "", nil); err != nil {
 			t.Fatalf("abort 1: %v", err)
 		}
 		if err := st2.CreateUploadSession(ctx, newTestUploadSession("upl_q_hub_2b", "u-h2", 800, now), q); !errors.Is(err, store.ErrQuotaExceeded) {
-			t.Fatalf("create 2b while aborted row undeleted = %v, want ErrQuotaExceeded", err)
+			t.Fatalf("create 2b while aborted row with staged bytes undeleted = %v, want ErrQuotaExceeded", err)
 		}
 		// Deleting the aborted session frees hub pending bytes.
 		if err := st2.DeleteUploadSession(ctx, "upl_q_hub_1"); err != nil {
@@ -184,6 +195,80 @@ func TestUploadSessionStore_Quotas(t *testing.T) {
 		}
 		if err := st2.CreateUploadSession(ctx, newTestUploadSession("upl_q_hub_4", "u-h3", 1000, now), q); err != nil {
 			t.Fatalf("create 4 after completed: %v", err)
+		}
+	})
+
+	t.Run("terminal_counts_staged_bytes_not_declared_size", func(t *testing.T) {
+		c3 := enttest.NewClient(t)
+		st3 := entadapter.NewCompositeStore(c3)
+		const (
+			oneMiB int64 = 1 << 20
+			oneGiB int64 = 1 << 30
+		)
+		q := store.UploadQuota{
+			MaxSessionsPerUser:     4,
+			MaxPendingBytesPerUser: 2 * oneGiB,
+			MaxPendingBytesHub:     16 * oneGiB,
+		}
+
+		// User A creates and aborts 16 sessions of 1 GiB with 0 bytes received.
+		for i := range 16 {
+			id := fmt.Sprintf("upl_q_term_zero_%02d", i)
+			if err := st3.CreateUploadSession(ctx, newTestUploadSession(id, "user-a", oneGiB, now), q); err != nil {
+				t.Fatalf("create aborted-zero session %d: %v", i, err)
+			}
+			if err := st3.TransitionUploadSession(ctx, id, []store.UploadSessionState{store.UploadStateUploading}, store.UploadStateAborted, "", nil); err != nil {
+				t.Fatalf("abort session %d: %v", i, err)
+			}
+		}
+
+		// User B can still create a 1 MiB session because aborted rows with 0
+		// received bytes do not consume hub pending quota.
+		if err := st3.CreateUploadSession(ctx, newTestUploadSession("upl_q_user_b", "user-b", oneMiB, now), q); err != nil {
+			t.Fatalf("user B create 1 MiB after 16 zero-byte aborts: %v", err)
+		}
+	})
+
+	t.Run("terminal_staged_bytes_and_active_declared_size", func(t *testing.T) {
+		// Verify terminal rows (aborted, failed, expired) with received bytes
+		// count only received (not declared_size), while active rows still
+		// reserve their full declared_size.
+		c4 := enttest.NewClient(t)
+		st4 := entadapter.NewCompositeStore(c4)
+		qSmall := store.UploadQuota{
+			MaxSessionsPerUser:     10,
+			MaxPendingBytesPerUser: 1000,
+			MaxPendingBytesHub:     1000,
+		}
+
+		// Active uploading session reserves full declared_size (400) even at received=0.
+		if err := st4.CreateUploadSession(ctx, newTestUploadSession("upl_q_act", "u1", 400, now), qSmall); err != nil {
+			t.Fatalf("create active: %v", err)
+		}
+		// Terminal expired session with declared=500, received=300 counts 300.
+		if err := st4.CreateUploadSession(ctx, newTestUploadSession("upl_q_exp", "u2", 500, now), qSmall); err != nil {
+			t.Fatalf("create exp: %v", err)
+		}
+		if _, err := st4.ClaimUploadLease(ctx, "upl_q_exp", store.UploadStateUploading, 0, "tok-exp", time.Minute); err != nil {
+			t.Fatalf("claim exp: %v", err)
+		}
+		if err := st4.CommitUploadChunk(ctx, "upl_q_exp", "tok-exp", store.UploadChunkCommit{
+			Received:      300,
+			HashState:     []byte("exp"),
+			IdleExpiresAt: now.Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("commit exp: %v", err)
+		}
+		if err := st4.TransitionUploadSession(ctx, "upl_q_exp", []store.UploadSessionState{store.UploadStateUploading}, store.UploadStateExpired, "", nil); err != nil {
+			t.Fatalf("expire: %v", err)
+		}
+		// Hub total is now 400 (active declared) + 300 (expired received) = 700.
+		// A 301-byte session must be refused (700+301 > 1000), while 300 fits.
+		if err := st4.CreateUploadSession(ctx, newTestUploadSession("upl_q_over", "u3", 301, now), qSmall); !errors.Is(err, store.ErrQuotaExceeded) {
+			t.Fatalf("create 301 (700+301>1000) = %v, want ErrQuotaExceeded", err)
+		}
+		if err := st4.CreateUploadSession(ctx, newTestUploadSession("upl_q_fit", "u3", 300, now), qSmall); err != nil {
+			t.Fatalf("create 300 (700+300==1000): %v", err)
 		}
 	})
 }
