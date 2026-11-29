@@ -283,10 +283,14 @@ func (f *failingGeneralStore) EnsureGeneralTopic(ctx context.Context, projectID,
 }
 
 func (f *failingGeneralStore) ListTopics(ctx context.Context, projectID string) ([]WebChatTopic, error) {
+	return f.ListTopicsWithFilter(ctx, projectID, store.ArchivedInclude)
+}
+
+func (f *failingGeneralStore) ListTopicsWithFilter(ctx context.Context, projectID string, archived store.ArchivedFilter) ([]WebChatTopic, error) {
 	if f.lists.Add(1) > 1 && f.failRelist {
 		return nil, errors.New("injected list failure")
 	}
-	return f.WebChatStore.ListTopics(ctx, projectID)
+	return f.WebChatStore.ListTopicsWithFilter(ctx, projectID, archived)
 }
 
 func getThreadsExpectEmpty(t *testing.T, srv *Server, projectID string) {
@@ -426,9 +430,13 @@ type barrierListStore struct {
 }
 
 func (b *barrierListStore) ListTopics(ctx context.Context, projectID string) ([]WebChatTopic, error) {
+	return b.ListTopicsWithFilter(ctx, projectID, store.ArchivedInclude)
+}
+
+func (b *barrierListStore) ListTopicsWithFilter(ctx context.Context, projectID string, archived store.ArchivedFilter) ([]WebChatTopic, error) {
 	// Read first, then wait: waiting before the read would let a released
 	// request insert #general before a slower one reads.
-	topics, err := b.WebChatStore.ListTopics(ctx, projectID)
+	topics, err := b.WebChatStore.ListTopicsWithFilter(ctx, projectID, archived)
 	if k := b.arrived.Add(1); k <= b.n {
 		if k == b.n {
 			close(b.release)

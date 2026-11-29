@@ -61,10 +61,29 @@ func seedLifecycleTopic(t *testing.T, ctx context.Context, s store.Store, wcs We
 	return &topic, conv
 }
 
+// staleIDSoftDeleteWCS wraps WebChatStore so that on SoftDeleteDM it simulates
+// the exact concurrent race where GetConversation (step 3) saw conv1 live,
+// then conv1 was tombstoned and conv2 was minted for the same DM key right
+// before SoftDeleteDM executes with expectConvID == conv1.ID.
+type staleIDSoftDeleteWCS struct {
+	WebChatStore
+	onSoftDelete func(ctx context.Context, dmKey, expectConvID string)
+	called       bool
+}
+
+func (w *staleIDSoftDeleteWCS) SoftDeleteDM(ctx context.Context, dmKey, expectConvID string, inactiveBefore *time.Time) (string, error) {
+	w.called = true
+	if w.onSoftDelete != nil {
+		w.onSoftDelete(ctx, dmKey, expectConvID)
+	}
+	return w.WebChatStore.SoftDeleteDM(ctx, dmKey, expectConvID, inactiveBefore)
+}
+
 // TestConversationLifecycle_DeleteDM_StaleIDReturns404AndLeavesConv2Live
-// verifies (carried over from Phase 1 review) that DELETE /api/v1/conversations/{id}
-// maps a store ErrNotFound from SoftDeleteDM (when conv1 is stale and conv2 was
-// minted for the same DM key) to 404 (not 500) and leaves conv2 live.
+// verifies that DELETE /api/v1/conversations/{id} maps store.ErrNotFound
+// returned by SoftDeleteDM (when GetConversation saw conv1 live, then conv1
+// was deleted and conv2 minted for the same DM key before SoftDeleteDM ran)
+// to HTTP 404 (not 500) and leaves conv2 and its webchat_dm row intact.
 func TestConversationLifecycle_DeleteDM_StaleIDReturns404AndLeavesConv2Live(t *testing.T) {
 	ctx := context.Background()
 	srv, s, wcs, _, alice, _, _, agent, _ := setupLifecycleHub(t)
@@ -73,19 +92,27 @@ func TestConversationLifecycle_DeleteDM_StaleIDReturns404AndLeavesConv2Live(t *t
 	dmKey := makeDMKey(agent.ID, alice.ID)
 	conv1 := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", dmKey, "user", alice.ID, "agent", agent.ID)
 
-	// Delete conv1 normally first.
+	var conv2 *store.Conversation
+	wrapper := &staleIDSoftDeleteWCS{
+		WebChatStore: wcs,
+		onSoftDelete: func(ctx context.Context, key, expectConvID string) {
+			require.Equal(t, conv1.ID, expectConvID)
+			// Tombstone conv1 and mint conv2 for the same DM key right before
+			// the real SoftDeleteDM executes.
+			_, err := wcs.SoftDeleteDM(ctx, key, conv1.ID, nil)
+			require.NoError(t, err)
+			conv2 = seedLifecycleDirectConversation(t, ctx, s, wcs, "native", key, "user", alice.ID, "agent", agent.ID)
+		},
+	}
+	srv.SetWebChatStore(wrapper)
+
+	// Step 3 (GetConversation) sees conv1 live; then SoftDeleteDM runs, finds
+	// conv1 tombstoned and conv2 live, and returns store.ErrNotFound -> HTTP 404.
 	rec := doRequestAsUser(t, srv, alice, http.MethodDelete, "/api/v1/conversations/"+conv1.ID, nil)
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-
-	// Mint conv2 for the same DM key.
-	conv2 := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", dmKey, "user", alice.ID, "agent", agent.ID)
-
-	// Deleting stale conv1 must answer 404 (not 500) and leave conv2 live.
-	rec = doRequestAsUser(t, srv, alice, http.MethodDelete, "/api/v1/conversations/"+conv1.ID, nil)
+	require.True(t, wrapper.called, "DELETE handler must reach SoftDeleteDM")
 	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 
-	// Also exercise the handler path where GetConversation returns a stale ID
-	// and SoftDeleteDM returns store.ErrNotFound (injected via store fault).
+	require.NotNil(t, conv2)
 	got2, err := s.GetConversation(ctx, conv2.ID)
 	require.NoError(t, err)
 	assert.Equal(t, conv2.ID, got2.ID)
@@ -160,7 +187,7 @@ func TestConversationLifecycle_ArchiveUnarchive_AuthzMatrix(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "chat_post_denied")
 	assert.Contains(t, rec.Body.String(), `"chat_action":"archive"`)
 
-	// 7. Scoped UAT without inbox:write -> 403; with inbox:write + agent:read -> 200.
+	// 7. Scoped UAT without inbox:write -> 403 (both DM and group); with inbox:write -> 200.
 	doAsUAT := func(projID string, scopes []string, path string) *httptest.ResponseRecorder {
 		tok := mintHubConfigToken(t, srv, alice.ID, projectBoundary(projID), scopes...)
 		req := httptest.NewRequest(http.MethodPost, path, nil)
@@ -171,6 +198,9 @@ func TestConversationLifecycle_ArchiveUnarchive_AuthzMatrix(t *testing.T) {
 	}
 	rec = doAsUAT(project.ID, []string{"inbox:read", "agent:read"}, "/api/v1/conversations/"+dmConv.ID+"/archive")
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doAsUAT(project.ID, []string{"inbox:read", "project:read"}, "/api/v1/conversations/"+genConv.ID+"/archive")
+	assert.Equal(t, http.StatusForbidden, rec.Code, "group archive with UAT lacking inbox:write must return 403")
 
 	rec = doAsUAT(project.ID, []string{"inbox:write", "agent:read"}, "/api/v1/conversations/"+dmConv.ID+"/archive")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -419,9 +449,147 @@ func TestConversationLifecycle_ListFiltersAndUnreadCounts(t *testing.T) {
 	assert.Equal(t, 1, unread.Threads, "archived thread must be excluded from unread count")
 	assert.Equal(t, 2, unread.Conversations)
 
-	// 5. Experiment OFF -> ?archived=only is ignored (falls back to exclude).
+	// 5. Experiment OFF -> ?archived=only is ignored on all three list endpoints (falls back to exclude).
 	enableConversationLifecycleExperiment(t, srv, false)
 	offIDs := getConvIDs("?include_project_groups=" + project.ID + "&archived=only")
 	assert.Contains(t, offIDs, dmActive.ID)
 	assert.NotContains(t, offIDs, dmArch.ID)
+
+	r = doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/dms?archived=only", nil)
+	require.Equal(t, http.StatusOK, r.Code)
+	require.NoError(t, json.Unmarshal(r.Body.Bytes(), &dmList))
+	require.Len(t, dmList.DMs, 1)
+	assert.Equal(t, dmActive.ID, dmList.DMs[0].ConversationID, "experiment off must ignore ?archived=only on /chat/dms")
+
+	r = doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/spaces/"+project.ID+"/threads?archived=only", nil)
+	require.Equal(t, http.StatusOK, r.Code)
+	require.NoError(t, json.Unmarshal(r.Body.Bytes(), &threadList))
+	require.Len(t, threadList.Threads, 1)
+	assert.Equal(t, topicActive.ID, threadList.Threads[0].ID, "experiment off must ignore ?archived=only on space threads")
+}
+
+// TestConversationLifecycle_ArchivedThreadRetainedInThreadGroupsAndMigration
+// verifies R1: archiving a thread filed in a thread group keeps its folder
+// membership visible in threadGroupResponses (with ThreadID and name) and in
+// migrateProjectThreadGroups (not skipped as unresolved).
+func TestConversationLifecycle_ArchivedThreadRetainedInThreadGroupsAndMigration(t *testing.T) {
+	ctx := context.Background()
+	srv, s, wcs, _, alice, _, project, _, _ := setupLifecycleHub(t)
+	enableConversationLifecycleExperiment(t, srv, true)
+
+	_, _ = seedLifecycleTopic(t, ctx, s, wcs, project.ID, "general", alice.ID, true)
+	topicB, convB := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "design-folder-thread", alice.ID, false)
+
+	// Create a thread group and file topicB into it.
+	tg := &store.ThreadGroup{
+		ID:            api.NewUUID(),
+		ProjectID:     project.ID,
+		Name:          "Specs",
+		CreatedByKind: "user",
+		CreatedBy:     alice.ID,
+	}
+	require.NoError(t, s.CreateThreadGroup(ctx, tg))
+	require.NoError(t, s.SetThreadGroupMember(ctx, tg.ID, convB.ID, alice.ID))
+
+	// Archive topicB.
+	rec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/conversations/"+convB.ID+"/archive", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 1. threadGroupResponses must still return the archived thread with its ThreadID and Name.
+	groups, err := s.ListThreadGroups(ctx, project.ID)
+	require.NoError(t, err)
+	resp, err := srv.threadGroupResponses(ctx, project.ID, groups)
+	require.NoError(t, err)
+	require.Len(t, resp, 1)
+	require.Len(t, resp[0].Threads, 1, "archived thread must remain in threadGroupResponses")
+	assert.Equal(t, convB.ID, resp[0].Threads[0].ConversationID)
+	assert.Equal(t, topicB.ID, resp[0].Threads[0].ThreadID)
+	assert.Equal(t, "design-folder-thread", resp[0].Threads[0].Name)
+
+	// 2. migrateProjectThreadGroups must resolve the archived thread rather than skipping it.
+	topicC, convC := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "archived-mig-thread", alice.ID, false)
+	rec = doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/conversations/"+convC.ID+"/archive", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var stats threadGroupMigrationStats
+	created, err := srv.migrateProjectThreadGroups(ctx, wcs, project.ID, []tgmUserGroup{
+		{
+			userID:  alice.ID,
+			group:   personalThreadGroup{ID: "legacy-1", Name: "Migrated", ThreadIDs: []string{topicC.ID}},
+			name:    "Migrated",
+			nameKey: "migrated",
+		},
+	}, &stats)
+	require.NoError(t, err)
+	assert.Equal(t, 0, stats.Skipped[tgmSkipUnresolvedThread], "archived thread must not be skipped as unresolved")
+	migratedGroupID := created["migrated"]
+	require.NotEmpty(t, migratedGroupID)
+	migratedGroup, err := s.GetThreadGroup(ctx, migratedGroupID)
+	require.NoError(t, err)
+	require.Len(t, migratedGroup.Members, 1)
+	assert.Equal(t, convC.ID, migratedGroup.Members[0].ConversationID)
+}
+
+// TestConversationLifecycle_ClearTopicDefaultAgentClearsArchivedThread
+// verifies R2: deleting an agent clears its default_agent (and
+// conversations.default_agent_id) even on archived threads.
+func TestConversationLifecycle_ClearTopicDefaultAgentClearsArchivedThread(t *testing.T) {
+	ctx := context.Background()
+	srv, s, wcs, _, alice, _, project, agent, _ := setupLifecycleHub(t)
+	enableConversationLifecycleExperiment(t, srv, true)
+
+	_, _ = seedLifecycleTopic(t, ctx, s, wcs, project.ID, "general", alice.ID, true)
+	topicB, convB := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "with-default", alice.ID, false)
+
+	// Assign agent as default agent on topicB and its linked conversation.
+	slug := agent.Slug
+	agentID := agent.ID
+	require.NoError(t, wcs.UpdateTopic(ctx, topicB.ID, TopicUpdate{
+		DefaultAgent:   &slug,
+		DefaultAgentID: &agentID,
+	}))
+
+	// Archive topicB.
+	rec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/conversations/"+convB.ID+"/archive", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Clear default agent (as happens on agent deletion).
+	srv.ClearTopicDefaultAgent(ctx, agent.ID, agent.Slug, project.ID)
+
+	gotTopic, err := wcs.GetTopic(ctx, topicB.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotTopic)
+	assert.Empty(t, gotTopic.DefaultAgent, "archived topic default_agent must be cleared")
+
+	gotConv, err := s.GetConversation(ctx, convB.ID)
+	require.NoError(t, err)
+	assert.Nil(t, gotConv.DefaultAgentID, "archived conversation default_agent_id must be cleared")
+}
+
+// TestConversationLifecycle_ExperimentOff_LegacyTopicDeleteNotArchivedAware
+// pins design §6 (O3): with hub.conversation_lifecycle OFF, the ungated
+// DELETE /api/v1/chat/topics/{id} uses the legacy non-archived-aware count so
+// deleting the only non-archived thread succeeds when an archived thread exists,
+// and deleting the truly last thread returns the legacy 400 error.
+func TestConversationLifecycle_ExperimentOff_LegacyTopicDeleteNotArchivedAware(t *testing.T) {
+	ctx := context.Background()
+	srv, s, wcs, _, alice, _, project, _, _ := setupLifecycleHub(t)
+
+	topicGen, genConv := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "general", alice.ID, true)
+	topicB, _ := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "design", alice.ID, false)
+
+	// Archive #general while experiment is on, then turn experiment OFF.
+	enableConversationLifecycleExperiment(t, srv, true)
+	rec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/conversations/"+genConv.ID+"/archive", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	enableConversationLifecycleExperiment(t, srv, false)
+
+	// With experiment OFF, deleting topicB succeeds (legacy count sees 2 non-deleted topics).
+	rec = doRequestAsUser(t, srv, alice, http.MethodDelete, "/api/v1/chat/topics/"+topicB.ID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Now #general is truly the last non-deleted thread -> legacy 400 validation error.
+	rec = doRequestAsUser(t, srv, alice, http.MethodDelete, "/api/v1/chat/topics/"+topicGen.ID, nil)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }

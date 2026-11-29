@@ -343,8 +343,13 @@ func testTopicArchiveAndDeleteParity(t *testing.T, wcs WebChatStore, db *sql.DB,
 	require.NotNil(t, gotGenAgain.ArchivedAt)
 	assert.True(t, gotGenAgain.ArchivedAt.Equal(archTime1), "idempotent archive must preserve original archivedAt")
 
-	// 4. ListTopics / ListTopicsWithFilter / ListTopicsByProjectsWithFilter.
-	activeOnly, err := wcs.ListTopics(ctx, projID)
+	// 4. ListTopics / ListTopicsByProjects return all non-deleted topics (including archived);
+	// ListTopicsWithFilter / ListTopicsByProjectsWithFilter honour exclude / only / include.
+	allTopics, err := wcs.ListTopics(ctx, projID)
+	require.NoError(t, err)
+	assert.Len(t, allTopics, 2, "ListTopics must include archived topics")
+
+	activeOnly, err := wcs.ListTopicsWithFilter(ctx, projID, store.ArchivedExclude)
 	require.NoError(t, err)
 	require.Len(t, activeOnly, 1)
 	assert.Equal(t, topicBID, activeOnly[0].ID)
@@ -360,7 +365,11 @@ func testTopicArchiveAndDeleteParity(t *testing.T, wcs WebChatStore, db *sql.DB,
 	require.NoError(t, err)
 	assert.Len(t, included, 2)
 
-	byProjActive, err := wcs.ListTopicsByProjects(ctx, []string{projID})
+	byProjAll, err := wcs.ListTopicsByProjects(ctx, []string{projID})
+	require.NoError(t, err)
+	assert.Len(t, byProjAll, 2, "ListTopicsByProjects must include archived topics")
+
+	byProjActive, err := wcs.ListTopicsByProjectsWithFilter(ctx, []string{projID}, store.ArchivedExclude)
 	require.NoError(t, err)
 	require.Len(t, byProjActive, 1)
 	assert.Equal(t, topicBID, byProjActive[0].ID)

@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -43,6 +44,25 @@ type PgWebChatStore struct {
 	// it) and then reused; "" means not resolved yet.
 	schemaMu sync.Mutex
 	schema   string
+
+	// hasConversations caches whether the Ent conversations table exists.
+	// Sticky once true so hot-path reads (GetTopic, ListTopics) avoid a
+	// pg_catalog query per call.
+	hasConversations atomic.Bool
+}
+
+func (s *PgWebChatStore) hasConversationsTable(ctx context.Context) (bool, error) {
+	if s.hasConversations.Load() {
+		return true, nil
+	}
+	exists, err := s.tableExists(ctx, "conversations")
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		s.hasConversations.Store(true)
+	}
+	return exists, nil
 }
 
 // pgCurrentSchemaQuery returns the schema unqualified CREATE statements use:
@@ -501,7 +521,7 @@ func (s *PgWebChatStore) CreateTopic(ctx context.Context, topic WebChatTopic) er
 
 // GetTopic returns a topic by ID. Returns nil if not found or soft-deleted.
 func (s *PgWebChatStore) GetTopic(ctx context.Context, topicID string) (*WebChatTopic, error) {
-	hasConv, err := s.tableExists(ctx, "conversations")
+	hasConv, err := s.hasConversationsTable(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -600,9 +620,9 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	return &t, nil
 }
 
-// ListTopics returns non-deleted, non-archived topics for a project, ordered by last_activity_at DESC.
+// ListTopics returns all non-deleted topics (including archived) for a project, ordered by last_activity_at DESC.
 func (s *PgWebChatStore) ListTopics(ctx context.Context, projectID string) ([]WebChatTopic, error) {
-	return s.ListTopicsWithFilter(ctx, projectID, store.ArchivedExclude)
+	return s.ListTopicsWithFilter(ctx, projectID, store.ArchivedInclude)
 }
 
 // ListTopicsWithFilter returns non-deleted topics for a project filtered by
@@ -678,7 +698,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 }
 
 func (s *PgWebChatStore) listTopics(ctx context.Context, projectID string, includeDeleted bool, archived store.ArchivedFilter) ([]WebChatTopic, error) {
-	hasConv, err := s.tableExists(ctx, "conversations")
+	hasConv, err := s.hasConversationsTable(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -783,10 +803,10 @@ SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
 	return topics, nil
 }
 
-// ListTopicsByProjects returns non-deleted, non-archived topics for several
-// projects in one query, ordered by project_id and then last_activity_at DESC.
+// ListTopicsByProjects returns all non-deleted topics (including archived) for
+// several projects in one query, ordered by project_id and then last_activity_at DESC.
 func (s *PgWebChatStore) ListTopicsByProjects(ctx context.Context, projectIDs []string) ([]WebChatTopic, error) {
-	return s.ListTopicsByProjectsWithFilter(ctx, projectIDs, store.ArchivedExclude)
+	return s.ListTopicsByProjectsWithFilter(ctx, projectIDs, store.ArchivedInclude)
 }
 
 // ListTopicsByProjectsWithFilter returns non-deleted topics for several
@@ -795,7 +815,7 @@ func (s *PgWebChatStore) ListTopicsByProjectsWithFilter(ctx context.Context, pro
 	if len(projectIDs) == 0 {
 		return nil, nil
 	}
-	hasConv, err := s.tableExists(ctx, "conversations")
+	hasConv, err := s.hasConversationsTable(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1018,7 +1038,7 @@ func (s *PgWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID str
 		return fmt.Errorf("webchat store: delete topic check: %w", err)
 	}
 
-	hasConv, err := s.tableExists(ctx, "conversations")
+	hasConv, err := s.hasConversationsTable(ctx)
 	if err != nil {
 		return err
 	}
@@ -1139,7 +1159,7 @@ SELECT COUNT(*)
 // the topic's linked conversation inside a transaction holding the project
 // topic FOR UPDATE lock.
 func (s *PgWebChatStore) ArchiveTopicGuarded(ctx context.Context, topicID string, at *time.Time, inactiveBefore *time.Time) error {
-	hasConv, err := s.tableExists(ctx, "conversations")
+	hasConv, err := s.hasConversationsTable(ctx)
 	if err != nil {
 		return err
 	}
@@ -2216,7 +2236,7 @@ func (s *PgWebChatStore) reconcileTopicConversations() error {
 	ctx := context.Background()
 	// conversations is Ent-managed and may not exist in bare test setups.
 	// Leave unrecorded so the next Init reconciles once the table exists.
-	exists, err := s.tableExists(ctx, "conversations")
+	exists, err := s.hasConversationsTable(ctx)
 	if err != nil {
 		return err
 	}
@@ -2793,7 +2813,7 @@ func (s *PgWebChatStore) UpdateThreadID(ctx context.Context, oldThreadID, newThr
 // removes its thread-group membership, and clears its webchat_dm,
 // webchat_read_state, and webchat_mention rows.
 func (s *PgWebChatStore) SoftDeleteDM(ctx context.Context, dmKey, expectConvID string, inactiveBefore *time.Time) (string, error) {
-	hasConv, err := s.tableExists(ctx, "conversations")
+	hasConv, err := s.hasConversationsTable(ctx)
 	if err != nil {
 		return "", err
 	}

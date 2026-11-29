@@ -314,7 +314,7 @@ func chatSpaceRollupsMode(ctx context.Context, wcs WebChatStore, userID string, 
 		for _, p := range projects[start:end] {
 			ids = append(ids, p.ID)
 		}
-		page, err := wcs.ListTopicsByProjects(ctx, ids)
+		page, err := wcs.ListTopicsByProjectsWithFilter(ctx, ids, store.ArchivedExclude)
 		if err != nil {
 			if strict {
 				return nil, fmt.Errorf("list topics: %w", err)
@@ -556,9 +556,6 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, proje
 	}
 
 	listTopicsForProject := func() ([]WebChatTopic, error) {
-		if archivedFilter == store.ArchivedExclude {
-			return wcs.ListTopics(r.Context(), projectID)
-		}
 		return wcs.ListTopicsWithFilter(r.Context(), projectID, archivedFilter)
 	}
 

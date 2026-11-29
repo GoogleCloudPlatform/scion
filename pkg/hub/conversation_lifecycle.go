@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -147,6 +146,8 @@ func (l *conversationLifecycle) Delete(w http.ResponseWriter, r *http.Request, i
 		wcs := l.s.webChatStore
 		l.s.mu.RUnlock()
 		if wcs == nil {
+			// Reachable only when web chat is disabled (e.g. minimal hub tests)
+			// where no webchat_topic rows exist, so the last-thread rule does not apply.
 			if err := l.s.store.DeleteConversation(ctx, conv.ID); err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					NotFound(w, "Conversation")
@@ -164,7 +165,7 @@ func (l *conversationLifecycle) Delete(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if err := l.deleteTopic(ctx, wcs, topic, DeleteTopicOptions{ArchivedAware: true}); err != nil {
-			if errors.Is(err, ErrLastThread) || strings.Contains(err.Error(), "last thread") {
+			if errors.Is(err, ErrLastThread) {
 				writeError(w, http.StatusConflict, "last_thread", "cannot delete the last active thread", nil)
 				return
 			}
@@ -264,6 +265,8 @@ func (l *conversationLifecycle) setArchived(w http.ResponseWriter, r *http.Reque
 		wcs := l.s.webChatStore
 		l.s.mu.RUnlock()
 		if wcs == nil {
+			// Reachable only when web chat is disabled (e.g. minimal hub tests)
+			// where no webchat_topic rows exist, so the last-thread rule does not apply.
 			var err error
 			updated, err = l.s.store.SetConversationArchived(ctx, conv.ID, at, store.ArchivePredicate{})
 			if err != nil {
@@ -372,7 +375,7 @@ func (l *conversationLifecycle) DeleteTopicRoute(w http.ResponseWriter, r *http.
 
 	archivedAware := l.s.experimentEnabled(experiments.ConversationLifecycle)
 	if err := l.deleteTopic(ctx, wcs, topic, DeleteTopicOptions{ArchivedAware: archivedAware}); err != nil {
-		if errors.Is(err, ErrLastThread) || strings.Contains(err.Error(), "last thread") {
+		if errors.Is(err, ErrLastThread) {
 			if archivedAware {
 				writeError(w, http.StatusConflict, "last_thread", "cannot delete the last active thread", nil)
 			} else {
