@@ -567,7 +567,7 @@ export class ScionFilterBox extends LitElement {
       this.pendingInputCommit = false;
     }
     if (this.pendingCountAnnouncement && !this.resultCountLoading) {
-      this.announcedResultCount = this.resultCount.trim();
+      this.announcedResultCount = (this.resultCount ?? '').trim();
       this.pendingCountAnnouncement = false;
     }
   }
@@ -925,7 +925,7 @@ export class ScionFilterBox extends LitElement {
     const activeOptionId =
       this.open && this.activeIndex >= 0 ? `${this.listboxId}-opt-${this.activeIndex}` : undefined;
     const shownError = this.visibleError;
-    const hasCount = this.resultCount.trim() !== '' || this.hasSlottedCount;
+    const hasCount = (this.resultCount ?? '').trim() !== '' || this.hasSlottedCount;
 
     return html`
       <div class="input-row">

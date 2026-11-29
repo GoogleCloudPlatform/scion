@@ -921,4 +921,42 @@ describe('<scion-filter-box>', () => {
     expect(countEl?.classList.contains('has-count')).toBe(true);
     expect(slot?.assignedNodes({ flatten: true })).toContain(span);
   });
+
+  it('handles removed result-count attribute and nullish resultCount without throwing', async () => {
+    const el = await mount();
+    const countEl = el.shadowRoot?.querySelector('.result-count') as HTMLElement | null;
+    const liveEl = el.shadowRoot?.querySelector('.result-count-announcement') as HTMLElement | null;
+
+    // Attribute usage sets resultCount; removing the attribute converts to null in Lit.
+    el.setAttribute('result-count', '5 matching');
+    el.resultCountCommit = 1;
+    await el.updateComplete;
+    expect(countEl?.classList.contains('has-count')).toBe(true);
+    expect(countEl?.textContent?.trim()).toBe('5 matching');
+    expect(liveEl?.textContent?.trim()).toBe('5 matching');
+
+    el.removeAttribute('result-count');
+    await el.updateComplete;
+    expect(countEl?.classList.contains('has-count')).toBe(false);
+    expect(countEl?.textContent?.trim()).toBe('');
+
+    el.resultCountCommit = 2;
+    await el.updateComplete;
+    expect(countEl?.classList.contains('has-count')).toBe(false);
+    expect(countEl?.textContent?.trim()).toBe('');
+    expect(liveEl?.textContent?.trim()).toBe('');
+
+    // Explicit undefined from an untyped caller also clears cleanly on commit.
+    el.resultCount = '3 matching';
+    el.resultCountCommit = 3;
+    await el.updateComplete;
+    expect(liveEl?.textContent?.trim()).toBe('3 matching');
+
+    (el as unknown as { resultCount: string | undefined }).resultCount = undefined;
+    el.resultCountCommit = 4;
+    await el.updateComplete;
+    expect(countEl?.classList.contains('has-count')).toBe(false);
+    expect(countEl?.textContent?.trim()).toBe('');
+    expect(liveEl?.textContent?.trim()).toBe('');
+  });
 });
