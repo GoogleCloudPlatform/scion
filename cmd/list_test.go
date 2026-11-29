@@ -1648,6 +1648,119 @@ func TestResolveOwnerID(t *testing.T) {
 	})
 }
 
+func TestResolveOwnerID_AgentModeForbidden(t *testing.T) {
+	const meID = "11111111-1111-1111-1111-111111111111"
+	const targetUserID = "22222222-2222-2222-2222-222222222222"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(hubclient.User{ID: meID, Email: "me@example.com"})
+		case r.URL.Path == "/api/v1/users" || strings.HasPrefix(r.URL.Path, "/api/v1/users/"):
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]string{
+					"code":    "forbidden",
+					"message": "Forbidden",
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client, err := hubclient.New(server.URL)
+	require.NoError(t, err)
+
+	t.Run("agent mode passes UUID through on 403", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "agent")
+		id, err := resolveOwnerID(context.Background(), client, targetUserID)
+		require.NoError(t, err)
+		assert.Equal(t, targetUserID, id)
+	})
+
+	t.Run("agent mode email returns actionable error on 403", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "agent")
+		_, err := resolveOwnerID(context.Background(), client, "alice@example.com")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not available to agents")
+		assert.Contains(t, err.Error(), "user ID")
+		assert.Contains(t, err.Error(), "--owner me")
+		assert.NotContains(t, strings.ToLower(err.Error()), "forbidden")
+	})
+
+	t.Run("agent mode display name returns actionable error on 403", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "agent")
+		_, err := resolveOwnerID(context.Background(), client, "Alice")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not available to agents")
+		assert.NotContains(t, strings.ToLower(err.Error()), "forbidden")
+	})
+
+	t.Run("agent mode me still resolves via auth/me", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "agent")
+		id, err := resolveOwnerID(context.Background(), client, "me")
+		require.NoError(t, err)
+		assert.Equal(t, meID, id)
+	})
+
+	t.Run("human mode email keeps standard forbidden error", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "human")
+		_, err := resolveOwnerID(context.Background(), client, "alice@example.com")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to resolve --owner")
+		assert.NotContains(t, err.Error(), "not available to agents")
+	})
+}
+
+func TestAddProjectBrokersJSON_AgentModeSkipsBrokerList(t *testing.T) {
+	called := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		if r.URL.Path == "/api/v1/runtime-brokers" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"brokers": []map[string]any{
+					{"id": "b1", "name": "broker-1", "status": "online"},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	client, err := hubclient.New(server.URL)
+	require.NoError(t, err)
+
+	t.Run("agent mode skips broker list call", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "agent")
+		called = 0
+		res := map[string]interface{}{}
+		addProjectBrokersJSON(context.Background(), client, "proj-1", res)
+		assert.Equal(t, 0, called)
+		assert.NotContains(t, res, "brokers")
+		assert.NotContains(t, res, "brokersError")
+	})
+
+	t.Run("agent mode skips broker list call in printProjectBrokers", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "agent")
+		called = 0
+		printProjectBrokers(context.Background(), client, "proj-1")
+		assert.Equal(t, 0, called)
+	})
+
+	t.Run("human mode populates brokers", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "human")
+		called = 0
+		res := map[string]interface{}{}
+		addProjectBrokersJSON(context.Background(), client, "proj-1", res)
+		assert.Equal(t, 1, called)
+		assert.Contains(t, res, "brokers")
+		assert.NotContains(t, res, "brokersError")
+	})
+}
+
 func TestResolveReferenceAgent(t *testing.T) {
 	const directID = "33333333-3333-3333-3333-333333333333"
 
