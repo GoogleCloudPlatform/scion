@@ -2479,6 +2479,56 @@ func TestWebMiddlewares_EncodedPathNormalization(t *testing.T) {
 		assert.True(t, keyring.DecodesWithActive(webSessionName, resaved.Value, wsNew.sessionCodecs),
 			"re-saved session cookie must decode under the active signing generation")
 	})
+
+	t.Run("adminModeWebMiddleware_blocks_encoded_prefix", func(t *testing.T) {
+		ws := newTestWebServer(t, WebServerConfig{})
+		ws.SetMaintenanceState(NewMaintenanceState(true, "scheduled maintenance"))
+
+		blockedTargets := []string{
+			"/api%2Fv1/projects",
+			"/auth%2Fme",
+			"/brand%2Flogo",
+			"/assets%2Fmain.js",
+			"/%6cogin",
+			"/auth/%2e%2e/projects",
+			"/api/v1/../projects",
+		}
+		for _, target := range blockedTargets {
+			nextCalled := false
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				nextCalled = true
+				w.WriteHeader(http.StatusOK)
+			})
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			ws.adminModeWebMiddleware(next).ServeHTTP(rec, req)
+			assert.False(t, nextCalled, "adminModeWebMiddleware must block %q during maintenance", target)
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "target %q", target)
+		}
+
+		allowedTargets := []string{
+			"/auth/me",
+			"/login",
+			"/healthz",
+			"/assets/main.js",
+			"/brand/logo",
+			"/favicon.ico",
+			"/api/v1/projects",
+			"/api/v1/agents/a/ports/3000/proxy/x%2F%2Fy",
+		}
+		for _, target := range allowedTargets {
+			nextCalled := false
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				nextCalled = true
+				w.WriteHeader(http.StatusOK)
+			})
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			ws.adminModeWebMiddleware(next).ServeHTTP(rec, req)
+			assert.True(t, nextCalled, "adminModeWebMiddleware must allow %q during maintenance", target)
+			assert.Equal(t, http.StatusOK, rec.Code, "target %q", target)
+		}
+	})
 }
 
 func TestIsBrowserRequest(t *testing.T) {
