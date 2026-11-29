@@ -47,6 +47,8 @@ const (
 type mcpAuthTarget struct {
 	RuntimeCmd  string
 	ContainerID string
+	RunID       string
+	AgentID     string
 	ExecUser    string
 	WorkDir     string
 }
@@ -174,6 +176,9 @@ func bindingMatches(a, b mcpauth.BrokerBinding) bool {
 		a.ProjectID == b.ProjectID &&
 		a.AgentID == b.AgentID &&
 		a.ContainerID == b.ContainerID &&
+		a.AgentRunID == b.AgentRunID &&
+		a.AgentGeneration == b.AgentGeneration &&
+		a.ConfigSHA256 == b.ConfigSHA256 &&
 		a.AttemptID == b.AttemptID &&
 		a.ProcessNonce == b.ProcessNonce &&
 		a.ServerName == b.ServerName
@@ -217,22 +222,56 @@ func (m *MCPAuthManager) Start(ctx context.Context, target mcpAuthTarget, req mc
 		}
 		return nil, err
 	}
-	if req.Binding.AttemptID == "" || req.Binding.ProcessNonce == "" || req.Binding.ContainerID == "" {
+	if req.Binding.AttemptID == "" || req.Binding.ProcessNonce == "" {
 		return nil, &mcpauth.BrokerError{
 			StatusCode: http.StatusBadRequest,
 			ErrorCode:  mcpauth.ErrConfigurationMismatch,
-			Message:    "attempt_id, process_nonce, and container_id are required",
+			Message:    "attempt_id and process_nonce are required",
 		}
 	}
-	if req.Binding.ContainerID != target.ContainerID &&
-		!strings.HasPrefix(req.Binding.ContainerID, "run:") &&
-		!strings.HasPrefix(req.Binding.ContainerID, "agent:") {
+	if target.ContainerID == "" {
+		return nil, &mcpauth.BrokerError{
+			StatusCode: http.StatusConflict,
+			ErrorCode:  mcpauth.ErrPlacementChanged,
+			Message:    "resolved live container ID is empty",
+		}
+	}
+	if req.Binding.ContainerID == "" && req.Binding.AgentRunID == "" && req.Binding.AgentID == "" {
+		return nil, &mcpauth.BrokerError{
+			StatusCode: http.StatusBadRequest,
+			ErrorCode:  mcpauth.ErrConfigurationMismatch,
+			Message:    "container placement pin (container_id, agent_run_id, or agent_id) is required",
+		}
+	}
+	// Enforce exact live container pinning with no prefix escape hatch (design.md §1/§4/§5).
+	if req.Binding.ContainerID != "" && req.Binding.ContainerID != target.ContainerID {
 		return nil, &mcpauth.BrokerError{
 			StatusCode: http.StatusConflict,
 			ErrorCode:  mcpauth.ErrPlacementChanged,
 			Message:    "container placement does not match live container",
 		}
 	}
+	if req.Binding.AgentRunID != "" && target.RunID != req.Binding.AgentRunID {
+		return nil, &mcpauth.BrokerError{
+			StatusCode: http.StatusConflict,
+			ErrorCode:  mcpauth.ErrPlacementChanged,
+			Message:    "live container run_id does not match attempt binding",
+		}
+	}
+	if req.Binding.AgentID != "" && target.AgentID != "" && target.AgentID != req.Binding.AgentID {
+		return nil, &mcpauth.BrokerError{
+			StatusCode: http.StatusConflict,
+			ErrorCode:  mcpauth.ErrPlacementChanged,
+			Message:    "live container agent_id does not match attempt binding",
+		}
+	}
+
+	pinnedBinding := req.Binding
+	pinnedBinding.ContainerID = target.ContainerID
+	if pinnedBinding.AgentRunID == "" && target.RunID != "" {
+		pinnedBinding.AgentRunID = target.RunID
+	}
+
 	mode := req.Mode
 	if mode == "" {
 		mode = mcpauth.ModeLogin
@@ -259,16 +298,16 @@ func (m *MCPAuthManager) Start(ctx context.Context, target mcpAuthTarget, req mc
 		}
 	}
 
-	key := exclusivityKey(req.Binding)
+	key := exclusivityKey(pinnedBinding)
 
 	// Fast path: idempotency and exclusivity check under manager mutex.
 	m.mu.Lock()
 	m.pruneExpiredReceiptsLocked(now)
-	if existing, ok := m.sessions[req.Binding.AttemptID]; ok {
+	if existing, ok := m.sessions[pinnedBinding.AttemptID]; ok {
 		m.mu.Unlock()
 		existing.mu.Lock()
 		defer existing.mu.Unlock()
-		if !bindingMatches(existing.binding, req.Binding) {
+		if !bindingMatches(existing.binding, pinnedBinding) {
 			return nil, &mcpauth.BrokerError{
 				StatusCode: http.StatusConflict,
 				ErrorCode:  mcpauth.ErrConfigurationMismatch,
@@ -278,7 +317,7 @@ func (m *MCPAuthManager) Start(ctx context.Context, target mcpAuthTarget, req mc
 		r := existing.receiptLocked()
 		return &r, nil
 	}
-	if activeID, busy := m.active[key]; busy && activeID != req.Binding.AttemptID {
+	if activeID, busy := m.active[key]; busy && activeID != pinnedBinding.AttemptID {
 		if activeSess, ok := m.sessions[activeID]; ok {
 			activeSess.mu.Lock()
 			stillActive := !activeSess.state.IsTerminal() && activeSess.expiresAt.After(now)
@@ -303,17 +342,17 @@ func (m *MCPAuthManager) Start(ctx context.Context, target mcpAuthTarget, req mc
 	}
 	sessCtx, cancel := context.WithDeadline(context.Background(), deadline)
 	sess := &mcpAuthSession{
-		binding:      req.Binding,
+		binding:      pinnedBinding,
 		target:       target,
 		mode:         mode,
 		state:        initialState,
 		eventSeq:     1,
-		callbackPort: req.Binding.ExpectedCallbackPort,
+		callbackPort: pinnedBinding.ExpectedCallbackPort,
 		expiresAt:    deadline,
 		cancelFunc:   cancel,
 	}
-	m.sessions[req.Binding.AttemptID] = sess
-	m.active[key] = req.Binding.AttemptID
+	m.sessions[pinnedBinding.AttemptID] = sess
+	m.active[key] = pinnedBinding.AttemptID
 	m.mu.Unlock()
 
 	// Verify live container & pinned Claude version before starting login/check.
@@ -398,41 +437,96 @@ func (m *MCPAuthManager) superviseLoginPTY(ctx context.Context, sess *mcpAuthSes
 	sawURL := false
 	readDone := make(chan struct{})
 
-	// Read bounded PTY output, extract only the OAuth authorization URL, and
-	// discard raw bytes on exit.
+	// Read bounded PTY output, extract only the terminated OAuth authorization
+	// URL (with idle/EOF fallback), and discard raw bytes on exit.
+	chunkCh := make(chan []byte, 8)
 	go func() {
-		defer close(readDone)
+		defer close(chunkCh)
 		tmp := make([]byte, 4096)
 		r := proc.Output()
 		for {
 			n, err := r.Read(tmp)
 			if n > 0 {
-				if buf.Len() < mcpAuthMaxCaptureBytes {
-					remaining := mcpAuthMaxCaptureBytes - buf.Len()
-					if n > remaining {
-						buf.Write(tmp[:remaining])
-					} else {
-						buf.Write(tmp[:n])
-					}
-				}
-				if !sawURL {
-					if parsed, ok := m.adapter.ExtractAuthorizationURL(buf.String()); ok {
-						sawURL = true
-						sess.mu.Lock()
-						if sess.state == mcpauth.StateStarting {
-							sess.state = mcpauth.StateAwaitingAuthorization
-							sess.authURL = parsed
-							if parsed.CallbackPort > 0 {
-								sess.callbackPort = parsed.CallbackPort
-							}
-							sess.eventSeq++
-						}
-						sess.mu.Unlock()
-					}
-				}
+				cp := make([]byte, n)
+				copy(cp, tmp[:n])
+				chunkCh <- cp
 			}
 			if err != nil {
 				return
+			}
+		}
+	}()
+
+	tryExtract := func(allowEOF bool) {
+		if sawURL || buf.Len() == 0 {
+			return
+		}
+		if parsed, ok := m.adapter.ExtractAuthorizationURLWithOptions(buf.String(), harness.ExtractAuthURLOptions{
+			ExpectedCallbackPort: sess.binding.ExpectedCallbackPort,
+			AllowEOF:             allowEOF,
+		}); ok {
+			sawURL = true
+			sess.mu.Lock()
+			if sess.state == mcpauth.StateStarting {
+				sess.state = mcpauth.StateAwaitingAuthorization
+				sess.authURL = parsed
+				if parsed.CallbackPort > 0 {
+					sess.callbackPort = parsed.CallbackPort
+				}
+				sess.eventSeq++
+			}
+			sess.mu.Unlock()
+		}
+	}
+
+	go func() {
+		defer close(readDone)
+		var idleTimer *time.Timer
+		var idleCh <-chan time.Time
+		stopIdle := func() {
+			if idleTimer != nil {
+				if !idleTimer.Stop() {
+					select {
+					case <-idleTimer.C:
+					default:
+					}
+				}
+				idleCh = nil
+			}
+		}
+		defer stopIdle()
+
+		for {
+			select {
+			case chunk, ok := <-chunkCh:
+				if !ok {
+					stopIdle()
+					tryExtract(true)
+					return
+				}
+				if buf.Len() < mcpAuthMaxCaptureBytes {
+					remaining := mcpAuthMaxCaptureBytes - buf.Len()
+					if len(chunk) > remaining {
+						buf.Write(chunk[:remaining])
+					} else {
+						buf.Write(chunk)
+					}
+				}
+				tryExtract(false)
+				if sawURL {
+					stopIdle()
+				} else {
+					if idleTimer == nil {
+						idleTimer = time.NewTimer(250 * time.Millisecond)
+					} else {
+						stopIdle()
+						idleTimer.Reset(250 * time.Millisecond)
+					}
+					idleCh = idleTimer.C
+				}
+			case <-idleCh:
+				idleCh = nil
+				tryExtract(true)
 			}
 		}
 	}()
@@ -671,15 +765,28 @@ func (m *MCPAuthManager) GetStatus(binding mcpauth.BrokerBinding) (*mcpauth.Brok
 	}
 
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
 	if !bindingMatches(sess.binding, binding) {
+		sess.mu.Unlock()
 		return nil, &mcpauth.BrokerError{
 			StatusCode: http.StatusConflict,
 			ErrorCode:  mcpauth.ErrPlacementChanged,
 			Message:    "attempt binding mismatch",
 		}
 	}
+	isTerm := sess.state.IsTerminal()
+	target := sess.target
+	key := exclusivityKey(sess.binding)
 	r := sess.receiptLocked()
+	sess.mu.Unlock()
+
+	if !isTerm && !m.executor.ContainerExists(context.Background(), target) {
+		m.failSession(sess, key, mcpauth.ErrPlacementChanged)
+		return nil, &mcpauth.BrokerError{
+			StatusCode: http.StatusConflict,
+			ErrorCode:  mcpauth.ErrPlacementChanged,
+			Message:    "pinned container is no longer running",
+		}
+	}
 	return &r, nil
 }
 
@@ -700,8 +807,8 @@ func (m *MCPAuthManager) GetAuthorizationLink(binding mcpauth.BrokerBinding) (*m
 	}
 
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
 	if !bindingMatches(sess.binding, binding) {
+		sess.mu.Unlock()
 		return nil, &mcpauth.BrokerError{
 			StatusCode: http.StatusConflict,
 			ErrorCode:  mcpauth.ErrPlacementChanged,
@@ -709,6 +816,7 @@ func (m *MCPAuthManager) GetAuthorizationLink(binding mcpauth.BrokerBinding) (*m
 		}
 	}
 	if sess.state == mcpauth.StateExpired || !sess.expiresAt.After(now) {
+		sess.mu.Unlock()
 		return nil, &mcpauth.BrokerError{
 			StatusCode: http.StatusGone,
 			ErrorCode:  mcpauth.ErrExpired,
@@ -716,18 +824,32 @@ func (m *MCPAuthManager) GetAuthorizationLink(binding mcpauth.BrokerBinding) (*m
 		}
 	}
 	if sess.state != mcpauth.StateAwaitingAuthorization || sess.authURL == nil {
+		sess.mu.Unlock()
 		return nil, &mcpauth.BrokerError{
 			StatusCode: http.StatusConflict,
 			ErrorCode:  mcpauth.ErrBusy,
 			Message:    "authorization link is not available in current state",
 		}
 	}
-	return &mcpauth.AuthorizationLinkResponse{
+	target := sess.target
+	key := exclusivityKey(sess.binding)
+	resp := &mcpauth.AuthorizationLinkResponse{
 		URL:            sess.authURL.URL,
 		ExpiresAt:      sess.expiresAt,
 		RequestedScope: sess.authURL.RequestedScope,
 		AuthHost:       sess.authURL.AuthHost,
-	}, nil
+	}
+	sess.mu.Unlock()
+
+	if !m.executor.ContainerExists(context.Background(), target) {
+		m.failSession(sess, key, mcpauth.ErrPlacementChanged)
+		return nil, &mcpauth.BrokerError{
+			StatusCode: http.StatusConflict,
+			ErrorCode:  mcpauth.ErrPlacementChanged,
+			Message:    "pinned container is no longer running",
+		}
+	}
+	return resp, nil
 }
 
 // TriggerCheck starts a native `claude mcp get` health check for an attempt in
@@ -743,6 +865,36 @@ func (m *MCPAuthManager) TriggerCheck(req mcpauth.BrokerCheckRequest) (*mcpauth.
 			StatusCode: http.StatusGone,
 			ErrorCode:  mcpauth.ErrSessionLost,
 			Message:    "attempt session not found in broker memory",
+		}
+	}
+
+	sess.mu.Lock()
+	if !bindingMatches(sess.binding, req.Binding) {
+		sess.mu.Unlock()
+		return nil, &mcpauth.BrokerError{
+			StatusCode: http.StatusConflict,
+			ErrorCode:  mcpauth.ErrPlacementChanged,
+			Message:    "attempt binding mismatch",
+		}
+	}
+	if sess.state == mcpauth.StateExpired || !sess.expiresAt.After(now) {
+		sess.mu.Unlock()
+		return nil, &mcpauth.BrokerError{
+			StatusCode: http.StatusGone,
+			ErrorCode:  mcpauth.ErrExpired,
+			Message:    "attempt has expired",
+		}
+	}
+	target := sess.target
+	key := exclusivityKey(sess.binding)
+	sess.mu.Unlock()
+
+	if !m.executor.ContainerExists(context.Background(), target) {
+		m.failSession(sess, key, mcpauth.ErrPlacementChanged)
+		return nil, &mcpauth.BrokerError{
+			StatusCode: http.StatusConflict,
+			ErrorCode:  mcpauth.ErrPlacementChanged,
+			Message:    "pinned container is no longer running",
 		}
 	}
 
@@ -795,7 +947,7 @@ func (m *MCPAuthManager) TriggerCheck(req mcpauth.BrokerCheckRequest) (*mcpauth.
 	r := sess.receiptLocked()
 	sess.mu.Unlock()
 
-	go m.runHealthCheck(checkCtx, sess, exclusivityKey(req.Binding), false)
+	go m.runHealthCheck(checkCtx, sess, key, false)
 	return &r, nil
 }
 

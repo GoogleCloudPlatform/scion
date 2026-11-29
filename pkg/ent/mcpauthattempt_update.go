@@ -28,6 +28,20 @@ func (_u *MCPAuthAttemptUpdate) Where(ps ...predicate.MCPAuthAttempt) *MCPAuthAt
 	return _u
 }
 
+// SetContainerID sets the "container_id" field.
+func (_u *MCPAuthAttemptUpdate) SetContainerID(v string) *MCPAuthAttemptUpdate {
+	_u.mutation.SetContainerID(v)
+	return _u
+}
+
+// SetNillableContainerID sets the "container_id" field if the given value is not nil.
+func (_u *MCPAuthAttemptUpdate) SetNillableContainerID(v *string) *MCPAuthAttemptUpdate {
+	if v != nil {
+		_u.SetContainerID(*v)
+	}
+	return _u
+}
+
 // SetState sets the "state" field.
 func (_u *MCPAuthAttemptUpdate) SetState(v mcpauthattempt.State) *MCPAuthAttemptUpdate {
 	_u.mutation.SetState(v)
@@ -214,6 +228,11 @@ func (_u *MCPAuthAttemptUpdate) defaults() {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *MCPAuthAttemptUpdate) check() error {
+	if v, ok := _u.mutation.ContainerID(); ok {
+		if err := mcpauthattempt.ContainerIDValidator(v); err != nil {
+			return &ValidationError{Name: "container_id", err: fmt.Errorf(`ent: validator failed for field "MCPAuthAttempt.container_id": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.State(); ok {
 		if err := mcpauthattempt.StateValidator(v); err != nil {
 			return &ValidationError{Name: "state", err: fmt.Errorf(`ent: validator failed for field "MCPAuthAttempt.state": %w`, err)}
@@ -238,6 +257,9 @@ func (_u *MCPAuthAttemptUpdate) sqlSave(ctx context.Context) (_node int, err err
 				ps[i](selector)
 			}
 		}
+	}
+	if value, ok := _u.mutation.ContainerID(); ok {
+		_spec.SetField(mcpauthattempt.FieldContainerID, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.State(); ok {
 		_spec.SetField(mcpauthattempt.FieldState, field.TypeEnum, value)
@@ -299,6 +321,20 @@ type MCPAuthAttemptUpdateOne struct {
 	fields   []string
 	hooks    []Hook
 	mutation *MCPAuthAttemptMutation
+}
+
+// SetContainerID sets the "container_id" field.
+func (_u *MCPAuthAttemptUpdateOne) SetContainerID(v string) *MCPAuthAttemptUpdateOne {
+	_u.mutation.SetContainerID(v)
+	return _u
+}
+
+// SetNillableContainerID sets the "container_id" field if the given value is not nil.
+func (_u *MCPAuthAttemptUpdateOne) SetNillableContainerID(v *string) *MCPAuthAttemptUpdateOne {
+	if v != nil {
+		_u.SetContainerID(*v)
+	}
+	return _u
 }
 
 // SetState sets the "state" field.
@@ -500,6 +536,11 @@ func (_u *MCPAuthAttemptUpdateOne) defaults() {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *MCPAuthAttemptUpdateOne) check() error {
+	if v, ok := _u.mutation.ContainerID(); ok {
+		if err := mcpauthattempt.ContainerIDValidator(v); err != nil {
+			return &ValidationError{Name: "container_id", err: fmt.Errorf(`ent: validator failed for field "MCPAuthAttempt.container_id": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.State(); ok {
 		if err := mcpauthattempt.StateValidator(v); err != nil {
 			return &ValidationError{Name: "state", err: fmt.Errorf(`ent: validator failed for field "MCPAuthAttempt.state": %w`, err)}
@@ -541,6 +582,9 @@ func (_u *MCPAuthAttemptUpdateOne) sqlSave(ctx context.Context) (_node *MCPAuthA
 				ps[i](selector)
 			}
 		}
+	}
+	if value, ok := _u.mutation.ContainerID(); ok {
+		_spec.SetField(mcpauthattempt.FieldContainerID, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.State(); ok {
 		_spec.SetField(mcpauthattempt.FieldState, field.TypeEnum, value)

@@ -241,7 +241,8 @@ describe('scion-page-agent-mcp-auth', () => {
       return Promise.reject(new Error(`Unexpected fetch: ${url}`));
     });
 
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue({} as Window);
+    // Per the HTML spec, `window.open(..., 'noopener,noreferrer')` always returns null even on success.
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
 
     el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
     el.agentId = 'agent-123';
@@ -269,6 +270,15 @@ describe('scion-page-agent-mcp-auth', () => {
       expect(openSpy).toHaveBeenCalledWith(secretUrl, '_blank', 'noopener,noreferrer');
     });
     await flush(el);
+
+    // Must NOT show a popup-blocked banner when `window.open` returns null under `noopener,noreferrer`.
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-popup-blocked"]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-waiting-callback"]')
+    ).not.toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-open-link-btn"]')?.textContent?.trim()
+    ).toContain('Open link again');
 
     // Safe metadata is displayed; raw secret URL is NEVER present in DOM or serialized state.
     expect(

@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
@@ -55,6 +56,15 @@ func mcpAuthBindingQuery(b mcpauth.BrokerBinding) string {
 	}
 	if b.ContainerID != "" {
 		q.Set("containerId", b.ContainerID)
+	}
+	if b.AgentRunID != "" {
+		q.Set("agentRunId", b.AgentRunID)
+	}
+	if b.AgentGeneration != 0 {
+		q.Set("agentGeneration", strconv.Itoa(b.AgentGeneration))
+	}
+	if b.ConfigSHA256 != "" {
+		q.Set("configSha256", b.ConfigSHA256)
 	}
 	if b.ProcessNonce != "" {
 		q.Set("processNonce", b.ProcessNonce)

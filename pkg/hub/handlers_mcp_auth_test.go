@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -39,17 +40,28 @@ import (
 type fakeMCPAuthBrokerClient struct {
 	mu           sync.Mutex
 	receipts     map[string]*mcpauth.BrokerAttemptReceipt
+	bindings     map[string]mcpauth.BrokerBinding
 	links        map[string]*mcpauth.AuthorizationLinkResponse
 	cancelCalled map[string]int
 	startErr     error
+	checkErr     error
 }
 
 func newFakeMCPAuthBrokerClient() *fakeMCPAuthBrokerClient {
 	return &fakeMCPAuthBrokerClient{
 		receipts:     make(map[string]*mcpauth.BrokerAttemptReceipt),
+		bindings:     make(map[string]mcpauth.BrokerBinding),
 		links:        make(map[string]*mcpauth.AuthorizationLinkResponse),
 		cancelCalled: make(map[string]int),
 	}
+}
+
+func fakeBindingMatches(a, b mcpauth.BrokerBinding) bool {
+	return a.ContainerID == b.ContainerID &&
+		a.AgentRunID == b.AgentRunID &&
+		a.AgentGeneration == b.AgentGeneration &&
+		a.ConfigSHA256 == b.ConfigSHA256 &&
+		a.ProcessNonce == b.ProcessNonce
 }
 
 func (f *fakeMCPAuthBrokerClient) StartMCPAuthAttempt(_ context.Context, _, _, _ string, req mcpauth.BrokerStartRequest) (*mcpauth.BrokerAttemptReceipt, error) {
@@ -62,10 +74,17 @@ func (f *fakeMCPAuthBrokerClient) StartMCPAuthAttempt(_ context.Context, _, _, _
 	if req.Mode == mcpauth.ModeCheck {
 		st = mcpauth.StateChecking
 	}
+	resolvedCID := req.Binding.ContainerID
+	if resolvedCID == "" {
+		resolvedCID = "docker-cid-" + req.Binding.AgentRunID
+	}
+	pinned := req.Binding
+	pinned.ContainerID = resolvedCID
+	f.bindings[req.Binding.AttemptID] = pinned
 	r := &mcpauth.BrokerAttemptReceipt{
 		AttemptID:    req.Binding.AttemptID,
 		ProcessNonce: req.Binding.ProcessNonce,
-		ContainerID:  req.Binding.ContainerID,
+		ContainerID:  resolvedCID,
 		State:        st,
 		EventSeq:     1,
 		CallbackPort: 18541,
@@ -75,7 +94,7 @@ func (f *fakeMCPAuthBrokerClient) StartMCPAuthAttempt(_ context.Context, _, _, _
 	f.receipts[req.Binding.AttemptID] = r
 	if st == mcpauth.StateAwaitingAuthorization {
 		f.links[req.Binding.AttemptID] = &mcpauth.AuthorizationLinkResponse{
-			URL:            "https://auth.fixture.test/auth/authorize?response_type=code&client_id=scion-mcp-auth-test&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback&scope=probe%3Aread&state=secret_oauth_state_123",
+			URL:            "https://auth.fixture.test/auth/authorize?response_type=code&client_id=scion-mcp-auth-test&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=probe%3Aread&state=secret_oauth_state_123",
 			ExpiresAt:      req.Deadline,
 			RequestedScope: "probe:read",
 			AuthHost:       "auth.fixture.test",
@@ -85,20 +104,26 @@ func (f *fakeMCPAuthBrokerClient) StartMCPAuthAttempt(_ context.Context, _, _, _
 	return &cp, nil
 }
 
-func (f *fakeMCPAuthBrokerClient) GetMCPAuthAttempt(_ context.Context, _, _, _, attemptID string, _ mcpauth.BrokerBinding) (*mcpauth.BrokerAttemptReceipt, error) {
+func (f *fakeMCPAuthBrokerClient) GetMCPAuthAttempt(_ context.Context, _, _, _, attemptID string, binding mcpauth.BrokerBinding) (*mcpauth.BrokerAttemptReceipt, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r, ok := f.receipts[attemptID]
 	if !ok {
 		return nil, &mcpauth.BrokerError{StatusCode: http.StatusGone, ErrorCode: mcpauth.ErrSessionLost, Message: "lost"}
 	}
+	if pinned, ok := f.bindings[attemptID]; ok && !fakeBindingMatches(pinned, binding) {
+		return nil, &mcpauth.BrokerError{StatusCode: http.StatusConflict, ErrorCode: mcpauth.ErrPlacementChanged, Message: "placement mismatch"}
+	}
 	cp := *r
 	return &cp, nil
 }
 
-func (f *fakeMCPAuthBrokerClient) GetMCPAuthAuthorizationLink(_ context.Context, _, _, _, attemptID string, _ mcpauth.BrokerAuthLinkRequest) (*mcpauth.AuthorizationLinkResponse, error) {
+func (f *fakeMCPAuthBrokerClient) GetMCPAuthAuthorizationLink(_ context.Context, _, _, _, attemptID string, req mcpauth.BrokerAuthLinkRequest) (*mcpauth.AuthorizationLinkResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if pinned, ok := f.bindings[attemptID]; ok && !fakeBindingMatches(pinned, req.Binding) {
+		return nil, &mcpauth.BrokerError{StatusCode: http.StatusConflict, ErrorCode: mcpauth.ErrPlacementChanged, Message: "placement mismatch"}
+	}
 	l, ok := f.links[attemptID]
 	if !ok {
 		return nil, &mcpauth.BrokerError{StatusCode: http.StatusConflict, ErrorCode: mcpauth.ErrBusy, Message: "unavailable"}
@@ -107,12 +132,18 @@ func (f *fakeMCPAuthBrokerClient) GetMCPAuthAuthorizationLink(_ context.Context,
 	return &cp, nil
 }
 
-func (f *fakeMCPAuthBrokerClient) CheckMCPAuthAttempt(_ context.Context, _, _, _, attemptID string, _ mcpauth.BrokerCheckRequest) (*mcpauth.BrokerAttemptReceipt, error) {
+func (f *fakeMCPAuthBrokerClient) CheckMCPAuthAttempt(_ context.Context, _, _, _, attemptID string, req mcpauth.BrokerCheckRequest) (*mcpauth.BrokerAttemptReceipt, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.checkErr != nil {
+		return nil, f.checkErr
+	}
 	r, ok := f.receipts[attemptID]
 	if !ok {
 		return nil, &mcpauth.BrokerError{StatusCode: http.StatusGone, ErrorCode: mcpauth.ErrSessionLost, Message: "lost"}
+	}
+	if pinned, ok := f.bindings[attemptID]; ok && !fakeBindingMatches(pinned, req.Binding) {
+		return nil, &mcpauth.BrokerError{StatusCode: http.StatusConflict, ErrorCode: mcpauth.ErrPlacementChanged, Message: "placement mismatch"}
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	r.State = mcpauth.StateReady
@@ -232,6 +263,8 @@ func TestMCPAuth_EndToEndAndAuthz(t *testing.T) {
 		},
 	}
 	require.NoError(t, s.CreateAgent(ctx, ag))
+	_, err := s.SetAgentRunID(ctx, ag.ID, ag.RunID, nil)
+	require.NoError(t, err)
 
 	creatorIdent := NewAuthenticatedUser(creator.ID, creator.Email, creator.DisplayName, creator.Role, string(ClientTypeWeb))
 	creatorCred := CredentialContext{Kind: CredentialKindInteractive, Type: creatorIdent.Type()}
@@ -286,6 +319,11 @@ func TestMCPAuth_EndToEndAndAuthz(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &attempt))
 	assert.Equal(t, mcpauth.StateAwaitingAuthorization, attempt.State)
 	assert.Equal(t, int64(2), attempt.Version)
+
+	// Verify the broker-resolved live container ID was recorded on the persisted row.
+	storedAttempt, err := s.GetMCPAuthAttempt(ctx, attempt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "docker-cid-run-1", storedAttempt.ContainerID)
 
 	// 6. Idempotent retry with same request_id + same params returns original.
 	rec = doMCPAuthRequest(t, srv, http.MethodPost, basePath, map[string]any{
@@ -400,6 +438,8 @@ func TestMCPAuth_PlacementChangeAtSameGenerationInvalidatesAttempt(t *testing.T)
 		},
 	}
 	require.NoError(t, s.CreateAgent(ctx, ag))
+	_, err := s.SetAgentRunID(ctx, ag.ID, ag.RunID, nil)
+	require.NoError(t, err)
 
 	ident := NewAuthenticatedUser(creator.ID, creator.Email, creator.DisplayName, creator.Role, string(ClientTypeWeb))
 	cred := CredentialContext{Kind: CredentialKindInteractive, Type: ident.Type()}
@@ -414,7 +454,7 @@ func TestMCPAuth_PlacementChangeAtSameGenerationInvalidatesAttempt(t *testing.T)
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &attempt))
 
 	// Ordinary restart: Generation stays 1, RunID changes.
-	_, err := s.SetAgentRunID(ctx, ag.ID, "run-new", nil)
+	_, err = s.SetAgentRunID(ctx, ag.ID, "run-new", nil)
 	require.NoError(t, err)
 
 	// Polling GET must invalidate with placement_changed.
@@ -425,4 +465,97 @@ func TestMCPAuth_PlacementChangeAtSameGenerationInvalidatesAttempt(t *testing.T)
 	assert.Equal(t, mcpauth.StateFailed, updated.State)
 	require.NotNil(t, updated.ErrorCode)
 	assert.Equal(t, mcpauth.ErrPlacementChanged, *updated.ErrorCode)
+}
+
+func TestMCPAuth_CheckTransientBrokerErrorRollsBackToAuthorized(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	brokerClient := newFakeMCPAuthBrokerClient()
+	srv.SetMCPAuthBrokerClient(brokerClient)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.MCPClientAuth: true})
+
+	creator := &store.User{ID: api.NewUUID(), Email: "c3@mcp-auth.test", DisplayName: "C3", Role: store.UserRoleMember, Status: "active"}
+	require.NoError(t, s.CreateUser(ctx, creator))
+	proj := &store.Project{ID: api.NewUUID(), Name: "P3", Slug: "p3-mcp"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	grantProjectAccessOnly(t, s, creator.ID, proj.ID)
+	broker := &store.RuntimeBroker{ID: api.NewUUID(), Name: "b3", Slug: "b3", Endpoint: "http://127.0.0.1:19997", Status: store.BrokerStatusOnline}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+
+	ag := &store.Agent{
+		ID:              api.NewUUID(),
+		Name:            "claude-check-retry",
+		Slug:            "claude-check-retry",
+		ProjectID:       proj.ID,
+		OwnerID:         creator.ID,
+		CreatedBy:       creator.ID,
+		Runtime:         "docker",
+		RuntimeBrokerID: broker.ID,
+		Phase:           string(state.PhaseRunning),
+		RunID:           "run-check-1",
+		Generation:      1,
+		AppliedConfig: &store.AgentAppliedConfig{
+			InlineConfig: &api.ScionConfig{
+				MCPServers: map[string]api.MCPServerConfig{
+					"auth-probe": {Transport: api.MCPTransportStreamableHTTP, URL: "https://fixture.test/mcp"},
+				},
+			},
+		},
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag))
+	_, err := s.SetAgentRunID(ctx, ag.ID, ag.RunID, nil)
+	require.NoError(t, err)
+
+	ident := NewAuthenticatedUser(creator.ID, creator.Email, creator.DisplayName, creator.Role, string(ClientTypeWeb))
+	cred := CredentialContext{Kind: CredentialKindInteractive, Type: ident.Type()}
+	basePath := "/api/v1/agents/" + ag.ID + "/mcp-auth/attempts"
+
+	// Create attempt and advance broker to authorized.
+	rec := doMCPAuthRequest(t, srv, http.MethodPost, basePath, map[string]any{
+		"server_name": "auth-probe",
+		"request_id":  uuid.NewString(),
+	}, ident, cred, nil)
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var attempt mcpauth.SanitizedAttempt
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &attempt))
+
+	brokerClient.mu.Lock()
+	brokerClient.receipts[attempt.ID].State = mcpauth.StateAuthorized
+	brokerClient.receipts[attempt.ID].EventSeq++
+	brokerClient.mu.Unlock()
+
+	rec = doMCPAuthRequest(t, srv, http.MethodGet, basePath+"/"+attempt.ID, nil, ident, cred, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &attempt))
+	require.Equal(t, mcpauth.StateAuthorized, attempt.State)
+
+	// Simulate transient broker failure (503 / network timeout) during check.
+	brokerClient.mu.Lock()
+	brokerClient.checkErr = errors.New("broker HTTP 503 service unavailable")
+	brokerClient.mu.Unlock()
+
+	rec = doMCPAuthRequest(t, srv, http.MethodPost, basePath+"/"+attempt.ID+"/check", map[string]any{
+		"expected_version": attempt.Version,
+	}, ident, cred, nil)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+
+	// Row must have rolled back to authorized (NOT wedged in checking).
+	rec = doMCPAuthRequest(t, srv, http.MethodGet, basePath+"/"+attempt.ID, nil, ident, cred, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &attempt))
+	assert.Equal(t, mcpauth.StateAuthorized, attempt.State)
+	assert.True(t, attempt.CanCheck)
+
+	// Clear transient error and retry check -> reaches ready.
+	brokerClient.mu.Lock()
+	brokerClient.checkErr = nil
+	brokerClient.mu.Unlock()
+
+	rec = doMCPAuthRequest(t, srv, http.MethodPost, basePath+"/"+attempt.ID+"/check", map[string]any{
+		"expected_version": attempt.Version,
+	}, ident, cred, nil)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &attempt))
+	assert.Equal(t, mcpauth.StateReady, attempt.State)
+	assert.NotNil(t, attempt.VerifiedAt)
 }

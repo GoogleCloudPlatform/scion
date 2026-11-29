@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
@@ -42,9 +43,10 @@ func NewClaudeMCPAuthAdapter() *ClaudeMCPAuthAdapter {
 
 var (
 	ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	httpURLRe    = regexp.MustCompile(`https?://[^\s"'<>\]\)]+`)
 	// Matches "2.1.332" at the start of `claude --version` output ("2.1.332 (Claude Code)").
 	claudeVersionRe = regexp.MustCompile(`^([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)`)
+	// Matches explicit HTTP 401 status phrases without triggering on ports or timestamps containing "401".
+	http401StatusRe = regexp.MustCompile(`\b(?:http(?:/[0-9.]+)?\s+401|status(?:\s+code)?[:\s]+401|401\s+unauthorized)\b`)
 )
 
 // StripANSI removes terminal escape sequences from bounded PTY output.
@@ -109,15 +111,35 @@ type ParsedAuthURL struct {
 	CallbackPort   int
 }
 
+// ExtractAuthURLOptions controls OAuth authorization URL extraction behavior.
+type ExtractAuthURLOptions struct {
+	// ExpectedCallbackPort, when > 0, requires the loopback redirect_uri port
+	// to match this exact port.
+	ExpectedCallbackPort int
+	// AllowEOF permits accepting a URL at the very end of rawOutput without a
+	// trailing whitespace/newline terminator (used only on process exit or PTY
+	// read idle).
+	AllowEOF bool
+}
+
 // ExtractAuthorizationURL scans bounded PTY output from `claude mcp login --no-browser`
-// for the OAuth authorization URL. Returns (parsed, true) only when a well-formed
-// HTTP(S) authorization URL carrying OAuth query parameters (response_type or
-// client_id or redirect_uri) is found. Raw output is never echoed back.
-func (a *ClaudeMCPAuthAdapter) ExtractAuthorizationURL(rawOutput string) (*ParsedAuthURL, bool) {
+// for a terminated, validated OAuth 2.1 PKCE authorization URL.
+// Raw output is never echoed back.
+func (a *ClaudeMCPAuthAdapter) ExtractAuthorizationURL(rawOutput string, expectedCallbackPort int) (*ParsedAuthURL, bool) {
+	return a.ExtractAuthorizationURLWithOptions(rawOutput, ExtractAuthURLOptions{
+		ExpectedCallbackPort: expectedCallbackPort,
+		AllowEOF:             false,
+	})
+}
+
+// ExtractAuthorizationURLWithOptions scans bounded PTY output for a terminated
+// OAuth authorization URL, unwrapping PTY line-wrap continuations and validating
+// required OAuth 2.1 PKCE parameters (response_type=code, code_challenge_method=S256,
+// non-empty code_challenge and state, loopback redirect_uri matching
+// ExpectedCallbackPort when set, and https scheme or loopback http fixture).
+func (a *ClaudeMCPAuthAdapter) ExtractAuthorizationURLWithOptions(rawOutput string, opts ExtractAuthURLOptions) (*ParsedAuthURL, bool) {
 	clean := StripANSI(rawOutput)
-	// PTY line wrapping can split long URLs across CRLF; inspect both raw lines
-	// and unwrapped text (joining lines where a URL continuation occurs).
-	candidates := httpURLRe.FindAllString(clean, 16)
+	candidates := extractTerminatedURLCandidates(clean, opts.AllowEOF)
 	for _, cand := range candidates {
 		// Trim trailing punctuation that sometimes follows a URL in prose.
 		cand = strings.TrimRight(cand, ".,;:")
@@ -125,30 +147,160 @@ func (a *ClaudeMCPAuthAdapter) ExtractAuthorizationURL(rawOutput string) (*Parse
 		if err != nil || u.Host == "" {
 			continue
 		}
-		if u.Scheme != "https" && u.Scheme != "http" {
+		switch u.Scheme {
+		case "https":
+			// Allowed for any non-empty host.
+		case "http":
+			// Only allow plaintext http for explicit loopback test fixtures.
+			if !isLoopbackHost(u.Hostname()) {
+				continue
+			}
+		default:
 			continue
 		}
 		q := u.Query()
-		// Must look like an OAuth authorization URL, not a bare docs link or localhost callback.
-		if q.Get("response_type") == "" && q.Get("client_id") == "" && q.Get("redirect_uri") == "" {
+		if q.Get("response_type") != "code" ||
+			q.Get("code_challenge_method") != "S256" ||
+			strings.TrimSpace(q.Get("code_challenge")) == "" ||
+			strings.TrimSpace(q.Get("state")) == "" {
 			continue
 		}
-		parsed := &ParsedAuthURL{
+		redir := q.Get("redirect_uri")
+		if redir == "" {
+			continue
+		}
+		ru, rerr := url.Parse(redir)
+		if rerr != nil || ru.Scheme != "http" || !isLoopbackHost(ru.Hostname()) || ru.Port() == "" {
+			continue
+		}
+		port, perr := strconv.Atoi(ru.Port())
+		if perr != nil || port <= 0 || port > 65535 {
+			continue
+		}
+		if opts.ExpectedCallbackPort > 0 && port != opts.ExpectedCallbackPort {
+			continue
+		}
+		return &ParsedAuthURL{
 			URL:            cand,
 			AuthHost:       u.Host,
 			RequestedScope: q.Get("scope"),
-		}
-		if redir := q.Get("redirect_uri"); redir != "" {
-			if ru, rerr := url.Parse(redir); rerr == nil && ru.Port() != "" {
-				var p int
-				if _, serr := fmt.Sscanf(ru.Port(), "%d", &p); serr == nil && p > 0 && p <= 65535 {
-					parsed.CallbackPort = p
-				}
-			}
-		}
-		return parsed, true
+			CallbackPort:   port,
+		}, true
 	}
 	return nil, false
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+func isURLTerminatorByte(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', '"', '\'', '<', '>', ']', ')':
+		return true
+	default:
+		return b < 0x20 || b == 0x7f
+	}
+}
+
+func isLikelyWrapWidth(lineLen int) bool {
+	return lineLen == 80 || lineLen == 200
+}
+
+func hasURLSyntaxChar(s string) bool {
+	return strings.ContainsAny(s, "&=%/?")
+}
+
+func isURLContinuationLine(prevLine, nextLine string) bool {
+	if nextLine == "" {
+		return false
+	}
+	if strings.HasPrefix(nextLine, "http://") || strings.HasPrefix(nextLine, "https://") {
+		return false
+	}
+	if strings.HasSuffix(nextLine, "...") || strings.Contains(nextLine, "…") {
+		return false
+	}
+	for i := 0; i < len(nextLine); i++ {
+		if isURLTerminatorByte(nextLine[i]) {
+			return false
+		}
+	}
+	return isLikelyWrapWidth(len(prevLine)) || hasURLSyntaxChar(nextLine)
+}
+
+func extractTerminatedURLCandidates(clean string, allowEOF bool) []string {
+	norm := strings.ReplaceAll(clean, "\r\n", "\n")
+	norm = strings.ReplaceAll(norm, "\r", "\n")
+	lines := strings.Split(norm, "\n")
+
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		searchFrom := 0
+		for searchFrom < len(line) {
+			idxHTTP := strings.Index(line[searchFrom:], "http://")
+			idxHTTPS := strings.Index(line[searchFrom:], "https://")
+			rel := -1
+			switch {
+			case idxHTTP >= 0 && idxHTTPS >= 0:
+				if idxHTTP < idxHTTPS {
+					rel = idxHTTP
+				} else {
+					rel = idxHTTPS
+				}
+			case idxHTTP >= 0:
+				rel = idxHTTP
+			case idxHTTPS >= 0:
+				rel = idxHTTPS
+			}
+			if rel < 0 {
+				break
+			}
+			start := searchFrom + rel
+			end := start
+			for end < len(line) && !isURLTerminatorByte(line[end]) {
+				end++
+			}
+			if end < len(line) {
+				// Terminated on the same line by whitespace or closing delimiter.
+				out = append(out, line[start:end])
+				searchFrom = end + 1
+				continue
+			}
+
+			// URL reached end of line i; unwrap any CRLF/LF continuation lines.
+			var sb strings.Builder
+			sb.WriteString(line[start:end])
+			j := i
+			for j+1 < len(lines) && isURLContinuationLine(lines[j], lines[j+1]) {
+				j++
+				sb.WriteString(lines[j])
+			}
+
+			// Check whether the unwrapped URL is terminated.
+			terminated := false
+			if j < len(lines)-1 {
+				// There is at least a newline after line j.
+				// If line j is at a standard PTY wrap width and nothing follows its
+				// trailing newline yet, wait for the next chunk or allowEOF.
+				if !allowEOF && j == len(lines)-2 && lines[j+1] == "" && isLikelyWrapWidth(len(lines[j])) {
+					terminated = false
+				} else {
+					terminated = true
+				}
+			} else if allowEOF {
+				terminated = true
+			}
+			if terminated {
+				out = append(out, sb.String())
+			}
+			i = j
+			break
+		}
+	}
+	return out
 }
 
 // ClassifyLoginExit classifies the terminal outcome of `claude mcp login --no-browser`.
@@ -219,7 +371,7 @@ func (a *ClaudeMCPAuthAdapter) ClassifyHealthCheck(exitCode int, rawOutput, expe
 		strings.Contains(lower, "authentication required") ||
 		strings.Contains(lower, "not authenticated") ||
 		strings.Contains(lower, "unauthorized") ||
-		strings.Contains(lower, "401") {
+		http401StatusRe.MatchString(lower) {
 		ec := mcpauth.ErrLoginRequired
 		return HealthCheckOutcome{State: mcpauth.StateFailed, ErrorCode: &ec, NativeURL: nativeURL}
 	}

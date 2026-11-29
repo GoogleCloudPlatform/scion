@@ -103,9 +103,6 @@ export class ScionPageAgentMcpAuth extends LitElement {
   private inlineError: InlineErrorState | null = null;
 
   @state()
-  private popupBlocked = false;
-
-  @state()
   private authorizationOpened = false;
 
   @state()
@@ -595,7 +592,6 @@ export class ScionPageAgentMcpAuth extends LitElement {
     this.clearFreshnessTimer();
     this.actionPending = mode === 'login' ? 'connect' : 'recheck';
     this.inlineError = null;
-    this.popupBlocked = false;
     if (mode === 'login') {
       this.authHost = null;
       this.requestedScope = null;
@@ -624,7 +620,6 @@ export class ScionPageAgentMcpAuth extends LitElement {
     if (!this.agentId || !this.attempt || this.actionPending) return;
     this.actionPending = 'open-link';
     this.inlineError = null;
-    this.popupBlocked = false;
     try {
       const link = await fetchMcpAuthAuthorizationLink(
         this.agentId,
@@ -639,12 +634,10 @@ export class ScionPageAgentMcpAuth extends LitElement {
       if (link.requested_scope) {
         this.requestedScope = link.requested_scope;
       }
-      const opened = window.open(link.url, '_blank', 'noopener,noreferrer');
-      if (!opened) {
-        this.popupBlocked = true;
-      } else {
-        this.authorizationOpened = true;
-      }
+      // Per the HTML spec, `window.open(..., 'noopener,noreferrer')` always returns
+      // `null` even when the tab opens, so do not infer popup blocking from its return value.
+      window.open(link.url, '_blank', 'noopener,noreferrer');
+      this.authorizationOpened = true;
       // Continue polling so completion of native login transitions to `authorized`.
       if (this.attempt && isActivePollingState(this.attempt.state)) {
         this.schedulePoll();
@@ -959,31 +952,14 @@ export class ScionPageAgentMcpAuth extends LitElement {
             provider redirects back to <code>localhost:${attempt.callback_port}</code> through your
             tunnel, this page will update automatically.
           </p>
-          ${this.popupBlocked
-            ? html`
-                <div
-                  class="callout callout-warning"
-                  role="alert"
-                  data-testid="mcp-auth-popup-blocked"
-                >
-                  <div class="callout-header">
-                    <sl-icon name="exclamation-triangle"></sl-icon>
-                    <span>Pop-up blocked by browser</span>
-                  </div>
-                  <p>
-                    Allow pop-ups for this site and click <strong>Open authorization</strong> again.
-                    For security, the authorization link is never displayed or stored in page state.
-                  </p>
-                </div>
-              `
-            : nothing}
           ${this.authorizationOpened
             ? html`
                 <div class="progress-row" data-testid="mcp-auth-waiting-callback">
                   <sl-spinner></sl-spinner>
                   <p class="muted">
                     Waiting for sign-in to complete in your browser and return through the local
-                    tunnel…
+                    tunnel… If the new tab did not open, allow pop-ups for this site and choose
+                    <strong>Open link again</strong>.
                   </p>
                 </div>
               `
@@ -999,7 +975,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
               }}
             >
               <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-              Open authorization
+              ${this.authorizationOpened ? 'Open link again' : 'Open authorization'}
             </sl-button>
             <sl-button
               variant="default"

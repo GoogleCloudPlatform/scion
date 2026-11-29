@@ -90,6 +90,8 @@ func DefaultControlChannelConfig() ControlChannelConfig {
 // AgentLookupResult holds the result of looking up an agent for PTY attachment.
 type AgentLookupResult struct {
 	ContainerID string // Container/pod ID
+	RunID       string // Live container scion.run_id label (empty if unset)
+	AgentID     string // Live container agent_id label (empty if unset)
 	RuntimeName string // Runtime that owns the agent (e.g., "docker", "kubernetes")
 	ExecUser    string // Container user for exec/attach (e.g., "scion" or "root" for rootless Podman)
 	Namespace   string // Kubernetes namespace (empty for non-k8s runtimes)

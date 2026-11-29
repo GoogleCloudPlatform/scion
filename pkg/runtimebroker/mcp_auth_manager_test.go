@@ -119,7 +119,7 @@ func newTestMCPAuthManager(exec *fakeMCPAuthExecutor) *MCPAuthManager {
 
 func TestMCPAuthManager_FullFlowNoLeakageAndExclusivity(t *testing.T) {
 	secretCanary := "SUPER_SECRET_PTY_CANARY_999"
-	authURL := "https://auth.example.test/auth/authorize?response_type=code&client_id=scion-mcp-auth-test&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback&scope=probe%3Aread&state=secretstate"
+	authURL := "https://auth.example.test/auth/authorize?response_type=code&client_id=scion-mcp-auth-test&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=probe%3Aread&state=secretstate"
 
 	exec := &fakeMCPAuthExecutor{
 		containerAlive: true,
@@ -131,16 +131,20 @@ func TestMCPAuthManager_FullFlowNoLeakageAndExclusivity(t *testing.T) {
 		},
 	}
 	mgr := newTestMCPAuthManager(exec)
-	target := mcpAuthTarget{RuntimeCmd: "docker", ContainerID: "cid-1", ExecUser: "scion", WorkDir: "/workspace"}
+	target := mcpAuthTarget{RuntimeCmd: "docker", ContainerID: "cid-1", RunID: "run-1", ExecUser: "scion", WorkDir: "/workspace"}
 	binding := mcpauth.BrokerBinding{
-		HubID:             "hub-1",
-		ProjectID:         uuid.NewString(),
-		AgentID:           uuid.NewString(),
-		ContainerID:       "cid-1",
-		AttemptID:         uuid.NewString(),
-		ProcessNonce:      uuid.NewString(),
-		ServerName:        "auth-probe",
-		ExpectedServerURL: "https://fixture.test/mcp",
+		HubID:                "hub-1",
+		ProjectID:            uuid.NewString(),
+		AgentID:              uuid.NewString(),
+		ContainerID:          "cid-1",
+		AgentRunID:           "run-1",
+		AgentGeneration:      1,
+		ConfigSHA256:         "sha-1",
+		AttemptID:            uuid.NewString(),
+		ProcessNonce:         uuid.NewString(),
+		ServerName:           "auth-probe",
+		ExpectedServerURL:    "https://fixture.test/mcp",
+		ExpectedCallbackPort: 18541,
 	}
 
 	// Start login attempt.
@@ -276,4 +280,124 @@ func TestMCPAuthManager_UnsupportedRuntimeAndVersionAndCancel(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, mcpauth.StateCancelled, cancelReceipt.State)
 	assert.True(t, exec.lastProc.terminated.Load())
+}
+
+func TestMCPAuthManager_LiveContainerPinningAndMismatch(t *testing.T) {
+	authURL := "https://auth.example.test/auth/authorize?response_type=code&client_id=scion-mcp-auth-test&redirect_uri=http%3A%2F%2Flocalhost%3A18541%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=probe%3Aread&state=st1"
+
+	exec := &fakeMCPAuthExecutor{
+		containerAlive: true,
+		versionOut:     "2.1.332 (Claude Code)\n",
+		healthOut:      "auth-probe:\n  Status: ✓ Connected\n  URL: https://fixture.test/mcp\n",
+		healthExit:     0,
+		onStart: func(p *fakeLoginProc) {
+			_, _ = io.WriteString(p.pw, authURL+"\r\nWaiting for authorization...\r\n")
+		},
+	}
+	mgr := newTestMCPAuthManager(exec)
+	liveTarget := mcpAuthTarget{
+		RuntimeCmd:  "docker",
+		ContainerID: "docker-cid-live",
+		RunID:       "run-live",
+		AgentID:     "agent-live",
+		ExecUser:    "scion",
+		WorkDir:     "/workspace",
+	}
+	baseBinding := mcpauth.BrokerBinding{
+		HubID:                "hub-1",
+		ProjectID:            uuid.NewString(),
+		AgentID:              "agent-live",
+		AgentRunID:           "run-live",
+		AgentGeneration:      2,
+		ConfigSHA256:         "cfg-sha-1",
+		AttemptID:            uuid.NewString(),
+		ProcessNonce:         uuid.NewString(),
+		ServerName:           "auth-probe",
+		ExpectedServerURL:    "https://fixture.test/mcp",
+		ExpectedCallbackPort: 18541,
+	}
+
+	// 1. Provisional "run:" prefix in ContainerID is NO LONGER bypassed -> placement_changed.
+	prefixBinding := baseBinding
+	prefixBinding.ContainerID = "run:run-live"
+	_, err := mgr.Start(context.Background(), liveTarget, mcpauth.BrokerStartRequest{
+		Binding:  prefixBinding,
+		Mode:     mcpauth.ModeLogin,
+		Deadline: time.Now().UTC().Add(time.Minute),
+	})
+	var be *mcpauth.BrokerError
+	require.ErrorAs(t, err, &be)
+	assert.Equal(t, mcpauth.ErrPlacementChanged, be.ErrorCode)
+
+	// 2. Start with mismatched AgentRunID -> placement_changed.
+	wrongRunBinding := baseBinding
+	wrongRunBinding.AgentRunID = "run-other"
+	_, err = mgr.Start(context.Background(), liveTarget, mcpauth.BrokerStartRequest{
+		Binding:  wrongRunBinding,
+		Mode:     mcpauth.ModeLogin,
+		Deadline: time.Now().UTC().Add(time.Minute),
+	})
+	require.ErrorAs(t, err, &be)
+	assert.Equal(t, mcpauth.ErrPlacementChanged, be.ErrorCode)
+
+	// 3. Start with mismatched explicit ContainerID -> placement_changed.
+	wrongCIDBinding := baseBinding
+	wrongCIDBinding.ContainerID = "docker-cid-old"
+	_, err = mgr.Start(context.Background(), liveTarget, mcpauth.BrokerStartRequest{
+		Binding:  wrongCIDBinding,
+		Mode:     mcpauth.ModeLogin,
+		Deadline: time.Now().UTC().Add(time.Minute),
+	})
+	require.ErrorAs(t, err, &be)
+	assert.Equal(t, mcpauth.ErrPlacementChanged, be.ErrorCode)
+
+	// 4. Start with empty ContainerID + matching AgentRunID -> succeeds and pins resolved live ContainerID.
+	receipt, err := mgr.Start(context.Background(), liveTarget, mcpauth.BrokerStartRequest{
+		Binding:  baseBinding,
+		Mode:     mcpauth.ModeLogin,
+		Deadline: time.Now().UTC().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "docker-cid-live", receipt.ContainerID)
+
+	pinned := baseBinding
+	pinned.ContainerID = receipt.ContainerID
+
+	require.Eventually(t, func() bool {
+		r, gerr := mgr.GetStatus(pinned)
+		return gerr == nil && r.State == mcpauth.StateAwaitingAuthorization
+	}, 2*time.Second, 20*time.Millisecond)
+
+	// 5. Status/Link/Check with mismatched container, RunID, generation, or config SHA -> placement_changed.
+	badContainer := pinned
+	badContainer.ContainerID = "docker-cid-other"
+	_, err = mgr.GetStatus(badContainer)
+	require.ErrorAs(t, err, &be)
+	assert.Equal(t, mcpauth.ErrPlacementChanged, be.ErrorCode)
+
+	badRun := pinned
+	badRun.AgentRunID = "run-restarted"
+	_, err = mgr.GetAuthorizationLink(badRun)
+	require.ErrorAs(t, err, &be)
+	assert.Equal(t, mcpauth.ErrPlacementChanged, be.ErrorCode)
+
+	badGen := pinned
+	badGen.AgentGeneration = 3
+	_, err = mgr.TriggerCheck(mcpauth.BrokerCheckRequest{Binding: badGen, Deadline: time.Now().UTC().Add(time.Minute)})
+	require.ErrorAs(t, err, &be)
+	assert.Equal(t, mcpauth.ErrPlacementChanged, be.ErrorCode)
+
+	badSHA := pinned
+	badSHA.ConfigSHA256 = "cfg-sha-changed"
+	_, err = mgr.GetStatus(badSHA)
+	require.ErrorAs(t, err, &be)
+	assert.Equal(t, mcpauth.ErrPlacementChanged, be.ErrorCode)
+
+	// 6. Live container disappears -> GetAuthorizationLink rejects with placement_changed.
+	exec.mu.Lock()
+	exec.containerAlive = false
+	exec.mu.Unlock()
+	_, err = mgr.GetAuthorizationLink(pinned)
+	require.ErrorAs(t, err, &be)
+	assert.Equal(t, mcpauth.ErrPlacementChanged, be.ErrorCode)
 }

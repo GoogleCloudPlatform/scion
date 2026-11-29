@@ -239,6 +239,10 @@ func agentPlacementToken(agent *store.Agent) string {
 	return "agent:" + agent.ID
 }
 
+func isProvisionalPlacementToken(containerID string) bool {
+	return strings.HasPrefix(containerID, "run:") || strings.HasPrefix(containerID, "agent:")
+}
+
 func (s *Server) mcpAuthHubID() string {
 	if s.config.HubID != "" {
 		return s.config.HubID
@@ -264,7 +268,8 @@ func (s *Server) buildMCPAuthBinding(agent *store.Agent, attempt *store.MCPAuthA
 		AgentID:              attempt.AgentID,
 		AgentSlug:            agent.Slug,
 		ContainerID:          attempt.ContainerID,
-		AgentGeneration:      attempt.AgentGeneration,
+		AgentRunID:           agent.RunID,
+		AgentGeneration:      agent.Generation,
 		AttemptID:            attempt.ID,
 		ProcessNonce:         attempt.ProcessNonce,
 		ServerName:           attempt.ServerName,
@@ -366,12 +371,18 @@ func (s *Server) handleMCPAuthCreateAttempt(w http.ResponseWriter, r *http.Reque
 			s.expireSingleAttempt(ctx, a, now)
 			continue
 		}
-		if a.BrokerID != agent.RuntimeBrokerID || a.ContainerID != agentPlacementToken(agent) || a.AgentGeneration != agent.Generation {
+		if a.BrokerID != agent.RuntimeBrokerID ||
+			a.AgentGeneration != agent.Generation ||
+			(isProvisionalPlacementToken(a.ContainerID) && a.ContainerID != agentPlacementToken(agent)) {
 			s.failSingleAttempt(ctx, a, mcpauth.ErrPlacementChanged, now)
 			continue
 		}
 		if a.ConfigSHA256 != resolvedSrv.ConfigSHA256 {
 			s.failSingleAttempt(ctx, a, mcpauth.ErrConfigurationMismatch, now)
+			continue
+		}
+		a = s.reconcileMCPAuthAttempt(ctx, agent, a)
+		if a.State.IsTerminal() {
 			continue
 		}
 		writeError(w, http.StatusConflict, string(mcpauth.ErrBusy), "another MCP auth attempt is already active for this server", nil)
@@ -433,6 +444,9 @@ func (s *Server) handleMCPAuthCreateAttempt(w http.ResponseWriter, r *http.Reque
 	}
 
 	binding := s.buildMCPAuthBinding(agent, row, resolvedSrv.ServerURL)
+	if isProvisionalPlacementToken(binding.ContainerID) {
+		binding.ContainerID = ""
+	}
 	receipt, err := brokerClient.StartMCPAuthAttempt(ctx, row.BrokerID, endpoint, agent.Slug, mcpauth.BrokerStartRequest{
 		Binding:  binding,
 		Mode:     mode,
@@ -584,6 +598,11 @@ func (s *Server) handleMCPAuthGetAuthorizationLink(w http.ResponseWriter, r *htt
 				writeError(w, http.StatusGone, string(mcpauth.ErrExpired), be.Message, nil)
 				return
 			}
+			if be.ErrorCode == mcpauth.ErrPlacementChanged {
+				s.failSingleAttempt(ctx, attempt, mcpauth.ErrPlacementChanged, now)
+				writeError(w, http.StatusConflict, string(mcpauth.ErrPlacementChanged), be.Message, nil)
+				return
+			}
 			status := be.StatusCode
 			if status == 0 {
 				status = http.StatusConflict
@@ -658,6 +677,13 @@ func (s *Server) handleMCPAuthCheckAttempt(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	priorState := attempt.State
+	var priorErrorCode *mcpauth.ErrorCode
+	if attempt.ErrorCode != nil {
+		ec := *attempt.ErrorCode
+		priorErrorCode = &ec
+	}
+
 	updated, err := s.store.TransitionMCPAuthAttempt(ctx, store.MCPAuthAttemptTransition{
 		ID:                   attempt.ID,
 		ExpectedVersion:      attempt.Version,
@@ -681,11 +707,13 @@ func (s *Server) handleMCPAuthCheckAttempt(w http.ResponseWriter, r *http.Reques
 
 	brokerClient := s.resolveMCPAuthBrokerClient()
 	if brokerClient == nil {
+		s.rollbackMCPAuthCheck(ctx, updated, priorState, priorErrorCode)
 		writeError(w, http.StatusServiceUnavailable, ErrCodeRuntimeBrokerUnavail, "runtime broker client unavailable", nil)
 		return
 	}
 	endpoint, err := s.mcpAuthBrokerEndpoint(ctx, updated.BrokerID)
 	if err != nil {
+		s.rollbackMCPAuthCheck(ctx, updated, priorState, priorErrorCode)
 		writeError(w, http.StatusServiceUnavailable, ErrCodeRuntimeBrokerUnavail, "runtime broker unavailable", nil)
 		return
 	}
@@ -707,6 +735,12 @@ func (s *Server) handleMCPAuthCheckAttempt(w http.ResponseWriter, r *http.Reques
 				writeError(w, http.StatusGone, string(mcpauth.ErrExpired), be.Message, nil)
 				return
 			}
+			if be.ErrorCode == mcpauth.ErrPlacementChanged {
+				s.failSingleAttempt(ctx, updated, mcpauth.ErrPlacementChanged, time.Now().UTC())
+				writeError(w, http.StatusConflict, string(mcpauth.ErrPlacementChanged), be.Message, nil)
+				return
+			}
+			s.rollbackMCPAuthCheck(ctx, updated, priorState, priorErrorCode)
 			status := be.StatusCode
 			if status == 0 {
 				status = http.StatusConflict
@@ -714,6 +748,9 @@ func (s *Server) handleMCPAuthCheckAttempt(w http.ResponseWriter, r *http.Reques
 			writeError(w, status, string(be.ErrorCode), be.Message, nil)
 			return
 		}
+		// Non-terminal/transient broker error (503, timeout, network): CAS back to
+		// priorState so the attempt does not wedge in checking until deadline.
+		s.rollbackMCPAuthCheck(ctx, updated, priorState, priorErrorCode)
 		writeError(w, http.StatusServiceUnavailable, string(mcpauth.ErrSessionLost), "failed to trigger health check on broker", nil)
 		return
 	}
@@ -811,8 +848,8 @@ func (s *Server) reconcileMCPAuthAttempt(ctx context.Context, agent *store.Agent
 
 	// 2. Placement & generation check.
 	if agent.RuntimeBrokerID != attempt.BrokerID ||
-		agentPlacementToken(agent) != attempt.ContainerID ||
-		agent.Generation != attempt.AgentGeneration {
+		agent.Generation != attempt.AgentGeneration ||
+		(isProvisionalPlacementToken(attempt.ContainerID) && agentPlacementToken(agent) != attempt.ContainerID) {
 		failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrPlacementChanged, now)
 		s.bestEffortBrokerCancel(ctx, agent, failed)
 		return failed
@@ -867,6 +904,15 @@ func (s *Server) applyBrokerReceipt(ctx context.Context, attempt *store.MCPAuthA
 		return attempt
 	}
 	now := time.Now().UTC()
+	var newContainerID string
+	if receipt.ContainerID != "" && receipt.ContainerID != attempt.ContainerID {
+		if isProvisionalPlacementToken(attempt.ContainerID) {
+			// Record the broker-resolved live Docker container ID on receipt.
+			newContainerID = receipt.ContainerID
+		} else {
+			return s.failSingleAttempt(ctx, attempt, mcpauth.ErrPlacementChanged, now)
+		}
+	}
 	// Never accept late readiness after deadline.
 	if receipt.State == mcpauth.StateReady && !attempt.ExpiresAt.After(now) {
 		return s.expireSingleAttempt(ctx, attempt, now)
@@ -886,6 +932,7 @@ func (s *Server) applyBrokerReceipt(ctx context.Context, attempt *store.MCPAuthA
 		ExpectedConfigSHA256:  attempt.ConfigSHA256,
 		RequireSeqGreaterThan: true,
 		NewBrokerEventSeq:     &seq,
+		NewContainerID:        newContainerID,
 		ErrorCode:             receipt.ErrorCode,
 		VerifiedAt:            receipt.VerifiedAt,
 		Now:                   now,
@@ -952,6 +999,28 @@ func (s *Server) failSingleAttempt(ctx context.Context, attempt *store.MCPAuthAt
 	return updated
 }
 
+func (s *Server) rollbackMCPAuthCheck(ctx context.Context, attempt *store.MCPAuthAttempt, priorState mcpauth.State, priorErrorCode *mcpauth.ErrorCode) {
+	if attempt == nil {
+		return
+	}
+	tr := store.MCPAuthAttemptTransition{
+		ID:                   attempt.ID,
+		ExpectedVersion:      attempt.Version,
+		AllowedFrom:          []mcpauth.State{mcpauth.StateChecking},
+		ToState:              priorState,
+		ExpectedOwnerUserID:  attempt.OwnerUserID,
+		ExpectedProcessNonce: attempt.ProcessNonce,
+		ExpectedContainerID:  attempt.ContainerID,
+		ExpectedConfigSHA256: attempt.ConfigSHA256,
+		ErrorCode:            priorErrorCode,
+		Now:                  time.Now().UTC(),
+	}
+	if priorErrorCode == nil {
+		tr.ClearError = true
+	}
+	_, _ = s.store.TransitionMCPAuthAttempt(ctx, tr)
+}
+
 func (s *Server) bestEffortBrokerCancel(ctx context.Context, agent *store.Agent, attempt *store.MCPAuthAttempt) {
 	if attempt == nil {
 		return
@@ -965,10 +1034,13 @@ func (s *Server) bestEffortBrokerCancel(ctx context.Context, agent *store.Agent,
 		return
 	}
 	slug := ""
+	runID := ""
 	if agent != nil {
 		slug = agent.Slug
+		runID = agent.RunID
 	} else if ag, aerr := s.store.GetAgent(ctx, attempt.AgentID); aerr == nil && ag != nil {
 		slug = ag.Slug
+		runID = ag.RunID
 	}
 	if slug == "" {
 		return
@@ -982,6 +1054,7 @@ func (s *Server) bestEffortBrokerCancel(ctx context.Context, agent *store.Agent,
 			AgentID:          attempt.AgentID,
 			AgentSlug:        slug,
 			ContainerID:      attempt.ContainerID,
+			AgentRunID:       runID,
 			AgentGeneration:  attempt.AgentGeneration,
 			AttemptID:        attempt.ID,
 			ProcessNonce:     attempt.ProcessNonce,

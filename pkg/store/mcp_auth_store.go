@@ -89,12 +89,13 @@ type MCPAuthAttemptTransition struct {
 	NewBrokerEventSeq     *int64
 
 	// Optional fields to update when non-nil / non-zero.
-	CallbackPort *int
-	ErrorCode    *mcpauth.ErrorCode
-	ClearError   bool
-	VerifiedAt   *time.Time
-	TerminalAt   *time.Time
-	Now          time.Time
+	NewContainerID string
+	CallbackPort   *int
+	ErrorCode      *mcpauth.ErrorCode
+	ClearError     bool
+	VerifiedAt     *time.Time
+	TerminalAt     *time.Time
+	Now            time.Time
 }
 
 // MCPAuthAttemptStore provides CAS-enforced persistence for mcp_auth_attempts.

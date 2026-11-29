@@ -268,6 +268,7 @@ type BrokerBinding struct {
 	AgentID              string `json:"agent_id"`
 	AgentSlug            string `json:"agent_slug"`
 	ContainerID          string `json:"container_id"`
+	AgentRunID           string `json:"agent_run_id,omitempty"`
 	AgentGeneration      int    `json:"agent_generation"`
 	AttemptID            string `json:"attempt_id"`
 	ProcessNonce         string `json:"process_nonce"`
