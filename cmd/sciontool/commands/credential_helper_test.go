@@ -30,7 +30,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
-	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 func setupCredentialHelperEnv(t *testing.T, hubURL, tokenPath, primaryRemote, primaryToken string) {
@@ -247,9 +246,84 @@ func TestCredentialHelper_404AndUnknownRepoFallBack(t *testing.T) {
 	}
 }
 
-func TestCredentialHelper_NewHubOldSciontoolCompatibility(t *testing.T) {
-	// Compatibility test: an older sciontool never sends a body on refresh-token.
-	// Calling RefreshGitHubToken sends an empty body and receives the primary token.
+func TestCredentialHelper_MismatchedHostSkipsExtraRead(t *testing.T) {
+	var hubHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hubHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	tokenPath := filepath.Join(dir, "github-token")
+	writeValidPrimaryTokenFile(t, tokenPath, "ghs_cached_primary")
+	setupCredentialHelperEnv(t, srv.URL, tokenPath, "https://github.com/acme/app.git", "ghs_env_primary")
+
+	for _, tc := range []struct {
+		name  string
+		stdin string
+	}{
+		{
+			name:  "different host",
+			stdin: "protocol=https\nhost=evil.example\npath=acme/shared-lib\n\n",
+		},
+		{
+			name:  "empty host",
+			stdin: "protocol=https\npath=acme/shared-lib\n\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			runCredentialHelperIO(strings.NewReader(tc.stdin), &out)
+			want := "username=oauth2\npassword=ghs_cached_primary\n"
+			if out.String() != want {
+				t.Fatalf("stdout = %q, want %q", out.String(), want)
+			}
+		})
+	}
+	if got := hubHits.Load(); got != 0 {
+		t.Fatalf("expected 0 hub calls for non-primary host, got %d", got)
+	}
+}
+
+func TestCredentialHelper_StoreAndEraseAreNoOps(t *testing.T) {
+	var hubHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hubHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	tokenPath := filepath.Join(dir, "github-token")
+	writeValidPrimaryTokenFile(t, tokenPath, "ghs_cached_primary")
+	setupCredentialHelperEnv(t, srv.URL, tokenPath, "https://github.com/acme/app.git", "ghs_env_primary")
+
+	for _, action := range []string{"store", "erase"} {
+		t.Run(action, func(t *testing.T) {
+			var out bytes.Buffer
+			credentialHelperCmd.SetIn(strings.NewReader("protocol=https\nhost=github.com\npath=acme/shared-lib.git\n\n"))
+			credentialHelperCmd.SetOut(&out)
+			t.Cleanup(func() {
+				credentialHelperCmd.SetIn(nil)
+				credentialHelperCmd.SetOut(nil)
+			})
+			credentialHelperCmd.Run(credentialHelperCmd, []string{action})
+			if out.Len() != 0 {
+				t.Fatalf("expected empty stdout for %q, got %q", action, out.String())
+			}
+		})
+	}
+	if got := hubHits.Load(); got != 0 {
+		t.Fatalf("expected 0 hub calls for store/erase, got %d", got)
+	}
+}
+
+func TestCredentialHelper_PrimaryRefreshSendsEmptyBody(t *testing.T) {
+	// Proves that the unchanged primary RefreshGitHubToken client call sends an
+	// empty body (matching an older sciontool talking to a new Hub). The Hub's
+	// M3.1 tests cover the server-side guarantee that a bodyless refresh-token
+	// request returns the primary token byte-identically.
 	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotBody, _ = io.ReadAll(r.Body)
@@ -302,52 +376,54 @@ func TestParseCredentialOwnerRepo(t *testing.T) {
 	}
 }
 
-func TestInit_UseHttpPathPresentAndSurvivesPrivateConfigFilter(t *testing.T) {
-	// 1. Verify reconcileCloneCredentialHelper writes credential.<scope>.useHttpPath = true
-	// into the agent-home .gitconfig.
-	agentHome := t.TempDir()
-	gitconfigPath := filepath.Join(agentHome, ".gitconfig")
+func TestInit_UseHttpPathInAgentHomeNotRepoConfig(t *testing.T) {
 	t.Setenv(api.EnvGitTokenRemote, "https://github.com/acme/app.git")
 	t.Setenv("SCION_GITHUB_APP_ENABLED", "true")
 
-	if err := reconcileCloneCredentialHelper(gitconfigPath, func(*exec.Cmd) {}, true); err != nil {
+	// 1. Clone-workspace reconcile path writes credential.<scope>.useHttpPath = true
+	// into the agent-home .gitconfig.
+	cloneHome := t.TempDir()
+	cloneGitconfig := filepath.Join(cloneHome, ".gitconfig")
+	if err := reconcileCloneCredentialHelper(cloneGitconfig, func(*exec.Cmd) {}, true); err != nil {
 		t.Fatalf("reconcileCloneCredentialHelper: %v", err)
 	}
-
-	gotHelper := gitConfigGet(t, gitconfigPath, "credential.https://github.com.helper")
-	if gotHelper != "!sciontool credential-helper" {
-		t.Fatalf("credential.https://github.com.helper = %q, want !sciontool credential-helper", gotHelper)
+	if got := gitConfigGet(t, cloneGitconfig, "credential.https://github.com.helper"); got != "!sciontool credential-helper" {
+		t.Fatalf("reconcile helper = %q, want !sciontool credential-helper", got)
 	}
-	gotUsePath := gitConfigGet(t, gitconfigPath, "credential.https://github.com.useHttpPath")
-	if gotUsePath != "true" {
-		t.Fatalf("credential.https://github.com.useHttpPath = %q, want true", gotUsePath)
+	if got := gitConfigGet(t, cloneGitconfig, "credential.https://github.com.useHttpPath"); got != "true" {
+		t.Fatalf("reconcile useHttpPath = %q, want true", got)
 	}
 
-	// 2. Verify that redacting a repository .git/config via util.RedactGitConfigSecrets
-	// (the private-config filter) operates on repo config only and leaves the
-	// agent-home .gitconfig's useHttpPath effective when git resolves config.
+	// 2. Shared-workspace init path (configureSharedWorkspaceGit) also writes
+	// credential.<scope>.useHttpPath = true into the agent-home .gitconfig.
+	sharedHome := t.TempDir()
+	if err := configureSharedWorkspaceGit(sharedHome, 0, 0, false); err != nil {
+		t.Fatalf("configureSharedWorkspaceGit: %v", err)
+	}
+	sharedGitconfig := filepath.Join(sharedHome, ".gitconfig")
+	if got := gitConfigGet(t, sharedGitconfig, "credential.https://github.com.helper"); got != "!sciontool credential-helper" {
+		t.Fatalf("shared-workspace helper = %q, want !sciontool credential-helper", got)
+	}
+	if got := gitConfigGet(t, sharedGitconfig, "credential.https://github.com.useHttpPath"); got != "true" {
+		t.Fatalf("shared-workspace useHttpPath = %q, want true", got)
+	}
+
+	// 3. Invariant: useHttpPath lives in the agent-home .gitconfig (which is
+	// never passed through util.RedactGitConfigSecrets) and NOT in the
+	// repository's .git/config (where RedactGitConfigSecrets strips credential.*).
 	repoDir := t.TempDir()
 	initCmd := exec.Command("git", "init", repoDir)
 	if out, err := initCmd.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
 	repoCfgPath := filepath.Join(repoDir, ".git", "config")
-	rawRepoCfg, err := os.ReadFile(repoCfgPath)
-	if err != nil {
-		t.Fatalf("ReadFile(.git/config): %v", err)
-	}
-	redactedRepoCfg, _, err := util.RedactGitConfigSecrets(rawRepoCfg)
-	if err != nil {
-		t.Fatalf("RedactGitConfigSecrets: %v", err)
-	}
-	if err := os.WriteFile(repoCfgPath, redactedRepoCfg, 0o644); err != nil {
-		t.Fatalf("WriteFile(.git/config): %v", err)
+	repoOnlyCmd := exec.Command("git", "config", "--file", repoCfgPath, "--get", "credential.https://github.com.useHttpPath")
+	if out, err := repoOnlyCmd.CombinedOutput(); err == nil {
+		t.Fatalf("expected repo .git/config to NOT contain credential.https://github.com.useHttpPath, got %q", strings.TrimSpace(string(out)))
 	}
 
-	// Query effective git config inside the repo with GIT_CONFIG_GLOBAL pointing
-	// to the agent-home .gitconfig.
 	checkCmd := exec.Command("git", "-C", repoDir, "config", "--get", "credential.https://github.com.useHttpPath")
-	checkCmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+gitconfigPath, "GIT_CONFIG_NOSYSTEM=1")
+	checkCmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+sharedGitconfig, "GIT_CONFIG_NOSYSTEM=1")
 	out, err := checkCmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git config --get credential.https://github.com.useHttpPath failed: %v: %s", err, out)

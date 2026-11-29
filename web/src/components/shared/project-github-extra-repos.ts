@@ -26,6 +26,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 
 import type { ProjectGitHubInfo } from '../../shared/types.js';
 import { apiFetch } from '../../client/api.js';
+import { fetchProjectGitHub } from '../../client/project-github.js';
 import { formatInstantWithZone } from '../../utils/time.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 
@@ -55,7 +56,7 @@ export function formatExtraReposApiError(
     case 'extra_repos_disabled':
       return 'Extra read-only repositories are disabled by hub policy.';
     case 'conflict':
-      return 'The extra repositories list was modified concurrently. Reload and try again.';
+      return 'The extra repositories list was changed elsewhere; the list has been refreshed.';
     default:
       return fallbackMessage || 'Failed to update extra read-only repositories.';
   }
@@ -333,12 +334,8 @@ export class ScionProjectGithubExtraRepos extends LitElement {
     return `Request failed (HTTP ${res.status}).`;
   }
 
-  private emitUpdated(updated: ExtraReposInfo): void {
-    if (!this.info) return;
-    const nextInfo: ProjectGitHubInfo = {
-      ...this.info,
-      extra_repos: updated,
-    };
+  private emitInfoChanged(nextInfo: ProjectGitHubInfo): void {
+    this.info = nextInfo;
     this.dispatchEvent(
       new CustomEvent<{ info: ProjectGitHubInfo }>('github-info-changed', {
         detail: { info: nextInfo },
@@ -346,6 +343,21 @@ export class ScionProjectGithubExtraRepos extends LitElement {
         composed: true,
       })
     );
+  }
+
+  private emitUpdated(updated: ExtraReposInfo): void {
+    if (!this.info) return;
+    this.emitInfoChanged({
+      ...this.info,
+      extra_repos: updated,
+    });
+  }
+
+  private async refreshAfterConflict(): Promise<void> {
+    const fresh = await fetchProjectGitHub(this.projectId);
+    if (fresh) {
+      this.emitInfoChanged(fresh);
+    }
   }
 
   private async handleAdd(e?: Event): Promise<void> {
@@ -382,7 +394,11 @@ export class ScionProjectGithubExtraRepos extends LitElement {
         }
       );
       if (!res.ok) {
-        this.errorMessage = await this.extractError(res);
+        const msg = await this.extractError(res);
+        if (res.status === 409) {
+          await this.refreshAfterConflict();
+        }
+        this.errorMessage = msg;
         return;
       }
       const updated = (await res.json()) as ExtraReposInfo;
@@ -428,7 +444,11 @@ export class ScionProjectGithubExtraRepos extends LitElement {
         );
       }
       if (!res.ok) {
-        this.errorMessage = await this.extractError(res);
+        const msg = await this.extractError(res);
+        if (res.status === 409) {
+          await this.refreshAfterConflict();
+        }
+        this.errorMessage = msg;
         return;
       }
       const updated = (await res.json()) as ExtraReposInfo;
@@ -542,7 +562,9 @@ export class ScionProjectGithubExtraRepos extends LitElement {
                                   ?disabled=${this.saving}
                                   ?loading=${this.removingRepo === entry.repo}
                                   data-testid="extra-repo-remove"
-                                  @click=${() => void this.handleRemove(entry.repo)}
+                                  @click=${(): void => {
+                                    void this.handleRemove(entry.repo);
+                                  }}
                                 >
                                   Remove
                                 </sl-button>
@@ -565,7 +587,9 @@ export class ScionProjectGithubExtraRepos extends LitElement {
               <form
                 class="add-form"
                 data-testid="extra-repos-add-form"
-                @submit=${(e: Event) => void this.handleAdd(e)}
+                @submit=${(e: Event): void => {
+                  void this.handleAdd(e);
+                }}
               >
                 <sl-input
                   label="Add repository"
@@ -573,7 +597,7 @@ export class ScionProjectGithubExtraRepos extends LitElement {
                   .value=${this.repoInput}
                   ?disabled=${this.saving || atLimit}
                   data-testid="extra-repo-input"
-                  @sl-input=${(e: Event) => {
+                  @sl-input=${(e: Event): void => {
                     this.repoInput = (e.target as HTMLInputElement).value;
                     if (this.errorMessage) this.errorMessage = null;
                   }}

@@ -105,12 +105,14 @@ describe('ScionProjectGithubExtraRepos', () => {
   });
 
   beforeEach(() => {
+    resetProjectGitHubRequestsForTests();
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    resetProjectGitHubRequestsForTests();
     document.body.innerHTML = '';
   });
 
@@ -309,13 +311,16 @@ describe('ScionProjectGithubExtraRepos', () => {
         expectedFragment: 'project creator does not have read access',
       },
       { code: 'extra_repos_disabled', status: 403, expectedFragment: 'disabled by hub policy' },
-      { code: 'conflict', status: 409, expectedFragment: 'modified concurrently' },
+      { code: 'conflict', status: 409, expectedFragment: 'list has been refreshed' },
     ];
 
     for (const tc of cases) {
       fetchMock.mockResolvedValueOnce(
         mockJsonResponse({ error: { code: tc.code, message: 'raw server message' } }, tc.status)
       );
+      if (tc.status === 409) {
+        fetchMock.mockResolvedValueOnce(mockJsonResponse(makeProjectGitHubInfo(), 200));
+      }
       const el = await mountCard(makeProjectGitHubInfo());
       const input = el.shadowRoot!.querySelector(
         '[data-testid="extra-repo-input"]'
@@ -341,6 +346,97 @@ describe('ScionProjectGithubExtraRepos', () => {
     expect(formatExtraReposApiError('unknown_code', 'Primary repo not allowed', 'acme')).toBe(
       'Primary repo not allowed'
     );
+  });
+
+  it('re-reads after 409 conflict so the next add succeeds with the fresh expected_version', async () => {
+    const refreshedInfo = makeProjectGitHubInfo({
+      extra_repos: {
+        policy: 'project_admin',
+        max: 20,
+        version: 'ver-2',
+        repos: [
+          {
+            repo: 'acme/shared-lib',
+            status: 'ok',
+            added_by: 'alice',
+            added_at: '2026-11-21T10:00:00Z',
+          },
+          {
+            repo: 'acme/other',
+            status: 'ok',
+            added_by: 'carol',
+            added_at: '2026-11-29T10:00:00Z',
+          },
+        ],
+      },
+    });
+    const afterRetryAdd = {
+      policy: 'project_admin' as const,
+      max: 20,
+      version: 'ver-3',
+      repos: [
+        ...refreshedInfo.extra_repos!.repos,
+        {
+          repo: 'acme/protos',
+          status: 'ok' as const,
+          added_by: 'alice',
+          added_at: '2026-11-29T10:05:00Z',
+        },
+      ],
+    };
+
+    fetchMock
+      // 1. First PUT fails with 409 conflict.
+      .mockResolvedValueOnce(
+        mockJsonResponse({ error: { code: 'conflict', message: 'stale version' } }, 409)
+      )
+      // 2. Card re-reads GET /api/v1/projects/proj-1/github.
+      .mockResolvedValueOnce(mockJsonResponse(refreshedInfo, 200))
+      // 3. Second PUT succeeds with fresh expected_version ver-2.
+      .mockResolvedValueOnce(mockJsonResponse(afterRetryAdd, 200));
+
+    const el = await mountCard(makeProjectGitHubInfo());
+    const changed = vi.fn();
+    el.addEventListener('github-info-changed', changed);
+
+    const input = el.shadowRoot!.querySelector(
+      '[data-testid="extra-repo-input"]'
+    ) as HTMLElement & {
+      value: string;
+    };
+    input.value = 'acme/protos';
+    input.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+
+    const form = el.shadowRoot!.querySelector(
+      '[data-testid="extra-repos-add-form"]'
+    ) as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+    // Wait for 409 + refetch + re-render with server's new list and conflict banner.
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="extra-repos-error"]')?.textContent
+      ).toContain('list has been refreshed');
+    });
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/projects/proj-1/github');
+    expect(changed).toHaveBeenCalledTimes(1);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-repo="acme/other"]')).not.toBeNull();
+
+    // Retry adding acme/protos without reloading the page; must carry ver-2.
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    const [retryUrl, retryInit] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(retryUrl).toBe('/api/v1/projects/proj-1/github-extra-repos');
+    expect(retryInit.method).toBe('PUT');
+    expect(JSON.parse(retryInit.body as string)).toEqual({
+      repos: ['acme/shared-lib', 'acme/other', 'acme/protos'],
+      expected_version: 'ver-2',
+    });
   });
 
   it('renders read-only when caller lacks edit_extra_repos or policy is off', async () => {
@@ -409,7 +505,9 @@ describe('ProjectGitHub page extra-repos experiment gating', () => {
 
   it('hides the extra-repos section and makes no extra requests when hub.github_extra_repos is off', async () => {
     setFeatureFlag('hub.github_extra_repos', false);
-    const info = makeProjectGitHubInfo({ extra_repos: undefined });
+    // Keep extra_repos present in the payload so the test proves the feature
+    // flag gate itself hides the section rather than an absent payload field.
+    const info = makeProjectGitHubInfo();
 
     fetchMock.mockImplementation((input) => {
       const url = fetchInputUrl(input);

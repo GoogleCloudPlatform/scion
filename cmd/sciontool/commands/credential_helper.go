@@ -121,18 +121,21 @@ func parseCredentialOwnerRepo(rawPath string) string {
 	return owner + "/" + repo
 }
 
-// primaryOwnerRepoFromRemote extracts "owner/name" from api.EnvGitTokenRemote
-// using util.NormalizeGitRemote. Returns "" if unset or unparseable.
-func primaryOwnerRepoFromRemote(tokenRemote string) string {
+const extraReadRefreshTimeout = 10 * time.Second
+
+// primaryHostAndRepoFromRemote extracts host and "owner/name" from
+// api.EnvGitTokenRemote using util.NormalizeGitRemote. Returns "", "" if unset
+// or unparseable.
+func primaryHostAndRepoFromRemote(tokenRemote string) (string, string) {
 	norm := util.NormalizeGitRemote(tokenRemote)
 	if norm == "" {
-		return ""
+		return "", ""
 	}
-	_, path, ok := strings.Cut(norm, "/")
-	if !ok {
-		return ""
+	host, path, ok := strings.Cut(norm, "/")
+	if !ok || host == "" {
+		return "", ""
 	}
-	return parseCredentialOwnerRepo(path)
+	return host, parseCredentialOwnerRepo(path)
 }
 
 func runCredentialHelperIO(in io.Reader, out io.Writer) {
@@ -148,16 +151,18 @@ func runCredentialHelperIO(in io.Reader, out io.Writer) {
 	}
 
 	// Extra read-only repo path (M3.3 §3.4.5):
-	// When git supplies a path that names an owner/repo different from the
-	// project's primary repo, lazily request an extra_read token over HTTP.
-	// Accept only when purpose == "extra_read"; never persist to disk, env,
-	// or logs. On any other outcome fall through to the primary token path.
+	// When git supplies a host matching the primary remote's host and a path
+	// naming an owner/repo different from the project's primary repo, lazily
+	// request an extra_read token over HTTP. Accept only when
+	// purpose == "extra_read"; never persist to disk, env, or logs. On any
+	// other outcome fall through to the primary token path.
 	if reqRepo := parseCredentialOwnerRepo(req.Path); reqRepo != "" {
-		primaryRepo := primaryOwnerRepoFromRemote(os.Getenv(api.EnvGitTokenRemote))
-		if primaryRepo == "" || !strings.EqualFold(reqRepo, primaryRepo) {
+		primaryHost, primaryRepo := primaryHostAndRepoFromRemote(os.Getenv(api.EnvGitTokenRemote))
+		hostMatches := primaryHost != "" && req.Host != "" && strings.EqualFold(req.Host, primaryHost)
+		if hostMatches && (primaryRepo == "" || !strings.EqualFold(reqRepo, primaryRepo)) {
 			hubClient := hub.NewClient()
 			if hubClient != nil && hubClient.IsConfigured() {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), extraReadRefreshTimeout)
 				extraToken, err := hubClient.RefreshGitHubExtraReadToken(ctx, reqRepo)
 				cancel()
 				if err == nil && extraToken != "" {
