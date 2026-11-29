@@ -34,6 +34,23 @@ fail() {
 
 repo="$tmp/repo"
 
+# Stub classifier: prints $tmp/findings and exits with $tmp/classify-rc
+# (default 0, nothing destructive).
+stub="$tmp/classifier"
+cat > "$stub" <<'STUB'
+#!/bin/bash
+dir="$(dirname "$0")"
+[ -f "$dir/findings" ] && cat "$dir/findings"
+exit "$(cat "$dir/classify-rc" 2>/dev/null || echo 0)"
+STUB
+chmod +x "$stub"
+classify() { # classify RC [FINDING...]
+  echo "$1" > "$tmp/classify-rc"
+  shift
+  if [ $# -gt 0 ]; then printf '%s\n' "$@" > "$tmp/findings"; else rm -f "$tmp/findings"; fi
+}
+classify 0
+
 # new_repo FLOOR [CRON] — a repository whose HEAD^1 has floor FLOOR.
 new_repo() {
   rm -rf "$repo"
@@ -63,7 +80,7 @@ commit_floor() {
 }
 
 run() {
-  (cd "$repo" && "$SCRIPT" "$@")
+  (cd "$repo" && "$SCRIPT" --classifier "$stub" "$@")
 }
 
 expect_rc() {
@@ -186,6 +203,46 @@ expect_rc 0 "exactly at cut+grace: same day still accepted" "passed" --at 2026-1
 new_repo nightly-20261101
 commit_floor nightly-20261129
 expect_rc 1 "exactly at the cut, grace 0: next day too late" "later than" --at 2026-11-28T03:00:00Z --grace-minutes 0
+
+# --- Unchanged floor: destructive migration check (ptone/scion#9981) ---------------
+new_repo nightly-20261126
+git -C "$repo" commit -q --allow-empty -m "drop a column"
+expect_rc 0 "unchanged floor, nothing destructive" "no destructive" --landed --at 2026-11-27T12:00:00Z
+classify 1 "column removed: agents.legacy"
+expect_rc 1 "destructive change, floor left behind" "bump it to nightly-20261128" --landed --at 2026-11-27T12:00:00Z
+expect_rc 1 "destructive change lists the findings" "column removed: agents.legacy" --landed --at 2026-11-27T12:00:00Z
+expect_rc 0 "--no-migrations skips the classifier" "skipped" --landed --no-migrations --at 2026-11-27T12:00:00Z
+new_repo nightly-20261128
+git -C "$repo" commit -q --allow-empty -m "drop a column"
+expect_rc 0 "unchanged floor already covers the commit (same-day bump)" "already covers" --landed --at 2026-11-27T12:00:00Z
+expect_rc 0 "unchanged floor covers inside the grace window" "already covers" --landed --at 2026-11-28T03:30:00Z
+expect_rc 1 "unchanged floor stale after grace" "bump it to nightly-20261129" --landed --at 2026-11-28T04:30:00Z
+new_repo nightly-20261126
+git -C "$repo" commit -q --allow-empty -m "rewrite values
+
+Downgrade-Floor: not-needed: older binaries ignore the new column values"
+expect_rc 0 "trailer accepts a destructive finding" "trailer" --landed --at 2026-11-27T12:00:00Z
+new_repo nightly-20261126
+git -C "$repo" commit -q --allow-empty -m "rewrite values
+
+Downgrade-Floor: not-needed:"
+expect_rc 1 "trailer without a reason is ignored" "bump it to" --landed --at 2026-11-27T12:00:00Z
+new_repo nightly-20261126
+git -C "$repo" commit -q --allow-empty -m "first: trailer here
+
+Downgrade-Floor: not-needed: enum widened only"
+git -C "$repo" commit -q --allow-empty -m "second"
+expect_rc 0 "trailer anywhere in a multi-commit range" "trailer" --landed --base HEAD~2 --at 2026-11-27T12:00:00Z
+new_repo ""
+git -C "$repo" commit -q --allow-empty -m "drop"
+expect_rc 1 "destructive change with an empty floor" "is empty" --landed --at 2026-11-27T12:00:00Z
+classify 2
+expect_rc 1 "classifier error fails closed" "classifier failed" --landed --at 2026-11-27T12:00:00Z
+new_repo nightly-20261126
+classify 1 "column removed: agents.legacy"
+commit_floor nightly-20261128
+expect_rc 0 "floor bumped: the cut check applies, not the classifier" "first nightly" --landed --at 2026-11-27T12:00:00Z
+classify 0
 
 # --- Usage errors ----------------------------------------------------------------------
 new_repo nightly-20261101

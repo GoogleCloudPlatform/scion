@@ -221,7 +221,11 @@ jobs:
   # merge, but it turns red minutes after it, usually hours before the 03:00
   # UTC cut. The base is the push's previous main (github.event.before), so a
   # multi-commit push is checked as a whole; HEAD^1 when that is unavailable.
-  # Stays on ubuntu-latest: a sub-minute shell check.
+  # When the floor is unchanged, hack/checkfloormigrations flags destructive
+  # changes in the ent schema and the hand-written migration homes in its
+  # header, which then need a floor bump or a "Downgrade-Floor: not-needed:
+  # <reason>" trailer (ptone/scion#9981).
+  # Stays on ubuntu-latest: a quick check with a stdlib-only Go helper.
   downgrade-floor-cut-check:
     name: DowngradeFloor cut check
     runs-on: ubuntu-latest
@@ -235,9 +239,16 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      - name: Setup Go
+        id: go
+        uses: ./.github/actions/setup-go-cache
+        with:
+          workload: downgrade-floor-cut-check
+
       - name: Check DowngradeFloor against the nightly cut
         env:
           BEFORE: ${{ github.event.before }}
+          GOTOOLCHAIN: local
         run: |
           base=HEAD^1
           if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && [[ "$BEFORE" != 0000000000000000000000000000000000000000 ]] \
@@ -245,6 +256,12 @@ jobs:
             base="$BEFORE"
           fi
           ./scripts/release/check-downgrade-floor-cut.sh --landed --base "$base"
+
+      - name: Save Go cache
+        uses: ./.github/actions/save-go-cache
+        with:
+          key: ${{ steps.go.outputs.cache-key }}
+          cache-hit: ${{ steps.go.outputs.cache-hit }}
 
   build-and-test:
     name: Build & Test
