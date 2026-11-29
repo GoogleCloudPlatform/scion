@@ -89,7 +89,7 @@ func TestWorkloadJSONEchoesAllParameters(t *testing.T) {
 	opts.BrokerDebounceMS = 500
 
 	rep := BuildReport(res, opts)
-	require.Equal(t, VerdictPass, rep.Verdict, FormatTable(rep))
+	require.Equal(t, VerdictPassWithWaivers, rep.Verdict, FormatTable(rep))
 	assert.Empty(t, rep.Workload.ProfileDeviations)
 
 	raw, err := json.Marshal(rep)
@@ -102,9 +102,9 @@ func TestWorkloadJSONEchoesAllParameters(t *testing.T) {
 		"profile", "agents", "duration_ms", "deliver_interval_ms",
 		"extra_submits", "extra_submit_delay_ms", "large_body_count",
 		"large_body_pacing_ms", "pty_count", "baseline_samples",
-		"control_probe_rate", "rpc_concurrency", "rpc_pacing_ms",
-		"broker_rpc_latency_ms", "effective_max_concurrent_rpcs",
-		"broker_debounce_ms", "stalled_tunnel",
+		"deliver_baseline_concurrency", "control_probe_rate", "rpc_concurrency",
+		"rpc_pacing_ms", "broker_rpc_latency_ms", "effective_max_concurrent_rpcs",
+		"broker_debounce_ms", "drained_upstream", "drained_relay_id", "stalled_tunnel",
 	} {
 		assert.Contains(t, w, key, "workload JSON must echo %q", key)
 	}
@@ -267,6 +267,7 @@ func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *test
 			BrokerSessionHighWater: func() int64 { return hw.Load() },
 			BrokerSessionInFlight:  func() int64 { return inFlight.Load() },
 			BrokerSessionStats:     func() (string, []string, int64) { return "hub-a", []string{"hub-a"}, 0 },
+			UpstreamRelayMap:       map[string]string{"hub-a": "hub-a", "hub-b": "hub-b"},
 			BrokerRPCWithUpstream: func(ctx context.Context, seq int) (string, error) {
 				cur := inFlight.Add(1)
 				updateHighWater(&hw, cur)

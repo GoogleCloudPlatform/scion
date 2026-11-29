@@ -112,15 +112,15 @@ func L6ProfileForMode(mode Mode) L6Profile {
 // WorkloadParams echoes every workload configuration parameter in the JSON
 // report alongside any deviations from the selected mode's frozen L6 profile.
 type WorkloadParams struct {
-	Profile                    string   `json:"profile"`
-	Agents                     int      `json:"agents"`
-	DurationMS                 int64    `json:"duration_ms"`
-	DeliverIntervalMS          int64    `json:"deliver_interval_ms,omitempty"`
-	ExtraSubmits               int      `json:"extra_submits"`
-	ExtraSubmitDelayMS         int64    `json:"extra_submit_delay_ms"`
-	LargeBodyCount             int      `json:"large_body_count"`
-	LargeBodyPacingMS          int64    `json:"large_body_pacing_ms"`
-	PTYCount                   int      `json:"pty_count"`
+	Profile                    string            `json:"profile"`
+	Agents                     int               `json:"agents"`
+	DurationMS                 int64             `json:"duration_ms"`
+	DeliverIntervalMS          int64             `json:"deliver_interval_ms,omitempty"`
+	ExtraSubmits               int               `json:"extra_submits"`
+	ExtraSubmitDelayMS         int64             `json:"extra_submit_delay_ms"`
+	LargeBodyCount             int               `json:"large_body_count"`
+	LargeBodyPacingMS          int64             `json:"large_body_pacing_ms"`
+	PTYCount                   int               `json:"pty_count"`
 	BaselineSamples            int               `json:"baseline_samples"`
 	DeliverBaselineConcurrency int               `json:"deliver_baseline_concurrency,omitempty"`
 	ControlProbeRate           float64           `json:"control_probe_rate"`

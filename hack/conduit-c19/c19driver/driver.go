@@ -1299,7 +1299,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	)
 	if mode == ModePhase2 && cfg.EnableFlowingBulkTunnel && cfg.FlowingBulkTunnel != nil {
 		res.FlowingBulkEnabled = true
-		var flowingCand int = -1
+		flowingCand := -1
 		for _, cand := range candidates {
 			if cand != probeAgentIdx {
 				flowingCand = cand

@@ -78,11 +78,29 @@ func TestParseFlags_ValidationAndEnvFallback(t *testing.T) {
 	}, emptyEnv, io.Discard)
 	require.ErrorContains(t, err, "--pg-waiver-reason")
 
+	// Free-text --pg-waiver-reason alone without numeric counts must be rejected.
 	_, err = parseFlags([]string{
 		"--mode=deliver", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
 		"--broker-id=b", "--broker-secret=s", "--message-ids-file=/tmp/ids.txt",
-		"--allow-unevaluated=rotate_token_mix,planned_drain_refuses_new_streams,pg_rows_delivered",
+		"--allow-unevaluated=pg_rows_delivered",
+		"--pg-waiver-reason=x",
+	}, emptyEnv, io.Discard)
+	require.ErrorContains(t, err, "--pg-external-found")
+
+	// planned_drain_refuses_new_streams is now measured and cannot be waived.
+	_, err = parseFlags([]string{
+		"--mode=phase2", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
+		"--allow-unevaluated=planned_drain_refuses_new_streams",
+	}, emptyEnv, io.Discard)
+	require.ErrorContains(t, err, "cannot be waived")
+
+	_, err = parseFlags([]string{
+		"--mode=deliver", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
+		"--broker-id=b", "--broker-secret=s", "--message-ids-file=/tmp/ids.txt",
+		"--allow-unevaluated=rotate_token_mix,pg_rows_delivered",
 		"--pg-waiver-reason=verified via psql",
+		"--pg-external-found=1455",
+		"--pg-external-delivered=1455",
 	}, emptyEnv, io.Discard)
 	require.NoError(t, err)
 
@@ -185,22 +203,39 @@ func TestR2_DecodeStreamIDAndResolveUserID(t *testing.T) {
 	require.ErrorContains(t, err, "401")
 }
 
-// No self/MemStats fallback; unreadable non-drained PID fails the sample.
+// No self/MemStats fallback; unreadable non-drained PID fails the sample;
+// pid(comm) is echoed, mismatched comm is flagged, and --hub-rss-cmd is
+// labelled cmd_attested.
 func TestMemorySampler_NoSelfFallbackAndUnreadablePIDFails(t *testing.T) {
-	assert.Nil(t, makeMemorySampler(nil, "", 0, nil), "must not fall back to driver self RSS")
+	assert.Nil(t, makeMemorySampler(nil, "", 0, nil, nil), "must not fall back to driver self RSS")
 
-	sampler := makeMemorySampler([]int{999999999}, "", 0, nil)
+	sampler := makeMemorySampler([]int{999999999}, "", 0, nil, nil)
 	require.NotNil(t, sampler)
 	_, err := sampler(context.Background())
 	require.Error(t, err, "unreadable PID must fail sample rather than returning partial sum")
 
-	validSampler := makeMemorySampler([]int{os.Getpid()}, "", 0, nil)
+	selfComm := readProcComm(os.Getpid())
+	validSampler := makeMemorySampler([]int{os.Getpid()}, "", 0, []string{selfComm}, nil)
 	require.NotNil(t, validSampler)
 	s, err := validSampler(context.Background())
 	require.NoError(t, err)
 	assert.Greater(t, s.Bytes, int64(0))
 	assert.Equal(t, "proc_hub_pids", s.Source)
 	assert.Equal(t, 1, s.PIDCount)
+	require.Len(t, s.PIDDetails, 1)
+	assert.Equal(t, fmt.Sprintf("%d(%s)", os.Getpid(), selfComm), s.PIDDetails[0], "PIDDetails must echo pid(comm)")
+	assert.Empty(t, s.CommMismatches)
+
+	mismatchSampler := makeMemorySampler([]int{os.Getpid()}, "", 0, []string{"scion"}, nil)
+	sm, err := mismatchSampler(context.Background())
+	require.NoError(t, err)
+	assert.NotEmpty(t, sm.CommMismatches, "non-matching comm must be flagged in CommMismatches")
+
+	cmdSampler := makeMemorySampler(nil, "echo 1048576", 0, nil, nil)
+	sc, err := cmdSampler(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "cmd_attested", sc.Source)
+	assert.Equal(t, int64(1048576), sc.Bytes)
 }
 
 // Two configured hub PIDs, explicitly designated drainedPID exits
@@ -217,7 +252,7 @@ func TestMemorySampler_DrainedPIDExitsCleanly(t *testing.T) {
 	})
 
 	var drainTriggered atomic.Bool
-	sampler := makeMemorySampler([]int{os.Getpid(), childPID}, "", childPID, &drainTriggered)
+	sampler := makeMemorySampler([]int{os.Getpid(), childPID}, "", childPID, nil, &drainTriggered)
 	require.NotNil(t, sampler)
 
 	// Pre-drain: both PIDs readable.
@@ -245,7 +280,7 @@ func TestMemorySampler_DrainedPIDExitsCleanly(t *testing.T) {
 	require.NoError(t, child2.Start())
 	child2PID := child2.Process.Pid
 	var drained2 atomic.Bool
-	sampler2 := makeMemorySampler([]int{os.Getpid(), child2PID}, "", os.Getpid(), &drained2)
+	sampler2 := makeMemorySampler([]int{os.Getpid(), child2PID}, "", os.Getpid(), nil, &drained2)
 	_, err = sampler2(context.Background())
 	require.NoError(t, err)
 	drained2.Store(true)
@@ -325,6 +360,45 @@ func TestFlusherRetried429StillCountedAndPreSendRetry(t *testing.T) {
 	})
 	assert.Equal(t, c19driver.VerdictFail, rep.Verdict)
 	assert.Equal(t, int64(1), rep.Counts.Total429s)
+}
+
+// Exhausting all 3 pre-paste retries on HTTP 503 must increment
+// NotReachedExhaustedStats so stranded rows are attributed in the report.
+func TestFlusherNotReachedExhaustedCounted(t *testing.T) {
+	var deliverCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/deliver") {
+			deliverCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"v":1,"delivery_id":"d1","outcome":"not_reached"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	b, err := conduittest.StartBroker(conduittest.BrokerOptions{
+		HubURL:       srv.URL,
+		BrokerID:     "b-test",
+		BrokerSecret: []byte("01234567890123456789012345678901"),
+		HTTPClient:   srv.Client(),
+	})
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+
+	flusher := newC19BrokerFlusher(map[string]string{"ag-slug": "ag-1"}, 20*time.Millisecond, 0, 0)
+	flusher.SetBroker(b)
+	flusher.enqueue("ag-1", queuedMsg{id: "m-503", text: "hello"}, true)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, _, _ := flusher.WaitForMessages(ctx, []string{"m-503"})
+	assert.Equal(t, http.StatusServiceUnavailable, st)
+	assert.Equal(t, int32(brokerFlushMaxAttempts), deliverCalls.Load())
+	exh, details := flusher.NotReachedExhaustedStats()
+	assert.Equal(t, int64(1), exh, "exhausting 3x 503 must increment FlusherNotReachedExhausted")
+	assert.Len(t, details, 1)
 }
 
 // 512 KiB chunking with "\n\n" join fits inside MaxDeliverText
@@ -607,7 +681,6 @@ func TestCLI_Plumbing_BrokerRPCConcurrency(t *testing.T) {
 		"--baseline-samples=25",
 		"--control-probe-rate=10",
 		"--stalled-tunnel=false",
-		"--allow-unevaluated=planned_drain_refuses_new_streams",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)
 
@@ -646,7 +719,6 @@ func TestCLI_Plumbing_BrokerSession429Detected(t *testing.T) {
 		"--broker-max-concurrent-rpcs=2",
 		"--baseline-samples=25",
 		"--stalled-tunnel=false",
-		"--allow-unevaluated=planned_drain_refuses_new_streams",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)
 
@@ -678,7 +750,6 @@ func TestCLI_Plumbing_ControlProbeDetectsSessionDelay(t *testing.T) {
 		"--baseline-samples=25",
 		"--control-probe-rate=8",
 		"--stalled-tunnel=false",
-		"--allow-unevaluated=planned_drain_refuses_new_streams",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)
 
@@ -720,7 +791,6 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-deadline-tolerance=250ms",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -776,7 +846,6 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-deadline=5s",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -807,7 +876,6 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-deadline=5s",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -1018,7 +1086,6 @@ func TestAcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
 			"--drain-deadline-tolerance=250ms",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
