@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/harnesses"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
@@ -276,6 +277,82 @@ func TestContainerScriptHarness_GetCommand_ResumeNoTaskFlag(t *testing.T) {
 	want := []string{"grok", "--yolo", "-c"}
 	if strings.Join(cmd, " ") != strings.Join(want, " ") {
 		t.Errorf("resume no task_flag: GetCommand=%v want %v", cmd, want)
+	}
+}
+
+func TestContainerScriptHarness_ValidateCommand_Hermes(t *testing.T) {
+	dir := t.TempDir()
+	if err := config.SeedHarnessConfigFromDir(dir, harnesses.FS, "hermes", false); err != nil {
+		t.Fatalf("SeedHarnessConfigFromDir(hermes): %v", err)
+	}
+	hcDir, err := config.LoadHarnessConfigDir(dir)
+	if err != nil {
+		t.Fatalf("LoadHarnessConfigDir(hermes): %v", err)
+	}
+	h, err := NewContainerScriptHarness(dir, hcDir.Config)
+	if err != nil {
+		t.Fatalf("NewContainerScriptHarness(hermes): %v", err)
+	}
+
+	// Bundled hermes config allows taskless fresh start and taskless resume.
+	if err := ValidateCommand(h, "", false, nil); err != nil {
+		t.Errorf("ValidateCommand(hermes, taskless fresh) = %v, want nil", err)
+	}
+	if err := ValidateCommand(h, "", true, nil); err != nil {
+		t.Errorf("ValidateCommand(hermes, taskless resume) = %v, want nil", err)
+	}
+	if err := ValidateEntryCommand(config.HarnessConfigSourceBrokerLocal, hcDir.Config, "", false, nil); err != nil {
+		t.Errorf("ValidateEntryCommand(hermes, taskless fresh) = %v, want nil", err)
+	}
+	if err := ValidateEntryCommand(config.HarnessConfigSourceBrokerLocal, hcDir.Config, "", true, nil); err != nil {
+		t.Errorf("ValidateEntryCommand(hermes, taskless resume) = %v, want nil", err)
+	}
+
+	// Bundled hermes config refuses tasked fresh start and resume-with-prompt.
+	if err := ValidateCommand(h, "fix the bug", false, nil); !errors.Is(err, ErrHermesTaskStartUnsupported) {
+		t.Errorf("ValidateCommand(hermes, tasked fresh) = %v, want ErrHermesTaskStartUnsupported", err)
+	}
+	if err := ValidateCommand(h, "continue fixing", true, nil); !errors.Is(err, ErrHermesResumeWithTaskUnsupported) {
+		t.Errorf("ValidateCommand(hermes, tasked resume) = %v, want ErrHermesResumeWithTaskUnsupported", err)
+	}
+	if err := ValidateEntryCommand(config.HarnessConfigSourceBrokerLocal, hcDir.Config, "fix the bug", false, nil); !errors.Is(err, ErrHermesTaskStartUnsupported) {
+		t.Errorf("ValidateEntryCommand(hermes, tasked fresh) = %v, want ErrHermesTaskStartUnsupported", err)
+	}
+	if err := ValidateEntryCommand(config.HarnessConfigSourceBrokerLocal, hcDir.Config, "continue fixing", true, nil); !errors.Is(err, ErrHermesResumeWithTaskUnsupported) {
+		t.Errorf("ValidateEntryCommand(hermes, tasked resume) = %v, want ErrHermesResumeWithTaskUnsupported", err)
+	}
+
+	// Custom hermes config that declares task_flag permits tasked starts/resumes.
+	customEntry := hcDir.Config
+	customCmd := *hcDir.Config.Command
+	customCmd.TaskFlag = "--prompt"
+	customEntry.Command = &customCmd
+	hCustom, err := NewContainerScriptHarness(dir, customEntry)
+	if err != nil {
+		t.Fatalf("NewContainerScriptHarness(hermes custom): %v", err)
+	}
+	if err := ValidateCommand(hCustom, "fix the bug", false, nil); err != nil {
+		t.Errorf("ValidateCommand(hermes with task_flag, fresh) = %v, want nil", err)
+	}
+	if err := ValidateCommand(hCustom, "continue fixing", true, nil); err != nil {
+		t.Errorf("ValidateCommand(hermes with task_flag, resume) = %v, want nil", err)
+	}
+	if err := ValidateEntryCommand(config.HarnessConfigSourceBrokerLocal, customEntry, "fix the bug", false, nil); err != nil {
+		t.Errorf("ValidateEntryCommand(hermes with task_flag, fresh) = %v, want nil", err)
+	}
+
+	// Other container-script harnesses without task_flag (e.g. claude) are unaffected.
+	claudeEntry := hcDir.Config
+	claudeEntry.Harness = "claude"
+	hClaude, err := NewContainerScriptHarness(dir, claudeEntry)
+	if err != nil {
+		t.Fatalf("NewContainerScriptHarness(claude): %v", err)
+	}
+	if err := ValidateCommand(hClaude, "fix the bug", false, nil); err != nil {
+		t.Errorf("ValidateCommand(claude, tasked fresh) = %v, want nil", err)
+	}
+	if err := ValidateEntryCommand(config.HarnessConfigSourceBrokerLocal, claudeEntry, "fix the bug", true, nil); err != nil {
+		t.Errorf("ValidateEntryCommand(claude, tasked resume) = %v, want nil", err)
 	}
 }
 

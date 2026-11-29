@@ -31,6 +31,10 @@ func genericCommandErrorFrom(err error) (string, bool) {
 		return harness.ErrGenericShellResumeUnsupported.Error(), true
 	case errors.Is(err, harness.ErrGenericShellCommandMissingScript):
 		return harness.ErrGenericShellCommandMissingScript.Error(), true
+	case errors.Is(err, harness.ErrHermesTaskStartUnsupported):
+		return harness.ErrHermesTaskStartUnsupported.Error(), true
+	case errors.Is(err, harness.ErrHermesResumeWithTaskUnsupported):
+		return harness.ErrHermesResumeWithTaskUnsupported.Error(), true
 	default:
 		return "", false
 	}

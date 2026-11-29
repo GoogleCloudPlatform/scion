@@ -214,6 +214,8 @@ func TestGenericHarnessEmptyCommand_BrokerRefusesWith400(t *testing.T) {
 			{"empty generic command", harness.ErrEmptyGenericCommand, wantMsg},
 			{"shell-form resume unsupported", harness.ErrGenericShellResumeUnsupported, harness.ErrGenericShellResumeUnsupported.Error()},
 			{"shell-form missing script", harness.ErrGenericShellCommandMissingScript, harness.ErrGenericShellCommandMissingScript.Error()},
+			{"hermes tasked start unsupported", harness.ErrHermesTaskStartUnsupported, harness.ErrHermesTaskStartUnsupported.Error()},
+			{"hermes tasked resume unsupported", harness.ErrHermesResumeWithTaskUnsupported, harness.ErrHermesResumeWithTaskUnsupported.Error()},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

@@ -257,6 +257,43 @@ func WakeResumeInstruction(prior *api.PriorStatus) string {
 	return "Resumed session after suspension to handle the message above. " + clause + ". Respond to the message first, then check for other pending work."
 }
 
+// ErrHermesTaskStartUnsupported is returned when starting the Hermes harness
+// with an initial task/prompt and no command.task_flag configured.
+// hermes-agent 0.19.0's `hermes chat` has no interactive initial-prompt CLI
+// flag or positional prompt argument (-q/--query is single-query
+// non-interactive), so passing a task on argv would exit 2 with
+// `unrecognized arguments`.
+var ErrHermesTaskStartUnsupported = errors.New(
+	"hermes harness does not support starting with an initial task (hermes chat 0.19.0 has no interactive prompt CLI flag); start without a task and send the prompt with 'scion message'",
+)
+
+// ErrHermesResumeWithTaskUnsupported is returned when resuming the Hermes
+// harness with a prompt and no command.task_flag configured.
+// hermes-agent 0.19.0's `hermes chat -c` treats a trailing positional token
+// as a session name (or exits 2 after --model) rather than a prompt.
+var ErrHermesResumeWithTaskUnsupported = errors.New(
+	"hermes harness does not support resuming with a prompt (hermes chat 0.19.0 has no interactive prompt CLI flag); resume without a prompt and send follow-up instructions with 'scion message'",
+)
+
+// validateContainerScriptCommand validates start/resume inputs for a
+// container-script harness config entry before container creation.
+func validateContainerScriptCommand(entry config.HarnessConfigEntry, task string, resume bool) error {
+	if task == "" {
+		return nil
+	}
+	if entry.Harness == "hermes" && (entry.Command == nil || strings.TrimSpace(entry.Command.TaskFlag) == "") {
+		if resume {
+			return ErrHermesResumeWithTaskUnsupported
+		}
+		return ErrHermesTaskStartUnsupported
+	}
+	return nil
+}
+
+func (c *ContainerScriptHarness) validateCommand(task string, resume bool, _ []string) error {
+	return validateContainerScriptCommand(c.entry, task, resume)
+}
+
 func (c *ContainerScriptHarness) supportsModelFlag() bool {
 	return true
 }
