@@ -49,6 +49,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker/harvest"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/templatecache"
@@ -582,6 +583,13 @@ type Server struct {
 	saDiscoveryOnce      sync.Once
 	saDiscoveryClients   map[string]kubernetes.Interface
 	saDiscoveryClientsMu sync.Mutex
+
+	// harvestEngine performs bounded pre_delete and pre_reset trajectory +
+	// usage harvests (Tokenomics P6.1; post_exit deferred to a follow-up).
+	// When nil, harvest seams lazily construct a default engine if any
+	// HubConnection is configured.
+	harvestEngineMu sync.RWMutex
+	harvestEngine   *harvest.Engine
 	// newDiscoveryClient, when set, replaces the Kubernetes client builder
 	// of saDiscoveryClientset (kubeconfig path, context, timeout). Tests
 	// use it.

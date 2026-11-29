@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/brokercredentials"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/templatecache"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
@@ -76,6 +77,11 @@ type HubConnection struct {
 	// IsColocated indicates this connection is to a co-located hub running in
 	// the same process.
 	IsColocated bool
+
+	// VerifiedHubID caches the Hub's verified hub_id (from ColocatedHubID or
+	// GET <HubEndpoint>/healthz) for usage outbox draining. Guarded by hc.mu;
+	// cleared on reinitialize so endpoint/credential changes re-verify.
+	VerifiedHubID string
 
 	// LocalStorage is the co-located Hub's storage backend when it is backed by
 	// the local filesystem. When set, the broker resolves resources by reading
@@ -637,6 +643,7 @@ func (hc *HubConnection) reinitialize(ctx context.Context, server *Server, creds
 	}
 	hc.mu.Lock()
 	hc.HubClient = client
+	hc.VerifiedHubID = ""
 	if hydrator != nil {
 		hc.Hydrator = hydrator
 	}
@@ -793,4 +800,38 @@ func (s *Server) newHeartbeatService(client hubclient.RuntimeBrokerService, brok
 	hb.SetVersion(s.version)
 	hb.SetDefaultRuntime(rt)
 	return hb
+}
+
+// resolveVerifiedHubID returns this connection's verified hub_id (using
+// colocatedHubID for a co-located connection, otherwise querying the Hub's
+// public GET <HubEndpoint>/healthz endpoint and caching the result).
+func (hc *HubConnection) resolveVerifiedHubID(ctx context.Context, colocatedHubID string) string {
+	if hc == nil {
+		return ""
+	}
+	hc.mu.RLock()
+	cached := hc.VerifiedHubID
+	isColocated := hc.IsColocated
+	endpoint := hc.HubEndpoint
+	hc.mu.RUnlock()
+	if cached != "" {
+		return cached
+	}
+	if isColocated && colocatedHubID != "" {
+		hc.mu.Lock()
+		hc.VerifiedHubID = colocatedHubID
+		hc.mu.Unlock()
+		return colocatedHubID
+	}
+	if endpoint == "" {
+		return ""
+	}
+	id, err := telemetry.NewHealthzHubIDResolver(endpoint, nil)(ctx)
+	if err != nil || id == "" {
+		return ""
+	}
+	hc.mu.Lock()
+	hc.VerifiedHubID = id
+	hc.mu.Unlock()
+	return id
 }

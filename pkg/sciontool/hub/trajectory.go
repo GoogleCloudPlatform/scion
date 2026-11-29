@@ -390,8 +390,38 @@ func (u *TrajectoryUploader) Probe(ctx context.Context, seg shipper.Segment) (sh
 		return mapTrajectoryShipError(err)
 	}
 	return shipper.ShipResult{
+		Outcome:      shipper.OutcomeCommitted,
+		SegmentID:    prepResp.SegmentID,
+		PrepareState: prepResp.State,
+	}, nil
+}
+
+// Commit implements shipper.Committer by invoking segments:commit for an
+// already-prepared segment ID without re-uploading payload bytes.
+func (u *TrajectoryUploader) Commit(ctx context.Context, segmentID string) (shipper.ShipResult, error) {
+	if u == nil || u.newClient == nil {
+		return shipper.ShipResult{Outcome: shipper.OutcomeRetryable, Message: "hub client provider not configured"},
+			errors.New("trajectory uploader: hub client provider not configured")
+	}
+	client := u.newClient()
+	if client == nil || !client.IsConfigured() {
+		return shipper.ShipResult{Outcome: shipper.OutcomeRetryable, Message: "hub client not configured"},
+			errors.New("trajectory uploader: hub client not configured")
+	}
+	commitResp, err := client.CommitTrajectorySegment(ctx, segmentID)
+	if err != nil {
+		return mapTrajectoryShipError(err)
+	}
+	if commitResp.State != "" && commitResp.State != telemetrycontract.TrajectorySegmentStateCommitted {
+		err := fmt.Errorf("trajectory commit returned unexpected state %q", commitResp.State)
+		return shipper.ShipResult{
+			Outcome: shipper.OutcomeRetryable,
+			Message: err.Error(),
+		}, err
+	}
+	return shipper.ShipResult{
 		Outcome:   shipper.OutcomeCommitted,
-		SegmentID: prepResp.SegmentID,
+		SegmentID: commitResp.SegmentID,
 	}, nil
 }
 
@@ -489,72 +519,5 @@ func mapTrajectoryShipError(err error) (shipper.ShipResult, error) {
 			Message: err.Error(),
 		}, err
 	}
-
-	msg := httpErr.Code
-	if msg == "" {
-		msg = httpErr.Message
-	}
-	if msg == "" {
-		msg = httpErr.Error()
-	}
-
-	switch httpErr.StatusCode {
-	case http.StatusNotFound:
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeCaptureUnavailable,
-			Message: msg,
-		}, nil
-
-	case http.StatusConflict:
-		// Both segment_conflict (prepare/commit identity conflict) and
-		// segment_object_conflict (corrupt/mismatched immutable object at
-		// ObjectPath) are terminal conflicts: bump generation and record error.
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeConflict,
-			Message: msg,
-		}, err
-
-	case http.StatusBadRequest:
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeRejected,
-			Message: msg,
-		}, err
-
-	case http.StatusRequestEntityTooLarge:
-		if httpErr.Code == telemetrycontract.TrajectoryErrRunCapExceeded {
-			return shipper.ShipResult{
-				Outcome: shipper.OutcomeRunCapExceeded,
-				Message: msg,
-			}, nil
-		}
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeRejected,
-			Message: msg,
-		}, err
-
-	case http.StatusForbidden:
-		if httpErr.Code == telemetrycontract.TrajectoryErrCaptureDisabled ||
-			httpErr.Code == telemetrycontract.TrajectoryErrCaptureMetadataOnly {
-			return shipper.ShipResult{
-				Outcome: shipper.OutcomePolicyRefused,
-				Message: httpErr.Code,
-			}, nil
-		}
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeRetryable,
-			Message: msg,
-		}, err
-
-	case http.StatusGone, http.StatusUnprocessableEntity:
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeRetryable,
-			Message: msg,
-		}, err
-
-	default:
-		return shipper.ShipResult{
-			Outcome: shipper.OutcomeRetryable,
-			Message: msg,
-		}, err
-	}
+	return shipper.MapHTTPStatusToShipResult(httpErr.StatusCode, httpErr.Code, httpErr.Message, err)
 }

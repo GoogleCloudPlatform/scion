@@ -2204,6 +2204,9 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		if req.Reprovision {
 			opts.ResetHome = req.ResetHome
 			opts.ResetHomeID = req.ResetHomeID
+			if req.ResetHome {
+				s.runPreResetHarvest(ctx, r, sc.Manager, sc.RuntimeType, req, opts)
+			}
 			cfg, err = sc.Manager.Reprovision(ctx, opts)
 			if err != nil && errors.Is(err, agent.ErrHomeResetApplied) {
 				homeReset.markApplied()
@@ -3740,6 +3743,23 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 		}
 	}
 
+	// Tokenomics P6.1 pre_delete harvest: runs before ownership transitions
+	// and file removal whenever files will be deleted (including purgeRetained)
+	// and at soft-delete time — skipped for localOnly deletes (where a moved
+	// agent's shared NFS home is now owned by another broker).
+	//
+	// Bounded by the delete's notAfter fence (if set), and the fence is
+	// rechecked immediately after harvest before beginOwnedDelete/DeleteTarget
+	// so a slow harvest never pushes file deletion past the Hub's deadline.
+	// [P6.2 hook]: returns *harvest.Report for future custody-hold checks; in
+	// P6.1 the delete proceeds unless the fence has expired.
+	if (filesToDelete || softDelete || (deleteFiles && projectPath == "" && deleteHubProjectID != "")) && !filesOfOtherRun && !localOnly {
+		_ = s.runPreDeleteHarvest(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
+		if s.refuseStaleDelete(w, fence, "harvested", id, projectID, runID) {
+			return
+		}
+	}
+
 	// Move what this delete acts on to deleting before anything is removed:
 	// a delete fenced to a run never transitions the record, another run,
 	// or the slug while another run is live, nor when the files are another
@@ -3755,6 +3775,7 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	s.agentLifecycleLog.Debug("Agent delete: resolved target",
 		"agent_id", id, "project_id", agentProjectID, "run_id", runID,
 		"container_id", target.containerID, "target_run_id", target.runID)
+
 	// The request's project ID is the Hub project ID the agent was started
 	// with (opts.HubProjectID); file deletion resolves the agent's state
 	// directory with it, as lookup does. Without one, nothing changes.
@@ -9536,6 +9557,7 @@ type deleteTarget struct {
 	containerID string // empty for a file-only (never started / container gone) agent
 	runID       string // the entry's scion.run_id label; empty for legacy or file-only entries
 	agentID     string // the entry's agent_id label; empty for file-only or unlabelled entries
+	harness     string // resolved harness/harness_config hint from runtime entry, if present
 	projectPath string
 	projectID   string
 }
@@ -9784,8 +9806,12 @@ func (s *Server) resolveDeleteTarget(ctx context.Context, id, projectID, runID, 
 			containerID: scionrt.AgentOperationID(m.entry),
 			runID:       m.entry.RunID,
 			agentID:     m.entry.Labels[api.LabelAgentID],
+			harness:     m.entry.Harness,
 			projectPath: m.entry.ProjectPath,
 			projectID:   m.entry.ProjectID,
+		}
+		if t.harness == "" {
+			t.harness = m.entry.HarnessConfig
 		}
 		if t.projectID == "" {
 			t.projectID = m.entry.Project
