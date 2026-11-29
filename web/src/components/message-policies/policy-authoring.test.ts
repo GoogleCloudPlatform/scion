@@ -1219,6 +1219,8 @@ describe('CAP real-response-shape wiring (GET list + GET single, MOCK/component)
         expect.anything()
       );
     });
+    // Wait for GET single JSON parsing & state hydration to settle before opening edit form.
+    await new Promise((r) => setTimeout(r, 10));
     await list.updateComplete;
 
     // Now opening edit on the authored chain shows the read-only unavailable state (enabled: false).
