@@ -1151,7 +1151,9 @@ describe('Project GitHub page shell (M1.5)', () => {
       expect(connTab.hasAttribute('active'), tc.name).toBe(true);
     }
 
-    // Plain primary click calls preventDefault and switches to the automation tab.
+    // Reset URL after HappyDOM's native anchor navigation during un-prevented modified clicks,
+    // then verify plain primary click calls preventDefault, switches tabs, and syncs ?tab=automation.
+    window.history.replaceState({}, '', '/projects/proj-gh-1/github?tab=connection');
     const plainClick = new MouseEvent('click', {
       bubbles: true,
       composed: true,
@@ -1164,6 +1166,7 @@ describe('Project GitHub page shell (M1.5)', () => {
     expect(plainClick.defaultPrevented).toBe(true);
     const autoTab = el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')!;
     expect(autoTab.hasAttribute('active')).toBe(true);
+    expect(window.location.search).toBe('?tab=automation');
   });
 
   it('renders the Connection tab with both §3.5 paths for a non-admin project reader on an unassociated project with no admin API calls', async () => {

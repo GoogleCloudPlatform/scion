@@ -481,7 +481,7 @@ export class ScionPageProjectGithub extends LitElement {
     if (!this.githubInfo || !isProjectGitHubConnected(this.githubInfo)) return;
     if (this.getTabs().some((t) => t.id === 'automation')) {
       e.preventDefault();
-      this.activeTab = 'automation';
+      this.selectTab('automation');
     }
   }
 
