@@ -1773,6 +1773,16 @@ type AgentStatusUpdate struct {
 	// (ptone/scion#7855); nil when there is none. It sets
 	// last_live_process_at, and last_live_work_at when SuppressStall is set.
 	LiveWork *LiveWork `json:"liveWork,omitempty"`
+	// BackgroundWork is Tier 3 low-CPU background work reported on the
+	// container's heartbeat (ptone/scion#9751). Carried separately from
+	// LiveWork so older Hubs that lack runtime-tiered caps drop it as an
+	// unknown JSON field. Subject to BackgroundLivenessCaps; never sets
+	// last_live_work_at or un-stalls.
+	BackgroundWork *LiveWork `json:"backgroundWork,omitempty"`
+	// BackgroundLivenessCaps supplies the Hub's effective runtime-tiered
+	// extension caps for BackgroundWork (ptone/scion#9751). Nil falls back
+	// to the compiled defaults. Internal to the hub — json:"-".
+	BackgroundLivenessCaps *BackgroundLivenessCaps `json:"-"`
 
 	// Limits tracking (reported by sciontool)
 	CurrentTurns      *int   `json:"currentTurns,omitempty"`

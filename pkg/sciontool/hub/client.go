@@ -159,6 +159,10 @@ type StatusUpdate struct {
 	// LiveWork is the live work the heartbeat reports (ptone/scion#7855);
 	// nil when there is none, and the field is then omitted.
 	LiveWork *liveness.LiveWork `json:"liveWork,omitempty"`
+	// BackgroundWork is Tier 3 low-CPU background work (ptone/scion#9751).
+	// Carried in its own field (with LiveWork omitted) so older Hubs that do
+	// not enforce runtime-tiered caps ignore it as an unknown JSON field.
+	BackgroundWork *liveness.LiveWork `json:"backgroundWork,omitempty"`
 
 	// Limits tracking
 	CurrentTurns      *int   `json:"currentTurns,omitempty"`
@@ -506,12 +510,17 @@ func (c *Client) Heartbeat(ctx context.Context) error {
 	return c.heartbeat(ctx, nil)
 }
 
-// heartbeat sends a heartbeat carrying liveWork (nil for none).
+// heartbeat sends a heartbeat carrying liveWork (nil for none). Tier 3
+// KindBackground is placed in BackgroundWork with LiveWork left nil so older
+// Hubs that cannot enforce runtime-tiered caps drop it (ptone/scion#9751).
 func (c *Client) heartbeat(ctx context.Context, liveWork *liveness.LiveWork) error {
-	res, err := c.updateStatus(ctx, StatusUpdate{
-		Heartbeat: true,
-		LiveWork:  liveWork,
-	})
+	su := StatusUpdate{Heartbeat: true}
+	if liveWork != nil && liveWork.Kind == liveness.KindBackground {
+		su.BackgroundWork = liveWork
+	} else {
+		su.LiveWork = liveWork
+	}
+	res, err := c.updateStatus(ctx, su)
 	if c != nil && c.IsConfigured() {
 		c.recordHeartbeat(res, err)
 	}
