@@ -173,7 +173,7 @@ func runProjectGitHubReposAdd(ctx context.Context, projects hubclient.ProjectSer
 	if isJSONOutput() {
 		return outputJSON(updated)
 	}
-	_, _ = fmt.Fprintf(out, "Added %s to extra read-only repositories.\n\n", stripControlChars(strings.Join(cleaned, ", ")))
+	_, _ = fmt.Fprintf(out, "Added %s to extra read-only repositories.\n\n", singleLine(strings.Join(cleaned, ", ")))
 	return renderProjectGitHubExtraReposTable(out, updated)
 }
 
@@ -228,13 +228,13 @@ func runProjectGitHubReposRemove(ctx context.Context, projects hubclient.Project
 	if isJSONOutput() {
 		return outputJSON(updated)
 	}
-	_, _ = fmt.Fprintf(out, "Removed %s from extra read-only repositories.\n\n", stripControlChars(strings.Join(cleaned, ", ")))
+	_, _ = fmt.Fprintf(out, "Removed %s from extra read-only repositories.\n\n", singleLine(strings.Join(cleaned, ", ")))
 	return renderProjectGitHubExtraReposTable(out, updated)
 }
 
 func renderProjectGitHubExtraReposTable(out io.Writer, extra *hubclient.ProjectGitHubExtraRepos) error {
 	_, _ = fmt.Fprintf(out, "Extra Read-Only Repositories (%d of %d, policy: %s)\n",
-		len(extra.Repos), extra.Max, stripControlChars(extra.Policy))
+		len(extra.Repos), extra.Max, singleLine(extra.Policy))
 	if len(extra.Repos) == 0 {
 		_, _ = fmt.Fprintln(out, "No extra read-only repositories configured.")
 		return nil
@@ -248,14 +248,14 @@ func renderProjectGitHubExtraReposTable(out io.Writer, extra *hubclient.ProjectG
 		}
 		if entry.AddedBy != "" {
 			if added != "-" {
-				added = stripControlChars(entry.AddedBy) + " · " + added
+				added = singleLine(entry.AddedBy) + " · " + added
 			} else {
-				added = stripControlChars(entry.AddedBy)
+				added = singleLine(entry.AddedBy)
 			}
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n",
-			stripControlChars(entry.Repo),
-			stripControlChars(entry.Status),
+			singleLine(entry.Repo),
+			singleLine(entry.Status),
 			added,
 		)
 	}
