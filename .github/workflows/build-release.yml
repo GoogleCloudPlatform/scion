@@ -642,8 +642,9 @@ jobs:
   # "homebrew" environment, but a reusable workflow sees an environment
   # secret only when its caller passes that secret, at every level of
   # nesting. So this call passes it by name (the environment's value takes
-  # precedence over the passed one), and so does every caller of this
-  # workflow on the preview path (build-preview-weekly.yml). Without it the
+  # precedence over the passed one), and so must any caller of this
+  # workflow on the preview path (today none: weekly previews start this
+  # workflow from the tag push, see build-preview-weekly.yml). Without it the
   # secret resolves to an empty string and the gate job fails. Passing it by
   # name, not with `secrets: inherit`, keeps every other secret out of the
   # called workflow.

@@ -474,10 +474,33 @@ times are for Pacific standard time; when daylight saving starts in March, rever
 6. Verifies `pkg/version.DowngradeFloor` at the chosen commit is not dated after the current UTC
    date ([Downgrade floor guard](#downgrade-floor-guard)).
 7. Pushes the fast-forward of `release/vX.Y` and the new tag in one atomic push (a plain push,
-   which the remote rejects unless the branch update is a fast-forward).
-8. Calls `build-release.yml` with the tag, because tags pushed with `GITHUB_TOKEN` do not start
-   other workflows. The build publishes the pre-release, moves the `preview` branch and updates
-   `LATEST.json`.
+   which the remote rejects unless the branch update is a fast-forward), over SSH with the
+   `RELEASE_DEPLOY_KEY` deploy key ([The deploy key](#the-deploy-key)).
+8. The tag push starts `build-release.yml` through its `push: tags` trigger (a tag pushed with a
+   deploy key starts workflows; one pushed with `GITHUB_TOKEN` would not). The build publishes the
+   pre-release, moves the `preview` branch, updates `LATEST.json` and publishes to Homebrew.
+
+#### The deploy key
+
+`GITHUB_TOKEN` cannot be granted the `workflows` permission, and GitHub refuses a push with it
+when the branch update brings in changes under `.github/workflows/` (since the 2026-11-27 run;
+the 2026-11-20 run with similar changes was accepted). A deploy key with write access is not
+subject to that check, so the job pushes with one. It is scoped to this repository and is not tied
+to a person. A repository admin sets it up once:
+
+1. Generate a key pair locally: `ssh-keygen -t ed25519 -N '' -C 'scion weekly preview push' -f
+   scion-release-key`.
+2. Settings > Deploy keys > Add deploy key: paste `scion-release-key.pub` and tick **Allow write
+   access**. (If the button is missing, the organization disables deploy keys.)
+3. Settings > Environments > New environment `release`, with deployment branches **selected only:
+   `main`**, before adding the secret. Add the environment secret `RELEASE_DEPLOY_KEY` with the
+   contents of `scion-release-key`, never as a repository secret. Then delete both local files.
+
+The key can push any branch or tag that rulesets allow: the `main` ruleset (pull request
+required) still applies, because deploy keys do not bypass rulesets unless added as bypass actors.
+If a tag ruleset limits who can create `v*` tags, add the deploy key as a bypass actor for it.
+Rotate the key by adding a new one, replacing the secret, then deleting the old key. Without the
+secret the workflow fails in its first step.
 
 ### Homebrew publishing
 
@@ -525,8 +548,8 @@ repository secret; the three jobs of `publish-homebrew.yml` run in that environm
 admin creates the environment once (Settings > Environments) and configures it so that a run from
 an edited branch cannot read the secret:
 
-- **Deployment branches and tags:** selected only, with the branch `main` (scheduled weekly runs and
-  manual reruns) and the tag pattern `v*-preview.*` (tag-push builds).
+- **Deployment branches and tags:** selected only, with the branch `main` (manual reruns) and
+  the tag pattern `v*-preview.*` (tag-push builds, including weekly previews).
 - **Tags:** limit who can create `v*` tags with a tag ruleset, because a pushed preview tag can
   reach the environment.
 - **Order:** add these rules before adding the secret. A run that references an environment that
@@ -535,11 +558,11 @@ an edited branch cannot read the secret:
   `HOMEBREW_SCION_TOKEN` repository secret would bypass the branch and tag rules. Never add it at
   repository level.
 - **Callers pass the secret:** a reusable workflow sees an environment secret only when its caller
-  passes that secret, at every level of nesting. `build-preview-weekly.yml` calls
-  `build-release.yml` and `build-release.yml` calls `publish-homebrew.yml`, both passing
-  `HOMEBREW_SCION_TOKEN` by name (declared under `on.workflow_call.secrets`; the environment's
-  value takes precedence; `publish-homebrew.yml` marks it required). A new caller on the preview
-  path must pass it too. A direct caller of `publish-homebrew.yml` that omits it fails before any
+  passes that secret, at every level of nesting. `build-release.yml` calls `publish-homebrew.yml`,
+  passing `HOMEBREW_SCION_TOKEN` by name (declared under `on.workflow_call.secrets`; the
+  environment's value takes precedence; `publish-homebrew.yml` marks it required). Weekly previews
+  start `build-release.yml` from the tag push, so there is no caller above it today. A new caller
+  on the preview path must pass it too. A direct caller of `publish-homebrew.yml` that omits it fails before any
   job starts. A caller higher up the chain that omits it passes an empty value, and the gate job
   fails. Pass it by name rather than with `secrets: inherit`, which the GitHub Actions scan flags.
   A manual run of `publish-homebrew.yml` from `main` is not nested, so it always sees the secret.
