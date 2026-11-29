@@ -1248,3 +1248,65 @@ func TestPreResetHarvest_UnresolvedProjectPathDoesNotHarvestOtherAgentHome(t *te
 	assertVictimHomeUntouched(t, "global victim", gStatePath, gStagingPath, gStateBytes, gStateMtime, gStagingBytes)
 	assertVictimHomeUntouched(t, "cwd victim", cStatePath, cStagingPath, cStateBytes, cStateMtime, cStagingBytes)
 }
+
+// TestHarvest_LinkedProjectWithDifferingLocalProjectIDRuns defeats FV-R1:
+// linked git projects may legitimately have a local .scion/project-id that
+// differs from the Hub project ID. When an explicit projectPath is provided,
+// pre_delete and pre_reset harvests must still resolve the home and complete.
+func TestHarvest_LinkedProjectWithDifferingLocalProjectIDRuns(t *testing.T) {
+	const slug = "ag-linked-diff-id"
+	hubProjID := api.NewUUID()
+	localProjID := api.NewUUID()
+	agentUUID := api.NewUUID()
+
+	projDir, _, _, sessPath := setupHarvestTestAgentHome(t, slug, hubProjID)
+	// Overwrite local .scion/project-id with a distinct local UUID (as kept on
+	// first link for linked git projects).
+	if err := os.WriteFile(filepath.Join(projDir, "project-id"), []byte(localProjID+"\n"), 0o600); err != nil {
+		t.Fatalf("write differing local project-id: %v", err)
+	}
+
+	fakeHub := &seamFakeHub{}
+	rt := scionrt.NewDockerRuntime()
+	mgr := agent.NewManager(rt)
+	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+	// 1. pre_delete harvest completes despite differing local project-id.
+	dt := &deleteTarget{
+		mgr:         mgr,
+		name:        slug,
+		runID:       "run-linked-1",
+		agentID:     agentUUID,
+		projectPath: projDir,
+		projectID:   hubProjID,
+	}
+	rep := srv.runPreDeleteHarvest(context.Background(), nil, deleteFence{}, dt, agentUUID, hubProjID, "run-linked-1", projDir)
+	if rep == nil || rep.Outcome != harvest.OutcomeComplete || rep.SegmentsCommitted != 1 {
+		t.Fatalf("pre_delete on linked project with differing local project-id failed: %+v", rep)
+	}
+
+	// 2. Append another line and verify pre_reset harvest also completes.
+	f, err := os.OpenFile(sessPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open sessPath: %v", err)
+	}
+	if _, err := f.WriteString("{\"msg\":\"linked-pre-reset\"}\n"); err != nil {
+		_ = f.Close()
+		t.Fatalf("append sessPath: %v", err)
+	}
+	_ = f.Close()
+
+	resetRep := srv.runPreResetHarvest(context.Background(), nil, mgr, "docker", CreateAgentRequest{
+		ID:        agentUUID,
+		Slug:      slug,
+		ProjectID: hubProjID,
+	}, api.StartOptions{
+		Name:        slug,
+		RunID:       "run-linked-1",
+		ProjectPath: projDir,
+	})
+	if resetRep == nil || resetRep.Outcome != harvest.OutcomeComplete || resetRep.SegmentsCommitted != 1 {
+		t.Fatalf("pre_reset on linked project with differing local project-id failed: %+v", resetRep)
+	}
+}

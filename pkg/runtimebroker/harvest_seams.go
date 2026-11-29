@@ -194,11 +194,6 @@ func (s *Server) resolveHarvestTarget(
 	if strings.TrimSpace(projectPath) == "" && strings.TrimSpace(projectID) != "" {
 		return target
 	}
-	if strings.TrimSpace(projectPath) != "" && strings.TrimSpace(projectID) != "" {
-		if diskProjectID := readProjectIDMarker(projectPath); diskProjectID != "" && diskProjectID != projectID {
-			return target
-		}
-	}
 
 	dirs, err := agent.ResolveMoveBundleDirsForRuntime(ctx, agent.MoveBundleRuntimeInput{
 		RuntimeName: runtimeName,
@@ -218,16 +213,6 @@ func (s *Server) resolveHarvestTarget(
 	}
 
 	return target
-}
-
-// readProjectIDMarker reads <projectPath>/project-id if present and returns
-// its trimmed value, or "" if absent or unreadable.
-func readProjectIDMarker(projectPath string) string {
-	data, err := os.ReadFile(filepath.Join(projectPath, "project-id"))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
 }
 
 // readHarnessFromAgentDir reads the canonical harness type (e.g. "claude") from
