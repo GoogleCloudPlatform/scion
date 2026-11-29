@@ -342,6 +342,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 				"recipient_id": sibling.ID,
 				"msg":          "hello sibling",
 				"type":         messages.TypeInstruction,
+				"channel":      "native",
 				"thread_id":    "dm:" + f.sender.ID + ":" + f.sender.ID,
 				"metadata":     map[string]string{"self": "true", "recipient_id": f.sender.ID},
 			},
