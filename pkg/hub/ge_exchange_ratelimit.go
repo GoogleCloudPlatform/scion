@@ -51,13 +51,22 @@ const (
 	// geExchangeLimiterMaxEntries is the maximum number of tracked client
 	// keys. Under high key cardinality, this bounds memory to O(maxEntries).
 	// When full, bounded clock probes evict only refilled or stale entries;
-	// if none qualify, new keys share a bounded overflow bucket so active
-	// throttled entries are preserved without locking out new callers.
+	// if none qualify, new keys share a bounded overflow bucket rather than
+	// failing closed or passing unlimited.
 	geExchangeLimiterMaxEntries = 10000
 
 	// geExchangeEvictProbes bounds the number of LRU-tail entries inspected
 	// per insertion when at capacity so Allow stays O(1).
 	geExchangeEvictProbes = 8
+
+	// geExchangeOverflowRateMultiplier and geExchangeOverflowBurstMultiplier
+	// size the shared overflow bucket relative to the per-key budget when
+	// overflowRate/overflowBurst are not explicitly set (matching the ~25x
+	// rate / 10x burst ratio used in pkg/hub/trigger/ratelimit.go) so new or
+	// evicted callers share a bounded hub-wide overflow budget rather than
+	// competing for a single client's budget.
+	geExchangeOverflowRateMultiplier  = 25.0
+	geExchangeOverflowBurstMultiplier = 10
 
 	// geExchangeLimiterMaxAge is the maximum age of a limiter entry before
 	// it is eligible for cleanup. Entries older than this are evicted even
@@ -144,8 +153,8 @@ func newGEExchangeRateLimiter() *geExchangeRateLimiter {
 // IPv6 addresses are grouped by /64; IPv4 and IPv4-mapped IPv6 addresses
 // use their canonical IPv4 string. When the limiter is at capacity
 // (maxEntries), bounded clock probes evict only refilled or stale entries;
-// if none qualify, new keys are charged against a shared overflow bucket so
-// active throttled entries are preserved while memory stays bounded.
+// if none qualify, new keys share a bounded overflow bucket rather than
+// failing closed or passing unlimited while memory stays bounded.
 func (l *geExchangeRateLimiter) Allow(clientIP string) (bool, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -243,11 +252,11 @@ func (l *geExchangeRateLimiter) isRefilledLocked(b *geExchangeBucket, now time.T
 func (l *geExchangeRateLimiter) allowOverflowLocked(now time.Time) (bool, int) {
 	rate := l.overflowRate
 	if rate <= 0 {
-		rate = l.rate
+		rate = l.rate * geExchangeOverflowRateMultiplier
 	}
 	burst := l.overflowBurst
 	if burst <= 0 {
-		burst = l.burst
+		burst = l.burst * geExchangeOverflowBurstMultiplier
 	}
 	if burst < 1 {
 		return false, 1

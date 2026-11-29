@@ -534,6 +534,45 @@ func TestGEExchange_RateLimit_FullTableOverflowBoundsRoundRobinAndFlood(t *testi
 	}
 }
 
+func TestGEExchange_RateLimit_DefaultOverflowMultiplier(t *testing.T) {
+	now := time.Now()
+	limiter := newGEExchangeRateLimiter()
+	limiter.maxEntries = 2
+	limiter.burst = 2
+	limiter.rate = 0.04 // overflow rate = 0.04 * 25 = 1.0/s; overflow burst = 2 * 10 = 20
+	limiter.nowFunc = func() time.Time { return now }
+
+	// Fill table with active (unrefilled) entries.
+	for _, ip := range []string{"10.0.0.1", "10.0.0.2"} {
+		if allowed, _ := limiter.Allow(ip); !allowed {
+			t.Fatalf("tracked caller %s should be allowed", ip)
+		}
+	}
+
+	wantOverflowBurst := limiter.burst * geExchangeOverflowBurstMultiplier
+	for i := 0; i < wantOverflowBurst; i++ {
+		ip := net.IPv4(198, 51, 100, byte(i+1)).String()
+		if allowed, _ := limiter.Allow(ip); !allowed {
+			t.Fatalf("overflow request %d (of %d) should be allowed", i+1, wantOverflowBurst)
+		}
+	}
+	if allowed, retryAfter := limiter.Allow("198.51.100.250"); allowed || retryAfter < 1 {
+		t.Fatalf("overflow request past scaled burst (%d) should be denied with retryAfter>=1; got allowed=%v retryAfter=%d", wantOverflowBurst, allowed, retryAfter)
+	}
+	if got := limiter.Len(); got != limiter.maxEntries {
+		t.Fatalf("table size = %d, want bounded maxEntries=%d", got, limiter.maxEntries)
+	}
+
+	// Refill at scaled overflow rate (1.0/s): after 1s, one more overflow request is admitted.
+	now = now.Add(time.Second)
+	if allowed, _ := limiter.Allow("198.51.100.251"); !allowed {
+		t.Fatal("overflow request after 1s refill at scaled rate should be allowed")
+	}
+	if allowed, retryAfter := limiter.Allow("198.51.100.252"); allowed || retryAfter < 1 {
+		t.Fatalf("second overflow request before next refill should be denied; got allowed=%v retryAfter=%d", allowed, retryAfter)
+	}
+}
+
 func TestGEExchange_RateLimit_CleanupRemovesOrderElements(t *testing.T) {
 	now := time.Now()
 	limiter := newGEExchangeRateLimiter()
