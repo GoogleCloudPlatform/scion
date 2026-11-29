@@ -66,7 +66,7 @@ func supportedRawDataType(dataType string) bool {
 
 func introspectTargetColumns(ctx context.Context, db *sql.DB, table string) ([]ColumnMeta, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT column_name, data_type, is_nullable, ordinal_position
+		SELECT column_name, data_type, is_nullable, (column_default IS NOT NULL), ordinal_position
 		FROM information_schema.columns
 		WHERE table_schema = current_schema()
 		  AND table_name = $1
@@ -81,7 +81,7 @@ func introspectTargetColumns(ctx context.Context, db *sql.DB, table string) ([]C
 	for rows.Next() {
 		var col ColumnMeta
 		var nullable string
-		if err := rows.Scan(&col.Name, &col.DataType, &nullable, &col.Ordinal); err != nil {
+		if err := rows.Scan(&col.Name, &col.DataType, &nullable, &col.HasDefault, &col.Ordinal); err != nil {
 			return nil, err
 		}
 		col.IsNullable = strings.EqualFold(nullable, "YES")
@@ -140,6 +140,36 @@ func introspectSourceColumns(ctx context.Context, srcTx *sql.Tx, table string) (
 	return cols, pkNames, nil
 }
 
+func resolveRawCopyColumns(table string, targetCols []ColumnMeta, srcCols map[string]sqliteColInfo) ([]ColumnMeta, error) {
+	targetColSet := make(map[string]bool, len(targetCols))
+	copyCols := make([]ColumnMeta, 0, len(targetCols))
+	for _, tc := range targetCols {
+		targetColSet[tc.Name] = true
+		if _, ok := srcCols[tc.Name]; !ok {
+			if _, allowed := rawColumnDefaults[table+"."+tc.Name]; allowed && (tc.IsNullable || tc.HasDefault) {
+				continue
+			}
+			return nil, fmt.Errorf("source table %s is missing required column %s (source schema too old)", table, tc.Name)
+		}
+		copyCols = append(copyCols, tc)
+	}
+	var unexpected []string
+	for srcName := range srcCols {
+		if targetColSet[srcName] {
+			continue
+		}
+		if _, ignored := ignoredSourceColumns[table+"."+srcName]; ignored {
+			continue
+		}
+		unexpected = append(unexpected, srcName)
+	}
+	if len(unexpected) > 0 {
+		sort.Strings(unexpected)
+		return nil, fmt.Errorf("source table %s has unexpected column %s not present on target", table, strings.Join(unexpected, ", "))
+	}
+	return copyCols, nil
+}
+
 func copyRawTable(ctx context.Context, srcTx, dstTx *sql.Tx, tp TablePlan, userMaxRows int) (int, error) {
 	if len(tp.Columns) == 0 {
 		return 0, fmt.Errorf("raw copy table %s has no introspected target columns", tp.Name)
@@ -151,26 +181,9 @@ func copyRawTable(ctx context.Context, srcTx, dstTx *sql.Tx, tp TablePlan, userM
 	}
 
 	// Validate source vs target column sets.
-	targetColSet := make(map[string]bool, len(tp.Columns))
-	copyCols := make([]ColumnMeta, 0, len(tp.Columns))
-	for _, tc := range tp.Columns {
-		targetColSet[tc.Name] = true
-		if _, ok := srcCols[tc.Name]; !ok {
-			if _, allowed := rawColumnDefaults[tp.Name+"."+tc.Name]; allowed && tc.IsNullable {
-				continue
-			}
-			return 0, fmt.Errorf("source table %s is missing required column %s (source schema too old)", tp.Name, tc.Name)
-		}
-		copyCols = append(copyCols, tc)
-	}
-	for srcName := range srcCols {
-		if targetColSet[srcName] {
-			continue
-		}
-		if _, ignored := ignoredSourceColumns[tp.Name+"."+srcName]; ignored {
-			continue
-		}
-		return 0, fmt.Errorf("source table %s has unexpected column %s not present on target", tp.Name, srcName)
+	copyCols, err := resolveRawCopyColumns(tp.Name, tp.Columns, srcCols)
+	if err != nil {
+		return 0, err
 	}
 
 	// Build source SELECT query with deterministic ordering.
@@ -376,7 +389,7 @@ func convertBool(table, col string, rowIdx int, val any) (any, error) {
 }
 
 func parseBoolText(table, col string, rowIdx int, s string) (any, error) {
-	switch s {
+	switch strings.ToLower(s) {
 	case "0", "false":
 		return false, nil
 	case "1", "true":

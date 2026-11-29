@@ -86,6 +86,238 @@ func TestTopoSort_CycleDetection(t *testing.T) {
 	})
 }
 
+func TestTopoSort_NonEntArtifactFKOrder(t *testing.T) {
+	names := []string{
+		"artifact",
+		"artifact_blob",
+		"artifact_delivery_redemption",
+		"artifact_event",
+		"artifact_file",
+		"artifact_grant",
+		"artifact_message_ref",
+		"artifact_migrations",
+		"artifact_review_draft",
+		"artifact_review_request",
+		"artifact_review_session",
+		"artifact_version",
+	}
+	deps := map[string]map[string]struct{}{
+		"artifact_version":        {"artifact": {}},
+		"artifact_grant":          {"artifact": {}},
+		"artifact_message_ref":    {"artifact": {}},
+		"artifact_review_session": {"artifact": {}},
+		"artifact_review_draft":   {"artifact": {}},
+		"artifact_review_request": {"artifact": {}},
+		"artifact_file":           {"artifact_version": {}},
+	}
+
+	ordered, err := topoSort(names, deps)
+	if err != nil {
+		t.Fatalf("topoSort(artifact DAG) failed: %v", err)
+	}
+	pos := make(map[string]int, len(ordered))
+	for i, n := range ordered {
+		pos[n] = i
+	}
+	if pos["artifact"] >= pos["artifact_version"] {
+		t.Errorf("artifact (pos %d) must precede artifact_version (pos %d)", pos["artifact"], pos["artifact_version"])
+	}
+	if pos["artifact_version"] >= pos["artifact_file"] {
+		t.Errorf("artifact_version (pos %d) must precede artifact_file (pos %d)", pos["artifact_version"], pos["artifact_file"])
+	}
+	for child, parents := range deps {
+		for parent := range parents {
+			if pos[parent] >= pos[child] {
+				t.Errorf("parent %q (pos %d) must precede child %q (pos %d)", parent, pos[parent], child, pos[child])
+			}
+		}
+	}
+}
+
+func TestValidateLedgerSteps(t *testing.T) {
+	base := map[string]bool{
+		"0001_initial":       true,
+		"0013_review":        true,
+		"0014_review_ladder": true,
+	}
+
+	t.Run("exact match", func(t *testing.T) {
+		if err := validateLedgerSteps("artifact_migrations", base, base); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("source has 0012_sponsor_backfill absent from fresh target", func(t *testing.T) {
+		src := map[string]bool{
+			"0001_initial":          true,
+			"0012_sponsor_backfill": true,
+			"0013_review":           true,
+			"0014_review_ladder":    true,
+		}
+		if err := validateLedgerSteps("artifact_migrations", src, base); err != nil {
+			t.Fatalf("expected 0012_sponsor_backfill to be allowed, got: %v", err)
+		}
+	})
+
+	t.Run("source deferred 0014_review_ladder", func(t *testing.T) {
+		src := map[string]bool{
+			"0001_initial": true,
+			"0013_review":  true,
+		}
+		if err := validateLedgerSteps("artifact_migrations", src, base); err != nil {
+			t.Fatalf("expected deferred 0014_review_ladder to be allowed, got: %v", err)
+		}
+	})
+
+	t.Run("source has unknown newer step", func(t *testing.T) {
+		src := map[string]bool{
+			"0001_initial":       true,
+			"0013_review":        true,
+			"0014_review_ladder": true,
+			"0099_future_step":   true,
+		}
+		err := validateLedgerSteps("artifact_migrations", src, base)
+		if err == nil || !strings.Contains(err.Error(), "newer scion") || !strings.Contains(err.Error(), "0099_future_step") {
+			t.Fatalf("expected newer-scion error naming 0099_future_step, got: %v", err)
+		}
+	})
+
+	t.Run("source missing required schema step", func(t *testing.T) {
+		src := map[string]bool{
+			"0001_initial":       true,
+			"0014_review_ladder": true,
+		}
+		err := validateLedgerSteps("artifact_migrations", src, base)
+		if err == nil || !strings.Contains(err.Error(), "start the Hub once") || !strings.Contains(err.Error(), "0013_review") {
+			t.Fatalf("expected schema-too-old error naming 0013_review, got: %v", err)
+		}
+	})
+
+	t.Run("webchat historical sqlite aliases accepted", func(t *testing.T) {
+		wcSrc := map[string]bool{
+			"add_user_prefs_thread_columns":            true,
+			"add_user_prefs_thread_groups_migrated_at": true,
+		}
+		wcDst := map[string]bool{
+			"user_prefs_thread_columns":            true,
+			"user_prefs_thread_groups_migrated_at": true,
+		}
+		if err := validateLedgerSteps("webchat_migrations", wcSrc, wcDst); err != nil {
+			t.Fatalf("expected aliased webchat steps to pass, got: %v", err)
+		}
+	})
+
+	t.Run("webchat missing or unknown step refused", func(t *testing.T) {
+		wcTarget := map[string]bool{"step_a": true, "step_b": true}
+		if err := validateLedgerSteps("webchat_migrations", map[string]bool{"step_a": true}, wcTarget); err == nil || !strings.Contains(err.Error(), "step_b") {
+			t.Fatalf("expected webchat missing-step refusal, got: %v", err)
+		}
+		if err := validateLedgerSteps("webchat_migrations", map[string]bool{"step_a": true, "step_b": true, "step_future": true}, wcTarget); err == nil || !strings.Contains(err.Error(), "step_future") {
+			t.Fatalf("expected webchat unknown-step refusal, got: %v", err)
+		}
+	})
+}
+
+func TestResolveRawCopyColumns(t *testing.T) {
+	targetCols := []ColumnMeta{
+		{Name: "id", DataType: "text", IsNullable: false, Ordinal: 1},
+		{Name: "title", DataType: "text", IsNullable: true, Ordinal: 2},
+		{Name: "count", DataType: "integer", IsNullable: false, HasDefault: true, Ordinal: 3},
+	}
+
+	t.Run("exact match", func(t *testing.T) {
+		src := map[string]sqliteColInfo{
+			"id":    {name: "id", pk: 1},
+			"title": {name: "title"},
+			"count": {name: "count"},
+		}
+		cols, err := resolveRawCopyColumns("artifact", targetCols, src)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(cols) != 3 {
+			t.Fatalf("len(cols) = %d, want 3", len(cols))
+		}
+	})
+
+	t.Run("missing target column refused", func(t *testing.T) {
+		src := map[string]sqliteColInfo{
+			"id":    {name: "id", pk: 1},
+			"count": {name: "count"},
+		}
+		_, err := resolveRawCopyColumns("artifact", targetCols, src)
+		if err == nil || !strings.Contains(err.Error(), "missing required column title") {
+			t.Fatalf("expected missing-column error, got: %v", err)
+		}
+	})
+
+	t.Run("missing nullable or defaulted column allowed when in rawColumnDefaults", func(t *testing.T) {
+		rawColumnDefaults["artifact.title"] = "test nullable default"
+		rawColumnDefaults["artifact.count"] = "test has default"
+		t.Cleanup(func() {
+			delete(rawColumnDefaults, "artifact.title")
+			delete(rawColumnDefaults, "artifact.count")
+		})
+		src := map[string]sqliteColInfo{
+			"id": {name: "id", pk: 1},
+		}
+		cols, err := resolveRawCopyColumns("artifact", targetCols, src)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(cols) != 1 || cols[0].Name != "id" {
+			t.Fatalf("got cols %+v, want [id]", cols)
+		}
+	})
+
+	t.Run("missing non-nullable non-defaulted column refused even if in rawColumnDefaults", func(t *testing.T) {
+		rawColumnDefaults["artifact.id"] = "test invalid default"
+		t.Cleanup(func() {
+			delete(rawColumnDefaults, "artifact.id")
+		})
+		src := map[string]sqliteColInfo{
+			"title": {name: "title"},
+			"count": {name: "count"},
+		}
+		if _, err := resolveRawCopyColumns("artifact", targetCols, src); err == nil {
+			t.Fatal("expected error for non-nullable column without default")
+		}
+	})
+
+	t.Run("unexpected source column refused", func(t *testing.T) {
+		src := map[string]sqliteColInfo{
+			"id":      {name: "id", pk: 1},
+			"title":   {name: "title"},
+			"count":   {name: "count"},
+			"extra_x": {name: "extra_x"},
+		}
+		_, err := resolveRawCopyColumns("artifact", targetCols, src)
+		if err == nil || !strings.Contains(err.Error(), "unexpected column extra_x") {
+			t.Fatalf("expected unexpected-column error, got: %v", err)
+		}
+	})
+
+	t.Run("extra source column allowed when in ignoredSourceColumns", func(t *testing.T) {
+		ignoredSourceColumns["artifact.extra_x"] = "legacy test column"
+		t.Cleanup(func() {
+			delete(ignoredSourceColumns, "artifact.extra_x")
+		})
+		src := map[string]sqliteColInfo{
+			"id":      {name: "id", pk: 1},
+			"title":   {name: "title"},
+			"count":   {name: "count"},
+			"extra_x": {name: "extra_x"},
+		}
+		cols, err := resolveRawCopyColumns("artifact", targetCols, src)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(cols) != 3 {
+			t.Fatalf("len(cols) = %d, want 3", len(cols))
+		}
+	})
+}
+
 func TestConvertRawValue(t *testing.T) {
 	wantTime := time.Date(2026, 5, 1, 14, 30, 15, 123456000, time.UTC)
 
@@ -186,6 +418,52 @@ func TestConvertRawValue(t *testing.T) {
 		}
 		if got, err := convertRawValue("t", "b", "bytea", false, 0, []byte{1, 2, 3}); err != nil || !bytes.Equal(got.([]byte), []byte{1, 2, 3}) {
 			t.Errorf("bytea: got (%v, %v)", got, err)
+		}
+		if got, err := convertRawValue("t", "n", "integer", false, 0, int64(7)); err != nil || got != int64(7) {
+			t.Errorf("integer: got (%v, %v)", got, err)
+		}
+		if got, err := convertRawValue("t", "n", "smallint", false, 0, []byte("12")); err != nil || got != int64(12) {
+			t.Errorf("smallint bytes: got (%v, %v)", got, err)
+		}
+		if got, err := convertRawValue("t", "s", "character varying", false, 0, "abc"); err != nil || got != "abc" {
+			t.Errorf("varchar: got (%v, %v)", got, err)
+		}
+		if got, err := convertRawValue("t", "j", "json", false, 0, []byte(`[1,2]`)); err != nil || got != `[1,2]` {
+			t.Errorf("json bytes: got (%v, %v)", got, err)
+		}
+		if got, err := convertRawValue("t", "x", "text", true, 0, nil); err != nil || got != nil {
+			t.Errorf("nil passthrough: got (%v, %v)", got, err)
+		}
+		if _, err := convertRawValue("t", "s", "text", false, 2, []byte{0xff, 0xfe}); err == nil {
+			t.Error("invalid UTF-8 bytes for text: expected error")
+		}
+		if _, err := convertRawValue("t", "b", "bytea", false, 2, "not-bytes"); err == nil {
+			t.Error("string for bytea: expected error")
+		}
+		if _, err := convertRawValue("t", "x", "numeric", false, 5, "1.23"); err == nil || !strings.Contains(err.Error(), "unsupported target column type") {
+			t.Errorf("unsupported type: got %v", err)
+		}
+		// Ensure conversion errors never leak raw values.
+		for _, tc := range []struct {
+			typ string
+			val any
+		}{
+			{"boolean", "secret-bool-val"},
+			{"bigint", "secret-int-val"},
+			{"jsonb", "secret-json-val"},
+			{"uuid", "secret-uuid-val"},
+		} {
+			_, err := convertRawValue("tbl", "col", tc.typ, false, 9, tc.val)
+			if err == nil {
+				t.Errorf("type %s: expected error for invalid input", tc.typ)
+				continue
+			}
+			if strings.Contains(err.Error(), tc.val.(string)) {
+				t.Errorf("type %s: error leaked raw value: %v", tc.typ, err)
+			}
+			if !strings.Contains(err.Error(), "tbl.col row 9") {
+				t.Errorf("type %s: error missing table.col row ordinal: %v", tc.typ, err)
+			}
 		}
 	})
 }
