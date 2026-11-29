@@ -271,7 +271,16 @@ func (s *Server) authorizeGitHubCommentFire(
 	auth FireAuthority,
 	identity Identity,
 ) error {
-	return s.newGitHubCommentFireAction().authorizeProviderFire(ctx, projectID, auth, identity)
+	return s.authorizeProviderFire(
+		ctx,
+		projectID,
+		store.TriggerActionGitHubComment,
+		githubTriggerCommentPermission,
+		permissions.ResourceGitHubTrigger,
+		Action(permissions.ActionComment),
+		auth,
+		identity,
+	)
 }
 
 func extractGitHubCommentTarget(eventType string, attrs map[string]string, replyInThread bool) (githubtrigger.CommentTarget, error) {

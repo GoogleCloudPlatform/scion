@@ -201,16 +201,20 @@ func (a *providerFireAction) Preauthorize(ctx context.Context, req hubfire.FireR
 
 // authorizeProviderFire verifies the frozen effect ceiling and live permission
 // authorization for the recorded revision principal. Agent principals are refused.
-func (a *providerFireAction) authorizeProviderFire(
+func (s *Server) authorizeProviderFire(
 	ctx context.Context,
 	projectID string,
+	actionKind string,
+	permission string,
+	resourceType string,
+	authzAction Action,
 	auth FireAuthority,
 	identity Identity,
 ) error {
-	if !EffectCeilingAllows(auth.Ceiling, a.permission, false) {
-		return fmt.Errorf("frozen ceiling denies %s", a.permission)
+	if !EffectCeilingAllows(auth.Ceiling, permission, false) {
+		return fmt.Errorf("frozen ceiling denies %s", permission)
 	}
-	if a.srv.authzService == nil {
+	if s.authzService == nil {
 		return errors.New("authorization service is uninitialized")
 	}
 
@@ -220,29 +224,47 @@ func (a *providerFireAction) authorizeProviderFire(
 		if !ok {
 			return errors.New("invalid user identity")
 		}
-		decision := a.srv.authzService.Decide(ctx, AuthzRequest{
+		decision := s.authzService.Decide(ctx, AuthzRequest{
 			Principal:  principalContextForIdentity(userIdent),
 			Credential: credentialContextForIdentity(userIdent),
 			Resource: Resource{
-				Type:       a.resourceType,
+				Type:       resourceType,
 				ID:         projectID,
 				ParentType: "project",
 				ParentID:   projectID,
 			},
-			Action:     a.authzAction,
-			Permission: a.permission,
+			Action:     authzAction,
+			Permission: permission,
 		})
 		if !decision.Allowed {
-			return fmt.Errorf("policy denied %s: %s", a.permission, decision.Reason)
+			return fmt.Errorf("policy denied %s: %s", permission, decision.Reason)
 		}
 		return nil
 
 	case store.DelegationPrincipalAgent:
-		return fmt.Errorf("agent principals cannot execute %s triggers", a.Type())
+		return fmt.Errorf("agent principals cannot execute %s triggers", actionKind)
 
 	default:
 		return fmt.Errorf("unsupported principal kind %q", auth.PrincipalKind)
 	}
+}
+
+func (a *providerFireAction) authorizeProviderFire(
+	ctx context.Context,
+	projectID string,
+	auth FireAuthority,
+	identity Identity,
+) error {
+	return a.srv.authorizeProviderFire(
+		ctx,
+		projectID,
+		a.Type(),
+		a.permission,
+		a.resourceType,
+		a.authzAction,
+		auth,
+		identity,
+	)
 }
 
 // Authorize checks frozen ceiling, live authorization, standing, and loads the
