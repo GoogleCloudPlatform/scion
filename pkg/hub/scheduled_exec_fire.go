@@ -280,6 +280,8 @@ func (s *Server) finishScheduledExecRunWithOutputStatus(ctx context.Context, run
 		return false, nil
 	}
 	if releasedClaims > 0 {
+		// The subject_claims counter is per-process, so crash-recovery reaping,
+		// abandoned-claim takeover, and DB cascades are not counted.
 		m := serverTriggerMetrics{srv: s}
 		m.RecordSubjectClaim(SubjectClaimStateActive, -int64(releasedClaims))
 		m.RecordSubjectClaim(SubjectClaimStateReleased, int64(releasedClaims))

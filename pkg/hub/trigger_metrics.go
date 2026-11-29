@@ -515,6 +515,8 @@ func (m *TriggerSnapshotMetrics) RecordProviderActionPost(kind, status string) {
 }
 
 // RecordSubjectClaim implements trigger.SubjectClaimsMetrics.
+// The counter is per-process, so crash-recovery reaping, abandoned-claim
+// takeover, and DB cascades are not counted.
 func (m *TriggerSnapshotMetrics) RecordSubjectClaim(state string, delta int64) {
 	if delta == 0 {
 		return
