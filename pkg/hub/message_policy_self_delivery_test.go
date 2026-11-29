@@ -400,6 +400,8 @@ func TestSelfDelivery_ScheduledMessages(t *testing.T) {
 
 	selfAgent := f.sessionAgent(t, "self-agent")
 	otherAgent := f.sessionAgent(t, "other-agent")
+	selfAgent.Phase = "running"
+	otherAgent.Phase = "running"
 	selfAgent.MessageMode = store.MessageModeProject
 	otherAgent.MessageMode = store.MessageModeProject
 	require.NoError(t, f.store.UpdateAgent(ctx, selfAgent))
