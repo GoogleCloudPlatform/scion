@@ -45,7 +45,10 @@ const (
 	watchSSEMaxDuration = 10 * time.Minute
 )
 
-var errStreamCredentialEnded = errors.New("stream credential no longer valid")
+var (
+	errStreamCredentialEnded = errors.New("stream credential no longer valid")
+	errStreamExperimentOff   = errors.New("mcp server experiment disabled")
+)
 
 // conversationMessageWakeEvent is the slim payload published on
 // conversation.<id>.message by feedNotifier. The database is the authoritative
@@ -772,6 +775,9 @@ func (s *Server) handleConvWatchSSE(
 	defer close(watchDone)
 
 	sseAuthorizer := func(authCtx context.Context, convID string) (*store.Conversation, error) {
+		if !s.experimentEnabled(experiments.MCPServer) {
+			return nil, errStreamExperimentOff
+		}
 		if requestCredentialIsUAT(authCtx) && !s.bearerStillValid(authCtx) {
 			credEnded.Store(true)
 			return nil, errStreamCredentialEnded
@@ -793,6 +799,9 @@ func (s *Server) handleConvWatchSSE(
 		StopCh:         stopCh,
 		StopRetryAfter: watchEarlyReturnRetryAfter,
 		OnIdle: func(nextCursor eventfeed.Cursor, _ bool) error {
+			if !s.experimentEnabled(experiments.MCPServer) {
+				return errStreamExperimentOff
+			}
 			if requestCredentialIsUAT(ctx) && !s.bearerStillValid(ctx) {
 				credEnded.Store(true)
 				return errStreamCredentialEnded

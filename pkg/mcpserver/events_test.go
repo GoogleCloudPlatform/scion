@@ -1986,6 +1986,213 @@ func TestEventsStream_StandaloneFrontDoorCallerCredentialAndXFFPeerAppend(t *tes
 	}
 }
 
+func TestEvents_CaseVariantJSONKeyDifferentialRejected(t *testing.T) {
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/auth/me" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-l1", "email": "l1@example.com"})
+			return
+		}
+		t.Errorf("Hub should not be called on parser-differential bypass: %s", r.URL.String())
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	tests := []struct {
+		name      string
+		body      string
+		mcpMethod string
+		mcpName   string
+		wantCode  string
+	}{
+		{
+			name:      "single_message_mixed_case_Method_bypass",
+			body:      `{"jsonrpc":"2.0","id":1,"method":"events/poll","Method":"tools/list","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"}}}`,
+			mcpMethod: "tools/list",
+			mcpName:   "some.other.event",
+			wantCode:  "-32600",
+		},
+		{
+			name:      "batch_mixed_case_Method_bypass",
+			body:      `[{"jsonrpc":"2.0","id":1,"method":"events/poll","Method":"tools/list","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"}}}]`,
+			mcpMethod: "tools/list",
+			mcpName:   "some.other.event",
+			wantCode:  "-32600",
+		},
+		{
+			name:     "params_mixed_case_Name_bypass",
+			body:     `{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"conversation.message.created","Name":"some.other.event","arguments":{"conversation_id":"conv-1"}}}`,
+			mcpName:  "some.other.event",
+			wantCode: "-32020",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer scion_pat_l1")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			if tc.mcpMethod != "" {
+				req.Header.Set("Mcp-Method", tc.mcpMethod)
+			}
+			if tc.mcpName != "" {
+				req.Header.Set("Mcp-Name", tc.mcpName)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (body=%s)", resp.StatusCode, b)
+			}
+			if !strings.Contains(string(b), tc.wantCode) {
+				t.Fatalf("body = %s, want JSON-RPC %s", b, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestEvents_RedactsNonJSONUpstreamProxyErrors(t *testing.T) {
+	const proxyHTML = "<html><body>IAP internal-host.corp rejected transport token</body></html>"
+
+	t.Run("poll_and_initial_stream_open_redact_non_json_proxy_errors", func(t *testing.T) {
+		var statusToReturn atomic.Int32
+
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/auth/me" {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-l2", "email": "l2@example.com"})
+				return
+			}
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(int(statusToReturn.Load()))
+			_, _ = io.WriteString(w, proxyHTML)
+		})
+		backend := NewBackend(BackendOptions{
+			HubBaseURL:           "http://in-process",
+			Transport:            &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{Backend: backend})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		for _, status := range []int32{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+			statusToReturn.Store(status)
+			for _, method := range []string{"events/poll", "events/stream"} {
+				body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-l2"}}}`, method)
+				req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer scion_pat_l2")
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json, text/event-stream")
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatalf("%s status %d: Do: %v", method, status, err)
+				}
+				b, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				s := string(b)
+				if strings.Contains(s, "internal-host.corp") || strings.Contains(s, "<html>") {
+					t.Fatalf("%s status %d echoed raw proxy HTML: %s", method, status, s)
+				}
+				if status == http.StatusUnauthorized || status == http.StatusForbidden {
+					if !strings.Contains(s, "upstream_auth_failed") {
+						t.Fatalf("%s status %d: want upstream_auth_failed, got %s", method, status, s)
+					}
+				} else if !strings.Contains(s, "non-JSON error response (status 404)") {
+					t.Fatalf("%s status 404: want redacted status detail, got %s", method, s)
+				}
+			}
+		}
+	})
+
+	t.Run("mid_stream_reconnect_redacts_non_json_proxy_403", func(t *testing.T) {
+		var watchCalls atomic.Int32
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/auth/me" {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-l2s", "email": "l2s@example.com"})
+				return
+			}
+			if watchCalls.Add(1) == 1 {
+				fl := w.(http.Flusher)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				fl.Flush()
+				_, _ = fmt.Fprintf(w, "id: cur-1\nevent: active\ndata: {\"cursor\":\"cur-1\",\"truncated\":false}\n\n")
+				fl.Flush()
+				return // close upstream cleanly so MCP reconnects
+			}
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, proxyHTML)
+		})
+		backend := NewBackend(BackendOptions{
+			HubBaseURL:           "http://in-process",
+			Transport:            &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{Backend: backend, StreamWait: time.Second})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+			`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-l2s"}}}`,
+		))
+		req.Header.Set("Authorization", "Bearer scion_pat_l2s")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		frames := make(chan sseRPCMessage, 8)
+		go readSSEJSONRPCFrames(resp.Body, frames)
+
+		var gotTerminated bool
+		for fr := range frames {
+			if fr.Method == "notifications/events/terminated" {
+				raw := string(fr.Params)
+				if strings.Contains(raw, "internal-host.corp") || strings.Contains(raw, "<html>") {
+					t.Fatalf("terminated frame echoed raw proxy HTML: %s", raw)
+				}
+				if !strings.Contains(raw, `"reason":"upstream_auth_failed"`) {
+					t.Fatalf("terminated frame missing upstream_auth_failed reason: %s", raw)
+				}
+				gotTerminated = true
+			}
+		}
+		if !gotTerminated {
+			t.Fatal("expected notifications/events/terminated on non-JSON proxy 403 reconnect")
+		}
+	})
+}
+
 func TestEvents_RejectsJSONRPCBatchContainingEventsMethod(t *testing.T) {
 	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -437,21 +437,35 @@ func isCursorExpiredErr(err error) bool {
 	return false
 }
 
+func redactedHubDetail(apiErr *apiclient.APIError) string {
+	if apiErr == nil {
+		return ""
+	}
+	if apiErr.NonJSONBody {
+		return fmt.Sprintf("upstream Hub returned a non-JSON error response (status %d)", apiErr.StatusCode)
+	}
+	return apiErr.Message
+}
+
 func mapHubErrorToJSONRPC(err error) *jsonrpc.Error {
+	if isUpstreamProxyAuthError(err) {
+		return newJSONRPCError(jsonrpc.CodeInternalError, formatHubToolError(err), map[string]any{"reason": "upstream_auth_failed"})
+	}
 	if isInvalidCursorErr(err) {
 		return newJSONRPCError(jsonrpc.CodeInvalidParams, formatHubToolError(err), map[string]any{"reason": "invalid_cursor"})
 	}
 	var apiErr *apiclient.APIError
 	if errors.As(err, &apiErr) {
+		detail := redactedHubDetail(apiErr)
 		switch apiErr.StatusCode {
 		case http.StatusUnauthorized:
-			return newJSONRPCError(codeForbidden, "Unauthorized", map[string]any{"reason": "unauthorized", "detail": apiErr.Message})
+			return newJSONRPCError(codeForbidden, "Unauthorized", map[string]any{"reason": "unauthorized", "detail": detail})
 		case http.StatusForbidden:
-			return newJSONRPCError(codeForbidden, "Forbidden", map[string]any{"reason": "forbidden", "detail": apiErr.Message})
+			return newJSONRPCError(codeForbidden, "Forbidden", map[string]any{"reason": "forbidden", "detail": detail})
 		case http.StatusNotFound:
-			return newJSONRPCError(codeNotFound, "NotFound", map[string]any{"kind": "conversation", "detail": apiErr.Message})
+			return newJSONRPCError(codeNotFound, "NotFound", map[string]any{"kind": "conversation", "detail": detail})
 		case http.StatusBadRequest:
-			return newJSONRPCError(jsonrpc.CodeInvalidParams, apiErr.Message, nil)
+			return newJSONRPCError(jsonrpc.CodeInvalidParams, detail, nil)
 		}
 	}
 	return newJSONRPCError(jsonrpc.CodeInternalError, formatHubToolError(err), nil)

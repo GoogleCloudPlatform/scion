@@ -1450,6 +1450,48 @@ func TestConversationWatch_SSEMode(t *testing.T) {
 	}
 	cancelMem()
 
+	// 5b. Disabling hub.mcp_server mid-stream closes an active SSE stream cleanly
+	// on the next poll/heartbeat iteration with no error frame (P3 audit L3).
+	expCtx, cancelExp := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelExp()
+	expReq, err := http.NewRequestWithContext(expCtx, http.MethodGet, ts.URL+"/api/v1/conversations/"+conv.ID+"/watch?wait=200ms&filter=all", nil)
+	require.NoError(t, err)
+	expReq.Header.Set("Authorization", "Bearer "+memberTok)
+	expReq.Header.Set("Accept", "text/event-stream")
+	expResp, err := http.DefaultClient.Do(expReq)
+	require.NoError(t, err)
+	defer expResp.Body.Close()
+	require.Equal(t, http.StatusOK, expResp.StatusCode)
+
+	expBuf := make([]byte, 512)
+	_, err = expResp.Body.Read(expBuf)
+	require.NoError(t, err)
+
+	setExperimentOverrides(t, srv, map[string]bool{experiments.MCPServer: false})
+	var expTail strings.Builder
+	expClosed := make(chan struct{})
+	go func() {
+		defer close(expClosed)
+		tmp := make([]byte, 512)
+		for {
+			n, rErr := expResp.Body.Read(tmp)
+			if n > 0 {
+				expTail.Write(tmp[:n])
+			}
+			if rErr != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case <-expClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSE stream did not close within 2s after hub.mcp_server was disabled")
+	}
+	assert.NotContains(t, expTail.String(), "event: error")
+	cancelExp()
+	setExperimentOverrides(t, srv, map[string]bool{experiments.MCPServer: true})
+
 	// 6. BeginShutdown closes an active SSE stream cleanly.
 	shutCtx, cancelShut := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelShut()

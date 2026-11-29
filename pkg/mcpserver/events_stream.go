@@ -83,9 +83,19 @@ func (s *Server) dispatchMCP(next http.Handler) http.Handler {
 
 		trimmedBody := bytes.TrimSpace(body)
 		if len(trimmedBody) > 0 && trimmedBody[0] == '[' {
-			var batch []rawJSONRPCRequest
-			if json.Unmarshal(trimmedBody, &batch) == nil {
-				for _, item := range batch {
+			var rawBatch []json.RawMessage
+			if json.Unmarshal(trimmedBody, &rawBatch) == nil {
+				for _, rawItem := range rawBatch {
+					item, hasCaseDup, decErr := decodeRawJSONRPC(rawItem)
+					if decErr != nil {
+						continue
+					}
+					if hasCaseDup {
+						auth, _ := requestAuthFromContext(r.Context())
+						s.auditEventCall(nil, auth, item.Method, "", "invalid_request", http.StatusBadRequest, 0)
+						writeJSONRPCErrorResponse(w, http.StatusBadRequest, item.ID, newJSONRPCError(jsonrpc.CodeInvalidRequest, "ambiguous case-variant JSON-RPC keys are not allowed", nil))
+						return
+					}
 					if strings.HasPrefix(item.Method, "events/") {
 						auth, _ := requestAuthFromContext(r.Context())
 						s.auditEventCall(nil, auth, item.Method, "", "invalid_request", http.StatusBadRequest, 0)
@@ -96,20 +106,59 @@ func (s *Server) dispatchMCP(next http.Handler) http.Handler {
 			}
 		}
 
-		var rpcReq rawJSONRPCRequest
-		if json.Unmarshal(body, &rpcReq) == nil && strings.HasPrefix(rpcReq.Method, "events/") {
-			if !s.validateEventsRoutingHeaders(w, r, rpcReq) {
+		if rpcReq, hasCaseDup, decErr := decodeRawJSONRPC(trimmedBody); decErr == nil {
+			if hasCaseDup {
+				auth, _ := requestAuthFromContext(r.Context())
+				s.auditEventCall(nil, auth, rpcReq.Method, "", "invalid_request", http.StatusBadRequest, 0)
+				writeJSONRPCErrorResponse(w, http.StatusBadRequest, rpcReq.ID, newJSONRPCError(jsonrpc.CodeInvalidRequest, "ambiguous case-variant JSON-RPC keys are not allowed", nil))
 				return
 			}
-			if rpcReq.Method == "events/stream" {
-				s.handleEventsStream(w, r, rpcReq)
-				return
+			if strings.HasPrefix(rpcReq.Method, "events/") {
+				if !s.validateEventsRoutingHeaders(w, r, rpcReq) {
+					return
+				}
+				if rpcReq.Method == "events/stream" {
+					s.handleEventsStream(w, r, rpcReq)
+					return
+				}
 			}
 		}
 
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		next.ServeHTTP(w, r)
 	})
+}
+
+// decodeRawJSONRPC decodes a single JSON-RPC object using exact case-sensitive
+// key lookups (matching go-sdk's parser) so case-variant duplicates such as
+// {"method":"events/poll","Method":"tools/list"} cannot create a parser
+// differential between dispatchMCP and go-sdk (P3 audit L1).
+func decodeRawJSONRPC(b []byte) (req rawJSONRPCRequest, hasCaseVariantDup bool, err error) {
+	var m map[string]json.RawMessage
+	if err = json.Unmarshal(b, &m); err != nil {
+		return rawJSONRPCRequest{}, false, err
+	}
+	for k := range m {
+		switch {
+		case strings.EqualFold(k, "jsonrpc") && k != "jsonrpc":
+			hasCaseVariantDup = true
+		case strings.EqualFold(k, "id") && k != "id":
+			hasCaseVariantDup = true
+		case strings.EqualFold(k, "method") && k != "method":
+			hasCaseVariantDup = true
+		case strings.EqualFold(k, "params") && k != "params":
+			hasCaseVariantDup = true
+		}
+	}
+	if v, ok := m["jsonrpc"]; ok {
+		_ = json.Unmarshal(v, &req.JSONRPC)
+	}
+	if v, ok := m["method"]; ok {
+		_ = json.Unmarshal(v, &req.Method)
+	}
+	req.ID = m["id"]
+	req.Params = m["params"]
+	return req, hasCaseVariantDup, nil
 }
 
 // validateEventsRoutingHeaders enforces SEP-2243 Mcp-Method and Mcp-Name
@@ -124,13 +173,16 @@ func (s *Server) validateEventsRoutingHeaders(w http.ResponseWriter, r *http.Req
 		return false
 	}
 	if hdrName := strings.TrimSpace(r.Header.Get("Mcp-Name")); hdrName != "" {
-		var nameHolder struct {
-			Name string `json:"name"`
-		}
+		var paramName string
 		if len(rpcReq.Params) > 0 {
-			_ = json.Unmarshal(rpcReq.Params, &nameHolder)
+			var pm map[string]json.RawMessage
+			if json.Unmarshal(rpcReq.Params, &pm) == nil {
+				if rawName, ok := pm["name"]; ok {
+					_ = json.Unmarshal(rawName, &paramName)
+				}
+			}
 		}
-		if hdrName != strings.TrimSpace(nameHolder.Name) {
+		if hdrName != strings.TrimSpace(paramName) {
 			s.auditEventCall(nil, auth, rpcReq.Method, "", "header_mismatch", http.StatusBadRequest, 0)
 			writeJSONRPCErrorResponse(w, http.StatusBadRequest, rpcReq.ID, newJSONRPCError(codeHeaderMismatch, "Mcp-Name header does not match params.name", nil))
 			return false
@@ -827,31 +879,40 @@ func handleStreamHubError(
 		return streamActionRetryImmediate
 	}
 
+	if isUpstreamProxyAuthError(err) {
+		*finalHubStatus = hubStatusCode(err)
+		*resultLabel = "terminated_upstream_auth_failed"
+		sendTerminated(jsonrpc.CodeInternalError, "Upstream authentication failed", "upstream_auth_failed", formatHubToolError(err), nil)
+		sendFinalResult()
+		return streamActionStop
+	}
+
 	var apiErr *apiclient.APIError
 	if errors.As(err, &apiErr) {
+		detail := redactedHubDetail(apiErr)
 		switch apiErr.StatusCode {
 		case http.StatusUnauthorized:
 			*finalHubStatus = http.StatusUnauthorized
 			*resultLabel = "terminated_unauthorized"
-			sendTerminated(codeForbidden, "Unauthorized", "unauthorized", apiErr.Message, nil)
+			sendTerminated(codeForbidden, "Unauthorized", "unauthorized", detail, nil)
 			sendFinalResult()
 			return streamActionStop
 		case http.StatusForbidden:
 			*finalHubStatus = http.StatusForbidden
 			*resultLabel = "terminated_forbidden"
-			sendTerminated(codeForbidden, "Forbidden", "forbidden", apiErr.Message, nil)
+			sendTerminated(codeForbidden, "Forbidden", "forbidden", detail, nil)
 			sendFinalResult()
 			return streamActionStop
 		case http.StatusNotFound:
 			*finalHubStatus = http.StatusNotFound
 			*resultLabel = "terminated_not_found"
-			sendTerminated(codeNotFound, "NotFound", "not_found", apiErr.Message, map[string]any{"kind": "conversation"})
+			sendTerminated(codeNotFound, "NotFound", "not_found", detail, map[string]any{"kind": "conversation"})
 			sendFinalResult()
 			return streamActionStop
 		case http.StatusBadRequest:
 			*finalHubStatus = http.StatusBadRequest
 			*resultLabel = "invalid_cursor"
-			sendTerminated(jsonrpc.CodeInvalidParams, "Invalid params", "invalid_cursor", apiErr.Message, nil)
+			sendTerminated(jsonrpc.CodeInvalidParams, "Invalid params", "invalid_cursor", detail, nil)
 			sendFinalResult()
 			return streamActionStop
 		}
