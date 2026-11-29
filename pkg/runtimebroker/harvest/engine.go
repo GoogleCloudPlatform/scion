@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -292,7 +293,7 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 	recordErr(trajCode, trajErrMsg)
 
 	// 2. Usage outbox drain (always runs even when trajectory=no_state/skipped/refused).
-	_, usageOldest, usageCode, usageErrMsg := e.harvestUsage(attemptCtx, hubClient, hubID, target, &report)
+	_, usageOldest, usageDropped, usageCode, usageErrMsg := e.harvestUsage(attemptCtx, hubClient, hubID, target, &report)
 	updateOldest(usageOldest)
 	recordErr(usageCode, usageErrMsg)
 
@@ -310,7 +311,7 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 	// 3. Classify overall outcome per contract §3 & §5.
 	shippedSomething := report.SegmentsCommitted > 0 || report.UsageEventsDrained > 0
 	hasRemaining := report.PendingBytes > 0 || report.UsageEventsPending > 0 || trajTruncated
-	hasError := report.Trajectory == TrajectoryError || report.Usage == UsageError
+	hasError := report.Trajectory == TrajectoryError || report.Usage == UsageError || usageDropped
 
 	switch {
 	case trajTruncated:
@@ -514,7 +515,7 @@ func (e *Engine) harvestUsage(
 	hubID string,
 	target Target,
 	report *Report,
-) (pendingBytes int64, oldest time.Time, errCode string, errMsg string) {
+) (pendingBytes int64, oldest time.Time, dropped bool, errCode string, errMsg string) {
 	var post telemetry.UsageIngestPostFunc
 	if hubClient != nil {
 		post = func(pctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
@@ -528,26 +529,35 @@ func (e *Engine) harvestUsage(
 
 	if stats.NoOutbox {
 		report.Usage = UsageNoOutbox
-		return 0, time.Time{}, "", ""
+		return 0, time.Time{}, false, "", ""
 	}
 	if stats.HubMismatch {
 		report.Usage = UsageSkipped
-		return 0, time.Time{}, ErrCodeHubMismatch, "usage outbox pinned to a different hub"
+		return 0, time.Time{}, false, ErrCodeHubMismatch, "usage outbox pinned to a different hub"
 	}
 	if err != nil {
 		report.Usage = UsageError
-		return stats.PendingBytes, stats.OldestPending, classifyOutboxError(err), err.Error()
+		return stats.PendingBytes, stats.OldestPending, stats.EventsDropped > 0, classifyOutboxError(err), err.Error()
 	}
 	if stats.EventsPending > 0 {
 		report.Usage = UsageError
-		return stats.PendingBytes, stats.OldestPending, ErrCodeDeadline, "usage outbox events remain pending"
+		return stats.PendingBytes, stats.OldestPending, stats.EventsDropped > 0, ErrCodeDeadline, "usage outbox events remain pending"
+	}
+	if stats.EventsDropped > 0 {
+		msg := fmt.Sprintf("usage outbox dropped %d invalid or rejected event(s)", stats.EventsDropped)
+		if stats.EventsDrained > 0 {
+			report.Usage = UsageDrained
+		} else {
+			report.Usage = UsageError
+		}
+		return 0, time.Time{}, true, ErrCodeUsageRejected, msg
 	}
 	if stats.EventsDrained > 0 {
 		report.Usage = UsageDrained
-		return 0, time.Time{}, "", ""
+		return 0, time.Time{}, false, "", ""
 	}
 	report.Usage = UsageNothingPending
-	return 0, time.Time{}, "", ""
+	return 0, time.Time{}, false, "", ""
 }
 
 func (e *Engine) postReportBestEffort(parentCtx context.Context, hubClient HubClient, agentID string, report Report) {
@@ -593,7 +603,12 @@ func classifyShipperError(err error) string {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return ErrCodeDeadline
 	default:
-		if _, _, _, ok := extractHTTPStatusAndCode(err); ok {
+		if status, code, _, ok := extractHTTPStatusAndCode(err); ok {
+			if status == http.StatusRequestEntityTooLarge ||
+				code == telemetrycontract.TrajectoryErrSegmentTooLarge ||
+				code == "payload_too_large" {
+				return ErrCodeSegmentTooLarge
+			}
 			return ErrCodeHubUnavailable
 		}
 		return ErrCodeHomeUnreadable
@@ -611,7 +626,9 @@ func classifyOutboxError(err error) string {
 		return ErrCodeLockTimeout
 	case errors.Is(err, privatefs.ErrNotPrivate):
 		return ErrCodeUIDMismatch
-	case errors.Is(err, privatefs.ErrReparsePoint), errors.Is(err, telemetry.ErrOutboxHardLinkRefused):
+	case errors.Is(err, privatefs.ErrReparsePoint),
+		errors.Is(err, telemetry.ErrOutboxHardLinkRefused),
+		errors.Is(err, telemetry.ErrOutboxTooLarge):
 		return ErrCodeHomeUnreadable
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return ErrCodeDeadline

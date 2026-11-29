@@ -67,8 +67,9 @@ func (u *brokerUploader) Probe(ctx context.Context, seg shipper.Segment) (shippe
 		return mapBrokerShipError(err)
 	}
 	return shipper.ShipResult{
-		Outcome:   shipper.OutcomeCommitted,
-		SegmentID: prepResp.SegmentID,
+		Outcome:      shipper.OutcomeCommitted,
+		SegmentID:    prepResp.SegmentID,
+		PrepareState: prepResp.State,
 	}, nil
 }
 

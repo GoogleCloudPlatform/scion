@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -591,6 +592,37 @@ func TestClassifyShipperError_LocalVsHTTP(t *testing.T) {
 	httpErr := &HTTPError{Operation: "prepare", StatusCode: http.StatusServiceUnavailable}
 	if got := classifyShipperError(httpErr); got != ErrCodeHubUnavailable {
 		t.Fatalf("HTTP error code = %q, want %q", got, ErrCodeHubUnavailable)
+	}
+	tooLargeErr := &HTTPError{Operation: "upload", StatusCode: http.StatusRequestEntityTooLarge, Code: "payload_too_large"}
+	if got := classifyShipperError(tooLargeErr); got != ErrCodeSegmentTooLarge {
+		t.Fatalf("413 HTTP error code = %q, want %q", got, ErrCodeSegmentTooLarge)
+	}
+}
+
+func TestEngine_Harvest_UsagePermanentRejectNeverReportsNothingPending(t *testing.T) {
+	homeDir := t.TempDir()
+	writeTestUsageEvent(t, homeDir, "hub-1", "ev-perm-1", "run-1", "agent-1")
+
+	hub := newFakeHub()
+	hub.usageErr = telemetry.PermanentSendError(errors.New("400 invalid event"))
+	eng := New(Config{Hub: hub, HubID: "hub-1"})
+	rep := eng.Harvest(context.Background(), Target{
+		AgentID:      "agent-1",
+		RunID:        "run-1",
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, TriggerPostExit)
+
+	if rep.Outcome == OutcomeNothingPending || rep.Outcome == OutcomeComplete {
+		t.Fatalf("permanent usage rejection must not report nothing_pending/complete, got %+v", rep)
+	}
+	if rep.Outcome != OutcomeFailed || rep.Usage != UsageError || rep.ErrorCode != ErrCodeUsageRejected {
+		t.Fatalf("expected outcome=failed usage=error error_code=usage_rejected, got %+v", rep)
+	}
+	if !strings.Contains(rep.Error, "dropped 1") {
+		t.Fatalf("expected drop count in report error, got %q", rep.Error)
 	}
 }
 

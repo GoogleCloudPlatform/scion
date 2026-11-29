@@ -44,7 +44,18 @@ var outboxFchown = func(fd int, uid, gid int) error {
 	return unix.Fchown(fd, uid, gid)
 }
 
-const maxPinnedMetaBytes = 64 << 10
+const (
+	maxPinnedMetaBytes        = 64 << 10
+	maxPinnedOutboxDirEntries = 4096
+	pinnedLineReaderBufBytes  = 32 << 10
+)
+
+// Per-file and per-drain scan/read byte caps for hostile-home protection
+// (variables only so unit tests can exercise tight caps without huge fixtures).
+var (
+	brokerMaxFileBytes  int64 = analyticsOutboxMaxPending
+	brokerMaxDrainBytes int64 = analyticsOutboxMaxPending
+)
 
 func checkPinnedOutboxOwnerUID(label string, ownerUID, homeUID uint32) error {
 	euid := outboxGeteuid()
@@ -122,7 +133,7 @@ func openPinnedChildDir(parentFD int, name string, homeUID uint32) (int, error) 
 
 func validatePinnedFileName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
-		return fmt.Errorf("analytics outbox: invalid filename %q", name)
+		return errors.New("analytics outbox: invalid filename")
 	}
 	return nil
 }
@@ -202,15 +213,15 @@ func readPinnedCursor(dirFD int, homeUID uint32) (int64, int64, error) {
 	}
 	parts := strings.Fields(raw)
 	if len(parts) != 2 {
-		return 0, 0, fmt.Errorf("analytics outbox: corrupt cursor %q", raw)
+		return 0, 0, errors.New("analytics outbox: corrupt cursor")
 	}
 	fileNum, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || fileNum < 0 {
-		return 0, 0, fmt.Errorf("analytics outbox: corrupt cursor file %q", raw)
+		return 0, 0, errors.New("analytics outbox: corrupt cursor file number")
 	}
 	offset, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || offset < 0 {
-		return 0, 0, fmt.Errorf("analytics outbox: corrupt cursor offset %q", raw)
+		return 0, 0, errors.New("analytics outbox: corrupt cursor offset")
 	}
 	return fileNum, offset, nil
 }
@@ -373,9 +384,12 @@ func readPinnedDirNames(dirFD int) ([]string, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("analytics outbox: rewind dirfd: %w", err)
 	}
-	entries, err := f.ReadDir(-1)
+	entries, err := f.ReadDir(maxPinnedOutboxDirEntries + 1)
 	if err != nil {
 		return nil, fmt.Errorf("analytics outbox: readdir: %w", err)
+	}
+	if len(entries) > maxPinnedOutboxDirEntries {
+		return nil, fmt.Errorf("analytics outbox: directory has more than %d entries: %w", maxPinnedOutboxDirEntries, ErrOutboxTooLarge)
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -440,7 +454,63 @@ func stampHubIDInMemory(line []byte, verifiedHubID string) ([]byte, bool) {
 	return out, true
 }
 
-func computePinnedPendingStats(dirFD int, homeUID uint32) (DrainStats, error) {
+// readBoundedOutboxLine reads one '\n'-terminated line from r using ReadSlice
+// (fixed buffer, no unbounded allocation), enforcing maxLineBytes per line,
+// *fileRem per file, *drainRem per drain, and ctx cancellation on every chunk.
+func readBoundedOutboxLine(
+	ctx context.Context,
+	r *bufio.Reader,
+	maxLineBytes int,
+	fileRem *int64,
+	drainRem *int64,
+) (body []byte, consumed int64, oversized bool, eof bool, err error) {
+	var buf []byte
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, consumed, oversized, false, err
+		}
+		frag, rerr := r.ReadSlice('\n')
+		if len(frag) > 0 {
+			n := int64(len(frag))
+			consumed += n
+			*fileRem -= n
+			*drainRem -= n
+			if *fileRem < 0 || *drainRem < 0 {
+				return nil, consumed, oversized, false, ErrOutboxTooLarge
+			}
+			if !oversized {
+				payload := frag
+				if rerr == nil && len(payload) > 0 && payload[len(payload)-1] == '\n' {
+					payload = payload[:len(payload)-1]
+				}
+				if len(buf)+len(payload) > maxLineBytes {
+					oversized = true
+					buf = nil
+				} else if len(payload) > 0 {
+					buf = append(buf, payload...)
+				}
+			}
+		}
+		if rerr == nil {
+			if oversized {
+				return nil, consumed, true, false, nil
+			}
+			return buf, consumed, false, false, nil
+		}
+		if errors.Is(rerr, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(rerr, io.EOF) {
+			return nil, consumed, oversized, true, nil
+		}
+		return nil, consumed, oversized, false, rerr
+	}
+}
+
+func computePinnedPendingStats(ctx context.Context, dirFD int, homeUID uint32) (DrainStats, error) {
+	if err := ctx.Err(); err != nil {
+		return DrainStats{}, err
+	}
 	listing, err := scanPinnedOutbox(dirFD)
 	if err != nil {
 		return DrainStats{}, err
@@ -451,6 +521,7 @@ func computePinnedPendingStats(dirFD int, homeUID uint32) (DrainStats, error) {
 	}
 
 	var stats DrainStats
+	drainRem := brokerMaxDrainBytes
 	updateOldest := func(st unix.Stat_t) {
 		mt := time.Unix(st.Mtim.Sec, st.Mtim.Nsec)
 		if !mt.IsZero() && (stats.OldestPending.IsZero() || mt.Before(stats.OldestPending)) {
@@ -458,6 +529,9 @@ func computePinnedPendingStats(dirFD int, homeUID uint32) (DrainStats, error) {
 		}
 	}
 	countFile := func(name string, offset int64) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		f, st, err := openPinnedFileNoFollow(dirFD, name, unix.O_RDONLY, homeUID)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -469,26 +543,33 @@ func computePinnedPendingStats(dirFD int, homeUID uint32) (DrainStats, error) {
 		if st.Size <= offset {
 			return nil
 		}
-		stats.PendingBytes += st.Size - offset
+		remBytes := st.Size - offset
+		if remBytes > brokerMaxFileBytes {
+			return fmt.Errorf("analytics outbox: %s exceeds per-file limit: %w", name, ErrOutboxTooLarge)
+		}
+		if remBytes > drainRem {
+			return fmt.Errorf("analytics outbox: pending files exceed per-drain limit: %w", ErrOutboxTooLarge)
+		}
+		stats.PendingBytes += remBytes
 		updateOldest(st)
 		if offset > 0 {
 			if _, err := f.Seek(offset, io.SeekStart); err != nil {
 				return err
 			}
 		}
-		r := bufio.NewReaderSize(f, 32<<10)
+		r := bufio.NewReaderSize(f, pinnedLineReaderBufBytes)
+		fileRem := brokerMaxFileBytes
 		for {
-			line, rerr := r.ReadBytes('\n')
-			if len(line) > 0 {
-				trimmed := line
-				if trimmed[len(trimmed)-1] == '\n' {
-					trimmed = trimmed[:len(trimmed)-1]
-				}
-				if len(trimmed) > 0 {
-					stats.EventsPending++
-				}
-			}
+			body, consumed, oversized, eof, rerr := readBoundedOutboxLine(ctx, r, analyticsMaxLineBytes, &fileRem, &drainRem)
 			if rerr != nil {
+				return rerr
+			}
+			if !eof && (len(body) > 0 || oversized) {
+				stats.EventsPending++
+			} else if eof && consumed > 0 && oversized {
+				stats.EventsPending++
+			}
+			if eof {
 				break
 			}
 		}
@@ -580,7 +661,10 @@ func drainOutboxOncePlatform(
 		return DrainStats{}, err
 	}
 	if relocated != "" {
-		stats, _ := computePinnedPendingStats(dirFD, homeUID)
+		stats, serr := computePinnedPendingStats(ctx, dirFD, homeUID)
+		if serr != nil {
+			return stats, serr
+		}
 		stats.HubMismatch = true
 		return stats, nil
 	}
@@ -590,12 +674,15 @@ func drainOutboxOncePlatform(
 		return DrainStats{}, err
 	}
 	if pinned != "" && verifiedHubID != "" && pinned != verifiedHubID {
-		stats, _ := computePinnedPendingStats(dirFD, homeUID)
+		stats, serr := computePinnedPendingStats(ctx, dirFD, homeUID)
+		if serr != nil {
+			return stats, serr
+		}
 		stats.HubMismatch = true
 		return stats, nil
 	}
 
-	initialStats, err := computePinnedPendingStats(dirFD, homeUID)
+	initialStats, err := computePinnedPendingStats(ctx, dirFD, homeUID)
 	if err != nil {
 		return DrainStats{}, err
 	}
@@ -635,15 +722,17 @@ func drainOutboxOncePlatform(
 	}
 
 	drained := 0
+	dropped := 0
+	drainRem := brokerMaxDrainBytes
 	var drainErr error
 
 	// drainPinnedFile streams complete lines from name (starting at startOffset),
-	// optionally stamping verifiedHubID in memory, and sends batches via sink.
-	// For ready files (readyFileNum >= 0), cursor is advanced atomically after
-	// each acknowledged batch. On full EOF without transient error, the file is
-	// unlinked via Unlinkat.
+	// enforcing analyticsMaxLineBytes per line, brokerMaxFileBytes per file, and
+	// drainRem cumulatively across the drain. For ready files (readyFileNum >= 0),
+	// cursor is advanced atomically after each acknowledged batch. On full EOF
+	// without transient error, the file is unlinked via Unlinkat.
 	drainPinnedFile := func(name string, readyFileNum int64, startOffset int64, stampHub bool) error {
-		f, _, err := openPinnedFileNoFollow(dirFD, name, unix.O_RDONLY, homeUID)
+		f, st, err := openPinnedFileNoFollow(dirFD, name, unix.O_RDONLY, homeUID)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -652,13 +741,18 @@ func drainOutboxOncePlatform(
 		}
 		defer func() { _ = f.Close() }()
 
+		if st.Size > startOffset && st.Size-startOffset > brokerMaxFileBytes {
+			return fmt.Errorf("analytics outbox: %s exceeds per-file limit: %w", name, ErrOutboxTooLarge)
+		}
+
 		if startOffset > 0 {
 			if _, err := f.Seek(startOffset, io.SeekStart); err != nil {
 				return fmt.Errorf("analytics outbox: seek %s: %w", name, err)
 			}
 		}
 
-		r := bufio.NewReaderSize(f, 64<<10)
+		r := bufio.NewReaderSize(f, pinnedLineReaderBufBytes)
+		fileRem := brokerMaxFileBytes
 		offset := startOffset
 		var batch [][]byte
 		batchBytes := 0
@@ -672,9 +766,14 @@ func drainOutboxOncePlatform(
 				if !IsPermanentSendError(serr) {
 					return serr
 				}
-				// Permanent batch rejection: skip without writing to host dead_letter.jsonl.
+				// Permanent batch rejection: skip without writing to host dead_letter.jsonl,
+				// but record the dropped count so the harvest report surfaces data loss.
+				dropped += len(batch)
 			} else {
 				rejected := len(outcome.RejectedIndices)
+				if rejected > 0 {
+					dropped += rejected
+				}
 				if accepted := len(batch) - rejected; accepted > 0 {
 					drained += accepted
 				}
@@ -691,48 +790,56 @@ func drainOutboxOncePlatform(
 		}
 
 		for {
-			if err := ctx.Err(); err != nil {
-				return err
+			body, consumed, oversized, eof, rerr := readBoundedOutboxLine(ctx, r, analyticsMaxLineBytes, &fileRem, &drainRem)
+			if rerr != nil {
+				if errors.Is(rerr, context.Canceled) || errors.Is(rerr, context.DeadlineExceeded) || errors.Is(rerr, ErrOutboxTooLarge) {
+					return rerr
+				}
+				return fmt.Errorf("analytics outbox: read %s: %w", name, rerr)
 			}
-			line, rerr := r.ReadBytes('\n')
-			if rerr == nil {
-				body := line[:len(line)-1]
-				offset += int64(len(line))
-				if len(body) == 0 {
-					continue
+			if eof {
+				if oversized {
+					// Oversized trailing line without '\n': count as dropped.
+					dropped++
 				}
-				if stampHub {
-					stamped, ok := stampHubIDInMemory(body, verifiedHubID)
-					if !ok {
-						// Unparseable or foreign-hub line: never follow or append to dead_letter.jsonl.
-						continue
-					}
-					body = stamped
-				}
-				entryBytes := len(body)
-				if len(batch) > 0 {
-					entryBytes++
-				}
-				if len(batch) > 0 && (len(batch) >= maxEvents || batchBytes+entryBytes > maxBytes) {
-					if err := flushBatch(); err != nil {
-						return err
-					}
-					entryBytes = len(body)
-				}
-				batch = append(batch, body)
-				batchBytes += entryBytes
-				if len(batch) >= maxEvents {
-					if err := flushBatch(); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-			if errors.Is(rerr, io.EOF) {
-				// Ignore any trailing torn fragment without '\n', matching finalizeFile/DrainBatch.
+				// Normal trailing torn fragment without '\n' is ignored, matching finalizeFile/DrainBatch.
 				break
 			}
-			return fmt.Errorf("analytics outbox: read %s: %w", name, rerr)
+			offset += consumed
+			if oversized {
+				// Over-long line (> analyticsMaxLineBytes): treat as corrupt, skip and count.
+				dropped++
+				continue
+			}
+			if len(body) == 0 {
+				continue
+			}
+			if stampHub {
+				stamped, ok := stampHubIDInMemory(body, verifiedHubID)
+				if !ok {
+					// Unparseable or foreign-hub line: never follow or append to dead_letter.jsonl.
+					dropped++
+					continue
+				}
+				body = stamped
+			}
+			entryBytes := len(body)
+			if len(batch) > 0 {
+				entryBytes++
+			}
+			if len(batch) > 0 && (len(batch) >= maxEvents || batchBytes+entryBytes > maxBytes) {
+				if err := flushBatch(); err != nil {
+					return err
+				}
+				entryBytes = len(body)
+			}
+			batch = append(batch, body)
+			batchBytes += entryBytes
+			if len(batch) >= maxEvents {
+				if err := flushBatch(); err != nil {
+					return err
+				}
+			}
 		}
 
 		if err := flushBatch(); err != nil {
@@ -790,7 +897,12 @@ func drainOutboxOncePlatform(
 		}
 	}
 
-	stats, statErr := computePinnedPendingStats(dirFD, homeUID)
+	var stats DrainStats
+	var statErr error
+	if ctx.Err() == nil && !errors.Is(drainErr, ErrOutboxTooLarge) {
+		stats, statErr = computePinnedPendingStats(ctx, dirFD, homeUID)
+	}
 	stats.EventsDrained = drained
+	stats.EventsDropped = dropped
 	return stats, errors.Join(drainErr, statErr)
 }

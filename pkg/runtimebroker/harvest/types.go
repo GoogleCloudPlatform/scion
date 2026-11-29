@@ -63,14 +63,16 @@ const (
 
 // Machine-readable error codes reported in Report.ErrorCode.
 const (
-	ErrCodeLockTimeout    = "lock_timeout"
-	ErrCodeUIDMismatch    = "uid_mismatch"
-	ErrCodeHomeUnreadable = "home_unreadable"
-	ErrCodeHubUnavailable = "hub_unavailable"
-	ErrCodeHubMismatch    = "hub_mismatch"
-	ErrCodeHubNotVerified = "hub_not_verified"
-	ErrCodeDeadline       = "deadline"
-	ErrCodeMissingRunID   = "missing_run_id"
+	ErrCodeLockTimeout     = "lock_timeout"
+	ErrCodeUIDMismatch     = "uid_mismatch"
+	ErrCodeHomeUnreadable  = "home_unreadable"
+	ErrCodeHubUnavailable  = "hub_unavailable"
+	ErrCodeHubMismatch     = "hub_mismatch"
+	ErrCodeHubNotVerified  = "hub_not_verified"
+	ErrCodeDeadline        = "deadline"
+	ErrCodeMissingRunID    = "missing_run_id"
+	ErrCodeSegmentTooLarge = "segment_too_large"
+	ErrCodeUsageRejected   = "usage_rejected"
 )
 
 // Target identifies the agent home and metadata to harvest.

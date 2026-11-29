@@ -390,8 +390,9 @@ func (u *TrajectoryUploader) Probe(ctx context.Context, seg shipper.Segment) (sh
 		return mapTrajectoryShipError(err)
 	}
 	return shipper.ShipResult{
-		Outcome:   shipper.OutcomeCommitted,
-		SegmentID: prepResp.SegmentID,
+		Outcome:      shipper.OutcomeCommitted,
+		SegmentID:    prepResp.SegmentID,
+		PrepareState: prepResp.State,
 	}, nil
 }
 

@@ -17,10 +17,14 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -464,4 +468,231 @@ func TestDrainOutboxOnce_RefusesHardLinkAsRoot(t *testing.T) {
 	if string(got) != victimInitial {
 		t.Fatalf("victim file mutated: %q", string(got))
 	}
+}
+
+func TestDrainOutboxOnce_SparseMultiHundredMiBNoNewline(t *testing.T) {
+	homeDir := t.TempDir()
+	outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+	if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+		t.Fatalf("write hub_id: %v", err)
+	}
+	// Create a 512 MiB sparse staging.jsonl with zero newlines (costs no disk).
+	f, err := os.OpenFile(filepath.Join(outboxDir, "staging.jsonl"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("create sparse staging: %v", err)
+	}
+	if err := f.Truncate(512 << 20); err != nil {
+		_ = f.Close()
+		t.Fatalf("truncate sparse staging: %v", err)
+	}
+	_ = f.Close()
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	postOK := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+		return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+	}
+	_, err = DrainOutboxOnce(ctx, homeDir, nil, postOK, "hub-1")
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+
+	if !errors.Is(err, ErrOutboxTooLarge) {
+		t.Fatalf("expected ErrOutboxTooLarge for 512 MiB sparse staging, got %v", err)
+	}
+	if elapsed >= 200*time.Millisecond {
+		t.Fatalf("expected immediate refusal before 200ms deadline, took %v", elapsed)
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 8<<20 {
+		t.Fatalf("excessive allocation %d bytes on 512 MiB sparse file", delta)
+	}
+}
+
+func TestDrainOutboxOnce_ReadyFile100MiBLine(t *testing.T) {
+	homeDir := t.TempDir()
+	outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+	if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+		t.Fatalf("write hub_id: %v", err)
+	}
+	// Create a 100 MiB sparse ready-1.jsonl ending in '\n' (one 100 MiB line).
+	f, err := os.OpenFile(filepath.Join(outboxDir, "ready-1.jsonl"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("create sparse ready: %v", err)
+	}
+	if _, err := f.WriteAt([]byte{'\n'}, (100<<20)-1); err != nil {
+		_ = f.Close()
+		t.Fatalf("write trailing newline: %v", err)
+	}
+	_ = f.Close()
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	postOK := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+		return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+	}
+	_, err = DrainOutboxOnce(ctx, homeDir, nil, postOK, "hub-1")
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+
+	if !errors.Is(err, ErrOutboxTooLarge) {
+		t.Fatalf("expected ErrOutboxTooLarge for 100 MiB ready line, got %v", err)
+	}
+	if elapsed >= 200*time.Millisecond {
+		t.Fatalf("expected immediate refusal before 200ms deadline, took %v", elapsed)
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 8<<20 {
+		t.Fatalf("excessive allocation %d bytes on 100 MiB ready file", delta)
+	}
+}
+
+func TestDrainOutboxOnce_OversizedLineWithinCapSkippedAndCounted(t *testing.T) {
+	homeDir := t.TempDir()
+	outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+	if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+		t.Fatalf("write hub_id: %v", err)
+	}
+	// One 256 KiB line (> analyticsMaxLineBytes = 64 KiB, well under 64 MiB file cap)
+	// followed by one valid usage event.
+	validEv := makeHarvestTestUsageEvent("ev-after-big", "run-1", "agent-1")
+	validEv.ProducerEpoch = "ep-1"
+	validEv.ProducerSeq = 1
+	validEv.SourceOccurrence = 1
+	validLine, err := json.Marshal(validEv)
+	if err != nil {
+		t.Fatalf("marshal valid event: %v", err)
+	}
+	var content bytes.Buffer
+	content.Write(bytes.Repeat([]byte("A"), 256<<10))
+	content.WriteByte('\n')
+	content.Write(validLine)
+	content.WriteByte('\n')
+	if err := os.WriteFile(filepath.Join(outboxDir, "staging.jsonl"), content.Bytes(), 0o600); err != nil {
+		t.Fatalf("write staging: %v", err)
+	}
+
+	var received []string
+	postOK := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+		for _, ev := range req.Events {
+			received = append(received, ev.EventID)
+		}
+		return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+	}
+	stats, err := DrainOutboxOnce(context.Background(), homeDir, nil, postOK, "hub-1")
+	if err != nil {
+		t.Fatalf("DrainOutboxOnce error: %v", err)
+	}
+	if stats.EventsDrained != 1 || stats.EventsDropped != 1 || stats.EventsPending != 0 {
+		t.Fatalf("expected drained=1 dropped=1 pending=0, got %+v", stats)
+	}
+	if len(received) != 1 || received[0] != "ev-after-big" {
+		t.Fatalf("received = %v, want [ev-after-big]", received)
+	}
+}
+
+func TestDrainOutboxOnce_PerDrainCapAndCanceledCtx(t *testing.T) {
+	homeDir := t.TempDir()
+	outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+	if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+		t.Fatalf("write hub_id: %v", err)
+	}
+	// Two 128 KiB files exceed a tightened 200 KiB per-drain cap while each is under per-file cap.
+	chunk := append(bytes.Repeat([]byte("x"), 128<<10), '\n')
+	if err := os.WriteFile(filepath.Join(outboxDir, "ready-1.jsonl"), chunk, 0o600); err != nil {
+		t.Fatalf("write ready-1: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outboxDir, "ready-2.jsonl"), chunk, 0o600); err != nil {
+		t.Fatalf("write ready-2: %v", err)
+	}
+
+	origDrain := brokerMaxDrainBytes
+	t.Cleanup(func() { brokerMaxDrainBytes = origDrain })
+	brokerMaxDrainBytes = 200 << 10
+
+	postOK := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+		return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+	}
+	_, err := DrainOutboxOnce(context.Background(), homeDir, nil, postOK, "hub-1")
+	if !errors.Is(err, ErrOutboxTooLarge) {
+		t.Fatalf("expected ErrOutboxTooLarge when cumulative files exceed drain cap, got %v", err)
+	}
+}
+
+func TestDrainOutboxOnce_EventsDroppedAndNoCursorContentEcho(t *testing.T) {
+	t.Run("permanent_reject_and_unparseable_counted", func(t *testing.T) {
+		homeDir := t.TempDir()
+		outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+		if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+			t.Fatalf("write hub_id: %v", err)
+		}
+		evPerm := makeHarvestTestUsageEvent("ev-perm-reject", "run-1", "agent-1")
+		evPerm.ProducerEpoch = "ep-1"
+		evPerm.ProducerSeq = 1
+		evPerm.SourceOccurrence = 1
+		validEv, _ := json.Marshal(evPerm)
+		var content bytes.Buffer
+		content.WriteString("not-json-at-all\n")
+		content.Write(validEv)
+		content.WriteByte('\n')
+		if err := os.WriteFile(filepath.Join(outboxDir, "staging.jsonl"), content.Bytes(), 0o600); err != nil {
+			t.Fatalf("write staging: %v", err)
+		}
+
+		postPermFail := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			return nil, PermanentSendError(errors.New("400 bad request"))
+		}
+		stats, err := DrainOutboxOnce(context.Background(), homeDir, nil, postPermFail, "hub-1")
+		if err != nil {
+			t.Fatalf("DrainOutboxOnce error: %v", err)
+		}
+		if stats.EventsDrained != 0 || stats.EventsDropped != 2 {
+			t.Fatalf("expected drained=0 dropped=2, got %+v", stats)
+		}
+	})
+
+	t.Run("corrupt_cursor_does_not_echo_file_content", func(t *testing.T) {
+		homeDir := t.TempDir()
+		outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+		if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
+			t.Fatalf("write hub_id: %v", err)
+		}
+		const secretSentinel = "SECRET_AGENT_CURSOR_BYTES"
+		if err := os.WriteFile(filepath.Join(outboxDir, "cursor"), []byte(secretSentinel+"\n"), 0o600); err != nil {
+			t.Fatalf("write cursor: %v", err)
+		}
+		postOK := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+		}
+		_, err := DrainOutboxOnce(context.Background(), homeDir, nil, postOK, "hub-1")
+		if err == nil {
+			t.Fatal("expected error for corrupt cursor")
+		}
+		if strings.Contains(err.Error(), secretSentinel) {
+			t.Fatalf("error echoed agent file content: %v", err)
+		}
+	})
 }

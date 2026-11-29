@@ -84,11 +84,16 @@ const (
 	OutcomeRejected ShipOutcome = "rejected"
 )
 
-// ShipResult is returned by Uploader.Ship.
+// ShipResult is returned by Uploader.Ship and Prober.Probe.
 type ShipResult struct {
 	Outcome   ShipOutcome
 	SegmentID string
 	Message   string
+	// PrepareState, when populated by Prober.Probe, records the Hub's
+	// segments:prepare state ("committed" or "upload_required") so callers can
+	// distinguish an already-committed segment (lost ACK) from one that still
+	// requires an upload.
+	PrepareState string
 }
 
 // Uploader delivers a single prepared Segment to the Hub (prepare -> PUT -> commit).
@@ -1417,6 +1422,116 @@ func (s *Shipper) shipArtifactLocked(
 					return true, err
 				}
 				continue
+			} else if entry.Pending.ByteEnd-entry.RawCommittedOffset > s.cfg.MaxSegmentBytes {
+				// Persisted pending range exceeds this shipper's configured
+				// MaxSegmentBytes (e.g. an in-container shipper with a 16 MiB cap
+				// crashed mid-ship and a broker harvest is replaying under
+				// BrokerProxiedUploadMaxRawBytes). Note: compare against
+				// s.cfg.MaxSegmentBytes rather than effectiveMaxSeg so a tight
+				// per-round opts.MaxBytes budget still defers with BudgetExhausted.
+				// Before discarding Pending, probe segments:prepare with the exact
+				// original pending identity so an already-committed segment (lost ACK)
+				// advances the watermark without re-uploading or bumping generation.
+				pendingLen := entry.Pending.ByteEnd - entry.RawCommittedOffset
+				prober, canProbe := s.cfg.Uploader.(Prober)
+				if !canProbe || pendingLen > DefaultMaxSegmentBytes {
+					entry.Pending = nil
+				} else {
+					buf := make([]byte, pendingLen)
+					n, rerr := f.ReadAt(buf, entry.RawCommittedOffset)
+					if rerr != nil && !errors.Is(rerr, io.EOF) {
+						res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("read pending segment: %w", rerr)
+						return false, nil
+					}
+					if int64(n) != pendingLen {
+						if err := s.bumpGenerationLocked(f, st, entry, fid, fileSize, GenReasonTruncated, "", false, res); err != nil {
+							return true, err
+						}
+						continue
+					}
+					sum := sha256.Sum256(buf)
+					if hex.EncodeToString(sum[:]) != entry.Pending.RawSHA256 {
+						if err := s.bumpGenerationLocked(f, st, entry, fid, fileSize, GenReasonGuardMismatch, "", false, res); err != nil {
+							return true, err
+						}
+						continue
+					}
+					originHubID := entry.OriginHubID
+					if originHubID == "" {
+						originHubID = st.OriginHubID
+					}
+					pendingSeg, berr := BuildSegment(SegmentMeta{
+						Harness:            s.spec.Name,
+						NativeRelativePath: art.NativeRelativePath,
+						ArtifactKind:       art.Kind,
+						Generation:         entry.Generation,
+						ByteStart:          entry.RawCommittedOffset,
+						IncompleteTail:     entry.Pending.IncompleteTail,
+						SessionID:          art.SessionID,
+						OriginHubID:        originHubID,
+					}, buf)
+					if berr != nil {
+						res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("build pending segment: %w", berr)
+						return false, nil
+					}
+					probeRes, probeErr := prober.Probe(ctx, pendingSeg)
+					switch {
+					case probeRes.Outcome == OutcomeCommitted && probeErr == nil && probeRes.PrepareState == "committed":
+						nextGuardHash, nextGuardLen, gerr := computePostCommitGuard(f, entry.RawCommittedOffset, buf)
+						if gerr != nil {
+							res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("compute post-commit guard: %w", gerr)
+							return false, nil
+						}
+						now := s.now().UTC()
+						if cerr := commitSegmentLocked(entry, pendingSeg.ByteStart, entry.Pending.ByteEnd, nextGuardHash, nextGuardLen, now); cerr != nil {
+							return true, cerr
+						}
+						if serr := SaveState(s.cfg.HomeDir, st); serr != nil {
+							return true, serr
+						}
+						res.SegmentsShipped++
+						res.BytesShipped += pendingSeg.RawSize
+						*remainingBudget -= pendingSeg.RawSize
+						continue
+					case probeRes.Outcome == OutcomeCommitted || probeRes.Outcome == OutcomeRejected:
+						// Hub answered upload_required (not yet committed) or rejected
+						// the oversized prepare; discard Pending and re-plan under effectiveMaxSeg.
+						entry.Pending = nil
+					case probeRes.Outcome == OutcomeCaptureUnavailable:
+						res.CaptureUnavailable = true
+						return true, nil
+					case probeRes.Outcome == OutcomePolicyRefused:
+						msg := probeRes.Message
+						if msg == "" && probeErr != nil {
+							msg = probeErr.Error()
+						}
+						if msg == "" {
+							msg = "capture_policy_refused"
+						}
+						res.PolicyRefused = true
+						res.PolicyRefusedReason = msg
+						return true, nil
+					case probeRes.Outcome == OutcomeConflict:
+						msg := probeRes.Message
+						if msg == "" && probeErr != nil {
+							msg = probeErr.Error()
+						}
+						if msg == "" {
+							msg = GenReasonConflict
+						}
+						if berr := s.bumpGenerationLocked(f, st, entry, fid, fileSize, GenReasonConflict, msg, true, res); berr != nil {
+							return true, berr
+						}
+						res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("segment conflict: %s", msg)
+						return false, nil
+					default:
+						// Transient probe failure (5xx / network): keep Pending intact for retry.
+						if probeErr != nil {
+							res.ArtifactErrors[art.NativeRelativePath] = probeErr
+						}
+						return false, nil
+					}
+				}
 			} else {
 				pendingLen := entry.Pending.ByteEnd - entry.RawCommittedOffset
 				if pendingLen > *remainingBudget {

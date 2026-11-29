@@ -24,6 +24,11 @@ import (
 // (euid == 0) and an outbox file has st_nlink > 1 (hard-linked aliasing).
 var ErrOutboxHardLinkRefused = errors.New("analytics outbox: hard-linked file refused when running as root")
 
+// ErrOutboxTooLarge is returned by DrainOutboxOnce when an outbox directory
+// has too many entries or outbox files exceed the broker's per-file or
+// per-drain byte scan cap.
+var ErrOutboxTooLarge = errors.New("analytics outbox: exceeds broker scan/size limit")
+
 const hubAnalyticsOutboxName = "analytics-outbox-hub"
 
 // DrainStats summarizes a one-shot broker harvest drain of the Hub usage outbox.
@@ -36,6 +41,10 @@ type DrainStats struct {
 	HubMismatch bool
 	// EventsDrained is the number of usage events delivered to the Hub in this call.
 	EventsDrained int
+	// EventsDropped is the number of usage events skipped/dropped without
+	// delivery because they exceeded analyticsMaxLineBytes, failed JSON or
+	// hub_id validation, or were permanently rejected by the Hub ingest API.
+	EventsDropped int
 	// EventsPending is the number of usage event lines still undelivered in
 	// staging, finalizing, or ready files after this call.
 	EventsPending int
@@ -70,10 +79,23 @@ type DrainStats struct {
 //     dead_letter.jsonl / dead_letters (and fails closed if either is a
 //     symlink or hard link as root), and preserves owner ownership via fchown
 //     on any created lock/cursor temp file when running as root.
-//  4. It never stamps a hub_id other than the outbox's pinned hub_id; on a
+//  4. All line reads are bounded at analyticsMaxLineBytes (64 KiB) via a fixed
+//     ReadSlice buffer; over-long lines are discarded and counted in
+//     EventsDropped without unbounded allocation. Per-file and per-drain total
+//     byte scans are capped (64 MiB each), directory listing is capped at 4096
+//     entries, and ctx cancellation/deadline is checked on every 32 KiB chunk.
+//  5. It never stamps a hub_id other than the outbox's pinned hub_id; on a
 //     pinned-hub mismatch or relocation marker it returns HubMismatch=true and
 //     drains nothing.
-//  5. On non-Unix platforms it fails closed with errors.ErrUnsupported.
+//  6. In-place drain design (deviation from finalize-then-drain): to avoid
+//     writing new attacker-derived ready-N.jsonl files on the broker host,
+//     staging.jsonl and finalizing-*.jsonl are streamed directly in place with
+//     in-memory hub_id stamping, skipping intent-file recovery (any leftover
+//     intent resolves on the next in-container append). Each file is unlinked
+//     via unlinkat only after all its batches succeed; on a transient mid-file
+//     failure the file remains intact and earlier batches may be re-sent on
+//     retry (deduped by the Hub on event_id).
+//  7. On non-Unix platforms it fails closed with errors.ErrUnsupported.
 func DrainOutboxOnce(
 	ctx context.Context,
 	homeDir string,

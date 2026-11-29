@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
@@ -50,7 +51,18 @@ func (a *HubClientAdapter) UploadTrajectorySegment(ctx context.Context, inst tel
 	if a == nil || a.client == nil {
 		return errors.New("broker harvest adapter: hub client not configured")
 	}
-	_, err := a.client.UploadBrokerTrajectorySegment(ctx, inst, compressed)
+	status, err := a.client.UploadBrokerTrajectorySegment(ctx, inst, compressed)
+	if err != nil && status > 0 {
+		var aerr *apiclient.APIError
+		var herr *HTTPError
+		if !errors.As(err, &aerr) && !errors.As(err, &herr) {
+			return &HTTPError{
+				Operation:  "upload",
+				StatusCode: status,
+				Message:    err.Error(),
+			}
+		}
+	}
 	return err
 }
 

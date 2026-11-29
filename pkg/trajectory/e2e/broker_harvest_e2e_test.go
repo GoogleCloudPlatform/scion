@@ -460,3 +460,412 @@ func TestBrokerHarvest_LargeIncompressibleTailRespectsProxiedUploadCap(t *testin
 	reassembled := reassembleGeneration(t, ctx, loc, segs, 0)
 	require.Equal(t, tail, reassembled, "reassembled bytes must match incompressible tail byte-for-byte")
 }
+
+type failingShipperUploader struct{ err error }
+
+func (f *failingShipperUploader) Ship(_ context.Context, _ shipper.Segment) (shipper.ShipResult, error) {
+	return shipper.ShipResult{Outcome: shipper.OutcomeRetryable, Message: f.err.Error()}, f.err
+}
+
+// TestBrokerHarvest_CrashLeftOversizedPendingSegmentRePlannedUnderCap defeats
+// Pass 3 R2: an in-container shipper running with the default 16 MiB cap
+// persists a 2.35 MiB incompressible Pending segment and crashes mid-Ship.
+// The broker harvest replays under BrokerProxiedUploadMaxRawBytes (2,090,000 B),
+// discards the oversized Pending record, re-plans into segments <= the cap,
+// ships cleanly through the real Hub's HMAC-signed proxied upload path, and
+// reassembles byte-for-byte.
+func TestBrokerHarvest_CrashLeftOversizedPendingSegmentRePlannedUnderCap(t *testing.T) {
+	ctx := context.Background()
+
+	entClient := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(entClient)
+
+	cur := experiments.Default()
+	var active []experiments.Experiment
+	for _, e := range cur.All() {
+		if e.Name == experiments.TokenomicsTrajectoryCapture || e.Name == experiments.TokenomicsUsageLedger {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, cur.Retired())
+	require.NoError(t, err)
+
+	srv, err := hub.New(hub.ServerConfig{
+		HubID:               "hub-e2e-harvest-pending",
+		DevAuthToken:        "e2e-dev-token",
+		SharedSigningSecret: "test-e2e-broker-harvest-pend-secret-32b",
+		BrokerAuthConfig:    hub.DefaultBrokerAuthConfig(),
+		Experiments:         reg,
+	}, st)
+	require.NoError(t, err)
+
+	loc, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "local",
+		LocalPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	srv.SetStorage(loc)
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	brokerID := api.NewUUID()
+	brokerKey := []byte("test-broker-harvest-pend-hmac-key-01234")
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:   brokerID,
+		Name: "e2e-harvest-pend-broker",
+		Slug: "e2e-harvest-pend-broker",
+	}))
+	require.NoError(t, st.CreateBrokerSecret(ctx, &store.BrokerSecret{
+		BrokerID:  brokerID,
+		SecretKey: brokerKey,
+		Algorithm: store.BrokerSecretAlgorithmHMACSHA256,
+		CreatedAt: time.Now().UTC(),
+		Status:    store.BrokerSecretStatusActive,
+	}))
+
+	proj := &store.Project{
+		ID:   api.NewUUID(),
+		Name: "e2e-broker-harvest-pend-proj",
+		Slug: "e2e-broker-harvest-pend-proj",
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	runID := "run-" + api.NewUUID()
+	ag := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "e2e-harvest-pend-agent",
+		Name:            "e2e-harvest-pend-agent",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		RunID:           runID,
+		OwnerID:         hub.DevUserID,
+		CreatedBy:       hub.DevUserID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Harness:       "claude",
+			HarnessConfig: "claude-default",
+		},
+		Template: "developer",
+	}
+	require.NoError(t, st.CreateAgent(ctx, ag))
+
+	hubID := srv.HubID()
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		HubID:         hubID,
+		ProjectID:     proj.ID,
+		AgentID:       ag.ID,
+		AgentSlug:     ag.Slug,
+		Harness:       "claude",
+		HarnessConfig: "claude-default",
+		Template:      "developer",
+	})
+	require.NoError(t, err)
+
+	// 1. In-container shipper (default 16 MiB cap) baselines and starts shipping
+	//    a 2.35 MiB incompressible payload, persisting entry.Pending=[0, 2352144),
+	//    then fails mid-Ship (simulating SIGKILL / crash).
+	homeDir := t.TempDir()
+	sessRel := ".claude/projects/demo/session-pending.jsonl"
+	sessPath := filepath.Join(homeDir, filepath.FromSlash(sessRel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(sessPath), 0o755))
+	require.NoError(t, os.WriteFile(sessPath, nil, 0o600))
+
+	inContainerShipper, err := shipper.New(shipper.Config{
+		HomeDir:  homeDir,
+		RunID:    runID,
+		Harness:  "claude",
+		Uploader: &failingShipperUploader{err: context.DeadlineExceeded},
+	})
+	require.NoError(t, err)
+	_, err = inContainerShipper.Baseline(ctx)
+	require.NoError(t, err)
+
+	const pendingLen = 2_352_144 // 2.35 MB (> BrokerProxiedUploadMaxRawBytes = 2,090,000)
+	payload := make([]byte, pendingLen)
+	rng := rand.NewChaCha8([32]byte{11, 12, 13, 14, 15, 16, 17, 18})
+	_, _ = rng.Read(payload)
+	for i := range payload {
+		if payload[i] == '\n' {
+			payload[i] = 0x20
+		}
+	}
+	payload[len(payload)-1] = '\n'
+	require.NoError(t, os.WriteFile(sessPath, payload, 0o600))
+
+	_, err = inContainerShipper.RunRound(ctx, shipper.RoundOptions{
+		Final:  false,
+		Reason: shipper.ReasonPeriodic,
+	})
+	require.NoError(t, err)
+
+	// Confirm the crash-left Pending record exceeds BrokerProxiedUploadMaxRawBytes.
+	stBefore, exists, err := shipper.LoadState(homeDir)
+	require.NoError(t, err)
+	require.True(t, exists)
+	entry := stBefore.Artifacts[sessRel]
+	require.NotNil(t, entry)
+	require.NotNil(t, entry.Pending, "in-container shipper must have persisted Pending")
+	require.Equal(t, int64(pendingLen), entry.Pending.ByteEnd)
+	require.Greater(t, entry.Pending.ByteEnd, telemetrycontract.BrokerProxiedUploadMaxRawBytes)
+
+	// 2. Broker pre_delete harvest against real Hub with local storage must
+	//    discard the oversized Pending, re-plan into 2 segments <= cap, and ship cleanly.
+	hc, err := hubclient.New(httpSrv.URL, hubclient.WithHMACAuth(brokerID, brokerKey))
+	require.NoError(t, err)
+	bhc, ok := hc.(hubclient.BrokerHarvestClient)
+	require.True(t, ok)
+
+	eng := harvest.New(harvest.Config{
+		Hub:   harvest.NewHubClientAdapter(bhc, brokerID),
+		HubID: hubID,
+	})
+	rep := eng.Harvest(ctx, harvest.Target{
+		AgentID:      ag.ID,
+		Slug:         ag.Slug,
+		ProjectID:    proj.ID,
+		RunID:        runID,
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, harvest.TriggerPreDelete)
+
+	require.Equal(t, telemetrycontract.TrajectoryHarvestOutcomeComplete, rep.Outcome, "report=%+v", rep)
+	require.Equal(t, telemetrycontract.TrajectoryHarvestTrajectoryShipped, rep.Trajectory)
+	require.Equal(t, 2, rep.SegmentsCommitted)
+	require.Equal(t, int64(pendingLen), rep.BytesCommitted)
+
+	segs, err := entClient.TrajectorySegment.Query().All(ctx)
+	require.NoError(t, err)
+	require.Len(t, segs, 2)
+	sort.Slice(segs, func(i, j int) bool { return segs[i].ByteStart < segs[j].ByteStart })
+	for i, seg := range segs {
+		segRawLen := seg.ByteEnd - seg.ByteStart
+		require.LessOrEqual(t, segRawLen, telemetrycontract.BrokerProxiedUploadMaxRawBytes,
+			"segment %d raw length %d exceeds BrokerProxiedUploadMaxRawBytes", i, segRawLen)
+		require.Equal(t, telemetrycontract.TrajectoryUploadSourceBrokerHarvest, seg.UploadSource)
+	}
+	reassembled := reassembleGeneration(t, ctx, loc, segs, 0)
+	require.Equal(t, payload, reassembled, "reassembled bytes must be byte-identical to 2.35 MB payload")
+}
+
+// lostACKUploader forwards Ship to inner (committing the segment at the Hub)
+// and then simulates a lost ACK so the shipper leaves entry.Pending intact.
+type lostACKUploader struct {
+	inner shipper.Uploader
+}
+
+func (u *lostACKUploader) Ship(ctx context.Context, seg shipper.Segment) (shipper.ShipResult, error) {
+	res, err := u.inner.Ship(ctx, seg)
+	if err != nil || res.Outcome != shipper.OutcomeCommitted {
+		return res, err
+	}
+	return shipper.ShipResult{Outcome: shipper.OutcomeRetryable, Message: "simulated lost commit ACK"}, context.DeadlineExceeded
+}
+
+// TestBrokerHarvest_CrashLeftOversizedPendingAlreadyCommittedAdvancesWatermark
+// defeats the lost-ACK half of Pass 3 R2: an in-container shipper commits a
+// 2.35 MiB segment (> BrokerProxiedUploadMaxRawBytes) to the real Hub, then
+// loses the commit ACK leaving entry.Pending=[0, 2352144) in state.json.
+// Broker harvest probes segments:prepare with the original pending identity,
+// receives state="committed", advances the watermark with zero PUT uploads and
+// no generation bump, and ships any newly appended tail at generation 0.
+func TestBrokerHarvest_CrashLeftOversizedPendingAlreadyCommittedAdvancesWatermark(t *testing.T) {
+	ctx := context.Background()
+
+	entClient := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(entClient)
+
+	cur := experiments.Default()
+	var active []experiments.Experiment
+	for _, e := range cur.All() {
+		if e.Name == experiments.TokenomicsTrajectoryCapture || e.Name == experiments.TokenomicsUsageLedger {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, cur.Retired())
+	require.NoError(t, err)
+
+	srv, err := hub.New(hub.ServerConfig{
+		HubID:               "hub-e2e-harvest-lostack",
+		DevAuthToken:        "e2e-dev-token",
+		SharedSigningSecret: "test-e2e-broker-harvest-lack-secret-32b",
+		BrokerAuthConfig:    hub.DefaultBrokerAuthConfig(),
+		Experiments:         reg,
+	}, st)
+	require.NoError(t, err)
+
+	loc, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "local",
+		LocalPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	srv.SetStorage(loc)
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	brokerID := api.NewUUID()
+	brokerKey := []byte("test-broker-harvest-lack-hmac-key-01234")
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:   brokerID,
+		Name: "e2e-harvest-lack-broker",
+		Slug: "e2e-harvest-lack-broker",
+	}))
+	require.NoError(t, st.CreateBrokerSecret(ctx, &store.BrokerSecret{
+		BrokerID:  brokerID,
+		SecretKey: brokerKey,
+		Algorithm: store.BrokerSecretAlgorithmHMACSHA256,
+		CreatedAt: time.Now().UTC(),
+		Status:    store.BrokerSecretStatusActive,
+	}))
+
+	proj := &store.Project{
+		ID:   api.NewUUID(),
+		Name: "e2e-broker-harvest-lack-proj",
+		Slug: "e2e-broker-harvest-lack-proj",
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	runID := "run-" + api.NewUUID()
+	ag := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "e2e-harvest-lack-agent",
+		Name:            "e2e-harvest-lack-agent",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		RunID:           runID,
+		OwnerID:         hub.DevUserID,
+		CreatedBy:       hub.DevUserID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Harness:       "claude",
+			HarnessConfig: "claude-default",
+		},
+		Template: "developer",
+	}
+	require.NoError(t, st.CreateAgent(ctx, ag))
+
+	hubID := srv.HubID()
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		HubID:         hubID,
+		ProjectID:     proj.ID,
+		AgentID:       ag.ID,
+		AgentSlug:     ag.Slug,
+		Harness:       "claude",
+		HarnessConfig: "claude-default",
+		Template:      "developer",
+	})
+	require.NoError(t, err)
+
+	agentTok, cred, err := srv.GetAgentTokenService().SignAgentToken(hub.AgentTokenGrant{
+		AgentID:   ag.ID,
+		ProjectID: proj.ID,
+		Scopes:    []hub.AgentTokenScope{hub.ScopeAgentStatusUpdate},
+	}, runID)
+	require.NoError(t, err)
+	require.NoError(t, st.CreateAgentCredential(ctx, cred))
+
+	homeDir := t.TempDir()
+	sessRel := ".claude/projects/demo/session-lostack.jsonl"
+	sessPath := filepath.Join(homeDir, filepath.FromSlash(sessRel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(sessPath), 0o755))
+	require.NoError(t, os.WriteFile(sessPath, nil, 0o600))
+
+	agentHubClient := scionhub.NewClientWithConfig(httpSrv.URL, agentTok, ag.ID)
+	inContainerShipper, err := shipper.New(shipper.Config{
+		HomeDir:  homeDir,
+		RunID:    runID,
+		Harness:  "claude",
+		Uploader: &lostACKUploader{inner: scionhub.NewTrajectoryUploader(agentHubClient)},
+	})
+	require.NoError(t, err)
+	_, err = inContainerShipper.Baseline(ctx)
+	require.NoError(t, err)
+
+	// 1. In-container shipper commits a 2.35 MiB segment (> broker cap) to the
+	//    real Hub, then loses the ACK so entry.Pending=[0, 2352144) remains on disk.
+	const pendingLen = 2_352_144
+	payload := make([]byte, pendingLen)
+	rng := rand.NewChaCha8([32]byte{21, 22, 23, 24, 25, 26, 27, 28})
+	_, _ = rng.Read(payload)
+	for i := range payload {
+		if payload[i] == '\n' {
+			payload[i] = 0x20
+		}
+	}
+	payload[len(payload)-1] = '\n'
+	require.NoError(t, os.WriteFile(sessPath, payload, 0o600))
+
+	_, err = inContainerShipper.RunRound(ctx, shipper.RoundOptions{
+		Final:  false,
+		Reason: shipper.ReasonPeriodic,
+	})
+	require.NoError(t, err)
+
+	stBefore, exists, err := shipper.LoadState(homeDir)
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.NotNil(t, stBefore.Artifacts[sessRel].Pending)
+	require.Equal(t, int64(pendingLen), stBefore.Artifacts[sessRel].Pending.ByteEnd)
+
+	// Append a small trailing turn after the committed 2.35 MiB segment.
+	tail := []byte("{\"turn\":2,\"after\":\"lost-ack\"}\n")
+	appendFile(t, sessPath, string(tail))
+
+	// 2. Broker pre_delete harvest must probe the oversized Pending, see
+	//    state=committed (no re-upload, no generation bump), advance the
+	//    watermark, and ship only the small trailing turn at generation 0.
+	hc, err := hubclient.New(httpSrv.URL, hubclient.WithHMACAuth(brokerID, brokerKey))
+	require.NoError(t, err)
+	bhc, ok := hc.(hubclient.BrokerHarvestClient)
+	require.True(t, ok)
+
+	eng := harvest.New(harvest.Config{
+		Hub:   harvest.NewHubClientAdapter(bhc, brokerID),
+		HubID: hubID,
+	})
+	rep := eng.Harvest(ctx, harvest.Target{
+		AgentID:      ag.ID,
+		Slug:         ag.Slug,
+		ProjectID:    proj.ID,
+		RunID:        runID,
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, harvest.TriggerPreDelete)
+
+	require.Equal(t, telemetrycontract.TrajectoryHarvestOutcomeComplete, rep.Outcome, "report=%+v", rep)
+	require.Equal(t, telemetrycontract.TrajectoryHarvestTrajectoryShipped, rep.Trajectory)
+
+	// Hub DB must have exactly 2 segments in generation 0: the original 2.35 MiB
+	// agent-uploaded segment (never re-uploaded) + the small broker-harvested tail.
+	segs, err := entClient.TrajectorySegment.Query().All(ctx)
+	require.NoError(t, err)
+	require.Len(t, segs, 2, "must not bump generation or re-upload already-committed 2.35 MB segment")
+	sort.Slice(segs, func(i, j int) bool { return segs[i].ByteStart < segs[j].ByteStart })
+	require.Equal(t, 0, segs[0].Generation)
+	require.Equal(t, int64(0), segs[0].ByteStart)
+	require.Equal(t, int64(pendingLen), segs[0].ByteEnd)
+	require.Equal(t, telemetrycontract.TrajectoryUploadSourceAgent, segs[0].UploadSource)
+	require.Equal(t, 0, segs[1].Generation)
+	require.Equal(t, int64(pendingLen), segs[1].ByteStart)
+	require.Equal(t, int64(pendingLen+len(tail)), segs[1].ByteEnd)
+	require.Equal(t, telemetrycontract.TrajectoryUploadSourceBrokerHarvest, segs[1].UploadSource)
+
+	stAfter, existsAfter, err := shipper.LoadState(homeDir)
+	require.NoError(t, err)
+	require.True(t, existsAfter)
+	require.Equal(t, 0, stAfter.Artifacts[sessRel].Generation, "generation must stay 0")
+	require.Nil(t, stAfter.Artifacts[sessRel].Pending)
+	require.Equal(t, int64(pendingLen+len(tail)), stAfter.Artifacts[sessRel].RawCommittedOffset)
+
+	reassembled := reassembleGeneration(t, ctx, loc, segs, 0)
+	require.Equal(t, append(payload, tail...), reassembled)
+}
