@@ -66,7 +66,11 @@ export class ScionPageGitHubAppSetup extends LitElement {
   private error: string | null = null;
 
   @state()
-  private discoveryResult: { total: number; matched: number } | null = null;
+  private discoveryResult: {
+    total: number;
+    matched: number;
+    matchedInstallations: number;
+  } | null = null;
 
   @state()
   private setupMatched: number | null = null;
@@ -135,12 +139,14 @@ export class ScionPageGitHubAppSetup extends LitElement {
           total: number;
         };
         let matched = 0;
+        let matchedInstallations = 0;
         for (const inst of data.installations) {
           if (inst.matched_projects?.length) {
             matched += inst.matched_projects.length;
+            matchedInstallations++;
           }
         }
-        this.discoveryResult = { total: data.total, matched };
+        this.discoveryResult = { total: data.total, matched, matchedInstallations };
       }
     } catch (err) {
       console.warn('Installation discovery failed:', err);
@@ -497,7 +503,8 @@ export class ScionPageGitHubAppSetup extends LitElement {
       this.discoveryResult !== null &&
       this.discoveryResult.matched > 0 &&
       this.discoveryResult.matched >= (this.setupMatched ?? 0);
-    const multipleInstallations = matchedFromDiscovery && this.discoveryResult!.total > 1;
+    const multipleInstallations =
+      matchedFromDiscovery && this.discoveryResult!.matchedInstallations > 1;
 
     return html`
       <div class="page-header">

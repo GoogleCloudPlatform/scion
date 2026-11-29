@@ -874,6 +874,7 @@ describe('Project GitHub App card — non-admin connect experience (M1.3)', () =
         configured: true,
         slug: 'scion-bot',
         web_host: 'github.com',
+        installation_url: 'https://github.com/apps/scion-bot/installations/new',
       },
       remote: { owner: 'acme', repo: 'web', on_app_host: true },
       can: {

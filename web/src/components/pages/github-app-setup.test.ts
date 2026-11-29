@@ -290,6 +290,39 @@ describe('scion-page-github-app-setup — non-admin and matched=0 experience (M1
     expect(root.querySelector('[data-testid="github-how-to-connect"]')).toBeNull();
   });
 
+  it('keeps the match banner singular when total installations > 1 but only one installation matched projects', async () => {
+    window.history.replaceState({}, '', '/github-app/installed?installation_id=42&matched=0');
+    element = mountSetupPage({
+      pageData: {
+        path: '/github-app/installed',
+        title: 'GitHub App Setup',
+        user: { id: 'admin-1', email: 'admin@example.com', name: 'Admin', role: 'admin' },
+      },
+      adminStatus: {
+        isAdmin: true,
+        isSuperAdmin: true,
+        permissions: [],
+      },
+      discoverResult: {
+        installations: [{ matched_projects: ['p1', 'p2'] }, { matched_projects: [] }],
+        total: 2,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="github-setup-matched-banner"]')
+      ).not.toBeNull();
+    });
+
+    const root = element.shadowRoot!;
+    const banner = root.querySelector('[data-testid="github-setup-matched-banner"]');
+    expect(banner?.textContent?.replace(/\s+/g, ' ')).toContain(
+      'Auto-matched 2 projects with the GitHub App installation.'
+    );
+    expect(root.querySelector('[data-testid="github-how-to-connect"]')).toBeNull();
+  });
+
   it('pluralises the match banner when discovery matches projects across multiple installations', async () => {
     window.history.replaceState({}, '', '/github-app/installed?installation_id=42&matched=0');
     element = mountSetupPage({
