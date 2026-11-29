@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1025,7 +1026,7 @@ func readMessagePolicyBody(r *http.Request, dst any, allowNestedPolicy bool) (bo
 	if err != nil {
 		return false, err
 	}
-	if err := json.Unmarshal(raw, dst); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(dst); err != nil {
 		return false, err
 	}
 	return rawJSONHasScopeDirection(raw, allowNestedPolicy), nil
@@ -1033,7 +1034,7 @@ func readMessagePolicyBody(r *http.Request, dst any, allowNestedPolicy bool) (bo
 
 func rawJSONHasScopeDirection(raw []byte, allowNestedPolicy bool) bool {
 	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&top); err != nil {
 		return false
 	}
 	hasDir := func(scopeRaw json.RawMessage) bool {
