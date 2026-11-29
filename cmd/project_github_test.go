@@ -41,13 +41,13 @@ type fakeProjectGitHubProjects struct {
 	resetPermsHit bool
 	resetPermsErr error
 
-	setExtraReposCalls   []setExtraReposCall
-	setExtraReposResp    *hubclient.ProjectGitHubExtraRepos
-	setExtraReposErr     error
-	clearExtraReposVer   string
-	clearExtraReposHit   bool
-	clearExtraReposResp  *hubclient.ProjectGitHubExtraRepos
-	clearExtraReposErr   error
+	setExtraReposCalls  []setExtraReposCall
+	setExtraReposResp   *hubclient.ProjectGitHubExtraRepos
+	setExtraReposErr    error
+	clearExtraReposVer  string
+	clearExtraReposHit  bool
+	clearExtraReposResp *hubclient.ProjectGitHubExtraRepos
+	clearExtraReposErr  error
 }
 
 type setExtraReposCall struct {
