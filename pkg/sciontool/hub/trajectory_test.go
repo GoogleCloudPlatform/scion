@@ -565,3 +565,59 @@ func TestTrajectoryUploader_CommitObjectConflictBumpsGenerationWhile422Retries(t
 		})
 	}
 }
+
+func TestTrajectoryUploader_WithHarnessVersion(t *testing.T) {
+	seg := testShipperSegment(t)
+
+	cases := []struct {
+		name        string
+		version     string
+		wantSent    string
+		wantPresent bool
+	}{
+		{name: "valid version sent", version: "2.1.280", wantSent: "2.1.280", wantPresent: true},
+		{name: "empty omitted", version: "", wantSent: "", wantPresent: false},
+		{name: "invalid omitted rather than rejected", version: "2.1.0 (bad space)", wantSent: "", wantPresent: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotBody []byte
+			var gotReq telemetrycontract.TrajectorySegmentPrepareRequest
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != telemetrycontract.TrajectorySegmentsPrepareAgentPath("agent-1") {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				gotBody, _ = io.ReadAll(r.Body)
+				_ = json.Unmarshal(gotBody, &gotReq)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(telemetrycontract.TrajectorySegmentPrepareResponse{
+					SegmentID:  "seg-1",
+					State:      telemetrycontract.TrajectorySegmentStateCommitted,
+					ObjectPath: "hub/obj.seg.gz",
+				})
+			}))
+			defer srv.Close()
+
+			up := NewTrajectoryUploader(NewClientWithConfig(srv.URL, "tok-1", "agent-1")).
+				WithHarnessVersion(func() string { return tc.version })
+
+			res, err := up.Ship(context.Background(), seg)
+			if err != nil {
+				t.Fatalf("Ship: %v", err)
+			}
+			if res.Outcome != shipper.OutcomeCommitted {
+				t.Fatalf("Outcome = %q, want committed", res.Outcome)
+			}
+			if gotReq.HarnessVersion != tc.wantSent {
+				t.Fatalf("HarnessVersion = %q, want %q", gotReq.HarnessVersion, tc.wantSent)
+			}
+			hasKey := strings.Contains(string(gotBody), `"harness_version"`)
+			if hasKey != tc.wantPresent {
+				t.Fatalf("JSON key harness_version present=%v, want %v (body=%s)", hasKey, tc.wantPresent, string(gotBody))
+			}
+		})
+	}
+}

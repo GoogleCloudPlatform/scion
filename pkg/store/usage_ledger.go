@@ -620,6 +620,12 @@ type UsageLedgerStore interface {
 	// different non-empty value, or ErrNotFound if runID does not exist.
 	FillRunAttributionDigests(ctx context.Context, runID string, upd RunAttributionDigestUpdate) error
 
+	// SetRunAttributionHarnessBuildIfUnset writes harness_build on run_attribution
+	// first-writer-wins via a conditional update (WHERE run_id = ? AND
+	// (harness_build IS NULL OR harness_build = '')). It is a no-op if
+	// harness_build is already populated, or if runID or harnessBuild is empty.
+	SetRunAttributionHarnessBuildIfUnset(ctx context.Context, runID, harnessBuild string) error
+
 	// ResolveBillingUserID resolves the immutable billing_user_id for an agent
 	// per Tokenomics design §3.2:
 	//  1. agent.OwnerID if it resolves to a User row;

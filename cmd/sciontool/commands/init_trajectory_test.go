@@ -50,7 +50,7 @@ func TestStartTrajectoryRunner_Gating(t *testing.T) {
 	t.Run("unconfigured client returns nil", func(t *testing.T) {
 		t.Setenv("SCION_HARNESS", "claude")
 		t.Setenv(hub.EnvLaunchID, "run-1")
-		if r := startTrajectoryRunner(context.Background(), home, 0, 0, func() *hub.Client { return nil }); r != nil {
+		if r := startTrajectoryRunner(context.Background(), home, 0, 0, func() *hub.Client { return nil }, nil); r != nil {
 			r.PreStop(context.Background())
 			t.Fatalf("expected nil runner for nil hub client")
 		}
@@ -59,7 +59,7 @@ func TestStartTrajectoryRunner_Gating(t *testing.T) {
 	t.Run("missing SCION_HARNESS returns nil", func(t *testing.T) {
 		t.Setenv("SCION_HARNESS", "")
 		t.Setenv(hub.EnvLaunchID, "run-1")
-		if r := startTrajectoryRunner(context.Background(), home, 0, 0, configuredClient); r != nil {
+		if r := startTrajectoryRunner(context.Background(), home, 0, 0, configuredClient, nil); r != nil {
 			r.PreStop(context.Background())
 			t.Fatalf("expected nil runner when SCION_HARNESS is unset")
 		}
@@ -68,7 +68,7 @@ func TestStartTrajectoryRunner_Gating(t *testing.T) {
 	t.Run("unsupported SCION_HARNESS returns nil", func(t *testing.T) {
 		t.Setenv("SCION_HARNESS", "gemini")
 		t.Setenv(hub.EnvLaunchID, "run-1")
-		if r := startTrajectoryRunner(context.Background(), home, 0, 0, configuredClient); r != nil {
+		if r := startTrajectoryRunner(context.Background(), home, 0, 0, configuredClient, nil); r != nil {
 			r.PreStop(context.Background())
 			t.Fatalf("expected nil runner for unsupported harness")
 		}
@@ -77,7 +77,7 @@ func TestStartTrajectoryRunner_Gating(t *testing.T) {
 	t.Run("missing run ID returns nil", func(t *testing.T) {
 		t.Setenv("SCION_HARNESS", "claude")
 		t.Setenv(hub.EnvLaunchID, "")
-		if r := startTrajectoryRunner(context.Background(), home, 0, 0, configuredClient); r != nil {
+		if r := startTrajectoryRunner(context.Background(), home, 0, 0, configuredClient, nil); r != nil {
 			r.PreStop(context.Background())
 			t.Fatalf("expected nil runner when no run_id is available")
 		}
@@ -86,7 +86,7 @@ func TestStartTrajectoryRunner_Gating(t *testing.T) {
 	t.Run("valid claude config starts runner", func(t *testing.T) {
 		t.Setenv("SCION_HARNESS", "claude")
 		t.Setenv(hub.EnvLaunchID, "run-1")
-		r := startTrajectoryRunner(context.Background(), home, 0, 0, configuredClient)
+		r := startTrajectoryRunner(context.Background(), home, 0, 0, configuredClient, func() string { return "2.1.280" })
 		if r == nil {
 			t.Fatalf("expected non-nil runner for valid claude config")
 		}
@@ -227,7 +227,7 @@ func TestStartTrajectoryRunner_PreservesOriginHubIDAcrossHubMove(t *testing.T) {
 	t.Setenv(hub.EnvLaunchID, "run-A")
 	rA := startTrajectoryRunner(context.Background(), home, 0, 0, func() *hub.Client {
 		return hub.NewClientWithConfig(hubA.URL, "tok-A", "agent-A")
-	})
+	}, nil)
 	if rA == nil {
 		t.Fatal("startTrajectoryRunner on hub-A returned nil")
 	}
@@ -274,7 +274,7 @@ func TestStartTrajectoryRunner_PreservesOriginHubIDAcrossHubMove(t *testing.T) {
 	t.Setenv(hub.EnvLaunchID, "run-B")
 	rB := startTrajectoryRunner(context.Background(), home, 0, 0, func() *hub.Client {
 		return hub.NewClientWithConfig(hubB.URL, "tok-B", "agent-B")
-	})
+	}, nil)
 	if rB == nil {
 		t.Fatal("startTrajectoryRunner on hub-B returned nil")
 	}

@@ -62,9 +62,16 @@ const (
 	// native_relative_path.
 	TrajectoryMaxRelativePathBytes = 1024
 
+	// TrajectoryMaxHarnessVersionBytes is the maximum byte length of
+	// harness_version on segments:prepare.
+	TrajectoryMaxHarnessVersionBytes = 64
+
+	// TrajectoryManifestSchemaVersionV1 is the P5-era manifest schema_version.
+	TrajectoryManifestSchemaVersionV1 = "1"
+
 	// TrajectoryManifestSchemaVersion is the current schema_version stamped
 	// into Hub-authored .manifest.json sidecars.
-	TrajectoryManifestSchemaVersion = "1"
+	TrajectoryManifestSchemaVersion = "2"
 
 	// DefaultTrajectorySnapshotMinInterval is the default minimum interval
 	// between periodic snapshot/export captures of the same artifact.
@@ -284,13 +291,38 @@ func MatchTrajectoryArtifactRule(harness, relPath string) (TrajectoryArtifactRul
 	return TrajectoryArtifactRule{}, fmt.Errorf("native_relative_path %q does not match any allow-listed root for harness %q", relPath, harness)
 }
 
+// ValidateTrajectoryHarnessVersion validates the optional harness_version
+// field on segments:prepare (empty is valid; otherwise <= 64 bytes of
+// [A-Za-z0-9._+-]).
+func ValidateTrajectoryHarnessVersion(v string) error {
+	if v == "" {
+		return nil
+	}
+	if len(v) > TrajectoryMaxHarnessVersionBytes {
+		return fmt.Errorf("harness_version exceeds maximum length of %d bytes", TrajectoryMaxHarnessVersionBytes)
+	}
+	for i := 0; i < len(v); i++ {
+		b := v[i]
+		isAlpha := (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+		isDigit := b >= '0' && b <= '9'
+		if !isAlpha && !isDigit && b != '.' && b != '_' && b != '+' && b != '-' {
+			return fmt.Errorf("harness_version contains invalid character %q", b)
+		}
+	}
+	return nil
+}
+
 // TrajectorySegmentPrepareRequest is the wire payload for
 // POST /api/v1/agents/{id}/trajectory/segments:prepare and
 // POST /api/v1/brokers/{bid}/agents/{id}/trajectory/segments:prepare.
+//
+// RunID is required on the broker-authenticated prepare route (where there is
+// no agent JWT run claim) and ignored on the agent-authenticated route.
+// HarnessVersion is the optional detected harness version (<= 64 chars,
+// [A-Za-z0-9._+-]), persisted first-writer-wins into run_attribution.harness_build.
 type TrajectorySegmentPrepareRequest struct {
-	// RunID is required on the broker-authenticated prepare route (where there
-	// is no agent JWT run claim) and ignored on the agent-authenticated route.
 	RunID              string `json:"run_id,omitempty"`
+	HarnessVersion     string `json:"harness_version,omitempty"`
 	Harness            string `json:"harness"`
 	NativeRelativePath string `json:"native_relative_path"`
 	ArtifactKind       string `json:"artifact_kind"`
@@ -343,34 +375,46 @@ type TrajectorySegmentCommitResponse struct {
 
 // TrajectorySegmentManifest is the Hub-authored immutable sidecar written at
 // <object_path>.manifest.json during segments:commit.
+//
+// Schema version "2" adds optional attribution fields (launch_id, agent_slug,
+// parent_agent_id, harness_config_digest, template_digest, labels_at_launch,
+// harness_version) with omitempty so v1 manifests unmarshal cleanly into this
+// struct without losing or altering v1 fields.
 type TrajectorySegmentManifest struct {
-	SchemaVersion      string  `json:"schema_version"`
-	HubID              string  `json:"hub_id"`
-	OriginHubID        string  `json:"origin_hub_id,omitempty"`
-	ProjectID          string  `json:"project_id"`
-	AgentID            string  `json:"agent_id"`
-	RunID              string  `json:"run_id"`
-	Harness            string  `json:"harness"`
-	HarnessConfig      string  `json:"harness_config,omitempty"`
-	Template           string  `json:"template,omitempty"`
-	BillingUserID      *string `json:"billing_user_id,omitempty"`
-	NativeRelativePath string  `json:"native_relative_path"`
-	ArtifactKind       string  `json:"artifact_kind"`
-	Generation         int     `json:"generation"`
-	ByteStart          int64   `json:"byte_start"`
-	ByteEnd            int64   `json:"byte_end"`
-	RawSHA256          string  `json:"raw_sha256"`
-	CompressedSize     int64   `json:"compressed_size"`
-	CompressedSHA256   string  `json:"compressed_sha256"`
-	ContentEncoding    string  `json:"content_encoding"`
-	IncompleteTail     bool    `json:"incomplete_tail"`
-	SessionID          string  `json:"session_id,omitempty"`
-	ArtifactSize       *int64  `json:"artifact_size,omitempty"`
-	ArtifactSHA256     string  `json:"artifact_sha256,omitempty"`
-	SnapshotMethod     string  `json:"snapshot_method,omitempty"`
-	UploadSource       string  `json:"upload_source,omitempty"`
-	ObjectPath         string  `json:"object_path"`
-	CommittedAt        string  `json:"committed_at"`
+	SchemaVersion       string            `json:"schema_version"`
+	HubID               string            `json:"hub_id"`
+	OriginHubID         string            `json:"origin_hub_id,omitempty"`
+	ProjectID           string            `json:"project_id"`
+	AgentID             string            `json:"agent_id"`
+	AgentSlug           string            `json:"agent_slug,omitempty"`
+	ParentAgentID       string            `json:"parent_agent_id,omitempty"`
+	RunID               string            `json:"run_id"`
+	LaunchID            string            `json:"launch_id,omitempty"`
+	Harness             string            `json:"harness"`
+	HarnessConfig       string            `json:"harness_config,omitempty"`
+	HarnessConfigDigest string            `json:"harness_config_digest,omitempty"`
+	HarnessVersion      string            `json:"harness_version,omitempty"`
+	Template            string            `json:"template,omitempty"`
+	TemplateDigest      string            `json:"template_digest,omitempty"`
+	LabelsAtLaunch      map[string]string `json:"labels_at_launch,omitempty"`
+	BillingUserID       *string           `json:"billing_user_id,omitempty"`
+	NativeRelativePath  string            `json:"native_relative_path"`
+	ArtifactKind        string            `json:"artifact_kind"`
+	Generation          int               `json:"generation"`
+	ByteStart           int64             `json:"byte_start"`
+	ByteEnd             int64             `json:"byte_end"`
+	RawSHA256           string            `json:"raw_sha256"`
+	CompressedSize      int64             `json:"compressed_size"`
+	CompressedSHA256    string            `json:"compressed_sha256"`
+	ContentEncoding     string            `json:"content_encoding"`
+	IncompleteTail      bool              `json:"incomplete_tail"`
+	SessionID           string            `json:"session_id,omitempty"`
+	ArtifactSize        *int64            `json:"artifact_size,omitempty"`
+	ArtifactSHA256      string            `json:"artifact_sha256,omitempty"`
+	SnapshotMethod      string            `json:"snapshot_method,omitempty"`
+	UploadSource        string            `json:"upload_source,omitempty"`
+	ObjectPath          string            `json:"object_path"`
+	CommittedAt         string            `json:"committed_at"`
 	// ManifestDigest is the lowercase hex SHA-256 of the JSON encoding of this
 	// struct with ManifestDigest set to "" (so "manifest_digest":"" is present).
 	// Verifiers must blank the field rather than omitting it.

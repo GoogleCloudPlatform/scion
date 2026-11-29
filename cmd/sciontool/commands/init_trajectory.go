@@ -38,6 +38,7 @@ func startTrajectoryRunner(
 	agentHome string,
 	targetUID, targetGID int,
 	newClient func() *hub.Client,
+	harnessVersion func() string,
 ) *trajectory.Runner {
 	if agentHome == "" || newClient == nil {
 		return nil
@@ -77,7 +78,7 @@ func startTrajectoryRunner(
 		RunID:              runID,
 		Harness:            harnessName,
 		ResolveOriginHubID: newAnalyticsHubIDResolver(newClient),
-		Uploader:           hub.NewTrajectoryUploaderWithProvider(newClient),
+		Uploader:           hub.NewTrajectoryUploaderWithProvider(newClient).WithHarnessVersion(harnessVersion),
 		PeriodicInterval:   periodicInterval,
 		OwnerUID:           targetUID,
 		OwnerGID:           targetGID,

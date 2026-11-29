@@ -530,6 +530,16 @@ func (s *Server) prepareTrajectorySegmentCore(w http.ResponseWriter, r *http.Req
 		originHubID = hubID
 	}
 
+	// Best-effort, first-writer-wins recording of optional harness_version into
+	// run_attribution.harness_build via a conditional UPDATE safe across
+	// concurrent replicas. A transient store failure must not block the upload.
+	if req.HarnessVersion != "" && (attr.HarnessBuild == nil || *attr.HarnessBuild == "") {
+		if err := s.store.SetRunAttributionHarnessBuildIfUnset(ctx, attr.RunID, req.HarnessVersion); err != nil {
+			slog.WarnContext(ctx, "trajectory segment prepare: failed to record harness_version on run_attribution",
+				"agent_id", id, "run_id", attr.RunID, "error", err)
+		}
+	}
+
 	// Check existing segment first so idempotent replays of already-committed
 	// segments succeed even if the run later hit the cap, and so re-prepares
 	// of pending segments don't double-count themselves against the run cap.
@@ -822,6 +832,9 @@ func validateTrajectoryPrepareRequest(req *telemetrycontract.TrajectorySegmentPr
 		if err := validateTrajectoryOriginHubID(req.OriginHubID); err != nil {
 			return err
 		}
+	}
+	if err := telemetrycontract.ValidateTrajectoryHarnessVersion(req.HarnessVersion); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1332,7 +1345,7 @@ func (s *Server) commitTrajectorySegmentCore(w http.ResponseWriter, r *http.Requ
 	}
 
 	manifestPath := telemetrycontract.TrajectoryRawManifestPath(seg.ObjectPath)
-	manifestBytes, err := buildTrajectorySegmentManifestJSON(seg, attr, now)
+	manifestBytes, err := buildTrajectorySegmentManifestJSON(seg, attr, agent, now)
 	if err != nil {
 		RuntimeError(w, "Failed to build trajectory segment manifest")
 		return
@@ -1472,39 +1485,73 @@ func (s *Server) verifyStoredTrajectorySegment(ctx context.Context, stor storage
 // encoding with "manifest_digest":"" present (verifiers must blank the field,
 // not omit it). Both the object path and the manifest use seg.Harness as the
 // single canonical harness source.
-func buildTrajectorySegmentManifestJSON(seg *store.TrajectorySegment, attr *store.RunAttribution, committedAt time.Time) ([]byte, error) {
+func buildTrajectorySegmentManifestJSON(seg *store.TrajectorySegment, attr *store.RunAttribution, agent *store.Agent, committedAt time.Time) ([]byte, error) {
 	uploadSource := seg.UploadSource
 	if uploadSource == "" {
 		uploadSource = telemetrycontract.TrajectoryUploadSourceAgent
 	}
+	agentSlug := attr.AgentSlug
+	if agentSlug == "" && agent != nil {
+		agentSlug = agent.Slug
+	}
+	var parentAgentID string
+	if agent != nil && len(agent.Ancestry) > 1 {
+		parentAgentID = agent.Ancestry[len(agent.Ancestry)-1]
+	}
+	var harnessConfigDigest string
+	if attr.HarnessConfigDigest != nil {
+		harnessConfigDigest = *attr.HarnessConfigDigest
+	}
+	var templateDigest string
+	if attr.TemplateDigest != nil {
+		templateDigest = *attr.TemplateDigest
+	}
+	var harnessVersion string
+	if attr.HarnessBuild != nil {
+		harnessVersion = *attr.HarnessBuild
+	}
+	var labelsAtLaunch map[string]string
+	if len(attr.LabelsAtLaunch) > 0 {
+		labelsAtLaunch = make(map[string]string, len(attr.LabelsAtLaunch))
+		for k, v := range attr.LabelsAtLaunch {
+			labelsAtLaunch[k] = v
+		}
+	}
 	m := telemetrycontract.TrajectorySegmentManifest{
-		SchemaVersion:      telemetrycontract.TrajectoryManifestSchemaVersion,
-		HubID:              seg.HubID,
-		OriginHubID:        seg.OriginHubID,
-		ProjectID:          attr.ProjectID,
-		AgentID:            attr.AgentID,
-		RunID:              attr.RunID,
-		Harness:            seg.Harness,
-		HarnessConfig:      attr.HarnessConfig,
-		Template:           attr.Template,
-		BillingUserID:      copyUsageStringPtr(attr.BillingUserID),
-		NativeRelativePath: seg.NativeRelativePath,
-		ArtifactKind:       seg.ArtifactKind,
-		Generation:         seg.Generation,
-		ByteStart:          seg.ByteStart,
-		ByteEnd:            seg.ByteEnd,
-		RawSHA256:          seg.RawSHA256,
-		CompressedSize:     seg.CompressedSize,
-		CompressedSHA256:   seg.CompressedSHA256,
-		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
-		IncompleteTail:     seg.IncompleteTail,
-		SessionID:          seg.SessionID,
-		ArtifactSize:       copyOptionalInt64(seg.ArtifactSize),
-		ArtifactSHA256:     seg.ArtifactSHA256,
-		SnapshotMethod:     seg.SnapshotMethod,
-		UploadSource:       uploadSource,
-		ObjectPath:         seg.ObjectPath,
-		CommittedAt:        committedAt.UTC().Format(time.RFC3339),
+		SchemaVersion:       telemetrycontract.TrajectoryManifestSchemaVersion,
+		HubID:               seg.HubID,
+		OriginHubID:         seg.OriginHubID,
+		ProjectID:           attr.ProjectID,
+		AgentID:             attr.AgentID,
+		AgentSlug:           agentSlug,
+		ParentAgentID:       parentAgentID,
+		RunID:               attr.RunID,
+		LaunchID:            attr.LaunchID,
+		Harness:             seg.Harness,
+		HarnessConfig:       attr.HarnessConfig,
+		HarnessConfigDigest: harnessConfigDigest,
+		HarnessVersion:      harnessVersion,
+		Template:            attr.Template,
+		TemplateDigest:      templateDigest,
+		LabelsAtLaunch:      labelsAtLaunch,
+		BillingUserID:       copyUsageStringPtr(attr.BillingUserID),
+		NativeRelativePath:  seg.NativeRelativePath,
+		ArtifactKind:        seg.ArtifactKind,
+		Generation:          seg.Generation,
+		ByteStart:           seg.ByteStart,
+		ByteEnd:             seg.ByteEnd,
+		RawSHA256:           seg.RawSHA256,
+		CompressedSize:      seg.CompressedSize,
+		CompressedSHA256:    seg.CompressedSHA256,
+		ContentEncoding:     telemetrycontract.TrajectoryContentEncodingGzip,
+		IncompleteTail:      seg.IncompleteTail,
+		SessionID:           seg.SessionID,
+		ArtifactSize:        copyOptionalInt64(seg.ArtifactSize),
+		ArtifactSHA256:      seg.ArtifactSHA256,
+		SnapshotMethod:      seg.SnapshotMethod,
+		UploadSource:        uploadSource,
+		ObjectPath:          seg.ObjectPath,
+		CommittedAt:         committedAt.UTC().Format(time.RFC3339),
 	}
 	canonical, err := json.Marshal(m)
 	if err != nil {

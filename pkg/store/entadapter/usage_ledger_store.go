@@ -384,6 +384,26 @@ func (s *UsageLedgerStore) FillRunAttributionDigests(ctx context.Context, runID 
 	return mapError(tx.Commit())
 }
 
+// SetRunAttributionHarnessBuildIfUnset implements
+// store.UsageLedgerStore.SetRunAttributionHarnessBuildIfUnset using a single
+// conditional UPDATE that is safe across concurrent replicas.
+func (s *UsageLedgerStore) SetRunAttributionHarnessBuildIfUnset(ctx context.Context, runID, harnessBuild string) error {
+	if runID == "" || harnessBuild == "" {
+		return nil
+	}
+	_, err := s.client.RunAttribution.Update().
+		Where(
+			runattribution.IDEQ(runID),
+			runattribution.Or(
+				runattribution.HarnessBuildIsNil(),
+				runattribution.HarnessBuildEQ(""),
+			),
+		).
+		SetHarnessBuild(harnessBuild).
+		Save(ctx)
+	return mapError(err)
+}
+
 // ResolveBillingUserID implements store.UsageLedgerStore.ResolveBillingUserID.
 func (s *UsageLedgerStore) ResolveBillingUserID(ctx context.Context, ownerID, createdBy string, ancestry []string) (*string, error) {
 	return resolveBillingUserIDTx(ctx, s.client, ownerID, createdBy, ancestry)
