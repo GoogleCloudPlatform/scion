@@ -619,7 +619,7 @@ func TestTriggerSimulate(t *testing.T) {
 			case r.Method == http.MethodGet && r.URL.Path == "/repos/org/repo/pulls/42":
 				prFetchCount.Add(1)
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"number":42,"title":"sim PR","draft":false,"state":"open","head":{"ref":"feat/sim","sha":"abc123"},"base":{"ref":"main"},"user":{"login":"octocat"},"labels":[{"name":"ready"}]}`))
+				_, _ = w.Write([]byte(`{"number":42,"title":"sim PR","draft":false,"state":"open","head":{"ref":"feat/sim","sha":"abc123"},"base":{"ref":"main","sha":"def456"},"user":{"login":"octocat"},"labels":[{"name":"ready"}]}`))
 			default:
 				w.WriteHeader(http.StatusNotFound)
 			}
@@ -782,21 +782,37 @@ func TestTriggerSimulate(t *testing.T) {
 			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
 			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi"},
 		})
-		trDispatchCanDelegate := createTrig(f.memberAuth, CreateTriggerRequest{
+		// Create a dedicated user for CanDelegate deny: starts as project-owner so they can author
+		// trDispatchCanDelegate with agentRole:"full", then is demoted to a custom project role with
+		// ONLY ["agent.read", "agent.create"] so resolveRecordedAuthority and agentCreateDecision PASS
+		// while CanDelegate(AgentRoleFull) DENIES (defeating MH1b).
+		createOnlyUser := &store.User{
+			ID:          api.NewUUID(),
+			Email:       "create-only-author@triggers.example.com",
+			DisplayName: "CreateOnly Author",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateUser(ctx, createOnlyUser))
+		createOnlyAuth := NewAuthenticatedUser(createOnlyUser.ID, createOnlyUser.Email, createOnlyUser.DisplayName, createOnlyUser.Role, "api")
+		createOnlyBinding, err := f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               api.NewUUID(),
+			PrincipalType:    "user",
+			PrincipalID:      createOnlyUser.ID,
+			RoleDefinitionID: projOwnerRD.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedAt:        time.Now().UTC(),
+		})
+		require.NoError(t, err)
+
+		trDispatchCanDelegate := createTrig(createOnlyAuth, CreateTriggerRequest{
 			Name:   "purity-dispatch-candelegate",
 			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
 			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
-			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi"},
+			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi", AgentRole: string(AgentRoleFull)},
 		})
-		// Patch ONLY ActionPayload on trDispatchCanDelegate to request agentRole "full" (which member
-		// cannot delegate). Because trDispatchAllow by the exact same member with identical attribution
-		// and ceiling passes authority == "ok", this guarantees resolveRecordedAuthority and
-		// agentCreateDecision pass and CanDelegate is the exact site that refuses (defeating MH1b).
-		storedCD, err := f.store.GetTrigger(ctx, trDispatchCanDelegate.ID)
-		require.NoError(t, err)
-		storedCD.ActionPayload = `{"template":"default","task":"hi","agentRole":"full"}`
-		storedCD.Actions = []store.TriggerAction{{Type: store.TriggerActionDispatchAgent, Payload: storedCD.ActionPayload}}
-		require.NoError(t, f.store.UpdateTrigger(ctx, storedCD, store.TriggerFieldMask{ActionPayload: true, Actions: true}, storedCD.AuthorizationRevision, storedCD.AuthorizationRevision != 0, nil))
 
 		trDispatchLostCreate := createTrig(revokedAuth, CreateTriggerRequest{
 			Name:   "purity-dispatch-lost-create",
@@ -853,6 +869,30 @@ func TestTriggerSimulate(t *testing.T) {
 			PrincipalType:    "user",
 			PrincipalID:      revokedUser.ID,
 			RoleDefinitionID: projViewerRD.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedAt:        time.Now().UTC(),
+		})
+		require.NoError(t, err)
+
+		// Demote createOnlyUser from project-owner to a custom role with ONLY agent.read + agent.create
+		// so resolveRecordedAuthority and agentCreateDecision PASS while CanDelegate(full) DENIES.
+		require.NoError(t, f.store.DeleteRoleBinding(ctx, createOnlyBinding.ID))
+		createOnlyRD, err := f.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			ID:          api.NewUUID(),
+			Name:        "sim-create-only-role",
+			Description: "test role with agent.create only (cannot delegate full)",
+			ScopeType:   store.RoleScopeProject,
+			Permissions: []string{"agent.read", "agent.create"},
+			CreatedAt:   time.Now().UTC(),
+			UpdatedAt:   time.Now().UTC(),
+		})
+		require.NoError(t, err)
+		_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               api.NewUUID(),
+			PrincipalType:    "user",
+			PrincipalID:      createOnlyUser.ID,
+			RoleDefinitionID: createOnlyRD.ID,
 			ScopeType:        store.RoleScopeProject,
 			ScopeID:          f.projectID,
 			CreatedAt:        time.Now().UTC(),
@@ -922,8 +962,9 @@ func TestTriggerSimulate(t *testing.T) {
 
 		simCall := func(eventID string, trigIDs []string) SimulateTriggersResponse {
 			t.Helper()
-			// Route collection authz (1) + event row authz (1) + per-trigger row authz (len(trigIDs)).
-			expectedRouteDecisions += 2 + len(trigIDs)
+			// Route collection authz emits 1 DecisionAuditRecord (ResourceType="trigger", Permission="read")
+			// for user callers; event/trigger row checks skip Decide for non-agent callers.
+			expectedRouteDecisions++
 			rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
 				EventID:    eventID,
 				TriggerIDs: trigIDs,
@@ -1002,10 +1043,10 @@ func TestTriggerSimulate(t *testing.T) {
 		assert.Equal(t, trigger.CandidateReasonSourceMismatch, respMismatch.Candidates[0].Reason)
 
 		f.srv.SetTriggerSimulateRateWindow(250 * time.Millisecond)
-		expectedRouteDecisions += 2 + 1 // 200 OK with 1 triggerID
+		expectedRouteDecisions++ // 200 OK
 		recRL1 := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID, TriggerIDs: []string{trMsgAllow.ID}})
 		require.Equal(t, http.StatusOK, recRL1.Code)
-		expectedRouteDecisions += 1 // 429 fails right after route collection authz
+		expectedRouteDecisions++ // 429 fails right after route collection authz
 		recRL2 := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID, TriggerIDs: []string{trMsgAllow.ID}})
 		assert.Equal(t, http.StatusTooManyRequests, recRL2.Code)
 		f.srv.SetTriggerSimulateRateWindow(-1)
@@ -1026,7 +1067,8 @@ func TestTriggerSimulate(t *testing.T) {
 			mintCount:                &mintCount,
 			expectedMints:            2,
 			allowedDecisionPrincipal: f.owner.ID,
-			allowedDecisionPerm:      "trigger.read",
+			allowedDecisionResource:  "trigger",
+			allowedDecisionPerm:      "read",
 			expectedDecisionCount:    expectedRouteDecisions,
 		}
 		assert.Empty(t, pc.violations(t), "simulate dry-run purity violated")
@@ -1046,7 +1088,8 @@ func TestTriggerSimulate(t *testing.T) {
 					mintCount:                &atomic.Int32{},
 					expectedMints:            0,
 					allowedDecisionPrincipal: f.owner.ID,
-					allowedDecisionPerm:      "trigger.read",
+					allowedDecisionResource:  "trigger",
+					allowedDecisionPerm:      "read",
 					expectedDecisionCount:    0,
 				}
 			}
@@ -1065,7 +1108,7 @@ func TestTriggerSimulate(t *testing.T) {
 			// (ii.a) Injected decision-audit emits: both owner + non-route perm (defeats MH5) and non-owner principal.
 			cDecOwnerNonRoute := freshChecker()
 			cDecOwnerNonRoute.decSpy.EmitDecisionAudit(ctx, &store.DecisionAuditRecord{
-				PrincipalID: f.owner.ID, Permission: githubInstallationBindPermission.Permission, Result: "allow",
+				PrincipalID: f.owner.ID, ResourceType: githubInstallationBindPermission.Resource, Permission: githubInstallationBindPermission.Action, Result: "allow",
 			})
 			vDecOwner := strings.Join(cDecOwnerNonRoute.violations(t), "; ")
 			assert.Contains(t, vDecOwner, "decision_audit", "negative control: owner non-route decision-audit emit must be detected (MH5)")
@@ -1237,6 +1280,7 @@ type dryRunPurityChecker struct {
 	mintCount                *atomic.Int32
 	expectedMints            int32
 	allowedDecisionPrincipal string
+	allowedDecisionResource  string
 	allowedDecisionPerm      string
 	expectedDecisionCount    int
 }
@@ -1281,9 +1325,9 @@ func (c *dryRunPurityChecker) violations(t *testing.T) []string {
 		out = append(out, fmt.Sprintf("decision_audit count mismatch: got=%d want=%d", len(recs), c.expectedDecisionCount))
 	}
 	for _, rec := range recs {
-		if rec.PrincipalID != c.allowedDecisionPrincipal || rec.Permission != c.allowedDecisionPerm {
-			out = append(out, fmt.Sprintf("decision_audit unexpected record: principal=%q perm=%q result=%q (allowed principal=%q perm=%q)",
-				rec.PrincipalID, rec.Permission, rec.Result, c.allowedDecisionPrincipal, c.allowedDecisionPerm))
+		if rec.PrincipalID != c.allowedDecisionPrincipal || rec.ResourceType != c.allowedDecisionResource || rec.Permission != c.allowedDecisionPerm {
+			out = append(out, fmt.Sprintf("decision_audit unexpected record: principal=%q resource=%q perm=%q result=%q (allowed principal=%q resource=%q perm=%q)",
+				rec.PrincipalID, rec.ResourceType, rec.Permission, rec.Result, c.allowedDecisionPrincipal, c.allowedDecisionResource, c.allowedDecisionPerm))
 		}
 	}
 
