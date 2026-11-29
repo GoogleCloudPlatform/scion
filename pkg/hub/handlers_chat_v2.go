@@ -5427,7 +5427,7 @@ func (s *Server) handleSpaceMembers(w http.ResponseWriter, r *http.Request, proj
 			Activity:      a.Activity,
 			SuspendReason: a.SuspendReason,
 			Message:       truncatePreview(a.Message, spaceMembersMessageRunes),
-			Deletion:      deletionViewForCaller(a, now, seesDeletionDetail),
+			Deletion:      s.agentDeletionViewForCaller(ctx, a, now, seesDeletionDetail),
 		}
 		// Whether this viewer may open a terminal on this agent. The PTY
 		// route gates on authorizeAgentLifecycle, which decides

@@ -64,28 +64,30 @@ const (
 	TrajectoryHarvestUsageSkipped        = "skipped"
 )
 
-// IsValidTrajectoryHarvestTrigger reports whether s is a valid harvest trigger.
+// IsValidTrajectoryHarvestTrigger reports whether s is a valid broker-reported
+// harvest trigger (P6.1 contract §3). Hub-only triggers such as force_delete
+// are intentionally rejected on the broker harvest route.
 func IsValidTrajectoryHarvestTrigger(s string) bool {
 	switch s {
 	case TrajectoryHarvestTriggerPostExit,
 		TrajectoryHarvestTriggerPreDelete,
-		TrajectoryHarvestTriggerPreReset,
-		TrajectoryHarvestTriggerForceDelete:
+		TrajectoryHarvestTriggerPreReset:
 		return true
 	default:
 		return false
 	}
 }
 
-// IsValidTrajectoryHarvestOutcome reports whether s is a valid harvest outcome.
+// IsValidTrajectoryHarvestOutcome reports whether s is a valid broker-reported
+// harvest outcome (P6.1 contract §3). Hub-only outcomes such as forced are
+// intentionally rejected on the broker harvest route.
 func IsValidTrajectoryHarvestOutcome(s string) bool {
 	switch s {
 	case TrajectoryHarvestOutcomeComplete,
 		TrajectoryHarvestOutcomeNothingPending,
 		TrajectoryHarvestOutcomePartial,
 		TrajectoryHarvestOutcomeFailed,
-		TrajectoryHarvestOutcomeUnavailable,
-		TrajectoryHarvestOutcomeForced:
+		TrajectoryHarvestOutcomeUnavailable:
 		return true
 	default:
 		return false

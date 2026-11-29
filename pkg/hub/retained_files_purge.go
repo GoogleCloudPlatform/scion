@@ -193,6 +193,12 @@ func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff
 	dctx, cancel := context.WithTimeout(baseCtx, retainedPurgeDispatchTimeout)
 	err = dispatcher.DispatchAgentDelete(dctx, row, true, false, false, time.Time{})
 	cancel()
+	if info, held := capturePendingDetails(err); held {
+		s.holdRetainedPurgeClaim(ctx, a.ID, claim, info)
+		log.Info("Purge: broker held retained files purge awaiting trajectory capture harvest; keeping record",
+			"pending_bytes", info.PendingBytes, "usage_events_pending", info.UsageEventsPending, "error_code", info.ErrorCode)
+		return retainedPurgeKeep
+	}
 	switch outcome, reason := classifyRetainedPurgeResult(err); outcome {
 	case retainedPurgeRemove:
 		if reason == "" {
@@ -245,8 +251,14 @@ func classifyRetainedPurgeResult(err error) (retainedPurgeOutcome, string) {
 
 // retainedPurgeKeepOrGiveUp keeps the record, unless it was soft-deleted
 // more than retainedPurgeGiveUp before cutoff: then it is purged and its
-// retained files, if any, are reported left on the broker.
+// retained files, if any, are reported left on the broker. A record held for
+// trajectory capture custody (DeletionStateHeld + DeletionCodeCapturePending)
+// never silently times out or gives up (P6.2 O2).
 func (s *Server) retainedPurgeKeepOrGiveUp(log *slog.Logger, a *store.Agent, cutoff time.Time, why string) retainedPurgeOutcome {
+	if a != nil && a.DeletionState == store.DeletionStateHeld && a.DeletionCode == store.DeletionCodeCapturePending {
+		log.Info("Purge: keeping capture-held soft-deleted agent; custody hold never times out", "why", why)
+		return retainedPurgeKeep
+	}
 	if a.DeletedAt.Before(cutoff.Add(-retainedPurgeGiveUp)) {
 		log.Warn("Purge: giving up on the agent's retained files; they were left on its broker",
 			"why", why, "give_up_after", retainedPurgeGiveUp)
@@ -257,8 +269,8 @@ func (s *Server) retainedPurgeKeepOrGiveUp(log *slog.Logger, a *store.Agent, cut
 
 // claimForRetainedPurge claims the soft-deleted row id for a purge dispatch:
 // deletion_state deleting under retainedPurgeLease, with a new claim epoch.
-// It matches a row with no delete marker (or a failed one), or one whose
-// earlier purge claim lapsed. A row restored since it was listed
+// It matches a row with no delete marker (or a failed or capture-held one), or
+// one whose earlier purge claim lapsed. A row restored since it was listed
 // (deleted_at null), held by a live claim, or finalizing matches nothing.
 // It returns the claim taken.
 func (s *Server) claimForRetainedPurge(ctx context.Context, id string) (int64, bool) {
@@ -267,10 +279,10 @@ func (s *Server) claimForRetainedPurge(ctx context.Context, id string) (int64, b
 	deleting := store.DeletionStateDeleting
 	set := store.DeletionFields{State: &deleting, BumpClaim: true, LeaseAt: &lease, KeepUpdated: true}
 	// A soft-deleted row normally carries no marker (the soft finish clears
-	// it); a failed one is claimed too, so no stale marker keeps a record
-	// from ever being purged.
+	// it); a failed or capture-held one is claimed too, so retries keep
+	// attempting the purge once harvest can succeed.
 	preds := []store.DeletionPredicate{
-		{States: []string{store.DeletionStateNone, store.DeletionStateFailed}, DeletedAtNotNull: true},
+		{States: []string{store.DeletionStateNone, store.DeletionStateFailed, store.DeletionStateHeld}, DeletedAtNotNull: true},
 		{States: []string{store.DeletionStateDeleting}, DeletedAtNotNull: true, LeaseExpiredBefore: &now},
 	}
 	for _, pred := range preds {
@@ -299,6 +311,28 @@ func (s *Server) releaseRetainedPurgeClaim(ctx context.Context, id string, claim
 	set := store.DeletionFields{State: &none, ClearLeaseAt: true, KeepUpdated: true}
 	if _, err := s.store.UpdateAgentDeletion(ctx, id, pred, set); err != nil {
 		s.agentLifecycleLog.Warn("Purge: could not release the claim on the agent row; it lapses with its lease",
+			"agent_id", id, "error", err)
+	}
+}
+
+// holdRetainedPurgeClaim marks the soft-deleted row held with code
+// capture_pending and summary when the broker refuses a retained-files purge
+// for custody hold (P6.2 O2). The row stays visibly held and is never silently
+// timed out.
+func (s *Server) holdRetainedPurgeClaim(ctx context.Context, id string, claim int64, info *capturePendingInfo) {
+	held := store.DeletionStateHeld
+	code := store.DeletionCodeCapturePending
+	summary := formatCaptureHoldSummary(info, deleteClock())
+	pred := store.DeletionPredicate{Claim: &claim, States: []string{store.DeletionStateDeleting}, DeletedAtNotNull: true}
+	set := store.DeletionFields{
+		State:        &held,
+		Code:         &code,
+		Error:        &summary,
+		ClearLeaseAt: true,
+		KeepUpdated:  true,
+	}
+	if _, err := s.store.UpdateAgentDeletion(ctx, id, pred, set); err != nil {
+		s.agentLifecycleLog.Warn("Purge: could not mark soft-deleted agent held for capture_pending",
 			"agent_id", id, "error", err)
 	}
 }

@@ -57,9 +57,9 @@ func TestShouldHoldPreDelete_Matrix(t *testing.T) {
 		want bool
 	}{
 		{
-			name: "nil report proceeds",
+			name: "nil report holds (harvest_not_run)",
 			rep:  nil,
-			want: false,
+			want: true,
 		},
 		{
 			name: "complete proceeds",
@@ -430,6 +430,121 @@ func TestDeleteAgentFenced_CaptureHold_Modes(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(homeDir, ".claude", "projects", "p", "s.jsonl")); err != nil {
 			t.Fatalf("files must remain intact after stale_dispatch: %v", err)
+		}
+	})
+
+	t.Run("fence budget exhausted before harvest refuses with 409 harvest_not_run (R1)", func(t *testing.T) {
+		agentUUID := api.NewUUID()
+		projID := api.NewUUID()
+		projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-hold-nobudget", projID)
+
+		now := time.Date(2026, 11, 29, 7, 0, 0, 0, time.UTC)
+		fakeHub := &failingHoldFakeHub{
+			failPrepare: &harvest.HTTPError{Operation: "prepare", StatusCode: http.StatusServiceUnavailable, Code: "unavailable"},
+		}
+		rt := scionrt.NewDockerRuntime()
+		mgr := &harvestHandlerManager{
+			rt: rt,
+			listAgents: []api.AgentInfo{{
+				Name:        "ag-hold-nobudget",
+				ContainerID: "cid-hold-nobudget",
+				ProjectID:   projID,
+				ProjectPath: projDir,
+				RunID:       "run-nobudget",
+				Labels:      map[string]string{api.LabelAgentID: agentUUID},
+			}},
+		}
+		srv := New(ServerConfig{BrokerID: "b1", DeleteClock: func() time.Time { return now }}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		// notAfter is now+1s: within [now, now+2s], so fence budget <= 0
+		// while refuseStaleDelete does not trigger yet (skew is 5s).
+		notAfter := now.Add(1 * time.Second).Format(time.RFC3339)
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/v1/agents/ag-hold-nobudget?projectId="+projID+"&agentId="+agentUUID+"&runId=run-nobudget&deleteFiles=true&captureHold=true&projectPath="+projDir+"&notAfter="+notAfter,
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409 capture_pending (body=%s)", rec.Code, rec.Body.String())
+		}
+		var errBody struct {
+			Error struct {
+				Code    string                 `json:"code"`
+				Details map[string]interface{} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+			t.Fatalf("unmarshal error body: %v", err)
+		}
+		if errBody.Error.Code != api.BrokerErrCodeCapturePending {
+			t.Fatalf("error.code = %q, want %q", errBody.Error.Code, api.BrokerErrCodeCapturePending)
+		}
+		if ec, _ := errBody.Error.Details["error_code"].(string); ec != harvest.ErrCodeHarvestNotRun {
+			t.Fatalf("error_code = %q, want %q", ec, harvest.ErrCodeHarvestNotRun)
+		}
+		if mgr.deleteTargetCalls != 0 {
+			t.Fatalf("DeleteTarget called %d times, want 0 when fence budget exhausted", mgr.deleteTargetCalls)
+		}
+		if _, err := os.Stat(filepath.Join(homeDir, ".claude", "projects", "p", "s.jsonl")); err != nil {
+			t.Fatalf("files must remain intact after 409 harvest_not_run: %v", err)
+		}
+	})
+
+	t.Run("no harvest engine or hub client resolvable refuses with 409 harvest_not_run (R1)", func(t *testing.T) {
+		agentUUID := api.NewUUID()
+		projID := api.NewUUID()
+		projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-hold-noeng", projID)
+
+		rt := scionrt.NewDockerRuntime()
+		mgr := &harvestHandlerManager{
+			rt: rt,
+			listAgents: []api.AgentInfo{{
+				Name:        "ag-hold-noeng",
+				ContainerID: "cid-hold-noeng",
+				ProjectID:   projID,
+				ProjectPath: projDir,
+				RunID:       "run-noeng",
+				Labels:      map[string]string{api.LabelAgentID: agentUUID},
+			}},
+		}
+		// Intentionally do NOT call SetHarvestEngine and leave hubClient nil.
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/v1/agents/ag-hold-noeng?projectId="+projID+"&agentId="+agentUUID+"&runId=run-noeng&deleteFiles=true&captureHold=true&projectPath="+projDir,
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409 capture_pending (body=%s)", rec.Code, rec.Body.String())
+		}
+		var errBody struct {
+			Error struct {
+				Code    string                 `json:"code"`
+				Details map[string]interface{} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+			t.Fatalf("unmarshal error body: %v", err)
+		}
+		if errBody.Error.Code != api.BrokerErrCodeCapturePending {
+			t.Fatalf("error.code = %q, want %q", errBody.Error.Code, api.BrokerErrCodeCapturePending)
+		}
+		if ec, _ := errBody.Error.Details["error_code"].(string); ec != harvest.ErrCodeHarvestNotRun {
+			t.Fatalf("error_code = %q, want %q", ec, harvest.ErrCodeHarvestNotRun)
+		}
+		if mgr.deleteTargetCalls != 0 {
+			t.Fatalf("DeleteTarget called %d times, want 0 when no harvest engine is resolvable", mgr.deleteTargetCalls)
+		}
+		if _, err := os.Stat(filepath.Join(homeDir, ".claude", "projects", "p", "s.jsonl")); err != nil {
+			t.Fatalf("files must remain intact after 409 harvest_not_run: %v", err)
 		}
 	})
 }

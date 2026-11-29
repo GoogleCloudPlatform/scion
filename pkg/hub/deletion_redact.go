@@ -64,13 +64,25 @@ func callerSeesDeletionDetail(ctx context.Context) bool {
 // The one exception is BlocksStart, which the single-agent GET adds after
 // redaction for every caller: it is the same answer a start attempt gives.
 func redactDeletionForCaller(info *store.DeletionInfo, isAdmin bool) *store.DeletionInfo {
+	return redactDeletionForCallerWithHold(info, isAdmin, false)
+}
+
+// redactDeletionForCallerWithHold is like redactDeletionForCaller, except when
+// seesHoldDetail is true (caller holds project.trajectory.force_delete or is a
+// project admin on the agent's project) and the deletion is held for
+// capture_pending: Code and Error (the hub-formatted hold summary) remain
+// visible so project owners/admins can inspect the hold and decide whether to
+// force-delete. Claim remains redacted for non-platform-admins.
+func redactDeletionForCallerWithHold(info *store.DeletionInfo, isAdmin, seesHoldDetail bool) *store.DeletionInfo {
 	if info == nil {
 		return nil
 	}
 	out := *info
 	if !isAdmin {
-		out.Code = ""
-		out.Error = ""
+		if !seesHoldDetail || out.State != store.DeletionStateHeld || out.Code != store.DeletionCodeCapturePending {
+			out.Code = ""
+			out.Error = ""
+		}
 		out.Claim = 0
 	}
 	return &out
@@ -80,4 +92,38 @@ func redactDeletionForCaller(info *store.DeletionInfo, isAdmin bool) *store.Dele
 // applies redactDeletionForCaller to it.
 func deletionViewForCaller(a *store.Agent, now time.Time, isAdmin bool) *store.DeletionInfo {
 	return redactDeletionForCaller(store.ComputeAgentDeletion(a, now), isAdmin)
+}
+
+// callerSeesHeldDeletionDetail reports whether the caller in ctx may see the
+// held deletion code (capture_pending) and human summary for an agent in
+// projectID: true for unscoped platform admins, project owners/admins, and any
+// caller holding project.trajectory.force_delete on projectID.
+func (s *Server) callerSeesHeldDeletionDetail(ctx context.Context, projectID string) bool {
+	if callerSeesDeletionDetail(ctx) {
+		return true
+	}
+	if projectID == "" || ctx == nil {
+		return false
+	}
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil {
+		return false
+	}
+	return s.authorizeTrajectoryForceDelete(ctx, identity, &store.Agent{ProjectID: projectID})
+}
+
+// agentDeletionViewForCaller computes an agent's deletion view at now and
+// redacts it for the caller in ctx, preserving held capture_pending code and
+// summary for platform admins, project owners/admins, and callers holding
+// project.trajectory.force_delete on the agent's project.
+func (s *Server) agentDeletionViewForCaller(ctx context.Context, a *store.Agent, now time.Time, isAdmin bool) *store.DeletionInfo {
+	info := store.ComputeAgentDeletion(a, now)
+	if info == nil {
+		return nil
+	}
+	seesHold := isAdmin
+	if !seesHold && info.State == store.DeletionStateHeld && info.Code == store.DeletionCodeCapturePending && a != nil {
+		seesHold = s.callerSeesHeldDeletionDetail(ctx, a.ProjectID)
+	}
+	return redactDeletionForCallerWithHold(info, isAdmin, seesHold)
 }

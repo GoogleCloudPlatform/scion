@@ -4771,6 +4771,7 @@ func (s *Server) enrichAgents(ctx context.Context, agents []store.Agent) {
 	// the compact view read the items built here, so the redaction is
 	// upstream of toCompact.
 	seesDeletionDetail := callerSeesDeletionDetail(ctx)
+	holdDetailByProject := make(map[string]bool)
 	// The `suspension` view (ptone/scion#3433), one hold read per project.
 	suspensions := s.agentSuspensionViews(ctx, agents)
 	for i := range agents {
@@ -4778,7 +4779,21 @@ func (s *Server) enrichAgents(ctx context.Context, agents []store.Agent) {
 		// The client-facing `launch` view (design §3.2), computed fresh per response.
 		agents[i].Launch = store.ComputeAgentLaunch(&agents[i], now)
 		// The client-facing `deletion` view (design ptone/scion#2483 §2.2).
-		agents[i].Deletion = deletionViewForCaller(&agents[i], now, seesDeletionDetail)
+		info := store.ComputeAgentDeletion(&agents[i], now)
+		if info != nil {
+			seesHold := seesDeletionDetail
+			if !seesHold && info.State == store.DeletionStateHeld && info.Code == store.DeletionCodeCapturePending {
+				pid := agents[i].ProjectID
+				var ok bool
+				if seesHold, ok = holdDetailByProject[pid]; !ok {
+					seesHold = s.callerSeesHeldDeletionDetail(ctx, pid)
+					holdDetailByProject[pid] = seesHold
+				}
+			}
+			agents[i].Deletion = redactDeletionForCallerWithHold(info, seesDeletionDetail, seesHold)
+		} else {
+			agents[i].Deletion = nil
+		}
 		agents[i].ProvisionedOnly = store.ComputeAgentProvisionedOnly(&agents[i])
 		// The read-only pinned placement view (flat Runtime Brokers).
 		agents[i].PinnedRuntimeTarget = store.ComputeAgentPinnedRuntimeTarget(&agents[i])
@@ -4859,7 +4874,7 @@ func (s *Server) enrichAgent(ctx context.Context, agent *store.Agent, project *s
 	agent.Launch = store.ComputeAgentLaunch(agent, now)
 	// The client-facing `deletion` view (design ptone/scion#2483 §2.2),
 	// with its detail fields for platform admins only (ptone/scion#3122).
-	agent.Deletion = deletionViewForCaller(agent, now, callerSeesDeletionDetail(ctx))
+	agent.Deletion = s.agentDeletionViewForCaller(ctx, agent, now, callerSeesDeletionDetail(ctx))
 	agent.ProvisionedOnly = store.ComputeAgentProvisionedOnly(agent)
 	// The read-only pinned placement view (flat Runtime Brokers).
 	agent.PinnedRuntimeTarget = store.ComputeAgentPinnedRuntimeTarget(agent)
@@ -6660,14 +6675,14 @@ func (s *Server) awaitAgentDeletion(w http.ResponseWriter, r *http.Request, plan
 		case deletionOutcomeDeleted:
 			w.WriteHeader(http.StatusNoContent)
 		case deletionOutcomeHeld:
-			s.writeDeleteAccepted(w, plan.snapshot.ID, isAdmin)
+			s.writeDeleteAccepted(w, r.Context(), plan.snapshot.ID, isAdmin)
 		case deletionOutcomeFailed:
 			writeDeletionFailureWithRefusal(w, plan.snapshot.ID, out.code, out.message, out.retryAfter, out.refusal, isAdmin)
 		default: // lost: someone else holds the row now
 			s.joinAgentDeletion(w, r, plan.snapshot.ID, plan.claim, deadline, isAdmin)
 		}
 	case <-timer.C:
-		s.writeDeleteAccepted(w, plan.snapshot.ID, isAdmin)
+		s.writeDeleteAccepted(w, r.Context(), plan.snapshot.ID, isAdmin)
 	case <-r.Context().Done():
 		// The client went away; the engine keeps running detached.
 	}

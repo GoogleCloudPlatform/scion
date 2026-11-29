@@ -356,20 +356,23 @@ func (s *Server) runPreDeleteHarvest(
 // Tokenomics P6.2 custody hold (409 capture_pending) when captureHold=true.
 //
 // Proceed (return false) when:
-//   - rep is nil (no harvest engine configured);
-//   - rep.Outcome is complete, nothing_pending, or unavailable;
+//   - rep.Outcome is complete, nothing_pending, or unavailable (the runtime
+//     cannot read the home, so a hold could never succeed);
 //   - neither harvestable trajectory bytes nor deliverable usage events remain
-//     after a transient failure (hub_mismatch and usage_rejected are never
-//     hold conditions, nor are trajectory=no_state/capture_refused/skipped).
+//     (hub_mismatch and usage_rejected are never hold conditions, nor are
+//     trajectory=no_state/capture_refused/skipped).
 //
-// Hold (return true) when rep.Outcome is failed or partial and either:
+// Hold (return true) when:
+//   - rep is nil (harvest could not run: fence budget <= 0 or no harvest
+//     engine/hub client resolvable; refuses with error_code=harvest_not_run);
+//   - rep.Outcome is failed or partial and either:
 //   - trajectory is not no_state/capture_refused/skipped and either
 //     pending_bytes > 0 or trajectory failed transiently; OR
 //   - usage failed (not skipped/hub_mismatch, not usage_rejected) and either
 //     usage_events_pending > 0 or error_code is transient.
 func shouldHoldPreDelete(rep *harvest.Report) bool {
 	if rep == nil {
-		return false
+		return true
 	}
 	switch rep.Outcome {
 	case harvest.OutcomeComplete, harvest.OutcomeNothingPending, harvest.OutcomeUnavailable:
@@ -395,6 +398,8 @@ func shouldHoldPreDelete(rep *harvest.Report) bool {
 	}
 	return false
 }
+
+const errCodeHarvestNotRun = harvest.ErrCodeHarvestNotRun
 
 func isTransientHarvestErrorCode(code string) bool {
 	switch code {

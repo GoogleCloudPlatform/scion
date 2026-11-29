@@ -379,3 +379,220 @@ func TestAgentDeleteHold_H4_ForceDeletePermissionAuditAndGap(t *testing.T) {
 	assert.Contains(t, audits[0].AfterSummary, `"trajectory_harvest":"forced"`)
 	assert.Contains(t, audits[0].AfterSummary, `"reason":"incident-cleanup"`)
 }
+
+func TestAgentDeleteHold_R4_ProjectAdminSeesHeldCodeAndSummary(t *testing.T) {
+	srv, st, _ := newCaptureHoldTestServer(t, true)
+	proj, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+	ctx := context.Background()
+
+	// Transition agent to held with code=capture_pending and a summary.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	held := store.DeletionStateHeld
+	code := store.DeletionCodeCapturePending
+	summary := "awaiting trajectory capture harvest (2048 B trajectory pending, hub_unavailable)"
+	_, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+		State:     &held,
+		Code:      &code,
+		Error:     &summary,
+		StartedAt: &now,
+		BumpClaim: true,
+	})
+	require.NoError(t, err)
+
+	// Create a non-platform-admin project-admin user and a plain project-member user.
+	projAdminID := api.NewUUID()
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID:          projAdminID,
+		Email:       "proj-admin-hold@example.com",
+		DisplayName: "Project Admin",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}))
+	projAdminRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: projAdminRole.ID,
+		PrincipalType:    "user",
+		PrincipalID:      projAdminID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj.ID,
+	})
+	require.NoError(t, err)
+
+	memberID := api.NewUUID()
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID:          memberID,
+		Email:       "plain-member-hold@example.com",
+		DisplayName: "Plain Member",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}))
+	memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: memberRole.ID,
+		PrincipalType:    "user",
+		PrincipalID:      memberID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj.ID,
+	})
+	require.NoError(t, err)
+
+	// Project admin (not a platform admin) sees state=held, code=capture_pending, and summary (claim still redacted).
+	projAdminIdent := NewAuthenticatedUser(projAdminID, "proj-admin-hold@example.com", "Project Admin", store.UserRoleMember, "web")
+	reqAdmin := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+ag.ID, nil)
+	reqAdmin = reqAdmin.WithContext(contextWithIdentity(reqAdmin.Context(), projAdminIdent))
+	recAdmin := httptest.NewRecorder()
+	srv.getAgent(recAdmin, reqAdmin, ag.ID)
+	require.Equal(t, http.StatusOK, recAdmin.Code, recAdmin.Body.String())
+
+	var gotAdmin store.Agent
+	require.NoError(t, json.Unmarshal(recAdmin.Body.Bytes(), &gotAdmin))
+	require.NotNil(t, gotAdmin.Deletion)
+	assert.Equal(t, store.DeletionStateHeld, gotAdmin.Deletion.State)
+	assert.Equal(t, store.DeletionCodeCapturePending, gotAdmin.Deletion.Code)
+	assert.Equal(t, summary, gotAdmin.Deletion.Error)
+	assert.Equal(t, int64(0), gotAdmin.Deletion.Claim, "claim remains redacted for non-platform-admins")
+
+	// Plain project member without project.trajectory.force_delete sees state=held, but code and error remain redacted.
+	memberIdent := NewAuthenticatedUser(memberID, "plain-member-hold@example.com", "Plain Member", store.UserRoleMember, "web")
+	reqMember := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+ag.ID, nil)
+	reqMember = reqMember.WithContext(contextWithIdentity(reqMember.Context(), memberIdent))
+	recMember := httptest.NewRecorder()
+	srv.getAgent(recMember, reqMember, ag.ID)
+	require.Equal(t, http.StatusOK, recMember.Code, recMember.Body.String())
+
+	var gotMember store.Agent
+	require.NoError(t, json.Unmarshal(recMember.Body.Bytes(), &gotMember))
+	require.NotNil(t, gotMember.Deletion)
+	assert.Equal(t, store.DeletionStateHeld, gotMember.Deletion.State)
+	assert.Empty(t, gotMember.Deletion.Code)
+	assert.Empty(t, gotMember.Deletion.Error)
+}
+
+func TestAgentDeleteHold_O1_ProjectDeleteWritesAuditAndGap(t *testing.T) {
+	srv, st, disp := newCaptureHoldTestServer(t, true)
+	proj, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+	ctx := context.Background()
+
+	// Seed a prior pre_delete harvest row so project deletion copies pending figures.
+	oldest := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond)
+	_, err := st.CreateTrajectoryHarvest(ctx, &store.TrajectoryHarvest{
+		HarvestID:          api.NewUUID(),
+		HubID:              srv.usageLedgerHubID(),
+		ProjectID:          proj.ID,
+		AgentID:            ag.ID,
+		BrokerID:           ag.RuntimeBrokerID,
+		RunID:              ag.RunID,
+		Trigger:            telemetrycontract.TrajectoryHarvestTriggerPreDelete,
+		Outcome:            telemetrycontract.TrajectoryHarvestOutcomeFailed,
+		Trajectory:         telemetrycontract.TrajectoryHarvestTrajectoryError,
+		Usage:              telemetrycontract.TrajectoryHarvestUsageNoOutbox,
+		PendingBytes:       8192,
+		OldestPendingAt:    &oldest,
+		UsageEventsPending: 2,
+		ErrorCode:          "hub_unavailable",
+		StartedAt:          oldest,
+		FinishedAt:         oldest.Add(time.Second),
+		CreatedAt:          oldest.Add(time.Second),
+	})
+	require.NoError(t, err)
+
+	// Invoke executePostDeletionEffects as project deletion does.
+	adminIdent := NewAuthenticatedUser("admin-proj-del", "admin@example.com", "Admin", store.UserRoleAdmin, "web")
+	delCtx := contextWithIdentity(ctx, adminIdent)
+	srv.executePostDeletionEffects(delCtx, proj.ID, proj, deletionEffectInputs{
+		project: proj,
+		agents:  []store.Agent{*ag},
+	})
+
+	require.Equal(t, 1, disp.deleteCalls)
+
+	// Verify terminal capture_gap row was written.
+	gap, err := st.LatestTrajectoryHarvest(ctx, ag.ID, telemetrycontract.TrajectoryHarvestTriggerForceDelete)
+	require.NoError(t, err)
+	assert.Equal(t, telemetrycontract.TrajectoryHarvestOutcomeForced, gap.Outcome)
+	assert.Equal(t, telemetrycontract.TrajectoryHarvestTrajectorySkipped, gap.Trajectory)
+	assert.Equal(t, telemetrycontract.TrajectoryHarvestUsageSkipped, gap.Usage)
+	assert.Equal(t, int64(8192), gap.PendingBytes)
+	assert.Equal(t, 2, gap.UsageEventsPending)
+	assert.Equal(t, "project_delete", gap.Error)
+
+	// Verify MutationAudit row was written.
+	audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: mutationTypeTrajForceDelete,
+		TargetID:     ag.ID,
+		Limit:        10,
+	})
+	require.NoError(t, err)
+	require.Len(t, audits, 1)
+	assert.Contains(t, audits[0].AfterSummary, `"reason":"project_delete"`)
+	assert.Contains(t, audits[0].AfterSummary, `"trajectory_harvest":"forced"`)
+}
+
+func TestAgentDeleteHold_O2_RetainedPurgeCapturePendingNeverGivesUp(t *testing.T) {
+	srv, st, disp := newCaptureHoldTestServer(t, true)
+	_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+	ctx := context.Background()
+
+	// Soft-delete the agent 60 days ago (well past retainedPurgeGiveUp = 30d).
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	oldDeletedAt := now.Add(-60 * 24 * time.Hour)
+	ag.DeletedAt = oldDeletedAt
+	require.NoError(t, st.UpdateAgent(ctx, ag))
+
+	disp.deleteErr = capturePendingBrokerErr(1024, 1, "hub_unavailable")
+
+	cutoff := now.Add(-24 * time.Hour)
+	outcome := srv.settleRetainedFiles(ctx, ag, cutoff)
+	assert.Equal(t, retainedPurgeKeep, outcome, "capture_pending purge must never silently give up after 30 days")
+	assert.True(t, disp.lastCaptureHold, "retained purge on full-capture project must pass captureHold=true")
+
+	// Row must be marked held and visibly compute a held view.
+	updated, err := st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DeletionStateHeld, updated.DeletionState)
+	assert.Equal(t, store.DeletionCodeCapturePending, updated.DeletionCode)
+	assert.Contains(t, updated.DeletionError, "1024 B trajectory pending")
+
+	view := store.ComputeAgentDeletion(updated, now)
+	require.NotNil(t, view, "soft-deleted purge-held row must stay visibly held")
+	assert.Equal(t, store.DeletionStateHeld, view.State)
+	assert.Equal(t, store.DeletionCodeCapturePending, view.Code)
+	assert.True(t, view.Soft)
+
+	// Even if broker is later unreachable, retainedPurgeKeepOrGiveUp never gives up on a capture-held row.
+	assert.Equal(t, retainedPurgeKeep, srv.retainedPurgeKeepOrGiveUp(srv.agentLifecycleLog, updated, cutoff, "broker not reachable"))
+}
+
+func TestAgentDeleteHold_O5_BrokerHarvestRouteRejectsForceEnums(t *testing.T) {
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// Broker route must reject trigger=force_delete.
+	_, _, _, err := validateTrajectoryHarvestReport(&telemetrycontract.TrajectoryHarvestReportRequest{
+		HarvestID:  api.NewUUID(),
+		Trigger:    telemetrycontract.TrajectoryHarvestTriggerForceDelete,
+		Outcome:    telemetrycontract.TrajectoryHarvestOutcomeFailed,
+		Trajectory: telemetrycontract.TrajectoryHarvestTrajectorySkipped,
+		Usage:      telemetrycontract.TrajectoryHarvestUsageSkipped,
+		StartedAt:  now,
+		FinishedAt: now,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid trigger")
+
+	// Broker route must reject outcome=forced.
+	_, _, _, err = validateTrajectoryHarvestReport(&telemetrycontract.TrajectoryHarvestReportRequest{
+		HarvestID:  api.NewUUID(),
+		Trigger:    telemetrycontract.TrajectoryHarvestTriggerPreDelete,
+		Outcome:    telemetrycontract.TrajectoryHarvestOutcomeForced,
+		Trajectory: telemetrycontract.TrajectoryHarvestTrajectorySkipped,
+		Usage:      telemetrycontract.TrajectoryHarvestUsageSkipped,
+		StartedAt:  now,
+		FinishedAt: now,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid outcome")
+}

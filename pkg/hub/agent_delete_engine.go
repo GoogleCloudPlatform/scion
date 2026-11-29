@@ -1824,13 +1824,15 @@ func writeDeletionFailureWithRefusal(w http.ResponseWriter, agentID, code, messa
 }
 
 // writeDeleteAccepted writes 202 with the agent's current deletion view,
-// redacted for a caller who is not a platform admin (isAdmin false).
-func (s *Server) writeDeleteAccepted(w http.ResponseWriter, agentID string, isAdmin bool) {
+// redacted for callers who are not platform admins (preserving held
+// capture_pending code/summary for project owners/admins and holders of
+// project.trajectory.force_delete).
+func (s *Server) writeDeleteAccepted(w http.ResponseWriter, reqCtx context.Context, agentID string, isAdmin bool) {
 	var view *store.DeletionInfo
 	ctx, cancel := context.WithTimeout(context.Background(), deleteShortStep)
 	defer cancel()
 	if row, err := s.store.GetAgent(ctx, agentID); err == nil {
-		view = deletionViewForCaller(row, time.Now(), isAdmin)
+		view = s.agentDeletionViewForCaller(reqCtx, row, time.Now(), isAdmin)
 	}
 	writeJSON(w, http.StatusAccepted, agentDeleteAcceptedResponse{AgentID: agentID, Deletion: view})
 }
@@ -1874,7 +1876,7 @@ func (s *Server) joinAgentDeletion(w http.ResponseWriter, r *http.Request, agent
 			if s.resolveJoinFromRow(w, r.Context(), agentID, observedClaim, isAdmin) {
 				return
 			}
-			s.writeDeleteAccepted(w, agentID, isAdmin)
+			s.writeDeleteAccepted(w, r.Context(), agentID, isAdmin)
 			return
 		case <-r.Context().Done():
 			return
@@ -1911,7 +1913,7 @@ func (s *Server) resolveJoinFromRow(w http.ResponseWriter, ctx context.Context, 
 		return false
 	}
 	if row.DeletionState == store.DeletionStateHeld {
-		s.writeDeleteAccepted(w, agentID, isAdmin)
+		s.writeDeleteAccepted(w, ctx, agentID, isAdmin)
 		return true
 	}
 	if code := row.DeletionEffectiveCode(now); code != "" {

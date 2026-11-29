@@ -154,14 +154,36 @@ func formatCaptureHoldSummary(info *capturePendingInfo, now time.Time) string {
 			}
 			parts = append(parts, fmt.Sprintf("oldest %s ago", age))
 		}
-		if info.ErrorCode != "" {
-			parts = append(parts, info.ErrorCode)
+		if code := sanitizeHoldErrorCode(info.ErrorCode); code != "" {
+			parts = append(parts, code)
 		}
 	}
 	if len(parts) == 0 {
 		return "awaiting trajectory capture harvest"
 	}
 	return "awaiting trajectory capture harvest (" + strings.Join(parts, ", ") + ")"
+}
+
+// sanitizeHoldErrorCode bounds and restricts a broker-supplied harvest
+// error_code to short machine-code characters (ASCII alphanumerics, '_', '-')
+// before embedding it in the client-visible held summary.
+func sanitizeHoldErrorCode(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) > 64 {
+		s = s[:64]
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // holdCapturePending transitions the claimed deleting row to held
@@ -310,6 +332,9 @@ func (s *Server) authorizeTrajectoryForceDelete(ctx context.Context, identity Id
 		return false
 	}
 	if s.authzService == nil {
+		if s.testAdminPolicyRefuses(ctx, "agent_delete_hold.go:authorizeTrajectoryForceDelete") {
+			return false
+		}
 		return IsUnscopedLocalPlatformAdmin(userIdent)
 	}
 	decision := s.authzService.CheckAccess(ctx, identity, Resource{
@@ -325,8 +350,11 @@ func (s *Server) authorizeTrajectoryForceDelete(ctx context.Context, identity Id
 // before dispatching a privileged force delete that bypasses custody hold.
 func (s *Server) recordTrajectoryForceDeleteAuditAndGap(ctx context.Context, agent *store.Agent, reason string) error {
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if strings.TrimSpace(reason) == "" {
+	reason = strings.ToValidUTF8(strings.TrimSpace(reason), "")
+	if reason == "" {
 		reason = defaultForceDeleteHoldReason
+	} else if len(reason) > telemetrycontract.TrajectoryHarvestMaxErrorBytes {
+		reason = strings.ToValidUTF8(reason[:telemetrycontract.TrajectoryHarvestMaxErrorBytes], "")
 	}
 
 	// Look up latest pre_delete harvest row to copy pending figures into the

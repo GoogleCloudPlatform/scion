@@ -3781,6 +3781,13 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 		}
 		if captureHold && willRemoveFiles && !softDelete && shouldHoldPreDelete(rep) {
 			span.SetStatus(codes.Error, "capture pending custody hold")
+			if rep == nil {
+				s.agentLifecycleLog.Info("Agent delete held: pre_delete harvest did not run under captureHold; files kept intact",
+					"agent_id", id, "project_id", agentProjectID, "run_id", runID,
+					"error_code", errCodeHarvestNotRun)
+				CapturePending(w, 0, nil, 0, errCodeHarvestNotRun)
+				return
+			}
 			s.agentLifecycleLog.Info("Agent delete held: pre_delete harvest left capture pending; files kept intact",
 				"agent_id", id, "project_id", agentProjectID, "run_id", runID,
 				"outcome", rep.Outcome, "trajectory", rep.Trajectory, "usage", rep.Usage,

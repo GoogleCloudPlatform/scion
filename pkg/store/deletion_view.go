@@ -221,14 +221,18 @@ func (a *Agent) DeletionEffectiveCode(now time.Time) string {
 //     never expire from view;
 //   - a finalizing row (live or lease-expired) carries stage "finalizing".
 //
-// A soft-deleted row (DeletedAt set) has no view.
+// A soft-deleted row (DeletedAt set) has no view unless its retained-files
+// purge is held awaiting trajectory capture harvest (DeletionStateHeld).
 func ComputeAgentDeletion(a *Agent, now time.Time) *DeletionInfo {
-	if a == nil || a.DeletionState == DeletionStateNone || !a.DeletedAt.IsZero() {
+	if a == nil || a.DeletionState == DeletionStateNone {
+		return nil
+	}
+	if !a.DeletedAt.IsZero() && a.DeletionState != DeletionStateHeld {
 		return nil
 	}
 	info := &DeletionInfo{
 		Error: a.DeletionError,
-		Soft:  a.ParseDeletionRequest().Soft,
+		Soft:  a.ParseDeletionRequest().Soft || !a.DeletedAt.IsZero(),
 		Claim: a.DeletionClaim,
 	}
 	if a.DeletionStartedAt != nil {
