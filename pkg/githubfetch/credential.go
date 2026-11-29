@@ -35,7 +35,7 @@ const (
 // Scope is never derived from a Scion project ID; it identifies the GitHub
 // principal:
 //   - "anon" for unauthenticated requests
-//   - "app:<installationID>" for GitHub App installation tokens
+//   - "app:<installationID>:<owner/repo>" for GitHub App installation tokens
 //   - "secret:<hmac16(token)>" for Hub-stored secrets
 //   - "env:<sha256_16(token)>" for CLI / broker environment tokens
 type Credential struct {

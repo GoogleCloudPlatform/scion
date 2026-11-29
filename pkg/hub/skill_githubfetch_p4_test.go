@@ -1745,3 +1745,115 @@ func TestSkillsResolve_P4_DownloadTokenIsAppOnly(t *testing.T) {
 	require.Len(t, resp.Resolved, 1)
 	assert.Equal(t, mintedToken, resp.Resolved[0].DownloadToken, "App installation must populate DownloadToken for authorized broker")
 }
+
+// TestSkillsResolve_P4_AppRepoMatchGuardFallsThroughToPAT verifies O2 (fix round 6):
+// when a project is bound to acme/repo-a via a GitHub App installation AND also has
+// a project GITHUB_TOKEN that can read acme/repo-b, resolving a skill from
+// acme/repo-b skips App minting altogether (0 App mint calls), succeeds via the PAT,
+// and omits DownloadToken.
+func TestSkillsResolve_P4_AppRepoMatchGuardFallsThroughToPAT(t *testing.T) {
+	const (
+		instID = int64(9393)
+		owner  = "acme"
+		repoA  = "repo-a"
+		repoB  = "repo-b"
+		shaB   = "3434343434343434343434343434343434343434"
+		uriB   = "gh://" + owner + "/" + repoB + "/s@main"
+		patB   = "ghp_repo_b_pat_only"
+	)
+
+	var mintCalls atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"permissions": map[string]string{"contents": "read", "metadata": "read"}})
+	})
+	mux.HandleFunc("/app/installations/"+strconv.FormatInt(instID, 10)+"/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		mintCalls.Add(1)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token":      "ghs_repo_a_only_token",
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		})
+	})
+	mux.HandleFunc("/repos/"+owner+"/"+repoB+"/commits/main", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+patB {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(shaB))
+	})
+	mux.HandleFunc(ghTreeTestPath(owner, repoB, shaB, "skills/s"), func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+patB {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ghTreeTestSingleFile))
+	})
+	gh := httptest.NewServer(mux)
+	t.Cleanup(gh.Close)
+
+	srv, st, _, _, project := setupSkillAuthzTest(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	wireFakeSkillGitHub(srv, gh.URL)
+	srv.config.GitHubAppConfig.AppID = 1
+	srv.config.GitHubAppConfig.PrivateKey = generateTestGitHubAppKey(t)
+
+	ctx := context.Background()
+	require.NoError(t, st.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: instID,
+		AccountLogin:   owner,
+		AccountType:    "Organization",
+		AppID:          1,
+		Repositories:   []string{owner + "/" + repoA},
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+	bindProjectForTest(t, srv, st, project, instID, owner, repoA)
+	backend := secret.NewLocalBackend(st, srv.HubID(), "")
+	srv.SetSecretBackend(backend)
+	_, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name:       "GITHUB_TOKEN",
+		Value:      patB,
+		SecretType: store.SecretTypeEnvironment,
+		Target:     "GITHUB_TOKEN",
+		Scope:      secret.ScopeProject,
+		ScopeID:    project.ID,
+	})
+	require.NoError(t, err)
+
+	brokerID := tid("repo-match-broker")
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:           brokerID,
+		Name:         "repo-match-broker",
+		Slug:         "repo-match-broker",
+		Status:       store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{HubGHCredentialRef: true},
+	}))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  project.ID,
+		BrokerID:   brokerID,
+		BrokerName: "repo-match-broker",
+		Status:     "online",
+	}))
+
+	raw, err := json.Marshal(ResolveSkillsRequest{
+		Skills:    []ResolveSkillRef{{URI: uriB}},
+		ProjectID: project.ID,
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/skills/resolve", strings.NewReader(string(raw)))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(brokerID)))
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	var resp ResolveSkillsResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+	require.Empty(t, resp.Errors)
+	require.Len(t, resp.Resolved, 1)
+	assert.Equal(t, safeShortSHA(shaB), resp.Resolved[0].ResolvedVersion)
+	assert.Empty(t, resp.Resolved[0].DownloadToken, "PAT fallback must not populate DownloadToken")
+	assert.Zero(t, mintCalls.Load(), "App mint must NOT be requested when skill repo does not match project remote")
+}

@@ -2425,7 +2425,7 @@ func (s *Server) githubCooldown() *agent.GitHubCooldown {
 //
 // Cache and revocation rules:
 //   - Keys come from githubfetch.RefCacheKey and githubfetch.TreeCacheKey,
-//     scoped by cred.EffectiveScope() ("anon", "app:<id>", "secret:<hmac>").
+//     scoped by cred.EffectiveScope() ("anon", "app:<installationID>:<owner/repo>", "secret:<hmac>").
 //   - For anon scopes, stale branch entries within MaxResolutionStaleAge (24h)
 //     are served immediately while a background refresh updates them.
 //   - For credentialed scopes (non-anon), stale entries are served only when

@@ -178,7 +178,9 @@ func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, 
 		// the same installation never share cache rows, denial memos, or
 		// cooldowns across different repositories.
 		projOwner, projRepo, remoteOK := githubapp.RemoteOwnerRepo(project.GitRemote, s.githubAppWebHost())
-		if !remoteOK || (strings.EqualFold(projOwner, owner) && strings.EqualFold(projRepo, repo)) {
+		if !remoteOK {
+			hint = "GitHub App token could not be minted"
+		} else if strings.EqualFold(projOwner, owner) && strings.EqualFold(projRepo, repo) {
 			var (
 				token   string
 				mintErr error
@@ -189,14 +191,10 @@ func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, 
 				token, _, mintErr = s.MintGitHubAppTokenForProject(ctx, project)
 			}
 			if mintErr == nil && token != "" {
-				scopeOwner, scopeRepo := projOwner, projRepo
-				if !remoteOK {
-					scopeOwner, scopeRepo = owner, repo
-				}
 				return githubfetch.Credential{
 					Token: token,
 					Scope: "app:" + strconv.FormatInt(*project.GitHubInstallationID, 10) + ":" +
-						strings.ToLower(scopeOwner) + "/" + strings.ToLower(scopeRepo),
+						strings.ToLower(projOwner) + "/" + strings.ToLower(projRepo),
 					Kind: githubfetch.CredAppInstallation,
 				}
 			}
