@@ -1118,81 +1118,100 @@ export class ScionProjectGithubCard extends LitElement {
                 ></sl-icon>
                 ${this.githubAppLoading
                   ? html` <p>Checking for GitHub App installation…</p> `
-                  : canBind
-                    ? html`
-                        <p>No GitHub App installation is connected to this project.</p>
-                        ${canDiscover && installationUrl
-                          ? html`
-                              <p class="field-help">
-                                <a
-                                  href=${installationUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  data-testid="github-install-link"
-                                >
-                                  Install the GitHub App
-                                </a>
-                                on your organization or account, then bind or discover it here.
-                              </p>
-                            `
-                          : ''}
-                        <div
-                          style="margin-top: 0.75rem; display: flex; justify-content: center; gap: 0.5rem; flex-wrap: wrap;"
-                        >
-                          <sl-button
-                            variant="primary"
-                            size="small"
-                            data-testid="github-bind-button"
-                            ?loading=${this.githubBindBusy}
-                            ?disabled=${this.githubBindBusy || this.githubAppLoading}
-                            @click=${(): Promise<void> => this.startBindGitHubInstallation()}
-                          >
-                            Bind installation
-                          </sl-button>
-                          ${canDiscover
-                            ? html`
-                                <sl-button
-                                  variant="default"
-                                  size="small"
-                                  data-testid="github-discover-button"
-                                  ?disabled=${this.githubAppLoading}
-                                  @click=${() => this.discoverGitHubInstallation()}
-                                >
-                                  <sl-icon slot="prefix" name="search"></sl-icon>
-                                  Discover Installation
-                                </sl-button>
-                              `
-                            : ''}
-                        </div>
-                        ${renderBindPicker()}
-                      `
-                    : html`
-                        <p>No GitHub App installation is connected to this project.</p>
-                        <div class="github-how-to-connect" data-testid="github-how-to-connect">
-                          <h3>How to connect</h3>
-                          <div
-                            class="github-connect-option"
-                            data-testid="github-connect-option-admin"
-                          >
-                            <strong>Option 1 — ask a hub admin to bind it.</strong>
-                            They can click <em>Bind installation</em> here or run
-                            <code>${bindCommand}</code>.
-                          </div>
-                          <div
-                            class="github-connect-option"
-                            data-testid="github-connect-option-creator"
-                          >
-                            <strong>Option 2 — prove access yourself.</strong>
-                            If you created this project, store a personal GitHub token
-                            (<code>GITHUB_TOKEN</code>) with access to
-                            ${info.remote.owner && info.remote.repo
-                              ? html`<code>${info.remote.owner}/${info.remote.repo}</code>`
-                              : 'this repository'}
-                            in your <a href="/profile/secrets">user secrets</a>, then ask a hub
-                            admin to run Discover. Only the project creator's token counts.
-                          </div>
-                        </div>
-                      `}
+                  : html`
+                      <p>No GitHub App installation is connected to this project.</p>
+                      ${canDiscover && installationUrl
+                        ? html`
+                            <p class="field-help">
+                              <a
+                                href=${installationUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                data-testid="github-install-link"
+                              >
+                                Install the GitHub App
+                              </a>
+                              on your organization or account, then bind or discover it here.
+                            </p>
+                          `
+                        : ''}
+                      ${canBind
+                        ? html`
+                            <div
+                              style="margin-top: 0.75rem; display: flex; justify-content: center; gap: 0.5rem; flex-wrap: wrap;"
+                            >
+                              <sl-button
+                                variant="primary"
+                                size="small"
+                                data-testid="github-bind-button"
+                                ?loading=${this.githubBindBusy}
+                                ?disabled=${this.githubBindBusy || this.githubAppLoading}
+                                @click=${(): Promise<void> => this.startBindGitHubInstallation()}
+                              >
+                                Bind installation
+                              </sl-button>
+                              ${canDiscover
+                                ? html`
+                                    <sl-button
+                                      variant="default"
+                                      size="small"
+                                      data-testid="github-discover-button"
+                                      ?disabled=${this.githubAppLoading}
+                                      @click=${() => this.discoverGitHubInstallation()}
+                                    >
+                                      <sl-icon slot="prefix" name="search"></sl-icon>
+                                      Discover Installation
+                                    </sl-button>
+                                  `
+                                : ''}
+                            </div>
+                            ${renderBindPicker()}
+                          `
+                        : html`
+                            <div class="github-how-to-connect" data-testid="github-how-to-connect">
+                              <h3>How to connect</h3>
+                              <div
+                                class="github-connect-option"
+                                data-testid="github-connect-option-admin"
+                              >
+                                <strong>Option 1 — ask a hub admin to bind it.</strong>
+                                They can click <em>Bind installation</em> here or run
+                                <code>${bindCommand}</code>.
+                              </div>
+                              <div
+                                class="github-connect-option"
+                                data-testid="github-connect-option-creator"
+                              >
+                                <strong>Option 2 — prove access yourself.</strong>
+                                If you created this project, store a personal GitHub token
+                                (<code>GITHUB_TOKEN</code>) with access to
+                                ${info.remote.owner && info.remote.repo
+                                  ? html`<code>${info.remote.owner}/${info.remote.repo}</code>`
+                                  : 'this repository'}
+                                in your <a href="/profile/secrets">user secrets</a>, then ask a hub
+                                admin to run Discover. Only the project creator's token counts.
+                              </div>
+                            </div>
+                            ${canDiscover
+                              ? html`
+                                  <div
+                                    style="margin-top: 0.75rem; display: flex; justify-content: center; gap: 0.5rem; flex-wrap: wrap;"
+                                  >
+                                    <sl-button
+                                      variant="default"
+                                      size="small"
+                                      data-testid="github-discover-button"
+                                      ?disabled=${this.githubAppLoading}
+                                      @click=${() => this.discoverGitHubInstallation()}
+                                    >
+                                      <sl-icon slot="prefix" name="search"></sl-icon>
+                                      Discover Installation
+                                    </sl-button>
+                                  </div>
+                                `
+                              : ''}
+                          `}
+                    `}
               </div>
             `
           : html`

@@ -158,6 +158,18 @@ describe('scion-page-github-app-setup — non-admin and matched=0 experience (M1
     vi.unstubAllGlobals();
   });
 
+  function mountSetupPage(opts: SetupTestOpts): HTMLElement {
+    vi.stubGlobal('fetch', vi.fn(createFetchHandler(opts)));
+    const el = document.createElement('scion-page-github-app-setup') as HTMLElement & {
+      pageData?: PageData;
+    };
+    if (opts.pageData) {
+      el.pageData = opts.pageData;
+    }
+    document.body.appendChild(el);
+    return el;
+  }
+
   it('shows both connect paths for a non-admin with no error and no discovery call', async () => {
     const requests: string[] = [];
     const visibleProject = {
@@ -167,7 +179,7 @@ describe('scion-page-github-app-setup — non-admin and matched=0 experience (M1
       gitRemote: 'https://github.com/acme/web.git',
     } as Project;
 
-    element = await createComponent({
+    element = mountSetupPage({
       pageData: {
         path: '/github-app/installed',
         title: 'GitHub App Setup',
@@ -178,9 +190,14 @@ describe('scion-page-github-app-setup — non-admin and matched=0 experience (M1
       onRequest: (method, path) => requests.push(`${method} ${path}`),
     });
 
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="github-how-to-connect"]')
+      ).not.toBeNull();
+    });
+
     const root = element.shadowRoot!;
     expect(root.querySelector('[data-testid="github-setup-error"]')).toBeNull();
-    expect(root.querySelector('[data-testid="github-how-to-connect"]')).not.toBeNull();
     expect(
       root.querySelector('[data-testid="github-connect-option-admin"]')?.textContent
     ).toContain('scion project github bind --project <slug>');
@@ -200,9 +217,9 @@ describe('scion-page-github-app-setup — non-admin and matched=0 experience (M1
     expect(requests.some((r) => r.includes('/discover'))).toBe(false);
   });
 
-  it('shows both connect paths with no error for an admin when matched=0', async () => {
+  it('shows both connect paths with admin Option 1 copy and no error for an admin when matched=0', async () => {
     const requests: string[] = [];
-    element = await createComponent({
+    element = mountSetupPage({
       pageData: {
         path: '/github-app/installed',
         title: 'GitHub App Setup',
@@ -217,13 +234,22 @@ describe('scion-page-github-app-setup — non-admin and matched=0 experience (M1
       onRequest: (method, path) => requests.push(`${method} ${path}`),
     });
 
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="github-how-to-connect"]')
+      ).not.toBeNull();
+    });
+
     const root = element.shadowRoot!;
     expect(root.querySelector('[data-testid="github-setup-error"]')).toBeNull();
     expect(root.querySelector('[data-testid="github-setup-matched-banner"]')).toBeNull();
     const howTo = root.querySelector('[data-testid="github-how-to-connect"]');
-    expect(howTo).not.toBeNull();
     expect(howTo?.textContent).toContain('No existing projects were automatically connected');
-    expect(root.querySelector('[data-testid="github-connect-option-admin"]')).not.toBeNull();
+    const optAdmin = root.querySelector('[data-testid="github-connect-option-admin"]');
+    expect(optAdmin?.textContent?.replace(/\s+/g, ' ')).toContain(
+      "Open the project's Connection tab and click Bind installation"
+    );
+    expect(optAdmin?.textContent).not.toContain('ask a hub admin');
     expect(root.querySelector('[data-testid="github-connect-option-creator"]')).not.toBeNull();
     expect(root.querySelector('a[href="/admin/integrations/github"]')).not.toBeNull();
 
@@ -235,7 +261,7 @@ describe('scion-page-github-app-setup — non-admin and matched=0 experience (M1
 
   it('shows matched banner and hides connect paths for an admin when setup redirect carries matched=1', async () => {
     window.history.replaceState({}, '', '/github-app/installed?installation_id=42&matched=1');
-    element = await createComponent({
+    element = mountSetupPage({
       pageData: {
         path: '/github-app/installed',
         title: 'GitHub App Setup',
@@ -249,11 +275,51 @@ describe('scion-page-github-app-setup — non-admin and matched=0 experience (M1
       discoverResult: { installations: [{ matched_projects: [] }], total: 1 },
     });
 
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="github-setup-matched-banner"]')
+      ).not.toBeNull();
+    });
+
     const root = element.shadowRoot!;
     expect(root.querySelector('[data-testid="github-setup-error"]')).toBeNull();
     const banner = root.querySelector('[data-testid="github-setup-matched-banner"]');
-    expect(banner).not.toBeNull();
-    expect(banner?.textContent).toContain('Auto-matched 1 project');
+    expect(banner?.textContent?.replace(/\s+/g, ' ')).toContain(
+      'Auto-matched 1 project with the GitHub App installation.'
+    );
+    expect(root.querySelector('[data-testid="github-how-to-connect"]')).toBeNull();
+  });
+
+  it('pluralises the match banner when discovery matches projects across multiple installations', async () => {
+    window.history.replaceState({}, '', '/github-app/installed?installation_id=42&matched=0');
+    element = mountSetupPage({
+      pageData: {
+        path: '/github-app/installed',
+        title: 'GitHub App Setup',
+        user: { id: 'admin-1', email: 'admin@example.com', name: 'Admin', role: 'admin' },
+      },
+      adminStatus: {
+        isAdmin: true,
+        isSuperAdmin: true,
+        permissions: [],
+      },
+      discoverResult: {
+        installations: [{ matched_projects: ['p1'] }, { matched_projects: ['p2'] }],
+        total: 2,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="github-setup-matched-banner"]')
+      ).not.toBeNull();
+    });
+
+    const root = element.shadowRoot!;
+    const banner = root.querySelector('[data-testid="github-setup-matched-banner"]');
+    expect(banner?.textContent?.replace(/\s+/g, ' ')).toContain(
+      'Auto-matched 2 projects with GitHub App installations.'
+    );
     expect(root.querySelector('[data-testid="github-how-to-connect"]')).toBeNull();
   });
 });

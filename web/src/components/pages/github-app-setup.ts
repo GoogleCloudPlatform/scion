@@ -493,6 +493,11 @@ export class ScionPageGitHubAppSetup extends LitElement {
     const hasMatchedSignal = this.setupMatched !== null || this.discoveryResult !== null;
     const effectiveMatched = Math.max(this.setupMatched ?? 0, this.discoveryResult?.matched ?? 0);
     const showConnectPaths = !this.canDiscover || (hasMatchedSignal && effectiveMatched === 0);
+    const matchedFromDiscovery =
+      this.discoveryResult !== null &&
+      this.discoveryResult.matched > 0 &&
+      this.discoveryResult.matched >= (this.setupMatched ?? 0);
+    const multipleInstallations = matchedFromDiscovery && this.discoveryResult!.total > 1;
 
     return html`
       <div class="page-header">
@@ -523,7 +528,9 @@ export class ScionPageGitHubAppSetup extends LitElement {
               <sl-icon name="check-circle"></sl-icon>
               <span>
                 Auto-matched ${effectiveMatched} project${effectiveMatched !== 1 ? 's' : ''} with
-                the GitHub App installation.
+                ${multipleInstallations
+                  ? 'GitHub App installations'
+                  : 'the GitHub App installation'}.
               </span>
             </div>
           `
@@ -539,10 +546,18 @@ export class ScionPageGitHubAppSetup extends LitElement {
               </p>
               <div class="connect-options">
                 <div class="connect-option" data-testid="github-connect-option-admin">
-                  <strong>Option 1 — ask a hub admin to bind it.</strong>
-                  They can open the project's GitHub Connection tab and click
-                  <em>Bind installation</em>, or run
-                  <code>scion project github bind --project &lt;slug&gt;</code>.
+                  ${this.canDiscover
+                    ? html`
+                        <strong>Option 1 — bind the installation directly.</strong>
+                        Open the project's Connection tab and click <em>Bind installation</em>, or
+                        run <code>scion project github bind --project &lt;slug&gt;</code>.
+                      `
+                    : html`
+                        <strong>Option 1 — ask a hub admin to bind it.</strong>
+                        They can open the project's GitHub Connection tab and click
+                        <em>Bind installation</em>, or run
+                        <code>scion project github bind --project &lt;slug&gt;</code>.
+                      `}
                 </div>
                 <div class="connect-option" data-testid="github-connect-option-creator">
                   <strong>Option 2 — prove access yourself.</strong>

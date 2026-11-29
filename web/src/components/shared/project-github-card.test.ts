@@ -915,10 +915,42 @@ describe('Project GitHub App card — non-admin connect experience (M1.3)', () =
     // Never offered Bind or Discover
     expect(root.querySelector('[data-testid="github-bind-button"]')).toBeNull();
     expect(root.querySelector('[data-testid="github-discover-button"]')).toBeNull();
+    expect(root.querySelector('[data-testid="github-install-link"]')).toBeNull();
 
     // Request log must contain no discovery or installation-list calls
     expect(requestedUrls.some((u) => u.includes('/api/v1/github-app/installations'))).toBe(false);
     expect(requestedUrls.some((u) => u.includes('/discover'))).toBe(false);
+  });
+
+  it('shows Discover button and install link alongside the two paths when can.bind is false and can.discover is true', async () => {
+    const discoverOnlyInfo = makeUnassociatedInfo({
+      app: {
+        configured: true,
+        slug: 'scion-bot',
+        web_host: 'github.com',
+        installation_url: 'https://github.com/apps/scion-bot/installations/new',
+      },
+      remote: { owner: 'acme', repo: 'web', on_app_host: true },
+      can: {
+        bind: false,
+        unbind: false,
+        check: false,
+        edit_permissions: false,
+        edit_extra_repos: false,
+        discover: true,
+      },
+    });
+
+    const el = await mountCard(createFetchHandler({ githubInfo: discoverOnlyInfo }));
+    el.projectSlug = 'web-alice';
+    el.section = 'connection';
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-testid="github-how-to-connect"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="github-discover-button"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="github-install-link"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="github-bind-button"]')).toBeNull();
   });
 
   it('shows Bind installation (and not the non-admin paths) when can.bind is true on an unassociated project', async () => {
