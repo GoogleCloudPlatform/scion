@@ -165,6 +165,10 @@ func (l *conversationLifecycle) Delete(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if err := l.deleteTopic(ctx, wcs, topic, DeleteTopicOptions{ArchivedAware: true}); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				NotFound(w, "Conversation")
+				return
+			}
 			if errors.Is(err, ErrLastThread) {
 				writeError(w, http.StatusConflict, "last_thread", "cannot delete the last active thread", nil)
 				return
@@ -375,6 +379,10 @@ func (l *conversationLifecycle) DeleteTopicRoute(w http.ResponseWriter, r *http.
 
 	archivedAware := l.s.experimentEnabled(experiments.ConversationLifecycle)
 	if err := l.deleteTopic(ctx, wcs, topic, DeleteTopicOptions{ArchivedAware: archivedAware}); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Thread")
+			return
+		}
 		if errors.Is(err, ErrLastThread) {
 			if archivedAware {
 				writeError(w, http.StatusConflict, "last_thread", "cannot delete the last active thread", nil)
@@ -447,7 +455,7 @@ func (l *conversationLifecycle) resolveLinkedTopic(
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to load thread", nil)
 		return nil, false
 	}
-	if topic == nil || topic.ProjectID != projectID {
+	if topic == nil || topic.ProjectID != projectID || topic.ConversationID != conv.ID {
 		writeError(w, http.StatusConflict, "conversation_not_linked",
 			"conversation is not linked to a project thread", nil)
 		return nil, false

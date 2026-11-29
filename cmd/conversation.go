@@ -303,8 +303,8 @@ func init() {
 		cmd.Flags().BoolVar(&convJSON, "json", false, "Output in JSON format")
 		cmd.Flags().IntVar(&convLimit, "limit", 50, "Maximum number of conversations to show")
 		cmd.Flags().BoolVar(&convAll, "all", false, "Return all conversations without a limit")
-		cmd.Flags().BoolVar(&convArchivedOnly, "archived", false, "Show only archived conversations")
-		cmd.Flags().BoolVar(&convIncludeArchived, "include-archived", false, "Include archived conversations in the list")
+		cmd.Flags().BoolVar(&convArchivedOnly, "archived", false, "Show only archived conversations (ignored on hubs without hub.conversation_lifecycle, where active conversations are listed)")
+		cmd.Flags().BoolVar(&convIncludeArchived, "include-archived", false, "Include archived conversations in the list (ignored on hubs without hub.conversation_lifecycle, where active conversations are listed)")
 	}
 
 	// Messages flags

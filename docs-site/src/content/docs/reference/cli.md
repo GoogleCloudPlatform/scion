@@ -631,8 +631,8 @@ Conversations are referenced using one of three forms:
     - `--project <string>`: Filter by project ID.
     - `--limit <int>`: Maximum number of conversations to show (default `50`). Must be a positive integer; cannot be combined with `--all`.
     - `--all`: Return all matching conversations without a limit. Cannot be combined with `--limit`.
-    - `--archived`: Show only archived conversations (requires `hub.conversation_lifecycle`; mutually exclusive with `--include-archived`).
-    - `--include-archived`: Include archived conversations alongside active ones (requires `hub.conversation_lifecycle`; mutually exclusive with `--archived`).
+    - `--archived`: Show only archived conversations (requires `hub.conversation_lifecycle`; mutually exclusive with `--include-archived`). On a hub without `hub.conversation_lifecycle`, the filter is ignored and active conversations are listed.
+    - `--include-archived`: Include archived conversations alongside active ones (requires `hub.conversation_lifecycle`; mutually exclusive with `--archived`). On a hub without `hub.conversation_lifecycle`, the filter is ignored and active conversations are listed.
     - `--json`: Output in JSON format (`conversations`, `total`, and `truncated`).
 - **Flags (on `messages`):**
     - `--limit <int>`: Maximum number of messages to show (default `25`). Must be a positive integer; cannot be combined with `--all`.

@@ -1021,19 +1021,26 @@ func (s *PgWebChatStore) UpdateTopic(ctx context.Context, topicID string, update
 }
 
 // DeleteTopic soft-deletes a topic and its linked conversation in the same
-// transaction. Returns ErrLastThread if it is the last thread.
+// transaction. Returns ErrLastThread if it is the last thread. Calling
+// DeleteTopic on an already-deleted or missing topic is a no-op (returns nil).
 func (s *PgWebChatStore) DeleteTopic(ctx context.Context, topicID string) error {
-	return s.DeleteTopicWithOptions(ctx, topicID, DeleteTopicOptions{})
+	err := s.DeleteTopicWithOptions(ctx, topicID, DeleteTopicOptions{})
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // DeleteTopicWithOptions soft-deletes a topic and its linked conversation in
 // the same transaction using FOR UPDATE row locking on the project's topics.
+// Returns store.ErrNotFound if the topic is missing or already deleted
+// (including when deleted concurrently before acquiring the row lock).
 func (s *PgWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID string, opts DeleteTopicOptions) error {
 	var projectID string
 	err := s.db.QueryRowContext(ctx, "SELECT project_id FROM webchat_topic WHERE id = $1 AND deleted_at IS NULL", topicID).Scan(&projectID)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil
+			return store.ErrNotFound
 		}
 		return fmt.Errorf("webchat store: delete topic check: %w", err)
 	}
@@ -1083,7 +1090,7 @@ func (s *PgWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID str
 		"SELECT conversation_id, last_activity_at FROM webchat_topic WHERE id = $1 AND deleted_at IS NULL",
 		topicID).Scan(&convID, &topicActivity); err != nil {
 		if err == sql.ErrNoRows {
-			return nil
+			return store.ErrNotFound
 		}
 		return fmt.Errorf("webchat store: delete topic lookup: %w", err)
 	}

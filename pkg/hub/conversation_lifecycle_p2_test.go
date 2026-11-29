@@ -593,3 +593,143 @@ func TestConversationLifecycle_ExperimentOff_LegacyTopicDeleteNotArchivedAware(t
 	rec = doRequestAsUser(t, srv, alice, http.MethodDelete, "/api/v1/chat/topics/"+topicGen.ID, nil)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }
+
+// TestConversationLifecycle_MismatchedTopicLinkReturns409 verifies that if a
+// group conversation's external_ref names a webchat_topic whose conversation_id
+// points to a different conversation, archive and delete both refuse with
+// 409 conversation_not_linked and leave both conversations untouched.
+func TestConversationLifecycle_MismatchedTopicLinkReturns409(t *testing.T) {
+	ctx := context.Background()
+	srv, s, wcs, db, alice, _, project, _, _ := setupLifecycleHub(t)
+	enableConversationLifecycleExperiment(t, srv, true)
+
+	_, _ = seedLifecycleTopic(t, ctx, s, wcs, project.ID, "general", alice.ID, true)
+	topicReal, convReal := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "real-thread", alice.ID, false)
+
+	// Re-point convReal's external_ref so a second live conversation convSpoof
+	// can carry topicReal's external_ref while topicReal.conversation_id still
+	// points to convReal (not convSpoof).
+	_, err := db.ExecContext(ctx, `UPDATE conversations SET external_ref = ? WHERE id = ?`,
+		fmt.Sprintf("thread:%s:repointed-real", project.ID), convReal.ID)
+	require.NoError(t, err)
+
+	convSpoof := &store.Conversation{
+		ID:          api.NewUUID(),
+		ProjectID:   &project.ID,
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: fmt.Sprintf("thread:%s:%s", project.ID, topicReal.ID),
+		DisplayName: "Spoof",
+	}
+	require.NoError(t, s.CreateConversation(ctx, convSpoof))
+
+	// Archive via convSpoof -> 409 conversation_not_linked; neither conv archived.
+	rec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/conversations/"+convSpoof.ID+"/archive", nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "conversation_not_linked")
+
+	// Delete via convSpoof -> 409 conversation_not_linked; neither conv deleted.
+	rec = doRequestAsUser(t, srv, alice, http.MethodDelete, "/api/v1/conversations/"+convSpoof.ID, nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "conversation_not_linked")
+
+	gotReal, err := s.GetConversation(ctx, convReal.ID)
+	require.NoError(t, err)
+	assert.Nil(t, gotReal.ArchivedAt)
+	gotSpoof, err := s.GetConversation(ctx, convSpoof.ID)
+	require.NoError(t, err)
+	assert.Nil(t, gotSpoof.ArchivedAt)
+}
+
+type racingTopicDeleteWCS struct {
+	WebChatStore
+	onDelete func(ctx context.Context, topicID string)
+	called   bool
+}
+
+func (w *racingTopicDeleteWCS) DeleteTopicWithOptions(ctx context.Context, topicID string, opts DeleteTopicOptions) error {
+	w.called = true
+	if w.onDelete != nil {
+		w.onDelete(ctx, topicID)
+	}
+	return w.WebChatStore.DeleteTopicWithOptions(ctx, topicID, opts)
+}
+
+// TestConversationLifecycle_GroupDelete_ConcurrentDeleteRaceReturns404NoEvent
+// verifies that when a concurrent delete wins before DeleteTopicWithOptions
+// runs, both canonical DELETE /api/v1/conversations/{id} and legacy
+// DELETE /api/v1/chat/topics/{id} return 404 with no re-published deleted event.
+func TestConversationLifecycle_GroupDelete_ConcurrentDeleteRaceReturns404NoEvent(t *testing.T) {
+	ctx := context.Background()
+	srv, s, wcs, _, alice, _, project, _, eventRec := setupLifecycleHub(t)
+	enableConversationLifecycleExperiment(t, srv, true)
+
+	_, _ = seedLifecycleTopic(t, ctx, s, wcs, project.ID, "general", alice.ID, true)
+	topic1, conv1 := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "race-canonical", alice.ID, false)
+	topic2, _ := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "race-legacy", alice.ID, false)
+
+	wrapper := &racingTopicDeleteWCS{
+		WebChatStore: wcs,
+		onDelete: func(ctx context.Context, topicID string) {
+			// Simulate concurrent delete winning before this request's store tx.
+			require.NoError(t, wcs.DeleteTopicWithOptions(ctx, topicID, DeleteTopicOptions{ArchivedAware: true}))
+		},
+	}
+	srv.SetWebChatStore(wrapper)
+
+	// 1. Canonical DELETE /api/v1/conversations/{id} -> 404, no deleted event published.
+	rec := doRequestAsUser(t, srv, alice, http.MethodDelete, "/api/v1/conversations/"+conv1.ID, nil)
+	require.True(t, wrapper.called)
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+
+	// 2. Legacy DELETE /api/v1/chat/topics/{id} -> 404, no deleted event published.
+	wrapper.called = false
+	rec = doRequestAsUser(t, srv, alice, http.MethodDelete, "/api/v1/chat/topics/"+topic2.ID, nil)
+	require.True(t, wrapper.called)
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+
+	for _, te := range eventRec.topicSnapshot() {
+		assert.NotEqual(t, topic1.ID, te.topic.ID, "lost race must not publish deleted event for canonical route")
+		assert.NotEqual(t, topic2.ID, te.topic.ID, "lost race must not publish deleted event for legacy topic route")
+	}
+}
+
+// TestConversationLifecycle_GroupArchiveAndDelete_PositiveUAT exercises the
+// positive UAT path (scoped token holding inbox:write + project:read for the
+// project) end to end for both group archive and group delete.
+func TestConversationLifecycle_GroupArchiveAndDelete_PositiveUAT(t *testing.T) {
+	ctx := context.Background()
+	srv, s, wcs, _, alice, _, project, _, _ := setupLifecycleHub(t)
+	enableConversationLifecycleExperiment(t, srv, true)
+
+	_, _ = seedLifecycleTopic(t, ctx, s, wcs, project.ID, "general", alice.ID, true)
+	topicB, convB := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "uat-group-target", alice.ID, false)
+
+	tok := mintHubConfigToken(t, srv, alice.ID, projectBoundary(project.ID), "inbox:write", "project:read")
+	doWithUAT := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Archive group conversation via UAT -> 200 with archivedAt populated.
+	rec := doWithUAT(http.MethodPost, "/api/v1/conversations/"+convB.ID+"/archive")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var archResp struct {
+		Conversation store.Conversation `json:"conversation"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &archResp))
+	assert.NotNil(t, archResp.Conversation.ArchivedAt)
+
+	// 2. Delete group conversation via UAT -> 204, both topic and conversation soft-deleted.
+	rec = doWithUAT(http.MethodDelete, "/api/v1/conversations/"+convB.ID)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	gotTopic, err := wcs.GetTopic(ctx, topicB.ID)
+	require.NoError(t, err)
+	assert.Nil(t, gotTopic)
+	_, err = s.GetConversation(ctx, convB.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}

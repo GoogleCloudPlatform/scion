@@ -394,6 +394,8 @@ func testTopicArchiveAndDeleteParity(t *testing.T, wcs WebChatStore, db *sql.DB,
 
 	// Delete #general with ArchivedAware=true -> succeeds because topicB is active.
 	require.NoError(t, wcs.DeleteTopicWithOptions(ctx, topicGenID, DeleteTopicOptions{ArchivedAware: true}))
+	// Deleting an already-deleted topic via DeleteTopicWithOptions returns store.ErrNotFound.
+	require.ErrorIs(t, wcs.DeleteTopicWithOptions(ctx, topicGenID, DeleteTopicOptions{ArchivedAware: true}), store.ErrNotFound)
 	// Now topicB is the last thread -> delete refused.
 	require.ErrorIs(t, wcs.DeleteTopicWithOptions(ctx, topicBID, DeleteTopicOptions{ArchivedAware: true}), ErrLastThread)
 

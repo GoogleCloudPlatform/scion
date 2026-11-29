@@ -1503,13 +1503,20 @@ func (s *SqliteWebChatStore) UpdateTopic(ctx context.Context, topicID string, up
 }
 
 // DeleteTopic soft-deletes a topic and its linked conversation in the same
-// transaction. Returns ErrLastThread if it is the last thread.
+// transaction. Returns ErrLastThread if it is the last thread. Calling
+// DeleteTopic on an already-deleted or missing topic is a no-op (returns nil).
 func (s *SqliteWebChatStore) DeleteTopic(ctx context.Context, topicID string) error {
-	return s.DeleteTopicWithOptions(ctx, topicID, DeleteTopicOptions{})
+	err := s.DeleteTopicWithOptions(ctx, topicID, DeleteTopicOptions{})
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // DeleteTopicWithOptions soft-deletes a topic and its linked conversation in
-// the same transaction. When opts.ArchivedAware is true, archived threads do
+// the same transaction. Returns store.ErrNotFound if the topic is missing or
+// already deleted (including when deleted concurrently before the transaction
+// acquires the lock). When opts.ArchivedAware is true, archived threads do
 // not count toward the remaining active threads (ErrLastThread if 0 other
 // active threads would remain). When opts.InactiveBefore is non-nil, returns
 // ErrLifecycleSkipped if the topic's last activity is not strictly before it.
@@ -1520,7 +1527,7 @@ func (s *SqliteWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID
 	err := s.db.QueryRowContext(ctx, "SELECT project_id FROM webchat_topic WHERE id = ? AND deleted_at IS NULL", topicID).Scan(&projectID)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil
+			return store.ErrNotFound
 		}
 		return fmt.Errorf("webchat store: delete topic check: %w", err)
 	}
@@ -1540,7 +1547,7 @@ func (s *SqliteWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID
 		"SELECT conversation_id, COALESCE(last_activity_at, '') FROM webchat_topic WHERE id = ? AND deleted_at IS NULL",
 		topicID).Scan(&convID, &topicActivityStr); err != nil {
 		if err == sql.ErrNoRows {
-			return nil
+			return store.ErrNotFound
 		}
 		return fmt.Errorf("webchat store: delete topic conversation lookup: %w", err)
 	}
