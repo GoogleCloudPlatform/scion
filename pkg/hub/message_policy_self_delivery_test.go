@@ -484,8 +484,7 @@ func TestSelfDelivery_ScheduledMessages(t *testing.T) {
 		PrincipalID:   f.creator.ID,
 		Revision:      1,
 		Ceiling: store.EffectCeiling{
-			Kind:       store.EffectCeilingExact,
-			ExactAllow: []string{scheduledMessagePermission},
+			Kind: store.EffectCeilingPrincipal,
 		},
 		Recorded: hubfire.RecordedAuthority{
 			DefinitionKind: hubfire.DefinitionKindSchedule,
