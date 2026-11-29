@@ -51,8 +51,16 @@ func SignStripeV1(secret string, ts int64, body []byte) string {
 // ("t=<unix>,v1=<hex>[,v1=<hex>...]") against secret, now (±window clamped to
 // MinReplayWindow..MaxReplayWindow), and raw body (Stage 2 §7.2, §7.3).
 func VerifyStripeV1SignatureWithWindow(secret string, now time.Time, window time.Duration, sigHeader string, body []byte) bool {
+	return verifyStripeV1SignatureWithWindowReason(secret, now, window, sigHeader, body) == ""
+}
+
+// verifyStripeV1SignatureWithWindowReason verifies a Stripe-Signature header
+// and returns "" on success or a closed SignatureFailureReason* constant on
+// failure, preserving the exact validation and constant-time comparison order
+// without introducing timing-visible exits.
+func verifyStripeV1SignatureWithWindowReason(secret string, now time.Time, window time.Duration, sigHeader string, body []byte) string {
 	if secret == "" || sigHeader == "" {
-		return false
+		return SignatureFailureReasonPrecheck
 	}
 	if window <= 0 {
 		window = ReplayWindow
@@ -70,48 +78,49 @@ func VerifyStripeV1SignatureWithWindow(secret string, now time.Time, window time
 	for _, part := range strings.Split(sigHeader, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
-			return false
+			return SignatureFailureReasonPrecheck
 		}
 		k, v, ok := strings.Cut(part, "=")
 		if !ok || v == "" {
-			return false
+			return SignatureFailureReasonPrecheck
 		}
 		switch k {
 		case "t":
 			if hasTS {
 				// Reject ambiguous multiple t= parameters.
-				return false
+				return SignatureFailureReasonPrecheck
 			}
 			hasTS = true
 			tsRaw = v
 		case "v1":
 			if len(v1Hexes) >= maxSignatureV1Candidates {
-				return false
+				return SignatureFailureReasonPrecheck
 			}
 			v1Hexes = append(v1Hexes, v)
 		default:
 			// Ignore unknown tags (e.g. Stripe test-mode v0=), provided k is a simple token.
 			if strings.ContainsAny(k, " \t\r\n") {
-				return false
+				return SignatureFailureReasonPrecheck
 			}
 		}
 	}
 	if !hasTS || len(v1Hexes) == 0 {
-		return false
+		return SignatureFailureReasonPrecheck
 	}
 
 	ts, err := strconv.ParseInt(tsRaw, 10, 64)
 	if err != nil || strconv.FormatInt(ts, 10) != tsRaw {
-		return false
+		return SignatureFailureReasonPrecheck
 	}
 	windowSec := int64(window / time.Second)
 	diff := now.Unix() - ts
 	if diff < -windowSec || diff > windowSec {
-		return false
+		return SignatureFailureReasonReplay
 	}
 
 	expected := computeStripeV1MAC(secret, tsRaw, body)
 	matched := false
+	validCandidates := 0
 	for _, candHex := range v1Hexes {
 		if len(candHex) != sha256.Size*2 {
 			continue
@@ -120,11 +129,18 @@ func VerifyStripeV1SignatureWithWindow(secret string, now time.Time, window time
 		if decErr != nil {
 			continue
 		}
+		validCandidates++
 		if hmac.Equal(cand, expected) {
 			matched = true
 		}
 	}
-	return matched
+	if matched {
+		return ""
+	}
+	if validCandidates == 0 {
+		return SignatureFailureReasonPrecheck
+	}
+	return SignatureFailureReasonMismatch
 }
 
 // StripeV1Verifier verifies Stripe webhook deliveries using Stripe-Signature
@@ -140,11 +156,11 @@ type StripeV1Verifier struct {
 // headers before any secret lookup.
 func (v *StripeV1Verifier) Precheck(r *http.Request) error {
 	if r == nil {
-		return ErrInvalidSignature
+		return newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	sigVals := r.Header.Values(HeaderStripeSignature)
 	if len(sigVals) != 1 || !parseTimestampedSignatureHeader(sigVals[0]) {
-		return ErrInvalidSignature
+		return newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	return nil
 }
@@ -152,11 +168,11 @@ func (v *StripeV1Verifier) Precheck(r *http.Request) error {
 // Verify checks Stripe-Signature against each candidate secret in secrets.
 func (v *StripeV1Verifier) Verify(r *http.Request, body []byte, secrets []string) (VerifiedHeaders, error) {
 	if r == nil || len(secrets) == 0 {
-		return VerifiedHeaders{}, ErrInvalidSignature
+		return VerifiedHeaders{}, newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	sigVals := r.Header.Values(HeaderStripeSignature)
 	if len(sigVals) != 1 {
-		return VerifiedHeaders{}, ErrInvalidSignature
+		return VerifiedHeaders{}, newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 
 	now := v.Now
@@ -164,10 +180,18 @@ func (v *StripeV1Verifier) Verify(r *http.Request, body []byte, secrets []string
 		now = time.Now().UTC()
 	}
 
+	var failReason string
 	for _, secret := range secrets {
-		if VerifyStripeV1SignatureWithWindow(secret, now, v.ReplayWindow, sigVals[0], body) {
+		reason := verifyStripeV1SignatureWithWindowReason(secret, now, v.ReplayWindow, sigVals[0], body)
+		if reason == "" {
 			return VerifiedHeaders{}, nil
 		}
+		if failReason == "" || failReason == SignatureFailureReasonPrecheck {
+			failReason = reason
+		}
 	}
-	return VerifiedHeaders{}, ErrInvalidSignature
+	if failReason == "" {
+		failReason = SignatureFailureReasonMismatch
+	}
+	return VerifiedHeaders{}, newSignatureFailureError(failReason)
 }

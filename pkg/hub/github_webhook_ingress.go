@@ -137,6 +137,9 @@ type githubWebhookIngressState struct {
 	lastTargetMismatchAudit    time.Time
 	suppressedTargetMismatches int
 
+	lastSigFailureAudit   time.Time
+	suppressedSigFailures int
+
 	stalePrimaryWarns       map[githubStalePrimaryKey]time.Time
 	lastUnknownIdentityWarn time.Time
 
@@ -238,6 +241,41 @@ func (st *githubWebhookIngressState) recordTargetMismatchAudit(ctx context.Conte
 		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))
 	}
 	l.LogAttrs(ctx, slog.LevelWarn, GitHubAuditEventRejected, attrs...)
+}
+
+func (st *githubWebhookIngressState) recordSignatureFailureAudit(ctx context.Context, now time.Time, reason string) {
+	reason = trigger.NormalizeSignatureFailureReason(reason)
+	if reason == "" {
+		reason = trigger.SignatureFailureReasonMismatch
+	}
+
+	st.mu.Lock()
+	if !st.lastSigFailureAudit.IsZero() && now.Sub(st.lastSigFailureAudit) < githubTargetMismatchAuditInterval {
+		st.suppressedSigFailures++
+		st.mu.Unlock()
+		return
+	}
+	suppressed := st.suppressedSigFailures
+	st.suppressedSigFailures = 0
+	st.lastSigFailureAudit = now
+	l := st.auditLogger
+	st.mu.Unlock()
+
+	if l == nil {
+		l = logging.Subsystem("hub.audit")
+	}
+	attrs := []slog.Attr{
+		slog.String("event_type", trigger.AuditEventSignatureFailed),
+		slog.String("source_kind", store.TriggerSourceKindGitHub),
+		slog.String("reason", reason),
+	}
+	if suppressed > 0 {
+		attrs = append(attrs, slog.Int("suppressed_count", suppressed))
+	}
+	if reqID := logging.RequestIDFromContext(ctx); reqID != "" {
+		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))
+	}
+	l.LogAttrs(ctx, slog.LevelWarn, trigger.AuditEventSignatureFailed, attrs...)
 }
 
 func (st *githubWebhookIngressState) maybeWarnStalePrimary(installationID int64, repo string, now time.Time) {

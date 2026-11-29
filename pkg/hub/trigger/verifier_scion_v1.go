@@ -31,14 +31,14 @@ type ScionV1Verifier struct {
 // headers (and oversized signed-header totals) before any secret lookup.
 func (v *ScionV1Verifier) Precheck(r *http.Request) error {
 	if r == nil {
-		return ErrInvalidSignature
+		return newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	sigVals := r.Header.Values(HeaderSignature)
 	if len(sigVals) != 1 || !parseTimestampedSignatureHeader(sigVals[0]) {
-		return ErrInvalidSignature
+		return newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	if len(r.Header.Get(HeaderDelivery))+len(r.Header.Get(HeaderEvent))+len(r.Header.Get(HeaderSubject)) > maxSignedHeaderBytes {
-		return ErrInvalidSignature
+		return newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	return nil
 }
@@ -48,11 +48,11 @@ func (v *ScionV1Verifier) Precheck(r *http.Request) error {
 // callers always receive ErrInvalidSignature (401) rather than 400.
 func (v *ScionV1Verifier) Verify(r *http.Request, body []byte, secrets []string) (VerifiedHeaders, error) {
 	if r == nil || len(secrets) == 0 {
-		return VerifiedHeaders{}, ErrInvalidSignature
+		return VerifiedHeaders{}, newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	sigVals := r.Header.Values(HeaderSignature)
 	if len(sigVals) != 1 {
-		return VerifiedHeaders{}, ErrInvalidSignature
+		return VerifiedHeaders{}, newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	delivery := r.Header.Get(HeaderDelivery)
 	eventHdr := r.Header.Get(HeaderEvent)
@@ -64,14 +64,22 @@ func (v *ScionV1Verifier) Verify(r *http.Request, body []byte, secrets []string)
 	}
 
 	matched := false
+	var failReason string
 	for _, secret := range secrets {
-		if VerifyScionV1SignatureWithWindow(secret, now, v.ReplayWindow, sigVals[0], delivery, eventHdr, subjectHdr, body) {
+		reason := verifyScionV1SignatureWithWindowReason(secret, now, v.ReplayWindow, sigVals[0], delivery, eventHdr, subjectHdr, body)
+		if reason == "" {
 			matched = true
 			break
 		}
+		if failReason == "" || failReason == SignatureFailureReasonPrecheck {
+			failReason = reason
+		}
 	}
 	if !matched {
-		return VerifiedHeaders{}, ErrInvalidSignature
+		if failReason == "" {
+			failReason = SignatureFailureReasonMismatch
+		}
+		return VerifiedHeaders{}, newSignatureFailureError(failReason)
 	}
 
 	if err := validateSignedRoutingHeaders(r.Header, delivery, eventHdr, subjectHdr); err != nil {

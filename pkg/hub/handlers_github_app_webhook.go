@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -76,6 +77,12 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	signature := r.Header.Get("X-Hub-Signature-256")
 	if webhookSecret != "" {
 		if !githubapp.VerifyWebhookSignature(body, signature, webhookSecret) {
+			reason := trigger.SignatureFailureReasonMismatch
+			sigVals := r.Header.Values("X-Hub-Signature-256")
+			if len(sigVals) != 1 || !trigger.IsValidGitHubSignature256Format(sigVals[0]) {
+				reason = trigger.SignatureFailureReasonPrecheck
+			}
+			s.githubWebhookIngress.recordSignatureFailureAudit(r.Context(), s.githubWebhookIngress.now().UTC(), reason)
 			writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "invalid webhook signature", nil)
 			return
 		}

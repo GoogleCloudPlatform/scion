@@ -241,3 +241,102 @@ func TestValidateAndResolveRoutingHints(t *testing.T) {
 		}
 	})
 }
+
+func TestVerifier_SignatureFailureReasons(t *testing.T) {
+	now := time.Date(2026, 11, 29, 7, 0, 0, 0, time.UTC)
+	body := []byte(`{"event":"ping"}`)
+	const secret = "test-secret-for-reasons"
+	const wrongSecret = "wrong-secret-for-reasons"
+
+	assertReason := func(t *testing.T, err error, wantReason string) {
+		t.Helper()
+		if !errors.Is(err, ErrInvalidSignature) {
+			t.Fatalf("expected ErrInvalidSignature, got %v", err)
+		}
+		if got := err.Error(); got != ErrInvalidSignature.Error() {
+			t.Fatalf("err.Error() = %q, want uniform %q", got, ErrInvalidSignature.Error())
+		}
+		if got := SignatureFailureReason(err); got != wantReason {
+			t.Fatalf("SignatureFailureReason(err) = %q, want %q", got, wantReason)
+		}
+	}
+
+	t.Run("scion_v1", func(t *testing.T) {
+		v := &ScionV1Verifier{Now: now, ReplayWindow: 300 * time.Second}
+
+		// Precheck: missing header.
+		reqMissing := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		assertReason(t, v.Precheck(reqMissing), SignatureFailureReasonPrecheck)
+
+		// Precheck: malformed header.
+		reqMalformed := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		reqMalformed.Header.Set(HeaderSignature, "t=notanint,v1=short")
+		assertReason(t, v.Precheck(reqMalformed), SignatureFailureReasonPrecheck)
+
+		// Replay: stale timestamp (past and future).
+		reqStale := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		reqStale.Header.Set(HeaderSignature, SignScionV1(secret, now.Unix()-301, "", "", "", body))
+		_, err := v.Verify(reqStale, body, []string{secret})
+		assertReason(t, err, SignatureFailureReasonReplay)
+
+		reqFuture := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		reqFuture.Header.Set(HeaderSignature, SignScionV1(secret, now.Unix()+301, "", "", "", body))
+		_, err = v.Verify(reqFuture, body, []string{secret})
+		assertReason(t, err, SignatureFailureReasonReplay)
+
+		// Mismatch: valid timestamp and format, wrong secret.
+		reqMismatch := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		reqMismatch.Header.Set(HeaderSignature, SignScionV1(wrongSecret, now.Unix(), "", "", "", body))
+		_, err = v.Verify(reqMismatch, body, []string{secret})
+		assertReason(t, err, SignatureFailureReasonMismatch)
+
+		// Multi-secret reason priority: mismatch beats precheck regardless of secret order.
+		_, err = v.Verify(reqMismatch, body, []string{"", secret})
+		assertReason(t, err, SignatureFailureReasonMismatch)
+		_, err = v.Verify(reqMismatch, body, []string{secret, ""})
+		assertReason(t, err, SignatureFailureReasonMismatch)
+	})
+
+	t.Run("stripe_v1", func(t *testing.T) {
+		v := &StripeV1Verifier{Now: now, ReplayWindow: 300 * time.Second}
+
+		reqMissing := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		assertReason(t, v.Precheck(reqMissing), SignatureFailureReasonPrecheck)
+
+		reqStale := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		reqStale.Header.Set(HeaderStripeSignature, SignStripeV1(secret, now.Unix()-301, body))
+		_, err := v.Verify(reqStale, body, []string{secret})
+		assertReason(t, err, SignatureFailureReasonReplay)
+
+		reqMismatch := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		reqMismatch.Header.Set(HeaderStripeSignature, SignStripeV1(wrongSecret, now.Unix(), body))
+		_, err = v.Verify(reqMismatch, body, []string{secret})
+		assertReason(t, err, SignatureFailureReasonMismatch)
+
+		// Multi-secret reason priority: mismatch beats precheck regardless of secret order.
+		_, err = v.Verify(reqMismatch, body, []string{"", secret})
+		assertReason(t, err, SignatureFailureReasonMismatch)
+		_, err = v.Verify(reqMismatch, body, []string{secret, ""})
+		assertReason(t, err, SignatureFailureReasonMismatch)
+	})
+
+	t.Run("github_v1", func(t *testing.T) {
+		v := &GitHubV1Verifier{}
+
+		reqMissing := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		assertReason(t, v.Precheck(reqMissing), SignatureFailureReasonPrecheck)
+
+		reqBadScheme := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		reqBadScheme.Header.Set(HeaderGitHubSignature256, "sha1="+strings.Repeat("a", 64))
+		assertReason(t, v.Precheck(reqBadScheme), SignatureFailureReasonPrecheck)
+
+		reqMismatch := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+		reqMismatch.Header.Set(HeaderGitHubSignature256, signGitHubFixture(wrongSecret, body))
+		_, err := v.Verify(reqMismatch, body, []string{secret})
+		assertReason(t, err, SignatureFailureReasonMismatch)
+
+		// Empty secret with syntactically valid signature -> precheck.
+		_, err = v.Verify(reqMismatch, body, []string{""})
+		assertReason(t, err, SignatureFailureReasonPrecheck)
+	})
+}
