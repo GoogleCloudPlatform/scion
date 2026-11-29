@@ -15,6 +15,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -244,6 +245,106 @@ func TestInsertedColumnRenumbered(t *testing.T) {
 	}
 }
 
+func TestForeignKeyRules(t *testing.T) {
+	newTable := func(onDelete string) string {
+		after := edit(t, `)
+
+func init() {`, `	EventsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "agent_id", Type: field.TypeUUID},
+	}
+	EventsTable = &schema.Table{
+		Name:       "events",
+		Columns:    EventsColumns,
+		PrimaryKey: []*schema.Column{EventsColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "events_agents_events",
+				Columns:    []*schema.Column{EventsColumns[1]},
+				RefColumns: []*schema.Column{AgentsColumns[0]},`+onDelete+`
+			},
+		},
+	}
+)
+
+func init() {
+	EventsTable.ForeignKeys[0].RefTable = AgentsTable`)
+		return after
+	}
+	if got := classify(t, newTable("")); !reflect.DeepEqual(got, []string{
+		"new table events has a foreign key without ON DELETE CASCADE/SET NULL to existing table agents: events_agents_events",
+	}) {
+		t.Errorf("new table, NO ACTION: got %q", got)
+	}
+	if got := classify(t, newTable("\n\t\t\t\tOnDelete:   schema.Cascade,")); got != nil {
+		t.Errorf("new table, CASCADE: got %q, want nothing", got)
+	}
+
+	addFK := func(column, onDelete string) string {
+		after := edit(t, `{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+	}`, `{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "parent_id", Type: field.TypeUUID, Nullable: true},
+	}`)
+		return strings.Replace(after, `				OnDelete:   schema.SetNull,
+			},
+		},`, `				OnDelete:   schema.SetNull,
+			},
+			{
+				Symbol:     "agents_agents_parent",
+				Columns:    []*schema.Column{`+column+`},
+				RefColumns: []*schema.Column{AgentsColumns[0]},
+				OnDelete:   `+onDelete+`,
+			},
+		},`, 1)
+	}
+	if got := classify(t, addFK("AgentsColumns[4]", "schema.SetNull")); got != nil {
+		t.Errorf("FK on a new nullable column with SET NULL: got %q, want nothing", got)
+	}
+	want := []string{"foreign key added on existing table: agents.agents_agents_parent"}
+	if got := classify(t, addFK("AgentsColumns[4]", "schema.NoAction")); !reflect.DeepEqual(got, want) {
+		t.Errorf("FK on a new column with NO ACTION: got %q", got)
+	}
+	if got := classify(t, addFK("AgentsColumns[1]", "schema.Cascade")); !reflect.DeepEqual(got, want) {
+		t.Errorf("FK on an existing column: got %q", got)
+	}
+}
+
+func TestIndexAnnotationRefsResolved(t *testing.T) {
+	withAnnotation := func(i int) string {
+		return strings.Replace(baseSchema, `Name:    "agent_name",
+				Unique:  true,
+				Columns: []*schema.Column{AgentsColumns[1]},`, fmt.Sprintf(`Name:    "agent_name",
+				Unique:  true,
+				Columns: []*schema.Column{AgentsColumns[1]},
+				Annotation: &entsql.IndexAnnotation{
+					DescColumns: map[string]bool{
+						AgentsColumns[%d].Name: true,
+					},
+				},`, i), 1)
+	}
+	b, err := parseSchema([]byte(withAnnotation(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Insert a column before "name" and renumber, as generated code would.
+	after := strings.Replace(withAnnotation(2), `{Name: "id", Type: field.TypeUUID},
+		{Name: "name"`, `{Name: "id", Type: field.TypeUUID},
+		{Name: "nick", Type: field.TypeString, Nullable: true},
+		{Name: "name"`, 1)
+	after = strings.NewReplacer(
+		"AgentsColumns[1]}", "AgentsColumns[2]}",
+		"AgentsColumns[2]}", "AgentsColumns[3]}",
+		"AgentsColumns[3]}", "AgentsColumns[4]}",
+	).Replace(after)
+	a, err := parseSchema([]byte(after))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := diffSchema(b, a); got != nil {
+		t.Errorf("got %q, want nothing", got)
+	}
+}
+
 func TestColumnRemoved(t *testing.T) {
 	after := edit(t, `		{Name: "name", Type: field.TypeString},
 `, ``)
@@ -293,9 +394,11 @@ func TestParseRealSchema(t *testing.T) {
 	}
 }
 
-func TestHandWritten(t *testing.T) {
-	dir := t.TempDir()
-	git := func(args ...string) string {
+// gitRepo returns a scratch repository with a git helper and a file writer.
+func gitRepo(t *testing.T) (dir string, git func(...string) string, write func(path, content string)) {
+	t.Helper()
+	dir = t.TempDir()
+	git = func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
@@ -307,7 +410,7 @@ func TestHandWritten(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	write := func(path, content string) {
+	write = func(path, content string) {
 		t.Helper()
 		full := filepath.Join(dir, path)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -318,9 +421,29 @@ func TestHandWritten(t *testing.T) {
 		}
 	}
 	git("init", "-q")
+	return dir, git, write
+}
+
+func chdir(t *testing.T, dir string) {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+}
+
+func TestHandWritten(t *testing.T) {
+	dir, git, write := gitRepo(t)
 	write("pkg/ent/entc/client.go", "package entc\n// keep\n")
 	write("pkg/ent/entc/migrate_old.go", "package entc\n")
 	write("pkg/ent/entc/old_drop.go", "package entc\n")
+	write("pkg/artifacts/schema.go", "package artifacts\nconst s1 = `CREATE TABLE a (x TEXT)`\n")
+	write("pkg/artifacts/migrate_review_ladder.go", "package artifacts\n")
+	write("pkg/hub/webchannel_store.go", "package hub\n")
 	git("add", "-A")
 	git("commit", "-q", "-m", "base")
 	base := git("rev-parse", "HEAD")
@@ -328,38 +451,100 @@ func TestHandWritten(t *testing.T) {
 	write("pkg/ent/entc/migrate_new.go", "package entc\n")
 	write("pkg/ent/entc/migrate_new_test.go", "package entc\n")
 	write("pkg/ent/entc/old_drop.go", "package entc\n// changed\n")
-	write("pkg/ent/entc/client.go", "package entc\n// keep\n// DROP TABLE legacy\n")
+	write("pkg/ent/entc/client.go", "package entc\n// keep\n// CloudSQL drops idle connections\nvar q = \"DROP TABLE legacy\"\n")
 	if err := os.Remove(filepath.Join(dir, "pkg/ent/entc/migrate_old.go")); err != nil {
 		t.Fatal(err)
 	}
 	write("pkg/ent/entc/fk_reconcile.go", "package entc\n")
+	write("pkg/artifacts/schema.go", "package artifacts\nconst s1 = `CREATE TABLE a (x TEXT)`\n"+
+		"const s2 = `CREATE INDEX IF NOT EXISTS a_x ON a (x)`\n"+
+		"// DROP nothing here\n"+
+		"const s3 = `ALTER TABLE a ALTER COLUMN x DROP NOT NULL`\n")
+	write("pkg/artifacts/migrate_review_ladder.go", "package artifacts\n// step 0015\n")
+	write("pkg/hub/webchannel_store.go", "package hub\nconst w = `ALTER TABLE w ADD COLUMN y TEXT NOT NULL`\n"+
+		"const q = `UPDATE conversations SET title = ? WHERE id = ?`\n")
+	write("pkg/hub/webchat_star_store.go", "package hub\nconst d = `DELETE FROM stars WHERE id = ?`\n")
+	write("pkg/store/entadapter/premigrate.go", "package entadapter\n")
+	write("cmd/boot_data_migrations.go", "package cmd\n")
+	write("cmd/server_dm_migration.go", "package cmd\n")
 	git("add", "-A")
 	git("commit", "-q", "-m", "head")
+	chdir(t, dir)
 
-	wd, _ := os.Getwd()
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.Chdir(wd) }()
 	got, err := handWritten(base, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"drop logic changed in pkg/ent/entc/client.go",
+		"hand-written migration added: cmd/boot_data_migrations.go",
+		"hand-written migration added: cmd/server_dm_migration.go",
+		"hand-written migration modified: pkg/artifacts/migrate_review_ladder.go",
+		"destructive SQL migration step in pkg/artifacts/schema.go: const s3 = `ALTER TABLE a ALTER COLUMN x DROP NOT NULL`",
+		`drop logic changed in pkg/ent/entc/client.go: var q = "DROP TABLE legacy"`,
 		"hand-written migration added: pkg/ent/entc/migrate_new.go",
 		"hand-written migration modified: pkg/ent/entc/old_drop.go",
+		"destructive SQL migration step in pkg/hub/webchannel_store.go: const w = `ALTER TABLE w ADD COLUMN y TEXT NOT NULL`",
+		"hand-written migration added: pkg/store/entadapter/premigrate.go",
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %q\nwant %q", got, want)
+		t.Errorf("got  %q\nwant %q", got, want)
 	}
 
-	// A missing schema.go at both revisions is not an error and not destructive.
+	// A missing schema.go at both revisions is neither an error nor destructive.
 	findings, err := check(base, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(findings) != len(want) {
+	if !reflect.DeepEqual(findings, want) {
 		t.Errorf("check: got %q", findings)
+	}
+}
+
+func TestAdditiveSQLStepsStayQuiet(t *testing.T) {
+	dir, git, write := gitRepo(t)
+	write("pkg/artifacts/schema.go", "package artifacts\n")
+	write("pkg/ent/entc/client.go", "package entc\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	base := git("rev-parse", "HEAD")
+	write("pkg/artifacts/schema.go", "package artifacts\n"+
+		"// Purely additive: no DowngradeFloor bump\n"+
+		"const s = `CREATE INDEX IF NOT EXISTS a_x ON a (x)`\n"+
+		"const t = `ALTER TABLE a ADD COLUMN y TEXT NOT NULL DEFAULT ''`\n"+
+		"const u = `ALTER TABLE a ADD COLUMN z TEXT`\n")
+	write("pkg/ent/entc/client.go", "package entc\n// CloudSQL drops idle connections\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "head")
+	chdir(t, dir)
+	got, err := handWritten(base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != nil {
+		t.Errorf("got %q, want nothing", got)
+	}
+}
+
+// R1 (rm-mig-rev): a schema.go present in the tree but unreadable must be an
+// error, not "absent" (which would make every table look new and pass).
+func TestUnreadableSchemaBlobFailsClosed(t *testing.T) {
+	dir, git, write := gitRepo(t)
+	write(schemaPath, baseSchema)
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	base := git("rev-parse", "HEAD")
+	blob := git("rev-parse", base+":"+schemaPath)
+	write(schemaPath, baseSchema+"\n// touched\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "head")
+	if err := os.Remove(filepath.Join(dir, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatalf("remove base blob: %v", err)
+	}
+	chdir(t, dir)
+	if _, err := check(base, "HEAD"); err == nil {
+		t.Fatal("check succeeded with an unreadable base blob, want an error")
+	}
+	if rc := run([]string{"--base", base, "--head", "HEAD"}, os.Stdout, os.Stderr); rc != 2 {
+		t.Fatalf("run exit %d, want 2", rc)
 	}
 }

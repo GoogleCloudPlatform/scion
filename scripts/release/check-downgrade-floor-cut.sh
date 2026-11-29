@@ -22,10 +22,12 @@
 # without the migration through as a downgrade target.
 #
 # When the floor is unchanged, hack/checkfloormigrations classifies the schema
-# and migration changes (ptone/scion#9981). A destructive change then needs a
-# floor no earlier than the first nightly to contain the commit, or a
+# and migration changes (ptone/scion#9981): the generated ent schema plus the
+# hand-written migration homes listed in its header. A destructive change then
+# needs a floor no earlier than the first nightly to contain the commit, or a
 # "Downgrade-Floor: not-needed: <reason>" trailer in a commit message in the
-# checked range. Changes to what stored values mean stay invisible here.
+# checked range (in the PR description, so the squash commit carries it).
+# Changes to what stored values mean outside those homes stay invisible.
 #
 # The cut time comes from the single daily cron in build-nightly.yml. GitHub
 # starts scheduled runs late, so a landing time within --grace-minutes after

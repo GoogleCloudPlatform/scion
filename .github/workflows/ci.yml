@@ -222,8 +222,9 @@ jobs:
   # UTC cut. The base is the push's previous main (github.event.before), so a
   # multi-commit push is checked as a whole; HEAD^1 when that is unavailable.
   # When the floor is unchanged, hack/checkfloormigrations flags destructive
-  # schema or migration changes, which then need a floor bump or a
-  # "Downgrade-Floor: not-needed: <reason>" trailer (ptone/scion#9981).
+  # changes in the ent schema and the hand-written migration homes in its
+  # header, which then need a floor bump or a "Downgrade-Floor: not-needed:
+  # <reason>" trailer (ptone/scion#9981).
   # Stays on ubuntu-latest: a quick check with a stdlib-only Go helper.
   downgrade-floor-cut-check:
     name: DowngradeFloor cut check
