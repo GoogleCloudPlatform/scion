@@ -315,12 +315,13 @@ func ValidateTrajectoryHarnessVersion(v string) error {
 // TrajectorySegmentPrepareRequest is the wire payload for
 // POST /api/v1/agents/{id}/trajectory/segments:prepare and
 // POST /api/v1/brokers/{bid}/agents/{id}/trajectory/segments:prepare.
+//
+// RunID is required on the broker-authenticated prepare route (where there is
+// no agent JWT run claim) and ignored on the agent-authenticated route.
+// HarnessVersion is the optional detected harness version (<= 64 chars,
+// [A-Za-z0-9._+-]), persisted first-writer-wins into run_attribution.harness_build.
 type TrajectorySegmentPrepareRequest struct {
-	// RunID is required on the broker-authenticated prepare route (where there
-	// is no agent JWT run claim) and ignored on the agent-authenticated route.
-	RunID string `json:"run_id,omitempty"`
-	// HarnessVersion is the optional detected harness version (<= 64 chars,
-	// [A-Za-z0-9._+-]), persisted first-writer-wins into run_attribution.harness_build.
+	RunID              string `json:"run_id,omitempty"`
 	HarnessVersion     string `json:"harness_version,omitempty"`
 	Harness            string `json:"harness"`
 	NativeRelativePath string `json:"native_relative_path"`

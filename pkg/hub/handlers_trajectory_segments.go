@@ -530,13 +530,13 @@ func (s *Server) prepareTrajectorySegmentCore(w http.ResponseWriter, r *http.Req
 		originHubID = hubID
 	}
 
-	// First-writer-wins recording of optional harness_version into
+	// Best-effort, first-writer-wins recording of optional harness_version into
 	// run_attribution.harness_build via a conditional UPDATE safe across
-	// concurrent replicas.
+	// concurrent replicas. A transient store failure must not block the upload.
 	if req.HarnessVersion != "" && (attr.HarnessBuild == nil || *attr.HarnessBuild == "") {
 		if err := s.store.SetRunAttributionHarnessBuildIfUnset(ctx, attr.RunID, req.HarnessVersion); err != nil {
-			writeErrorFromErr(w, err, "")
-			return
+			slog.WarnContext(ctx, "trajectory segment prepare: failed to record harness_version on run_attribution",
+				"agent_id", id, "run_id", attr.RunID, "error", err)
 		}
 	}
 

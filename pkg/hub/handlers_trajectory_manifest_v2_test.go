@@ -23,12 +23,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -790,4 +792,115 @@ func TestTrajectoryPrepare_HarnessVersionValidationAndAbsent(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, attr.HarnessBuild)
 	assert.Equal(t, "2.1.280+build_1", *attr.HarnessBuild)
+}
+
+type failingHarnessBuildStore struct {
+	store.Store
+	fault *storeFaultSwitch
+	calls atomic.Int32
+}
+
+func (f *failingHarnessBuildStore) SetRunAttributionHarnessBuildIfUnset(ctx context.Context, runID, harnessBuild string) error {
+	if !f.fault.Active() {
+		return f.Store.SetRunAttributionHarnessBuildIfUnset(ctx, runID, harnessBuild)
+	}
+	f.calls.Add(1)
+	return errors.New("injected harness_build store error")
+}
+
+func TestTrajectoryPrepare_HarnessVersionStoreErrorDoesNotBlockPrepare(t *testing.T) {
+	ctx := context.Background()
+	srv, s, failing, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *failingHarnessBuildStore {
+		return &failingHarnessBuildStore{Store: inner, fault: f}
+	})
+	manifestV2EnableTrajectoryCapture(t, srv)
+
+	loc, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "local",
+		LocalPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	srv.SetStorage(loc)
+
+	proj := &store.Project{
+		ID:   api.NewUUID(),
+		Name: "hv-fault-proj",
+		Slug: "hv-fault-proj",
+	}
+	require.NoError(t, s.CreateProject(ctx, proj))
+
+	runID := "run-" + api.NewUUID()
+	agent := &store.Agent{
+		ID:        api.NewUUID(),
+		Slug:      "hv-fault-agent",
+		Name:      "hv-fault-agent",
+		ProjectID: proj.ID,
+		RunID:     runID,
+		OwnerID:   DevUserID,
+		CreatedBy: DevUserID,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+	_, err = s.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:     runID,
+		HubID:     srv.usageLedgerHubID(),
+		ProjectID: proj.ID,
+		AgentID:   agent.ID,
+		Harness:   "claude",
+	})
+	require.NoError(t, err)
+
+	agentTok := manifestV2SignAgentToken(t, ctx, srv, s, agent.ID, proj.ID, runID)
+
+	raw := []byte("{\"msg\":\"fault-ok\"}\n")
+	comp, rawSHA, compSHA := manifestV2GzipAndHash(t, raw)
+	prepReq := telemetrycontract.TrajectorySegmentPrepareRequest{
+		HarnessVersion:     "2.1.280",
+		Harness:            "claude",
+		NativeRelativePath: ".claude/projects/-workspace/sess-fault.jsonl",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            int64(len(raw)),
+		RawSHA256:          rawSHA,
+		CompressedSize:     int64(len(comp)),
+		CompressedSHA256:   compSHA,
+		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+	}
+
+	fault.Arm()
+	prepRec := manifestV2AgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), agentTok, prepReq)
+	require.Equal(t, http.StatusOK, prepRec.Code, prepRec.Body.String())
+	assert.Equal(t, int32(1), failing.calls.Load(), "expected injected harness_build store error to fire")
+
+	var prepResp telemetrycontract.TrajectorySegmentPrepareResponse
+	require.NoError(t, json.Unmarshal(prepRec.Body.Bytes(), &prepResp))
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStateUploadRequired, prepResp.State)
+	require.NotNil(t, prepResp.Upload)
+	assert.NotEmpty(t, prepResp.Upload.URL)
+
+	attr, err := s.GetRunAttribution(ctx, runID)
+	require.NoError(t, err)
+	assert.Nil(t, attr.HarnessBuild, "harness_build should remain unset after best-effort failure")
+
+	// Upload and commit still succeed end to end with harness_version omitted.
+	require.Equal(t, http.StatusOK, manifestV2AgentPut(t, srv, prepResp.Upload.URL, agentTok, comp, prepResp.Upload.Headers).Code)
+	commitRec := manifestV2AgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsCommitAgentPath(agent.ID), agentTok,
+		telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: prepResp.SegmentID})
+	require.Equal(t, http.StatusOK, commitRec.Code, commitRec.Body.String())
+	var commitResp telemetrycontract.TrajectorySegmentCommitResponse
+	require.NoError(t, json.Unmarshal(commitRec.Body.Bytes(), &commitResp))
+
+	rc, _, err := loc.Download(ctx, commitResp.ManifestPath)
+	require.NoError(t, err)
+	mBytes, err := io.ReadAll(rc)
+	require.NoError(t, rc.Close())
+	require.NoError(t, err)
+	var m telemetrycontract.TrajectorySegmentManifest
+	require.NoError(t, json.Unmarshal(mBytes, &m))
+	assert.Equal(t, "2", m.SchemaVersion)
+	assert.Empty(t, m.HarnessVersion)
+	manifestV2AssertDigest(t, m)
 }
