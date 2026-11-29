@@ -18,8 +18,10 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -303,4 +305,191 @@ type countingSub struct {
 func (s *countingSub) Unsubscribe() error {
 	s.once.Do(func() { s.onDelta(-1) })
 	return s.Subscription.Unsubscribe()
+}
+
+// patternKeyedBus models external plugin spokes (BrokerPluginAdapter,
+// GRPCBrokerAdapter) that key active subscriptions by pattern: unsubscribing
+// any Subscription handle for a pattern removes that pattern on the bus.
+type patternKeyedBus struct {
+	eventbus.EventBus
+	mu       sync.Mutex
+	live     map[string]bool
+	subCalls map[string]int
+	// onSubscribe, if non-nil, runs inside Subscribe before returning so tests
+	// can force two concurrent callers to overlap when not serialized.
+	onSubscribe func(pattern string)
+}
+
+func (b *patternKeyedBus) Subscribe(pattern string, h eventbus.EventHandler) (eventbus.Subscription, error) {
+	if b.onSubscribe != nil {
+		b.onSubscribe(pattern)
+	}
+	sub, err := b.EventBus.Subscribe(pattern, h)
+	if err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	b.live[pattern] = true
+	b.subCalls[pattern]++
+	b.mu.Unlock()
+	return &patternKeyedSub{Subscription: sub, bus: b, pattern: pattern}, nil
+}
+
+func (b *patternKeyedBus) isLive(pattern string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.live[pattern]
+}
+
+func (b *patternKeyedBus) subscribeCount(pattern string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.subCalls[pattern]
+}
+
+type patternKeyedSub struct {
+	eventbus.Subscription
+	bus     *patternKeyedBus
+	pattern string
+}
+
+func (s *patternKeyedSub) Unsubscribe() error {
+	s.bus.mu.Lock()
+	delete(s.bus.live, s.pattern)
+	s.bus.mu.Unlock()
+	return s.Subscription.Unsubscribe()
+}
+
+// TestMessageBrokerProxy_ConcurrentDuplicateRequestSubscriptionPatternKeyed
+// guards against R1: two concurrent RequestSubscription calls for the same
+// pattern must never both call bus.Subscribe and then have the loser call
+// Unsubscribe, which would drop the pattern on pattern-keyed plugin spokes
+// while the proxy still tracks it.
+func TestMessageBrokerProxy_ConcurrentDuplicateRequestSubscriptionPatternKeyed(t *testing.T) {
+	s := newBrokerTestStore(t)
+	events := NewChannelEventPublisher()
+	t.Cleanup(events.Close)
+
+	inproc := eventbus.NewInProcessEventBus(slog.Default())
+	t.Cleanup(func() { _ = inproc.Close() })
+
+	const pattern = "scion.project.dup.>"
+	var inSub atomic.Int32
+	bothEntered := make(chan struct{})
+	var bothOnce sync.Once
+
+	bus := &patternKeyedBus{
+		EventBus: inproc,
+		live:     map[string]bool{},
+		subCalls: map[string]int{},
+		onSubscribe: func(p string) {
+			if p != pattern {
+				return
+			}
+			// If two callers enter Subscribe concurrently (the R1 bug), wait
+			// until both are inside Subscribe so the race reproduces reliably.
+			// When serialized by pluginSubMu, the single caller releases after
+			// the brief window.
+			if inSub.Add(1) >= 2 {
+				bothOnce.Do(func() { close(bothEntered) })
+			}
+			select {
+			case <-bothEntered:
+			case <-time.After(50 * time.Millisecond):
+			}
+		},
+	}
+
+	proxy := NewMessageBrokerProxy(bus, s, events, func() AgentDispatcher { return &brokerMockDispatcher{} }, slog.Default())
+	proxy.Start()
+	t.Cleanup(proxy.Stop)
+
+	start := make(chan struct{})
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			errs[idx] = proxy.RequestSubscription(pattern)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	require.True(t, bus.isLive(pattern), "pattern must remain live on pattern-keyed bus after concurrent duplicate RequestSubscription")
+	require.Equal(t, 1, bus.subscribeCount(pattern), "bus.Subscribe must be called only once for duplicate concurrent RequestSubscription")
+
+	proxy.mu.Lock()
+	_, tracked := proxy.pluginSubscriptions[pattern]
+	proxy.mu.Unlock()
+	require.True(t, tracked, "proxy must track the active plugin subscription")
+}
+
+type failOnceUnsubBus struct {
+	eventbus.EventBus
+	failErr    error
+	unsubCalls atomic.Int32
+}
+
+func (b *failOnceUnsubBus) Subscribe(pattern string, h eventbus.EventHandler) (eventbus.Subscription, error) {
+	sub, err := b.EventBus.Subscribe(pattern, h)
+	if err != nil {
+		return nil, err
+	}
+	return &failOnceUnsubSub{Subscription: sub, bus: b}, nil
+}
+
+type failOnceUnsubSub struct {
+	eventbus.Subscription
+	bus *failOnceUnsubBus
+}
+
+func (s *failOnceUnsubSub) Unsubscribe() error {
+	if s.bus.unsubCalls.Add(1) == 1 {
+		return s.bus.failErr
+	}
+	return s.Subscription.Unsubscribe()
+}
+
+// TestMessageBrokerProxy_CancelSubscriptionErrorRetainsEntryForRetry verifies
+// O2: when sub.Unsubscribe returns an error, CancelSubscription restores the
+// tracked entry (unless Stop has already run) so a retry or Stop can clean it
+// up.
+func TestMessageBrokerProxy_CancelSubscriptionErrorRetainsEntryForRetry(t *testing.T) {
+	s := newBrokerTestStore(t)
+	events := NewChannelEventPublisher()
+	t.Cleanup(events.Close)
+
+	inproc := eventbus.NewInProcessEventBus(slog.Default())
+	t.Cleanup(func() { _ = inproc.Close() })
+
+	boom := errors.New("plugin unsubscribe rpc failed")
+	bus := &failOnceUnsubBus{EventBus: inproc, failErr: boom}
+
+	proxy := NewMessageBrokerProxy(bus, s, events, func() AgentDispatcher { return &brokerMockDispatcher{} }, slog.Default())
+	proxy.Start()
+	t.Cleanup(proxy.Stop)
+
+	const pattern = "scion.project.retry.>"
+	require.NoError(t, proxy.RequestSubscription(pattern))
+
+	err := proxy.CancelSubscription(pattern)
+	require.ErrorIs(t, err, boom, "first CancelSubscription must surface Unsubscribe error")
+
+	proxy.mu.Lock()
+	_, stillTracked := proxy.pluginSubscriptions[pattern]
+	proxy.mu.Unlock()
+	require.True(t, stillTracked, "entry must remain tracked after Unsubscribe error so caller can retry")
+
+	require.NoError(t, proxy.CancelSubscription(pattern), "retry CancelSubscription must succeed")
+	require.Equal(t, int32(2), bus.unsubCalls.Load(), "retry must invoke Unsubscribe a second time")
+
+	proxy.mu.Lock()
+	_, trackedAfterRetry := proxy.pluginSubscriptions[pattern]
+	proxy.mu.Unlock()
+	require.False(t, trackedAfterRetry, "entry must be removed after successful CancelSubscription retry")
 }

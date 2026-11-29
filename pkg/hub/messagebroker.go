@@ -97,6 +97,11 @@ type MessageBrokerProxy struct {
 	subscribedTopics    map[string]bool                    // dedup guard for project-level subscriptions
 	runningSeen         map[string]bool                    // agent IDs whose running status already ensured subscriptions
 	stopped             bool                               // set by Stop; no subscription is registered afterwards
+	// pluginSubMu serializes RequestSubscription and CancelSubscription across
+	// bus Subscribe/Unsubscribe calls so concurrent duplicate requests never
+	// double-subscribe and unsubscribe a pattern-keyed plugin spoke. Never
+	// taken by delivery paths or Stop (lock order: pluginSubMu before mu).
+	pluginSubMu sync.Mutex
 	// userSubLocks holds one mutex per user-message topic (guarded by mu;
 	// entries are never removed, so the map is bounded by project count).
 	// A topic's mutex is held across its first Subscribe, so a caller that
@@ -245,6 +250,9 @@ func (p *MessageBrokerProxy) Stop() {
 // broker's Publish method. Plugin-initiated subscriptions coexist with
 // proxy-managed subscriptions; duplicate patterns are no-ops.
 func (p *MessageBrokerProxy) RequestSubscription(pattern string) error {
+	p.pluginSubMu.Lock()
+	defer p.pluginSubMu.Unlock()
+
 	p.mu.Lock()
 	if p.stopped {
 		p.mu.Unlock()
@@ -272,12 +280,6 @@ func (p *MessageBrokerProxy) RequestSubscription(pattern string) error {
 		_ = sub.Unsubscribe()
 		return eventbus.ErrEventBusClosed
 	}
-	if _, exists := p.pluginSubscriptions[pattern]; exists {
-		p.mu.Unlock()
-		_ = sub.Unsubscribe()
-		p.log.Debug("Plugin subscription already exists", "pattern", pattern)
-		return nil
-	}
 	p.pluginSubscriptions[pattern] = sub
 	p.mu.Unlock()
 
@@ -286,8 +288,12 @@ func (p *MessageBrokerProxy) RequestSubscription(pattern string) error {
 }
 
 // CancelSubscription handles a plugin's request to cancel a previously
-// requested subscription.
+// requested subscription. If Unsubscribe fails, the entry is restored (unless
+// Stop has already run) so a retry or Stop can still clean it up.
 func (p *MessageBrokerProxy) CancelSubscription(pattern string) error {
+	p.pluginSubMu.Lock()
+	defer p.pluginSubMu.Unlock()
+
 	p.mu.Lock()
 	sub, exists := p.pluginSubscriptions[pattern]
 	if !exists {
@@ -298,6 +304,11 @@ func (p *MessageBrokerProxy) CancelSubscription(pattern string) error {
 	p.mu.Unlock()
 
 	if err := sub.Unsubscribe(); err != nil {
+		p.mu.Lock()
+		if !p.stopped {
+			p.pluginSubscriptions[pattern] = sub
+		}
+		p.mu.Unlock()
 		return fmt.Errorf("failed to unsubscribe plugin pattern %q: %w", pattern, err)
 	}
 
