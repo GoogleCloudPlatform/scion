@@ -63,9 +63,10 @@ const (
 
 // Closed CandidateSubjectTrace.Preview values.
 const (
-	SubjectPreviewFree  = "free"
-	SubjectPreviewBusy  = "busy"
-	SubjectPreviewReuse = "reuse"
+	SubjectPreviewFree    = "free"
+	SubjectPreviewBusy    = "busy"
+	SubjectPreviewReuse   = "reuse"
+	SubjectPreviewUnknown = "unknown"
 )
 
 // Closed CandidateActionTrace Validate and Authority values.
@@ -226,6 +227,7 @@ type EvalDeps struct {
 	LimitsPreviewer          LimitsPreviewer
 	Logger                   *slog.Logger
 	Now                      func() time.Time
+	RuleNow                  func() time.Time // optional clock for ruleengine eval/compile timing (nil = real time.Now)
 
 	// Live-mode callbacks (ignored in EvalDryRun).
 	OnBeforeIO    func(ctx context.Context) error
@@ -610,6 +612,7 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 				triggerrule.WithBudget(budget),
 				triggerrule.WithCompileBudget(compileTracker),
 				triggerrule.WithCompileMissObserver(onCompileMiss),
+				triggerrule.WithNow(deps.RuleNow),
 			}
 			if isDryRun {
 				evalOpts = append(evalOpts, triggerrule.WithDryRun())
@@ -772,6 +775,7 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 					triggerrule.WithBudget(budget),
 					triggerrule.WithCompileBudget(compileTracker),
 					triggerrule.WithCompileMissObserver(onCompileMiss),
+					triggerrule.WithNow(deps.RuleNow),
 				)
 				if ctx.Err() != nil {
 					return EvalResult{
@@ -876,12 +880,14 @@ func previewCandidateSubject(
 		liveClaim *Claim
 	)
 	if deps.SubjectClaims != nil {
-		if ro, ok := deps.SubjectClaims.(ReadOnlySubjectClaims); ok {
-			if c, err := ro.PeekLive(ctx, tr.ID, actionIdx, fireSubject); err == nil && c != nil {
-				live = true
-				liveClaim = c
-			}
-		} else if c, err := deps.SubjectClaims.Live(ctx, tr.ID, actionIdx, fireSubject); err == nil && c != nil {
+		ro, ok := deps.SubjectClaims.(ReadOnlySubjectClaims)
+		if !ok {
+			// G1 invariant: EvalDryRun MUST NEVER call SubjectClaims.Live (which may
+			// lazily release terminal claims). Report "unknown" when PeekLive is absent.
+			sub.Preview = SubjectPreviewUnknown
+			return sub
+		}
+		if c, err := ro.PeekLive(ctx, tr.ID, actionIdx, fireSubject); err == nil && c != nil {
 			live = true
 			liveClaim = c
 		}

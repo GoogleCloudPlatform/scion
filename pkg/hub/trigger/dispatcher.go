@@ -333,6 +333,7 @@ type DispatcherConfig struct {
 	Metrics            DispatcherMetrics
 	Logger             *slog.Logger
 	Now                func() time.Time
+	RuleNow            func() time.Time // optional clock for ruleengine eval/compile timing (nil = real time.Now)
 }
 
 // DrainerOptions configures a durablequeue.Drainer driving a Dispatcher.
@@ -379,6 +380,7 @@ type Dispatcher struct {
 	metrics            DispatcherMetrics
 	logger             *slog.Logger
 	now                func() time.Time
+	ruleNow            func() time.Time
 
 	statsMu       sync.Mutex
 	evalStats     map[RuleEvalKey]RuleEvalBucket
@@ -445,6 +447,7 @@ func NewDispatcher(cfg DispatcherConfig) (*Dispatcher, error) {
 		metrics:            cfg.Metrics,
 		logger:             logger,
 		now:                nowFn,
+		ruleNow:            cfg.RuleNow,
 		evalStats:          make(map[RuleEvalKey]RuleEvalBucket),
 		compileMisses:      make(map[string]int64),
 	}, nil
@@ -724,6 +727,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 		RecordedAuthorityChecker: recAuth,
 		Logger:                   d.logger,
 		Now:                      d.now,
+		RuleNow:                  d.ruleNow,
 		OnBeforeIO:               onBeforeIO,
 		OnEnriched: func(eCtx context.Context, attrs map[string]string, lists map[string][]string) error {
 			ev.Attributes = attrs

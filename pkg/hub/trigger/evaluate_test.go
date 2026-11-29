@@ -224,10 +224,11 @@ func TestEvaluate_GoldenRuleTraceByteIdentical(t *testing.T) {
 			st.triggers = append(st.triggers, tr)
 
 			disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
-				Core:  core,
-				Store: st,
-				Rules: rules,
-				Now:   func() time.Time { return fixedNow },
+				Core:    core,
+				Store:   st,
+				Rules:   rules,
+				Now:     func() time.Time { return fixedNow },
+				RuleNow: func() time.Time { return fixedNow },
 			})
 			require.NoError(t, err)
 
@@ -251,24 +252,10 @@ func TestEvaluate_GoldenRuleTraceByteIdentical(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, gotFire.Status)
 			assert.Equal(t, tc.wantThrough, gotFire.MatchedThrough)
 			assert.Equal(t, tc.wantDialect, gotFire.DecidedDialect)
-			// Normalize duration_ms (real wall-clock in ChainRun may be 0 or 1ms on slow CI)
-			// only for checking exact structure if >0, while asserting exact byte equality on fast runs.
-			if gotFire.RuleTrace != tc.wantTraceBytes {
-				// Re-check with exact schema fields so a 1ms clock tick doesn't flake,
-				// while any structural/field/key/order mutation still fails immediately.
-				var gotRT, wantRT triggerrule.RuleTrace
-				require.NoError(t, json.Unmarshal([]byte(gotFire.RuleTrace), &gotRT))
-				require.NoError(t, json.Unmarshal([]byte(tc.wantTraceBytes), &wantRT))
-				for i := range gotRT.Elements {
-					gotRT.Elements[i].DurationMs = 0
-				}
-				if gotRT.BudgetRemainingMs != nil {
-					v := int64(1000)
-					gotRT.BudgetRemainingMs = &v
-				}
-				normalized := triggerrule.EncodeRuleTrace(gotRT)
-				assert.Equal(t, tc.wantTraceBytes, normalized, "rule_trace bytes diverged from golden")
-			}
+			// G2: with deterministic clock injected through deps.Now -> triggerrule.WithNow ->
+			// ruleengine.Budget.Now, rule_trace bytes must match the golden UNCONDITIONALLY
+			// without normalizing duration_ms or budget_remaining_ms.
+			assert.Equal(t, tc.wantTraceBytes, gotFire.RuleTrace, "rule_trace bytes diverged from golden")
 		})
 	}
 }
@@ -557,4 +544,74 @@ func TestEvaluate_DryRun_SubjectClaimsReadOnlyAndIncludeValues(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resWithVals.Candidates[0].Subject)
 	assert.Equal(t, "org/repo#99", resWithVals.Candidates[0].Subject.Value)
+}
+
+// nonReadOnlyClaims implements SubjectClaims WITHOUT ReadOnlySubjectClaims (no PeekLive).
+// Used by G1 negative test to prove EvalDryRun never falls back to SubjectClaims.Live.
+type nonReadOnlyClaims struct {
+	t         *testing.T
+	liveCalls atomic.Int32
+}
+
+func (n *nonReadOnlyClaims) Claim(context.Context, string, int, string, string, string) (trigger.Claim, *trigger.Claim, error) {
+	return trigger.Claim{}, nil, nil
+}
+func (n *nonReadOnlyClaims) Bind(context.Context, trigger.Claim, string) error { return nil }
+func (n *nonReadOnlyClaims) Release(context.Context, trigger.Claim) error      { return nil }
+func (n *nonReadOnlyClaims) Live(context.Context, string, int, string) (*trigger.Claim, error) {
+	n.liveCalls.Add(1)
+	if n.t != nil {
+		n.t.Errorf("SubjectClaims.Live must NEVER be called in EvalDryRun")
+	}
+	return &trigger.Claim{AgentID: "should-not-be-returned"}, nil
+}
+
+func TestEvaluate_DryRun_SubjectClaimsWithoutPeekLive_NeverCallsLive(t *testing.T) {
+	ctx := context.Background()
+	rules := newTestCELRules(t)
+	claims := &nonReadOnlyClaims{t: t}
+
+	// Verify at compile/runtime that nonReadOnlyClaims does NOT satisfy ReadOnlySubjectClaims.
+	var sc trigger.SubjectClaims = claims
+	_, hasPeek := sc.(trigger.ReadOnlySubjectClaims)
+	require.False(t, hasPeek)
+
+	ev := &hubfire.FireEvent{
+		ID:         "ev-no-peek",
+		ProjectID:  "proj-1",
+		SourceKind: store.TriggerSourceKindWebhook,
+		SourceID:   "ep-1",
+		Type:       "pr.opened",
+		Subject:    "org/repo#77",
+		Payload:    []byte(`{}`),
+	}
+	trSkip := &store.Trigger{
+		ID:            "tr-skip-nopeek",
+		ProjectID:     "proj-1",
+		Name:          "skip-nopeek",
+		Status:        store.TriggerStatusActive,
+		SourceKind:    store.TriggerSourceKindWebhook,
+		SourceID:      "ep-1",
+		MatchTypes:    []string{"pr.opened"},
+		SubjectMode:   store.TriggerSubjectModeSkip,
+		ActionType:    store.TriggerActionDispatchAgent,
+		ActionPayload: `{"template":"dev","task":"work"}`,
+	}
+
+	res, err := trigger.Evaluate(ctx, trigger.EvalInput{
+		Event:         ev,
+		Triggers:      []*store.Trigger{trSkip},
+		Mode:          trigger.EvalDryRun,
+		IncludeValues: true,
+	}, trigger.EvalDeps{
+		Rules:         rules,
+		SubjectClaims: claims,
+	})
+	require.NoError(t, err)
+	assert.Zero(t, claims.liveCalls.Load(), "Live must never be called in EvalDryRun")
+	require.Len(t, res.Candidates, 1)
+	require.NotNil(t, res.Candidates[0].Subject)
+	assert.Equal(t, trigger.SubjectPreviewUnknown, res.Candidates[0].Subject.Preview)
+	assert.Equal(t, "org/repo#77", res.Candidates[0].Subject.Value)
+	assert.Empty(t, res.Candidates[0].Subject.AgentID)
 }

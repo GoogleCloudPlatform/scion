@@ -200,6 +200,14 @@ type Budget struct {
 	MaxEvalTime time.Duration
 	CostLimit   uint64
 	Tracker     *BudgetTracker
+	Now         func() time.Time
+}
+
+func (b Budget) nowFn() func() time.Time {
+	if b.Now != nil {
+		return b.Now
+	}
+	return time.Now
 }
 
 // TraceProvenance carries typed operational metadata emitted by a Dialect for
@@ -666,7 +674,8 @@ func (e *Engine) evaluateCore(ctx context.Context, c Compiled, input Input, budg
 	// context.WithTimeoutCause and d.Evaluate is included in elapsed; both
 	// tracker charging and the trackerDeadline margin check below rely on
 	// elapsed >= evalTimeout whenever evalCtx expires.
-	start := time.Now()
+	nowFn := budget.nowFn()
+	start := nowFn()
 
 	evalCtx := ctx
 	var cancel context.CancelFunc
@@ -683,7 +692,7 @@ func (e *Engine) evaluateCore(ctx context.Context, c Compiled, input Input, budg
 		return Decision{}, 0, &FailedError{Reason: celengine.ReasonCanceled, Cause: err}
 	}
 	dec, err := d.Evaluate(evalCtx, c, input, effBudget)
-	elapsed := max(time.Since(start), time.Duration(0))
+	elapsed := max(nowFn().Sub(start), time.Duration(0))
 	if budget.Tracker != nil {
 		budget.Tracker.Charge(elapsed)
 	}

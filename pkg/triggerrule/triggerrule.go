@@ -714,6 +714,15 @@ type evalConfig struct {
 	evalCompileCtx  func(context.Context) context.Context
 	errorProvenance func(error) map[string]any
 	dryRun          bool
+	now             func() time.Time
+}
+
+// WithNow injects a clock for rule evaluation and budget accounting. When nil,
+// time.Now is used.
+func WithNow(fn func() time.Time) EvalOption {
+	return func(c *evalConfig) {
+		c.now = fn
+	}
 }
 
 // WithPayload attaches a typed dialect payload (for example a systemone.Request
@@ -807,11 +816,15 @@ func (r *Rules) cachedCompileWithBudget(
 			return nil
 		}
 	}
-	compileStart := time.Now()
+	nowFn := cfg.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	compileStart := nowFn()
 	compiled, hit, err := r.engine.CachedCompileWithGate(ctx, dialect, scope, expr, kind, env, beforeCompile)
 	if !hit && err != ErrCompileBudgetExhausted {
 		if cfg.compileTracker != nil {
-			cfg.compileTracker.Charge(max(time.Since(compileStart), time.Duration(0)))
+			cfg.compileTracker.Charge(max(nowFn().Sub(compileStart), time.Duration(0)))
 		}
 		if cfg.onCompileMiss != nil {
 			cfg.onCompileMiss(SafeDialectName(dialect))
@@ -1130,7 +1143,7 @@ func (r *Rules) MatchAllWithTrace(
 
 	dom := ruleengine.Domain{
 		Ctx:    ctx,
-		Budget: ruleengine.Budget{Tracker: cfg.tracker},
+		Budget: ruleengine.Budget{Tracker: cfg.tracker, Now: cfg.now},
 	}
 	run, err := r.engine.NewChainRun(
 		ruleengine.ChainDomains{Inline: dom, IO: dom},
