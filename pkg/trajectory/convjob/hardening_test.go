@@ -760,6 +760,85 @@ func TestConvertJob_RejectsEmptyManifestHubID(t *testing.T) {
 	}
 }
 
+// TestConvertJob_HarnessVersionFromFirstNonEmptyInSnapshotOrder verifies that
+// when early segments omit harness_version, the converter request receives the
+// first non-empty harness_version across manifests in snapshot order.
+func TestConvertJob_HarnessVersionFromFirstNonEmptyInSnapshotOrder(t *testing.T) {
+	const hubID = "hub-hv"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	relPath := ".claude/projects/-workspace/s1.jsonl"
+	seg1Raw := []byte(`{"kind":"user","text":"hi"}` + "\n")
+	seg2Raw := []byte(`{"kind":"assistant","req_id":"r1","msg_id":"m1","ts":"2026-11-26T09:59:00Z","input":10,"output":5,"cache_read":0,"text":"ok"}` + "\n")
+
+	// Segment 1 (earliest): v2 manifest WITHOUT harness_version.
+	obj1 := writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "p1", agentID: "a1", runID: "run-hv",
+		harness: "claude", relPath: relPath, generation: 0, byteStart: 0,
+		raw: seg1Raw, committedAt: tCommit, v2: true, omitManif: true,
+	})
+	sum1Raw := sha256.Sum256(seg1Raw)
+	man1, _ := json.Marshal(map[string]any{
+		"schema_version": "2", "hub_id": hubID, "project_id": "p1", "agent_id": "a1", "run_id": "run-hv",
+		"harness": "claude", "native_relative_path": relPath, "generation": 0,
+		"byte_start": 0, "byte_end": int64(len(seg1Raw)), "raw_sha256": hex.EncodeToString(sum1Raw[:]),
+		"object_path": obj1, "committed_at": tCommit.Format(time.RFC3339Nano),
+	})
+	zero := int64(0)
+	_, _ = loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(obj1), bytes.NewReader(man1), storage.UploadOptions{IfGenerationMatch: &zero})
+
+	// Segment 2 (later): v2 manifest WITH harness_version="2.1.88".
+	obj2 := writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "p1", agentID: "a1", runID: "run-hv",
+		harness: "claude", relPath: relPath, generation: 0, byteStart: int64(len(seg1Raw)),
+		raw: seg2Raw, committedAt: tCommit.Add(time.Minute), v2: true, omitManif: true,
+	})
+	sum2Raw := sha256.Sum256(seg2Raw)
+	man2, _ := json.Marshal(map[string]any{
+		"schema_version": "2", "hub_id": hubID, "project_id": "p1", "agent_id": "a1", "run_id": "run-hv",
+		"harness": "claude", "harness_version": "2.1.88", "native_relative_path": relPath, "generation": 0,
+		"byte_start": int64(len(seg1Raw)), "byte_end": int64(len(seg1Raw) + len(seg2Raw)), "raw_sha256": hex.EncodeToString(sum2Raw[:]),
+		"object_path": obj2, "committed_at": tCommit.Add(time.Minute).Format(time.RFC3339Nano),
+	})
+	_, _ = loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(obj2), bytes.NewReader(man2), storage.UploadOptions{IfGenerationMatch: &zero})
+
+	var gotHarnessVersion string
+	inner := &fakeClaudeExecutor{}
+	exec := &funcExecutor{
+		fn: func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+			var in converterRequest
+			if err := json.Unmarshal(req.Input, &in); err != nil {
+				return nil, err
+			}
+			gotHarnessVersion = in.HarnessVersion
+			return inner.Execute(ctx, req)
+		},
+	}
+
+	sum, err := Run(context.Background(), Options{
+		Storage:          loc,
+		HubID:            hubID,
+		Settle:           time.Hour,
+		SettleSet:        true,
+		Now:              func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:         exec,
+		ConverterCommand: func(h, pv string) ([]string, error) { return []string{"/fake"}, nil },
+	})
+	if err != nil || sum.ConvertedRuns != 1 {
+		t.Fatalf("Run failed: sum=%+v err=%v", sum, err)
+	}
+	if gotHarnessVersion != "2.1.88" {
+		t.Fatalf("converter received harness_version = %q, want %q", gotHarnessVersion, "2.1.88")
+	}
+	if sum.Runs[0].AttributionConflicts != 0 {
+		t.Fatalf("AttributionConflicts = %d, want 0", sum.Runs[0].AttributionConflicts)
+	}
+}
+
 type funcExecutor struct {
 	fn func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error)
 }

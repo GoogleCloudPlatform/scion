@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -224,9 +225,27 @@ func ResolveRunAttribution(manifests []SegmentManifest) (RunAttribution, error) 
 		originHubID = first.HubID
 	}
 
+	// harness_version is self-reported and can be absent on early segments;
+	// take the first non-empty value across manifests in canonical snapshot
+	// order (native_relative_path, generation, byte_start).
+	snapshotOrder := make([]SegmentManifest, len(manifests))
+	copy(snapshotOrder, manifests)
+	sort.Slice(snapshotOrder, func(i, j int) bool {
+		a, b := snapshotOrder[i], snapshotOrder[j]
+		if a.NativeRelativePath != b.NativeRelativePath {
+			return a.NativeRelativePath < b.NativeRelativePath
+		}
+		if a.Generation != b.Generation {
+			return a.Generation < b.Generation
+		}
+		return a.ByteStart < b.ByteStart
+	})
 	var harnessVersion string
-	if first.HarnessVersion != nil {
-		harnessVersion = *first.HarnessVersion
+	for _, m := range snapshotOrder {
+		if m.HarnessVersion != nil && strings.TrimSpace(*m.HarnessVersion) != "" {
+			harnessVersion = *m.HarnessVersion
+			break
+		}
 	}
 
 	var labelsCopy []LabelKV
@@ -311,7 +330,7 @@ func ResolveRunAttribution(manifests []SegmentManifest) (RunAttribution, error) 
 			if !labelsEqual(m.LabelsAtLaunch, first.LabelsAtLaunch) {
 				attr.Conflicts++
 			}
-			if !stringPtrEqual(m.HarnessVersion, first.HarnessVersion) {
+			if m.HarnessVersion != nil && strings.TrimSpace(*m.HarnessVersion) != "" && harnessVersion != "" && *m.HarnessVersion != harnessVersion {
 				attr.Conflicts++
 			}
 		}

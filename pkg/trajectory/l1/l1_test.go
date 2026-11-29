@@ -198,6 +198,92 @@ func TestResolveRunAttribution_V1AndV2AndConflicts(t *testing.T) {
 		}
 	})
 
+	t.Run("harness_version taken from first non-empty in snapshot order", func(t *testing.T) {
+		var mEarlyNoVer, mLaterWithVer, mOtherPath SegmentManifest
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "2",
+			"hub_id": "hub-1",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"run_id": "run-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"template": "dev-earliest",
+			"native_relative_path": ".claude/projects/-workspace/a.jsonl",
+			"generation": 0,
+			"byte_start": 0,
+			"byte_end": 50,
+			"committed_at": "2026-11-28T10:00:00Z"
+		}`), &mEarlyNoVer); err != nil {
+			t.Fatalf("unmarshal mEarlyNoVer: %v", err)
+		}
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "2",
+			"hub_id": "hub-1",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"run_id": "run-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"template": "dev-earliest",
+			"harness_version": "2.1.77",
+			"native_relative_path": ".claude/projects/-workspace/a.jsonl",
+			"generation": 0,
+			"byte_start": 50,
+			"byte_end": 100,
+			"committed_at": "2026-11-28T10:05:00Z"
+		}`), &mLaterWithVer); err != nil {
+			t.Fatalf("unmarshal mLaterWithVer: %v", err)
+		}
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "2",
+			"hub_id": "hub-1",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"run_id": "run-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"template": "dev-earliest",
+			"harness_version": "2.1.77",
+			"native_relative_path": ".claude/projects/-workspace/b.jsonl",
+			"generation": 0,
+			"byte_start": 0,
+			"byte_end": 50,
+			"committed_at": "2026-11-28T10:02:00Z"
+		}`), &mOtherPath); err != nil {
+			t.Fatalf("unmarshal mOtherPath: %v", err)
+		}
+
+		// Pass unsorted; snapshot order is a.jsonl@0 (empty), a.jsonl@50 (2.1.77), b.jsonl@0 (2.1.77).
+		attr, err := ResolveRunAttribution([]SegmentManifest{mOtherPath, mLaterWithVer, mEarlyNoVer})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution: %v", err)
+		}
+		if attr.HarnessVersion != "2.1.77" {
+			t.Fatalf("HarnessVersion = %q, want 2.1.77", attr.HarnessVersion)
+		}
+		if attr.Template != "dev-earliest" {
+			t.Fatalf("Template = %q, want dev-earliest", attr.Template)
+		}
+		if attr.Conflicts != 0 {
+			t.Fatalf("Conflicts = %d, want 0 when early segment simply omits harness_version", attr.Conflicts)
+		}
+
+		// When two segments report different non-empty versions, snapshot order wins and conflict is counted.
+		otherVer := "2.1.90"
+		mOtherPath.HarnessVersion = &otherVer
+		attr2, err := ResolveRunAttribution([]SegmentManifest{mOtherPath, mLaterWithVer, mEarlyNoVer})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution conflict case: %v", err)
+		}
+		if attr2.HarnessVersion != "2.1.77" {
+			t.Fatalf("HarnessVersion = %q, want 2.1.77 (first non-empty in snapshot order)", attr2.HarnessVersion)
+		}
+		if attr2.Conflicts != 1 {
+			t.Fatalf("Conflicts = %d, want 1 for disagreeing non-empty harness_version", attr2.Conflicts)
+		}
+	})
+
 	t.Run("mixed v1 and v2 derives incomplete from earliest only without false conflicts", func(t *testing.T) {
 		var mV2, mV1 SegmentManifest
 		if err := json.Unmarshal([]byte(`{
