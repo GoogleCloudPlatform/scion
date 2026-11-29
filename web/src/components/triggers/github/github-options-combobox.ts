@@ -187,22 +187,21 @@ export class ScionGithubOptionsCombobox extends LitElement {
 
   private async maybeLoadOptions(): Promise<void> {
     // Never issue options requests when the feature flag is off (M5 §8 item 7).
-    if (!githubTriggersEnabled()) {
-      this.options = [];
-      this.truncated = false;
-      this.unavailable = false;
-      this.loading = false;
-      this.lastFetchKey = '';
-      return;
-    }
-
-    const kind = this.optionsKind;
+    const kind = githubTriggersEnabled() ? this.optionsKind : null;
     if (!this.projectId || !kind) {
-      this.options = [];
-      this.truncated = false;
-      this.unavailable = false;
-      this.loading = false;
-      this.lastFetchKey = '';
+      if (
+        this.options.length > 0 ||
+        this.truncated ||
+        this.unavailable ||
+        this.loading ||
+        this.lastFetchKey !== ''
+      ) {
+        this.options = [];
+        this.truncated = false;
+        this.unavailable = false;
+        this.loading = false;
+        this.lastFetchKey = '';
+      }
       return;
     }
 

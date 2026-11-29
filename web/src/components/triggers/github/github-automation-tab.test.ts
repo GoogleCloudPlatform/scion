@@ -1643,13 +1643,15 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
   });
 
   it('lazily loads commands_in_use options when the Commands dialog opens', async () => {
-    setGitHubTriggersFlag(true);
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
     const optionsUrls: string[] = [];
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === 'string' ? input : (input as Request).url;
-        const path = urlPath(url);
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const path =
+          typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
         const method = (init?.method || 'GET').toUpperCase();
         if (path.includes('/github/options') && method === 'GET') {
           optionsUrls.push(url);
@@ -1663,10 +1665,12 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
           );
         }
         if (path.includes('/trigger-presets/compile') && method === 'POST') {
-          const parsed = JSON.parse(String(init?.body || '{}')) as {
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const parsed = JSON.parse(rawBody) as {
             fields?: Record<string, unknown>;
           };
-          const cmd = String(parsed.fields?.['command'] ?? 'review');
+          const rawCmd = parsed.fields?.['command'];
+          const cmd = typeof rawCmd === 'string' ? rawCmd : 'review';
           return Promise.resolve(jsonResponse(makeCompiledReview(cmd)));
         }
         if (path.includes('/trigger-presets') && method === 'GET') {

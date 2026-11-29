@@ -16,11 +16,8 @@
 
 // @vitest-environment happy-dom
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import {
-  clearResolvedExperiments,
-  setResolvedExperiments,
-} from '../../../utils/feature-flags.js';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { resetServerFlagStateForTests, setServerFlags } from '../../../utils/feature-flags.js';
 import type { ScionGithubOptionsCombobox } from './github-options-combobox.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -31,36 +28,39 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 function setGitHubTriggersFlag(on: boolean): void {
-  setResolvedExperiments([
-    { name: 'hub.triggers', enabled: on, layer: 'both', default: false },
-    { name: 'hub.github_triggers', enabled: on, layer: 'both', default: false },
-  ]);
+  setServerFlags({ 'hub.triggers': on, 'hub.github_triggers': on });
 }
 
 describe('scion-github-options-combobox (M5.2)', () => {
-  beforeEach(async () => {
+  beforeAll(async () => {
     await import('./github-options-combobox.js');
-    clearResolvedExperiments();
+  }, 30_000);
+
+  beforeEach(() => {
+    resetServerFlagStateForTests();
+    delete window.__SCION_FEATURES__;
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-    clearResolvedExperiments();
+    resetServerFlagStateForTests();
     document.body.innerHTML = '';
   });
 
   it('shows fetched options and emits value on selection', async () => {
     setGitHubTriggersFlag(true);
     const requestedUrls: string[] = [];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = typeof input === 'string' ? input : (input as Request).url;
       requestedUrls.push(url);
-      return jsonResponse({
-        kind: 'commands_in_use',
-        values: ['fix', 'plan', 'review'],
-        truncated: false,
-        fetched_at: '2026-11-29T12:00:00Z',
-      });
+      return Promise.resolve(
+        jsonResponse({
+          kind: 'commands_in_use',
+          values: ['fix', 'plan', 'review'],
+          truncated: false,
+          fetched_at: '2026-11-29T12:00:00Z',
+        })
+      );
     });
 
     const el = document.createElement(
@@ -72,7 +72,10 @@ describe('scion-github-options-combobox (M5.2)', () => {
     document.body.appendChild(el);
 
     await vi.waitFor(() => {
-      expect(requestedUrls).toEqual(['/api/v1/projects/proj-1/github/options?kind=commands_in_use']);
+      expect(requestedUrls).toEqual([
+        '/api/v1/projects/proj-1/github/options?kind=commands_in_use',
+      ]);
+      expect(el.shadowRoot!.querySelector('sl-icon[name="chevron-down"]')).not.toBeNull();
     });
 
     const input = el.shadowRoot!.querySelector('[data-testid="combobox-input"]')!;
@@ -117,7 +120,9 @@ describe('scion-github-options-combobox (M5.2)', () => {
     document.body.appendChild(el);
 
     await vi.waitFor(() => {
-      expect(el.shadowRoot!.querySelector('[data-testid="combobox-truncated-hint"]')).not.toBeNull();
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="combobox-truncated-hint"]')
+      ).not.toBeNull();
     });
 
     const input = el.shadowRoot!.querySelector('[data-testid="combobox-input"]')!;

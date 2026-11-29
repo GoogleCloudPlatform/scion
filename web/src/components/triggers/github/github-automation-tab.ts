@@ -111,6 +111,7 @@ export class ScionGithubAutomationTab extends LitElement {
 
   // Add / Edit dialog state
   @state() private dialogOpen = false;
+  @state() private comboboxReady = false;
   @state() private editingTrigger: TriggerDefinition | null = null;
   @state() private formName = '';
   @state() private formFields: GitHubCommandFormFields = createDefaultCommandFields();
@@ -522,7 +523,7 @@ export class ScionGithubAutomationTab extends LitElement {
     this.compileFieldErrors = {};
     this.saveError = null;
     this.dialogOpen = true;
-    void import('./github-options-combobox.js');
+    this.ensureComboboxLoaded();
   }
 
   openEditDialog(tr: TriggerDefinition): void {
@@ -570,7 +571,14 @@ export class ScionGithubAutomationTab extends LitElement {
     this.compileFieldErrors = {};
     this.saveError = null;
     this.dialogOpen = true;
-    void import('./github-options-combobox.js');
+    this.ensureComboboxLoaded();
+  }
+
+  private ensureComboboxLoaded(): void {
+    if (this.comboboxReady) return;
+    void import('./github-options-combobox.js').then(() => {
+      this.comboboxReady = true;
+    });
   }
 
   private closeDialog(): void {
@@ -909,23 +917,39 @@ export class ScionGithubAutomationTab extends LitElement {
 
           <div class="field-grid">
             <div class="field-group">
-              <scion-github-options-combobox
-                label="Command"
-                placeholder="review"
-                helpText="Command word without leading slash (e.g. review, fix, plan)."
-                ?required=${true}
-                .projectId=${this.projectId}
-                .optionSource=${this.dialogOpen
-                  ? (this.presetSchema?.fields.find((f) => f.name === 'command')?.options?.source ??
-                    'github.commands_in_use')
-                  : ''}
-                .value=${this.formFields.command}
-                data-testid="command-input"
-                @sl-input=${(e: Event) => {
-                  const val = (e.target as HTMLInputElement).value;
-                  this.updateFields({ command: val });
-                }}
-              ></scion-github-options-combobox>
+              ${this.dialogOpen && this.comboboxReady
+                ? html`
+                    <scion-github-options-combobox
+                      label="Command"
+                      placeholder="review"
+                      helpText="Command word without leading slash (e.g. review, fix, plan)."
+                      ?required=${true}
+                      .projectId=${this.projectId}
+                      .optionSource=${this.presetSchema?.fields.find((f) => f.name === 'command')
+                        ?.options?.source ?? 'github.commands_in_use'}
+                      .value=${this.formFields.command}
+                      data-testid="command-input"
+                      @sl-input=${(e: Event) => {
+                        const val = (e.target as HTMLInputElement).value;
+                        this.updateFields({ command: val });
+                      }}
+                    ></scion-github-options-combobox>
+                  `
+                : html`
+                    <sl-input
+                      label="Command"
+                      size="small"
+                      placeholder="review"
+                      help-text="Command word without leading slash (e.g. review, fix, plan)."
+                      required
+                      .value=${this.formFields.command}
+                      data-testid="command-input"
+                      @sl-input=${(e: Event) => {
+                        const val = (e.target as HTMLInputElement).value;
+                        this.updateFields({ command: val });
+                      }}
+                    ></sl-input>
+                  `}
               ${this.compileFieldErrors['command']
                 ? html`<div class="field-error" data-testid="command-field-error">
                     ${this.compileFieldErrors['command']}
