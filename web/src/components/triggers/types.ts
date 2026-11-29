@@ -399,6 +399,7 @@ export function hasNonCelTriggerRules(rules: readonly TriggerMatchRuleSpec[] | u
 export interface TriggerRuleRowError {
   category?: string;
   message: string;
+  path?: string;
   line?: number;
   column?: number;
   dialect?: string;
@@ -455,6 +456,7 @@ export function parseTriggerRuleRowErrors(body: unknown): Record<number, Trigger
             : 'Invalid match rule';
       const rowErr: TriggerRuleRowError = { message };
       if (typeof entry['category'] === 'string') rowErr.category = entry['category'];
+      if (typeof entry['path'] === 'string') rowErr.path = entry['path'];
       if (typeof entry['line'] === 'number') rowErr.line = entry['line'];
       if (typeof entry['column'] === 'number') rowErr.column = entry['column'];
       if (typeof entry['dialect'] === 'string') rowErr.dialect = entry['dialect'];
@@ -464,6 +466,7 @@ export function parseTriggerRuleRowErrors(body: unknown): Record<number, Trigger
   } else if (typeof details['message'] === 'string') {
     const rowErr: TriggerRuleRowError = { message: details['message'] };
     if (typeof details['category'] === 'string') rowErr.category = details['category'];
+    if (typeof details['path'] === 'string') rowErr.path = details['path'];
     if (typeof details['line'] === 'number') rowErr.line = details['line'];
     if (typeof details['column'] === 'number') rowErr.column = details['column'];
     out[0] = rowErr;
