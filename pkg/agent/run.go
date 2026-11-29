@@ -766,6 +766,9 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	if finalScionCfg != nil {
 		finalScionCfg = withLimits(finalScionCfg, ownLimits)
 		clampedLimits = applyDefaultLimits(ctx, finalScionCfg, settings)
+		if _, err := finalScionCfg.ParseMaxDuration(); err != nil {
+			return nil, fmt.Errorf("invalid max_duration: %w", err)
+		}
 	}
 
 	// Telemetry tiers applied per start: broker settings telemetry < hub
@@ -1763,6 +1766,11 @@ authDone:
 		if !hubDisabled && finalScionCfg.Hub != nil && finalScionCfg.Hub.Endpoint != "" {
 			opts.Env["SCION_HUB_ENDPOINT"] = finalScionCfg.Hub.Endpoint
 			opts.Env["SCION_HUB_URL"] = finalScionCfg.Hub.Endpoint
+		}
+	}
+	if rawDur, ok := opts.Env["SCION_MAX_DURATION"]; ok {
+		if _, err := api.ParseDuration(rawDur); err != nil {
+			return nil, fmt.Errorf("invalid SCION_MAX_DURATION: %w", err)
 		}
 	}
 
@@ -3224,10 +3232,11 @@ authDone:
 	}
 	var runDeadlineStr string
 	if api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.AgentPolicyDurationBackstop) {
-		if effDur, err := finalScionCfg.ParseMaxDuration(); err != nil {
-			slog.Warn("agent start: ignoring invalid max_duration for duration backstop",
-				"agent", opts.Name, "max_duration", finalScionCfg.MaxDuration, "error", err)
-		} else if effDur > 0 {
+		effDur, err := finalScionCfg.ParseMaxDuration()
+		if err != nil {
+			return nil, fmt.Errorf("invalid max_duration: %w", err)
+		}
+		if effDur > 0 {
 			totalBudget := effDur + api.DurationBackstopTotalGrace
 			deadline := time.Now().UTC().Add(totalBudget)
 			runCfg.RunDeadline = deadline

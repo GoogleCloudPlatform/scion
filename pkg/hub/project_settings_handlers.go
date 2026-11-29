@@ -304,6 +304,14 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 				return
 			}
 		}
+		if present[projectSettingsFieldMaxDuration] {
+			if err := api.ValidateDurationLimit(projectSettingsFieldMaxDuration, merged.DefaultMaxDuration); err != nil {
+				writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+					err.Error(),
+					map[string]interface{}{"field": projectSettingsFieldMaxDuration})
+				return
+			}
+		}
 
 		if ceilings := s.agentLimitCeilings(); !ceilings.IsEmpty() {
 			var turns, calls *int

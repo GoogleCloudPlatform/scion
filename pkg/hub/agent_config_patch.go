@@ -277,6 +277,15 @@ func (s *Server) validateAgentConfigPatch(ctx context.Context, w http.ResponseWr
 		writeError(w, http.StatusBadRequest, ErrCodeTaskNotSupported, "execution containers do not support an initial task", nil)
 		return false
 	}
+	if cfg != nil {
+		if err := api.ValidateDurationLimit("max_duration", cfg.MaxDuration); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), map[string]interface{}{
+				"field":  "max_duration",
+				"fields": map[string]interface{}{"max_duration": err.Error()},
+			})
+			return false
+		}
+	}
 	resolvedHarness, harnessCaps := s.resolveAgentHarnessCapabilities(ctx, agent)
 	if issues := validateConfigAgainstHarnessCapabilities(cfg, harnessCaps); len(issues) > 0 {
 		ValidationError(w, "Config contains unsupported fields for harness "+resolvedHarness, map[string]interface{}{

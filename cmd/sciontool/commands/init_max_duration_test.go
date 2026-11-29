@@ -15,6 +15,8 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -63,5 +65,31 @@ func TestMaxDurationLimit(t *testing.T) {
 		if tc.limit && got != tc.want {
 			t.Errorf("maxDurationLimit(%q) = %v, want %v", tc.in, got, tc.want)
 		}
+	}
+}
+
+// TestRunInit_InvalidMaxDurationExitsBeforeChild verifies the defence-in-depth
+// backstop in RunInit: when SCION_MAX_DURATION fails strict parsing, RunInit
+// exits with code 1 before launching the supervised child process.
+func TestRunInit_InvalidMaxDurationExitsBeforeChild(t *testing.T) {
+	for _, bad := range []string{"1d", "90", "bogus", " 5m", "   ", "-5m"} {
+		t.Run(bad, func(t *testing.T) {
+			agentHome := t.TempDir()
+			setupRunInitAsRootlessScion(t, agentHome)
+			t.Setenv("SCION_MAX_DURATION", bad)
+
+			marker := filepath.Join(t.TempDir(), "child-ran")
+			got := RunInit([]string{"sh", "-c", "touch " + marker}, InitRunOptions{
+				DisableTermSignalForwarding: true,
+				DisableReExec:               true,
+				DisablePortForwarding:       true,
+			})
+			if got != 1 {
+				t.Fatalf("RunInit() with SCION_MAX_DURATION=%q = %d, want 1", bad, got)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Errorf("child process must not start when SCION_MAX_DURATION=%q is invalid", bad)
+			}
+		})
 	}
 }

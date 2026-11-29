@@ -640,6 +640,12 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	if rejectInvalidThinkingLevel(w, req.DefaultThinkingLevel) {
 		return
 	}
+	if req.DefaultMaxDuration != nil {
+		if err := api.ValidateDurationLimit("default_max_duration", *req.DefaultMaxDuration); err != nil {
+			writeSettingsFieldError(w, "default_max_duration", err.Error())
+			return
+		}
+	}
 	if rejectNullFederation(w, rawBody) {
 		return
 	}
