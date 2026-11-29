@@ -429,3 +429,62 @@ func TestShutdownGrace_ZeroBoundSendsAtOnce(t *testing.T) {
 		t.Fatalf("timeout warning logged %d times at a zero bound, want none", got)
 	}
 }
+
+// TestCloseLate_FlushesDirectSessionAndInternalHop4503 (ptone/scion#10125):
+// when ShutdownWith's context expires while a direct agent session and a
+// cross-relay internal-hop splice (serveStream) are open, closeLate waits
+// (bounded by closeLateFlushTimeout) for the 4503 close frames to flush on
+// both the direct session and the internal hop before ShutdownWith returns.
+func TestCloseLate_FlushesDirectSessionAndInternalHop4503(t *testing.T) {
+	p := newPair(t, echoConfig())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	remoteStream, err := p.remote().OpenStream(ctx, &conduitv1.StreamOpen{Kind: conduitv1.StreamKind_STREAM_KIND_PTY})
+	if err != nil {
+		t.Fatalf("remote OpenStream: %v", err)
+	}
+	defer func() { _ = remoteStream.Close() }()
+
+	// Exchange echo bytes to prove the internal-hop splice is live.
+	if _, err := remoteStream.Write([]byte("ping")); err != nil {
+		t.Fatalf("remote Write: %v", err)
+	}
+	buf := make([]byte, 4)
+	if _, err := remoteStream.Read(buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("remote Read = %q, %v; want ping", buf, err)
+	}
+
+	ls, _, ok := p.a.Relay.Local(ctx, p.rec.SessionID)
+	if !ok {
+		t.Fatal("session not held locally by relay A")
+	}
+
+	// Cancel ShutdownWith immediately to drive closeLate while the session and
+	// internal-hop splice are still open.
+	sctx, scancel := context.WithCancel(context.Background())
+	scancel()
+	err = p.a.Relay.ShutdownWith(sctx, relay.ShutdownOptions{CapDrain: true, DrainCap: time.Second})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ShutdownWith = %v, want context.Canceled", err)
+	}
+
+	// By the time ShutdownWith returns, closeLate must already have waited for
+	// the local session to flush its 4503 GoAway and close ls.Done().
+	if !isClosed(ls.Done()) {
+		t.Fatal("ShutdownWith returned before closeLate finished flushing the late session")
+	}
+
+	// Peer relay B must receive 4503 relay_restart on the internal hop (not EOF/1006).
+	_, readErr := remoteStream.Read(buf)
+	var ce *conduit.CloseError
+	if !errors.As(readErr, &ce) || ce.Code != conduit.CloseRelayRestart || !strings.HasPrefix(ce.Reason, relay.ReasonRelayRestart) {
+		t.Fatalf("remote hop Read err = %v, want CloseError{4503, relay_restart...}", readErr)
+	}
+
+	// Direct agent session must also end with 4503.
+	relaytest.WaitClosed(t, p.target.Done(), "agent session to close with 4503")
+	if got := conduit.CodeOf(p.target.Err(), 0); got != conduit.CloseRelayRestart {
+		t.Fatalf("agent session close code = %d (%v), want 4503", got, p.target.Err())
+	}
+}

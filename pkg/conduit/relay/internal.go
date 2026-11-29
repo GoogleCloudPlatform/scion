@@ -403,6 +403,11 @@ func (r *Relay) serveStream(w http.ResponseWriter, req *http.Request, peer, sess
 		hop.abort(conduit.CloseProtocolError, reason(ReasonBadFrame, "stream kind does not match the admitted capability"))
 		return
 	}
+	if !r.trackHop() {
+		_ = hop.CloseWithCode(conduit.CloseRelayRestart, ReasonDraining)
+		return
+	}
+	defer r.hops.Done()
 
 	octx, cancel := context.WithCancel(context.Background())
 	defer cancel()

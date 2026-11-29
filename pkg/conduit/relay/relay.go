@@ -330,6 +330,13 @@ type Relay struct {
 	bridges       sync.WaitGroup
 	activeBridges atomic.Int64
 
+	// hops tracks owner-side internal-hop stream splices (from OpenStream
+	// through splice, excluding the trailing <-hop.linkClosed() wait) so
+	// ShutdownWith/closeLate can wait for 4503 StreamClose frames on
+	// internal hops to flush before returning. Added only under mu while
+	// state == stateServing; waited on only after state left stateServing.
+	hops sync.WaitGroup
+
 	// agentAdmitsLaunchID and agentAdmitsGeneration count the agent
 	// sessions admitted by this relay, by incarnation source
 	// (AgentSessionsAdmitted).
@@ -1330,10 +1337,11 @@ func (r *Relay) ShutdownWith(ctx context.Context, opts ShutdownOptions) error {
 	case <-ctx.Done():
 		return r.closeLate(ctx)
 	}
-	// No Serve or touch is registered once stopped, so waiting is safe.
+	// No Serve, hop, or touch is registered once stopped, so waiting is safe.
 	done := make(chan struct{})
 	go func() {
 		r.serves.Wait()
+		r.hops.Wait()
 		r.wg.Wait()
 		close(done)
 	}()
@@ -1421,7 +1429,30 @@ func (r *Relay) boundCappedDrainWrites(sessions int, cancel context.CancelFunc) 
 	return func() { t.Stop() }
 }
 
-// closeLate closes the sessions still live at Shutdown's deadline.
+// closeLateFlushTimeout bounds how long closeLate waits for the sessions it
+// just closed to flush their 4503 GoAway/close frames (and for active
+// internal-hop splices to flush their 4503 StreamClose frames to peer hubs)
+// before ShutdownWith returns. 500ms fits inside the process shutdown unwind
+// window while leaving room for remaining teardown and preventing a stalled
+// peer socket from hanging exit.
+const closeLateFlushTimeout = 500 * time.Millisecond
+
+// trackHop registers an active owner-side internal-hop splice while the relay
+// is serving. Returning false means the relay has already started draining or
+// stopped, so no new Add can race closeLate's or ShutdownWith's Wait.
+func (r *Relay) trackHop() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state != stateServing {
+		return false
+	}
+	r.hops.Add(1)
+	return true
+}
+
+// closeLate closes the sessions still live at Shutdown's deadline and waits
+// (bounded by closeLateFlushTimeout on r.clk) for their 4503 frames and any
+// active internal-hop splices to flush before returning.
 func (r *Relay) closeLate(ctx context.Context) error {
 	r.mu.Lock()
 	late := r.snapshotLocked()
@@ -1429,10 +1460,28 @@ func (r *Relay) closeLate(ctx context.Context) error {
 	for _, e := range late {
 		_ = e.sess.CloseWithCode(conduit.CloseRelayRestart, reason(ReasonRelayRestart, "drain deadline"))
 	}
+	r.waitLateFlush(late)
 	if len(late) > 0 {
 		r.log.Warn("Conduit relay: drain deadline reached; closed the remaining sessions", "sessions", len(late))
 	}
 	return ctx.Err()
+}
+
+func (r *Relay) waitLateFlush(late []*entry) {
+	flushed := make(chan struct{})
+	go func() {
+		for _, e := range late {
+			<-e.sess.Done()
+		}
+		r.hops.Wait()
+		close(flushed)
+	}()
+	fire, stop := clock.After(r.clk, closeLateFlushTimeout)
+	defer stop()
+	select {
+	case <-flushed:
+	case <-fire:
+	}
 }
 
 // Kill simulates a crash (test seam for 1v and fault tests): the heartbeat
