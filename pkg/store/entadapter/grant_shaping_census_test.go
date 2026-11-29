@@ -57,8 +57,8 @@ import (
 // the fail-closed refusal together, or be listed in
 // grantShapingCensusExempt with the reason it is not a grant an admin-kind
 // test identity can make. A stale exemption fails. The reflective offline
-// copy of migration beta (MethodByName("CreateBulk")) is outside any source
-// census; it copies every column and is not a request path.
+// copy in pkg/ent/entc/migrate_copy.go (MethodByName("CreateBulk")) is outside
+// any source census; it copies every column and is not a request path.
 
 // grantShapingCensusExempt lists the functions ("<path from the module
 // root>:<func>") that write a grant table without grant shaping, each with
@@ -67,7 +67,6 @@ var grantShapingCensusExempt = map[string]string{
 	"pkg/store/entadapter/allowlist_store.go:IncrementInviteUseCount": "redeeming an invite counts a use; it confers nothing new",
 	"pkg/store/entadapter/allowlist_store.go:RevokeInviteCode":        "revocation removes authority",
 	"pkg/hub/server.go:runMembershipMigration":                        "startup migration of membership_kind markers, before any request is served",
-	"pkg/ent/entc/migrate_beta.go:copyGroupChildEdges":                "offline database copy (migration beta): copies rows as they are, not a request path",
 	"pkg/ent/entc/migrate_grove_to_project.go:mergeDuplicateGroups":   "one-time pre-project database migration, before any request is served; such databases predate issuance stamps",
 	"pkg/ent/entc/migrate_alpha.go:copyGroupMemberships":              "one-time legacy database migration (migration alpha), before any request is served; legacy rows predate issuance stamps",
 	"pkg/ent/entc/migrate_alpha.go:copyGroupChildEdgesSQL":            "one-time legacy database migration (migration alpha), before any request is served",

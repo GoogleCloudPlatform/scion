@@ -25,8 +25,59 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/migrate"
 )
+
+// TestMigrateTables_AllClassifiedAsEntityOrJoinTable guards design §6.1 item 2:
+// every table in migrate.Tables must be either an Ent entity table in
+// ent.EntityTables or an M2M join table (all columns are FK columns), and
+// every table is either copied by the Plan or in excludedTables with a
+// non-empty reason.
+func TestMigrateTables_AllClassifiedAsEntityOrJoinTable(t *testing.T) {
+	entByTable := make(map[string]ent.EntityTable, len(ent.EntityTables))
+	for _, et := range ent.EntityTables {
+		entByTable[et.Table] = et
+	}
+
+	migrateByTable := make(map[string]bool, len(migrate.Tables))
+	for _, mt := range migrate.Tables {
+		migrateByTable[mt.Name] = true
+		if reason, excluded := excludedTables[mt.Name]; excluded {
+			if strings.TrimSpace(reason) == "" {
+				t.Errorf("excludedTables[%q] must have a non-empty reason", mt.Name)
+			}
+			continue
+		}
+		if _, isEntity := entByTable[mt.Name]; isEntity {
+			continue
+		}
+		// Not an Ent entity table: must be an M2M join table whose columns are
+		// all foreign-key columns.
+		fkCols := make(map[string]bool, len(mt.Columns))
+		for _, fk := range mt.ForeignKeys {
+			for _, col := range fk.Columns {
+				fkCols[col.Name] = true
+			}
+		}
+		if len(mt.Columns) == 0 || len(fkCols) != len(mt.Columns) {
+			t.Errorf("migrate.Tables entry %q is neither in ent.EntityTables nor a pure-FK M2M join table (cols=%d, fkCols=%d)",
+				mt.Name, len(mt.Columns), len(fkCols))
+		}
+	}
+
+	for _, et := range ent.EntityTables {
+		if !migrateByTable[et.Table] {
+			t.Errorf("ent.EntityTables entry %q (%s) is missing from migrate.Tables", et.Client, et.Table)
+		}
+	}
+
+	for tbl, reason := range excludedTables {
+		if strings.TrimSpace(reason) == "" {
+			t.Errorf("excludedTables[%q] has empty reason", tbl)
+		}
+	}
+}
 
 func TestTopoSort_MigrateTablesAcyclicAndParentsFirst(t *testing.T) {
 	names := make([]string, 0, len(migrate.Tables))
