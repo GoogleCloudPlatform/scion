@@ -29,7 +29,7 @@ module "scion_analytics" {
 
 ### IAM and Isolation
 
-The module provisions a dedicated service account with prefix-conditioned bucket-level IAM (`*_iam_member` only):
+The module provisions a dedicated service account with prefix-conditioned bucket-level IAM (`*_iam_member` only; requires uniform bucket-level access on the GCS bucket):
 
 - **Read + list (`roles/storage.objectViewer`):** `objects.get` and prefix-scoped `objects.list` on `<hub_id>/trajectories/v1/raw/`, `<hub_id>/trajectories/v1/atif/`, `<hub_id>/analytics/v1/usage_records/`, and `<hub_id>/analytics/v1/run_inventories/`. Read and list on the output prefixes are required for marker discovery and idempotent SHA-256 hash verification on create-if-absent collisions.
 - **Create (`roles/storage.objectCreator`):** create-only access on `<hub_id>/analytics/v1/usage_records/`, `<hub_id>/analytics/v1/run_inventories/`, and `<hub_id>/trajectories/v1/atif/`. No write access to `trajectories/v1/raw/`, no overwrite or delete permissions, no Secret Manager access, and no Hub credentials.
@@ -45,11 +45,11 @@ On Cloud Run gen2, in-memory `empty_dir` volumes count against the container mem
 
 ### Platform Process Bounds
 
-The Cloud Run Job runs with `task_count = 1`, `parallelism = 1`, and `EXECUTION_ENVIRONMENT_GEN2`, combining Cloud Run's per-instance cgroup CPU/memory/process ceilings with `sciontool internal normalize-exec` (`RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE=256`, `PR_SET_DUMPABLE=0`, scrubbed env, and process-group `SIGKILL`). Note that Cloud Run v2 Jobs do not expose a configurable `pids.max` / `RLIMIT_NPROC` parameter.
+The Cloud Run Job runs with `task_count = 1`, `parallelism = 1`, `task_timeout = 3300s` (55 minutes, below the default hourly schedule), and `EXECUTION_ENVIRONMENT_GEN2`. `sciontool internal normalize-exec` enforces `RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE=256`, `PR_SET_DUMPABLE=0`, scrubbed env, and process-group `SIGKILL` cleanup on exit or timeout. Cloud Run v2 Jobs do not expose a configurable `pids.max` or `RLIMIT_NPROC` parameter, so per-subprocess PID count is a documented gap on Cloud Run (built-in Go converters do not spawn child processes).
 
 ## Workstation and Cron Usage (`file://`)
 
-Against local `file://` storage, run the same command from cron or by hand using the slim converter image (or `sciontool` directly). Always run as a **non-root user**; the sandbox executor fails closed when invoked as UID 0 without a privilege-drop target.
+Against local `file://` storage, run the same command from cron or by hand using the slim converter image (or `sciontool` directly). Always run as a **non-root user**; the sandbox executor fails closed when invoked as UID 0 without a privilege-drop target. Ensure the host storage directory mounted at `/data` and the scratch directory mounted at `/tmp/scion-conv` are writable by UID `65532` (or match `--user` to the host owner).
 
 ```bash
 docker run --rm \
@@ -98,7 +98,7 @@ Add `--dry-run` first to inspect which runs match without writing any objects. E
 |---|---|
 | `0` | Every selected run converted or skipped cleanly. |
 | `2` | One or more runs ended in `parse_failed` while other runs completed normally. |
-| `1` | Fatal error: invalid flags (for example `--max-address-space-mib` exceeding `--single-run-max-address-space-mib`), unsupported `--parser-version`, or storage authentication/authorization failure. |
+| `1` | Fatal error: invalid flags (for example missing `--storage` or invalid `--format`), unsupported `--parser-version`, or storage authentication/authorization failure. |
 
 ## Summary JSON Format
 
@@ -125,7 +125,6 @@ With `--format json`, the command prints a single JSON summary to stdout:
       "usage_record_count": 42,
       "session_count": 2,
       "objects_written": 5,
-      "objects_verified": 0,
       "peak_rss_bytes": 41943040,
       "child_peak_rss_bytes": 67108864,
       "marker_path": "hub-prod-1/trajectories/v1/atif/project=proj-1/agent=agent-1/run=run-1/sessions.pclaude-1.s4.json"

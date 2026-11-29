@@ -140,6 +140,7 @@ cloud_build_config_for_target() {
     harnesses)  file="cloudbuild-harnesses.yaml" ;;
     hub)        file="cloudbuild-hub.yaml" ;;
     omni)      file="cloudbuild-omni.yaml" ;;
+    trajectory-converter|scion-trajectory-converter) file="cloudbuild-trajectory-converter.yaml" ;;
     thick-prep) file="cloudbuild-thick.yaml" ;;
     thick)      file="cloudbuild-thick.yaml" ;;
     *)

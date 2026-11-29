@@ -1,7 +1,9 @@
 # Plan-time coverage for modules/scion-analytics under a mock google provider.
-# Proves IAM prefix conditions (no raw write, output-prefix get + list present),
-# Cloud Run Job image/args/resource bounds, Cloud Scheduler wiring, and input
-# validations without touching GCP APIs.
+# Proves exact IAM condition expressions on the real bucket IAM resources
+# (no raw write, output-prefix get + list present), Cloud Run Job image/args/
+# resource bounds, Cloud Scheduler wiring, GCP-valid derived names for
+# digit-leading / 1-char / 63-char hub IDs, and input validations without
+# touching GCP APIs.
 
 mock_provider "google" {}
 
@@ -16,7 +18,7 @@ variables {
 run "default_plan_wires_iam_job_and_scheduler" {
   command = plan
 
-  # --- IAM: objectViewer covers raw + all 3 output prefixes (get + list) ---
+  # --- IAM: exact equality on real google_storage_bucket_iam_member resources ---
   assert {
     condition     = google_storage_bucket_iam_member.converter_object_viewer.role == "roles/storage.objectViewer"
     error_message = "converter viewer grant must use roles/storage.objectViewer."
@@ -28,44 +30,32 @@ run "default_plan_wires_iam_job_and_scheduler" {
   }
 
   assert {
-    condition = (
-      strcontains(output.converter_iam_conditions.object_viewer_expression, "projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/trajectories/v1/raw/") &&
-      strcontains(output.converter_iam_conditions.object_viewer_expression, "projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/trajectories/v1/atif/") &&
-      strcontains(output.converter_iam_conditions.object_viewer_expression, "projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/analytics/v1/usage_records/") &&
-      strcontains(output.converter_iam_conditions.object_viewer_expression, "projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/analytics/v1/run_inventories/")
-    )
-    error_message = "objectViewer condition must grant objects.get on raw and all three output prefixes (atif, usage_records, run_inventories)."
+    condition = google_storage_bucket_iam_member.converter_object_viewer.condition[0].expression == join("", [
+      "(resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/trajectories/v1/raw/\") || ",
+      "resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/trajectories/v1/atif/\") || ",
+      "resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/analytics/v1/usage_records/\") || ",
+      "resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/analytics/v1/run_inventories/\")) || ",
+      "(resource.type == \"storage.googleapis.com/Bucket\" && (",
+      "api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"${var.hub_id}/trajectories/v1/raw/\") || ",
+      "api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"${var.hub_id}/trajectories/v1/atif/\") || ",
+      "api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"${var.hub_id}/analytics/v1/usage_records/\") || ",
+      "api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"${var.hub_id}/analytics/v1/run_inventories/\")))",
+    ])
+    error_message = "converter_object_viewer.condition[0].expression must exactly match the prefix-scoped raw + output get/list CEL expression."
   }
 
-  assert {
-    condition = (
-      strcontains(output.converter_iam_conditions.object_viewer_expression, "storage.googleapis.com/objectListPrefix") &&
-      strcontains(output.converter_iam_conditions.object_viewer_expression, "startsWith(\"${var.hub_id}/trajectories/v1/raw/\")") &&
-      strcontains(output.converter_iam_conditions.object_viewer_expression, "startsWith(\"${var.hub_id}/trajectories/v1/atif/\")") &&
-      strcontains(output.converter_iam_conditions.object_viewer_expression, "startsWith(\"${var.hub_id}/analytics/v1/usage_records/\")") &&
-      strcontains(output.converter_iam_conditions.object_viewer_expression, "startsWith(\"${var.hub_id}/analytics/v1/run_inventories/\")")
-    )
-    error_message = "objectViewer condition must grant prefix-scoped objects.list on raw and output prefixes."
-  }
-
-  # --- IAM: objectCreator covers ONLY the 3 output prefixes (NEVER raw) ---
   assert {
     condition     = google_storage_bucket_iam_member.converter_object_creator.role == "roles/storage.objectCreator"
     error_message = "converter creator grant must use roles/storage.objectCreator."
   }
 
   assert {
-    condition = (
-      strcontains(output.converter_iam_conditions.object_creator_expression, "projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/analytics/v1/usage_records/") &&
-      strcontains(output.converter_iam_conditions.object_creator_expression, "projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/analytics/v1/run_inventories/") &&
-      strcontains(output.converter_iam_conditions.object_creator_expression, "projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/trajectories/v1/atif/")
-    )
-    error_message = "objectCreator condition must grant create on usage_records, run_inventories, and atif."
-  }
-
-  assert {
-    condition     = !strcontains(output.converter_iam_conditions.object_creator_expression, "trajectories/v1/raw/")
-    error_message = "objectCreator condition MUST NOT allow writing to trajectories/v1/raw/."
+    condition = google_storage_bucket_iam_member.converter_object_creator.condition[0].expression == join(" || ", [
+      "resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/analytics/v1/usage_records/\")",
+      "resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/analytics/v1/run_inventories/\")",
+      "resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/objects/${var.hub_id}/trajectories/v1/atif/\")",
+    ])
+    error_message = "converter_object_creator.condition[0].expression must exactly match the 3 output-prefix-only CEL expression (no raw write, no broadening clause)."
   }
 
   # --- Cloud Run Job: image, args, gen2, single-instance bounds, memory volume ---
@@ -87,6 +77,11 @@ run "default_plan_wires_iam_job_and_scheduler" {
   assert {
     condition     = google_cloud_run_v2_job.trajectory_converter.template[0].template[0].max_retries == 0
     error_message = "Cloud Run Job default max_retries must be 0."
+  }
+
+  assert {
+    condition     = google_cloud_run_v2_job.trajectory_converter.template[0].template[0].timeout == "3300s"
+    error_message = "Cloud Run Job default timeout must be 3300s (below hourly schedule)."
   }
 
   assert {
@@ -135,6 +130,90 @@ run "default_plan_wires_iam_job_and_scheduler" {
   assert {
     condition     = length(google_cloud_run_v2_job_iam_member.scheduler_invoker) == 1 && google_cloud_run_v2_job_iam_member.scheduler_invoker[0].role == "roles/run.invoker"
     error_message = "Scheduler invoker SA must receive roles/run.invoker on the Cloud Run Job."
+  }
+}
+
+run "digit_leading_hex_hub_id_produces_valid_gcp_names" {
+  command = plan
+
+  variables {
+    hub_id = "3f2a9c1b0d4e"
+  }
+
+  assert {
+    condition     = can(regex("^[a-z][-a-z0-9]{4,28}[a-z0-9]$", google_service_account.converter.account_id))
+    error_message = "converter SA account_id '${google_service_account.converter.account_id}' must match GCP SA regex (6-30 chars, starting with a letter)."
+  }
+
+  assert {
+    condition     = can(regex("^[a-z][-a-z0-9]{4,28}[a-z0-9]$", google_service_account.scheduler[0].account_id))
+    error_message = "scheduler SA account_id '${google_service_account.scheduler[0].account_id}' must match GCP SA regex (6-30 chars, starting with a letter)."
+  }
+
+  assert {
+    condition     = can(regex("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", google_cloud_run_v2_job.trajectory_converter.name))
+    error_message = "Cloud Run Job name '${google_cloud_run_v2_job.trajectory_converter.name}' must match GCP Cloud Run regex (<= 63 chars, starting with a letter)."
+  }
+
+  assert {
+    condition     = can(regex("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", google_cloud_scheduler_job.trajectory_converter[0].name))
+    error_message = "Cloud Scheduler job name '${google_cloud_scheduler_job.trajectory_converter[0].name}' must match GCP name regex (<= 63 chars, starting with a letter)."
+  }
+}
+
+run "single_digit_hub_id_produces_valid_gcp_names" {
+  command = plan
+
+  variables {
+    hub_id = "9"
+  }
+
+  assert {
+    condition     = can(regex("^[a-z][-a-z0-9]{4,28}[a-z0-9]$", google_service_account.converter.account_id))
+    error_message = "converter SA account_id '${google_service_account.converter.account_id}' must match GCP SA regex for 1-char hub_id."
+  }
+
+  assert {
+    condition     = can(regex("^[a-z][-a-z0-9]{4,28}[a-z0-9]$", google_service_account.scheduler[0].account_id))
+    error_message = "scheduler SA account_id '${google_service_account.scheduler[0].account_id}' must match GCP SA regex for 1-char hub_id."
+  }
+
+  assert {
+    condition     = can(regex("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", google_cloud_run_v2_job.trajectory_converter.name))
+    error_message = "Cloud Run Job name '${google_cloud_run_v2_job.trajectory_converter.name}' must match GCP Cloud Run regex for 1-char hub_id."
+  }
+
+  assert {
+    condition     = can(regex("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", google_cloud_scheduler_job.trajectory_converter[0].name))
+    error_message = "Cloud Scheduler job name '${google_cloud_scheduler_job.trajectory_converter[0].name}' must match GCP name regex for 1-char hub_id."
+  }
+}
+
+run "max_length_63_char_hub_id_produces_valid_gcp_names" {
+  command = plan
+
+  variables {
+    hub_id = "9a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0ab"
+  }
+
+  assert {
+    condition     = can(regex("^[a-z][-a-z0-9]{4,28}[a-z0-9]$", google_service_account.converter.account_id))
+    error_message = "converter SA account_id '${google_service_account.converter.account_id}' must match GCP SA regex (<= 30 chars) for 63-char hub_id."
+  }
+
+  assert {
+    condition     = can(regex("^[a-z][-a-z0-9]{4,28}[a-z0-9]$", google_service_account.scheduler[0].account_id))
+    error_message = "scheduler SA account_id '${google_service_account.scheduler[0].account_id}' must match GCP SA regex (<= 30 chars) for 63-char hub_id."
+  }
+
+  assert {
+    condition     = can(regex("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", google_cloud_run_v2_job.trajectory_converter.name))
+    error_message = "Cloud Run Job name '${google_cloud_run_v2_job.trajectory_converter.name}' must match GCP Cloud Run regex (<= 63 chars) for 63-char hub_id."
+  }
+
+  assert {
+    condition     = can(regex("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", google_cloud_scheduler_job.trajectory_converter[0].name))
+    error_message = "Cloud Scheduler job name '${google_cloud_scheduler_job.trajectory_converter[0].name}' must match GCP name regex (<= 63 chars) for 63-char hub_id."
   }
 }
 

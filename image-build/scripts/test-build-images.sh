@@ -1118,14 +1118,14 @@ check_contains "build time: cloud-build passes _BUILD_TIME" "_BUILD_TIME=${COMMI
 run_bi "${OFF}" --dry-run --target scion-claude --builder cloud-build --registry reg.example/x --allow-stale-base
 check_not_contains "build time: single-harness cloud config gets no _BUILD_TIME" "_BUILD_TIME" "${OUT}"
 
-# Every Cloud Build config that builds scion-base or scion-omni passes
-# BUILD_TIME and defaults _BUILD_TIME to empty.
-for f in cloudbuild.yaml cloudbuild-common.yaml cloudbuild-scion-base.yaml cloudbuild-thick.yaml cloudbuild-omni.yaml; do
+# Every Cloud Build config that builds scion-base, scion-omni, or
+# scion-trajectory-converter passes BUILD_TIME and defaults _BUILD_TIME to empty.
+for f in cloudbuild.yaml cloudbuild-common.yaml cloudbuild-scion-base.yaml cloudbuild-thick.yaml cloudbuild-omni.yaml cloudbuild-trajectory-converter.yaml; do
   y="${IMAGE_BUILD_SRC}/${f}"
-  want="$(grep -cE "image-build/(scion-base|omni)/Dockerfile" "${y}" || true)"
+  want="$(grep -cE "image-build/(scion-base|omni|trajectory-converter)/Dockerfile" "${y}" || true)"
   # shellcheck disable=SC2016 # a literal yaml line, not an expansion
   got="$(grep -c 'BUILD_TIME=\$_BUILD_TIME' "${y}" || true)"
-  check_eq "cloudbuild: ${f} passes BUILD_TIME to each of its ${want} scion-base/omni builds" "${want}" "${got}"
+  check_eq "cloudbuild: ${f} passes BUILD_TIME to each of its ${want} scion-base/omni/trajectory-converter builds" "${want}" "${got}"
   check_contains "cloudbuild: ${f} defaults _BUILD_TIME" "_BUILD_TIME: ''" "$(cat "${y}")"
 done
 

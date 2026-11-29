@@ -56,7 +56,7 @@ variable "converter_image" {
 }
 
 variable "converter_job_name" {
-  description = "Optional override for the Cloud Run Job name. Defaults to '<sanitized-hub-id>-trajectory-converter'."
+  description = "Optional override for the Cloud Run Job name. Defaults to 'sc-<slug>-<hash6>-traj-conv' (<= 52 chars, starting with a letter)."
   type        = string
   default     = null
 
@@ -167,9 +167,9 @@ variable "memory" {
 }
 
 variable "task_timeout" {
-  description = "Maximum wall-clock duration for a single Cloud Run Job task execution (seconds suffix, e.g. '3600s')."
+  description = "Maximum wall-clock duration for a single Cloud Run Job task execution (seconds suffix, default '3300s' — 55 minutes, below the default hourly schedule to avoid overlapping executions)."
   type        = string
-  default     = "3600s"
+  default     = "3300s"
 
   validation {
     condition     = can(regex("^[0-9]+s$", var.task_timeout))

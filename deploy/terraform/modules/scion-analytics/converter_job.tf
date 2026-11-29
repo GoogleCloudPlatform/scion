@@ -7,12 +7,11 @@
 #     `setrlimit`, and process-group `SIGKILL` cleanup).
 #   - `task_count = 1` and `parallelism = 1` bound each job execution to a
 #     single container instance.
-#   - Cloud Run gen2 enforces per-instance memory/CPU cgroup limits and a
-#     platform-fixed process/thread ceiling per instance, while `sciontool`
+#   - Cloud Run v2 Jobs do not expose a configurable `pids.max` or
+#     `RLIMIT_NPROC` limit; bounding per-subprocess PID count is a documented
+#     gap on Cloud Run (see README.md). `sciontool internal normalize-exec`
 #     enforces `RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE=256`,
-#     and process-group termination on every `--single-run` worker and converter
-#     subprocess. Cloud Run v2 does not expose a configurable `pids.max` /
-#     `RLIMIT_NPROC` knob in the Job API; see README.md for details.
+#     `PR_SET_DUMPABLE=0`, scrubbed env, and process-group `SIGKILL` cleanup.
 #   - An explicit in-memory `empty_dir` volume is mounted at `var.work_dir`
 #     with `size_limit = var.work_dir_size_limit` so per-run spooling is capped
 #     and cannot exhaust the Go processes' RAM inside the container memory limit.
@@ -22,7 +21,7 @@ locals {
 
   converter_job_name = coalesce(
     var.converter_job_name,
-    "${trim(substr(local.sanitized_hub_slug, 0, 35), "-")}-${local.hub_hash_suffix}-traj-conv"
+    "sc-${trim(substr(local.sanitized_hub_slug, 0, 32), "-")}-${local.hub_hash_suffix}-traj-conv"
   )
 
   converter_args = concat(
@@ -97,6 +96,5 @@ resource "google_cloud_run_v2_job" "trajectory_converter" {
   depends_on = [
     google_storage_bucket_iam_member.converter_object_viewer,
     google_storage_bucket_iam_member.converter_object_creator,
-    google_project_iam_member.converter_log_writer,
   ]
 }

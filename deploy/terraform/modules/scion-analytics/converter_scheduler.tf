@@ -5,7 +5,7 @@
 locals {
   scheduler_sa_account_id = coalesce(
     var.scheduler_service_account_id,
-    "${trim(substr(local.sanitized_hub_slug, 0, 11), "-")}-${local.hub_hash_suffix}-sched"
+    "sc-${trim(substr(local.sanitized_hub_slug, 0, 13), "-")}-${local.hub_hash_suffix}-sched"
   )
 
   scheduler_job_name = "${local.converter_job_name}-sched"

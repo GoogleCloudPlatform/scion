@@ -25,9 +25,12 @@ locals {
   sanitized_hub_slug = trim(replace(lower(var.hub_id), "/[^a-z0-9-]/", "-"), "-")
   hub_hash_suffix    = substr(sha256(var.hub_id), 0, 6)
 
+  # Always start derived names with a fixed letter ("sc-") so digit-leading
+  # hub IDs (including default 12-char hex hub IDs) satisfy GCP's ^[a-z]...
+  # naming requirement while staying <= 30 chars (SA) / <= 63 chars (job).
   converter_sa_account_id = coalesce(
     var.converter_service_account_id,
-    "${trim(substr(local.sanitized_hub_slug, 0, 12), "-")}-${local.hub_hash_suffix}-conv"
+    "sc-${trim(substr(local.sanitized_hub_slug, 0, 14), "-")}-${local.hub_hash_suffix}-conv"
   )
 
   raw_prefix             = "${var.hub_id}/trajectories/v1/raw/"
@@ -103,10 +106,4 @@ resource "google_storage_bucket_iam_member" "converter_object_creator" {
     description = "Create-only access on usage_records, run_inventories, and atif output prefixes for hub ${var.hub_id} (no raw write)."
     expression  = local.converter_creator_condition_expression
   }
-}
-
-resource "google_project_iam_member" "converter_log_writer" {
-  project = var.project_id
-  role    = "roles/logging.logWriter"
-  member  = "serviceAccount:${google_service_account.converter.email}"
 }
