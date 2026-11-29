@@ -80,6 +80,63 @@ type Metric struct {
 	Source string  `json:"source"`
 }
 
+// PortableMetricDecl describes one Scion-computed portable concentration metric
+// for authoring validation and capability discovery (SP1 §1.2, P4+P5 §2.7).
+type PortableMetricDecl struct {
+	Name       string   `json:"name"`
+	Unit       string   `json:"unit"`
+	Min        float64  `json:"min"`
+	Max        float64  `json:"max"`
+	Direction  string   `json:"direction"`
+	Primitives []string `json:"primitives"`
+	Requires   string   `json:"requires"`
+}
+
+// PortableMetricDecls returns the authoritative list of Scion-computed portable
+// metrics built from the same constants as Compute. Both server validation and
+// chain_authoring capability discovery consume this single source of truth.
+func PortableMetricDecls() []PortableMetricDecl {
+	return []PortableMetricDecl{
+		{
+			Name:       NamePTop,
+			Unit:       UnitProbability,
+			Min:        0,
+			Max:        1,
+			Direction:  "higher_stronger",
+			Primitives: []string{"bool", "choice"},
+			Requires:   "returns_distribution",
+		},
+		{
+			Name:       NameMargin,
+			Unit:       UnitProbability,
+			Min:        0,
+			Max:        1,
+			Direction:  "higher_stronger",
+			Primitives: []string{"bool", "choice"},
+			Requires:   "returns_distribution",
+		},
+		{
+			Name:       NameNormEntropy,
+			Unit:       UnitFraction,
+			Min:        0,
+			Max:        1,
+			Direction:  "lower_stronger",
+			Primitives: []string{"bool", "choice"},
+			Requires:   "returns_distribution",
+		},
+	}
+}
+
+// LookupPortableMetricDecl returns the PortableMetricDecl for name, if any.
+func LookupPortableMetricDecl(name string) (PortableMetricDecl, bool) {
+	for _, d := range PortableMetricDecls() {
+		if d.Name == name {
+			return d, true
+		}
+	}
+	return PortableMetricDecl{}, false
+}
+
 // IsPortableMetric reports whether name is one of the three Scion-computed
 // portable metrics (p_top, margin, norm_entropy).
 func IsPortableMetric(name string) bool {

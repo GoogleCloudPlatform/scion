@@ -367,14 +367,15 @@ type Scope struct {
 // ChainStepSpec mirrors one authored chain step for authoring validation
 // without importing pkg/store.
 type ChainStepSpec struct {
-	ID                string          `json:"id"`
-	Role              string          `json:"role"`
-	Dialect           string          `json:"dialect"`
-	Expr              string          `json:"expr,omitempty"`
-	SystemOne         json.RawMessage `json:"system_one,omitempty"`
-	Reason            string          `json:"reason,omitempty"`
-	Remediation       string          `json:"remediation,omitempty"`
-	HasVerdictMapping bool            `json:"-"`
+	ID                string               `json:"id"`
+	Role              string               `json:"role"`
+	Dialect           string               `json:"dialect"`
+	Expr              string               `json:"expr,omitempty"`
+	SystemOne         json.RawMessage      `json:"system_one,omitempty"`
+	Reason            string               `json:"reason,omitempty"`
+	Remediation       string               `json:"remediation,omitempty"`
+	VerdictMapping    *VerdictMappingInput `json:"verdict_mapping,omitempty"`
+	HasVerdictMapping bool                 `json:"-"`
 }
 
 // AuthoringSpec carries the author-supplied fields of a message policy for
@@ -435,6 +436,16 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 	}
 
 	hasSystemOne := strings.TrimSpace(spec.SystemOneRule) != ""
+	hasChainJudgment := false
+	if spec.HasSteps {
+		for _, st := range spec.Steps {
+			if st.Role == StepRoleJudgment {
+				hasChainJudgment = true
+				break
+			}
+		}
+	}
+	requiresSystemOnePolicyFields := hasSystemOne || hasChainJudgment
 	if hasSystemOne && len(spec.SystemOneRule) > MaxSystemOneRuleBytes {
 		return "", &ValidationError{
 			Code:     ErrCodeInvalidRule,
@@ -539,7 +550,7 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 	for _, reason := range slices.Sorted(maps.Keys(spec.OnFailedReasons)) {
 		outcome := spec.OnFailedReasons[reason]
 		validReason := IsValidFailureReason(reason)
-		if hasSystemOne {
+		if requiresSystemOnePolicyFields {
 			validReason = IsValidSystemOneFailureReason(reason)
 		}
 		if !validReason {
@@ -769,17 +780,26 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 			}
 		}
 
-		if !slices.Contains(scope.StepKinds, ChainAuthoringStepKind{Role: st.Role, Dialect: st.Dialect}) {
-			if st.Role == StepRoleJudgment {
-				judgmentCount++
-				if judgmentCount > MaxChainJudgmentSteps {
-					return &ValidationError{
-						Code:    ErrCodeValidation,
-						Field:   fieldPrefix + ".role",
-						Message: fmt.Sprintf("chain may contain at most %d judgment steps", MaxChainJudgmentSteps),
-					}
+		if st.Role == StepRoleJudgment {
+			judgmentCount++
+			if judgmentCount > MaxChainJudgmentSteps {
+				return &ValidationError{
+					Code:    ErrCodeValidation,
+					Field:   fieldPrefix + ".role",
+					Message: fmt.Sprintf("chain may contain at most %d judgment steps", MaxChainJudgmentSteps),
 				}
 			}
+			if err := e.validateChainJudgmentStep(ctx, fieldPrefix, st, spec.SkipSystemOneBindingValidation); err != nil {
+				return err
+			}
+			priorJudgments[st.ID] = struct{}{}
+			if st.VerdictMapping != nil || st.HasVerdictMapping {
+				verdictCapable++
+			}
+			continue
+		}
+
+		if !slices.Contains(scope.StepKinds, ChainAuthoringStepKind{Role: st.Role, Dialect: st.Dialect}) {
 			return &ValidationError{
 				Code:    ErrCodeNotYetSupported,
 				Field:   fieldPrefix + ".role",
@@ -794,7 +814,7 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 				Message: "system_one is only valid on judgment steps",
 			}
 		}
-		if st.HasVerdictMapping {
+		if st.HasVerdictMapping || st.VerdictMapping != nil {
 			return &ValidationError{
 				Code:    ErrCodeValidation,
 				Field:   fieldPrefix + ".verdict_mapping",
@@ -896,6 +916,14 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 
 		if st.Role == StepRoleViolation {
 			verdictCapable++
+		}
+	}
+
+	if judgmentCount > 0 && spec.OnUncertain != OutcomeAdmit && spec.OnUncertain != OutcomeReject {
+		return &ValidationError{
+			Code:    ErrCodeValidation,
+			Field:   "on_uncertain",
+			Message: fmt.Sprintf("on_uncertain is required when a judgment step is present and must be %q or %q", OutcomeAdmit, OutcomeReject),
 		}
 	}
 

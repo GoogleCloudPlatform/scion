@@ -17,7 +17,6 @@ package systemone
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -158,6 +157,7 @@ func (d *Dialect) Declares() ruleengine.Capabilities {
 		MaxEvalTime: d.maxEvalTime,
 		ResultKinds: []ruleengine.Kind{
 			ruleengine.KindFilter,
+			ruleengine.KindJudgment,
 			ruleengine.Kind(spec.KindRoute),
 			ruleengine.Kind(spec.KindJudgmentBool),
 			ruleengine.Kind(spec.KindJudgmentChoice),
@@ -165,7 +165,38 @@ func (d *Dialect) Declares() ruleengine.Capabilities {
 		},
 		TraceReasons: dialectTraceReasons,
 		TraceFields:  dialectTraceFields,
+		CopyDetail: func(v any) any {
+			ev, ok := v.(*Evaluation)
+			if !ok || ev == nil {
+				return nil
+			}
+			return CloneEvaluation(ev)
+		},
 	}
+}
+
+// EligibleCapabilities returns the credential-free capabilities for every
+// instance eligible for compiled under the project allowlist attached to ctx.
+func (d *Dialect) EligibleCapabilities(ctx context.Context, compiled *spec.Compiled) ([]provider.Capabilities, error) {
+	if d == nil {
+		return nil, nil
+	}
+	rt := d.resolveRuntime()
+	if rt == nil {
+		return nil, nil
+	}
+	return rt.EligibleCapabilities(ctx, compiled)
+}
+
+// CompiledSpec extracts the underlying *spec.Compiled from a compiled
+// system_one rule handle, or returns (nil, false) if c is not a system_one
+// compiled rule.
+func CompiledSpec(c ruleengine.Compiled) (*spec.Compiled, bool) {
+	prog, ok := c.Rep().(*compiledRule)
+	if !ok || prog == nil || prog.compiled == nil {
+		return nil, false
+	}
+	return prog.compiled, true
 }
 
 // Compile validates and compiles raw JSON rule text via pkg/systemone/spec.
@@ -216,8 +247,12 @@ func (d *Dialect) Compile(ctx context.Context, rule string, kind ruleengine.Kind
 		}
 	}
 
+	specKind := spec.Kind(kind)
+	if kind == ruleengine.KindJudgment {
+		specKind = spec.KindJudgments
+	}
 	compiled, err := spec.Compile([]byte(rule), spec.CompileOptions{
-		Kind:        spec.Kind(kind),
+		Kind:        specKind,
 		Environment: &contentEnv,
 	})
 	if err != nil {

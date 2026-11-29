@@ -282,7 +282,7 @@ func TestChainAuthoring_Validation_P3Matrix(t *testing.T) {
 				},
 				OnFailed: OutcomeReject,
 			},
-			wantCode: ErrCodeNotYetSupported,
+			wantCode: ErrCodeUnsupportedDialect,
 		},
 		{
 			name: "steps combined with violation_rule rejected",
