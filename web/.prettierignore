@@ -1,0 +1,13 @@
+# Build and tool outputs
+dist/
+node_modules/
+public/assets/
+public/shoelace/
+coverage/
+playwright-report/
+test-results/
+
+# Generated files (must match Go generator/golden-test output byte-for-byte;
+# includes src/shared/filter-query/schemas.generated.json)
+*.generated.*
+e2e-perf/budgets/fixture-schema.json
