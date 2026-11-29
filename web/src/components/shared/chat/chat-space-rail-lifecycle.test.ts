@@ -191,15 +191,16 @@ describe('scion-chat-space-rail conversation lifecycle', () => {
       "Delete your conversation with worker-bot? It's removed for everyone in it. This can't be undone.",
       expect.objectContaining({ variant: 'danger' })
     );
-    expect(el.dms.map((d: ChatDMListEntry) => d.conversationKey)).toEqual([
-      DM_USER.conversationKey,
-    ]);
+    // Rail emits conversation-deleted and leaves parent-owned `dms` prop unmutated.
     expect(deletedEvents).toHaveLength(1);
     expect(deletedEvents[0].detail.conversationKey).toBe(DM_AGENT.conversationKey);
+    expect(el.dms).toHaveLength(2);
+    // Simulate parent updating `dms` prop after handling conversation-deleted.
+    el.dms = el.dms.filter((d: ChatDMListEntry) => d.conversationKey !== DM_AGENT.conversationKey);
+    await el.updateComplete;
 
     // Delete user-to-user DM checks peer-named copy
     apiFetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
-    await el.updateComplete;
     const remainingBtn = el.shadowRoot.querySelector('[data-dm-menu-btn]') as HTMLButtonElement;
     remainingBtn.click();
     await el.updateComplete;
@@ -331,23 +332,133 @@ describe('scion-chat-space-rail conversation lifecycle', () => {
     expect(el.shadowRoot.querySelector('[data-archived-dm-key="dm:user:u1:agent:a9"]')).toBeNull();
   });
 
-  it('updates lists on live DM/topic lifecycle events and auto-unarchives on incoming message', async () => {
+  it('updates archived lists on live DM lifecycle events without mutating dms prop and auto-unarchives on message', async () => {
     setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
     const el = await mountRail({ filter: 'unread' });
+    el.archivedDMs = [{ ...DM_AGENT, archivedAt: '2026-11-28T00:00:00Z' }];
 
     el.handleDMLifecycleEvent({
       conversationKey: DM_AGENT.conversationKey,
       conversationId: DM_AGENT.conversationId,
       action: 'deleted',
     });
-    expect(
-      el.dms.some((d: ChatDMListEntry) => d.conversationKey === DM_AGENT.conversationKey)
-    ).toBe(false);
+    expect(el.archivedDMs).toHaveLength(0);
+    // Parent-owned `dms` prop is untouched by rail
+    expect(el.dms).toHaveLength(2);
 
     // Seed archived DM and simulate incoming message auto-unarchive
     el.archivedDMs = [{ ...DM_USER, archivedAt: '2026-11-28T00:00:00Z' }];
     expect(el.isArchivedKey(DM_USER.conversationKey)).toBe(true);
     el.handleIncomingMessageAutoUnarchive(DM_USER.conversationKey);
     expect(el.isArchivedKey(DM_USER.conversationKey)).toBe(false);
+  });
+
+  it('keeps kebab buttons keyboard-operable on Enter and Space across all four row types (R1)', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const el = await mountRail({ filter: 'unread' });
+    const dmSelects: Event[] = [];
+    const threadSelects: Event[] = [];
+    el.addEventListener('dm-select', (e: Event) => dmSelects.push(e));
+    el.addEventListener('thread-select', (e: Event) => threadSelects.push(e));
+
+    const assertKebabKeydownIgnoredByRow = (btn: HTMLButtonElement): void => {
+      for (const key of ['Enter', ' ']) {
+        const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        btn.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(false);
+      }
+    };
+
+    // 1. Unread DM row kebab
+    const unreadBtn = el.shadowRoot.querySelector(
+      '.dm-item [data-dm-menu-btn]'
+    ) as HTMLButtonElement;
+    expect(unreadBtn).not.toBeNull();
+    assertKebabKeydownIgnoredByRow(unreadBtn);
+    expect(dmSelects).toHaveLength(0);
+
+    // 2. Archived DM & 3. Archived thread kebabs
+    el.archivedExpanded = true;
+    el.archivedDMs = [{ ...DM_USER, archivedAt: '2026-11-28T00:00:00Z' }];
+    el.archivedThreadsBySpace = new Map([
+      [
+        SPACE.projectId,
+        [{ ...THREAD_ACTIVE, id: 'topic-arch', name: 'old', archivedAt: '2026-11-28T00:00:00Z' }],
+      ],
+    ]);
+    await el.updateComplete;
+
+    const archDmBtn = el.shadowRoot.querySelector(
+      '[data-archived-dm-key] [data-dm-menu-btn]'
+    ) as HTMLButtonElement;
+    const archThreadBtn = el.shadowRoot.querySelector(
+      '[data-archived-thread-id] [data-thread-menu-btn]'
+    ) as HTMLButtonElement;
+    expect(archDmBtn).not.toBeNull();
+    expect(archThreadBtn).not.toBeNull();
+    assertKebabKeydownIgnoredByRow(archDmBtn);
+    assertKebabKeydownIgnoredByRow(archThreadBtn);
+    expect(dmSelects).toHaveLength(0);
+    expect(threadSelects).toHaveLength(0);
+
+    // 4. Starred DM row kebab
+    el.spaceFilter = 'starred';
+    el.starred.status = 'ready';
+    el.starred.rows = [
+      {
+        conversationKey: DM_USER.conversationKey,
+        conversationKind: 'dm',
+        conversationName: 'Alice',
+      },
+    ];
+    el.starredVersion++;
+    await el.updateComplete;
+    const starredBtn = el.shadowRoot.querySelector(
+      '[data-starred-key] [data-dm-menu-btn]'
+    ) as HTMLButtonElement;
+    expect(starredBtn).not.toBeNull();
+    assertKebabKeydownIgnoredByRow(starredBtn);
+    expect(dmSelects).toHaveLength(0);
+  });
+
+  it('emits conversation-read-state-changed on DM mark-read instead of mutating dms prop', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const el = await mountRail({ filter: 'unread' });
+    const events: CustomEvent[] = [];
+    el.addEventListener('conversation-read-state-changed', (e: Event) =>
+      events.push(e as CustomEvent)
+    );
+    apiFetchMock.mockResolvedValueOnce(new Response('{}', { status: 200 }));
+
+    const menuBtn = el.shadowRoot.querySelector('[data-dm-menu-btn]') as HTMLButtonElement;
+    menuBtn.click();
+    await el.updateComplete;
+    const markReadBtn = Array.from(
+      el.shadowRoot.querySelectorAll('.context-menu .context-menu-item')
+    ).find((n) => (n as HTMLElement).textContent?.includes('Mark as read')) as HTMLElement;
+    markReadBtn.click();
+
+    await vi.waitFor(() => {
+      expect(events).toHaveLength(1);
+    });
+    expect(events[0].detail).toEqual({
+      conversationKey: DM_AGENT.conversationKey,
+      hasUnread: false,
+    });
+    expect(el.dms[0].hasUnread).toBe(true);
+  });
+
+  it('sets archivedError when space-switch archived thread load rejects', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const el = await mountRail({ filter: 'all', selectedProjectId: 'proj-1' });
+    el.archivedExpanded = true;
+    await el.updateComplete;
+
+    apiFetchMock.mockResolvedValueOnce(new Response('boom', { status: 500 }));
+    el.selectedProjectId = 'proj-2';
+    await el.updateComplete;
+    await vi.waitFor(() => {
+      expect(el.archivedError).toBe(true);
+    });
   });
 });

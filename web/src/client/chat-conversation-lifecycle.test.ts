@@ -23,6 +23,7 @@ import {
   deleteConversation,
   dmDeleteConfirmMessage,
   LAST_THREAD_ERROR_MESSAGE,
+  lookupDMConversationMeta,
   unarchiveConversation,
 } from './chat-conversation-lifecycle.js';
 
@@ -121,6 +122,60 @@ describe('chat-conversation-lifecycle', () => {
       expect(res.ok).toBe(false);
       expect(res.errorCode).toBe('last_thread');
       expect(res.errorMessage).toBe(LAST_THREAD_ERROR_MESSAGE);
+    });
+  });
+
+  describe('lookupDMConversationMeta', () => {
+    it('returns archived entry from memory without fetching', async () => {
+      const meta = await lookupDMConversationMeta('dm:user:u1:user:u2', {
+        archivedDMs: [
+          {
+            conversationKey: 'dm:user:u1:user:u2',
+            conversationId: 'conv-arch',
+            peerId: 'u2',
+            peerKind: 'user',
+            archivedAt: '2026-11-28T00:00:00Z',
+          },
+        ],
+      });
+      expect(meta).toEqual({ conversationId: 'conv-arch', archivedAt: '2026-11-28T00:00:00Z' });
+      expect(apiFetchMock).not.toHaveBeenCalled();
+    });
+
+    it('falls back to GET /api/v1/chat/dms?archived=include when not in memory', async () => {
+      apiFetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            dms: [
+              {
+                conversationKey: 'dm:user:u1:user:u2',
+                conversationId: 'conv-remote',
+                peerId: 'u2',
+                peerKind: 'user',
+                archivedAt: '2026-11-28T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+      const meta = await lookupDMConversationMeta('dm:user:u1:user:u2', {
+        activeDMs: [],
+        archivedDMs: [],
+        archivedDMsLoaded: false,
+      });
+      expect(apiFetchMock).toHaveBeenCalledWith('/api/v1/chat/dms?archived=include');
+      expect(meta).toEqual({ conversationId: 'conv-remote', archivedAt: '2026-11-28T00:00:00Z' });
+    });
+
+    it('skips network fetch when archivedDMsLoaded is true and key is absent', async () => {
+      const meta = await lookupDMConversationMeta('dm:user:u1:user:u9', {
+        activeDMs: [],
+        archivedDMs: [],
+        archivedDMsLoaded: true,
+      });
+      expect(meta).toBeNull();
+      expect(apiFetchMock).not.toHaveBeenCalled();
     });
   });
 });

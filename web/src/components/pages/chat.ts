@@ -127,11 +127,12 @@ import '../shared/chat/chat-starred-list.js';
 import type { StarredMessageOpenDetail } from '../shared/chat/chat-starred-list.js';
 import '../shared/chat/chat-open-decisions.js';
 import type { OpenDecisionOpenDetail } from '../shared/chat/chat-open-decisions.js';
-import { decisionsEnabled } from '../../utils/feature-flags.js';
+import { conversationLifecycleEnabled, decisionsEnabled } from '../../utils/feature-flags.js';
 import { conversationSupportsStars, fetchStarDetail } from '../../client/chat-stars.js';
 import { showToast } from '../../utils/toast.js';
 import {
   CONVERSATION_DELETED_TOAST,
+  lookupDMConversationMeta,
   unarchiveConversation,
 } from '../../client/chat-conversation-lifecycle.js';
 import type {
@@ -2535,7 +2536,7 @@ export class ScionPageChat extends LitElement {
 
     const userId = this.pageData?.user?.id || '';
     if (userId) {
-      stateManager.setScope?.({
+      stateManager.setScope({
         type: 'chat',
         spaceIds: detail.spaceIds,
         userId,
@@ -2764,6 +2765,7 @@ export class ScionPageChat extends LitElement {
         dispatchPageTitle(this, known?.displayName || 'DM', 'Chat');
         if (!inherited && projectId) void this.loadV2Members(projectId);
         void this.resolveDMPeerInfo(segment);
+        void this.resolveOpenDMArchivedState(segment, this._userNavSeq);
         if (!known && peer?.peerKind === 'user') {
           void this.resolveUserPeerName(segment, peer.peerId);
         }
@@ -2817,6 +2819,7 @@ export class ScionPageChat extends LitElement {
           } else if (peerKind === 'user') {
             void this.resolveUserPeerName(dmKey, segment);
           }
+          void this.resolveOpenDMArchivedState(dmKey, this._userNavSeq);
         } else {
           // User ID not available — resolve via API
           void this.resolveDMByPeerId(segment, peerKind, '', { fromRoute: true });
@@ -3465,18 +3468,20 @@ export class ScionPageChat extends LitElement {
       | null;
 
     if (action === 'deleted') {
-      if (projectId && topicId) {
-        rail?.handleTopicLifecycleEvent?.(projectId, 'deleted', topic);
-      }
-      if (topicId && this.v2Conversation?.conversationKey === topicId) {
-        this.handleResetView();
-        showToast(CONVERSATION_DELETED_TOAST, 'warning');
+      if (conversationLifecycleEnabled()) {
+        if (projectId && topicId) {
+          rail?.handleTopicLifecycleEvent?.(projectId, 'deleted', topic);
+        }
+        if (topicId && this.v2Conversation?.conversationKey === topicId) {
+          this.handleResetView();
+          showToast(CONVERSATION_DELETED_TOAST, 'warning');
+        }
       }
       if (rail) void rail.reload?.();
       return;
     }
 
-    if (action === 'archived' || action === 'unarchived') {
+    if ((action === 'archived' || action === 'unarchived') && conversationLifecycleEnabled()) {
       if (projectId && topicId) {
         rail?.handleTopicLifecycleEvent?.(projectId, action, topic);
       }
@@ -3626,6 +3631,51 @@ export class ScionPageChat extends LitElement {
     }
   };
 
+  private handleRailDMReadStateChanged = (
+    e: CustomEvent<{ conversationKey?: string; hasUnread?: boolean }>
+  ): void => {
+    const key = e.detail?.conversationKey;
+    if (!key || typeof e.detail?.hasUnread !== 'boolean') return;
+    this._noteDMListChange();
+    this.v2DMList = this.v2DMList.map((d) =>
+      d.conversationKey === key ? { ...d, hasUnread: e.detail.hasUnread === true } : d
+    );
+  };
+
+  /**
+   * Resolve `conversationId` and `archivedAt` for an open DM when opened from
+   * a path that does not carry archive metadata (deep link, Starred rail,
+   * members sidebar, quick switcher, notification).
+   */
+  private async resolveOpenDMArchivedState(conversationKey: string, navSeq: number): Promise<void> {
+    if (!conversationLifecycleEnabled() || !conversationKey) return;
+    const rail = this.shadowRoot?.querySelector('scion-chat-space-rail') as
+      | import('../shared/chat/chat-space-rail.js').ScionChatSpaceRail
+      | null;
+    const archivedDMs =
+      typeof rail?.getArchivedDMs === 'function' ? rail.getArchivedDMs() : undefined;
+    const archivedDMsLoaded =
+      typeof rail?.hasLoadedArchivedDMs === 'function' ? rail.hasLoadedArchivedDMs() : false;
+    const meta = await lookupDMConversationMeta(conversationKey, {
+      activeDMs: this.v2DMList,
+      ...(archivedDMs ? { archivedDMs } : {}),
+      archivedDMsLoaded,
+    });
+    if (!meta) return;
+    if (this._userNavSeq !== navSeq || this.v2Conversation?.conversationKey !== conversationKey) {
+      return;
+    }
+    const conv = this.v2Conversation;
+    const nextConvId = meta.conversationId || conv.conversationId;
+    const nextArchivedAt = meta.archivedAt;
+    if (nextConvId === conv.conversationId && nextArchivedAt === conv.archivedAt) return;
+    const next: V2ConversationState = { ...conv };
+    if (nextConvId) next.conversationId = nextConvId;
+    if (nextArchivedAt) next.archivedAt = nextArchivedAt;
+    else delete next.archivedAt;
+    this.v2Conversation = next;
+  }
+
   private handleBannerUnarchive = async (): Promise<void> => {
     const conv = this.v2Conversation;
     if (!conv || !conv.archivedAt || this.unarchivingConversation) return;
@@ -3644,17 +3694,20 @@ export class ScionPageChat extends LitElement {
         // handled below
       }
     } else if (!convId && conv.isDM) {
-      try {
-        const res = await apiFetch('/api/v1/chat/dms?archived=include');
-        if (res.ok) {
-          const body = (await res.json()) as { dms?: ChatDMListEntry[] };
-          convId = (body.dms ?? []).find(
-            (d) => d.conversationKey === conv.conversationKey
-          )?.conversationId;
-        }
-      } catch {
-        // handled below
-      }
+      const rail = this.shadowRoot?.querySelector('scion-chat-space-rail') as
+        | import('../shared/chat/chat-space-rail.js').ScionChatSpaceRail
+        | null;
+      const archivedDMs =
+        typeof rail?.getArchivedDMs === 'function' ? rail.getArchivedDMs() : undefined;
+      const archivedDMsLoaded =
+        typeof rail?.hasLoadedArchivedDMs === 'function' ? rail.hasLoadedArchivedDMs() : false;
+      const meta = await lookupDMConversationMeta(conv.conversationKey, {
+        activeDMs: this.v2DMList,
+        ...(archivedDMs ? { archivedDMs } : {}),
+        archivedDMsLoaded,
+        requireConversationId: true,
+      });
+      convId = meta?.conversationId;
     }
     if (!convId) {
       showToast('Could not unarchive conversation.', 'danger');
@@ -4165,6 +4218,7 @@ export class ScionPageChat extends LitElement {
           this.mobilePanel = opts?.fromRoute ? this.takeRouteOpenPanel('center') : 'center';
           pushIfOpenedByUser(dm.conversationKey);
           dispatchPageTitle(this, peerName, 'Chat');
+          void this.resolveOpenDMArchivedState(dm.conversationKey, this._userNavSeq);
           return;
         }
       }
@@ -5065,6 +5119,7 @@ export class ScionPageChat extends LitElement {
     );
     this.centerMessageFilter = filter;
     dispatchPageTitle(this, detail.displayName, 'Chat');
+    void this.resolveOpenDMArchivedState(detail.conversationKey, this._userNavSeq);
   }
 
   /** Handle member click from the members sidebar to open a DM. */
@@ -5389,6 +5444,9 @@ export class ScionPageChat extends LitElement {
       this.pushDMPath(dmKey);
 
       dispatchPageTitle(this, displayName, 'Chat');
+      if (!meta?.archivedAt) {
+        void this.resolveOpenDMArchivedState(dmKey, this._userNavSeq);
+      }
       return;
     }
 
@@ -7277,6 +7335,7 @@ export class ScionPageChat extends LitElement {
           @conversation-deleted=${this.handleRailConversationDeleted}
           @conversation-archived=${this.handleRailConversationArchived}
           @conversation-unarchived=${this.handleRailConversationUnarchived}
+          @conversation-read-state-changed=${this.handleRailDMReadStateChanged}
         ></scion-chat-space-rail>
       `;
     }

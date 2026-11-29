@@ -17,6 +17,7 @@
 // @vitest-environment happy-dom
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { apiFetch } from '../../client/api.js';
 import {
   CONVERSATION_LIFECYCLE_FLAG,
   resetServerFlagStateForTests,
@@ -43,6 +44,7 @@ vi.mock('../../utils/toast.js', () => ({
   showToast: vi.fn(),
 }));
 
+const apiFetchMock = vi.mocked(apiFetch);
 const showToastMock = vi.mocked(showToast);
 
 describe('chat archived banner and live lifecycle events', () => {
@@ -204,5 +206,144 @@ describe('chat archived banner and live lifecycle events', () => {
       })
     );
     expect(page.v2Conversation.archivedAt).toBeUndefined();
+  });
+
+  it('does not reset view or toast on topic deleted SSE when flag is off (R3)', () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, false);
+    const page = document.createElement('scion-page-chat') as any;
+    page.v2Conversation = {
+      conversationKey: 'topic-9',
+      conversationId: 'conv-topic-9',
+      projectId: 'proj-1',
+      projectSlug: 'alpha',
+      threadName: 'release',
+      defaultAgent: '',
+      isDM: false,
+      peerName: '',
+      peerId: '',
+      peerKind: 'user',
+    };
+    const resetSpy = vi.spyOn(page, 'handleResetView');
+
+    page.handleChatTopic(
+      new CustomEvent('chat-topic-updated', {
+        detail: {
+          data: {
+            projectId: 'proj-1',
+            action: 'deleted',
+            topic: { id: 'topic-9', projectId: 'proj-1', name: 'release' },
+          },
+        },
+      })
+    );
+
+    expect(resetSpy).not.toHaveBeenCalled();
+    expect(showToastMock).not.toHaveBeenCalled();
+    expect(page.v2Conversation?.conversationKey).toBe('topic-9');
+  });
+
+  it('resolves archivedAt on deep-link and starred DM opens even before Archived list loads (R2)', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const dmKey = 'dm:user:u1:user:u2';
+    apiFetchMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/chat/dms?archived=include') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              dms: [
+                {
+                  conversationKey: dmKey,
+                  conversationId: 'conv-dm-arch',
+                  peerId: 'u2',
+                  peerKind: 'user',
+                  peerName: 'Alice',
+                  archivedAt: '2026-11-28T12:00:00Z',
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const page = document.createElement('scion-page-chat') as any;
+    page.pageData = { user: { id: 'u1', email: 'u1@example.com', name: 'Me' } };
+    page.v2DMList = [];
+
+    // 1. Deep-link route path
+    window.history.replaceState({}, '', `/chat/dm/${encodeURIComponent(dmKey)}`);
+    page.parseV2Route();
+    await vi.waitFor(() => {
+      expect(page.v2Conversation?.archivedAt).toBe('2026-11-28T12:00:00Z');
+      expect(page.v2Conversation?.conversationId).toBe('conv-dm-arch');
+    });
+
+    // 2. Starred DM open path
+    page.v2Conversation = null;
+    page.openStarredDM(
+      {
+        conversationKey: dmKey,
+        peerId: 'u2',
+        peerKind: 'user',
+        displayName: 'Alice',
+        messageFilter: 'starred',
+      },
+      'starred'
+    );
+    await vi.waitFor(() => {
+      expect(page.v2Conversation?.archivedAt).toBe('2026-11-28T12:00:00Z');
+    });
+
+    // 3. Stale lookup after navigating away is ignored
+    let resolveDelayed!: (r: Response) => void;
+    apiFetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (resolveDelayed = r)));
+    page.openDM('u2', 'user', 'Alice');
+    // Immediately navigate away before the lookup settles
+    page._userNavSeq++;
+    page.v2Conversation = {
+      conversationKey: 'dm:user:u1:user:u3',
+      projectId: '',
+      projectSlug: '',
+      threadName: '',
+      defaultAgent: '',
+      isDM: true,
+      peerName: 'Bob',
+      peerId: 'u3',
+      peerKind: 'user',
+    };
+    resolveDelayed(
+      new Response(
+        JSON.stringify({
+          dms: [
+            {
+              conversationKey: dmKey,
+              conversationId: 'conv-dm-arch',
+              archivedAt: '2026-11-28T12:00:00Z',
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(page.v2Conversation?.conversationKey).toBe('dm:user:u1:user:u3');
+    expect(page.v2Conversation?.archivedAt).toBeUndefined();
+  });
+
+  it('updates v2DMList immutably on conversation-read-state-changed from rail', () => {
+    const page = document.createElement('scion-page-chat') as any;
+    const orig = [
+      { conversationKey: 'dm:user:u1:agent:a1', peerId: 'a1', peerKind: 'agent', hasUnread: true },
+    ];
+    page.v2DMList = orig;
+    page.handleRailDMReadStateChanged(
+      new CustomEvent('conversation-read-state-changed', {
+        detail: { conversationKey: 'dm:user:u1:agent:a1', hasUnread: false },
+      })
+    );
+    expect(page.v2DMList[0].hasUnread).toBe(false);
+    expect(page.v2DMList).not.toBe(orig);
   });
 });

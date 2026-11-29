@@ -20,11 +20,71 @@
  */
 
 import { apiFetch, parseApiError } from './api.js';
+import type { ChatDMListEntry } from './chat-unread-dms.js';
 
 export const LAST_THREAD_ERROR_MESSAGE = 'A project needs at least one active thread.';
 export const CONVERSATION_DELETED_TOAST = 'This conversation was deleted.';
 export const ARCHIVED_BANNER_TEXT =
   'This conversation is archived. Sending a message will unarchive it.';
+
+export interface DMConversationMeta {
+  conversationId?: string;
+  archivedAt?: string;
+}
+
+export interface LookupDMMetaOptions {
+  /** Active DMs already held in memory (from `/api/v1/chat/dms`). */
+  activeDMs?: readonly ChatDMListEntry[];
+  /** Archived DMs already held in memory (from `/api/v1/chat/dms?archived=only`). */
+  archivedDMs?: readonly ChatDMListEntry[];
+  /** Whether `archivedDMs` has been loaded from the server at least once. */
+  archivedDMsLoaded?: boolean;
+  /**
+   * When true, a match in `activeDMs` without `conversationId` still triggers
+   * a server lookup so callers that need a UUID (archive/unarchive/delete) can
+   * resolve it.
+   */
+  requireConversationId?: boolean;
+}
+
+function metaFromEntry(entry: ChatDMListEntry): DMConversationMeta {
+  const meta: DMConversationMeta = {};
+  if (entry.conversationId) meta.conversationId = entry.conversationId;
+  if (entry.archivedAt) meta.archivedAt = entry.archivedAt;
+  return meta;
+}
+
+/**
+ * Resolve a DM's `conversationId` and `archivedAt` from in-memory active /
+ * archived lists first, falling back to a single `GET /api/v1/chat/dms?archived=include`
+ * lookup when not found locally.
+ */
+export async function lookupDMConversationMeta(
+  conversationKey: string,
+  opts: LookupDMMetaOptions = {}
+): Promise<DMConversationMeta | null> {
+  if (!conversationKey) return null;
+  const archivedMatch = opts.archivedDMs?.find((d) => d.conversationKey === conversationKey);
+  if (archivedMatch && (!opts.requireConversationId || archivedMatch.conversationId)) {
+    return metaFromEntry(archivedMatch);
+  }
+  const activeMatch = opts.activeDMs?.find((d) => d.conversationKey === conversationKey);
+  if (activeMatch && (!opts.requireConversationId || activeMatch.conversationId)) {
+    return metaFromEntry(activeMatch);
+  }
+  if (opts.archivedDMsLoaded && !opts.requireConversationId) {
+    return null;
+  }
+  try {
+    const res = await apiFetch('/api/v1/chat/dms?archived=include');
+    if (!res.ok) return null;
+    const body = (await res.json()) as { dms?: ChatDMListEntry[] };
+    const match = (body.dms ?? []).find((d) => d.conversationKey === conversationKey);
+    return match ? metaFromEntry(match) : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface LifecycleResult {
   ok: boolean;

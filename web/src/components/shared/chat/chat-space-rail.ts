@@ -50,6 +50,7 @@ import {
   dmDeleteConfirmMessage,
   isLastThreadError,
   LAST_THREAD_ERROR_MESSAGE,
+  lookupDMConversationMeta,
   unarchiveConversation,
 } from '../../../client/chat-conversation-lifecycle.js';
 import {
@@ -1709,7 +1710,9 @@ export class ScionChatSpaceRail extends LitElement {
         conversationLifecycleEnabled() &&
         !this._archivedThreadsLoadedSpaces.has(this.selectedProjectId)
       ) {
-        void this.loadArchivedThreadsForSpace(this.selectedProjectId);
+        void this.loadArchivedThreadsForSpace(this.selectedProjectId).catch(() => {
+          this.archivedError = true;
+        });
       }
     }
     if (changedProperties.has('selectedKey')) {
@@ -4585,8 +4588,12 @@ export class ScionChatSpaceRail extends LitElement {
         }
       );
       if (!res.ok) return;
-      this.dms = this.dms.map((d) =>
-        d.conversationKey === dm.conversationKey ? { ...d, hasUnread: false } : d
+      this.dispatchEvent(
+        new CustomEvent('conversation-read-state-changed', {
+          detail: { conversationKey: dm.conversationKey, hasUnread: false },
+          bubbles: true,
+          composed: true,
+        })
       );
       chatUnread.scheduleRefresh();
     } catch {
@@ -4603,8 +4610,12 @@ export class ScionChatSpaceRail extends LitElement {
         { method: 'POST' }
       );
       if (!res.ok) return;
-      this.dms = this.dms.map((d) =>
-        d.conversationKey === dm.conversationKey ? { ...d, hasUnread: true } : d
+      this.dispatchEvent(
+        new CustomEvent('conversation-read-state-changed', {
+          detail: { conversationKey: dm.conversationKey, hasUnread: true },
+          bubbles: true,
+          composed: true,
+        })
       );
       chatUnread.scheduleRefresh();
       this.dispatchEvent(
@@ -4621,19 +4632,13 @@ export class ScionChatSpaceRail extends LitElement {
 
   private async resolveDMConversationId(dm: ChatRailDM): Promise<string | null> {
     if (dm.conversationId) return dm.conversationId;
-    const known =
-      this.dms.find((d) => d.conversationKey === dm.conversationKey) ??
-      this.archivedDMs.find((d) => d.conversationKey === dm.conversationKey);
-    if (known?.conversationId) return known.conversationId;
-    try {
-      const res = await apiFetch('/api/v1/chat/dms?archived=include');
-      if (!res.ok) return null;
-      const body = (await res.json()) as { dms?: ChatDMListEntry[] };
-      const match = (body.dms ?? []).find((d) => d.conversationKey === dm.conversationKey);
-      return match?.conversationId || null;
-    } catch {
-      return null;
-    }
+    const meta = await lookupDMConversationMeta(dm.conversationKey, {
+      activeDMs: this.dms,
+      archivedDMs: this.archivedDMs,
+      archivedDMsLoaded: this._archivedDMsLoaded,
+      requireConversationId: true,
+    });
+    return meta?.conversationId ?? null;
   }
 
   private async handleArchiveDM(dm: ChatRailDM): Promise<void> {
@@ -4651,7 +4656,6 @@ export class ScionChatSpaceRail extends LitElement {
       }
       const archivedAt = result.archivedAt || new Date().toISOString();
       const entry = this.dms.find((d) => d.conversationKey === dm.conversationKey);
-      this.dms = this.dms.filter((d) => d.conversationKey !== dm.conversationKey);
       if (this._archivedDMsLoaded) {
         const archivedEntry: ChatDMListEntry = entry
           ? { ...entry, conversationId: convId, archivedAt }
@@ -4724,7 +4728,6 @@ export class ScionChatSpaceRail extends LitElement {
         showToast(result.errorMessage || 'Failed to delete conversation', 'danger');
         return;
       }
-      this.dms = this.dms.filter((d) => d.conversationKey !== dm.conversationKey);
       this.archivedDMs = this.archivedDMs.filter((d) => d.conversationKey !== dm.conversationKey);
       chatUnread.scheduleRefresh();
       if (this.spaceFilter === 'starred') void this.starred.refresh();
@@ -4799,7 +4802,17 @@ export class ScionChatSpaceRail extends LitElement {
     this._archivedThreadsLoadedSpaces.add(projectId);
   }
 
-  /** Apply a `chat.dm.lifecycle` SSE event to active and archived DM lists. */
+  /** Read-only view of loaded archived DMs for parent conversation metadata lookup. */
+  getArchivedDMs(): readonly ChatDMListEntry[] {
+    return this.archivedDMs;
+  }
+
+  /** Whether archived DMs have been loaded at least once. */
+  hasLoadedArchivedDMs(): boolean {
+    return this._archivedDMsLoaded;
+  }
+
+  /** Apply a `chat.dm.lifecycle` SSE event to archived DM state (parent owns active `dms`). */
   handleDMLifecycleEvent(ev: {
     conversationKey: string;
     conversationId?: string;
@@ -4808,11 +4821,9 @@ export class ScionChatSpaceRail extends LitElement {
     const key = ev.conversationKey;
     if (!key) return;
     if (ev.action === 'deleted') {
-      this.dms = this.dms.filter((d) => d.conversationKey !== key);
       this.archivedDMs = this.archivedDMs.filter((d) => d.conversationKey !== key);
       if (this.spaceFilter === 'starred') void this.starred.refresh();
     } else if (ev.action === 'archived') {
-      this.dms = this.dms.filter((d) => d.conversationKey !== key);
       if (this.archivedExpanded || this._archivedDMsLoaded) {
         void this.loadArchivedDMs().catch(() => {});
       }
@@ -5825,6 +5836,7 @@ export class ScionChatSpaceRail extends LitElement {
       data-dm-key=${row.conversationKey}
       @click=${() => this.handleStarredDMClick(row)}
       @keydown=${(e: KeyboardEvent) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key !== 'Enter' && e.key !== ' ') return;
         e.preventDefault();
         this.handleStarredDMClick(row);
@@ -5973,6 +5985,7 @@ export class ScionChatSpaceRail extends LitElement {
                                         data-archived-thread-id=${thread.id}
                                         @click=${() => this.handleThreadClick(thread, spaceId)}
                                         @keydown=${(e: KeyboardEvent) => {
+                                          if (e.target !== e.currentTarget) return;
                                           if (e.key !== 'Enter' && e.key !== ' ') return;
                                           e.preventDefault();
                                           this.handleThreadClick(thread, spaceId);
@@ -6055,6 +6068,7 @@ export class ScionChatSpaceRail extends LitElement {
 
   /** Enter or Space on a focused DM row opens it, as a click does. */
   private handleDMKeydown(e: KeyboardEvent, dm: ChatRailDM): void {
+    if (e.target !== e.currentTarget) return;
     if (e.key !== 'Enter' && e.key !== ' ') return;
     e.preventDefault();
     this.handleDMClick(dm);

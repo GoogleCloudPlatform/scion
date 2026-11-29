@@ -30,6 +30,7 @@ export const stateManager = Object.assign(new EventTarget(), {
   scopeGeneration: 0,
   beginSeedEpoch: (): symbol => Symbol('seed-epoch'),
   endSeedEpoch: (): void => {},
+  setScope: (): void => {},
   // No agents are held: lookups by id find nothing.
   getAgent: (_id: string): undefined => undefined,
 });
