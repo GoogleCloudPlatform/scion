@@ -358,3 +358,19 @@ func TestEvaluateChain_InEngineBudgetExhaustion(t *testing.T) {
 		assert.Contains(t, string(raw), `"source":"legacy_mapped"`)
 	})
 }
+
+// TestBuildLegacyJudgmentEnricherMap_JSONShapedOnly verifies SEC-S2-L1 / #9798:
+// reserved legacy judgment enricher additions are strictly JSON-shaped
+// (maps/primitives only; no structs, no []byte, no non-UTC time values) and
+// judgment_scores is always empty (L19).
+func TestBuildLegacyJudgmentEnricherMap_JSONShapedOnly(t *testing.T) {
+	legacyMap := messagepolicy.BuildLegacyJudgmentEnricherMap(messagepolicy.Judgments{
+		Flags:  map[string]bool{"is_urgent": true},
+		Labels: map[string]string{"severity": "high"},
+		Scores: map[string]float64{"ignored": 0.9},
+	})
+	assertJSONShaped(t, legacyMap)
+	legacyRaw, err := json.Marshal(legacyMap)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"judgment_flags":{"is_urgent":true},"judgment_labels":{"severity":"high"},"judgment_scores":{}}`, string(legacyRaw))
+}

@@ -553,18 +553,6 @@ func TestBuildChainEnricherMap_JSONShapedOnly(t *testing.T) {
 	raw, err := json.Marshal(m)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"tone":{"flags":{"is_urgent":true},"labels":{"severity":"high"},"scores":{}}}`, string(raw))
-
-	// P2: reserved legacy judgment enricher map must also be strictly JSON-shaped
-	// (no structs, no []byte, no non-UTC time.Time values; L19 scores always empty).
-	legacyMap := messagepolicy.BuildLegacyJudgmentEnricherMap(messagepolicy.Judgments{
-		Flags:  map[string]bool{"is_urgent": true},
-		Labels: map[string]string{"severity": "high"},
-		Scores: map[string]float64{"ignored": 0.9},
-	})
-	assertJSONShaped(t, legacyMap)
-	legacyRaw, err := json.Marshal(legacyMap)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"judgment_flags":{"is_urgent":true},"judgment_labels":{"severity":"high"},"judgment_scores":{}}`, string(legacyRaw))
 }
 
 type fakeJudgmentView struct {
