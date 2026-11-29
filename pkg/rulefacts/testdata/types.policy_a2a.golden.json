@@ -1,0 +1,149 @@
+[
+  {
+    "name": "policy_a2a.Conversation",
+    "fields": {
+      "agent_count": "int",
+      "agent_participant_ids": "list(string)",
+      "id": "string",
+      "kind": "string",
+      "project_id": "string",
+      "ref": "string",
+      "surface": "string",
+      "thread_id": "string",
+      "user_count": "int",
+      "user_participant_ids": "list(string)"
+    }
+  },
+  {
+    "name": "policy_a2a.Delivery",
+    "fields": {
+      "copy": "bool",
+      "cross_project": "bool",
+      "delegated": "bool",
+      "surface": "string",
+      "via": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.End",
+    "fields": {
+      "attributes": "object(policy_a2a.EndAttributes)",
+      "created_by": "object(policy_a2a.PrincipalRef)",
+      "id": "string",
+      "kind": "string",
+      "project_id": "string",
+      "root_user_id": "string",
+      "slug": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.EndAttributes",
+    "fields": {
+      "labels": "map(string, string)",
+      "name": "string",
+      "template": "string",
+      "template_id": "string",
+      "template_lookup": "string",
+      "template_version": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.Event",
+    "fields": {
+      "event_id": "string",
+      "event_type": "string",
+      "external": "object(policy_a2a.EventExternal)",
+      "fire_id": "string",
+      "reason": "string",
+      "schedule": "object(policy_a2a.EventSchedule)",
+      "source": "object(policy_a2a.EventSource)",
+      "status": "string",
+      "subject": "string",
+      "templated_vars": "list(string)",
+      "trigger": "object(policy_a2a.EventTrigger)",
+      "type": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.EventExternal",
+    "fields": {
+      "bytes": "int",
+      "present": "bool",
+      "truncated": "bool",
+      "verified": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.EventSchedule",
+    "fields": {
+      "event_id": "string",
+      "fire_at": "timestamp",
+      "id": "string",
+      "name": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.EventSource",
+    "fields": {
+      "id": "string",
+      "kind": "string",
+      "name": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.EventTrigger",
+    "fields": {
+      "id": "string",
+      "name": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.Interaction",
+    "fields": {
+      "count": "int",
+      "kind": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.Mentions",
+    "fields": {
+      "agent_count": "int",
+      "agent_ids": "list(string)",
+      "user_count": "int",
+      "user_ids": "list(string)"
+    }
+  },
+  {
+    "name": "policy_a2a.Message",
+    "fields": {
+      "artifact_count": "int",
+      "attachment_count": "int",
+      "body": "string",
+      "body_source": "string",
+      "body_truncated": "bool",
+      "bytes": "int",
+      "event": "object(policy_a2a.Event)",
+      "has_choices": "bool",
+      "intent": "string",
+      "interaction": "object(policy_a2a.Interaction)",
+      "kind": "string",
+      "origin": "string",
+      "system": "object(policy_a2a.SystemInfo)",
+      "type": "string",
+      "urgent": "bool"
+    }
+  },
+  {
+    "name": "policy_a2a.PrincipalRef",
+    "fields": {
+      "id": "string",
+      "kind": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.SystemInfo",
+    "fields": {
+      "category": "string"
+    }
+  }
+]

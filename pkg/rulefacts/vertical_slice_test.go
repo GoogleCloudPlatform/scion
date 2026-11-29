@@ -139,10 +139,11 @@ func TestVerticalSlice_EventKind(t *testing.T) {
 	assert.Equal(t, messaging.ExternalVerifiedGitHubV1, facts.Message.Event.External.Verified)
 	assert.Equal(t, int64(len(`{"sha":"abc123"}`)), facts.Message.Event.External.Bytes)
 
-	// 1. Project(policy_a2a) + compile/eval via Declarations(policy_a2a, NamingPolicy).
+	// 1. ProjectObjects(policy_a2a) + compile/eval via TypeSet + Declarations(policy_a2a, NamingPolicy).
 	a2aEnv := celengine.Environment{
 		Name:       "test_policy_a2a",
 		Version:    1,
+		Types:      rulefacts.TypeSet(rulefacts.ScopePolicyA2A),
 		Variables:  rulefacts.Declarations(rulefacts.ScopePolicyA2A, rulefacts.NamingPolicy),
 		Extensions: []celengine.Extension{celengine.ExtensionStrings},
 		Macros:     celengine.MacrosStandard,
@@ -150,13 +151,13 @@ func TestVerticalSlice_EventKind(t *testing.T) {
 	a2aEng, err := celengine.New(a2aEnv, celengine.DefaultLimits(), celengine.DefaultCacheConfig())
 	require.NoError(t, err)
 
-	a2aAct := rulefacts.Project(facts, rulefacts.ScopePolicyA2A)
+	a2aAct := rulefacts.ProjectObjects(facts, rulefacts.ScopePolicyA2A)
 	prog, err := a2aEng.Compile(
-		`message.kind == "event" && message.origin == "trigger" && has(message.event.trigger) && message.event.event_type == "webhook.deploy.finished" && message.event.external.verified == "github-v1" && !has(message.id) && !has(message.created_at) && recipient.attributes.template == "developer"`,
+		`message.kind == "event" && message.origin == "trigger" && has(message.event.trigger) && message.event.event_type == "webhook.deploy.finished" && message.event.external.verified == "github-v1" && recipient.attributes.template == "developer"`,
 		celengine.Kind{Name: "filter", Result: celengine.Bool()},
 	)
 	require.NoError(t, err)
-	res, _, err := prog.Eval(context.Background(), a2aAct.Map())
+	res, _, err := prog.Eval(context.Background(), a2aAct)
 	require.NoError(t, err)
 	matched, err := res.Bool()
 	require.NoError(t, err)

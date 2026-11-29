@@ -268,71 +268,71 @@
     "policy_a2a": [
       {
         "name": "message",
-        "type": "map(string, dyn)"
+        "type": "object(policy_a2a.Message)"
       },
       {
         "name": "sender",
-        "type": "map(string, dyn)"
+        "type": "object(policy_a2a.End)"
       },
       {
         "name": "recipient",
-        "type": "map(string, dyn)"
+        "type": "object(policy_a2a.End)"
       },
       {
         "name": "conversation",
-        "type": "map(string, dyn)"
+        "type": "object(policy_a2a.Conversation)"
       },
       {
         "name": "mentions",
-        "type": "map(string, dyn)"
+        "type": "object(policy_a2a.Mentions)"
       },
       {
         "name": "delivery",
-        "type": "map(string, dyn)"
+        "type": "object(policy_a2a.Delivery)"
       }
     ],
     "policy_in": [
       {
         "name": "message",
-        "type": "map(string, dyn)"
+        "type": "object(policy_in.Message)"
       },
       {
         "name": "recipient",
-        "type": "map(string, dyn)"
+        "type": "object(policy_in.End)"
       },
       {
         "name": "conversation",
-        "type": "map(string, dyn)"
+        "type": "object(policy_in.Conversation)"
       },
       {
         "name": "mentions",
-        "type": "map(string, dyn)"
+        "type": "object(policy_in.Mentions)"
       },
       {
         "name": "delivery",
-        "type": "map(string, dyn)"
+        "type": "object(policy_in.Delivery)"
       }
     ],
     "policy_out": [
       {
         "name": "message",
-        "type": "map(string, dyn)"
+        "type": "object(policy_out.Message)"
       },
       {
         "name": "sender",
-        "type": "map(string, dyn)"
+        "type": "object(policy_out.End)"
       },
       {
         "name": "conversation",
-        "type": "map(string, dyn)"
+        "type": "object(policy_out.Conversation)"
       },
       {
         "name": "mentions",
-        "type": "map(string, dyn)"
+        "type": "object(policy_out.Mentions)"
       },
       {
         "name": "delivery",
-        "type": "map(string, dyn)"
+        "type": "object(policy_out.Delivery)"
       }
     ],
     "trigger_chat": [

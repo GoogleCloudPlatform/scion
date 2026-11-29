@@ -35,11 +35,14 @@ const (
 )
 
 // Declarations returns the CEL top-level variable declarations for the given
-// scope and consumer naming convention, derived directly from Schema (v1 §4.1).
+// scope and consumer naming convention, derived directly from Schema (v1 §4.1,
+// R3 design §3.1).
 //
-// In R1, structured objects are declared as map(string, dyn) and paired with
-// Schema.ValidatePath for authoring-time path checking; R3 upgrades them to
-// declared object types from the same Schema (v1 §4.2).
+// For canonical scopes under NamingPolicy, structured objects are declared as
+// per-scope declared object types ("<scope>.<Object>") matching TypeSet(scope).
+// NamingTrigger keeps `event` as map(string, dyn) (carrying typed object values
+// for message/actor/target alongside open maps). NamingLegacyPolicyV1 stays
+// frozen as map/scalar types.
 //
 // Consumer-owned variables (such as chain.*, judgment_flags/labels/scores, or
 // trigger.*) are not part of this contract and are appended by each consumer.
@@ -73,7 +76,11 @@ func Declarations(scope Scope, outer Naming) []celengine.Variable {
 		}
 
 	case NamingPolicy:
-		// Derive top-level roots strictly from Schema visibility for scope.
+		if scope == ScopeLegacyPolicyV1 {
+			return nil
+		}
+		// Derive top-level roots strictly from Schema visibility for scope,
+		// emitting per-scope declared object types matching TypeSet(scope).
 		rootOrder := []string{"message", "sender", "recipient", "conversation", "mentions", "delivery"}
 		vars := make([]celengine.Variable, 0, len(rootOrder))
 		for _, root := range rootOrder {
@@ -83,7 +90,7 @@ func Declarations(scope Scope, outer Naming) []celengine.Variable {
 			}
 			vars = append(vars, celengine.Variable{
 				Name: root,
-				Type: f.Type.ToCELType(),
+				Type: f.Type.toScopedCELType(scope),
 			})
 		}
 		return vars

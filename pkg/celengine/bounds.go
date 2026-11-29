@@ -1553,6 +1553,11 @@ func isContainerVal(v ref.Val) bool {
 	}
 }
 
+// checkContainerWalkBound charges container-walk cost for equality and membership
+// checks. Declared object values (*celObjectVal) are charged as containers during
+// equality and membership walks: each present, non-nil declared field charges one
+// element, its field-name bytes, and the recursive walk of its adapted value
+// (undeclared and absent fields are skipped).
 func checkContainerWalkBound(v ref.Val, b *formatBudget, depth int) {
 	if depth > MaxContainerDepth {
 		abortOutputLimit()
@@ -1564,23 +1569,18 @@ func checkContainerWalkBound(v ref.Val, b *formatBudget, depth int) {
 	case types.Bytes:
 		b.chargeBytes(int64(len(c)))
 	case *celObjectVal:
-		if c.declared != nil {
-			for _, fn := range c.declared.fieldNames {
-				raw, present := c.obj.ObjectField(fn)
-				if !present || isAbsentRawValue(raw) {
-					continue
-				}
-				b.chargeElems(1)
-				b.chargeBytes(int64(len(fn)))
-				checkContainerWalkBound(c.adapter.NativeToValue(raw), b, depth+1)
+		if c.declared == nil {
+			// Undeclared object types fail closed (expose no fields).
+			return
+		}
+		for _, fn := range c.declared.fieldNames {
+			raw, present := c.obj.ObjectField(fn)
+			if !present || isAbsentRawValue(raw) {
+				continue
 			}
-		} else {
-			fields := c.visibleFields()
-			b.chargeElems(int64(len(fields)))
-			for k := range fields {
-				b.chargeBytes(int64(len(k)))
-				checkContainerWalkBound(c.Get(types.String(k)), b, depth+1)
-			}
+			b.chargeElems(1)
+			b.chargeBytes(int64(len(fn)))
+			checkContainerWalkBound(c.adapter.NativeToValue(raw), b, depth+1)
 		}
 	case traits.Lister:
 		szVal, ok := c.Size().(types.Int)

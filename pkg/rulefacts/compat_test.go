@@ -431,6 +431,7 @@ func TestPolicyMirror_LegacyV1AndSyntheticChainShapeSmoke(t *testing.T) {
 	v2Eng, err := celengine.New(celengine.Environment{
 		Name:       "message_policy_compat_chain_v2",
 		Version:    2,
+		Types:      rulefacts.TypeSet(rulefacts.ScopePolicyA2A),
 		Variables:  v2Vars,
 		Extensions: []celengine.Extension{celengine.ExtensionStrings},
 		Macros:     celengine.MacrosStandard,
@@ -459,7 +460,7 @@ func TestPolicyMirror_LegacyV1AndSyntheticChainShapeSmoke(t *testing.T) {
 		},
 	}
 
-	v2Act := rulefacts.Project(rfFacts, rulefacts.ScopePolicyA2A).Map()
+	v2Act := rulefacts.ProjectObjects(rfFacts, rulefacts.ScopePolicyA2A)
 	v2Act["chain"] = map[string]any{
 		"step":  int64(1),
 		"flags": map[string]bool{"asks_choice": true},
