@@ -395,6 +395,7 @@ var ceilingOptionalRoleScopes = map[AgentTokenScope]bool{
 	ScopeProjectArtifactWrite:         true,
 	ScopeProjectArtifactRequestReview: true,
 	ScopeProjectSkillWrite:            true,
+	ScopeSystemOneEvaluate:            true,
 }
 
 // roleFitsCeiling reports whether every scope of role, other than the

@@ -660,6 +660,13 @@ const WelcomeProject = "hub.welcome_project"
 // design names it "hub.system-one"; NamePattern allows no hyphen.
 const SystemOne = "hub.system_one"
 
+// SystemOneEvaluate gates standalone System One evaluation
+// (POST /api/v1/projects/{id}/system-one/evaluations and
+// scion system-one evaluate; ptone/scion#10138). Default off; requires
+// hub.system_one to be enabled as well. While either flag is off, the
+// standalone evaluation route answers 404.
+const SystemOneEvaluate = "hub.system_one_evaluate"
+
 // GitHubTriggers gates routing GitHub App webhook deliveries into the trigger
 // system, GitHub trigger presets, App readiness reporting, and repository
 // primary-project routing (ptone/scion#836). Requires hub.triggers to be
@@ -1517,6 +1524,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#8044",
 		Owner:       "system-one",
 		ReviewBy:    "2027-02-15",
+	},
+	{
+		Name:        SystemOneEvaluate,
+		Title:       "Standalone System One evaluation",
+		Description: "Enables project-scoped standalone System One evaluations (POST /api/v1/projects/{id}/system-one/evaluations and scion system-one evaluate) for opted-in projects using hub-credentialed instances. Default off; requires hub.system_one to be enabled as well. While either flag is off, the standalone evaluation route answers 404.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10138",
+		Owner:       "system-one",
+		ReviewBy:    "2027-05-31",
 	},
 	{
 		Name:        GitHubTriggers,

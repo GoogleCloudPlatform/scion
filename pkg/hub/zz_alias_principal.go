@@ -83,6 +83,7 @@ const (
 	ScopeProjectSecretRead            = principal.ScopeProjectSecretRead
 	ScopeProjectSkillWrite            = principal.ScopeProjectSkillWrite
 	ScopeProjectTemplateWrite         = principal.ScopeProjectTemplateWrite
+	ScopeSystemOneEvaluate            = principal.ScopeSystemOneEvaluate
 	uatMaxLabelCount                  = principal.UatMaxLabelCount
 	uatMaxLabelKeyBytes               = principal.UatMaxLabelKeyBytes
 	uatMaxLabelValueBytes             = principal.UatMaxLabelValueBytes

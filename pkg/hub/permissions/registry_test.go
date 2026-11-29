@@ -150,6 +150,8 @@ var expectedSelectorRegistry = map[string][]string{
 
 	// Project System One instance allowlist (owner/admin rule applies on top).
 	"project:manage_system_one_instances": {"project.manage_system_one_instances"},
+	// Standalone System One evaluation (ptone/scion#10138).
+	"system_one:evaluate": {"system_one.evaluate"},
 
 	// Project Track 2 trajectory read (owner/admin rule applies on top).
 	"project_trajectory:read": {"project.trajectory.read"},

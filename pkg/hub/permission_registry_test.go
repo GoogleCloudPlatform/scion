@@ -668,6 +668,10 @@ func TestAgentTokenScopesMapToRegistry(t *testing.T) {
 		// keep admitting project:read (see ceilingOptionalRoleScopes).
 		ScopeProjectArtifactRead: {"artifact.read"},
 		ScopeAgentSetMessageMode: {"agent.set_message_mode"},
+		// Standalone System One evaluation (ptone/scion#10138). Ceiling-optional
+		// in baseline and full so legacy chains and UAT ceilings without
+		// system_one.evaluate keep fitting without widening authority.
+		ScopeSystemOneEvaluate: {"system_one.evaluate"},
 	}
 	for scope, wantIDs := range want {
 		gotIDs := registryPermissionIDsForAgentScope(string(scope))

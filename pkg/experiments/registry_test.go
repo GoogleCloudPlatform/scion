@@ -925,6 +925,28 @@ func TestSystemOneExperimentRegistered(t *testing.T) {
 	}
 }
 
+// TestSystemOneEvaluateExperimentRegistered pins hub.system_one_evaluate
+// (ptone/scion#10138): server-only layer, alpha, default off, requiring
+// hub.system_one.
+func TestSystemOneEvaluateExperimentRegistered(t *testing.T) {
+	e, ok := Default().Lookup(SystemOneEvaluate)
+	if !ok {
+		t.Fatalf("%s is not registered", SystemOneEvaluate)
+	}
+	if SystemOneEvaluate != "hub.system_one_evaluate" {
+		t.Fatalf("frozen name changed: %q", SystemOneEvaluate)
+	}
+	if e.Default {
+		t.Fatal("hub.system_one_evaluate must default to off")
+	}
+	if !e.HasLayer(LayerServer) || e.HasLayer(LayerWeb) {
+		t.Fatalf("must have only LayerServer, got %v", e.Layers)
+	}
+	if e.Issue != "ptone/scion#10138" || e.Stage != StageAlpha || e.Owner != "system-one" {
+		t.Fatalf("unexpected registration: %+v", e)
+	}
+}
+
 // TestGitHubTriggersExperimentRegistered pins hub.github_triggers
 // (ptone/scion#836, Stage 3 §8.2): server+web layers, alpha, default off,
 // naming its requirement on hub.triggers.

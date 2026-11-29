@@ -324,6 +324,18 @@ type ProjectSettings struct {
 	// "" / "allow" (default — launch proceeds with coverage warning) or "deny"
 	// (launch refused with 403 budget_unmeasured).
 	UsageUnmeasuredPolicy string `json:"usageUnmeasuredPolicy,omitempty"`
+
+	// Standalone System One evaluation opt-in (ptone/scion#10138, design §4.6).
+	// Editable only by project owner/admin or unscoped Hub admin with human
+	// credentials (agents refused).
+	// SystemOneEvaluation: "" / "off" (default), "users", or "users_and_agents".
+	SystemOneEvaluation string `json:"systemOneEvaluation,omitempty"`
+	// SystemOneEvaluationInstances is the project's approved evaluation subset
+	// (must be ⊆ system_one_allowed_instances and hub-credentialed only).
+	SystemOneEvaluationInstances []string `json:"systemOneEvaluationInstances,omitempty"`
+	// SystemOneEvaluationDefaultInstance is an optional default instance name
+	// that must be a member of SystemOneEvaluationInstances.
+	SystemOneEvaluationDefaultInstance string `json:"systemOneEvaluationDefaultInstance,omitempty"`
 }
 
 // ProjectGCPIdentityDefaultsUpdate is a partial project settings PUT body

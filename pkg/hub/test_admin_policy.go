@@ -122,6 +122,12 @@ var testAdminPermissionPolicy = map[string]testAdminPolicy{
 	// (testAdminGrantableAtProjectScope) so built-in project-owner and
 	// project-admin bindings remain assignable by test admins.
 	"project.manage_system_one_instances": testAdminPolicyDeny,
+	// Standalone System One evaluation triggers external model egress and
+	// usage (ptone/scion#10138): deny, consistent with
+	// project.manage_system_one_instances and hub.system_one_evaluate. Still
+	// grantable at project scope (testAdminGrantableAtProjectScope) so built-in
+	// project roles remain assignable by test admins.
+	"system_one.evaluate": testAdminPolicyDeny,
 	// Pre-start hook writes, held by hub admins only: deny, matching
 	// hub.lifecycle_hooks.update. Admin-kind test identities can hold web
 	// sessions and must not be able to plant hooks that execute in every
@@ -362,6 +368,7 @@ var testAdminGrantableAtProjectScope = map[string]bool{
 	"agent.delegation.read":               true,
 	"project.manage_visitors":             true,
 	"project.manage_system_one_instances": true,
+	"system_one.evaluate":                 true,
 	"project.trajectory.read":             true,
 	"github_trigger.comment":              true,
 	"github_trigger.configure":            true,
@@ -826,6 +833,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ProjectSelfLeave:                testAdminPolicyDeny,
 	experiments.WelcomeProject:                  testAdminPolicyDeny,
 	experiments.SystemOne:                       testAdminPolicyDeny,
+	experiments.SystemOneEvaluate:               testAdminPolicyDeny,
 	experiments.GitHubTriggers:                  testAdminPolicyDeny,
 	experiments.JiraIntegration:                 testAdminPolicyDeny,
 	experiments.Triggers:                        testAdminPolicyDeny,
