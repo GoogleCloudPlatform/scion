@@ -19,6 +19,7 @@
 package c19driver
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -748,28 +749,35 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	var (
-		mu                       sync.Mutex
-		bulkWritten              atomic.Int64
-		bulkProducerLostAtNS     atomic.Int64
-		bulkProducerLostInDrain  atomic.Bool
-		stalledAgentIdx          atomic.Int64
-		inLoadPhase              atomic.Bool
-		loadFinished             atomic.Bool
-		reconnections            atomic.Int64
-		clampedDelays            atomic.Int64
-		memSampleErrs            atomic.Int64
-		drainTriggered           atomic.Int64 // unix nanos when OnDrainTrigger fired (0 if not triggered)
-		postDrainWork            atomic.Int64
-		postDrainReplacementWork atomic.Int64
-		baselineControlErr       atomic.Int64
-		baselineDeliverCallErr   atomic.Int64
-		controlProbeOmitted      atomic.Int64
-		drainExcusedControlErr   atomic.Int64
-		drainExcusedPTYErr       atomic.Int64
-		admittedCounts           = make([]atomic.Int64, len(cfg.Agents))
-		reAdmittedAfterDrain     = make([]atomic.Bool, len(cfg.Agents))
-		agentRelayIDs            = make([]string, len(cfg.Agents))
-		res                      = &Result{
+		mu                        sync.Mutex
+		bulkWritten               atomic.Int64
+		bulkProducerLostAtNS      atomic.Int64
+		bulkProducerLostInDrain   atomic.Bool
+		stalledAgentIdx           atomic.Int64
+		drainRefuseTargetAgentIdx atomic.Int64
+		drainRefuseAttempted      atomic.Bool
+		drainRefuseObserved       atomic.Bool
+		drainRefuseAgentID        string
+		drainRefuseDetail         string
+		drainRefuseDone           = make(chan struct{})
+		drainRefuseDoneOnce       sync.Once
+		inLoadPhase               atomic.Bool
+		loadFinished              atomic.Bool
+		reconnections             atomic.Int64
+		clampedDelays             atomic.Int64
+		memSampleErrs             atomic.Int64
+		drainTriggered            atomic.Int64 // unix nanos when OnDrainTrigger fired (0 if not triggered)
+		postDrainWork             atomic.Int64
+		postDrainReplacementWork  atomic.Int64
+		baselineControlErr        atomic.Int64
+		baselineDeliverCallErr    atomic.Int64
+		controlProbeOmitted       atomic.Int64
+		drainExcusedControlErr    atomic.Int64
+		drainExcusedPTYErr        atomic.Int64
+		admittedCounts            = make([]atomic.Int64, len(cfg.Agents))
+		reAdmittedAfterDrain      = make([]atomic.Bool, len(cfg.Agents))
+		agentRelayIDs             = make([]string, len(cfg.Agents))
+		res                       = &Result{
 			Mode:                         mode,
 			RunTag:                       cfg.RunTag,
 			Duration:                     cfg.Duration,
@@ -792,6 +800,18 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		}
 	)
 	stalledAgentIdx.Store(-1)
+	drainRefuseTargetAgentIdx.Store(-1)
+	const drainRefuseProbeStreamID uint32 = 999999 // odd client-owned stream ID
+	recordDrainRefuse := func(agentID string, refused bool, detail string) {
+		drainRefuseDoneOnce.Do(func() {
+			drainRefuseObserved.Store(refused)
+			mu.Lock()
+			drainRefuseAgentID = agentID
+			drainRefuseDetail = detail
+			mu.Unlock()
+			close(drainRefuseDone)
+		})
+	}
 
 	// Cross-validate DrainedUpstream against UpstreamRelayMap before load starts.
 	// If DrainedUpstream does not map to DrainedRelayInstanceID, disable
@@ -965,6 +985,61 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					}
 				}()
 				return clientConn, nil
+			}
+		}
+		if cfg.OnDrainTrigger != nil && cfg.DrainAfter > 0 && cfg.DrainRefuseProbe == nil {
+			// Protocol-level planned_drain_refuses_new_streams probe: once the
+			// draining relay sends GoAway on streamAgent's session (which stays
+			// alive while DrainAcceptedStream echoes "c19-accepted-*"), inject
+			// one synthetic client StreamOpen on that exact draining session
+			// and verify the relay replies StreamClose{4503 relay_restart}.
+			var sawGoAway atomic.Bool
+			var sentProbe atomic.Bool
+			agID := target.AgentID
+			opt.Session.Interceptor = func(dir conduit.Direction, f *conduitv1.Frame) []*conduitv1.Frame {
+				if int64(agentIdx) != drainRefuseTargetAgentIdx.Load() {
+					return []*conduitv1.Frame{f}
+				}
+				if dir == conduit.Inbound {
+					if g := f.GetGoAway(); g != nil && drainTriggered.Load() > 0 {
+						sawGoAway.Store(true)
+						return []*conduitv1.Frame{f}
+					}
+					if sc := f.GetStreamClose(); sc != nil && sc.GetStreamId() == drainRefuseProbeStreamID {
+						if sc.GetCode() == conduit.CloseRelayRestart {
+							recordDrainRefuse(agID, true, fmt.Sprintf("draining relay refused new StreamOpen(id=%d) with StreamClose{code=%d reason=%q}",
+								sc.GetStreamId(), sc.GetCode(), sc.GetReason()))
+						} else {
+							recordDrainRefuse(agID, false, fmt.Sprintf("draining relay returned non-4503 StreamClose{id=%d code=%d reason=%q}",
+								sc.GetStreamId(), sc.GetCode(), sc.GetReason()))
+						}
+						return nil
+					}
+					if sa := f.GetStreamAccept(); sa != nil && sa.GetStreamId() == drainRefuseProbeStreamID {
+						recordDrainRefuse(agID, false, fmt.Sprintf("draining relay unexpectedly accepted new StreamOpen(id=%d)", sa.GetStreamId()))
+						return nil
+					}
+					return []*conduitv1.Frame{f}
+				}
+				// Outbound: match DrainAcceptedStream echo payload so the probe
+				// only ever rides on the draining session (never a replacement).
+				if sawGoAway.Load() && f.GetStreamData() != nil && bytes.Contains(f.GetStreamData().GetData(), []byte("c19-accepted-")) && sentProbe.CompareAndSwap(false, true) {
+					drainRefuseAttempted.Store(true)
+					mu.Lock()
+					drainRefuseAgentID = agID
+					mu.Unlock()
+					probeFrame := &conduitv1.Frame{
+						Body: &conduitv1.Frame_StreamOpen{
+							StreamOpen: &conduitv1.StreamOpen{
+								StreamId:      drainRefuseProbeStreamID,
+								Kind:          conduitv1.StreamKind_STREAM_KIND_PTY,
+								InitialWindow: 65536,
+							},
+						},
+					}
+					return []*conduitv1.Frame{f, probeFrame}
+				}
+				return []*conduitv1.Frame{f}
 			}
 		}
 		agentOpts[i] = opt
@@ -1359,10 +1434,6 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		drainAcceptedFinished    atomic.Bool
 		drainAcceptedRelay       string
 		drainAcceptedErr         string
-		drainRefuseAttempted     atomic.Bool
-		drainRefuseObserved      atomic.Bool
-		drainRefuseAgentID       string
-		drainRefuseDetail        string
 	)
 
 	inLoadPhase.Store(true)
@@ -1416,6 +1487,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					if rid == cfg.DrainedRelayInstanceID {
 						streamAgent = cfg.Agents[idx].AgentID
 						drainAcceptedRelay = rid
+						drainRefuseTargetAgentIdx.Store(int64(idx))
 						break
 					}
 				}
@@ -1474,35 +1546,40 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			mu.Unlock()
 			if err := cfg.OnDrainTrigger(loadCtx); err != nil {
 				recordErr(fmt.Errorf("drain trigger: %w", err))
-			} else if cfg.DrainRefuseProbe != nil && streamAgent != "" && drainAcceptedEstablished.Load() {
-				// Probe planned_drain_refuses_new_streams: while streamAgent's
-				// pre-trigger accepted stream keeps its session pinned to the
-				// draining relay, attempt to open a NEW stream to streamAgent
-				// through the LB. The draining relay must refuse it.
-				waitDelay := 300 * time.Millisecond
-				if drainWindow < 2*time.Second {
-					waitDelay = 100 * time.Millisecond
-				}
-				select {
-				case <-loadCtx.Done():
-				case <-time.After(waitDelay):
-					drainRefuseAttempted.Store(true)
-					mu.Lock()
-					drainRefuseAgentID = streamAgent
-					mu.Unlock()
-					pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
-					rerr := cfg.DrainRefuseProbe(pctx, streamAgent)
-					pcancel()
-					if rerr != nil {
-						drainRefuseObserved.Store(true)
+			} else if streamAgent != "" && drainAcceptedEstablished.Load() {
+				if cfg.DrainRefuseProbe != nil {
+					// Custom probe override (used by unit tests without a live relay).
+					waitDelay := 300 * time.Millisecond
+					if drainWindow < 2*time.Second {
+						waitDelay = 100 * time.Millisecond
+					}
+					select {
+					case <-loadCtx.Done():
+					case <-time.After(waitDelay):
+						drainRefuseAttempted.Store(true)
 						mu.Lock()
-						drainRefuseDetail = rerr.Error()
+						drainRefuseAgentID = streamAgent
 						mu.Unlock()
-					} else {
-						drainRefuseObserved.Store(false)
-						mu.Lock()
-						drainRefuseDetail = "new stream open unexpectedly succeeded on draining session"
-						mu.Unlock()
+						pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
+						rerr := cfg.DrainRefuseProbe(pctx, streamAgent)
+						pcancel()
+						if rerr != nil {
+							recordDrainRefuse(streamAgent, true, rerr.Error())
+						} else {
+							recordDrainRefuse(streamAgent, false, "new stream open unexpectedly succeeded on draining session")
+						}
+					}
+				} else {
+					// Wait for the protocol-level draining-session StreamOpen
+					// interceptor to observe StreamClose{4503} or StreamAccept.
+					waitTimeout := min(4*time.Second, drainWindow)
+					if waitTimeout < 500*time.Millisecond {
+						waitTimeout = 500 * time.Millisecond
+					}
+					select {
+					case <-loadCtx.Done():
+					case <-drainRefuseDone:
+					case <-time.After(waitTimeout):
 					}
 				}
 			}
@@ -1596,6 +1673,15 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			pacing := cfg.LargeBodyPacing
 			if pacing == 0 && cfg.LargeBodyCount > 1 && cfg.Duration > 0 {
 				pacing = cfg.Duration / time.Duration(cfg.LargeBodyCount+1)
+				// When a mid-run drain is scheduled, ensure the first 4 remote
+				// large-body deliveries fire within the first 50% of DrainAfter
+				// so >= 4/10 finish before drain even under CPU throttling.
+				if cfg.DrainAfter > 0 && cfg.LargeBodyCount >= 4 {
+					preDrainCap := cfg.DrainAfter / 8
+					if preDrainCap > 0 && preDrainCap < pacing {
+						pacing = preDrainCap
+					}
+				}
 			}
 			if pacing < 0 {
 				pacing = 0

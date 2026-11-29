@@ -414,7 +414,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		for _, b := range rep.Bars {
 			if b.Name == c19driver.BarBrokerRPCErrors {
 				assert.False(t, b.Evaluated)
-				assert.Contains(t, b.Observed, "broker_rpc_relay_hop_floor_not_met")
+				assert.Contains(t, b.Observed, "broker_rpc_unmapped_upstreams")
 			}
 		}
 		assertBarPass(t, rep, c19driver.BarHubRSSPeak)
@@ -813,6 +813,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			return []string{
 				"--message-hub-url=" + denv.HubA.Public.URL,
 				"--broker-hub-url=" + denv.HubA.Public.URL,
+				"--drain-after=4s",
 				"--deliver-interval=2s",
 				"--large-body-count=2",
 				"--rpc-concurrency=128",
@@ -866,6 +867,7 @@ type c19RRProxy struct {
 	down             []atomic.Bool
 	fail             []atomic.Bool
 	n                atomic.Int64
+	conduitN         atomic.Int64
 	hits             []atomic.Int64
 	pinFirstBrokerTo int
 	brokerPinned     atomic.Bool
@@ -877,7 +879,11 @@ func (p *c19RRProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Header.Get("X-Scion-Broker-ID") != "" && p.brokerPinned.CompareAndSwap(false, true) {
 		i = p.pinFirstBrokerTo
 	} else {
-		start := int(p.n.Add(1)-1) % len(p.targets)
+		ctr := &p.n
+		if r.URL.Path == "/api/v1/conduit" {
+			ctr = &p.conduitN
+		}
+		start := int(ctr.Add(1)-1) % len(p.targets)
 		i = start
 		for step := 0; step < len(p.targets); step++ {
 			cand := (start + step) % len(p.targets)

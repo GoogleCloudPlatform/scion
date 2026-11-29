@@ -11,14 +11,16 @@ Every bar maps directly to the Phase 8 live verification clauses (`L6a`, `L6b`,
 
 ## Verdict Semantics
 
-- **PASS**: every bar emitted for the mode is `evaluated == true && pass == true`,
-  or `evaluated == false && waivable == true && waived == true` (explicitly listed
-  in `--allow-unevaluated`, echoed in the JSON report).
-- **Strict waiver allowlist:** Only 3 bars unmeasurable by design carry
-  `waivable: true`: `rotate_token_mix` (no Hub rotation route),
-  `planned_drain_refuses_new_streams` (unmeasurable behind a round-robin LB), and
-  `pg_rows_delivered` (ONLY when `--pg-dsn` is omitted AND `--pg-waiver-reason`
-  records explicit external Postgres verification). Any other waiver name is
+- **PASS**: every bar emitted for the mode is `evaluated == true && pass == true`
+  with **zero waivers**. Exit code `0`.
+- **PASS_WITH_WAIVERS**: every evaluated bar is `pass == true`, and one or more
+  `waivable: true` bars are explicitly waived via `--allow-unevaluated` (listed
+  in JSON `waived_clauses`). Exit code `0`.
+- **Strict waiver allowlist:** Only 2 bars carry `waivable: true`:
+  `rotate_token_mix` (no Hub rotation route) and `pg_rows_delivered` (ONLY when
+  `--pg-dsn` is omitted AND `--pg-waiver-reason` is paired with numeric
+  `--pg-external-found` / `--pg-external-delivered` counts satisfying
+  `found >= expected_min && delivered == found`). Any other waiver name is
   rejected at CLI startup (exit `2`), and `BuildReport` never waives any bar
   with `waivable: false`.
 - **FAIL**: one or more evaluated bars have `pass == false`. Exit code `1`.
@@ -78,7 +80,7 @@ simulation parameter and is not gated to 2 s.)
 | `stalled_tunnel_backpressure` | `phase2`, `broker-rpc`, `deliver` | L6a, L6b, L6c & design §3.2.2: *"one bulk tunnel stream with a stalled reader"* | Verifies `stalled_bulk_bytes_at_start >= 256 KiB`, `written <= at_start + 256 KiB`, AND liveness at load end (producer did not exit early + resume-read unblocks producer flow). | `stalled_tunnel_lost_at == ""` and `stalled_tunnel_live_at_end == true`. | `--stalled-tunnel=true`; L6 profile. | **INCOMPLETE**: disabled, setup failed, lost in drain window, or L6 profile deviated. **FAIL**: lost outside drain, not filled, kept flowing, or failed load-end resume. **PASS**: all gates met. | **No.** |
 | `flowing_bulk_tcp` | `phase2` | L6a: *"PTY + TCP bulk + stalled reader + control RPCs"* | Continuously flowing bulk TCP tunnel on a non-probe, non-drained agent during the L6a load window, recording `flowing_bulk_bytes_read` and throughput (`flowing_bulk_mbps`). | `flowing_bulk_err == ""`. | `flowing_bulk_bytes_read >= 1 MiB`; L6a cross-node floor (`>= 40%`); L6a profile. | **INCOMPLETE**: disabled, L6a cross-node shortfall, or L6a profile deviated. **FAIL**: tunnel error or `< 1 MiB` transferred. **PASS**: `>= 1 MiB` transferred cleanly and L6a profile/split met. | **No.** |
 | `planned_drain_4503` | `phase2`, `broker-rpc`, `deliver` | L6a, L6b, L6c (3 of 4 drain sub-clauses): *"accepted streams finish within drain deadline, remainder closed `4503` at deadline, replacement carries new work"* | Evaluates: (1) `relay_restart_4503 >= 1`, (2) `[deadline-tol, deadline+tol]` with frozen `--hub-shutdown-grace=15s`, `--drain-deadline=13s == grace - 2s`, `tol <= min(deadline/2, 10s)`, (3) bounded pre-trigger accepted PTY stream on `--drained-relay-id` establishes before trigger and finishes OK, (4) `reconnects >= 1` AND `replacement_work >= 1` (agent work only). | `other_4503` reported separately. | `--expect-drain`, verified `--drained-upstream`, frozen drain profile, accepted stream established before trigger. | **INCOMPLETE**: drain disabled, profile deviated, `--drained-upstream` mismatch, or accepted stream never established. **FAIL**: any of the 4 clauses failed. **PASS**: all 4 clauses + profile satisfied. | **No.** |
-| `planned_drain_refuses_new_streams` | `phase2`, `broker-rpc`, `deliver` | L6a, L6b, L6c (4th drain sub-clause): *"planned drain refuses new streams on draining session"* | **Measured directly:** shortly after `--drain-cmd` fires (while the pre-trigger accepted stream keeps that agent's session pinned to the draining relay), opens a new PTY stream to that agent through `--hub-url` and verifies the draining relay refuses it. | `refuse_new_streams_observed == true`. | `--expect-drain`, `--drain-cmd`, established pre-trigger accepted stream on `--drained-relay-id`; L6 profile. | **INCOMPLETE**: drain disabled, probe not attempted, `--drained-upstream` mismatch, or L6 profile deviated. **FAIL**: new stream open unexpectedly succeeded on the draining session. **PASS**: new stream open refused cleanly. | **No.** |
+| `planned_drain_refuses_new_streams` | `phase2`, `broker-rpc`, `deliver` | L6a, L6b, L6c (4th drain sub-clause): *"planned drain refuses new streams on draining session"* | **Measured directly:** after the draining relay sends `GoAway` on the pre-trigger accepted-stream agent's session, the driver injects a synthetic client `StreamOpen` frame on that exact draining session and verifies the draining relay replies with `StreamClose{code: 4503, reason: "relay_restart"}`. | `refuse_new_streams_observed == true`. | `--expect-drain`, `--drain-cmd`, established pre-trigger accepted stream on `--drained-relay-id`; L6 profile. | **INCOMPLETE**: drain disabled, probe not attempted, `--drained-upstream` mismatch, or L6 profile deviated. **FAIL**: draining relay accepted the new `StreamOpen` or closed with non-`4503`. **PASS**: draining relay refused with `StreamClose{4503}`. | **No.** |
 
 ## Known Limitations (Assessor Checklist)
 
