@@ -792,4 +792,67 @@ func TestChainDisabledFlag(t *testing.T) {
 	var disabledResp MessagePolicyResponse
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &disabledResp))
 	assert.False(t, disabledResp.Enabled)
+
+	// 5. Negative cases for the disable-only predicate (Review Opt 2):
+	// combining enabled:false with any other mutable field (mode, scope, steps,
+	// violation_rule, or on_failed_reasons) must NOT bypass full chain validation
+	// and must leave the stored policy unchanged at the same revision.
+	beforeNeg, err := f.s.GetMessagePolicy(ctx, admitPol.ID)
+	require.NoError(t, err)
+	require.True(t, beforeNeg.Enabled)
+
+	shadowMode := store.MessagePolicyModeShadow
+	dmScope := store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}}
+	judgmentSteps := []store.MessagePolicyStep{
+		{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{}`)},
+		{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `true`},
+	}
+	badReasons := map[string]string{"bogus_reason": store.MessagePolicyOutcomeReject}
+	badRule := "true"
+
+	negCases := []struct {
+		name     string
+		req      PatchMessagePolicyRequest
+		wantCode string
+	}{
+		{
+			name:     "disable+mode_shadow",
+			req:      PatchMessagePolicyRequest{Enabled: &disabled, Mode: &shadowMode},
+			wantCode: messagepolicy.ErrCodeNotYetSupported,
+		},
+		{
+			name:     "disable+scope_agent_dm",
+			req:      PatchMessagePolicyRequest{Enabled: &disabled, Scope: &dmScope},
+			wantCode: messagepolicy.ErrCodeNotYetSupported,
+		},
+		{
+			name:     "disable+steps_judgment",
+			req:      PatchMessagePolicyRequest{Enabled: &disabled, Steps: &judgmentSteps},
+			wantCode: messagepolicy.ErrCodeNotYetSupported,
+		},
+		{
+			name:     "disable+invalid_on_failed_reasons",
+			req:      PatchMessagePolicyRequest{Enabled: &disabled, OnFailedReasons: &badReasons},
+			wantCode: ErrCodeValidationError,
+		},
+		{
+			name:     "disable+violation_rule",
+			req:      PatchMessagePolicyRequest{Enabled: &disabled, ViolationRule: &badRule},
+			wantCode: ErrCodeValidationError,
+		},
+	}
+	for _, tc := range negCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := f.ownerReq(t, http.MethodPatch, base+"/"+admitPol.ID, tc.req)
+			assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), tc.wantCode)
+
+			after, err := f.s.GetMessagePolicy(ctx, admitPol.ID)
+			require.NoError(t, err)
+			assert.Equal(t, beforeNeg.Revision, after.Revision)
+			assert.True(t, after.Enabled)
+			assert.Equal(t, beforeNeg.Mode, after.Mode)
+			assert.Equal(t, beforeNeg.Scope, after.Scope)
+		})
+	}
 }
