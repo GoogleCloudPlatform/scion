@@ -23,6 +23,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/spf13/cobra"
 )
@@ -243,7 +244,7 @@ func renderProjectGitHubExtraReposTable(out io.Writer, extra *hubclient.ProjectG
 	for _, entry := range extra.Repos {
 		added := "-"
 		if !entry.AddedAt.IsZero() {
-			added = entry.AddedAt.UTC().Format("2006-01-02")
+			added = clitime.Format(entry.AddedAt, clitime.Minute)
 		}
 		if entry.AddedBy != "" {
 			if added != "-" {
