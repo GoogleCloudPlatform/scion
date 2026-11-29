@@ -514,23 +514,54 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
 	})
 
-	// 5. scope.direction -> 400 across create, PATCH, convert, /test.
+	// 5. scope.direction -> 400 not_yet_supported (field scope.direction) across
+	// create (chain & legacy), PATCH, convert, and /test (both top-level and nested
+	// policy.scope.direction).
 	t.Run("scope_direction_rejected_400", func(t *testing.T) {
-		createBody := `{"name":"w-dir-create","mode":"enforce","scope":{"direction":"outbound","surfaces":["agent_to_user"]},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}],"on_failed":"reject"}`
-		rr := f.ownerReq(t, http.MethodPost, base, createBody)
-		assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		assertDirectionRejected := func(t *testing.T, rr *httptest.ResponseRecorder) {
+			t.Helper()
+			assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+			assert.Contains(t, rr.Body.String(), "scope.direction")
+		}
+
+		createChainBody := `{"name":"w-dir-create","mode":"enforce","scope":{"direction":"outbound","surfaces":["agent_to_user"]},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}],"on_failed":"reject"}`
+		assertDirectionRejected(t, f.ownerReq(t, http.MethodPost, base, createChainBody))
+
+		createLegacyBody := `{"name":"w-dir-legacy","mode":"enforce","scope":{"direction":"outbound","surfaces":["agent_to_user"]},"violation_rule":"true","on_failed":"reject"}`
+		assertDirectionRejected(t, f.ownerReq(t, http.MethodPost, base, createLegacyBody))
 
 		patchBody := `{"scope":{"direction":"outbound","surfaces":["agent_to_user"]}}`
-		rr = f.ownerReq(t, http.MethodPatch, base+"/"+negTarget.ID, patchBody)
-		assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		assertDirectionRejected(t, f.ownerReq(t, http.MethodPatch, base+"/"+negTarget.ID, patchBody))
 
 		convertBody := `{"scope":{"direction":"outbound","surfaces":["agent_to_user"]},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}]}`
-		rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, convertBody)
-		assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		assertDirectionRejected(t, f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, convertBody))
 
-		testBody := `{"mode":"enforce","scope":{"direction":"outbound","surfaces":["agent_to_user"]},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}],"on_failed":"reject","sample":{"surface":"agent_to_user","body":"hi"}}`
-		rr = f.ownerReq(t, http.MethodPost, base+"/test", testBody)
-		assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		testTopBody := `{"mode":"enforce","scope":{"direction":"outbound","surfaces":["agent_to_user"]},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}],"on_failed":"reject","sample":{"surface":"agent_to_user","body":"hi"}}`
+		assertDirectionRejected(t, f.ownerReq(t, http.MethodPost, base+"/test", testTopBody))
+
+		testNestedBody := `{"policy":{"mode":"enforce","scope":{"direction":"outbound","surfaces":["agent_to_user"]},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}],"on_failed":"reject"},"sample":{"surface":"agent_to_user","body":"hi"}}`
+		assertDirectionRejected(t, f.ownerReq(t, http.MethodPost, base+"/test", testNestedBody))
+	})
+
+	// 6. Other unknown JSON fields remain tolerated (no regression for existing clients/legacy policies).
+	t.Run("other_unknown_fields_still_tolerated", func(t *testing.T) {
+		createUnknown := `{"name":"w-unknown-ok","mode":"shadow","scope":{"surfaces":["agent_to_user"],"extra_scope_hint":"ignored"},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"false"}],"on_failed":"reject","extra_top_field":true}`
+		rr := f.ownerReq(t, http.MethodPost, base, createUnknown)
+		require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+		var created MessagePolicyResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &created))
+
+		patchUnknown := `{"description":"updated","extra_patch_field":123}`
+		rr = f.ownerReq(t, http.MethodPatch, base+"/"+created.ID, patchUnknown)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		testUnknown := `{"mode":"shadow","scope":{"surfaces":["agent_to_user"],"extra_scope_hint":"ignored"},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"false"}],"on_failed":"reject","extra_test_field":"ok","sample":{"surface":"agent_to_user","body":"hi"}}`
+		rr = f.ownerReq(t, http.MethodPost, base+"/test", testUnknown)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		rr = f.ownerReq(t, http.MethodDelete, base+"/"+created.ID, nil)
+		require.Equal(t, http.StatusNoContent, rr.Code)
 	})
 }
 

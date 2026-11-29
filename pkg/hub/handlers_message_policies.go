@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -1012,21 +1013,79 @@ func (s *Server) handleGetMessagePolicy(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, toMessagePolicyResponse(*pol, s.experimentEnabled(experiments.MessagePolicyChains), false))
 }
 
-func readMessagePolicyJSON(r *http.Request, v any) error {
+// readMessagePolicyBody decodes the bounded JSON request body into dst while
+// preserving unknown-field tolerance for existing clients, and reports whether
+// the unsupported DS4 field scope.direction (or policy.scope.direction when
+// allowNestedPolicy is true) was supplied.
+func readMessagePolicyBody(r *http.Request, dst any, allowNestedPolicy bool) (bool, error) {
 	if r.Body == nil {
-		return fmt.Errorf("empty request body")
+		return false, fmt.Errorf("empty request body")
 	}
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return false, err
+	}
+	return rawJSONHasScopeDirection(raw, allowNestedPolicy), nil
+}
+
+func rawJSONHasScopeDirection(raw []byte, allowNestedPolicy bool) bool {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return false
+	}
+	hasDir := func(scopeRaw json.RawMessage) bool {
+		if len(scopeRaw) == 0 {
+			return false
+		}
+		var scopeObj map[string]json.RawMessage
+		if err := json.Unmarshal(scopeRaw, &scopeObj); err != nil {
+			return false
+		}
+		for k, v := range scopeObj {
+			if strings.EqualFold(k, "direction") && strings.TrimSpace(string(v)) != "null" {
+				return true
+			}
+		}
+		return false
+	}
+	for k, v := range top {
+		if strings.EqualFold(k, "scope") && hasDir(v) {
+			return true
+		}
+		if allowNestedPolicy && strings.EqualFold(k, "policy") {
+			var polObj map[string]json.RawMessage
+			if err := json.Unmarshal(v, &polObj); err == nil {
+				for pk, pv := range polObj {
+					if strings.EqualFold(pk, "scope") && hasDir(pv) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func writeScopeDirectionUnsupported(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, messagepolicy.ErrCodeNotYetSupported,
+		"scope.direction is not yet supported",
+		map[string]interface{}{"field": "scope.direction"})
 }
 
 func (s *Server) handleCreateMessagePolicy(w http.ResponseWriter, r *http.Request, project *store.Project, actorID string) {
 	ctx := r.Context()
 	r.Body = http.MaxBytesReader(w, r.Body, maxMessagePolicyWriteBodyBytes)
 	var req CreateMessagePolicyRequest
-	if err := readMessagePolicyJSON(r, &req); err != nil {
+	hasDirection, err := readMessagePolicyBody(r, &req, false)
+	if err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
+		return
+	}
+	if hasDirection {
+		writeScopeDirectionUnsupported(w)
 		return
 	}
 
@@ -1141,8 +1200,13 @@ func (s *Server) handlePatchMessagePolicy(w http.ResponseWriter, r *http.Request
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxMessagePolicyWriteBodyBytes)
 	var req PatchMessagePolicyRequest
-	if err := readMessagePolicyJSON(r, &req); err != nil {
+	hasDirection, err := readMessagePolicyBody(r, &req, false)
+	if err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
+		return
+	}
+	if hasDirection {
+		writeScopeDirectionUnsupported(w)
 		return
 	}
 
@@ -1425,8 +1489,13 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxMessagePolicyTestBodyBytes)
 	var req TestMessagePolicyRequest
-	if err := readMessagePolicyJSON(r, &req); err != nil {
+	hasDirection, err := readMessagePolicyBody(r, &req, true)
+	if err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
+		return
+	}
+	if hasDirection {
+		writeScopeDirectionUnsupported(w)
 		return
 	}
 
