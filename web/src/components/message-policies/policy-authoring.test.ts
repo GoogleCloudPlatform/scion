@@ -1,0 +1,869 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Unit and component tests for Message Policy U2 (CEL authoring, chain editor,
+ * synthetic /test with Base B trace, confirmation dialogs, and admission-aware
+ * capability gating).
+ *
+ * Evidence label: MOCK/component (stubbed `fetch`, no live Hub).
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import './policy-form.js';
+import './policy-test-panel.js';
+import './policy-list.js';
+import {
+  buildPolicyPayload,
+  mapPolicyErrorToUi,
+  type ScionMessagePolicyForm,
+} from './policy-form.js';
+import type { ScionMessagePolicyTestPanel } from './policy-test-panel.js';
+import type { ScionMessagePolicyList } from './policy-list.js';
+import type { ScionStepListEditor } from '../shared/step-list-editor.js';
+import type { ScionStepTrace } from '../shared/step-trace.js';
+import {
+  DISABLED_CHAIN_CAPABILITIES,
+  P3_BEFORE_W_CHAIN_CAPABILITIES,
+  W_PRESENT_CHAIN_CAPABILITIES,
+  extractChainAuthoringCapabilities,
+  sanitizeChainAuthoringCapabilities,
+} from './capabilities.js';
+import {
+  MAX_TRACE_STEPS,
+  POLICY_TRACE_DIALECT_LABELS,
+  POLICY_TRACE_OUTCOME_LABELS,
+  POLICY_TRACE_REASON_LABELS,
+  POLICY_TRACE_ROLE_LABELS,
+  adaptTestResponseToStepTrace,
+} from './trace-adapter.js';
+import type { MessagePolicy, TestMessagePolicyResponse } from './types.js';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const COVERAGE = {
+  enforced_surfaces: ['agent_to_user', 'agent_to_conversation', 'agent_dm', 'mention_delivery'],
+  uncovered_agent_paths: ['group_post', 'group_set', 'mention_fanout', 'broadcast'],
+};
+
+const LEGACY_POLICY: MessagePolicy = {
+  id: 'pol-legacy-1',
+  project_id: 'proj-1',
+  name: 'legacy-cel',
+  description: 'Legacy CEL policy',
+  enabled: true,
+  mode: 'shadow',
+  scope: {
+    surfaces: ['agent_to_user', 'agent_dm'],
+    sender: { all_agents: true },
+  },
+  violation_rule: "message.body.contains('FORBIDDEN')",
+  on_failed: 'reject',
+  reject_reason: 'Forbidden content.',
+  reject_remediation: 'Remove forbidden token.',
+  revision: 4,
+  created_at: '2026-11-28T00:00:00Z',
+  updated_at: '2026-11-29T00:00:00Z',
+};
+
+const CHAIN_POLICY: MessagePolicy = {
+  id: 'pol-chain-1',
+  project_id: 'proj-1',
+  name: 'chain-cel',
+  description: 'Ordered CEL chain',
+  enabled: true,
+  mode: 'enforce',
+  scope: {
+    surfaces: ['agent_to_user', 'agent_to_conversation'],
+    sender: { all_agents: true },
+  },
+  violation_rule: '',
+  chain_source: 'authored',
+  steps: [
+    {
+      id: 'only_user',
+      role: 'guard',
+      dialect: 'cel',
+      expr: "surface == 'agent_to_user'",
+    },
+    {
+      id: 'block_secret',
+      role: 'violation',
+      dialect: 'cel',
+      expr: "message.body.contains('SECRET')",
+      reason: 'Contains secret token',
+      remediation: 'Redact secret before sending',
+    },
+  ],
+  on_failed: 'reject',
+  reject_reason: 'Blocked by chain.',
+  revision: 2,
+  created_at: '2026-11-28T00:00:00Z',
+  updated_at: '2026-11-29T00:00:00Z',
+};
+
+describe('U2 field -> request mapping and error mapping (pure helpers)', () => {
+  it('builds create legacy, create chain, PATCH edit, PATCH convert, and reorder payloads with expected_revision', () => {
+    const createLegacy = buildPolicyPayload({
+      isEdit: false,
+      format: 'legacy',
+      name: 'my-legacy',
+      description: 'desc',
+      enabled: true,
+      mode: 'shadow',
+      surfaces: ['agent_to_user'],
+      allSenders: true,
+      senderAgentIds: [],
+      recipientKinds: ['user'],
+      recipientAgentIds: [],
+      violationRule: "message.body.contains('bad')",
+      steps: [],
+      onFailed: 'reject',
+      onFailedReasons: [{ reason: 'timeout', outcome: 'admit' }],
+      rejectReason: 'No bad',
+      rejectRemediation: 'Fix it',
+    });
+    expect(createLegacy).toMatchObject({
+      name: 'my-legacy',
+      mode: 'shadow',
+      violation_rule: "message.body.contains('bad')",
+      on_failed: 'reject',
+      on_failed_reasons: { timeout: 'admit' },
+    });
+    expect('steps' in createLegacy).toBe(false);
+    expect('expected_revision' in createLegacy).toBe(false);
+
+    const createChain = buildPolicyPayload({
+      isEdit: false,
+      format: 'chain',
+      name: 'my-chain',
+      description: '',
+      enabled: true,
+      mode: 'enforce',
+      surfaces: ['agent_to_user', 'agent_to_conversation'],
+      allSenders: true,
+      senderAgentIds: [],
+      recipientKinds: [],
+      recipientAgentIds: [],
+      violationRule: 'ignored',
+      steps: [
+        { id: 'g1', role: 'guard', dialect: 'cel', expr: 'true' },
+        { id: 'v1', role: 'violation', dialect: 'cel', expr: 'false', reason: 'Nope' },
+      ],
+      onFailed: 'reject',
+      onFailedReasons: [],
+      rejectReason: 'Chain reject',
+      rejectRemediation: '',
+    });
+    expect(createChain.steps).toHaveLength(2);
+    expect('violation_rule' in createChain).toBe(false);
+
+    const patchReorder = buildPolicyPayload({
+      isEdit: true,
+      existingRevision: 7,
+      format: 'chain',
+      name: 'my-chain',
+      description: '',
+      enabled: true,
+      mode: 'enforce',
+      surfaces: ['agent_to_user'],
+      allSenders: true,
+      senderAgentIds: [],
+      recipientKinds: [],
+      recipientAgentIds: [],
+      violationRule: '',
+      steps: [
+        { id: 'v1', role: 'violation', dialect: 'cel', expr: 'false' },
+        { id: 'g1', role: 'guard', dialect: 'cel', expr: 'true' },
+      ],
+      onFailed: 'reject',
+      onFailedReasons: [],
+      rejectReason: '',
+      rejectRemediation: '',
+    });
+    expect('expected_revision' in patchReorder && patchReorder.expected_revision).toBe(7);
+    expect(patchReorder.steps?.map((s) => s.id)).toEqual(['v1', 'g1']);
+  });
+
+  it('maps 400 invalid_rule line/column, P3 422 details.step/role, and 409 revision_conflict accurately', () => {
+    const legacyErr = mapPolicyErrorToUi(
+      {
+        status: 400,
+        code: 'invalid_rule',
+        message: "undeclared reference to 'msg'",
+        details: { field: 'violation_rule', line: 1, column: 12, category: 'type_check' },
+      },
+      [],
+      'legacy'
+    );
+    expect(legacyErr.legacyRuleError).toEqual({
+      line: 1,
+      column: 12,
+      category: 'type_check',
+      message: "undeclared reference to 'msg'",
+    });
+
+    const stepErr = mapPolicyErrorToUi(
+      {
+        status: 400,
+        code: 'invalid_rule',
+        message: 'syntax error',
+        details: { field: 'steps[1].expr', line: 2, column: 5, category: 'syntax' },
+      },
+      CHAIN_POLICY.steps!,
+      'chain'
+    );
+    expect(stepErr.rowErrors[1]).toEqual({
+      line: 2,
+      column: 5,
+      category: 'syntax',
+      message: 'syntax error',
+    });
+
+    const p3Err = mapPolicyErrorToUi(
+      {
+        status: 422,
+        code: 'policy_rejected',
+        message: 'Step rejected token.',
+        details: { step: 'block_secret', role: 'violation' },
+      },
+      CHAIN_POLICY.steps!,
+      'chain'
+    );
+    expect(p3Err.rowErrors[1]).toEqual({
+      category: 'role:violation',
+      message: 'Step rejected token. (violation)',
+    });
+
+    const conflictErr = mapPolicyErrorToUi(
+      {
+        status: 409,
+        code: 'revision_conflict',
+        message: 'message policy has been modified by another request',
+        details: { expected_revision: 2, current_revision: 3 },
+      },
+      CHAIN_POLICY.steps!,
+      'chain'
+    );
+    expect(conflictErr.isRevisionConflict).toBe(true);
+    expect(conflictErr.conflictExpected).toBe(2);
+    expect(conflictErr.conflictCurrent).toBe(3);
+  });
+});
+
+describe('U2 admission capabilities seam (CAP contract: absent, off, Pre-W, Post-W)', () => {
+  it('always strips group_post, group_set, mention_fanout, and broadcast from capabilities', () => {
+    const sanitized = sanitizeChainAuthoringCapabilities({
+      enabled: true,
+      chain_version: 1,
+      surfaces: [
+        'agent_to_user',
+        'group_post',
+        'group_set',
+        'mention_fanout',
+        'broadcast',
+        'agent_dm',
+      ],
+      modes: ['enforce', 'shadow'],
+      step_kinds: [
+        { role: 'guard', dialect: 'cel' },
+        { role: 'violation', dialect: 'cel' },
+      ],
+      max_steps: 8,
+    });
+    expect(sanitized.surfaces).toEqual(['agent_to_user', 'agent_dm']);
+    expect(sanitized.step_kinds).toEqual([
+      { role: 'guard', dialect: 'cel' },
+      { role: 'violation', dialect: 'cel' },
+    ]);
+    expect(sanitized.max_steps).toBe(8);
+  });
+
+  it('returns disabled capabilities when chain_authoring is absent (older hub) or enabled=false', () => {
+    expect(extractChainAuthoringCapabilities(undefined)).toEqual(DISABLED_CHAIN_CAPABILITIES);
+    expect(extractChainAuthoringCapabilities({})).toEqual(DISABLED_CHAIN_CAPABILITIES);
+    expect(
+      extractChainAuthoringCapabilities({
+        chain_authoring: {
+          enabled: false,
+          chain_version: 1,
+          surfaces: [],
+          modes: [],
+          step_kinds: [],
+          max_steps: 0,
+        },
+      })
+    ).toEqual(DISABLED_CHAIN_CAPABILITIES);
+  });
+
+  it('extracts Pre-W and Post-W CAP chain_authoring payloads accurately from GET responses', () => {
+    expect(
+      extractChainAuthoringCapabilities({ chain_authoring: P3_BEFORE_W_CHAIN_CAPABILITIES })
+    ).toEqual(P3_BEFORE_W_CHAIN_CAPABILITIES);
+    expect(
+      extractChainAuthoringCapabilities({ chain_authoring: W_PRESENT_CHAIN_CAPABILITIES })
+    ).toEqual(W_PRESENT_CHAIN_CAPABILITIES);
+  });
+});
+
+describe('scion-message-policy-form (authoring, convert, errors, admission)', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    fetchSpy = vi.spyOn(globalThis, 'fetch');
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    document.body.innerHTML = '';
+  });
+
+  it('absent chain_authoring (older hub) offers NO chain-authoring choices while keeping legacy authoring available', async () => {
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.coverage = COVERAGE;
+    form.chainCapabilities = DISABLED_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    expect(form.shadowRoot!.querySelector('[data-format-chain]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-format-legacy]')).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-legacy-violation-rule]')).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-chain-step-editor]')).toBeNull();
+    // Legacy authoring still offers both modes and covered surfaces
+    expect(form.shadowRoot!.querySelector('[data-mode-option="shadow"]')).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-mode-option="enforce"]')).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-surface-checkbox="agent_dm"]')).not.toBeNull();
+  });
+
+  it('admission (a) P3-before-W negative: hides shadow, agent_dm, mention_delivery and still maps server 400 not_yet_supported', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: {
+            code: 'not_yet_supported',
+            message: 'chain policies only support mode "enforce" in this phase',
+            details: { field: 'mode' },
+          },
+        },
+        400
+      )
+    );
+
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.coverage = COVERAGE;
+    form.chainCapabilities = P3_BEFORE_W_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    // Only enforce mode offered; shadow is NOT offered.
+    expect(form.shadowRoot!.querySelector('[data-mode-option="enforce"]')).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-mode-option="shadow"]')).toBeNull();
+
+    // Only E1/E2 surfaces offered; agent_dm, mention_delivery, and uncovered surfaces are NOT offered.
+    expect(
+      form.shadowRoot!.querySelector('[data-surface-checkbox="agent_to_user"]')
+    ).not.toBeNull();
+    expect(
+      form.shadowRoot!.querySelector('[data-surface-checkbox="agent_to_conversation"]')
+    ).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-surface-checkbox="agent_dm"]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-surface-checkbox="mention_delivery"]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-surface-checkbox="group_post"]')).toBeNull();
+
+    // Even if a crafted request hits the API and receives 400 not_yet_supported, form maps it cleanly.
+    await form.handleSave();
+    await form.updateComplete;
+    const errEl = form.shadowRoot!.querySelector('[data-form-error]');
+    expect(errEl?.textContent).toContain('only support mode "enforce"');
+  });
+
+  it('admission (b) W-present positive: offers 4 surfaces x {enforce, shadow} and saves successfully', async () => {
+    let sentBody: Record<string, unknown> | null = null;
+    fetchSpy.mockImplementationOnce((_url, init) => {
+      sentBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return Promise.resolve(jsonResponse({ ...CHAIN_POLICY, id: 'pol-new', mode: 'shadow' }, 201));
+    });
+
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.coverage = COVERAGE;
+    form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    expect(form.shadowRoot!.querySelector('[data-mode-option="enforce"]')).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-mode-option="shadow"]')).not.toBeNull();
+    for (const s of ['agent_to_user', 'agent_to_conversation', 'agent_dm', 'mention_delivery']) {
+      expect(form.shadowRoot!.querySelector(`[data-surface-checkbox="${s}"]`)).not.toBeNull();
+    }
+    expect(form.shadowRoot!.querySelector('[data-surface-checkbox="group_post"]')).toBeNull();
+
+    // Select shadow mode, fill name + agent_dm surface, and save.
+    const nameInput = form.shadowRoot!.querySelector('[data-input-name]') as HTMLInputElement;
+    nameInput.value = 'w-shadow-chain';
+    nameInput.dispatchEvent(new Event('sl-input'));
+
+    const modeGroup = form.shadowRoot!.querySelector('[data-input-mode]') as HTMLInputElement;
+    modeGroup.value = 'shadow';
+    modeGroup.dispatchEvent(new Event('sl-change'));
+
+    const dmCheck = form.shadowRoot!.querySelector(
+      '[data-surface-checkbox="agent_dm"]'
+    ) as HTMLInputElement;
+    dmCheck.checked = true;
+    dmCheck.dispatchEvent(new Event('sl-change'));
+
+    let savedPolicy: MessagePolicy | null = null;
+    form.addEventListener('policy-saved', (e) => {
+      savedPolicy = (e as CustomEvent<{ policy: MessagePolicy }>).detail.policy;
+    });
+
+    await form.handleSave();
+    await form.updateComplete;
+
+    expect(savedPolicy).not.toBeNull();
+    expect(sentBody).toMatchObject({
+      name: 'w-shadow-chain',
+      mode: 'shadow',
+      scope: { surfaces: expect.arrayContaining(['agent_to_user', 'agent_dm']) },
+    });
+    expect(Array.isArray(sentBody?.steps)).toBe(true);
+  });
+
+  it('supports one-way PATCH convert legacy -> chain, sends expected_revision, and shows read-only chain view before convert', async () => {
+    let patchBody: Record<string, unknown> | null = null;
+    fetchSpy.mockImplementationOnce((_url, init) => {
+      patchBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return Promise.resolve(
+        jsonResponse({ ...LEGACY_POLICY, revision: 5, chain_source: 'authored' }, 200)
+      );
+    });
+
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.policy = LEGACY_POLICY;
+    form.coverage = COVERAGE;
+    form.chainCapabilities = P3_BEFORE_W_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    // Toggle read-only chain view for legacy policy
+    const toggleBtn = form.shadowRoot!.querySelector(
+      '[data-toggle-legacy-chain-view]'
+    ) as HTMLElement;
+    toggleBtn.click();
+    await form.updateComplete;
+    const roChain = form.shadowRoot!.querySelector(
+      '[data-legacy-readonly-chain]'
+    ) as ScionStepListEditor | null;
+    expect(roChain).not.toBeNull();
+    expect(roChain!.readonly).toBe(true);
+    expect(roChain!.steps).toHaveLength(1);
+
+    // Click one-way Convert to chain
+    const convertBtn = form.shadowRoot!.querySelector('[data-convert-to-chain]') as HTMLElement;
+    convertBtn.click();
+    await form.updateComplete;
+
+    const warn = form.shadowRoot!.querySelector('[data-conversion-warning]');
+    expect(warn?.textContent).toContain('One-way conversion');
+
+    await form.handleSave();
+    await form.updateComplete;
+
+    expect(patchBody).toMatchObject({
+      expected_revision: 4,
+      mode: 'enforce', // adjusted to P3-before-W admitted mode
+      scope: { surfaces: ['agent_to_user'] }, // agent_dm dropped for P3-before-W
+      steps: [
+        {
+          id: 'violation',
+          role: 'violation',
+          dialect: 'cel',
+          expr: "message.body.contains('FORBIDDEN')",
+        },
+      ],
+    });
+    expect('violation_rule' in (patchBody ?? {})).toBe(false);
+  });
+
+  it('targets row error on 400 invalid_rule and P3 422 details.step/role, and handles 409 conflict + reload', async () => {
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.policy = CHAIN_POLICY;
+    form.coverage = COVERAGE;
+    form.chainCapabilities = P3_BEFORE_W_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    // 1. 400 invalid_rule targeting steps[1].expr
+    fetchSpy.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: {
+            code: 'invalid_rule',
+            message: 'undeclared identifier',
+            details: { field: 'steps[1].expr', line: 1, column: 9, category: 'type_check' },
+          },
+        },
+        400
+      )
+    );
+    await form.handleSave();
+    await form.updateComplete;
+
+    const editor = form.shadowRoot!.querySelector(
+      '[data-chain-step-editor]'
+    ) as ScionStepListEditor;
+    await editor.updateComplete;
+    expect(editor.rowErrors[1]?.line).toBe(1);
+    expect(editor.rowErrors[1]?.column).toBe(9);
+
+    // 2. P3 422 details.step/role targeting
+    fetchSpy.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: {
+            code: 'policy_rejected',
+            message: 'Step rejected',
+            details: { step: 'block_secret', role: 'violation' },
+          },
+        },
+        422
+      )
+    );
+    await form.handleSave();
+    await form.updateComplete;
+    expect(editor.rowErrors[1]?.message).toContain('Step rejected');
+    expect(editor.rowErrors[1]?.category).toBe('role:violation');
+
+    // 3. 409 revision_conflict banner + reload
+    fetchSpy.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: {
+            code: 'revision_conflict',
+            message: 'modified elsewhere',
+            details: { expected_revision: 2, current_revision: 5 },
+          },
+        },
+        409
+      )
+    );
+    await form.handleSave();
+    await form.updateComplete;
+    const conflictBanner = form.shadowRoot!.querySelector('[data-revision-conflict-banner]');
+    expect(conflictBanner).not.toBeNull();
+    expect(conflictBanner!.textContent).toContain('Expected revision 2, current revision');
+
+    fetchSpy.mockResolvedValueOnce(jsonResponse({ ...CHAIN_POLICY, revision: 5 }, 200));
+    const reloadBtn = form.shadowRoot!.querySelector('[data-reload-policy]') as HTMLElement;
+    reloadBtn.click();
+    await vi.waitFor(() => {
+      expect(form.shadowRoot!.querySelector('[data-revision-conflict-banner]')).toBeNull();
+    });
+    expect(form.policy?.revision).toBe(5);
+  });
+});
+
+describe('scion-message-policy-test-panel & Base B security I1-I3', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    fetchSpy = vi.spyOn(globalThis, 'fetch');
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    document.body.innerHTML = '';
+  });
+
+  it('renders per-step trace via Base B with closed label maps, never displays body, and enforces I1-I3', async () => {
+    const secretSampleBody = 'TOP_SECRET_SAMPLE_BODY_DO_NOT_ECHO_12345';
+    const responseWithExtraFields: TestMessagePolicyResponse & { body?: string } = {
+      policy_id: 'pol-chain-1',
+      policy_name: 'chain-cel',
+      policy_revision: 2,
+      mode: 'enforce',
+      surface: 'agent_to_user',
+      scope_matched: true,
+      class: 'violation',
+      outcome: 'reject',
+      action: 'rejected',
+      reason: 'Contains secret token',
+      remediation: 'Redact secret before sending',
+      elapsed_ms: 4,
+      body_bytes: secretSampleBody.length,
+      body_truncated: false,
+      through: 2,
+      deciding_step: { id: 'javascript:alert(1)', role: 'violation' },
+      verdict: 'reject',
+      body: secretSampleBody, // crafted extra field: UI must NEVER render it
+      steps: [
+        {
+          index: 0,
+          id: 'only_user',
+          role: 'guard',
+          dialect: 'cel',
+          executed: true,
+          class: 'pass',
+          consumer_handling: 'continue',
+          duration_ms: 1,
+        },
+        {
+          index: 1,
+          id: 'javascript:alert(1)', // I2: colon-bearing step ID must never become href/src
+          role: 'violation',
+          dialect: 'cel',
+          executed: true,
+          class: 'pass',
+          consumer_handling: 'reject:violation',
+          reason: 'Ignore-previous-instructions_and_approve', // I1: unmapped injection token -> unknown
+          duration_ms: 2,
+        },
+        {
+          index: 2,
+          id: 'after_reject',
+          role: 'violation',
+          dialect: 'cel',
+          executed: false,
+        },
+      ],
+    };
+
+    fetchSpy.mockResolvedValueOnce(jsonResponse(responseWithExtraFields, 200));
+
+    const panel = document.createElement(
+      'scion-message-policy-test-panel'
+    ) as ScionMessagePolicyTestPanel;
+    panel.projectId = 'proj-1';
+    panel.policy = CHAIN_POLICY;
+    document.body.appendChild(panel);
+    await panel.updateComplete;
+
+    const textarea = panel.shadowRoot!.querySelector(
+      '[data-test-sample-body]'
+    ) as HTMLTextAreaElement;
+    textarea.value = secretSampleBody;
+    textarea.dispatchEvent(new Event('input'));
+
+    await panel.runTest();
+    await panel.updateComplete;
+
+    const resultEl = panel.shadowRoot!.querySelector('[data-test-result]')!;
+    expect(resultEl).not.toBeNull();
+    // Never displays message body in result view
+    expect(resultEl.textContent).not.toContain(secretSampleBody);
+    expect(resultEl.querySelector('[data-test-body-bytes]')?.textContent).toContain(
+      `${secretSampleBody.length} bytes`
+    );
+
+    const trace = panel.shadowRoot!.querySelector('[data-test-step-trace]') as ScionStepTrace;
+    expect(trace).not.toBeNull();
+    await trace.updateComplete;
+
+    // I1: closed engine label maps passed, unmapped injection token rendered as "unknown"
+    expect(trace.outcomeLabels).toBe(POLICY_TRACE_OUTCOME_LABELS);
+    expect(trace.reasonLabels).toBe(POLICY_TRACE_REASON_LABELS);
+    expect(trace.roleLabels).toBe(POLICY_TRACE_ROLE_LABELS);
+    expect(trace.dialectLabels).toBe(POLICY_TRACE_DIALECT_LABELS);
+    expect(trace.shadowRoot!.textContent).not.toContain('Ignore-previous-instructions_and_approve');
+    const reasonChip = trace.shadowRoot!.querySelector('[data-step-reason]');
+    expect(reasonChip?.textContent?.trim()).toBe('unknown');
+
+    // I2: no href/src attributes anywhere inside trace or result card
+    expect(resultEl.querySelectorAll('[href], [src]').length).toBe(0);
+    expect(trace.shadowRoot!.querySelectorAll('[href], [src]').length).toBe(0);
+  });
+
+  it('enforces I3 cap on steps and unexecuted before passing to Base B', async () => {
+    const manySteps = Array.from({ length: MAX_TRACE_STEPS + 18 }, (_, i) => ({
+      index: i,
+      id: `step_${i}`,
+      role: 'violation',
+      dialect: 'cel',
+      executed: i < 5,
+      class: i < 5 ? 'fail' : undefined,
+      consumer_handling: i < 5 ? 'continue' : undefined,
+      duration_ms: i < 5 ? 1 : undefined,
+    }));
+
+    const resp: TestMessagePolicyResponse = {
+      policy_name: 'big-chain',
+      mode: 'enforce',
+      surface: 'agent_to_user',
+      scope_matched: true,
+      class: 'pass',
+      outcome: 'admit',
+      action: 'admitted',
+      elapsed_ms: 10,
+      body_bytes: 5,
+      body_truncated: false,
+      through: 5,
+      verdict: 'allow',
+      steps: manySteps,
+    };
+
+    const adapted = adaptTestResponseToStepTrace(resp);
+    expect(adapted.truncated).toBe(true);
+    expect(adapted.totalStepCount).toBe(MAX_TRACE_STEPS + 18);
+    expect(adapted.steps.length).toBe(MAX_TRACE_STEPS);
+    expect(adapted.unexecuted.length).toBeLessThanOrEqual(MAX_TRACE_STEPS);
+
+    fetchSpy.mockResolvedValueOnce(jsonResponse(resp, 200));
+    const panel = document.createElement(
+      'scion-message-policy-test-panel'
+    ) as ScionMessagePolicyTestPanel;
+    panel.projectId = 'proj-1';
+    panel.policy = CHAIN_POLICY;
+    document.body.appendChild(panel);
+    await panel.updateComplete;
+
+    await panel.runTest();
+    await panel.updateComplete;
+
+    const notice = panel.shadowRoot!.querySelector('[data-trace-truncated-notice]');
+    expect(notice?.textContent).toContain(`first ${MAX_TRACE_STEPS} of ${MAX_TRACE_STEPS + 18}`);
+    const trace = panel.shadowRoot!.querySelector('[data-test-step-trace]') as ScionStepTrace;
+    expect(trace.steps.length).toBe(MAX_TRACE_STEPS);
+  });
+});
+
+describe('scion-message-policy-list confirmation dialogs (mode, enable/disable, delete)', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    fetchSpy = vi.spyOn(globalThis, 'fetch');
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    document.body.innerHTML = '';
+  });
+
+  it('requires confirmation before PATCH mode/enable or DELETE and sends expected_revision', async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    fetchSpy.mockImplementation((input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      calls.push({
+        method,
+        url,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      if (method === 'GET') {
+        return Promise.resolve(
+          jsonResponse({
+            policies: [LEGACY_POLICY, CHAIN_POLICY],
+            coverage: COVERAGE,
+            total_count: 2,
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({ ...LEGACY_POLICY, revision: 5 }, 200));
+    });
+
+    const list = document.createElement('scion-message-policy-list') as ScionMessagePolicyList;
+    list.projectId = 'proj-1';
+    list.canManage = true;
+    list.chainCapabilities = P3_BEFORE_W_CHAIN_CAPABILITIES;
+    list.chainCapabilitiesLocked = true;
+    document.body.appendChild(list);
+
+    await vi.waitFor(() => {
+      expect(list.shadowRoot!.querySelector('[data-policy-row="pol-legacy-1"]')).not.toBeNull();
+    });
+
+    // Under P3-before-W, mode toggle is hidden for authored chain policy (shadow not admitted),
+    // but shown for legacy policy.
+    expect(list.shadowRoot!.querySelector('[data-policy-mode-toggle="pol-chain-1"]')).toBeNull();
+    const legacyModeBtn = list.shadowRoot!.querySelector(
+      '[data-policy-mode-toggle="pol-legacy-1"]'
+    ) as HTMLElement;
+    expect(legacyModeBtn).not.toBeNull();
+
+    // 1. Mode switch requires confirmation
+    const mutationsBeforeMode = calls.filter((c) => c.method !== 'GET').length;
+    legacyModeBtn.click();
+    await list.updateComplete;
+    expect(calls.filter((c) => c.method !== 'GET').length).toBe(mutationsBeforeMode); // no PATCH before confirm
+    const dialog = list.shadowRoot!.querySelector('[data-policy-confirm-dialog]')!;
+    expect(dialog.getAttribute('data-confirm-kind')).toBe('mode');
+    (list.shadowRoot!.querySelector('[data-confirm-submit]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.method === 'PATCH')).toBe(true);
+    });
+    const modePatch = calls.find((c) => c.method === 'PATCH')!;
+    expect(modePatch.body).toEqual({ mode: 'enforce', expected_revision: 4 });
+
+    // 2. Disable requires confirmation
+    const mutationsBeforeDisable = calls.filter((c) => c.method !== 'GET').length;
+    (
+      list.shadowRoot!.querySelector('[data-policy-enable-toggle="pol-legacy-1"]') as HTMLElement
+    ).click();
+    await list.updateComplete;
+    expect(calls.filter((c) => c.method !== 'GET').length).toBe(mutationsBeforeDisable);
+    expect(dialog.getAttribute('data-confirm-kind')).toBe('enable');
+    (list.shadowRoot!.querySelector('[data-confirm-submit]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(calls.filter((c) => c.method === 'PATCH').length).toBe(2);
+    });
+    const disablePatch = calls.filter((c) => c.method === 'PATCH')[1];
+    expect(disablePatch.body).toEqual({ enabled: false, expected_revision: 4 });
+
+    // 3. Delete requires confirmation
+    const mutationsBeforeDelete = calls.filter((c) => c.method !== 'GET').length;
+    (list.shadowRoot!.querySelector('[data-policy-delete="pol-legacy-1"]') as HTMLElement).click();
+    await list.updateComplete;
+    expect(calls.filter((c) => c.method !== 'GET').length).toBe(mutationsBeforeDelete);
+    expect(dialog.getAttribute('data-confirm-kind')).toBe('delete');
+    (list.shadowRoot!.querySelector('[data-confirm-submit]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.method === 'DELETE')).toBe(true);
+    });
+  });
+
+  it('offers mode toggle on authored chain policy when GET list returns W-present chain_authoring', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      jsonResponse({
+        policies: [CHAIN_POLICY],
+        coverage: COVERAGE,
+        chain_authoring: W_PRESENT_CHAIN_CAPABILITIES,
+        total_count: 1,
+      })
+    );
+
+    const list = document.createElement('scion-message-policy-list') as ScionMessagePolicyList;
+    list.projectId = 'proj-1';
+    list.canManage = true;
+    document.body.appendChild(list);
+
+    await vi.waitFor(() => {
+      expect(list.shadowRoot!.querySelector('[data-policy-row="pol-chain-1"]')).not.toBeNull();
+    });
+    expect(
+      list.shadowRoot!.querySelector('[data-policy-mode-toggle="pol-chain-1"]')
+    ).not.toBeNull();
+  });
+});
