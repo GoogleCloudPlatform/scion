@@ -92,7 +92,7 @@ func TestFrontDoor_PoliciesAndHeaderAllowlist(t *testing.T) {
 		}
 	})
 
-	var logBuf bytes.Buffer
+	var logBuf lockedBuffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	backend := NewBackend(BackendOptions{
@@ -868,12 +868,29 @@ func TestInProcessTransport_StreamingAndCancellation(t *testing.T) {
 	})
 }
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func TestServer_AuditPrincipalKindAndFederationForwarding(t *testing.T) {
 	var (
 		mu        sync.Mutex
 		seenAuthz []string
 		seenFed   []string
-		logBuf    bytes.Buffer
+		logBuf    lockedBuffer
 	)
 
 	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

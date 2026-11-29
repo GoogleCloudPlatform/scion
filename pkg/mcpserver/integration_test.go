@@ -1445,6 +1445,9 @@ func TestIntegration_VisitorSendAndWatchOwnDM(t *testing.T) {
 		t.Fatalf("hub.New: %v", err)
 	}
 	hubSrv.SetDispatcher(&noopMessageDispatcher{})
+	ep := hub.NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	hubSrv.SetEventPublisher(ep)
 	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
 	hubSrv.SetOperationalSettings(ops)
 
@@ -1615,8 +1618,11 @@ func TestIntegration_VisitorSendAndWatchOwnDM(t *testing.T) {
 	}
 
 	// 4. Start embedded MCP server wired to hubSrv.ExperimentEnabled directly.
-	var logBuf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	var (
+		logMu  sync.Mutex
+		logBuf bytes.Buffer
+	)
+	logger := slog.New(slog.NewJSONHandler(&syncBuffer{mu: &logMu, buf: &logBuf}, nil))
 	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
 		HubBaseURL: "http://in-process",
 		Transport:  &mcpserver.InProcessTransport{Handler: hubSrv.Handler()},
@@ -1732,7 +1738,9 @@ func TestIntegration_VisitorSendAndWatchOwnDM(t *testing.T) {
 	}
 
 	// Verify audit log records principal_kind="visitor" and credential_class="federation".
+	logMu.Lock()
 	logText := logBuf.String()
+	logMu.Unlock()
 	for _, want := range []string{
 		`"principal_kind":"visitor"`,
 		`"principal_id":"` + visitorID + `"`,
@@ -1742,6 +1750,143 @@ func TestIntegration_VisitorSendAndWatchOwnDM(t *testing.T) {
 			t.Errorf("audit log missing %s; got:\n%s", want, logText)
 		}
 	}
+
+	// 8b. P2 list_conversations returns structured "not available" for visitors
+	// (short-circuited via Principal.Kind == "visitor" from /api/v1/auth/me).
+	t.Run("list_conversations_not_available", func(t *testing.T) {
+		lcRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "list_conversations",
+			Arguments: map[string]any{},
+		})
+		if err != nil {
+			t.Fatalf("CallTool(list_conversations): %v", err)
+		}
+		if lcRes.IsError {
+			t.Fatalf("list_conversations for visitor must return structured not_available, not IsError: %+v", lcRes)
+		}
+		var lcOut mcpserver.ListConversationsOutput
+		if err := json.Unmarshal([]byte(lcRes.Content[0].(*mcp.TextContent).Text), &lcOut); err != nil {
+			t.Fatalf("unmarshal list_conversations output: %v", err)
+		}
+		if !lcOut.NotAvailable {
+			t.Fatalf("expected NotAvailable=true, got %+v", lcOut)
+		}
+		if len(lcOut.Conversations) != 0 {
+			t.Fatalf("expected empty conversations, got %+v", lcOut.Conversations)
+		}
+		if !strings.Contains(strings.ToLower(lcOut.Reason), "visitor") {
+			t.Fatalf("expected visitor reason, got %q", lcOut.Reason)
+		}
+		logMu.Lock()
+		audit := logBuf.String()
+		logMu.Unlock()
+		if !strings.Contains(audit, `"tool":"list_conversations","result":"not_available"`) {
+			t.Errorf("expected list_conversations not_available audit line; got:\n%s", audit)
+		}
+	})
+
+	// 8c. P2 wait_for_messages works on the visitor's own DM (wakes up on agent reply).
+	t.Run("wait_for_messages_own_dm", func(t *testing.T) {
+		replyErrCh := make(chan error, 1)
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			_, err := agentHubClient.Agents().SendOutboundMessage(ctx, agent.ID, &hubclient.OutboundMessageRequest{
+				Recipient:      "user:" + visitorID,
+				Msg:            "PONG-2 to visitor",
+				Type:           messages.TypeReply,
+				ConversationID: sendOut.ConversationID,
+			})
+			replyErrCh <- err
+		}()
+
+		waitRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name: "wait_for_messages",
+			Arguments: map[string]any{
+				"conversation_id": sendOut.ConversationID,
+				"cursor":          readOut.NextCursor,
+				"timeout_seconds": 5,
+				"filter":          "others",
+			},
+		})
+		if rErr := <-replyErrCh; rErr != nil {
+			t.Fatalf("concurrent agent reply failed: %v", rErr)
+		}
+		if err != nil || waitRes.IsError {
+			t.Fatalf("visitor wait_for_messages on own DM failed: err=%v res=%+v", err, waitRes)
+		}
+		var waitOut mcpserver.WaitForMessagesOutput
+		if err := json.Unmarshal([]byte(waitRes.Content[0].(*mcp.TextContent).Text), &waitOut); err != nil {
+			t.Fatalf("unmarshal waitOut: %v", err)
+		}
+		if waitOut.TimedOut {
+			t.Fatalf("expected TimedOut=false, got %+v", waitOut)
+		}
+		if len(waitOut.Messages) != 1 || waitOut.Messages[0].Text != "PONG-2 to visitor" {
+			t.Fatalf("expected 'PONG-2 to visitor', got %+v", waitOut.Messages)
+		}
+		if waitOut.NextCursor == "" || waitOut.NextCursor == readOut.NextCursor {
+			t.Fatalf("expected NextCursor to advance from %q, got %q", readOut.NextCursor, waitOut.NextCursor)
+		}
+	})
+
+	// 8d. P2 wait_for_messages on another user's DM and a group conversation are refused.
+	t.Run("wait_for_messages_refused_other_and_group", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			convID string
+		}{
+			{"other user DM", otherDM.ID},
+			{"group conversation", groupConv.ID},
+		} {
+			res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name: "wait_for_messages",
+				Arguments: map[string]any{
+					"conversation_id": tc.convID,
+					"timeout_seconds": 1,
+				},
+			})
+			if err != nil {
+				t.Fatalf("%s: unexpected transport error: %v", tc.name, err)
+			}
+			if !res.IsError {
+				t.Fatalf("%s: expected tool error (403 refusal), got success: %+v", tc.name, res)
+			}
+			if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "403") {
+				t.Fatalf("%s: expected 403 refusal, got: %s", tc.name, text)
+			}
+		}
+	})
+
+	// 8e. P2 send_message{conversation_id} uses POST /api/v1/messages, which is not
+	// admitted for visitors (visitors send via {project, agent}), so own DM,
+	// another user's DM, and group conversations are all consistently refused (403).
+	t.Run("send_message_conversation_id_refused", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			convID string
+		}{
+			{"own DM", sendOut.ConversationID},
+			{"other user DM", otherDM.ID},
+			{"group conversation", groupConv.ID},
+		} {
+			res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name: "send_message",
+				Arguments: map[string]any{
+					"conversation_id": tc.convID,
+					"text":            "via conversation_id",
+				},
+			})
+			if err != nil {
+				t.Fatalf("%s: unexpected transport error: %v", tc.name, err)
+			}
+			if !res.IsError {
+				t.Fatalf("%s: expected tool error (403 refusal), got success: %+v", tc.name, res)
+			}
+			if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "403") {
+				t.Fatalf("%s: expected 403 refusal, got: %s", tc.name, text)
+			}
+		}
+	})
 
 	// 9. Refusals: another user's DM and a group conversation are refused via MCP.
 	for _, tc := range []struct {
@@ -1795,4 +1940,15 @@ func TestIntegration_VisitorSendAndWatchOwnDM(t *testing.T) {
 	if mcpResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("POST /mcp with hub.mcp_server off: status=%d, want 404", mcpResp.StatusCode)
 	}
+}
+
+type syncBuffer struct {
+	mu  *sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
 }
