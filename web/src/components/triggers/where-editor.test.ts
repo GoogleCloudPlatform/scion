@@ -433,7 +433,13 @@ describe('scion-trigger-where-editor', () => {
       emitted++;
     });
 
-    // Base A's three per-row slots are wired for system_one.
+    // Base A's three per-row slots are wired for system_one, and the dialect select is locked (R1).
+    const row0 = el.shadowRoot?.querySelector('[data-where-row="0"]');
+    expect(row0?.hasAttribute('data-where-non-admitted')).toBe(true);
+    expect(row0?.querySelector('sl-select')).toBeNull();
+    const dialectPill = el.shadowRoot?.querySelector('[data-where-dialect="0"]');
+    expect(dialectPill?.hasAttribute('data-where-dialect-readonly')).toBe(true);
+
     const badgeSlot = el.shadowRoot?.querySelector('slot[name="row-badge-0"]');
     const detailSlot = el.shadowRoot?.querySelector('slot[name="row-detail-0"]');
     const helpSlot = el.shadowRoot?.querySelector('slot[name="row-help-0"]');
@@ -445,16 +451,22 @@ describe('scion-trigger-where-editor', () => {
       SYSTEM_ONE_REACHABILITY_HINT
     );
 
-    // Stub textarea is strictly readonly and ignores input/change events.
-    const ta = detailSlot?.querySelector('[data-where-expr="0"]') as HTMLTextAreaElement;
-    expect(ta).toBeTruthy();
-    expect(ta.hasAttribute('readonly')).toBe(true);
-    expect(ta.value).toBe(systemOneRule.expr);
+    // O1: Every expr/input control anywhere in the row (body + detail + help) must be readonly
+    // and live solely in the detail stub — an editable body textarea (mutant M8) must fail.
+    const allRowExprControls = Array.from(
+      row0?.querySelectorAll('[data-where-expr="0"], sl-textarea, textarea, input') ?? []
+    ) as HTMLTextAreaElement[];
+    expect(allRowExprControls.length).toBe(1);
+    expect(detailSlot?.contains(allRowExprControls[0])).toBe(true);
+    for (const ctrl of allRowExprControls) {
+      expect(ctrl.hasAttribute('readonly')).toBe(true);
+      expect(ctrl.value).toBe(systemOneRule.expr);
 
-    ta.value = '{"question":"tampered"}';
-    ta.dispatchEvent(new Event('sl-input', { bubbles: true }));
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    ta.dispatchEvent(new Event('sl-change', { bubbles: true }));
+      ctrl.value = '{"question":"tampered"}';
+      ctrl.dispatchEvent(new Event('sl-input', { bubbles: true }));
+      ctrl.dispatchEvent(new Event('input', { bubbles: true }));
+      ctrl.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    }
     await el.updateComplete;
 
     expect(emitted).toBe(0);
@@ -463,6 +475,110 @@ describe('scion-trigger-where-editor', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
 
     vi.restoreAllMocks();
+  });
+
+  it('locks dialect selection for stubbed system_one even when DIAL admits it (R1)', async () => {
+    const celRule: TriggerMatchRuleSpec = Object.freeze({
+      dialect: 'cel',
+      expr: 'event.x == 1',
+    });
+    const s1Rule: TriggerMatchRuleSpec = Object.freeze({
+      dialect: 'system_one',
+      expr: '{"question":"q"}',
+    });
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    el.rules = [celRule, s1Rule];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    let emitted = 0;
+    let latest: TriggerMatchRuleSpec[] = el.rules;
+    el.addEventListener('rules-changed', (e: Event) => {
+      emitted++;
+      latest = (e as CustomEvent<{ rules: TriggerMatchRuleSpec[] }>).detail.rules;
+    });
+
+    // 1. Existing admitted S1 row has no sl-select (locked display-only pill).
+    const row1 = el.shadowRoot?.querySelector('[data-where-row="1"]');
+    expect(row1?.querySelector('sl-select')).toBeNull();
+    const s1Dialect = el.shadowRoot?.querySelector('[data-where-dialect="1"]') as HTMLElement;
+    expect(s1Dialect.hasAttribute('data-where-dialect-readonly')).toBe(true);
+    // Synthetic sl-change on the locked S1 dialect element must emit nothing.
+    (s1Dialect as unknown as { value: string }).value = 'cel';
+    s1Dialect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+    expect(emitted).toBe(0);
+    expect(el.rules[1]).toBe(s1Rule);
+
+    // 2. CEL row cannot switch to system_one while stubbed (option is disabled and sl-change rejected).
+    const enabledOnCel = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-where-dialect="0"] sl-option:not([disabled])') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(enabledOnCel).toEqual(['cel']);
+
+    const s1Option = el.shadowRoot?.querySelector(
+      '[data-where-dialect="0"] sl-option[value="system_one"]'
+    );
+    expect(s1Option?.hasAttribute('disabled')).toBe(true);
+    expect(s1Option?.textContent?.trim()).toBe('System One (editor not yet available)');
+
+    const celSelect = el.shadowRoot?.querySelector('[data-where-dialect="0"]') as HTMLSelectElement;
+    celSelect.value = 'system_one';
+    celSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+    expect(emitted).toBe(0);
+    expect(el.rules[0]).toBe(celRule);
+    expect(el.rules[1]).toBe(s1Rule);
+
+    // 3. Adding a new row creates a cel row, and its enabled options exclude system_one while stubbed.
+    (el.shadowRoot?.querySelector('[data-add-where-rule]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(emitted).toBe(1);
+    expect(latest[2]).toEqual({ dialect: 'cel', expr: '' });
+    expect(latest[0]).toBe(celRule);
+    expect(latest[1]).toBe(s1Rule);
+    const enabledOnNew = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-where-dialect="2"] sl-option:not([disabled])') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(enabledOnNew).toEqual(['cel']);
+  });
+
+  it('omits unknown dialect names from select options while preserving existing rows read-only (N2)', async () => {
+    const unknownRule: TriggerMatchRuleSpec = Object.freeze({
+      dialect: 'experimental_foo',
+      expr: 'raw-spec',
+    });
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'experimental_foo', admitted: true },
+      { dialect: 'unknown_bar', admitted: false, reason: 'not_granted' },
+    ];
+    el.rules = [{ dialect: 'cel', expr: 'true' }, unknownRule];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const allOptions = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-where-dialect="0"] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(allOptions).toEqual(['cel']);
+    expect(el.shadowRoot?.querySelector('[data-where-dialect="0"]')?.textContent).not.toContain(
+      'experimental_foo'
+    );
+    expect(el.shadowRoot?.querySelector('[data-where-dialect="0"]')?.textContent).not.toContain(
+      'unknown_bar'
+    );
+
+    // Existing row with unknown dialect stays read-only and unrewritten.
+    const row1 = el.shadowRoot?.querySelector('[data-where-row="1"]');
+    expect(row1?.hasAttribute('data-where-non-admitted')).toBe(true);
+    expect(row1?.querySelector('sl-select')).toBeNull();
+    expect(el.rules[1]).toBe(unknownRule);
   });
 
   it('preserves a system_one row byte-identically (deep + reference equality) across add, reorder, and remove of other rows (J16-0)', async () => {

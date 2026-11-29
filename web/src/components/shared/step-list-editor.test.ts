@@ -15,13 +15,15 @@
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { html } from 'lit';
+import { html, render } from 'lit';
 import './step-list-editor.js';
-import type {
-  ScionStepListEditor,
-  StepDialectAdmission,
-  StepDialectRenderers,
-  StepListStep,
+import {
+  StepListEditorController,
+  renderStepListEditor,
+  type ScionStepListEditor,
+  type StepDialectAdmission,
+  type StepDialectRenderers,
+  type StepListStep,
 } from './step-list-editor.js';
 
 interface TestExprStep extends StepListStep {
@@ -458,5 +460,150 @@ describe('scion-step-list-editor', () => {
 
     handle1.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
     expect(selected).toEqual([1, 1]);
+  });
+
+  it('omits non-admitted dialects from select options when showDisabledDialects is unset (UI-SH rev 3.1)', async () => {
+    const el = document.createElement('scion-step-list-editor') as ScionStepListEditor;
+    el.steps = [{ dialect: 'cel', expr: 'true' } as TestExprStep];
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true, label: 'CEL' },
+      {
+        dialect: 'system_one',
+        admitted: false,
+        label: 'System One',
+        reason: 'Managed by policy engine',
+      },
+    ];
+    el.renderers = TEST_RENDERERS;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // Default (showDisabledDialects unset on <scion-step-list-editor>): option list is byte-identical to rev 3.
+    const defaultOptions = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-step-dialect="0"] sl-option') ?? []
+    ).map((o) => ({
+      value: o.getAttribute('value'),
+      text: o.textContent?.trim(),
+      disabled: o.hasAttribute('disabled'),
+    }));
+    expect(defaultOptions).toEqual([{ value: 'cel', text: 'CEL', disabled: false }]);
+
+    // Also verify renderStepListEditor with showDisabledDialects omitted (undefined).
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const ctrl = new StepListEditorController<TestExprStep>({
+      addController: () => {},
+      removeController: () => {},
+      requestUpdate: () => {},
+      updateComplete: Promise.resolve(true),
+    });
+    render(
+      renderStepListEditor<TestExprStep>({
+        controller: ctrl,
+        steps: [{ dialect: 'cel', expr: 'true' }],
+        admittedDialects: el.admittedDialects,
+        rowErrors: {},
+        readonly: false,
+        renderers: TEST_RENDERERS,
+        onStepsChanged: () => {},
+        onStepSelect: () => {},
+      }),
+      host
+    );
+    const directOptions = Array.from(
+      host.querySelectorAll('[data-step-dialect="0"] sl-option')
+    ).map((o) => ({
+      value: o.getAttribute('value'),
+      text: o.textContent?.trim(),
+      disabled: o.hasAttribute('disabled'),
+    }));
+    expect(directOptions).toEqual([{ value: 'cel', text: 'CEL', disabled: false }]);
+
+    // Opt-in showDisabledDialects = true includes non-admitted options disabled with mapped reason.
+    el.showDisabledDialects = true;
+    await el.updateComplete;
+    const expandedOptions = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-step-dialect="0"] sl-option') ?? []
+    ).map((o) => ({
+      value: o.getAttribute('value'),
+      text: o.textContent?.trim(),
+      disabled: o.hasAttribute('disabled'),
+    }));
+    expect(expandedOptions).toEqual([
+      { value: 'cel', text: 'CEL', disabled: false },
+      {
+        value: 'system_one',
+        text: 'System One (Managed by policy engine)',
+        disabled: true,
+      },
+    ]);
+  });
+
+  it('lets consumer-slotted light-DOM content override rowSlots fallbacks (UI-SH rev 3.1)', async () => {
+    const el = document.createElement('scion-step-list-editor') as ScionStepListEditor;
+    el.steps = [
+      { dialect: 'cel', expr: 'row0' } as TestExprStep,
+      { dialect: 'cel', expr: 'row1' } as TestExprStep,
+    ];
+    el.admittedDialects = ADMITTED_TWO;
+    el.renderers = TEST_RENDERERS;
+    el.rowSlots = {
+      badge: ({ index }) => html`<span data-fallback-badge=${index}>Fallback Badge</span>`,
+      detail: ({ index }) => html`<div data-fallback-detail=${index}>Fallback Detail</div>`,
+      help: ({ index }) => html`<div data-fallback-help=${index}>Fallback Help</div>`,
+    };
+
+    const consumerBadge = document.createElement('span');
+    consumerBadge.slot = 'row-badge-0';
+    consumerBadge.setAttribute('data-consumer-badge', '0');
+    consumerBadge.textContent = 'Consumer Badge';
+    el.appendChild(consumerBadge);
+
+    const consumerDetail = document.createElement('div');
+    consumerDetail.slot = 'row-detail-0';
+    consumerDetail.setAttribute('data-consumer-detail', '0');
+    consumerDetail.textContent = 'Consumer Detail';
+    el.appendChild(consumerDetail);
+
+    const consumerHelp = document.createElement('div');
+    consumerHelp.slot = 'row-help-0';
+    consumerHelp.setAttribute('data-consumer-help', '0');
+    consumerHelp.textContent = 'Consumer Help';
+    el.appendChild(consumerHelp);
+
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // Fallbacks must be rendered INSIDE the <slot> elements, never outside/before them.
+    const badgeSlot0 = el.shadowRoot?.querySelector('slot[name="row-badge-0"]') as HTMLSlotElement;
+    const detailSlot0 = el.shadowRoot?.querySelector(
+      'slot[name="row-detail-0"]'
+    ) as HTMLSlotElement;
+    const helpSlot0 = el.shadowRoot?.querySelector('slot[name="row-help-0"]') as HTMLSlotElement;
+
+    expect(badgeSlot0.querySelector('[data-fallback-badge="0"]')).toBeTruthy();
+    expect(detailSlot0.querySelector('[data-fallback-detail="0"]')).toBeTruthy();
+    expect(helpSlot0.querySelector('[data-fallback-help="0"]')).toBeTruthy();
+    expect(el.shadowRoot?.querySelector('[data-fallback-badge="0"]')?.parentElement).toBe(
+      badgeSlot0
+    );
+    expect(el.shadowRoot?.querySelector('[data-fallback-detail="0"]')?.parentElement).toBe(
+      detailSlot0
+    );
+    expect(el.shadowRoot?.querySelector('[data-fallback-help="0"]')?.parentElement).toBe(helpSlot0);
+
+    // Consumer light-DOM nodes are assigned to the slots, overriding the fallbacks.
+    expect(badgeSlot0.assignedElements()).toEqual([consumerBadge]);
+    expect(detailSlot0.assignedElements()).toEqual([consumerDetail]);
+    expect(helpSlot0.assignedElements()).toEqual([consumerHelp]);
+
+    // Row 1 has no consumer light-DOM children, so its slots have no assigned elements and show fallbacks.
+    const detailSlot1 = el.shadowRoot?.querySelector(
+      'slot[name="row-detail-1"]'
+    ) as HTMLSlotElement;
+    expect(detailSlot1.assignedElements()).toEqual([]);
+    expect(detailSlot1.querySelector('[data-fallback-detail="1"]')?.textContent).toBe(
+      'Fallback Detail'
+    );
   });
 });

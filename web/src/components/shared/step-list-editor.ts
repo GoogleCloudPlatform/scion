@@ -57,7 +57,17 @@ export interface StepListStep {
 export interface StepDialectAdmission {
   dialect: string;
   admitted: boolean;
+  /**
+   * Consumer-mapped closed label explaining why a dialect is not admitted.
+   * Rendered verbatim by Base A (never sanitised); consumers must map from a
+   * closed set and never pass raw server tokens (UI-SH rev 3.1 I1).
+   */
   reason?: string;
+  /**
+   * Consumer-mapped closed display label for the dialect option.
+   * Rendered verbatim by Base A (never sanitised); consumers must map from a
+   * closed set and never pass raw server tokens (UI-SH rev 3.1 I1).
+   */
   label?: string;
 }
 
@@ -855,6 +865,12 @@ export class ScionStepListEditor extends LitElement {
   renderers: StepDialectRenderers = {};
 
   @property({ attribute: false })
+  rowSlots?: StepRowSlotRenderers;
+
+  @property({ type: Boolean })
+  showDisabledDialects = false;
+
+  @property({ attribute: false })
   createStep?: (dialect: string) => StepListStep;
 
   @property({ type: String })
@@ -904,6 +920,8 @@ export class ScionStepListEditor extends LitElement {
       maxSteps: this.maxSteps,
       roles: this.roles,
       renderers: this.renderers,
+      rowSlots: this.rowSlots,
+      showDisabledDialects: this.showDisabledDialects,
       createStep: this.createStep,
       copy: {
         heading: this.heading,

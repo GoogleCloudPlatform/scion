@@ -336,18 +336,26 @@ const TRIGGER_DIALECT_REASON_LABELS: Record<TriggerDialectReason, string> = {
   no_usable_instance: 'no usable instance',
 };
 
+const TRIGGER_DIALECT_LABELS: Record<string, string> = {
+  cel: 'CEL',
+  system_one: 'System One',
+};
+
+/**
+ * Formats a human-readable label for a trigger match-rule dialect from a closed map.
+ * Returns undefined for unknown dialects so raw dialect names are never offered as option text.
+ */
+export function lookupTriggerDialectLabel(dialect: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(TRIGGER_DIALECT_LABELS, dialect)
+    ? TRIGGER_DIALECT_LABELS[dialect]
+    : undefined;
+}
+
 /**
  * Formats a human-readable label for a trigger match-rule dialect.
  */
 export function formatTriggerDialectLabel(dialect: string): string {
-  switch (dialect) {
-    case 'cel':
-      return 'CEL';
-    case 'system_one':
-      return 'System One';
-    default:
-      return dialect;
-  }
+  return lookupTriggerDialectLabel(dialect) ?? dialect;
 }
 
 /**

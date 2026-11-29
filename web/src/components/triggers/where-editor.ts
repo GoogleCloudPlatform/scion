@@ -47,8 +47,8 @@ import {
 } from '../shared/step-list-editor.js';
 import {
   FALLBACK_TRIGGER_DIALECTS,
-  formatTriggerDialectLabel,
   formatTriggerDialectReason,
+  lookupTriggerDialectLabel,
   type TriggerDialectCapability,
   type TriggerMatchRuleSpec,
   type TriggerRuleRowError,
@@ -57,6 +57,9 @@ import {
 /** Reachability and cost hint rendered in the help slot for `system_one` rows (J16 §2). */
 export const SYSTEM_ONE_REACHABILITY_HINT =
   'Runs only when every earlier row passes; a model call per matching event; not evaluated in dry runs.';
+
+/** Closed host label shown when a dialect is server-admitted but its renderer is still a read-only stub. */
+const STUB_EDITOR_UNAVAILABLE_REASON = 'editor not yet available';
 
 /** Closed host badge labels (UI-SH rev 3 I1: never echo raw untrusted tokens). */
 const TRIGGER_DIALECT_BADGE_LABELS: Record<string, string> = {
@@ -82,6 +85,13 @@ export interface WhereDialectRenderContext extends StepBodyRenderContext<Trigger
  * (`row-badge-{i}`, `row-detail-{i}`, `row-help-{i}`).
  */
 export interface WhereDialectRowRenderer {
+  /**
+   * When true, rows of this dialect are read-only at the host level: existing
+   * rows render a locked display-only dialect pill (no select) and no row may
+   * switch into or be created with this dialect until a non-readonly renderer
+   * is supplied (e.g. J16-2 via `dialectRenderers`).
+   */
+  readonly?: boolean;
   badge?: (ctx: WhereDialectRenderContext) => TemplateResult | typeof nothing;
   body?: (ctx: WhereDialectRenderContext) => TemplateResult | typeof nothing;
   detail?: (ctx: WhereDialectRenderContext) => TemplateResult | typeof nothing;
@@ -150,13 +160,18 @@ function renderWhereRuleBody(ctx: WhereDialectRenderContext) {
  * - `help`: reachability/cost hint (and the slot where J16-2 mounts
  *   `<scion-system-one-instance-picker>`).
  *
- * TODO(J16-2): Replace `detail` with `<scion-system-one-spec-editor>` and
- * mount `<scion-system-one-instance-picker>` in `help` once J16-1 lands under
- * `web/src/components/shared/system-one/` (open §6 items with so-p1-em: exact
- * export path, plain JSON textarea vs structured spec editor, and the spec
- * JSON field that binds the picked instance ref).
+ * TODO(J16-2): Replace this stub with the J16-1 components exported from
+ * `web/src/components/shared/system-one/` (barrel `index.ts`):
+ * - `detail`: `<scion-system-one-spec-editor>` (structured spec editor) with
+ *   `.value=${step.expr}`, `.errors=${error}`, `.readonly=${readonly}`,
+ *   `.maxBytes=${4096}`, `.placeholder=...`, `@value-changed`.
+ * - `help`: `<scion-system-one-instance-picker>` with `.projectId=${projectId}`,
+ *   `.value=<picked instance ref from spec per design §2>`, `.readonly=${readonly}`,
+ *   `@value-changed`, `@instances-loaded` (wire host state/re-render for the
+ *   reachability hint and suppress duplicate Base A `row-error` display).
  */
 export const SYSTEM_ONE_STUB_RENDERER: WhereDialectRowRenderer = {
+  readonly: true,
   badge: ({ step, index }) => {
     const label = formatDialectBadgeLabel(step.dialect);
     if (!label) return nothing;
@@ -275,15 +290,30 @@ export class ScionTriggerWhereEditor extends LitElement {
   }
 
   private toStepAdmissions(): StepDialectAdmission[] {
-    return this.admittedDialects.map((d) => {
-      const reasonLabel = formatTriggerDialectReason(d.reason);
-      return {
+    const out: StepDialectAdmission[] = [];
+    for (const d of this.admittedDialects) {
+      // Closed dialect label map (UI-SH rev 3.1 I1): unknown dialect names are
+      // never offered as raw option text; existing rows of unknown dialects
+      // still render read-only via Base A's non-admitted path.
+      const label = lookupTriggerDialectLabel(d.dialect);
+      if (!label) continue;
+
+      const isReadonlyRenderer = Boolean(this.getRowRenderer(d.dialect)?.readonly);
+      const effectiveAdmitted = d.admitted && !isReadonlyRenderer;
+      const reasonLabel = d.admitted
+        ? isReadonlyRenderer
+          ? STUB_EDITOR_UNAVAILABLE_REASON
+          : undefined
+        : formatTriggerDialectReason(d.reason);
+
+      out.push({
         dialect: d.dialect,
-        admitted: d.admitted,
+        admitted: effectiveAdmitted,
         ...(reasonLabel !== undefined ? { reason: reasonLabel } : {}),
-        label: formatTriggerDialectLabel(d.dialect),
-      };
-    });
+        label,
+      });
+    }
+    return out;
   }
 
   private toWhereContext(
@@ -292,7 +322,6 @@ export class ScionTriggerWhereEditor extends LitElement {
     return {
       ...ctx,
       projectId: this.projectId,
-      error: ctx.error,
     };
   }
 
