@@ -1020,19 +1020,19 @@ type githubAssociationCachedEval struct {
 //     project.ID on its current installation, authorized entries and
 //     check_failed entries answer directly; non-authorized entries also answer
 //     directly when allowCreatorCheck=false, while allowCreatorCheck=true falls
-//     through to the bounded local evaluation so unverified no-token states and
-//     specific denial reasons do not depend on report-cache warmth.
-//  3. Otherwise local checks run (host, active installation matching owner,
-//     and admin binding).
-//  4. When no admin binding applies, creator proof is evaluated:
-//     - with allowCreatorCheck=true: uses githubCreatorRepoAccess (bounded by
-//     githubAccessCache: at most one GitHub call per project per TTL). A
-//     missing creator token, lookup error, or inconclusive GitHub check
-//     yields Verified=false, ErrorCode=association_unverified with fixed
-//     safe text rather than a definitive unauthorized error.
-//     - with allowCreatorCheck=false: never makes an outbound GitHub call;
-//     checks the in-memory githubAccessCache and returns Verified=false when
-//     cold so trigger authoring can preserve its cold-cache UX guard.
+//     through so unverified no-token states and specific denial reasons do not
+//     depend on report-cache warmth.
+//  3. With allowCreatorCheck=true, evaluation delegates to
+//     evaluateGitHubAssociationReadModel, which runs
+//     authorizeGitHubAppAssociation itself inside the singleflight /
+//     detached-context / inconclusive negative-cache wrapper (mapping missing
+//     creator tokens, inconclusive failures, unexpected errors, panics, and
+//     cancelled caller contexts to Verified=false, ErrorCode=association_unverified).
+//  4. With allowCreatorCheck=false (trigger authoring), local checks run
+//     without any outbound GitHub HTTP call: host, active installation matching
+//     owner, admin binding, and in-memory githubAccessCache lookup, returning
+//     CreatorAccessUncached=true when cold so trigger authoring can preserve its
+//     cold-cache UX guard.
 func (s *Server) evaluateGitHubAssociationCached(
 	ctx context.Context,
 	project *store.Project,
@@ -1216,7 +1216,16 @@ func (s *Server) evaluateGitHubAssociationReadModel(
 		eval.Reason = githubAppStatusMessage(githubAppErrAssociationCheckFailed)
 		return eval, nil
 	}
-	ch := s.githubReadModelSF.DoChan(key, func() (any, error) {
+	ch := s.githubReadModelSF.DoChan(key, func() (res any, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.ErrorContext(ctx, "Panic recovered in GitHub App association read-model check",
+					"project_id", project.ID, "panic", r)
+				s.githubReadModelInconclusive.put(key, project.ID)
+				res = githubAssociationGrant{}
+				err = fmt.Errorf("%w: recovered panic: %v", errGitHubAssociationCheckFailed, r)
+			}
+		}()
 		if s.githubReadModelInconclusive.recent(key) {
 			return githubAssociationGrant{}, errGitHubAssociationCheckFailed
 		}
@@ -1242,21 +1251,24 @@ func (s *Server) evaluateGitHubAssociationReadModel(
 		return eval, nil
 	}
 	if authzErr != nil {
-		if errors.Is(authzErr, errGitHubAssociationCheckFailed) {
-			eval.Verified = false
-			eval.ErrorCode = githubAppErrAssociationUnverified
-			eval.Reason = githubAppStatusMessage(githubAppErrAssociationCheckFailed)
-			return eval, nil
-		}
 		if errors.Is(authzErr, errGitHubCreatorTokenMissing) {
 			eval.Verified = false
 			eval.ErrorCode = githubAppErrAssociationUnverified
 			eval.Reason = "No admin binding and the project creator has no stored GitHub token to verify repository access."
 			return eval, nil
 		}
-		eval.Verified = true
-		eval.ErrorCode = githubAppErrAssociationUnauthorized
-		eval.Reason = strings.TrimPrefix(authzErr.Error(), errGitHubAssociationUnauthorized.Error()+": ")
+		if errors.Is(authzErr, errGitHubAssociationUnauthorized) {
+			eval.Verified = true
+			eval.ErrorCode = githubAppErrAssociationUnauthorized
+			eval.Reason = strings.TrimPrefix(authzErr.Error(), errGitHubAssociationUnauthorized.Error()+": ")
+			return eval, nil
+		}
+		// errGitHubAssociationCheckFailed or any unexpected error outside both
+		// sentinels maps to unverified with fixed safe text (never a verified
+		// refusal with raw internal error details).
+		eval.Verified = false
+		eval.ErrorCode = githubAppErrAssociationUnverified
+		eval.Reason = githubAppStatusMessage(githubAppErrAssociationCheckFailed)
 		return eval, nil
 	}
 	grant, _ := v.(githubAssociationGrant)

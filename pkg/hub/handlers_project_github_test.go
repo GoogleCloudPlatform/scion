@@ -1617,6 +1617,39 @@ func TestProjectGitHub_RefusalStepInAuthorizeReflectedByReadModel(t *testing.T) 
 	assert.Equal(t, githubAppErrAssociationUnverified, incResp.Association.ErrorCode)
 	assert.NotContains(t, incResp.Association.Reason, "sensitive backend timeout detail")
 	assert.Equal(t, githubAppStatusMessage(githubAppErrAssociationCheckFailed), incResp.Association.Reason)
+
+	// 3. An unexpected error wrapping neither sentinel must map to unverified
+	// with fixed safe text (never a verified refusal with raw error text).
+	srv.invalidateGitHubAssociation(proj.ID)
+	srv.githubAssociationExtraCheck = func(_ context.Context, _ *store.Project, _ int64) error {
+		return errors.New("db: secret detail")
+	}
+	recBare := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, recBare.Code, recBare.Body.String())
+	var bareResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(recBare.Body.Bytes(), &bareResp))
+	assert.False(t, bareResp.Association.Authorized)
+	assert.False(t, bareResp.Association.Verified)
+	assert.Equal(t, githubAppErrAssociationUnverified, bareResp.Association.ErrorCode)
+	assert.NotContains(t, bareResp.Association.Reason, "secret detail")
+	assert.Equal(t, githubAppStatusMessage(githubAppErrAssociationCheckFailed), bareResp.Association.Reason)
+
+	// 4. A panic inside the singleflight DoChan function must be recovered and
+	// mapped to unverified with fixed safe text rather than crashing the process.
+	srv.invalidateGitHubAssociation(proj.ID)
+	srv.githubAssociationExtraCheck = func(_ context.Context, _ *store.Project, _ int64) error {
+		panic("boom: internal secret state")
+	}
+	recPanic := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, recPanic.Code, recPanic.Body.String())
+	var panicResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(recPanic.Body.Bytes(), &panicResp))
+	assert.False(t, panicResp.Association.Authorized)
+	assert.False(t, panicResp.Association.Verified)
+	assert.Equal(t, githubAppErrAssociationUnverified, panicResp.Association.ErrorCode)
+	assert.NotContains(t, panicResp.Association.Reason, "boom")
+	assert.NotContains(t, panicResp.Association.Reason, "internal secret state")
+	assert.Equal(t, githubAppStatusMessage(githubAppErrAssociationCheckFailed), panicResp.Association.Reason)
 }
 
 func TestProjectGitHub_PermissionsRoundTripAndNextMint(t *testing.T) {
