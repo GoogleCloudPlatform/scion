@@ -20,7 +20,7 @@ This day turned Conduit on by default outside hosted HA, added a usage dashboard
 
 ## 🔒 Security
 * **Bounded request bodies** (#5740, #5724, #5776): Agent create (up to 16 MiB, with a clear 413 message), env, exec, message and agent edit requests have size limits.
-* **Other hardening** (#5785, #5718, #5789, #5735): Agent file removal is confined to the agent's directory. The Antigravity usage decoder caps row sizes. Embedded broker registration clears leftover credentials. The grok-build CLI is pinned, and unverified `agy` and `muse` versions log a warning.
+* **Other hardening** (#5785, #5718, #5789, #5735): Agent file removal is confined to the agent's directory. The `antigravity` usage decoder caps row sizes. Embedded broker registration clears leftover credentials. The `grok-build` CLI is pinned, and unverified `agy` and `muse` versions log a warning.
 
 ## 🐛 Fixes
 * **Wake and suspend** (#5690, #5651, #5758, #5743): A direct message that races an automatic suspend now wakes the agent. Group posts aimed at people no longer wake the default agent. The idle-suspend delivery guard is bounded by the idle threshold.
