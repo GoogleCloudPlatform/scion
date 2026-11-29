@@ -38,6 +38,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -791,16 +792,78 @@ func TestTriggerSimulate(t *testing.T) {
 			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
 			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi"},
 		})
-		// Author trDispatchCanDelegate as f.agentA (which holds AgentRoleBaseline + ScopeAgentCreate)
-		// on agentEp with agentRole:"baseline", then patch ONLY SourceID/ActionPayload to request
-		// agentRole:"full" on ep. At simulate time, resolveRecordedAuthority and agentCreateDecision
-		// PASS for f.agentA, and CanDelegate(AgentRoleFull) enters canAgentDelegateToAgent and DENIES
-		// because baseline cannot delegate full (defeating MH1b).
-		trDispatchCanDelegateRec := f.doTrigger(t, f.agentAAuth, "", http.MethodPost, CreateTriggerRequest{
+		// Author trDispatchCanDelegate as a full-role agent (agentCD) delegated by cdDelegator
+		// (initially project-owner), then demote cdDelegator to a custom role holding ONLY
+		// ["agent.read", "agent.create"]. At simulate time, ceilingFilteredAgentScopes keeps
+		// ScopeAgentCreate (so resolveRecordedAuthority and agentCreateDecision PASS) while
+		// stripping project:secret:read / agent:lifecycle so CanDelegate(AgentRoleFull) enters
+		// canAgentDelegateToAgent and DENIES (mirroring firecore_test.go:1388-1426; defeats MH1b).
+		cdDelegator := &store.User{
+			ID:          api.NewUUID(),
+			Email:       "cd-delegator@triggers.example.com",
+			DisplayName: "CD Delegator",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateUser(ctx, cdDelegator))
+		cdDelegatorBinding, err := f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               api.NewUUID(),
+			PrincipalType:    "user",
+			PrincipalID:      cdDelegator.ID,
+			RoleDefinitionID: projOwnerRD.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedAt:        time.Now().UTC(),
+		})
+		require.NoError(t, err)
+		agentCD := &store.Agent{
+			ID:        api.NewUUID(),
+			Slug:      "sim-cd-agent",
+			Name:      "sim-cd-agent",
+			ProjectID: f.projectID,
+			Phase:     string(state.PhaseRunning),
+			CreatedBy: cdDelegator.ID,
+			OwnerID:   cdDelegator.ID,
+			Ancestry:  []string{cdDelegator.ID},
+			AppliedConfig: &store.AgentAppliedConfig{
+				AgentRole: string(AgentRoleFull),
+			},
+			Created: time.Now().UTC(),
+			Updated: time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, agentCD))
+		require.NoError(t, f.store.CreateDelegationEdge(ctx, &store.DelegationEdge{
+			ID:            api.NewUUID(),
+			DelegatorType: store.DelegationPrincipalUser,
+			DelegatorID:   cdDelegator.ID,
+			DelegateType:  store.DelegationPrincipalAgent,
+			DelegateID:    agentCD.ID,
+			ScopeType:     store.RoleScopeProject,
+			ScopeID:       f.projectID,
+			Role:          string(AgentRoleFull),
+			EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+			Active:        true,
+			CreatedAt:     time.Now().UTC(),
+		}))
+		agentCDAuth := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: agentCD.ID},
+			ProjectID: f.projectID,
+			Scopes:    ScopesForRole(AgentRoleFull),
+			Ancestry:  []string{cdDelegator.ID},
+		}}
+		cdEpRec := f.doWebhookEndpoint(t, agentCDAuth, "", http.MethodPost, CreateWebhookEndpointRequest{
+			Name: "sim-cd-hook",
+		})
+		require.Equal(t, http.StatusCreated, cdEpRec.Code, cdEpRec.Body.String())
+		var cdEp WebhookEndpointCreatedResponse
+		require.NoError(t, json.Unmarshal(cdEpRec.Body.Bytes(), &cdEp))
+
+		trDispatchCanDelegateRec := f.doTrigger(t, agentCDAuth, "", http.MethodPost, CreateTriggerRequest{
 			Name:   "purity-dispatch-candelegate",
-			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: agentEp.ID},
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: cdEp.ID},
 			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
-			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi", AgentRole: string(AgentRoleBaseline)},
+			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi", AgentRole: string(AgentRoleFull)},
 		})
 		require.Equal(t, http.StatusCreated, trDispatchCanDelegateRec.Code, trDispatchCanDelegateRec.Body.String())
 		var trDispatchCanDelegate TriggerResponse
@@ -808,9 +871,31 @@ func TestTriggerSimulate(t *testing.T) {
 		storedCD, err := f.store.GetTrigger(ctx, trDispatchCanDelegate.ID)
 		require.NoError(t, err)
 		storedCD.SourceID = ep.ID
-		storedCD.ActionPayload = `{"template":"default","task":"hi","agentRole":"full"}`
-		storedCD.Actions = []store.TriggerAction{{Type: store.TriggerActionDispatchAgent, Payload: storedCD.ActionPayload}}
-		require.NoError(t, f.store.UpdateTrigger(ctx, storedCD, store.TriggerFieldMask{SourceID: true, ActionPayload: true, Actions: true}, storedCD.AuthorizationRevision, storedCD.AuthorizationRevision != 0, nil))
+		require.NoError(t, f.store.UpdateTrigger(ctx, storedCD, store.TriggerFieldMask{SourceID: true}, storedCD.AuthorizationRevision, storedCD.AuthorizationRevision != 0, nil))
+
+		// Demote cdDelegator to ["agent.read", "agent.create"] only so agentCD keeps
+		// ScopeAgentCreate (passing agentCreateDecision) but loses full-role scopes (failing CanDelegate).
+		require.NoError(t, f.store.DeleteRoleBinding(ctx, cdDelegatorBinding.ID))
+		cdCreateOnlyRD, err := f.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			ID:          api.NewUUID(),
+			Name:        "sim-cd-create-only-role",
+			Description: "test role with agent.read and agent.create only",
+			ScopeType:   store.RoleScopeProject,
+			Permissions: []string{"agent.read", "agent.create"},
+			CreatedAt:   time.Now().UTC(),
+			UpdatedAt:   time.Now().UTC(),
+		})
+		require.NoError(t, err)
+		_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               api.NewUUID(),
+			PrincipalType:    "user",
+			PrincipalID:      cdDelegator.ID,
+			RoleDefinitionID: cdCreateOnlyRD.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedAt:        time.Now().UTC(),
+		})
+		require.NoError(t, err)
 
 		trDispatchLostCreate := createTrig(revokedAuth, CreateTriggerRequest{
 			Name:   "purity-dispatch-lost-create",
