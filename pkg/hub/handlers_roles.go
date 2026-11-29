@@ -31,6 +31,7 @@ import (
 	gouuid "github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -305,9 +306,25 @@ func (s *Server) handleAdminRoleBindings(w http.ResponseWriter, r *http.Request)
 //   - System-scoped requests require role_binding.create at hub scope —
 //     same as before.
 func (s *Server) createRoleBindingScopeAware(w http.ResponseWriter, r *http.Request) {
-	// Read body so we can peek at scope and replay for createRoleBinding.
-	bodyBytes, err := io.ReadAll(r.Body)
+	// Extract identity before reading the body (required for both paths).
+	identity := GetIdentityFromContext(r.Context())
+	if identity == nil {
+		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication required", nil)
+		return
+	}
+	user, ok := identity.(UserIdentity)
+	if !ok {
+		Forbidden(w)
+		return
+	}
+
+	// Read body (bounded) so we can peek at scope and replay for createRoleBinding.
+	bodyBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, apierr.DefaultMaxJSONBodyBytes))
 	if err != nil {
+		if isMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+			return
+		}
 		BadRequest(w, "failed to read request body")
 		return
 	}
@@ -320,18 +337,6 @@ func (s *Server) createRoleBindingScopeAware(w http.ResponseWriter, r *http.Requ
 	}
 	if err := json.Unmarshal(bodyBytes, &peek); err != nil {
 		BadRequest(w, "invalid request body: "+err.Error())
-		return
-	}
-
-	// Extract identity (required for both paths).
-	identity := GetIdentityFromContext(r.Context())
-	if identity == nil {
-		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication required", nil)
-		return
-	}
-	user, ok := identity.(UserIdentity)
-	if !ok {
-		Forbidden(w)
 		return
 	}
 
@@ -716,18 +721,6 @@ func (s *Server) deleteRoleDefinition(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *Server) duplicateRoleDefinition(w http.ResponseWriter, r *http.Request, sourceID string, user UserIdentity) {
-	var req duplicateRoleDefinitionRequest
-	if err := readJSON(r, &req); err != nil {
-		BadRequest(w, "invalid request body: "+err.Error())
-		return
-	}
-
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" {
-		BadRequest(w, "name is required")
-		return
-	}
-
 	// Fetch source role (works for both system and custom roles).
 	source, err := s.store.GetRoleDefinition(r.Context(), sourceID)
 	if err != nil {
@@ -757,6 +750,18 @@ func (s *Server) duplicateRoleDefinition(w http.ResponseWriter, r *http.Request,
 			writeForbidden(w, "cannot duplicate role: "+decision.Reason)
 			return
 		}
+	}
+
+	var req duplicateRoleDefinitionRequest
+	if err := readJSON(r, &req); err != nil {
+		BadRequest(w, "invalid request body: "+err.Error())
+		return
+	}
+
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		BadRequest(w, "name is required")
+		return
 	}
 
 	rd := &store.RoleDefinition{

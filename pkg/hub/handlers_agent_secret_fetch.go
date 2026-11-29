@@ -72,29 +72,6 @@ func (s *Server) handleAgentSecretFetch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024) // 64 KB payload limit
-
-	var req secretFetchRequest
-	if err := readJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
-		return
-	}
-
-	if len(req.Keys) == 0 {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "keys must not be empty", nil)
-		return
-	}
-
-	if len(req.Keys) > 100 {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "too many keys requested (max 100)", nil)
-		return
-	}
-
-	slog.Info("agent secret fetch",
-		"agent_id", agent.Subject,
-		"keys", req.Keys,
-	)
-
 	if s.secretBackend == nil {
 		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
 			"secret storage is not configured on this Hub", nil)
@@ -127,6 +104,29 @@ func (s *Server) handleAgentSecretFetch(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, ErrCodeRuntimeError, agentSecretAccessErrorMessage, nil)
 		return
 	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024) // 64 KB payload limit
+
+	var req secretFetchRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
+		return
+	}
+
+	if len(req.Keys) == 0 {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "keys must not be empty", nil)
+		return
+	}
+
+	if len(req.Keys) > 100 {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "too many keys requested (max 100)", nil)
+		return
+	}
+
+	slog.Info("agent secret fetch",
+		"agent_id", agent.Subject,
+		"keys", req.Keys,
+	)
 
 	results := make([]secretFetchResult, 0, len(req.Keys))
 	items := make([]MaterialSelectionEventItem, 0, len(req.Keys))

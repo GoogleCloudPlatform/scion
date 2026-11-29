@@ -260,6 +260,12 @@ func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createGroup(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
+	// Group create is a hub-level collection request: the target is the
+	// hub's group collection, declared by this handler, never by the body.
+	if !s.authorizeWithEvidence(w, r, Resource{Type: "group"}, ActionCreate, hubCollectionEvidence("group.create")) {
+		return
+	}
+
 	var req CreateGroupRequest
 	if err := readJSON(r, &req); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
@@ -268,12 +274,6 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request) {
 
 	if req.Name == "" {
 		ValidationError(w, "name is required", nil)
-		return
-	}
-
-	// Group create is a hub-level collection request: the target is the
-	// hub's group collection, declared by this handler, never by the body.
-	if !s.authorizeWithEvidence(w, r, Resource{Type: "group"}, ActionCreate, hubCollectionEvidence("group.create")) {
 		return
 	}
 

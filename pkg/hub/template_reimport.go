@@ -111,15 +111,6 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	// The body is optional: an empty body means "use the stored source".
-	var req ReimportTemplateRequest
-	if r.Body != nil && r.Body != http.NoBody {
-		if err := readJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
-			BadRequest(w, "Invalid request body: "+err.Error())
-			return
-		}
-	}
-
 	// Authorize: same as import — template create on the owning scope.
 	switch tmpl.Scope {
 	case store.TemplateScopeGlobal:
@@ -159,6 +150,15 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 	default:
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Reimport is not supported for this resource scope", nil)
 		return
+	}
+
+	// The body is optional: an empty body means "use the stored source".
+	var req ReimportTemplateRequest
+	if r.Body != nil && r.Body != http.NoBody {
+		if err := readJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+			BadRequest(w, "Invalid request body: "+err.Error())
+			return
+		}
 	}
 
 	if GetAgentIdentityFromContext(ctx) != nil && strings.TrimSpace(req.SourceURL) != "" {

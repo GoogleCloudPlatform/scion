@@ -66,31 +66,13 @@ func (s *Server) handleProjectLeave(w http.ResponseWriter, r *http.Request, proj
 }
 
 // leaveProject runs a leave once the method and the experiment are checked.
+const maxLeaveProjectBodyBytes int64 = 4 << 10
+
 func (s *Server) leaveProject(w http.ResponseWriter, r *http.Request, projectID string) {
 	ctx := r.Context()
 	actor, ok := s.requireSessionCredentialFor(w, ctx, leaveSessionOnlyReason)
 	if !ok {
 		return
-	}
-
-	// Self only: the leaving member is always the caller. The body names
-	// no target; any field other than dryRun (a user, principal or binding
-	// ID, for example) is refused, so no request can aim a leave at
-	// another principal. The body is at most one JSON value: anything after
-	// it (a second object naming a target, for example) is refused too.
-	var req leaveProjectRequest
-	if r.Body != nil {
-		dec := json.NewDecoder(r.Body)
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			BadRequest(w, "invalid request body: "+err.Error())
-			return
-		}
-		var extra json.RawMessage
-		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-			BadRequest(w, "invalid request body: unexpected data after the JSON value")
-			return
-		}
 	}
 
 	project, err := s.store.GetProject(ctx, projectID)
@@ -105,6 +87,35 @@ func (s *Server) leaveProject(w http.ResponseWriter, r *http.Request, projectID 
 	if !s.authzService.CheckAccess(ctx, actor, projectResource(project), ActionRead).Allowed {
 		NotFound(w, "Project")
 		return
+	}
+
+	// Self only: the leaving member is always the caller. The body names
+	// no target; any field other than dryRun (a user, principal or binding
+	// ID, for example) is refused, so no request can aim a leave at
+	// another principal. The body is at most one JSON value: anything after
+	// it (a second object naming a target, for example) is refused too.
+	var req leaveProjectRequest
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxLeaveProjectBodyBytes)
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			if isMaxBytesError(err) {
+				writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+				return
+			}
+			BadRequest(w, "invalid request body: "+err.Error())
+			return
+		}
+		var extra json.RawMessage
+		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+			if isMaxBytesError(err) {
+				writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+				return
+			}
+			BadRequest(w, "invalid request body: unexpected data after the JSON value")
+			return
+		}
 	}
 
 	if s.membershipService == nil {

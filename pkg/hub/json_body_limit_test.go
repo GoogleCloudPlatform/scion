@@ -41,7 +41,7 @@ func TestJSONBodyLimits_WorkspaceSync(t *testing.T) {
 	srv, _, owner, _, _, _, runningAgent := setupAgentBodyLimitFixture(t)
 
 	t.Run("sync-from", func(t *testing.T) {
-		path := "/api/v1/agents/" + runningAgent.Slug + "/workspace/sync-from"
+		path := "/api/v1/agents/" + runningAgent.ID + "/workspace/sync-from"
 		prefix := `{"excludePatterns":["`
 		suffix := `"]}`
 
@@ -66,7 +66,7 @@ func TestJSONBodyLimits_WorkspaceSync(t *testing.T) {
 	})
 
 	t.Run("sync-to", func(t *testing.T) {
-		path := "/api/v1/agents/" + runningAgent.Slug + "/workspace/sync-to"
+		path := "/api/v1/agents/" + runningAgent.ID + "/workspace/sync-to"
 		prefix := `{"files":[{"path":"`
 		suffix := `","size":1,"hash":"sha256:00"}]}`
 
@@ -92,7 +92,7 @@ func TestJSONBodyLimits_WorkspaceSync(t *testing.T) {
 	})
 
 	t.Run("sync-to finalize", func(t *testing.T) {
-		path := "/api/v1/agents/" + runningAgent.Slug + "/workspace/sync-to/finalize"
+		path := "/api/v1/agents/" + runningAgent.ID + "/workspace/sync-to/finalize"
 		prefix := `{"manifest":{"version":"1","files":[{"path":"`
 		suffix := `","size":1,"hash":"sha256:00"}]}}`
 
@@ -259,7 +259,8 @@ func TestJSONBodyLimits_HarnessConfigFileWrite(t *testing.T) {
 }
 
 func TestJSONBodyLimits_DefaultReadJSONCaller(t *testing.T) {
-	srv, _, owner, _, _, _, _ := setupAgentBodyLimitFixture(t)
+	srv, s, owner, _, _, _, _ := setupAgentBodyLimitFixture(t)
+	grantSuperAdminRole(t, s, owner.ID)
 	const path = "/api/v1/groups"
 	prefix := fmt.Sprintf(`{"name":"grp-limit-test","description":"`)
 	const suffix = `"}`
