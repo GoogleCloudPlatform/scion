@@ -38,7 +38,10 @@ Examples:
   scion project github unbind
   scion project github permissions
   scion project github permissions set contents=write pull_requests=write issues=read metadata=read
-  scion project github permissions reset`,
+  scion project github permissions reset
+  scion project github repos list
+  scion project github repos add acme/shared-lib
+  scion project github repos remove acme/shared-lib`,
 }
 
 // filterMatchingActiveInstallations returns active GitHub App installations
@@ -62,4 +65,5 @@ func init() {
 	projectGitHubCmd.AddCommand(projectGitHubBindCmd)
 	projectGitHubCmd.AddCommand(projectGitHubUnbindCmd)
 	projectGitHubCmd.AddCommand(projectGitHubPermissionsCmd)
+	projectGitHubCmd.AddCommand(projectGitHubReposCmd)
 }

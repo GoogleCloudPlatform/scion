@@ -192,6 +192,10 @@ var windowsAllowed = map[string]bool{
 	"project.github.permissions":       true,
 	"project.github.permissions.set":   true,
 	"project.github.permissions.reset": true,
+	"project.github.repos":             true,
+	"project.github.repos.list":        true,
+	"project.github.repos.add":         true,
+	"project.github.repos.remove":      true,
 
 	"config":            true,
 	"config.list":       true,

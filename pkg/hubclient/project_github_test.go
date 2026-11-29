@@ -69,3 +69,69 @@ func TestProjectService_GitHubPermissions(t *testing.T) {
 	assert.Equal(t, http.MethodDelete, gotMethod)
 	assert.Equal(t, "/api/v1/projects/proj-1/github-permissions", gotPath)
 }
+
+func TestProjectService_GitHubExtraRepos(t *testing.T) {
+	var gotMethod, gotPath, gotQuery string
+	var gotPutBody struct {
+		Repos           []string `json:"repos"`
+		ExpectedVersion string   `json:"expected_version"`
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodPut:
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&gotPutBody))
+			_ = json.NewEncoder(w).Encode(ProjectGitHubExtraRepos{
+				Policy:  "project_admin",
+				Max:     20,
+				Version: "v2",
+				Repos: []ProjectGitHubExtraRepoEntry{
+					{Repo: "acme/shared-lib", Status: "ok"},
+				},
+			})
+		case http.MethodDelete:
+			_ = json.NewEncoder(w).Encode(ProjectGitHubExtraRepos{
+				Policy:  "project_admin",
+				Max:     20,
+				Version: "v3",
+				Repos:   []ProjectGitHubExtraRepoEntry{},
+			})
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+
+	// Empty projectID fails closed.
+	_, err = c.Projects().SetGitHubExtraRepos(ctx, "", []string{"acme/shared-lib"}, "v1")
+	require.Error(t, err)
+	_, err = c.Projects().ClearGitHubExtraRepos(ctx, "", "v1")
+	require.Error(t, err)
+
+	// PUT round-trip.
+	got, err := c.Projects().SetGitHubExtraRepos(ctx, "proj-1", []string{"acme/shared-lib"}, "v1")
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPut, gotMethod)
+	assert.Equal(t, "/api/v1/projects/proj-1/github-extra-repos", gotPath)
+	assert.Equal(t, []string{"acme/shared-lib"}, gotPutBody.Repos)
+	assert.Equal(t, "v1", gotPutBody.ExpectedVersion)
+	require.Len(t, got.Repos, 1)
+	assert.Equal(t, "acme/shared-lib", got.Repos[0].Repo)
+
+	// DELETE round-trip.
+	cleared, err := c.Projects().ClearGitHubExtraRepos(ctx, "proj-1", "v2")
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodDelete, gotMethod)
+	assert.Equal(t, "/api/v1/projects/proj-1/github-extra-repos", gotPath)
+	assert.Equal(t, "expected_version=v2", gotQuery)
+	assert.Empty(t, cleared.Repos)
+}
