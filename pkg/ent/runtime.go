@@ -76,6 +76,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/limitdefinition"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpauthattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/membershiplosscheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
@@ -2658,6 +2659,106 @@ func init() {
 	limitdefinitionDescID := limitdefinitionFields[0].Descriptor()
 	// limitdefinition.DefaultID holds the default value on creation for the id field.
 	limitdefinition.DefaultID = limitdefinitionDescID.Default.(func() uuid.UUID)
+	mcpauthattemptFields := schema.MCPAuthAttempt{}.Fields()
+	_ = mcpauthattemptFields
+	// mcpauthattemptDescServerName is the schema descriptor for server_name field.
+	mcpauthattemptDescServerName := mcpauthattemptFields[4].Descriptor()
+	// mcpauthattempt.ServerNameValidator is a validator for the "server_name" field. It is called by the builders before save.
+	mcpauthattempt.ServerNameValidator = func() func(string) error {
+		validators := mcpauthattemptDescServerName.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(server_name string) error {
+			for _, fn := range fns {
+				if err := fn(server_name); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// mcpauthattemptDescBrokerID is the schema descriptor for broker_id field.
+	mcpauthattemptDescBrokerID := mcpauthattemptFields[6].Descriptor()
+	// mcpauthattempt.BrokerIDValidator is a validator for the "broker_id" field. It is called by the builders before save.
+	mcpauthattempt.BrokerIDValidator = func() func(string) error {
+		validators := mcpauthattemptDescBrokerID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(broker_id string) error {
+			for _, fn := range fns {
+				if err := fn(broker_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// mcpauthattemptDescContainerID is the schema descriptor for container_id field.
+	mcpauthattemptDescContainerID := mcpauthattemptFields[7].Descriptor()
+	// mcpauthattempt.ContainerIDValidator is a validator for the "container_id" field. It is called by the builders before save.
+	mcpauthattempt.ContainerIDValidator = func() func(string) error {
+		validators := mcpauthattemptDescContainerID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(container_id string) error {
+			for _, fn := range fns {
+				if err := fn(container_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// mcpauthattemptDescConfigSha256 is the schema descriptor for config_sha256 field.
+	mcpauthattemptDescConfigSha256 := mcpauthattemptFields[9].Descriptor()
+	// mcpauthattempt.ConfigSha256Validator is a validator for the "config_sha256" field. It is called by the builders before save.
+	mcpauthattempt.ConfigSha256Validator = func() func(string) error {
+		validators := mcpauthattemptDescConfigSha256.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(config_sha256 string) error {
+			for _, fn := range fns {
+				if err := fn(config_sha256); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// mcpauthattemptDescVersion is the schema descriptor for version field.
+	mcpauthattemptDescVersion := mcpauthattemptFields[13].Descriptor()
+	// mcpauthattempt.DefaultVersion holds the default value on creation for the version field.
+	mcpauthattempt.DefaultVersion = mcpauthattemptDescVersion.Default.(int64)
+	// mcpauthattemptDescBrokerEventSeq is the schema descriptor for broker_event_seq field.
+	mcpauthattemptDescBrokerEventSeq := mcpauthattemptFields[14].Descriptor()
+	// mcpauthattempt.DefaultBrokerEventSeq holds the default value on creation for the broker_event_seq field.
+	mcpauthattempt.DefaultBrokerEventSeq = mcpauthattemptDescBrokerEventSeq.Default.(int64)
+	// mcpauthattemptDescCallbackPort is the schema descriptor for callback_port field.
+	mcpauthattemptDescCallbackPort := mcpauthattemptFields[15].Descriptor()
+	// mcpauthattempt.DefaultCallbackPort holds the default value on creation for the callback_port field.
+	mcpauthattempt.DefaultCallbackPort = mcpauthattemptDescCallbackPort.Default.(int)
+	// mcpauthattemptDescCreatedAt is the schema descriptor for created_at field.
+	mcpauthattemptDescCreatedAt := mcpauthattemptFields[16].Descriptor()
+	// mcpauthattempt.DefaultCreatedAt holds the default value on creation for the created_at field.
+	mcpauthattempt.DefaultCreatedAt = mcpauthattemptDescCreatedAt.Default.(func() time.Time)
+	// mcpauthattemptDescUpdatedAt is the schema descriptor for updated_at field.
+	mcpauthattemptDescUpdatedAt := mcpauthattemptFields[17].Descriptor()
+	// mcpauthattempt.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	mcpauthattempt.DefaultUpdatedAt = mcpauthattemptDescUpdatedAt.Default.(func() time.Time)
+	// mcpauthattempt.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	mcpauthattempt.UpdateDefaultUpdatedAt = mcpauthattemptDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// mcpauthattemptDescID is the schema descriptor for id field.
+	mcpauthattemptDescID := mcpauthattemptFields[0].Descriptor()
+	// mcpauthattempt.DefaultID holds the default value on creation for the id field.
+	mcpauthattempt.DefaultID = mcpauthattemptDescID.Default.(func() uuid.UUID)
 	maintenanceoperationFields := schema.MaintenanceOperation{}.Fields()
 	_ = maintenanceoperationFields
 	// maintenanceoperationDescKey is the schema descriptor for key field.

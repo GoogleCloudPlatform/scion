@@ -388,6 +388,9 @@ type Server struct {
 	unverifiedMounts     atomic.Pointer[unverifiedMountRegistry]
 	unverifiedMountsOnce sync.Once
 
+	mcpAuth     *MCPAuthManager
+	mcpAuthOnce sync.Once
+
 	version string
 
 	// Workspace transfer and project delete steps, like workspaceDownload:

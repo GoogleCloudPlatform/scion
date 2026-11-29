@@ -213,6 +213,9 @@ type LifecycleHookAgentPhase func(*sql.Selector)
 // LimitDefinition is the predicate function for limitdefinition builders.
 type LimitDefinition func(*sql.Selector)
 
+// MCPAuthAttempt is the predicate function for mcpauthattempt builders.
+type MCPAuthAttempt func(*sql.Selector)
+
 // MaintenanceOperation is the predicate function for maintenanceoperation builders.
 type MaintenanceOperation func(*sql.Selector)
 
