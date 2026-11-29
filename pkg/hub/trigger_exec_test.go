@@ -1348,7 +1348,7 @@ func TestTriggerExec_RefusedAdmissionSymmetricSubjectClaimCounter(t *testing.T) 
 		LeaseUntil: time.Now().UTC().Add(time.Minute),
 		StartedAt:  time.Now().UTC(),
 	}
-	_, claimed, err := f.store.ClaimTriggerFire(ctx, tf)
+	claimed, _, err := f.store.ClaimTriggerFire(ctx, tf)
 	require.NoError(t, err)
 	require.True(t, claimed)
 
