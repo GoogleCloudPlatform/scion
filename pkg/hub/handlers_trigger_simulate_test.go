@@ -120,7 +120,7 @@ func TestTriggerSimulate(t *testing.T) {
 	trMatchRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "sim-match",
 		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
-		Match: TriggerMatchSpec{
+		Match: &TriggerMatchSpec{
 			Types: []string{"deploy.started"},
 			Rules: []TriggerMatchRuleSpec{
 				{Dialect: "cel", Expr: `event.payload.env == "prod"`},
@@ -141,7 +141,7 @@ func TestTriggerSimulate(t *testing.T) {
 	trNoMatchRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "sim-no-match",
 		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
-		Match: TriggerMatchSpec{
+		Match: &TriggerMatchSpec{
 			Types: []string{"deploy.started"},
 			Rules: []TriggerMatchRuleSpec{
 				{Dialect: "cel", Expr: `event.type == "deploy.started"`},
@@ -162,7 +162,7 @@ func TestTriggerSimulate(t *testing.T) {
 	trTypesMissRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "sim-types-miss",
 		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
-		Match: TriggerMatchSpec{
+		Match: &TriggerMatchSpec{
 			Types: []string{"deploy.finished"},
 		},
 		Action: TriggerActionSpec{
@@ -186,7 +186,7 @@ func TestTriggerSimulate(t *testing.T) {
 	agentTrRec := f.doTrigger(t, f.agentAAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "agent-a-sim-trig",
 		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: agentEp.ID},
-		Match: TriggerMatchSpec{
+		Match: &TriggerMatchSpec{
 			Types: []string{"webhook.received"},
 		},
 		Action: TriggerActionSpec{
@@ -240,8 +240,8 @@ func TestTriggerSimulate(t *testing.T) {
 	}
 	require.NoError(t, f.store.CreateTriggerEvent(ctx, agentEv))
 
-	dqStore, ok := f.store.(store.DurableQueueStore)
-	require.True(t, ok, "store must implement DurableQueueStore")
+	dqStore, ok := f.store.(store.DurableQueuePendingCounter)
+	require.True(t, ok, "store must implement DurableQueuePendingCounter")
 
 	t.Run("member allowed, full trace, zero DB writes, one content-free audit record", func(t *testing.T) {
 		firesBefore, err := f.store.ListTriggerFires(ctx, store.TriggerFireFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 100})
@@ -392,7 +392,10 @@ func TestTriggerSimulate(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, rec.Code)
 
 		// Cross-project agent -> 403
-		otherProjAgent := NewAgentTokenIdentity("ag-other", "other-proj", "agent", nil)
+		otherProjAgent := &agentIdentityWrapper{&AgentTokenClaims{
+			ProjectID: "other-proj",
+			Scopes:    ScopesForRole(AgentRoleBaseline),
+		}}
 		rec = f.doTrigger(t, otherProjAgent, "simulate", http.MethodPost, SimulateTriggersRequest{
 			EventID: ev.ID,
 		})
@@ -495,8 +498,8 @@ func TestTriggerSimulate(t *testing.T) {
 	})
 
 	t.Run("experiment hub.triggers off returns 404", func(t *testing.T) {
-		f.srv.SetExperiment(experiments.Triggers, false)
-		t.Cleanup(func() { f.srv.SetExperiment(experiments.Triggers, true) })
+		setExperimentDefaultForTest(t, f.srv, experiments.Triggers, false)
+		t.Cleanup(func() { setExperimentDefaultForTest(t, f.srv, experiments.Triggers, true) })
 
 		rec := f.doTrigger(t, f.memberAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
 			EventID: ev.ID,
