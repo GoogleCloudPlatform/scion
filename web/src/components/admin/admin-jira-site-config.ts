@@ -48,6 +48,7 @@ export class ScionAdminJiraSiteConfig extends LitElement {
   @state() private cloudIdDirty = false;
   @state() private mcpEnabled = false;
   @state() private mcpUrl = '';
+  @state() private mcpUrlDirty = false;
   @state() private webhooksEnabled = false;
   @state() private saving = false;
   @state() private error: string | null = null;
@@ -240,6 +241,7 @@ export class ScionAdminJiraSiteConfig extends LitElement {
     this.cloudIdDirty = false;
     this.mcpEnabled = Boolean(data.mcp_enabled);
     this.mcpUrl = data.mcp_url || '';
+    this.mcpUrlDirty = false;
     this.webhooksEnabled = Boolean(data.webhooks_enabled);
     this.cloudIdError = data.cloud_id_error || null;
     this.loaded = true;
@@ -286,11 +288,13 @@ export class ScionAdminJiraSiteConfig extends LitElement {
       const payload: JiraConfigUpdateRequest = {
         site_url: trimmedSiteUrl,
         mcp_enabled: this.mcpEnabled,
-        mcp_url: this.mcpUrl.trim(),
         webhooks_enabled: this.webhooksEnabled,
       };
       if (this.cloudIdDirty) {
         payload.cloud_id = this.cloudId.trim();
+      }
+      if (this.mcpUrlDirty) {
+        payload.mcp_url = this.mcpUrl.trim();
       }
 
       const res = await apiFetch('/api/v1/jira', {
@@ -460,6 +464,7 @@ export class ScionAdminJiraSiteConfig extends LitElement {
               ?disabled=${controlsDisabled}
               @sl-input=${(e: Event) => {
                 this.mcpUrl = (e.target as HTMLInputElement).value;
+                this.mcpUrlDirty = true;
               }}
             ></sl-input>
             ${this.renderFieldError('mcp_url')}

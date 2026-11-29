@@ -282,7 +282,7 @@ describe('scion-admin-jira-site-config', () => {
     return el;
   }
 
-  it('sends PUT /api/v1/jira with expected request shape and omits untouched cloud_id', async () => {
+  it('sends PUT /api/v1/jira with expected request shape and omits untouched cloud_id and mcp_url', async () => {
     const puts: Array<Record<string, unknown>> = [];
     element = await mountSite((_url, init) => {
       if (init?.method === 'PUT') {
@@ -292,7 +292,7 @@ describe('scion-admin-jira-site-config', () => {
           ...SAMPLE_JIRA_CONFIG,
           site_url: body.site_url,
           mcp_enabled: body.mcp_enabled,
-          mcp_url: body.mcp_url,
+          mcp_url: body.mcp_url ?? SAMPLE_JIRA_CONFIG.mcp_url,
           webhooks_enabled: body.webhooks_enabled,
         });
       }
@@ -321,9 +321,34 @@ describe('scion-admin-jira-site-config', () => {
     expect(puts[0]).toEqual({
       site_url: 'https://other.atlassian.net',
       mcp_enabled: false,
-      mcp_url: 'https://mcp.atlassian.com/v2/mcp',
       webhooks_enabled: true,
     });
+  });
+
+  it('includes mcp_url in PUT payload when explicitly edited', async () => {
+    const puts: Array<Record<string, unknown>> = [];
+    element = await mountSite((_url, init) => {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(init.body as string) as Record<string, unknown>;
+        puts.push(body);
+        return jsonResponse({ ...SAMPLE_JIRA_CONFIG, mcp_url: body.mcp_url });
+      }
+      return jsonResponse(SAMPLE_JIRA_CONFIG);
+    });
+
+    const mcpUrlInput = query(element, 'sl-input[data-field="mcp_url"]') as HTMLElement & {
+      value: string;
+    };
+    mcpUrlInput.value = 'https://mcp.custom.example/v2/mcp';
+    mcpUrlInput.dispatchEvent(new Event('sl-input'));
+    await element.updateComplete;
+
+    (query(element, 'sl-button[data-action="save-jira-site"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(puts).toHaveLength(1);
+    });
+    expect(puts[0]?.mcp_url).toBe('https://mcp.custom.example/v2/mcp');
   });
 
   it('includes cloud_id in PUT payload when explicitly overridden', async () => {
