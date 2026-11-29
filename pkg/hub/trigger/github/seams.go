@@ -38,21 +38,61 @@ var (
 	_ source.WireVerifier         = (*WireVerifier)(nil)
 	_ source.InstallationResolver = (*InstallationResolver)(nil)
 	_ source.Normalizer           = (*EventNormalizer)(nil)
+	_ source.FinalizingNormalizer = (*EventNormalizer)(nil)
 	_ source.ActorIdentity        = (*AppActorIdentity)(nil)
 	_ source.IdentityMinter       = (*TokenMinter)(nil)
 	_ source.Readiness            = (*ReadinessChecker)(nil)
 	_ source.Presets              = (*PresetCatalog)(nil)
 )
 
+type wrappedSentinel struct {
+	msg    string
+	target error
+}
+
+func (e wrappedSentinel) Error() string { return e.msg }
+func (e wrappedSentinel) Unwrap() error { return e.target }
+
+type ceilingSkipError struct {
+	err error
+}
+
+func (e ceilingSkipError) Error() string { return e.err.Error() }
+func (e ceilingSkipError) Unwrap() []error {
+	return []error{e.err, source.ErrSkip{Reason: "attributes_ceiling"}}
+}
+
+func wrapNormalizeError(err error) error {
+	if errors.Is(err, ErrAttributesCeilingExceeded) {
+		return ceilingSkipError{err: err}
+	}
+	return err
+}
+
 // Sentinel errors returned by GitHub source seam adapters.
 var (
-	ErrWebhookSecretNotConfigured = errors.New("github source: webhook secret is not configured")
-	ErrInvalidWebhookSignature    = errors.New("github source: invalid webhook signature")
-	ErrInvalidWebhookHeaders      = errors.New("github source: invalid webhook headers")
-	ErrWebhookTargetMismatch      = errors.New("github source: webhook target mismatch")
-	ErrInvalidDeliveryID          = errors.New("github source: invalid delivery id")
-	ErrUnsupportedPayload         = errors.New("github source: unsupported payload type")
-	ErrNotConfigured              = errors.New("github source: adapter callback not configured")
+	ErrWebhookSecretNotConfigured error = wrappedSentinel{
+		msg:    "github source: webhook secret is not configured",
+		target: source.ErrSecretNotConfigured,
+	}
+	ErrInvalidWebhookSignature error = wrappedSentinel{
+		msg:    "github source: invalid webhook signature",
+		target: source.ErrInvalidSignature,
+	}
+	ErrInvalidWebhookHeaders error = wrappedSentinel{
+		msg:    "github source: invalid webhook headers",
+		target: source.ErrInvalidHeaders,
+	}
+	ErrWebhookTargetMismatch error = wrappedSentinel{
+		msg:    "github source: webhook target mismatch",
+		target: source.ErrTargetMismatch,
+	}
+	ErrInvalidDeliveryID error = wrappedSentinel{
+		msg:    "github source: invalid delivery id",
+		target: source.ErrInvalidDeliveryID,
+	}
+	ErrUnsupportedPayload = errors.New("github source: unsupported payload type")
+	ErrNotConfigured      = errors.New("github source: adapter callback not configured")
 )
 
 // GitHub lifecycle and ping webhook event names handled outside content-event routing.
@@ -68,6 +108,22 @@ const (
 // pkg/hub/trigger's github_v1 mode.
 func VerifyWebhookSignature(payload []byte, signature string, secret string) bool {
 	return source.VerifyHMACSHA256Hex(payload, signature, "sha256=", secret)
+}
+
+// isValidGitHubSignature256Format reports whether sig has the exact syntactic
+// shape "sha256=<64 lowercase hex>" expected for X-Hub-Signature-256.
+func isValidGitHubSignature256Format(sig string) bool {
+	const prefix = "sha256="
+	if len(sig) != len(prefix)+64 || sig[:len(prefix)] != prefix {
+		return false
+	}
+	for i := len(prefix); i < len(sig); i++ {
+		c := sig[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // WebhookTargetMatches checks Stage 3 §4.1 step 1: configured appID > 0,
@@ -142,20 +198,38 @@ func (v *WireVerifier) Verify(r *http.Request, body []byte, secrets source.Secre
 		return source.Delivery{}, ErrWebhookSecretNotConfigured
 	}
 
+	sigVals := r.Header.Values("X-Hub-Signature-256")
 	sig := r.Header.Get("X-Hub-Signature-256")
 	if !VerifyWebhookSignature(body, sig, secret) {
-		return source.Delivery{}, ErrInvalidWebhookSignature
+		reason := source.SignatureFailureReasonMismatch
+		if len(sigVals) != 1 || !isValidGitHubSignature256Format(sigVals[0]) {
+			reason = source.SignatureFailureReasonPrecheck
+		}
+		return source.Delivery{}, &source.SignatureFailureError{
+			Reason: reason,
+			Err:    ErrInvalidWebhookSignature,
+		}
 	}
 
 	eventName := r.Header.Get("X-GitHub-Event")
-	deliveryID := r.Header.Get("X-GitHub-Delivery")
+	rawDeliveryID := r.Header.Get("X-GitHub-Delivery")
+	deliveryID := rawDeliveryID
 	targetType := r.Header.Get("X-GitHub-Hook-Installation-Target-Type")
 	targetID := r.Header.Get("X-GitHub-Hook-Installation-Target-ID")
+
+	partial := source.Delivery{
+		ID:         rawDeliveryID,
+		RawID:      rawDeliveryID,
+		TargetID:   targetID,
+		TargetType: targetType,
+		Event:      eventName,
+	}
 
 	isNonContent := eventName == EventPing ||
 		eventName == EventInstallation ||
 		eventName == EventInstallationRepositories
 
+	var unsupported bool
 	if !isNonContent {
 		// Step 1: target-id check fails closed when resolved AppID <= 0.
 		var expectedAppID int64
@@ -167,7 +241,7 @@ func (v *WireVerifier) Verify(r *http.Request, body []byte, secrets source.Secre
 			}
 		}
 		if !WebhookTargetMatches(r.Header, expectedAppID) {
-			return source.Delivery{}, ErrWebhookTargetMismatch
+			return partial, ErrWebhookTargetMismatch
 		}
 
 		// Step 2: single X-GitHub-Event header, and for supported families a
@@ -175,13 +249,15 @@ func (v *WireVerifier) Verify(r *http.Request, body []byte, secrets source.Secre
 		// X-GitHub-Event value passes here with IsSupportedEvent("") == false,
 		// matching production's 200 ignored response.
 		if len(r.Header.Values("X-GitHub-Event")) != 1 {
-			return source.Delivery{}, ErrInvalidWebhookHeaders
+			return partial, ErrInvalidWebhookHeaders
 		}
 		if IsSupportedEvent(eventName) {
 			if len(r.Header.Values("X-GitHub-Delivery")) != 1 || !IsDeliveryGUID(deliveryID) {
-				return source.Delivery{}, ErrInvalidDeliveryID
+				return partial, ErrInvalidDeliveryID
 			}
 			deliveryID = strings.ToLower(deliveryID)
+		} else {
+			unsupported = true
 		}
 	}
 
@@ -191,12 +267,14 @@ func (v *WireVerifier) Verify(r *http.Request, body []byte, secrets source.Secre
 	}
 
 	return source.Delivery{
-		ID:         deliveryID,
-		TargetID:   targetID,
-		TargetType: targetType,
-		Event:      eventName,
-		Headers:    FilterHeaders(r.Header),
-		ReceivedAt: nowFn().UTC(),
+		ID:          deliveryID,
+		RawID:       rawDeliveryID,
+		TargetID:    targetID,
+		TargetType:  targetType,
+		Event:       eventName,
+		Unsupported: unsupported,
+		Headers:     FilterHeaders(r.Header),
+		ReceivedAt:  nowFn().UTC(),
 	}, nil
 }
 
@@ -257,9 +335,12 @@ func (r *InstallationResolver) Targets(ctx context.Context, inst source.Installa
 	return r.ResolveTargets(ctx, inst, repo)
 }
 
-// OnLifecycle handles GitHub installation and installation_repositories
+// OnLifecycle handles GitHub ping, installation, and installation_repositories
 // lifecycle webhooks. Non-lifecycle events return (false, nil).
 func (r *InstallationResolver) OnLifecycle(ctx context.Context, d source.Delivery, payload any) (bool, error) {
+	if d.Event == EventPing {
+		return true, nil
+	}
 	if d.Event != EventInstallation && d.Event != EventInstallationRepositories {
 		return false, nil
 	}
@@ -275,6 +356,21 @@ func (r *InstallationResolver) OnLifecycle(ctx context.Context, d source.Deliver
 
 func extractInstallationAndRepo(payload any) (int64, string, error) {
 	switch p := payload.(type) {
+	case source.Event:
+		var instID int64
+		if s := strings.TrimSpace(p.SourceID); s != "" {
+			parsed, err := strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				return 0, "", fmt.Errorf("github source: invalid source installation id %q: %w", p.SourceID, err)
+			}
+			instID = parsed
+		}
+		return instID, p.Resource, nil
+	case *source.Event:
+		if p == nil {
+			return 0, "", ErrUnsupportedPayload
+		}
+		return extractInstallationAndRepo(*p)
 	case Result:
 		return p.InstallationID, p.RepoFullName, nil
 	case *Result:
@@ -305,6 +401,10 @@ type EventNormalizer struct {
 	// OptionsFn resolves per-delivery normalisation options (such as AppSlug,
 	// MentionAliases, and ReceivedAt). When nil, Options is used.
 	OptionsFn func(ctx context.Context, d source.Delivery) Options
+	// FinalizeFn resolves AppSlug and MentionAliases after actor resolution has
+	// had a chance to warm the App identity cache (Stage 3 §4.1 step 8). When
+	// nil, Finalize is a no-op.
+	FinalizeFn func(ctx context.Context, d source.Delivery) (appSlug string, mentionAliases []string, ok bool)
 	// Options holds static normalisation options used when OptionsFn is nil.
 	Options Options
 }
@@ -336,13 +436,45 @@ func (n *EventNormalizer) Normalize(ctx context.Context, d source.Delivery, payl
 		var err error
 		res, err = Normalize(d.Event, d.ID, p, opts)
 		if err != nil {
-			return source.Event{}, err
+			wrapped := wrapNormalizeError(err)
+			if res.InstallationID > 0 {
+				return resultToSourceEvent(res, d.ReceivedAt, t), wrapped
+			}
+			return source.Event{}, wrapped
 		}
 	default:
 		return source.Event{}, ErrUnsupportedPayload
 	}
 
 	return resultToSourceEvent(res, d.ReceivedAt, t), nil
+}
+
+// Finalize re-runs mention/command detection when step 4 ran with a cold App
+// slug cache ("mention_detection" == "unavailable") and step 6 warmed it.
+func (n *EventNormalizer) Finalize(ctx context.Context, d source.Delivery, payload any, ev source.Event) (source.Event, error) {
+	if n == nil || n.FinalizeFn == nil {
+		return ev, nil
+	}
+	if ev.Attributes["mention_detection"] != "unavailable" {
+		return ev, nil
+	}
+	body, ok := payload.([]byte)
+	if !ok {
+		return ev, nil
+	}
+	appSlug, aliases, hasSlug := n.FinalizeFn(ctx, d)
+	if !hasSlug || appSlug == "" {
+		return ev, nil
+	}
+	res, err := Normalize(d.Event, d.ID, body, Options{
+		AppSlug:        appSlug,
+		MentionAliases: aliases,
+		ReceivedAt:     d.ReceivedAt,
+	})
+	if err != nil {
+		return ev, wrapNormalizeError(err)
+	}
+	return resultToSourceEvent(res, d.ReceivedAt, source.Target{}), nil
 }
 
 func resultToSourceEvent(res Result, receivedAt time.Time, t source.Target) source.Event {
@@ -354,13 +486,23 @@ func resultToSourceEvent(res Result, receivedAt time.Time, t source.Target) sour
 	if res.PerformedViaAppID > 0 {
 		performedVia = strconv.FormatInt(res.PerformedViaAppID, 10)
 	}
+	sourceID := res.SourceID
+	if sourceID == "" && res.InstallationID > 0 {
+		sourceID = strconv.FormatInt(res.InstallationID, 10)
+	}
+	dedupKey := res.DeliveryID
+	if t.ProjectID != "" {
+		dedupKey = res.DedupKey(t.ProjectID)
+	}
 	return source.Event{
 		Handled:      res.Handled,
 		SourceKind:   res.SourceKind,
-		SourceID:     res.SourceID,
+		SourceID:     sourceID,
 		DeliveryID:   res.DeliveryID,
-		DedupKey:     res.DedupKey(t.ProjectID),
+		DedupKey:     dedupKey,
 		Type:         res.Type,
+		Action:       res.Action,
+		Resource:     res.RepoFullName,
 		Subject:      res.Subject,
 		OccurredAt:   res.OccurredAt,
 		ReceivedAt:   receivedAt,
