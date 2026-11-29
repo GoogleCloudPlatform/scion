@@ -20,6 +20,7 @@ import { DeletionLeaseController, type DeletionClock } from './deletion-badge.js
 import './deletion-badge.js';
 import type { ScionDeletionBadge } from './deletion-badge.js';
 import type { Agent, DeletionInfo } from '../../shared/types.js';
+import { deletionAllowsForce } from '../../shared/agent-deletion.js';
 
 const T0 = Date.parse('2026-10-04T12:00:00Z');
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -218,6 +219,25 @@ describe('scion-deletion-badge', () => {
     expect(badge?.classList.contains('held')).toBe(true);
     expect(badge?.getAttribute('data-state')).toBe('held');
     expect(badge?.getAttribute('title')).toContain('1024 B trajectory pending');
+  });
+
+  it('gates deletionAllowsForce on held by presence of hold code', () => {
+    expect(
+      deletionAllowsForce({
+        state: 'held',
+        code: 'capture_pending',
+        error: 'awaiting trajectory capture harvest',
+        soft: false,
+        startedAt: iso(T0),
+      })
+    ).toBe(true);
+    expect(
+      deletionAllowsForce({
+        state: 'held',
+        soft: false,
+        startedAt: iso(T0),
+      })
+    ).toBe(false);
   });
 });
 

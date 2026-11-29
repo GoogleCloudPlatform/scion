@@ -4779,21 +4779,7 @@ func (s *Server) enrichAgents(ctx context.Context, agents []store.Agent) {
 		// The client-facing `launch` view (design §3.2), computed fresh per response.
 		agents[i].Launch = store.ComputeAgentLaunch(&agents[i], now)
 		// The client-facing `deletion` view (design ptone/scion#2483 §2.2).
-		info := store.ComputeAgentDeletion(&agents[i], now)
-		if info != nil {
-			seesHold := seesDeletionDetail
-			if !seesHold && info.State == store.DeletionStateHeld && info.Code == store.DeletionCodeCapturePending {
-				pid := agents[i].ProjectID
-				var ok bool
-				if seesHold, ok = holdDetailByProject[pid]; !ok {
-					seesHold = s.callerSeesHeldDeletionDetail(ctx, pid)
-					holdDetailByProject[pid] = seesHold
-				}
-			}
-			agents[i].Deletion = redactDeletionForCallerWithHold(info, seesDeletionDetail, seesHold)
-		} else {
-			agents[i].Deletion = nil
-		}
+		agents[i].Deletion = s.agentDeletionViewForCaller(ctx, &agents[i], now, seesDeletionDetail, holdDetailByProject)
 		agents[i].ProvisionedOnly = store.ComputeAgentProvisionedOnly(&agents[i])
 		// The read-only pinned placement view (flat Runtime Brokers).
 		agents[i].PinnedRuntimeTarget = store.ComputeAgentPinnedRuntimeTarget(&agents[i])
@@ -6564,37 +6550,20 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 		}
 	}
 
-	// Tokenomics P6.2 H4: when force=true is requested on an agent where
-	// custody hold applies (H1) or that is already in deletion_state=held,
-	// require project.trajectory.force_delete and synchronously record a
-	// MutationAudit row plus a terminal trajectory_harvests gap row before
-	// claiming/dispatching.
-	if params.force && (agent.DeletionState == store.DeletionStateHeld || s.shouldCaptureHold(ctx, agent, false)) {
-		if !s.authorizeTrajectoryForceDelete(ctx, identity, agent) {
-			writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
-				"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
-				map[string]interface{}{
-					"agentId":   agent.ID,
-					"projectId": agent.ProjectID,
-				})
-			return
-		}
-		if err := s.recordTrajectoryForceDeleteAuditAndGap(ctx, agent, query.Get("reason")); err != nil {
-			s.agentLifecycleLog.Error("agent force_delete: failed to record audit/gap rows before dispatch",
-				"agent_id", agent.ID, "project_id", agent.ProjectID, "error", err)
-			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-				"Failed to record trajectory force-delete audit", nil)
-			return
-		}
-	}
-
 	for attempt := 0; ; attempt++ {
-		// Idempotency: an already-deleted agent returns 204.
+		// Idempotency: an already-deleted agent returns 204, except when
+		// force=true targets a soft-deleted row whose retained-files purge is
+		// in deletion_state=held (P6.2 R3b).
 		if !agent.DeletedAt.IsZero() {
+			if params.force && agent.DeletionState == store.DeletionStateHeld {
+				s.forceDeletePurgeHeldAgent(w, r, identity, agent, query.Get("reason"))
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		// A live delete: join it rather than starting a second one.
+		// A live delete: join it rather than starting a second one. Never write
+		// a force_delete audit/gap pair here because no forced dispatch is made.
 		if deletionActive(agent) {
 			s.joinAgentDeletion(w, r, agent.ID, agent.DeletionClaim, deadline, isAdmin)
 			return
@@ -6609,6 +6578,23 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 				writeErrorFromErr(w, err, "")
 			}
 			return
+		}
+
+		// Tokenomics P6.2 H4: check project.trajectory.force_delete before
+		// claiming when force=true targets an agent under custody hold or
+		// already in deletion_state=held. Audit and gap rows are written only
+		// after the claim succeeds so no false gap is recorded on a lost race,
+		// soft-deleted 204, or live-delete join (P6.2 R3).
+		if params.force && (agent.DeletionState == store.DeletionStateHeld || s.shouldCaptureHold(ctx, agent, false)) {
+			if !s.authorizeTrajectoryForceDelete(ctx, identity, agent) {
+				writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
+					"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
+					map[string]interface{}{
+						"agentId":   agent.ID,
+						"projectId": agent.ProjectID,
+					})
+				return
+			}
 		}
 
 		// Verify the broker is reachable before claiming, to avoid orphaned
@@ -6633,6 +6619,26 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 		if plan != nil {
+			if plan.req.Force && !plan.skipDispatch && (plan.wasHeld || s.shouldCaptureHold(ctx, plan.snapshot, false)) {
+				if !s.authorizeTrajectoryForceDelete(ctx, identity, plan.snapshot) {
+					s.restoreClaimedDeletionAfterForceGateFailure(ctx, plan)
+					writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
+						"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
+						map[string]interface{}{
+							"agentId":   plan.snapshot.ID,
+							"projectId": plan.snapshot.ProjectID,
+						})
+					return
+				}
+				if err := s.recordTrajectoryForceDeleteAuditAndGap(ctx, plan.snapshot, query.Get("reason")); err != nil {
+					s.restoreClaimedDeletionAfterForceGateFailure(ctx, plan)
+					s.agentLifecycleLog.Error("agent force_delete: failed to record audit/gap rows before dispatch",
+						"agent_id", plan.snapshot.ID, "project_id", plan.snapshot.ProjectID, "error", err)
+					writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+						"Failed to record trajectory force-delete audit", nil)
+					return
+				}
+			}
 			s.events.PublishAgentStatus(ctx, plan.snapshot)
 			done := s.runAgentDeletion(ctx, plan)
 			s.awaitAgentDeletion(w, r, plan, done, deadline, isAdmin)

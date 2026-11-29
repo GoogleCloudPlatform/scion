@@ -547,4 +547,314 @@ func TestDeleteAgentFenced_CaptureHold_Modes(t *testing.T) {
 			t.Fatalf("files must remain intact after 409 harvest_not_run: %v", err)
 		}
 	})
+
+	t.Run("unknown pending from LoadState failure holds under captureHold (O5)", func(t *testing.T) {
+		agentUUID := api.NewUUID()
+		projID := api.NewUUID()
+		projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-hold-badstate", projID)
+		// Corrupt state.json so shipper.LoadState fails with PendingUnknown=true.
+		statePath := filepath.Join(homeDir, ".scion", "trajectory-shipper", "state.json")
+		if err := os.WriteFile(statePath, []byte("{corrupt-json"), 0o600); err != nil {
+			t.Fatalf("corrupt state.json: %v", err)
+		}
+
+		fakeHub := &failingHoldFakeHub{}
+		rt := scionrt.NewDockerRuntime()
+		mgr := &harvestHandlerManager{
+			rt: rt,
+			listAgents: []api.AgentInfo{{
+				Name:        "ag-hold-badstate",
+				ContainerID: "cid-hold-badstate",
+				ProjectID:   projID,
+				ProjectPath: projDir,
+				RunID:       "run-badstate",
+				Labels:      map[string]string{api.LabelAgentID: agentUUID},
+			}},
+		}
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/v1/agents/ag-hold-badstate?projectId="+projID+"&agentId="+agentUUID+"&runId=run-badstate&deleteFiles=true&captureHold=true&projectPath="+projDir,
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409 capture_pending on LoadState failure (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !bytes.Contains(rec.Body.Bytes(), []byte(api.BrokerErrCodeCapturePending)) {
+			t.Fatalf("expected capture_pending body, got %s", rec.Body.String())
+		}
+		if mgr.deleteTargetCalls != 0 {
+			t.Fatalf("DeleteTarget called %d times, want 0 when pending bytes unknown", mgr.deleteTargetCalls)
+		}
+		if _, err := os.Stat(filepath.Join(homeDir, ".claude", "projects", "p", "s.jsonl")); err != nil {
+			t.Fatalf("files must remain intact after LoadState failure hold: %v", err)
+		}
+	})
+}
+
+// TestShouldHoldPreDelete_DecisionTable exhaustively verifies the P6.2 H2
+// custody-hold decision matrix across trajectory outcome × usage outcome ×
+// error class (none, transient, permanent, unknown_pending, usage_rejected,
+// hub_mismatch, mixed per-part failures) × delete mode (hard, purge, soft,
+// localOnly, nil_report, fence_expired).
+func TestShouldHoldPreDelete_DecisionTable(t *testing.T) {
+	type deleteMode string
+	const (
+		modeHard         deleteMode = "hard"
+		modePurge        deleteMode = "purge"
+		modeSoft         deleteMode = "soft"
+		modeLocalOnly    deleteMode = "localOnly"
+		modeNilReport    deleteMode = "nil_report"
+		modeFenceExpired deleteMode = "fence_expired"
+	)
+
+	// evalMode mirrors deleteAgentFenced's exact gating around shouldHoldPreDelete:
+	//   - soft / localOnly never hold;
+	//   - fence_expired returns 409 stale_dispatch before shouldHoldPreDelete;
+	//   - nil_report passes rep=nil into shouldHoldPreDelete (409 harvest_not_run);
+	//   - hard / purge pass rep into shouldHoldPreDelete.
+	evalMode := func(mode deleteMode, rep *harvest.Report) string {
+		switch mode {
+		case modeSoft, modeLocalOnly:
+			return "proceed"
+		case modeFenceExpired:
+			return "409_stale_dispatch"
+		case modeNilReport:
+			if shouldHoldPreDelete(nil) {
+				return "409_capture_pending"
+			}
+			return "proceed"
+		case modeHard, modePurge:
+			if shouldHoldPreDelete(rep) {
+				return "409_capture_pending"
+			}
+			return "proceed"
+		default:
+			t.Fatalf("unknown mode %q", mode)
+			return ""
+		}
+	}
+
+	type scenario struct {
+		name string
+		rep  *harvest.Report
+		want string // expected outcome for hard & purge modes
+	}
+
+	scenarios := []scenario{
+		// Clean / terminal outcomes -> proceed
+		{
+			name: "complete: traj=shipped usage=drained err=none",
+			rep:  &harvest.Report{Outcome: harvest.OutcomeComplete, Trajectory: harvest.TrajectoryShipped, Usage: harvest.UsageDrained},
+			want: "proceed",
+		},
+		{
+			name: "nothing_pending: traj=nothing_pending usage=nothing_pending err=none",
+			rep:  &harvest.Report{Outcome: harvest.OutcomeNothingPending, Trajectory: harvest.TrajectoryNothingPending, Usage: harvest.UsageNothingPending},
+			want: "proceed",
+		},
+		{
+			name: "unavailable: runtime home unreadable -> proceed",
+			rep:  &harvest.Report{Outcome: harvest.OutcomeUnavailable, Trajectory: harvest.TrajectorySkipped, Usage: harvest.UsageSkipped, ErrorCode: harvest.ErrCodeHomeUnreadable},
+			want: "proceed",
+		},
+		{
+			name: "traj=no_state usage=no_outbox err=none",
+			rep:  &harvest.Report{Outcome: harvest.OutcomeNothingPending, Trajectory: harvest.TrajectoryNoState, Usage: harvest.UsageNoOutbox},
+			want: "proceed",
+		},
+		{
+			name: "traj=capture_refused usage=nothing_pending err=none",
+			rep:  &harvest.Report{Outcome: harvest.OutcomeNothingPending, Trajectory: harvest.TrajectoryCaptureRefused, Usage: harvest.UsageNothingPending},
+			want: "proceed",
+		},
+		{
+			name: "traj=skipped usage=nothing_pending err=none",
+			rep:  &harvest.Report{Outcome: harvest.OutcomeNothingPending, Trajectory: harvest.TrajectorySkipped, Usage: harvest.UsageNothingPending},
+			want: "proceed",
+		},
+
+		// Trajectory error classes (usage clean)
+		{
+			name: "traj=error transient(hub_unavailable) pending>0 usage=no_outbox -> hold",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomeFailed, Trajectory: harvest.TrajectoryError, Usage: harvest.UsageNoOutbox,
+				PendingBytes: 1024, ErrorCode: harvest.ErrCodeHubUnavailable, TrajectoryErrorCode: harvest.ErrCodeHubUnavailable,
+			},
+			want: "409_capture_pending",
+		},
+		{
+			name: "traj=error transient(lock_timeout) pending=0 usage=no_outbox -> hold",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomeFailed, Trajectory: harvest.TrajectoryError, Usage: harvest.UsageNoOutbox,
+				PendingBytes: 0, ErrorCode: harvest.ErrCodeLockTimeout, TrajectoryErrorCode: harvest.ErrCodeLockTimeout,
+			},
+			want: "409_capture_pending",
+		},
+		{
+			name: "traj=error transient(deadline) pending=0 usage=nothing_pending -> hold",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomeFailed, Trajectory: harvest.TrajectoryError, Usage: harvest.UsageNothingPending,
+				PendingBytes: 0, ErrorCode: harvest.ErrCodeDeadline, TrajectoryErrorCode: harvest.ErrCodeDeadline,
+			},
+			want: "409_capture_pending",
+		},
+		{
+			name: "traj=error permanent(uid_mismatch) pending>0 usage=no_outbox -> hold (amended H2)",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomeFailed, Trajectory: harvest.TrajectoryError, Usage: harvest.UsageNoOutbox,
+				PendingBytes: 512, ErrorCode: harvest.ErrCodeUIDMismatch, TrajectoryErrorCode: harvest.ErrCodeUIDMismatch,
+			},
+			want: "409_capture_pending",
+		},
+		{
+			name: "traj=error permanent(uid_mismatch) pending=0 known usage=no_outbox -> proceed",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomeFailed, Trajectory: harvest.TrajectoryError, Usage: harvest.UsageNoOutbox,
+				PendingBytes: 0, ErrorCode: harvest.ErrCodeUIDMismatch, TrajectoryErrorCode: harvest.ErrCodeUIDMismatch,
+			},
+			want: "proceed",
+		},
+		{
+			name: "traj=error permanent(home_unreadable) pending_unknown=true usage=no_outbox -> hold (O5)",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomeFailed, Trajectory: harvest.TrajectoryError, Usage: harvest.UsageNoOutbox,
+				PendingBytes: 0, PendingUnknown: true, ErrorCode: harvest.ErrCodeHomeUnreadable, TrajectoryErrorCode: harvest.ErrCodeHomeUnreadable,
+			},
+			want: "409_capture_pending",
+		},
+		{
+			name: "traj=error permanent(missing_run_id) pending>0 usage=drained -> hold",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomePartial, Trajectory: harvest.TrajectoryError, Usage: harvest.UsageDrained,
+				PendingBytes: 256, ErrorCode: harvest.ErrCodeMissingRunID, TrajectoryErrorCode: harvest.ErrCodeMissingRunID,
+			},
+			want: "409_capture_pending",
+		},
+
+		// Usage error classes (trajectory clean/ignored)
+		{
+			name: "traj=no_state usage=error transient(hub_unavailable) events>0 -> hold",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomeFailed, Trajectory: harvest.TrajectoryNoState, Usage: harvest.UsageError,
+				UsageEventsPending: 4, ErrorCode: harvest.ErrCodeHubUnavailable, UsageErrorCode: harvest.ErrCodeHubUnavailable,
+			},
+			want: "409_capture_pending",
+		},
+		{
+			name: "traj=nothing_pending usage=error transient(lock_timeout) events=0 -> hold",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomeFailed, Trajectory: harvest.TrajectoryNothingPending, Usage: harvest.UsageError,
+				UsageEventsPending: 0, ErrorCode: harvest.ErrCodeLockTimeout, UsageErrorCode: harvest.ErrCodeLockTimeout,
+			},
+			want: "409_capture_pending",
+		},
+		{
+			name: "traj=shipped usage=skipped hub_mismatch events>0 -> proceed",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomePartial, Trajectory: harvest.TrajectoryShipped, Usage: harvest.UsageSkipped,
+				PendingBytes: 0, UsageEventsPending: 5, ErrorCode: harvest.ErrCodeHubMismatch, UsageErrorCode: harvest.ErrCodeHubMismatch,
+			},
+			want: "proceed",
+		},
+		{
+			name: "traj=nothing_pending usage=error usage_rejected events=0 -> proceed",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomeFailed, Trajectory: harvest.TrajectoryNothingPending, Usage: harvest.UsageError,
+				UsageEventsPending: 0, ErrorCode: harvest.ErrCodeUsageRejected, UsageErrorCode: harvest.ErrCodeUsageRejected,
+			},
+			want: "proceed",
+		},
+		{
+			name: "traj=nothing_pending usage=error permanent(uid_mismatch) events>0 -> hold",
+			rep: &harvest.Report{
+				Outcome: harvest.OutcomeFailed, Trajectory: harvest.TrajectoryNothingPending, Usage: harvest.UsageError,
+				UsageEventsPending: 2, ErrorCode: harvest.ErrCodeUIDMismatch, UsageErrorCode: harvest.ErrCodeUIDMismatch,
+			},
+			want: "409_capture_pending",
+		},
+
+		// Mixed per-part error combinations (O1)
+		{
+			name: "mixed O1: traj=error permanent(uid_mismatch) pending=0 + usage=error transient(lock_timeout) events=0 -> hold",
+			rep: &harvest.Report{
+				Outcome:             harvest.OutcomeFailed,
+				Trajectory:          harvest.TrajectoryError,
+				Usage:               harvest.UsageError,
+				PendingBytes:        0,
+				UsageEventsPending:  0,
+				ErrorCode:           harvest.ErrCodeUIDMismatch, // errCodes[0] is trajectory's permanent code
+				TrajectoryErrorCode: harvest.ErrCodeUIDMismatch,
+				UsageErrorCode:      harvest.ErrCodeLockTimeout,
+			},
+			want: "409_capture_pending",
+		},
+		{
+			name: "mixed O1: traj=error transient(hub_unavailable) pending>0 + usage=error usage_rejected -> hold",
+			rep: &harvest.Report{
+				Outcome:             harvest.OutcomeFailed,
+				Trajectory:          harvest.TrajectoryError,
+				Usage:               harvest.UsageError,
+				PendingBytes:        128,
+				UsageEventsPending:  0,
+				ErrorCode:           harvest.ErrCodeHubUnavailable,
+				TrajectoryErrorCode: harvest.ErrCodeHubUnavailable,
+				UsageErrorCode:      harvest.ErrCodeUsageRejected,
+			},
+			want: "409_capture_pending",
+		},
+		{
+			name: "mixed: traj=error pending>0 + usage=skipped hub_mismatch -> hold",
+			rep: &harvest.Report{
+				Outcome:             harvest.OutcomePartial,
+				Trajectory:          harvest.TrajectoryError,
+				Usage:               harvest.UsageSkipped,
+				PendingBytes:        256,
+				UsageEventsPending:  5,
+				ErrorCode:           harvest.ErrCodeHubUnavailable,
+				TrajectoryErrorCode: harvest.ErrCodeHubUnavailable,
+				UsageErrorCode:      harvest.ErrCodeHubMismatch,
+			},
+			want: "409_capture_pending",
+		},
+		{
+			name: "mixed: traj=error permanent(segment_conflict) pending=0 + usage=error usage_rejected -> proceed",
+			rep: &harvest.Report{
+				Outcome:             harvest.OutcomeFailed,
+				Trajectory:          harvest.TrajectoryError,
+				Usage:               harvest.UsageError,
+				PendingBytes:        0,
+				UsageEventsPending:  0,
+				ErrorCode:           harvest.ErrCodeSegmentConflict,
+				TrajectoryErrorCode: harvest.ErrCodeSegmentConflict,
+				UsageErrorCode:      harvest.ErrCodeUsageRejected,
+			},
+			want: "proceed",
+		},
+	}
+
+	modes := []deleteMode{modeHard, modePurge, modeSoft, modeLocalOnly, modeNilReport, modeFenceExpired}
+	for _, sc := range scenarios {
+		for _, mode := range modes {
+			want := sc.want
+			switch mode {
+			case modeSoft, modeLocalOnly:
+				want = "proceed"
+			case modeNilReport:
+				want = "409_capture_pending"
+			case modeFenceExpired:
+				want = "409_stale_dispatch"
+			}
+			t.Run(string(mode)+"/"+sc.name, func(t *testing.T) {
+				if got := evalMode(mode, sc.rep); got != want {
+					t.Fatalf("mode=%s scenario=%q: got %s, want %s", mode, sc.name, got, want)
+				}
+			})
+		}
+	}
 }

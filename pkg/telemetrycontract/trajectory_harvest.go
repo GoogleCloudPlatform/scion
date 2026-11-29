@@ -149,6 +149,14 @@ type TrajectoryHarvestReportRequest struct {
 	Error              string  `json:"error,omitempty"`
 	StartedAt          string  `json:"started_at"`
 	FinishedAt         string  `json:"finished_at"`
+
+	// In-process harvest diagnostics (never serialized on the wire). Used by
+	// the broker pre-delete custody-hold predicate (P6.2 O1, O5) so trajectory
+	// and usage error classes are evaluated independently and unknown pending
+	// byte counts (e.g. LoadState / shipper.New failures) fail closed.
+	TrajectoryErrorCode string `json:"-"`
+	UsageErrorCode      string `json:"-"`
+	PendingUnknown      bool   `json:"-"`
 }
 
 // TrajectoryHarvestReportResponse is returned by

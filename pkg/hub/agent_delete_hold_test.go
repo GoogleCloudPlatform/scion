@@ -117,6 +117,8 @@ func seedCaptureHoldAgent(t *testing.T, st store.Store, policy string, brokerOnl
 		Template:        "developer",
 	}
 	require.NoError(t, st.CreateAgent(ctx, ag))
+	_, err := st.SetAgentRunID(ctx, ag.ID, ag.RunID, nil)
+	require.NoError(t, err)
 	return proj, ag
 }
 
@@ -595,4 +597,213 @@ func TestAgentDeleteHold_O5_BrokerHarvestRouteRejectsForceEnums(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid outcome")
+}
+
+func TestAgentDeleteHold_R3_ForceDeleteOnlyWritesGapOnActualDispatch(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("soft-deleted non-held agent returns 204 with zero dispatches, audits, or gap rows", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		proj, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+		// Soft-delete the agent (not purge-held).
+		ag.DeletedAt = time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+		require.NoError(t, st.UpdateAgent(ctx, ag))
+
+		// Even a plain project member (without project.trajectory.force_delete)
+		// gets idempotent 204 and writes no audit/gap row.
+		memberID := api.NewUUID()
+		require.NoError(t, st.CreateUser(ctx, &store.User{
+			ID: memberID, Email: "soft-member@example.com", DisplayName: "Soft Member",
+			Role: store.UserRoleMember, Status: store.UserStatusActive,
+		}))
+		memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+		require.NoError(t, err)
+		_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID: api.NewUUID(), RoleDefinitionID: memberRole.ID,
+			PrincipalType: "user", PrincipalID: memberID,
+			ScopeType: store.RoleScopeProject, ScopeID: proj.ID,
+		})
+		require.NoError(t, err)
+		ag.OwnerID = memberID
+		require.NoError(t, st.UpdateAgent(ctx, ag))
+
+		memberIdent := NewAuthenticatedUser(memberID, "soft-member@example.com", "Soft Member", store.UserRoleMember, "web")
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID+"?force=true", nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), memberIdent))
+		rec := httptest.NewRecorder()
+		srv.performAgentDelete(rec, req, ag)
+
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+		assert.Equal(t, 0, disp.deleteCalls)
+
+		_, err = st.LatestTrajectoryHarvest(ctx, ag.ID, telemetrycontract.TrajectoryHarvestTriggerForceDelete)
+		assert.ErrorIs(t, err, store.ErrNotFound, "soft-deleted 204 must not write a capture_gap row")
+
+		audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: mutationTypeTrajForceDelete,
+			TargetID:     ag.ID,
+			Limit:        10,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, audits, "soft-deleted 204 must not write a force_delete audit row")
+	})
+
+	t.Run("force on a live deleting agent joins without writing audit or gap rows", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+		// Put the agent into an active deleting state (live lease).
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		lease := now.Add(60 * time.Second)
+		deleting := store.DeletionStateDeleting
+		_, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+			State:     &deleting,
+			StartedAt: &now,
+			LeaseAt:   &lease,
+			BumpClaim: true,
+		})
+		require.NoError(t, err)
+
+		// Finish the live delete asynchronously shortly after join starts so
+		// joinAgentDeletion returns 204 quickly.
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			_ = st.DeleteAgent(context.Background(), ag.ID)
+			srv.events.PublishAgentDeleted(context.Background(), ag.ID, ag.ProjectID)
+		}()
+
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID+"?force=true", nil)
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+		assert.Equal(t, 0, disp.deleteCalls, "joining a live delete must not dispatch again")
+
+		_, err = st.LatestTrajectoryHarvest(ctx, ag.ID, telemetrycontract.TrajectoryHarvestTriggerForceDelete)
+		assert.ErrorIs(t, err, store.ErrNotFound, "joining a live delete must not write a capture_gap row")
+
+		audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: mutationTypeTrajForceDelete,
+			TargetID:     ag.ID,
+			Limit:        10,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, audits, "joining a live delete must not write a force_delete audit row")
+	})
+
+	t.Run("purge-held soft-deleted agent requires force_delete permission and resolves cleanly", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		proj, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+		// Soft-delete and mark purge-held.
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		ag.DeletedAt = now.Add(-45 * 24 * time.Hour)
+		require.NoError(t, st.UpdateAgent(ctx, ag))
+		held := store.DeletionStateHeld
+		code := store.DeletionCodeCapturePending
+		summary := "awaiting trajectory capture harvest (512 B trajectory pending, hub_unavailable)"
+		_, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNotNull: true}, store.DeletionFields{
+			State: &held,
+			Code:  &code,
+			Error: &summary,
+		})
+		require.NoError(t, err)
+
+		// Unprivileged member gets 403 capture_force_delete_forbidden.
+		memberID := api.NewUUID()
+		require.NoError(t, st.CreateUser(ctx, &store.User{
+			ID: memberID, Email: "purge-member@example.com", DisplayName: "Purge Member",
+			Role: store.UserRoleMember, Status: store.UserStatusActive,
+		}))
+		memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+		require.NoError(t, err)
+		_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID: api.NewUUID(), RoleDefinitionID: memberRole.ID,
+			PrincipalType: "user", PrincipalID: memberID,
+			ScopeType: store.RoleScopeProject, ScopeID: proj.ID,
+		})
+		require.NoError(t, err)
+		heldRow, err := st.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		heldRow.OwnerID = memberID
+		require.NoError(t, st.UpdateAgent(ctx, heldRow))
+
+		memberIdent := NewAuthenticatedUser(memberID, "purge-member@example.com", "Purge Member", store.UserRoleMember, "web")
+		reqDeny := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID+"?force=true", nil)
+		reqDeny = reqDeny.WithContext(contextWithIdentity(reqDeny.Context(), memberIdent))
+		recDeny := httptest.NewRecorder()
+		srv.performAgentDelete(recDeny, reqDeny, heldRow)
+		require.Equal(t, http.StatusForbidden, recDeny.Code, recDeny.Body.String())
+		assert.Contains(t, recDeny.Body.String(), ErrCodeCaptureForceDeleteForbidden)
+		assert.Equal(t, 0, disp.deleteCalls)
+
+		// Privileged caller resolves purge-held agent: writes audit+gap, dispatches with captureHold=false, purges row.
+		reqForce := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID+"?force=true&reason=broker-decommissioned", nil)
+		reqForce.Header.Set("Authorization", "Bearer "+testDevToken)
+		recForce := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recForce, reqForce)
+
+		require.Equal(t, http.StatusNoContent, recForce.Code, recForce.Body.String())
+		require.Equal(t, 1, disp.deleteCalls)
+		assert.False(t, disp.lastCaptureHold, "forced purge-held dispatch must send captureHold=false")
+
+		_, err = st.GetAgent(ctx, ag.ID)
+		assert.ErrorIs(t, err, store.ErrNotFound, "purge-held soft-deleted record must be purged")
+
+		gap, err := st.LatestTrajectoryHarvest(ctx, ag.ID, telemetrycontract.TrajectoryHarvestTriggerForceDelete)
+		require.NoError(t, err)
+		assert.Equal(t, telemetrycontract.TrajectoryHarvestOutcomeForced, gap.Outcome)
+		assert.Equal(t, "broker-decommissioned", gap.Error)
+
+		audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: mutationTypeTrajForceDelete,
+			TargetID:     ag.ID,
+			Limit:        10,
+		})
+		require.NoError(t, err)
+		require.Len(t, audits, 1)
+	})
+}
+
+func TestAgentDeleteHold_O3_HeldRetryGenericBrokerErrorStaysHeld(t *testing.T) {
+	srv, st, disp := newCaptureHoldTestServer(t, true)
+	_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+	ctx := context.Background()
+
+	origClock := deleteClock
+	t.Cleanup(func() { deleteClock = origClock })
+	now := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	deleteClock = func() time.Time { return now }
+
+	// 1. Initial delete is held by broker 409 capture_pending.
+	disp.deleteErr = capturePendingBrokerErr(2048, 1, "hub_unavailable")
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+testDevToken)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+
+	held1, err := st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	require.Equal(t, store.DeletionStateHeld, held1.DeletionState)
+	require.Equal(t, 1, held1.DeletionRetryCount)
+	origSummary := held1.DeletionError
+
+	// 2. On retry, broker returns a generic 502 error.
+	disp.deleteErr = &brokerStatusError{StatusCode: http.StatusBadGateway, Body: `{"error":{"code":"runtime_error","message":"broker crashed"}}`}
+	now = now.Add(1*time.Minute + time.Second)
+	srv.runDeletionHoldRetryTick(ctx)
+
+	// Row must STAY held (never rolled back to failed or running) with bumped backoff.
+	held2, err := st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DeletionStateHeld, held2.DeletionState, "generic retry error must keep row held")
+	assert.Equal(t, store.DeletionCodeCapturePending, held2.DeletionCode)
+	assert.Equal(t, string(state.PhaseStopped), held2.Phase, "held row must stay stopped, never roll back to running")
+	assert.Equal(t, origSummary, held2.DeletionError)
+	assert.Equal(t, 2, held2.DeletionRetryCount)
+	require.NotNil(t, held2.DeletionNextRetryAt)
+	assert.Equal(t, now.Add(2*time.Minute), held2.DeletionNextRetryAt.UTC())
 }

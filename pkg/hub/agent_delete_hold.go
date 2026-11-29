@@ -232,6 +232,185 @@ func (e *deletionEngine) holdCapturePending(info *capturePendingInfo) deletionOu
 	return deletionOutcome{kind: deletionOutcomeHeld, code: code, message: summary}
 }
 
+// holdRetryError keeps a previously held row in deletion_state=held
+// (deletion_code=capture_pending, phase=stopped) with bumped exponential
+// backoff when a non-forced retry encounters a generic broker/transport error,
+// so a held agent never silently rolls back to failed or running (P6.2 O3).
+func (e *deletionEngine) holdRetryError(_ error) deletionOutcome {
+	e.stopRenewal()
+	ctx, cancel := context.WithTimeout(e.base, deleteStepTimeout)
+	defer cancel()
+
+	now := deleteClock()
+	held := store.DeletionStateHeld
+	code := store.DeletionCodeCapturePending
+	summary := e.plan.priorHoldSummary
+	if strings.TrimSpace(summary) == "" {
+		summary = formatCaptureHoldSummary(&capturePendingInfo{ErrorCode: "broker_retry_error"}, now)
+	}
+	stopped := string(state.PhaseStopped)
+	noActivity := ""
+
+	set := store.DeletionFields{
+		State:        &held,
+		Code:         &code,
+		Error:        &summary,
+		ClearLeaseAt: true,
+		Phase:        &stopped,
+		Activity:     &noActivity,
+		Derive: func(cur *store.Agent, f *store.DeletionFields) {
+			delay := deletionHoldBackoff(cur.DeletionRetryCount)
+			nextCount := cur.DeletionRetryCount + 1
+			nextAt := now.Add(delay).UTC().Truncate(time.Microsecond)
+			f.RetryCount = &nextCount
+			f.NextRetryAt = &nextAt
+		},
+	}
+
+	n, err := e.s.store.UpdateAgentDeletion(ctx, e.agentID(), e.claimPred(store.DeletionStateDeleting), set)
+	if err != nil {
+		e.s.agentLifecycleLog.Error("delete engine: hold retry-error write failed",
+			"agent_id", e.agentID(), "error", err)
+		return e.abandonOutcome()
+	}
+	if n == 0 {
+		return e.lost()
+	}
+	e.publishStatus(ctx)
+	return deletionOutcome{kind: deletionOutcomeHeld, code: code, message: summary}
+}
+
+// restoreClaimedDeletionAfterForceGateFailure releases a freshly claimed
+// deletion when the H4 force-delete gate or audit/gap write fails before
+// dispatch, restoring the prior held state if the row was held or clearing
+// the marker otherwise.
+func (s *Server) restoreClaimedDeletionAfterForceGateFailure(ctx context.Context, plan *agentDeletionPlan) {
+	if plan == nil {
+		return
+	}
+	claim := plan.claim
+	pred := store.DeletionPredicate{
+		Claim:         &claim,
+		States:        []string{store.DeletionStateDeleting},
+		DeletedAtNull: true,
+	}
+	if plan.wasHeld {
+		held := store.DeletionStateHeld
+		code := store.DeletionCodeCapturePending
+		summary := plan.priorHoldSummary
+		stopped := string(state.PhaseStopped)
+		noActivity := ""
+		_, _ = s.store.UpdateAgentDeletion(ctx, plan.snapshot.ID, pred, store.DeletionFields{
+			State:        &held,
+			Code:         &code,
+			Error:        &summary,
+			ClearLeaseAt: true,
+			Phase:        &stopped,
+			Activity:     &noActivity,
+		})
+		return
+	}
+	none := store.DeletionStateNone
+	empty := ""
+	set := store.DeletionFields{
+		State:        &none,
+		Code:         &empty,
+		Error:        &empty,
+		ClearLeaseAt: true,
+	}
+	if plan.prior.Phase != "" {
+		phase := plan.prior.Phase
+		set.Phase = &phase
+	}
+	if plan.prior.Activity != "" {
+		act := plan.prior.Activity
+		set.Activity = &act
+	}
+	_, _ = s.store.UpdateAgentDeletion(ctx, plan.snapshot.ID, pred, set)
+}
+
+// forceDeletePurgeHeldAgent resolves a soft-deleted agent whose retained-files
+// purge is in deletion_state=held (P6.2 R3b): verifies
+// project.trajectory.force_delete, claims the soft-deleted row, synchronously
+// writes the MutationAudit + terminal capture_gap row, dispatches a
+// non-held retained-files purge (captureHold=false), and purges the record.
+func (s *Server) forceDeletePurgeHeldAgent(w http.ResponseWriter, r *http.Request, identity Identity, agent *store.Agent, reason string) {
+	ctx := r.Context()
+	if !s.authorizeTrajectoryForceDelete(ctx, identity, agent) {
+		writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
+			"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
+			map[string]interface{}{
+				"agentId":   agent.ID,
+				"projectId": agent.ProjectID,
+			})
+		return
+	}
+
+	priorSummary := agent.DeletionError
+	claim, ok := s.claimForRetainedPurge(ctx, agent.ID)
+	if !ok {
+		fresh, err := s.store.GetAgent(ctx, agent.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+		writeError(w, http.StatusConflict, ErrCodeDeleteInProgress,
+			"A retained-files purge is already in progress for this agent",
+			map[string]interface{}{"agentId": fresh.ID})
+		return
+	}
+
+	if err := s.recordTrajectoryForceDeleteAuditAndGap(ctx, agent, reason); err != nil {
+		// Restore held state so the row stays visibly held on audit failure.
+		held := store.DeletionStateHeld
+		code := store.DeletionCodeCapturePending
+		pred := store.DeletionPredicate{Claim: &claim, States: []string{store.DeletionStateDeleting}, DeletedAtNotNull: true}
+		_, _ = s.store.UpdateAgentDeletion(ctx, agent.ID, pred, store.DeletionFields{
+			State:        &held,
+			Code:         &code,
+			Error:        &priorSummary,
+			ClearLeaseAt: true,
+			KeepUpdated:  true,
+		})
+		s.agentLifecycleLog.Error("agent force_delete (purge-held): failed to record audit/gap rows before dispatch",
+			"agent_id", agent.ID, "project_id", agent.ProjectID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"Failed to record trajectory force-delete audit", nil)
+		return
+	}
+
+	// Best-effort purge dispatch with captureHold=false: force must be able to
+	// clear a purge-held record even if the broker is permanently unreachable.
+	if dispatcher := s.GetDispatcher(); dispatcher != nil && agent.RuntimeBrokerID != "" && agent.RunID != "" {
+		dctx, cancel := context.WithTimeout(withPurgeRetained(ctx), retainedPurgeDispatchTimeout)
+		err := dispatcher.DispatchAgentDelete(dctx, agent, true, false, false, time.Time{})
+		cancel()
+		if err != nil {
+			s.agentLifecycleLog.Warn("agent force_delete (purge-held): broker purge dispatch failed (force=true, continuing)",
+				"agent_id", agent.ID, "broker_id", agent.RuntimeBrokerID, "error", err)
+		}
+	}
+
+	cutoff := time.Now().UTC().Add(time.Second)
+	n, err := s.withAgentSecretCleanup(ctx, agent.ID, func(txCtx context.Context) (int, error) {
+		return s.store.PurgeDeletedAgentsByID(txCtx, []string{agent.ID}, cutoff)
+	})
+	if err != nil {
+		s.agentLifecycleLog.Error("agent force_delete (purge-held): failed to purge soft-deleted agent record",
+			"agent_id", agent.ID, "error", err)
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	if n > 0 {
+		s.startAgentStorageCleanup(agent, false)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // deletionHoldRetryHandler returns the recurring singleton callback that
 // re-dispatches held agent deletes whose backoff timer has elapsed.
 func (s *Server) deletionHoldRetryHandler() func(context.Context) {
@@ -327,15 +506,11 @@ func (s *Server) authorizeTrajectoryForceDelete(ctx context.Context, identity Id
 	}
 	// Only user identities can hold project.trajectory.force_delete (agents
 	// never receive this permission).
-	userIdent, ok := identity.(UserIdentity)
-	if !ok {
+	if _, ok := identity.(UserIdentity); !ok {
 		return false
 	}
 	if s.authzService == nil {
-		if s.testAdminPolicyRefuses(ctx, "agent_delete_hold.go:authorizeTrajectoryForceDelete") {
-			return false
-		}
-		return IsUnscopedLocalPlatformAdmin(userIdent)
+		return false
 	}
 	decision := s.authzService.CheckAccess(ctx, identity, Resource{
 		Type: "project",

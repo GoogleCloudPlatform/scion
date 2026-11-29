@@ -170,6 +170,11 @@ const (
 	// is then the last poll error), or ctx was canceled (Err carries
 	// ctx.Err()).
 	DeletionTimedOut
+	// DeletionHeld: the hub placed the delete in deletion_state=held awaiting
+	// trajectory capture harvest (Tokenomics P6.2). The hub retries
+	// automatically in the background; polling stops immediately instead of
+	// hanging for DefaultDeletionPollTimeout.
+	DeletionHeld
 )
 
 // String returns a short, stable name for the outcome.
@@ -185,6 +190,8 @@ func (o DeletionWaitOutcome) String() string {
 		return "unobservable"
 	case DeletionTimedOut:
 		return "timed_out"
+	case DeletionHeld:
+		return "held"
 	}
 	return fmt.Sprintf("outcome(%d)", int(o))
 }
@@ -315,6 +322,11 @@ func WaitForAgentDeletion(ctx context.Context, svc AgentService, agentID string,
 			}
 		case ag.Deletion.State == DeletionStateFailed:
 			res.Outcome = DeletionFailed
+			res.Deletion = ag.Deletion
+			res.Err = nil
+			return res
+		case ag.Deletion.State == DeletionStateHeld:
+			res.Outcome = DeletionHeld
 			res.Deletion = ag.Deletion
 			res.Err = nil
 			return res

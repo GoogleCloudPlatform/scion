@@ -157,7 +157,7 @@ export const START_BLOCKED_BY_DELETE_MESSAGE =
  */
 export function deletionAllowsForce(d: DeletionInfo | null | undefined): boolean {
   if (!d) return false;
-  if (d.state === 'held') return true;
+  if (d.state === 'held') return Boolean(d.code);
   if (d.state !== 'failed') return false;
   return d.code !== 'placement_conflict';
 }

@@ -652,7 +652,7 @@ func TestDeleteAccepted202_BodyAdminVsNonAdmin(t *testing.T) {
 		seedDeletionWithError(t, s, agent.ID, seedLiveDeleting, "lease renew detail")
 		body := func(isAdmin bool) map[string]json.RawMessage {
 			rec := httptest.NewRecorder()
-			srv.writeDeleteAccepted(rec, agent.ID, isAdmin)
+			srv.writeDeleteAccepted(rec, context.Background(), agent.ID, isAdmin)
 			require.Equal(t, http.StatusAccepted, rec.Code)
 			obj := decodeObject(t, rec.Body.Bytes())
 			assert.JSONEq(t, `"`+agent.ID+`"`, string(obj["agentId"]))
@@ -856,6 +856,15 @@ func TestDeletionViewOnlyBuiltThroughRedaction(t *testing.T) {
 				if fn.Sel.Name == "ComputeAgentDeletion" {
 					computeSites = append(computeSites, fset.Position(call.Pos()).String())
 					assert.Equal(t, "deletion_redact.go", name, "store.ComputeAgentDeletion called outside the redaction helper at %s", fset.Position(call.Pos()))
+				}
+				if fn.Sel.Name == "agentDeletionViewForCaller" && (len(call.Args) == 4 || len(call.Args) == 5) {
+					viewSites = append(viewSites, fset.Position(call.Pos()).String())
+					if lit, ok := call.Args[3].(*ast.Ident); ok && lit.Name == "true" {
+						t.Errorf("agentDeletionViewForCaller with a literal true at %s", fset.Position(call.Pos()))
+					}
+					if name == "events.go" {
+						t.Errorf("events.go must use deletionViewForCaller(..., false), not agentDeletionViewForCaller (%s)", fset.Position(call.Pos()))
+					}
 				}
 			case *ast.Ident:
 				if fn.Name == "deletionViewForCaller" && len(call.Args) == 3 {

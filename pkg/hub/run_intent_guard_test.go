@@ -162,6 +162,10 @@ var lifecycleDispatchCallers = map[string]lifecycleDispatchRule{
 	// soft-deleted row cannot take a running intent, and the readers of
 	// run intent skip soft-deleted rows (ptone/scion#4744).
 	"Server.settleRetainedFiles": {kind: intentUnchanged},
+	// Force-delete of a purge-held soft-deleted agent sends the same
+	// retained-files purge (without captureHold) and purges the record
+	// immediately after (Tokenomics P6.2 R3b).
+	"Server.forceDeletePurgeHeldAgent": {kind: intentUnchanged},
 }
 
 // funcDeclKey names a function declaration as Recv.Name, or Name for a

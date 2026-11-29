@@ -88,10 +88,24 @@ func redactDeletionForCallerWithHold(info *store.DeletionInfo, isAdmin, seesHold
 	return &out
 }
 
+// computeRedactedDeletionView is the single choke point in pkg/hub that calls
+// store.ComputeAgentDeletion (enforced by TestDeletionViewOnlyBuiltThroughRedaction).
+func computeRedactedDeletionView(a *store.Agent, now time.Time, isAdmin bool, seesHold func() bool) *store.DeletionInfo {
+	info := store.ComputeAgentDeletion(a, now)
+	if info == nil {
+		return nil
+	}
+	holdDetail := isAdmin
+	if !holdDetail && seesHold != nil && info.State == store.DeletionStateHeld && info.Code == store.DeletionCodeCapturePending {
+		holdDetail = seesHold()
+	}
+	return redactDeletionForCallerWithHold(info, isAdmin, holdDetail)
+}
+
 // deletionViewForCaller computes an agent's deletion view at now and
 // applies redactDeletionForCaller to it.
 func deletionViewForCaller(a *store.Agent, now time.Time, isAdmin bool) *store.DeletionInfo {
-	return redactDeletionForCaller(store.ComputeAgentDeletion(a, now), isAdmin)
+	return computeRedactedDeletionView(a, now, isAdmin, nil)
 }
 
 // callerSeesHeldDeletionDetail reports whether the caller in ctx may see the
@@ -115,15 +129,21 @@ func (s *Server) callerSeesHeldDeletionDetail(ctx context.Context, projectID str
 // agentDeletionViewForCaller computes an agent's deletion view at now and
 // redacts it for the caller in ctx, preserving held capture_pending code and
 // summary for platform admins, project owners/admins, and callers holding
-// project.trajectory.force_delete on the agent's project.
-func (s *Server) agentDeletionViewForCaller(ctx context.Context, a *store.Agent, now time.Time, isAdmin bool) *store.DeletionInfo {
-	info := store.ComputeAgentDeletion(a, now)
-	if info == nil {
-		return nil
-	}
-	seesHold := isAdmin
-	if !seesHold && info.State == store.DeletionStateHeld && info.Code == store.DeletionCodeCapturePending && a != nil {
-		seesHold = s.callerSeesHeldDeletionDetail(ctx, a.ProjectID)
-	}
-	return redactDeletionForCallerWithHold(info, isAdmin, seesHold)
+// project.trajectory.force_delete on the agent's project. An optional
+// per-project cache avoids repeated authz lookups when enriching agent lists.
+func (s *Server) agentDeletionViewForCaller(ctx context.Context, a *store.Agent, now time.Time, isAdmin bool, holdCache ...map[string]bool) *store.DeletionInfo {
+	return computeRedactedDeletionView(a, now, isAdmin, func() bool {
+		if a == nil || a.ProjectID == "" {
+			return false
+		}
+		if len(holdCache) > 0 && holdCache[0] != nil {
+			if cached, ok := holdCache[0][a.ProjectID]; ok {
+				return cached
+			}
+			allowed := s.callerSeesHeldDeletionDetail(ctx, a.ProjectID)
+			holdCache[0][a.ProjectID] = allowed
+			return allowed
+		}
+		return s.callerSeesHeldDeletionDetail(ctx, a.ProjectID)
+	})
 }

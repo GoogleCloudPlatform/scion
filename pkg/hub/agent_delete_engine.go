@@ -171,6 +171,11 @@ type agentDeletionPlan struct {
 	// deleted the run the broker reported holding (finalizeInDoubtDelete),
 	// for the soft finish to record. Nil otherwise.
 	retriedRun *retriedRunIDs
+	// wasHeld: true when this claim took over a row that was in
+	// DeletionStateHeld (P6.2 H3/O3). Non-forced retries on a held row stay
+	// held on generic broker errors instead of rolling back to failed/running.
+	wasHeld          bool
+	priorHoldSummary string
 }
 
 // agentDeleteParams are the caller's request parameters.
@@ -270,9 +275,10 @@ func (s *Server) claimAgentDeletion(ctx context.Context, agentID string, p agent
 	retention, retainFiles := s.softDeleteSettings()
 
 	var (
-		claim    int64
-		oldState string
-		req      store.DeletionRequestInfo
+		claim            int64
+		oldState         string
+		priorHoldSummary string
+		req              store.DeletionRequestInfo
 		// fallback: req was derived because a finalizing row had no
 		// usable stored request (logged once the claim is confirmed).
 		fallback bool
@@ -288,6 +294,11 @@ func (s *Server) claimAgentDeletion(ctx context.Context, agentID string, p agent
 		Derive: func(cur *store.Agent, f *store.DeletionFields) {
 			claim = cur.DeletionClaim + 1
 			oldState = cur.DeletionState
+			if cur.DeletionState == store.DeletionStateHeld {
+				priorHoldSummary = cur.DeletionError
+			} else {
+				priorHoldSummary = ""
+			}
 			fallback = false
 			// Capture prior once per delete attempt: a re-claim of an
 			// abandoned row keeps the original prior.
@@ -418,12 +429,14 @@ func (s *Server) claimAgentDeletion(ctx context.Context, agentID string, p agent
 		}
 		s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonAgentStopped)
 		return &agentDeletionPlan{
-			claim:        claim,
-			snapshot:     row,
-			req:          req,
-			prior:        row.ParseDeletionPrior(),
-			skipDispatch: oldState == store.DeletionStateFinalizing,
-			fallback:     fallback,
+			claim:            claim,
+			snapshot:         row,
+			req:              req,
+			prior:            row.ParseDeletionPrior(),
+			skipDispatch:     oldState == store.DeletionStateFinalizing,
+			fallback:         fallback,
+			wasHeld:          oldState == store.DeletionStateHeld,
+			priorHoldSummary: priorHoldSummary,
 		}, nil
 	}
 	return nil, nil
@@ -1048,6 +1061,11 @@ func (e *deletionEngine) dispatch() (out deletionOutcome, ok bool) {
 		return e.holdCapturePending(info), false
 	}
 	if isStaleDeleteDispatch(err) {
+		if e.plan.wasHeld && !req.Force {
+			s.agentLifecycleLog.Warn("delete engine: held-delete retry refused as stale; keeping row held with bumped backoff",
+				"agent_id", agent.ID, "claim", e.plan.claim, "not_after", notAfter.UTC().Format(time.RFC3339), "error", err)
+			return e.holdRetryError(err), false
+		}
 		// The broker (or the executing node) did nothing: the dispatch was
 		// past its deadline. Never finalize from it, even with force or a
 		// best-effort dispatch; abandon the claim so the row reads
@@ -1100,6 +1118,12 @@ func (e *deletionEngine) dispatch() (out deletionOutcome, ok bool) {
 		s.agentLifecycleLog.Warn("Failed to dispatch agent delete to broker (force=true, continuing)",
 			"agent_id", agent.ID, "error", err)
 		return deletionOutcome{}, true
+	}
+
+	if e.plan.wasHeld && !req.Force {
+		s.agentLifecycleLog.Warn("delete engine: held-delete retry failed on broker; keeping row held with bumped backoff",
+			"agent_id", agent.ID, "claim", e.plan.claim, "error", err)
+		return e.holdRetryError(err), false
 	}
 
 	s.agentLifecycleLog.Error("Failed to dispatch agent delete to broker", "agent_id", agent.ID, "error", err)

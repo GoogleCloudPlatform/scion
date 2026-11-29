@@ -315,11 +315,13 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 	// is tracked separately in UsageEventsPending).
 	trajPendingBytes, trajOldest, trajTruncated, trajCode, trajErrMsg := e.harvestTrajectory(ctx, attemptCtx, hubClient, hubID, target, trigger, &report)
 	report.PendingBytes = trajPendingBytes
+	report.TrajectoryErrorCode = trajCode
 	updateOldest(trajOldest)
 	recordErr(trajCode, trajErrMsg)
 
 	// 2. Usage outbox drain (always runs even when trajectory=no_state/skipped/refused).
 	_, usageOldest, usageDropped, usageCode, usageErrMsg := e.harvestUsage(attemptCtx, hubClient, hubID, target, &report)
+	report.UsageErrorCode = usageCode
 	updateOldest(usageOldest)
 	recordErr(usageCode, usageErrMsg)
 
@@ -416,6 +418,7 @@ func (e *Engine) harvestTrajectory(
 	st, exists, err := shipper.LoadState(target.HomeDir)
 	if err != nil {
 		report.Trajectory = TrajectoryError
+		report.PendingUnknown = true
 		return 0, time.Time{}, false, classifyShipperError(err), err.Error()
 	}
 	if !exists || st == nil || !st.Baselined {
@@ -491,6 +494,7 @@ func (e *Engine) harvestTrajectory(
 	})
 	if err != nil {
 		report.Trajectory = TrajectoryError
+		report.PendingUnknown = true
 		return 0, time.Time{}, false, ErrCodeHomeUnreadable, err.Error()
 	}
 

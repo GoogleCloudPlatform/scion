@@ -112,6 +112,18 @@ func sendHubDelete(ctx context.Context, svc hubclient.AgentService, agentName st
 	if !res.Accepted {
 		return sentHubDelete{svc: svc}, nil
 	}
+	if res.Deletion != nil && res.Deletion.State == hubclient.DeletionStateHeld {
+		return sentHubDelete{
+			svc: svc,
+			outcome: hubDeleteOutcome{
+				Accepted: true,
+				Wait: hubclient.DeletionWaitResult{
+					Outcome:  hubclient.DeletionHeld,
+					Deletion: res.Deletion,
+				},
+			},
+		}, nil
+	}
 	pollID := res.AgentID
 	if pollID == "" {
 		pollID = agentName
@@ -174,6 +186,11 @@ func hubDeleteFailure(agentName string, o hubDeleteOutcome, what string) error {
 func hubDeletePendingReason(o hubDeleteOutcome) string {
 	err := o.Wait.Err
 	switch o.Wait.Outcome {
+	case hubclient.DeletionHeld:
+		if d := o.Wait.Deletion; d != nil && d.Error != "" {
+			return fmt.Sprintf("delete held awaiting trajectory capture (%s)", d.Error)
+		}
+		return "delete held awaiting trajectory capture"
 	case hubclient.DeletionTimedOut:
 		if d := o.Wait.Deletion; d != nil && d.State == hubclient.DeletionStateHeld {
 			if d.Error != "" {

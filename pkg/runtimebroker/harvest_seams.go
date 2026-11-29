@@ -378,21 +378,30 @@ func shouldHoldPreDelete(rep *harvest.Report) bool {
 	case harvest.OutcomeComplete, harvest.OutcomeNothingPending, harvest.OutcomeUnavailable:
 		return false
 	}
+	trajCode := rep.TrajectoryErrorCode
+	if trajCode == "" && rep.Trajectory == harvest.TrajectoryError {
+		trajCode = rep.ErrorCode
+	}
+	usageCode := rep.UsageErrorCode
+	if usageCode == "" && (rep.Usage == harvest.UsageError || rep.Usage == harvest.UsageSkipped) {
+		usageCode = rep.ErrorCode
+	}
+
 	trajIgnored := rep.Trajectory == harvest.TrajectoryNoState ||
 		rep.Trajectory == harvest.TrajectoryCaptureRefused ||
 		rep.Trajectory == harvest.TrajectorySkipped
 	if !trajIgnored {
-		if rep.PendingBytes > 0 {
+		if rep.PendingBytes > 0 || rep.PendingUnknown {
 			return true
 		}
-		if rep.Trajectory == harvest.TrajectoryError && isTransientHarvestErrorCode(rep.ErrorCode) {
+		if rep.Trajectory == harvest.TrajectoryError && isTransientHarvestErrorCode(trajCode) {
 			return true
 		}
 	}
 	if rep.Usage == harvest.UsageError &&
-		rep.ErrorCode != harvest.ErrCodeHubMismatch &&
-		rep.ErrorCode != harvest.ErrCodeUsageRejected {
-		if rep.UsageEventsPending > 0 || isTransientHarvestErrorCode(rep.ErrorCode) {
+		usageCode != harvest.ErrCodeHubMismatch &&
+		usageCode != harvest.ErrCodeUsageRejected {
+		if rep.UsageEventsPending > 0 || isTransientHarvestErrorCode(usageCode) {
 			return true
 		}
 	}
