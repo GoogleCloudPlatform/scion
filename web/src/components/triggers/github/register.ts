@@ -43,11 +43,14 @@ import {
   GITHUB_PRESET_IDS,
   GITHUB_SOURCE_KIND,
   getGitHubPageAvailable,
-  isGitHubFormManaged,
+  isGitHubPageManagedTrigger,
   setGitHubPageAvailable,
 } from './constants.js';
 
 if (typeof window !== 'undefined') {
+  // Event name is kept as a string literal rather than importing
+  // PROJECT_GITHUB_VISIBILITY_EVENT from `client/project-github.ts` so Rollup
+  // does not emit an extra export binding from the `assets/main.js` entry chunk.
   window.addEventListener('scion:project-github-visibility', (e: Event) => {
     const detail = (e as CustomEvent<{ projectId?: string; visible?: boolean }>).detail;
     if (detail?.projectId && typeof detail.visible === 'boolean') {
@@ -172,7 +175,7 @@ export function registerGitHubExtensions(): void {
     presetIds: GITHUB_PRESET_IDS,
     isEnabled: () => githubTriggersEnabled(),
     manage: (rule) => {
-      if (!rule.projectId || !isGitHubFormManaged(rule)) return null;
+      if (!rule.projectId || !isGitHubPageManagedTrigger(rule)) return null;
       return {
         href: `/projects/${encodeURIComponent(rule.projectId)}/github`,
         label: 'Edit on GitHub page',

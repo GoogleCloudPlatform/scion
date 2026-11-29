@@ -39,6 +39,7 @@ import {
   ensureExtensionLoaded,
   getActionEditor,
   getRegisteredActionEditors,
+  markActionEditorFailed,
   mergeCustomActionUpdate,
   type ActionEditorRegistration,
 } from './source-extensions.js';
@@ -703,24 +704,33 @@ export class ScionTriggerActionEditor extends LitElement {
       this.loadedActionEditors.add(customEditor);
       void ensureExtensionLoaded(customEditor)
         .then(() => this.requestUpdate())
-        .catch(() => {
+        .catch((err) => {
+          console.error(`[triggers] action editor load failed for ${action.type}:`, err);
           this.loadedActionEditors.delete(customEditor);
         });
     }
-    return html`
-      <div data-action-custom-editor=${index} data-action-custom-type=${action.type}>
-        ${customEditor.render({
-          action,
-          readonly: this.readonly,
-          onChange: (updated) => {
-            if (this.readonly) return;
-            const merged = mergeCustomActionUpdate(action, updated, customEditor.ownedKeys);
-            const next = this.actions.map((a, i) => (i === index ? merged : a));
-            this.emitActions(next);
-          },
-        })}
-      </div>
-    `;
+    try {
+      const rendered = customEditor.render({
+        action,
+        readonly: this.readonly,
+        onChange: (updated) => {
+          if (this.readonly) return;
+          const merged = mergeCustomActionUpdate(action, updated, customEditor.ownedKeys);
+          const next = this.actions.map((a, i) => (i === index ? merged : a));
+          this.emitActions(next);
+        },
+      });
+      return html`
+        <div data-action-custom-editor=${index} data-action-custom-type=${action.type}>
+          ${rendered}
+        </div>
+      `;
+    } catch (err) {
+      console.error(`[triggers] action editor render failed for ${action.type}:`, err);
+      markActionEditorFailed(customEditor);
+      queueMicrotask(() => this.requestUpdate());
+      return this.renderReadOnlyOtherAction(action, index);
+    }
   }
 
   private renderReadOnlyOtherAction(action: TriggerActionSpec, index: number) {

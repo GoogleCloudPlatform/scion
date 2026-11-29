@@ -45,6 +45,7 @@ import {
 } from './source-extensions.js';
 
 const FIRE_PAGE_LIMIT = 50;
+const MAX_CONCURRENT_EVENT_FETCHES = 6;
 
 const ALL_FIRE_STATUSES = [
   'fired',
@@ -93,6 +94,9 @@ export class ScionTriggerFireList extends LitElement {
   private loadedColumnRegistrations = new WeakSet<object>();
   private eventCache = new Map<string, TriggerEventSummary | null>();
   private inflightEventIds = new Set<string>();
+  private pendingEventIds: string[] = [];
+  private activeEventFetches = 0;
+  private eventFetchGen = 0;
 
   static override styles = [
     resourceStyles,
@@ -167,6 +171,9 @@ export class ScionTriggerFireList extends LitElement {
     if (changed.has('projectId') && this.projectId) {
       this.eventCache.clear();
       this.inflightEventIds.clear();
+      this.pendingEventIds = [];
+      this.activeEventFetches = 0;
+      this.eventFetchGen++;
       void this.loadFires(false);
     } else if (
       this.active &&
@@ -261,33 +268,49 @@ export class ScionTriggerFireList extends LitElement {
    * Fetches missing event summaries via `GET /projects/{id}/trigger-events/{eventId}`
    * only for visible non-notify fires whose trigger source kind has a registered
    * `EventColumnsRegistration`. Results are cached per project, deduped across
-   * concurrent fires sharing an eventId, and capped at `FIRE_PAGE_LIMIT`.
+   * concurrent fires sharing an eventId, capped at `FIRE_PAGE_LIMIT`, and
+   * limited to `MAX_CONCURRENT_EVENT_FETCHES` in-flight requests at once.
    */
   private fetchMissingEventSummaries(visibleFires: TriggerFire[]): void {
     const projectId = this.projectId;
     if (!this.active || !projectId) return;
 
-    const toFetch: string[] = [];
+    let queued = 0;
     const seen = new Set<string>();
     for (const fire of visibleFires) {
-      if (toFetch.length >= FIRE_PAGE_LIMIT) break;
+      if (queued >= FIRE_PAGE_LIMIT) break;
       if (this.isNotifyFire(fire) || !fire.eventId) continue;
       if (seen.has(fire.eventId)) continue;
       if (this.eventCache.has(fire.eventId) || this.inflightEventIds.has(fire.eventId)) continue;
       const kind = this.sourceKindForFire(fire);
       if (!kind || !getEventColumnsRegistration(kind)) continue;
       seen.add(fire.eventId);
-      toFetch.push(fire.eventId);
+      this.inflightEventIds.add(fire.eventId);
+      this.pendingEventIds.push(fire.eventId);
+      queued++;
     }
 
-    for (const eventId of toFetch) {
-      this.inflightEventIds.add(eventId);
+    if (queued > 0) {
+      this.drainEventFetchQueue(projectId, this.eventFetchGen);
+    }
+  }
+
+  private drainEventFetchQueue(projectId: string, gen: number): void {
+    while (
+      this.activeEventFetches < MAX_CONCURRENT_EVENT_FETCHES &&
+      this.pendingEventIds.length > 0
+    ) {
+      if (this.eventFetchGen !== gen || this.projectId !== projectId || !this.isConnected) return;
+      const eventId = this.pendingEventIds.shift()!;
+      this.activeEventFetches++;
       void apiFetch(
         `/api/v1/projects/${encodeURIComponent(projectId)}/trigger-events/${encodeURIComponent(eventId)}`,
         { suppressAccessDeniedToast: true }
       )
         .then(async (res) => {
-          if (this.projectId !== projectId || !this.isConnected) return;
+          if (this.eventFetchGen !== gen || this.projectId !== projectId || !this.isConnected) {
+            return;
+          }
           if (!res.ok) {
             // Cache terminal 404/403 misses; leave transient 5xx failures uncached for retry.
             if (res.status === 404 || res.status === 403) {
@@ -296,7 +319,9 @@ export class ScionTriggerFireList extends LitElement {
             return;
           }
           const summary = (await res.json()) as TriggerEventSummary;
-          if (this.projectId !== projectId || !this.isConnected) return;
+          if (this.eventFetchGen !== gen || this.projectId !== projectId || !this.isConnected) {
+            return;
+          }
           this.eventCache.set(eventId, summary);
           this.requestUpdate();
         })
@@ -304,7 +329,12 @@ export class ScionTriggerFireList extends LitElement {
           // Transient network errors are left uncached so subsequent reloads can retry.
         })
         .finally(() => {
+          if (this.eventFetchGen !== gen) return;
           this.inflightEventIds.delete(eventId);
+          this.activeEventFetches = Math.max(0, this.activeEventFetches - 1);
+          if (this.projectId === projectId && this.isConnected) {
+            this.drainEventFetchQueue(projectId, gen);
+          }
         });
     }
   }

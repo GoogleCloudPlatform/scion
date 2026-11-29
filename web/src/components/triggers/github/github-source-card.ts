@@ -46,16 +46,17 @@ import '../../shared/integration-readiness.js';
 import type { TriggerDefinition } from '../types.js';
 import {
   GITHUB_COMMAND_PRESET_ID,
-  GITHUB_SOURCE_KIND,
   getGitHubFormPreset,
+  isGitHubPageManagedTrigger,
   setGitHubPageAvailable,
 } from './constants.js';
 
 export { resolveGitHubAssociationDisplay, type GitHubAssociationDisplay };
 
 /**
- * Counts form-managed GitHub commands (`github.command`) and event automations
- * (all other GitHub presets) from the project's trigger list.
+ * Counts GitHub page-managed commands (`github.command`) and event automations
+ * from the project's trigger list using the same `isGitHubPageManagedTrigger`
+ * predicate as `register.ts` (`manage`) and the Automation tab.
  */
 export function countGitHubAutomations(triggers: readonly TriggerDefinition[]): {
   commands: number;
@@ -64,7 +65,7 @@ export function countGitHubAutomations(triggers: readonly TriggerDefinition[]): 
   let commands = 0;
   let eventAutomations = 0;
   for (const tr of triggers) {
-    if (tr.source?.kind !== GITHUB_SOURCE_KIND) continue;
+    if (!isGitHubPageManagedTrigger(tr)) continue;
     const preset = getGitHubFormPreset(tr.match?.form);
     if (!preset) continue;
     if (preset === GITHUB_COMMAND_PRESET_ID) {
@@ -105,6 +106,10 @@ export class ScionGithubSourceCard extends LitElement {
   static override styles = css`
     :host {
       display: block;
+    }
+
+    :host([hidden]) {
+      display: none;
     }
 
     .card {
@@ -263,7 +268,9 @@ export class ScionGithubSourceCard extends LitElement {
   }
 
   override render() {
-    if (!this.enabled || !this.githubInfo) {
+    const visible = Boolean(this.enabled && this.githubInfo);
+    this.hidden = !visible;
+    if (!visible || !this.githubInfo) {
       return nothing;
     }
 

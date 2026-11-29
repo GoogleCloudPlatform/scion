@@ -88,7 +88,15 @@ function makeTrigger(id: string, sourceKind: string, preset?: string): TriggerDe
     match: {
       types: ['github.issue_comment.created'],
       rules: [{ dialect: 'cel', expr: 'true' }],
-      ...(preset ? { form: { preset, version: 1, fields: {} } } : {}),
+      ...(preset
+        ? {
+            form: {
+              preset,
+              version: 1,
+              fields: preset === 'github.command' ? { command: `cmd-${id}` } : {},
+            },
+          }
+        : {}),
     },
     actions: [{ type: 'dispatch_agent', template: 'developer' }],
     subject: { mode: 'new' },
@@ -126,6 +134,7 @@ describe('scion-github-source-card (M5.4)', () => {
     await el.updateComplete;
 
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(el.hidden).toBe(true);
     expect(el.shadowRoot?.querySelector('[data-testid="github-source-card"]')).toBeNull();
   });
 
@@ -164,7 +173,8 @@ describe('scion-github-source-card (M5.4)', () => {
       ?.querySelector('[data-testid="github-source-card-counts"]')
       ?.textContent?.replace(/\s+/g, ' ')
       .trim();
-    expect(countsText).toBe('2 commands · 1 event automation');
+    expect(el.hidden).toBe(false);
+    expect(countsText).toBe('2 commands · 0 event automations');
 
     const readinessEl = el.shadowRoot?.querySelector(
       '[data-testid="github-source-card-readiness"]'

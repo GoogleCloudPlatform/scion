@@ -182,6 +182,8 @@ export const FORBIDDEN_ACTION_EDITOR_OWNED_KEYS: ReadonlySet<string> = new Set([
   'untrustedVars',
 ]);
 
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
 export interface ActionEditorContext {
   action: TriggerActionSpec;
   onChange: (next: TriggerActionSpec) => void;
@@ -232,7 +234,9 @@ export function mergeCustomActionUpdate(
   if (ownedKeys && ownedKeys.length > 0 && updated && typeof updated === 'object') {
     const patch = updated as unknown as Record<string, unknown>;
     for (const key of ownedKeys) {
-      if (!key || FORBIDDEN_ACTION_EDITOR_OWNED_KEYS.has(key)) continue;
+      if (!key || FORBIDDEN_ACTION_EDITOR_OWNED_KEYS.has(key) || UNSAFE_OBJECT_KEYS.has(key)) {
+        continue;
+      }
       if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
       const val = patch[key];
       if (val === undefined) {
@@ -273,6 +277,16 @@ const eventColumns = new Map<string, EventColumnsRegistration>();
 const eventDetails = new Map<string, EventDetailRegistration>();
 const actionEditors = new Map<string, ActionEditorRegistration>();
 const loadedEntries = new WeakMap<object, Promise<void>>();
+const failedActionEditors = new WeakSet<ActionEditorRegistration>();
+
+/**
+ * Marks a custom action editor registration as failed after a runtime error in
+ * its `render` hook so subsequent lookups treat the action type as read-only
+ * and omit it from the add menu.
+ */
+export function markActionEditorFailed(entry: ActionEditorRegistration): void {
+  failedActionEditors.add(entry);
+}
 
 /**
  * Registers a selectable source kind in the Rules create/edit dialog.
@@ -357,6 +371,14 @@ export function registerActionEditor(
   actionType: string,
   entry: ActionEditorRegistration
 ): () => void {
+  const badKeys = (entry.ownedKeys ?? []).filter(
+    (k) => FORBIDDEN_ACTION_EDITOR_OWNED_KEYS.has(k) || UNSAFE_OBJECT_KEYS.has(k)
+  );
+  if (badKeys.length > 0) {
+    console.warn(
+      `[triggers] action editor ${actionType} declared forbidden ownedKeys (${badKeys.join(', ')}); they will be ignored.`
+    );
+  }
   actionEditors.set(actionType, entry);
   return () => {
     if (actionEditors.get(actionType) === entry) {
@@ -368,7 +390,8 @@ export function registerActionEditor(
 /**
  * Validates that a link or redirect target is a same-origin app path:
  * relative, starting with a single `/`, not `//`, no scheme, no backslashes,
- * and no ASCII control characters. Refuses external or hostile URLs.
+ * no ASCII control characters, and unchanged under URL pathname normalization.
+ * Refuses external or hostile URLs.
  */
 export function isSafeAppPath(target: string | null | undefined): target is string {
   if (typeof target !== 'string' || target.length === 0) return false;
@@ -380,14 +403,24 @@ export function isSafeAppPath(target: string | null | undefined): target is stri
   }
   try {
     const parsed = new URL(target, 'https://scion.invalid');
-    return parsed.origin === 'https://scion.invalid';
+    if (parsed.origin !== 'https://scion.invalid') return false;
+    if (parsed.pathname.startsWith('//')) return false;
+    const rawPathname = target.split(/[?#]/, 1)[0];
+    if (parsed.pathname !== rawPathname) return false;
+    return true;
   } catch {
     return false;
   }
 }
 
 function isRegistrationEnabled(entry: { isEnabled?: () => boolean }): boolean {
-  return entry.isEnabled ? entry.isEnabled() : true;
+  if (!entry.isEnabled) return true;
+  try {
+    return Boolean(entry.isEnabled());
+  } catch (err) {
+    console.error('[triggers] extension isEnabled hook failed:', err);
+    return false;
+  }
 }
 
 /**
@@ -505,7 +538,7 @@ export function getEventDetail(sourceKind: string): EventDetailRegistration | un
 /** Returns the enabled action-editor registration for `actionType`, if any. */
 export function getActionEditor(actionType: string): ActionEditorRegistration | undefined {
   const entry = actionEditors.get(actionType);
-  if (!entry || !isRegistrationEnabled(entry)) return undefined;
+  if (!entry || failedActionEditors.has(entry) || !isRegistrationEnabled(entry)) return undefined;
   return entry;
 }
 
@@ -520,7 +553,7 @@ export function getRegisteredActionEditors(sourceKind?: string): Array<{
 }> {
   const out: Array<{ actionType: string; entry: ActionEditorRegistration }> = [];
   for (const [actionType, entry] of actionEditors.entries()) {
-    if (!isRegistrationEnabled(entry)) continue;
+    if (failedActionEditors.has(entry) || !isRegistrationEnabled(entry)) continue;
     if (
       sourceKind &&
       entry.sourceKinds &&

@@ -130,6 +130,10 @@ export class ScionPageProjectTriggers extends LitElement {
       margin-bottom: 1.25rem;
     }
 
+    .sources-header:not(:has(> [data-source-card] > :not([hidden]))) {
+      display: none;
+    }
+
     .tab-panel-body {
       padding-top: 1rem;
     }
@@ -398,6 +402,16 @@ export class ScionPageProjectTriggers extends LitElement {
     }
 
     const sourceCards = getRegisteredSourceCards();
+    const renderedCards = sourceCards
+      .map(({ sourceKind, entry }) => ({
+        sourceKind,
+        content: entry.render({
+          projectId: this.projectId,
+          triggers: this.triggers,
+          onNavigateToCreate: (opts) => this.handleNavigateToCreate(opts),
+        }),
+      }))
+      .filter(({ content }) => content !== nothing);
 
     return html`
       <scion-breadcrumb
@@ -413,18 +427,12 @@ export class ScionPageProjectTriggers extends LitElement {
         for ${this.project?.name || this.projectId}.
       </p>
 
-      ${sourceCards.length > 0
+      ${renderedCards.length > 0
         ? html`
             <div class="sources-header" data-sources-header>
-              ${sourceCards.map(
-                ({ sourceKind, entry }) => html`
-                  <div data-source-card=${sourceKind}>
-                    ${entry.render({
-                      projectId: this.projectId,
-                      triggers: this.triggers,
-                      onNavigateToCreate: (opts) => this.handleNavigateToCreate(opts),
-                    })}
-                  </div>
+              ${renderedCards.map(
+                ({ sourceKind, content }) => html`
+                  <div data-source-card=${sourceKind}>${content}</div>
                 `
               )}
             </div>

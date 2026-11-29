@@ -44,32 +44,51 @@ export const GITHUB_COMMENT_DEFAULT_TARGET = 'event';
 
 export type GitHubTokenPolicy = 'installation' | 'user_preferred' | '';
 
-/** Closed vocabulary of GitHub trigger preset IDs recognized by `createRedirect`. */
-export const GITHUB_PRESET_IDS: readonly string[] = [
-  GITHUB_COMMAND_PRESET_ID,
-  'github.pr_opened',
-  'github.pr_updated',
-  'github.issue_opened',
-  'github.label_added',
-  'github.review_submitted',
-] as const;
+/**
+ * Closed vocabulary of GitHub trigger preset IDs currently authored and edited
+ * on the Project GitHub page. Widened in one place when M5.3a adds event cards.
+ */
+export const GITHUB_PRESET_IDS: readonly string[] = [GITHUB_COMMAND_PRESET_ID] as const;
 
 /**
  * Extracts the non-empty preset ID from a trigger's `match.form`, or returns
- * `null` if the trigger is not form-managed by a preset. Shared between
- * `register.ts` (`manage`) and `github-source-card.ts` (automation counts).
+ * `null` if the trigger is not form-managed by a preset.
  */
 export function getGitHubFormPreset(form: unknown): string | null {
-  if (!form || typeof form !== 'object') return null;
+  if (!form || typeof form !== 'object' || Array.isArray(form)) return null;
   const preset = (form as Record<string, unknown>)['preset'];
   return typeof preset === 'string' && preset.length > 0 ? preset : null;
 }
 
 /**
- * Returns true if a GitHub trigger is managed by a preset form.
+ * Returns true if `form` is a well-formed `github.command` preset form
+ * (plain object with `preset === 'github.command'`, an object `fields`, and a
+ * non-empty `fields.command` string).
  */
-export function isGitHubFormManaged(rule: { match?: { form?: unknown } }): boolean {
-  return getGitHubFormPreset(rule.match?.form) !== null;
+export function isWellFormedGitHubCommandForm(form: unknown): boolean {
+  if (!form || typeof form !== 'object' || Array.isArray(form)) return false;
+  const rec = form as Record<string, unknown>;
+  if (rec['preset'] !== GITHUB_COMMAND_PRESET_ID) return false;
+  const rawFields = rec['fields'];
+  if (!rawFields || typeof rawFields !== 'object' || Array.isArray(rawFields)) return false;
+  const cmd = (rawFields as Record<string, unknown>)['command'];
+  return typeof cmd === 'string' && cmd.trim().length > 0;
+}
+
+/**
+ * Returns true if the Project GitHub page can currently list and edit `rule`.
+ * Shared between `register.ts` (`manage`), `github-automation-tab.ts` (via
+ * `isGitHubCommandTrigger`), and `github-source-card.ts` (automation counts).
+ *
+ * When M5.3a adds event-preset cards, widen `GITHUB_PRESET_IDS` and add the
+ * event-preset form predicate here (one-line change).
+ */
+export function isGitHubPageManagedTrigger(rule: {
+  source?: { kind?: string };
+  match?: { form?: unknown };
+}): boolean {
+  if (rule.source?.kind !== GITHUB_SOURCE_KIND) return false;
+  return isWellFormedGitHubCommandForm(rule.match?.form);
 }
 
 /**

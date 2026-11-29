@@ -36,6 +36,7 @@ import {
   GITHUB_PR_UPDATED_PRESET_ID,
   GITHUB_REVIEW_SUBMITTED_PRESET_ID,
   GITHUB_SOURCE_KIND,
+  isWellFormedGitHubCommandForm,
   type GitHubEventPresetId,
   type GitHubTokenPolicy,
 } from './constants.js';
@@ -189,14 +190,10 @@ export function parsePresetCompileFieldErrors(body: unknown): Record<string, str
 export function parseGitHubCommandForm(
   form: unknown
 ): { preset: string; version: number; fields: GitHubCommandFormFields } | null {
-  if (!form || typeof form !== 'object') return null;
+  if (!isWellFormedGitHubCommandForm(form)) return null;
   const rec = form as Record<string, unknown>;
-  if (rec['preset'] !== GITHUB_COMMAND_PRESET_ID) return null;
   const version = typeof rec['version'] === 'number' ? rec['version'] : 1;
-  const rawFields =
-    rec['fields'] && typeof rec['fields'] === 'object'
-      ? (rec['fields'] as Record<string, unknown>)
-      : {};
+  const rawFields = rec['fields'] as Record<string, unknown>;
 
   const onRaw = rawFields['on'];
   const on: CommandOnTarget =

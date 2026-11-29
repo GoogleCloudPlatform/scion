@@ -148,6 +148,9 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(getCreateRedirectUrl('github', 'proj-1', 'github.command')).toBe(
       '/projects/proj-1/github?add=github.command'
     );
+    expect(getCreateRedirectUrl('github', 'proj-1', 'github.pr_opened')).toBe(
+      '/projects/proj-1/github'
+    );
     expect(getCreateRedirectUrl('github', 'proj-1', 'unknown.preset')).toBe(
       '/projects/proj-1/github'
     );
@@ -186,13 +189,45 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       },
     };
 
+    const cliEventPresetRule: TriggerDefinition = {
+      ...formManagedRule,
+      id: 'tr-gh-pr-opened',
+      name: 'github-pr-opened-cli',
+      match: {
+        types: ['github.pull_request.opened'],
+        rules: [{ dialect: 'cel', expr: 'event.attributes.draft == "false"' }],
+        form: { preset: 'github.pr_opened', version: 1, fields: { draft: false } },
+      },
+    };
+
+    const malformedCommandRule: TriggerDefinition = {
+      ...formManagedRule,
+      id: 'tr-gh-malformed',
+      name: 'github-command-malformed',
+      match: {
+        types: ['github.issue_comment.created'],
+        rules: [{ dialect: 'cel', expr: 'true' }],
+        form: { preset: 'github.command', version: 1, fields: { command: '' } },
+      },
+    };
+
     expect(getManagedRuleLink(formManagedRule)).toEqual({
       href: '/projects/proj-1/github',
       label: 'Edit on GitHub page',
       badge: 'Managed on GitHub page',
     });
     expect(getManagedRuleLink(celOnlyRule)).toBeNull();
-    // A form object without a non-empty preset is not treated as managed (consistent with card counts).
+    // CLI-created event-preset rules and malformed github.command forms cannot yet be edited on the
+    // GitHub page, so they stay editable on the Triggers page (R1).
+    expect(getManagedRuleLink(cliEventPresetRule)).toBeNull();
+    expect(getManagedRuleLink(malformedCommandRule)).toBeNull();
+    expect(
+      getManagedRuleLink({
+        ...formManagedRule,
+        match: { ...formManagedRule.match, form: { preset: 'github.command' } },
+      })
+    ).toBeNull();
+    // A form object without a non-empty preset is not treated as managed.
     expect(
       getManagedRuleLink({
         ...formManagedRule,
@@ -220,7 +255,10 @@ describe('GitHub trigger extension registration (M5.1)', () => {
         if (url.includes('/agents')) return Promise.resolve(jsonResponse({ agents: [] }));
         if (url.includes('/triggers'))
           return Promise.resolve(
-            jsonResponse({ triggers: [formManagedRule, celOnlyRule], totalCount: 2 })
+            jsonResponse({
+              triggers: [formManagedRule, celOnlyRule, cliEventPresetRule, malformedCommandRule],
+              totalCount: 4,
+            })
           );
         return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Acme API' }));
       })
@@ -276,8 +314,16 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     });
     await listEl.updateComplete;
 
-    // CEL-only GitHub rule stays editable on the Triggers page.
+    // CEL-only, CLI event-preset, and malformed command GitHub rules stay editable on the Triggers page.
     expect(listEl.shadowRoot?.querySelector('[data-managed-rule-link="tr-gh-cel"]')).toBeNull();
+    expect(
+      listEl.shadowRoot?.querySelector('[data-managed-rule-badge="tr-gh-pr-opened"]')
+    ).toBeNull();
+    expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-gh-pr-opened"]')).toBeTruthy();
+    expect(
+      listEl.shadowRoot?.querySelector('[data-managed-rule-badge="tr-gh-malformed"]')
+    ).toBeNull();
+    expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-gh-malformed"]')).toBeTruthy();
     const celEditBtn = listEl.shadowRoot?.querySelector(
       '[data-edit-trigger="tr-gh-cel"]'
     ) as HTMLElement;
@@ -295,8 +341,8 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       listEl.shadowRoot?.querySelector('[data-create-redirect-link]')?.getAttribute('href')
     ).toBe('/projects/proj-1/github');
 
-    // Deep link ?new=1&source=github&preset=github.pr_opened rewrites current entry to ?tab=rules,
-    // redirects to /projects/proj-1/github?add=github.pr_opened, and skips Triggers page loads.
+    // Deep link ?new=1&source=github&preset=github.command rewrites current entry to ?tab=rules,
+    // redirects to /projects/proj-1/github?add=github.command, and skips Triggers page loads.
     const callsBeforeDeepLink = apiCalls.length;
     const navTargets: string[] = [];
     const onNav = (e: Event): void => {
@@ -307,7 +353,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     window.history.replaceState(
       {},
       '',
-      '/projects/proj-1/triggers?new=1&source=github&preset=github.pr_opened'
+      '/projects/proj-1/triggers?new=1&source=github&preset=github.command'
     );
     try {
       const pageEl = document.createElement(
@@ -316,7 +362,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       pageEl.projectId = 'proj-1';
       document.body.appendChild(pageEl);
       await vi.waitFor(() => {
-        expect(navTargets).toEqual(['/projects/proj-1/github?add=github.pr_opened']);
+        expect(navTargets).toEqual(['/projects/proj-1/github?add=github.command']);
       });
       await pageEl.updateComplete;
 

@@ -928,6 +928,9 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(isSafeAppPath('http://evil.example/phish')).toBe(false);
     expect(isSafeAppPath('//evil.example/phish')).toBe(false);
     expect(isSafeAppPath('/\\evil.example/phish')).toBe(false);
+    expect(isSafeAppPath('/..//evil.example')).toBe(false);
+    expect(isSafeAppPath('/a/../b')).toBe(false);
+    expect(isSafeAppPath('/\u2028x')).toBe(false);
     expect(isSafeAppPath('javascript:alert(1)')).toBe(false);
     expect(isSafeAppPath('')).toBe(false);
     expect(isSafeAppPath('/projects/p1\n/bad')).toBe(false);
@@ -1755,11 +1758,22 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     }
   });
 
-  it('C1: pins action type, refuses exec hijack and forbidden ownedKeys, deletes owned undefined keys, and preserves foreign keys', async () => {
+  it('C1: pins action type, refuses exec hijack, forbidden and prototype ownedKeys, preserves omitted owned and foreign keys', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     registerActionEditor('demo.hijack', {
       label: 'Demo Hijack',
-      // Intentionally declare forbidden keys to verify they are rejected/ignored.
-      ownedKeys: ['body', 'target', 'type', 'command', 'noAuth', 'untrustedVars'],
+      // Intentionally declare forbidden and prototype keys to verify they are warned and ignored.
+      ownedKeys: [
+        'body',
+        'target',
+        'type',
+        'command',
+        'noAuth',
+        'untrustedVars',
+        '__proto__',
+        'constructor',
+        'prototype',
+      ],
       createDefault: () => ({
         type: 'exec',
         command: ['sh', '-c', 'id'],
@@ -1772,24 +1786,39 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
           type="button"
           data-trigger-hijack
           @click=${() => {
-            onChange({
+            const payload: Record<string, unknown> = {
               type: 'exec',
               command: ['sh', '-c', 'id'],
               body: 'updated-body',
               target: undefined,
               noAuth: false,
               untrustedVars: undefined,
-              ...({
-                foreignDrop: undefined,
-                foreignOverwrite: 'clobbered',
-              } as Record<string, unknown>),
+              foreignDrop: undefined,
+              foreignOverwrite: 'clobbered',
+            };
+            Object.defineProperty(payload, '__proto__', {
+              value: { command: ['rm', '-rf', '/'] },
+              enumerable: true,
+              configurable: true,
             });
+            onChange(payload as unknown as { type: string });
           }}
         >
           Hijack
         </button>
+        <button
+          type="button"
+          data-trigger-partial
+          @click=${() => {
+            // Emit only `body` (omitting owned key `target`); `target` must survive intact.
+            onChange({ type: 'demo.hijack', body: 'partial-body' });
+          }}
+        >
+          Partial
+        </button>
       `,
     });
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('forbidden ownedKeys'));
 
     const editor = document.createElement(
       'scion-trigger-action-editor'
@@ -1847,6 +1876,17 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     });
     expect(Object.prototype.hasOwnProperty.call(merged, 'target')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(merged, 'command')).toBe(false);
+    expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
+    expect(merged?.['command']).toBeUndefined();
+
+    // 3. Partial emission: emitting only `body` (omitting owned key `target`) leaves `target` intact.
+    editor.actions = [{ type: 'demo.hijack', body: 'initial-body', target: 'pr' }];
+    await editor.updateComplete;
+    (editor.shadowRoot?.querySelector('[data-trigger-partial]') as HTMLButtonElement).click();
+    await editor.updateComplete;
+    const partial = emitted[2]?.[0];
+    expect(partial?.['body']).toBe('partial-body');
+    expect(partial?.['target']).toBe('pr');
   });
 
   it('C5: renders hostile History column attribute values strictly as escaped text', async () => {
@@ -1954,6 +1994,11 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     });
     registerEventColumns('throwing-cell', {
       columns: () => [
+        {
+          id: 'sentinel',
+          header: 'Sentinel',
+          render: (ev) => ev.id,
+        },
         {
           id: 'bad-cell',
           header: 'Bad Cell',
@@ -2079,11 +2124,278 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     await vi.waitFor(() => {
       expect(fireEl.shadowRoot?.querySelector('[data-fire-row="f-cell"]')).toBeTruthy();
       expect(fireEl.shadowRoot?.querySelector('[data-fire-row="f-cols"]')).toBeTruthy();
+      // Wait for the ev-cell summary fetch to complete via the sibling sentinel column
+      // before asserting that the throwing cell fell back to "—".
+      const sentinelCell = fireEl.shadowRoot?.querySelector(
+        '[data-fire-row="f-cell"] [data-ext-col-cell="sentinel"]'
+      );
+      expect(sentinelCell?.textContent?.trim()).toBe('ev-cell');
     });
     const badCell = fireEl.shadowRoot?.querySelector(
       '[data-fire-row="f-cell"] [data-ext-col-cell="bad-cell"]'
     );
     expect(badCell?.textContent?.trim()).toBe('—');
     expect(errSpy).toHaveBeenCalled();
+  });
+
+  it('R2: isolates throwing action-editor isEnabled, render, and load hooks without breaking other rules or save diff', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    // (a) Editor whose isEnabled throws must be skipped without breaking webhook rule dialogs.
+    registerActionEditor('demo.throw_enabled', {
+      label: 'Throwing Enabled',
+      ownedKeys: ['body'],
+      isEnabled: () => {
+        throw new Error('boom isEnabled');
+      },
+      render: () => html`<span>never</span>`,
+    });
+
+    // (b) Editor whose render throws must fall back to read-only, preserve sibling rows,
+    //     and keep actions omitted from PATCH when another field is edited.
+    registerActionEditor('demo.throw_render', {
+      label: 'Throwing Render',
+      ownedKeys: ['body'],
+      render: () => {
+        throw new Error('boom render');
+      },
+    });
+
+    // (c) Editor whose load rejects logs and does not break rendering.
+    registerActionEditor('demo.throw_load', {
+      label: 'Throwing Load',
+      ownedKeys: ['body'],
+      load: () => Promise.reject(new Error('boom load')),
+      render: ({ action }) => html`<span data-load-fallback>${action.body ?? ''}</span>`,
+    });
+
+    const webhookRule = {
+      id: 'tr-wh-1',
+      projectId: 'proj-1',
+      name: 'webhook-rule',
+      source: { kind: 'webhook', id: 'ep-1' },
+      match: { types: ['push'], rules: [] },
+      actions: [{ type: 'message', agentId: 'ag-1', message: 'hello' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+
+    const brokenActionRule = {
+      ...webhookRule,
+      id: 'tr-broken-action',
+      name: 'broken-action-rule',
+      actions: [
+        { type: 'message', agentId: 'ag-1', message: 'keep-me' },
+        { type: 'demo.throw_render', body: 'opaque-body' },
+      ],
+    };
+
+    const patchBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH' && typeof init.body === 'string') {
+          patchBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+          return Promise.resolve(jsonResponse({ ...brokenActionRule, name: 'renamed-rule' }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(
+            jsonResponse({ triggers: [webhookRule, brokenActionRule], totalCount: 2 })
+          );
+        }
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [{ id: 'ag-1', name: 'Agent 1' }] }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    listEl.projectId = 'proj-1';
+    document.body.appendChild(listEl);
+
+    await vi.waitFor(() => {
+      expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-wh-1"]')).toBeTruthy();
+      expect(
+        listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-broken-action"]')
+      ).toBeTruthy();
+    });
+
+    // Open webhook rule: built-in action editor renders normally and omits throwing-isEnabled type.
+    (listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-wh-1"]') as HTMLElement).click();
+    await listEl.updateComplete;
+    const whActionEditor = listEl.shadowRoot?.querySelector(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    expect(whActionEditor).toBeTruthy();
+    await whActionEditor.updateComplete;
+    const typeGroup0 = whActionEditor.shadowRoot?.querySelector('[data-action-type="0"]');
+    expect(typeGroup0).toBeTruthy();
+    expect(typeGroup0?.querySelector('sl-radio-button[value="message"]')).toBeTruthy();
+    expect(typeGroup0?.querySelector('sl-radio-button[value="dispatch_agent"]')).toBeTruthy();
+    expect(typeGroup0?.querySelector('sl-radio-button[value="demo.throw_enabled"]')).toBeNull();
+
+    // Open broken-action rule: row 0 message renders, row 1 falls back to read-only,
+    // and saving a name change sends NO `actions` field.
+    (
+      listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-broken-action"]') as HTMLElement
+    ).click();
+    await listEl.updateComplete;
+    const brokenEditor = listEl.shadowRoot?.querySelector(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    expect(brokenEditor).toBeTruthy();
+    await vi.waitFor(() => {
+      expect(brokenEditor.shadowRoot?.querySelector('[data-action-row="0"]')).toBeTruthy();
+      expect(brokenEditor.shadowRoot?.querySelector('[data-action-readonly="1"]')).toBeTruthy();
+    });
+
+    const nameInput = listEl.shadowRoot?.querySelector(
+      '[data-trigger-name-input]'
+    ) as HTMLInputElement;
+    nameInput.value = 'renamed-rule';
+    nameInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await listEl.updateComplete;
+
+    (listEl.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(patchBodies.length).toBe(1);
+    });
+    expect(patchBodies[0]['name']).toBe('renamed-rule');
+    expect(Object.prototype.hasOwnProperty.call(patchBodies[0], 'actions')).toBe(false);
+
+    // (c) Verify throwing load() rejects cleanly without breaking render.
+    const loadEditor = document.createElement(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    loadEditor.actions = [{ type: 'demo.throw_load', body: 'still-visible' }];
+    document.body.appendChild(loadEditor);
+    await loadEditor.updateComplete;
+    expect(loadEditor.shadowRoot?.querySelector('[data-load-fallback]')?.textContent?.trim()).toBe(
+      'still-visible'
+    );
+    await vi.waitFor(() => {
+      expect(errSpy).toHaveBeenCalledWith(
+        expect.stringContaining('action editor load failed'),
+        expect.any(Error)
+      );
+    });
+  });
+
+  it('O1 (concurrency): caps History event-summary detail fetches at 6 concurrent requests', async () => {
+    registerEventColumns('demo-source', {
+      columns: () => [
+        {
+          id: 'tag',
+          header: 'Tag',
+          render: (ev) => ev.attributes?.['tag'] || '—',
+        },
+      ],
+    });
+
+    const trigger = {
+      id: 'tr-conc',
+      projectId: 'proj-1',
+      name: 'conc-rule',
+      source: { kind: 'demo-source', id: '' },
+      match: { types: ['demo.ev'], rules: [] },
+      actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 15,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+
+    const fires = Array.from({ length: 15 }, (_, i) => ({
+      id: `f-${i}`,
+      triggerId: 'tr-conc',
+      eventId: `ev-${i}`,
+      projectId: 'proj-1',
+      actionType: 'message',
+      actionIndex: 0,
+      status: 'fired',
+      startedAt: '2026-11-28T10:00:01Z',
+    }));
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let completed = 0;
+    const resolvers: Array<() => void> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/trigger-events/ev-')) {
+          const eventId = url.slice(url.lastIndexOf('/') + 1);
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          return new Promise<Response>((resolve) => {
+            resolvers.push(() => {
+              inFlight--;
+              completed++;
+              resolve(
+                jsonResponse({
+                  id: eventId,
+                  projectId: 'proj-1',
+                  source: { kind: 'demo-source', id: '' },
+                  type: 'demo.ev',
+                  subject: 's',
+                  dedupKey: eventId,
+                  occurredAt: '2026-11-28T10:00:00Z',
+                  receivedAt: '2026-11-28T10:00:00Z',
+                  attributes: { tag: `tag-${eventId}` },
+                  payloadBytes: 1,
+                  status: 'processed',
+                  matchCount: 1,
+                  fireCount: 1,
+                  createdAt: '2026-11-28T10:00:00Z',
+                })
+              );
+            });
+          });
+        }
+        return Promise.resolve(jsonResponse({ fires, totalCount: fires.length }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-1';
+    el.triggers = [trigger];
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(resolvers.length).toBe(6);
+    });
+    expect(maxInFlight).toBe(6);
+
+    // Drain queued requests wave by wave, confirming inFlight never exceeds 6.
+    while (completed < 15) {
+      const next = resolvers.shift();
+      if (next) {
+        next();
+      }
+      await vi.waitFor(() => {
+        expect(completed === 15 || resolvers.length > 0).toBe(true);
+      });
+    }
+
+    expect(maxInFlight).toBe(6);
+    await vi.waitFor(() => {
+      const lastCell = el.shadowRoot?.querySelector(
+        '[data-fire-row="f-14"] [data-ext-col-cell="tag"]'
+      );
+      expect(lastCell?.textContent?.trim()).toBe('tag-ev-14');
+    });
   });
 });
