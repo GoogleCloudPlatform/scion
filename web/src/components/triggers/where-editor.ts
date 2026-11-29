@@ -398,7 +398,7 @@ export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
               <div class="pool-binding-row" data-where-system-one-pool-hint=${index}>
                 <span
                   >${showPicker
-                    ? `Replacing pool ${boundPool}: pick an instance, or Keep pool`
+                    ? `Pool ${boundPool} remains bound until you pick an instance, or Keep pool`
                     : `Bound to pool ${boundPool}`}</span
                 >
                 ${!readonly
@@ -569,7 +569,16 @@ export class ScionTriggerWhereEditor extends LitElement {
 
   private emitRules(next: TriggerMatchRuleSpec[]): void {
     if (this.poolPickerRevealedKeys.size > 0) {
-      const liveKeys = new Set<number>(next.map((r) => this.ctrl.getStepKey(r)));
+      const liveKeys = new Set<number>(
+        next
+          .filter(
+            (r) =>
+              r.dialect === 'system_one' &&
+              !readSystemOneSpecInstance(r.expr) &&
+              Boolean(readSystemOneSpecPool(r.expr))
+          )
+          .map((r) => this.ctrl.getStepKey(r))
+      );
       let changed = false;
       const pruned = new Set<number>();
       for (const k of this.poolPickerRevealedKeys) {
