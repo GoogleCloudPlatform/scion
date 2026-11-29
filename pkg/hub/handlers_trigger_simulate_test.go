@@ -476,6 +476,11 @@ func TestTriggerSimulate(t *testing.T) {
 		f.srv.triggerRules = s1Rules
 		t.Cleanup(func() { f.srv.triggerRules = origRules })
 
+		// Copy authentic owner attribution + ceiling from trMatch so M1 passes and
+		// dry run reaches System One evaluation (D1 + S1 -> not_evaluated).
+		ownerStoredTrig, err := f.store.GetTrigger(ctx, trMatch.ID)
+		require.NoError(t, err)
+
 		// Insert a trigger with a system_one element directly in store.
 		s1Trig := &store.Trigger{
 			ID:         api.NewUUID(),
@@ -490,10 +495,12 @@ func TestTriggerSimulate(t *testing.T) {
 				{Dialect: "system_one", Expr: `Is this risky?`},
 				{Dialect: "cel", Expr: `true`},
 			},
-			ActionType:    store.TriggerActionMessage,
-			ActionPayload: `{"agentId":"` + f.agentA.ID + `","message":"alert"}`,
-			CreatedAt:     time.Now().UTC(),
-			UpdatedAt:     time.Now().UTC(),
+			ActionType:           store.TriggerActionMessage,
+			ActionPayload:        `{"agentId":"` + f.agentA.ID + `","message":"alert"}`,
+			InitiatorAttribution: ownerStoredTrig.InitiatorAttribution,
+			AuthorityCeiling:     ownerStoredTrig.AuthorityCeiling,
+			CreatedAt:            time.Now().UTC(),
+			UpdatedAt:            time.Now().UTC(),
 		}
 		require.NoError(t, f.store.CreateTrigger(ctx, s1Trig))
 
@@ -515,6 +522,7 @@ func TestTriggerSimulate(t *testing.T) {
 		assert.Equal(t, triggerrule.MatchClassMatched, c.Elements[0].Class)
 		assert.Equal(t, triggerrule.MatchClassNotEvaluated, c.Elements[1].Class)
 		assert.Contains(t, resp.Notes, "1 System One element not evaluated")
+		assert.Contains(t, resp.Notes, "System One instance allow-list (D1) is not evaluated in dry run")
 		assert.Zero(t, fakeS1.compileCalls.Load())
 		assert.Zero(t, fakeS1.evalCalls.Load())
 	})
@@ -937,6 +945,93 @@ func TestTriggerSimulate(t *testing.T) {
 		ghEvRunCacheHit := mkGHEvent("sim-purity-gh-cachehit", false)
 		ghEvStored := mkGHEvent("sim-purity-gh-stored", true)
 
+		// Install a failing System One dialect spy so D2 (agent-authored), M1 (de-roled principal),
+		// and D1+S1 (authorized principal -> not_evaluated) are exercised inside the full purity
+		// census window with zero provider/egress calls, zero DB writes, and zero decision-audit leaks.
+		purityS1Spy := &failingSimSystemOneDialect{t: t}
+		purityCelEng, err := celengine.New(triggerrule.Env(), triggerrule.Stage1Limits(), triggerrule.Stage1CacheConfig())
+		require.NoError(t, err)
+		purityCelDialect, err := ruleengine.NewCELDialect(purityCelEng)
+		require.NoError(t, err)
+		purityRE := ruleengine.NewEngine()
+		require.NoError(t, purityRE.Register(purityCelDialect))
+		require.NoError(t, purityRE.Register(purityS1Spy))
+		require.NoError(t, purityRE.AllowConsumerDialects(
+			triggerrule.ConsumerName,
+			ruleengine.Grant(ruleengine.DialectCEL),
+			ruleengine.GrantIO("system_one"),
+		))
+		purityS1Rules, err := triggerrule.New(purityRE)
+		require.NoError(t, err)
+		origPurityRules := f.srv.triggerRules
+		f.srv.triggerRules = purityS1Rules
+		t.Cleanup(func() { f.srv.triggerRules = origPurityRules })
+
+		ownerMsgStored, err := f.store.GetTrigger(ctx, trMsgAllow.ID)
+		require.NoError(t, err)
+		revokedMsgStored, err := f.store.GetTrigger(ctx, trMsgDeny.ID)
+		require.NoError(t, err)
+
+		s1MatchRules := []store.TriggerMatchRule{
+			{Dialect: "cel", Expr: `event.payload.env == "prod"`},
+			{Dialect: "system_one", Expr: `Is this risky?`},
+		}
+		trS1Agent := &store.Trigger{
+			ID:         api.NewUUID(),
+			ProjectID:  f.projectID,
+			Name:       "purity-s1-d2-agent",
+			Status:     store.TriggerStatusActive,
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   ep.ID,
+			MatchTypes: []string{"deploy.started"},
+			MatchRules: s1MatchRules,
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind: "agent",
+				InitiatorPrincipalID:   f.agentA.ID,
+			},
+			ActionType:    store.TriggerActionMessage,
+			ActionPayload: `{"agentId":"` + f.agentA.ID + `","message":"hi"}`,
+			CreatedAt:     time.Now().UTC(),
+			UpdatedAt:     time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, trS1Agent))
+
+		trS1Revoked := &store.Trigger{
+			ID:                   api.NewUUID(),
+			ProjectID:            f.projectID,
+			Name:                 "purity-s1-m1-revoked",
+			Status:               store.TriggerStatusActive,
+			SourceKind:           store.TriggerSourceKindWebhook,
+			SourceID:             ep.ID,
+			MatchTypes:           []string{"deploy.started"},
+			MatchRules:           s1MatchRules,
+			InitiatorAttribution: revokedMsgStored.InitiatorAttribution,
+			AuthorityCeiling:     revokedMsgStored.AuthorityCeiling,
+			ActionType:           store.TriggerActionMessage,
+			ActionPayload:        `{"agentId":"` + f.agentA.ID + `","message":"hi"}`,
+			CreatedAt:            time.Now().UTC(),
+			UpdatedAt:            time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, trS1Revoked))
+
+		trS1Allowed := &store.Trigger{
+			ID:                   api.NewUUID(),
+			ProjectID:            f.projectID,
+			Name:                 "purity-s1-d1-allowed",
+			Status:               store.TriggerStatusActive,
+			SourceKind:           store.TriggerSourceKindWebhook,
+			SourceID:             ep.ID,
+			MatchTypes:           []string{"deploy.started"},
+			MatchRules:           s1MatchRules,
+			InitiatorAttribution: ownerMsgStored.InitiatorAttribution,
+			AuthorityCeiling:     ownerMsgStored.AuthorityCeiling,
+			ActionType:           store.TriggerActionMessage,
+			ActionPayload:        `{"agentId":"` + f.agentA.ID + `","message":"hi"}`,
+			CreatedAt:            time.Now().UTC(),
+			UpdatedAt:            time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, trS1Allowed))
+
 		// === INSTALL EVERY WRITE SEAM SPY + SNAPSHOT FULL DATABASE CENSUS ===
 		auditSpy := &spySimulateAuditLogger{}
 		origAudit := f.srv.GetAuditLogger()
@@ -1037,7 +1132,24 @@ func TestTriggerSimulate(t *testing.T) {
 		assert.Equal(t, int32(2), mintCount.Load(), "stored-enriched event must NOT re-mint")
 		assert.Equal(t, int32(2), prFetchCount.Load(), "stored-enriched event must NOT re-fetch PR metadata")
 
-		// 8. Source mismatch + rate-cap (429) paths inside the same census window.
+		// 8. System One D2 (agent-authored), M1 (de-roled principal lacking trigger.create),
+		// and D1+S1 (authorized principal -> not_evaluated) inside the full purity census window.
+		respS1 := simCall(ev.ID, []string{trS1Agent.ID, trS1Revoked.ID, trS1Allowed.ID})
+		require.Len(t, respS1.Candidates, 3)
+		assert.Equal(t, trigger.CandidateOutcomeSkipped, respS1.Candidates[0].Outcome)
+		assert.Equal(t, trigger.AuditReasonAgentNotAllowed, respS1.Candidates[0].Reason)
+		assert.Equal(t, "system_one", respS1.Candidates[0].DecidedDialect)
+		assert.Equal(t, trigger.CandidateOutcomeSkipped, respS1.Candidates[1].Outcome)
+		assert.Equal(t, trigger.AuditReasonInitiatorNotAuthorized, respS1.Candidates[1].Reason)
+		assert.Equal(t, "system_one", respS1.Candidates[1].DecidedDialect)
+		assert.Equal(t, trigger.CandidateOutcomeUndetermined, respS1.Candidates[2].Outcome)
+		assert.Equal(t, trigger.CandidateReasonNotEvaluated, respS1.Candidates[2].Reason)
+		assert.Contains(t, respS1.Notes, "1 System One element not evaluated")
+		assert.Contains(t, respS1.Notes, "System One instance allow-list (D1) is not evaluated in dry run")
+		assert.Zero(t, purityS1Spy.compileCalls.Load(), "System One D2/M1/D1 dry run must make zero provider Compile calls")
+		assert.Zero(t, purityS1Spy.evalCalls.Load(), "System One D2/M1/D1 dry run must make zero provider Evaluate calls")
+
+		// 9. Source mismatch + rate-cap (429) paths inside the same census window.
 		respMismatch := simCall(ev.ID, []string{trGHCommentAllow.ID})
 		require.Len(t, respMismatch.Candidates, 1)
 		assert.Equal(t, trigger.CandidateOutcomeSkipped, respMismatch.Candidates[0].Outcome)

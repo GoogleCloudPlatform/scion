@@ -17,6 +17,7 @@ package trigger_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -314,7 +315,8 @@ func TestEvaluate_DryRun_SystemOneNotEvaluated(t *testing.T) {
 		Mode:          trigger.EvalDryRun,
 		IncludeValues: true,
 	}, trigger.EvalDeps{
-		Rules: rules,
+		Rules:                    rules,
+		RecordedAuthorityChecker: &stubRecordedAuthorityChecker{},
 	})
 	require.NoError(t, err)
 	require.Len(t, res.Candidates, 2)
@@ -1008,4 +1010,175 @@ func TestEvaluate_DryRun_SourceMismatchAndMissingPreviewers(t *testing.T) {
 	require.NotNil(t, c1.Limits)
 	assert.Equal(t, trigger.LimitPreviewUnknown, c1.Limits.Rate)
 	assert.Equal(t, trigger.LimitPreviewUnknown, c1.Limits.Concurrency)
+}
+
+type stubRecordedAuthorityChecker struct {
+	calls   atomic.Int32
+	refusal string
+	err     error
+}
+
+func (s *stubRecordedAuthorityChecker) CheckRecordedAuthority(_ context.Context, _ *store.Trigger) (string, error) {
+	s.calls.Add(1)
+	return s.refusal, s.err
+}
+
+func TestEvaluate_DryRun_SystemOne_D2_M1_Differential(t *testing.T) {
+	ctx := context.Background()
+	ev := &hubfire.FireEvent{
+		ID:         "ev-s1-d2m1",
+		ProjectID:  "proj-1",
+		SourceKind: store.TriggerSourceKindWebhook,
+		SourceID:   "ep-1",
+		Type:       "deploy.started",
+		Subject:    "deploy/prod",
+		Payload:    []byte(`{"env":"prod"}`),
+	}
+
+	s1Rules := []store.TriggerMatchRule{
+		{Dialect: "cel", Expr: `event.payload.env == "prod"`},
+		{Dialect: "system_one", Expr: `Is this risky?`},
+	}
+
+	t.Run("(a) agent-authored S1 trigger: D2 refuses identically in live and dry run with zero provider calls", func(t *testing.T) {
+		fakeS1 := &failingSystemOneDialect{t: t}
+		rules := newTestRulesWithSystemOne(t, fakeS1)
+		checker := &stubRecordedAuthorityChecker{}
+
+		trAgent := &store.Trigger{
+			ID:         "tr-s1-agent",
+			ProjectID:  "proj-1",
+			Name:       "s1-agent",
+			Status:     store.TriggerStatusActive,
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   "ep-1",
+			MatchTypes: []string{"deploy.started"},
+			MatchRules: s1Rules,
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind: "agent",
+				InitiatorPrincipalID:   "ag-author-1",
+			},
+			ActionType:    store.TriggerActionMessage,
+			ActionPayload: `{"agentId":"ag-1","message":"hi"}`,
+		}
+
+		liveRes, liveErr := trigger.Evaluate(ctx, trigger.EvalInput{
+			Event: ev, Triggers: []*store.Trigger{trAgent}, Mode: trigger.EvalLive,
+		}, trigger.EvalDeps{Rules: rules, RecordedAuthorityChecker: checker})
+		require.NoError(t, liveErr)
+
+		dryRes, dryErr := trigger.Evaluate(ctx, trigger.EvalInput{
+			Event: ev, Triggers: []*store.Trigger{trAgent}, Mode: trigger.EvalDryRun,
+		}, trigger.EvalDeps{Rules: rules, RecordedAuthorityChecker: checker})
+		require.NoError(t, dryErr)
+
+		require.Len(t, liveRes.Candidates, 1)
+		require.Len(t, dryRes.Candidates, 1)
+		lc, dc := liveRes.Candidates[0], dryRes.Candidates[0]
+
+		assert.Equal(t, trigger.CandidateOutcomeSkipped, dc.Outcome)
+		assert.True(t, dc.RefusedByAuthority)
+		assert.Equal(t, lc.Outcome, dc.Outcome)
+		assert.Equal(t, lc.RefusedByAuthority, dc.RefusedByAuthority)
+		assert.Equal(t, lc.SkipReason, dc.SkipReason)
+		assert.Equal(t, trigger.ErrFireAgentSystemOneNotAllow, dc.SkipReason)
+		assert.Equal(t, lc.DecidedDialect, dc.DecidedDialect)
+		assert.Equal(t, "system_one", dc.DecidedDialect)
+		assert.Equal(t, lc.AuditReason, dc.AuditReason)
+		assert.Equal(t, trigger.AuditReasonAgentNotAllowed, dc.AuditReason)
+		assert.Zero(t, fakeS1.compileCalls.Load(), "D2 refusal must make zero provider Compile calls")
+		assert.Zero(t, fakeS1.evalCalls.Load(), "D2 refusal must make zero provider Evaluate calls")
+		assert.Zero(t, checker.calls.Load(), "D2 refusal must short-circuit before M1 checker")
+	})
+
+	t.Run("(b) de-roled recorded principal: M1 refuses identically in live and dry run with zero provider calls", func(t *testing.T) {
+		fakeS1 := &failingSystemOneDialect{t: t}
+		rules := newTestRulesWithSystemOne(t, fakeS1)
+		checker := &stubRecordedAuthorityChecker{refusal: trigger.ErrFireRecordedAuthorityRefused}
+
+		trUser := &store.Trigger{
+			ID:         "tr-s1-deroled",
+			ProjectID:  "proj-1",
+			Name:       "s1-deroled",
+			Status:     store.TriggerStatusActive,
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   "ep-1",
+			MatchTypes: []string{"deploy.started"},
+			MatchRules: s1Rules,
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind: "user",
+				InitiatorPrincipalID:   "user-deroled",
+			},
+			ActionType:    store.TriggerActionMessage,
+			ActionPayload: `{"agentId":"ag-1","message":"hi"}`,
+		}
+
+		liveRes, liveErr := trigger.Evaluate(ctx, trigger.EvalInput{
+			Event: ev, Triggers: []*store.Trigger{trUser}, Mode: trigger.EvalLive,
+		}, trigger.EvalDeps{Rules: rules, RecordedAuthorityChecker: checker})
+		require.NoError(t, liveErr)
+
+		dryRes, dryErr := trigger.Evaluate(ctx, trigger.EvalInput{
+			Event: ev, Triggers: []*store.Trigger{trUser}, Mode: trigger.EvalDryRun,
+		}, trigger.EvalDeps{Rules: rules, RecordedAuthorityChecker: checker})
+		require.NoError(t, dryErr)
+
+		require.Len(t, liveRes.Candidates, 1)
+		require.Len(t, dryRes.Candidates, 1)
+		lc, dc := liveRes.Candidates[0], dryRes.Candidates[0]
+
+		assert.Equal(t, trigger.CandidateOutcomeSkipped, dc.Outcome)
+		assert.True(t, dc.RefusedByAuthority)
+		assert.Equal(t, lc.Outcome, dc.Outcome)
+		assert.Equal(t, lc.RefusedByAuthority, dc.RefusedByAuthority)
+		assert.Equal(t, lc.SkipReason, dc.SkipReason)
+		assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, dc.SkipReason)
+		assert.Equal(t, lc.DecidedDialect, dc.DecidedDialect)
+		assert.Equal(t, "system_one", dc.DecidedDialect)
+		assert.Equal(t, lc.AuditReason, dc.AuditReason)
+		assert.Equal(t, trigger.AuditReasonInitiatorNotAuthorized, dc.AuditReason)
+		assert.Equal(t, int32(2), checker.calls.Load(), "M1 checker must run in both live and dry run")
+		assert.Zero(t, fakeS1.compileCalls.Load(), "M1 refusal must make zero provider Compile calls")
+		assert.Zero(t, fakeS1.evalCalls.Load(), "M1 refusal must make zero provider Evaluate calls")
+	})
+
+	t.Run("(c) M1 checker error: dry run marks candidate undetermined/failed and continues; live fails closed", func(t *testing.T) {
+		fakeS1 := &failingSystemOneDialect{t: t}
+		rules := newTestRulesWithSystemOne(t, fakeS1)
+		checker := &stubRecordedAuthorityChecker{err: errors.New("transient store timeout")}
+
+		trS1 := &store.Trigger{
+			ID: "tr-s1-err", ProjectID: "proj-1", Name: "s1-err",
+			Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+			MatchTypes: []string{"deploy.started"}, MatchRules: s1Rules,
+			InitiatorAttribution: store.InitiatorAttribution{InitiatorPrincipalKind: "user", InitiatorPrincipalID: "user-1"},
+			ActionType:           store.TriggerActionMessage, ActionPayload: `{"agentId":"ag-1","message":"hi"}`,
+		}
+		trCEL := &store.Trigger{
+			ID: "tr-cel-ok", ProjectID: "proj-1", Name: "cel-ok",
+			Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+			MatchTypes: []string{"deploy.started"},
+			MatchRules: []store.TriggerMatchRule{{Dialect: "cel", Expr: `event.payload.env == "prod"`}},
+			ActionType: store.TriggerActionMessage, ActionPayload: `{"agentId":"ag-1","message":"hi"}`,
+		}
+
+		// Dry run: does NOT abort; S1 candidate is undetermined/failed, CEL candidate still reported matched.
+		dryRes, dryErr := trigger.Evaluate(ctx, trigger.EvalInput{
+			Event: ev, Triggers: []*store.Trigger{trS1, trCEL}, Mode: trigger.EvalDryRun,
+		}, trigger.EvalDeps{Rules: rules, RecordedAuthorityChecker: checker})
+		require.NoError(t, dryErr)
+		require.Len(t, dryRes.Candidates, 2)
+		assert.Equal(t, trigger.CandidateOutcomeUndetermined, dryRes.Candidates[0].Outcome)
+		assert.Equal(t, trigger.CandidateReasonFailed, dryRes.Candidates[0].Reason)
+		assert.Equal(t, "system_one", dryRes.Candidates[0].DecidedDialect)
+		assert.Equal(t, trigger.CandidateOutcomeMatched, dryRes.Candidates[1].Outcome)
+
+		// Live: fails closed with error.
+		_, liveErr := trigger.Evaluate(ctx, trigger.EvalInput{
+			Event: ev, Triggers: []*store.Trigger{trS1, trCEL}, Mode: trigger.EvalLive,
+		}, trigger.EvalDeps{Rules: rules, RecordedAuthorityChecker: checker})
+		require.Error(t, liveErr)
+		assert.Zero(t, fakeS1.compileCalls.Load())
+		assert.Zero(t, fakeS1.evalCalls.Load())
+	})
 }
