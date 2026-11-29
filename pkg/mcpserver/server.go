@@ -37,6 +37,9 @@ const (
 	DefaultPath = "/mcp"
 	// DefaultPrincipalCacheTTL is the maximum TTL for /api/v1/auth/me caching.
 	DefaultPrincipalCacheTTL = 60 * time.Second
+	// MaxRequestBodyBytes is the shared 1 MiB maximum HTTP POST body size enforced
+	// by both dispatchMCP and go-sdk's StreamableHTTPHandler.
+	MaxRequestBodyBytes int64 = 1 << 20
 )
 
 // Options configures a Scion MCP server.
@@ -184,6 +187,7 @@ func New(opts Options) (*Server, error) {
 			// (e.g. host.docker.internal) or service hostnames; Origin allowlist
 			// and required bearer/federation auth enforce DNS-rebinding defense.
 			DisableLocalhostProtection: true,
+			MaxRequestBodyBytes:        MaxRequestBodyBytes,
 			// Tie in-flight handler contexts (wait_for_messages, events/stream)
 			// to the originating HTTP request context so client disconnects
 			// cancel upstream Hub long-polls promptly.

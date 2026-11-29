@@ -2276,6 +2276,140 @@ func TestEvents_RejectsTrailingBytesAfterJSONRPCBody(t *testing.T) {
 	})
 }
 
+type failingReadCloser struct{ err error }
+
+func (f failingReadCloser) Read([]byte) (int, error) { return 0, f.err }
+func (f failingReadCloser) Close() error             { return nil }
+
+func TestDispatchMCP_RequestBodyLimitAndReadError(t *testing.T) {
+	var watchCalls atomic.Int32
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/auth/me" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-lim", "email": "lim@example.com"})
+			return
+		}
+		watchCalls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"events": []any{}, "nextCursor": "cur-lim", "timedOut": false})
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	validPoll := `{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"}}}`
+
+	t.Run("padded_events_poll_over_1MiB_returns_413_without_hub_call", func(t *testing.T) {
+		overBody := validPoll + strings.Repeat(" ", int(MaxRequestBodyBytes)-len(validPoll)+1)
+		if int64(len(overBody)) != MaxRequestBodyBytes+1 {
+			t.Fatalf("len(overBody) = %d, want %d", len(overBody), MaxRequestBodyBytes+1)
+		}
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(overBody))
+		req.Header.Set("Authorization", "Bearer scion_pat_lim")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Name", "some.other.event")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d, want 413", resp.StatusCode)
+		}
+		if got := watchCalls.Load(); got != 0 {
+			t.Fatalf("Hub /watch calls = %d, want 0", got)
+		}
+	})
+
+	t.Run("oversized_batch_on_2025_03_26_returns_413", func(t *testing.T) {
+		batch := "[" + validPoll + "]"
+		overBatch := batch + strings.Repeat(" ", int(MaxRequestBodyBytes)-len(batch)+1)
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(overBatch))
+		req.Header.Set("Authorization", "Bearer scion_pat_lim")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2025-03-26")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d, want 413", resp.StatusCode)
+		}
+		if got := watchCalls.Load(); got != 0 {
+			t.Fatalf("Hub /watch calls = %d, want 0", got)
+		}
+	})
+
+	t.Run("body_exactly_at_1MiB_limit_is_accepted", func(t *testing.T) {
+		exactBody := validPoll + strings.Repeat(" ", int(MaxRequestBodyBytes)-len(validPoll))
+		if int64(len(exactBody)) != MaxRequestBodyBytes {
+			t.Fatalf("len(exactBody) = %d, want %d", len(exactBody), MaxRequestBodyBytes)
+		}
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(exactBody))
+		req.Header.Set("Authorization", "Bearer scion_pat_lim")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Name", EventNameConversationMessageCreated)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || strings.Contains(string(b), `"error"`) {
+			t.Fatalf("exact-limit body failed: status=%d body=%s", resp.StatusCode, b)
+		}
+		if got := watchCalls.Load(); got != 1 {
+			t.Fatalf("Hub /watch calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("body_read_error_returns_400_without_forwarding", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", failingReadCloser{err: errors.New("boom")})
+		req.Header.Set("Authorization", "Bearer scion_pat_lim")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "-32700") {
+			t.Fatalf("body = %s, want JSON-RPC -32700", rec.Body.String())
+		}
+		if got := watchCalls.Load(); got != 1 {
+			t.Fatalf("Hub /watch calls = %d, want 1 (unchanged)", got)
+		}
+	})
+
+	t.Run("normal_tools_list_unaffected", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`))
+		req.Header.Set("Authorization", "Bearer scion_pat_lim")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), "list_agents") {
+			t.Fatalf("tools/list failed: status=%d body=%s", resp.StatusCode, b)
+		}
+	})
+}
+
 func TestEvents_RejectsJSONRPCBatchContainingEventsMethod(t *testing.T) {
 	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

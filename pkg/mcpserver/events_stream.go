@@ -32,7 +32,6 @@ import (
 )
 
 const (
-	maxStreamRequestBodyBytes           = 1 << 20 // 1 MiB
 	streamBackoffInitial                = 250 * time.Millisecond
 	streamBackoffMax                    = 10 * time.Second
 	maxConsecutiveExperimentCheckErrors = 3
@@ -69,15 +68,17 @@ func (s *Server) dispatchMCP(next http.Handler) http.Handler {
 			return
 		}
 
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxStreamRequestBodyBytes+1))
+		body, err := io.ReadAll(io.LimitReader(r.Body, MaxRequestBodyBytes+1))
 		if err != nil {
-			next.ServeHTTP(w, r)
+			auth, _ := requestAuthFromContext(r.Context())
+			s.auditEventCall(nil, auth, "", "", "read_error", http.StatusBadRequest, 0)
+			writeJSONRPCErrorResponse(w, http.StatusBadRequest, nil, newJSONRPCError(jsonrpc.CodeParseError, "failed to read request body", nil))
 			return
 		}
-		if len(body) > maxStreamRequestBodyBytes {
-			// Restore the stream and let go-sdk handle oversized bodies.
-			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
-			next.ServeHTTP(w, r)
+		if int64(len(body)) > MaxRequestBodyBytes {
+			auth, _ := requestAuthFromContext(r.Context())
+			s.auditEventCall(nil, auth, "", "", "payload_too_large", http.StatusRequestEntityTooLarge, 0)
+			writeJSONRPCErrorResponse(w, http.StatusRequestEntityTooLarge, nil, newJSONRPCError(jsonrpc.CodeInvalidRequest, "request body exceeds maximum allowed size", nil))
 			return
 		}
 
