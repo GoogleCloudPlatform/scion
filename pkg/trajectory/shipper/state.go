@@ -103,10 +103,6 @@ var (
 	// state directory, lock file, or baselined state.json does not exist.
 	ErrNoState = errors.New("shipper: state directory or baselined state does not exist")
 
-	// ErrDiscoverLimitExceeded is returned by DiscoverContext when a home
-	// directory exceeds the per-round entry or artifact discovery cap.
-	ErrDiscoverLimitExceeded = errors.New("shipper: discovery entry limit exceeded")
-
 	// ErrUploader wraps errors originating from Uploader/Prober/Committer calls
 	// (network failures, 5xx, 409 conflicts, rejections) so callers can
 	// distinguish Hub/uploader failures from local home filesystem errors.

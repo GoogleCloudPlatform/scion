@@ -734,6 +734,79 @@ func TestDeleteAgentFenced_PreDeleteAndDeleteTargetLeaveNoResidue(t *testing.T) 
 	}
 }
 
+// TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNotAfter
+// defeats Pass 5 F1: a fenced pre_delete whose harvest hits its reserved attempt
+// deadline still reports non-zero pending_bytes, oldest_pending_at, and
+// usage_events_pending, AND completes the post-harvest fence recheck plus
+// DeleteTarget strictly before notAfter.
+func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNotAfter(t *testing.T) {
+	agentUUID := api.NewUUID()
+	projID := api.NewUUID()
+	projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-f1", projID)
+	appendCrashLeftOutboxEvent(t, homeDir, "hub-1", agentUUID, "run-f1")
+
+	notAfter := time.Now().UTC().Add(2600 * time.Millisecond)
+
+	var deleteAt time.Time
+	rt := scionrt.NewDockerRuntime()
+	mgr := &harvestHandlerManager{
+		rt: rt,
+		listAgents: []api.AgentInfo{
+			{
+				Name:        "ag-f1",
+				ProjectID:   projID,
+				ProjectPath: projDir,
+				RunID:       "run-f1",
+				Labels:      map[string]string{api.LabelAgentID: agentUUID},
+			},
+		},
+	}
+	fakeHub := &seamFakeHub{
+		onPrepare: func(ctx context.Context) {
+			// Block until the reserved harvest attempt context expires.
+			<-ctx.Done()
+		},
+	}
+
+	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+	req := httptest.NewRequest(
+		http.MethodDelete,
+		"/api/v1/agents/ag-f1?projectId="+projID+"&agentId="+agentUUID+"&runId=run-f1&deleteFiles=true&projectPath="+projDir+"&notAfter="+notAfter.Format(time.RFC3339Nano),
+		nil,
+	)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	deleteAt = time.Now().UTC()
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if mgr.deleteTargetCalls != 1 {
+		t.Fatalf("DeleteTarget calls = %d, want 1", mgr.deleteTargetCalls)
+	}
+	if !deleteAt.Before(notAfter) {
+		t.Fatalf("post-harvest fence recheck + DeleteTarget finished at %v, after notAfter %v", deleteAt, notAfter)
+	}
+	if fakeHub.reportCount() != 1 {
+		t.Fatalf("expected 1 harvest report, got %d", fakeHub.reportCount())
+	}
+	rep := fakeHub.lastReport()
+	if rep.Outcome != harvest.OutcomeFailed || rep.ErrorCode != harvest.ErrCodeDeadline {
+		t.Fatalf("expected outcome=failed error_code=deadline, got %+v", rep)
+	}
+	if rep.PendingBytes <= 0 {
+		t.Fatalf("expected PendingBytes > 0 after deadline, got %+v", rep)
+	}
+	if rep.OldestPendingAt == nil || *rep.OldestPendingAt == "" {
+		t.Fatalf("expected OldestPendingAt set after deadline, got %+v", rep)
+	}
+	if rep.UsageEventsPending != 1 {
+		t.Fatalf("expected UsageEventsPending == 1 after deadline, got %+v", rep)
+	}
+}
+
 // newTestHarvestHTTPServer stands up a minimal Hub HTTP stub serving /healthz
 // (reporting hubID), usage ingest, trajectory prepare/commit, and harvest report.
 func newTestHarvestHTTPServer(t *testing.T, hubID string) (*httptest.Server, *atomic.Int32, *atomic.Int32) {

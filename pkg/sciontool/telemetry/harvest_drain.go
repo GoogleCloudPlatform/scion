@@ -31,6 +31,19 @@ var ErrOutboxTooLarge = errors.New("analytics outbox: exceeds broker scan/size l
 
 const hubAnalyticsOutboxName = "analytics-outbox-hub"
 
+type outboxAccountingDeadlineKey struct{}
+
+// WithOutboxAccountingDeadline attaches a hard upper bound for post-drain /
+// post-deadline pending accounting in DrainOutboxOnce (for example, a
+// pre_delete notAfter fence deadline). When set, accounting uses
+// min(now+2s, deadline) and never extends past deadline.
+func WithOutboxAccountingDeadline(ctx context.Context, deadline time.Time) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, outboxAccountingDeadlineKey{}, deadline)
+}
+
 // DrainStats summarizes a one-shot broker harvest drain of the Hub usage outbox.
 type DrainStats struct {
 	// NoOutbox is true when <home>/.scion/analytics-outbox-hub does not exist.

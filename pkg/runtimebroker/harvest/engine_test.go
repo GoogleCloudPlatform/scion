@@ -64,10 +64,13 @@ func newFakeHub() *fakeHub {
 
 func (f *fakeHub) PrepareTrajectorySegment(_ context.Context, agentID string, req PrepareSegmentRequest) (*telemetrycontract.TrajectorySegmentPrepareResponse, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.onPrepare != nil {
-		return f.onPrepare(agentID, req)
+	onPrepare := f.onPrepare
+	f.mu.Unlock()
+	if onPrepare != nil {
+		return onPrepare(agentID, req)
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.prepareErr != nil {
 		return nil, f.prepareErr
 	}
@@ -848,4 +851,103 @@ func (b *bisect413Hub) IngestUsageEvents(ctx context.Context, agentID string, re
 		return nil, &HTTPError{Operation: "usage", StatusCode: http.StatusRequestEntityTooLarge, Code: "payload_too_large"}
 	}
 	return b.fakeHub.IngestUsageEvents(ctx, agentID, req)
+}
+
+func TestAccountingContext_NeverExceedsParentDeadline(t *testing.T) {
+	t.Run("parent_deadline_in_past", func(t *testing.T) {
+		past := time.Now().Add(-10 * time.Millisecond)
+		parent, pCancel := context.WithDeadline(context.Background(), past)
+		defer pCancel()
+
+		acct, aCancel := accountingContext(parent)
+		defer aCancel()
+
+		dl, ok := acct.Deadline()
+		if !ok {
+			t.Fatal("expected deadline on accountingContext")
+		}
+		if dl.After(past) {
+			t.Fatalf("accountingContext deadline %v exceeded past parent deadline %v", dl, past)
+		}
+		if acct.Err() == nil {
+			t.Fatal("expected accountingContext to be immediately expired when parent deadline is in the past")
+		}
+	})
+
+	t.Run("parent_deadline_100ms_away", func(t *testing.T) {
+		soon := time.Now().Add(100 * time.Millisecond)
+		parent, pCancel := context.WithDeadline(context.Background(), soon)
+		defer pCancel()
+
+		acct, aCancel := accountingContext(parent)
+		defer aCancel()
+
+		dl, ok := acct.Deadline()
+		if !ok {
+			t.Fatal("expected deadline on accountingContext")
+		}
+		if dl.After(soon) {
+			t.Fatalf("accountingContext deadline %v exceeded parent deadline %v", dl, soon)
+		}
+	})
+}
+
+// TestEngine_Harvest_DefenceInDepthDowngradesCleanResultWhenTrackedBytesRemain
+// independently exercises the Pass 5 R1 defence-in-depth downgrade: when
+// shipper.RunRound returns cleanly (0 segments, 0 errors, not truncated) while
+// tracked unshipped bytes still exist on disk (e.g. a parked Rejected artifact
+// for the current run), harvestTrajectory must downgrade from nothing_pending
+// to TrajectoryError with non-zero PendingBytes.
+func TestEngine_Harvest_DefenceInDepthDowngradesCleanResultWhenTrackedBytesRemain(t *testing.T) {
+	homeDir := t.TempDir()
+	sessDir := filepath.Join(homeDir, ".claude", "projects", "p")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	sessPath := filepath.Join(sessDir, "s.jsonl")
+	if err := os.WriteFile(sessPath, nil, 0o600); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	sh, err := shipper.New(shipper.Config{HomeDir: homeDir, RunID: "run-parked", Harness: "claude"})
+	if err != nil {
+		t.Fatalf("shipper.New: %v", err)
+	}
+	if _, err := sh.Baseline(context.Background()); err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	// Mark the tracked artifact as parked/Rejected for run-parked so RunRound
+	// skips it with 0 errors and 0 segments, while unshipped bytes remain on disk.
+	st, exists, err := shipper.LoadState(homeDir)
+	if err != nil || !exists {
+		t.Fatalf("LoadState: exists=%v err=%v", exists, err)
+	}
+	entry := st.Artifacts[".claude/projects/p/s.jsonl"]
+	entry.Rejected = true
+	entry.RejectedRunID = "run-parked"
+	entry.RejectedReason = "400 invalid"
+	if err := shipper.SaveState(homeDir, st); err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+	pendingBytes := []byte("{\"unshipped\":true}\n")
+	if err := os.WriteFile(sessPath, pendingBytes, 0o600); err != nil {
+		t.Fatalf("write pending: %v", err)
+	}
+
+	hub := newFakeHub()
+	eng := New(Config{Hub: hub, HubID: "hub-1"})
+	rep := eng.Harvest(context.Background(), Target{
+		AgentID:      "agent-1",
+		RunID:        "run-parked",
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, TriggerPreDelete)
+
+	if rep.Trajectory != TrajectoryError || rep.Outcome != OutcomeFailed {
+		t.Fatalf("defence-in-depth must downgrade clean nothing_pending when tracked bytes remain, got %+v", rep)
+	}
+	if rep.PendingBytes != int64(len(pendingBytes)) {
+		t.Fatalf("PendingBytes = %d, want %d (report=%+v)", rep.PendingBytes, len(pendingBytes), rep)
+	}
 }

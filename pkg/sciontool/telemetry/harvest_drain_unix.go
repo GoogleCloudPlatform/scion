@@ -618,12 +618,17 @@ func drainOutboxOncePlatform(
 		return DrainStats{}, errors.New("analytics outbox: post func is required")
 	}
 
-	// accountingCtx creates a short bounded context detached from attempt
-	// cancellation so post-deadline pending accounting still reports accurate
-	// usage_events_pending and oldest_pending_at (Pass 5 R2).
+	// newAccountingCtx creates a short bounded context detached from attempt
+	// cancellation, strictly capped at min(now+2s, callerAccountingDeadline)
+	// when WithOutboxAccountingDeadline is present so post-deadline pending
+	// accounting never extends past a caller fence (Pass 5 F1/R2).
 	const outboxAccountingTimeout = 2 * time.Second
 	newAccountingCtx := func() (context.Context, context.CancelFunc) {
-		return context.WithTimeout(context.WithoutCancel(ctx), outboxAccountingTimeout)
+		dl := time.Now().Add(outboxAccountingTimeout)
+		if capDL, ok := ctx.Value(outboxAccountingDeadlineKey{}).(time.Time); ok && !capDL.IsZero() && capDL.Before(dl) {
+			dl = capDL
+		}
+		return context.WithDeadline(context.WithoutCancel(ctx), dl)
 	}
 
 	dirFD, homeUID, homeGID, err := openPinnedOutboxDir(homeDir)

@@ -211,8 +211,31 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 		return report
 	}
 
-	attemptCtx, cancel := context.WithTimeout(ctx, e.attemptTimeout)
+	// Reserve defaultAccountingTimeout inside any caller/fence deadline so that
+	// if the attempt hits its deadline, post-attempt trajectory + usage pending
+	// accounting still has headroom without ever extending past ctx's deadline
+	// (Pass 5 F1).
+	attemptBudget := e.attemptTimeout
+	if parentDL, hasParentDL := ctx.Deadline(); hasParentDL {
+		rem := time.Until(parentDL)
+		switch {
+		case rem <= 0:
+			attemptBudget = 0
+		case rem > defaultAccountingTimeout:
+			if reserved := rem - defaultAccountingTimeout; reserved < attemptBudget {
+				attemptBudget = reserved
+			}
+		default:
+			if half := rem / 2; half < attemptBudget {
+				attemptBudget = half
+			}
+		}
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, attemptBudget)
 	defer cancel()
+	if parentDL, hasParentDL := ctx.Deadline(); hasParentDL {
+		attemptCtx = telemetry.WithOutboxAccountingDeadline(attemptCtx, parentDL)
+	}
 
 	hubClient, hubID := e.effectiveHub(target)
 	agentKey := e.agentKey(target)
@@ -337,22 +360,22 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 }
 
 // accountingContext returns a short bounded context for post-attempt pending
-// accounting detached from attempt cancellation, capped by parentCtx's deadline
-// (such as a pre_delete notAfter fence) when one is present and unexpired.
+// accounting detached from attempt cancellation, strictly capped at
+// min(now + defaultAccountingTimeout, parentDeadline). When parentCtx's
+// deadline has already passed, the returned context is immediately expired
+// (deadline == parentDeadline) so accounting never extends past a fence.
 func accountingContext(parentCtx context.Context) (context.Context, context.CancelFunc) {
 	base := context.Background()
 	if parentCtx != nil {
 		base = context.WithoutCancel(parentCtx)
 	}
-	timeout := defaultAccountingTimeout
+	dl := time.Now().Add(defaultAccountingTimeout)
 	if parentCtx != nil {
-		if dl, ok := parentCtx.Deadline(); ok {
-			if rem := time.Until(dl); rem > 0 && rem < timeout {
-				timeout = rem
-			}
+		if parentDL, ok := parentCtx.Deadline(); ok && parentDL.Before(dl) {
+			dl = parentDL
 		}
 	}
-	return context.WithTimeout(base, timeout)
+	return context.WithDeadline(base, dl)
 }
 
 func (e *Engine) harvestTrajectory(

@@ -245,9 +245,10 @@ func Discover(homeDir string, spec HarnessSpec) (*DiscoveryResult, error) {
 }
 
 // DiscoverContext scans homeDir for artifacts matching spec with chunked
-// ReadDir batches, per-directory and per-batch ctx checks, and hard entry and
-// artifact caps (failing closed with ErrDiscoverLimitExceeded). Symlinks at or
-// below a rule root are refused and recorded in DiscoveryResult.Refused.
+// ReadDir batches, per-directory and per-batch ctx checks, and optional
+// non-fatal entry/artifact caps (0 = unlimited by default; sets
+// DiscoveryResult.LimitReached when reached). Symlinks at or below a rule root
+// are refused and recorded in DiscoveryResult.Refused.
 func DiscoverContext(ctx context.Context, homeDir string, spec HarnessSpec) (*DiscoveryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
