@@ -48,14 +48,16 @@ const (
 	MaxChainTraceBytes = 16 * 1024
 )
 
-// ChainStepInput is one authored step passed into the P1 ChainRun adapter.
+// ChainStepInput is one authored step passed into the ChainRun adapter.
 type ChainStepInput struct {
-	ID          string
-	Role        string
-	Dialect     string
-	Expr        string
-	Reason      string
-	Remediation string
+	ID             string
+	Role           string
+	Dialect        string
+	Expr           string
+	SystemOne      json.RawMessage
+	Reason         string
+	Remediation    string
+	VerdictMapping *VerdictMappingInput
 }
 
 // ChainDecidingStep identifies the step that terminated a chain evaluation.
@@ -65,30 +67,59 @@ type ChainDecidingStep struct {
 	Role  string `json:"role"`
 }
 
+// ChainMappingFloor records the configured floor threshold on a consulted
+// verdict_mapping comparison (content-free; no observed value, U5).
+type ChainMappingFloor struct {
+	Metric string  `json:"metric"`
+	Op     string  `json:"op"`
+	Value  float64 `json:"value"`
+}
+
+// ChainMappingComparison records the content-free comparison metadata for the
+// deciding judgment step when a verdict_mapping was consulted (P4+P5 §2.5, U5).
+// The observed metric value is intentionally excluded and never persisted.
+type ChainMappingComparison struct {
+	Question  string             `json:"question"`
+	Metric    string             `json:"metric"`
+	Op        string             `json:"op"`
+	Threshold float64            `json:"threshold"`
+	Floor     *ChainMappingFloor `json:"floor,omitempty"`
+	Met       bool               `json:"met"`
+}
+
 // ChainDecisionStepTrace is one content-free step entry inside the additive
-// message_policy_decisions.chain JSON column (SP1 §1.5).
+// message_policy_decisions.chain JSON column (SP1 §1.5, P4+P5 §2.5).
 type ChainDecisionStepTrace struct {
-	Index      int    `json:"i"`
-	ID         string `json:"id"`
-	Role       string `json:"role"`
-	Dialect    string `json:"dialect"`
-	Class      string `json:"class"`
-	Reason     string `json:"reason,omitempty"`
-	DurationMs int64  `json:"duration_ms"`
+	Index        int                   `json:"i"`
+	ID           string                `json:"id"`
+	Role         string                `json:"role"`
+	Dialect      string                `json:"dialect"`
+	Class        string                `json:"class"`
+	Reason       string                `json:"reason,omitempty"`
+	DurationMs   int64                 `json:"duration_ms"`
+	Handling     string                `json:"handling,omitempty"`
+	GroupID      string                `json:"group_id,omitempty"`
+	EvalID       string                `json:"eval_id,omitempty"`
+	SourceEvalID string                `json:"source_eval_id,omitempty"`
+	CacheHit     bool                  `json:"cache_hit,omitempty"`
+	Evaluation   *EvaluationProjection `json:"evaluation,omitempty"`
 }
 
 // ChainDecisionProvenance is the versioned, content-free JSON document stored
-// in message_policy_decisions.chain (SP1 §1.5). It never contains message body
-// text, prompt text, raw traces, or judgment content, and keeps engine_class
-// strictly separate from consumer_handling and verdict.
+// in message_policy_decisions.chain (SP1 §1.5, P4+P5 §2.5). It never contains
+// message body text, prompt text, raw traces, observed values, or judgment
+// content, and keeps engine_class strictly separate from consumer_handling and
+// verdict.
 type ChainDecisionProvenance struct {
 	Version          int                      `json:"v"`
 	Source           string                   `json:"source"`
+	Digest           string                   `json:"digest,omitempty"`
 	Through          int                      `json:"through"`
 	Deciding         *ChainDecidingStep       `json:"deciding,omitempty"`
 	EngineClass      string                   `json:"engine_class"`
 	ConsumerHandling string                   `json:"consumer_handling"`
 	Verdict          string                   `json:"verdict"`
+	Comparison       *ChainMappingComparison  `json:"comparison,omitempty"`
 	Steps            []ChainDecisionStepTrace `json:"steps"`
 	Unexecuted       []int                    `json:"unexecuted,omitempty"`
 }
@@ -249,35 +280,7 @@ func NewPreRunChainProvenanceWithSource(source, engineClass, reason string) *Cha
 }
 
 func makeChainStepPolicy(steps []ChainStepInput) ruleengine.StepPolicy {
-	return func(out ruleengine.StepOutcome) ruleengine.Control {
-		if out.Index < 0 || out.Index >= len(steps) {
-			return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-		}
-		role := steps[out.Index].Role
-		switch out.Class {
-		case ruleengine.StepClassPass:
-			switch role {
-			case StepRoleGuard:
-				return ruleengine.Control{Stop: false}
-			case StepRoleViolation:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictReject}
-			default:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-			}
-		case ruleengine.StepClassFail:
-			switch role {
-			case StepRoleGuard:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictSkipPolicy}
-			case StepRoleViolation:
-				return ruleengine.Control{Stop: false}
-			default:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-			}
-		default:
-			// Uncertain, failed, budget, canceled: terminal stop.
-			return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-		}
-	}
+	return makeChainStepPolicyWithRecorder(steps, nil)
 }
 
 // prepareCELChainEval normalizes ctx and runs the shared pre-run ctx/budget
@@ -330,6 +333,8 @@ func (e *Evaluator) runCELChain(
 	}
 
 	act := NewChainBaseActivation(facts)
+	rec := newStepPolicyRecorder()
+	digest, _ := ComputeChainDigest(chainStepSpecsFromInputs(steps), rejectReason, rejectRemediation)
 	run, err := e.engine.NewChainRun(
 		ruleengine.ChainDomains{Inline: inlineDom, IO: ioDom},
 		ruleengine.Chain{Elements: elements},
@@ -338,17 +343,19 @@ func (e *Evaluator) runCELChain(
 			MaxElements:   MaxChainSteps,
 			MaxTraceBytes: MaxChainTraceBytes,
 		},
-		makeChainStepPolicy(steps),
+		makeChainStepPolicyWithRecorder(steps, rec),
 		enricher,
 		reserved,
 	)
 	if err != nil {
 		cls := ClassifyError(err)
-		cls.ChainProvenance = NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassFailed), cls.Reason)
+		prov := NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassFailed), cls.Reason)
+		prov.Digest = digest
+		cls.ChainProvenance = prov
 		return cls
 	}
 
-	return driveChainRunWithSource(run, steps, source, rejectReason, rejectRemediation)
+	return driveChainRunWithMeta(run, steps, rec, source, digest, rejectReason, rejectRemediation)
 }
 
 // EvaluateLegacyCELChain evaluates a legacy CEL-only policy (chain == NULL &&
@@ -507,17 +514,34 @@ func driveChainRunWithSource(
 	chainRejectReason string,
 	chainRejectRemediation string,
 ) Classification {
+	digest, _ := ComputeChainDigest(chainStepSpecsFromInputs(steps), chainRejectReason, chainRejectRemediation)
+	return driveChainRunWithMeta(run, steps, nil, source, digest, chainRejectReason, chainRejectRemediation)
+}
+
+func driveChainRunWithMeta(
+	run *ruleengine.ChainRun,
+	steps []ChainStepInput,
+	rec *stepPolicyRecorder,
+	source string,
+	digest string,
+	chainRejectReason string,
+	chainRejectRemediation string,
+) Classification {
 	for {
 		_, pending, done, nextErr := run.Next()
 		if nextErr != nil {
 			cls := ClassifyError(nextErr)
-			cls.ChainProvenance = NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassFailed), cls.Reason)
+			prov := NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassFailed), cls.Reason)
+			prov.Digest = digest
+			cls.ChainProvenance = prov
 			return cls
 		}
 		if pending != nil {
 			// P2 invariant: CEL-only chains never issue a PendingStep.
 			cls := ClassifyError(errors.New("messagepolicy: unexpected pending step on CEL-only chain"))
-			cls.ChainProvenance = NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassFailed), cls.Reason)
+			prov := NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassFailed), cls.Reason)
+			prov.Digest = digest
+			cls.ChainProvenance = prov
 			return cls
 		}
 		if done {
@@ -526,114 +550,7 @@ func driveChainRunWithSource(
 	}
 
 	res, _ := run.Result()
-	return classifyChainResult(res, steps, source, chainRejectReason, chainRejectRemediation)
-}
-
-func classifyChainResult(
-	res ruleengine.ChainResult,
-	steps []ChainStepInput,
-	source string,
-	chainRejectReason string,
-	chainRejectRemediation string,
-) Classification {
-	if source == "" {
-		source = ChainSourceAuthored
-	}
-	stepTraces := make([]ChainDecisionStepTrace, 0, len(res.Steps))
-	for _, s := range res.Steps {
-		var id, role string
-		if s.Index >= 0 && s.Index < len(steps) {
-			id = steps[s.Index].ID
-			role = steps[s.Index].Role
-		}
-		durMs := s.Elapsed.Milliseconds()
-		if durMs < 0 {
-			durMs = 0
-		}
-		stepTraces = append(stepTraces, ChainDecisionStepTrace{
-			Index:      s.Index,
-			ID:         id,
-			Role:       role,
-			Dialect:    s.Dialect,
-			Class:      string(s.Class),
-			Reason:     s.Reason,
-			DurationMs: durMs,
-		})
-	}
-
-	prov := &ChainDecisionProvenance{
-		Version:    ChainVersion,
-		Source:     source,
-		Through:    res.Through,
-		Steps:      stepTraces,
-		Unexecuted: res.Unexecuted,
-	}
-
-	if res.Stopped {
-		dec := res.Deciding
-		var decStep ChainStepInput
-		if dec.Index >= 0 && dec.Index < len(steps) {
-			decStep = steps[dec.Index]
-			prov.Deciding = &ChainDecidingStep{
-				Index: dec.Index,
-				ID:    decStep.ID,
-				Role:  decStep.Role,
-			}
-		}
-		prov.EngineClass = string(dec.Class)
-
-		switch res.Verdict {
-		case ChainVerdictReject:
-			prov.ConsumerHandling = HandlingRejectViolation
-			prov.Verdict = ChainVerdictReject
-			reason := decStep.Reason
-			if strings.TrimSpace(reason) == "" {
-				reason = chainRejectReason
-			}
-			remediation := decStep.Remediation
-			if strings.TrimSpace(remediation) == "" {
-				remediation = chainRejectRemediation
-			}
-			return Classification{
-				Class:               ClassViolation,
-				ChainProvenance:     prov,
-				DecidingReason:      reason,
-				DecidingRemediation: remediation,
-			}
-
-		case ChainVerdictSkipPolicy:
-			prov.ConsumerHandling = HandlingSkipPolicy
-			prov.Verdict = ChainVerdictSkipPolicy
-			return Classification{
-				Class:           ClassPass,
-				ChainProvenance: prov,
-			}
-
-		default:
-			cls := mapEngineStepError(dec)
-			if cls.Class == ClassUncertain {
-				prov.ConsumerHandling = HandlingOutcomeUncert + cls.Reason
-			} else {
-				prov.ConsumerHandling = HandlingOutcomeFailed + cls.Reason
-			}
-			prov.Verdict = ChainVerdictError
-			cls.ChainProvenance = prov
-			return cls
-		}
-	}
-
-	// Reached end of chain without stopping: allow (this policy only).
-	if len(res.Steps) > 0 {
-		prov.EngineClass = string(res.Steps[len(res.Steps)-1].Class)
-	} else {
-		prov.EngineClass = string(ruleengine.StepClassPass)
-	}
-	prov.ConsumerHandling = HandlingContinue
-	prov.Verdict = ChainVerdictAllow
-	return Classification{
-		Class:           ClassPass,
-		ChainProvenance: prov,
-	}
+	return classifyChainResultWithMeta(res, steps, rec, nil, "", 0, source, digest, chainRejectReason, chainRejectRemediation)
 }
 
 func mapEngineStepError(dec ruleengine.StepOutcome) Classification {

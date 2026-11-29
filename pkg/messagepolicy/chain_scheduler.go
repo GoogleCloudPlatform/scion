@@ -1,0 +1,499 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package messagepolicy
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone/provider"
+)
+
+type canonicalAdmittedInputPayload struct {
+	AllowlistRef  string                `json:"allowlist_ref"`
+	ChoiceSets    []groupKeyStringSlice `json:"choice_sets,omitempty"`
+	Consumer      string                `json:"consumer"`
+	Dialect       string                `json:"dialect"`
+	InputFields   []provider.InputField `json:"input_fields,omitempty"`
+	MaxEvalTimeNs int64                 `json:"max_eval_time_ns"`
+	Params        []groupKeyStringPair  `json:"params,omitempty"`
+	ProjectID     string                `json:"project_id"`
+}
+
+// AdmittedInputKey computes the canonical SHA-256 identity key for
+// ruleengine.Input.AdmittedInputKey on chain-native policies with judgment
+// steps (SEC-S1-M1, P4+P5 §2.1).
+//
+// It covers consumer, dialect, projectID, AllowlistRef, MaxEvalTimeNs, and the
+// full System One input (Fields, ChoiceSets, Params), while intentionally
+// excluding RuleID, Revision, and ElementIndex so distinct policies in the same
+// project with identical input coalesce in EvaluateGroup without hitting
+// incompatible_group, and distinct projects never group together.
+func AdmittedInputKey(req systemone.Request, cfg GroupKeyConfig) string {
+	consumer := strings.TrimSpace(cfg.Consumer)
+	if consumer == "" {
+		consumer = ConsumerName
+	}
+	dialect := strings.TrimSpace(cfg.Dialect)
+	if dialect == "" {
+		dialect = systemone.DialectName
+	}
+	projectID := strings.TrimSpace(req.ProjectID)
+	allowlistRef := strings.TrimSpace(cfg.AllowlistRef)
+	if allowlistRef == "" {
+		allowlistRef = projectID
+	}
+
+	fields := make([]provider.InputField, len(req.Input.Fields))
+	copy(fields, req.Input.Fields)
+	sort.Slice(fields, func(i, j int) bool {
+		if fields[i].Name != fields[j].Name {
+			return fields[i].Name < fields[j].Name
+		}
+		if fields[i].Kind != fields[j].Kind {
+			return fields[i].Kind < fields[j].Kind
+		}
+		if fields[i].Trust != fields[j].Trust {
+			return fields[i].Trust < fields[j].Trust
+		}
+		return fields[i].Value < fields[j].Value
+	})
+
+	var choiceSets []groupKeyStringSlice
+	if len(req.Input.ChoiceSets) > 0 {
+		keys := make([]string, 0, len(req.Input.ChoiceSets))
+		for k := range req.Input.ChoiceSets {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		choiceSets = make([]groupKeyStringSlice, 0, len(keys))
+		for _, k := range keys {
+			choiceSets = append(choiceSets, groupKeyStringSlice{
+				Key:    k,
+				Values: req.Input.ChoiceSets[k],
+			})
+		}
+	}
+
+	var params []groupKeyStringPair
+	if len(req.Input.Params) > 0 {
+		keys := make([]string, 0, len(req.Input.Params))
+		for k := range req.Input.Params {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		params = make([]groupKeyStringPair, 0, len(keys))
+		for _, k := range keys {
+			params = append(params, groupKeyStringPair{
+				Key:   k,
+				Value: req.Input.Params[k],
+			})
+		}
+	}
+
+	payload := canonicalAdmittedInputPayload{
+		AllowlistRef:  allowlistRef,
+		ChoiceSets:    choiceSets,
+		Consumer:      consumer,
+		Dialect:       dialect,
+		InputFields:   fields,
+		MaxEvalTimeNs: int64(cfg.MaxEvalTime),
+		Params:        params,
+		ProjectID:     projectID,
+	}
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(payload); err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
+	return "s1input:v1:" + hex.EncodeToString(sum[:])
+}
+
+// ChainPartitionPolicy describes one admitted chain-native policy submitted to
+// the Phase A round scheduler for a single partition (origin, independent-copy,
+// or one dependent copy unit).
+type ChainPartitionPolicy struct {
+	Index             int
+	PolicyID          string
+	PolicyName        string
+	Revision          int64
+	Steps             []ChainStepInput
+	RejectReason      string
+	RejectRemediation string
+	Digest            string // precomputed chain_digest; computed if empty
+}
+
+// ChainPartitionResult holds the Classification and elapsed duration produced
+// by RunChainPartition for one ChainPartitionPolicy.
+type ChainPartitionResult struct {
+	Index          int
+	Classification Classification
+	Elapsed        time.Duration
+}
+
+// RunChainPartition executes a batch of admitted chain-native policies on a
+// single partition using the P4+P5 round scheduler (SP2 §2.1, P4+P5 §§1.3, 2.1):
+//
+//   - Reached-only: CEL steps run inline in Source form via Next(); unreached
+//     judgment steps never yield a PendingStep and never cause provider I/O.
+//   - Per-round grouping: PendingSteps collected in one round are partitioned
+//     by GroupKey (empty GroupKey -> singleton). Distinct groups run concurrently.
+//     Singletons use EvaluatePending; multi-member groups use EvaluateGroup with
+//     deterministic leader selection (PolicyName ASC, PolicyID ASC, Index ASC).
+//   - Strict state discipline: Next/Resume is never called while a run's step
+//     is Dispatched; Resume is called only after all groups in the round finish.
+//   - A later round with an equal GroupKey is a new execution, never a join.
+//
+// soCtx must carry systemone.WithProjectID(soCtx, projectID).
+func (e *Evaluator) RunChainPartition(
+	soCtx context.Context,
+	policies []ChainPartitionPolicy,
+	projectID string,
+	facts Facts,
+	celTracker *ruleengine.BudgetTracker,
+	soBudget time.Duration,
+) []ChainPartitionResult {
+	if len(policies) == 0 {
+		return nil
+	}
+	if soCtx == nil {
+		soCtx = context.Background()
+	}
+	if projectID != "" && systemone.ProjectIDFromContext(soCtx) == "" {
+		soCtx = systemone.WithProjectID(soCtx, projectID)
+	}
+
+	results := make([]ChainPartitionResult, len(policies))
+	baseReq := systemone.Request{
+		Input:     BuildSystemOneInput(facts),
+		ProjectID: projectID,
+	}
+	keyCfg := GroupKeyConfig{
+		Consumer:     ConsumerName,
+		Dialect:      systemone.DialectName,
+		AllowlistRef: projectID,
+		MaxEvalTime:  soBudget,
+	}
+	admittedKey := AdmittedInputKey(baseReq, keyCfg)
+	baseAct := NewChainBaseActivation(facts).Map()
+
+	type activeRun struct {
+		pos       int
+		pol       ChainPartitionPolicy
+		digest    string
+		run       *ruleengine.ChainRun
+		recorder  *stepPolicyRecorder
+		groupProv map[int]stepGroupProvenance
+		start     time.Time
+		done      bool
+		errCls    *Classification
+	}
+
+	runs := make([]*activeRun, 0, len(policies))
+
+	for i, pol := range policies {
+		start := time.Now()
+		digest := pol.Digest
+		if digest == "" {
+			digest, _ = ComputeChainDigest(chainStepSpecsFromInputs(pol.Steps), pol.RejectReason, pol.RejectRemediation)
+		}
+
+		if err := soCtx.Err(); err != nil {
+			cls := ClassifyError(&ruleengine.FailedError{Reason: celengine.ReasonCanceled, Cause: err})
+			prov := NewPreRunChainProvenance(string(ruleengine.StepClassCanceled), cls.Reason)
+			prov.Digest = digest
+			cls.ChainProvenance = prov
+			results[i] = ChainPartitionResult{Index: pol.Index, Classification: cls, Elapsed: time.Since(start)}
+			continue
+		}
+		if !IsChainSupported(pol.Steps) {
+			prov := NewPreRunChainProvenance("", ReasonChainUnsupported)
+			prov.Digest = digest
+			results[i] = ChainPartitionResult{
+				Index: pol.Index,
+				Classification: Classification{
+					Class:           ClassFailed,
+					Reason:          ReasonChainUnsupported,
+					ChainProvenance: prov,
+				},
+				Elapsed: time.Since(start),
+			}
+			continue
+		}
+
+		// Build chain elements: CEL in Source form (lazy at reach), judgment
+		// eagerly compiled with GroupKey (P4+P5 §2.1).
+		elems := make([]ruleengine.ChainElement, len(pol.Steps))
+		scope := ScopeForPolicy(pol.PolicyID, pol.Revision)
+		envRef := ChainStepEnvironmentRef()
+		var compileErrCls *Classification
+		for si, st := range pol.Steps {
+			switch st.Role {
+			case StepRoleGuard, StepRoleViolation:
+				elems[si] = ruleengine.ChainElement{
+					Index:   si,
+					Dialect: ruleengine.DialectCEL,
+					Kind:    ruleengine.KindFilter,
+					Source: &ruleengine.ChainElementSource{
+						Expr:       st.Expr,
+						Scope:      scope,
+						Kind:       ruleengine.KindFilter,
+						EnvRef:     envRef,
+						EnvVersion: ChainEnvironmentVersion,
+					},
+					Role: st.Role,
+				}
+			case StepRoleJudgment:
+				compiled, cErr := e.CompileChainJudgment(soCtx, string(st.SystemOne))
+				if cErr != nil {
+					cls := e.classifyChainCompileErr(cErr, digest)
+					compileErrCls = &cls
+					break
+				}
+				specCompiled, _ := systemone.CompiledSpec(compiled)
+				gKey := GroupKey(specCompiled, baseReq, keyCfg)
+				elems[si] = ruleengine.ChainElement{
+					Index:    si,
+					Dialect:  systemone.DialectName,
+					Kind:     ruleengine.KindJudgment,
+					Compiled: compiled,
+					Role:     st.Role,
+					GroupKey: gKey,
+				}
+			}
+			if compileErrCls != nil {
+				break
+			}
+		}
+		if compileErrCls != nil {
+			results[i] = ChainPartitionResult{Index: pol.Index, Classification: *compileErrCls, Elapsed: time.Since(start)}
+			continue
+		}
+
+		rec := newStepPolicyRecorder()
+		polReq := baseReq
+		polReq.RuleID = pol.PolicyID
+		polReq.Revision = pol.Revision
+
+		run, runErr := e.engine.NewChainRun(
+			ruleengine.ChainDomains{
+				Inline: ruleengine.Domain{
+					Ctx:    soCtx,
+					Budget: ruleengine.Budget{Tracker: celTracker},
+				},
+				IO: ruleengine.Domain{
+					Ctx:    soCtx,
+					Budget: ruleengine.Budget{MaxEvalTime: soBudget},
+				},
+			},
+			ruleengine.Chain{Elements: elems},
+			ruleengine.Input{
+				Activation:       baseAct,
+				Payload:          polReq,
+				AdmittedInputKey: admittedKey,
+			},
+			ruleengine.ChainLimits{
+				MaxElements:   MaxChainSteps,
+				MaxTraceBytes: MaxChainTraceBytes,
+			},
+			makeChainStepPolicyWithRecorder(pol.Steps, rec),
+			chainEnricher{steps: pol.Steps},
+			nil,
+		)
+		if runErr != nil {
+			cls := ClassifyError(runErr)
+			prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
+			prov.Digest = digest
+			cls.ChainProvenance = prov
+			results[i] = ChainPartitionResult{Index: pol.Index, Classification: cls, Elapsed: time.Since(start)}
+			continue
+		}
+
+		runs = append(runs, &activeRun{
+			pos:       i,
+			pol:       pol,
+			digest:    digest,
+			run:       run,
+			recorder:  rec,
+			groupProv: make(map[int]stepGroupProvenance),
+			start:     start,
+		})
+	}
+
+	// Round loop (P4+P5 §1.3).
+	type pendingEntry struct {
+		ar      *activeRun
+		pending *ruleengine.PendingStep
+	}
+
+	for {
+		var roundPending []pendingEntry
+		for _, ar := range runs {
+			if ar.done {
+				continue
+			}
+			for {
+				_, pend, done, nextErr := ar.run.Next()
+				if nextErr != nil {
+					cls := ClassifyError(nextErr)
+					prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
+					prov.Digest = ar.digest
+					cls.ChainProvenance = prov
+					ar.errCls = &cls
+					ar.done = true
+					break
+				}
+				if pend != nil {
+					roundPending = append(roundPending, pendingEntry{ar: ar, pending: pend})
+					break
+				}
+				if done {
+					ar.done = true
+					break
+				}
+			}
+		}
+
+		if len(roundPending) == 0 {
+			break
+		}
+
+		// Partition roundPending by GroupKey (empty GroupKey -> singleton).
+		var groups [][]pendingEntry
+		groupIdxByKey := make(map[string]int)
+		for _, pe := range roundPending {
+			gk := pe.pending.GroupKey()
+			if gk == "" {
+				groups = append(groups, []pendingEntry{pe})
+				continue
+			}
+			if gi, ok := groupIdxByKey[gk]; ok {
+				groups[gi] = append(groups[gi], pe)
+			} else {
+				groupIdxByKey[gk] = len(groups)
+				groups = append(groups, []pendingEntry{pe})
+			}
+		}
+
+		// Execute distinct groups concurrently.
+		var wg sync.WaitGroup
+		for _, grp := range groups {
+			grp := grp
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if len(grp) == 1 {
+					_ = e.engine.EvaluatePending(grp[0].pending)
+					return
+				}
+				// Sort deterministically by candidateLess order: PolicyName, PolicyID, Index.
+				sort.Slice(grp, func(a, b int) bool {
+					pa, pb := grp[a].ar.pol, grp[b].ar.pol
+					if pa.PolicyName != pb.PolicyName {
+						return pa.PolicyName < pb.PolicyName
+					}
+					if pa.PolicyID != pb.PolicyID {
+						return pa.PolicyID < pb.PolicyID
+					}
+					return pa.Index < pb.Index
+				})
+				leader := grp[0].pending
+				others := make([]*ruleengine.PendingStep, len(grp)-1)
+				for k := 1; k < len(grp); k++ {
+					others[k-1] = grp[k].pending
+				}
+				_, _ = e.engine.EvaluateGroup(leader, others)
+			}()
+		}
+		wg.Wait()
+
+		// Record secondary group provenance for non-leader members before Resume.
+		for _, grp := range groups {
+			if len(grp) <= 1 {
+				continue
+			}
+			// Leader is grp[0] (sorted in-place above).
+			for k := 1; k < len(grp); k++ {
+				grp[k].ar.groupProv[grp[k].pending.Index()] = stepGroupProvenance{
+					isSecondary: true,
+				}
+			}
+		}
+
+		// Resume every run that had a pending step in this round.
+		for _, pe := range roundPending {
+			ctrl, resumeErr := pe.ar.run.Resume()
+			if resumeErr != nil {
+				cls := ClassifyError(errors.Join(errors.New("messagepolicy: chain scheduler resume error"), resumeErr))
+				prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
+				prov.Digest = pe.ar.digest
+				cls.ChainProvenance = prov
+				pe.ar.errCls = &cls
+				pe.ar.done = true
+				continue
+			}
+			if ctrl.Stop {
+				pe.ar.done = true
+			}
+		}
+	}
+
+	// Finalize classifications for every run.
+	for _, ar := range runs {
+		elapsed := time.Since(ar.start)
+		if ar.errCls != nil {
+			results[ar.pos] = ChainPartitionResult{
+				Index:          ar.pol.Index,
+				Classification: *ar.errCls,
+				Elapsed:        elapsed,
+			}
+			continue
+		}
+		res, _ := ar.run.Result()
+		cls := classifyChainResultWithMeta(
+			res,
+			ar.pol.Steps,
+			ar.recorder,
+			ar.groupProv,
+			ar.pol.PolicyID,
+			ar.pol.Revision,
+			ChainSourceAuthored,
+			ar.digest,
+			ar.pol.RejectReason,
+			ar.pol.RejectRemediation,
+		)
+		results[ar.pos] = ChainPartitionResult{
+			Index:          ar.pol.Index,
+			Classification: cls,
+			Elapsed:        elapsed,
+		}
+	}
+
+	return results
+}

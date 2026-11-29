@@ -142,3 +142,108 @@ func (e *Evaluator) isRecipientIndependent(
 
 	return true, nil
 }
+
+// IsChainRecipientIndependent reports whether a chain-native policy's steps are
+// proven independent of recipient-varying facts across copy units without using
+// the runtime compile cache.
+func (e *Evaluator) IsChainRecipientIndependent(ctx context.Context, steps []ChainStepInput) (bool, error) {
+	return e.isChainRecipientIndependent(ctx, "", 0, false, steps)
+}
+
+// IsChainRecipientIndependentCached reports whether a chain-native policy's
+// steps are proven independent of recipient-varying facts across copy units
+// (SP2 §2.2, P4+P5 §1.3). Every CEL step must pass the CEL independence check
+// (compiled KindFilter in the chain v2 env, cache-scoped by policyID@revision),
+// and every judgment step must pass SystemOneRuleReferencesAnyInput(spec,
+// VaryingCopySystemOneInputs...) == false.
+//
+// Conservative: empty steps, unknown role/dialect, or any compile/AST error
+// returns (false, err).
+func (e *Evaluator) IsChainRecipientIndependentCached(
+	ctx context.Context,
+	policyID string,
+	revision int64,
+	steps []ChainStepInput,
+) (bool, error) {
+	return e.isChainRecipientIndependent(ctx, policyID, revision, true, steps)
+}
+
+func (e *Evaluator) isChainRecipientIndependent(
+	ctx context.Context,
+	policyID string,
+	revision int64,
+	useCache bool,
+	steps []ChainStepInput,
+) (bool, error) {
+	if e == nil || e.engine == nil {
+		return false, errors.New("messagepolicy: nil evaluator")
+	}
+	if len(steps) == 0 {
+		return false, errors.New("messagepolicy: empty chain steps")
+	}
+	envRef := ChainStepEnvironmentRef()
+	for _, st := range steps {
+		switch st.Role {
+		case StepRoleGuard, StepRoleViolation:
+			if st.Dialect != StepDialectCEL || strings.TrimSpace(st.Expr) == "" {
+				return false, errors.New("messagepolicy: invalid CEL chain step for independence check")
+			}
+			var (
+				compiled ruleengine.Compiled
+				err      error
+			)
+			if useCache && policyID != "" {
+				compiled, err = e.engine.CachedCompile(
+					ctx,
+					ruleengine.DialectCEL,
+					ScopeForPolicy(policyID, revision),
+					st.Expr,
+					ruleengine.KindFilter,
+					envRef,
+				)
+			} else {
+				compiled, err = e.engine.Compile(
+					ctx,
+					ruleengine.DialectCEL,
+					st.Expr,
+					ruleengine.KindFilter,
+					envRef,
+				)
+			}
+			if err != nil {
+				return false, err
+			}
+			prog, ok := compiled.Rep().(celengine.Program)
+			if !ok || prog.IsZero() {
+				return false, errors.New("messagepolicy: invalid compiled CEL program")
+			}
+			refsVarying, err := prog.ReferencesIdent(VaryingCopyCELIdents...)
+			if err != nil {
+				return false, err
+			}
+			if refsVarying {
+				return false, nil
+			}
+
+		case StepRoleJudgment:
+			if st.Dialect != StepDialectSystemOne {
+				return false, errors.New("messagepolicy: invalid judgment chain step for independence check")
+			}
+			raw := strings.TrimSpace(string(st.SystemOne))
+			if raw == "" || raw == "null" {
+				return false, errors.New("messagepolicy: empty system_one on judgment step")
+			}
+			s1Refs, s1Err := SystemOneRuleReferencesAnyInput(raw, VaryingCopySystemOneInputs...)
+			if s1Err != nil {
+				return false, s1Err
+			}
+			if s1Refs {
+				return false, nil
+			}
+
+		default:
+			return false, errors.New("messagepolicy: unknown chain step role")
+		}
+	}
+	return true, nil
+}
