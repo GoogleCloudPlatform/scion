@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,15 +123,33 @@ func TestSelfDelivery_AgentDM_SkipsEnforceShadowAndProvider(t *testing.T) {
 	assert.Equal(t, int64(0), mpgSumInt64Metric(t, rm, "scion.message_policy.evaluations"))
 	assert.Equal(t, int64(2), mpgSumInt64Metric(t, rm, "scion.message_policy.self_delivery_exemptions"))
 
-	// 3. Standing check is preserved for self-DM: a held agent cannot message itself.
-	require.NoError(t, f.s.CreateAgentHold(ctx, &store.AgentHold{
-		ID:          api.NewUUID(),
-		AgentID:     f.sender.ID,
-		ProjectID:   f.project.ID,
-		Reason:      "test-standing-hold",
-		CreatedByID: f.alice.ID,
-		CreatedAt:   time.Now().UTC(),
-	}))
+	// 3. Rate limit check is preserved for self-DM.
+	f.srv.chatSendLimiter = newChatSendLimiterWithRates(map[chatSenderClass]float64{
+		chatSenderAgent: 1,
+	})
+	require.True(t, f.srv.chatSendLimiter.Allow(f.sender.ID, chatSenderAgent).Allowed)
+	sliceBResetDispatcher(f.dispatcher)
+	rrRateLimited := sliceBSendE3b(t, f, f.sender, f.sender, map[string]any{
+		"message": "self note while rate limited",
+	})
+	require.Equal(t, http.StatusTooManyRequests, rrRateLimited.Code, rrRateLimited.Body.String())
+	assert.Empty(t, f.dispatcher.getCalls())
+	assert.Equal(t, int64(2), f.srv.messagePolicySelfExemptions.Load(), "rate-limited self-DM must not increment self-exemption counter")
+	f.srv.chatSendLimiter = newChatSendLimiter()
+
+	// 4. Standing check is preserved for self-DM: a held agent cannot message itself.
+	_, err = f.s.CreateAgentHolds(ctx, []*store.AgentHold{{
+		AgentID:           f.sender.ID,
+		ProjectID:         f.project.ID,
+		Cause:             store.AgentHoldCauseOwnerAccessEnded,
+		RootPrincipalType: store.AgentHoldRootUser,
+		RootPrincipalID:   f.alice.ID,
+		Trigger:           store.MembershipLossTriggerMemberRemove,
+		ActorKind:         "system",
+		ActorID:           "hub",
+		CorrelationID:     "test-self-standing",
+	}})
+	require.NoError(t, err)
 	sliceBResetDispatcher(f.dispatcher)
 	rrHeld := sliceBSendE3b(t, f, f.sender, f.sender, map[string]any{
 		"message": "self note while held",
