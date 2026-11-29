@@ -27,11 +27,18 @@ interface GitHubAppPolicyResponse {
   extra_repos_policy?: string;
 }
 
-function normalizePolicy(value?: string): GitHubExtraReposPolicy {
-  if (value === 'hub_admin' || value === 'off') {
-    return value;
+function parsePolicy(value?: string): {
+  policy: GitHubExtraReposPolicy;
+  invalidValue: string | null;
+} {
+  const trimmed = value?.trim() ?? '';
+  if (trimmed === '' || trimmed === 'project_admin') {
+    return { policy: 'project_admin', invalidValue: null };
   }
-  return 'project_admin';
+  if (trimmed === 'hub_admin' || trimmed === 'off') {
+    return { policy: trimmed, invalidValue: null };
+  }
+  return { policy: 'off', invalidValue: trimmed };
 }
 
 @customElement('scion-admin-github-extra-repos-policy')
@@ -46,6 +53,7 @@ export class ScionAdminGitHubExtraReposPolicy extends LitElement {
   @state() private saving = false;
   @state() private policy: GitHubExtraReposPolicy = 'project_admin';
   @state() private savedPolicy: GitHubExtraReposPolicy = 'project_admin';
+  @state() private invalidPolicyValue: string | null = null;
   @state() private error: string | null = null;
   @state() private success: string | null = null;
 
@@ -197,9 +205,10 @@ export class ScionAdminGitHubExtraReposPolicy extends LitElement {
         return;
       }
       const data = (await res.json()) as GitHubAppPolicyResponse;
-      const normalized = normalizePolicy(data.extra_repos_policy);
-      this.policy = normalized;
-      this.savedPolicy = normalized;
+      const parsed = parsePolicy(data.extra_repos_policy);
+      this.policy = parsed.policy;
+      this.savedPolicy = parsed.policy;
+      this.invalidPolicyValue = parsed.invalidValue;
       this.loaded = true;
     } catch {
       this.error = 'Failed to load extra repositories policy';
@@ -210,7 +219,7 @@ export class ScionAdminGitHubExtraReposPolicy extends LitElement {
 
   private handlePolicyChange(e: Event): void {
     const target = e.target as HTMLInputElement & { value?: string };
-    this.policy = normalizePolicy(target.value);
+    this.policy = parsePolicy(target.value).policy;
     this.success = null;
     this.error = null;
   }
@@ -233,9 +242,10 @@ export class ScionAdminGitHubExtraReposPolicy extends LitElement {
         return;
       }
       const data = (await res.json()) as GitHubAppPolicyResponse;
-      const normalized = normalizePolicy(data.extra_repos_policy ?? this.policy);
-      this.policy = normalized;
-      this.savedPolicy = normalized;
+      const parsed = parsePolicy(data.extra_repos_policy ?? this.policy);
+      this.policy = parsed.policy;
+      this.savedPolicy = parsed.policy;
+      this.invalidPolicyValue = parsed.invalidValue;
       this.success = 'Extra repositories policy saved.';
     } catch {
       this.error = 'Failed to save extra repositories policy';
@@ -249,7 +259,7 @@ export class ScionAdminGitHubExtraReposPolicy extends LitElement {
       return nothing;
     }
 
-    const isDirty = this.policy !== this.savedPolicy;
+    const isDirty = this.policy !== this.savedPolicy || this.invalidPolicyValue !== null;
 
     return html`
       <div class="section">
@@ -263,6 +273,12 @@ export class ScionAdminGitHubExtraReposPolicy extends LitElement {
           minting hub-wide.
         </p>
 
+        ${this.invalidPolicyValue
+          ? html`<div class="status-message error" data-testid="invalid-policy-warning">
+              Unrecognized policy value "${this.invalidPolicyValue}" is configured; extra read-only
+              repositories are currently disabled (fail-closed). Save a valid policy to replace it.
+            </div>`
+          : nothing}
         ${this.error ? html`<div class="status-message error">${this.error}</div>` : nothing}
         ${this.success ? html`<div class="status-message success">${this.success}</div>` : nothing}
         ${this.loading

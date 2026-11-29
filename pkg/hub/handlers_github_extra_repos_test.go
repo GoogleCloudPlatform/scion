@@ -415,13 +415,28 @@ func TestGitHubExtraRepos_AuthzMatrixAndExperimentGate(t *testing.T) {
 	require.NoError(t, primaryErr)
 	assert.NotEmpty(t, primaryTok)
 
-	// 5. Unknown/unrecognised policy values set directly on config must fail
-	// closed on MintGitHubAppExtraReadToken (defence in depth).
+	// 5. Unknown/unrecognised policy values set directly on config (reachable
+	// in file-mode settings) must fail closed on PUT, DELETE, and mint.
 	mintsBefore := f.fakeGH.mintCount()
 	for _, badPolicy := range []string{"OFF", "unknown_policy", "all"} {
 		f.srv.mu.Lock()
 		f.srv.config.GitHubAppConfig.ExtraReposPolicy = badPolicy
 		f.srv.mu.Unlock()
+
+		putRec := doRequestAsUser(t, f.srv, f.projectAdmin, http.MethodPut, path, map[string]any{
+			"repos":            []string{"acme/lib-a"},
+			"expected_version": info.Version,
+		})
+		assert.Equal(t, http.StatusForbidden, putRec.Code, "PUT with unrecognised policy %q must fail closed", badPolicy)
+		assert.Contains(t, putRec.Body.String(), ErrCodeExtraReposDisabled)
+
+		delRec := doRequestAsUser(t, f.srv, f.projectAdmin, http.MethodDelete, path, nil)
+		assert.Equal(t, http.StatusForbidden, delRec.Code, "DELETE with unrecognised policy %q must fail closed", badPolicy)
+		assert.Contains(t, delRec.Body.String(), ErrCodeExtraReposDisabled)
+
+		stillStored, getErr := f.st.GetProject(ctx, f.project.ID)
+		require.NoError(t, getErr)
+		assert.Len(t, stillStored.GitHubExtraRepos, 2, "unrecognised policy %q must leave stored list unchanged", badPolicy)
 
 		_, _, _, err := f.srv.MintGitHubAppExtraReadToken(ctx, reloaded)
 		assert.ErrorIs(t, err, ErrExtraReposDisabled, "unrecognised policy %q must fail closed", badPolicy)
@@ -553,6 +568,21 @@ func TestGitHubExtraRepos_MintReadOnlyScopedCachingAndNoStatusMutation(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, tok1, tok2)
 	assert.Equal(t, 1, f.fakeGH.mintCount())
+
+	// Shrinking the installation's repo list directly in the store (without
+	// calling githubTokenCache.invalidateProject) must still miss the cache
+	// because the effective repo list is part of the cache key.
+	inst, err := f.st.GetGitHubInstallation(ctx, f.instID)
+	require.NoError(t, err)
+	inst.Repositories = []string{"acme/primary", "acme/lib-a"}
+	require.NoError(t, f.st.UpdateGitHubInstallation(ctx, inst))
+
+	tok3, _, repos3, err := f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	require.NoError(t, err)
+	assert.Equal(t, 2, f.fakeGH.mintCount(), "shrinking effective repo list must bypass previous cache entry")
+	assert.NotEqual(t, tok1, tok3)
+	assert.Equal(t, []string{"acme/lib-a"}, repos3)
+	assert.Equal(t, []string{"lib-a"}, f.fakeGH.lastMint().Repos)
 
 	// Mint failure does NOT change project.GitHubAppStatus.
 	initialStatus := &store.GitHubAppProjectStatus{

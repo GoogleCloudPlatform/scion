@@ -994,4 +994,39 @@ describe('scion-admin-github-extra-repos-policy', () => {
       expect(shadowText(element!)).toContain('Extra repositories policy saved.');
     });
   });
+
+  it('displays unknown policy values as disabled (fail-closed) rather than project_admin', async () => {
+    setFeatureFlag('hub.github_extra_repos', true);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        if (path.includes('/api/v1/github-app')) {
+          return jsonResponse({ extra_repos_policy: 'OFF' });
+        }
+        return jsonResponse({});
+      })
+    );
+
+    element = document.createElement(
+      'scion-admin-github-extra-repos-policy'
+    ) as ScionAdminGitHubExtraReposPolicy;
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(element!.hidden).toBe(false);
+      expect(query(element!, 'sl-radio-group')).not.toBeNull();
+    });
+
+    const group = query(element, 'sl-radio-group') as HTMLElement & { value: string };
+    expect(group.value).toBe('off');
+    expect(shadowText(element)).toContain('Unrecognized policy value "OFF"');
+
+    const saveBtn = query(
+      element,
+      'sl-button[data-action="save-extra-repos-policy"]'
+    ) as HTMLElement;
+    expect(saveBtn.hasAttribute('disabled')).toBe(false);
+  });
 });

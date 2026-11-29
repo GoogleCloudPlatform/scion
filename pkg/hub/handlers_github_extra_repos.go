@@ -210,8 +210,16 @@ func installationRepoSet(inst *store.GitHubInstallation) map[string]bool {
 
 // buildProjectGitHubExtraReposInfo computes the read-model extra_repos block.
 func (s *Server) buildProjectGitHubExtraReposInfo(ctx context.Context, project *store.Project) ProjectGitHubExtraReposInfo {
+	if project == nil {
+		return ProjectGitHubExtraReposInfo{
+			Policy:  s.githubExtraReposPolicy(),
+			Max:     maxGitHubExtraRepos,
+			Version: store.HashGitHubExtraRepos(nil),
+			Repos:   []ProjectGitHubExtraRepoEntry{},
+		}
+	}
 	var inst *store.GitHubInstallation
-	if project != nil && project.GitHubInstallationID != nil {
+	if project.GitHubInstallationID != nil {
 		if loaded, err := s.store.GetGitHubInstallation(ctx, *project.GitHubInstallationID); err == nil {
 			inst = loaded
 		}
