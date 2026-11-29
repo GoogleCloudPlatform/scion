@@ -245,16 +245,22 @@ func TestMessagePolicyChainsP1_AuthoringFlagOffAndValidatorMatrix(t *testing.T) 
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
 
-	// 4. POST /test on chain policy returns 400 not_yet_supported (never evaluates sentinel).
+	// 4. POST /test on chain policy succeeds in P3 with per-step results (never evaluates sentinel).
 	rr = f.ownerReq(t, http.MethodPost, base+"/"+created.ID+"/test", TestMessagePolicyRequest{
 		Surface: store.MessagePolicySurfaceAgentToUser,
 		Body:    "clean",
 	})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var testResp TestMessagePolicyResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &testResp))
+	assert.Equal(t, store.MessagePolicyClassPass, testResp.Class)
+	assert.Equal(t, messagepolicy.ChainVerdictAllow, testResp.Verdict)
+	require.NotNil(t, testResp.Through)
+	assert.Equal(t, 2, *testResp.Through)
+	assert.Len(t, testResp.Steps, 2)
 
 	// 5. Legacy policy GET returns read-time legacy_mapped projection when flag ON,
-	// omits it when flag OFF (Review O2), and PATCH conversion is 400 in P1.
+	// omits it when flag OFF (Review O2), and PATCH conversion succeeds in P3.
 	legacyReq := CreateMessagePolicyRequest{
 		Name:          "legacy-cel",
 		Mode:          store.MessagePolicyModeEnforce,
@@ -270,10 +276,21 @@ func TestMessagePolicyChainsP1_AuthoringFlagOffAndValidatorMatrix(t *testing.T) 
 	require.Len(t, legacyResp.Steps, 1)
 	assert.Equal(t, "violation", legacyResp.Steps[0].ID)
 
+	// Convert a separate legacy policy via PATCH (keeping legacyResp legacy for step 6 flag-off checks).
+	convertTargetReq := legacyReq
+	convertTargetReq.Name = "legacy-cel-convert"
+	rr = f.ownerReq(t, http.MethodPost, base, convertTargetReq)
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	var convertTarget MessagePolicyResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &convertTarget))
+
 	convertSteps := validCreate.Steps
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyResp.ID, PatchMessagePolicyRequest{Steps: &convertSteps})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+	rr = f.ownerReq(t, http.MethodPatch, base+"/"+convertTarget.ID, PatchMessagePolicyRequest{Steps: &convertSteps})
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var convertedResp MessagePolicyResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &convertedResp))
+	assert.Equal(t, store.MessagePolicyChainSourceAuthored, convertedResp.ChainSource)
+	assert.Equal(t, int64(2), convertedResp.Revision)
 
 	// 6. Flag OFF again:
 	// - legacy GET and LIST omit steps and chain_source (Review O2);
