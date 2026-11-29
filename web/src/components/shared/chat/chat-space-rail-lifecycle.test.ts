@@ -461,4 +461,103 @@ describe('scion-chat-space-rail conversation lifecycle', () => {
       expect(el.archivedError).toBe(true);
     });
   });
+
+  it('keeps Archived thread list fresh when archiving while disclosure is collapsed (menu and SSE)', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const secondThread: ChatSpaceThread = {
+      id: 'topic-2',
+      name: 'release',
+      isGeneral: false,
+      pinned: false,
+      conversationId: 'conv-topic-2',
+      hasUnread: false,
+      hasUnreadMention: false,
+    };
+    const thirdThread: ChatSpaceThread = {
+      id: 'topic-3',
+      name: 'ops',
+      isGeneral: false,
+      pinned: false,
+      conversationId: 'conv-topic-3',
+      hasUnread: false,
+      hasUnreadMention: false,
+    };
+    const el = await mountRail({
+      filter: 'all',
+      threads: [THREAD_ACTIVE, secondThread, thirdThread],
+    });
+
+    // 1. Expand Archived (initial load returns empty, marks space loaded)
+    let archivedThreadsServer: ChatSpaceThread[] = [];
+    apiFetchMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/chat/dms?archived=only') {
+        return Promise.resolve(new Response(JSON.stringify({ dms: [] }), { status: 200 }));
+      }
+      if (url === '/api/v1/chat/spaces/proj-1/threads?archived=only') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ threads: archivedThreadsServer }), { status: 200 })
+        );
+      }
+      if (url === '/api/v1/conversations/conv-topic-2/archive') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              conversation: { id: 'conv-topic-2', archivedAt: '2026-11-29T00:00:00Z' },
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const toggle = el.shadowRoot.querySelector('[data-archived-toggle]') as HTMLButtonElement;
+    toggle.click();
+    await vi.waitFor(() => {
+      expect(el.hasLoadedArchivedDMs()).toBe(true);
+    });
+    await el.updateComplete;
+
+    // 2. Collapse Archived
+    toggle.click();
+    await el.updateComplete;
+    expect(el.archivedExpanded).toBe(false);
+
+    // 3. Archive topic-2 via menu while collapsed
+    const archiveAction = el
+      .threadMenuActions(secondThread, SPACE.projectId)
+      .find((a: { id: string }) => a.id === 'archive');
+    archiveAction.run();
+    await vi.waitFor(() => {
+      expect(apiFetchMock).toHaveBeenCalledWith('/api/v1/conversations/conv-topic-2/archive', {
+        method: 'POST',
+      });
+    });
+
+    // 4. Expand Archived -> topic-2 must appear!
+    toggle.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot.querySelector('[data-archived-thread-id="topic-2"]')).not.toBeNull();
+    });
+
+    // 5. Collapse again, then receive SSE `archived` for topic-3 while collapsed
+    toggle.click();
+    await el.updateComplete;
+    archivedThreadsServer = [
+      { ...secondThread, archivedAt: '2026-11-29T00:00:00Z' },
+      { ...thirdThread, archivedAt: '2026-11-29T00:01:00Z' },
+    ];
+    el.handleTopicLifecycleEvent(SPACE.projectId, 'archived', {
+      id: thirdThread.id,
+      projectId: SPACE.projectId,
+      name: thirdThread.name,
+      archivedAt: '2026-11-29T00:01:00Z',
+    });
+
+    // 6. Expand Archived -> topic-3 must appear too!
+    toggle.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot.querySelector('[data-archived-thread-id="topic-3"]')).not.toBeNull();
+    });
+  });
 });

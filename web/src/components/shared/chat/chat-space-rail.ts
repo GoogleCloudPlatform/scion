@@ -4457,6 +4457,13 @@ export class ScionChatSpaceRail extends LitElement {
       variant: 'danger',
     });
     if (!confirmed) return;
+    this.dispatchEvent(
+      new CustomEvent('conversation-deleting', {
+        detail: { conversationKey: thread.id },
+        bubbles: true,
+        composed: true,
+      })
+    );
     try {
       const res = await apiFetch(`/api/v1/chat/topics/${encodeURIComponent(thread.id)}`, {
         method: 'DELETE',
@@ -4485,6 +4492,14 @@ export class ScionChatSpaceRail extends LitElement {
       });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to delete thread', 'danger');
+    } finally {
+      this.dispatchEvent(
+        new CustomEvent('conversation-delete-settled', {
+          detail: { conversationKey: thread.id },
+          bubbles: true,
+          composed: true,
+        })
+      );
     }
   }
 
@@ -4528,7 +4543,7 @@ export class ScionChatSpaceRail extends LitElement {
       }
       const archivedAt = result.archivedAt || new Date().toISOString();
       this.patchThreads(projectId, (threads) => threads.filter((t) => t.id !== thread.id));
-      if (this.archivedExpanded && this._archivedThreadsLoadedSpaces.has(projectId)) {
+      if (this._archivedThreadsLoadedSpaces.has(projectId)) {
         const existing = this.archivedThreadsBySpace.get(projectId) ?? [];
         const next = new Map(this.archivedThreadsBySpace);
         next.set(projectId, [
@@ -4722,6 +4737,13 @@ export class ScionChatSpaceRail extends LitElement {
       variant: 'danger',
     });
     if (!confirmed) return;
+    this.dispatchEvent(
+      new CustomEvent('conversation-deleting', {
+        detail: { conversationKey: dm.conversationKey },
+        bubbles: true,
+        composed: true,
+      })
+    );
     try {
       const result = await deleteConversation(convId);
       if (!result.ok) {
@@ -4738,6 +4760,14 @@ export class ScionChatSpaceRail extends LitElement {
       });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to delete conversation', 'danger');
+    } finally {
+      this.dispatchEvent(
+        new CustomEvent('conversation-delete-settled', {
+          detail: { conversationKey: dm.conversationKey },
+          bubbles: true,
+          composed: true,
+        })
+      );
     }
   }
 
@@ -4845,7 +4875,7 @@ export class ScionChatSpaceRail extends LitElement {
       if (this.spaceFilter === 'starred') void this.starred.refresh();
     } else if (action === 'archived') {
       this.patchThreads(projectId, (threads) => threads.filter((t) => t.id !== topicId));
-      if (this.archivedExpanded && this._archivedThreadsLoadedSpaces.has(projectId)) {
+      if (this._archivedThreadsLoadedSpaces.has(projectId)) {
         void this.loadArchivedThreadsForSpace(projectId).catch(() => {});
       }
     } else if (action === 'unarchived') {

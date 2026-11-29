@@ -803,6 +803,8 @@ export class ScionPageChat extends LitElement {
   private _onDMPromoted = this.handleDMPromoted.bind(this);
   private _onDMLifecycle = this.handleDMLifecycle.bind(this);
   @state() private unarchivingConversation = false;
+  /** Conversation keys currently being deleted by this tab (suppresses own SSE delete toast). */
+  private _pendingLocalDeletes = new Set<string>();
   /** Bound keydown handler for Cmd/Ctrl+K quick switcher. */
   private _onKeydown = this._handleGlobalKeydown.bind(this);
   /** Bound handler for the palette footer buttons' open-request event. */
@@ -3473,8 +3475,9 @@ export class ScionPageChat extends LitElement {
           rail?.handleTopicLifecycleEvent?.(projectId, 'deleted', topic);
         }
         if (topicId && this.v2Conversation?.conversationKey === topicId) {
-          this.handleResetView();
-          showToast(CONVERSATION_DELETED_TOAST, 'warning');
+          const isLocal = this._pendingLocalDeletes.has(topicId);
+          this.handleResetView({ replace: true });
+          if (!isLocal) showToast(CONVERSATION_DELETED_TOAST, 'warning');
         }
       }
       if (rail) void rail.reload?.();
@@ -3556,8 +3559,9 @@ export class ScionPageChat extends LitElement {
 
     if (this.v2Conversation?.conversationKey === conversationKey) {
       if (action === 'deleted') {
-        this.handleResetView();
-        showToast(CONVERSATION_DELETED_TOAST, 'warning');
+        const isLocal = this._pendingLocalDeletes.has(conversationKey);
+        this.handleResetView({ replace: true });
+        if (!isLocal) showToast(CONVERSATION_DELETED_TOAST, 'warning');
       } else if (action === 'archived') {
         const next: V2ConversationState = {
           ...this.v2Conversation,
@@ -3571,6 +3575,18 @@ export class ScionPageChat extends LitElement {
       }
     }
   }
+
+  private handleRailConversationDeleting = (e: CustomEvent<{ conversationKey?: string }>): void => {
+    const key = e.detail?.conversationKey;
+    if (key) this._pendingLocalDeletes.add(key);
+  };
+
+  private handleRailConversationDeleteSettled = (
+    e: CustomEvent<{ conversationKey?: string }>
+  ): void => {
+    const key = e.detail?.conversationKey;
+    if (key) this._pendingLocalDeletes.delete(key);
+  };
 
   private handleRailConversationDeleted = (
     e: CustomEvent<{ conversationKey?: string; isDM?: boolean }>
@@ -3587,7 +3603,7 @@ export class ScionPageChat extends LitElement {
       this._markPaletteGroupsDirty('threads');
     }
     if (this.v2Conversation?.conversationKey === key) {
-      this.handleResetView();
+      this.handleResetView({ replace: true });
     }
   };
 
@@ -3996,14 +4012,19 @@ export class ScionPageChat extends LitElement {
   }
 
   /** Reset to the global /chat view (no conversation selected). */
-  private handleResetView(): void {
+  private handleResetView(opts?: Event | { replace?: boolean }): void {
     ++this._userNavSeq;
     this.v2Conversation = null;
     this.v2MembersExpanded = true; // Always show tray in base view
     // No conversation to show — put the mobile view back on the rail.
     this.mobilePanel = 'left';
-    // Navigate to bare /chat
-    this.pushChatPath('/chat');
+    // Navigate to bare /chat (replace on deletion so Back does not return to a dead URL)
+    if (opts && 'replace' in opts && opts.replace) {
+      this.clearRouteOpenPanel();
+      void replaceRoute('/chat');
+    } else {
+      this.pushChatPath('/chat');
+    }
     dispatchPageTitle(this, '', 'Chat');
     // Reload hub-level members for the sidebar. A reset while the hub view
     // is already shown (a click on the rail's empty area) is the same view.
@@ -7332,6 +7353,8 @@ export class ScionPageChat extends LitElement {
           @dm-select=${this.handleRailDMSelect}
           @reset-view=${this.handleResetView}
           @rail-filter-change=${this.handleRailFilterChange}
+          @conversation-deleting=${this.handleRailConversationDeleting}
+          @conversation-delete-settled=${this.handleRailConversationDeleteSettled}
           @conversation-deleted=${this.handleRailConversationDeleted}
           @conversation-archived=${this.handleRailConversationArchived}
           @conversation-unarchived=${this.handleRailConversationUnarchived}

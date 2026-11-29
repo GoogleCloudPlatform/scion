@@ -346,4 +346,77 @@ describe('chat archived banner and live lifecycle events', () => {
     expect(page.v2DMList[0].hasUnread).toBe(false);
     expect(page.v2DMList).not.toBe(orig);
   });
+
+  it('suppresses deleted toast when SSE arrives before the acting tab DELETE resolves, and uses replaceRoute on delete reset', () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const page = document.createElement('scion-page-chat') as any;
+    page.v2Conversation = {
+      conversationKey: 'dm:user:u1:user:u2',
+      conversationId: 'conv-1',
+      projectId: '',
+      projectSlug: '',
+      threadName: '',
+      defaultAgent: '',
+      isDM: true,
+      peerName: 'Alice',
+      peerId: 'u2',
+      peerKind: 'user',
+    };
+    const resetSpy = vi.spyOn(page, 'handleResetView').mockImplementation(() => {
+      page.v2Conversation = null;
+    });
+    vi.spyOn(page, 'loadUnreadDMPeers').mockResolvedValue(undefined);
+
+    // Local tab initiates delete -> SSE arrives before DELETE resolves
+    page.handleRailConversationDeleting(
+      new CustomEvent('conversation-deleting', {
+        detail: { conversationKey: 'dm:user:u1:user:u2' },
+      })
+    );
+    page.handleDMLifecycle(
+      new CustomEvent('chat-dm-lifecycle', {
+        detail: {
+          data: {
+            conversationKey: 'dm:user:u1:user:u2',
+            conversationId: 'conv-1',
+            action: 'deleted',
+          },
+        },
+      })
+    );
+    expect(resetSpy).toHaveBeenCalledWith({ replace: true });
+    expect(showToastMock).not.toHaveBeenCalled();
+
+    // Settling clears pending state so a future remote delete still toasts
+    page.handleRailConversationDeleteSettled(
+      new CustomEvent('conversation-delete-settled', {
+        detail: { conversationKey: 'dm:user:u1:user:u2' },
+      })
+    );
+    page.v2Conversation = {
+      conversationKey: 'dm:user:u1:user:u2',
+      conversationId: 'conv-2',
+      projectId: '',
+      projectSlug: '',
+      threadName: '',
+      defaultAgent: '',
+      isDM: true,
+      peerName: 'Alice',
+      peerId: 'u2',
+      peerKind: 'user',
+    };
+    page.handleDMLifecycle(
+      new CustomEvent('chat-dm-lifecycle', {
+        detail: {
+          data: {
+            conversationKey: 'dm:user:u1:user:u2',
+            conversationId: 'conv-2',
+            action: 'deleted',
+          },
+        },
+      })
+    );
+    expect(resetSpy).toHaveBeenLastCalledWith({ replace: true });
+    expect(showToastMock).toHaveBeenCalledWith(CONVERSATION_DELETED_TOAST, 'warning');
+  });
 });
