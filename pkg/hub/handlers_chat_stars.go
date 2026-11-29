@@ -429,7 +429,7 @@ func (s *Server) handleStarPut(w http.ResponseWriter, r *http.Request, call star
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, chatStarBodyLimit)
 	var body starPutRequest
-	if err := readJSONStrict(r, &body); err != nil {
+	if err := readJSONStrict(w, r, &body); err != nil {
 		BadRequest(w, "invalid request body")
 		return
 	}

@@ -21,6 +21,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -770,6 +771,35 @@ func TestAuthzBeforeReadC2_AgentDelegationAndStrictBound(t *testing.T) {
 			rec := c2DoRaw(t, srv, http.MethodPost, path, aliceTok, body)
 			c2AssertPayloadTooLarge(t, rec)
 			assert.LessOrEqual(t, body.bytesRead.Load(), apierr.DefaultMaxJSONBodyBytes+1)
+		})
+
+		t.Run("oversized body triggers Connection: close via MaxBytesReader ResponseWriter", func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req CreateAgentDelegationRequest
+				err := readJSONStrict(w, r, &req)
+				if apierr.IsMaxBytesError(err) {
+					writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer ts.Close()
+
+			req, err := http.NewRequest(http.MethodPost, ts.URL, bytes.NewReader(oversized))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+
+			resp, err := ts.Client().Do(req)
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+
+			respBody, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode, string(respBody))
+			var errResp ErrorResponse
+			require.NoError(t, json.Unmarshal(respBody, &errResp), string(respBody))
+			assert.Equal(t, "payload_too_large", errResp.Error.Code)
+			assert.True(t, resp.Close, "expected readJSONStrict MaxBytesReader overflow to trigger Connection: close")
 		})
 	})
 

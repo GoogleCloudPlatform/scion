@@ -322,7 +322,7 @@ func (s *Server) handleCreateAgentDelegation(w http.ResponseWriter, r *http.Requ
 	// Request shape, metadata, lifetime and subdelegation (rules 5.3, 6, 7
 	// and the E.1 metadata rules): 400s that never echo a value.
 	var req CreateAgentDelegationRequest
-	if err := readJSONStrict(r, &req); err != nil {
+	if err := readJSONStrict(w, r, &req); err != nil {
 		if apierr.IsMaxBytesError(err) {
 			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
 			return
@@ -638,7 +638,7 @@ func (s *Server) handleExchangeAgentDelegation(w http.ResponseWriter, r *http.Re
 	}
 
 	var req ExchangeAgentDelegationRequest
-	if err := readJSONStrict(r, &req); err != nil {
+	if err := readJSONStrict(w, r, &req); err != nil {
 		if apierr.IsMaxBytesError(err) {
 			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
 			return
