@@ -324,7 +324,7 @@ func (e *conduitHAEnv) startNode(t *testing.T, ctx context.Context, instanceID, 
 		cc := srv.GetControlChannelManager()
 		return cc != nil && cc.IsConnected(brokerID)
 	}
-	cmdBus, err := NewPostgresCommandBus(ctx, nodeDSN, ownsLocally, srv.ReconcileBroker, slog.Default())
+	cmdBus, err := NewPostgresCommandBus(ctx, nodeDSN, ownsLocally, srv.EnqueueReconcileBroker, slog.Default())
 	require.NoError(t, err)
 	node.CommandBus = cmdBus
 	srv.SetCommandBus(cmdBus)

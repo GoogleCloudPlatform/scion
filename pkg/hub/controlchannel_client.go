@@ -972,15 +972,18 @@ func (c *HybridBrokerClient) DeleteAgent(ctx context.Context, brokerID, brokerEn
 
 // MessageAgent sends a message to an agent, using route() to decide the
 // delivery path (B3-2). routeLocal uses the control-channel tunnel (unchanged
-// fast path), routeHTTP falls back to the broker's HTTP endpoint, and
-// routeForward/routeUndeliverable return ErrMessageDeferred so the caller
-// can emit a NOTIFY wakeup and return 202 (the message row is durable).
+// fast path), routeHTTP falls back to the broker's HTTP endpoint, routeForward
+// returns errMessageForward (wrapping ErrMessageDeferred) so
+// HTTPAgentDispatcher forwards synchronously via broker_dispatch +
+// scion_broker_cmd, and routeUndeliverable returns ErrMessageDeferred unchanged.
 func (c *HybridBrokerClient) MessageAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, message string, interrupt bool, structuredMsg *messages.StructuredMessage) error {
 	switch c.route(ctx, brokerID, brokerEndpoint) {
 	case routeLocal:
 		return c.controlChannel.MessageAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, message, interrupt, structuredMsg)
 	case routeHTTP:
 		return c.httpClient.MessageAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, message, interrupt, structuredMsg)
+	case routeForward:
+		return errMessageForward
 	default:
 		return ErrMessageDeferred
 	}

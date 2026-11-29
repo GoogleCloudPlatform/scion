@@ -31,6 +31,14 @@ import (
 // be retried. Consumed by dispatchWithBrokerRetry.
 var ErrMessageDeferred = errors.New("message deferred: broker not locally reachable")
 
+// errMessageForward is returned by HybridBrokerClient.MessageAgent when
+// route() selects routeForward (another hub replica is believed to hold the
+// broker's control-channel socket). It wraps ErrMessageDeferred so callers
+// without cross-node dispatch still observe ErrMessageDeferred, while
+// HTTPAgentDispatcher forwards synchronously over broker_dispatch +
+// scion_broker_cmd and leaves routeUndeliverable on the existing retry path.
+var errMessageForward = fmt.Errorf("forward via broker_dispatch: %w", ErrMessageDeferred)
+
 // ErrBrokerTimeout is returned by dispatchWithBrokerRetry when the broker
 // remains unreachable after the context deadline. Callers map this to 504.
 var ErrBrokerTimeout = errors.New("broker unreachable after deadline")

@@ -2559,12 +2559,16 @@ type Server struct {
 	delegationAdoptionInitiatorKindHook func(identity Identity, kind CredentialKind) string
 	// reconcile op executors (seams): default to executeDispatch/deliverMessage;
 	// Phase 3/4 supply the real local-tunnel ops; tests override for exactly-once.
-	execDispatch     func(ctx context.Context, d store.BrokerDispatch) (string, error)
-	deliverMsg       func(ctx context.Context, m *store.Message) error
-	maintenance      *MaintenanceState // Runtime maintenance mode state
-	hubID            string            // Unique hub instance ID for secret namespacing
-	instanceID       string            // Unique per-process ID (uuid); affinity key for broker dispatch
-	embeddedBrokerID string            // Broker ID when running in hub+broker combo mode
+	execDispatch      func(ctx context.Context, d store.BrokerDispatch) (string, error)
+	deliverMsg        func(ctx context.Context, m *store.Message) error
+	reconcileMu       sync.Mutex
+	reconcileRunning  map[string]bool          // brokerID -> async drain goroutine active
+	reconcilePending  map[string]bool          // brokerID -> re-drain requested while active
+	brokerMessageSems map[string]chan struct{} // brokerID -> bounded concurrency for op "message"
+	maintenance       *MaintenanceState        // Runtime maintenance mode state
+	hubID             string                   // Unique hub instance ID for secret namespacing
+	instanceID        string                   // Unique per-process ID (uuid); affinity key for broker dispatch
+	embeddedBrokerID  string                   // Broker ID when running in hub+broker combo mode
 	// profileRefs counts built-in profile references for the co-located
 	// broker's settings overlay (ptone/scion#5113; profile_references.go).
 	profileRefs profileReferences

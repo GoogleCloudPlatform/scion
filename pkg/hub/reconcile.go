@@ -19,37 +19,108 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 )
 
-// ReconcileBroker is the exported entry point used by the command-bus signal
-// handler (B2-4) to drain durable dispatch intent for a broker this node owns.
+// maxConcurrentMessageDispatchesPerBroker bounds how many claimed op "message"
+// dispatches may execute concurrently for a single broker on its owning hub.
+// Keeping message execution concurrent off the command-bus listener avoids
+// head-of-line blocking under concurrent sends while still bounding per-broker
+// fan-out.
+const maxConcurrentMessageDispatchesPerBroker = 12
+
+// ReconcileBroker is the synchronous entry point used by direct callers and
+// tests to drain durable dispatch intent for a broker this node owns.
 func (s *Server) ReconcileBroker(ctx context.Context, brokerID string) {
 	s.reconcileBroker(ctx, brokerID)
 }
 
+// EnqueueReconcileBroker schedules an asynchronous, coalesced drain for
+// brokerID off the Postgres command-bus listener goroutine so slow broker
+// calls never block signals for other brokers. At most one drain loop runs per
+// broker at a time; a signal arriving mid-drain sets a re-drain flag so newly
+// inserted rows are picked up immediately. Drains are tracked via
+// brokerWork.goTracked so graceful shutdown joins them.
+func (s *Server) EnqueueReconcileBroker(_ context.Context, brokerID string) {
+	if s == nil || s.store == nil || brokerID == "" || s.brokerWork.closing() {
+		return
+	}
+	s.reconcileMu.Lock()
+	if s.reconcileRunning == nil {
+		s.reconcileRunning = make(map[string]bool)
+		s.reconcilePending = make(map[string]bool)
+	}
+	if s.reconcileRunning[brokerID] {
+		s.reconcilePending[brokerID] = true
+		s.reconcileMu.Unlock()
+		return
+	}
+	s.reconcileRunning[brokerID] = true
+	s.reconcileMu.Unlock()
+
+	started := s.brokerWork.goTracked(func(workCtx context.Context) {
+		for {
+			s.drainBrokerDispatchMode(workCtx, brokerID, nil, false)
+			s.reconcileMu.Lock()
+			if s.reconcilePending[brokerID] && !s.brokerWork.closing() {
+				delete(s.reconcilePending, brokerID)
+				s.reconcileMu.Unlock()
+				continue
+			}
+			delete(s.reconcilePending, brokerID)
+			delete(s.reconcileRunning, brokerID)
+			s.reconcileMu.Unlock()
+			return
+		}
+	})
+	if !started {
+		s.reconcileMu.Lock()
+		delete(s.reconcilePending, brokerID)
+		delete(s.reconcileRunning, brokerID)
+		s.reconcileMu.Unlock()
+	}
+}
+
+func (s *Server) brokerMessageSem(brokerID string) chan struct{} {
+	s.reconcileMu.Lock()
+	defer s.reconcileMu.Unlock()
+	if s.brokerMessageSems == nil {
+		s.brokerMessageSems = make(map[string]chan struct{})
+	}
+	sem := s.brokerMessageSems[brokerID]
+	if sem == nil {
+		sem = make(chan struct{}, maxConcurrentMessageDispatchesPerBroker)
+		s.brokerMessageSems[brokerID] = sem
+	}
+	return sem
+}
+
 // reconcileBroker drains durable dispatch intent for a broker this node owns:
-// pending broker_dispatch rows and pending messages, each CAS-claimed so exactly
-// one node executes a given item (design §5.3, §2.0.1). It is the durability
-// backstop behind BOTH the command-bus NOTIFY signal and reconnect
-// (markBrokerOnline) — so a missed signal or a down owner only delays, never
-// loses, a command. Idempotent and safe to run concurrently: the store CAS
-// (ClaimBrokerDispatch / MarkMessageDispatched) gates double-execution.
+// pending broker_dispatch rows, each CAS-claimed so exactly one node executes
+// a given item (design §5.3, §2.0.1). It is the durability backstop behind
+// BOTH the command-bus NOTIFY signal and reconnect (markBrokerOnline) — so a
+// missed signal or a down owner only delays, never loses, a command.
 //
 // Callers must already hold the broker's control-channel socket (markBrokerOnline
 // runs on the accepting node; the command bus filters by ownsLocally), since the
 // op executors deliver over the local tunnel.
 func (s *Server) reconcileBroker(ctx context.Context, brokerID string) {
-	s.drainBrokerDispatch(ctx, brokerID, nil)
+	s.drainBrokerDispatchMode(ctx, brokerID, nil, true)
 }
 
 // drainBrokerDispatch is reconcileBroker's dispatch drain, limited to the
 // ops only accepts when only is non-nil.
 func (s *Server) drainBrokerDispatch(ctx context.Context, brokerID string, only func(op string) bool) {
+	s.drainBrokerDispatchMode(ctx, brokerID, only, true)
+}
+
+func (s *Server) drainBrokerDispatchMode(ctx context.Context, brokerID string, only func(op string) bool, waitMessages bool) {
 	if s == nil || s.store == nil || brokerID == "" {
 		return
 	}
@@ -60,7 +131,13 @@ func (s *Server) drainBrokerDispatch(ctx context.Context, brokerID string, only 
 		}
 	}()
 
-	// 1. Lifecycle / create-time dispatch intents.
+	var msgWG sync.WaitGroup
+	if waitMessages {
+		defer msgWG.Wait()
+	}
+
+	// 1. Pending broker_dispatch rows (lifecycle ops run ordered; op "message"
+	//    runs concurrently per broker up to maxConcurrentMessageDispatchesPerBroker).
 	dispatches, err := s.store.ListPendingDispatch(ctx, brokerID)
 	if err != nil {
 		s.agentLifecycleLog.Error("reconcile: list pending dispatch failed", "brokerID", brokerID, "error", err)
@@ -79,6 +156,43 @@ func (s *Server) drainBrokerDispatch(ctx context.Context, brokerID string, only 
 				"brokerID", brokerID, "remaining", len(dispatches)-i)
 			return
 		}
+		if d.Op == brokerDispatchOpMessage {
+			sem := s.brokerMessageSem(brokerID)
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			claimed, err := s.store.ClaimBrokerDispatch(ctx, d.ID, s.instanceID)
+			if err != nil {
+				<-sem
+				s.agentLifecycleLog.Error("reconcile: claim dispatch failed", "id", d.ID, "error", err)
+				continue
+			}
+			if !claimed {
+				<-sem
+				continue
+			}
+			if waitMessages {
+				msgWG.Add(1)
+				go func(row store.BrokerDispatch) {
+					defer msgWG.Done()
+					defer func() { <-sem }()
+					s.runClaimedDispatch(ctx, row)
+				}(d)
+			} else {
+				row := d
+				started := s.brokerWork.goTracked(func(workCtx context.Context) {
+					defer func() { <-sem }()
+					s.runClaimedDispatch(workCtx, row)
+				})
+				if !started {
+					<-sem
+					s.runClaimedDispatch(ctx, row)
+				}
+			}
+			continue
+		}
 		claimed, err := s.store.ClaimBrokerDispatch(ctx, d.ID, s.instanceID)
 		if err != nil {
 			s.agentLifecycleLog.Error("reconcile: claim dispatch failed", "id", d.ID, "error", err)
@@ -87,80 +201,83 @@ func (s *Server) drainBrokerDispatch(ctx context.Context, brokerID string, only 
 		if !claimed {
 			continue // another node/drain owns this intent (exactly-once)
 		}
-		opAttr := attribute.String("op", d.Op)
+		s.runClaimedDispatch(ctx, d)
+	}
+}
+
+func (s *Server) runClaimedDispatch(ctx context.Context, d store.BrokerDispatch) {
+	opAttr := attribute.String("op", d.Op)
+	if rec := s.dispatchMetrics; rec != nil {
+		rec.IncClaimed(ctx, 1, opAttr)
+	}
+	// This node is executing a durable intent recorded by another
+	// request (possibly on another node), so mark it as deferred
+	// execution and log the initiator it was opened under, alongside the
+	// dispatch row's own correlation id and the executor that is now
+	// running it.
+	dispatchCtx := ContextWithExecutor(ctx, ExecutorContext{Kind: "broker_dispatch", ID: d.ID})
+	dispatchExecutor, _ := ExecutorContextFromContext(dispatchCtx)
+	initiatorLogArgs := []any{
+		"id", d.ID, "op", d.Op,
+		"initiator_principal_kind", d.InitiatorPrincipalKind,
+		"initiator_principal_id", d.InitiatorPrincipalID,
+		"initiator_credential_kind", d.InitiatorCredentialKind,
+		"initiator_credential_id", d.InitiatorCredentialID,
+		"correlation_id", d.CorrelationID,
+		"executor_kind", dispatchExecutor.Kind,
+		"executor_id", dispatchExecutor.ID,
+	}
+	// Placement guard (requirePinnedPlacement): a pinned agent's row
+	// is executed only on the Runtime Broker it is pinned to, and only
+	// while its saved placement is consistent. A refused row is
+	// settled failed with placement_conflict and nothing is
+	// dispatched; a queued stop's stop_queued state and the agent's
+	// reservation are left as they are.
+	if refusal := s.drainPlacementRefusal(ctx, d); refusal != nil {
+		s.agentLifecycleLog.Warn("reconcile: dispatch refused, agent placement is inconsistent; not dispatched",
+			append(initiatorLogArgs, "agent_id", d.AgentID, "broker_id", d.BrokerID, "error", refusal)...)
+		if err := s.store.FailBrokerDispatch(ctx, d.ID, drainPlacementConflictCode+": "+refusal.Error(), dispatchFailureResultForOp(d.Op, refusal)); err != nil {
+			s.agentLifecycleLog.Error("reconcile: fail dispatch failed", "id", d.ID, "error", err)
+		}
 		if rec := s.dispatchMetrics; rec != nil {
-			rec.IncClaimed(ctx, 1, opAttr)
+			rec.IncFailed(ctx, 1, opAttr)
 		}
-		// This node is executing a durable intent recorded by another
-		// request (possibly on another node), so mark it as deferred
-		// execution and log the initiator it was opened under, alongside the
-		// dispatch row's own correlation id and the executor that is now
-		// running it.
-		dispatchCtx := ContextWithExecutor(ctx, ExecutorContext{Kind: "broker_dispatch", ID: d.ID})
-		dispatchExecutor, _ := ExecutorContextFromContext(dispatchCtx)
-		initiatorLogArgs := []any{
-			"id", d.ID, "op", d.Op,
-			"initiator_principal_kind", d.InitiatorPrincipalKind,
-			"initiator_principal_id", d.InitiatorPrincipalID,
-			"initiator_credential_kind", d.InitiatorCredentialKind,
-			"initiator_credential_id", d.InitiatorCredentialID,
-			"correlation_id", d.CorrelationID,
-			"executor_kind", dispatchExecutor.Kind,
-			"executor_id", dispatchExecutor.ID,
-		}
-		// Placement guard (requirePinnedPlacement): a pinned agent's row
-		// is executed only on the Runtime Broker it is pinned to, and only
-		// while its saved placement is consistent. A refused row is
-		// settled failed with placement_conflict and nothing is
-		// dispatched; a queued stop's stop_queued state and the agent's
-		// reservation are left as they are.
-		if refusal := s.drainPlacementRefusal(ctx, d); refusal != nil {
-			s.agentLifecycleLog.Warn("reconcile: dispatch refused, agent placement is inconsistent; not dispatched",
-				append(initiatorLogArgs, "agent_id", d.AgentID, "broker_id", d.BrokerID, "error", refusal)...)
-			if err := s.store.FailBrokerDispatch(ctx, d.ID, drainPlacementConflictCode+": "+refusal.Error(), dispatchFailureResult(refusal)); err != nil {
-				s.agentLifecycleLog.Error("reconcile: fail dispatch failed", "id", d.ID, "error", err)
-			}
-			if rec := s.dispatchMetrics; rec != nil {
-				rec.IncFailed(ctx, 1, opAttr)
-			}
-			if s.events != nil {
-				s.events.PublishDispatchDone(ctx, d.ID)
-			}
-			continue
-		}
-		result, execErr := s.execDispatch(dispatchCtx, d)
-		if execErr != nil {
-			s.agentLifecycleLog.Warn("reconcile: dispatch op failed", append(initiatorLogArgs, "error", execErr)...)
-			// The error text is execErr's text with a broker answer's code
-			// and filtered message (dispatchFailureText), never its body:
-			// nodes that predate the result envelope read only that column.
-			if err := s.store.FailBrokerDispatch(ctx, d.ID, dispatchFailureText(execErr), dispatchFailureResult(execErr)); err != nil {
-				s.agentLifecycleLog.Error("reconcile: fail dispatch failed", "id", d.ID, "error", err)
-			}
-			if rec := s.dispatchMetrics; rec != nil {
-				rec.IncFailed(ctx, 1, opAttr)
-			}
-			if s.events != nil {
-				s.events.PublishDispatchDone(ctx, d.ID)
-			}
-			continue
-		}
-		if err := s.store.CompleteBrokerDispatch(ctx, d.ID, result); err != nil {
-			s.agentLifecycleLog.Error("reconcile: complete dispatch failed", "id", d.ID, "error", err)
-		}
-		s.agentLifecycleLog.Info("reconcile: dispatch op completed", initiatorLogArgs...)
-		if rec := s.dispatchMetrics; rec != nil {
-			rec.IncDone(ctx, 1, opAttr)
-			latencyMs := float64(time.Since(d.CreatedAt).Milliseconds())
-			rec.RecordDispatchLatency(ctx, latencyMs, opAttr)
-		}
-		// Emit a slim completion event so originators waiting on
-		// waitForDispatchDone wake up (design §6.3).
 		if s.events != nil {
 			s.events.PublishDispatchDone(ctx, d.ID)
 		}
+		return
 	}
-
+	result, execErr := s.execDispatch(dispatchCtx, d)
+	if execErr != nil {
+		s.agentLifecycleLog.Warn("reconcile: dispatch op failed", append(initiatorLogArgs, "error", execErr)...)
+		// The error text is execErr's text with a broker answer's code
+		// and filtered message (dispatchFailureText), never its body:
+		// nodes that predate the result envelope read only that column.
+		if err := s.store.FailBrokerDispatch(ctx, d.ID, dispatchFailureText(execErr), dispatchFailureResultForOp(d.Op, execErr)); err != nil {
+			s.agentLifecycleLog.Error("reconcile: fail dispatch failed", "id", d.ID, "error", err)
+		}
+		if rec := s.dispatchMetrics; rec != nil {
+			rec.IncFailed(ctx, 1, opAttr)
+		}
+		if s.events != nil {
+			s.events.PublishDispatchDone(ctx, d.ID)
+		}
+		return
+	}
+	if err := s.store.CompleteBrokerDispatch(ctx, d.ID, result); err != nil {
+		s.agentLifecycleLog.Error("reconcile: complete dispatch failed", "id", d.ID, "error", err)
+	}
+	s.agentLifecycleLog.Info("reconcile: dispatch op completed", initiatorLogArgs...)
+	if rec := s.dispatchMetrics; rec != nil {
+		rec.IncDone(ctx, 1, opAttr)
+		latencyMs := float64(time.Since(d.CreatedAt).Milliseconds())
+		rec.RecordDispatchLatency(ctx, latencyMs, opAttr)
+	}
+	// Emit a slim completion event so originators waiting on
+	// waitForDispatchDone wake up (design §6.3).
+	if s.events != nil {
+		s.events.PublishDispatchDone(ctx, d.ID)
+	}
 }
 
 // drainPlacementConflictCode prefixes the error of a dispatch row the drain
@@ -232,6 +349,8 @@ func (s *Server) executeDispatch(ctx context.Context, d store.BrokerDispatch) (r
 		return s.execDispatchFinalizeEnv(ctx, d)
 	case "create":
 		return s.execDispatchCreate(ctx, d)
+	case brokerDispatchOpMessage:
+		return s.execDispatchMessage(ctx, d)
 	default:
 		return "", fmt.Errorf("broker dispatch op %q not yet wired on this node", d.Op)
 	}
@@ -729,6 +848,81 @@ func (s *Server) execDispatchCreate(ctx context.Context, d store.BrokerDispatch)
 		return "", fmt.Errorf("marshal create result: %w", err)
 	}
 	return string(result), nil
+}
+
+// execDispatchMessage executes a cross-node message dispatch (op "message",
+// ptone/scion#9944) on the hub replica that owns the target broker's control
+// channel. It preserves the full StructuredMessage, AttachmentPlan, and hub
+// message ID (withDispatchMessageID) so Conduit row binding and fresh
+// attachment capability issuance work identically to local dispatch.
+//
+// Idempotency / stale-dispatch guard:
+//   - If the dispatch row's DeadlineAt has already passed, the caller has
+//     timed out and must not trigger a late delivery.
+//   - If args.MessageID names a persisted message row that is already
+//     delivered, delivering, or partial, this returns nil without re-sending
+//     (no duplicate delivery).
+//   - If the row was already moved to failed, deferred, or awaiting_session
+//     (e.g. caller timed out and marked it failed), this skips dispatch.
+func (s *Server) execDispatchMessage(ctx context.Context, d store.BrokerDispatch) (string, error) {
+	if d.DeadlineAt != nil && time.Now().After(*d.DeadlineAt) {
+		return "", fmt.Errorf("message dispatch expired before execution: %w", ErrBrokerTimeout)
+	}
+	args, err := UnmarshalMessageArgs(d.Args)
+	if err != nil {
+		return "", fmt.Errorf("unmarshal message args: %w", err)
+	}
+	agent, err := s.resolveDispatchAgent(ctx, d)
+	if err != nil {
+		return "", err
+	}
+	if agent.RuntimeBrokerID == "" {
+		return "", fmt.Errorf("agent %s has no runtime broker", agent.ID)
+	}
+	if args.MessageID != "" {
+		msgRow, gerr := s.store.GetMessage(ctx, args.MessageID)
+		if gerr == nil && msgRow != nil {
+			switch msgRow.DispatchState {
+			case store.MessageDispatchDelivered, store.MessageDispatchDelivering, store.MessageDispatchPartial:
+				return "", nil
+			case store.MessageDispatchFailed, store.MessageDispatchDeferred, store.MessageDispatchAwaitingSession:
+				return "", fmt.Errorf("message %s is %s; skipping stale cross-node dispatch", args.MessageID, msgRow.DispatchState)
+			}
+		}
+	}
+	// A held agent (ptone/scion#3433) is never delivered to. Surface as
+	// *errAgentIdleSuspending so the originating hub maps it to 409 rather
+	// than a generic 500.
+	if held, err := s.agentHeld(ctx, agent.ID); err != nil {
+		return "", fmt.Errorf("agent %s hold lookup: %w", agent.ID, err)
+	} else if held {
+		heldAgent := *agent
+		heldAgent.Phase = string(state.PhaseSuspended)
+		return "", &errAgentIdleSuspending{agent: &heldAgent}
+	}
+	dispatcher := s.GetDispatcher()
+	if dispatcher == nil {
+		return "", fmt.Errorf("no dispatcher available for message delivery")
+	}
+
+	sm := args.RehydratedStructuredMessage()
+	dispatchCtx := withNoCrossNodeForward(ctx)
+	if args.MessageID != "" {
+		dispatchCtx = withDispatchMessageID(dispatchCtx, args.MessageID)
+	}
+	if d.DeadlineAt != nil {
+		var cancel context.CancelFunc
+		dispatchCtx, cancel = context.WithDeadline(dispatchCtx, *d.DeadlineAt)
+		defer cancel()
+	}
+
+	// Replay the exact layer that was forwarded: the originating hub already
+	// applied holdOrDispatch (or intentionally bypassed it during hold
+	// re-drive, where the redrive-lease marker stays present).
+	if err := dispatchMarkedAgentMessage(dispatchCtx, s.deliveryMarker(), nil, nil, dispatcher, agent, args.Message, args.Interrupt, sm); err != nil {
+		return "", fmt.Errorf("dispatch message: %w", err)
+	}
+	return "", nil
 }
 
 // resolveDispatchAgent loads the agent from the store by slug (used as the
