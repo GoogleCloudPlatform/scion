@@ -869,20 +869,20 @@ var hubOperations = []OperationSpec{
 	{
 		ID:          "hub.jira.update",
 		Domain:      "hub",
-		Description: "Update Jira Cloud site configuration (404 when hub.jira_integration is off)",
+		Description: "Update Jira Cloud site configuration (interactive session only; 404 when hub.jira_integration is off)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/jira", Method: "PUT"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser},
-		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		Credentials:      []CredentialKind{CredentialSessionJWT},
 		ResourceResolver: "hub-scoped",
 		BasePermission:   "hub.jira.update",
 		Effects:          []SecurityEffect{EffectUpdateResource},
 		DelegationKind:   DelegationNone,
 		AuthorityEval:    AuthorityEvalNone,
 		DenialCodes:      []DenialCode{DenialForbidden},
-		TestRefs:         []TestRef{{Package: "pkg/hub", Function: "TestBearerDispositionMatrix_CatalogEntryPoints"}},
-		Bearer:           AdmitOn(BearerTargetHubInstance, BearerBoundaryHub),
+		TestRefs:         []TestRef{{Package: "pkg/hub", Function: "TestJiraAPI_MutatingRoutesSessionOnly"}},
+		Bearer:           SessionOnly(ReasonCredentialManagement),
 	},
 	{
 		ID:          "hub.jira.webhook.rotate",
@@ -899,7 +899,7 @@ var hubOperations = []OperationSpec{
 		DelegationKind:   DelegationNone,
 		AuthorityEval:    AuthorityEvalNone,
 		DenialCodes:      []DenialCode{DenialForbidden},
-		TestRefs:         []TestRef{{Package: "pkg/hub", Function: "TestJiraAPI_RotateWebhookSecret"}},
+		TestRefs:         []TestRef{{Package: "pkg/hub", Function: "TestJiraAPI_MutatingRoutesSessionOnly"}, {Package: "pkg/hub", Function: "TestJiraAPI_RotateWebhookSecret"}},
 		Bearer:           SessionOnly(ReasonCredentialManagement),
 	},
 

@@ -1458,6 +1458,7 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "PUT /api/v1/jira", RouteID: "jira.config.update",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
 	},
 	"POST /api/v1/jira/webhook-secret/rotate": {
 		Pattern: "POST /api/v1/jira/webhook-secret/rotate", RouteID: "jira.webhookSecret.rotate",

@@ -374,7 +374,7 @@
 - [hub.githubapp.update](#hubgithubappupdate) — Create, update and delete GitHub App installations, discover installations and sync permissions
 - [hub.githubapp.config.update](#hubgithubappconfigupdate) — Update the GitHub App configuration, which sets the hub's app credentials; an interactive session only
 - [hub.jira.read](#hubjiraread) — Read Jira Cloud site configuration and readiness (404 when hub.jira_integration is off)
-- [hub.jira.update](#hubjiraupdate) — Update Jira Cloud site configuration (404 when hub.jira_integration is off)
+- [hub.jira.update](#hubjiraupdate) — Update Jira Cloud site configuration (interactive session only; 404 when hub.jira_integration is off)
 - [hub.jira.webhook.rotate](#hubjirawebhookrotate) — Rotate the Jira Cloud webhook signing secret (returns the new secret once; interactive session only; 404 when hub.jira_integration is off)
 - [quota.read](#quotaread) — Read limit definitions, entitlements, and usage. The route guard checks quota.read on the hub-scoped quota target
 - [quota.create](#quotacreate) — Create limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:create
@@ -14255,7 +14255,7 @@
 
 **Domain:** hub
 
-**Description:** Update Jira Cloud site configuration (404 when hub.jira_integration is off)
+**Description:** Update Jira Cloud site configuration (interactive session only; 404 when hub.jira_integration is off)
 
 ### Entry Points
 
@@ -14265,9 +14265,9 @@
 
 **Principals:** `user`
 
-**Credentials:** `session_jwt`, `scoped_uat`
+**Credentials:** `session_jwt`
 
-**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
 
 **Base Permission:** `hub.jira.update`
 
@@ -14279,7 +14279,7 @@
 
 ### Tests
 
-- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+- `pkg/hub:TestJiraAPI_MutatingRoutesSessionOnly`
 
 ---
 
@@ -14311,6 +14311,7 @@
 
 ### Tests
 
+- `pkg/hub:TestJiraAPI_MutatingRoutesSessionOnly`
 - `pkg/hub:TestJiraAPI_RotateWebhookSecret`
 
 ---

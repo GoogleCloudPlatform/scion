@@ -358,7 +358,7 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	"hub.integrations.read": {BoundaryKindHub}, "hub.integrations.update": {BoundaryKindHub},
 	"hub.teams_manifest.read": {BoundaryKindHub}, "hub.diagnostics.read": {BoundaryKindHub},
 	"hub.github_app.read": {BoundaryKindHub}, "hub.github_app.update": {BoundaryKindHub},
-	"hub.jira.read": {BoundaryKindHub}, "hub.jira.update": {BoundaryKindHub},
+	"hub.jira.read":  {BoundaryKindHub},
 	"hub.audit.read": {BoundaryKindHub},
 
 	// quota.* administer hub-wide limits, entitlements and usage, so their
@@ -595,7 +595,7 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 	"hub.integrations.read": {TargetClassKindHubResource}, "hub.integrations.update": {TargetClassKindHubResource},
 	"hub.teams_manifest.read": {TargetClassKindHubResource}, "hub.diagnostics.read": {TargetClassKindHubResource},
 	"hub.github_app.read": {TargetClassKindHubResource}, "hub.github_app.update": {TargetClassKindHubResource},
-	"hub.jira.read": {TargetClassKindHubResource}, "hub.jira.update": {TargetClassKindHubResource},
+	"hub.jira.read":  {TargetClassKindHubResource},
 	"hub.audit.read": {TargetClassKindHubResource},
 
 	// quota.* target the hub-wide quota records.

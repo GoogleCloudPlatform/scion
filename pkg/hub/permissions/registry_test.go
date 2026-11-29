@@ -102,7 +102,6 @@ var expectedSelectorRegistry = map[string][]string{
 	"hub_github_app:read":             {"hub.github_app.read"},
 	"hub_github_app:update":           {"hub.github_app.update"},
 	"hub_jira:read":                   {"hub.jira.read"},
-	"hub_jira:update":                 {"hub.jira.update"},
 	"hub_allow_list:read":             {"hub.allow_list.read"},
 	"hub_allow_list:update":           {"hub.allow_list.update"},
 	"inbox:read":                      {"inbox.read"},

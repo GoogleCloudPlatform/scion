@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -349,4 +350,181 @@ func TestJiraAPI_YAMLFallbackWhenOperationalSettingsNil(t *testing.T) {
 	assert.Contains(t, content, "yamltest.atlassian.net")
 	assert.Contains(t, content, validUUID)
 	assert.NotContains(t, content, "webhook_secret")
+}
+
+func TestJiraAPI_ServerConfigRejectsInvalidJiraSection(t *testing.T) {
+	srv, _ := testServer(t)
+	// Ensure DB-mode OperationalSettings is wired so PUT /api/v1/admin/server-config
+	// exercises ops.Update -> opsettings.Validate("jira", ...).
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	require.NotNil(t, srv.GetOperationalSettings())
+
+	invalidBodies := []struct {
+		name string
+		jira map[string]any
+	}{
+		{"http link-local site_url", map[string]any{"site_url": "http://169.254.169.254"}},
+		{"http site_url", map[string]any{"site_url": "http://acme.atlassian.net"}},
+		{"non-atlassian host", map[string]any{"site_url": "https://jira.example.com"}},
+		{"nested subdomain", map[string]any{"site_url": "https://a.b.atlassian.net"}},
+		{"site_url with port", map[string]any{"site_url": "https://acme.atlassian.net:8443"}},
+		{"site_url with userinfo", map[string]any{"site_url": "https://user:pass@acme.atlassian.net"}},
+		{"non-UUID cloud_id", map[string]any{"cloud_id": "not-a-uuid"}},
+		{"http mcp_url", map[string]any{"mcp_url": "http://mcp.atlassian.com/v2/mcp"}},
+		{"ftp mcp_url", map[string]any{"mcp_url": "ftp://x"}},
+		{"http api_base_url", map[string]any{"api_base_url": "http://10.0.0.1:8080"}},
+		{"ftp api_base_url", map[string]any{"api_base_url": "ftp://api.atlassian.com"}},
+		{"http auth_url", map[string]any{"auth_url": "http://127.0.0.1"}},
+		{"ftp auth_url", map[string]any{"auth_url": "ftp://auth.atlassian.com"}},
+	}
+
+	for _, tc := range invalidBodies {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+				"server": map[string]any{"jira": tc.jira},
+			})
+			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, "body=%s", rec.Body.String())
+		})
+	}
+
+	// Valid normalized doc saves cleanly through server-config PUT.
+	validUUID := "33333333-4444-5555-6666-777777777777"
+	rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"server": map[string]any{
+			"jira": map[string]any{
+				"site_url":         "https://acme.atlassian.net",
+				"cloud_id":         validUUID,
+				"webhooks_enabled": true,
+				"mcp_enabled":      true,
+				"mcp_url":          opsettings.JiraDefaultMCPURL,
+				"api_base_url":     opsettings.JiraDefaultAPIBaseURL,
+				"auth_url":         opsettings.JiraDefaultAuthURL,
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Empty jira config (clearing / unconfigured site) also remains valid.
+	emptyRec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"server": map[string]any{
+			"jira": map[string]any{},
+		},
+	})
+	require.Equal(t, http.StatusOK, emptyRec.Code, emptyRec.Body.String())
+}
+
+func TestJiraAPI_NonInternalWebhookSecretIgnored(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	// Seed a non-internal hub-scoped row under JIRA_WEBHOOK_SECRET (as if
+	// created through a generic secret API before the first rotate).
+	_, err := s.UpsertSecret(context.Background(), &store.Secret{
+		ID:             "10000000-0000-4000-8000-000000000099",
+		Key:            JiraSecretWebhookSecret,
+		EncryptedValue: "not-an-internal-secret-value",
+		Scope:          store.ScopeHub,
+		ScopeID:        srv.HubID(),
+		SecretType:     store.SecretTypeEnvironment,
+		Version:        1,
+	})
+	require.NoError(t, err)
+
+	// GET must treat the non-internal row as not set.
+	getRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira", nil)
+	require.Equal(t, http.StatusOK, getRec.Code)
+	var getResp JiraConfigResponse
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &getResp))
+	assert.False(t, getResp.WebhookSecretSet, "non-internal secret row must not count as webhook_secret_set")
+
+	// Rotate must NOT copy the non-internal value into JIRA_WEBHOOK_SECRET_PREVIOUS,
+	// and must replace JIRA_WEBHOOK_SECRET with a SecretTypeInternal row.
+	rotRec := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil)
+	require.Equal(t, http.StatusOK, rotRec.Code, rotRec.Body.String())
+	var rotResp JiraWebhookSecretRotateResponse
+	require.NoError(t, json.Unmarshal(rotRec.Body.Bytes(), &rotResp))
+	require.NotEmpty(t, rotResp.Secret)
+	assert.Nil(t, rotResp.PreviousSecretExpiresAt, "non-internal row must not be copied into _PREVIOUS")
+
+	_, prevErr := s.GetSecret(context.Background(), JiraSecretWebhookSecretPrevious, store.ScopeHub, srv.HubID())
+	assert.ErrorIs(t, prevErr, store.ErrNotFound)
+
+	curRow, err := s.GetSecret(context.Background(), JiraSecretWebhookSecret, store.ScopeHub, srv.HubID())
+	require.NoError(t, err)
+	assert.Equal(t, store.SecretTypeInternal, curRow.SecretType)
+}
+
+func TestJiraAPI_TenantInfoRedirectRefused(t *testing.T) {
+	resolvedUUID := "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+
+	for _, tc := range []struct {
+		name     string
+		location string
+	}{
+		{"off-host redirect", "https://evil.example.com/_edge/tenant_info"},
+		{"downgrade to http redirect", "http://acme.atlassian.net/_edge/tenant_info"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := testServer(t)
+			setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-Redirected") == "" && r.URL.Path == "/_edge/tenant_info" {
+					w.Header().Set("Location", tc.location)
+					w.WriteHeader(http.StatusFound)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"cloudId":"` + resolvedUUID + `"}`))
+			}))
+			defer ts.Close()
+			srv.jiraHTTPClient = jiraRedirectClientToTestServer(ts)
+
+			rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
+				"site_url": "https://acme.atlassian.net",
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			var resp JiraConfigResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Equal(t, "https://acme.atlassian.net", resp.SiteURL)
+			assert.Empty(t, resp.CloudID, "redirected lookup must not resolve cloud_id")
+			assert.False(t, resp.Readiness.CloudIDResolved)
+			assert.NotEmpty(t, resp.CloudIDError)
+		})
+	}
+}
+
+func TestJiraAPI_MutatingRoutesSessionOnly(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	super := hubConfigTokenUser(t, s, "jira-session-only-super", store.SystemRoleSuperAdmin)
+	readKey := mintHubConfigToken(t, srv, super, hubBoundary(), "hub_jira:read")
+
+	// Scoped UAT with hub_jira:read is admitted on GET /api/v1/jira.
+	rec := doRequestWithToken(t, srv, readKey, http.MethodGet, "/api/v1/jira", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Scoped UAT is refused with session-only ReasonCredentialManagement on PUT and rotate.
+	rec = doRequestWithToken(t, srv, readKey, http.MethodPut, "/api/v1/jira", map[string]any{
+		"site_url": "https://acme.atlassian.net",
+		"cloud_id": "44444444-5555-6666-7777-888888888888",
+	})
+	requireSessionOnlyRefusal(t, rec, authzop.ReasonCredentialManagement, "PUT /api/v1/jira")
+
+	rec = doRequestWithToken(t, srv, readKey, http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil)
+	requireSessionOnlyRefusal(t, rec, authzop.ReasonCredentialManagement, "POST /api/v1/jira/webhook-secret/rotate")
+
+	// Interactive session caller succeeds on PUT and rotate.
+	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
+		"site_url": "https://acme.atlassian.net",
+		"cloud_id": "44444444-5555-6666-7777-888888888888",
+	})
+	requireNoSessionOnlyRefusal(t, rec)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil)
+	requireNoSessionOnlyRefusal(t, rec)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }

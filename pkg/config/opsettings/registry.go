@@ -1299,6 +1299,13 @@ func validateCrossField(section string, doc json.RawMessage) []config.Validation
 			return []config.ValidationError{{Path: "enforced", Message: err.Error()}}
 		}
 		return nil
+	case "jira":
+		var js JiraSettings
+		if err := json.Unmarshal(doc, &js); err != nil {
+			// ValidateSchema already reported any JSON or field-type error.
+			return nil
+		}
+		return js.Validate()
 	default:
 		return nil
 	}

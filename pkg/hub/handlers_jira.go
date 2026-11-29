@@ -33,7 +33,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
-	"github.com/google/uuid"
 	yamlv3 "gopkg.in/yaml.v3"
 )
 
@@ -109,32 +108,27 @@ func (s *Server) jiraWebhookURL() string {
 	return base + "/api/v1/webhooks/jira"
 }
 
+func withJiraDefaults(cfg JiraServerConfig) JiraServerConfig {
+	resolved := (opsettings.JiraSettings{
+		MCPURL:     cfg.MCPURL,
+		APIBaseURL: cfg.APIBaseURL,
+		AuthURL:    cfg.AuthURL,
+	}).WithDefaults()
+	cfg.MCPURL = resolved.MCPURL
+	cfg.APIBaseURL = resolved.APIBaseURL
+	cfg.AuthURL = resolved.AuthURL
+	return cfg
+}
+
 func (s *Server) effectiveJiraConfig() JiraServerConfig {
 	s.mu.RLock()
 	cfg := s.config.JiraConfig
 	s.mu.RUnlock()
-	if cfg.MCPURL == "" {
-		cfg.MCPURL = opsettings.JiraDefaultMCPURL
-	}
-	if cfg.APIBaseURL == "" {
-		cfg.APIBaseURL = opsettings.JiraDefaultAPIBaseURL
-	}
-	if cfg.AuthURL == "" {
-		cfg.AuthURL = opsettings.JiraDefaultAuthURL
-	}
-	return cfg
+	return withJiraDefaults(cfg)
 }
 
 func (s *Server) buildJiraConfigResponse(ctx context.Context, cfg JiraServerConfig, cloudIDError string) JiraConfigResponse {
-	if cfg.MCPURL == "" {
-		cfg.MCPURL = opsettings.JiraDefaultMCPURL
-	}
-	if cfg.APIBaseURL == "" {
-		cfg.APIBaseURL = opsettings.JiraDefaultAPIBaseURL
-	}
-	if cfg.AuthURL == "" {
-		cfg.AuthURL = opsettings.JiraDefaultAuthURL
-	}
+	cfg = withJiraDefaults(cfg)
 	secretSet := s.hasStoredJiraSecret(ctx, JiraSecretWebhookSecret)
 	prevExpiresAt := s.jiraPreviousSecretExpiresAt(ctx)
 
@@ -196,7 +190,7 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	explicitCloudID := false
 
 	if req.SiteURL != nil {
-		norm, err := normalizeJiraSiteURL(*req.SiteURL)
+		norm, err := opsettings.NormalizeJiraSiteURL(*req.SiteURL)
 		if err != nil {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "site_url"})
 			return
@@ -208,7 +202,7 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.CloudID != nil {
-		norm, err := normalizeJiraCloudID(*req.CloudID)
+		norm, err := opsettings.NormalizeJiraCloudID(*req.CloudID)
 		if err != nil {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "cloud_id"})
 			return
@@ -220,7 +214,7 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.MCPURL != nil {
-		norm, err := normalizeJiraHTTPSURL("mcp_url", *req.MCPURL)
+		norm, err := opsettings.NormalizeJiraHTTPSURL("mcp_url", *req.MCPURL)
 		if err != nil {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "mcp_url"})
 			return
@@ -229,7 +223,7 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.APIBaseURL != nil {
-		norm, err := normalizeJiraHTTPSURL("api_base_url", *req.APIBaseURL)
+		norm, err := opsettings.NormalizeJiraHTTPSURL("api_base_url", *req.APIBaseURL)
 		if err != nil {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "api_base_url"})
 			return
@@ -238,7 +232,7 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.AuthURL != nil {
-		norm, err := normalizeJiraHTTPSURL("auth_url", *req.AuthURL)
+		norm, err := opsettings.NormalizeJiraHTTPSURL("auth_url", *req.AuthURL)
 		if err != nil {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "auth_url"})
 			return
@@ -365,11 +359,11 @@ func parseJiraPreviousSecretExpiresAt(description string) (time.Time, bool) {
 func (s *Server) hasStoredJiraSecret(ctx context.Context, name string) bool {
 	if s.secretBackend != nil {
 		meta, err := s.secretBackend.GetMeta(ctx, name, store.ScopeHub, s.hubID)
-		return err == nil && meta != nil
+		return err == nil && meta != nil && meta.SecretType == store.SecretTypeInternal
 	}
 	if s.store != nil {
 		sec, err := s.store.GetSecret(ctx, name, store.ScopeHub, s.hubID)
-		return err == nil && sec != nil
+		return err == nil && sec != nil && sec.SecretType == store.SecretTypeInternal
 	}
 	return false
 }
@@ -378,13 +372,13 @@ func (s *Server) jiraPreviousSecretExpiresAt(ctx context.Context) *time.Time {
 	var desc string
 	if s.secretBackend != nil {
 		meta, err := s.secretBackend.GetMeta(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, s.hubID)
-		if err != nil || meta == nil {
+		if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
 			return nil
 		}
 		desc = meta.Description
 	} else if s.store != nil {
 		sec, err := s.store.GetSecret(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, s.hubID)
-		if err != nil || sec == nil {
+		if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
 			return nil
 		}
 		desc = sec.Description
@@ -401,6 +395,13 @@ func (s *Server) jiraPreviousSecretExpiresAt(ctx context.Context) *time.Time {
 
 func (s *Server) loadJiraHubSecret(ctx context.Context, name string) (string, error) {
 	if s.secretBackend != nil {
+		meta, err := s.secretBackend.GetMeta(ctx, name, store.ScopeHub, s.hubID)
+		if err != nil {
+			return "", err
+		}
+		if meta == nil || meta.SecretType != store.SecretTypeInternal {
+			return "", store.ErrNotFound
+		}
 		sv, err := s.secretBackend.Get(ctx, name, store.ScopeHub, s.hubID)
 		if err != nil {
 			return "", err
@@ -408,6 +409,13 @@ func (s *Server) loadJiraHubSecret(ctx context.Context, name string) (string, er
 		return sv.Value, nil
 	}
 	if s.store == nil {
+		return "", store.ErrNotFound
+	}
+	sec, err := s.store.GetSecret(ctx, name, store.ScopeHub, s.hubID)
+	if err != nil {
+		return "", err
+	}
+	if sec == nil || sec.SecretType != store.SecretTypeInternal {
 		return "", store.ErrNotFound
 	}
 	stored, err := s.store.GetSecretValue(ctx, name, store.ScopeHub, s.hubID)
@@ -502,96 +510,6 @@ func (s *Server) persistJiraConfigToYAML(cfg JiraServerConfig) error {
 	return config.WriteSettingsFileLocked(lock, settingsPath, newData)
 }
 
-// normalizeJiraSiteURL validates and normalizes a Jira Cloud site URL:
-// HTTPS only, host must match *.atlassian.net (custom-domain allowlist is
-// deferred), no userinfo or explicit port, and path/query/fragment/trailing
-// slash stripped. An empty string clears the site URL.
-func normalizeJiraSiteURL(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("invalid site_url: %w", err)
-	}
-	if !strings.EqualFold(u.Scheme, "https") {
-		return "", fmt.Errorf("site_url must use https")
-	}
-	if u.User != nil {
-		return "", fmt.Errorf("site_url must not contain userinfo")
-	}
-	if u.Port() != "" {
-		return "", fmt.Errorf("site_url must not specify an explicit port")
-	}
-	host := strings.ToLower(u.Hostname())
-	if !isAllowedAtlassianSiteHost(host) {
-		return "", fmt.Errorf("site_url host must match *.atlassian.net")
-	}
-	return "https://" + host, nil
-}
-
-func isAllowedAtlassianSiteHost(host string) bool {
-	const suffix = ".atlassian.net"
-	if !strings.HasSuffix(host, suffix) {
-		return false
-	}
-	sub := strings.TrimSuffix(host, suffix)
-	if sub == "" || strings.Contains(sub, ".") {
-		return false
-	}
-	if sub[0] == '-' || sub[len(sub)-1] == '-' {
-		return false
-	}
-	for i := 0; i < len(sub); i++ {
-		c := sub[i]
-		isLower := c >= 'a' && c <= 'z'
-		isDigit := c >= '0' && c <= '9'
-		if !isLower && !isDigit && c != '-' {
-			return false
-		}
-	}
-	return true
-}
-
-func normalizeJiraHTTPSURL(field, raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("invalid %s: %w", field, err)
-	}
-	if !strings.EqualFold(u.Scheme, "https") {
-		return "", fmt.Errorf("%s must use https", field)
-	}
-	if u.User != nil {
-		return "", fmt.Errorf("%s must not contain userinfo", field)
-	}
-	if u.Hostname() == "" {
-		return "", fmt.Errorf("%s must include a host", field)
-	}
-	u.Scheme = "https"
-	u.Host = strings.ToLower(u.Host)
-	u.Path = strings.TrimRight(u.Path, "/")
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String(), nil
-}
-
-func normalizeJiraCloudID(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	parsed, err := uuid.Parse(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("cloud_id must be a valid UUID")
-	}
-	return parsed.String(), nil
-}
-
 func (s *Server) jiraClientForHost(expectedHost string) *http.Client {
 	checkRedirect := func(req *http.Request, via []*http.Request) error {
 		if len(via) >= jiraMaxRedirects {
@@ -659,7 +577,7 @@ func (s *Server) resolveJiraCloudID(ctx context.Context, siteURL string) (string
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return "", fmt.Errorf("tenant_info returned invalid JSON")
 	}
-	cloudID, err := normalizeJiraCloudID(payload.CloudID)
+	cloudID, err := opsettings.NormalizeJiraCloudID(payload.CloudID)
 	if err != nil || cloudID == "" {
 		return "", fmt.Errorf("tenant_info response missing valid cloudId UUID")
 	}

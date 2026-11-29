@@ -645,6 +645,51 @@ func TestJiraSettingsRoundTripAndDefaults(t *testing.T) {
 	}
 }
 
+func TestJiraValidateCrossField(t *testing.T) {
+	invalidCases := []struct {
+		name string
+		doc  string
+	}{
+		{"http site_url", `{"site_url":"http://acme.atlassian.net"}`},
+		{"http link-local site_url", `{"site_url":"http://169.254.169.254"}`},
+		{"non-atlassian host", `{"site_url":"https://jira.example.com"}`},
+		{"bare atlassian.net", `{"site_url":"https://atlassian.net"}`},
+		{"nested subdomain", `{"site_url":"https://a.b.atlassian.net"}`},
+		{"site_url with port", `{"site_url":"https://acme.atlassian.net:8443"}`},
+		{"site_url with userinfo", `{"site_url":"https://user:pass@acme.atlassian.net"}`},
+		{"non-UUID cloud_id", `{"cloud_id":"not-a-uuid"}`},
+		{"http mcp_url", `{"mcp_url":"http://mcp.atlassian.com/v2/mcp"}`},
+		{"ftp mcp_url", `{"mcp_url":"ftp://mcp.atlassian.com/v2/mcp"}`},
+		{"http api_base_url", `{"api_base_url":"http://10.0.0.1:8080"}`},
+		{"ftp api_base_url", `{"api_base_url":"ftp://api.atlassian.com"}`},
+		{"http auth_url", `{"auth_url":"http://127.0.0.1"}`},
+		{"ftp auth_url", `{"auth_url":"ftp://auth.atlassian.com"}`},
+	}
+	for _, tc := range invalidCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if errs := Validate("jira", json.RawMessage(tc.doc)); len(errs) == 0 {
+				t.Errorf("Validate(jira, %s) returned no errors, want rejection", tc.doc)
+			}
+		})
+	}
+
+	validCases := []struct {
+		name string
+		doc  string
+	}{
+		{"empty object", `{}`},
+		{"empty strings", `{"site_url":"","cloud_id":"","mcp_url":"","api_base_url":"","auth_url":""}`},
+		{"valid normalized doc", `{"site_url":"https://acme.atlassian.net","cloud_id":"11111111-2222-3333-4444-555555555555","webhooks_enabled":true,"mcp_enabled":true,"mcp_url":"https://mcp.atlassian.com/v2/mcp","api_base_url":"https://api.atlassian.com","auth_url":"https://auth.atlassian.com"}`},
+	}
+	for _, tc := range validCases {
+		t.Run("accept_"+tc.name, func(t *testing.T) {
+			if errs := Validate("jira", json.RawMessage(tc.doc)); len(errs) > 0 {
+				t.Errorf("Validate(jira, %s) returned unexpected errors: %v", tc.doc, errs)
+			}
+		})
+	}
+}
+
 func TestGitHubAppSlugAndMentionAliasesRoundTrip(t *testing.T) {
 	k := koanf.New(".")
 	_ = k.Load(confmap.Provider(map[string]interface{}{
