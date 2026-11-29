@@ -762,6 +762,31 @@ jobs:
           esac
           exit "$rc"
 
+      - name: Check Trigger Re-attribution
+        run: |
+          # mixed-rule-arrays-design.md §11.6 (ptone/scion#9916, #9990): every
+          # trigger re-attribution and AuthorityCeiling / InitiatorAttribution
+          # write under pkg/hub/... must go through (*Server).reattributeTriggerRevision.
+          # Invoked directly, like check-agent-mutators, so exit 1 (finding)
+          # and exit 2 (nothing analysed) stay distinct.
+          set +e
+          ./hack/check-trigger-reattribution.sh --self-test
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            set -e
+            echo "::error title=Trigger re-attribution NOT checked::check-trigger-reattribution --self-test failed (exit $rc) — the guard itself is broken or could not run, so nothing was analysed."
+            exit "$rc"
+          fi
+          ./hack/check-trigger-reattribution.sh
+          rc=$?
+          set -e
+          case "$rc" in
+            0) ;;
+            1) echo "::error title=Trigger re-attribution::A trigger re-attribution or AuthorityCeiling/InitiatorAttribution write under pkg/hub/... bypasses (*Server).reattributeTriggerRevision (mixed-rule-arrays-design.md §11.6). See the step log above." ;;
+            *) echo "::error title=Trigger re-attribution NOT checked::check-trigger-reattribution could not run (exit $rc) — NOTHING WAS ANALYSED. This is an environment failure, not a statement about the codebase." ;;
+          esac
+          exit "$rc"
+
       - name: Check Route Authorization Manifest
         run: |
           # Invoked directly rather than via `make check-route-authz-manifest`:
