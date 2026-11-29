@@ -319,6 +319,14 @@ func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrS
 	var commentReqStarted atomic.Bool
 	var commentCtxCanceled atomic.Bool
 	slowMux := http.NewServeMux()
+	slowMux.HandleFunc("/app", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":          778899,
+			"slug":        "scion-bot",
+			"name":        "Scion Bot",
+			"permissions": map[string]string{"contents": "write", "pull_requests": "write", "issues": "write", "metadata": "read"},
+		})
+	})
 	slowMux.HandleFunc("/app/installations/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens") {
 			w.WriteHeader(http.StatusCreated)
