@@ -583,6 +583,31 @@ jobs:
           fi
           exit "$rc"
 
+      - name: Check Root Open Callers
+        run: |
+          # Invoked directly rather than via `make check-root-open`: GNU make
+          # reports its own failure code (always 2), which would collapse the
+          # script's exit 1 (violations / stale allowlist) and exit 3/4
+          # (nothing was analysed; see hack/LINT-CONVENTIONS.md) into one
+          # indistinguishable result.
+          set +e
+          ./hack/check-root-open.sh --self-test
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            set -e
+            echo "::error title=Root open callers NOT checked::check-root-open --self-test failed (exit $rc) — the guard itself is broken or could not run, so nothing was analysed."
+            exit "$rc"
+          fi
+          ./hack/check-root-open.sh
+          rc=$?
+          set -e
+          case "$rc" in
+            0) ;;
+            1) echo "::error title=Root open callers::A direct (*os.Root).Open/OpenFile/Create or os.OpenInRoot call does not match hack/root-open-allowlist.txt. Use pkg/util/rootopen helpers, or add/update a justified entry in hack/root-open-allowlist.txt. Details are in the step log." ;;
+            *) echo "::error title=Root open callers NOT checked::check-root-open could not run (exit $rc) — NOTHING WAS ANALYSED. This is an environment failure, not a statement about the codebase." ;;
+          esac
+          exit "$rc"
+
       - name: Check ent driver assertions
         run: |
           set +e
