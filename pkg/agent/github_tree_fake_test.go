@@ -15,9 +15,20 @@
 package agent
 
 import (
+	"crypto/sha1" //nolint:gosec // git blob object IDs are SHA-1
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 )
+
+// gitBlobSHA returns the lowercase 40-hex git blob SHA-1 for content.
+func gitBlobSHA(content []byte) string {
+	h := sha1.New() //nolint:gosec // git blob object IDs are SHA-1
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(content))
+	_, _ = h.Write(content)
+	return hex.EncodeToString(h.Sum(nil))
+}
 
 // fakeTreeFile is one entry a fake GitHub server lists for a skill
 // directory. writeTestTree renders it as a git trees API entry whose path
@@ -33,6 +44,9 @@ type fakeTreeFile struct {
 	Size int
 	// Mode is the git mode of a "file"; empty means "100644".
 	Mode string
+	// SHA is the git blob SHA-1; empty skips blob-SHA verification in legacy
+	// fake servers that do not compute real git blob SHAs.
+	SHA string
 }
 
 type fakeTreeEntry struct {
@@ -47,7 +61,7 @@ type fakeTreeEntry struct {
 func testTreeJSON(files []fakeTreeFile) ([]byte, error) {
 	entries := make([]fakeTreeEntry, 0, len(files))
 	for _, f := range files {
-		e := fakeTreeEntry{Path: f.Name, SHA: "0000000000000000000000000000000000000000", Size: f.Size}
+		e := fakeTreeEntry{Path: f.Name, SHA: f.SHA, Size: f.Size}
 		switch f.Type {
 		case "dir":
 			e.Type, e.Mode = "tree", "040000"

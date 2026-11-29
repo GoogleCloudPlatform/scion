@@ -145,7 +145,7 @@ func TestSkillsResolve_GHRateLimitedRefInBatch(t *testing.T) {
 	assert.True(t, gotResolved[cached], "a cached ref must be served during the cooldown")
 	require.Len(t, resp.Errors, 2, "errors: %+v", resp.Errors)
 	for _, e := range resp.Errors {
-		assert.Equal(t, agent.GitHubRateLimitedCode, e.Code, "%s", e.URI)
+		assert.Equal(t, agent.SkillErrCodeRateLimited, e.Code, "%s", e.URI)
 		assert.Equal(t, "rate limited by the skill source", e.Message, "%s", e.URI)
 	}
 	assert.Equal(t, int64(1), gh.limitedCalls.Load(), "the limited ref must be requested once, with no retry")

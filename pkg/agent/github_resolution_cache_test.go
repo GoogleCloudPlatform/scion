@@ -118,13 +118,14 @@ func TestGitHubResolutionCache_PersistAndReload(t *testing.T) {
 		t.Fatalf("NewGitHubResolutionCache: %v", err)
 	}
 
+	key := testCredKey("gh://owner/repo/persist@main", "")
 	skill := ResolvedSkill{
 		Name:    "persist-skill",
 		URI:     "gh://owner/repo/persist@main",
 		Version: "abc123def456",
 		Hash:    "sha256:persist",
 	}
-	cache.putEntry("gh://owner/repo/persist@main", skill, false)
+	cache.putEntry(key, skill, false)
 	cache.Flush()
 
 	// Verify file exists on disk
@@ -139,7 +140,7 @@ func TestGitHubResolutionCache_PersistAndReload(t *testing.T) {
 		t.Fatalf("NewGitHubResolutionCache (reload): %v", err)
 	}
 
-	got, ok := cache2.Get("gh://owner/repo/persist@main")
+	got, ok := cache2.Get(key)
 	if !ok {
 		t.Fatal("expected cache hit after reload, got miss")
 	}
@@ -149,9 +150,13 @@ func TestGitHubResolutionCache_PersistAndReload(t *testing.T) {
 }
 
 // testCredKey returns a cache key in the format resolutionCacheKey produces
-// for a credential-scoped ref.
+// for ref and credential (pass "" for anonymous).
 func testCredKey(ref, credential string) string {
-	return ref + "#" + credentialFingerprint(credential)
+	ghRef, err := ParseGitHubSkillURI(ref)
+	if err != nil {
+		panic("testCredKey: " + err.Error())
+	}
+	return resolutionCacheKey(ghRef, credential)
 }
 
 // TestGitHubResolutionCache_CredentialEntryPersisted verifies that an entry
@@ -214,10 +219,10 @@ func TestGitHubResolutionCache_MixedPublicAndCredential(t *testing.T) {
 		t.Fatalf("NewGitHubResolutionCache: %v", err)
 	}
 
-	publicKey := "gh://owner/repo/pub-skill@main"
+	publicKey := testCredKey("gh://owner/repo/pub-skill@main", "")
 	credKey := testCredKey("gh://owner/repo/priv-skill@main", "cred-value")
 
-	cache.putEntry(publicKey, ResolvedSkill{Name: "pub-skill", URI: publicKey}, false)
+	cache.putEntry(publicKey, ResolvedSkill{Name: "pub-skill", URI: "gh://owner/repo/pub-skill@main"}, false)
 	cache.putEntry(credKey, ResolvedSkill{Name: "priv-skill", URI: "gh://owner/repo/priv-skill@main"}, false)
 	cache.Flush()
 

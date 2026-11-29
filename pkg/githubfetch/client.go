@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -493,8 +494,8 @@ func (c *Client) fetchFile(ctx context.Context, s Source, commitSHA string, f Fi
 	if s.Owner == "" || s.Repo == "" {
 		return 0, &Error{Kind: KindInvalidSource, Hint: "missing owner or repo"}
 	}
-	if commitSHA == "" {
-		return 0, &Error{Kind: KindInvalidSource, Repo: s.RepoSlug(), Hint: "missing commit SHA"}
+	if !IsFullCommitSHA(commitSHA) {
+		return 0, &Error{Kind: KindInvalidSource, Repo: s.RepoSlug(), Hint: "commit SHA must be a full 40-character lowercase hex SHA"}
 	}
 	if !validRelativePath(f.Path) {
 		return 0, &Error{Kind: KindUnsupportedContent, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "unsafe file path"}
@@ -601,7 +602,12 @@ func (c *Client) FetchFolder(ctx context.Context, s Source, cred Credential, dst
 
 // FetchFolderResolved materializes a folder whose commitSHA and tree have
 // already been resolved and validated by the caller (e.g., when a caller checks
-// tree.TreeSHA for a no-op before downloading).
+// tree.TreeSHA for a no-op before downloading). tree must come from ListTree
+// for the same source and commitSHA.
+//
+// Because files are written into dst as they arrive, dst may contain partial
+// or incomplete files on any error; callers must discard dst when
+// FetchFolderResolved returns a non-nil error.
 func (c *Client) FetchFolderResolved(ctx context.Context, s Source, commitSHA string, tree *Tree, cred Credential, dst *os.Root, l Limits) (FolderResult, error) {
 	l = l.withDefaults()
 	if l.Timeout > 0 {
@@ -648,13 +654,10 @@ func (c *Client) shouldUseRaw(tree *Tree, l Limits) bool {
 	}
 	var total int64
 	for _, f := range tree.Files {
-		if f.Size < 0 {
+		if f.Size < 0 || f.Size > maxBytes-total {
 			return false
 		}
 		total += f.Size
-		if total > maxBytes {
-			return false
-		}
 	}
 	return true
 }
@@ -684,10 +687,10 @@ func (c *Client) fetchFolderRaw(ctx context.Context, s Source, commitSHA string,
 		if f.Size < 0 || (l.MaxFileBytes > 0 && f.Size > l.MaxFileBytes) {
 			return FolderResult{}, &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "file exceeds maximum file size"}
 		}
-		plannedTotal += f.Size
-		if l.MaxTotal > 0 && plannedTotal > l.MaxTotal {
+		if f.Size > math.MaxInt64-plannedTotal || (l.MaxTotal > 0 && f.Size > l.MaxTotal-plannedTotal) {
 			return FolderResult{}, &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "directory exceeds maximum total size"}
 		}
+		plannedTotal += f.Size
 		files = append(files, f)
 		if l.MaxFiles > 0 && len(files) > l.MaxFiles {
 			return FolderResult{}, &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "directory exceeds maximum file count"}
@@ -793,9 +796,9 @@ func (c *Client) fetchFolderRaw(ctx context.Context, s Source, commitSHA string,
 				// MaxTotal and each file is capped at f.Size, so this guards
 				// against any future caller or File with Size==0 and BlobSHA=="".
 				mu.Lock()
-				totalWritten += n
-				over := l.MaxTotal > 0 && totalWritten > l.MaxTotal
+				over := n > math.MaxInt64-totalWritten || (l.MaxTotal > 0 && n > l.MaxTotal-totalWritten)
 				if !over {
+					totalWritten += n
 					completed++
 				}
 				mu.Unlock()
@@ -920,9 +923,28 @@ func (c *Client) do(ctx context.Context, req Request, repo string, cred Credenti
 	var lastErr *Error
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
+			if checkCooldown {
+				if until, active := c.cooldown.Active(scope); active {
+					ra := until.Sub(c.clock())
+					if ra < 0 {
+						ra = 0
+					}
+					return nil, &Error{
+						Kind:       KindRateLimited,
+						Status:     http.StatusTooManyRequests,
+						RetryAfter: ra,
+						Repo:       repo,
+						CredKind:   cred.Kind,
+						Hint:       cred.Hint,
+					}
+				}
+			}
 			backoff := time.Duration(1<<(attempt-1)) * 200 * time.Millisecond
 			select {
 			case <-ctx.Done():
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) && lastErr != nil {
+					return nil, lastErr
+				}
 				return nil, &Error{Kind: KindTimeout, Repo: repo, CredKind: cred.Kind}
 			case <-time.After(backoff):
 			}

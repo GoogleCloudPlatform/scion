@@ -16,7 +16,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -26,71 +25,11 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 )
 
-func TestGitHubSkillTreePath(t *testing.T) {
-	got := GitHubSkillTreePath("acme", "skills", "skills/my tool", testCommitSHA)
-	want := "/repos/acme/skills/git/trees/" + testCommitSHA + ":skills/my%20tool?recursive=1"
-	if got != want {
-		t.Fatalf("GitHubSkillTreePath = %q, want %q", got, want)
-	}
-}
-
-func TestDecodeGitHubSkillTree(t *testing.T) {
-	body := `{"sha":"t","truncated":false,"tree":[
-		{"path":"SKILL.md","mode":"100644","type":"blob","sha":"a","size":3},
-		{"path":"scripts","mode":"040000","type":"tree","sha":"b"},
-		{"path":"scripts/run.sh","mode":"100755","type":"blob","sha":"c","size":4},
-		{"path":"scripts/odd.sh","mode":"100754","type":"blob","sha":"d","size":5},
-		{"path":"link","mode":"120000","type":"blob","sha":"e","size":7}
-	]}`
-	got, err := DecodeGitHubSkillTree(strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []GitHubTreeFile{
-		{Path: "SKILL.md", SHA: "a", Size: 3, Mode: "0644"},
-		{Path: "scripts/run.sh", SHA: "c", Size: 4, Mode: "0755"},
-		// Any execute bit normalises to 0755, as ptone/scion#5657 does.
-		{Path: "scripts/odd.sh", SHA: "d", Size: 5, Mode: "0755"},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("DecodeGitHubSkillTree =\n%+v\nwant\n%+v", got, want)
-	}
-}
-
-func TestDecodeGitHubSkillTree_Rejects(t *testing.T) {
-	blob := func(path string) string {
-		return `{"truncated":false,"tree":[{"path":` + quoteJSON(path) + `,"mode":"100644","type":"blob","sha":"a","size":1}]}`
-	}
-	cases := []struct {
-		name string
-		body string
-		want error
-	}{
-		{"truncated", `{"truncated":true,"tree":[{"path":"SKILL.md","mode":"100644","type":"blob","sha":"a"}]}`, ErrGitHubTreeTruncated},
-		{"submodule", `{"truncated":false,"tree":[{"path":"vendor","mode":"160000","type":"commit","sha":"a"}]}`, ErrGitHubTreeSubmodule},
-		{"empty path", blob(""), ErrGitHubTreeUnsafePath},
-		{"absolute", blob("/etc/passwd"), ErrGitHubTreeUnsafePath},
-		{"parent", blob("../SKILL.md"), ErrGitHubTreeUnsafePath},
-		{"inner parent", blob("a/../../b"), ErrGitHubTreeUnsafePath},
-		{"dot segment", blob("./SKILL.md"), ErrGitHubTreeUnsafePath},
-		{"empty segment", blob("a//b"), ErrGitHubTreeUnsafePath},
-		{"trailing slash", blob("a/"), ErrGitHubTreeUnsafePath},
-		{"backslash", blob(`a\\..\\b`), ErrGitHubTreeUnsafePath},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			files, err := DecodeGitHubSkillTree(strings.NewReader(tc.body))
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("err = %v, want %v (files %+v)", err, tc.want, files)
-			}
-		})
-	}
-}
-
 // manyBlobsTree is a git trees API response listing n regular files plus
-// a symlink, which does not count toward MaxGitHubSkillFiles.
+// a symlink, which does not count toward SkillLimits().MaxFiles.
 func manyBlobsTree(n int) string {
 	var b strings.Builder
 	b.WriteString(`{"truncated":false,"tree":[{"path":"link","mode":"120000","type":"blob","sha":"l","size":1}`)
@@ -101,27 +40,13 @@ func manyBlobsTree(n int) string {
 	return b.String()
 }
 
-func TestDecodeGitHubSkillTree_FileLimit(t *testing.T) {
-	files, err := DecodeGitHubSkillTree(strings.NewReader(manyBlobsTree(MaxGitHubSkillFiles)))
-	if err != nil || len(files) != MaxGitHubSkillFiles {
-		t.Fatalf("at the limit: %d files, err %v; want %d, nil", len(files), err, MaxGitHubSkillFiles)
-	}
-	_, err = DecodeGitHubSkillTree(strings.NewReader(manyBlobsTree(MaxGitHubSkillFiles + 1)))
-	if !errors.Is(err, ErrGitHubSkillTooManyFiles) {
-		t.Fatalf("over the limit: err %v, want ErrGitHubSkillTooManyFiles", err)
-	}
-	if want := "skill has more than 1000 files"; err.Error() != want {
-		t.Fatalf("error text %q, want %q", err.Error(), want)
-	}
-}
-
 // TestGitHubSkillResolver_FileLimitBeforeDownload pins that the local
-// resolver refuses a skill over MaxGitHubSkillFiles without downloading
+// resolver refuses a skill over SkillLimits().MaxFiles without downloading
 // any of its files.
 func TestGitHubSkillResolver_FileLimitBeforeDownload(t *testing.T) {
 	server, mux := newTestGitHubServer(t)
 	mux.HandleFunc("/repos/owner/repo/git/trees/"+testCommitSHA+":skills/tool", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(manyBlobsTree(MaxGitHubSkillFiles + 1)))
+		_, _ = w.Write([]byte(manyBlobsTree(githubfetch.SkillLimits().MaxFiles + 1)))
 	})
 	var downloads atomic.Int64
 	mux.HandleFunc("/raw/", func(w http.ResponseWriter, _ *http.Request) {
@@ -136,7 +61,7 @@ func TestGitHubSkillResolver_FileLimitBeforeDownload(t *testing.T) {
 	if len(res.Resolved) != 0 || len(res.Errors) != 1 {
 		t.Fatalf("want one error, got %+v", res)
 	}
-	if msg := res.Errors[0].Message; !strings.Contains(msg, "skill has more than 1000 files") {
+	if msg := res.Errors[0].Message; !strings.Contains(msg, "maximum file count") {
 		t.Fatalf("error %q does not name the file limit", msg)
 	}
 	if code := res.Errors[0].Code; code != SkillErrCodeUnsupportedContent {
@@ -147,25 +72,12 @@ func TestGitHubSkillResolver_FileLimitBeforeDownload(t *testing.T) {
 	}
 }
 
-func TestIsGitHubSkillTreeError(t *testing.T) {
-	for _, err := range []error{ErrGitHubTreeSubmodule, ErrGitHubSkillTooManyFiles, ErrGitHubTreeTruncated, ErrGitHubTreeUnsafePath} {
-		if !IsGitHubSkillTreeError(fmt.Errorf("wrapped: %w", err)) {
-			t.Errorf("IsGitHubSkillTreeError(%v) = false, want true", err)
-		}
-	}
-	if IsGitHubSkillTreeError(errors.New("network down")) {
-		t.Error("IsGitHubSkillTreeError(other) = true, want false")
-	}
-}
-
-func quoteJSON(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
-}
-
 // serveExecTestSkill registers a skill "tool" in owner/repo with a regular
 // SKILL.md and an executable scripts/run.sh, at testCommitSHA (ref main).
 // treeCalls counts tree listings.
 func serveExecTestSkill(mux *http.ServeMux, treeCalls *atomic.Int64) {
+	skillMD := []byte("# tool\n")
+	runSH := []byte("#!/bin/sh\necho ok\n")
 	mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(testCommitSHA))
 	})
@@ -176,18 +88,18 @@ func serveExecTestSkill(mux *http.ServeMux, treeCalls *atomic.Int64) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"sha":"t","truncated":false,"tree":[
-			{"path":"SKILL.md","mode":"100644","type":"blob","sha":"a","size":7},
+		_, _ = fmt.Fprintf(w, `{"sha":"t","truncated":false,"tree":[
+			{"path":"SKILL.md","mode":"100644","type":"blob","sha":%q,"size":%d},
 			{"path":"scripts","mode":"040000","type":"tree","sha":"b"},
-			{"path":"scripts/run.sh","mode":"100755","type":"blob","sha":"c","size":18},
+			{"path":"scripts/run.sh","mode":"100755","type":"blob","sha":%q,"size":%d},
 			{"path":"scripts/link","mode":"120000","type":"blob","sha":"d","size":6}
-		]}`))
+		]}`, gitBlobSHA(skillMD), len(skillMD), gitBlobSHA(runSH), len(runSH))
 	})
 	mux.HandleFunc("/raw/owner/repo/"+testCommitSHA+"/skills/tool/SKILL.md", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("# tool\n"))
+		_, _ = w.Write(skillMD)
 	})
 	mux.HandleFunc("/raw/owner/repo/"+testCommitSHA+"/skills/tool/scripts/run.sh", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("#!/bin/sh\necho ok\n"))
+		_, _ = w.Write(runSH)
 	})
 }
 
@@ -299,14 +211,14 @@ func TestGitHubSkillResolver_ModelessExpiredSHAEntryNotServed(t *testing.T) {
 	}
 	now := time.Now()
 	r.resolutionCache.mu.Lock()
-	r.resolutionCache.entries[resolutionCacheKey(ghRef, r.token)] = &resolutionCacheEntry{
+	r.resolutionCache.entries[r.cacheKey(ghRef, brokerCredential(r.token))] = &resolutionCacheEntry{
 		Skill: ResolvedSkill{Name: "tool", URI: uri, Version: "legacy", Files: []ResolvedFile{
 			{Path: "SKILL.md", Content: []byte("# tool\n")},
 		}},
 		CachedAt: now.Add(-time.Hour), ExpiresAt: now.Add(-time.Minute), IsBranchRef: false,
 	}
 	r.resolutionCache.mu.Unlock()
-	r.cooldown.RecordUntil(GitHubCooldownIdentity(r.token), clock.Now().Add(time.Minute))
+	r.cooldown.RecordUntil(brokerCredential(r.token).EffectiveScope(), clock.Now().Add(time.Minute))
 
 	res, err := r.Resolve(context.Background(), []api.SkillReference{{URI: uri}}, ResolveOpts{})
 	if err != nil {
@@ -347,7 +259,7 @@ func TestGitHubSkillResolver_ModelessCacheEntry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			key := resolutionCacheKey(ghRef, r.token)
+			key := r.cacheKey(ghRef, brokerCredential(r.token))
 			now := time.Now()
 			expires := now.Add(time.Hour)
 			if tc.stale {
@@ -363,7 +275,7 @@ func TestGitHubSkillResolver_ModelessCacheEntry(t *testing.T) {
 			}
 			r.resolutionCache.mu.Unlock()
 			if tc.cooldown {
-				r.cooldown.RecordUntil(GitHubCooldownIdentity(r.token), clock.Now().Add(time.Minute))
+				r.cooldown.RecordUntil(brokerCredential(r.token).EffectiveScope(), clock.Now().Add(time.Minute))
 			}
 
 			res, err := r.Resolve(context.Background(), []api.SkillReference{{URI: uri}}, ResolveOpts{})

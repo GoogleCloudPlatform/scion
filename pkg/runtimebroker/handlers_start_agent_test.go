@@ -130,6 +130,7 @@ func TestRestartAgentEndpoint_SkillResolutionError(t *testing.T) {
 	}{
 		{"not found cause", agent.SkillErrCodeNotFound, "skill not found", http.StatusNotFound},
 		{"forbidden", agent.SkillErrCodeForbidden, "could not resolve", http.StatusForbidden},
+		{"credential rejected", agent.SkillErrCodeCredentialRejected, "credential rejected", http.StatusBadGateway},
 		{"timeout", agent.SkillErrCodeTimeout, "could not resolve", http.StatusGatewayTimeout},
 	}
 	for _, tt := range tests {

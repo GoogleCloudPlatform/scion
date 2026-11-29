@@ -30,14 +30,14 @@ func TestCacheKeyAndPrefixes(t *testing.T) {
 
 	const sha = "abcdef1234567890abcdef1234567890abcdef12"
 
-	if got := CacheKey(CacheKeyRef, ep.APIHost(), "Acme", "Skills", "Main", "ignored", "app:42"); got != "ref:api.github.com/acme/skills@Main#app:42" {
-		t.Fatalf("CacheKey(ref) = %q", got)
+	if got := RefCacheKey(ep.APIHost(), "Acme", "Skills", "Main", "app:42"); got != "ref:api.github.com/acme/skills@Main#app:42" {
+		t.Fatalf("RefCacheKey = %q", got)
 	}
-	if got := CacheKey(CacheKeyTree, ep.APIHost(), "Acme", "Skills", sha, "/skills/Deploy/", "app:42"); got != "tree:api.github.com/acme/skills@"+sha+":skills/Deploy#app:42" {
-		t.Fatalf("CacheKey(tree) = %q", got)
+	if got := TreeCacheKey(ep.APIHost(), "Acme", "Skills", sha, "/skills/Deploy/", "app:42"); got != "tree:api.github.com/acme/skills@"+sha+":skills/Deploy#app:42" {
+		t.Fatalf("TreeCacheKey = %q", got)
 	}
-	if got := CacheKey(CacheKeyRef, ghe.APIHost(), "Acme", "Skills", "feat/x/y", "", ""); got != "ref:ghe.example.com/acme/skills@feat/x/y#anon" {
-		t.Fatalf("CacheKey(ref, GHE, empty scope) = %q", got)
+	if got := RefCacheKey(ghe.APIHost(), "Acme", "Skills", "feat/x/y", ""); got != "ref:ghe.example.com/acme/skills@feat/x/y#anon" {
+		t.Fatalf("RefCacheKey(GHE, empty scope) = %q", got)
 	}
 
 	refPfx, treePfx := RepoCacheKeyPrefixes(ghe.APIHost(), "Acme", "Skills")

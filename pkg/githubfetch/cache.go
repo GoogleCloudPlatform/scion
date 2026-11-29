@@ -16,32 +16,6 @@ package githubfetch
 
 import "strings"
 
-// CacheKeyKind identifies whether a cache key addresses a mutable ref
-// resolution or an immutable commit-pinned tree listing.
-type CacheKeyKind string
-
-const (
-	// CacheKeyRef keys a mutable ref -> ResolvedRef mapping (with ETag).
-	CacheKeyRef CacheKeyKind = "ref"
-	// CacheKeyTree keys an immutable (commitSHA, path) -> Tree listing,
-	// still scoped by principal because repository visibility depends on it.
-	CacheKeyTree CacheKeyKind = "tree"
-)
-
-// CacheKey builds a canonical cache key for kind (CacheKeyRef or CacheKeyTree).
-// For CacheKeyRef, refOrSHA is the ref name and path is ignored.
-// For CacheKeyTree, refOrSHA is the commit SHA and path is the directory path.
-// apiHost, owner, and repo are lowercased; refOrSHA and path preserve case.
-// An empty scope defaults to AnonScope.
-func CacheKey(kind CacheKeyKind, apiHost, owner, repo, refOrSHA, path, scope string) string {
-	switch kind {
-	case CacheKeyTree:
-		return TreeCacheKey(apiHost, owner, repo, refOrSHA, path, scope)
-	default:
-		return RefCacheKey(apiHost, owner, repo, refOrSHA, scope)
-	}
-}
-
 // RepoCacheKeyPrefixes returns the key prefixes matching every ref and tree
 // cache entry for (apiHost, owner, repo):
 //

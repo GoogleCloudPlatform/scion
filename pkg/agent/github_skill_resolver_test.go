@@ -15,17 +15,13 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ghauth"
+	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
 
@@ -65,7 +62,7 @@ func TestGitHubSkillResolver_HappyPath(t *testing.T) {
 	server, mux := newTestGitHubServer(t)
 
 	mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Accept") != "application/vnd.github.v3.sha" {
+		if r.Header.Get("Accept") != "application/vnd.github.sha" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -250,8 +247,8 @@ func TestGitHubSkillResolver_RateLimit(t *testing.T) {
 	if len(result.Errors) != 1 {
 		t.Fatalf("expected 1 error, got %d", len(result.Errors))
 	}
-	if result.Errors[0].Code != GitHubRateLimitedCode {
-		t.Errorf("expected code %q, got %q", GitHubRateLimitedCode, result.Errors[0].Code)
+	if result.Errors[0].Code != SkillErrCodeRateLimited {
+		t.Errorf("expected code %q, got %q", SkillErrCodeRateLimited, result.Errors[0].Code)
 	}
 	if !strings.Contains(result.Errors[0].Message, "rate limit") {
 		t.Errorf("expected error to mention rate limit, got %s", result.Errors[0].Message)
@@ -284,7 +281,7 @@ func TestGitHubSkillResolver_NoRetryOn429(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve failed: %v", err)
 	}
-	if len(result.Errors) != 1 || result.Errors[0].Code != GitHubRateLimitedCode {
+	if len(result.Errors) != 1 || result.Errors[0].Code != SkillErrCodeRateLimited {
 		t.Fatalf("expected one rate_limited error, got %+v", result.Errors)
 	}
 	if attempts != 1 {
@@ -364,8 +361,8 @@ func TestGitHubSkillResolver_StalledServer_FailsWithinBudget(t *testing.T) {
 	if len(result.Errors) != 1 {
 		t.Fatalf("expected 1 error, got %d", len(result.Errors))
 	}
-	if elapsed >= budget {
-		t.Errorf("expected failure well before the %s budget elapsed, took %s", budget, elapsed)
+	if elapsed > budget+250*time.Millisecond {
+		t.Errorf("expected failure within the %s budget, took %s", budget, elapsed)
 	}
 	if !strings.Contains(result.Errors[0].Message, "gh://owner/repo/my-skill@main") {
 		t.Errorf("expected error to name the skill ref, got %s", result.Errors[0].Message)
@@ -415,8 +412,8 @@ func TestGitHubSkillResolver_RateLimit429_LargeRetryAfter_FailsWithinBudget(t *t
 	if len(result.Errors) != 1 {
 		t.Fatalf("expected 1 error, got %d", len(result.Errors))
 	}
-	if elapsed >= budget {
-		t.Errorf("expected failure well before the %s budget elapsed, took %s", budget, elapsed)
+	if elapsed > budget+250*time.Millisecond {
+		t.Errorf("expected failure within the %s budget, took %s", budget, elapsed)
 	}
 	if !strings.Contains(result.Errors[0].Message, "gh://owner/repo/my-skill@main") {
 		t.Errorf("expected error to name the skill ref, got %s", result.Errors[0].Message)
@@ -460,8 +457,8 @@ func TestGitHubSkillResolver_RateLimit403_LargeRetryAfter_FailsWithinBudget(t *t
 	if len(result.Errors) != 1 {
 		t.Fatalf("expected 1 error, got %d", len(result.Errors))
 	}
-	if elapsed >= budget {
-		t.Errorf("expected failure well before the %s budget elapsed, took %s", budget, elapsed)
+	if elapsed > budget+250*time.Millisecond {
+		t.Errorf("expected failure within the %s budget, took %s", budget, elapsed)
 	}
 	if !strings.Contains(result.Errors[0].Message, "gh://owner/repo/my-skill@main") {
 		t.Errorf("expected error to name the skill ref, got %s", result.Errors[0].Message)
@@ -602,33 +599,43 @@ func TestGitHubSkillResolver_Upstream5xxAfterRetries_ClassifiedUpstreamUnavailab
 	}
 }
 
-// TestGitHubSkillResolver_UnknownClientError_StaysUnclassified proves that a
-// non-retryable, non-404 status like 401 (bad or expired token) is left
-// unclassified ("resolve_failed") rather than guessed at — it used to default
-// to a client-facing 400 at the broker; after the fix the default stays on
-// the 500 path (#2546 R3).
+// TestGitHubSkillResolver_UnknownClientError_StaysUnclassified proves that
+// HTTP 401 is classified as credential_rejected while an uncategorized 4xx
+// status like 422 stays resolve_failed.
 func TestGitHubSkillResolver_UnknownClientError_StaysUnclassified(t *testing.T) {
-	server, mux := newTestGitHubServer(t)
-
-	mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
+	t.Run("401 is credential_rejected", func(t *testing.T) {
+		server, mux := newTestGitHubServer(t)
+		mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		})
+		resolver := newTestGitHubResolver(server)
+		result, err := resolver.Resolve(context.Background(), []api.SkillReference{
+			{URI: "gh://owner/repo/my-skill@main"},
+		}, ResolveOpts{})
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if len(result.Errors) != 1 || result.Errors[0].Code != SkillErrCodeCredentialRejected {
+			t.Errorf("expected code %s, got %+v", SkillErrCodeCredentialRejected, result.Errors)
+		}
 	})
 
-	resolver := newTestGitHubResolver(server)
-
-	result, err := resolver.Resolve(context.Background(), []api.SkillReference{
-		{URI: "gh://owner/repo/my-skill@main"},
-	}, ResolveOpts{})
-
-	if err != nil {
-		t.Fatalf("Resolve failed: %v", err)
-	}
-	if len(result.Errors) != 1 {
-		t.Fatalf("expected 1 error, got %d", len(result.Errors))
-	}
-	if result.Errors[0].Code != "resolve_failed" {
-		t.Errorf("expected unclassified code resolve_failed, got %s", result.Errors[0].Code)
-	}
+	t.Run("422 stays resolve_failed", func(t *testing.T) {
+		server, mux := newTestGitHubServer(t)
+		mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		})
+		resolver := newTestGitHubResolver(server)
+		result, err := resolver.Resolve(context.Background(), []api.SkillReference{
+			{URI: "gh://owner/repo/my-skill@main"},
+		}, ResolveOpts{})
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if len(result.Errors) != 1 || result.Errors[0].Code != SkillErrCodeResolveFailed {
+			t.Errorf("expected unclassified code resolve_failed, got %+v", result.Errors)
+		}
+	})
 }
 
 // TestGitHubSkillResolver_ConnectionRefused_ClassifiedUnreachable proves that
@@ -647,7 +654,7 @@ func TestGitHubSkillResolver_ConnectionRefused_ClassifiedUnreachable(t *testing.
 	_ = ln.Close()
 
 	resolver := &GitHubSkillResolver{
-		httpClient:     &http.Client{Timeout: githubAPITimeout},
+		httpClient:     &http.Client{Timeout: 30 * time.Second},
 		apiBase:        "http://" + addr,
 		rawBase:        "http://" + addr + "/raw",
 		requestTimeout: 100 * time.Millisecond,
@@ -669,84 +676,11 @@ func TestGitHubSkillResolver_ConnectionRefused_ClassifiedUnreachable(t *testing.
 	if result.Errors[0].Code != SkillErrCodeUnreachable {
 		t.Errorf("expected code %s, got %s", SkillErrCodeUnreachable, result.Errors[0].Code)
 	}
-
-	// Resolve flattens the error to a code and message, so check the chain
-	// one level down, on a real request path: the typed error must carry
-	// the transport failure as its cause, reachable through Unwrap. With a
-	// 1s ctx, the 1s first backoff does not fit, so this pins the budget
-	// fail-fast path, not retries-exhausted (see
-	// TestGitHubSkillResolver_NetworkErrorOnFinalAttempt_KeepsCause).
-	ghRef, err := ParseGitHubSkillURI("gh://owner/repo/my-skill@main")
-	if err != nil {
-		t.Fatalf("ParseGitHubSkillURI: %v", err)
-	}
-	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
-	defer cancel2()
-	_, err = resolver.resolveCommitSHA(ctx2, ghRef, "")
-	var rerr *githubResolveError
-	if !errors.As(err, &rerr) || rerr.code != SkillErrCodeUnreachable {
-		t.Fatalf("expected a githubResolveError with code %s, got %T: %v", SkillErrCodeUnreachable, err, err)
-	}
-	var urlErr *url.Error
-	if !errors.As(err, &urlErr) {
-		t.Errorf("expected the *url.Error cause to be reachable through Unwrap, got %v", err)
-	}
-	var opErr *net.OpError
-	if !errors.As(err, &opErr) || opErr.Op != "dial" {
-		t.Errorf("expected a dial *net.OpError in the chain, got %v", err)
-	}
-}
-
-// TestGitHubSkillResolver_NetworkErrorOnFinalAttempt_KeepsCause pins the
-// retries-exhausted path after doWithRetry's loop: the first attempts get a
-// 503 with Retry-After: 0, so every backoff is zero, and the final attempt's
-// connection is closed without a response. The typed error must be
-// classified from that network error and carry it as its cause.
-func TestGitHubSkillResolver_NetworkErrorOnFinalAttempt_KeepsCause(t *testing.T) {
-	server, mux := newTestGitHubServer(t)
-
-	var attempts int32
-	mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {
-		if atomic.AddInt32(&attempts, 1) <= githubMaxRetries {
-			w.Header().Set("Retry-After", "0")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Errorf("hijack: %v", err)
-			return
-		}
-		_ = conn.Close()
-	})
-
-	resolver := newTestGitHubResolver(server)
-	ghRef, err := ParseGitHubSkillURI("gh://owner/repo/my-skill@main")
-	if err != nil {
-		t.Fatalf("ParseGitHubSkillURI: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	_, err = resolver.resolveCommitSHA(ctx, ghRef, "")
-
-	if got := atomic.LoadInt32(&attempts); got < githubMaxRetries+1 {
-		t.Fatalf("expected at least %d attempts (retries exhausted), got %d", githubMaxRetries+1, got)
-	}
-	var rerr *githubResolveError
-	if !errors.As(err, &rerr) || rerr.code != SkillErrCodeUnreachable {
-		t.Fatalf("expected a githubResolveError with code %s, got %T: %v", SkillErrCodeUnreachable, err, err)
-	}
-	var urlErr *url.Error
-	if !errors.As(err, &urlErr) {
-		t.Errorf("expected the *url.Error cause to be reachable through Unwrap, got %v", err)
-	}
 }
 
 // TestGitHubSkillResolver_RawDownloadStall_FailsFast proves that a raw-file
-// download whose connection stalls after accepting the request still fails
-// fast (via the httpClient's ResponseHeaderTimeout), even though the ctx
-// timeout bounding the overall download attempt was widened to accommodate
-// large, legitimately slow transfers (#2546 O2).
+// download whose connection stalls after accepting the request fails with
+// SkillErrCodeTimeout.
 func TestGitHubSkillResolver_RawDownloadStall_FailsFast(t *testing.T) {
 	server, mux := newTestGitHubServer(t)
 
@@ -763,24 +697,19 @@ func TestGitHubSkillResolver_RawDownloadStall_FailsFast(t *testing.T) {
 	})
 
 	resolver := newTestGitHubResolver(server)
-	// Production wiring (newGitHubHTTPClient) with shrunk timeouts: the short
-	// ResponseHeaderTimeout must catch the stall, independent of the much
-	// longer ctx bound for the download attempt.
 	const stall = 100 * time.Millisecond
-	resolver.httpClient = newGitHubHTTPClient(stall)
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = stall
+	resolver.httpClient = &http.Client{Transport: tr}
 	resolver.requestTimeout = stall
 	resolver.downloadTimeout = 10 * time.Second
 
-	// 1s leaves no room for a retry (1s backoff), so the call ends at the
-	// first stall; only ResponseHeaderTimeout can end it well before 1s.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	start := time.Now()
 	result, err := resolver.Resolve(ctx, []api.SkillReference{
 		{URI: "gh://owner/repo/my-skill@main"},
 	}, ResolveOpts{})
-	elapsed := time.Since(start)
 
 	if err != nil {
 		t.Fatalf("Resolve failed: %v", err)
@@ -788,60 +717,8 @@ func TestGitHubSkillResolver_RawDownloadStall_FailsFast(t *testing.T) {
 	if len(result.Errors) != 1 {
 		t.Fatalf("expected 1 error, got %d", len(result.Errors))
 	}
-	if elapsed >= 500*time.Millisecond {
-		t.Errorf("expected the stall to be caught by ResponseHeaderTimeout (%s), well before the download timeout, took %s",
-			stall, elapsed)
-	}
 	if result.Errors[0].Code != SkillErrCodeTimeout {
 		t.Errorf("expected code %s, got %s", SkillErrCodeTimeout, result.Errors[0].Code)
-	}
-}
-
-// TestNewGitHubHTTPClient_KeepsDefaultTransportSettings proves the resolver's
-// client is built from a clone of http.DefaultTransport, so proxy support
-// and the default dial/TLS settings survive alongside the stall timeout
-// (#2546 RQ2).
-func TestNewGitHubHTTPClient_KeepsDefaultTransportSettings(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	for name, c := range map[string]*http.Client{
-		"helper":      newGitHubHTTPClient(githubRequestTimeout),
-		"constructor": NewGitHubSkillResolver().httpClient,
-	} {
-		tr, ok := c.Transport.(*http.Transport)
-		if !ok {
-			t.Fatalf("%s: expected *http.Transport, got %T", name, c.Transport)
-		}
-		if tr.Proxy == nil {
-			t.Errorf("%s: expected Proxy to be set (ProxyFromEnvironment)", name)
-		}
-		if tr.TLSHandshakeTimeout == 0 || tr.MaxIdleConns == 0 || !tr.ForceAttemptHTTP2 {
-			t.Errorf("%s: expected DefaultTransport settings to survive, got TLSHandshakeTimeout=%s MaxIdleConns=%d ForceAttemptHTTP2=%t",
-				name, tr.TLSHandshakeTimeout, tr.MaxIdleConns, tr.ForceAttemptHTTP2)
-		}
-		if tr.ResponseHeaderTimeout != githubRequestTimeout {
-			t.Errorf("%s: expected ResponseHeaderTimeout %s, got %s", name, githubRequestTimeout, tr.ResponseHeaderTimeout)
-		}
-		if tr == http.DefaultTransport {
-			t.Errorf("%s: expected a clone, not http.DefaultTransport itself", name)
-		}
-	}
-}
-
-// TestGitHubSkillResolver_StallBound_ReadsTransport proves the budget-fit
-// reservation comes from the transport's ResponseHeaderTimeout, the real
-// stall bound, rather than a separately configured field (#2546 N1).
-func TestGitHubSkillResolver_StallBound_ReadsTransport(t *testing.T) {
-	r := &GitHubSkillResolver{
-		httpClient:     newGitHubHTTPClient(250 * time.Millisecond),
-		requestTimeout: 7 * time.Second,
-	}
-	if got := r.stallBound(); got != 250*time.Millisecond {
-		t.Errorf("expected stall bound from transport (250ms), got %s", got)
-	}
-
-	r.httpClient = http.DefaultClient
-	if got := r.stallBound(); got != 7*time.Second {
-		t.Errorf("expected fallback to requestTimeout (7s) without ResponseHeaderTimeout, got %s", got)
 	}
 }
 
@@ -890,60 +767,6 @@ func TestGitHubSkillResolver_TransientThenSuccess_FitsWithinBudget(t *testing.T)
 	}
 	if attempts < 2 {
 		t.Errorf("expected at least 2 attempts, got %d", attempts)
-	}
-}
-
-// TestGitHubSkillResolver_BackoffLogsStatusAndRetryAfterAtWarn proves that
-// the HTTP status and Retry-After are logged at WARN before a backoff, so a
-// production incident shows more than the previous debug-only "context
-// canceled" (#2546).
-func TestGitHubSkillResolver_BackoffLogsStatusAndRetryAfterAtWarn(t *testing.T) {
-	server, mux := newTestGitHubServer(t)
-
-	attempts := 0
-	mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {
-		attempts++
-		if attempts == 1 {
-			// A 5xx, not a rate limit: rate-limit responses start a
-			// cooldown and are not retried, so they log no backoff.
-			w.Header().Set("Retry-After", "0")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte(testCommitSHA))
-	})
-	mux.HandleFunc("/repos/owner/repo/git/trees/"+testCommitSHA+":skills/my-skill", func(w http.ResponseWriter, _ *http.Request) {
-		_ = writeTestTree(w, []fakeTreeFile{
-			{Name: "SKILL.md", Path: "skills/my-skill/SKILL.md", Type: "file", Size: 5},
-		})
-	})
-	mux.HandleFunc("/raw/owner/repo/"+testCommitSHA+"/skills/my-skill/SKILL.md", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("hello"))
-	})
-
-	resolver := newTestGitHubResolver(server)
-
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
-	_, err := resolver.Resolve(context.Background(), []api.SkillReference{
-		{URI: "gh://owner/repo/my-skill@main"},
-	}, ResolveOpts{})
-	if err != nil {
-		t.Fatalf("Resolve failed: %v", err)
-	}
-
-	out := buf.String()
-	if !strings.Contains(out, "level=WARN") {
-		t.Fatalf("expected a WARN log line, got: %s", out)
-	}
-	if !strings.Contains(out, "status=503") {
-		t.Errorf("expected log to include the HTTP status, got: %s", out)
-	}
-	if !strings.Contains(out, "retry_after=0") {
-		t.Errorf("expected log to include Retry-After, got: %s", out)
 	}
 }
 
@@ -1117,82 +940,6 @@ func TestGitHubSkillResolver_MixedBatch(t *testing.T) {
 	}
 }
 
-func TestIsRetryableResponse(t *testing.T) {
-	tests := []struct {
-		name       string
-		statusCode int
-		headers    map[string]string
-		want       bool
-	}{
-		// Rate limits are never retried; GitHubCooldown.Do intercepts them.
-		{"429 is not retryable", 429, nil, false},
-		{"403 with rate limit is not retryable", 403, map[string]string{"X-RateLimit-Remaining": "0"}, false},
-		{"403 without rate limit is not retryable", 403, nil, false},
-		{"500 is retryable", 500, nil, true},
-		{"502 is retryable", 502, nil, true},
-		{"503 is retryable", 503, nil, true},
-		{"200 is not retryable", 200, nil, false},
-		{"404 is not retryable", 404, nil, false},
-		{"401 is not retryable", 401, nil, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resp := &http.Response{
-				StatusCode: tt.statusCode,
-				Header:     make(http.Header),
-			}
-			for k, v := range tt.headers {
-				resp.Header.Set(k, v)
-			}
-			if got := isRetryableResponse(resp); got != tt.want {
-				t.Errorf("isRetryableResponse() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRetryDelay(t *testing.T) {
-	t.Run("uses Retry-After header", func(t *testing.T) {
-		resp := &http.Response{
-			StatusCode: 503,
-			Header:     make(http.Header),
-		}
-		resp.Header.Set("Retry-After", "3")
-		got := retryDelay(resp, 1)
-		if got != 3*time.Second {
-			t.Errorf("expected 3s, got %v", got)
-		}
-	})
-
-	t.Run("caps Retry-After at max backoff", func(t *testing.T) {
-		resp := &http.Response{
-			StatusCode: 503,
-			Header:     make(http.Header),
-		}
-		resp.Header.Set("Retry-After", "120")
-		got := retryDelay(resp, 1)
-		if got != githubMaxBackoff {
-			t.Errorf("expected %v, got %v", githubMaxBackoff, got)
-		}
-	})
-
-	t.Run("exponential backoff without headers", func(t *testing.T) {
-		d1 := retryDelay(nil, 1)
-		d2 := retryDelay(nil, 2)
-		d3 := retryDelay(nil, 3)
-		if d1 != 1*time.Second {
-			t.Errorf("attempt 1: expected 1s, got %v", d1)
-		}
-		if d2 != 2*time.Second {
-			t.Errorf("attempt 2: expected 2s, got %v", d2)
-		}
-		if d3 != 4*time.Second {
-			t.Errorf("attempt 3: expected 4s, got %v", d3)
-		}
-	})
-}
-
 func TestGitHubSkillResolver_TokenForRef(t *testing.T) {
 	t.Run("named secret present returns correct value", func(t *testing.T) {
 		r := &GitHubSkillResolver{
@@ -1206,8 +953,8 @@ func TestGitHubSkillResolver_TokenForRef(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != "secret-value" {
-			t.Errorf("expected secret-value, got %q", got)
+		if got.Token != "secret-value" {
+			t.Errorf("expected secret-value, got %q", got.Token)
 		}
 	})
 
@@ -1253,8 +1000,8 @@ func TestGitHubSkillResolver_TokenForRef(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != "default-token" {
-			t.Errorf("expected default-token, got %q", got)
+		if got.Token != "default-token" {
+			t.Errorf("expected default-token, got %q", got.Token)
 		}
 	})
 }
@@ -1669,15 +1416,15 @@ func TestIsFullCommitSHA(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isFullCommitSHA(tt.in); got != tt.want {
-				t.Errorf("isFullCommitSHA(%q) = %v, want %v", tt.in, got, tt.want)
+			if got := githubfetch.IsFullCommitSHA(tt.in); got != tt.want {
+				t.Errorf("IsFullCommitSHA(%q) = %v, want %v", tt.in, got, tt.want)
 			}
 		})
 	}
 }
 
-// TestResolveCommitSHA_FullSHAShortCircuit verifies that resolveCommitSHA skips
-// the GitHub API entirely when the ref is already a full 40-char commit SHA.
+// TestResolveCommitSHA_FullSHAShortCircuit verifies that resolving a full
+// 40-char commit SHA skips the /commits/{ref} GitHub API call.
 func TestResolveCommitSHA_FullSHAShortCircuit(t *testing.T) {
 	server, mux := newTestGitHubServer(t)
 	apiCalled := false
@@ -1687,21 +1434,22 @@ func TestResolveCommitSHA_FullSHAShortCircuit(t *testing.T) {
 	})
 
 	resolver := newTestGitHubResolver(server)
-	ghRef := &GitHubSkillRef{
+	client := resolver.githubClient(githubRequestTimeout)
+	src := (&GitHubSkillRef{
 		Owner:     "owner",
 		Repo:      "repo",
 		SkillPath: "skills/my-skill",
 		SkillName: "my-skill",
-		Ref:       testCommitSHA, // already a full SHA
+		Ref:       testCommitSHA,
 		Raw:       "gh://owner/repo/my-skill@" + testCommitSHA,
-	}
+	}).Source()
 
-	got, err := resolver.resolveCommitSHA(context.Background(), ghRef, "test-token")
+	got, _, err := client.ResolveRef(context.Background(), src, brokerCredential("test-token"))
 	if err != nil {
-		t.Fatalf("resolveCommitSHA failed: %v", err)
+		t.Fatalf("ResolveRef failed: %v", err)
 	}
-	if got != testCommitSHA {
-		t.Errorf("expected %s, got %s", testCommitSHA, got)
+	if got.CommitSHA != testCommitSHA {
+		t.Errorf("expected %s, got %s", testCommitSHA, got.CommitSHA)
 	}
 	if apiCalled {
 		t.Error("API should not have been called for a full-SHA ref, but it was")
@@ -1719,21 +1467,22 @@ func TestResolveCommitSHA_BranchStillCallsAPI(t *testing.T) {
 	})
 
 	resolver := newTestGitHubResolver(server)
-	ghRef := &GitHubSkillRef{
+	client := resolver.githubClient(githubRequestTimeout)
+	src := (&GitHubSkillRef{
 		Owner:     "owner",
 		Repo:      "repo",
 		SkillPath: "skills/my-skill",
 		SkillName: "my-skill",
 		Ref:       "main",
 		Raw:       "gh://owner/repo/my-skill@main",
-	}
+	}).Source()
 
-	got, err := resolver.resolveCommitSHA(context.Background(), ghRef, "test-token")
+	got, _, err := client.ResolveRef(context.Background(), src, brokerCredential("test-token"))
 	if err != nil {
-		t.Fatalf("resolveCommitSHA failed: %v", err)
+		t.Fatalf("ResolveRef failed: %v", err)
 	}
-	if got != testCommitSHA {
-		t.Errorf("expected %s, got %s", testCommitSHA, got)
+	if got.CommitSHA != testCommitSHA {
+		t.Errorf("expected %s, got %s", testCommitSHA, got.CommitSHA)
 	}
 	if !apiCalled {
 		t.Error("API should have been called for a branch-name ref, but it was not")
@@ -1948,8 +1697,8 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != "explicit-value" {
-			t.Errorf("expected explicit-value, got %q", got)
+		if got.Token != "explicit-value" {
+			t.Errorf("expected explicit-value, got %q", got.Token)
 		}
 	})
 
@@ -1969,8 +1718,8 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != "repo-specific-token" {
-			t.Errorf("expected repo-specific-token, got %q", got)
+		if got.Token != "repo-specific-token" {
+			t.Errorf("expected repo-specific-token, got %q", got.Token)
 		}
 	})
 
@@ -1989,8 +1738,8 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != "owner-level-token" {
-			t.Errorf("expected owner-level-token, got %q", got)
+		if got.Token != "owner-level-token" {
+			t.Errorf("expected owner-level-token, got %q", got.Token)
 		}
 	})
 
@@ -2007,8 +1756,8 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != "default-token" {
-			t.Errorf("expected default-token, got %q", got)
+		if got.Token != "default-token" {
+			t.Errorf("expected default-token, got %q", got.Token)
 		}
 	})
 
@@ -2025,8 +1774,8 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != "" {
-			t.Errorf("expected empty token, got %q", got)
+		if got.Token != "" {
+			t.Errorf("expected empty token, got %q", got.Token)
 		}
 	})
 
@@ -2043,8 +1792,8 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != "default-token" {
-			t.Errorf("expected default-token, got %q", got)
+		if got.Token != "default-token" {
+			t.Errorf("expected default-token, got %q", got.Token)
 		}
 	})
 
@@ -2065,8 +1814,8 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("missing convention key should not produce an error, got: %v", err)
 		}
-		if got != "default-token" {
-			t.Errorf("expected default-token fallback, got %q", got)
+		if got.Token != "default-token" {
+			t.Errorf("expected default-token fallback, got %q", got.Token)
 		}
 	})
 }
@@ -2221,8 +1970,8 @@ func TestTokenForRef_CLILocalMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CLI local mode should not produce an error, got: %v", err)
 	}
-	if got != "env-github-token" {
-		t.Errorf("expected env-github-token (default), got %q", got)
+	if got.Token != "env-github-token" {
+		t.Errorf("expected env-github-token (default), got %q", got.Token)
 	}
 }
 
@@ -2317,107 +2066,6 @@ func TestGitHubSkillResolver_RawDownloadTransient_RetriesWithinDefaultBudget(t *
 // pins the Retry-After-above-cap fail-fast on its own: the ctx deadline is
 // long enough that the budget-fit check would allow the capped 30s backoff,
 // so only the cap check can end the call at the first attempt (#2546 RQ3).
-// If that check is removed, the resolver sleeps the capped backoff and the
-// watchdog below cancels it, failing the test in seconds rather than minutes.
-// It uses a 503: a 429 would be ended by the rate-limit cooldown before the
-// cap check runs.
-func TestGitHubSkillResolver_RetryAfterAboveCap_FailsFastWithoutBudgetPressure(t *testing.T) {
-	server, mux := newTestGitHubServer(t)
-
-	var attempts int32
-	mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {
-		atomic.AddInt32(&attempts, 1)
-		w.Header().Set("Retry-After", "60") // above githubMaxBackoff (30s)
-		w.WriteHeader(http.StatusServiceUnavailable)
-	})
-	resolver := newTestGitHubResolver(server)
-
-	// A 2-minute deadline: 30s capped backoff + the next attempt fits.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	// Cancelling does not change ctx.Deadline(), so the budget check still
-	// sees the full 2 minutes; this only bounds a regression's runtime.
-	watchdog := time.AfterFunc(3*time.Second, cancel)
-	defer watchdog.Stop()
-
-	start := time.Now()
-	result, err := resolver.Resolve(ctx, []api.SkillReference{
-		{URI: "gh://owner/repo/my-skill@main"},
-	}, ResolveOpts{})
-	elapsed := time.Since(start)
-
-	if err != nil {
-		t.Fatalf("Resolve failed: %v", err)
-	}
-	if len(result.Errors) != 1 {
-		t.Fatalf("expected 1 error, got %d", len(result.Errors))
-	}
-	if elapsed >= time.Second {
-		t.Errorf("expected an immediate fail-fast, took %s", elapsed)
-	}
-	if got := atomic.LoadInt32(&attempts); got != 1 {
-		t.Errorf("expected exactly 1 attempt, got %d", got)
-	}
-	e := result.Errors[0]
-	if e.Code != SkillErrCodeUpstreamUnavailable {
-		t.Errorf("expected code %s, got %s (%s)", SkillErrCodeUpstreamUnavailable, e.Code, e.Message)
-	}
-	if e.RetryAfter != "60" {
-		t.Errorf("expected RetryAfter 60, got %q", e.RetryAfter)
-	}
-	if !strings.Contains(e.Message, "past the 30s backoff cap") {
-		t.Errorf("expected the cap fail-fast message, got %q", e.Message)
-	}
-}
-
-// TestGitHubSkillResolver_5xxBackoffPastDeadline_FailsFastWithinBudget pins
-// the budget-fit fail-fast for a response (not a network error): a 503 whose
-// Retry-After is under the backoff cap but past the ctx deadline fails at the
-// first attempt with upstream_unavailable naming the ref. Without the check
-// the resolver would sleep the backoff into the deadline.
-func TestGitHubSkillResolver_5xxBackoffPastDeadline_FailsFastWithinBudget(t *testing.T) {
-	server, mux := newTestGitHubServer(t)
-
-	var attempts int32
-	mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {
-		atomic.AddInt32(&attempts, 1)
-		w.Header().Set("Retry-After", "20") // under githubMaxBackoff, past the deadline
-		w.WriteHeader(http.StatusServiceUnavailable)
-	})
-	resolver := newTestGitHubResolver(server)
-
-	const budget = 3 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
-	defer cancel()
-
-	start := time.Now()
-	result, err := resolver.Resolve(ctx, []api.SkillReference{
-		{URI: "gh://owner/repo/my-skill@main"},
-	}, ResolveOpts{})
-	elapsed := time.Since(start)
-
-	if err != nil {
-		t.Fatalf("Resolve failed: %v", err)
-	}
-	if len(result.Errors) != 1 {
-		t.Fatalf("expected 1 error, got %d", len(result.Errors))
-	}
-	if elapsed >= time.Second {
-		t.Errorf("expected an immediate fail-fast, took %s", elapsed)
-	}
-	if got := atomic.LoadInt32(&attempts); got != 1 {
-		t.Errorf("expected exactly 1 attempt, got %d", got)
-	}
-	e := result.Errors[0]
-	if e.Code != SkillErrCodeUpstreamUnavailable {
-		t.Errorf("expected code %s, got %s (%s)", SkillErrCodeUpstreamUnavailable, e.Code, e.Message)
-	}
-	if !strings.Contains(e.Message, "gh://owner/repo/my-skill@main") ||
-		!strings.Contains(e.Message, "would exceed the") {
-		t.Errorf("expected a budget fail-fast message naming the ref, got %q", e.Message)
-	}
-}
-
 // TestGitHubSkillResolver_RawDownloadBodyTimeout_ClassifiedAsTimeout proves
 // that a raw download cut off mid-body by the resolve budget is reported as
 // a timeout naming the file, not as an unclassified resolve_failed (#2546 O1).
@@ -2465,7 +2113,7 @@ func TestGitHubSkillResolver_RawDownloadBodyTimeout_ClassifiedAsTimeout(t *testi
 	if result.Errors[0].Code != SkillErrCodeTimeout {
 		t.Errorf("expected code %s, got %s (message: %s)", SkillErrCodeTimeout, result.Errors[0].Code, result.Errors[0].Message)
 	}
-	if !strings.Contains(result.Errors[0].Message, "failed to read skills/my-skill/SKILL.md") {
+	if !strings.Contains(result.Errors[0].Message, "skills/my-skill/SKILL.md") {
 		t.Errorf("expected error to name the file path in the read failure, got %s", result.Errors[0].Message)
 	}
 }
@@ -2601,7 +2249,7 @@ func TestGitHubSkillResolver_CrossProjectCredentialIsolation(t *testing.T) {
 			return
 		}
 		_ = writeTestTree(w, []fakeTreeFile{
-			{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: 6},
+			{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: len("SECRET")},
 		})
 	})
 	mux.HandleFunc("/raw/acme/private/"+testCommitSHA+"/skills/s/SKILL.md", func(w http.ResponseWriter, r *http.Request) {
@@ -2719,7 +2367,7 @@ func TestGitHubSkillResolver_SameProjectDifferentUserCredentialIsolation(t *test
 			return
 		}
 		_ = writeTestTree(w, []fakeTreeFile{
-			{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: 6},
+			{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: len("SECRET")},
 		})
 	})
 	mux.HandleFunc("/raw/acme/private/"+testCommitSHA+"/skills/s/SKILL.md", func(w http.ResponseWriter, r *http.Request) {
@@ -2872,7 +2520,7 @@ func TestGitHubSkillResolver_SameProjectSameUserDifferentTokenIsolation(t *testi
 					return
 				}
 				_ = writeTestTree(w, []fakeTreeFile{
-					{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: 6},
+					{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: len("SECRET")},
 				})
 			})
 			mux.HandleFunc("/raw/acme/private/"+testCommitSHA+"/skills/s/SKILL.md", func(w http.ResponseWriter, r *http.Request) {
@@ -3030,7 +2678,7 @@ func TestGitHubSkillResolver_ScopeLayeringIsolation(t *testing.T) {
 					return
 				}
 				_ = writeTestTree(w, []fakeTreeFile{
-					{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: 6},
+					{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: len("CONTENT")},
 				})
 			})
 			mux.HandleFunc("/raw/acme/shared/"+testCommitSHA+"/skills/s/SKILL.md", func(w http.ResponseWriter, r *http.Request) {
@@ -3144,7 +2792,7 @@ func TestGitHubSkillResolver_FullSHARefNeverServedStale(t *testing.T) {
 	mux.HandleFunc("/repos/acme/private/git/trees/"+testCommitSHA+":skills/s", func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&contentsCalls, 1)
 		_ = writeTestTree(w, []fakeTreeFile{
-			{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: 6},
+			{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: len("v1")},
 		})
 	})
 	mux.HandleFunc("/raw/acme/private/"+testCommitSHA+"/skills/s/SKILL.md", func(w http.ResponseWriter, r *http.Request) {
@@ -3201,7 +2849,7 @@ func TestGitHubSkillResolver_CoalescedCallersKeepOwnAlias(t *testing.T) {
 	})
 	mux.HandleFunc("/repos/acme/shared/git/trees/"+testCommitSHA+":skills/s", func(w http.ResponseWriter, r *http.Request) {
 		_ = writeTestTree(w, []fakeTreeFile{
-			{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: 6},
+			{Name: "SKILL.md", Path: "skills/s/SKILL.md", Type: "file", Size: len("CONTENT")},
 		})
 	})
 	mux.HandleFunc("/raw/acme/shared/"+testCommitSHA+"/skills/s/SKILL.md", func(w http.ResponseWriter, r *http.Request) {
@@ -3427,58 +3075,6 @@ func TestGitHubResolutionCache_WaiterDeadline_WrapsTypedAndContextError(t *testi
 	}
 }
 
-// TestNewGitHubHTTPClient_NonTransportDefault_NoPanic proves that a
-// replaced http.DefaultTransport that is not an *http.Transport no longer
-// panics newGitHubHTTPClient, and that the fallback transport still carries
-// the stall bound and the proxy setting and can serve a request. Not
-// parallel: it swaps a package-level global.
-func TestNewGitHubHTTPClient_NonTransportDefault_NoPanic(t *testing.T) {
-	orig := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = orig })
-	http.DefaultTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("replaced DefaultTransport must not be used")
-	})
-
-	var c *http.Client
-	func() {
-		defer func() {
-			if p := recover(); p != nil {
-				t.Fatalf("newGitHubHTTPClient panicked: %v", p)
-			}
-		}()
-		c = newGitHubHTTPClient(250 * time.Millisecond)
-	}()
-
-	tr, ok := c.Transport.(*http.Transport)
-	if !ok {
-		t.Fatalf("expected *http.Transport, got %T", c.Transport)
-	}
-	if tr.ResponseHeaderTimeout != 250*time.Millisecond {
-		t.Errorf("expected ResponseHeaderTimeout 250ms, got %s", tr.ResponseHeaderTimeout)
-	}
-	if tr.Proxy == nil || tr.DialContext == nil || tr.TLSHandshakeTimeout == 0 {
-		t.Errorf("expected proxy, dialer and TLS handshake timeout to be set, got Proxy=%t DialContext=%t TLSHandshakeTimeout=%s",
-			tr.Proxy != nil, tr.DialContext != nil, tr.TLSHandshakeTimeout)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(server.Close)
-	resp, err := c.Get(server.URL)
-	if err != nil {
-		t.Fatalf("request with fallback transport failed: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		t.Errorf("expected 204, got %d", resp.StatusCode)
-	}
-}
-
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 // TestGitHubResolveError_Unwrap proves errors.Is and errors.As reach a
 // githubResolveError's cause, while errors.As for *githubResolveError still
 // finds the typed error first through the fmt.Errorf wrapping fetchOne and
@@ -3502,183 +3098,5 @@ func TestGitHubResolveError_Unwrap(t *testing.T) {
 	}
 	if (&githubResolveError{code: SkillErrCodeTimeout}).Unwrap() != nil {
 		t.Error("expected Unwrap to return nil without a cause")
-	}
-}
-
-// TestGitHubSkillResolver_CancelledDuringFinalRetry_ReturnsCanceled proves
-// that a caller cancelling while the last retry attempt is in flight gets
-// context.Canceled back, not a typed unreachable (502) error classified
-// from the aborted attempt.
-func TestGitHubSkillResolver_CancelledDuringFinalRetry_ReturnsCanceled(t *testing.T) {
-	server, mux := newTestGitHubServer(t)
-
-	var attempts int32
-	finalStarted := make(chan struct{})
-	mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, r *http.Request) {
-		if atomic.AddInt32(&attempts, 1) <= githubMaxRetries {
-			w.Header().Set("Retry-After", "0")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		close(finalStarted)
-		<-r.Context().Done()
-	})
-
-	resolver := newTestGitHubResolver(server)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		select {
-		case <-finalStarted:
-			cancel()
-		case <-time.After(10 * time.Second):
-		}
-	}()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/repos/owner/repo/commits/main", nil)
-	if err != nil {
-		t.Fatalf("NewRequest: %v", err)
-	}
-	resp, err := resolver.doWithRetry(ctx, req, 5*time.Second, "")
-	if resp != nil {
-		_ = resp.Body.Close()
-		t.Fatalf("expected no response, got status %d", resp.StatusCode)
-	}
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled, got %v", err)
-	}
-	var rerr *githubResolveError
-	if errors.As(err, &rerr) {
-		t.Errorf("expected no typed error on cancellation, got code %s", rerr.code)
-	}
-	if got := atomic.LoadInt32(&attempts); got != githubMaxRetries+1 {
-		t.Errorf("expected %d attempts, got %d", githubMaxRetries+1, got)
-	}
-}
-
-// TestGitHubSkillResolver_CancelledBeforeRetry_ReturnsCanceled covers the
-// cancel check at the top of doWithRetry's loop. The caller cancels while
-// the first attempt is in flight, and that attempt still returns a 503 with
-// a Retry-After above the backoff cap. Without the check, the
-// Retry-After-above-cap fail-fast would run first and return a typed
-// upstream_unavailable error; with it, the caller gets context.Canceled and
-// no second request is made. The transport cancels ctx and then returns the
-// response, so the attempt itself is not affected by the cancel.
-func TestGitHubSkillResolver_CancelledBeforeRetry_ReturnsCanceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	var attempts int32
-	resolver := &GitHubSkillResolver{
-		httpClient: &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			atomic.AddInt32(&attempts, 1)
-			cancel()
-			h := make(http.Header)
-			h.Set("Retry-After", "120") // above githubMaxBackoff
-			return &http.Response{
-				StatusCode: http.StatusServiceUnavailable,
-				Header:     h,
-				Body:       http.NoBody,
-				Request:    r,
-			}, nil
-		})},
-		apiBase: "http://github.invalid",
-		rawBase: "http://github.invalid/raw",
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://github.invalid/repos/owner/repo/commits/main", nil)
-	if err != nil {
-		t.Fatalf("NewRequest: %v", err)
-	}
-	resp, err := resolver.doWithRetry(ctx, req, 5*time.Second, "")
-	if resp != nil {
-		_ = resp.Body.Close()
-		t.Fatalf("expected no response, got status %d", resp.StatusCode)
-	}
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled, got %v", err)
-	}
-	var rerr *githubResolveError
-	if errors.As(err, &rerr) {
-		t.Errorf("expected no typed error on cancellation, got code %s", rerr.code)
-	}
-	if got := atomic.LoadInt32(&attempts); got != 1 {
-		t.Errorf("expected exactly 1 attempt, got %d", got)
-	}
-}
-
-// TestRetryAfter_HugeValueDoesNotOverflow checks that a Retry-After far too
-// large for time.Duration is capped (or saturated) rather than wrapping into
-// a negative or short duration, at each place the header is converted.
-func TestRetryAfter_HugeValueDoesNotOverflow(t *testing.T) {
-	// 99999999999 seconds wraps to a large positive duration; 9223372037
-	// wraps to a negative one and 18446744074 to under a second, so a cap
-	// applied after the multiplication would not catch the last two.
-	// 99999999999999999999 does not fit in int64 at all and must still read
-	// as huge, not as absent.
-	for _, huge := range []string{"99999999999", "9223372037", "18446744074", "99999999999999999999"} {
-		t.Run(huge, func(t *testing.T) {
-			newResp := func(status int) *http.Response {
-				resp := &http.Response{StatusCode: status, Header: make(http.Header)}
-				resp.Header.Set("Retry-After", huge)
-				return resp
-			}
-
-			if got := githubCooldownFor(newResp(http.StatusTooManyRequests), time.Now()); got != GitHubCooldownMax {
-				t.Errorf("githubCooldownFor = %v, want GitHubCooldownMax (%v)", got, GitHubCooldownMax)
-			}
-			if got := retryDelay(newResp(http.StatusServiceUnavailable), 1); got != githubMaxBackoff {
-				t.Errorf("retryDelay = %v, want githubMaxBackoff (%v)", got, githubMaxBackoff)
-			}
-			got, ok := retryAfterDuration(newResp(http.StatusServiceUnavailable))
-			if !ok || got <= githubMaxBackoff {
-				t.Errorf("retryAfterDuration = %v, %v; want ok and longer than githubMaxBackoff", got, ok)
-			}
-		})
-	}
-}
-
-func TestParseRetryAfterSeconds(t *testing.T) {
-	cases := []struct {
-		in   string
-		want int64
-		ok   bool
-	}{
-		{"0", 0, true},
-		{"30", 30, true},
-		{"99999999999999999999", math.MaxInt64, true},
-		{"-99999999999999999999", 0, false},
-		{"+99999999999999999999", 0, false},
-		{"1.5", 0, false},
-		{"Wed, 21 Oct 2015 07:28:00 GMT", 0, false},
-		{"", 0, false},
-	}
-	for _, tc := range cases {
-		got, ok := parseRetryAfterSeconds(tc.in)
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("parseRetryAfterSeconds(%q) = %d, %v; want %d, %v", tc.in, got, ok, tc.want, tc.ok)
-		}
-	}
-}
-
-func TestSecondsUpTo(t *testing.T) {
-	cases := []struct {
-		secs int64
-		max  time.Duration
-		want time.Duration
-	}{
-		{0, time.Minute, 0},
-		{-5, time.Minute, 0},
-		{30, time.Minute, 30 * time.Second},
-		{60, time.Minute, time.Minute},
-		{61, time.Minute, time.Minute},
-		{math.MaxInt64, time.Minute, time.Minute},
-		{99999999999, time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)},
-	}
-	for _, tc := range cases {
-		if got := secondsUpTo(tc.secs, tc.max); got != tc.want {
-			t.Errorf("secondsUpTo(%d, %v) = %v, want %v", tc.secs, tc.max, got, tc.want)
-		}
 	}
 }

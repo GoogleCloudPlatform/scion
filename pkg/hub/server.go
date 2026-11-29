@@ -3296,10 +3296,10 @@ type Server struct {
 	ghFailures agent.FailureMemo
 
 	// ghCooldown holds gh:// resolution requests back per credential
-	// identity after a GitHub rate-limit response (see agent.GitHubCooldown).
-	// Nil means the process-wide agent.SharedGitHubCooldown, the same
+	// scope after a GitHub rate-limit response (see githubfetch.Cooldown).
+	// Nil means the process-wide githubfetch.SharedCooldown, the same
 	// tracker the broker-side resolver uses; tests set their own.
-	ghCooldown *agent.GitHubCooldown
+	ghCooldown *githubfetch.Cooldown
 
 	// nonceCacheStore is the DB-backed HMAC nonce replay cache (nil when entClient is nil).
 	// When set, it replaces the in-memory NonceCache in BrokerAuthService for
