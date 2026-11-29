@@ -259,11 +259,11 @@ func scanOutsideHubForActionFireRequest(t *testing.T, repoRoot string) []string 
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if rel == "pkg/hub" {
+			if rel == "pkg/hub" || rel == "web" || rel == "docs-site" {
 				return filepath.SkipDir
 			}
 			base := d.Name()
-			if rel != "." && (strings.HasPrefix(base, ".") || base == "vendor" || base == "node_modules" || base == "web" || base == "docs-site" || base == "testdata") {
+			if rel != "." && (strings.HasPrefix(base, ".") || base == "vendor" || base == "node_modules" || base == "testdata") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -433,8 +433,9 @@ func guardMutantM4(ctx context.Context) {
 		assert.Contains(t, disallowed, want, "guard must catch mutant %s", want)
 	}
 
-	// Self-test outside-pkg/hub scope guard: a non-test file under cmd/ calling
-	// Fire with source.ActionFireRequest must be flagged.
+	// Self-test outside-pkg/hub scope guard: non-test files under cmd/ and
+	// nested pkg/x/web/ calling Fire with source.ActionFireRequest must both
+	// be flagged (only repo-root web/ and docs-site/ are skipped).
 	tmpRepo := t.TempDir()
 	outsideFile := filepath.Join(tmpRepo, "cmd", "scion", "zz_outside_fire_mutant.go")
 	require.NoError(t, os.MkdirAll(filepath.Dir(outsideFile), 0o755))
@@ -450,7 +451,22 @@ func outsideMutant(ctx context.Context, pa source.ProviderAction) {
 	_, _ = pa.Fire(ctx, source.ActionFireRequest{})
 }
 `), 0o600))
+	nestedWebFile := filepath.Join(tmpRepo, "pkg", "x", "web", "zz_nested_web_mutant.go")
+	require.NoError(t, os.MkdirAll(filepath.Dir(nestedWebFile), 0o755))
+	require.NoError(t, os.WriteFile(nestedWebFile, []byte(`package web
+
+import (
+	"context"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+)
+
+func nestedWebMutant(ctx context.Context, pa source.ProviderAction) {
+	_, _ = pa.Fire(ctx, source.ActionFireRequest{})
+}
+`), 0o600))
 	outsideViolations := scanOutsideHubForActionFireRequest(t, tmpRepo)
 	assert.NotEmpty(t, outsideViolations, "outside-pkg/hub guard must catch call referencing source.ActionFireRequest")
 	assert.Contains(t, outsideViolations, "cmd/scion/zz_outside_fire_mutant.go imports "+providerActionSourcePkgPath)
+	assert.Contains(t, outsideViolations, "pkg/x/web/zz_nested_web_mutant.go imports "+providerActionSourcePkgPath)
 }
