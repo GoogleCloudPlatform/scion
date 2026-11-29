@@ -385,12 +385,12 @@ func TestGEExchange_BodyLimit_ZeroOutboundOnOversize(t *testing.T) {
 // Limiter state bound / churn / cleanup tests.
 // ---------------------------------------------------------------------------
 
-func TestGEExchange_RateLimit_MaxEntriesEvictsOldestAndPreservesActiveThrottle(t *testing.T) {
+func TestGEExchange_RateLimit_FullTableEvictsRefilledAndPreservesActiveThrottle(t *testing.T) {
 	now := time.Now()
 	limiter := newGEExchangeRateLimiter()
 	limiter.maxEntries = 3
 	limiter.burst = 2
-	limiter.rate = 0.01 // slow refill so exhausted buckets stay exhausted during the test
+	limiter.rate = 1.0 // 1 token/sec so idle entries refill after 1s
 	limiter.nowFunc = func() time.Time { return now }
 
 	// Active caller A exhausts its burst and stays throttled.
@@ -403,29 +403,31 @@ func TestGEExchange_RateLimit_MaxEntriesEvictsOldestAndPreservesActiveThrottle(t
 		t.Fatal("caller A should be throttled after exhausting burst")
 	}
 
-	// Fill remaining slots with B and C, then touch A again so B is least recently used.
-	now = now.Add(time.Millisecond)
+	// Fill remaining slots with idle callers B and C (1 request each -> 1 token remaining).
 	if allowed, _ := limiter.Allow("10.0.0.2"); !allowed {
 		t.Fatal("caller B should be allowed")
 	}
-	now = now.Add(time.Millisecond)
 	if allowed, _ := limiter.Allow("10.0.0.3"); !allowed {
 		t.Fatal("caller C should be allowed")
 	}
-	now = now.Add(time.Millisecond)
-	if allowed, _ := limiter.Allow("10.0.0.1"); allowed {
-		t.Fatal("caller A should still be throttled")
-	}
-
 	if limiter.Len() != 3 {
 		t.Fatalf("expected 3 entries, got %d", limiter.Len())
 	}
 
-	// Table is full: a legitimate new caller D must still be admitted,
-	// evicting the least-recently-used entry without growing past maxEntries.
-	now = now.Add(time.Millisecond)
+	// Advance 1s: B and C have refilled to full burst (2 tokens), while A
+	// refills 1 token and immediately spends it to remain exhausted.
+	now = now.Add(time.Second)
+	if allowed, _ := limiter.Allow("10.0.0.1"); !allowed {
+		t.Fatal("caller A should spend its single refilled token")
+	}
+	if allowed, _ := limiter.Allow("10.0.0.1"); allowed {
+		t.Fatal("caller A should be throttled again")
+	}
+
+	// Table is full, but B and C are refilled: legitimate new caller D must be
+	// admitted by evicting a refilled entry without growing past maxEntries.
 	if allowed, _ := limiter.Allow("10.0.0.99"); !allowed {
-		t.Fatal("new caller D should be allowed when limiter is at capacity")
+		t.Fatal("new caller D should be allowed when refillable entries exist")
 	}
 	if limiter.Len() != 3 {
 		t.Fatalf("expected bounded size 3 after eviction, got %d", limiter.Len())
@@ -436,23 +438,165 @@ func TestGEExchange_RateLimit_MaxEntriesEvictsOldestAndPreservesActiveThrottle(t
 		t.Fatal("active throttled caller A should still be rate-limited after new caller admission")
 	}
 
-	// New caller D is tracked and subject to its own burst limit.
+	// New caller D is tracked in the table with its own burst limit.
 	if allowed, _ := limiter.Allow("10.0.0.99"); !allowed {
 		t.Fatal("caller D second request within burst should be allowed")
 	}
 	if allowed, _ := limiter.Allow("10.0.0.99"); allowed {
 		t.Fatal("caller D should be throttled after exhausting burst")
 	}
+}
 
-	// Bounded memory under many distinct new callers.
+func TestGEExchange_RateLimit_FullTableOverflowBoundsRoundRobinAndFlood(t *testing.T) {
+	now := time.Now()
+	limiter := newGEExchangeRateLimiter()
+	limiter.maxEntries = 4
+	limiter.burst = 2
+	limiter.rate = 0.01 // slow refill so tracked keys stay active/unrefilled
+	limiter.overflowBurst = 3
+	limiter.overflowRate = 0.5 // 1 token per 2s
+	limiter.nowFunc = func() time.Time { return now }
+
+	// Fill table with maxEntries active callers and exhaust their bursts.
+	tracked := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"}
+	for _, ip := range tracked {
+		for j := 0; j < limiter.burst; j++ {
+			if allowed, _ := limiter.Allow(ip); !allowed {
+				t.Fatalf("tracked caller %s request %d should be allowed", ip, j+1)
+			}
+		}
+		if allowed, _ := limiter.Allow(ip); allowed {
+			t.Fatalf("tracked caller %s should be throttled after burst", ip)
+		}
+	}
+	if limiter.Len() != limiter.maxEntries {
+		t.Fatalf("expected %d entries, got %d", limiter.maxEntries, limiter.Len())
+	}
+
+	// Round-robin across more keys than maxEntries (4 tracked + 6 overflow = 10 keys).
+	// Plain LRU would thrash and allow every request; conditional eviction +
+	// shared overflow bucket must keep tracked keys throttled and cap all
+	// overflow traffic at overflowBurst.
+	allKeys := append([]string(nil), tracked...)
+	for i := 0; i < 6; i++ {
+		allKeys = append(allKeys, net.IPv4(198, 51, 100, byte(i+1)).String())
+	}
+
+	allowedCount := 0
+	deniedOverflowRetry := 0
+	for round := 0; round < 5; round++ {
+		for _, ip := range allKeys {
+			allowed, retryAfter := limiter.Allow(ip)
+			if allowed {
+				allowedCount++
+			} else if retryAfter >= 1 {
+				deniedOverflowRetry++
+			}
+			if limiter.Len() > limiter.maxEntries {
+				t.Fatalf("table exceeded maxEntries: got %d, want <= %d", limiter.Len(), limiter.maxEntries)
+			}
+		}
+	}
+	if allowedCount != limiter.overflowBurst {
+		t.Fatalf("round-robin admitted %d requests, want exactly overflowBurst=%d", allowedCount, limiter.overflowBurst)
+	}
+	if deniedOverflowRetry != len(allKeys)*5-limiter.overflowBurst {
+		t.Fatalf("expected positive retryAfter on all %d denied requests, got %d", len(allKeys)*5-limiter.overflowBurst, deniedOverflowRetry)
+	}
+
+	// Tracked keys must still be throttled (never evicted while active).
+	for _, ip := range tracked {
+		if allowed, _ := limiter.Allow(ip); allowed {
+			t.Fatalf("tracked caller %s should still be throttled after round-robin churn", ip)
+		}
+	}
+
+	// A flood of 50 distinct new keys while overflow is empty must be denied
+	// and never grow the map past maxEntries.
 	for i := 0; i < 50; i++ {
-		ip := net.IPv4(198, 51, 100, byte(i+1)).String()
-		if allowed, _ := limiter.Allow(ip); !allowed {
-			t.Fatalf("new caller %s should be allowed when table is full", ip)
+		ip := net.IPv4(203, 0, 113, byte(i+1)).String()
+		if allowed, retryAfter := limiter.Allow(ip); allowed || retryAfter < 1 {
+			t.Fatalf("flood caller %s: got allowed=%v retryAfter=%d, want denied with retryAfter>=1", ip, allowed, retryAfter)
 		}
-		if limiter.Len() > limiter.maxEntries {
-			t.Fatalf("table exceeded maxEntries: got %d, want <= %d", limiter.Len(), limiter.maxEntries)
+		if limiter.Len() != limiter.maxEntries {
+			t.Fatalf("table size drifted during flood: got %d, want %d", limiter.Len(), limiter.maxEntries)
 		}
+	}
+
+	// After one overflow refill interval (2s at 0.5 rps), a legitimate new
+	// caller is admitted through the overflow bucket, and the next is throttled.
+	now = now.Add(2 * time.Second)
+	if allowed, _ := limiter.Allow("203.0.113.200"); !allowed {
+		t.Fatal("legitimate new caller should be admitted after overflow bucket refills")
+	}
+	if allowed, retryAfter := limiter.Allow("203.0.113.201"); allowed || retryAfter < 1 {
+		t.Fatalf("second overflow caller before next refill should be denied with retryAfter>=1; got allowed=%v retryAfter=%d", allowed, retryAfter)
+	}
+}
+
+func TestGEExchange_RateLimit_CleanupRemovesOrderElements(t *testing.T) {
+	now := time.Now()
+	limiter := newGEExchangeRateLimiter()
+	limiter.maxEntries = 2
+	limiter.burst = 2
+	limiter.rate = 1.0
+	limiter.maxAge = 10 * time.Minute
+	limiter.nowFunc = func() time.Time { return now }
+
+	// Fill table with A and B, then age them out and run Cleanup.
+	if allowed, _ := limiter.Allow("10.0.0.1"); !allowed {
+		t.Fatal("initial A should be allowed")
+	}
+	if allowed, _ := limiter.Allow("10.0.0.2"); !allowed {
+		t.Fatal("initial B should be allowed")
+	}
+
+	now = now.Add(11 * time.Minute)
+	limiter.Cleanup(now)
+
+	if got := limiter.Len(); got != 0 {
+		t.Fatalf("expected 0 map entries after Cleanup, got %d", got)
+	}
+	if got := limiter.order.Len(); got != 0 {
+		t.Fatalf("expected 0 order list elements after Cleanup, got %d", got)
+	}
+
+	// Re-add A (exhausted/throttled) and B (1 request, 1 token left).
+	for i := 0; i < 2; i++ {
+		if allowed, _ := limiter.Allow("10.0.0.1"); !allowed {
+			t.Fatalf("re-added A request %d should be allowed", i+1)
+		}
+	}
+	if allowed, _ := limiter.Allow("10.0.0.1"); allowed {
+		t.Fatal("re-added A should be throttled")
+	}
+	if allowed, _ := limiter.Allow("10.0.0.2"); !allowed {
+		t.Fatal("re-added B should be allowed")
+	}
+
+	// Advance 1s so B refills while A spends its refilled token and stays throttled.
+	now = now.Add(time.Second)
+	if allowed, _ := limiter.Allow("10.0.0.1"); !allowed {
+		t.Fatal("re-added A should spend its single refilled token")
+	}
+	if allowed, _ := limiter.Allow("10.0.0.1"); allowed {
+		t.Fatal("re-added A should be throttled again")
+	}
+
+	// Insert new key C at capacity: B (refilled) is evicted; if Cleanup had
+	// left stale order elements behind, popping stale A would delete live A's
+	// bucket and reset its throttle.
+	if allowed, _ := limiter.Allow("10.0.0.3"); !allowed {
+		t.Fatal("new key C should be admitted by evicting refilled B")
+	}
+	if got := limiter.Len(); got != 2 {
+		t.Fatalf("expected 2 map entries, got %d", got)
+	}
+	if got := limiter.order.Len(); got != 2 {
+		t.Fatalf("expected order.Len() == 2, got %d", got)
+	}
+	if allowed, _ := limiter.Allow("10.0.0.1"); allowed {
+		t.Fatal("re-added throttled key A must remain throttled after C is admitted")
 	}
 }
 

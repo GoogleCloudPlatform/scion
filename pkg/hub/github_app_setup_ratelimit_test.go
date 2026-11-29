@@ -95,7 +95,7 @@ func TestGitHubAppSetupRateLimiter_BoundedCapacityAndCleanup(t *testing.T) {
 		t.Fatalf("bucket count = %d, want 2", got)
 	}
 
-	// At capacity, a third unseen IP is admitted via LRU eviction without growing the map.
+	// At capacity, a third unseen IP is admitted via the shared overflow bucket without growing the map.
 	if allowed, _ := limiter.Allow(newTestSetupCallbackRequest("198.51.100.3:1", "")); !allowed {
 		t.Fatal("third IP should be admitted when limiter is at maxEntries")
 	}

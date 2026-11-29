@@ -28,8 +28,8 @@ import (
 // ---------------------------------------------------------------------------
 // The external-bearer rate limiter's stale entries are cleaned up by the
 // background goroutine started in server.go's Start (StartBackgroundServices),
-// alongside geExchangeRateLimiter's, and when full it evicts the oldest entry
-// so new callers are still admitted while memory stays bounded.
+// alongside geExchangeRateLimiter's; when full it evicts only refilled/stale
+// entries and routes remaining new callers through a bounded overflow bucket.
 // ---------------------------------------------------------------------------
 
 func newTestBearerRequest(remoteAddr string) *http.Request {
@@ -54,9 +54,9 @@ func TestExternalBearerRateLimiter_CleanupAdmitsNewIPAfterMaxAge(t *testing.T) {
 		t.Fatal("second IP should be allowed")
 	}
 	// The limiter is now full (maxEntries=2): a third, never-seen IP is
-	// admitted via LRU eviction without growing past maxEntries.
+	// admitted via the shared overflow bucket without growing past maxEntries.
 	if allowed, _ := limiter.Allow(newTestBearerRequest("198.51.100.3:1")); !allowed {
-		t.Fatal("third IP should be admitted via eviction when limiter is at capacity")
+		t.Fatal("third IP should be admitted via overflow when limiter is at capacity")
 	}
 	if got := limiter.buckets.Len(); got != 2 {
 		t.Fatalf("bucket count = %d, want 2 (bounded at maxEntries)", got)
