@@ -1239,17 +1239,32 @@ func assignShards(an *analysis, files map[string]*fileInfo, splits map[string]*s
 		members []string
 		weight  int
 	}
+	groupSplits := map[int][]*splitPiece{}
+	var freeSplits []*splitPiece
+	for _, name := range sortedKeys(splits) {
+		for _, p := range splits[name].pieces {
+			if p.groupIdx >= 0 {
+				groupSplits[p.groupIdx] = append(groupSplits[p.groupIdx], p)
+			} else {
+				freeSplits = append(freeSplits, p)
+			}
+		}
+	}
 	var todo []pending
-	for _, g := range an.groups {
+	for gi, g := range an.groups {
+		members := append([]string(nil), g...)
 		w := 0
 		for _, n := range g {
 			w += files[n].weight()
 		}
-		todo = append(todo, pending{g, w})
+		for _, p := range groupSplits[gi] {
+			members = append(members, p.splitName)
+			w += p.splitInfo.weight()
+		}
+		todo = append(todo, pending{members, w})
 	}
-	for _, name := range sortedKeys(splits) {
-		sp := splits[name]
-		todo = append(todo, pending{[]string{sp.splitName}, sp.splitInfo.weight()})
+	for _, p := range freeSplits {
+		todo = append(todo, pending{[]string{p.splitName}, p.splitInfo.weight()})
 	}
 	sort.SliceStable(todo, func(i, j int) bool {
 		if todo[i].weight != todo[j].weight {
@@ -1294,11 +1309,13 @@ func report(w io.Writer, an *analysis, files map[string]*fileInfo, splits map[st
 				commonLines += sp.commonInfo.lines
 				commonTests += len(sp.commonInfo.tests)
 				commonEmbeds += sp.commonInfo.storeEmbeds
-				k := assign[sp.splitName]
-				shardLines[k] += sp.splitInfo.lines
-				shardFiles[k]++
-				shardTests[k] += len(sp.splitInfo.tests)
-				shardEmbeds[k] += sp.splitInfo.storeEmbeds
+				for _, p := range sp.pieces {
+					k := assign[p.splitName]
+					shardLines[k] += p.splitInfo.lines
+					shardFiles[k]++
+					shardTests[k] += len(p.splitInfo.tests)
+					shardEmbeds[k] += p.splitInfo.storeEmbeds
+				}
 			} else {
 				commonLines += f.lines
 				commonTests += len(f.tests)

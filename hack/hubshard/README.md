@@ -185,14 +185,17 @@ builds only.
    members use; the one chosen has the best ratio of "group members using
    it" to "lines added to common". A group without a candidate stays whole,
    and the cut stops there.
-6. **Common-file splitting (overlay only).** Non-helper common files (regular
-   `*_test.go` files pulled into `common` by closure or cut) are partitioned
-   in the overlay at top-level declaration granularity: only declarations
-   referenced by other files, `init`/`TestMain`, blank-identifier assertions,
-   methods on external types, and their intra-file closure stay in the
-   untagged file; unreferenced `Test*` functions and file-private helpers and
+6. **Common-file splitting (overlay only).** Common files (regular `*_test.go`
+   files pulled into `common` by closure or cut, and `*_helpers_test.go` files
+   containing `store.Store` embeds) are partitioned in the overlay at top-level
+   declaration granularity: only declarations referenced by common files or
+   multiple non-common groups, `init`/`TestMain`, blank-identifier assertions,
+   methods on external types, and their intra-file closure stay in the untagged
+   file; declarations referenced only by a single non-common group move into a
+   group-tied sharded file `zz_hubshard_split_g<G>__<orig>` assigned to that
+   group's shard; unreferenced `Test*` functions and file-private helpers and
    types (notably `store.Store`-embedding test doubles, which each generate
-   ~1,800 wrapper methods) move into a generated sharded file
+   ~1,800–2,000 wrapper methods) move into an independent sharded file
    `zz_hubshard_split_<orig>` with `//line` directives so stack traces and
    test output keep original file names and line numbers.
 7. **Assignment.** Groups and split-out common pieces go, largest compile

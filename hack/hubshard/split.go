@@ -21,24 +21,32 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
 
-// Splitting non-helper common test files in the overlay.
+// Splitting common test files in the overlay.
 //
-// When a regular test file (not *_helpers_test.go) declares a helper used by
-// another file, file-level analysis marks the whole file common so every shard
-// compiles it. That pulls all of the file's Test* functions and file-private
-// types (especially structs embedding store.Store, each of which generates
-// ~1,800 wrapper methods costing ~50 MB of cmd/compile RSS) into every shard.
+// When a regular test file declares a helper used by another file, or a
+// *_helpers_test.go file holds store.Store embeds or Test* functions that are
+// dead or only used by a single non-common group, file-level analysis marks
+// the whole file common so every shard compiles it. That pulls unreferenced
+// Test* functions and file-private or single-group types (especially structs
+// embedding store.Store, each of which generates ~1,800-2,000 wrapper methods
+// costing ~50 MB of cmd/compile RSS) into every shard.
 //
 // To avoid that fixed memory tax without moving declarations in the tree,
-// splitCommonFiles partitions each non-helper common file at top-level
-// declaration granularity inside the overlay:
+// splitCommonFiles partitions common files at top-level declaration
+// granularity inside the overlay:
 //   - the original file name stays untagged (common) and keeps only the
-//     declarations referenced by other files, init/TestMain, blank-identifier
-//     assertions, methods on external types, and their intra-file closure;
+//     declarations referenced by common files or multiple non-common groups,
+//     init/TestMain, blank-identifier assertions, methods on external types,
+//     and their intra-file closure;
+//   - declarations referenced only by a single non-common group move into a
+//     generated sharded file zz_hubshard_split_g<G>__<orig> assigned to that
+//     group's shard;
 //   - everything else (unreferenced Test* functions and file-private helpers
 //     and types) moves into a generated sharded file
 //     zz_hubshard_split_<orig>, preserving the original GOOS/GOARCH suffix and
@@ -46,6 +54,8 @@ import (
 //     in test output match the source.
 
 const splitPrefix = "zz_hubshard_split_"
+
+var splitGroupPrefix = regexp.MustCompile(`^g[0-9]+__`)
 
 // isSplitFile reports whether name is a generated split test file.
 func isSplitFile(name string) bool {
@@ -58,35 +68,53 @@ func splitOrigin(name string) string {
 	if !isSplitFile(name) {
 		return ""
 	}
-	return strings.TrimPrefix(name, splitPrefix)
+	rest := strings.TrimPrefix(name, splitPrefix)
+	return splitGroupPrefix.ReplaceAllString(rest, "")
+}
+
+type splitPiece struct {
+	splitName string
+	groupIdx  int       // >= 0 if tied to an.groups[groupIdx], -1 if independent
+	splitInfo *fileInfo // untagged; rewrite adds (!hubshard || hubshard_K)
 }
 
 type splitResult struct {
 	origName   string
-	splitName  string
 	commonSrc  []byte
 	commonInfo *fileInfo
-	splitInfo  *fileInfo // untagged; rewrite adds (!hubshard || hubshard_K)
+	pieces     []*splitPiece
 }
 
-// splitCommonFiles partitions non-helper common files into a trimmed common
-// piece and a sharded piece. Returns a map keyed by original file name.
+// splitCommonFiles partitions common files into a trimmed common piece and one
+// or more sharded pieces. Helper files (*_helpers_test.go) without store.Store
+// embeds or Test* functions are left unsplit. Returns a map keyed by original
+// file name.
 func splitCommonFiles(dir string, files map[string]*fileInfo, an *analysis) (map[string]*splitResult, error) {
-	// Precompute how many files reference each unresolved identifier.
-	identUsers := map[string]int{}
-	for _, f := range files {
-		for id := range f.idents {
-			identUsers[id]++
+	groupOf := map[string]int{}
+	for gi, g := range an.groups {
+		for _, fn := range g {
+			groupOf[fn] = gi
+		}
+	}
+
+	// Precompute which files reference each unresolved identifier.
+	identFileUsers := map[string][]string{}
+	for _, name := range sortedNames(files) {
+		for id := range files[name].idents {
+			identFileUsers[id] = append(identFileUsers[id], name)
 		}
 	}
 
 	out := map[string]*splitResult{}
 	for _, name := range sortedNames(files) {
-		if !an.common[name] || isHelperFile(name) {
+		if !an.common[name] {
 			continue
 		}
 		f := files[name]
-		sp, err := splitOneCommonFile(dir, f, identUsers)
+		if isHelperFile(name) && f.storeEmbeds == 0 {
+			continue
+		}
+		sp, err := splitOneCommonFile(dir, f, an, groupOf, identFileUsers)
 		if err != nil {
 			return nil, fmt.Errorf("split %s: %w", name, err)
 		}
@@ -97,7 +125,28 @@ func splitCommonFiles(dir string, files map[string]*fileInfo, an *analysis) (map
 	return out, nil
 }
 
-func splitOneCommonFile(dir string, f *fileInfo, identUsers map[string]int) (*splitResult, error) {
+const (
+	splitReqNone   = -2 // no external users (independent sharded piece)
+	splitReqCommon = -1 // must remain in the untagged common piece
+)
+
+func joinSplitReq(a, b int) int {
+	if a == splitReqCommon || b == splitReqCommon {
+		return splitReqCommon
+	}
+	if a == splitReqNone {
+		return b
+	}
+	if b == splitReqNone {
+		return a
+	}
+	if a == b {
+		return a
+	}
+	return splitReqCommon
+}
+
+func splitOneCommonFile(dir string, f *fileInfo, an *analysis, groupOf map[string]int, identFileUsers map[string][]string) (*splitResult, error) {
 	// Skip files with //go:embed, which have special comment semantics.
 	if bytes.Contains(f.src, []byte("//go:embed")) {
 		return nil, nil
@@ -134,14 +183,30 @@ func splitOneCommonFile(dir string, f *fileInfo, identUsers map[string]int) (*sp
 	methodsOf := map[string][]int{}
 	declTypes := make([][]string, len(decls))
 	declRecv := make([]string, len(decls))
-	keep := make([]bool, len(decls))
+	req := make([]int, len(decls))
+	for i := range req {
+		req[i] = splitReqNone
+	}
 
-	usedOutside := func(sym string) bool {
-		n := identUsers[sym]
-		if f.idents[sym] {
-			n--
+	symReq := func(sym string) int {
+		r := splitReqNone
+		for _, u := range identFileUsers[sym] {
+			if u == f.name {
+				continue
+			}
+			if an.common[u] {
+				return splitReqCommon
+			}
+			g, ok := groupOf[u]
+			if !ok {
+				return splitReqCommon
+			}
+			r = joinSplitReq(r, g)
+			if r == splitReqCommon {
+				return splitReqCommon
+			}
 		}
-		return n > 0
+		return r
 	}
 
 	// First pass: register all top-level non-method declarations in this file.
@@ -153,13 +218,11 @@ func splitOneCommonFile(dir string, f *fileInfo, identUsers map[string]int) (*sp
 			}
 			name := d.Name.Name
 			if name == "init" || name == "TestMain" || name == "_" {
-				keep[i] = true
+				req[i] = splitReqCommon
 				continue
 			}
 			declOf[name] = i
-			if usedOutside(name) {
-				keep[i] = true
-			}
+			req[i] = joinSplitReq(req[i], symReq(name))
 		case *ast.GenDecl:
 			for _, sp := range d.Specs {
 				switch sp := sp.(type) {
@@ -167,19 +230,15 @@ func splitOneCommonFile(dir string, f *fileInfo, identUsers map[string]int) (*sp
 					name := sp.Name.Name
 					declOf[name] = i
 					declTypes[i] = append(declTypes[i], name)
-					if usedOutside(name) {
-						keep[i] = true
-					}
+					req[i] = joinSplitReq(req[i], symReq(name))
 				case *ast.ValueSpec:
 					for _, id := range sp.Names {
 						if id.Name == "_" {
-							keep[i] = true
+							req[i] = splitReqCommon
 							continue
 						}
 						declOf[id.Name] = i
-						if usedOutside(id.Name) {
-							keep[i] = true
-						}
+						req[i] = joinSplitReq(req[i], symReq(id.Name))
 					}
 				}
 			}
@@ -199,84 +258,156 @@ func splitOneCommonFile(dir string, f *fileInfo, identUsers map[string]int) (*sp
 		} else {
 			// Method on a type declared outside this file (e.g. a pkg/hub
 			// type): keep in common so any shard calling it sees the method.
-			keep[i] = true
+			req[i] = splitReqCommon
 		}
 	}
 
-	// Collect all identifier names appearing inside each declaration.
-	refs := make([]map[string]bool, len(decls))
+	// Collect sorted local-declaration indices referenced by each declaration.
+	refTargets := make([][]int, len(decls))
 	for i, d := range decls {
-		r := map[string]bool{}
+		seen := map[int]bool{}
 		ast.Inspect(d, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok {
-				r[id.Name] = true
+				if j, ok := declOf[id.Name]; ok && j != i {
+					seen[j] = true
+				}
 			}
 			return true
 		})
-		refs[i] = r
+		if len(seen) > 0 {
+			targets := make([]int, 0, len(seen))
+			for j := range seen {
+				targets = append(targets, j)
+			}
+			sort.Ints(targets)
+			refTargets[i] = targets
+		}
 	}
 
-	// Intra-file closure: anything referenced by a kept declaration stays kept.
+	// Intra-file closure: propagate requirements so that for every intra-file
+	// reference i -> j, either j stays in common (visible everywhere) or i and
+	// j land in the same split piece; types and their methods always share a
+	// requirement. Evaluation is order-independent and deterministic.
 	for changed := true; changed; {
 		changed = false
 		for i := range decls {
-			if !keep[i] {
+			if req[i] == splitReqNone {
+				// If an unreferenced decl references group-scoped decls from
+				// one group, move it with that group; if it references two or
+				// more distinct groups, promote those targets to common so
+				// neither group is arbitrarily favored.
+				group := splitReqNone
+				conflict := false
+				for _, j := range refTargets[i] {
+					if req[j] < 0 {
+						continue
+					}
+					if group == splitReqNone {
+						group = req[j]
+					} else if group != req[j] {
+						conflict = true
+						break
+					}
+				}
+				if conflict {
+					for _, j := range refTargets[i] {
+						if req[j] >= 0 {
+							req[j] = splitReqCommon
+							changed = true
+						}
+					}
+				} else if group >= 0 {
+					req[i] = group
+					changed = true
+				}
 				continue
 			}
-			for name := range refs[i] {
-				if j, ok := declOf[name]; ok && !keep[j] {
-					keep[j] = true
+			for _, j := range refTargets[i] {
+				if next := joinSplitReq(req[j], req[i]); next != req[j] {
+					req[j] = next
 					changed = true
 				}
 			}
 			for _, t := range declTypes[i] {
 				for _, j := range methodsOf[t] {
-					if !keep[j] {
-						keep[j] = true
+					if next := joinSplitReq(req[j], req[i]); next != req[j] {
+						req[j] = next
 						changed = true
 					}
 				}
 			}
 			if recv := declRecv[i]; recv != "" {
-				if j, ok := declOf[recv]; ok && !keep[j] {
-					keep[j] = true
-					changed = true
+				if j, ok := declOf[recv]; ok {
+					if next := joinSplitReq(req[j], req[i]); next != req[j] {
+						req[j] = next
+						changed = true
+					}
 				}
 			}
 		}
 	}
 
-	var keptDecls, splitDecls []ast.Decl
+	var keptDecls []ast.Decl
+	var freeDecls []ast.Decl
+	groupDecls := map[int][]ast.Decl{}
 	for i, d := range decls {
-		if keep[i] {
+		switch req[i] {
+		case splitReqCommon:
 			keptDecls = append(keptDecls, d)
-		} else {
-			splitDecls = append(splitDecls, d)
+		case splitReqNone:
+			freeDecls = append(freeDecls, d)
+		default:
+			groupDecls[req[i]] = append(groupDecls[req[i]], d)
 		}
 	}
-	if len(splitDecls) == 0 {
+	if len(freeDecls) == 0 && len(groupDecls) == 0 {
 		return nil, nil
 	}
 
 	commonSrc := renderSplitPiece(f, fset, imports, keptDecls, true)
-	splitSrc := renderSplitPiece(f, fset, imports, splitDecls, false)
-
-	splitName := splitPrefix + f.name
 	commonInfo, err := parseFile(filepath.Join(dir, f.name), commonSrc)
 	if err != nil {
 		return nil, fmt.Errorf("parse common piece: %w", err)
 	}
-	splitInfo, err := parseFile(filepath.Join(dir, splitName), splitSrc)
-	if err != nil {
-		return nil, fmt.Errorf("parse split piece: %w", err)
+
+	var pieces []*splitPiece
+	if len(freeDecls) > 0 {
+		splitName := splitPrefix + f.name
+		splitSrc := renderSplitPiece(f, fset, imports, freeDecls, false)
+		splitInfo, err := parseFile(filepath.Join(dir, splitName), splitSrc)
+		if err != nil {
+			return nil, fmt.Errorf("parse split piece: %w", err)
+		}
+		pieces = append(pieces, &splitPiece{
+			splitName: splitName,
+			groupIdx:  -1,
+			splitInfo: splitInfo,
+		})
+	}
+	groupKeys := make([]int, 0, len(groupDecls))
+	for gi := range groupDecls {
+		groupKeys = append(groupKeys, gi)
+	}
+	sort.Ints(groupKeys)
+	for _, gi := range groupKeys {
+		splitName := fmt.Sprintf("%sg%d__%s", splitPrefix, gi, f.name)
+		splitSrc := renderSplitPiece(f, fset, imports, groupDecls[gi], false)
+		splitInfo, err := parseFile(filepath.Join(dir, splitName), splitSrc)
+		if err != nil {
+			return nil, fmt.Errorf("parse group %d split piece: %w", gi, err)
+		}
+		pieces = append(pieces, &splitPiece{
+			splitName: splitName,
+			groupIdx:  gi,
+			splitInfo: splitInfo,
+		})
 	}
 
 	return &splitResult{
 		origName:   f.name,
-		splitName:  splitName,
 		commonSrc:  commonSrc,
 		commonInfo: commonInfo,
-		splitInfo:  splitInfo,
+		pieces:     pieces,
 	}, nil
 }
 
