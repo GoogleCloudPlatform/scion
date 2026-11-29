@@ -408,7 +408,7 @@ func FuzzClaudeConverter(f *testing.F) {
 
 	conv := claude.New()
 	f.Fuzz(func(t *testing.T, data []byte) {
-		kittest.CheckFuzzInvariants(t, conv, func() convert.Input {
+		kittest.CheckFuzzInvariantsWithOptions(t, conv, func() convert.Input {
 			files, harnessVer := buildFuzzTranscripts(data)
 			return convert.Input{
 				Files:          files,
@@ -416,6 +416,9 @@ func FuzzClaudeConverter(f *testing.F) {
 				RunID:          "run-fuzz",
 				AgentID:        "agent-fuzz",
 			}
+		}, &kittest.ConformanceOptions{
+			// claude-1 preserves its legacy 528-byte session_id cap.
+			MaxSessionIDBytes: 528,
 		})
 	})
 }

@@ -71,6 +71,12 @@ const (
 	// maxIdentifierBytes matches kit.DefaultMaxIdentifierBytes.
 	maxIdentifierBytes = kit.DefaultMaxIdentifierBytes
 
+	// claudeLegacyMaxSessionIDBytes preserves claude-1's pre-kit 528-byte
+	// session_id cap (so subagent IDs "<parent>:subagent:<agent>" remain
+	// byte-identical to pre-kit claude-1 output). New converters inherit
+	// kit.MaxSessionIDBytes (256 bytes, contract-v3 §F).
+	claudeLegacyMaxSessionIDBytes = maxIdentifierBytes*2 + 16
+
 	// maxCWDBytes bounds extra.cwd at ingestion (<= 6 KiB worst-case escaped).
 	maxCWDBytes = 1024
 
@@ -152,7 +158,10 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	files := kit.SortFiles(in.Files)
 
 	explicitVer := kit.CapIdentifier(in.HarnessVersion, maxIdentifierBytes)
-	sessions := kit.NewSessionTracker(kit.DefaultMaxSessionsPerRun, explicitVer)
+	// Preserve claude-1 byte-identical legacy limits (528-byte session_id cap,
+	// no 10k index-only session cap). New converters inherit contract-v3 §F
+	// defaults (256-byte session_id, 10,000 sessions/run).
+	sessions := kit.NewSessionTrackerWithLimits(kit.UnlimitedSessions, claudeLegacyMaxSessionIDBytes, explicitVer)
 	runState := &runSharedState{
 		explicitHarnessVersion: explicitVer,
 		explicitForceUnverif:   !IsTestedHarnessVersion(in.HarnessVersion),
@@ -170,6 +179,8 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		Harness:            HarnessName,
 		ParserVersion:      ParserVersion,
 		AgentName:          "claude-code",
+		MaxSessionIDBytes:  claudeLegacyMaxSessionIDBytes,
+		MaxSessionsPerRun:  kit.UnlimitedSessions,
 		Sessions:           sessions,
 		ShapeGateRequestID: shapeGateRequestID,
 		OnDegraded: func(sid string) {
@@ -188,6 +199,9 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 			}
 		},
 		OnUsageEmitted: func(sid string) {
+			if runState.curFile != nil && !runState.curFile.hasSessionFromEvent {
+				runState.curFile.emittedUnderDefault = true
+			}
 			if s := resolveSession(sid); s != nil {
 				s.UsageEmitted++
 			}
@@ -227,6 +241,7 @@ type runSharedState struct {
 	sessions               *kit.SessionTracker
 	emitter                *kit.Emitter
 	curSession             *kit.Session
+	curFile                *fileState
 	baseKeyFlags           map[[16]byte]uint8
 }
 
@@ -520,6 +535,7 @@ type fileState struct {
 	parentSessionID     string
 	sessionID           string
 	hasSessionFromEvent bool
+	emittedUnderDefault bool
 
 	run                *runSharedState
 	idlessErrorOrdinal int
@@ -560,7 +576,7 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 
 	initSID := pathParent
 	if isSub {
-		initSID = kit.CapSessionID(fmt.Sprintf("%s:subagent:%s", pathParent, pathSubID))
+		initSID = fmt.Sprintf("%s:subagent:%s", pathParent, pathSubID)
 	}
 	// Hold a pending local session summary until an event binds the real
 	// sessionId (or EOF is reached on a file with no sessionId events) so we
@@ -590,6 +606,7 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 		usageByKey:      make(map[string]*baseUsageEntry, maxRecentUsageKeys),
 	}
 	runState.curSession = pendingSess
+	runState.curFile = st
 
 	br := bufio.NewReaderSize(f.Reader, 64*1024)
 	for {
@@ -663,10 +680,9 @@ func (st *fileState) switchSessionIfNeeded(nextSID, nextParent, nextSubID string
 	if nextSID == "" {
 		return nil
 	}
-	nextSID = kit.CapSessionID(nextSID)
 	if !st.hasSessionFromEvent {
 		st.hasSessionFromEvent = true
-		if st.curSession.StepsEmitted == 0 && st.curSession.UsageEmitted == 0 && len(st.openTurns) == 0 && len(st.usageFIFO) == 0 {
+		if !st.emittedUnderDefault && st.curSession.StepsEmitted == 0 && st.curSession.UsageEmitted == 0 && len(st.openTurns) == 0 && len(st.usageFIFO) == 0 {
 			// Fold any pre-event counters (lines_read, early parse_error) from
 			// the pending filename-derived bucket into the run-wide session.
 			pending := st.curSession
@@ -710,6 +726,9 @@ func (st *fileState) switchSessionIfNeeded(nextSID, nextParent, nextSubID string
 }
 
 func (st *fileState) nextStepID() int {
+	if !st.hasSessionFromEvent {
+		st.emittedUnderDefault = true
+	}
 	id := st.run.sessions.NextStepID(st.sessionID)
 	// When st.curSession is still the unbound per-file pending session,
 	// SessionTracker.NextStepID did not find it in sessions, so track
@@ -782,7 +801,7 @@ func (st *fileState) processEvent(ev *rawEvent) error {
 		}
 		nextSID := nextParent
 		if st.isSubagent {
-			nextSID = kit.CapSessionID(fmt.Sprintf("%s:subagent:%s", nextParent, nextSub))
+			nextSID = fmt.Sprintf("%s:subagent:%s", nextParent, nextSub)
 		}
 		if err := st.switchSessionIfNeeded(nextSID, nextParent, nextSub); err != nil {
 			return err
