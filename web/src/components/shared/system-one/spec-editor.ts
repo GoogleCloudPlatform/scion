@@ -22,7 +22,10 @@
  *   - `.value: string` — raw System One spec JSON string.
  *   - `.errors?: SystemOneSpecError` — `{ path?, line?, column?, message }` server validation error.
  *   - `.readonly: boolean` — disables editing while preserving read-only display.
- *   - `.maxBytes: number` — optional UTF-8 byte cap (default `16384`).
+ *   - `.maxBytes: number` — optional UTF-8 byte cap (default `16384`). Hosts should set this
+ *     to their own backend limit: **Triggers** sets `4096` (`triggerrule.MaxMatchRuleBytes`);
+ *     **Message Policies** uses `16384` (`messagepolicy.MaxSystemOneRuleBytes`).
+ *   - `.placeholder: string` — optional neutral JSON placeholder text.
  * - **Events:**
  *   - `value-changed` (`CustomEvent<{ value: string }>`, `bubbles: true, composed: true`)
  *     emitted on every user input change.
@@ -38,11 +41,17 @@
  *   - This component renders whichever of `path`, `line`/`column`, and `message` are supplied.
  */
 
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 
-/** Default maximum spec payload size in UTF-8 bytes (matches backend 16 KiB limit). */
+/**
+ * Default maximum spec payload size in UTF-8 bytes (16 KiB).
+ * Hosts with tighter per-element limits (e.g. Triggers: 4096 bytes) pass `.maxBytes`.
+ */
 export const DEFAULT_MAX_SPEC_BYTES = 16 * 1024;
+
+/** Neutral default placeholder with no consumer-specific input paths. */
+export const DEFAULT_SPEC_PLACEHOLDER = '{"spec":{"version":1,"questions":[...]}}';
 
 /** Host-mapped server validation error rendered by `<scion-system-one-spec-editor>`. */
 export interface SystemOneSpecError {
@@ -122,9 +131,13 @@ export class ScionSystemOneSpecEditor extends LitElement {
   @property({ type: Boolean })
   readonly = false;
 
-  /** Maximum allowed UTF-8 byte length for client-side size check. */
+  /** Maximum allowed UTF-8 byte length for client-side size check (Triggers sets 4096). */
   @property({ type: Number })
   maxBytes = DEFAULT_MAX_SPEC_BYTES;
+
+  /** Optional neutral placeholder text for the JSON textarea. */
+  @property({ type: String })
+  placeholder = DEFAULT_SPEC_PLACEHOLDER;
 
   static override styles = css`
     :host {
@@ -228,18 +241,30 @@ export class ScionSystemOneSpecEditor extends LitElement {
     );
   }
 
-  private renderClientFeedback(status: SpecParseStatus) {
+  private renderClientFeedback(status: SpecParseStatus): TemplateResult {
     switch (status.kind) {
       case 'empty':
         return html`
-          <div class="status-line" data-spec-parse-status="empty">
+          <div
+            id="spec-client-feedback"
+            class="status-line"
+            role="status"
+            aria-live="polite"
+            data-spec-parse-status="empty"
+          >
             <sl-icon name="info-circle"></sl-icon>
             <span>Enter a System One spec JSON object. Validated on save by the server.</span>
           </div>
         `;
       case 'ok':
         return html`
-          <div class="status-line status-ok" data-spec-parse-status="ok">
+          <div
+            id="spec-client-feedback"
+            class="status-line status-ok"
+            role="status"
+            aria-live="polite"
+            data-spec-parse-status="ok"
+          >
             <sl-icon name="check-circle"></sl-icon>
             <span>Valid JSON object (${status.bytes} bytes). Server validates schema on save.</span>
           </div>
@@ -249,8 +274,10 @@ export class ScionSystemOneSpecEditor extends LitElement {
       case 'too_large':
         return html`
           <div
+            id="spec-client-feedback"
             class="error-box"
-            role="alert"
+            role="status"
+            aria-live="polite"
             data-spec-parse-status=${status.kind}
             data-spec-client-error
           >
@@ -261,7 +288,7 @@ export class ScionSystemOneSpecEditor extends LitElement {
     }
   }
 
-  private renderServerError() {
+  private renderServerError(): TemplateResult | typeof nothing {
     const err = this.errors;
     if (!err || !err.message) return nothing;
 
@@ -271,7 +298,7 @@ export class ScionSystemOneSpecEditor extends LitElement {
       : '';
 
     return html`
-      <div class="error-box" role="alert" data-spec-server-error>
+      <div id="spec-server-error" class="error-box" role="alert" data-spec-server-error>
         <sl-icon name="exclamation-triangle"></sl-icon>
         <div>
           ${err.path
@@ -286,11 +313,15 @@ export class ScionSystemOneSpecEditor extends LitElement {
     `;
   }
 
-  override render() {
+  override render(): TemplateResult {
     const status = checkSpecJson(this.value ?? '', this.maxBytes);
     const hasClientError =
       status.kind === 'parse_error' || status.kind === 'not_object' || status.kind === 'too_large';
-    const hasError = hasClientError || Boolean(this.errors?.message);
+    const hasServerError = Boolean(this.errors?.message);
+    const hasError = hasClientError || hasServerError;
+    const describedBy = hasServerError
+      ? 'spec-client-feedback spec-server-error'
+      : 'spec-client-feedback';
 
     return html`
       <div class="editor-wrap" data-system-one-spec-editor>
@@ -301,12 +332,14 @@ export class ScionSystemOneSpecEditor extends LitElement {
         <textarea
           class="spec-textarea ${hasError ? 'has-error' : ''}"
           aria-label="System One spec JSON"
+          aria-invalid=${hasError ? 'true' : 'false'}
+          aria-describedby=${describedBy}
           spellcheck="false"
           ?readonly=${this.readonly}
-          placeholder='{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"questions":[...]}}'
+          placeholder=${this.placeholder}
           .value=${this.value ?? ''}
           data-spec-textarea
-          @input=${(e: Event) => this.handleInput(e)}
+          @input=${(e: Event): void => this.handleInput(e)}
         ></textarea>
         ${this.renderClientFeedback(status)} ${this.renderServerError()}
       </div>

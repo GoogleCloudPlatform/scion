@@ -39,7 +39,7 @@
  *     (or the host's server-authoritative capability signal).
  */
 
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch } from '../../../client/api.js';
@@ -195,15 +195,10 @@ export class ScionSystemOneInstancePicker extends LitElement {
     }
   `;
 
-  override connectedCallback(): void {
-    super.connectedCallback();
-    if (this.projectId) {
-      void this.loadInstances();
-    }
-  }
-
   override updated(changed: Map<string, unknown>): void {
-    if (changed.has('projectId') && changed.get('projectId') !== undefined && this.projectId) {
+    // O1: load whenever projectId is set or changed at any time (initial or late).
+    if (changed.has('projectId') && this.projectId) {
+      this.loadDone = false;
       void this.loadInstances();
     }
   }
@@ -312,9 +307,12 @@ export class ScionSystemOneInstancePicker extends LitElement {
     );
   }
 
-  override render() {
+  override render(): TemplateResult {
     const cur = this.normalizedValue;
-    const preserved = this.hasInaccessibleCurrentValue;
+    const isLoading = this.loading || (Boolean(this.projectId) && !this.loadDone);
+    const notVisible = this.loadDone && !this.loading && this.hasInaccessibleCurrentValue;
+    const preservedDuringLoad =
+      isLoading && Boolean(cur) && !this.instances.some((i) => i.name === cur);
     const selectedItem = cur ? this.instances.find((i) => i.name === cur) : undefined;
 
     if (this.readonly) {
@@ -325,21 +323,25 @@ export class ScionSystemOneInstancePicker extends LitElement {
             ${cur
               ? html`
                   <span class="mono" data-instance-current-value>${cur}</span>
-                  ${preserved
-                    ? html`<sl-badge variant="neutral" data-instance-not-visible
-                        >current (not visible to you)</sl-badge
-                      >`
-                    : selectedItem
-                      ? html`<sl-badge variant=${selectedItem.usable ? 'success' : 'neutral'}
-                          >${selectedItem.usable ? 'usable' : 'not usable'}</sl-badge
+                  ${isLoading
+                    ? html`<sl-badge variant="neutral" data-instance-loading>loading…</sl-badge>`
+                    : notVisible
+                      ? html`<sl-badge variant="neutral" data-instance-not-visible
+                          >current (not visible to you)</sl-badge
                         >`
-                      : nothing}
+                      : selectedItem
+                        ? html`<sl-badge variant=${selectedItem.usable ? 'success' : 'neutral'}
+                            >${selectedItem.usable ? 'usable' : 'not usable'}</sl-badge
+                          >`
+                        : nothing}
                 `
-              : html`<span data-instance-unbound
-                  >Unbound (resolved at evaluation from project allowlist)</span
-                >`}
+              : isLoading
+                ? html`<span data-instance-loading>Loading instances…</span>`
+                : html`<span data-instance-unbound
+                    >Unbound (resolved at evaluation from project allowlist)</span
+                  >`}
           </div>
-          ${this.accessHint
+          ${this.loadDone && !this.loading && this.accessHint
             ? html`
                 <div class="hint-line" data-instance-hint>
                   <sl-icon name="info-circle"></sl-icon>
@@ -357,21 +359,23 @@ export class ScionSystemOneInstancePicker extends LitElement {
           size="small"
           label="System One instance (optional)"
           hoist
-          ?disabled=${this.loading}
+          ?disabled=${isLoading}
           .value=${cur}
           data-instance-select
-          @sl-change=${(e: Event) => this.handleSelectChange(e)}
+          @sl-change=${(e: Event): void => this.handleSelectChange(e)}
         >
           <sl-option value="" data-instance-option-unbound>
             Unbound — resolved at evaluation from project allowlist
           </sl-option>
-          ${preserved
-            ? html`
-                <sl-option value=${cur} data-instance-option-preserved>
-                  ${cur} — current (not visible to you)
-                </sl-option>
-              `
-            : nothing}
+          ${preservedDuringLoad
+            ? html` <sl-option value=${cur} data-instance-option-loading>${cur}</sl-option> `
+            : notVisible
+              ? html`
+                  <sl-option value=${cur} data-instance-option-preserved>
+                    ${cur} — current (not visible to you)
+                  </sl-option>
+                `
+              : nothing}
           ${this.instances.map(
             (item) => html`
               <sl-option
@@ -388,7 +392,15 @@ export class ScionSystemOneInstancePicker extends LitElement {
           )}
         </sl-select>
 
-        ${!cur
+        ${isLoading
+          ? html`
+              <div class="hint-line" data-instance-loading>
+                <sl-icon name="info-circle"></sl-icon>
+                <span>Loading project instances…</span>
+              </div>
+            `
+          : nothing}
+        ${!isLoading && !cur
           ? html`
               <div class="hint-line" data-instance-unbound-hint>
                 <sl-icon name="info-circle"></sl-icon>
@@ -396,7 +408,7 @@ export class ScionSystemOneInstancePicker extends LitElement {
               </div>
             `
           : nothing}
-        ${this.loadDone && this.accessHint
+        ${this.loadDone && !this.loading && this.accessHint
           ? html`
               <div class="hint-line" data-instance-hint>
                 <sl-icon name="info-circle"></sl-icon>

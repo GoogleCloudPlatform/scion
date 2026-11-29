@@ -22,6 +22,7 @@
 
 export {
   DEFAULT_MAX_SPEC_BYTES,
+  DEFAULT_SPEC_PLACEHOLDER,
   ScionSystemOneSpecEditor,
   checkSpecJson,
   type SpecParseStatus,

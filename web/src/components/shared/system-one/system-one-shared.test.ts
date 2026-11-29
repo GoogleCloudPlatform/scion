@@ -121,6 +121,18 @@ describe('scion-system-one-spec-editor', () => {
     const clientErr = el.shadowRoot!.querySelector('[data-spec-client-error]');
     expect(clientErr).not.toBeNull();
     expect(clientErr!.getAttribute('data-spec-parse-status')).toBe('parse_error');
+    // a11y: client parse feedback uses polite role="status" (never role="alert" on every keystroke)
+    expect(clientErr!.getAttribute('role')).toBe('status');
+    expect(clientErr!.getAttribute('aria-live')).toBe('polite');
+
+    const ta = el.shadowRoot!.querySelector('[data-spec-textarea]') as HTMLTextAreaElement;
+    expect(ta.getAttribute('aria-invalid')).toBe('true');
+    expect(ta.getAttribute('aria-describedby')).toContain('spec-client-feedback');
+    // Neutrality: default placeholder has no policy-specific input path, and custom placeholder works
+    expect(ta.placeholder).not.toContain('message.body');
+    el.placeholder = '{"spec":{"version":1}}';
+    await el.updateComplete;
+    expect(ta.placeholder).toBe('{"spec":{"version":1}}');
 
     // Non-object JSON
     el.value = '[]';
@@ -139,6 +151,8 @@ describe('scion-system-one-spec-editor', () => {
 
     const serverErr = el.shadowRoot!.querySelector('[data-spec-server-error]')!;
     expect(serverErr).not.toBeNull();
+    expect(serverErr.getAttribute('role')).toBe('alert');
+    expect(ta.getAttribute('aria-describedby')).toContain('spec-server-error');
     expect(serverErr.querySelector('[data-spec-error-path]')?.textContent).toBe(
       'spec.binding.instance'
     );
@@ -243,50 +257,157 @@ describe('scion-system-one-instance-picker', () => {
     ) as ScionSystemOneInstancePicker;
     el.projectId = 'proj-1';
 
-    let loadedDetail: InstancesLoadedDetail | null = null;
-    el.addEventListener('instances-loaded', (ev) => {
-      loadedDetail = (ev as CustomEvent<InstancesLoadedDetail>).detail;
-    });
-    const valueChanges: Array<string | undefined> = [];
-    el.addEventListener('value-changed', (ev) => {
-      valueChanges.push((ev as CustomEvent<{ value: string | undefined }>).detail.value);
+    // O3: listen on document.body to verify both events bubble and are composed across shadow boundaries
+    let loadedEvent: { detail: InstancesLoadedDetail; bubbles: boolean; composed: boolean } | null =
+      null;
+    const onLoaded = (ev: Event): void => {
+      const ce = ev as CustomEvent<InstancesLoadedDetail>;
+      loadedEvent = { detail: ce.detail, bubbles: ce.bubbles, composed: ce.composed };
+    };
+    const valueChanges: Array<{
+      value: string | undefined;
+      bubbles: boolean;
+      composed: boolean;
+    }> = [];
+    const onValueChanged = (ev: Event): void => {
+      const ce = ev as CustomEvent<{ value: string | undefined }>;
+      valueChanges.push({ value: ce.detail.value, bubbles: ce.bubbles, composed: ce.composed });
+    };
+    document.body.addEventListener('instances-loaded', onLoaded);
+    document.body.addEventListener('value-changed', onValueChanged);
+
+    try {
+      document.body.appendChild(el);
+
+      await vi.waitFor(() => {
+        expect(loadedEvent).not.toBeNull();
+      });
+      await el.updateComplete;
+
+      // Calls ONLY the two authorized project endpoints (no admin, no provider/test/probe)
+      expect(requestedUrls.sort()).toEqual([
+        '/api/v1/projects/proj-1/system-one/available-instances',
+        '/api/v1/projects/proj-1/system-one/instances',
+      ]);
+      expect(loadedEvent).toEqual({
+        detail: { total: 3, usable: 1 },
+        bubbles: true,
+        composed: true,
+      });
+
+      const usableOpt = el.shadowRoot!.querySelector('[data-instance-option="gemini-main"]')!;
+      expect(usableOpt.getAttribute('data-usable')).toBe('true');
+      expect(usableOpt.getAttribute('data-allowlisted')).toBe('true');
+      expect(usableOpt.getAttribute('data-enabled')).toBe('true');
+
+      const disabledOpt = el.shadowRoot!.querySelector('[data-instance-option="gemini-off"]')!;
+      expect(disabledOpt.getAttribute('data-usable')).toBe('false');
+      expect(disabledOpt.getAttribute('data-enabled')).toBe('false');
+      expect(disabledOpt.getAttribute('data-allowlisted')).toBe('true');
+
+      const unlistedOpt = el.shadowRoot!.querySelector('[data-instance-option="other-enabled"]')!;
+      expect(unlistedOpt.getAttribute('data-usable')).toBe('false');
+      expect(unlistedOpt.getAttribute('data-allowlisted')).toBe('false');
+
+      // Selection emits bubbling/composed value-changed; clearing emits undefined
+      const select = el.shadowRoot!.querySelector('[data-instance-select]') as HTMLSelectElement;
+      select.value = 'gemini-main';
+      select.dispatchEvent(new Event('sl-change'));
+      select.value = '';
+      select.dispatchEvent(new Event('sl-change'));
+      expect(valueChanges).toEqual([
+        { value: 'gemini-main', bubbles: true, composed: true },
+        { value: undefined, bubbles: true, composed: true },
+      ]);
+    } finally {
+      document.body.removeEventListener('instances-loaded', onLoaded);
+      document.body.removeEventListener('value-changed', onValueChanged);
+    }
+  });
+
+  it('O1: loads when projectId is set after connect before the first update', async () => {
+    const requestedUrls: string[] = [];
+    fetchSpy.mockImplementation((input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      requestedUrls.push(url);
+      return Promise.resolve(jsonResponse({ projectId: 'proj-late', instances: [] }));
     });
 
+    const el = document.createElement(
+      'scion-system-one-instance-picker'
+    ) as ScionSystemOneInstancePicker;
+    let loadedCount = 0;
+    el.addEventListener('instances-loaded', () => {
+      loadedCount += 1;
+    });
+
+    // Append with empty projectId, then set projectId in the same task before updateComplete
     document.body.appendChild(el);
+    el.projectId = 'proj-late';
 
     await vi.waitFor(() => {
-      expect(loadedDetail).not.toBeNull();
+      expect(loadedCount).toBe(1);
     });
+    expect(requestedUrls.sort()).toEqual([
+      '/api/v1/projects/proj-late/system-one/available-instances',
+      '/api/v1/projects/proj-late/system-one/instances',
+    ]);
+  });
+
+  it('O2: shows loading state and never mislabels an in-list value as "not visible to you" while loading', async () => {
+    let resolveAvail!: (r: Response) => void;
+    let resolveAllow!: (r: Response) => void;
+    fetchSpy.mockImplementation((input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/system-one/available-instances')) {
+        return new Promise<Response>((r) => {
+          resolveAvail = r;
+        });
+      }
+      return new Promise<Response>((r) => {
+        resolveAllow = r;
+      });
+    });
+
+    const el = document.createElement(
+      'scion-system-one-instance-picker'
+    ) as ScionSystemOneInstancePicker;
+    el.projectId = 'proj-1';
+    el.value = 'gemini-main';
+    el.readonly = true;
+    document.body.appendChild(el);
     await el.updateComplete;
 
-    // Calls ONLY the two authorized project endpoints (no admin, no provider/test/probe)
-    expect(requestedUrls.sort()).toEqual([
-      '/api/v1/projects/proj-1/system-one/available-instances',
-      '/api/v1/projects/proj-1/system-one/instances',
-    ]);
-    expect(loadedDetail).toEqual({ total: 3, usable: 1 });
+    // While pending in readonly mode: loading badge shown, NO "not visible to you", NO select
+    expect(el.shadowRoot!.querySelector('[data-instance-loading]')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-instance-not-visible]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-instance-select]')).toBeNull();
 
-    const usableOpt = el.shadowRoot!.querySelector('[data-instance-option="gemini-main"]')!;
-    expect(usableOpt.getAttribute('data-usable')).toBe('true');
-    expect(usableOpt.getAttribute('data-allowlisted')).toBe('true');
-    expect(usableOpt.getAttribute('data-enabled')).toBe('true');
+    // While pending in editable mode: plain loading option shown, NO "not visible to you"
+    el.readonly = false;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-instance-loading]')).not.toBeNull();
+    expect(
+      el.shadowRoot!.querySelector('[data-instance-option-loading]')?.getAttribute('value')
+    ).toBe('gemini-main');
+    expect(el.shadowRoot!.querySelector('[data-instance-option-preserved]')).toBeNull();
 
-    const disabledOpt = el.shadowRoot!.querySelector('[data-instance-option="gemini-off"]')!;
-    expect(disabledOpt.getAttribute('data-usable')).toBe('false');
-    expect(disabledOpt.getAttribute('data-enabled')).toBe('false');
-    expect(disabledOpt.getAttribute('data-allowlisted')).toBe('true');
+    // Resolve with gemini-main present -> no preserved/not-visible label
+    resolveAvail(
+      jsonResponse({
+        projectId: 'proj-1',
+        instances: [{ name: 'gemini-main', adapter: 'gemini', enabled: true }],
+      })
+    );
+    resolveAllow(jsonResponse({ projectId: 'proj-1', instances: ['gemini-main'] }));
 
-    const unlistedOpt = el.shadowRoot!.querySelector('[data-instance-option="other-enabled"]')!;
-    expect(unlistedOpt.getAttribute('data-usable')).toBe('false');
-    expect(unlistedOpt.getAttribute('data-allowlisted')).toBe('false');
-
-    // Selection emits value-changed; clearing emits undefined
-    const select = el.shadowRoot!.querySelector('[data-instance-select]') as HTMLSelectElement;
-    select.value = 'gemini-main';
-    select.dispatchEvent(new Event('sl-change'));
-    select.value = '';
-    select.dispatchEvent(new Event('sl-change'));
-    expect(valueChanges).toEqual(['gemini-main', undefined]);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-instance-loading]')).toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('[data-instance-option="gemini-main"]')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-instance-option-preserved]')).toBeNull();
   });
 
   it('handles 403 and 404 with neutral hint, emits {total:0, usable:0}, and preserves an inaccessible current value', async () => {
