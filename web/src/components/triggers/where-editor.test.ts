@@ -861,6 +861,14 @@ describe('scion-trigger-where-editor', () => {
     expect(readSystemOneSpecInstance(trailingPicked)).toBe('prod-s1');
     expect(writeSystemOneSpecInstance(trailingPicked, undefined)).toBe(compactWithTrailingNewline);
 
+    // O-1: CRLF trailing newline is preserved verbatim and round-trips on clear (kills MOA3).
+    const compactWithCrlf = `${compactWithTrailingNewline.slice(0, -1)}\r\n`;
+    const crlfPicked = writeSystemOneSpecInstance(compactWithCrlf, 'prod-s1');
+    expect(crlfPicked.endsWith('\r\n')).toBe(true);
+    expect(crlfPicked.trim().includes('\n')).toBe(false);
+    expect(new TextEncoder().encode(crlfPicked).length).toBeLessThanOrEqual(4096);
+    expect(writeSystemOneSpecInstance(crlfPicked, undefined)).toBe(compactWithCrlf);
+
     // Indented input keeps 2-space indentation.
     const prettyEnvelope = '{\n  "spec": {\n    "version": 1,\n    "questions": []\n  }\n}';
     const prettyPicked = writeSystemOneSpecInstance(prettyEnvelope, 'prod-s1');
@@ -942,6 +950,7 @@ describe('scion-trigger-where-editor', () => {
       const row = roEl.shadowRoot?.querySelector('[data-where-row="0"]');
       expect(row?.querySelector('scion-system-one-instance-picker')).toBeNull();
       expect(row?.querySelector('[data-where-use-instance="0"]')).toBeNull();
+      expect(row?.querySelector('[data-where-keep-pool="0"]')).toBeNull();
       const hint = row?.querySelector('[data-where-system-one-pool-hint="0"]');
       expect(hint?.textContent?.trim()).toBe('Bound to pool fast-pool');
       expect(hint?.textContent).not.toContain('replaces');
@@ -952,8 +961,8 @@ describe('scion-trigger-where-editor', () => {
       expect(deepText).not.toContain('Resolved at evaluation');
     }
 
-    // 2. Editable (admitted) pool-bound row: picker is NOT mounted initially (no "Unbound");
-    //    clicking "Use an instance instead" reveals the picker, and picking replaces pool with {instance}.
+    // 2. Editable (admitted) pool-bound row: collapsed default has no picker and no "Unbound";
+    //    clicking "Use an instance instead" enters explicit REPLACING mode with "Keep pool".
     document.body.innerHTML = '';
     const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
     el.projectId = 'proj-pool';
@@ -988,6 +997,47 @@ describe('scion-trigger-where-editor', () => {
     revealBtn.click();
     await el.updateComplete;
 
+    // R1-a: revealed state shows explicit replacing copy and "Keep pool" control above the picker.
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-where-system-one-pool-hint="0"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+    ).toContain('Replacing pool fast-pool: pick an instance, or Keep pool');
+    const keepPoolBtn = el.shadowRoot?.querySelector('[data-where-keep-pool="0"]') as HTMLElement;
+    expect(keepPoolBtn).toBeTruthy();
+    expect(keepPoolBtn.textContent?.trim()).toBe('Keep pool');
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="0"]')).toBeTruthy();
+
+    // O-2: flipping readonly on after reveal hides picker and controls, showing only "Bound to pool" (kills MR4).
+    el.readonly = true;
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('scion-system-one-instance-picker')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-where-keep-pool="0"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-where-use-instance="0"]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-where-system-one-pool-hint="0"]')?.textContent?.trim()
+    ).toBe('Bound to pool fast-pool');
+    expect(collectDeepText(el.shadowRoot?.querySelector('[data-where-row="0"]'))).not.toContain(
+      'Unbound'
+    );
+
+    el.readonly = false;
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="0"]')).toBeTruthy();
+
+    // R1-a: clicking "Keep pool" collapses back with spec untouched and no "Unbound".
+    (el.shadowRoot?.querySelector('[data-where-keep-pool="0"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('scion-system-one-instance-picker')).toBeNull();
+    expect(el.rules[0]).toBe(poolRule);
+    expect(el.rules[0]?.expr).toBe(poolRule.expr);
+    expect(collectDeepText(el.shadowRoot?.querySelector('[data-where-row="0"]'))).not.toContain(
+      'Unbound'
+    );
+
+    // Reveal again and pick an instance -> replaces binding with {instance}, no pool.
+    (el.shadowRoot?.querySelector('[data-where-use-instance="0"]') as HTMLElement).click();
+    await el.updateComplete;
     const picker = el.shadowRoot?.querySelector(
       '[data-where-system-one-picker="0"]'
     ) as ScionSystemOneInstancePicker;
@@ -1001,6 +1051,65 @@ describe('scion-trigger-where-editor', () => {
     expect(parsed.spec.binding).toEqual({ instance: 'prod-s1' });
     expect('pool' in parsed.spec.binding).toBe(false);
     expect(el.shadowRoot?.querySelector('[data-where-system-one-pool-hint="0"]')).toBeNull();
+
+    vi.restoreAllMocks();
+  });
+
+  it('keys pool-picker reveal state by step identity across reorder and remove (J16-2 R1-b)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ instances: [] }), { status: 200 }))
+    );
+
+    const poolA: TriggerMatchRuleSpec = Object.freeze({
+      dialect: 'system_one',
+      expr: '{"inputs":["event.type"],"spec":{"version":1,"binding":{"pool":"pool-a"},"questions":[]}}',
+    });
+    const poolB: TriggerMatchRuleSpec = Object.freeze({
+      dialect: 'system_one',
+      expr: '{"inputs":["event.type"],"spec":{"version":1,"binding":{"pool":"pool-b"},"questions":[]}}',
+    });
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-keying';
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    el.rules = [poolA, poolB];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // 1. Reveal A (row 0): A is revealed, B (row 1) is NOT revealed (kills global-flag mutant MK2).
+    (el.shadowRoot?.querySelector('[data-where-use-instance="0"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="0"]')).toBeTruthy();
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="1"]')).toBeNull();
+
+    // 2. Move A down to row 1: B (now row 0) stays collapsed, A (now row 1) stays revealed (kills index-keyed mutant MK1).
+    (el.shadowRoot?.querySelector('[data-where-down="0"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="0"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="1"]')).toBeTruthy();
+
+    // 3. Remove A (row 1): B (row 0) remains collapsed.
+    (el.shadowRoot?.querySelector('[data-where-remove="1"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(el.rules).toEqual([poolB]);
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="0"]')).toBeNull();
+
+    // 4. With [A, B], reveal B (row 1) and remove A (row 0): B (now row 0) stays revealed.
+    el.rules = [poolA, poolB];
+    await el.updateComplete;
+    (el.shadowRoot?.querySelector('[data-where-use-instance="1"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="0"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="1"]')).toBeTruthy();
+
+    (el.shadowRoot?.querySelector('[data-where-remove="0"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(el.rules).toEqual([poolB]);
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="0"]')).toBeTruthy();
 
     vi.restoreAllMocks();
   });

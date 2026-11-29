@@ -247,6 +247,8 @@ export interface WhereDialectRenderContext extends StepBodyRenderContext<Trigger
   poolPickerRevealed?: boolean | undefined;
   /** Callback to reveal the instance picker for this pool-bound row in host state. */
   onRevealPoolPicker?: (() => void) | undefined;
+  /** Callback to collapse the instance picker and keep the current pool binding. */
+  onKeepPool?: (() => void) | undefined;
 }
 
 /**
@@ -383,6 +385,7 @@ export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
     onInstancesLoaded,
     poolPickerRevealed,
     onRevealPoolPicker,
+    onKeepPool,
   }) => {
     const instancesHint = formatInstancesLoadedHint(instancesInfo);
     const boundInstance = readSystemOneSpecInstance(step.expr);
@@ -395,22 +398,35 @@ export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
               <div class="pool-binding-row" data-where-system-one-pool-hint=${index}>
                 <span
                   >${showPicker
-                    ? `Bound to pool ${boundPool}; picking an instance replaces it.`
+                    ? `Replacing pool ${boundPool}: pick an instance, or Keep pool`
                     : `Bound to pool ${boundPool}`}</span
                 >
-                ${!readonly && !showPicker
-                  ? html`
-                      <sl-button
-                        size="small"
-                        variant="default"
-                        data-where-use-instance=${index}
-                        @click=${(): void => {
-                          onRevealPoolPicker?.();
-                        }}
-                      >
-                        Use an instance instead
-                      </sl-button>
-                    `
+                ${!readonly
+                  ? showPicker
+                    ? html`
+                        <sl-button
+                          size="small"
+                          variant="default"
+                          data-where-keep-pool=${index}
+                          @click=${(): void => {
+                            onKeepPool?.();
+                          }}
+                        >
+                          Keep pool
+                        </sl-button>
+                      `
+                    : html`
+                        <sl-button
+                          size="small"
+                          variant="default"
+                          data-where-use-instance=${index}
+                          @click=${(): void => {
+                            onRevealPoolPicker?.();
+                          }}
+                        >
+                          Use an instance instead
+                        </sl-button>
+                      `
                   : nothing}
               </div>
             `
@@ -552,6 +568,21 @@ export class ScionTriggerWhereEditor extends LitElement {
   }
 
   private emitRules(next: TriggerMatchRuleSpec[]): void {
+    if (this.poolPickerRevealedKeys.size > 0) {
+      const liveKeys = new Set<number>(next.map((r) => this.ctrl.getStepKey(r)));
+      let changed = false;
+      const pruned = new Set<number>();
+      for (const k of this.poolPickerRevealedKeys) {
+        if (liveKeys.has(k)) {
+          pruned.add(k);
+        } else {
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.poolPickerRevealedKeys = pruned;
+      }
+    }
     this.rules = next;
     this.dispatchEvent(
       new CustomEvent<{ rules: TriggerMatchRuleSpec[] }>('rules-changed', {
@@ -605,6 +636,12 @@ export class ScionTriggerWhereEditor extends LitElement {
         if (this.poolPickerRevealedKeys.has(stepKey)) return;
         const next = new Set(this.poolPickerRevealedKeys);
         next.add(stepKey);
+        this.poolPickerRevealedKeys = next;
+      },
+      onKeepPool: (): void => {
+        if (!this.poolPickerRevealedKeys.has(stepKey)) return;
+        const next = new Set(this.poolPickerRevealedKeys);
+        next.delete(stepKey);
         this.poolPickerRevealedKeys = next;
       },
     };
