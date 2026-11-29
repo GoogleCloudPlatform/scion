@@ -219,14 +219,15 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 		Mode:          trigger.EvalDryRun,
 		IncludeValues: includeValues,
 	}, trigger.EvalDeps{
-		Rules:            s.TriggerRules(),
-		Store:            s.store,
-		SubjectClaims:    trigger.NewSubjectClaims(s.store, s.store, nil),
-		SourceAuthorizer: dryRunSourceAuthorizer{srv: s},
-		SourceEnricher:   dryRunSourceEnricher{srv: s},
-		PreFireRefuser:   serverTriggerCore{srv: s},
-		ActionPreviewer:  dryRunActionPreviewer{srv: s},
-		LimitsPreviewer:  dryRunLimitsPreviewer{srv: s},
+		Rules:                    s.TriggerRules(),
+		Store:                    s.store,
+		SubjectClaims:            trigger.NewSubjectClaims(s.store, s.store, nil),
+		SourceAuthorizer:         dryRunSourceAuthorizer{srv: s},
+		SourceEnricher:           dryRunSourceEnricher{srv: s},
+		RecordedAuthorityChecker: dryRunRecordedAuthorityChecker{srv: s},
+		PreFireRefuser:           serverTriggerCore{srv: s},
+		ActionPreviewer:          dryRunActionPreviewer{srv: s},
+		LimitsPreviewer:          dryRunLimitsPreviewer{srv: s},
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "trigger simulate: evaluation failed",
@@ -272,6 +273,10 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 		notes = append(notes, "1 System One element not evaluated")
 	} else if s1NotEvalCount > 1 {
 		notes = append(notes, fmt.Sprintf("%d System One elements not evaluated", s1NotEvalCount))
+	}
+	if s1NotEvalCount > 0 {
+		// D1 (instance allow-list) stays not_evaluated in dry run by design (J16e).
+		notes = append(notes, "System One instance allow-list (D1) is not evaluated in dry run")
 	}
 	if ioNotEvalCount == 1 {
 		notes = append(notes, "1 non-CEL element not evaluated")
@@ -439,6 +444,17 @@ func (e dryRunSourceEnricher) NeedsEnrichment(ev *hubfire.FireEvent) bool {
 
 func (e dryRunSourceEnricher) Enrich(ctx context.Context, ev *hubfire.FireEvent) (map[string]string, map[string][]string, error) {
 	return serverTriggerCore{srv: e.srv}.Enrich(withDryRunPreview(ctx), ev)
+}
+
+// dryRunRecordedAuthorityChecker runs M1 recorded-authority verification for
+// System One-bearing triggers under withDryRunPreview(ctx) so dry-run simulate
+// matches live refusals while suppressing decision-audit emissions.
+type dryRunRecordedAuthorityChecker struct {
+	srv *Server
+}
+
+func (c dryRunRecordedAuthorityChecker) CheckRecordedAuthority(ctx context.Context, tr *store.Trigger) (string, error) {
+	return serverTriggerCore{srv: c.srv}.CheckRecordedAuthority(withDryRunPreview(ctx), tr)
 }
 
 // dryRunActionPreviewer validates each action and checks the trigger's recorded

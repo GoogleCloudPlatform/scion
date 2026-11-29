@@ -179,18 +179,18 @@ type CandidateTrace struct {
 	Limits         *CandidateLimitsTrace          `json:"limits,omitempty"`
 
 	// Live-dispatcher handoff fields (never serialized to JSON).
-	TriggerObj    *store.Trigger          `json:"-"`
-	RuleTraceJSON string                  `json:"-"`
-	MatchResult   triggerrule.MatchResult `json:"-"`
-	RuleTrace     triggerrule.RuleTrace   `json:"-"`
-	EvalErr       error                   `json:"-"`
-	SkipReason    string                  `json:"-"`
-	AuditReason   string                  `json:"-"`
-	FireSubject        string                `json:"-"`
-	ResolvedActs       []store.TriggerAction `json:"-"`
-	SourceRefused      bool                  `json:"-"`
-	RefusedByAuthority bool                  `json:"-"`
-	CountAsMatch       bool                  `json:"-"`
+	TriggerObj         *store.Trigger          `json:"-"`
+	RuleTraceJSON      string                  `json:"-"`
+	MatchResult        triggerrule.MatchResult `json:"-"`
+	RuleTrace          triggerrule.RuleTrace   `json:"-"`
+	EvalErr            error                   `json:"-"`
+	SkipReason         string                  `json:"-"`
+	AuditReason        string                  `json:"-"`
+	FireSubject        string                  `json:"-"`
+	ResolvedActs       []store.TriggerAction   `json:"-"`
+	SourceRefused      bool                    `json:"-"`
+	RefusedByAuthority bool                    `json:"-"`
+	CountAsMatch       bool                    `json:"-"`
 }
 
 // ActionPreviewer validates a matched trigger action and checks the trigger's
@@ -647,6 +647,75 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 				continue
 			}
 
+			// D2 fire-time re-check under recorded principal: agent-authored
+			// triggers may not evaluate System One elements in v1 (zero I/O).
+			// Runs in both EvalLive and EvalDryRun so dry run matches live refusals.
+			hasSystemOne := HasSystemOneMatchRule(matchRules)
+			if hasSystemOne && IsAgentInitiatedTrigger(tr) {
+				cand.Outcome = CandidateOutcomeSkipped
+				cand.Reason = AuditReasonAgentNotAllowed
+				cand.RefusedByAuthority = true
+				cand.FireSubject = deriveFireSubject(baseEvent.Subject)
+				cand.SkipReason = ErrFireAgentSystemOneNotAllow
+				cand.DecidedDialect = systemone.DialectName
+				cand.AuditReason = AuditReasonAgentNotAllowed
+				results = append(results, cand)
+				continue
+			}
+
+			// M1: for System One-bearing triggers, re-verify the recorded user
+			// authority before any model evaluation or egress (zero I/O on
+			// refusal or transient lookup error). Runs in both EvalLive and
+			// EvalDryRun; in EvalDryRun a checker error classifies this candidate
+			// as undetermined/failed without aborting the remaining candidates.
+			if hasSystemOne {
+				if deps.RecordedAuthorityChecker == nil {
+					if isDryRun {
+						cand.Outcome = CandidateOutcomeUndetermined
+						cand.Reason = CandidateReasonFailed
+						cand.DecidedDialect = systemone.DialectName
+						results = append(results, cand)
+						continue
+					}
+					logger.Warn("trigger: recorded authority checker unavailable",
+						"eventID", baseEvent.ID, "projectID", baseEvent.ProjectID, "triggerID", tr.ID)
+					return EvalResult{
+						Candidates:    results,
+						BudgetUsed:    budget.Spent(),
+						EnrichedEvent: &baseEvent,
+					}, errors.New("trigger: recorded authority checker unavailable")
+				}
+				refusal, authErr := deps.RecordedAuthorityChecker.CheckRecordedAuthority(ctx, tr)
+				if authErr != nil {
+					if isDryRun {
+						cand.Outcome = CandidateOutcomeUndetermined
+						cand.Reason = CandidateReasonFailed
+						cand.DecidedDialect = systemone.DialectName
+						results = append(results, cand)
+						continue
+					}
+					logger.Warn("trigger: recorded authority check failed",
+						"eventID", baseEvent.ID, "projectID", baseEvent.ProjectID, "triggerID", tr.ID, "error", authErr)
+					return EvalResult{
+						Candidates:    results,
+						BudgetUsed:    budget.Spent(),
+						EnrichedEvent: &baseEvent,
+					}, errors.New("trigger: authority check failed")
+				}
+				if refusal != "" {
+					cand.Outcome = CandidateOutcomeSkipped
+					cand.Reason = AuditReasonInitiatorNotAuthorized
+					cand.RefusedByAuthority = true
+					cand.CountAsMatch = true
+					cand.FireSubject = deriveFireSubject(baseEvent.Subject)
+					cand.SkipReason = refusal
+					cand.DecidedDialect = systemone.DialectName
+					cand.AuditReason = AuditReasonInitiatorNotAuthorized
+					results = append(results, cand)
+					continue
+				}
+			}
+
 			evalOpts := []triggerrule.EvalOption{
 				triggerrule.WithBudget(budget),
 				triggerrule.WithCompileBudget(compileTracker),
@@ -655,66 +724,16 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			}
 			if isDryRun {
 				evalOpts = append(evalOpts, triggerrule.WithDryRun())
-			} else {
-				// D2 fire-time re-check under recorded principal: agent-authored
-				// triggers may not evaluate System One elements in v1 (zero I/O).
-				hasSystemOne := HasSystemOneMatchRule(matchRules)
-				if hasSystemOne && IsAgentInitiatedTrigger(tr) {
-					cand.Outcome = CandidateOutcomeSkipped
-					cand.RefusedByAuthority = true
-					cand.FireSubject = deriveFireSubject(baseEvent.Subject)
-					cand.SkipReason = ErrFireAgentSystemOneNotAllow
-					cand.DecidedDialect = systemone.DialectName
-					cand.AuditReason = AuditReasonAgentNotAllowed
-					results = append(results, cand)
-					continue
+			} else if hasSystemOne {
+				if !soInputBuilt {
+					soInput = BuildSystemOneInput(baseEvent)
+					soInputBuilt = true
 				}
-
-				// M1: for System One-bearing triggers, re-verify the recorded user
-				// authority before any model evaluation or egress (zero I/O on
-				// refusal or transient lookup error). CEL-only triggers bypass this
-				// check and keep Stage 1 fire-time timing unchanged.
-				if hasSystemOne {
-					if deps.RecordedAuthorityChecker == nil {
-						logger.Warn("trigger: recorded authority checker unavailable",
-							"eventID", baseEvent.ID, "projectID", baseEvent.ProjectID, "triggerID", tr.ID)
-						return EvalResult{
-							Candidates:    results,
-							BudgetUsed:    budget.Spent(),
-							EnrichedEvent: &baseEvent,
-						}, errors.New("trigger: recorded authority checker unavailable")
-					}
-					refusal, authErr := deps.RecordedAuthorityChecker.CheckRecordedAuthority(ctx, tr)
-					if authErr != nil {
-						logger.Warn("trigger: recorded authority check failed",
-							"eventID", baseEvent.ID, "projectID", baseEvent.ProjectID, "triggerID", tr.ID, "error", authErr)
-						return EvalResult{
-							Candidates:    results,
-							BudgetUsed:    budget.Spent(),
-							EnrichedEvent: &baseEvent,
-						}, errors.New("trigger: authority check failed")
-					}
-					if refusal != "" {
-						cand.Outcome = CandidateOutcomeSkipped
-						cand.RefusedByAuthority = true
-						cand.CountAsMatch = true
-						cand.FireSubject = deriveFireSubject(baseEvent.Subject)
-						cand.SkipReason = refusal
-						cand.DecidedDialect = systemone.DialectName
-						cand.AuditReason = AuditReasonInitiatorNotAuthorized
-						results = append(results, cand)
-						continue
-					}
-					if !soInputBuilt {
-						soInput = BuildSystemOneInput(baseEvent)
-						soInputBuilt = true
-					}
-					evalOpts = append(evalOpts,
-						triggerrule.WithPayload(BuildSystemOneRequest(soInput, tr)),
-						triggerrule.WithEvalCompileContext(systemone.WithEvalCompile),
-						triggerrule.WithErrorProvenance(SystemOneErrorProvenance),
-					)
-				}
+				evalOpts = append(evalOpts,
+					triggerrule.WithPayload(BuildSystemOneRequest(soInput, tr)),
+					triggerrule.WithEvalCompileContext(systemone.WithEvalCompile),
+					triggerrule.WithErrorProvenance(SystemOneErrorProvenance),
+				)
 			}
 
 			// SEC-3b1rw-01 & SEC-3b2-01: ALWAYS pass WithBudget(budget) and
