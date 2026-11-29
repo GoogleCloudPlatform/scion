@@ -331,8 +331,8 @@ func TestGitHubSkillResolver_RetryOn5xx(t *testing.T) {
 // connection that never responds no longer consumes the whole create-deadline
 // budget before failing (#2546): each attempt is bounded by
 // githubRequestTimeout independently of the per-request client timeout, and
-// doWithRetry fails fast once the next backoff would not fit the remaining
-// ctx budget, instead of sleeping into an opaque context cancellation.
+// githubfetch.Client fails fast once the next backoff would not fit the
+// remaining ctx budget, instead of sleeping into an opaque context cancellation.
 func TestGitHubSkillResolver_StalledServer_FailsWithinBudget(t *testing.T) {
 	server, mux := newTestGitHubServer(t)
 
@@ -381,9 +381,8 @@ func TestGitHubSkillResolver_StalledServer_FailsWithinBudget(t *testing.T) {
 // proves that a 429 carrying a Retry-After larger than the remaining ctx
 // budget fails immediately, naming the ref, instead of sleeping through (and
 // past) the create deadline (#2546). The rate-limit cooldown is what ends the
-// call: a rate-limit response is never retried. The doWithRetry fail-fast
-// paths are pinned with 5xx responses by the BudgetFit and RetryAfterAboveCap
-// tests.
+// call: a rate-limit response is never retried. The 5xx Retry-After and
+// budget-fit fail-fast paths are pinned in pkg/githubfetch/client_retry_test.go.
 func TestGitHubSkillResolver_RateLimit429_LargeRetryAfter_FailsWithinBudget(t *testing.T) {
 	server, mux := newTestGitHubServer(t)
 
@@ -518,10 +517,10 @@ func TestGitHubSkillResolver_RateLimit429_LargeRetryAfter_NoDeadlineCtx(t *testi
 
 // TestGitHubSkillResolver_StalledServer_NoDeadlineCtx is the stalled-server
 // counterpart of the test above: with no caller deadline at all, Resolve must
-// still impose its own budget (githubResolveBudget) so the ctx-deadline-based
-// fail-fast in doWithRetry actually runs, instead of ctx.Deadline() reporting
-// ok=false forever and leaving only the CLI's distant ~30s timeout to end the
-// request as an opaque "context canceled" (#2546 R1).
+// still impose its own budget (githubResolveBudget) so githubfetch.Client's
+// ctx-deadline-based fail-fast actually runs, instead of ctx.Deadline()
+// reporting ok=false forever and leaving only the CLI's distant ~30s timeout
+// to end the request as an opaque "context canceled" (#2546 R1).
 func TestGitHubSkillResolver_StalledServer_NoDeadlineCtx(t *testing.T) {
 	server, mux := newTestGitHubServer(t)
 

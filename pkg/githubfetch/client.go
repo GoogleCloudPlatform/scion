@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -893,25 +894,57 @@ func (c *Client) doAPI(ctx context.Context, req Request, repo string, cred Crede
 	return c.do(ctx, req, repo, cred, true)
 }
 
+const maxRetryBackoff = 30 * time.Second
+
+func (c *Client) activeCooldownError(scope, repo string, cred Credential) *Error {
+	until, active := c.cooldown.Active(scope)
+	if !active {
+		return nil
+	}
+	ra := until.Sub(c.clock())
+	if ra < 0 {
+		ra = 0
+	}
+	return &Error{
+		Kind:       KindRateLimited,
+		Status:     http.StatusTooManyRequests,
+		RetryAfter: ra,
+		Repo:       repo,
+		CredKind:   cred.Kind,
+		Hint:       cred.Hint,
+	}
+}
+
+// parseRetryAfterHeader parses a Retry-After header (non-negative integer
+// seconds or HTTP date) relative to now.
+func parseRetryAfterHeader(header http.Header, now time.Time) (raw string, d time.Duration, ok bool) {
+	if header == nil {
+		return "", 0, false
+	}
+	raw = strings.TrimSpace(header.Get("Retry-After"))
+	if raw == "" {
+		return "", 0, false
+	}
+	if secs, valid := ParseRetryAfterSeconds(raw); valid && secs >= 0 {
+		return raw, SecondsUpTo(secs, time.Duration(math.MaxInt64)), true
+	}
+	if t, err := http.ParseTime(raw); err == nil {
+		if !t.After(now) {
+			return raw, 0, true
+		}
+		return raw, t.Sub(now), true
+	}
+	return raw, 0, false
+}
+
 func (c *Client) do(ctx context.Context, req Request, repo string, cred Credential, checkCooldown bool) (*Response, error) {
 	if c.doer == nil {
 		return nil, &Error{Kind: KindUnreachable, Repo: repo, Hint: "no HTTP transport configured"}
 	}
 	scope := cred.EffectiveScope()
 	if checkCooldown {
-		if until, active := c.cooldown.Active(scope); active {
-			ra := until.Sub(c.clock())
-			if ra < 0 {
-				ra = 0
-			}
-			return nil, &Error{
-				Kind:       KindRateLimited,
-				Status:     http.StatusTooManyRequests,
-				RetryAfter: ra,
-				Repo:       repo,
-				CredKind:   cred.Kind,
-				Hint:       cred.Hint,
-			}
+		if err := c.activeCooldownError(scope, repo, cred); err != nil {
+			return nil, err
 		}
 	}
 
@@ -920,26 +953,47 @@ func (c *Client) do(ctx context.Context, req Request, repo string, cred Credenti
 		attempts = 1
 	}
 
-	var lastErr *Error
+	var (
+		lastErr           *Error
+		lastRetryAfterRaw string
+		lastRetryAfter    time.Duration
+		hasRetryAfter     bool
+	)
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
 			if checkCooldown {
-				if until, active := c.cooldown.Active(scope); active {
-					ra := until.Sub(c.clock())
-					if ra < 0 {
-						ra = 0
-					}
-					return nil, &Error{
-						Kind:       KindRateLimited,
-						Status:     http.StatusTooManyRequests,
-						RetryAfter: ra,
-						Repo:       repo,
-						CredKind:   cred.Kind,
-						Hint:       cred.Hint,
-					}
+				if err := c.activeCooldownError(scope, repo, cred); err != nil {
+					return nil, err
 				}
 			}
-			backoff := time.Duration(1<<(attempt-1)) * 200 * time.Millisecond
+			var backoff time.Duration
+			if hasRetryAfter {
+				if lastRetryAfter > maxRetryBackoff {
+					return nil, lastErr
+				}
+				backoff = lastRetryAfter
+			} else {
+				backoff = time.Duration(1<<(attempt-1)) * 200 * time.Millisecond
+			}
+			if dl, ok := ctx.Deadline(); ok {
+				if remaining := time.Until(dl); backoff >= remaining {
+					if lastErr != nil {
+						return nil, lastErr
+					}
+					return nil, &Error{Kind: KindTimeout, Repo: repo, CredKind: cred.Kind}
+				}
+			}
+			status := 0
+			if lastErr != nil {
+				status = lastErr.Status
+			}
+			slog.WarnContext(ctx, "githubfetch: retrying request after backoff",
+				"repo", repo,
+				"status", status,
+				"retry_after", lastRetryAfterRaw,
+				"backoff", backoff,
+				"attempt", attempt,
+				"max_attempts", c.maxRetries)
 			select {
 			case <-ctx.Done():
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) && lastErr != nil {
@@ -953,16 +1007,15 @@ func (c *Client) do(ctx context.Context, req Request, repo string, cred Credenti
 		conditional := req.Header != nil && req.Header.Get("If-None-Match") != ""
 		resp, err := c.doer.Open(ctx, req)
 		if err != nil {
-			if conditional {
-				var fe *remotefetch.Error
-				if errors.As(err, &fe) && fe.Reason == remotefetch.ReasonStatus && fe.Status == http.StatusNotModified {
-					c.cooldown.ClearIfElapsed(scope)
-					return &Response{
-						Status: http.StatusNotModified,
-						Header: fe.Header,
-						Body:   io.NopCloser(strings.NewReader("")),
-					}, nil
-				}
+			var fe *remotefetch.Error
+			isRemoteFetchErr := errors.As(err, &fe)
+			if conditional && isRemoteFetchErr && fe.Reason == remotefetch.ReasonStatus && fe.Status == http.StatusNotModified {
+				c.cooldown.ClearIfElapsed(scope)
+				return &Response{
+					Status: http.StatusNotModified,
+					Header: fe.Header,
+					Body:   io.NopCloser(strings.NewReader("")),
+				}, nil
 			}
 			ghe := ClassifyRemoteFetchError(err, repo, cred, c.clock())
 			if ghe.Kind == KindRateLimited {
@@ -974,6 +1027,10 @@ func (c *Client) do(ctx context.Context, req Request, repo string, cred Credenti
 				return nil, ghe
 			}
 			lastErr = ghe
+			lastRetryAfterRaw, lastRetryAfter, hasRetryAfter = "", 0, false
+			if isRemoteFetchErr && fe.Reason == remotefetch.ReasonStatus {
+				lastRetryAfterRaw, lastRetryAfter, hasRetryAfter = parseRetryAfterHeader(fe.Header, c.clock())
+			}
 			if isRetryableError(ghe) && attempt+1 < attempts {
 				continue
 			}
@@ -998,6 +1055,7 @@ func (c *Client) do(ctx context.Context, req Request, repo string, cred Credenti
 				return nil, ghe
 			}
 			lastErr = ghe
+			lastRetryAfterRaw, lastRetryAfter, hasRetryAfter = parseRetryAfterHeader(resp.Header, c.clock())
 			if isRetryableError(ghe) && attempt+1 < attempts {
 				continue
 			}

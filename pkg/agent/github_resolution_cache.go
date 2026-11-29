@@ -1098,7 +1098,7 @@ func (c *GitHubResolutionCache) coalesceFetchAccept(
 //     failed within the last refreshFailureBackoff, in which case the stale
 //     value is served without starting another one. The same applies when
 //     refreshAllowed is non-nil and returns false (the credential is in a
-//     GitHub rate-limit cooldown, see GitHubCooldown): the stale value is
+//     GitHub rate-limit cooldown, see githubfetch.Cooldown): the stale value is
 //     served and no refresh is started, and likewise once Close has been
 //     called.
 //   - A not_found from a fetch for cacheKey within the last failureCacheTTL

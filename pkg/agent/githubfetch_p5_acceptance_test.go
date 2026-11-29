@@ -477,3 +477,87 @@ func TestPhase5_BrokerSkillInstall_HTTPSProxyHonoured(t *testing.T) {
 		t.Fatalf("proxy CONNECT target = %q, want %q (NetworkSystem must honour HTTPS_PROXY)", got, "api.github.com:443")
 	}
 }
+
+// TestPhase5_BrokerSkillInstall_ProductionMetadataStallHonoursRequestTimeout
+// verifies (without httpClientDoer or r.doer) that a production-shaped
+// GitHubSkillResolver enforces requestTimeout (not downloadTimeout) on each
+// metadata attempt over remotefetch.NetworkSystem, so a stalled connection
+// times out in ~requestTimeout and retries within resolveBudget.
+func TestPhase5_BrokerSkillInstall_ProductionMetadataStallHonoursRequestTimeout(t *testing.T) {
+	if os.Getenv("SCION_TEST_PROD_STALL_SUBPROCESS") == "1" {
+		r := NewGitHubSkillResolverWithCredentials("", nil, nil)
+		r.requestTimeout = 200 * time.Millisecond
+		r.downloadTimeout = 5 * time.Second
+		r.resolveBudget = 1500 * time.Millisecond
+		res, _ := r.Resolve(context.Background(), []api.SkillReference{
+			{URI: "gh://acme/stall-test/demo@main"},
+		}, ResolveOpts{})
+		if len(res.Errors) != 1 || res.Errors[0].Code != SkillErrCodeTimeout {
+			fmt.Fprintf(os.Stderr, "unexpected resolve result: %+v\n", res)
+			os.Exit(2)
+		}
+		return
+	}
+
+	var attempts atomic.Int64
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	stopStall := make(chan struct{})
+	t.Cleanup(func() { close(stopStall) })
+
+	proxySrv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodConnect {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			attempts.Add(1)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			// Acknowledge the tunnel, then stall without sending any bytes.
+			_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+			// Wait until the client closes or the test finishes.
+			done := make(chan struct{})
+			go func() {
+				buf := make([]byte, 1)
+				for {
+					if _, err := conn.Read(buf); err != nil {
+						close(done)
+						return
+					}
+				}
+			}()
+			select {
+			case <-done:
+			case <-stopStall:
+			}
+		}),
+	}
+	go func() { _ = proxySrv.Serve(proxyLn) }()
+	t.Cleanup(func() { _ = proxySrv.Close() })
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestPhase5_BrokerSkillInstall_ProductionMetadataStallHonoursRequestTimeout$")
+	cmd.Env = append(os.Environ(),
+		"SCION_TEST_PROD_STALL_SUBPROCESS=1",
+		"HTTPS_PROXY=http://"+proxyLn.Addr().String(),
+		"NO_PROXY=",
+		"no_proxy=",
+		"HOME="+t.TempDir(),
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("stall subprocess failed: %v\n%s", err, string(out))
+	}
+	if got := attempts.Load(); got < 2 {
+		t.Fatalf("production metadata stall made %d attempt(s), want >= 2 (attempt must bound at requestTimeout, not downloadTimeout)", got)
+	}
+}

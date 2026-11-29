@@ -117,7 +117,10 @@ func (r *GitHubSkillResolver) endpoint() githubfetch.Endpoint {
 
 // effectiveDoer returns the githubfetch.Doer used for GitHub requests.
 // Production resolvers use remotefetch in NetworkSystem mode (honouring
-// HTTPS_PROXY). Tests may inject r.doer or r.httpClient.
+// HTTPS_PROXY) wrapped with timeoutDoer so attemptTimeout bounds every
+// individual attempt (e.g. 5s for metadata, 20s for downloads) while sharing
+// one underlying remotefetch connection pool. Tests may inject r.doer or
+// r.httpClient.
 func (r *GitHubSkillResolver) effectiveDoer(ep githubfetch.Endpoint, attemptTimeout time.Duration) githubfetch.Doer {
 	if r.doer != nil {
 		return &causeRecordingDoer{inner: r.doer}
@@ -128,7 +131,28 @@ func (r *GitHubSkillResolver) effectiveDoer(ep githubfetch.Endpoint, attemptTime
 	r.defaultDoerOnce.Do(func() {
 		r.defaultDoer = githubfetch.NewDoer(ep, remotefetch.NetworkSystem, githubMaxTreeResponseBytes, durationOr(r.downloadTimeout, githubDownloadRequestTimeout), nil)
 	})
-	return &causeRecordingDoer{inner: r.defaultDoer}
+	return &causeRecordingDoer{inner: &timeoutDoer{inner: r.defaultDoer, timeout: attemptTimeout}}
+}
+
+// timeoutDoer wraps a githubfetch.Doer with a per-attempt context deadline
+// whose cancel func is tied to the response body's Close().
+type timeoutDoer struct {
+	inner   githubfetch.Doer
+	timeout time.Duration
+}
+
+func (d *timeoutDoer) Open(ctx context.Context, r githubfetch.Request) (*githubfetch.Response, error) {
+	if d.timeout <= 0 {
+		return d.inner.Open(ctx, r)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, d.timeout)
+	resp, err := d.inner.Open(reqCtx, r)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
 }
 
 // githubClient builds a githubfetch.Client sharing this resolver's endpoint,
@@ -655,6 +679,11 @@ func (r *GitHubSkillResolver) resolveRef(ctx context.Context, ghRef *GitHubSkill
 // resolutionCacheKeyForHost builds the canonical githubfetch.TreeCacheKey for
 // ghRef and cred on apiHost. Owner and repo are lowercased; ref and path
 // preserve case; an empty ref normalizes to "HEAD".
+//
+// Note: unlike the Hub's two-level cache (which keys mutable refs under "ref:"
+// and immutable commit-pinned trees under "tree:"), the broker cache stores the
+// whole resolved skill under a single key keyed by the requested ref (branch,
+// tag, HEAD, or SHA) using the "tree:" prefix.
 func resolutionCacheKeyForHost(apiHost string, ghRef *GitHubSkillRef, cred githubfetch.Credential) string {
 	effectiveRef := ghRef.Ref
 	if effectiveRef == "" {
