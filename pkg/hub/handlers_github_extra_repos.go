@@ -60,6 +60,16 @@ const (
 
 	// Metric name for extra-read token mint attempts.
 	MetricGitHubExtraReadMintsTotal = "scion_github_extra_read_mints_total"
+
+	// githubExtraReposCreatorCheckBudget bounds total time spent running
+	// creator-access checks in a single MintGitHubAppExtraReadToken call.
+	// Any repo not verified within this deadline is excluded (fail closed).
+	githubExtraReposCreatorCheckBudget = 15 * time.Second
+
+	// githubExtraReposInconclusiveTTL is the short negative-cache TTL for
+	// inconclusive creator-access checks on extra repos (e.g. GitHub 5xx or
+	// timeout). Cache hits always exclude the repo (fail closed).
+	githubExtraReposInconclusiveTTL = 30 * time.Second
 )
 
 var (
@@ -455,6 +465,7 @@ func (s *Server) handleProjectGitHubExtraRepos(w http.ResponseWriter, r *http.Re
 	project.GitHubExtraRepos = nextEntries
 	s.githubTokenCache.invalidateProject(project.ID)
 	s.githubAssociationReportCache.invalidate(project.ID)
+	s.githubExtraReposInconclusive.invalidateProject(project.ID)
 
 	// Emit mutation audit record (no tokens).
 	s.emitGitHubExtraReposAudit(ctx, project.ID, actorID, beforeRepos, afterRepos)
@@ -483,6 +494,13 @@ func (s *Server) emitGitHubExtraReposAudit(ctx context.Context, projectID, actor
 		BeforeSummary:      string(beforeJSON),
 		AfterSummary:       string(afterJSON),
 	})
+}
+
+func (s *Server) extraReposCreatorCheckBudget() time.Duration {
+	if s.githubExtraReposCreatorCheckTimeout > 0 {
+		return s.githubExtraReposCreatorCheckTimeout
+	}
+	return githubExtraReposCreatorCheckBudget
 }
 
 // MintGitHubAppExtraReadToken mints a read-only GitHub App installation token
@@ -529,10 +547,35 @@ func (s *Server) MintGitHubAppExtraReadToken(ctx context.Context, project *store
 	}
 	requiresCreatorProof := grant.Basis != githubAssociationBasisAdminBinding
 
+	var (
+		checkCtx     = ctx
+		cancelChecks context.CancelFunc
+		creatorToken string
+		apiBase      string
+	)
+	if requiresCreatorProof {
+		var hasToken bool
+		creatorToken, hasToken, err = s.lookupCreatorGitHubToken(ctx, project)
+		if err != nil {
+			slog.WarnContext(ctx, "GitHub App extra-read token refused: creator GitHub token lookup failed",
+				"project_id", project.ID, "installation_id", *project.GitHubInstallationID)
+			s.recordGitHubExtraReadMint(ctx, "error")
+			return "", "", nil, fmt.Errorf("%w: creator GitHub token lookup: %w", errGitHubAssociationCheckFailed, err)
+		}
+		if !hasToken {
+			s.recordGitHubExtraReadMint(ctx, "no_extra_repos")
+			return "", "", nil, ErrNoExtraRepos
+		}
+		apiBase = s.githubAppAPIBase()
+		checkCtx, cancelChecks = context.WithTimeout(ctx, s.extraReposCreatorCheckBudget())
+		defer cancelChecks()
+	}
+
 	repoSet := installationRepoSet(inst)
 	validFull := make([]string, 0, len(project.GitHubExtraRepos))
 	bareNames := make([]string, 0, len(project.GitHubExtraRepos))
 	seen := make(map[string]bool, len(project.GitHubExtraRepos))
+	excludedOnTimeout := 0
 	for _, entry := range project.GitHubExtraRepos {
 		if computeExtraRepoStatus(entry, inst, repoSet) != extraRepoStatusOK {
 			continue
@@ -547,13 +590,35 @@ func (s *Server) MintGitHubAppExtraReadToken(ctx context.Context, project *store
 			continue
 		}
 		if requiresCreatorProof {
-			acc, accErr := s.githubCreatorRepoAccess(ctx, project, *project.GitHubInstallationID, owner, repoName)
-			if accErr != nil || (!acc.Pull && !acc.Push) {
+			if checkCtx.Err() != nil {
+				excludedOnTimeout++
+				continue
+			}
+			cacheKey := githubAccessCacheKey(project.ID, *project.GitHubInstallationID, apiBase, owner, repoName, project.CreatedBy, creatorToken)
+			if s.githubExtraReposInconclusive.recent(cacheKey) {
+				continue
+			}
+			acc, accErr := s.githubCreatorRepoAccess(checkCtx, project, *project.GitHubInstallationID, owner, repoName)
+			if accErr != nil {
+				if !errors.Is(accErr, errGitHubAssociationUnauthorized) && ctx.Err() == nil {
+					s.githubExtraReposInconclusive.putWithTTL(cacheKey, project.ID, githubExtraReposInconclusiveTTL)
+				}
+				if checkCtx.Err() != nil {
+					excludedOnTimeout++
+				}
+				continue
+			}
+			if !acc.Pull && !acc.Push {
 				continue
 			}
 		}
 		validFull = append(validFull, entry.Repo)
 		bareNames = append(bareNames, repoName)
+	}
+	if excludedOnTimeout > 0 {
+		slog.WarnContext(ctx, "GitHub App extra-read creator-access checks hit deadline; excluding unchecked repos",
+			"project_id", project.ID, "installation_id", *project.GitHubInstallationID,
+			"excluded_count", excludedOnTimeout)
 	}
 	if len(validFull) == 0 {
 		s.recordGitHubExtraReadMint(ctx, "no_extra_repos")

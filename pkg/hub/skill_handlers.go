@@ -2472,12 +2472,13 @@ func (s *Server) resolveGitHubSkillWithCredMemo(ctx context.Context, rawURI, pro
 			cred = cached
 		} else {
 			cred = s.githubCredential(ctx, ghCredRequest{
-				Scope:          store.TemplateScopeProject,
-				ScopeID:        projectID,
-				Owner:          ghRef.Owner,
-				Repo:           ghRef.Repo,
-				Quiet:          true,
-				AppPermissions: &skillGitHubReadOnlyPermissions,
+				Scope:           store.TemplateScopeProject,
+				ScopeID:         projectID,
+				Owner:           ghRef.Owner,
+				Repo:            ghRef.Repo,
+				Quiet:           true,
+				AppPermissions:  &skillGitHubReadOnlyPermissions,
+				AllowExtraRepos: true,
 			})
 			credMemo.set(credKey, cred)
 		}

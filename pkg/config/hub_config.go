@@ -1755,11 +1755,13 @@ func NormalizeGitHubExtraReposPolicy(v string) string {
 	}
 }
 
-// ValidGitHubExtraReposPolicy reports whether v is a valid extra-repos policy
-// value (empty is valid and defaults to project_admin).
+// ValidGitHubExtraReposPolicy reports whether v is an explicit valid
+// extra-repos policy value ("project_admin", "hub_admin", or "off").
+// Empty strings and unknown values are rejected so API writes match the
+// opsettings schema enum and cannot cause in-memory/DB divergence.
 func ValidGitHubExtraReposPolicy(v string) bool {
 	switch v {
-	case "", GitHubExtraReposPolicyProjectAdmin, GitHubExtraReposPolicyHubAdmin, GitHubExtraReposPolicyOff:
+	case GitHubExtraReposPolicyProjectAdmin, GitHubExtraReposPolicyHubAdmin, GitHubExtraReposPolicyOff:
 		return true
 	default:
 		return false
