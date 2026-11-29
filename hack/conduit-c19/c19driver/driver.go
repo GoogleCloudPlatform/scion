@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
+	"github.com/gorilla/websocket"
 )
 
 // LargeBodyBytes is the 512 KiB payload size exercised by the C19 profile.
@@ -538,6 +539,7 @@ type Result struct {
 	DrainAcceptedStreamErr         string
 	DrainRefuseAttempted           bool
 	DrainRefuseObserved            bool
+	DrainRefuseInconclusive        bool
 	DrainRefuseAgentID             string
 	DrainRefuseDetail              string
 	BrokerInitialRelay             string
@@ -675,6 +677,49 @@ func updateHighWater(high *atomic.Int64, cur int64) {
 	}
 }
 
+// ClassifyDrainRefuseError classifies the result of DrainRefuseProbe against
+// the product's planned-drain refusal signatures:
+//   - HTTP 503 whose X-Cdt-Upstream is a non-drained upstream (or unlabelled), or
+//   - WebSocket close 4503 (relay_restart / stream_open_failed) or conduit CloseError 4503.
+//
+// Any other error (HTTP 500, 502, 401, 503 from the drained upstream itself,
+// timeout, transport error) is NOT counted as a refusal; it is marked retryable
+// so the caller retries bounded within the pre-re-admit window and reports
+// non-waivable INCOMPLETE if no genuine refusal or unexpected accept occurs.
+func ClassifyDrainRefuseError(err error, drainedUpstream string) (refused bool, retryable bool, detail string) {
+	if err == nil {
+		return false, false, "new user PTY stream open through hub unexpectedly succeeded while agent session was draining (before re-admission)"
+	}
+	var hse *HTTPStatusError
+	if errors.As(err, &hse) {
+		detail = fmt.Sprintf("HTTP %d (upstream=%q): %v", hse.Status, hse.Upstream, hse.Err)
+		if hse.Status == http.StatusServiceUnavailable {
+			if drainedUpstream != "" && hse.Upstream == drainedUpstream {
+				return false, true, detail
+			}
+			return true, false, detail
+		}
+		return false, true, detail
+	}
+	var wce *websocket.CloseError
+	if errors.As(err, &wce) {
+		detail = fmt.Sprintf("WS close %d (%q)", wce.Code, wce.Text)
+		if wce.Code == int(conduit.CloseRelayRestart) {
+			return true, false, detail
+		}
+		return false, true, detail
+	}
+	var cce *conduit.CloseError
+	if errors.As(err, &cce) {
+		detail = fmt.Sprintf("conduit close %d (%q)", cce.Code, cce.Reason)
+		if cce.Code == conduit.CloseRelayRestart {
+			return true, false, detail
+		}
+		return false, true, detail
+	}
+	return false, true, err.Error()
+}
+
 // Run starts all configured fake agents, optionally establishes a baseline
 // control latency, opens a stalled bulk TCP tunnel on a non-probe, non-drained
 // agent, executes the configured C19 workload for cfg.Duration, tears
@@ -756,6 +801,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		drainRefuseTargetAgentIdx atomic.Int64
 		drainRefuseAttempted      atomic.Bool
 		drainRefuseObserved       atomic.Bool
+		drainRefuseInconclusive   atomic.Bool
 		drainRefuseAgentID        string
 		drainRefuseDetail         string
 		drainGoAwayCh             = make(chan struct{})
@@ -1522,23 +1568,52 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					mu.Lock()
 					drainRefuseAgentID = streamAgent
 					mu.Unlock()
-					pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
-					rerr := cfg.DrainRefuseProbe(pctx, streamAgent)
-					pcancel()
-					if rerr != nil {
-						drainRefuseObserved.Store(true)
-						mu.Lock()
-						var hse *HTTPStatusError
-						if errors.As(rerr, &hse) {
-							drainRefuseDetail = fmt.Sprintf("HTTP %d (upstream=%q): %v", hse.Status, hse.Upstream, hse.Err)
-						} else {
-							drainRefuseDetail = rerr.Error()
+					probeDeadline := time.Now().Add(5 * time.Second)
+					const maxAttempts = 4
+					var lastDetail string
+					decided := false
+					attempts := 0
+					for attempts = 1; attempts <= maxAttempts; attempts++ {
+						rem := time.Until(probeDeadline)
+						if rem <= 0 || loadCtx.Err() != nil {
+							break
 						}
-						mu.Unlock()
-					} else {
+						pctx, pcancel := context.WithTimeout(ctx, rem)
+						rerr := cfg.DrainRefuseProbe(pctx, streamAgent)
+						pcancel()
+						refused, retryable, detail := ClassifyDrainRefuseError(rerr, effectiveDrainedUpstream)
+						lastDetail = detail
+						if rerr == nil {
+							drainRefuseObserved.Store(false)
+							drainRefuseInconclusive.Store(false)
+							mu.Lock()
+							drainRefuseDetail = detail
+							mu.Unlock()
+							decided = true
+							break
+						}
+						if refused {
+							drainRefuseObserved.Store(true)
+							drainRefuseInconclusive.Store(false)
+							mu.Lock()
+							drainRefuseDetail = detail
+							mu.Unlock()
+							decided = true
+							break
+						}
+						if !retryable || attempts == maxAttempts {
+							break
+						}
+						select {
+						case <-loadCtx.Done():
+						case <-time.After(min(150*time.Millisecond, time.Until(probeDeadline))):
+						}
+					}
+					if !decided {
 						drainRefuseObserved.Store(false)
+						drainRefuseInconclusive.Store(true)
 						mu.Lock()
-						drainRefuseDetail = "new user PTY stream open through hub unexpectedly succeeded while agent session was draining (before re-admission)"
+						drainRefuseDetail = fmt.Sprintf("inconclusive after %d attempts (last: %s)", attempts, lastDetail)
 						mu.Unlock()
 					}
 				}
@@ -2315,6 +2390,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	res.DrainAcceptedStreamFinished = drainAcceptedFinished.Load()
 	res.DrainRefuseAttempted = drainRefuseAttempted.Load()
 	res.DrainRefuseObserved = drainRefuseObserved.Load()
+	res.DrainRefuseInconclusive = drainRefuseInconclusive.Load()
 	mu.Lock()
 	res.DrainAcceptedStreamRelay = drainAcceptedRelay
 	res.DrainAcceptedStreamErr = drainAcceptedErr

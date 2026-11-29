@@ -1877,6 +1877,18 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 			Pass:      false,
 			Note:      "post-trigger new-stream refusal probe did not run (requires --drain-cmd and established pre-trigger accepted stream on --drained-relay-id)",
 		})
+	case res.DrainRefuseInconclusive:
+		bars = append(bars, BarResult{
+			Name:      BarPlannedDrainRefusesNew,
+			Threshold: "new stream open on draining session refused (HTTP 503 from non-drained upstream or WS close 4503)",
+			Observed:  fmt.Sprintf("inconclusive (agent=%s, detail=%q)", nonEmpty(res.DrainRefuseAgentID, "unknown"), res.DrainRefuseDetail),
+			Value:     0,
+			Unit:      "count",
+			Required:  true,
+			Evaluated: false,
+			Pass:      false,
+			Note:      "real user PTY stream probe saw only non-refusal errors (e.g. HTTP 500/502 or drained-upstream error); expected HTTP 503 from non-drained upstream or WS close 4503",
+		})
 	case res.DrainRefuseObserved:
 		bars = append(bars, BarResult{
 			Name:      BarPlannedDrainRefusesNew,

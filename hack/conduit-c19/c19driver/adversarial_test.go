@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1628,24 +1630,62 @@ func TestDriver_DrainedUpstreamEmptyMapIsUnverified(t *testing.T) {
 }
 
 // TestDriver_DrainRefuseProbeAcceptsFails verifies that planned_drain_refuses_new_streams
-// invokes the real user-stream probe after drain trigger and FAILS when the hub
-// unexpectedly accepts a new stream while the agent session is draining, and
-// PASSes (recording HTTP status) when refused.
+// invokes the real user-stream probe after drain trigger and ONLY PASSes on
+// HTTP 503 from a non-drained upstream or WS close 4503; HTTP 500/502 or
+// drained-upstream 503 report non-waivable INCOMPLETE, and acceptance FAILS.
 func TestDriver_DrainRefuseProbeAcceptsFails(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		probeErr error
-		wantPass bool
+		name          string
+		probeErr      error
+		wantEvaluated bool
+		wantPass      bool
+		wantSubstr    string
+		wantInconcl   bool
 	}{
 		{
-			name:     "refused_with_http_503_passes",
-			probeErr: &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-a", Err: errors.New("session draining")},
-			wantPass: true,
+			name:          "refused_with_http_503_from_non_drained_upstream_passes",
+			probeErr:      &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-a", Err: errors.New("session draining")},
+			wantEvaluated: true,
+			wantPass:      true,
+			wantSubstr:    "HTTP 503",
 		},
 		{
-			name:     "unexpectedly_accepted_fails",
-			probeErr: nil,
-			wantPass: false,
+			name:          "refused_with_ws_close_4503_passes",
+			probeErr:      &websocket.CloseError{Code: int(conduit.CloseRelayRestart), Text: "relay_restart: session draining"},
+			wantEvaluated: true,
+			wantPass:      true,
+			wantSubstr:    "WS close 4503",
+		},
+		{
+			name:          "http_500_from_surviving_hub_is_not_pass",
+			probeErr:      &HTTPStatusError{Status: http.StatusInternalServerError, Upstream: "hub-a", Err: errors.New("internal error")},
+			wantEvaluated: false,
+			wantPass:      false,
+			wantInconcl:   true,
+			wantSubstr:    "HTTP 500",
+		},
+		{
+			name:          "http_502_from_drained_upstream_is_not_pass",
+			probeErr:      &HTTPStatusError{Status: http.StatusBadGateway, Upstream: "hub-b", Err: errors.New("bad gateway")},
+			wantEvaluated: false,
+			wantPass:      false,
+			wantInconcl:   true,
+			wantSubstr:    "HTTP 502",
+		},
+		{
+			name:          "http_503_from_drained_upstream_is_not_pass",
+			probeErr:      &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-b", Err: errors.New("listener closed")},
+			wantEvaluated: false,
+			wantPass:      false,
+			wantInconcl:   true,
+			wantSubstr:    "HTTP 503",
+		},
+		{
+			name:          "unexpectedly_accepted_fails",
+			probeErr:      nil,
+			wantEvaluated: true,
+			wantPass:      false,
+			wantSubstr:    "refused=false",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1674,6 +1714,7 @@ func TestDriver_DrainRefuseProbeAcceptsFails(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, res.DrainRefuseAttempted)
 			assert.Equal(t, tc.wantPass, res.DrainRefuseObserved)
+			assert.Equal(t, tc.wantInconcl, res.DrainRefuseInconclusive)
 			rep := BuildReport(res, EvalOptions{
 				ExpectDrain:            true,
 				DrainAfter:             300 * time.Millisecond,
@@ -1682,9 +1723,25 @@ func TestDriver_DrainRefuseProbeAcceptsFails(t *testing.T) {
 				DrainedUpstream:        "hub-b",
 			})
 			b := findBar(t, rep.Bars, BarPlannedDrainRefusesNew)
-			if tc.wantPass {
-				assert.Contains(t, res.DrainRefuseDetail, "HTTP 503")
+			assert.False(t, b.Waivable)
+			if tc.wantInconcl {
+				assert.False(t, b.Evaluated, "non-refusal error must report INCOMPLETE, not PASS")
+				assert.False(t, b.Pass)
+				assert.Contains(t, b.Observed, "inconclusive")
+				assert.Contains(t, b.Observed, tc.wantSubstr)
+			} else if tc.wantPass {
+				assert.Contains(t, res.DrainRefuseDetail, tc.wantSubstr)
 				assert.Contains(t, b.Observed, "refused=true")
+				// Verify pure PASS (Evaluated=true, Pass=true) on a full-profile report.
+				fullRes, fullOpts := healthyDeliverResult()
+				fullRes.DrainRefuseAttempted = res.DrainRefuseAttempted
+				fullRes.DrainRefuseObserved = res.DrainRefuseObserved
+				fullRes.DrainRefuseInconclusive = res.DrainRefuseInconclusive
+				fullRes.DrainRefuseAgentID = res.DrainRefuseAgentID
+				fullRes.DrainRefuseDetail = res.DrainRefuseDetail
+				fullRep := BuildReport(fullRes, fullOpts)
+				fb := findBar(t, fullRep.Bars, BarPlannedDrainRefusesNew)
+				assert.True(t, fb.Evaluated && fb.Pass, "expected PASS on full profile for %s: %s", tc.name, fb.Observed)
 			} else {
 				assert.True(t, b.Evaluated)
 				assert.False(t, b.Pass, "accepted user stream during drain must FAIL")
