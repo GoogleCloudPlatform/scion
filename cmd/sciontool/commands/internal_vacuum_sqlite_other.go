@@ -16,6 +16,6 @@
 
 package commands
 
-func setProcessFsizeLimit(_ int64) error {
-	return nil
+func setProcessFsizeLimit(_ int64) (hitFsize func() bool, cleanup func(), err error) {
+	return func() bool { return false }, func() {}, nil
 }

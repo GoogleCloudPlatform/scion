@@ -54,44 +54,6 @@ func SnapshotMaxBytesFromContext(ctx context.Context) int64 {
 	return v
 }
 
-func recordPrunedGenerationFloor(st *State, runID, artPath string, entry *ArtifactState) {
-	if st == nil || entry == nil {
-		return
-	}
-	if entry.Generation == 0 && generationIsProvablyEmpty(entry) {
-		return
-	}
-	if st.PrunedGenerationFloorsRunID != runID {
-		st.PrunedGenerationFloors = make(map[string]int)
-		st.PrunedGenerationFloorsRunID = runID
-	}
-	if st.PrunedGenerationFloors == nil {
-		st.PrunedGenerationFloors = make(map[string]int)
-	}
-	if prev, ok := st.PrunedGenerationFloors[artPath]; !ok || entry.Generation > prev {
-		st.PrunedGenerationFloors[artPath] = entry.Generation
-	}
-}
-
-func applyPrunedGenerationFloorLocked(st *State, runID, artPath string, entry *ArtifactState, offset int64, guardHash string, guardLen int) {
-	if st == nil || entry == nil || len(st.PrunedGenerationFloors) == 0 {
-		return
-	}
-	if st.PrunedGenerationFloorsRunID != runID {
-		st.PrunedGenerationFloors = nil
-		st.PrunedGenerationFloorsRunID = ""
-		return
-	}
-	floor, ok := st.PrunedGenerationFloors[artPath]
-	if !ok {
-		return
-	}
-	for entry.Generation <= floor {
-		startGenerationLocked(entry, offset, guardHash, guardLen, GenReasonPrunedRetrack, true)
-	}
-	delete(st.PrunedGenerationFloors, artPath)
-}
-
 // SnapshotProducer produces a consistent point-in-time SQLite snapshot of
 // srcPath at dstPath (a non-existent path inside the shipper's private 0700
 // tmp directory).
@@ -329,7 +291,6 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			UpdatedAt:          &now,
 		}
 		startGenerationLocked(entry, 0, "", 0, "", false)
-		applyPrunedGenerationFloorLocked(st, s.cfg.RunID, art.NativeRelativePath, entry, 0, "", 0)
 		setBaselineOnceLocked(entry, false, 0, "", 0)
 		st.Artifacts[art.NativeRelativePath] = entry
 	} else {

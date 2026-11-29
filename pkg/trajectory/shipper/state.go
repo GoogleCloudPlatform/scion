@@ -42,11 +42,6 @@ const (
 	// temporary snapshot and export artifacts while they are shipped.
 	TmpDirName = "tmp"
 
-	// MaxAbsentRoundsBeforePrune is the number of consecutive full-scan rounds
-	// an absent entry with nothing pending may remain before being pruned
-	// (pruned once AbsentRounds > MaxAbsentRoundsBeforePrune).
-	MaxAbsentRoundsBeforePrune = 2
-
 	// GuardWindowBytes is the number of trailing bytes before
 	// raw_committed_offset hashed with 64-bit FNV-1a to detect rewrites.
 	GuardWindowBytes = 64
@@ -65,7 +60,6 @@ const (
 	GenReasonRebaseline        = "rebaseline"
 	GenReasonSnapshot          = "snapshot"
 	GenReasonSnapshotAbandoned = "snapshot_abandoned"
-	GenReasonPrunedRetrack     = "pruned_retrack"
 
 	// SnapshotGapPreBaselineContent records that a snapshot or export artifact
 	// already existed at the run's baseline and may contain pre-baseline
@@ -164,25 +158,23 @@ type InProgressSnapshot struct {
 // State is the durable state persisted to <home>/.scion/trajectory-shipper/state.json.
 // Unknown top-level JSON fields are preserved in Extra across load/save cycles.
 type State struct {
-	Version                     int                       `json:"version"`
-	Harness                     string                    `json:"harness,omitempty"`
-	OriginHubID                 string                    `json:"origin_hub_id,omitempty"`
-	Baselined                   bool                      `json:"baselined"`
-	BaselinedAt                 *time.Time                `json:"baselined_at,omitempty"`
-	LastRebaselineReason        string                    `json:"last_rebaseline_reason,omitempty"`
-	LastRebaselineAt            *time.Time                `json:"last_rebaseline_at,omitempty"`
-	RefusedPendingRebaseline    bool                      `json:"refused_pending_rebaseline,omitempty"`
-	BackfillExisting            bool                      `json:"backfill_existing,omitempty"`
-	DeferredBaselinePrefixes    []string                  `json:"deferred_baseline_prefixes,omitempty"`
-	NextStartPath               string                    `json:"next_start_path,omitempty"`
-	Truncated                   bool                      `json:"truncated,omitempty"`
-	TruncatedRunID              string                    `json:"truncated_run_id,omitempty"`
-	TruncatedReason             string                    `json:"truncated_reason,omitempty"`
-	RunBytesShipped             int64                     `json:"run_bytes_shipped,omitempty"`
-	RunBytesShippedRunID        string                    `json:"run_bytes_shipped_run_id,omitempty"`
-	PrunedGenerationFloors      map[string]int            `json:"pruned_generation_floors,omitempty"`
-	PrunedGenerationFloorsRunID string                    `json:"pruned_generation_floors_run_id,omitempty"`
-	Artifacts                   map[string]*ArtifactState `json:"artifacts"`
+	Version                  int                       `json:"version"`
+	Harness                  string                    `json:"harness,omitempty"`
+	OriginHubID              string                    `json:"origin_hub_id,omitempty"`
+	Baselined                bool                      `json:"baselined"`
+	BaselinedAt              *time.Time                `json:"baselined_at,omitempty"`
+	LastRebaselineReason     string                    `json:"last_rebaseline_reason,omitempty"`
+	LastRebaselineAt         *time.Time                `json:"last_rebaseline_at,omitempty"`
+	RefusedPendingRebaseline bool                      `json:"refused_pending_rebaseline,omitempty"`
+	BackfillExisting         bool                      `json:"backfill_existing,omitempty"`
+	DeferredBaselinePrefixes []string                  `json:"deferred_baseline_prefixes,omitempty"`
+	NextStartPath            string                    `json:"next_start_path,omitempty"`
+	Truncated                bool                      `json:"truncated,omitempty"`
+	TruncatedRunID           string                    `json:"truncated_run_id,omitempty"`
+	TruncatedReason          string                    `json:"truncated_reason,omitempty"`
+	RunBytesShipped          int64                     `json:"run_bytes_shipped,omitempty"`
+	RunBytesShippedRunID     string                    `json:"run_bytes_shipped_run_id,omitempty"`
+	Artifacts                map[string]*ArtifactState `json:"artifacts"`
 
 	// Extra preserves unknown JSON fields for forward compatibility.
 	Extra map[string]json.RawMessage `json:"-"`
@@ -243,7 +235,6 @@ type ArtifactState struct {
 	SnapshotWALMtimeNS            int64               `json:"snapshot_wal_mtime_ns,omitempty"`
 	SnapshotHasWAL                bool                `json:"snapshot_has_wal,omitempty"`
 	SnapshotInProgress            *InProgressSnapshot `json:"snapshot_in_progress,omitempty"`
-	AbsentRounds                  int                 `json:"absent_rounds,omitempty"`
 	UpdatedAt                     *time.Time          `json:"updated_at,omitempty"`
 
 	// Extra preserves unknown JSON fields for forward compatibility.
@@ -262,25 +253,23 @@ func (a *ArtifactState) Key() ArtifactKey {
 type stateAlias State
 
 var knownStateFields = map[string]struct{}{
-	"version":                         {},
-	"harness":                         {},
-	"origin_hub_id":                   {},
-	"baselined":                       {},
-	"baselined_at":                    {},
-	"last_rebaseline_reason":          {},
-	"last_rebaseline_at":              {},
-	"refused_pending_rebaseline":      {},
-	"backfill_existing":               {},
-	"deferred_baseline_prefixes":      {},
-	"next_start_path":                 {},
-	"truncated":                       {},
-	"truncated_run_id":                {},
-	"truncated_reason":                {},
-	"run_bytes_shipped":               {},
-	"run_bytes_shipped_run_id":        {},
-	"pruned_generation_floors":        {},
-	"pruned_generation_floors_run_id": {},
-	"artifacts":                       {},
+	"version":                    {},
+	"harness":                    {},
+	"origin_hub_id":              {},
+	"baselined":                  {},
+	"baselined_at":               {},
+	"last_rebaseline_reason":     {},
+	"last_rebaseline_at":         {},
+	"refused_pending_rebaseline": {},
+	"backfill_existing":          {},
+	"deferred_baseline_prefixes": {},
+	"next_start_path":            {},
+	"truncated":                  {},
+	"truncated_run_id":           {},
+	"truncated_reason":           {},
+	"run_bytes_shipped":          {},
+	"run_bytes_shipped_run_id":   {},
+	"artifacts":                  {},
 }
 
 // UnmarshalJSON decodes State while preserving unknown fields in Extra.
@@ -386,7 +375,6 @@ var knownArtifactStateFields = map[string]struct{}{
 	"snapshot_wal_mtime_ns":              {},
 	"snapshot_has_wal":                   {},
 	"snapshot_in_progress":               {},
-	"absent_rounds":                      {},
 	"updated_at":                         {},
 }
 

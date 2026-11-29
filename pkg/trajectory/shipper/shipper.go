@@ -429,7 +429,6 @@ func (s *Shipper) rebaselineLocked(ctx context.Context, st *State, reason string
 				}
 				st.Artifacts[art.NativeRelativePath] = entry
 				startGenerationLocked(entry, 0, "", 0, "", false)
-				applyPrunedGenerationFloorLocked(st, s.cfg.RunID, art.NativeRelativePath, entry, 0, "", 0)
 			} else {
 				if entry.OriginHubID != "" {
 					originHubID = entry.OriginHubID
@@ -752,11 +751,6 @@ func (s *Shipper) ResetForRun(ctx context.Context, runID string) error {
 	changed := false
 	if st.Truncated && (runID == "" || st.TruncatedRunID != runID) {
 		clearRunTruncation(st)
-		changed = true
-	}
-	if len(st.PrunedGenerationFloors) > 0 && (runID == "" || st.PrunedGenerationFloorsRunID != runID) {
-		st.PrunedGenerationFloors = nil
-		st.PrunedGenerationFloorsRunID = ""
 		changed = true
 	}
 	for _, entry := range st.Artifacts {
@@ -1156,45 +1150,39 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 			}
 		}
 
-		// P5 follow-up 7: track consecutive absent rounds and prune state.json
-		// entries whose source file has been absent for more than 2 consecutive
-		// full-scan rounds and that have nothing pending or uncommitted.
+		// Release any in-progress snapshot temp file whose source was deleted
+		// mid-generation (confirmed absent and not under a refused discovery
+		// path), and clean up any orphaned temp files. State entries themselves
+		// are never pruned so baseline/gap metadata is preserved.
 		discoveredSet := make(map[string]struct{}, len(disc.Artifacts))
 		for _, art := range disc.Artifacts {
 			discoveredSet[art.NativeRelativePath] = struct{}{}
 		}
 		activeTmp := make(map[string]struct{})
+		now := s.now().UTC()
 		for path, entry := range st.Artifacts {
 			if entry == nil {
 				delete(st.Artifacts, path)
 				stateDirty = true
 				continue
 			}
-			if entry.SnapshotInProgress != nil && entry.SnapshotInProgress.TempName != "" {
+			if entry.SnapshotInProgress == nil {
+				continue
+			}
+			_, present := discoveredSet[path]
+			if !present && !isRefusedPath(path, disc.Refused) {
+				_ = removeTmpFileNoFollow(resolvedHome, entry.SnapshotInProgress.TempName)
+				entry.SnapshotInProgress = nil
+				entry.SnapshotAttemptedAt = nil
+				entry.Pending = nil
+				startGenerationLocked(entry, 0, "", 0, GenReasonSnapshotAbandoned, true)
+				res.GenerationBumps++
+				entry.UpdatedAt = &now
+				stateDirty = true
+				continue
+			}
+			if entry.SnapshotInProgress.TempName != "" {
 				activeTmp[entry.SnapshotInProgress.TempName] = struct{}{}
-			}
-			if _, present := discoveredSet[path]; present {
-				if entry.AbsentRounds != 0 {
-					entry.AbsentRounds = 0
-					stateDirty = true
-				}
-				continue
-			}
-			// Never prune an entry whose path (or an ancestor) was refused
-			// during discovery (e.g. transient EACCES or symlinked ancestor):
-			// it is unreadable, not confirmed absent.
-			if isRefusedPath(path, disc.Refused) {
-				continue
-			}
-			// Never prune an entry with pending or uncommitted bytes.
-			if entry.Pending != nil || entry.SnapshotInProgress != nil {
-				continue
-			}
-			entry.AbsentRounds++
-			stateDirty = true
-			if entry.AbsentRounds > MaxAbsentRoundsBeforePrune {
-				recordPrunedGenerationFloor(st, s.cfg.RunID, path, entry)
-				delete(st.Artifacts, path)
 			}
 		}
 		cleanupOrphanTmpFiles(resolvedHome, activeTmp)
@@ -1271,7 +1259,6 @@ func (s *Shipper) shipArtifactLocked(
 			UpdatedAt:          &now,
 		}
 		startGenerationLocked(entry, 0, "", 0, "", false)
-		applyPrunedGenerationFloorLocked(st, s.cfg.RunID, art.NativeRelativePath, entry, 0, "", 0)
 		setBaselineOnceLocked(entry, false, 0, "", 0)
 		st.Artifacts[art.NativeRelativePath] = entry
 	} else {

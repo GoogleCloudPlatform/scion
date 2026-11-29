@@ -46,13 +46,13 @@ func newInternalVacuumSQLiteCmd() *cobra.Command {
 			if strings.TrimSpace(dstPath) == "" {
 				return errors.New("--dst is required")
 			}
-			if maxBytes > 0 {
-				if err := setProcessFsizeLimit(maxBytes); err != nil {
-					return fmt.Errorf("set RLIMIT_FSIZE=%d: %w", maxBytes, err)
-				}
+			hitFsize, stopFsize, err := setProcessFsizeLimit(maxBytes)
+			if err != nil {
+				return fmt.Errorf("set RLIMIT_FSIZE=%d: %w", maxBytes, err)
 			}
-			err := shipper.VacuumSQLiteSnapshotInCurrentProcess(cmd.Context(), srcPath, dstPath)
-			if err != nil && maxBytes > 0 && isFsizeExceededErr(err) {
+			defer stopFsize()
+			err = shipper.VacuumSQLiteSnapshotInCurrentProcess(cmd.Context(), srcPath, dstPath)
+			if err != nil && maxBytes > 0 && (hitFsize() || isFsizeExceededErr(err)) {
 				return fmt.Errorf("%w: %v", shipper.ErrSnapshotCapExceeded, err)
 			}
 			return err
@@ -69,13 +69,7 @@ func newInternalVacuumSQLiteCmd() *cobra.Command {
 }
 
 func isFsizeExceededErr(err error) bool {
-	if errors.Is(err, syscall.EFBIG) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "database or disk is full") ||
-		strings.Contains(msg, "file too large") ||
-		strings.Contains(msg, "disk i/o error")
+	return errors.Is(err, syscall.EFBIG)
 }
 
 func init() {

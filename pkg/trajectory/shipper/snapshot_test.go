@@ -420,60 +420,6 @@ func TestSnapshotCrashMidGenerationResumeAndAbandon(t *testing.T) {
 	assert.Equal(t, 2, st.Artifacts[rel].Generation, "abandoned generation 1 must bump to generation 2")
 }
 
-func TestPruneAbsentEntries(t *testing.T) {
-	home := t.TempDir()
-	rel1 := ".claude/projects/-workspace/sess-gone.jsonl"
-	rel2 := ".claude/projects/-workspace/sess-pending.jsonl"
-	p1 := filepath.Join(home, filepath.FromSlash(rel1))
-	p2 := filepath.Join(home, filepath.FromSlash(rel2))
-	require.NoError(t, os.MkdirAll(filepath.Dir(p1), 0o755))
-	require.NoError(t, os.WriteFile(p1, []byte("{\"line\":1}\n"), 0o600))
-	require.NoError(t, os.WriteFile(p2, []byte("{\"line\":2}\n"), 0o600))
-
-	failP2 := true
-	up := newRecordingUploader(func(_ context.Context, seg Segment) (ShipResult, error) {
-		if failP2 && seg.NativeRelativePath == rel2 {
-			return ShipResult{Outcome: OutcomeRetryable, Message: "keep pending"}, errors.New("transient")
-		}
-		return ShipResult{Outcome: OutcomeCommitted, SegmentID: "seg-ok"}, nil
-	})
-	s, err := New(Config{
-		HomeDir:          home,
-		RunID:            "run-prune",
-		Harness:          "claude",
-		BackfillExisting: true,
-		Uploader:         up,
-	})
-	require.NoError(t, err)
-
-	// Round 1: p1 commits cleanly; p2 fails and retains Pending != nil.
-	_, err = s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-	require.NoError(t, err)
-
-	// Delete both files from disk.
-	require.NoError(t, os.Remove(p1))
-	require.NoError(t, os.Remove(p2))
-
-	// Absent round 1 & 2: both still present in state.json.
-	for round := 1; round <= 2; round++ {
-		_, err = s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-		require.NoError(t, err)
-		st, _, lerr := LoadState(home)
-		require.NoError(t, lerr)
-		require.Contains(t, st.Artifacts, rel1, "should not prune at absent round %d", round)
-		assert.Equal(t, round, st.Artifacts[rel1].AbsentRounds)
-		require.Contains(t, st.Artifacts, rel2)
-	}
-
-	// Absent round 3 (> 2): rel1 pruned; rel2 STILL kept because Pending != nil!
-	_, err = s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-	require.NoError(t, err)
-	st, _, err := LoadState(home)
-	require.NoError(t, err)
-	assert.NotContains(t, st.Artifacts, rel1, "entry absent >2 rounds with nothing pending must be pruned")
-	assert.Contains(t, st.Artifacts, rel2, "entry with Pending != nil must never be pruned")
-}
-
 func TestExportArtifact_FakeRunnerCapAndTimeout(t *testing.T) {
 	home := t.TempDir()
 
@@ -580,109 +526,6 @@ func TestRootRefusesInProcessSQLite(t *testing.T) {
 	assert.ErrorIs(t, err, ErrRootSQLiteRefused)
 }
 
-func TestPrune_RefusedPathNeverPruned(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("chmod 000 does not block root ReadDir")
-	}
-	home := t.TempDir()
-	rel := ".claude/projects/-workspace/sess-refused.jsonl"
-	fullPath := filepath.Join(home, filepath.FromSlash(rel))
-	parentDir := filepath.Dir(fullPath)
-	require.NoError(t, os.MkdirAll(parentDir, 0o755))
-	require.NoError(t, os.WriteFile(fullPath, []byte("line001\n"), 0o600))
-
-	up := newRecordingUploader(nil)
-	s, err := New(Config{
-		HomeDir:          home,
-		RunID:            "run-refused",
-		Harness:          "claude",
-		BackfillExisting: true,
-		Uploader:         up,
-	})
-	require.NoError(t, err)
-
-	// Ship [0, 8) in gen 0.
-	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-	require.NoError(t, err)
-	require.Equal(t, 1, r1.SegmentsShipped)
-	require.Equal(t, int64(8), r1.BytesShipped)
-
-	// Append a second line, then make the parent directory unreadable for 4 rounds.
-	f, err := os.OpenFile(fullPath, os.O_WRONLY|os.O_APPEND, 0)
-	require.NoError(t, err)
-	_, err = f.WriteString("line002\n")
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-
-	require.NoError(t, os.Chmod(parentDir, 0o000))
-	t.Cleanup(func() { _ = os.Chmod(parentDir, 0o755) })
-
-	for i := 0; i < 4; i++ {
-		rr, rerr := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-		require.NoError(t, rerr)
-		require.NotEmpty(t, rr.RefusedPaths, "round %d must report refused path", i)
-		st, _, lerr := LoadState(home)
-		require.NoError(t, lerr)
-		require.Contains(t, st.Artifacts, rel, "refused path must never be pruned (round %d)", i)
-		assert.Equal(t, 0, st.Artifacts[rel].AbsentRounds)
-	}
-
-	// Restore permissions: entry must still be at offset 8 and ship ONLY [8, 16) in gen 0.
-	require.NoError(t, os.Chmod(parentDir, 0o755))
-	up.segments = nil
-	rAfter, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-	require.NoError(t, err)
-	require.Equal(t, 1, rAfter.SegmentsShipped)
-	require.Len(t, up.segments, 1)
-	assert.Equal(t, 0, up.segments[0].Generation)
-	assert.Equal(t, int64(8), up.segments[0].ByteStart)
-	assert.Equal(t, int64(16), up.segments[0].ByteEnd)
-}
-
-func TestPrune_SnapshotInProgressNeverPruned(t *testing.T) {
-	home := t.TempDir()
-	rel := ".gemini/antigravity-cli/conversations/conv-inprog.db"
-	dbPath := filepath.Join(home, filepath.FromSlash(rel))
-
-	var rows []string
-	for i := 0; i < 40; i++ {
-		rows = append(rows, strings.Repeat("inprog-prune-guard-", 20))
-	}
-	createTestSQLiteDB(t, dbPath, rows, false)
-
-	up := newRecordingUploader(nil)
-	s, err := New(Config{
-		HomeDir:          home,
-		RunID:            "run-inprog-prune",
-		Harness:          "antigravity",
-		BackfillExisting: true,
-		MaxSegmentBytes:  4096,
-		MaxRoundBytes:    4096, // commit chunk 0, leaving SnapshotInProgress != nil and Pending == nil
-		Uploader:         up,
-		SnapshotProducer: testSnapshotProducer(),
-	})
-	require.NoError(t, err)
-
-	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-	require.NoError(t, err)
-	require.Equal(t, 1, r1.SegmentsShipped)
-
-	st, _, err := LoadState(home)
-	require.NoError(t, err)
-	require.NotNil(t, st.Artifacts[rel].SnapshotInProgress)
-	require.Nil(t, st.Artifacts[rel].Pending, "Pending must be nil so only SnapshotInProgress guards against pruning")
-
-	// Delete the source DB file and run 4 full-scan rounds.
-	require.NoError(t, os.Remove(dbPath))
-	for i := 0; i < 4; i++ {
-		_, rerr := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-		require.NoError(t, rerr)
-		st, _, lerr := LoadState(home)
-		require.NoError(t, lerr)
-		require.Contains(t, st.Artifacts, rel, "entry with SnapshotInProgress != nil must never be pruned (round %d)", i)
-	}
-}
-
 func TestSnapshotTempDiskCap_AggregateAcrossMultipleDBs(t *testing.T) {
 	home := t.TempDir()
 	// Create 5 SQLite DBs (~50-120 KiB each) with MaxRunBytes = 200_000 and an
@@ -727,78 +570,6 @@ func TestSnapshotTempDiskCap_AggregateAcrossMultipleDBs(t *testing.T) {
 		assert.LessOrEqual(t, totalBytes, runCap,
 			"round %d: aggregate tmp/ size (%d) must not exceed MaxRunBytes (%d)", round, totalBytes, runCap)
 		assert.Greater(t, totalBytes, int64(0), "at least one snapshot temp file should be retained for retry")
-	}
-}
-
-func TestPrune_RetrackedPathAdvancesGenerationFloor(t *testing.T) {
-	home := t.TempDir()
-	rel := ".claude/projects/-workspace/sess-retrack.jsonl"
-	fullPath := filepath.Join(home, filepath.FromSlash(rel))
-	require.NoError(t, os.MkdirAll(filepath.Dir(fullPath), 0o755))
-
-	// Pre-existing 20-byte baseline before capture starts.
-	require.NoError(t, os.WriteFile(fullPath, []byte("{\"baseline\":\"0001\"}\n"), 0o600))
-
-	up := newRecordingUploader(nil)
-	s, err := New(Config{
-		HomeDir:  home,
-		RunID:    "run-retrack",
-		Harness:  "claude",
-		Uploader: up,
-	})
-	require.NoError(t, err)
-	_, err = s.Baseline(context.Background())
-	require.NoError(t, err)
-
-	// Append new bytes after baseline offset 20 and ship -> commits gen 0 [20, 31).
-	f, err := os.OpenFile(fullPath, os.O_WRONLY|os.O_APPEND, 0)
-	require.NoError(t, err)
-	_, err = f.WriteString("{\"new\":10}\n")
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-
-	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-	require.NoError(t, err)
-	require.Equal(t, 1, r1.SegmentsShipped)
-	require.Len(t, up.segments, 1)
-	assert.Equal(t, 0, up.segments[0].Generation)
-	assert.Equal(t, int64(20), up.segments[0].ByteStart)
-	assert.Equal(t, int64(31), up.segments[0].ByteEnd)
-
-	// Delete the file and run 3 full scans -> pruned, floor 0 recorded.
-	require.NoError(t, os.Remove(fullPath))
-	for i := 0; i < 3; i++ {
-		_, err = s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-		require.NoError(t, err)
-	}
-	st, _, err := LoadState(home)
-	require.NoError(t, err)
-	assert.NotContains(t, st.Artifacts, rel)
-	assert.Equal(t, 0, st.PrunedGenerationFloors[rel])
-
-	// Recreate the same path with completely different content starting at offset 0.
-	// Must start in generation 1 (floor+1), NEVER overlapping generation 0!
-	require.NoError(t, os.WriteFile(fullPath, []byte("{\"recreated\":\"new-content-longer-than-20\"}\n"), 0o600))
-	r2, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
-	require.NoError(t, err)
-	require.Equal(t, 1, r2.SegmentsShipped)
-	require.Len(t, up.segments, 2)
-	assert.Equal(t, 1, up.segments[1].Generation, "re-tracked path must advance past pruned generation floor")
-	assert.Equal(t, int64(0), up.segments[1].ByteStart)
-
-	// Verify no two committed segments in the same generation overlap.
-	byGen := make(map[int][]Segment)
-	for _, seg := range up.segments {
-		byGen[seg.Generation] = append(byGen[seg.Generation], seg)
-	}
-	for gen, segs := range byGen {
-		for i := 0; i < len(segs); i++ {
-			for j := i + 1; j < len(segs); j++ {
-				a, b := segs[i], segs[j]
-				overlaps := a.ByteStart < b.ByteEnd && b.ByteStart < a.ByteEnd
-				assert.False(t, overlaps, "gen %d has overlapping segments [%d,%d) and [%d,%d)", gen, a.ByteStart, a.ByteEnd, b.ByteStart, b.ByteEnd)
-			}
-		}
 	}
 }
 
@@ -1393,4 +1164,236 @@ func TestSnapshotResume_AbandonsCompromisedTmpFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAbsentBaselineArtifacts_MovedAsideAndRestoredNeverShipPreBaseline pins
+// Pass 5 R1: because state entries are never pruned, a gapped pre-baseline
+// opencode DB or a baselined claude JSONL moved aside for 3+ rounds and then
+// restored with the same inode must never ship pre-baseline content.
+func TestAbsentBaselineArtifacts_MovedAsideAndRestoredNeverShipPreBaseline(t *testing.T) {
+	t.Run("opencode_gapped_db_moved_aside_and_restored", func(t *testing.T) {
+		home := t.TempDir()
+		rel := ".local/share/opencode/opencode.db"
+		ocDir := filepath.Join(home, ".local/share/opencode")
+		ocBak := filepath.Join(home, ".local/share/opencode.bak")
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+		createTestSQLiteDB(t, dbPath, []string{"pre-baseline-secret-history"}, false)
+
+		up := newRecordingUploader(nil)
+		now := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-r1-oc",
+			Harness:          "opencode",
+			BackfillExisting: false,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		// Move opencode dir aside for 4 full-scan rounds.
+		require.NoError(t, os.Rename(ocDir, ocBak))
+		for i := 0; i < 4; i++ {
+			now = now.Add(time.Minute)
+			_, rerr := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+			require.NoError(t, rerr)
+		}
+
+		// Move back (same inode) and run a final session_end round.
+		require.NoError(t, os.Rename(ocBak, ocDir))
+		now = now.Add(10 * time.Minute)
+		rFinal, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonSessionEnd, Final: true})
+		require.NoError(t, err)
+		assert.Equal(t, 0, rFinal.SegmentsShipped, "restored pre-baseline DB must never ship")
+		assert.Equal(t, 1, rFinal.GapArtifacts)
+		assert.Empty(t, up.segments)
+
+		st, _, err := LoadState(home)
+		require.NoError(t, err)
+		require.Contains(t, st.Artifacts, rel)
+		assert.Equal(t, SnapshotGapPreBaselineContent, st.Artifacts[rel].SnapshotGap)
+	})
+
+	t.Run("claude_jsonl_moved_aside_and_restored", func(t *testing.T) {
+		home := t.TempDir()
+		rel := ".claude/projects/p/s1.jsonl"
+		projDir := filepath.Join(home, ".claude/projects/p")
+		projBak := filepath.Join(home, "claude-proj-bak")
+		jsonlPath := filepath.Join(home, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(projDir, 0o755))
+		require.NoError(t, os.WriteFile(jsonlPath, []byte("{\"pre_baseline\":true}\n"), 0o600))
+
+		up := newRecordingUploader(nil)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-r1-claude",
+			Harness:          "claude",
+			BackfillExisting: false,
+			Uploader:         up,
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		// Move directory aside for 4 full-scan rounds.
+		require.NoError(t, os.Rename(projDir, projBak))
+		for i := 0; i < 4; i++ {
+			_, rerr := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+			require.NoError(t, rerr)
+		}
+
+		// Restore with the same inode and run a final round -> nothing pre-baseline ships.
+		require.NoError(t, os.Rename(projBak, projDir))
+		rFinal, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonSessionEnd, Final: true})
+		require.NoError(t, err)
+		assert.Equal(t, 0, rFinal.SegmentsShipped, "restored pre-baseline JSONL must never ship from byte 0")
+		assert.Empty(t, up.segments)
+	})
+}
+
+// TestSnapshotS3a_RebaselineAndUpgradedEntryBackfillsGap pins Pass 5 O1:
+// an entry with Baseline=true and empty SnapshotGap (created by Rebaseline or
+// loaded from a pre-S3a state.json) must be backfilled with
+// SnapshotGap="pre_baseline_content" and never ship on subsequent mutations.
+func TestSnapshotS3a_RebaselineAndUpgradedEntryBackfillsGap(t *testing.T) {
+	rel := ".gemini/antigravity-cli/conversations/conv-o1.db"
+
+	t.Run("rebaseline_backfills_gap_on_present_db", func(t *testing.T) {
+		home := t.TempDir()
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+		createTestSQLiteDB(t, dbPath, []string{"during-refusal-window"}, false)
+
+		up := newRecordingUploader(nil)
+		now := time.Date(2026, 11, 29, 8, 10, 0, 0, time.UTC)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-o1-rebaseline",
+			Harness:          "antigravity",
+			BackfillExisting: false,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		require.NoError(t, err)
+		_, err = s.Rebaseline(context.Background(), "capture_accepted")
+		require.NoError(t, err)
+
+		// Mutate the DB after rebaseline; S3a gap backfill must prevent shipping.
+		createTestSQLiteDB(t, dbPath, []string{"during-refusal-window", "post-rebaseline"}, false)
+		now = now.Add(10 * time.Minute)
+		r, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonSessionEnd, Final: true})
+		require.NoError(t, err)
+		assert.Equal(t, 0, r.SegmentsShipped)
+		assert.Equal(t, 1, r.GapArtifacts)
+		assert.Empty(t, up.segments)
+
+		st, _, err := LoadState(home)
+		require.NoError(t, err)
+		assert.Equal(t, SnapshotGapPreBaselineContent, st.Artifacts[rel].SnapshotGap)
+		assert.NotNil(t, st.Artifacts[rel].SnapshotGapRecordedAt)
+	})
+
+	t.Run("upgraded_pre_s3a_baseline_entry_backfills_gap", func(t *testing.T) {
+		home := t.TempDir()
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+		createTestSQLiteDB(t, dbPath, []string{"pre-s3a-row", "mutated-row"}, false)
+
+		// Seed a pre-S3a state.json where Baseline=true but SnapshotGap is empty.
+		st0 := &State{
+			Version:          StateVersion,
+			Harness:          "antigravity",
+			Baselined:        true,
+			BackfillExisting: false,
+			Artifacts: map[string]*ArtifactState{
+				rel: {
+					NativeRelativePath: rel,
+					ArtifactKind:       ArtifactKindSnapshot,
+					Baseline:           true,
+					BaselineSet:        true,
+					SnapshotSourceSize: 1, // stale fingerprint so change detection would otherwise trigger
+				},
+			},
+		}
+		require.NoError(t, SaveState(home, st0))
+
+		up := newRecordingUploader(nil)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-o1-upgrade",
+			Harness:          "antigravity",
+			BackfillExisting: false,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+		})
+		require.NoError(t, err)
+
+		r, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonSessionEnd, Final: true})
+		require.NoError(t, err)
+		assert.Equal(t, 0, r.SegmentsShipped)
+		assert.Equal(t, 1, r.GapArtifacts)
+		assert.Empty(t, up.segments)
+
+		st, _, err := LoadState(home)
+		require.NoError(t, err)
+		assert.Equal(t, SnapshotGapPreBaselineContent, st.Artifacts[rel].SnapshotGap)
+		assert.NotNil(t, st.Artifacts[rel].SnapshotGapRecordedAt)
+	})
+}
+
+// TestSnapshotSourceDeletedMidGeneration_ReleasesTmpAndInProgressState pins
+// Pass 5 O2: when a snapshot's source DB is deleted mid-generation, the next
+// full scan abandons the generation, deletes the temp file, clears
+// SnapshotInProgress, and frees its temp-cap accounting.
+func TestSnapshotSourceDeletedMidGeneration_ReleasesTmpAndInProgressState(t *testing.T) {
+	home := t.TempDir()
+	rel := ".gemini/antigravity-cli/conversations/conv-del-midgen.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+	var rows []string
+	for i := 0; i < 40; i++ {
+		rows = append(rows, strings.Repeat("midgen-delete-payload-", 20))
+	}
+	createTestSQLiteDB(t, dbPath, rows, false)
+
+	up := newRecordingUploader(nil)
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-o2-del",
+		Harness:          "antigravity",
+		BackfillExisting: true,
+		MaxSegmentBytes:  4096,
+		MaxRoundBytes:    4096, // commit chunk 0, leaving SnapshotInProgress != nil
+		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
+	})
+	require.NoError(t, err)
+
+	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, r1.SegmentsShipped)
+
+	st1, _, err := LoadState(home)
+	require.NoError(t, err)
+	require.NotNil(t, st1.Artifacts[rel].SnapshotInProgress)
+	require.Greater(t, inProgressTempBytes(st1), int64(0))
+
+	// Delete the source DB mid-generation and run another full-scan round.
+	require.NoError(t, os.Remove(dbPath))
+	r2, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Equal(t, 1, r2.GenerationBumps)
+
+	st2, _, err := LoadState(home)
+	require.NoError(t, err)
+	require.Contains(t, st2.Artifacts, rel)
+	assert.Nil(t, st2.Artifacts[rel].SnapshotInProgress)
+	assert.Equal(t, int64(0), inProgressTempBytes(st2))
+	assert.Equal(t, 1, st2.Artifacts[rel].Generation)
+
+	entries, err := os.ReadDir(TmpDir(home))
+	require.NoError(t, err)
+	assert.Empty(t, entries, "temp file must be deleted when source is removed mid-generation")
 }

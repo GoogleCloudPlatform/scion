@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,10 +37,10 @@ import (
 )
 
 const (
-	// maxVacuumStderrBytes bounds stderr captured from the dropped-privilege
-	// vacuum-sqlite child so an agent-UID process cannot grow root memory by
-	// flooding stderr.
-	maxVacuumStderrBytes = 64 << 10
+	// maxChildStderrBytes bounds stderr captured from dropped-privilege
+	// vacuum-sqlite and export children so an agent-UID process cannot grow
+	// root memory by flooding stderr.
+	maxChildStderrBytes = 64 << 10
 )
 
 // vacuumTimeout bounds a single dropped-privilege SQLite VACUUM INTO step
@@ -99,7 +100,7 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Credential: suppgroups.Credential(uint32(ownerUID), uint32(ownerGID)),
 		}
-		stderr := &cappedBuffer{limit: maxVacuumStderrBytes}
+		stderr := &cappedBuffer{limit: maxChildStderrBytes}
 		cmd.Stderr = stderr
 		if err := procreap.RunManaged(cmd); err != nil {
 			if ctx.Err() != nil {
@@ -200,6 +201,22 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 		}
 		cmd.SysProcAttr = sysProcAttr
 		cmd.WaitDelay = 5 * time.Second
+		// Use an explicit pipe (*os.File) for stderr instead of an io.Writer so
+		// cmd.Wait() returns immediately when the leader exits even if a
+		// background grandchild inherited stderr; the immediate process-group
+		// SIGKILL right after Wait() closes the write end and unblocks stderrDone.
+		stderr := &cappedBuffer{limit: maxChildStderrBytes}
+		stderrR, stderrW, pipeErr := os.Pipe()
+		var stderrDone chan struct{}
+		if pipeErr == nil {
+			cmd.Stderr = stderrW
+			stderrDone = make(chan struct{})
+			go func() {
+				defer close(stderrDone)
+				_, _ = io.Copy(stderr, stderrR)
+				_ = stderrR.Close()
+			}()
+		}
 		cmd.Cancel = func() error {
 			if cmd.Process == nil {
 				return nil
@@ -215,7 +232,13 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 			tok = procreap.RegisterManagedPID(cmd.Process.Pid)
 			return nil
 		})
+		if stderrW != nil {
+			_ = stderrW.Close()
+		}
 		if startErr != nil {
+			if stderrDone != nil {
+				<-stderrDone
+			}
 			return fmt.Errorf("start export command: %w", startErr)
 		}
 		pid := cmd.Process.Pid
@@ -252,6 +275,9 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 		// Kill the entire process group even after a normal exit so any
 		// background grandchildren left behind by the exporter cannot survive.
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		if stderrDone != nil {
+			<-stderrDone
+		}
 
 		select {
 		case <-capExceeded:
@@ -268,6 +294,9 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 			}
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 				return fmt.Errorf("export command timed out after %s: %w", shipper.DefaultExportTimeout, context.DeadlineExceeded)
+			}
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				return fmt.Errorf("export command failed: %w: %s", runErr, msg)
 			}
 			return fmt.Errorf("export command failed: %w", runErr)
 		}

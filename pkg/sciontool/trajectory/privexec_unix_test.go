@@ -26,8 +26,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -39,6 +41,7 @@ import (
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/suppgroups"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/shipper"
 )
 
@@ -70,8 +73,10 @@ func TestMain(m *testing.M) {
 				i++
 			}
 		}
+		var sigCh chan os.Signal
 		if maxBytes > 0 {
-			signal.Ignore(syscall.SIGXFSZ)
+			sigCh = make(chan os.Signal, 1)
+			signal.Notify(sigCh, syscall.SIGXFSZ)
 			lim := &unix.Rlimit{Cur: uint64(maxBytes), Max: uint64(maxBytes)}
 			if err := unix.Setrlimit(unix.RLIMIT_FSIZE, lim); err != nil {
 				_, _ = fmt.Fprintln(os.Stderr, err)
@@ -90,7 +95,15 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		if err := shipper.VacuumSQLiteSnapshotInCurrentProcess(context.Background(), src, dst); err != nil {
-			if maxBytes > 0 {
+			hitFsize := false
+			if sigCh != nil {
+				select {
+				case <-sigCh:
+					hitFsize = true
+				default:
+				}
+			}
+			if hitFsize {
 				_, _ = fmt.Fprintln(os.Stderr, shipper.ErrSnapshotCapExceeded.Error()+": "+err.Error())
 			} else {
 				_, _ = fmt.Fprintln(os.Stderr, err)
@@ -409,10 +422,10 @@ func TestNewSnapshotProducerAndExportRunner_RootCredentialDrop(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 
 	// 6. O3 regression: vacuum child flooding > 1 MiB to stderr has its captured
-	//    stderr bounded to maxVacuumStderrBytes (64 KiB).
+	//    stderr bounded to maxChildStderrBytes (64 KiB).
 	err = prod(context.Background(), filepath.Join(home, "conv-flood-stderr.db"), filepath.Join(shipper.TmpDir(home), "flood-out.db"))
 	require.Error(t, err)
-	assert.LessOrEqual(t, len(err.Error()), maxVacuumStderrBytes+256, "captured stderr must be capped at 64 KiB")
+	assert.LessOrEqual(t, len(err.Error()), maxChildStderrBytes+256, "captured stderr must be capped at 64 KiB")
 
 	// 7. O3 regression: vacuum step enforces its own vacuumTimeout even when
 	//    the parent round context has no shorter deadline.
@@ -423,13 +436,129 @@ func TestNewSnapshotProducerAndExportRunner_RootCredentialDrop(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
+// TestRealSciontoolBinary_InternalSubcommands_RootCredentialDrop pins Pass 5 O4:
+// builds the real cmd/sciontool binary and exercises both hidden cobra
+// subcommands ("internal vacuum-sqlite" and "internal exec-export") directly as
+// root (refused) and dropped to UID 65534 (valid vacuum, RLIMIT_FSIZE -> SIGXFSZ,
+// flag pass-through after "--", and relative executable path refusal).
+func TestRealSciontoolBinary_InternalSubcommands_RootCredentialDrop(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root (euid == 0) to test real sciontool binary root refusal and credential drop")
+	}
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		if _, serr := os.Stat("/usr/local/go/bin/go"); serr == nil {
+			goBin = "/usr/local/go/bin/go"
+		} else {
+			t.Skip("go toolchain not available in PATH")
+		}
+	}
+	_, thisFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "../../.."))
+
+	const nobodyUID, nobodyGID = 65534, 65534
+	rootTmp, err := os.MkdirTemp("", "scion-real-bin-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(rootTmp) })
+	require.NoError(t, os.Chmod(rootTmp, 0o755))
+
+	sciontoolBin := filepath.Join(rootTmp, "sciontool")
+	buildCmd := exec.Command(goBin, "build", "-buildvcs=false", "-o", sciontoolBin, "./cmd/sciontool")
+	buildCmd.Dir = repoRoot
+	buildOut, err := buildCmd.CombinedOutput()
+	require.NoError(t, err, "build sciontool failed: %s", string(buildOut))
+	require.NoError(t, os.Chmod(sciontoolBin, 0o755))
+
+	workDir := filepath.Join(rootTmp, "work")
+	require.NoError(t, os.MkdirAll(workDir, 0o755))
+	require.NoError(t, os.Chown(workDir, nobodyUID, nobodyGID))
+
+	// Build a SQLite DB with enough rows to exceed 4096 bytes.
+	dbPath := filepath.Join(workDir, "src.db")
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE t (v TEXT);`)
+	require.NoError(t, err)
+	for i := 0; i < 150; i++ {
+		_, err = db.Exec(`INSERT INTO t VALUES (?);`, strings.Repeat("real-bin-payload-", 20))
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+	require.NoError(t, os.Chown(dbPath, nobodyUID, nobodyGID))
+
+	// 1. Both subcommands refuse root (euid == 0).
+	out, err := exec.Command(sciontoolBin, "internal", "vacuum-sqlite", "--src", dbPath, "--dst", filepath.Join(workDir, "root-refused.db")).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), shipper.ErrRootSQLiteRefused.Error())
+
+	out, err = exec.Command(sciontoolBin, "internal", "exec-export", "--", "/bin/true").CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), shipper.ErrRootExportRefused.Error())
+
+	droppedCmd := func(args ...string) *exec.Cmd {
+		c := exec.Command(sciontoolBin, args...)
+		c.Dir = workDir
+		c.SysProcAttr = &syscall.SysProcAttr{
+			Credential: suppgroups.Credential(nobodyUID, nobodyGID),
+		}
+		return c
+	}
+
+	// 2. Dropped vacuum-sqlite succeeds and produces a nobody-owned valid DB.
+	dstOK := filepath.Join(workDir, "ok.db")
+	out, err = droppedCmd("internal", "vacuum-sqlite", "--src", dbPath, "--dst", dstOK).CombinedOutput()
+	require.NoError(t, err, "vacuum-sqlite failed: %s", string(out))
+	fi, err := os.Stat(dstOK)
+	require.NoError(t, err)
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	require.True(t, ok)
+	assert.Equal(t, uint32(nobodyUID), st.Uid)
+
+	// 3. Dropped vacuum-sqlite with --max-bytes 4096 hits RLIMIT_FSIZE (SIGXFSZ)
+	//    and classifies as ErrSnapshotCapExceeded; a corrupt DB with --max-bytes
+	//    must NOT be misclassified as ErrSnapshotCapExceeded.
+	dstCap := filepath.Join(workDir, "cap.db")
+	out, err = droppedCmd("internal", "vacuum-sqlite", "--src", dbPath, "--dst", dstCap, "--max-bytes", "4096").CombinedOutput()
+	require.Error(t, err)
+	assert.True(t, isSIGXFSZ(err) || strings.Contains(string(out), shipper.ErrSnapshotCapExceeded.Error()),
+		"expected SIGXFSZ or ErrSnapshotCapExceeded from vacuum-sqlite --max-bytes, got err=%v out=%s", err, string(out))
+
+	corruptPath := filepath.Join(workDir, "corrupt.db")
+	require.NoError(t, os.WriteFile(corruptPath, []byte("not-a-valid-sqlite-database"), 0o600))
+	require.NoError(t, os.Chown(corruptPath, nobodyUID, nobodyGID))
+	out, err = droppedCmd("internal", "vacuum-sqlite", "--src", corruptPath, "--dst", filepath.Join(workDir, "corrupt-out.db"), "--max-bytes", "4096").CombinedOutput()
+	require.Error(t, err)
+	assert.NotContains(t, string(out), shipper.ErrSnapshotCapExceeded.Error(),
+		"non-RLIMIT SQLite error must not be misclassified as ErrSnapshotCapExceeded")
+
+	// 4. Dropped exec-export enforces RLIMIT_FSIZE -> SIGXFSZ.
+	bigScript := filepath.Join(rootTmp, "write-big.sh")
+	require.NoError(t, os.WriteFile(bigScript, []byte("#!/bin/sh\ndd if=/dev/zero of=\"$1\" bs=1024 count=20 2>/dev/null\n"), 0o755))
+	expCapOut := filepath.Join(workDir, "exp-cap.out")
+	err = droppedCmd("internal", "exec-export", "--max-bytes", "4096", "--", bigScript, expCapOut).Run()
+	require.Error(t, err)
+	if fi, serr := os.Stat(expCapOut); serr == nil {
+		assert.LessOrEqual(t, fi.Size(), int64(4097))
+	}
+
+	// 5. Dropped exec-export passes flag-like arguments after "--" verbatim and refuses relative exe paths.
+	out, err = droppedCmd("internal", "exec-export", "--", "/bin/echo", "--help", "--max-bytes", "5").CombinedOutput()
+	require.NoError(t, err, "exec-export echo failed: %s", string(out))
+	assert.Equal(t, "--help --max-bytes 5", strings.TrimSpace(string(out)))
+
+	out, err = droppedCmd("internal", "exec-export", "--", "./relative-exe").CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "absolute executable path")
+}
+
 func TestCappedBuffer_BoundsMemory(t *testing.T) {
-	cb := &cappedBuffer{limit: maxVacuumStderrBytes}
+	cb := &cappedBuffer{limit: maxChildStderrBytes}
 	chunk := bytes.Repeat([]byte("X"), 64*1024)
 	for i := 0; i < 32; i++ { // 2 MiB total
 		n, err := cb.Write(chunk)
 		require.NoError(t, err)
 		assert.Equal(t, len(chunk), n)
 	}
-	assert.Equal(t, maxVacuumStderrBytes, len(cb.String()))
+	assert.Equal(t, maxChildStderrBytes, len(cb.String()))
 }
