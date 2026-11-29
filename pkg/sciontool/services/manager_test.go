@@ -1105,41 +1105,84 @@ func TestManager_Start_DropsInvalidNamesButStartsOthers(t *testing.T) {
 }
 
 // TestWriteLifecycle_TimestampIsUTC checks that service lifecycle log lines
-// carry the same UTC RFC 3339 timestamp as agent.log, whatever the process
-// zone.
+// carry the same UTC RFC 3339 timestamp as agent.log, even when the clock
+// returns a non-UTC zone. It injects a per-service clock instead of mutating
+// global time.Local, which races with background goroutines such as
+// procreap.StartReaper.
 func TestWriteLifecycle_TimestampIsUTC(t *testing.T) {
-	origLocal := time.Local
-	time.Local = time.FixedZone("JST", 9*60*60)
-	defer func() { time.Local = origLocal }()
+	jst := time.FixedZone("JST", 9*60*60)
+	fixedNow := time.Date(2026, 10, 2, 9, 30, 15, 123456789, jst)
 
-	path := filepath.Join(t.TempDir(), "svc.lifecycle.log")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	svc := &managedService{lifecycleFile: f}
-	svc.writeLifecycle("Service started (pid %d)", 42)
-	_ = f.Close()
+	t.Run("non-UTC clock converted to UTC", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "svc.lifecycle.log")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		svc := &managedService{
+			lifecycleFile: f,
+			now:           func() time.Time { return fixedNow },
+		}
+		svc.writeLifecycle("Service started (pid %d)", 42)
+		_ = f.Close()
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	line := strings.TrimSuffix(string(data), "\n")
-	if !strings.HasPrefix(line, "[") {
-		t.Fatalf("lifecycle line = %q, want a bracketed timestamp", line)
-	}
-	ts, rest, ok := strings.Cut(line[1:], "] ")
-	if !ok {
-		t.Fatalf("lifecycle line = %q, want \"[<timestamp>] <message>\"", line)
-	}
-	if rest != "Service started (pid 42)" {
-		t.Errorf("lifecycle message = %q, want %q", rest, "Service started (pid 42)")
-	}
-	if !strings.HasSuffix(ts, "Z") {
-		t.Errorf("lifecycle timestamp %q is not UTC (want a trailing Z)", ts)
-	}
-	if _, err := time.Parse(time.RFC3339Nano, ts); err != nil {
-		t.Errorf("lifecycle timestamp %q is not RFC 3339: %v", ts, err)
-	}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		line := strings.TrimSuffix(string(data), "\n")
+		if !strings.HasPrefix(line, "[") {
+			t.Fatalf("lifecycle line = %q, want a bracketed timestamp", line)
+		}
+		ts, rest, ok := strings.Cut(line[1:], "] ")
+		if !ok {
+			t.Fatalf("lifecycle line = %q, want \"[<timestamp>] <message>\"", line)
+		}
+		if rest != "Service started (pid 42)" {
+			t.Errorf("lifecycle message = %q, want %q", rest, "Service started (pid 42)")
+		}
+		wantTS := "2026-10-02T00:30:15.123456789Z"
+		if ts != wantTS {
+			t.Errorf("lifecycle timestamp = %q, want %q", ts, wantTS)
+		}
+	})
+
+	t.Run("default clock uses UTC RFC 3339", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "svc.lifecycle.log")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		before := time.Now()
+		svc := &managedService{lifecycleFile: f}
+		svc.writeLifecycle("Service started (pid %d)", 42)
+		after := time.Now()
+		_ = f.Close()
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		line := strings.TrimSuffix(string(data), "\n")
+		if !strings.HasPrefix(line, "[") {
+			t.Fatalf("lifecycle line = %q, want a bracketed timestamp", line)
+		}
+		ts, rest, ok := strings.Cut(line[1:], "] ")
+		if !ok {
+			t.Fatalf("lifecycle line = %q, want \"[<timestamp>] <message>\"", line)
+		}
+		if rest != "Service started (pid 42)" {
+			t.Errorf("lifecycle message = %q, want %q", rest, "Service started (pid 42)")
+		}
+		if !strings.HasSuffix(ts, "Z") {
+			t.Errorf("lifecycle timestamp %q is not UTC (want a trailing Z)", ts)
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			t.Fatalf("lifecycle timestamp %q is not RFC 3339: %v", ts, err)
+		}
+		if parsed.Before(before) || parsed.After(after) {
+			t.Errorf("lifecycle timestamp %v is outside the write window [%v, %v]", parsed, before.UTC(), after.UTC())
+		}
+	})
 }
