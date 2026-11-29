@@ -745,7 +745,9 @@ export class ScionMessagePolicyList extends LitElement {
         this.detailOpen = false;
         this.detailPolicy = null;
       }
-      this.confirmAction = null;
+      if (this.confirmAction === act) {
+        this.confirmAction = null;
+      }
       this.notifyMutated();
       await this.loadPolicies();
     } catch (err) {

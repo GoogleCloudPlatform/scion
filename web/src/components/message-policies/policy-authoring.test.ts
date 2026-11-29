@@ -813,6 +813,7 @@ describe('scion-message-policy-list confirmation dialogs (mode, enable/disable, 
     (list.shadowRoot!.querySelector('[data-confirm-submit]') as HTMLElement).click();
     await vi.waitFor(() => {
       expect(calls.some((c) => c.method === 'PATCH')).toBe(true);
+      expect(dialog.getAttribute('data-confirm-kind')).toBe('');
     });
     const modePatch = calls.find((c) => c.method === 'PATCH')!;
     expect(modePatch.body).toEqual({ mode: 'enforce', expected_revision: 4 });
@@ -828,6 +829,7 @@ describe('scion-message-policy-list confirmation dialogs (mode, enable/disable, 
     (list.shadowRoot!.querySelector('[data-confirm-submit]') as HTMLElement).click();
     await vi.waitFor(() => {
       expect(calls.filter((c) => c.method === 'PATCH').length).toBe(2);
+      expect(dialog.getAttribute('data-confirm-kind')).toBe('');
     });
     const disablePatch = calls.filter((c) => c.method === 'PATCH')[1];
     expect(disablePatch.body).toEqual({ enabled: false, expected_revision: 4 });
@@ -841,6 +843,7 @@ describe('scion-message-policy-list confirmation dialogs (mode, enable/disable, 
     (list.shadowRoot!.querySelector('[data-confirm-submit]') as HTMLElement).click();
     await vi.waitFor(() => {
       expect(calls.some((c) => c.method === 'DELETE')).toBe(true);
+      expect(dialog.getAttribute('data-confirm-kind')).toBe('');
     });
   });
 
