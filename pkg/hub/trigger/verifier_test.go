@@ -289,6 +289,12 @@ func TestVerifier_SignatureFailureReasons(t *testing.T) {
 		reqMismatch.Header.Set(HeaderSignature, SignScionV1(wrongSecret, now.Unix(), "", "", "", body))
 		_, err = v.Verify(reqMismatch, body, []string{secret})
 		assertReason(t, err, SignatureFailureReasonMismatch)
+
+		// Multi-secret reason priority: mismatch beats precheck regardless of secret order.
+		_, err = v.Verify(reqMismatch, body, []string{"", secret})
+		assertReason(t, err, SignatureFailureReasonMismatch)
+		_, err = v.Verify(reqMismatch, body, []string{secret, ""})
+		assertReason(t, err, SignatureFailureReasonMismatch)
 	})
 
 	t.Run("stripe_v1", func(t *testing.T) {
@@ -306,6 +312,12 @@ func TestVerifier_SignatureFailureReasons(t *testing.T) {
 		reqMismatch.Header.Set(HeaderStripeSignature, SignStripeV1(wrongSecret, now.Unix(), body))
 		_, err = v.Verify(reqMismatch, body, []string{secret})
 		assertReason(t, err, SignatureFailureReasonMismatch)
+
+		// Multi-secret reason priority: mismatch beats precheck regardless of secret order.
+		_, err = v.Verify(reqMismatch, body, []string{"", secret})
+		assertReason(t, err, SignatureFailureReasonMismatch)
+		_, err = v.Verify(reqMismatch, body, []string{secret, ""})
+		assertReason(t, err, SignatureFailureReasonMismatch)
 	})
 
 	t.Run("github_v1", func(t *testing.T) {
@@ -322,5 +334,9 @@ func TestVerifier_SignatureFailureReasons(t *testing.T) {
 		reqMismatch.Header.Set(HeaderGitHubSignature256, signGitHubFixture(wrongSecret, body))
 		_, err := v.Verify(reqMismatch, body, []string{secret})
 		assertReason(t, err, SignatureFailureReasonMismatch)
+
+		// Empty secret with syntactically valid signature -> precheck.
+		_, err = v.Verify(reqMismatch, body, []string{""})
+		assertReason(t, err, SignatureFailureReasonPrecheck)
 	})
 }
