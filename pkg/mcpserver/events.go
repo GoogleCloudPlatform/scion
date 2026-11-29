@@ -45,28 +45,14 @@ const (
 	// notifications/events/* notification and StreamEventsResult per SEP-3415.
 	SubscriptionIDMetaKey = "io.modelcontextprotocol/subscriptionId"
 
-	// DefaultMaxStreamsPerPrincipal bounds concurrent events/stream connections
-	// per principal per MCP server replica.
-	DefaultMaxStreamsPerPrincipal = 8
-
-	// DefaultStreamWait is the default Hub watch wait interval (and heartbeat
-	// cadence) for events/stream.
-	DefaultStreamWait = 30 * time.Second
-
-	// MaxStreamWait matches the Hub's maximum /watch wait (eventfeed.DefaultMaxWait,
-	// 55s) so notifications/events/active.heartbeatMs never advertises a cadence
-	// longer than the Hub actually honors.
-	MaxStreamWait = 55 * time.Second
-
 	defaultEventsNextPollMs = 5000
 )
 
 // SEP-3415 / MCP allocated JSON-RPC error codes.
 const (
-	codeHeaderMismatch    = -32020
-	codeNotFound          = -32023
-	codeForbidden         = -32024
-	codeResourceExhausted = -32025
+	codeHeaderMismatch = -32020
+	codeNotFound       = -32023
+	codeForbidden      = -32024
 )
 
 // EventDefinition describes one event type returned by events/list.

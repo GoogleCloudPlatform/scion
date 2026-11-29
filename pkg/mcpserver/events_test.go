@@ -335,9 +335,7 @@ func TestEvents_CapabilitiesListPollAndStreamUnit(t *testing.T) {
 		t.Helper()
 		deadline := time.Now().Add(2 * time.Second)
 		for {
-			srv.streamLimiter.mu.Lock()
-			got := srv.streamLimiter.counts["user-ev-1"]
-			srv.streamLimiter.mu.Unlock()
+			got := srv.streams.Active("user-ev-1")
 			if got == want {
 				return
 			}
@@ -789,7 +787,9 @@ func TestEventsStream_InvalidJSONRPCRequest(t *testing.T) {
 		{"wrong jsonrpc version", `{"jsonrpc":"1.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(tc.body))
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer scion_pat_inv")
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := http.DefaultClient.Do(req)
@@ -826,7 +826,13 @@ func TestEventsStream_StreamWaitClampedTo55s(t *testing.T) {
 		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
 		DisableTransportAuth: true,
 	})
-	srv, err := New(Options{Backend: backend, StreamWait: 90 * time.Second})
+	// StreamWait > MaxStreamWait (55s) is rejected by New (P2 validation).
+	if _, err := New(Options{Backend: backend, StreamWait: 90 * time.Second}); err == nil {
+		t.Fatal("expected New to reject StreamWait > 55s")
+	}
+
+	// Client heartbeatMs suggestion above StreamWait is clamped to MaxStreamWait (55000ms).
+	srv, err := New(Options{Backend: backend, StreamWait: MaxStreamWait})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -836,7 +842,7 @@ func TestEventsStream_StreamWaitClampedTo55s(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
-		`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"},"heartbeatMs":90000}}`,
 	))
 	req.Header.Set("Authorization", "Bearer scion_pat_clamp")
 	req.Header.Set("Content-Type", "application/json")
@@ -857,4 +863,262 @@ func TestEventsStream_StreamWaitClampedTo55s(t *testing.T) {
 		t.Fatalf("active.heartbeatMs = %d, want clamped %d", p.HeartbeatMs, MaxStreamWait.Milliseconds())
 	}
 	cancel()
+}
+
+func TestEventsStream_SharedStreamLimiterWithAcquireStream(t *testing.T) {
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/me" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-shared", "email": "shared@example.com"})
+			return
+		}
+		fl := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl.Flush()
+		_, _ = fmt.Fprintf(w, "id: cur-1\nevent: active\ndata: {\"cursor\":\"cur-1\",\"truncated\":false}\n\n")
+		fl.Flush()
+		<-r.Context().Done()
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend, MaxStreamsPerPrincipal: 2, StreamWait: time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Reserve 1 slot via Server.AcquireStream (as wait_for_messages does).
+	relWait, err := srv.AcquireStream("u-shared")
+	if err != nil {
+		t.Fatalf("AcquireStream: %v", err)
+	}
+	defer relWait()
+
+	// Open 1 events/stream (takes slot 2 of 2).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req1, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"}}}`,
+	))
+	req1.Header.Set("Authorization", "Bearer scion_pat_shared")
+	req1.Header.Set("Content-Type", "application/json")
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatalf("stream 1: %v", err)
+	}
+	ch1 := make(chan sseRPCMessage, 4)
+	go readSSEJSONRPCFrames(resp1.Body, ch1)
+	fr1, ok := <-ch1
+	if !ok || fr1.Method != "notifications/events/active" {
+		t.Fatalf("stream 1 expected active, got ok=%v fr=%+v", ok, fr1)
+	}
+
+	// Next events/stream must fail with -32025 because both slots are occupied.
+	req2, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":2,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"}}}`,
+	))
+	req2.Header.Set("Authorization", "Bearer scion_pat_shared")
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("stream 2: %v", err)
+	}
+	b2, _ := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if !strings.Contains(string(b2), "-32025") {
+		t.Fatalf("expected -32025 on shared cap exhaustion, got: %s", string(b2))
+	}
+
+	// Also AcquireStream (wait_for_messages) must fail with -32025 while events/stream holds slot 2.
+	if _, err := srv.AcquireStream("u-shared"); err == nil {
+		t.Fatal("expected AcquireStream to fail while cap is full")
+	}
+
+	cancel()
+	_ = resp1.Body.Close()
+}
+
+func TestEventsStream_MaxAgeMsTruncatedPreservedAcrossUpstreamClose(t *testing.T) {
+	now := time.Now().UTC()
+	oldTime := now.Add(-10 * time.Minute)
+	freshTime := now.Add(-5 * time.Second)
+	var calls atomic.Int32
+
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/me" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-resid", "email": "resid@example.com"})
+			return
+		}
+		fl := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl.Flush()
+		if calls.Add(1) == 1 {
+			// Stream #1 sends active + old event dropped by maxAgeMs, then closes before any fresh event.
+			_, _ = fmt.Fprintf(w, "id: cur-0\nevent: active\ndata: {\"cursor\":\"cur-0\",\"truncated\":false}\n\n")
+			fl.Flush()
+			oldJSON, _ := json.Marshal(map[string]any{
+				"eventId":    "msg:old-1",
+				"type":       EventNameConversationMessageCreated,
+				"occurredAt": oldTime,
+				"cursor":     "cur-old-1",
+				"data":       map[string]any{"id": "old-1", "conversationId": "conv-resid", "sender": "agent:a", "msg": "old", "createdAt": oldTime},
+			})
+			_, _ = fmt.Fprintf(w, "id: cur-old-1\nevent: message\ndata: %s\n\n", oldJSON)
+			fl.Flush()
+			return
+		}
+		// Stream #2 reconnects and sends active{truncated:false} + fresh event.
+		_, _ = fmt.Fprintf(w, "id: cur-old-1\nevent: active\ndata: {\"cursor\":\"cur-old-1\",\"truncated\":false}\n\n")
+		fl.Flush()
+		freshJSON, _ := json.Marshal(map[string]any{
+			"eventId":    "msg:fresh-1",
+			"type":       EventNameConversationMessageCreated,
+			"occurredAt": freshTime,
+			"cursor":     "cur-fresh-1",
+			"data":       map[string]any{"id": "fresh-1", "conversationId": "conv-resid", "sender": "agent:a", "msg": "fresh", "createdAt": freshTime},
+		})
+		_, _ = fmt.Fprintf(w, "id: cur-fresh-1\nevent: message\ndata: %s\n\n", freshJSON)
+		fl.Flush()
+		<-r.Context().Done()
+	})
+
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend, StreamWait: time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-resid"},"cursor":"cur-0","maxAgeMs":60000}}`,
+	))
+	req.Header.Set("Authorization", "Bearer scion_pat_resid")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	frames := make(chan sseRPCMessage, 16)
+	go readSSEJSONRPCFrames(resp.Body, frames)
+
+	var sawTruncatedActive bool
+	for {
+		select {
+		case fr := <-frames:
+			switch fr.Method {
+			case "notifications/events/active":
+				var p struct {
+					Truncated bool `json:"truncated"`
+				}
+				_ = json.Unmarshal(fr.Params, &p)
+				if p.Truncated {
+					sawTruncatedActive = true
+				}
+			case "notifications/events/event":
+				var occ EventOccurrence
+				_ = json.Unmarshal(fr.Params, &occ)
+				if occ.Data.Text != "fresh" {
+					t.Fatalf("expected fresh event, got %q", occ.Data.Text)
+				}
+				if !sawTruncatedActive {
+					t.Fatal("expected active{truncated:true} preserved across upstream close before fresh event")
+				}
+				cancel()
+				return
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for fresh event after reconnect")
+		}
+	}
+}
+
+func TestValidatePathSegment_RejectsSeparators(t *testing.T) {
+	for _, bad := range []string{"", ".", "..", "a/b", "a\\b", "/", "\\", "../secret", "conv\\1"} {
+		if err := validatePathSegment("conversation_id", bad); err == nil {
+			t.Errorf("validatePathSegment(%q) = nil, want error", bad)
+		}
+	}
+	for _, good := range []string{"conv-123", "550e8400-e29b-41d4-a716-446655440000", "proj.v1"} {
+		if err := validatePathSegment("conversation_id", good); err != nil {
+			t.Errorf("validatePathSegment(%q) = %v, want nil", good, err)
+		}
+	}
+}
+
+func TestEventsStream_ForwardsXFFThroughFrontDoor(t *testing.T) {
+	var mu sync.Mutex
+	var gotXFF string
+
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/me" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-xff", "email": "xff@example.com"})
+			return
+		}
+		mu.Lock()
+		gotXFF = r.Header.Get("X-Forwarded-For")
+		mu.Unlock()
+		fl := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl.Flush()
+		_, _ = fmt.Fprintf(w, "id: cur-1\nevent: active\ndata: {\"cursor\":\"cur-1\",\"truncated\":false}\n\n")
+		fl.Flush()
+		<-r.Context().Done()
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend, StreamWait: time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-xff"}}}`,
+	))
+	req.Header.Set("Authorization", "Bearer scion_pat_xff")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", "203.0.113.42")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	frames := make(chan sseRPCMessage, 4)
+	go readSSEJSONRPCFrames(resp.Body, frames)
+	<-frames // active
+	cancel()
+	_ = resp.Body.Close()
+
+	mu.Lock()
+	xff := gotXFF
+	mu.Unlock()
+	if xff != "203.0.113.42" {
+		t.Fatalf("Hub X-Forwarded-For = %q, want %q", xff, "203.0.113.42")
+	}
 }

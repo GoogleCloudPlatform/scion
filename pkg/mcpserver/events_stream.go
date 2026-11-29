@@ -23,7 +23,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
@@ -36,44 +35,6 @@ const (
 	streamBackoffInitial      = 250 * time.Millisecond
 	streamBackoffMax          = 10 * time.Second
 )
-
-// streamLimiter enforces max_streams_per_principal across concurrent
-// events/stream connections on this replica.
-type streamLimiter struct {
-	mu     sync.Mutex
-	max    int
-	counts map[string]int
-}
-
-func newStreamLimiter(max int) *streamLimiter {
-	if max <= 0 {
-		max = DefaultMaxStreamsPerPrincipal
-	}
-	return &streamLimiter{
-		max:    max,
-		counts: make(map[string]int),
-	}
-}
-
-func (l *streamLimiter) acquire(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.counts[key] >= l.max {
-		return false
-	}
-	l.counts[key]++
-	return true
-}
-
-func (l *streamLimiter) release(key string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if n := l.counts[key]; n <= 1 {
-		delete(l.counts, key)
-	} else {
-		l.counts[key] = n - 1
-	}
-}
 
 type rawJSONRPCRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -181,21 +142,22 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 		return
 	}
 
-	// Enforce max_streams_per_principal (§4.5).
+	// Enforce max_streams_per_principal via the shared StreamLimiter (§4.5).
 	principalKey := auth.Principal.ID
 	if principalKey == "" {
 		principalKey = auth.Credential.Hash()
 	}
-	if !s.streamLimiter.acquire(principalKey) {
+	releaseStream, err := s.AcquireStream(principalKey)
+	if err != nil {
 		s.auditEventCall(nil, auth, "events/stream", convID, "resource_exhausted", http.StatusTooManyRequests, time.Since(start))
-		writeJSONRPCErrorResponse(w, http.StatusOK, rpcReq.ID, newJSONRPCError(
-			codeResourceExhausted,
-			"maximum concurrent streams per principal reached",
-			map[string]any{"limit": "subscriptions", "max": s.streamLimiter.max},
-		))
+		var capErr *jsonrpc.Error
+		if !errors.As(err, &capErr) {
+			capErr = newJSONRPCError(CodeResourceExhausted, err.Error(), nil)
+		}
+		writeJSONRPCErrorResponse(w, http.StatusOK, rpcReq.ID, capErr)
 		return
 	}
-	defer s.streamLimiter.release(principalKey)
+	defer releaseStream()
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -623,6 +585,9 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 			stopClose()
 			if curStream != nil {
 				_ = curStream.Close()
+			}
+			if droppedByMaxAge {
+				pendingTruncated = true
 			}
 			minTime = time.Time{}
 

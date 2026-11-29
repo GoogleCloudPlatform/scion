@@ -158,12 +158,12 @@ func (b *hubBackend) clientFor(c Credential) (hubclient.Client, error) {
 	return hubclient.New(b.baseURL, opts...)
 }
 
-// validatePathSegment rejects empty and dot-segment path inputs ("", ".", "..")
-// so caller-supplied identifiers cannot steer URL path resolution to sibling
-// Hub routes (Audit L1).
+// validatePathSegment rejects empty, dot-segment ("", ".", ".."), and
+// path-separator ("/", "\") inputs so caller-supplied identifiers cannot steer
+// URL path resolution to sibling Hub routes (Audit L1, P2 audit I3).
 func validatePathSegment(field, value string) error {
-	if value == "" || value == "." || value == ".." {
-		return fmt.Errorf("invalid %s: must not be empty, '.', or '..'", field)
+	if value == "" || value == "." || value == ".." || strings.ContainsAny(value, `/\`) {
+		return fmt.Errorf("invalid %s: must not be empty, '.', '..', or contain path separators", field)
 	}
 	return nil
 }
@@ -586,6 +586,9 @@ func (b *hubBackend) Watch(ctx context.Context, c Credential, convID string, o h
 }
 
 func (b *hubBackend) WatchStream(ctx context.Context, c Credential, convID string, o hubclient.WatchOptions) (*hubclient.WatchStream, error) {
+	if err := validatePathSegment("conversation_id", convID); err != nil {
+		return nil, err
+	}
 	cl, err := b.clientFor(c)
 	if err != nil {
 		return nil, err
