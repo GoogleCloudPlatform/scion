@@ -963,11 +963,6 @@ func (s *Server) handleIssueTestIdentityToken(w http.ResponseWriter, r *http.Req
 		s.handleIssueTestAdminTokenThroughDelegation(w, r, caller, st, allowed)
 		return
 	}
-	var req IssueTestIdentityTokenRequest
-	if err := decodeTestIdentityBody(r, &req); err != nil {
-		BadRequest(w, err.Error())
-		return
-	}
 
 	id := r.PathValue("id")
 	u, err := s.store.GetUser(ctx, id)
@@ -990,6 +985,11 @@ func (s *Server) handleIssueTestIdentityToken(w http.ResponseWriter, r *http.Req
 	}
 	if err != nil {
 		writeErrorFromErr(w, err, "")
+		return
+	}
+	var req IssueTestIdentityTokenRequest
+	if err := decodeTestIdentityBody(r, &req); err != nil {
+		BadRequest(w, err.Error())
 		return
 	}
 	now := s.testIdentities.clock()

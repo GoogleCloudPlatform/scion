@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -269,44 +270,7 @@ func (s *Server) handleCreateAgentDelegation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Request shape, metadata, lifetime and subdelegation (rules 5.3, 6, 7
-	// and the E.1 metadata rules): 400s that never echo a value.
-	var req CreateAgentDelegationRequest
-	if err := readJSONStrict(r, &req); err != nil {
-		ValidationError(w, "invalid request body", nil)
-		return
-	}
-	if (req.AllowSubdelegation != nil && *req.AllowSubdelegation) || req.ParentGrantID != nil {
-		refuse(http.StatusBadRequest, errCodeSubdelegationNotSupported, "subdelegation is not supported", nil)
-		return
-	}
-	if strings.TrimSpace(req.Name) == "" {
-		ValidationError(w, "name is required", map[string]interface{}{"field": "name"})
-		return
-	}
-	if err := ValidateCredentialMetadata(req.Name, req.Purpose, req.Labels); err != nil {
-		ValidationError(w, err.Error(), nil)
-		return
-	}
-	now := time.Now().UTC()
-	expiresAt := now.Add(agentDelegationGrantDefaultLifetime)
-	if req.ExpiresAt != nil {
-		expiresAt = req.ExpiresAt.UTC()
-	}
-	if !expiresAt.After(now) || expiresAt.After(now.Add(agentDelegationGrantMaxLifetime)) {
-		ValidationError(w, "expiresAt must be in the future and at most 30 days ahead", map[string]interface{}{"field": "expiresAt"})
-		return
-	}
-	maxTTL := agentDelegationCredentialDefaultTTL
-	if req.MaxCredentialTTLSeconds != nil {
-		maxTTL = *req.MaxCredentialTTLSeconds
-	}
-	if maxTTL <= 0 || maxTTL > agentDelegationCredentialMaxTTL {
-		ValidationError(w, "maxCredentialTtlSeconds must be between 1 and 3600", map[string]interface{}{"field": "maxCredentialTtlSeconds"})
-		return
-	}
-
-	// Rule 2: agent binding.
+	// Rule 2: agent binding (authorize before reading the request body).
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil || agent == nil || !agent.DeletedAt.IsZero() {
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -352,6 +316,47 @@ func (s *Server) handleCreateAgentDelegation(w http.ResponseWriter, r *http.Requ
 	adm, err := s.authzService.ProjectTargetAdmission(ctx, issuerPC, agent.ProjectID, agentDelegationCreatePermission, agentRes, nil)
 	if err != nil || !adm.Admitted {
 		refuse(http.StatusForbidden, errCodeIssuerProjectAccess, "the issuer is not admitted to the agent's project", nil)
+		return
+	}
+
+	// Request shape, metadata, lifetime and subdelegation (rules 5.3, 6, 7
+	// and the E.1 metadata rules): 400s that never echo a value.
+	var req CreateAgentDelegationRequest
+	if err := readJSONStrict(w, r, &req); err != nil {
+		if apierr.IsMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+			return
+		}
+		ValidationError(w, "invalid request body", nil)
+		return
+	}
+	if (req.AllowSubdelegation != nil && *req.AllowSubdelegation) || req.ParentGrantID != nil {
+		refuse(http.StatusBadRequest, errCodeSubdelegationNotSupported, "subdelegation is not supported", nil)
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		ValidationError(w, "name is required", map[string]interface{}{"field": "name"})
+		return
+	}
+	if err := ValidateCredentialMetadata(req.Name, req.Purpose, req.Labels); err != nil {
+		ValidationError(w, err.Error(), nil)
+		return
+	}
+	now := time.Now().UTC()
+	expiresAt := now.Add(agentDelegationGrantDefaultLifetime)
+	if req.ExpiresAt != nil {
+		expiresAt = req.ExpiresAt.UTC()
+	}
+	if !expiresAt.After(now) || expiresAt.After(now.Add(agentDelegationGrantMaxLifetime)) {
+		ValidationError(w, "expiresAt must be in the future and at most 30 days ahead", map[string]interface{}{"field": "expiresAt"})
+		return
+	}
+	maxTTL := agentDelegationCredentialDefaultTTL
+	if req.MaxCredentialTTLSeconds != nil {
+		maxTTL = *req.MaxCredentialTTLSeconds
+	}
+	if maxTTL <= 0 || maxTTL > agentDelegationCredentialMaxTTL {
+		ValidationError(w, "maxCredentialTtlSeconds must be between 1 and 3600", map[string]interface{}{"field": "maxCredentialTtlSeconds"})
 		return
 	}
 
@@ -563,14 +568,8 @@ func (s *Server) handleExchangeAgentDelegation(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	var req ExchangeAgentDelegationRequest
-	if err := readJSONStrict(r, &req); err != nil {
-		ValidationError(w, "invalid request body", nil)
-		return
-	}
-
 	// 4. The grant, filtered by the subject: a missing grant and another
-	// agent's grant answer the same 404.
+	// agent's grant answer the same 404 (authorize before reading the body).
 	grant, err := s.store.GetAgentDelegationGrant(ctx, grantID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		InternalError(w)
@@ -635,6 +634,16 @@ func (s *Server) handleExchangeAgentDelegation(w http.ResponseWriter, r *http.Re
 	adm, err := s.authzService.ProjectTargetAdmission(ctx, issuerPC, agent.ProjectID, agentDelegationCreatePermission, agentRes, nil)
 	if err != nil || !adm.Admitted {
 		refuse(http.StatusForbidden, errCodeIssuerProjectAccess, "the grant issuer is not admitted to the agent's project")
+		return
+	}
+
+	var req ExchangeAgentDelegationRequest
+	if err := readJSONStrict(w, r, &req); err != nil {
+		if apierr.IsMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+			return
+		}
+		ValidationError(w, "invalid request body", nil)
 		return
 	}
 	// 8. Grant state.

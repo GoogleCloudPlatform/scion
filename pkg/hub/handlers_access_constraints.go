@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
@@ -95,12 +96,14 @@ func toWPCapabilities(bc *BoundaryCapabilities) *wpCapabilities {
 // ---------------------------------------------------------------------------
 
 // readJSONStrict decodes JSON from the request body into v, rejecting unknown
-// fields. Used for mutation endpoints (create, update, preview) to enforce the
-// "unknown mutation fields are rejected" contract.
-func readJSONStrict(r *http.Request, v interface{}) error {
+// fields and capping body reads at apierr.DefaultMaxJSONBodyBytes. Used for
+// mutation endpoints (create, update, preview) to enforce the "unknown
+// mutation fields are rejected" contract.
+func readJSONStrict(w http.ResponseWriter, r *http.Request, v interface{}) error {
 	if r.Body == nil {
 		return fmt.Errorf("empty request body")
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, apierr.DefaultMaxJSONBodyBytes)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
@@ -948,7 +951,11 @@ func (s *Server) createPreview(w http.ResponseWriter, r *http.Request, user User
 	}
 
 	var req previewCreateRequest
-	if err := readJSONStrict(r, &req); err != nil {
+	if err := readJSONStrict(w, r, &req); err != nil {
+		if apierr.IsMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+			return
+		}
 		BadRequest(w, "invalid request body: "+err.Error())
 		return
 	}
@@ -1049,7 +1056,11 @@ func (s *Server) createAccessConstraint(w http.ResponseWriter, r *http.Request, 
 	}
 
 	var req accessConstraintCreateRequest
-	if err := readJSONStrict(r, &req); err != nil {
+	if err := readJSONStrict(w, r, &req); err != nil {
+		if apierr.IsMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+			return
+		}
 		BadRequest(w, "invalid request body: "+err.Error())
 		return
 	}
@@ -1199,7 +1210,11 @@ func (s *Server) updateAccessConstraint(w http.ResponseWriter, r *http.Request, 
 	}
 
 	var req accessConstraintUpdateRequest
-	if err := readJSONStrict(r, &req); err != nil {
+	if err := readJSONStrict(w, r, &req); err != nil {
+		if apierr.IsMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+			return
+		}
 		BadRequest(w, "invalid request body: "+err.Error())
 		return
 	}
@@ -1358,7 +1373,7 @@ func (s *Server) deleteAccessConstraint(w http.ResponseWriter, r *http.Request, 
 	// Try reading from body first (if content-type is JSON).
 	if r.Header.Get("Content-Type") == "application/json" || r.ContentLength > 0 {
 		var req accessConstraintDeleteRequest
-		if err := readJSONStrict(r, &req); err == nil {
+		if err := readJSONStrict(w, r, &req); err == nil {
 			previewToken = req.PreviewToken
 		}
 	}

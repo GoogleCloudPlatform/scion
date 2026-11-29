@@ -862,7 +862,7 @@ func (s *Server) handleProjectGitHubPermissions(w http.ResponseWriter, r *http.R
 		// Only the known fields, each "", "read" or "write", with at least one
 		// non-empty permission. Use DELETE to reset to default permissions.
 		var perms store.GitHubTokenPermissions
-		if err := readJSONStrict(r, &perms); err != nil {
+		if err := readJSONStrict(w, r, &perms); err != nil {
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: only contents, pull_requests, issues, metadata, checks and actions are accepted", nil)
 			return
 		}

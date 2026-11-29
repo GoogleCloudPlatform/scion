@@ -210,6 +210,11 @@ func (s *Server) handleDecisionSetAnswer(w http.ResponseWriter, r *http.Request,
 	if user == nil {
 		return
 	}
+	// Steps 1 and 2: authorize on the prompt and its conversation before reading the body.
+	ds, chatKey, ok := s.loadAuthorizedDecisionPrompt(w, ctx, user, msgID)
+	if !ok {
+		return
+	}
 	var req DecisionSetAnswerRequest
 	if err := readJSON(r, &req); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
@@ -224,12 +229,6 @@ func (s *Server) handleDecisionSetAnswer(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		ValidationError(w, fmt.Sprintf("surface %q is not supported; expected %q, %q, or %q", req.Surface, store.DecisionSurfaceNative, store.DecisionSurfaceDecisionsPage, store.DecisionSurfaceInbox),
 			map[string]interface{}{"field": "surface"})
-		return
-	}
-
-	// Steps 1 and 2: the prompt, its conversation, the caller's send rights.
-	ds, chatKey, ok := s.loadAuthorizedDecisionPrompt(w, ctx, user, msgID)
-	if !ok {
 		return
 	}
 	byID := make(map[string]*store.Decision, len(ds))

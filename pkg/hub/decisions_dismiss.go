@@ -204,6 +204,21 @@ func (s *Server) handleDecisionPromptDismiss(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// Authorize on the prompt's conversation using the exact answer check (D5)
+	// before reading the request body.
+	ds, chatKey, ok := s.loadAuthorizedDecisionPrompt(w, ctx, user, msgID)
+	if !ok {
+		return
+	}
+	// Enforce UAT project boundary on DM prompts (topics are checked inside
+	// authorizeChatSend via loadAuthorizedDecisionPrompt).
+	if token != nil && strings.HasPrefix(chatKey, "dm:") {
+		if !s.newSelfScopeCheck(ctx, token, permInboxWrite).allows(ds[0].ProjectID) {
+			NotFound(w, "Decision prompt")
+			return
+		}
+	}
+
 	var rawReq DismissDecisionPromptRequest
 	if err := readOptionalDismissJSON(r, &rawReq); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
@@ -228,20 +243,6 @@ func (s *Server) handleDecisionPromptDismiss(w http.ResponseWriter, r *http.Requ
 	}
 	surface := req.Surface
 	trimmedReason := req.Reason
-
-	// Authorize on the prompt's conversation using the exact answer check (D5).
-	ds, chatKey, ok := s.loadAuthorizedDecisionPrompt(w, ctx, user, msgID)
-	if !ok {
-		return
-	}
-	// Enforce UAT project boundary on DM prompts (topics are checked inside
-	// authorizeChatSend via loadAuthorizedDecisionPrompt).
-	if token != nil && strings.HasPrefix(chatKey, "dm:") {
-		if !s.newSelfScopeCheck(ctx, token, permInboxWrite).allows(ds[0].ProjectID) {
-			NotFound(w, "Decision prompt")
-			return
-		}
-	}
 
 	if !s.allowChatSend(w, user.ID(), chatSenderHuman) {
 		return
