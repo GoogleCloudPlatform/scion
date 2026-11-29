@@ -14,7 +14,6 @@ import (
 	"errors"
 	"math"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -692,18 +691,13 @@ func resolveModelWithSource(native string) (model, source string) {
 	return telemetrycontract.UnknownModel, telemetrycontract.ModelSourceUnknown
 }
 
-// anthropicRequestID is the documented Anthropic request ID shape. Only an
-// ID of this shape is trusted as a unique source identity; any other value
-// (empty, redacted, a placeholder) is folded into the composite identity.
-var anthropicRequestID = regexp.MustCompile(`^req_[A-Za-z0-9]{16,}$`)
-
 // trustedRequestID returns the record's request_id if it passes the
 // source-specific shape check for scope, else "".
 func trustedRequestID(scopeName string, attrs []*commonpb.KeyValue) string {
 	if scopeName != claudeUsageScope {
 		return ""
 	}
-	if id := logAttrString(attrs, "request_id"); anthropicRequestID.MatchString(id) {
+	if id := logAttrString(attrs, "request_id"); telemetrycontract.IsTrustedClaudeRequestID(id) {
 		return id
 	}
 	return ""

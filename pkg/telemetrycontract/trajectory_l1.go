@@ -68,9 +68,29 @@ const (
 	// event name inputs for Claude native_request_id hashing (contract D3).
 	ClaudeRequestIDScope = "com.anthropic.claude_code.events"
 	ClaudeRequestIDEvent = "api_request"
+
+	// MaxClaudeRequestIDBytes caps the accepted byte length of a trusted
+	// Claude request ID across Track 1 and Track 2.
+	MaxClaudeRequestIDBytes = 256
 )
 
-var parserVersionPattern = regexp.MustCompile(`^[a-z0-9-]+-[0-9]+$`)
+var (
+	parserVersionPattern = regexp.MustCompile(`^[a-z0-9-]+-[0-9]+$`)
+
+	// claudeRequestIDPattern matches trusted Anthropic/Claude request IDs across
+	// first-party (req_<alnum{16+}>), Vertex AI (req_vrtx_<alnum{16+}>), and AWS
+	// Bedrock (req_bdrk_<alnum{16+}>).
+	claudeRequestIDPattern = regexp.MustCompile(`^req_(?:(?:vrtx|bdrk)_)?[A-Za-z0-9]{16,}$`)
+)
+
+// IsTrustedClaudeRequestID reports whether raw matches the trusted Claude
+// request ID shape across first-party, Vertex AI, and AWS Bedrock responses
+// and fits within MaxClaudeRequestIDBytes. Both Track 1 (sciontool telemetry)
+// and Track 2 (Claude trajectory converter) use this single gate so per-rid1
+// reconciliation stays consistent.
+func IsTrustedClaudeRequestID(raw string) bool {
+	return len(raw) <= MaxClaudeRequestIDBytes && claudeRequestIDPattern.MatchString(raw)
+}
 
 // ValidateParserVersion checks that parserVersion matches ^[a-z0-9-]+-[0-9]+$.
 func ValidateParserVersion(parserVersion string) error {

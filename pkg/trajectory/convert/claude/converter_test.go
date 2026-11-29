@@ -305,12 +305,18 @@ func TestClaudeConverter_SpeedOverridesServiceTier(t *testing.T) {
 	}
 }
 
-// TestClaudeConverter_RequestIDShapeGate verifies O1: only request IDs matching
-// Track 1's ^req_[A-Za-z0-9]{16,}$ shape populate native_request_id_raw / rid1:.
+// TestClaudeConverter_RequestIDShapeGate verifies O1: first-party (req_...),
+// Vertex (req_vrtx_...), and Bedrock (req_bdrk_...) request IDs matching the
+// shared telemetrycontract.IsTrustedClaudeRequestID shape populate
+// native_request_id_raw / rid1:, while malformed IDs do not.
 func TestClaudeConverter_RequestIDShapeGate(t *testing.T) {
 	lines := strings.Join([]string{
 		`{"type":"assistant","uuid":"u1","sessionId":"s-rid","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01VALIDREQ00000001","message":{"id":"msg_1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"valid"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
-		`{"type":"assistant","uuid":"u2","sessionId":"s-rid","version":"2.1.296","timestamp":"2026-11-28T10:00:02Z","requestId":"req_short","message":{"id":"msg_2","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"short"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"assistant","uuid":"u2","sessionId":"s-rid","version":"2.1.296","timestamp":"2026-11-28T10:00:02Z","requestId":"req_vrtx_011ChXRHzxUQJQZkQ74Mh4uk","message":{"id":"msg_2","role":"assistant","model":"claude-haiku-4-5-20251001","content":[{"type":"text","text":"vertex"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"assistant","uuid":"u3","sessionId":"s-rid","version":"2.1.296","timestamp":"2026-11-28T10:00:03Z","requestId":"req_bdrk_011ChXRHzxUQJQZkQ74Mh4uk","message":{"id":"msg_3","role":"assistant","model":"claude-haiku-4-5-20251001","content":[{"type":"text","text":"bedrock"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"assistant","uuid":"u4","sessionId":"s-rid","version":"2.1.296","timestamp":"2026-11-28T10:00:04Z","requestId":"req_short","message":{"id":"msg_4","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"short"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"assistant","uuid":"u5","sessionId":"s-rid","version":"2.1.296","timestamp":"2026-11-28T10:00:05Z","requestId":"req_vrtx_short","message":{"id":"msg_5","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"vertex short"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"assistant","uuid":"u6","sessionId":"s-rid","version":"2.1.296","timestamp":"2026-11-28T10:00:06Z","requestId":"req_other_0123456789abcdef","message":{"id":"msg_6","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"unknown provider"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
 		"",
 	}, "\n")
 	recs := runConvert(t, []convert.File{{
@@ -318,34 +324,141 @@ func TestClaudeConverter_RequestIDShapeGate(t *testing.T) {
 		Reader:             strings.NewReader(lines),
 	}}, "2.1.296")
 
-	var validRaw, shortRaw string
-	var validStepRID, shortStepRID string
-	stepIdx := 0
+	wantRawByMsg := map[string]string{
+		"msg_1": "req_01VALIDREQ00000001",
+		"msg_2": "req_vrtx_011ChXRHzxUQJQZkQ74Mh4uk",
+		"msg_3": "req_bdrk_011ChXRHzxUQJQZkQ74Mh4uk",
+		"msg_4": "",
+		"msg_5": "",
+		"msg_6": "",
+	}
+	wantStepRaw := []string{
+		"req_01VALIDREQ00000001",
+		"req_vrtx_011ChXRHzxUQJQZkQ74Mh4uk",
+		"req_bdrk_011ChXRHzxUQJQZkQ74Mh4uk",
+		"",
+		"",
+		"",
+	}
+
+	gotUsageCount := 0
+	gotStepIdx := 0
 	for _, r := range recs {
 		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
-			if strings.Contains(r.Usage.DedupeKey, "msg_1") {
-				validRaw = r.Usage.NativeRequestIDRaw
+			gotUsageCount++
+			matched := false
+			for msgID, wantRaw := range wantRawByMsg {
+				if strings.Contains(r.Usage.DedupeKey, msgID) {
+					matched = true
+					if r.Usage.NativeRequestIDRaw != wantRaw {
+						t.Fatalf("%s NativeRequestIDRaw = %q, want %q", msgID, r.Usage.NativeRequestIDRaw, wantRaw)
+					}
+				}
 			}
-			if strings.Contains(r.Usage.DedupeKey, "msg_2") {
-				shortRaw = r.Usage.NativeRequestIDRaw
+			if !matched {
+				t.Fatalf("unexpected usage record dedupe_key: %q", r.Usage.DedupeKey)
 			}
 		}
 		if r.Type == convert.RecordTypeATIFStep && r.ATIFStep != nil && r.ATIFStep.Metrics != nil {
-			stepIdx++
 			scionExtra, _ := r.ATIFStep.Metrics.Extra["scion"].(map[string]any)
-			rid, _ := scionExtra["native_request_id"].(string)
-			if stepIdx == 1 {
-				validStepRID = rid
-			} else {
-				shortStepRID = rid
+			gotRID, _ := scionExtra["native_request_id"].(string)
+			wantRID := telemetrycontract.NativeRequestIDHashForHarness("claude", wantStepRaw[gotStepIdx])
+			if gotRID != wantRID {
+				t.Fatalf("step %d native_request_id = %q, want %q", gotStepIdx+1, gotRID, wantRID)
+			}
+			gotStepIdx++
+		}
+	}
+	if gotUsageCount != len(wantRawByMsg) {
+		t.Fatalf("got %d usage records, want %d", gotUsageCount, len(wantRawByMsg))
+	}
+	if gotStepIdx != len(wantStepRaw) {
+		t.Fatalf("got %d ATIF steps with metrics, want %d", gotStepIdx, len(wantStepRaw))
+	}
+}
+
+func TestClaudeConverter_VertexFixture(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "sess-vertex.jsonl"))
+	if err != nil {
+		t.Fatalf("read sess-vertex.jsonl: %v", err)
+	}
+	recs := runConvert(t, []convert.File{{
+		NativeRelativePath: ".claude/projects/-workspace/sess-vertex.jsonl",
+		Reader:             bytes.NewReader(data),
+		EndOffset:          int64(len(data)),
+	}}, "2.1.332")
+
+	wantReqIDs := []string{
+		"req_vrtx_011VRTX00000000000000001",
+		"req_vrtx_011VRTX00000000000000002",
+	}
+	var gotUsageRaw []string
+	var gotStepRIDs []string
+	prevStep := 0
+	for _, r := range recs {
+		switch r.Type {
+		case convert.RecordTypeUsage:
+			lineBytes, err := json.Marshal(r.Usage)
+			if err != nil {
+				t.Fatalf("marshal usage_record: %v", err)
+			}
+			if _, _, err := telemetrycontract.ValidateUsageRecordLine(lineBytes, "claude"); err != nil {
+				t.Fatalf("ValidateUsageRecordLine failed: %v\nline: %s", err, lineBytes)
+			}
+			gotUsageRaw = append(gotUsageRaw, r.Usage.NativeRequestIDRaw)
+		case convert.RecordTypeATIFStep:
+			stepBytes, err := atifv18.EncodeStep(r.ATIFStep)
+			if err != nil {
+				t.Fatalf("encode atif_step: %v", err)
+			}
+			if err := atifv18.ValidateStepJSON(stepBytes); err != nil {
+				t.Fatalf("ValidateStepJSON failed: %v", err)
+			}
+			if _, err := telemetrycontract.ValidateATIFStep(stepBytes, prevStep); err != nil {
+				t.Fatalf("ValidateATIFStep failed: %v", err)
+			}
+			prevStep = r.ATIFStep.StepID
+			if r.ATIFStep.Metrics != nil {
+				if scionExtra, ok := r.ATIFStep.Metrics.Extra["scion"].(map[string]any); ok {
+					if nid, ok := scionExtra["native_request_id"].(string); ok && nid != "" {
+						gotStepRIDs = append(gotStepRIDs, nid)
+					}
+				}
 			}
 		}
 	}
-	if validRaw != "req_01VALIDREQ00000001" || !strings.HasPrefix(validStepRID, "rid1:") {
-		t.Fatalf("valid req_ ID should emit raw + rid1:, got raw=%q stepRID=%q", validRaw, validStepRID)
+	if len(gotUsageRaw) != len(wantReqIDs) {
+		t.Fatalf("got %d usage records, want %d", len(gotUsageRaw), len(wantReqIDs))
 	}
-	if shortRaw != "" || shortStepRID != "" {
-		t.Fatalf("short req_ ID must not emit raw or rid1:, got raw=%q stepRID=%q", shortRaw, shortStepRID)
+	if len(gotStepRIDs) != len(wantReqIDs) {
+		t.Fatalf("got %d ATIF step rid1 values, want %d", len(gotStepRIDs), len(wantReqIDs))
+	}
+	for i, wantRaw := range wantReqIDs {
+		if gotUsageRaw[i] != wantRaw {
+			t.Fatalf("usage[%d] NativeRequestIDRaw = %q, want %q", i, gotUsageRaw[i], wantRaw)
+		}
+		wantRID := telemetrycontract.NativeRequestIDHashForHarness("claude", wantRaw)
+		if gotStepRIDs[i] != wantRID {
+			t.Fatalf("step[%d] native_request_id = %q, want %q", i, gotStepRIDs[i], wantRID)
+		}
+	}
+
+	trajs, err := claude.BuildTrajectories(recs)
+	if err != nil {
+		t.Fatalf("BuildTrajectories: %v", err)
+	}
+	if len(trajs) != 1 {
+		t.Fatalf("got %d trajectories, want 1", len(trajs))
+	}
+	if err := atifv18.ValidateTrajectory(trajs[0]); err != nil {
+		t.Fatalf("ValidateTrajectory: %v", err)
+	}
+	pretty, err := atifv18.EncodeTrajectoryIndent(trajs[0])
+	if err != nil {
+		t.Fatalf("EncodeTrajectoryIndent: %v", err)
+	}
+	if err := atifv18.ValidateTrajectoryJSON(pretty); err != nil {
+		t.Fatalf("ValidateTrajectoryJSON: %v", err)
 	}
 }
 

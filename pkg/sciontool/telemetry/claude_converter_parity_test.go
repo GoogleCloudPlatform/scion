@@ -302,3 +302,137 @@ func TestClaudeConverter_Track1Track2Parity(t *testing.T) {
 		}
 	}
 }
+
+// TestClaudeConverter_Track1Track2Parity_VertexAndBedrock proves that Vertex
+// (req_vrtx_...) and Bedrock (req_bdrk_...) request IDs produce identical rid1:
+// identifiers and matching per-rid1 token totals in Track 1 and in the Track 2
+// Claude converter.
+func TestClaudeConverter_Track1Track2Parity_VertexAndBedrock(t *testing.T) {
+	t.Setenv("SCION_AGENT_ID", "agent-parity-vb")
+	t.Setenv("SCION_PROJECT_ID", "proj-parity-vb")
+	t.Setenv("SCION_HARNESS", "claude")
+	t.Setenv("SCION_LAUNCH_ID", "launch-parity-vb")
+	t.Setenv("SCION_BROKER_ID", "broker-parity-vb")
+	t.Setenv("SCION_MODEL", "")
+
+	baseTS := time.Date(2026, 11, 29, 15, 0, 44, 0, time.UTC)
+	const (
+		vrtxReq1 = "req_vrtx_011VRTX00000000000000001"
+		vrtxReq2 = "req_vrtx_011VRTX00000000000000002"
+		bdrkReq1 = "req_bdrk_011BDRK00000000000000001"
+	)
+
+	resourceLogs := []*logspb.ResourceLogs{
+		{
+			Resource: &resourcepb.Resource{
+				Attributes: []*commonpb.KeyValue{
+					{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "claude-code"}}},
+					{Key: "service.version", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "2.1.332"}}},
+				},
+			},
+			ScopeLogs: []*logspb.ScopeLogs{
+				{
+					Scope: &commonpb.InstrumentationScope{
+						Name:    telemetrycontract.ClaudeRequestIDScope,
+						Version: "2.1.332",
+					},
+					LogRecords: []*logspb.LogRecord{
+						makeParityClaudeAPIRequest(baseTS.Add(2*time.Second), vrtxReq1, "claude-haiku-4-5-20251001", 10, 309, 0, 18719),
+						makeParityClaudeAPIRequest(baseTS.Add(4*time.Second), vrtxReq2, "claude-haiku-4-5-20251001", 5, 87, 18719, 382),
+						makeParityClaudeAPIRequest(baseTS.Add(6*time.Second), bdrkReq1, "claude-sonnet-4-6", 20, 42, 1000, 128),
+					},
+				},
+			},
+		},
+	}
+
+	d, outbox := analyticsDeriver(t, t.TempDir(), claudeUsageRule{})
+	feed(d, resourceLogs)
+	t1Events := stagedEvents(t, outbox)
+	if len(t1Events) != 3 {
+		t.Fatalf("Track 1 emitted %d events, want 3", len(t1Events))
+	}
+
+	vertexFixturePath := filepath.Join("..", "..", "trajectory", "convert", "claude", "testdata", "sess-vertex.jsonl")
+	vertexBytes, err := os.ReadFile(vertexFixturePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", vertexFixturePath, err)
+	}
+	bedrockJSONL := strings.Join([]string{
+		`{"type":"user","uuid":"bk-u-001","sessionId":"sess-bedrock","version":"2.1.332","timestamp":"2026-11-29T15:00:49Z","message":{"role":"user","content":"Synthetic Bedrock prompt."}}`,
+		`{"type":"assistant","uuid":"bk-a-001","sessionId":"sess-bedrock","version":"2.1.332","timestamp":"2026-11-29T15:00:50Z","requestId":"` + bdrkReq1 + `","message":{"id":"msg_bdrk_011BDRK00000000000000001","role":"assistant","model":"claude-sonnet-4-6","stop_reason":"end_turn","content":[{"type":"text","text":"Synthetic Bedrock reply."}],"usage":{"input_tokens":20,"output_tokens":42,"cache_read_input_tokens":1000,"cache_creation_input_tokens":128}}}`,
+		"",
+	}, "\n")
+
+	var t2Usage []*telemetrycontract.UsageRecordInput
+	atifRIDs := map[string]bool{}
+	if err := claude.New().Convert(context.Background(), convert.Input{
+		Files: []convert.File{
+			{NativeRelativePath: ".claude/projects/-workspace/sess-vertex.jsonl", Reader: bytes.NewReader(vertexBytes)},
+			{NativeRelativePath: ".claude/projects/-workspace/sess-bedrock.jsonl", Reader: strings.NewReader(bedrockJSONL)},
+		},
+		HarnessVersion: "2.1.332",
+		RunID:          "run-parity-vb",
+	}, func(rec convert.Record) error {
+		if rec.Type == convert.RecordTypeUsage && rec.Usage != nil {
+			u := *rec.Usage
+			t2Usage = append(t2Usage, &u)
+		}
+		if rec.Type == convert.RecordTypeATIFStep && rec.ATIFStep != nil && rec.ATIFStep.Metrics != nil {
+			if scionExtra, ok := rec.ATIFStep.Metrics.Extra["scion"].(map[string]any); ok {
+				if nid, ok := scionExtra["native_request_id"].(string); ok && nid != "" {
+					atifRIDs[nid] = true
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("claude.Convert: %v", err)
+	}
+
+	type tokenTotals struct {
+		Input, Output, CacheRead, CacheWrite int64
+	}
+	t1ByRID := map[string]tokenTotals{}
+	for _, ev := range t1Events {
+		if ev.SourceIdentity != telemetrycontract.SourceIdentityRequestID || !strings.HasPrefix(ev.SourceEventID, "rid1:") {
+			t.Fatalf("Track 1 event missing rid1: identity: %+v", ev)
+		}
+		t1ByRID[ev.SourceEventID] = tokenTotals{
+			Input:      *ev.Input,
+			Output:     *ev.Output,
+			CacheRead:  *ev.CacheRead,
+			CacheWrite: *ev.CacheWrite,
+		}
+	}
+
+	t2ByRID := map[string]tokenTotals{}
+	for _, u := range t2Usage {
+		rid := telemetrycontract.NativeRequestIDHashForHarness("claude", u.NativeRequestIDRaw)
+		if !strings.HasPrefix(rid, "rid1:") {
+			t.Fatalf("Track 2 record %s missing rid1: (raw=%q)", u.DedupeKey, u.NativeRequestIDRaw)
+		}
+		t2ByRID[rid] = tokenTotals{
+			Input:      *u.Input,
+			Output:     *u.Output,
+			CacheRead:  *u.CacheRead,
+			CacheWrite: *u.CacheWrite,
+		}
+	}
+
+	if len(t1ByRID) != 3 || len(t2ByRID) != 3 {
+		t.Fatalf("rid1 count mismatch: Track 1=%d Track 2=%d, want 3", len(t1ByRID), len(t2ByRID))
+	}
+	for rid, want := range t1ByRID {
+		got, ok := t2ByRID[rid]
+		if !ok {
+			t.Fatalf("Track 1 rid1 %q missing from Track 2", rid)
+		}
+		if got != want {
+			t.Fatalf("per-rid1 parity mismatch for %q: Track 2=%+v Track 1=%+v", rid, got, want)
+		}
+		if !atifRIDs[rid] {
+			t.Fatalf("Track 1 rid1 %q missing from ATIF step metrics.extra.scion.native_request_id", rid)
+		}
+	}
+}

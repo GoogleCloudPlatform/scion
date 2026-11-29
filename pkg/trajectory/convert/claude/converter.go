@@ -48,7 +48,6 @@ import (
 	"math"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -90,12 +89,6 @@ const (
 
 	truncationMarker = "... [truncated]"
 )
-
-// anthropicRequestIDPattern matches Track 1's trusted Anthropic request ID
-// shape (pkg/sciontool/telemetry/usage_analytics.go:698). Only IDs matching
-// this shape are hashed into rid1: so Track 2 never emits a rid1: that Track 1
-// cannot produce.
-var anthropicRequestIDPattern = regexp.MustCompile(`^req_[A-Za-z0-9]{16,}$`)
 
 // TestedHarnessVersions lists the glob patterns of Claude Code versions
 // verified against this converter (contract-v2 §F). When Input.HarnessVersion
@@ -1909,7 +1902,7 @@ func resolveServiceTier(speedPrimary, speedFallback, serviceTier string) string 
 }
 
 func shapeGateRequestID(raw string) string {
-	if len(raw) <= maxIdentifierBytes && anthropicRequestIDPattern.MatchString(raw) {
+	if telemetrycontract.IsTrustedClaudeRequestID(raw) {
 		return raw
 	}
 	return ""
