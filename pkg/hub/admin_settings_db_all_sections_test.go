@@ -205,6 +205,7 @@ var layer1RoundTripSamples = map[string]string{
 	"server.github_app.private_key_path":        `"/etc/scion/gh.pem"`,
 	"server.github_app.app_slug":                `"scion-enterprise"`,
 	"server.github_app.command_mention_aliases": `["scion","scion-bot"]`,
+	"server.github_app.extra_repos_policy":      `"hub_admin"`,
 	// notifications
 	"server.notification_channels": `[{"type":"slack","params":{"channel":"#ops"}}]`,
 	// project_defaults (PUT /api/v1/admin/project-defaults)

@@ -3047,7 +3047,7 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 
 	// Project GitHub App and git identity settings
 	switch subPath {
-	case "github", "github-installation", "github-status", "github-permissions", "git-identity":
+	case "github", "github-installation", "github-status", "github-permissions", "github-extra-repos", "git-identity":
 		s.handleProjectGitHubRoutes(w, r, projectID, subPath)
 		return
 	}
