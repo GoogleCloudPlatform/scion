@@ -5,8 +5,11 @@ Non-shipped validation tooling for Conduit Criterion 19 (v2.17 / v2.22 §6.2). N
 ## Build
 
 ```bash
-go build -buildvcs=false -o /tmp/conduit-c19 ./hack/conduit-c19
+go build -buildvcs=false \
+  -ldflags "-X github.com/GoogleCloudPlatform/scion/hack/conduit-c19/c19driver.BuildCandidateSHA=$(git rev-parse HEAD)" \
+  -o /tmp/conduit-c19 ./hack/conduit-c19
 ```
+*(Note: builds with VCS stamping enabled embed `vcs.revision` automatically via `runtime/debug.ReadBuildInfo`; `-buildvcs=false` builds lack `vcs.revision` unless `-ldflags` sets `c19driver.BuildCandidateSHA`. Every L6 invocation also requires `--candidate-sha` / `C19_CANDIDATE_SHA`.)*
 
 ## Agent & Broker Provisioning
 
@@ -53,6 +56,7 @@ C19_USER_TOKEN="<user-jwt>" \
   --drained-upstream=hub-b \
   --drained-relay-id=cdt-hub-b \
   --expect-drain \
+  --candidate-sha="$(git rev-parse HEAD)" \
   --output=/tmp/c19-phase2.json
 ```
 *(Note: the Hub's Conduit drain cap is `shutdown_grace - 2s`, e.g. `13s` for `shutdown_grace=15s`. Set `--drained-upstream` to the Caddy `X-Cdt-Upstream` value and `--drained-relay-id` to `server.hub.conduit.instance_id` of the drained hub; if `--drained-relay-id` is omitted, it defaults to `--drained-upstream`.)*
@@ -82,6 +86,7 @@ C19_BROKER_SECRET_B64="<broker-hmac-secret-b64>" \
   --drained-upstream=hub-b \
   --drained-relay-id=cdt-hub-b \
   --expect-drain \
+  --candidate-sha="$(git rev-parse HEAD)" \
   --output=/tmp/c19-broker-rpc.json
 ```
 *(Note: `--broker-hub-url` pins the broker Conduit session to the surviving hub `hub-a` for L6b so the verdict does not depend on round-robin LB placement; `/logs` requests, PTY workers, control probes, and the stalled tunnel still traverse `https://lb.internal`. The report always records `broker_initial_relay`, `broker_current_relay`, `broker_relays`, and `broker_reconnects`. Broker-on-drained-hub relocation during a hub drain is covered separately under L2.)*
@@ -133,6 +138,7 @@ C19_PG_DSN="postgres://postgres@pg.internal:5432/scion?sslmode=disable" \
   --drained-relay-id=cdt-hub-b \
   --expect-drain \
   --allow-unevaluated=rotate_token_mix \
+  --candidate-sha="$(git rev-parse HEAD)" \
   --message-ids-file=/tmp/c19-deliver-msg-ids.txt \
   --output=/tmp/c19-deliver.json
 ```
@@ -142,6 +148,14 @@ C19_PG_DSN="postgres://postgres@pg.internal:5432/scion?sslmode=disable" \
 
 See [BARS.md](BARS.md) for the complete per-bar audit table (every bar across all modes, numerator/denominator, gating error counters, minimum sample and offered-load gates, waivability, and exact `PASS`/`FAIL`/`INCOMPLETE` conditions).
 
+- **Provenance & candidate SHA (`--candidate-sha` / `report.provenance`):**
+  - Every L6 mode requires `--candidate-sha` (or `C19_CANDIDATE_SHA`, 7–40 hex characters), echoed in `report.provenance.candidate_sha` and `report.workload.candidate_sha`.
+  - The driver also embeds the binary's build revision from `c19driver.BuildCandidateSHA` (`-ldflags`, `build_revision_source="ldflags"`) or `runtime/debug.ReadBuildInfo` (`vcs.revision`, `build_revision_source="vcs"`; `-buildvcs=false` builds without `-ldflags` report `build_revision_source="unavailable"`).
+  - Any missing/invalid `--candidate-sha` or mismatch between `--candidate-sha` and the binary's build revision is disclosed in `report.provenance.mismatch` / `mismatch_detail` and marks every load-dependent bar non-waivable `INCOMPLETE`.
+- **Bounded drain-window `POST /message` retry (`counts.message_post_drain_retries`):**
+  - When a `POST /api/v1/agents/{id}/message` call is refused with HTTP `503` inside the planned drain window by the **verified** `--drained-upstream` **before any PG row exists** (response body carries no `message_id`), the driver retries with bounded backoff (up to 3 retries: 100 ms, 250 ms, 500 ms) through `--hub-url` (mirroring a real client behind the LB).
+  - Retries are counted separately in `counts.message_post_drain_retries` and disclosed in `deliver_errors` and `pg_rows_delivered`, while `pg_rows_delivered` stays strict: every intended message must end as **exactly one** PG row (`delivered == found == post_attempts`).
+  - Refusals outside the drain window, from a non-drained/unverified upstream, carrying a persisted `message_id` (preventing duplicate rows), or after retry exhaustion are never excused and always `FAIL`.
 - **Frozen L6 profile enforcement & strict waiver allowlist (`workload` JSON + `profile_deviations`):**
   - Every workload and topology parameter (`profile`, `agents`, `duration_ms`, `deliver_interval_ms`, `extra_submits`, `extra_submit_delay_ms`, `large_body_count`, `large_body_pacing_ms`, `pty_count`, `baseline_samples`, `deliver_baseline_concurrency`, `control_probe_rate`, `rpc_concurrency`, `rpc_pacing_ms`, `broker_rpc_latency_ms`, `effective_max_concurrent_rpcs`, `broker_debounce_ms`, `clock_skew_ms`, `hub_shutdown_grace_ms`, `drain_after_ms`, `drain_cmd`, `drain_deadline_ms`, `drain_deadline_tolerance_ms`, `drained_upstream`, `drained_relay_id`, `broker_upstream`, `upstream_relay_map`, `stalled_tunnel`, `flowing_bulk_tcp`) is echoed in `report.workload`.
   - Any deviation from the selected mode's frozen L6 profile (`L6a`/`L6b`/`L6c` in [BARS.md](BARS.md)) is listed in `workload.profile_deviations` and marks **every load-dependent bar** non-waivable `INCOMPLETE` (never downgrading a `FAIL` to `INCOMPLETE`). In particular, `--hub-shutdown-grace` is pinned to `15s` and `--drain-deadline` must equal `hub_shutdown_grace - 2s` (`13s`).
@@ -186,6 +200,8 @@ See [BARS.md](BARS.md) for the complete per-bar audit table (every bar across al
 9. **`ptone/scion#9944`:** No documented invocation depends on the defect. With README pins (`--message-hub-url`/`--broker-hub-url` on hub-a), runs are honest before and after the fix; unpinned runs before the fix produce 504s and failed rows caught by `deliver_errors` and `pg_rows_delivered`.
 10. **In-process vs live testbed verification limits:** In-process verification uses a single test PID for RSS (`--hub-rss-comm=<test-binary>`), `DrainConduitForShutdown(15s, true)` + LB pool removal instead of real SIGINT, and an in-process RR proxy emitting `X-Cdt-Upstream`. Live Caddy must emit `X-Cdt-Upstream`; without it, L6b classification fails closed (`INCOMPLETE`).
 11. **PTY-worker load-end cancellation sibling:** Interactive PTY echo workers (`makeLivePTYWorker`) still treat a read cancelled by load-window end as clean shutdown rather than a lower-bound stall sample; `control_p99_added` and `session_stall` already account for end-of-window stalls via the open-loop control probe.
+12. **`-buildvcs=false` build provenance:** Binaries built with `-buildvcs=false` and without `-ldflags "-X .../c19driver.BuildCandidateSHA=..."` report `provenance.build_revision_source="unavailable"`; `--candidate-sha` is still required and echoed, but cannot be cross-checked against binary build info unless VCS stamping or `-ldflags` is used.
+13. **Drain-window `POST /message` retry scope:** Only pre-row HTTP `503` refusals from the verified `--drained-upstream` inside `[trigger, trigger + drain_deadline + tolerance]` are retried (up to 3 bounded retries through `--hub-url`, disclosed in `counts.message_post_drain_retries`). Transport errors or responses carrying a `message_id` are never retried so a persisted row can never be duplicated.
 
 ## Output & Exit Code
 
