@@ -2534,12 +2534,14 @@ export class ScionPageChat extends LitElement {
     }
 
     const userId = this.pageData?.user?.id || '';
-    if (detail.spaceIds.length > 0 && userId) {
-      stateManager.setScope({
+    if (userId) {
+      stateManager.setScope?.({
         type: 'chat',
         spaceIds: detail.spaceIds,
         userId,
       });
+    }
+    if (detail.spaceIds.length > 0 && userId) {
       // Start presence heartbeat
       this._presenceProjectIds = detail.spaceIds;
       this.startPresenceHeartbeat();
