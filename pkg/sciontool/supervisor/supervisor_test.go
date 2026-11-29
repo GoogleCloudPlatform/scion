@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -913,4 +914,37 @@ func TestSupervisor_Run_RequirePrivilegeDropIgnoresRootless(t *testing.T) {
 	if _, statErr := os.Stat(marker); statErr == nil {
 		t.Errorf("child ran despite RequirePrivilegeDrop")
 	}
+}
+
+func TestResolveSupervisorHomeDir_PanicsWithoutTestOverride(t *testing.T) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("resolveSupervisorHomeDir(\"scion\") did not panic without SetHomeBaseDirForTest()")
+		}
+		if !strings.Contains(fmt.Sprint(r), "SetHomeBaseDirForTest") {
+			t.Errorf("panic = %v, want message mentioning SetHomeBaseDirForTest", r)
+		}
+	}()
+	_ = resolveSupervisorHomeDir("scion")
+}
+
+func TestSetHomeBaseDirForTest_RedirectsAndRestores(t *testing.T) {
+	base := t.TempDir()
+	restore := SetHomeBaseDirForTest(base)
+	got := resolveSupervisorHomeDir("scion")
+	want := filepath.Join(base, "scion")
+	if got != want {
+		restore()
+		t.Fatalf("resolveSupervisorHomeDir(\"scion\") = %q, want %q", got, want)
+	}
+	restore()
+
+	// After restore, the guard must be active again.
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("resolveSupervisorHomeDir(\"scion\") did not panic after restore")
+		}
+	}()
+	_ = resolveSupervisorHomeDir("scion")
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
@@ -53,9 +54,17 @@ const enforcedHooksDirModeBits = 0o022
 // ownership and mode bits, and the authoritative enforcement is
 // DecideExecAsRoot at hook-execution time, which fails closed on whatever it
 // actually observes.
-func fixupEnforcedHooksDirChain() {
+func fixupEnforcedHooksDirChain(root string) {
+	cleanRoot := filepath.Clean(root)
+	if testing.Testing() && cleanRoot == "/" {
+		panic("fixupEnforcedHooksDirChain: refusing to mutate real \"/\" under go test; pass a temp root or stub startupRootfsFixup/bootstrapRootfsFixup")
+	}
 	for _, dir := range enforcedHooksDirAncestors() {
-		fixupEnforcedHooksDirEntry(dir)
+		target := dir
+		if cleanRoot != "/" {
+			target = filepath.Join(cleanRoot, dir)
+		}
+		fixupEnforcedHooksDirEntry(target)
 	}
 }
 

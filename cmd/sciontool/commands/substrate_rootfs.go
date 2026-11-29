@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -76,6 +77,9 @@ import (
 // measurable at all — and logs one additional info line, with what
 // changed, only when something actually did.
 func fixupRootfsForScion(root, home string, uid, gid int) {
+	if testing.Testing() && filepath.Clean(root) == "/" {
+		panic("fixupRootfsForScion: refusing to mutate real \"/\" under go test; pass a temp root or stub startupRootfsFixup/bootstrapRootfsFixup")
+	}
 	start := time.Now()
 
 	rootChanged := false
@@ -396,7 +400,7 @@ func fixupRootfsForScionUser(root string) {
 		return
 	}
 	fixupRootfsForScion(root, scionUser.HomeDir, uid, gid)
-	fixupEnforcedHooksDirChain()
+	fixupEnforcedHooksDirChain(root)
 }
 
 // parentDirs returns every proper ancestor directory of path, from "/"

@@ -3609,6 +3609,9 @@ func adjustScionUser(uid, gid int, hostUID, hostGID string, requirePrivilegeDrop
 			// logs.
 		}
 	} else {
+		if testing.Testing() && os.Geteuid() == 0 {
+			panic("adjustScionUser: refusing to run real groupmod/usermod as root under go test")
+		}
 		// groupmod and usermod run as root, so both are resolved through
 		// rootexec's fixed search path (never the inherited $PATH) and run
 		// with its fixed environment. A resolve failure is handled exactly
@@ -3707,6 +3710,9 @@ var errPasswdEntryNotRewritten = errors.New("no matching entry found to rewrite"
 // correct. The home directory should only contain skeleton files from useradd,
 // so this is fast even on fuse-overlayfs.
 func directSetUID(username, newUID, newGID string, requirePrivilegeDrop bool) error {
+	if testing.Testing() {
+		panic("directSetUID: refusing to edit real /etc/group, /etc/passwd, or /home under go test; call directSetUIDAt with temp paths or stub runDirectSetUID")
+	}
 	return directSetUIDAt(username, newUID, newGID, "/etc/group", "/etc/passwd", fmt.Sprintf("/home/%s", username), requirePrivilegeDrop)
 }
 

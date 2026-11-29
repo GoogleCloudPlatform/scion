@@ -51,6 +51,11 @@ func TestVerifySelfBinaryRootOwned_AcceptsRealRootOwnedBinary(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root to exercise the accept path against a genuinely root-owned running binary")
 	}
+	if exe, err := filepath.EvalSymlinks("/proc/self/exe"); err == nil {
+		if tmpDir, err := filepath.EvalSymlinks(os.TempDir()); err == nil && strings.HasPrefix(exe, tmpDir+string(os.PathSeparator)) {
+			t.Skipf("skipping: test binary %s sits under world-writable temp dir %s (covered by TestVerifySelfBinaryRootOwned_RealSubprocessAcceptsTrustedChain)", exe, tmpDir)
+		}
+	}
 	if err := verifySelfBinaryRootOwned(); err != nil {
 		t.Errorf("verifySelfBinaryRootOwned() = %v, want nil (running as root)", err)
 	}
@@ -1589,6 +1594,9 @@ func TestSubstrateServeBootstrap_ThreadsWorkingDirToInitRunner(t *testing.T) {
 	withScionUserLookup(t, func(string) (*user.User, error) {
 		return &user.User{Uid: strconv.Itoa(os.Getuid()), Gid: strconv.Itoa(os.Getgid()), HomeDir: t.TempDir()}, nil
 	})
+	origFixup := bootstrapRootfsFixup
+	t.Cleanup(func() { bootstrapRootfsFixup = origFixup })
+	bootstrapRootfsFixup = func(string) {}
 
 	// Restored by t.Cleanup regardless of what handleBootstrap's os.Setenv
 	// does to it below — see the doc comment above.
