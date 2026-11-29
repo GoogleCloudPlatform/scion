@@ -20,12 +20,15 @@
  * - Flag-off hides all registrations
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render } from 'lit';
 import {
   clearSourceExtensionsForTests,
+  getCreateRedirectUrl,
   getEventColumns,
   getEventDetail,
+  getManagedRuleLink,
+  getRegisteredSourceCards,
   getSourceKind,
 } from '../source-extensions.js';
 import {
@@ -34,7 +37,18 @@ import {
 } from '../../pages/project-github-tabs.js';
 import { resetServerFlagStateForTests, setServerFlags } from '../../../utils/feature-flags.js';
 import { registerGitHubExtensions } from './register.js';
-import type { TriggerEventDetail } from '../types.js';
+import type { TriggerDefinition, TriggerEventDetail } from '../types.js';
+import '../trigger-list.js';
+import '../../pages/project-triggers.js';
+import type { ScionTriggerList } from '../trigger-list.js';
+import type { ScionPageProjectTriggers } from '../../pages/project-triggers.js';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
 
 describe('GitHub trigger extension registration (M5.1)', () => {
   beforeEach(() => {
@@ -50,14 +64,18 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     clearProjectGitHubTabsForTests();
     resetServerFlagStateForTests();
     delete window.__SCION_FEATURES__;
+    vi.restoreAllMocks();
+    document.body.innerHTML = '';
   });
 
   it('hides all GitHub registrations when hub.github_triggers is off', () => {
     setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': false });
     expect(getSourceKind('github')).toBeUndefined();
+    expect(getRegisteredSourceCards()).toEqual([]);
     expect(getEventColumns('github')).toEqual([]);
     expect(getEventDetail('github')).toBeUndefined();
     expect(getRegisteredProjectGitHubTabs()).toEqual([]);
+    expect(getCreateRedirectUrl('github', 'proj-1', 'github.command')).toBeNull();
   });
 
   it('exposes github source kind, event columns, event detail, and Automation tab when enabled', () => {
@@ -123,5 +141,155 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(tabs.map((t) => t.id)).toEqual(['automation']);
     expect(tabs[0].order).toBe(10);
     expect(tabs[0].requiresConnection).toBe(true);
+
+    expect(getRegisteredSourceCards().map((c) => c.sourceKind)).toEqual(['github']);
+    expect(getCreateRedirectUrl('github', 'proj-1')).toBe('/projects/proj-1/github');
+    expect(getCreateRedirectUrl('github', 'proj-1', 'github.command')).toBe(
+      '/projects/proj-1/github?add=github.command'
+    );
+  });
+
+  it('enforces M5 §8 item 1a on the Triggers page: form-managed GitHub rules are read-only with link, pause/resume/delete work, CEL-only stays editable, create redirects', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+
+    const formManagedRule: TriggerDefinition = {
+      id: 'tr-gh-form',
+      projectId: 'proj-1',
+      name: 'github-review',
+      source: { kind: 'github', id: '' },
+      match: {
+        types: ['github.issue_comment.created'],
+        rules: [{ dialect: 'cel', expr: 'event.attributes.command == "review"' }],
+        form: { preset: 'github.command', version: 1, fields: { command: 'review' } },
+      },
+      actions: [{ type: 'dispatch_agent', template: 'code-reviewer' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+
+    const celOnlyRule: TriggerDefinition = {
+      ...formManagedRule,
+      id: 'tr-gh-cel',
+      name: 'github-custom-cel',
+      match: {
+        types: ['github.pull_request.opened'],
+        rules: [{ dialect: 'cel', expr: 'event.attributes.draft == "false"' }],
+      },
+    };
+
+    expect(getManagedRuleLink(formManagedRule)).toEqual({
+      href: '/projects/proj-1/github',
+      label: 'Edit on GitHub page',
+      badge: 'Managed on GitHub page',
+    });
+    expect(getManagedRuleLink(celOnlyRule)).toBeNull();
+
+    const apiCalls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        apiCalls.push({ url, method: init?.method ?? 'GET' });
+        if (url.endsWith('/pause') && init?.method === 'POST') {
+          return Promise.resolve(jsonResponse({ ...formManagedRule, status: 'paused' }));
+        }
+        if (init?.method === 'DELETE') {
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        if (url.includes('/webhook-endpoints'))
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        if (url.includes('/trigger-events'))
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        if (url.includes('/trigger-fires'))
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        if (url.includes('/agents')) return Promise.resolve(jsonResponse({ agents: [] }));
+        if (url.includes('/triggers'))
+          return Promise.resolve(
+            jsonResponse({ triggers: [formManagedRule, celOnlyRule], totalCount: 2 })
+          );
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Acme API' }));
+      })
+    );
+
+    const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    listEl.projectId = 'proj-1';
+    document.body.appendChild(listEl);
+    await new Promise((r) => setTimeout(r, 20));
+    await listEl.updateComplete;
+
+    // Form-managed GitHub rule: badge + "Edit on GitHub page" link, no Edit button; pause/resume & delete work.
+    expect(
+      listEl.shadowRoot
+        ?.querySelector('[data-managed-rule-badge="tr-gh-form"]')
+        ?.textContent?.trim()
+    ).toBe('Managed on GitHub page');
+    const editLink = listEl.shadowRoot?.querySelector(
+      '[data-managed-rule-link="tr-gh-form"]'
+    ) as HTMLAnchorElement;
+    expect(editLink.getAttribute('href')).toBe('/projects/proj-1/github');
+    expect(editLink.textContent?.trim()).toBe('Edit on GitHub page');
+    expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-gh-form"]')).toBeNull();
+
+    (listEl.shadowRoot?.querySelector('[data-toggle-trigger="tr-gh-form"]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(apiCalls.some((c) => c.method === 'POST' && c.url.endsWith('/tr-gh-form/pause'))).toBe(
+      true
+    );
+
+    (listEl.shadowRoot?.querySelector('[data-delete-trigger="tr-gh-form"]') as HTMLElement).click();
+    await listEl.updateComplete;
+    (listEl.shadowRoot?.querySelector('[data-confirm-delete-trigger]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(apiCalls.some((c) => c.method === 'DELETE' && c.url.endsWith('/tr-gh-form'))).toBe(true);
+
+    // CEL-only GitHub rule stays editable on the Triggers page.
+    expect(listEl.shadowRoot?.querySelector('[data-managed-rule-link="tr-gh-cel"]')).toBeNull();
+    const celEditBtn = listEl.shadowRoot?.querySelector(
+      '[data-edit-trigger="tr-gh-cel"]'
+    ) as HTMLElement;
+    expect(celEditBtn).toBeTruthy();
+    celEditBtn.click();
+    await listEl.updateComplete;
+    expect(listEl.shadowRoot?.querySelector('scion-trigger-where-editor')).toBeTruthy();
+
+    // Creating a GitHub rule in the dialog shows redirect notice to the GitHub page.
+    listEl.openCreateDialog('github');
+    await listEl.updateComplete;
+    const notice = listEl.shadowRoot?.querySelector('[data-create-redirect-notice]');
+    expect(notice?.textContent).toContain('GitHub automations are configured on the GitHub page.');
+    expect(
+      listEl.shadowRoot?.querySelector('[data-create-redirect-link]')?.getAttribute('href')
+    ).toBe('/projects/proj-1/github');
+
+    // Deep link ?new=1&source=github&preset=github.pr_opened redirects to /projects/proj-1/github?add=github.pr_opened.
+    const navTargets: string[] = [];
+    const onNav = (e: Event) => {
+      navTargets.push((e as CustomEvent<{ path: string }>).detail.path);
+    };
+    document.addEventListener('nav-click', onNav);
+    const origUrl = window.location.pathname + window.location.search;
+    window.history.replaceState(
+      {},
+      '',
+      '/projects/proj-1/triggers?new=1&source=github&preset=github.pr_opened'
+    );
+    try {
+      const pageEl = document.createElement(
+        'scion-page-project-triggers'
+      ) as ScionPageProjectTriggers;
+      pageEl.projectId = 'proj-1';
+      document.body.appendChild(pageEl);
+      await new Promise((r) => setTimeout(r, 20));
+      await pageEl.updateComplete;
+
+      expect(navTargets).toEqual(['/projects/proj-1/github?add=github.pr_opened']);
+    } finally {
+      document.removeEventListener('nav-click', onNav);
+      window.history.replaceState({}, '', origUrl);
+    }
   });
 });

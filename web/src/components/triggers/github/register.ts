@@ -33,6 +33,7 @@ import { githubTriggersEnabled } from '../../../utils/feature-flags.js';
 import {
   registerEventColumns,
   registerEventDetail,
+  registerSourceCard,
   registerSourceKind,
   type EventColumnDef,
 } from '../source-extensions.js';
@@ -145,7 +146,7 @@ export function getGitHubEventColumns(): EventColumnDef[] {
 }
 
 /**
- * Registers all M5.1 GitHub trigger extensions and the Project GitHub Automation tab.
+ * Registers all GitHub trigger extensions and the Project GitHub Automation tab.
  * Idempotent: safe to re-invoke in tests after clearing registries.
  */
 export function registerGitHubExtensions(): void {
@@ -154,6 +155,31 @@ export function registerGitHubExtensions(): void {
     sourceIdMode: 'none',
     defaultTypes: ['github.issue_comment.created'],
     isEnabled: () => githubTriggersEnabled(),
+    manage: (rule) => {
+      if (rule.source?.kind !== GITHUB_SOURCE_KIND || !rule.projectId) return null;
+      if (!rule.match?.form) return null;
+      return {
+        href: `/projects/${encodeURIComponent(rule.projectId)}/github`,
+        label: 'Edit on GitHub page',
+        badge: 'Managed on GitHub page',
+      };
+    },
+    createRedirect: (projectId, presetId) => {
+      if (!projectId) return null;
+      const base = `/projects/${encodeURIComponent(projectId)}/github`;
+      return presetId ? `${base}?add=${encodeURIComponent(presetId)}` : base;
+    },
+  });
+
+  registerSourceCard(GITHUB_SOURCE_KIND, {
+    isEnabled: () => githubTriggersEnabled(),
+    load: () => import('./github-source-card.js'),
+    render: (ctx) => html`
+      <scion-github-source-card
+        .projectId=${ctx.projectId}
+        .triggers=${ctx.triggers ?? []}
+      ></scion-github-source-card>
+    `,
   });
 
   registerEventColumns(GITHUB_SOURCE_KIND, {
