@@ -577,6 +577,10 @@ type SqliteWebChatStore struct {
 	// Sticky once true so hot-path reads (GetTopic, ListTopics) avoid a
 	// sqlite_master lookup per call.
 	hasConversations atomic.Bool
+	// hasConvArchivedAt caches whether conversations.archived_at exists
+	// (an isolated test or pre-migration schema may have conversations
+	// without archived_at).
+	hasConvArchivedAt atomic.Bool
 }
 
 func (s *SqliteWebChatStore) hasConversationsTable() bool {
@@ -590,10 +594,15 @@ func (s *SqliteWebChatStore) hasConversationsTable() bool {
 	return false
 }
 
-// SearchDB returns the separate read-only search handle configured via
-// WithSearchDB, or nil if searches run on the main handle.
-func (s *SqliteWebChatStore) SearchDB() *sql.DB {
-	return s.searchDB
+func (s *SqliteWebChatStore) hasConversationArchivedAt() bool {
+	if s.hasConvArchivedAt.Load() {
+		return true
+	}
+	if s.hasConversationsTable() && s.hasTableColumn("conversations", "archived_at") {
+		s.hasConvArchivedAt.Store(true)
+		return true
+	}
+	return false
 }
 
 // searchHandle returns the handle SearchChatMessages reads through.
@@ -1000,7 +1009,7 @@ func (s *SqliteWebChatStore) CreateTopic(ctx context.Context, topic WebChatTopic
 
 // GetTopic returns a topic by ID. Returns nil if not found or soft-deleted.
 func (s *SqliteWebChatStore) GetTopic(ctx context.Context, topicID string) (*WebChatTopic, error) {
-	if s.hasConversationsTable() {
+	if s.hasConversationArchivedAt() {
 		const query = `
 SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
        COALESCE(t.conversation_id, ''),
@@ -1220,7 +1229,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 }
 
 func (s *SqliteWebChatStore) listTopics(ctx context.Context, projectID string, includeDeleted bool, archived store.ArchivedFilter) ([]WebChatTopic, error) {
-	hasConv := s.hasConversationsTable()
+	hasConv := s.hasConversationArchivedAt()
 	if !hasConv {
 		if !includeDeleted && archived == store.ArchivedOnly {
 			return nil, nil
@@ -1342,7 +1351,7 @@ func (s *SqliteWebChatStore) ListTopicsByProjectsWithFilter(ctx context.Context,
 	if len(projectIDs) == 0 {
 		return nil, nil
 	}
-	hasConv := s.hasConversationsTable()
+	hasConv := s.hasConversationArchivedAt()
 	if !hasConv && archived == store.ArchivedOnly {
 		return nil, nil
 	}
@@ -1522,6 +1531,7 @@ func (s *SqliteWebChatStore) DeleteTopic(ctx context.Context, topicID string) er
 // ErrLifecycleSkipped if the topic's last activity is not strictly before it.
 func (s *SqliteWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID string, opts DeleteTopicOptions) error {
 	hasConv := s.hasConversationsTable()
+	hasArchivedAt := opts.ArchivedAware && s.hasConversationArchivedAt()
 
 	var projectID string
 	err := s.db.QueryRowContext(ctx, "SELECT project_id FROM webchat_topic WHERE id = ? AND deleted_at IS NULL", topicID).Scan(&projectID)
@@ -1574,7 +1584,7 @@ func (s *SqliteWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID
 
 	// Count other active threads in the project within the transaction.
 	var otherActive int
-	if opts.ArchivedAware && hasConv {
+	if hasArchivedAt {
 		err = tx.QueryRowContext(ctx, `
 SELECT COUNT(*)
   FROM webchat_topic t
@@ -1624,7 +1634,7 @@ SELECT COUNT(*)
 // enforces the last-active-thread rule and preserves an existing archived_at
 // timestamp idempotently.
 func (s *SqliteWebChatStore) ArchiveTopicGuarded(ctx context.Context, topicID string, at *time.Time, inactiveBefore *time.Time) error {
-	if !s.hasConversationsTable() {
+	if !s.hasConversationArchivedAt() {
 		return ErrConversationNotLinked
 	}
 

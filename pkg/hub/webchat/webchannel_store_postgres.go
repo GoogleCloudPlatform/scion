@@ -49,6 +49,10 @@ type PgWebChatStore struct {
 	// Sticky once true so hot-path reads (GetTopic, ListTopics) avoid a
 	// pg_catalog query per call.
 	hasConversations atomic.Bool
+	// hasConvArchivedAt caches whether conversations.archived_at exists
+	// (an isolated test or pre-migration schema may have conversations
+	// without archived_at).
+	hasConvArchivedAt atomic.Bool
 }
 
 func (s *PgWebChatStore) hasConversationsTable(ctx context.Context) (bool, error) {
@@ -61,6 +65,20 @@ func (s *PgWebChatStore) hasConversationsTable(ctx context.Context) (bool, error
 	}
 	if exists {
 		s.hasConversations.Store(true)
+	}
+	return exists, nil
+}
+
+func (s *PgWebChatStore) hasConversationArchivedAt(ctx context.Context) (bool, error) {
+	if s.hasConvArchivedAt.Load() {
+		return true, nil
+	}
+	exists, err := s.columnExists(ctx, "conversations", "archived_at")
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		s.hasConvArchivedAt.Store(true)
 	}
 	return exists, nil
 }
@@ -521,7 +539,7 @@ func (s *PgWebChatStore) CreateTopic(ctx context.Context, topic WebChatTopic) er
 
 // GetTopic returns a topic by ID. Returns nil if not found or soft-deleted.
 func (s *PgWebChatStore) GetTopic(ctx context.Context, topicID string) (*WebChatTopic, error) {
-	hasConv, err := s.hasConversationsTable(ctx)
+	hasConv, err := s.hasConversationArchivedAt(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -698,7 +716,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 }
 
 func (s *PgWebChatStore) listTopics(ctx context.Context, projectID string, includeDeleted bool, archived store.ArchivedFilter) ([]WebChatTopic, error) {
-	hasConv, err := s.hasConversationsTable(ctx)
+	hasConv, err := s.hasConversationArchivedAt(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -815,7 +833,7 @@ func (s *PgWebChatStore) ListTopicsByProjectsWithFilter(ctx context.Context, pro
 	if len(projectIDs) == 0 {
 		return nil, nil
 	}
-	hasConv, err := s.hasConversationsTable(ctx)
+	hasConv, err := s.hasConversationArchivedAt(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1049,6 +1067,13 @@ func (s *PgWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID str
 	if err != nil {
 		return err
 	}
+	var hasArchivedAt bool
+	if opts.ArchivedAware && hasConv {
+		hasArchivedAt, err = s.hasConversationArchivedAt(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	var conversationsTable string
 	if hasConv {
 		conversationsTable, err = s.table(ctx, "conversations")
@@ -1117,7 +1142,7 @@ func (s *PgWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID str
 	}
 
 	var otherActive int
-	if opts.ArchivedAware && hasConv {
+	if hasArchivedAt {
 		err = tx.QueryRowContext(ctx, `
 SELECT COUNT(*)
   FROM webchat_topic t
@@ -1166,7 +1191,7 @@ SELECT COUNT(*)
 // the topic's linked conversation inside a transaction holding the project
 // topic FOR UPDATE lock.
 func (s *PgWebChatStore) ArchiveTopicGuarded(ctx context.Context, topicID string, at *time.Time, inactiveBefore *time.Time) error {
-	hasConv, err := s.hasConversationsTable(ctx)
+	hasConv, err := s.hasConversationArchivedAt(ctx)
 	if err != nil {
 		return err
 	}

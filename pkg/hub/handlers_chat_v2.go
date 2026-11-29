@@ -4940,38 +4940,10 @@ func (s *Server) handleSpaceEmoji(w http.ResponseWriter, r *http.Request, projec
 // of them and let a mention row mask mark-unread's effect.
 var nativeDMMessageScope = store.LatestMessageOptions{Channel: "web", ExcludeType: messages.TypeMention}
 
-// nativeDMLastMessages returns the last visible message of each DM for the
-// DM list — for every key, the message conversationRecentMessages(key,
-// isDM, limit 1) would return — with a constant number of store queries:
-// one conversation lookup plus one latest-message lookup. The result maps
-// a conversation key to its last visible message; keys with no visible
-// message are absent.
-//
-// A failed batched read is logged and degrades rather than failing the
-// list: every DM it covered is listed without last-message enrichment.
-// Callers that must not report a degraded answer use
-// nativeDMLastMessagesStrict.
-func (s *Server) nativeDMLastMessages(ctx context.Context, keys []string) map[string]*store.Message {
-	result, err := s.nativeDMLastMessagesStrict(ctx, keys)
-	if err != nil {
-		slog.Warn("chat dms: batched last-message read failed",
-			"dms", len(keys), "error", err)
-		return make(map[string]*store.Message)
-	}
-	return result
-}
-
-// nativeDMLastMessagesStrict is nativeDMLastMessages without the
-// degradation: a failed batched read is returned as an error.
-func (s *Server) nativeDMLastMessagesStrict(ctx context.Context, keys []string) (map[string]*store.Message, error) {
-	result := make(map[string]*store.Message, len(keys))
-	if len(keys) == 0 {
-		return result, nil
-	}
-
-	// Resolve each key to its DM conversation, then read by conversation ID.
-	// A key that does not resolve (malformed, or a never-used DM) has no last
-	// message.
+// resolveDMConversations normalizes a slice of DM conversation keys to their
+// canonical native external refs and batch-loads the corresponding
+// conversations in a single store query. Invalid keys are logged and skipped.
+func (s *Server) resolveDMConversations(ctx context.Context, keys []string) (map[string]string, map[string]*store.Conversation, error) {
 	refByKey := make(map[string]string, len(keys))
 	refs := make([]string, 0, len(keys))
 	for _, key := range keys {
@@ -4989,15 +4961,30 @@ func (s *Server) nativeDMLastMessagesStrict(ctx context.Context, keys []string) 
 		refs = append(refs, ref)
 	}
 	if len(refs) == 0 {
-		return result, nil
+		return refByKey, nil, nil
 	}
 	convs, err := s.store.GetConversationsByExternalRefs(ctx, "native", refs)
 	if err != nil {
-		return nil, fmt.Errorf("DM conversations: %w", err)
+		return nil, nil, fmt.Errorf("DM conversations: %w", err)
 	}
-	convIDs := make([]string, 0, len(convs))
-	for _, conv := range convs {
-		if conv != nil {
+	return refByKey, convs, nil
+}
+
+// nativeDMLastMessagesFromConversations fetches the latest visible message for
+// each key using a pre-resolved map from resolveDMConversations, avoiding a
+// second GetConversationsByExternalRefs call.
+func (s *Server) nativeDMLastMessagesFromConversations(ctx context.Context, keys []string, refByKey map[string]string, convs map[string]*store.Conversation) (map[string]*store.Message, error) {
+	result := make(map[string]*store.Message, len(keys))
+	if len(keys) == 0 || len(convs) == 0 {
+		return result, nil
+	}
+	convIDs := make([]string, 0, len(keys))
+	for _, key := range keys {
+		ref, ok := refByKey[key]
+		if !ok {
+			continue
+		}
+		if conv := convs[ref]; conv != nil {
 			convIDs = append(convIDs, conv.ID)
 		}
 	}
@@ -5008,7 +4995,11 @@ func (s *Server) nativeDMLastMessagesStrict(ctx context.Context, keys []string) 
 	if err != nil {
 		return nil, fmt.Errorf("latest DM conversation messages: %w", err)
 	}
-	for key, ref := range refByKey {
+	for _, key := range keys {
+		ref, ok := refByKey[key]
+		if !ok {
+			continue
+		}
 		conv := convs[ref]
 		if conv == nil {
 			continue
@@ -5072,22 +5063,24 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 		dms = visible
 	}
 
-	// Batch-load linked native conversations (one query) to obtain
-	// conversationId and archivedAt for filtering and response enrichment.
+	// Batch-load linked native conversations (one query, shared with last-message
+	// resolution below) to obtain conversationId and archivedAt for filtering and
+	// response enrichment.
 	allKeys := make([]string, 0, len(dms))
 	for _, dm := range dms {
 		allKeys = append(allKeys, dm.ConversationKey)
 	}
+	var refByKey map[string]string
 	var convsByRef map[string]*store.Conversation
 	if len(allKeys) > 0 {
-		convsByRef, err = s.store.GetConversationsByExternalRefs(ctx, "native", allKeys)
+		refByKey, convsByRef, err = s.resolveDMConversations(ctx, allKeys)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to load DM conversations", nil)
 			return
 		}
 		filteredDMs := dms[:0]
 		for _, dm := range dms {
-			conv := convsByRef[dm.ConversationKey]
+			conv := convsByRef[refByKey[dm.ConversationKey]]
 			isArchived := conv != nil && conv.ArchivedAt != nil
 			switch archivedFilter {
 			case store.ArchivedOnly:
@@ -5108,7 +5101,7 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 
 	// Every per-DM lookup below is batched across the whole list, so the
 	// request costs a constant number of store queries however many DMs the
-	// caller has: one each for last messages (two in envelope mode), user
+	// caller has: one each for conversations (above), latest messages, user
 	// peers, agent peers, and read states.
 	keys := make([]string, 0, len(dms))
 	var userPeerIDs, agentPeerIDs []string
@@ -5122,7 +5115,12 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	lastMessages := s.nativeDMLastMessages(ctx, keys)
+	lastMessages, err := s.nativeDMLastMessagesFromConversations(ctx, keys, refByKey, convsByRef)
+	if err != nil {
+		slog.Warn("chat dms: batched last-message read failed",
+			"dms", len(keys), "error", err)
+		lastMessages = make(map[string]*store.Message)
+	}
 
 	// Peer enrichment is best effort, as it was per DM: a failed lookup
 	// leaves the peer fields empty rather than failing the list.
@@ -5168,7 +5166,7 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 			PeerKind:        dm.PeerKind,
 			LastActivityAt:  dm.LastActivityAt,
 		}
-		if conv := convsByRef[dm.ConversationKey]; conv != nil {
+		if conv := convsByRef[refByKey[dm.ConversationKey]]; conv != nil {
 			entry.ConversationID = conv.ID
 			entry.ArchivedAt = conv.ArchivedAt
 		}

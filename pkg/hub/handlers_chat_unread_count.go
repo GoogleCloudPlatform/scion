@@ -186,16 +186,20 @@ func (s *Server) chatUnreadDetail(ctx context.Context, identity Identity, userID
 		visibleDMs = append(visibleDMs, dm)
 		dmKeys = append(dmKeys, dm.ConversationKey)
 	}
-	// Exclude archived DMs from unread badges and Unread DMs (design §3.1).
+	// Resolve DM conversations once to both exclude archived DMs (design §3.1)
+	// and fetch latest visible messages without a second external-ref lookup.
+	var refByKey map[string]string
+	var convsByRef map[string]*store.Conversation
 	if len(dmKeys) > 0 {
-		convsByRef, convErr := s.store.GetConversationsByExternalRefs(ctx, "native", dmKeys)
+		var convErr error
+		refByKey, convsByRef, convErr = s.resolveDMConversations(ctx, dmKeys)
 		if convErr != nil {
-			return detail, fmt.Errorf("DM conversations: %w", convErr)
+			return detail, convErr
 		}
 		activeDMs := visibleDMs[:0]
 		activeKeys := dmKeys[:0]
 		for _, dm := range visibleDMs {
-			if c := convsByRef[dm.ConversationKey]; c != nil && c.ArchivedAt != nil {
+			if c := convsByRef[refByKey[dm.ConversationKey]]; c != nil && c.ArchivedAt != nil {
 				continue
 			}
 			activeDMs = append(activeDMs, dm)
@@ -208,7 +212,7 @@ func (s *Server) chatUnreadDetail(ctx context.Context, identity Identity, userID
 	// webchat_dm watermark; use the same source so the badge and the list
 	// agree. Unlike the list, a failed read fails the count, as the thread
 	// path does, rather than reporting every DM as read.
-	dmLast, err := s.nativeDMLastMessagesStrict(ctx, dmKeys)
+	dmLast, err := s.nativeDMLastMessagesFromConversations(ctx, dmKeys, refByKey, convsByRef)
 	if err != nil {
 		return detail, fmt.Errorf("DM last messages: %w", err)
 	}
