@@ -781,6 +781,20 @@ func TestSeedHarnessConfigFromDir_PiSkipsBuildLockfiles(t *testing.T) {
 	}
 }
 
+func TestSeedHarnessConfigFromDir_HermesSkipsBuildCheckScript(t *testing.T) {
+	targetDir := filepath.Join(t.TempDir(), "hermes")
+	if err := SeedHarnessConfigFromDir(targetDir, harnesses.FS, "hermes", false); err != nil {
+		t.Fatalf("SeedHarnessConfigFromDir(hermes) failed: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(targetDir, "check_cli_flags.py")); err == nil {
+		t.Errorf("expected build-only check_cli_flags.py to be skipped during seeding")
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "provision.py")); err != nil {
+		t.Errorf("expected hermes provision.py to be seeded, got: %v", err)
+	}
+}
+
 func TestSeedHarnessConfigFromDir_SkipsPatternMatchedFiles(t *testing.T) {
 	t.Run("synthetic patterns", func(t *testing.T) {
 		sourceFS := fstest.MapFS{

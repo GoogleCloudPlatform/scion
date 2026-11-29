@@ -53,7 +53,10 @@ model_aliases:
   extra-large: anthropic/claude-opus-4
 
 command:
-  base: ["hermes", "chat", "--yolo", "-c", "scion-session", "--create-if-missing"]
+  # hermes-agent 0.19.0 (latest PyPI release) does not support
+  # --create-if-missing; use base chat + resume_flag "-c" instead.
+  base: ["hermes", "chat", "--yolo"]
+  resume_flag: "-c"
   task_position: after_base_args
 
 capabilities:

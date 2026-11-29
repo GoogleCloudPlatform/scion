@@ -661,5 +661,89 @@ class ScionServicesYamlTest(unittest.TestCase):
             self.assertIn("timeout:", content)
 
 
+class CliFlagSmokeCheckTest(unittest.TestCase):
+    """Tests for check_cli_flags.py and hermes CLI flag/version pinning."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        script_path = os.path.join(os.path.dirname(__file__), "check_cli_flags.py")
+        spec = importlib.util.spec_from_file_location("hermes_check_cli_flags", script_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        cls.check_cli_flags = mod
+
+    # Realistic excerpt of `hermes chat --help` from hermes-agent 0.19.0.
+    _HERMES_0_19_0_CHAT_HELP = """\
+usage: hermes chat [-h] [-q QUERY] [-c [SESSION_NAME]] [--yolo]
+
+options:
+  -h, --help            show this help message and exit
+  -c, --continue [SESSION_NAME]
+                        Resume a session by name, or the most recent if no name given
+  --yolo                Bypass all dangerous command approval prompts
+"""
+
+    def test_config_yaml_uses_0_19_0_supported_flags(self) -> None:
+        config_path = os.path.join(os.path.dirname(__file__), "config.yaml")
+        cmd_cfg = self.check_cli_flags.load_command_config(config_path)
+        prefix, flags = self.check_cli_flags.extract_prefix_and_flags(cmd_cfg)
+
+        self.assertEqual(prefix, ["hermes", "chat"])
+        self.assertIn("--yolo", flags)
+        self.assertIn("-c", flags)
+        self.assertNotIn("--create-if-missing", flags)
+        self.assertEqual(
+            self.check_cli_flags.check_help_output(self._HERMES_0_19_0_CHAT_HELP, flags),
+            [],
+        )
+
+    def test_smoke_check_catches_unrecognized_flag_drift(self) -> None:
+        drifted_cfg = {
+            "base": ["hermes", "chat", "--yolo", "-c", "scion-session", "--create-if-missing"],
+        }
+        prefix, flags = self.check_cli_flags.extract_prefix_and_flags(drifted_cfg)
+        self.assertEqual(prefix, ["hermes", "chat"])
+        missing = self.check_cli_flags.check_help_output(self._HERMES_0_19_0_CHAT_HELP, flags)
+        self.assertEqual(missing, ["--create-if-missing"])
+
+    def test_verify_config_runs_help_and_passes(self) -> None:
+        import subprocess
+
+        config_path = os.path.join(os.path.dirname(__file__), "config.yaml")
+        calls: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], **_kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=self._HERMES_0_19_0_CHAT_HELP, stderr=""
+            )
+
+        self.check_cli_flags.verify_config(config_path, runner=fake_runner)
+        self.assertEqual(calls, [["hermes", "chat", "--help"]])
+
+    def test_verify_config_fails_on_nonzero_help_exit(self) -> None:
+        import subprocess
+
+        config_path = os.path.join(os.path.dirname(__file__), "config.yaml")
+
+        def failing_runner(cmd: list[str], **_kwargs):
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="broken cli")
+
+        with self.assertRaisesRegex(RuntimeError, "exited with status 2"):
+            self.check_cli_flags.verify_config(config_path, runner=failing_runner)
+
+    def test_dockerfile_pins_hermes_version_and_runs_smoke_check(self) -> None:
+        dockerfile_path = os.path.join(os.path.dirname(__file__), "Dockerfile")
+        with open(dockerfile_path, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        import re
+
+        m = re.search(r"^ARG HERMES_VERSION=(\S+)$", content, flags=re.MULTILINE)
+        self.assertIsNotNone(m, "Dockerfile must pin ARG HERMES_VERSION=<version>")
+        self.assertIn("check_cli_flags.py", content)
+
+
 if __name__ == "__main__":
     unittest.main()
