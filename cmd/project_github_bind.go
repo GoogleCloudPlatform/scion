@@ -65,7 +65,7 @@ func runProjectGitHubBind(
 			return wrapHubError(err)
 		}
 		if !info.Remote.OnAppHost || info.Remote.Owner == "" {
-			return fmt.Errorf("project git remote is not a repository on the configured GitHub host (%s)", info.App.WebHost)
+			return fmt.Errorf("project git remote is not a repository on the configured GitHub host (%s)", singleLine(info.App.WebHost))
 		}
 
 		installations, err := githubApp.ListInstallations(ctx, &hubclient.ListGitHubInstallationsOptions{
@@ -82,7 +82,7 @@ func runProjectGitHubBind(
 		if len(candidates) > 1 {
 			var lines []string
 			for _, c := range candidates {
-				lines = append(lines, fmt.Sprintf("  - %d (%s, %s)", c.InstallationID, stripControlChars(c.AccountLogin), stripControlChars(c.AccountType)))
+				lines = append(lines, fmt.Sprintf("  - %d (%s, %s)", c.InstallationID, singleLine(c.AccountLogin), singleLine(c.AccountType)))
 			}
 			return fmt.Errorf("multiple active GitHub App installations match owner %q; pass --installation <id> to choose one:\n%s", info.Remote.Owner, strings.Join(lines, "\n"))
 		}
@@ -99,10 +99,12 @@ func runProjectGitHubBind(
 		return outputJSON(resp)
 	}
 
-	if accountLogin != "" {
-		_, _ = fmt.Fprintf(out, "Bound GitHub App installation %s (#%d) to project %s.\n", stripControlChars(accountLogin), resp.InstallationID, resp.ProjectID)
+	cleanLogin := singleLine(accountLogin)
+	cleanProjectID := singleLine(resp.ProjectID)
+	if cleanLogin != "" {
+		_, _ = fmt.Fprintf(out, "Bound GitHub App installation %s (#%d) to project %s.\n", cleanLogin, resp.InstallationID, cleanProjectID)
 	} else {
-		_, _ = fmt.Fprintf(out, "Bound GitHub App installation #%d to project %s.\n", resp.InstallationID, resp.ProjectID)
+		_, _ = fmt.Fprintf(out, "Bound GitHub App installation #%d to project %s.\n", resp.InstallationID, cleanProjectID)
 	}
 	return nil
 }

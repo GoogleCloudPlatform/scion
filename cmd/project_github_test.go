@@ -17,6 +17,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 
@@ -571,6 +573,282 @@ func TestProjectGitHubPermissions_StripsControlChars(t *testing.T) {
 		assert.NotContains(t, out, "\x7f")
 		assert.Contains(t, out, "Reset GitHub token permissions to defaults for project proj[31m-1.")
 		assert.Contains(t, out, "Token Permissions (mode: custom[31m)")
+	})
+}
+
+func TestProjectGitHub_SanitizesSingleLineAndBidi(t *testing.T) {
+	prevFmt := outputFormat
+	outputFormat = ""
+	t.Cleanup(func() { outputFormat = prevFmt })
+
+	assertNoUnsafeChars := func(t *testing.T, out string) {
+		t.Helper()
+		for _, bad := range []string{"\x1b", "\x07", "\x7f", "\r", "\t", "\u202a", "\u202e", "\u202c", "\u2066", "\u2069", "\u200e", "\u200f", "\u200b", "\ufeff", "\u2028", "\u2029"} {
+			assert.NotContains(t, out, bad, "output must not contain %q", bad)
+		}
+	}
+
+	t.Run("status sanitizes all fields including WebHost, BoundAt, BoundBy, custom basis, and preserves non-ASCII", func(t *testing.T) {
+		instID := int64(4412)
+		adminBasis := "admin_binding"
+		projects := &fakeProjectGitHubProjects{
+			info: &hubclient.ProjectGitHub{
+				ProjectID: "proj-1",
+				App: hubclient.ProjectGitHubApp{
+					Configured: true,
+					Slug:       "scion\n\r\t\u202ebot\u202c-café",
+					WebHost:    "github.com\nFake: line\r\t\u2066host\u2069",
+				},
+				Remote: hubclient.ProjectGitHubRemote{
+					Owner:     "acme\n\r\t\u200eorg",
+					Repo:      "api\n\r\t\u200f日本語",
+					OnAppHost: true,
+				},
+				Association: hubclient.ProjectGitHubAssociation{
+					InstallationID: &instID,
+					AccountLogin:   "acme\n\r\t\u202elogin",
+					Basis:          &adminBasis,
+					WriteAllowed:   true,
+					BoundBy:        "user\n\r\t\u2066id",
+					BoundByName:    "Dana\n\r\t\u202eAdmin café",
+					BoundAt:        "2026-11-20T12:00:00Z\nForged: line\r\t\u202e",
+					Authorized:     true,
+					Verified:       true,
+				},
+				Status: &hubclient.GitHubAppProjectStatus{
+					State:        "error\n\r\t\u202estate",
+					ErrorMessage: "bad\n\r\t\u2066token\u2069 日本語",
+				},
+				Permissions: hubclient.ProjectGitHubPermissions{
+					Mode:          "custom\nForged\r\t\u202e",
+					AppGrantKnown: true,
+					Requested:     map[string]string{"contents": "write\nForged\tcol\r\u202e"},
+					AppGranted:    map[string]string{"contents": "read\n\r\t\u2066"},
+					Effective:     map[string]string{"contents": "read\n\r\t\u200f"},
+					CapReasons:    map[string]string{"contents": "app_grant"},
+				},
+			},
+		}
+
+		var buf bytes.Buffer
+		require.NoError(t, runProjectGitHubStatus(context.Background(), projects, "proj-1", &buf))
+		out := buf.String()
+		assertNoUnsafeChars(t, out)
+		assert.NotContains(t, out, "\nFake: line")
+		assert.NotContains(t, out, "\nForged: line")
+		assert.NotContains(t, out, "\nForged")
+		assert.Contains(t, out, "Repository:    acme  org/api  日本語 (github.com Fake: line host)")
+		assert.Contains(t, out, "GitHub App:    @scion  bot-café (configured)")
+		assert.Contains(t, out, "Installation:  acme  login (#4412)")
+		assert.Contains(t, out, "Authorized by: admin_binding (Dana  Admin café, 2026-11-20T12:00:00Z Forged: line )")
+		assert.Contains(t, out, "Status:        error  state (bad  token 日本語)")
+		assert.Contains(t, out, "Token Permissions (mode: custom Forged )")
+
+		// Fallback to BoundBy when BoundByName is empty, and custom basis + unauthorized reason.
+		projects.info.Association.BoundByName = ""
+		buf.Reset()
+		require.NoError(t, runProjectGitHubStatus(context.Background(), projects, "proj-1", &buf))
+		assertNoUnsafeChars(t, buf.String())
+		assert.Contains(t, buf.String(), "Authorized by: admin_binding (user  id, 2026-11-20T12:00:00Z Forged: line )")
+
+		customBasis := "custom\nForged\r\t\u202ebasis"
+		projects.info.Association.Basis = &customBasis
+		buf.Reset()
+		require.NoError(t, runProjectGitHubStatus(context.Background(), projects, "proj-1", &buf))
+		assertNoUnsafeChars(t, buf.String())
+		assert.NotContains(t, buf.String(), "\nForged")
+		assert.Contains(t, buf.String(), "Authorized by: custom Forged basis")
+
+		projects.info.Association.Authorized = false
+		projects.info.Association.Verified = true
+		projects.info.Association.Reason = "denied\nForged\r\t\u202e café"
+		buf.Reset()
+		require.NoError(t, runProjectGitHubStatus(context.Background(), projects, "proj-1", &buf))
+		assertNoUnsafeChars(t, buf.String())
+		assert.NotContains(t, buf.String(), "\nForged")
+		assert.Contains(t, buf.String(), "Authorized:    no (denied Forged  café)")
+	})
+
+	t.Run("bind sanitizes project ID, account login, candidates, and web host error", func(t *testing.T) {
+		rawProjID := "proj\nForged\r\t\u202e-café"
+		rawLogin := "acme\n\r\t\u2066org"
+		projects := &fakeProjectGitHubProjects{
+			info: &hubclient.ProjectGitHub{
+				ProjectID: rawProjID,
+				App:       hubclient.ProjectGitHubApp{Configured: true, WebHost: "github.com"},
+				Remote:    hubclient.ProjectGitHubRemote{Owner: rawLogin, Repo: "api", OnAppHost: true},
+			},
+			bindResp: &hubclient.BindGitHubInstallationResponse{
+				ProjectID:      rawProjID,
+				InstallationID: 4412,
+				Status:         "associated",
+			},
+		}
+		ghApp := &fakeProjectGitHubApp{
+			installations: []hubclient.GitHubInstallation{
+				{InstallationID: 4412, AccountLogin: rawLogin, AccountType: "Organization", Status: "active"},
+			},
+		}
+
+		// Auto-select branch.
+		var buf bytes.Buffer
+		require.NoError(t, runProjectGitHubBind(context.Background(), projects, ghApp, rawProjID, 0, &buf))
+		out := buf.String()
+		assertNoUnsafeChars(t, out)
+		assert.Equal(t, 1, strings.Count(out, "\n"), "output must be a single line: %q", out)
+		assert.Contains(t, out, "Bound GitHub App installation acme  org (#4412) to project proj Forged -café.")
+
+		// Explicit --installation branch.
+		projects.bindResp.InstallationID = 9999
+		buf.Reset()
+		require.NoError(t, runProjectGitHubBind(context.Background(), projects, ghApp, rawProjID, 9999, &buf))
+		out = buf.String()
+		assertNoUnsafeChars(t, out)
+		assert.Equal(t, 1, strings.Count(out, "\n"), "output must be a single line: %q", out)
+		assert.Contains(t, out, "Bound GitHub App installation #9999 to project proj Forged -café.")
+
+		// Multiple candidates error.
+		ghApp.installations = []hubclient.GitHubInstallation{
+			{InstallationID: 4412, AccountLogin: rawLogin, AccountType: "Org\nForged\r\t\u202e", Status: "active"},
+			{InstallationID: 5512, AccountLogin: rawLogin, AccountType: "User\n\r\t\u2066日本語", Status: "active"},
+		}
+		buf.Reset()
+		err := runProjectGitHubBind(context.Background(), projects, ghApp, rawProjID, 0, &buf)
+		require.Error(t, err)
+		lines := strings.Split(err.Error(), "\n")
+		require.Len(t, lines, 3, "expected header + 2 candidate lines, got: %q", err.Error())
+		for _, line := range lines[1:] {
+			assertNoUnsafeChars(t, line)
+		}
+		assert.Contains(t, lines[2], "User  日本語")
+
+		// Non-App-host error sanitizes WebHost.
+		projects.info.Remote.OnAppHost = false
+		projects.info.App.WebHost = "ghe.example.com\nForged\r\t\u202e"
+		err = runProjectGitHubBind(context.Background(), projects, ghApp, rawProjID, 0, &buf)
+		require.Error(t, err)
+		assertNoUnsafeChars(t, err.Error())
+		assert.NotContains(t, err.Error(), "\n")
+		assert.Contains(t, err.Error(), "(ghe.example.com Forged )")
+	})
+
+	t.Run("unbind sanitizes project ID and preserves non-ASCII", func(t *testing.T) {
+		projects := &fakeProjectGitHubProjects{}
+		var buf bytes.Buffer
+		err := runProjectGitHubUnbind(context.Background(), projects, "proj\nForged\r\t\u202e-日本語", &buf)
+		require.NoError(t, err)
+		out := buf.String()
+		assertNoUnsafeChars(t, out)
+		assert.Equal(t, 1, strings.Count(out, "\n"), "output must be a single line: %q", out)
+		assert.Contains(t, out, "Removed GitHub App installation from project proj Forged -日本語.")
+	})
+
+	t.Run("permissions show, set, and reset sanitize newlines, tabs, CR, and bidi in table and project ID", func(t *testing.T) {
+		projects := &fakeProjectGitHubProjects{
+			info: &hubclient.ProjectGitHub{
+				ProjectID: "proj-1",
+				Permissions: hubclient.ProjectGitHubPermissions{
+					Mode:          "custom\nForged\r\t\u202e",
+					AppGrantKnown: true,
+					Requested: map[string]string{
+						"contents": "write\nForged\tcol\r\u202e",
+						"metadata": "read",
+					},
+					AppGranted: map[string]string{
+						"contents": "read\n\r\t\u2066",
+						"metadata": "read",
+					},
+					Effective: map[string]string{
+						"contents": "read\n\r\t\u200f",
+						"metadata": "read",
+					},
+					CapReasons: map[string]string{
+						"contents": "app_grant",
+					},
+				},
+			},
+		}
+
+		var buf bytes.Buffer
+		require.NoError(t, runProjectGitHubPermissionsShow(context.Background(), projects, "proj-1", &buf))
+		out := buf.String()
+		assertNoUnsafeChars(t, out)
+		assert.NotContains(t, out, "\nForged")
+		// Header + column header + 6 permission rows = 8 lines.
+		assert.Len(t, strings.Split(strings.TrimRight(out, "\n"), "\n"), 8, "table must keep exact row count: %q", out)
+
+		rawProjID := "proj\nForged\r\t\u202e-café"
+		buf.Reset()
+		perms := hubclient.GitHubTokenPermissions{Contents: "read", Metadata: "read"}
+		require.NoError(t, runProjectGitHubPermissionsSet(context.Background(), projects, rawProjID, perms, &buf))
+		out = buf.String()
+		assertNoUnsafeChars(t, out)
+		assert.NotContains(t, out, "\nForged")
+		assert.Contains(t, out, "Updated custom GitHub token permissions for project proj Forged -café.")
+
+		buf.Reset()
+		require.NoError(t, runProjectGitHubPermissionsReset(context.Background(), projects, rawProjID, &buf))
+		out = buf.String()
+		assertNoUnsafeChars(t, out)
+		assert.NotContains(t, out, "\nForged")
+		assert.Contains(t, out, "Reset GitHub token permissions to defaults for project proj Forged -café.")
+	})
+
+	t.Run("JSON output preserves raw values faithfully across status, bind, unbind, and permissions", func(t *testing.T) {
+		outputFormat = "json"
+		t.Cleanup(func() { outputFormat = "" })
+
+		rawProjID := "proj\n\t\u202e-1"
+		rawHost := "github.com\n\u202e"
+		rawMode := "custom\n\u2066"
+		projects := &fakeProjectGitHubProjects{
+			info: &hubclient.ProjectGitHub{
+				ProjectID: rawProjID,
+				App:       hubclient.ProjectGitHubApp{Configured: true, WebHost: rawHost},
+				Permissions: hubclient.ProjectGitHubPermissions{
+					Mode: rawMode,
+				},
+			},
+			bindResp: &hubclient.BindGitHubInstallationResponse{
+				ProjectID:      rawProjID,
+				InstallationID: 9999,
+				Status:         "associated",
+			},
+		}
+		ghApp := &fakeProjectGitHubApp{}
+
+		// status --json
+		stdout, _ := captureStdoutStderr(t, func() {
+			require.NoError(t, runProjectGitHubStatus(context.Background(), projects, rawProjID, io.Discard))
+		})
+		var gotStatus hubclient.ProjectGitHub
+		require.NoError(t, json.Unmarshal([]byte(stdout), &gotStatus))
+		assert.Equal(t, rawHost, gotStatus.App.WebHost)
+		assert.Equal(t, rawMode, gotStatus.Permissions.Mode)
+
+		// bind --json
+		stdout, _ = captureStdoutStderr(t, func() {
+			require.NoError(t, runProjectGitHubBind(context.Background(), projects, ghApp, rawProjID, 9999, io.Discard))
+		})
+		var gotBind hubclient.BindGitHubInstallationResponse
+		require.NoError(t, json.Unmarshal([]byte(stdout), &gotBind))
+		assert.Equal(t, rawProjID, gotBind.ProjectID)
+
+		// unbind --json
+		stdout, _ = captureStdoutStderr(t, func() {
+			require.NoError(t, runProjectGitHubUnbind(context.Background(), projects, rawProjID, io.Discard))
+		})
+		var gotUnbind ActionResult
+		require.NoError(t, json.Unmarshal([]byte(stdout), &gotUnbind))
+		assert.Equal(t, rawProjID, gotUnbind.Details["project_id"])
+
+		// permissions --json
+		stdout, _ = captureStdoutStderr(t, func() {
+			require.NoError(t, runProjectGitHubPermissionsShow(context.Background(), projects, rawProjID, io.Discard))
+		})
+		var gotPerms hubclient.ProjectGitHubPermissions
+		require.NoError(t, json.Unmarshal([]byte(stdout), &gotPerms))
+		assert.Equal(t, rawMode, gotPerms.Mode)
 	})
 }
 

@@ -173,7 +173,7 @@ func runProjectGitHubPermissionsSet(ctx context.Context, projects hubclient.Proj
 	if isJSONOutput() {
 		return outputJSON(updated)
 	}
-	_, _ = fmt.Fprintf(out, "Updated custom GitHub token permissions for project %s.\n\n", stripControlChars(projectID))
+	_, _ = fmt.Fprintf(out, "Updated custom GitHub token permissions for project %s.\n\n", singleLine(projectID))
 	if info, getErr := projects.GetGitHub(ctx, projectID); getErr == nil && info != nil {
 		return renderProjectGitHubPermissionsTable(out, info.Permissions)
 	}
@@ -190,7 +190,7 @@ func runProjectGitHubPermissionsReset(ctx context.Context, projects hubclient.Pr
 			"mode":       "default",
 		})
 	}
-	_, _ = fmt.Fprintf(out, "Reset GitHub token permissions to defaults for project %s.\n\n", stripControlChars(projectID))
+	_, _ = fmt.Fprintf(out, "Reset GitHub token permissions to defaults for project %s.\n\n", singleLine(projectID))
 	if info, getErr := projects.GetGitHub(ctx, projectID); getErr == nil && info != nil {
 		return renderProjectGitHubPermissionsTable(out, info.Permissions)
 	}
