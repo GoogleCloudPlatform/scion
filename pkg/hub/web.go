@@ -3405,10 +3405,10 @@ func isStaticAssetPath(p string) bool {
 
 // normalizePublicRoutePath validates rawPath (the escaped request path that
 // http.ServeMux routes on) and returns both rawPath and its percent-decoded
-// form. It returns ok == false for non-rooted paths, paths containing a
-// backslash or NUL byte (raw or decoded), malformed percent-encoding, or any
-// path whose raw or decoded form is not already clean (dot segments or empty
-// segments).
+// form. It returns ok == false for empty or non-rooted paths, literal
+// backslashes, NUL bytes (raw or decoded), malformed percent-encoding, or
+// non-clean escaped paths (dot or empty segments that http.ServeMux would
+// redirect rather than dispatch directly).
 func normalizePublicRoutePath(rawPath string) (raw, decoded string, ok bool) {
 	if rawPath == "" || rawPath[0] != '/' || strings.ContainsAny(rawPath, "\\\x00") {
 		return "", "", false
@@ -3417,10 +3417,7 @@ func normalizePublicRoutePath(rawPath string) (raw, decoded string, ok bool) {
 		return "", "", false
 	}
 	dec, err := url.PathUnescape(rawPath)
-	if err != nil || dec == "" || dec[0] != '/' || strings.ContainsAny(dec, "\\\x00") {
-		return "", "", false
-	}
-	if cleanStaticPath(dec) != dec {
+	if err != nil || dec == "" || dec[0] != '/' || strings.IndexByte(dec, 0) >= 0 {
 		return "", "", false
 	}
 	return rawPath, dec, true
@@ -3438,13 +3435,23 @@ func isPublicRequest(r *http.Request) bool {
 
 // isPublicRoute returns true for routes that do not require authentication.
 //
-// The path is validated in both its escaped form (the form http.ServeMux
-// routes on) and its percent-decoded form before matching, so encoded slashes,
-// encoded characters in route prefixes, dot segments, and non-clean paths
-// cannot disagree with mux routing.
+// The path is validated in its escaped form (the form http.ServeMux routes on)
+// before matching. For /api/v1/, any clean rooted escaped path routes to the
+// Hub API handler and its own UnifiedAuth middleware, so encoded characters in
+// sub-path parameters (for example port-proxied app URLs) pass through to Hub
+// auth. For all other public routes, the percent-decoded path must also be
+// clean and free of backslashes.
 func isPublicRoute(path string) bool {
 	raw, decoded, ok := normalizePublicRoutePath(path)
 	if !ok {
+		return false
+	}
+	if strings.HasPrefix(raw, "/api/v1/") {
+		// Hub API routes have their own auth (UnifiedAuth middleware).
+		// Let them pass through the Web session auth layer untouched.
+		return true
+	}
+	if strings.Contains(decoded, "\\") || cleanStaticPath(decoded) != decoded {
 		return false
 	}
 	switch {
@@ -3455,10 +3462,6 @@ func isPublicRoute(path string) bool {
 	case strings.HasPrefix(raw, "/brand/"):
 		return true
 	case strings.HasPrefix(raw, "/auth/"):
-		return true
-	case strings.HasPrefix(raw, "/api/v1/"):
-		// Hub API routes have their own auth (UnifiedAuth middleware).
-		// Let them pass through the Web session auth layer untouched.
 		return true
 	case strings.HasPrefix(raw, "/.well-known/"):
 		// OIDC discovery endpoints must be publicly accessible (unauthenticated).
