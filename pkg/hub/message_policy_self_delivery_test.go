@@ -107,7 +107,7 @@ func TestSelfDelivery_AgentDM_SkipsEnforceShadowAndProvider(t *testing.T) {
 	assert.Len(t, f.dispatcher.getCalls(), 1, "E3b self-DM must be delivered")
 
 	// Drain any shadow queue to prove no shadow job was enqueued for the self units.
-	f.srv.stopMessagePolicyShadowWorkers()
+	f.srv.stopMessagePolicyGate(ctx)
 
 	assert.Equal(t, int32(0), providerCalls.Load(), "self-DM must make zero provider calls")
 	assert.Equal(t, int64(2), f.srv.messagePolicySelfExemptions.Load(), "operator counter must record both self-DM exemptions")
