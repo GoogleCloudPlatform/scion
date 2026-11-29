@@ -565,10 +565,11 @@ func TestTriggerSimulate(t *testing.T) {
 
 	t.Run("R1: pure dry-run action preview writes zero scheduled-exec audits, zero mutation audits, and zero event publishes", func(t *testing.T) {
 		execAuditor := &spySimulateExecAuditor{}
+		origAudit := f.srv.GetAuditLogger()
 		f.srv.SetAuditLogger(execAuditor)
-		t.Cleanup(func() { f.srv.SetAuditLogger(nil) })
+		t.Cleanup(func() { f.srv.SetAuditLogger(origAudit) })
 
-		evPub := &spySimulateEventPublisher{NoopEventPublisher: NoopEventPublisher{}}
+		evPub := &spySimulateEventPublisher{}
 		origPub := f.srv.events
 		f.srv.SetEventPublisher(evPub)
 		t.Cleanup(func() { f.srv.SetEventPublisher(origPub) })
@@ -665,7 +666,7 @@ func TestTriggerSimulate(t *testing.T) {
 		setExperimentDefaultForTest(t, f.srv, experiments.GitHubTriggers, true)
 		t.Cleanup(func() { setExperimentDefaultForTest(t, f.srv, experiments.GitHubTriggers, false) })
 
-		evPub := &spySimulateEventPublisher{NoopEventPublisher: NoopEventPublisher{}}
+		evPub := &spySimulateEventPublisher{}
 		origPub := f.srv.events
 		f.srv.SetEventPublisher(evPub)
 		t.Cleanup(func() { f.srv.SetEventPublisher(origPub) })
@@ -687,7 +688,7 @@ func TestTriggerSimulate(t *testing.T) {
 		// Mark f.owner as super-admin so authorizeGitHubAppAssociation passes via admin binding.
 		rd, err := f.store.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
 		require.NoError(t, err)
-		require.NoError(t, f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+		_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
 			ID:               api.NewUUID(),
 			PrincipalType:    "user",
 			PrincipalID:      f.owner.ID,
@@ -695,7 +696,8 @@ func TestTriggerSimulate(t *testing.T) {
 			ScopeType:        store.RoleScopeSystem,
 			ScopeID:          "",
 			CreatedAt:        time.Now().UTC(),
-		}))
+		})
+		require.NoError(t, err)
 		// Update binding actor so admin-binding check passes.
 		proj.CreatedBy = f.owner.ID
 		require.NoError(t, f.store.UpdateProject(ctx, proj))
@@ -798,30 +800,40 @@ func TestTriggerSimulate(t *testing.T) {
 }
 
 type spySimulateExecAuditor struct {
+	*LogAuditLogger
 	mu      sync.Mutex
-	records []ScheduledExecAuditEvent
+	records []*ScheduledExecEvent
 }
 
-func (s *spySimulateExecAuditor) LogAuditEvent(_ context.Context, _ AuditEvent) {}
+var (
+	_ AuditLogger          = (*spySimulateExecAuditor)(nil)
+	_ scheduledExecAuditor = (*spySimulateExecAuditor)(nil)
+)
 
-func (s *spySimulateExecAuditor) LogScheduledExecEvent(_ context.Context, ev ScheduledExecAuditEvent) {
+func (s *spySimulateExecAuditor) LogScheduledExecEvent(_ context.Context, ev *ScheduledExecEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.records = append(s.records, ev)
+	if ev != nil {
+		cp := *ev
+		s.records = append(s.records, &cp)
+	}
+	return nil
 }
 
-func (s *spySimulateExecAuditor) snapshot() []ScheduledExecAuditEvent {
+func (s *spySimulateExecAuditor) snapshot() []*ScheduledExecEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]ScheduledExecAuditEvent, len(s.records))
+	out := make([]*ScheduledExecEvent, len(s.records))
 	copy(out, s.records)
 	return out
 }
 
 type spySimulateEventPublisher struct {
-	NoopEventPublisher
+	noopEventPublisher
 	count atomic.Int32
 }
+
+var _ EventPublisher = (*spySimulateEventPublisher)(nil)
 
 func (p *spySimulateEventPublisher) PublishProjectUpdated(_ context.Context, _ *store.Project) {
 	p.count.Add(1)
