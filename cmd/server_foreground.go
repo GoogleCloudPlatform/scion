@@ -25,6 +25,8 @@ import (
 	"io/fs"
 	"log"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -2298,6 +2300,7 @@ func startStandaloneMCPServer(
 	if hubEndpoint == "" {
 		return fmt.Errorf("--enable-mcp (server.mcp.enabled) without --enable-hub requires %s", config.MCPHubEndpointKey)
 	}
+	warnIfPlaintextNonLoopbackHubEndpoint(hubEndpoint, log.Printf)
 	taSrc, taMode, err := mcpserver.ResolveStandaloneTransportAuth()
 	if err != nil {
 		return err
@@ -2311,6 +2314,29 @@ func startStandaloneMCPServer(
 		TransportAuthMode:    taMode,
 	}
 	return launchMCPServer(ctx, shutdownSeq, nil, nil, cfg, mcpserver.NewBackend(backendOpts), mcpserver.NewHubHealthProbe(backendOpts), hubEndpoint, wg, errCh)
+}
+
+// isNonLoopbackHTTPURL reports whether rawURL uses plaintext http:// to a
+// non-loopback host.
+func isNonLoopbackHTTPURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+		return false
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return false
+	}
+	return true
+}
+
+func warnIfPlaintextNonLoopbackHubEndpoint(hubEndpoint string, warnf func(string, ...any)) {
+	if warnf != nil && isNonLoopbackHTTPURL(hubEndpoint) {
+		warnf("WARNING: standalone MCP %s %q uses plaintext http:// to a non-loopback host; caller credentials will be sent unencrypted unless protected by a service mesh or mTLS", config.MCPHubEndpointKey, hubEndpoint)
+	}
 }
 
 // checkBrokerPort checks that the runtime broker's port is free.

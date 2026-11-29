@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -213,6 +214,12 @@ type AllowlistTransport struct {
 	// requests in standalone mode. Inbound MCP client headers never reach
 	// AllowlistTransport because hubclient builds fresh outbound requests.
 	AllowTransportAuthHeaders bool
+	// AppendPeerToForwardedFor appends the MCP front-door's observed peer IP
+	// (from transportMeta.RemoteAddr) to X-Forwarded-For instead of forwarding
+	// inbound X-Forwarded-For unchanged. Enabled in standalone mode so a remote
+	// Hub that trusts the standalone replica as a proxy sees the real client
+	// peer and callers cannot spoof X-Forwarded-For.
+	AppendPeerToForwardedFor bool
 }
 
 // RoundTrip rebuilds the outbound header map from the strict allowlist and
@@ -247,7 +254,18 @@ func (t *AllowlistTransport) RoundTrip(req *http.Request) (*http.Response, error
 		h.Set("Accept", acc)
 	}
 	meta := transportMetaFromContext(req.Context())
-	if len(meta.ForwardedFor) > 0 {
+	if t.AppendPeerToForwardedFor {
+		if peer := remoteAddrIP(meta.RemoteAddr); peer != "" {
+			var parts []string
+			for _, v := range meta.ForwardedFor {
+				if trimmed := strings.TrimSpace(v); trimmed != "" {
+					parts = append(parts, trimmed)
+				}
+			}
+			parts = append(parts, peer)
+			h.Set("X-Forwarded-For", strings.Join(parts, ", "))
+		}
+	} else if len(meta.ForwardedFor) > 0 {
 		for _, v := range meta.ForwardedFor {
 			h.Add("X-Forwarded-For", v)
 		}
@@ -270,6 +288,17 @@ func (t *AllowlistTransport) RoundTrip(req *http.Request) (*http.Response, error
 
 	out.Header = h
 	return base.RoundTrip(out)
+}
+
+func remoteAddrIP(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return strings.TrimSpace(host)
+	}
+	return addr
 }
 
 func sanitizeHeaderValue(s string) string {

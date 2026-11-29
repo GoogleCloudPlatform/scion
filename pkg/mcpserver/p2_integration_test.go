@@ -47,7 +47,7 @@ func TestIntegration_P2_ToolsResourcesStreamCapAndAuthz(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	hubSrv, st := newIntegrationHub(t)
+	hubSrv, st, _ := newIntegrationHub(t)
 
 	// Seed primary user (alice) and non-member user (bob).
 	alice := &store.User{
@@ -654,7 +654,7 @@ func TestIntegration_P2_ShutdownDrainsInFlightWaitForMessages(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	hubSrv, st := newIntegrationHub(t)
+	hubSrv, st, _ := newIntegrationHub(t)
 
 	user := &store.User{
 		ID:          uuid.NewString(),

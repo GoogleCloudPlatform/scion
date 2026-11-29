@@ -16,7 +16,6 @@ package mcpserver
 
 import (
 	"context"
-	"net/http"
 	"sync"
 	"time"
 
@@ -49,7 +48,7 @@ func NewHubHealthProbe(opts BackendOptions) func(ctx context.Context) error {
 	if taErr != nil {
 		return func(context.Context) error { return taErr }
 	}
-	hc := &http.Client{Transport: rt}
+	hc := noRedirectHTTPClient(rt)
 	cl, clErr := hubclient.New(baseURL,
 		hubclient.WithHTTPClient(hc),
 		hubclient.WithTransportAuth(src, mode),

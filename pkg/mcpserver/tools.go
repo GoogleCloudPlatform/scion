@@ -458,11 +458,12 @@ func (s *Server) handleWaitForMessages(ctx context.Context, req *mcp.CallToolReq
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	defer cancelWatch()
 	if auth.httpDone != nil {
+		watchDone := watchCtx.Done()
 		go func() {
 			select {
 			case <-auth.httpDone:
 				cancelWatch()
-			case <-watchCtx.Done():
+			case <-watchDone:
 			}
 		}()
 	}

@@ -112,6 +112,7 @@ func NewBackend(opts BackendOptions) HubBackend {
 		Base:                      opts.Transport,
 		Version:                   opts.Version,
 		AllowTransportAuthHeaders: !opts.DisableTransportAuth,
+		AppendPeerToForwardedFor:  !opts.DisableTransportAuth,
 	}
 	src, mode, taErr := resolveBackendTransportAuth(opts)
 	return &hubBackend{
@@ -125,14 +126,20 @@ func NewBackend(opts BackendOptions) HubBackend {
 	}
 }
 
-func (b *hubBackend) newHTTPClient() *http.Client {
+// noRedirectHTTPClient returns an *http.Client using rt that never follows
+// HTTP redirects (Audit L1/L2), preventing credential or transport-auth
+// leakage across redirect hops on all standalone and embedded Hub calls.
+func noRedirectHTTPClient(rt http.RoundTripper) *http.Client {
 	return &http.Client{
-		Transport: b.transport,
-		// Audit L1: never follow redirects from the Hub backend.
+		Transport: rt,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
+}
+
+func (b *hubBackend) newHTTPClient() *http.Client {
+	return noRedirectHTTPClient(b.transport)
 }
 
 func (b *hubBackend) clientFor(c Credential) (hubclient.Client, error) {
@@ -251,7 +258,7 @@ func (b *hubBackend) SendToAgent(ctx context.Context, c Credential, project, age
 		// Wrap with hubHintError so hubStatusCode retains the Hub HTTP status
 		// for audit logs while formatHubToolError surfaces the candidate hint.
 		var apiErr *apiclient.APIError
-		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusConflict) {
+		if errors.As(err, &apiErr) && !apiErr.NonJSONBody && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusConflict) {
 			candidates, listErr := b.ListAgents(ctx, c, projectID)
 			if listErr == nil && len(candidates) > 0 {
 				names := make([]string, 0, len(candidates))
@@ -781,6 +788,7 @@ func isUpstreamProxyAuthError(err error) bool {
 	}
 	return apiErr.NonJSONBody && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden)
 }
+
 // formatHubToolError formats a Hub error for an MCP tool error result,
 // preserving the Hub's structured error code and message verbatim (e.g.
 // missing UAT selector or 403 reason) while redacting non-JSON upstream proxy
@@ -795,6 +803,9 @@ func formatHubToolError(err error) string {
 	}
 	var apiErr *apiclient.APIError
 	if errors.As(err, &apiErr) {
+		if apiErr.NonJSONBody {
+			return fmt.Sprintf("upstream Hub returned a non-JSON error response (status %d)", apiErr.StatusCode)
+		}
 		if apiErr.Code != "" {
 			return fmt.Sprintf("hub error (%d %s): %s", apiErr.StatusCode, apiErr.Code, apiErr.Message)
 		}

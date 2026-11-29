@@ -29,6 +29,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1218,5 +1219,99 @@ func TestIntegration_VisitorPassesFrontDoorInBothModes(t *testing.T) {
 				t.Fatalf("mode=%s hub.mcp_server=true: got %d (%s), want 200", mode, code, body)
 			}
 		})
+	}
+}
+
+// TestIntegration_XFF_StandaloneAppendsObservedPeer verifies that in standalone
+// mode a remote Hub trusting the standalone MCP replica's IP (127.0.0.0/8)
+// resolves the MCP front-door's observed peer IP rather than a caller-spoofed
+// X-Forwarded-For value, while embedded mode keeps P2's forwarding behavior.
+func TestIntegration_XFF_StandaloneAppendsObservedPeer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	dbPath := filepath.Join(t.TempDir(), "hub-xff-standalone.db")
+	entClient, err := entc.OpenSQLite(dbPath, entc.PoolConfig{MaxOpenConns: 1})
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	if err := entc.AutoMigrate(ctx, entClient); err != nil {
+		_ = entClient.Close()
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	st := entadapter.NewCompositeStore(entClient)
+	t.Cleanup(func() { _ = st.Close() })
+
+	hubSrv, err := hub.New(hub.ServerConfig{
+		Host:           "127.0.0.1",
+		Port:           0,
+		TrustedProxies: []string{"127.0.0.0/8"},
+	}, st)
+	if err != nil {
+		t.Fatalf("hub.New: %v", err)
+	}
+
+	var mu sync.Mutex
+	var gotXFF, gotClientIP, gotForwarded, gotRealIP string
+	var sawAuthMe int
+	hubTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/me" {
+			mu.Lock()
+			sawAuthMe++
+			gotXFF = r.Header.Get("X-Forwarded-For")
+			gotForwarded = r.Header.Get("Forwarded")
+			gotRealIP = r.Header.Get("X-Real-IP")
+			gotClientIP = hubSrv.ResolveClientIP(r)
+			mu.Unlock()
+		}
+		hubSrv.Handler().ServeHTTP(w, r)
+	}))
+	defer hubTS.Close()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
+		HubBaseURL:           hubTS.URL,
+		Transport:            hubTS.Client().Transport,
+		DisableTransportAuth: false,
+		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, _ string) (bool, error) {
+			return true, nil
+		},
+	})
+	mcpSrv, err := mcpserver.New(mcpserver.Options{Backend: backend})
+	if err != nil {
+		t.Fatalf("mcpserver.New: %v", err)
+	}
+
+	const spoofedIP = "203.0.113.99"
+	const observedPeerIP = "198.51.100.77"
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"standalone-xff-client","version":"1.0"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(initBody))
+	req.RemoteAddr = observedPeerIP + ":43210"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer scion_pat_standalone_xff_probe")
+	req.Header.Set("X-Forwarded-For", spoofedIP)
+	req.Header.Set("Forwarded", "for="+spoofedIP)
+	req.Header.Set("X-Real-IP", spoofedIP)
+	rec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, req)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if sawAuthMe != 1 {
+		t.Fatalf("expected 1 /api/v1/auth/me request to reach Hub, got %d", sawAuthMe)
+	}
+	wantXFF := spoofedIP + ", " + observedPeerIP
+	if gotXFF != wantXFF {
+		t.Fatalf("Hub saw X-Forwarded-For=%q, want %q", gotXFF, wantXFF)
+	}
+	if gotForwarded != "" || gotRealIP != "" {
+		t.Fatalf("Hub saw Forwarded=%q X-Real-IP=%q, want both stripped", gotForwarded, gotRealIP)
+	}
+	if gotClientIP != observedPeerIP {
+		t.Fatalf("Hub ResolveClientIP=%q, want observed peer %q (caller must not spoof %q)", gotClientIP, observedPeerIP, spoofedIP)
 	}
 }

@@ -22,7 +22,11 @@ Use **standalone mode** when:
 - The Hub sits behind **Identity-Aware Proxy (IAP)** or **Cloud Run invoker IAM**, and external MCP clients need a non-IAP ingress that forwards their Hub credentials without passing IAP directly.
 - You want to scale MCP replicas independently behind a load balancer.
 
-Standalone replicas hold no session or cursor state: any replica can resume any cursor returned by another replica. Every MCP call forwards the caller's Hub credential (`Authorization: Bearer` or `X-Scion-Federation-Token`) to the Hub; the Hub remains the sole authorization authority. Cookies, `X-Goog-Iap-Jwt-Assertion`, and all other non-allowlisted headers sent to `/mcp` are stripped before requests leave for the Hub.
+Standalone replicas hold no session or cursor state: any replica can resume any cursor returned by another replica. Every MCP call forwards the caller's Hub credential (`Authorization: Bearer` or `X-Scion-Federation-Token`) to the Hub; the Hub remains the sole authorization authority. Cookies, `X-Goog-Iap-Jwt-Assertion`, `Forwarded`, `X-Real-IP`, and all other non-allowlisted headers sent to `/mcp` are stripped before requests leave for the Hub (standalone mode appends its observed client peer IP to `X-Forwarded-For` rather than passing caller-supplied values through unchanged).
+
+:::caution[Authentication boundary (IAP removed as a second factor)]
+Exposing a standalone MCP service on a non-IAP ingress removes Google IAP as a second authentication factor for MCP clients. Requests reaching `/mcp` are authenticated solely by the caller's Scion Hub credential (user access token, JWT, or federation token). Scope tokens narrowly, rotate them regularly, and restrict network or ingress access according to your security policy.
+:::
 
 ## Configuration
 
@@ -120,7 +124,7 @@ spec:
             - name: SCION_SERVER_MCP_PORT
               value: "9820"
             - name: SCION_SERVER_MCP_HUBENDPOINT
-              value: "http://scion-hub.scion.svc.cluster.local:8080"
+              value: "https://scion-hub.scion.svc.cluster.local:8443"
             - name: SCION_SERVER_MCP_PUBLICURL
               value: "https://mcp.example.com"
           ports:

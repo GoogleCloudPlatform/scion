@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -121,8 +123,11 @@ func TestStandalone_HeaderAllowlistStripsCookieAndIAP(t *testing.T) {
 		if h.Get("X-Goog-Iap-Jwt-Assertion") != "" {
 			t.Errorf("request[%d]: X-Goog-Iap-Jwt-Assertion leaked to Hub: %q", i, h.Get("X-Goog-Iap-Jwt-Assertion"))
 		}
-		if h.Get("X-Forwarded-For") != "" {
-			t.Errorf("request[%d]: X-Forwarded-For leaked to Hub: %q", i, h.Get("X-Forwarded-For"))
+		if h.Get("X-Forwarded-For") == "203.0.113.42" {
+			t.Errorf("request[%d]: standalone mode passed caller X-Forwarded-For through unchanged: %q", i, h.Get("X-Forwarded-For"))
+		}
+		if xff := h.Get("X-Forwarded-For"); !strings.HasPrefix(xff, "203.0.113.42, ") {
+			t.Errorf("request[%d]: X-Forwarded-For = %q, want observed peer appended to caller chain", i, xff)
 		}
 		if h.Get("Forwarded") != "" {
 			t.Errorf("request[%d]: Forwarded leaked to Hub: %q", i, h.Get("Forwarded"))
@@ -735,6 +740,9 @@ func TestStandalone_TransportAuthTokenSourceReusedAcrossCalls(t *testing.T) {
 // is unset or unrecognised, standalone mode refuses to place the bridge token
 // in Authorization.
 func TestStandalone_RefusesTransportAuthWithoutProxyMode(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	const fakeTok = "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDB9.sig"
 	for _, badMode := range []string{"", "authorization", "unknown"} {
 		t.Run("mode_"+badMode, func(t *testing.T) {
@@ -1094,6 +1102,9 @@ func TestToolPath_UpstreamProxyRejectionDoesNotEchoBodyOrBlameCaller(t *testing.
 // source can be resolved fails closed at startup instead of starting silently
 // without transport auth.
 func TestStandalone_RefusesProxyModeWithNoResolvableSource(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	origOnGCE := transportauth.IsOnGCEFunc
 	transportauth.IsOnGCEFunc = func() bool { return false }
 	t.Cleanup(func() { transportauth.IsOnGCEFunc = origOnGCE })
@@ -1110,5 +1121,366 @@ func TestStandalone_RefusesProxyModeWithNoResolvableSource(t *testing.T) {
 				t.Fatalf("ResolveStandaloneTransportAuth(mode=%q, no source) = nil, want error", mode)
 			}
 		})
+	}
+}
+
+// TestAllowlistTransport_XFF_EmbeddedVsStandalone verifies that embedded mode
+// preserves P2's X-Forwarded-For forwarding while standalone mode appends the
+// MCP front-door's observed peer IP (and drops raw XFF when no peer is known),
+// while both modes strip Forwarded and X-Real-IP.
+func TestAllowlistTransport_XFF_EmbeddedVsStandalone(t *testing.T) {
+	capture := func(t *testing.T, appendPeer bool, meta transportMeta, rawXFF string) http.Header {
+		t.Helper()
+		var got http.Header
+		rt := &AllowlistTransport{
+			Base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				got = r.Header.Clone()
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("{}")),
+				}, nil
+			}),
+			Version:                  "test",
+			AppendPeerToForwardedFor: appendPeer,
+		}
+		ctx := withTransportMeta(context.Background(), meta)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://hub.example.com/api/v1/auth/me", nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		if rawXFF != "" {
+			req.Header.Set("X-Forwarded-For", rawXFF)
+		}
+		req.Header.Set("Forwarded", "for=203.0.113.42")
+		req.Header.Set("X-Real-IP", "203.0.113.42")
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("RoundTrip: %v", err)
+		}
+		_ = resp.Body.Close()
+		return got
+	}
+
+	t.Run("embedded_forwards_xff_unchanged", func(t *testing.T) {
+		h := capture(t, false, transportMeta{
+			RemoteAddr:   "127.0.0.1:43210",
+			ForwardedFor: []string{"203.0.113.42"},
+		}, "")
+		if got := h.Get("X-Forwarded-For"); got != "203.0.113.42" {
+			t.Fatalf("embedded X-Forwarded-For = %q, want %q", got, "203.0.113.42")
+		}
+		if h.Get("Forwarded") != "" || h.Get("X-Real-IP") != "" {
+			t.Fatalf("Forwarded=%q X-Real-IP=%q, want both stripped", h.Get("Forwarded"), h.Get("X-Real-IP"))
+		}
+	})
+
+	t.Run("standalone_appends_observed_peer", func(t *testing.T) {
+		h := capture(t, true, transportMeta{
+			RemoteAddr:   "198.51.100.9:54321",
+			ForwardedFor: []string{"203.0.113.42"},
+		}, "")
+		if got := h.Get("X-Forwarded-For"); got != "203.0.113.42, 198.51.100.9" {
+			t.Fatalf("standalone X-Forwarded-For = %q, want %q", got, "203.0.113.42, 198.51.100.9")
+		}
+		if h.Get("Forwarded") != "" || h.Get("X-Real-IP") != "" {
+			t.Fatalf("Forwarded=%q X-Real-IP=%q, want both stripped", h.Get("Forwarded"), h.Get("X-Real-IP"))
+		}
+	})
+
+	t.Run("standalone_sets_peer_when_no_inbound_xff", func(t *testing.T) {
+		h := capture(t, true, transportMeta{
+			RemoteAddr: "198.51.100.9:54321",
+		}, "")
+		if got := h.Get("X-Forwarded-For"); got != "198.51.100.9" {
+			t.Fatalf("standalone X-Forwarded-For = %q, want %q", got, "198.51.100.9")
+		}
+	})
+
+	t.Run("standalone_drops_raw_xff_when_no_peer", func(t *testing.T) {
+		h := capture(t, true, transportMeta{}, "203.0.113.42")
+		if got := h.Get("X-Forwarded-For"); got != "" {
+			t.Fatalf("standalone X-Forwarded-For without peer = %q, want empty", got)
+		}
+	})
+}
+
+// TestIsUnsupportedTailError_Negative verifies that an unrelated 400 response
+// mentioning "start" is not misclassified as an unsupported start=tail error.
+func TestIsUnsupportedTailError_Negative(t *testing.T) {
+	negCases := []struct {
+		name string
+		err  error
+	}{
+		{
+			name: "unrelated_400_mentioning_start",
+			err: &apiclient.APIError{
+				StatusCode: http.StatusBadRequest,
+				Code:       "invalid_request",
+				Message:    "cannot start conversation: invalid participant",
+			},
+		},
+		{
+			name: "unrelated_400_start_time",
+			err: &apiclient.APIError{
+				StatusCode: http.StatusBadRequest,
+				Code:       "invalid_request",
+				Message:    "start_time must be RFC3339",
+			},
+		},
+		{
+			name: "non_400_with_phrase",
+			err: &apiclient.APIError{
+				StatusCode: http.StatusInternalServerError,
+				Code:       "internal_error",
+				Message:    "invalid 'start' parameter",
+			},
+		},
+	}
+	for _, tc := range negCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if isUnsupportedTailError(tc.err) {
+				t.Fatalf("isUnsupportedTailError(%v) = true, want false", tc.err)
+			}
+		})
+	}
+	if !isUnsupportedTailError(&apiclient.APIError{
+		StatusCode: http.StatusBadRequest,
+		Code:       "invalid_request",
+		Message:    "invalid 'start' parameter: must be head",
+	}) {
+		t.Fatal("isUnsupportedTailError(400 invalid 'start' parameter) = false, want true")
+	}
+
+	// End-to-end: read_messages with default start=tail receiving an unrelated
+	// 400 mentioning "start" surfaces the Hub's original error, not tail guidance.
+	fakeHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/experiments":
+			_ = json.NewEncoder(w).Encode(map[string]any{"experiments": map[string]bool{experiments.MCPServer: true}})
+		case r.URL.Path == "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u1", "email": "a@example.com"})
+		case strings.HasSuffix(r.URL.Path, "/watch"):
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"code":    "invalid_request",
+					"message": "cannot start reading archived conversation",
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fakeHub.Close()
+
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           fakeHub.URL,
+		Transport:            fakeHub.Client().Transport,
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	mcpTS := httptest.NewServer(srv.Handler())
+	defer mcpTS.Close()
+
+	ctx := context.Background()
+	cl := mcp.NewClient(&mcp.Implementation{Name: "neg-tail-client", Version: "0.1"}, nil)
+	sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: mcpTS.URL + "/mcp",
+		HTTPClient: &http.Client{
+			Transport: &staticHeaderTransport{
+				base:    &http.Transport{DisableKeepAlives: true},
+				headers: map[string]string{"Authorization": "Bearer scion_pat_test"},
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "read_messages",
+		Arguments: map[string]any{"conversation_id": "conv-archived"},
+	})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected tool error, got success")
+	}
+	got := res.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(got, "from_start=true") {
+		t.Fatalf("unrelated 400 mentioning 'start' was misclassified as unsupported tail: %q", got)
+	}
+	if !strings.Contains(got, "cannot start reading archived conversation") {
+		t.Fatalf("expected original Hub 400 message, got: %q", got)
+	}
+}
+
+// TestStandalone_NoRedirectFollowed verifies Audit L2: no standalone Hub client
+// (health probe, /api/v1/experiments probe, or /api/v1/auth/me) follows HTTP
+// redirects.
+func TestStandalone_NoRedirectFollowed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	var targetHits atomic.Int32
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok","name":"hub.mcp_server","enabled":true}`))
+	}))
+	defer redirectTarget.Close()
+
+	redirectingHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget.URL+r.URL.RequestURI(), http.StatusFound)
+	}))
+	defer redirectingHub.Close()
+
+	opts := BackendOptions{
+		HubBaseURL:           redirectingHub.URL,
+		Transport:            redirectingHub.Client().Transport,
+		DisableTransportAuth: false,
+	}
+
+	t.Run("health_probe", func(t *testing.T) {
+		probe := NewHubHealthProbe(opts)
+		if err := probe(context.Background()); err == nil {
+			t.Fatal("NewHubHealthProbe followed redirect and succeeded, want error")
+		}
+		if hits := targetHits.Load(); hits != 0 {
+			t.Fatalf("redirect target received %d hits from health probe, want 0", hits)
+		}
+	})
+
+	backend := NewBackend(opts)
+	cred := Credential{Bearer: "scion_pat_noredirect"}
+
+	t.Run("experiment_probe", func(t *testing.T) {
+		if _, err := backend.ExperimentEnabled(context.Background(), cred, "hub.mcp_server"); err == nil {
+			t.Fatal("ExperimentEnabled followed redirect and succeeded, want error")
+		}
+		if hits := targetHits.Load(); hits != 0 {
+			t.Fatalf("redirect target received %d hits from experiment probe, want 0", hits)
+		}
+	})
+
+	t.Run("auth_me", func(t *testing.T) {
+		if _, err := backend.Me(context.Background(), cred); err == nil {
+			t.Fatal("Me followed redirect and succeeded, want error")
+		}
+		if hits := targetHits.Load(); hits != 0 {
+			t.Fatalf("redirect target received %d hits from /auth/me, want 0", hits)
+		}
+	})
+}
+
+// TestFormatHubToolError_NonJSONBodiesRedactedForAllStatuses verifies Audit L3:
+// non-JSON upstream responses for any HTTP status return a fixed message with
+// the status code and never echo the upstream body into MCP tool errors.
+func TestFormatHubToolError_NonJSONBodiesRedactedForAllStatuses(t *testing.T) {
+	statuses := []int{
+		http.StatusBadRequest,
+		http.StatusNotFound,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+	}
+	const secretBody = "<html><body>SECRET-UPSTREAM-STACK-TRACE-9911</body></html>"
+	for _, code := range statuses {
+		got := formatHubToolError(&apiclient.APIError{
+			StatusCode:  code,
+			Message:     secretBody,
+			NonJSONBody: true,
+		})
+		if strings.Contains(got, "SECRET-UPSTREAM-STACK-TRACE-9911") || strings.Contains(got, "<html>") {
+			t.Errorf("status %d: non-JSON body leaked into tool error: %q", code, got)
+		}
+		if !strings.Contains(got, fmt.Sprintf("status %d", code)) {
+			t.Errorf("status %d: tool error %q missing status code", code, got)
+		}
+	}
+
+	// Structured JSON Hub errors still preserve code and message.
+	jsonGot := formatHubToolError(&apiclient.APIError{
+		StatusCode: http.StatusBadGateway,
+		Code:       "broker_unreachable",
+		Message:    "runtime broker offline",
+	})
+	if !strings.Contains(jsonGot, "broker_unreachable") || !strings.Contains(jsonGot, "runtime broker offline") {
+		t.Fatalf("structured JSON error not preserved: %q", jsonGot)
+	}
+
+	// End-to-end tool call with a 502 HTML body from an upstream load balancer.
+	fakeHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/experiments":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"experiments": map[string]bool{experiments.MCPServer: true}})
+		case "/api/v1/auth/me":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u1", "email": "a@example.com"})
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(secretBody))
+		}
+	}))
+	defer fakeHub.Close()
+
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           fakeHub.URL,
+		Transport:            fakeHub.Client().Transport,
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	mcpTS := httptest.NewServer(srv.Handler())
+	defer mcpTS.Close()
+
+	ctx := context.Background()
+	cl := mcp.NewClient(&mcp.Implementation{Name: "l3-client", Version: "0.1"}, nil)
+	sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: mcpTS.URL + "/mcp",
+		HTTPClient: &http.Client{
+			Transport: &staticHeaderTransport{
+				base:    &http.Transport{DisableKeepAlives: true},
+				headers: map[string]string{"Authorization": "Bearer scion_pat_test"},
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "send_message",
+		Arguments: map[string]any{
+			"project": "11111111-1111-1111-1111-111111111111",
+			"agent":   "echo-1",
+			"text":    "hello",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected tool error on 502 HTML, got success")
+	}
+	got := res.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(got, "SECRET-UPSTREAM-STACK-TRACE-9911") || strings.Contains(got, "<html>") {
+		t.Fatalf("502 HTML body leaked into tool error: %q", got)
+	}
+	if !strings.Contains(got, "status 502") {
+		t.Fatalf("expected fixed message with status 502, got: %q", got)
 	}
 }

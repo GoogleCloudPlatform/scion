@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
 func TestMCPDefaultDisabled(t *testing.T) {
@@ -33,6 +35,13 @@ func TestMCPDefaultDisabled(t *testing.T) {
 }
 
 func TestValidateMCPStartup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	origOnGCE := transportauth.IsOnGCEFunc
+	transportauth.IsOnGCEFunc = func() bool { return false }
+	t.Cleanup(func() { transportauth.IsOnGCEFunc = origOnGCE })
+
 	if err := validateMCPStartup(&config.GlobalConfig{}, false); err != nil {
 		t.Fatalf("disabled MCP without hub should succeed, got: %v", err)
 	}
@@ -71,6 +80,39 @@ func TestValidateMCPStartup(t *testing.T) {
 			t.Fatal("expected error when SCION_TRANSPORT_MODE=iap is set with no resolvable transport token source")
 		}
 	})
+}
+
+func TestWarnIfPlaintextNonLoopbackHubEndpoint(t *testing.T) {
+	cases := []struct {
+		endpoint string
+		wantWarn bool
+	}{
+		{"https://hub.example.com", false},
+		{"https://scion-hub.scion.svc.cluster.local:8443", false},
+		{"http://127.0.0.1:8080", false},
+		{"http://localhost:8080", false},
+		{"http://[::1]:8080", false},
+		{"http://scion-hub.scion.svc.cluster.local:8080", true},
+		{"http://10.0.0.5:8080", true},
+		{"HTTP://hub.example.com:8080", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			var got string
+			warnIfPlaintextNonLoopbackHubEndpoint(tc.endpoint, func(format string, args ...any) {
+				got = fmt.Sprintf(format, args...)
+			})
+			if tc.wantWarn && got == "" {
+				t.Fatalf("endpoint %q: expected startup warning for plaintext non-loopback http://, got none", tc.endpoint)
+			}
+			if !tc.wantWarn && got != "" {
+				t.Fatalf("endpoint %q: unexpected startup warning: %q", tc.endpoint, got)
+			}
+			if tc.wantWarn && !strings.Contains(got, "plaintext http://") {
+				t.Fatalf("endpoint %q: warning %q missing plaintext http:// explanation", tc.endpoint, got)
+			}
+		})
+	}
 }
 
 func TestV1ServerMCPRoundTrip(t *testing.T) {
