@@ -41,7 +41,7 @@ On Cloud Run gen2, in-memory `empty_dir` volumes count against the container mem
 
 - Each run is isolated in a `--single-run` child worker (`RLIMIT_AS=6144 MiB` virtual, `GOMEMLIMIT=768MiB`) that spawns the harness converter subprocess (`RLIMIT_AS=4096 MiB` virtual, `GOMEMLIMIT=768MiB`).
 - Per-run spooled files under `--work-dir` are deleted immediately after each run completes.
-- Discovery streams per project and per run, so parent memory stays bounded regardless of hub history.
+- Discovery streams per project and per run in storage lexical full-path order (GCS order), so parent memory stays bounded regardless of hub history. When `--max-runs N` is set, the job processes the first `N` eligible runs in that lexical order.
 
 ### Platform Process Bounds
 
@@ -97,12 +97,12 @@ Add `--dry-run` first to inspect which runs match without writing any objects. E
 | Exit code | Meaning |
 |---|---|
 | `0` | Every selected run converted or skipped cleanly. |
-| `2` | One or more runs ended in `parse_failed` while other runs completed normally. |
-| `1` | Fatal error: invalid flags (for example missing `--storage` or invalid `--format`), unsupported `--parser-version`, or storage authentication/authorization failure. |
+| `2` | One or more runs ended in `parse_failed` while other runs completed normally (and no project listing errors occurred). |
+| `1` | Fatal error: invalid flags (for example missing `--storage`, invalid `--format`, or `--max-address-space-mib` exceeding `--single-run-max-address-space-mib`), unsupported `--parser-version`, storage authentication/authorization failure (aborts immediately), or transient per-project listing errors recorded in `project_errors` (remaining projects still complete before exiting `1`). |
 
 ## Summary JSON Format
 
-With `--format json`, the command prints a single JSON summary to stdout:
+With `--format json`, the command prints a single JSON summary to stdout. To keep parent memory bounded across large hub histories, routine skips (`skipped_already_converted`, `skipped_previously_failed`, `skipped_no_converter`, `skipped_filtered`) are reported only as per-status counts in `skip_counts` rather than per-run entries in `runs`.
 
 ```json
 {
@@ -112,6 +112,9 @@ With `--format json`, the command prints a single JSON summary to stdout:
   "converted_runs": 1,
   "parse_failed_runs": 0,
   "skipped_runs": 2,
+  "skip_counts": {
+    "skipped_already_converted": 2
+  },
   "runs": [
     {
       "project_id": "proj-1",
@@ -139,22 +142,24 @@ With `--format json`, the command prints a single JSON summary to stdout:
 |---|---|
 | `hub_id` | Hub identifier parsed from `--storage`. |
 | `dry_run` | Whether `--dry-run` was set. |
-| `discovered_runs` | Total runs discovered in the listed scope. |
+| `discovered_runs` | Total runs discovered in the listed scope (in storage lexical full-path order). |
 | `converted_runs` | Runs that produced (or verified) a complete L1 release. |
-| `parse_failed_runs` | Runs that failed permanently or on attempt-counted errors (causes exit code `2`). |
-| `skipped_runs` | Runs skipped by eligibility, markers, filters, or `--max-runs`. |
-| `runs` | Per-run outcome records. |
+| `parse_failed_runs` | Runs that failed permanently or on attempt-counted errors (causes exit code `2` when `project_errors` is empty). |
+| `skipped_runs` | Total runs skipped across both routine `skip_counts` and per-run skip statuses (`skipped_unsettled`, `skipped_max_runs`). |
+| `skip_counts` | Per-status counts for routine skips (`skipped_already_converted`, `skipped_previously_failed`, `skipped_no_converter`, `skipped_filtered`), omitted when empty. |
+| `project_errors` | Transient per-project listing errors (`project_id`, `error`), omitted when empty. Other projects continue processing, and the command exits `1` at the end. |
+| `runs` | Per-run outcome records for non-routine outcomes (`converted`, `dry_run`, `parse_failed`, `skipped_unsettled`, `skipped_max_runs`). |
 
-### Per-Run `status` Values
+### Status Values
 
-| Status | Meaning |
-|---|---|
-| `converted` | Release written/verified and completion marker recorded. |
-| `dry_run` | Run is eligible; no objects were written. |
-| `parse_failed` | Run failed validation, hash/contiguity check, timeout, or converter error; other runs continue. |
-| `skipped_unsettled` | Newest manifest is newer than `--settle`. |
-| `skipped_already_converted` | Completion marker already exists for `(run_id, parser_version, inventory_seq)`. |
-| `skipped_previously_failed` | Permanent or max-attempt failed marker already exists for `(run_id, parser_version, inventory_seq)`. |
-| `skipped_no_converter` | No built-in converter is registered for the run's harness. |
-| `skipped_filtered` | Excluded by `--parser-version` when the run's harness does not implement it. |
-| `skipped_max_runs` | Eligible run deferred because `--max-runs` was reached in this invocation. |
+| Status | Where reported | Meaning |
+|---|---|---|
+| `converted` | `runs` | Release written/verified and completion marker recorded. |
+| `dry_run` | `runs` | Run is eligible; no objects were written. |
+| `parse_failed` | `runs` | Run failed validation, hash/contiguity check, timeout, or converter error; other runs continue. |
+| `skipped_unsettled` | `runs` | Newest manifest is newer than `--settle`. |
+| `skipped_max_runs` | `runs` | Eligible run deferred because `--max-runs` was reached in this invocation. |
+| `skipped_already_converted` | `skip_counts` | Completion marker already exists for `(run_id, parser_version, inventory_seq)`. |
+| `skipped_previously_failed` | `skip_counts` | Permanent or max-attempt failed marker already exists for `(run_id, parser_version, inventory_seq)`. |
+| `skipped_no_converter` | `skip_counts` | No built-in converter is registered for the run's harness. |
+| `skipped_filtered` | `skip_counts` | Excluded by `--parser-version` when the run's harness does not implement it. |
