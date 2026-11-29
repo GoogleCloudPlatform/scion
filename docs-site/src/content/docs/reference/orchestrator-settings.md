@@ -211,6 +211,15 @@ Tiers merge field by field: a field set at a higher tier wins, and fields it lea
 - Kubernetes never adds a default memory or ephemeral-storage limit. Those limits apply only when you set `limits.memory` or `disk` (or the same key in `kubernetes.resources.limits`). With `runtime.enforce_resource_defaults: false` and no resources set, a Kubernetes pod gets the three default requests and no limits.
 - The built-in CPU limit never ends up below a larger CPU request. If `requests.cpu` is above `2` and no tier sets `limits.cpu`, the built-in limit is raised to the request, on every runtime. If `kubernetes.resources.requests.cpu` is above the resulting limit and `kubernetes.resources.limits.cpu` is unset, `kubernetes.resources.limits.cpu` is set to that request; Docker and Podman keep `--cpus 2`. A CPU limit you set yourself is never changed, so keep it at or above your CPU request.
 
+**Effective limits visibility (Go runtime env and startup banner).**
+
+Inside a container, tools such as `nproc` and `free` report host totals rather than cgroup quotas. To help agents and build tools size parallel work accurately:
+
+- **Go runtime environment (`GOMAXPROCS`, `GOMEMLIMIT`):** Docker, Podman, and Kubernetes derive `GOMAXPROCS` (the CPU limit rounded up to whole cores, at least `1`) and `GOMEMLIMIT` (90% of the memory limit, rounded down to whole `MiB`) from `resources.limits`. Inside Linux containers, `sciontool init` also reads effective cgroup limits (cgroup v2 `cpu.max` / `memory.max`, with cgroup v1 fallback) and exports any unset `GOMAXPROCS` or `GOMEMLIMIT`. Explicit values in agent `env` (for example `GOMEMLIMIT: "off"` or a custom `GOMAXPROCS`) always win.
+- **Startup banner and init log:** At container startup, `sciontool init` logs the effective cgroup limits and prints a single-line banner at the top of the tmux `agent` window (for inline tmux starts such as Docker and Podman):
+  - When limits are set: `Resources: CPU 2 (host: 32 CPUs) | Memory 8 GiB`
+  - When a limit is unset: `Resources: CPU 2 (host: 32 CPUs) | Memory unlimited (host: 64 GiB, 10 GiB avail)` (showing host CPU count and host memory total/available headroom from `/proc/meminfo`).
+
 ### Required Secrets
 
 Define secrets that must be provided to the agent. During agent creation, Scion utilizes an interactive `secrets-gather` pipeline to prompt for missing values if they are not already securely stored on the backend, ensuring sensitive credentials are never written to plain text configuration files.
