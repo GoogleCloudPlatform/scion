@@ -801,6 +801,7 @@ WEBCHAT_POSTGRES_TESTS := TestListTopicsByProjects_Postgres \
 	TestPromoteDM_ReallocatesConversationSeqWithoutCollision_Postgres \
 	TestTopicIdentityOwnership_Postgres \
 	TestTopicReconcile_Postgres \
+	TestUpdateTopic_ConcurrentLockOrder_Postgres \
 	TestChatSearchConversationIDWithoutThreadID_Postgres \
 	TestBackfillNativeMessageConversations_Idempotent_Postgres
 
