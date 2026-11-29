@@ -180,10 +180,10 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 	}
 
 	var (
-		notes          []string
-		rulesChanged   bool
-		notEvalCount   int
-		matchedCount   int
+		notes        []string
+		rulesChanged bool
+		notEvalCount int
+		matchedCount int
 	)
 	for _, c := range evalRes.Candidates {
 		if c.Outcome == trigger.CandidateOutcomeMatched {

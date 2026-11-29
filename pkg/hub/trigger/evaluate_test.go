@@ -146,13 +146,13 @@ func TestEvaluate_GoldenRuleTraceByteIdentical(t *testing.T) {
 	rules := newTestCELRules(t)
 
 	cases := []struct {
-		name            string
-		matchRules      []store.TriggerMatchRule
+		name             string
+		matchRules       []store.TriggerMatchRule
 		matchRuleCorrupt bool
-		wantStatus      string
-		wantThrough     string
-		wantDialect     string
-		wantTraceBytes  string
+		wantStatus       string
+		wantThrough      string
+		wantDialect      string
+		wantTraceBytes   string
 	}{
 		{
 			name: "two-element CEL match",
@@ -207,15 +207,15 @@ func TestEvaluate_GoldenRuleTraceByteIdentical(t *testing.T) {
 			st.events[ev.ID] = ev
 
 			tr := &store.Trigger{
-				ID:                    "tr-golden-" + tc.name,
-				ProjectID:             "proj-1",
-				Name:                  "golden",
-				Status:                store.TriggerStatusActive,
-				SourceKind:            store.TriggerSourceKindWebhook,
-				SourceID:              "ep-1",
-				MatchTypes:            []string{"deploy.started"},
-				MatchRules:            tc.matchRules,
-				MatchRulesCorrupt:     tc.matchRuleCorrupt,
+				ID:                   "tr-golden-" + tc.name,
+				ProjectID:            "proj-1",
+				Name:                 "golden",
+				Status:               store.TriggerStatusActive,
+				SourceKind:           store.TriggerSourceKindWebhook,
+				SourceID:             "ep-1",
+				MatchTypes:           []string{"deploy.started"},
+				MatchRules:           tc.matchRules,
+				MatchRulesCorrupt:    tc.matchRuleCorrupt,
 				ActionType:           store.TriggerActionMessage,
 				ActionPayload:        `{"agentId":"ag-1","message":"hi"}`,
 				InitiatorAttribution: store.InitiatorAttribution{AuthorizationRevision: 1},
