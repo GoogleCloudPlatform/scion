@@ -1638,6 +1638,18 @@ authDone:
 		opts.HarnessAuth = ""
 	}
 
+	// Drop a system-generated prior-completion notice when the harness cannot
+	// accept a task on argv (for example hermes without command.task_flag,
+	// ptone/scion#10085): a user-taskless start/restart of a completed agent
+	// should start promptless rather than fail validation.
+	if priorStatusNotice && h != nil {
+		preTask, preCmdArgs := resolveBaseCommandInputs(finalScionCfg, resolvedHarnessArgs, task)
+		if err := harness.ValidateCommand(h, preTask, harnessResume(opts), preCmdArgs); errors.Is(err, harness.ErrHermesTaskStartUnsupported) || errors.Is(err, harness.ErrHermesResumeWithTaskUnsupported) {
+			task = ""
+			priorStatusNotice = false
+		}
+	}
+
 	// Reject a generic harness start whose command would be empty before
 	// pulling images, writing credentials, or creating any runtime resource
 	// (ptone/scion#5082). Checked before modelCommandArgs so --model alone

@@ -281,6 +281,11 @@ func validateContainerScriptCommand(entry config.HarnessConfigEntry, task string
 	if task == "" {
 		return nil
 	}
+	// Hard-coded for hermes until upstream hermes-agent gains an interactive
+	// initial-prompt CLI flag (allowing command.task_flag to be set in
+	// harnesses/hermes/config.yaml) or Scion adds a generic post-ready task
+	// delivery mechanism (ptone/scion#10085); remove this branch once either
+	// lands.
 	if entry.Harness == "hermes" && (entry.Command == nil || strings.TrimSpace(entry.Command.TaskFlag) == "") {
 		if resume {
 			return ErrHermesResumeWithTaskUnsupported
