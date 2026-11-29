@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 )
@@ -80,14 +81,46 @@ func (s *Server) dispatchMCP(next http.Handler) http.Handler {
 		}
 
 		var rpcReq rawJSONRPCRequest
-		if json.Unmarshal(body, &rpcReq) == nil && rpcReq.Method == "events/stream" {
-			s.handleEventsStream(w, r, rpcReq)
-			return
+		if json.Unmarshal(body, &rpcReq) == nil && strings.HasPrefix(rpcReq.Method, "events/") {
+			if !s.validateEventsRoutingHeaders(w, r, rpcReq) {
+				return
+			}
+			if rpcReq.Method == "events/stream" {
+				s.handleEventsStream(w, r, rpcReq)
+				return
+			}
 		}
 
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		next.ServeHTTP(w, r)
 	})
+}
+
+// validateEventsRoutingHeaders enforces SEP-2243 Mcp-Method and Mcp-Name
+// routing header consistency on every events/* method. Missing headers are
+// accepted leniently; a present header that does not match the request method
+// or params.name is rejected with HTTP 400 and JSON-RPC -32020.
+func (s *Server) validateEventsRoutingHeaders(w http.ResponseWriter, r *http.Request, rpcReq rawJSONRPCRequest) bool {
+	auth, _ := requestAuthFromContext(r.Context())
+	if hdrMethod := strings.TrimSpace(r.Header.Get("Mcp-Method")); hdrMethod != "" && hdrMethod != rpcReq.Method {
+		s.auditEventCall(nil, auth, rpcReq.Method, "", "header_mismatch", http.StatusBadRequest, 0)
+		writeJSONRPCErrorResponse(w, http.StatusBadRequest, rpcReq.ID, newJSONRPCError(codeHeaderMismatch, "Mcp-Method header does not match request method", nil))
+		return false
+	}
+	if hdrName := strings.TrimSpace(r.Header.Get("Mcp-Name")); hdrName != "" {
+		var nameHolder struct {
+			Name string `json:"name"`
+		}
+		if len(rpcReq.Params) > 0 {
+			_ = json.Unmarshal(rpcReq.Params, &nameHolder)
+		}
+		if hdrName != strings.TrimSpace(nameHolder.Name) {
+			s.auditEventCall(nil, auth, rpcReq.Method, "", "header_mismatch", http.StatusBadRequest, 0)
+			writeJSONRPCErrorResponse(w, http.StatusBadRequest, rpcReq.ID, newJSONRPCError(codeHeaderMismatch, "Mcp-Name header does not match params.name", nil))
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcReq rawJSONRPCRequest) {
@@ -196,9 +229,11 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 		wait = requested
 	}
 
-	var cursor string
-	if params.Cursor != nil {
-		cursor = strings.TrimSpace(*params.Cursor)
+	cursor, curErr := validateMCPCursor(params.Cursor)
+	if curErr != nil {
+		s.auditEventCall(nil, auth, "events/stream", convID, "invalid_input", http.StatusBadRequest, time.Since(start))
+		writeJSONRPCErrorResponse(w, http.StatusOK, rpcReq.ID, curErr)
+		return
 	}
 
 	var minTime time.Time
@@ -380,6 +415,25 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 		s.auditEventCall(nil, auth, "events/stream", convID, resultLabel, finalHubStatus, time.Since(start))
 	}()
 
+	checkExperimentEnabled := func() bool {
+		enabled, expErr := s.backend.ExperimentEnabled(streamCtx, Credential{}, experiments.MCPServer)
+		if expErr != nil {
+			if streamCtx.Err() != nil {
+				return true
+			}
+			s.logger.Warn("MCP experiment re-check failed on active stream", "error", expErr)
+			return true
+		}
+		if !enabled {
+			resultLabel = "experiment_disabled"
+			finalHubStatus = http.StatusNotFound
+			sendTerminated(codeNotFound, "MCP server experiment is not enabled", "experiment_disabled", "", map[string]any{"kind": "event"})
+			sendFinalResult()
+			return false
+		}
+		return true
+	}
+
 	var (
 		sentActive       bool
 		pendingTruncated bool
@@ -393,6 +447,15 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 		pendingTruncated = true
 	}
 	if initialTransient != nil {
+		// Per SEP-3415, notifications/events/active must be sent before any
+		// notifications/events/error even on a degraded open.
+		if !sentActive {
+			if err := sendActive(cursor, pendingTruncated); err != nil {
+				return
+			}
+			sentActive = true
+			pendingTruncated = false
+		}
 		if err := sendError(jsonrpc.CodeInternalError, formatHubToolError(initialTransient), map[string]any{"reason": "upstream_error"}); err != nil {
 			return
 		}
@@ -453,6 +516,9 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 			initialStream = nil
 
 			if curStream == nil {
+				if !checkExperimentEnabled() {
+					return
+				}
 				opts := hubclient.WatchOptions{
 					Cursor: cursor,
 					Filter: filter,
@@ -473,6 +539,9 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 						return
 					}
 					if errors.Is(openErr, hubclient.ErrWatchStreamUnsupported) {
+						if !checkExperimentEnabled() {
+							return
+						}
 						useSSE = false
 						continue
 					}
@@ -553,6 +622,11 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 						cursor = frame.Cursor
 					}
 				case "heartbeat":
+					if !checkExperimentEnabled() {
+						stopClose()
+						_ = curStream.Close()
+						return
+					}
 					if frame.Cursor != "" {
 						cursor = frame.Cursor
 					}
@@ -613,11 +687,20 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 		}
 
 		// Long-poll fallback mode.
+		if !checkExperimentEnabled() {
+			return
+		}
 		pollOpts := hubclient.WatchOptions{
 			Cursor: cursor,
 			Filter: filter,
 			Limit:  defaultReadLimit,
 			Wait:   wait,
+		}
+		if !sentActive {
+			// Emit initial notifications/events/active (e.g. truncated:true after
+			// an expired initial cursor) immediately without blocking for Wait.
+			pollOpts.Immediate = true
+			pollOpts.Wait = 0
 		}
 		if cursor == "" {
 			pollOpts.Start = "head"
@@ -647,6 +730,9 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 			continue
 		}
 
+		if !checkExperimentEnabled() {
+			return
+		}
 		backoff = streamBackoffInitial
 		if !sentActive || pendingTruncated || res.Truncated {
 			trunc := res.Truncated || pendingTruncated

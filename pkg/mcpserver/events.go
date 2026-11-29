@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -223,9 +224,10 @@ func (s *Server) handleEventsPoll(ctx context.Context, ss *mcp.ServerSession, pa
 		limit = maxReadLimit
 	}
 
-	var cursor string
-	if params.Cursor != nil {
-		cursor = strings.TrimSpace(*params.Cursor)
+	cursor, curErr := validateMCPCursor(params.Cursor)
+	if curErr != nil {
+		s.auditEventCall(ss, auth, "events/poll", convID, "invalid_input", http.StatusBadRequest, time.Since(start))
+		return nil, curErr
 	}
 
 	watchOpts := hubclient.WatchOptions{
@@ -301,6 +303,22 @@ func (s *Server) handleEventsPoll(ctx context.Context, ss *mcp.ServerSession, pa
 		HasMore:    wRes.HasMore,
 		NextPollMs: nextPollMs,
 	}, nil
+}
+
+// validateMCPCursor validates an opaque cursor passed at the MCP boundary.
+// Rejects any whitespace or control characters with JSON-RPC -32602 so
+// malformed cursors cannot smuggle header or SSE framing characters.
+func validateMCPCursor(raw *string) (string, *jsonrpc.Error) {
+	if raw == nil {
+		return "", nil
+	}
+	v := *raw
+	for _, r := range v {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", newJSONRPCError(jsonrpc.CodeInvalidParams, "cursor must not contain whitespace or control characters", nil)
+		}
+	}
+	return v, nil
 }
 
 func parseConversationEventArgs(name string, args map[string]any) (convID, filter string, rpcErr *jsonrpc.Error) {

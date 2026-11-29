@@ -1354,6 +1354,66 @@ func TestConversationWatch_SSEMode(t *testing.T) {
 	assert.NotContains(t, collected, "hello via sse")
 	cancelResume()
 
+	// 4b. Last-Event-ID takes precedence over cursor, after_message, and start query params.
+	precCtx, cancelPrec := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelPrec()
+	precURL := fmt.Sprintf("%s/api/v1/conversations/%s/watch?cursor=%s&after_message=%s&start=head&wait=500ms&filter=all",
+		ts.URL, conv.ID, activeFrame.id, msg1.ID)
+	precReq, err := http.NewRequestWithContext(precCtx, http.MethodGet, precURL, nil)
+	require.NoError(t, err)
+	precReq.Header.Set("Authorization", "Bearer "+memberTok)
+	precReq.Header.Set("Accept", "text/event-stream")
+	precReq.Header.Set("Last-Event-ID", msgFrame.id)
+	precResp, err := http.DefaultClient.Do(precReq)
+	require.NoError(t, err)
+	defer precResp.Body.Close()
+	require.Equal(t, http.StatusOK, precResp.StatusCode)
+
+	var precCollected string
+	precUntil := time.Now().Add(2 * time.Second)
+	for time.Now().Before(precUntil) && !strings.Contains(precCollected, "second message after resume") {
+		n, rErr := precResp.Body.Read(buf)
+		if n > 0 {
+			precCollected += string(buf[:n])
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	assert.Contains(t, precCollected, "second message after resume")
+	assert.NotContains(t, precCollected, "hello via sse")
+	cancelPrec()
+
+	// 4c. Cursor with embedded newline is canonicalized via EncodeCursor before echoing in SSE id:.
+	canonCtx, cancelCanon := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelCanon()
+	mid := len(msgFrame.id) / 2
+	dirtyCursor := msgFrame.id[:mid] + "%0A" + msgFrame.id[mid:]
+	canonURL := fmt.Sprintf("%s/api/v1/conversations/%s/watch?cursor=%s&wait=500ms&filter=all", ts.URL, conv.ID, dirtyCursor)
+	canonReq, err := http.NewRequestWithContext(canonCtx, http.MethodGet, canonURL, nil)
+	require.NoError(t, err)
+	canonReq.Header.Set("Authorization", "Bearer "+memberTok)
+	canonReq.Header.Set("Accept", "text/event-stream")
+	canonResp, err := http.DefaultClient.Do(canonReq)
+	require.NoError(t, err)
+	defer canonResp.Body.Close()
+	require.Equal(t, http.StatusOK, canonResp.StatusCode)
+
+	var canonCollected string
+	canonUntil := time.Now().Add(2 * time.Second)
+	for time.Now().Before(canonUntil) && !strings.Contains(canonCollected, "second message after resume") {
+		n, rErr := canonResp.Body.Read(buf)
+		if n > 0 {
+			canonCollected += string(buf[:n])
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	assert.Contains(t, canonCollected, "id: "+msgFrame.id+"\nevent: active\n")
+	assert.Contains(t, canonCollected, `"cursor":"`+msgFrame.id+`"`)
+	cancelCanon()
+
 	// 5. Membership-change event naming the user closes an active 30s SSE stream promptly (<2s).
 	memCtx, cancelMem := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelMem()

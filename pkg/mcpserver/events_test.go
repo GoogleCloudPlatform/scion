@@ -1122,3 +1122,443 @@ func TestEventsStream_ForwardsXFFThroughFrontDoor(t *testing.T) {
 		t.Fatalf("Hub X-Forwarded-For = %q, want %q", xff, "203.0.113.42")
 	}
 }
+
+func TestEventsStream_ExperimentDisabledTerminatesStream(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sseMode bool
+	}{
+		{name: "sse_mode", sseMode: true},
+		{name: "long_poll_fallback", sseMode: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var enabled atomic.Bool
+			enabled.Store(true)
+			var streamOpened atomic.Bool
+			flagTurnedOff := make(chan struct{})
+
+			fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/auth/me" {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-exp", "email": "exp@example.com"})
+					return
+				}
+				if tc.sseMode {
+					if !enabled.Load() {
+						// Embedded Hub behavior: when hub.mcp_server is off, /watch falls back to JSON.
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(map[string]any{"events": []any{}, "nextCursor": "cur-1", "timedOut": true})
+						return
+					}
+					fl := w.(http.Flusher)
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.WriteHeader(http.StatusOK)
+					fl.Flush()
+					_, _ = fmt.Fprintf(w, "id: cur-1\nevent: active\ndata: {\"cursor\":\"cur-1\",\"truncated\":false}\n\n")
+					fl.Flush()
+					streamOpened.Store(true)
+					select {
+					case <-flagTurnedOff:
+					case <-r.Context().Done():
+						return
+					}
+					// Emit a heartbeat after the flag is turned off; MCP must re-check and terminate without forwarding it or subsequent events.
+					_, _ = fmt.Fprintf(w, "id: cur-1\nevent: heartbeat\ndata: {\"cursor\":\"cur-1\"}\n\n")
+					fl.Flush()
+					_, _ = fmt.Fprintf(w, "id: cur-2\nevent: message\ndata: {\"eventId\":\"msg:m-after\",\"type\":\"conversation.message.created\",\"cursor\":\"cur-2\",\"data\":{\"id\":\"m-after\",\"msg\":\"must-not-deliver\"}}\n\n")
+					fl.Flush()
+					<-r.Context().Done()
+					return
+				}
+
+				// Long-poll fallback mode: always return JSON.
+				w.Header().Set("Content-Type", "application/json")
+				if strings.Contains(r.Header.Get("Accept"), "text/event-stream") || r.URL.Query().Get("wait") == "0" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"events": []any{}, "nextCursor": "cur-1", "timedOut": false})
+					return
+				}
+				select {
+				case <-flagTurnedOff:
+				case <-r.Context().Done():
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"events": []map[string]any{
+						{"eventId": "msg:m-after", "type": "conversation.message.created", "cursor": "cur-2", "data": map[string]any{"id": "m-after", "msg": "must-not-deliver"}},
+					},
+					"nextCursor": "cur-2",
+					"timedOut":   false,
+				})
+			})
+
+			backend := NewBackend(BackendOptions{
+				HubBaseURL: "http://in-process",
+				Transport:  &InProcessTransport{Handler: fakeHub},
+				ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+					return enabled.Load(), nil
+				},
+				DisableTransportAuth: true,
+			})
+			srv, err := New(Options{Backend: backend, StreamWait: 200 * time.Millisecond})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+				`{"jsonrpc":"2.0","id":7,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-exp"}}}`,
+			))
+			req.Header.Set("Authorization", "Bearer scion_pat_exp")
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+
+			frames := make(chan sseRPCMessage, 16)
+			go readSSEJSONRPCFrames(resp.Body, frames)
+
+			// First frame must be active.
+			select {
+			case fr, ok := <-frames:
+				if !ok || fr.Method != "notifications/events/active" {
+					t.Fatalf("first frame = (%v, %+v), want notifications/events/active", ok, fr)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for active frame")
+			}
+
+			// Flip the experiment flag off and let the Hub emit its next frame/poll.
+			enabled.Store(false)
+			close(flagTurnedOff)
+
+			var gotTerminated, gotFinalResult bool
+			for fr := range frames {
+				switch fr.Method {
+				case "notifications/events/event", "notifications/events/heartbeat":
+					t.Fatalf("received unexpected %s frame after hub.mcp_server was disabled", fr.Method)
+				case "notifications/events/terminated":
+					var p struct {
+						Reason string `json:"reason"`
+						Error  struct {
+							Code int64 `json:"code"`
+						} `json:"error"`
+					}
+					_ = json.Unmarshal(fr.Params, &p)
+					if p.Reason != "experiment_disabled" {
+						t.Fatalf("terminated reason = %q, want experiment_disabled", p.Reason)
+					}
+					if p.Error.Code != codeNotFound {
+						t.Fatalf("terminated error code = %d, want %d", p.Error.Code, codeNotFound)
+					}
+					gotTerminated = true
+				case "":
+					if len(fr.Result) > 0 {
+						gotFinalResult = true
+					}
+				}
+			}
+			if !gotTerminated {
+				t.Fatal("expected notifications/events/terminated when hub.mcp_server is disabled")
+			}
+			if !gotFinalResult {
+				t.Fatal("expected final StreamEventsResult before EOF")
+			}
+		})
+	}
+}
+
+func TestEvents_McpNameHeaderValidation(t *testing.T) {
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/auth/me" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-hdr", "email": "hdr@example.com"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"events": []any{}, "nextCursor": "cur-hdr", "timedOut": false})
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	post := func(body, mcpName string) (*http.Response, []byte) {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer scion_pat_hdr")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if mcpName != "" {
+			req.Header.Set("Mcp-Name", mcpName)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp, b
+	}
+
+	pollBody := `{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"}}}`
+	listBody := `{"jsonrpc":"2.0","id":2,"method":"events/list","params":{}}`
+
+	// events/poll: mismatched Mcp-Name -> HTTP 400 + JSON-RPC -32020.
+	resp, b := post(pollBody, "some.other.event")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("events/poll mismatch status = %d, want 400 (body=%s)", resp.StatusCode, b)
+	}
+	if !strings.Contains(string(b), "-32020") {
+		t.Fatalf("events/poll mismatch body = %s, want -32020", b)
+	}
+
+	// events/poll: matching Mcp-Name -> HTTP 200.
+	resp, b = post(pollBody, EventNameConversationMessageCreated)
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(b), `"error"`) {
+		t.Fatalf("events/poll matching header failed: status=%d body=%s", resp.StatusCode, b)
+	}
+
+	// events/poll: missing Mcp-Name -> HTTP 200 (lenient).
+	resp, b = post(pollBody, "")
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(b), `"error"`) {
+		t.Fatalf("events/poll missing header failed: status=%d body=%s", resp.StatusCode, b)
+	}
+
+	// events/list: non-empty Mcp-Name -> HTTP 400 + JSON-RPC -32020.
+	resp, b = post(listBody, EventNameConversationMessageCreated)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("events/list mismatch status = %d, want 400 (body=%s)", resp.StatusCode, b)
+	}
+	if !strings.Contains(string(b), "-32020") {
+		t.Fatalf("events/list mismatch body = %s, want -32020", b)
+	}
+
+	// events/list: missing Mcp-Name -> HTTP 200.
+	resp, b = post(listBody, "")
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(b), `"error"`) {
+		t.Fatalf("events/list missing header failed: status=%d body=%s", resp.StatusCode, b)
+	}
+}
+
+func TestEventsStream_ActiveBeforeErrorOnDegradedOpen(t *testing.T) {
+	var attempts atomic.Int32
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/me" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-deg", "email": "deg@example.com"})
+			return
+		}
+		if attempts.Add(1) == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "internal_error", "message": "temporary outage"}})
+			return
+		}
+		fl := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl.Flush()
+		_, _ = fmt.Fprintf(w, "id: cur-ok\nevent: active\ndata: {\"cursor\":\"cur-ok\",\"truncated\":false}\n\n")
+		fl.Flush()
+		<-r.Context().Done()
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend, StreamWait: time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-deg"}}}`,
+	))
+	req.Header.Set("Authorization", "Bearer scion_pat_deg")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	frames := make(chan sseRPCMessage, 8)
+	go readSSEJSONRPCFrames(resp.Body, frames)
+
+	fr1 := <-frames
+	fr2 := <-frames
+	cancel()
+
+	if fr1.Method != "notifications/events/active" {
+		t.Fatalf("frame 1 = %q, want notifications/events/active before error", fr1.Method)
+	}
+	if fr2.Method != "notifications/events/error" {
+		t.Fatalf("frame 2 = %q, want notifications/events/error", fr2.Method)
+	}
+}
+
+func TestEventsStream_LongPollFallbackExpiredCursorImmediateActive(t *testing.T) {
+	var watchCalls atomic.Int32
+	var secondWait atomic.Value
+
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/auth/me" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-lpf", "email": "lpf@example.com"})
+			return
+		}
+		if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			// Return JSON so WatchStream returns ErrWatchStreamUnsupported.
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": []any{}, "nextCursor": "cur-ignored"})
+			return
+		}
+		n := watchCalls.Add(1)
+		if n == 1 {
+			// Initial validation poll sees expired cursor -> 410.
+			w.WriteHeader(http.StatusGone)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "cursor_expired", "message": "cursor expired"}})
+			return
+		}
+		if n == 2 {
+			secondWait.Store(r.URL.Query().Get("wait"))
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": []any{}, "nextCursor": "cur-head", "timedOut": false})
+			return
+		}
+		<-r.Context().Done()
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend, StreamWait: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-lpf"},"cursor":"cur-expired"}}`,
+	))
+	req.Header.Set("Authorization", "Bearer scion_pat_lpf")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	frames := make(chan sseRPCMessage, 8)
+	go readSSEJSONRPCFrames(resp.Body, frames)
+
+	select {
+	case fr := <-frames:
+		if fr.Method != "notifications/events/active" {
+			t.Fatalf("first frame = %q, want notifications/events/active", fr.Method)
+		}
+		var p struct {
+			Cursor    string `json:"cursor"`
+			Truncated bool   `json:"truncated"`
+		}
+		_ = json.Unmarshal(fr.Params, &p)
+		if !p.Truncated || p.Cursor != "cur-head" {
+			t.Fatalf("active params = %+v, want cursor=cur-head truncated=true", p)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("active{truncated:true} took %v, want immediate (<1s)", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for immediate active{truncated:true}")
+	}
+	cancel()
+
+	if got, _ := secondWait.Load().(string); got != "0" {
+		t.Fatalf("fallback recovery poll wait = %q, want \"0\" (immediate)", got)
+	}
+}
+
+func TestEvents_RejectsWhitespaceAndControlCharsInCursor(t *testing.T) {
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/auth/me" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-cur", "email": "cur@example.com"})
+			return
+		}
+		t.Errorf("Hub should not be called for malformed cursor: %s", r.URL.String())
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	badCursors := []string{
+		"abc\ndef",
+		"abc\rdef",
+		"abc def",
+		"abc\tdef",
+		"abc\x00def",
+		" leading",
+		"trailing ",
+	}
+	for _, method := range []string{"events/poll", "events/stream"} {
+		for _, cur := range badCursors {
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"method":  method,
+				"params": map[string]any{
+					"name":      EventNameConversationMessageCreated,
+					"arguments": map[string]any{"conversation_id": "conv-1"},
+					"cursor":    cur,
+				},
+			})
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", bytes.NewReader(payload))
+			req.Header.Set("Authorization", "Bearer scion_pat_cur")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s(%q): Do: %v", method, cur, err)
+			}
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if !strings.Contains(string(b), "-32602") {
+				t.Errorf("%s(%q): response = %s, want JSON-RPC -32602", method, cur, b)
+			}
+		}
+	}
+}

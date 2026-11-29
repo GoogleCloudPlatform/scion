@@ -15,10 +15,13 @@
 package hubclient
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,6 +167,182 @@ func TestConversationService_Watch_ErrorMapping(t *testing.T) {
 		c, err := New(srv.URL)
 		require.NoError(t, err)
 		_, err = c.Conversations().Watch(context.Background(), "conv-1", WatchOptions{Cursor: "bad"})
+		assert.ErrorIs(t, err, ErrInvalidCursor)
+	})
+}
+
+func TestWatchStream_NextSSEParser(t *testing.T) {
+	oversizedLine := "data: " + strings.Repeat("a", watchStreamMaxFrameSize+128) + "\n\n"
+
+	tests := []struct {
+		name      string
+		wire      string
+		wantKinds []string
+		check     func(t *testing.T, frames []*WatchStreamEvent, finalErr error)
+	}{
+		{
+			name: "active, comment lines, multi-line data, heartbeat, and error",
+			wire: strings.Join([]string{
+				": keepalive comment",
+				"id: cur-0",
+				"event: active",
+				`data: {"cursor":"cur-0","truncated":true}`,
+				"",
+				": another comment",
+				"id: cur-1",
+				"event: message",
+				`data: {"eventId":"msg:1",`,
+				`data: "type":"conversation.message.created",`,
+				`data: "cursor":"cur-1",`,
+				`data: "data":{"id":"1","msg":"hello multiline"}}`,
+				"",
+				"id: cur-1",
+				"event: heartbeat",
+				`data: {"cursor":"cur-1"}`,
+				"",
+				"event: error",
+				`data: {"message":"token revoked"}`,
+				"",
+			}, "\n"),
+			wantKinds: []string{"active", "message", "heartbeat", "error"},
+			check: func(t *testing.T, frames []*WatchStreamEvent, finalErr error) {
+				assert.ErrorIs(t, finalErr, io.EOF)
+				require.Len(t, frames, 4)
+				assert.Equal(t, "cur-0", frames[0].Cursor)
+				assert.True(t, frames[0].Truncated)
+
+				require.NotNil(t, frames[1].Event)
+				assert.Equal(t, "msg:1", frames[1].Event.EventID)
+				assert.Equal(t, "cur-1", frames[1].Cursor)
+				assert.Equal(t, "hello multiline", frames[1].Event.Data.Msg)
+
+				assert.Equal(t, "cur-1", frames[2].Cursor)
+				assert.Equal(t, "token revoked", frames[3].ErrorMsg)
+			},
+		},
+		{
+			name:      "missing event field defaults to message",
+			wire:      "id: cur-def\ndata: {\"eventId\":\"msg:def\",\"cursor\":\"cur-def\",\"data\":{\"id\":\"def\",\"msg\":\"defaulted\"}}\n\n",
+			wantKinds: []string{"message"},
+			check: func(t *testing.T, frames []*WatchStreamEvent, finalErr error) {
+				assert.ErrorIs(t, finalErr, io.EOF)
+				require.Len(t, frames, 1)
+				require.NotNil(t, frames[0].Event)
+				assert.Equal(t, "msg:def", frames[0].Event.EventID)
+				assert.Equal(t, "defaulted", frames[0].Event.Data.Msg)
+			},
+		},
+		{
+			name: "frame over 4 MiB returns bufio.ErrTooLong",
+			wire: oversizedLine,
+			check: func(t *testing.T, frames []*WatchStreamEvent, finalErr error) {
+				assert.Empty(t, frames)
+				assert.ErrorIs(t, finalErr, bufio.ErrTooLong)
+			},
+		},
+		{
+			name: "EOF mid-frame with truncated JSON returns decode error",
+			wire: "event: message\ndata: {\"eventId\":\"msg:half\"",
+			check: func(t *testing.T, frames []*WatchStreamEvent, finalErr error) {
+				assert.Empty(t, frames)
+				require.Error(t, finalErr)
+				assert.NotErrorIs(t, finalErr, io.EOF)
+				assert.Contains(t, finalErr.Error(), "decode watch SSE message frame")
+			},
+		},
+		{
+			name:      "EOF mid-frame with complete JSON flushes final frame then EOF",
+			wire:      "id: cur-eof\nevent: heartbeat\ndata: {\"cursor\":\"cur-eof\"}",
+			wantKinds: []string{"heartbeat"},
+			check: func(t *testing.T, frames []*WatchStreamEvent, finalErr error) {
+				assert.ErrorIs(t, finalErr, io.EOF)
+				require.Len(t, frames, 1)
+				assert.Equal(t, "cur-eof", frames[0].Cursor)
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "text/event-stream", r.Header.Get("Accept"))
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, tc.wire)
+			}))
+			defer srv.Close()
+
+			c, err := New(srv.URL)
+			require.NoError(t, err)
+			ws, err := c.Conversations().WatchStream(context.Background(), "conv-sse", WatchOptions{Cursor: "cur-start"})
+			require.NoError(t, err)
+			defer func() { _ = ws.Close() }()
+
+			var frames []*WatchStreamEvent
+			var finalErr error
+			for {
+				fr, nErr := ws.Next()
+				if nErr != nil {
+					finalErr = nErr
+					break
+				}
+				frames = append(frames, fr)
+			}
+			if len(tc.wantKinds) > 0 {
+				gotKinds := make([]string, len(frames))
+				for i, f := range frames {
+					gotKinds[i] = f.Kind
+				}
+				assert.Equal(t, tc.wantKinds, gotKinds)
+			}
+			tc.check(t, frames, finalErr)
+		})
+	}
+}
+
+func TestConversationService_WatchStream_HandshakeErrors(t *testing.T) {
+	t.Run("non-SSE content type returns ErrWatchStreamUnsupported", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(WatchResult{NextCursor: "cur-json"})
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL)
+		require.NoError(t, err)
+		_, err = c.Conversations().WatchStream(context.Background(), "conv-1", WatchOptions{})
+		assert.ErrorIs(t, err, ErrWatchStreamUnsupported)
+	})
+
+	t.Run("410 maps to ErrCursorExpired", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusGone)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"code": "cursor_expired", "message": "expired"},
+			})
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL)
+		require.NoError(t, err)
+		_, err = c.Conversations().WatchStream(context.Background(), "conv-1", WatchOptions{Cursor: "old"})
+		assert.ErrorIs(t, err, ErrCursorExpired)
+	})
+
+	t.Run("400 invalid_cursor maps to ErrInvalidCursor", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"code": "invalid_cursor", "message": "bad"},
+			})
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL)
+		require.NoError(t, err)
+		_, err = c.Conversations().WatchStream(context.Background(), "conv-1", WatchOptions{Cursor: "bad"})
 		assert.ErrorIs(t, err, ErrInvalidCursor)
 	})
 }

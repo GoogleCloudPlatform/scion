@@ -604,12 +604,14 @@ func (s *Server) handleConvWatchSSE(
 ) {
 	ctx := r.Context()
 
-	// Last-Event-ID provides standard SSE cursor resume when no explicit
-	// cursor query parameter is supplied.
-	if cursor == "" {
-		if lastID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); lastID != "" {
-			cursor = eventfeed.Cursor(lastID)
-		}
+	// Last-Event-ID provides standard SSE cursor resume and takes precedence
+	// over query parameters (cursor, after_message, start) so EventSource
+	// reconnects resume from the latest received frame rather than replaying
+	// from the initial URL query.
+	if lastID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); lastID != "" {
+		cursor = eventfeed.Cursor(lastID)
+		afterMessageID = ""
+		start = ""
 	}
 
 	// Subscribe to membership changes BEFORE authorizing so a revocation
@@ -695,6 +697,15 @@ func (s *Server) handleConvWatchSSE(
 		}
 		flusher.Flush()
 		return nil
+	}
+
+	// Canonicalize the caller-supplied cursor before echoing it into SSE
+	// frames so base64url inputs containing ignored newlines cannot inject
+	// SSE framing into id: lines.
+	if cursor != "" {
+		if seq, decErr := eventfeed.DecodeCursor(cursor, id); decErr == nil {
+			cursor = eventfeed.EncodeCursor(id, seq)
+		}
 	}
 
 	// Emit initial active frame. If initial events are about to be streamed,
