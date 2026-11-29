@@ -72,7 +72,6 @@ func TestObject_AbsentIsError_NeverZero(t *testing.T) {
 	act := map[string]any{
 		"event": rulefacts.ProjectObjects(rulefacts.Facts{
 			Message: rulefacts.MessageFacts{
-				ID:         "msg-1",
 				Kind:       rulefacts.KindEvent,
 				Type:       "system",
 				Origin:     rulefacts.OriginTrigger,
@@ -90,13 +89,22 @@ func TestObject_AbsentIsError_NeverZero(t *testing.T) {
 		}, rulefacts.ScopeTriggerChat),
 	}
 
+	// Covers actor/event absent reads plus O4 trigger_chat message-level,
+	// target, and conversation absent reads (defeats M14).
 	for _, expr := range []string{
 		`event.actor.attributes.template == ""`,
 		`event.actor.created_by.id == ""`,
 		`event.actor.root_user_id == ""`,
+		`event.message.id == ""`,
+		`event.message.created_at == timestamp("1970-01-01T00:00:00Z")`,
+		`event.message.intent == ""`,
+		`event.message.system.category == ""`,
+		`event.message.interaction.count == 0`,
 		`event.message.event.reason == ""`,
 		`event.message.event.subject == ""`,
 		`size(event.message.event.templated_vars) == 0`,
+		`event.target.id == ""`,
+		`event.message.context.conversation.id == ""`,
 	} {
 		prog, err := eng.Compile(expr, boolKind)
 		require.NoError(t, err, expr)
@@ -128,7 +136,6 @@ func TestObject_HasFalseWhenAbsent(t *testing.T) {
 	act := map[string]any{
 		"event": rulefacts.ProjectObjects(rulefacts.Facts{
 			Message: rulefacts.MessageFacts{
-				ID:         "msg-1",
 				Kind:       rulefacts.KindText,
 				Type:       "chat",
 				Origin:     rulefacts.OriginAgent,
@@ -142,8 +149,14 @@ func TestObject_HasFalseWhenAbsent(t *testing.T) {
 		`has(event.actor.attributes.template)`,
 		`has(event.actor.created_by)`,
 		`has(event.actor.root_user_id)`,
-		`has(event.message.event)`,
+		`has(event.message.id)`,
 		`has(event.message.created_at)`,
+		`has(event.message.intent)`,
+		`has(event.message.event)`,
+		`has(event.message.system)`,
+		`has(event.message.interaction)`,
+		`has(event.target)`,
+		`has(event.message.context.conversation)`,
 	} {
 		prog, err := eng.Compile(expr, boolKind)
 		require.NoError(t, err, expr)

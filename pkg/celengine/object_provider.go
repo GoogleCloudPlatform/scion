@@ -262,27 +262,20 @@ func (v *celObjectVal) Type() ref.Type {
 }
 
 // visibleFields returns a map view of present, non-nil, DECLARED fields only
-// (recursively filtering nested declared objects). Undeclared fields are never
-// exposed via Value() or ConvertToNative().
+// (recursively filtering nested declared objects). Undeclared fields and
+// objects whose type name is not declared in this environment (v.declared == nil)
+// fail closed and expose nothing.
 func (v *celObjectVal) visibleFields() map[string]any {
-	if v.declared != nil {
-		out := make(map[string]any, len(v.declared.fieldNames))
-		for _, fn := range v.declared.fieldNames {
-			raw, present := v.obj.ObjectField(fn)
-			if !present || isAbsentRawValue(raw) {
-				continue
-			}
-			out[fn] = v.visibleFieldValue(raw)
-		}
-		return out
+	if v.declared == nil {
+		return map[string]any{}
 	}
-	rawFields := v.obj.ObjectFields()
-	out := make(map[string]any, len(rawFields))
-	for k, raw := range rawFields {
-		if isAbsentRawValue(raw) {
+	out := make(map[string]any, len(v.declared.fieldNames))
+	for _, fn := range v.declared.fieldNames {
+		raw, present := v.obj.ObjectField(fn)
+		if !present || isAbsentRawValue(raw) {
 			continue
 		}
-		out[k] = v.visibleFieldValue(raw)
+		out[fn] = v.visibleFieldValue(raw)
 	}
 	return out
 }
@@ -305,41 +298,25 @@ func (v *celObjectVal) Equal(other ref.Val) ref.Val {
 	if !ok {
 		return types.False
 	}
+	if v.declared == nil || o.declared == nil {
+		return types.False
+	}
 	if v.typeName != o.typeName {
 		return types.False
 	}
-	if v.declared != nil {
-		for _, fn := range v.declared.fieldNames {
-			lRaw, lPres := v.obj.ObjectField(fn)
-			rRaw, rPres := o.obj.ObjectField(fn)
-			lHas := lPres && !isAbsentRawValue(lRaw)
-			rHas := rPres && !isAbsentRawValue(rRaw)
-			if lHas != rHas {
-				return types.False
-			}
-			if !lHas {
-				continue
-			}
-			lv := v.adapter.NativeToValue(lRaw)
-			rv := o.adapter.NativeToValue(rRaw)
-			eq := lv.Equal(rv)
-			if eq != types.True {
-				return eq
-			}
-		}
-		return types.True
-	}
-	vf := v.visibleFields()
-	of := o.visibleFields()
-	if len(vf) != len(of) {
-		return types.False
-	}
-	for k := range vf {
-		if _, exists := of[k]; !exists {
+	for _, fn := range v.declared.fieldNames {
+		lRaw, lPres := v.obj.ObjectField(fn)
+		rRaw, rPres := o.obj.ObjectField(fn)
+		lHas := lPres && !isAbsentRawValue(lRaw)
+		rHas := rPres && !isAbsentRawValue(rRaw)
+		if lHas != rHas {
 			return types.False
 		}
-		lv := v.Get(types.String(k))
-		rv := o.Get(types.String(k))
+		if !lHas {
+			continue
+		}
+		lv := v.adapter.NativeToValue(lRaw)
+		rv := o.adapter.NativeToValue(rRaw)
 		eq := lv.Equal(rv)
 		if eq != types.True {
 			return eq
@@ -372,18 +349,20 @@ func (v *celObjectVal) ConvertToType(typeValue ref.Type) ref.Val {
 }
 
 // IsSet implements traits.FieldTester for CEL has() macro evaluation.
-// Returns true iff field is declared on the object type AND present with a
-// non-nil value at runtime.
+// Returns true iff the object's type is declared in this environment, the field
+// is declared on that type, AND the field is present with a non-nil value at
+// runtime. Objects whose type name is undeclared fail closed (false).
 func (v *celObjectVal) IsSet(field ref.Val) ref.Val {
 	name, ok := field.(types.String)
 	if !ok {
 		return types.ValOrErr(field, "no such field: %v", field)
 	}
+	if v.declared == nil {
+		return types.False
+	}
 	fn := string(name)
-	if v.declared != nil {
-		if _, declared := v.declared.fields[fn]; !declared {
-			return types.False
-		}
+	if _, declared := v.declared.fields[fn]; !declared {
+		return types.False
 	}
 	raw, present := v.obj.ObjectField(fn)
 	if !present || isAbsentRawValue(raw) {
@@ -393,8 +372,9 @@ func (v *celObjectVal) IsSet(field ref.Val) ref.Val {
 }
 
 // Get implements traits.Indexer for CEL field selection.
-// Present non-nil fields return their adapted value; absent, nil, or
-// undeclared fields return a "no such field" error classified as
+// Present non-nil fields on a declared object type return their adapted value;
+// absent, nil, undeclared fields, or objects whose type name is undeclared in
+// this environment return a "no such field" error classified as
 // ReasonMissingInput — never a zero value or null.
 func (v *celObjectVal) Get(index ref.Val) ref.Val {
 	name, ok := index.(types.String)
@@ -402,10 +382,11 @@ func (v *celObjectVal) Get(index ref.Val) ref.Val {
 		return types.ValOrErr(index, "no such field: %v", index)
 	}
 	fn := string(name)
-	if v.declared != nil {
-		if _, declared := v.declared.fields[fn]; !declared {
-			return types.NewErr("no such field: %s", fn)
-		}
+	if v.declared == nil {
+		return types.NewErr("no such field: %s", fn)
+	}
+	if _, declared := v.declared.fields[fn]; !declared {
+		return types.NewErr("no such field: %s", fn)
 	}
 	raw, present := v.obj.ObjectField(fn)
 	if !present || isAbsentRawValue(raw) {

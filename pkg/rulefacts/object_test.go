@@ -17,9 +17,11 @@ package rulefacts_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -553,11 +555,8 @@ type envTypesVersionGoldenEntry struct {
 	Types        []goldenTypeDecl `json:"types"`
 }
 
-// TestEnvTypesChangeRequiresVersionBump pins R3 design §3.2 & §6:
-// any change to the generated TypeSet or Declarations for a canonical scope
-// without bumping the environment version (SchemaVersion) fails this golden test.
-func TestEnvTypesChangeRequiresVersionBump(t *testing.T) {
-	entries := make([]envTypesVersionGoldenEntry, 0, len(rulefacts.AllScopes))
+func currentEnvTypesVersionEntries(version int) map[string]envTypesVersionGoldenEntry {
+	entries := make(map[string]envTypesVersionGoldenEntry, len(rulefacts.AllScopes))
 	for _, sc := range rulefacts.AllScopes {
 		naming := rulefacts.NamingPolicy
 		if sc == rulefacts.ScopeTriggerChat {
@@ -568,29 +567,232 @@ func TestEnvTypesChangeRequiresVersionBump(t *testing.T) {
 		for _, d := range rawDecls {
 			gd = append(gd, goldenDecl{Name: d.Name, Type: d.Type.String()})
 		}
-		entries = append(entries, envTypesVersionGoldenEntry{
+		key := fmt.Sprintf("%s@v%d", sc, version)
+		entries[key] = envTypesVersionGoldenEntry{
 			EnvName:      string(sc),
-			Version:      rulefacts.Schema.Version,
+			Version:      version,
 			Declarations: gd,
 			Types:        serializeTypeSet(rulefacts.TypeSet(sc)),
-		})
+		}
+	}
+	return entries
+}
+
+// verifyAppendOnlyEnvTypesGolden checks current entries against the append-only
+// golden file at path. Existing (env_name, version) entries are IMMUTABLE:
+// if an entry already exists with different content, this returns an error EVEN
+// WHEN update is true. update may ONLY append entries for a brand-new version.
+func verifyAppendOnlyEnvTypesGolden(path string, current map[string]envTypesVersionGoldenEntry, update bool) error {
+	existing := make(map[string]envTypesVersionGoldenEntry)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) || !update {
+			return fmt.Errorf("golden file %s missing or unreadable (%w); bump SchemaVersion and run with -update", path, err)
+		}
+	} else if len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &existing); err != nil {
+			return fmt.Errorf("golden file %s invalid JSON: %w", path, err)
+		}
 	}
 
-	gotBytes, err := json.MarshalIndent(entries, "", "  ")
-	require.NoError(t, err)
-	gotBytes = append(gotBytes, '\n')
+	keys := make([]string, 0, len(current))
+	for k := range current {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 
+	added := false
+	for _, k := range keys {
+		got := current[k]
+		if want, ok := existing[k]; ok {
+			wantJSON, err := json.MarshalIndent(want, "", "  ")
+			if err != nil {
+				return err
+			}
+			gotJSON, err := json.MarshalIndent(got, "", "  ")
+			if err != nil {
+				return err
+			}
+			if string(wantJSON) != string(gotJSON) {
+				return fmt.Errorf("type set/declarations changed for %s without bumping SchemaVersion (currently %d): existing golden entries are append-only and cannot be overwritten with -update; bump SchemaVersion first", k, got.Version)
+			}
+			continue
+		}
+		if !update {
+			return fmt.Errorf("missing version entry %s in %s; run with -update after bumping SchemaVersion", k, path)
+		}
+		existing[k] = got
+		added = true
+	}
+
+	if added {
+		out, err := json.MarshalIndent(existing, "", "  ")
+		if err != nil {
+			return err
+		}
+		out = append(out, '\n')
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, out, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestEnvTypesChangeRequiresVersionBump pins R3 design §3.2 & §6 (and R1):
+// the env-version golden is APPEND-ONLY and keyed by "<env_name>@v<version>".
+// Any change to TypeSet or Declarations without bumping SchemaVersion fails
+// BOTH normal test runs AND `-update` runs (existing version entries are never
+// overwritten).
+func TestEnvTypesChangeRequiresVersionBump(t *testing.T) {
 	path := filepath.Join("testdata", "env_types_versions.golden.json")
-	if *updateGoldens {
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		require.NoError(t, os.WriteFile(path, gotBytes, 0o644))
-		return
-	}
+	current := currentEnvTypesVersionEntries(rulefacts.Schema.Version)
+	err := verifyAppendOnlyEnvTypesGolden(path, current, *updateGoldens)
+	require.NoError(t, err)
+}
 
-	wantBytes, err := os.ReadFile(path)
-	require.NoErrorf(t, err, "golden file %s missing; run with -update to generate", path)
-	assert.Equal(t, string(wantBytes), string(gotBytes),
-		"TypeSet/Declarations changed without bumping environment version (SchemaVersion); bump version and regenerate %s", path)
+// TestEnvTypesVersionGolden_EnforcesAppendOnly pins all four R1 cases:
+// (a) visibility-only change + -update without bump -> FAIL;
+// (b) added field + -update without bump -> FAIL;
+// (c) changed field type + -update without bump -> FAIL;
+// (d) version bump + -update -> PASS with v1 entry preserved byte-identical.
+func TestEnvTypesVersionGolden_EnforcesAppendOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "env_types_versions.golden.json")
+
+	// Seed v1.
+	v1 := currentEnvTypesVersionEntries(1)
+	require.NoError(t, verifyAppendOnlyEnvTypesGolden(path, v1, true))
+	v1BytesBefore, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	// (a) Visibility-only change (e.g. thread_id leaked into policy_out.Conversation), no bump, with update=true.
+	mutVis := currentEnvTypesVersionEntries(1)
+	entry := mutVis["policy_out@v1"]
+	for i := range entry.Types {
+		if entry.Types[i].Name == "policy_out.Conversation" {
+			entry.Types[i].Fields["thread_id"] = "string"
+		}
+	}
+	mutVis["policy_out@v1"] = entry
+	err = verifyAppendOnlyEnvTypesGolden(path, mutVis, true)
+	require.Error(t, err, "visibility-only change without bump must fail even with -update")
+	assert.Contains(t, err.Error(), "without bumping SchemaVersion")
+
+	// (b) Added field without bump, with update=true.
+	mutAdd := currentEnvTypesVersionEntries(1)
+	entry = mutAdd["policy_out@v1"]
+	for i := range entry.Types {
+		if entry.Types[i].Name == "policy_out.Delivery" {
+			entry.Types[i].Fields["extra"] = "string"
+		}
+	}
+	mutAdd["policy_out@v1"] = entry
+	err = verifyAppendOnlyEnvTypesGolden(path, mutAdd, true)
+	require.Error(t, err, "added field without bump must fail even with -update")
+
+	// (c) Changed field type without bump, with update=true.
+	mutType := currentEnvTypesVersionEntries(1)
+	entry = mutType["policy_out@v1"]
+	for i := range entry.Types {
+		if entry.Types[i].Name == "policy_out.Message" {
+			entry.Types[i].Fields["artifact_count"] = "string"
+		}
+	}
+	mutType["policy_out@v1"] = entry
+	err = verifyAppendOnlyEnvTypesGolden(path, mutType, true)
+	require.Error(t, err, "changed field type without bump must fail even with -update")
+
+	// File must be completely unchanged after all three rejected updates.
+	v1BytesAfter, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, string(v1BytesBefore), string(v1BytesAfter), "rejected -update must not modify the golden file")
+
+	// (d) Version bump to v2 + update=true succeeds and preserves v1 byte-identical.
+	v2 := currentEnvTypesVersionEntries(2)
+	entry = v2["policy_out@v2"]
+	for i := range entry.Types {
+		if entry.Types[i].Name == "policy_out.Delivery" {
+			entry.Types[i].Fields["extra"] = "string"
+		}
+	}
+	v2["policy_out@v2"] = entry
+	require.NoError(t, verifyAppendOnlyEnvTypesGolden(path, v2, true))
+
+	// Re-read and verify v1 is still intact alongside v2.
+	require.NoError(t, verifyAppendOnlyEnvTypesGolden(path, v1, false))
+	require.NoError(t, verifyAppendOnlyEnvTypesGolden(path, v2, false))
+}
+
+// TestCompile_InvisibleFieldIs400 pins design §6: statically invisible fields
+// fail at compile time with CategoryType, line >= 1, column >= 1 in policy_out
+// and policy_in, and compile cleanly in policy_a2a.
+func TestCompile_InvisibleFieldIs400(t *testing.T) {
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+	outEng := newScopedPolicyEngine(t, rulefacts.ScopePolicyOut)
+	inEng := newScopedPolicyEngine(t, rulefacts.ScopePolicyIn)
+	a2aEng := newScopedPolicyEngine(t, rulefacts.ScopePolicyA2A)
+
+	for _, expr := range []string{
+		`message.event.subject == "deploy:prod"`,
+		`delivery.cross_project == true`,
+		`conversation.thread_id == "thread-1"`,
+	} {
+		for _, eng := range []*celengine.Engine{outEng, inEng} {
+			_, err := eng.Compile(expr, boolKind)
+			require.Error(t, err, expr)
+			var ce *celengine.CompileError
+			require.ErrorAs(t, err, &ce)
+			assert.Equal(t, celengine.CategoryType, ce.Category)
+			assert.GreaterOrEqual(t, ce.Line, 1)
+			assert.GreaterOrEqual(t, ce.Column, 1)
+		}
+		_, err := a2aEng.Compile(expr, boolKind)
+		require.NoError(t, err, "%s must compile in policy_a2a", expr)
+	}
+}
+
+// TestCompile_UnknownFieldIs400 pins design §6: unknown field names fail at
+// compile time with CategoryType and line/column, keeping bare undefined-field
+// wording (not rewritten as scope invisibility).
+func TestCompile_UnknownFieldIs400(t *testing.T) {
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+	for _, sc := range []rulefacts.Scope{rulefacts.ScopePolicyOut, rulefacts.ScopePolicyA2A} {
+		eng := newScopedPolicyEngine(t, sc)
+		_, rawErr := eng.Compile(`message.totally_unknown == "x"`, boolKind)
+		require.Error(t, rawErr)
+		formatted := rulefacts.FormatCompileError(sc, rawErr)
+		var ce *celengine.CompileError
+		require.ErrorAs(t, formatted, &ce)
+		assert.Equal(t, celengine.CategoryType, ce.Category)
+		assert.GreaterOrEqual(t, ce.Line, 1)
+		assert.GreaterOrEqual(t, ce.Column, 1)
+		assert.Contains(t, ce.Message, "undefined field 'totally_unknown'")
+		assert.NotContains(t, ce.Message, "is not visible in")
+	}
+}
+
+// TestCompile_NoObjectConstruction pins design §6 on the rulefacts side:
+// constructing any generated scope object type in a rule is refused at compile.
+func TestCompile_NoObjectConstruction(t *testing.T) {
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+	for _, tc := range []struct {
+		scope rulefacts.Scope
+		expr  string
+	}{
+		{rulefacts.ScopePolicyOut, `policy_out.End{id: "forged"}.id == "forged"`},
+		{rulefacts.ScopePolicyIn, `policy_in.Delivery{surface: "x"}.surface == "x"`},
+		{rulefacts.ScopePolicyA2A, `policy_a2a.PrincipalRef{id: "u1"}.id == "u1"`},
+	} {
+		eng := newScopedPolicyEngine(t, tc.scope)
+		_, err := eng.Compile(tc.expr, boolKind)
+		require.Error(t, err, tc.expr)
+		var ce *celengine.CompileError
+		require.ErrorAs(t, err, &ce)
+		assert.Equal(t, celengine.CategoryType, ce.Category)
+		assert.Contains(t, ce.Message, "cannot be constructed")
+	}
 }
 
 func TestVerticalSlice_R3b_AllScopes(t *testing.T) {
@@ -608,10 +810,10 @@ func TestVerticalSlice_R3b_AllScopes(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, matched)
 
-	// trigger_chat with NamingTrigger (`event` map carrying typed objects)
+	// trigger_chat with NamingTrigger (`event` map carrying typed objects matching contract v1 §3.6)
 	trigEng := newScopedTriggerEngine(t)
 	tProg, err := trigEng.Compile(
-		`event.message.id == "msg-1" && has(event.message.created_at) && event.actor.attributes.template == "developer" && event.target.slug == "reviewer" && event.delivery.cross_project && event.conversation.thread_id == "thread-1"`,
+		`event.message.id == "msg-1" && has(event.message.created_at) && event.actor.attributes.template == "developer" && event.target.slug == "reviewer" && event.message.context.delivery.cross_project && event.message.context.conversation.thread_id == "thread-1" && "agent-2" in event.message.context.mentions.agent_ids`,
 		boolKind,
 	)
 	require.NoError(t, err)
@@ -622,6 +824,72 @@ func TestVerticalSlice_R3b_AllScopes(t *testing.T) {
 	tMatched, err := tRes.Bool()
 	require.NoError(t, err)
 	assert.True(t, tMatched)
+}
+
+func objectActivationToMap(v any) any {
+	switch x := v.(type) {
+	case *rulefacts.Object:
+		return x.ObjectFields()
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, mv := range x {
+			out[k] = objectActivationToMap(mv)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func collectMapPaths(prefix string, v any, out map[string]struct{}) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		if prefix != "" {
+			out[prefix] = struct{}{}
+		}
+		return
+	}
+	if prefix != "" {
+		out[prefix] = struct{}{}
+	}
+	for k, mv := range m {
+		p := k
+		if prefix != "" {
+			p = prefix + "." + k
+		}
+		collectMapPaths(p, mv, out)
+	}
+}
+
+// TestTriggerChat_ProjectAndProjectObjectsPathParity pins O1 (contract v1 §3.6):
+// the same fixture through Project(trigger_chat).Map() and
+// ProjectObjects(trigger_chat) exposes the exact same path set (with
+// conversation, mentions, and delivery under message.context).
+func TestTriggerChat_ProjectAndProjectObjectsPathParity(t *testing.T) {
+	full := fullSampleFacts()
+	noConv := fullSampleFacts()
+	noConv.Conversation = nil
+	noConv.Recipient = nil
+
+	for _, tc := range []struct {
+		name  string
+		facts rulefacts.Facts
+	}{
+		{name: "full", facts: full},
+		{name: "without_conversation_and_target", facts: noConv},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mapProj := rulefacts.Project(tc.facts, rulefacts.ScopeTriggerChat).Map()
+			objProj := objectActivationToMap(rulefacts.ProjectObjects(tc.facts, rulefacts.ScopeTriggerChat))
+
+			mapPaths := make(map[string]struct{})
+			objPaths := make(map[string]struct{})
+			collectMapPaths("", mapProj, mapPaths)
+			collectMapPaths("", objProj, objPaths)
+
+			assert.Equal(t, mapPaths, objPaths, "Project and ProjectObjects must expose identical paths for trigger_chat")
+		})
+	}
 }
 
 // TestObject_AbsentIsError_NeverZero pins R3 design §3.3 (G3 / constraint 5)
@@ -782,6 +1050,86 @@ func TestValueDependent_AbsentByValue(t *testing.T) {
 	convProg, err := eng.Compile(`has(conversation.id) && conversation.id == "conv-group-1" && conversation.ref == "conv-group-1"`, boolKind)
 	require.NoError(t, err)
 	res, _, err = convProg.Eval(context.Background(), selfAct)
+	require.NoError(t, err)
+	b, err = res.Bool()
+	require.NoError(t, err)
+	assert.True(t, b)
+
+	// 3. policy_in (visible end = recipient; N2): third-party/sender source.id
+	// and direct-DM conversation.id/ref are absent; recipient source.id and
+	// group conversation.id/ref are present.
+	inEng := newScopedPolicyEngine(t, rulefacts.ScopePolicyIn)
+	recipient := rulefacts.End{Kind: rulefacts.EndKindAgent, ID: "agent-2", Slug: "reviewer", ProjectID: "proj-1"}
+
+	inAbsentFacts := rulefacts.Facts{
+		Message: rulefacts.MessageFacts{
+			Kind:       rulefacts.KindEvent,
+			Type:       "system",
+			Origin:     rulefacts.OriginTrigger,
+			BodySource: rulefacts.BodySourceEvaluatedInput,
+			Event: &rulefacts.EventFacts{
+				Type: "trigger.fired",
+				Source: &rulefacts.EventSource{
+					Kind: "agent",
+					ID:   "agent-1", // sender, NOT visible end (recipient)
+					Name: "dev",
+				},
+			},
+		},
+		Sender:    &sender,
+		Recipient: &recipient,
+		Conversation: &rulefacts.ConversationFacts{
+			Ref:       "dm:agent:agent-1:agent:agent-2",
+			ID:        "conv-dm-1",
+			Kind:      "direct",
+			Surface:   "native",
+			ProjectID: "proj-1",
+		},
+	}
+	inAbsentAct := rulefacts.ProjectObjects(inAbsentFacts, rulefacts.ScopePolicyIn)
+	inGuardProg, err := inEng.Compile(`has(message.event.source.id) && message.event.source.id == recipient.id`, boolKind)
+	require.NoError(t, err)
+	res, _, err = inGuardProg.Eval(context.Background(), inAbsentAct)
+	require.NoError(t, err)
+	b, err = res.Bool()
+	require.NoError(t, err)
+	assert.False(t, b, "policy_in must omit sender's event.source.id")
+
+	for _, expr := range []string{`message.event.source.id == ""`, `conversation.id == ""`, `conversation.ref == ""`} {
+		p, err := inEng.Compile(expr, boolKind)
+		require.NoError(t, err)
+		_, _, err = p.Eval(context.Background(), inAbsentAct)
+		var evalErr *celengine.EvalError
+		require.ErrorAs(t, err, &evalErr, expr)
+		assert.Equal(t, celengine.ReasonMissingInput, evalErr.Reason, expr)
+	}
+
+	inSelfFacts := inAbsentFacts
+	inSelfFacts.Message.Event = &rulefacts.EventFacts{
+		Type: "trigger.fired",
+		Source: &rulefacts.EventSource{
+			Kind: "agent",
+			ID:   "agent-2", // matches visible end (recipient)
+			Name: "reviewer",
+		},
+	}
+	inSelfFacts.Conversation = &rulefacts.ConversationFacts{
+		Ref:       "conv-group-2",
+		ID:        "conv-group-2",
+		Kind:      "group",
+		Surface:   "native",
+		ProjectID: "proj-1",
+	}
+	inSelfAct := rulefacts.ProjectObjects(inSelfFacts, rulefacts.ScopePolicyIn)
+	res, _, err = inGuardProg.Eval(context.Background(), inSelfAct)
+	require.NoError(t, err)
+	b, err = res.Bool()
+	require.NoError(t, err)
+	assert.True(t, b, "policy_in must expose recipient's own event.source.id")
+
+	inConvProg, err := inEng.Compile(`has(conversation.id) && conversation.id == "conv-group-2" && conversation.ref == "conv-group-2"`, boolKind)
+	require.NoError(t, err)
+	res, _, err = inConvProg.Eval(context.Background(), inSelfAct)
 	require.NoError(t, err)
 	b, err = res.Bool()
 	require.NoError(t, err)
@@ -1224,15 +1572,184 @@ func TestDynErasure_FailsClosedAtRuntime(t *testing.T) {
 				"actor": rulefacts.EndObject(rulefacts.ScopeTriggerChat, rulefacts.End{
 					Kind: rulefacts.EndKindAgent, ID: "agent-1", Slug: "worker-1",
 				}),
-				"conversation": rulefacts.NewObject("trigger_chat.Conversation", map[string]any{
-					"kind":                    "group",
-					"unmentioned_agent_slugs": []string{"secret-slug"},
+				"message": rulefacts.NewObject("trigger_chat.Message", map[string]any{
+					"context": rulefacts.NewObject("trigger_chat.MessageContext", map[string]any{
+						"conversation": rulefacts.NewObject("trigger_chat.Conversation", map[string]any{
+							"kind":                    "group",
+							"unmentioned_agent_slugs": []string{"secret-slug"},
+						}),
+					}),
 				}),
 			},
 		}
 		assertHasFalse(t, eng, act, `has(dyn(event.actor).bogus)`)
-		assertHasFalse(t, eng, act, `has(dyn(event.conversation).unmentioned_agent_slugs)`)
+		assertHasFalse(t, eng, act, `has(dyn(event.message.context.conversation).unmentioned_agent_slugs)`)
 		assertMissingInput(t, eng, act, `dyn(event.actor).bogus == ""`)
-		assertMissingInput(t, eng, act, `size(dyn(event.conversation).unmentioned_agent_slugs) == 0`)
+		assertMissingInput(t, eng, act, `size(dyn(event.message.context.conversation).unmentioned_agent_slugs) == 0`)
 	})
+}
+
+// TestCrossScopeActivation_FailsClosed pins O2 (security, reviewer probe
+// TestR3bProbe_CrossScopeActivation): passing policy_a2a typed objects into a
+// narrower policy_out environment must fail closed (missing_input / false) on
+// every read, never leaking invisible fields through an undeclared type name.
+func TestCrossScopeActivation_FailsClosed(t *testing.T) {
+	f := fullSampleFacts()
+	eng := newScopedPolicyEngine(t, rulefacts.ScopePolicyOut)
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+
+	// Mis-paired activation: policy_a2a objects supplied to a policy_out engine.
+	act := rulefacts.ProjectObjects(f, rulefacts.ScopePolicyA2A)
+	delete(act, "recipient")
+
+	for _, expr := range []string{
+		`dyn(message.event).subject == "deploy:prod"`,
+		`has(dyn(message.event).subject)`, // message.event itself fails closed on undeclared policy_a2a.Message
+		`dyn(delivery).cross_project`,
+		`dyn(conversation).thread_id == "thread-1"`,
+		`sender.id == "agent-1"`,
+	} {
+		prog, err := eng.Compile(expr, boolKind)
+		require.NoError(t, err, expr)
+		res, _, err := prog.Eval(context.Background(), act)
+		require.Error(t, err, "cross-scope object must fail closed for %s (got %v)", expr, res)
+		var evalErr *celengine.EvalError
+		require.ErrorAs(t, err, &evalErr, expr)
+		assert.Equal(t, celengine.ReasonMissingInput, evalErr.Reason, expr)
+	}
+
+	for _, expr := range []string{
+		`has(dyn(message).event)`,
+		`has(dyn(delivery).cross_project)`,
+		`has(dyn(conversation).thread_id)`,
+		`has(sender.id)`,
+	} {
+		prog, err := eng.Compile(expr, boolKind)
+		require.NoError(t, err, expr)
+		res, _, err := prog.Eval(context.Background(), act)
+		require.NoError(t, err, expr)
+		b, err := res.Bool()
+		require.NoError(t, err)
+		assert.False(t, b, "cross-scope object must report has()==false for %s", expr)
+	}
+}
+
+func assertNoSecretSubstringInValue(t *testing.T, path string, v any, forbidden []string) {
+	t.Helper()
+	switch x := v.(type) {
+	case string:
+		for _, secret := range forbidden {
+			assert.NotContainsf(t, x, secret, "path %s leaked forbidden value %q in %q", path, secret, x)
+		}
+	case []string:
+		for i, s := range x {
+			assertNoSecretSubstringInValue(t, fmt.Sprintf("%s[%d]", path, i), s, forbidden)
+		}
+	case []any:
+		for i, elem := range x {
+			assertNoSecretSubstringInValue(t, fmt.Sprintf("%s[%d]", path, i), elem, forbidden)
+		}
+	case map[string]string:
+		for k, mv := range x {
+			assertNoSecretSubstringInValue(t, path+"."+k, mv, forbidden)
+		}
+	case map[string]any:
+		for k, mv := range x {
+			assertNoSecretSubstringInValue(t, path+"."+k, mv, forbidden)
+		}
+	case *rulefacts.Object:
+		assertNoSecretSubstringInValue(t, path, x.ObjectFields(), forbidden)
+	}
+}
+
+// TestProjectObjects_NoOppositeEndLeak pins O3 (v1 §3.4, D1, defeats M8):
+// ProjectObjects omits opposite-end roots and third-party/opposite-end data
+// from the activation itself (recursive walk via ObjectFields()), not merely
+// from CEL declarations.
+func TestProjectObjects_NoOppositeEndLeak(t *testing.T) {
+	sender := rulefacts.EndFromAgentWithLookup(
+		rulefacts.AgentInput{
+			ID: "sender-secret-uuid", Slug: "sender-secret-slug", Name: "Sender Secret",
+			ProjectID: "proj-sender-secret", Labels: map[string]string{"owner": "sender-secret-label"},
+		},
+		nil,
+		func() (string, rulefacts.TemplateLookupStatus) { return "sender-tmpl", rulefacts.TemplateLookupOK },
+	)
+	recipient := rulefacts.EndFromAgentWithLookup(
+		rulefacts.AgentInput{
+			ID: "recip-secret-uuid", Slug: "recip-secret-slug", Name: "Recip Secret",
+			ProjectID: "proj-recip-secret", Labels: map[string]string{"owner": "recip-secret-label"},
+		},
+		nil,
+		func() (string, rulefacts.TemplateLookupStatus) { return "recip-tmpl", rulefacts.TemplateLookupOK },
+	)
+	dmFacts := rulefacts.Facts{
+		Message: rulefacts.MessageFacts{
+			Kind: rulefacts.KindEvent, Type: "system", Origin: rulefacts.OriginTrigger,
+			Body: "clean body", BodySource: rulefacts.BodySourceEvaluatedInput,
+			Event: &rulefacts.EventFacts{
+				Type: "trigger.fired", Subject: "recip-secret-uuid", Reason: "sender-secret-uuid",
+				TemplatedVars: []string{"recip-secret-slug"},
+				Source:        &rulefacts.EventSource{Kind: "agent", ID: "third-party-uuid", Name: "third-party-name"},
+			},
+		},
+		Sender:    &sender,
+		Recipient: &recipient,
+		Conversation: &rulefacts.ConversationFacts{
+			Ref: "dm:agent:sender-secret-uuid:agent:recip-secret-uuid", ID: "conv-dm-recip-secret-uuid",
+			Kind: "direct", Surface: "native", ProjectID: "proj-shared", ThreadID: "dm-thread-recip-secret-uuid",
+			AgentCount: 2, AgentParticipantIDs: []string{"sender-secret-uuid", "recip-secret-uuid"},
+		},
+		Mentions: rulefacts.MentionsFacts{AgentCount: 1, AgentIDs: []string{"recip-secret-uuid"}},
+		Delivery: rulefacts.DeliveryFacts{Surface: "agent_dm", Via: "direct", CrossProject: true},
+	}
+
+	outAct := rulefacts.ProjectObjects(dmFacts, rulefacts.ScopePolicyOut)
+	assert.NotContains(t, outAct, "recipient", "policy_out activation must omit recipient root")
+	assertNoSecretSubstringInValue(t, "policy_out", objectActivationToMap(outAct), []string{
+		"recip-secret-uuid", "recip-secret-slug", "Recip Secret", "proj-recip-secret", "recip-secret-label", "recip-tmpl", "third-party-uuid",
+	})
+
+	inAct := rulefacts.ProjectObjects(dmFacts, rulefacts.ScopePolicyIn)
+	assert.NotContains(t, inAct, "sender", "policy_in activation must omit sender root")
+	assertNoSecretSubstringInValue(t, "policy_in", objectActivationToMap(inAct), []string{
+		"sender-secret-uuid", "sender-secret-slug", "Sender Secret", "proj-sender-secret", "sender-secret-label", "sender-tmpl", "third-party-uuid",
+	})
+}
+
+// TestProjectObjects_OppositeEndAndA2A3Invariance pins O3 (A2 §2.1 & A3 §2.1):
+// ProjectObjects(facts, policy_out) is JSON-canonical byte-identical when only
+// the recipient, Delivery.CrossProject, and Conversation.ThreadID vary;
+// symmetrically for policy_in when only the sender, CrossProject, and ThreadID vary.
+func TestProjectObjects_OppositeEndAndA2A3Invariance(t *testing.T) {
+	f1 := fullSampleFacts()
+	f2 := fullSampleFacts()
+	altRecip := rulefacts.End{
+		Kind: rulefacts.EndKindUser, ID: "user-alt", Slug: "alt-user", ProjectID: "proj-alt",
+		Attributes: rulefacts.EndAttributes{Name: "Alt User", Labels: map[string]string{"x": "y"}},
+	}
+	f2.Recipient = &altRecip
+	f2.Delivery.CrossProject = !f1.Delivery.CrossProject
+	f2.Conversation.ThreadID = "different-thread-id"
+
+	b1, err := json.Marshal(objectActivationToMap(rulefacts.ProjectObjects(f1, rulefacts.ScopePolicyOut)))
+	require.NoError(t, err)
+	b2, err := json.Marshal(objectActivationToMap(rulefacts.ProjectObjects(f2, rulefacts.ScopePolicyOut)))
+	require.NoError(t, err)
+	assert.Equal(t, string(b1), string(b2), "policy_out ProjectObjects must be invariant to recipient, cross_project, and thread_id")
+
+	f3 := fullSampleFacts()
+	altSender := rulefacts.End{
+		Kind: rulefacts.EndKindUser, ID: "sender-alt", Slug: "alt-sender", ProjectID: "proj-alt-sender",
+		Attributes: rulefacts.EndAttributes{Name: "Alt Sender", Labels: map[string]string{"k": "v"}},
+	}
+	f3.Sender = &altSender
+	f3.Delivery.CrossProject = !f1.Delivery.CrossProject
+	f3.Conversation.ThreadID = "another-thread-id"
+
+	i1, err := json.Marshal(objectActivationToMap(rulefacts.ProjectObjects(f1, rulefacts.ScopePolicyIn)))
+	require.NoError(t, err)
+	i3, err := json.Marshal(objectActivationToMap(rulefacts.ProjectObjects(f3, rulefacts.ScopePolicyIn)))
+	require.NoError(t, err)
+	assert.Equal(t, string(i1), string(i3), "policy_in ProjectObjects must be invariant to sender, cross_project, and thread_id")
 }

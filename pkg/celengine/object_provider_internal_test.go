@@ -230,3 +230,58 @@ func TestObject_NilVsEmptyMapAndSliceAbsence(t *testing.T) {
 	assert.Contains(t, vis, "empty_map")
 	assert.Contains(t, vis, "empty_slice")
 }
+
+// TestObject_UndeclaredTypeFailsClosedInternal pins O2 (security): in an env
+// with Types, an ObjectValue whose type name is NOT declared in that env must
+// fail closed across Get, IsSet, Equal, Value, and ConvertToNative.
+func TestObject_UndeclaredTypeFailsClosedInternal(t *testing.T) {
+	_, adap, _, err := newObjectTypeRegistry([]ObjectTypeDecl{
+		{
+			Name:   "policy_out.Sample",
+			Fields: map[string]Type{"str": String()},
+		},
+	})
+	require.NoError(t, err)
+
+	wrongScopeA := &internalTestObj{
+		typeName: "policy_a2a.Sample",
+		fields:   map[string]any{"str": "secret", "subject": "deploy:prod"},
+	}
+	wrongScopeB := &internalTestObj{
+		typeName: "policy_a2a.Sample",
+		fields:   map[string]any{"str": "secret", "subject": "deploy:prod"},
+	}
+
+	valA, ok := adap.NativeToValue(wrongScopeA).(*celObjectVal)
+	require.True(t, ok)
+	valB, ok := adap.NativeToValue(wrongScopeB).(*celObjectVal)
+	require.True(t, ok)
+
+	assert.Equal(t, types.False, valA.IsSet(types.String("str")))
+	assert.Equal(t, types.False, valA.IsSet(types.String("subject")))
+	assert.True(t, types.IsError(valA.Get(types.String("str"))))
+	assert.True(t, types.IsError(valA.Get(types.String("subject"))))
+	assert.Equal(t, types.False, valA.Equal(valB))
+	assert.Empty(t, valA.Value())
+	native, err := valA.ConvertToNative(reflect.TypeOf(map[string]any(nil)))
+	require.NoError(t, err)
+	assert.Empty(t, native)
+}
+
+// TestObjectProvider_CacheIdentityIncludesVersion pins O5: computeCacheIdentity
+// actually hashes envVersion so bumping Environment.Version produces a distinct
+// cache key (dropping envVersion from the hash kills this test).
+func TestObjectProvider_CacheIdentityIncludesVersion(t *testing.T) {
+	var fnHash [32]byte
+	kind := Kind{Name: "filter", Result: Bool()}
+	expr := `obj.str == "a"`
+
+	idV1 := computeCacheIdentity("policy_out", 1, fnHash, kind, expr, 4096)
+	idV1Again := computeCacheIdentity("policy_out", 1, fnHash, kind, expr, 4096)
+	idV2 := computeCacheIdentity("policy_out", 2, fnHash, kind, expr, 4096)
+	idOtherName := computeCacheIdentity("policy_in", 1, fnHash, kind, expr, 4096)
+
+	assert.Equal(t, idV1, idV1Again, "identical (name, version) must produce identical cache identity")
+	assert.NotEqual(t, idV1, idV2, "bumping Environment.Version must change the cache identity")
+	assert.NotEqual(t, idV1, idOtherName, "different Environment.Name must change the cache identity")
+}

@@ -260,6 +260,10 @@ func EndObject(scope Scope, e End) *Object {
 // "<scope>.SystemInfo" when present), respecting scope visibility and strict
 // absence semantics.
 func MessageObject(scope Scope, m MessageFacts, visibleEnd *End) *Object {
+	return NewObject(ScopedTypeName(scope, "Message"), messageObjectFields(scope, m, visibleEnd))
+}
+
+func messageObjectFields(scope Scope, m MessageFacts, visibleEnd *End) map[string]any {
 	raw := projectMessage(m, scope, visibleEnd)
 	fields := make(map[string]any, len(raw))
 	for k, v := range raw {
@@ -280,7 +284,7 @@ func MessageObject(scope Scope, m MessageFacts, visibleEnd *End) *Object {
 			fields[k] = v
 		}
 	}
-	return NewObject(ScopedTypeName(scope, "Message"), fields)
+	return fields
 }
 
 func eventObjectFromMap(scope Scope, raw map[string]any) *Object {
@@ -339,10 +343,12 @@ func DeliveryObject(scope Scope, d DeliveryFacts) *Object {
 //     binds policy roots ("message", "mentions", "delivery", optional
 //     "conversation", and visible "sender"/"recipient") matching
 //     Declarations(scope, NamingPolicy).
-//   - For ScopeTriggerChat, the returned map is the inner `event` map carrying
-//     typed "message", optional "actor"/"target", optional "conversation",
-//     "mentions", and "delivery" objects; wrap as map[string]any{"event": m}
-//     when evaluating against Declarations(ScopeTriggerChat, NamingTrigger).
+//   - For ScopeTriggerChat, the returned map is the inner `event` map matching
+//     contract v1 §3.6 and Project(f, ScopeTriggerChat): typed "message" (with
+//     nested "context" carrying "mentions", "delivery", and optional
+//     "conversation") and optional "actor"/"target" objects; wrap as
+//     map[string]any{"event": m} when evaluating against
+//     Declarations(ScopeTriggerChat, NamingTrigger).
 //   - For ScopeLegacyPolicyV1 or invalid scopes, returns nil.
 func ProjectObjects(f Facts, scope Scope) map[string]any {
 	switch scope {
@@ -353,13 +359,18 @@ func ProjectObjects(f Facts, scope Scope) map[string]any {
 	case ScopePolicyA2A:
 		return projectPolicyObjects(f, scope, nil)
 	case ScopeTriggerChat:
-		out := map[string]any{
-			"message":  MessageObject(ScopeTriggerChat, f.Message, nil),
+		ctxFields := map[string]any{
 			"mentions": MentionsObject(ScopeTriggerChat, f.Mentions),
 			"delivery": DeliveryObject(ScopeTriggerChat, f.Delivery),
 		}
 		if f.Conversation != nil {
-			out["conversation"] = ConversationObject(ScopeTriggerChat, *f.Conversation)
+			ctxFields["conversation"] = ConversationObject(ScopeTriggerChat, *f.Conversation)
+		}
+		msgFields := messageObjectFields(ScopeTriggerChat, f.Message, nil)
+		msgFields["context"] = NewObject(ScopedTypeName(ScopeTriggerChat, "MessageContext"), ctxFields)
+
+		out := map[string]any{
+			"message": NewObject(ScopedTypeName(ScopeTriggerChat, "Message"), msgFields),
 		}
 		if f.Sender != nil {
 			out["actor"] = EndObject(ScopeTriggerChat, *f.Sender)
@@ -416,12 +427,37 @@ var allSchemaRoots = []string{"message", "sender", "recipient", "conversation", 
 // for all canonical scopes (policy_out, policy_in, policy_a2a, trigger_chat;
 // R3 design §3.1). Every generated type is named "<scope>.<Object>" and
 // contains only fields statically visible in scope (excluding content-only
-// fields). Returns nil for ScopeLegacyPolicyV1 and invalid scopes.
+// fields). For ScopeTriggerChat, trigger_chat.Message also carries the contract
+// v1 §3.6 "context" field of type trigger_chat.MessageContext grouping
+// conversation, mentions, and delivery. Returns nil for ScopeLegacyPolicyV1 and
+// invalid scopes.
 func TypeSet(scope Scope) []celengine.ObjectTypeDecl {
 	if !scope.Valid() || scope == ScopeLegacyPolicyV1 {
 		return nil
 	}
-	return typeSetForRoots(scope, allSchemaRoots)
+	decls := typeSetForRoots(scope, allSchemaRoots)
+	if scope == ScopeTriggerChat {
+		ctxTypeName := ScopedTypeName(ScopeTriggerChat, "MessageContext")
+		msgTypeName := ScopedTypeName(ScopeTriggerChat, "Message")
+		for i := range decls {
+			if decls[i].Name == msgTypeName {
+				decls[i].Fields["context"] = celengine.Object(ctxTypeName)
+				break
+			}
+		}
+		decls = append(decls, celengine.ObjectTypeDecl{
+			Name: ctxTypeName,
+			Fields: map[string]celengine.Type{
+				"conversation": celengine.Object(ScopedTypeName(ScopeTriggerChat, "Conversation")),
+				"mentions":     celengine.Object(ScopedTypeName(ScopeTriggerChat, "Mentions")),
+				"delivery":     celengine.Object(ScopedTypeName(ScopeTriggerChat, "Delivery")),
+			},
+		})
+		slices.SortFunc(decls, func(a, b celengine.ObjectTypeDecl) int {
+			return cmp.Compare(a.Name, b.Name)
+		})
+	}
+	return decls
 }
 
 func typeSetForRoots(scope Scope, roots []string) []celengine.ObjectTypeDecl {

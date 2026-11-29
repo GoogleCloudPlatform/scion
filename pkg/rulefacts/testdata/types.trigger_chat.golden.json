@@ -122,6 +122,7 @@
       "body_source": "string",
       "body_truncated": "bool",
       "bytes": "int",
+      "context": "object(trigger_chat.MessageContext)",
       "created_at": "timestamp",
       "event": "object(trigger_chat.Event)",
       "has_choices": "bool",
@@ -133,6 +134,14 @@
       "system": "object(trigger_chat.SystemInfo)",
       "type": "string",
       "urgent": "bool"
+    }
+  },
+  {
+    "name": "trigger_chat.MessageContext",
+    "fields": {
+      "conversation": "object(trigger_chat.Conversation)",
+      "delivery": "object(trigger_chat.Delivery)",
+      "mentions": "object(trigger_chat.Mentions)"
     }
   },
   {
