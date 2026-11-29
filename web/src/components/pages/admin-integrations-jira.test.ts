@@ -194,25 +194,49 @@ describe('Admin Integrations Jira tab visibility and routing', () => {
     expect(requestedPaths.some((p) => p.endsWith('/api/v1/jira'))).toBe(false);
   });
 
-  it.each([401, 403, 404])(
-    'hides the Jira tab when GET /api/v1/jira probe returns %i',
-    async (status) => {
-      setServerFlags({ [JIRA_INTEGRATION_FLAG]: true });
-      stubLocation('/admin/integrations');
-      const { fn } = makeShellFetch({ jiraStatus: status });
-      vi.stubGlobal('fetch', fn);
+  async function assertProbeHidesJiraTab(status: 401 | 403 | 404): Promise<void> {
+    setServerFlags({ [JIRA_INTEGRATION_FLAG]: true });
+    stubLocation('/admin/integrations/jira');
+    const { fn, requestedPaths } = makeShellFetch({
+      jiraStatus: status,
+      permissions: ['hub.integrations.read'],
+    });
+    vi.stubGlobal('fetch', fn);
 
-      element = document.createElement('scion-page-admin-integrations');
-      document.body.appendChild(element);
+    element = document.createElement('scion-page-admin-integrations');
+    (element as unknown as { pageData: unknown }).pageData = {
+      path: '/admin/integrations/jira',
+      title: 'Integrations',
+      user: {
+        id: `u-jira-probe-${status}`,
+        email: 'admin@example.com',
+        name: 'Admin',
+        role: 'admin',
+      },
+    };
+    document.body.appendChild(element);
 
-      await vi.waitFor(() => {
-        expect(queryAll(element!, 'sl-tab').map((t) => t.getAttribute('panel'))).toEqual([
-          'chat',
-          'github',
-        ]);
-      });
-    }
-  );
+    await vi.waitFor(() => {
+      expect(requestedPaths.some((p) => p.endsWith('/api/v1/jira'))).toBe(true);
+      expect(window.location.pathname).toBe('/admin/integrations/chat');
+      expect(queryAll(element!, 'sl-tab').map((t) => t.getAttribute('panel'))).toEqual([
+        'chat',
+        'github',
+      ]);
+    });
+  }
+
+  it('hides the Jira tab and falls back to chat when GET /api/v1/jira probe returns 401 with flag and permission on', async () => {
+    await assertProbeHidesJiraTab(401);
+  });
+
+  it('hides the Jira tab and falls back to chat when GET /api/v1/jira probe returns 403 with flag and permission on', async () => {
+    await assertProbeHidesJiraTab(403);
+  });
+
+  it('hides the Jira tab and falls back to chat when GET /api/v1/jira probe returns 404 with flag and permission on', async () => {
+    await assertProbeHidesJiraTab(404);
+  });
 
   it('shows the Jira tab and lazy-loads Site and Webhook sections when flag is on and probe succeeds', async () => {
     setServerFlags({ [JIRA_INTEGRATION_FLAG]: true });
