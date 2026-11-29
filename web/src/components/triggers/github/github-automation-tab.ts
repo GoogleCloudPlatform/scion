@@ -30,6 +30,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 
 import type { ProjectGitHubInfo } from '../../../shared/types.js';
 import { apiFetch, extractApiError } from '../../../client/api.js';
+import { replaceUrl, stripBasePath } from '../../../client/navigation.js';
 import { paginateAll } from '../../../client/paginate-all.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
@@ -51,6 +52,7 @@ import './github-unmatched-settings.js';
 import './github-advanced-rules.js';
 import './github-action-options.js';
 import './github-event-automations.js';
+import type { ScionGithubEventAutomations } from './github-event-automations.js';
 import { createDefaultGitHubDispatchAction } from './github-action-options.js';
 import {
   isAdvancedGitHubRule,
@@ -69,6 +71,7 @@ import {
   hasBlankAckComment,
   isGitHubCommandTrigger,
   isGitHubEventAutomationTrigger,
+  isGitHubEventPresetId,
   normalizeCommandWord,
   parseGitHubCommandForm,
   parsePresetCompileFieldErrors,
@@ -356,6 +359,44 @@ export class ScionGithubAutomationTab extends LitElement {
       ]);
     } finally {
       this.loading = false;
+    }
+    await this.consumeAddPresetQueryParam();
+  }
+
+  /**
+   * Consumes `?add=<preset>` (used by Triggers-page create redirects to
+   * `/projects/{id}/github?add=<preset>`), opens the matching command or event
+   * automation add dialog, and clears `add` via `replaceUrl`. Unknown values
+   * are ignored.
+   */
+  private async consumeAddPresetQueryParam(): Promise<void> {
+    if (!this.enabled || !this.isConnected) return;
+    const params = new URLSearchParams(window.location.search);
+    const addPreset = params.get('add')?.trim() ?? '';
+    if (!addPreset) return;
+
+    const clearAddParam = (): void => {
+      params.delete('add');
+      const nextSearch = params.toString();
+      const basePath = stripBasePath(window.location.pathname);
+      replaceUrl(`${basePath}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`);
+    };
+
+    if (addPreset === GITHUB_COMMAND_PRESET_ID) {
+      this.openAddDialog();
+      clearAddParam();
+      return;
+    }
+
+    if (isGitHubEventPresetId(addPreset)) {
+      await this.updateComplete;
+      if (!this.isConnected) return;
+      const eventsEl = this.shadowRoot?.querySelector(
+        '[data-testid="github-event-automations"]'
+      ) as ScionGithubEventAutomations | null;
+      if (!eventsEl) return;
+      eventsEl.openAddDialog(addPreset);
+      clearAddParam();
     }
   }
 

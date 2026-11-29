@@ -1454,4 +1454,107 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     expect(advEl.rules?.map((r) => r.id)).toEqual(['tr-cel-1']);
     expect(advEl.shadowRoot!.querySelectorAll('[data-testid="advanced-rule-row"]').length).toBe(1);
   });
+
+  it('consumes ?add=<preset> on load (command or event), clears add via replaceUrl, and ignores unknown values', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+
+    const origHref = window.location.pathname + window.location.search + window.location.hash;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        if (path.includes('/trigger-presets/compile')) {
+          return Promise.resolve(jsonResponse(COMMAND_DEFAULT_COMPILED));
+        }
+        if (path.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (path.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse([]));
+      })
+    );
+
+    try {
+      // 1. ?add=github.command opens the command add dialog and strips `add` while keeping other params
+      window.history.replaceState(
+        {},
+        '',
+        '/projects/proj-gh-1/github?tab=automation&add=github.command'
+      );
+      const elCmd = document.createElement(
+        'scion-github-automation-tab'
+      ) as ScionGithubAutomationTab;
+      elCmd.projectId = 'proj-gh-1';
+      elCmd.info = makeGitHubInfo();
+      elCmd.compileDebounceMs = 0;
+      document.body.appendChild(elCmd);
+
+      await vi.waitFor(() => {
+        const dlg = elCmd.shadowRoot?.querySelector('[data-testid="command-dialog"]');
+        expect(dlg?.hasAttribute('open')).toBe(true);
+      });
+      expect(window.location.pathname + window.location.search).toBe(
+        '/projects/proj-gh-1/github?tab=automation'
+      );
+      elCmd.remove();
+
+      // 2. ?add=github.pr_opened opens the event automation add dialog for that preset and clears `add`
+      window.history.replaceState({}, '', '/projects/proj-gh-1/github?add=github.pr_opened');
+      const elEvt = document.createElement(
+        'scion-github-automation-tab'
+      ) as ScionGithubAutomationTab;
+      elEvt.projectId = 'proj-gh-1';
+      elEvt.info = makeGitHubInfo();
+      elEvt.compileDebounceMs = 0;
+      document.body.appendChild(elEvt);
+
+      await vi.waitFor(() => {
+        const eventsEl = elEvt.shadowRoot?.querySelector(
+          '[data-testid="github-event-automations"]'
+        );
+        const dlg = eventsEl?.shadowRoot?.querySelector('[data-testid="event-automation-dialog"]');
+        expect(dlg?.hasAttribute('open')).toBe(true);
+      });
+      const eventsEl = elEvt.shadowRoot!.querySelector('[data-testid="github-event-automations"]')!;
+      const presetSelect = eventsEl.shadowRoot!.querySelector(
+        '[data-testid="event-preset-select"]'
+      )!;
+      expect((presetSelect as unknown as { value: string }).value).toBe('github.pr_opened');
+      expect(window.location.pathname + window.location.search).toBe('/projects/proj-gh-1/github');
+      elEvt.remove();
+
+      // 3. Unknown ?add=unknown.preset is ignored (no dialog opens, URL unchanged)
+      window.history.replaceState({}, '', '/projects/proj-gh-1/github?add=unknown.preset');
+      const elUnknown = document.createElement(
+        'scion-github-automation-tab'
+      ) as ScionGithubAutomationTab;
+      elUnknown.projectId = 'proj-gh-1';
+      elUnknown.info = makeGitHubInfo();
+      elUnknown.compileDebounceMs = 0;
+      document.body.appendChild(elUnknown);
+
+      await vi.waitFor(() => {
+        expect(
+          elUnknown.shadowRoot?.querySelector('[data-testid="add-command-btn"]')
+        ).not.toBeNull();
+      });
+      expect(
+        elUnknown.shadowRoot?.querySelector('[data-testid="command-dialog"]')?.hasAttribute('open')
+      ).toBe(false);
+      const unknownEventsEl = elUnknown.shadowRoot?.querySelector(
+        '[data-testid="github-event-automations"]'
+      );
+      expect(
+        unknownEventsEl?.shadowRoot
+          ?.querySelector('[data-testid="event-automation-dialog"]')
+          ?.hasAttribute('open')
+      ).toBe(false);
+      expect(window.location.search).toBe('?add=unknown.preset');
+      elUnknown.remove();
+    } finally {
+      window.history.replaceState({}, '', origHref);
+    }
+  });
 });
