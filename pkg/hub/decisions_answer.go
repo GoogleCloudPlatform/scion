@@ -355,14 +355,6 @@ func (s *Server) handleDecisionAnswer(w http.ResponseWriter, r *http.Request, ro
 			map[string]interface{}{"field": "surface"})
 		return
 	}
-	comment, verr := messages.NormalizeDecisionComment(req.Comment)
-	if verr != nil {
-		ValidationError(w, verr.Message, map[string]interface{}{
-			"field": verr.Field,
-			"code":  verr.Code,
-		})
-		return
-	}
 	// A row of a prompt with two or more decisions is answered only with
 	// the rest of its set (design choices v5, 4.3).
 	if rows, err := s.store.GetDecisionsByMessageIDs(ctx, []string{d.MessageID}); err != nil {
@@ -397,6 +389,14 @@ func (s *Server) handleDecisionAnswer(w http.ResponseWriter, r *http.Request, ro
 		}
 	}
 	otherText, verr := messages.NormalizeOtherText(choice.ID, req.OtherText)
+	if verr != nil {
+		ValidationError(w, verr.Message, map[string]interface{}{
+			"field": verr.Field,
+			"code":  verr.Code,
+		})
+		return
+	}
+	comment, verr := messages.NormalizeDecisionComment(req.Comment)
 	if verr != nil {
 		ValidationError(w, verr.Message, map[string]interface{}{
 			"field": verr.Field,

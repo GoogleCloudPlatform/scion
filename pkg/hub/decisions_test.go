@@ -1923,7 +1923,7 @@ func TestDecisions_Comment_NoCommentGoldenEquality(t *testing.T) {
 	}
 }
 
-func TestDecisions_Comment_Validation400BeforeStateRead(t *testing.T) {
+func TestDecisions_Comment_Validation400AfterAuth(t *testing.T) {
 	f := newDecisionsFixture(t)
 	ctx := context.Background()
 	_, promptRes := f.topicPrompt(t, `[{"id":"d1","question":"Pick one","choices":["yes","no"]}]`, false)
@@ -1941,18 +1941,15 @@ func TestDecisions_Comment_Validation400BeforeStateRead(t *testing.T) {
 		{"control NUL", "hi\x00there", messages.DecisionErrInvalid},
 		{"bidi override", "hi\u202ethere", messages.DecisionErrInvalid},
 	}
+
+	// Authorize-before-read: a nonexistent row returns 404 before body decode/validation.
+	rrMissing := f.answer(t, f.bob, missingRowID, map[string]interface{}{
+		"choice_id": "1",
+		"comment":   cases[0].comment,
+	})
+	require.Equal(t, http.StatusNotFound, rrMissing.Code, rrMissing.Body.String())
+
 	for _, tc := range cases {
-		t.Run(tc.name+"/missing-row-proves-before-state-read", func(t *testing.T) {
-			rr := f.answer(t, f.bob, missingRowID, map[string]interface{}{
-				"choice_id": "1",
-				"comment":   tc.comment,
-			})
-			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-			errCode, det := errorCodeAndDetails(t, rr)
-			assert.Equal(t, ErrCodeValidationError, errCode)
-			assert.Equal(t, "comment", det["field"])
-			assert.Equal(t, tc.wantCode, det["code"])
-		})
 		t.Run(tc.name+"/real-row-nothing-recorded", func(t *testing.T) {
 			rr := f.answer(t, f.bob, realRowID, map[string]interface{}{
 				"choice_id": "1",
