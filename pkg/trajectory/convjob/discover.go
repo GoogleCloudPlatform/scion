@@ -37,9 +37,10 @@ const (
 	maxManifestBytes = 1 << 20
 
 	// DefaultDiscoveryPageSize bounds how many objects or prefixes each
-	// storage.List call fetches per page during streaming discovery (matches
-	// GCS's default 1000-item API page size).
-	DefaultDiscoveryPageSize = 1000
+	// storage.List call fetches per page during streaming discovery. Set to 999
+	// so GCSStorage.List's MaxResults+1 peek (1000 items) fits inside a single
+	// 1000-item GCS API page instead of triggering a second RPC per page.
+	DefaultDiscoveryPageSize = 999
 )
 
 // listStorageError distinguishes a storage.List failure from an error returned

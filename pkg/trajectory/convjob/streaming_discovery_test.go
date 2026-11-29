@@ -257,9 +257,9 @@ func TestDiscoverAndRun_StreamsPerProjectAndRunBounded(t *testing.T) {
 	}
 }
 
-// TestRun_RejectsConverterASAboveSingleRunAS verifies Follow-up 10: setting
-// converter RLIMIT_AS above the single-run child RLIMIT_AS returns an explicit
-// error instead of silently clamping inside the grandchild.
+// TestRun_RejectsConverterASAboveSingleRunAS verifies that setting converter
+// RLIMIT_AS above the single-run child RLIMIT_AS returns an explicit error
+// instead of silently clamping inside the grandchild.
 func TestRun_RejectsConverterASAboveSingleRunAS(t *testing.T) {
 	t.Run("converter AS above explicit single-run AS fails", func(t *testing.T) {
 		_, err := Run(context.Background(), Options{
@@ -537,7 +537,7 @@ func TestRun_TransientProjectListErrorContinuesAndExitsOne(t *testing.T) {
 		failPrefix: l1.RawPrefix(hubID, "proj-b"),
 		failErr:    storage.ErrAccessDenied,
 	}
-	_, err = Run(context.Background(), Options{
+	authSum, err := Run(context.Background(), Options{
 		Storage:   authStore,
 		HubID:     hubID,
 		BaseURI:   "file://" + rootDir + "/" + hubID,
@@ -550,5 +550,191 @@ func TestRun_TransientProjectListErrorContinuesAndExitsOne(t *testing.T) {
 	})
 	if err == nil || !IsStorageAuthError(err) {
 		t.Fatalf("expected immediate storage auth error, got err=%v", err)
+	}
+	for _, r := range authSum.Runs {
+		if r.ProjectID == "proj-c" {
+			t.Fatalf("auth error on proj-b must abort before proj-c, got %+v", r)
+		}
+	}
+}
+
+type midListFailStorage struct {
+	storage.Storage
+	failPrefix string
+	calls      int
+}
+
+func (f *midListFailStorage) List(ctx context.Context, opts storage.ListOptions) (*storage.ListResult, error) {
+	if opts.Prefix == f.failPrefix && opts.StartOffset != "" {
+		f.calls++
+		return nil, fmt.Errorf("transient 503 on page 2")
+	}
+	return f.Storage.List(ctx, opts)
+}
+
+// TestRun_MidListingErrorDoesNotFlushPartialRun verifies that when a project's
+// raw listing fails transiently on a subsequent page (StartOffset != ""), the
+// run straddling the page boundary is NOT flushed or converted with a truncated
+// inventory_seq, the error is recorded in Summary.ProjectErrors, remaining
+// projects still convert, and ExitCode() returns 1.
+func TestRun_MidListingErrorDoesNotFlushPartialRun(t *testing.T) {
+	const hubID = "hub-mid-list"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	var byteStart int64
+	for s := 0; s < 4; s++ {
+		chunk := []byte(fmt.Sprintf("{\"line\":%d}\n", s))
+		writeRawSegment(t, loc, testSegmentSpec{
+			hubID: hubID, projectID: "pa", agentID: "a", runID: "r1",
+			harness: "claude", relPath: ".claude/projects/w/s.jsonl",
+			generation: 0, byteStart: byteStart, raw: chunk, committedAt: tCommit, v2: true,
+		})
+		byteStart += int64(len(chunk))
+	}
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "pb", agentID: "a", runID: "r1",
+		harness: "claude", relPath: ".claude/projects/w/s.jsonl",
+		generation: 0, byteStart: 0, raw: []byte("{\"line\":0}\n"), committedAt: tCommit, v2: true,
+	})
+
+	st := &midListFailStorage{Storage: loc, failPrefix: l1.RawPrefix(hubID, "pa")}
+	sum, err := Run(context.Background(), Options{
+		Storage:      st,
+		HubID:        hubID,
+		BaseURI:      "file://" + rootDir + "/" + hubID,
+		Settle:       time.Hour,
+		SettleSet:    true,
+		Now:          func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:     &fakeClaudeExecutor{},
+		InProcess:    true,
+		ListPageSize: 3,
+	})
+	if err != nil {
+		t.Fatalf("mid-listing transient error must not abort Run, got err=%v", err)
+	}
+	if st.calls == 0 {
+		t.Fatal("mid-listing fault was not reached")
+	}
+	for _, r := range sum.Runs {
+		if r.ProjectID == "pa" {
+			t.Fatalf("partial run from failed listing must not be converted: %+v", r)
+		}
+	}
+	if len(sum.ProjectErrors) != 1 || sum.ProjectErrors[0].ProjectID != "pa" {
+		t.Fatalf("ProjectErrors = %+v, want 1 error for pa", sum.ProjectErrors)
+	}
+	if sum.ConvertedRuns != 1 || sum.ExitCode() != ExitCodeFatal {
+		t.Fatalf("unexpected summary: %+v (exit=%d)", sum, sum.ExitCode())
+	}
+	// Verify no completion or failed marker was written for pa/a/r1.
+	atifRes, err := loc.List(context.Background(), storage.ListOptions{Prefix: l1.ATIFPrefix(hubID, "pa")})
+	if err != nil {
+		t.Fatalf("list pa atif: %v", err)
+	}
+	if len(atifRes.Objects) != 0 {
+		t.Fatalf("expected 0 ATIF objects for aborted partial run pa, got %+v", atifRes.Objects)
+	}
+}
+
+// TestRun_ATIFListingTransientErrorContinuesAndExitsOne verifies that a
+// transient error listing one project's ATIF marker prefix is recorded in
+// Summary.ProjectErrors while remaining projects still convert and ExitCode()
+// returns 1.
+func TestRun_ATIFListingTransientErrorContinuesAndExitsOne(t *testing.T) {
+	const hubID = "hub-atif-err"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	for _, p := range []string{"pa", "pb"} {
+		writeRawSegment(t, loc, testSegmentSpec{
+			hubID: hubID, projectID: p, agentID: "a", runID: "r1",
+			harness: "claude", relPath: ".claude/projects/w/s.jsonl",
+			generation: 0, byteStart: 0, raw: []byte("{\"line\":0}\n"), committedAt: tCommit, v2: true,
+		})
+	}
+	st := &faultInjectingListStorage{
+		Storage:    loc,
+		failPrefix: l1.ATIFPrefix(hubID, "pa"),
+		failErr:    fmt.Errorf("transient 503 on ATIF list"),
+	}
+	sum, err := Run(context.Background(), Options{
+		Storage:   st,
+		HubID:     hubID,
+		BaseURI:   "file://" + rootDir + "/" + hubID,
+		Settle:    time.Hour,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  &fakeClaudeExecutor{},
+		InProcess: true,
+	})
+	if err != nil {
+		t.Fatalf("transient ATIF list error must not abort Run, got err=%v", err)
+	}
+	if len(sum.ProjectErrors) != 1 || sum.ProjectErrors[0].ProjectID != "pa" {
+		t.Fatalf("ProjectErrors = %+v, want 1 error for pa", sum.ProjectErrors)
+	}
+	if sum.ConvertedRuns != 1 || sum.ExitCode() != ExitCodeFatal {
+		t.Fatalf("unexpected summary: %+v (exit=%d)", sum, sum.ExitCode())
+	}
+}
+
+// TestRun_MaxRunsFollowsLexicalFullPathOrder verifies that --max-runs selects
+// eligible runs in storage lexical full-path order (GCS order) and that
+// DiscoverRunCandidates returns the exact same order as Run.
+func TestRun_MaxRunsFollowsLexicalFullPathOrder(t *testing.T) {
+	const hubID = "hub-order"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	for _, p := range []string{"p", "p-2", "p.3"} {
+		for _, r := range []string{"r", "r-2"} {
+			writeRawSegment(t, loc, testSegmentSpec{
+				hubID: hubID, projectID: p, agentID: "a", runID: r,
+				harness: "claude", relPath: ".claude/projects/w/s.jsonl",
+				generation: 0, byteStart: 0, raw: []byte("{\"line\":0}\n"), committedAt: tCommit, v2: true,
+			})
+		}
+	}
+	sum, err := Run(context.Background(), Options{
+		Storage:      loc,
+		HubID:        hubID,
+		BaseURI:      "file://" + rootDir + "/" + hubID,
+		Settle:       time.Hour,
+		SettleSet:    true,
+		Now:          func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:     &fakeClaudeExecutor{},
+		InProcess:    true,
+		MaxRuns:      1,
+		DryRun:       true,
+		ListPageSize: 1,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(sum.Runs) != 6 || sum.Runs[0].ProjectID != "p-2" || sum.Runs[0].RunID != "r-2" || sum.Runs[0].Status != RunStatusDryRun {
+		t.Fatalf("first processed = %+v, want p-2/r-2 dry_run", sum.Runs)
+	}
+	cands, err := DiscoverRunCandidates(context.Background(), loc, hubID, "")
+	if err != nil {
+		t.Fatalf("DiscoverRunCandidates: %v", err)
+	}
+	if len(cands) != len(sum.Runs) {
+		t.Fatalf("DiscoverRunCandidates len = %d, want %d", len(cands), len(sum.Runs))
+	}
+	for i, c := range cands {
+		if c.Key.ProjectID != sum.Runs[i].ProjectID || c.Key.RunID != sum.Runs[i].RunID {
+			t.Fatalf("order mismatch at %d: DiscoverRunCandidates=%+v Run=%s/%s", i, c.Key, sum.Runs[i].ProjectID, sum.Runs[i].RunID)
+		}
 	}
 }

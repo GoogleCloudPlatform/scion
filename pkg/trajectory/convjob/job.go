@@ -141,7 +141,7 @@ type Options struct {
 	MaxRowsPerChunk  int
 	ConverterVersion string
 	// ListPageSize optionally overrides the per-call page size used when
-	// streaming storage discovery (default DefaultDiscoveryPageSize = 500).
+	// streaming storage discovery (default DefaultDiscoveryPageSize = 999).
 	ListPageSize int
 
 	// onStdoutLineHook is an unexported test hook invoked inside ProcessLine

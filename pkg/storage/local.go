@@ -272,6 +272,13 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 			if normPrefix != "" && !strings.HasPrefix(dirPrefix, normPrefix) && !strings.HasPrefix(normPrefix, dirPrefix) {
 				return filepath.SkipDir
 			}
+			// Any directory whose full prefix sorts strictly before StartOffset
+			// and is not a prefix of StartOffset has all descendants strictly
+			// before StartOffset in UTF-8 lexical order, so it can be pruned
+			// without changing results.
+			if opts.StartOffset != "" && dirPrefix < opts.StartOffset && !strings.HasPrefix(opts.StartOffset, dirPrefix) {
+				return filepath.SkipDir
+			}
 			// Handle delimiter (directory listing)
 			if opts.Delimiter != "" {
 				if normPrefix != "" && !strings.HasPrefix(dirPrefix, normPrefix) {
@@ -295,6 +302,9 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 		}
 
 		if normPrefix != "" && !strings.HasPrefix(relPath, normPrefix) {
+			return nil
+		}
+		if opts.StartOffset != "" && relPath < opts.StartOffset {
 			return nil
 		}
 
