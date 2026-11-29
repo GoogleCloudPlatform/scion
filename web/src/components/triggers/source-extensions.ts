@@ -28,12 +28,22 @@
 import type { TemplateResult, nothing } from 'lit';
 import type {
   TriggerActionSpec,
+  TriggerDefinition,
   TriggerEventDetail,
   TriggerEventSummary,
   TriggerMatchRuleSpec,
 } from './types.js';
 
 export type SourceIdMode = 'endpoint' | 'none' | 'free';
+
+export interface ManagedRuleLink {
+  /** Same-origin app path (relative, starts with `/`, not `//`, no scheme). */
+  href: string;
+  /** Link text shown in place of Edit. */
+  label: string;
+  /** Optional badge label shown on the rule row (defaults to "Managed externally"). */
+  badge?: string;
+}
 
 export interface SourceKindRegistration {
   /** Human-readable label shown in the source kind selector. */
@@ -51,10 +61,24 @@ export interface SourceKindRegistration {
   isEnabled?: () => boolean;
   /** Optional lazy loader invoked once before rendering. */
   load?: () => Promise<unknown>;
+  /**
+   * Optional presentation-only hook marking rules of this source kind as
+   * managed on a dedicated provider page. When it returns a valid same-origin
+   * link, the Rules list renders a badge and link instead of Edit while
+   * keeping pause/resume/delete available.
+   */
+  manage?: (rule: TriggerDefinition) => ManagedRuleLink | null;
+  /**
+   * Optional hook returning a same-origin app path where new rules of this
+   * source kind are authored. When non-null, deep links redirect there and
+   * the Create dialog shows a redirect notice with a CEL escape.
+   */
+  createRedirect?: (projectId: string, presetId?: string) => string | null;
 }
 
 export interface SourceCardContext {
   projectId: string;
+  triggers?: TriggerDefinition[];
   onNavigateToCreate?: (opts: { sourceKind: string; presetId?: string }) => void;
 }
 
@@ -140,11 +164,31 @@ export interface EventDetailRegistration {
   render: (event: TriggerEventDetail) => TemplateResult | typeof nothing;
 }
 
+export interface ActionEditorContext {
+  action: TriggerActionSpec;
+  onChange: (next: TriggerActionSpec) => void;
+  readonly: boolean;
+}
+
+export interface ActionEditorRegistration {
+  /** Human-readable label shown in the action type selector. */
+  label: string;
+  /** Optional factory returning a default action payload when switching to this type. */
+  createDefault?: () => TriggerActionSpec;
+  /** Provider-owned experiment/feature gate. */
+  isEnabled?: () => boolean;
+  /** Optional lazy loader invoked once before rendering. */
+  load?: () => Promise<unknown>;
+  /** Renders the per-row editor for a single action. */
+  render: (ctx: ActionEditorContext) => TemplateResult | typeof nothing;
+}
+
 const sourceKinds = new Map<string, SourceKindRegistration>();
 const sourceCards = new Map<string, SourceCardRegistration>();
 const formAuthorings = new Map<string, FormAuthoringRegistration>();
 const eventColumns = new Map<string, EventColumnsRegistration>();
 const eventDetails = new Map<string, EventDetailRegistration>();
+const actionEditors = new Map<string, ActionEditorRegistration>();
 const loadedEntries = new WeakMap<object, Promise<void>>();
 
 /**
@@ -219,6 +263,44 @@ export function registerEventDetail(
       eventDetails.delete(sourceKind);
     }
   };
+}
+
+/**
+ * Registers a per-row editor for a custom action type (types other than
+ * built-in `message`, `dispatch_agent`, and redacted `exec`).
+ * Returns an unregister function.
+ */
+export function registerActionEditor(
+  actionType: string,
+  entry: ActionEditorRegistration
+): () => void {
+  actionEditors.set(actionType, entry);
+  return () => {
+    if (actionEditors.get(actionType) === entry) {
+      actionEditors.delete(actionType);
+    }
+  };
+}
+
+/**
+ * Validates that a link or redirect target is a same-origin app path:
+ * relative, starting with a single `/`, not `//`, no scheme, no backslashes,
+ * and no ASCII control characters. Refuses external or hostile URLs.
+ */
+export function isSafeAppPath(target: string | null | undefined): target is string {
+  if (typeof target !== 'string' || target.length === 0) return false;
+  if (!target.startsWith('/') || target.startsWith('//')) return false;
+  if (target.includes('\\')) return false;
+  for (let i = 0; i < target.length; i++) {
+    const code = target.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  try {
+    const parsed = new URL(target, 'https://scion.invalid');
+    return parsed.origin === 'https://scion.invalid';
+  } catch {
+    return false;
+  }
 }
 
 function isRegistrationEnabled(entry: { isEnabled?: () => boolean }): boolean {
@@ -317,6 +399,57 @@ export function getEventDetail(sourceKind: string): EventDetailRegistration | un
   return entry;
 }
 
+/** Returns the enabled action-editor registration for `actionType`, if any. */
+export function getActionEditor(actionType: string): ActionEditorRegistration | undefined {
+  const entry = actionEditors.get(actionType);
+  if (!entry || !isRegistrationEnabled(entry)) return undefined;
+  return entry;
+}
+
+/** Returns all currently enabled custom action editors in registration order. */
+export function getRegisteredActionEditors(): Array<{
+  actionType: string;
+  entry: ActionEditorRegistration;
+}> {
+  const out: Array<{ actionType: string; entry: ActionEditorRegistration }> = [];
+  for (const [actionType, entry] of actionEditors.entries()) {
+    if (isRegistrationEnabled(entry)) {
+      out.push({ actionType, entry });
+    }
+  }
+  return out;
+}
+
+/**
+ * Evaluates a source kind's `manage` hook for `rule`, refusing any result
+ * whose `href` is not a safe same-origin app path.
+ */
+export function getManagedRuleLink(rule: TriggerDefinition): ManagedRuleLink | null {
+  const kind = rule.source?.kind;
+  if (!kind) return null;
+  const reg = getSourceKind(kind);
+  if (!reg?.manage) return null;
+  const res = reg.manage(rule);
+  if (!res || !isSafeAppPath(res.href)) return null;
+  return res;
+}
+
+/**
+ * Evaluates a source kind's `createRedirect` hook, refusing any target that
+ * is not a safe same-origin app path.
+ */
+export function getCreateRedirectUrl(
+  sourceKind: string,
+  projectId: string,
+  presetId?: string
+): string | null {
+  if (!sourceKind || !projectId) return null;
+  const reg = getSourceKind(sourceKind);
+  if (!reg?.createRedirect) return null;
+  const target = reg.createRedirect(projectId, presetId);
+  return isSafeAppPath(target) ? target : null;
+}
+
 /**
  * @internal test-only: clears all registered source extensions.
  */
@@ -326,4 +459,5 @@ export function clearSourceExtensionsForTests(): void {
   formAuthorings.clear();
   eventColumns.clear();
   eventDetails.clear();
+  actionEditors.clear();
 }

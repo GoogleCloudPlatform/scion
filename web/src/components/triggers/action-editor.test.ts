@@ -232,4 +232,38 @@ describe('scion-trigger-action-editor', () => {
     expect(latest[0].type).toBe('dispatch_agent');
     expect(latest[0].untrustedVars).toBeUndefined();
   });
+
+  it('preserves unknown action payload keys on edit (merge rather than rebuild)', async () => {
+    const el = document.createElement('scion-trigger-action-editor') as ScionTriggerActionEditor;
+    let latest: Array<Record<string, unknown>> = [];
+    el.addEventListener('actions-changed', (e: Event) => {
+      latest = (e as CustomEvent<{ actions: Array<Record<string, unknown>> }>).detail.actions;
+    });
+    el.actions = [
+      {
+        type: 'dispatch_agent',
+        template: 'developer',
+        task: 'initial task',
+        ...({
+          ackComment: { body: 'Working on it...' },
+          providerToken: 'installation',
+          futureKey: { nested: true },
+        } as Record<string, unknown>),
+      },
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const taskInput = el.shadowRoot?.querySelector('[data-action-task="0"]') as HTMLTextAreaElement;
+    taskInput.value = 'updated task';
+    taskInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+
+    expect(latest).toHaveLength(1);
+    expect(latest[0]['task']).toBe('updated task');
+    expect(latest[0]['template']).toBe('developer');
+    expect(latest[0]['ackComment']).toEqual({ body: 'Working on it...' });
+    expect(latest[0]['providerToken']).toBe('installation');
+    expect(latest[0]['futureKey']).toEqual({ nested: true });
+  });
 });

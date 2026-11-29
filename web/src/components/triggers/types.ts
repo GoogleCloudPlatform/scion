@@ -263,6 +263,8 @@ export interface TriggerFire {
   notBefore?: string;
   deferredAt?: string;
   execSummary?: TriggerExecSummary;
+  /** Optional embedded event summary for History table per-source columns. */
+  event?: TriggerEventSummary;
   startedAt: string;
   finishedAt?: string;
 }

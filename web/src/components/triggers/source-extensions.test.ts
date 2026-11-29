@@ -19,11 +19,17 @@ import { html } from 'lit';
 import {
   clearSourceExtensionsForTests,
   ensureExtensionLoaded,
+  getActionEditor,
+  getCreateRedirectUrl,
   getEventColumns,
   getEventDetail,
   getFormAuthoring,
+  getManagedRuleLink,
+  getRegisteredActionEditors,
   getRegisteredSourceCards,
   getRegisteredSourceKinds,
+  isSafeAppPath,
+  registerActionEditor,
   registerEventColumns,
   registerEventDetail,
   registerFormAuthoring,
@@ -32,11 +38,15 @@ import {
 } from './source-extensions.js';
 import { resetServerFlagStateForTests, setServerFlags } from '../../utils/feature-flags.js';
 import '../pages/project-triggers.js';
+import './action-editor.js';
 import './trigger-list.js';
 import './trigger-event-list.js';
+import './trigger-fire-list.js';
 import type { ScionPageProjectTriggers } from '../pages/project-triggers.js';
+import type { ScionTriggerActionEditor } from './action-editor.js';
 import type { ScionTriggerList } from './trigger-list.js';
 import type { ScionTriggerEventList } from './trigger-event-list.js';
+import type { ScionTriggerFireList } from './trigger-fire-list.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -909,5 +919,482 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
         ?.querySelector('[data-form-pane-disabled-notice]')
         ?.textContent?.replace(/\s+/g, ' ')
     ).toContain('this rule contains elements the form cannot represent');
+  });
+
+  it('validates same-origin app paths and refuses hostile redirect/manage URLs', () => {
+    expect(isSafeAppPath('/projects/p1/demo')).toBe(true);
+    expect(isSafeAppPath('/projects/p1/demo?add=preset-1')).toBe(true);
+    expect(isSafeAppPath('https://evil.example/phish')).toBe(false);
+    expect(isSafeAppPath('http://evil.example/phish')).toBe(false);
+    expect(isSafeAppPath('//evil.example/phish')).toBe(false);
+    expect(isSafeAppPath('/\\evil.example/phish')).toBe(false);
+    expect(isSafeAppPath('javascript:alert(1)')).toBe(false);
+    expect(isSafeAppPath('')).toBe(false);
+    expect(isSafeAppPath('/projects/p1\n/bad')).toBe(false);
+
+    registerSourceKind('hostile-source', {
+      label: 'Hostile',
+      sourceIdMode: 'none',
+      manage: () => ({ href: 'https://evil.example/edit', label: 'Evil' }),
+      createRedirect: () => '//evil.example/create',
+    });
+
+    expect(
+      getManagedRuleLink({
+        id: 'tr-hostile',
+        projectId: 'proj-1',
+        name: 'hostile',
+        source: { kind: 'hostile-source', id: '' },
+        match: { rules: [] },
+        subject: { mode: 'new' },
+        status: 'active',
+        authorizationRevision: 1,
+        fireCount: 0,
+        errorCount: 0,
+        createdAt: '2026-11-28T10:00:00Z',
+        updatedAt: '2026-11-28T10:00:00Z',
+      })
+    ).toBeNull();
+    expect(getCreateRedirectUrl('hostile-source', 'proj-1', 'p1')).toBeNull();
+  });
+
+  it('renders managed rule badge and link instead of Edit while keeping pause/resume/delete, and refuses hostile hrefs', async () => {
+    registerSourceKind('demo-source', {
+      label: 'Demo App',
+      sourceIdMode: 'none',
+      manage: (rule) => {
+        if (rule.id === 'tr-hostile') {
+          return { href: 'https://evil.example/steal', label: 'Evil link' };
+        }
+        if (rule.match.form) {
+          return {
+            href: `/projects/${rule.projectId}/demo`,
+            label: 'Edit on Demo page',
+            badge: 'Managed on Demo page',
+          };
+        }
+        return null;
+      },
+    });
+
+    const managedRule = {
+      id: 'tr-managed',
+      projectId: 'proj-1',
+      name: 'demo-managed',
+      source: { kind: 'demo-source', id: '' },
+      match: { types: ['demo.opened'], rules: [], form: { preset: 'demo.cmd' } },
+      actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+    const celRule = {
+      ...managedRule,
+      id: 'tr-cel',
+      name: 'demo-cel',
+      match: { types: ['demo.opened'], rules: [{ dialect: 'cel', expr: 'true' }] },
+    };
+    const hostileRule = {
+      ...managedRule,
+      id: 'tr-hostile',
+      name: 'demo-hostile',
+    };
+
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        calls.push({ url, method: init?.method ?? 'GET' });
+        if (url.endsWith('/pause') && init?.method === 'POST') {
+          return Promise.resolve(jsonResponse({ ...managedRule, status: 'paused' }));
+        }
+        if (init?.method === 'DELETE') {
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return Promise.resolve(
+          jsonResponse({ triggers: [managedRule, celRule, hostileRule], totalCount: 3 })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    // Managed rule: badge + link instead of Edit; pause/resume and delete still present.
+    expect(
+      el.shadowRoot?.querySelector('[data-managed-rule-badge="tr-managed"]')?.textContent?.trim()
+    ).toBe('Managed on Demo page');
+    const managedLink = el.shadowRoot?.querySelector(
+      '[data-managed-rule-link="tr-managed"]'
+    ) as HTMLAnchorElement;
+    expect(managedLink).toBeTruthy();
+    expect(managedLink.getAttribute('href')).toBe('/projects/proj-1/demo');
+    expect(managedLink.textContent?.trim()).toBe('Edit on Demo page');
+    expect(el.shadowRoot?.querySelector('[data-edit-trigger="tr-managed"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-toggle-trigger="tr-managed"]')).toBeTruthy();
+    expect(el.shadowRoot?.querySelector('[data-delete-trigger="tr-managed"]')).toBeTruthy();
+
+    // Pause still works on managed rule.
+    (el.shadowRoot?.querySelector('[data-toggle-trigger="tr-managed"]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/tr-managed/pause'))).toBe(
+      true
+    );
+
+    // Delete still works on managed rule.
+    (el.shadowRoot?.querySelector('[data-delete-trigger="tr-managed"]') as HTMLElement).click();
+    await el.updateComplete;
+    (el.shadowRoot?.querySelector('[data-confirm-delete-trigger]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/tr-managed'))).toBe(true);
+
+    // Unmanaged CEL rule stays editable.
+    expect(el.shadowRoot?.querySelector('[data-managed-rule-link="tr-cel"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-edit-trigger="tr-cel"]')).toBeTruthy();
+
+    // Hostile href is refused: no managed link rendered.
+    expect(el.shadowRoot?.querySelector('[data-managed-rule-link="tr-hostile"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-edit-trigger="tr-hostile"]')).toBeTruthy();
+  });
+
+  it('shows createRedirect notice with working CEL escape and redirects deep links safely', async () => {
+    setServerFlags({ 'hub.triggers': true });
+
+    registerSourceKind('demo-source', {
+      label: 'Demo App',
+      sourceIdMode: 'none',
+      defaultTypes: ['demo.created'],
+      createRedirect: (projectId, presetId) =>
+        presetId
+          ? `/projects/${encodeURIComponent(projectId)}/demo?add=${encodeURIComponent(presetId)}`
+          : `/projects/${encodeURIComponent(projectId)}/demo`,
+    });
+
+    const postBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === 'POST' && url.endsWith('/triggers')) {
+          const rawBody = typeof init.body === 'string' ? init.body : '';
+          postBodies.push(JSON.parse(rawBody) as Record<string, unknown>);
+          return Promise.resolve(jsonResponse({ id: 'tr-created' }, 201));
+        }
+        if (url.includes('/webhook-endpoints'))
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        if (url.includes('/triggers'))
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        if (url.includes('/trigger-events'))
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        if (url.includes('/trigger-fires'))
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        if (url.includes('/agents')) return Promise.resolve(jsonResponse({ agents: [] }));
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Demo Project' }));
+      })
+    );
+
+    // 1. Create dialog shows redirect notice and allows CEL escape with sourceIdMode === 'none'.
+    const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    listEl.projectId = 'proj-1';
+    document.body.appendChild(listEl);
+    await new Promise((r) => setTimeout(r, 20));
+    await listEl.updateComplete;
+
+    listEl.openCreateDialog('demo-source');
+    await listEl.updateComplete;
+
+    const notice = listEl.shadowRoot?.querySelector('[data-create-redirect-notice]');
+    expect(notice).toBeTruthy();
+    expect(notice?.textContent).toContain(
+      'Demo App automations are configured on the Demo App page.'
+    );
+    const redirectLink = listEl.shadowRoot?.querySelector(
+      '[data-create-redirect-link]'
+    ) as HTMLAnchorElement;
+    expect(redirectLink.getAttribute('href')).toBe('/projects/proj-1/demo');
+    expect(listEl.shadowRoot?.querySelector('[data-submit-trigger]')).toBeNull();
+
+    // Click "Write a CEL rule instead" escape.
+    (
+      listEl.shadowRoot?.querySelector('[data-create-redirect-cel-escape]') as HTMLButtonElement
+    ).click();
+    await listEl.updateComplete;
+
+    expect(listEl.shadowRoot?.querySelector('[data-create-redirect-notice]')).toBeNull();
+    expect(listEl.shadowRoot?.querySelector('[data-trigger-source-id]')).toBeNull();
+    expect(listEl.shadowRoot?.querySelector('scion-trigger-where-editor')).toBeTruthy();
+
+    const nameInput = listEl.shadowRoot?.querySelector(
+      '[data-trigger-name-input]'
+    ) as HTMLInputElement;
+    nameInput.value = 'demo-cel-rule';
+    nameInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await listEl.updateComplete;
+
+    (listEl.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(postBodies).toHaveLength(1);
+    expect(postBodies[0]['source']).toEqual({ kind: 'demo-source', id: '' });
+
+    // 2. Deep link ?new=1&source=demo-source&preset=demo.p1 redirects via nav-click.
+    const navTargets: string[] = [];
+    const onNavClick = (e: Event) => {
+      navTargets.push((e as CustomEvent<{ path: string }>).detail.path);
+    };
+    document.addEventListener('nav-click', onNavClick);
+    const origPath = window.location.pathname + window.location.search;
+    window.history.replaceState(
+      {},
+      '',
+      '/projects/proj-1/triggers?new=1&source=demo-source&preset=demo.p1'
+    );
+    try {
+      const pageEl = document.createElement(
+        'scion-page-project-triggers'
+      ) as ScionPageProjectTriggers;
+      pageEl.projectId = 'proj-1';
+      document.body.appendChild(pageEl);
+      await new Promise((r) => setTimeout(r, 20));
+      await pageEl.updateComplete;
+
+      expect(navTargets).toEqual(['/projects/proj-1/demo?add=demo.p1']);
+    } finally {
+      document.removeEventListener('nav-click', onNavClick);
+      window.history.replaceState({}, '', origPath);
+    }
+  });
+
+  it('supports registerActionEditor with payload pass-through, canonical diff, and read-only fallback', async () => {
+    const unregister = registerActionEditor('demo.comment', {
+      label: 'Demo comment',
+      createDefault: () => ({ type: 'demo.comment', body: '' }),
+      render: ({ action, onChange, readonly }) => html`
+        <input
+          data-demo-comment-body
+          ?disabled=${readonly}
+          .value=${action.body ?? ''}
+          @input=${(e: Event) => {
+            onChange({ ...action, body: (e.target as HTMLInputElement).value });
+          }}
+        />
+      `,
+    });
+
+    expect(getActionEditor('demo.comment')).toBeDefined();
+    expect(getRegisteredActionEditors()).toHaveLength(1);
+
+    // 1. Direct action-editor test: custom editor renders, preserves unknown keys, unregistered stays read-only.
+    const editor = document.createElement(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    editor.actions = [
+      {
+        type: 'demo.comment',
+        body: 'hello',
+        // Unknown extra key must survive edit (merge rather than rebuild).
+        ...({ unknownMeta: 'keep-me' } as Record<string, unknown>),
+      },
+      {
+        type: 'unregistered.action',
+        body: 'ro-body',
+      },
+    ];
+    const emitted: unknown[] = [];
+    editor.addEventListener('actions-changed', (e) => {
+      emitted.push((e as CustomEvent<{ actions: unknown[] }>).detail.actions);
+    });
+    document.body.appendChild(editor);
+    await editor.updateComplete;
+
+    expect(editor.shadowRoot?.querySelector('[data-action-custom-editor="0"]')).toBeTruthy();
+    expect(editor.shadowRoot?.querySelector('[data-action-readonly="1"]')).toBeTruthy();
+
+    const bodyInput = editor.shadowRoot?.querySelector(
+      '[data-demo-comment-body]'
+    ) as HTMLInputElement;
+    bodyInput.value = 'updated';
+    bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await editor.updateComplete;
+
+    expect(emitted).toHaveLength(1);
+    const updatedRow0 = (emitted[0] as Array<Record<string, unknown>>)[0];
+    expect(updatedRow0['body']).toBe('updated');
+    expect(updatedRow0['unknownMeta']).toBe('keep-me');
+
+    // 2. Canonical edit-diff in scion-trigger-list: re-emitting equal value omits `actions`, changing sends `actions`.
+    const existingTrigger = {
+      id: 'tr-custom-act',
+      projectId: 'proj-1',
+      name: 'custom-act-rule',
+      source: { kind: 'webhook', id: 'ep-1' },
+      match: { types: ['webhook.received'], rules: [] },
+      actions: [
+        {
+          type: 'demo.comment',
+          body: 'initial',
+          ...({ unknownMeta: 'preserve-on-patch' } as Record<string, unknown>),
+        },
+      ],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 4,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+
+    const patchBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH') {
+          const rawBody = typeof init.body === 'string' ? init.body : '';
+          patchBodies.push(JSON.parse(rawBody) as Record<string, unknown>);
+          return Promise.resolve(jsonResponse(existingTrigger));
+        }
+        return Promise.resolve(jsonResponse({ triggers: [existingTrigger], totalCount: 1 }));
+      })
+    );
+
+    const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    listEl.projectId = 'proj-1';
+    document.body.appendChild(listEl);
+    await new Promise((r) => setTimeout(r, 20));
+    await listEl.updateComplete;
+
+    // Re-emit identical body and rename -> PATCH omits `actions`.
+    (
+      listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-custom-act"]') as HTMLElement
+    ).click();
+    await listEl.updateComplete;
+    const nestedEditor = listEl.shadowRoot?.querySelector(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    await nestedEditor.updateComplete;
+    const nestedInput = nestedEditor.shadowRoot?.querySelector(
+      '[data-demo-comment-body]'
+    ) as HTMLInputElement;
+    nestedInput.value = 'initial';
+    nestedInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const nameInput = listEl.shadowRoot?.querySelector(
+      '[data-trigger-name-input]'
+    ) as HTMLInputElement;
+    nameInput.value = 'custom-act-renamed';
+    nameInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await listEl.updateComplete;
+    (listEl.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(patchBodies[0]).toEqual({
+      name: 'custom-act-renamed',
+      expectedRevision: 4,
+    });
+    expect(patchBodies[0]['actions']).toBeUndefined();
+
+    // Now actually change body -> PATCH sends `actions` with unknownMeta preserved!
+    (
+      listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-custom-act"]') as HTMLElement
+    ).click();
+    await listEl.updateComplete;
+    await nestedEditor.updateComplete;
+    const nestedInput2 = nestedEditor.shadowRoot?.querySelector(
+      '[data-demo-comment-body]'
+    ) as HTMLInputElement;
+    nestedInput2.value = 'changed-body';
+    nestedInput2.dispatchEvent(new Event('input', { bubbles: true }));
+    await listEl.updateComplete;
+    (listEl.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(patchBodies[1]?.['actions']).toEqual([
+      { type: 'demo.comment', body: 'changed-body', unknownMeta: 'preserve-on-patch' },
+    ]);
+
+    unregister();
+    expect(getActionEditor('demo.comment')).toBeUndefined();
+  });
+
+  it('renders registered event columns in trigger-fire-list History tab and defaults to no-op when unregistered', async () => {
+    const sampleEvent = {
+      id: 'ev-hist-1',
+      projectId: 'proj-1',
+      source: { kind: 'demo-source', id: '' },
+      type: 'demo.opened',
+      subject: 'demo:1',
+      dedupKey: 'd1',
+      occurredAt: '2026-11-28T10:00:00Z',
+      receivedAt: '2026-11-28T10:00:00Z',
+      attributes: { actor: 'bob' },
+      payloadBytes: 10,
+      status: 'processed',
+      matchCount: 1,
+      fireCount: 1,
+      createdAt: '2026-11-28T10:00:00Z',
+    };
+    const fires = [
+      {
+        id: 'f-1',
+        triggerId: 'tr-1',
+        eventId: 'ev-hist-1',
+        projectId: 'proj-1',
+        actionType: 'message',
+        status: 'fired',
+        startedAt: '2026-11-28T10:00:01Z',
+      },
+      {
+        id: 'f-notify',
+        triggerId: 'tr-1',
+        eventId: 'bucket-1',
+        projectId: 'proj-1',
+        actionType: 'notify',
+        actionIndex: -1,
+        status: 'fired',
+        startedAt: '2026-11-28T10:00:02Z',
+      },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ fires, totalCount: fires.length }))
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-1';
+    el.events = [sampleEvent];
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    // Nothing registered -> no extra columns.
+    expect(el.shadowRoot?.querySelector('[data-ext-col-header]')).toBeNull();
+
+    // Register event columns -> History renders them for matching fire and '—' for notify row.
+    registerEventColumns('demo-source', {
+      columns: () => [
+        {
+          id: 'demo-actor',
+          header: 'Demo Actor',
+          render: (ev) => ev.attributes?.['actor'] ?? '—',
+        },
+      ],
+    });
+    el.requestUpdate();
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-ext-col-header="demo-actor"]')?.textContent).toBe(
+      'Demo Actor'
+    );
+    const fireRow = el.shadowRoot?.querySelector('[data-fire-row="f-1"]');
+    expect(fireRow?.querySelector('[data-ext-col-cell="demo-actor"]')?.textContent).toBe('bob');
+    const notifyRow = el.shadowRoot?.querySelector('[data-fire-row="f-notify"]');
+    expect(notifyRow?.querySelector('[data-ext-col-cell="demo-actor"]')?.textContent).toBe('—');
   });
 });

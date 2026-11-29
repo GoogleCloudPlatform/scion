@@ -207,6 +207,13 @@ export class ScionTriggerEventList extends LitElement {
       this.events = append ? [...this.events, ...pageItems] : pageItems;
       this.nextCursor = data.nextCursor ?? '';
       this.totalCount = data.totalCount ?? this.events.length;
+      this.dispatchEvent(
+        new CustomEvent<{ events: TriggerEventSummary[] }>('events-loaded', {
+          detail: { events: this.events },
+          bubbles: true,
+          composed: true,
+        })
+      );
 
       // Lazily load any registered column extensions for source kinds in the result.
       const kinds = new Set(this.events.map((e) => e.source.kind));

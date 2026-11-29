@@ -34,6 +34,12 @@ import {
   type ProjectAgentOption,
   type TriggerActionSpec,
 } from './types.js';
+import {
+  ensureExtensionLoaded,
+  getActionEditor,
+  getRegisteredActionEditors,
+  type ActionEditorRegistration,
+} from './source-extensions.js';
 
 const MAX_P9_ACTIONS = 8;
 
@@ -154,6 +160,8 @@ export class ScionTriggerActionEditor extends LitElement {
    */
   @property({ type: Boolean })
   multiActionEnabled = true;
+
+  private loadedActionEditors = new WeakSet<object>();
 
   static override styles = css`
     :host {
@@ -291,8 +299,15 @@ export class ScionTriggerActionEditor extends LitElement {
 
   private switchActionType(index: number, nextType: string): void {
     if (this.readonly) return;
-    const replacement =
-      nextType === 'dispatch_agent' ? createDefaultDispatchAction() : createDefaultMessageAction();
+    let replacement: TriggerActionSpec;
+    if (nextType === 'dispatch_agent') {
+      replacement = createDefaultDispatchAction();
+    } else if (nextType === 'message') {
+      replacement = createDefaultMessageAction();
+    } else {
+      const custom = nextType !== 'exec' ? getActionEditor(nextType) : undefined;
+      replacement = custom?.createDefault ? custom.createDefault() : { type: nextType };
+    }
     const next = this.actions.map((a, i) => (i === index ? replacement : a));
     this.emitActions(next);
   }
@@ -673,6 +688,39 @@ export class ScionTriggerActionEditor extends LitElement {
     `;
   }
 
+  private renderCustomActionEditor(
+    action: TriggerActionSpec,
+    index: number,
+    customEditor: ActionEditorRegistration
+  ) {
+    if (customEditor.load && !this.loadedActionEditors.has(customEditor)) {
+      this.loadedActionEditors.add(customEditor);
+      void ensureExtensionLoaded(customEditor)
+        .then(() => this.requestUpdate())
+        .catch(() => {
+          this.loadedActionEditors.delete(customEditor);
+        });
+    }
+    return html`
+      <div data-action-custom-editor=${index} data-action-custom-type=${action.type}>
+        ${customEditor.render({
+          action,
+          readonly: this.readonly,
+          onChange: (updated) => {
+            if (this.readonly) return;
+            const merged: TriggerActionSpec = {
+              ...action,
+              ...updated,
+              type: updated.type || action.type,
+            };
+            const next = this.actions.map((a, i) => (i === index ? merged : a));
+            this.emitActions(next);
+          },
+        })}
+      </div>
+    `;
+  }
+
   private renderReadOnlyOtherAction(action: TriggerActionSpec, index: number) {
     return html`
       <div
@@ -693,6 +741,10 @@ export class ScionTriggerActionEditor extends LitElement {
 
   override render() {
     const rows = this.actions.length > 0 ? this.actions : [createDefaultMessageAction()];
+    const registeredEditors = getRegisteredActionEditors().filter(
+      ({ actionType }) =>
+        actionType !== 'message' && actionType !== 'dispatch_agent' && actionType !== 'exec'
+    );
     return html`
       <div class="actions-header">
         <span class="actions-label">${this.multiActionEnabled ? 'Actions' : 'Action'}</span>
@@ -712,7 +764,12 @@ export class ScionTriggerActionEditor extends LitElement {
       </div>
       <div class="action-list">
         ${rows.map((action, index) => {
-          const isEditableType = action.type === 'message' || action.type === 'dispatch_agent';
+          const customEditor =
+            action.type !== 'message' && action.type !== 'dispatch_agent' && action.type !== 'exec'
+              ? getActionEditor(action.type)
+              : undefined;
+          const isEditableType =
+            action.type === 'message' || action.type === 'dispatch_agent' || Boolean(customEditor);
           return html`
             <div class="action-card" data-action-row=${index}>
               <div class="action-card-top">
@@ -738,6 +795,13 @@ export class ScionTriggerActionEditor extends LitElement {
                         <sl-radio-button value="dispatch_agent" ?disabled=${this.readonly}
                           >Dispatch agent</sl-radio-button
                         >
+                        ${registeredEditors.map(
+                          ({ actionType, entry }) => html`
+                            <sl-radio-button value=${actionType} ?disabled=${this.readonly}
+                              >${entry.label}</sl-radio-button
+                            >
+                          `
+                        )}
                       </sl-radio-group>
                     `}
                 ${!this.readonly && this.multiActionEnabled && rows.length > 1
@@ -774,7 +838,9 @@ export class ScionTriggerActionEditor extends LitElement {
                   ? this.renderExecReadOnly(action, index)
                   : action.type === 'message'
                     ? this.renderMessageFields(action, index)
-                    : this.renderReadOnlyOtherAction(action, index)}
+                    : customEditor
+                      ? this.renderCustomActionEditor(action, index, customEditor)
+                      : this.renderReadOnlyOtherAction(action, index)}
             </div>
           `;
         })}

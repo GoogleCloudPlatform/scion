@@ -31,6 +31,7 @@ import type { PageData } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { paginateAll } from '../../client/paginate-all.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
+import { navigateTo } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, triggersEnabled } from '../../utils/feature-flags.js';
@@ -39,9 +40,11 @@ import './not-found.js';
 import '../triggers/source-providers.js';
 import {
   ensureExtensionLoaded,
+  getCreateRedirectUrl,
   getRegisteredSourceCards,
   type ProjectAgentOption,
   type TriggerDefinition,
+  type TriggerEventSummary,
   type WebhookEndpoint,
 } from '../triggers/index.js';
 import '../triggers/webhook-endpoint-list.js';
@@ -81,6 +84,7 @@ export class ScionPageProjectTriggers extends LitElement {
   @state() private agents: ProjectAgentOption[] = [];
   @state() private endpoints: WebhookEndpoint[] = [];
   @state() private triggers: TriggerDefinition[] = [];
+  @state() private events: TriggerEventSummary[] = [];
 
   private boundOnFeatureFlagsChanged = (): void => {
     const next = triggersEnabled();
@@ -227,9 +231,18 @@ export class ScionPageProjectTriggers extends LitElement {
       this.activeTab = tabParam;
     }
     if (params.get('new') === '1') {
+      const source = params.get('source') || 'webhook';
+      const preset = params.get('preset') || '';
+      const redirectUrl = this.projectId
+        ? getCreateRedirectUrl(source, this.projectId, preset || undefined)
+        : null;
+      if (redirectUrl) {
+        navigateTo(redirectUrl);
+        return;
+      }
       this.activeTab = 'rules';
-      this.pendingCreateSource = params.get('source') || 'webhook';
-      this.pendingCreatePreset = params.get('preset') || '';
+      this.pendingCreateSource = source;
+      this.pendingCreatePreset = preset;
     }
   }
 
@@ -291,6 +304,11 @@ export class ScionPageProjectTriggers extends LitElement {
   }
 
   private handleNavigateToCreate(opts: { sourceKind: string; presetId?: string }): void {
+    const redirectUrl = getCreateRedirectUrl(opts.sourceKind, this.projectId, opts.presetId);
+    if (redirectUrl) {
+      navigateTo(redirectUrl);
+      return;
+    }
     this.activeTab = 'rules';
     this.pendingCreateSource = opts.sourceKind;
     this.pendingCreatePreset = opts.presetId ?? '';
@@ -394,6 +412,7 @@ export class ScionPageProjectTriggers extends LitElement {
                   <div data-source-card=${sourceKind}>
                     ${entry.render({
                       projectId: this.projectId,
+                      triggers: this.triggers,
                       onNavigateToCreate: (opts) => this.handleNavigateToCreate(opts),
                     })}
                   </div>
@@ -455,6 +474,9 @@ export class ScionPageProjectTriggers extends LitElement {
             <scion-trigger-event-list
               .projectId=${this.projectId}
               .endpoints=${this.endpoints}
+              @events-loaded=${(e: CustomEvent<{ events: TriggerEventSummary[] }>) => {
+                this.events = e.detail.events;
+              }}
             ></scion-trigger-event-list>
           </div>
         </sl-tab-panel>
@@ -464,6 +486,7 @@ export class ScionPageProjectTriggers extends LitElement {
             <scion-trigger-fire-list
               .projectId=${this.projectId}
               .triggers=${this.triggers}
+              .events=${this.events}
               @inspect-event=${(e: CustomEvent<{ eventId: string }>) => {
                 this.handleInspectEvent(e.detail.eventId);
               }}
