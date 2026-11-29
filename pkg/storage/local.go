@@ -222,15 +222,28 @@ func (s *LocalStorage) DeletePrefix(ctx context.Context, prefix string) error {
 
 // List lists objects matching the given options.
 func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult, error) {
-	prefixPath := s.basePath
-	if opts.Prefix != "" {
-		prefixPath = s.fullPath(opts.Prefix)
+	normPrefix := strings.TrimPrefix(opts.Prefix, "/")
+	walkRoot := s.basePath
+	if normPrefix != "" {
+		candidate := s.fullPath(normPrefix)
+		// Only root the walk inside candidate when the prefix ends with "/"
+		// (an explicit directory prefix). Without a trailing slash, GCS matches
+		// sibling names such as "a/bc" alongside "a/b/*", so walk the parent.
+		if strings.HasSuffix(normPrefix, "/") {
+			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+				walkRoot = candidate
+			} else {
+				walkRoot = filepath.Dir(candidate)
+			}
+		} else {
+			walkRoot = filepath.Dir(candidate)
+		}
 	}
 
 	result := &ListResult{}
 	count := 0
 
-	err := filepath.Walk(prefixPath, func(path string, info os.FileInfo, err error) error {
+	err := filepath.Walk(walkRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -238,8 +251,8 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 			return err
 		}
 
-		// Skip the root directory
-		if path == prefixPath && info.IsDir() {
+		// Skip the walk root directory itself.
+		if path == walkRoot && info.IsDir() {
 			return nil
 		}
 
@@ -247,24 +260,36 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 		relPath, _ := filepath.Rel(s.basePath, path)
 		relPath = filepath.ToSlash(relPath)
 
-		// Handle delimiter (directory listing)
-		if opts.Delimiter != "" && info.IsDir() {
-			prefix := relPath + "/"
-			if opts.StartOffset != "" && prefix < opts.StartOffset {
+		if info.IsDir() {
+			dirPrefix := relPath + "/"
+			if normPrefix != "" && !strings.HasPrefix(dirPrefix, normPrefix) && !strings.HasPrefix(normPrefix, dirPrefix) {
 				return filepath.SkipDir
 			}
-			if opts.MaxResults > 0 && count >= opts.MaxResults {
-				result.NextOffset = prefix
-				return filepath.SkipAll
+			// Handle delimiter (directory listing)
+			if opts.Delimiter != "" {
+				if normPrefix != "" && !strings.HasPrefix(dirPrefix, normPrefix) {
+					return nil
+				}
+				if opts.StartOffset != "" && dirPrefix < opts.StartOffset {
+					return filepath.SkipDir
+				}
+				if opts.MaxResults > 0 && count >= opts.MaxResults {
+					result.NextOffset = dirPrefix
+					return filepath.SkipAll
+				}
+				result.Prefixes = append(result.Prefixes, dirPrefix)
+				count++
+				return filepath.SkipDir
 			}
-			result.Prefixes = append(result.Prefixes, prefix)
-			count++
-			return filepath.SkipDir
+			return nil
 		}
 
-		// Skip directories, and temporary files of uploads in progress
-		// (or stranded by a crash).
-		if info.IsDir() || strings.HasPrefix(info.Name(), UploadTempPrefix) {
+		// Skip temporary files of uploads in progress (or stranded by a crash).
+		if strings.HasPrefix(info.Name(), UploadTempPrefix) {
+			return nil
+		}
+
+		if normPrefix != "" && !strings.HasPrefix(relPath, normPrefix) {
 			return nil
 		}
 

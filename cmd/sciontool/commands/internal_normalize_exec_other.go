@@ -21,6 +21,6 @@ import (
 	"fmt"
 )
 
-func execWithNormalizeLimits(_ []string, _, _ int) error {
+func execWithNormalizeLimits(_ []string, _, _, _ int) error {
 	return fmt.Errorf("normalize-exec: %w on this platform", errors.ErrUnsupported)
 }

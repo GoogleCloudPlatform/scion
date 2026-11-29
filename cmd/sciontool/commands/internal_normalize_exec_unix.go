@@ -46,7 +46,7 @@ func setRlimitClamped(resource int, soft, hard uint64) error {
 	return unix.Setrlimit(resource, &unix.Rlimit{Cur: soft, Max: hard})
 }
 
-func execWithNormalizeLimits(args []string, asMiB, cpuSeconds int) error {
+func execWithNormalizeLimits(args []string, asMiB, cpuSeconds, fsizeMiB int) error {
 	if len(args) == 0 || !strings.HasPrefix(args[0], "/") {
 		return fmt.Errorf("normalize-exec: command must be an absolute path")
 	}
@@ -74,7 +74,11 @@ func execWithNormalizeLimits(args []string, asMiB, cpuSeconds int) error {
 	if err := setRlimitClamped(unix.RLIMIT_NOFILE, normalizeExecNoFileLimit, normalizeExecNoFileLimit); err != nil {
 		return fmt.Errorf("normalize-exec: set RLIMIT_NOFILE: %w", err)
 	}
-	if err := setRlimitClamped(unix.RLIMIT_FSIZE, normalizeExecFSizeLimit, normalizeExecFSizeLimit); err != nil {
+	fsizeBytes := normalizeExecFSizeLimit
+	if fsizeMiB > 0 {
+		fsizeBytes = uint64(fsizeMiB) * 1024 * 1024
+	}
+	if err := setRlimitClamped(unix.RLIMIT_FSIZE, fsizeBytes, fsizeBytes); err != nil {
 		return fmt.Errorf("normalize-exec: set RLIMIT_FSIZE: %w", err)
 	}
 	if err := setRlimitClamped(unix.RLIMIT_CORE, normalizeExecCoreLimit, normalizeExecCoreLimit); err != nil {

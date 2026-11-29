@@ -27,6 +27,7 @@ func newInternalNormalizeExecCmd() *cobra.Command {
 	var (
 		asMiB      int
 		cpuSeconds int
+		fsizeMiB   int
 	)
 
 	cmd := &cobra.Command{
@@ -41,18 +42,22 @@ func newInternalNormalizeExecCmd() *cobra.Command {
 			if cpuSeconds <= 0 {
 				return fmt.Errorf("--cpu-seconds must be positive, got %d", cpuSeconds)
 			}
+			if fsizeMiB < 0 {
+				return fmt.Errorf("--fsize-mib must be non-negative, got %d", fsizeMiB)
+			}
 			if len(args) == 0 || args[0] == "" {
 				return errors.New("command is required after --")
 			}
 			if !filepath.IsAbs(args[0]) {
 				return fmt.Errorf("command must be an absolute path, got %q", args[0])
 			}
-			return execWithNormalizeLimits(args, asMiB, cpuSeconds)
+			return execWithNormalizeLimits(args, asMiB, cpuSeconds, fsizeMiB)
 		},
 	}
 
 	cmd.Flags().IntVar(&asMiB, "as-mib", trajectory.DefaultNormalizeMaxAddressSpaceMiB, "Virtual address space limit in MiB (RLIMIT_AS)")
 	cmd.Flags().IntVar(&cpuSeconds, "cpu-seconds", trajectory.DefaultNormalizeCPUSeconds, "CPU time limit in seconds (RLIMIT_CPU)")
+	cmd.Flags().IntVar(&fsizeMiB, "fsize-mib", 0, "File size limit in MiB (RLIMIT_FSIZE; 0 forbids file writes)")
 
 	return cmd
 }
