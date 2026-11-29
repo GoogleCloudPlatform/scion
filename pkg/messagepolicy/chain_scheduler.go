@@ -43,6 +43,19 @@ type canonicalAdmittedInputPayload struct {
 	ProjectID     string                `json:"project_id"`
 }
 
+// encodeAdmittedInputPayload serializes canonicalAdmittedInputPayload for
+// AdmittedInputKey. Exposed as a package-level hook so internal tests can
+// exercise the encode-error fail-closed path (triggers-arch D-A).
+var encodeAdmittedInputPayload = func(payload canonicalAdmittedInputPayload) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(payload); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
 // AdmittedInputKey computes the canonical SHA-256 identity key for
 // ruleengine.Input.AdmittedInputKey on chain-native policies with judgment
 // steps (SEC-S1-M1, P4+P5 §2.1).
@@ -125,13 +138,11 @@ func AdmittedInputKey(req systemone.Request, cfg GroupKeyConfig) string {
 		ProjectID:     projectID,
 	}
 
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(payload); err != nil {
+	raw, err := encodeAdmittedInputPayload(payload)
+	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
+	sum := sha256.Sum256(raw)
 	return "s1input:v1:" + hex.EncodeToString(sum[:])
 }
 
@@ -186,6 +197,19 @@ func (e *Evaluator) newPolicyChainRun(
 	soCtx context.Context,
 	opts chainRunBuildOptions,
 ) (*ruleengine.ChainRun, *stepPolicyRecorder, *Classification) {
+	// Guard against an empty AdmittedInputKey (triggers-arch D-A): never pass
+	// an empty key into NewChainRun, which would silently fall back to the
+	// per-RuleID hash and disable grouping on an internal encode error.
+	if strings.TrimSpace(opts.admittedInputKey) == "" {
+		prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), ReasonAdmittedInputKeyUnavailable)
+		prov.Digest = opts.digest
+		cls := Classification{
+			Class:           ClassFailed,
+			Reason:          ReasonAdmittedInputKeyUnavailable,
+			ChainProvenance: prov,
+		}
+		return nil, nil, &cls
+	}
 	elems := make([]ruleengine.ChainElement, len(opts.steps))
 	scope := ScopeForPolicy(opts.policyID, opts.revision)
 	envRef := ChainStepEnvironmentRef()

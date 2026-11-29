@@ -305,31 +305,35 @@ func TestEvaluateChain_InEngineBudgetExhaustion(t *testing.T) {
 	ctx := context.Background()
 	ev := newTestChainEvaluator(t)
 
-	// Build a moderately expensive comprehension over 80 items so a single step
-	// reliably exceeds a tiny positive budget without tripping cost_limit.
-	items := make([]string, 80)
+	// Warm up the compile cache with empty facts so warm-up never approaches the
+	// per-rule timeout under -race, then evaluate a modest comprehension (20x20
+	// = 400 iterations, ~1-2ms under -race) against a 1ns positive tracker.
+	// A 1ns tracker deterministically passes the Exhausted() precheck (0 < 1ns)
+	// and exhausts inside the engine's budget accounting without relying on a
+	// fragile wall-clock margin.
+	warmFacts := messagepolicy.Facts{
+		Surface: messagepolicy.SurfaceAgentToUser,
+	}
+	items := make([]string, 20)
 	for i := range items {
 		items[i] = fmt.Sprintf("item-%03d", i)
 	}
-	heavyFacts := messagepolicy.Facts{
+	evalFacts := messagepolicy.Facts{
 		Surface:           messagepolicy.SurfaceAgentToUser,
 		MentionedAgentIDs: items,
 	}
-	heavyExpr := `mentioned_agent_ids.exists(x, mentioned_agent_ids.exists(y, x + ":" + y == "never"))`
+	expr := `mentioned_agent_ids.exists(x, mentioned_agent_ids.exists(y, x + ":" + y == "never"))`
 
 	t.Run("authored EvaluateChain in-engine exhaustion", func(t *testing.T) {
 		steps := []messagepolicy.ChainStepInput{
-			{ID: "heavy", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: heavyExpr},
+			{ID: "heavy", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: expr},
 		}
-		// Pre-warm cache so CachedCompile takes microseconds and does not exhaust
-		// the tracker before NewChainRun.
-		warmCls := ev.EvaluateChain(ctx, "pol-in-engine", 1, steps, "", "", heavyFacts, messagepolicy.WithBudget(messagepolicy.NewSendBudget()))
+		warmCls := ev.EvaluateChain(ctx, "pol-in-engine", 1, steps, "", "", warmFacts, messagepolicy.WithBudget(messagepolicy.NewSendBudget()))
 		require.Equal(t, messagepolicy.ClassPass, warmCls.Class)
 
-		// Give enough budget to pass precheck and warm CachedCompile, but far
-		// less than the nested comprehension evaluation.
-		tracker := ruleengine.NewBudgetTracker(50 * time.Microsecond)
-		cls := ev.EvaluateChain(ctx, "pol-in-engine", 1, steps, "", "", heavyFacts, messagepolicy.WithBudget(tracker))
+		tracker := ruleengine.NewBudgetTracker(1 * time.Nanosecond)
+		require.False(t, tracker.Exhausted(), "1ns tracker must pass precheck")
+		cls := ev.EvaluateChain(ctx, "pol-in-engine", 1, steps, "", "", evalFacts, messagepolicy.WithBudget(tracker))
 		assert.Equal(t, messagepolicy.ClassFailed, cls.Class)
 		assert.Equal(t, messagepolicy.ReasonBudgetExhausted, cls.Reason)
 		require.NotNil(t, cls.ChainProvenance)
@@ -340,13 +344,12 @@ func TestEvaluateChain_InEngineBudgetExhaustion(t *testing.T) {
 	})
 
 	t.Run("legacy EvaluateLegacyCELChain in-engine exhaustion", func(t *testing.T) {
-		// Pre-warm cache.
-		warmCls := ev.EvaluateLegacyCELChain(ctx, "pol-legacy-in-engine", 1, heavyExpr, "", "", heavyFacts, messagepolicy.WithBudget(messagepolicy.NewSendBudget()))
+		warmCls := ev.EvaluateLegacyCELChain(ctx, "pol-legacy-in-engine", 1, expr, "", "", warmFacts, messagepolicy.WithBudget(messagepolicy.NewSendBudget()))
 		require.Equal(t, messagepolicy.ClassPass, warmCls.Class)
 
-		// Non-zero budget passes precheck; engine hits ErrBudgetExhausted inside Next().
-		tracker := ruleengine.NewBudgetTracker(50 * time.Microsecond)
-		cls := ev.EvaluateLegacyCELChain(ctx, "pol-legacy-in-engine", 1, heavyExpr, "", "", heavyFacts, messagepolicy.WithBudget(tracker))
+		tracker := ruleengine.NewBudgetTracker(1 * time.Nanosecond)
+		require.False(t, tracker.Exhausted(), "1ns tracker must pass precheck")
+		cls := ev.EvaluateLegacyCELChain(ctx, "pol-legacy-in-engine", 1, expr, "", "", evalFacts, messagepolicy.WithBudget(tracker))
 		assert.Equal(t, messagepolicy.ClassFailed, cls.Class)
 		assert.Equal(t, messagepolicy.ReasonBudgetExhausted, cls.Reason)
 		require.NotNil(t, cls.ChainProvenance)

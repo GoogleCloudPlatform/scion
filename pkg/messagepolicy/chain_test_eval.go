@@ -115,6 +115,12 @@ func (e *Evaluator) EvaluateChainTestWithJudgments(
 		Input:     BuildSystemOneInput(facts),
 		ProjectID: projectID,
 	}
+	keyCfg := GroupKeyConfig{
+		Consumer:     ConsumerName,
+		Dialect:      systemone.DialectName,
+		AllowlistRef: projectID,
+		MaxEvalTime:  soBudget,
+	}
 	run, rec, preCls := e.newPolicyChainRun(soCtx, chainRunBuildOptions{
 		steps:              steps,
 		rejectReason:       chainRejectReason,
@@ -124,6 +130,8 @@ func (e *Evaluator) EvaluateChainTestWithJudgments(
 		facts:              facts,
 		baseAct:            NewChainBaseActivation(facts).Map(),
 		baseReq:            baseReq,
+		keyCfg:             keyCfg,
+		admittedInputKey:   AdmittedInputKey(baseReq, keyCfg),
 		celTracker:         cfg.tracker,
 		celMaxEvalTime:     cfg.maxEvalTime,
 		soBudget:           soBudget,
