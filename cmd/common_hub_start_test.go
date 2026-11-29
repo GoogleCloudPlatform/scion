@@ -35,17 +35,19 @@ import (
 // agent create POST (whose raw JSON body it captures, even when the create
 // fails).
 type hubStartStub struct {
-	server           *httptest.Server
-	createBody       map[string]interface{}
-	createCalls      int
-	existingPhase    string                 // "" → existing-agent GET returns 404
-	existingLaunch   map[string]interface{} // launch object of the existing agent (nil → none)
-	project          map[string]interface{}
-	createStatus     int                    // non-zero → the create POST fails with this status
-	createErrCode    string                 // error code for a failed create ("" → "conflict")
-	createErrMsg     string                 // error message for a failed create ("" → "refused by hub")
-	createErrDetails map[string]interface{} // error details for a failed create (nil → none)
-	afterCreate      []string               // "METHOD path" of every request after the first create
+	server               *httptest.Server
+	createBody           map[string]interface{}
+	createCalls          int
+	existingPhase        string                 // "" → existing-agent GET returns 404
+	existingLaunch       map[string]interface{} // launch object of the existing agent (nil → none)
+	project              map[string]interface{}
+	createStatus         int                    // non-zero → the create POST fails with this status
+	createErrCode        string                 // error code for a failed create ("" → "conflict")
+	createErrMsg         string                 // error message for a failed create ("" → "refused by hub")
+	createErrDetails     map[string]interface{} // error details for a failed create (nil → none)
+	createAlreadyRunning bool                   // sets alreadyRunning on 200 create response
+	createWarnings       []string               // warnings on 200 create response
+	afterCreate          []string               // "METHOD path" of every request after the first create
 }
 
 func newHubStartStub(t *testing.T, projectID, agentName, existingPhase string) *hubStartStub {
@@ -115,6 +117,8 @@ func newHubStartStub(t *testing.T, projectID, agentName, existingPhase string) *
 					ID: "agent-id", Slug: agentName, Name: agentName,
 					Status: "running", Phase: "running", Created: time.Now().UTC(),
 				},
+				AlreadyRunning: stub.createAlreadyRunning,
+				Warnings:       stub.createWarnings,
 			})
 		default:
 			http.NotFound(w, r)
@@ -283,6 +287,49 @@ func TestStartAgentViaHub_ExplicitResumeActionAndResult(t *testing.T) {
 			assert.Contains(t, stderr, "Agent '"+agentName+"' "+tc.wantResult+" via Hub.")
 		})
 	}
+}
+
+// ptone/scion#9958: when `scion resume` targets an agent that is already
+// running (e.g. auto-woken before the user ran `scion resume`), the Hub
+// answers 200 OK with alreadyRunning=true and the CLI reports that the agent
+// is already running instead of saying "resumed via Hub".
+func TestStartAgentViaHub_ResumeAlreadyRunning(t *testing.T) {
+	const projectID, agentName = "proj-resume-running", "woken-agent"
+
+	t.Run("text output", func(t *testing.T) {
+		resetHubStartGlobals(t)
+		stub := newHubStartStub(t, projectID, agentName, "running")
+		stub.createAlreadyRunning = true
+		stub.createWarnings = []string{"agent is already running; task was not applied (use 'scion message' to send a task to a running agent)"}
+		var err error
+		_, stderr := captureStdIO(t, func() {
+			err = startAgentViaHub(nil, stub.hubCtx(t, projectID), agentName, "late task", true, nil)
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, stub.createCalls)
+		assert.Equal(t, true, stub.createBody["resume"])
+		assert.Contains(t, stderr, "Agent '"+agentName+"' is already running.")
+		assert.NotContains(t, stderr, "resumed via Hub")
+		assert.Contains(t, stderr, "Warning: agent is already running; task was not applied")
+	})
+
+	t.Run("json output", func(t *testing.T) {
+		resetHubStartGlobals(t)
+		outputFormat = "json"
+		stub := newHubStartStub(t, projectID, agentName, "running")
+		stub.createAlreadyRunning = true
+		var err error
+		stdout, _ := captureStdIO(t, func() {
+			err = startAgentViaHub(nil, stub.hubCtx(t, projectID), agentName, "", true, nil)
+		})
+		require.NoError(t, err)
+		var res ActionResult
+		require.NoError(t, json.Unmarshal([]byte(stdout), &res))
+		assert.Equal(t, "success", res.Status)
+		assert.Equal(t, "Agent '"+agentName+"' is already running.", res.Message)
+		assert.Equal(t, true, res.Details["alreadyRunning"])
+		assert.Equal(t, "running", res.Details["phase"])
+	})
 }
 
 // D-T8 addition (design wave 3 D-c, R3; ptone/scion#4670, updated for #8584):

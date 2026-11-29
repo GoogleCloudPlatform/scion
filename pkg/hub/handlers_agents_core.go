@@ -581,6 +581,10 @@ type GCPIdentityAssignment struct {
 type CreateAgentResponse struct {
 	Agent    *store.Agent `json:"agent"`
 	Warnings []string     `json:"warnings,omitempty"`
+	// AlreadyRunning is true when an explicit resume request targeted an agent
+	// that was already running (for example, auto-woken before the user ran
+	// `scion resume`); no broker dispatch or state mutation occurred.
+	AlreadyRunning bool `json:"alreadyRunning,omitempty"`
 	// UploadURLs is populated during workspace bootstrap (non-git projects).
 	// The CLI uploads files to these URLs, then calls finalize to trigger dispatch.
 	UploadURLs []transfer.UploadURLInfo `json:"uploadUrls,omitempty"`
