@@ -71,9 +71,12 @@ invariants hold by construction:
   - run-wide `dedupe_key` uniqueness via `kit.DedupeGuard` (O(requests), ~32–59 B/request; duplicates skipped and counted in `stats.duplicate_usage_skipped`);
   - at most one `session_meta` per `session_id` per run.
 - **Session aggregation & step IDs**: use `kit.SessionTracker` (`em.Sessions()`):
-  - `Ensure(sid, relPath, isSub, parentSID, subID)` caps `session_id` at `<= 256` bytes (`h:<sha256-prefix>`) and marks sessions beyond `DefaultMaxSessionsPerRun` (10,000) as `index_only` (ATIF steps suppressed with `index_only_reason: "max_sessions_per_run_exceeded"`).
+  - **Call `Ensure` before emitting**: register every session via `Ensure(sid, relPath, isSub, parentSID, subID)` before emitting its steps or usage records so index-only suppression, stats, and `session_meta` stay aligned.
+  - `Ensure` caps `session_id` at `<= 256` bytes (`h:<sha256-prefix>`) and marks sessions beyond `DefaultMaxSessionsPerRun` (10,000) as `index_only` (ATIF steps suppressed with `index_only_reason: "max_sessions_per_run_exceeded"`).
   - `NextStepID(sid)` allocates strictly monotonic 1-based ATIF `step_id`s per session across files and generations.
   - `RecordParseError(sid, msg)` populates `stats.parse_error = {count, first_error <= 256 chars}`.
+  - Call `em.EmitAllSessionMeta(...)` **once** at the end of `Convert`: emitting a second `session_meta` for the same `session_id` returns an error so per-file stats can never be silently dropped.
+  - **Claude-legacy overrides**: `claude-1` passes `MaxSessionIDBytes = 528` and `MaxSessionsPerRun = kit.UnlimitedSessions` via `kit.NewSessionTrackerWithLimits` to preserve pre-kit byte-identical output. New converters must leave both at their defaults (`256` bytes, `10,000` sessions/run per contract-v3 §F).
 - **Identifiers & dedupe keys**: cap free-form strings at ingestion with `kit.CapIdentifier(s, kit.DefaultMaxIdentifierBytes)` and build injective keys with `kit.BuildDedupeKey(harness, parts...)` or `kit.BuildDedupeKeyLengthPrefixed(harness, parts...)`.
 - **Type-tolerant native decoding**: decode loosely typed JSON fields with `kit.FlexString`, `kit.FlexBool`, `kit.FlexInt64Ptr`, `kit.FlexFloat64Ptr`, `kit.DecodeJSONObjectIfObject`, and `kit.DecodeJSONArrayIfArray` so unexpected JSON types on optional fields never drop a valid line.
 - **Timestamps**: parse with `kit.NormalizeTimestampStrict`; never fabricate `1970-01-01T00:00:00Z` or `time.Now()`. If a usage event lacks a valid timestamp, record a parse error and skip it; on ATIF steps omit `timestamp`.

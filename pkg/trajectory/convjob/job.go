@@ -659,22 +659,23 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 }
 
 func resolveParserVersion(harness, override string, supported map[string][]string) (string, bool) {
-	defaultPV := ""
-	if c, ok := convert.Lookup(harness, ""); ok {
-		defaultPV = c.ParserVersion()
-	} else if spec, ok := telemetrycontract.HarnessTrajectorySpecFor(harness); ok {
-		defaultPV = spec.ConverterParserVersion
-	}
-
-	pv := defaultPV
-	if override != "" {
-		pv = override
-	}
-	if pv == "" {
-		return "", false
-	}
-
+	// When opts.SupportedParserVersions is explicitly supplied (e.g. unit
+	// tests overriding implemented versions), resolve against it and the
+	// telemetrycontract spec default.
 	if supported != nil {
+		defaultPV := ""
+		if c, ok := convert.Lookup(harness, ""); ok {
+			defaultPV = c.ParserVersion()
+		} else if spec, ok := telemetrycontract.HarnessTrajectorySpecFor(harness); ok {
+			defaultPV = spec.ConverterParserVersion
+		}
+		pv := defaultPV
+		if override != "" {
+			pv = override
+		}
+		if pv == "" {
+			return "", false
+		}
 		for _, s := range supported[harness] {
 			if s == pv {
 				return pv, true
@@ -682,10 +683,25 @@ func resolveParserVersion(harness, override string, supported map[string][]strin
 		}
 		return pv, false
 	}
-	if _, ok := convert.Lookup(harness, pv); ok {
-		return pv, true
+
+	// Production path: only harnesses with a converter actually registered in
+	// this binary are considered supported. A harness that has a
+	// telemetrycontract spec (even with ConverterParserVersion set) but no
+	// registered converter is skipped cleanly as skipped_no_converter rather
+	// than spawning failing converter subprocesses.
+	c, ok := convert.Lookup(harness, "")
+	if !ok {
+		return "", false
 	}
-	return pv, defaultPV != "" && pv == defaultPV
+	pv := c.ParserVersion()
+	if override != "" {
+		pv = override
+	}
+	if pv == "" {
+		return "", false
+	}
+	_, matched := convert.Lookup(harness, pv)
+	return pv, matched
 }
 
 func isAnyHarnessImplementing(pv string, supported map[string][]string) bool {
@@ -701,11 +717,6 @@ func isAnyHarnessImplementing(pv string, supported map[string][]string) bool {
 	}
 	for _, h := range convert.RegisteredHarnesses() {
 		if _, ok := convert.Lookup(h, pv); ok {
-			return true
-		}
-	}
-	for _, spec := range telemetrycontract.RegisteredHarnessTrajectorySpecs() {
-		if spec.ConverterParserVersion == pv {
 			return true
 		}
 	}

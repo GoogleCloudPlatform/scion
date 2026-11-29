@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 )
 
 func TestInternalTrajectoryConvert_ClaudeEndToEnd(t *testing.T) {
@@ -484,5 +485,20 @@ func TestInternalTrajectoryConvert_HiddenAndSuppressesLogging(t *testing.T) {
 	}
 	if !isHookInvocation([]string{"internal", "trajectory-convert", "--harness", "claude"}) {
 		t.Fatal("expected internal trajectory-convert to suppress startup logging")
+	}
+}
+
+// TestInternalTrajectoryConvert_SpecConvertersAreRegistered ensures every
+// harness trajectory spec declaring a ConverterParserVersion has a matching
+// converter registered in sciontool via convert.Register.
+func TestInternalTrajectoryConvert_SpecConvertersAreRegistered(t *testing.T) {
+	for _, spec := range telemetrycontract.RegisteredHarnessTrajectorySpecs() {
+		if spec.ConverterParserVersion == "" {
+			continue
+		}
+		if _, ok := convert.Lookup(spec.Harness, spec.ConverterParserVersion); !ok {
+			t.Errorf("telemetrycontract spec for %q declares ConverterParserVersion=%q, but no converter is registered in sciontool (missing blank import in internal_trajectory_convert.go?)",
+				spec.Harness, spec.ConverterParserVersion)
+		}
 	}
 }
