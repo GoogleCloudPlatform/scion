@@ -36,6 +36,13 @@ const (
 	// DefaultMaxSessionsPerRun caps full ATIF-emitting sessions per run per
 	// contract-v3 §F. Extra sessions degrade to index-only with a counted reason.
 	DefaultMaxSessionsPerRun = 10_000
+
+	// UnlimitedSessions disables the per-run session cap when passed as
+	// maxSessions to NewSessionTrackerWithLimits or Config.MaxSessionsPerRun.
+	// Intended only for legacy converters (such as claude-1) that must preserve
+	// pre-existing byte-identical output; new converters should leave
+	// MaxSessionsPerRun unset (0) to inherit DefaultMaxSessionsPerRun.
+	UnlimitedSessions = -1
 )
 
 // SHA256Hex16 returns the lowercase hex encoding of the first 16 bytes

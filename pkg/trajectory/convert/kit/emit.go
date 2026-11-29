@@ -129,7 +129,7 @@ func NewEmitter(cfg Config, emit func(convert.Record) error) (*Emitter, error) {
 	if cfg.MaxSessionIDBytes <= 0 {
 		cfg.MaxSessionIDBytes = MaxSessionIDBytes
 	}
-	if cfg.MaxSessionsPerRun <= 0 {
+	if cfg.MaxSessionsPerRun == 0 {
 		cfg.MaxSessionsPerRun = DefaultMaxSessionsPerRun
 	}
 	dedupe := cfg.Dedupe
@@ -138,7 +138,11 @@ func NewEmitter(cfg Config, emit func(convert.Record) error) (*Emitter, error) {
 	}
 	sessions := cfg.Sessions
 	if sessions == nil {
-		sessions = NewSessionTracker(cfg.MaxSessionsPerRun, "")
+		sessions = NewSessionTrackerWithLimits(cfg.MaxSessionsPerRun, cfg.MaxSessionIDBytes, "")
+	} else {
+		// Keep Emitter and caller-supplied SessionTracker in lockstep so
+		// steps, usage, and session_meta always resolve to the same key.
+		cfg.MaxSessionIDBytes = sessions.MaxSessionIDBytes()
 	}
 	return &Emitter{
 		cfg:                 cfg,
@@ -259,27 +263,25 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 		}
 		u := *rec.Usage
 		u.SessionID = CapIdentifier(u.SessionID, e.cfg.MaxSessionIDBytes)
+		// Mark the original dedupe_key BEFORE validation/degradation so
+		// duplicate records (including ones with missing harness prefix or
+		// oversized keys that degrade to a hashed key) are always skipped
+		// instead of being allocated key, key:1, key:2.
+		if !e.dedupe.CheckAndMark(u.DedupeKey) {
+			e.recordDuplicateUsage(u.SessionID)
+			return nil
+		}
 		rec.Usage = &u
 		line, err := convert.MarshalRecord(rec)
 		if err == nil && len(line) <= e.cfg.MaxLineBytes && convert.ValidateRecordLine(convert.RecordTypeUsage, line, e.cfg.Harness, 0) == nil {
-			if !e.dedupe.CheckAndMark(u.DedupeKey) {
-				e.recordDuplicateUsage(u.SessionID)
-				return nil
-			}
 			e.recordUsageEmitted(u.SessionID)
 			return e.emit(rec)
 		}
-		degraded, alreadyMarked, ok := e.degradeUsageRecord(u)
+		degraded, ok := e.degradeUsageRecord(u)
 		if !ok {
 			e.recordParseError(u.SessionID, "dropped usage_record without valid timestamp during degradation")
 			e.recordDegraded(u.SessionID)
 			return nil
-		}
-		if !alreadyMarked {
-			if !e.dedupe.CheckAndMark(degraded.DedupeKey) {
-				e.recordDuplicateUsage(degraded.SessionID)
-				return nil
-			}
 		}
 		rec.Usage = &degraded
 		e.recordDegraded(degraded.SessionID)
@@ -296,7 +298,7 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 			m.SessionID = "unknown"
 		}
 		if e.emittedMeta[m.SessionID] {
-			return nil
+			return fmt.Errorf("kit.Emitter: duplicate session_meta for session %q (call EmitAllSessionMeta once at end of run)", m.SessionID)
 		}
 		rec.SessionMeta = &m
 		line, err := convert.MarshalRecord(rec)
@@ -911,11 +913,11 @@ func sanitizeATIFMetrics(orig *atifv18.Metrics, maxIdentifierBytes int) *atifv18
 	return m
 }
 
-func (e *Emitter) degradeUsageRecord(orig telemetrycontract.UsageRecordInput) (out telemetrycontract.UsageRecordInput, alreadyMarked bool, ok bool) {
+func (e *Emitter) degradeUsageRecord(orig telemetrycontract.UsageRecordInput) (out telemetrycontract.UsageRecordInput, ok bool) {
 	eventTS := NormalizeTimestampStrict(orig.EventTS)
 	if eventTS == "" {
 		// Never fabricate a synthetic timestamp on usage_record.
-		return telemetrycontract.UsageRecordInput{}, false, false
+		return telemetrycontract.UsageRecordInput{}, false
 	}
 	reqID := ""
 	if e.cfg.ShapeGateRequestID != nil {
@@ -975,9 +977,8 @@ func (e *Emitter) degradeUsageRecord(orig telemetrycontract.UsageRecordInput) (o
 	if !strings.HasPrefix(out.DedupeKey, prefix) || len(out.DedupeKey) <= len(prefix) || len(out.DedupeKey) > maxID*3 {
 		candidate := prefix + "h:" + SHA256Hex16(orig.DedupeKey)
 		out.DedupeKey = e.dedupe.AllocateUnique(candidate)
-		alreadyMarked = true
 	}
-	return out, alreadyMarked, true
+	return out, true
 }
 
 func (e *Emitter) defaultDegradedRelPath(origRelPath string) string {

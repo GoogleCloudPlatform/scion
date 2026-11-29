@@ -29,8 +29,17 @@ const (
 	IndexOnlyReasonMaxSessions = "max_sessions_per_run_exceeded"
 )
 
+type statCounter struct {
+	key string
+	val int
+}
+
 // Session holds run-wide aggregated metadata and counters for a single
 // session_id across all files and generations.
+//
+// Harness-specific integer counters are stored in a compact flat slice rather
+// than a per-session map to keep per-session heap overhead low when a run
+// touches many sessions.
 type Session struct {
 	SessionID             string
 	NativeRelativePath    string
@@ -47,7 +56,7 @@ type Session struct {
 	FirstParseError       string
 	DuplicateUsageSkipped int
 	DegradedRecords       int
-	ExtraStats            map[string]int
+	extraStats            []statCounter
 }
 
 // AddStat adds delta to a harness-specific integer counter on this session.
@@ -55,18 +64,26 @@ func (s *Session) AddStat(key string, delta int) {
 	if s == nil || delta == 0 {
 		return
 	}
-	if s.ExtraStats == nil {
-		s.ExtraStats = make(map[string]int)
+	for i := range s.extraStats {
+		if s.extraStats[i].key == key {
+			s.extraStats[i].val += delta
+			return
+		}
 	}
-	s.ExtraStats[key] += delta
+	s.extraStats = append(s.extraStats, statCounter{key: key, val: delta})
 }
 
 // Stat returns the current value of a harness-specific integer counter.
 func (s *Session) Stat(key string) int {
-	if s == nil || s.ExtraStats == nil {
+	if s == nil {
 		return 0
 	}
-	return s.ExtraStats[key]
+	for i := range s.extraStats {
+		if s.extraStats[i].key == key {
+			return s.extraStats[i].val
+		}
+	}
+	return 0
 }
 
 // RecordParseError increments ParseErrors and captures the first error message
@@ -96,8 +113,8 @@ func (s *Session) MergeFrom(src *Session) {
 	}
 	s.DuplicateUsageSkipped += src.DuplicateUsageSkipped
 	s.DegradedRecords += src.DegradedRecords
-	for k, v := range src.ExtraStats {
-		s.AddStat(k, v)
+	for _, sc := range src.extraStats {
+		s.AddStat(sc.key, sc.val)
 	}
 	if s.AgentVersion == "" && src.AgentVersion != "" {
 		s.AgentVersion = src.AgentVersion
@@ -110,19 +127,19 @@ func (s *Session) MergeFrom(src *Session) {
 // SessionTracker aggregates session metadata, counters, and monotonic ATIF
 // step IDs across all files and generations of a single run.
 //
-// Invariants enforced:
-//   - Every session_id is capped at <= MaxSessionIDBytes (256 bytes, §F) via
+// Invariants enforced by default (contract-v3 §F):
+//   - Every session_id is capped at <= MaxSessionIDBytes (256 bytes) via
 //     deterministic "h:<sha256-prefix>" hashing.
 //   - Exactly ONE session_meta is produced per session_id per run, in
 //     deterministic first-seen order, with stats aggregated across all files
-//     and generations (§F).
-//   - Sessions beyond maxSessions (default DefaultMaxSessionsPerRun = 10,000,
-//     §F) are marked IndexOnly so ATIF steps are suppressed with a counted
-//     reason while Tier A usage_records and session_meta still emit.
+//     and generations.
+//   - Sessions beyond maxSessions (default DefaultMaxSessionsPerRun = 10,000)
+//     are marked IndexOnly so ATIF steps are suppressed with a counted reason
+//     while Tier A usage_records and session_meta still emit.
 //   - NextStepID is strictly monotonic (1, 2, 3, ...) per session_id across
 //     files and generations.
 type SessionTracker struct {
-	maxSessions          int
+	maxSessions          int // >0 caps sessions, <0 disables cap (UnlimitedSessions)
 	maxSessionIDBytes    int
 	explicitAgentVersion string
 	order                []string
@@ -130,23 +147,55 @@ type SessionTracker struct {
 	stepIDBySession      map[string]int
 }
 
-// NewSessionTracker creates a run-wide SessionTracker.
-// maxSessions <= 0 defaults to DefaultMaxSessionsPerRun (10,000).
+// NewSessionTracker creates a run-wide SessionTracker with contract-v3 §F
+// defaults (MaxSessionIDBytes = 256; maxSessions == 0 defaults to
+// DefaultMaxSessionsPerRun = 10,000; pass UnlimitedSessions to disable the cap).
 func NewSessionTracker(maxSessions int, explicitAgentVersion string) *SessionTracker {
-	if maxSessions <= 0 {
+	return NewSessionTrackerWithLimits(maxSessions, MaxSessionIDBytes, explicitAgentVersion)
+}
+
+// NewSessionTrackerWithLimits creates a run-wide SessionTracker with explicit
+// per-converter limits. New converters should use NewSessionTracker(0, ver)
+// to inherit contract-v3 §F defaults.
+//
+//   - maxSessions == 0 defaults to DefaultMaxSessionsPerRun (10,000);
+//     maxSessions < 0 (UnlimitedSessions) disables the per-run session cap.
+//   - maxSessionIDBytes <= 0 defaults to MaxSessionIDBytes (256).
+func NewSessionTrackerWithLimits(maxSessions, maxSessionIDBytes int, explicitAgentVersion string) *SessionTracker {
+	if maxSessions == 0 {
 		maxSessions = DefaultMaxSessionsPerRun
+	}
+	if maxSessionIDBytes <= 0 {
+		maxSessionIDBytes = MaxSessionIDBytes
 	}
 	return &SessionTracker{
 		maxSessions:          maxSessions,
-		maxSessionIDBytes:    MaxSessionIDBytes,
+		maxSessionIDBytes:    maxSessionIDBytes,
 		explicitAgentVersion: explicitAgentVersion,
 		sessions:             make(map[string]*Session),
 		stepIDBySession:      make(map[string]int),
 	}
 }
 
+// MaxSessionIDBytes returns the session_id byte cap enforced by this tracker.
+func (t *SessionTracker) MaxSessionIDBytes() int {
+	if t == nil || t.maxSessionIDBytes <= 0 {
+		return MaxSessionIDBytes
+	}
+	return t.maxSessionIDBytes
+}
+
+// MaxSessionsPerRun returns the per-run session cap enforced by this tracker
+// (negative means unlimited).
+func (t *SessionTracker) MaxSessionsPerRun() int {
+	if t == nil {
+		return DefaultMaxSessionsPerRun
+	}
+	return t.maxSessions
+}
+
 // Ensure returns the existing Session for sid (after capping sid to
-// <= MaxSessionIDBytes) or creates and registers a new one in first-seen order.
+// <= t.maxSessionIDBytes) or creates and registers a new one in first-seen order.
 func (t *SessionTracker) Ensure(sid, relPath string, isSub bool, parentSID, subID string) *Session {
 	normSID := CapIdentifier(sid, t.maxSessionIDBytes)
 	if existing, ok := t.sessions[normSID]; ok {
@@ -287,8 +336,8 @@ func BuildSessionMeta(
 	for _, k := range defaultZeroStatKeys {
 		stats[k] = sess.Stat(k)
 	}
-	for k, v := range sess.ExtraStats {
-		stats[k] = v
+	for _, sc := range sess.extraStats {
+		stats[sc.key] = sc.val
 	}
 	if sess.DegradedRecords > 0 {
 		stats["degraded_records"] = sess.DegradedRecords

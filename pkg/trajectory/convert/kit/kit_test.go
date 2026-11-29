@@ -303,12 +303,13 @@ func TestEmitter_DegradesHostileRecordsAndPreservesMetrics(t *testing.T) {
 		t.Fatalf("EmitUsage valid 2 (dup): %v", err)
 	}
 
-	// 6. Emit aggregated session_meta; calling twice must emit only once.
+	// 6. Emit aggregated session_meta; calling twice must return an error so
+	// converters cannot silently drop per-file session_meta stats.
 	if err := em.EmitAllSessionMeta("", nil); err != nil {
 		t.Fatalf("EmitAllSessionMeta 1: %v", err)
 	}
-	if err := em.EmitAllSessionMeta("", nil); err != nil {
-		t.Fatalf("EmitAllSessionMeta 2: %v", err)
+	if err := em.EmitAllSessionMeta("", nil); err == nil {
+		t.Fatalf("EmitAllSessionMeta 2: expected duplicate session_meta error, got nil")
 	}
 
 	// Validate every emitted record.
@@ -424,5 +425,130 @@ func TestSessionTracker_MaxSessionsCapAndLongSessionID(t *testing.T) {
 	}
 	if m3.Stats["index_only"] != true || m3.Stats["index_only_reason"] != kit.IndexOnlyReasonMaxSessions || m3.Stats["suppressed_steps"] != 1 {
 		t.Fatalf("unexpected index-only stats for s3: %+v", m3.Stats)
+	}
+}
+
+func TestEmitter_DedupeInvalidKeyVariants(t *testing.T) {
+	inTok := int64(50)
+	outTok := int64(10)
+	cases := []struct {
+		name string
+		rec  telemetrycontract.UsageRecordInput
+	}{
+		{
+			name: "missing_harness_prefix",
+			rec: telemetrycontract.UsageRecordInput{
+				SessionID:   "sess-dup",
+				DedupeKey:   "req-123",
+				EventTS:     "2026-11-28T10:00:01Z",
+				Model:       "claude-sonnet-4-6",
+				Status:      telemetrycontract.UsageRecordStatusOK,
+				Calls:       1,
+				Input:       &inTok,
+				Output:      &outTok,
+				TokenStatus: telemetrycontract.TokenStatusReported,
+			},
+		},
+		{
+			name: "oversized_key_with_empty_status",
+			rec: telemetrycontract.UsageRecordInput{
+				SessionID:   "sess-dup",
+				DedupeKey:   "claude:" + strings.Repeat("a", 800),
+				EventTS:     "2026-11-28T10:00:01Z",
+				Model:       "claude-sonnet-4-6",
+				Status:      "",
+				Calls:       1,
+				Input:       &inTok,
+				Output:      &outTok,
+				TokenStatus: telemetrycontract.TokenStatusReported,
+			},
+		},
+		{
+			name: "escaped_long_key_with_bad_token_status",
+			rec: telemetrycontract.UsageRecordInput{
+				SessionID:   "sess-dup",
+				DedupeKey:   kit.BuildDedupeKey("claude", strings.Repeat(":", 256), strings.Repeat(":", 256)),
+				EventTS:     "2026-11-28T10:00:01Z",
+				Model:       "claude-sonnet-4-6",
+				Status:      telemetrycontract.UsageRecordStatusOK,
+				Calls:       1,
+				Input:       &inTok,
+				Output:      &outTok,
+				TokenStatus: "invalid_status",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var usageEmitted []telemetrycontract.UsageRecordInput
+			var meta *convert.SessionMeta
+			em, err := kit.NewEmitter(kit.Config{
+				Harness:       "claude",
+				ParserVersion: "claude-1",
+				AgentName:     "claude-code",
+			}, func(r convert.Record) error {
+				switch r.Type {
+				case convert.RecordTypeUsage:
+					usageEmitted = append(usageEmitted, *r.Usage)
+				case convert.RecordTypeSessionMeta:
+					meta = r.SessionMeta
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("NewEmitter: %v", err)
+			}
+			em.Sessions().Ensure("sess-dup", ".claude/projects/-w/sess-dup.jsonl", false, "", "")
+
+			for i := 0; i < 3; i++ {
+				if err := em.EmitUsage(tc.rec); err != nil {
+					t.Fatalf("EmitUsage %d: %v", i, err)
+				}
+			}
+			if err := em.EmitAllSessionMeta("", nil); err != nil {
+				t.Fatalf("EmitAllSessionMeta: %v", err)
+			}
+			if len(usageEmitted) != 1 {
+				t.Fatalf("emitted %d usage records, want 1 (duplicates must be skipped)", len(usageEmitted))
+			}
+			if meta == nil {
+				t.Fatal("missing session_meta")
+			}
+			if got := meta.Stats["duplicate_usage_skipped"]; got != 2 {
+				t.Fatalf("duplicate_usage_skipped = %v, want 2", got)
+			}
+		})
+	}
+}
+
+func TestSessionTracker_CustomLimitsSyncedWithEmitter(t *testing.T) {
+	sessions := kit.NewSessionTrackerWithLimits(kit.UnlimitedSessions, 528, "")
+	var metas []*convert.SessionMeta
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:       "claude",
+		ParserVersion: "claude-1",
+		AgentName:     "claude-code",
+		Sessions:      sessions,
+	}, func(r convert.Record) error {
+		if r.Type == convert.RecordTypeSessionMeta {
+			metas = append(metas, r.SessionMeta)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+	// A 300-byte session ID stays intact under the 528-byte legacy limit.
+	sid300 := strings.Repeat("a", 300)
+	s := em.Sessions().Ensure(sid300, ".claude/projects/-w/s.jsonl", false, "", "")
+	if s.SessionID != sid300 {
+		t.Fatalf("300-byte session_id unexpectedly hashed under 528 limit: %q", s.SessionID)
+	}
+	if err := em.EmitAllSessionMeta("", nil); err != nil {
+		t.Fatalf("EmitAllSessionMeta: %v", err)
+	}
+	if len(metas) != 1 || metas[0].SessionID != sid300 {
+		t.Fatalf("emitted session_meta did not preserve 300-byte session_id: %+v", metas)
 	}
 }
