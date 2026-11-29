@@ -1208,8 +1208,59 @@ func TestPublishChatTopicEvent(t *testing.T) {
 		if payload.Topic.ID != "topic-1" {
 			t.Errorf("expected topic ID topic-1, got %s", payload.Topic.ID)
 		}
+		if payload.ActorKind != "" || payload.ActorID != "" {
+			t.Errorf("expected empty actor for background ctx, got kind=%q id=%q", payload.ActorKind, payload.ActorID)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for chat.topic event")
+	}
+}
+
+func TestPublishChatTopicEvent_ActorFromContext(t *testing.T) {
+	pub := NewChannelEventPublisher()
+	defer pub.Close()
+
+	ch, unsub := pub.Subscribe("project.proj1.chat.topic")
+	defer unsub()
+
+	topic := WebChatTopic{
+		ID:        "topic-1",
+		ProjectID: "proj1",
+		Name:      "general",
+	}
+
+	// 1. Authenticated user identity in context populates actorKind/actorId.
+	userCtx := contextWithIdentity(context.Background(), NewAuthenticatedUser("user-42", "u@example.com", "User 42", "member", "web"))
+	pub.PublishChatTopicEvent(userCtx, "proj1", "updated", topic)
+
+	select {
+	case evt := <-ch:
+		var payload TopicEvent
+		if err := json.Unmarshal(evt.Data, &payload); err != nil {
+			t.Fatalf("failed to unmarshal event: %v", err)
+		}
+		if payload.ActorKind != "user" || payload.ActorID != "user-42" {
+			t.Errorf("expected user/user-42, got %q/%q", payload.ActorKind, payload.ActorID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for user-attributed chat.topic event")
+	}
+
+	// 2. Explicit system actor override takes precedence over ambient identity.
+	sysCtx := withTopicEventActor(userCtx, "system", defaultAgentSystemActorAgentDeleted)
+	pub.PublishChatTopicEvent(sysCtx, "proj1", "updated", topic)
+
+	select {
+	case evt := <-ch:
+		var payload TopicEvent
+		if err := json.Unmarshal(evt.Data, &payload); err != nil {
+			t.Fatalf("failed to unmarshal event: %v", err)
+		}
+		if payload.ActorKind != "system" || payload.ActorID != defaultAgentSystemActorAgentDeleted {
+			t.Errorf("expected system/%s, got %q/%q", defaultAgentSystemActorAgentDeleted, payload.ActorKind, payload.ActorID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for system-attributed chat.topic event")
 	}
 }
 

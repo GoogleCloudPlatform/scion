@@ -19,8 +19,10 @@ package hub
 // topic snapshot so subscribers can update their local state without
 // a subsequent REST fetch.
 type TopicEvent struct {
-	Action string       `json:"action"` // "created", "updated", "deleted"
-	Topic  WebChatTopic `json:"topic"`
+	Action    string       `json:"action"` // "created", "updated", "deleted"
+	Topic     WebChatTopic `json:"topic"`
+	ActorKind string       `json:"actorKind,omitempty"`
+	ActorID   string       `json:"actorId,omitempty"`
 }
 
 // ChatReadStateEvent is published on user.<peerID>.chat.read-state when a DM
