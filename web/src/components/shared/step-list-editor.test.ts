@@ -606,4 +606,84 @@ describe('scion-step-list-editor', () => {
       'Fallback Detail'
     );
   });
+
+  it('shows row-error banners when suppressRowError is unset and hides only matching rows when set (O5)', () => {
+    const steps: TestExprStep[] = [
+      { dialect: 'cel', expr: 'bad ===' },
+      { dialect: 'glob', expr: '[invalid' },
+    ];
+    const rowErrors = {
+      0: { line: 1, column: 5, category: 'syntax', message: 'cel syntax error' },
+      1: { line: 1, column: 1, category: 'binding', message: 'glob error' },
+    };
+
+    const mkHost = () => {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const ctrl = new StepListEditorController<TestExprStep>({
+        addController: () => {},
+        removeController: () => {},
+        requestUpdate: () => {},
+        updateComplete: Promise.resolve(true),
+      });
+      return { container, ctrl };
+    };
+
+    // 1. suppressRowError unset -> both rows render Base A's rev 3.1 .row-error banner with role="alert".
+    const a = mkHost();
+    render(
+      renderStepListEditor<TestExprStep>({
+        controller: a.ctrl,
+        steps,
+        admittedDialects: ADMITTED_TWO,
+        rowErrors,
+        readonly: false,
+        renderers: TEST_RENDERERS,
+        onStepsChanged: () => {},
+        onStepSelect: () => {},
+      }),
+      a.container
+    );
+    const err0Unset = a.container.querySelector('[data-step-error="0"]');
+    const err1Unset = a.container.querySelector('[data-step-error="1"]');
+    expect(err0Unset?.getAttribute('role')).toBe('alert');
+    expect(err0Unset?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      '1:5 [syntax] cel syntax error'
+    );
+    expect(err1Unset?.getAttribute('role')).toBe('alert');
+    expect(err1Unset?.textContent?.replace(/\s+/g, ' ').trim()).toBe('1:1 [binding] glob error');
+
+    // 2. suppressRowError set for glob -> row 1 banner absent (row still marked has-error and receives ctx.error);
+    //    neighbouring row 0 banner is unaffected and identical to rev 3.1.
+    const seenErrors: Record<number, string | undefined> = {};
+    const b = mkHost();
+    render(
+      renderStepListEditor<TestExprStep>({
+        controller: b.ctrl,
+        steps,
+        admittedDialects: ADMITTED_TWO,
+        rowErrors,
+        readonly: false,
+        suppressRowError: (step) => step.dialect === 'glob',
+        renderers: {
+          ...TEST_RENDERERS,
+          glob: ({ index, error }) => {
+            seenErrors[index] = error?.message;
+            return html`<div data-custom-glob-err=${index}>${error?.message ?? ''}</div>`;
+          },
+        },
+        onStepsChanged: () => {},
+        onStepSelect: () => {},
+      }),
+      b.container
+    );
+    const err0Set = b.container.querySelector('[data-step-error="0"]');
+    expect(err0Set?.getAttribute('role')).toBe('alert');
+    expect(err0Set?.textContent?.replace(/\s+/g, ' ').trim()).toBe('1:5 [syntax] cel syntax error');
+    expect(b.container.querySelector('[data-step-error="1"]')).toBeNull();
+    expect(b.container.querySelector('[data-step-row="1"]')?.classList.contains('has-error')).toBe(
+      true
+    );
+    expect(seenErrors[1]).toBe('glob error');
+  });
 });

@@ -111,29 +111,68 @@ export function readSystemOneSpecInstance(expr: string): string | undefined {
 }
 
 /**
+ * Pure read-only helper that extracts the bound pool name from a System One
+ * rule `expr` JSON string (`spec.binding.pool`, or `binding.pool` for bare
+ * specs). Never mutates or re-serialises `expr`.
+ */
+export function readSystemOneSpecPool(expr: string): string | undefined {
+  const trimmed = (expr ?? '').trim();
+  if (!trimmed) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (!isPlainObject(parsed)) return undefined;
+  const specObj = isPlainObject(parsed['spec']) ? parsed['spec'] : parsed;
+  const binding = specObj['binding'];
+  if (!isPlainObject(binding)) return undefined;
+  const pool = binding['pool'];
+  if (typeof pool !== 'string') return undefined;
+  const normalized = pool.trim();
+  return normalized ? normalized : undefined;
+}
+
+/**
  * Writes or clears `spec.binding.instance` (or `binding.instance` for bare
  * specs) in a System One rule `expr` JSON string. Called ONLY when the user
- * explicitly changes the instance picker; invalid/non-object JSON is returned
- * unchanged so in-progress user edits are never clobbered.
+ * explicitly changes the instance picker.
+ *
+ * - Preserves compact vs. indented style (`!expr.includes('\n')` -> compact,
+ *   otherwise 2-space indent) so picking an instance never inflates a compact
+ *   spec past the 4,096-byte trigger element cap.
+ * - Picking an instance replaces `binding` with `{ instance }` because
+ *   `binding.instance` and `binding.pool` are mutually exclusive on the hub.
+ * - Returns `expr` unchanged on invalid/non-object JSON, non-object `spec`,
+ *   unrecognised root shape, or a no-op clear (no `instance` binding present).
+ * - Known JSON round-trip limits: ECMAScript `JSON.parse`/`JSON.stringify`
+ *   hoists integer-like object keys and collapses duplicate keys (the hub
+ *   rejects duplicate JSON keys on save).
  */
 export function writeSystemOneSpecInstance(expr: string, instanceRef: string | undefined): string {
   const trimmed = (expr ?? '').trim();
-  let root: Record<string, unknown>;
+  const nextInst = typeof instanceRef === 'string' ? instanceRef.trim() : '';
+  const isCompact = !expr.includes('\n');
+
   if (!trimmed) {
-    root = { spec: { version: 1, questions: [] } };
-  } else {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      return expr;
-    }
-    if (!isPlainObject(parsed)) return expr;
-    root = parsed;
+    if (!nextInst) return expr;
+    const created = { spec: { version: 1, binding: { instance: nextInst }, questions: [] } };
+    return isCompact ? JSON.stringify(created) : JSON.stringify(created, null, 2);
   }
 
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return expr;
+  }
+  if (!isPlainObject(parsed)) return expr;
+  const root = parsed;
+
   let target: Record<string, unknown>;
-  if (isPlainObject(root['spec'])) {
+  if (Object.prototype.hasOwnProperty.call(root, 'spec')) {
+    if (!isPlainObject(root['spec'])) return expr;
     target = root['spec'];
   } else if (
     Object.prototype.hasOwnProperty.call(root, 'version') ||
@@ -142,15 +181,20 @@ export function writeSystemOneSpecInstance(expr: string, instanceRef: string | u
   ) {
     target = root;
   } else {
-    target = {};
-    root['spec'] = target;
+    return expr;
   }
 
-  const nextInst = typeof instanceRef === 'string' ? instanceRef.trim() : '';
   if (nextInst) {
-    const existingBinding = isPlainObject(target['binding']) ? target['binding'] : {};
-    target['binding'] = { ...existingBinding, instance: nextInst };
-  } else if (isPlainObject(target['binding'])) {
+    // `binding.instance` and `binding.pool` are mutually exclusive; picking an
+    // instance replaces the binding with `{ instance }` and drops any `pool`.
+    target['binding'] = { instance: nextInst };
+  } else {
+    if (
+      !isPlainObject(target['binding']) ||
+      !Object.prototype.hasOwnProperty.call(target['binding'], 'instance')
+    ) {
+      return expr;
+    }
     const remaining: Record<string, unknown> = { ...target['binding'] };
     delete remaining['instance'];
     if (Object.keys(remaining).length === 0) {
@@ -160,26 +204,24 @@ export function writeSystemOneSpecInstance(expr: string, instanceRef: string | u
     }
   }
 
-  return JSON.stringify(root, null, 2);
+  return isCompact ? JSON.stringify(root) : JSON.stringify(root, null, 2);
 }
 
 function toSystemOneSpecError(
   err: TriggerRuleRowError | undefined
 ): SystemOneSpecError | undefined {
   if (!err || !err.message) return undefined;
+  const message = err.category ? `[${err.category}] ${err.message}` : err.message;
   return {
     ...(err.path !== undefined ? { path: err.path } : {}),
     ...(err.line !== undefined ? { line: err.line } : {}),
     ...(err.column !== undefined ? { column: err.column } : {}),
-    message: err.message,
+    message,
   };
 }
 
 function formatInstancesLoadedHint(info: InstancesLoadedDetail | null | undefined): string | null {
-  if (!info) return null;
-  if (info.total === 0) {
-    return 'No usable System One instance available for this project; unbound rules will be skipped until an instance is allow-listed.';
-  }
+  if (!info || info.total === 0) return null;
   if (info.usable === 0) {
     return `No usable System One instance (0 of ${info.total} enabled and allow-listed for this project).`;
   }
@@ -324,11 +366,20 @@ export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
   `,
   help: ({ step, index, readonly, projectId, instancesInfo, onChange, onInstancesLoaded }) => {
     const instancesHint = formatInstancesLoadedHint(instancesInfo);
+    const boundInstance = readSystemOneSpecInstance(step.expr);
+    const boundPool = !boundInstance ? readSystemOneSpecPool(step.expr) : undefined;
     return html`
       <div class="system-one-help" data-where-system-one-help=${index}>
+        ${boundPool
+          ? html`
+              <div class="system-one-hint" data-where-system-one-pool-hint=${index}>
+                Bound to pool ${boundPool}; picking an instance replaces it.
+              </div>
+            `
+          : nothing}
         <scion-system-one-instance-picker
           .projectId=${projectId}
-          .value=${readSystemOneSpecInstance(step.expr)}
+          .value=${boundInstance}
           .readonly=${readonly}
           data-where-system-one-picker=${index}
           @value-changed=${(e: CustomEvent<{ value: string | undefined }>): void => {

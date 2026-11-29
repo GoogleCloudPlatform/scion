@@ -23,6 +23,7 @@ export {
   SYSTEM_ONE_REACHABILITY_HINT,
   TRIGGER_SYSTEM_ONE_MAX_BYTES,
   readSystemOneSpecInstance,
+  readSystemOneSpecPool,
   writeSystemOneSpecInstance,
   type WhereDialectRenderContext,
   type WhereDialectRowRenderer,

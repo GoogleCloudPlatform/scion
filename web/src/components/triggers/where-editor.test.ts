@@ -21,6 +21,7 @@ import {
   SYSTEM_ONE_REACHABILITY_HINT,
   TRIGGER_SYSTEM_ONE_MAX_BYTES,
   readSystemOneSpecInstance,
+  readSystemOneSpecPool,
   writeSystemOneSpecInstance,
   type ScionTriggerWhereEditor,
   type WhereDialectRenderContext,
@@ -599,7 +600,10 @@ describe('scion-trigger-where-editor', () => {
     expect(celErr).toBeTruthy();
     expect(celErr?.textContent).toContain('bad CEL syntax');
 
-    // System One row 1 suppresses Base A's duplicate row-error and displays the error once inside spec-editor.
+    // System One row 1 suppresses Base A's duplicate row-error, keeps has-error on the row,
+    // and displays the error with role="alert" EXACTLY ONCE inside spec-editor (UI-SH rev 3.2 §2d).
+    const s1Row = el.shadowRoot?.querySelector('[data-where-row="1"]');
+    expect(s1Row?.classList.contains('has-error')).toBe(true);
     expect(el.shadowRoot?.querySelector('[data-where-error="1"]')).toBeNull();
     const specEditor = el.shadowRoot?.querySelector(
       '[data-where-system-one-spec="1"]'
@@ -609,19 +613,40 @@ describe('scion-trigger-where-editor', () => {
       path: 'spec.binding.instance',
       line: 2,
       column: 5,
-      message: 'instance not allowlisted',
+      message: '[binding] instance not allowlisted',
     });
     const serverErrEl = specEditor.shadowRoot?.querySelector('[data-spec-server-error]');
     expect(serverErrEl).toBeTruthy();
+    expect(serverErrEl?.getAttribute('role')).toBe('alert');
     expect(serverErrEl?.textContent).toContain('spec.binding.instance');
     expect(serverErrEl?.textContent).toContain('2:5');
-    expect(serverErrEl?.textContent).toContain('instance not allowlisted');
+    expect(serverErrEl?.textContent).toContain('[binding] instance not allowlisted');
+
+    // Verify error text and role="alert" appear exactly once across the S1 row + nested spec-editor.
+    const combinedS1Text = `${s1Row?.textContent ?? ''}\n${specEditor.shadowRoot?.textContent ?? ''}`;
+    const occurrences = combinedS1Text.split('instance not allowlisted').length - 1;
+    expect(occurrences).toBe(1);
+    const alertCount =
+      (s1Row?.querySelectorAll('[role="alert"]').length ?? 0) +
+      (specEditor.shadowRoot?.querySelectorAll('[role="alert"]').length ?? 0);
+    expect(alertCount).toBe(1);
 
     vi.restoreAllMocks();
   });
 
-  it('tracks instances-loaded state in the host and shows zero-usable and zero-total hints (J16-2)', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 403 })));
+  it('tracks instances-loaded state in the host, suppresses redundant 0-total host hint, and resets on projectId change (J16-2 O3/O4)', async () => {
+    let resolveNextProject!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('proj-next')) {
+          return new Promise<Response>((resolve) => {
+            resolveNextProject = resolve;
+          });
+        }
+        return Promise.resolve(new Response('{}', { status: 403 }));
+      })
+    );
 
     const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
     el.projectId = 'proj-hints';
@@ -637,12 +662,12 @@ describe('scion-trigger-where-editor', () => {
       '[data-where-system-one-picker="0"]'
     ) as ScionSystemOneInstancePicker;
 
-    // 1. Wait for the picker's initial 403 load -> 0 total / 0 usable hint.
+    // 1. On 403 ({total: 0, usable: 0}), picker shows its neutral hint and host emits no contradictory hint (O3/SO-O1).
     await vi.waitFor(() => {
-      expect(
-        el.shadowRoot?.querySelector('[data-where-system-one-instances-hint="0"]')?.textContent
-      ).toContain('No usable System One instance available');
+      expect(picker.shadowRoot?.querySelector('[data-instance-hint]')).toBeTruthy();
     });
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-instances-hint="0"]')).toBeNull();
 
     // 2. 3 total / 0 usable
     picker.dispatchEvent(
@@ -662,6 +687,12 @@ describe('scion-trigger-where-editor', () => {
       el.shadowRoot?.querySelector('[data-where-system-one-instances-hint="0"]')?.textContent
     ).toContain('1 usable System One instance allow-listed');
 
+    // 4. Changing projectId immediately resets the stale host hint before the new project loads (O4 / kills M3).
+    el.projectId = 'proj-next';
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-instances-hint="0"]')).toBeNull();
+
+    resolveNextProject(new Response(JSON.stringify({ instances: [] }), { status: 200 }));
     vi.restoreAllMocks();
   });
 
@@ -769,25 +800,115 @@ describe('scion-trigger-where-editor', () => {
     expect(el.rules[1]).toBe(s1Rule);
   });
 
-  it('reads and writes spec.binding.instance without clobbering invalid JSON', () => {
+  it('reads and writes spec.binding.instance preserving style, replacing pool, and handling edge cases (O1/O2/N2/SO-N1)', () => {
     const envelope = '{"inputs":["event.type"],"spec":{"version":1,"questions":[]}}';
     expect(readSystemOneSpecInstance(envelope)).toBeUndefined();
+    expect(readSystemOneSpecPool(envelope)).toBeUndefined();
 
     const bound = writeSystemOneSpecInstance(envelope, 'prod-s1');
     expect(readSystemOneSpecInstance(bound)).toBe('prod-s1');
+    expect(bound.includes('\n')).toBe(false);
     expect(JSON.parse(bound).inputs).toEqual(['event.type']);
 
     const unbound = writeSystemOneSpecInstance(bound, undefined);
     expect(readSystemOneSpecInstance(unbound)).toBeUndefined();
-    expect(JSON.parse(unbound).spec.binding).toBeUndefined();
+    expect(unbound).toBe(envelope);
+
+    // O1: compact ~3000 B envelope stays compact (<= 4096 B) when picking an instance, and clearing returns original bytes.
+    const longInstructions = 'Check whether the incoming event requires escalation. '.repeat(55);
+    const compactLarge = JSON.stringify({
+      inputs: ['event.type', 'event.attributes'],
+      spec: {
+        version: 1,
+        questions: [{ id: 'q1', type: 'binary', instructions: longInstructions }],
+        output: { question: 'q1' },
+      },
+    });
+    expect(compactLarge.includes('\n')).toBe(false);
+    expect(new TextEncoder().encode(compactLarge).length).toBeGreaterThan(2800);
+    expect(new TextEncoder().encode(compactLarge).length).toBeLessThan(3500);
+
+    const compactPicked = writeSystemOneSpecInstance(compactLarge, 'prod-s1');
+    expect(compactPicked.includes('\n')).toBe(false);
+    expect(new TextEncoder().encode(compactPicked).length).toBeLessThanOrEqual(4096);
+    expect(readSystemOneSpecInstance(compactPicked)).toBe('prod-s1');
+    expect(writeSystemOneSpecInstance(compactPicked, undefined)).toBe(compactLarge);
+
+    // Indented input keeps 2-space indentation.
+    const prettyEnvelope = '{\n  "spec": {\n    "version": 1,\n    "questions": []\n  }\n}';
+    const prettyPicked = writeSystemOneSpecInstance(prettyEnvelope, 'prod-s1');
+    expect(prettyPicked.includes('\n  "spec"')).toBe(true);
+
+    // O2: picking an instance replaces binding.pool with { instance } (mutually exclusive on hub).
+    const poolBound =
+      '{"inputs":["event.type"],"spec":{"version":1,"binding":{"pool":"fast-pool"},"questions":[]}}';
+    expect(readSystemOneSpecPool(poolBound)).toBe('fast-pool');
+    expect(readSystemOneSpecInstance(poolBound)).toBeUndefined();
+    const replacedPool = writeSystemOneSpecInstance(poolBound, 'prod-s1');
+    expect(JSON.parse(replacedPool).spec.binding).toEqual({ instance: 'prod-s1' });
+    expect('pool' in JSON.parse(replacedPool).spec.binding).toBe(false);
 
     // Bare spec object without outer "spec" wrapper.
     const bare = '{"version":1,"binding":{"instance":"bare-inst"},"questions":[]}';
     expect(readSystemOneSpecInstance(bare)).toBe('bare-inst');
     expect(readSystemOneSpecInstance(writeSystemOneSpecInstance(bare, 'bare-2'))).toBe('bare-2');
 
-    // Invalid JSON is preserved verbatim.
+    // N2 / SO-N1 (kills M5): invalid JSON, non-object spec, unrecognised root shape, and no-op clears return expr unchanged.
     expect(writeSystemOneSpecInstance('{invalid', 'prod-s1')).toBe('{invalid');
+    expect(writeSystemOneSpecInstance('', undefined)).toBe('');
+    expect(writeSystemOneSpecInstance(envelope, undefined)).toBe(envelope);
+    expect(writeSystemOneSpecInstance(poolBound, undefined)).toBe(poolBound);
+    const nonObjSpec = '{"spec":null,"inputs":["event.type"]}';
+    expect(writeSystemOneSpecInstance(nonObjSpec, 'prod-s1')).toBe(nonObjSpec);
+    const unrecognisedRoot = '{"form":"portable"}';
+    expect(writeSystemOneSpecInstance(unrecognisedRoot, 'prod-s1')).toBe(unrecognisedRoot);
+  });
+
+  it('displays a host hint for a pool-bound spec and drops pool when an instance is picked (O2)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ instances: [] }), { status: 200 }))
+    );
+
+    const poolRule: TriggerMatchRuleSpec = Object.freeze({
+      dialect: 'system_one',
+      expr: '{"inputs":["event.type"],"spec":{"version":1,"binding":{"pool":"fast-pool"},"questions":[]}}',
+    });
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-pool';
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    el.rules = [poolRule];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    let latest: TriggerMatchRuleSpec[] = el.rules;
+    el.addEventListener('rules-changed', (e: Event) => {
+      latest = (e as CustomEvent<{ rules: TriggerMatchRuleSpec[] }>).detail.rules;
+    });
+
+    const poolHint = el.shadowRoot?.querySelector('[data-where-system-one-pool-hint="0"]');
+    expect(poolHint?.textContent?.trim()).toBe(
+      'Bound to pool fast-pool; picking an instance replaces it.'
+    );
+
+    const picker = el.shadowRoot?.querySelector(
+      '[data-where-system-one-picker="0"]'
+    ) as ScionSystemOneInstancePicker;
+    picker.dispatchEvent(
+      new CustomEvent('value-changed', { detail: { value: 'prod-s1' }, bubbles: true })
+    );
+    await el.updateComplete;
+
+    const parsed = JSON.parse(latest[0]?.expr ?? '{}');
+    expect(parsed.spec.binding).toEqual({ instance: 'prod-s1' });
+    expect('pool' in parsed.spec.binding).toBe(false);
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-pool-hint="0"]')).toBeNull();
+
+    vi.restoreAllMocks();
   });
 
   it('omits unknown dialect names from select options while preserving existing rows read-only (N2)', async () => {

@@ -830,4 +830,82 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
       form: { preset: 'p2' },
     });
   });
+
+  it('keeps form pane disabled when system_one is admitted via DIAL and trigger contains a system_one rule (J16-2 O6)', async () => {
+    registerSourceKind('demo-source', { label: 'Demo App', sourceIdMode: 'none' });
+    const formRenderSpy = vi.fn(() => html`<div data-demo-form-pane>form</div>`);
+    registerFormAuthoring('demo-source', {
+      label: 'Preset form',
+      render: formRenderSpy,
+    });
+
+    const admittedS1Trigger: TriggerDefinition = {
+      id: 'tr-admitted-s1-form',
+      projectId: 'proj-1',
+      name: 'admitted-s1-plus-form',
+      source: { kind: 'demo-source', id: '' },
+      match: {
+        types: ['demo.opened'],
+        rules: [
+          { dialect: 'cel', expr: 'event.attributes.kind == "pr"' },
+          {
+            dialect: 'system_one',
+            expr: '{"inputs":["event.type"],"spec":{"version":1,"questions":[]}}',
+          },
+        ],
+        form: { preset: 'pr-review' },
+      },
+      action: { type: 'message', agentId: 'ag-1', message: 'hi' },
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-11-29T10:00:00Z',
+      updatedAt: '2026-11-29T10:00:00Z',
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/triggers/dialects')) {
+          return Promise.resolve(
+            jsonResponse([
+              { dialect: 'cel', admitted: true },
+              { dialect: 'system_one', admitted: true },
+            ])
+          );
+        }
+        if (url.includes('/system-one/')) {
+          return Promise.resolve(jsonResponse({ instances: [] }));
+        }
+        return Promise.resolve(jsonResponse({ triggers: [admittedS1Trigger], totalCount: 1 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    (
+      el.shadowRoot?.querySelector('[data-edit-trigger="tr-admitted-s1-form"]') as HTMLElement
+    ).click();
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-demo-form-pane]')).toBeNull();
+    expect(formRenderSpy).not.toHaveBeenCalled();
+    expect(el.shadowRoot?.querySelector('scion-trigger-where-editor')).toBeTruthy();
+
+    const formRadio = el.shadowRoot?.querySelector(
+      '[data-authoring-mode] sl-radio-button[value="form"]'
+    );
+    expect(formRadio?.hasAttribute('disabled')).toBe(true);
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-form-pane-disabled-notice]')
+        ?.textContent?.replace(/\s+/g, ' ')
+    ).toContain('this rule contains elements the form cannot represent');
+  });
 });
