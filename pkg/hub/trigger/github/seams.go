@@ -31,9 +31,6 @@ import (
 
 // Compile-time assertions that GitHub's adapters satisfy the app-shaped
 // source seam interfaces in pkg/hub/trigger/source (app-shaped-source-seams.md §2).
-// source.ProviderAction is intentionally omitted here per §2.1: GitHub's
-// github.comment remains implemented by the registered FireAction in
-// pkg/hub/action_github_comment.go until G7 re-homes it behind the dispatcher.
 var (
 	_ source.WireVerifier         = (*WireVerifier)(nil)
 	_ source.InstallationResolver = (*InstallationResolver)(nil)
@@ -41,6 +38,7 @@ var (
 	_ source.FinalizingNormalizer = (*EventNormalizer)(nil)
 	_ source.ActorIdentity        = (*AppActorIdentity)(nil)
 	_ source.IdentityMinter       = (*TokenMinter)(nil)
+	_ source.ProviderAction       = (*CommentAction)(nil)
 	_ source.Readiness            = (*ReadinessChecker)(nil)
 	_ source.Presets              = (*PresetCatalog)(nil)
 )

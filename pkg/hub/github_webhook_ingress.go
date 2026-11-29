@@ -23,7 +23,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -146,12 +145,6 @@ type githubWebhookIngressState struct {
 	auditLogger *slog.Logger
 	warnLogger  *slog.Logger
 
-	// In-process outcome counters read by unit tests; placeholders for the G7
-	// Prometheus counter scion_trigger_github_deliveries_total{result} (§15 G7).
-	selfIgnoredCount    atomic.Int64
-	targetMismatchCount atomic.Int64
-	rateLimitedCount    atomic.Int64
-
 	// Test-only seam wrappers injected at the GitHubSource*() accessor
 	// boundary to prove production ingress routes through the seams.
 	// Must remain nil outside tests.
@@ -244,8 +237,6 @@ func (st *githubWebhookIngressState) allowVerified(now time.Time) bool {
 }
 
 func (st *githubWebhookIngressState) recordTargetMismatchAudit(ctx context.Context, now time.Time) {
-	st.targetMismatchCount.Add(1)
-
 	st.mu.Lock()
 	if !st.lastTargetMismatchAudit.IsZero() && now.Sub(st.lastTargetMismatchAudit) < githubTargetMismatchAuditInterval {
 		st.suppressedTargetMismatches++
@@ -606,11 +597,7 @@ type githubRouteLimiter struct {
 }
 
 func (l githubRouteLimiter) Allow(now time.Time) bool {
-	if l.st.allowVerified(now) {
-		return true
-	}
-	l.st.rateLimitedCount.Add(1)
-	return false
+	return l.st.allowVerified(now)
 }
 
 type githubRouteAudit struct {
@@ -669,9 +656,7 @@ func (a githubRouteAudit) RecordTargetMismatch(ctx context.Context, now time.Tim
 	a.st.recordTargetMismatchAudit(ctx, now)
 }
 
-func (a githubRouteAudit) RecordSelfIgnored(_ context.Context) {
-	a.st.selfIgnoredCount.Add(1)
-}
+func (a githubRouteAudit) RecordSelfIgnored(_ context.Context) {}
 
 func (s *Server) githubWebhookSecretSource() source.SecretSource {
 	return source.SecretFunc(func(ctx context.Context) (string, error) {
@@ -705,6 +690,7 @@ func (s *Server) githubSourceRouteDeps() source.RouteDeps {
 		Sink:       &sourceEventSink{srv: s},
 		Limiter:    githubRouteLimiter{st: &s.githubWebhookIngress},
 		Audit:      githubRouteAudit{st: &s.githubWebhookIngress},
+		Metrics:    serverTriggerMetrics{srv: s},
 		MaxBody:    source.DefaultMaxBodyBytes,
 		Now:        s.githubWebhookIngress.now,
 		PingEvent:  "ping",

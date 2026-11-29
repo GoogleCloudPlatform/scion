@@ -22,11 +22,27 @@
 //
 // ProviderAction invariant (app-shaped-source-seams.md §2.1):
 // ProviderAction.Fire is only ever invoked by the trigger dispatcher inside a
-// leased fire row so marker idempotency, attempts, and once-write outcome
-// bookkeeping are owned in one place with no second entry point. GitHub's
-// github.comment remains implemented by the registered FireAction in
-// pkg/hub/action_github_comment.go until G7 re-homes it onto ProviderAction
-// behind the dispatcher's action registry.
+// leased fire row (or its post-record AfterRecord hook) so marker idempotency,
+// attempts, and once-write outcome bookkeeping are owned in one place with no
+// second entry point. GitHub's github.comment implements ProviderAction in
+// pkg/hub/trigger/github and is wired through pkg/hub's generic
+// providerFireAction adapter behind the dispatcher's action registry.
 //
-// See Triggers Stage 3 design §16 item 17 and app-shaped-source-seams.md §1–§2.
+// Target provenance invariant (app-shaped-source-seams.md §2, carry #7):
+// Target values passed to any IdentityMinter must come exclusively from
+// InstallationResolver.Targets or a stored-row lookup (such as store.Project),
+// never from untrusted request or event input.
+//
+// CredentialInjector seam (app-shaped-source-seams.md §3, carry #6 — design
+// note only, not yet implemented):
+// Agent-side credential delivery (today's GITHUB_TOKEN / SCION_GITHUB_*
+// injection in pkg/hub/github_token_delivery.go and httpdispatcher.go) is not
+// moved in Stage 3 / M4. When a second app-shaped provider needs agent-side
+// credential injection (e.g. Jira's JIRA_* variables), it should register into
+// a provider-keyed CredentialInjector registry rather than adding a provider
+// branch to dispatch. If a provider-neutral repository scope is ever needed on
+// CredentialScope, add an additive Repositories []string field rather than
+// breaking existing callers.
+//
+// See Triggers Stage 3 design §16 item 17 and app-shaped-source-seams.md §1–§3.
 package source

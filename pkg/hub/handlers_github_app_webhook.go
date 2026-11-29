@@ -792,6 +792,9 @@ func (s *Server) pauseGitHubTriggersForRemovedRepo(ctx context.Context, project 
 		slog.WarnContext(ctx, "Failed to release GitHub trigger subject claims after repo removal",
 			"project_id", project.ID, "installation_id", installationID, "error", err)
 	} else if releasedClaims > 0 {
+		m := serverTriggerMetrics{srv: s}
+		m.RecordSubjectClaim(SubjectClaimStateActive, -int64(releasedClaims))
+		m.RecordSubjectClaim(SubjectClaimStateReleased, int64(releasedClaims))
 		slog.InfoContext(ctx, "Released GitHub trigger subject claims after repository removal from installation",
 			"project_id", project.ID,
 			"installation_id", installationID,

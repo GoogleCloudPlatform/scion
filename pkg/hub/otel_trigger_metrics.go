@@ -33,12 +33,15 @@ const (
 	MetricDurableQueueLeased    = "scion.hub.durablequeue.leased"
 	MetricDurableQueueOldestAge = "scion.hub.durablequeue.oldest_age"
 
-	MetricTriggerEvents            = "scion.hub.trigger.events"
-	MetricTriggerEventPayloadBytes = "scion.hub.trigger.event.payload_bytes"
-	MetricTriggerFires             = "scion.hub.trigger.fires"
-	MetricTriggerReaperReaped      = "scion.hub.trigger.reaper.reaped"
-	MetricTriggerReaperRuns        = "scion.hub.trigger.reaper.runs"
-	MetricTriggerReaperLastRun     = "scion.hub.trigger.reaper.last_run"
+	MetricTriggerEvents              = "scion.hub.trigger.events"
+	MetricTriggerEventPayloadBytes   = "scion.hub.trigger.event.payload_bytes"
+	MetricTriggerFires               = "scion.hub.trigger.fires"
+	MetricTriggerSourceDeliveries    = "scion.hub.trigger.source.deliveries"
+	MetricTriggerProviderActionPosts = "scion.hub.trigger.provider_action.posts"
+	MetricTriggerSubjectClaims       = "scion.hub.trigger.subject_claims"
+	MetricTriggerReaperReaped        = "scion.hub.trigger.reaper.reaped"
+	MetricTriggerReaperRuns          = "scion.hub.trigger.reaper.runs"
+	MetricTriggerReaperLastRun       = "scion.hub.trigger.reaper.last_run"
 )
 
 // OTelTriggerMetrics implements TriggerMetricsRecorder using OpenTelemetry
@@ -53,6 +56,9 @@ type OTelTriggerMetrics struct {
 	ingressEvents       metric.Int64Counter
 	ingressPayloadBytes metric.Int64Histogram
 	triggerFires        metric.Int64Counter
+	sourceDeliveries    metric.Int64Counter
+	providerActionPosts metric.Int64Counter
+	subjectClaims       metric.Int64UpDownCounter
 
 	reaperReaped  metric.Int64Counter
 	reaperRuns    metric.Int64Counter
@@ -116,6 +122,24 @@ func NewOTelTriggerMetrics(mp metric.MeterProvider, snap *TriggerSnapshotMetrics
 		metric.WithDescription("Trigger fires by action, status, and skip reason"),
 	); err != nil {
 		return nil, fmt.Errorf("creating %s counter: %w", MetricTriggerFires, err)
+	}
+	if r.sourceDeliveries, err = m.Int64Counter(MetricTriggerSourceDeliveries,
+		metric.WithUnit("{delivery}"),
+		metric.WithDescription("App-shaped source webhook deliveries by source_kind and result"),
+	); err != nil {
+		return nil, fmt.Errorf("creating %s counter: %w", MetricTriggerSourceDeliveries, err)
+	}
+	if r.providerActionPosts, err = m.Int64Counter(MetricTriggerProviderActionPosts,
+		metric.WithUnit("{post}"),
+		metric.WithDescription("Provider action outbound posts by kind and status"),
+	); err != nil {
+		return nil, fmt.Errorf("creating %s counter: %w", MetricTriggerProviderActionPosts, err)
+	}
+	if r.subjectClaims, err = m.Int64UpDownCounter(MetricTriggerSubjectClaims,
+		metric.WithUnit("{claim}"),
+		metric.WithDescription("Trigger subject claims by state"),
+	); err != nil {
+		return nil, fmt.Errorf("creating %s up-down counter: %w", MetricTriggerSubjectClaims, err)
 	}
 	if r.reaperReaped, err = m.Int64Counter(MetricTriggerReaperReaped,
 		metric.WithUnit("{fire}"),
@@ -249,6 +273,41 @@ func (r *OTelTriggerMetrics) RecordTriggerFire(actionType, status, skipReason st
 	))
 	if r.snap != nil {
 		r.snap.RecordTriggerFire(actionType, status, skipReason)
+	}
+}
+
+// RecordDelivery implements source.RouteMetrics.
+func (r *OTelTriggerMetrics) RecordDelivery(sourceKind, result string) {
+	r.sourceDeliveries.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("source_kind", normalizeTriggerSourceKindLabel(sourceKind)),
+		attribute.String("result", normalizeSourceDeliveryResultLabel(result)),
+	))
+	if r.snap != nil {
+		r.snap.RecordDelivery(sourceKind, result)
+	}
+}
+
+// RecordProviderActionPost implements TriggerMetricsRecorder.
+func (r *OTelTriggerMetrics) RecordProviderActionPost(kind, status string) {
+	r.providerActionPosts.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("kind", normalizeProviderActionKindLabel(kind)),
+		attribute.String("status", normalizeProviderActionPostStatusLabel(status)),
+	))
+	if r.snap != nil {
+		r.snap.RecordProviderActionPost(kind, status)
+	}
+}
+
+// RecordSubjectClaim implements trigger.SubjectClaimsMetrics.
+func (r *OTelTriggerMetrics) RecordSubjectClaim(state string, delta int64) {
+	if delta == 0 {
+		return
+	}
+	r.subjectClaims.Add(context.Background(), delta, metric.WithAttributes(
+		attribute.String("state", normalizeSubjectClaimStateLabel(state)),
+	))
+	if r.snap != nil {
+		r.snap.RecordSubjectClaim(state, delta)
 	}
 }
 

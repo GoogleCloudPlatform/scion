@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	githubtrigger "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -108,77 +109,96 @@ type GitHubCommentActionPayload struct {
 	UntrustedVars []string `json:"untrustedVars,omitempty"`
 }
 
-// githubCommentAction implements FireAction, FirePayloadValidator, and
-// FirePreauthorizer for Stage 3 §7.1 github.comment trigger fires.
-type githubCommentAction struct {
-	srv *Server
-}
-
-type githubCommentAuthorized struct {
-	payload GitHubCommentActionPayload
-	tmpl    *triggertemplate.Template
-	project *store.Project
-	auth    FireAuthority
-}
-
-func (a *githubCommentAction) Type() string {
-	return store.TriggerActionGitHubComment
-}
-
-func (a *githubCommentAction) Permission() string {
-	return githubTriggerCommentPermission
-}
-
-func (a *githubCommentAction) Detaches(_ hubfire.FireRequest) bool {
-	return false
-}
-
-// SanitizedReasons implements FireErrorSanitizer so github.comment's generic
-// failure reasons stay with the action rather than in the generic fire core.
-func (a *githubCommentAction) SanitizedReasons() ([]string, string) {
-	return []string{
-		"invalid github.comment payload",
-		"github comment refused",
-		"github rate limited",
-		"github comment failed",
-		"github write not permitted",
-		"github permission not permitted",
-		"github association not authorized",
-		"github app identity unknown",
-		"github own app event",
-		"stale event",
-		"comment rate limited",
-	}, "github comment failed"
-}
-
-func parseAndValidateGitHubCommentPayload(raw string) (GitHubCommentActionPayload, *triggertemplate.Template, error) {
-	var p GitHubCommentActionPayload
-	if err := json.Unmarshal([]byte(raw), &p); err != nil {
-		return GitHubCommentActionPayload{}, nil, fmt.Errorf("%w: %v", errGitHubCommentInvalid, err)
+// newGitHubCommentFireAction constructs the generic providerFireAction adapter
+// wrapping GitHub's source.ProviderAction (githubtrigger.CommentAction).
+func (s *Server) newGitHubCommentFireAction() *providerFireAction {
+	return &providerFireAction{
+		srv:                    s,
+		action:                 s.GitHubSourceCommentAction(),
+		sourceKind:             store.TriggerSourceKindGitHub,
+		permission:             githubTriggerCommentPermission,
+		resourceType:           permissions.ResourceGitHubTrigger,
+		authzAction:            Action(permissions.ActionComment),
+		templateSlot:           TriggerTemplateSlotGitHubCommentBody,
+		subjectToPreFireGuards: true,
+		sanitizedReasons: []string{
+			"invalid github.comment payload",
+			"github comment refused",
+			"github rate limited",
+			"github comment failed",
+			"github write not permitted",
+			"github permission not permitted",
+			"github association not authorized",
+			"github app identity unknown",
+			"github own app event",
+			"stale event",
+			"comment rate limited",
+		},
+		sanitizedFallback: "github comment failed",
+		sourceEnabled: func(context.Context) bool {
+			return s.githubTriggersEnabled()
+		},
+		validateProject: func(ctx context.Context, project *store.Project) error {
+			authorized, err := s.hasAuthorizedGitHubAssociationCached(ctx, project)
+			if err != nil {
+				return err
+			}
+			if !authorized {
+				return errGitHubCommentNotAssociated
+			}
+			return nil
+		},
+		extractBodySlot: func(rawPayload string) (string, []string, error) {
+			var p GitHubCommentActionPayload
+			if err := json.Unmarshal([]byte(rawPayload), &p); err != nil {
+				return "", nil, err
+			}
+			return p.Body, p.UntrustedVars, nil
+		},
+		replaceRenderedBody: func(rawPayload, renderedBody string) (string, error) {
+			var p GitHubCommentActionPayload
+			if err := json.Unmarshal([]byte(rawPayload), &p); err != nil {
+				return "", err
+			}
+			p.Body = renderedBody
+			b, err := json.Marshal(p)
+			if err != nil {
+				return "", err
+			}
+			return string(b), nil
+		},
+		wrapPayloadErr: func(err error) error {
+			if errors.Is(err, errGitHubCommentInvalid) {
+				return err
+			}
+			return fmt.Errorf("%w: %v", errGitHubCommentInvalid, err)
+		},
+		resolveTarget: func(_ context.Context, project *store.Project) (source.Target, error) {
+			return githubTargetFromStoredProject(project)
+		},
+		minter:            s.GitHubSourceIdentityMinter,
+		allowRate:         s.AllowGitHubComment,
+		isRateLimited:     func(err error) bool { return errors.Is(err, ErrGitHubCommentRateLimited) },
+		rateLimitedReason: "comment rate limited",
+		emitAudit: func(ctx context.Context, req hubfire.FireRequest, res source.ActionFireResult) {
+			var eventID string
+			if req.Event != nil {
+				eventID = req.Event.ID
+			}
+			commentID, _ := strconv.ParseInt(res.ResultRef, 10, 64)
+			number, _ := strconv.Atoi(res.Metadata["number"])
+			emitGitHubCommentAudit(ctx, githubCommentAuditParams{
+				ProjectID: req.ProjectID,
+				TriggerID: req.Authority.DefinitionID,
+				FireID:    req.Authority.FireID,
+				EventID:   eventID,
+				Repo:      res.Metadata["repo"],
+				Number:    number,
+				CommentID: commentID,
+				HTMLURL:   res.Metadata["html_url"],
+			})
+		},
 	}
-	if p.Body == "" {
-		return GitHubCommentActionPayload{}, nil, fmt.Errorf("%w: body is required", errGitHubCommentInvalid)
-	}
-	if len(p.Body) > githubapp.MaxCommentBodyBytes {
-		return GitHubCommentActionPayload{}, nil, fmt.Errorf("%w: body exceeds %d-byte limit", errGitHubCommentInvalid, githubapp.MaxCommentBodyBytes)
-	}
-	if err := acceptGitHubCommentUTF8NoNUL(p.Body); err != nil {
-		return GitHubCommentActionPayload{}, nil, fmt.Errorf("%w: %v", errGitHubCommentInvalid, err)
-	}
-	target := strings.TrimSpace(p.Target)
-	if target == "" {
-		target = githubCommentTargetEvent
-	}
-	if target != githubCommentTargetEvent {
-		return GitHubCommentActionPayload{}, nil, fmt.Errorf("%w: target must be %q", errGitHubCommentInvalid, githubCommentTargetEvent)
-	}
-	p.Target = target
-
-	tmpl, err := triggertemplate.ValidateSlot(p.Body, TriggerTemplateSlotGitHubCommentBody, p.UntrustedVars)
-	if err != nil {
-		return GitHubCommentActionPayload{}, nil, fmt.Errorf("%w: %v", errGitHubCommentInvalid, err)
-	}
-	return p, tmpl, nil
 }
 
 // validateGitHubCommentReplyInThreadMatchTypes enforces §7.1: replyInThread is
@@ -196,61 +216,6 @@ func validateGitHubCommentReplyInThreadMatchTypes(replyInThread bool, matchTypes
 		}
 	}
 	return nil
-}
-
-// Validate parses and bounds payload at authoring time and verifies the project
-// has an authorized GitHub App association (§7.1).
-func (a *githubCommentAction) Validate(ctx context.Context, _ Identity, projectID string, payload string) (string, error) {
-	if a == nil || a.srv == nil {
-		return "", errors.New("github.comment action: server not configured")
-	}
-	p, _, err := parseAndValidateGitHubCommentPayload(payload)
-	if err != nil {
-		return "", err
-	}
-	project, err := a.srv.store.GetProject(ctx, projectID)
-	if err != nil {
-		return "", err
-	}
-	authorized, err := a.srv.hasAuthorizedGitHubAssociationCached(ctx, project)
-	if err != nil {
-		return "", err
-	}
-	if !authorized {
-		return "", errGitHubCommentNotAssociated
-	}
-	normalized, err := json.Marshal(p)
-	if err != nil {
-		return "", fmt.Errorf("encode github.comment payload: %w", err)
-	}
-	return string(normalized), nil
-}
-
-func (a *githubCommentAction) ValidatePayload(req hubfire.FireRequest) error {
-	if _, _, err := parseAndValidateGitHubCommentPayload(req.Payload); err != nil {
-		return err
-	}
-	if req.Event == nil || req.Event.SourceKind != store.TriggerSourceKindGitHub {
-		return fmt.Errorf("%w: github.comment requires a github trigger event", errGitHubCommentInvalid)
-	}
-	return nil
-}
-
-func (a *githubCommentAction) Preauthorize(ctx context.Context, req hubfire.FireRequest) (*FireRefusal, error) {
-	if req.Authority.DefinitionKind != hubfire.DefinitionKindTrigger {
-		return &FireRefusal{Reason: "github.comment refused"}, nil
-	}
-	if a == nil || a.srv == nil || !a.srv.githubTriggersEnabled() {
-		return &FireRefusal{Reason: "github.comment refused"}, nil
-	}
-	// Stage 3 §4.4: refuse github.comment fires for stale events (>24h old).
-	if req.Event != nil && req.Event.Attributes["stale"] == "true" {
-		return &FireRefusal{Reason: "stale event"}, nil
-	}
-	if refusal, _ := a.srv.githubBotSenderRefusal(ctx, req.Event); refusal != nil {
-		return refusal, nil
-	}
-	return nil, nil
 }
 
 // githubBotSenderRefusal enforces the drain-time own-App guard (Stage 3 §5.7)
@@ -298,274 +263,15 @@ func (s *Server) authorizeGitHubCommentFire(
 	auth FireAuthority,
 	identity Identity,
 ) error {
-	if !EffectCeilingAllows(auth.Ceiling, githubTriggerCommentPermission, false) {
-		return fmt.Errorf("frozen ceiling denies %s", githubTriggerCommentPermission)
-	}
-	if s.authzService == nil {
-		return errors.New("authorization service is uninitialized")
-	}
-
-	switch auth.PrincipalKind {
-	case store.DelegationPrincipalUser:
-		userIdent, ok := identity.(UserIdentity)
-		if !ok {
-			return errors.New("invalid user identity")
-		}
-		decision := s.authzService.Decide(ctx, AuthzRequest{
-			Principal:  principalContextForIdentity(userIdent),
-			Credential: credentialContextForIdentity(userIdent),
-			Resource: Resource{
-				Type:       permissions.ResourceGitHubTrigger,
-				ID:         projectID,
-				ParentType: permissions.ResourceProject,
-				ParentID:   projectID,
-			},
-			Action:     Action(permissions.ActionComment),
-			Permission: githubTriggerCommentPermission,
-		})
-		if !decision.Allowed {
-			return fmt.Errorf("policy denied %s: %s", githubTriggerCommentPermission, decision.Reason)
-		}
-		return nil
-
-	case store.DelegationPrincipalAgent:
-		// Design rev 1.12 §8.1: in Stage 3, github_trigger.comment has no agent
-		// scope, so agent principals cannot execute github.comment triggers.
-		return errors.New("agent principals cannot execute github.comment triggers")
-
-	default:
-		return fmt.Errorf("unsupported principal kind %q", auth.PrincipalKind)
-	}
+	return s.newGitHubCommentFireAction().authorizeProviderFire(ctx, projectID, auth, identity)
 }
 
-func (a *githubCommentAction) Authorize(
-	ctx context.Context,
-	req hubfire.FireRequest,
-	auth FireAuthority,
-	identity Identity,
-) (FireAuthorized, *FireRefusal, error) {
-	if a == nil || a.srv == nil {
-		return nil, nil, errors.New("github.comment action: server not configured")
-	}
-	s := a.srv
-	payload, tmpl, err := parseAndValidateGitHubCommentPayload(req.Payload)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if authErr := s.authorizeGitHubCommentFire(ctx, req.ProjectID, auth, identity); authErr != nil {
-		slog.WarnContext(ctx, "github.comment fire refused at authorization",
-			"fire_id", req.Authority.FireID,
-			"trigger_id", req.Authority.DefinitionID,
-			"project_id", req.ProjectID,
-			"principal_kind", auth.PrincipalKind,
-			"principal_id", auth.PrincipalID,
-			"authorization_revision", auth.Revision,
-			"error", authErr)
-		return nil, &FireRefusal{Reason: "github.comment refused"}, nil
-	}
-	if err := s.fireStanding(ctx, auth, nil); err != nil {
-		return nil, &FireRefusal{Reason: "github.comment refused"}, nil
-	}
-
-	project, err := s.store.GetProject(ctx, req.ProjectID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			return nil, &FireRefusal{Reason: "github.comment refused"}, nil
-		}
-		return nil, nil, fmt.Errorf("github.comment project lookup: %w", err)
-	}
-	return &githubCommentAuthorized{
-		payload: payload,
-		tmpl:    tmpl,
-		project: project,
-		auth:    auth,
-	}, nil, nil
-}
-
-func (a *githubCommentAction) Fire(
-	ctx context.Context,
-	req hubfire.FireRequest,
-	authorized FireAuthorized,
-) (hubfire.FireOutcome, error) {
-	if a == nil || a.srv == nil {
-		return hubfire.FireOutcome{}, errors.New("github.comment action: server not configured")
-	}
-	ga, ok := authorized.(*githubCommentAuthorized)
-	if !ok || ga == nil || ga.project == nil || ga.tmpl == nil {
-		return hubfire.FireOutcome{}, errors.New("github.comment action: missing authorized state")
-	}
-	if req.Event == nil {
-		return hubfire.FireOutcome{
-			Status: hubfire.FireStatusFailed,
-			Error:  "invalid github.comment payload",
-		}, nil
-	}
-
-	target, err := extractGitHubCommentTarget(req.Event.Type, req.Event.Attributes, ga.payload.ReplyInThread)
-	if err != nil {
-		slog.WarnContext(ctx, "github.comment fire missing event target",
-			"fire_id", req.Authority.FireID,
-			"trigger_id", req.Authority.DefinitionID,
-			"project_id", req.ProjectID,
-			"event_id", req.Event.ID,
-			"error", err)
-		return hubfire.FireOutcome{
-			Status: hubfire.FireStatusFailed,
-			Error:  "github comment failed",
-		}, nil
-	}
-
-	vars := buildGitHubCommentTemplateVars(req.Event, ga.project)
-	renderedBody, _, renderErr := ga.tmpl.Render(vars, ga.payload.UntrustedVars)
-	if renderErr != nil {
-		slog.WarnContext(ctx, "github.comment template render failed",
-			"fire_id", req.Authority.FireID,
-			"trigger_id", req.Authority.DefinitionID,
-			"project_id", req.ProjectID,
-			"event_id", req.Event.ID,
-			"error", renderErr)
-		if isPayloadOutOfLineRenderErr(renderErr) {
-			return hubfire.FireOutcome{
-				Status: hubfire.FireStatusRefused,
-				Error:  triggertemplate.ErrPayloadOutOfLine.Error(),
-			}, nil
-		}
-		return hubfire.FireOutcome{
-			Status: hubfire.FireStatusFailed,
-			Error:  "github comment failed",
-		}, nil
-	}
-
-	attempts := req.Attempts
-	if attempts <= 0 {
-		attempts = 1
-	}
-
-	comment, outcome := a.srv.postGitHubTriggerComment(ctx, ga.project, githubapp.PostCommentOptions{
-		Owner:           target.owner,
-		Repo:            target.repo,
-		IssueNumber:     target.number,
-		ReviewCommentID: target.reviewCommentID,
-		Body:            renderedBody,
-		FireID:          req.Authority.FireID,
-		Attempts:        attempts,
-		Since:           req.Event.ReceivedAt,
-	})
-	if outcome != nil {
-		return *outcome, nil
-	}
-
-	emitGitHubCommentAudit(ctx, githubCommentAuditParams{
-		ProjectID: req.ProjectID,
-		TriggerID: req.Authority.DefinitionID,
-		FireID:    req.Authority.FireID,
-		EventID:   req.Event.ID,
-		Repo:      target.repoFullName,
-		Number:    target.number,
-		CommentID: comment.ID,
-		HTMLURL:   comment.HTMLURL,
-	})
-
-	return hubfire.FireOutcome{
-		Status:    hubfire.FireStatusFired,
-		ResultRef: strconv.FormatInt(comment.ID, 10),
-	}, nil
-}
-
-type githubCommentTarget struct {
-	owner           string
-	repo            string
-	repoFullName    string
-	number          int
-	reviewCommentID int64
-}
-
-func extractGitHubCommentTarget(eventType string, attrs map[string]string, replyInThread bool) (githubCommentTarget, error) {
-	if attrs == nil {
-		return githubCommentTarget{}, errors.New("event has no attributes")
-	}
-	repoFullName := strings.TrimSpace(attrs["repo"])
-	owner := strings.TrimSpace(attrs["repo_owner"])
-	repo := strings.TrimSpace(attrs["repo_name"])
-	if (owner == "" || repo == "") && repoFullName != "" {
-		if parts := strings.SplitN(repoFullName, "/", 2); len(parts) == 2 {
-			owner = strings.TrimSpace(parts[0])
-			repo = strings.TrimSpace(parts[1])
-		}
-	}
-	if owner == "" || repo == "" {
-		return githubCommentTarget{}, errors.New("event missing repository owner/name")
-	}
-	if repoFullName == "" {
-		repoFullName = owner + "/" + repo
-	}
-	numberStr := strings.TrimSpace(attrs["number"])
-	number, err := strconv.Atoi(numberStr)
-	if err != nil || number <= 0 {
-		return githubCommentTarget{}, errors.New("event missing valid issue/PR number")
-	}
-
-	var reviewCommentID int64
-	if replyInThread {
-		if !strings.HasPrefix(eventType, githubReviewCommentEventPrefix) {
-			return githubCommentTarget{}, errors.New("replyInThread is only valid for pull_request_review_comment events")
-		}
-		cidStr := strings.TrimSpace(attrs["comment_id"])
-		cid, cidErr := strconv.ParseInt(cidStr, 10, 64)
-		if cidErr != nil || cid <= 0 {
-			return githubCommentTarget{}, errors.New("review comment event missing valid comment_id")
-		}
-		reviewCommentID = cid
-	}
-	return githubCommentTarget{
-		owner:           owner,
-		repo:            repo,
-		repoFullName:    repoFullName,
-		number:          number,
-		reviewCommentID: reviewCommentID,
-	}, nil
+func extractGitHubCommentTarget(eventType string, attrs map[string]string, replyInThread bool) (githubtrigger.CommentTarget, error) {
+	return githubtrigger.ExtractCommentTarget(eventType, attrs, replyInThread)
 }
 
 func buildGitHubCommentTemplateVars(ev *hubfire.FireEvent, project *store.Project) triggertemplate.Vars {
-	fixed := make(triggertemplate.MapVars, 16+len(ev.Attributes))
-	fixed["event.id"] = ev.ID
-	fixed["event.source.kind"] = ev.SourceKind
-	fixed["event.source.id"] = ev.SourceID
-	if name := ev.Attributes["endpoint_name"]; name != "" {
-		fixed["event.source.name"] = name
-	} else {
-		fixed["event.source.name"] = ev.SourceKind
-	}
-	if !ev.ReceivedAt.IsZero() {
-		fixed["event.received_at"] = ev.ReceivedAt.UTC().Format(time.RFC3339)
-	}
-	fixed["event.type"] = ev.Type
-	fixed["event.subject"] = ev.Subject
-	if !ev.OccurredAt.IsZero() {
-		fixed["event.occurred_at"] = ev.OccurredAt.UTC().Format(time.RFC3339)
-	}
-	if ev.Trigger != nil {
-		fixed["trigger.id"] = ev.Trigger.ID
-		fixed["trigger.name"] = ev.Trigger.Name
-	}
-	if project != nil {
-		fixed["project.id"] = project.ID
-		fixed["project.name"] = project.Name
-	}
-	for k, v := range ev.Attributes {
-		fixed["event.attributes."+k] = v
-	}
-
-	if ev.PayloadRef != "" {
-		return triggertemplate.ChainVars(fixed, payloadErrorVars{err: triggertemplate.ErrPayloadOutOfLine})
-	}
-	if len(ev.Payload) > 0 {
-		if pv, err := triggertemplate.NewPayloadVars(ev.Payload); err == nil {
-			return triggertemplate.ChainVars(fixed, pv)
-		}
-	}
-	return fixed
+	return buildProviderActionTemplateVars(ev, project)
 }
 
 // postGitHubTriggerComment runs the shared §7.1 comment posting sequence:
@@ -872,7 +578,7 @@ func (s *Server) handleUnmatchedGitHubCommand(ctx context.Context, ev *store.Tri
 
 	subject := strings.TrimSpace(ev.Subject)
 	if subject == "" {
-		subject = fmt.Sprintf("%s#%d", target.repoFullName, target.number)
+		subject = fmt.Sprintf("%s#%d", target.RepoFullName, target.Number)
 	}
 	if attempts <= 1 {
 		if !s.unmatchedCommandLimiter.allow(project.ID, subject) {
@@ -895,9 +601,9 @@ func (s *Server) handleUnmatchedGitHubCommand(ctx context.Context, ev *store.Tri
 	}
 	fireID := "unmatched-" + ev.ID
 	comment, outcome := s.postGitHubTriggerComment(ctx, project, githubapp.PostCommentOptions{
-		Owner:       target.owner,
-		Repo:        target.repo,
-		IssueNumber: target.number,
+		Owner:       target.Owner,
+		Repo:        target.Repo,
+		IssueNumber: target.Number,
 		Body:        body,
 		FireID:      fireID,
 		Attempts:    attempts,
@@ -920,8 +626,8 @@ func (s *Server) handleUnmatchedGitHubCommand(ctx context.Context, ev *store.Tri
 		ProjectID:        project.ID,
 		FireID:           fireID,
 		EventID:          ev.ID,
-		Repo:             target.repoFullName,
-		Number:           target.number,
+		Repo:             target.RepoFullName,
+		Number:           target.Number,
 		CommentID:        comment.ID,
 		HTMLURL:          comment.HTMLURL,
 		UnmatchedCommand: true,
@@ -992,7 +698,9 @@ func (s *Server) postDispatchAgentAckComment(
 		}
 	}
 
+	metrics := serverTriggerMetrics{srv: s}
 	recordAckFailure := func(status hubfire.FireStatus, reason string) {
+		metrics.RecordProviderActionPost(store.TriggerActionGitHubComment, ProviderActionPostStatusAckFailed)
 		slog.WarnContext(ctx, "dispatch_agent ackComment did not post",
 			"project_id", req.ProjectID,
 			"trigger_id", req.Authority.DefinitionID,
@@ -1032,11 +740,6 @@ func (s *Server) postDispatchAgentAckComment(
 		recordAckFailure(hubfire.FireStatusRefused, "github.comment refused")
 		return
 	}
-	target, err := extractGitHubCommentTarget(req.Event.Type, req.Event.Attributes, false)
-	if err != nil {
-		recordAckFailure(hubfire.FireStatusFailed, "github comment failed")
-		return
-	}
 
 	postVars := triggertemplate.MapVars{
 		"result.agent_id":   agentID,
@@ -1061,33 +764,70 @@ func (s *Server) postDispatchAgentAckComment(
 		return
 	}
 
+	if err := s.AllowGitHubComment(da.project.ID); err != nil {
+		if errors.Is(err, ErrGitHubCommentRateLimited) {
+			recordAckFailure(hubfire.FireStatusSkipped, "comment rate limited")
+			return
+		}
+		recordAckFailure(hubfire.FireStatusFailed, "github comment failed")
+		return
+	}
+
+	storedTarget, err := githubTargetFromStoredProject(da.project)
+	if err != nil {
+		recordAckFailure(hubfire.FireStatusFailed, "github comment failed")
+		return
+	}
+
+	renderedPayload, err := json.Marshal(GitHubCommentActionPayload{
+		Body:   renderedBody,
+		Target: githubCommentTargetEvent,
+	})
+	if err != nil {
+		recordAckFailure(hubfire.FireStatusFailed, "github comment failed")
+		return
+	}
+
 	attempts := req.Attempts
 	if attempts <= 0 {
 		attempts = 1
 	}
 
-	comment, outcome := s.postGitHubTriggerComment(ctx, da.project, githubapp.PostCommentOptions{
-		Owner:       target.owner,
-		Repo:        target.repo,
-		IssueNumber: target.number,
-		Body:        renderedBody,
-		FireID:      req.Authority.FireID,
-		Attempts:    attempts,
-		Since:       req.Event.ReceivedAt,
+	ackFireID := req.Authority.FireID + ":ack"
+	res, fireErr := s.GitHubSourceCommentAction().Fire(ctx, source.ActionFireRequest{
+		ProjectID: req.ProjectID,
+		TriggerID: req.Authority.DefinitionID,
+		FireID:    ackFireID,
+		Payload:   string(renderedPayload),
+		Event:     fireEventToSourceEvent(req.Event),
+		Target:    storedTarget,
+		Attempts:  attempts,
+		Minter:    s.GitHubSourceIdentityMinter(),
 	})
-	if outcome != nil {
-		recordAckFailure(outcome.Status, outcome.Error)
+	if fireErr != nil || res.Status != "fired" {
+		st := hubfire.FireStatusFailed
+		if res.Status == "refused" {
+			st = hubfire.FireStatusRefused
+		}
+		reason := res.Error
+		if reason == "" {
+			reason = "github comment failed"
+		}
+		recordAckFailure(st, reason)
 		return
 	}
 
+	metrics.RecordProviderActionPost(store.TriggerActionGitHubComment, ProviderActionPostStatusAckPosted)
+	commentID, _ := strconv.ParseInt(res.ResultRef, 10, 64)
+	number, _ := strconv.Atoi(res.Metadata["number"])
 	emitGitHubCommentAudit(ctx, githubCommentAuditParams{
 		ProjectID: req.ProjectID,
 		TriggerID: req.Authority.DefinitionID,
 		FireID:    req.Authority.FireID,
 		EventID:   req.Event.ID,
-		Repo:      target.repoFullName,
-		Number:    target.number,
-		CommentID: comment.ID,
-		HTMLURL:   comment.HTMLURL,
+		Repo:      res.Metadata["repo"],
+		Number:    number,
+		CommentID: commentID,
+		HTMLURL:   res.Metadata["html_url"],
 	})
 }

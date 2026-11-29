@@ -15,6 +15,7 @@
 package trigger_test
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -80,6 +81,39 @@ func TestNoHubImportGuard(t *testing.T) {
 				triggerPkgPath, f, strings.Join(chain, " -> "))
 		}
 	}
+}
+
+// TestDispatcherNoGitHubIdentifiersOrLiterals enforces M4.3 §3.4:
+// pkg/hub/trigger/dispatcher.go must contain no GitHub identifiers or string
+// literals outside import paths and comments. Provider-specific behaviour
+// belongs in SourceKindPolicy and action registration.
+func TestDispatcherNoGitHubIdentifiersOrLiterals(t *testing.T) {
+	root := findModuleRoot(t)
+	dispPath := filepath.Join(root, "pkg", "hub", "trigger", "dispatcher.go")
+	src, err := os.ReadFile(dispPath)
+	require.NoError(t, err)
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, dispPath, src, 0)
+	require.NoError(t, err)
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.ImportSpec:
+			return false
+		case *ast.Ident:
+			if strings.Contains(strings.ToLower(node.Name), "github") {
+				pos := fset.Position(node.Pos())
+				t.Errorf("%s:%d: dispatcher.go must not contain GitHub identifier %q", pos.Filename, pos.Line, node.Name)
+			}
+		case *ast.BasicLit:
+			if node.Kind == token.STRING && strings.Contains(strings.ToLower(node.Value), "github") {
+				pos := fset.Position(node.Pos())
+				t.Errorf("%s:%d: dispatcher.go must not contain GitHub string literal %s", pos.Filename, pos.Line, node.Value)
+			}
+		}
+		return true
+	})
 }
 
 func findModuleRoot(t *testing.T) string {

@@ -76,7 +76,7 @@ const (
 	ErrFireRuleEvaluationFailed          = "rule evaluation failed"
 	ErrFireRuleUncertain                 = "rule uncertain"
 	ErrFireRuleNoLongerCompiles          = "rule no longer compiles"
-	ErrFireGitHubAssociationUnauthorized = "github association not authorized"
+	ErrFireSourceAssociationUnauthorized = "source association not authorized"
 	ErrFireRecordedAuthorityRefused      = "author lacks trigger.create"
 	AuditReasonInitiatorNotAuthorized    = "initiator_not_authorized"
 	ErrFireSubjectBusy                   = "subject busy"
@@ -230,14 +230,15 @@ type FireAdmitter interface {
 }
 
 // SourceAuthorizer is an optional interface Core implementations may satisfy
-// to verify source-level authorization (such as GitHub App installation
-// association on the project, Stage 3 §4.2 step 4) once per event before any
+// to verify source-level authorization (such as external app installation
+// association on the project) once per event before any
 // matched rule fires. Returning authorized == false with err == nil records
 // every matched candidate fire on the event as refused and marks the event
 // processed; returning a non-nil err treats the check as interrupted (for
-// example drainer context cancellation) so the queue item retries. For github
-// events, a Core that does not implement SourceAuthorizer fails closed with a
-// retryable internal error rather than firing.
+// example drainer context cancellation) so the queue item retries. For source
+// kinds with SourceKindPolicy.RequiresAssociationAuth, a Core that does not
+// implement SourceAuthorizer fails closed with a retryable internal error
+// rather than firing.
 type SourceAuthorizer interface {
 	AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (authorized bool, err error)
 }
@@ -322,6 +323,7 @@ type DispatcherConfig struct {
 	Store              store.TriggerStore
 	Storage            func() storage.Storage
 	SubjectClaims      SubjectClaims
+	SourceKinds        map[string]SourceKindPolicy
 	Queue              durablequeue.Queue
 	TxRunner           func(ctx context.Context, fn func(ctx context.Context, tx store.Tx, ts store.TriggerStore) error) error
 	Rules              *triggerrule.Rules
@@ -367,6 +369,7 @@ type Dispatcher struct {
 	store              store.TriggerStore
 	storageFn          func() storage.Storage
 	claims             SubjectClaims
+	sourceKinds        map[string]SourceKindPolicy
 	queue              durablequeue.Queue
 	txRunner           func(ctx context.Context, fn func(ctx context.Context, tx store.Tx, ts store.TriggerStore) error) error
 	rules              *triggerrule.Rules
@@ -432,6 +435,7 @@ func NewDispatcher(cfg DispatcherConfig) (*Dispatcher, error) {
 		store:              cfg.Store,
 		storageFn:          cfg.Storage,
 		claims:             cfg.SubjectClaims,
+		sourceKinds:        maps.Clone(cfg.SourceKinds),
 		queue:              cfg.Queue,
 		txRunner:           cfg.TxRunner,
 		rules:              cfg.Rules,
@@ -639,12 +643,13 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 	if ev.Status != store.TriggerEventStatusPending {
 		return durablequeue.Result{Done: true}
 	}
-	if ev.SourceKind == store.TriggerSourceKindGitHub && !d.core.Experiment(experiments.GitHubTriggers) {
-		// Stage 3 §8.2: while hub.github_triggers is off, existing github triggers
-		// and queued events wait without counting toward poison drops.
+	sourcePolicy, _ := d.sourceKindPolicy(ev.SourceKind)
+	if !d.isSourceKindEnabled(ctx, sourcePolicy) {
+		// While a source kind's gate is off, queued events wait without
+		// counting toward poison drops.
 		return durablequeue.Result{
 			RetryAt: d.now().UTC().Add(time.Minute),
-			Err:     errors.New("trigger: github triggers experiment disabled"),
+			Err:     errors.New("trigger: source kind disabled"),
 		}
 	}
 
@@ -717,13 +722,13 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			continue
 		}
 
-		// Stage 3 §4.2 step 4: before any enrichment, rule evaluation, or fire on a
-		// github event, verify once per event that the project's GitHub App
-		// installation association is authorized now. Running this ahead of
+		// Before any enrichment, rule evaluation, or fire on a source kind that
+		// requires association authorization, verify once per event that the
+		// project's source association is authorized now. Running this ahead of
 		// enrichment and rule evaluation ensures an unauthorized event never mints
-		// a token, never calls out to GitHub, and never records rule-skip outcomes
-		// that mask the refusal.
-		if ev.SourceKind == store.TriggerSourceKindGitHub {
+		// a token, never calls out to the provider, and never records rule-skip
+		// outcomes that mask the refusal.
+		if sourcePolicy.RequiresAssociationAuth {
 			if !sourceAuthChecked {
 				if lease != nil {
 					held, lErr := lease.Renew(ctx)
@@ -737,15 +742,15 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				sourceAuthChecked = true
 				sa, ok := d.core.(SourceAuthorizer)
 				if !ok {
-					d.logger.Error("trigger: core does not implement SourceAuthorizer for github event",
-						"eventID", ev.ID, "projectID", ev.ProjectID, "sourceID", ev.SourceID)
+					d.logger.Error("trigger: core does not implement SourceAuthorizer for event",
+						"sourceKind", ev.SourceKind, "eventID", ev.ID, "projectID", ev.ProjectID, "sourceID", ev.SourceID)
 					return durablequeue.Result{Err: errors.New("trigger: source authorizer unavailable")}
 				}
 				var saErr error
 				sourceAuthorized, saErr = sa.AuthorizeEventSource(ctx, ev)
 				if saErr != nil {
 					d.logger.Warn("trigger: failed to authorize event source",
-						"eventID", ev.ID, "projectID", ev.ProjectID, "sourceID", ev.SourceID, "error", saErr)
+						"sourceKind", ev.SourceKind, "eventID", ev.ID, "projectID", ev.ProjectID, "sourceID", ev.SourceID, "error", saErr)
 					return durablequeue.Result{Err: errors.New("trigger: authorize event source failed")}
 				}
 			}
@@ -754,8 +759,8 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				hadAnyFire = true
 				if rErr := d.recordDirectFire(
 					ctx, tr, ev, deriveFireSubject(ev.Subject),
-					store.TriggerFireStatusRefused, ErrFireGitHubAssociationUnauthorized,
-					"0/0", "", "", "github_association_unauthorized",
+					store.TriggerFireStatusRefused, ErrFireSourceAssociationUnauthorized,
+					"0/0", "", "", "source_association_unauthorized",
 				); rErr != nil {
 					return durablequeue.Result{Err: errors.New("trigger: record refused fire failed")}
 				}
@@ -1137,11 +1142,11 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			actionTrigRef := trigRef
 			actionTrigRef.ActionIndex = actionIdx
 
-			// Stage 3 §4.4: refuse dispatch_agent and github.comment fires for stale
-			// events (attributes.stale == "true") from a replay-protected source.
-			// message actions still receive stale events. Checked per action before
-			// coalescing or subject reuse so stale deliveries never coalesce, wake,
-			// or dispatch, while passive sibling actions still run.
+			// Refuse guarded actions for stale events (attributes.stale == "true")
+			// from a replay-protected source. Passive actions (message) still
+			// receive stale events. Checked per action before coalescing or
+			// subject reuse so stale deliveries never coalesce, wake, or dispatch,
+			// while passive sibling actions still run.
 			if ActionSubjectToPreFireGuards(act.Type) && ev.Attributes["stale"] == "true" {
 				replayProtected, rpErr := d.isEventSourceReplayProtected(ctx, ev, &webhookEPChecked, &webhookEP)
 				if rpErr != nil {
@@ -1169,8 +1174,8 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				}
 			}
 
-			// Source-specific pre-fire refusals (e.g. GitHub own-App / unknown-identity
-			// bot guard) run per action after stale refusal so refusal reasons stay
+			// Source-specific pre-fire refusals (e.g. own-App / unknown-identity
+			// bot guards) run per action after stale refusal so refusal reasons stay
 			// deterministic, and before claiming, coalescing, deferral, or subject reuse.
 			if refuser, ok := d.core.(PreFireRefuser); ok {
 				if reason, auditReason, refused := refuser.PreFireRefusal(ctx, tr, act.Type, &baseEvent); refused {
@@ -1289,7 +1294,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					continue
 				}
 			} else {
-				// Stage 1 PR 4 fire-level skip applies to message/github.comment actions;
+				// Stage 1 PR 4 fire-level skip applies to non-dispatch actions;
 				// dispatch_agent and exec actions with subject mode "skip" use
 				// persistent subject claims (§5.6, P8) inside their action Fire so the
 				// claim outlives the firing row for the lifetime of the agent or exec run.
@@ -1649,11 +1654,23 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 	return durablequeue.Result{Done: true}
 }
 
-// ActionSubjectToPreFireGuards reports whether actionType is subject to
-// pre-fire replay/loop guards (such as stale-event refusal and source
-// PreFireRefuser checks). Passive notification actions (message) return false.
-func ActionSubjectToPreFireGuards(actionType string) bool {
-	return actionType == store.TriggerActionDispatchAgent || actionType == store.TriggerActionGitHubComment
+func (d *Dispatcher) sourceKindPolicy(kind string) (SourceKindPolicy, bool) {
+	if d != nil && d.sourceKinds != nil {
+		if p, ok := d.sourceKinds[kind]; ok {
+			return p, true
+		}
+	}
+	return LookupSourceKind(kind)
+}
+
+func (d *Dispatcher) isSourceKindEnabled(ctx context.Context, policy SourceKindPolicy) bool {
+	if policy.Enabled != nil {
+		return policy.Enabled(ctx)
+	}
+	if policy.ExperimentName != "" && d != nil && d.core != nil {
+		return d.core.Experiment(policy.ExperimentName)
+	}
+	return true
 }
 
 // deferReuseFire defers a reuse fire row non-terminally with bounded backoff
@@ -1910,11 +1927,11 @@ func (d *Dispatcher) loadActiveTriggers(ctx context.Context, projectID, sourceKi
 		SourceKind: sourceKind,
 		Status:     store.TriggerStatusActive,
 	}
-	if sourceKind == store.TriggerSourceKindGitHub {
-		// Stage 3 §4.3 / §12.3 item 1: github rules store source_id = "" ("any
-		// associated repository in the project"), while events carry the decimal
-		// installation ID in source_id. Match source_id IN ('', ev.SourceID) for
-		// github only; generic webhook lookups remain exact equality.
+	if policy, ok := d.sourceKindPolicy(sourceKind); ok && policy.MatchesAnySourceID {
+		// Rules for app-shaped sources store source_id = "" ("any associated
+		// resource in the project"), while events carry the installation/tenant
+		// ID in source_id. Match source_id IN ('', ev.SourceID) when configured
+		// by SourceKindPolicy; generic webhook lookups remain exact equality.
 		if sourceID == "" {
 			filter.SourceIDs = []string{""}
 		} else {

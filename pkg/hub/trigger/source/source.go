@@ -255,6 +255,13 @@ type ActionFireResult struct {
 	ResultRef string
 	// Error is a content-free failure or refusal reason, if any.
 	Error string
+	// Deduplicated is true when an idempotent retry matched an existing
+	// provider resource via its fire marker instead of creating a new one.
+	Deduplicated bool
+	// Metadata carries optional content-free provider metadata for structured
+	// audit logging (for example resource/repo, number, html_url). It must
+	// never include comment bodies or credentials.
+	Metadata map[string]string
 }
 
 // ProviderAction is the base interface for provider-backed outbound actions
@@ -262,12 +269,10 @@ type ActionFireResult struct {
 // per-project rate buckets, and short-lived credentials via IdentityMinter.
 //
 // Invariant (app-shaped-source-seams.md §2.1): ProviderAction.Fire is only
-// ever invoked by the trigger dispatcher inside a leased fire row so marker
-// idempotency, attempts, and once-write outcome bookkeeping are owned in one
-// place with no second entry point. GitHub's github.comment remains
-// implemented by the registered FireAction in pkg/hub/action_github_comment.go
-// until G7 re-homes it onto this interface when the shared ingress skeleton
-// moves and the dispatcher's action registry is the sole caller.
+// ever invoked by the trigger dispatcher inside a leased fire row (or its
+// post-record AfterRecord hook) so marker idempotency, attempts, and
+// once-write outcome bookkeeping are owned in one place with no second entry
+// point.
 type ProviderAction interface {
 	Kind() string
 	Validate(ctx context.Context, req ActionValidateRequest) (string, error)

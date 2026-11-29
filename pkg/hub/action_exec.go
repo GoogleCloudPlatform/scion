@@ -439,7 +439,11 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 		}
 		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
 		defer cancel()
-		_, _ = s.store.ReleaseTriggerSubjectClaim(relCtx, heldClaim.ID, heldClaim.FireID, time.Now().UTC())
+		if released, _ := s.store.ReleaseTriggerSubjectClaim(relCtx, heldClaim.ID, heldClaim.FireID, time.Now().UTC()); released {
+			m := serverTriggerMetrics{srv: s}
+			m.RecordSubjectClaim(SubjectClaimStateActive, -1)
+			m.RecordSubjectClaim(SubjectClaimStateReleased, 1)
+		}
 	}
 
 	// Admission: the replica's tracked-run bound (never waits) and the

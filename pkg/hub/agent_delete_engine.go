@@ -886,9 +886,13 @@ func (e *deletionEngine) run() deletionOutcome {
 	e.tailStep("release trigger subject claims", func() {
 		ctx, cancel := context.WithTimeout(e.base, deleteStepTimeout)
 		defer cancel()
-		if _, err := s.store.ReleaseTriggerSubjectClaimsForAgent(ctx, agent.ID, time.Now().UTC()); err != nil {
+		if n, err := s.store.ReleaseTriggerSubjectClaimsForAgent(ctx, agent.ID, time.Now().UTC()); err != nil {
 			s.agentLifecycleLog.Warn("Failed to release trigger subject claims for deleted agent",
 				"agent_id", agent.ID, "error", err)
+		} else if n > 0 {
+			m := serverTriggerMetrics{srv: s}
+			m.RecordSubjectClaim(SubjectClaimStateActive, -int64(n))
+			m.RecordSubjectClaim(SubjectClaimStateReleased, int64(n))
 		}
 	})
 

@@ -918,11 +918,21 @@ func (s *Server) newTriggerDispatcher(queue *durablequeue.StoreQueue) (*trigger.
 		TxRunner:      txRunner,
 		Core:          core,
 		Storage:       s.GetStorage,
-		SubjectClaims: trigger.NewSubjectClaims(s.store, s.store, nil),
-		Rules:         s.TriggerRules(),
-		RuleMetrics:   s.triggers.ruleMetrics,
-		Metrics:       metrics,
-		Logger:        logger,
+		SubjectClaims: trigger.NewSubjectClaims(s.store, s.store, nil).WithMetrics(metrics),
+		SourceKinds: map[string]trigger.SourceKindPolicy{
+			store.TriggerSourceKindGitHub: {
+				Enabled: func(context.Context) bool {
+					return s.githubTriggersEnabled()
+				},
+				ExperimentName:          experiments.GitHubTriggers,
+				RequiresAssociationAuth: true,
+				MatchesAnySourceID:      true,
+			},
+		},
+		Rules:       s.TriggerRules(),
+		RuleMetrics: s.triggers.ruleMetrics,
+		Metrics:     metrics,
+		Logger:      logger,
 	})
 }
 
@@ -988,6 +998,11 @@ func (s *Server) runTriggerMaintenance(ctx context.Context) {
 		Logger: logging.Subsystem("hub.triggers"),
 	})
 	serverTriggerMetrics{srv: s}.RecordReaperRun(res.FiresReaped, runAt, err)
+	if res.ClaimsReleased > 0 {
+		m := serverTriggerMetrics{srv: s}
+		m.RecordSubjectClaim(SubjectClaimStateActive, -int64(res.ClaimsReleased))
+		m.RecordSubjectClaim(SubjectClaimStateReleased, int64(res.ClaimsReleased))
+	}
 	if err != nil {
 		slog.Error("Scheduler: trigger maintenance failed", "error", err)
 	}
