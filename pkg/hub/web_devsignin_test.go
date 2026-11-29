@@ -790,6 +790,7 @@ func TestDevSignIn_GetConfirmPageDoesNotConsume(t *testing.T) {
 		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 		assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
 		assert.Equal(t, wantCSP, rec.Header().Get("Content-Security-Policy"))
+		assert.Equal(t, "noindex, nofollow", rec.Header().Get("X-Robots-Tag"))
 		assert.Equal(t, "DENY", rec.Header().Get("X-Frame-Options"))
 		assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 		assert.Nil(t, sessionCookieOf(rec), "GET must never set a session cookie")
@@ -878,6 +879,8 @@ func TestDevSignIn_PostOriginCheckRefusesWithoutConsuming(t *testing.T) {
 		{"cross-site sec-fetch with matching origin", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "http://example.com"}},
 		{"cross-site sec-fetch with null origin (sandboxed iframe)", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "null"}},
 		{"same-site sec-fetch", map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "http://sub.example.com"}},
+		{"same-site sec-fetch with null origin", map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "null"}},
+		{"same-site sec-fetch without origin", map[string]string{"Sec-Fetch-Site": "same-site"}},
 		{"evil origin without sec-fetch", map[string]string{"Origin": "https://evil.example"}},
 		{"null origin without sec-fetch", map[string]string{"Origin": "null"}},
 		{"missing origin and sec-fetch", map[string]string{}},
@@ -970,6 +973,32 @@ func TestDevSignIn_PostIgnoresQueryCode(t *testing.T) {
 	// Code is still unconsumed and redeemable via form body.
 	okRec := e.signIn(launch.SignInPath)
 	require.Equal(t, http.StatusSeeOther, okRec.Code)
+	assert.NotNil(t, sessionCookieOf(okRec))
+}
+
+// POST /auth/dev-signin rejects form bodies larger than devSignInMaxBody (4 KiB)
+// with 400 Bad Request before consuming the code.
+func TestDevSignIn_PostRejectsOversizedBodyWithoutConsuming(t *testing.T) {
+	e := newDevSignInEnv(t)
+	launch := e.mintCode(t)
+
+	form := url.Values{
+		"code": {launch.Code},
+		"pad":  {strings.Repeat("a", devSignInMaxBody+1024)},
+	}
+	req := httptest.NewRequest(http.MethodPost, devSignInPath, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "http://example.com")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec := e.serve(req)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
+	assert.Nil(t, sessionCookieOf(rec))
+
+	// Oversized POST did not consume the code; a normal POST still redeems it.
+	okRec := e.signIn(launch.SignInPath)
+	require.Equal(t, http.StatusSeeOther, okRec.Code, okRec.Body.String())
 	assert.NotNil(t, sessionCookieOf(okRec))
 }
 
