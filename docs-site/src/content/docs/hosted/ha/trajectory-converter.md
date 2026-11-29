@@ -1,0 +1,161 @@
+---
+title: Trajectory Converter Job
+description: Run the standalone storage-to-storage trajectory converter on GCP (Cloud Run Job + Cloud Scheduler) or locally via cron.
+---
+
+`sciontool trajectory convert` is a standalone, Hub-independent storage-to-storage batch job. It reads settled raw L0 trajectory segments and their Hub-authored manifests directly from object storage (`gs://` or `file://`) and writes deterministic L1 outputs back to storage:
+
+- `analytics/v1/usage_records/` (Tier A usage records)
+- `analytics/v1/run_inventories/` (Tier A run release inventories)
+- `trajectories/v1/atif/` (Tier B ATIF trajectories and per-release completion markers)
+
+The job never contacts the Hub, holds no Hub credentials, and is never scheduled or waited on by the Hub or Runtime Brokers.
+
+## Hosted Deployment on GCP (Terraform)
+
+Use the standalone `deploy/terraform/modules/scion-analytics` module to deploy the slim distroless converter image (`scion-trajectory-converter`) as a Cloud Run v2 Job triggered hourly by Cloud Scheduler:
+
+```hcl
+module "scion_analytics" {
+  source = "../../modules/scion-analytics"
+
+  project_id      = var.project_id
+  region          = var.region
+  hub_id          = "my-hub"
+  bucket_name     = "my-project-my-hub-artifacts"
+  converter_image = "us-central1-docker.pkg.dev/my-project/public-docker/scion-trajectory-converter:v0.4.0"
+}
+```
+
+### IAM and Isolation
+
+The module provisions a dedicated service account with prefix-conditioned bucket-level IAM (`*_iam_member` only):
+
+- **Read + list (`roles/storage.objectViewer`):** `objects.get` and prefix-scoped `objects.list` on `<hub_id>/trajectories/v1/raw/`, `<hub_id>/trajectories/v1/atif/`, `<hub_id>/analytics/v1/usage_records/`, and `<hub_id>/analytics/v1/run_inventories/`. Read and list on the output prefixes are required for marker discovery and idempotent SHA-256 hash verification on create-if-absent collisions.
+- **Create (`roles/storage.objectCreator`):** create-only access on `<hub_id>/analytics/v1/usage_records/`, `<hub_id>/analytics/v1/run_inventories/`, and `<hub_id>/trajectories/v1/atif/`. No write access to `trajectories/v1/raw/`, no overwrite or delete permissions, no Secret Manager access, and no Hub credentials.
+- **Scheduler invoker:** when `scheduler_enabled = true` (default), a separate scheduler service account receives `roles/run.invoker` on that Cloud Run Job only.
+
+### Memory Sizing and Cloud Run Gen2 `/tmp`
+
+On Cloud Run gen2, in-memory `empty_dir` volumes count against the container memory limit. The module defaults to `4Gi` container memory with a `2Gi` in-memory `empty_dir` mounted at `--work-dir /tmp/scion-conv`:
+
+- Each run is isolated in a `--single-run` child worker (`RLIMIT_AS=6144 MiB` virtual, `GOMEMLIMIT=768MiB`) that spawns the harness converter subprocess (`RLIMIT_AS=4096 MiB` virtual, `GOMEMLIMIT=768MiB`).
+- Per-run spooled files under `--work-dir` are deleted immediately after each run completes.
+- Discovery streams per project and per run, so parent memory stays bounded regardless of hub history.
+
+### Platform Process Bounds
+
+The Cloud Run Job runs with `task_count = 1`, `parallelism = 1`, and `EXECUTION_ENVIRONMENT_GEN2`, combining Cloud Run's per-instance cgroup CPU/memory/process ceilings with `sciontool internal normalize-exec` (`RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE=256`, `PR_SET_DUMPABLE=0`, scrubbed env, and process-group `SIGKILL`). Note that Cloud Run v2 Jobs do not expose a configurable `pids.max` / `RLIMIT_NPROC` parameter.
+
+## Workstation and Cron Usage (`file://`)
+
+Against local `file://` storage, run the same command from cron or by hand using the slim converter image (or `sciontool` directly). Always run as a **non-root user**; the sandbox executor fails closed when invoked as UID 0 without a privilege-drop target.
+
+```bash
+docker run --rm \
+  --user 65532:65532 \
+  -v /path/to/scion-storage:/data \
+  -v /tmp/scion-conv:/tmp/scion-conv \
+  us-central1-docker.pkg.dev/<project>/public-docker/scion-trajectory-converter:latest \
+  --storage file:///data/<hub_id>/ \
+  --work-dir /tmp/scion-conv \
+  --settle 2h \
+  --format json
+```
+
+Example hourly crontab entry:
+
+```cron
+0 * * * * docker run --rm --user 65532:65532 -v /var/lib/scion/storage:/data -v /tmp/scion-conv:/tmp/scion-conv us-central1-docker.pkg.dev/<project>/public-docker/scion-trajectory-converter:latest --storage file:///data/<hub_id>/ --work-dir /tmp/scion-conv --format json >> /var/log/scion-trajectory-converter.log 2>&1
+```
+
+## Settle Window (`--settle`)
+
+The default `--settle` window is **`2h`**. A run is eligible only when its newest committed segment manifest is older than `--settle`, giving late broker harvests time to commit without coupling conversion to agent lifecycle events.
+
+If a quiet agent later commits additional segments, the run's `inventory_seq` (count of manifested segments) increases and a subsequent job invocation writes a new release that supersedes the earlier one.
+
+## Manual Reconvert and Backfill
+
+Parser upgrades never trigger automatic re-conversion. To backfill historical runs or re-convert after a parser version bump, invoke the job manually with `--reconvert` and an explicit scope:
+
+```bash
+sciontool trajectory convert \
+  --storage gs://<bucket>/<hub_id>/ \
+  --reconvert \
+  --parser-version claude-1 \
+  --since 2026-11-01T00:00:00Z \
+  --until 2026-11-29T00:00:00Z \
+  --project <project_id> \
+  --format json
+```
+
+Add `--dry-run` first to inspect which runs match without writing any objects. Even with `--reconvert`, all writes remain create-if-absent (`ifGenerationMatch=0`): existing objects with matching SHA-256 hashes are verified without overwriting, while a hash mismatch fails that run without overwriting.
+
+## Exit Codes
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Every selected run converted or skipped cleanly. |
+| `2` | One or more runs ended in `parse_failed` while other runs completed normally. |
+| `1` | Fatal error: invalid flags (for example `--max-address-space-mib` exceeding `--single-run-max-address-space-mib`), unsupported `--parser-version`, or storage authentication/authorization failure. |
+
+## Summary JSON Format
+
+With `--format json`, the command prints a single JSON summary to stdout:
+
+```json
+{
+  "hub_id": "hub-prod-1",
+  "dry_run": false,
+  "discovered_runs": 3,
+  "converted_runs": 1,
+  "parse_failed_runs": 0,
+  "skipped_runs": 2,
+  "runs": [
+    {
+      "project_id": "proj-1",
+      "agent_id": "agent-1",
+      "run_id": "run-1",
+      "harness": "claude",
+      "parser_version": "claude-1",
+      "inventory_seq": 4,
+      "dt": "2026-11-28",
+      "status": "converted",
+      "usage_record_count": 42,
+      "session_count": 2,
+      "objects_written": 5,
+      "objects_verified": 0,
+      "peak_rss_bytes": 41943040,
+      "child_peak_rss_bytes": 67108864,
+      "marker_path": "hub-prod-1/trajectories/v1/atif/project=proj-1/agent=agent-1/run=run-1/sessions.pclaude-1.s4.json"
+    }
+  ]
+}
+```
+
+### Top-Level Fields
+
+| Field | Description |
+|---|---|
+| `hub_id` | Hub identifier parsed from `--storage`. |
+| `dry_run` | Whether `--dry-run` was set. |
+| `discovered_runs` | Total runs discovered in the listed scope. |
+| `converted_runs` | Runs that produced (or verified) a complete L1 release. |
+| `parse_failed_runs` | Runs that failed permanently or on attempt-counted errors (causes exit code `2`). |
+| `skipped_runs` | Runs skipped by eligibility, markers, filters, or `--max-runs`. |
+| `runs` | Per-run outcome records. |
+
+### Per-Run `status` Values
+
+| Status | Meaning |
+|---|---|
+| `converted` | Release written/verified and completion marker recorded. |
+| `dry_run` | Run is eligible; no objects were written. |
+| `parse_failed` | Run failed validation, hash/contiguity check, timeout, or converter error; other runs continue. |
+| `skipped_unsettled` | Newest manifest is newer than `--settle`. |
+| `skipped_already_converted` | Completion marker already exists for `(run_id, parser_version, inventory_seq)`. |
+| `skipped_previously_failed` | Permanent or max-attempt failed marker already exists for `(run_id, parser_version, inventory_seq)`. |
+| `skipped_no_converter` | No built-in converter is registered for the run's harness. |
+| `skipped_filtered` | Excluded by `--parser-version` when the run's harness does not implement it. |
+| `skipped_max_runs` | Eligible run deferred because `--max-runs` was reached in this invocation. |
