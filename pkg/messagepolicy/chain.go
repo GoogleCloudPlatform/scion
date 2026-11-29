@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
@@ -122,10 +123,11 @@ func MapLegacyToSteps(violationRule, systemOneRule string) []ChainStepSpec {
 	return out
 }
 
-// IsP1ChainSupported reports whether steps can be evaluated by the P1
-// CEL-only ChainRun adapter (non-empty, within cap, every step CEL guard or
-// violation).
-func IsP1ChainSupported(steps []ChainStepInput) bool {
+// IsCELChainSupported reports whether steps can be evaluated by the CEL-only
+// ChainRun runtime adapter (non-empty, within cap, every step CEL guard or
+// violation). Any judgment/system_one step or unknown role/dialect returns
+// false so the gate classifies it as failed/chain_unsupported (D4).
+func IsCELChainSupported(steps []ChainStepInput) bool {
 	if len(steps) == 0 || len(steps) > MaxChainSteps {
 		return false
 	}
@@ -140,11 +142,49 @@ func IsP1ChainSupported(steps []ChainStepInput) bool {
 	return true
 }
 
+// IsP1ChainSupported is an alias for IsCELChainSupported retained for callers
+// expecting the P1 predicate name.
+func IsP1ChainSupported(steps []ChainStepInput) bool {
+	return IsCELChainSupported(steps)
+}
+
+// LegacyReservedJudgmentNames returns the reserved legacy judgment-carry
+// variable names declared on legacy-mapped ChainRuns (Amendment A1 §5).
+func LegacyReservedJudgmentNames() []string {
+	return []string{"judgment_flags", "judgment_labels", "judgment_scores"}
+}
+
+// BuildLegacyJudgmentEnricherMap builds the strictly JSON-shaped reserved
+// judgment-carry map for legacy-mapped CEL steps (Amendment A1 §5, L19,
+// SEC-S2-L1). judgment_scores is always empty.
+func BuildLegacyJudgmentEnricherMap(j Judgments) map[string]any {
+	flags := make(map[string]bool, len(j.Flags))
+	maps.Copy(flags, j.Flags)
+
+	labels := make(map[string]string, len(j.Labels))
+	maps.Copy(labels, j.Labels)
+
+	scores := make(map[string]float64)
+	return map[string]any{
+		"judgment_flags":  flags,
+		"judgment_labels": labels,
+		"judgment_scores": scores,
+	}
+}
+
+type legacyJudgmentEnricher struct {
+	judgments Judgments
+}
+
+func (e legacyJudgmentEnricher) Additions(int, ruleengine.JudgmentView) (map[string]any, error) {
+	return BuildLegacyJudgmentEnricherMap(e.judgments), nil
+}
+
 // BuildChainEnricherMap builds the strictly JSON-shaped `chain` map for step
 // from prior passing judgments in j (SEC-S2-L1: maps, slices, strings, numbers,
-// bools only; no structs or []byte). P1 uses ruleengine.NoopEnricher{} because
-// there are no judgment steps in P1; this helper is retained and tested for
-// SEC-S2-L1 conformance ahead of P4+P5.
+// bools only; no structs or []byte). P1/P2 use ruleengine.NoopEnricher{} for
+// authored chains because there are no judgment steps yet; this helper is
+// retained and tested for SEC-S2-L1 conformance ahead of P4+P5.
 func BuildChainEnricherMap(steps []ChainStepInput, j ruleengine.JudgmentView) map[string]any {
 	chainMap := make(map[string]any)
 	if j == nil {
@@ -180,17 +220,28 @@ func BuildChainEnricherMap(steps []ChainStepInput, j ruleengine.JudgmentView) ma
 }
 
 // NewPreRunChainProvenance constructs a minimal content-free
-// ChainDecisionProvenance for chain policy evaluations that terminate before
-// or without completing a ChainRun (e.g. chain_disabled, chain_unsupported,
-// body_truncated, facts_unavailable, pre-run budget_exhausted, compile_error).
+// ChainDecisionProvenance with source "authored" for chain policy evaluations
+// that terminate before or without completing a ChainRun (e.g. chain_disabled,
+// chain_unsupported, body_truncated, facts_unavailable, pre-run
+// budget_exhausted, compile_error).
 func NewPreRunChainProvenance(engineClass, reason string) *ChainDecisionProvenance {
+	return NewPreRunChainProvenanceWithSource(ChainSourceAuthored, engineClass, reason)
+}
+
+// NewPreRunChainProvenanceWithSource constructs a minimal content-free
+// ChainDecisionProvenance with an explicit source ("authored" or
+// "legacy_mapped") for evaluations that terminate before completing a ChainRun.
+func NewPreRunChainProvenanceWithSource(source, engineClass, reason string) *ChainDecisionProvenance {
+	if source == "" {
+		source = ChainSourceAuthored
+	}
 	handling := HandlingOutcomeFailed + reason
 	if reason == "" {
 		handling = HandlingOutcomeFailed + celengine.ReasonRuntime
 	}
 	return &ChainDecisionProvenance{
 		Version:          ChainVersion,
-		Source:           ChainSourceAuthored,
+		Source:           source,
 		Through:          0,
 		EngineClass:      engineClass,
 		ConsumerHandling: handling,
@@ -199,11 +250,136 @@ func NewPreRunChainProvenance(engineClass, reason string) *ChainDecisionProvenan
 	}
 }
 
-// EvaluateChain evaluates a P1 CEL-only ordered rule chain through
-// ruleengine.ChainRun using pre-compiled CEL elements (never ChainElementSource
-// in P1) and Amendment A1 domains (Inline = request ctx + send CEL tracker).
+func makeChainStepPolicy(steps []ChainStepInput) ruleengine.StepPolicy {
+	return func(out ruleengine.StepOutcome) ruleengine.Control {
+		if out.Index < 0 || out.Index >= len(steps) {
+			return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
+		}
+		role := steps[out.Index].Role
+		switch out.Class {
+		case ruleengine.StepClassPass:
+			switch role {
+			case StepRoleGuard:
+				return ruleengine.Control{Stop: false}
+			case StepRoleViolation:
+				return ruleengine.Control{Stop: true, Verdict: ChainVerdictReject}
+			default:
+				return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
+			}
+		case ruleengine.StepClassFail:
+			switch role {
+			case StepRoleGuard:
+				return ruleengine.Control{Stop: true, Verdict: ChainVerdictSkipPolicy}
+			case StepRoleViolation:
+				return ruleengine.Control{Stop: false}
+			default:
+				return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
+			}
+		default:
+			// Uncertain, failed, budget, canceled: terminal stop.
+			return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
+		}
+	}
+}
+
+// EvaluateLegacyCELChain evaluates a legacy CEL-only policy (chain == NULL &&
+// system_one_rule == "") through ruleengine.ChainRun using MapLegacyToSteps
+// ([violation{id:"violation"}]) in the v1 CEL environment as a Source-form
+// Inline element (Amendment A1 §4 D1, lazy compile at reach charged to the
+// send tracker, per-policy cache scope ScopeForPolicy(policyID, revision),
+// reserved legacy judgment_* names bound via Enricher per A1 §5 / L19).
 //
-// P1 boundary: every step must be CEL (PerformsIO == false); EvaluateChain
+// Legacy-mapped evaluation is NOT gated by hub.message_policy_chains (SP1 §1.8).
+func (e *Evaluator) EvaluateLegacyCELChain(
+	ctx context.Context,
+	policyID string,
+	revision int64,
+	violationRule string,
+	rejectReason string,
+	rejectRemediation string,
+	facts Facts,
+	opts ...EvalOption,
+) Classification {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		cls := ClassifyError(&ruleengine.FailedError{Reason: celengine.ReasonCanceled, Cause: err})
+		cls.ChainProvenance = NewPreRunChainProvenanceWithSource(ChainSourceLegacyMapped, string(ruleengine.StepClassCanceled), cls.Reason)
+		return cls
+	}
+	cfg := applyEvalOpts(opts)
+	if cfg.tracker != nil && cfg.tracker.Exhausted() {
+		cls := ClassifyError(ruleengine.ErrBudgetExhausted)
+		cls.ChainProvenance = NewPreRunChainProvenanceWithSource(ChainSourceLegacyMapped, string(ruleengine.StepClassBudget), cls.Reason)
+		return cls
+	}
+
+	mapped := MapLegacyToSteps(violationRule, "")
+	steps := make([]ChainStepInput, len(mapped))
+	elements := make([]ruleengine.ChainElement, len(mapped))
+	scope := ScopeForPolicy(policyID, revision)
+	envRef := ViolationEnvironmentRef()
+	for i, st := range mapped {
+		steps[i] = ChainStepInput{
+			ID:      st.ID,
+			Role:    st.Role,
+			Dialect: st.Dialect,
+			Expr:    st.Expr,
+		}
+		elements[i] = ruleengine.ChainElement{
+			Index:   i,
+			Dialect: ruleengine.DialectCEL,
+			Kind:    ruleengine.KindFilter,
+			Source: &ruleengine.ChainElementSource{
+				Expr:       st.Expr,
+				Scope:      scope,
+				Kind:       ruleengine.KindFilter,
+				EnvRef:     envRef,
+				EnvVersion: EnvironmentVersion,
+			},
+			Role: st.Role,
+		}
+	}
+
+	inlineDom := ruleengine.Domain{
+		Ctx: ctx,
+		Budget: ruleengine.Budget{
+			MaxEvalTime: cfg.maxEvalTime,
+			Tracker:     cfg.tracker,
+		},
+	}
+	ioDom := ruleengine.Domain{
+		Ctx: ctx,
+	}
+
+	act := NewChainBaseActivation(facts)
+	run, err := e.engine.NewChainRun(
+		ruleengine.ChainDomains{Inline: inlineDom, IO: ioDom},
+		ruleengine.Chain{Elements: elements},
+		ruleengine.Input{Activation: act.Map()},
+		ruleengine.ChainLimits{
+			MaxElements:   MaxChainSteps,
+			MaxTraceBytes: 16 * 1024,
+		},
+		makeChainStepPolicy(steps),
+		legacyJudgmentEnricher{judgments: facts.Judgments},
+		LegacyReservedJudgmentNames(),
+	)
+	if err != nil {
+		cls := ClassifyError(err)
+		cls.ChainProvenance = NewPreRunChainProvenanceWithSource(ChainSourceLegacyMapped, string(ruleengine.StepClassFailed), cls.Reason)
+		return cls
+	}
+
+	return driveChainRunWithSource(run, steps, ChainSourceLegacyMapped, rejectReason, rejectRemediation)
+}
+
+// EvaluateChain evaluates a CEL-only ordered rule chain through
+// ruleengine.ChainRun using Amendment A1 domains (Inline = request/worker ctx
+// + send CEL tracker).
+//
+// P2 boundary: every step must be CEL (PerformsIO == false); EvaluateChain
 // never constructs I/O elements, never calls EvaluatePending/EvaluateGroup, and
 // fails closed if a PendingStep is ever returned.
 func (e *Evaluator) EvaluateChain(
@@ -224,7 +400,7 @@ func (e *Evaluator) EvaluateChain(
 		cls.ChainProvenance = NewPreRunChainProvenance(string(ruleengine.StepClassCanceled), cls.Reason)
 		return cls
 	}
-	if !IsP1ChainSupported(steps) {
+	if !IsCELChainSupported(steps) {
 		return Classification{
 			Class:           ClassFailed,
 			Reason:          ReasonChainUnsupported,
@@ -238,8 +414,7 @@ func (e *Evaluator) EvaluateChain(
 		return cls
 	}
 
-	// Pre-compile every CEL step via CachedCompile before NewChainRun (brief P1
-	// boundary: pre-compiled Compiled elements, NOT ChainElementSource).
+	// Pre-compile every CEL step via CachedCompile before NewChainRun.
 	elements := make([]ruleengine.ChainElement, len(steps))
 	scope := ScopeForPolicy(policyID, revision)
 	envRef := ChainStepEnvironmentRef()
@@ -270,36 +445,6 @@ func (e *Evaluator) EvaluateChain(
 		}
 	}
 
-	stepPolicy := func(out ruleengine.StepOutcome) ruleengine.Control {
-		if out.Index < 0 || out.Index >= len(steps) {
-			return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-		}
-		role := steps[out.Index].Role
-		switch out.Class {
-		case ruleengine.StepClassPass:
-			switch role {
-			case StepRoleGuard:
-				return ruleengine.Control{Stop: false}
-			case StepRoleViolation:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictReject}
-			default:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-			}
-		case ruleengine.StepClassFail:
-			switch role {
-			case StepRoleGuard:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictSkipPolicy}
-			case StepRoleViolation:
-				return ruleengine.Control{Stop: false}
-			default:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-			}
-		default:
-			// Uncertain, failed, budget, canceled: terminal stop.
-			return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-		}
-	}
-
 	inlineDom := ruleengine.Domain{
 		Ctx: ctx,
 		Budget: ruleengine.Budget{
@@ -320,7 +465,7 @@ func (e *Evaluator) EvaluateChain(
 			MaxElements:   MaxChainSteps,
 			MaxTraceBytes: 16 * 1024,
 		},
-		stepPolicy,
+		makeChainStepPolicy(steps),
 		ruleengine.NoopEnricher{},
 		nil,
 	)
@@ -330,14 +475,24 @@ func (e *Evaluator) EvaluateChain(
 		return cls
 	}
 
-	return driveChainRun(run, steps, chainRejectReason, chainRejectRemediation)
+	return driveChainRunWithSource(run, steps, ChainSourceAuthored, chainRejectReason, chainRejectRemediation)
 }
 
-// driveChainRun advances a P1 inline-only ChainRun to completion and fails
-// closed if any PendingStep is ever issued.
+// driveChainRun advances an inline-only authored ChainRun to completion and
+// fails closed if any PendingStep is ever issued.
 func driveChainRun(
 	run *ruleengine.ChainRun,
 	steps []ChainStepInput,
+	chainRejectReason string,
+	chainRejectRemediation string,
+) Classification {
+	return driveChainRunWithSource(run, steps, ChainSourceAuthored, chainRejectReason, chainRejectRemediation)
+}
+
+func driveChainRunWithSource(
+	run *ruleengine.ChainRun,
+	steps []ChainStepInput,
+	source string,
 	chainRejectReason string,
 	chainRejectRemediation string,
 ) Classification {
@@ -345,13 +500,13 @@ func driveChainRun(
 		_, pending, done, nextErr := run.Next()
 		if nextErr != nil {
 			cls := ClassifyError(nextErr)
-			cls.ChainProvenance = NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
+			cls.ChainProvenance = NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassFailed), cls.Reason)
 			return cls
 		}
 		if pending != nil {
-			// P1 invariant: CEL-only chains never issue a PendingStep.
-			cls := ClassifyError(errors.New("messagepolicy: unexpected pending step on P1 CEL-only chain"))
-			cls.ChainProvenance = NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
+			// P2 invariant: CEL-only chains never issue a PendingStep.
+			cls := ClassifyError(errors.New("messagepolicy: unexpected pending step on CEL-only chain"))
+			cls.ChainProvenance = NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassFailed), cls.Reason)
 			return cls
 		}
 		if done {
@@ -360,15 +515,19 @@ func driveChainRun(
 	}
 
 	res, _ := run.Result()
-	return classifyChainResult(res, steps, chainRejectReason, chainRejectRemediation)
+	return classifyChainResult(res, steps, source, chainRejectReason, chainRejectRemediation)
 }
 
 func classifyChainResult(
 	res ruleengine.ChainResult,
 	steps []ChainStepInput,
+	source string,
 	chainRejectReason string,
 	chainRejectRemediation string,
 ) Classification {
+	if source == "" {
+		source = ChainSourceAuthored
+	}
 	stepTraces := make([]ChainDecisionStepTrace, 0, len(res.Steps))
 	for _, s := range res.Steps {
 		var id, role string
@@ -393,7 +552,7 @@ func classifyChainResult(
 
 	prov := &ChainDecisionProvenance{
 		Version:    ChainVersion,
-		Source:     ChainSourceAuthored,
+		Source:     source,
 		Through:    res.Through,
 		Steps:      stepTraces,
 		Unexecuted: res.Unexecuted,
