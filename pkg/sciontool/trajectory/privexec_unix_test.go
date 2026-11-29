@@ -82,6 +82,13 @@ func TestMain(m *testing.M) {
 			time.Sleep(5 * time.Second)
 			os.Exit(0)
 		}
+		if strings.HasSuffix(src, "-flood-stderr.db") {
+			chunk := bytes.Repeat([]byte("E"), 32*1024)
+			for i := 0; i < 48; i++ { // 1.5 MiB > 64 KiB cap
+				_, _ = os.Stderr.Write(chunk)
+			}
+			os.Exit(1)
+		}
 		if err := shipper.VacuumSQLiteSnapshotInCurrentProcess(context.Background(), src, dst); err != nil {
 			if maxBytes > 0 {
 				_, _ = fmt.Fprintln(os.Stderr, shipper.ErrSnapshotCapExceeded.Error()+": "+err.Error())
@@ -400,4 +407,29 @@ func TestNewSnapshotProducerAndExportRunner_RootCredentialDrop(t *testing.T) {
 	defer dlCancel()
 	err = prod(dlCtx, filepath.Join(home, "conv-sleep.db"), filepath.Join(shipper.TmpDir(home), "sleep-out.db"))
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+
+	// 6. O3 regression: vacuum child flooding > 1 MiB to stderr has its captured
+	//    stderr bounded to maxVacuumStderrBytes (64 KiB).
+	err = prod(context.Background(), filepath.Join(home, "conv-flood-stderr.db"), filepath.Join(shipper.TmpDir(home), "flood-out.db"))
+	require.Error(t, err)
+	assert.LessOrEqual(t, len(err.Error()), maxVacuumStderrBytes+256, "captured stderr must be capped at 64 KiB")
+
+	// 7. O3 regression: vacuum step enforces its own vacuumTimeout even when
+	//    the parent round context has no shorter deadline.
+	origTimeout := vacuumTimeout
+	vacuumTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { vacuumTimeout = origTimeout })
+	err = prod(context.Background(), filepath.Join(home, "conv-sleep.db"), filepath.Join(shipper.TmpDir(home), "step-timeout-out.db"))
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestCappedBuffer_BoundsMemory(t *testing.T) {
+	cb := &cappedBuffer{limit: maxVacuumStderrBytes}
+	chunk := bytes.Repeat([]byte("X"), 64*1024)
+	for i := 0; i < 32; i++ { // 2 MiB total
+		n, err := cb.Write(chunk)
+		require.NoError(t, err)
+		assert.Equal(t, len(chunk), n)
+	}
+	assert.Equal(t, maxVacuumStderrBytes, len(cb.String()))
 }

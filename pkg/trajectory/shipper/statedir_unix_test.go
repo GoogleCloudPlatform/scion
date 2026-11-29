@@ -608,3 +608,118 @@ func TestAuditRegression_StateFileSizeCap(t *testing.T) {
 		t.Fatalf("expected ErrStateTooLarge for oversized state.json, got %v", err)
 	}
 }
+
+// TestOpenTmpFileNoFollow_RefusesSymlinkHardLinkAndWrongOwner verifies every
+// root temp-file safety guard in openTmpFileNoFollow:
+//  1. symlink swap (O_NOFOLLOW -> privatefs.ErrReparsePoint),
+//  2. hard link with nlink > 1 (ErrHardLinkRefused),
+//  3. wrong owner UID (privatefs.ErrNotPrivate),
+//  4. non-regular file (FIFO).
+//
+// Runs with real UID 65534 vs 0 under sudo, and via geteuidFn/statOwnerFn
+// seams when non-root, so removing any single guard fails in both modes.
+func TestOpenTmpFileNoFollow_RefusesSymlinkHardLinkAndWrongOwner(t *testing.T) {
+	home := t.TempDir()
+	realRoot := os.Geteuid() == 0
+
+	const homeUID, homeGID = 65534, 65534
+	if realRoot {
+		if err := os.Chmod(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(home, homeUID, homeGID); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		origEUID, origStat, origFchown := geteuidFn, statOwnerFn, fchownFD
+		t.Cleanup(func() { geteuidFn, statOwnerFn, fchownFD = origEUID, origStat, origFchown })
+		geteuidFn = func() int { return 0 }
+		fchownFD = func(_ int, _, _ int, _ string) error { return nil }
+		statOwnerFn = func(p string, _ *unix.Stat_t) (uint32, uint32) {
+			if filepath.Base(p) == "wrong-owner.db" {
+				return 0, 0
+			}
+			return homeUID, homeGID
+		}
+	}
+
+	tmpDir, err := ensureTmpDir(home)
+	if err != nil {
+		t.Fatalf("ensureTmpDir: %v", err)
+	}
+
+	// Target file outside tmp/ (simulating a root-owned sensitive file).
+	secretPath := filepath.Join(t.TempDir(), "root-secret")
+	if err := os.WriteFile(secretPath, []byte("TOP_SECRET_DATA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Symlink swap -> must be refused by O_NOFOLLOW.
+	symName := "symlink-swap.db"
+	if err := os.Symlink(secretPath, filepath.Join(tmpDir, symName)); err != nil {
+		t.Fatal(err)
+	}
+	if f, _, oerr := openTmpFileNoFollow(home, symName); oerr == nil {
+		_ = f.Close()
+		t.Fatalf("expected symlink temp file to be refused")
+	} else if !errors.Is(oerr, privatefs.ErrReparsePoint) {
+		t.Fatalf("expected ErrReparsePoint for symlink temp file, got %v", oerr)
+	}
+
+	// 2. Hard link (nlink == 2) -> must be refused by Nlink == 1 check.
+	hlTarget := filepath.Join(home, "hl-outside.db")
+	if err := os.WriteFile(hlTarget, []byte("hardlink-target"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if realRoot {
+		if err := os.Chown(hlTarget, homeUID, homeGID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hlName := "hardlink-swap.db"
+	if err := os.Link(hlTarget, filepath.Join(tmpDir, hlName)); err != nil {
+		t.Fatal(err)
+	}
+	if f, _, oerr := openTmpFileNoFollow(home, hlName); oerr == nil {
+		_ = f.Close()
+		t.Fatalf("expected hard-linked temp file (nlink=2) to be refused")
+	} else if !errors.Is(oerr, ErrHardLinkRefused) {
+		t.Fatalf("expected ErrHardLinkRefused for hard-linked temp file, got %v", oerr)
+	}
+
+	// 3. Wrong owner (UID 0 while home is owned by homeUID) -> must be refused by checkOwnerUID.
+	wrongOwnerName := "wrong-owner.db"
+	wrongOwnerPath := filepath.Join(tmpDir, wrongOwnerName)
+	if err := os.WriteFile(wrongOwnerPath, []byte("wrong-owner-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if realRoot {
+		if err := os.Chown(wrongOwnerPath, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f, _, oerr := openTmpFileNoFollow(home, wrongOwnerName); oerr == nil {
+		_ = f.Close()
+		t.Fatalf("expected wrong-owner temp file to be refused")
+	} else if !errors.Is(oerr, privatefs.ErrNotPrivate) {
+		t.Fatalf("expected ErrNotPrivate for wrong-owner temp file, got %v", oerr)
+	}
+
+	// 4. Non-regular file (FIFO) -> must be refused by S_IFREG check.
+	fifoName := "fifo-swap.db"
+	fifoPath := filepath.Join(tmpDir, fifoName)
+	if err := unix.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if realRoot {
+		if err := os.Chown(fifoPath, homeUID, homeGID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f, _, oerr := openTmpFileNoFollow(home, fifoName); oerr == nil {
+		_ = f.Close()
+		t.Fatalf("expected FIFO temp file to be refused")
+	} else if !strings.Contains(oerr.Error(), "not a regular file") {
+		t.Fatalf("expected non-regular file error for FIFO, got %v", oerr)
+	}
+}

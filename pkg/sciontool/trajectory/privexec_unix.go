@@ -35,13 +35,48 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/shipper"
 )
 
+const (
+	// maxVacuumStderrBytes bounds stderr captured from the dropped-privilege
+	// vacuum-sqlite child so an agent-UID process cannot grow root memory by
+	// flooding stderr.
+	maxVacuumStderrBytes = 64 << 10
+)
+
+// vacuumTimeout bounds a single dropped-privilege SQLite VACUUM INTO step
+// (further bounded by the parent round context's deadline).
+var vacuumTimeout = 60 * time.Second
+
+// cappedBuffer implements io.Writer, retaining at most limit bytes while
+// discarding excess input without returning an error so child stderr writes
+// never block or fail with EPIPE.
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	if rem := c.limit - c.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			p = p[:rem]
+		}
+		_, _ = c.buf.Write(p)
+	}
+	return origLen, nil
+}
+
+func (c *cappedBuffer) String() string {
+	return c.buf.String()
+}
+
 // newSnapshotProducer returns a SnapshotProducer that never parses agent-writable
 // SQLite databases as root in-process. When sciontool runs as root (euid == 0),
 // it re-execs "/proc/self/exe internal vacuum-sqlite" dropped to ownerUID:ownerGID
-// with a clean rootexec environment (no secrets) and passes --max-bytes so the
-// child enforces RLIMIT_FSIZE at the OS level. If euid == 0 and no non-root
-// ownerUID is configured, it fails closed with shipper.ErrRootSQLiteRefused.
-// When already running as a non-root user, it returns nil so the shipper uses
+// with a clean rootexec environment (no secrets), a per-step timeout bounded by
+// the round deadline, capped stderr capture, and --max-bytes so the child
+// enforces RLIMIT_FSIZE at the OS level. If euid == 0 and no non-root ownerUID
+// is configured, it fails closed with shipper.ErrRootSQLiteRefused. When already
+// running as a non-root user, it returns nil so the shipper uses
 // VacuumSQLiteSnapshot in-process.
 func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.SnapshotProducer {
 	if os.Geteuid() != 0 {
@@ -56,17 +91,22 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 		if maxBytes := shipper.SnapshotMaxBytesFromContext(ctx); maxBytes > 0 {
 			args = append(args, "--max-bytes", strconv.FormatInt(maxBytes, 10))
 		}
-		cmd := exec.CommandContext(ctx, selfExe, args...)
+		vacCtx, cancel := context.WithTimeout(ctx, vacuumTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(vacCtx, selfExe, args...)
 		cmd.Dir = homeDir
 		cmd.Env = rootexec.Env("HOME=" + homeDir)
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Credential: suppgroups.Credential(uint32(ownerUID), uint32(ownerGID)),
 		}
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
+		stderr := &cappedBuffer{limit: maxVacuumStderrBytes}
+		cmd.Stderr = stderr
 		if err := procreap.RunManaged(cmd); err != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("dropped-privilege vacuum-sqlite cancelled: %w", ctx.Err())
+			}
+			if errors.Is(vacCtx.Err(), context.DeadlineExceeded) {
+				return fmt.Errorf("dropped-privilege vacuum-sqlite timed out after %s: %w", vacuumTimeout, context.DeadlineExceeded)
 			}
 			if isSIGXFSZ(err) || strings.Contains(stderr.String(), shipper.ErrSnapshotCapExceeded.Error()) {
 				return shipper.ErrSnapshotCapExceeded

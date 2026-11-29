@@ -66,6 +66,11 @@ const (
 	GenReasonSnapshot          = "snapshot"
 	GenReasonSnapshotAbandoned = "snapshot_abandoned"
 	GenReasonPrunedRetrack     = "pruned_retrack"
+
+	// SnapshotGapPreBaselineContent records that a snapshot or export artifact
+	// already existed at the run's baseline and may contain pre-baseline
+	// history, so full capture is disabled with an explicit gap (S3a).
+	SnapshotGapPreBaselineContent = "pre_baseline_content"
 )
 
 // Sentinel errors returned by shipper filesystem safety checks.
@@ -229,6 +234,9 @@ type ArtifactState struct {
 	SnapshotTooLargeWALSize       int64               `json:"snapshot_too_large_wal_size,omitempty"`
 	SnapshotTooLargeWALMtimeNS    int64               `json:"snapshot_too_large_wal_mtime_ns,omitempty"`
 	SnapshotTooLargeHasWAL        bool                `json:"snapshot_too_large_has_wal,omitempty"`
+	SnapshotGap                   string              `json:"snapshot_gap,omitempty"`
+	SnapshotGapRecordedAt         *time.Time          `json:"snapshot_gap_recorded_at,omitempty"`
+	SnapshotGapLoggedRunID        string              `json:"snapshot_gap_logged_run_id,omitempty"`
 	SnapshotSourceSize            int64               `json:"snapshot_source_size,omitempty"`
 	SnapshotSourceMtimeNS         int64               `json:"snapshot_source_mtime_ns,omitempty"`
 	SnapshotWALSize               int64               `json:"snapshot_wal_size,omitempty"`
@@ -369,6 +377,9 @@ var knownArtifactStateFields = map[string]struct{}{
 	"snapshot_too_large_wal_size":        {},
 	"snapshot_too_large_wal_mtime_ns":    {},
 	"snapshot_too_large_has_wal":         {},
+	"snapshot_gap":                       {},
+	"snapshot_gap_recorded_at":           {},
+	"snapshot_gap_logged_run_id":         {},
 	"snapshot_source_size":               {},
 	"snapshot_source_mtime_ns":           {},
 	"snapshot_wal_size":                  {},

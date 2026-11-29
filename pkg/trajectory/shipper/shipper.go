@@ -890,6 +890,9 @@ func (s *Shipper) baselineArtifact(resolvedHome string, art DiscoveredArtifact, 
 				fp.HasWAL = hasWAL
 			}
 			fp.applyToEntry(entry)
+			gapAt := now
+			entry.SnapshotGap = SnapshotGapPreBaselineContent
+			entry.SnapshotGapRecordedAt = &gapAt
 		}
 		startGenerationLocked(entry, 0, "", 0, "", false)
 		setBaselineOnceLocked(entry, true, 0, "", 0)
@@ -942,6 +945,7 @@ type RoundResult struct {
 	SegmentsShipped     int
 	BytesShipped        int64
 	GenerationBumps     int
+	GapArtifacts        int
 	CaptureUnavailable  bool
 	PolicyRefused       bool
 	PolicyRefusedReason string

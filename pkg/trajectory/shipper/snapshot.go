@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -361,6 +362,9 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 	if entry.NeedsBaseline {
 		if !st.BackfillExisting && !s.cfg.BackfillExisting {
 			fp.applyToEntry(entry)
+			gapAt := now
+			entry.SnapshotGap = SnapshotGapPreBaselineContent
+			entry.SnapshotGapRecordedAt = &gapAt
 		}
 		startGenerationLocked(entry, 0, "", 0, GenReasonRebaseline, false)
 		setBaselineOnceLocked(entry, true, 0, "", 0)
@@ -373,6 +377,37 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 	}
 
 	if entry.Rejected {
+		return false, nil
+	}
+
+	// S3a: a snapshot or export artifact that already existed at the run's
+	// baseline holds pre-baseline content and must never be shipped. Record an
+	// explicit gap (also backfilling upgraded pre-S3a baseline entries), log
+	// once per run, and count it in RoundResult.GapArtifacts.
+	if entry.SnapshotGap == "" && entry.Baseline && !st.BackfillExisting && !s.cfg.BackfillExisting {
+		gapAt := now
+		entry.SnapshotGap = SnapshotGapPreBaselineContent
+		entry.SnapshotGapRecordedAt = &gapAt
+		entry.UpdatedAt = &now
+		if err := SaveState(s.cfg.HomeDir, st); err != nil {
+			return true, err
+		}
+	}
+	if entry.SnapshotGap != "" {
+		res.GapArtifacts++
+		if entry.SnapshotGapLoggedRunID != s.cfg.RunID {
+			slog.Info("trajectory shipper: skipping artifact with capture gap",
+				"artifact", art.NativeRelativePath,
+				"artifact_kind", art.Kind,
+				"gap", entry.SnapshotGap,
+				"run_id", s.cfg.RunID,
+			)
+			entry.SnapshotGapLoggedRunID = s.cfg.RunID
+			entry.UpdatedAt = &now
+			if err := SaveState(s.cfg.HomeDir, st); err != nil {
+				return true, err
+			}
+		}
 		return false, nil
 	}
 

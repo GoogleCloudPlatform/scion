@@ -208,7 +208,7 @@ var execSiteAllowlist = map[execSite]string{
 	{
 		File: "pkg/sciontool/trajectory/privexec_unix.go",
 		Func: "newSnapshotProducer",
-		Call: `exec.CommandContext(ctx, selfExe, args...)`,
+		Call: `exec.CommandContext(vacCtx, selfExe, args...)`,
 	}: "selfExe comes from rootexec.SelfExe() (/proc/self/exe) and drops privileges via Credential",
 
 	// trajectory's newExportRunner re-execs rootexec.SelfExe()

@@ -35,6 +35,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 )
 
@@ -1120,4 +1121,276 @@ func TestDiscover_PathPatternPrunesSubtreeDescent(t *testing.T) {
 	assert.Empty(t, res.Refused, "pruned storage/ and snapshot/ subtrees must not be read or refused")
 	require.Len(t, res.Artifacts, 1)
 	assert.Equal(t, ".local/share/opencode/opencode.db", res.Artifacts[0].NativeRelativePath)
+}
+
+func TestSnapshotS3a_PreBaselineGapNeverShipsAndPostBaselineShips(t *testing.T) {
+	// 1. OpenCode DB existing at baseline -> never shipped, gap recorded,
+	//    still never shipped even after modification.
+	t.Run("opencode_pre_baseline_gapped_even_after_change", func(t *testing.T) {
+		home := t.TempDir()
+		rel := ".local/share/opencode/opencode.db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+		createTestSQLiteDB(t, dbPath, []string{"pre-baseline-secret-session"}, false)
+
+		var vacuumCalls atomic.Int32
+		up := newRecordingUploader(nil)
+		now := time.Date(2026, 11, 29, 7, 0, 0, 0, time.UTC)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-s3a-oc",
+			Harness:          "opencode",
+			BackfillExisting: false,
+			Uploader:         up,
+			SnapshotProducer: func(ctx context.Context, srcPath, dstPath string) error {
+				vacuumCalls.Add(1)
+				return VacuumSQLiteSnapshotInCurrentProcess(ctx, srcPath, dstPath)
+			},
+			Now: func() time.Time { return now },
+		})
+		require.NoError(t, err)
+
+		// Baseline sees the pre-existing DB and records SnapshotGap="pre_baseline_content".
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		st0, _, err := LoadState(home)
+		require.NoError(t, err)
+		require.Contains(t, st0.Artifacts, rel)
+		assert.Equal(t, SnapshotGapPreBaselineContent, st0.Artifacts[rel].SnapshotGap)
+		require.NotNil(t, st0.Artifacts[rel].SnapshotGapRecordedAt)
+
+		// Round 1: unchanged -> never shipped, GapArtifacts == 1, logged once for run.
+		r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Equal(t, 0, r1.SegmentsShipped)
+		assert.Equal(t, 1, r1.GapArtifacts)
+		assert.Empty(t, r1.ArtifactErrors)
+		assert.Equal(t, int32(0), vacuumCalls.Load())
+
+		st1, _, err := LoadState(home)
+		require.NoError(t, err)
+		assert.Equal(t, "run-s3a-oc", st1.Artifacts[rel].SnapshotGapLoggedRunID)
+
+		// Modify the pre-existing DB after baseline and advance clock past min interval:
+		// must STILL never ship (pre-baseline rows are inseparable).
+		createTestSQLiteDB(t, dbPath, []string{"pre-baseline-secret-session", "post-baseline-session"}, false)
+		now = now.Add(10 * time.Minute)
+		r2, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonSessionEnd, Final: true})
+		require.NoError(t, err)
+		assert.Equal(t, 0, r2.SegmentsShipped)
+		assert.Equal(t, 1, r2.GapArtifacts)
+		assert.Empty(t, r2.ArtifactErrors)
+		assert.Equal(t, int32(0), vacuumCalls.Load())
+		assert.Empty(t, up.segments)
+	})
+
+	// 2. Antigravity: pre-existing conversation DB is gapped, while a new
+	//    conversation DB created after baseline ships normally.
+	t.Run("antigravity_new_conversation_post_baseline_ships", func(t *testing.T) {
+		home := t.TempDir()
+		oldRel := ".gemini/antigravity-cli/conversations/old-conv.db"
+		newRel := ".gemini/antigravity-cli/conversations/new-conv.db"
+		createTestSQLiteDB(t, filepath.Join(home, filepath.FromSlash(oldRel)), []string{"old-history"}, false)
+
+		up := newRecordingUploader(nil)
+		now := time.Date(2026, 11, 29, 7, 15, 0, 0, time.UTC)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-s3a-agy",
+			Harness:          "antigravity",
+			BackfillExisting: false,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		// Create a new conversation DB after baseline and also mutate the old one.
+		createTestSQLiteDB(t, filepath.Join(home, filepath.FromSlash(oldRel)), []string{"old-history", "mutated"}, false)
+		createTestSQLiteDB(t, filepath.Join(home, filepath.FromSlash(newRel)), []string{"new-post-baseline-turn"}, false)
+		now = now.Add(10 * time.Minute)
+
+		r, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Equal(t, 1, r.GapArtifacts)
+		assert.GreaterOrEqual(t, r.SegmentsShipped, 1)
+		for _, seg := range up.segments {
+			assert.Equal(t, newRel, seg.NativeRelativePath, "pre-baseline DB must never be shipped")
+		}
+
+		st, _, err := LoadState(home)
+		require.NoError(t, err)
+		assert.Equal(t, SnapshotGapPreBaselineContent, st.Artifacts[oldRel].SnapshotGap)
+		assert.Empty(t, st.Artifacts[newRel].SnapshotGap)
+		assert.NotEmpty(t, st.Artifacts[newRel].SnapshotSHA256)
+	})
+
+	// 3. Export marker existing at baseline -> gapped, export runner never invoked.
+	t.Run("export_marker_pre_baseline_gapped", func(t *testing.T) {
+		home := t.TempDir()
+		markerRel := ".fake-export/state.marker"
+		markerPath := filepath.Join(home, filepath.FromSlash(markerRel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(markerPath), 0o755))
+		require.NoError(t, os.WriteFile(markerPath, []byte("pre-baseline"), 0o600))
+
+		spec := &HarnessSpec{
+			Name: "fake-export",
+			Rules: []ArtifactRule{{
+				Root:          ".fake-export",
+				Suffix:        ".marker",
+				Kind:          ArtifactKindExport,
+				ExportCommand: []string{"/bin/true", "{out}"},
+			}},
+		}
+		var exportCalls atomic.Int32
+		now := time.Date(2026, 11, 29, 7, 30, 0, 0, time.UTC)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-s3a-exp",
+			Spec:             spec,
+			BackfillExisting: false,
+			Uploader:         newRecordingUploader(nil),
+			ExportRunner: func(_ context.Context, _ []string, _ string, _ int64) error {
+				exportCalls.Add(1)
+				return nil
+			},
+			Now: func() time.Time { return now },
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		// Mutate marker after baseline; export must still never run.
+		require.NoError(t, os.WriteFile(markerPath, []byte("post-baseline-change"), 0o600))
+		now = now.Add(10 * time.Minute)
+		r, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonSessionEnd, Final: true})
+		require.NoError(t, err)
+		assert.Equal(t, 0, r.SegmentsShipped)
+		assert.Equal(t, 1, r.GapArtifacts)
+		assert.Equal(t, int32(0), exportCalls.Load())
+	})
+}
+
+func TestSnapshotResume_AbandonsCompromisedTmpFile(t *testing.T) {
+	rel := ".gemini/antigravity-cli/conversations/conv-resume-guard.db"
+	secretBytes := []byte("ROOT_SECRET_CONTENT_MUST_NEVER_SHIP")
+	secretSum := sha256.Sum256(secretBytes)
+	secretSHA := hex.EncodeToString(secretSum[:])
+
+	for _, mode := range []string{"symlink", "hardlink", "wrong_owner"} {
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			realRoot := os.Geteuid() == 0
+			const homeUID, homeGID = 65534, 65534
+			tmpName := "snap-inprog.db"
+
+			if realRoot {
+				require.NoError(t, os.Chmod(home, 0o755))
+				require.NoError(t, os.Chown(home, homeUID, homeGID))
+			} else {
+				origEUID, origStat, origFchown := geteuidFn, statOwnerFn, fchownFD
+				t.Cleanup(func() { geteuidFn, statOwnerFn, fchownFD = origEUID, origStat, origFchown })
+				geteuidFn = func() int { return 0 }
+				fchownFD = func(_ int, _, _ int, _ string) error { return nil }
+				statOwnerFn = func(p string, _ *unix.Stat_t) (uint32, uint32) {
+					if mode == "wrong_owner" && filepath.Base(p) == tmpName {
+						return 0, 0
+					}
+					return homeUID, homeGID
+				}
+			}
+
+			dbPath := filepath.Join(home, filepath.FromSlash(rel))
+			createTestSQLiteDB(t, dbPath, []string{"legit-db-row"}, false)
+			if realRoot {
+				for _, p := range []string{
+					filepath.Join(home, ".gemini"),
+					filepath.Join(home, ".gemini/antigravity-cli"),
+					filepath.Join(home, ".gemini/antigravity-cli/conversations"),
+					dbPath,
+				} {
+					require.NoError(t, os.Chown(p, homeUID, homeGID))
+				}
+			}
+
+			tmpDir, err := ensureTmpDir(home)
+			require.NoError(t, err)
+
+			// Seed state with an in-progress snapshot generation whose expected
+			// size+SHA matches secretBytes, so if Step A's openTmpFileNoFollow
+			// guard were missing, it would happily ship secretBytes!
+			now := time.Date(2026, 11, 29, 7, 45, 0, 0, time.UTC)
+			st := &State{
+				Version:          StateVersion,
+				Harness:          "antigravity",
+				Baselined:        true,
+				BackfillExisting: true,
+				Artifacts: map[string]*ArtifactState{
+					rel: {
+						NativeRelativePath: rel,
+						ArtifactKind:       ArtifactKindSnapshot,
+						Generation:         0,
+						SnapshotInProgress: &InProgressSnapshot{
+							TempName:       tmpName,
+							ArtifactSize:   int64(len(secretBytes)),
+							ArtifactSHA256: secretSHA,
+							SnapshotMethod: SnapshotMethodVacuumInto,
+						},
+					},
+				},
+			}
+			require.NoError(t, SaveState(home, st))
+
+			// Place the compromised temp file at tmpName.
+			tmpPath := filepath.Join(tmpDir, tmpName)
+			switch mode {
+			case "symlink":
+				target := filepath.Join(t.TempDir(), "root-secret")
+				require.NoError(t, os.WriteFile(target, secretBytes, 0o600))
+				require.NoError(t, os.Symlink(target, tmpPath))
+			case "hardlink":
+				target := filepath.Join(home, "hl-secret")
+				require.NoError(t, os.WriteFile(target, secretBytes, 0o600))
+				if realRoot {
+					require.NoError(t, os.Chown(target, homeUID, homeGID))
+				}
+				require.NoError(t, os.Link(target, tmpPath))
+			case "wrong_owner":
+				require.NoError(t, os.WriteFile(tmpPath, secretBytes, 0o600))
+				if realRoot {
+					require.NoError(t, os.Chown(tmpPath, 0, 0))
+				}
+			}
+
+			up := newRecordingUploader(nil)
+			s, err := New(Config{
+				HomeDir:          home,
+				RunID:            "run-resume-guard",
+				Harness:          "antigravity",
+				BackfillExisting: true,
+				Uploader:         up,
+				SnapshotProducer: func(ctx context.Context, srcPath, dstPath string) error {
+					if err := VacuumSQLiteSnapshotInCurrentProcess(ctx, srcPath, dstPath); err != nil {
+						return err
+					}
+					if realRoot {
+						return os.Chown(dstPath, homeUID, homeGID)
+					}
+					return nil
+				},
+				Now: func() time.Time { return now },
+			})
+			require.NoError(t, err)
+
+			r, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+			require.NoError(t, err)
+			assert.Equal(t, 1, r.GenerationBumps, "compromised in-progress temp file must be abandoned")
+			for _, seg := range up.segments {
+				assert.Equal(t, 1, seg.Generation, "generation 0 must be abandoned; only fresh generation 1 may ship")
+				assert.NotEqual(t, secretSHA, seg.ArtifactSHA256, "swapped secret must never be shipped")
+			}
+		})
+	}
 }

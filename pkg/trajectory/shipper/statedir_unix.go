@@ -487,9 +487,19 @@ func openTmpFileNoFollow(homeDir, name string) (*os.File, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("refusing hard-linked temp file %s (nlink=%d): %w", fullPath, st.Nlink, ErrHardLinkRefused)
 	}
 	ownerUID, _ := statOwnerFn(fullPath, &st)
-	if err := checkOwnerUID("temp file "+fullPath, ownerUID, homeUID); err != nil {
+	if euid := geteuidFn(); euid == 0 {
+		// Temp files are always produced by the dropped-privilege agent UID
+		// (homeUID), never by root; refuse root-owned or third-party files so
+		// an agent cannot rename a root-owned file into tmp/ to exfiltrate it.
+		if ownerUID != homeUID {
+			_ = unix.Close(fd)
+			return nil, nil, fmt.Errorf("temp file %s owned by uid %d, want %d: %w",
+				fullPath, ownerUID, homeUID, privatefs.ErrNotPrivate)
+		}
+	} else if int(ownerUID) != euid {
 		_ = unix.Close(fd)
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("temp file %s owned by uid %d, want %d: %w",
+			fullPath, ownerUID, euid, privatefs.ErrNotPrivate)
 	}
 
 	f := os.NewFile(uintptr(fd), fullPath)
