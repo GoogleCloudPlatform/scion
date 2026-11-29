@@ -19,6 +19,7 @@ package celengine
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"cel.dev/cel-go/cel"
@@ -37,14 +38,16 @@ const (
 	typeDyn
 	typeList
 	typeMap
+	typeObject
 )
 
 // Type is an engine-owned CEL type descriptor so consumers never import cel-go.
 type Type struct {
-	kind typeKind
-	elem *Type
-	key  *Type
-	val  *Type
+	kind       typeKind
+	elem       *Type
+	key        *Type
+	val        *Type
+	objectName string
 }
 
 // Bool returns the boolean CEL type descriptor.
@@ -77,7 +80,13 @@ func Map(key, val Type) Type {
 	return Type{kind: typeMap, key: &k, val: &v}
 }
 
-// Valid reports whether t represents a well-formed Stage 1 CEL type descriptor.
+// Object returns a named declared-object CEL type descriptor.
+// The named type must be declared in Environment.Types.
+func Object(name string) Type {
+	return Type{kind: typeObject, objectName: name}
+}
+
+// Valid reports whether t represents a well-formed CEL type descriptor.
 func (t Type) Valid() bool {
 	switch t.kind {
 	case typeBool, typeString, typeInt, typeDouble, typeTimestamp, typeDyn:
@@ -95,6 +104,8 @@ func (t Type) Valid() bool {
 		default:
 			return false
 		}
+	case typeObject:
+		return strings.TrimSpace(t.objectName) != ""
 	default:
 		return false
 	}
@@ -116,6 +127,8 @@ func (t Type) Equal(other Type) bool {
 			return t.key == other.key && t.val == other.val
 		}
 		return t.key.Equal(*other.key) && t.val.Equal(*other.val)
+	case typeObject:
+		return t.objectName == other.objectName
 	default:
 		return true
 	}
@@ -146,6 +159,11 @@ func (t Type) String() string {
 			return "map(<invalid>)"
 		}
 		return "map(" + t.key.String() + ", " + t.val.String() + ")"
+	case typeObject:
+		if strings.TrimSpace(t.objectName) == "" {
+			return "object(<invalid>)"
+		}
+		return "object(" + t.objectName + ")"
 	default:
 		return "<invalid>"
 	}
@@ -184,6 +202,8 @@ func (t Type) toCELType() (*cel.Type, error) {
 			return nil, err
 		}
 		return cel.MapType(k, v), nil
+	case typeObject:
+		return cel.ObjectType(t.objectName), nil
 	default:
 		return nil, fmt.Errorf("celengine: unsupported type %s", t.String())
 	}
@@ -234,12 +254,31 @@ const (
 	MacrosNone MacroSet = "none"
 )
 
-// Environment is an immutable consumer declaration of variables, pure
-// extensions, and macro set.
+// ObjectTypeDecl declares a closed, named CEL object type and its statically
+// visible fields. Only declared fields compile; undeclared fields are rejected
+// by the CEL type-checker.
+type ObjectTypeDecl struct {
+	Name   string
+	Fields map[string]Type
+}
+
+// ObjectValue is implemented by runtime values for declared CEL object types
+// (such as rulefacts.Object). Only present fields are returned by ObjectField;
+// absent fields return (nil, false) so CEL evaluates has() to false and direct
+// field reads to a missing_input error rather than a zero value.
+type ObjectValue interface {
+	ObjectTypeName() string
+	ObjectField(name string) (any, bool)
+	ObjectFields() map[string]any
+}
+
+// Environment is an immutable consumer declaration of variables, optional
+// declared object types, pure extensions, and macro set.
 type Environment struct {
 	Name       string
 	Version    int
 	Variables  []Variable
+	Types      []ObjectTypeDecl
 	Extensions []Extension
 	Macros     MacroSet
 }
@@ -469,6 +508,7 @@ type CompileError struct {
 	Message  string
 	Kind     string
 	Category string
+	Path     string
 }
 
 func (e *CompileError) Error() string {

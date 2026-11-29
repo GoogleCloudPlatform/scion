@@ -14,7 +14,11 @@
 
 package rulefacts
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
+)
 
 // Test-only accessors for closed-enum tables so external parity tests in
 // package rulefacts_test can verify 1:1 equality against the hub's own enum
@@ -41,3 +45,7 @@ func ExportValidTemplateLookupStatuses() []string { return sortedKeys(validTempl
 func ExportValidTextIntents() []string            { return sortedKeys(validTextIntents) }
 func ExportValidEventTypes() []string             { return sortedKeys(validEventTypes) }
 func ExportValidInteractionKinds() []string       { return sortedKeys(validInteractionKinds) }
+
+func ExportTypeSetForFields(scope Scope, fields []Field, roots []string) ([]celengine.ObjectTypeDecl, error) {
+	return typeSetForFields(scope, fields, roots)
+}
