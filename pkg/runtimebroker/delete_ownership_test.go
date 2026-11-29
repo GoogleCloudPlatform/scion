@@ -350,3 +350,72 @@ func TestDeleteAgent_ForeignOwnedHomeReturnsClearErrorAndLogsMismatch(t *testing
 		}
 	}
 }
+
+func TestDeleteAgent_RootRemoveAllOwnershipErrorSetsCauseAndLogsMismatch(t *testing.T) {
+	baseMgr := &filteringMockManager{}
+	srv, home := newScopeTestServer(t, baseMgr)
+	var logBuf bytes.Buffer
+	srv.agentLifecycleLog = slog.New(slog.NewJSONHandler(&logBuf, nil))
+
+	projDir := filepath.Join(home, config.DotScion, "projects", "proj-a")
+	agentHome := filepath.Join(projDir, config.DotScion, "agents", "test", "home")
+	bashrc := filepath.Join(agentHome, ".bashrc")
+
+	baseMgr.agents = []api.AgentInfo{
+		labelled("test", "cid-test", scopeProjA, filepath.Join(projDir, config.DotScion)),
+	}
+	errMgr := &deleteErrMockManager{
+		filteringMockManager: baseMgr,
+		deleteErr: fmt.Errorf("%w: failed to remove agent directory: %w",
+			agent.ErrAgentFilesDelete,
+			&agent.AgentFilesOwnershipError{
+				Path:       bashrc,
+				OwnerPath:  agentHome,
+				OwnerUID:   1000,
+				OwnerGID:   1000,
+				ProcessUID: 1002,
+				ProcessGID: 1002,
+				Err:        &fs.PathError{Op: "RemoveAll", Path: "test", Err: fs.ErrPermission},
+			},
+		),
+	}
+	srv.mu.Lock()
+	srv.manager = errMgr
+	srv.mu.Unlock()
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/test?projectId="+scopeProjA+"&deleteFiles=true", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body = %s", rec.Code, rec.Body.String())
+	}
+	var resp ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal error response: %v (body=%s)", err, rec.Body.String())
+	}
+	wantMsg := deleteOwnershipMismatchMessage("delete agent")
+	if resp.Error.Message != wantMsg {
+		t.Errorf("message = %q, want %q", resp.Error.Message, wantMsg)
+	}
+	if got := resp.Error.Details["cause"]; got != api.BrokerRuntimeCauseFileOwnershipMismatch {
+		t.Errorf("details.cause = %v, want %q", got, api.BrokerRuntimeCauseFileOwnershipMismatch)
+	}
+	for _, forbidden := range []string{home, ".bashrc", "projects"} {
+		if strings.Contains(rec.Body.String(), forbidden) {
+			t.Errorf("response leaked forbidden fragment %q: %s", forbidden, rec.Body.String())
+		}
+	}
+	logOut := logBuf.String()
+	for _, wantLog := range []string{
+		`"reason":"file_ownership_mismatch"`,
+		bashrc,
+		agentHome,
+		`"owner_uid":1000`,
+		`"broker_uid":1002`,
+	} {
+		if !strings.Contains(logOut, wantLog) {
+			t.Errorf("server log missing %q:\n%s", wantLog, logOut)
+		}
+	}
+}

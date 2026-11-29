@@ -237,6 +237,11 @@ const (
 	// BrokerRuntimeCauseUnauthorized: the runtime's own credentials were
 	// refused (expired or invalid).
 	BrokerRuntimeCauseUnauthorized = "runtime_unauthorized"
+
+	// BrokerRuntimeCauseFileOwnershipMismatch: agent or project file deletion
+	// failed with EACCES because files inside the agent directory are owned by
+	// a different host UID than the runtime broker process (ptone/scion#10032).
+	BrokerRuntimeCauseFileOwnershipMismatch = "file_ownership_mismatch"
 )
 
 // IsBrokerRuntimeCause reports whether code is one of the

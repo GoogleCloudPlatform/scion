@@ -22,6 +22,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -162,6 +164,17 @@ func detectDeleteOwnershipMismatch(err error, rootDir string) (*deleteOwnershipM
 	if errors.As(err, &oe) && oe.mismatch != nil {
 		return oe.mismatch, true
 	}
+	var aoe *agent.AgentFilesOwnershipError
+	if errors.As(err, &aoe) && aoe != nil {
+		return &deleteOwnershipMismatch{
+			Path:      aoe.Path,
+			OwnerPath: aoe.OwnerPath,
+			OwnerUID:  aoe.OwnerUID,
+			OwnerGID:  aoe.OwnerGID,
+			BrokerUID: aoe.ProcessUID,
+			BrokerGID: aoe.ProcessGID,
+		}, true
+	}
 	if !errors.Is(err, fs.ErrPermission) {
 		return nil, false
 	}
@@ -238,7 +251,9 @@ func (s *Server) writeDeleteOpError(w http.ResponseWriter, ctx context.Context, 
 		args = append(args, "error", err)
 		s.agentLifecycleLog.Error("runtime op failed", args...)
 		trace.SpanFromContext(ctx).SetStatus(codes.Error, err.Error())
-		RuntimeError(w, deleteOwnershipMismatchMessage(op))
+		writeError(w, http.StatusInternalServerError, ErrCodeRuntimeError, deleteOwnershipMismatchMessage(op), map[string]any{
+			"cause": api.BrokerRuntimeCauseFileOwnershipMismatch,
+		})
 		return
 	}
 	s.writeRuntimeOpError(w, ctx, op, err, extra...)
