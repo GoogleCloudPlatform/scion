@@ -18,6 +18,7 @@ package e2e
 
 import (
 	"context"
+	"math/rand/v2"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -284,4 +285,178 @@ func TestBrokerHarvest_EndToEnd(t *testing.T) {
 	usageCountAfter, err := entClient.UsageEvent.Query().Where(usageevent.AgentIDEQ(ag.ID)).Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 2, usageCountAfter, "replay must not create duplicate usage events")
+}
+
+// TestBrokerHarvest_LargeIncompressibleTailRespectsProxiedUploadCap proves that
+// the broker harvest engine caps segments at telemetrycontract.BrokerProxiedUploadMaxRawBytes
+// so a pending tail larger than the cap with incompressible bytes is cut into
+// multiple segments <= the cap and ships cleanly through the real Hub's
+// HMAC-signed proxied upload path without hitting the 2 MiB signed body limit.
+func TestBrokerHarvest_LargeIncompressibleTailRespectsProxiedUploadCap(t *testing.T) {
+	ctx := context.Background()
+
+	entClient := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(entClient)
+
+	cur := experiments.Default()
+	var active []experiments.Experiment
+	for _, e := range cur.All() {
+		if e.Name == experiments.TokenomicsTrajectoryCapture || e.Name == experiments.TokenomicsUsageLedger {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, cur.Retired())
+	require.NoError(t, err)
+
+	srv, err := hub.New(hub.ServerConfig{
+		HubID:               "hub-e2e-harvest-cap",
+		DevAuthToken:        "e2e-dev-token",
+		SharedSigningSecret: "test-e2e-broker-harvest-cap-secret-32b",
+		BrokerAuthConfig:    hub.DefaultBrokerAuthConfig(),
+		Experiments:         reg,
+	}, st)
+	require.NoError(t, err)
+
+	loc, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "local",
+		LocalPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	srv.SetStorage(loc)
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	brokerID := api.NewUUID()
+	brokerKey := []byte("test-broker-harvest-cap-hmac-key-012345")
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:   brokerID,
+		Name: "e2e-harvest-cap-broker",
+		Slug: "e2e-harvest-cap-broker",
+	}))
+	require.NoError(t, st.CreateBrokerSecret(ctx, &store.BrokerSecret{
+		BrokerID:  brokerID,
+		SecretKey: brokerKey,
+		Algorithm: store.BrokerSecretAlgorithmHMACSHA256,
+		CreatedAt: time.Now().UTC(),
+		Status:    store.BrokerSecretStatusActive,
+	}))
+
+	proj := &store.Project{
+		ID:   api.NewUUID(),
+		Name: "e2e-broker-harvest-cap-proj",
+		Slug: "e2e-broker-harvest-cap-proj",
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	runID := "run-" + api.NewUUID()
+	ag := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "e2e-harvest-cap-agent",
+		Name:            "e2e-harvest-cap-agent",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		RunID:           runID,
+		OwnerID:         hub.DevUserID,
+		CreatedBy:       hub.DevUserID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Harness:       "claude",
+			HarnessConfig: "claude-default",
+		},
+		Template: "developer",
+	}
+	require.NoError(t, st.CreateAgent(ctx, ag))
+
+	hubID := srv.HubID()
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		HubID:         hubID,
+		ProjectID:     proj.ID,
+		AgentID:       ag.ID,
+		AgentSlug:     ag.Slug,
+		Harness:       "claude",
+		HarnessConfig: "claude-default",
+		Template:      "developer",
+	})
+	require.NoError(t, err)
+
+	// Baseline an empty session file, then append an incompressible tail strictly
+	// larger than telemetrycontract.BrokerProxiedUploadMaxRawBytes without newlines
+	// so the first segment hits the exact cap (worst case for gzip expansion under
+	// the Hub's 2 MiB HMAC signed-request body limit).
+	homeDir := t.TempDir()
+	sessRel := ".claude/projects/demo/session-cap.jsonl"
+	sessPath := filepath.Join(homeDir, filepath.FromSlash(sessRel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(sessPath), 0o755))
+	require.NoError(t, os.WriteFile(sessPath, nil, 0o600))
+
+	inContainerShipper, err := shipper.New(shipper.Config{
+		HomeDir: homeDir,
+		RunID:   runID,
+		Harness: "claude",
+	})
+	require.NoError(t, err)
+	_, err = inContainerShipper.Baseline(ctx)
+	require.NoError(t, err)
+
+	const extraBytes = 256 * 1024
+	tailLen := int(telemetrycontract.BrokerProxiedUploadMaxRawBytes) + extraBytes
+	tail := make([]byte, tailLen)
+	rng := rand.NewChaCha8([32]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+	_, _ = rng.Read(tail)
+	// Avoid accidental '\n' bytes so the first chunk packs exactly BrokerProxiedUploadMaxRawBytes.
+	for i := range tail {
+		if tail[i] == '\n' {
+			tail[i] = 0x20
+		}
+	}
+	f, err := os.OpenFile(sessPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	require.NoError(t, err)
+	_, err = f.Write(tail)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	hc, err := hubclient.New(httpSrv.URL, hubclient.WithHMACAuth(brokerID, brokerKey))
+	require.NoError(t, err)
+	bhc, ok := hc.(hubclient.BrokerHarvestClient)
+	require.True(t, ok, "hubclient.Client must implement BrokerHarvestClient")
+
+	eng := harvest.New(harvest.Config{
+		Hub:   harvest.NewHubClientAdapter(bhc, brokerID),
+		HubID: hubID,
+	})
+	rep := eng.Harvest(ctx, harvest.Target{
+		AgentID:      ag.ID,
+		Slug:         ag.Slug,
+		ProjectID:    proj.ID,
+		RunID:        runID,
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, harvest.TriggerPreDelete)
+
+	require.Equal(t, telemetrycontract.TrajectoryHarvestOutcomeComplete, rep.Outcome, "report=%+v", rep)
+	require.Equal(t, telemetrycontract.TrajectoryHarvestTrajectoryShipped, rep.Trajectory)
+	require.Equal(t, 2, rep.SegmentsCommitted, "tail > cap must be split into 2 segments")
+	require.Equal(t, int64(tailLen), rep.BytesCommitted)
+
+	segs, err := entClient.TrajectorySegment.Query().All(ctx)
+	require.NoError(t, err)
+	require.Len(t, segs, 2)
+	sort.Slice(segs, func(i, j int) bool { return segs[i].ByteStart < segs[j].ByteStart })
+	for i, seg := range segs {
+		segRawLen := seg.ByteEnd - seg.ByteStart
+		require.LessOrEqual(t, segRawLen, telemetrycontract.BrokerProxiedUploadMaxRawBytes,
+			"segment %d raw length %d exceeds BrokerProxiedUploadMaxRawBytes (%d)",
+			i, segRawLen, telemetrycontract.BrokerProxiedUploadMaxRawBytes)
+		require.Equal(t, telemetrycontract.TrajectoryUploadSourceBrokerHarvest, seg.UploadSource)
+	}
+	require.Equal(t, telemetrycontract.BrokerProxiedUploadMaxRawBytes, segs[0].ByteEnd-segs[0].ByteStart)
+	require.Equal(t, int64(extraBytes), segs[1].ByteEnd-segs[1].ByteStart)
+
+	reassembled := reassembleGeneration(t, ctx, loc, segs, 0)
+	require.Equal(t, tail, reassembled, "reassembled bytes must match incompressible tail byte-for-byte")
 }

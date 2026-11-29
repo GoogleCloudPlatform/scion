@@ -397,7 +397,11 @@ func (e *Engine) harvestTrajectory(
 		RunID:       target.RunID,
 		Harness:     harness,
 		OriginHubID: hubID,
-		LockTimeout: lockTimeout,
+		// Cap every broker-harvested segment at BrokerProxiedUploadMaxRawBytes
+		// so even incompressible gzipped payloads stay within the Hub's 2 MiB
+		// HMAC signed-request body limit on Hub-proxied broker PUTs.
+		MaxSegmentBytes: telemetrycontract.BrokerProxiedUploadMaxRawBytes,
+		LockTimeout:     lockTimeout,
 		Uploader: &brokerUploader{
 			hub:     hubClient,
 			agentID: target.AgentID,
