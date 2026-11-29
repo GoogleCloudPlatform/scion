@@ -264,7 +264,7 @@ func (l *conversationLifecycle) Bulk(w http.ResponseWriter, r *http.Request) {
 	var groupActiveCount int
 
 	if wantDirect && wcs != nil {
-		dmCandidates, err := l.selectBulkDMCandidates(ctx, wcs, user, cls, token, peerKind, req.Action, includeArchived, cutoff)
+		dmCandidates, err := l.selectBulkDMCandidates(ctx, wcs, user, cls, token, peerKind, req.Action, includeArchived, cutoff, limit)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to list direct conversation candidates", nil)
 			return
@@ -349,6 +349,7 @@ func (l *conversationLifecycle) selectBulkDMCandidates(
 	action string,
 	includeArchived bool,
 	cutoff time.Time,
+	limit int,
 ) ([]bulkCandidate, error) {
 	dms, err := wcs.ListDMs(ctx, user.ID())
 	if err != nil {
@@ -376,12 +377,13 @@ func (l *conversationLifecycle) selectBulkDMCandidates(
 		return nil, err
 	}
 
-	var writeCheck *selfScopeCheck
-	if cls == inboxCredentialToken && token != nil {
-		writeCheck = l.s.newSelfScopeCheck(ctx, token, permInboxWrite)
+	// Apply cheap predicates first and sort oldest-first so scoped-UAT checks
+	// can memoize per peer and stop once limit+1 eligible candidates are found.
+	type dmConvPair struct {
+		dm   WebChatDM
+		conv *store.Conversation
 	}
-
-	out := make([]bulkCandidate, 0, len(filtered))
+	eligible := make([]dmConvPair, 0, len(filtered))
 	for _, dm := range filtered {
 		conv := convsByRef[dm.ConversationKey]
 		if conv == nil || conv.Kind != "direct" || conv.Surface != "native" || conv.DeletedAt != nil {
@@ -399,21 +401,56 @@ func (l *conversationLifecycle) selectBulkDMCandidates(
 		if conv.LastActivityAt.IsZero() || !conv.LastActivityAt.Before(cutoff) {
 			continue
 		}
+		eligible = append(eligible, dmConvPair{dm: dm, conv: conv})
+	}
+	if len(eligible) == 0 {
+		return nil, nil
+	}
+
+	sort.Slice(eligible, func(i, j int) bool {
+		if !eligible[i].conv.LastActivityAt.Equal(eligible[j].conv.LastActivityAt) {
+			return eligible[i].conv.LastActivityAt.Before(eligible[j].conv.LastActivityAt)
+		}
+		return eligible[i].conv.ID < eligible[j].conv.ID
+	})
+
+	var writeCheck *selfScopeCheck
+	var peerAllowed map[string]bool
+	if cls == inboxCredentialToken && token != nil {
+		writeCheck = l.s.newSelfScopeCheck(ctx, token, permInboxWrite)
+		peerAllowed = make(map[string]bool)
+	}
+
+	maxNeeded := limit + 1
+	out := make([]bulkCandidate, 0, min(len(eligible), maxNeeded))
+	for _, pair := range eligible {
 		if writeCheck != nil {
-			ok, err := l.s.tokenMayUseConversation(ctx, token, writeCheck, conv)
-			if err != nil || !ok {
+			cacheKey := "user"
+			if pair.dm.PeerKind != "user" {
+				cacheKey = pair.dm.PeerKind + ":" + pair.dm.PeerID
+			}
+			allowed, cached := peerAllowed[cacheKey]
+			if !cached {
+				ok, err := l.s.tokenMayUseConversation(ctx, token, writeCheck, pair.conv)
+				allowed = err == nil && ok
+				peerAllowed[cacheKey] = allowed
+			}
+			if !allowed {
 				continue
 			}
 		}
 		out = append(out, bulkCandidate{
-			conv:           conv,
+			conv:           pair.conv,
 			kind:           "direct",
-			key:            dm.ConversationKey,
-			peer:           &conversationPeer{Kind: dm.PeerKind, ID: dm.PeerID},
-			displayName:    conv.DisplayName,
-			lastActivityAt: conv.LastActivityAt,
-			archivedAt:     conv.ArchivedAt,
+			key:            pair.dm.ConversationKey,
+			peer:           &conversationPeer{Kind: pair.dm.PeerKind, ID: pair.dm.PeerID},
+			displayName:    pair.conv.DisplayName,
+			lastActivityAt: pair.conv.LastActivityAt,
+			archivedAt:     pair.conv.ArchivedAt,
 		})
+		if len(out) >= maxNeeded {
+			break
+		}
 	}
 	return out, nil
 }

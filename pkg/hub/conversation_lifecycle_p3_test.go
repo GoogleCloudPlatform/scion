@@ -768,8 +768,20 @@ func TestConversationLifecycle_Bulk_AuthzMatrix(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
-	// 4. Project-A-scoped UAT with inbox:write + agent:read sees only Project A's agent DM,
-	// and is refused 403 when requesting group bulk on otherProject.
+	// 4. Project-A-scoped UAT with inbox:write + agent:read sees only Project A's agent DMs,
+	// respects limit+truncated with memoized/early-stopped UAT evaluation, and is refused 403
+	// when requesting group bulk on otherProject.
+	agentA2 := &store.Agent{
+		ID:        api.NewUUID(),
+		Slug:      "proj-a-bot-2",
+		Name:      "Proj A Bot Two",
+		ProjectID: project.ID,
+		OwnerID:   alice.ID,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agentA2))
+	dmProjA2 := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", makeDMKey(agentA2.ID, alice.ID), "user", alice.ID, "agent", agentA2.ID)
+	setConversationLastActivity(t, ctx, db, dmProjA2.ID, old.Add(time.Hour))
+
 	projATok := mintHubConfigToken(t, srv, alice.ID, projectBoundary(project.ID), "inbox:write", "agent:read", "project:read")
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/conversations/bulk", bytes.NewReader(bodyBytes))
 	req.Header.Set("Authorization", "Bearer "+projATok)
@@ -779,8 +791,23 @@ func TestConversationLifecycle_Bulk_AuthzMatrix(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var scopedResp bulkLifecycleResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &scopedResp))
-	require.Len(t, scopedResp.Items, 1)
+	require.Len(t, scopedResp.Items, 2)
 	assert.Equal(t, dmProjA.ID, scopedResp.Items[0].ConversationID)
+	assert.Equal(t, dmProjA2.ID, scopedResp.Items[1].ConversationID)
+	assert.False(t, scopedResp.Truncated)
+
+	limitOneBody, _ := json.Marshal(map[string]any{"action": "archive", "inactiveDays": 30, "limit": 1})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/conversations/bulk", bytes.NewReader(limitOneBody))
+	req.Header.Set("Authorization", "Bearer "+projATok)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var scopedLimitResp bulkLifecycleResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &scopedLimitResp))
+	require.Len(t, scopedLimitResp.Items, 1)
+	assert.Equal(t, dmProjA.ID, scopedLimitResp.Items[0].ConversationID)
+	assert.True(t, scopedLimitResp.Truncated)
 
 	otherGroupBody, _ := json.Marshal(map[string]any{
 		"action":       "archive",

@@ -110,21 +110,19 @@ func runConversationArchive(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	timeout := 30 * time.Second
 	if bulkMode {
-		timeout = 5 * time.Minute
+		opts := convArchiveBulk
+		opts.yes = convArchiveYes
+		opts.project = projectPath
+		return executeConversationBulk(cmdContext(cmd), cmd, client, "archive", opts)
 	}
-	ctx, cancel := context.WithTimeout(cmdContext(cmd), timeout)
+
+	ctx, cancel := context.WithTimeout(cmdContext(cmd), 30*time.Second)
 	defer cancel()
 
 	projectID := ""
 	if hubCtx != nil {
 		projectID = hubCtx.ProjectID
-	}
-	if bulkMode {
-		opts := convArchiveBulk
-		opts.yes = convArchiveYes
-		return executeConversationBulk(ctx, cmd, client, "archive", opts)
 	}
 	return executeConversationArchive(ctx, cmd, client, projectID, args, true)
 }

@@ -25,13 +25,18 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/spf13/cobra"
 )
 
-const bulkLifecycleMaxInactiveDays = 36500
+const (
+	bulkLifecycleMaxInactiveDays = 36500
+	bulkPreviewTimeout           = 30 * time.Second
+	bulkExecutePageTimeout       = 5 * time.Minute
+)
 
 type conversationBulkFlags struct {
 	inactiveDays    int
@@ -48,7 +53,6 @@ func registerBulkFlags(cmd *cobra.Command, f *conversationBulkFlags, allowExclud
 	cmd.Flags().IntVar(&f.inactiveDays, "inactive-days", 0, "Select conversations inactive for at least N days (bulk mode, 1-36500)")
 	cmd.Flags().StringVar(&f.kind, "kind", "direct", "Conversation kind for bulk mode: direct, group, or all")
 	cmd.Flags().StringVar(&f.peerKind, "peer-kind", "agent", "Direct-message peer kind for bulk mode: agent, user, or any")
-	cmd.Flags().StringVar(&f.project, "project", "", "Project ID for group conversations in bulk mode (required when --kind is group or all)")
 	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "Preview matching conversations without making changes (bulk mode)")
 	cmd.Flags().IntVar(&f.limit, "limit", 100, "Maximum conversations per bulk request (default 100, max 500)")
 	if allowExcludeArchived {
@@ -57,7 +61,7 @@ func registerBulkFlags(cmd *cobra.Command, f *conversationBulkFlags, allowExclud
 }
 
 func hasBulkModeFlag(cmd *cobra.Command) bool {
-	for _, name := range []string{"inactive-days", "kind", "peer-kind", "project", "dry-run", "limit", "exclude-archived"} {
+	for _, name := range []string{"inactive-days", "kind", "peer-kind", "dry-run", "limit", "exclude-archived"} {
 		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
 			return true
 		}
@@ -131,7 +135,9 @@ func executeConversationBulk(
 		previewReq.IncludeArchived = &includeArchived
 	}
 
-	preview, err := client.Conversations().Bulk(ctx, previewReq)
+	previewCtx, previewCancel := context.WithTimeout(ctx, bulkPreviewTimeout)
+	preview, err := client.Conversations().Bulk(previewCtx, previewReq)
+	previewCancel()
 	if err != nil {
 		return formatBulkLifecycleError(action, projectID, err)
 	}
@@ -172,18 +178,25 @@ func executeConversationBulk(
 		}
 	}
 
-	// Print preview table before confirmation.
+	// Always print the preview table in non-JSON mode (even with --yes);
+	// in JSON mode, print the preview table to stderr only when prompting so
+	// --json stdout remains pure JSON.
+	if !isJSONOutput() {
+		printBulkPreviewTable(cmd.OutOrStdout(), preview.Items)
+		if preview.Truncated {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Showing first %d matching conversations (more exist beyond --limit).\n", len(preview.Items))
+		}
+	}
+
 	if !opts.yes {
 		if !conversationDeleteIsTerminal() {
 			return fmt.Errorf("confirmation required: pass --yes to bulk %s conversations non-interactively", action)
 		}
-		previewOut := cmd.OutOrStdout()
 		if isJSONOutput() {
-			previewOut = cmd.ErrOrStderr()
-		}
-		printBulkPreviewTable(previewOut, preview.Items)
-		if preview.Truncated {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Showing first %d matching conversations (more exist beyond --limit).\n", len(preview.Items))
+			printBulkPreviewTable(cmd.ErrOrStderr(), preview.Items)
+			if preview.Truncated {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Showing first %d matching conversations (more exist beyond --limit).\n", len(preview.Items))
+			}
 		}
 
 		if actionableCount == 0 && !preview.Truncated {
@@ -217,8 +230,10 @@ func executeConversationBulk(
 	}
 
 	// Execute loop: echo preview's inactiveBefore and page while truncated.
-	// Deduplicate by conversationId (keeping last status) so persistent skips
-	// or errors that reappear across pages are never double-counted.
+	// Apply the 5-minute timeout per execute request rather than across the
+	// entire multi-page loop. Deduplicate by conversationId (keeping last
+	// status) so persistent skips or errors that reappear across pages are
+	// never double-counted.
 	dryRunFalse := false
 	cutoff := preview.InactiveBefore
 	execReq := hubclient.BulkLifecycleRequest{
@@ -236,7 +251,9 @@ func executeConversationBulk(
 	itemsByID := make(map[string]hubclient.BulkLifecycleItem, len(preview.Items))
 	lastTruncated := false
 	for {
-		page, err := client.Conversations().Bulk(ctx, execReq)
+		pageCtx, pageCancel := context.WithTimeout(ctx, bulkExecutePageTimeout)
+		page, err := client.Conversations().Bulk(pageCtx, execReq)
+		pageCancel()
 		if err != nil {
 			return formatBulkLifecycleError(action, projectID, err)
 		}

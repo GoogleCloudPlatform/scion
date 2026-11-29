@@ -417,3 +417,153 @@ func TestConversationBulk_FlagValidationAndErrorDiscrimination(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cannot combine positional")
 }
+
+func TestConversationBulk_RootProjectFlagAndShorthand(t *testing.T) {
+	// Neither conversationDeleteCmd nor conversationArchiveCmd may define a
+	// local --project flag that shadows rootCmd's persistent --project / -g.
+	assert.Nil(t, conversationDeleteCmd.LocalFlags().Lookup("project"), "delete must inherit root --project/-g")
+	assert.Nil(t, conversationArchiveCmd.LocalFlags().Lookup("project"), "archive must inherit root --project/-g")
+
+	origProjectPath := projectPath
+	t.Cleanup(func() {
+		projectPath = origProjectPath
+		if f := rootCmd.PersistentFlags().Lookup("project"); f != nil {
+			_ = f.Value.Set(origProjectPath)
+			f.Changed = false
+		}
+	})
+
+	// 1. -g shorthand parses cleanly and does NOT put the command into bulk mode.
+	require.NoError(t, conversationDeleteCmd.ParseFlags([]string{"-g", "proj-shorthand"}))
+	assert.Equal(t, "proj-shorthand", projectPath)
+	assert.False(t, hasBulkModeFlag(conversationDeleteCmd), "-g alone must not trigger bulk mode")
+
+	// 2. <ref> --project X parses cleanly and does NOT trigger bulk mode.
+	require.NoError(t, conversationArchiveCmd.ParseFlags([]string{"--project", "proj-ref"}))
+	assert.Equal(t, "proj-ref", projectPath)
+	assert.False(t, hasBulkModeFlag(conversationArchiveCmd), "--project alone must not trigger bulk mode")
+
+	// 3. Bulk --kind group with root --project / -g passes projectId to the Hub.
+	cutoff := time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)
+	var gotProjectID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req hubclient.BulkLifecycleRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		gotProjectID = req.ProjectID
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(hubclient.BulkLifecycleResponse{
+			DryRun:         true,
+			Action:         req.Action,
+			InactiveBefore: cutoff,
+			Items:          []hubclient.BulkLifecycleItem{},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	cmd := &cobra.Command{}
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+
+	err = executeConversationBulk(context.Background(), cmd, client, "archive", conversationBulkFlags{
+		inactiveDays: 30,
+		kind:         "group",
+		project:      projectPath,
+		dryRun:       true,
+		limit:        100,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "proj-ref", gotProjectID)
+}
+
+func TestConversationBulk_YesStillPrintsPreviewTable(t *testing.T) {
+	cutoff := time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req hubclient.BulkLifecycleRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		w.Header().Set("Content-Type", "application/json")
+		if req.DryRun == nil || *req.DryRun {
+			_ = json.NewEncoder(w).Encode(hubclient.BulkLifecycleResponse{
+				DryRun:         true,
+				Action:         req.Action,
+				InactiveBefore: cutoff,
+				Items: []hubclient.BulkLifecycleItem{
+					{
+						ConversationID: "c1",
+						Kind:           "direct",
+						Key:            "dm:agent:a1:user:u1",
+						Peer:           &hubclient.ConversationPeer{Kind: "agent", ID: "a1", Name: "preview-bot"},
+						LastActivityAt: cutoff.Add(-24 * time.Hour),
+						Status:         "would_archive",
+					},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(hubclient.BulkLifecycleResponse{
+			DryRun:         false,
+			Action:         req.Action,
+			InactiveBefore: cutoff,
+			Items: []hubclient.BulkLifecycleItem{
+				{
+					ConversationID: "c1",
+					Kind:           "direct",
+					Key:            "dm:agent:a1:user:u1",
+					Peer:           &hubclient.ConversationPeer{Kind: "agent", ID: "a1", Name: "preview-bot"},
+					LastActivityAt: cutoff.Add(-24 * time.Hour),
+					Status:         "archived",
+				},
+			},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	origFmt := outputFormat
+	t.Cleanup(func() { outputFormat = origFmt })
+
+	// 1. Text mode with --yes prints preview table AND summary without prompting.
+	outputFormat = ""
+	cmd := &cobra.Command{}
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+
+	err = executeConversationBulk(context.Background(), cmd, client, "archive", conversationBulkFlags{
+		inactiveDays: 30,
+		kind:         "direct",
+		peerKind:     "agent",
+		yes:          true,
+		limit:        100,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "KIND")
+	assert.Contains(t, out.String(), "STATUS")
+	assert.Contains(t, out.String(), "preview-bot")
+	assert.Contains(t, out.String(), "would_archive")
+	assert.Contains(t, out.String(), "Archived: 1")
+	assert.NotContains(t, errOut.String(), "[y/N]")
+
+	// 2. JSON mode with --yes keeps stdout pure JSON.
+	outputFormat = "json"
+	out.Reset()
+	errOut.Reset()
+	err = executeConversationBulk(context.Background(), cmd, client, "archive", conversationBulkFlags{
+		inactiveDays: 30,
+		kind:         "direct",
+		peerKind:     "agent",
+		yes:          true,
+		limit:        100,
+	})
+	require.NoError(t, err)
+	var decoded hubclient.BulkLifecycleResponse
+	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+	assert.False(t, decoded.DryRun)
+	require.Len(t, decoded.Items, 1)
+	assert.Equal(t, "archived", decoded.Items[0].Status)
+}
