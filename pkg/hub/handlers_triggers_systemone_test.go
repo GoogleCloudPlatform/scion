@@ -34,8 +34,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/egress"
 	systemoneruntime "github.com/GoogleCloudPlatform/scion/pkg/systemone/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
 
 func enableSystemOneExperimentForTriggerTest(t *testing.T, srv *Server, enabled bool) {
@@ -518,4 +520,231 @@ func TestTriggerDispatcher_M1RecordedAuthorityPreEgressProductionWiring(t *testi
 	assert.Equal(t, store.TriggerFireStatusRefused, fireDeleted.Status)
 	assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, fireDeleted.Error)
 	assert.Equal(t, "0/0", fireDeleted.MatchedThrough)
+}
+
+// TestTriggerDialects_AdmittedMatchesSystemOneAuthoring verifies the DIAL
+// contract (ptone/scion#9930): GET /triggers/dialects reports
+// system_one.admitted == true iff a System One element compiles and succeeds
+// authoring under the exact same experiment and D1 allowlist configuration.
+func TestTriggerDialects_AdmittedMatchesSystemOneAuthoring(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+
+	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "dial-parity-ep"})
+	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
+	var ep WebhookEndpointCreatedResponse
+	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+
+	now := time.Now().UTC()
+	require.NoError(t, f.store.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
+		ID: tid("dial-inst-en"), Name: "dial-enabled", Adapter: "typesafe", Model: "jev-v1",
+		Endpoint: "https://judge.example.com", Auth: store.SystemOneInstanceAuth{Kind: "api_key"},
+		Enabled: true, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, f.store.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
+		ID: tid("dial-inst-dis"), Name: "dial-disabled", Adapter: "typesafe", Model: "jev-v1",
+		Endpoint: "https://judge.example.com", Auth: store.SystemOneInstanceAuth{Kind: "api_key"},
+		Enabled: false, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}))
+
+	getSystemOneCap := func() TriggerDialectCapability {
+		t.Helper()
+		rec := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		caps := assertClosedTriggerDialectShape(t, rec.Body.Bytes())
+		for _, c := range caps {
+			if c.Dialect == systemone.DialectName {
+				return c
+			}
+		}
+		t.Fatalf("system_one missing from /triggers/dialects response: %+v", caps)
+		return TriggerDialectCapability{}
+	}
+
+	tryAuthor := func(name, instName string) *httptest.ResponseRecorder {
+		soExpr := `{"inputs":["event.subject"],"spec":{"version":1,"binding":{"instance":"` + instName + `"},"questions":[{"id":"q1","type":"binary","instructions":"Urgent?"}],"output":{"question":"q1"}}}`
+		return f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+			Name:   name,
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Rules: []TriggerMatchRuleSpec{{Dialect: "system_one", Expr: soExpr}}},
+			Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+		})
+	}
+
+	// 1. Experiment OFF (even with enabled allowlisted instance) -> admitted=false (experiment_off) & authoring 400.
+	_, _, err := f.store.SetProjectSystemOneInstances(ctx, f.projectID, []string{"dial-enabled"})
+	require.NoError(t, err)
+	enableSystemOneExperimentForTriggerTest(t, f.srv, false)
+	capOff := getSystemOneCap()
+	assert.False(t, capOff.Admitted)
+	assert.Equal(t, TriggerDialectReasonExperimentOff, capOff.Reason)
+	assert.Equal(t, http.StatusBadRequest, tryAuthor("dial-off", "dial-enabled").Code)
+
+	// 2. Experiment ON + empty allowlist -> admitted=false (no_usable_instance) & authoring 400.
+	enableSystemOneExperimentForTriggerTest(t, f.srv, true)
+	_, _, err = f.store.SetProjectSystemOneInstances(ctx, f.projectID, nil)
+	require.NoError(t, err)
+	capEmpty := getSystemOneCap()
+	assert.False(t, capEmpty.Admitted)
+	assert.Equal(t, TriggerDialectReasonNoUsableInstance, capEmpty.Reason)
+	assert.Equal(t, http.StatusBadRequest, tryAuthor("dial-empty", "dial-enabled").Code)
+
+	// 3. Experiment ON + only disabled instance allowlisted -> admitted=false (no_usable_instance) & authoring 400.
+	_, _, err = f.store.SetProjectSystemOneInstances(ctx, f.projectID, []string{"dial-disabled"})
+	require.NoError(t, err)
+	capDis := getSystemOneCap()
+	assert.False(t, capDis.Admitted)
+	assert.Equal(t, TriggerDialectReasonNoUsableInstance, capDis.Reason)
+	assert.Equal(t, http.StatusBadRequest, tryAuthor("dial-dis", "dial-disabled").Code)
+
+	// 4. Experiment ON + enabled instance allowlisted -> admitted=true (no reason) & authoring 201.
+	_, _, err = f.store.SetProjectSystemOneInstances(ctx, f.projectID, []string{"dial-enabled"})
+	require.NoError(t, err)
+	capOK := getSystemOneCap()
+	assert.True(t, capOK.Admitted)
+	assert.Empty(t, capOK.Reason)
+	recOK := tryAuthor("dial-ok", "dial-enabled")
+	assert.Equal(t, http.StatusCreated, recOK.Code, recOK.Body.String())
+}
+
+// TestTriggerAuthoring_9916AndT2D1D2Composition verifies that T2's real
+// system_one authoring (D1 allowlist, D2 agent exclusion) composes cleanly with
+// #9916's unchanged-element skip, byte-identical agent prefix, and §11.6
+// re-attribution authority rules without double or contradictory errors.
+func TestTriggerAuthoring_9916AndT2D1D2Composition(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+	enableSystemOneExperimentForTriggerTest(t, f.srv, true)
+
+	now := time.Now().UTC()
+	require.NoError(t, f.store.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
+		ID: tid("comp-inst"), Name: "comp-judge", Adapter: "typesafe", Model: "jev-v1",
+		Endpoint: "https://judge.example.com", Auth: store.SystemOneInstanceAuth{Kind: "api_key"},
+		Enabled: true, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}))
+	_, _, err := f.store.SetProjectSystemOneInstances(ctx, f.projectID, []string{"comp-judge"})
+	require.NoError(t, err)
+
+	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "comp-ep"})
+	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
+	var ep WebhookEndpointCreatedResponse
+	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+
+	const (
+		celA    = `event.type == "webhook.received"`
+		celB    = `event.subject != ""`
+		soExpr1 = `{"inputs":["event.subject"],"spec":{"version":1,"binding":{"instance":"comp-judge"},"questions":[{"id":"q1","type":"binary","instructions":"Urgent?"}],"output":{"question":"q1"}}}`
+		soExpr2 = `{"inputs":["event.subject"],"spec":{"version":1,"binding":{"instance":"comp-judge"},"questions":[{"id":"q1","type":"binary","instructions":"Critical?"}],"output":{"question":"q1"}}}`
+	)
+
+	// Author a real mixed [celA, soExpr1, celB] trigger as owner.
+	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "comp-mixed",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Match: &TriggerMatchSpec{Rules: []TriggerMatchRuleSpec{
+			{Dialect: "cel", Expr: celA},
+			{Dialect: "system_one", Expr: soExpr1},
+			{Dialect: "cel", Expr: celB},
+		}},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var created TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+
+	// 1. Agent D2 + #9916 prefix check composition (no double/contradictory errors):
+	stored := []triggerrule.Rule{
+		{Dialect: "cel", Expr: celA},
+		{Dialect: "system_one", Expr: soExpr1},
+		{Dialect: "cel", Expr: celB},
+	}
+	agentCtx := contextWithIdentity(ctx, f.agentAAuth)
+
+	// 1a. Agent changes CEL before system_one -> single agent_system_one_prefix_changed error.
+	recPrefix := httptest.NewRecorder()
+	_, _, okPrefix := f.srv.writeAndValidateTriggerMatch(recPrefix, agentCtx, f.projectID, &TriggerMatchSpec{
+		Types: []string{"webhook.received"},
+		Rules: []TriggerMatchRuleSpec{
+			{Dialect: "cel", Expr: "true"},
+			{Dialect: "system_one", Expr: soExpr1},
+			{Dialect: "cel", Expr: celB},
+		},
+	}, triggerMatchValidationOpts{allowStoredAdmissionSkip: true, storedRules: stored})
+	assert.False(t, okPrefix)
+	require.Equal(t, http.StatusBadRequest, recPrefix.Code)
+	ebPrefix := decodeTriggerRuleError(t, recPrefix)
+	assert.Equal(t, triggerCategoryAgentSystemOnePrefixChanged, ebPrefix.Details["category"])
+	assert.Equal(t, triggerReasonAgentNotAllowed, ebPrefix.Details["reason"])
+	assert.Len(t, ebPrefix.Details["elements"], 1, "must not emit duplicate errors on prefix mutation")
+
+	// 1b. Agent edits system_one element -> single agent_not_allowed error (not double-reported by prefix guard).
+	recEditS1 := httptest.NewRecorder()
+	_, _, okEditS1 := f.srv.writeAndValidateTriggerMatch(recEditS1, agentCtx, f.projectID, &TriggerMatchSpec{
+		Types: []string{"webhook.received"},
+		Rules: []TriggerMatchRuleSpec{
+			{Dialect: "cel", Expr: celA},
+			{Dialect: "system_one", Expr: soExpr2},
+			{Dialect: "cel", Expr: celB},
+		},
+	}, triggerMatchValidationOpts{allowStoredAdmissionSkip: true, storedRules: stored})
+	assert.False(t, okEditS1)
+	require.Equal(t, http.StatusBadRequest, recEditS1.Code)
+	ebEditS1 := decodeTriggerRuleError(t, recEditS1)
+	assert.Equal(t, triggerReasonAgentNotAllowed, ebEditS1.Details["category"])
+	assert.Equal(t, triggerReasonAgentNotAllowed, ebEditS1.Details["reason"])
+	assert.Len(t, ebEditS1.Details["elements"], 1, "must not emit duplicate errors when agent edits system_one")
+
+	// 1c. Agent re-attribution of a System One trigger is refused at authoring (agent_not_allowed).
+	recReattrAgent := httptest.NewRecorder()
+	assert.False(t, f.srv.authorizeTriggerSystemOneReattribution(recReattrAgent, agentCtx, f.projectID, stored))
+	require.Equal(t, http.StatusBadRequest, recReattrAgent.Code)
+	ebReattrAgent := decodeTriggerRuleError(t, recReattrAgent)
+	assert.Equal(t, triggerReasonAgentNotAllowed, ebReattrAgent.Details["reason"])
+
+	// 2. Re-attribution to a ceiling lacking trigger.create (trigger:update-only UAT) -> 400 system_one_authority.
+	_, uatUpdTok, err := f.srv.uatService.CreateTokenWithParams(rs4MintContext(f.owner.ID), CreateTokenParams{
+		UserID:   f.owner.ID,
+		Name:     "comp-update-only-uat",
+		Boundary: TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.projectID},
+		Scopes:   []string{"trigger:update", "trigger:read", "webhook_endpoint:read", "agent:message"},
+	})
+	require.NoError(t, err)
+	uatUpdateOnly := NewScopedUserIdentityWithBoundary(
+		f.ownerAuth,
+		TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.projectID},
+		uatUpdTok.Scopes,
+		uatUpdTok.ID,
+		uatUpdTok.NormalizedCeiling(),
+	)
+	newRulesAfterS1 := []TriggerMatchRuleSpec{
+		{Dialect: "cel", Expr: celA},
+		{Dialect: "system_one", Expr: soExpr1},
+		{Dialect: "cel", Expr: "true"},
+	}
+	patchUATRec := f.doTrigger(t, uatUpdateOnly, created.ID, http.MethodPatch, UpdateTriggerRequest{
+		Match: &TriggerMatchPatchSpec{Rules: &newRulesAfterS1},
+	})
+	require.Equal(t, http.StatusBadRequest, patchUATRec.Code, patchUATRec.Body.String())
+	ebUAT := decodeTriggerRuleError(t, patchUATRec)
+	assert.Equal(t, ErrCodeInvalidRule, ebUAT.Code)
+	assert.Equal(t, triggerCategorySystemOneAuthority, ebUAT.Details["category"])
+
+	// 3. D1 + #9916: removing instance from project allowlist still permits PATCH that keeps
+	//    the stored system_one element byte-identical, while editing system_one is refused (binding).
+	_, _, err = f.store.SetProjectSystemOneInstances(ctx, f.projectID, nil)
+	require.NoError(t, err)
+	keepS1Rec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodPatch, UpdateTriggerRequest{
+		Match: &TriggerMatchPatchSpec{Rules: &newRulesAfterS1},
+	})
+	assert.Equal(t, http.StatusOK, keepS1Rec.Code, keepS1Rec.Body.String())
+
+	editS1AfterD1 := []TriggerMatchRuleSpec{
+		{Dialect: "cel", Expr: celA},
+		{Dialect: "system_one", Expr: soExpr2},
+	}
+	editS1D1Rec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodPatch, UpdateTriggerRequest{
+		Match: &TriggerMatchPatchSpec{Rules: &editS1AfterD1},
+	})
+	require.Equal(t, http.StatusBadRequest, editS1D1Rec.Code, editS1D1Rec.Body.String())
+	assert.Equal(t, "binding", decodeTriggerRuleError(t, editS1D1Rec).Details["category"])
 }

@@ -776,16 +776,8 @@ func (s *Server) writeAndValidateTriggerMatch(
 					}})
 					return nil, nil, false
 				}
-				if scalarDialect == systemone.DialectName && isAgentCaller {
-					writeTriggerMatchElementErrors(w, []triggerElementFailure{{
-						entry: map[string]any{
-							"element": 1,
-							"dialect": scalarDialect,
-							"reason":  trigger.AuditReasonAgentNotAllowed,
-						},
-						summary:  fmt.Sprintf("agent principals may not author %q match rules [element 1]", scalarDialect),
-						consumer: triggerrule.ConsumerName,
-					}})
+				if scalarDialect == systemone.DialectName && isAgent {
+					writeTriggerMatchElementErrors(w, []triggerElementFailure{makeAgentSystemOneNotAllowedFailure(1)})
 					return nil, nil, false
 				}
 				if err := s.compileTriggerMatchRule(compileCtx, scalarDialect, ""); err != nil {

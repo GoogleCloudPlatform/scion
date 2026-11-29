@@ -84,7 +84,7 @@ func runPatchSkipsAdmissionForUnchangedElements(t *testing.T, f *triggersTestFix
 		s1Expr2  = `Does this PR touch billing?`
 	)
 
-	// 1. POST create with system_one is still refused (400 dialect_not_allowed).
+	// 1. POST create with system_one is still refused (400 unknown_dialect while hub.system_one is OFF).
 	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "j16c-create-s1",
 		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
@@ -98,8 +98,8 @@ func runPatchSkipsAdmissionForUnchangedElements(t *testing.T, f *triggersTestFix
 	createErr := decodeTriggerRuleError(t, createRec)
 	assert.Equal(t, ErrCodeInvalidRule, createErr.Code)
 	assert.Equal(t, "system_one", createErr.Details["dialect"])
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, createErr.Details["reason"])
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, createErr.Details["category"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, createErr.Details["reason"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, createErr.Details["category"])
 	assert.Equal(t, float64(2), createErr.Details["element"])
 
 	// Seed a trigger with [cel_A, system_one] directly in the store.
@@ -196,7 +196,7 @@ func runPatchSkipsAdmissionForUnchangedElements(t *testing.T, f *triggersTestFix
 		Match: &TriggerMatchPatchSpec{Rules: &insertBefore},
 	}).Code)
 
-	// 8. Duplicating a stored system_one element -> 400 dialect_not_allowed (bounded multiset).
+	// 8. Duplicating a stored system_one element -> 400 unknown_dialect (bounded multiset).
 	dupS1 := []TriggerMatchRuleSpec{
 		{Dialect: "cel", Expr: celExprC},
 		{Dialect: "system_one", Expr: s1Expr},
@@ -209,10 +209,10 @@ func runPatchSkipsAdmissionForUnchangedElements(t *testing.T, f *triggersTestFix
 	dupErr := decodeTriggerRuleError(t, dupRec)
 	assert.Equal(t, ErrCodeInvalidRule, dupErr.Code)
 	assert.Equal(t, float64(3), dupErr.Details["element"])
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, dupErr.Details["reason"])
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, dupErr.Details["category"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, dupErr.Details["reason"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, dupErr.Details["category"])
 
-	// 9. Adding a new system_one element -> 400 dialect_not_allowed.
+	// 9. Adding a new system_one element -> 400 unknown_dialect.
 	addS1 := []TriggerMatchRuleSpec{
 		{Dialect: "cel", Expr: celExprC},
 		{Dialect: "system_one", Expr: s1Expr},
@@ -222,9 +222,9 @@ func runPatchSkipsAdmissionForUnchangedElements(t *testing.T, f *triggersTestFix
 		Match: &TriggerMatchPatchSpec{Rules: &addS1},
 	})
 	require.Equal(t, http.StatusBadRequest, addRec.Code, addRec.Body.String())
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, decodeTriggerRuleError(t, addRec).Details["reason"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, decodeTriggerRuleError(t, addRec).Details["reason"])
 
-	// 10. Editing system_one element's expr -> 400 dialect_not_allowed; stored trigger unchanged.
+	// 10. Editing system_one element's expr -> 400 unknown_dialect; stored trigger unchanged.
 	editS1 := []TriggerMatchRuleSpec{
 		{Dialect: "cel", Expr: celExprC},
 		{Dialect: "system_one", Expr: s1Expr2},
@@ -236,7 +236,7 @@ func runPatchSkipsAdmissionForUnchangedElements(t *testing.T, f *triggersTestFix
 	require.Equal(t, http.StatusBadRequest, editS1Rec.Code, editS1Rec.Body.String())
 	editS1Err := decodeTriggerRuleError(t, editS1Rec)
 	assert.Equal(t, float64(2), editS1Err.Details["element"])
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, editS1Err.Details["reason"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, editS1Err.Details["reason"])
 
 	// 11. Removing a non-admitted system_one element -> 200.
 	removeS1 := []TriggerMatchRuleSpec{
@@ -290,7 +290,7 @@ func runPatchSkipsAdmissionForUnchangedElements(t *testing.T, f *triggersTestFix
 	assert.Equal(t, float64(2), bigErr.Details["element"])
 
 	// 13. Resume keeps full re-admission and returns precise body shape
-	// invalid_rule {element: i, category: dialect_not_allowed, dialect, reason}.
+	// invalid_rule {element: i, category: unknown_dialect, dialect, reason} while hub.system_one is OFF.
 	pausedS1 := seedStoredTriggerWithRules(t, f, ep.ID, "j16c-paused-s1", store.TriggerStatusPaused, []store.TriggerMatchRule{
 		{Dialect: "cel", Expr: celExprA},
 		{Dialect: "system_one", Expr: s1Expr},
@@ -301,17 +301,17 @@ func runPatchSkipsAdmissionForUnchangedElements(t *testing.T, f *triggersTestFix
 	assert.Equal(t, ErrCodeInvalidRule, resumeErr.Code)
 	assert.Equal(t, "match", resumeErr.Details["field"])
 	assert.Equal(t, float64(2), resumeErr.Details["element"])
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, resumeErr.Details["category"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, resumeErr.Details["category"])
 	assert.Equal(t, "system_one", resumeErr.Details["dialect"])
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, resumeErr.Details["reason"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, resumeErr.Details["reason"])
 	rawElems, ok := resumeErr.Details["elements"].([]any)
 	require.True(t, ok)
 	require.Len(t, rawElems, 1)
 	elem0 := rawElems[0].(map[string]any)
 	assert.Equal(t, float64(2), elem0["element"])
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, elem0["category"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, elem0["category"])
 	assert.Equal(t, "system_one", elem0["dialect"])
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, elem0["reason"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, elem0["reason"])
 
 	stillPaused, err := f.store.GetTrigger(ctx, pausedS1.ID)
 	require.NoError(t, err)
@@ -571,7 +571,7 @@ func TestTriggersAuthoring_AgentD2SystemOnePositionInvariance(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			_, _, ok := f.srv.writeAndValidateTriggerMatch(rec, agentCtx, &TriggerMatchSpec{
+			_, _, ok := f.srv.writeAndValidateTriggerMatch(rec, agentCtx, f.projectID, &TriggerMatchSpec{
 				Types: []string{"webhook.received"},
 				Rules: tc.submitted,
 			}, triggerMatchValidationOpts{

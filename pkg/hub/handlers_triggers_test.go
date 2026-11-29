@@ -3994,15 +3994,31 @@ func TestTriggerDialects_ReasonsAndClosedShape(t *testing.T) {
 	f := setupTriggersTestFixture(t)
 	ctx := context.Background()
 
-	// 1. Default hub configuration: cel is granted/admitted; system_one is registered
-	//    on s.rules but not granted to consumer "trigger" -> not_granted.
+	// 1. Default hub configuration: cel is granted/admitted; system_one is granted
+	//    to consumer "trigger" (T2) with hub.system_one OFF by default -> experiment_off.
 	rec := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	caps := assertClosedTriggerDialectShape(t, rec.Body.Bytes())
 	assert.Equal(t, []TriggerDialectCapability{
 		{Dialect: ruleengine.DialectCEL, Admitted: true},
-		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonNotGranted},
+		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonExperimentOff},
 	}, caps)
+
+	// 1b. Ungranted dialect on consumer "trigger" -> not_granted.
+	origRules := f.srv.rules
+	ungrantedEng, _, engErr := newRuleEngine()
+	require.NoError(t, engErr)
+	require.NoError(t, ungrantedEng.RegisterDialect(systemone.NewDialect(systemone.DialectConfig{})))
+	require.NoError(t, ungrantedEng.AllowConsumerDialects(triggerrule.ConsumerName, ruleengine.Grant(ruleengine.DialectCEL)))
+	f.srv.rules = ungrantedEng
+	recNotGranted := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
+	f.srv.rules = origRules
+	require.Equal(t, http.StatusOK, recNotGranted.Code, recNotGranted.Body.String())
+	capsNotGranted := assertClosedTriggerDialectShape(t, recNotGranted.Body.Bytes())
+	assert.Equal(t, []TriggerDialectCapability{
+		{Dialect: ruleengine.DialectCEL, Admitted: true},
+		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonNotGranted},
+	}, capsNotGranted)
 
 	// Seed an enabled and a disabled System One instance in the store.
 	require.NoError(t, f.store.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
