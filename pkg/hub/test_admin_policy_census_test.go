@@ -184,6 +184,32 @@ func TestTestAdminPolicy_GrantableAtProjectScopeCensus(t *testing.T) {
 	}
 	assert.True(t, testAdminGrantRefuses("secret.use", store.RoleScopeProject), "secret.use stays refused at project scope")
 	assert.False(t, testAdminGrantRefuses("agent.read", store.RoleScopeSystem), "an allow-classified permission is grantable")
+
+	// testAdminGroupGrantableAtProjectScope is pinned as a strict subset of
+	// testAdminGrantableAtProjectScope held by built-in project-member, so
+	// project-member group delegation stays working while project-admin /
+	// project-owner group delegation stays refused (Review N5).
+	memberRole := map[string]bool{}
+	for _, id := range projectMemberCuratedPermissionIDs() {
+		memberRole[id] = true
+	}
+	require.NotEmpty(t, testAdminGroupGrantableAtProjectScope)
+	for id, ok := range testAdminGroupGrantableAtProjectScope {
+		assert.True(t, ok, id)
+		assert.True(t, testAdminGrantableAtProjectScope[id], "%s must be in testAdminGrantableAtProjectScope", id)
+		assert.Equal(t, testAdminPolicyDeny, testAdminPermissionPolicy[id], "%s must be deny-classified", id)
+		assert.True(t, memberRole[id], "%s must be held by built-in project-member", id)
+		assert.False(t, testAdminGroupGrantRefuses(id, store.RoleScopeProject), "%s group-grantable at project scope", id)
+		assert.True(t, testAdminGroupGrantRefuses(id, store.RoleScopeSystem), "%s group-refused at system scope", id)
+		assert.True(t, testAdminGroupGrantRefuses(id, "hub"), "%s group-refused at hub scope", id)
+		assert.True(t, testAdminGroupGrantRefuses(id, ""), "%s group-refused without a binding scope", id)
+	}
+	for id := range testAdminPermissionPolicy {
+		if testAdminPermissionDenied(id) && !testAdminGroupGrantableAtProjectScope[id] {
+			assert.True(t, testAdminGroupGrantRefuses(id, store.RoleScopeProject), "%s stays group-refused at project scope", id)
+		}
+	}
+	assert.False(t, testAdminGroupGrantRefuses("agent.read", store.RoleScopeSystem), "an allow-classified permission is group-grantable")
 }
 
 // requireAdminAt sites: every handler call passes a literal site name, the

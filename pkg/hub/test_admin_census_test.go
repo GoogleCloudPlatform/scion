@@ -179,7 +179,7 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"authz_boundary.go:projectScopedGrants:GetEffectiveGroups":              "authz: group closure fed to the clamped binding read with the user principal",
 	"authz_boundary.go:projectScopedGrants:GetEffectiveGroupsForAgent":      "authz: agent group closure fed to the clamped binding read",
 	"authz_candelegate.go:canDelegateGroupMembership:GetParentGroups":       "delegation: the target group's closure, whose bindings the actor must already hold",
-	"authz_candelegate.go:grantPermissionSet:GetParentGroups":               "delegation: the group closure whose role permissions a test admin's grant would confer (test-admin policy check; counts every binding, so it only refuses more)",
+	"authz_candelegate.go:testAdminDeniedGroupPermissions:GetParentGroups":  "delegation: the group closure whose role permissions a test admin's grant would confer (test-admin policy check; counts every binding, so it only refuses more)",
 	"authz.go:buildMembershipPathChains:GetGroupMembership":                 "display: decision explain membership paths",
 	"authz.go:buildMembershipPathChains:GetParentGroups":                    "display: decision explain membership paths",
 	"authz.go:buildMembershipPathChains:GetUserGroups":                      "display: decision explain membership paths",
@@ -606,11 +606,11 @@ func isAdminRoleLiteral(e ast.Expr) bool {
 // keyed "function". Every other authorization-service function that reads
 // role bindings must itself apply the activation filter.
 var testAdminActivationCensus = map[string]string{
-	"Bindings":                   "loader: decide's kernel evaluates activation per candidate (evaluateActivation)",
-	"projectMembershipInputs":    "loader: ProjectMembershipEvidence filters with bindingActivationOK",
-	"projectScopedGrants":        "loader: unionScopedRoleBindingPermissions filters with bindingActivationOK",
-	"canDelegateGroupMembership": "delegation: the group's bindings are what the actor must already hold; an inactive one only makes the check stricter",
-	"grantPermissionSet":         "delegation: permissions a test admin's group grant would confer; inactive bindings are counted on purpose (one becoming active later must not slip past the test-admin policy check), so it only refuses more",
+	"Bindings":                        "loader: decide's kernel evaluates activation per candidate (evaluateActivation)",
+	"projectMembershipInputs":         "loader: ProjectMembershipEvidence filters with bindingActivationOK",
+	"projectScopedGrants":             "loader: unionScopedRoleBindingPermissions filters with bindingActivationOK",
+	"canDelegateGroupMembership":      "delegation: the group's bindings are what the actor must already hold; an inactive one only makes the check stricter",
+	"testAdminDeniedGroupPermissions": "delegation: permissions a test admin's group grant would confer; inactive bindings are counted on purpose (one becoming active later must not slip past the test-admin policy check), so it only refuses more",
 }
 
 // TestTestAdminDecidePathsApplyActivation (DEC-4 C-b): every binding read

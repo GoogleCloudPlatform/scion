@@ -197,13 +197,18 @@ const (
 
 // refuseTestAdminDeniedGrant denies a grant by an admin-kind test identity
 // whose permission set holds a permission the test-admin policy does not
-// allow (testAdminPermissionDenied), except the agent delegation grant
-// management permissions in a project-scope grant
-// (testAdminGrantableAtProjectScope, testAdminGrantRefuses). The
-// permission set is the bound role's permissions for a role binding, the
-// defined permissions for a custom role, and every role permission held
-// by the group closure for a group membership (a group membership grant
-// carries no scope, so the project-scope exemption never applies to it).
+// allow (testAdminPermissionDenied), except:
+//   - for direct grants (role binding, project membership, custom role):
+//     permissions in testAdminGrantableAtProjectScope at project scope
+//     (testAdminGrantRefuses);
+//   - for group-membership grants: permissions in
+//     testAdminGroupGrantableAtProjectScope conferred by a validly
+//     project-scoped role binding in the group closure
+//     (testAdminGroupGrantRefuses), where each binding's effective scope is
+//     resolved from the store at decision time (never trusted from the
+//     request) and any unresolvable, missing, or mismatched scope fails
+//     closed.
+//
 // A kind or permission read error denies. Each refusal is written to the
 // test admin audit sink (class delegation).
 //
@@ -235,23 +240,31 @@ func (a *AuthzService) refuseTestAdminDeniedGrant(ctx context.Context, actor Ide
 	if !caged {
 		return nil
 	}
-	perms, err := a.grantPermissionSet(ctx, grant)
-	if err != nil {
-		return &Decision{Allowed: false, Reason: testAdminDelegationReasonUnverified, DeniedBy: DeniedByTestAdminPolicy}
-	}
-	scope, err := a.testAdminGrantScope(ctx, grant)
-	if err != nil {
-		return &Decision{Allowed: false, Reason: testAdminDelegationReasonUnverified, DeniedBy: DeniedByTestAdminPolicy}
-	}
-	// Every permission is checked: a grant is admitted only when none of
-	// its deny-classified permissions falls outside the project-scope
-	// exemption.
+
 	var denied []string
-	seen := map[string]bool{}
-	for _, p := range perms {
-		if testAdminGrantRefuses(p, scope) && !seen[p] {
-			seen[p] = true
-			denied = append(denied, p)
+	if grant.Type == GrantTypeGroupMembership {
+		denied, err = a.testAdminDeniedGroupPermissions(ctx, grant.GroupID)
+		if err != nil {
+			return &Decision{Allowed: false, Reason: testAdminDelegationReasonUnverified, DeniedBy: DeniedByTestAdminPolicy}
+		}
+	} else {
+		perms, pErr := a.grantPermissionSet(ctx, grant)
+		if pErr != nil {
+			return &Decision{Allowed: false, Reason: testAdminDelegationReasonUnverified, DeniedBy: DeniedByTestAdminPolicy}
+		}
+		scope, sErr := a.testAdminGrantScope(ctx, grant)
+		if sErr != nil {
+			return &Decision{Allowed: false, Reason: testAdminDelegationReasonUnverified, DeniedBy: DeniedByTestAdminPolicy}
+		}
+		// Every permission is checked: a grant is admitted only when none of
+		// its deny-classified permissions falls outside the project-scope
+		// exemption.
+		seen := map[string]bool{}
+		for _, p := range perms {
+			if testAdminGrantRefuses(p, scope) && !seen[p] {
+				seen[p] = true
+				denied = append(denied, p)
+			}
 		}
 	}
 	if len(denied) == 0 {
@@ -260,6 +273,66 @@ func (a *AuthzService) refuseTestAdminDeniedGrant(ctx context.Context, actor Ide
 	sort.Strings(denied)
 	a.reportTestAdminPolicyDenial(ctx, user.ID(), "delegation", string(grant.Type)+":"+strings.Join(denied, ","))
 	return &Decision{Allowed: false, Reason: testAdminDelegationReasonDenied + ": " + strings.Join(denied, ", "), DeniedBy: DeniedByTestAdminPolicy}
+}
+
+// testAdminDeniedGroupPermissions resolves the group closure of groupID from
+// the store at decision time and evaluates each role binding individually
+// against its own effective scope (never trusting request-supplied scope
+// fields). A binding's effective scope is store.RoleScopeProject only when
+// both the binding and its role definition declare project scope and the
+// binding names a non-empty project ScopeID; otherwise its effective scope
+// is "" (fail closed). Any store error or nil binding/role definition returns
+// an error so the caller fails closed.
+func (a *AuthzService) testAdminDeniedGroupPermissions(ctx context.Context, groupID string) ([]string, error) {
+	if groupID == "" {
+		return nil, nil
+	}
+	if a.store == nil {
+		return nil, errors.New("group delegation check: no store")
+	}
+	principals := []store.PrincipalRef{{Type: store.RoleBindingPrincipalGroup, ID: groupID}}
+	parents, err := a.store.GetParentGroups(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range parents {
+		principals = append(principals, store.PrincipalRef{Type: store.RoleBindingPrincipalGroup, ID: id})
+	}
+	bindings, err := a.store.ListRoleBindingsForPrincipals(ctx, principals, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	var denied []string
+	seen := map[string]bool{}
+	rdCache := map[string]*store.RoleDefinition{}
+	for _, b := range bindings {
+		if b == nil {
+			return nil, errors.New("group delegation check: nil role binding")
+		}
+		rd, ok := rdCache[b.RoleDefinitionID]
+		if !ok {
+			var rdErr error
+			rd, rdErr = a.store.GetRoleDefinition(ctx, b.RoleDefinitionID)
+			if rdErr != nil {
+				return nil, rdErr
+			}
+			if rd == nil {
+				return nil, errors.New("group delegation check: role definition not found")
+			}
+			rdCache[b.RoleDefinitionID] = rd
+		}
+		bindingScope := ""
+		if b.ScopeType == store.RoleScopeProject && rd.ScopeType == store.RoleScopeProject && b.ScopeID != "" {
+			bindingScope = store.RoleScopeProject
+		}
+		for _, p := range rd.Permissions {
+			if testAdminGroupGrantRefuses(p, bindingScope) && !seen[p] {
+				seen[p] = true
+				denied = append(denied, p)
+			}
+		}
+	}
+	return denied, nil
 }
 
 // testAdminGrantScope returns the scope a grant binds at, for the
@@ -289,8 +362,9 @@ func (a *AuthzService) testAdminGrantScope(ctx context.Context, grant GrantDescr
 	return "", nil
 }
 
-// grantPermissionSet resolves the permissions a grant confers, for the
-// test-admin delegation check.
+// grantPermissionSet resolves the permissions a direct grant confers, for
+// the test-admin delegation check (group-membership grants are evaluated
+// per-binding in testAdminDeniedGroupPermissions).
 func (a *AuthzService) grantPermissionSet(ctx context.Context, grant GrantDescriptor) ([]string, error) {
 	switch grant.Type {
 	case GrantTypeCustomRole:
@@ -299,36 +373,6 @@ func (a *AuthzService) grantPermissionSet(ctx context.Context, grant GrantDescri
 		perms := append([]string(nil), grant.RolePermissions...)
 		if grant.RoleDefinitionID != "" {
 			rd, err := a.store.GetRoleDefinition(ctx, grant.RoleDefinitionID)
-			if err != nil {
-				return nil, err
-			}
-			perms = append(perms, rd.Permissions...)
-		}
-		return perms, nil
-	case GrantTypeGroupMembership:
-		if grant.GroupID == "" {
-			return nil, nil
-		}
-		principals := []store.PrincipalRef{{Type: store.RoleBindingPrincipalGroup, ID: grant.GroupID}}
-		parents, err := a.store.GetParentGroups(ctx, grant.GroupID)
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range parents {
-			principals = append(principals, store.PrincipalRef{Type: store.RoleBindingPrincipalGroup, ID: id})
-		}
-		bindings, err := a.store.ListRoleBindingsForPrincipals(ctx, principals, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		var perms []string
-		rds := map[string]bool{}
-		for _, b := range bindings {
-			if rds[b.RoleDefinitionID] {
-				continue
-			}
-			rds[b.RoleDefinitionID] = true
-			rd, err := a.store.GetRoleDefinition(ctx, b.RoleDefinitionID)
 			if err != nil {
 				return nil, err
 			}
