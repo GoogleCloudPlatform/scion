@@ -151,6 +151,34 @@ func (_c *MeterHealthCreate) SetNillableSchemaDriftDetected(v *bool) *MeterHealt
 	return _c
 }
 
+// SetRelocatedUndelivered sets the "relocated_undelivered" field.
+func (_c *MeterHealthCreate) SetRelocatedUndelivered(v int64) *MeterHealthCreate {
+	_c.mutation.SetRelocatedUndelivered(v)
+	return _c
+}
+
+// SetNillableRelocatedUndelivered sets the "relocated_undelivered" field if the given value is not nil.
+func (_c *MeterHealthCreate) SetNillableRelocatedUndelivered(v *int64) *MeterHealthCreate {
+	if v != nil {
+		_c.SetRelocatedUndelivered(*v)
+	}
+	return _c
+}
+
+// SetRelocatedHubCount sets the "relocated_hub_count" field.
+func (_c *MeterHealthCreate) SetRelocatedHubCount(v int64) *MeterHealthCreate {
+	_c.mutation.SetRelocatedHubCount(v)
+	return _c
+}
+
+// SetNillableRelocatedHubCount sets the "relocated_hub_count" field if the given value is not nil.
+func (_c *MeterHealthCreate) SetNillableRelocatedHubCount(v *int64) *MeterHealthCreate {
+	if v != nil {
+		_c.SetRelocatedHubCount(*v)
+	}
+	return _c
+}
+
 // SetFinalState sets the "final_state" field.
 func (_c *MeterHealthCreate) SetFinalState(v string) *MeterHealthCreate {
 	_c.mutation.SetFinalState(v)
@@ -248,6 +276,14 @@ func (_c *MeterHealthCreate) defaults() {
 		v := meterhealth.DefaultSchemaDriftDetected
 		_c.mutation.SetSchemaDriftDetected(v)
 	}
+	if _, ok := _c.mutation.RelocatedUndelivered(); !ok {
+		v := meterhealth.DefaultRelocatedUndelivered
+		_c.mutation.SetRelocatedUndelivered(v)
+	}
+	if _, ok := _c.mutation.RelocatedHubCount(); !ok {
+		v := meterhealth.DefaultRelocatedHubCount
+		_c.mutation.SetRelocatedHubCount(v)
+	}
 	if _, ok := _c.mutation.FinalState(); !ok {
 		v := meterhealth.DefaultFinalState
 		_c.mutation.SetFinalState(v)
@@ -305,6 +341,12 @@ func (_c *MeterHealthCreate) check() error {
 	}
 	if _, ok := _c.mutation.SchemaDriftDetected(); !ok {
 		return &ValidationError{Name: "schema_drift_detected", err: errors.New(`ent: missing required field "MeterHealth.schema_drift_detected"`)}
+	}
+	if _, ok := _c.mutation.RelocatedUndelivered(); !ok {
+		return &ValidationError{Name: "relocated_undelivered", err: errors.New(`ent: missing required field "MeterHealth.relocated_undelivered"`)}
+	}
+	if _, ok := _c.mutation.RelocatedHubCount(); !ok {
+		return &ValidationError{Name: "relocated_hub_count", err: errors.New(`ent: missing required field "MeterHealth.relocated_hub_count"`)}
 	}
 	if _, ok := _c.mutation.FinalState(); !ok {
 		return &ValidationError{Name: "final_state", err: errors.New(`ent: missing required field "MeterHealth.final_state"`)}
@@ -399,6 +441,14 @@ func (_c *MeterHealthCreate) createSpec() (*MeterHealth, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.SchemaDriftDetected(); ok {
 		_spec.SetField(meterhealth.FieldSchemaDriftDetected, field.TypeBool, value)
 		_node.SchemaDriftDetected = value
+	}
+	if value, ok := _c.mutation.RelocatedUndelivered(); ok {
+		_spec.SetField(meterhealth.FieldRelocatedUndelivered, field.TypeInt64, value)
+		_node.RelocatedUndelivered = value
+	}
+	if value, ok := _c.mutation.RelocatedHubCount(); ok {
+		_spec.SetField(meterhealth.FieldRelocatedHubCount, field.TypeInt64, value)
+		_node.RelocatedHubCount = value
 	}
 	if value, ok := _c.mutation.FinalState(); ok {
 		_spec.SetField(meterhealth.FieldFinalState, field.TypeString, value)
@@ -625,6 +675,42 @@ func (u *MeterHealthUpsert) SetSchemaDriftDetected(v bool) *MeterHealthUpsert {
 // UpdateSchemaDriftDetected sets the "schema_drift_detected" field to the value that was provided on create.
 func (u *MeterHealthUpsert) UpdateSchemaDriftDetected() *MeterHealthUpsert {
 	u.SetExcluded(meterhealth.FieldSchemaDriftDetected)
+	return u
+}
+
+// SetRelocatedUndelivered sets the "relocated_undelivered" field.
+func (u *MeterHealthUpsert) SetRelocatedUndelivered(v int64) *MeterHealthUpsert {
+	u.Set(meterhealth.FieldRelocatedUndelivered, v)
+	return u
+}
+
+// UpdateRelocatedUndelivered sets the "relocated_undelivered" field to the value that was provided on create.
+func (u *MeterHealthUpsert) UpdateRelocatedUndelivered() *MeterHealthUpsert {
+	u.SetExcluded(meterhealth.FieldRelocatedUndelivered)
+	return u
+}
+
+// AddRelocatedUndelivered adds v to the "relocated_undelivered" field.
+func (u *MeterHealthUpsert) AddRelocatedUndelivered(v int64) *MeterHealthUpsert {
+	u.Add(meterhealth.FieldRelocatedUndelivered, v)
+	return u
+}
+
+// SetRelocatedHubCount sets the "relocated_hub_count" field.
+func (u *MeterHealthUpsert) SetRelocatedHubCount(v int64) *MeterHealthUpsert {
+	u.Set(meterhealth.FieldRelocatedHubCount, v)
+	return u
+}
+
+// UpdateRelocatedHubCount sets the "relocated_hub_count" field to the value that was provided on create.
+func (u *MeterHealthUpsert) UpdateRelocatedHubCount() *MeterHealthUpsert {
+	u.SetExcluded(meterhealth.FieldRelocatedHubCount)
+	return u
+}
+
+// AddRelocatedHubCount adds v to the "relocated_hub_count" field.
+func (u *MeterHealthUpsert) AddRelocatedHubCount(v int64) *MeterHealthUpsert {
+	u.Add(meterhealth.FieldRelocatedHubCount, v)
 	return u
 }
 
@@ -902,6 +988,48 @@ func (u *MeterHealthUpsertOne) SetSchemaDriftDetected(v bool) *MeterHealthUpsert
 func (u *MeterHealthUpsertOne) UpdateSchemaDriftDetected() *MeterHealthUpsertOne {
 	return u.Update(func(s *MeterHealthUpsert) {
 		s.UpdateSchemaDriftDetected()
+	})
+}
+
+// SetRelocatedUndelivered sets the "relocated_undelivered" field.
+func (u *MeterHealthUpsertOne) SetRelocatedUndelivered(v int64) *MeterHealthUpsertOne {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.SetRelocatedUndelivered(v)
+	})
+}
+
+// AddRelocatedUndelivered adds v to the "relocated_undelivered" field.
+func (u *MeterHealthUpsertOne) AddRelocatedUndelivered(v int64) *MeterHealthUpsertOne {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.AddRelocatedUndelivered(v)
+	})
+}
+
+// UpdateRelocatedUndelivered sets the "relocated_undelivered" field to the value that was provided on create.
+func (u *MeterHealthUpsertOne) UpdateRelocatedUndelivered() *MeterHealthUpsertOne {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.UpdateRelocatedUndelivered()
+	})
+}
+
+// SetRelocatedHubCount sets the "relocated_hub_count" field.
+func (u *MeterHealthUpsertOne) SetRelocatedHubCount(v int64) *MeterHealthUpsertOne {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.SetRelocatedHubCount(v)
+	})
+}
+
+// AddRelocatedHubCount adds v to the "relocated_hub_count" field.
+func (u *MeterHealthUpsertOne) AddRelocatedHubCount(v int64) *MeterHealthUpsertOne {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.AddRelocatedHubCount(v)
+	})
+}
+
+// UpdateRelocatedHubCount sets the "relocated_hub_count" field to the value that was provided on create.
+func (u *MeterHealthUpsertOne) UpdateRelocatedHubCount() *MeterHealthUpsertOne {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.UpdateRelocatedHubCount()
 	})
 }
 
@@ -1350,6 +1478,48 @@ func (u *MeterHealthUpsertBulk) SetSchemaDriftDetected(v bool) *MeterHealthUpser
 func (u *MeterHealthUpsertBulk) UpdateSchemaDriftDetected() *MeterHealthUpsertBulk {
 	return u.Update(func(s *MeterHealthUpsert) {
 		s.UpdateSchemaDriftDetected()
+	})
+}
+
+// SetRelocatedUndelivered sets the "relocated_undelivered" field.
+func (u *MeterHealthUpsertBulk) SetRelocatedUndelivered(v int64) *MeterHealthUpsertBulk {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.SetRelocatedUndelivered(v)
+	})
+}
+
+// AddRelocatedUndelivered adds v to the "relocated_undelivered" field.
+func (u *MeterHealthUpsertBulk) AddRelocatedUndelivered(v int64) *MeterHealthUpsertBulk {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.AddRelocatedUndelivered(v)
+	})
+}
+
+// UpdateRelocatedUndelivered sets the "relocated_undelivered" field to the value that was provided on create.
+func (u *MeterHealthUpsertBulk) UpdateRelocatedUndelivered() *MeterHealthUpsertBulk {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.UpdateRelocatedUndelivered()
+	})
+}
+
+// SetRelocatedHubCount sets the "relocated_hub_count" field.
+func (u *MeterHealthUpsertBulk) SetRelocatedHubCount(v int64) *MeterHealthUpsertBulk {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.SetRelocatedHubCount(v)
+	})
+}
+
+// AddRelocatedHubCount adds v to the "relocated_hub_count" field.
+func (u *MeterHealthUpsertBulk) AddRelocatedHubCount(v int64) *MeterHealthUpsertBulk {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.AddRelocatedHubCount(v)
+	})
+}
+
+// UpdateRelocatedHubCount sets the "relocated_hub_count" field to the value that was provided on create.
+func (u *MeterHealthUpsertBulk) UpdateRelocatedHubCount() *MeterHealthUpsertBulk {
+	return u.Update(func(s *MeterHealthUpsert) {
+		s.UpdateRelocatedHubCount()
 	})
 }
 

@@ -122,6 +122,7 @@ func TestRunInit_ResolveWorkingDir_CalledAfterCloneAndOverridesWorkingDir(t *tes
 // the property that matters most — never start the harness at all, proven
 // by a sentinel file the child would have created never appearing.
 func TestRunInit_ResolveWorkingDirError_ReturnsExitCode18AndNeverStartsHarness(t *testing.T) {
+	t.Setenv("SCION_HARNESS", "")
 	agentHome := t.TempDir()
 	setupRunInitAsRootlessScion(t, agentHome)
 
@@ -211,6 +212,7 @@ const (
 // phase and the resolver's own message, and neither the requested secret
 // key name nor the auth token value.
 func TestRunInit_ResolveWorkingDirError_NeverStartsSidecarsOrSecretFetch_StopsMetadata(t *testing.T) {
+	t.Setenv("SCION_HARNESS", "")
 	agentHome := t.TempDir()
 	setupRunInitAsRootlessScion(t, agentHome)
 	writeServicesYAML(t, agentHome)

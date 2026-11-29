@@ -128,6 +128,8 @@ type HealthHubAnalytics struct {
 	DeadLettersTotal       *int64 `json:"dead_letters_total,omitempty"`
 	OverflowTotal          *int64 `json:"overflow_total,omitempty"`
 	AppendFailedTotal      *int64 `json:"append_failed_total,omitempty"`
+	RelocatedUndelivered   *int64 `json:"relocated_undelivered,omitempty"`
+	RelocatedHubCount      *int64 `json:"relocated_hub_count,omitempty"`
 }
 
 // Final flush outcomes (trigger final only): whether every queue drained.
@@ -199,6 +201,8 @@ type HealthOutboxSubject struct {
 	Relocated             *bool
 	HubMismatchTotal      int64
 	RelocatedRefusedTotal int64
+	RelocatedUndelivered  int64
+	RelocatedHubCount     int64
 }
 
 // HealthEvent is one telemetry.health analytics event.
@@ -329,6 +333,8 @@ type HealthEvent struct {
 	OutboxRelocated             *bool  `json:"outbox_relocated,omitempty"`
 	OutboxHubMismatchTotal      *int64 `json:"outbox_hub_mismatch_total,omitempty"`
 	OutboxRelocatedRefusedTotal *int64 `json:"outbox_relocated_refused_total,omitempty"`
+	OutboxRelocatedUndelivered  *int64 `json:"outbox_relocated_undelivered,omitempty"`
+	OutboxRelocatedHubCount     *int64 `json:"outbox_relocated_hub_count,omitempty"`
 
 	MetricPointsAccepted    int64 `json:"metric_points_accepted"`
 	MetricPointsRejected    int64 `json:"metric_points_rejected"`
@@ -590,6 +596,12 @@ func (e *HealthEvent) hubAnalyticsErrors() []error {
 	if ha.OldestPendingFileAgeMs != nil && *ha.OldestPendingFileAgeMs < 0 {
 		errs = append(errs, fmt.Errorf("hub_analytics.oldest_pending_file_age_ms = %d is negative", *ha.OldestPendingFileAgeMs))
 	}
+	if ha.RelocatedUndelivered != nil && *ha.RelocatedUndelivered < 0 {
+		errs = append(errs, fmt.Errorf("hub_analytics.relocated_undelivered = %d is negative", *ha.RelocatedUndelivered))
+	}
+	if ha.RelocatedHubCount != nil && *ha.RelocatedHubCount < 0 {
+		errs = append(errs, fmt.Errorf("hub_analytics.relocated_hub_count = %d is negative", *ha.RelocatedHubCount))
+	}
 	if ha.RetainedBytes != nil && ha.PendingBytes != nil && *ha.RetainedBytes < *ha.PendingBytes {
 		errs = append(errs, errors.New("hub_analytics.retained_bytes includes pending bytes and cannot be smaller"))
 	}
@@ -719,6 +731,8 @@ func (e *HealthEvent) optionalCounters() map[string]*int64 {
 	out["analytics_oldest_pending_file_age_ms"] = e.AnalyticsOldestPendingFileAgeMs
 	out["outbox_hub_mismatch_total"] = e.OutboxHubMismatchTotal
 	out["outbox_relocated_refused_total"] = e.OutboxRelocatedRefusedTotal
+	out["outbox_relocated_undelivered"] = e.OutboxRelocatedUndelivered
+	out["outbox_relocated_hub_count"] = e.OutboxRelocatedHubCount
 	return out
 }
 
@@ -788,12 +802,14 @@ func (e *HealthEvent) SetAnalyticsCounters(c HealthAnalyticsCounters) {
 	e.AnalyticsOldestPendingFileAgeMs, e.ProducerEpoch = nil, ""
 	e.AnalyticsSyncUncertainTotal, e.AnalyticsCommitDeferredTotal, e.AnalyticsHeld = nil, nil, nil
 	e.OutboxPinnedHubID, e.OutboxRelocated, e.OutboxHubMismatchTotal, e.OutboxRelocatedRefusedTotal = "", nil, nil, nil
+	e.OutboxRelocatedUndelivered, e.OutboxRelocatedHubCount = nil, nil
 	if failed {
 		return
 	}
 	if o := c.Outbox; o != nil {
 		e.OutboxPinnedHubID = o.PinnedHubID
 		e.OutboxHubMismatchTotal, e.OutboxRelocatedRefusedTotal = i64(o.HubMismatchTotal), i64(o.RelocatedRefusedTotal)
+		e.OutboxRelocatedUndelivered, e.OutboxRelocatedHubCount = i64(o.RelocatedUndelivered), i64(o.RelocatedHubCount)
 		if o.Relocated != nil {
 			relocated := *o.Relocated
 			e.OutboxRelocated = &relocated

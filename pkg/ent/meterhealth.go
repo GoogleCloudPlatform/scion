@@ -46,6 +46,10 @@ type MeterHealth struct {
 	AnomalousCount int64 `json:"anomalous_count,omitempty"`
 	// SchemaDriftDetected holds the value of the "schema_drift_detected" field.
 	SchemaDriftDetected bool `json:"schema_drift_detected,omitempty"`
+	// RelocatedUndelivered holds the value of the "relocated_undelivered" field.
+	RelocatedUndelivered int64 `json:"relocated_undelivered,omitempty"`
+	// RelocatedHubCount holds the value of the "relocated_hub_count" field.
+	RelocatedHubCount int64 `json:"relocated_hub_count,omitempty"`
 	// FinalState holds the value of the "final_state" field.
 	FinalState string `json:"final_state,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
@@ -62,7 +66,7 @@ func (*MeterHealth) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case meterhealth.FieldSchemaDriftDetected:
 			values[i] = new(sql.NullBool)
-		case meterhealth.FieldLastContiguousSeq, meterhealth.FieldMaxSeqSeen, meterhealth.FieldRejectedCount, meterhealth.FieldAnomalousCount:
+		case meterhealth.FieldLastContiguousSeq, meterhealth.FieldMaxSeqSeen, meterhealth.FieldRejectedCount, meterhealth.FieldAnomalousCount, meterhealth.FieldRelocatedUndelivered, meterhealth.FieldRelocatedHubCount:
 			values[i] = new(sql.NullInt64)
 		case meterhealth.FieldAgentID, meterhealth.FieldRunID, meterhealth.FieldProducerEpoch, meterhealth.FieldFinalState:
 			values[i] = new(sql.NullString)
@@ -176,6 +180,18 @@ func (_m *MeterHealth) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.SchemaDriftDetected = value.Bool
 			}
+		case meterhealth.FieldRelocatedUndelivered:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field relocated_undelivered", values[i])
+			} else if value.Valid {
+				_m.RelocatedUndelivered = value.Int64
+			}
+		case meterhealth.FieldRelocatedHubCount:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field relocated_hub_count", values[i])
+			} else if value.Valid {
+				_m.RelocatedHubCount = value.Int64
+			}
 		case meterhealth.FieldFinalState:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field final_state", values[i])
@@ -264,6 +280,12 @@ func (_m *MeterHealth) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("schema_drift_detected=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SchemaDriftDetected))
+	builder.WriteString(", ")
+	builder.WriteString("relocated_undelivered=")
+	builder.WriteString(fmt.Sprintf("%v", _m.RelocatedUndelivered))
+	builder.WriteString(", ")
+	builder.WriteString("relocated_hub_count=")
+	builder.WriteString(fmt.Sprintf("%v", _m.RelocatedHubCount))
 	builder.WriteString(", ")
 	builder.WriteString("final_state=")
 	builder.WriteString(_m.FinalState)

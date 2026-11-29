@@ -1230,3 +1230,73 @@ func TestMeterHealth_UpsertMonotonic(t *testing.T) {
 	assert.Equal(t, int64(15), rows[0].LastContiguousSeq)
 	assert.Empty(t, rows[0].MissingRanges)
 }
+
+func TestMeterHealth_RelocatedCountersRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "mh-reloc")
+	agentID := uuid.NewString()
+	runID := "run-" + uuid.NewString()
+	t1 := time.Now().UTC().Truncate(time.Microsecond)
+	t2 := t1.Add(time.Minute)
+
+	_, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		Generation:    1,
+		HubID:         "hub-B",
+		ProjectID:     projectID,
+		AgentID:       agentID,
+		AgentSlug:     "worker-reloc",
+		BrokerID:      "broker-1",
+		Harness:       "claude",
+		HarnessConfig: "claude",
+		Template:      "default",
+		CreatedAt:     t1,
+	})
+	require.NoError(t, err)
+
+	// Create branch: persists relocated_undelivered and relocated_hub_count.
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agentID,
+		MeterHealth: &store.UsageMeterHealthUpdate{
+			AgentID:              agentID,
+			RunID:                runID,
+			ProducerEpoch:        "ep-reloc",
+			LastReceiptAt:        t1,
+			ProducerSeq:          1,
+			RelocatedUndelivered: 5,
+			RelocatedHubCount:    2,
+		},
+	})
+	require.NoError(t, err)
+
+	rows, err := cs.ListMeterHealthByAgent(ctx, agentID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, int64(5), rows[0].RelocatedUndelivered)
+	assert.Equal(t, int64(2), rows[0].RelocatedHubCount)
+
+	// Update branch: decrements/clears gauges when parked events drain on relink.
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agentID,
+		MeterHealth: &store.UsageMeterHealthUpdate{
+			AgentID:              agentID,
+			RunID:                runID,
+			ProducerEpoch:        "ep-reloc",
+			LastReceiptAt:        t2,
+			ProducerSeq:          2,
+			RelocatedUndelivered: 1,
+			RelocatedHubCount:    1,
+		},
+	})
+	require.NoError(t, err)
+
+	rows, err = cs.ListMeterHealthByAgent(ctx, agentID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, int64(1), rows[0].RelocatedUndelivered)
+	assert.Equal(t, int64(1), rows[0].RelocatedHubCount)
+}

@@ -912,6 +912,8 @@ func (s *UsageLedgerStore) upsertMeterHealthTx(
 			SetNillableLastSourceActivityAt(lastSourceActivity).
 			SetAnomalousCount(anomalousDelta).
 			SetSchemaDriftDetected(mh.SchemaDriftDetected).
+			SetRelocatedUndelivered(mh.RelocatedUndelivered).
+			SetRelocatedHubCount(mh.RelocatedHubCount).
 			SetFinalState(finalState).
 			SetUpdatedAt(now)
 		if len(initMissing) > 0 {
@@ -984,6 +986,8 @@ func (s *UsageLedgerStore) upsertMeterHealthTx(
 		SetRejectedCount(nextRejCount).
 		SetAnomalousCount(nextAnomalous).
 		SetSchemaDriftDetected(nextDrift).
+		SetRelocatedUndelivered(mh.RelocatedUndelivered).
+		SetRelocatedHubCount(mh.RelocatedHubCount).
 		SetFinalState(nextFinal).
 		SetUpdatedAt(now)
 
@@ -1080,6 +1084,8 @@ func entMeterHealthToStore(r *ent.MeterHealth) *store.MeterHealth {
 		SupportedSignals:     append([]string(nil), r.SupportedSignals...),
 		AnomalousCount:       r.AnomalousCount,
 		SchemaDriftDetected:  r.SchemaDriftDetected,
+		RelocatedUndelivered: r.RelocatedUndelivered,
+		RelocatedHubCount:    r.RelocatedHubCount,
 		FinalState:           r.FinalState,
 		UpdatedAt:            r.UpdatedAt.UTC(),
 	}

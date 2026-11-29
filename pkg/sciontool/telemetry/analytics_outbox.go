@@ -34,10 +34,13 @@ package telemetry
 //	dead_letter.jsonl  lines Cloud Logging rejected permanently (kept, counted)
 //	quarantine-N.jsonl  a ready file whose tail was found truncated; kept
 //	                    byte-for-byte for explicit recovery, never sent
-//	relocated       sticky: the confirmed hub ID that differed from the pin;
-//	                while present, appends and finalize are refused
+//	relocated/<hub_id>/  parked pending files (staging, finalizing, ready,
+//	                cursor, hub_id, event_count) from prior hubs after a
+//	                confirmed hub relocation; delivered only on relink to <hub_id>
+//	relocate_intent crash-recovery WAL for atomic parking and re-pinning
+//	relocated_undelivered  persisted count of events parked under relocated/
 //	hub_mismatch    persisted count of confirmed relocations
-//	relocated_refused  persisted count of appends refused while relocated
+//	relocated_refused  persisted count of appends refused while legacy relocated
 //	relocation_history.jsonl  append-only operator recovery record (written
 //	                by the documented recovery procedure, not by this code)
 //
@@ -80,9 +83,6 @@ const (
 	// analyticsMaxLineBytes caps one event line well below Cloud Logging's
 	// per-entry limit (256 KB), so a line can never be rejected for size.
 	analyticsMaxLineBytes = 64 << 10
-	// analyticsMaxHubIDBytes bounds the pinned hub ID (an unauthenticated
-	// /healthz value stamped into every event).
-	analyticsMaxHubIDBytes = 128
 )
 
 // analyticsTmpSweepAge: leftover .ready.tmp-* files older than this are
@@ -271,9 +271,14 @@ type AnalyticsOutboxStats struct {
 	PersistedOverflow, PersistedOversize        int64
 	PersistedAppendFailed, PersistedDeadLetters int64
 	// PersistedHubMismatch and PersistedRelocatedRefused are the durable
-	// hub ID mismatch and refused-append counts; Relocated is true once a
-	// mismatch was recorded.
+	// hub ID mismatch and refused-append counts; Relocated is true when a
+	// legacy sticky relocated marker file is present.
+	// PersistedRelocatedUndelivered is the durable count of events currently
+	// parked under relocated/<hub>/; RelocatedHubCount is the number of
+	// distinct parked hub directories with undelivered events.
 	PersistedHubMismatch, PersistedRelocatedRefused int64
+	PersistedRelocatedUndelivered                   int64
+	RelocatedHubCount                               int64
 	Relocated                                       bool
 	PendingBytes, RetainedBytes                     int64
 	OldestPendingAge                                time.Duration
@@ -334,6 +339,16 @@ type AnalyticsOutbox struct {
 	// crashAt, when set, makes appendUsage stop right after the named step
 	// ("intent" or "line") without cleaning up, simulating a crash (tests).
 	crashAt string
+	// relocateCrashAt, when set, makes relocateToHubLocked stop right after
+	// the named step ("intent", "after_first_file", "after_move",
+	// "after_repin", "after_count") without cleaning up, simulating a crash
+	// mid-park (tests).
+	relocateCrashAt string
+	// parkedMergeHook, when set, is called before merging each classified
+	// parked-unit file into the parent outbox (test seam for failure injection).
+	parkedMergeHook func(name string) error
+	// renameFile replaces os.Rename when moving files into a parked unit (test seam).
+	renameFile func(oldpath, newpath string) error
 }
 
 // readyFile is what Drain reads a ready file through.
@@ -448,6 +463,12 @@ func (o *AnalyticsOutbox) open(tolerateLocked bool) error {
 		// The open fails; a lazy producer then loses its observation with
 		// the lock held, so consume a seq for it (a visible gap). The
 		// pipeline's open (tolerateLocked) has no observation in flight.
+		if !tolerateLocked {
+			o.consumeSeqDuringHold()
+		}
+		return err
+	}
+	if err := o.recoverRelocateIntentLocked(); err != nil {
 		if !tolerateLocked {
 			o.consumeSeqDuringHold()
 		}
@@ -613,6 +634,10 @@ func (o *AnalyticsOutbox) appendUsage(ev *telemetrycontract.UsageEvent, uniqueBy
 		o.consumeSeqDuringHold()
 		return 0, err
 	}
+	if err := o.recoverRelocateIntentLocked(); err != nil {
+		o.consumeSeqDuringHold()
+		return 0, err
+	}
 	if err := o.ensureRunEpochLocked(ev.RunID); err != nil {
 		o.consumeSeqDuringHold()
 		return 0, err
@@ -643,10 +668,11 @@ func (o *AnalyticsOutbox) appendUsage(ev *telemetrycontract.UsageEvent, uniqueBy
 		}
 	}()
 
-	// A relocated outbox refuses new observations: they would carry the
-	// old pinned hub_id (and continue an epoch another copy may also be
-	// writing). The seq is consumed, so the refusal is a visible gap.
-	if relocated, rerr := o.readTrimmed("relocated"); rerr != nil {
+	// A legacy sticky relocated marker refuses new observations until a
+	// drainer relocates the outbox to the new hub. When relocated is a
+	// directory (parked prior-hub events), appends flow normally to the
+	// current hub.
+	if relocated, rerr := o.readRelocatedMarker(); rerr != nil {
 		return 0, rerr
 	} else if relocated != "" {
 		if err := o.refuseLocked(seq, "relocated_refused"); err != nil {
@@ -1079,6 +1105,9 @@ func (o *AnalyticsOutbox) EnsureRunEpoch(runID string) error {
 	if err := o.recoverIntentLocked(); err != nil {
 		return err
 	}
+	if err := o.recoverRelocateIntentLocked(); err != nil {
+		return err
+	}
 	return o.ensureRunEpochLocked(runID)
 }
 
@@ -1199,8 +1228,8 @@ func (o *AnalyticsOutbox) appendLineAt(name string, line []byte) (int64, error) 
 
 // PinHubID records hubID as the outbox's hub on first call; later calls
 // with a different value keep the pinned one (never restamping anything)
-// and record nothing: a confirmed relocation is recorded separately
-// (recordRelocation, by the drainer), which is also what HubIDMismatch
+// and record nothing: a confirmed relocation is handled separately
+// (relocateToHub, by the drainer), which is also what HubIDMismatch
 // counts.
 func (o *AnalyticsOutbox) PinHubID(hubID string) (pinned string, err error) {
 	if o == nil {
@@ -1214,6 +1243,9 @@ func (o *AnalyticsOutbox) PinHubID(hubID string) (pinned string, err error) {
 		return "", err
 	}
 	defer unlock()
+	if err := o.recoverRelocateIntentLocked(); err != nil {
+		return "", err
+	}
 	current, err := o.readTrimmed("hub_id")
 	if err != nil {
 		return "", err
@@ -1227,16 +1259,994 @@ func (o *AnalyticsOutbox) PinHubID(hubID string) (pinned string, err error) {
 	return hubID, nil
 }
 
-// recordRelocation persists a confirmed hub ID mismatch under the lock:
-// after it, AppendUsage refuses new observations and finalize refuses to
-// run (provisional lines are held; final lines still drain). It returns an
-// error when no hub is pinned or observed equals the pin.
-//
-// Nothing in this package clears the marker; recovery from a mistaken
-// relocation is the documented operator procedure ("Recovering from a
-// mistaken hub move" in the observability docs).
-func (o *AnalyticsOutbox) recordRelocation(observed string) error {
+const (
+	relocatedDirName         = "relocated"
+	relocateIntentName       = "relocate_intent"
+	relocatedUndeliveredName = "relocated_undelivered"
+	parkedEventCountName     = "event_count"
+)
+
+// relocateIntent is the crash-recovery WAL for atomic hub relocation:
+// parking pending files under relocated/<old_hub_id>/, starting a new
+// reporting period pinned to new_hub_id with a fresh epoch and seq=0, and
+// updating relocated_undelivered and hub_mismatch.
+type relocateIntent struct {
+	OldHubID string   `json:"old_hub_id"`
+	NewHubID string   `json:"new_hub_id"`
+	ParkDir  string   `json:"park_dir,omitempty"`
+	Files    []string `json:"files,omitempty"`
+	NewEpoch string   `json:"new_epoch"`
+	Moved    int64    `json:"moved,omitempty"`
+	Counted  bool     `json:"counted,omitempty"`
+}
+
+// readRelocatedMarker reads a legacy sticky "relocated" marker file if
+// present. When "relocated" is absent or is a directory (holding parked
+// prior-hub outbox files), it returns ("", nil).
+func (o *AnalyticsOutbox) readRelocatedMarker() (string, error) {
+	info, err := os.Lstat(o.path(relocatedDirName))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("analytics outbox: %w", err)
+	}
+	if info.IsDir() {
+		return "", nil
+	}
+	return o.readTrimmed(relocatedDirName)
+}
+
+// relocateToHub atomically parks any pending events for the previously pinned
+// hub under relocated/<old_hub_id>/, starts a new reporting period pinned to
+// observed with a fresh producer_epoch and seq=0, clears any legacy sticky
+// relocated marker, and updates persisted relocated_undelivered and
+// hub_mismatch counters. It returns the number of pending events parked.
+func (o *AnalyticsOutbox) relocateToHub(observed string) (int64, error) {
 	if err := validHubID(observed); err != nil {
+		return 0, err
+	}
+	unlock, err := o.lock()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	if err := o.recoverIntentLocked(); err != nil {
+		return 0, err
+	}
+	if err := o.recoverRelocateIntentLocked(); err != nil {
+		return 0, err
+	}
+	pinned, err := o.readTrimmed("hub_id")
+	if err != nil {
+		return 0, err
+	}
+	if pinned == "" || pinned == observed {
+		return 0, fmt.Errorf("analytics outbox: no relocation: pinned %q, observed %q", pinned, observed)
+	}
+	moved, err := o.relocateToHubLocked(pinned, observed)
+	if err != nil {
+		return 0, err
+	}
+	o.hubIDMismatch.Add(1)
+	return moved, nil
+}
+
+// relocateToHubLocked prepares and executes a crash-safe relocation WAL
+// under the outbox lock.
+func (o *AnalyticsOutbox) relocateToHubLocked(oldHub, newHub string) (int64, error) {
+	curFile, curOffset, err := o.readCursor()
+	if err != nil {
+		return 0, err
+	}
+	var files []string
+	var moved int64
+
+	if info, serr := os.Stat(o.path("staging.jsonl")); serr == nil && info.Size() > 0 {
+		n, cerr := countFileLinesFrom(o.path("staging.jsonl"), 0)
+		if cerr != nil {
+			return 0, cerr
+		}
+		files = append(files, "staging.jsonl")
+		moved += n
+	} else if serr != nil && !errors.Is(serr, os.ErrNotExist) {
+		return 0, fmt.Errorf("analytics outbox: %w", serr)
+	}
+
+	finalizing, err := o.finalizingFiles()
+	if err != nil {
+		return 0, err
+	}
+	for _, name := range finalizing {
+		n, cerr := countFileLinesFrom(o.path(name), 0)
+		if cerr != nil {
+			return 0, cerr
+		}
+		files = append(files, name)
+		moved += n
+	}
+
+	readyNums, err := o.readyFiles()
+	if err != nil {
+		return 0, err
+	}
+	hasReady := false
+	for _, n := range readyNums {
+		name := readyName(n)
+		if n < curFile {
+			_ = os.Remove(o.path(name))
+			continue
+		}
+		offset := int64(0)
+		if n == curFile {
+			offset = curOffset
+		}
+		cnt, cerr := countFileLinesFrom(o.path(name), offset)
+		if cerr != nil {
+			return 0, cerr
+		}
+		if cnt == 0 {
+			_ = os.Remove(o.path(name))
+			continue
+		}
+		files = append(files, name)
+		moved += cnt
+		hasReady = true
+	}
+	if hasReady {
+		if _, serr := os.Stat(o.path("cursor")); serr == nil {
+			files = append(files, "cursor")
+		}
+	}
+
+	var parkDir string
+	if moved > 0 {
+		parkDir, err = o.chooseParkDirLocked(oldHub)
+		if err != nil {
+			return 0, err
+		}
+	} else {
+		files = nil
+	}
+
+	in := relocateIntent{
+		OldHubID: oldHub,
+		NewHubID: newHub,
+		ParkDir:  parkDir,
+		Files:    files,
+		NewEpoch: telemetrycontract.NewEventID(),
+		Moved:    moved,
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		return 0, fmt.Errorf("analytics outbox: encoding relocate_intent: %w", err)
+	}
+	if err := o.writeFileAtomic(relocateIntentName, b); err != nil {
+		return 0, err
+	}
+	if o.relocateCrashAt == "intent" {
+		return 0, errSimulatedCrash
+	}
+	if err := o.executeRelocateIntentLocked(&in); err != nil {
+		return 0, err
+	}
+	return moved, nil
+}
+
+// chooseParkDirLocked picks the relative directory under o.dir to park
+// oldHub's pending files: "relocated/<oldHub>" when empty or absent, or
+// "relocated/<oldHub>/period-<N>" if an earlier parked batch for oldHub
+// still has undelivered files.
+func (o *AnalyticsOutbox) chooseParkDirLocked(oldHub string) (string, error) {
+	baseRel := filepath.Join(relocatedDirName, oldHub)
+	baseAbs := o.path(baseRel)
+	info, err := os.Lstat(baseAbs)
+	if errors.Is(err, os.ErrNotExist) {
+		return baseRel, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("analytics outbox: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("analytics outbox: %s is not a directory", baseRel)
+	}
+	if !dirHasPendingOutboxFiles(baseAbs) {
+		return baseRel, nil
+	}
+	entries, err := os.ReadDir(baseAbs)
+	if err != nil {
+		return "", fmt.Errorf("analytics outbox: %w", err)
+	}
+	var maxPeriod int64
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "period-") {
+			continue
+		}
+		if n, perr := strconv.ParseInt(strings.TrimPrefix(e.Name(), "period-"), 10, 64); perr == nil && n > maxPeriod {
+			maxPeriod = n
+		}
+	}
+	return filepath.Join(baseRel, fmt.Sprintf("period-%d", maxPeriod+1)), nil
+}
+
+// recoverRelocateIntentLocked completes an interrupted relocation WAL under
+// the outbox lock.
+func (o *AnalyticsOutbox) recoverRelocateIntentLocked() error {
+	b, err := os.ReadFile(o.path(relocateIntentName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("analytics outbox: %w", err)
+	}
+	var in relocateIntent
+	if json.Unmarshal(b, &in) != nil || in.NewHubID == "" || in.NewEpoch == "" {
+		name := fmt.Sprintf("%s.corrupt-%d", relocateIntentName, o.now().UnixNano())
+		if rerr := os.Rename(o.path(relocateIntentName), o.path(name)); rerr != nil {
+			return fmt.Errorf("analytics outbox: quarantining relocate_intent: %w", rerr)
+		}
+		return o.fsyncDir(o.dir)
+	}
+	return o.executeRelocateIntentLocked(&in)
+}
+
+// executeRelocateIntentLocked idempotently carries out all steps of a
+// relocateIntent under the outbox lock.
+func (o *AnalyticsOutbox) executeRelocateIntentLocked(in *relocateIntent) error {
+	if in.ParkDir != "" && len(in.Files) > 0 {
+		relocRoot := o.path(relocatedDirName)
+		if info, err := os.Lstat(relocRoot); err == nil && !info.IsDir() {
+			if rerr := os.Remove(relocRoot); rerr != nil {
+				return fmt.Errorf("analytics outbox: removing legacy relocated marker: %w", rerr)
+			}
+			if serr := o.fsyncDir(o.dir); serr != nil {
+				return serr
+			}
+		}
+		parkAbs := o.path(in.ParkDir)
+		// Create each directory level from relocated/ down to parkAbs so
+		// ownership is applied to every newly created directory.
+		relParts := strings.Split(filepath.ToSlash(in.ParkDir), "/")
+		cur := o.dir
+		for _, part := range relParts {
+			if part == "" {
+				continue
+			}
+			cur = filepath.Join(cur, part)
+			if err := o.mkdir(cur); err != nil {
+				return err
+			}
+		}
+		if err := o.writeFileIn(parkAbs, "hub_id", []byte(in.OldHubID)); err != nil {
+			return err
+		}
+		if err := o.writeFileIn(parkAbs, parkedEventCountName, []byte(strconv.FormatInt(in.Moved, 10))); err != nil {
+			return err
+		}
+		movedAny := false
+		rename := o.renameFile
+		if rename == nil {
+			rename = os.Rename
+		}
+		for _, name := range in.Files {
+			src := o.path(name)
+			dst := filepath.Join(parkAbs, name)
+			if _, err := os.Stat(src); err == nil {
+				if rerr := rename(src, dst); rerr != nil {
+					return fmt.Errorf("analytics outbox: parking %s: %w", name, rerr)
+				}
+				movedAny = true
+				if o.relocateCrashAt == "after_first_file" {
+					return errSimulatedCrash
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("analytics outbox: stat %s: %w", name, err)
+			}
+		}
+		if movedAny {
+			if err := o.fsyncDir(parkAbs); err != nil {
+				return err
+			}
+			if err := o.fsyncDir(o.dir); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Clear cursor (and any empty staging) in the active outbox so the new
+	// reporting period starts clean.
+	if err := os.Remove(o.path("cursor")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("analytics outbox: clearing cursor: %w", err)
+	}
+	if o.relocateCrashAt == "after_move" {
+		return errSimulatedCrash
+	}
+
+	// Start the new reporting period: new epoch, seq=0, re-pinned hub_id,
+	// and clear any legacy sticky relocated file.
+	if err := o.writeFileAtomic("epoch", []byte(in.NewEpoch)); err != nil {
+		return err
+	}
+	if err := o.writeFileAtomic("seq", []byte("0")); err != nil {
+		return err
+	}
+	if err := o.writeFileAtomic("hub_id", []byte(in.NewHubID)); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(o.path(relocatedDirName)); err == nil && !info.IsDir() {
+		if rerr := os.Remove(o.path(relocatedDirName)); rerr != nil {
+			return fmt.Errorf("analytics outbox: clearing legacy relocated marker: %w", rerr)
+		}
+		if serr := o.fsyncDir(o.dir); serr != nil {
+			return serr
+		}
+	}
+	if o.relocateCrashAt == "after_repin" {
+		return errSimulatedCrash
+	}
+
+	// Recompute relocated_undelivered idempotently from parked directories.
+	if err := o.recomputeRelocatedUndeliveredLocked(); err != nil {
+		return err
+	}
+	if !in.Counted {
+		n, err := o.readInt("hub_mismatch")
+		if err != nil {
+			return err
+		}
+		if err := o.writeFileAtomic("hub_mismatch", []byte(strconv.FormatInt(n+1, 10))); err != nil {
+			return err
+		}
+		in.Counted = true
+		if b, merr := json.Marshal(in); merr == nil {
+			if werr := o.writeFileAtomic(relocateIntentName, b); werr != nil {
+				return werr
+			}
+		}
+	}
+	if o.relocateCrashAt == "after_count" {
+		return errSimulatedCrash
+	}
+
+	if err := os.Remove(o.path(relocateIntentName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("analytics outbox: removing relocate_intent: %w", err)
+	}
+	return o.fsyncDir(o.dir)
+}
+
+// countFileLinesFrom counts non-empty lines from offset to EOF. A torn
+// trailing fragment without a newline is counted conservatively as a line so
+// relocated_undelivered never under-reports parked material.
+func countFileLinesFrom(path string, offset int64) (int64, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("analytics outbox: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return 0, fmt.Errorf("analytics outbox: %w", err)
+		}
+	}
+	r := bufio.NewReaderSize(f, 64<<10)
+	var count int64
+	for {
+		line, readErr := r.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			count++
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return count, fmt.Errorf("analytics outbox: reading %s: %w", filepath.Base(path), readErr)
+		}
+	}
+	return count, nil
+}
+
+func dirHasPendingOutboxFiles(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if name == "staging.jsonl" ||
+			(strings.HasPrefix(name, "finalizing-") && strings.HasSuffix(name, ".jsonl")) ||
+			(strings.HasPrefix(name, "ready-") && strings.HasSuffix(name, ".jsonl")) {
+			return true
+		}
+	}
+	return false
+}
+
+// parkedUnitCount returns the pending event count for a single parked unit
+// directory (either relocated/<hub> or relocated/<hub>/period-<N>).
+func parkedUnitCount(dir string) int64 {
+	b, err := os.ReadFile(filepath.Join(dir, parkedEventCountName))
+	if err == nil {
+		if n, perr := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); perr == nil && n >= 0 {
+			return n
+		}
+	}
+	// Fallback: count live lines directly if event_count is absent.
+	n, _ := countPendingEventsInDir(dir)
+	return n
+}
+
+func countPendingEventsInDir(dir string) (int64, error) {
+	var total int64
+	n, err := countFileLinesFrom(filepath.Join(dir, "staging.jsonl"), 0)
+	if err != nil {
+		return 0, err
+	}
+	total += n
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return total, fmt.Errorf("analytics outbox: %w", err)
+	}
+	var curFile, curOffset int64
+	if cb, cerr := os.ReadFile(filepath.Join(dir, "cursor")); cerr == nil {
+		if a, b, ok := strings.Cut(strings.TrimSpace(string(cb)), " "); ok {
+			if f, ferr := strconv.ParseInt(a, 10, 64); ferr == nil {
+				if off, oerr := strconv.ParseInt(b, 10, 64); oerr == nil {
+					curFile, curOffset = f, off
+				}
+			}
+		}
+	} else if !errors.Is(cerr, os.ErrNotExist) {
+		return total, fmt.Errorf("analytics outbox: %w", cerr)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		switch {
+		case strings.HasPrefix(name, "finalizing-") && strings.HasSuffix(name, ".jsonl"):
+			n, err := countFileLinesFrom(filepath.Join(dir, name), 0)
+			if err != nil {
+				return total, err
+			}
+			total += n
+		case strings.HasPrefix(name, "ready-") && strings.HasSuffix(name, ".jsonl"):
+			num, perr := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(name, "ready-"), ".jsonl"), 10, 64)
+			if perr != nil || num < curFile {
+				continue
+			}
+			off := int64(0)
+			if num == curFile {
+				off = curOffset
+			}
+			n, err := countFileLinesFrom(filepath.Join(dir, name), off)
+			if err != nil {
+				return total, err
+			}
+			total += n
+		}
+	}
+	return total, nil
+}
+
+// Parked-unit file classification table (every file kind in the outbox layout):
+//
+//	File / directory                       Classification             Cleanup action
+//	-------------------------------------  -------------------------  --------------------------------------------------------
+//	staging.jsonl                          delivered-then-removable   Remove only when remaining==0 and file size==0
+//	finalizing-*.jsonl                     delivered-then-removable   Consumed by finalize; never removed if still present
+//	ready-*.jsonl                          delivered-then-removable   Consumed by Drain/DrainBatch; never removed if present
+//	cursor, event_count, hub_id, lock      delivered-then-removable   Remove only after all merges succeed and remaining==0
+//	epoch, seq, run_id                     delivered-then-removable   Remove only after all merges succeed and remaining==0
+//	dead_letters                           delivered-then-removable   Unit counter; accounted for by dead_letter.jsonl merge
+//	index/                                 delivered-then-removable   Remove only if empty (os.Remove) after remaining==0
+//	dead_letter.jsonl                      merged-into-parent (file)  Collision-safe rename to dead_letter-parked-<ns>.jsonl +
+//	                                                                  add line count to parent dead_letters under parent lock
+//	quarantine-*.jsonl                     merged-into-parent (file)  Collision-safe rename into parent outbox under lock
+//	intent.corrupt-*, relocate_intent.corrupt-*
+//	                                       merged-into-parent (file)  Collision-safe rename into parent outbox under lock
+//	overflow, oversize                     merged-into-parent (int)   Add integer count to parent under lock, then remove
+//	append_failed, sync_uncertain, commit_deferred
+//	                                       merged-into-parent (byte)  Append byte count to parent under lock, then remove
+//	intent, relocate_intent                kept                       In-flight WAL; never deleted by cleanup
+//	relocation_history.jsonl               kept                       Append-only operator audit log; never deleted
+//	period-* (subdirs)                     kept                       Child parked units drained separately
+//	<any other / unknown entry>            kept                       Fail-safe default: never deleted; os.Remove keeps dir
+type parkedFileClass int
+
+const (
+	parkedClassKept parkedFileClass = iota
+	parkedClassRemovable
+	parkedClassMergeFile
+	parkedClassMergeIntCounter
+	parkedClassMergeByteCounter
+)
+
+func classifyParkedEntry(name string, isDir bool) parkedFileClass {
+	if isDir {
+		if name == "index" {
+			return parkedClassRemovable
+		}
+		// period-* subdirs and any unknown directory are kept.
+		return parkedClassKept
+	}
+	switch name {
+	case "staging.jsonl", "cursor", "hub_id", parkedEventCountName, "lock", "dead_letters", "epoch", "seq", "run_id":
+		return parkedClassRemovable
+	case "dead_letter.jsonl":
+		return parkedClassMergeFile
+	case "overflow", "oversize":
+		return parkedClassMergeIntCounter
+	case "append_failed", "sync_uncertain", "commit_deferred":
+		return parkedClassMergeByteCounter
+	case "intent", relocateIntentName, "relocation_history.jsonl":
+		return parkedClassKept
+	}
+	if strings.HasPrefix(name, "quarantine-") && strings.HasSuffix(name, ".jsonl") {
+		return parkedClassMergeFile
+	}
+	if strings.HasPrefix(name, "intent.corrupt-") || strings.HasPrefix(name, relocateIntentName+".corrupt-") {
+		return parkedClassMergeFile
+	}
+	// finalizing-*.jsonl, ready-*.jsonl (if still present), and any unknown
+	// file are never deleted by cleanup.
+	return parkedClassKept
+}
+
+// dirHasParkedWork reports whether dir contains pending outbox files or
+// mergeable retained files/counters awaiting transfer back into the parent.
+func dirHasParkedWork(dir string) bool {
+	if dirHasPendingOutboxFiles(dir) {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		switch classifyParkedEntry(e.Name(), e.IsDir()) {
+		case parkedClassMergeFile, parkedClassMergeIntCounter, parkedClassMergeByteCounter:
+			return true
+		}
+	}
+	return false
+}
+
+// parkedSummary scans relocated/<hub>/ directories and returns the total
+// undelivered parked event count and the number of distinct parked hubs.
+func (o *AnalyticsOutbox) parkedSummary() (undelivered int64, hubCount int64, err error) {
+	relocRoot := o.path(relocatedDirName)
+	info, err := os.Lstat(relocRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("analytics outbox: %w", err)
+	}
+	if !info.IsDir() {
+		return 0, 0, nil
+	}
+	hubs, err := os.ReadDir(relocRoot)
+	if err != nil {
+		return 0, 0, fmt.Errorf("analytics outbox: %w", err)
+	}
+	for _, h := range hubs {
+		if !h.IsDir() {
+			continue
+		}
+		hubDir := filepath.Join(relocRoot, h.Name())
+		var hubTotal int64
+		if dirHasPendingOutboxFiles(hubDir) {
+			hubTotal += parkedUnitCount(hubDir)
+		}
+		if subEntries, rerr := os.ReadDir(hubDir); rerr == nil {
+			for _, sub := range subEntries {
+				if sub.IsDir() && strings.HasPrefix(sub.Name(), "period-") {
+					subDir := filepath.Join(hubDir, sub.Name())
+					if dirHasPendingOutboxFiles(subDir) {
+						hubTotal += parkedUnitCount(subDir)
+					}
+				}
+			}
+		}
+		if hubTotal > 0 {
+			hubCount++
+			undelivered += hubTotal
+		}
+	}
+	return undelivered, hubCount, nil
+}
+
+func (o *AnalyticsOutbox) recomputeRelocatedUndeliveredLocked() error {
+	undelivered, _, err := o.parkedSummary()
+	if err != nil {
+		return err
+	}
+	return o.writeFileAtomic(relocatedUndeliveredName, []byte(strconv.FormatInt(undelivered, 10)))
+}
+
+// hasParkedForHub reports whether relocated/<hubID>/ exists as a directory.
+func (o *AnalyticsOutbox) hasParkedForHub(hubID string) bool {
+	if o == nil || hubID == "" || validHubID(hubID) != nil {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(o.dir, relocatedDirName, hubID))
+	return err == nil && info.IsDir()
+}
+
+// drainParkedForHub finalizes and drains any parked events under
+// relocated/<verifiedHub>/ using the single-line GCP send function. When a
+// parked unit is completely drained it is removed and relocated_undelivered
+// is decremented.
+func (o *AnalyticsOutbox) drainParkedForHub(ctx context.Context, verifiedHub string, send AnalyticsSendFunc) (int, error) {
+	return o.drainParkedUnits(ctx, verifiedHub, func(po *AnalyticsOutbox) (int, error) {
+		return po.Drain(ctx, send)
+	})
+}
+
+// drainParkedBatchForHub finalizes and drains any parked events under
+// relocated/<verifiedHub>/ using the Hub batch send function. When a parked
+// unit is completely drained it is removed and relocated_undelivered is
+// decremented.
+func (o *AnalyticsOutbox) drainParkedBatchForHub(ctx context.Context, verifiedHub string, maxEvents, maxBytes int, send AnalyticsBatchSendFunc) (int, error) {
+	return o.drainParkedUnits(ctx, verifiedHub, func(po *AnalyticsOutbox) (int, error) {
+		return po.DrainBatch(ctx, maxEvents, maxBytes, send)
+	})
+}
+
+func (o *AnalyticsOutbox) drainParkedUnits(ctx context.Context, verifiedHub string, drainFn func(po *AnalyticsOutbox) (int, error)) (int, error) {
+	if !o.hasParkedForHub(verifiedHub) {
+		return 0, nil
+	}
+	parkRoot := filepath.Join(o.dir, relocatedDirName, verifiedHub)
+	var units []string
+	if dirHasParkedWork(parkRoot) {
+		units = append(units, parkRoot)
+	}
+	if entries, err := os.ReadDir(parkRoot); err == nil {
+		var periods []string
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), "period-") {
+				periods = append(periods, filepath.Join(parkRoot, e.Name()))
+			}
+		}
+		sort.Slice(periods, func(i, j int) bool {
+			ni, ei := strconv.ParseInt(strings.TrimPrefix(filepath.Base(periods[i]), "period-"), 10, 64)
+			nj, ej := strconv.ParseInt(strings.TrimPrefix(filepath.Base(periods[j]), "period-"), 10, 64)
+			if ei == nil && ej == nil && ni != nj {
+				return ni < nj
+			}
+			return periods[i] < periods[j]
+		})
+		units = append(units, periods...)
+	}
+
+	totalSent := 0
+	var firstErr error
+	for _, unitDir := range units {
+		if ctx.Err() != nil {
+			firstErr = ctx.Err()
+			break
+		}
+		po := newOutboxHandle(unitDir, o.owner)
+		po.now = o.now
+		po.openFile = o.openFile
+		po.fsyncFile = o.fsyncFile
+		po.fsyncDir = o.fsyncDir
+		po.link = o.link
+
+		// Finalize any provisional lines under the verified hub ID.
+		if fin, ferr := po.finalize(ctx, verifiedHub); ferr != nil {
+			if firstErr == nil {
+				firstErr = ferr
+			}
+		} else if fin > 0 {
+			o.finalized.Add(int64(fin))
+		}
+
+		n, derr := drainFn(po)
+		totalSent += n
+		o.delivered.Add(po.delivered.Load())
+		o.sendFailures.Add(po.sendFailures.Load())
+		o.quarantined.Add(po.quarantined.Load())
+		o.deadLetters.Add(po.deadLetters.Load())
+		o.torn.Add(po.torn.Load())
+		o.invalidLines.Add(po.invalidLines.Load())
+
+		// Classify and merge every retained file/counter into the parent
+		// outbox, then clean up only delivered-then-removable bookkeeping
+		// files if remaining==0 and every merge succeeded. Any error leaves
+		// the unit intact and is returned to the caller.
+		if cerr := o.cleanupParkedUnit(po, unitDir, parkRoot); cerr != nil && firstErr == nil {
+			firstErr = cerr
+		}
+		if derr != nil {
+			if firstErr == nil {
+				firstErr = derr
+			}
+			break
+		}
+	}
+
+	// Remove parkRoot only if it is completely empty (os.Remove fails if any
+	// pending files, period-* subdirs, or kept files remain).
+	if err := os.Remove(parkRoot); err == nil {
+		_ = o.fsyncDir(filepath.Join(o.dir, relocatedDirName))
+	}
+	// Remove relocated/ root if completely empty.
+	relocRoot := filepath.Join(o.dir, relocatedDirName)
+	if err := os.Remove(relocRoot); err == nil {
+		_ = o.fsyncDir(o.dir)
+	}
+
+	if unlock, lerr := o.lock(); lerr == nil {
+		_ = o.recomputeRelocatedUndeliveredLocked()
+		unlock()
+	}
+	return totalSent, firstErr
+}
+
+// cleanupParkedUnit runs the generic fail-safe parked-unit cleanup according
+// to the classification table above:
+//  1. Merge every merged-into-parent file (collision-safe rename) and counter
+//     (under the parent lock). Any error aborts immediately, leaving the unit
+//     intact.
+//  2. Count remaining pending events. Any read error aborts immediately.
+//  3. Only when remaining==0 and every merge succeeded, remove only
+//     delivered-then-removable bookkeeping files (and staging.jsonl only if
+//     empty), then attempt os.Remove on unitDir (succeeds only when empty, so
+//     all kept/unknown entries survive).
+func (o *AnalyticsOutbox) cleanupParkedUnit(po *AnalyticsOutbox, unitDir, parkRoot string) error {
+	entries, err := os.ReadDir(unitDir)
+	if err != nil {
+		return fmt.Errorf("analytics outbox: reading parked unit: %w", err)
+	}
+
+	// Phase 1: merge all retained files and counters into the parent outbox.
+	for _, e := range entries {
+		name := e.Name()
+		cls := classifyParkedEntry(name, e.IsDir())
+		switch cls {
+		case parkedClassMergeFile:
+			if o.parkedMergeHook != nil {
+				if herr := o.parkedMergeHook(name); herr != nil {
+					return herr
+				}
+			}
+			if name == "dead_letter.jsonl" {
+				if merr := o.mergeParkedDeadLetters(unitDir); merr != nil {
+					return merr
+				}
+			} else {
+				if merr := o.mergeParkedFileByRename(unitDir, name); merr != nil {
+					return merr
+				}
+			}
+		case parkedClassMergeIntCounter:
+			if o.parkedMergeHook != nil {
+				if herr := o.parkedMergeHook(name); herr != nil {
+					return herr
+				}
+			}
+			if merr := o.mergeParkedIntCounter(unitDir, name); merr != nil {
+				return merr
+			}
+		case parkedClassMergeByteCounter:
+			if o.parkedMergeHook != nil {
+				if herr := o.parkedMergeHook(name); herr != nil {
+					return herr
+				}
+			}
+			if merr := o.mergeParkedByteCounter(unitDir, name); merr != nil {
+				return merr
+			}
+		}
+	}
+
+	// Phase 2: verify no pending events remain (propagate any read error).
+	remaining, countErr := countPendingEventsInDir(unitDir)
+	if countErr != nil {
+		return countErr
+	}
+	if remaining > 0 {
+		return po.writeFileAtomic(parkedEventCountName, []byte(strconv.FormatInt(remaining, 10)))
+	}
+
+	// Phase 3: remove only delivered-then-removable bookkeeping entries.
+	entries, err = os.ReadDir(unitDir)
+	if err != nil {
+		return fmt.Errorf("analytics outbox: re-reading parked unit: %w", err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if classifyParkedEntry(name, e.IsDir()) != parkedClassRemovable {
+			continue
+		}
+		p := filepath.Join(unitDir, name)
+		if name == "staging.jsonl" {
+			info, serr := os.Stat(p)
+			if serr != nil && !errors.Is(serr, os.ErrNotExist) {
+				return fmt.Errorf("analytics outbox: stat parked staging: %w", serr)
+			}
+			if serr == nil && info.Size() > 0 {
+				continue
+			}
+		}
+		_ = os.Remove(p)
+	}
+	if unitDir != parkRoot {
+		_ = os.Remove(unitDir)
+	}
+	return nil
+}
+
+// mergeParkedFileByRename atomically moves a retained file (quarantine-*.jsonl,
+// intent.corrupt-*, relocate_intent.corrupt-*) from unitDir into the parent
+// outbox under the parent lock using a collision-safe name.
+func (o *AnalyticsOutbox) mergeParkedFileByRename(unitDir, name string) error {
+	src := filepath.Join(unitDir, name)
+	if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("analytics outbox: stat parked %s: %w", name, err)
+	}
+	unlock, err := o.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	dst := o.path(name)
+	if _, serr := os.Stat(dst); serr == nil {
+		baseNS := o.now().UnixNano()
+		if strings.HasSuffix(name, ".jsonl") {
+			stem := strings.TrimSuffix(name, ".jsonl")
+			dst = o.path(fmt.Sprintf("%s.%d.jsonl", stem, baseNS))
+			for suffix := 1; ; suffix++ {
+				if _, err := os.Stat(dst); errors.Is(err, os.ErrNotExist) {
+					break
+				}
+				dst = o.path(fmt.Sprintf("%s.%d.%d.jsonl", stem, baseNS, suffix))
+			}
+		} else {
+			dst = o.path(fmt.Sprintf("%s.%d", name, baseNS))
+			for suffix := 1; ; suffix++ {
+				if _, err := os.Stat(dst); errors.Is(err, os.ErrNotExist) {
+					break
+				}
+				dst = o.path(fmt.Sprintf("%s.%d.%d", name, baseNS, suffix))
+			}
+		}
+	} else if !errors.Is(serr, os.ErrNotExist) {
+		return fmt.Errorf("analytics outbox: stat target %s: %w", name, serr)
+	}
+	if rerr := os.Rename(src, dst); rerr != nil {
+		return fmt.Errorf("analytics outbox: preserving parked %s: %w", name, rerr)
+	}
+	if err := o.fsyncDir(o.dir); err != nil {
+		return err
+	}
+	_ = o.fsyncDir(unitDir)
+	return nil
+}
+
+// mergeParkedIntCounter adds an integer counter file (overflow, oversize) from
+// unitDir into the parent outbox under the parent lock, removing the unit file
+// only after the parent counter write succeeds.
+func (o *AnalyticsOutbox) mergeParkedIntCounter(unitDir, name string) error {
+	src := filepath.Join(unitDir, name)
+	b, err := os.ReadFile(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("analytics outbox: reading parked %s: %w", name, err)
+	}
+	trimmed := strings.TrimSpace(string(b))
+	var delta int64
+	if trimmed != "" {
+		delta, err = strconv.ParseInt(trimmed, 10, 64)
+		if err != nil || delta < 0 {
+			return fmt.Errorf("analytics outbox: malformed parked %s %q", name, trimmed)
+		}
+	}
+	unlock, err := o.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if delta > 0 {
+		cur, rerr := o.readInt(name)
+		if rerr != nil {
+			return rerr
+		}
+		if werr := o.writeFileAtomic(name, []byte(strconv.FormatInt(cur+delta, 10))); werr != nil {
+			return werr
+		}
+	}
+	if rerr := os.Remove(src); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		return fmt.Errorf("analytics outbox: removing merged parked %s: %w", name, rerr)
+	}
+	_ = o.fsyncDir(unitDir)
+	return nil
+}
+
+// mergeParkedByteCounter adds a one-byte-per-event counter file (append_failed,
+// sync_uncertain, commit_deferred) from unitDir into the parent outbox under
+// the parent lock, removing the unit file only after the parent write syncs.
+func (o *AnalyticsOutbox) mergeParkedByteCounter(unitDir, name string) error {
+	src := filepath.Join(unitDir, name)
+	info, err := os.Stat(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("analytics outbox: stat parked %s: %w", name, err)
+	}
+	delta := info.Size()
+	unlock, err := o.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if delta > 0 {
+		f, created, oerr := o.openCreateOwned(o.path(name), os.O_WRONLY|os.O_APPEND)
+		if oerr != nil {
+			return oerr
+		}
+		buf := bytes.Repeat([]byte{'x'}, int(delta))
+		_, werr := f.Write(buf)
+		if werr == nil {
+			werr = o.fsyncFile(f)
+		}
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			return fmt.Errorf("analytics outbox: merging parked %s: %w", name, werr)
+		}
+		if created {
+			if serr := o.fsyncDir(o.dir); serr != nil {
+				return serr
+			}
+		}
+	}
+	if rerr := os.Remove(src); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		return fmt.Errorf("analytics outbox: removing merged parked %s: %w", name, rerr)
+	}
+	_ = o.fsyncDir(unitDir)
+	return nil
+}
+
+// mergeParkedDeadLetters atomically moves a parked unit's dead_letter.jsonl
+// into the parent outbox under the parent lock using a collision-safe name
+// (dead_letter-parked-<ns>.jsonl), updates the persisted dead_letters count,
+// and syncs both directories. Using a single rename avoids crash-induced line
+// duplication, never double-counts the in-memory deadLetters counter (already
+// propagated from the parked handle), and preserves the source file untouched
+// on any error.
+func (o *AnalyticsOutbox) mergeParkedDeadLetters(unitDir string) error {
+	dlPath := filepath.Join(unitDir, "dead_letter.jsonl")
+	info, err := os.Stat(dlPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("analytics outbox: stat parked dead letters: %w", err)
+	}
+	if info.Size() == 0 {
+		if rerr := os.Remove(dlPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return fmt.Errorf("analytics outbox: removing empty parked dead letters: %w", rerr)
+		}
+		return nil
+	}
+	lineCount, err := countFileLinesFrom(dlPath, 0)
+	if err != nil {
 		return err
 	}
 	unlock, err := o.lock()
@@ -1244,54 +2254,63 @@ func (o *AnalyticsOutbox) recordRelocation(observed string) error {
 		return err
 	}
 	defer unlock()
-	pinned, err := o.readTrimmed("hub_id")
-	if err != nil {
+
+	baseNS := o.now().UnixNano()
+	dst := o.path(fmt.Sprintf("dead_letter-parked-%d.jsonl", baseNS))
+	for suffix := 1; ; suffix++ {
+		if _, serr := os.Stat(dst); errors.Is(serr, os.ErrNotExist) {
+			break
+		} else if serr != nil {
+			return fmt.Errorf("analytics outbox: stat dead letter target: %w", serr)
+		}
+		dst = o.path(fmt.Sprintf("dead_letter-parked-%d.%d.jsonl", baseNS, suffix))
+	}
+
+	if err := os.Rename(dlPath, dst); err != nil {
+		return fmt.Errorf("analytics outbox: preserving parked dead letters: %w", err)
+	}
+	if lineCount > 0 {
+		n, rerr := o.readInt("dead_letters")
+		if rerr != nil {
+			return rerr
+		}
+		if werr := o.writeFileAtomic("dead_letters", []byte(strconv.FormatInt(n+lineCount, 10))); werr != nil {
+			return werr
+		}
+	}
+	if err := o.fsyncDir(o.dir); err != nil {
 		return err
 	}
-	if pinned == "" || pinned == observed {
-		return fmt.Errorf("analytics outbox: no relocation: pinned %q, observed %q", pinned, observed)
-	}
-	if err := o.recordRelocationLocked(observed); err != nil {
-		return err
-	}
-	o.hubIDMismatch.Add(1)
+	_ = o.fsyncDir(unitDir)
 	return nil
 }
 
-// recordRelocationLocked writes observed to relocated (if not yet set),
-// then increments the hub_mismatch count. The caller holds the lock.
-func (o *AnalyticsOutbox) recordRelocationLocked(observed string) error {
-	// The marker first: it is the safety-relevant fact (it refuses appends
-	// and finalize). A failed marker write returns before counting, so a
-	// retry does not count the same mismatch twice.
-	relocated, err := o.readTrimmed("relocated")
-	if err != nil {
-		return err
-	}
-	if relocated == "" {
-		if err := o.writeFileAtomic("relocated", []byte(observed)); err != nil {
-			return err
-		}
-	}
-	n, err := o.readInt("hub_mismatch")
-	if err != nil {
-		return err
-	}
-	return o.writeFileAtomic("hub_mismatch", []byte(strconv.FormatInt(n+1, 10)))
-}
-
-// validHubID bounds a hub ID taken from an unauthenticated /healthz body:
-// 1-128 bytes of [A-Za-z0-9._:-].
+// validHubID bounds a hub ID taken from an unauthenticated /healthz body
+// using the shared telemetrycontract validator.
 func validHubID(id string) error {
-	if id == "" || len(id) > analyticsMaxHubIDBytes {
-		return fmt.Errorf("analytics outbox: hub ID length %d outside 1..%d", len(id), analyticsMaxHubIDBytes)
-	}
-	for _, c := range id {
-		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("._:-", c) {
-			return fmt.Errorf("analytics outbox: hub ID contains %q; want [A-Za-z0-9._:-]", c)
-		}
+	if err := telemetrycontract.ValidateHubID(id); err != nil {
+		return fmt.Errorf("analytics outbox: %w", err)
 	}
 	return nil
+}
+
+// ensureNoPendingRelocateIntent checks whether a half-executed relocate_intent
+// exists on disk and, if so, recovers it under the outbox lock before Drain or
+// DrainBatch touches active ready files or the cursor. If recovery fails, the
+// active drain is skipped so the cursor can never advance past partially-parked
+// ready files.
+func (o *AnalyticsOutbox) ensureNoPendingRelocateIntent() error {
+	if _, err := os.Stat(o.path(relocateIntentName)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("analytics outbox: %w", err)
+	}
+	unlock, err := o.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return o.recoverRelocateIntentLocked()
 }
 
 // PinnedHubID returns the pinned hub ID, or "".
@@ -1378,6 +2397,9 @@ func (o *AnalyticsOutbox) rotateStaging(verifiedHub string) (string, error) {
 		return "", err
 	}
 	defer unlock()
+	if err := o.recoverRelocateIntentLocked(); err != nil {
+		return "", err
+	}
 	if err := o.authorizedLocked(verifiedHub); err != nil {
 		return "", err
 	}
@@ -1440,7 +2462,7 @@ func (o *AnalyticsOutbox) sweepTempLocked() {
 // may proceed: no relocation recorded and verifiedHub equal to the pin.
 // The caller holds the lock.
 func (o *AnalyticsOutbox) authorizedLocked(verifiedHub string) error {
-	relocated, err := o.readTrimmed("relocated")
+	relocated, err := o.readRelocatedMarker()
 	if err != nil {
 		return err
 	}
@@ -1716,7 +2738,7 @@ func (o *AnalyticsOutbox) keptBytes() (int64, error) {
 	var kept int64
 	for _, e := range entries {
 		name := e.Name()
-		if name == "dead_letter.jsonl" || strings.HasPrefix(name, "quarantine-") {
+		if name == "dead_letter.jsonl" || strings.HasPrefix(name, "dead_letter-parked-") || strings.HasPrefix(name, "quarantine-") {
 			if info, err := e.Info(); err == nil {
 				kept += info.Size()
 			}
@@ -1793,6 +2815,9 @@ type AnalyticsBatchSendFunc func(ctx context.Context, lines [][]byte) (BatchSend
 func (o *AnalyticsOutbox) DrainBatch(ctx context.Context, maxEvents, maxBytes int, send AnalyticsBatchSendFunc) (int, error) {
 	if o == nil {
 		return 0, errNilOutbox
+	}
+	if err := o.ensureNoPendingRelocateIntent(); err != nil {
+		return 0, err
 	}
 	if maxEvents <= 0 {
 		maxEvents = telemetrycontract.UsageIngestMaxBatchEvents
@@ -1966,6 +2991,9 @@ func (o *AnalyticsOutbox) DrainBatch(ctx context.Context, maxEvents, maxBytes in
 func (o *AnalyticsOutbox) Drain(ctx context.Context, send AnalyticsSendFunc) (int, error) {
 	if o == nil {
 		return 0, errNilOutbox
+	}
+	if err := o.ensureNoPendingRelocateIntent(); err != nil {
+		return 0, err
 	}
 	files, err := o.readyFiles()
 	if err != nil {
@@ -2180,14 +3208,15 @@ type OutboxLedger struct {
 	// are refused.
 	RelocatedHubID string
 
-	// HubMismatchTotal counts confirmed relocations recorded (at most one
-	// per process); RelocatedRefusedTotal counts append attempts
-	// refused because relocated (a replayed duplicate also counts: the
-	// refusal comes before deduplication, fail-closed). Both are scoped
-	// per outbox directory (= producer_epoch), not per namespace, and are
-	// monotonic.
+	// HubMismatchTotal counts confirmed relocations recorded;
+	// RelocatedRefusedTotal counts append attempts refused while a legacy
+	// sticky relocated marker was present. RelocatedUndelivered is the
+	// persisted count of events currently parked under relocated/<hub>/,
+	// and RelocatedHubCount is the number of distinct parked hub dirs.
 	HubMismatchTotal      int64
 	RelocatedRefusedTotal int64
+	RelocatedUndelivered  int64
+	RelocatedHubCount     int64
 
 	OverflowTotal, OversizeTotal, AppendFailedTotal, DeadLettersTotal int64
 	SyncUncertainTotal, CommitDeferredTotal                           int64
@@ -2233,16 +3262,20 @@ func (o *AnalyticsOutbox) ledgerLocked() (OutboxLedger, error) {
 	if d.PinnedHubID, err = o.readTrimmed("hub_id"); err != nil {
 		return d, err
 	}
-	if d.RelocatedHubID, err = o.readTrimmed("relocated"); err != nil {
+	if d.RelocatedHubID, err = o.readRelocatedMarker(); err != nil {
 		return d, err
 	}
 	for name, dst := range map[string]*int64{
 		"seq": &d.LastSeq, "overflow": &d.OverflowTotal, "oversize": &d.OversizeTotal, "dead_letters": &d.DeadLettersTotal,
 		"hub_mismatch": &d.HubMismatchTotal, "relocated_refused": &d.RelocatedRefusedTotal,
+		relocatedUndeliveredName: &d.RelocatedUndelivered,
 	} {
 		if *dst, err = o.readInt(name); err != nil {
 			return d, err
 		}
+	}
+	if _, hubCount, perr := o.parkedSummary(); perr == nil {
+		d.RelocatedHubCount = hubCount
 	}
 	for name, dst := range map[string]*int64{
 		"append_failed": &d.AppendFailedTotal, "sync_uncertain": &d.SyncUncertainTotal, "commit_deferred": &d.CommitDeferredTotal,
@@ -2334,6 +3367,8 @@ func (o *AnalyticsOutbox) Stats() AnalyticsOutboxStats {
 	s.PersistedDeadLetters = d.DeadLettersTotal
 	s.PersistedHubMismatch = d.HubMismatchTotal
 	s.PersistedRelocatedRefused = d.RelocatedRefusedTotal
+	s.PersistedRelocatedUndelivered = d.RelocatedUndelivered
+	s.RelocatedHubCount = d.RelocatedHubCount
 	s.Relocated = d.RelocatedHubID != ""
 	s.PendingBytes = d.PendingBytes
 	s.RetainedBytes = d.RetainedBytes

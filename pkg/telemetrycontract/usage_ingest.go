@@ -167,6 +167,14 @@ type UsageIngestRequest struct {
 	// re-emits canonical OTel counters for batches with this flag set so older
 	// sciontool versions or pre-switch residual batches are never double-counted.
 	DirectOTelSuppressed bool `json:"direct_otel_suppressed,omitempty"`
+
+	// RelocatedUndelivered is the persisted count of pre-move usage events
+	// currently parked in the agent outbox for other hubs (never sent here).
+	RelocatedUndelivered int64 `json:"relocated_undelivered,omitempty"`
+
+	// RelocatedHubCount is the number of distinct prior hubs that currently
+	// have parked undelivered events in the agent outbox.
+	RelocatedHubCount int64 `json:"relocated_hub_count,omitempty"`
 }
 
 // UsageIngestRejection describes a single event rejected during ingest

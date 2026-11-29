@@ -103,10 +103,16 @@ func NotifyWakePath(sockPath string, trigger byte) {
 
 // Config configures a Runner.
 type Config struct {
-	HomeDir               string
-	RunID                 string
-	Harness               string
-	OriginHubID           string
+	HomeDir     string
+	RunID       string
+	Harness     string
+	OriginHubID string
+	// ResolveOriginHubID, when set and OriginHubID is empty, resolves the
+	// current Hub ID lazily on the runner's first shipping round (never
+	// synchronously during sciontool init) so state.json pins the origin hub
+	// without delaying agent startup or issuing Hub requests before
+	// ResolveWorkingDir's fail-closed check.
+	ResolveOriginHubID    func(ctx context.Context) (string, error)
 	Uploader              shipper.Uploader
 	PeriodicInterval      time.Duration
 	ModelEndDebounce      time.Duration
@@ -132,13 +138,14 @@ type Runner struct {
 	shipper *shipper.Shipper
 	now     func() time.Time
 
-	mu           sync.Mutex
-	started      bool
-	backoffUntil time.Time
-	loopCancel   context.CancelFunc
-	roundCancel  context.CancelFunc
-	wakeListener io.Closer
-	doneCh       chan struct{}
+	mu             sync.Mutex
+	started        bool
+	originResolved bool
+	backoffUntil   time.Time
+	loopCancel     context.CancelFunc
+	roundCancel    context.CancelFunc
+	wakeListener   io.Closer
+	doneCh         chan struct{}
 
 	sessionEndCh chan struct{}
 	modelEndCh   chan struct{}
@@ -438,6 +445,7 @@ func (r *Runner) executeRound(parent context.Context, opts shipper.RoundOptions,
 	roundCtx, cancel := context.WithTimeout(parent, timeout)
 	r.mu.Lock()
 	r.roundCancel = cancel
+	needOrigin := r.cfg.OriginHubID == "" && r.cfg.ResolveOriginHubID != nil && !r.originResolved
 	r.mu.Unlock()
 	defer func() {
 		cancel()
@@ -445,6 +453,22 @@ func (r *Runner) executeRound(parent context.Context, opts shipper.RoundOptions,
 		r.roundCancel = nil
 		r.mu.Unlock()
 	}()
+
+	if needOrigin {
+		resolveCtx, resolveCancel := context.WithTimeout(roundCtx, min(2*time.Second, timeout))
+		id, rerr := r.cfg.ResolveOriginHubID(resolveCtx)
+		resolveCancel()
+		if rerr == nil {
+			if id = strings.TrimSpace(id); id != "" {
+				r.shipper.SetOriginHubID(id)
+				r.mu.Lock()
+				r.originResolved = true
+				r.mu.Unlock()
+			}
+		} else {
+			log.Debug("Trajectory shipper: hub ID not resolved yet: %v", rerr)
+		}
+	}
 
 	res, err := r.shipper.RunRound(roundCtx, opts)
 	if err != nil {

@@ -167,9 +167,11 @@ func TestGuardT3FinalLinesReplayUnchanged(t *testing.T) {
 	}
 }
 
-// T4: a copied home under another hub: the relocation persists across
-// reopen, new appends are refused (seq gap, counted), provisional lines are
-// held, and already-final lines drain unchanged with the origin hub.
+// T4: a copied home under another hub: confirmed relocation parks pending
+// pre-move events under relocated/<old_hub_id>/, starts a new reporting period
+// pinned to the new hub with a fresh epoch and seq=0, and accepts new appends
+// for the new hub; pre-move events are counted in RelocatedUndelivered and
+// never sent to the new hub.
 func TestGuardT4CrossHubCopyRefusesAndHolds(t *testing.T) {
 	o := testOutbox(t)
 	_, _ = o.PinHubID("hub-A")
@@ -179,43 +181,42 @@ func TestGuardT4CrossHubCopyRefusesAndHolds(t *testing.T) {
 	}
 	mustAppend(t, o, draftFor("a", "rid1:staged", outboxTestTS), AppendWritten)
 	cp := copyOutbox(t, o)
-	readyBefore := drainAll(t, o)
+	epochBefore := ledger(t, cp).Epoch
 
 	c := &capture{}
 	d := NewAnalyticsDrainer(cp, c.send, trustedHub("hub-B"))
 	runConfirmed(d)
-	if got := d.VerifiedHubID(); got != "" {
-		t.Errorf("VerifiedHubID after mismatch = %q, want empty", got)
+	if got := d.VerifiedHubID(); got != "hub-B" {
+		t.Errorf("VerifiedHubID after confirmed relocation = %q, want hub-B", got)
 	}
 	if got := d.ObservedHubID(); got != "hub-B" {
 		t.Errorf("ObservedHubID = %q, want hub-B", got)
 	}
-	if len(c.lines) != 1 || c.lines[0] != readyBefore[0] {
-		t.Fatalf("final line must drain unchanged: %q vs %q", c.lines, readyBefore)
-	}
 
 	r := reopen(t, cp)
 	l := ledger(t, r)
-	if l.RelocatedHubID != "hub-B" || l.HubMismatchTotal != 1 || l.PinnedHubID != "hub-A" {
-		t.Fatalf("ledger after reopen = %+v", l)
+	if l.RelocatedHubID != "" || l.HubMismatchTotal != 1 || l.PinnedHubID != "hub-B" || l.Epoch == epochBefore || l.LastSeq != 0 {
+		t.Fatalf("ledger after reopen = %+v (want re-pinned hub-B, new epoch, seq 0, hub_mismatch 1)", l)
 	}
-	seqBefore := l.LastSeq
+	if l.RelocatedUndelivered == 0 || l.RelocatedHubCount != 1 {
+		t.Fatalf("parked counts after relocation = undelivered:%d hubs:%d, want >=1 and 1", l.RelocatedUndelivered, l.RelocatedHubCount)
+	}
 	ev := draftFor("a", "rid1:new", outboxTestTS)
-	if got, err := r.AppendUsage(ev); err != nil || got != AppendRefusedRelocated {
-		t.Fatalf("append on relocated outbox = %d, %v", got, err)
+	if got, err := r.AppendUsage(ev); err != nil || got != AppendWritten {
+		t.Fatalf("append on relocated outbox = %d, %v; want AppendWritten", got, err)
 	}
 	l = ledger(t, r)
-	if l.LastSeq != seqBefore+1 || l.RelocatedRefusedTotal != 1 {
-		t.Errorf("refusal must consume a seq and count: seq %d->%d, refused %d", seqBefore, l.LastSeq, l.RelocatedRefusedTotal)
+	if l.LastSeq != 1 || l.RelocatedRefusedTotal != 0 {
+		t.Errorf("new period append must start at seq 1: seq %d, refused %d", l.LastSeq, l.RelocatedRefusedTotal)
 	}
-	if s := r.Stats(); !s.Relocated || s.PersistedRelocatedRefused != 1 || s.PersistedHubMismatch != 1 || s.RelocatedRefused != 1 {
+	if s := r.Stats(); s.Relocated || s.PersistedHubMismatch != 1 || s.PersistedRelocatedUndelivered != l.RelocatedUndelivered || s.RelocatedHubCount != 1 {
 		t.Errorf("stats = %+v", s)
 	}
-	if n, err := r.finalize(context.Background(), "hub-A"); !errors.Is(err, ErrAnalyticsOutboxRelocated) || n != 0 {
-		t.Errorf("Finalize on relocated outbox = %d, %v", n, err)
+	if n, err := r.finalize(context.Background(), "hub-A"); !errors.Is(err, ErrAnalyticsHubNotVerified) || n != 0 {
+		t.Errorf("Finalize with old hub-A = %d, %v; want ErrAnalyticsHubNotVerified", n, err)
 	}
-	if len(stagingLines(t, r)) != 1 || l.PendingBytes == 0 {
-		t.Error("provisional line must stay held (pending), not finalized or dropped")
+	if n, err := r.finalize(context.Background(), "hub-B"); err != nil || n != 1 {
+		t.Errorf("Finalize with new hub-B = %d, %v; want 1, nil", n, err)
 	}
 }
 
@@ -354,13 +355,11 @@ func TestGuardT9TwoDrainersAndConcurrentAppends(t *testing.T) {
 	runConfirmed(dB)
 	wg.Wait()
 	close(outcomes)
-	written, refused := 0, 0
+	written := 0
 	for got := range outcomes {
 		switch got {
 		case AppendWritten:
 			written++
-		case AppendRefusedRelocated:
-			refused++
 		default:
 			t.Errorf("racing append outcome = %d", got)
 		}
@@ -369,26 +368,40 @@ func TestGuardT9TwoDrainersAndConcurrentAppends(t *testing.T) {
 	if l.AppendFailedTotal != 0 {
 		t.Errorf("append_failed = %d, want 0", l.AppendFailedTotal)
 	}
-	if int64(refused) != l.RelocatedRefusedTotal || l.LastSeq != 40 || written != len(stagingLines(t, o)) {
-		t.Errorf("accounting: written %d (staged %d), refused %d (ledger %d), last seq %d (want 40)",
-			written, len(stagingLines(t, o)), refused, l.RelocatedRefusedTotal, l.LastSeq)
+	if l.PinnedHubID != "hub-B" || l.HubMismatchTotal != 1 {
+		t.Errorf("ledger after concurrent relocation = %+v", l)
+	}
+	// Every append was accepted (either parked before relocation or written in
+	// the new hub-B period, and possibly already drained by dB).
+	if written != 40 {
+		t.Errorf("written = %d, want 40", written)
 	}
 	for _, line := range stagingLines(t, o) {
 		if decodeUsage(t, line).HubID != "" {
 			t.Errorf("staged line stamped: %s", line)
 		}
 	}
-	if n, err := o.finalize(context.Background(), dA.VerifiedHubID()); !errors.Is(err, ErrAnalyticsOutboxRelocated) || n != 0 {
+	if n, err := o.finalize(context.Background(), dA.VerifiedHubID()); !errors.Is(err, ErrAnalyticsHubNotVerified) || n != 0 {
 		t.Fatalf("A's stale verification bypassed the relocation: %d, %v", n, err)
 	}
+	// Pin two-process behaviour (O3): a stale drainer verified on hub-A
+	// cannot finalize active staging lines after B re-pinned to hub-B. Any
+	// line dA drains from relocated/hub-A/ belongs to hub-A; active hub-B
+	// staging lines stay unstamped and undelivered by dA.
+	stagedBefore := stagingLines(t, o)
 	dA.RunOnce(context.Background())
-	if len(ca.lines)+len(cb.lines) != 0 {
-		t.Errorf("held lines were sent: %d", len(ca.lines)+len(cb.lines))
+	for _, line := range ca.lines {
+		if gotHub := decodeUsage(t, line).HubID; gotHub != "hub-A" {
+			t.Errorf("stale drainer A delivered line for hub %q, want only hub-A", gotHub)
+		}
+	}
+	if len(stagingLines(t, o)) != len(stagedBefore) {
+		t.Errorf("stale drainer A finalized active hub-B staging lines: before=%d after=%d", len(stagedBefore), len(stagingLines(t, o)))
 	}
 }
 
-// The per-file commit re-checks the relocation under the lock: a
-// relocation recorded after rotation refuses the ready file.
+// The per-file commit re-checks the pin under the lock: a relocation
+// completed after rotation refuses the ready file for the old hub.
 func TestGuardCommitRechecksRelocation(t *testing.T) {
 	o := testOutbox(t)
 	_, _ = o.PinHubID("hub-A")
@@ -400,22 +413,24 @@ func TestGuardCommitRechecksRelocation(t *testing.T) {
 	if err != nil || len(files) != 1 {
 		t.Fatalf("finalizing files = %v, %v", files, err)
 	}
-	if err := reopen(t, o).recordRelocation("hub-B"); err != nil {
+	if _, err := reopen(t, o).relocateToHub("hub-B"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := o.finalizeFile(files[0], "hub-A"); !errors.Is(err, ErrAnalyticsOutboxRelocated) {
-		t.Fatalf("commit after relocation = %v, want ErrAnalyticsOutboxRelocated", err)
+	// The finalizing file was parked under relocated/hub-A/ and pin is now hub-B.
+	if _, err := o.finalizeFile(files[0], "hub-A"); err == nil {
+		t.Fatalf("commit after relocation succeeded unexpectedly")
 	}
 	if ready, _ := o.readyFiles(); len(ready) != 0 {
 		t.Errorf("ready files = %v, want none", ready)
 	}
-	if _, err := os.Stat(filepath.Join(o.Dir(), files[0])); err != nil {
-		t.Errorf("finalizing file must stay held: %v", err)
+	if _, err := os.Stat(filepath.Join(o.Dir(), "relocated", "hub-A", files[0])); err != nil {
+		t.Errorf("finalizing file must be parked under relocated/hub-A/: %v", err)
 	}
 }
 
 // T10: a staged line from an older build that already carries hub_id is
-// copied byte-identically when verified, and held when relocated.
+// copied byte-identically when verified, and parked under relocated/hub-A/
+// when relocated to hub-B.
 func TestGuardT10LegacyStampedLine(t *testing.T) {
 	for _, relocated := range []bool{false, true} {
 		o := testOutbox(t)
@@ -440,8 +455,9 @@ func TestGuardT10LegacyStampedLine(t *testing.T) {
 		}
 		runConfirmed(NewAnalyticsDrainer(o, c.send, trustedHub(hub)))
 		if relocated {
-			if len(c.lines) != 0 || len(stagingLines(t, o)) != 1 {
-				t.Errorf("relocated: legacy line sent %d, staged %d; want held", len(c.lines), len(stagingLines(t, o)))
+			l := ledger(t, o)
+			if len(c.lines) != 0 || l.RelocatedUndelivered != 1 || l.PinnedHubID != "hub-B" {
+				t.Errorf("relocated: legacy line sent %d, parked %d, pin %q; want 0 sent, 1 parked, pin hub-B", len(c.lines), l.RelocatedUndelivered, l.PinnedHubID)
 			}
 			continue
 		}
@@ -477,12 +493,10 @@ func TestGuardNilDrainerAccessors(t *testing.T) {
 	}
 }
 
-// Supported Scion path, unsupported for analytics continuity (temporary
-// limitation): unlink, then `scion hub link` to another hub re-registers
-// the same home as a NEW agent (new agent ID, so a new namespace). Old
-// final bytes drain unchanged; new observations are refused (fail-closed,
-// no pin or epoch reset); the sticky marker survives restarts, including a
-// later process that resolves the original hub again.
+// Unlink, then `scion hub link` to another hub (P6.3a Option B): pre-move
+// pending lines are parked under relocated/<old_hub_id>/, the outbox re-pins
+// to hub-B with a new epoch and seq=0, and new observations flow to hub-B.
+// Relinking back to hub-A delivers the parked hub-A events exactly once.
 func TestGuardRelinkToAnotherHubAsNewAgent(t *testing.T) {
 	o := testOutbox(t)
 	_, _ = o.PinHubID("hub-A")
@@ -491,43 +505,39 @@ func TestGuardRelinkToAnotherHubAsNewAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustAppend(t, o, draftFor("agent-old", "rid1:staged", outboxTestTS), AppendWritten)
-	readyBytes, err := os.ReadFile(filepath.Join(o.Dir(), readyName(1)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	epoch := ledger(t, o).Epoch
+	epochA := ledger(t, o).Epoch
 
 	// Process 1 after re-link: hub B, new agent ID.
-	c := &capture{}
-	d := NewAnalyticsDrainer(o, c.send, trustedHub("hub-B"))
-	runConfirmed(d)
-	if len(c.lines) != 1 || c.lines[0]+"\n" != string(readyBytes) {
-		t.Fatalf("old final bytes must drain unchanged: %q", c.lines)
+	cB := &capture{}
+	dB := NewAnalyticsDrainer(o, cB.send, trustedHub("hub-B"))
+	runConfirmed(dB)
+	l := ledger(t, o)
+	if l.PinnedHubID != "hub-B" || l.Epoch == epochA || l.LastSeq != 0 || l.RelocatedUndelivered == 0 {
+		t.Fatalf("after move to hub-B: ledger %+v", l)
 	}
-	if got, err := o.AppendUsage(draftFor("agent-new", "rid1:new", outboxTestTS)); err != nil || got != AppendRefusedRelocated {
-		t.Fatalf("new agent's observation = %d, %v; want refused", got, err)
+	if got, err := o.AppendUsage(draftFor("agent-new", "rid1:new", outboxTestTS)); err != nil || got != AppendWritten {
+		t.Fatalf("new agent's observation = %d, %v; want AppendWritten", got, err)
+	}
+	dB.RunOnce(context.Background())
+	if len(cB.lines) == 0 || decodeUsage(t, cB.lines[len(cB.lines)-1]).HubID != "hub-B" {
+		t.Fatalf("new observation must drain to hub-B: %q", cB.lines)
 	}
 
-	// Restarts: the marker is sticky; no pin or epoch reset, even when a
-	// later process resolves hub A again.
-	for _, hub := range []string{"hub-B", "hub-A"} {
-		r := reopen(t, o)
-		c := &capture{}
-		dr := NewAnalyticsDrainer(r, c.send, trustedHub(hub))
-		dr.RunOnce(context.Background())
-		l := ledger(t, r)
-		if l.RelocatedHubID != "hub-B" || l.PinnedHubID != "hub-A" || l.Epoch != epoch {
-			t.Fatalf("after restart (resolving %s): ledger %+v", hub, l)
-		}
-		if got, err := r.AppendUsage(draftFor("agent-new", "rid1:again-"+hub, outboxTestTS)); err != nil || got != AppendRefusedRelocated {
-			t.Fatalf("after restart (resolving %s): append = %d, %v", hub, got, err)
-		}
-		if len(c.lines) != 0 || len(stagingLines(t, r)) != 1 {
-			t.Fatalf("after restart (resolving %s): sent %d, staged %d; want held", hub, len(c.lines), len(stagingLines(t, r)))
+	// Relink back to hub-A: parked events from hub-A are delivered once.
+	rA := reopen(t, o)
+	cA := &capture{}
+	dA := NewAnalyticsDrainer(rA, cA.send, trustedHub("hub-A"))
+	runConfirmed(dA)
+	if len(cA.lines) == 0 {
+		t.Fatalf("relink to hub-A must deliver parked hub-A events")
+	}
+	for _, line := range cA.lines {
+		if decodeUsage(t, line).HubID != "hub-A" {
+			t.Errorf("parked event hub_id = %q, want hub-A", decodeUsage(t, line).HubID)
 		}
 	}
-	if l := ledger(t, o); l.RelocatedRefusedTotal != 3 {
-		t.Errorf("relocated_refused = %d, want 3", l.RelocatedRefusedTotal)
+	if l := ledger(t, rA); l.RelocatedUndelivered != 0 || l.RelocatedHubCount != 0 {
+		t.Errorf("after relink drain: undelivered=%d hubs=%d, want 0, 0", l.RelocatedUndelivered, l.RelocatedHubCount)
 	}
 }
 
@@ -642,18 +652,19 @@ func scriptedHub(ids ...string) HubIDResolver {
 // unconfirmed, finalize is held and final lines drain unchanged.
 func TestGuardRelocationDebounce(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		ids           []string
-		steps         []time.Duration // clock offsets of successive runs
-		wantRelocated string
-		wantVerified  string
+		name         string
+		ids          []string
+		steps        []time.Duration // clock offsets of successive runs
+		wantPinned   string
+		wantMismatch int64
+		wantVerified string
 	}{
-		{"single differing read", []string{"hub-B"}, []time.Duration{0}, "", ""},
-		{"agreeing too early", []string{"hub-B", "hub-B"}, []time.Duration{0, analyticsRelocationConfirm - time.Second}, "", ""},
-		{"agreeing after the delay", []string{"hub-B", "hub-B"}, []time.Duration{0, analyticsRelocationConfirm}, "hub-B", ""},
-		{"misroute clears", []string{"hub-B", "hub-A"}, []time.Duration{0, analyticsRelocationConfirm}, "", "hub-A"},
-		{"different hub restarts", []string{"hub-B", "hub-C", "hub-C"}, []time.Duration{0, analyticsRelocationConfirm, analyticsRelocationConfirm}, "", ""},
-		{"restarted then confirmed", []string{"hub-B", "hub-C", "hub-C"}, []time.Duration{0, analyticsRelocationConfirm, 2 * analyticsRelocationConfirm}, "hub-C", ""},
+		{"single differing read", []string{"hub-B"}, []time.Duration{0}, "hub-A", 0, ""},
+		{"agreeing too early", []string{"hub-B", "hub-B"}, []time.Duration{0, analyticsRelocationConfirm - time.Second}, "hub-A", 0, ""},
+		{"agreeing after the delay", []string{"hub-B", "hub-B"}, []time.Duration{0, analyticsRelocationConfirm}, "hub-B", 1, "hub-B"},
+		{"misroute clears", []string{"hub-B", "hub-A"}, []time.Duration{0, analyticsRelocationConfirm}, "hub-A", 0, "hub-A"},
+		{"different hub restarts", []string{"hub-B", "hub-C", "hub-C"}, []time.Duration{0, analyticsRelocationConfirm, analyticsRelocationConfirm}, "hub-A", 0, ""},
+		{"restarted then confirmed", []string{"hub-B", "hub-C", "hub-C"}, []time.Duration{0, analyticsRelocationConfirm, 2 * analyticsRelocationConfirm}, "hub-C", 1, "hub-C"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := testOutbox(t)
@@ -672,25 +683,26 @@ func TestGuardRelocationDebounce(t *testing.T) {
 				d.RunOnce(context.Background())
 			}
 			l := ledger(t, o)
-			if l.RelocatedHubID != tc.wantRelocated || d.VerifiedHubID() != tc.wantVerified {
-				t.Fatalf("relocated %q (want %q), verified %q (want %q)", l.RelocatedHubID, tc.wantRelocated, d.VerifiedHubID(), tc.wantVerified)
+			if l.PinnedHubID != tc.wantPinned || l.HubMismatchTotal != tc.wantMismatch || d.VerifiedHubID() != tc.wantVerified {
+				t.Fatalf("pinned %q (want %q), mismatch %d (want %d), verified %q (want %q)",
+					l.PinnedHubID, tc.wantPinned, l.HubMismatchTotal, tc.wantMismatch, d.VerifiedHubID(), tc.wantVerified)
 			}
-			if tc.wantRelocated == "" && tc.wantVerified == "" && d.ObservedHubID() != "" {
+			if tc.wantVerified == "" && d.ObservedHubID() != "" {
 				t.Errorf("unconfirmed: ObservedHubID = %q, want empty", d.ObservedHubID())
 			}
 			wantSent := 1
-			if tc.wantVerified != "" {
+			if tc.wantVerified == "hub-A" {
 				wantSent = 2
 			}
 			if len(c.lines) != wantSent {
-				t.Errorf("sent %d, want %d (final line always; provisional only once verified)", len(c.lines), wantSent)
+				t.Errorf("sent %d, want %d", len(c.lines), wantSent)
 			}
 		})
 	}
 }
 
 // R2 publication order: ObservedHubID and VerifiedHubID are still empty
-// while PinHubID (and, on a confirmed mismatch, recordRelocation) holds
+// while PinHubID (and, on a confirmed mismatch, relocateToHub) holds
 // the outbox lock; they are published only afterwards.
 func TestGuardPublicationOrder(t *testing.T) {
 	type seen struct{ observed, verified string }
@@ -732,14 +744,14 @@ func TestGuardPublicationOrder(t *testing.T) {
 		d.now = func() time.Time { return clock }
 		d.RunOnce(context.Background()) // candidate
 		clock = clock.Add(analyticsRelocationConfirm)
-		got, stop := watch(o, &d, 2) // PinHubID, then recordRelocation
+		got, stop := watch(o, &d, 2) // PinHubID, then relocateToHub
 		d.RunOnce(context.Background())
 		stop()
 		if len(*got) != 2 || (*got)[0] != (seen{}) || (*got)[1] != (seen{}) {
-			t.Fatalf("accessors during PinHubID/recordRelocation = %+v, want empty", *got)
+			t.Fatalf("accessors during PinHubID/relocateToHub = %+v, want empty", *got)
 		}
-		if d.ObservedHubID() != "hub-B" || d.VerifiedHubID() != "" || ledger(t, o).RelocatedHubID != "hub-B" {
-			t.Errorf("after: observed %q verified %q", d.ObservedHubID(), d.VerifiedHubID())
+		if d.ObservedHubID() != "hub-B" || d.VerifiedHubID() != "hub-B" || ledger(t, o).PinnedHubID != "hub-B" {
+			t.Errorf("after: observed %q verified %q pin %q", d.ObservedHubID(), d.VerifiedHubID(), ledger(t, o).PinnedHubID)
 		}
 	})
 }
@@ -764,7 +776,7 @@ func TestGuardDeadLettersPersistOnlyWithCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	files, _ := o.finalizingFiles()
-	if err := o.recordRelocation("hub-B"); err != nil {
+	if err := os.WriteFile(filepath.Join(o.Dir(), "relocated"), []byte("hub-B"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {

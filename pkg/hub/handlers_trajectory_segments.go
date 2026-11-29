@@ -425,13 +425,6 @@ func (s *Server) handleAgentTrajectorySegmentsPrepare(w http.ResponseWriter, r *
 	originHubID := strings.TrimSpace(req.OriginHubID)
 	if originHubID == "" {
 		originHubID = hubID
-	} else if originHubID != hubID {
-		// P5 wave 1 has no relocation records (P6). Reject any client-supplied
-		// origin_hub_id other than this Hub's ID so Hub-authored manifests
-		// never carry unverified foreign provenance.
-		writeError(w, http.StatusBadRequest, telemetrycontract.TrajectoryErrInvalidSegment,
-			"origin_hub_id must be empty or match this Hub's ID", nil)
-		return
 	}
 
 	// Check existing segment first so idempotent replays of already-committed
@@ -638,11 +631,23 @@ func validateTrajectoryPrepareRequest(req *telemetrycontract.TrajectorySegmentPr
 	if !isPrintableTrajectoryField(req.SessionID) {
 		return fmt.Errorf("session_id must contain only printable UTF-8 characters")
 	}
-	if len(req.OriginHubID) > trajectoryMetadataFieldMaxLen {
-		return fmt.Errorf("origin_hub_id exceeds maximum length of %d bytes", trajectoryMetadataFieldMaxLen)
+	if req.OriginHubID != "" {
+		if err := validateTrajectoryOriginHubID(req.OriginHubID); err != nil {
+			return err
+		}
 	}
-	if !isPrintableTrajectoryField(req.OriginHubID) {
-		return fmt.Errorf("origin_hub_id must contain only printable UTF-8 characters")
+	return nil
+}
+
+// validateTrajectoryOriginHubID validates a client-supplied origin_hub_id
+// using the shared telemetrycontract hub-ID syntax validator (1..128 bytes of
+// [A-Za-z0-9._:-], excluding "." and "..", with no surrounding whitespace).
+func validateTrajectoryOriginHubID(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if err := telemetrycontract.ValidateHubID(raw); err != nil {
+		return fmt.Errorf("invalid origin_hub_id: %w", err)
 	}
 	return nil
 }

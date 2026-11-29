@@ -2866,6 +2866,8 @@ var (
 		{Name: "supported_signals", Type: field.TypeJSON, Nullable: true},
 		{Name: "anomalous_count", Type: field.TypeInt64, Default: 0},
 		{Name: "schema_drift_detected", Type: field.TypeBool, Default: false},
+		{Name: "relocated_undelivered", Type: field.TypeInt64, Default: 0},
+		{Name: "relocated_hub_count", Type: field.TypeInt64, Default: 0},
 		{Name: "final_state", Type: field.TypeString, Default: "open"},
 		{Name: "updated_at", Type: field.TypeTime},
 	}
@@ -2888,12 +2890,12 @@ var (
 			{
 				Name:    "meterhealth_final_state_updated_at",
 				Unique:  false,
-				Columns: []*schema.Column{MeterHealthColumns[14], MeterHealthColumns[15]},
+				Columns: []*schema.Column{MeterHealthColumns[16], MeterHealthColumns[17]},
 			},
 			{
 				Name:    "meterhealth_updated_at",
 				Unique:  false,
-				Columns: []*schema.Column{MeterHealthColumns[15]},
+				Columns: []*schema.Column{MeterHealthColumns[17]},
 			},
 			{
 				Name:    "meterhealth_last_receipt_at_agent_id",

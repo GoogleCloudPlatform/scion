@@ -2837,12 +2837,20 @@ func init() {
 	meterhealthDescSchemaDriftDetected := meterhealthFields[13].Descriptor()
 	// meterhealth.DefaultSchemaDriftDetected holds the default value on creation for the schema_drift_detected field.
 	meterhealth.DefaultSchemaDriftDetected = meterhealthDescSchemaDriftDetected.Default.(bool)
+	// meterhealthDescRelocatedUndelivered is the schema descriptor for relocated_undelivered field.
+	meterhealthDescRelocatedUndelivered := meterhealthFields[14].Descriptor()
+	// meterhealth.DefaultRelocatedUndelivered holds the default value on creation for the relocated_undelivered field.
+	meterhealth.DefaultRelocatedUndelivered = meterhealthDescRelocatedUndelivered.Default.(int64)
+	// meterhealthDescRelocatedHubCount is the schema descriptor for relocated_hub_count field.
+	meterhealthDescRelocatedHubCount := meterhealthFields[15].Descriptor()
+	// meterhealth.DefaultRelocatedHubCount holds the default value on creation for the relocated_hub_count field.
+	meterhealth.DefaultRelocatedHubCount = meterhealthDescRelocatedHubCount.Default.(int64)
 	// meterhealthDescFinalState is the schema descriptor for final_state field.
-	meterhealthDescFinalState := meterhealthFields[14].Descriptor()
+	meterhealthDescFinalState := meterhealthFields[16].Descriptor()
 	// meterhealth.DefaultFinalState holds the default value on creation for the final_state field.
 	meterhealth.DefaultFinalState = meterhealthDescFinalState.Default.(string)
 	// meterhealthDescUpdatedAt is the schema descriptor for updated_at field.
-	meterhealthDescUpdatedAt := meterhealthFields[15].Descriptor()
+	meterhealthDescUpdatedAt := meterhealthFields[17].Descriptor()
 	// meterhealth.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	meterhealth.DefaultUpdatedAt = meterhealthDescUpdatedAt.Default.(func() time.Time)
 	// meterhealth.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

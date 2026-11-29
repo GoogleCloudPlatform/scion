@@ -67,6 +67,10 @@ func (MeterHealth) Fields() []ent.Field {
 			Default(0),
 		field.Bool("schema_drift_detected").
 			Default(false),
+		field.Int64("relocated_undelivered").
+			Default(0),
+		field.Int64("relocated_hub_count").
+			Default(0),
 		field.String("final_state").
 			Default(store.MeterHealthFinalStateOpen),
 		field.Time("updated_at").
