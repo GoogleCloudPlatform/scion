@@ -135,16 +135,11 @@ func (l *cspReportLimiter) AllowRecord() bool {
 // the /64 of an IPv6 address, since one IPv6 host usually holds a whole
 // /64. Anything else is used as is.
 func cspReportClientKey(ip string) string {
-	parsed := net.ParseIP(ip)
-	if parsed == nil || parsed.To4() != nil {
-		return ip
-	}
-	return parsed.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	return rateLimitClientKey(ip)
 }
 
-// StartCleanup evicts stale per-IP buckets until ctx is cancelled. Without
-// it the bounded bucket map fills after maxEntries distinct client IPs and
-// refuses every new one.
+// StartCleanup evicts stale per-IP buckets until ctx is cancelled so idle
+// entries do not linger in the bounded bucket map.
 func (l *cspReportLimiter) StartCleanup(ctx context.Context) {
 	l.read.StartCleanup(ctx)
 	l.perIP.StartCleanup(ctx)

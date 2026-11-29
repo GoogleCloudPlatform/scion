@@ -15,8 +15,10 @@
 package hub
 
 import (
+	"container/list"
 	"context"
 	"math"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -47,8 +49,9 @@ const (
 	geExchangeBurst = 20
 
 	// geExchangeLimiterMaxEntries is the maximum number of tracked client
-	// IPs. Under hostile unique-IP churn, this bounds memory to O(maxEntries).
-	// When full, new IPs are rejected (fail closed) until cleanup frees slots.
+	// keys. Under high key cardinality, this bounds memory to O(maxEntries).
+	// When full, the least-recently-used entry is evicted so new callers
+	// are admitted and tracked without growing the table.
 	geExchangeLimiterMaxEntries = 10000
 
 	// geExchangeLimiterMaxAge is the maximum age of a limiter entry before
@@ -67,12 +70,13 @@ const (
 	geExchangeMaxBodyBytes = 8 * 1024
 )
 
-// geExchangeRateLimiter is a per-client-IP token bucket rate limiter for the
-// GE exchange endpoint. It is bounded in size: at most MaxEntries IPs are
-// tracked, with deterministic expiry/cleanup under hostile churn.
+// geExchangeRateLimiter is a per-client-IP token bucket rate limiter.
+// It is bounded in size: at most maxEntries keys are tracked, with LRU
+// eviction when full and periodic expiry of stale entries.
 type geExchangeRateLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*geExchangeBucket
+	order   list.List // front = most recently used, back = least recently used
 	// Configurable for testing.
 	rate       float64
 	burst      int
@@ -88,8 +92,25 @@ type geExchangeRateLimiter struct {
 }
 
 type geExchangeBucket struct {
+	key       string
 	tokens    float64
 	lastCheck time.Time
+	elem      *list.Element
+}
+
+// rateLimitClientKey normalizes a client key for per-IP rate limiting:
+//   - IPv4 and IPv4-mapped IPv6 addresses return canonical IPv4.
+//   - Pure IPv6 addresses are grouped by their /64 prefix.
+//   - Non-IP keys (such as "*" or already-formatted prefixes) are returned unchanged.
+func rateLimitClientKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	if addr.Is4() || addr.Is4In6() {
+		return addr.Unmap().String()
+	}
+	return netip.PrefixFrom(addr.WithZone(""), 64).Masked().String()
 }
 
 // newGEExchangeRateLimiter creates a new rate limiter with production defaults.
@@ -107,34 +128,54 @@ func newGEExchangeRateLimiter() *geExchangeRateLimiter {
 
 // Allow checks whether the given client IP is within the rate limit.
 // Returns (allowed bool, retryAfterSeconds int).
-// When the limiter is at capacity (maxEntries), new IPs are rejected to
-// prevent unbounded memory growth under hostile churn.
+// IPv6 addresses are grouped by /64; IPv4 and IPv4-mapped IPv6 addresses
+// use their canonical IPv4 string. When the limiter is at capacity
+// (maxEntries), the least-recently-used entry is evicted so new callers
+// are admitted and tracked while memory stays bounded.
 func (l *geExchangeRateLimiter) Allow(clientIP string) (bool, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	key := rateLimitClientKey(clientIP)
 	now := l.nowFunc()
-	b, ok := l.buckets[clientIP]
+	b, ok := l.buckets[key]
 	if !ok {
-		// New IP — check capacity bound.
-		if len(l.buckets) >= l.maxEntries {
-			// At capacity: fail closed. Retry after one cleanup interval.
-			return false, int(math.Ceil(geExchangeCleanupInterval.Seconds()))
+		if l.maxEntries <= 0 {
+			return true, 0
 		}
-		l.buckets[clientIP] = &geExchangeBucket{
+		for len(l.buckets) >= l.maxEntries {
+			oldest := l.order.Back()
+			if oldest == nil {
+				break
+			}
+			l.order.Remove(oldest)
+			if ob, ok := oldest.Value.(*geExchangeBucket); ok {
+				delete(l.buckets, ob.key)
+			}
+		}
+		nb := &geExchangeBucket{
+			key:       key,
 			tokens:    float64(l.burst) - 1,
 			lastCheck: now,
 		}
+		nb.elem = l.order.PushFront(nb)
+		l.buckets[key] = nb
 		return true, 0
+	}
+
+	if b.elem != nil {
+		l.order.MoveToFront(b.elem)
 	}
 
 	// Refill tokens.
 	elapsed := now.Sub(b.lastCheck).Seconds()
-	b.tokens += elapsed * l.rate
-	if b.tokens > float64(l.burst) {
-		b.tokens = float64(l.burst)
+	if elapsed > 0 {
+		b.tokens += elapsed * l.rate
+		if b.tokens > float64(l.burst) {
+			b.tokens = float64(l.burst)
+		}
+		b.lastCheck = now
 	}
-	b.lastCheck = now
 
 	if b.tokens >= 1 {
 		b.tokens--
@@ -156,9 +197,12 @@ func (l *geExchangeRateLimiter) Cleanup(now time.Time) {
 	defer l.mu.Unlock()
 
 	cutoff := now.Add(-l.maxAge)
-	for ip, b := range l.buckets {
+	for key, b := range l.buckets {
 		if b.lastCheck.Before(cutoff) {
-			delete(l.buckets, ip)
+			if b.elem != nil {
+				l.order.Remove(b.elem)
+			}
+			delete(l.buckets, key)
 		}
 	}
 }

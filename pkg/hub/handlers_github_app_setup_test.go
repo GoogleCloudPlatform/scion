@@ -662,10 +662,8 @@ func TestServer_GitHubAppSetupRateLimiter_CleanupRunsInBackground(t *testing.T) 
 	if allowed, _ := srv.githubAppSetupRateLimiter.Allow(req1); !allowed {
 		t.Fatal("first IP should be allowed")
 	}
-	req2 := httptest.NewRequest(http.MethodGet, "/github-app/setup?installation_id=1", nil)
-	req2.RemoteAddr = "198.51.100.10:1"
-	if allowed, _ := srv.githubAppSetupRateLimiter.Allow(req2); allowed {
-		t.Fatal("second IP should be refused when limiter is at capacity (maxEntries=1)")
+	if got := srv.githubAppSetupRateLimiter.buckets.Len(); got != 1 {
+		t.Fatalf("bucket count = %d, want 1", got)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -674,12 +672,12 @@ func TestServer_GitHubAppSetupRateLimiter_CleanupRunsInBackground(t *testing.T) 
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if allowed, _ := srv.githubAppSetupRateLimiter.Allow(req2); allowed {
+		if srv.githubAppSetupRateLimiter.buckets.Len() == 0 {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatal("second IP was still refused after 2s; StartBackgroundServices did not run githubAppSetupRateLimiter.StartCleanup")
+	t.Fatal("stale bucket was not evicted after 2s; StartBackgroundServices did not run githubAppSetupRateLimiter.StartCleanup")
 }
 
 func TestHandleGitHubAppSetup_RedirectCarriesMatchedCountAndIsSameOrigin(t *testing.T) {
