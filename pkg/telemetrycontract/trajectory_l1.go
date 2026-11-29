@@ -183,6 +183,17 @@ var harnessTrajectoryRegistry = map[string]HarnessTrajectorySpec{
 		RequestIDScope:         ClaudeRequestIDScope,
 		RequestIDEvent:         ClaudeRequestIDEvent,
 	},
+	"codex": {
+		Harness: "codex",
+		Rules: []TrajectoryArtifactRule{
+			{
+				Root:   ".codex/sessions",
+				Suffix: ".jsonl",
+				Kind:   TrajectoryArtifactKindJSONLAppend,
+			},
+		},
+		ConverterParserVersion: "codex-1",
+	},
 	"gemini-cli": {
 		Harness: "gemini-cli",
 		Rules: []TrajectoryArtifactRule{

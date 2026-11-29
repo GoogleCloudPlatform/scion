@@ -222,6 +222,34 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 	if got := NativeRequestIDHashForHarness("muse-code", "req-123"); got != "" {
 		t.Fatalf("NativeRequestIDHashForHarness(muse-code) = %q, want empty", got)
 	}
+
+	// Codex: .codex/sessions/**/*.jsonl (jsonl_append), codex-1 converter,
+	// no Track 1 per-request ID scope/event.
+	codex, ok := HarnessTrajectorySpecFor("codex")
+	if !ok {
+		t.Fatal("HarnessTrajectorySpecFor(codex) = false, want true")
+	}
+	if codex.Harness != "codex" || len(codex.Rules) != 1 {
+		t.Fatalf("unexpected codex spec: %+v", codex)
+	}
+	if codex.Rules[0].Root != ".codex/sessions" ||
+		codex.Rules[0].Suffix != ".jsonl" ||
+		codex.Rules[0].PathPattern != "" ||
+		codex.Rules[0].Kind != TrajectoryArtifactKindJSONLAppend {
+		t.Fatalf("unexpected codex rule: %+v", codex.Rules[0])
+	}
+	if codex.ConverterParserVersion != "codex-1" {
+		t.Fatalf("codex ConverterParserVersion = %q, want %q", codex.ConverterParserVersion, "codex-1")
+	}
+	if err := ValidateParserVersion(codex.ConverterParserVersion); err != nil {
+		t.Fatalf("codex ConverterParserVersion %q failed validation: %v", codex.ConverterParserVersion, err)
+	}
+	if codex.RequestIDScope != "" || codex.RequestIDEvent != "" {
+		t.Fatalf("codex RequestIDScope/RequestIDEvent = %q/%q, want empty (Track 1 has no per-request id)", codex.RequestIDScope, codex.RequestIDEvent)
+	}
+	if got := NativeRequestIDHashForHarness("codex", "resp_123"); got != "" {
+		t.Fatalf("NativeRequestIDHashForHarness(codex) = %q, want empty", got)
+	}
 }
 
 // TestRegistryHasNoConverterDependency enforces contract-v2 §B (AC8): the
