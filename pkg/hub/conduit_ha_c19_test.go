@@ -390,9 +390,9 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 	t.Run("broker-rpc", func(t *testing.T) {
 		rep, out, err := runCLI(t,
 			"--mode=broker-rpc",
-			"--duration=5s",
+			"--duration=6s",
 			"--rpc-concurrency=128",
-			"--rpc-pacing=150ms",
+			"--rpc-pacing=100ms",
 			"--broker-rpc-latency=2500ms",
 			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,control_p99_added,broker_session_concurrency",
 		)

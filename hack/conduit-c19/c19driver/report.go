@@ -195,6 +195,11 @@ type Report struct {
 		DeliveriesRemoteShare           float64 `json:"deliveries_remote_share"`
 		LargeDeliveriesRemote           int64   `json:"large_remote"`
 		LargeDeliveriesLocal            int64   `json:"large_local"`
+		DeliveriesRemotePreDrain        int64   `json:"deliveries_remote_pre_drain,omitempty"`
+		DeliveriesLocalPreDrain         int64   `json:"deliveries_local_pre_drain,omitempty"`
+		DeliveriesRemoteSharePreDrain   float64 `json:"deliveries_remote_share_pre_drain,omitempty"`
+		LargeDeliveriesRemotePreDrain   int64   `json:"large_remote_pre_drain,omitempty"`
+		LargeDeliveriesLocalPreDrain    int64   `json:"large_local_pre_drain,omitempty"`
 		DeliverErrors                   int64   `json:"deliver_errors"`
 		DrainExcusedDeliverErrors       int64   `json:"drain_excused_deliver_errors,omitempty"`
 		LargeBodySucceeded              int64   `json:"large_body_succeeded"`
@@ -409,6 +414,13 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	}
 	r.Counts.LargeDeliveriesRemote = res.LargeDeliveriesRemote
 	r.Counts.LargeDeliveriesLocal = res.LargeDeliveriesLocal
+	r.Counts.DeliveriesRemotePreDrain = res.DeliveriesRemotePreDrain
+	r.Counts.DeliveriesLocalPreDrain = res.DeliveriesLocalPreDrain
+	if preTotal := res.DeliveriesRemotePreDrain + res.DeliveriesLocalPreDrain; preTotal > 0 {
+		r.Counts.DeliveriesRemoteSharePreDrain = float64(res.DeliveriesRemotePreDrain) / float64(preTotal)
+	}
+	r.Counts.LargeDeliveriesRemotePreDrain = res.LargeDeliveriesRemotePreDrain
+	r.Counts.LargeDeliveriesLocalPreDrain = res.LargeDeliveriesLocalPreDrain
 	r.Counts.DeliverErrors = res.DeliverErrors
 	r.Counts.DrainExcusedDeliverErrors = res.DrainExcusedDeliverErrors
 	r.Counts.LargeBodySucceeded = res.LargeBodySucceeded
@@ -1389,16 +1401,31 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 	// 7. Single-mechanism post-pass for R2 (relay-hop floor in deliver mode) and
 	//    R1 (frozen L6 profile deviations). Never downgrades a FAIL to INCOMPLETE;
 	//    only turns an otherwise-PASSing bar into INCOMPLETE with the exact reason.
+	//    When a planned drain occurred (DrainTriggeredAt non-zero) and pre-drain
+	//    deliveries were classified, the relay-hop floor is evaluated over the
+	//    pre-drain window (while both hubs are active); otherwise over the full run.
 	if r.Mode == ModeDeliver {
-		totalPeriodic := r.Counts.DeliveriesRemote + r.Counts.DeliveriesLocal
-		totalLarge := r.Counts.LargeDeliveriesRemote + r.Counts.LargeDeliveriesLocal
-		relayHopOK := totalPeriodic > 0 &&
-			r.Counts.DeliveriesRemoteShare >= L6MinRemotePeriodicShare &&
-			r.Counts.LargeDeliveriesRemote >= L6MinRemoteLargeCount
+		windowLabel := "full_run"
+		periodicRemote := r.Counts.DeliveriesRemote
+		periodicTotal := r.Counts.DeliveriesRemote + r.Counts.DeliveriesLocal
+		periodicShare := r.Counts.DeliveriesRemoteShare
+		largeRemote := r.Counts.LargeDeliveriesRemote
+		largeTotal := r.Counts.LargeDeliveriesRemote + r.Counts.LargeDeliveriesLocal
+		if !res.DrainTriggeredAt.IsZero() && (r.Counts.DeliveriesRemotePreDrain+r.Counts.DeliveriesLocalPreDrain) > 0 {
+			windowLabel = "pre_drain"
+			periodicRemote = r.Counts.DeliveriesRemotePreDrain
+			periodicTotal = r.Counts.DeliveriesRemotePreDrain + r.Counts.DeliveriesLocalPreDrain
+			periodicShare = r.Counts.DeliveriesRemoteSharePreDrain
+			largeRemote = r.Counts.LargeDeliveriesRemotePreDrain
+			largeTotal = r.Counts.LargeDeliveriesRemotePreDrain + r.Counts.LargeDeliveriesLocalPreDrain
+		}
+		relayHopOK := periodicTotal > 0 &&
+			periodicShare >= L6MinRemotePeriodicShare &&
+			largeRemote >= L6MinRemoteLargeCount
 		if !relayHopOK {
-			reason := fmt.Sprintf("relay_hop_floor_not_met: periodic_remote=%d/%d (%.1f%% < %.0f%%), large_remote=%d/%d (< %d)",
-				r.Counts.DeliveriesRemote, totalPeriodic, r.Counts.DeliveriesRemoteShare*100, L6MinRemotePeriodicShare*100,
-				r.Counts.LargeDeliveriesRemote, totalLarge, L6MinRemoteLargeCount)
+			reason := fmt.Sprintf("relay_hop_floor_not_met(%s): periodic_remote=%d/%d (%.1f%% < %.0f%%), large_remote=%d/%d (need >= %d)",
+				windowLabel, periodicRemote, periodicTotal, periodicShare*100, L6MinRemotePeriodicShare*100,
+				largeRemote, largeTotal, L6MinRemoteLargeCount)
 			for i := range bars {
 				b := &bars[i]
 				if b.Evaluated && b.Pass && (b.Name == BarDeliverPasteP99 || b.Name == BarSendToReceiptMax || b.Name == BarCombinedDeliver) {

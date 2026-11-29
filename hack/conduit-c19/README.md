@@ -73,8 +73,8 @@ C19_BROKER_SECRET_B64="<broker-hmac-secret-b64>" \
   --agents-file=/tmp/agents.json \
   --duration=30s \
   --rpc-concurrency=128 \
-  --rpc-pacing=300ms \
-  --broker-rpc-latency=4500ms \
+  --rpc-pacing=100ms \
+  --broker-rpc-latency=5000ms \
   --hub-rss-pids=1234,5678 \
   --drained-hub-pid=5678 \
   --memory-budget-mb=1024 \
@@ -123,8 +123,8 @@ C19_PG_DSN="postgres://postgres@pg.internal:5432/scion?sslmode=disable" \
   --deliver-interval=2s \
   --large-body-count=10 \
   --rpc-concurrency=128 \
-  --rpc-pacing=300ms \
-  --broker-rpc-latency=4500ms \
+  --rpc-pacing=100ms \
+  --broker-rpc-latency=5000ms \
   --clock-skew=0ms \
   --hub-rss-pids=1234,5678 \
   --drained-hub-pid=5678 \
@@ -149,8 +149,8 @@ See [BARS.md](BARS.md) for the complete per-bar audit table (every bar across al
   - Every workload parameter (`profile`, `agents`, `duration_ms`, `deliver_interval_ms`, `extra_submits`, `extra_submit_delay_ms`, `large_body_count`, `large_body_pacing_ms`, `pty_count`, `baseline_samples`, `control_probe_rate`, `rpc_concurrency`, `rpc_pacing_ms`, `broker_rpc_latency_ms`, `effective_max_concurrent_rpcs`, `broker_debounce_ms`, `stalled_tunnel`) is echoed in `report.workload`.
   - Any deviation from the selected mode's frozen L6 profile (`L6a`/`L6b`/`L6c` in [BARS.md](BARS.md)) is listed in `workload.profile_deviations` and marks the affected profile bars `INCOMPLETE` (never downgrading a `FAIL` to `INCOMPLETE`). Weakening `--deliver-interval=1h`, `--extra-submits=0`, `--agents=2`, or `--large-body-count=1` can never produce `PASS`.
 - **Relay-hop share (`deliveries_remote`/`deliveries_local`, `large_remote`/`large_local`):**
-  - In `deliver` mode, every HTTP 200 delivery is classified as **remote** when the agent's current `Welcome.relay_instance_id` differs from the broker's current relay, and **local** otherwise.
-  - Evaluated over the full run window (`--duration=45s --drain-after=25s` keeps both hubs active for ~38 s of the 45 s run): `deliver_paste_p99`, `send_to_receipt_max`, and `combined_deliver_max` require `>= 25%` of periodic deliveries remote AND `>= 1` 512 KiB delivery remote; otherwise they are marked `INCOMPLETE` with the exact share disclosed.
+  - In `deliver` mode, every HTTP 200 delivery is classified as **remote** when the agent's current `Welcome.relay_instance_id` differs from the broker's current relay, and **local** otherwise (emitting both full-run and pre-drain counts).
+  - When a planned drain occurs (`--drain-after=25s` inside `--duration=45s`), the relay-hop floor (`>= 25%` of periodic deliveries remote AND `>= 1` 512 KiB delivery remote) is evaluated over the **pre-drain window** while both hubs are active (otherwise over the full run); if not met, `deliver_paste_p99`, `send_to_receipt_max`, and `combined_deliver_max` are marked `INCOMPLETE` with the exact share disclosed.
 - **What "control p99" (`control_p99_added`) & `session_stall` measure (all modes):**
   - A live PTY WebSocket open + single echo + clean close on a non-drained candidate agent (selected in order from agents NOT on `--drained-relay-id`, shared with the stalled bulk TCP tunnel, and completely off the broker `/logs` churn path). Baseline and under-load probes always target the exact same non-drained agent (`probe_agent_id`, `stalled_tunnel_agent_id` echoed in JSON); if no non-drained candidate accepts the stalled tunnel, `stalled_tunnel_backpressure` reports `INCOMPLETE` with the reason rather than falling back onto a draining hub.
   - Baseline runs 2 discarded warmup probes followed by `--baseline-samples` (default 30, min 25) recorded probes before opening the stalled tunnel or load loops; under-load probes run at a fixed configurable rate (`--control-probe-rate`, default `4.0`/s).
@@ -158,7 +158,7 @@ See [BARS.md](BARS.md) for the complete per-bar audit table (every bar across al
 - **Broker flush deviation (`broker_flush_mode`, `broker_debounce_ms`):**
   - The fake broker mirrors `pkg/agent/msgbuffer.go`'s v2.22 flush logic (`"\n\n"` join, 512 KiB / 64-id sub-flush splitting, per-agent lock, 3-attempt / 500ms pre-paste retry including pre-send connection errors). Deviations from production's fixed 2 s debounce: (1) configurable shorter `--broker-debounce` (default `500ms`) for regular deliveries, and (2) deterministic bounded group coalescing (up to 45 s) for 33-row large bodies so slow `/message` POSTs under 128-way churn cannot split a 512 KiB delivery into sub-threshold flushes. Both `broker_flush_mode` (`mirrored_v2_22_short_debounce_with_large_group_coalesce`) and `broker_debounce_ms` are echoed in the JSON report.
 - **Sustained bounded-rate broker-RPC churn (`broker_session_concurrency`, `broker_rpc_rps`):**
-  - Worker phases are staggered evenly across one full cycle (`--broker-rpc-latency + --rpc-pacing`). The README commands use `--rpc-concurrency=128 --rpc-pacing=300ms --broker-rpc-latency=4500ms`, which sustains ~120 concurrent in-flight broker-session RPCs (`>= 116`) steadily across the run at ~27 `/logs` RPS rather than a bursty square wave or ~300 unpaced RPS.
+  - Worker phases are staggered evenly across one full cycle (`--broker-rpc-latency + --rpc-pacing`). The README commands use `--rpc-concurrency=128 --rpc-pacing=100ms --broker-rpc-latency=5000ms`, which sustains ~120–125 concurrent in-flight broker-session RPCs (`>= 116`) steadily across the run at ~23–25 `/logs` RPS rather than a bursty square wave or ~300 unpaced RPS.
   - A 100 ms steady-state sampler (after ramp-up, excluding broker-relocation windows) gates `broker_session_concurrency` on BOTH high-water `>= 116` AND `>= 70%` of samples `>= 116` (emitting `broker_session_conc_sustained_share`, `p10`, `p50`, and `broker_rpc_rps`). Square-wave ratios such as `3000ms` pacing / `4500ms` latency FAIL.
 - **Percentiles:** Nearest-rank (`idx = ceil(p*n) - 1`), so p99 equals the maximum for `n <= 100`.
 - **512 KiB paste bar (`deliver_paste_p99`):** Evaluated strictly on 512 KiB deliveries (`deliver_paste_512k`, 33 × 15,000-byte rows + Hub `RenderDeliveryText` envelopes ≈ **498 KiB** / 509,947 bytes, offload disabled), dispatched in per-body goroutines at absolute offsets `loadStart + i * Duration/(count+1)`. Fails if fewer than `--large-body-count` samples are recorded or if observed payload bytes are below 496 KiB. Measures the fake-agent `RecordingTmuxRunner` handler time (including extra submits, not real `tmux`), disclosed in the JSON bar `note`.

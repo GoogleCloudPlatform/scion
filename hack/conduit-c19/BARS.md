@@ -39,7 +39,7 @@ marks the affected profile bars `INCOMPLETE` (never downgrading a `FAIL` bar to
 | `deliver_interval_ms` | — | — | `<= 2000 ms` | `offered_load`, `control_p99_added`, `deliver_paste_p99`, `send_to_receipt_max`, `combined_deliver_max` |
 | `extra_submits` / `extra_submit_delay_ms` | — | — | `== 2` / `== 300 ms` | `deliver_paste_p99`, `combined_deliver_max` |
 | `large_body_count` | — | — | `>= 10` | `deliver_paste_p99` |
-| Relay-hop floor (full run) | — | — | `>= 25%` periodic remote AND `>= 1` 512 KiB remote | `deliver_paste_p99`, `send_to_receipt_max`, `combined_deliver_max` |
+| Relay-hop floor (pre-drain when draining; else full run) | — | — | `>= 25%` periodic remote AND `>= 1` 512 KiB remote | `deliver_paste_p99`, `send_to_receipt_max`, `combined_deliver_max` |
 
 ## Per-Bar Specification
 

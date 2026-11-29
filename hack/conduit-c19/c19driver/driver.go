@@ -423,6 +423,10 @@ type Result struct {
 	DeliveriesLocal                int64
 	LargeDeliveriesRemote          int64
 	LargeDeliveriesLocal           int64
+	DeliveriesRemotePreDrain       int64
+	DeliveriesLocalPreDrain        int64
+	LargeDeliveriesRemotePreDrain  int64
+	LargeDeliveriesLocalPreDrain   int64
 	Deliver429s                    int64
 	FlusherDeliver429s             int64
 	FlusherDeliver503s             int64
@@ -798,17 +802,30 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				}
 				if agentRelay != "" && brokerRelay != "" {
 					isRemote := agentRelay != brokerRelay
+					preDrain := drainTriggered.Load() == 0
 					if isLarge {
 						if isRemote {
 							res.LargeDeliveriesRemote++
+							if preDrain {
+								res.LargeDeliveriesRemotePreDrain++
+							}
 						} else {
 							res.LargeDeliveriesLocal++
+							if preDrain {
+								res.LargeDeliveriesLocalPreDrain++
+							}
 						}
 					} else {
 						if isRemote {
 							res.DeliveriesRemote++
+							if preDrain {
+								res.DeliveriesRemotePreDrain++
+							}
 						} else {
 							res.DeliveriesLocal++
+							if preDrain {
+								res.DeliveriesLocalPreDrain++
+							}
 						}
 					}
 				}
