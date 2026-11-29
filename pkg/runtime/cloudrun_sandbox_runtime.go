@@ -3075,6 +3075,7 @@ func (r *CloudRunSandboxRuntime) List(ctx context.Context, labelFilter map[strin
 		// The state store tracks the real exit code internally (in sandboxStateEntry)
 		// so it is available when the above conditions are met.
 		agents = append(agents, api.AgentInfo{
+			ID:              entry.Labels[api.LabelAgentID],
 			ContainerID:     entry.SandboxName,
 			RunID:           entry.Labels[api.LabelRunID],
 			Name:            sandboxAgentName(entry),

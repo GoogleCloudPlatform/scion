@@ -571,6 +571,7 @@ func (r *PodmanRuntime) List(ctx context.Context, labelFilter map[string]string)
 			}
 
 			info := api.AgentInfo{
+				ID:              labels[api.LabelAgentID],
 				ContainerID:     c.Id,
 				RunID:           labels[api.LabelRunID],
 				Name:            name,

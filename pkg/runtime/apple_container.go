@@ -552,6 +552,7 @@ func (r *AppleContainerRuntime) List(ctx context.Context, labelFilter map[string
 		}
 
 		info := api.AgentInfo{
+			ID:              c.Configuration.Labels[api.LabelAgentID],
 			ContainerID:     c.Configuration.ID,
 			RunID:           c.Configuration.Labels[api.LabelRunID],
 			Name:            c.Configuration.Labels["scion.name"],

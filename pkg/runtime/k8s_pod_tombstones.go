@@ -507,6 +507,7 @@ func k8sPodBaseAgentInfo(p *corev1.Pod) api.AgentInfo {
 	}
 
 	return api.AgentInfo{
+		ID:          p.Labels[api.LabelAgentID],
 		ContainerID: p.Name, // Pod name serves as the container identifier
 		RunID:       p.Labels[api.LabelRunID],
 		Name:        p.Labels["scion.name"],
