@@ -95,21 +95,21 @@ func TestGitHubAppSetupRateLimiter_BoundedCapacityAndCleanup(t *testing.T) {
 		t.Fatalf("bucket count = %d, want 2", got)
 	}
 
-	// At capacity, a third unseen IP is refused without growing the map.
-	if allowed, _ := limiter.Allow(newTestSetupCallbackRequest("198.51.100.3:1", "")); allowed {
-		t.Fatal("third IP should be refused when limiter is at maxEntries")
+	// At capacity, a third unseen IP is admitted via the shared overflow bucket without growing the map.
+	if allowed, _ := limiter.Allow(newTestSetupCallbackRequest("198.51.100.3:1", "")); !allowed {
+		t.Fatal("third IP should be admitted when limiter is at maxEntries")
 	}
 	if got := limiter.buckets.Len(); got != 2 {
 		t.Fatalf("bucket count grew past maxEntries: got %d, want 2", got)
 	}
 
-	// Cleanup past maxAge evicts stale entries and frees capacity for new IPs.
+	// Cleanup past maxAge evicts stale entries.
 	limiter.buckets.Cleanup(now.Add(limiter.buckets.maxAge + time.Second))
 	if got := limiter.buckets.Len(); got != 0 {
 		t.Fatalf("bucket count after cleanup = %d, want 0", got)
 	}
-	if allowed, _ := limiter.Allow(newTestSetupCallbackRequest("198.51.100.3:1", "")); !allowed {
-		t.Fatal("third IP should be admitted after cleanup evicts stale entries")
+	if allowed, _ := limiter.Allow(newTestSetupCallbackRequest("198.51.100.4:1", "")); !allowed {
+		t.Fatal("new IP should be admitted after cleanup")
 	}
 }
 

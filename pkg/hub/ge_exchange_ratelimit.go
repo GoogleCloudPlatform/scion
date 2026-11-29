@@ -15,8 +15,10 @@
 package hub
 
 import (
+	"container/list"
 	"context"
 	"math"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -47,9 +49,24 @@ const (
 	geExchangeBurst = 20
 
 	// geExchangeLimiterMaxEntries is the maximum number of tracked client
-	// IPs. Under hostile unique-IP churn, this bounds memory to O(maxEntries).
-	// When full, new IPs are rejected (fail closed) until cleanup frees slots.
+	// keys. Under high key cardinality, this bounds memory to O(maxEntries).
+	// When full, bounded clock probes evict only refilled or stale entries;
+	// if none qualify, new keys share a bounded overflow bucket rather than
+	// failing closed or passing unlimited.
 	geExchangeLimiterMaxEntries = 10000
+
+	// geExchangeEvictProbes bounds the number of LRU-tail entries inspected
+	// per insertion when at capacity so Allow stays O(1).
+	geExchangeEvictProbes = 8
+
+	// geExchangeOverflowRateMultiplier and geExchangeOverflowBurstMultiplier
+	// size the shared overflow bucket relative to the per-key budget when
+	// overflowRate/overflowBurst are not explicitly set (matching the ~25x
+	// rate / 10x burst ratio used in pkg/hub/trigger/ratelimit.go) so new or
+	// evicted callers share a bounded hub-wide overflow budget rather than
+	// competing for a single client's budget.
+	geExchangeOverflowRateMultiplier  = 25.0
+	geExchangeOverflowBurstMultiplier = 10
 
 	// geExchangeLimiterMaxAge is the maximum age of a limiter entry before
 	// it is eligible for cleanup. Entries older than this are evicted even
@@ -67,18 +84,27 @@ const (
 	geExchangeMaxBodyBytes = 8 * 1024
 )
 
-// geExchangeRateLimiter is a per-client-IP token bucket rate limiter for the
-// GE exchange endpoint. It is bounded in size: at most MaxEntries IPs are
-// tracked, with deterministic expiry/cleanup under hostile churn.
+// geExchangeRateLimiter is a per-client-IP token bucket rate limiter.
+// It is bounded in size: at most maxEntries keys are tracked, with O(1)
+// conditional eviction of refilled/stale entries, a shared overflow bucket
+// when all probed entries are active, and periodic expiry of stale entries.
 type geExchangeRateLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*geExchangeBucket
+	order   list.List // front = most recently used, back = least recently used
+	// Shared overflow bucket used when the table is at capacity and bounded
+	// probing finds no refilled or stale entry to evict.
+	overflowInit      bool
+	overflowTokens    float64
+	overflowLastCheck time.Time
 	// Configurable for testing.
-	rate       float64
-	burst      int
-	maxEntries int
-	maxAge     time.Duration
-	nowFunc    func() time.Time
+	rate          float64
+	burst         int
+	overflowRate  float64
+	overflowBurst int
+	maxEntries    int
+	maxAge        time.Duration
+	nowFunc       func() time.Time
 	// cleanupInterval is how often StartCleanup's background goroutine
 	// sweeps stale entries. Defaults to geExchangeCleanupInterval in
 	// newGEExchangeRateLimiter; overridable (same package only) so a test can
@@ -88,8 +114,25 @@ type geExchangeRateLimiter struct {
 }
 
 type geExchangeBucket struct {
+	key       string
 	tokens    float64
 	lastCheck time.Time
+	elem      *list.Element
+}
+
+// rateLimitClientKey normalizes a client key for per-IP rate limiting:
+//   - IPv4 and IPv4-mapped IPv6 addresses return canonical IPv4.
+//   - Pure IPv6 addresses are grouped by their /64 prefix.
+//   - Non-IP keys (such as "*" or already-formatted prefixes) are returned unchanged.
+func rateLimitClientKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	if addr.Is4() || addr.Is4In6() {
+		return addr.Unmap().String()
+	}
+	return netip.PrefixFrom(addr.WithZone(""), 64).Masked().String()
 }
 
 // newGEExchangeRateLimiter creates a new rate limiter with production defaults.
@@ -107,34 +150,71 @@ func newGEExchangeRateLimiter() *geExchangeRateLimiter {
 
 // Allow checks whether the given client IP is within the rate limit.
 // Returns (allowed bool, retryAfterSeconds int).
-// When the limiter is at capacity (maxEntries), new IPs are rejected to
-// prevent unbounded memory growth under hostile churn.
+// IPv6 addresses are grouped by /64; IPv4 and IPv4-mapped IPv6 addresses
+// use their canonical IPv4 string. When the limiter is at capacity
+// (maxEntries), bounded clock probes evict only refilled or stale entries;
+// if none qualify, new keys share a bounded overflow bucket rather than
+// failing closed or passing unlimited while memory stays bounded.
 func (l *geExchangeRateLimiter) Allow(clientIP string) (bool, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	key := rateLimitClientKey(clientIP)
 	now := l.nowFunc()
-	b, ok := l.buckets[clientIP]
+	b, ok := l.buckets[key]
 	if !ok {
-		// New IP — check capacity bound.
-		if len(l.buckets) >= l.maxEntries {
-			// At capacity: fail closed. Retry after one cleanup interval.
-			return false, int(math.Ceil(geExchangeCleanupInterval.Seconds()))
+		if l.maxEntries <= 0 {
+			return l.allowOverflowLocked(now)
 		}
-		l.buckets[clientIP] = &geExchangeBucket{
+		if len(l.buckets) >= l.maxEntries {
+			cutoff := now.Add(-l.maxAge)
+			limit := min(geExchangeEvictProbes, len(l.buckets))
+			for range limit {
+				oldest := l.order.Back()
+				if oldest == nil {
+					break
+				}
+				ob, ok := oldest.Value.(*geExchangeBucket)
+				if !ok {
+					l.order.Remove(oldest)
+					continue
+				}
+				if ob.lastCheck.Before(cutoff) || l.isRefilledLocked(ob, now) {
+					l.order.Remove(oldest)
+					delete(l.buckets, ob.key)
+					break
+				}
+				// Clock / second-chance: rotate active entry to front so
+				// subsequent inserts advance across the table in O(1).
+				l.order.MoveToFront(oldest)
+			}
+			if len(l.buckets) >= l.maxEntries {
+				return l.allowOverflowLocked(now)
+			}
+		}
+		nb := &geExchangeBucket{
+			key:       key,
 			tokens:    float64(l.burst) - 1,
 			lastCheck: now,
 		}
+		nb.elem = l.order.PushFront(nb)
+		l.buckets[key] = nb
 		return true, 0
+	}
+
+	if b.elem != nil {
+		l.order.MoveToFront(b.elem)
 	}
 
 	// Refill tokens.
 	elapsed := now.Sub(b.lastCheck).Seconds()
-	b.tokens += elapsed * l.rate
-	if b.tokens > float64(l.burst) {
-		b.tokens = float64(l.burst)
+	if elapsed > 0 {
+		b.tokens += elapsed * l.rate
+		if b.tokens > float64(l.burst) {
+			b.tokens = float64(l.burst)
+		}
+		b.lastCheck = now
 	}
-	b.lastCheck = now
 
 	if b.tokens >= 1 {
 		b.tokens--
@@ -142,8 +222,68 @@ func (l *geExchangeRateLimiter) Allow(clientIP string) (bool, int) {
 	}
 
 	// Compute Retry-After: time until 1 token refills.
+	if l.rate <= 0 {
+		return false, 1
+	}
 	deficit := 1.0 - b.tokens
 	retrySeconds := int(math.Ceil(deficit / l.rate))
+	if retrySeconds < 1 {
+		retrySeconds = 1
+	}
+	return false, retrySeconds
+}
+
+// isRefilledLocked reports whether b has refilled to full burst at now.
+// Dropping a fully refilled bucket changes no admission decision for any
+// timestamp >= now. Caller holds l.mu.
+func (l *geExchangeRateLimiter) isRefilledLocked(b *geExchangeBucket, now time.Time) bool {
+	if l.burst <= 0 {
+		return true
+	}
+	tokens := b.tokens
+	if elapsed := now.Sub(b.lastCheck).Seconds(); elapsed > 0 && l.rate > 0 {
+		tokens += elapsed * l.rate
+	}
+	return tokens >= float64(l.burst)
+}
+
+// allowOverflowLocked charges a shared overflow token bucket for keys that do
+// not fit in the bounded per-key table. Caller holds l.mu.
+func (l *geExchangeRateLimiter) allowOverflowLocked(now time.Time) (bool, int) {
+	rate := l.overflowRate
+	if rate <= 0 {
+		rate = l.rate * geExchangeOverflowRateMultiplier
+	}
+	burst := l.overflowBurst
+	if burst <= 0 {
+		burst = l.burst * geExchangeOverflowBurstMultiplier
+	}
+	if burst < 1 {
+		return false, 1
+	}
+	if !l.overflowInit {
+		l.overflowInit = true
+		l.overflowTokens = float64(burst) - 1
+		l.overflowLastCheck = now
+		return true, 0
+	}
+	elapsed := now.Sub(l.overflowLastCheck).Seconds()
+	if elapsed > 0 {
+		l.overflowTokens += elapsed * rate
+		if l.overflowTokens > float64(burst) {
+			l.overflowTokens = float64(burst)
+		}
+		l.overflowLastCheck = now
+	}
+	if l.overflowTokens >= 1 {
+		l.overflowTokens--
+		return true, 0
+	}
+	if rate <= 0 {
+		return false, 1
+	}
+	deficit := 1.0 - l.overflowTokens
+	retrySeconds := int(math.Ceil(deficit / rate))
 	if retrySeconds < 1 {
 		retrySeconds = 1
 	}
@@ -156,9 +296,12 @@ func (l *geExchangeRateLimiter) Cleanup(now time.Time) {
 	defer l.mu.Unlock()
 
 	cutoff := now.Add(-l.maxAge)
-	for ip, b := range l.buckets {
+	for key, b := range l.buckets {
 		if b.lastCheck.Before(cutoff) {
-			delete(l.buckets, ip)
+			if b.elem != nil {
+				l.order.Remove(b.elem)
+			}
+			delete(l.buckets, key)
 		}
 	}
 }

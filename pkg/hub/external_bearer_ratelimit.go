@@ -78,10 +78,8 @@ func (l *externalBearerRateLimiter) Allow(r *http.Request) (allowed bool, retryA
 }
 
 // StartCleanup runs the background goroutine that evicts stale per-IP
-// buckets, exiting when ctx is cancelled. Without this, the bounded bucket
-// map fills permanently after maxEntries distinct client IPs and fails
-// closed for every new one — see the caller (server.go's Start) for why this
-// must run whenever the limiter is constructed.
+// buckets, exiting when ctx is cancelled. See the caller (server.go's Start)
+// for where this is launched whenever the limiter is constructed.
 func (l *externalBearerRateLimiter) StartCleanup(ctx context.Context) {
 	l.buckets.StartCleanup(ctx)
 }
