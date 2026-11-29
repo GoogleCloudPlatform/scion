@@ -46,6 +46,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/rebuildpreflight"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
@@ -1064,6 +1065,7 @@ func TestTriggerSimulate(t *testing.T) {
 			decSpy:                   decSpy,
 			evPub:                    evPub,
 			slogSpy:                  slogSpy,
+			expectedAllowedLogs:      1, // step 5 dry-run mint failure: Info + "GitHub App token mint failed" + dry_run=true
 			mintCount:                &mintCount,
 			expectedMints:            2,
 			allowedDecisionPrincipal: f.owner.ID,
@@ -1085,6 +1087,7 @@ func TestTriggerSimulate(t *testing.T) {
 					decSpy:                   &spySimulateDecisionAuditEmitter{},
 					evPub:                    &spySimulateEventPublisher{},
 					slogSpy:                  &spySimulateSlogHandler{},
+					expectedAllowedLogs:      0,
 					mintCount:                &atomic.Int32{},
 					expectedMints:            0,
 					allowedDecisionPrincipal: f.owner.ID,
@@ -1162,20 +1165,59 @@ func TestTriggerSimulate(t *testing.T) {
 			pMut.GitHubAppStatus = nil
 			require.NoError(t, f.store.UpdateProject(ctx, pMut))
 
-			// (ii.g) Injected slog Warn routed through slog.Default() (defeats MH4)
-			cLog := freshChecker()
+			// (ii.g) Injected slog records routed through slog.Default():
+			//   1. fireStanding Warn (defeats MH4)
+			//   2. same mint-failure message at Error in dry run -> must fail
+			//   3. a different Info message -> must fail
+			cLogWarn := freshChecker()
 			prevLog := slog.Default()
-			slog.SetDefault(slog.New(cLog.slogSpy))
+			slog.SetDefault(slog.New(cLogWarn.slogSpy))
 			slog.Warn("Scheduler: scheduled event refused at fire time", "cause", "neg_ctrl")
 			slog.SetDefault(prevLog)
-			vLog := strings.Join(cLog.violations(t), "; ")
-			assert.Contains(t, vLog, "slog_warn", "negative control: fire-time slog Warn must be detected (MH4)")
+			assert.Contains(t, strings.Join(cLogWarn.violations(t), "; "), "slog_unexpected",
+				"negative control: fire-time slog Warn must be detected (MH4)")
+
+			cLogMintErr := freshChecker()
+			prevLog = slog.Default()
+			slog.SetDefault(slog.New(cLogMintErr.slogSpy))
+			slog.ErrorContext(ctx, "GitHub App token mint failed", "dry_run", true, "project_id", f.projectID)
+			slog.SetDefault(prevLog)
+			assert.Contains(t, strings.Join(cLogMintErr.violations(t), "; "), "slog_unexpected",
+				"negative control: mint failure at Error in dry run must be detected")
+
+			cLogOtherInfo := freshChecker()
+			prevLog = slog.Default()
+			slog.SetDefault(slog.New(cLogOtherInfo.slogSpy))
+			slog.InfoContext(ctx, "unexpected dry-run info message", "dry_run", true)
+			slog.SetDefault(prevLog)
+			assert.Contains(t, strings.Join(cLogOtherInfo.violations(t), "; "), "slog_unexpected",
+				"negative control: non-allowlisted Info log in dry run must be detected")
 
 			// (iii) Injected mint
 			cMint := freshChecker()
 			cMint.mintCount.Add(1)
 			vMint := strings.Join(cMint.violations(t), "; ")
 			assert.Contains(t, vMint, "mint_count", "negative control: unexpected mint must be detected")
+		})
+
+		// === LIVE-PATH UNIT CHECK: LIVE MINT FAILURE STILL LOGS AT ERROR ===
+		t.Run("live GitHub App token mint failure still logs at Error", func(t *testing.T) {
+			liveLogSpy := &spySimulateSlogHandler{}
+			prevLog := slog.Default()
+			slog.SetDefault(slog.New(liveLogSpy))
+			t.Cleanup(func() { slog.SetDefault(prevLog) })
+
+			mintFail.Store(true)
+			_, _, mintErr := f.srv.MintGitHubAppTokenWithPermissions(ctx, proj, githubapp.TokenPermissions{Issues: "write"})
+			require.Error(t, mintErr)
+
+			var sawError bool
+			for _, rec := range liveLogSpy.snapshot() {
+				if rec.Level == slog.LevelError && rec.Message == "GitHub App token mint failed" && !rec.DryRun {
+					sawError = true
+				}
+			}
+			assert.True(t, sawError, "live mint failure must still emit slog.ErrorContext without dry_run=true; got=%+v", liveLogSpy.snapshot())
 		})
 
 		// === DIFFERENTIAL TEST: Decide UNDER isDryRunPreview ===
@@ -1277,6 +1319,7 @@ type dryRunPurityChecker struct {
 	decSpy                   *spySimulateDecisionAuditEmitter
 	evPub                    *spySimulateEventPublisher
 	slogSpy                  *spySimulateSlogHandler
+	expectedAllowedLogs      int
 	mintCount                *atomic.Int32
 	expectedMints            int32
 	allowedDecisionPrincipal string
@@ -1314,8 +1357,19 @@ func (c *dryRunPurityChecker) violations(t *testing.T) []string {
 		out = append(out, fmt.Sprintf("event_publisher calls: %v", calls))
 	}
 	if c.slogSpy != nil {
-		if warns := c.slogSpy.warnOrErrorMessages(); len(warns) > 0 {
-			out = append(out, fmt.Sprintf("slog_warn: %v", warns))
+		// Log ALLOWLIST (triggers-arch ruling #3 option b): ONLY slog.LevelInfo +
+		// "GitHub App token mint failed" + dry_run=true is permitted, with exact count.
+		// Any other Info+ record or any Warn/Error record during dry run fails.
+		allowedCount := 0
+		for _, rec := range c.slogSpy.snapshot() {
+			if rec.Level == slog.LevelInfo && rec.Message == "GitHub App token mint failed" && rec.DryRun {
+				allowedCount++
+				continue
+			}
+			out = append(out, fmt.Sprintf("slog_unexpected: level=%s msg=%q dry_run=%v", rec.Level.String(), rec.Message, rec.DryRun))
+		}
+		if allowedCount != c.expectedAllowedLogs {
+			out = append(out, fmt.Sprintf("slog_allowed_count mismatch: got=%d want=%d", allowedCount, c.expectedAllowedLogs))
 		}
 	}
 
@@ -1343,19 +1397,36 @@ func (c *dryRunPurityChecker) violations(t *testing.T) []string {
 	return out
 }
 
+type spySimulateSlogRecord struct {
+	Level   slog.Level
+	Message string
+	DryRun  bool
+}
+
 type spySimulateSlogHandler struct {
-	mu       sync.Mutex
-	messages []string
+	mu      sync.Mutex
+	records []spySimulateSlogRecord
 }
 
 func (h *spySimulateSlogHandler) Enabled(_ context.Context, level slog.Level) bool {
-	return level >= slog.LevelWarn
+	return level >= slog.LevelInfo
 }
 
 func (h *spySimulateSlogHandler) Handle(_ context.Context, r slog.Record) error {
-	if r.Level >= slog.LevelWarn {
+	if r.Level >= slog.LevelInfo {
+		dryRun := false
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "dry_run" && a.Value.Kind() == slog.KindBool {
+				dryRun = a.Value.Bool()
+			}
+			return true
+		})
 		h.mu.Lock()
-		h.messages = append(h.messages, r.Message)
+		h.records = append(h.records, spySimulateSlogRecord{
+			Level:   r.Level,
+			Message: r.Message,
+			DryRun:  dryRun,
+		})
 		h.mu.Unlock()
 	}
 	return nil
@@ -1364,11 +1435,11 @@ func (h *spySimulateSlogHandler) Handle(_ context.Context, r slog.Record) error 
 func (h *spySimulateSlogHandler) WithAttrs(_ []slog.Attr) slog.Handler { return h }
 func (h *spySimulateSlogHandler) WithGroup(_ string) slog.Handler      { return h }
 
-func (h *spySimulateSlogHandler) warnOrErrorMessages() []string {
+func (h *spySimulateSlogHandler) snapshot() []spySimulateSlogRecord {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	out := make([]string, len(h.messages))
-	copy(out, h.messages)
+	out := make([]spySimulateSlogRecord, len(h.records))
+	copy(out, h.records)
 	return out
 }
 
