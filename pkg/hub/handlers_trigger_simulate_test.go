@@ -1046,7 +1046,7 @@ func TestTriggerSimulate(t *testing.T) {
 			// (ii.a) Injected decision-audit emits: both owner + non-route perm (defeats MH5) and non-owner principal.
 			cDecOwnerNonRoute := freshChecker()
 			cDecOwnerNonRoute.decSpy.EmitDecisionAudit(ctx, &store.DecisionAuditRecord{
-				PrincipalID: f.owner.ID, Permission: githubInstallationBindPermission, Result: "allow",
+				PrincipalID: f.owner.ID, Permission: githubInstallationBindPermission.Permission, Result: "allow",
 			})
 			vDecOwner := strings.Join(cDecOwnerNonRoute.violations(t), "; ")
 			assert.Contains(t, vDecOwner, "decision_audit", "negative control: owner non-route decision-audit emit must be detected (MH5)")
