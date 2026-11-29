@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
@@ -250,6 +251,9 @@ func (s *Server) handleSendMessage(ctx context.Context, req *mcp.CallToolRequest
 	res, err := s.backend.SendToAgent(ctx, auth.Credential, in.Project, in.Agent, in.Text)
 	if err != nil {
 		status := hubStatusCode(err)
+		if isUpstreamProxyAuthError(err) {
+			s.logger.Warn("MCP tool call rejected by upstream proxy", "tool", "send_message", "status", status, "error", err)
+		}
 		s.auditToolCall(req, auth, "send_message", "", "error", status, time.Since(start))
 		return toolErrorResult(formatHubToolError(err)), SendResult{}, nil
 	}
@@ -378,7 +382,13 @@ func (s *Server) handleReadMessages(ctx context.Context, req *mcp.CallToolReques
 	wRes, err := s.backend.Watch(ctx, auth.Credential, in.ConversationID, watchOpts)
 	if err != nil {
 		status := hubStatusCode(err)
+		if isUpstreamProxyAuthError(err) {
+			s.logger.Warn("MCP tool call rejected by upstream proxy", "tool", "read_messages", "status", status, "error", err)
+		}
 		s.auditToolCall(req, auth, "read_messages", in.ConversationID, "error", status, time.Since(start))
+		if watchOpts.Start == "tail" && isUnsupportedTailError(err) {
+			return toolErrorResult("this Hub does not support tail reads (start=tail returned 400); pass from_start=true or a cursor to read messages"), ReadMessagesOutput{}, nil
+		}
 		return toolErrorResult(formatHubToolError(err)), ReadMessagesOutput{}, nil
 	}
 
@@ -443,23 +453,41 @@ func (s *Server) handleWaitForMessages(ctx context.Context, req *mcp.CallToolReq
 	}
 	defer release()
 
+	cursor := strings.TrimSpace(in.Cursor)
+	if s.shuttingDown.Load() {
+		out := WaitForMessagesOutput{
+			Messages:   []MessageDTO{},
+			NextCursor: cursor,
+			TimedOut:   true,
+			Truncated:  false,
+		}
+		s.auditToolCall(req, auth, "wait_for_messages", in.ConversationID, "shutdown", http.StatusOK, time.Since(start))
+		return jsonToolResult(out), out, nil
+	}
+
 	// Cancel the Hub long-poll immediately if the client drops the HTTP
-	// connection, even on older MCP protocol versions where go-sdk's
-	// PropagateRequestCancellation does not bind the handler context.
+	// connection or the MCP server enters graceful shutdown (standalone mode
+	// has no in-process Hub BeginShutdown to end remote /watch early).
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	defer cancelWatch()
-	if auth.httpDone != nil {
+	var shutdownTriggered atomic.Bool
+	if auth.httpDone != nil || s.shutdownCh != nil {
+		watchDone := watchCtx.Done()
+		shutdownCh := s.shutdownCh
 		go func() {
 			select {
 			case <-auth.httpDone:
 				cancelWatch()
-			case <-watchCtx.Done():
+			case <-shutdownCh:
+				shutdownTriggered.Store(true)
+				cancelWatch()
+			case <-watchDone:
 			}
 		}()
 	}
 
 	watchOpts := hubclient.WatchOptions{
-		Cursor: strings.TrimSpace(in.Cursor),
+		Cursor: cursor,
 		Filter: filter,
 		Wait:   time.Duration(waitSec) * time.Second,
 	}
@@ -467,6 +495,16 @@ func (s *Server) handleWaitForMessages(ctx context.Context, req *mcp.CallToolReq
 	watchCtx = withClientNameFromRequest(watchCtx, req, auth.UserAgent)
 	wRes, err := s.backend.Watch(watchCtx, auth.Credential, in.ConversationID, watchOpts)
 	if err != nil {
+		if shutdownTriggered.Load() || (s.shuttingDown.Load() && watchCtx.Err() != nil) {
+			out := WaitForMessagesOutput{
+				Messages:   []MessageDTO{},
+				NextCursor: cursor,
+				TimedOut:   true,
+				Truncated:  false,
+			}
+			s.auditToolCall(req, auth, "wait_for_messages", in.ConversationID, "shutdown", http.StatusOK, time.Since(start))
+			return jsonToolResult(out), out, nil
+		}
 		// Design §4.4 cursor rules:
 		// - invalid cursor -> JSON-RPC -32602
 		// - expired/ahead cursor (410) -> restart from head with truncated: true
@@ -559,6 +597,14 @@ func withClientNameFromRequest(ctx context.Context, req *mcp.CallToolRequest, fa
 		meta.ClientName = label
 	}
 	return withTransportMeta(ctx, meta)
+}
+
+func isUnsupportedTailError(err error) bool {
+	var apiErr *apiclient.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	return strings.Contains(strings.ToLower(apiErr.Message), "invalid 'start' parameter")
 }
 
 func toolErrorResult(msg string) *mcp.CallToolResult {

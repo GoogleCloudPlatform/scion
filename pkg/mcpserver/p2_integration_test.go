@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,10 +45,19 @@ import (
 )
 
 func TestIntegration_P2_ToolsResourcesStreamCapAndAuthz(t *testing.T) {
+	for _, mode := range []mcpMode{modeEmbedded, modeStandalone} {
+		t.Run(string(mode), func(t *testing.T) {
+			testIntegrationP2ToolsResourcesStreamCapAndAuthz(t, mode)
+		})
+	}
+}
+
+func testIntegrationP2ToolsResourcesStreamCapAndAuthz(t *testing.T, mode mcpMode) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	hubSrv, st := newIntegrationHub(t)
+	hubSrv, st, ops := newIntegrationHub(t)
+	setMCPServerExperiment(t, ctx, st, ops, true)
 
 	// Seed primary user (alice) and non-member user (bob).
 	alice := &store.User{
@@ -188,40 +198,12 @@ func TestIntegration_P2_ToolsResourcesStreamCapAndAuthz(t *testing.T) {
 		t.Fatalf("create no-inbox-read UAT: %v", err)
 	}
 
-	// Start embedded MCP server with MaxStreamsPerPrincipal=2 to test §9 B9.
-	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
-		HubBaseURL: "http://in-process",
-		Transport:  &mcpserver.InProcessTransport{Handler: hubSrv.Handler()},
-		Version:    "p2-integration",
-		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, _ string) (bool, error) {
-			return true, nil
-		},
-		DisableTransportAuth: true,
+	// Start MCP server in the requested mode with MaxStreamsPerPrincipal=2 to test §9 B9.
+	endpoint, _, cleanup := startMCPServerForModeWithOpts(t, ctx, mode, hubSrv, nil, func(o *mcpserver.Options) {
+		o.Version = "p2-integration"
+		o.MaxStreamsPerPrincipal = 2
 	})
-	mcpSrv, err := mcpserver.New(mcpserver.Options{
-		Version:                "p2-integration",
-		Backend:                backend,
-		MaxStreamsPerPrincipal: 2,
-	})
-	if err != nil {
-		t.Fatalf("mcpserver.New: %v", err)
-	}
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("net.Listen: %v", err)
-	}
-	srvCtx, srvCancel := context.WithCancel(ctx)
-	srvDone := make(chan error, 1)
-	go func() { srvDone <- mcpSrv.Serve(srvCtx, ln) }()
-	defer func() {
-		srvCancel()
-		if err := <-srvDone; err != nil {
-			t.Errorf("mcpSrv.Serve shutdown error: %v", err)
-		}
-	}()
-
-	endpoint := "http://" + ln.Addr().String() + "/mcp"
+	defer cleanup()
 	connectClient := func(token string) *mcp.ClientSession {
 		cl := mcp.NewClient(&mcp.Implementation{Name: "p2-client", Version: "1.0"}, nil)
 		hc := &http.Client{
@@ -651,10 +633,19 @@ func TestIntegration_P2_AuditM1_HubTrustedProxiesXFF(t *testing.T) {
 }
 
 func TestIntegration_P2_ShutdownDrainsInFlightWaitForMessages(t *testing.T) {
+	for _, mode := range []mcpMode{modeEmbedded, modeStandalone} {
+		t.Run(string(mode), func(t *testing.T) {
+			testIntegrationP2ShutdownDrainsInFlightWaitForMessages(t, mode)
+		})
+	}
+}
+
+func testIntegrationP2ShutdownDrainsInFlightWaitForMessages(t *testing.T, mode mcpMode) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	hubSrv, st := newIntegrationHub(t)
+	hubSrv, st, ops := newIntegrationHub(t)
+	setMCPServerExperiment(t, ctx, st, ops, true)
 
 	user := &store.User{
 		ID:          uuid.NewString(),
@@ -728,37 +719,18 @@ func TestIntegration_P2_ShutdownDrainsInFlightWaitForMessages(t *testing.T) {
 		t.Fatalf("seed message: %v", err)
 	}
 
-	var drainCtxUsed bool
-	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
-		HubBaseURL: "http://in-process",
-		Transport:  &mcpserver.InProcessTransport{Handler: hubSrv.Handler()},
-		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, _ string) (bool, error) {
-			return true, nil
-		},
-		DisableTransportAuth: true,
-	})
-	mcpSrv, err := mcpserver.New(mcpserver.Options{
-		Backend: backend,
-		ShutdownContext: func(parent context.Context) (context.Context, context.CancelFunc) {
-			drainCtxUsed = true
+	var drainCtxUsed atomic.Bool
+	endpoint, mcpSrv, cleanup := startMCPServerForModeWithOpts(t, ctx, mode, hubSrv, nil, func(o *mcpserver.Options) {
+		o.ShutdownContext = func(parent context.Context) (context.Context, context.CancelFunc) {
+			drainCtxUsed.Store(true)
 			return context.WithTimeout(parent, 5*time.Second)
-		},
+		}
 	})
-	if err != nil {
-		t.Fatalf("mcpserver.New: %v", err)
-	}
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	srvCtx, srvCancel := context.WithCancel(ctx)
-	srvDone := make(chan error, 1)
-	go func() { srvDone <- mcpSrv.Serve(srvCtx, ln) }()
+	defer cleanup()
 
 	cl := mcp.NewClient(&mcp.Implementation{Name: "drain-client", Version: "1.0"}, nil)
 	sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint: "http://" + ln.Addr().String() + "/mcp",
+		Endpoint: endpoint,
 		HTTPClient: &http.Client{
 			Transport: &headerRoundTripper{
 				base:    &http.Transport{DisableKeepAlives: true},
@@ -767,15 +739,18 @@ func TestIntegration_P2_ShutdownDrainsInFlightWaitForMessages(t *testing.T) {
 		},
 	}, nil)
 	if err != nil {
-		srvCancel()
 		t.Fatalf("Connect: %v", err)
 	}
 	defer func() { _ = sess.Close() }()
 
 	// Launch a 30s wait_for_messages in flight.
-	waitDone := make(chan error, 1)
+	type waitResult struct {
+		res *mcp.CallToolResult
+		err error
+	}
+	waitDone := make(chan waitResult, 1)
 	go func() {
-		_, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
 			Name: "wait_for_messages",
 			Arguments: map[string]any{
 				"conversation_id": sendResp.ConversationID,
@@ -783,37 +758,56 @@ func TestIntegration_P2_ShutdownDrainsInFlightWaitForMessages(t *testing.T) {
 				"timeout_seconds": 30,
 			},
 		})
-		waitDone <- err
+		waitDone <- waitResult{res: res, err: err}
 	}()
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(250 * time.Millisecond)
 
-	// Simulate shutdownPhaseMark (Hub + MCP BeginShutdown) followed by cancel.
+	// Simulate shutdownPhaseMark followed by Serve context cancellation.
+	// In standalone mode, the remote Hub stays up (no hubSrv.BeginShutdown),
+	// verifying that mcpSrv.BeginShutdown alone drains the in-flight long-poll
+	// with a normal cursor-preserving tool result.
 	start := time.Now()
-	hubSrv.BeginShutdown()
+	if mode == modeEmbedded {
+		hubSrv.BeginShutdown()
+	}
 	mcpSrv.BeginShutdown()
-	srvCancel()
+	srvDone := make(chan struct{})
+	go func() {
+		cleanup()
+		close(srvDone)
+	}()
 
 	select {
-	case err := <-srvDone:
-		if err != nil {
-			t.Fatalf("mcpSrv.Serve returned error on graceful shutdown: %v", err)
-		}
+	case <-srvDone:
 	case <-time.After(5 * time.Second):
-		t.Fatal("mcpSrv.Serve did not drain within 5s")
+		t.Fatalf("mode=%s: mcpSrv.Serve did not drain within 5s", mode)
 	}
 	select {
-	case err := <-waitDone:
-		if err != nil {
-			t.Logf("in-flight wait_for_messages ended on shutdown with: %v", err)
+	case wr := <-waitDone:
+		if wr.err != nil {
+			t.Fatalf("mode=%s: in-flight wait_for_messages returned transport error on shutdown: %v", mode, wr.err)
+		}
+		if wr.res == nil || wr.res.IsError {
+			t.Fatalf("mode=%s: in-flight wait_for_messages returned tool error on shutdown: %+v", mode, wr.res)
+		}
+		var out mcpserver.WaitForMessagesOutput
+		if err := json.Unmarshal([]byte(wr.res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+			t.Fatalf("mode=%s: unmarshal WaitForMessagesOutput: %v", mode, err)
+		}
+		if len(out.Messages) != 0 || out.NextCursor != sendResp.Cursor {
+			t.Fatalf("mode=%s: shutdown WaitForMessagesOutput = %+v, want empty Messages and NextCursor=%q", mode, out, sendResp.Cursor)
+		}
+		if mode == modeStandalone && !out.TimedOut {
+			t.Fatalf("mode=%s: shutdown WaitForMessagesOutput = %+v, want TimedOut=true", mode, out)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("in-flight wait_for_messages did not end on shutdown")
+		t.Fatalf("mode=%s: in-flight wait_for_messages did not end on shutdown", mode)
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("shutdown took %s, expected prompt drain well under 30s wait", elapsed)
+		t.Fatalf("mode=%s: shutdown took %s, expected prompt drain well under 30s wait", mode, elapsed)
 	}
-	if !drainCtxUsed {
-		t.Fatal("expected ShutdownContext hook to be used during Serve shutdown")
+	if !drainCtxUsed.Load() {
+		t.Fatalf("mode=%s: expected ShutdownContext hook to be used during Serve shutdown", mode)
 	}
 }
 
@@ -825,6 +819,14 @@ func TestIntegration_P2_ShutdownDrainsInFlightWaitForMessages(t *testing.T) {
 //   - O1: send_message{conversation_id} to an agent<->agent DM fails rather
 //     than silently landing in the caller's own DM with either agent.
 func TestIntegration_P2_GroupConversationSendAndWait(t *testing.T) {
+	for _, mode := range []mcpMode{modeEmbedded, modeStandalone} {
+		t.Run(string(mode), func(t *testing.T) {
+			testIntegrationP2GroupConversationSendAndWait(t, mode)
+		})
+	}
+}
+
+func testIntegrationP2GroupConversationSendAndWait(t *testing.T, mode mcpMode) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
@@ -844,6 +846,7 @@ func TestIntegration_P2_GroupConversationSendAndWait(t *testing.T) {
 		t.Fatalf("hub.New: %v", err)
 	}
 	hubSrv.SetDispatcher(&noopMessageDispatcher{})
+	enableMCPExperimentOnHub(t, ctx, hubSrv, st)
 
 	chatDB, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -967,37 +970,15 @@ func TestIntegration_P2_GroupConversationSendAndWait(t *testing.T) {
 		t.Fatalf("Tokens.Create: %v", err)
 	}
 
-	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
-		HubBaseURL: "http://in-process",
-		Transport:  &mcpserver.InProcessTransport{Handler: hubSrv.Handler()},
-		Version:    "grp-test",
-		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, _ string) (bool, error) {
-			return true, nil
-		},
-		DisableTransportAuth: true,
+	endpoint, _, cleanup := startMCPServerForModeWithOpts(t, ctx, mode, hubSrv, nil, func(o *mcpserver.Options) {
+		o.Version = "grp-test"
 	})
-	mcpSrv, err := mcpserver.New(mcpserver.Options{Version: "grp-test", Backend: backend})
-	if err != nil {
-		t.Fatalf("mcpserver.New: %v", err)
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("net.Listen: %v", err)
-	}
-	srvCtx, srvCancel := context.WithCancel(ctx)
-	srvDone := make(chan error, 1)
-	go func() { srvDone <- mcpSrv.Serve(srvCtx, ln) }()
-	defer func() {
-		srvCancel()
-		if err := <-srvDone; err != nil {
-			t.Errorf("mcpSrv.Serve shutdown error: %v", err)
-		}
-	}()
+	defer cleanup()
 
 	connect := func(token string) *mcp.ClientSession {
 		cl := mcp.NewClient(&mcp.Implementation{Name: "grp-client", Version: "1.0"}, nil)
 		sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
-			Endpoint: "http://" + ln.Addr().String() + "/mcp",
+			Endpoint: endpoint,
 			HTTPClient: &http.Client{
 				Transport: &headerRoundTripper{
 					base:    &http.Transport{DisableKeepAlives: true},
@@ -1172,6 +1153,14 @@ func (r *groupRaceTransport) RoundTrip(req *http.Request) (*http.Response, error
 // group chat POST returns 201 must still be delivered by
 // wait_for_messages(send.Cursor, filter=others|all).
 func TestIntegration_P2_GroupSendCursorDoesNotSkipConcurrentMessage(t *testing.T) {
+	for _, mode := range []mcpMode{modeEmbedded, modeStandalone} {
+		t.Run(string(mode), func(t *testing.T) {
+			testIntegrationP2GroupSendCursorDoesNotSkipConcurrentMessage(t, mode)
+		})
+	}
+}
+
+func testIntegrationP2GroupSendCursorDoesNotSkipConcurrentMessage(t *testing.T, mode mcpMode) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -1191,6 +1180,7 @@ func TestIntegration_P2_GroupSendCursorDoesNotSkipConcurrentMessage(t *testing.T
 		t.Fatalf("hub.New: %v", err)
 	}
 	hubSrv.SetDispatcher(&noopMessageDispatcher{})
+	enableMCPExperimentOnHub(t, ctx, hubSrv, st)
 
 	chatDB, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -1267,59 +1257,37 @@ func TestIntegration_P2_GroupSendCursorDoesNotSkipConcurrentMessage(t *testing.T
 	}
 	threadID := parts[2]
 
-	raceRT := &groupRaceTransport{
-		base: &mcpserver.InProcessTransport{Handler: hubSrv.Handler()},
-		onReply: func() error {
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-				"http://in-process/api/v1/chat/conversations/"+threadID+"/messages",
-				strings.NewReader(`{"content":"injected-race-from-bob"}`))
-			if err != nil {
-				return err
-			}
-			req.Header.Set("Authorization", "Bearer "+bobJWT)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := hc.Do(req)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = resp.Body.Close() }()
-			if resp.StatusCode != http.StatusCreated {
-				return fmt.Errorf("bob inject status = %d, want 201", resp.StatusCode)
-			}
-			return nil
-		},
-	}
-
-	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
-		HubBaseURL: "http://in-process",
-		Transport:  raceRT,
-		Version:    "grp-race-test",
-		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, _ string) (bool, error) {
-			return true, nil
-		},
-		DisableTransportAuth: true,
-	})
-	mcpSrv, err := mcpserver.New(mcpserver.Options{Version: "grp-race-test", Backend: backend})
-	if err != nil {
-		t.Fatalf("mcpserver.New: %v", err)
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("net.Listen: %v", err)
-	}
-	srvCtx, srvCancel := context.WithCancel(ctx)
-	srvDone := make(chan error, 1)
-	go func() { srvDone <- mcpSrv.Serve(srvCtx, ln) }()
-	defer func() {
-		srvCancel()
-		if err := <-srvDone; err != nil {
-			t.Errorf("mcpSrv.Serve shutdown error: %v", err)
+	endpoint, _, cleanup := startMCPServerForModeWithOpts(t, ctx, mode, hubSrv, func(base http.RoundTripper) http.RoundTripper {
+		return &groupRaceTransport{
+			base: base,
+			onReply: func() error {
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+					"http://in-process/api/v1/chat/conversations/"+threadID+"/messages",
+					strings.NewReader(`{"content":"injected-race-from-bob"}`))
+				if err != nil {
+					return err
+				}
+				req.Header.Set("Authorization", "Bearer "+bobJWT)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := hc.Do(req)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = resp.Body.Close() }()
+				if resp.StatusCode != http.StatusCreated {
+					return fmt.Errorf("bob inject status = %d, want 201", resp.StatusCode)
+				}
+				return nil
+			},
 		}
-	}()
+	}, func(o *mcpserver.Options) {
+		o.Version = "grp-race-test"
+	})
+	defer cleanup()
 
 	cl := mcp.NewClient(&mcp.Implementation{Name: "grp-race-client", Version: "1.0"}, nil)
 	sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint: "http://" + ln.Addr().String() + "/mcp",
+		Endpoint: endpoint,
 		HTTPClient: &http.Client{
 			Transport: &headerRoundTripper{
 				base:    &http.Transport{DisableKeepAlives: true},

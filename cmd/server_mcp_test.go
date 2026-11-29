@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
 func TestMCPDefaultDisabled(t *testing.T) {
@@ -33,6 +35,13 @@ func TestMCPDefaultDisabled(t *testing.T) {
 }
 
 func TestValidateMCPStartup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	origOnGCE := transportauth.IsOnGCEFunc
+	transportauth.IsOnGCEFunc = func() bool { return false }
+	t.Cleanup(func() { transportauth.IsOnGCEFunc = origOnGCE })
+
 	if err := validateMCPStartup(&config.GlobalConfig{}, false); err != nil {
 		t.Fatalf("disabled MCP without hub should succeed, got: %v", err)
 	}
@@ -40,7 +49,84 @@ func TestValidateMCPStartup(t *testing.T) {
 		t.Fatalf("enabled MCP with hub should succeed, got: %v", err)
 	}
 	if err := validateMCPStartup(&config.GlobalConfig{MCP: config.MCPServerConfig{Enabled: true}}, false); err == nil {
-		t.Fatal("expected error when MCP is enabled without hub in P1")
+		t.Fatal("expected error when MCP is enabled without hub and hub_endpoint is empty")
+	}
+	if err := validateMCPStartup(&config.GlobalConfig{MCP: config.MCPServerConfig{Enabled: true, HubEndpoint: "ftp://hub.example.com"}}, false); err == nil {
+		t.Fatal("expected error when MCP standalone hub_endpoint has non-http(s) scheme")
+	}
+	if err := validateMCPStartup(&config.GlobalConfig{MCP: config.MCPServerConfig{Enabled: true, HubEndpoint: "https://hub.example.com"}}, false); err != nil {
+		t.Fatalf("enabled MCP without hub and valid hub_endpoint should succeed, got: %v", err)
+	}
+
+	t.Run("standalone_refuses_transport_token_without_proxy_mode", func(t *testing.T) {
+		t.Setenv("SCION_TRANSPORT_TOKEN", "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDB9.sig")
+		t.Setenv("SCION_TRANSPORT_MODE", "")
+		if err := validateMCPStartup(&config.GlobalConfig{MCP: config.MCPServerConfig{Enabled: true, HubEndpoint: "https://hub.example.com"}}, false); err == nil {
+			t.Fatal("expected error when transport auth is configured without SCION_TRANSPORT_MODE=iap|cloudrun_invoker")
+		}
+		t.Setenv("SCION_TRANSPORT_MODE", "iap")
+		if err := validateMCPStartup(&config.GlobalConfig{MCP: config.MCPServerConfig{Enabled: true, HubEndpoint: "https://hub.example.com"}}, false); err != nil {
+			t.Fatalf("expected success with SCION_TRANSPORT_MODE=iap, got: %v", err)
+		}
+	})
+
+	t.Run("standalone_refuses_proxy_mode_without_resolvable_source", func(t *testing.T) {
+		t.Setenv("SCION_TRANSPORT_MODE", "iap")
+		t.Setenv("SCION_TRANSPORT_TOKEN", "")
+		t.Setenv("SCION_TRANSPORT_TOKEN_FILE", "")
+		t.Setenv("SCION_TRANSPORT_AUDIENCE", "")
+		t.Setenv("SCION_HUB_OIDC_AUDIENCE", "")
+		if err := validateMCPStartup(&config.GlobalConfig{MCP: config.MCPServerConfig{Enabled: true, HubEndpoint: "https://hub.example.com"}}, false); err == nil {
+			t.Fatal("expected error when SCION_TRANSPORT_MODE=iap is set with no resolvable transport token source")
+		}
+	})
+
+	t.Run("resolveStandaloneMCPStartup_returns_reusable_transport_auth", func(t *testing.T) {
+		const tok = "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDB9.sig"
+		t.Setenv("SCION_TRANSPORT_TOKEN", tok)
+		t.Setenv("SCION_TRANSPORT_MODE", "iap")
+		sc, err := resolveStandaloneMCPStartup(&config.GlobalConfig{
+			MCP: config.MCPServerConfig{Enabled: true, HubEndpoint: "https://hub.example.com/"},
+		}, false)
+		if err != nil {
+			t.Fatalf("resolveStandaloneMCPStartup: %v", err)
+		}
+		if sc == nil || sc.hubEndpoint != "https://hub.example.com" || sc.transportAuthSrc == nil || sc.transportAuthMode != transportauth.HeaderProxyAuthorization {
+			t.Fatalf("unexpected standaloneMCPStartupConfig: %+v", sc)
+		}
+	})
+}
+
+func TestWarnIfPlaintextNonLoopbackHubEndpoint(t *testing.T) {
+	cases := []struct {
+		endpoint string
+		wantWarn bool
+	}{
+		{"https://hub.example.com", false},
+		{"https://scion-hub.scion.svc.cluster.local:8443", false},
+		{"http://127.0.0.1:8080", false},
+		{"http://localhost:8080", false},
+		{"http://[::1]:8080", false},
+		{"http://scion-hub.scion.svc.cluster.local:8080", true},
+		{"http://10.0.0.5:8080", true},
+		{"HTTP://hub.example.com:8080", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			var got string
+			warnIfPlaintextNonLoopbackHubEndpoint(tc.endpoint, func(format string, args ...any) {
+				got = fmt.Sprintf(format, args...)
+			})
+			if tc.wantWarn && got == "" {
+				t.Fatalf("endpoint %q: expected startup warning for plaintext non-loopback http://, got none", tc.endpoint)
+			}
+			if !tc.wantWarn && got != "" {
+				t.Fatalf("endpoint %q: unexpected startup warning: %q", tc.endpoint, got)
+			}
+			if tc.wantWarn && !strings.Contains(got, "plaintext http://") {
+				t.Fatalf("endpoint %q: warning %q missing plaintext http:// explanation", tc.endpoint, got)
+			}
+		})
 	}
 }
 

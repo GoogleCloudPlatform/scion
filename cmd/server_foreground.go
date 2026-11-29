@@ -25,6 +25,8 @@ import (
 	"io/fs"
 	"log"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -79,6 +81,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth/adcsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/asyncwrite"
@@ -331,7 +334,8 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 	if !enableHub && !cfg.RuntimeBroker.Enabled && !enableWeb && !cfg.MCP.Enabled {
 		return fmt.Errorf("no server components enabled; use --enable-hub, --enable-runtime-broker, --enable-web, or --enable-mcp")
 	}
-	if err := validateMCPStartup(cfg, enableHub); err != nil {
+	standaloneMCPCfg, err := resolveStandaloneMCPStartup(cfg, enableHub)
+	if err != nil {
 		return err
 	}
 
@@ -781,6 +785,11 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 			if err := startEmbeddedMCPServer(ctx, shutdownSeq, shutdownPlan.httpDrainContext, mcpStop, cfg, hubSrv, &wg, errCh); err != nil {
 				return shutdownSeq.startupErr(ctx, err)
 			}
+		}
+	} else if cfg.MCP.Enabled {
+		// 11c. Start standalone MCP server listener against server.mcp.hub_endpoint.
+		if err := startStandaloneMCPServer(ctx, shutdownSeq, shutdownPlan.httpDrainContext, cfg, standaloneMCPCfg, &wg, errCh); err != nil {
+			return shutdownSeq.startupErr(ctx, err)
 		}
 	}
 
@@ -2135,15 +2144,124 @@ func checkServerPorts(cfg *config.GlobalConfig) error {
 	return nil
 }
 
-// validateMCPStartup rejects standalone MCP mode in P1 (standalone mode against
-// a remote hub_endpoint is implemented in P4).
+// standaloneMCPStartupConfig holds the validated Hub endpoint and the
+// process-level transport auth source resolved once at startup for standalone
+// MCP mode so startStandaloneMCPServer does not re-resolve it.
+type standaloneMCPStartupConfig struct {
+	hubEndpoint       string
+	transportAuthSrc  transportauth.TokenSource
+	transportAuthMode transportauth.HeaderMode
+}
+
+// resolveStandaloneMCPStartup validates MCP listener configuration at startup
+// and, in standalone mode (without --enable-hub), resolves the process-level
+// transport auth source once. In embedded mode (--enable-hub),
+// server.mcp.hub_endpoint is ignored and nil is returned.
+func resolveStandaloneMCPStartup(cfg *config.GlobalConfig, hubEnabled bool) (*standaloneMCPStartupConfig, error) {
+	if cfg == nil || !cfg.MCP.Enabled || hubEnabled {
+		return nil, nil
+	}
+	rawEndpoint := strings.TrimSpace(cfg.MCP.HubEndpoint)
+	if rawEndpoint == "" {
+		return nil, fmt.Errorf("--enable-mcp (server.mcp.enabled) without --enable-hub requires %s", config.MCPHubEndpointKey)
+	}
+	hubEndpoint, err := config.ValidateMCPHubEndpoint(rawEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	taSrc, taMode, err := mcpserver.ResolveStandaloneTransportAuth()
+	if err != nil {
+		return nil, err
+	}
+	return &standaloneMCPStartupConfig{
+		hubEndpoint:       hubEndpoint,
+		transportAuthSrc:  taSrc,
+		transportAuthMode: taMode,
+	}, nil
+}
+
+// validateMCPStartup validates MCP listener configuration at startup.
 func validateMCPStartup(cfg *config.GlobalConfig, hubEnabled bool) error {
-	if cfg == nil || !cfg.MCP.Enabled {
-		return nil
+	_, err := resolveStandaloneMCPStartup(cfg, hubEnabled)
+	return err
+}
+
+func mcpListenParams(cfg *config.GlobalConfig) (host string, port int, path string) {
+	host = cfg.MCP.Host
+	if host == "" {
+		host = cfg.Hub.Host
 	}
-	if !hubEnabled {
-		return fmt.Errorf("--enable-mcp (server.mcp.enabled) requires --enable-hub in this phase; standalone MCP mode is not yet implemented")
+	port = cfg.MCP.Port
+	if port == 0 {
+		port = mcpserver.DefaultPort
 	}
+	path = cfg.MCP.Path
+	if path == "" {
+		path = mcpserver.DefaultPath
+	}
+	return host, port, path
+}
+
+func launchMCPServer(
+	ctx context.Context,
+	shutdownSeq *serverShutdownSequence,
+	httpDrainCtx func(context.Context) (context.Context, context.CancelFunc),
+	mcpStop *embeddedMCPStop,
+	cfg *config.GlobalConfig,
+	backend mcpserver.HubBackend,
+	healthProbe func(context.Context) error,
+	hubEndpoint string,
+	wg *sync.WaitGroup,
+	errCh chan<- error,
+) error {
+	mcpHost, mcpPort, mcpPath := mcpListenParams(cfg)
+	ver := version.Short()
+
+	mcpSrv, err := mcpserver.New(mcpserver.Options{
+		Host:                   mcpHost,
+		Port:                   mcpPort,
+		Path:                   mcpPath,
+		PublicURL:              cfg.MCP.PublicURL,
+		AllowedOrigins:         cfg.MCP.AllowedOrigins,
+		MaxStreamsPerPrincipal: cfg.MCP.MaxStreamsPerPrincipal,
+		StreamWait:             cfg.MCP.StreamWait,
+		ShutdownContext:        httpDrainCtx,
+		Version:                ver,
+		Backend:                backend,
+		HubHealthProbe:         healthProbe,
+		Logger:                 slog.Default().With("component", "mcp"),
+	})
+	if err != nil {
+		return fmt.Errorf("initializing MCP server: %w", err)
+	}
+
+	shutdownSeq.addStep(shutdownPhaseMark, mcpSrv.BeginShutdown)
+
+	modeLabel := "MCP server"
+	extra := ""
+	if hubEndpoint != "" {
+		modeLabel = "standalone MCP server"
+		extra = fmt.Sprintf(", hub_endpoint=%s", hubEndpoint)
+	}
+	if cfg.MCP.PublicURL != "" {
+		log.Printf("Starting %s on %s:%d (path=%s%s, public_url=%s)", modeLabel, mcpHost, mcpPort, mcpPath, extra, cfg.MCP.PublicURL)
+	} else {
+		log.Printf("Starting %s on %s:%d (path=%s%s)", modeLabel, mcpHost, mcpPort, mcpPath, extra)
+	}
+
+	if mcpStop != nil {
+		mcpStop.markStarted()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if mcpStop != nil {
+			defer mcpStop.markStopped()
+		}
+		if err := mcpSrv.Start(ctx); err != nil {
+			errCh <- fmt.Errorf("mcp server error: %w", err)
+		}
+	}()
 	return nil
 }
 
@@ -2164,67 +2282,77 @@ func startEmbeddedMCPServer(
 	if cfg == nil || !cfg.MCP.Enabled {
 		return nil
 	}
-	mcpHost := cfg.MCP.Host
-	if mcpHost == "" {
-		mcpHost = cfg.Hub.Host
-	}
-	mcpPort := cfg.MCP.Port
-	if mcpPort == 0 {
-		mcpPort = mcpserver.DefaultPort
-	}
-	mcpPath := cfg.MCP.Path
-	if mcpPath == "" {
-		mcpPath = mcpserver.DefaultPath
-	}
-
-	ver := version.Short()
 	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
 		HubBaseURL: "http://in-process",
 		Transport: &mcpserver.InProcessTransport{
 			Handler: hubSrv.Handler(),
 		},
-		Version: ver,
+		Version: version.Short(),
 		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, name string) (bool, error) {
 			return hubSrv.ExperimentEnabled(name), nil
 		},
 		DisableTransportAuth: true,
 	})
+	return launchMCPServer(ctx, shutdownSeq, httpDrainCtx, mcpStop, cfg, backend, nil, "", wg, errCh)
+}
 
-	mcpSrv, err := mcpserver.New(mcpserver.Options{
-		Host:                   mcpHost,
-		Port:                   mcpPort,
-		Path:                   mcpPath,
-		PublicURL:              cfg.MCP.PublicURL,
-		AllowedOrigins:         cfg.MCP.AllowedOrigins,
-		MaxStreamsPerPrincipal: cfg.MCP.MaxStreamsPerPrincipal,
-		StreamWait:             cfg.MCP.StreamWait,
-		ShutdownContext:        httpDrainCtx,
-		Version:                ver,
-		Backend:                backend,
-		Logger:                 slog.Default().With("component", "mcp"),
-	})
-	if err != nil {
-		return fmt.Errorf("initializing MCP server: %w", err)
+// startStandaloneMCPServer builds and starts the standalone MCP HTTP listener
+// backed by a network RoundTripper pointing at server.mcp.hub_endpoint, with
+// a single shared transportauth.TokenSource (for SCION_TRANSPORT_MODE=iap|
+// cloudrun_invoker), cached remote experiment probing, and Hub /healthz
+// readiness monitoring.
+func startStandaloneMCPServer(
+	ctx context.Context,
+	shutdownSeq *serverShutdownSequence,
+	httpDrainCtx func(context.Context) (context.Context, context.CancelFunc),
+	cfg *config.GlobalConfig,
+	startupCfg *standaloneMCPStartupConfig,
+	wg *sync.WaitGroup,
+	errCh chan<- error,
+) error {
+	if cfg == nil || !cfg.MCP.Enabled {
+		return nil
 	}
-
-	shutdownSeq.addStep(shutdownPhaseMark, mcpSrv.BeginShutdown)
-
-	if cfg.MCP.PublicURL != "" {
-		log.Printf("Starting MCP server on %s:%d (path=%s, public_url=%s)", mcpHost, mcpPort, mcpPath, cfg.MCP.PublicURL)
-	} else {
-		log.Printf("Starting MCP server on %s:%d (path=%s)", mcpHost, mcpPort, mcpPath)
-	}
-
-	mcpStop.markStarted()
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer mcpStop.markStopped()
-		if err := mcpSrv.Start(ctx); err != nil {
-			errCh <- fmt.Errorf("mcp server error: %w", err)
+	if startupCfg == nil {
+		var err error
+		startupCfg, err = resolveStandaloneMCPStartup(cfg, false)
+		if err != nil {
+			return err
 		}
-	}()
-	return nil
+	}
+	warnIfPlaintextNonLoopbackHubEndpoint(startupCfg.hubEndpoint, log.Printf)
+
+	backendOpts := mcpserver.BackendOptions{
+		HubBaseURL:           startupCfg.hubEndpoint,
+		Version:              version.Short(),
+		DisableTransportAuth: false,
+		TransportAuthSource:  startupCfg.transportAuthSrc,
+		TransportAuthMode:    startupCfg.transportAuthMode,
+	}
+	return launchMCPServer(ctx, shutdownSeq, httpDrainCtx, nil, cfg, mcpserver.NewBackend(backendOpts), mcpserver.NewHubHealthProbe(backendOpts), startupCfg.hubEndpoint, wg, errCh)
+}
+
+// isNonLoopbackHTTPURL reports whether rawURL uses plaintext http:// to a
+// non-loopback host.
+func isNonLoopbackHTTPURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+		return false
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return false
+	}
+	return true
+}
+
+func warnIfPlaintextNonLoopbackHubEndpoint(hubEndpoint string, warnf func(string, ...any)) {
+	if warnf != nil && isNonLoopbackHTTPURL(hubEndpoint) {
+		warnf("WARNING: standalone MCP %s %q uses plaintext http:// to a non-loopback host; caller credentials will be sent unencrypted unless protected by a service mesh or mTLS", config.MCPHubEndpointKey, hubEndpoint)
+	}
 }
 
 // checkBrokerPort checks that the runtime broker's port is free.

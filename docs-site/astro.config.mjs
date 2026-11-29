@@ -232,6 +232,7 @@ export default defineConfig({
 								{ label: 'Identity & Access (RBAC)', slug: 'hosted/ha/permissions' },
 								{ label: 'Proxy Auth (IAP)', slug: 'hosted/ha/auth-proxy-iap' },
 								{ label: 'Separate Conduit Relays', slug: 'hosted/ha/separate-relay' },
+								{ label: 'Standalone MCP Server', slug: 'hosted/ha/mcp-standalone' },
 								{ label: 'Lifecycle Hooks', slug: 'hosted/ha/lifecycle-hooks' },
 								{ label: 'Large File Uploads', slug: 'hosted/ha/large-uploads' },
 								{ label: 'Branding & White-Labeling', slug: 'hosted/single-node/branding' },

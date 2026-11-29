@@ -590,6 +590,10 @@ func TestSendMessage_TargetXORAndUnknownAgentCandidates(t *testing.T) {
 	if !strings.Contains(msg, "echo-t") || !strings.Contains(msg, "worker-2") {
 		t.Fatalf("expected candidate agents in error message, got: %q", msg)
 	}
+	// Stop the server so all handler/session-disconnect log writes finish
+	// before inspecting logBuf under -race.
+	_ = sess.Close()
+	ts.Close()
 	// Audit log must preserve hub_status=404 even when wrapped with candidate hint.
 	if logText := logBuf.String(); !strings.Contains(logText, `"hub_status":404`) {
 		t.Fatalf("expected audit log to record hub_status:404 for unknown agent, got:\n%s", logText)

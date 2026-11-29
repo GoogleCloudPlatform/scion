@@ -19,9 +19,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
 type transportMetaKey struct{}
@@ -204,6 +208,18 @@ func (w *pipeResponseWriter) abort(err error) {
 type AllowlistTransport struct {
 	Base    http.RoundTripper
 	Version string
+	// AllowTransportAuthHeaders permits transport-layer auth headers
+	// (Proxy-Authorization for IAP, X-Serverless-Authorization for Cloud Run
+	// invoker) that hubclient's transportauth wrapper injects on outbound Hub
+	// requests in standalone mode. Inbound MCP client headers never reach
+	// AllowlistTransport because hubclient builds fresh outbound requests.
+	AllowTransportAuthHeaders bool
+	// AppendPeerToForwardedFor appends the MCP front-door's observed peer IP
+	// (from transportMeta.RemoteAddr) to X-Forwarded-For instead of forwarding
+	// inbound X-Forwarded-For unchanged. Enabled in standalone mode so a remote
+	// Hub that trusts the standalone replica as a proxy sees the real client
+	// peer and callers cannot spoof X-Forwarded-For.
+	AppendPeerToForwardedFor bool
 }
 
 // RoundTrip rebuilds the outbound header map from the strict allowlist and
@@ -223,6 +239,14 @@ func (t *AllowlistTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if fed := req.Header.Get(HeaderFederationToken); fed != "" {
 		h.Set(HeaderFederationToken, fed)
 	}
+	if t.AllowTransportAuthHeaders {
+		if pa := req.Header.Get("Proxy-Authorization"); pa != "" {
+			h.Set("Proxy-Authorization", pa)
+		}
+		if sa := req.Header.Get("X-Serverless-Authorization"); sa != "" {
+			h.Set("X-Serverless-Authorization", sa)
+		}
+	}
 	if ct := req.Header.Get("Content-Type"); ct != "" {
 		h.Set("Content-Type", ct)
 	}
@@ -230,7 +254,18 @@ func (t *AllowlistTransport) RoundTrip(req *http.Request) (*http.Response, error
 		h.Set("Accept", acc)
 	}
 	meta := transportMetaFromContext(req.Context())
-	if len(meta.ForwardedFor) > 0 {
+	if t.AppendPeerToForwardedFor {
+		if peer := remoteAddrIP(meta.RemoteAddr); peer != "" {
+			var parts []string
+			for _, v := range meta.ForwardedFor {
+				if trimmed := strings.TrimSpace(v); trimmed != "" {
+					parts = append(parts, trimmed)
+				}
+			}
+			parts = append(parts, peer)
+			h.Set("X-Forwarded-For", strings.Join(parts, ", "))
+		}
+	} else if len(meta.ForwardedFor) > 0 {
 		for _, v := range meta.ForwardedFor {
 			h.Add("X-Forwarded-For", v)
 		}
@@ -255,6 +290,17 @@ func (t *AllowlistTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return base.RoundTrip(out)
 }
 
+func remoteAddrIP(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return strings.TrimSpace(host)
+	}
+	return addr
+}
+
 func sanitizeHeaderValue(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.ReplaceAll(s, "\r", "")
@@ -263,4 +309,43 @@ func sanitizeHeaderValue(s string) string {
 		s = s[:128]
 	}
 	return s
+}
+
+// ResolveStandaloneTransportAuth resolves the process-level transport OIDC
+// token source and header mode once for standalone MCP mode.
+//
+// If no transport source is configured in the environment, it returns
+// (nil, 0, nil). If a transport source resolves, SCION_TRANSPORT_MODE must be
+// a proxy mode ("iap" or "cloudrun_invoker") so the bridge's transport token
+// can never be placed in Authorization alongside or in place of a caller's
+// credential (§4.2).
+func ResolveStandaloneTransportAuth() (transportauth.TokenSource, transportauth.HeaderMode, error) {
+	src, err := transportauth.FromEnv()
+	if err != nil {
+		return nil, 0, err
+	}
+	rawMode := os.Getenv(transportauth.EnvTransportMode)
+	if src == nil {
+		if transportauth.IsProxyMode(rawMode) {
+			return nil, 0, fmt.Errorf("standalone MCP server has %s=%q set, but no transport token source could be resolved (configure %s or %s)", transportauth.EnvTransportMode, rawMode, transportauth.EnvTransportAudience, transportauth.EnvTransportToken)
+		}
+		return nil, 0, nil
+	}
+	if !transportauth.IsProxyMode(rawMode) {
+		return nil, 0, fmt.Errorf("standalone MCP server requires %s=iap or cloudrun_invoker when transport auth is configured (got %q); refusing to place bridge transport token in Authorization", transportauth.EnvTransportMode, rawMode)
+	}
+	return src, transportauth.ModeFromString(rawMode), nil
+}
+
+func resolveBackendTransportAuth(opts BackendOptions) (transportauth.TokenSource, transportauth.HeaderMode, error) {
+	if opts.DisableTransportAuth {
+		return nil, 0, nil
+	}
+	if opts.TransportAuthSource != nil {
+		if opts.TransportAuthMode != transportauth.HeaderProxyAuthorization && opts.TransportAuthMode != transportauth.HeaderServerlessAuthorization {
+			return nil, 0, fmt.Errorf("standalone MCP server requires proxy or serverless transport auth header mode; refusing Authorization mode")
+		}
+		return opts.TransportAuthSource, opts.TransportAuthMode, nil
+	}
+	return ResolveStandaloneTransportAuth()
 }

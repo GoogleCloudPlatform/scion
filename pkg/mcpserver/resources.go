@@ -176,6 +176,12 @@ func parseMessageResourceURI(uri string) (convID, msgID string, err error) {
 }
 
 func mapHubResourceError(uri string, err error) error {
+	if isUpstreamProxyAuthError(err) {
+		return &jsonrpc.Error{
+			Code:    jsonrpc.CodeInternalError,
+			Message: formatHubToolError(err),
+		}
+	}
 	var apiErr *apiclient.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.StatusCode {
