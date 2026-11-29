@@ -148,6 +148,46 @@ func adminModeMiddleware(state *MaintenanceState) func(http.Handler) http.Handle
 	}
 }
 
+// isMaintenanceBypassRoute reports whether path is exempt from the web
+// maintenance-mode gate, applying the same escaped/decoded path normalization
+// as isPublicRoute so middleware classification agrees with http.ServeMux.
+func isMaintenanceBypassRoute(path string) bool {
+	raw, decoded, ok := normalizePublicRoutePath(path)
+	if !ok {
+		return false
+	}
+	// Allow Hub API routes through — they have their own admin mode
+	// middleware via the Hub's applyMiddleware chain.
+	if strings.HasPrefix(raw, "/api/v1/") {
+		return true
+	}
+	if strings.Contains(decoded, "\\") || cleanStaticPath(decoded) != decoded {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(raw, "/auth/") || raw == "/login":
+		// Allow auth routes so admins can log in.
+		return true
+	case raw == "/healthz":
+		// Allow health checks.
+		return true
+	case (isStaticAssetPath(raw) && isStaticAssetPath(decoded)) || strings.HasPrefix(raw, "/brand/") || isAppIconPath(raw):
+		// Allow static assets and branding assets (required for login and maintenance pages).
+		return true
+	default:
+		return false
+	}
+}
+
+// isMaintenanceBypassRequest reports whether r targets a maintenance-exempt
+// web route, checking the escaped request path that http.ServeMux routes on.
+func isMaintenanceBypassRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	return isMaintenanceBypassRoute(r.URL.EscapedPath())
+}
+
 // adminModeWebMiddleware restricts web frontend access to admin users only
 // when maintenance mode is enabled. Auth routes and health checks are always
 // allowed through so admins can log in. Non-admin users see a self-contained
@@ -159,29 +199,7 @@ func (ws *WebServer) adminModeWebMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		path := r.URL.Path
-
-		// Allow auth routes so admins can log in.
-		if strings.HasPrefix(path, "/auth/") || path == "/login" {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		// Allow health checks.
-		if path == "/healthz" {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		// Allow static assets and branding assets (required for login and maintenance pages).
-		if isStaticAssetPath(path) || strings.HasPrefix(path, "/brand/") || isAppIconPath(path) {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		// Allow Hub API routes through — they have their own admin mode
-		// middleware via the Hub's applyMiddleware chain.
-		if strings.HasPrefix(path, "/api/v1/") {
+		if isMaintenanceBypassRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

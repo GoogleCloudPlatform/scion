@@ -18,6 +18,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -33,6 +34,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging/loglevel"
 	"github.com/stretchr/testify/assert"
@@ -2140,10 +2142,94 @@ func TestIsPublicRoute(t *testing.T) {
 		{"/github-app/setup", true},
 		{"/github-app/installed", false},
 		{"/github-app/setup/extra", false},
+		// Additional legitimate public routes.
+		{"/health", true},
+		{"/readyz", true},
+		{"/brand/logo", true},
+		{"/.well-known/openid-configuration", true},
+		{"/invite", true},
+		{"/api/v1/", true},
+		{"/api/v1/projects/", true},
+		{"/api/v1/projects/my%20project", true},
+		{"/api/v1/agents/a/ports/3000/proxy/a/b%2Fc", true},
+		// /api/v1/ sub-paths with encoded content that still route to the Hub
+		// API handler pass through to Hub's own UnifiedAuth.
+		{"/api/v1/agents/a/ports/3000/proxy/x%2F%2Fy", true},
+		{"/api/v1/agents/a/ports/3000/proxy/u/https%3A%2F%2Fex.com", true},
+		{"/api/v1/x/%2e%2e", true},
+		{"/api/v1/x/%5c", true},
+		// Encoded slashes in route prefixes or exact public routes.
+		{"/api%2Fv1/projects", false},
+		{"/api%2fv1/projects", false},
+		{"/api/v1%2Fprojects", false},
+		{"/%2Fapi/v1/projects", false},
+		{"/auth%2Fme", false},
+		{"/brand%2Flogo", false},
+		{"/.well-known%2Fopenid-configuration", false},
+		{"/assets%2Fmain.js", false},
+		{"/shoelace%2Fassets/icons/list.svg", false},
+		{"/github-app%2Fsetup", false},
+		// Double-encoded paths.
+		{"/api%252Fv1/projects", false},
+		{"/auth%252Fme", false},
+		{"/%256cogin", false},
+		{"/assets%252Fmain.js", false},
+		// Percent-encoded characters in route prefixes or exact public routes.
+		{"/%61pi/v1/projects", false},
+		{"/%6cogin", false},
+		{"/%68ealthz", false},
+		{"/%66avicon.ico", false},
+		// Dot segments (literal on any prefix, encoded on non-API prefixes) and empty segments.
+		{"/api/v1/../projects", false},
+		{"/api/v1/../../projects", false},
+		{"/api/v1/./projects", false},
+		{"/auth/../projects", false},
+		{"/auth/%2e%2e/projects", false},
+		{"/auth/%2E%2E/projects", false},
+		{"/auth/..%2fprojects", false},
+		{"/auth/%2e/projects", false},
+		{"/brand/../projects", false},
+		{"/brand/%2e%2e/projects", false},
+		{"/.well-known/../projects", false},
+		{"/./login", false},
+		{"/foo/../login", false},
+		{"/assets/%2e%2e/index.html", false},
+		{"/assets/%2ehidden", false},
+		{"/shoelace/%2e%2e/index.html", false},
+		{"//healthz", false},
+		{"/api/v1//projects", false},
+		{"/auth//me", false},
+		{"/%2fhealthz", false},
+		// Mixed case.
+		{"/API/v1/projects", false},
+		{"/Api/V1/projects", false},
+		{"/AUTH/me", false},
+		{"/LOGIN", false},
+		{"/Login", false},
+		{"/HEALTHZ", false},
+		{"/Assets/main.js", false},
+		{"/Invite", false},
+		{"/GitHub-App/setup", false},
+		// Trailing slash mismatches on exact routes or missing slash on prefix routes.
+		{"/login/", false},
+		{"/invite/", false},
+		{"/healthz/", false},
+		{"/health/", false},
+		{"/readyz/", false},
+		{"/github-app/setup/", false},
+		{"/api/v1", false},
+		// Malformed percent-encoding and encoded NUL.
+		{"/api/v1/%zz", false},
+		{"/api/v1/%2", false},
+		{"/api/v1/foo%00bar", false},
+		{"/auth/%5c..", false},
+		// Protected routes.
 		{"/", false},
 		{"/projects", false},
 		{"/agents", false},
 		{"/settings", false},
+		{"/onboarding", false},
+		{"/events", false},
 	}
 
 	for _, tt := range tests {
@@ -2152,6 +2238,297 @@ func TestIsPublicRoute(t *testing.T) {
 			assert.Equal(t, tt.public, got, "isPublicRoute(%q)", tt.path)
 		})
 	}
+}
+
+func TestSessionAuthMiddleware_EncodedPathNormalization(t *testing.T) {
+	ws := newTestWebServer(t, WebServerConfig{})
+	ws.mux.HandleFunc("/api/v1/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("api-handler"))
+	})
+	handler := ws.buildHandler()
+
+	protectedTargets := []string{
+		"/api%2Fv1/projects",
+		"/api%2fv1/projects",
+		"/api/v1%2Fprojects",
+		"/api%252Fv1/projects",
+		"/%61pi/v1/projects",
+		"/auth%2Fme",
+		"/auth%252Fme",
+		"/assets%2Fmain.js",
+		"/brand%2Flogo",
+		"/.well-known%2Fopenid-configuration",
+		"/github-app%2Fsetup",
+		"/%6cogin",
+		"/api/v1/../projects",
+		"/auth/../projects",
+		"/auth/%2e%2e/projects",
+		"/auth/..%2fprojects",
+		"/API/v1/projects",
+		"/LOGIN",
+		"/login/",
+		"/healthz/",
+		"/projects",
+	}
+
+	for _, target := range protectedTargets {
+		t.Run("browser_"+target, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req.Header.Set("Accept", "text/html")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusFound, rec.Code, "target %q should redirect unauthenticated browser", target)
+			assert.Equal(t, "/auth/login", rec.Header().Get("Location"),
+				"target %q should redirect to /auth/login", target)
+		})
+
+		t.Run("nonbrowser_"+target, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusUnauthorized, rec.Code, "target %q should return 401 for unauthenticated non-browser", target)
+		})
+	}
+
+	publicTargets := []struct {
+		target string
+		want   int
+	}{
+		{"/healthz", http.StatusOK},
+		{"/login", http.StatusOK},
+		{"/auth/providers", http.StatusOK},
+		{"/api/v1/projects", http.StatusOK},
+		{"/api/v1/projects/my%20project", http.StatusOK},
+	}
+
+	for _, tc := range publicTargets {
+		t.Run("public_"+tc.target, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			req.Header.Set("Accept", "text/html")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			assert.Equal(t, tc.want, rec.Code, "public target %q should pass through auth", tc.target)
+		})
+	}
+
+	// Bearer-only callers (no web session cookie) hitting /api/v1/ paths with
+	// encoded sub-path parameters must reach the Hub API handler rather than
+	// being rejected with a web-layer 401.
+	bearerAPITargets := []string{
+		"/api/v1/agents/a/ports/3000/proxy/x%2F%2Fy",
+		"/api/v1/agents/a/ports/3000/proxy/u/https%3A%2F%2Fex.com",
+		"/api/v1/x/%2e%2e",
+		"/api/v1/x/%5c",
+	}
+	for _, target := range bearerAPITargets {
+		t.Run("bearer_api_"+target, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req.Header.Set("Authorization", "Bearer test-api-token")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusOK, rec.Code, "bearer API target %q should reach /api/v1/ handler", target)
+			assert.Equal(t, "api-handler", rec.Body.String())
+		})
+	}
+}
+
+// TestWebMiddlewares_EncodedPathNormalization pins that proxyAuthMiddleware,
+// suspendedUserMiddleware, and keyringResaveMiddleware all classify requests
+// via isPublicRequest (escaped path) rather than r.URL.Path.
+func TestWebMiddlewares_EncodedPathNormalization(t *testing.T) {
+	t.Run("proxyAuthMiddleware_does_not_skip_encoded_prefix", func(t *testing.T) {
+		mockAuth := &mockProxyAuthenticator{
+			user: &ProxyUserInfo{
+				Subject: "sub-encoded-1",
+				Email:   "proxy-user@example.com",
+				Domain:  "example.com",
+			},
+		}
+		st := newProxyAuthStore()
+		ws := newTestWebServer(t, WebServerConfig{
+			AuthMode:           "proxy",
+			ProxyAuthenticator: mockAuth,
+		})
+		ws.SetStore(st)
+
+		var gotUser *webSessionUser
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotUser = getWebSessionUser(r.Context())
+			w.WriteHeader(http.StatusOK)
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/api%2Fv1/projects", nil)
+		rec := httptest.NewRecorder()
+		ws.proxyAuthMiddleware(next).ServeHTTP(rec, req)
+
+		require.NotNil(t, gotUser, "proxyAuthMiddleware must authenticate /api%%2Fv1/projects rather than skipping it as public")
+		assert.Equal(t, "proxy-user@example.com", gotUser.Email)
+		assert.Len(t, st.users, 1)
+	})
+
+	t.Run("suspendedUserMiddleware_blocks_encoded_prefix", func(t *testing.T) {
+		st := newProxyAuthStore()
+		st.users["u-susp"] = &store.User{
+			ID:     "u-susp",
+			Email:  "suspended@example.com",
+			Role:   "member",
+			Status: store.UserStatusSuspended,
+		}
+		ws := newTestWebServer(t, WebServerConfig{})
+		ws.SetStore(st)
+
+		nextCalled := false
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			nextCalled = true
+			w.WriteHeader(http.StatusOK)
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/api%2Fv1/projects", nil)
+		ctx := context.WithValue(req.Context(), webUserContextKey{}, &webSessionUser{
+			UserID: "u-susp",
+			Email:  "suspended@example.com",
+			Role:   "member",
+		})
+		rec := httptest.NewRecorder()
+		ws.suspendedUserMiddleware(next).ServeHTTP(rec, req.WithContext(ctx))
+
+		assert.False(t, nextCalled, "suspendedUserMiddleware must block /api%%2Fv1/projects for a suspended user")
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+	})
+
+	t.Run("keyringResaveMiddleware_resaves_on_encoded_prefix", func(t *testing.T) {
+		const (
+			gen1Secret = "encoded-path-test-keyring-gen1-0123456789abcdef"
+			gen2Secret = "encoded-path-test-keyring-gen2-0123456789abcdef"
+			encSecret  = "encoded-path-test-keyring-enc-0123456789abcdef"
+		)
+		buildRing := func(active string, entries []map[string]any, readIDs []string) *keyring.SigningRing {
+			doc := map[string]any{
+				"schema":   1,
+				"revision": "rev-1",
+				"signing": map[string]any{
+					"active":          active,
+					"emit":            "legacy",
+					"keys":            entries,
+					"legacy_read_ids": readIDs,
+				},
+				"encryption": map[string]any{
+					"active":             "legacy",
+					"write_format":       "v1",
+					"keys":               []any{map[string]any{"id": "legacy", "key_b64": base64.StdEncoding.EncodeToString(keyring.DeriveLegacyEncryptionKey(encSecret))}},
+					"legacy_v1_read_ids": []any{"legacy"},
+				},
+			}
+			raw, err := json.Marshal(doc)
+			require.NoError(t, err)
+			kr, err := keyring.Parse(raw)
+			require.NoError(t, err)
+			return kr.Signing()
+		}
+
+		ringOld := buildRing("gen1", []map[string]any{
+			{"id": "gen1", "secret": gen1Secret, "sign_until": nil, "verify_until": nil},
+		}, []string{"gen1"})
+		ringNew := buildRing("gen2", []map[string]any{
+			{"id": "gen1", "secret": gen1Secret, "sign_until": nil, "verify_until": nil},
+			{"id": "gen2", "secret": gen2Secret, "sign_until": nil, "verify_until": nil},
+		}, []string{"gen1", "gen2"})
+
+		wsOld := newTestWebServer(t, WebServerConfig{SigningRing: ringOld})
+		wsNew := newTestWebServer(t, WebServerConfig{SigningRing: ringNew})
+
+		// Mint a session cookie under gen1.
+		mintReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		mintRec := httptest.NewRecorder()
+		sess, err := wsOld.sessionStore.New(mintReq, webSessionName)
+		require.NoError(t, err)
+		sess.Values[sessKeyUserID] = "u-kr"
+		sess.Values[sessKeyUserEmail] = "kr@example.com"
+		require.NoError(t, sess.Save(mintReq, mintRec))
+		var oldCookie *http.Cookie
+		for _, c := range mintRec.Result().Cookies() {
+			if c.Name == webSessionName {
+				oldCookie = c
+				break
+			}
+		}
+		require.NotNil(t, oldCookie)
+
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		req := httptest.NewRequest(http.MethodGet, "/api%2Fv1/projects", nil)
+		req.AddCookie(oldCookie)
+		ctx := context.WithValue(req.Context(), webUserContextKey{}, &webSessionUser{
+			UserID: "u-kr",
+			Email:  "kr@example.com",
+			Role:   "member",
+		})
+		rec := httptest.NewRecorder()
+		wsNew.keyringResaveMiddleware(next).ServeHTTP(rec, req.WithContext(ctx))
+
+		var resaved *http.Cookie
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == webSessionName {
+				resaved = c
+				break
+			}
+		}
+		require.NotNil(t, resaved, "keyringResaveMiddleware must re-save session on /api%%2Fv1/projects rather than skipping it as public")
+		assert.True(t, keyring.DecodesWithActive(webSessionName, resaved.Value, wsNew.sessionCodecs),
+			"re-saved session cookie must decode under the active signing generation")
+	})
+
+	t.Run("adminModeWebMiddleware_blocks_encoded_prefix", func(t *testing.T) {
+		ws := newTestWebServer(t, WebServerConfig{})
+		ws.SetMaintenanceState(NewMaintenanceState(true, "scheduled maintenance"))
+
+		blockedTargets := []string{
+			"/api%2Fv1/projects",
+			"/auth%2Fme",
+			"/brand%2Flogo",
+			"/assets%2Fmain.js",
+			"/%6cogin",
+			"/auth/%2e%2e/projects",
+			"/api/v1/../projects",
+		}
+		for _, target := range blockedTargets {
+			nextCalled := false
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				nextCalled = true
+				w.WriteHeader(http.StatusOK)
+			})
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			ws.adminModeWebMiddleware(next).ServeHTTP(rec, req)
+			assert.False(t, nextCalled, "adminModeWebMiddleware must block %q during maintenance", target)
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "target %q", target)
+		}
+
+		allowedTargets := []string{
+			"/auth/me",
+			"/login",
+			"/healthz",
+			"/assets/main.js",
+			"/brand/logo",
+			"/favicon.ico",
+			"/api/v1/projects",
+			"/api/v1/agents/a/ports/3000/proxy/x%2F%2Fy",
+		}
+		for _, target := range allowedTargets {
+			nextCalled := false
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				nextCalled = true
+				w.WriteHeader(http.StatusOK)
+			})
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			ws.adminModeWebMiddleware(next).ServeHTTP(rec, req)
+			assert.True(t, nextCalled, "adminModeWebMiddleware must allow %q during maintenance", target)
+			assert.Equal(t, http.StatusOK, rec.Code, "target %q", target)
+		}
+	})
 }
 
 func TestIsBrowserRequest(t *testing.T) {

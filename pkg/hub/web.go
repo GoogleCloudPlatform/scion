@@ -1075,7 +1075,7 @@ func (ws *WebServer) resaveUnderActiveGeneration(w http.ResponseWriter, r *http.
 // suspended-user checks run first.
 func (ws *WebServer) keyringResaveMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(ws.sessionCodecs) > 1 && !isPublicRoute(r.URL.Path) && getWebSessionUser(r.Context()) != nil {
+		if len(ws.sessionCodecs) > 1 && !isPublicRequest(r) && getWebSessionUser(r.Context()) != nil {
 			if session, err := ws.sessionStore.Get(r, webSessionName); err == nil {
 				ws.resaveUnderActiveGeneration(w, r, session)
 			}
@@ -3403,32 +3403,77 @@ func isStaticAssetPath(p string) bool {
 	return strings.HasPrefix(clean, "/assets/") || strings.HasPrefix(clean, "/shoelace/")
 }
 
+// normalizePublicRoutePath validates rawPath (the escaped request path that
+// http.ServeMux routes on) and returns both rawPath and its percent-decoded
+// form. It returns ok == false for empty or non-rooted paths, literal
+// backslashes, NUL bytes (raw or decoded), malformed percent-encoding, or
+// non-clean escaped paths (dot or empty segments that http.ServeMux would
+// redirect rather than dispatch directly).
+func normalizePublicRoutePath(rawPath string) (raw, decoded string, ok bool) {
+	if rawPath == "" || rawPath[0] != '/' || strings.ContainsAny(rawPath, "\\\x00") {
+		return "", "", false
+	}
+	if cleanStaticPath(rawPath) != rawPath {
+		return "", "", false
+	}
+	dec, err := url.PathUnescape(rawPath)
+	if err != nil || dec == "" || dec[0] != '/' || strings.IndexByte(dec, 0) >= 0 {
+		return "", "", false
+	}
+	return rawPath, dec, true
+}
+
+// isPublicRequest reports whether r targets a public web route, checking the
+// escaped request path that http.ServeMux routes on so auth middleware and
+// routing cannot disagree.
+func isPublicRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	return isPublicRoute(r.URL.EscapedPath())
+}
+
 // isPublicRoute returns true for routes that do not require authentication.
+//
+// The path is validated in its escaped form (the form http.ServeMux routes on)
+// before matching. For /api/v1/, any clean rooted escaped path routes to the
+// Hub API handler and its own UnifiedAuth middleware, so encoded characters in
+// sub-path parameters (for example port-proxied app URLs) pass through to Hub
+// auth. For all other public routes, the percent-decoded path must also be
+// clean and free of backslashes.
 func isPublicRoute(path string) bool {
-	switch {
-	case path == "/healthz" || path == "/health" || path == "/readyz":
-		return true
-	case isStaticAssetPath(path):
-		return true
-	case strings.HasPrefix(path, "/brand/"):
-		return true
-	case strings.HasPrefix(path, "/auth/"):
-		return true
-	case strings.HasPrefix(path, "/api/v1/"):
+	raw, decoded, ok := normalizePublicRoutePath(path)
+	if !ok {
+		return false
+	}
+	if strings.HasPrefix(raw, "/api/v1/") {
 		// Hub API routes have their own auth (UnifiedAuth middleware).
 		// Let them pass through the Web session auth layer untouched.
 		return true
-	case strings.HasPrefix(path, "/.well-known/"):
+	}
+	if strings.Contains(decoded, "\\") || cleanStaticPath(decoded) != decoded {
+		return false
+	}
+	switch {
+	case raw == "/healthz" || raw == "/health" || raw == "/readyz":
+		return true
+	case isStaticAssetPath(raw) && isStaticAssetPath(decoded):
+		return true
+	case strings.HasPrefix(raw, "/brand/"):
+		return true
+	case strings.HasPrefix(raw, "/auth/"):
+		return true
+	case strings.HasPrefix(raw, "/.well-known/"):
 		// OIDC discovery endpoints must be publicly accessible (unauthenticated).
 		return true
-	case path == "/github-app/setup":
+	case raw == "/github-app/setup":
 		// GitHub App post-installation callback (public route on the hub).
 		return true
-	case path == "/login":
+	case raw == "/login":
 		return true
-	case path == "/invite":
+	case raw == "/invite":
 		return true
-	case isRootLevelStaticFile(path): // e.g. /favicon.ico, /scion-notification-icon.png
+	case isRootLevelStaticFile(raw): // e.g. /favicon.ico, /scion-notification-icon.png
 		return true
 	default:
 		return false
@@ -3758,7 +3803,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Skip public routes (login page, assets, API, etc.)
-		if isPublicRoute(r.URL.Path) {
+		if isPublicRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -4169,7 +4214,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 func (ws *WebServer) sessionAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Skip auth for public routes
-		if isPublicRoute(r.URL.Path) {
+		if isPublicRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
