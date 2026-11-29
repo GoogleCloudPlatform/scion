@@ -1498,17 +1498,6 @@ export class ScionPageChat extends LitElement {
       display: none;
     }
 
-    .v2-members-header {
-      display: flex;
-      align-items: center;
-      gap: 0.25rem;
-      padding: 0.75rem;
-      border-bottom: 1px solid var(--scion-border, #e2e8f0);
-      font-size: var(--chat-fs-md);
-      font-weight: 600;
-      color: var(--scion-text, #1e293b);
-    }
-
     .v2-thread-header {
       display: flex;
       align-items: center;
@@ -1695,11 +1684,11 @@ export class ScionPageChat extends LitElement {
         display: inline-flex;
       }
 
-      /* Full 44px visible box: the members header has nothing else
-         competing for width, unlike the thread header's back/members
-         buttons, which share a crowded row and only get the ::before
-         hit-area treatment below. */
-      .v2-members-header .mobile-back::part(base) {
+      /* Full 44px visible box: the members header only carries back, title,
+         and sort, unlike the thread header's back/members buttons, which
+         share a crowded row and only get the ::before hit-area treatment
+         below. */
+      .v2-members .mobile-back::part(base) {
         width: 44px;
         height: 44px;
       }
@@ -6772,10 +6761,6 @@ export class ScionPageChat extends LitElement {
             @pointerdown=${this.startMembersResize}
             @keydown=${this.onMembersResizeKey}
           ></button>
-          <div class="v2-members-header">
-            ${this.renderMobileBackButton('center')}
-            <span>Members</span>
-          </div>
           <scion-chat-members
             .humans=${this.v2HumanMembers}
             .humansTruncated=${this.v2HumansTruncated}
@@ -6792,7 +6777,9 @@ export class ScionPageChat extends LitElement {
             @member-click=${this.handleMemberClick}
             @member-marked-unread=${this.handleMemberMarkedUnread}
             @member-search=${this._handleMemberSearch}
-          ></scion-chat-members>
+          >
+            ${this.renderMobileBackButton('center', 'header-prefix')}
+          </scion-chat-members>
           ${this.isMobileLayout ? this.renderPaletteFooter() : nothing}
         </div>
       </div>
@@ -7019,9 +7006,10 @@ export class ScionPageChat extends LitElement {
    * The conversation header steps back to the rail; the members header
    * steps back to the conversation.
    */
-  private renderMobileBackButton(target: 'left' | 'center' = 'left') {
+  private renderMobileBackButton(target: 'left' | 'center' = 'left', slot?: string) {
     return html`
       <sl-icon-button
+        slot=${slot ?? nothing}
         class="mobile-back"
         name="chevron-left"
         label="Back"
