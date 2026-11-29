@@ -58,25 +58,26 @@ type session struct {
 	// Acquired before mu, st.mu and the scheduler's lock, never under them.
 	openLock chan struct{}
 
-	mu           sync.Mutex
-	info         SessionInfo
-	streams      map[uint32]*stream
-	nextID       uint32
-	lastPeerID   uint32
-	draining     bool
-	goAwaySent   bool
-	goAwayCode   uint32 // code of the GoAway we sent
-	closing      bool   // a close-after-flush sentinel is queued
-	peerStreams  int    // peer-opened streams in the table
-	remoteGoAway *conduitv1.GoAway
-	goAwayRecv   chan struct{}
-	pendingRPC   map[string]chan *conduitv1.RpcResponse
-	inboundRPC   map[string]context.CancelFunc
-	pingTimer    clock.Timer
-	watchdog     clock.Timer
-	drainTimer   clock.Timer
-	refreshing   bool                   // an AuthRefresh is being validated
-	refreshNext  *conduitv1.AuthRefresh // latest refresh queued behind it
+	mu                 sync.Mutex
+	info               SessionInfo
+	streams            map[uint32]*stream
+	nextID             uint32
+	lastPeerID         uint32
+	draining           bool
+	goAwaySent         bool
+	goAwayCode         uint32 // code of the GoAway we sent
+	closing            bool   // a close-after-flush sentinel is queued
+	peerStreams        int    // peer-opened streams in the table
+	remoteGoAway       *conduitv1.GoAway
+	goAwayRecv         chan struct{}
+	pendingRPC         map[string]chan *conduitv1.RpcResponse
+	inboundRPC         map[string]context.CancelFunc
+	inboundRPCReplying int // finished handlers whose reply is being queued; blocks drain close
+	pingTimer          clock.Timer
+	watchdog           clock.Timer
+	drainTimer         clock.Timer
+	refreshing         bool                   // an AuthRefresh is being validated
+	refreshNext        *conduitv1.AuthRefresh // latest refresh queued behind it
 
 	// welcome is the Welcome of a dialer session, set before the session
 	// starts (WelcomeFromContext).
@@ -795,7 +796,7 @@ func (s *session) removeStream(st *stream) {
 // drainedLocked reports whether a drain we started (GoAway) has nothing
 // left to wait for: no stream and no RPC in flight in either direction.
 func (s *session) drainedLocked() bool {
-	return s.goAwaySent && len(s.streams) == 0 && len(s.pendingRPC) == 0 && len(s.inboundRPC) == 0
+	return s.goAwaySent && len(s.streams) == 0 && len(s.pendingRPC) == 0 && len(s.inboundRPC) == 0 && s.inboundRPCReplying == 0
 }
 
 // closeIfDrained ends a draining session once it has drained. It is
@@ -1619,9 +1620,14 @@ func (s *session) handleRPCRequest(req *conduitv1.RpcRequest) {
 	s.inboundRPC[id] = cancel
 	s.mu.Unlock()
 	go func() {
+		replying := false
 		defer func() {
 			s.mu.Lock()
-			delete(s.inboundRPC, id)
+			if replying {
+				s.inboundRPCReplying--
+			} else {
+				delete(s.inboundRPC, id)
+			}
 			s.mu.Unlock()
 			cancel()
 			s.closeIfDrained() // after the reply was queued
@@ -1646,6 +1652,16 @@ func (s *session) handleRPCRequest(req *conduitv1.RpcRequest) {
 			s.cfg.Logger.Warn("conduit rpc response failed to encode; answering 500", "request_id", id, "error", err)
 			frame = &conduitv1.Frame{Body: &conduitv1.Frame_RpcResponse{RpcResponse: &conduitv1.RpcResponse{RequestId: id, Status: 500, Body: []byte(rpcResponseEncodeFailedBody)}}}
 		}
+		// Release the MaxConcurrentRPCs slot before queuing the reply so a
+		// caller that immediately sends its next RPC upon receiving the reply
+		// cannot race with this goroutine's cleanup and hit a spurious 429.
+		// Track the in-flight reply separately so closeIfDrained still waits
+		// until sendControl has queued the frame.
+		s.mu.Lock()
+		delete(s.inboundRPC, id)
+		s.inboundRPCReplying++
+		replying = true
+		s.mu.Unlock()
 		_ = s.sendControl(s.ctx, frame)
 	}()
 }

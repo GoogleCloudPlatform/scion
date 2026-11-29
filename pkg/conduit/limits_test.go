@@ -339,6 +339,25 @@ func TestMaxConcurrentRPCs(t *testing.T) {
 	}
 }
 
+// TestMaxConcurrentRPCs_SlotReleasedBeforeReply: a caller strictly bounded to
+// MaxConcurrentRPCs in-flight calls must never see a spurious 429 when sending
+// the next RPC immediately after receiving a reply.
+func TestMaxConcurrentRPCs_SlotReleasedBeforeReply(t *testing.T) {
+	h := RPCHandlerFunc(func(context.Context, *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+		return &conduitv1.RpcResponse{Status: 200}
+	})
+	p := newPair(t, Config{}, Config{RPCHandler: h, MaxConcurrentRPCs: 1})
+	for i := range 200 {
+		resp, err := p.dialer.Call(context.Background(), &conduitv1.RpcRequest{})
+		if err != nil {
+			t.Fatalf("call %d: err = %v", i, err)
+		}
+		if resp.GetStatus() != 200 {
+			t.Fatalf("call %d: status = %d; want 200 (spurious 429 means slot was released after reply was sent)", i, resp.GetStatus())
+		}
+	}
+}
+
 // TestAuthRefreshSerialised: refreshes are validated one at a time, and
 // those arriving during a validation collapse to the latest.
 func TestAuthRefreshSerialised(t *testing.T) {
