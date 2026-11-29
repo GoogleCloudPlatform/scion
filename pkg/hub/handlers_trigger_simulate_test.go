@@ -798,10 +798,47 @@ func TestTriggerSimulate(t *testing.T) {
 			Action: TriggerActionSpec{Type: store.TriggerActionGitHubComment, Body: "ack"},
 		})
 
-		// Now stop stoppedAgent and revoke revokedUser's project role binding.
+		trMsgHeld := createTrig(f.ownerAuth, CreateTriggerRequest{
+			Name:   "purity-msg-held",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: stoppedAgent.ID, Message: "hi"},
+		})
+
+		// Now stop stoppedAgent, place an active hold on it (so trMsgHeld reaches fireStanding's
+		// target-held refusal and exercises the MH4 Warn guard), and demote revokedUser from
+		// project-owner to project-viewer so project admission PASSES in resolveRecordedAuthority
+		// while hook-level Decide denies agent.message, agent.create, and github_trigger.comment.
 		stoppedAgent.Phase = string(state.PhaseStopped)
 		require.NoError(t, f.store.UpdateAgent(ctx, stoppedAgent))
+		_, err = f.store.CreateAgentHolds(ctx, []*store.AgentHold{{
+			ID:                api.NewUUID(),
+			AgentID:           stoppedAgent.ID,
+			ProjectID:         f.projectID,
+			Cause:             store.AgentHoldCauseOwnerAccessEnded,
+			RootPrincipalType: store.AgentHoldRootUser,
+			RootPrincipalID:   f.owner.ID,
+			Trigger:           store.MembershipLossTriggerMemberRemove,
+			ActorKind:         "user",
+			ActorID:           f.owner.ID,
+			CorrelationID:     "sim-purity-hold",
+			CreatedAt:         time.Now().UTC(),
+		}})
+		require.NoError(t, err)
+
 		require.NoError(t, f.store.DeleteRoleBinding(ctx, revokedBinding.ID))
+		projViewerRD, err := f.store.GetRoleDefinitionByName(ctx, store.ProjectRoleViewer, store.RoleScopeProject)
+		require.NoError(t, err)
+		_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               api.NewUUID(),
+			PrincipalType:    "user",
+			PrincipalID:      revokedUser.ID,
+			RoleDefinitionID: projViewerRD.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedAt:        time.Now().UTC(),
+		})
+		require.NoError(t, err)
 
 		// Create 3 GitHub PR issue_comment events: unenriched (fail), unenriched (run), stored-enriched.
 		mkGHEvent := func(dedup string, enriched bool) *store.TriggerEvent {
@@ -856,10 +893,18 @@ func TestTriggerSimulate(t *testing.T) {
 		f.srv.SetEventPublisher(evPub)
 		t.Cleanup(func() { f.srv.SetEventPublisher(origPub) })
 
+		slogSpy := &spySimulateSlogHandler{}
+		origLogger := slog.Default()
+		slog.SetDefault(slog.New(slogSpy))
+		t.Cleanup(func() { slog.SetDefault(origLogger) })
+
 		beforeCensus := snapshotAllTables(t, ctx, f.store)
+		expectedRouteDecisions := 0
 
 		simCall := func(eventID string, trigIDs []string) SimulateTriggersResponse {
 			t.Helper()
+			// Route collection authz (1) + event row authz (1) + per-trigger row authz (len(trigIDs)).
+			expectedRouteDecisions += 2 + len(trigIDs)
 			rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
 				EventID:    eventID,
 				TriggerIDs: trigIDs,
@@ -886,20 +931,21 @@ func TestTriggerSimulate(t *testing.T) {
 		assert.Equal(t, execReasonTargetNotRunning, respExec.Candidates[1].Actions[0].Note,
 			"stopped target must reach Authorize -> validateAgentRunning -> skipExecFire")
 
-		// 3. Message allow + deny.
-		respMsg := simCall(ev.ID, []string{trMsgAllow.ID, trMsgDeny.ID})
-		require.Len(t, respMsg.Candidates, 2)
+		// 3. Message allow + deny (viewer lacks agent.message -> hook Decide) + held target (fireStanding -> defeats MH4).
+		respMsg := simCall(ev.ID, []string{trMsgAllow.ID, trMsgDeny.ID, trMsgHeld.ID})
+		require.Len(t, respMsg.Candidates, 3)
 		assert.Equal(t, trigger.ActionCheckOK, respMsg.Candidates[0].Actions[0].Authority)
 		assert.Equal(t, trigger.ActionCheckRefused, respMsg.Candidates[1].Actions[0].Authority)
+		assert.Equal(t, trigger.ActionCheckRefused, respMsg.Candidates[2].Actions[0].Authority)
 
-		// 4. Dispatch_agent allow + CanDelegate deny (MH1b) + author lost agent.create (R1a).
+		// 4. Dispatch_agent allow + CanDelegate deny (MH1b) + viewer lost agent.create (R1a hook Decide).
 		respDisp := simCall(ev.ID, []string{trDispatchAllow.ID, trDispatchCanDelegate.ID, trDispatchLostCreate.ID})
 		require.Len(t, respDisp.Candidates, 3)
 		assert.Equal(t, trigger.ActionCheckOK, respDisp.Candidates[0].Actions[0].Authority)
 		assert.Equal(t, trigger.ActionCheckRefused, respDisp.Candidates[1].Actions[0].Authority)
 		assert.Equal(t, trigger.ActionCheckRefused, respDisp.Candidates[2].Actions[0].Authority)
 
-		// 5. GitHub enrichment failed (R2 failure path + MH2) + github.comment allow & deny (R1a).
+		// 5. GitHub enrichment failed (R2 failure path + MH2) + github.comment allow & deny (R1a hook Decide).
 		mintFail.Store(true)
 		respGHFail := simCall(ghEvFail.ID, []string{trGHCommentAllow.ID, trGHCommentDeny.ID})
 		assert.Contains(t, respGHFail.Notes, "enrichment: failed")
@@ -937,25 +983,32 @@ func TestTriggerSimulate(t *testing.T) {
 		assert.Equal(t, trigger.CandidateReasonSourceMismatch, respMismatch.Candidates[0].Reason)
 
 		f.srv.SetTriggerSimulateRateWindow(250 * time.Millisecond)
+		expectedRouteDecisions += 2 + 1 // 200 OK with 1 triggerID
 		recRL1 := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID, TriggerIDs: []string{trMsgAllow.ID}})
 		require.Equal(t, http.StatusOK, recRL1.Code)
+		expectedRouteDecisions += 1 // 429 fails right after route collection authz
 		recRL2 := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID, TriggerIDs: []string{trMsgAllow.ID}})
 		assert.Equal(t, http.StatusTooManyRequests, recRL2.Code)
 		f.srv.SetTriggerSimulateRateWindow(-1)
 
+		// Drain any async mutation-audit goroutines before taking the final DB census (makes MH1b deterministic).
+		f.srv.mutationAuditWork.stop(ctx, 2*time.Second, 500*time.Millisecond)
+
 		// === ASSERT EXHAUSTIVE PURITY ACROSS EVERY SEAM ===
 		pc := &dryRunPurityChecker{
-			ctx:                  ctx,
-			st:                   f.store,
-			projectID:            f.projectID,
-			beforeCensus:         beforeCensus,
-			auditSpy:             auditSpy,
-			decSpy:               decSpy,
-			evPub:                evPub,
-			mintCount:            &mintCount,
-			expectedMints:        2,
-			disallowedPrincipals: []string{revokedUser.ID, f.member.ID},
-			disallowedPerms:      []string{"agent.create", "github_trigger.comment", "agent.message", "agent.attach"},
+			ctx:                      ctx,
+			st:                       f.store,
+			projectID:                f.projectID,
+			beforeCensus:             beforeCensus,
+			auditSpy:                 auditSpy,
+			decSpy:                   decSpy,
+			evPub:                    evPub,
+			slogSpy:                  slogSpy,
+			mintCount:                &mintCount,
+			expectedMints:            2,
+			allowedDecisionPrincipal: f.owner.ID,
+			allowedDecisionPerm:      "trigger.read",
+			expectedDecisionCount:    expectedRouteDecisions,
 		}
 		assert.Empty(t, pc.violations(t), "simulate dry-run purity violated")
 
@@ -963,17 +1016,19 @@ func TestTriggerSimulate(t *testing.T) {
 		t.Run("negative controls: harness detects injected write on every seam", func(t *testing.T) {
 			freshChecker := func() *dryRunPurityChecker {
 				return &dryRunPurityChecker{
-					ctx:                  ctx,
-					st:                   f.store,
-					projectID:            f.projectID,
-					beforeCensus:         snapshotAllTables(t, ctx, f.store),
-					auditSpy:             &spySimulateAuditLogger{},
-					decSpy:               &spySimulateDecisionAuditEmitter{},
-					evPub:                &spySimulateEventPublisher{},
-					mintCount:            &atomic.Int32{},
-					expectedMints:        0,
-					disallowedPrincipals: []string{revokedUser.ID, f.member.ID},
-					disallowedPerms:      []string{"agent.create", "github_trigger.comment", "agent.message", "agent.attach"},
+					ctx:                      ctx,
+					st:                       f.store,
+					projectID:                f.projectID,
+					beforeCensus:             snapshotAllTables(t, ctx, f.store),
+					auditSpy:                 &spySimulateAuditLogger{},
+					decSpy:                   &spySimulateDecisionAuditEmitter{},
+					evPub:                    &spySimulateEventPublisher{},
+					slogSpy:                  &spySimulateSlogHandler{},
+					mintCount:                &atomic.Int32{},
+					expectedMints:            0,
+					allowedDecisionPrincipal: f.owner.ID,
+					allowedDecisionPerm:      "trigger.read",
+					expectedDecisionCount:    0,
 				}
 			}
 
@@ -988,13 +1043,20 @@ func TestTriggerSimulate(t *testing.T) {
 			vStore := strings.Join(cStore.violations(t), "; ")
 			assert.Contains(t, vStore, "trigger_events", "negative control: store write must be detected")
 
-			// (ii.a) Injected decision-audit emit
-			cDec := freshChecker()
-			cDec.decSpy.EmitDecisionAudit(ctx, &store.DecisionAuditRecord{
+			// (ii.a) Injected decision-audit emits: both owner + non-route perm (defeats MH5) and non-owner principal.
+			cDecOwnerNonRoute := freshChecker()
+			cDecOwnerNonRoute.decSpy.EmitDecisionAudit(ctx, &store.DecisionAuditRecord{
+				PrincipalID: f.owner.ID, Permission: githubInstallationBindPermission, Result: "allow",
+			})
+			vDecOwner := strings.Join(cDecOwnerNonRoute.violations(t), "; ")
+			assert.Contains(t, vDecOwner, "decision_audit", "negative control: owner non-route decision-audit emit must be detected (MH5)")
+
+			cDecOther := freshChecker()
+			cDecOther.decSpy.EmitDecisionAudit(ctx, &store.DecisionAuditRecord{
 				PrincipalID: revokedUser.ID, Permission: "agent.create", Result: "deny",
 			})
-			vDec := strings.Join(cDec.violations(t), "; ")
-			assert.Contains(t, vDec, "decision_audit", "negative control: decision-audit emit must be detected")
+			vDecOther := strings.Join(cDecOther.violations(t), "; ")
+			assert.Contains(t, vDecOther, "decision_audit", "negative control: trigger-author decision-audit emit must be detected")
 
 			// (ii.b) Injected AuditLogger emit
 			cAudit := freshChecker()
@@ -1017,11 +1079,14 @@ func TestTriggerSimulate(t *testing.T) {
 			vMut := strings.Join(cMut.violations(t), "; ")
 			assert.Contains(t, vMut, "mutation_audits", "negative control: mutation-audit write must be detected")
 
-			// (ii.e) Injected EventPublisher emit
+			// (ii.e) Injected EventPublisher emit routed through the Server seam (SetEventPublisher -> f.srv.events)
 			cPub := freshChecker()
-			cPub.evPub.PublishProjectUpdated(ctx, proj)
+			prevPub := f.srv.events
+			f.srv.SetEventPublisher(cPub.evPub)
+			f.srv.events.PublishProjectUpdated(ctx, proj)
+			f.srv.SetEventPublisher(prevPub)
 			vPub := strings.Join(cPub.violations(t), "; ")
-			assert.Contains(t, vPub, "PublishProjectUpdated", "negative control: EventPublisher emit must be detected")
+			assert.Contains(t, vPub, "PublishProjectUpdated", "negative control: EventPublisher emit via server seam must be detected")
 
 			// (ii.f) Injected GitHubAppStatus write
 			cGH := freshChecker()
@@ -1032,9 +1097,17 @@ func TestTriggerSimulate(t *testing.T) {
 			vGH := strings.Join(cGH.violations(t), "; ")
 			assert.Contains(t, vGH, "projects", "negative control: GitHubAppStatus write must fail table census")
 			assert.Contains(t, vGH, "GitHubAppStatus", "negative control: GitHubAppStatus check must fail")
-			// Restore nil status for cleanliness.
 			pMut.GitHubAppStatus = nil
 			require.NoError(t, f.store.UpdateProject(ctx, pMut))
+
+			// (ii.g) Injected slog Warn routed through slog.Default() (defeats MH4)
+			cLog := freshChecker()
+			prevLog := slog.Default()
+			slog.SetDefault(slog.New(cLog.slogSpy))
+			slog.Warn("Scheduler: scheduled event refused at fire time", "cause", "neg_ctrl")
+			slog.SetDefault(prevLog)
+			vLog := strings.Join(cLog.violations(t), "; ")
+			assert.Contains(t, vLog, "slog_warn", "negative control: fire-time slog Warn must be detected (MH4)")
 
 			// (iii) Injected mint
 			cMint := freshChecker()
@@ -1118,10 +1191,7 @@ func TestTriggerSimulate(t *testing.T) {
 					assert.Equal(t, beforeDry, afterDry,
 						"dry-run Decide(%s, %s) must emit 0 decision audits", p.name, r.name)
 
-					assert.Equal(t, liveDec.Allowed, dryDec.Allowed, "Allowed mismatch for (%s, %s)", p.name, r.name)
-					assert.Equal(t, liveDec.Reason, dryDec.Reason, "Reason mismatch for (%s, %s)", p.name, r.name)
-					assert.Equal(t, liveDec.MatchedPolicy, dryDec.MatchedPolicy, "MatchedPolicy mismatch for (%s, %s)", p.name, r.name)
-					assert.Equal(t, liveDec.MatchedGrant, dryDec.MatchedGrant, "MatchedGrant mismatch for (%s, %s)", p.name, r.name)
+					assert.Equal(t, liveDec, dryDec, "whole Decision struct mismatch for (%s, %s)", p.name, r.name)
 
 					if liveDec.Allowed {
 						sawAllow = true
@@ -1137,17 +1207,19 @@ func TestTriggerSimulate(t *testing.T) {
 }
 
 type dryRunPurityChecker struct {
-	ctx                  context.Context
-	st                   store.Store
-	projectID            string
-	beforeCensus         map[string]tableCensusEntry
-	auditSpy             *spySimulateAuditLogger
-	decSpy               *spySimulateDecisionAuditEmitter
-	evPub                *spySimulateEventPublisher
-	mintCount            *atomic.Int32
-	expectedMints        int32
-	disallowedPrincipals []string
-	disallowedPerms      []string
+	ctx                      context.Context
+	st                       store.Store
+	projectID                string
+	beforeCensus             map[string]tableCensusEntry
+	auditSpy                 *spySimulateAuditLogger
+	decSpy                   *spySimulateDecisionAuditEmitter
+	evPub                    *spySimulateEventPublisher
+	slogSpy                  *spySimulateSlogHandler
+	mintCount                *atomic.Int32
+	expectedMints            int32
+	allowedDecisionPrincipal string
+	allowedDecisionPerm      string
+	expectedDecisionCount    int
 }
 
 func (c *dryRunPurityChecker) violations(t *testing.T) []string {
@@ -1178,21 +1250,21 @@ func (c *dryRunPurityChecker) violations(t *testing.T) []string {
 	if calls := c.evPub.calls(); len(calls) > 0 {
 		out = append(out, fmt.Sprintf("event_publisher calls: %v", calls))
 	}
-
-	disallowedP := make(map[string]bool, len(c.disallowedPrincipals))
-	for _, p := range c.disallowedPrincipals {
-		disallowedP[p] = true
-	}
-	disallowedPerm := make(map[string]bool, len(c.disallowedPerms))
-	for _, p := range c.disallowedPerms {
-		disallowedPerm[p] = true
-	}
-	for _, rec := range c.decSpy.snapshot() {
-		if disallowedP[rec.PrincipalID] {
-			out = append(out, fmt.Sprintf("decision_audit leaked principal=%q perm=%q result=%q", rec.PrincipalID, rec.Permission, rec.Result))
+	if c.slogSpy != nil {
+		if warns := c.slogSpy.warnOrErrorMessages(); len(warns) > 0 {
+			out = append(out, fmt.Sprintf("slog_warn: %v", warns))
 		}
-		if disallowedPerm[rec.Permission] {
-			out = append(out, fmt.Sprintf("decision_audit leaked perm=%q principal=%q result=%q", rec.Permission, rec.PrincipalID, rec.Result))
+	}
+
+	// Decision-audit ALLOWLIST: ONLY the simulate caller's own route decisions with exact count.
+	recs := c.decSpy.snapshot()
+	if len(recs) != c.expectedDecisionCount {
+		out = append(out, fmt.Sprintf("decision_audit count mismatch: got=%d want=%d", len(recs), c.expectedDecisionCount))
+	}
+	for _, rec := range recs {
+		if rec.PrincipalID != c.allowedDecisionPrincipal || rec.Permission != c.allowedDecisionPerm {
+			out = append(out, fmt.Sprintf("decision_audit unexpected record: principal=%q perm=%q result=%q (allowed principal=%q perm=%q)",
+				rec.PrincipalID, rec.Permission, rec.Result, c.allowedDecisionPrincipal, c.allowedDecisionPerm))
 		}
 	}
 
@@ -1205,6 +1277,35 @@ func (c *dryRunPurityChecker) violations(t *testing.T) []string {
 	if c.mintCount != nil && c.mintCount.Load() != c.expectedMints {
 		out = append(out, fmt.Sprintf("mint_count mismatch: got=%d want=%d", c.mintCount.Load(), c.expectedMints))
 	}
+	return out
+}
+
+type spySimulateSlogHandler struct {
+	mu       sync.Mutex
+	messages []string
+}
+
+func (h *spySimulateSlogHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelWarn
+}
+
+func (h *spySimulateSlogHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelWarn {
+		h.mu.Lock()
+		h.messages = append(h.messages, r.Message)
+		h.mu.Unlock()
+	}
+	return nil
+}
+
+func (h *spySimulateSlogHandler) WithAttrs(_ []slog.Attr) slog.Handler { return h }
+func (h *spySimulateSlogHandler) WithGroup(_ string) slog.Handler      { return h }
+
+func (h *spySimulateSlogHandler) warnOrErrorMessages() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]string, len(h.messages))
+	copy(out, h.messages)
 	return out
 }
 
