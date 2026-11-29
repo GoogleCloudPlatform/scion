@@ -17,6 +17,7 @@
 package commands
 
 import (
+	"fmt"
 	"runtime"
 	"unsafe"
 
@@ -29,15 +30,35 @@ func setNoNewPrivs() error {
 	return unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
 }
 
-// rawExecve invokes SYS_EXECVE using pre-allocated C-string pointers so no Go
-// heap allocation occurs after RLIMIT_AS has been lowered.
-func rawExecve(argv0 *byte, argv, envv []*byte) error {
-	_, _, errno := unix.RawSyscall(
+// rawSetRLimitASAndExecve applies RLIMIT_AS via SYS_PRLIMIT64 and immediately
+// invokes SYS_EXECVE using raw syscalls and pre-allocated C-string pointers.
+// Neither call enters Go's entersyscall/exitsyscall scheduler path or allocates
+// on the Go heap, keeping the window between lowering RLIMIT_AS and replacing
+// the process image free of Go runtime memory allocation.
+//
+// Fails closed: if SYS_PRLIMIT64 returns a non-zero errno, SYS_EXECVE is not
+// invoked.
+func rawSetRLimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) error {
+	_, _, errno := unix.RawSyscall6(
+		unix.SYS_PRLIMIT64,
+		0,
+		unix.RLIMIT_AS,
+		uintptr(unsafe.Pointer(lim)),
+		0,
+		0,
+		0,
+	)
+	if errno != 0 {
+		runtime.KeepAlive(lim)
+		return fmt.Errorf("normalize-exec: set RLIMIT_AS: %w", errno)
+	}
+	_, _, errno = unix.RawSyscall(
 		unix.SYS_EXECVE,
 		uintptr(unsafe.Pointer(argv0)),
 		uintptr(unsafe.Pointer(&argv[0])),
 		uintptr(unsafe.Pointer(&envv[0])),
 	)
+	runtime.KeepAlive(lim)
 	runtime.KeepAlive(argv0)
 	runtime.KeepAlive(argv)
 	runtime.KeepAlive(envv)
