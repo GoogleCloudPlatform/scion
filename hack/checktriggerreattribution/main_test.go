@@ -1,0 +1,544 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// memoryGuardImporter resolves synthetic packages for in-memory type-checked
+// self-tests without invoking the Go toolchain or touching disk.
+type memoryGuardImporter map[string]*types.Package
+
+func (m memoryGuardImporter) Import(path string) (*types.Package, error) {
+	if pkg, ok := m[path]; ok {
+		return pkg, nil
+	}
+	return nil, fmt.Errorf("unexpected import %q in guard self-test", path)
+}
+
+func typeCheckSelfTestPackages(t *testing.T, hubFiles map[string]string, subpkgFiles map[string]map[string]string) ([]checkedTriggerGuardPackage, triggerReattributionTargets) {
+	t.Helper()
+	fset := token.NewFileSet()
+
+	checkMemPkg := func(pkgPath, pkgName string, imp types.Importer, srcs map[string]string) (*types.Package, *types.Info, map[string]*ast.File) {
+		t.Helper()
+		fileMap := make(map[string]*ast.File, len(srcs))
+		fileList := make([]*ast.File, 0, len(srcs))
+		paths := make([]string, 0, len(srcs))
+		for p := range srcs {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		for _, p := range paths {
+			f, err := parser.ParseFile(fset, p, srcs[p], 0)
+			require.NoError(t, err, "parse %s", p)
+			fileMap[p] = f
+			fileList = append(fileList, f)
+		}
+		info := &types.Info{
+			Types:      make(map[ast.Expr]types.TypeAndValue),
+			Defs:       make(map[*ast.Ident]types.Object),
+			Uses:       make(map[*ast.Ident]types.Object),
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+		}
+		cfg := types.Config{Importer: imp}
+		pkg, err := cfg.Check(pkgPath, fset, fileList, info)
+		require.NoError(t, err, "type-check %s (%s)", pkgPath, pkgName)
+		return pkg, info, fileMap
+	}
+
+	imp := memoryGuardImporter{}
+	ctxPkg, _, _ := checkMemPkg("context", "context", imp, map[string]string{
+		"context.go": `package context
+type Context interface{}
+`,
+	})
+	imp["context"] = ctxPkg
+
+	storePkg, _, _ := checkMemPkg(storePkgPath, "store", imp, map[string]string{
+		"trigger_store.go": `package store
+import "context"
+type EffectCeilingKind string
+const EffectCeilingPrincipal EffectCeilingKind = "principal"
+type EffectCeiling struct {
+	Kind          EffectCeilingKind
+	PermissionIDs []string
+}
+type InitiatorAttribution struct {
+	AuthorizationRevision int
+	InitiatorPrincipalID  string
+}
+type TriggerFieldMask struct{}
+type Trigger struct {
+	ID               string
+	AuthorityCeiling EffectCeiling
+	InitiatorAttribution
+}
+type Schedule struct {
+	ID               string
+	AuthorityCeiling EffectCeiling
+	InitiatorAttribution
+}
+type TriggerStore interface {
+	UpdateTrigger(ctx context.Context, tr *Trigger, fields TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *InitiatorAttribution) error
+}
+`,
+	})
+	imp[storePkgPath] = storePkg
+
+	// Base hub scaffolding shared by self-tests so planted snippets stay concise.
+	mergedHub := map[string]string{
+		"_stub_base.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+type Server struct{}
+func reattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution {
+	return prev
+}
+func newInitiatorAttribution(ctx context.Context) store.InitiatorAttribution {
+	return store.InitiatorAttribution{}
+}
+func (s *Server) reattributeTriggerRevision(tr *store.Trigger, ceiling store.EffectCeiling) (store.InitiatorAttribution, bool) {
+	return store.InitiatorAttribution{}, true
+}
+`,
+	}
+	for k, v := range hubFiles {
+		mergedHub[k] = v
+	}
+
+	hubPkg, hubInfo, hubAST := checkMemPkg(hubPkgPath, "hub", imp, mergedHub)
+	delete(hubAST, "_stub_base.go")
+
+	checked := []checkedTriggerGuardPackage{{
+		fset:  fset,
+		pkg:   hubPkg,
+		info:  hubInfo,
+		files: hubAST,
+	}}
+
+	subPkgNames := make([]string, 0, len(subpkgFiles))
+	for name := range subpkgFiles {
+		subPkgNames = append(subPkgNames, name)
+	}
+	sort.Strings(subPkgNames)
+	for _, sub := range subPkgNames {
+		sp, si, sa := checkMemPkg(hubPkgPath+"/"+sub, sub, imp, subpkgFiles[sub])
+		checked = append(checked, checkedTriggerGuardPackage{
+			fset:  fset,
+			pkg:   sp,
+			info:  si,
+			files: sa,
+		})
+	}
+
+	targets, err := resolveTriggerReattributionTargets(storePkg, hubPkg)
+	require.NoError(t, err)
+	return checked, targets
+}
+
+// TestTriggerReattributionGuard_SelfTests verifies that the type-aware guard
+// catches every planted violation shape from review 3 (R1 + O1: m1, m2, m3a/b/c,
+// subpackage sink, stale allow-list), ptone/scion#9990 (p7 method value /
+// method expression / indirect sink call, p10 package-level var alias, p11
+// package-level func literal, p13 type-alias struct literal, p14 same-named
+// method on another receiver), and #9990 review-1 (O1 sub-field writes, O2
+// stale checks across all three tables + sink-helper requirement, O3 generic
+// function-typed type parameter), while accepting legitimate create-path
+// literals, guarded updates, and nil-attribution updates.
+func TestTriggerReattributionGuard_SelfTests(t *testing.T) {
+	t.Run("R1_m1_trigger_reattribution_inside_handlers_schedules_outside_allowlist", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_schedules.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (s *Server) updateSchedule(ctx context.Context, schedule *store.Schedule, ceiling store.EffectCeiling) {
+	schedule.AuthorityCeiling = ceiling
+	_ = reattributeInitiator(ctx, schedule.InitiatorAttribution)
+}
+func (s *Server) sneakyTriggerHelper(ctx context.Context, tr *store.Trigger, ceiling store.EffectCeiling) {
+	tr.AuthorityCeiling = ceiling
+	_ = reattributeInitiator(ctx, tr.InitiatorAttribution)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 2, "must flag both lines in non-allowlisted function inside handlers_schedules.go: %v", violations)
+		assert.Contains(t, violations[0], "handlers_schedules.go:(*Server).sneakyTriggerHelper")
+		assert.Contains(t, violations[1], "handlers_schedules.go:(*Server).sneakyTriggerHelper")
+	})
+
+	t.Run("O1_m2_function_value_alias_of_reattributeInitiator", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (s *Server) aliasedReattrib(ctx context.Context, tr *store.Trigger) {
+	f := reattributeInitiator
+	_ = f(ctx, tr.InitiatorAttribution)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.NotEmpty(t, violations, "must catch function-value alias of reattributeInitiator")
+		assert.Contains(t, violations[0], "reattributeInitiator")
+	})
+
+	t.Run("O1_m3a_pointer_write_to_AuthorityCeiling", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import "github.com/GoogleCloudPlatform/scion/pkg/store"
+func (s *Server) pointerCeilingWrite(tr *store.Trigger, ceiling store.EffectCeiling) {
+	p := &tr.AuthorityCeiling
+	*p = ceiling
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.NotEmpty(t, violations, "must catch address-of .AuthorityCeiling pointer alias")
+		assert.Contains(t, violations[0], "address-of .AuthorityCeiling")
+	})
+
+	t.Run("O1_m3b_composite_literal_AuthorityCeiling_on_existing_trigger", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import "github.com/GoogleCloudPlatform/scion/pkg/store"
+func (s *Server) overwriteTriggerStruct(tr *store.Trigger, ceiling store.EffectCeiling) {
+	*tr = store.Trigger{ID: tr.ID, AuthorityCeiling: ceiling}
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.NotEmpty(t, violations, "must catch store.Trigger composite literal setting AuthorityCeiling outside create paths")
+		assert.Contains(t, violations[0], "composite literal sets AuthorityCeiling")
+	})
+
+	t.Run("O1_m3c_manual_attribution_and_UpdateTrigger_sink", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (s *Server) manualReattribSink(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int) {
+	a := newInitiatorAttribution(ctx)
+	a.AuthorizationRevision = prev + 1
+	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &a)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.NotEmpty(t, violations, "must catch UpdateTrigger with non-nil attribution without reattributeTriggerRevision")
+		assert.Contains(t, violations[0], "UpdateTrigger with non-nil attribution")
+	})
+
+	t.Run("O1_sink_in_subpackage_caught", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, nil, map[string]map[string]string{
+			"trigger": {
+				"trigger/sneaky.go": `package trigger
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func subpkgSink(ctx context.Context, ts store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, attr store.InitiatorAttribution) {
+	_ = ts.UpdateTrigger(ctx, tr, fields, prev, true, &attr)
+}`,
+			},
+		})
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.NotEmpty(t, violations, "must catch UpdateTrigger with non-nil attribution in subpackage")
+		assert.Contains(t, violations[0], "trigger/sneaky.go:subpkgSink")
+	})
+
+	t.Run("O2_p7_method_value_of_UpdateTrigger_sink", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (s *Server) methodValueSink(ctx context.Context, ts store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, attr store.InitiatorAttribution) {
+	up := ts.UpdateTrigger
+	_ = up(ctx, tr, fields, prev, true, &attr)
+}
+func (s *Server) methodExprValueSink(ctx context.Context, ts store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, attr store.InitiatorAttribution) {
+	me := store.TriggerStore.UpdateTrigger
+	_ = me(ts, ctx, tr, fields, prev, true, &attr)
+}
+func (s *Server) indirectFuncParamSink(ctx context.Context, up func(context.Context, *store.Trigger, store.TriggerFieldMask, int, bool, *store.InitiatorAttribution) error, tr *store.Trigger, fields store.TriggerFieldMask, prev int, attr store.InitiatorAttribution) {
+	_ = up(ctx, tr, fields, prev, true, &attr)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		joined := strings.Join(violations, "\n")
+		assert.Contains(t, joined, "non-call selection of UpdateTrigger sink in handlers_triggers.go:(*Server).methodValueSink")
+		assert.Contains(t, joined, "UpdateTrigger with non-nil attribution in handlers_triggers.go:(*Server).methodValueSink")
+		assert.Contains(t, joined, "non-call selection of UpdateTrigger sink in handlers_triggers.go:(*Server).methodExprValueSink")
+		assert.Contains(t, joined, "UpdateTrigger with non-nil attribution in handlers_triggers.go:(*Server).methodExprValueSink")
+		assert.Contains(t, joined, "UpdateTrigger with non-nil attribution in handlers_triggers.go:(*Server).indirectFuncParamSink")
+	})
+
+	t.Run("O2_p10_package_level_var_alias_of_reattributeInitiator", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+var sneakyReattribAlias = reattributeInitiator
+`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 1, "must catch package-level var alias of reattributeInitiator: %v", violations)
+		assert.Contains(t, violations[0], "handlers_triggers.go:var:sneakyReattribAlias")
+		assert.Contains(t, violations[0], "reattributeInitiator")
+	})
+
+	t.Run("O2_p11_package_level_func_literal_writes_AuthorityCeiling", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import "github.com/GoogleCloudPlatform/scion/pkg/store"
+var sneakyCeilingWriter = func(tr *store.Trigger, c store.EffectCeiling) {
+	tr.AuthorityCeiling = c
+}
+`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 1, "must catch package-level func literal writing .AuthorityCeiling: %v", violations)
+		assert.Contains(t, violations[0], "handlers_triggers.go:var:sneakyCeilingWriter")
+		assert.Contains(t, violations[0], "write to .AuthorityCeiling")
+	})
+
+	t.Run("O2_p13_type_alias_composite_literal_of_store_Trigger", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import "github.com/GoogleCloudPlatform/scion/pkg/store"
+type triggerAlias = store.Trigger
+func (s *Server) aliasLiteralOverwrite(tr *store.Trigger, ceiling store.EffectCeiling) {
+	*tr = triggerAlias{ID: tr.ID, AuthorityCeiling: ceiling}
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 1, "must catch composite literal through a type alias of store.Trigger: %v", violations)
+		assert.Contains(t, violations[0], "handlers_triggers.go:(*Server).aliasLiteralOverwrite")
+		assert.Contains(t, violations[0], "composite literal sets AuthorityCeiling")
+	})
+
+	t.Run("O2_p14_same_named_method_on_different_receiver_in_handlers_schedules", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_schedules.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+type otherReceiver struct{}
+func (s *Server) updateSchedule(ctx context.Context, schedule *store.Schedule, ceiling store.EffectCeiling) {
+	schedule.AuthorityCeiling = ceiling
+	_ = reattributeInitiator(ctx, schedule.InitiatorAttribution)
+}
+func (otherReceiver) updateSchedule(ctx context.Context, tr *store.Trigger, ceiling store.EffectCeiling) {
+	tr.AuthorityCeiling = ceiling
+	_ = reattributeInitiator(ctx, tr.InitiatorAttribution)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 2, "must flag same-named method on non-Server receiver in handlers_schedules.go: %v", violations)
+		assert.Contains(t, violations[0], "handlers_schedules.go:(otherReceiver).updateSchedule")
+		assert.Contains(t, violations[1], "handlers_schedules.go:(otherReceiver).updateSchedule")
+	})
+
+	t.Run("R1_review1_O1_subfield_writes_to_AuthorityCeiling_and_InitiatorAttribution", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import "github.com/GoogleCloudPlatform/scion/pkg/store"
+func (s *Server) updateTrigger(tr *store.Trigger, src []string) {
+	tr.AuthorityCeiling.Kind = store.EffectCeilingPrincipal
+	tr.AuthorityCeiling.PermissionIDs = append(tr.AuthorityCeiling.PermissionIDs, "admin")
+	copy(tr.AuthorityCeiling.PermissionIDs, src)
+	p := &tr.AuthorityCeiling.PermissionIDs
+	_ = p
+	tr.InitiatorAttribution.InitiatorPrincipalID = "spoofed"
+	tr.InitiatorAttribution.AuthorizationRevision++
+	q := &tr.InitiatorAttribution.AuthorizationRevision
+	_ = q
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 7, "must flag all 7 sub-field mutations/copy/address-ofs: %v", violations)
+		joined := strings.Join(violations, "\n")
+		assert.Contains(t, joined, "write to .AuthorityCeiling in handlers_triggers.go:(*Server).updateTrigger")
+		assert.Contains(t, joined, "copy into .AuthorityCeiling in handlers_triggers.go:(*Server).updateTrigger")
+		assert.Contains(t, joined, "address-of .AuthorityCeiling in handlers_triggers.go:(*Server).updateTrigger")
+		assert.Contains(t, joined, "write to .InitiatorAttribution in handlers_triggers.go:(*Server).updateTrigger")
+		assert.Contains(t, joined, "address-of .InitiatorAttribution in handlers_triggers.go:(*Server).updateTrigger")
+	})
+
+	t.Run("R2_O5_promoted_embedded_InitiatorAttribution_writes", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import "github.com/GoogleCloudPlatform/scion/pkg/store"
+func (s *Server) updateTrigger(tr *store.Trigger) {
+	tr.InitiatorPrincipalID = "spoofed"
+	tr.AuthorizationRevision++
+	p := &tr.AuthorizationRevision
+	_ = p
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 3, "must flag promoted writes and address-of through embedded InitiatorAttribution: %v", violations)
+		joined := strings.Join(violations, "\n")
+		assert.Contains(t, joined, "write to .InitiatorAttribution in handlers_triggers.go:(*Server).updateTrigger")
+		assert.Contains(t, joined, "address-of .InitiatorAttribution in handlers_triggers.go:(*Server).updateTrigger")
+	})
+
+	t.Run("R2_O7_unrelated_struct_field_names_not_flagged", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+type unrelated struct {
+	InitiatorAttribution int
+	AuthorityCeiling     int
+}
+func (s *Server) touchUnrelated(u *unrelated) {
+	u.InitiatorAttribution = 1
+	u.InitiatorAttribution++
+	p := &u.InitiatorAttribution
+	u.AuthorityCeiling = 2
+	q := &u.AuthorityCeiling
+	_, _ = p, q
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		assert.Empty(t, violations, "unrelated struct fields named InitiatorAttribution/AuthorityCeiling must not be flagged")
+	})
+
+	t.Run("R1_review1_O3_generic_func_type_param_sink", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func genericSink[F ~func(context.Context, *store.Trigger, store.TriggerFieldMask, int, bool, *store.InitiatorAttribution) error](
+	up F, ctx context.Context, tr *store.Trigger, fields store.TriggerFieldMask, prev int, attr store.InitiatorAttribution,
+) {
+	_ = up(ctx, tr, fields, prev, true, &attr)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 1, "must catch call through generic function-typed type parameter: %v", violations)
+		assert.Contains(t, violations[0], "UpdateTrigger with non-nil attribution in handlers_triggers.go:genericSink")
+	})
+
+	t.Run("R1_stale_allowlist_entry_fails", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_schedules.go": `package hub
+func (s *Server) updateSchedule() {
+	// no longer re-attributes
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), true)
+		require.NotEmpty(t, violations, "must fail when allow-list entries are missing or no longer re-attribute")
+		joined := strings.Join(violations, "\n")
+		assert.Contains(t, joined, "stale reattribAllowed allow-list entry handlers_schedules.go:(*Server).updateSchedule")
+		assert.Contains(t, joined, "stale reattribAllowed allow-list entry handlers_schedules.go:(*Server).resumeSchedule")
+	})
+
+	t.Run("R1_review1_O2_stale_all_tables_and_sink_without_helper", func(t *testing.T) {
+		// Adopted from review-1 probe (kills mutants m5, m6, m7):
+		// allow-listed updateTrigger without calling reattributeTriggerRevision
+		// must still be flagged, and stale entries in triggerCeilingLiteralAllowed
+		// and triggerUpdateWithAttrAllowed must be reported.
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (s *Server) updateTrigger(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, a store.InitiatorAttribution) {
+	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &a)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), true)
+		joined := strings.Join(violations, "\n")
+		for _, want := range []string{
+			"UpdateTrigger with non-nil attribution in handlers_triggers.go:(*Server).updateTrigger",
+			"stale triggerCeilingLiteralAllowed allow-list entry handlers_triggers.go:(*Server).createTrigger",
+			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(*Server).updateTrigger",
+			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(*Server).resumeTrigger",
+		} {
+			assert.Contains(t, joined, want)
+		}
+	})
+
+	t.Run("positive_controls_create_literals_and_nil_UpdateTrigger_allowed", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (s *Server) createTrigger(id string, ceiling store.EffectCeiling) {
+	_ = &store.Trigger{ID: id, AuthorityCeiling: ceiling}
+}
+func (s *Server) updateTrigger(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, ceiling store.EffectCeiling) {
+	attr, _ := s.reattributeTriggerRevision(tr, ceiling)
+	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &attr)
+}`,
+			"schedule_creator_pause.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, fields store.TriggerFieldMask, prev int) {
+	_ = ts.UpdateTrigger(ctx, &tr, fields, prev, true, nil)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		assert.Empty(t, violations, "legitimate create literal, guarded updateTrigger, and nil-attr UpdateTrigger must pass")
+	})
+}
+
+// TestRunExitCodes verifies the CLI exit-code contract against real packages:
+// findings give 1, a clean package gives 0, an empty selection gives 2, and
+// --self-test passes from the module root.
+func TestRunExitCodes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("type-checks testdata packages")
+	}
+	for _, c := range []struct {
+		pattern string
+		want    int
+	}{
+		{"./testdata/violates", 1},
+		{"./testdata/clean", 0},
+		{".", 2}, // this package does not import pkg/store
+	} {
+		if got := run(".", []string{c.pattern}, io.Discard, io.Discard); got != c.want {
+			t.Errorf("run(%s) = %d, want %d", c.pattern, got, c.want)
+		}
+	}
+	if got := selfTest("../..", io.Discard); got != 0 {
+		t.Errorf("selfTest = %d, want 0", got)
+	}
+}

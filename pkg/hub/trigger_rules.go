@@ -657,7 +657,7 @@ func (s *Server) authorizeTriggerSystemOneReattribution(
 // with the §11.6 System One authority check (mixed-rule-arrays-design.md §11.6,
 // ptone/scion#9916). Every trigger re-attribution site (updateTrigger and
 // resumeTrigger) MUST go through this helper before WithTx (no I/O inside tx);
-// enforced structurally by TestTriggerReattribution_OnlyViaGuardedHelper.
+// enforced structurally by hack/check-trigger-reattribution.sh (hack/checktriggerreattribution).
 func (s *Server) reattributeTriggerRevision(
 	w http.ResponseWriter,
 	ctx context.Context,
