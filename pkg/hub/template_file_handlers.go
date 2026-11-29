@@ -102,6 +102,9 @@ type TemplateFileWriteResponse struct {
 // before routing, but r.URL.Path is already percent-decoded by then, so an
 // encoded "..%2f" arrives here intact.
 func (s *Server) handleTemplateFiles(w http.ResponseWriter, r *http.Request, templateID, filePath string) {
+	if r.Method == http.MethodGet && !checkAgentReadScope(w, r) {
+		return
+	}
 	if filePath != "" {
 		if err := validateWorkspaceFilePath(filePath); err != nil {
 			BadRequest(w, "Invalid file path: "+err.Error())

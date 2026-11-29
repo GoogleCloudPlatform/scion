@@ -320,12 +320,12 @@ var materialOperations = []OperationSpec{
 	{
 		ID:          "env.hub.list",
 		Domain:      "env",
-		Description: "List hub-level environment variables (scope=hub). Session only: an unscoped admin lists every entry, and a session holder of hub.env_vars.read lists them without secret entries; every user access token is refused",
+		Description: "List hub-level environment variables (scope=hub). Agents may read; for users this is session only (an unscoped admin lists every entry, and a session holder of hub.env_vars.read lists them without secret entries; every user access token is refused)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/env", Method: "GET", Variant: "scope=hub", Response: ResponseCredential},
 		},
-		Principals:       []PrincipalKind{PrincipalUser},
-		Credentials:      []CredentialKind{CredentialSessionJWT},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialAgentJWT},
 		ResourceResolver: "hub-scoped",
 		BasePermission:   "hub.env_vars.read",
 		Effects:          []SecurityEffect{EffectListScoped},

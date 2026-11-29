@@ -80,15 +80,10 @@ func TestListRuntimeBrokers_LocalPathOnlyForProviderReaders(t *testing.T) {
 		assert.Empty(t, got[broker.ID])
 	})
 
-	// Agent callers: a runtime broker is a hub-level target
-	// (authz_boundary.go, the broker branch of ResolveTargetScope), which a
-	// project-bounded agent token may not read (authz_bearer.go,
-	// bearerReasonHubLevelResource), so the listing filters the broker out
-	// and the agent never reaches the LocalPath gate here. The gate's agent
-	// branch is tested in TestCallerMayReadProviders_GoodStandingAgent. If
-	// agents may ever list brokers, this subtest fails and must assert the
-	// gate's outcome instead. The absence is hub-scope confinement, not the
-	// LocalPath gate.
+	// Agent callers: runtime broker listing is user-only and refuses agent
+	// tokens with 403 before reading providers, so neither broker data nor
+	// LocalPath reaches an agent caller. The LocalPath gate's agent branch is
+	// tested directly in TestCallerMayReadProviders_GoodStandingAgent.
 	for _, tc := range []struct {
 		name, agent string
 		held        bool
@@ -99,9 +94,9 @@ func TestListRuntimeBrokers_LocalPathOnlyForProviderReaders(t *testing.T) {
 		t.Run(tc.name+" does not list the broker or see the LocalPath", func(t *testing.T) {
 			agentID := createProjectAgentForGate(t, srv, s, project.ID, alice.ID, tc.agent, tc.held)
 			rec := doRequestAsIdentity(t, srv, productionAgentIdentity(agentID, project.ID, ScopesForRole(AgentRoleFull)), http.MethodGet, path, nil)
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 			assert.NotContains(t, rec.Body.String(), brokerListLocalPath)
-			got := decodeBrokerListLocalPaths(t, rec) // requires 200
-			assert.NotContains(t, got, broker.ID, "a hub-level broker is not listed to a project-bounded agent")
+			assert.NotContains(t, rec.Body.String(), broker.ID)
 		})
 	}
 

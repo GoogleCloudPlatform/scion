@@ -1351,8 +1351,11 @@ func getContextProjectJSON(client hubclient.Client, t useTarget, authVerified bo
 }
 
 // printProjectBrokers prints the runtime brokers of a hub project for hub
-// status.
+// status. Skipped in agent mode because runtime broker listing is user-only.
 func printProjectBrokers(ctx context.Context, client hubclient.Client, projectID string) {
+	if resolveMode() == ModeAgent {
+		return
+	}
 	brokersResp, err := client.RuntimeBrokers().List(ctx, &hubclient.ListBrokersOptions{
 		ProjectID: projectID,
 	})
@@ -1486,8 +1489,12 @@ func getProjectContextJSON(client hubclient.Client, projectPath string, isGlobal
 }
 
 // addProjectBrokersJSON adds the runtime brokers of a hub project to a hub
-// status projectContext.
+// status projectContext. Skipped in agent mode because runtime broker listing
+// is user-only.
 func addProjectBrokersJSON(ctx context.Context, client hubclient.Client, projectID string, result map[string]interface{}) {
+	if resolveMode() == ModeAgent {
+		return
+	}
 	brokersResp, err := client.RuntimeBrokers().List(ctx, &hubclient.ListBrokersOptions{
 		ProjectID: projectID,
 	})

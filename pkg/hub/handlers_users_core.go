@@ -75,6 +75,10 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if GetAgentIdentityFromContext(ctx) != nil {
+		Forbidden(w)
+		return
+	}
 	query := r.URL.Query()
 
 	// A user access token lists users only with user.list at the hub
@@ -234,6 +238,10 @@ func (s *Server) revokeUserSessions(w http.ResponseWriter, r *http.Request, id s
 // refused token gets the same 403 whether or not user id exists.
 func (s *Server) getUser(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
+	if GetAgentIdentityFromContext(ctx) != nil {
+		Forbidden(w)
+		return
+	}
 	token, isToken := GetIdentityFromContext(ctx).(*ScopedUserIdentity)
 	if isToken {
 		decision := s.authzService.Decide(ctx, AuthzRequest{
