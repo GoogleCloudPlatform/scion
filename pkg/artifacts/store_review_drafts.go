@@ -431,13 +431,12 @@ func (s *sqlStore) ReapReviewDrafts(ctx context.Context, cutoff time.Time, limit
 	if limit <= 0 {
 		return nil, nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("artifacts: begin reap review drafts: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	rows, err := tx.QueryContext(ctx, s.rebind(`SELECT artifact_id, principal_kind, principal_ref
+	// Select candidate keys outside the write transaction so SQLite does not
+	// acquire a SHARED lock inside a DEFERRED transaction and fail immediately
+	// with SQLITE_BUSY (bypassing busy_timeout) when upgrading to a write lock
+	// on the subsequent DELETE. Each DELETE re-checks updated_at < cutoff under
+	// the write lock so concurrently refreshed drafts are spared.
+	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT artifact_id, principal_kind, principal_ref
 		FROM artifact_review_draft
 		WHERE updated_at < ? ORDER BY updated_at LIMIT `+strconv.Itoa(limit)),
 		s.timeArg(cutoff))
@@ -461,6 +460,12 @@ func (s *sqlStore) ReapReviewDrafts(ctx context.Context, cutoff time.Time, limit
 	if len(keys) == 0 {
 		return nil, nil
 	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: begin reap review drafts: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	var deleted []ReviewDraftKey
 	for _, k := range keys {
 		res, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_review_draft

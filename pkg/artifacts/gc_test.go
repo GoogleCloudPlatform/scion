@@ -1617,3 +1617,86 @@ func TestReclaimStoppedPassKeepsMarksAndResumes(t *testing.T) {
 		}
 	})
 }
+
+// TestMarkBlobsWaitsForConcurrentWriter verifies that MarkBlobs waits for a
+// concurrent writer rather than failing immediately with SQLITE_BUSY from a
+// DEFERRED read-to-write lock upgrade, and on SQLite takes the write lock
+// before its reference SELECT so a concurrently committed reference is visible
+// (ptone/scion#10058).
+func TestMarkBlobsWaitsForConcurrentWriter(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, db *sql.DB, st Store, reopen func() *sql.DB) {
+		ctx := context.Background()
+		a, v, f, _ := seedArtifact(t, st, "")
+		s := st.(*sqlStore)
+		now := time.Now().UTC().Truncate(time.Microsecond)
+
+		dUnref := sha([]byte("concurrent-mark-unref"))
+		dRef := f.SHA256
+		dRaced := sha([]byte("concurrent-mark-raced"))
+
+		// Seed a stale mark row on dRef so MarkBlobs exercises both its
+		// DELETE (referenced) and INSERT (unreferenced) branches.
+		if _, err := db.ExecContext(ctx, s.rebind(`INSERT INTO artifact_blob (sha256, unreferenced_since) VALUES (?, ?)`),
+			dRef, s.timeArg(now.Add(-time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+
+		other := reopen()
+		tx, err := other.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin concurrent writer: %v", err)
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact SET id = id WHERE id = ?`), a.ID); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("acquire write lock: %v", err)
+		}
+		// Concurrently add a live reference to dRaced inside the writer's
+		// transaction before committing.
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact_file
+			(version_id, path, sha256, size, media_type, origin, received)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`),
+			v.ID, "raced.txt", dRaced, int64(5), "text/plain", FileOriginUpload, true); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("insert concurrent file reference: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			done <- st.MarkBlobs(ctx, []BlobMark{
+				{Digest: dUnref, Generation: 7},
+				{Digest: dRef, Generation: 8},
+				{Digest: dRaced, Generation: 9},
+			}, now)
+		}()
+
+		// Hold the write lock briefly so MarkBlobs hits the lock before
+		// committing.
+		time.Sleep(50 * time.Millisecond)
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit concurrent writer: %v", err)
+		}
+
+		if err := <-done; err != nil {
+			t.Fatalf("MarkBlobs under concurrent writer: %v", err)
+		}
+
+		// dUnref must be marked unreferenced with generation 7.
+		var gen sql.NullInt64
+		if err := db.QueryRowContext(ctx, s.rebind(`SELECT generation FROM artifact_blob WHERE sha256 = ? AND unreferenced_since IS NOT NULL`), dUnref).Scan(&gen); err != nil || !gen.Valid || gen.Int64 != 7 {
+			t.Fatalf("dUnref blob state = (%v, %v), want generation 7", gen, err)
+		}
+		// dRef's stale mark must be cleared.
+		var count int
+		if err := db.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM artifact_blob WHERE sha256 = ?`), dRef).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("dRef blob count = %d, %v; want 0", count, err)
+		}
+		// On SQLite, MarkBlobs must have acquired the write lock before its
+		// reference SELECT, so it observed dRaced's newly committed reference
+		// and did NOT mark dRaced unreferenced.
+		if s.dialect == dialectSQLite {
+			if err := db.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM artifact_blob WHERE sha256 = ?`), dRaced).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("dRaced blob count = %d, %v; want 0 (MarkBlobs must take write lock before SELECT)", count, err)
+			}
+		}
+	})
+}
