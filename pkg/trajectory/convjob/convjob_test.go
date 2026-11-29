@@ -852,6 +852,27 @@ func TestAC8_NoHubOrBrokerImportOfConvjob(t *testing.T) {
 		}
 	}
 
+	checkDirect := func(targetPkgs []string, forbiddenPrefixes []string) {
+		args := append([]string{"list", "-f", "{{range .Imports}}{{.}}\n{{end}}"}, targetPkgs...)
+		cmd := exec.Command("go", args...)
+		cmd.Dir = repoRoot
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go %v failed: %v\n%s", args, err, out)
+		}
+		for _, imp := range strings.Split(string(out), "\n") {
+			imp = strings.TrimSpace(imp)
+			if imp == "" {
+				continue
+			}
+			for _, prefix := range forbiddenPrefixes {
+				if imp == prefix || strings.HasPrefix(imp, prefix+"/") {
+					t.Errorf("%v directly imports forbidden package %q", targetPkgs, imp)
+				}
+			}
+		}
+	}
+
 	checkTransitive(
 		[]string{"./pkg/hub/...", "./pkg/runtimebroker/..."},
 		[]string{
@@ -866,6 +887,29 @@ func TestAC8_NoHubOrBrokerImportOfConvjob(t *testing.T) {
 		[]string{
 			"github.com/GoogleCloudPlatform/scion/pkg/hub",
 			"github.com/GoogleCloudPlatform/scion/pkg/hubclient",
+		},
+	)
+
+	// Ensure l1 and converters never transitively import pkg/sciontool/hub or
+	// pkg/apiclient, and convjob never directly imports them (its only
+	// transitive path is pkg/sciontool/trajectory's L0 shipper runner, which
+	// convjob never calls).
+	checkTransitive(
+		[]string{"./pkg/trajectory/l1", "./pkg/trajectory/convert/..."},
+		[]string{
+			"github.com/GoogleCloudPlatform/scion/pkg/hub",
+			"github.com/GoogleCloudPlatform/scion/pkg/hubclient",
+			"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub",
+			"github.com/GoogleCloudPlatform/scion/pkg/apiclient",
+		},
+	)
+	checkDirect(
+		[]string{"./pkg/trajectory/convjob"},
+		[]string{
+			"github.com/GoogleCloudPlatform/scion/pkg/hub",
+			"github.com/GoogleCloudPlatform/scion/pkg/hubclient",
+			"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub",
+			"github.com/GoogleCloudPlatform/scion/pkg/apiclient",
 		},
 	)
 }

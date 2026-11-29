@@ -31,10 +31,29 @@ import (
 )
 
 const (
-	// DefaultSingleRunMaxAddressSpaceMiB is the default RLIMIT_AS ceiling (2048 MiB)
+	// DefaultSingleRunMaxAddressSpaceMiB is the default RLIMIT_AS ceiling (6144 MiB)
 	// for per-run child worker processes spawned under the sandbox runner
 	// (contract-v3 §F).
-	DefaultSingleRunMaxAddressSpaceMiB = 2048
+	//
+	// Nesting requirement: the harness converter runs as a grandchild inside
+	// this `--single-run` child, and `internal normalize-exec` clamps every
+	// child RLIMIT_AS to its parent's hard limit (setRlimitClamped). Setting
+	// the child ceiling to 6144 MiB (>= converter's 4096 MiB default) ensures
+	// the converter gets its full 4096 MiB virtual address space (paired with
+	// GOMEMLIMIT=768MiB via ExtraEnv) while both processes remain OS-bounded.
+	DefaultSingleRunMaxAddressSpaceMiB = 6144
+
+	// DefaultSingleRunTimeoutMargin is added on top of the converter wall-clock
+	// timeout for the `--single-run` child process so segment download,
+	// reassembly, validation, and L1 upload time do not starve or preempt the
+	// converter's own timeout budget.
+	DefaultSingleRunTimeoutMargin = 10 * time.Minute
+
+	// DefaultSingleRunCPUMarginSeconds is added on top of the converter
+	// RLIMIT_CPU ceiling for the `--single-run` child process so gzip
+	// decompression, hashing, and chunk compression CPU do not exhaust the
+	// child's CPU limit before the converter's own budget.
+	DefaultSingleRunCPUMarginSeconds = 300
 
 	// DefaultSingleRunMaxFileSizeMiB is the default RLIMIT_FSIZE ceiling (4096 MiB)
 	// for per-run child worker processes so they can spool raw/usage/ATIF temp
@@ -446,13 +465,22 @@ func executeSingleRunChild(
 	childLimits := opts.SingleRunLimits
 	if childLimits.MaxAddressSpaceMiB <= 0 {
 		childLimits.MaxAddressSpaceMiB = DefaultSingleRunMaxAddressSpaceMiB
+		if cfg.limits.MaxAddressSpaceMiB > childLimits.MaxAddressSpaceMiB {
+			childLimits.MaxAddressSpaceMiB = cfg.limits.MaxAddressSpaceMiB
+		}
 	}
 	if childLimits.CPUSeconds <= 0 {
-		childLimits.CPUSeconds = cfg.limits.CPUSeconds
+		childLimits.CPUSeconds = cfg.limits.CPUSeconds + DefaultSingleRunCPUMarginSeconds
 	}
 	if childLimits.MaxFileSizeMiB <= 0 {
 		childLimits.MaxFileSizeMiB = DefaultSingleRunMaxFileSizeMiB
 	}
+
+	childTimeoutMargin := opts.SingleRunTimeoutMargin
+	if childTimeoutMargin <= 0 {
+		childTimeoutMargin = DefaultSingleRunTimeoutMargin
+	}
+	childTimeout := cfg.timeout + childTimeoutMargin
 
 	var extraEnv map[string]string
 	if cfg.goMemLimit != "" {
@@ -463,7 +491,7 @@ func executeSingleRunChild(
 		Command:             args,
 		Input:               inputBytes,
 		Limits:              childLimits,
-		Timeout:             cfg.timeout,
+		Timeout:             childTimeout,
 		ExtraEnv:            extraEnv,
 		MaxStdoutTotalBytes: maxSingleRunStdoutBytes,
 	})

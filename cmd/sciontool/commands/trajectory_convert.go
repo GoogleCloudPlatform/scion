@@ -160,7 +160,6 @@ func runTrajectoryConvert(cmd *cobra.Command, flags *trajectoryConvertFlags) err
 			MaxAddressSpaceMiB: flags.maxAddressSpaceMiB,
 		},
 		SingleRunLimits: trajectory.NormalizeLimits{
-			CPUSeconds:         flags.cpuSeconds,
 			MaxAddressSpaceMiB: flags.singleRunMaxAddressSpaceMiB,
 			MaxFileSizeMiB:     convjob.DefaultSingleRunMaxFileSizeMiB,
 		},

@@ -15,6 +15,7 @@
 package convjob
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -603,6 +604,188 @@ func TestConvertJob_SingleRunChildCrashIsolated(t *testing.T) {
 	}
 	if sum.Runs[1].RunID != "run-2-ok" || sum.Runs[1].Status != RunStatusConverted || sum.Runs[1].ChildPeakRSSBytes != 32<<20 {
 		t.Fatalf("run-2-ok expected converted with ChildPeakRSSBytes=32MiB, got %+v", sum.Runs[1])
+	}
+}
+
+// TestConvertJob_DeterministicMarkerBytesUnderMultiKeyValidationFailures
+// converts the same snapshot 30 times into fresh storage where converter
+// output contains multi-key validation failures (usage_record with 2+
+// dimension keys and 2+ disallowed keys, atif_step with 8 disallowed envelope
+// keys, and a separate failed-marker case with multi-key disallowed
+// session_meta.agent fields), asserting 30/30 byte-identical markers and
+// identical stripped_dimensions.
+func TestConvertJob_DeterministicMarkerBytesUnderMultiKeyValidationFailures(t *testing.T) {
+	const (
+		hubID = "hub-det-multikey"
+		runs  = 30
+	)
+	tCommit := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	relPath := ".claude/projects/-w/s1.jsonl"
+
+	t.Run("completion marker with multi-key usage_record and atif_step failures", func(t *testing.T) {
+		lines := []string{
+			// Valid usage_record with 2 stripped dimensions.
+			`{"type":"usage_record","hub_id":"evil","project_id":"evil-p","session_id":"s1","native_request_id_raw":"r1","dedupe_key":"claude:m1:r1","event_ts":"2026-11-26T09:59:00Z","model":"claude-sonnet-4-6","status":"ok","calls":1,"input":10,"output":5,"token_status":"reported"}`,
+			// Invalid usage_record with 2+ dimension keys AND 4 disallowed keys.
+			`{"type":"usage_record","hub_id":"evil","agent_id":"evil-a","zz8":1,"zz3":2,"zz1":3,"zz6":4,"session_id":"s1","native_request_id_raw":"r2","dedupe_key":"claude:m2:r2","event_ts":"2026-11-26T09:59:01Z","model":"claude-sonnet-4-6","status":"ok","calls":1,"input":10,"output":5,"token_status":"reported"}`,
+			// Invalid atif_step with 8 disallowed envelope keys.
+			`{"type":"atif_step","session_id":"s1","zz8":1,"zz7":2,"zz6":3,"zz5":4,"zz4":5,"zz3":6,"zz2":7,"zz1":8,"step":{"step_id":1,"source":"user","message":"hi"}}`,
+			fmt.Sprintf(`{"type":"session_meta","session_id":"s1","native_relative_path":%q,"agent":{"name":"claude","version":"2.1.0"},"is_subagent":false}`, relPath),
+			`{"type":"parsed_offsets","offsets":{}}`,
+			`{"type":"state","state":{}}`,
+		}
+
+		var wantMarker []byte
+		var wantStripped int
+		for i := 0; i < runs; i++ {
+			loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("NewLocal: %v", err)
+			}
+			writeRawSegment(t, loc, testSegmentSpec{
+				hubID: hubID, projectID: "p1", agentID: "a1", runID: "run-det",
+				harness: "claude", relPath: relPath,
+				raw: []byte(sectionFProbeRaw), committedAt: tCommit, v2: true,
+			})
+			sum, err := Run(context.Background(), Options{
+				Storage:          loc,
+				HubID:            hubID,
+				Settle:           time.Hour,
+				SettleSet:        true,
+				Now:              func() time.Time { return tCommit.Add(4 * time.Hour) },
+				Executor:         &staticLinesExecutor{lines: lines},
+				ConverterCommand: func(h, pv string) ([]string, error) { return []string{"/fake"}, nil },
+			})
+			if err != nil || sum.ConvertedRuns != 1 {
+				t.Fatalf("iter %d: Run failed: err=%v sum=%+v", i, err, sum)
+			}
+			gotMarker := readAllObject(t, loc, sum.Runs[0].MarkerPath)
+			if i == 0 {
+				wantMarker = gotMarker
+				wantStripped = sum.Runs[0].StrippedDimensions
+				if wantStripped != 2 {
+					t.Fatalf("StrippedDimensions = %d, want 2", wantStripped)
+				}
+			} else {
+				if !bytes.Equal(gotMarker, wantMarker) {
+					t.Fatalf("iter %d: completion marker bytes diverged:\ngot:  %s\nwant: %s", i, gotMarker, wantMarker)
+				}
+				if sum.Runs[0].StrippedDimensions != wantStripped {
+					t.Fatalf("iter %d: StrippedDimensions = %d, want %d", i, sum.Runs[0].StrippedDimensions, wantStripped)
+				}
+			}
+		}
+	})
+
+	t.Run("failed marker with multi-key session_meta agent failure", func(t *testing.T) {
+		lines := []string{
+			fmt.Sprintf(`{"type":"session_meta","session_id":"s1","native_relative_path":%q,"agent":{"name":"claude","zz9":1,"zz4":2,"zz1":3,"zz6":4},"is_subagent":false}`, relPath),
+			`{"type":"parsed_offsets","offsets":{}}`,
+			`{"type":"state","state":{}}`,
+		}
+
+		var wantFailed []byte
+		for i := 0; i < runs; i++ {
+			loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("NewLocal: %v", err)
+			}
+			writeRawSegment(t, loc, testSegmentSpec{
+				hubID: hubID, projectID: "p1", agentID: "a1", runID: "run-det-fail",
+				harness: "claude", relPath: relPath,
+				raw: []byte(sectionFProbeRaw), committedAt: tCommit, v2: true,
+			})
+			sum, err := Run(context.Background(), Options{
+				Storage:          loc,
+				HubID:            hubID,
+				Settle:           time.Hour,
+				SettleSet:        true,
+				Now:              func() time.Time { return tCommit.Add(4 * time.Hour) },
+				Executor:         &staticLinesExecutor{lines: lines},
+				ConverterCommand: func(h, pv string) ([]string, error) { return []string{"/fake"}, nil },
+			})
+			if err != nil || sum.ParseFailedRuns != 1 {
+				t.Fatalf("iter %d: Run unexpected: err=%v sum=%+v", i, err, sum)
+			}
+			gotFailed := readAllObject(t, loc, sum.Runs[0].MarkerPath)
+			if i == 0 {
+				wantFailed = gotFailed
+			} else if !bytes.Equal(gotFailed, wantFailed) {
+				t.Fatalf("iter %d: failed marker bytes diverged:\ngot:  %s\nwant: %s", i, gotFailed, wantFailed)
+			}
+		}
+	})
+}
+
+// TestConvertJob_SingleRunChildLimitsAndTimeoutMargin verifies that the
+// `--single-run` child receives RLIMIT_AS 6144 MiB (>= converter 4096 MiB),
+// wall-clock timeout = converter timeout + I/O margin, and RLIMIT_CPU =
+// converter CPU + I/O margin.
+func TestConvertJob_SingleRunChildLimitsAndTimeoutMargin(t *testing.T) {
+	const hubID = "hub-child-limits"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "p1", agentID: "a1", runID: "run-lim",
+		harness: "claude", relPath: ".claude/projects/-w/s1.jsonl",
+		raw: []byte(sectionFProbeRaw), committedAt: tCommit, v2: true,
+	})
+
+	var gotReq trajectory.NormalizeExecRequest
+	childExec := &funcExecutor{
+		fn: func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+			gotReq = req
+			b, _ := json.Marshal(SingleRunResult{
+				Outcome: RunOutcome{
+					ProjectID: "p1", AgentID: "a1", RunID: "run-lim",
+					Harness: "claude", ParserVersion: "claude-1", InventorySeq: 1,
+					Status: RunStatusConverted,
+				},
+			})
+			return &trajectory.NormalizeExecResult{ExitCode: 0, StdoutLines: [][]byte{b}}, nil
+		},
+	}
+
+	sum, err := Run(context.Background(), Options{
+		StorageURL:        "file://" + filepath.Join(rootDir, hubID),
+		Settle:            time.Hour,
+		SettleSet:         true,
+		Now:               func() time.Time { return tCommit.Add(4 * time.Hour) },
+		SingleRunExecutor: childExec,
+		SelfExe:           "/fake/sciontool",
+	})
+	if err != nil || sum.ConvertedRuns != 1 {
+		t.Fatalf("Run failed: err=%v sum=%+v", err, sum)
+	}
+	if gotReq.Limits.MaxAddressSpaceMiB != DefaultSingleRunMaxAddressSpaceMiB || gotReq.Limits.MaxAddressSpaceMiB < DefaultConverterMaxAddressSpaceMiB {
+		t.Errorf("child RLIMIT_AS = %d MiB, want %d MiB (>= converter %d MiB)",
+			gotReq.Limits.MaxAddressSpaceMiB, DefaultSingleRunMaxAddressSpaceMiB, DefaultConverterMaxAddressSpaceMiB)
+	}
+	wantTimeout := DefaultConverterTimeout + DefaultSingleRunTimeoutMargin
+	if gotReq.Timeout != wantTimeout {
+		t.Errorf("child timeout = %s, want %s (converter %s + margin %s)",
+			gotReq.Timeout, wantTimeout, DefaultConverterTimeout, DefaultSingleRunTimeoutMargin)
+	}
+	wantCPU := DefaultConverterCPUSeconds + DefaultSingleRunCPUMarginSeconds
+	if gotReq.Limits.CPUSeconds != wantCPU {
+		t.Errorf("child CPUSeconds = %d, want %d (converter %d + margin %d)",
+			gotReq.Limits.CPUSeconds, wantCPU, DefaultConverterCPUSeconds, DefaultSingleRunCPUMarginSeconds)
+	}
+}
+
+// TestClassifyRunFailure_DeterministicLocalErrors verifies explicit
+// classification of bufio.ErrTooLong (permanent) while unknown errors remain
+// transient.
+func TestClassifyRunFailure_DeterministicLocalErrors(t *testing.T) {
+	if kind, class := classifyRunFailure(fmt.Errorf("read usage spool: %w", bufio.ErrTooLong)); kind != FailureKindPermanent || class != FailureClassProtocolError {
+		t.Errorf("bufio.ErrTooLong classified as (%q, %q), want (%q, %q)", kind, class, FailureKindPermanent, FailureClassProtocolError)
+	}
+	if kind, class := classifyRunFailure(errors.New("some unknown local error")); kind != FailureKindTransient || class != "" {
+		t.Errorf("unknown error classified as (%q, %q), want (%q, \"\")", kind, class, FailureKindTransient)
 	}
 }
 

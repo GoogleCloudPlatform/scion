@@ -121,8 +121,12 @@ type Options struct {
 	// (default DefaultMaxSessionsPerRun = 10,000, contract-v3 §F).
 	MaxSessionsPerRun int
 	// SingleRunLimits configures resource limits for per-run child worker
-	// processes (default RLIMIT_AS 2048 MiB, RLIMIT_FSIZE 4096 MiB, contract-v3 §F).
+	// processes (default RLIMIT_AS 6144 MiB, RLIMIT_FSIZE 4096 MiB, contract-v3 §F).
 	SingleRunLimits trajectory.NormalizeLimits
+	// SingleRunTimeoutMargin is added on top of Timeout for the `--single-run`
+	// child process to cover download, reassembly, validation, and upload I/O
+	// (default DefaultSingleRunTimeoutMargin = 10m).
+	SingleRunTimeoutMargin time.Duration
 	// SingleRunExecutor optionally overrides the sandbox executor used by the
 	// parent orchestrator to spawn per-run `--single-run` child processes.
 	SingleRunExecutor trajectory.NormalizeExecutor

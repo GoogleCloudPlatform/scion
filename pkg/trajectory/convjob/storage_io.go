@@ -15,6 +15,7 @@
 package convjob
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -23,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"time"
 
@@ -108,6 +110,7 @@ const (
 	FailureClassConverterStdoutExceeded = "converter_stdout_exceeded"
 	FailureClassConverterExit           = "converter_exit"
 	FailureClassChildCrash              = "child_crash"
+	FailureClassFileSizeExceeded        = "file_size_exceeded"
 	FailureClassProtocolError           = "protocol_error"
 	FailureClassHashConflict            = "hash_conflict"
 	FailureClassPanic                   = "panic"
@@ -139,8 +142,10 @@ func attemptErr(class string, err error) error {
 }
 
 // classifyRunFailure returns the explicit FailureKind and FailureClass for err.
-// Any error that is not explicitly classified defaults to FailureKindTransient
-// so transient storage/local I/O errors can never poison a healthy run.
+// Deterministic local failures (bufio.ErrTooLong, syscall.EFBIG) are classified
+// explicitly. Any remaining unclassified error defaults to FailureKindTransient
+// (and is logged) so transient storage/local I/O errors can never poison a
+// healthy run.
 func classifyRunFailure(err error) (kind, class string) {
 	if err == nil {
 		return "", ""
@@ -153,6 +158,13 @@ func classifyRunFailure(err error) (kind, class string) {
 	if errors.As(err, &hc) {
 		return FailureKindPermanent, FailureClassHashConflict
 	}
+	if errors.Is(err, bufio.ErrTooLong) {
+		return FailureKindPermanent, FailureClassProtocolError
+	}
+	if isFileSizeLimitErr(err) {
+		return FailureKindAttempt, FailureClassFileSizeExceeded
+	}
+	log.Printf("convjob: unclassified run error treated as transient: %v", err)
 	return FailureKindTransient, ""
 }
 
