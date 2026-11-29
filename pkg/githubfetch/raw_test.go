@@ -955,7 +955,7 @@ func TestRawURLAndFetchFile_RejectsNonFullSHA(t *testing.T) {
 
 func TestSizeSumsOverflowSafe(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	big := int64(1<<62) // 2*big overflows int64
+	big := int64(1 << 62) // 2*big overflows int64
 
 	client := New(Options{
 		Endpoint: DefaultEndpoint(),
