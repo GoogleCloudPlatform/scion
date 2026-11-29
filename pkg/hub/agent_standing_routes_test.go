@@ -680,6 +680,14 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 				return map[string]any{"brokerId": f.brokerID, "joinToken": "invalid-token"}
 			},
 		},
+		"POST /api/v1/brokers/{id}/agents/{agentId}/trajectory/segments:prepare": {
+			reason: "broker-HMAC trajectory harvest prepare; refuses agent tokens",
+			method: http.MethodPost,
+			path: func(f *standingCoverageFixture) string {
+				return "/api/v1/brokers/" + f.brokerID + "/agents/" + f.agentA.ID + "/trajectory/segments:prepare"
+			},
+			body: func(*standingCoverageFixture) any { return map[string]any{} },
+		},
 		"GET /api/v1/runtime-brokers/{id}/env": {
 			reason: "broker/user material read; refuses agent tokens",
 			method: http.MethodGet,
