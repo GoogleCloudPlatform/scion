@@ -635,23 +635,16 @@ func hubClientForEndpoint(settings *config.Settings, endpoint string) (hubclient
 // the credential itself.
 const (
 	hubAuthSourceHubProfile     = "hub_profile"
-	hubAuthSourceStoredLogin    = "stored_login"
-	hubAuthSourceAgentTokenFile = "agent_token_file"
-	hubAuthSourceEnvAuthToken   = "env_auth_token"
-	hubAuthSourceEnvHubToken    = "env_hub_token"
-	hubAuthSourceDev            = "dev"
+	hubAuthSourceStoredLogin    = hubsync.AuthSourceStoredLogin
+	hubAuthSourceAgentTokenFile = hubsync.AuthSourceAgentTokenFile
+	hubAuthSourceEnvAuthToken   = hubsync.AuthSourceEnvAuthToken
+	hubAuthSourceEnvHubToken    = hubsync.AuthSourceEnvHubToken
+	hubAuthSourceDev            = hubsync.AuthSourceDev
 	// hubAuthSourceTransport: no Hub credential, only the transport
-	// (proxy) credential that hubclient.New adds from the environment.
+	// (proxy) credential from the environment or hubs.<name>.transport.
 	hubAuthSourceTransport = "transport"
 	hubAuthSourceNone      = "none"
 )
-
-// transportAuthActive reports whether hubclient.New will add a transport
-// (proxy) credential from the environment, as noCredentialAuthInfo does.
-func transportAuthActive() bool {
-	src, err := transportauth.FromEnv()
-	return err == nil && src != nil
-}
 
 // getHubClientWithAuthSource is getHubClient that also names the source
 // of the credential the client sends (a hubAuthSource value).
@@ -671,85 +664,14 @@ func getHubClientWithAuthSource(settings *config.Settings) (hubclient.Client, st
 
 // hubClientAndAuthSourceForEndpoint is hubClientForEndpoint that also
 // names the source of the credential it chose (a hubAuthSource value).
+// Auth priority is delegated to hubsync.SelectHubCredential (shared with
+// hubsync.createHubClient, ptone/scion#2213), and effective-hub transport
+// auth (environment or hubs.<name>.transport) is applied via
+// resolveEffectiveHubTransport (ptone/scion#9808).
 func hubClientAndAuthSourceForEndpoint(settings *config.Settings, endpoint string) (hubclient.Client, string, error) {
-	var opts []hubclient.Option
-	source := ""
-
 	// Get auth info for logging
 	info := getAuthInfo(settings, endpoint)
-
-	// Add authentication - check in priority order.
-	// Note: hub.token and hub.apiKey are deprecated and no longer used for auth.
-	// Auth priority: OAuth credentials > scion-token file > SCION_AUTH_TOKEN env > SCION_HUB_TOKEN env >
-	// auto dev auth, which applies to a loopback hub only (isLocalhostEndpoint).
-	// Exception: for localhost endpoints, dev auth takes priority over non-dev agent tokens
-	// to avoid stale scion-token files from previous remote hub connections. This exception
-	// is suppressed for hub-managed agents (config.IsHubManagedAgent()) — see the matching
-	// comment on createHubClient in pkg/hubsync/sync.go for why.
-	authConfigured := false
-
-	// Check for OAuth credentials from scion hub auth login
-	if accessToken := credentials.GetAccessToken(endpoint); accessToken != "" {
-		opts = append(opts, hubclient.WithBearerToken(accessToken))
-		authConfigured = true
-		source = hubAuthSourceStoredLogin
-	}
-
-	// Check for agent auth token from canonical token file, then bootstrap env var
-	if !authConfigured {
-		if token := readAgentTokenFile(); token != "" {
-			if !apiclient.IsDevToken(token) && isLocalhostEndpoint(endpoint) && !config.IsHubManagedAgent() {
-				if devToken := apiclient.ResolveDevToken(); devToken != "" {
-					opts = append(opts, hubclient.WithBearerToken(devToken))
-					authConfigured = true
-					source = hubAuthSourceDev
-				}
-			}
-			if !authConfigured {
-				opts = append(opts, hubclient.WithAgentToken(token))
-				authConfigured = true
-				source = hubAuthSourceAgentTokenFile
-			}
-		} else if token := os.Getenv("SCION_AUTH_TOKEN"); token != "" {
-			opts = append(opts, hubclient.WithAgentToken(token))
-			authConfigured = true
-			source = hubAuthSourceEnvAuthToken
-		}
-	}
-
-	// Check for legacy agent-mode token (running inside a container)
-	if !authConfigured {
-		if token := os.Getenv("SCION_HUB_TOKEN"); token != "" {
-			opts = append(opts, hubclient.WithBearerToken(token))
-			authConfigured = true
-			source = hubAuthSourceEnvHubToken
-		}
-	}
-
-	// Fallback to auto dev auth if no explicit auth configured
-	// This checks SCION_DEV_TOKEN env var and ~/.scion/dev-token file. A
-	// dev token is valid only on the local workstation server that wrote
-	// it, so it is sent only to a loopback hub (as scopeDevAuth reports).
-	if !authConfigured {
-		// The source names what is actually sent: dev only when the
-		// development credential is sent; otherwise the transport
-		// credential hubclient.New may add, or nothing.
-		devSent := false
-		if isLocalhostEndpoint(endpoint) {
-			opts = append(opts, hubclient.WithAutoDevAuth())
-			// getAuthInfo above reached the same development credential
-			// lookup, so its result says whether one is sent.
-			devSent = info.IsDevAuth
-		}
-		switch {
-		case devSent:
-			source = hubAuthSourceDev
-		case transportAuthActive():
-			source = hubAuthSourceTransport
-		default:
-			source = hubAuthSourceNone
-		}
-	}
+	sel := hubsync.SelectHubCredential(endpoint)
 
 	util.Debugf("Hub client auth: %s (source: %s)", info.Method, info.Source)
 	util.Debugf("Hub endpoint: %s", config.RedactURL(endpoint))
@@ -758,13 +680,39 @@ func hubClientAndAuthSourceForEndpoint(settings *config.Settings, endpoint strin
 	// The one exception is the broker-injected agent token sent to exactly
 	// the broker-injected endpoint inside a hub-managed agent
 	// (hubsync.NewInjectedAgentHubClient checks all of that itself).
-	if source == hubAuthSourceAgentTokenFile || source == hubAuthSourceEnvAuthToken {
+	if sel.Kind == hubsync.CredentialKindAgentToken {
 		if c, ok := hubsync.NewInjectedAgentHubClient(endpoint, hubClientTimeout); ok {
-			return c, source, nil
+			return c, sel.Source, nil
 		}
 	}
 
-	opts = append(opts, hubclient.WithTimeout(hubClientTimeout))
+	// Apply the transport rule before resolving any transport-layer credential
+	// (which may initialize ADC or hit the metadata server).
+	if err := checkUserHubTransport(endpoint); err != nil {
+		return nil, "", err
+	}
+
+	opts := []hubclient.Option{hubclient.WithTimeout(hubClientTimeout)}
+	if sel.Option != nil {
+		opts = append(opts, sel.Option)
+	}
+
+	transportSrc, transportMode, err := resolveEffectiveHubTransport(endpoint)
+	if err != nil {
+		return nil, "", err
+	}
+	if transportSrc != nil {
+		opts = append(opts, hubclient.WithTransportAuth(transportSrc, transportMode))
+	}
+
+	source := sel.Source
+	if source == "" {
+		if transportSrc != nil {
+			source = hubAuthSourceTransport
+		} else {
+			source = hubAuthSourceNone
+		}
+	}
 
 	c, err := newUserHubClient(endpoint, opts...)
 	return c, source, err

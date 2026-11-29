@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
@@ -23,12 +24,21 @@ import (
 // Cloud Run invoker) for reaching the hub at endpoint: the transport of
 // that hub's entry in the hub list, or nil. hub.transport in settings is
 // not read. The environment (SCION_TRANSPORT_*) still wins over the
-// result in transportauth.FromSettings.
+// result in transportauth.FromSettingsPreferADC.
 func hubTransportSettings(endpoint string) *transportauth.TransportSettings {
 	if t := hubEntryTransport(endpoint); t != nil {
 		return &transportauth.TransportSettings{Mode: t.Mode, Audience: t.Audience}
 	}
 	return nil
+}
+
+// resolveEffectiveHubTransport resolves transport-layer auth (IAP, Cloud Run
+// invoker) for the effective hub at endpoint. Environment variables
+// (SCION_TRANSPORT_*) take precedence; otherwise the hub's hubs.<name>.transport
+// entry in ~/.scion/context.yaml is used, preferring ADC over GCE metadata
+// (transportauth.FromSettingsPreferADC).
+func resolveEffectiveHubTransport(endpoint string) (transportauth.TokenSource, transportauth.HeaderMode, error) {
+	return transportauth.FromSettingsPreferADC(hubTransportSettings(endpoint), hubsync.HubTransportADCSource)
 }
 
 // hubEntryTransport returns the transport of the hub list entry for

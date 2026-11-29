@@ -300,6 +300,66 @@ func FromSettings(settings *TransportSettings, adcNew ADCSourceConstructor) (Tok
 	return nil, HeaderAuthorization, nil
 }
 
+// FromSettingsPreferADC resolves a TokenSource for user CLI paths where
+// human-configured Application Default Credentials should take precedence over
+// a GCE VM or broker node's ambient metadata service account.
+//
+// Resolution order:
+//  1. Environment variables (FromEnv: injected transport token file/env,
+//     GCE metadata when SCION_TRANSPORT_AUDIENCE or SCION_HUB_OIDC_AUDIENCE is
+//     set, or proxy-mode default transport token file) — always wins.
+//  2. Settings audience + adcNew → ADCSource (when adcNew succeeds).
+//  3. On GCE && SCION_METADATA_MODE not redirected (unset or "passthrough")
+//     && settings audience → MetadataSource (fallback when ADC is unavailable
+//     or fails).
+//  4. If adcNew failed and metadata fallback does not apply → return adcNew error.
+//  5. Otherwise → nil.
+func FromSettingsPreferADC(settings *TransportSettings, adcNew ADCSourceConstructor) (TokenSource, HeaderMode, error) {
+	// Env vars always take precedence.
+	src, err := FromEnv()
+	if err != nil {
+		return nil, HeaderAuthorization, err
+	}
+	if src != nil {
+		return src, ModeFromEnv(), nil
+	}
+
+	// Check settings when env vars produced nothing.
+	if settings == nil || settings.Audience == "" {
+		return nil, HeaderAuthorization, nil
+	}
+
+	// Env-var mode takes precedence over settings mode.
+	mode := ModeFromEnv()
+	if envMode := os.Getenv(EnvTransportMode); envMode == "" && settings.Mode != "" {
+		mode = ModeFromString(settings.Mode)
+	}
+
+	// Prefer ADC so a human user's credentials win over a GCE node/broker SA.
+	var adcErr error
+	if adcNew != nil {
+		adcSrc, err := adcNew(settings.Audience)
+		if err == nil {
+			return adcSrc, mode, nil
+		}
+		adcErr = err
+	}
+
+	// Fall back to the GCE metadata server when ADC is unavailable or fails
+	// and the real metadata server is reachable.
+	if IsOnGCEFunc() {
+		if metaMode := os.Getenv(EnvMetadataMode); !IsMetadataRedirected(metaMode) {
+			return NewMetadataSource(settings.Audience), mode, nil
+		}
+	}
+
+	if adcErr != nil {
+		return nil, HeaderAuthorization, adcErr
+	}
+
+	return nil, HeaderAuthorization, nil
+}
+
 // Wrap returns rt wrapped so that each outgoing request carries the
 // transport OIDC token in the header specified by mode.
 func Wrap(rt http.RoundTripper, src TokenSource, mode HeaderMode) http.RoundTripper {

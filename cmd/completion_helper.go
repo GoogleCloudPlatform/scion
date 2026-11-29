@@ -163,6 +163,12 @@ func fetchHubAgents(ctx context.Context, endpoint string, settings *config.Setti
 		opts = append(opts, hubclient.WithAutoDevAuth())
 	}
 
+	if checkUserHubTransport(endpoint) == nil {
+		if src, mode, err := resolveEffectiveHubTransport(endpoint); err == nil && src != nil {
+			opts = append(opts, hubclient.WithTransportAuth(src, mode))
+		}
+	}
+
 	client, err := newUserHubClient(endpoint, opts...)
 	if err != nil {
 		return nil, err

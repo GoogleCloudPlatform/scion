@@ -70,12 +70,22 @@ var useLoginToHub = func(cmd *cobra.Command, endpoint string) error {
 }
 
 // useLoginClientOptions returns the client options of the login offer's
-// OAuth client: none for the effective hub (transport auth from the
-// environment applies, as for 'hub auth login'), else only the transport of
-// the hub's own entry.
+// OAuth client: the effective hub's transport (environment, else hub entry)
+// when endpoint is the effective hub, else only the transport of the hub's
+// own entry.
 func useLoginClientOptions(endpoint string) ([]hubclient.Option, error) {
 	if hubGetsFullChain(endpoint, false) {
-		return nil, nil
+		if err := checkUserHubTransport(endpoint); err != nil {
+			return nil, err
+		}
+		src, mode, err := resolveEffectiveHubTransport(endpoint)
+		if err != nil {
+			return nil, err
+		}
+		if src == nil {
+			return nil, nil
+		}
+		return []hubclient.Option{hubclient.WithTransportAuth(src, mode)}, nil
 	}
 	src, mode, err := fanOutTransport(endpoint)
 	if err != nil {

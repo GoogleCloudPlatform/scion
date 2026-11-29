@@ -149,6 +149,17 @@ var hubResponds = func(endpoint string, fanOut bool) error {
 			return err
 		}
 		opts = append(opts, hubclient.WithTransportAuth(src, mode))
+	} else {
+		if err := checkUserHubTransport(endpoint); err != nil {
+			return err
+		}
+		src, mode, err := resolveEffectiveHubTransport(endpoint)
+		if err != nil {
+			return err
+		}
+		if src != nil {
+			opts = append(opts, hubclient.WithTransportAuth(src, mode))
+		}
 	}
 	client, err := newUserHubClient(endpoint, opts...)
 	if err != nil {
@@ -227,6 +238,17 @@ var hubAccepts = func(endpoint, token string, fanOut bool) (accepted, ok bool) {
 			return false, false
 		}
 		opts = append(opts, hubclient.WithTransportAuth(src, mode))
+	} else {
+		if err := checkUserHubTransport(endpoint); err != nil {
+			return false, false
+		}
+		src, mode, err := resolveEffectiveHubTransport(endpoint)
+		if err != nil {
+			return false, false
+		}
+		if src != nil {
+			opts = append(opts, hubclient.WithTransportAuth(src, mode))
+		}
 	}
 	client, err := newUserHubClient(endpoint, opts...)
 	if err != nil {
