@@ -1561,4 +1561,166 @@ func TestPhase2_FlowingBulkTCPAndCrossNodeFloor(t *testing.T) {
 		assert.Contains(t, findBar(t, rep.Bars, BarControlP99Added).Observed, "phase2_cross_node_floor_not_met")
 		assert.Contains(t, findBar(t, rep.Bars, BarFlowingBulkTCP).Observed, "phase2_cross_node_floor_not_met")
 	})
+
+	t.Run("flowing_bulk_below_1mib_threshold_fails", func(t *testing.T) {
+		res, opts := base()
+		res.FlowingBulkBytesRead = 512 * 1024 // 512 KiB < 1 MiB threshold
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictFail, rep.Verdict, FormatTable(rep))
+		b := findBar(t, rep.Bars, BarFlowingBulkTCP)
+		assert.True(t, b.Evaluated)
+		assert.False(t, b.Pass, "flowing_bulk_tcp below 1 MiB must FAIL")
+	})
+}
+
+// TestBrokerHubURLAliasUnverifiedIsNonWaivableIncomplete verifies that an
+// unverified --broker-hub-url (such as an LB URL alias differing only by string
+// from --hub-url) marks deliver relay-hop bars non-waivable INCOMPLETE.
+func TestBrokerHubURLAliasUnverifiedIsNonWaivableIncomplete(t *testing.T) {
+	res, opts := healthyDeliverResult()
+	opts.HubURL = "http://127.0.0.1:8080"
+	opts.BrokerHubURL = "http://localhost:8080" // alias of LB; verifyBrokerHubPinned returns false
+	opts.BrokerHubPinned = false
+	rep := BuildReport(res, opts)
+	assert.Equal(t, VerdictIncomplete, rep.Verdict, FormatTable(rep))
+	assert.False(t, rep.Workload.BrokerHubPinnedVerified)
+	for _, name := range []string{BarDeliverPasteP99, BarSendToReceiptMax, BarCombinedDeliver, BarDeliverCallP99Added} {
+		b := findBar(t, rep.Bars, name)
+		assert.False(t, b.Evaluated, "%s must be INCOMPLETE when broker_hub_url pin is unverified", name)
+		assert.False(t, b.Waivable, "%s must be non-waivable", name)
+		assert.Contains(t, b.Observed, "broker_hub_url_not_pinned")
+	}
+}
+
+// TestDriver_DrainedUpstreamEmptyMapIsUnverified verifies that setting
+// --drained-upstream when UpstreamRelayMap is empty fails closed (disables
+// upstream-header excusal and records DrainedUpstreamMismatch -> INCOMPLETE).
+func TestDriver_DrainedUpstreamEmptyMapIsUnverified(t *testing.T) {
+	hubA := startFakeRelayServer(t, "hub-a")
+	hubB := startFakeRelayServer(t, "hub-b")
+	var calls atomic.Int64
+	res, err := Run(context.Background(), Config{
+		Mode:                   ModePhase2,
+		Duration:               1500 * time.Millisecond,
+		ControlProbeRate:       10.0,
+		BaselineControlSamples: 5,
+		DrainAfter:             300 * time.Millisecond,
+		DrainDeadline:          600 * time.Millisecond,
+		DrainedRelayInstanceID: "hub-b",
+		DrainedUpstream:        "hub-a", // unverified because UpstreamRelayMap is empty
+		UpstreamRelayMap:       nil,
+		Agents: []AgentTarget{
+			{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL},
+			{AgentID: "a1", ProjectID: "p1", LaunchID: "l1", Token: "t1", HubURL: hubB.URL},
+		},
+		OnDrainTrigger: func(context.Context) error { return nil },
+		ControlProbe: func(_ context.Context, _ string) error {
+			if calls.Add(1) <= 7 { // 2 warmup + 5 baseline
+				return nil
+			}
+			return &HTTPStatusError{Status: http.StatusInternalServerError, Upstream: "hub-a", Err: errors.New("boom")}
+		},
+	})
+	require.NoError(t, err)
+	assert.Contains(t, res.DrainedUpstreamMismatch, "unverified")
+	assert.Greater(t, res.ControlProbeErrors, int64(0), "unverified drained_upstream must not excuse errors")
+	assert.Equal(t, int64(0), res.DrainExcusedControlErrors)
+}
+
+// TestDriver_DrainRefuseProbeAcceptsFails verifies that planned_drain_refuses_new_streams
+// invokes the real user-stream probe after drain trigger and FAILS when the hub
+// unexpectedly accepts a new stream while the agent session is draining, and
+// PASSes (recording HTTP status) when refused.
+func TestDriver_DrainRefuseProbeAcceptsFails(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		probeErr error
+		wantPass bool
+	}{
+		{
+			name:     "refused_with_http_503_passes",
+			probeErr: &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-a", Err: errors.New("session draining")},
+			wantPass: true,
+		},
+		{
+			name:     "unexpectedly_accepted_fails",
+			probeErr: nil,
+			wantPass: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hubB := startFakeRelayServer(t, "hub-b")
+			res, err := Run(context.Background(), Config{
+				Mode:                   ModePhase2,
+				Duration:               1500 * time.Millisecond,
+				ControlProbeRate:       4.0,
+				BaselineControlSamples: 5,
+				DrainAfter:             300 * time.Millisecond,
+				DrainDeadline:          600 * time.Millisecond,
+				DrainedRelayInstanceID: "hub-b",
+				DrainedUpstream:        "hub-b",
+				UpstreamRelayMap:       map[string]string{"hub-b": "hub-b"},
+				Agents:                 []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubB.URL}},
+				OnDrainTrigger:         func(context.Context) error { return nil },
+				DrainAcceptedStream: func(ctx context.Context, _ string, ready chan<- struct{}) error {
+					close(ready)
+					<-ctx.Done()
+					return nil
+				},
+				DrainRefuseProbe: func(context.Context, string) error {
+					return tc.probeErr
+				},
+			})
+			require.NoError(t, err)
+			assert.True(t, res.DrainRefuseAttempted)
+			assert.Equal(t, tc.wantPass, res.DrainRefuseObserved)
+			rep := BuildReport(res, EvalOptions{
+				ExpectDrain:            true,
+				DrainAfter:             300 * time.Millisecond,
+				DrainDeadline:          600 * time.Millisecond,
+				DrainedRelayInstanceID: "hub-b",
+				DrainedUpstream:        "hub-b",
+			})
+			b := findBar(t, rep.Bars, BarPlannedDrainRefusesNew)
+			if tc.wantPass {
+				assert.Contains(t, res.DrainRefuseDetail, "HTTP 503")
+				assert.Contains(t, b.Observed, "refused=true")
+			} else {
+				assert.True(t, b.Evaluated)
+				assert.False(t, b.Pass, "accepted user stream during drain must FAIL")
+			}
+		})
+	}
+}
+
+// TestBrokerRPC_OneHundredPctRemoteZeroLocalIsIncomplete verifies L6b requires
+// both remote > 0 and local > 0 (not 100% remote with 0 local).
+func TestBrokerRPC_OneHundredPctRemoteZeroLocalIsIncomplete(t *testing.T) {
+	res, opts := healthyDeliverResult()
+	res.Mode = ModeBrokerRPC
+	res.Duration = 30 * time.Second
+	res.BrokerRPCsRemote = 500
+	res.BrokerRPCsLocal = 0
+	res.BrokerRPCsRemotePreDrain = 250
+	res.BrokerRPCsLocalPreDrain = 0
+	opts.AllowUnevaluated = nil
+	rep := BuildReport(res, opts)
+	assert.Equal(t, VerdictIncomplete, rep.Verdict, FormatTable(rep))
+	b := findBar(t, rep.Bars, BarBrokerRPCErrors)
+	assert.False(t, b.Evaluated)
+	assert.Contains(t, b.Observed, "both remote > 0 and local > 0 required")
+}
+
+// TestProfileDeviation_MarksEveryLoadDependentBarIncomplete verifies the global
+// profile-deviation post-pass marks every load-dependent bar (including
+// http_429_count) non-waivable INCOMPLETE when the profile deviates.
+func TestProfileDeviation_MarksEveryLoadDependentBarIncomplete(t *testing.T) {
+	res, opts := healthyDeliverResult()
+	res.AgentCount = 2 // deviates from L6Agents=50
+	rep := BuildReport(res, opts)
+	assert.Equal(t, VerdictIncomplete, rep.Verdict, FormatTable(rep))
+	b429 := findBar(t, rep.Bars, BarHTTP429Count)
+	assert.False(t, b429.Evaluated, "http_429_count must be INCOMPLETE on profile deviation")
+	assert.False(t, b429.Waivable)
+	assert.Contains(t, b429.Observed, "profile_deviation")
 }

@@ -139,6 +139,7 @@ type WorkloadParams struct {
 	DrainedUpstream            string            `json:"drained_upstream,omitempty"`
 	DrainedRelayID             string            `json:"drained_relay_id,omitempty"`
 	BrokerUpstream             string            `json:"broker_upstream,omitempty"`
+	BrokerHubPinnedVerified    bool              `json:"broker_hub_pinned_verified"`
 	UpstreamRelayMap           map[string]string `json:"upstream_relay_map,omitempty"`
 	StalledTunnel              bool              `json:"stalled_tunnel"`
 	FlowingBulkTCP             bool              `json:"flowing_bulk_tcp,omitempty"`

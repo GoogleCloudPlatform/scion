@@ -166,6 +166,7 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		DrainedRelayInstanceID:   "hub-b",
 		HubURL:                   "https://lb.test",
 		BrokerHubURL:             "https://hub-a.test",
+		BrokerHubPinned:          true,
 		MessageRowsCreated:       314,
 		MessagePOSTAttempts:      314,
 		PGRowsChecked:            true,

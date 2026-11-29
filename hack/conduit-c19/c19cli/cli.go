@@ -738,6 +738,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	}
 	if cfg.DrainCmd != "" {
 		driverCfg.DrainAcceptedStream = makeLiveAcceptedStreamProbe(cfg, tlsCfg)
+		driverCfg.DrainRefuseProbe = makeLiveAgentSessionProbe(cfg, tlsCfg)
 		driverCfg.OnDrainTrigger = func(dctx context.Context) error {
 			drainTriggered.Store(true)
 			drainTriggeredNS.Store(time.Now().UnixNano())

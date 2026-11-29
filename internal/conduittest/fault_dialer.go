@@ -184,10 +184,11 @@ func (osTimeoutErr) Timeout() bool   { return true }
 func (osTimeoutErr) Temporary() bool { return true }
 
 // FaultWSDialer tracks the latest dialed FaultConn so tests can close or
-// silently pause the active WebSocket transport.
+// silently pause the active WebSocket transport, or temporarily hold new dials.
 type FaultWSDialer struct {
 	mu      sync.Mutex
 	current *FaultConn
+	pauseCh chan struct{}
 	dialer  *websocket.Dialer
 }
 
@@ -198,6 +199,19 @@ func NewFaultWSDialer() *FaultWSDialer {
 	f.dialer = &websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
 		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			for {
+				f.mu.Lock()
+				ch := f.pauseCh
+				f.mu.Unlock()
+				if ch == nil {
+					break
+				}
+				select {
+				case <-ch:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
 			raw, err := base.DialContext(ctx, network, addr)
 			if err != nil {
 				return nil, err
@@ -241,8 +255,36 @@ func (f *FaultWSDialer) SilentDrop() {
 func (f *FaultWSDialer) Restore() {
 	f.mu.Lock()
 	c := f.current
+	ch := f.pauseCh
+	f.pauseCh = nil
 	f.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
 	if c != nil {
 		c.SetDropped(false)
+	}
+}
+
+// PauseDials holds any new outbound WebSocket dials without affecting already
+// established connections, until the returned release function is called.
+func (f *FaultWSDialer) PauseDials() func() {
+	f.mu.Lock()
+	ch := f.pauseCh
+	if ch == nil {
+		ch = make(chan struct{})
+		f.pauseCh = ch
+	}
+	f.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			f.mu.Lock()
+			if f.pauseCh == ch {
+				f.pauseCh = nil
+				close(ch)
+			}
+			f.mu.Unlock()
+		})
 	}
 }

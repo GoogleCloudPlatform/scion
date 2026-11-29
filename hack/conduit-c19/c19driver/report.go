@@ -495,6 +495,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		DrainedUpstream:            opts.DrainedUpstream,
 		DrainedRelayID:             opts.DrainedRelayInstanceID,
 		BrokerUpstream:             opts.BrokerUpstream,
+		BrokerHubPinnedVerified:    opts.BrokerHubPinned,
 		UpstreamRelayMap:           res.UpstreamRelayMap,
 		StalledTunnel:              res.StalledTunnelEnabled,
 		FlowingBulkTCP:             res.FlowingBulkEnabled,
@@ -1886,7 +1887,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 			Required:  true,
 			Evaluated: true,
 			Pass:      true,
-			Note:      "new PTY stream open through LB to draining-session agent was refused while session drained",
+			Note:      "real user PTY stream open through --hub-url to draining-session agent (after GoAway, before re-admission) was refused",
 		})
 	default:
 		bars = append(bars, BarResult{
@@ -1911,10 +1912,10 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 	//    Never downgrades a FAIL to INCOMPLETE; only turns otherwise-PASSing bars
 	//    into non-waivable INCOMPLETE with the exact failing clause(s).
 	if r.Mode == ModeDeliver {
-		brokerUnpinned := opts.HubURL != "" && !opts.BrokerHubPinned && (opts.BrokerHubURL == "" || opts.BrokerHubURL == opts.HubURL)
+		brokerUnpinned := opts.HubURL != "" && !opts.BrokerHubPinned
 		var relayReason string
 		if brokerUnpinned {
-			relayReason = "broker_hub_url_not_pinned: relay-hop classification requires --broker-hub-url pinned to a single hub (got broker_hub_url == hub_url)"
+			relayReason = "broker_hub_url_not_pinned: relay-hop classification requires --broker-hub-url verified pinned to a single hub relay (distinct URL strings / LB aliases without single-relay verification are treated as unpinned)"
 		} else {
 			windowLabel := "full_run"
 			periodicRemote := r.Counts.DeliveriesRemote

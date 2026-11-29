@@ -185,6 +185,7 @@ See [BARS.md](BARS.md) for the complete per-bar audit table (every bar across al
 8. **Send-to-receipt formula:** `receipt - (not_after_unix_ms - 92s) - clock_skew` (v2.22 §1.2/§6.2; Hub stamps `not_after = sent + 92s`). Lane 2a single-host profile pins `--clock-skew=0ms`.
 9. **`ptone/scion#9944`:** No documented invocation depends on the defect. With README pins (`--message-hub-url`/`--broker-hub-url` on hub-a), runs are honest before and after the fix; unpinned runs before the fix produce 504s and failed rows caught by `deliver_errors` and `pg_rows_delivered`.
 10. **In-process vs live testbed verification limits:** In-process verification uses a single test PID for RSS (`--hub-rss-comm=<test-binary>`), `DrainConduitForShutdown(15s, true)` + LB pool removal instead of real SIGINT, and an in-process RR proxy emitting `X-Cdt-Upstream`. Live Caddy must emit `X-Cdt-Upstream`; without it, L6b classification fails closed (`INCOMPLETE`).
+11. **PTY-worker load-end cancellation sibling:** Interactive PTY echo workers (`makeLivePTYWorker`) still treat a read cancelled by load-window end as clean shutdown rather than a lower-bound stall sample; `control_p99_added` and `session_stall` already account for end-of-window stalls via the open-loop control probe.
 
 ## Output & Exit Code
 

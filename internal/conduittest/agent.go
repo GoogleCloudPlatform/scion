@@ -387,3 +387,8 @@ func (a *Agent) SilentDrop() { a.ws.SilentDrop() }
 
 // Restore resumes reads and writes on the agent's WebSocket TCP conn.
 func (a *Agent) Restore() { a.ws.Restore() }
+
+// PauseReconnect temporarily holds new outbound reconnect dials for this agent
+// without disturbing its active session, until the returned release function is
+// called.
+func (a *Agent) PauseReconnect() func() { return a.ws.PauseDials() }
