@@ -551,6 +551,11 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
     document.body.appendChild(form);
     await form.updateComplete;
 
+    let savedCount = 0;
+    form.addEventListener('policy-saved', () => {
+      savedCount += 1;
+    });
+
     // (a) Flip Mode shadow -> enforce
     const modeGroup = form.shadowRoot!.querySelector('[data-input-mode]') as HTMLInputElement;
     modeGroup.value = 'enforce';
@@ -563,12 +568,12 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
     expect(dialog.hasAttribute('open')).toBe(true);
     expect(dialog.textContent).toContain('REJECTED (HTTP 422)');
 
-    const saveBtn = form.shadowRoot!.querySelector('[data-form-save]') as HTMLElement;
     (form.shadowRoot!.querySelector('[data-form-confirm-submit]') as HTMLElement).click();
     await vi.waitFor(() => {
-      expect(patchBodies).toHaveLength(1);
-      expect(saveBtn.hasAttribute('loading')).toBe(false);
+      expect(savedCount).toBe(1);
     });
+    await form.updateComplete;
+    expect(patchBodies).toHaveLength(1);
     expect(patchBodies[0]).toMatchObject({ mode: 'enforce', expected_revision: 4 });
     expect('enabled' in patchBodies[0]).toBe(false);
 
@@ -587,8 +592,9 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
 
     (form.shadowRoot!.querySelector('[data-form-confirm-submit]') as HTMLElement).click();
     await vi.waitFor(() => {
-      expect(patchBodies).toHaveLength(2);
+      expect(savedCount).toBe(2);
     });
+    expect(patchBodies).toHaveLength(2);
     expect(patchBodies[1]).toMatchObject({ enabled: false, expected_revision: 4 });
     expect('mode' in patchBodies[1]).toBe(false);
   });
