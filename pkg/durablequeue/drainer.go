@@ -234,7 +234,7 @@ func NewDrainer(cfg DrainerConfig) (*Drainer, error) {
 		wake:        make(chan struct{}, 1),
 	}
 	if reg, ok := cfg.Queue.(drainerRegistrar); ok {
-		d.unregister = reg.registerWake(cfg.Kind, d.Wake)
+		d.unregister = reg.registerWake(cfg.Kind, cfg.MaxPermanent, d.Wake)
 	}
 	return d, nil
 }
@@ -287,16 +287,15 @@ func (d *Drainer) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if maintain {
-			if trimMore && err == nil {
-				// Per-pass trim cap was reached; keep maintenance due and nudge
-				// Wake so trimming continues on the next pass without holding
-				// one giant transaction or starving claims/shutdown.
-				nextMaintenance = time.Time{}
-				d.Wake()
-			} else {
-				nextMaintenance = now.Add(d.cfg.MaintenanceInterval)
-			}
+		if trimMore && err == nil {
+			// Per-pass trim cap was reached (during scheduled maintenance or an
+			// immediate poison trim); keep maintenance due and nudge Wake so
+			// trimming continues on the next pass without holding one giant
+			// transaction or starving claims/shutdown.
+			nextMaintenance = time.Time{}
+			d.Wake()
+		} else if maintain {
+			nextMaintenance = now.Add(d.cfg.MaintenanceInterval)
 		}
 		select {
 		case <-ctx.Done():
@@ -378,7 +377,7 @@ func (d *Drainer) drainPass(ctx context.Context, maintain bool, shutdownBudget t
 				if call > 0 {
 					claimOwner = d.nextClaimOwner()
 				}
-				claimRes, cerr := d.fairClaimer.ClaimDurableItemsFair(ctx, d.cfg.Kind, claimOwner, afterProject, now, now.Add(d.cfg.LeaseDuration), batch)
+				claimRes, cerr := d.fairClaimer.ClaimDurableItemsFair(ctx, d.cfg.Kind, claimOwner, afterProject, now, now.Add(d.cfg.LeaseDuration), batch, d.cfg.MaxPermanent)
 				if cerr != nil {
 					err = cerr
 					break
@@ -408,11 +407,11 @@ func (d *Drainer) drainPass(ctx context.Context, maintain bool, shutdownBudget t
 			// advancing d.lastProject to nextCursor.
 			if err == nil && len(rows) == 0 && lastExhausted && ctx.Err() == nil {
 				claimOwner = d.nextClaimOwner()
-				rows, err = d.cfg.Store.ClaimDurableItems(ctx, d.cfg.Kind, claimOwner, now, now.Add(d.cfg.LeaseDuration), batch)
+				rows, err = d.cfg.Store.ClaimDurableItems(ctx, d.cfg.Kind, claimOwner, now, now.Add(d.cfg.LeaseDuration), batch, d.cfg.MaxPermanent)
 				usedFallback = true
 			}
 		} else {
-			rows, err = d.cfg.Store.ClaimDurableItems(ctx, d.cfg.Kind, claimOwner, now, now.Add(d.cfg.LeaseDuration), batch)
+			rows, err = d.cfg.Store.ClaimDurableItems(ctx, d.cfg.Kind, claimOwner, now, now.Add(d.cfg.LeaseDuration), batch, d.cfg.MaxPermanent)
 		}
 		if err != nil {
 			return res, trimMore, fmt.Errorf("claim: %w", err)
@@ -558,6 +557,29 @@ func (d *Drainer) handleRow(ctx context.Context, row store.DurableQueueRow, clai
 	if ctx.Err() != nil {
 		d.releaseRows([]store.DurableQueueRow{row}, claimOwner)
 		return rowOutcomeSkipped, false
+	}
+	if d.cfg.MaxPermanent > 0 && row.PermanentFailures >= d.cfg.MaxPermanent {
+		// Defensive guard: a poisoned row must never be invoked even if a
+		// custom store implementation or lowered MaxPermanent allowed it to be
+		// claimed. Push NextAttemptAt past the horizon, release the lease
+		// without counting an attempt, and signal an immediate poison trim.
+		now := d.cfg.Now().UTC()
+		retryAt := row.NextAttemptAt.UTC()
+		horizon := now.Add(max(d.cfg.MaxAge, 24*time.Hour) + time.Hour)
+		if retryAt.Before(horizon) {
+			retryAt = horizon
+		}
+		held, ferr := d.cfg.Store.FailDurableItem(ctx, row.Seq, claimOwner, store.DurableQueueFailure{
+			CountAttempt:  false,
+			Permanent:     false,
+			NextAttemptAt: retryAt,
+			LastError:     row.LastError,
+		})
+		if ferr != nil {
+			d.cfg.Logger.Warn("durable queue poisoned-item lease release failed", "kind", d.cfg.Kind, "seq", row.Seq, "error", ferr)
+			return rowOutcomeSkipped, false
+		}
+		return rowOutcomeSkipped, held
 	}
 	lease := &itemLease{d: d, seq: row.Seq, owner: claimOwner}
 	held, err := lease.Renew(ctx)

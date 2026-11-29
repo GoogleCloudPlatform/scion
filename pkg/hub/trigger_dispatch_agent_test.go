@@ -154,7 +154,7 @@ func (f *triggerDispatchAgentFixture) drainOneTriggerEvent(t *testing.T) {
 	dqStore, ok := f.sched.store.(store.DurableQueueStore)
 	require.True(t, ok, "store must implement DurableQueueStore")
 	now := time.Now().UTC()
-	rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "test-owner", now, now.Add(time.Minute), 10)
+	rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "test-owner", now, now.Add(time.Minute), 10, 0)
 	require.NoError(t, err)
 	require.NotEmpty(t, rows, "expected at least one queued trigger.event item")
 	for _, r := range rows {

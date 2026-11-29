@@ -63,7 +63,7 @@ func TestAdminScheduler_DurableQueuesGatedAndPopulated(t *testing.T) {
 		NextAttemptAt: now.Add(-30 * time.Second),
 	})
 	require.NoError(t, err)
-	claimed, err := dqs.ClaimDurableItems(ctx, trigger.EventQueueKind, "obs-owner", now, now.Add(time.Minute), 1)
+	claimed, err := dqs.ClaimDurableItems(ctx, trigger.EventQueueKind, "obs-owner", now, now.Add(time.Minute), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, claimed, 1)
 

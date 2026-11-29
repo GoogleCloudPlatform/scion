@@ -95,7 +95,7 @@ func TestEnqueueEvent_WithTxCommitRollbackAndDuplicates(t *testing.T) {
 	assert.Equal(t, store.TriggerEventStatusPending, stored.Status)
 	assert.Equal(t, `{"hello":"world"}`, stored.Payload)
 
-	claimed, err := cs.ClaimDurableItems(ctx, trigger.EventQueueKind, "test-owner", t0, t0.Add(time.Minute), 10)
+	claimed, err := cs.ClaimDurableItems(ctx, trigger.EventQueueKind, "test-owner", t0, t0.Add(time.Minute), 10, 0)
 	require.NoError(t, err)
 	require.Len(t, claimed, 1)
 	assert.Equal(t, seq, claimed[0].Seq)

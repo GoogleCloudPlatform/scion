@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,7 +232,7 @@ func TestEchoConsumer_LeaseRenewalAndLostLeaseReclaim(t *testing.T) {
 	require.NoError(t, err)
 
 	// Simulate drainer A claiming the item directly and stalling beyond LeaseDuration (30 s).
-	claimedA, err := cs.ClaimDurableItems(ctx, "test.echo", "drainer-a", nowFn(), nowFn().Add(30*time.Second), 1)
+	claimedA, err := cs.ClaimDurableItems(ctx, "test.echo", "drainer-a", nowFn(), nowFn().Add(30*time.Second), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, claimedA, 1)
 	assert.Equal(t, seq, claimedA[0].Seq)
@@ -688,7 +689,7 @@ func TestEchoConsumer_NudgeUnleasedOnlyAndClaimOrder(t *testing.T) {
 	// with next_attempt_at pushed into the future so only queueItemUnleased(now)
 	// prevents NudgeDurableItems from updating it.
 	seqLeased := enq("test.echo", "leased-item", t0)
-	leasedClaimed, err := cs.ClaimDurableItems(ctx, "test.echo", "other-replica", t0, t0.Add(5*time.Minute), 1)
+	leasedClaimed, err := cs.ClaimDurableItems(ctx, "test.echo", "other-replica", t0, t0.Add(5*time.Minute), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, leasedClaimed, 1)
 	assert.Equal(t, seqLeased, leasedClaimed[0].Seq)
@@ -1077,4 +1078,218 @@ func TestDurableQueueDrainerFair_1000BackoffProjectsClaimedInOnePassAndIdleBound
 	assert.GreaterOrEqual(t, res4.Done, 1)
 	assert.Contains(t, handled, "z-victim:victim-after-flood",
 		"victim behind 1000 backoff projects must be served within 2 passes even under an active flood")
+}
+
+type poisonTrimHookStore struct {
+	store.DurableQueueStore
+	trimCalls   atomic.Int32
+	onTrimCall  func(call int32) error
+	moreOnCall  int32
+	onAfterTrim func(call int32)
+}
+
+func (s *poisonTrimHookStore) TrimDurableQueue(ctx context.Context, kind string, now time.Time, maxAge time.Duration, maxRows, maxPermanent int) (store.DurableQueueTrim, error) {
+	n := s.trimCalls.Add(1)
+	if s.onTrimCall != nil {
+		if err := s.onTrimCall(n); err != nil {
+			return store.DurableQueueTrim{}, err
+		}
+	}
+	res, err := s.DurableQueueStore.TrimDurableQueue(ctx, kind, now, maxAge, maxRows, maxPermanent)
+	if err != nil {
+		return res, err
+	}
+	if s.moreOnCall > 0 && n == s.moreOnCall {
+		res.More = true
+	}
+	if s.onAfterTrim != nil {
+		s.onAfterTrim(n)
+	}
+	return res, nil
+}
+
+// TestDrainerRun_ContinuesTrimMoreOnNonMaintenancePoisonTrim verifies that when
+// an immediate poison trim runs on a non-maintenance pass and reports More=true,
+// Drainer.Run keeps maintenance due and immediately wakes to continue trimming
+// rather than waiting for MaintenanceInterval (ptone/scion#10029).
+func TestDrainerRun_ContinuesTrimMoreOnNonMaintenancePoisonTrim(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cs := newEchoDBStore(t)
+	now := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	q := durablequeue.NewQueue(cs, durablequeue.WithQueueClock(clock))
+
+	initDone := make(chan struct{}, 1)
+	thirdTrimDone := make(chan struct{}, 1)
+	st := &poisonTrimHookStore{
+		DurableQueueStore: cs,
+		moreOnCall:        2, // 1 = initial maintain pass; 2 = non-maintenance poison trim
+		onAfterTrim: func(call int32) {
+			if call == 3 {
+				select {
+				case thirdTrimDone <- struct{}{}:
+				default:
+				}
+			}
+		},
+	}
+
+	d, err := durablequeue.NewDrainer(durablequeue.DrainerConfig{
+		Store:               st,
+		Queue:               q,
+		Kind:                "test.trimmore",
+		MaxPermanent:        1,
+		MaintenanceInterval: time.Hour,
+		PollInterval:        time.Hour,
+		Now:                 clock,
+		Metrics: &passSignalMetrics{onObserve: func() {
+			select {
+			case initDone <- struct{}{}:
+			default:
+			}
+		}},
+		Handler: func(_ context.Context, _ durablequeue.Item, _ durablequeue.Lease) durablequeue.Result {
+			return durablequeue.Result{Permanent: true, Err: errors.New("poison")}
+		},
+	})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		d.Run(ctx)
+	}()
+
+	// Wait for pass 1 (maintain=true, sets nextMaintenance = now + 1h).
+	<-initDone
+	require.Equal(t, int32(1), st.trimCalls.Load())
+
+	// Enqueue an item that hits MaxPermanent=1 on pass 2 (maintain=false) and wake.
+	_, err = q.Enqueue(ctx, nil, durablequeue.Item{
+		Kind:     "test.trimmore",
+		DedupKey: "poison-trimmore-1",
+		Payload:  []byte(`{"k":1}`),
+	})
+	require.NoError(t, err)
+	q.Wake("test.trimmore")
+
+	select {
+	case <-thirdTrimDone:
+		assert.GreaterOrEqual(t, st.trimCalls.Load(), int32(3))
+	case <-time.After(1 * time.Second):
+		t.Fatalf("expected Drainer.Run to continue trimming immediately after non-maintenance poison trim returned More=true; trimCalls=%d", st.trimCalls.Load())
+	}
+
+	cancel()
+	wg.Wait()
+}
+
+// TestDrainer_PoisonedItemNotNudgedOrRetried verifies that once an item reaches
+// MaxPermanent, StoreQueue.Nudge does not reset its next_attempt_at and a second
+// drainer replica does not re-claim or re-invoke Handler on it (ptone/scion#10028),
+// while non-poisoned items in the same kind are still nudged and claimed normally.
+func TestDrainer_PoisonedItemNotNudgedOrRetried(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cs := newEchoDBStore(t)
+	now := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	q := durablequeue.NewQueue(cs, durablequeue.WithQueueClock(clock))
+
+	r2InitDone := make(chan struct{}, 1)
+	r2Handled := make(chan durablequeue.Item, 4)
+	d2, err := durablequeue.NewDrainer(durablequeue.DrainerConfig{
+		Store:               cs,
+		Queue:               q,
+		Kind:                "test.poison_nudge",
+		Owner:               "replica-2",
+		MaxPermanent:        1,
+		MaintenanceInterval: time.Hour,
+		PollInterval:        time.Hour,
+		Now:                 clock,
+		Metrics: &passSignalMetrics{onObserve: func() {
+			select {
+			case r2InitDone <- struct{}{}:
+			default:
+			}
+		}},
+		Handler: func(_ context.Context, item durablequeue.Item, _ durablequeue.Lease) durablequeue.Result {
+			r2Handled <- item
+			return durablequeue.Result{Done: true}
+		},
+	})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		d2.Run(ctx)
+	}()
+	<-r2InitDone
+
+	// Enqueue one due item that will be poisoned, and one future non-poisoned item.
+	_, err = q.Enqueue(ctx, nil, durablequeue.Item{
+		Kind:     "test.poison_nudge",
+		DedupKey: "poison-key",
+		Payload:  []byte(`{"poison":true}`),
+	})
+	require.NoError(t, err)
+	_, err = q.Enqueue(ctx, nil, durablequeue.Item{
+		Kind:      "test.poison_nudge",
+		DedupKey:  "healthy-key",
+		Payload:   []byte(`{"poison":false}`),
+		NotBefore: now.Add(time.Hour),
+	})
+	require.NoError(t, err)
+
+	var nudgedCount int
+	var nudgeErr error
+	r1Store := &poisonTrimHookStore{
+		DurableQueueStore: cs,
+		onTrimCall: func(call int32) error {
+			if call == 2 {
+				// Before Replica 1's poison trim runs, nudge both keys.
+				// Only healthy-key should be nudged; poison-key must not be nudged or retried.
+				nudgedCount, nudgeErr = q.Nudge(ctx, "test.poison_nudge", []string{"poison-key", "healthy-key"})
+				time.Sleep(50 * time.Millisecond)
+			}
+			return nil
+		},
+	}
+	d1, err := durablequeue.NewDrainer(durablequeue.DrainerConfig{
+		Store:        r1Store,
+		Kind:         "test.poison_nudge",
+		Owner:        "replica-1",
+		MaxPermanent: 1,
+		Now:          clock,
+		Handler: func(_ context.Context, _ durablequeue.Item, _ durablequeue.Lease) durablequeue.Result {
+			return durablequeue.Result{Permanent: true, Err: errors.New("poison")}
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = d1.DrainOnce(ctx)
+	require.NoError(t, err)
+	require.NoError(t, nudgeErr)
+	assert.Equal(t, 1, nudgedCount, "only the non-poisoned item should be nudged")
+
+	// Replica 2 must handle healthy-key and must never handle poison-key.
+	select {
+	case item := <-r2Handled:
+		assert.Equal(t, "healthy-key", item.DedupKey, "replica 2 must not re-handle poisoned item")
+	case <-time.After(time.Second):
+		t.Fatal("expected replica 2 to handle nudged non-poisoned item")
+	}
+
+	select {
+	case extra := <-r2Handled:
+		t.Fatalf("unexpected extra handler call on item %q (Attempts=%d)", extra.DedupKey, extra.Attempts)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	cancel()
+	wg.Wait()
 }
