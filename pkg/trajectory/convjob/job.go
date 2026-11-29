@@ -16,6 +16,7 @@ package convjob
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -139,10 +140,16 @@ type Options struct {
 	Timeout          time.Duration
 	MaxRowsPerChunk  int
 	ConverterVersion string
+	// ListPageSize optionally overrides the per-call page size used when
+	// streaming storage discovery (default DefaultDiscoveryPageSize = 999).
+	ListPageSize int
 
 	// onStdoutLineHook is an unexported test hook invoked inside ProcessLine
 	// to exercise real-executor goroutine panic recovery.
 	onStdoutLineHook func([]byte) error
+	// onDiscoveryAccumulatorPeak is an unexported test hook invoked with the
+	// current retained object-name count during streaming discovery.
+	onDiscoveryAccumulatorPeak func(int)
 }
 
 // RunOutcome describes the result of evaluating or converting one run.
@@ -171,20 +178,48 @@ type RunOutcome struct {
 	Error                 string `json:"error,omitempty"`
 }
 
-// Summary is the structured output of a converter job invocation.
-type Summary struct {
-	HubID           string       `json:"hub_id"`
-	DryRun          bool         `json:"dry_run"`
-	DiscoveredRuns  int          `json:"discovered_runs"`
-	ConvertedRuns   int          `json:"converted_runs"`
-	ParseFailedRuns int          `json:"parse_failed_runs"`
-	SkippedRuns     int          `json:"skipped_runs"`
-	Runs            []RunOutcome `json:"runs"`
+// ProjectError records a transient storage listing error for a single project
+// so remaining projects continue processing while the job exits non-zero (1)
+// at the end (contract-v3 §G).
+type ProjectError struct {
+	ProjectID string `json:"project_id"`
+	Error     string `json:"error"`
 }
 
-// ExitCode returns 0 when all selected runs converted or skipped cleanly, or 2
-// when at least one run ended in parse_failed.
+// Summary is the structured output of a converter job invocation.
+//
+// Per contract-v3 §G, routine skips (skipped_already_converted,
+// skipped_previously_failed, skipped_no_converter, skipped_filtered) are
+// aggregated in SkipCounts rather than appended to Runs so parent memory does
+// not grow with hub history. Runs retains entries for converted, parse_failed,
+// skipped_unsettled, skipped_max_runs, and dry_run outcomes.
+type Summary struct {
+	HubID           string         `json:"hub_id"`
+	DryRun          bool           `json:"dry_run"`
+	DiscoveredRuns  int            `json:"discovered_runs"`
+	ConvertedRuns   int            `json:"converted_runs"`
+	ParseFailedRuns int            `json:"parse_failed_runs"`
+	SkippedRuns     int            `json:"skipped_runs"`
+	SkipCounts      map[string]int `json:"skip_counts,omitempty"`
+	ProjectErrors   []ProjectError `json:"project_errors,omitempty"`
+	Runs            []RunOutcome   `json:"runs"`
+}
+
+func (s *Summary) recordRoutineSkip(status string) {
+	s.SkippedRuns++
+	if s.SkipCounts == nil {
+		s.SkipCounts = make(map[string]int)
+	}
+	s.SkipCounts[status]++
+}
+
+// ExitCode returns 1 when any project hit a transient listing error, 2 when at
+// least one run ended in parse_failed, or 0 when all selected runs converted
+// or skipped cleanly.
 func (s *Summary) ExitCode() int {
+	if s != nil && len(s.ProjectErrors) > 0 {
+		return ExitCodeFatal
+	}
 	if s != nil && s.ParseFailedRuns > 0 {
 		return ExitCodeParseFailed
 	}
@@ -296,6 +331,24 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	if opts.Limits.CPUSeconds < 0 {
 		return nil, fmt.Errorf("--cpu-seconds must be non-negative (got %d)", opts.Limits.CPUSeconds)
 	}
+	if opts.Limits.MaxAddressSpaceMiB < 0 {
+		return nil, fmt.Errorf("--max-address-space-mib must be non-negative (got %d)", opts.Limits.MaxAddressSpaceMiB)
+	}
+	if opts.SingleRunLimits.MaxAddressSpaceMiB < 0 {
+		return nil, fmt.Errorf("--single-run-max-address-space-mib must be non-negative (got %d)", opts.SingleRunLimits.MaxAddressSpaceMiB)
+	}
+	effectiveConvAS := opts.Limits.MaxAddressSpaceMiB
+	if effectiveConvAS == 0 {
+		effectiveConvAS = DefaultConverterMaxAddressSpaceMiB
+	}
+	effectiveSingleRunAS := opts.SingleRunLimits.MaxAddressSpaceMiB
+	if effectiveSingleRunAS == 0 {
+		effectiveSingleRunAS = DefaultSingleRunMaxAddressSpaceMiB
+	}
+	if effectiveConvAS > effectiveSingleRunAS {
+		return nil, fmt.Errorf("--max-address-space-mib (%d) must not exceed --single-run-max-address-space-mib (%d)",
+			effectiveConvAS, effectiveSingleRunAS)
+	}
 	if opts.MaxStdoutBytes < 0 {
 		return nil, fmt.Errorf("--max-stdout-bytes must be non-negative (got %d)", opts.MaxStdoutBytes)
 	}
@@ -358,110 +411,142 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 		return nil, err
 	}
 
-	// Discover runs and ATIF markers from listings alone — zero manifest
-	// downloads and zero per-run Exists/HEAD calls (contract-v3 §E, §F).
-	candidates, err := DiscoverRunCandidates(ctx, store, hubID, opts.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	markerIdx, err := DiscoverATIFMarkers(ctx, store, hubID, opts.ProjectID)
-	if err != nil {
-		return nil, err
+	summary := &Summary{
+		HubID:  hubID,
+		DryRun: opts.DryRun,
+		Runs:   make([]RunOutcome, 0),
 	}
 
-	summary := &Summary{
-		HubID:          hubID,
-		DryRun:         opts.DryRun,
-		DiscoveredRuns: len(candidates),
-		Runs:           make([]RunOutcome, 0, len(candidates)),
+	pageSize := opts.ListPageSize
+	if pageSize <= 0 {
+		pageSize = DefaultDiscoveryPageSize
 	}
 
 	processed := 0
-	for _, cand := range candidates {
+	processProject := func(projectID string) error {
 		if err := ctx.Err(); err != nil {
-			return summary, err
+			return err
 		}
-		// 1. Listing-only scope filters (zero manifest downloads).
-		if opts.ProjectID != "" && cand.Key.ProjectID != opts.ProjectID {
-			continue
-		}
-		if opts.RunID != "" && cand.Key.RunID != opts.RunID {
-			continue
-		}
-		if opts.Harness != "" && cand.Harness != opts.Harness {
-			continue
+		// One paginated listing of this project's ATIF prefix for markers —
+		// zero per-run HEAD/Exists calls, and marker memory is dropped when
+		// moving to the next project (contract-v3 §F).
+		markerIdx, err := discoverATIFMarkersPaged(ctx, store, hubID, projectID, pageSize)
+		if err != nil {
+			if IsStorageAuthError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				return err
+			}
+			// Transient listing error in one project: record it (never marked)
+			// and continue remaining projects; exit 1 at end (contract-v3 §G).
+			summary.ProjectErrors = append(summary.ProjectErrors, ProjectError{
+				ProjectID: projectID,
+				Error:     err.Error(),
+			})
+			return nil
 		}
 
-		// 2. Resolve parser version from registry + optional --parser-version.
-		// When --parser-version is set without --harness, skip harnesses that
-		// do not implement it rather than aborting the batch (contract-v3 §E).
-		pv, supported := resolveParserVersion(cand.Harness, opts.ParserVersion, opts.SupportedParserVersions)
-		mk := MarkerKey{
-			ProjectID:     cand.Key.ProjectID,
-			AgentID:       cand.Key.AgentID,
-			RunID:         cand.Key.RunID,
-			ParserVersion: pv,
-			InventorySeq:  cand.InventorySeq,
-		}
-		completedPath, hasCompletionMarker := markerIdx.Completed[mk]
-		failedPath, hasFailedMarker := markerIdx.Failed[mk]
-		existingAttempts := markerIdx.Attempts[mk]
+		streamErr := streamRunCandidatesForPrefix(ctx, store, hubID, l1.RawPrefix(hubID, projectID), pageSize, opts.onDiscoveryAccumulatorPeak, func(cand RunCandidate) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			summary.DiscoveredRuns++
 
-		if cand.ListingErr != nil {
-			if pv != "" && supported && !opts.Reconvert && hasFailedMarker {
-				summary.SkippedRuns++
-				summary.Runs = append(summary.Runs, RunOutcome{
+			// 1. Listing-only scope filters (zero manifest downloads).
+			if opts.ProjectID != "" && cand.Key.ProjectID != opts.ProjectID {
+				return nil
+			}
+			if opts.RunID != "" && cand.Key.RunID != opts.RunID {
+				return nil
+			}
+			if opts.Harness != "" && cand.Harness != opts.Harness {
+				return nil
+			}
+
+			// 2. Resolve parser version from registry + optional --parser-version.
+			// When --parser-version is set without --harness, skip harnesses that
+			// do not implement it rather than aborting the batch (contract-v3 §E).
+			pv, supported := resolveParserVersion(cand.Harness, opts.ParserVersion, opts.SupportedParserVersions)
+			mk := MarkerKey{
+				ProjectID:     cand.Key.ProjectID,
+				AgentID:       cand.Key.AgentID,
+				RunID:         cand.Key.RunID,
+				ParserVersion: pv,
+				InventorySeq:  cand.InventorySeq,
+			}
+			_, hasCompletionMarker := markerIdx.Completed[mk]
+			_, hasFailedMarker := markerIdx.Failed[mk]
+			existingAttempts := markerIdx.Attempts[mk]
+
+			if cand.ListingErr != nil {
+				if pv != "" && supported && !opts.Reconvert && hasFailedMarker {
+					summary.recordRoutineSkip(RunStatusSkippedPreviouslyFail)
+					return nil
+				}
+				out := RunOutcome{
 					ProjectID:     cand.Key.ProjectID,
 					AgentID:       cand.Key.AgentID,
 					RunID:         cand.Key.RunID,
 					Harness:       cand.Harness,
 					ParserVersion: pv,
 					InventorySeq:  cand.InventorySeq,
-					Status:        RunStatusSkippedPreviouslyFail,
-					MarkerPath:    failedPath,
-				})
-				continue
+					Status:        RunStatusParseFailed,
+					Error:         cand.ListingErr.Error(),
+				}
+				if !opts.DryRun && pv != "" && supported {
+					if mErr := persistRunFailureMarker(ctx, store, hubID, cand.Key, pv, cand.InventorySeq, existingAttempts, hasCompletionMarker, FailureKindPermanent, FailureClassListingError, &out); mErr != nil {
+						return mErr
+					}
+				}
+				summary.ParseFailedRuns++
+				summary.Runs = append(summary.Runs, out)
+				return nil
 			}
-			out := RunOutcome{
-				ProjectID:     cand.Key.ProjectID,
-				AgentID:       cand.Key.AgentID,
-				RunID:         cand.Key.RunID,
-				Harness:       cand.Harness,
-				ParserVersion: pv,
-				InventorySeq:  cand.InventorySeq,
-				Status:        RunStatusParseFailed,
-				Error:         cand.ListingErr.Error(),
+			if pv == "" || !supported {
+				status := RunStatusSkippedNoConverter
+				if opts.ParserVersion != "" {
+					status = RunStatusSkippedFiltered
+				}
+				summary.recordRoutineSkip(status)
+				return nil
 			}
-			if !opts.DryRun && pv != "" && supported {
-				if mErr := persistRunFailureMarker(ctx, store, hubID, cand.Key, pv, cand.InventorySeq, existingAttempts, hasCompletionMarker, FailureKindPermanent, FailureClassListingError, &out); mErr != nil {
-					return summary, mErr
+
+			// 3. Listing-only completion-marker and failed-marker checks (zero
+			// per-run HEAD/Exists calls and zero manifest downloads, contract-v3 §F).
+			// Routine skips are aggregated in SkipCounts only (contract-v3 §G).
+			if !opts.Reconvert {
+				if hasCompletionMarker {
+					summary.recordRoutineSkip(RunStatusSkippedAlreadyDone)
+					return nil
+				}
+				if hasFailedMarker {
+					summary.recordRoutineSkip(RunStatusSkippedPreviouslyFail)
+					return nil
 				}
 			}
-			summary.ParseFailedRuns++
-			summary.Runs = append(summary.Runs, out)
-			continue
-		}
-		if pv == "" || !supported {
-			status := RunStatusSkippedNoConverter
-			if opts.ParserVersion != "" {
-				status = RunStatusSkippedFiltered
-			}
-			summary.SkippedRuns++
-			summary.Runs = append(summary.Runs, RunOutcome{
-				ProjectID:    cand.Key.ProjectID,
-				AgentID:      cand.Key.AgentID,
-				RunID:        cand.Key.RunID,
-				Harness:      cand.Harness,
-				InventorySeq: cand.InventorySeq,
-				Status:       status,
-			})
-			continue
-		}
 
-		// 3. Listing-only completion-marker and failed-marker checks (zero
-		// per-run HEAD/Exists calls and zero manifest downloads, contract-v3 §F).
-		if !opts.Reconvert {
-			if hasCompletionMarker {
+			// 3b. Listing-only pre-filters (contract-v3 §E). Note: --until is NOT
+			// pre-filtered on object Created time because bucket copies/migrations
+			// set Created > committed_at; --since and --settle are safe because
+			// Created >= committed_at. Checked before --max-runs so unsettled runs
+			// are reported as skipped_unsettled rather than skipped_max_runs.
+			if listedAt := cand.NewestManifestListedAt; !listedAt.IsZero() && !listedAt.After(now.Add(manifestListClockSkew)) {
+				if opts.Since != nil && listedAt.Add(manifestListClockSkew).Before(*opts.Since) {
+					return nil
+				}
+				if settle > 0 && !listedAt.After(now) && now.Sub(listedAt) < settle {
+					summary.SkippedRuns++
+					summary.Runs = append(summary.Runs, RunOutcome{
+						ProjectID:     cand.Key.ProjectID,
+						AgentID:       cand.Key.AgentID,
+						RunID:         cand.Key.RunID,
+						Harness:       cand.Harness,
+						ParserVersion: pv,
+						InventorySeq:  cand.InventorySeq,
+						Status:        RunStatusSkippedUnsettled,
+					})
+					return nil
+				}
+			}
+			if opts.MaxRuns > 0 && processed >= opts.MaxRuns {
 				summary.SkippedRuns++
 				summary.Runs = append(summary.Runs, RunOutcome{
 					ProjectID:     cand.Key.ProjectID,
@@ -470,128 +555,103 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 					Harness:       cand.Harness,
 					ParserVersion: pv,
 					InventorySeq:  cand.InventorySeq,
-					Status:        RunStatusSkippedAlreadyDone,
-					MarkerPath:    completedPath,
+					Status:        RunStatusSkippedMaxRunsReached,
 				})
-				continue
+				return nil
 			}
-			if hasFailedMarker {
+
+			// 4. Execute run conversion (in a sandboxed --single-run child process
+			// under process-per-run isolation, or in-process for mock-storage tests).
+			var singleRes SingleRunResult
+			if useSubprocess && !opts.DryRun {
+				childExec, err := ensureChildExecutor()
+				if err != nil {
+					return err
+				}
+				singleRes, err = executeSingleRunChild(ctx, childExec, opts, cfg, cand, pv, settle, now)
+				if err != nil {
+					return err
+				}
+			} else {
+				singleRes = executeSingleRunInProcess(ctx, store, cfg, ensureExecutor, cand, pv, opts.Since, opts.Until, settle, now, opts.DryRun)
+			}
+
+			if singleRes.FilteredOut {
+				return nil
+			}
+			if singleRes.FailureKind == FailureKindFatalCancel {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return context.Canceled
+			}
+			if singleRes.FailureKind == FailureKindFatalAuth {
+				return fmt.Errorf("%w: %s", storage.ErrAccessDenied, singleRes.FatalError)
+			}
+
+			outcome := singleRes.Outcome
+			if outcome.Status == RunStatusSkippedUnsettled {
 				summary.SkippedRuns++
-				summary.Runs = append(summary.Runs, RunOutcome{
-					ProjectID:     cand.Key.ProjectID,
-					AgentID:       cand.Key.AgentID,
-					RunID:         cand.Key.RunID,
-					Harness:       cand.Harness,
-					ParserVersion: pv,
-					InventorySeq:  cand.InventorySeq,
-					Status:        RunStatusSkippedPreviouslyFail,
-					MarkerPath:    failedPath,
-				})
-				continue
+				summary.Runs = append(summary.Runs, outcome)
+				return nil
 			}
-		}
 
-		// 3b. Listing-only pre-filters (contract-v3 §E). Note: --until is NOT
-		// pre-filtered on object Created time because bucket copies/migrations
-		// set Created > committed_at; --since and --settle are safe because
-		// Created >= committed_at. Checked before --max-runs so unsettled runs
-		// are reported as skipped_unsettled rather than skipped_max_runs.
-		if listedAt := cand.NewestManifestListedAt; !listedAt.IsZero() && !listedAt.After(now.Add(manifestListClockSkew)) {
-			if opts.Since != nil && listedAt.Add(manifestListClockSkew).Before(*opts.Since) {
-				continue
+			processed++
+			if opts.DryRun {
+				outcome.MarkerPath = l1.CompletionMarkerObjectPath(
+					hubID, cand.Key.ProjectID, cand.Key.AgentID, cand.Key.RunID, pv, cand.InventorySeq,
+				)
+				summary.Runs = append(summary.Runs, outcome)
+				return nil
 			}
-			if settle > 0 && !listedAt.After(now) && now.Sub(listedAt) < settle {
+
+			if outcome.Status == RunStatusParseFailed && singleRes.FailureKind != "" && singleRes.FailureKind != FailureKindTransient {
+				if mErr := persistRunFailureMarker(
+					ctx, store, hubID, cand.Key, pv, cand.InventorySeq,
+					existingAttempts, hasCompletionMarker,
+					singleRes.FailureKind, singleRes.FailureClass, &outcome,
+				); mErr != nil {
+					return mErr
+				}
+			}
+
+			switch outcome.Status {
+			case RunStatusConverted:
+				summary.ConvertedRuns++
+			case RunStatusParseFailed:
+				summary.ParseFailedRuns++
+			default:
 				summary.SkippedRuns++
-				summary.Runs = append(summary.Runs, RunOutcome{
-					ProjectID:     cand.Key.ProjectID,
-					AgentID:       cand.Key.AgentID,
-					RunID:         cand.Key.RunID,
-					Harness:       cand.Harness,
-					ParserVersion: pv,
-					InventorySeq:  cand.InventorySeq,
-					Status:        RunStatusSkippedUnsettled,
-				})
-				continue
 			}
-		}
-		if opts.MaxRuns > 0 && processed >= opts.MaxRuns {
-			summary.SkippedRuns++
-			summary.Runs = append(summary.Runs, RunOutcome{
-				ProjectID:     cand.Key.ProjectID,
-				AgentID:       cand.Key.AgentID,
-				RunID:         cand.Key.RunID,
-				Harness:       cand.Harness,
-				ParserVersion: pv,
-				InventorySeq:  cand.InventorySeq,
-				Status:        RunStatusSkippedMaxRunsReached,
-			})
-			continue
-		}
-
-		// 4. Execute run conversion (in a sandboxed --single-run child process
-		// under process-per-run isolation, or in-process for mock-storage tests).
-		var singleRes SingleRunResult
-		if useSubprocess && !opts.DryRun {
-			childExec, err := ensureChildExecutor()
-			if err != nil {
-				return summary, err
-			}
-			singleRes, err = executeSingleRunChild(ctx, childExec, opts, cfg, cand, pv, settle, now)
-			if err != nil {
-				return summary, err
-			}
-		} else {
-			singleRes = executeSingleRunInProcess(ctx, store, cfg, ensureExecutor, cand, pv, opts.Since, opts.Until, settle, now, opts.DryRun)
-		}
-
-		if singleRes.FilteredOut {
-			continue
-		}
-		if singleRes.FailureKind == FailureKindFatalCancel {
-			if ctx.Err() != nil {
-				return summary, ctx.Err()
-			}
-			return summary, context.Canceled
-		}
-		if singleRes.FailureKind == FailureKindFatalAuth {
-			return summary, fmt.Errorf("%w: %s", storage.ErrAccessDenied, singleRes.FatalError)
-		}
-
-		outcome := singleRes.Outcome
-		if outcome.Status == RunStatusSkippedUnsettled {
-			summary.SkippedRuns++
 			summary.Runs = append(summary.Runs, outcome)
-			continue
-		}
-
-		processed++
-		if opts.DryRun {
-			outcome.MarkerPath = l1.CompletionMarkerObjectPath(
-				hubID, cand.Key.ProjectID, cand.Key.AgentID, cand.Key.RunID, pv, cand.InventorySeq,
-			)
-			summary.Runs = append(summary.Runs, outcome)
-			continue
-		}
-
-		if outcome.Status == RunStatusParseFailed && singleRes.FailureKind != "" && singleRes.FailureKind != FailureKindTransient {
-			if mErr := persistRunFailureMarker(
-				ctx, store, hubID, cand.Key, pv, cand.InventorySeq,
-				existingAttempts, hasCompletionMarker,
-				singleRes.FailureKind, singleRes.FailureClass, &outcome,
-			); mErr != nil {
-				return summary, mErr
+			return nil
+		})
+		if streamErr != nil {
+			var listErr *listStorageError
+			if errors.As(streamErr, &listErr) &&
+				!IsStorageAuthError(listErr.err) &&
+				!errors.Is(listErr.err, context.Canceled) &&
+				!errors.Is(listErr.err, context.DeadlineExceeded) &&
+				ctx.Err() == nil {
+				summary.ProjectErrors = append(summary.ProjectErrors, ProjectError{
+					ProjectID: projectID,
+					Error:     listErr.Error(),
+				})
+				return nil
 			}
+			return streamErr
 		}
+		return nil
+	}
 
-		switch outcome.Status {
-		case RunStatusConverted:
-			summary.ConvertedRuns++
-		case RunStatusParseFailed:
-			summary.ParseFailedRuns++
-		default:
-			summary.SkippedRuns++
+	if opts.ProjectID != "" {
+		if err := processProject(opts.ProjectID); err != nil {
+			return summary, err
 		}
-		summary.Runs = append(summary.Runs, outcome)
+	} else {
+		if err := WalkRawProjects(ctx, store, hubID, pageSize, processProject); err != nil {
+			return summary, err
+		}
 	}
 
 	return summary, nil

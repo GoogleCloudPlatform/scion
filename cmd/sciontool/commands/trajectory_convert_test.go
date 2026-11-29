@@ -79,6 +79,54 @@ func TestTrajectoryConvertCmd_FlagsAndJSONSummary(t *testing.T) {
 		}
 	})
 
+	t.Run("max-address-space-mib above single-run-max-address-space-mib fails with exit 1", func(t *testing.T) {
+		cmd := newTrajectoryConvertCmd()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{
+			"--storage", "file:///tmp/hub-1",
+			"--max-address-space-mib", "8192",
+		})
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "--max-address-space-mib") || !strings.Contains(err.Error(), "--single-run-max-address-space-mib") {
+			t.Fatalf("err = %v, want explicit --max-address-space-mib > --single-run-max-address-space-mib error", err)
+		}
+		var ee *ExitError
+		if errors.As(err, &ee) {
+			t.Fatalf("expected fatal usage error (exit 1), got ExitError{Code: %d}", ee.Code)
+		}
+	})
+
+	t.Run("lowered single-run-max-address-space-mib below default converter limit fails", func(t *testing.T) {
+		cmd := newTrajectoryConvertCmd()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{
+			"--storage", "file:///tmp/hub-1",
+			"--single-run-max-address-space-mib", "2048",
+		})
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "--max-address-space-mib") {
+			t.Fatalf("err = %v, want explicit error when single-run AS is below default converter AS", err)
+		}
+	})
+
+	t.Run("matching raised address-space limits succeed in dry-run", func(t *testing.T) {
+		root := t.TempDir()
+		cmd := newTrajectoryConvertCmd()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{
+			"--storage", "file://" + filepath.Join(root, "hub-as"),
+			"--dry-run",
+			"--max-address-space-mib", "8192",
+			"--single-run-max-address-space-mib", "8192",
+		})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+	})
+
 	t.Run("text summary quotes IDs", func(t *testing.T) {
 		var buf bytes.Buffer
 		sum := &convjob.Summary{

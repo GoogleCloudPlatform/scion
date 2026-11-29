@@ -143,6 +143,113 @@ func TestLocalStorage_ListPrefixAndCreateIfAbsent(t *testing.T) {
 	}
 }
 
+// TestLocalStorage_ListLexicalFullPathOrderPagination verifies that
+// LocalStorage.List returns objects and delimiter prefixes in strict UTF-8
+// lexicographic full-path order (matching GCS) before applying StartOffset and
+// MaxResults, including sibling-prefix layouts where filepath.Walk order
+// diverges from lexical order (e.g. "-workspace" vs "-workspace-sub",
+// "<sess>/subagents/..." vs "<sess>.jsonl", and "p" vs "p-2" vs "p.3").
+func TestLocalStorage_ListLexicalFullPathOrderPagination(t *testing.T) {
+	loc, err := NewLocal(Config{
+		Provider:  ProviderLocal,
+		Bucket:    "test-bucket",
+		LocalPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+
+	ctx := context.Background()
+	zero := int64(0)
+	paths := []string{
+		"hub/trajectories/v1/raw/project=p/agent=dev/run=r/claude/-workspace/s1.jsonl/g0-0000000000000000.seg.gz",
+		"hub/trajectories/v1/raw/project=p/agent=dev/run=r/claude/-workspace/s1/subagents/a.jsonl/g0-0000000000000000.seg.gz",
+		"hub/trajectories/v1/raw/project=p/agent=dev/run=r/claude/-workspace-sub/s2.jsonl/g0-0000000000000000.seg.gz",
+		"hub/trajectories/v1/raw/project=p/agent=dev-2/run=r-2/claude/-workspace/s1.jsonl/g0-0000000000000000.seg.gz",
+		"hub/trajectories/v1/raw/project=p/agent=dev.x/run=r.3/claude/-workspace/s1.jsonl/g0-0000000000000000.seg.gz",
+		"hub/trajectories/v1/raw/project=p-2/agent=dev/run=r/claude/-workspace/s1.jsonl/g0-0000000000000000.seg.gz",
+		"hub/trajectories/v1/raw/project=p.3/agent=dev/run=r/claude/-workspace/s1.jsonl/g0-0000000000000000.seg.gz",
+	}
+	for _, p := range paths {
+		if _, err := loc.Upload(ctx, p, strings.NewReader("x"), UploadOptions{IfGenerationMatch: &zero}); err != nil {
+			t.Fatalf("Upload(%q): %v", p, err)
+		}
+	}
+
+	wantFlat := append([]string(nil), paths...)
+	sort.Strings(wantFlat)
+
+	for pageSize := 1; pageSize <= len(wantFlat)+1; pageSize++ {
+		var got []string
+		startOffset := ""
+		for {
+			res, err := loc.List(ctx, ListOptions{
+				Prefix:      "hub/trajectories/v1/raw/",
+				MaxResults:  pageSize,
+				StartOffset: startOffset,
+			})
+			if err != nil {
+				t.Fatalf("flat List(pageSize=%d, startOffset=%q): %v", pageSize, startOffset, err)
+			}
+			for _, obj := range res.Objects {
+				got = append(got, obj.Name)
+			}
+			if res.NextOffset == "" {
+				break
+			}
+			if res.NextOffset == startOffset {
+				t.Fatalf("flat List(pageSize=%d) stalled at StartOffset=%q", pageSize, startOffset)
+			}
+			startOffset = res.NextOffset
+		}
+		if len(got) != len(wantFlat) {
+			t.Fatalf("flat pageSize=%d: got %d objects, want %d\ngot:  %v\nwant: %v", pageSize, len(got), len(wantFlat), got, wantFlat)
+		}
+		for i := range wantFlat {
+			if got[i] != wantFlat[i] {
+				t.Fatalf("flat pageSize=%d idx=%d: got %q, want %q", pageSize, i, got[i], wantFlat[i])
+			}
+		}
+	}
+
+	wantPrefixes := []string{
+		"hub/trajectories/v1/raw/project=p-2/",
+		"hub/trajectories/v1/raw/project=p.3/",
+		"hub/trajectories/v1/raw/project=p/",
+	}
+	for pageSize := 1; pageSize <= len(wantPrefixes)+1; pageSize++ {
+		var got []string
+		startOffset := ""
+		for {
+			res, err := loc.List(ctx, ListOptions{
+				Prefix:      "hub/trajectories/v1/raw/",
+				Delimiter:   "/",
+				MaxResults:  pageSize,
+				StartOffset: startOffset,
+			})
+			if err != nil {
+				t.Fatalf("delim List(pageSize=%d, startOffset=%q): %v", pageSize, startOffset, err)
+			}
+			got = append(got, res.Prefixes...)
+			if res.NextOffset == "" {
+				break
+			}
+			if res.NextOffset == startOffset {
+				t.Fatalf("delim List(pageSize=%d) stalled at StartOffset=%q", pageSize, startOffset)
+			}
+			startOffset = res.NextOffset
+		}
+		if len(got) != len(wantPrefixes) {
+			t.Fatalf("delim pageSize=%d: got %v, want %v", pageSize, got, wantPrefixes)
+		}
+		for i := range wantPrefixes {
+			if got[i] != wantPrefixes[i] {
+				t.Fatalf("delim pageSize=%d idx=%d: got %q, want %q", pageSize, i, got[i], wantPrefixes[i])
+			}
+		}
+	}
+}
+
 func TestGCSStorage_ListPrefixAndCreateIfAbsentReadExisting(t *testing.T) {
 	var (
 		mu      sync.Mutex

@@ -35,7 +35,29 @@ const (
 	// maxManifestBytes bounds how much of a single .manifest.json sidecar we
 	// read into memory (1 MiB is far larger than any valid manifest).
 	maxManifestBytes = 1 << 20
+
+	// DefaultDiscoveryPageSize bounds how many objects or prefixes each
+	// storage.List call fetches per page during streaming discovery. Set to 999
+	// so GCSStorage.List's MaxResults+1 peek (1000 items) fits inside a single
+	// 1000-item GCS API page instead of triggering a second RPC per page.
+	DefaultDiscoveryPageSize = 999
 )
+
+// listStorageError distinguishes a storage.List failure from an error returned
+// by a caller's per-candidate callback so Run can record transient per-project
+// listing failures without aborting remaining projects (contract-v3 §G).
+type listStorageError struct {
+	prefix string
+	err    error
+}
+
+func (e *listStorageError) Error() string {
+	return fmt.Sprintf("list prefix %s: %v", e.prefix, e.err)
+}
+
+func (e *listStorageError) Unwrap() error {
+	return e.err
+}
 
 // RunKey uniquely identifies a discovered run in storage.
 type RunKey struct {
@@ -117,39 +139,39 @@ type RunSnapshot struct {
 	DiscoveryFailureClass string
 }
 
-// DiscoverRunCandidates lists {hub_id}/trajectories/v1/raw/ (optionally
-// narrowed by projectID), keeps only segments whose .manifest.json exists, and
-// groups them by path-derived (project_id, agent_id, run_id) without
-// downloading any manifests (contract-v3 §E).
-func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, projectID string) ([]RunCandidate, error) {
-	prefix := l1.RawPrefix(hubID, projectID)
-
-	segSet := make(map[string]struct{})
-	manifestPaths := make([]string, 0)
-	manifestTimes := make(map[string]time.Time)
-
+// WalkRawProjects paginates project prefixes under {hub_id}/trajectories/v1/raw/
+// using a "/" delimiter so parent memory is bounded by a single page of project
+// prefixes rather than the hub's entire object history.
+func WalkRawProjects(ctx context.Context, store storage.Storage, hubID string, pageSize int, fn func(projectID string) error) error {
+	if pageSize <= 0 {
+		pageSize = DefaultDiscoveryPageSize
+	}
+	rawRoot := l1.RawPrefix(hubID, "")
 	startOffset := ""
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		res, err := store.List(ctx, storage.ListOptions{
-			Prefix:      prefix,
+			Prefix:      rawRoot,
+			Delimiter:   "/",
+			MaxResults:  pageSize,
 			StartOffset: startOffset,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("list raw prefix %s: %w", prefix, err)
+			return fmt.Errorf("list raw projects under %s: %w", rawRoot, err)
 		}
-		for _, obj := range res.Objects {
-			switch {
-			case strings.HasSuffix(obj.Name, segmentSuffix+manifestSuffix):
-				manifestPaths = append(manifestPaths, obj.Name)
-				ts := obj.Created
-				if ts.IsZero() {
-					ts = obj.Updated
-				}
-				if !ts.IsZero() {
-					manifestTimes[obj.Name] = ts.UTC()
-				}
-			case strings.HasSuffix(obj.Name, segmentSuffix):
-				segSet[obj.Name] = struct{}{}
+		for _, pref := range res.Prefixes {
+			trimmed := strings.TrimSuffix(strings.TrimPrefix(pref, rawRoot), "/")
+			if !strings.HasPrefix(trimmed, "project=") {
+				continue
+			}
+			projectID := strings.TrimPrefix(trimmed, "project=")
+			if !isSafePathToken(projectID) {
+				continue
+			}
+			if err := fn(projectID); err != nil {
+				return err
 			}
 		}
 		if res.NextOffset == "" || res.NextOffset == startOffset {
@@ -157,30 +179,108 @@ func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, pr
 		}
 		startOffset = res.NextOffset
 	}
+	return nil
+}
 
-	sort.Strings(manifestPaths)
+// runStreamAccumulator buffers raw segment and manifest object names for a
+// single active RunKey while streaming a lexicographically ordered listing.
+// Because every object under project={p}/agent={a}/run={r}/ shares that exact
+// prefix, objects for a given RunKey arrive contiguously and the accumulator
+// is flushed and cleared as soon as the next RunKey begins.
+type runStreamAccumulator struct {
+	hubID         string
+	hasActive     bool
+	activeKey     RunKey
+	segSet        map[string]struct{}
+	manifestPaths []string
+	manifestTimes map[string]time.Time
+	onPeak        func(int)
+}
 
-	byRun := make(map[RunKey]*RunCandidate)
-	getOrCreate := func(k RunKey) *RunCandidate {
-		c, ok := byRun[k]
-		if !ok {
-			c = &RunCandidate{Key: k}
-			byRun[k] = c
-		}
-		return c
+func newRunStreamAccumulator(hubID string, onPeak func(int)) *runStreamAccumulator {
+	return &runStreamAccumulator{
+		hubID:  hubID,
+		onPeak: onPeak,
+	}
+}
+
+func (a *runStreamAccumulator) add(obj storage.Object) (flushed RunCandidate, hasFlushed bool) {
+	isManifest := strings.HasSuffix(obj.Name, segmentSuffix+manifestSuffix)
+	isSegment := !isManifest && strings.HasSuffix(obj.Name, segmentSuffix)
+	if !isManifest && !isSegment {
+		return RunCandidate{}, false
 	}
 
-	for _, mp := range manifestPaths {
+	segPath := obj.Name
+	if isManifest {
+		segPath = strings.TrimSuffix(obj.Name, manifestSuffix)
+	}
+	key, _, keyOK := parseRawObjectKey(segPath)
+	if !keyOK {
+		return RunCandidate{}, false
+	}
+
+	if a.hasActive && key != a.activeKey {
+		flushed, hasFlushed = a.flush()
+	}
+
+	if !a.hasActive {
+		a.activeKey = key
+		a.hasActive = true
+		a.segSet = make(map[string]struct{})
+		a.manifestPaths = a.manifestPaths[:0]
+		a.manifestTimes = make(map[string]time.Time)
+	}
+
+	if isManifest {
+		a.manifestPaths = append(a.manifestPaths, obj.Name)
+		ts := obj.Created
+		if ts.IsZero() {
+			ts = obj.Updated
+		}
+		if !ts.IsZero() {
+			a.manifestTimes[obj.Name] = ts.UTC()
+		}
+	} else {
+		a.segSet[obj.Name] = struct{}{}
+	}
+	if a.onPeak != nil {
+		a.onPeak(len(a.segSet) + len(a.manifestPaths))
+	}
+	return flushed, hasFlushed
+}
+
+func (a *runStreamAccumulator) flush() (RunCandidate, bool) {
+	if !a.hasActive {
+		return RunCandidate{}, false
+	}
+	defer func() {
+		a.hasActive = false
+		a.activeKey = RunKey{}
+		a.segSet = nil
+		a.manifestPaths = nil
+		a.manifestTimes = nil
+	}()
+
+	if len(a.manifestPaths) == 0 {
+		return RunCandidate{}, false
+	}
+	sort.Strings(a.manifestPaths)
+
+	c := RunCandidate{Key: a.activeKey}
+	matchedAny := false
+
+	for _, mp := range a.manifestPaths {
 		segPath := strings.TrimSuffix(mp, manifestSuffix)
-		if _, hasSeg := segSet[segPath]; !hasSeg {
+		if _, hasSeg := a.segSet[segPath]; !hasSeg {
 			// Manifest without its segment object: skip orphan manifest.
 			continue
 		}
+		matchedAny = true
 
-		ls, ok := parseRawSegmentPath(hubID, segPath)
+		ls, ok := parseRawSegmentPath(a.hubID, segPath)
 		if !ok {
-			if key, harness, keyOK := parseRawObjectKey(segPath); keyOK {
-				c := getOrCreate(key)
+			if _, harness, keyOK := parseRawObjectKey(segPath); keyOK {
 				if c.Harness == "" {
 					c.Harness = harness
 				}
@@ -192,50 +292,128 @@ func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, pr
 			continue
 		}
 		ls.ManifestPath = mp
-
-		key := RunKey{
-			ProjectID: ls.ProjectID,
-			AgentID:   ls.AgentID,
-			RunID:     ls.RunID,
-		}
-		c := getOrCreate(key)
 		if c.Harness == "" {
 			c.Harness = ls.Harness
 		} else if c.Harness != ls.Harness && c.ListingErr == nil {
-			c.ListingErr = fmt.Errorf("run %s has mixed harnesses in raw paths (%q vs %q)", key.RunID, c.Harness, ls.Harness)
+			c.ListingErr = fmt.Errorf("run %s has mixed harnesses in raw paths (%q vs %q)", c.Key.RunID, c.Harness, ls.Harness)
 		}
 		c.ListedSegments = append(c.ListedSegments, ls)
-		if ts, ok := manifestTimes[mp]; ok && ts.After(c.NewestManifestListedAt) {
+		if ts, ok := a.manifestTimes[mp]; ok && ts.After(c.NewestManifestListedAt) {
 			c.NewestManifestListedAt = ts
 		}
 	}
 
-	candidates := make([]RunCandidate, 0, len(byRun))
-	for _, c := range byRun {
-		sort.Slice(c.ListedSegments, func(i, j int) bool {
-			a, b := c.ListedSegments[i], c.ListedSegments[j]
-			if a.NativeRelativePath != b.NativeRelativePath {
-				return a.NativeRelativePath < b.NativeRelativePath
-			}
-			if a.Generation != b.Generation {
-				return a.Generation < b.Generation
-			}
-			return a.ByteStart < b.ByteStart
-		})
-		c.InventorySeq = len(c.ListedSegments) + c.malformedCount
-		candidates = append(candidates, *c)
+	if !matchedAny || (len(c.ListedSegments) == 0 && c.malformedCount == 0) {
+		return RunCandidate{}, false
 	}
 
-	sort.Slice(candidates, func(i, j int) bool {
-		a, b := candidates[i].Key, candidates[j].Key
-		if a.ProjectID != b.ProjectID {
-			return a.ProjectID < b.ProjectID
+	sort.Slice(c.ListedSegments, func(i, j int) bool {
+		aSeg, bSeg := c.ListedSegments[i], c.ListedSegments[j]
+		if aSeg.NativeRelativePath != bSeg.NativeRelativePath {
+			return aSeg.NativeRelativePath < bSeg.NativeRelativePath
 		}
-		if a.AgentID != b.AgentID {
-			return a.AgentID < b.AgentID
+		if aSeg.Generation != bSeg.Generation {
+			return aSeg.Generation < bSeg.Generation
 		}
-		return a.RunID < b.RunID
+		return aSeg.ByteStart < bSeg.ByteStart
 	})
+	c.InventorySeq = len(c.ListedSegments) + c.malformedCount
+	return c, true
+}
+
+// StreamProjectRunCandidates paginates {hub_id}/trajectories/v1/raw/project={projectID}/
+// and yields each discovered RunCandidate as soon as its contiguous listing
+// entries complete, bounding retained object names to a single run rather than
+// the project or hub history (contract-v3 §E).
+func StreamProjectRunCandidates(ctx context.Context, store storage.Storage, hubID, projectID string, pageSize int, fn func(RunCandidate) error) error {
+	return streamRunCandidatesForPrefix(ctx, store, hubID, l1.RawPrefix(hubID, projectID), pageSize, nil, fn)
+}
+
+func streamRunCandidatesForPrefix(ctx context.Context, store storage.Storage, hubID, prefix string, pageSize int, onPeak func(int), fn func(RunCandidate) error) error {
+	if pageSize <= 0 {
+		pageSize = DefaultDiscoveryPageSize
+	}
+	acc := newRunStreamAccumulator(hubID, onPeak)
+	startOffset := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		res, err := store.List(ctx, storage.ListOptions{
+			Prefix:      prefix,
+			MaxResults:  pageSize,
+			StartOffset: startOffset,
+		})
+		if err != nil {
+			return &listStorageError{prefix: prefix, err: err}
+		}
+		for _, obj := range res.Objects {
+			if cand, ok := acc.add(obj); ok {
+				if err := fn(cand); err != nil {
+					return err
+				}
+			}
+		}
+		if res.NextOffset == "" || res.NextOffset == startOffset {
+			break
+		}
+		startOffset = res.NextOffset
+	}
+	if cand, ok := acc.flush(); ok {
+		if err := fn(cand); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DiscoverSingleRunCandidate lists only the raw prefix for a single RunKey,
+// avoiding a full-project or hub-wide listing when invoked in standalone
+// `--single-run` mode without stdin.
+func DiscoverSingleRunCandidate(ctx context.Context, store storage.Storage, hubID string, key RunKey) (RunCandidate, bool, error) {
+	prefix := l1.RawPrefix(hubID, key.ProjectID) + "agent=" + key.AgentID + "/run=" + key.RunID + "/"
+	var found RunCandidate
+	var ok bool
+	err := streamRunCandidatesForPrefix(ctx, store, hubID, prefix, DefaultDiscoveryPageSize, nil, func(cand RunCandidate) error {
+		if cand.Key == key {
+			found = cand
+			ok = true
+		}
+		return nil
+	})
+	if err != nil {
+		return RunCandidate{}, false, err
+	}
+	return found, ok, nil
+}
+
+// DiscoverRunCandidates lists {hub_id}/trajectories/v1/raw/ (optionally
+// narrowed by projectID), keeps only segments whose .manifest.json exists, and
+// groups them by path-derived (project_id, agent_id, run_id) without
+// downloading any manifests (contract-v3 §E).
+//
+// Candidates are returned in storage lexical full-path order (GCS order),
+// consistent with Run (contract-v3 §G). For large hubs, prefer
+// WalkRawProjects + StreamProjectRunCandidates (used by Run) so parent memory
+// stays bounded to one project/run at a time.
+func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, projectID string) ([]RunCandidate, error) {
+	var candidates []RunCandidate
+	collect := func(cand RunCandidate) error {
+		candidates = append(candidates, cand)
+		return nil
+	}
+	if projectID != "" {
+		if err := StreamProjectRunCandidates(ctx, store, hubID, projectID, DefaultDiscoveryPageSize, collect); err != nil {
+			return nil, err
+		}
+	} else {
+		err := WalkRawProjects(ctx, store, hubID, DefaultDiscoveryPageSize, func(proj string) error {
+			return StreamProjectRunCandidates(ctx, store, hubID, proj, DefaultDiscoveryPageSize, collect)
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	return candidates, nil
 }
@@ -380,6 +558,13 @@ func readManifest(ctx context.Context, store storage.Storage, path string) (l1.S
 // by projectID) once to index all completion, failed, and attempt markers
 // without issuing any per-run Exists/HEAD requests (contract-v3 §F).
 func DiscoverATIFMarkers(ctx context.Context, store storage.Storage, hubID, projectID string) (*ATIFMarkerIndex, error) {
+	return discoverATIFMarkersPaged(ctx, store, hubID, projectID, DefaultDiscoveryPageSize)
+}
+
+func discoverATIFMarkersPaged(ctx context.Context, store storage.Storage, hubID, projectID string, pageSize int) (*ATIFMarkerIndex, error) {
+	if pageSize <= 0 {
+		pageSize = DefaultDiscoveryPageSize
+	}
 	prefix := l1.ATIFPrefix(hubID, projectID)
 	idx := &ATIFMarkerIndex{
 		Completed: make(map[MarkerKey]string),
@@ -389,12 +574,16 @@ func DiscoverATIFMarkers(ctx context.Context, store storage.Storage, hubID, proj
 
 	startOffset := ""
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		res, err := store.List(ctx, storage.ListOptions{
 			Prefix:      prefix,
+			MaxResults:  pageSize,
 			StartOffset: startOffset,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("list atif prefix %s: %w", prefix, err)
+			return nil, &listStorageError{prefix: prefix, err: err}
 		}
 		for _, obj := range res.Objects {
 			kind, mk, attempt, ok := parseATIFMarkerPath(hubID, obj.Name)

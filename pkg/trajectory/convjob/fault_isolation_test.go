@@ -308,20 +308,15 @@ func TestConvertJob_HostileBatchIsolationProperty(t *testing.T) {
 	if dls := recStore.downloadedPaths(); len(dls) != 0 {
 		t.Fatalf("Pass 4 downloaded %d objects despite completion/failed markers: %v", len(dls), dls)
 	}
-	byRun4 := make(map[string]RunOutcome, len(sum4.Runs))
-	for _, r := range sum4.Runs {
-		byRun4[r.RunID] = r
+	if len(sum4.Runs) != 0 {
+		t.Errorf("Pass 4 expected 0 per-run entries for routine skips, got %d: %+v", len(sum4.Runs), sum4.Runs)
 	}
-	for _, okID := range []string{"run-0-healthy-first", "run-0b-oversized-atif", "run-9-healthy-last"} {
-		if byRun4[okID].Status != RunStatusSkippedAlreadyDone {
-			t.Errorf("Pass 4 %s status = %q, want %q", okID, byRun4[okID].Status, RunStatusSkippedAlreadyDone)
-		}
+	if sum4.SkipCounts[RunStatusSkippedAlreadyDone] != 3 {
+		t.Errorf("Pass 4 SkipCounts[%q] = %d, want 3", RunStatusSkippedAlreadyDone, sum4.SkipCounts[RunStatusSkippedAlreadyDone])
 	}
-	allHostileIDs := append([]string{"run-0c-budget-blow"}, permanentHostileIDs...)
-	for _, hid := range allHostileIDs {
-		if byRun4[hid].Status != RunStatusSkippedPreviouslyFail {
-			t.Errorf("Pass 4 %s status = %q, want %q", hid, byRun4[hid].Status, RunStatusSkippedPreviouslyFail)
-		}
+	wantPrevFailed := 1 + len(permanentHostileIDs)
+	if sum4.SkipCounts[RunStatusSkippedPreviouslyFail] != wantPrevFailed {
+		t.Errorf("Pass 4 SkipCounts[%q] = %d, want %d", RunStatusSkippedPreviouslyFail, sum4.SkipCounts[RunStatusSkippedPreviouslyFail], wantPrevFailed)
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -220,7 +221,8 @@ func (s *LocalStorage) DeletePrefix(ctx context.Context, prefix string) error {
 	return nil
 }
 
-// List lists objects matching the given options.
+// List lists objects matching the given options in true UTF-8 lexicographic
+// full-path order (matching GCS), before applying StartOffset and MaxResults.
 func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult, error) {
 	normPrefix := strings.TrimPrefix(opts.Prefix, "/")
 	walkRoot := s.basePath
@@ -240,8 +242,13 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 		}
 	}
 
-	result := &ListResult{}
-	count := 0
+	type listEntry struct {
+		key      string
+		isPrefix bool
+		obj      Object
+	}
+	var entries []listEntry
+	seenPrefixes := make(map[string]struct{})
 
 	err := filepath.Walk(walkRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -265,20 +272,25 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 			if normPrefix != "" && !strings.HasPrefix(dirPrefix, normPrefix) && !strings.HasPrefix(normPrefix, dirPrefix) {
 				return filepath.SkipDir
 			}
+			// Any directory whose full prefix sorts strictly before StartOffset
+			// and is not a prefix of StartOffset has all descendants strictly
+			// before StartOffset in UTF-8 lexical order, so it can be pruned
+			// without changing results.
+			if opts.StartOffset != "" && dirPrefix < opts.StartOffset && !strings.HasPrefix(opts.StartOffset, dirPrefix) {
+				return filepath.SkipDir
+			}
 			// Handle delimiter (directory listing)
 			if opts.Delimiter != "" {
 				if normPrefix != "" && !strings.HasPrefix(dirPrefix, normPrefix) {
 					return nil
 				}
-				if opts.StartOffset != "" && dirPrefix < opts.StartOffset {
-					return filepath.SkipDir
+				if _, dup := seenPrefixes[dirPrefix]; !dup {
+					seenPrefixes[dirPrefix] = struct{}{}
+					entries = append(entries, listEntry{
+						key:      dirPrefix,
+						isPrefix: true,
+					})
 				}
-				if opts.MaxResults > 0 && count >= opts.MaxResults {
-					result.NextOffset = dirPrefix
-					return filepath.SkipAll
-				}
-				result.Prefixes = append(result.Prefixes, dirPrefix)
-				count++
 				return filepath.SkipDir
 			}
 			return nil
@@ -292,31 +304,50 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 		if normPrefix != "" && !strings.HasPrefix(relPath, normPrefix) {
 			return nil
 		}
-
-		// Objects before StartOffset were returned by an earlier page.
 		if opts.StartOffset != "" && relPath < opts.StartOffset {
 			return nil
 		}
 
-		// Apply max results
-		if opts.MaxResults > 0 && count >= opts.MaxResults {
-			result.NextOffset = relPath
-			return filepath.SkipAll
-		}
-
-		result.Objects = append(result.Objects, Object{
-			Name:    relPath,
-			Size:    info.Size(),
-			Created: info.ModTime(),
-			Updated: info.ModTime(),
+		entries = append(entries, listEntry{
+			key: relPath,
+			obj: Object{
+				Name:    relPath,
+				Size:    info.Size(),
+				Created: info.ModTime(),
+				Updated: info.ModTime(),
+			},
 		})
-		count++
-
 		return nil
 	})
 
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to list objects: %w", err)
+	}
+
+	// Sort in strict UTF-8 lexicographic full-path order (GCS order) before
+	// applying StartOffset and MaxResults. filepath.Walk visits "x/" before
+	// "x-y/" or "x.jsonl/", which violates StartOffset pagination when a path
+	// segment is a prefix of a sibling followed by a byte < '/'.
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].key < entries[j].key
+	})
+
+	result := &ListResult{}
+	count := 0
+	for _, e := range entries {
+		if opts.StartOffset != "" && e.key < opts.StartOffset {
+			continue
+		}
+		if opts.MaxResults > 0 && count >= opts.MaxResults {
+			result.NextOffset = e.key
+			break
+		}
+		if e.isPrefix {
+			result.Prefixes = append(result.Prefixes, e.key)
+		} else {
+			result.Objects = append(result.Objects, e.obj)
+		}
+		count++
 	}
 
 	return result, nil

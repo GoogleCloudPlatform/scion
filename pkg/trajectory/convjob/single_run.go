@@ -212,7 +212,7 @@ func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Rea
 			opts.MaxSessionsPerRun = input.MaxSessionsPerRun
 		}
 	} else {
-		candidates, err := DiscoverRunCandidates(ctx, store, hubID, key.ProjectID)
+		foundCand, found, err := DiscoverSingleRunCandidate(ctx, store, hubID, key)
 		if err != nil {
 			if IsStorageAuthError(err) {
 				return &SingleRunResult{
@@ -222,17 +222,10 @@ func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Rea
 			}
 			return nil, err
 		}
-		found := false
-		for _, c := range candidates {
-			if c.Key == key {
-				cand = c
-				found = true
-				break
-			}
-		}
 		if !found {
 			return nil, fmt.Errorf("run %s not found in storage", runKeyStr)
 		}
+		cand = foundCand
 		resolvedPV, supported := resolveParserVersion(cand.Harness, opts.ParserVersion, opts.SupportedParserVersions)
 		if resolvedPV == "" || !supported {
 			return nil, fmt.Errorf("no supported parser_version for harness %q", cand.Harness)
