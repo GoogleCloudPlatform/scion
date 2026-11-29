@@ -4598,6 +4598,7 @@ func configureSharedWorkspaceGitWithPolicy(agentHome string, uid, gid int, requi
 	}
 	if scope, ok := provision.TokenRemoteCredentialScope(os.Getenv(api.EnvGitTokenRemote)); ok {
 		runGitConfig("--replace-all", "credential."+scope+".helper", credentialHelper)
+		runGitConfig("--replace-all", "credential."+scope+".useHttpPath", "true")
 	} else {
 		log.Warn("No recorded git remote for the shared workspace; no git credential helper configured")
 	}
@@ -5088,6 +5089,11 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 	setupGitCmd(credCmd)
 	if err := procreap.RunManaged(credCmd); err != nil {
 		return fmt.Errorf("failed to configure git credential helper: %w", err)
+	}
+	usePathCmd := exec.Command(gitPath, "config", "--file", gitconfigPath, "--replace-all", "credential."+scope+".useHttpPath", "true")
+	setupGitCmd(usePathCmd)
+	if err := procreap.RunManaged(usePathCmd); err != nil {
+		return fmt.Errorf("failed to configure git credential useHttpPath: %w", err)
 	}
 	return nil
 }

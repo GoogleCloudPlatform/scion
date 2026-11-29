@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -1609,6 +1610,59 @@ func TestClient_RefreshGitHubToken(t *testing.T) {
 		_, expiresAt, err := client.RefreshGitHubToken(context.Background())
 		require.NoError(t, err)
 		assert.Equal(t, time.Date(2030, 6, 15, 14, 30, 0, 0, time.UTC), expiresAt)
+	})
+}
+
+func TestClient_RefreshGitHubExtraReadToken(t *testing.T) {
+	t.Run("accepts extra_read purpose", func(t *testing.T) {
+		var gotBody string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodPost, r.Method)
+			assert.Equal(t, "/api/v1/agents/agent-123/refresh-token", r.URL.Path)
+			assert.Equal(t, "hub-token", r.Header.Get("X-Scion-Agent-Token"))
+			raw, _ := io.ReadAll(r.Body)
+			gotBody = string(raw)
+
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"token":"ghs_extra_only","expires_at":"2030-01-01T01:00:00Z","purpose":"extra_read","repos":["acme/shared-lib"]}`))
+		}))
+		defer server.Close()
+
+		client := NewClientWithConfig(server.URL, "hub-token", "agent-123")
+		tok, err := client.RefreshGitHubExtraReadToken(context.Background(), "acme/shared-lib")
+		require.NoError(t, err)
+		assert.Equal(t, "ghs_extra_only", tok)
+		assert.JSONEq(t, `{"scope":{"purpose":"extra_read","repo":"acme/shared-lib"}}`, gotBody)
+	})
+
+	t.Run("old hub omitting purpose falls back", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"token":"ghs_primary_should_be_discarded","expires_at":"2030-01-01T01:00:00Z"}`))
+		}))
+		defer server.Close()
+
+		client := NewClientWithConfig(server.URL, "hub-token", "agent-123")
+		tok, err := client.RefreshGitHubExtraReadToken(context.Background(), "acme/shared-lib")
+		require.ErrorIs(t, err, ErrExtraReadFallback)
+		assert.Empty(t, tok)
+		assert.NotContains(t, err.Error(), "ghs_primary_should_be_discarded")
+	})
+
+	t.Run("404 not_extra_repo falls back", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not_extra_repo"}`))
+		}))
+		defer server.Close()
+
+		client := NewClientWithConfig(server.URL, "hub-token", "agent-123")
+		tok, err := client.RefreshGitHubExtraReadToken(context.Background(), "acme/unknown")
+		require.ErrorIs(t, err, ErrExtraReadFallback)
+		assert.Empty(t, tok)
 	})
 }
 
