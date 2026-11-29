@@ -106,6 +106,33 @@ func (l *keysRateLimiter) Allow(key string) (allowed bool, retryAfter time.Durat
 	return true, 0
 }
 
+// AllowN atomically consumes n tokens from key's bucket if available. When
+// refused, zero tokens are consumed and retryAfter reports the wait (floored
+// at one second) until n tokens are available (P4+P5 §1.5).
+func (l *keysRateLimiter) AllowN(key string, n int) (allowed bool, retryAfter time.Duration) {
+	if l == nil || n <= 0 {
+		return true, 0
+	}
+	if n == 1 {
+		return l.Allow(key)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	l.sweepLocked(now)
+	b := l.refillLocked(key, now)
+	need := float64(n)
+	if b.tokens < need {
+		wait := time.Duration((need - b.tokens) / l.ratePerSecond * float64(time.Second))
+		if wait < time.Second {
+			wait = time.Second
+		}
+		return false, wait
+	}
+	b.tokens -= need
+	return true, 0
+}
+
 // reserve refills key's bucket and, if it currently holds at least one
 // token, returns a release function that must be called exactly once to
 // either consume that token (release(true)) or return it untouched

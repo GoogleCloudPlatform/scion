@@ -1520,7 +1520,7 @@ var compiled = []Experiment{
 	{
 		Name:        MessagePolicyChains,
 		Title:       "Message policy rule chains",
-		Description: "Enables ordered rule chains (steps[]) on project message policies across all four enforced surfaces (agent_to_user, agent_to_conversation, agent_dm, mention_delivery) in both enforce and shadow modes for CEL guard/violation steps (judgment steps are not yet supported). While off, authoring, conversion, and step edits return 400 experiment_disabled and existing chain-native policies evaluate as failed/chain_disabled through their configured on_failed handling; disable and delete stay allowed.",
+		Description: "Enables ordered rule chains (steps[]) on project message policies across all four enforced surfaces (agent_to_user, agent_to_conversation, agent_dm, mention_delivery) in both enforce and shadow modes for CEL guard/violation steps plus up to 2 System One judgment steps with optional verdict_mapping when hub.system_one is also enabled. While off, authoring, conversion, and step edits return 400 experiment_disabled and existing chain-native policies evaluate as failed/chain_disabled through their configured on_failed handling; disable and delete stay allowed.",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,

@@ -83,4 +83,8 @@ package version
 //     agent_dm/mention_delivery/shadow as failed/chain_unsupported through
 //     on_failed*, so a supported downgrade would stop enforcing widened enforce
 //     chains configured with on_failed=admit.
+//   - Judgment steps and declarative verdict_mapping on project message-policy
+//     chains (SP1/SP2 P4+P5): P1–P3/W binaries evaluate judgment-step chains as
+//     failed/chain_unsupported through on_failed (which admits when on_failed=admit)
+//     and cannot honor stored system_one or verdict_mapping step fields.
 const DowngradeFloor = "nightly-20261201"

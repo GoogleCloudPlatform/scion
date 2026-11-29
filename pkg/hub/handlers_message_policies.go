@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
 	systemoneruntime "github.com/GoogleCloudPlatform/scion/pkg/systemone/runtime"
 )
 
@@ -213,15 +214,17 @@ type TestMessagePolicyDecidingStep struct {
 // /test evaluation (SP1 §1.6). Unexecuted steps carry Executed: false and omit
 // runtime outcome fields.
 type TestMessagePolicyStepResult struct {
-	Index            int    `json:"index"`
-	ID               string `json:"id"`
-	Role             string `json:"role"`
-	Dialect          string `json:"dialect"`
-	Executed         bool   `json:"executed"`
-	Class            string `json:"class,omitempty"`
-	ConsumerHandling string `json:"consumer_handling,omitempty"`
-	Reason           string `json:"reason,omitempty"`
-	DurationMs       *int64 `json:"duration_ms,omitempty"`
+	Index            int      `json:"index"`
+	ID               string   `json:"id"`
+	Role             string   `json:"role"`
+	Dialect          string   `json:"dialect"`
+	Executed         bool     `json:"executed"`
+	Synthetic        *bool    `json:"synthetic,omitempty"`
+	Class            string   `json:"class,omitempty"`
+	ConsumerHandling string   `json:"consumer_handling,omitempty"`
+	Reason           string   `json:"reason,omitempty"`
+	Observed         *float64 `json:"observed,omitempty"`
+	DurationMs       *int64   `json:"duration_ms,omitempty"`
 }
 
 // TestMessagePolicyResponse is the content-free policy test evaluation response.
@@ -271,6 +274,7 @@ func chainStepSpecsFromStore(in []store.MessagePolicyStep) []messagepolicy.Chain
 			SystemOne:         st.SystemOne,
 			Reason:            st.Reason,
 			Remediation:       st.Remediation,
+			VerdictMapping:    verdictMappingInputFromStore(st.VerdictMapping),
 			HasVerdictMapping: st.VerdictMapping != nil,
 		}
 	}
@@ -741,6 +745,13 @@ func messagePolicyTestBucketKey(ctx context.Context, projectID string) (string, 
 // provider call. Fails closed (401 Unauthorized, no shared bucket) if no
 // verified identity is present on the request context.
 func (s *Server) allowMessagePolicyLiveTest(w http.ResponseWriter, r *http.Request, projectID string) bool {
+	return s.allowMessagePolicyLiveTestN(w, r, projectID, 1)
+}
+
+func (s *Server) allowMessagePolicyLiveTestN(w http.ResponseWriter, r *http.Request, projectID string, n int) bool {
+	if n <= 0 {
+		return true
+	}
 	key, ok := messagePolicyTestBucketKey(r.Context(), projectID)
 	if !ok {
 		Unauthorized(w)
@@ -749,7 +760,7 @@ func (s *Server) allowMessagePolicyLiveTest(w http.ResponseWriter, r *http.Reque
 	if s.messagePolicyTestLimiter == nil {
 		return true
 	}
-	allowed, retryAfter := s.messagePolicyTestLimiter.Allow(key)
+	allowed, retryAfter := s.messagePolicyTestLimiter.AllowN(key, n)
 	if allowed {
 		return true
 	}
@@ -1156,7 +1167,7 @@ func (s *Server) handleCreateMessagePolicy(w http.ResponseWriter, r *http.Reques
 		// D6 downgrade safeguard: store fail-closed sentinel in legacy columns.
 		policy.ViolationRule = messagepolicy.ChainLegacySentinelViolationRule
 		policy.SystemOneRule = ""
-		policy.SystemOneRefs = nil
+		policy.SystemOneRefs = messagepolicy.ExtractChainSystemOneRefs(spec.Steps)
 		policy.RejectReason = messagepolicy.ChainLegacySentinelRejectReason(spec.Name)
 		policy.RejectRemediation = ""
 	}
@@ -1325,7 +1336,7 @@ func (s *Server) handlePatchMessagePolicy(w http.ResponseWriter, r *http.Request
 		// D6 downgrade safeguard: maintain fail-closed sentinel in legacy columns.
 		candidate.ViolationRule = messagepolicy.ChainLegacySentinelViolationRule
 		candidate.SystemOneRule = ""
-		candidate.SystemOneRefs = nil
+		candidate.SystemOneRefs = messagepolicy.ExtractChainSystemOneRefs(chainStepSpecsFromStore(candidate.Chain.Steps))
 		candidate.RejectReason = messagepolicy.ChainLegacySentinelRejectReason(candidate.Name)
 		candidate.RejectRemediation = ""
 
@@ -1355,7 +1366,13 @@ func (s *Server) handlePatchMessagePolicy(w http.ResponseWriter, r *http.Request
 					spec.SystemOneRule = *req.SystemOneRule
 				}
 			}
-			mode, canonicalSenderIDs, canonicalRecipientIDs, ok := s.validateMessagePolicyAuthoring(systemoneruntime.WithEvalProjectID(ctx, project.ID), w, project.ID, spec, true)
+			authorCtx := ctx
+			if req.Steps == nil && !candidate.Enabled {
+				spec.SkipSystemOneBindingValidation = true
+			} else {
+				authorCtx = systemoneruntime.WithEvalProjectID(ctx, project.ID)
+			}
+			mode, canonicalSenderIDs, canonicalRecipientIDs, ok := s.validateMessagePolicyAuthoring(authorCtx, w, project.ID, spec, true)
 			if !ok {
 				return
 			}
@@ -1660,11 +1677,24 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 	if req.Sample != nil {
 		sample = *req.Sample
 	}
+	var syntheticStepJudgments map[string]*systemone.Evaluation
 	if len(sample.StepJudgments) > 0 {
-		writeError(w, http.StatusBadRequest, messagepolicy.ErrCodeNotYetSupported,
-			"synthetic step_judgments are not yet supported in this phase",
-			map[string]interface{}{"field": "sample.step_judgments"})
-		return
+		if !isChainTest {
+			writeError(w, http.StatusBadRequest, messagepolicy.ErrCodeValidation,
+				"sample.step_judgments is only valid for chain policies",
+				map[string]interface{}{"field": "sample.step_judgments"})
+			return
+		}
+		var parseErr *messagepolicy.ValidationError
+		syntheticStepJudgments, parseErr = messagepolicy.ParseSyntheticStepJudgments(
+			chainStepInputsFromStore(effective.Chain.Steps),
+			sample.StepJudgments,
+		)
+		if parseErr != nil {
+			writeError(w, http.StatusBadRequest, parseErr.Code, parseErr.Message,
+				map[string]interface{}{"field": parseErr.Field})
+			return
+		}
 	}
 
 	surface := strings.TrimSpace(sample.Surface)
@@ -1811,23 +1841,52 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 	var cls messagepolicy.Classification
 	var elapsedMs int64
 	if isChainTest {
+		chainSteps := chainStepInputsFromStore(effective.Chain.Steps)
+		var liveJudgmentSteps []messagepolicy.ChainStepInput
+		for _, st := range chainSteps {
+			if st.Role == messagepolicy.StepRoleJudgment {
+				if _, isSynth := syntheticStepJudgments[st.ID]; !isSynth {
+					liveJudgmentSteps = append(liveJudgmentSteps, st)
+				}
+			}
+		}
+		if len(liveJudgmentSteps) > 0 {
+			// Check authz for every live judgment step before any evaluation
+			// (reached or not) and atomically charge n_live tokens up front (§1.5).
+			for _, st := range liveJudgmentSteps {
+				if !s.authorizeMessagePolicyTestSystemOne(w, r, project, string(st.SystemOne)) {
+					return
+				}
+			}
+			if !s.allowMessagePolicyLiveTestN(w, r, project.ID, len(liveJudgmentSteps)) {
+				return
+			}
+		}
+
 		if bodyTruncated {
+			prov := messagepolicy.NewPreRunChainProvenance("", messagepolicy.ReasonBodyTruncated)
+			prov.Digest = computePolicyChainDigest(&effective)
 			cls = messagepolicy.Classification{
 				Class:           messagepolicy.ClassFailed,
 				Reason:          messagepolicy.ReasonBodyTruncated,
-				ChainProvenance: messagepolicy.NewPreRunChainProvenance("", messagepolicy.ReasonBodyTruncated),
+				ChainProvenance: prov,
 			}
 		} else {
 			ev := s.MessagePolicyEvaluator()
+			soBudget := s.messagePolicyGate.systemOneSendBudget()
 			start := time.Now()
-			cls = ev.EvaluateChainTest(
-				ctx,
-				chainStepInputsFromStore(effective.Chain.Steps),
+			cls = ev.EvaluateChainTestWithJudgments(
+				evalCtx,
+				chainSteps,
 				effective.Chain.RejectReason,
 				effective.Chain.RejectRemediation,
+				project.ID,
 				facts,
-				messagepolicy.WithBudget(messagepolicy.NewSendBudget()),
+				syntheticStepJudgments,
+				[]messagepolicy.EvalOption{messagepolicy.WithBudget(messagepolicy.NewSendBudget())},
+				soBudget,
 			)
+			judgments = cls.Judgments
 			elapsedMs = time.Since(start).Milliseconds()
 			if elapsedMs < 0 {
 				elapsedMs = 0
@@ -1932,7 +1991,7 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 		BodyTruncated:  bodyTruncated,
 	}
 	if isChainTest {
-		populateTestChainResponse(&resp, effective.Chain.Steps, cls.ChainProvenance)
+		populateTestChainResponse(&resp, effective.Chain.Steps, cls.ChainProvenance, syntheticStepJudgments, cls.ObservedMetrics)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -1941,16 +2000,27 @@ func populateTestChainResponse(
 	resp *TestMessagePolicyResponse,
 	steps []store.MessagePolicyStep,
 	prov *messagepolicy.ChainDecisionProvenance,
+	syntheticJudgments map[string]*systemone.Evaluation,
+	observedMetrics map[string]float64,
 ) {
 	stepResults := make([]TestMessagePolicyStepResult, len(steps))
 	for i, st := range steps {
-		stepResults[i] = TestMessagePolicyStepResult{
+		sr := TestMessagePolicyStepResult{
 			Index:    i,
 			ID:       st.ID,
 			Role:     st.Role,
 			Dialect:  st.Dialect,
 			Executed: false,
 		}
+		if st.Role == store.MessagePolicyStepRoleJudgment {
+			_, isSynth := syntheticJudgments[st.ID]
+			sr.Synthetic = &isSynth
+		}
+		if obs, ok := observedMetrics[st.ID]; ok {
+			obsCopy := obs
+			sr.Observed = &obsCopy
+		}
+		stepResults[i] = sr
 	}
 	if prov != nil {
 		through := prov.Through
@@ -1971,7 +2041,9 @@ func populateTestChainResponse(
 			stepResults[tr.Index].Class = tr.Class
 			stepResults[tr.Index].Reason = tr.Reason
 			stepResults[tr.Index].DurationMs = &dur
-			if prov.Deciding != nil && tr.Index == prov.Deciding.Index {
+			if tr.Handling != "" {
+				stepResults[tr.Index].ConsumerHandling = tr.Handling
+			} else if prov.Deciding != nil && tr.Index == prov.Deciding.Index {
 				stepResults[tr.Index].ConsumerHandling = prov.ConsumerHandling
 			} else {
 				stepResults[tr.Index].ConsumerHandling = messagepolicy.HandlingContinue
