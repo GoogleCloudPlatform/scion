@@ -747,8 +747,8 @@ type unregisteredPreFireProviderAction struct {
 }
 
 func (a unregisteredPreFireProviderAction) Kind() string { return a.kind }
-func (a unregisteredPreFireProviderAction) ValidatePayload(context.Context, []byte) error {
-	return nil
+func (a unregisteredPreFireProviderAction) Validate(context.Context, source.ActionValidateRequest) (string, error) {
+	return "", nil
 }
 func (a unregisteredPreFireProviderAction) Fire(context.Context, source.ActionFireRequest) (source.ActionFireResult, error) {
 	return source.ActionFireResult{}, nil
@@ -759,7 +759,7 @@ func (a unregisteredPreFireProviderAction) Fire(context.Context, source.ActionFi
 // (subjectToPreFireGuards=true) but its action kind is not registered in
 // trigger.ActionSubjectToPreFireGuards, Preauthorize must fail closed.
 func TestProviderFireAction_PreauthorizeFailsClosedWhenPreFireGuardPolicyUnregistered(t *testing.T) {
-	f, _, proj := setupGitHubCommentFixture(t, "prefire-fail-closed")
+	f, _, proj, _, _ := setupGitHubCommentFixture(t)
 	ctx := context.Background()
 
 	const kind = "test.unregistered_prefire_guard"
