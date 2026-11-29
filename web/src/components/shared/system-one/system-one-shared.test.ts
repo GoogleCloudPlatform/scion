@@ -410,6 +410,72 @@ describe('scion-system-one-instance-picker', () => {
     expect(el.shadowRoot!.querySelector('[data-instance-option-preserved]')).toBeNull();
   });
 
+  it('recovers when detached mid-flight and reattached, and skips refetch on reconnect after completed load', async () => {
+    let callCount = 0;
+    const pendingResolvers: Array<() => void> = [];
+    let holdFirstPair = true;
+
+    fetchSpy.mockImplementation((input) => {
+      callCount += 1;
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const body = url.endsWith('/system-one/available-instances')
+        ? {
+            projectId: 'proj-1',
+            instances: [{ name: 'gemini-main', adapter: 'gemini', enabled: true }],
+          }
+        : { projectId: 'proj-1', instances: ['gemini-main'] };
+
+      if (holdFirstPair) {
+        return new Promise<Response>((resolve) => {
+          pendingResolvers.push(() => resolve(jsonResponse(body)));
+        });
+      }
+      return Promise.resolve(jsonResponse(body));
+    });
+
+    const el = document.createElement(
+      'scion-system-one-instance-picker'
+    ) as ScionSystemOneInstancePicker;
+    el.projectId = 'proj-1';
+    el.value = 'gemini-main';
+    let loadedCount = 0;
+    el.addEventListener('instances-loaded', () => {
+      loadedCount += 1;
+    });
+
+    document.body.appendChild(el);
+    await el.updateComplete;
+    expect(callCount).toBe(2);
+
+    // Detach while both reads are pending, then resolve them
+    el.remove();
+    holdFirstPair = false;
+    for (const resolve of pendingResolvers) resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loadedCount).toBe(0);
+
+    // Reattach: reads must be reissued, select enabled, instances-loaded fires, value preserved
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(loadedCount).toBe(1);
+    });
+    await el.updateComplete;
+
+    expect(callCount).toBe(4);
+    expect(el.shadowRoot!.querySelector('[data-instance-loading]')).toBeNull();
+    const select = el.shadowRoot!.querySelector('[data-instance-select]')!;
+    expect(select.hasAttribute('disabled')).toBe(false);
+    expect(el.value).toBe('gemini-main');
+
+    // Ordinary detach + reattach after completed load does NOT refetch
+    el.remove();
+    document.body.appendChild(el);
+    await el.updateComplete;
+    expect(callCount).toBe(4);
+  });
+
   it('handles 403 and 404 with neutral hint, emits {total:0, usable:0}, and preserves an inaccessible current value', async () => {
     for (const status of [403, 404]) {
       fetchSpy.mockImplementation(() =>

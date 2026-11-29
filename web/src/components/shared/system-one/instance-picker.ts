@@ -195,10 +195,24 @@ export class ScionSystemOneInstancePicker extends LitElement {
     }
   `;
 
+  override connectedCallback(): void {
+    super.connectedCallback();
+    // Recover if detached while reads were in flight or never completed; skip refetch on
+    // ordinary reconnect after a completed load.
+    if (this.hasUpdated && this.projectId && (this.loading || !this.loadDone)) {
+      void this.loadInstances();
+    }
+  }
+
+  override willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('projectId') && this.projectId) {
+      this.loadDone = false;
+    }
+  }
+
   override updated(changed: Map<string, unknown>): void {
     // O1: load whenever projectId is set or changed at any time (initial or late).
     if (changed.has('projectId') && this.projectId) {
-      this.loadDone = false;
       void this.loadInstances();
     }
   }
