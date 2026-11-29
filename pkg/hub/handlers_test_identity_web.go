@@ -333,12 +333,6 @@ func (s *Server) handleIssueTestIdentityWebCode(w http.ResponseWriter, r *http.R
 		writeTestIdentityWebUnavailable(w, cause)
 		return
 	}
-	// The body is optional and has no fields.
-	var req struct{}
-	if err := decodeTestIdentityBody(r, &req); err != nil {
-		BadRequest(w, err.Error())
-		return
-	}
 
 	id := r.PathValue("id")
 	u, err := s.store.GetUser(ctx, id)
@@ -362,6 +356,12 @@ func (s *Server) handleIssueTestIdentityWebCode(w http.ResponseWriter, r *http.R
 		return
 	}
 	if u.IsTestAdmin() && !s.testAdminCredentialIssuer(w, r, caller, u, allowed) {
+		return
+	}
+	// The body is optional and has no fields.
+	var req struct{}
+	if err := decodeTestIdentityBody(r, &req); err != nil {
+		BadRequest(w, err.Error())
 		return
 	}
 	now := s.testIdentities.clock()

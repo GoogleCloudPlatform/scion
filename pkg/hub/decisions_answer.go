@@ -324,6 +324,11 @@ func (s *Server) handleDecisionAnswer(w http.ResponseWriter, r *http.Request, ro
 	if user == nil {
 		return
 	}
+	// Steps 1 and 2: authorize on the row and its conversation before reading the body.
+	d, chatKey, ok := s.loadAuthorizedDecision(w, ctx, user, rowID, true)
+	if !ok {
+		return
+	}
 	var req DecisionAnswerRequest
 	if err := readJSON(r, &req); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
@@ -347,12 +352,6 @@ func (s *Server) handleDecisionAnswer(w http.ResponseWriter, r *http.Request, ro
 	if !ok {
 		ValidationError(w, fmt.Sprintf("surface %q is not supported; expected %q, %q, or %q", req.Surface, store.DecisionSurfaceNative, store.DecisionSurfaceDecisionsPage, store.DecisionSurfaceInbox),
 			map[string]interface{}{"field": "surface"})
-		return
-	}
-
-	// Steps 1 and 2: the row, its conversation, the caller's send rights.
-	d, chatKey, ok := s.loadAuthorizedDecision(w, ctx, user, rowID, true)
-	if !ok {
 		return
 	}
 	// A row of a prompt with two or more decisions is answered only with

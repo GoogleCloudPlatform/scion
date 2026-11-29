@@ -456,6 +456,44 @@ func (s *Server) handleCommandRequestApprove(w http.ResponseWriter, r *http.Requ
 	}
 	ctx := r.Context()
 
+	row, promptMsg, chatKey, err := s.loadCommandRequestWithMessage(ctx, reqID, false)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidInput) || errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Command request")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	emitRefused := func(reason string, details map[string]string) {
+		s.emitCommandRequestRefused(ctx, &MessageActionEvent{
+			RowID:     row.ID,
+			MessageID: row.MessageID,
+			ProjectID: row.ProjectID,
+			AgentID:   row.AgentID,
+			AgentName: row.AgentName,
+			Key:       row.Key,
+			Version:   row.Version,
+			ActorKind: MessageActionActorUser,
+			ActorID:   user.ID(),
+			Reason:    reason,
+			Details:   details,
+		})
+	}
+
+	// Step 3: caller must be a recipient (answering=true) AND the named approver
+	// before reading the request body.
+	if !s.isCommandRequestRecipient(ctx, user, row, chatKey, promptMsg, true) || user.ID() != row.ApproverUserID {
+		emitRefused(msgaction.ConflictCmdNotApprover, map[string]string{
+			"approver_user_id": row.ApproverUserID,
+			"command_sha256":   row.CommandSHA256,
+		})
+		writeError(w, http.StatusForbidden, msgaction.ConflictCmdNotApprover,
+			"only the named approver may approve this command request", nil)
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, msgaction.MaxRequestBodyBytes)
 	var body messages.ApproveCommandRequestBody
 	dec := json.NewDecoder(r.Body)
@@ -483,43 +521,6 @@ func (s *Server) handleCommandRequestApprove(w http.ResponseWriter, r *http.Requ
 	}
 	if len(body.IdempotencyKey) > msgaction.MaxIdempotencyKeyLen {
 		ValidationError(w, "idempotency_key exceeds maximum length", map[string]interface{}{"field": "idempotency_key"})
-		return
-	}
-
-	row, promptMsg, chatKey, err := s.loadCommandRequestWithMessage(ctx, reqID, false)
-	if err != nil {
-		if errors.Is(err, store.ErrInvalidInput) || errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Command request")
-			return
-		}
-		writeErrorFromErr(w, err, "")
-		return
-	}
-
-	emitRefused := func(reason string, details map[string]string) {
-		s.emitCommandRequestRefused(ctx, &MessageActionEvent{
-			RowID:     row.ID,
-			MessageID: row.MessageID,
-			ProjectID: row.ProjectID,
-			AgentID:   row.AgentID,
-			AgentName: row.AgentName,
-			Key:       row.Key,
-			Version:   row.Version,
-			ActorKind: MessageActionActorUser,
-			ActorID:   user.ID(),
-			Reason:    reason,
-			Details:   details,
-		})
-	}
-
-	// Step 3: caller must be a recipient (answering=true) AND the named approver.
-	if !s.isCommandRequestRecipient(ctx, user, row, chatKey, promptMsg, true) || user.ID() != row.ApproverUserID {
-		emitRefused(msgaction.ConflictCmdNotApprover, map[string]string{
-			"approver_user_id": row.ApproverUserID,
-			"command_sha256":   row.CommandSHA256,
-		})
-		writeError(w, http.StatusForbidden, msgaction.ConflictCmdNotApprover,
-			"only the named approver may approve this command request", nil)
 		return
 	}
 
@@ -1113,6 +1114,46 @@ func (s *Server) handleCommandRequestDismiss(w http.ResponseWriter, r *http.Requ
 	}
 	ctx := r.Context()
 
+	row, promptMsg, chatKey, err := s.loadCommandRequestWithMessage(ctx, reqID, false)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidInput) || errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Command request")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	var surface string
+	emitRefused := func(code string, details map[string]string) {
+		s.emitCommandRequestRefused(ctx, &MessageActionEvent{
+			RowID:     row.ID,
+			MessageID: row.MessageID,
+			ProjectID: row.ProjectID,
+			AgentID:   row.AgentID,
+			AgentName: row.AgentName,
+			Key:       row.Key,
+			Version:   row.Version,
+			ActorKind: MessageActionActorUser,
+			ActorID:   user.ID(),
+			Surface:   surface,
+			Reason:    code,
+			Details:   details,
+		})
+	}
+
+	// Approver-only + recipient check (§4.7) before reading the request body.
+	// Pre-decode refusals emit Surface: "" rather than an untrusted claimed value.
+	if !s.isCommandRequestRecipient(ctx, user, row, chatKey, promptMsg, true) || user.ID() != row.ApproverUserID {
+		emitRefused(msgaction.ConflictCmdNotApprover, map[string]string{
+			"approver_user_id": row.ApproverUserID,
+			"command_sha256":   row.CommandSHA256,
+		})
+		writeError(w, http.StatusForbidden, msgaction.ConflictCmdNotApprover,
+			"only the named approver may dismiss this command request", nil)
+		return
+	}
+
 	var body messages.DismissCommandRequestBody
 	if r.Body != nil && r.ContentLength != 0 {
 		raw, err := io.ReadAll(io.LimitReader(r.Body, msgaction.MaxRequestBodyBytes+1))
@@ -1137,51 +1178,14 @@ func (s *Server) handleCommandRequestDismiss(w http.ResponseWriter, r *http.Requ
 		ValidationError(w, fmt.Sprintf("reason is at most %d characters", msgaction.MaxReasonRunes), map[string]interface{}{"field": "reason"})
 		return
 	}
-	surface, ok := normalizeCommandRequestSurface(body.Surface)
+	var ok bool
+	surface, ok = normalizeCommandRequestSurface(body.Surface)
 	if !ok {
 		ValidationError(w, "unsupported surface", map[string]interface{}{"field": "surface"})
 		return
 	}
 	if len(body.IdempotencyKey) > msgaction.MaxIdempotencyKeyLen {
 		ValidationError(w, "idempotency_key exceeds maximum length", map[string]interface{}{"field": "idempotency_key"})
-		return
-	}
-
-	row, promptMsg, chatKey, err := s.loadCommandRequestWithMessage(ctx, reqID, false)
-	if err != nil {
-		if errors.Is(err, store.ErrInvalidInput) || errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Command request")
-			return
-		}
-		writeErrorFromErr(w, err, "")
-		return
-	}
-
-	emitRefused := func(code string, details map[string]string) {
-		s.emitCommandRequestRefused(ctx, &MessageActionEvent{
-			RowID:     row.ID,
-			MessageID: row.MessageID,
-			ProjectID: row.ProjectID,
-			AgentID:   row.AgentID,
-			AgentName: row.AgentName,
-			Key:       row.Key,
-			Version:   row.Version,
-			ActorKind: MessageActionActorUser,
-			ActorID:   user.ID(),
-			Surface:   surface,
-			Reason:    code,
-			Details:   details,
-		})
-	}
-
-	// Approver-only + recipient check (§4.7).
-	if !s.isCommandRequestRecipient(ctx, user, row, chatKey, promptMsg, true) || user.ID() != row.ApproverUserID {
-		emitRefused(msgaction.ConflictCmdNotApprover, map[string]string{
-			"approver_user_id": row.ApproverUserID,
-			"command_sha256":   row.CommandSHA256,
-		})
-		writeError(w, http.StatusForbidden, msgaction.ConflictCmdNotApprover,
-			"only the named approver may dismiss this command request", nil)
 		return
 	}
 

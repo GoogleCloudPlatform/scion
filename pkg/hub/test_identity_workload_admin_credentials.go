@@ -189,11 +189,6 @@ func testAdminTokenAuditSummary(u *store.User, tokenTTL time.Duration, wl *testI
 // same 404 as the member path.
 func (s *Server) handleIssueTestAdminTokenThroughDelegation(w http.ResponseWriter, r *http.Request, caller UserIdentity, st *workloadDelegationState, allowed map[string]bool) {
 	ctx := r.Context()
-	var req IssueTestIdentityTokenRequest
-	if err := decodeTestIdentityBody(r, &req); err != nil {
-		BadRequest(w, err.Error())
-		return
-	}
 	id := r.PathValue("id")
 	u, err := s.store.GetUser(ctx, id)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) || (err == nil && !testAdminDelegationManages(st, u)) {
@@ -210,6 +205,11 @@ func (s *Server) handleIssueTestAdminTokenThroughDelegation(w http.ResponseWrite
 		return
 	}
 	if !s.testAdminCredentialIssuer(w, r, caller, u, allowed) {
+		return
+	}
+	var req IssueTestIdentityTokenRequest
+	if err := decodeTestIdentityBody(r, &req); err != nil {
+		BadRequest(w, err.Error())
 		return
 	}
 	now := s.testIdentities.clock()
