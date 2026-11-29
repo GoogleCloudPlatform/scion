@@ -493,6 +493,87 @@ func TestProjectGitHubPermissions_SetAndReset(t *testing.T) {
 	assert.Contains(t, buf.String(), "Token Permissions (mode: default)")
 }
 
+func TestProjectGitHubPermissions_StripsControlChars(t *testing.T) {
+	prevFmt := outputFormat
+	outputFormat = ""
+	t.Cleanup(func() { outputFormat = prevFmt })
+
+	projects := &fakeProjectGitHubProjects{
+		info: &hubclient.ProjectGitHub{
+			ProjectID: "proj-1",
+			Permissions: hubclient.ProjectGitHubPermissions{
+				Mode:          "custom\x1b[31m\x07",
+				AppGrantKnown: true,
+				Requested: map[string]string{
+					"contents": "write\x1b[31m",
+					"issues":   "write\x1b]0;title\x07",
+					"checks":   "\x1b\x07",
+					"metadata": "read",
+				},
+				AppGranted: map[string]string{
+					"contents": "read\x1b[2J",
+					"issues":   "read\x7f",
+					"metadata": "read",
+				},
+				Effective: map[string]string{
+					"contents": "read\x07",
+					"issues":   "read\x1b[0m",
+					"metadata": "read",
+				},
+				CapReasons: map[string]string{
+					"issues": "app_grant",
+					"checks": "app_grant",
+				},
+			},
+		},
+	}
+
+	t.Run("show table strips control chars and preserves normal values", func(t *testing.T) {
+		var buf bytes.Buffer
+		require.NoError(t, runProjectGitHubPermissionsShow(context.Background(), projects, "proj-1", &buf))
+		out := buf.String()
+		assert.NotContains(t, out, "\x1b", "ESC control characters must be stripped")
+		assert.NotContains(t, out, "\x07", "BEL control characters must be stripped")
+		assert.NotContains(t, out, "\x7f", "DEL control characters must be stripped")
+		assert.Contains(t, out, "Token Permissions (mode: custom[31m)")
+		assert.Contains(t, out, "write[31m")
+		assert.Contains(t, out, "read[2J")
+		assert.Contains(t, out, "app not granted write]0;title")
+		assert.Contains(t, out, "capped by app grant")
+		// Normal values remain unchanged.
+		var metadataLine string
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "Metadata") {
+				metadataLine = line
+				break
+			}
+		}
+		require.NotEmpty(t, metadataLine)
+		assert.Equal(t, []string{"Metadata", "read", "read", "read"}, strings.Fields(metadataLine))
+	})
+
+	t.Run("set and reset strip control chars from project ID and table", func(t *testing.T) {
+		var buf bytes.Buffer
+		perms := hubclient.GitHubTokenPermissions{Contents: "read", Metadata: "read"}
+		require.NoError(t, runProjectGitHubPermissionsSet(context.Background(), projects, "proj\x1b[31m-1\x07", perms, &buf))
+		out := buf.String()
+		assert.NotContains(t, out, "\x1b")
+		assert.NotContains(t, out, "\x07")
+		assert.NotContains(t, out, "\x7f")
+		assert.Contains(t, out, "Updated custom GitHub token permissions for project proj[31m-1.")
+		assert.Contains(t, out, "Token Permissions (mode: custom[31m)")
+
+		buf.Reset()
+		require.NoError(t, runProjectGitHubPermissionsReset(context.Background(), projects, "proj\x1b[31m-1\x07", &buf))
+		out = buf.String()
+		assert.NotContains(t, out, "\x1b")
+		assert.NotContains(t, out, "\x07")
+		assert.NotContains(t, out, "\x7f")
+		assert.Contains(t, out, "Reset GitHub token permissions to defaults for project proj[31m-1.")
+		assert.Contains(t, out, "Token Permissions (mode: custom[31m)")
+	})
+}
+
 func TestProjectGitHub_AgentModeAndWindowsGates(t *testing.T) {
 	// Agent mode: status and permissions (read) allowed; bind, unbind, set, reset NOT allowed.
 	assert.True(t, agentAllowed["project.github"], "project.github must be allowed in agent mode")
