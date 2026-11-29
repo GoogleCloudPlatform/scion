@@ -65,6 +65,20 @@ describe('ScionGithubAdvancedRules (M5.3b)', () => {
 
   it('classifies only GitHub triggers without a Match.Form preset as advanced rules', () => {
     const celRule = makeTrigger();
+    const emptyFormRule = makeTrigger({
+      id: 'tr-cel-empty-form',
+      match: {
+        types: ['github.pull_request.opened'],
+        form: {},
+      },
+    });
+    const noPresetFormRule = makeTrigger({
+      id: 'tr-cel-no-preset',
+      match: {
+        types: ['github.pull_request.opened'],
+        form: { fields: { label: 'bug' } },
+      },
+    });
     const commandRule = makeTrigger({
       id: 'tr-cmd-1',
       name: 'github-review',
@@ -87,6 +101,8 @@ describe('ScionGithubAdvancedRules (M5.3b)', () => {
     });
 
     expect(isAdvancedGitHubRule(celRule)).toBe(true);
+    expect(isAdvancedGitHubRule(emptyFormRule)).toBe(true);
+    expect(isAdvancedGitHubRule(noPresetFormRule)).toBe(true);
     expect(isAdvancedGitHubRule(commandRule)).toBe(false);
     expect(isAdvancedGitHubRule(eventPresetRule)).toBe(false);
     expect(isAdvancedGitHubRule(webhookRule)).toBe(false);
@@ -151,14 +167,13 @@ describe('ScionGithubAdvancedRules (M5.3b)', () => {
     expect(editLinks.length).toBe(2);
     expect(editLinks[0].getAttribute('href')).toBe('/projects/proj-gh-1/triggers?tab=rules');
 
-    // Recent activity link points to Triggers -> Events filtered to source=github
+    // Recent activity link points to Triggers -> Events
     const activityLink = el.shadowRoot!.querySelector(
       '[data-testid="recent-activity-link"]'
     ) as HTMLAnchorElement;
     expect(activityLink).not.toBeNull();
-    expect(activityLink.getAttribute('href')).toBe(
-      '/projects/proj-gh-1/triggers?tab=events&source=github'
-    );
+    expect(activityLink.getAttribute('href')).toBe('/projects/proj-gh-1/triggers?tab=events');
+    expect(activityLink.textContent).toContain('View trigger events');
   });
 
   it('shows an empty hint when there are no hand-written CEL GitHub rules', async () => {

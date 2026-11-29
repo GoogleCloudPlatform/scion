@@ -108,6 +108,20 @@ export function formatMissingTriggerPermissions(missing: string[]): string {
 }
 
 /**
+ * Shared formatter for the M1.1 `ProjectGitHubInfo['association']` installation
+ * label (`account_login · #id` or `#id`), reused by both the Connection tab card
+ * and the Project GitHub page header.
+ */
+export function formatGitHubInstallationLabel(
+  assoc: ProjectGitHubInfo['association'] | null | undefined
+): string {
+  if (!assoc || assoc.installation_id == null) return '';
+  return assoc.account_login
+    ? `${assoc.account_login} · #${assoc.installation_id}`
+    : `#${assoc.installation_id}`;
+}
+
+/**
  * Shared formatter for the M1.1 `ProjectGitHubInfo['association']` read model,
  * used by both the Connection tab card and the Project GitHub page header so
  * both surfaces present identical association status and authorization basis.
@@ -1254,11 +1268,7 @@ export class ScionProjectGithubCard extends LitElement {
                   : ''}
                 <div class="github-status-item">
                   <span class="field-help">Installation</span>
-                  <span>
-                    ${assoc?.account_login ? `${assoc.account_login} · ` : ''}<code
-                      >#${installationId}</code
-                    >
-                  </span>
+                  <span><code>${formatGitHubInstallationLabel(assoc)}</code></span>
                 </div>
                 <div class="github-status-item">
                   <span class="field-help">Authorized by</span>

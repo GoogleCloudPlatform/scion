@@ -27,9 +27,6 @@ import { GITHUB_SOURCE_KIND } from './constants.js';
 /** Matches `MaxGitHubTriggersUnmatchedTextBytes` in `pkg/hub/handlers_github_trigger_settings.go`. */
 export const MAX_UNMATCHED_COMMAND_TEXT_BYTES = 1024;
 
-/** Matches `WarningGitHubTriggersMultiProjectRepo` in `pkg/hub/handlers_github_trigger_settings.go`. */
-export const WARNING_MULTI_PROJECT_REPO = 'multi_project_repo';
-
 export interface ProjectGitHubTriggerPrimaryRef {
   id: string;
   name: string;
@@ -49,13 +46,6 @@ export interface ProjectGitHubTriggerSettings {
   routing: ProjectGitHubTriggerRoutingView;
   warnings?: string[];
   _capabilities?: Capabilities;
-}
-
-export interface GitHubRoutingSummary {
-  text: string;
-  isWarning: boolean;
-  primaryName?: string;
-  otherProjects: string[];
 }
 
 /**
@@ -91,42 +81,4 @@ export function canConfigureGitHubTriggerSettings(
     return settings._capabilities.actions.includes('configure');
   }
   return true;
-}
-
-/**
- * Formats the project-scoped repository routing view for the Project GitHub
- * page header (`GET /api/v1/projects/{id}/trigger-sources/github`).
- */
-export function formatGitHubRoutingSummary(
-  repo: string,
-  routing: ProjectGitHubTriggerRoutingView | null | undefined,
-  warnings?: string[]
-): GitHubRoutingSummary | null {
-  if (!routing) return null;
-  const otherProjects = Array.isArray(routing.other_projects) ? routing.other_projects : [];
-  const repoLabel = repo || 'this repository';
-
-  if (routing.primary_project?.name) {
-    const primaryName = routing.primary_project.name;
-    const suffix = routing.is_primary ? ' (primary project)' : '';
-    return {
-      text: `Events for ${repoLabel} go to ${primaryName}${suffix}`,
-      isWarning: false,
-      primaryName,
-      otherProjects,
-    };
-  }
-
-  const hasMultiProjectWarning =
-    (Array.isArray(warnings) && warnings.includes(WARNING_MULTI_PROJECT_REPO)) ||
-    otherProjects.length > 0;
-  if (hasMultiProjectWarning) {
-    return {
-      text: `Multiple projects share ${repoLabel} — events fan out to all`,
-      isWarning: true,
-      otherProjects,
-    };
-  }
-
-  return null;
 }

@@ -198,7 +198,7 @@ export class ScionGithubAdvancedRules extends LitElement {
   }
 
   private get recentActivityHref(): string {
-    return `/projects/${encodeURIComponent(this.projectId)}/triggers?tab=events&source=github`;
+    return `/projects/${encodeURIComponent(this.projectId)}/triggers?tab=events`;
   }
 
   private extractCelRules(tr: TriggerDefinition): TriggerMatchRuleSpec[] {
@@ -340,14 +340,14 @@ export class ScionGithubAdvancedRules extends LitElement {
             <div class="recent-activity-card" data-testid="github-recent-activity">
               <div class="recent-activity-left">
                 <sl-icon name="clock-history"></sl-icon>
-                <span>Recent GitHub trigger events and delivery history</span>
+                <span>Recent trigger events and delivery history</span>
               </div>
               <a
                 class="triggers-link"
                 href=${this.recentActivityHref}
                 data-testid="recent-activity-link"
               >
-                View GitHub events
+                View trigger events
                 <sl-icon name="box-arrow-up-right"></sl-icon>
               </a>
             </div>

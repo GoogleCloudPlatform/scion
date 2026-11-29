@@ -235,7 +235,7 @@ describe('ScionGithubUnmatchedSettings (M5.3b)', () => {
     expect(toggle.hasAttribute('disabled')).toBe(true);
   });
 
-  it('disables Save when custom text exceeds 1024 UTF-8 bytes', async () => {
+  it('disables Save when custom text exceeds 1024 UTF-8 bytes (ASCII and multibyte)', async () => {
     setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
 
     const el = document.createElement(
@@ -249,18 +249,27 @@ describe('ScionGithubUnmatchedSettings (M5.3b)', () => {
     const textarea = el.shadowRoot!.querySelector(
       '[data-testid="unmatched-reply-text"]'
     ) as HTMLTextAreaElement;
+    const saveBtn = el.shadowRoot!.querySelector(
+      '[data-testid="save-unmatched-settings-btn"]'
+    ) as HTMLElement;
+    const counter = (): Element | null =>
+      el.shadowRoot!.querySelector('[data-testid="unmatched-byte-counter"]');
+
+    // ASCII: 1025 bytes > 1024
     textarea.value = 'a'.repeat(1025);
     textarea.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
     await el.updateComplete;
 
-    const saveBtn = el.shadowRoot!.querySelector(
-      '[data-testid="save-unmatched-settings-btn"]'
-    ) as HTMLElement;
     expect(saveBtn.hasAttribute('disabled')).toBe(true);
-    expect(
-      el
-        .shadowRoot!.querySelector('[data-testid="unmatched-byte-counter"]')
-        ?.classList.contains('over-limit')
-    ).toBe(true);
+    expect(counter()?.classList.contains('over-limit')).toBe(true);
+
+    // Multibyte UTF-8: 342 × '€' is 342 characters but 1026 bytes (> 1024)
+    textarea.value = '€'.repeat(342);
+    textarea.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await el.updateComplete;
+
+    expect(saveBtn.hasAttribute('disabled')).toBe(true);
+    expect(counter()?.classList.contains('over-limit')).toBe(true);
+    expect(counter()?.textContent).toContain('1026 / 1024 bytes');
   });
 });

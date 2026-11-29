@@ -43,12 +43,14 @@ import '../shared/breadcrumb.js';
 import '../shared/integration-readiness.js';
 import type { IntegrationReadiness } from '../shared/integration-readiness.js';
 import '../shared/project-github-card.js';
-import { formatGitHubAssociationSummary } from '../shared/project-github-card.js';
-import './not-found.js';
 import {
-  formatGitHubRoutingSummary,
-  type ProjectGitHubTriggerRoutingView,
-  type ProjectGitHubTriggerSettings,
+  formatGitHubAssociationSummary,
+  formatGitHubInstallationLabel,
+} from '../shared/project-github-card.js';
+import './not-found.js';
+import type {
+  ProjectGitHubTriggerRoutingView,
+  ProjectGitHubTriggerSettings,
 } from '../triggers/github/source-settings-types.js';
 import {
   clearProjectGitHubTabsForTests,
@@ -68,6 +70,54 @@ export {
 };
 
 type ProjectSummary = ProjectGitHubSummary;
+
+/** Matches `WarningGitHubTriggersMultiProjectRepo` in `pkg/hub/handlers_github_trigger_settings.go`. */
+const WARNING_MULTI_PROJECT_REPO = 'multi_project_repo';
+
+interface GitHubRoutingSummary {
+  text: string;
+  isWarning: boolean;
+}
+
+/**
+ * Formats the project-scoped repository routing view for the Project GitHub
+ * page header (`GET /api/v1/projects/{id}/trigger-sources/github`).
+ * Kept page-local so `project-github.ts` has no value import into the
+ * Automation tab chunk (avoiding a shared Rollup chunk in `main.js`).
+ */
+function formatGitHubRoutingSummary(
+  repo: string,
+  routing: ProjectGitHubTriggerRoutingView | null | undefined,
+  warnings?: string[]
+): GitHubRoutingSummary | null {
+  if (!routing) return null;
+  const otherProjects = Array.isArray(routing.other_projects) ? routing.other_projects : [];
+  const repoLabel = repo || 'this repository';
+
+  if (routing.primary_project?.name) {
+    const primaryName = routing.primary_project.name;
+    const suffix = routing.is_primary ? ' (primary project)' : '';
+    return {
+      text: `Events for ${repoLabel} go to ${primaryName}${suffix}`,
+      isWarning: false,
+    };
+  }
+
+  const hasMultiProjectWarning =
+    (Array.isArray(warnings) && warnings.includes(WARNING_MULTI_PROJECT_REPO)) ||
+    otherProjects.length > 0;
+  if (hasMultiProjectWarning) {
+    return {
+      text: `Multiple projects share ${repoLabel} — events fan out to all`,
+      isWarning: true,
+    };
+  }
+
+  return {
+    text: `Events for ${repoLabel} go to this project`,
+    isWarning: false,
+  };
+}
 
 @customElement('scion-page-project-github')
 export class ScionPageProjectGithub extends LitElement {
@@ -522,12 +572,7 @@ export class ScionPageProjectGithub extends LitElement {
       info.remote.owner && info.remote.repo ? `${info.remote.owner}/${info.remote.repo}` : '';
     const statusState = info.status?.state;
     const associationSummary = connected ? formatGitHubAssociationSummary(info.association) : '';
-    const installationLabel =
-      connected && info.association.installation_id != null
-        ? info.association.account_login
-          ? `${info.association.account_login} · #${info.association.installation_id}`
-          : `#${info.association.installation_id}`
-        : '';
+    const installationLabel = connected ? formatGitHubInstallationLabel(info.association) : '';
     const effectiveReadiness = this.triggerReadiness ?? info.triggers_readiness ?? null;
     const routingSummary =
       connected && githubTriggersEnabled()
@@ -605,7 +650,7 @@ export class ScionPageProjectGithub extends LitElement {
         ${connected && (installationLabel || associationSummary)
           ? html`
               <div class="status-header-item" data-testid="github-header-association">
-                <span class="status-header-label">Association</span>
+                <span class="status-header-label">Installation</span>
                 ${installationLabel ? html`<code>${installationLabel}</code>` : nothing}
                 ${associationSummary
                   ? html`<span data-testid="github-header-association-basis"
