@@ -35,57 +35,32 @@ import {
   isProjectGitHubVisible,
 } from '../../client/project-github.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
+import { replaceSearch } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
+import { FEATURE_FLAGS_CHANGED_EVENT, githubTriggersEnabled } from '../../utils/feature-flags.js';
 import '../shared/breadcrumb.js';
 import '../shared/integration-readiness.js';
 import '../shared/project-github-card.js';
 import './not-found.js';
+import {
+  clearProjectGitHubTabsForTests,
+  getRegisteredProjectGitHubTabs,
+  registerProjectGitHubTab,
+  subscribeProjectGitHubTabs,
+  type ProjectGitHubSummary,
+  type ProjectGitHubTabContext,
+  type ProjectGitHubTabExtension,
+} from './project-github-tabs.js';
 
-interface ProjectSummary {
-  id: string;
-  name: string;
-  slug?: string;
-}
+export {
+  clearProjectGitHubTabsForTests,
+  registerProjectGitHubTab,
+  type ProjectGitHubTabContext,
+  type ProjectGitHubTabExtension,
+};
 
-export interface ProjectGitHubTabContext {
-  projectId: string;
-  project: ProjectSummary | null;
-  info: ProjectGitHubInfo;
-  onInfoChanged: (info: ProjectGitHubInfo) => void;
-}
-
-export interface ProjectGitHubTabExtension {
-  id: string;
-  label: string;
-  /** Lower numbers appear first. Built-in tabs use 20 (agent-access) and 30 (connection). */
-  order: number;
-  /** Whether the tab requires an active GitHub App connection. Defaults to true. */
-  requiresConnection?: boolean;
-  /** Optional visibility gate (e.g. experiment flag for Automation in M5.1). */
-  isEnabled?: () => boolean;
-  /** Render the tab panel body. */
-  render: (ctx: ProjectGitHubTabContext) => TemplateResult;
-}
-
-const registeredTabExtensions: ProjectGitHubTabExtension[] = [];
-
-/**
- * Register an additional tab on `/projects/{id}/github` (extension point for M5.1 Automation).
- */
-export function registerProjectGitHubTab(ext: ProjectGitHubTabExtension): void {
-  const idx = registeredTabExtensions.findIndex((t) => t.id === ext.id);
-  if (idx >= 0) {
-    registeredTabExtensions[idx] = ext;
-  } else {
-    registeredTabExtensions.push(ext);
-  }
-}
-
-/** Remove all registered tab extensions (for unit tests). */
-export function clearProjectGitHubTabsForTests(): void {
-  registeredTabExtensions.length = 0;
-}
+type ProjectSummary = ProjectGitHubSummary;
 
 @customElement('scion-page-project-github')
 export class ScionPageProjectGithub extends LitElement {
@@ -103,6 +78,29 @@ export class ScionPageProjectGithub extends LitElement {
   @state() private activeTab = 'agent-access';
 
   private requestedTabParam: string | null = null;
+  private userSelectedTab = false;
+  private unsubscribeTabs: (() => void) | null = null;
+  private automationRegisterRequested = false;
+
+  private maybeLoadAutomationTab(): void {
+    if (this.automationRegisterRequested || !githubTriggersEnabled()) return;
+    this.automationRegisterRequested = true;
+    void import('../triggers/github/register.js').catch(() => {
+      this.automationRegisterRequested = false;
+    });
+  }
+
+  private boundOnTabsOrFlagsChanged = (): void => {
+    this.maybeLoadAutomationTab();
+    if (this.githubInfo) {
+      const tabs = this.getTabs();
+      const activeStillExists = tabs.some((t) => t.id === this.activeTab);
+      if (!this.userSelectedTab || !activeStillExists) {
+        this.activeTab = this.resolveActiveTab(this.githubInfo, this.requestedTabParam);
+      }
+    }
+    this.requestUpdate();
+  };
 
   static override styles = css`
     :host {
@@ -244,10 +242,79 @@ export class ScionPageProjectGithub extends LitElement {
     }
   `;
 
+  private boundOnPopState = (): void => {
+    if (!/\/projects\/[^/]+\/github\/?$/.test(window.location.pathname)) return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    this.requestedTabParam = tabParam;
+    if (!this.githubInfo) return;
+    const resolved = this.resolveActiveTab(this.githubInfo, tabParam);
+    this.userSelectedTab = Boolean(tabParam);
+    if (resolved !== this.activeTab) {
+      this.activeTab = resolved;
+    }
+  };
+
+  /**
+   * Switches the active tab and keeps `?tab=<id>` in sync via `replaceState`
+   * (so browser Back leaves the page instead of stepping through every tab click).
+   * Used by tab clicks and header links (e.g. readiness → Automation).
+   */
+  selectTab(tabId: string): boolean {
+    if (!tabId) return false;
+    const tabs = this.getTabs();
+    const targetTab = tabs.find((t) => t.id === tabId);
+    if (!targetTab) return false;
+    if (this.githubInfo) {
+      const connected = isProjectGitHubConnected(this.githubInfo);
+      if (!connected && targetTab.requiresConnection !== false) return false;
+    }
+    this.userSelectedTab = true;
+    this.requestedTabParam = tabId;
+    this.activeTab = tabId;
+    this.syncTabInUrl(tabId);
+    return true;
+  }
+
+  private syncTabInUrl(tabId: string): void {
+    try {
+      const url = new URL(window.location.href);
+      if (!/\/projects\/[^/]+\/github\/?$/.test(url.pathname)) return;
+      if (url.searchParams.get('tab') === tabId) return;
+      url.searchParams.set('tab', tabId);
+      replaceSearch(url.searchParams);
+    } catch {
+      // Ignore invalid location URLs in constrained test environments.
+    }
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
+    this.unsubscribeTabs = subscribeProjectGitHubTabs(this.boundOnTabsOrFlagsChanged);
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnTabsOrFlagsChanged);
+    window.addEventListener('popstate', this.boundOnPopState);
+    this.maybeLoadAutomationTab();
     this.extractRouteParams();
     void this.loadData();
+  }
+
+  override disconnectedCallback(): void {
+    this.unsubscribeTabs?.();
+    this.unsubscribeTabs = null;
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnTabsOrFlagsChanged);
+    window.removeEventListener('popstate', this.boundOnPopState);
+    super.disconnectedCallback();
+  }
+
+  override updated(changed: Map<string, unknown>): void {
+    if (changed.has('pageData') && this.githubInfo) {
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get('tab');
+      if (tabParam !== this.requestedTabParam) {
+        this.requestedTabParam = tabParam;
+        this.activeTab = this.resolveActiveTab(this.githubInfo, tabParam);
+      }
+    }
   }
 
   private extractRouteParams(): void {
@@ -304,7 +371,7 @@ export class ScionPageProjectGithub extends LitElement {
       },
     ];
 
-    const extras = registeredTabExtensions.filter((t) => !t.isEnabled || t.isEnabled());
+    const extras = getRegisteredProjectGitHubTabs();
     return [...extras, ...builtIn].sort((a, b) => a.order - b.order);
   }
 
@@ -414,7 +481,7 @@ export class ScionPageProjectGithub extends LitElement {
     if (!this.githubInfo || !isProjectGitHubConnected(this.githubInfo)) return;
     if (this.getTabs().some((t) => t.id === 'automation')) {
       e.preventDefault();
-      this.activeTab = 'automation';
+      this.selectTab('automation');
     }
   }
 
@@ -459,7 +526,18 @@ export class ScionPageProjectGithub extends LitElement {
     }
 
     return html`
-      <div class="status-header" data-testid="github-status-header">
+      <div
+        class="status-header"
+        data-testid="github-status-header"
+        @select-github-tab=${
+          /* Forward hook for M1.4 header readiness link; no emitter yet. */ (
+            e: CustomEvent<{ tab?: string }>
+          ) => {
+            const tab = e.detail?.tab;
+            if (tab) this.selectTab(tab);
+          }
+        }
+      >
         <div class="status-header-item" data-testid="github-header-connection">
           <span class="status-dot ${dotClass}"></span>
           <strong>${statusText}</strong>
@@ -568,10 +646,7 @@ export class ScionPageProjectGithub extends LitElement {
           if (e.target !== e.currentTarget) return;
           const name = e.detail?.name;
           if (!name) return;
-          const targetTab = tabs.find((t) => t.id === name);
-          if (!targetTab) return;
-          if (!connected && targetTab.requiresConnection !== false) return;
-          this.activeTab = name;
+          this.selectTab(name);
         }}
       >
         ${tabs.map((tab) => {

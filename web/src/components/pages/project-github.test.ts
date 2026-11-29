@@ -394,6 +394,133 @@ describe('Project GitHub page shell (M1.5)', () => {
     ).toBe(true);
   });
 
+  it('reactively renders and activates a lower-order tab registered after initial render', async () => {
+    stubProjectFetch(makeProjectGitHub());
+
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="github-tab-agent-access"]')
+      ).not.toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')).toBeNull();
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="github-tab-agent-access"]')
+        ?.hasAttribute('active')
+    ).toBe(true);
+
+    // Register Automation after the page has already rendered
+    registerProjectGitHubTab({
+      id: 'automation',
+      label: 'Automation',
+      order: 10,
+      requiresConnection: true,
+      render: () => html`<div data-testid="late-automation">Late automation</div>`,
+    });
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="github-tab-automation"]')).not.toBeNull();
+    });
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')?.hasAttribute('active')
+    ).toBe(true);
+    expect(el.shadowRoot!.querySelector('[data-testid="late-automation"]')).not.toBeNull();
+  });
+
+  it('renders no Automation tab and makes zero trigger or preset requests when hub.github_triggers is off', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': false });
+    const fetchMock = stubProjectFetch(makeProjectGitHub());
+
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="github-tabs"]')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('scion-github-automation-tab')).toBeNull();
+
+    const requestedUrls = fetchMock.mock.calls.map(([url]) =>
+      typeof url === 'string' ? url : url instanceof URL ? url.pathname : (url as Request).url
+    );
+    expect(
+      requestedUrls.some((u) => u.includes('/triggers') || u.includes('/trigger-presets'))
+    ).toBe(false);
+  });
+
+  it('keeps ?tab=<id> in sync via replaceState on tab changes, header readiness switch, and restores on popstate', async () => {
+    registerProjectGitHubTab({
+      id: 'automation',
+      label: 'Automation',
+      order: 10,
+      requiresConnection: true,
+      render: () => html`<div data-testid="sync-automation">Automation body</div>`,
+    });
+    stubProjectFetch(makeProjectGitHub());
+
+    window.history.replaceState({}, '', '/projects/proj-gh-1/github?ref=header');
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="github-tab-automation"]')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    // 1. Clicking/showing another tab updates ?tab= via replaceState while preserving other params
+    const tabGroup = el.shadowRoot!.querySelector('[data-testid="github-tabs"]')!;
+    tabGroup.dispatchEvent(
+      new CustomEvent('sl-tab-show', { detail: { name: 'connection' }, bubbles: true })
+    );
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-tab-connection"]')?.hasAttribute('active')
+    ).toBe(true);
+    expect(window.location.search).toBe('?ref=header&tab=connection');
+    expect(replaceSpy).toHaveBeenCalled();
+
+    // 2. Header readiness link switching to Automation uses the same mechanism (select-github-tab)
+    const readinessSlot = el.shadowRoot!.querySelector('[data-testid="github-header-readiness"]')!;
+    readinessSlot.dispatchEvent(
+      new CustomEvent('select-github-tab', {
+        detail: { tab: 'automation' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')?.hasAttribute('active')
+    ).toBe(true);
+    expect(window.location.search).toBe('?ref=header&tab=automation');
+
+    // 3. Browser Back / popstate restores the tab from ?tab= (and defaults when absent)
+    window.history.replaceState({}, '', '/projects/proj-gh-1/github?tab=agent-access');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await el.updateComplete;
+
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="github-tab-agent-access"]')
+        ?.hasAttribute('active')
+    ).toBe(true);
+
+    window.history.replaceState({}, '', '/projects/proj-gh-1/github');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')?.hasAttribute('active')
+    ).toBe(true);
+  });
+
   it('renders 404 when the project remote is not on the App host', async () => {
     stubProjectFetch(
       makeProjectGitHub({
@@ -1024,7 +1151,9 @@ describe('Project GitHub page shell (M1.5)', () => {
       expect(connTab.hasAttribute('active'), tc.name).toBe(true);
     }
 
-    // Plain primary click calls preventDefault and switches to the automation tab.
+    // Reset URL after HappyDOM's native anchor navigation during un-prevented modified clicks,
+    // then verify plain primary click calls preventDefault, switches tabs, and syncs ?tab=automation.
+    window.history.replaceState({}, '', '/projects/proj-gh-1/github?tab=connection');
     const plainClick = new MouseEvent('click', {
       bubbles: true,
       composed: true,
@@ -1037,6 +1166,7 @@ describe('Project GitHub page shell (M1.5)', () => {
     expect(plainClick.defaultPrevented).toBe(true);
     const autoTab = el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')!;
     expect(autoTab.hasAttribute('active')).toBe(true);
+    expect(window.location.search).toBe('?tab=automation');
   });
 
   it('renders the Connection tab with both §3.5 paths for a non-admin project reader on an unassociated project with no admin API calls', async () => {

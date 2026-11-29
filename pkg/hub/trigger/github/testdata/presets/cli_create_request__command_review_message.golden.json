@@ -1,0 +1,47 @@
+{
+  "name": "github-review",
+  "source": {
+    "kind": "github",
+    "id": ""
+  },
+  "match": {
+    "types": [
+      "github.issue_comment.created",
+      "github.pull_request_review_comment.created",
+      "github.pull_request_review.submitted",
+      "github.pull_request.opened"
+    ],
+    "rules": [
+      {
+        "dialect": "cel",
+        "expr": "event.attributes.command == 'review' \u0026\u0026 event.attributes.is_pull_request == 'true' \u0026\u0026 event.attributes.is_fork == 'false' \u0026\u0026 event.attributes.author_association in ['OWNER', 'MEMBER', 'COLLABORATOR'] \u0026\u0026 event.attributes.sender_type != 'Bot'"
+      }
+    ],
+    "form": {
+      "preset": "github.command",
+      "version": 1,
+      "fields": {
+        "allow_bots": false,
+        "allowed_associations": [
+          "OWNER",
+          "MEMBER",
+          "COLLABORATOR"
+        ],
+        "command": "review",
+        "include_body": false,
+        "include_forks": false,
+        "include_review_comments": true,
+        "on": "pull_request"
+      }
+    }
+  },
+  "action": {
+    "type": "message",
+    "agentName": "lead",
+    "message": "Handle /review",
+    "wake": true
+  },
+  "subject": {
+    "mode": "new"
+  }
+}
