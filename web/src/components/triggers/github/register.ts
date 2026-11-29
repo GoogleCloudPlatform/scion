@@ -29,7 +29,6 @@
  */
 
 import { html, nothing, type TemplateResult } from 'lit';
-import { getProjectGitHubVisibility } from '../../../client/project-github.js';
 import { githubTriggersEnabled } from '../../../utils/feature-flags.js';
 import {
   registerEventColumns,
@@ -40,7 +39,21 @@ import {
 } from '../source-extensions.js';
 import type { TriggerEventDetail, TriggerEventSummary } from '../types.js';
 import { registerProjectGitHubTab } from '../../pages/project-github-tabs.js';
-import { GITHUB_SOURCE_KIND, isGitHubFormManaged } from './constants.js';
+import {
+  GITHUB_SOURCE_KIND,
+  getGitHubPageAvailable,
+  isGitHubFormManaged,
+  setGitHubPageAvailable,
+} from './constants.js';
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('scion:project-github-visibility', (e: Event) => {
+    const detail = (e as CustomEvent<{ projectId?: string; visible?: boolean }>).detail;
+    if (detail?.projectId && typeof detail.visible === 'boolean') {
+      setGitHubPageAvailable(detail.projectId, detail.visible);
+    }
+  });
+}
 
 function formatGitHubRepoNumber(event: TriggerEventSummary): string {
   const repo = event.attributes?.['repo'] || '';
@@ -166,7 +179,7 @@ export function registerGitHubExtensions(): void {
     },
     createRedirect: (projectId, presetId) => {
       if (!projectId) return null;
-      if (getProjectGitHubVisibility(projectId) === false) return null;
+      if (getGitHubPageAvailable(projectId) === false) return null;
       const base = `/projects/${encodeURIComponent(projectId)}/github`;
       return presetId ? `${base}?add=${encodeURIComponent(presetId)}` : base;
     },

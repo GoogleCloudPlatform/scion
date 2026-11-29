@@ -61,3 +61,19 @@ export function getGitHubFormPreset(form: unknown): string | null {
 export function isGitHubFormManaged(rule: { match?: { form?: unknown } }): boolean {
   return getGitHubFormPreset(rule.match?.form) !== null;
 }
+
+/**
+ * Tracks resolved GitHub page availability per projectId inside the lazy
+ * Triggers/GitHub chunk (kept out of `client/project-github.ts` exports so
+ * `assets/main.js` does not grow).
+ */
+const githubPageAvailable = new Map<string, boolean>();
+
+export function setGitHubPageAvailable(projectId: string, available: boolean): void {
+  if (!projectId) return;
+  githubPageAvailable.set(projectId, available);
+}
+
+export function getGitHubPageAvailable(projectId: string): boolean | undefined {
+  return githubPageAvailable.get(projectId);
+}

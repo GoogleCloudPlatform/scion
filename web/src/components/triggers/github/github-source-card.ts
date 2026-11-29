@@ -44,7 +44,12 @@ import {
 } from '../../../utils/feature-flags.js';
 import '../../shared/integration-readiness.js';
 import type { TriggerDefinition } from '../types.js';
-import { GITHUB_COMMAND_PRESET_ID, GITHUB_SOURCE_KIND, getGitHubFormPreset } from './constants.js';
+import {
+  GITHUB_COMMAND_PRESET_ID,
+  GITHUB_SOURCE_KIND,
+  getGitHubFormPreset,
+  setGitHubPageAvailable,
+} from './constants.js';
 
 export { resolveGitHubAssociationDisplay, type GitHubAssociationDisplay };
 
@@ -247,9 +252,13 @@ export class ScionGithubSourceCard extends LitElement {
     if (seq !== this.loadSeq || !this.isConnected || !this.enabled) return;
 
     if (!res.ok || !isProjectGitHubVisible(res.info)) {
+      if (res.ok || res.status === 404) {
+        setGitHubPageAvailable(targetProjectId, false);
+      }
       this.githubInfo = null;
       return;
     }
+    setGitHubPageAvailable(targetProjectId, true);
     this.githubInfo = res.info;
   }
 
