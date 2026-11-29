@@ -288,7 +288,7 @@ func TestConversationLifecycle_DeleteDM_FreshConversationAndSideEffects(t *testi
 	require.NotNil(t, stars)
 	_, _, err = stars.AddMessageStar(ctx, alice.ID, StarTarget{
 		MessageID: oldMsg.ID,
-		Selector:  StarSelector{ConversationKey: dmKey, Channel: "web", ThreadID: dmKey},
+		Selector:  StarSelector{ConversationKey: dmKey, Channel: "web", ConversationID: oldConv.ID},
 	})
 	require.NoError(t, err)
 
