@@ -243,10 +243,11 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 		report.Outcome = OutcomeUnavailable
 		report.Trajectory = TrajectorySkipped
 		report.Usage = UsageSkipped
-		report.ErrorCode = ErrCodeHomeUnreadable
 		if !target.HomeReadable {
+			report.ErrorCode = ErrCodeHomeUnreadable
 			report.Error = fmt.Sprintf("runtime %q home is not readable by broker", target.RuntimeName)
 		} else {
+			report.ErrorCode = ErrCodeHomeUnresolved
 			report.Error = "agent home directory could not be resolved"
 		}
 		report.FinishedAt = e.now().UTC().Format(time.RFC3339)

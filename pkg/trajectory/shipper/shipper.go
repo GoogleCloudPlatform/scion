@@ -1608,6 +1608,7 @@ func (s *Shipper) shipArtifactLocked(
 						if cerr := commitSegmentLocked(entry, pendingSeg.ByteStart, entry.Pending.ByteEnd, nextGuardHash, nextGuardLen, now); cerr != nil {
 							return true, cerr
 						}
+						s.recordRunBytesShipped(st, pendingSeg.RawSize)
 						if serr := s.saveState(st); serr != nil {
 							return true, serr
 						}

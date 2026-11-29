@@ -46,6 +46,7 @@ type seamFakeHub struct {
 	mu             sync.Mutex
 	reports        []harvest.Report
 	segs           int
+	usageCalls     int
 	preparedRunIDs []string
 	onPrepare      func(ctx context.Context)
 }
@@ -79,6 +80,9 @@ func (f *seamFakeHub) CommitTrajectorySegment(_ context.Context, _, segID string
 }
 
 func (f *seamFakeHub) IngestUsageEvents(_ context.Context, _ string, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+	f.mu.Lock()
+	f.usageCalls++
+	f.mu.Unlock()
 	return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
 }
 
@@ -1007,4 +1011,240 @@ func TestHarvest_MultiHubRoutingAndReinitialize(t *testing.T) {
 	if usageB2.Load() != 0 {
 		t.Fatalf("expected 0 duplicate usage calls on replay, got %d", usageB2.Load())
 	}
+}
+
+// setupVictimAgentHome seeds an agent home at <projDir>/agents/<slug>/home with
+// a baselined Claude session containing unshipped trajectory bytes AND a
+// non-empty Hub usage outbox, returning snapshots of state.json and staging.jsonl
+// so tests can prove neither was modified.
+func setupVictimAgentHome(t *testing.T, projDir, slug, hubID, victimAgentID, victimRunID string) (homeDir, statePath, stagingPath string, stateBytes []byte, stateMtime time.Time, stagingBytes []byte) {
+	t.Helper()
+	agentDir := filepath.Join(projDir, "agents", slug)
+	homeDir = filepath.Join(agentDir, "home")
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
+		t.Fatalf("mkdir victim homeDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(`{"harness":"claude"}`), 0o600); err != nil {
+		t.Fatalf("write victim scion-agent.json: %v", err)
+	}
+	sessPath := filepath.Join(homeDir, ".claude", "projects", "p", "session.jsonl")
+	if err := os.MkdirAll(filepath.Dir(sessPath), 0o755); err != nil {
+		t.Fatalf("mkdir victim claude dir: %v", err)
+	}
+	if err := os.WriteFile(sessPath, []byte("{\"msg\":\"victim-baseline\"}\n"), 0o600); err != nil {
+		t.Fatalf("write victim baseline: %v", err)
+	}
+	sh, err := shipper.New(shipper.Config{HomeDir: homeDir, RunID: victimRunID, Harness: "claude"})
+	if err != nil {
+		t.Fatalf("shipper.New victim: %v", err)
+	}
+	if _, err := sh.Baseline(context.Background()); err != nil {
+		t.Fatalf("shipper.Baseline victim: %v", err)
+	}
+	f, err := os.OpenFile(sessPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open victim sessPath: %v", err)
+	}
+	if _, err := f.WriteString("{\"msg\":\"victim-unshipped-secret\"}\n"); err != nil {
+		_ = f.Close()
+		t.Fatalf("append victim sessPath: %v", err)
+	}
+	_ = f.Close()
+
+	appendCrashLeftOutboxEvent(t, homeDir, hubID, victimAgentID, victimRunID)
+
+	statePath = shipper.StatePath(homeDir)
+	stateBytes, err = os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read victim state.json: %v", err)
+	}
+	stInfo, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatalf("stat victim state.json: %v", err)
+	}
+	stateMtime = stInfo.ModTime()
+
+	stagingPath = filepath.Join(telemetry.HubAnalyticsOutboxDirFor(homeDir), "staging.jsonl")
+	stagingBytes, err = os.ReadFile(stagingPath)
+	if err != nil {
+		t.Fatalf("read victim staging.jsonl: %v", err)
+	}
+	return homeDir, statePath, stagingPath, stateBytes, stateMtime, stagingBytes
+}
+
+func assertVictimHomeUntouched(t *testing.T, label, statePath, stagingPath string, wantState []byte, wantMtime time.Time, wantStaging []byte) {
+	t.Helper()
+	gotState, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("%s: read state.json after: %v", label, err)
+	}
+	if !bytes.Equal(gotState, wantState) {
+		t.Fatalf("%s: victim state.json was modified!\nbefore=%s\nafter=%s", label, wantState, gotState)
+	}
+	stInfo, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatalf("%s: stat state.json after: %v", label, err)
+	}
+	if !stInfo.ModTime().Equal(wantMtime) {
+		t.Fatalf("%s: victim state.json mtime changed: before=%v after=%v", label, wantMtime, stInfo.ModTime())
+	}
+	gotStaging, err := os.ReadFile(stagingPath)
+	if err != nil {
+		t.Fatalf("%s: victim outbox staging.jsonl missing or unreadable: %v", label, err)
+	}
+	if !bytes.Equal(gotStaging, wantStaging) {
+		t.Fatalf("%s: victim outbox staging.jsonl was modified", label)
+	}
+}
+
+// TestDeleteAgentFenced_UnresolvedProjectPathDoesNotHarvestOtherAgentHome
+// defeats Pass 6 R1: when a soft-delete or hard-delete names a Hub projectId
+// but has no resolved projectPath, the broker must NOT fall back to CWD or
+// ~/.scion and harvest another agent's home with the same slug; instead it
+// reports outcome=unavailable with error_code=home_unresolved and leaves both
+// global and CWD victim homes untouched.
+func TestDeleteAgentFenced_UnresolvedProjectPathDoesNotHarvestOtherAgentHome(t *testing.T) {
+	const slug = "ag-same-slug"
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	// Victim 1: global ~/.scion/agents/<slug>/home
+	globalProjDir := filepath.Join(fakeHome, ".scion")
+	_, gStatePath, gStagingPath, gStateBytes, gStateMtime, gStagingBytes := setupVictimAgentHome(
+		t, globalProjDir, slug, "hub-1", "victim-global-id", "victim-global-run",
+	)
+
+	// Victim 2: broker CWD project <cwd>/.scion/agents/<slug>/home
+	cwdRoot := t.TempDir()
+	cwdProjDir := filepath.Join(cwdRoot, ".scion")
+	_, cStatePath, cStagingPath, cStateBytes, cStateMtime, cStagingBytes := setupVictimAgentHome(
+		t, cwdProjDir, slug, "hub-1", "victim-cwd-id", "victim-cwd-run",
+	)
+	t.Chdir(cwdRoot)
+
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{
+			name:  "soft_delete_unresolved_project_path",
+			query: "deleteFiles=false&softDelete=true",
+		},
+		{
+			name:  "hard_delete_unresolved_project_path",
+			query: "deleteFiles=true&softDelete=false",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agentUUID := api.NewUUID()
+			projID := api.NewUUID()
+			runID := "run-unresolved-" + tc.name
+
+			fakeHub := &seamFakeHub{}
+			rt := scionrt.NewDockerRuntime()
+			hm := &harvestHandlerManager{
+				rt: rt,
+				listAgents: []api.AgentInfo{{
+					Name:        slug,
+					ContainerID: "cid-unresolved",
+					ProjectID:   projID,
+					RunID:       runID,
+					Labels: map[string]string{
+						api.LabelAgentID: agentUUID,
+					},
+					// ProjectPath intentionally empty (unresolved).
+				}},
+			}
+			srv := New(ServerConfig{BrokerID: "b1"}, hm, rt, config.RuntimeBuildRecord{})
+			srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+			req := httptest.NewRequest(
+				http.MethodDelete,
+				"/api/v1/agents/"+slug+"?projectId="+projID+"&agentId="+agentUUID+"&runId="+runID+"&"+tc.query,
+				nil,
+			)
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, req)
+
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want 204; body=%s", w.Code, w.Body.String())
+			}
+			if fakeHub.segs != 0 {
+				t.Fatalf("expected 0 PrepareTrajectorySegment calls, got %d", fakeHub.segs)
+			}
+			if fakeHub.usageCalls != 0 {
+				t.Fatalf("expected 0 IngestUsageEvents calls, got %d", fakeHub.usageCalls)
+			}
+			if fakeHub.reportCount() != 1 {
+				t.Fatalf("expected 1 harvest report, got %d", fakeHub.reportCount())
+			}
+			rep := fakeHub.lastReport()
+			if rep.Outcome != harvest.OutcomeUnavailable || rep.ErrorCode != harvest.ErrCodeHomeUnresolved {
+				t.Fatalf("expected outcome=unavailable error_code=home_unresolved, got %+v", rep)
+			}
+			if rep.Trajectory != harvest.TrajectorySkipped || rep.Usage != harvest.UsageSkipped {
+				t.Fatalf("expected trajectory=skipped usage=skipped, got %+v", rep)
+			}
+
+			assertVictimHomeUntouched(t, "global victim", gStatePath, gStagingPath, gStateBytes, gStateMtime, gStagingBytes)
+			assertVictimHomeUntouched(t, "cwd victim", cStatePath, cStagingPath, cStateBytes, cStateMtime, cStagingBytes)
+		})
+	}
+}
+
+// TestPreResetHarvest_UnresolvedProjectPathDoesNotHarvestOtherAgentHome
+// defeats Pass 6 R1 on the pre_reset seam: when opts.ProjectPath is empty
+// while req.ProjectID is set, pre_reset must NOT fall back to CWD or ~/.scion
+// and must report outcome=unavailable with error_code=home_unresolved while
+// leaving both global and CWD victim homes untouched.
+func TestPreResetHarvest_UnresolvedProjectPathDoesNotHarvestOtherAgentHome(t *testing.T) {
+	const slug = "ag-reset-victim"
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	globalProjDir := filepath.Join(fakeHome, ".scion")
+	_, gStatePath, gStagingPath, gStateBytes, gStateMtime, gStagingBytes := setupVictimAgentHome(
+		t, globalProjDir, slug, "hub-1", "victim-global-id", "victim-global-run",
+	)
+
+	cwdRoot := t.TempDir()
+	cwdProjDir := filepath.Join(cwdRoot, ".scion")
+	_, cStatePath, cStagingPath, cStateBytes, cStateMtime, cStagingBytes := setupVictimAgentHome(
+		t, cwdProjDir, slug, "hub-1", "victim-cwd-id", "victim-cwd-run",
+	)
+	t.Chdir(cwdRoot)
+
+	fakeHub := &seamFakeHub{}
+	rt := scionrt.NewDockerRuntime()
+	mgr := agent.NewManager(rt)
+	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+	rep := srv.runPreResetHarvest(context.Background(), nil, mgr, "docker", CreateAgentRequest{
+		ID:        api.NewUUID(),
+		Slug:      slug,
+		ProjectID: api.NewUUID(),
+	}, api.StartOptions{
+		Name:        slug,
+		RunID:       "run-reset-unresolved",
+		ProjectPath: "", // intentionally unresolved
+	})
+	if rep == nil {
+		t.Fatal("expected non-nil pre_reset Report")
+	}
+	if rep.Outcome != harvest.OutcomeUnavailable || rep.ErrorCode != harvest.ErrCodeHomeUnresolved {
+		t.Fatalf("expected outcome=unavailable error_code=home_unresolved, got %+v", *rep)
+	}
+	if rep.Trajectory != harvest.TrajectorySkipped || rep.Usage != harvest.UsageSkipped {
+		t.Fatalf("expected trajectory=skipped usage=skipped, got %+v", *rep)
+	}
+	if fakeHub.segs != 0 {
+		t.Fatalf("expected 0 PrepareTrajectorySegment calls, got %d", fakeHub.segs)
+	}
+	if fakeHub.usageCalls != 0 {
+		t.Fatalf("expected 0 IngestUsageEvents calls, got %d", fakeHub.usageCalls)
+	}
+
+	assertVictimHomeUntouched(t, "global victim", gStatePath, gStagingPath, gStateBytes, gStateMtime, gStagingBytes)
+	assertVictimHomeUntouched(t, "cwd victim", cStatePath, cStagingPath, cStateBytes, cStateMtime, cStagingBytes)
 }

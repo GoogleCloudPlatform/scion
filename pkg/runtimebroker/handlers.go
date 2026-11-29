@@ -3753,7 +3753,7 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	// so a slow harvest never pushes file deletion past the Hub's deadline.
 	// [P6.2 hook]: returns *harvest.Report for future custody-hold checks; in
 	// P6.1 the delete proceeds unless the fence has expired.
-	if (filesToDelete || softDelete) && !filesOfOtherRun && !localOnly {
+	if (filesToDelete || softDelete || (deleteFiles && projectPath == "" && deleteHubProjectID != "")) && !filesOfOtherRun && !localOnly {
 		_ = s.runPreDeleteHarvest(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
 		if s.refuseStaleDelete(w, fence, "harvested", id, projectID, runID) {
 			return

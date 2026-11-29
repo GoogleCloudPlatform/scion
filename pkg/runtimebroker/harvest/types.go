@@ -66,6 +66,7 @@ const (
 	ErrCodeLockTimeout     = "lock_timeout"
 	ErrCodeUIDMismatch     = "uid_mismatch"
 	ErrCodeHomeUnreadable  = "home_unreadable"
+	ErrCodeHomeUnresolved  = "home_unresolved"
 	ErrCodeHubUnavailable  = "hub_unavailable"
 	ErrCodeHubMismatch     = "hub_mismatch"
 	ErrCodeHubNotVerified  = "hub_not_verified"

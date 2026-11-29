@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
@@ -183,6 +184,22 @@ func (s *Server) resolveHarvestTarget(
 		return target
 	}
 
+	// Never fall back to the broker's CWD or global project when a Hub project
+	// ID is present without a resolved projectPath — doing so could resolve a
+	// different agent's home sharing the same slug (R1). Likewise refuse empty
+	// or non-clean slugs.
+	if strings.TrimSpace(slug) == "" || !isSingleCleanPathElement(slug) {
+		return target
+	}
+	if strings.TrimSpace(projectPath) == "" && strings.TrimSpace(projectID) != "" {
+		return target
+	}
+	if strings.TrimSpace(projectPath) != "" && strings.TrimSpace(projectID) != "" {
+		if diskProjectID := readProjectIDMarker(projectPath); diskProjectID != "" && diskProjectID != projectID {
+			return target
+		}
+	}
+
 	dirs, err := agent.ResolveMoveBundleDirsForRuntime(ctx, agent.MoveBundleRuntimeInput{
 		RuntimeName: runtimeName,
 		AgentSlug:   slug,
@@ -201,6 +218,16 @@ func (s *Server) resolveHarvestTarget(
 	}
 
 	return target
+}
+
+// readProjectIDMarker reads <projectPath>/project-id if present and returns
+// its trimmed value, or "" if absent or unreadable.
+func readProjectIDMarker(projectPath string) string {
+	data, err := os.ReadFile(filepath.Join(projectPath, "project-id"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
 }
 
 // readHarnessFromAgentDir reads the canonical harness type (e.g. "claude") from
@@ -243,6 +270,7 @@ func (s *Server) runPreDeleteHarvest(
 	if effectiveAgentID == "" {
 		effectiveAgentID = target.agentID
 	}
+	agentIDMismatch := hubAgentID != "" && target.agentID != "" && hubAgentID != target.agentID
 	effectiveRunID := runID
 	if effectiveRunID == "" {
 		effectiveRunID = target.runID
@@ -252,8 +280,9 @@ func (s *Server) runPreDeleteHarvest(
 		effectiveProjectID = target.projectID
 	}
 	// Fallback for purgeRetained / file-only deletes where no container carries
-	// scion.run_id: read the recorded files-owner run from broker host state.
-	if effectiveRunID == "" {
+	// scion.run_id: read the recorded files-owner run from broker host state,
+	// but ONLY when the project path is unambiguously resolved.
+	if effectiveRunID == "" && !agentIDMismatch && (strings.TrimSpace(projectPath) != "" || strings.TrimSpace(effectiveProjectID) == "") {
 		if owner, err := agent.RecordedRunOwner(agent.RunOwnerTarget{
 			ProjectPath:  projectPath,
 			AgentName:    target.name,
@@ -282,17 +311,29 @@ func (s *Server) runPreDeleteHarvest(
 		return nil
 	}
 
-	ht := s.resolveHarvestTarget(
-		harvestCtx,
-		target.mgr,
-		"",
-		target.name,
-		effectiveAgentID,
-		effectiveProjectID,
-		effectiveRunID,
-		projectPath,
-		target.harness,
-	)
+	var ht harvest.Target
+	if agentIDMismatch {
+		ht = harvest.Target{
+			AgentID:      effectiveAgentID,
+			Slug:         target.name,
+			ProjectID:    effectiveProjectID,
+			RunID:        effectiveRunID,
+			Harness:      target.harness,
+			HomeReadable: true,
+		}
+	} else {
+		ht = s.resolveHarvestTarget(
+			harvestCtx,
+			target.mgr,
+			"",
+			target.name,
+			effectiveAgentID,
+			effectiveProjectID,
+			effectiveRunID,
+			projectPath,
+			target.harness,
+		)
+	}
 	ht.Hub = hubAdapter
 	ht.HubID = hubID
 
@@ -346,8 +387,9 @@ func (s *Server) runPreResetHarvest(
 	effectiveRunID := opts.RunID
 	// Real Hub reprovision dispatches send no RunID ("A provision starts no
 	// run"); resolve the prior run from broker host state so pre_reset can
-	// ship unshipped trajectory bytes before resetAgentHome moves the home.
-	if effectiveRunID == "" {
+	// ship unshipped trajectory bytes before resetAgentHome moves the home,
+	// but ONLY when the project path is unambiguously resolved.
+	if effectiveRunID == "" && (strings.TrimSpace(opts.ProjectPath) != "" || strings.TrimSpace(req.ProjectID) == "") {
 		if owner, err := agent.RecordedRunOwner(agent.RunOwnerTargetFor(opts)); err == nil && owner != "" {
 			effectiveRunID = owner
 		}
