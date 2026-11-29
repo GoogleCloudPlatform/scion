@@ -159,7 +159,7 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 
 	// /api/v1/conversations/
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/", methods: []string{http.MethodPost}},
-	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}", methods: []string{http.MethodGet}},
+	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}", methods: []string{http.MethodGet, http.MethodDelete}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages/{messageId}", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages/{messageId}/attachments/{attachmentId}", methods: []string{http.MethodGet}},
