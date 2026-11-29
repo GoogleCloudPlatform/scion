@@ -276,7 +276,28 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 		// background grandchildren left behind by the exporter cannot survive.
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		if stderrDone != nil {
-			<-stderrDone
+			// Bound stderr draining so a grandchild that escaped the process
+			// group (e.g. via setsid) and kept fd 2 open cannot block the
+			// runner or hold state.lock past the export/round deadline.
+			drainTimeout := 2 * time.Second
+			if dl, ok := runCtx.Deadline(); ok {
+				if rem := time.Until(dl); rem < drainTimeout {
+					drainTimeout = max(rem, 0)
+				}
+			}
+			if drainTimeout <= 0 {
+				_ = stderrR.Close()
+				<-stderrDone
+			} else {
+				timer := time.NewTimer(drainTimeout)
+				select {
+				case <-stderrDone:
+					timer.Stop()
+				case <-timer.C:
+					_ = stderrR.Close()
+					<-stderrDone
+				}
+			}
 		}
 
 		select {

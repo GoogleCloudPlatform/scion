@@ -356,6 +356,15 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 	}
 	if entry.SnapshotGap != "" {
 		res.GapArtifacts++
+		gapDirty := false
+		if entry.SnapshotInProgress != nil {
+			_ = removeTmpFileNoFollow(resolvedHome, entry.SnapshotInProgress.TempName)
+			entry.SnapshotInProgress = nil
+			entry.SnapshotAttemptedAt = nil
+			entry.Pending = nil
+			entry.UpdatedAt = &now
+			gapDirty = true
+		}
 		if entry.SnapshotGapLoggedRunID != s.cfg.RunID {
 			slog.Info("trajectory shipper: skipping artifact with capture gap",
 				"artifact", art.NativeRelativePath,
@@ -365,6 +374,9 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			)
 			entry.SnapshotGapLoggedRunID = s.cfg.RunID
 			entry.UpdatedAt = &now
+			gapDirty = true
+		}
+		if gapDirty {
 			if err := SaveState(s.cfg.HomeDir, st); err != nil {
 				return true, err
 			}

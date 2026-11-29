@@ -257,6 +257,32 @@ printf '{"exported":true}\n' > "$out"
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+
+	// 6. R1 regression: a grandchild that escapes the process group via setsid
+	//    and holds fd 2 (stderr) open must NOT block the runner past its drain
+	//    bound or parent context deadline.
+	if setsidPath, serr := exec.LookPath("setsid"); serr == nil {
+		setsidScript := filepath.Join(binDir, "setsid-hold-stderr")
+		setsidPidFile := filepath.Join(t.TempDir(), "setsid.pid")
+		require.NoError(t, os.WriteFile(setsidScript, []byte(fmt.Sprintf(
+			"#!/bin/sh\n%s sleep 20 >/dev/null </dev/null &\necho $! > \"$1\"\nsleep 0.1\nprintf 'ok' > \"$2\"\nexit 0\n",
+			setsidPath,
+		)), 0o755))
+		t.Cleanup(func() {
+			if raw, rerr := os.ReadFile(setsidPidFile); rerr == nil {
+				if p, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && p > 0 {
+					_ = syscall.Kill(p, syscall.SIGKILL)
+				}
+			}
+		})
+		outSetsid := filepath.Join(t.TempDir(), "exp-setsid.out")
+		shortCtx, shortCancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		defer shortCancel()
+		start := time.Now()
+		require.NoError(t, runner(shortCtx, []string{setsidScript, setsidPidFile, "{out}"}, outSetsid, 4096))
+		elapsed := time.Since(start)
+		assert.Less(t, elapsed, 3*time.Second, "setsid grandchild holding fd 2 must not block runner (took %s)", elapsed)
+	}
 }
 
 type rootDropUploader struct {

@@ -1397,3 +1397,78 @@ func TestSnapshotSourceDeletedMidGeneration_ReleasesTmpAndInProgressState(t *tes
 	require.NoError(t, err)
 	assert.Empty(t, entries, "temp file must be deleted when source is removed mid-generation")
 }
+
+// TestSnapshotGap_ReleasesInProgressTempFile pins Pass 6 O1: if an entry with
+// an in-progress snapshot generation later records a SnapshotGap (for example
+// after markRebaselineSkipped followed by deferred baseline completion), its
+// temp file and SnapshotInProgress state are released so temp-cap accounting
+// returns to 0.
+func TestSnapshotGap_ReleasesInProgressTempFile(t *testing.T) {
+	home := t.TempDir()
+	rel := ".gemini/antigravity-cli/conversations/conv-gap-inprog.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+	var rows []string
+	for i := 0; i < 40; i++ {
+		rows = append(rows, strings.Repeat("gap-inprog-payload-", 20))
+	}
+	createTestSQLiteDB(t, dbPath, rows, false)
+
+	up := newRecordingUploader(nil)
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-o1-gap-inprog",
+		Harness:          "antigravity",
+		BackfillExisting: true,
+		MaxSegmentBytes:  4096,
+		MaxRoundBytes:    4096, // commit chunk 0, leaving SnapshotInProgress != nil
+		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
+	})
+	require.NoError(t, err)
+
+	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, r1.SegmentsShipped)
+
+	st1, _, err := LoadState(home)
+	require.NoError(t, err)
+	require.NotNil(t, st1.Artifacts[rel].SnapshotInProgress)
+	require.Greater(t, inProgressTempBytes(st1), int64(0))
+
+	// Simulate markRebaselineSkipped leaving SnapshotInProgress intact with
+	// NeedsBaseline=true and Baseline=true (and BackfillExisting=false).
+	st1.BackfillExisting = false
+	var skipped []RefusedPath
+	markRebaselineSkipped(st1, DiscoveredArtifact{
+		NativeRelativePath: rel,
+		Kind:               ArtifactKindSnapshot,
+	}, st1.Artifacts[rel], errors.New("transient stat failure"), time.Now().UTC(), &skipped)
+	require.NoError(t, SaveState(home, st1))
+
+	// Next round completes deferred baseline, records SnapshotGap, and releases
+	// the temp file and SnapshotInProgress state.
+	sNoBackfill, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-o1-gap-inprog",
+		Harness:          "antigravity",
+		BackfillExisting: false,
+		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
+	})
+	require.NoError(t, err)
+	r2, err := sNoBackfill.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Equal(t, 0, r2.SegmentsShipped)
+	assert.Equal(t, 1, r2.GapArtifacts)
+
+	st2, _, err := LoadState(home)
+	require.NoError(t, err)
+	assert.Equal(t, SnapshotGapPreBaselineContent, st2.Artifacts[rel].SnapshotGap)
+	assert.Nil(t, st2.Artifacts[rel].SnapshotInProgress, "gapped entry must release SnapshotInProgress")
+	assert.Equal(t, int64(0), inProgressTempBytes(st2), "gapped entry must release temp-cap accounting")
+
+	entries, err := os.ReadDir(TmpDir(home))
+	require.NoError(t, err)
+	assert.Empty(t, entries, "gapped entry's temp file must be removed from tmp/")
+}
