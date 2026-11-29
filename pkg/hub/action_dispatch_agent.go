@@ -756,7 +756,7 @@ func (a *dispatchAgentAction) Preauthorize(ctx context.Context, req hubfire.Fire
 	}
 	// Defence in depth for callers invoking fireAction directly (bypassing
 	// trigger.Dispatcher's PreFireRefuser hook).
-	if reason, _, refused := (serverTriggerCore{srv: a.srv}).PreFireRefusal(ctx, &store.Trigger{ID: req.Authority.DefinitionID}, req.ActionType, req.Event); refused {
+	if reason, _, refused := a.srv.preFireRefusal(ctx, req.Authority.DefinitionID, req.ActionType, req.Event); refused {
 		return &FireRefusal{Reason: reason}, nil
 	}
 	return nil, nil

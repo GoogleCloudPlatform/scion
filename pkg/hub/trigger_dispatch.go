@@ -623,6 +623,10 @@ func (c serverTriggerCore) Experiment(name string) bool {
 	return c.srv.experimentEnabled(name)
 }
 
+func (s *Server) preFireRefusal(ctx context.Context, triggerID, actionType string, ev *hubfire.FireEvent) (string, string, bool) {
+	return (serverTriggerCore{srv: s}).PreFireRefusal(ctx, &store.Trigger{ID: triggerID}, actionType, ev)
+}
+
 func (c serverTriggerCore) OnEventEvaluated(ctx context.Context, ev *store.TriggerEvent, outcome trigger.EventEvaluationOutcome, attempts int) {
 	if c.srv == nil || ev == nil {
 		return
