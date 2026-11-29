@@ -833,7 +833,9 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
 
   it('keeps form pane disabled when system_one is admitted via DIAL and trigger contains a system_one rule (J16-2 O6)', async () => {
     registerSourceKind('demo-source', { label: 'Demo App', sourceIdMode: 'none' });
-    const formRenderSpy = vi.fn(() => html`<div data-demo-form-pane>form</div>`);
+    const formRenderSpy = vi.fn(
+      (): ReturnType<typeof html> => html`<div data-demo-form-pane>form</div>`
+    );
     registerFormAuthoring('demo-source', {
       label: 'Preset form',
       render: formRenderSpy,
@@ -867,7 +869,7 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockImplementation((url: string) => {
+      vi.fn().mockImplementation((url: string): Promise<Response> => {
         if (url.includes('/triggers/dialects')) {
           return Promise.resolve(
             jsonResponse([

@@ -638,7 +638,7 @@ describe('scion-trigger-where-editor', () => {
     let resolveNextProject!: (res: Response) => void;
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockImplementation((url: string) => {
+      vi.fn().mockImplementation((url: string): Promise<Response> => {
         if (url.includes('proj-next')) {
           return new Promise<Response>((resolve) => {
             resolveNextProject = resolve;
@@ -834,6 +834,33 @@ describe('scion-trigger-where-editor', () => {
     expect(readSystemOneSpecInstance(compactPicked)).toBe('prod-s1');
     expect(writeSystemOneSpecInstance(compactPicked, undefined)).toBe(compactLarge);
 
+    // O-A: compact ~2.2 KB+ deeply nested spec with a trailing newline stays compact (<= 4096 B) and keeps trailing '\n'.
+    const deepQuestions = Array.from({ length: 8 }, (_, idx) => ({
+      id: `q${idx + 1}`,
+      type: 'choice',
+      instructions: `Classify event severity bucket ${idx + 1}.`,
+      options: [
+        { id: 'low', label: 'Low', description: 'Routine event with no action needed.' },
+        { id: 'medium', label: 'Medium', description: 'Needs triage within business hours.' },
+        { id: 'high', label: 'High', description: 'Immediate on-call escalation required.' },
+      ],
+    }));
+    const compactWithTrailingNewline = `${JSON.stringify({
+      inputs: ['event.type', 'event.attributes'],
+      spec: {
+        version: 1,
+        questions: deepQuestions,
+        output: { question: 'q1' },
+      },
+    })}\n`;
+    expect(new TextEncoder().encode(compactWithTrailingNewline).length).toBeGreaterThan(2000);
+    const trailingPicked = writeSystemOneSpecInstance(compactWithTrailingNewline, 'prod-s1');
+    expect(trailingPicked.endsWith('\n')).toBe(true);
+    expect(trailingPicked.trim().includes('\n')).toBe(false);
+    expect(new TextEncoder().encode(trailingPicked).length).toBeLessThanOrEqual(4096);
+    expect(readSystemOneSpecInstance(trailingPicked)).toBe('prod-s1');
+    expect(writeSystemOneSpecInstance(trailingPicked, undefined)).toBe(compactWithTrailingNewline);
+
     // Indented input keeps 2-space indentation.
     const prettyEnvelope = '{\n  "spec": {\n    "version": 1,\n    "questions": []\n  }\n}';
     const prettyPicked = writeSystemOneSpecInstance(prettyEnvelope, 'prod-s1');
@@ -853,28 +880,81 @@ describe('scion-trigger-where-editor', () => {
     expect(readSystemOneSpecInstance(bare)).toBe('bare-inst');
     expect(readSystemOneSpecInstance(writeSystemOneSpecInstance(bare, 'bare-2'))).toBe('bare-2');
 
-    // N2 / SO-N1 (kills M5): invalid JSON, non-object spec, unrecognised root shape, and no-op clears return expr unchanged.
+    // N2 / SO-N1 / N-B (kills M5 and M5d): invalid JSON, non-object spec, unrecognised root shape,
+    // and no-op clears (including non-canonical indent-4 and whitespace-padded inputs) return expr unchanged.
     expect(writeSystemOneSpecInstance('{invalid', 'prod-s1')).toBe('{invalid');
     expect(writeSystemOneSpecInstance('', undefined)).toBe('');
     expect(writeSystemOneSpecInstance(envelope, undefined)).toBe(envelope);
     expect(writeSystemOneSpecInstance(poolBound, undefined)).toBe(poolBound);
+    const indent4NoBinding = JSON.stringify({ spec: { version: 1, questions: [] } }, null, 4);
+    expect(writeSystemOneSpecInstance(indent4NoBinding, undefined)).toBe(indent4NoBinding);
+    const paddedNoBinding = '  { "spec": { "version": 1, "questions": [] } }  \n';
+    expect(writeSystemOneSpecInstance(paddedNoBinding, undefined)).toBe(paddedNoBinding);
     const nonObjSpec = '{"spec":null,"inputs":["event.type"]}';
     expect(writeSystemOneSpecInstance(nonObjSpec, 'prod-s1')).toBe(nonObjSpec);
     const unrecognisedRoot = '{"form":"portable"}';
     expect(writeSystemOneSpecInstance(unrecognisedRoot, 'prod-s1')).toBe(unrecognisedRoot);
   });
 
-  it('displays a host hint for a pool-bound spec and drops pool when an instance is picked (O2)', async () => {
+  it('never renders Unbound on pool-bound specs (editable or readonly) and reveals picker via explicit control (J16-2 R1)', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(new Response(JSON.stringify({ instances: [] }), { status: 200 }))
     );
+
+    const collectDeepText = (root: Element | ShadowRoot | null | undefined): string => {
+      if (!root) return '';
+      let text = root.textContent ?? '';
+      for (const node of Array.from(root.querySelectorAll('*'))) {
+        if (node.shadowRoot) {
+          text += `\n${collectDeepText(node.shadowRoot)}`;
+        }
+      }
+      return text;
+    };
 
     const poolRule: TriggerMatchRuleSpec = Object.freeze({
       dialect: 'system_one',
       expr: '{"inputs":["event.type"],"spec":{"version":1,"binding":{"pool":"fast-pool"},"questions":[]}}',
     });
 
+    // 1. Readonly / non-admitted pool-bound row: shows "Bound to pool fast-pool" only,
+    //    no "replaces"/"picking" copy, no control, no picker, and never "Unbound" / "Resolved at evaluation".
+    for (const mode of ['non-admitted', 'readonly'] as const) {
+      document.body.innerHTML = '';
+      const roEl = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+      roEl.projectId = 'proj-pool';
+      roEl.admittedDialects =
+        mode === 'non-admitted'
+          ? [
+              { dialect: 'cel', admitted: true },
+              { dialect: 'system_one', admitted: false, reason: 'not_granted' },
+            ]
+          : [
+              { dialect: 'cel', admitted: true },
+              { dialect: 'system_one', admitted: true },
+            ];
+      roEl.readonly = mode === 'readonly';
+      roEl.rules = [poolRule];
+      document.body.appendChild(roEl);
+      await roEl.updateComplete;
+
+      const row = roEl.shadowRoot?.querySelector('[data-where-row="0"]');
+      expect(row?.querySelector('scion-system-one-instance-picker')).toBeNull();
+      expect(row?.querySelector('[data-where-use-instance="0"]')).toBeNull();
+      const hint = row?.querySelector('[data-where-system-one-pool-hint="0"]');
+      expect(hint?.textContent?.trim()).toBe('Bound to pool fast-pool');
+      expect(hint?.textContent).not.toContain('replaces');
+      expect(hint?.textContent).not.toContain('picking');
+
+      const deepText = collectDeepText(row);
+      expect(deepText).not.toContain('Unbound');
+      expect(deepText).not.toContain('Resolved at evaluation');
+    }
+
+    // 2. Editable (admitted) pool-bound row: picker is NOT mounted initially (no "Unbound");
+    //    clicking "Use an instance instead" reveals the picker, and picking replaces pool with {instance}.
+    document.body.innerHTML = '';
     const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
     el.projectId = 'proj-pool';
     el.admittedDialects = [
@@ -886,18 +966,32 @@ describe('scion-trigger-where-editor', () => {
     await el.updateComplete;
 
     let latest: TriggerMatchRuleSpec[] = el.rules;
-    el.addEventListener('rules-changed', (e: Event) => {
+    el.addEventListener('rules-changed', (e: Event): void => {
       latest = (e as CustomEvent<{ rules: TriggerMatchRuleSpec[] }>).detail.rules;
     });
 
-    const poolHint = el.shadowRoot?.querySelector('[data-where-system-one-pool-hint="0"]');
-    expect(poolHint?.textContent?.trim()).toBe(
-      'Bound to pool fast-pool; picking an instance replaces it.'
-    );
+    const row0 = el.shadowRoot?.querySelector('[data-where-row="0"]');
+    expect(row0?.querySelector('scion-system-one-instance-picker')).toBeNull();
+    expect(
+      row0
+        ?.querySelector('[data-where-system-one-pool-hint="0"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+    ).toContain('Bound to pool fast-pool');
+    const initialDeepText = collectDeepText(row0);
+    expect(initialDeepText).not.toContain('Unbound');
+    expect(initialDeepText).not.toContain('Resolved at evaluation');
+
+    const revealBtn = row0?.querySelector('[data-where-use-instance="0"]') as HTMLElement;
+    expect(revealBtn).toBeTruthy();
+    expect(revealBtn.textContent?.trim()).toBe('Use an instance instead');
+
+    revealBtn.click();
+    await el.updateComplete;
 
     const picker = el.shadowRoot?.querySelector(
       '[data-where-system-one-picker="0"]'
     ) as ScionSystemOneInstancePicker;
+    expect(picker).toBeTruthy();
     picker.dispatchEvent(
       new CustomEvent('value-changed', { detail: { value: 'prod-s1' }, bubbles: true })
     );

@@ -139,9 +139,10 @@ export function readSystemOneSpecPool(expr: string): string | undefined {
  * specs) in a System One rule `expr` JSON string. Called ONLY when the user
  * explicitly changes the instance picker.
  *
- * - Preserves compact vs. indented style (`!expr.includes('\n')` -> compact,
- *   otherwise 2-space indent) so picking an instance never inflates a compact
- *   spec past the 4,096-byte trigger element cap.
+ * - Preserves compact vs. indented style (`!trimmed.includes('\n')` -> compact,
+ *   otherwise 2-space indent) and preserves a trailing newline (`\r\n` or `\n`)
+ *   so picking an instance never inflates a compact spec past the 4,096-byte
+ *   trigger element cap.
  * - Picking an instance replaces `binding` with `{ instance }` because
  *   `binding.instance` and `binding.pool` are mutually exclusive on the hub.
  * - Returns `expr` unchanged on invalid/non-object JSON, non-object `spec`,
@@ -151,28 +152,31 @@ export function readSystemOneSpecPool(expr: string): string | undefined {
  *   rejects duplicate JSON keys on save).
  */
 export function writeSystemOneSpecInstance(expr: string, instanceRef: string | undefined): string {
-  const trimmed = (expr ?? '').trim();
+  const raw = expr ?? '';
+  const trimmed = raw.trim();
   const nextInst = typeof instanceRef === 'string' ? instanceRef.trim() : '';
-  const isCompact = !expr.includes('\n');
+  const isCompact = !trimmed.includes('\n');
+  const trailingNewline = raw.endsWith('\r\n') ? '\r\n' : raw.endsWith('\n') ? '\n' : '';
 
   if (!trimmed) {
-    if (!nextInst) return expr;
+    if (!nextInst) return raw;
     const created = { spec: { version: 1, binding: { instance: nextInst }, questions: [] } };
-    return isCompact ? JSON.stringify(created) : JSON.stringify(created, null, 2);
+    const serialized = isCompact ? JSON.stringify(created) : JSON.stringify(created, null, 2);
+    return `${serialized}${trailingNewline}`;
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    return expr;
+    return raw;
   }
-  if (!isPlainObject(parsed)) return expr;
+  if (!isPlainObject(parsed)) return raw;
   const root = parsed;
 
   let target: Record<string, unknown>;
   if (Object.prototype.hasOwnProperty.call(root, 'spec')) {
-    if (!isPlainObject(root['spec'])) return expr;
+    if (!isPlainObject(root['spec'])) return raw;
     target = root['spec'];
   } else if (
     Object.prototype.hasOwnProperty.call(root, 'version') ||
@@ -181,7 +185,7 @@ export function writeSystemOneSpecInstance(expr: string, instanceRef: string | u
   ) {
     target = root;
   } else {
-    return expr;
+    return raw;
   }
 
   if (nextInst) {
@@ -193,7 +197,7 @@ export function writeSystemOneSpecInstance(expr: string, instanceRef: string | u
       !isPlainObject(target['binding']) ||
       !Object.prototype.hasOwnProperty.call(target['binding'], 'instance')
     ) {
-      return expr;
+      return raw;
     }
     const remaining: Record<string, unknown> = { ...target['binding'] };
     delete remaining['instance'];
@@ -204,7 +208,8 @@ export function writeSystemOneSpecInstance(expr: string, instanceRef: string | u
     }
   }
 
-  return isCompact ? JSON.stringify(root) : JSON.stringify(root, null, 2);
+  const serialized = isCompact ? JSON.stringify(root) : JSON.stringify(root, null, 2);
+  return `${serialized}${trailingNewline}`;
 }
 
 function toSystemOneSpecError(
@@ -238,6 +243,10 @@ export interface WhereDialectRenderContext extends StepBodyRenderContext<Trigger
   instancesInfo?: InstancesLoadedDetail | null | undefined;
   /** Callback to update host-tracked `instances-loaded` state. */
   onInstancesLoaded?: ((detail: InstancesLoadedDetail) => void) | undefined;
+  /** True when the user explicitly revealed the instance picker on a pool-bound row. */
+  poolPickerRevealed?: boolean | undefined;
+  /** Callback to reveal the instance picker for this pool-bound row in host state. */
+  onRevealPoolPicker?: (() => void) | undefined;
 }
 
 /**
@@ -364,39 +373,72 @@ export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
         : nothing}
     </div>
   `,
-  help: ({ step, index, readonly, projectId, instancesInfo, onChange, onInstancesLoaded }) => {
+  help: ({
+    step,
+    index,
+    readonly,
+    projectId,
+    instancesInfo,
+    onChange,
+    onInstancesLoaded,
+    poolPickerRevealed,
+    onRevealPoolPicker,
+  }) => {
     const instancesHint = formatInstancesLoadedHint(instancesInfo);
     const boundInstance = readSystemOneSpecInstance(step.expr);
     const boundPool = !boundInstance ? readSystemOneSpecPool(step.expr) : undefined;
+    const showPicker = !boundPool || (!readonly && Boolean(poolPickerRevealed));
     return html`
       <div class="system-one-help" data-where-system-one-help=${index}>
         ${boundPool
           ? html`
-              <div class="system-one-hint" data-where-system-one-pool-hint=${index}>
-                Bound to pool ${boundPool}; picking an instance replaces it.
+              <div class="pool-binding-row" data-where-system-one-pool-hint=${index}>
+                <span
+                  >${showPicker
+                    ? `Bound to pool ${boundPool}; picking an instance replaces it.`
+                    : `Bound to pool ${boundPool}`}</span
+                >
+                ${!readonly && !showPicker
+                  ? html`
+                      <sl-button
+                        size="small"
+                        variant="default"
+                        data-where-use-instance=${index}
+                        @click=${(): void => {
+                          onRevealPoolPicker?.();
+                        }}
+                      >
+                        Use an instance instead
+                      </sl-button>
+                    `
+                  : nothing}
               </div>
             `
           : nothing}
-        <scion-system-one-instance-picker
-          .projectId=${projectId}
-          .value=${boundInstance}
-          .readonly=${readonly}
-          data-where-system-one-picker=${index}
-          @value-changed=${(e: CustomEvent<{ value: string | undefined }>): void => {
-            if (readonly) return;
-            const nextExpr = writeSystemOneSpecInstance(step.expr, e.detail.value);
-            if (nextExpr !== step.expr) {
-              onChange({ ...step, expr: nextExpr });
-            }
-          }}
-          @instances-loaded=${(e: CustomEvent<InstancesLoadedDetail>): void => {
-            onInstancesLoaded?.(e.detail);
-          }}
-        ></scion-system-one-instance-picker>
+        ${showPicker
+          ? html`
+              <scion-system-one-instance-picker
+                .projectId=${projectId}
+                .value=${boundInstance}
+                .readonly=${readonly}
+                data-where-system-one-picker=${index}
+                @value-changed=${(e: CustomEvent<{ value: string | undefined }>): void => {
+                  if (readonly) return;
+                  const nextExpr = writeSystemOneSpecInstance(step.expr, e.detail.value);
+                  if (nextExpr !== step.expr) {
+                    onChange({ ...step, expr: nextExpr });
+                  }
+                }}
+                @instances-loaded=${(e: CustomEvent<InstancesLoadedDetail>): void => {
+                  onInstancesLoaded?.(e.detail);
+                }}
+              ></scion-system-one-instance-picker>
+            `
+          : nothing}
         <div class="system-one-hint" data-where-system-one-hint=${index}>
           ${SYSTEM_ONE_REACHABILITY_HINT}
         </div>
-        ${instancesHint
+        ${showPicker && instancesHint
           ? html`
               <div class="system-one-hint" data-where-system-one-instances-hint=${index}>
                 ${instancesHint}
@@ -444,6 +486,13 @@ export class ScionTriggerWhereEditor extends LitElement {
   @state()
   private systemOneInstancesInfo: InstancesLoadedDetail | null = null;
 
+  /**
+   * Host-tracked step keys where the user explicitly chose "Use an instance
+   * instead" on a pool-bound `system_one` row, revealing the instance picker.
+   */
+  @state()
+  private poolPickerRevealedKeys = new Set<number>();
+
   private readonly ctrl = new StepListEditorController<TriggerMatchRuleSpec>(this);
 
   static override styles = [
@@ -477,6 +526,15 @@ export class ScionTriggerWhereEditor extends LitElement {
         flex-direction: column;
         gap: 0.375rem;
         width: 100%;
+      }
+
+      .pool-binding-row {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+        font-size: 0.8125rem;
+        color: var(--scion-text);
       }
 
       .non-admitted-notice,
@@ -534,12 +592,20 @@ export class ScionTriggerWhereEditor extends LitElement {
   private toWhereContext(
     ctx: StepBodyRenderContext<TriggerMatchRuleSpec>
   ): WhereDialectRenderContext {
+    const stepKey = this.ctrl.getStepKey(ctx.step);
     return {
       ...ctx,
       projectId: this.projectId,
       instancesInfo: this.systemOneInstancesInfo,
       onInstancesLoaded: (detail: InstancesLoadedDetail): void => {
         this.systemOneInstancesInfo = detail;
+      },
+      poolPickerRevealed: this.poolPickerRevealedKeys.has(stepKey),
+      onRevealPoolPicker: (): void => {
+        if (this.poolPickerRevealedKeys.has(stepKey)) return;
+        const next = new Set(this.poolPickerRevealedKeys);
+        next.add(stepKey);
+        this.poolPickerRevealedKeys = next;
       },
     };
   }

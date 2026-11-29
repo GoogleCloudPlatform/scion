@@ -617,13 +617,16 @@ describe('scion-step-list-editor', () => {
       1: { line: 1, column: 1, category: 'binding', message: 'glob error' },
     };
 
-    const mkHost = () => {
+    const mkHost = (): {
+      container: HTMLDivElement;
+      ctrl: StepListEditorController<TestExprStep>;
+    } => {
       const container = document.createElement('div');
       document.body.appendChild(container);
       const ctrl = new StepListEditorController<TestExprStep>({
-        addController: () => {},
-        removeController: () => {},
-        requestUpdate: () => {},
+        addController: (): void => {},
+        removeController: (): void => {},
+        requestUpdate: (): void => {},
         updateComplete: Promise.resolve(true),
       });
       return { container, ctrl };
