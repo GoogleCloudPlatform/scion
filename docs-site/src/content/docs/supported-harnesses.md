@@ -238,6 +238,7 @@ with `capture_auth.py`.
 - **Model Resolution**: Integrates with the `SCION_MODEL` environment variable for fallback model alias resolution. The `provision.py` script resolves it with `scion_harness.resolve_model`, which maps size aliases to the provider/model strings above.
 
 ### Known Limitations
+- **Initial / Resume Prompts**: `hermes-agent` `0.19.0` (`hermes chat`) has no interactive initial-prompt CLI flag or positional prompt argument (`-q`/`--query` is non-interactive single-query mode, and `-c` treats a trailing positional argument as a session name). Scion refuses starting or resuming a Hermes agent with a prompt; start or resume without a task and send prompts with `scion message`.
 - **System Prompt**: approximated via `AGENTS.md` (no native override).
 - **No hooks / no OpenTelemetry**: Hermes has a Langfuse integration but no native OTEL, and no Scion hook dialect is wired.
 - **No project-scoped MCP**.
@@ -412,7 +413,7 @@ The following table summarizes the capabilities supported by each agent harness 
 | Capability | Gemini | Claude | OpenCode | Codex | Copilot | Hermes | Antigravity | Grok Build | Muse Code | Pi³ |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Resume** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ◐ | ✅ |
-| With Prompt | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ | ❌ | ? |
+| With Prompt | ✅ | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ | ❌ | ? |
 | Custom Session ID | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **Interject** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? |
 | Interrupt Key | C-c | C-c | Esc / C-c | C-c | C-c | C-c | C-c | C-c | Esc | Esc |

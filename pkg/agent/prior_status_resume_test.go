@@ -16,6 +16,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -607,4 +608,114 @@ func TestStart_NonWakeResume_Unchanged(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStart_HermesFreshStartWithPriorCompleted verifies that a taskless fresh
+// start/restart of a completed Hermes agent (bundled harnesses/hermes config,
+// no command.task_flag) drops the system-generated prior-completion notice and
+// succeeds promptless (RunConfig.Task == "", SCION_INITIAL_TASK unset), while
+// an explicit user-provided task with the same PriorStatus is still refused
+// with ErrHermesTaskStartUnsupported before container creation
+// (ptone/scion#10085).
+func TestStart_HermesFreshStartWithPriorCompleted(t *testing.T) {
+	hermesBundleSrc, err := filepath.Abs(filepath.Join("..", "..", "harnesses", "hermes"))
+	if err != nil {
+		t.Fatalf("resolve bundled hermes harness path: %v", err)
+	}
+	prior := &api.PriorStatus{
+		Activity: "completed",
+		Summary:  "PR #10091 opened",
+		At:       time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC),
+	}
+
+	t.Run("empty task succeeds promptless", func(t *testing.T) {
+		_, projectScionDir := newResumePhaseTestFixture(t, func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+			return nil, nil
+		})
+		agentDir := filepath.Join(projectScionDir, "agents", "resume-test")
+		const origPrompt = "old prompt on disk"
+		if err := os.WriteFile(filepath.Join(agentDir, "prompt.md"), []byte(origPrompt), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hcDir := filepath.Join(t.TempDir(), "hermes")
+		if err := os.CopyFS(hcDir, os.DirFS(hermesBundleSrc)); err != nil {
+			t.Fatalf("copy bundled hermes harness: %v", err)
+		}
+
+		var got runtime.RunConfig
+		var runCalled bool
+		mgr := NewManager(&runtime.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+			RunFunc: func(_ context.Context, cfg runtime.RunConfig) (string, error) {
+				runCalled = true
+				got = cfg
+				return "mock-id", nil
+			},
+		})
+		if _, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:              "resume-test",
+			ProjectPath:       projectScionDir,
+			BrokerMode:        true,
+			Resume:            false,
+			HarnessConfig:     "hermes",
+			HarnessConfigPath: hcDir,
+			Env:               map[string]string{"OPENAI_API_KEY": "test-key"},
+			PriorStatus:       prior,
+		}); err != nil {
+			t.Fatalf("Start with empty task and completed PriorStatus: %v", err)
+		}
+
+		if !runCalled {
+			t.Fatal("expected runtime Run to be called")
+		}
+		if got.Task != "" {
+			t.Errorf("RunConfig.Task = %q, want empty", got.Task)
+		}
+		if hasEnvKey(got.Env, envInitialTask) {
+			t.Errorf("SCION_INITIAL_TASK must not be set for a promptless restart; env=%v", got.Env)
+		}
+		diskPrompt, err := os.ReadFile(filepath.Join(agentDir, "prompt.md"))
+		if err != nil {
+			t.Fatalf("read prompt.md: %v", err)
+		}
+		if string(diskPrompt) != origPrompt {
+			t.Errorf("prompt.md on disk was modified: got %q, want %q", string(diskPrompt), origPrompt)
+		}
+	})
+
+	t.Run("explicit task is still refused with ErrHermesTaskStartUnsupported", func(t *testing.T) {
+		_, projectScionDir := newResumePhaseTestFixture(t, func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+			return nil, nil
+		})
+		hcDir := filepath.Join(t.TempDir(), "hermes")
+		if err := os.CopyFS(hcDir, os.DirFS(hermesBundleSrc)); err != nil {
+			t.Fatalf("copy bundled hermes harness: %v", err)
+		}
+
+		var runCalled bool
+		mgr := NewManager(&runtime.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+			RunFunc: func(_ context.Context, _ runtime.RunConfig) (string, error) {
+				runCalled = true
+				return "mock-id", nil
+			},
+		})
+		_, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:              "resume-test",
+			ProjectPath:       projectScionDir,
+			BrokerMode:        true,
+			Resume:            false,
+			Task:              "run a new task",
+			HarnessConfig:     "hermes",
+			HarnessConfigPath: hcDir,
+			Env:               map[string]string{"OPENAI_API_KEY": "test-key"},
+			PriorStatus:       prior,
+		})
+		if !errors.Is(err, harness.ErrHermesTaskStartUnsupported) {
+			t.Fatalf("Start error = %v, want %v", err, harness.ErrHermesTaskStartUnsupported)
+		}
+		if runCalled {
+			t.Fatal("runtime Run must not be called when Hermes tasked start is refused")
+		}
+	})
 }

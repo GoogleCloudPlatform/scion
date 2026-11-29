@@ -143,9 +143,12 @@ func validateGenericCommand(builtin bool, cmd []string, resume bool) error {
 // declarative-generic harnesses whose command is a bare POSIX shell -c
 // invocation with no command string are rejected with
 // ErrGenericShellResumeUnsupported (on resume) or
-// ErrGenericShellCommandMissingScript (on fresh start). Other harnesses are
-// unaffected here (the runtime still guards against any empty command line as
-// defense in depth).
+// ErrGenericShellCommandMissingScript (on fresh start). The hermes
+// container-script harness, when no command.task_flag is configured, is
+// rejected with ErrHermesTaskStartUnsupported (on fresh start) or
+// ErrHermesResumeWithTaskUnsupported (on resume) if a task is provided. Other
+// harnesses are unaffected here (the runtime still guards against any empty
+// command line as defense in depth).
 func ValidateCommand(h api.Harness, task string, resume bool, baseArgs []string) error {
 	if v, ok := h.(commandValidator); ok {
 		return v.validateCommand(task, resume, baseArgs)
@@ -157,8 +160,11 @@ func ValidateCommand(h api.Harness, task string, resume bool, baseArgs []string)
 // build from, without constructing a container-script harness (for preflight
 // admission checks that hold only an EffectiveConfig entry and its source).
 func ValidateEntryCommand(source config.HarnessConfigSource, entry config.HarnessConfigEntry, task string, resume bool, baseArgs []string) error {
-	if entry.Provisioner != nil || entry.Harness == config.ShellHarnessConfigName {
+	if entry.Harness == config.ShellHarnessConfigName {
 		return nil
+	}
+	if entry.Provisioner != nil {
+		return validateContainerScriptCommand(entry, task, resume)
 	}
 	d := NewDeclarativeGenericHarness(entry)
 	d.builtin = source == config.HarnessConfigSourceBuiltin
