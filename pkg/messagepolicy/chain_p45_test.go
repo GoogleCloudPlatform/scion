@@ -42,8 +42,8 @@ type p45FakeAdapter struct {
 	onInvokeFn func(req provider.ModelRequest)
 }
 
-func (a *p45FakeAdapter) Name() string                                          { return a.name }
-func (a *p45FakeAdapter) Version() string                                       { return "1.0.0-p45" }
+func (a *p45FakeAdapter) Name() string    { return a.name }
+func (a *p45FakeAdapter) Version() string { return "1.0.0-p45" }
 func (a *p45FakeAdapter) Capabilities(provider.InstanceView) (provider.Capabilities, error) {
 	return a.caps, nil
 }
@@ -187,7 +187,7 @@ func p45ChoiceSpec(instance, qID string) json.RawMessage {
 	}`)
 }
 
-func boolPtr(b bool) *bool { return &b }
+func boolPtr(b bool) *bool    { return &b }
 func strPtr(s string) *string { return &s }
 
 func TestChainAuthoring_JudgmentMatrix(t *testing.T) {
@@ -305,7 +305,7 @@ func TestChainAuthoring_JudgmentMatrix(t *testing.T) {
 	t.Run("on_failed_reasons_accepts_system_one_keys_when_judgment_present", func(t *testing.T) {
 		sp := baseSpec()
 		sp.OnFailedReasons = map[string]string{
-			string(provider.FailNoEligibleInstance): messagepolicy.OutcomeAdmit,
+			string(provider.FailNoEligibleInstance):  messagepolicy.OutcomeAdmit,
 			messagepolicy.ReasonSystemOneCapExceeded: messagepolicy.OutcomeReject,
 		}
 		_, err := ev.ValidateAuthoring(ctx, sp)
@@ -765,10 +765,10 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 	}
 
 	cases := []struct {
-		name  string
-		s1On  bool
-		res   provider.ModelResult
-		err   error
+		name string
+		s1On bool
+		res  provider.ModelResult
+		err  error
 	}{
 		{
 			name: "pass",
