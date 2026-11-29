@@ -277,11 +277,11 @@ func TestPresets_RegistryAndSchemaCompleteness(t *testing.T) {
 
 func TestPresets_FieldOptionsAnnotations(t *testing.T) {
 	want := map[string]string{
-		PresetCommand + ".command":          "github.commands_in_use",
-		PresetPROpened + ".base_branches":   "github.branches",
-		PresetPRUpdated + ".base_branches":  "github.branches",
-		PresetIssueOpened + ".labels_any":   "github.labels",
-		PresetLabelAdded + ".label":         "github.labels",
+		PresetCommand + ".command":         "github.commands_in_use",
+		PresetPROpened + ".base_branches":  "github.branches",
+		PresetPRUpdated + ".base_branches": "github.branches",
+		PresetIssueOpened + ".labels_any":  "github.labels",
+		PresetLabelAdded + ".label":        "github.labels",
 	}
 
 	got := make(map[string]string)
