@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -88,6 +89,7 @@ func (r *originPolicyRejection) toAgentDMError() *AgentDMError {
 
 type policyEvalUnit struct {
 	isOrigin               bool
+	SelfDelivery           bool
 	snap                   h2FactSnapshot
 	facts                  messagepolicy.Facts
 	act                    messagepolicy.Activation
@@ -95,6 +97,28 @@ type policyEvalUnit struct {
 	hasUnmentioned         bool
 	factsUnavailable       bool
 	unmentionedUnavailable bool
+}
+
+// isOriginSelfDelivery classifies an agent-DM origin unit as self-delivery
+// strictly from server-derived identity (authenticated non-delegated agent
+// principal matching the resolved target agent ID; CLI-SH §3.7,
+// ptone/scion#9950). It never reads message body, attributes, thread_id, or
+// conversation_ref.
+func isOriginSelfDelivery(senderIdent Identity, recipientAgentID string) bool {
+	if senderIdent == nil || recipientAgentID == "" {
+		return false
+	}
+	delegated := isDelegatedAgentIdentity(senderIdent)
+	var senderRef messaging.PrincipalRef
+	switch id := senderIdent.(type) {
+	case AgentIdentity:
+		senderRef = messaging.AgentPrincipalRef(id.ID())
+	case *DelegatedAgentIdentity:
+		senderRef = messaging.AgentPrincipalRef(id.ID())
+	default:
+		return false
+	}
+	return messaging.IsSelfDelivery(senderRef, messaging.AgentPrincipalRef(recipientAgentID), delegated)
 }
 
 type matchedPolicyUnits struct {
@@ -183,6 +207,29 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 	}
 	in.originSnap.projectID = evalProjectID
 
+	// Self-delivery exemption (CLI-SH §3.7, ptone/scion#9950): computed ONCE at
+	// unit construction via messaging.IsSelfDelivery from server-derived
+	// identity only, strictly AFTER verifySenderAuthorityCrossCheck above (load-
+	// bearing order: sender/identity mismatches fail closed before reaching here).
+	// Requires convKind == "direct" so an agent posting to its own endpoint with
+	// a group conversation_id or group-resolving thread_id is never exempted.
+	// Copy units (surface mention_delivery) are never self and stay gated,
+	// including whole-send rejection when a copy is disallowed.
+	originSelfDelivery := false
+	if in.originSnap.surface == messagepolicy.SurfaceAgentDM &&
+		in.originSnap.recipientKind == "agent" &&
+		in.originSnap.convKind == "direct" {
+		originSelfDelivery = isOriginSelfDelivery(in.senderIdent, in.originSnap.recipientID)
+	}
+	if originSelfDelivery {
+		// Count self units skipped at policy evaluation (before any copy-unit
+		// rejection).
+		s.recordMessagePolicySelfExemption(in.originSnap.surface, evalProjectID, in.sender.ID)
+		if len(in.copyTargets) == 0 {
+			return h2PolicyOutcome{}, nil
+		}
+	}
+
 	enabledTrue := true
 	polList, err := s.store.ListMessagePolicies(ctx, store.MessagePolicyFilter{
 		ProjectID: evalProjectID,
@@ -210,15 +257,17 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 	// Build unit list: unit 0 is origin, units 1..K are authorized copy targets.
 	units := make([]policyEvalUnit, 0, 1+len(in.copyTargets))
 	units = append(units, policyEvalUnit{
-		isOrigin: true,
-		snap:     in.originSnap,
+		isOrigin:     true,
+		SelfDelivery: originSelfDelivery,
+		snap:         in.originSnap,
 	})
 	for _, ct := range in.copyTargets {
 		if ct.Agent == nil {
 			continue
 		}
 		units = append(units, policyEvalUnit{
-			isOrigin: false,
+			isOrigin:     false,
+			SelfDelivery: false,
 			snap: h2FactSnapshot{
 				surface:         messagepolicy.SurfaceMentionDelivery,
 				projectID:       evalProjectID,
@@ -250,7 +299,7 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 		var matchedIdxs []int
 		for ui := range units {
 			u := &units[ui]
-			if u.snap.surface == "" {
+			if u.SelfDelivery || u.snap.surface == "" {
 				continue
 			}
 			recipAgentID := ""

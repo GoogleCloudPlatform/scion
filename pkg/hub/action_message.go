@@ -49,11 +49,37 @@ type messageAction struct {
 }
 
 type messageAuthorized struct {
-	payload  MessageEventPayload
-	agent    *store.Agent
-	auth     FireAuthority
-	autoWake bool
-	wake     bool
+	payload      MessageEventPayload
+	agent        *store.Agent
+	auth         FireAuthority
+	autoWake     bool
+	wake         bool
+	SelfDelivery bool
+}
+
+// scheduledMessageSelfDelivery classifies a deferred message fire as
+// self-delivery strictly via its RECORDED principal (never the scheduler
+// identity, CreatedBy history, or payload contents; CLI-SH §3.7,
+// ptone/scion#9950).
+func scheduledMessageSelfDelivery(auth FireAuthority, identity Identity, target *store.Agent) bool {
+	if target == nil || target.ID == "" {
+		return false
+	}
+	if auth.PrincipalKind != store.DelegationPrincipalAgent || auth.PrincipalID == "" {
+		return false
+	}
+	if identity == nil || isDelegatedAgentIdentity(identity) {
+		return false
+	}
+	agentIdent, ok := identity.(AgentIdentity)
+	if !ok || agentIdent.ID() != auth.PrincipalID {
+		return false
+	}
+	return messaging.IsSelfDelivery(
+		messaging.AgentPrincipalRef(auth.PrincipalID),
+		messaging.AgentPrincipalRef(target.ID),
+		false,
+	)
 }
 
 func (a *messageAction) Type() string {
@@ -237,6 +263,9 @@ func (a *messageAction) Authorize(
 		auth:     auth,
 		autoWake: autoWake,
 		wake:     wake,
+		// Scheduled self-delivery: classification exposed for R4; no policy
+		// gate exists to skip on this path.
+		SelfDelivery: scheduledMessageSelfDelivery(auth, identity, agent),
 	}, nil, nil
 }
 
