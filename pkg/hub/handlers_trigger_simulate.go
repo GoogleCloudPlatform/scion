@@ -423,7 +423,7 @@ func (a dryRunSourceAuthorizer) AuthorizeEventSource(ctx context.Context, ev *st
 		}
 		return false, nil
 	}
-	return a.srv.authorizeGitHubEventSource(ctx, ev, false)
+	return a.srv.authorizeGitHubEventSource(withDryRunPreview(ctx), ev, false)
 }
 
 // dryRunSourceEnricher wraps serverTriggerCore's SourceEnricher with

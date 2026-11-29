@@ -280,10 +280,12 @@ func (s *Server) resolveFireAgent(ctx context.Context, auth *FireAuthority, proj
 // for targetless actions (dispatch_agent).
 func (s *Server) fireStanding(ctx context.Context, auth FireAuthority, target *store.Agent) error {
 	refuse := func(cause string, err error) error {
-		slog.Warn("Scheduler: scheduled event refused at fire time",
-			"eventID", auth.Recorded.FireID, "definitionKind", auth.Recorded.DefinitionKind,
-			"definitionID", auth.Recorded.DefinitionID, "projectID", auth.ProjectID,
-			"creator", auth.historyCreator, "cause", cause, "error", err)
+		if !isDryRunPreview(ctx) {
+			slog.Warn("Scheduler: scheduled event refused at fire time",
+				"eventID", auth.Recorded.FireID, "definitionKind", auth.Recorded.DefinitionKind,
+				"definitionID", auth.Recorded.DefinitionID, "projectID", auth.ProjectID,
+				"creator", auth.historyCreator, "cause", cause, "error", err)
+		}
 		if target != nil {
 			return errScheduledMessageRefused
 		}

@@ -19,9 +19,20 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,13 +41,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/rebuildpreflight"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 type spySimulateAuditSink struct {
@@ -563,284 +579,937 @@ func TestTriggerSimulate(t *testing.T) {
 		assert.Equal(t, trigger.CandidateReasonSourceMismatch, resp.Candidates[0].Reason)
 	})
 
-	t.Run("R1: pure dry-run action preview writes zero scheduled-exec audits, zero mutation audits, and zero event publishes", func(t *testing.T) {
-		execAuditor := &spySimulateExecAuditor{}
-		origAudit := f.srv.GetAuditLogger()
-		f.srv.SetAuditLogger(execAuditor)
-		t.Cleanup(func() { f.srv.SetAuditLogger(origAudit) })
-
-		evPub := &spySimulateEventPublisher{}
-		origPub := f.srv.events
-		f.srv.SetEventPublisher(evPub)
-		t.Cleanup(func() { f.srv.SetEventPublisher(origPub) })
-
-		// 1. Exec trigger (experiment off -> Preauthorize skipExecFire; and stopped agent -> Authorize skipExecFire).
-		execTrig := &store.Trigger{
-			ID:            api.NewUUID(),
-			ProjectID:     f.projectID,
-			Name:          "sim-exec-r1",
-			Status:        store.TriggerStatusActive,
-			SourceKind:    store.TriggerSourceKindWebhook,
-			SourceID:      ep.ID,
-			MatchTypes:    []string{"deploy.started"},
-			ActionType:    store.TriggerActionExec,
-			ActionPayload: `{"agentId":"` + f.agentA.ID + `","command":["true"],"timeoutSeconds":10}`,
-			InitiatorAttribution: store.InitiatorAttribution{
-				InitiatorPrincipalKind: "user",
-				InitiatorPrincipalID:   f.owner.ID,
-				AuthorizationRevision:  1,
-			},
-			CreatedAt: time.Now().UTC(),
-			UpdatedAt: time.Now().UTC(),
-		}
-		require.NoError(t, f.store.CreateTrigger(ctx, execTrig))
-
-		// 2. Dispatch_agent trigger authored by member requesting "full" role, then revoke/deny CanDelegate
-		// by giving the author a viewer-only role (or requesting admin/full role that member cannot delegate).
-		memberDenyTrig := &store.Trigger{
-			ID:            api.NewUUID(),
-			ProjectID:     f.projectID,
-			Name:          "sim-delegate-deny-r1",
-			Status:        store.TriggerStatusActive,
-			SourceKind:    store.TriggerSourceKindWebhook,
-			SourceID:      ep.ID,
-			MatchTypes:    []string{"deploy.started"},
-			ActionType:    store.TriggerActionDispatchAgent,
-			ActionPayload: `{"template":"default","task":"hi","agentRole":"full"}`,
-			InitiatorAttribution: store.InitiatorAttribution{
-				InitiatorPrincipalKind: "user",
-				InitiatorPrincipalID:   f.member.ID,
-				AuthorizationRevision:  1,
-			},
-			CreatedAt: time.Now().UTC(),
-			UpdatedAt: time.Now().UTC(),
-		}
-		require.NoError(t, f.store.CreateTrigger(ctx, memberDenyTrig))
-
-		mutBefore, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{Limit: 200})
-		require.NoError(t, err)
-
-		// (a) exec with hub.exec_schedules off -> authority: skipped, 0 scheduled-exec audits
-		setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, false)
-		recExecOff := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
-			EventID:    ev.ID,
-			TriggerIDs: []string{execTrig.ID},
-		})
-		require.Equal(t, http.StatusOK, recExecOff.Code, recExecOff.Body.String())
-		var respExecOff SimulateTriggersResponse
-		require.NoError(t, json.Unmarshal(recExecOff.Body.Bytes(), &respExecOff))
-		require.Len(t, respExecOff.Candidates, 1)
-		require.Len(t, respExecOff.Candidates[0].Actions, 1)
-		assert.Equal(t, trigger.ActionCheckSkipped, respExecOff.Candidates[0].Actions[0].Authority)
-		assert.Empty(t, execAuditor.snapshot(), "simulate with exec experiment off must emit zero scheduled-exec audits")
-
-		// (b) exec with hub.exec_schedules on + stopped target agent -> Authorize skipExecFire, 0 scheduled-exec audits
-		setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, true)
-		t.Cleanup(func() { setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, false) })
-		recExecStopped := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
-			EventID:    ev.ID,
-			TriggerIDs: []string{execTrig.ID},
-		})
-		require.Equal(t, http.StatusOK, recExecStopped.Code, recExecStopped.Body.String())
-		assert.Empty(t, execAuditor.snapshot(), "simulate with stopped exec target must emit zero scheduled-exec audits")
-
-		// (c) dispatch_agent with CanDelegate deny -> authority: refused, 0 new mutation-audit rows
-		recDelegateDeny := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
-			EventID:    ev.ID,
-			TriggerIDs: []string{memberDenyTrig.ID},
-		})
-		require.Equal(t, http.StatusOK, recDelegateDeny.Code, recDelegateDeny.Body.String())
-		var respDeny SimulateTriggersResponse
-		require.NoError(t, json.Unmarshal(recDelegateDeny.Body.Bytes(), &respDeny))
-		require.Len(t, respDeny.Candidates, 1)
-		require.Len(t, respDeny.Candidates[0].Actions, 1)
-		assert.Equal(t, trigger.ActionCheckRefused, respDeny.Candidates[0].Actions[0].Authority)
-
-		mutAfter, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{Limit: 200})
-		require.NoError(t, err)
-		assert.Equal(t, len(mutBefore), len(mutAfter), "simulate with CanDelegate deny must write zero mutation_audit rows")
-		assert.Zero(t, evPub.count.Load(), "simulate must publish zero event-bus events")
-	})
-
-	t.Run("R2: dry-run GitHub enrichment writes no project.GitHubAppStatus and publishes no project-updated", func(t *testing.T) {
+	t.Run("exhaustive dry-run purity: full DB census + every audit/event/mint seam across all actions and enrichment paths", func(t *testing.T) {
 		setExperimentDefaultForTest(t, f.srv, experiments.GitHubTriggers, true)
-		t.Cleanup(func() { setExperimentDefaultForTest(t, f.srv, experiments.GitHubTriggers, false) })
+		setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, true)
+		setExperimentDefaultForTest(t, f.srv, conduitExperiment, true)
+		t.Cleanup(func() {
+			setExperimentDefaultForTest(t, f.srv, experiments.GitHubTriggers, false)
+			setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, false)
+			setExperimentDefaultForTest(t, f.srv, conduitExperiment, false)
+		})
 
-		evPub := &spySimulateEventPublisher{}
-		origPub := f.srv.events
-		f.srv.SetEventPublisher(evPub)
-		t.Cleanup(func() { f.srv.SetEventPublisher(origPub) })
+		// Fake GitHub API server: counts mint calls on /access_tokens, toggles
+		// mint failure vs success, and serves PR #42 for enrichment.
+		var mintCount atomic.Int32
+		var mintFail atomic.Bool
+		var prFetchCount atomic.Int32
+		fakeGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/app":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":          12345,
+					"slug":        "sim-app",
+					"permissions": map[string]string{"pull_requests": "read", "issues": "write", "metadata": "read"},
+				})
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens"):
+				mintCount.Add(1)
+				if mintFail.Load() {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message":"simulated mint failure"}`))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"token":      "ghs_sim_dryrun_token",
+					"expires_at": time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/org/repo/pulls/42":
+				prFetchCount.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"number":42,"title":"sim PR","draft":false,"state":"open","head":{"ref":"feat/sim","sha":"abc123"},"base":{"ref":"main"},"user":{"login":"octocat"},"labels":[{"name":"ready"}]}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer fakeGH.Close()
 
-		// Bind a GitHub installation to f.projectID with GitHubAppStatus == nil.
+		f.srv.mu.Lock()
+		origGH := f.srv.config.GitHubAppConfig
+		f.srv.config.GitHubAppConfig.AppID = 12345
+		f.srv.config.GitHubAppConfig.AppSlug = "sim-app"
+		f.srv.config.GitHubAppConfig.PrivateKey = simTestRSAPrivateKeyPEM(t)
+		f.srv.config.GitHubAppConfig.APIBaseURL = fakeGH.URL
+		f.srv.config.GitHubAppConfig.WebhooksEnabled = true
+		f.srv.config.GitHubAppConfig.WebhookSecret = "sim-webhook-secret"
+		f.srv.mu.Unlock()
+		t.Cleanup(func() {
+			f.srv.mu.Lock()
+			f.srv.config.GitHubAppConfig = origGH
+			f.srv.mu.Unlock()
+		})
+
+		// Associate f.projectID with installation 99001 + org/repo via valid super-admin binding,
+		// keeping GitHubAppStatus == nil so any status write is immediately visible.
 		instID := int64(99001)
 		require.NoError(t, f.store.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
 			InstallationID: instID,
 			AccountLogin:   "org",
 			AccountType:    "Organization",
 			AppID:          12345,
+			Repositories:   []string{"org/repo"},
 			Status:         store.GitHubInstallationStatusActive,
 		}))
-		proj, err := f.store.GetProject(ctx, f.projectID)
-		require.NoError(t, err)
-		proj.GitHubInstallationID = &instID
-		proj.GitHubAppStatus = nil
-		require.NoError(t, f.store.UpdateProject(ctx, proj))
-		// Mark f.owner as super-admin so authorizeGitHubAppAssociation passes via admin binding.
-		rd, err := f.store.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+		superAdminRD, err := f.store.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
 		require.NoError(t, err)
 		_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
 			ID:               api.NewUUID(),
 			PrincipalType:    "user",
 			PrincipalID:      f.owner.ID,
-			RoleDefinitionID: rd.ID,
+			RoleDefinitionID: superAdminRD.ID,
 			ScopeType:        store.RoleScopeSystem,
 			ScopeID:          "",
 			CreatedAt:        time.Now().UTC(),
 		})
 		require.NoError(t, err)
-		// Update binding actor so admin-binding check passes.
-		proj.CreatedBy = f.owner.ID
+
+		proj, err := f.store.GetProject(ctx, f.projectID)
+		require.NoError(t, err)
+		remote := fmt.Sprintf("https://%s/org/repo.git", f.srv.githubAppWebHost())
+		proj.GitRemote = remote
+		proj.GitHubInstallationID = &instID
+		proj.GitHubAppStatus = nil
+		if proj.Annotations == nil {
+			proj.Annotations = map[string]string{}
+		}
+		bindingRaw, err := json.Marshal(githubInstallationBinding{
+			InstallationID: instID,
+			Remote:         util.NormalizeGitRemote(remote),
+			BoundBy:        f.owner.ID,
+			BoundAt:        time.Now().UTC(),
+		})
+		require.NoError(t, err)
+		proj.Annotations[githubInstallationBindingAnnotation] = string(bindingRaw)
 		require.NoError(t, f.store.UpdateProject(ctx, proj))
-		// Reset any publish counts from setup.
-		evPub.count.Store(0)
+		f.srv.invalidateGitHubAssociation(proj.ID)
 
-		ghTrig := &store.Trigger{
-			ID:            api.NewUUID(),
-			ProjectID:     f.projectID,
-			Name:          "sim-gh-r2",
-			Status:        store.TriggerStatusActive,
-			SourceKind:    store.TriggerSourceKindGitHub,
-			SourceID:      "",
-			MatchTypes:    []string{"issue_comment.created"},
-			ActionType:    store.TriggerActionMessage,
-			ActionPayload: `{"agentId":"` + f.agentA.ID + `","message":"hi"}`,
-			CreatedAt:     time.Now().UTC(),
-			UpdatedAt:     time.Now().UTC(),
+		// Create a second agent that starts running (so exec authoring passes), then stops.
+		stoppedAgent := &store.Agent{
+			ID:        api.NewUUID(),
+			Slug:      "sim-stopped-agent",
+			Name:      "sim-stopped-agent",
+			ProjectID: f.projectID,
+			Phase:     string(state.PhaseRunning),
+			Created:   time.Now().UTC(),
+			Updated:   time.Now().UTC(),
 		}
-		require.NoError(t, f.store.CreateTrigger(ctx, ghTrig))
+		require.NoError(t, f.store.CreateAgent(ctx, stoppedAgent))
 
-		// (a) Unenriched PR issue_comment event (no "enriched" attribute) -> runs dry-run enricher,
-		// hits mint path, MUST NOT write project.GitHubAppStatus or publish project-updated.
-		unenrichedEv := &store.TriggerEvent{
-			ID:         api.NewUUID(),
-			ProjectID:  f.projectID,
-			SourceKind: store.TriggerSourceKindGitHub,
-			SourceID:   "99001",
-			Type:       "issue_comment.created",
-			Subject:    "github:org/repo#1",
-			DedupKey:   "sim-gh-unenriched-1",
-			OccurredAt: eventTime,
-			ReceivedAt: eventTime,
-			Attributes: map[string]string{
+		// Create a dedicated author who starts as project owner so they can author real triggers
+		// with full attribution + ceiling, and whose project role binding we then revoke to exercise
+		// live Decide denials (R1a: agent.create, github_trigger.comment, agent.message).
+		revokedUser := &store.User{
+			ID:          api.NewUUID(),
+			Email:       "revoked-author@triggers.example.com",
+			DisplayName: "Revoked Author",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateUser(ctx, revokedUser))
+		revokedAuth := NewAuthenticatedUser(revokedUser.ID, revokedUser.Email, revokedUser.DisplayName, revokedUser.Role, "api")
+		projOwnerRD, err := f.store.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+		require.NoError(t, err)
+		revokedBinding, err := f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               api.NewUUID(),
+			PrincipalType:    "user",
+			PrincipalID:      revokedUser.ID,
+			RoleDefinitionID: projOwnerRD.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedAt:        time.Now().UTC(),
+		})
+		require.NoError(t, err)
+
+		createTrig := func(auth UserIdentity, req CreateTriggerRequest) TriggerResponse {
+			t.Helper()
+			rec := f.doTrigger(t, auth, "", http.MethodPost, req)
+			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+			var out TriggerResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+			return out
+		}
+
+		// Author all triggers through the real HTTP endpoint so recorded authority + ceilings are genuine.
+		trMsgAllow := createTrig(f.ownerAuth, CreateTriggerRequest{
+			Name:   "purity-msg-allow",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentA.ID, Message: "hi"},
+		})
+		trMsgDeny := createTrig(revokedAuth, CreateTriggerRequest{
+			Name:   "purity-msg-deny",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentA.ID, Message: "hi"},
+		})
+		trExecAllow := createTrig(f.ownerAuth, CreateTriggerRequest{
+			Name:   "purity-exec-allow",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionExec, AgentID: f.agentA.ID, Command: []string{"true"}, TimeoutSeconds: 10},
+		})
+		trExecStopped := createTrig(f.ownerAuth, CreateTriggerRequest{
+			Name:   "purity-exec-stopped",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionExec, AgentID: stoppedAgent.ID, Command: []string{"true"}, TimeoutSeconds: 10},
+		})
+		trDispatchAllow := createTrig(f.memberAuth, CreateTriggerRequest{
+			Name:   "purity-dispatch-allow",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi"},
+		})
+		trDispatchCanDelegate := createTrig(f.memberAuth, CreateTriggerRequest{
+			Name:   "purity-dispatch-candelegate",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi"},
+		})
+		// Patch ONLY ActionPayload on trDispatchCanDelegate to request agentRole "full" (which member
+		// cannot delegate). Because trDispatchAllow by the exact same member with identical attribution
+		// and ceiling passes authority == "ok", this guarantees resolveRecordedAuthority and
+		// agentCreateDecision pass and CanDelegate is the exact site that refuses (defeating MH1b).
+		storedCD, err := f.store.GetTrigger(ctx, trDispatchCanDelegate.ID)
+		require.NoError(t, err)
+		storedCD.ActionPayload = `{"template":"default","task":"hi","agentRole":"full"}`
+		storedCD.Actions = []store.TriggerAction{{Type: store.TriggerActionDispatchAgent, Payload: storedCD.ActionPayload}}
+		require.NoError(t, f.store.UpdateTrigger(ctx, storedCD))
+
+		trDispatchLostCreate := createTrig(revokedAuth, CreateTriggerRequest{
+			Name:   "purity-dispatch-lost-create",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "default", Task: "hi"},
+		})
+		trGHCommentAllow := createTrig(f.ownerAuth, CreateTriggerRequest{
+			Name:   "purity-gh-comment-allow",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindGitHub, ID: ""},
+			Match:  &TriggerMatchSpec{Types: []string{"issue_comment.created"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionGitHubComment, Body: "ack"},
+		})
+		trGHCommentDeny := createTrig(revokedAuth, CreateTriggerRequest{
+			Name:   "purity-gh-comment-deny",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindGitHub, ID: ""},
+			Match:  &TriggerMatchSpec{Types: []string{"issue_comment.created"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionGitHubComment, Body: "ack"},
+		})
+
+		// Now stop stoppedAgent and revoke revokedUser's project role binding.
+		stoppedAgent.Phase = string(state.PhaseStopped)
+		require.NoError(t, f.store.UpdateAgent(ctx, stoppedAgent))
+		require.NoError(t, f.store.DeleteRoleBinding(ctx, revokedBinding.ID))
+
+		// Create 3 GitHub PR issue_comment events: unenriched (fail), unenriched (run), stored-enriched.
+		mkGHEvent := func(dedup string, enriched bool) *store.TriggerEvent {
+			t.Helper()
+			attrs := map[string]string{
 				"event":           "issue_comment",
 				"is_pull_request": "true",
 				"repo":            "org/repo",
-				"number":          "1",
-			},
-			Payload:      `{"action":"created"}`,
-			PayloadBytes: 20,
-			Status:       store.TriggerEventStatusProcessed,
-			CreatedAt:    eventTime,
+				"number":          "42",
+				"delivery":        "gh-deliv-" + dedup,
+			}
+			if enriched {
+				attrs["enriched"] = "true"
+			}
+			e := &store.TriggerEvent{
+				ID:           api.NewUUID(),
+				ProjectID:    f.projectID,
+				SourceKind:   store.TriggerSourceKindGitHub,
+				SourceID:     "99001",
+				Type:         "issue_comment.created",
+				Subject:      "github:org/repo#42",
+				DedupKey:     dedup,
+				OccurredAt:   eventTime,
+				ReceivedAt:   eventTime,
+				Attributes:   attrs,
+				Payload:      `{"action":"created"}`,
+				PayloadBytes: 20,
+				Status:       store.TriggerEventStatusProcessed,
+				CreatedAt:    eventTime,
+			}
+			require.NoError(t, f.store.CreateTriggerEvent(ctx, e))
+			return e
 		}
-		require.NoError(t, f.store.CreateTriggerEvent(ctx, unenrichedEv))
+		ghEvFail := mkGHEvent("sim-purity-gh-fail", false)
+		ghEvRun := mkGHEvent("sim-purity-gh-run", false)
+		ghEvRunCacheHit := mkGHEvent("sim-purity-gh-cachehit", false)
+		ghEvStored := mkGHEvent("sim-purity-gh-stored", true)
 
-		recUnenriched := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
-			EventID:    unenrichedEv.ID,
-			TriggerIDs: []string{ghTrig.ID},
-		})
-		require.Equal(t, http.StatusOK, recUnenriched.Code, recUnenriched.Body.String())
-		var respUnenriched SimulateTriggersResponse
-		require.NoError(t, json.Unmarshal(recUnenriched.Body.Bytes(), &respUnenriched))
+		// === INSTALL EVERY WRITE SEAM SPY + SNAPSHOT FULL DATABASE CENSUS ===
+		auditSpy := &spySimulateAuditLogger{}
+		origAudit := f.srv.GetAuditLogger()
+		f.srv.SetAuditLogger(auditSpy)
+		t.Cleanup(func() { f.srv.SetAuditLogger(origAudit) })
 
-		projAfter, err := f.store.GetProject(ctx, f.projectID)
-		require.NoError(t, err)
-		assert.Nil(t, projAfter.GitHubAppStatus, "dry-run GitHub enrichment must NOT write project.GitHubAppStatus")
-		assert.Zero(t, evPub.count.Load(), "dry-run GitHub enrichment must NOT publish project-updated")
+		decSpy := &spySimulateDecisionAuditEmitter{}
+		origDec := f.srv.authzService.decisionAuditEmitter
+		f.srv.authzService.SetDecisionAuditEmitter(decSpy)
+		t.Cleanup(func() { f.srv.authzService.SetDecisionAuditEmitter(origDec) })
 
-		// (b) Stored-enriched PR issue_comment event -> prefers stored enrichment, zero mint/status/publish.
-		storedEnrichedEv := &store.TriggerEvent{
-			ID:         api.NewUUID(),
-			ProjectID:  f.projectID,
-			SourceKind: store.TriggerSourceKindGitHub,
-			SourceID:   "99001",
-			Type:       "issue_comment.created",
-			Subject:    "github:org/repo#2",
-			DedupKey:   "sim-gh-stored-1",
-			OccurredAt: eventTime,
-			ReceivedAt: eventTime,
-			Attributes: map[string]string{
-				"event":           "issue_comment",
-				"is_pull_request": "true",
-				"repo":            "org/repo",
-				"number":          "2",
-				"enriched":        "true",
-			},
-			Payload:      `{"action":"created"}`,
-			PayloadBytes: 20,
-			Status:       store.TriggerEventStatusProcessed,
-			CreatedAt:    eventTime,
+		evPub := &spySimulateEventPublisher{}
+		origPub := f.srv.events
+		f.srv.SetEventPublisher(evPub)
+		t.Cleanup(func() { f.srv.SetEventPublisher(origPub) })
+
+		beforeCensus := snapshotAllTables(t, ctx, f.store)
+
+		simCall := func(eventID string, trigIDs []string) SimulateTriggersResponse {
+			t.Helper()
+			rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+				EventID:    eventID,
+				TriggerIDs: trigIDs,
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var resp SimulateTriggersResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			return resp
 		}
-		require.NoError(t, f.store.CreateTriggerEvent(ctx, storedEnrichedEv))
 
-		recStored := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
-			EventID:    storedEnrichedEv.ID,
-			TriggerIDs: []string{ghTrig.ID},
+		// 1. Exec (a): experiment off -> Preauthorize skipExecFire (defeats MH1).
+		setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, false)
+		respExecOff := simCall(ev.ID, []string{trExecAllow.ID})
+		require.Len(t, respExecOff.Candidates, 1)
+		require.Len(t, respExecOff.Candidates[0].Actions, 1)
+		assert.Equal(t, trigger.ActionCheckSkipped, respExecOff.Candidates[0].Actions[0].Authority)
+		assert.Equal(t, execReasonDisabled, respExecOff.Candidates[0].Actions[0].Note)
+
+		// 2. Exec (b) stopped target & (c) allow with experiment on.
+		setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, true)
+		respExec := simCall(ev.ID, []string{trExecAllow.ID, trExecStopped.ID})
+		require.Len(t, respExec.Candidates, 2)
+		assert.Equal(t, trigger.ActionCheckOK, respExec.Candidates[0].Actions[0].Authority)
+		assert.Equal(t, execReasonTargetNotRunning, respExec.Candidates[1].Actions[0].Note,
+			"stopped target must reach Authorize -> validateAgentRunning -> skipExecFire")
+
+		// 3. Message allow + deny.
+		respMsg := simCall(ev.ID, []string{trMsgAllow.ID, trMsgDeny.ID})
+		require.Len(t, respMsg.Candidates, 2)
+		assert.Equal(t, trigger.ActionCheckOK, respMsg.Candidates[0].Actions[0].Authority)
+		assert.Equal(t, trigger.ActionCheckRefused, respMsg.Candidates[1].Actions[0].Authority)
+
+		// 4. Dispatch_agent allow + CanDelegate deny (MH1b) + author lost agent.create (R1a).
+		respDisp := simCall(ev.ID, []string{trDispatchAllow.ID, trDispatchCanDelegate.ID, trDispatchLostCreate.ID})
+		require.Len(t, respDisp.Candidates, 3)
+		assert.Equal(t, trigger.ActionCheckOK, respDisp.Candidates[0].Actions[0].Authority)
+		assert.Equal(t, trigger.ActionCheckRefused, respDisp.Candidates[1].Actions[0].Authority)
+		assert.Equal(t, trigger.ActionCheckRefused, respDisp.Candidates[2].Actions[0].Authority)
+
+		// 5. GitHub enrichment failed (R2 failure path + MH2) + github.comment allow & deny (R1a).
+		mintFail.Store(true)
+		respGHFail := simCall(ghEvFail.ID, []string{trGHCommentAllow.ID, trGHCommentDeny.ID})
+		assert.Contains(t, respGHFail.Notes, "enrichment: failed")
+		assert.Equal(t, int32(1), mintCount.Load(), "unenriched event must reach the GitHub mint seam (failure path)")
+		require.Len(t, respGHFail.Candidates, 2)
+		assert.Equal(t, trigger.ActionCheckOK, respGHFail.Candidates[0].Actions[0].Authority)
+		assert.Equal(t, trigger.ActionCheckRefused, respGHFail.Candidates[1].Actions[0].Authority)
+
+		// 6. GitHub enrichment run (R2 success path, cache miss -> mint +1, PR fetch +1; defeats MH2).
+		mintFail.Store(false)
+		respGHRun := simCall(ghEvRun.ID, []string{trGHCommentAllow.ID})
+		assert.Contains(t, respGHRun.Notes, "enrichment: run")
+		assert.Contains(t, respGHRun.Notes, "source enrichment run now, not as of the event")
+		assert.Equal(t, int32(2), mintCount.Load(), "unenriched event on cache miss must reach the GitHub mint seam (success path)")
+		assert.Equal(t, int32(1), prFetchCount.Load(), "unenriched event must fetch PR metadata once")
+
+		// 6b. GitHub enrichment run on token cache HIT -> enrichment: run, 0 new mints, PR fetch +1.
+		respGHCacheHit := simCall(ghEvRunCacheHit.ID, []string{trGHCommentAllow.ID})
+		assert.Contains(t, respGHCacheHit.Notes, "enrichment: run")
+		assert.Contains(t, respGHCacheHit.Notes, "source enrichment run now, not as of the event")
+		assert.Equal(t, int32(2), mintCount.Load(), "unenriched event on token cache hit must NOT re-mint (0 new mints)")
+		assert.Equal(t, int32(2), prFetchCount.Load(), "cache-hit enrichment must still fetch PR metadata")
+
+		// 7. GitHub stored enrichment (R2 stored path: 0 new mints, 0 new PR fetches, no "run now" note).
+		respGHStored := simCall(ghEvStored.ID, []string{trGHCommentAllow.ID})
+		assert.Contains(t, respGHStored.Notes, "enrichment: stored")
+		assert.NotContains(t, respGHStored.Notes, "source enrichment run now, not as of the event")
+		assert.Equal(t, int32(2), mintCount.Load(), "stored-enriched event must NOT re-mint")
+		assert.Equal(t, int32(2), prFetchCount.Load(), "stored-enriched event must NOT re-fetch PR metadata")
+
+		// 8. Source mismatch + rate-cap (429) paths inside the same census window.
+		respMismatch := simCall(ev.ID, []string{trGHCommentAllow.ID})
+		require.Len(t, respMismatch.Candidates, 1)
+		assert.Equal(t, trigger.CandidateOutcomeSkipped, respMismatch.Candidates[0].Outcome)
+		assert.Equal(t, trigger.CandidateReasonSourceMismatch, respMismatch.Candidates[0].Reason)
+
+		f.srv.SetTriggerSimulateRateWindow(250 * time.Millisecond)
+		recRL1 := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID, TriggerIDs: []string{trMsgAllow.ID}})
+		require.Equal(t, http.StatusOK, recRL1.Code)
+		recRL2 := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID, TriggerIDs: []string{trMsgAllow.ID}})
+		assert.Equal(t, http.StatusTooManyRequests, recRL2.Code)
+		f.srv.SetTriggerSimulateRateWindow(-1)
+
+		// === ASSERT EXHAUSTIVE PURITY ACROSS EVERY SEAM ===
+		pc := &dryRunPurityChecker{
+			ctx:                  ctx,
+			st:                   f.store,
+			projectID:            f.projectID,
+			beforeCensus:         beforeCensus,
+			auditSpy:             auditSpy,
+			decSpy:               decSpy,
+			evPub:                evPub,
+			mintCount:            &mintCount,
+			expectedMints:        2,
+			disallowedPrincipals: []string{revokedUser.ID, f.member.ID},
+			disallowedPerms:      []string{"agent.create", "github_trigger.comment", "agent.message", "agent.attach"},
+		}
+		assert.Empty(t, pc.violations(t), "simulate dry-run purity violated")
+
+		// === NEGATIVE CONTROLS: PROVE THE HARNESS FAILS ON EVERY INJECTED WRITE ===
+		t.Run("negative controls: harness detects injected write on every seam", func(t *testing.T) {
+			freshChecker := func() *dryRunPurityChecker {
+				return &dryRunPurityChecker{
+					ctx:                  ctx,
+					st:                   f.store,
+					projectID:            f.projectID,
+					beforeCensus:         snapshotAllTables(t, ctx, f.store),
+					auditSpy:             &spySimulateAuditLogger{},
+					decSpy:               &spySimulateDecisionAuditEmitter{},
+					evPub:                &spySimulateEventPublisher{},
+					mintCount:            &atomic.Int32{},
+					expectedMints:        0,
+					disallowedPrincipals: []string{revokedUser.ID, f.member.ID},
+					disallowedPerms:      []string{"agent.create", "github_trigger.comment", "agent.message", "agent.attach"},
+				}
+			}
+
+			// (i) Injected store write in any table (trigger_events)
+			cStore := freshChecker()
+			require.NoError(t, f.store.CreateTriggerEvent(ctx, &store.TriggerEvent{
+				ID: api.NewUUID(), ProjectID: f.projectID, SourceKind: store.TriggerSourceKindWebhook,
+				SourceID: ep.ID, Type: "neg.ctrl", Subject: "s", DedupKey: "neg-ctrl-1",
+				OccurredAt: eventTime, ReceivedAt: eventTime, Payload: `{}`, PayloadBytes: 2,
+				Status: store.TriggerEventStatusProcessed, CreatedAt: eventTime,
+			}))
+			vStore := strings.Join(cStore.violations(t), "; ")
+			assert.Contains(t, vStore, "trigger_events", "negative control: store write must be detected")
+
+			// (ii.a) Injected decision-audit emit
+			cDec := freshChecker()
+			cDec.decSpy.EmitDecisionAudit(ctx, &store.DecisionAuditRecord{
+				PrincipalID: revokedUser.ID, Permission: "agent.create", Result: "deny",
+			})
+			vDec := strings.Join(cDec.violations(t), "; ")
+			assert.Contains(t, vDec, "decision_audit", "negative control: decision-audit emit must be detected")
+
+			// (ii.b) Injected AuditLogger emit
+			cAudit := freshChecker()
+			_ = cAudit.auditSpy.LogMessageActionEvent(ctx, &MessageActionEvent{})
+			vAudit := strings.Join(cAudit.violations(t), "; ")
+			assert.Contains(t, vAudit, "LogMessageActionEvent", "negative control: AuditLogger emit must be detected")
+
+			// (ii.c) Injected scheduledExecAuditor emit
+			cExecAudit := freshChecker()
+			_ = cExecAudit.auditSpy.LogScheduledExecEvent(ctx, &ScheduledExecEvent{Action: ScheduledExecAuditSkipped})
+			vExecAudit := strings.Join(cExecAudit.violations(t), "; ")
+			assert.Contains(t, vExecAudit, "LogScheduledExecEvent", "negative control: scheduledExecAuditor emit must be detected")
+
+			// (ii.d) Injected mutation-audit store write
+			cMut := freshChecker()
+			require.NoError(t, f.store.CreateMutationAudit(ctx, &store.MutationAuditRecord{
+				ID: api.NewUUID(), Timestamp: time.Now().UTC(), MutationType: "neg_ctrl",
+				ActorPrincipalKind: "user", ActorPrincipalID: f.owner.ID, TargetType: "trigger", TargetID: "t-neg",
+			}))
+			vMut := strings.Join(cMut.violations(t), "; ")
+			assert.Contains(t, vMut, "mutation_audits", "negative control: mutation-audit write must be detected")
+
+			// (ii.e) Injected EventPublisher emit
+			cPub := freshChecker()
+			cPub.evPub.PublishProjectUpdated(ctx, proj)
+			vPub := strings.Join(cPub.violations(t), "; ")
+			assert.Contains(t, vPub, "PublishProjectUpdated", "negative control: EventPublisher emit must be detected")
+
+			// (ii.f) Injected GitHubAppStatus write
+			cGH := freshChecker()
+			pMut, err := f.store.GetProject(ctx, f.projectID)
+			require.NoError(t, err)
+			pMut.GitHubAppStatus = &store.GitHubAppProjectStatus{State: store.GitHubAppStateOK, LastChecked: time.Now().UTC()}
+			require.NoError(t, f.store.UpdateProject(ctx, pMut))
+			vGH := strings.Join(cGH.violations(t), "; ")
+			assert.Contains(t, vGH, "projects", "negative control: GitHubAppStatus write must fail table census")
+			assert.Contains(t, vGH, "GitHubAppStatus", "negative control: GitHubAppStatus check must fail")
+			// Restore nil status for cleanliness.
+			pMut.GitHubAppStatus = nil
+			require.NoError(t, f.store.UpdateProject(ctx, pMut))
+
+			// (iii) Injected mint
+			cMint := freshChecker()
+			cMint.mintCount.Add(1)
+			vMint := strings.Join(cMint.violations(t), "; ")
+			assert.Contains(t, vMint, "mint_count", "negative control: unexpected mint must be detected")
 		})
-		require.Equal(t, http.StatusOK, recStored.Code, recStored.Body.String())
-		var respStored SimulateTriggersResponse
-		require.NoError(t, json.Unmarshal(recStored.Body.Bytes(), &respStored))
-		assert.Contains(t, respStored.Notes, "enrichment: stored")
-		assert.NotContains(t, respStored.Notes, "source enrichment run now, not as of the event")
 
-		projAfter2, err := f.store.GetProject(ctx, f.projectID)
-		require.NoError(t, err)
-		assert.Nil(t, projAfter2.GitHubAppStatus, "stored-enriched simulate must NOT write project.GitHubAppStatus")
-		assert.Zero(t, evPub.count.Load(), "stored-enriched simulate must NOT publish project-updated")
+		// === DIFFERENTIAL TEST: Decide UNDER isDryRunPreview ===
+		t.Run("differential Decide under isDryRunPreview: identical decisions, only emitDecisionAudit suppressed", func(t *testing.T) {
+			diffSpy := &spySimulateDecisionAuditEmitter{}
+			prevEmitter := f.srv.authzService.decisionAuditEmitter
+			prevRate := f.srv.authzService.DecisionAuditSampleRate
+			f.srv.authzService.SetDecisionAuditEmitter(diffSpy)
+			f.srv.authzService.DecisionAuditSampleRate = 1.0 // emit on BOTH allow and deny
+			t.Cleanup(func() {
+				f.srv.authzService.SetDecisionAuditEmitter(prevEmitter)
+				f.srv.authzService.DecisionAuditSampleRate = prevRate
+			})
+
+			principals := []struct {
+				name string
+				id   Identity
+			}{
+				{"owner", f.ownerAuth},
+				{"member", f.memberAuth},
+				{"revoked", revokedAuth},
+				{"outsider", outsiderAuth},
+			}
+			requests := []struct {
+				name       string
+				resource   Resource
+				action     Action
+				permission string
+			}{
+				{
+					name:       "agent.create",
+					resource:   Resource{Type: permissions.ResourceAgent, ParentType: permissions.ResourceProject, ParentID: f.projectID},
+					action:     Action(permissions.ActionCreate),
+					permission: "agent.create",
+				},
+				{
+					name:       "github_trigger.comment",
+					resource:   Resource{Type: permissions.ResourceGitHubTrigger, ID: f.projectID, ParentType: permissions.ResourceProject, ParentID: f.projectID},
+					action:     Action(permissions.ActionComment),
+					permission: githubTriggerCommentPermission,
+				},
+				{
+					name:       "agent.message",
+					resource:   Resource{Type: permissions.ResourceAgent, ID: f.agentA.ID, ParentType: permissions.ResourceProject, ParentID: f.projectID},
+					action:     Action(permissions.ActionMessage),
+					permission: "agent.message",
+				},
+				{
+					name:       "agent.attach",
+					resource:   Resource{Type: permissions.ResourceAgent, ID: f.agentA.ID, ParentType: permissions.ResourceProject, ParentID: f.projectID},
+					action:     Action(permissions.ActionAttach),
+					permission: "agent.attach",
+				},
+			}
+
+			var sawAllow, sawDeny bool
+			for _, p := range principals {
+				for _, r := range requests {
+					req := AuthzRequest{
+						Principal:  principalContextForIdentity(p.id),
+						Credential: credentialContextForIdentity(p.id),
+						Resource:   r.resource,
+						Action:     r.action,
+						Permission: r.permission,
+					}
+					beforeLive := len(diffSpy.snapshot())
+					liveDec := f.srv.authzService.Decide(ctx, req)
+					afterLive := len(diffSpy.snapshot())
+					assert.Equal(t, beforeLive+1, afterLive,
+						"live Decide(%s, %s) must emit 1 decision audit", p.name, r.name)
+
+					beforeDry := len(diffSpy.snapshot())
+					dryDec := f.srv.authzService.Decide(withDryRunPreview(ctx), req)
+					afterDry := len(diffSpy.snapshot())
+					assert.Equal(t, beforeDry, afterDry,
+						"dry-run Decide(%s, %s) must emit 0 decision audits", p.name, r.name)
+
+					assert.Equal(t, liveDec.Allowed, dryDec.Allowed, "Allowed mismatch for (%s, %s)", p.name, r.name)
+					assert.Equal(t, liveDec.Reason, dryDec.Reason, "Reason mismatch for (%s, %s)", p.name, r.name)
+					assert.Equal(t, liveDec.MatchedPolicy, dryDec.MatchedPolicy, "MatchedPolicy mismatch for (%s, %s)", p.name, r.name)
+					assert.Equal(t, liveDec.MatchedGrant, dryDec.MatchedGrant, "MatchedGrant mismatch for (%s, %s)", p.name, r.name)
+
+					if liveDec.Allowed {
+						sawAllow = true
+					} else {
+						sawDeny = true
+					}
+				}
+			}
+			assert.True(t, sawAllow, "differential Decide matrix must exercise at least one allow")
+			assert.True(t, sawDeny, "differential Decide matrix must exercise at least one deny")
+		})
 	})
 }
 
-type spySimulateExecAuditor struct {
-	*LogAuditLogger
+type dryRunPurityChecker struct {
+	ctx                  context.Context
+	st                   store.Store
+	projectID            string
+	beforeCensus         map[string]tableCensusEntry
+	auditSpy             *spySimulateAuditLogger
+	decSpy               *spySimulateDecisionAuditEmitter
+	evPub                *spySimulateEventPublisher
+	mintCount            *atomic.Int32
+	expectedMints        int32
+	disallowedPrincipals []string
+	disallowedPerms      []string
+}
+
+func (c *dryRunPurityChecker) violations(t *testing.T) []string {
+	t.Helper()
+	var out []string
+
+	afterCensus := snapshotAllTables(t, c.ctx, c.st)
+	if len(c.beforeCensus) != len(afterCensus) {
+		out = append(out, fmt.Sprintf("table_count changed: before=%d after=%d", len(c.beforeCensus), len(afterCensus)))
+	}
+	for tbl, b := range c.beforeCensus {
+		a, ok := afterCensus[tbl]
+		if !ok {
+			out = append(out, fmt.Sprintf("table %q disappeared", tbl))
+			continue
+		}
+		if b.Count != a.Count {
+			out = append(out, fmt.Sprintf("table %q row count changed: before=%d after=%d", tbl, b.Count, a.Count))
+		}
+		if b.Hash != a.Hash {
+			out = append(out, fmt.Sprintf("table %q content hash changed", tbl))
+		}
+	}
+
+	if calls := c.auditSpy.calls(); len(calls) > 0 {
+		out = append(out, fmt.Sprintf("audit_logger calls: %v", calls))
+	}
+	if calls := c.evPub.calls(); len(calls) > 0 {
+		out = append(out, fmt.Sprintf("event_publisher calls: %v", calls))
+	}
+
+	disallowedP := make(map[string]bool, len(c.disallowedPrincipals))
+	for _, p := range c.disallowedPrincipals {
+		disallowedP[p] = true
+	}
+	disallowedPerm := make(map[string]bool, len(c.disallowedPerms))
+	for _, p := range c.disallowedPerms {
+		disallowedPerm[p] = true
+	}
+	for _, rec := range c.decSpy.snapshot() {
+		if disallowedP[rec.PrincipalID] {
+			out = append(out, fmt.Sprintf("decision_audit leaked principal=%q perm=%q result=%q", rec.PrincipalID, rec.Permission, rec.Result))
+		}
+		if disallowedPerm[rec.Permission] {
+			out = append(out, fmt.Sprintf("decision_audit leaked perm=%q principal=%q result=%q", rec.Permission, rec.PrincipalID, rec.Result))
+		}
+	}
+
+	proj, err := c.st.GetProject(c.ctx, c.projectID)
+	require.NoError(t, err)
+	if proj.GitHubAppStatus != nil {
+		out = append(out, fmt.Sprintf("project.GitHubAppStatus non-nil: state=%q", proj.GitHubAppStatus.State))
+	}
+
+	if c.mintCount != nil && c.mintCount.Load() != c.expectedMints {
+		out = append(out, fmt.Sprintf("mint_count mismatch: got=%d want=%d", c.mintCount.Load(), c.expectedMints))
+	}
+	return out
+}
+
+type sqlDBProvider interface {
+	DB() *sql.DB
+	Dialect() string
+}
+
+type tableCensusEntry struct {
+	Count int
+	Hash  string
+}
+
+func snapshotAllTables(t *testing.T, ctx context.Context, st store.Store) map[string]tableCensusEntry {
+	t.Helper()
+	prov, ok := st.(sqlDBProvider)
+	require.True(t, ok, "test store must expose DB() *sql.DB and Dialect() string for full-table census")
+	db := prov.DB()
+	require.NotNil(t, db)
+
+	var tableQuery string
+	if prov.Dialect() == "postgres" {
+		tableQuery = `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name`
+	} else {
+		tableQuery = `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
+	}
+	rows, err := db.QueryContext(ctx, tableQuery)
+	require.NoError(t, err)
+	var tables []string
+	for rows.Next() {
+		var name string
+		require.NoError(t, rows.Scan(&name))
+		tables = append(tables, name)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	require.Greater(t, len(tables), 20, "expected DB catalog to enumerate all store tables")
+
+	census := make(map[string]tableCensusEntry, len(tables))
+	for _, tbl := range tables {
+		tRows, err := db.QueryContext(ctx, `SELECT * FROM "`+strings.ReplaceAll(tbl, `"`, `""`)+`"`)
+		require.NoError(t, err, "query table %s", tbl)
+		cols, err := tRows.Columns()
+		require.NoError(t, err, "columns table %s", tbl)
+		var serialized []string
+		for tRows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			require.NoError(t, tRows.Scan(ptrs...), "scan table %s", tbl)
+			var sb strings.Builder
+			for i, v := range vals {
+				if i > 0 {
+					sb.WriteByte('|')
+				}
+				switch b := v.(type) {
+				case []byte:
+					sb.WriteString("bytes:")
+					sb.WriteString(hex.EncodeToString(b))
+				default:
+					fmt.Fprintf(&sb, "%T:%v", v, v)
+				}
+			}
+			serialized = append(serialized, sb.String())
+		}
+		require.NoError(t, tRows.Err())
+		require.NoError(t, tRows.Close())
+		sort.Strings(serialized)
+		h := sha256.New()
+		for _, line := range serialized {
+			h.Write([]byte(line))
+			h.Write([]byte{'\n'})
+		}
+		census[tbl] = tableCensusEntry{
+			Count: len(serialized),
+			Hash:  hex.EncodeToString(h.Sum(nil)),
+		}
+	}
+	return census
+}
+
+func simTestRSAPrivateKeyPEM(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(key),
+	}))
+}
+
+type spySimulateAuditLogger struct {
 	mu      sync.Mutex
-	records []*ScheduledExecEvent
+	methods []string
 }
 
 var (
-	_ AuditLogger          = (*spySimulateExecAuditor)(nil)
-	_ scheduledExecAuditor = (*spySimulateExecAuditor)(nil)
+	_ AuditLogger          = (*spySimulateAuditLogger)(nil)
+	_ scheduledExecAuditor = (*spySimulateAuditLogger)(nil)
 )
 
-func (s *spySimulateExecAuditor) LogScheduledExecEvent(_ context.Context, ev *ScheduledExecEvent) error {
+func (s *spySimulateAuditLogger) record(method string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ev != nil {
-		cp := *ev
-		s.records = append(s.records, &cp)
-	}
+	s.methods = append(s.methods, method)
 	return nil
 }
 
-func (s *spySimulateExecAuditor) snapshot() []*ScheduledExecEvent {
+func (s *spySimulateAuditLogger) calls() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]*ScheduledExecEvent, len(s.records))
+	out := make([]string, len(s.methods))
+	copy(out, s.methods)
+	return out
+}
+
+func (s *spySimulateAuditLogger) LogBrokerAuthEvent(_ context.Context, _ *BrokerAuthEvent) error {
+	return s.record("LogBrokerAuthEvent")
+}
+func (s *spySimulateAuditLogger) LogGCPTokenEvent(_ context.Context, _ *GCPTokenEvent) error {
+	return s.record("LogGCPTokenEvent")
+}
+func (s *spySimulateAuditLogger) LogGCSLinkFetchEvent(_ context.Context, _ *GCSLinkFetchEvent) error {
+	return s.record("LogGCSLinkFetchEvent")
+}
+func (s *spySimulateAuditLogger) LogInviteAuditEvent(_ context.Context, _ *InviteAuditEvent) error {
+	return s.record("LogInviteAuditEvent")
+}
+func (s *spySimulateAuditLogger) LogLifecycleHookEvent(_ context.Context, _ *LifecycleHookEvent) error {
+	return s.record("LogLifecycleHookEvent")
+}
+func (s *spySimulateAuditLogger) LogLifecycleHookExecutionEvent(_ context.Context, _ *LifecycleHookExecutionEvent) error {
+	return s.record("LogLifecycleHookExecutionEvent")
+}
+func (s *spySimulateAuditLogger) LogAgentSecretReadEvent(_ context.Context, _ *AgentSecretReadEvent) error {
+	return s.record("LogAgentSecretReadEvent")
+}
+func (s *spySimulateAuditLogger) LogAgentSecretWriteEvent(_ context.Context, _ *AgentSecretWriteEvent) error {
+	return s.record("LogAgentSecretWriteEvent")
+}
+func (s *spySimulateAuditLogger) LogPendingSecretEvent(_ context.Context, _ *PendingSecretEvent) error {
+	return s.record("LogPendingSecretEvent")
+}
+func (s *spySimulateAuditLogger) LogMessageActionEvent(_ context.Context, _ *MessageActionEvent) error {
+	return s.record("LogMessageActionEvent")
+}
+func (s *spySimulateAuditLogger) RecordSAAssignment(_ context.Context, _ *store.SAAssignmentEvent) error {
+	return s.record("RecordSAAssignment")
+}
+func (s *spySimulateAuditLogger) LogMaintenanceOverrideEvent(_ context.Context, _ *rebuildpreflight.MaintenanceOverrideEvent) error {
+	return s.record("LogMaintenanceOverrideEvent")
+}
+func (s *spySimulateAuditLogger) LogMaintenanceAutoUpdateEvent(_ context.Context, _ *MaintenanceAutoUpdateEvent) error {
+	return s.record("LogMaintenanceAutoUpdateEvent")
+}
+func (s *spySimulateAuditLogger) LogScheduledExecEvent(_ context.Context, _ *ScheduledExecEvent) error {
+	return s.record("LogScheduledExecEvent")
+}
+
+type spySimulateDecisionAuditEmitter struct {
+	mu      sync.Mutex
+	records []*store.DecisionAuditRecord
+}
+
+var _ DecisionAuditEmitter = (*spySimulateDecisionAuditEmitter)(nil)
+
+func (s *spySimulateDecisionAuditEmitter) EmitDecisionAudit(_ context.Context, rec *store.DecisionAuditRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rec != nil {
+		cp := *rec
+		s.records = append(s.records, &cp)
+	}
+}
+
+func (s *spySimulateDecisionAuditEmitter) snapshot() []*store.DecisionAuditRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*store.DecisionAuditRecord, len(s.records))
 	copy(out, s.records)
 	return out
 }
 
 type spySimulateEventPublisher struct {
-	noopEventPublisher
-	count atomic.Int32
+	mu      sync.Mutex
+	methods []string
 }
 
 var _ EventPublisher = (*spySimulateEventPublisher)(nil)
 
-func (p *spySimulateEventPublisher) PublishProjectUpdated(_ context.Context, _ *store.Project) {
-	p.count.Add(1)
+func (p *spySimulateEventPublisher) record(method string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.methods = append(p.methods, method)
+}
+
+func (p *spySimulateEventPublisher) calls() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]string, len(p.methods))
+	copy(out, p.methods)
+	return out
+}
+
+func (p *spySimulateEventPublisher) PublishAgentStatus(_ context.Context, _ *store.Agent) {
+	p.record("PublishAgentStatus")
 }
 func (p *spySimulateEventPublisher) PublishAgentCreated(_ context.Context, _ *store.Agent) {
-	p.count.Add(1)
+	p.record("PublishAgentCreated")
 }
-func (p *spySimulateEventPublisher) PublishAgentStatus(_ context.Context, _ *store.Agent) {
-	p.count.Add(1)
+func (p *spySimulateEventPublisher) PublishAgentRestored(_ context.Context, _ *store.Agent, _ time.Time) {
+	p.record("PublishAgentRestored")
 }
+func (p *spySimulateEventPublisher) PublishAgentDeleted(_ context.Context, _, _ string) {
+	p.record("PublishAgentDeleted")
+}
+func (p *spySimulateEventPublisher) PublishProjectCreated(_ context.Context, _ *store.Project) {
+	p.record("PublishProjectCreated")
+}
+func (p *spySimulateEventPublisher) PublishProjectUpdated(_ context.Context, _ *store.Project) {
+	p.record("PublishProjectUpdated")
+}
+func (p *spySimulateEventPublisher) PublishProjectDeleted(_ context.Context, _ string) {
+	p.record("PublishProjectDeleted")
+}
+func (p *spySimulateEventPublisher) PublishBrokerConnected(_ context.Context, _, _ string, _ []string) {
+	p.record("PublishBrokerConnected")
+}
+func (p *spySimulateEventPublisher) PublishBrokerDisconnected(_ context.Context, _ string, _ []string) {
+	p.record("PublishBrokerDisconnected")
+}
+func (p *spySimulateEventPublisher) PublishBrokerStatus(_ context.Context, _, _ string) {
+	p.record("PublishBrokerStatus")
+}
+func (p *spySimulateEventPublisher) PublishNotification(_ context.Context, _ *store.Notification) {
+	p.record("PublishNotification")
+}
+func (p *spySimulateEventPublisher) PublishUserNotification(_ context.Context, _ *store.Notification) {
+	p.record("PublishUserNotification")
+}
+func (p *spySimulateEventPublisher) PublishUserMessage(_ context.Context, _ *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, _ ...ChatEventOption) {
+	p.record("PublishUserMessage")
+}
+func (p *spySimulateEventPublisher) PublishAgentPorts(_ context.Context, _ *store.Agent) {
+	p.record("PublishAgentPorts")
+}
+func (p *spySimulateEventPublisher) PublishAllowListChanged(_ context.Context, _, _ string) {
+	p.record("PublishAllowListChanged")
+}
+func (p *spySimulateEventPublisher) PublishInviteChanged(_ context.Context, _, _ string) {
+	p.record("PublishInviteChanged")
+}
+func (p *spySimulateEventPublisher) PublishDispatchDone(_ context.Context, _ string) {
+	p.record("PublishDispatchDone")
+}
+func (p *spySimulateEventPublisher) PublishChatTopicEvent(_ context.Context, _, _ string, _ WebChatTopic) {
+	p.record("PublishChatTopicEvent")
+}
+func (p *spySimulateEventPublisher) PublishChatThreadGroupEvent(_ context.Context, _, _ string, _ ThreadGroupResponse) {
+	p.record("PublishChatThreadGroupEvent")
+}
+func (p *spySimulateEventPublisher) PublishChatReadStateEvent(_ context.Context, _, _, _ string) {
+	p.record("PublishChatReadStateEvent")
+}
+func (p *spySimulateEventPublisher) PublishChatOwnReadStateEvent(_ context.Context, _, _, _ string) {
+	p.record("PublishChatOwnReadStateEvent")
+}
+func (p *spySimulateEventPublisher) PublishChatOwnStateChanged(_ context.Context, _, _, _ string, _ *bool) {
+	p.record("PublishChatOwnStateChanged")
+}
+func (p *spySimulateEventPublisher) PublishChatMemberMessage(_ context.Context, _ *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, _ []string, _ ...ChatEventOption) {
+	p.record("PublishChatMemberMessage")
+}
+func (p *spySimulateEventPublisher) PublishChatMessageEdited(_ context.Context, _, _ string, _ ChatMessageEditedEvent) {
+	p.record("PublishChatMessageEdited")
+}
+func (p *spySimulateEventPublisher) PublishChatMessageDeleted(_ context.Context, _, _ string, _ ChatMessageDeletedEvent) {
+	p.record("PublishChatMessageDeleted")
+}
+func (p *spySimulateEventPublisher) PublishDMPromotedEvent(_ context.Context, _ string, _ WebChatTopic) {
+	p.record("PublishDMPromotedEvent")
+}
+func (p *spySimulateEventPublisher) PublishChatDMLifecycleEvent(_ context.Context, _, _, _ string) {
+	p.record("PublishChatDMLifecycleEvent")
+}
+func (p *spySimulateEventPublisher) PublishChatScheduledEvent(_ context.Context, _ string, _ ChatScheduledEvent) {
+	p.record("PublishChatScheduledEvent")
+}
+func (p *spySimulateEventPublisher) PublishChatStarsChanged(_ context.Context, _ string) {
+	p.record("PublishChatStarsChanged")
+}
+func (p *spySimulateEventPublisher) PublishUserInboxHint(_ context.Context, _ string, _ InboxHint) {
+	p.record("PublishUserInboxHint")
+}
+func (p *spySimulateEventPublisher) PublishChatSendProgress(_ context.Context, _ string, _ ChatSendProgressEvent) {
+	p.record("PublishChatSendProgress")
+}
+func (p *spySimulateEventPublisher) PublishRaw(_ string, _ interface{}) {
+	p.record("PublishRaw")
+}
+func (p *spySimulateEventPublisher) Subscribe(_ ...string) (<-chan Event, func()) {
+	ch := make(chan Event)
+	close(ch)
+	return ch, func() {}
+}
+func (p *spySimulateEventPublisher) Close() {}
