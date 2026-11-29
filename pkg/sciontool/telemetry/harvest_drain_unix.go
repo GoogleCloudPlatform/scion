@@ -191,6 +191,42 @@ func readPinnedTrimmed(dirFD int, name string, homeUID uint32) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
+// readPinnedRelocatedMarker checks the "relocated" entry under dirFD:
+//   - Absent (ENOENT): returns ("", nil).
+//   - Parking directory (relocated/<hub>/ from P6.3a): verifies S_IFDIR and
+//     owner UID without following symlinks and returns ("", nil); the broker
+//     never descends into or drains parked relocation units.
+//   - Symlink: refuses with privatefs.ErrReparsePoint.
+//   - Legacy sticky marker regular file: reads and returns its trimmed content
+//     so the caller reports HubMismatch.
+func readPinnedRelocatedMarker(dirFD int, homeUID uint32) (string, error) {
+	fd, err := unix.Openat(dirFD, "relocated", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err == nil {
+		defer func() { _ = unix.Close(fd) }()
+		var st unix.Stat_t
+		if ferr := unix.Fstat(fd, &st); ferr != nil {
+			return "", fmt.Errorf("analytics outbox: fstat relocated: %w", ferr)
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			return "", errors.New("analytics outbox: relocated is not a directory")
+		}
+		if oerr := checkPinnedOutboxOwnerUID("relocated", st.Uid, homeUID); oerr != nil {
+			return "", oerr
+		}
+		return "", nil
+	}
+	if errors.Is(err, syscall.ENOENT) {
+		return "", nil
+	}
+	if errors.Is(err, syscall.ELOOP) {
+		return "", fmt.Errorf("analytics outbox: refusing symlink: %w", privatefs.ErrReparsePoint)
+	}
+	if errors.Is(err, syscall.ENOTDIR) {
+		return readPinnedTrimmed(dirFD, "relocated", homeUID)
+	}
+	return "", fmt.Errorf("analytics outbox: openat relocated: %w", err)
+}
+
 func readPinnedCursor(dirFD int, homeUID uint32) (int64, int64, error) {
 	raw, err := readPinnedTrimmed(dirFD, "cursor", homeUID)
 	if err != nil || raw == "" {
@@ -655,13 +691,13 @@ func drainOutboxOncePlatform(
 
 	// Refuse symlinks, non-regular files, wrong owners, or root hard links on
 	// every known control/dead-letter file before reading or mutating anything.
-	for _, name := range []string{"relocated", "hub_id", "cursor", "dead_letter.jsonl", "dead_letters", "epoch", "seq"} {
+	for _, name := range []string{"hub_id", "cursor", "dead_letter.jsonl", "dead_letters", "epoch", "seq"} {
 		if err := verifyPinnedEntryIfPresent(dirFD, name, homeUID); err != nil {
 			return DrainStats{}, err
 		}
 	}
 
-	relocated, err := readPinnedTrimmed(dirFD, "relocated", homeUID)
+	relocated, err := readPinnedRelocatedMarker(dirFD, homeUID)
 	if err != nil {
 		return DrainStats{}, err
 	}

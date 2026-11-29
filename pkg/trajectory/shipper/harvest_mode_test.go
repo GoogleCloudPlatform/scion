@@ -457,3 +457,128 @@ func TestShipper_RefusesCharDeviceWithoutOpening(t *testing.T) {
 		}
 	})
 }
+
+func TestShipper_HarvestMode_SkipsSnapshotExportAndRespectsSnapshotGap(t *testing.T) {
+	home := t.TempDir()
+	// Create a synthetic HarnessSpec with all 3 artifact kinds: jsonl_append, snapshot, export.
+	jsonlPath := filepath.Join(home, ".test", "logs", "session.jsonl")
+	snapPath := filepath.Join(home, ".test", "db", "store.db")
+	gapSnapPath := filepath.Join(home, ".test", "db", "preexisting.db")
+	exportPath := filepath.Join(home, ".test", "export", "trace.bin")
+	for _, p := range []string{jsonlPath, snapPath, gapSnapPath, exportPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte("initial-bytes\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+
+	// Set up state dir + lock + tmp file representing an in-progress snapshot
+	// that HarvestMode must NOT delete or abandon.
+	tmpDir := TmpDir(home)
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		t.Fatalf("mkdir tmpDir: %v", err)
+	}
+	inProgTmp := filepath.Join(tmpDir, "snap-inprog.db")
+	if err := os.WriteFile(inProgTmp, []byte("snapshot-tmp-bytes"), 0o600); err != nil {
+		t.Fatalf("write inProgTmp: %v", err)
+	}
+	if err := os.WriteFile(LockPath(home), nil, 0o600); err != nil {
+		t.Fatalf("write lock: %v", err)
+	}
+
+	st := &State{
+		Version:   StateVersion,
+		Harness:   "custom-mixed",
+		Baselined: true,
+		Artifacts: map[string]*ArtifactState{
+			".test/logs/session.jsonl": {
+				NativeRelativePath: ".test/logs/session.jsonl",
+				ArtifactKind:       ArtifactKindJSONLAppend,
+				Baseline:           true,
+			},
+			".test/db/store.db": {
+				NativeRelativePath: ".test/db/store.db",
+				ArtifactKind:       ArtifactKindSnapshot,
+				SnapshotInProgress: &InProgressSnapshot{
+					TempName:       "snap-inprog.db",
+					ArtifactSize:   18,
+					ArtifactSHA256: "deadbeef",
+				},
+			},
+			".test/db/preexisting.db": {
+				NativeRelativePath: ".test/db/preexisting.db",
+				ArtifactKind:       ArtifactKindSnapshot,
+				SnapshotGap:        SnapshotGapPreBaselineContent,
+			},
+			".test/export/trace.bin": {
+				NativeRelativePath: ".test/export/trace.bin",
+				ArtifactKind:       ArtifactKindExport,
+			},
+		},
+	}
+	if err := SaveState(home, st); err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+
+	spec := HarnessSpec{
+		Name: "custom-mixed",
+		Rules: []ArtifactRule{
+			{Root: ".test/logs", Suffix: ".jsonl", Kind: ArtifactKindJSONLAppend},
+			{Root: ".test/db", Suffix: ".db", Kind: ArtifactKindSnapshot},
+			{Root: ".test/export", Suffix: ".bin", Kind: ArtifactKindExport, ExportCommand: []string{"/bin/false", "{out}"}},
+		},
+	}
+
+	var shippedPaths []string
+	sh, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-1",
+		Harness:          "custom-mixed",
+		Spec:             &spec,
+		HarvestMode:      true,
+		NoCreateStateDir: true,
+		Uploader: &stubShipperUploader{
+			shipFn: func(_ context.Context, seg Segment) (ShipResult, error) {
+				shippedPaths = append(shippedPaths, seg.NativeRelativePath)
+				return ShipResult{Outcome: OutcomeCommitted, SegmentID: "seg-1"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	res, err := sh.RunRound(context.Background(), RoundOptions{Final: true, Reason: "broker_harvest_pre_delete"})
+	if err != nil {
+		t.Fatalf("RunRound: %v", err)
+	}
+	if len(res.ArtifactErrors) != 0 {
+		t.Fatalf("expected no artifact errors, got %v", res.ArtifactErrors)
+	}
+	if len(shippedPaths) != 1 || shippedPaths[0] != ".test/logs/session.jsonl" {
+		t.Fatalf("expected only jsonl_append shipped in HarvestMode, got %v", shippedPaths)
+	}
+
+	// Verify in-progress snapshot temp file and state were NOT touched or deleted.
+	if _, err := os.Stat(inProgTmp); err != nil {
+		t.Fatalf("HarvestMode deleted in-progress snapshot temp file: %v", err)
+	}
+	stAfter, exists, err := LoadState(home)
+	if err != nil || !exists {
+		t.Fatalf("LoadState after: exists=%v err=%v", exists, err)
+	}
+	if stAfter.Artifacts[".test/db/store.db"].SnapshotInProgress == nil {
+		t.Fatal("HarvestMode cleared SnapshotInProgress on skipped snapshot artifact")
+	}
+	if stAfter.Artifacts[".test/db/preexisting.db"].SnapshotGap != SnapshotGapPreBaselineContent {
+		t.Fatal("HarvestMode modified SnapshotGap")
+	}
+
+	// PendingBytesForTracked must ignore snapshot, export, and SnapshotGap entries.
+	pending, _ := PendingBytesForTracked(context.Background(), home, spec, stAfter)
+	if pending != 0 {
+		t.Fatalf("PendingBytesForTracked = %d, want 0 (snapshot/export/gap must be skipped)", pending)
+	}
+}

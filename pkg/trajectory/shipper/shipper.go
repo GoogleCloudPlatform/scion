@@ -1072,7 +1072,10 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if entry == nil || entry.NeedsBaseline {
+			if entry == nil || entry.NeedsBaseline || entry.SnapshotGap != "" {
+				continue
+			}
+			if entry.ArtifactKind == ArtifactKindSnapshot || entry.ArtifactKind == ArtifactKindExport {
 				continue
 			}
 			kind, verr := ValidateNativeRelativePath(rel, s.spec)
@@ -1081,6 +1084,11 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 					NativeRelativePath: rel,
 					Reason:             verr.Error(),
 				})
+				continue
+			}
+			// Broker harvest mode ships tracked jsonl_append artifacts only;
+			// snapshot and export kinds are skipped (never raw-copied or vacuumed).
+			if kind == ArtifactKindSnapshot || kind == ArtifactKindExport {
 				continue
 			}
 			disc.Artifacts = append(disc.Artifacts, DiscoveredArtifact{
@@ -1114,15 +1122,22 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 				if _, ok := seen[rel]; ok {
 					continue
 				}
-				kind, verr := ValidateNativeRelativePath(rel, s.spec)
+				matchedRule, verr := matchArtifactRule(rel, s.spec)
 				if verr != nil {
 					continue
 				}
 				seen[rel] = struct{}{}
+				var exportCmd []string
+				if len(matchedRule.ExportCommand) > 0 {
+					exportCmd = make([]string, len(matchedRule.ExportCommand))
+					copy(exportCmd, matchedRule.ExportCommand)
+				}
 				disc.Artifacts = append(disc.Artifacts, DiscoveredArtifact{
-					NativeRelativePath: rel,
-					Kind:               kind,
-					SessionID:          extractSessionID(s.spec.Name, rel),
+					NativeRelativePath:  rel,
+					Kind:                matchedRule.Kind,
+					SessionID:           extractSessionID(s.spec.Name, rel),
+					SnapshotMinInterval: matchedRule.SnapshotMinInterval,
+					ExportCommand:       exportCmd,
 				})
 			}
 			sort.Slice(disc.Artifacts, func(i, j int) bool {
@@ -1195,6 +1210,9 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 			remainingBefore := remainingBudget
 			var stopRound bool
 			if art.Kind == ArtifactKindSnapshot || art.Kind == ArtifactKindExport {
+				if s.cfg.HarvestMode {
+					continue
+				}
 				stopRound, err = s.shipSnapshotArtifactLocked(ctx, resolvedHome, st, art, effectiveMaxSeg, opts, &remainingBudget, res)
 			} else {
 				stopRound, err = s.shipArtifactLocked(ctx, resolvedHome, st, art, effectiveMaxSeg, opts.Final, &remainingBudget, res)
@@ -1245,7 +1263,9 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 	// Prune deferred baseline prefixes that are no longer refused once the
 	// round has scanned every discovered artifact cleanly, so genuinely new
 	// files created later in recovered directories start at offset 0.
-	if completedFullScan && !res.BudgetExhausted {
+	// Skipped in HarvestMode because broker harvest does not run discovery or
+	// touch snapshot temp files.
+	if completedFullScan && !res.BudgetExhausted && !s.cfg.HarvestMode {
 		if len(st.DeferredBaselinePrefixes) > 0 {
 			pruned := pruneResolvedDeferredPrefixes(st.DeferredBaselinePrefixes, disc.Refused)
 			if len(pruned) != len(st.DeferredBaselinePrefixes) {

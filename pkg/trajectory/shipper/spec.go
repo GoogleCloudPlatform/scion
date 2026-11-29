@@ -546,10 +546,14 @@ func PendingBytesForTracked(ctx context.Context, homeDir string, spec HarnessSpe
 		if err := ctx.Err(); err != nil {
 			break
 		}
-		if entry == nil || entry.NeedsBaseline {
+		if entry == nil || entry.NeedsBaseline || entry.SnapshotGap != "" {
 			continue
 		}
-		if _, err := ValidateNativeRelativePath(rel, spec); err != nil {
+		if entry.ArtifactKind == ArtifactKindSnapshot || entry.ArtifactKind == ArtifactKindExport {
+			continue
+		}
+		kind, err := ValidateNativeRelativePath(rel, spec)
+		if err != nil || kind == ArtifactKindSnapshot || kind == ArtifactKindExport {
 			continue
 		}
 		f, fi, err := openArtifactNoFollow(resolvedHome, rel)

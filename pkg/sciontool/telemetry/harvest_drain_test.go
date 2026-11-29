@@ -877,3 +877,80 @@ func TestDrainOutboxOnce_RefusesCharDeviceWithoutOpening(t *testing.T) {
 		}
 	})
 }
+
+func TestDrainOutboxOnce_CoexistsWithRelocatedParkingDir(t *testing.T) {
+	homeDir := t.TempDir()
+	outboxDir := HubAnalyticsOutboxDirFor(homeDir)
+	parkedDir := filepath.Join(outboxDir, "relocated", "hub-old")
+	if err := os.MkdirAll(parkedDir, 0o700); err != nil {
+		t.Fatalf("mkdir parkedDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-new\n"), 0o600); err != nil {
+		t.Fatalf("write hub_id: %v", err)
+	}
+
+	// Parked event belonging to hub-old under relocated/hub-old/ready-1.jsonl.
+	oldEv := makeHarvestTestUsageEvent("ev-parked-old", "run-old", "agent-1")
+	oldEv.HubID = "hub-old"
+	oldEv.ProducerEpoch = "ep-old"
+	oldEv.ProducerSeq = 1
+	oldEv.SourceOccurrence = 1
+	oldLine, _ := json.Marshal(oldEv)
+	parkedFile := filepath.Join(parkedDir, "ready-1.jsonl")
+	if err := os.WriteFile(parkedFile, append(oldLine, '\n'), 0o600); err != nil {
+		t.Fatalf("write parked ready: %v", err)
+	}
+
+	// Active event belonging to hub-new in top-level staging.jsonl.
+	newEv := makeHarvestTestUsageEvent("ev-active-new", "run-new", "agent-1")
+	newEv.ProducerEpoch = "ep-new"
+	newEv.ProducerSeq = 1
+	newEv.SourceOccurrence = 1
+	newLine, _ := json.Marshal(newEv)
+	if err := os.WriteFile(filepath.Join(outboxDir, "staging.jsonl"), append(newLine, '\n'), 0o600); err != nil {
+		t.Fatalf("write staging: %v", err)
+	}
+
+	var deliveredIDs []string
+	postOK := func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+		for _, ev := range req.Events {
+			deliveredIDs = append(deliveredIDs, ev.EventID)
+		}
+		return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+	}
+
+	stats, err := DrainOutboxOnce(context.Background(), homeDir, nil, postOK, "hub-new")
+	if err != nil {
+		t.Fatalf("DrainOutboxOnce error: %v", err)
+	}
+	if stats.HubMismatch {
+		t.Fatalf("expected HubMismatch=false when relocated/ is a parking directory, got %+v", stats)
+	}
+	if stats.EventsDrained != 1 || stats.EventsPending != 0 {
+		t.Fatalf("expected 1 drained, 0 pending, got %+v", stats)
+	}
+	if len(deliveredIDs) != 1 || deliveredIDs[0] != "ev-active-new" {
+		t.Fatalf("expected only active hub-new event delivered, got %v", deliveredIDs)
+	}
+	// Parked file under relocated/hub-old/ must remain untouched.
+	if _, err := os.Stat(parkedFile); err != nil {
+		t.Fatalf("parked file under relocated/ was modified or removed: %v", err)
+	}
+
+	// Symlinked relocated entry must still be refused.
+	symlinkHome := t.TempDir()
+	symlinkOutbox := HubAnalyticsOutboxDirFor(symlinkHome)
+	if err := os.MkdirAll(symlinkOutbox, 0o700); err != nil {
+		t.Fatalf("mkdir symlinkOutbox: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(symlinkOutbox, "hub_id"), []byte("hub-new\n"), 0o600); err != nil {
+		t.Fatalf("write hub_id: %v", err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(symlinkOutbox, "relocated")); err != nil {
+		t.Fatalf("symlink relocated: %v", err)
+	}
+	_, err = DrainOutboxOnce(context.Background(), symlinkHome, nil, postOK, "hub-new")
+	if !errors.Is(err, privatefs.ErrReparsePoint) {
+		t.Fatalf("expected ErrReparsePoint for symlinked relocated dir, got %v", err)
+	}
+}
