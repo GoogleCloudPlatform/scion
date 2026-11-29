@@ -36,6 +36,7 @@ import (
 )
 
 type holdTestDispatcher struct {
+	AgentDispatcher
 	mu               sync.Mutex
 	deleteCalls      int
 	lastCaptureHold  bool
@@ -43,15 +44,6 @@ type holdTestDispatcher struct {
 	deleteErr        error
 }
 
-func (d *holdTestDispatcher) DispatchAgentCreate(context.Context, *store.Agent) error { return nil }
-func (d *holdTestDispatcher) DispatchAgentProvision(context.Context, *store.Agent) error {
-	return nil
-}
-func (d *holdTestDispatcher) DispatchAgentStart(context.Context, *store.Agent, string) error {
-	return nil
-}
-func (d *holdTestDispatcher) DispatchAgentStop(context.Context, *store.Agent) error    { return nil }
-func (d *holdTestDispatcher) DispatchAgentRestart(context.Context, *store.Agent) error { return nil }
 func (d *holdTestDispatcher) DispatchAgentDelete(ctx context.Context, _ *store.Agent, _, _, _ bool, _ time.Time) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -61,22 +53,12 @@ func (d *holdTestDispatcher) DispatchAgentDelete(ctx context.Context, _ *store.A
 	d.captureHoldCalls = append(d.captureHoldCalls, ch)
 	return d.deleteErr
 }
-func (d *holdTestDispatcher) DispatchAgentMessage(context.Context, *store.Agent, string, bool, bool) error {
-	return nil
-}
-func (d *holdTestDispatcher) DispatchCheckAgentPrompt(context.Context, *store.Agent) (bool, error) {
-	return false, nil
-}
-func (d *holdTestDispatcher) DispatchAgentCreateWithGather(context.Context, *store.Agent) (*RemoteEnvRequirementsResponse, error) {
-	return nil, nil
-}
-func (d *holdTestDispatcher) DispatchFinalizeEnv(context.Context, *store.Agent, map[string]string) error {
-	return nil
-}
 
 func newCaptureHoldTestServer(t *testing.T, trajectoryExpOn bool) (*Server, store.Store, *holdTestDispatcher) {
 	t.Helper()
-	srv, st := testServerWithStore(t)
+	st, err := newTestStore(t, ":memory:")
+	require.NoError(t, err)
+	cfg := testServerConfig()
 	if trajectoryExpOn {
 		cur := experiments.Default()
 		var active []experiments.Experiment
@@ -88,8 +70,9 @@ func newCaptureHoldTestServer(t *testing.T, trajectoryExpOn bool) (*Server, stor
 		}
 		reg, err := experiments.NewRegistry(active, cur.Retired())
 		require.NoError(t, err)
-		srv.config.Experiments = reg
+		cfg.Experiments = reg
 	}
+	srv, st := testServerWithStoreConfig(t, st, cfg)
 	disp := &holdTestDispatcher{}
 	srv.SetDispatcher(disp)
 	return srv, st, disp
@@ -336,16 +319,17 @@ func TestAgentDeleteHold_H4_ForceDeletePermissionAuditAndGap(t *testing.T) {
 		Role:        store.UserRoleMember,
 		Status:      store.UserStatusActive,
 	}))
-	memberRole, err := st.GetRoleByName(ctx, store.ProjectRoleMember)
+	memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
 	require.NoError(t, err)
-	require.NoError(t, st.CreateRoleBinding(ctx, &store.RoleBinding{
-		ID:            api.NewUUID(),
-		RoleID:        memberRole.ID,
-		PrincipalType: store.PrincipalTypeUser,
-		PrincipalID:   memberID,
-		ScopeType:     store.RoleScopeProject,
-		ScopeID:       proj.ID,
-	}))
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: memberRole.ID,
+		PrincipalType:    "user",
+		PrincipalID:      memberID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj.ID,
+	})
+	require.NoError(t, err)
 	// Make member the owner of ag so agent.delete passes.
 	ag.OwnerID = memberID
 	require.NoError(t, st.UpdateAgent(ctx, ag))
@@ -385,12 +369,13 @@ func TestAgentDeleteHold_H4_ForceDeletePermissionAuditAndGap(t *testing.T) {
 	assert.Equal(t, oldest.UTC(), gap.OldestPendingAt.UTC())
 
 	// Verify MutationAudit row.
-	audits, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+	audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
 		MutationType: mutationTypeTrajForceDelete,
 		TargetID:     ag.ID,
-	}, store.ListOptions{Limit: 10})
+		Limit:        10,
+	})
 	require.NoError(t, err)
-	require.Len(t, audits.Items, 1)
-	assert.Contains(t, audits.Items[0].AfterSummary, `"trajectory_harvest":"forced"`)
-	assert.Contains(t, audits.Items[0].AfterSummary, `"reason":"incident-cleanup"`)
+	require.Len(t, audits, 1)
+	assert.Contains(t, audits[0].AfterSummary, `"trajectory_harvest":"forced"`)
+	assert.Contains(t, audits[0].AfterSummary, `"reason":"incident-cleanup"`)
 }

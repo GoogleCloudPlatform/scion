@@ -247,7 +247,7 @@ func TestCustodyHold_EndToEnd(t *testing.T) {
 	req1.Header.Set("Authorization", "Bearer "+devToken)
 	resp1, err := http.DefaultClient.Do(req1)
 	require.NoError(t, err)
-	defer resp1.Body.Close()
+	defer func() { _ = resp1.Body.Close() }()
 	require.Equal(t, http.StatusAccepted, resp1.StatusCode)
 
 	var body1 struct {
@@ -267,7 +267,7 @@ func TestCustodyHold_EndToEnd(t *testing.T) {
 	req1Retry.Header.Set("Authorization", "Bearer "+devToken)
 	resp1Retry, err := http.DefaultClient.Do(req1Retry)
 	require.NoError(t, err)
-	defer resp1Retry.Body.Close()
+	defer func() { _ = resp1Retry.Body.Close() }()
 	require.Equal(t, http.StatusNoContent, resp1Retry.StatusCode)
 
 	_, err = st.GetAgent(ctx, ag1.ID)
@@ -286,7 +286,7 @@ func TestCustodyHold_EndToEnd(t *testing.T) {
 	req2.Header.Set("Authorization", "Bearer "+devToken)
 	resp2, err := http.DefaultClient.Do(req2)
 	require.NoError(t, err)
-	defer resp2.Body.Close()
+	defer func() { _ = resp2.Body.Close() }()
 	require.Equal(t, http.StatusAccepted, resp2.StatusCode)
 	_, err = os.Stat(sess2)
 	require.NoError(t, err, "agent 2 files must remain intact while held")
@@ -296,7 +296,7 @@ func TestCustodyHold_EndToEnd(t *testing.T) {
 	req2Force.Header.Set("Authorization", "Bearer "+devToken)
 	resp2Force, err := http.DefaultClient.Do(req2Force)
 	require.NoError(t, err)
-	defer resp2Force.Body.Close()
+	defer func() { _ = resp2Force.Body.Close() }()
 	require.Equal(t, http.StatusNoContent, resp2Force.StatusCode)
 
 	_, err = st.GetAgent(ctx, ag2.ID)
