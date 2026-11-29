@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -86,6 +87,7 @@ func setupPromoteBusyFixture(t *testing.T) (*Server, store.Store, WebChatStore, 
 	enableWriteDenySwitch(t, srv)
 
 	dmKey := "dm:agent:" + agentID + ":user:" + DevUserID
+	dmConvID := seedConversation(t, s, "native", dmKey, "direct")
 	if err := wcs.UpsertDM(ctx, WebChatDM{
 		ConversationKey: dmKey,
 		ParticipantID:   DevUserID,
@@ -99,17 +101,18 @@ func setupPromoteBusyFixture(t *testing.T) (*Server, store.Store, WebChatStore, 
 	// the chat v2 send handler (handlers_chat_v2.go), so it never trips the
 	// guard on its own.
 	userMsg := &store.Message{
-		ID:            tid("promote-busy-user-msg"),
-		ProjectID:     proj.ID,
-		Sender:        "user:dev@localhost",
-		SenderID:      DevUserID,
-		Recipient:     "agent:" + agentID,
-		Msg:           "hello agent",
-		Type:          "chat",
-		Channel:       "web",
-		ThreadID:      dmKey,
-		DispatchState: store.MessageDispatchDispatched,
-		CreatedAt:     time.Now().Add(-5 * time.Second),
+		ID:             tid("promote-busy-user-msg"),
+		ProjectID:      proj.ID,
+		Sender:         "user:dev@localhost",
+		SenderID:       DevUserID,
+		ConversationID: dmConvID,
+		Recipient:      "agent:" + agentID,
+		Msg:            "hello agent",
+		Type:           "chat",
+		Channel:        "web",
+		ThreadID:       dmKey,
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      time.Now().Add(-5 * time.Second),
 	}
 	if err := s.CreateMessage(ctx, userMsg); err != nil {
 		t.Fatalf("CreateMessage (user): %v", err)
@@ -207,18 +210,23 @@ func TestPromoteDM_GenuinelyPendingMessage_StillBlocks(t *testing.T) {
 	// durable dispatch intent has been written, but the broker/runtime has
 	// not yet acknowledged it (same shape as agent_dm_operation.go's
 	// pre-dispatch "pending" write).
+	dmConv, err := s.GetConversationByExternalRef(ctx, "native", dmKey)
+	if err != nil || dmConv == nil {
+		t.Fatalf("GetConversationByExternalRef(%q): %v", dmKey, err)
+	}
 	pending := &store.Message{
-		ID:            tid("promote-busy-pending-msg"),
-		ProjectID:     agent.ProjectID,
-		Sender:        "user:dev@localhost",
-		SenderID:      DevUserID,
-		Recipient:     "agent:" + agent.ID,
-		Msg:           "are you still there?",
-		Type:          "chat",
-		Channel:       "web",
-		ThreadID:      dmKey,
-		DispatchState: store.MessageDispatchPending,
-		CreatedAt:     time.Now(),
+		ID:             tid("promote-busy-pending-msg"),
+		ProjectID:      agent.ProjectID,
+		Sender:         "user:dev@localhost",
+		SenderID:       DevUserID,
+		Recipient:      "agent:" + agent.ID,
+		Msg:            "are you still there?",
+		Type:           "chat",
+		Channel:        "web",
+		ThreadID:       dmKey,
+		ConversationID: dmConv.ID,
+		DispatchState:  store.MessageDispatchPending,
+		CreatedAt:      time.Now(),
 	}
 	if err := s.CreateMessage(ctx, pending); err != nil {
 		t.Fatalf("CreateMessage (pending): %v", err)
@@ -240,4 +248,148 @@ func TestPromoteDM_GenuinelyPendingMessage_StillBlocks(t *testing.T) {
 	if body.Error.Code != "IN_FLIGHT_MESSAGES" {
 		t.Fatalf("expected error code IN_FLIGHT_MESSAGES, got %q", body.Error.Code)
 	}
+}
+
+type promoteConvFaultStore struct {
+	store.Store
+	fault *storeFaultSwitch
+}
+
+func (w *promoteConvFaultStore) GetConversationByExternalRef(ctx context.Context, surface, externalRef string) (*store.Conversation, error) {
+	if w.fault.Active() {
+		return nil, errProbeFault
+	}
+	return w.Store.GetConversationByExternalRef(ctx, surface, externalRef)
+}
+
+type promoteFaultWebChatStore struct {
+	WebChatStore
+	countPendingErr error
+	countErr        error
+}
+
+func (w *promoteFaultWebChatStore) CountPendingMessages(ctx context.Context, conversationID string) (int, error) {
+	if w.countPendingErr != nil {
+		return 0, w.countPendingErr
+	}
+	return w.WebChatStore.CountPendingMessages(ctx, conversationID)
+}
+
+func (w *promoteFaultWebChatStore) CountMessages(ctx context.Context, conversationID string) (int, error) {
+	if w.countErr != nil {
+		return 0, w.countErr
+	}
+	return w.WebChatStore.CountMessages(ctx, conversationID)
+}
+
+func TestPromoteDM_StoreErrorsFailClosed(t *testing.T) {
+	t.Run("conversationIDForKey error fails closed without hitting idempotency or promoting", func(t *testing.T) {
+		srv, rawStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *promoteConvFaultStore {
+			return &promoteConvFaultStore{Store: inner, fault: f}
+		})
+		ctx := context.Background()
+
+		dbp, ok := rawStore.(interface{ DB() *sql.DB })
+		if !ok {
+			t.Fatal("rawStore does not expose DB()")
+		}
+		wcs := NewWebChatStore(dbp.DB(), "sqlite")
+		if err := wcs.Init(); err != nil {
+			t.Fatalf("wcs.Init: %v", err)
+		}
+		srv.SetWebChatStore(wcs)
+
+		project := &store.Project{ID: tid("promote-err-proj"), Name: "Promote Err Proj", Slug: "promote-err-proj"}
+		if err := rawStore.CreateProject(ctx, project); err != nil {
+			t.Fatalf("CreateProject: %v", err)
+		}
+		agent := &store.Agent{
+			ID:        tid("promote-err-agent"),
+			Slug:      "promote-err-agent",
+			Name:      "Promote Err Agent",
+			ProjectID: project.ID,
+			Phase:     "running",
+		}
+		if err := rawStore.CreateAgent(ctx, agent); err != nil {
+			t.Fatalf("CreateAgent: %v", err)
+		}
+		dmKey, err := messages.DMConversationKey("agent", agent.ID, "user", DevUserID)
+		if err != nil {
+			t.Fatalf("DMConversationKey: %v", err)
+		}
+		// Seed an existing topic with the same name so swallowing the error and
+		// falling through to msgCount==0 would falsely hit the idempotency branch.
+		if err := wcs.CreateTopic(ctx, WebChatTopic{
+			ID:        tid("promote-err-existing-topic"),
+			ProjectID: project.ID,
+			Name:      "Promoted Thread",
+			CreatedBy: DevUserID,
+			CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("CreateTopic: %v", err)
+		}
+
+		fault.Arm()
+		rec := doRequest(t, srv, http.MethodPost,
+			"/api/v1/chat/conversations/"+dmKey+"/promote",
+			map[string]string{"name": "Promoted Thread"})
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 when conversationIDForKey fails, got %d: %s", rec.Code, rec.Body.String())
+		}
+		topics, err := wcs.ListTopics(ctx, project.ID)
+		if err != nil {
+			t.Fatalf("ListTopics: %v", err)
+		}
+		if len(topics) != 1 {
+			t.Fatalf("expected no new topic created on error, got %d topics", len(topics))
+		}
+	})
+
+	t.Run("CountPendingMessages error fails closed", func(t *testing.T) {
+		srv, _, wcs, agent, dmKey := setupPromoteBusyFixture(t)
+		ctx := context.Background()
+		if err := wcs.CreateTopic(ctx, WebChatTopic{
+			ID:        tid("promote-err-pending-existing"),
+			ProjectID: agent.ProjectID,
+			Name:      "Promoted Thread",
+			CreatedBy: DevUserID,
+			CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("CreateTopic: %v", err)
+		}
+		srv.SetWebChatStore(&promoteFaultWebChatStore{
+			WebChatStore:    wcs,
+			countPendingErr: errors.New("count pending failed"),
+		})
+		rec := doRequest(t, srv, http.MethodPost,
+			"/api/v1/chat/conversations/"+dmKey+"/promote",
+			map[string]string{"name": "Promoted Thread"})
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 when CountPendingMessages fails, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("CountMessages error fails closed without hitting idempotency", func(t *testing.T) {
+		srv, _, wcs, agent, dmKey := setupPromoteBusyFixture(t)
+		ctx := context.Background()
+		if err := wcs.CreateTopic(ctx, WebChatTopic{
+			ID:        tid("promote-err-count-existing"),
+			ProjectID: agent.ProjectID,
+			Name:      "Promoted Thread",
+			CreatedBy: DevUserID,
+			CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("CreateTopic: %v", err)
+		}
+		srv.SetWebChatStore(&promoteFaultWebChatStore{
+			WebChatStore: wcs,
+			countErr:     errors.New("count messages failed"),
+		})
+		rec := doRequest(t, srv, http.MethodPost,
+			"/api/v1/chat/conversations/"+dmKey+"/promote",
+			map[string]string{"name": "Promoted Thread"})
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 when CountMessages fails, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
 }
