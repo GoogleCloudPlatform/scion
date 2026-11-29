@@ -25,7 +25,11 @@
 //   - pull_request (opened, synchronize, reopened, closed, ready_for_review,
 //     converted_to_draft, edited, labeled, unlabeled, assigned, unassigned,
 //     review_requested, review_request_removed, plus any unlisted action with
-//     common and pull-request object attributes)
+//     common and pull-request object attributes; non-printable Unicode runes
+//     and backslashes in attrs["base_ref"] and attrs["head_ref"] are escaped
+//     injectively as \u{xxxx} / \\ with protected attrs["base_ref_escaped"]
+//     and attrs["head_ref_escaped"] = "true" on all PR-carrying families and
+//     during PR comment enrichment)
 //   - issues (opened, edited, closed, reopened, labeled, unlabeled, assigned,
 //     unassigned, plus any unlisted action)
 //   - issue_comment (created, edited, deleted, plus any unlisted action)
