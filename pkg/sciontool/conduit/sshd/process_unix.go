@@ -97,8 +97,9 @@ type localProcess struct {
 	done   chan struct{}
 	res    exitResult
 
-	mu     sync.Mutex
-	exited bool
+	mu           sync.Mutex
+	exited       bool
+	masterClosed bool
 }
 
 // start runs cmd as the container user with the channel as its terminal
@@ -184,7 +185,7 @@ func (p *localProcess) startPTY(ch ssh.Channel, req *ptyRequest, u User) error {
 		case <-out:
 		case <-time.After(ptyDrainGrace):
 		}
-		_ = master.Close()
+		p.closeMaster()
 		p.finish(err)
 	}()
 	return nil
@@ -214,13 +215,34 @@ func (p *localProcess) markExited() {
 	p.mu.Unlock()
 }
 
+// closeMaster closes the pty master at most once under p.mu so Resize
+// cannot call pty.Setsize (which reads File.Fd unsynchronized) concurrently
+// with or after Close.
+func (p *localProcess) closeMaster() {
+	p.mu.Lock()
+	p.closeMasterLocked()
+	p.mu.Unlock()
+}
+
+func (p *localProcess) closeMasterLocked() {
+	if p.master != nil && !p.masterClosed {
+		p.masterClosed = true
+		_ = p.master.Close()
+	}
+}
+
 func (p *localProcess) Done() <-chan struct{} { return p.done }
 func (p *localProcess) Result() exitResult    { return p.res }
 
 // Resize sets the pty window size.
 func (p *localProcess) Resize(cols, rows uint16) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.master == nil {
 		return errors.New("no pty")
+	}
+	if p.masterClosed {
+		return os.ErrClosed
 	}
 	return pty.Setsize(p.master, &pty.Winsize{Cols: cols, Rows: rows})
 }
@@ -236,7 +258,5 @@ func (p *localProcess) Hangup() {
 		return
 	}
 	_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGHUP)
-	if p.master != nil {
-		_ = p.master.Close()
-	}
+	p.closeMasterLocked()
 }

@@ -171,6 +171,37 @@ func TestPTYLoginShell(t *testing.T) {
 	}
 }
 
+// TestPTYResizeConcurrentWithExit: window-change requests racing with
+// process exit and pty master teardown must not trigger a data race.
+func TestPTYResizeConcurrentWithExit(t *testing.T) {
+	client := serve(t, testConfig(t), "scion")
+	sess, in, _ := ptyShell(t, client, 24, 80)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = sess.WindowChange(25+i%20, 80+i%40)
+			}
+		}
+	}()
+
+	_, _ = io.WriteString(in, "exit 0\n")
+	if err := sess.Wait(); err != nil {
+		close(stop)
+		wg.Wait()
+		t.Fatalf("Wait = %v, want nil", err)
+	}
+	close(stop)
+	wg.Wait()
+}
+
 // TestPTYCreatesNoTmuxSession: a pty-req session is the login shell
 // itself; no tmux client, session or window is created. A recording tmux
 // is first on the session's PATH, also after the login profile (the
