@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -126,7 +127,7 @@ func TestSelfDelivery_AgentDM_SkipsEnforceShadowAndProvider(t *testing.T) {
 	// 3. Rate limit check is preserved for self-DM.
 	f.srv.chatSendLimiter = newChatSendLimiterWithRates(map[chatSenderClass]float64{
 		chatSenderAgent: 1,
-	})
+	}, time.Now)
 	require.True(t, f.srv.chatSendLimiter.Allow(f.sender.ID, chatSenderAgent).Allowed)
 	sliceBResetDispatcher(f.dispatcher)
 	rrRateLimited := sliceBSendE3b(t, f, f.sender, f.sender, map[string]any{
