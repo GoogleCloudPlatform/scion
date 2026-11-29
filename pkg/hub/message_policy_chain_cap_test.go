@@ -25,7 +25,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -144,12 +143,9 @@ func (f *mpCapFixture) userReq(t *testing.T, u *store.User, method, path string,
 
 func (f *mpCapFixture) agentReq(t *testing.T, a *store.Agent, method, path string) *httptest.ResponseRecorder {
 	t.Helper()
-	ident := &agentIdentityWrapper{&AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: a.ID},
-		ProjectID: a.ProjectID,
-		Ancestry:  a.Ancestry,
-	}}
+	ident := dcAgentIdentity(a.ID, a.ProjectID, AgentRoleBaseline)
 	ctx := contextWithIdentity(context.Background(), ident)
+	ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindAgentJWT, ID: "mp-cap-ajwt-" + a.Slug})
 	req := httptest.NewRequest(method, path, nil).WithContext(ctx)
 	rr := httptest.NewRecorder()
 	f.srv.mux.ServeHTTP(rr, req)
@@ -312,7 +308,11 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 		"description":   "Pre-W golden policy",
 		"enabled":       true,
 		"mode":          "enforce",
-		"scope":         map[string]any{"surfaces": []any{"agent_to_user", "agent_to_conversation"}},
+		"scope": map[string]any{
+			"recipient": map[string]any{},
+			"sender":    map[string]any{},
+			"surfaces":  []any{"agent_to_user", "agent_to_conversation"},
+		},
 		"on_failed":     "reject",
 		"reject_reason": "Default reject.",
 		"revision":      float64(1),
