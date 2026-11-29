@@ -302,12 +302,12 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 	}
 
 	wantPreCAPPolicy := map[string]any{
-		"id":            persisted.ID,
-		"project_id":    f.project.ID,
-		"name":          "golden-chain-policy",
-		"description":   "Pre-W golden policy",
-		"enabled":       true,
-		"mode":          "enforce",
+		"id":          persisted.ID,
+		"project_id":  f.project.ID,
+		"name":        "golden-chain-policy",
+		"description": "Pre-W golden policy",
+		"enabled":     true,
+		"mode":        "enforce",
 		"scope": map[string]any{
 			"recipient": map[string]any{},
 			"sender":    map[string]any{},
