@@ -942,6 +942,13 @@ func (s *Server) handleTopicPatch(w http.ResponseWriter, r *http.Request, topicI
 		return
 	}
 
+	var oldDefaultAgentID string
+	if updates.DefaultAgent != nil && *updates.DefaultAgent != topic.DefaultAgent && topic.ConversationID != "" {
+		if conv, err := s.store.GetConversation(r.Context(), topic.ConversationID); err == nil && conv != nil && conv.DefaultAgentID != nil {
+			oldDefaultAgentID = *conv.DefaultAgentID
+		}
+	}
+
 	if err := wcs.UpdateTopic(r.Context(), topicID, updates); err != nil {
 		if isTopicNameConflict(err) {
 			ValidationError(w, "a thread with that name already exists in this space", nil)
@@ -961,6 +968,7 @@ func (s *Server) handleTopicPatch(w http.ResponseWriter, r *http.Request, topicI
 			TopicID:           topic.ID,
 			ProjectID:         topic.ProjectID,
 			OldDefaultAgent:   topic.DefaultAgent,
+			OldDefaultAgentID: oldDefaultAgentID,
 			NewDefaultAgent:   *updates.DefaultAgent,
 			NewDefaultAgentID: newDefaultAgentID,
 		})

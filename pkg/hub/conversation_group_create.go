@@ -270,13 +270,15 @@ func (s *Server) setGroupDefaultAgent(ctx context.Context, conv *store.Conversat
 		if err := s.store.UpdateConversation(ctx, conv); err != nil {
 			return fmt.Errorf("setGroupDefaultAgent: update conversation: %w", err)
 		}
-		s.auditConversationDefaultAgentChange(ctx, conversationDefaultAgentAuditParams{
-			ConversationID:    conv.ID,
-			ProjectID:         projectID,
-			OldDefaultAgentID: oldDefaultAgentID,
-			NewDefaultAgent:   newSlug,
-			NewDefaultAgentID: newID,
-		})
+		if oldDefaultAgentID != newID {
+			s.auditConversationDefaultAgentChange(ctx, conversationDefaultAgentAuditParams{
+				ConversationID:    conv.ID,
+				ProjectID:         projectID,
+				OldDefaultAgentID: oldDefaultAgentID,
+				NewDefaultAgent:   newSlug,
+				NewDefaultAgentID: newID,
+			})
+		}
 		return nil
 	}
 

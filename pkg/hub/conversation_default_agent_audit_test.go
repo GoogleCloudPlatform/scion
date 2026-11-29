@@ -279,6 +279,21 @@ func TestTopicPatchDefaultAgent_RecordsAuditAndLiveEventActor(t *testing.T) {
 	}
 	_ = afterSet
 
+	// Verify the clear record's BeforeSummary includes the old default_agent_id
+	// (conversations.default_agent_id) in addition to the old default_agent slug.
+	var sawClearBeforeID bool
+	for _, r := range recs {
+		var beforeSum, afterSum map[string]string
+		require.NoError(t, json.Unmarshal([]byte(r.BeforeSummary), &beforeSum))
+		require.NoError(t, json.Unmarshal([]byte(r.AfterSummary), &afterSum))
+		if afterSum["default_agent"] == "" {
+			require.Equal(t, agentA.Slug, beforeSum["default_agent"])
+			require.Equal(t, agentA.ID, beforeSum["default_agent_id"])
+			sawClearBeforeID = true
+		}
+	}
+	require.True(t, sawClearBeforeID, "expected clear audit row with old default_agent_id")
+
 	// Reading default agent after clear returns empty/nil.
 	topic, err := wcs.GetTopic(ctx, topicID)
 	require.NoError(t, err)
@@ -370,4 +385,79 @@ func TestClearTopicDefaultAgent_RecordsSystemAuditAndLiveEventActor(t *testing.T
 	conv, err := s.GetConversation(ctx, convID)
 	require.NoError(t, err)
 	require.Nil(t, conv.DefaultAgentID)
+}
+
+func TestSetDefaultAgent_ConversationOnly_NoopAndChange(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	project, agentA, _ := setupConvTestData(t, s)
+	grantAgentProjectAccess(t, s, agentA.ID, project.ID)
+
+	agentB := &store.Agent{
+		ID:        api.NewUUID(),
+		Name:      "unlinked-agent-b",
+		Slug:      "unlinked-agent-b",
+		ProjectID: project.ID,
+		Phase:     "running",
+	}
+	require.NoError(t, s.CreateAgent(ctx, agentB))
+
+	// Create an unlinked group conversation (no webchat_topic row), hitting the
+	// topic == nil branch of setGroupDefaultAgent.
+	conv := &store.Conversation{
+		ID:        api.NewUUID(),
+		ProjectID: &project.ID,
+		Kind:      "group",
+		Surface:   "native",
+	}
+	require.NoError(t, s.CreateConversation(ctx, conv))
+
+	callerCtx := contextWithIdentity(ctx, NewAuthenticatedUser("u-unlinked", "u@example.com", "U", "member", "web"))
+
+	// 1. First set ("" -> agentA): writes 1 audit row.
+	require.NoError(t, srv.setGroupDefaultAgent(callerCtx, conv, agentA))
+	recs, total, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: "conversation_default_agent_change",
+		TargetType:   "conversation",
+		TargetID:     conv.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	require.Len(t, recs, 1)
+	require.Equal(t, "user", recs[0].ActorPrincipalKind)
+	require.Equal(t, "u-unlinked", recs[0].ActorPrincipalID)
+
+	// 2. Re-setting the same agent (agentA -> agentA) must NOT write a second row.
+	require.NoError(t, srv.setGroupDefaultAgent(callerCtx, conv, agentA))
+	recs, total, err = s.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: "conversation_default_agent_change",
+		TargetType:   "conversation",
+		TargetID:     conv.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, total, "re-setting the same default agent on an unlinked conversation must be a no-op")
+	require.Len(t, recs, 1)
+
+	// 3. Switching to a different agent (agentA -> agentB) writes a second row.
+	require.NoError(t, srv.setGroupDefaultAgent(callerCtx, conv, agentB))
+	recs, total, err = s.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: "conversation_default_agent_change",
+		TargetType:   "conversation",
+		TargetID:     conv.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, total)
+	require.Len(t, recs, 2)
+
+	var sawAB bool
+	for _, r := range recs {
+		var beforeSum, afterSum map[string]string
+		require.NoError(t, json.Unmarshal([]byte(r.BeforeSummary), &beforeSum))
+		require.NoError(t, json.Unmarshal([]byte(r.AfterSummary), &afterSum))
+		if beforeSum["default_agent_id"] == agentA.ID && afterSum["default_agent_id"] == agentB.ID {
+			sawAB = true
+		}
+	}
+	require.True(t, sawAB, "expected audit row recording transition from agentA to agentB")
 }
