@@ -250,6 +250,12 @@ var windowsAllowed = map[string]bool{
 	"hub.experiments.enable":     true,
 	"hub.experiments.disable":    true,
 	"hub.experiments.reset":      true,
+	// Jira Cloud integration admin commands (ptone/scion#10054, Phase A1):
+	// pure Hub API calls, no local writes.
+	"hub.jira":                       true,
+	"hub.jira.show":                  true,
+	"hub.jira.set":                   true,
+	"hub.jira.rotate-webhook-secret": true,
 	// hub.secret.migrate and hub.secret.migrate-names are deliberately
 	// absent: they are hub-server-host admin tools that open the local hub
 	// database read-write (schema migration, WAL) and can write a foreign-key
