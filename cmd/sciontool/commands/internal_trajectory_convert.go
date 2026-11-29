@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"    // register built-in claude converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/codex"     // register built-in codex converter
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/geminicli" // register built-in gemini-cli converter
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/musecode"  // register built-in muse-code converter
 	"github.com/spf13/cobra"

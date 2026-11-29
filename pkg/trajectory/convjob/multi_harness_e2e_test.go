@@ -33,6 +33,7 @@ import (
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"    // register built-in claude converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/codex"     // register built-in codex converter
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/geminicli" // register built-in gemini-cli converter
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/musecode" // register built-in muse-code converter
@@ -356,6 +357,105 @@ func TestMultiHarnessRoutingEndToEnd(t *testing.T) {
 		InProcess:     true,
 	}); err == nil {
 		t.Fatal("expected error for unimplemented --parser-version nonexistent-99")
+	}
+}
+
+// TestConvJob_LocalStorage_ClaudeAndCodexEndToEnd verifies that the built-in
+// codex converter converts a multi-file Codex run (parent + spawned subagent
+// raw segments with harness: "codex") end to end alongside a built-in claude
+// run over LocalStorage, producing valid stamped usage_records, inventories,
+// ATIF-v1.8 trajectories, and deterministic completion markers.
+func TestConvJob_LocalStorage_ClaudeAndCodexEndToEnd(t *testing.T) {
+	const hubID = "hub-claude-codex-e2e"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+
+	claudeFixture, err := os.ReadFile(filepath.Join("..", "convert", "claude", "testdata", "sess-alpha.jsonl"))
+	if err != nil {
+		t.Fatalf("read claude fixture: %v", err)
+	}
+	codexMain, err := os.ReadFile(filepath.Join("..", "convert", "codex", "testdata", "session_with_records.jsonl"))
+	if err != nil {
+		t.Fatalf("read codex main fixture: %v", err)
+	}
+	codexSub, err := os.ReadFile(filepath.Join("..", "convert", "codex", "testdata", "subagent_spawn.jsonl"))
+	if err != nil {
+		t.Fatalf("read codex subagent fixture: %v", err)
+	}
+
+	tCommit := time.Date(2026, 11, 29, 18, 20, 0, 0, time.UTC)
+
+	// Claude run.
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-e2e", agentID: "agent-claude", runID: "run-claude-e2e",
+		harness: "claude", relPath: ".claude/projects/-workspace/sess-alpha.jsonl",
+		generation: 0, byteStart: 0, raw: claudeFixture, committedAt: tCommit, v2: true,
+	})
+	// Codex run (parent + subagent segments -> inventory_seq = 2).
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-e2e", agentID: "agent-codex", runID: "run-codex-e2e",
+		harness: "codex", relPath: ".codex/sessions/2026/11/29/rollout-2026-11-29T18-17-56-11111111-2222-3333-4444-555555555555.jsonl",
+		generation: 0, byteStart: 0, raw: codexMain, committedAt: tCommit.Add(time.Minute), v2: true,
+	})
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-e2e", agentID: "agent-codex", runID: "run-codex-e2e",
+		harness: "codex", relPath: ".codex/sessions/2026/11/29/rollout-2026-11-29T18-18-05-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl",
+		generation: 0, byteStart: 0, raw: codexSub, committedAt: tCommit.Add(2 * time.Minute), v2: true,
+	})
+
+	exec := &registryDispatchExecutor{}
+	opts := Options{
+		Storage:   loc,
+		HubID:     hubID,
+		BaseURI:   "file://" + filepath.Join(rootDir, hubID),
+		Settle:    time.Hour,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  exec,
+		InProcess: true,
+	}
+
+	sum, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if sum.ExitCode() != ExitCodeOK {
+		t.Fatalf("ExitCode = %d, want 0 (summary=%+v)", sum.ExitCode(), sum)
+	}
+	if sum.DiscoveredRuns != 2 || sum.ConvertedRuns != 2 || sum.ParseFailedRuns != 0 {
+		t.Fatalf("unexpected summary: discovered=%d converted=%d failed=%d runs=%+v",
+			sum.DiscoveredRuns, sum.ConvertedRuns, sum.ParseFailedRuns, sum.Runs)
+	}
+
+	byRun := map[string]RunOutcome{}
+	for _, r := range sum.Runs {
+		byRun[r.RunID] = r
+	}
+
+	claudeOut := byRun["run-claude-e2e"]
+	if claudeOut.Status != RunStatusConverted || claudeOut.Harness != "claude" || claudeOut.ParserVersion != "claude-1" {
+		t.Fatalf("unexpected claude outcome: %+v", claudeOut)
+	}
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-e2e", "agent-claude", "run-claude-e2e", "claude", "claude-1", 1, claudeOut.DT)
+
+	codexOut := byRun["run-codex-e2e"]
+	if codexOut.Status != RunStatusConverted || codexOut.Harness != "codex" || codexOut.ParserVersion != "codex-1" || codexOut.UsageRecordCount != 4 || codexOut.SessionCount != 2 {
+		t.Fatalf("unexpected codex outcome: %+v", codexOut)
+	}
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-e2e", "agent-codex", "run-codex-e2e", "codex", "codex-1", 2, codexOut.DT)
+
+	// Reconvert must verify byte-identical hashes and succeed without conflict.
+	reconvOpts := opts
+	reconvOpts.Reconvert = true
+	sumReconv, err := Run(context.Background(), reconvOpts)
+	if err != nil {
+		t.Fatalf("Reconvert Run failed: %v", err)
+	}
+	if sumReconv.ExitCode() != ExitCodeOK || sumReconv.ConvertedRuns != 2 {
+		t.Fatalf("unexpected reconvert summary: %+v", sumReconv)
 	}
 }
 
