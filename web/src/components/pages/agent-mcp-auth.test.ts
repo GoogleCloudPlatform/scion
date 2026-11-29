@@ -1,0 +1,431 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// @vitest-environment happy-dom
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { McpAuthAttempt, McpAuthErrorCode } from '../../client/mcp-auth.js';
+import {
+  MCP_CLIENT_AUTH_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../../utils/feature-flags.js';
+import './agent-mcp-auth.js';
+import type { ScionPageAgentMcpAuth } from './agent-mcp-auth.js';
+
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
+function bodyAsString(body: BodyInit | null | undefined): string {
+  return typeof body === 'string' ? body : '';
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const TEST_AGENT = {
+  id: 'agent-123',
+  name: 'Claude Probe',
+  slug: 'claude-probe',
+  projectId: 'proj-1',
+  template: 'claude',
+  phase: 'running',
+  appliedConfig: {
+    inlineConfig: {
+      mcp_servers: {
+        'auth-probe': {
+          transport: 'streamable-http',
+          url: 'https://probe.example/mcp',
+        },
+      },
+    },
+  },
+};
+
+function makeAttempt(overrides: Partial<McpAuthAttempt> = {}): McpAuthAttempt {
+  return {
+    id: 'attempt-abc',
+    agent_id: 'agent-123',
+    server_name: 'auth-probe',
+    state: 'starting',
+    version: 1,
+    expires_at: new Date(Date.now() + 300_000).toISOString(),
+    callback_port: 18541,
+    can_check: false,
+    ...overrides,
+  };
+}
+
+async function flush(el: ScionPageAgentMcpAuth): Promise<void> {
+  await el.updateComplete;
+  await Promise.resolve();
+  await el.updateComplete;
+}
+
+describe('scion-page-agent-mcp-auth', () => {
+  let el: ScionPageAgentMcpAuth;
+
+  beforeEach(() => {
+    resetServerFlagStateForTests();
+    delete window.__SCION_FEATURES__;
+  });
+
+  afterEach(() => {
+    el?.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetServerFlagStateForTests();
+    delete window.__SCION_FEATURES__;
+  });
+
+  it('renders 404 when hub.mcp_client_auth experiment is disabled', async () => {
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, false);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+    await flush(el);
+
+    expect(el.shadowRoot?.querySelector('scion-page-404')).not.toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('shows server summary, Unknown destination/scope, and explicit tunnel command before starting', async () => {
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse(TEST_AGENT));
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-review-summary"]')
+      ).not.toBeNull();
+    });
+
+    const text = el.shadowRoot?.textContent ?? '';
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-server-name"]')?.textContent?.trim()
+    ).toBe('auth-probe');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-server-url"]')?.textContent?.trim()
+    ).toBe('https://probe.example/mcp');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-agent-label"]')?.textContent?.trim()
+    ).toBe('Claude Probe (claude-probe)');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-destination"]')?.textContent?.trim()
+    ).toBe('Unknown');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-scope"]')?.textContent?.trim()
+    ).toBe('Unknown');
+
+    const tunnelCmd = el.shadowRoot?.querySelector(
+      '[data-testid="mcp-auth-tunnel-command"] code'
+    )?.textContent;
+    expect(tunnelCmd).toBe('scion tunnel claude-probe --port 18541 --local-port 18541');
+    expect(text).toContain('localhost');
+    expect(text).toContain('local Scion CLI');
+  });
+
+  it('runs full login -> open link (noopener,noreferrer, never stored) -> authorized -> check -> ready -> stale flow', async () => {
+    vi.useFakeTimers();
+    const baseTime = Date.parse('2026-11-29T18:00:00.000Z');
+    vi.setSystemTime(baseTime);
+
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+    const expiresAt = new Date(baseTime + 10_000).toISOString();
+    const verifiedAt = new Date(baseTime + 4_000).toISOString();
+    const secretUrl =
+      'https://as.example/auth/authorize?state=super-secret-state&code_challenge=xyz';
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = requestUrl(input);
+      if (url === '/api/v1/agents/agent-123') {
+        return Promise.resolve(jsonResponse(TEST_AGENT));
+      }
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts' && init?.method === 'POST') {
+        const body = JSON.parse(bodyAsString(init.body)) as { mode: string };
+        if (body.mode === 'login') {
+          return Promise.resolve(
+            jsonResponse(makeAttempt({ state: 'starting', version: 1, expires_at: expiresAt }), 201)
+          );
+        }
+        return Promise.resolve(
+          jsonResponse(
+            makeAttempt({
+              id: 'attempt-recheck',
+              state: 'checking',
+              version: 1,
+              expires_at: expiresAt,
+            }),
+            201
+          )
+        );
+      }
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts/attempt-abc') {
+        // Poll 1 -> awaiting_authorization, Poll 2 -> authorized, Poll 3 -> ready
+        const pollCount = fetchSpy.mock.calls.filter(
+          ([u]) => requestUrl(u) === '/api/v1/agents/agent-123/mcp-auth/attempts/attempt-abc'
+        ).length;
+        if (pollCount === 1) {
+          return Promise.resolve(
+            jsonResponse(
+              makeAttempt({ state: 'awaiting_authorization', version: 2, expires_at: expiresAt })
+            )
+          );
+        }
+        if (pollCount === 2) {
+          return Promise.resolve(
+            jsonResponse(
+              makeAttempt({
+                state: 'authorized',
+                version: 3,
+                can_check: true,
+                expires_at: expiresAt,
+              })
+            )
+          );
+        }
+        return Promise.resolve(
+          jsonResponse(
+            makeAttempt({
+              state: 'ready',
+              version: 5,
+              can_check: false,
+              verified_at: verifiedAt,
+              expires_at: expiresAt,
+            })
+          )
+        );
+      }
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts/attempt-abc/authorization-link') {
+        return Promise.resolve(
+          jsonResponse({
+            url: secretUrl,
+            expires_at: expiresAt,
+            auth_host: 'as.example',
+            requested_scope: 'probe:read',
+          })
+        );
+      }
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts/attempt-abc/check') {
+        return Promise.resolve(
+          jsonResponse(
+            makeAttempt({ state: 'checking', version: 4, can_check: false, expires_at: expiresAt }),
+            202
+          )
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue({} as Window);
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]')).not.toBeNull();
+    });
+
+    // 1. Click Connect -> POST /attempts (mode: login)
+    (el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-starting"]')
+      ).not.toBeNull();
+    });
+
+    // 2. Advance 2s poll -> awaiting_authorization
+    await vi.advanceTimersByTimeAsync(2000);
+    await flush(el);
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-awaiting"]')).not.toBeNull();
+
+    // 3. Click Open authorization -> POST /authorization-link -> window.open with noopener,noreferrer
+    (el.shadowRoot?.querySelector('[data-testid="mcp-auth-open-link-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(openSpy).toHaveBeenCalledWith(secretUrl, '_blank', 'noopener,noreferrer');
+    });
+    await flush(el);
+
+    // Safe metadata is displayed; raw secret URL is NEVER present in DOM or serialized state.
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-destination"]')?.textContent?.trim()
+    ).toBe('as.example');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-scope"]')?.textContent?.trim()
+    ).toBe('probe:read');
+    expect(el.shadowRoot?.innerHTML).not.toContain('super-secret-state');
+    expect(el.shadowRoot?.innerHTML).not.toContain('code_challenge');
+
+    // 4. Advance 2s poll -> authorized (NOT ready!)
+    await vi.advanceTimersByTimeAsync(2000);
+    await flush(el);
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-authorized"]')
+    ).not.toBeNull();
+    expect(el.shadowRoot?.textContent).toContain(
+      'Account connected; check connection to verify access.'
+    );
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-ready"]')).toBeNull();
+
+    // 5. Click Check connection -> POST /check -> checking -> poll -> ready
+    (el.shadowRoot?.querySelector('[data-testid="mcp-auth-check-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-checking"]')
+      ).not.toBeNull();
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    await flush(el);
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-ready"]')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-verified-at"]')).not.toBeNull();
+
+    // 6. Advance past expires_at -> reverts to "Previously verified; check again"
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush(el);
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-stale-ready"]')
+    ).not.toBeNull();
+    expect(el.shadowRoot?.textContent).toContain('Previously verified; check again');
+
+    // 7. Click Check connection again -> POST /attempts with mode: "check"
+    (
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-check-again-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      const checkCreateCall = fetchSpy.mock.calls.find(
+        ([u, i]) =>
+          requestUrl(u) === '/api/v1/agents/agent-123/mcp-auth/attempts' &&
+          i?.method === 'POST' &&
+          (JSON.parse(bodyAsString(i.body)) as { mode?: string }).mode === 'check'
+      );
+      expect(checkCreateCall).toBeDefined();
+    });
+  });
+
+  it('cancels an active attempt with expected_version', async () => {
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = requestUrl(input);
+      if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts' && init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse(makeAttempt({ state: 'awaiting_authorization', version: 2 }), 201)
+        );
+      }
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts/attempt-abc/cancel') {
+        return Promise.resolve(
+          jsonResponse(makeAttempt({ state: 'cancelled', version: 3, error_code: 'cancelled' }))
+        );
+      }
+      return Promise.resolve(
+        jsonResponse(makeAttempt({ state: 'awaiting_authorization', version: 2 }))
+      );
+    });
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-cancel-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot?.querySelector('[data-testid="mcp-auth-cancel-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-error-code"]')?.textContent?.trim()
+      ).toBe('cancelled');
+    });
+
+    const cancelCall = fetchSpy.mock.calls.find(([u]) =>
+      requestUrl(u).endsWith('/attempts/attempt-abc/cancel')
+    );
+    expect(cancelCall).toBeDefined();
+    expect(JSON.parse(bodyAsString(cancelCall?.[1]?.body))).toEqual({ expected_version: 2 });
+  });
+
+  it.each<McpAuthErrorCode>([
+    'unsupported_client',
+    'unsupported_runtime',
+    'configuration_mismatch',
+    'login_required',
+    'busy',
+    'url_parse_failed',
+    'login_failed',
+    'expired',
+    'cancelled',
+    'placement_changed',
+    'permission_revoked',
+    'session_lost',
+    'verification_failed',
+  ])('renders bounded error code %s clearly', async (errorCode) => {
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = requestUrl(input);
+      if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts' && init?.method === 'POST') {
+        const state =
+          errorCode === 'verification_failed'
+            ? 'verification_failed'
+            : errorCode === 'expired'
+              ? 'expired'
+              : errorCode === 'cancelled'
+                ? 'cancelled'
+                : 'failed';
+        return Promise.resolve(
+          jsonResponse(
+            makeAttempt({
+              state,
+              version: 2,
+              error_code: errorCode,
+              can_check: errorCode === 'verification_failed',
+            }),
+            201
+          )
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.textContent).toContain(errorCode);
+    });
+  });
+});
