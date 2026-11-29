@@ -13,8 +13,11 @@
 # limitations under the License.
 
 # Weekly preview: fast-forward the latest release/vX.Y branch to the most
-# recent nightly tag whose CI passed, tag the next vX.Y.Z-preview.N there, and
-# build it. See docs/release-process.md.
+# recent nightly tag whose CI passed and tag the next vX.Y.Z-preview.N there.
+# The push uses the RELEASE_DEPLOY_KEY deploy key: GITHUB_TOKEN cannot push a
+# branch update that brings in .github/workflows changes. A tag pushed with a
+# deploy key starts build-release.yml through its push trigger, which builds
+# and publishes the preview. See docs/release-process.md.
 
 name: Weekly Preview Release
 
@@ -38,13 +41,22 @@ jobs:
     name: Select Nightly and Tag Preview
     runs-on: ubuntu-latest
     if: github.repository == 'GoogleCloudPlatform/scion'
+    # The release environment holds RELEASE_DEPLOY_KEY and allows runs from
+    # main only (docs/release-process.md, "The deploy key").
+    environment: release
     permissions:
-      contents: write    # Needed to push the release branch and tag
+      contents: read     # The push uses the deploy key, not GITHUB_TOKEN
       checks: read       # Needed for the Build & Test check-run lookup
-    outputs:
-      tagged: ${{ steps.push.outputs.tagged || 'false' }}
-      tag: ${{ steps.select.outputs.tag }}
     steps:
+      - name: Check the deploy key is set
+        env:
+          RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+        run: |
+          if [ -z "$RELEASE_DEPLOY_KEY" ]; then
+            echo "::error::RELEASE_DEPLOY_KEY is not set in the release environment; see docs/release-process.md (The deploy key)."
+            exit 1
+          fi
+
       - name: Checkout main
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
@@ -53,8 +65,9 @@ jobs:
           # Blobless partial clone: selection needs only refs and commit
           # ancestry, never file contents of older commits.
           filter: blob:none
-          # The job pushes the release branch and tag with these credentials.
-          # It uploads no artifacts.
+          # origin uses SSH with the deploy key; the job pushes the release
+          # branch and tag with it. It uploads no artifacts.
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
           persist-credentials: true
 
       - name: Fetch release branches and tags
@@ -96,23 +109,7 @@ jobs:
           # --atomic updates the branch and the tag together or not at all,
           # so a rejected tag cannot leave the branch moved without a tag.
           git push --atomic origin "${SHA}:refs/heads/${BRANCH}" "refs/tags/${TAG}"
-          echo "tagged=true" >> "$GITHUB_OUTPUT"
-          echo "Pushed ${BRANCH} -> ${SHA} and tag ${TAG}" >> "$GITHUB_STEP_SUMMARY"
-
-  # Tags pushed with GITHUB_TOKEN do not start other workflows, so the
-  # release build is called directly, as build-nightly.yml does.
-  build:
-    name: Build Preview Release
-    needs: select-and-tag
-    if: ${{ ((github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion') && (needs.select-and-tag.outputs.tagged == 'true') }}
-    permissions:
-      contents: write
-      pull-requests: write    # Needed by update-manifest job
-    uses: ./.github/workflows/build-release.yml
-    # A secret reaches a nested reusable workflow only when every level
-    # passes it: build-release.yml passes it on to publish-homebrew.yml,
-    # whose jobs read HOMEBREW_SCION_TOKEN from the homebrew environment.
-    secrets:
-      HOMEBREW_SCION_TOKEN: ${{ secrets.HOMEBREW_SCION_TOKEN }}
-    with:
-      ref: ${{ needs.select-and-tag.outputs.tag }}
+          {
+            echo "Pushed ${BRANCH} -> ${SHA} and tag ${TAG}."
+            echo "build-release.yml starts from the tag push: https://github.com/${GITHUB_REPOSITORY}/actions/workflows/build-release.yml"
+          } >> "$GITHUB_STEP_SUMMARY"
