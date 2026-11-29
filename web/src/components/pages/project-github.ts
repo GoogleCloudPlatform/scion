@@ -56,6 +56,7 @@ import {
   clearProjectGitHubTabsForTests,
   getRegisteredProjectGitHubTabs,
   registerProjectGitHubTab,
+  resolveGitHubAssociationDisplay,
   subscribeProjectGitHubTabs,
   type ProjectGitHubSummary,
   type ProjectGitHubTabContext,
@@ -574,7 +575,6 @@ export class ScionPageProjectGithub extends LitElement {
     const connected = isProjectGitHubConnected(info);
     const repo =
       info.remote.owner && info.remote.repo ? `${info.remote.owner}/${info.remote.repo}` : '';
-    const statusState = info.status?.state;
     const associationSummary = connected ? formatGitHubAssociationSummary(info.association) : '';
     const installationLabel = connected ? formatGitHubInstallationLabel(info.association) : '';
     const effectiveReadiness = this.triggerReadiness ?? info.triggers_readiness ?? null;
@@ -582,40 +582,7 @@ export class ScionPageProjectGithub extends LitElement {
       connected && githubTriggersEnabled()
         ? formatGitHubRoutingSummary(repo, this.triggerRouting, this.triggerWarnings)
         : null;
-
-    let dotClass = 'disconnected';
-    let statusText = 'Not connected';
-    if (connected) {
-      if (!info.association.authorized) {
-        if (info.association.verified === false) {
-          dotClass = 'disconnected';
-          statusText = 'Unverified';
-        } else {
-          dotClass = 'error';
-          statusText = 'Not authorized';
-        }
-      } else {
-        switch (statusState) {
-          case 'ok':
-            dotClass = 'ok';
-            statusText = 'Connected';
-            break;
-          case 'degraded':
-            dotClass = 'degraded';
-            statusText = 'Degraded';
-            break;
-          case 'error':
-            dotClass = 'error';
-            statusText = 'Error';
-            break;
-          case 'unchecked':
-          default:
-            dotClass = 'disconnected';
-            statusText = 'Unchecked';
-            break;
-        }
-      }
-    }
+    const { dotClass, statusText } = resolveGitHubAssociationDisplay(info);
 
     return html`
       <div

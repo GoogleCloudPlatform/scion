@@ -39,7 +39,7 @@ import {
 } from '../source-extensions.js';
 import type { TriggerEventDetail, TriggerEventSummary } from '../types.js';
 import { registerProjectGitHubTab } from '../../pages/project-github-tabs.js';
-import { GITHUB_SOURCE_KIND } from './constants.js';
+import { GITHUB_SOURCE_KIND, isGitHubFormManaged } from './constants.js';
 
 function formatGitHubRepoNumber(event: TriggerEventSummary): string {
   const repo = event.attributes?.['repo'] || '';
@@ -156,8 +156,7 @@ export function registerGitHubExtensions(): void {
     defaultTypes: ['github.issue_comment.created'],
     isEnabled: () => githubTriggersEnabled(),
     manage: (rule) => {
-      if (rule.source?.kind !== GITHUB_SOURCE_KIND || !rule.projectId) return null;
-      if (!rule.match?.form) return null;
+      if (!rule.projectId || !isGitHubFormManaged(rule)) return null;
       return {
         href: `/projects/${encodeURIComponent(rule.projectId)}/github`,
         label: 'Edit on GitHub page',

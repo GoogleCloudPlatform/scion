@@ -1506,6 +1506,7 @@ export class ScionTriggerList extends LitElement {
                   .actions=${this.formActions}
                   .agents=${this.agents}
                   .subjectMode=${this.formSubjectMode}
+                  .sourceKind=${this.formSourceKind}
                   .multiActionEnabled=${this.multiActionEnabled}
                   .readonly=${this.hasReadOnlyActions}
                   @actions-changed=${(e: CustomEvent<{ actions: TriggerActionSpec[] }>) => {

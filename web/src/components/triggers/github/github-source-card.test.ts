@@ -123,7 +123,6 @@ describe('scion-github-source-card (M5.4)', () => {
     el.projectId = 'proj-1';
     el.triggers = [makeTrigger('1', 'github', 'github.command')];
     document.body.appendChild(el);
-    await new Promise((r) => setTimeout(r, 20));
     await el.updateComplete;
 
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -204,47 +203,41 @@ describe('scion-github-source-card (M5.4)', () => {
     const el1 = document.createElement('scion-github-source-card') as ScionGithubSourceCard;
     el1.projectId = 'proj-404';
     document.body.appendChild(el1);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
     await el1.updateComplete;
     expect(el1.shadowRoot?.querySelector('[data-testid="github-source-card"]')).toBeNull();
 
     const el2 = document.createElement('scion-github-source-card') as ScionGithubSourceCard;
     el2.projectId = 'proj-off-host';
     document.body.appendChild(el2);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
     await el2.updateComplete;
     expect(el2.shadowRoot?.querySelector('[data-testid="github-source-card"]')).toBeNull();
   });
 
-  it('falls back to trigger-sources/github when triggers_readiness is omitted from /github', async () => {
+  it('omits readiness and makes no extra trigger-sources request when triggers_readiness is absent (consistent with page header)', async () => {
     setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
 
-    const fetchSpy = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/trigger-sources/github')) {
-        return Promise.resolve(
-          jsonResponse({
-            readiness: {
-              ready: false,
-              missing_events: ['issue_comment'],
-              missing_permissions: ['issues:write'],
-            },
-          })
-        );
-      }
-      return Promise.resolve(jsonResponse(makeGitHubInfo({ triggers_readiness: undefined })));
-    });
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(makeGitHubInfo({ triggers_readiness: undefined })));
     vi.stubGlobal('fetch', fetchSpy);
 
     const el = document.createElement('scion-github-source-card') as ScionGithubSourceCard;
-    el.projectId = 'proj-fallback';
+    el.projectId = 'proj-no-readiness';
     document.body.appendChild(el);
 
     await vi.waitFor(() => {
-      const readinessEl = el.shadowRoot?.querySelector(
-        '[data-testid="github-source-card-readiness"]'
-      ) as (HTMLElement & { readiness?: { ready: boolean; missing_events?: string[] } }) | null;
-      expect(readinessEl?.readiness?.missing_events).toEqual(['issue_comment']);
+      expect(el.shadowRoot?.querySelector('[data-testid="github-source-card"]')).toBeTruthy();
     });
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-testid="github-source-card-readiness"]')).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
   it('resolves association display states consistently with the GitHub page header', () => {

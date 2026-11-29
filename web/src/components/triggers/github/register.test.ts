@@ -188,6 +188,13 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       badge: 'Managed on GitHub page',
     });
     expect(getManagedRuleLink(celOnlyRule)).toBeNull();
+    // A form object without a non-empty preset is not treated as managed (consistent with card counts).
+    expect(
+      getManagedRuleLink({
+        ...formManagedRule,
+        match: { ...formManagedRule.match, form: {} },
+      })
+    ).toBeNull();
 
     const apiCalls: Array<{ url: string; method: string }> = [];
     vi.stubGlobal(
@@ -216,9 +223,18 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     );
 
     const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    let loadCount = 0;
+    listEl.addEventListener('triggers-loaded', () => {
+      loadCount++;
+    });
     listEl.projectId = 'proj-1';
     document.body.appendChild(listEl);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => {
+      expect(
+        listEl.shadowRoot?.querySelector('[data-managed-rule-badge="tr-gh-form"]')
+      ).toBeTruthy();
+      expect(loadCount).toBeGreaterThanOrEqual(2);
+    });
     await listEl.updateComplete;
 
     // Form-managed GitHub rule: badge + "Edit on GitHub page" link, no Edit button; pause/resume & delete work.
@@ -234,17 +250,27 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(editLink.textContent?.trim()).toBe('Edit on GitHub page');
     expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-gh-form"]')).toBeNull();
 
+    const loadsBeforePause = loadCount;
     (listEl.shadowRoot?.querySelector('[data-toggle-trigger="tr-gh-form"]') as HTMLElement).click();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(apiCalls.some((c) => c.method === 'POST' && c.url.endsWith('/tr-gh-form/pause'))).toBe(
-      true
-    );
+    await vi.waitFor(() => {
+      expect(apiCalls.some((c) => c.method === 'POST' && c.url.endsWith('/tr-gh-form/pause'))).toBe(
+        true
+      );
+      expect(loadCount).toBeGreaterThan(loadsBeforePause);
+    });
+    await listEl.updateComplete;
 
+    const loadsBeforeDelete = loadCount;
     (listEl.shadowRoot?.querySelector('[data-delete-trigger="tr-gh-form"]') as HTMLElement).click();
     await listEl.updateComplete;
     (listEl.shadowRoot?.querySelector('[data-confirm-delete-trigger]') as HTMLElement).click();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(apiCalls.some((c) => c.method === 'DELETE' && c.url.endsWith('/tr-gh-form'))).toBe(true);
+    await vi.waitFor(() => {
+      expect(apiCalls.some((c) => c.method === 'DELETE' && c.url.endsWith('/tr-gh-form'))).toBe(
+        true
+      );
+      expect(loadCount).toBeGreaterThan(loadsBeforeDelete);
+    });
+    await listEl.updateComplete;
 
     // CEL-only GitHub rule stays editable on the Triggers page.
     expect(listEl.shadowRoot?.querySelector('[data-managed-rule-link="tr-gh-cel"]')).toBeNull();
@@ -265,9 +291,11 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       listEl.shadowRoot?.querySelector('[data-create-redirect-link]')?.getAttribute('href')
     ).toBe('/projects/proj-1/github');
 
-    // Deep link ?new=1&source=github&preset=github.pr_opened redirects to /projects/proj-1/github?add=github.pr_opened.
+    // Deep link ?new=1&source=github&preset=github.pr_opened rewrites current entry to ?tab=rules,
+    // redirects to /projects/proj-1/github?add=github.pr_opened, and skips Triggers page loads.
+    const callsBeforeDeepLink = apiCalls.length;
     const navTargets: string[] = [];
-    const onNav = (e: Event) => {
+    const onNav = (e: Event): void => {
       navTargets.push((e as CustomEvent<{ path: string }>).detail.path);
     };
     document.addEventListener('nav-click', onNav);
@@ -283,10 +311,14 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       ) as ScionPageProjectTriggers;
       pageEl.projectId = 'proj-1';
       document.body.appendChild(pageEl);
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => {
+        expect(navTargets).toEqual(['/projects/proj-1/github?add=github.pr_opened']);
+      });
       await pageEl.updateComplete;
 
-      expect(navTargets).toEqual(['/projects/proj-1/github?add=github.pr_opened']);
+      expect(window.location.search).toBe('?tab=rules');
+      expect(window.location.search).not.toContain('new=1');
+      expect(apiCalls.slice(callsBeforeDeepLink)).toEqual([]);
     } finally {
       document.removeEventListener('nav-click', onNav);
       window.history.replaceState({}, '', origUrl);

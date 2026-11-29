@@ -43,3 +43,21 @@ export const GITHUB_COMMENT_ACTION_TYPE = 'github.comment';
 export const GITHUB_COMMENT_DEFAULT_TARGET = 'event';
 
 export type GitHubTokenPolicy = 'installation' | 'user_preferred' | '';
+
+/**
+ * Extracts the non-empty preset ID from a trigger's `match.form`, or returns
+ * `null` if the trigger is not form-managed by a preset. Shared between
+ * `register.ts` (`manage`) and `github-source-card.ts` (automation counts).
+ */
+export function getGitHubFormPreset(form: unknown): string | null {
+  if (!form || typeof form !== 'object') return null;
+  const preset = (form as Record<string, unknown>)['preset'];
+  return typeof preset === 'string' && preset.length > 0 ? preset : null;
+}
+
+/**
+ * Returns true if a GitHub trigger is managed by a preset form.
+ */
+export function isGitHubFormManaged(rule: { match?: { form?: unknown } }): boolean {
+  return getGitHubFormPreset(rule.match?.form) !== null;
+}

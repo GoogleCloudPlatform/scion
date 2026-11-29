@@ -173,6 +173,12 @@ export interface ActionEditorContext {
 export interface ActionEditorRegistration {
   /** Human-readable label shown in the action type selector. */
   label: string;
+  /**
+   * Optional list of source kinds for which this action type should be offered
+   * in the action type selector. When omitted or empty, the action type is
+   * offered for all source kinds.
+   */
+  sourceKinds?: string[];
   /** Optional factory returning a default action payload when switching to this type. */
   createDefault?: () => TriggerActionSpec;
   /** Provider-owned experiment/feature gate. */
@@ -406,16 +412,27 @@ export function getActionEditor(actionType: string): ActionEditorRegistration | 
   return entry;
 }
 
-/** Returns all currently enabled custom action editors in registration order. */
-export function getRegisteredActionEditors(): Array<{
+/**
+ * Returns all currently enabled custom action editors in registration order.
+ * When `sourceKind` is provided, entries with a non-empty `sourceKinds` filter
+ * are included only when they match `sourceKind`.
+ */
+export function getRegisteredActionEditors(sourceKind?: string): Array<{
   actionType: string;
   entry: ActionEditorRegistration;
 }> {
   const out: Array<{ actionType: string; entry: ActionEditorRegistration }> = [];
   for (const [actionType, entry] of actionEditors.entries()) {
-    if (isRegistrationEnabled(entry)) {
-      out.push({ actionType, entry });
+    if (!isRegistrationEnabled(entry)) continue;
+    if (
+      sourceKind &&
+      entry.sourceKinds &&
+      entry.sourceKinds.length > 0 &&
+      !entry.sourceKinds.includes(sourceKind)
+    ) {
+      continue;
     }
+    out.push({ actionType, entry });
   }
   return out;
 }

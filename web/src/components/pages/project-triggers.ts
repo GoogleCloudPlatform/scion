@@ -31,7 +31,7 @@ import type { PageData } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { paginateAll } from '../../client/paginate-all.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
-import { navigateTo } from '../../client/navigation.js';
+import { navigateTo, replaceUrl } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, triggersEnabled } from '../../utils/feature-flags.js';
@@ -44,7 +44,6 @@ import {
   getRegisteredSourceCards,
   type ProjectAgentOption,
   type TriggerDefinition,
-  type TriggerEventSummary,
   type WebhookEndpoint,
 } from '../triggers/index.js';
 import '../triggers/webhook-endpoint-list.js';
@@ -84,7 +83,6 @@ export class ScionPageProjectTriggers extends LitElement {
   @state() private agents: ProjectAgentOption[] = [];
   @state() private endpoints: WebhookEndpoint[] = [];
   @state() private triggers: TriggerDefinition[] = [];
-  @state() private events: TriggerEventSummary[] = [];
 
   private boundOnFeatureFlagsChanged = (): void => {
     const next = triggersEnabled();
@@ -199,7 +197,9 @@ export class ScionPageProjectTriggers extends LitElement {
   }
 
   private bootWhenEnabled(): void {
-    this.extractRouteParams();
+    if (this.extractRouteParams()) {
+      return;
+    }
     for (const { entry } of getRegisteredSourceCards()) {
       if (entry.load) {
         void ensureExtensionLoaded(entry)
@@ -212,7 +212,11 @@ export class ScionPageProjectTriggers extends LitElement {
     void this.loadProjectAndAgents();
   }
 
-  private extractRouteParams(): void {
+  /**
+   * Parses route and query parameters. Returns `true` when a `createRedirect`
+   * deep link redirected away from this page (caller should skip page loads).
+   */
+  private extractRouteParams(): boolean {
     if (!this.projectId) {
       const path = this.pageData?.path || window.location.pathname;
       const match = path.match(/\/projects\/([^/]+)\/triggers/);
@@ -237,13 +241,17 @@ export class ScionPageProjectTriggers extends LitElement {
         ? getCreateRedirectUrl(source, this.projectId, preset || undefined)
         : null;
       if (redirectUrl) {
+        // Rewrite the current history entry to drop `new`/`source`/`preset` so
+        // browser Back lands on the Rules tab instead of re-triggering the redirect.
+        replaceUrl(`/projects/${encodeURIComponent(this.projectId)}/triggers?tab=rules`);
         navigateTo(redirectUrl);
-        return;
+        return true;
       }
       this.activeTab = 'rules';
       this.pendingCreateSource = source;
       this.pendingCreatePreset = preset;
     }
+    return false;
   }
 
   private async loadProjectAndAgents(): Promise<void> {
@@ -306,6 +314,7 @@ export class ScionPageProjectTriggers extends LitElement {
   private handleNavigateToCreate(opts: { sourceKind: string; presetId?: string }): void {
     const redirectUrl = getCreateRedirectUrl(opts.sourceKind, this.projectId, opts.presetId);
     if (redirectUrl) {
+      replaceUrl(`/projects/${encodeURIComponent(this.projectId)}/triggers?tab=rules`);
       navigateTo(redirectUrl);
       return;
     }
@@ -474,9 +483,6 @@ export class ScionPageProjectTriggers extends LitElement {
             <scion-trigger-event-list
               .projectId=${this.projectId}
               .endpoints=${this.endpoints}
-              @events-loaded=${(e: CustomEvent<{ events: TriggerEventSummary[] }>) => {
-                this.events = e.detail.events;
-              }}
             ></scion-trigger-event-list>
           </div>
         </sl-tab-panel>
@@ -486,7 +492,6 @@ export class ScionPageProjectTriggers extends LitElement {
             <scion-trigger-fire-list
               .projectId=${this.projectId}
               .triggers=${this.triggers}
-              .events=${this.events}
               @inspect-event=${(e: CustomEvent<{ eventId: string }>) => {
                 this.handleInspectEvent(e.detail.eventId);
               }}

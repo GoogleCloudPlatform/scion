@@ -43,6 +43,8 @@ import {
   type EventColumnDef,
 } from './source-extensions.js';
 
+const FIRE_PAGE_LIMIT = 50;
+
 const ALL_FIRE_STATUSES = [
   'fired',
   'waiting',
@@ -65,9 +67,6 @@ export class ScionTriggerFireList extends LitElement {
   @property({ type: Array })
   triggers: TriggerDefinition[] = [];
 
-  @property({ type: Array })
-  events: TriggerEventSummary[] = [];
-
   @state() private fires: TriggerFire[] = [];
   @state() private nextCursor = '';
   @state() private totalCount = 0;
@@ -83,6 +82,8 @@ export class ScionTriggerFireList extends LitElement {
 
   private loadSeq = 0;
   private loadedColumnRegistrations = new WeakSet<object>();
+  private eventCache = new Map<string, TriggerEventSummary | null>();
+  private inflightEventIds = new Set<string>();
 
   static override styles = [
     resourceStyles,
@@ -155,7 +156,11 @@ export class ScionTriggerFireList extends LitElement {
 
   override updated(changed: Map<string, unknown>): void {
     if (changed.has('projectId') && this.projectId) {
+      this.eventCache.clear();
+      this.inflightEventIds.clear();
       void this.loadFires(false);
+    } else if (changed.has('triggers') && this.fires.length > 0) {
+      this.fetchMissingEventSummaries(this.filteredFires());
     }
   }
 
@@ -184,7 +189,7 @@ export class ScionTriggerFireList extends LitElement {
       this.error = null;
     }
     try {
-      const params = new URLSearchParams({ limit: '50' });
+      const params = new URLSearchParams({ limit: String(FIRE_PAGE_LIMIT) });
       if (this.filterTriggerId) params.set('triggerId', this.filterTriggerId);
       if (this.filterStatus) params.set('status', this.filterStatus);
       const sinceIso = this.computeSinceIso();
@@ -205,6 +210,7 @@ export class ScionTriggerFireList extends LitElement {
       this.fires = append ? [...this.fires, ...pageItems] : pageItems;
       this.nextCursor = data.nextCursor ?? '';
       this.totalCount = data.totalCount ?? this.fires.length;
+      this.fetchMissingEventSummaries(this.filteredFires());
     } catch (err) {
       if (seq !== this.loadSeq) return;
       this.error = err instanceof Error ? err.message : 'Failed to load fire history';
@@ -225,22 +231,9 @@ export class ScionTriggerFireList extends LitElement {
     return fire.actionType === 'notify' || (fire.actionIndex !== undefined && fire.actionIndex < 0);
   }
 
-  private buildEventIndex(): Map<string, TriggerEventSummary> {
-    const map = new Map<string, TriggerEventSummary>();
-    for (const ev of this.events) {
-      map.set(ev.id, ev);
-    }
-    return map;
-  }
-
-  private eventForFire(
-    fire: TriggerFire,
-    eventIndex: Map<string, TriggerEventSummary>
-  ): TriggerEventSummary | undefined {
-    if (this.isNotifyFire(fire)) return undefined;
-    if (fire.event) return fire.event;
-    if (fire.eventId) return eventIndex.get(fire.eventId);
-    return undefined;
+  private eventForFire(fire: TriggerFire): TriggerEventSummary | undefined {
+    if (this.isNotifyFire(fire) || !fire.eventId) return undefined;
+    return this.eventCache.get(fire.eventId) ?? undefined;
   }
 
   private sourceKindForFire(fire: TriggerFire, ev?: TriggerEventSummary): string {
@@ -249,14 +242,64 @@ export class ScionTriggerFireList extends LitElement {
     return found?.source?.kind ?? '';
   }
 
+  /**
+   * Fetches missing event summaries via `GET /projects/{id}/trigger-events/{eventId}`
+   * only for visible non-notify fires whose trigger source kind has a registered
+   * `EventColumnsRegistration`. Results are cached per project, deduped across
+   * concurrent fires sharing an eventId, and capped at `FIRE_PAGE_LIMIT`.
+   */
+  private fetchMissingEventSummaries(visibleFires: TriggerFire[]): void {
+    const projectId = this.projectId;
+    if (!projectId) return;
+
+    const toFetch: string[] = [];
+    const seen = new Set<string>();
+    for (const fire of visibleFires) {
+      if (toFetch.length >= FIRE_PAGE_LIMIT) break;
+      if (this.isNotifyFire(fire) || !fire.eventId) continue;
+      if (seen.has(fire.eventId)) continue;
+      if (this.eventCache.has(fire.eventId) || this.inflightEventIds.has(fire.eventId)) continue;
+      const kind = this.sourceKindForFire(fire);
+      if (!kind || !getEventColumnsRegistration(kind)) continue;
+      seen.add(fire.eventId);
+      toFetch.push(fire.eventId);
+    }
+
+    for (const eventId of toFetch) {
+      this.inflightEventIds.add(eventId);
+      void apiFetch(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/trigger-events/${encodeURIComponent(eventId)}`,
+        { suppressAccessDeniedToast: true }
+      )
+        .then(async (res) => {
+          if (this.projectId !== projectId || !this.isConnected) return;
+          if (!res.ok) {
+            this.eventCache.set(eventId, null);
+            return;
+          }
+          const summary = (await res.json()) as TriggerEventSummary;
+          if (this.projectId !== projectId || !this.isConnected) return;
+          this.eventCache.set(eventId, summary);
+          this.requestUpdate();
+        })
+        .catch(() => {
+          if (this.projectId === projectId) {
+            this.eventCache.set(eventId, null);
+          }
+        })
+        .finally(() => {
+          this.inflightEventIds.delete(eventId);
+        });
+    }
+  }
+
   private collectExtraColumns(
-    visibleFires: TriggerFire[],
-    eventIndex: Map<string, TriggerEventSummary>
+    visibleFires: TriggerFire[]
   ): Array<{ kind: string; col: EventColumnDef }> {
     const kinds = new Set<string>();
     for (const fire of visibleFires) {
-      const ev = this.eventForFire(fire, eventIndex);
-      if (!ev) continue;
+      if (this.isNotifyFire(fire)) continue;
+      const ev = this.eventForFire(fire);
       const kind = this.sourceKindForFire(fire, ev);
       if (kind) kinds.add(kind);
     }
@@ -368,8 +411,7 @@ export class ScionTriggerFireList extends LitElement {
 
   override render() {
     const visibleFires = this.filteredFires();
-    const eventIndex = this.buildEventIndex();
-    const extraCols = this.collectExtraColumns(visibleFires, eventIndex);
+    const extraCols = this.collectExtraColumns(visibleFires);
     return html`
       <div class="filter-bar">
         <sl-select
@@ -478,7 +520,7 @@ export class ScionTriggerFireList extends LitElement {
                   <tbody>
                     ${visibleFires.map((fire) => {
                       const isNotify = this.isNotifyFire(fire);
-                      const fireEvent = this.eventForFire(fire, eventIndex);
+                      const fireEvent = this.eventForFire(fire);
                       const fireKind = this.sourceKindForFire(fire, fireEvent);
                       return html`
                         <tr data-fire-row=${fire.id}>

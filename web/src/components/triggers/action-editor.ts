@@ -151,6 +151,10 @@ export class ScionTriggerActionEditor extends LitElement {
   @property({ type: String })
   subjectMode = 'new';
 
+  /** Source kind of the owning rule, used to filter source-scoped custom action editors. */
+  @property({ type: String })
+  sourceKind = '';
+
   @property({ type: Boolean })
   readonly = false;
 
@@ -741,7 +745,7 @@ export class ScionTriggerActionEditor extends LitElement {
 
   override render() {
     const rows = this.actions.length > 0 ? this.actions : [createDefaultMessageAction()];
-    const registeredEditors = getRegisteredActionEditors().filter(
+    const registeredEditors = getRegisteredActionEditors(this.sourceKind || undefined).filter(
       ({ actionType }) =>
         actionType !== 'message' && actionType !== 'dispatch_agent' && actionType !== 'exec'
     );
@@ -770,6 +774,10 @@ export class ScionTriggerActionEditor extends LitElement {
               : undefined;
           const isEditableType =
             action.type === 'message' || action.type === 'dispatch_agent' || Boolean(customEditor);
+          const rowRegisteredEditors =
+            customEditor && !registeredEditors.some((e) => e.actionType === action.type)
+              ? [...registeredEditors, { actionType: action.type, entry: customEditor }]
+              : registeredEditors;
           return html`
             <div class="action-card" data-action-row=${index}>
               <div class="action-card-top">
@@ -795,7 +803,7 @@ export class ScionTriggerActionEditor extends LitElement {
                         <sl-radio-button value="dispatch_agent" ?disabled=${this.readonly}
                           >Dispatch agent</sl-radio-button
                         >
-                        ${registeredEditors.map(
+                        ${rowRegisteredEditors.map(
                           ({ actionType, entry }) => html`
                             <sl-radio-button value=${actionType} ?disabled=${this.readonly}
                               >${entry.label}</sl-radio-button

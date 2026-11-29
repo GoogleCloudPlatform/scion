@@ -30,56 +30,23 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import type { ProjectGitHubInfo } from '../../../shared/types.js';
-import { apiFetch } from '../../../client/api.js';
 import {
   fetchProjectGitHubResult,
-  isProjectGitHubConnected,
   isProjectGitHubVisible,
 } from '../../../client/project-github.js';
+import {
+  resolveGitHubAssociationDisplay,
+  type GitHubAssociationDisplay,
+} from '../../pages/project-github-tabs.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
   githubTriggersEnabled,
 } from '../../../utils/feature-flags.js';
 import '../../shared/integration-readiness.js';
-import type { IntegrationReadiness } from '../../shared/integration-readiness.js';
 import type { TriggerDefinition } from '../types.js';
-import { GITHUB_COMMAND_PRESET_ID, GITHUB_SOURCE_KIND } from './constants.js';
+import { GITHUB_COMMAND_PRESET_ID, GITHUB_SOURCE_KIND, getGitHubFormPreset } from './constants.js';
 
-interface GitHubTriggerSourceSettings {
-  readiness?: IntegrationReadiness | null;
-}
-
-export interface GitHubAssociationDisplay {
-  dotClass: 'ok' | 'degraded' | 'error' | 'disconnected';
-  statusText: string;
-}
-
-/**
- * Resolves the association status dot and text from `ProjectGitHubInfo`,
- * matching `scion-page-project-github`'s status header (M5 §8 item 3).
- */
-export function resolveGitHubAssociationDisplay(info: ProjectGitHubInfo): GitHubAssociationDisplay {
-  if (!isProjectGitHubConnected(info)) {
-    return { dotClass: 'disconnected', statusText: 'Not connected' };
-  }
-  if (!info.association.authorized) {
-    if (info.association.verified === false) {
-      return { dotClass: 'disconnected', statusText: 'Unverified' };
-    }
-    return { dotClass: 'error', statusText: 'Not authorized' };
-  }
-  switch (info.status?.state) {
-    case 'ok':
-      return { dotClass: 'ok', statusText: 'Connected' };
-    case 'degraded':
-      return { dotClass: 'degraded', statusText: 'Degraded' };
-    case 'error':
-      return { dotClass: 'error', statusText: 'Error' };
-    case 'unchecked':
-    default:
-      return { dotClass: 'disconnected', statusText: 'Unchecked' };
-  }
-}
+export { resolveGitHubAssociationDisplay, type GitHubAssociationDisplay };
 
 /**
  * Counts form-managed GitHub commands (`github.command`) and event automations
@@ -93,10 +60,8 @@ export function countGitHubAutomations(triggers: readonly TriggerDefinition[]): 
   let eventAutomations = 0;
   for (const tr of triggers) {
     if (tr.source?.kind !== GITHUB_SOURCE_KIND) continue;
-    const form = tr.match?.form;
-    if (!form || typeof form !== 'object') continue;
-    const preset = (form as Record<string, unknown>)['preset'];
-    if (typeof preset !== 'string' || preset.length === 0) continue;
+    const preset = getGitHubFormPreset(tr.match?.form);
+    if (!preset) continue;
     if (preset === GITHUB_COMMAND_PRESET_ID) {
       commands++;
     } else {
@@ -116,7 +81,6 @@ export class ScionGithubSourceCard extends LitElement {
 
   @state() private enabled = false;
   @state() private githubInfo: ProjectGitHubInfo | null = null;
-  @state() private fallbackReadiness: IntegrationReadiness | null = null;
 
   private loadSeq = 0;
   private lastLoadedProjectId = '';
@@ -130,7 +94,6 @@ export class ScionGithubSourceCard extends LitElement {
     } else if (!next) {
       this.lastLoadedProjectId = '';
       this.githubInfo = null;
-      this.fallbackReadiness = null;
     }
   };
 
@@ -279,7 +242,6 @@ export class ScionGithubSourceCard extends LitElement {
     const seq = ++this.loadSeq;
     const targetProjectId = this.projectId;
     this.lastLoadedProjectId = targetProjectId;
-    this.fallbackReadiness = null;
 
     const res = await fetchProjectGitHubResult(targetProjectId);
     if (seq !== this.loadSeq || !this.isConnected || !this.enabled) return;
@@ -289,26 +251,6 @@ export class ScionGithubSourceCard extends LitElement {
       return;
     }
     this.githubInfo = res.info;
-
-    // If the project GitHub read model didn't include triggers_readiness,
-    // fall back to trigger-sources/github (best-effort, silent on 404/403).
-    if (!res.info.triggers_readiness && isProjectGitHubConnected(res.info)) {
-      try {
-        const srcRes = await apiFetch(
-          `/api/v1/projects/${encodeURIComponent(targetProjectId)}/trigger-sources/github`,
-          { suppressAccessDeniedToast: true }
-        );
-        if (seq !== this.loadSeq || !this.isConnected || !this.enabled) return;
-        if (srcRes.ok) {
-          const data = (await srcRes.json()) as GitHubTriggerSourceSettings;
-          if (data.readiness) {
-            this.fallbackReadiness = data.readiness;
-          }
-        }
-      } catch {
-        // Non-blocking fallback.
-      }
-    }
   }
 
   override render() {
@@ -320,7 +262,7 @@ export class ScionGithubSourceCard extends LitElement {
     const assoc = resolveGitHubAssociationDisplay(info);
     const repo =
       info.remote?.owner && info.remote?.repo ? `${info.remote.owner}/${info.remote.repo}` : '';
-    const readiness = info.triggers_readiness ?? this.fallbackReadiness;
+    const readiness = info.triggers_readiness ?? null;
     const counts = countGitHubAutomations(this.triggers);
     const githubPageHref = `/projects/${encodeURIComponent(this.projectId)}/github`;
 

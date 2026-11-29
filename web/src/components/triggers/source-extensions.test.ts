@@ -1022,9 +1022,16 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     );
 
     const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    let loadCount = 0;
+    el.addEventListener('triggers-loaded', () => {
+      loadCount++;
+    });
     el.projectId = 'proj-1';
     document.body.appendChild(el);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-managed-rule-badge="tr-managed"]')).toBeTruthy();
+      expect(loadCount).toBeGreaterThanOrEqual(2);
+    });
     await el.updateComplete;
 
     // Managed rule: badge + link instead of Edit; pause/resume and delete still present.
@@ -1042,18 +1049,26 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(el.shadowRoot?.querySelector('[data-delete-trigger="tr-managed"]')).toBeTruthy();
 
     // Pause still works on managed rule.
+    const loadsBeforePause = loadCount;
     (el.shadowRoot?.querySelector('[data-toggle-trigger="tr-managed"]') as HTMLElement).click();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/tr-managed/pause'))).toBe(
-      true
-    );
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/tr-managed/pause'))).toBe(
+        true
+      );
+      expect(loadCount).toBeGreaterThan(loadsBeforePause);
+    });
+    await el.updateComplete;
 
     // Delete still works on managed rule.
+    const loadsBeforeDelete = loadCount;
     (el.shadowRoot?.querySelector('[data-delete-trigger="tr-managed"]') as HTMLElement).click();
     await el.updateComplete;
     (el.shadowRoot?.querySelector('[data-confirm-delete-trigger]') as HTMLElement).click();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/tr-managed'))).toBe(true);
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/tr-managed'))).toBe(true);
+      expect(loadCount).toBeGreaterThan(loadsBeforeDelete);
+    });
+    await el.updateComplete;
 
     // Unmanaged CEL rule stays editable.
     expect(el.shadowRoot?.querySelector('[data-managed-rule-link="tr-cel"]')).toBeNull();
@@ -1064,7 +1079,7 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(el.shadowRoot?.querySelector('[data-edit-trigger="tr-hostile"]')).toBeTruthy();
   });
 
-  it('shows createRedirect notice with working CEL escape and redirects deep links safely', async () => {
+  it('shows createRedirect notice with working CEL escape and redirects deep links and card navigation without Back trap', async () => {
     setServerFlags({ 'hub.triggers': true });
 
     registerSourceKind('demo-source', {
@@ -1077,10 +1092,24 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
           : `/projects/${encodeURIComponent(projectId)}/demo`,
     });
 
+    registerSourceCard('demo-source', {
+      render: ({ onNavigateToCreate }) => html`
+        <button
+          type="button"
+          data-demo-card-create
+          @click=${() => onNavigateToCreate?.({ sourceKind: 'demo-source', presetId: 'demo.p2' })}
+        >
+          New Demo Rule
+        </button>
+      `,
+    });
+
     const postBodies: Array<Record<string, unknown>> = [];
+    const fetchedUrls: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        fetchedUrls.push(url);
         if (init?.method === 'POST' && url.endsWith('/triggers')) {
           const rawBody = typeof init.body === 'string' ? init.body : '';
           postBodies.push(JSON.parse(rawBody) as Record<string, unknown>);
@@ -1103,7 +1132,9 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
     listEl.projectId = 'proj-1';
     document.body.appendChild(listEl);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => {
+      expect(listEl.shadowRoot?.querySelector('[data-create-trigger]')).toBeTruthy();
+    });
     await listEl.updateComplete;
 
     listEl.openCreateDialog('demo-source');
@@ -1138,14 +1169,20 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     await listEl.updateComplete;
 
     (listEl.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
-    await new Promise((r) => setTimeout(r, 20));
-
-    expect(postBodies).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(postBodies).toHaveLength(1);
+      // Wait for post-create dialog close + reload to settle before starting deep-link assertions.
+      expect(listEl.shadowRoot?.querySelector('[data-trigger-dialog]')?.hasAttribute('open')).toBe(
+        false
+      );
+    });
     expect(postBodies[0]['source']).toEqual({ kind: 'demo-source', id: '' });
+    listEl.remove();
 
-    // 2. Deep link ?new=1&source=demo-source&preset=demo.p1 redirects via nav-click.
+    // 2. Deep link ?new=1&source=demo-source&preset=demo.p1 rewrites current entry to ?tab=rules,
+    // redirects via nav-click, and skips Triggers page loads so browser Back does not loop.
     const navTargets: string[] = [];
-    const onNavClick = (e: Event) => {
+    const onNavClick = (e: Event): void => {
       navTargets.push((e as CustomEvent<{ path: string }>).detail.path);
     };
     document.addEventListener('nav-click', onNavClick);
@@ -1155,25 +1192,51 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
       '',
       '/projects/proj-1/triggers?new=1&source=demo-source&preset=demo.p1'
     );
+    const fetchesBeforeDeepLink = fetchedUrls.length;
     try {
       const pageEl = document.createElement(
         'scion-page-project-triggers'
       ) as ScionPageProjectTriggers;
       pageEl.projectId = 'proj-1';
       document.body.appendChild(pageEl);
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => {
+        expect(navTargets).toEqual(['/projects/proj-1/demo?add=demo.p1']);
+      });
       await pageEl.updateComplete;
 
-      expect(navTargets).toEqual(['/projects/proj-1/demo?add=demo.p1']);
+      expect(window.location.search).toBe('?tab=rules');
+      expect(window.location.search).not.toContain('new=1');
+      expect(fetchedUrls.slice(fetchesBeforeDeepLink)).toEqual([]);
+      pageEl.remove();
+
+      // 3. Card/dialog navigation path (handleNavigateToCreate) also rewrites to ?tab=rules before navigating.
+      window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=endpoints');
+      const pageEl2 = document.createElement(
+        'scion-page-project-triggers'
+      ) as ScionPageProjectTriggers;
+      pageEl2.projectId = 'proj-1';
+      document.body.appendChild(pageEl2);
+      await vi.waitFor(() => {
+        expect(pageEl2.shadowRoot?.querySelector('[data-demo-card-create]')).toBeTruthy();
+      });
+      (pageEl2.shadowRoot?.querySelector('[data-demo-card-create]') as HTMLButtonElement).click();
+      await vi.waitFor(() => {
+        expect(navTargets).toEqual([
+          '/projects/proj-1/demo?add=demo.p1',
+          '/projects/proj-1/demo?add=demo.p2',
+        ]);
+      });
+      expect(window.location.search).toBe('?tab=rules');
     } finally {
       document.removeEventListener('nav-click', onNavClick);
       window.history.replaceState({}, '', origPath);
     }
   });
 
-  it('supports registerActionEditor with payload pass-through, canonical diff, and read-only fallback', async () => {
+  it('supports registerActionEditor with payload pass-through, sourceKinds scoping, canonical diff, and read-only fallback', async () => {
     const unregister = registerActionEditor('demo.comment', {
       label: 'Demo comment',
+      sourceKinds: ['demo-source'],
       createDefault: () => ({ type: 'demo.comment', body: '' }),
       render: ({ action, onChange, readonly }) => html`
         <input
@@ -1186,14 +1249,39 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
         />
       `,
     });
+    const unregisterGlobal = registerActionEditor('demo.global', {
+      label: 'Global action',
+      render: () => html`<div data-demo-global>global</div>`,
+    });
 
     expect(getActionEditor('demo.comment')).toBeDefined();
-    expect(getRegisteredActionEditors()).toHaveLength(1);
+    expect(getRegisteredActionEditors()).toHaveLength(2);
+    expect(getRegisteredActionEditors('webhook').map((e) => e.actionType)).toEqual(['demo.global']);
+    expect(getRegisteredActionEditors('demo-source').map((e) => e.actionType)).toEqual([
+      'demo.comment',
+      'demo.global',
+    ]);
 
-    // 1. Direct action-editor test: custom editor renders, preserves unknown keys, unregistered stays read-only.
+    // 1. Source-kind scoping in action-editor selector: webhook rule does NOT offer demo.comment.
+    const webhookEditor = document.createElement(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    webhookEditor.sourceKind = 'webhook';
+    webhookEditor.actions = [{ type: 'message', agentId: 'ag-1', message: 'hi' }];
+    document.body.appendChild(webhookEditor);
+    await webhookEditor.updateComplete;
+    expect(
+      webhookEditor.shadowRoot?.querySelector('sl-radio-button[value="demo.comment"]')
+    ).toBeNull();
+    expect(
+      webhookEditor.shadowRoot?.querySelector('sl-radio-button[value="demo.global"]')
+    ).toBeTruthy();
+
+    // 2. Direct action-editor test: custom editor renders for matching sourceKind, preserves unknown keys, unregistered stays read-only.
     const editor = document.createElement(
       'scion-trigger-action-editor'
     ) as ScionTriggerActionEditor;
+    editor.sourceKind = 'demo-source';
     editor.actions = [
       {
         type: 'demo.comment',
@@ -1213,6 +1301,7 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     document.body.appendChild(editor);
     await editor.updateComplete;
 
+    expect(editor.shadowRoot?.querySelector('sl-radio-button[value="demo.comment"]')).toBeTruthy();
     expect(editor.shadowRoot?.querySelector('[data-action-custom-editor="0"]')).toBeTruthy();
     expect(editor.shadowRoot?.querySelector('[data-action-readonly="1"]')).toBeTruthy();
 
@@ -1228,13 +1317,13 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(updatedRow0['body']).toBe('updated');
     expect(updatedRow0['unknownMeta']).toBe('keep-me');
 
-    // 2. Canonical edit-diff in scion-trigger-list: re-emitting equal value omits `actions`, changing sends `actions`.
+    // 3. Canonical edit-diff in scion-trigger-list: re-emitting equal value omits `actions`, changing sends `actions`.
     const existingTrigger = {
       id: 'tr-custom-act',
       projectId: 'proj-1',
       name: 'custom-act-rule',
-      source: { kind: 'webhook', id: 'ep-1' },
-      match: { types: ['webhook.received'], rules: [] },
+      source: { kind: 'demo-source', id: '' },
+      match: { types: ['demo.opened'], rules: [] },
       actions: [
         {
           type: 'demo.comment',
@@ -1265,9 +1354,16 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     );
 
     const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    let listLoads = 0;
+    listEl.addEventListener('triggers-loaded', () => {
+      listLoads++;
+    });
     listEl.projectId = 'proj-1';
     document.body.appendChild(listEl);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => {
+      expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-custom-act"]')).toBeTruthy();
+      expect(listLoads).toBeGreaterThanOrEqual(2);
+    });
     await listEl.updateComplete;
 
     // Re-emit identical body and rename -> PATCH omits `actions`.
@@ -1290,8 +1386,13 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     nameInput.value = 'custom-act-renamed';
     nameInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
     await listEl.updateComplete;
+    const loadsBeforePatch = listLoads;
     (listEl.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => {
+      expect(patchBodies).toHaveLength(1);
+      expect(listLoads).toBeGreaterThan(loadsBeforePatch);
+    });
+    await listEl.updateComplete;
 
     expect(patchBodies[0]).toEqual({
       name: 'custom-act-renamed',
@@ -1304,25 +1405,46 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
       listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-custom-act"]') as HTMLElement
     ).click();
     await listEl.updateComplete;
-    await nestedEditor.updateComplete;
-    const nestedInput2 = nestedEditor.shadowRoot?.querySelector(
+    const nestedEditor2 = listEl.shadowRoot?.querySelector(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    await nestedEditor2.updateComplete;
+    const nestedInput2 = nestedEditor2.shadowRoot?.querySelector(
       '[data-demo-comment-body]'
     ) as HTMLInputElement;
     nestedInput2.value = 'changed-body';
     nestedInput2.dispatchEvent(new Event('input', { bubbles: true }));
     await listEl.updateComplete;
     (listEl.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => {
+      expect(patchBodies).toHaveLength(2);
+    });
 
     expect(patchBodies[1]?.['actions']).toEqual([
       { type: 'demo.comment', body: 'changed-body', unknownMeta: 'preserve-on-patch' },
     ]);
 
     unregister();
+    unregisterGlobal();
     expect(getActionEditor('demo.comment')).toBeUndefined();
   });
 
-  it('renders registered event columns in trigger-fire-list History tab and defaults to no-op when unregistered', async () => {
+  it('fetches event summaries for History columns only when registered, dedupes per eventId, and makes zero event fetches when unregistered', async () => {
+    const sampleTrigger = {
+      id: 'tr-demo-1',
+      projectId: 'proj-1',
+      name: 'demo-rule',
+      source: { kind: 'demo-source', id: '' },
+      match: { types: ['demo.opened'], rules: [] },
+      actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 2,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
     const sampleEvent = {
       id: 'ev-hist-1',
       projectId: 'proj-1',
@@ -1336,47 +1458,70 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
       payloadBytes: 10,
       status: 'processed',
       matchCount: 1,
-      fireCount: 1,
+      fireCount: 2,
       createdAt: '2026-11-28T10:00:00Z',
     };
     const fires = [
       {
         id: 'f-1',
-        triggerId: 'tr-1',
+        triggerId: 'tr-demo-1',
         eventId: 'ev-hist-1',
         projectId: 'proj-1',
         actionType: 'message',
+        actionIndex: 0,
         status: 'fired',
         startedAt: '2026-11-28T10:00:01Z',
       },
       {
+        id: 'f-2',
+        triggerId: 'tr-demo-1',
+        eventId: 'ev-hist-1',
+        projectId: 'proj-1',
+        actionType: 'dispatch_agent',
+        actionIndex: 1,
+        status: 'fired',
+        startedAt: '2026-11-28T10:00:02Z',
+      },
+      {
         id: 'f-notify',
-        triggerId: 'tr-1',
+        triggerId: 'tr-demo-1',
         eventId: 'bucket-1',
         projectId: 'proj-1',
         actionType: 'notify',
         actionIndex: -1,
         status: 'fired',
-        startedAt: '2026-11-28T10:00:02Z',
+        startedAt: '2026-11-28T10:00:03Z',
       },
     ];
 
+    const eventFetchUrls: string[] = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(jsonResponse({ fires, totalCount: fires.length }))
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/trigger-events/')) {
+          eventFetchUrls.push(url);
+          return Promise.resolve(jsonResponse(sampleEvent));
+        }
+        return Promise.resolve(jsonResponse({ fires, totalCount: fires.length }));
+      })
     );
 
-    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
-    el.projectId = 'proj-1';
-    el.events = [sampleEvent];
-    document.body.appendChild(el);
-    await new Promise((r) => setTimeout(r, 20));
-    await el.updateComplete;
+    // 1. No columns registered -> zero event detail fetches, no extra columns.
+    const el1 = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el1.projectId = 'proj-1';
+    el1.triggers = [sampleTrigger];
+    document.body.appendChild(el1);
+    await vi.waitFor(() => {
+      expect(el1.shadowRoot?.querySelector('[data-fire-row="f-1"]')).toBeTruthy();
+    });
+    await el1.updateComplete;
 
-    // Nothing registered -> no extra columns.
-    expect(el.shadowRoot?.querySelector('[data-ext-col-header]')).toBeNull();
+    expect(eventFetchUrls).toEqual([]);
+    expect(el1.shadowRoot?.querySelector('[data-ext-col-header]')).toBeNull();
+    el1.remove();
 
-    // Register event columns -> History renders them for matching fire and '—' for notify row.
+    // 2. Columns registered -> fetches GET /trigger-events/ev-hist-1 once (deduped across f-1 & f-2,
+    // never fetched for notify row), and renders the extension cell.
     registerEventColumns('demo-source', {
       columns: () => [
         {
@@ -1386,15 +1531,25 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
         },
       ],
     });
-    el.requestUpdate();
-    await el.updateComplete;
 
-    expect(el.shadowRoot?.querySelector('[data-ext-col-header="demo-actor"]')?.textContent).toBe(
+    const el2 = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el2.projectId = 'proj-1';
+    el2.triggers = [sampleTrigger];
+    document.body.appendChild(el2);
+
+    await vi.waitFor(() => {
+      const fireRow1 = el2.shadowRoot?.querySelector('[data-fire-row="f-1"]');
+      expect(fireRow1?.querySelector('[data-ext-col-cell="demo-actor"]')?.textContent).toBe('bob');
+    });
+    await el2.updateComplete;
+
+    expect(eventFetchUrls).toEqual(['/api/v1/projects/proj-1/trigger-events/ev-hist-1']);
+    expect(el2.shadowRoot?.querySelector('[data-ext-col-header="demo-actor"]')?.textContent).toBe(
       'Demo Actor'
     );
-    const fireRow = el.shadowRoot?.querySelector('[data-fire-row="f-1"]');
-    expect(fireRow?.querySelector('[data-ext-col-cell="demo-actor"]')?.textContent).toBe('bob');
-    const notifyRow = el.shadowRoot?.querySelector('[data-fire-row="f-notify"]');
+    const fireRow2 = el2.shadowRoot?.querySelector('[data-fire-row="f-2"]');
+    expect(fireRow2?.querySelector('[data-ext-col-cell="demo-actor"]')?.textContent).toBe('bob');
+    const notifyRow = el2.shadowRoot?.querySelector('[data-fire-row="f-notify"]');
     expect(notifyRow?.querySelector('[data-ext-col-cell="demo-actor"]')?.textContent).toBe('—');
   });
 });
