@@ -358,6 +358,7 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 		"server.github_app.private_key_path":        {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"private_key_path":"/etc/probe.pem"}`, observe: observeGitHubApp},
 		"server.github_app.app_slug":                {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"app_slug":"scion-probe"}`, observe: observeGitHubApp},
 		"server.github_app.command_mention_aliases": {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"command_mention_aliases":["scion","scion-probe"]}`, observe: observeGitHubApp},
+		"server.github_app.extra_repos_policy":      {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"extra_repos_policy":"hub_admin"}`, observe: observeGitHubApp},
 
 		// notifications
 		"server.notification_channels": {section: "notifications",
