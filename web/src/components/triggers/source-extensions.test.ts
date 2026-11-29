@@ -1244,7 +1244,8 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
           ?disabled=${readonly}
           .value=${action.body ?? ''}
           @input=${(e: Event) => {
-            onChange({ ...action, body: (e.target as HTMLInputElement).value });
+            // Emit only type + changed field (no spread of `action`) to pin the host-side merge.
+            onChange({ type: action.type, body: (e.target as HTMLInputElement).value });
           }}
         />
       `,
@@ -1551,5 +1552,177 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(fireRow2?.querySelector('[data-ext-col-cell="demo-actor"]')?.textContent).toBe('bob');
     const notifyRow = el2.shadowRoot?.querySelector('[data-fire-row="f-notify"]');
     expect(notifyRow?.querySelector('[data-ext-col-cell="demo-actor"]')?.textContent).toBe('—');
+  });
+
+  it('defers History event-summary fetches until History tab is active and retries transient 5xx failures', async () => {
+    setServerFlags({ 'hub.triggers': true });
+
+    registerEventColumns('demo-source', {
+      columns: () => [
+        {
+          id: 'demo-actor',
+          header: 'Demo Actor',
+          render: (ev) => ev.attributes?.['actor'] ?? '—',
+        },
+      ],
+    });
+
+    const sampleTrigger = {
+      id: 'tr-demo-tab',
+      projectId: 'proj-1',
+      name: 'demo-tab-rule',
+      source: { kind: 'demo-source', id: '' },
+      match: { types: ['demo.opened'], rules: [] },
+      actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 2,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+    const fires = [
+      {
+        id: 'f-transient',
+        triggerId: 'tr-demo-tab',
+        eventId: 'ev-transient',
+        projectId: 'proj-1',
+        actionType: 'message',
+        actionIndex: 0,
+        status: 'fired',
+        startedAt: '2026-11-28T10:00:01Z',
+      },
+      {
+        id: 'f-missing',
+        triggerId: 'tr-demo-tab',
+        eventId: 'ev-missing',
+        projectId: 'proj-1',
+        actionType: 'message',
+        actionIndex: 0,
+        status: 'fired',
+        startedAt: '2026-11-28T10:00:02Z',
+      },
+    ];
+
+    const detailFetchIds: string[] = [];
+    let transientAttempts = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        const detailMatch = url.match(/\/trigger-events\/([^/?]+)/);
+        if (detailMatch?.[1]) {
+          const evId = detailMatch[1];
+          detailFetchIds.push(evId);
+          if (evId === 'ev-missing') {
+            return Promise.resolve(jsonResponse({ error: { message: 'not found' } }, 404));
+          }
+          if (evId === 'ev-transient') {
+            transientAttempts++;
+            if (transientAttempts === 1) {
+              return Promise.resolve(jsonResponse({ error: { message: 'temporary outage' } }, 500));
+            }
+            return Promise.resolve(
+              jsonResponse({
+                id: 'ev-transient',
+                projectId: 'proj-1',
+                source: { kind: 'demo-source', id: '' },
+                type: 'demo.opened',
+                subject: 'demo:1',
+                dedupKey: 'd1',
+                occurredAt: '2026-11-28T10:00:00Z',
+                receivedAt: '2026-11-28T10:00:00Z',
+                attributes: { actor: 'alice' },
+                payloadBytes: 10,
+                status: 'processed',
+                matchCount: 1,
+                fireCount: 1,
+                createdAt: '2026-11-28T10:00:00Z',
+              })
+            );
+          }
+        }
+        if (url.includes('/webhook-endpoints'))
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        if (url.includes('/triggers'))
+          return Promise.resolve(jsonResponse({ triggers: [sampleTrigger], totalCount: 1 }));
+        if (url.includes('/trigger-events'))
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        if (url.includes('/trigger-fires'))
+          return Promise.resolve(jsonResponse({ fires, totalCount: fires.length }));
+        if (url.includes('/agents')) return Promise.resolve(jsonResponse({ agents: [] }));
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Demo Project' }));
+      })
+    );
+
+    const origPath = window.location.pathname + window.location.search;
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=rules');
+    try {
+      const pageEl = document.createElement(
+        'scion-page-project-triggers'
+      ) as ScionPageProjectTriggers;
+      pageEl.projectId = 'proj-1';
+      document.body.appendChild(pageEl);
+
+      // Wait until triggers and fires have both loaded while on Rules tab.
+      let fireList: ScionTriggerFireList | null = null;
+      await vi.waitFor(() => {
+        fireList = pageEl.shadowRoot?.querySelector(
+          'scion-trigger-fire-list'
+        ) as ScionTriggerFireList | null;
+        expect(fireList?.shadowRoot?.querySelector('[data-fire-row="f-transient"]')).toBeTruthy();
+        expect(fireList?.triggers).toHaveLength(1);
+      });
+      // Zero /trigger-events/{id} GETs on Rules tab.
+      expect(detailFetchIds).toEqual([]);
+
+      // Switch to Events tab -> still zero /trigger-events/{id} GETs.
+      const tabGroup = pageEl.shadowRoot?.querySelector('sl-tab-group') as HTMLElement;
+      tabGroup.dispatchEvent(
+        new CustomEvent('sl-tab-show', { detail: { name: 'events' }, bubbles: true })
+      );
+      await pageEl.updateComplete;
+      await fireList!.updateComplete;
+      expect(detailFetchIds).toEqual([]);
+
+      // Switch to History tab -> fetches start for both event IDs.
+      tabGroup.dispatchEvent(
+        new CustomEvent('sl-tab-show', { detail: { name: 'history' }, bubbles: true })
+      );
+      await vi.waitFor(() => {
+        expect(detailFetchIds).toEqual(['ev-transient', 'ev-missing']);
+      });
+
+      // Transient 500 is NOT cached permanently: next load retries ev-transient and succeeds,
+      // while terminal 404 (ev-missing) is cached and NOT refetched.
+      await fireList!.loadFires(false);
+      await vi.waitFor(() => {
+        const row = fireList!.shadowRoot?.querySelector('[data-fire-row="f-transient"]');
+        expect(row?.querySelector('[data-ext-col-cell="demo-actor"]')?.textContent).toBe('alice');
+      });
+      expect(detailFetchIds).toEqual(['ev-transient', 'ev-missing', 'ev-transient']);
+
+      // Switch back to Rules -> reload must not issue any new event detail fetches.
+      tabGroup.dispatchEvent(
+        new CustomEvent('sl-tab-show', { detail: { name: 'rules' }, bubbles: true })
+      );
+      await pageEl.updateComplete;
+      await fireList!.updateComplete;
+      fires.push({
+        id: 'f-while-inactive',
+        triggerId: 'tr-demo-tab',
+        eventId: 'ev-while-inactive',
+        projectId: 'proj-1',
+        actionType: 'message',
+        actionIndex: 0,
+        status: 'fired',
+        startedAt: '2026-11-28T10:00:03Z',
+      });
+      await fireList!.loadFires(false);
+      await fireList!.updateComplete;
+      expect(detailFetchIds).not.toContain('ev-while-inactive');
+    } finally {
+      window.history.replaceState({}, '', origPath);
+    }
   });
 });

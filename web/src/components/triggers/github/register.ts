@@ -29,6 +29,7 @@
  */
 
 import { html, nothing, type TemplateResult } from 'lit';
+import { getProjectGitHubVisibility } from '../../../client/project-github.js';
 import { githubTriggersEnabled } from '../../../utils/feature-flags.js';
 import {
   registerEventColumns,
@@ -165,6 +166,7 @@ export function registerGitHubExtensions(): void {
     },
     createRedirect: (projectId, presetId) => {
       if (!projectId) return null;
+      if (getProjectGitHubVisibility(projectId) === false) return null;
       const base = `/projects/${encodeURIComponent(projectId)}/github`;
       return presetId ? `${base}?add=${encodeURIComponent(presetId)}` : base;
     },

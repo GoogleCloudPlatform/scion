@@ -35,6 +35,7 @@ import {
   clearProjectGitHubTabsForTests,
   getRegisteredProjectGitHubTabs,
 } from '../../pages/project-github-tabs.js';
+import { setProjectGitHubVisibility } from '../../../client/project-github.js';
 import { resetServerFlagStateForTests, setServerFlags } from '../../../utils/feature-flags.js';
 import { registerGitHubExtensions } from './register.js';
 import type { TriggerDefinition, TriggerEventDetail } from '../types.js';
@@ -323,5 +324,33 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       document.removeEventListener('nav-click', onNav);
       window.history.replaceState({}, '', origUrl);
     }
+  });
+
+  it('omits GitHub createRedirect and keeps normal create dialog when GitHub page is unavailable for the project', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+    setProjectGitHubVisibility('proj-no-gh', false);
+
+    expect(getCreateRedirectUrl('github', 'proj-no-gh')).toBeNull();
+    expect(getCreateRedirectUrl('github', 'proj-no-gh', 'github.command')).toBeNull();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ triggers: [], totalCount: 0 }))
+    );
+
+    const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    listEl.projectId = 'proj-no-gh';
+    document.body.appendChild(listEl);
+    await vi.waitFor(() => {
+      expect(listEl.shadowRoot?.querySelector('[data-create-trigger]')).toBeTruthy();
+    });
+    await listEl.updateComplete;
+
+    listEl.openCreateDialog('github');
+    await listEl.updateComplete;
+
+    expect(listEl.shadowRoot?.querySelector('[data-create-redirect-notice]')).toBeNull();
+    expect(listEl.shadowRoot?.querySelector('[data-trigger-name-input]')).toBeTruthy();
+    expect(listEl.shadowRoot?.querySelector('[data-submit-trigger]')).toBeTruthy();
   });
 });

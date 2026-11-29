@@ -492,6 +492,7 @@ export class ScionPageProjectTriggers extends LitElement {
             <scion-trigger-fire-list
               .projectId=${this.projectId}
               .triggers=${this.triggers}
+              .active=${this.activeTab === 'history'}
               @inspect-event=${(e: CustomEvent<{ eventId: string }>) => {
                 this.handleInspectEvent(e.detail.eventId);
               }}

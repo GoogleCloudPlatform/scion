@@ -67,6 +67,14 @@ export class ScionTriggerFireList extends LitElement {
   @property({ type: Array })
   triggers: TriggerDefinition[] = [];
 
+  /**
+   * Whether the History tab is currently visible. Event-summary fetches for
+   * per-source extension columns are deferred until `active` is true so
+   * hidden tab panels do not issue background requests on other tabs.
+   */
+  @property({ type: Boolean })
+  active = true;
+
   @state() private fires: TriggerFire[] = [];
   @state() private nextCursor = '';
   @state() private totalCount = 0;
@@ -159,7 +167,11 @@ export class ScionTriggerFireList extends LitElement {
       this.eventCache.clear();
       this.inflightEventIds.clear();
       void this.loadFires(false);
-    } else if (changed.has('triggers') && this.fires.length > 0) {
+    } else if (
+      this.active &&
+      (changed.has('active') || changed.has('triggers')) &&
+      this.fires.length > 0
+    ) {
       this.fetchMissingEventSummaries(this.filteredFires());
     }
   }
@@ -210,7 +222,9 @@ export class ScionTriggerFireList extends LitElement {
       this.fires = append ? [...this.fires, ...pageItems] : pageItems;
       this.nextCursor = data.nextCursor ?? '';
       this.totalCount = data.totalCount ?? this.fires.length;
-      this.fetchMissingEventSummaries(this.filteredFires());
+      if (this.active) {
+        this.fetchMissingEventSummaries(this.filteredFires());
+      }
     } catch (err) {
       if (seq !== this.loadSeq) return;
       this.error = err instanceof Error ? err.message : 'Failed to load fire history';
@@ -250,7 +264,7 @@ export class ScionTriggerFireList extends LitElement {
    */
   private fetchMissingEventSummaries(visibleFires: TriggerFire[]): void {
     const projectId = this.projectId;
-    if (!projectId) return;
+    if (!this.active || !projectId) return;
 
     const toFetch: string[] = [];
     const seen = new Set<string>();
@@ -274,7 +288,10 @@ export class ScionTriggerFireList extends LitElement {
         .then(async (res) => {
           if (this.projectId !== projectId || !this.isConnected) return;
           if (!res.ok) {
-            this.eventCache.set(eventId, null);
+            // Cache terminal 404/403 misses; leave transient 5xx failures uncached for retry.
+            if (res.status === 404 || res.status === 403) {
+              this.eventCache.set(eventId, null);
+            }
             return;
           }
           const summary = (await res.json()) as TriggerEventSummary;
@@ -283,9 +300,7 @@ export class ScionTriggerFireList extends LitElement {
           this.requestUpdate();
         })
         .catch(() => {
-          if (this.projectId === projectId) {
-            this.eventCache.set(eventId, null);
-          }
+          // Transient network errors are left uncached so subsequent reloads can retry.
         })
         .finally(() => {
           this.inflightEventIds.delete(eventId);
