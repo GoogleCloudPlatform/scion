@@ -508,3 +508,400 @@ func TestRelocationParkedErrorDoesNotBlockActiveDrain(t *testing.T) {
 		t.Fatalf("active outbox was blocked by parked drain error: sent=%v, want [%s]", c.lines, activeEv.EventID)
 	}
 }
+
+// TestRelocationParkedDeadLetterMergeFailurePreservesLines verifies round-2 R1:
+// when merging a parked unit's dead_letter.jsonl fails (held parent lock or
+// unwritable parent dir), drainParkedForHub returns an error and preserves the
+// parked dead_letter.jsonl bytes intact; once the failure clears, the file is
+// atomically renamed into the parent outbox with exact in-memory and persisted
+// dead_letters counts and no duplication on retry.
+func TestRelocationParkedDeadLetterMergeFailurePreservesLines(t *testing.T) {
+	t.Run("held parent lock preserves bytes and retries cleanly", func(t *testing.T) {
+		o := testOutbox(t)
+		o.lockWait = 50 * time.Millisecond
+		if _, err := o.PinHubID("hub-A"); err != nil {
+			t.Fatal(err)
+		}
+		mustAppend(t, o, draftFor("a", "rid1:perm-rej", outboxTestTS), AppendWritten)
+		if _, err := o.finalize(context.Background(), "hub-A"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.relocateToHub("hub-B"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.relocateToHub("hub-A"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Hold the parent outbox lock from another handle so mergeParkedDeadLetters fails.
+		holder := reopen(t, o)
+		unlock, err := holder.lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		permReject := func(context.Context, []byte) error {
+			return PermanentSendError(errors.New("permanent 400"))
+		}
+		_, drainErr := o.drainParkedForHub(context.Background(), "hub-A", permReject)
+		if drainErr == nil {
+			unlock()
+			t.Fatal("drainParkedForHub with held parent lock = nil, want error")
+		}
+		parkedDL := filepath.Join(o.Dir(), "relocated", "hub-A", "dead_letter.jsonl")
+		keptBefore, rerr := os.ReadFile(parkedDL)
+		if rerr != nil || len(keptBefore) == 0 {
+			unlock()
+			t.Fatalf("parked dead_letter.jsonl lost on lock failure: err=%v len=%d", rerr, len(keptBefore))
+		}
+		// In-memory counter incremented once when po.Drain dead-lettered the line.
+		if got := o.MemoryStats().DeadLetters; got != 1 {
+			unlock()
+			t.Fatalf("MemoryStats().DeadLetters = %d, want 1", got)
+		}
+
+		// Release the parent lock and retry: atomic rename preserves bytes,
+		// does not double-count in-memory DeadLetters, and updates persisted
+		// DeadLettersTotal and RetainedBytes.
+		unlock()
+		if _, err := o.drainParkedForHub(context.Background(), "hub-A", permReject); err != nil {
+			t.Fatalf("retry drainParkedForHub after lock release: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(o.Dir(), "relocated", "hub-A")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("relocated/hub-A still exists after clean merge: %v", err)
+		}
+		matches, err := filepath.Glob(filepath.Join(o.Dir(), "dead_letter-parked-*.jsonl"))
+		if err != nil || len(matches) != 1 {
+			t.Fatalf("parent dead_letter-parked-*.jsonl = %v (err=%v), want 1 file", matches, err)
+		}
+		gotBytes, err := os.ReadFile(matches[0])
+		if err != nil || string(gotBytes) != string(keptBefore) {
+			t.Fatalf("merged dead-letter bytes mismatch: got %q, want %q", gotBytes, keptBefore)
+		}
+		// Re-running drain must be a no-op (no duplicate lines, no counter bump).
+		if _, err := o.drainParkedForHub(context.Background(), "hub-A", permReject); err != nil {
+			t.Fatalf("second retry drainParkedForHub: %v", err)
+		}
+		if got := o.MemoryStats().DeadLetters; got != 1 {
+			t.Fatalf("MemoryStats().DeadLetters after merge = %d, want 1 (no double-count)", got)
+		}
+		l := ledger(t, o)
+		if l.DeadLettersTotal != 1 {
+			t.Fatalf("Ledger.DeadLettersTotal = %d, want 1", l.DeadLettersTotal)
+		}
+		if l.RetainedBytes < int64(len(keptBefore)) {
+			t.Fatalf("Ledger.RetainedBytes = %d, want >= %d", l.RetainedBytes, len(keptBefore))
+		}
+	})
+
+	t.Run("unwritable parent dir preserves parked dead_letter.jsonl", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("chmod 0500 does not block rename as root")
+		}
+		o := testOutbox(t)
+		if _, err := o.PinHubID("hub-A"); err != nil {
+			t.Fatal(err)
+		}
+		parkDir := filepath.Join(o.Dir(), "relocated", "hub-A")
+		if err := os.MkdirAll(parkDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(parkDir, "hub_id"), []byte("hub-A"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wantBytes := []byte("{\"dead\":\"line\"}\n")
+		dlPath := filepath.Join(parkDir, "dead_letter.jsonl")
+		if err := os.WriteFile(dlPath, wantBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Chmod(o.Dir(), 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(o.Dir(), 0o700) })
+
+		_, drainErr := o.drainParkedForHub(context.Background(), "hub-A", func(context.Context, []byte) error { return nil })
+		if drainErr == nil {
+			t.Fatal("drainParkedForHub with read-only parent dir = nil, want error")
+		}
+		gotBytes, rerr := os.ReadFile(dlPath)
+		if rerr != nil || string(gotBytes) != string(wantBytes) {
+			t.Fatalf("parked dead_letter.jsonl lost or altered: err=%v got=%q want=%q", rerr, gotBytes, wantBytes)
+		}
+	})
+}
+
+// TestRelocationParkedCountReadErrorSkipsCleanup verifies round-2 R1 (related):
+// if staging.jsonl inside a parked unit fails to read during post-drain count,
+// drainParkedForHub returns an error and does NOT delete staging.jsonl.
+func TestRelocationParkedCountReadErrorSkipsCleanup(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 0000 does not block reads as root")
+	}
+	o := testOutbox(t)
+	if _, err := o.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	parkDir := filepath.Join(o.Dir(), "relocated", "hub-A")
+	if err := os.MkdirAll(parkDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parkDir, "hub_id"), []byte("hub-A"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stagingPath := filepath.Join(parkDir, "staging.jsonl")
+	if err := os.WriteFile(stagingPath, []byte("{\"event_id\":\"keep\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stagingPath, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stagingPath, 0o600) })
+
+	// Use wrong verifiedHub? No: pass hub-A so finalize rotates? Actually
+	// finalize rotates staging.jsonl via os.Rename (which succeeds even on mode
+	// 0000), then finalizeFile tries to open finalizing-1.jsonl and fails,
+	// leaving finalizing-1.jsonl unreadable. countPendingEventsInDir tries to
+	// read finalizing-1.jsonl and returns an error, skipping cleanup!
+	_, drainErr := o.drainParkedForHub(context.Background(), "hub-A", func(context.Context, []byte) error { return nil })
+	if drainErr == nil {
+		t.Fatal("drainParkedForHub with unreadable parked file = nil, want error")
+	}
+	entries, err := os.ReadDir(parkDir)
+	if err != nil {
+		t.Fatalf("parkDir removed despite read error: %v", err)
+	}
+	foundData := false
+	for _, e := range entries {
+		if e.Name() == "staging.jsonl" || (len(e.Name()) > 11 && e.Name()[:11] == "finalizing-") {
+			foundData = true
+			_ = os.Chmod(filepath.Join(parkDir, e.Name()), 0o600)
+		}
+	}
+	if !foundData {
+		t.Fatalf("unreadable parked data file was deleted; entries=%v", entries)
+	}
+}
+
+// TestRelocationPeriodDirsSortedNumerically verifies round-2 O3: period-2 is
+// drained before period-10 (numeric sort rather than lexical sort).
+func TestRelocationPeriodDirsSortedNumerically(t *testing.T) {
+	o := testOutbox(t)
+	if _, err := o.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+
+	writePeriod := func(name, sourceID string) string {
+		dir := filepath.Join(o.Dir(), "relocated", "hub-A", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "hub_id"), []byte("hub-A"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ev := draftFor("a", sourceID, outboxTestTS)
+		ev.HubID = "hub-A"
+		ev.ProducerEpoch = "ep-" + name
+		ev.ProducerSeq = 1
+		ev.SourceOccurrence = 1
+		ev.EventID = "ev-" + name
+		b, err := telemetrycontract.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "ready-1.jsonl"), append(b, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return ev.EventID
+	}
+
+	id2 := writePeriod("period-2", "rid1:p2")
+	id10 := writePeriod("period-10", "rid1:p10")
+
+	c := &capture{}
+	if _, err := o.drainParkedForHub(context.Background(), "hub-A", c.send); err != nil {
+		t.Fatalf("drainParkedForHub: %v", err)
+	}
+	if len(c.lines) != 2 {
+		t.Fatalf("sent %d lines, want 2", len(c.lines))
+	}
+	got0 := decodeUsage(t, c.lines[0]).EventID
+	got1 := decodeUsage(t, c.lines[1]).EventID
+	if got0 != id2 || got1 != id10 {
+		t.Fatalf("delivery order = [%s, %s], want [%s, %s]", got0, got1, id2, id10)
+	}
+}
+
+// TestRelocationParkedUnitClassificationAndFailureInjection verifies the
+// round-2 addendum: a table-driven test that builds a parked unit containing
+// every outbox file kind, asserts nothing retained is lost or duplicated and
+// all counters are exact after relink drain, and injects a failure at each
+// mergeable file kind to confirm the unit stays intact until retry.
+func TestRelocationParkedUnitClassificationAndFailureInjection(t *testing.T) {
+	// Populate a parked unit with every file kind from the outbox layout.
+	seedFullUnit := func(t *testing.T, o *AnalyticsOutbox, withKeptFiles bool) (parkDir string, readyEvID string) {
+		t.Helper()
+		parkDir = filepath.Join(o.Dir(), "relocated", "hub-A")
+		if err := os.MkdirAll(filepath.Join(parkDir, "index"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ev := draftFor("a", "rid1:cls-ready", outboxTestTS)
+		ev.HubID = "hub-A"
+		ev.ProducerEpoch = "ep-parked"
+		ev.ProducerSeq = 1
+		ev.SourceOccurrence = 1
+		ev.EventID = "ev-cls-ready"
+		evBytes, err := telemetrycontract.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := map[string][]byte{
+			"hub_id":             []byte("hub-A"),
+			"epoch":              []byte("ep-parked"),
+			"seq":                []byte("1"),
+			"run_id":             []byte("run-old"),
+			"cursor":             []byte("1 0"),
+			"event_count":        []byte("1"),
+			"staging.jsonl":      []byte(""),
+			"ready-1.jsonl":      append(evBytes, '\n'),
+			"dead_letter.jsonl":  []byte("{\"dead\":\"one\"}\n{\"dead\":\"two\"}\n"),
+			"dead_letters":       []byte("2"),
+			"quarantine-9.jsonl": []byte("{\"q\":\"kept\"}\n{\"torn\":"),
+			"intent.corrupt-42":  []byte("{bad-intent"),
+			"overflow":           []byte("3"),
+			"oversize":           []byte("4"),
+			"append_failed":      []byte("xx"),
+			"sync_uncertain":     []byte("xxx"),
+			"commit_deferred":    []byte("x"),
+		}
+		if withKeptFiles {
+			files["relocation_history.jsonl"] = []byte("{\"operator\":\"test\"}\n")
+			files["unknown_kept.txt"] = []byte("do-not-delete")
+		}
+		for name, data := range files {
+			if err := os.WriteFile(filepath.Join(parkDir, name), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return parkDir, ev.EventID
+	}
+
+	t.Run("all file kinds happy path", func(t *testing.T) {
+		o := testOutbox(t)
+		if _, err := o.PinHubID("hub-A"); err != nil {
+			t.Fatal(err)
+		}
+		parkDir, wantEvID := seedFullUnit(t, o, true)
+
+		c := &capture{}
+		if _, err := o.drainParkedForHub(context.Background(), "hub-A", c.send); err != nil {
+			t.Fatalf("drainParkedForHub: %v", err)
+		}
+		if len(c.lines) != 1 || decodeUsage(t, c.lines[0]).EventID != wantEvID {
+			t.Fatalf("delivered = %v, want [%s]", c.lines, wantEvID)
+		}
+
+		// Merged files exist byte-for-byte in parent outbox.
+		dlMatches, _ := filepath.Glob(filepath.Join(o.Dir(), "dead_letter-parked-*.jsonl"))
+		if len(dlMatches) != 1 {
+			t.Fatalf("parent dead_letter-parked-*.jsonl = %v, want 1", dlMatches)
+		}
+		if b, err := os.ReadFile(dlMatches[0]); err != nil || string(b) != "{\"dead\":\"one\"}\n{\"dead\":\"two\"}\n" {
+			t.Fatalf("merged dead_letter bytes = %q, err=%v", b, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(o.Dir(), "quarantine-9.jsonl")); err != nil || string(b) != "{\"q\":\"kept\"}\n{\"torn\":" {
+			t.Fatalf("merged quarantine-9.jsonl = %q, err=%v", b, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(o.Dir(), "intent.corrupt-42")); err != nil || string(b) != "{bad-intent" {
+			t.Fatalf("merged intent.corrupt-42 = %q, err=%v", b, err)
+		}
+
+		// Merged counters are exact.
+		l := ledger(t, o)
+		if l.DeadLettersTotal != 2 || l.OverflowTotal != 3 || l.OversizeTotal != 4 ||
+			l.AppendFailedTotal != 2 || l.SyncUncertainTotal != 3 || l.CommitDeferredTotal != 1 ||
+			l.QuarantineFiles != 1 {
+			t.Fatalf("merged ledger counters = %+v", l)
+		}
+
+		// Kept files survived in parkDir; removable bookkeeping files were cleaned up.
+		for _, kept := range []string{"relocation_history.jsonl", "unknown_kept.txt"} {
+			if _, err := os.Stat(filepath.Join(parkDir, kept)); err != nil {
+				t.Errorf("kept file %s was deleted: %v", kept, err)
+			}
+		}
+		for _, removed := range []string{"hub_id", "epoch", "seq", "run_id", "cursor", "event_count", "staging.jsonl", "dead_letters", "index"} {
+			if _, err := os.Stat(filepath.Join(parkDir, removed)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("removable entry %s still exists: err=%v", removed, err)
+			}
+		}
+
+		// Second drain pass is idempotent: no counter double-count, no file duplication.
+		if _, err := o.drainParkedForHub(context.Background(), "hub-A", c.send); err != nil {
+			t.Fatalf("second drainParkedForHub: %v", err)
+		}
+		l2 := ledger(t, o)
+		if l2.DeadLettersTotal != 2 || l2.OverflowTotal != 3 || l2.OversizeTotal != 4 ||
+			l2.AppendFailedTotal != 2 || l2.SyncUncertainTotal != 3 || l2.CommitDeferredTotal != 1 {
+			t.Fatalf("counters changed on second drain: %+v", l2)
+		}
+	})
+
+	// Table-driven failure injection at every mergeable file kind: an injected
+	// error must return non-nil, leave the failed file and bookkeeping intact,
+	// and succeed cleanly on retry with exact counters and zero duplication.
+	failTargets := []string{
+		"dead_letter.jsonl",
+		"quarantine-9.jsonl",
+		"intent.corrupt-42",
+		"overflow",
+		"oversize",
+		"append_failed",
+		"sync_uncertain",
+		"commit_deferred",
+	}
+	for _, target := range failTargets {
+		t.Run("inject_fail_"+target, func(t *testing.T) {
+			o := testOutbox(t)
+			if _, err := o.PinHubID("hub-A"); err != nil {
+				t.Fatal(err)
+			}
+			parkDir, _ := seedFullUnit(t, o, false)
+			wantErr := errors.New("injected merge failure on " + target)
+			o.parkedMergeHook = func(name string) error {
+				if name == target {
+					return wantErr
+				}
+				return nil
+			}
+
+			c := &capture{}
+			_, err := o.drainParkedForHub(context.Background(), "hub-A", c.send)
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("drainParkedForHub(fail=%s) = %v, want %v", target, err, wantErr)
+			}
+			// The failed file and unit bookkeeping must still exist.
+			if _, serr := os.Stat(filepath.Join(parkDir, target)); serr != nil {
+				t.Fatalf("failed file %s was lost: %v", target, serr)
+			}
+			if _, serr := os.Stat(filepath.Join(parkDir, "hub_id")); serr != nil {
+				t.Fatalf("unit bookkeeping removed despite merge failure on %s: %v", target, serr)
+			}
+
+			// Clear fault and retry: unit drains and cleans up completely with exact counters.
+			o.parkedMergeHook = nil
+			if _, err := o.drainParkedForHub(context.Background(), "hub-A", c.send); err != nil {
+				t.Fatalf("retry drainParkedForHub after %s: %v", target, err)
+			}
+			if _, serr := os.Stat(parkDir); !errors.Is(serr, os.ErrNotExist) {
+				t.Fatalf("parkDir still exists after clean retry from %s: %v", target, serr)
+			}
+			l := ledger(t, o)
+			if l.DeadLettersTotal != 2 || l.OverflowTotal != 3 || l.OversizeTotal != 4 ||
+				l.AppendFailedTotal != 2 || l.SyncUncertainTotal != 3 || l.CommitDeferredTotal != 1 ||
+				l.QuarantineFiles != 1 {
+				t.Fatalf("counters after retry from %s = %+v", target, l)
+			}
+		})
+	}
+}

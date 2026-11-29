@@ -347,6 +347,9 @@ type AnalyticsOutbox struct {
 	// "after_repin", "after_count") without cleaning up, simulating a crash
 	// mid-park (tests).
 	relocateCrashAt string
+	// parkedMergeHook, when set, is called before merging each classified
+	// parked-unit file into the parent outbox (test seam for failure injection).
+	parkedMergeHook func(name string) error
 }
 
 // readyFile is what Drain reads a ready file through.
@@ -1671,17 +1674,20 @@ func parkedUnitCount(dir string) int64 {
 		}
 	}
 	// Fallback: count live lines directly if event_count is absent.
-	return countPendingEventsInDir(dir)
+	n, _ := countPendingEventsInDir(dir)
+	return n
 }
 
-func countPendingEventsInDir(dir string) int64 {
+func countPendingEventsInDir(dir string) (int64, error) {
 	var total int64
-	if n, err := countFileLinesFrom(filepath.Join(dir, "staging.jsonl"), 0); err == nil {
-		total += n
+	n, err := countFileLinesFrom(filepath.Join(dir, "staging.jsonl"), 0)
+	if err != nil {
+		return 0, err
 	}
+	total += n
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return total
+		return total, fmt.Errorf("analytics outbox: %w", err)
 	}
 	var curFile, curOffset int64
 	if cb, cerr := os.ReadFile(filepath.Join(dir, "cursor")); cerr == nil {
@@ -1692,6 +1698,8 @@ func countPendingEventsInDir(dir string) int64 {
 				}
 			}
 		}
+	} else if !errors.Is(cerr, os.ErrNotExist) {
+		return total, fmt.Errorf("analytics outbox: %w", cerr)
 	}
 	for _, e := range entries {
 		if e.IsDir() {
@@ -1700,9 +1708,11 @@ func countPendingEventsInDir(dir string) int64 {
 		name := e.Name()
 		switch {
 		case strings.HasPrefix(name, "finalizing-") && strings.HasSuffix(name, ".jsonl"):
-			if n, err := countFileLinesFrom(filepath.Join(dir, name), 0); err == nil {
-				total += n
+			n, err := countFileLinesFrom(filepath.Join(dir, name), 0)
+			if err != nil {
+				return total, err
 			}
+			total += n
 		case strings.HasPrefix(name, "ready-") && strings.HasSuffix(name, ".jsonl"):
 			num, perr := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(name, "ready-"), ".jsonl"), 10, 64)
 			if perr != nil || num < curFile {
@@ -1712,12 +1722,97 @@ func countPendingEventsInDir(dir string) int64 {
 			if num == curFile {
 				off = curOffset
 			}
-			if n, err := countFileLinesFrom(filepath.Join(dir, name), off); err == nil {
-				total += n
+			n, err := countFileLinesFrom(filepath.Join(dir, name), off)
+			if err != nil {
+				return total, err
 			}
+			total += n
 		}
 	}
-	return total
+	return total, nil
+}
+
+// Parked-unit file classification table (every file kind in the outbox layout):
+//
+//	File / directory                       Classification             Cleanup action
+//	-------------------------------------  -------------------------  --------------------------------------------------------
+//	staging.jsonl                          delivered-then-removable   Remove only when remaining==0 and file size==0
+//	finalizing-*.jsonl                     delivered-then-removable   Consumed by finalize; never removed if still present
+//	ready-*.jsonl                          delivered-then-removable   Consumed by Drain/DrainBatch; never removed if present
+//	cursor, event_count, hub_id, lock      delivered-then-removable   Remove only after all merges succeed and remaining==0
+//	epoch, seq, run_id                     delivered-then-removable   Remove only after all merges succeed and remaining==0
+//	dead_letters                           delivered-then-removable   Unit counter; accounted for by dead_letter.jsonl merge
+//	index/                                 delivered-then-removable   Remove only if empty (os.Remove) after remaining==0
+//	dead_letter.jsonl                      merged-into-parent (file)  Collision-safe rename to dead_letter-parked-<ns>.jsonl +
+//	                                                                  add line count to parent dead_letters under parent lock
+//	quarantine-*.jsonl                     merged-into-parent (file)  Collision-safe rename into parent outbox under lock
+//	intent.corrupt-*, relocate_intent.corrupt-*
+//	                                       merged-into-parent (file)  Collision-safe rename into parent outbox under lock
+//	overflow, oversize                     merged-into-parent (int)   Add integer count to parent under lock, then remove
+//	append_failed, sync_uncertain, commit_deferred
+//	                                       merged-into-parent (byte)  Append byte count to parent under lock, then remove
+//	intent, relocate_intent                kept                       In-flight WAL; never deleted by cleanup
+//	relocation_history.jsonl               kept                       Append-only operator audit log; never deleted
+//	period-* (subdirs)                     kept                       Child parked units drained separately
+//	<any other / unknown entry>            kept                       Fail-safe default: never deleted; os.Remove keeps dir
+type parkedFileClass int
+
+const (
+	parkedClassKept parkedFileClass = iota
+	parkedClassRemovable
+	parkedClassMergeFile
+	parkedClassMergeIntCounter
+	parkedClassMergeByteCounter
+)
+
+func classifyParkedEntry(name string, isDir bool) parkedFileClass {
+	if isDir {
+		if name == "index" {
+			return parkedClassRemovable
+		}
+		// period-* subdirs and any unknown directory are kept.
+		return parkedClassKept
+	}
+	switch name {
+	case "staging.jsonl", "cursor", "hub_id", parkedEventCountName, "lock", "dead_letters", "epoch", "seq", "run_id":
+		return parkedClassRemovable
+	case "dead_letter.jsonl":
+		return parkedClassMergeFile
+	case "overflow", "oversize":
+		return parkedClassMergeIntCounter
+	case "append_failed", "sync_uncertain", "commit_deferred":
+		return parkedClassMergeByteCounter
+	case "intent", relocateIntentName, "relocation_history.jsonl":
+		return parkedClassKept
+	}
+	if strings.HasPrefix(name, "quarantine-") && strings.HasSuffix(name, ".jsonl") {
+		return parkedClassMergeFile
+	}
+	if strings.HasPrefix(name, "intent.corrupt-") || strings.HasPrefix(name, relocateIntentName+".corrupt-") {
+		return parkedClassMergeFile
+	}
+	// finalizing-*.jsonl, ready-*.jsonl (if still present), and any unknown
+	// file are never deleted by cleanup.
+	return parkedClassKept
+}
+
+// dirHasParkedWork reports whether dir contains pending outbox files or
+// mergeable retained files/counters awaiting transfer back into the parent.
+func dirHasParkedWork(dir string) bool {
+	if dirHasPendingOutboxFiles(dir) {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		switch classifyParkedEntry(e.Name(), e.IsDir()) {
+		case parkedClassMergeFile, parkedClassMergeIntCounter, parkedClassMergeByteCounter:
+			return true
+		}
+	}
+	return false
 }
 
 // parkedSummary scans relocated/<hub>/ directories and returns the total
@@ -1808,7 +1903,7 @@ func (o *AnalyticsOutbox) drainParkedUnits(ctx context.Context, verifiedHub stri
 	}
 	parkRoot := filepath.Join(o.dir, relocatedDirName, verifiedHub)
 	var units []string
-	if dirHasPendingOutboxFiles(parkRoot) {
+	if dirHasParkedWork(parkRoot) {
 		units = append(units, parkRoot)
 	}
 	if entries, err := os.ReadDir(parkRoot); err == nil {
@@ -1818,7 +1913,14 @@ func (o *AnalyticsOutbox) drainParkedUnits(ctx context.Context, verifiedHub stri
 				periods = append(periods, filepath.Join(parkRoot, e.Name()))
 			}
 		}
-		sort.Strings(periods)
+		sort.Slice(periods, func(i, j int) bool {
+			ni, ei := strconv.ParseInt(strings.TrimPrefix(filepath.Base(periods[i]), "period-"), 10, 64)
+			nj, ej := strconv.ParseInt(strings.TrimPrefix(filepath.Base(periods[j]), "period-"), 10, 64)
+			if ei == nil && ej == nil && ni != nj {
+				return ni < nj
+			}
+			return periods[i] < periods[j]
+		})
 		units = append(units, periods...)
 	}
 
@@ -1854,27 +1956,12 @@ func (o *AnalyticsOutbox) drainParkedUnits(ctx context.Context, verifiedHub stri
 		o.torn.Add(po.torn.Load())
 		o.invalidLines.Add(po.invalidLines.Load())
 
-		// Preserve any dead-lettered lines and quarantined ready files in the
-		// parent outbox before cleaning up bookkeeping files in unitDir.
-		o.mergeParkedDeadLetters(unitDir)
-		quarantineErr := o.mergeParkedQuarantines(unitDir)
-		if quarantineErr != nil && firstErr == nil {
-			firstErr = quarantineErr
-		}
-
-		remaining := countPendingEventsInDir(unitDir)
-		if remaining == 0 && quarantineErr == nil {
-			// Delete only an explicit allow-list of bookkeeping files and then
-			// attempt os.Remove (which only succeeds if the directory is empty),
-			// so kept or unknown files can never be silently lost.
-			for _, name := range []string{"staging.jsonl", "cursor", "hub_id", parkedEventCountName, "lock", "dead_letter.jsonl", "dead_letters"} {
-				_ = os.Remove(filepath.Join(unitDir, name))
-			}
-			if unitDir != parkRoot {
-				_ = os.Remove(unitDir)
-			}
-		} else if remaining > 0 {
-			_ = po.writeFileAtomic(parkedEventCountName, []byte(strconv.FormatInt(remaining, 10)))
+		// Classify and merge every retained file/counter into the parent
+		// outbox, then clean up only delivered-then-removable bookkeeping
+		// files if remaining==0 and every merge succeeded. Any error leaves
+		// the unit intact and is returned to the caller.
+		if cerr := o.cleanupParkedUnit(po, unitDir, parkRoot); cerr != nil && firstErr == nil {
+			firstErr = cerr
 		}
 		if derr != nil {
 			if firstErr == nil {
@@ -1902,63 +1989,297 @@ func (o *AnalyticsOutbox) drainParkedUnits(ctx context.Context, verifiedHub stri
 	return totalSent, firstErr
 }
 
-// mergeParkedQuarantines moves every quarantine-*.jsonl file created inside a
-// parked unit into the parent outbox directory under the parent lock using
-// collision-safe names, preserving quarantined bytes byte-for-byte.
-func (o *AnalyticsOutbox) mergeParkedQuarantines(unitDir string) error {
-	matches, err := filepath.Glob(filepath.Join(unitDir, "quarantine-*.jsonl"))
+// cleanupParkedUnit runs the generic fail-safe parked-unit cleanup according
+// to the classification table above:
+//  1. Merge every merged-into-parent file (collision-safe rename) and counter
+//     (under the parent lock). Any error aborts immediately, leaving the unit
+//     intact.
+//  2. Count remaining pending events. Any read error aborts immediately.
+//  3. Only when remaining==0 and every merge succeeded, remove only
+//     delivered-then-removable bookkeeping files (and staging.jsonl only if
+//     empty), then attempt os.Remove on unitDir (succeeds only when empty, so
+//     all kept/unknown entries survive).
+func (o *AnalyticsOutbox) cleanupParkedUnit(po *AnalyticsOutbox, unitDir, parkRoot string) error {
+	entries, err := os.ReadDir(unitDir)
 	if err != nil {
-		return fmt.Errorf("analytics outbox: listing parked quarantines: %w", err)
+		return fmt.Errorf("analytics outbox: reading parked unit: %w", err)
 	}
-	if len(matches) == 0 {
+
+	// Phase 1: merge all retained files and counters into the parent outbox.
+	for _, e := range entries {
+		name := e.Name()
+		cls := classifyParkedEntry(name, e.IsDir())
+		switch cls {
+		case parkedClassMergeFile:
+			if o.parkedMergeHook != nil {
+				if herr := o.parkedMergeHook(name); herr != nil {
+					return herr
+				}
+			}
+			if name == "dead_letter.jsonl" {
+				if merr := o.mergeParkedDeadLetters(unitDir); merr != nil {
+					return merr
+				}
+			} else {
+				if merr := o.mergeParkedFileByRename(unitDir, name); merr != nil {
+					return merr
+				}
+			}
+		case parkedClassMergeIntCounter:
+			if o.parkedMergeHook != nil {
+				if herr := o.parkedMergeHook(name); herr != nil {
+					return herr
+				}
+			}
+			if merr := o.mergeParkedIntCounter(unitDir, name); merr != nil {
+				return merr
+			}
+		case parkedClassMergeByteCounter:
+			if o.parkedMergeHook != nil {
+				if herr := o.parkedMergeHook(name); herr != nil {
+					return herr
+				}
+			}
+			if merr := o.mergeParkedByteCounter(unitDir, name); merr != nil {
+				return merr
+			}
+		}
+	}
+
+	// Phase 2: verify no pending events remain (propagate any read error).
+	remaining, countErr := countPendingEventsInDir(unitDir)
+	if countErr != nil {
+		return countErr
+	}
+	if remaining > 0 {
+		return po.writeFileAtomic(parkedEventCountName, []byte(strconv.FormatInt(remaining, 10)))
+	}
+
+	// Phase 3: remove only delivered-then-removable bookkeeping entries.
+	entries, err = os.ReadDir(unitDir)
+	if err != nil {
+		return fmt.Errorf("analytics outbox: re-reading parked unit: %w", err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if classifyParkedEntry(name, e.IsDir()) != parkedClassRemovable {
+			continue
+		}
+		p := filepath.Join(unitDir, name)
+		if name == "staging.jsonl" {
+			info, serr := os.Stat(p)
+			if serr != nil && !errors.Is(serr, os.ErrNotExist) {
+				return fmt.Errorf("analytics outbox: stat parked staging: %w", serr)
+			}
+			if serr == nil && info.Size() > 0 {
+				continue
+			}
+		}
+		_ = os.Remove(p)
+	}
+	if unitDir != parkRoot {
+		_ = os.Remove(unitDir)
+	}
+	return nil
+}
+
+// mergeParkedFileByRename atomically moves a retained file (quarantine-*.jsonl,
+// intent.corrupt-*, relocate_intent.corrupt-*) from unitDir into the parent
+// outbox under the parent lock using a collision-safe name.
+func (o *AnalyticsOutbox) mergeParkedFileByRename(unitDir, name string) error {
+	src := filepath.Join(unitDir, name)
+	if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
 		return nil
+	} else if err != nil {
+		return fmt.Errorf("analytics outbox: stat parked %s: %w", name, err)
 	}
 	unlock, err := o.lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	moved := false
-	for _, src := range matches {
-		base := filepath.Base(src)
-		dst := o.path(base)
-		if _, serr := os.Stat(dst); serr == nil {
-			stem := strings.TrimSuffix(base, ".jsonl")
-			dst = o.path(fmt.Sprintf("%s.%d.jsonl", stem, o.now().UnixNano()))
+	dst := o.path(name)
+	if _, serr := os.Stat(dst); serr == nil {
+		baseNS := o.now().UnixNano()
+		if strings.HasSuffix(name, ".jsonl") {
+			stem := strings.TrimSuffix(name, ".jsonl")
+			dst = o.path(fmt.Sprintf("%s.%d.jsonl", stem, baseNS))
+			for suffix := 1; ; suffix++ {
+				if _, err := os.Stat(dst); errors.Is(err, os.ErrNotExist) {
+					break
+				}
+				dst = o.path(fmt.Sprintf("%s.%d.%d.jsonl", stem, baseNS, suffix))
+			}
+		} else {
+			dst = o.path(fmt.Sprintf("%s.%d", name, baseNS))
+			for suffix := 1; ; suffix++ {
+				if _, err := os.Stat(dst); errors.Is(err, os.ErrNotExist) {
+					break
+				}
+				dst = o.path(fmt.Sprintf("%s.%d.%d", name, baseNS, suffix))
+			}
 		}
-		if rerr := os.Rename(src, dst); rerr != nil {
-			return fmt.Errorf("analytics outbox: preserving parked quarantine %s: %w", base, rerr)
-		}
-		moved = true
+	} else if !errors.Is(serr, os.ErrNotExist) {
+		return fmt.Errorf("analytics outbox: stat target %s: %w", name, serr)
 	}
-	if moved {
-		if err := o.fsyncDir(o.dir); err != nil {
-			return err
-		}
-		_ = o.fsyncDir(unitDir)
+	if rerr := os.Rename(src, dst); rerr != nil {
+		return fmt.Errorf("analytics outbox: preserving parked %s: %w", name, rerr)
 	}
+	if err := o.fsyncDir(o.dir); err != nil {
+		return err
+	}
+	_ = o.fsyncDir(unitDir)
 	return nil
 }
 
-func (o *AnalyticsOutbox) mergeParkedDeadLetters(unitDir string) {
-	dlPath := filepath.Join(unitDir, "dead_letter.jsonl")
-	b, err := os.ReadFile(dlPath)
-	if err != nil || len(b) == 0 {
-		return
+// mergeParkedIntCounter adds an integer counter file (overflow, oversize) from
+// unitDir into the parent outbox under the parent lock, removing the unit file
+// only after the parent counter write succeeds.
+func (o *AnalyticsOutbox) mergeParkedIntCounter(unitDir, name string) error {
+	src := filepath.Join(unitDir, name)
+	b, err := os.ReadFile(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("analytics outbox: reading parked %s: %w", name, err)
+	}
+	trimmed := strings.TrimSpace(string(b))
+	var delta int64
+	if trimmed != "" {
+		delta, err = strconv.ParseInt(trimmed, 10, 64)
+		if err != nil || delta < 0 {
+			return fmt.Errorf("analytics outbox: malformed parked %s %q", name, trimmed)
+		}
 	}
 	unlock, err := o.lock()
 	if err != nil {
-		return
+		return err
 	}
 	defer unlock()
-	lines := bytes.Split(b, []byte("\n"))
-	for _, line := range lines {
-		if len(line) == 0 {
-			continue
+	if delta > 0 {
+		cur, rerr := o.readInt(name)
+		if rerr != nil {
+			return rerr
 		}
-		_ = o.deadLetter(line)
+		if werr := o.writeFileAtomic(name, []byte(strconv.FormatInt(cur+delta, 10))); werr != nil {
+			return werr
+		}
 	}
-	_ = os.Remove(dlPath)
+	if rerr := os.Remove(src); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		return fmt.Errorf("analytics outbox: removing merged parked %s: %w", name, rerr)
+	}
+	_ = o.fsyncDir(unitDir)
+	return nil
+}
+
+// mergeParkedByteCounter adds a one-byte-per-event counter file (append_failed,
+// sync_uncertain, commit_deferred) from unitDir into the parent outbox under
+// the parent lock, removing the unit file only after the parent write syncs.
+func (o *AnalyticsOutbox) mergeParkedByteCounter(unitDir, name string) error {
+	src := filepath.Join(unitDir, name)
+	info, err := os.Stat(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("analytics outbox: stat parked %s: %w", name, err)
+	}
+	delta := info.Size()
+	unlock, err := o.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if delta > 0 {
+		f, created, oerr := o.openCreateOwned(o.path(name), os.O_WRONLY|os.O_APPEND)
+		if oerr != nil {
+			return oerr
+		}
+		buf := bytes.Repeat([]byte{'x'}, int(delta))
+		_, werr := f.Write(buf)
+		if werr == nil {
+			werr = o.fsyncFile(f)
+		}
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			return fmt.Errorf("analytics outbox: merging parked %s: %w", name, werr)
+		}
+		if created {
+			if serr := o.fsyncDir(o.dir); serr != nil {
+				return serr
+			}
+		}
+	}
+	if rerr := os.Remove(src); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		return fmt.Errorf("analytics outbox: removing merged parked %s: %w", name, rerr)
+	}
+	_ = o.fsyncDir(unitDir)
+	return nil
+}
+
+// mergeParkedDeadLetters atomically moves a parked unit's dead_letter.jsonl
+// into the parent outbox under the parent lock using a collision-safe name
+// (dead_letter-parked-<ns>.jsonl), updates the persisted dead_letters count,
+// and syncs both directories. Using a single rename avoids crash-induced line
+// duplication, never double-counts the in-memory deadLetters counter (already
+// propagated from the parked handle), and preserves the source file untouched
+// on any error.
+func (o *AnalyticsOutbox) mergeParkedDeadLetters(unitDir string) error {
+	dlPath := filepath.Join(unitDir, "dead_letter.jsonl")
+	info, err := os.Stat(dlPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("analytics outbox: stat parked dead letters: %w", err)
+	}
+	if info.Size() == 0 {
+		if rerr := os.Remove(dlPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return fmt.Errorf("analytics outbox: removing empty parked dead letters: %w", rerr)
+		}
+		return nil
+	}
+	lineCount, err := countFileLinesFrom(dlPath, 0)
+	if err != nil {
+		return err
+	}
+	unlock, err := o.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	baseNS := o.now().UnixNano()
+	dst := o.path(fmt.Sprintf("dead_letter-parked-%d.jsonl", baseNS))
+	for suffix := 1; ; suffix++ {
+		if _, serr := os.Stat(dst); errors.Is(serr, os.ErrNotExist) {
+			break
+		} else if serr != nil {
+			return fmt.Errorf("analytics outbox: stat dead letter target: %w", serr)
+		}
+		dst = o.path(fmt.Sprintf("dead_letter-parked-%d.%d.jsonl", baseNS, suffix))
+	}
+
+	if err := os.Rename(dlPath, dst); err != nil {
+		return fmt.Errorf("analytics outbox: preserving parked dead letters: %w", err)
+	}
+	if lineCount > 0 {
+		n, rerr := o.readInt("dead_letters")
+		if rerr != nil {
+			return rerr
+		}
+		if werr := o.writeFileAtomic("dead_letters", []byte(strconv.FormatInt(n+lineCount, 10))); werr != nil {
+			return werr
+		}
+	}
+	if err := o.fsyncDir(o.dir); err != nil {
+		return err
+	}
+	_ = o.fsyncDir(unitDir)
+	return nil
 }
 
 // validHubID bounds a hub ID taken from an unauthenticated /healthz body:
@@ -2403,7 +2724,7 @@ func (o *AnalyticsOutbox) keptBytes() (int64, error) {
 	var kept int64
 	for _, e := range entries {
 		name := e.Name()
-		if name == "dead_letter.jsonl" || strings.HasPrefix(name, "quarantine-") {
+		if name == "dead_letter.jsonl" || strings.HasPrefix(name, "dead_letter-parked-") || strings.HasPrefix(name, "quarantine-") {
 			if info, err := e.Info(); err == nil {
 				kept += info.Size()
 			}
