@@ -61,6 +61,7 @@ done < <(emit_harness_steps)
 ALL_STEP_IDS+=(
   scion-hub
   scion-omni
+  scion-trajectory-converter
 )
 
 # All known target names. Used by the orchestrator's --help and --target
@@ -73,6 +74,7 @@ ALL_TARGETS=(
   harnesses
   hub
   omni
+  trajectory-converter
   common
   all
   thick
@@ -113,6 +115,9 @@ resolve_targets() {
       ;;
     omni)
       printf '%s\n' "${_OMNI_CHAIN[@]}"
+      ;;
+    trajectory-converter)
+      echo scion-trajectory-converter
       ;;
     common)
       printf '%s\n' scion-base
@@ -160,8 +165,9 @@ step_dockerfile() {
     core-base)     echo "${IMAGE_BUILD_DIR}/core-base/Dockerfile" ;;
     thick-prep)    echo "${IMAGE_BUILD_DIR}/thick-prep/Dockerfile" ;;
     scion-base)    echo "${IMAGE_BUILD_DIR}/scion-base/Dockerfile" ;;
-    scion-hub)     echo "${IMAGE_BUILD_DIR}/hub/Dockerfile" ;;
-    scion-omni)    echo "${IMAGE_BUILD_DIR}/omni/Dockerfile" ;;
+    scion-hub)                  echo "${IMAGE_BUILD_DIR}/hub/Dockerfile" ;;
+    scion-omni)                 echo "${IMAGE_BUILD_DIR}/omni/Dockerfile" ;;
+    scion-trajectory-converter) echo "${IMAGE_BUILD_DIR}/trajectory-converter/Dockerfile" ;;
     *)
       if is_harness_step "$1"; then
         echo "${REPO_ROOT}/harnesses/${1#scion-}/Dockerfile"
@@ -186,8 +192,9 @@ step_context_dir() {
     core-base)     echo "${IMAGE_BUILD_DIR}" ;;
     thick-prep)    echo "${IMAGE_BUILD_DIR}" ;;
     scion-base)    echo "${REPO_ROOT}" ;;
-    scion-hub)     echo "${IMAGE_BUILD_DIR}/hub" ;;
-    scion-omni)    echo "${REPO_ROOT}" ;;
+    scion-hub)                  echo "${IMAGE_BUILD_DIR}/hub" ;;
+    scion-omni)                 echo "${REPO_ROOT}" ;;
+    scion-trajectory-converter) echo "${REPO_ROOT}" ;;
     *)
       if is_harness_step "$1"; then
         echo "${REPO_ROOT}/harnesses/${1#scion-}"
@@ -318,6 +325,17 @@ step_build_args() {
         fi
       fi
       ;;
+    scion-trajectory-converter)
+      if [[ -n "${COMMIT_SHA:-}" ]]; then
+        echo "GIT_COMMIT=${COMMIT_SHA}"
+      fi
+      if [[ -n "${VERSION:-}" ]]; then
+        echo "VERSION=${VERSION}"
+      fi
+      if [[ -n "${BUILD_TIME:-}" ]]; then
+        echo "BUILD_TIME=${BUILD_TIME}"
+      fi
+      ;;
     *)
       if is_harness_step "$1"; then
         if [[ "${OMNI_BUILD:-}" == "true" ]] && _omni_chain_parent "$1" >/dev/null 2>&1; then
@@ -358,6 +376,7 @@ step_parent() {
         echo "scion-base"
       fi
       ;;
+    scion-trajectory-converter) echo "" ;;
     *)
       if is_harness_step "$1"; then
         if [[ "${OMNI_BUILD:-}" == "true" ]] && _omni_chain_parent "$1" >/dev/null 2>&1; then
