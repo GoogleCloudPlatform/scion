@@ -248,51 +248,79 @@ func TestConvertJob_HostileBatchIsolationProperty(t *testing.T) {
 		t.Errorf("run-4-panicline error = %q, want recovered panic message", byRun["run-4-panicline"].Error)
 	}
 
-	hostileIDs := []string{
-		"run-0c-budget-blow",
+	permanentHostileIDs := []string{
 		"run-1-authstr-0", "run-1-authstr-1", "run-1-authstr-2",
 		"run-2-bomb", "run-3-redirect", "run-4-panicline",
 	}
-	for _, hid := range hostileIDs {
+	for _, hid := range permanentHostileIDs {
 		r := byRun[hid]
-		if !strings.HasSuffix(r.MarkerPath, ".failed.json") {
-			t.Errorf("hostile run %s missing failed marker path: %+v", hid, r)
+		if !strings.HasPrefix(filepath.Base(r.MarkerPath), "failed.p") {
+			t.Errorf("permanent hostile run %s missing failed.p* marker path: %+v", hid, r)
 			continue
 		}
 		if exists, err := loc.Exists(context.Background(), r.MarkerPath); err != nil || !exists {
-			t.Errorf("hostile run %s failed marker %s not persisted (exists=%v err=%v)", hid, r.MarkerPath, exists, err)
+			t.Errorf("permanent hostile run %s failed marker %s not persisted (exists=%v err=%v)", hid, r.MarkerPath, exists, err)
+		}
+	}
+	// Budget breach is attempt-counted per contract-v3 §F: attempt 1 writes
+	// attempt.p*.n1.json; attempts 2 and 3 write n2, n3 + failed.p*.json.
+	if !strings.HasPrefix(filepath.Base(byRun["run-0c-budget-blow"].MarkerPath), "attempt.p") {
+		t.Errorf("attempt-counted run-0c-budget-blow expected attempt.p* marker on pass 1, got %+v", byRun["run-0c-budget-blow"])
+	}
+
+	// Pass 2 & Pass 3 exhaust attempt-counted retries on run-0c-budget-blow
+	// (while all 3 healthy runs and 6 permanent hostile runs are skipped with 0 downloads).
+	for pass := 2; pass <= MaxRetryAttempts; pass++ {
+		recStore.resetDownloads()
+		callsBefore := exec.calls.Load()
+		sumN, err := Run(context.Background(), opts)
+		if err != nil {
+			t.Fatalf("Pass %d fatal error: %v", pass, err)
+		}
+		if sumN.ConvertedRuns != 0 || sumN.ParseFailedRuns != 1 || sumN.SkippedRuns != 9 {
+			t.Fatalf("Pass %d unexpected summary: %+v", pass, sumN)
+		}
+		if exec.calls.Load() != callsBefore+1 {
+			t.Fatalf("Pass %d converter calls = %d, want 1 (only attempt-counted run-0c-budget-blow)", pass, exec.calls.Load()-callsBefore)
+		}
+		for _, dl := range recStore.downloadedPaths() {
+			if !strings.Contains(dl, "run=run-0c-budget-blow") {
+				t.Errorf("Pass %d unexpectedly downloaded %s for already-marked run", pass, dl)
+			}
 		}
 	}
 
-	// Pass 2: every healthy run is skipped_already_converted and every hostile
-	// run is skipped_previously_failed with ZERO downloads and ZERO converter calls.
+	// Pass 4: every healthy run is skipped_already_converted and EVERY hostile
+	// run (including budget-blow after 3 attempts) is skipped_previously_failed
+	// with ZERO downloads and ZERO converter calls.
 	recStore.resetDownloads()
 	callsBefore := exec.calls.Load()
-	sum2, err := Run(context.Background(), opts)
+	sum4, err := Run(context.Background(), opts)
 	if err != nil {
-		t.Fatalf("Pass 2 fatal error: %v", err)
+		t.Fatalf("Pass 4 fatal error: %v", err)
 	}
-	if sum2.ExitCode() != ExitCodeOK || sum2.ConvertedRuns != 0 || sum2.ParseFailedRuns != 0 || sum2.SkippedRuns != 10 {
-		t.Fatalf("Pass 2 unexpected summary: %+v", sum2)
+	if sum4.ExitCode() != ExitCodeOK || sum4.ConvertedRuns != 0 || sum4.ParseFailedRuns != 0 || sum4.SkippedRuns != 10 {
+		t.Fatalf("Pass 4 unexpected summary: %+v", sum4)
 	}
 	if exec.calls.Load() != callsBefore {
-		t.Fatalf("Pass 2 invoked converter %d times, want 0", exec.calls.Load()-callsBefore)
+		t.Fatalf("Pass 4 invoked converter %d times, want 0", exec.calls.Load()-callsBefore)
 	}
 	if dls := recStore.downloadedPaths(); len(dls) != 0 {
-		t.Fatalf("Pass 2 downloaded %d objects despite completion/failed markers: %v", len(dls), dls)
+		t.Fatalf("Pass 4 downloaded %d objects despite completion/failed markers: %v", len(dls), dls)
 	}
-	byRun2 := make(map[string]RunOutcome, len(sum2.Runs))
-	for _, r := range sum2.Runs {
-		byRun2[r.RunID] = r
+	byRun4 := make(map[string]RunOutcome, len(sum4.Runs))
+	for _, r := range sum4.Runs {
+		byRun4[r.RunID] = r
 	}
 	for _, okID := range []string{"run-0-healthy-first", "run-0b-oversized-atif", "run-9-healthy-last"} {
-		if byRun2[okID].Status != RunStatusSkippedAlreadyDone {
-			t.Errorf("Pass 2 %s status = %q, want %q", okID, byRun2[okID].Status, RunStatusSkippedAlreadyDone)
+		if byRun4[okID].Status != RunStatusSkippedAlreadyDone {
+			t.Errorf("Pass 4 %s status = %q, want %q", okID, byRun4[okID].Status, RunStatusSkippedAlreadyDone)
 		}
 	}
-	for _, hid := range hostileIDs {
-		if byRun2[hid].Status != RunStatusSkippedPreviouslyFail {
-			t.Errorf("Pass 2 %s status = %q, want %q", hid, byRun2[hid].Status, RunStatusSkippedPreviouslyFail)
+	allHostileIDs := append([]string{"run-0c-budget-blow"}, permanentHostileIDs...)
+	for _, hid := range allHostileIDs {
+		if byRun4[hid].Status != RunStatusSkippedPreviouslyFail {
+			t.Errorf("Pass 4 %s status = %q, want %q", hid, byRun4[hid].Status, RunStatusSkippedPreviouslyFail)
 		}
 	}
 }

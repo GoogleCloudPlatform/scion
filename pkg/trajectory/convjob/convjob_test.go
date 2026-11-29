@@ -853,7 +853,7 @@ func TestAC8_NoHubOrBrokerImportOfConvjob(t *testing.T) {
 	}
 
 	checkTransitive(
-		[]string{"./pkg/hub", "./pkg/runtimebroker"},
+		[]string{"./pkg/hub/...", "./pkg/runtimebroker/..."},
 		[]string{
 			"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob",
 			"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1",

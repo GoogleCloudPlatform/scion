@@ -374,8 +374,8 @@ func TestConvertJob_PoisonPersistenceAndTransientRetry(t *testing.T) {
 		ConverterVersion: "test-poison",
 	}
 
-	// Pass 1: run-crash fails deterministically (writes failed marker);
-	// run-transient fails transiently with 503 (must NOT write failed marker).
+	// Pass 1: run-crash is attempt-counted (converter_exit) -> writes attempt n1,
+	// not yet failed.p*; run-transient fails transiently with 503 -> writes NO marker.
 	sum1, err := Run(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("Pass 1 fatal err: %v", err)
@@ -384,16 +384,13 @@ func TestConvertJob_PoisonPersistenceAndTransientRetry(t *testing.T) {
 		t.Fatalf("Pass 1 ParseFailedRuns = %d, want 2 (%+v)", sum1.ParseFailedRuns, sum1.Runs)
 	}
 
+	attempt1Path := l1.AttemptMarkerObjectPath(hubID, "p1", "a1", "run-crash", "claude-1", 1, 1)
+	if exists, err := loc.Exists(context.Background(), attempt1Path); err != nil || !exists {
+		t.Fatalf("expected attempt 1 marker at %s (exists=%v err=%v)", attempt1Path, exists, err)
+	}
 	crashFailedPath := l1.FailedMarkerObjectPath(hubID, "p1", "a1", "run-crash", "claude-1", 1)
-	if exists, err := loc.Exists(context.Background(), crashFailedPath); err != nil || !exists {
-		t.Fatalf("expected failed marker at %s (exists=%v err=%v)", crashFailedPath, exists, err)
-	}
-	var fm l1.FailedMarker
-	if err := json.Unmarshal(readAllObject(t, loc, crashFailedPath), &fm); err != nil {
-		t.Fatalf("unmarshal failed marker: %v", err)
-	}
-	if fm.FailureClass != FailureClassConverterExit || fm.Status != RunStatusParseFailed || fm.InventorySeq != 1 {
-		t.Fatalf("unexpected failed marker: %+v", fm)
+	if exists, err := loc.Exists(context.Background(), crashFailedPath); err != nil || exists {
+		t.Fatalf("failed marker must not exist after attempt 1 (%s)", crashFailedPath)
 	}
 
 	transientFailedPath := l1.FailedMarkerObjectPath(hubID, "p1", "a2", "run-transient", "claude-1", 1)
@@ -401,43 +398,68 @@ func TestConvertJob_PoisonPersistenceAndTransientRetry(t *testing.T) {
 		t.Fatalf("transient 503 must NOT write failed marker %s (exists=%v err=%v)", transientFailedPath, exists, err)
 	}
 
-	// Pass 2: run-crash is skipped from listing alone (0 downloads for run-crash);
-	// run-transient retries and converts cleanly!
-	recStore.resetDownloads()
-	callsBefore := exec.calls.Load()
+	// Pass 2: run-transient retries and converts cleanly; run-crash records attempt n2.
 	sum2, err := Run(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("Pass 2 fatal err: %v", err)
 	}
-	if sum2.ConvertedRuns != 1 || sum2.SkippedRuns != 1 || sum2.ParseFailedRuns != 0 || sum2.ExitCode() != ExitCodeOK {
+	if sum2.ConvertedRuns != 1 || sum2.ParseFailedRuns != 1 {
 		t.Fatalf("Pass 2 unexpected summary: %+v", sum2)
 	}
-	if sum2.Runs[0].RunID != "run-crash" || sum2.Runs[0].Status != RunStatusSkippedPreviouslyFail {
-		t.Fatalf("Pass 2 run-crash = %+v, want skipped_previously_failed", sum2.Runs[0])
+
+	// Pass 3: run-crash records attempt n3 and escalates to failed.p*.json.
+	sum3, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Pass 3 fatal err: %v", err)
 	}
-	if exec.calls.Load() != callsBefore+1 {
-		t.Fatalf("Pass 2 converter calls = %d, want 1 (only run-transient)", exec.calls.Load()-callsBefore)
+	if sum3.ParseFailedRuns != 1 || sum3.SkippedRuns != 1 {
+		t.Fatalf("Pass 3 unexpected summary: %+v", sum3)
 	}
-	for _, dl := range recStore.downloadedPaths() {
-		if strings.Contains(dl, "run=run-crash") {
-			t.Errorf("Pass 2 downloaded %s for previously-failed run-crash", dl)
-		}
+	if exists, err := loc.Exists(context.Background(), crashFailedPath); err != nil || !exists {
+		t.Fatalf("expected failed marker at %s after 3 attempts (exists=%v err=%v)", crashFailedPath, exists, err)
+	}
+	var fm l1.FailedMarker
+	if err := json.Unmarshal(readAllObject(t, loc, crashFailedPath), &fm); err != nil {
+		t.Fatalf("unmarshal failed marker: %v", err)
+	}
+	if fm.FailureClass != FailureClassConverterExit || fm.Status != RunStatusParseFailed || fm.InventorySeq != 1 || fm.Attempts != 3 {
+		t.Fatalf("unexpected failed marker: %+v", fm)
 	}
 
-	// Pass 3: --reconvert ignores failed marker and verifies identical marker bytes (0 writes).
+	// Pass 4: run-crash is skipped from listing alone (0 downloads, 0 converter calls).
+	recStore.resetDownloads()
+	callsBefore := exec.calls.Load()
+	sum4Skip, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Pass 4 fatal err: %v", err)
+	}
+	if sum4Skip.ConvertedRuns != 0 || sum4Skip.SkippedRuns != 2 || sum4Skip.ParseFailedRuns != 0 || sum4Skip.ExitCode() != ExitCodeOK {
+		t.Fatalf("Pass 4 unexpected summary: %+v", sum4Skip)
+	}
+	if sum4Skip.Runs[0].RunID != "run-crash" || sum4Skip.Runs[0].Status != RunStatusSkippedPreviouslyFail {
+		t.Fatalf("Pass 4 run-crash = %+v, want skipped_previously_failed", sum4Skip.Runs[0])
+	}
+	if exec.calls.Load() != callsBefore {
+		t.Fatalf("Pass 4 converter calls = %d, want 0", exec.calls.Load()-callsBefore)
+	}
+	if dls := recStore.downloadedPaths(); len(dls) != 0 {
+		t.Fatalf("Pass 4 downloaded %v for already-marked runs", dls)
+	}
+
+	// Pass 5: --reconvert ignores failed marker and verifies existing attempt+failed markers (0 writes).
 	recStore.resetOrder()
 	reconvOpts := opts
 	reconvOpts.RunID = "run-crash"
 	reconvOpts.Reconvert = true
-	sum3, err := Run(context.Background(), reconvOpts)
+	sum5, err := Run(context.Background(), reconvOpts)
 	if err != nil {
-		t.Fatalf("Pass 3 reconvert fatal err: %v", err)
+		t.Fatalf("Pass 5 reconvert fatal err: %v", err)
 	}
-	if sum3.ParseFailedRuns != 1 || sum3.Runs[0].ObjectsWritten != 0 || sum3.Runs[0].ObjectsVerified != 1 {
-		t.Fatalf("Pass 3 reconvert expected 0 written / 1 verified failed marker, got %+v", sum3.Runs[0])
+	if sum5.ParseFailedRuns != 1 || sum5.Runs[0].ObjectsWritten != 0 || sum5.Runs[0].ObjectsVerified != 2 {
+		t.Fatalf("Pass 5 reconvert expected 0 written / 2 verified (attempt+failed), got %+v", sum5.Runs[0])
 	}
 
-	// Pass 4: appending a new segment (seq 1 -> 2) makes run-crash eligible again.
+	// Pass 6: appending a new segment (seq 1 -> 2) makes run-crash eligible again.
 	writeRawSegment(t, loc, testSegmentSpec{
 		hubID: hubID, projectID: "p1", agentID: "a1", runID: "run-crash",
 		harness: "claude", relPath: relPath, generation: 0, byteStart: int64(len(goodRaw)),
@@ -446,12 +468,12 @@ func TestConvertJob_PoisonPersistenceAndTransientRetry(t *testing.T) {
 	exec.failOnRunID = "" // fixed parser / new snapshot succeeds
 	newSeqOpts := opts
 	newSeqOpts.RunID = "run-crash"
-	sum4, err := Run(context.Background(), newSeqOpts)
+	sum6, err := Run(context.Background(), newSeqOpts)
 	if err != nil {
-		t.Fatalf("Pass 4 new seq fatal err: %v", err)
+		t.Fatalf("Pass 6 new seq fatal err: %v", err)
 	}
-	if sum4.ConvertedRuns != 1 || sum4.Runs[0].InventorySeq != 2 {
-		t.Fatalf("Pass 4 expected seq=2 to convert, got %+v", sum4)
+	if sum6.ConvertedRuns != 1 || sum6.Runs[0].InventorySeq != 2 {
+		t.Fatalf("Pass 6 expected seq=2 to convert, got %+v", sum6)
 	}
 }
 

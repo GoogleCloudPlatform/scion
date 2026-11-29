@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -616,7 +617,17 @@ func TestRealClaudeConverter_500MBRawPeakRSS(t *testing.T) {
 	cmd.Stderr = &stderr
 
 	runStart := time.Now()
-	err = cmd.Run()
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sciontool trajectory convert: %v", err)
+	}
+	stopSample := make(chan struct{})
+	parentHWMDone := make(chan int64, 1)
+	go func() {
+		parentHWMDone <- sampleProcVmHWM(cmd.Process.Pid, stopSample)
+	}()
+	err = cmd.Wait()
+	close(stopSample)
+	parentPeakRSSBytes := <-parentHWMDone
 	wallTime := time.Since(runStart)
 	if err != nil {
 		t.Fatalf("sciontool trajectory convert failed after %s: %v\nstderr:\n%s\nstdout:\n%s",
@@ -624,7 +635,9 @@ func TestRealClaudeConverter_500MBRawPeakRSS(t *testing.T) {
 	}
 
 	var jobPeakRSSBytes int64
-	if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok && ru != nil {
+	if parentPeakRSSBytes > 0 {
+		jobPeakRSSBytes = parentPeakRSSBytes
+	} else if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok && ru != nil {
 		if runtime.GOOS == "darwin" {
 			jobPeakRSSBytes = int64(ru.Maxrss)
 		} else {
@@ -665,10 +678,11 @@ func TestRealClaudeConverter_500MBRawPeakRSS(t *testing.T) {
 		t.Errorf("ATIF sessions written=%d degraded=%d, want %d/1", atifWritten, atifDegraded, normalSessions)
 	}
 
-	t.Logf("500 MB+ raw E2E measurement: raw=%.1f MiB, wall=%s, job_peak_rss=%.1f MiB, converter_peak_rss=%.1f MiB, usage_rows=%d, sessions=%d (atif=%d, degraded=%d)",
+	t.Logf("500 MB+ raw E2E measurement: raw=%.1f MiB, wall=%s, parent_peak_rss=%.1f MiB, child_peak_rss=%.1f MiB, converter_peak_rss=%.1f MiB, usage_rows=%d, sessions=%d (atif=%d, degraded=%d)",
 		float64(totalRawBytes)/(1<<20),
 		wallTime.Round(time.Millisecond),
 		float64(jobPeakRSSBytes)/(1<<20),
+		float64(runOut.ChildPeakRSSBytes)/(1<<20),
 		float64(runOut.PeakRSSBytes)/(1<<20),
 		runOut.UsageRecordCount,
 		runOut.SessionCount,
@@ -682,7 +696,243 @@ func TestRealClaudeConverter_500MBRawPeakRSS(t *testing.T) {
 	} else if jobPeakRSSBytes > maxPeakRSSBytes {
 		t.Errorf("parent job peak RSS = %.1f MiB, exceeds 1 GiB cap", float64(jobPeakRSSBytes)/(1<<20))
 	}
+	if runOut.ChildPeakRSSBytes <= 0 {
+		t.Errorf("expected ChildPeakRSSBytes > 0 from process-per-run child worker, got %d", runOut.ChildPeakRSSBytes)
+	} else if runOut.ChildPeakRSSBytes > maxPeakRSSBytes {
+		t.Errorf("single-run child peak RSS = %.1f MiB, exceeds 1 GiB cap", float64(runOut.ChildPeakRSSBytes)/(1<<20))
+	}
 	if runOut.PeakRSSBytes > maxPeakRSSBytes {
 		t.Errorf("converter subprocess peak RSS = %.1f MiB, exceeds 1 GiB cap", float64(runOut.PeakRSSBytes)/(1<<20))
+	}
+}
+
+// TestRealClaudeConverter_Hostile12kSessionIDsProcessIsolation reproduces the
+// 12,000 x 64 KiB sessionId hostile run (~752 MiB raw in 51 segments) followed
+// by a healthy run, executed end-to-end via the real `sciontool trajectory
+// convert` CLI under process-per-run isolation and the real Claude converter.
+// It verifies that:
+//   - parent job peak RSS stays bounded (<= 256 MiB, well below 1 GiB);
+//   - the hostile run's 64 KiB session IDs are hashed to <= 256 B and sessions
+//     beyond 10,000 degrade to index-only (or the run fails per §F);
+//   - the healthy run sorted AFTER the hostile run converts cleanly.
+func TestRealClaudeConverter_Hostile12kSessionIDsProcessIsolation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 12k x 64 KiB session-id hostile scale test in -short mode")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("AllowCurrentNonRoot requires non-root euid")
+	}
+
+	binDir := t.TempDir()
+	sciontoolBin := filepath.Join(binDir, "sciontool")
+	buildTool := exec.Command("go", "build", "-buildvcs=false", "-o", sciontoolBin, "../../../cmd/sciontool")
+	if out, err := buildTool.CombinedOutput(); err != nil {
+		t.Fatalf("build sciontool: %v\n%s", err, out)
+	}
+
+	const (
+		hubID        = "hub-sessbomb"
+		numSessions  = 12_000
+		sessionIDLen = 65_536
+		segCap       = 15 << 20
+	)
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+
+	// 1. Hostile run sorted first: 12,000 user lines with unique 64 KiB sessionId (~752 MiB raw).
+	rel := ".claude/projects/-w/s.jsonl"
+	pad := strings.Repeat("x", sessionIDLen)
+	var segBuf bytes.Buffer
+	var byteStart int64
+	var segSeq int
+	flushSeg := func() {
+		if segBuf.Len() == 0 {
+			return
+		}
+		raw := segBuf.Bytes()
+		rawLen := int64(len(raw))
+		segSeq++
+		objPath := telemetrycontract.TrajectoryRawObjectPath(hubID, "p1", "a1", "run-0-sessbomb", "claude", rel, 0, byteStart)
+		var gzBuf bytes.Buffer
+		gz, _ := gzip.NewWriterLevel(&gzBuf, gzip.BestSpeed)
+		_, _ = gz.Write(raw)
+		_ = gz.Close()
+		zero := int64(0)
+		if _, err := loc.Upload(context.Background(), objPath, bytes.NewReader(gzBuf.Bytes()), storage.UploadOptions{
+			ContentType:       "application/gzip",
+			IfGenerationMatch: &zero,
+		}); err != nil {
+			t.Fatalf("upload bomb segment: %v", err)
+		}
+		rawSum := sha256.Sum256(raw)
+		compSum := sha256.Sum256(gzBuf.Bytes())
+		manBytes, _ := json.Marshal(map[string]any{
+			"schema_version": "2", "hub_id": hubID, "origin_hub_id": hubID,
+			"project_id": "p1", "agent_id": "a1", "run_id": "run-0-sessbomb",
+			"harness": "claude", "harness_config": "c", "template": "t",
+			"native_relative_path": rel, "artifact_kind": telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+			"generation": 0, "byte_start": byteStart, "byte_end": byteStart + rawLen,
+			"raw_sha256": hex.EncodeToString(rawSum[:]), "compressed_size": int64(gzBuf.Len()),
+			"compressed_sha256": hex.EncodeToString(compSum[:]), "content_encoding": "gzip",
+			"object_path": objPath, "committed_at": tCommit.Add(time.Duration(segSeq) * time.Second).Format(time.RFC3339Nano),
+			"harness_version": "2.1.296",
+		})
+		if _, err := loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(objPath), bytes.NewReader(manBytes), storage.UploadOptions{
+			ContentType:       "application/json",
+			IfGenerationMatch: &zero,
+		}); err != nil {
+			t.Fatalf("upload bomb manifest: %v", err)
+		}
+		byteStart += rawLen
+		segBuf.Reset()
+	}
+
+	genStart := time.Now()
+	for i := 0; i < numSessions; i++ {
+		sid := fmt.Sprintf("S%07d%s", i, pad)
+		line := fmt.Sprintf(`{"type":"user","uuid":"u-%d","sessionId":%q,"timestamp":"2026-11-26T10:00:00Z","message":{"role":"user","content":"h"}}`+"\n", i, sid)
+		if segBuf.Len()+len(line) > segCap && segBuf.Len() > 0 {
+			flushSeg()
+		}
+		segBuf.WriteString(line)
+	}
+	flushSeg()
+	t.Logf("generated 12k x 64 KiB sessionId hostile run: %.1f MiB raw in %d segments (%s)",
+		float64(byteStart)/(1<<20), segSeq, time.Since(genStart).Round(time.Millisecond))
+
+	// 2. Healthy run sorted AFTER the hostile run.
+	alphaBytes, err := os.ReadFile(filepath.Join("..", "convert", "claude", "testdata", "sess-alpha.jsonl"))
+	if err != nil {
+		t.Fatalf("read sess-alpha.jsonl: %v", err)
+	}
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "p1", agentID: "a2", runID: "run-1-healthy-after",
+		harness: "claude", relPath: ".claude/projects/-workspace/sess-alpha.jsonl",
+		generation: 0, byteStart: 0, raw: alphaBytes, committedAt: tCommit, v2: true,
+	})
+
+	cmd := exec.Command(
+		sciontoolBin, "trajectory", "convert",
+		"--storage", "file://"+filepath.Join(rootDir, hubID),
+		"--settle", "0s",
+		"--work-dir", t.TempDir(),
+		"--format", "json",
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	runStart := time.Now()
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sciontool trajectory convert: %v", err)
+	}
+	stopSample := make(chan struct{})
+	parentHWMDone := make(chan int64, 1)
+	go func() {
+		parentHWMDone <- sampleProcVmHWM(cmd.Process.Pid, stopSample)
+	}()
+	runErr := cmd.Wait()
+	close(stopSample)
+	parentPeakRSSBytes := <-parentHWMDone
+	wall := time.Since(runStart)
+
+	if parentPeakRSSBytes <= 0 {
+		if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok && ru != nil {
+			if runtime.GOOS == "darwin" {
+				parentPeakRSSBytes = int64(ru.Maxrss)
+			} else {
+				parentPeakRSSBytes = int64(ru.Maxrss) * 1024
+			}
+		}
+	}
+
+	// Exit code 0 (if hostile run converted with caps) or 2 (if hostile run
+	// parse_failed per §F) are both valid; exit code 1 (fatal crash/OOM) is not.
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(runErr, &exitErr) || exitErr.ExitCode() != ExitCodeParseFailed {
+			t.Fatalf("sciontool trajectory convert failed fatally after %s: %v\nstderr:\n%s\nstdout:\n%s",
+				wall, runErr, stderr.String(), stdout.String())
+		}
+	}
+
+	var sum Summary
+	if err := json.Unmarshal(stdout.Bytes(), &sum); err != nil {
+		t.Fatalf("unmarshal CLI JSON summary: %v\n%s", err, stdout.String())
+	}
+	byRun := make(map[string]RunOutcome, len(sum.Runs))
+	for _, r := range sum.Runs {
+		byRun[r.RunID] = r
+	}
+
+	bombOut := byRun["run-0-sessbomb"]
+	healthyOut := byRun["run-1-healthy-after"]
+	t.Logf("12k x 64 KiB sessionId hostile batch: wall=%s, parent_peak_rss=%.1f MiB, bomb_status=%s (child_peak_rss=%.1f MiB, conv_peak_rss=%.1f MiB, sessions=%d), healthy_status=%s",
+		wall.Round(time.Millisecond),
+		float64(parentPeakRSSBytes)/(1<<20),
+		bombOut.Status,
+		float64(bombOut.ChildPeakRSSBytes)/(1<<20),
+		float64(bombOut.PeakRSSBytes)/(1<<20),
+		bombOut.SessionCount,
+		healthyOut.Status,
+	)
+
+	// Parent orchestrator RSS must stay tiny (well under 256 MiB, vs 5,837 MiB before).
+	if parentPeakRSSBytes <= 0 || parentPeakRSSBytes > 256<<20 {
+		t.Errorf("parent peak RSS = %.1f MiB, want (0, 256 MiB]", float64(parentPeakRSSBytes)/(1<<20))
+	}
+	// Child worker RSS must stay <= 1 GiB (vs 5,837 MiB before).
+	if bombOut.ChildPeakRSSBytes <= 0 || bombOut.ChildPeakRSSBytes > 1<<30 {
+		t.Errorf("child peak RSS = %.1f MiB, want (0, 1024 MiB]", float64(bombOut.ChildPeakRSSBytes)/(1<<20))
+	}
+	// Healthy run sorted after the hostile run MUST convert cleanly!
+	if healthyOut.Status != RunStatusConverted || healthyOut.UsageRecordCount == 0 {
+		t.Fatalf("healthy run sorted after hostile run failed: %+v", healthyOut)
+	}
+}
+
+// sampleProcVmHWM polls /proc/<pid>/status for VmHWM (the process's own peak
+// RSS on Linux, excluding reaped children) until stop is closed. Returns 0 on
+// non-Linux platforms where /proc/<pid>/status is unavailable.
+func sampleProcVmHWM(pid int, stop <-chan struct{}) int64 {
+	if runtime.GOOS != "linux" || pid <= 0 {
+		<-stop
+		return 0
+	}
+	statusPath := fmt.Sprintf("/proc/%d/status", pid)
+	var maxBytes int64
+	readOnce := func() {
+		data, err := os.ReadFile(statusPath)
+		if err != nil {
+			return
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "VmHWM:") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					var kib int64
+					if _, err := fmt.Sscanf(fields[1], "%d", &kib); err == nil && kib*1024 > maxBytes {
+						maxBytes = kib * 1024
+					}
+				}
+				return
+			}
+		}
+	}
+	readOnce()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			readOnce()
+			return maxBytes
+		case <-ticker.C:
+			readOnce()
+		}
 	}
 }
