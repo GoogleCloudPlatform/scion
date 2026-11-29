@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -444,7 +445,7 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 			uncovScope := store.MessagePolicyScope{Surfaces: []string{uncovered}}
 
 			rr := f.ownerReq(t, http.MethodPost, base, CreateMessagePolicyRequest{
-				Name:     "w-uncov-" + uncovered,
+				Name:     "w-uncov-" + strings.ReplaceAll(uncovered, "_", "-"),
 				Mode:     store.MessagePolicyModeEnforce,
 				Scope:    uncovScope,
 				Steps:    celSteps,
