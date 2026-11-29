@@ -1,0 +1,46 @@
+{
+  "name": "github-pr-updated",
+  "source": {
+    "kind": "github",
+    "id": ""
+  },
+  "match": {
+    "types": [
+      "github.pull_request.synchronize"
+    ],
+    "rules": [
+      {
+        "dialect": "cel",
+        "expr": "event.attributes.base_ref == event.attributes.default_branch \u0026\u0026 event.attributes.draft == 'false' \u0026\u0026 event.attributes.is_fork == 'false' \u0026\u0026 event.attributes.author_association in ['OWNER', 'MEMBER', 'COLLABORATOR'] \u0026\u0026 event.attributes.sender_type != 'Bot'"
+      }
+    ],
+    "form": {
+      "preset": "github.pr_updated",
+      "version": 1,
+      "fields": {
+        "allow_bots": false,
+        "allowed_associations": [
+          "OWNER",
+          "MEMBER",
+          "COLLABORATOR"
+        ],
+        "base_branches": [
+          "default"
+        ],
+        "coalesce_window": "30s",
+        "include_drafts": false,
+        "include_forks": false
+      }
+    }
+  },
+  "action": {
+    "type": "message",
+    "agentName": "reviewer",
+    "message": "New commits pushed",
+    "wake": true
+  },
+  "subject": {
+    "mode": "reuse",
+    "coalesce_window": "30s"
+  }
+}

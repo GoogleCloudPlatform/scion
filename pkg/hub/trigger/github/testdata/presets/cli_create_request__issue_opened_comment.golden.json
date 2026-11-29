@@ -1,0 +1,39 @@
+{
+  "name": "github-issue-opened",
+  "source": {
+    "kind": "github",
+    "id": ""
+  },
+  "match": {
+    "types": [
+      "github.issues.opened"
+    ],
+    "rules": [
+      {
+        "dialect": "cel",
+        "expr": "event.attributes.author_association in ['OWNER', 'MEMBER', 'COLLABORATOR'] \u0026\u0026 event.attributes.sender_type != 'Bot'"
+      }
+    ],
+    "form": {
+      "preset": "github.issue_opened",
+      "version": 1,
+      "fields": {
+        "allow_bots": false,
+        "allowed_associations": [
+          "OWNER",
+          "MEMBER",
+          "COLLABORATOR"
+        ],
+        "labels_any": []
+      }
+    }
+  },
+  "action": {
+    "type": "github.comment",
+    "body": "Thanks for opening this issue!",
+    "target": "event"
+  },
+  "subject": {
+    "mode": "new"
+  }
+}

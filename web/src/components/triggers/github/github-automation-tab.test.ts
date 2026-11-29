@@ -57,15 +57,32 @@ const CLI_CREATE_MESSAGE_GOLDEN = JSON.parse(
 
 /**
  * Normalizes a CLI `CreateTriggerRequest` golden (`action: {...}`) to the P9
- * `actions: [{...}]` shape, mirroring `pkg/hub/handlers_triggers.go:resolveRequestTriggerActions`.
+ * `actions: [{...}]` shape and mirrors Hub normalization on `source.kind = "github"`
+ * (`dispatch_agent` with omitted `githubToken` resolves to `"installation"`,
+ * per `pkg/hub/handlers_triggers.go`).
  */
 function normalizeCliCreateGoldenToActionsArray(
   cliGolden: Record<string, unknown>
 ): Record<string, unknown> {
   const { action, ...rest } = cliGolden;
+  const normalizedAction =
+    action && typeof action === 'object' ? { ...(action as Record<string, unknown>) } : action;
+  const sourceKind =
+    rest['source'] && typeof rest['source'] === 'object'
+      ? (rest['source'] as Record<string, unknown>)['kind']
+      : '';
+  if (
+    sourceKind === 'github' &&
+    normalizedAction &&
+    typeof normalizedAction === 'object' &&
+    (normalizedAction as Record<string, unknown>)['type'] === 'dispatch_agent' &&
+    !(normalizedAction as Record<string, unknown>)['githubToken']
+  ) {
+    (normalizedAction as Record<string, unknown>)['githubToken'] = 'installation';
+  }
   return {
     ...rest,
-    actions: [action],
+    actions: [normalizedAction],
   };
 }
 
@@ -1436,5 +1453,192 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     await advEl.updateComplete;
     expect(advEl.rules?.map((r) => r.id)).toEqual(['tr-cel-1']);
     expect(advEl.shadowRoot!.querySelectorAll('[data-testid="advanced-rule-row"]').length).toBe(1);
+  });
+
+  it('consumes ?add=<preset> on load (command or event), clears add via replaceUrl, and ignores unknown values', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+
+    const origHref = window.location.pathname + window.location.search + window.location.hash;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        if (path.includes('/trigger-presets/compile')) {
+          return Promise.resolve(jsonResponse(COMMAND_DEFAULT_COMPILED));
+        }
+        if (path.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (path.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse([]));
+      })
+    );
+
+    try {
+      // 1. ?add=github.command opens the command add dialog and strips `add` while keeping other params
+      window.history.replaceState(
+        {},
+        '',
+        '/projects/proj-gh-1/github?tab=automation&add=github.command'
+      );
+      const elCmd = document.createElement(
+        'scion-github-automation-tab'
+      ) as ScionGithubAutomationTab;
+      elCmd.projectId = 'proj-gh-1';
+      elCmd.info = makeGitHubInfo();
+      elCmd.compileDebounceMs = 0;
+      document.body.appendChild(elCmd);
+
+      await vi.waitFor(() => {
+        const dlg = elCmd.shadowRoot?.querySelector('[data-testid="command-dialog"]');
+        expect(dlg?.hasAttribute('open')).toBe(true);
+      });
+      expect(window.location.pathname + window.location.search).toBe(
+        '/projects/proj-gh-1/github?tab=automation'
+      );
+      elCmd.remove();
+
+      // 2. ?add=github.pr_opened opens the event automation add dialog for that preset and clears `add`
+      window.history.replaceState({}, '', '/projects/proj-gh-1/github?add=github.pr_opened');
+      const elEvt = document.createElement(
+        'scion-github-automation-tab'
+      ) as ScionGithubAutomationTab;
+      elEvt.projectId = 'proj-gh-1';
+      elEvt.info = makeGitHubInfo();
+      elEvt.compileDebounceMs = 0;
+      document.body.appendChild(elEvt);
+
+      await vi.waitFor(() => {
+        const eventsEl = elEvt.shadowRoot?.querySelector(
+          '[data-testid="github-event-automations"]'
+        );
+        const dlg = eventsEl?.shadowRoot?.querySelector('[data-testid="event-automation-dialog"]');
+        expect(dlg?.hasAttribute('open')).toBe(true);
+      });
+      const eventsEl = elEvt.shadowRoot!.querySelector('[data-testid="github-event-automations"]')!;
+      const presetSelect = eventsEl.shadowRoot!.querySelector(
+        '[data-testid="event-preset-select"]'
+      )!;
+      expect((presetSelect as unknown as { value: string }).value).toBe('github.pr_opened');
+      expect(window.location.pathname + window.location.search).toBe('/projects/proj-gh-1/github');
+      elEvt.remove();
+
+      // 3. Unknown ?add=unknown.preset is ignored (no dialog opens, URL unchanged)
+      window.history.replaceState({}, '', '/projects/proj-gh-1/github?add=unknown.preset');
+      const elUnknown = document.createElement(
+        'scion-github-automation-tab'
+      ) as ScionGithubAutomationTab;
+      elUnknown.projectId = 'proj-gh-1';
+      elUnknown.info = makeGitHubInfo();
+      elUnknown.compileDebounceMs = 0;
+      document.body.appendChild(elUnknown);
+
+      // Wait for initial loadData() -> consumeAddPresetQueryParam() to settle, and
+      // invoke loadData() directly so any error or unexpected open from consume is awaited.
+      await vi.waitFor(() => {
+        expect(
+          elUnknown.shadowRoot?.querySelector('[data-testid="commands-empty-state"]')
+        ).not.toBeNull();
+      });
+      await elUnknown.loadData();
+      await elUnknown.updateComplete;
+      expect(
+        elUnknown.shadowRoot?.querySelector('[data-testid="command-dialog"]')?.hasAttribute('open')
+      ).toBe(false);
+      const unknownEventsEl = elUnknown.shadowRoot?.querySelector(
+        '[data-testid="github-event-automations"]'
+      );
+      expect(
+        unknownEventsEl?.shadowRoot
+          ?.querySelector('[data-testid="event-automation-dialog"]')
+          ?.hasAttribute('open')
+      ).toBe(false);
+      expect(window.location.search).toBe('?add=unknown.preset');
+      elUnknown.remove();
+    } finally {
+      window.history.replaceState({}, '', origHref);
+    }
+  });
+
+  it('disables Save and blocks submit on command dialog when ack is enabled with a blank body', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+
+    const postCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = init?.method || 'GET';
+        if (path.includes('/trigger-presets/compile')) {
+          return Promise.resolve(jsonResponse(COMMAND_DEFAULT_COMPILED));
+        }
+        if (path.includes('/triggers') && method === 'POST') {
+          postCalls.push(path);
+          return Promise.resolve(jsonResponse(makeCommandTrigger(), 201));
+        }
+        if (path.includes('/triggers') && method === 'GET') {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (path.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse([]));
+      })
+    );
+
+    const el = document.createElement('scion-github-automation-tab') as ScionGithubAutomationTab;
+    el.projectId = 'proj-gh-1';
+    el.info = makeGitHubInfo();
+    el.compileDebounceMs = 0;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="add-command-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot!.querySelector('[data-testid="add-command-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    setSlInputValue(el.shadowRoot!.querySelector('[data-testid="command-input"]')!, 'review');
+    await vi.waitFor(() => {
+      const btn = el.shadowRoot?.querySelector('[data-testid="save-command-btn"]');
+      expect(btn?.hasAttribute('disabled')).toBe(false);
+    });
+
+    const extras = el.shadowRoot!.querySelector('[data-testid="command-github-action-options"]')!;
+    await (extras as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    // Toggle ack on, then clear body to whitespace
+    setSlCheckboxChecked(
+      extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-toggle"]')!,
+      true
+    );
+    await el.updateComplete;
+    await (extras as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    setSlInputValue(extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-body"]')!, '   ');
+    await el.updateComplete;
+    await (extras as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    expect(extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-error"]')).not.toBeNull();
+    const saveBtn = el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement;
+    expect(saveBtn.hasAttribute('disabled')).toBe(true);
+
+    // Clicking disabled button and calling submitForm() directly must both refuse to POST
+    saveBtn.click();
+    await (el as unknown as { submitForm(): Promise<void> }).submitForm();
+    await el.updateComplete;
+    expect(postCalls).toHaveLength(0);
+    expect(el.shadowRoot!.querySelector('[data-testid="save-error"]')).not.toBeNull();
+
+    // Unchecking ack re-enables Save
+    setSlCheckboxChecked(
+      extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-toggle"]')!,
+      false
+    );
+    await el.updateComplete;
+    expect(saveBtn.hasAttribute('disabled')).toBe(false);
   });
 });

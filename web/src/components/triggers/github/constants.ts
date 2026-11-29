@@ -23,3 +23,23 @@
 
 export const GITHUB_SOURCE_KIND = 'github';
 export const GITHUB_COMMAND_PRESET_ID = 'github.command';
+export const GITHUB_PR_OPENED_PRESET_ID = 'github.pr_opened';
+export const GITHUB_PR_UPDATED_PRESET_ID = 'github.pr_updated';
+export const GITHUB_ISSUE_OPENED_PRESET_ID = 'github.issue_opened';
+export const GITHUB_LABEL_ADDED_PRESET_ID = 'github.label_added';
+export const GITHUB_REVIEW_SUBMITTED_PRESET_ID = 'github.review_submitted';
+
+export const GITHUB_EVENT_PRESET_IDS = [
+  GITHUB_PR_OPENED_PRESET_ID,
+  GITHUB_PR_UPDATED_PRESET_ID,
+  GITHUB_ISSUE_OPENED_PRESET_ID,
+  GITHUB_LABEL_ADDED_PRESET_ID,
+  GITHUB_REVIEW_SUBMITTED_PRESET_ID,
+] as const;
+
+export type GitHubEventPresetId = (typeof GITHUB_EVENT_PRESET_IDS)[number];
+
+export const GITHUB_COMMENT_ACTION_TYPE = 'github.comment';
+export const GITHUB_COMMENT_DEFAULT_TARGET = 'event';
+
+export type GitHubTokenPolicy = 'installation' | 'user_preferred' | '';
