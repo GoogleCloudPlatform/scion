@@ -4120,11 +4120,11 @@ func TestTriggerDialects_AuthzAndExperimentGate(t *testing.T) {
 		Updated:   time.Now().UTC(),
 	}
 	require.NoError(t, f.store.CreateAgent(ctx, otherAgent))
-	otherAgentAuth := &AuthenticatedAgent{
-		agentID:   otherAgent.ID,
-		projectID: f.otherProjID,
-		scopes:    []AgentTokenScope{ScopeProjectRead},
-	}
+	otherAgentAuth := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: otherAgent.ID},
+		ProjectID: f.otherProjID,
+		Scopes:    []AgentTokenScope{ScopeProjectRead},
+	}}
 	assert.Equal(t, http.StatusForbidden, f.doTrigger(t, otherAgentAuth, "dialects", http.MethodGet, nil).Code)
 
 	// hub.triggers experiment OFF -> 404.
