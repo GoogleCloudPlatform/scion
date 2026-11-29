@@ -162,6 +162,42 @@ describe('ScionGithubCommentEditor (M5.3a)', () => {
     setSlInputValue(el.shadowRoot!.querySelector('[data-testid="github-comment-body"]')!, 'Edited');
     expect(emitted).toHaveLength(0);
   });
+
+  it('exports a registerActionEditor-compatible descriptor (M5.4 hook shape)', async () => {
+    const { render } = await import('lit');
+    const { createGitHubCommentActionEditorRegistration } =
+      await import('./github-comment-editor.js');
+    const reg = createGitHubCommentActionEditorRegistration();
+    expect(reg.label).toBe('Comment');
+    expect(reg.createDefault()).toEqual({
+      type: 'github.comment',
+      body: '',
+      target: 'event',
+      replyInThread: false,
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const changes: TriggerActionSpec[] = [];
+    render(
+      reg.render({
+        action: { type: 'github.comment', body: 'Hi', target: 'event' },
+        onChange: (next) => changes.push(next),
+        readonly: false,
+      }),
+      host
+    );
+
+    const editor = host.querySelector('scion-github-comment-editor') as ScionGithubCommentEditor;
+    expect(editor).not.toBeNull();
+    await editor.updateComplete;
+    setSlInputValue(
+      editor.shadowRoot!.querySelector('[data-testid="github-comment-body"]')!,
+      'Updated via hook'
+    );
+    expect(changes).toHaveLength(1);
+    expect(changes[0].body).toBe('Updated via hook');
+  });
 });
 
 describe('ScionGithubActionOptions — ackComment and githubToken (M5.3a)', () => {

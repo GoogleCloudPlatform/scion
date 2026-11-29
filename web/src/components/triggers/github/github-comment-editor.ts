@@ -22,11 +22,49 @@
  * hook lands on main.
  */
 
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { TriggerActionSpec } from '../types.js';
+import { githubTriggersEnabled } from '../../../utils/feature-flags.js';
 import '../action-editor.js';
 import { GITHUB_COMMENT_DEFAULT_TARGET, createDefaultGitHubCommentAction } from './types.js';
+
+export interface GitHubActionEditorRenderContext {
+  action: TriggerActionSpec;
+  onChange: (next: TriggerActionSpec) => void;
+  readonly: boolean;
+}
+
+export interface GitHubActionEditorRegistrationShape {
+  label: string;
+  createDefault: () => TriggerActionSpec;
+  isEnabled: () => boolean;
+  load: () => Promise<unknown>;
+  render: (ctx: GitHubActionEditorRenderContext) => TemplateResult;
+}
+
+/**
+ * Returns the `registerActionEditor('github.comment', ...)` descriptor matching
+ * M5.4's generic hook signature so it can be registered without modifying the
+ * editor component once M5.4 merges.
+ */
+export function createGitHubCommentActionEditorRegistration(): GitHubActionEditorRegistrationShape {
+  return {
+    label: 'Comment',
+    createDefault: createDefaultGitHubCommentAction,
+    isEnabled: () => githubTriggersEnabled(),
+    load: () => import('./github-comment-editor.js'),
+    render: ({ action, onChange, readonly }) => html`
+      <scion-github-comment-editor
+        .action=${action}
+        .readonly=${readonly}
+        @action-changed=${(e: CustomEvent<{ action: TriggerActionSpec }>) => {
+          onChange(e.detail.action);
+        }}
+      ></scion-github-comment-editor>
+    `,
+  };
+}
 
 @customElement('scion-github-comment-editor')
 export class ScionGithubCommentEditor extends LitElement {
