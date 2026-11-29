@@ -156,7 +156,10 @@ type FireOutcome struct {
 	Error         string // generic text for the history row; "" when fired
 	ResultRef     string // message id, created agent id, or exec run id
 	TargetAgentID string // optional created/targeted agent UUID (trigger_fires.target_agent_id)
-	// AfterRecord runs after the caller has persisted the fire outcome.
+	// AfterRecord runs after the caller has persisted the fire outcome (and its
+	// own audit and notification bookkeeping). It executes on the drainer's
+	// queue-item context, so any hook that performs network or blocking work
+	// must bound itself with its own timeout.
 	AfterRecord func(ctx context.Context)
 	// Detached indicates that the action owns the fire's terminal outcome write
 	// (for example, an admitted scheduled exec run recorded by its tracker or

@@ -611,9 +611,28 @@ func TestProviderFireAction_IsolatedAuthzGuards(t *testing.T) {
 
 	t.Run("frozen_ceiling_alone", func(t *testing.T) {
 		before := len(gh.snapshotComments())
+		// Create a live UAT whose own scopes and ceiling allow github_trigger.comment
+		// so resolveRecordedAuthority and live authzService.Decide both ALLOW,
+		// while the fire's frozen Authority.Ceiling omits github_trigger.comment.
+		uatExp := time.Now().UTC().Add(time.Hour)
+		uat := &store.UserAccessToken{
+			ID:                   uuid.NewString(),
+			UserID:               f.member.ID,
+			ProjectID:            proj.ID,
+			Name:                 "iso-ceiling-uat",
+			Prefix:               "scion_pat_iso",
+			KeyHash:              "hash-" + uuid.NewString(),
+			Scopes:               []string{"github_trigger:comment", "project:read"},
+			BoundaryKind:         "project",
+			CeilingVersion:       permissions.CeilingVersionV1,
+			CeilingPermissionIDs: []string{githubTriggerCommentPermission, "project.read"},
+			ExpiresAt:            &uatExp,
+		}
+		require.NoError(t, f.store.CreateUserAccessToken(ctx, uat))
+
 		req := baseReq("fire-iso-ceiling", normalAttrs)
-		// Member holds live github_trigger.comment via session credential, but
-		// the frozen ceiling is bounded to project.read only.
+		req.Authority.Attribution.InitiatorCredentialKind = store.InitiatorCredentialKindUAT
+		req.Authority.Attribution.InitiatorCredentialID = uat.ID
 		req.Authority.Ceiling = store.EffectCeiling{
 			Kind:              store.EffectCeilingBounded,
 			Version:           permissions.CeilingVersionV1,
@@ -670,22 +689,36 @@ func TestProviderFireAction_IsolatedAuthzGuards(t *testing.T) {
 	})
 
 	t.Run("fire_standing_alone", func(t *testing.T) {
-		before := len(gh.snapshotComments())
-		// Suspend the member user while leaving their role bindings and
-		// unrestricted ceiling intact so only fireStanding refuses.
-		u, uErr := f.store.GetUser(ctx, f.member.ID)
-		require.NoError(t, uErr)
-		u.Status = store.UserStatusSuspended
-		require.NoError(t, f.store.UpdateUser(ctx, u))
-		t.Cleanup(func() {
-			u.Status = store.UserStatusActive
-			_ = f.store.UpdateUser(ctx, u)
-		})
+		// Isolate providerFireAction.Authorize's s.fireStanding(ctx, auth, nil)
+		// check directly: user principal has unrestricted ceiling and live
+		// github_trigger.comment permission, but the recorded historyCreator
+		// agent is suspended (fails agentStanding).
+		heldAgent := &store.Agent{
+			ID:        uuid.NewString(),
+			Slug:      "suspended-author-agent",
+			Name:      "suspended-author-agent",
+			ProjectID: proj.ID,
+			OwnerID:   f.owner.ID,
+			Phase:     "stopped",
+			Suspended: true,
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, heldAgent))
 
 		req := baseReq("fire-iso-standing", normalAttrs)
-		out := f.srv.fireAction(ctx, req)
-		assert.Equal(t, hubfire.FireStatusRefused, out.Status)
-		assert.Equal(t, "github.comment refused", out.Error)
-		assert.Len(t, gh.snapshotComments(), before)
+		auth := FireAuthority{
+			ProjectID:      proj.ID,
+			PrincipalKind:  store.DelegationPrincipalUser,
+			PrincipalID:    f.member.ID,
+			Ceiling:        store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+			Recorded:       req.Authority,
+			historyCreator: heldAgent.ID,
+		}
+		userIdent := NewAuthenticatedUser(f.member.ID, f.member.Email, f.member.DisplayName, f.member.Role, "api")
+		action := f.srv.newGitHubCommentFireAction()
+		authorized, refusal, err := action.Authorize(ctx, req, auth, userIdent)
+		require.NoError(t, err)
+		assert.Nil(t, authorized)
+		require.NotNil(t, refusal, "fireStanding must refuse when authoring agent is suspended")
+		assert.Equal(t, "github.comment refused", refusal.Reason)
 	})
 }
