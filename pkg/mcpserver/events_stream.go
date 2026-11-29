@@ -82,13 +82,22 @@ func (s *Server) dispatchMCP(next http.Handler) http.Handler {
 		}
 
 		trimmedBody := bytes.TrimSpace(body)
-		if len(trimmedBody) > 0 && trimmedBody[0] == '[' {
-			var rawBatch []json.RawMessage
-			if json.Unmarshal(trimmedBody, &rawBatch) == nil {
+		if len(trimmedBody) > 0 {
+			if trimmedBody[0] == '[' {
+				var rawBatch []json.RawMessage
+				if err := json.Unmarshal(trimmedBody, &rawBatch); err != nil {
+					auth, _ := requestAuthFromContext(r.Context())
+					s.auditEventCall(nil, auth, "", "", "parse_error", http.StatusBadRequest, 0)
+					writeJSONRPCErrorResponse(w, http.StatusBadRequest, nil, newJSONRPCError(jsonrpc.CodeParseError, "invalid JSON-RPC batch body", nil))
+					return
+				}
 				for _, rawItem := range rawBatch {
 					item, hasCaseDup, decErr := decodeRawJSONRPC(rawItem)
 					if decErr != nil {
-						continue
+						auth, _ := requestAuthFromContext(r.Context())
+						s.auditEventCall(nil, auth, "", "", "parse_error", http.StatusBadRequest, 0)
+						writeJSONRPCErrorResponse(w, http.StatusBadRequest, nil, newJSONRPCError(jsonrpc.CodeParseError, "invalid JSON-RPC batch element", nil))
+						return
 					}
 					if hasCaseDup {
 						auth, _ := requestAuthFromContext(r.Context())
@@ -103,23 +112,28 @@ func (s *Server) dispatchMCP(next http.Handler) http.Handler {
 						return
 					}
 				}
-			}
-		}
-
-		if rpcReq, hasCaseDup, decErr := decodeRawJSONRPC(trimmedBody); decErr == nil {
-			if hasCaseDup {
-				auth, _ := requestAuthFromContext(r.Context())
-				s.auditEventCall(nil, auth, rpcReq.Method, "", "invalid_request", http.StatusBadRequest, 0)
-				writeJSONRPCErrorResponse(w, http.StatusBadRequest, rpcReq.ID, newJSONRPCError(jsonrpc.CodeInvalidRequest, "ambiguous case-variant JSON-RPC keys are not allowed", nil))
-				return
-			}
-			if strings.HasPrefix(rpcReq.Method, "events/") {
-				if !s.validateEventsRoutingHeaders(w, r, rpcReq) {
+			} else {
+				rpcReq, hasCaseDup, decErr := decodeRawJSONRPC(trimmedBody)
+				if decErr != nil {
+					auth, _ := requestAuthFromContext(r.Context())
+					s.auditEventCall(nil, auth, "", "", "parse_error", http.StatusBadRequest, 0)
+					writeJSONRPCErrorResponse(w, http.StatusBadRequest, nil, newJSONRPCError(jsonrpc.CodeParseError, "invalid JSON-RPC request body", nil))
 					return
 				}
-				if rpcReq.Method == "events/stream" {
-					s.handleEventsStream(w, r, rpcReq)
+				if hasCaseDup {
+					auth, _ := requestAuthFromContext(r.Context())
+					s.auditEventCall(nil, auth, rpcReq.Method, "", "invalid_request", http.StatusBadRequest, 0)
+					writeJSONRPCErrorResponse(w, http.StatusBadRequest, rpcReq.ID, newJSONRPCError(jsonrpc.CodeInvalidRequest, "ambiguous case-variant JSON-RPC keys are not allowed", nil))
 					return
+				}
+				if strings.HasPrefix(rpcReq.Method, "events/") {
+					if !s.validateEventsRoutingHeaders(w, r, rpcReq) {
+						return
+					}
+					if rpcReq.Method == "events/stream" {
+						s.handleEventsStream(w, r, rpcReq)
+						return
+					}
 				}
 			}
 		}

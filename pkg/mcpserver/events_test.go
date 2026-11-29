@@ -2193,6 +2193,89 @@ func TestEvents_RedactsNonJSONUpstreamProxyErrors(t *testing.T) {
 	})
 }
 
+func TestEvents_RejectsTrailingBytesAfterJSONRPCBody(t *testing.T) {
+	var watchCalls atomic.Int32
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/auth/me" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-trail", "email": "trail@example.com"})
+			return
+		}
+		watchCalls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"events": []any{}, "nextCursor": "cur-trail", "timedOut": false})
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	validPoll := `{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"}}}`
+
+	rejected := []struct {
+		name string
+		body string
+	}{
+		{name: "single_trailing_ident", body: validPoll + " x"},
+		{name: "single_trailing_object", body: validPoll + `{"a":1}`},
+		{name: "single_trailing_bracket", body: validPoll + "]"},
+		{name: "batch_trailing_bytes", body: "[" + validPoll + "] x"},
+	}
+
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer scion_pat_trail")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Mcp-Name", "some.other.event")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (body=%s)", resp.StatusCode, b)
+			}
+			if !strings.Contains(string(b), "-32700") {
+				t.Fatalf("body = %s, want JSON-RPC -32700", b)
+			}
+		})
+	}
+	if got := watchCalls.Load(); got != 0 {
+		t.Fatalf("Hub /watch called %d times for trailing-bytes requests, want 0", got)
+	}
+
+	// Legitimate body with trailing whitespace and newlines must still succeed.
+	t.Run("valid_body_with_trailing_whitespace_succeeds", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(validPoll+"  \n\t\r\n"))
+		req.Header.Set("Authorization", "Bearer scion_pat_trail")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Name", EventNameConversationMessageCreated)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || strings.Contains(string(b), `"error"`) {
+			t.Fatalf("valid body with trailing whitespace failed: status=%d body=%s", resp.StatusCode, b)
+		}
+		if got := watchCalls.Load(); got != 1 {
+			t.Fatalf("Hub /watch calls = %d, want 1", got)
+		}
+	})
+}
+
 func TestEvents_RejectsJSONRPCBatchContainingEventsMethod(t *testing.T) {
 	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
