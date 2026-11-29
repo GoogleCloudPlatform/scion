@@ -667,32 +667,27 @@ describe('Project GitHub App card (M1.1)', () => {
     modeGroup.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
     await el.updateComplete;
 
-    // Now selects render and issues (seeded as write > app_granted read) shows beyond-grant warning.
-    const issuesSelect = root.querySelector(
-      '[data-testid="github-perm-select-issues"]'
-    ) as HTMLElement & {
-      value: string;
-    };
-    const prSelect = root.querySelector(
-      '[data-testid="github-perm-select-pull_requests"]'
-    ) as HTMLElement & {
-      value: string;
-    };
-    const checksSelect = root.querySelector(
-      '[data-testid="github-perm-select-checks"]'
-    ) as HTMLElement & {
-      value: string;
-    };
+    // Now selects render, seeded from effective (capped) defaults so issues is 'read' (no beyond-grant warning yet).
+    const issuesSelect = root.querySelector('[data-testid="github-perm-select-issues"]') as
+      | (HTMLElement & { value: string })
+      | null;
+    const prSelect = root.querySelector('[data-testid="github-perm-select-pull_requests"]') as
+      | (HTMLElement & { value: string })
+      | null;
+    const checksSelect = root.querySelector('[data-testid="github-perm-select-checks"]') as
+      | (HTMLElement & { value: string })
+      | null;
     expect(issuesSelect).not.toBeNull();
-    expect(root.querySelector('[data-testid="github-perm-beyond-grant-issues"]')).not.toBeNull();
+    expect(issuesSelect!.getAttribute('value')).toBe('read');
+    expect(root.querySelector('[data-testid="github-perm-beyond-grant-issues"]')).toBeNull();
 
     // Edit: set pull_requests=none, issues=read, checks=write (exceeds App grant of none).
-    prSelect.value = '';
-    prSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
-    issuesSelect.value = 'read';
-    issuesSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
-    checksSelect.value = 'write';
-    checksSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    prSelect!.value = '';
+    prSelect!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    issuesSelect!.value = 'read';
+    issuesSelect!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    checksSelect!.value = 'write';
+    checksSelect!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
     await el.updateComplete;
 
     expect(root.querySelector('[data-testid="github-perm-beyond-grant-issues"]')).toBeNull();
@@ -757,5 +752,89 @@ describe('Project GitHub App card (M1.1)', () => {
     );
     const hint = elWith.shadowRoot!.querySelector('[data-testid="github-triggers-missing-perms"]');
     expect(hint?.textContent?.trim()).toBe('Triggers also need Issues: write');
+  });
+
+  it('seeds Custom draft from effective (capped) permissions on a git-only App', async () => {
+    const putPayloads: Array<Record<string, string>> = [];
+    const gitOnlyInfo = makeProjectGitHub({
+      permissions: {
+        mode: 'default',
+        app_grant_known: true,
+        requested: {
+          contents: 'write',
+          pull_requests: 'write',
+          issues: 'write',
+          metadata: 'read',
+        },
+        app_granted: {
+          contents: 'write',
+          metadata: 'read',
+        },
+        effective: {
+          contents: 'write',
+          metadata: 'read',
+        },
+        capped: ['pull_requests', 'issues'],
+        cap_reasons: {
+          pull_requests: 'app_grant',
+          issues: 'app_grant',
+        },
+      },
+    });
+
+    const el = await mountCard((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (
+        init?.method === 'PUT' &&
+        path.endsWith('/api/v1/projects/proj-gh-1/github-permissions')
+      ) {
+        const body = JSON.parse(init.body as string) as Record<string, string>;
+        putPayloads.push(body);
+        return Promise.resolve(
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (path.endsWith('/api/v1/projects/proj-gh-1/github')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(gitOnlyInfo), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+    el.section = 'permissions';
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+
+    // Switch to Custom and immediately Save without edits.
+    const modeGroup = root.querySelector(
+      '[data-testid="github-perm-mode-toggle"]'
+    ) as HTMLElement & {
+      value: string;
+    };
+    modeGroup.value = 'custom';
+    modeGroup.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    // No beyond-grant warnings should appear on the seeded draft, and stale cap reasons on capped rows are suppressed.
+    expect(root.querySelector('[data-testid="github-perm-beyond-grant-issues"]')).toBeNull();
+    expect(root.querySelector('[data-testid="github-perm-beyond-grant-pull_requests"]')).toBeNull();
+
+    const saveBtn = root.querySelector('[data-testid="github-perm-save-button"]') as HTMLElement;
+    saveBtn.click();
+    await vi.waitFor(() => {
+      expect(putPayloads).toHaveLength(1);
+    });
+
+    // PUT body must contain only the App-granted effective permissions (not issues or pull_requests).
+    expect(putPayloads[0]).toEqual({
+      contents: 'write',
+      metadata: 'read',
+    });
   });
 });

@@ -447,15 +447,41 @@ export class ScionProjectGithubCard extends LitElement {
     }
   }
 
+  private seedDraftFromInfo(info: ProjectGitHubInfo): Record<string, string> {
+    const perms = info.permissions;
+    const next: Record<string, string> = {};
+    if (!perms) return next;
+
+    const useCappedDefaults = perms.mode !== 'custom';
+    const hasEffective =
+      useCappedDefaults &&
+      GITHUB_PERMISSION_ROWS.some((row) => Boolean(perms.effective?.[row.key]));
+    const appGrantKnown = perms.app_grant_known !== false && perms.app_granted != null;
+
+    for (const row of GITHUB_PERMISSION_ROWS) {
+      if (useCappedDefaults) {
+        if (hasEffective) {
+          next[row.key] = perms.effective?.[row.key] || '';
+        } else if (appGrantKnown) {
+          const req = perms.requested?.[row.key] || '';
+          const grant = perms.app_granted?.[row.key] || '';
+          next[row.key] =
+            githubPermissionLevelRank(req) <= githubPermissionLevelRank(grant) ? req : grant;
+        } else {
+          next[row.key] = perms.requested?.[row.key] || '';
+        }
+      } else {
+        next[row.key] = perms.requested?.[row.key] || '';
+      }
+    }
+    return next;
+  }
+
   private syncPermissionsEditorFromInfo(info: ProjectGitHubInfo): void {
     const perms = info.permissions;
     if (!perms) return;
     this.permEditMode = perms.mode === 'custom' ? 'custom' : 'default';
-    const next: Record<string, string> = {};
-    for (const row of GITHUB_PERMISSION_ROWS) {
-      next[row.key] = perms.requested?.[row.key] || '';
-    }
-    this.permDraft = next;
+    this.permDraft = this.seedDraftFromInfo(info);
     this.permDirty = false;
   }
 
@@ -464,11 +490,9 @@ export class ScionProjectGithubCard extends LitElement {
     this.permError = null;
     this.permEditMode = mode;
     if (mode === 'custom') {
-      const next: Record<string, string> = {};
-      for (const row of GITHUB_PERMISSION_ROWS) {
-        next[row.key] = this.permDraft[row.key] || info?.permissions?.requested?.[row.key] || '';
+      if (info && !this.permDirty) {
+        this.permDraft = this.seedDraftFromInfo(info);
       }
-      this.permDraft = next;
       this.permDirty = info?.permissions?.mode !== 'custom';
     } else {
       this.permDirty = info?.permissions?.mode === 'custom';
@@ -811,13 +835,15 @@ export class ScionProjectGithubCard extends LitElement {
           </thead>
           <tbody>
             ${GITHUB_PERMISSION_ROWS.map((row) => {
-              const requested = isCustomEditing
-                ? this.permDraft[row.key] || ''
-                : perms.requested?.[row.key] || '';
+              const storedRequested = perms.requested?.[row.key] || '';
+              const requested = isCustomEditing ? this.permDraft[row.key] || '' : storedRequested;
               const appGrant = appGrantKnown ? perms.app_granted?.[row.key] || '' : '';
               const effective = perms.effective?.[row.key] || '';
               const isCapped = cappedSet.has(row.key);
-              const capReason = formatGitHubCapReason(perms.cap_reasons?.[row.key], requested);
+              const draftChanged = isCustomEditing && requested !== storedRequested;
+              const capReason = draftChanged
+                ? ''
+                : formatGitHubCapReason(perms.cap_reasons?.[row.key], requested);
               const exceedsAppGrant =
                 activeMode === 'custom' &&
                 appGrantKnown &&
