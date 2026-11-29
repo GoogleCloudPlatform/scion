@@ -36,8 +36,9 @@ func AgentPrincipalRef(agentID string) PrincipalRef {
 //   - for a scheduled self-callback, callers must pass the schedule's RECORDED
 //     principal as sender, never the scheduler identity ("system:scheduler").
 //
-// Both the agent-DM message-policy gate and R4 conversation-trigger emission
-// filter consume this helper once at delivery-unit construction.
+// The agent-DM message-policy gate consumes this helper once at delivery-unit
+// construction; R4's conversation-trigger emission filter will consume it as
+// well (ptone/scion#994 Stage 4; not yet wired).
 func IsSelfDelivery(sender, recipient PrincipalRef, delegated bool) bool {
 	if delegated {
 		return false

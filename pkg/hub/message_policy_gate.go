@@ -103,7 +103,11 @@ func NewOTelMessagePolicyMetrics(mp metric.MeterProvider) (*OTelMessagePolicyMet
 	if err != nil {
 		return nil, err
 	}
-	selfExempt, err := meter.Int64Counter("scion.message_policy.self_delivery_exemptions", metric.WithUnit("{message}"))
+	selfExempt, err := meter.Int64Counter(
+		"scion.message_policy.self_delivery_exemptions",
+		metric.WithUnit("{message}"),
+		metric.WithDescription("Self-delivery units skipped at message-policy evaluation"),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +212,9 @@ func (s *Server) recordMessagePolicyUncovered(snap h2FactSnapshot) {
 	)
 }
 
+// recordMessagePolicySelfExemption increments the operator counter for
+// self-delivery units skipped at message-policy evaluation (including when a
+// send with mention copies is later rejected by a copy unit).
 func (s *Server) recordMessagePolicySelfExemption(surface, projectID, agentID string) {
 	s.messagePolicySelfExemptions.Add(1)
 	if m := s.messagePolicyMetrics.Load(); m != nil {

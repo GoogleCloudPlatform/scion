@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -259,11 +258,13 @@ func (a *messageAction) Authorize(
 	}
 
 	return &messageAuthorized{
-		payload:      payload,
-		agent:        agent,
-		auth:         auth,
-		autoWake:     autoWake,
-		wake:         wake,
+		payload:  payload,
+		agent:    agent,
+		auth:     auth,
+		autoWake: autoWake,
+		wake:     wake,
+		// Scheduled self-delivery: classification exposed for R4; no policy
+		// gate exists to skip on this path.
 		SelfDelivery: scheduledMessageSelfDelivery(auth, identity, agent),
 	}, nil, nil
 }
@@ -520,10 +521,6 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
 		return hubfire.FireOutcome{}, fmt.Errorf("no dispatcher available to deliver message")
-	}
-
-	if ma.SelfDelivery && s.experimentEnabled(experiments.MessagePolicies) {
-		s.recordMessagePolicySelfExemption("scheduled_message", req.ProjectID, agent.ID)
 	}
 
 	// Reconstruct structured message from payload to preserve traits like Plain.

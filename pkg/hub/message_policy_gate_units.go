@@ -209,13 +209,21 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 
 	// Self-delivery exemption (CLI-SH §3.7, ptone/scion#9950): computed ONCE at
 	// unit construction via messaging.IsSelfDelivery from server-derived
-	// identity only. Copy units (surface mention_delivery) are never self and
-	// stay gated, including whole-send rejection when a copy is disallowed.
+	// identity only, strictly AFTER verifySenderAuthorityCrossCheck above (load-
+	// bearing order: sender/identity mismatches fail closed before reaching here).
+	// Requires convKind == "direct" so an agent posting to its own endpoint with
+	// a group conversation_id or group-resolving thread_id is never exempted.
+	// Copy units (surface mention_delivery) are never self and stay gated,
+	// including whole-send rejection when a copy is disallowed.
 	originSelfDelivery := false
-	if in.originSnap.surface == messagepolicy.SurfaceAgentDM && in.originSnap.recipientKind == "agent" {
+	if in.originSnap.surface == messagepolicy.SurfaceAgentDM &&
+		in.originSnap.recipientKind == "agent" &&
+		in.originSnap.convKind == "direct" {
 		originSelfDelivery = isOriginSelfDelivery(in.senderIdent, in.originSnap.recipientID)
 	}
 	if originSelfDelivery {
+		// Count self units skipped at policy evaluation (before any copy-unit
+		// rejection).
 		s.recordMessagePolicySelfExemption(in.originSnap.surface, evalProjectID, in.sender.ID)
 		if len(in.copyTargets) == 0 {
 			return h2PolicyOutcome{}, nil

@@ -343,6 +343,58 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 		assert.Equal(t, int64(0), f.srv.messagePolicySelfExemptions.Load())
 	})
 
+	t.Run("self_send_with_group_conversation_id_never_self", func(t *testing.T) {
+		ctx := context.Background()
+		f := newMpgFixture(t, true)
+
+		var providerCalls atomic.Int32
+		mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-neg-grp-self", sliceBS1Handler(&providerCalls, true))
+		rule := mpgGroupBinaryRule("ts-neg-grp-self", "Always flag.")
+		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+			ProjectID:     f.project.ID,
+			Name:          "neg-group-self-dm",
+			Enabled:       true,
+			Mode:          store.MessagePolicyModeEnforce,
+			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
+			ViolationRule: `judgment_flags.asks_choice`,
+			SystemOneRule: rule,
+			SystemOneRefs: []string{"ts-neg-grp-self"},
+			OnUncertain:   store.MessagePolicyOutcomeReject,
+			OnFailed:      store.MessagePolicyOutcomeReject,
+			RejectReason:  "group-self-dm-blocked",
+		}))
+
+		// Self-endpoint POST with a group conversation_id must NOT be exempt:
+		// ExecuteAgentDM receives convKind="group", so policy evaluates and rejects.
+		sliceBResetDispatcher(f.dispatcher)
+		rrGroup := sliceBSendE3b(t, f, f.sender, f.sender, map[string]any{
+			"message":         "attempting policy bypass into group",
+			"conversation_id": f.groupConv.ID,
+		})
+		require.Equal(t, http.StatusUnprocessableEntity, rrGroup.Code, rrGroup.Body.String())
+		assert.Empty(t, f.dispatcher.getCalls(), "rejected group-context self-send must not dispatch")
+		assert.Equal(t, int32(1), providerCalls.Load(), "policy and provider must run for group conversation_id")
+		assert.Equal(t, int64(0), f.srv.messagePolicySelfExemptions.Load(), "group-context self-send must not increment self-exemption counter")
+
+		decs, err := f.s.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
+			ProjectID: f.project.ID,
+		}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Len(t, decs.Items, 1, "group-context self-send must write a rejected decision row")
+		assert.Equal(t, store.MessagePolicySurfaceAgentDM, decs.Items[0].Surface)
+		assert.Equal(t, store.MessagePolicyActionRejected, decs.Items[0].Action)
+
+		// Control: the same send to the direct self conversation IS exempt.
+		sliceBResetDispatcher(f.dispatcher)
+		rrDirect := sliceBSendE3b(t, f, f.sender, f.sender, map[string]any{
+			"message": "direct self note",
+		})
+		require.Equal(t, http.StatusOK, rrDirect.Code, rrDirect.Body.String())
+		assert.Len(t, f.dispatcher.getCalls(), 1, "direct self-DM control must still be delivered")
+		assert.Equal(t, int32(1), providerCalls.Load(), "direct self-DM control must make zero additional provider calls")
+		assert.Equal(t, int64(1), f.srv.messagePolicySelfExemptions.Load(), "direct self-DM control must increment self-exemption counter")
+	})
+
 	t.Run("group_post_and_default_agent_wake_never_self", func(t *testing.T) {
 		ctx := context.Background()
 		f := newMpgFixture(t, true)
@@ -451,7 +503,7 @@ func TestSelfDelivery_ScheduledMessages(t *testing.T) {
 	_, err = act.Fire(ctx, reqSelf, maSelf)
 	require.NoError(t, err)
 	f.assertDelivered(t, 1)
-	assert.Equal(t, int64(1), f.srv.messagePolicySelfExemptions.Load(), "scheduled self-delivery must increment operator counter")
+	assert.Equal(t, int64(0), f.srv.messagePolicySelfExemptions.Load(), "scheduled path has no policy gate to skip; self-exemption counter must stay 0")
 
 	// 2. Schedule whose recorded principal is a DIFFERENT agent -> SelfDelivery == false.
 	foreignAgentAuth := FireAuthority{
@@ -477,7 +529,7 @@ func TestSelfDelivery_ScheduledMessages(t *testing.T) {
 	_, err = act.Fire(ctx, reqForeignAgent, maForeignAgent)
 	require.NoError(t, err)
 	f.assertDelivered(t, 1)
-	assert.Equal(t, int64(1), f.srv.messagePolicySelfExemptions.Load(), "foreign-agent schedule must not increment self-exemption counter")
+	assert.Equal(t, int64(0), f.srv.messagePolicySelfExemptions.Load(), "foreign-agent schedule must not increment self-exemption counter")
 
 	// 3. Schedule whose recorded principal is a USER -> SelfDelivery == false.
 	userAuth := FireAuthority{
@@ -506,7 +558,7 @@ func TestSelfDelivery_ScheduledMessages(t *testing.T) {
 	_, err = act.Fire(ctx, reqUser, maUser)
 	require.NoError(t, err)
 	f.assertDelivered(t, 1)
-	assert.Equal(t, int64(1), f.srv.messagePolicySelfExemptions.Load(), "user-authored schedule must not increment self-exemption counter")
+	assert.Equal(t, int64(0), f.srv.messagePolicySelfExemptions.Load(), "user-authored schedule must not increment self-exemption counter")
 
 	// 4. Delegated identity passed to scheduledMessageSelfDelivery -> always false.
 	delegatedSelf := &DelegatedAgentIdentity{
