@@ -661,6 +661,7 @@ func TestTriggerSimulate(t *testing.T) {
 			RoleDefinitionID: superAdminRD.ID,
 			ScopeType:        store.RoleScopeSystem,
 			ScopeID:          "",
+			CreatedBy:        store.SystemReconcileCreatedBy,
 			CreatedAt:        time.Now().UTC(),
 		})
 		require.NoError(t, err)
@@ -685,17 +686,35 @@ func TestTriggerSimulate(t *testing.T) {
 		require.NoError(t, f.store.UpdateProject(ctx, proj))
 		f.srv.invalidateGitHubAssociation(proj.ID)
 
-		// Create a second agent that starts running (so exec authoring passes), then stops.
+		// Create two dedicated agents: stoppedAgent (purely stopped, for exec target-not-running)
+		// and heldAgent (running with an active hold, for message fireStanding target-held refusal).
 		stoppedAgent := &store.Agent{
 			ID:        api.NewUUID(),
 			Slug:      "sim-stopped-agent",
 			Name:      "sim-stopped-agent",
 			ProjectID: f.projectID,
 			Phase:     string(state.PhaseRunning),
+			CreatedBy: f.owner.ID,
+			OwnerID:   f.owner.ID,
+			Ancestry:  []string{f.owner.ID},
 			Created:   time.Now().UTC(),
 			Updated:   time.Now().UTC(),
 		}
 		require.NoError(t, f.store.CreateAgent(ctx, stoppedAgent))
+
+		heldAgent := &store.Agent{
+			ID:        api.NewUUID(),
+			Slug:      "sim-held-agent",
+			Name:      "sim-held-agent",
+			ProjectID: f.projectID,
+			Phase:     string(state.PhaseRunning),
+			CreatedBy: f.owner.ID,
+			OwnerID:   f.owner.ID,
+			Ancestry:  []string{f.owner.ID},
+			Created:   time.Now().UTC(),
+			Updated:   time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, heldAgent))
 
 		// Create a dedicated author who starts as project owner so they can author real triggers
 		// with full attribution + ceiling, and whose project role binding we then revoke to exercise
@@ -788,39 +807,39 @@ func TestTriggerSimulate(t *testing.T) {
 		trGHCommentAllow := createTrig(f.ownerAuth, CreateTriggerRequest{
 			Name:   "purity-gh-comment-allow",
 			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindGitHub, ID: ""},
-			Match:  &TriggerMatchSpec{Types: []string{"issue_comment.created"}},
-			Action: TriggerActionSpec{Type: store.TriggerActionGitHubComment, Body: "ack"},
+			Match:  &TriggerMatchSpec{Types: []string{"github.issue_comment.created"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionGitHubComment, Body: "ack", Target: "event"},
 		})
 		trGHCommentDeny := createTrig(revokedAuth, CreateTriggerRequest{
 			Name:   "purity-gh-comment-deny",
 			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindGitHub, ID: ""},
-			Match:  &TriggerMatchSpec{Types: []string{"issue_comment.created"}},
-			Action: TriggerActionSpec{Type: store.TriggerActionGitHubComment, Body: "ack"},
+			Match:  &TriggerMatchSpec{Types: []string{"github.issue_comment.created"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionGitHubComment, Body: "ack", Target: "event"},
 		})
 
 		trMsgHeld := createTrig(f.ownerAuth, CreateTriggerRequest{
 			Name:   "purity-msg-held",
 			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
 			Match:  &TriggerMatchSpec{Types: []string{"deploy.started"}},
-			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: stoppedAgent.ID, Message: "hi"},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: heldAgent.ID, Message: "hi"},
 		})
 
-		// Now stop stoppedAgent, place an active hold on it (so trMsgHeld reaches fireStanding's
-		// target-held refusal and exercises the MH4 Warn guard), and demote revokedUser from
-		// project-owner to project-viewer so project admission PASSES in resolveRecordedAuthority
+		// Now stop stoppedAgent (no hold, so trExecStopped reaches validateAgentRunning -> execReasonTargetNotRunning),
+		// place an active hold on heldAgent (so trMsgHeld reaches fireStanding -> MH4 Warn guard), and demote
+		// revokedUser from project-owner to project-viewer so project admission PASSES in resolveRecordedAuthority
 		// while hook-level Decide denies agent.message, agent.create, and github_trigger.comment.
 		stoppedAgent.Phase = string(state.PhaseStopped)
 		require.NoError(t, f.store.UpdateAgent(ctx, stoppedAgent))
 		_, err = f.store.CreateAgentHolds(ctx, []*store.AgentHold{{
 			ID:                api.NewUUID(),
-			AgentID:           stoppedAgent.ID,
+			AgentID:           heldAgent.ID,
 			ProjectID:         f.projectID,
 			Cause:             store.AgentHoldCauseOwnerAccessEnded,
 			RootPrincipalType: store.AgentHoldRootUser,
 			RootPrincipalID:   f.owner.ID,
 			Trigger:           store.MembershipLossTriggerMemberRemove,
-			ActorKind:         "user",
-			ActorID:           f.owner.ID,
+			ActorKind:         "system",
+			ActorID:           "hub",
 			CorrelationID:     "sim-purity-hold",
 			CreatedAt:         time.Now().UTC(),
 		}})
@@ -858,7 +877,7 @@ func TestTriggerSimulate(t *testing.T) {
 				ProjectID:    f.projectID,
 				SourceKind:   store.TriggerSourceKindGitHub,
 				SourceID:     "99001",
-				Type:         "issue_comment.created",
+				Type:         "github.issue_comment.created",
 				Subject:      "github:org/repo#42",
 				DedupKey:     dedup,
 				OccurredAt:   eventTime,
