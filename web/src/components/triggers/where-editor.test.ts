@@ -19,9 +19,16 @@ import { html } from 'lit';
 import './where-editor.js';
 import {
   SYSTEM_ONE_REACHABILITY_HINT,
+  TRIGGER_SYSTEM_ONE_MAX_BYTES,
+  readSystemOneSpecInstance,
+  writeSystemOneSpecInstance,
   type ScionTriggerWhereEditor,
   type WhereDialectRenderContext,
 } from './where-editor.js';
+import type {
+  ScionSystemOneInstancePicker,
+  ScionSystemOneSpecEditor,
+} from '../shared/system-one/index.js';
 import {
   formatTriggerDialectReason,
   parseTriggerDialectCapabilities,
@@ -171,7 +178,7 @@ describe('scion-trigger-where-editor', () => {
       latest = (e as CustomEvent<{ rules: TriggerMatchRuleSpec[] }>).detail.rules;
     });
 
-    // Non-admitted row 1 renders dialect as read-only text (no sl-select), readonly textarea, and CLI/API help-text.
+    // Non-admitted row 1 renders dialect as read-only text (no sl-select), readonly spec editor, and CLI/API notice.
     const row1 = el.shadowRoot?.querySelector('[data-where-row="1"]');
     expect(row1?.hasAttribute('data-where-non-admitted')).toBe(true);
     expect(row1?.querySelector('sl-select')).toBeNull();
@@ -182,16 +189,21 @@ describe('scion-trigger-where-editor', () => {
     const expr0Check = el.shadowRoot?.querySelector('[data-where-expr="0"]') as HTMLTextAreaElement;
     expect(expr0Check.hasAttribute('help-text')).toBe(false);
 
-    const expr1 = el.shadowRoot?.querySelector('[data-where-expr="1"]') as HTMLTextAreaElement;
-    expect(expr1.hasAttribute('readonly')).toBe(true);
-    expect(expr1.value).toBe(systemOneRule.expr);
-    expect(expr1.getAttribute('help-text')).toBe(
+    const specEditor1 = el.shadowRoot?.querySelector(
+      '[data-where-system-one-spec="1"]'
+    ) as ScionSystemOneSpecEditor;
+    expect(specEditor1).toBeTruthy();
+    expect(specEditor1.readonly).toBe(true);
+    expect(specEditor1.value).toBe(systemOneRule.expr);
+    const notice1 = el.shadowRoot?.querySelector('[data-where-non-admitted-notice="1"]');
+    expect(notice1?.textContent?.trim()).toBe(
       'This rule uses system_one; edit it with the CLI or API.'
     );
 
-    // Attempting to emit sl-input on the non-admitted row must be ignored.
-    expr1.value = 'tampered';
-    expr1.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    // Attempting to emit value-changed on the non-admitted row must be ignored.
+    specEditor1.dispatchEvent(
+      new CustomEvent('value-changed', { detail: { value: 'tampered' }, bubbles: true })
+    );
     await el.updateComplete;
     expect(emittedCount).toBe(0);
     expect(el.rules[1]).toEqual(systemOneRule);
@@ -316,11 +328,11 @@ describe('scion-trigger-where-editor', () => {
         { dialect: 'system_one', admitted: false, reason: token },
       ];
       await el.updateComplete;
-      const ta = el.shadowRoot?.querySelector('[data-where-expr="0"]') as HTMLTextAreaElement;
-      expect(ta.getAttribute('help-text')).toBe(
+      const notice = el.shadowRoot?.querySelector('[data-where-non-admitted-notice="0"]');
+      expect(notice?.textContent?.trim()).toBe(
         `This rule uses system_one (${expectedLabel}); edit it with the CLI or API.`
       );
-      expect(ta.getAttribute('help-text')).not.toContain(token);
+      expect(notice?.textContent).not.toContain(token);
     }
 
     // Unknown reason must never be rendered raw.
@@ -333,11 +345,11 @@ describe('scion-trigger-where-editor', () => {
       },
     ];
     await el.updateComplete;
-    const taUnknown = el.shadowRoot?.querySelector('[data-where-expr="0"]') as HTMLTextAreaElement;
-    expect(taUnknown.getAttribute('help-text')).toBe(
+    const noticeUnknown = el.shadowRoot?.querySelector('[data-where-non-admitted-notice="0"]');
+    expect(noticeUnknown?.textContent?.trim()).toBe(
       'This rule uses system_one; edit it with the CLI or API.'
     );
-    expect(taUnknown.getAttribute('help-text')).not.toContain('raw_unknown_token');
+    expect(noticeUnknown?.textContent).not.toContain('raw_unknown_token');
   });
 
   it('renders non-admitted system_one as a disabled dialect option with closed reason labels and never echoes unknown reasons (J16-0)', async () => {
@@ -409,85 +421,44 @@ describe('scion-trigger-where-editor', () => {
     expect(el.rules[0]?.dialect).toBe('cel');
   });
 
-  it('keeps the system_one stub read-only with badge, detail, and help slots even when admitted (J16-0)', async () => {
-    const fetchSpy = vi.fn();
-    vi.stubGlobal('fetch', fetchSpy);
-
-    const systemOneRule: TriggerMatchRuleSpec = Object.freeze({
-      dialect: 'system_one',
-      expr: '{\n  "question": "is_urgent",\n  "instance": "triage"\n}',
+  it('mounts spec-editor (maxBytes=4096) and instance-picker for admitted system_one, edits via components, and preserves untouched rows by reference (J16-2)', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/system-one/available-instances')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              instances: [
+                { name: 'triage', adapter: 'gemini', model: 'flash', enabled: true },
+                { name: 'prod-s1', adapter: 'gemini', model: 'pro', enabled: true },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url.includes('/system-one/instances')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ instances: ['triage', 'prod-s1'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
     });
-    const originalJson = JSON.stringify(systemOneRule);
+    vi.stubGlobal('fetch', fetchMock);
 
-    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
-    el.admittedDialects = [
-      { dialect: 'cel', admitted: true },
-      { dialect: 'system_one', admitted: true },
-    ];
-    el.rules = [systemOneRule];
-    document.body.appendChild(el);
-    await el.updateComplete;
-
-    let emitted = 0;
-    el.addEventListener('rules-changed', () => {
-      emitted++;
-    });
-
-    // Base A's three per-row slots are wired for system_one, and the dialect select is locked (R1).
-    const row0 = el.shadowRoot?.querySelector('[data-where-row="0"]');
-    expect(row0?.hasAttribute('data-where-non-admitted')).toBe(true);
-    expect(row0?.querySelector('sl-select')).toBeNull();
-    const dialectPill = el.shadowRoot?.querySelector('[data-where-dialect="0"]');
-    expect(dialectPill?.hasAttribute('data-where-dialect-readonly')).toBe(true);
-
-    const badgeSlot = el.shadowRoot?.querySelector('slot[name="row-badge-0"]');
-    const detailSlot = el.shadowRoot?.querySelector('slot[name="row-detail-0"]');
-    const helpSlot = el.shadowRoot?.querySelector('slot[name="row-help-0"]');
-    expect(badgeSlot?.querySelector('[data-where-dialect-badge="0"]')?.textContent?.trim()).toBe(
-      'System One'
-    );
-    expect(detailSlot?.querySelector('[data-system-one-stub="0"]')).toBeTruthy();
-    expect(helpSlot?.querySelector('[data-where-system-one-hint="0"]')?.textContent?.trim()).toBe(
-      SYSTEM_ONE_REACHABILITY_HINT
-    );
-
-    // O1: Every expr/input control anywhere in the row (body + detail + help) must be readonly
-    // and live solely in the detail stub — an editable body textarea (mutant M8) must fail.
-    const allRowExprControls = Array.from(
-      row0?.querySelectorAll('[data-where-expr="0"], sl-textarea, textarea, input') ?? []
-    ) as HTMLTextAreaElement[];
-    expect(allRowExprControls.length).toBe(1);
-    expect(detailSlot?.contains(allRowExprControls[0])).toBe(true);
-    for (const ctrl of allRowExprControls) {
-      expect(ctrl.hasAttribute('readonly')).toBe(true);
-      expect(ctrl.value).toBe(systemOneRule.expr);
-
-      ctrl.value = '{"question":"tampered"}';
-      ctrl.dispatchEvent(new Event('sl-input', { bubbles: true }));
-      ctrl.dispatchEvent(new Event('input', { bubbles: true }));
-      ctrl.dispatchEvent(new Event('sl-change', { bubbles: true }));
-    }
-    await el.updateComplete;
-
-    expect(emitted).toBe(0);
-    expect(el.rules[0]).toBe(systemOneRule);
-    expect(JSON.stringify(el.rules[0])).toBe(originalJson);
-    expect(fetchSpy).not.toHaveBeenCalled();
-
-    vi.restoreAllMocks();
-  });
-
-  it('locks dialect selection for stubbed system_one even when DIAL admits it (R1)', async () => {
     const celRule: TriggerMatchRuleSpec = Object.freeze({
       dialect: 'cel',
-      expr: 'event.x == 1',
+      expr: 'event.attributes.env == "prod"',
     });
     const s1Rule: TriggerMatchRuleSpec = Object.freeze({
       dialect: 'system_one',
-      expr: '{"question":"q"}',
+      expr: '{\n  "inputs": ["event.type"],\n  "spec": {\n    "version": 1,\n    "binding": { "instance": "triage" },\n    "questions": []\n  }\n}',
     });
 
     const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-j16';
     el.admittedDialects = [
       { dialect: 'cel', admitted: true },
       { dialect: 'system_one', admitted: true },
@@ -496,31 +467,293 @@ describe('scion-trigger-where-editor', () => {
     document.body.appendChild(el);
     await el.updateComplete;
 
-    let emitted = 0;
     let latest: TriggerMatchRuleSpec[] = el.rules;
     el.addEventListener('rules-changed', (e: Event) => {
-      emitted++;
       latest = (e as CustomEvent<{ rules: TriggerMatchRuleSpec[] }>).detail.rules;
     });
 
-    // 1. Existing admitted S1 row has no sl-select (locked display-only pill).
-    const row1 = el.shadowRoot?.querySelector('[data-where-row="1"]');
-    expect(row1?.querySelector('sl-select')).toBeNull();
-    const s1Dialect = el.shadowRoot?.querySelector('[data-where-dialect="1"]') as HTMLElement;
-    expect(s1Dialect.hasAttribute('data-where-dialect-readonly')).toBe(true);
-    // Synthetic sl-change on the locked S1 dialect element must emit nothing.
-    (s1Dialect as unknown as { value: string }).value = 'cel';
-    s1Dialect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    // Base A's three per-row slots are wired for system_one.
+    const badgeSlot = el.shadowRoot?.querySelector('slot[name="row-badge-1"]');
+    const detailSlot = el.shadowRoot?.querySelector('slot[name="row-detail-1"]');
+    const helpSlot = el.shadowRoot?.querySelector('slot[name="row-help-1"]');
+    expect(badgeSlot?.querySelector('[data-where-dialect-badge="1"]')?.textContent?.trim()).toBe(
+      'System One'
+    );
+
+    const specEditor = detailSlot?.querySelector(
+      '[data-where-system-one-spec="1"]'
+    ) as ScionSystemOneSpecEditor;
+    expect(specEditor).toBeTruthy();
+    await specEditor.updateComplete;
+    expect(specEditor.readonly).toBe(false);
+    expect(specEditor.maxBytes).toBe(TRIGGER_SYSTEM_ONE_MAX_BYTES);
+    expect(specEditor.maxBytes).toBe(4096);
+    expect(specEditor.shadowRoot?.querySelector('[data-spec-byte-count]')?.textContent).toContain(
+      '/ 4096 B'
+    );
+    expect(specEditor.value).toBe(s1Rule.expr);
+
+    const picker = helpSlot?.querySelector(
+      '[data-where-system-one-picker="1"]'
+    ) as ScionSystemOneInstancePicker;
+    expect(picker).toBeTruthy();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-where-system-one-instances-hint="1"]')?.textContent
+      ).toContain('2 usable System One instances allow-listed for this project.');
+    });
+    expect(picker.projectId).toBe('proj-j16');
+    expect(picker.value).toBe('triage');
+    expect(picker.readonly).toBe(false);
+    expect(helpSlot?.querySelector('[data-where-system-one-hint="1"]')?.textContent?.trim()).toBe(
+      SYSTEM_ONE_REACHABILITY_HINT
+    );
+
+    // Picker read ONLY the two allowed project endpoints (no provider calls).
+    const calledUrls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(calledUrls.every((u) => u.includes('/api/v1/projects/proj-j16/system-one/'))).toBe(true);
+
+    // 1. Editing spec JSON emits replacement S1 row and keeps untouched CEL row by reference.
+    const nextSpec =
+      '{"inputs":["event.type"],"spec":{"version":1,"binding":{"instance":"triage"},"questions":[{"id":"q1"}]}}';
+    specEditor.dispatchEvent(
+      new CustomEvent('value-changed', { detail: { value: nextSpec }, bubbles: true })
+    );
+    await el.updateComplete;
+    expect(latest[0]).toBe(celRule);
+    expect(latest[1]).toEqual({ dialect: 'system_one', expr: nextSpec });
+
+    // 2. Picking a new instance binds spec.binding.instance in expr and keeps CEL row by reference.
+    picker.dispatchEvent(
+      new CustomEvent('value-changed', { detail: { value: 'prod-s1' }, bubbles: true })
+    );
+    await el.updateComplete;
+    expect(latest[0]).toBe(celRule);
+    expect(readSystemOneSpecInstance(latest[1]?.expr ?? '')).toBe('prod-s1');
+
+    // 3. Clearing instance removes spec.binding.instance (unbound).
+    picker.dispatchEvent(
+      new CustomEvent('value-changed', { detail: { value: undefined }, bubbles: true })
+    );
+    await el.updateComplete;
+    expect(readSystemOneSpecInstance(latest[1]?.expr ?? '')).toBeUndefined();
+    expect(JSON.parse(latest[1]?.expr ?? '{}').spec.binding).toBeUndefined();
+
+    // 4. Reorder S1 row up to index 0, then remove it.
+    const s1BeforeMove = latest[1];
+    (el.shadowRoot?.querySelector('[data-where-up="1"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(latest[0]).toBe(s1BeforeMove);
+    expect(latest[1]).toBe(celRule);
+
+    (el.shadowRoot?.querySelector('[data-where-remove="0"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(latest).toEqual([celRule]);
+    expect(latest[0]).toBe(celRule);
+
+    vi.restoreAllMocks();
+  });
+
+  it('maps hub invalid_rule errors into spec-editor and suppresses duplicate Base A row-error for system_one (J16-2)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ instances: [] }), { status: 200 }))
+    );
+
+    const parsedErrors = parseTriggerRuleRowErrors({
+      error: {
+        code: 'invalid_rule',
+        message: 'compile failed',
+        details: {
+          elements: [
+            { element: 1, category: 'syntax', line: 1, column: 3, message: 'bad CEL syntax' },
+            {
+              element: 2,
+              category: 'binding',
+              path: 'spec.binding.instance',
+              line: 2,
+              column: 5,
+              message: 'instance not allowlisted',
+            },
+          ],
+        },
+      },
+    });
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-err';
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    el.rules = [
+      { dialect: 'cel', expr: 'bad ===' },
+      { dialect: 'system_one', expr: '{"spec":{"version":1,"questions":[]}}' },
+    ];
+    el.rowErrors = parsedErrors;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // CEL row 0 still renders Base A's row-error.
+    const celErr = el.shadowRoot?.querySelector('[data-where-error="0"]');
+    expect(celErr).toBeTruthy();
+    expect(celErr?.textContent).toContain('bad CEL syntax');
+
+    // System One row 1 suppresses Base A's duplicate row-error and displays the error once inside spec-editor.
+    expect(el.shadowRoot?.querySelector('[data-where-error="1"]')).toBeNull();
+    const specEditor = el.shadowRoot?.querySelector(
+      '[data-where-system-one-spec="1"]'
+    ) as ScionSystemOneSpecEditor;
+    await specEditor.updateComplete;
+    expect(specEditor.errors).toEqual({
+      path: 'spec.binding.instance',
+      line: 2,
+      column: 5,
+      message: 'instance not allowlisted',
+    });
+    const serverErrEl = specEditor.shadowRoot?.querySelector('[data-spec-server-error]');
+    expect(serverErrEl).toBeTruthy();
+    expect(serverErrEl?.textContent).toContain('spec.binding.instance');
+    expect(serverErrEl?.textContent).toContain('2:5');
+    expect(serverErrEl?.textContent).toContain('instance not allowlisted');
+
+    vi.restoreAllMocks();
+  });
+
+  it('tracks instances-loaded state in the host and shows zero-usable and zero-total hints (J16-2)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 403 })));
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-hints';
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    el.rules = [{ dialect: 'system_one', expr: '{"spec":{"version":1,"questions":[]}}' }];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const picker = el.shadowRoot?.querySelector(
+      '[data-where-system-one-picker="0"]'
+    ) as ScionSystemOneInstancePicker;
+
+    // 1. Wait for the picker's initial 403 load -> 0 total / 0 usable hint.
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-where-system-one-instances-hint="0"]')?.textContent
+      ).toContain('No usable System One instance available');
+    });
+
+    // 2. 3 total / 0 usable
+    picker.dispatchEvent(
+      new CustomEvent('instances-loaded', { detail: { total: 3, usable: 0 }, bubbles: true })
+    );
+    await el.updateComplete;
+    expect(
+      el.shadowRoot?.querySelector('[data-where-system-one-instances-hint="0"]')?.textContent
+    ).toContain('0 of 3 enabled and allow-listed');
+
+    // 3. 3 total / 1 usable
+    picker.dispatchEvent(
+      new CustomEvent('instances-loaded', { detail: { total: 3, usable: 1 }, bubbles: true })
+    );
+    await el.updateComplete;
+    expect(
+      el.shadowRoot?.querySelector('[data-where-system-one-instances-hint="0"]')?.textContent
+    ).toContain('1 usable System One instance allow-listed');
+
+    vi.restoreAllMocks();
+  });
+
+  it('keeps non-admitted system_one rows read-only across spec-editor and instance-picker and preserves unseen values on 403 (J16-2)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 403 })));
+
+    const s1Rule: TriggerMatchRuleSpec = Object.freeze({
+      dialect: 'system_one',
+      expr: '{\n  "spec": {\n    "version": 1,\n    "binding": { "instance": "hidden-prod" },\n    "questions": []\n  }\n}',
+    });
+    const originalJson = JSON.stringify(s1Rule);
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-403';
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: false, reason: 'not_granted' },
+    ];
+    el.rules = [s1Rule];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    let emitted = 0;
+    el.addEventListener('rules-changed', () => {
+      emitted++;
+    });
+
+    const row0 = el.shadowRoot?.querySelector('[data-where-row="0"]');
+    expect(row0?.hasAttribute('data-where-non-admitted')).toBe(true);
+    expect(row0?.querySelector('sl-select')).toBeNull();
+
+    const specEditor = el.shadowRoot?.querySelector(
+      '[data-where-system-one-spec="0"]'
+    ) as ScionSystemOneSpecEditor;
+    const picker = el.shadowRoot?.querySelector(
+      '[data-where-system-one-picker="0"]'
+    ) as ScionSystemOneInstancePicker;
+    expect(specEditor.readonly).toBe(true);
+    expect(picker.readonly).toBe(true);
+    expect(picker.value).toBe('hidden-prod');
+
+    await vi.waitFor(() => {
+      expect(picker.shadowRoot?.querySelector('[data-instance-not-visible]')).toBeTruthy();
+    });
+    expect(picker.shadowRoot?.querySelector('[data-instance-current-value]')?.textContent).toBe(
+      'hidden-prod'
+    );
+
+    // Attempting edits via value-changed on either component emits nothing and preserves reference/bytes.
+    specEditor.dispatchEvent(
+      new CustomEvent('value-changed', { detail: { value: '{}' }, bubbles: true })
+    );
+    picker.dispatchEvent(
+      new CustomEvent('value-changed', { detail: { value: 'other' }, bubbles: true })
+    );
     await el.updateComplete;
     expect(emitted).toBe(0);
-    expect(el.rules[1]).toBe(s1Rule);
+    expect(el.rules[0]).toBe(s1Rule);
+    expect(JSON.stringify(el.rules[0])).toBe(originalJson);
 
-    // 2. CEL row cannot switch to system_one while stubbed (option is disabled and sl-change rejected).
-    const enabledOnCel = Array.from(
-      el.shadowRoot?.querySelectorAll('[data-where-dialect="0"] sl-option:not([disabled])') ?? []
-    ).map((o) => o.getAttribute('value'));
-    expect(enabledOnCel).toEqual(['cel']);
+    vi.restoreAllMocks();
+  });
 
+  it('locks dialect selection for any custom readonly renderer (R1 general rule)', async () => {
+    const celRule: TriggerMatchRuleSpec = Object.freeze({ dialect: 'cel', expr: 'event.x == 1' });
+    const s1Rule: TriggerMatchRuleSpec = Object.freeze({
+      dialect: 'system_one',
+      expr: '{"spec":{"version":1,"questions":[]}}',
+    });
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    el.dialectRenderers = {
+      system_one: {
+        readonly: true,
+        body: () => html`<div data-readonly-custom>locked</div>`,
+      },
+    };
+    el.rules = [celRule, s1Rule];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    let emitted = 0;
+    el.addEventListener('rules-changed', () => {
+      emitted++;
+    });
+
+    const row1 = el.shadowRoot?.querySelector('[data-where-row="1"]');
+    expect(row1?.querySelector('sl-select')).toBeNull();
     const s1Option = el.shadowRoot?.querySelector(
       '[data-where-dialect="0"] sl-option[value="system_one"]'
     );
@@ -534,18 +767,27 @@ describe('scion-trigger-where-editor', () => {
     expect(emitted).toBe(0);
     expect(el.rules[0]).toBe(celRule);
     expect(el.rules[1]).toBe(s1Rule);
+  });
 
-    // 3. Adding a new row creates a cel row, and its enabled options exclude system_one while stubbed.
-    (el.shadowRoot?.querySelector('[data-add-where-rule]') as HTMLElement).click();
-    await el.updateComplete;
-    expect(emitted).toBe(1);
-    expect(latest[2]).toEqual({ dialect: 'cel', expr: '' });
-    expect(latest[0]).toBe(celRule);
-    expect(latest[1]).toBe(s1Rule);
-    const enabledOnNew = Array.from(
-      el.shadowRoot?.querySelectorAll('[data-where-dialect="2"] sl-option:not([disabled])') ?? []
-    ).map((o) => o.getAttribute('value'));
-    expect(enabledOnNew).toEqual(['cel']);
+  it('reads and writes spec.binding.instance without clobbering invalid JSON', () => {
+    const envelope = '{"inputs":["event.type"],"spec":{"version":1,"questions":[]}}';
+    expect(readSystemOneSpecInstance(envelope)).toBeUndefined();
+
+    const bound = writeSystemOneSpecInstance(envelope, 'prod-s1');
+    expect(readSystemOneSpecInstance(bound)).toBe('prod-s1');
+    expect(JSON.parse(bound).inputs).toEqual(['event.type']);
+
+    const unbound = writeSystemOneSpecInstance(bound, undefined);
+    expect(readSystemOneSpecInstance(unbound)).toBeUndefined();
+    expect(JSON.parse(unbound).spec.binding).toBeUndefined();
+
+    // Bare spec object without outer "spec" wrapper.
+    const bare = '{"version":1,"binding":{"instance":"bare-inst"},"questions":[]}';
+    expect(readSystemOneSpecInstance(bare)).toBe('bare-inst');
+    expect(readSystemOneSpecInstance(writeSystemOneSpecInstance(bare, 'bare-2'))).toBe('bare-2');
+
+    // Invalid JSON is preserved verbatim.
+    expect(writeSystemOneSpecInstance('{invalid', 'prod-s1')).toBe('{invalid');
   });
 
   it('omits unknown dialect names from select options while preserving existing rows read-only (N2)', async () => {
