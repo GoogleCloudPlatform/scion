@@ -2158,3 +2158,103 @@ func TestGitHubExtraRepos_PolicyEmptyStringRejectedNoDivergence(t *testing.T) {
 	assert.Equal(t, config.GitHubExtraReposPolicyOff, f.srv.githubExtraReposPolicy())
 	assert.Equal(t, config.GitHubExtraReposPolicyOff, ops.Snapshot().GitHubExtraReposPolicy)
 }
+
+// TestGitHubExtraRepos_ClientCancelDoesNotPoisonNegativeCache verifies that
+// when a caller cancels its context mid-mint, neither the in-flight repo nor
+// any subsequent skipped repo is written to githubExtraReposInconclusive, so
+// the next mint immediately re-checks and includes both repos.
+func TestGitHubExtraRepos_ClientCancelDoesNotPoisonNegativeCache(t *testing.T) {
+	f := setupExtraReposFixture(t, nil)
+	setGitHubExtraReposExperiment(t, f.srv, true)
+	ctx := context.Background()
+
+	f.srv.SetSecretBackend(secret.NewLocalBackend(f.st, "test-hub-id", "test-secret"))
+	creator := &store.User{
+		ID:          tid("er-cancel-creator"),
+		Email:       "er-cancel-creator@example.com",
+		DisplayName: "Cancel Creator",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, f.st.CreateUser(ctx, creator))
+	require.NoError(t, f.st.CreateSecret(ctx, &store.Secret{
+		ID:             tid("er-cancel-creator-tok"),
+		Key:            "GITHUB_TOKEN",
+		EncryptedValue: "ghp_cancel_creator_tok",
+		SecretType:     store.SecretTypeEnvironment,
+		Target:         "GITHUB_TOKEN",
+		Scope:          store.ScopeUser,
+		ScopeID:        creator.ID,
+	}))
+
+	proj := &store.Project{
+		ID:                   tid("er-cancel-proj"),
+		Name:                 "Cancel Project",
+		Slug:                 tid("er-cancel-proj"),
+		GitRemote:            f.fakeGH.srv.URL + "/acme/primary",
+		GitHubInstallationID: &f.instID,
+		CreatedBy:            creator.ID,
+		OwnerID:              creator.ID,
+		Created:              time.Now(),
+		Updated:              time.Now(),
+	}
+	require.NoError(t, f.st.CreateProject(ctx, proj))
+	_, err := f.st.UpdateProjectGitHubExtraRepos(ctx, proj.ID, store.HashGitHubExtraRepos(nil), []store.GitHubExtraRepo{
+		{Repo: "acme/lib-a", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+		{Repo: "acme/lib-b", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+	})
+	require.NoError(t, err)
+	proj, err = f.st.GetProject(ctx, proj.ID)
+	require.NoError(t, err)
+
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+
+	var (
+		mu             sync.Mutex
+		calls          = map[string]int{}
+		cancelOnFirstA = true
+	)
+	f.srv.githubRepoAccessCheck = func(checkCtx context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		slug := strings.ToLower(owner + "/" + repo)
+		mu.Lock()
+		calls[slug]++
+		shouldCancel := slug == "acme/lib-a" && cancelOnFirstA
+		if shouldCancel {
+			cancelOnFirstA = false
+		}
+		mu.Unlock()
+		if slug == "acme/primary" {
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		if shouldCancel {
+			// Simulate client cancelling the request while acme/lib-a is in flight.
+			// acme/lib-a exits via the in-flight error path; acme/lib-b hits the
+			// pre-call checkCtx.Err() != nil path. Neither may poison the negative cache.
+			cancelReq()
+			<-checkCtx.Done()
+			return githubapp.RepoAccess{}, checkCtx.Err()
+		}
+		return githubapp.RepoAccess{Pull: true}, nil
+	}
+
+	// Mint 1: client cancels mid-mint -> fails closed (ErrNoExtraRepos).
+	_, _, _, err = f.srv.MintGitHubAppExtraReadToken(reqCtx, proj)
+	assert.ErrorIs(t, err, ErrNoExtraRepos)
+	mu.Lock()
+	assert.Equal(t, 1, calls["acme/lib-a"], "lib-a should have been in flight when caller cancelled")
+	assert.Equal(t, 0, calls["acme/lib-b"], "lib-b should have been skipped after caller cancelled")
+	mu.Unlock()
+
+	// Mint 2: immediate retry with a fresh context (no clock advance) must
+	// re-check BOTH lib-a and lib-b rather than serving cached-inconclusive.
+	tok, _, repos, err := f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	require.NoError(t, err, "client cancellation must not poison githubExtraReposInconclusive")
+	assert.NotEmpty(t, tok)
+	assert.Equal(t, []string{"acme/lib-a", "acme/lib-b"}, repos,
+		"both in-flight lib-a and skipped lib-b must be re-checked and included after client cancel")
+	mu.Lock()
+	assert.Equal(t, 2, calls["acme/lib-a"], "lib-a must be re-checked after client cancel")
+	assert.Equal(t, 1, calls["acme/lib-b"], "lib-b must be checked after client cancel")
+	mu.Unlock()
+}
