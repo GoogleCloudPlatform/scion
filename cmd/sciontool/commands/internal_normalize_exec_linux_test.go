@@ -18,31 +18,70 @@ package commands
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
 
+const rawRLimitASHelperEnv = "SCION_TEST_RAW_RLIMIT_AS_HELPER"
+
 func TestRawSetRLimitASAndExecve_FailsClosedOnInvalidLimit(t *testing.T) {
-	argv0, err := syscall.BytePtrFromString("/bin/true")
-	if err != nil {
-		t.Fatalf("BytePtrFromString: %v", err)
-	}
-	argv, err := syscall.SlicePtrFromStrings([]string{"/bin/true"})
-	if err != nil {
-		t.Fatalf("SlicePtrFromStrings argv: %v", err)
-	}
-	envv, err := syscall.SlicePtrFromStrings([]string{})
-	if err != nil {
-		t.Fatalf("SlicePtrFromStrings envv: %v", err)
+	if os.Getenv(rawRLimitASHelperEnv) == "1" {
+		argv0, err := syscall.BytePtrFromString("/bin/sh")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "BytePtrFromString: %v\n", err)
+			os.Exit(98)
+		}
+		argv, err := syscall.SlicePtrFromStrings([]string{"/bin/sh", "-c", "echo EXECED_SENTINEL; exit 97"})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "SlicePtrFromStrings argv: %v\n", err)
+			os.Exit(98)
+		}
+		envv, err := syscall.SlicePtrFromStrings([]string{})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "SlicePtrFromStrings envv: %v\n", err)
+			os.Exit(98)
+		}
+
+		// Cur > Max is rejected by prlimit64 with EINVAL without changing
+		// process limits; rawSetRLimitASAndExecve must return EINVAL and never
+		// exec the sentinel target.
+		invalid := unix.Rlimit{Cur: 2, Max: 1}
+		err = rawSetRLimitASAndExecve(&invalid, argv0, argv, envv)
+		if !errors.Is(err, unix.EINVAL) {
+			fmt.Fprintf(os.Stderr, "rawSetRLimitASAndExecve err = %v, want EINVAL\n", err)
+			os.Exit(98)
+		}
+		fmt.Println("FAIL_CLOSED_EINVAL")
+		os.Exit(42)
 	}
 
-	// Cur > Max is rejected by prlimit64 with EINVAL without changing process
-	// limits; rawSetRLimitASAndExecve must return the error and never exec.
-	invalid := unix.Rlimit{Cur: 2, Max: 1}
-	err = rawSetRLimitASAndExecve(&invalid, argv0, argv, envv)
-	if !errors.Is(err, unix.EINVAL) {
-		t.Fatalf("rawSetRLimitASAndExecve err = %v, want EINVAL", err)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestRawSetRLimitASAndExecve_FailsClosedOnInvalidLimit$")
+	cmd.Env = append(os.Environ(), rawRLimitASHelperEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	outStr := string(out)
+
+	if strings.Contains(outStr, "EXECED_SENTINEL") {
+		t.Fatalf("fail-closed guard broken: execve ran sentinel despite invalid RLIMIT_AS (output=%q, err=%v)", outStr, err)
+	}
+
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("helper process did not exit with expected sentinel status 42: err=%v output=%q", err, outStr)
+	}
+	if exitErr.ExitCode() != 42 {
+		t.Fatalf("helper exit code = %d, want 42 (output=%q)", exitErr.ExitCode(), outStr)
+	}
+	if !strings.Contains(outStr, "FAIL_CLOSED_EINVAL") {
+		t.Fatalf("helper output missing FAIL_CLOSED_EINVAL marker: %q", outStr)
 	}
 }

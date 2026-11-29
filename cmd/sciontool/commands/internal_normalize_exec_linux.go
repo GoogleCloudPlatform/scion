@@ -33,12 +33,22 @@ func setNoNewPrivs() error {
 // rawSetRLimitASAndExecve applies RLIMIT_AS via SYS_PRLIMIT64 and immediately
 // invokes SYS_EXECVE using raw syscalls and pre-allocated C-string pointers.
 // Neither call enters Go's entersyscall/exitsyscall scheduler path or allocates
-// on the Go heap, keeping the window between lowering RLIMIT_AS and replacing
-// the process image free of Go runtime memory allocation.
+// on the Go heap, and rawPrlimitASAndExecve is //go:nosplit so async preemption
+// cannot preempt this goroutine between lowering RLIMIT_AS and replacing the
+// process image.
 //
 // Fails closed: if SYS_PRLIMIT64 returns a non-zero errno, SYS_EXECVE is not
 // invoked.
 func rawSetRLimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) error {
+	prlimitErr, execErr := rawPrlimitASAndExecve(lim, argv0, argv, envv)
+	if prlimitErr != 0 {
+		return fmt.Errorf("normalize-exec: set RLIMIT_AS: %w", prlimitErr)
+	}
+	return execErr
+}
+
+//go:nosplit
+func rawPrlimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) (prlimitErrno, execErrno unix.Errno) {
 	_, _, errno := unix.RawSyscall6(
 		unix.SYS_PRLIMIT64,
 		0,
@@ -50,7 +60,7 @@ func rawSetRLimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) 
 	)
 	if errno != 0 {
 		runtime.KeepAlive(lim)
-		return fmt.Errorf("normalize-exec: set RLIMIT_AS: %w", errno)
+		return errno, 0
 	}
 	_, _, errno = unix.RawSyscall(
 		unix.SYS_EXECVE,
@@ -62,7 +72,7 @@ func rawSetRLimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) 
 	runtime.KeepAlive(argv0)
 	runtime.KeepAlive(argv)
 	runtime.KeepAlive(envv)
-	return errno
+	return 0, errno
 }
 
 func execFallback(_, _ []string) error {
