@@ -69,6 +69,12 @@ export interface SourceKindRegistration {
    */
   manage?: (rule: TriggerDefinition) => ManagedRuleLink | null;
   /**
+   * Optional closed vocabulary of preset IDs recognized by `createRedirect`.
+   * Deep-link `?preset=` values are forwarded to `createRedirect` only when
+   * listed here; unlisted values are dropped (passed as `undefined`).
+   */
+  presetIds?: readonly string[];
+  /**
    * Optional hook returning a same-origin app path where new rules of this
    * source kind are authored. When non-null, deep links redirect there and
    * the Create dialog shows a redirect notice with a CEL escape.
@@ -78,7 +84,7 @@ export interface SourceKindRegistration {
 
 export interface SourceCardContext {
   projectId: string;
-  triggers?: TriggerDefinition[];
+  triggers?: readonly TriggerDefinition[];
   onNavigateToCreate?: (opts: { sourceKind: string; presetId?: string }) => void;
 }
 
@@ -143,7 +149,8 @@ export interface FormAuthoringRegistration {
 export interface EventColumnDef {
   id: string;
   header: string;
-  render: (event: TriggerEventSummary) => TemplateResult | string | typeof nothing;
+  /** Renders plain text from hub-assigned event attributes (never raw HTML or payload bodies). */
+  render: (event: TriggerEventSummary) => string;
 }
 
 export interface EventColumnsRegistration {
@@ -164,6 +171,17 @@ export interface EventDetailRegistration {
   render: (event: TriggerEventDetail) => TemplateResult | typeof nothing;
 }
 
+/**
+ * Core/security action keys that a custom action editor may never own, overwrite,
+ * or delete (`type`, redacted `command`, `noAuth`, and hub-derived `untrustedVars`).
+ */
+export const FORBIDDEN_ACTION_EDITOR_OWNED_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'command',
+  'noAuth',
+  'untrustedVars',
+]);
+
 export interface ActionEditorContext {
   action: TriggerActionSpec;
   onChange: (next: TriggerActionSpec) => void;
@@ -174,9 +192,17 @@ export interface ActionEditorRegistration {
   /** Human-readable label shown in the action type selector. */
   label: string;
   /**
+   * Explicit allow-list of action payload keys this editor owns. Only keys in
+   * `ownedKeys` (excluding `FORBIDDEN_ACTION_EDITOR_OWNED_KEYS`) are applied
+   * from editor output; emitting `undefined` for an owned key deletes it, while
+   * all foreign or unknown keys on the action are preserved byte-identically.
+   */
+  ownedKeys: readonly string[];
+  /**
    * Optional list of source kinds for which this action type should be offered
    * in the action type selector. When omitted or empty, the action type is
-   * offered for all source kinds.
+   * offered for all source kinds. Existing actions always render their editor
+   * regardless of `sourceKinds`.
    */
   sourceKinds?: string[];
   /** Optional factory returning a default action payload when switching to this type. */
@@ -187,6 +213,57 @@ export interface ActionEditorRegistration {
   load?: () => Promise<unknown>;
   /** Renders the per-row editor for a single action. */
   render: (ctx: ActionEditorContext) => TemplateResult | typeof nothing;
+}
+
+/**
+ * Merges a custom action editor's emitted `updated` spec into `current`:
+ * - Always pins `type` to `current.type`.
+ * - Applies ONLY keys in `ownedKeys` (ignoring any key in
+ *   `FORBIDDEN_ACTION_EDITOR_OWNED_KEYS`).
+ * - Deletes an owned key when present in `updated` as `undefined`.
+ * - Preserves all foreign and unknown keys from `current` byte-identically.
+ */
+export function mergeCustomActionUpdate(
+  current: TriggerActionSpec,
+  updated: TriggerActionSpec,
+  ownedKeys: readonly string[] | undefined
+): TriggerActionSpec {
+  const next: Record<string, unknown> = { ...(current as unknown as Record<string, unknown>) };
+  if (ownedKeys && ownedKeys.length > 0 && updated && typeof updated === 'object') {
+    const patch = updated as unknown as Record<string, unknown>;
+    for (const key of ownedKeys) {
+      if (!key || FORBIDDEN_ACTION_EDITOR_OWNED_KEYS.has(key)) continue;
+      if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+      const val = patch[key];
+      if (val === undefined) {
+        delete next[key];
+      } else {
+        next[key] = val;
+      }
+    }
+  }
+  next['type'] = current.type;
+  return next as unknown as TriggerActionSpec;
+}
+
+/**
+ * Builds the default action payload when switching a row to a registered custom
+ * action type, always pinning `type` to `actionType` and copying only allowed
+ * `ownedKeys` from `createDefault()`.
+ */
+export function buildCustomActionDefault(
+  actionType: string,
+  custom: ActionEditorRegistration | undefined
+): TriggerActionSpec {
+  const base: TriggerActionSpec = { type: actionType };
+  if (!custom?.createDefault) return base;
+  try {
+    const raw = custom.createDefault();
+    return mergeCustomActionUpdate(base, raw, custom.ownedKeys);
+  } catch (err) {
+    console.error(`[triggers] action editor createDefault failed for ${actionType}:`, err);
+    return base;
+  }
 }
 
 const sourceKinds = new Map<string, SourceKindRegistration>();
@@ -395,7 +472,27 @@ export function getEventColumnsRegistration(
 export function getEventColumns(sourceKind: string): EventColumnDef[] {
   const entry = getEventColumnsRegistration(sourceKind);
   if (!entry) return [];
-  return entry.columns(sourceKind);
+  try {
+    const cols = entry.columns(sourceKind);
+    return Array.isArray(cols) ? cols : [];
+  } catch (err) {
+    console.error(`[triggers] event columns hook failed for ${sourceKind}:`, err);
+    return [];
+  }
+}
+
+/**
+ * Safely renders a single event column cell as plain text, catching any
+ * extension error so a faulty provider cannot break the Events or History table.
+ */
+export function renderEventColumnCell(col: EventColumnDef, event: TriggerEventSummary): string {
+  try {
+    const value = col.render(event);
+    return typeof value === 'string' ? value : String(value ?? '—');
+  } catch (err) {
+    console.error(`[triggers] event column render failed for ${col.id}:`, err);
+    return '—';
+  }
 }
 
 /** Returns the enabled event-detail registration for `sourceKind`, if any. */
@@ -439,21 +536,29 @@ export function getRegisteredActionEditors(sourceKind?: string): Array<{
 
 /**
  * Evaluates a source kind's `manage` hook for `rule`, refusing any result
- * whose `href` is not a safe same-origin app path.
+ * whose `href` is not a safe same-origin app path. Exceptions are logged and
+ * fall back to `null` so a faulty extension cannot break the Rules table.
  */
 export function getManagedRuleLink(rule: TriggerDefinition): ManagedRuleLink | null {
   const kind = rule.source?.kind;
   if (!kind) return null;
   const reg = getSourceKind(kind);
   if (!reg?.manage) return null;
-  const res = reg.manage(rule);
-  if (!res || !isSafeAppPath(res.href)) return null;
-  return res;
+  try {
+    const res = reg.manage(rule);
+    if (!res || !isSafeAppPath(res.href)) return null;
+    return res;
+  } catch (err) {
+    console.error(`[triggers] manage hook failed for ${kind}:`, err);
+    return null;
+  }
 }
 
 /**
- * Evaluates a source kind's `createRedirect` hook, refusing any target that
- * is not a safe same-origin app path.
+ * Evaluates a source kind's `createRedirect` hook, forwarding `presetId` only
+ * when it appears in the registration's declared `presetIds` vocabulary, and
+ * refusing any target that is not a safe same-origin app path. Exceptions are
+ * logged and fall back to `null` so a faulty extension cannot break page boot.
  */
 export function getCreateRedirectUrl(
   sourceKind: string,
@@ -463,8 +568,15 @@ export function getCreateRedirectUrl(
   if (!sourceKind || !projectId) return null;
   const reg = getSourceKind(sourceKind);
   if (!reg?.createRedirect) return null;
-  const target = reg.createRedirect(projectId, presetId);
-  return isSafeAppPath(target) ? target : null;
+  const validPresetId =
+    presetId && reg.presetIds && reg.presetIds.includes(presetId) ? presetId : undefined;
+  try {
+    const target = reg.createRedirect(projectId, validPresetId);
+    return isSafeAppPath(target) ? target : null;
+  } catch (err) {
+    console.error(`[triggers] createRedirect hook failed for ${sourceKind}:`, err);
+    return null;
+  }
 }
 
 /**

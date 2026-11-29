@@ -35,9 +35,11 @@ import {
   type TriggerActionSpec,
 } from './types.js';
 import {
+  buildCustomActionDefault,
   ensureExtensionLoaded,
   getActionEditor,
   getRegisteredActionEditors,
+  mergeCustomActionUpdate,
   type ActionEditorRegistration,
 } from './source-extensions.js';
 
@@ -310,7 +312,7 @@ export class ScionTriggerActionEditor extends LitElement {
       replacement = createDefaultMessageAction();
     } else {
       const custom = nextType !== 'exec' ? getActionEditor(nextType) : undefined;
-      replacement = custom?.createDefault ? custom.createDefault() : { type: nextType };
+      replacement = buildCustomActionDefault(nextType, custom);
     }
     const next = this.actions.map((a, i) => (i === index ? replacement : a));
     this.emitActions(next);
@@ -712,11 +714,7 @@ export class ScionTriggerActionEditor extends LitElement {
           readonly: this.readonly,
           onChange: (updated) => {
             if (this.readonly) return;
-            const merged: TriggerActionSpec = {
-              ...action,
-              ...updated,
-              type: updated.type || action.type,
-            };
+            const merged = mergeCustomActionUpdate(action, updated, customEditor.ownedKeys);
             const next = this.actions.map((a, i) => (i === index ? merged : a));
             this.emitActions(next);
           },

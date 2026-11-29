@@ -980,6 +980,23 @@ export class ScionTriggerList extends LitElement {
     return a.type;
   }
 
+  private formatActionDetailLine(a: TriggerActionSpec): string {
+    if (a.type === 'exec') {
+      return formatRedactedExecSummary(a);
+    }
+    if (a.type === 'message') {
+      const target = a.agentName || a.agentId || 'agent';
+      return a.message ? `message → ${target}: ${a.message}` : `message → ${target}`;
+    }
+    if (a.type === 'dispatch_agent') {
+      const target = a.template || 'template';
+      return a.task ? `dispatch_agent → ${target}: ${a.task}` : `dispatch_agent → ${target}`;
+    }
+    const targetSuffix = a.target ? ` (${a.target})` : '';
+    const bodySuffix = a.body ? `: ${a.body}` : '';
+    return `${a.type}${targetSuffix}${bodySuffix}`;
+  }
+
   private endpointLabel(source: { kind: string; id: string }): string {
     if (source.kind === 'webhook') {
       const found = this.endpoints.find((ep) => ep.id === source.id);
@@ -1188,12 +1205,25 @@ export class ScionTriggerList extends LitElement {
                                   </div>
                                   <div>
                                     <div class="detail-label">Where Rules</div>
-                                    <div class="mono">
+                                    <div class="mono" data-trigger-detail-rules=${tr.id}>
                                       ${tr.match.rules.length === 0
                                         ? 'Types-only (no where rules)'
                                         : tr.match.rules.map(
                                             (r, i) =>
                                               html`<div>${i + 1}. [${r.dialect}] ${r.expr}</div>`
+                                          )}
+                                    </div>
+                                  </div>
+                                  <div data-trigger-detail-actions=${tr.id}>
+                                    <div class="detail-label">Actions</div>
+                                    <div class="mono">
+                                      ${getTriggerActions(tr).length === 0
+                                        ? '—'
+                                        : getTriggerActions(tr).map(
+                                            (a, i) =>
+                                              html`<div>
+                                                ${i + 1}. ${this.formatActionDetailLine(a)}
+                                              </div>`
                                           )}
                                     </div>
                                   </div>

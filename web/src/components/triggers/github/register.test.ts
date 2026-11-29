@@ -148,6 +148,9 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(getCreateRedirectUrl('github', 'proj-1', 'github.command')).toBe(
       '/projects/proj-1/github?add=github.command'
     );
+    expect(getCreateRedirectUrl('github', 'proj-1', 'unknown.preset')).toBe(
+      '/projects/proj-1/github'
+    );
   });
 
   it('enforces M5 §8 item 1a on the Triggers page: form-managed GitHub rules are read-only with link, pause/resume/delete work, CEL-only stays editable, create redirects', async () => {

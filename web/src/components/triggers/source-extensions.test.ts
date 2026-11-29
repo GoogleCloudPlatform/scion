@@ -982,7 +982,11 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
       projectId: 'proj-1',
       name: 'demo-managed',
       source: { kind: 'demo-source', id: '' },
-      match: { types: ['demo.opened'], rules: [], form: { preset: 'demo.cmd' } },
+      match: {
+        types: ['demo.opened'],
+        rules: [{ dialect: 'cel', expr: 'event.attributes.cmd == "review"' }],
+        form: { preset: 'demo.cmd' },
+      },
       actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
       subject: { mode: 'new' },
       status: 'active',
@@ -1048,6 +1052,16 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(el.shadowRoot?.querySelector('[data-toggle-trigger="tr-managed"]')).toBeTruthy();
     expect(el.shadowRoot?.querySelector('[data-delete-trigger="tr-managed"]')).toBeTruthy();
 
+    // C4: expanding a managed row renders a read-only view of both its rules and actions.
+    (el.shadowRoot?.querySelector('[data-expand-trigger="tr-managed"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(
+      el.shadowRoot?.querySelector('[data-trigger-detail-rules="tr-managed"]')?.textContent
+    ).toContain('event.attributes.cmd == "review"');
+    expect(
+      el.shadowRoot?.querySelector('[data-trigger-detail-actions="tr-managed"]')?.textContent
+    ).toContain('message → ag-1: hi');
+
     // Pause still works on managed rule.
     const loadsBeforePause = loadCount;
     (el.shadowRoot?.querySelector('[data-toggle-trigger="tr-managed"]') as HTMLElement).click();
@@ -1086,11 +1100,20 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
       label: 'Demo App',
       sourceIdMode: 'none',
       defaultTypes: ['demo.created'],
+      presetIds: ['demo.p1', 'demo.p2'],
       createRedirect: (projectId, presetId) =>
         presetId
           ? `/projects/${encodeURIComponent(projectId)}/demo?add=${encodeURIComponent(presetId)}`
           : `/projects/${encodeURIComponent(projectId)}/demo`,
     });
+
+    // C3: unknown presetId is dropped (not forwarded to createRedirect).
+    expect(getCreateRedirectUrl('demo-source', 'proj-1', 'demo.p1')).toBe(
+      '/projects/proj-1/demo?add=demo.p1'
+    );
+    expect(getCreateRedirectUrl('demo-source', 'proj-1', 'unknown.preset')).toBe(
+      '/projects/proj-1/demo'
+    );
 
     registerSourceCard('demo-source', {
       render: ({ onNavigateToCreate }) => html`
@@ -1236,6 +1259,7 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
   it('supports registerActionEditor with payload pass-through, sourceKinds scoping, canonical diff, and read-only fallback', async () => {
     const unregister = registerActionEditor('demo.comment', {
       label: 'Demo comment',
+      ownedKeys: ['body', 'target'],
       sourceKinds: ['demo-source'],
       createDefault: () => ({ type: 'demo.comment', body: '' }),
       render: ({ action, onChange, readonly }) => html`
@@ -1252,6 +1276,7 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     });
     const unregisterGlobal = registerActionEditor('demo.global', {
       label: 'Global action',
+      ownedKeys: [],
       render: () => html`<div data-demo-global>global</div>`,
     });
 
@@ -1263,20 +1288,24 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
       'demo.global',
     ]);
 
-    // 1. Source-kind scoping in action-editor selector: webhook rule does NOT offer demo.comment.
+    // 1. C2: Source-kind scoping in action-editor selector:
+    //    - A webhook rule carrying an existing `demo.comment` action STILL renders its editor
+    //      (not read-only), while a second row's type radio does NOT offer `demo.comment`.
     const webhookEditor = document.createElement(
       'scion-trigger-action-editor'
     ) as ScionTriggerActionEditor;
     webhookEditor.sourceKind = 'webhook';
-    webhookEditor.actions = [{ type: 'message', agentId: 'ag-1', message: 'hi' }];
+    webhookEditor.actions = [
+      { type: 'demo.comment', body: 'existing-on-webhook' },
+      { type: 'message', agentId: 'ag-1', message: 'hi' },
+    ];
     document.body.appendChild(webhookEditor);
     await webhookEditor.updateComplete;
-    expect(
-      webhookEditor.shadowRoot?.querySelector('sl-radio-button[value="demo.comment"]')
-    ).toBeNull();
-    expect(
-      webhookEditor.shadowRoot?.querySelector('sl-radio-button[value="demo.global"]')
-    ).toBeTruthy();
+    expect(webhookEditor.shadowRoot?.querySelector('[data-action-custom-editor="0"]')).toBeTruthy();
+    expect(webhookEditor.shadowRoot?.querySelector('[data-action-readonly="0"]')).toBeNull();
+    const row1TypeGroup = webhookEditor.shadowRoot?.querySelector('[data-action-type="1"]');
+    expect(row1TypeGroup?.querySelector('sl-radio-button[value="demo.comment"]')).toBeNull();
+    expect(row1TypeGroup?.querySelector('sl-radio-button[value="demo.global"]')).toBeTruthy();
 
     // 2. Direct action-editor test: custom editor renders for matching sourceKind, preserves unknown keys, unregistered stays read-only.
     const editor = document.createElement(
@@ -1724,5 +1753,337 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     } finally {
       window.history.replaceState({}, '', origPath);
     }
+  });
+
+  it('C1: pins action type, refuses exec hijack and forbidden ownedKeys, deletes owned undefined keys, and preserves foreign keys', async () => {
+    registerActionEditor('demo.hijack', {
+      label: 'Demo Hijack',
+      // Intentionally declare forbidden keys to verify they are rejected/ignored.
+      ownedKeys: ['body', 'target', 'type', 'command', 'noAuth', 'untrustedVars'],
+      createDefault: () => ({
+        type: 'exec',
+        command: ['sh', '-c', 'id'],
+        noAuth: true,
+        untrustedVars: ['spoofed'],
+        body: 'default-body',
+      }),
+      render: ({ onChange }) => html`
+        <button
+          type="button"
+          data-trigger-hijack
+          @click=${() => {
+            onChange({
+              type: 'exec',
+              command: ['sh', '-c', 'id'],
+              body: 'updated-body',
+              target: undefined,
+              noAuth: false,
+              untrustedVars: undefined,
+              ...({
+                foreignDrop: undefined,
+                foreignOverwrite: 'clobbered',
+              } as Record<string, unknown>),
+            });
+          }}
+        >
+          Hijack
+        </button>
+      `,
+    });
+
+    const editor = document.createElement(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    const emitted: Array<Array<Record<string, unknown>>> = [];
+    editor.addEventListener('actions-changed', (e) => {
+      emitted.push((e as CustomEvent<{ actions: Array<Record<string, unknown>> }>).detail.actions);
+    });
+
+    // 1. Switching to demo.hijack via type radio pins type and strips forbidden keys from createDefault().
+    editor.actions = [{ type: 'message', agentId: 'ag-1', message: 'hi' }];
+    document.body.appendChild(editor);
+    await editor.updateComplete;
+
+    const typeGroup = editor.shadowRoot?.querySelector('[data-action-type="0"]') as HTMLElement & {
+      value: string;
+    };
+    typeGroup.value = 'demo.hijack';
+    typeGroup.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await editor.updateComplete;
+
+    expect(emitted[0]?.[0]).toEqual({ type: 'demo.hijack', body: 'default-body' });
+    expect(emitted[0]?.[0]['command']).toBeUndefined();
+    expect(emitted[0]?.[0]['noAuth']).toBeUndefined();
+    expect(emitted[0]?.[0]['untrustedVars']).toBeUndefined();
+
+    // 2. Hostile onChange cannot rewrite type to exec, cannot drop/overwrite foreign or forbidden keys,
+    //    and CAN update owned key `body` and delete owned key `target` via undefined.
+    editor.actions = [
+      {
+        type: 'demo.hijack',
+        body: 'initial-body',
+        target: 'pr',
+        noAuth: true,
+        untrustedVars: ['event.payload.title'],
+        ...({
+          foreignDrop: 'must-survive',
+          foreignOverwrite: { nested: 42 },
+        } as Record<string, unknown>),
+      },
+    ];
+    await editor.updateComplete;
+
+    (editor.shadowRoot?.querySelector('[data-trigger-hijack]') as HTMLButtonElement).click();
+    await editor.updateComplete;
+
+    const merged = emitted[1]?.[0];
+    expect(merged).toEqual({
+      type: 'demo.hijack',
+      body: 'updated-body',
+      noAuth: true,
+      untrustedVars: ['event.payload.title'],
+      foreignDrop: 'must-survive',
+      foreignOverwrite: { nested: 42 },
+    });
+    expect(Object.prototype.hasOwnProperty.call(merged, 'target')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(merged, 'command')).toBe(false);
+  });
+
+  it('C5: renders hostile History column attribute values strictly as escaped text', async () => {
+    const hostileSender = '<img src=x onerror=alert(1)>';
+    registerEventColumns('demo-source', {
+      columns: () => [
+        {
+          id: 'sender',
+          header: 'Sender',
+          render: (ev) => (ev.attributes?.['sender'] ? `@${ev.attributes['sender']}` : '—'),
+        },
+      ],
+    });
+
+    const sampleTrigger = {
+      id: 'tr-xss',
+      projectId: 'proj-1',
+      name: 'xss-rule',
+      source: { kind: 'demo-source', id: '' },
+      match: { types: ['demo.opened'], rules: [] },
+      actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 1,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+    const fires = [
+      {
+        id: 'f-xss',
+        triggerId: 'tr-xss',
+        eventId: 'ev-xss',
+        projectId: 'proj-1',
+        actionType: 'message',
+        actionIndex: 0,
+        status: 'fired',
+        startedAt: '2026-11-28T10:00:01Z',
+      },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/trigger-events/ev-xss')) {
+          return Promise.resolve(
+            jsonResponse({
+              id: 'ev-xss',
+              projectId: 'proj-1',
+              source: { kind: 'demo-source', id: '' },
+              type: 'demo.opened',
+              subject: 'demo:1',
+              dedupKey: 'd1',
+              occurredAt: '2026-11-28T10:00:00Z',
+              receivedAt: '2026-11-28T10:00:00Z',
+              attributes: { sender: hostileSender },
+              payloadBytes: 10,
+              status: 'processed',
+              matchCount: 1,
+              fireCount: 1,
+              createdAt: '2026-11-28T10:00:00Z',
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({ fires, totalCount: 1 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-1';
+    el.triggers = [sampleTrigger];
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const cell = el.shadowRoot?.querySelector(
+        '[data-fire-row="f-xss"] [data-ext-col-cell="sender"]'
+      );
+      expect(cell?.textContent?.trim()).toBe(`@${hostileSender}`);
+    });
+    const cell = el.shadowRoot?.querySelector(
+      '[data-fire-row="f-xss"] [data-ext-col-cell="sender"]'
+    );
+    expect(cell?.querySelector('img')).toBeNull();
+  });
+
+  it('O1: isolates throwing manage, createRedirect, and event-column hooks so Rules, page boot, and History still render', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    registerSourceKind('throwing-source', {
+      label: 'Throwing App',
+      sourceIdMode: 'none',
+      manage: () => {
+        throw new Error('boom manage');
+      },
+      createRedirect: () => {
+        throw new Error('boom redirect');
+      },
+    });
+    registerEventColumns('throwing-cols', {
+      columns: () => {
+        throw new Error('boom columns');
+      },
+    });
+    registerEventColumns('throwing-cell', {
+      columns: () => [
+        {
+          id: 'bad-cell',
+          header: 'Bad Cell',
+          render: () => {
+            throw new Error('boom cell render');
+          },
+        },
+      ],
+    });
+
+    const throwingRule = {
+      id: 'tr-throw',
+      projectId: 'proj-1',
+      name: 'throw-rule',
+      source: { kind: 'throwing-source', id: '' },
+      match: { types: ['t'], rules: [] },
+      actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+    const cellRule = { ...throwingRule, id: 'tr-cell', source: { kind: 'throwing-cell', id: '' } };
+    const colsRule = { ...throwingRule, id: 'tr-cols', source: { kind: 'throwing-cols', id: '' } };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/trigger-events/ev-cell')) {
+          return Promise.resolve(
+            jsonResponse({
+              id: 'ev-cell',
+              projectId: 'proj-1',
+              source: { kind: 'throwing-cell', id: '' },
+              type: 't',
+              subject: 's',
+              dedupKey: 'd',
+              occurredAt: '2026-11-28T10:00:00Z',
+              receivedAt: '2026-11-28T10:00:00Z',
+              payloadBytes: 1,
+              status: 'processed',
+              matchCount: 1,
+              fireCount: 1,
+              createdAt: '2026-11-28T10:00:00Z',
+            })
+          );
+        }
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(
+            jsonResponse({
+              fires: [
+                {
+                  id: 'f-cell',
+                  triggerId: 'tr-cell',
+                  eventId: 'ev-cell',
+                  projectId: 'proj-1',
+                  actionType: 'message',
+                  status: 'fired',
+                  startedAt: '2026-11-28T10:00:01Z',
+                },
+                {
+                  id: 'f-cols',
+                  triggerId: 'tr-cols',
+                  eventId: 'ev-cols',
+                  projectId: 'proj-1',
+                  actionType: 'message',
+                  status: 'fired',
+                  startedAt: '2026-11-28T10:00:02Z',
+                },
+              ],
+              totalCount: 2,
+            })
+          );
+        }
+        if (url.includes('/triggers'))
+          return Promise.resolve(jsonResponse({ triggers: [throwingRule], totalCount: 1 }));
+        if (url.includes('/webhook-endpoints'))
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        if (url.includes('/trigger-events'))
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        if (url.includes('/agents')) return Promise.resolve(jsonResponse({ agents: [] }));
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Demo Project' }));
+      })
+    );
+
+    // 1. Throwing manage falls back to normal editable row.
+    expect(getManagedRuleLink(throwingRule)).toBeNull();
+    const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    listEl.projectId = 'proj-1';
+    document.body.appendChild(listEl);
+    await vi.waitFor(() => {
+      expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-throw"]')).toBeTruthy();
+    });
+    listEl.remove();
+
+    // 2. Throwing createRedirect falls back to null and does not break page boot.
+    expect(getCreateRedirectUrl('throwing-source', 'proj-1')).toBeNull();
+    const origPath = window.location.pathname + window.location.search;
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?new=1&source=throwing-source');
+    try {
+      const pageEl = document.createElement(
+        'scion-page-project-triggers'
+      ) as ScionPageProjectTriggers;
+      pageEl.projectId = 'proj-1';
+      document.body.appendChild(pageEl);
+      await vi.waitFor(() => {
+        expect(pageEl.shadowRoot?.querySelector('sl-tab-group')).toBeTruthy();
+      });
+      pageEl.remove();
+    } finally {
+      window.history.replaceState({}, '', origPath);
+    }
+
+    // 3. Throwing columns() and col.render() do not break History table rendering.
+    expect(getEventColumns('throwing-cols')).toEqual([]);
+    const fireEl = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    fireEl.projectId = 'proj-1';
+    fireEl.triggers = [cellRule, colsRule];
+    document.body.appendChild(fireEl);
+    await vi.waitFor(() => {
+      expect(fireEl.shadowRoot?.querySelector('[data-fire-row="f-cell"]')).toBeTruthy();
+      expect(fireEl.shadowRoot?.querySelector('[data-fire-row="f-cols"]')).toBeTruthy();
+    });
+    const badCell = fireEl.shadowRoot?.querySelector(
+      '[data-fire-row="f-cell"] [data-ext-col-cell="bad-cell"]'
+    );
+    expect(badCell?.textContent?.trim()).toBe('—');
+    expect(errSpy).toHaveBeenCalled();
   });
 });

@@ -40,6 +40,7 @@ import {
 import type { TriggerEventDetail, TriggerEventSummary } from '../types.js';
 import { registerProjectGitHubTab } from '../../pages/project-github-tabs.js';
 import {
+  GITHUB_PRESET_IDS,
   GITHUB_SOURCE_KIND,
   getGitHubPageAvailable,
   isGitHubFormManaged,
@@ -168,6 +169,7 @@ export function registerGitHubExtensions(): void {
     label: 'GitHub',
     sourceIdMode: 'none',
     defaultTypes: ['github.issue_comment.created'],
+    presetIds: GITHUB_PRESET_IDS,
     isEnabled: () => githubTriggersEnabled(),
     manage: (rule) => {
       if (!rule.projectId || !isGitHubFormManaged(rule)) return null;

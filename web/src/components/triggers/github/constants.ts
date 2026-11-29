@@ -44,6 +44,16 @@ export const GITHUB_COMMENT_DEFAULT_TARGET = 'event';
 
 export type GitHubTokenPolicy = 'installation' | 'user_preferred' | '';
 
+/** Closed vocabulary of GitHub trigger preset IDs recognized by `createRedirect`. */
+export const GITHUB_PRESET_IDS: readonly string[] = [
+  GITHUB_COMMAND_PRESET_ID,
+  'github.pr_opened',
+  'github.pr_updated',
+  'github.issue_opened',
+  'github.label_added',
+  'github.review_submitted',
+] as const;
+
 /**
  * Extracts the non-empty preset ID from a trigger's `match.form`, or returns
  * `null` if the trigger is not form-managed by a preset. Shared between

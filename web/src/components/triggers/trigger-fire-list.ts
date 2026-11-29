@@ -40,6 +40,7 @@ import {
   ensureExtensionLoaded,
   getEventColumns,
   getEventColumnsRegistration,
+  renderEventColumnCell,
   type EventColumnDef,
 } from './source-extensions.js';
 
@@ -584,11 +585,13 @@ export class ScionTriggerFireList extends LitElement {
                           </td>
                           <td>${this.renderStatusDetails(fire)}</td>
                           <td>${this.renderOutcome(fire)}</td>
-                          ${extraCols.map(({ kind, col }) =>
-                            fireEvent && fireKind === kind
-                              ? html`<td data-ext-col-cell=${col.id}>${col.render(fireEvent)}</td>`
-                              : html`<td data-ext-col-cell=${col.id}>—</td>`
-                          )}
+                          ${extraCols.map(({ kind, col }) => {
+                            const text =
+                              fireEvent && fireKind === kind
+                                ? renderEventColumnCell(col, fireEvent)
+                                : '—';
+                            return html`<td data-ext-col-cell=${col.id}>${text}</td>`;
+                          })}
                         </tr>
                       `;
                     })}
