@@ -27,6 +27,7 @@ import (
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit/kittest"
 )
 
 type hardeningConvFile struct {
@@ -372,5 +373,28 @@ func TestClaudeConverter_SingleAggregatedSessionMetaAcrossFilesAndGenerations(t 
 	}
 	if got, _ := meta.Stats["duplicate_usage_skipped"].(int); got != 1 {
 		t.Fatalf("stats.duplicate_usage_skipped = %v, want 1", meta.Stats["duplicate_usage_skipped"])
+	}
+}
+
+func TestClaudeConverter_KitConformance(t *testing.T) {
+	gen0 := "{corrupt-gen0\n" +
+		`{"type":"user","uuid":"u0","sessionId":"s-conf","timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"g0"}}` + "\n" +
+		hardeningAsstLine("a0", "s-conf", "m0", "req_01CONF00000000000001", "2026-11-28T10:00:01Z", `{"input_tokens":10,"output_tokens":5}`, `[{"type":"text","text":"r0"}]`)
+	gen1 := `{"type":"user","uuid":"u1","sessionId":"s-conf","timestamp":"2026-11-28T10:01:00Z","message":{"role":"user","content":"g1"}}` + "\n" +
+		hardeningAsstLine("a1", "s-conf", "m1", "req_01CONF00000000000002", "2026-11-28T10:01:01Z", `{"input_tokens":20,"output_tokens":6}`, `[{"type":"text","text":"r1"}]`) +
+		hardeningAsstLine("a0-replay", "s-conf", "m0", "req_01CONF00000000000001", "2026-11-28T10:00:01Z", `{"input_tokens":10,"output_tokens":5}`, `[{"type":"text","text":"r0"}]`)
+
+	res := kittest.CheckConformance(t, claude.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "2.1.296",
+			RunID:          "run-conformance",
+			Files: []convert.File{
+				{NativeRelativePath: ".claude/projects/-w/s-conf.jsonl", Generation: 0, Reader: strings.NewReader(gen0)},
+				{NativeRelativePath: ".claude/projects/-w/s-conf.jsonl", Generation: 1, Reader: strings.NewReader(gen1)},
+			},
+		}
+	}, nil)
+	if len(res.Metas) != 1 || len(res.Usage) != 2 || len(res.Steps) != 5 {
+		t.Fatalf("unexpected conformance counts: metas=%d usage=%d steps=%d", len(res.Metas), len(res.Usage), len(res.Steps))
 	}
 }

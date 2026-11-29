@@ -22,16 +22,21 @@
 // src/harbor/agents/installed/claude_code.py @ harbor==0.27.0), adapted to
 // bounded-memory streaming and Scion's exclusive token + usage_records contract.
 //
+// Shared output invariants (1 MiB envelope budgeting, L1 + ATIF schema
+// validation and lossless-metrics degradation, identifier capping, injective
+// dedupe_key construction and run-wide uniqueness, session aggregation, and
+// type-tolerant JSON decoding) are provided by pkg/trajectory/convert/kit.
+//
 // Memory and deduplication trade-offs:
 //   - Windowed per-file state stays O(1) / flat regardless of transcript size:
 //     streaming usage deduplication keeps a FIFO window of maxRecentUsageKeys
 //     (256) distinct base keys, open unresolved turns are capped at
 //     maxOpenTurns (64), and event UUID / completed tool_call sets each use a
 //     bounded FIFO ring set of 4096 entries.
-//   - Run-wide deduplication sets (emittedDedupeKeys and emittedATIFBaseKeys)
-//     are O(requests) using fixed 16-byte SHA-256 prefix keys: roughly 59 B
-//     per distinct request (~100 MiB at the 2 GiB raw transcript cap), well
-//     within the converter job's 768 MiB GOMEMLIMIT.
+//   - Run-wide deduplication sets (kit.DedupeGuard and baseKeyFlags) are
+//     O(requests) using fixed 16-byte SHA-256 prefix keys: roughly 59 B per
+//     distinct request (~100 MiB at the 2 GiB raw transcript cap), well within
+//     the converter job's 768 MiB GOMEMLIMIT.
 //   - Cross-file, cross-generation, and post-eviction (>256 API calls apart)
 //     deduplication is first-seen wins, not max.
 package claude
@@ -40,7 +45,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -50,11 +54,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
 )
 
 const (
@@ -63,6 +67,16 @@ const (
 	// ParserVersion is the converter parser version registered in
 	// pkg/telemetrycontract (contract-v2 §B).
 	ParserVersion = "claude-1"
+
+	// maxIdentifierBytes matches kit.DefaultMaxIdentifierBytes.
+	maxIdentifierBytes = kit.DefaultMaxIdentifierBytes
+
+	// maxCWDBytes bounds extra.cwd at ingestion (<= 6 KiB worst-case escaped).
+	maxCWDBytes = 1024
+
+	// maxToolCallsPerTurn caps how many tool calls are retained on a single
+	// ATIF step before excess calls are counted in extra.truncated_tool_calls.
+	maxToolCallsPerTurn = 128
 
 	// maxOpenTurns caps how many turns with unresolved tool_calls are kept in
 	// memory at once so streaming RSS stays bounded even on pathological logs.
@@ -86,10 +100,18 @@ const (
 	// syntheticModel is Claude Code's placeholder model name for non-LLM
 	// synthetic messages, which must be dropped.
 	syntheticModel = "<synthetic>"
-
-	truncationMarker = "... [truncated]"
 )
 
+// claudeDefaultZeroStatKeys lists the Claude-specific session_meta.stats
+// counters always emitted (even when 0) for backwards-compatible telemetry.
+var claudeDefaultZeroStatKeys = []string{
+	"lines_read",
+	"partial_trailing_lines",
+	"skipped_sidechain",
+	"dropped_synthetic",
+	"compaction_events",
+	"api_error_events",
+}
 // TestedHarnessVersions lists the glob patterns of Claude Code versions
 // verified against this converter (contract-v2 §F). When Input.HarnessVersion
 // is non-empty and matches none of these patterns, token_status is forced to
@@ -117,15 +139,7 @@ func (*Converter) ParserVersion() string { return ParserVersion }
 // IsTestedHarnessVersion reports whether ver matches TestedHarnessVersions.
 // An empty version returns true (no mismatch override triggered).
 func IsTestedHarnessVersion(ver string) bool {
-	if ver == "" {
-		return true
-	}
-	for _, pat := range TestedHarnessVersions {
-		if ok, err := path.Match(pat, ver); err == nil && ok {
-			return true
-		}
-	}
-	return false
+	return kit.IsTestedHarnessVersion(ver, TestedHarnessVersions)
 }
 
 // Convert streams usage_record, atif_step, and session_meta records for all
@@ -135,35 +149,54 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		return fmt.Errorf("claude converter: emit callback is nil")
 	}
 
-	// Copy and sort files deterministically by (NativeRelativePath, Generation).
-	files := make([]convert.File, len(in.Files))
-	copy(files, in.Files)
-	sort.SliceStable(files, func(i, j int) bool {
-		if files[i].NativeRelativePath != files[j].NativeRelativePath {
-			return files[i].NativeRelativePath < files[j].NativeRelativePath
-		}
-		return files[i].Generation < files[j].Generation
-	})
+	files := kit.SortFiles(in.Files)
 
-	// Run-scoped state shared across all files and generations:
-	// - stepIDBySession keeps step_id strictly increasing per session across generations.
-	// - lastValidatedStepID tracks the last emitted step_id per session for the emit choke point.
-	// - emittedDedupeKeys guarantees run-wide dedupe_key uniqueness using fixed 16-byte hashes (O(requests)).
-	// - baseKeyFlags tracks run-wide base-key supersession for usage (preventing
-	//   aggregate+iterations double counting across generations/files/evictions)
-	//   and prevents reopened turns from double-counting ATIF step metrics.
-	// - sessions / sessionOrder aggregate session_meta run-wide so each session_id
-	//   emits exactly one session_meta with combined stats across files and generations.
-	explicitVer := capIdentifier(in.HarnessVersion, maxIdentifierBytes)
+	explicitVer := kit.CapIdentifier(in.HarnessVersion, maxIdentifierBytes)
+	sessions := kit.NewSessionTracker(kit.DefaultMaxSessionsPerRun, explicitVer)
 	runState := &runSharedState{
 		explicitHarnessVersion: explicitVer,
 		explicitForceUnverif:   !IsTestedHarnessVersion(in.HarnessVersion),
-		stepIDBySession:        make(map[string]int),
-		lastValidatedStepID:    make(map[string]int),
-		emittedDedupeKeys:      make(map[[16]byte]struct{}),
+		sessions:               sessions,
 		baseKeyFlags:           make(map[[16]byte]uint8),
-		sessions:               make(map[string]*sessionSummary),
 	}
+
+	resolveSession := func(sid string) *kit.Session {
+		if sess := sessions.Get(sid); sess != nil {
+			return sess
+		}
+		return runState.curSession
+	}
+	emitter, err := kit.NewEmitter(kit.Config{
+		Harness:            HarnessName,
+		ParserVersion:      ParserVersion,
+		AgentName:          "claude-code",
+		Sessions:           sessions,
+		ShapeGateRequestID: shapeGateRequestID,
+		OnDegraded: func(sid string) {
+			if s := resolveSession(sid); s != nil {
+				s.DegradedRecords++
+			}
+		},
+		OnParseError: func(sid, msg string) {
+			if s := resolveSession(sid); s != nil {
+				s.RecordParseError(msg)
+			}
+		},
+		OnDuplicateUsage: func(sid string) {
+			if s := resolveSession(sid); s != nil {
+				s.DuplicateUsageSkipped++
+			}
+		},
+		OnUsageEmitted: func(sid string) {
+			if s := resolveSession(sid); s != nil {
+				s.UsageEmitted++
+			}
+		},
+	}, emit)
+	if err != nil {
+		return err
+	}
+	runState.emitter = emitter
 
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
@@ -172,23 +205,14 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if f.Reader == nil {
 			continue
 		}
-		if err := c.convertFile(ctx, f, runState, emit); err != nil {
+		if err := c.convertFile(ctx, f, runState); err != nil {
 			return err
 		}
 	}
 
 	// Emit exactly one aggregated session_meta per session_id touched in this
 	// run (including zero-step sessions) in deterministic first-seen order.
-	for _, sid := range runState.sessionOrder {
-		sess := runState.sessions[sid]
-		if sess == nil {
-			continue
-		}
-		if err := emitSessionMetaSummary(sess, runState.firstTranscriptVersion, emit); err != nil {
-			return err
-		}
-	}
-	return nil
+	return runState.emitter.EmitAllSessionMeta(runState.firstTranscriptVersion, claudeDefaultZeroStatKeys)
 }
 
 const (
@@ -200,170 +224,81 @@ type runSharedState struct {
 	explicitHarnessVersion string
 	explicitForceUnverif   bool
 	firstTranscriptVersion string
-	stepIDBySession        map[string]int
-	lastValidatedStepID    map[string]int
-	emittedDedupeKeys      map[[16]byte]struct{}
+	sessions               *kit.SessionTracker
+	emitter                *kit.Emitter
+	curSession             *kit.Session
 	baseKeyFlags           map[[16]byte]uint8
-	sessionOrder           []string
-	sessions               map[string]*sessionSummary
-}
-
-func (r *runSharedState) ensureSession(sid, relPath string, isSub bool, parentSID, subID string) *sessionSummary {
-	if existing, ok := r.sessions[sid]; ok {
-		return existing
-	}
-	sess := &sessionSummary{
-		sessionID:          sid,
-		nativeRelativePath: relPath,
-		isSubagent:         isSub,
-		parentSessionID:    parentSID,
-		subagentID:         subID,
-		agentVersion:       r.explicitHarnessVersion,
-	}
-	r.sessions[sid] = sess
-	r.sessionOrder = append(r.sessionOrder, sid)
-	return sess
-}
-
-func mergeSessionCounters(dst, src *sessionSummary) {
-	if dst == nil || src == nil || dst == src {
-		return
-	}
-	dst.linesRead += src.linesRead
-	dst.stepsEmitted += src.stepsEmitted
-	dst.usageEmitted += src.usageEmitted
-	dst.parseErrors += src.parseErrors
-	if dst.firstParseError == "" && src.firstParseError != "" {
-		dst.firstParseError = src.firstParseError
-	}
-	dst.partialTrailingLines += src.partialTrailingLines
-	dst.skippedSidechain += src.skippedSidechain
-	dst.droppedSynthetic += src.droppedSynthetic
-	dst.compactionEvents += src.compactionEvents
-	dst.apiErrorEvents += src.apiErrorEvents
-	dst.duplicateUsageSkipped += src.duplicateUsageSkipped
-	dst.degradedRecords += src.degradedRecords
-	if dst.agentVersion == "" && src.agentVersion != "" {
-		dst.agentVersion = src.agentVersion
-	}
-	if dst.defaultModel == "" && src.defaultModel != "" {
-		dst.defaultModel = src.defaultModel
-	}
-}
-
-func hashKey16(s string) [16]byte {
-	sum := sha256.Sum256([]byte(s))
-	var out [16]byte
-	copy(out[:], sum[:16])
-	return out
-}
-
-// boundedSet is a fixed-capacity FIFO string set with O(1) lookup and O(1)
-// eviction so dedupe tracking uses strictly bounded memory.
-type boundedSet struct {
-	cap   int
-	ring  []string
-	head  int
-	count int
-	items map[string]struct{}
-}
-
-func newBoundedSet(capacity int) *boundedSet {
-	return &boundedSet{
-		cap:   capacity,
-		ring:  make([]string, capacity),
-		items: make(map[string]struct{}, capacity),
-	}
-}
-
-func (s *boundedSet) Has(v string) bool {
-	_, ok := s.items[v]
-	return ok
-}
-
-func (s *boundedSet) Add(v string) {
-	if _, ok := s.items[v]; ok {
-		return
-	}
-	if s.count == s.cap {
-		delete(s.items, s.ring[s.head])
-	} else {
-		s.count++
-	}
-	s.ring[s.head] = v
-	s.head = (s.head + 1) % s.cap
-	s.items[v] = struct{}{}
 }
 
 // rawEventJSON is the type-tolerant wire shape of a Claude Code JSONL line.
 // Loosely typed fields (such as toolUseResult, which Claude writes as an
 // object, string, or array depending on tool outcome, or message/usage) are
 // decoded as json.RawMessage and inspected only when they have the expected
-// JSON shape, while scalar fields use flex* decoders so type mismatches on
+// JSON shape, while scalar fields use kit.Flex* decoders so type mismatches on
 // optional fields never turn a valid transcript line into a parse error.
 type rawEventJSON struct {
-	Type              flexString      `json:"type"`
-	Subtype           flexString      `json:"subtype"`
-	UUID              flexString      `json:"uuid"`
-	SessionID         flexString      `json:"sessionId"`
-	AgentID           flexString      `json:"agentId"`
-	Version           flexString      `json:"version"`
-	Timestamp         flexString      `json:"timestamp"`
-	CWD               flexString      `json:"cwd"`
-	GitBranch         flexString      `json:"gitBranch"`
-	RequestID         flexString      `json:"requestId"`
-	Speed             flexString      `json:"speed"`
-	CostUSD           flexFloat64Ptr  `json:"costUSD"`
-	IsSidechain       flexBool        `json:"isSidechain"`
-	IsCompactSummary  flexBool        `json:"isCompactSummary"`
-	IsAPIErrorMessage flexBool        `json:"isApiErrorMessage"`
-	Error             json.RawMessage `json:"error"`
-	Summary           flexString      `json:"summary"`
-	UserType          flexString      `json:"userType"`
-	Message           json.RawMessage `json:"message"`
-	ToolUseResult     json.RawMessage `json:"toolUseResult"`
+	Type              kit.FlexString     `json:"type"`
+	Subtype           kit.FlexString     `json:"subtype"`
+	UUID              kit.FlexString     `json:"uuid"`
+	SessionID         kit.FlexString     `json:"sessionId"`
+	AgentID           kit.FlexString     `json:"agentId"`
+	Version           kit.FlexString     `json:"version"`
+	Timestamp         kit.FlexString     `json:"timestamp"`
+	CWD               kit.FlexString     `json:"cwd"`
+	GitBranch         kit.FlexString     `json:"gitBranch"`
+	RequestID         kit.FlexString     `json:"requestId"`
+	Speed             kit.FlexString     `json:"speed"`
+	CostUSD           kit.FlexFloat64Ptr `json:"costUSD"`
+	IsSidechain       kit.FlexBool       `json:"isSidechain"`
+	IsCompactSummary  kit.FlexBool       `json:"isCompactSummary"`
+	IsAPIErrorMessage kit.FlexBool       `json:"isApiErrorMessage"`
+	Error             json.RawMessage    `json:"error"`
+	Summary           kit.FlexString     `json:"summary"`
+	UserType          kit.FlexString     `json:"userType"`
+	Message           json.RawMessage    `json:"message"`
+	ToolUseResult     json.RawMessage    `json:"toolUseResult"`
 }
 
 type rawMessageJSON struct {
-	ID           flexString      `json:"id"`
-	Role         flexString      `json:"role"`
-	Model        flexString      `json:"model"`
-	StopReason   flexString      `json:"stop_reason"`
-	StopSequence flexString      `json:"stop_sequence"`
-	RequestID    flexString      `json:"requestId"`
-	Speed        flexString      `json:"speed"`
-	CostUSD      flexFloat64Ptr  `json:"costUSD"`
-	Content      json.RawMessage `json:"content"`
-	Usage        json.RawMessage `json:"usage"`
+	ID           kit.FlexString     `json:"id"`
+	Role         kit.FlexString     `json:"role"`
+	Model        kit.FlexString     `json:"model"`
+	StopReason   kit.FlexString     `json:"stop_reason"`
+	StopSequence kit.FlexString     `json:"stop_sequence"`
+	RequestID    kit.FlexString     `json:"requestId"`
+	Speed        kit.FlexString     `json:"speed"`
+	CostUSD      kit.FlexFloat64Ptr `json:"costUSD"`
+	Content      json.RawMessage    `json:"content"`
+	Usage        json.RawMessage    `json:"usage"`
 }
 
 type rawUsageJSON struct {
-	InputTokens              flexInt64Ptr    `json:"input_tokens"`
-	OutputTokens             flexInt64Ptr    `json:"output_tokens"`
-	CacheReadInputTokens     flexInt64Ptr    `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens flexInt64Ptr    `json:"cache_creation_input_tokens"`
-	CacheCreation            json.RawMessage `json:"cache_creation"`
-	ServiceTier              flexString      `json:"service_tier"`
-	Speed                    flexString      `json:"speed"`
-	Iterations               json.RawMessage `json:"iterations"`
+	InputTokens              kit.FlexInt64Ptr `json:"input_tokens"`
+	OutputTokens             kit.FlexInt64Ptr `json:"output_tokens"`
+	CacheReadInputTokens     kit.FlexInt64Ptr `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens kit.FlexInt64Ptr `json:"cache_creation_input_tokens"`
+	CacheCreation            json.RawMessage  `json:"cache_creation"`
+	ServiceTier              kit.FlexString   `json:"service_tier"`
+	Speed                    kit.FlexString   `json:"speed"`
+	Iterations               json.RawMessage  `json:"iterations"`
 }
 
 type rawCacheCreationJSON struct {
-	Ephemeral5mInputTokens flexInt64Ptr `json:"ephemeral_5m_input_tokens"`
-	Ephemeral1hInputTokens flexInt64Ptr `json:"ephemeral_1h_input_tokens"`
+	Ephemeral5mInputTokens kit.FlexInt64Ptr `json:"ephemeral_5m_input_tokens"`
+	Ephemeral1hInputTokens kit.FlexInt64Ptr `json:"ephemeral_1h_input_tokens"`
 }
 
 type rawUsageIterItemJSON struct {
-	Type                     flexString      `json:"type"`
-	Model                    flexString      `json:"model"`
-	InputTokens              flexInt64Ptr    `json:"input_tokens"`
-	OutputTokens             flexInt64Ptr    `json:"output_tokens"`
-	CacheReadInputTokens     flexInt64Ptr    `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens flexInt64Ptr    `json:"cache_creation_input_tokens"`
-	CacheCreation            json.RawMessage `json:"cache_creation"`
-	ServiceTier              flexString      `json:"service_tier"`
-	Speed                    flexString      `json:"speed"`
-	CostUSD                  flexFloat64Ptr  `json:"costUSD"`
+	Type                     kit.FlexString     `json:"type"`
+	Model                    kit.FlexString     `json:"model"`
+	InputTokens              kit.FlexInt64Ptr   `json:"input_tokens"`
+	OutputTokens             kit.FlexInt64Ptr   `json:"output_tokens"`
+	CacheReadInputTokens     kit.FlexInt64Ptr   `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens kit.FlexInt64Ptr   `json:"cache_creation_input_tokens"`
+	CacheCreation            json.RawMessage    `json:"cache_creation"`
+	ServiceTier              kit.FlexString     `json:"service_tier"`
+	Speed                    kit.FlexString     `json:"speed"`
+	CostUSD                  kit.FlexFloat64Ptr `json:"costUSD"`
 }
 
 func decodeRawEvent(trimmed []byte) (rawEvent, error) {
@@ -386,7 +321,7 @@ func decodeRawEvent(trimmed []byte) (rawEvent, error) {
 		GitBranch:         string(wire.GitBranch),
 		RequestID:         string(wire.RequestID),
 		Speed:             string(wire.Speed),
-		CostUSD:           wire.CostUSD.val,
+		CostUSD:           wire.CostUSD.Val,
 		IsSidechain:       bool(wire.IsSidechain),
 		IsCompactSummary:  bool(wire.IsCompactSummary),
 		IsAPIErrorMessage: bool(wire.IsAPIErrorMessage),
@@ -396,7 +331,7 @@ func decodeRawEvent(trimmed []byte) (rawEvent, error) {
 		ToolUseResult:     wire.ToolUseResult,
 	}
 	var msgWire rawMessageJSON
-	if decodeJSONObjectIfObject(wire.Message, &msgWire) {
+	if kit.DecodeJSONObjectIfObject(wire.Message, &msgWire) {
 		msg := &rawMessage{
 			ID:           string(msgWire.ID),
 			Role:         string(msgWire.Role),
@@ -405,49 +340,49 @@ func decodeRawEvent(trimmed []byte) (rawEvent, error) {
 			StopSequence: string(msgWire.StopSequence),
 			RequestID:    string(msgWire.RequestID),
 			Speed:        string(msgWire.Speed),
-			CostUSD:      msgWire.CostUSD.val,
+			CostUSD:      msgWire.CostUSD.Val,
 			Content:      msgWire.Content,
 		}
 		var usageWire rawUsageJSON
-		if decodeJSONObjectIfObject(msgWire.Usage, &usageWire) {
+		if kit.DecodeJSONObjectIfObject(msgWire.Usage, &usageWire) {
 			u := &rawUsage{
-				InputTokens:              usageWire.InputTokens.val,
-				OutputTokens:             usageWire.OutputTokens.val,
-				CacheReadInputTokens:     usageWire.CacheReadInputTokens.val,
-				CacheCreationInputTokens: usageWire.CacheCreationInputTokens.val,
+				InputTokens:              usageWire.InputTokens.Val,
+				OutputTokens:             usageWire.OutputTokens.Val,
+				CacheReadInputTokens:     usageWire.CacheReadInputTokens.Val,
+				CacheCreationInputTokens: usageWire.CacheCreationInputTokens.Val,
 				ServiceTier:              string(usageWire.ServiceTier),
 				Speed:                    string(usageWire.Speed),
 			}
 			var ccWire rawCacheCreationJSON
-			if decodeJSONObjectIfObject(usageWire.CacheCreation, &ccWire) {
+			if kit.DecodeJSONObjectIfObject(usageWire.CacheCreation, &ccWire) {
 				u.CacheCreation = &rawCacheCreation{
-					Ephemeral5mInputTokens: ccWire.Ephemeral5mInputTokens.val,
-					Ephemeral1hInputTokens: ccWire.Ephemeral1hInputTokens.val,
+					Ephemeral5mInputTokens: ccWire.Ephemeral5mInputTokens.Val,
+					Ephemeral1hInputTokens: ccWire.Ephemeral1hInputTokens.Val,
 				}
 			}
 			var rawIters []json.RawMessage
-			if decodeJSONArrayIfArray(usageWire.Iterations, &rawIters) {
+			if kit.DecodeJSONArrayIfArray(usageWire.Iterations, &rawIters) {
 				for _, ri := range rawIters {
 					var itWire rawUsageIterItemJSON
-					if !decodeJSONObjectIfObject(ri, &itWire) {
+					if !kit.DecodeJSONObjectIfObject(ri, &itWire) {
 						continue
 					}
 					it := rawUsageIterItem{
 						Type:                     string(itWire.Type),
 						Model:                    string(itWire.Model),
-						InputTokens:              itWire.InputTokens.val,
-						OutputTokens:             itWire.OutputTokens.val,
-						CacheReadInputTokens:     itWire.CacheReadInputTokens.val,
-						CacheCreationInputTokens: itWire.CacheCreationInputTokens.val,
+						InputTokens:              itWire.InputTokens.Val,
+						OutputTokens:             itWire.OutputTokens.Val,
+						CacheReadInputTokens:     itWire.CacheReadInputTokens.Val,
+						CacheCreationInputTokens: itWire.CacheCreationInputTokens.Val,
 						ServiceTier:              string(itWire.ServiceTier),
 						Speed:                    string(itWire.Speed),
-						CostUSD:                  itWire.CostUSD.val,
+						CostUSD:                  itWire.CostUSD.Val,
 					}
 					var itCC rawCacheCreationJSON
-					if decodeJSONObjectIfObject(itWire.CacheCreation, &itCC) {
+					if kit.DecodeJSONObjectIfObject(itWire.CacheCreation, &itCC) {
 						it.CacheCreation = &rawCacheCreation{
-							Ephemeral5mInputTokens: itCC.Ephemeral5mInputTokens.val,
-							Ephemeral1hInputTokens: itCC.Ephemeral1hInputTokens.val,
+							Ephemeral5mInputTokens: itCC.Ephemeral5mInputTokens.Val,
+							Ephemeral1hInputTokens: itCC.Ephemeral1hInputTokens.Val,
 						}
 					}
 					u.Iterations = append(u.Iterations, it)
@@ -577,28 +512,6 @@ type turnState struct {
 	truncated          bool
 }
 
-type sessionSummary struct {
-	sessionID             string
-	nativeRelativePath    string
-	isSubagent            bool
-	parentSessionID       string
-	subagentID            string
-	agentVersion          string
-	defaultModel          string
-	linesRead             int
-	stepsEmitted          int
-	usageEmitted          int
-	parseErrors           int
-	firstParseError       string
-	partialTrailingLines  int
-	skippedSidechain      int
-	droppedSynthetic      int
-	compactionEvents      int
-	apiErrorEvents        int
-	duplicateUsageSkipped int
-	degradedRecords       int
-}
-
 type fileState struct {
 	relPath             string
 	fileTag             string
@@ -611,17 +524,17 @@ type fileState struct {
 	run                *runSharedState
 	idlessErrorOrdinal int
 
-	// curSession points either to a pending per-file default sessionSummary
+	// curSession points either to a pending per-file default kit.Session
 	// (before any event in this file carries a sessionId) or directly to the
-	// run-wide runState.sessions[sessionID] entry once bound.
-	curSession *sessionSummary
+	// run-wide runState.sessions entry once bound.
+	curSession *kit.Session
 
 	// Bounded working sets for streaming conversion.
 	openTurns      []*turnState
 	turnByMsgID    map[string]*turnState
 	pendingCalls   map[string]*toolCallState
-	completedCalls *boundedSet
-	seenEventUUIDs *boundedSet
+	completedCalls *kit.BoundedSet
+	seenEventUUIDs *kit.BoundedSet
 
 	// Bounded FIFO window of recent base usage entries (maxRecentUsageKeys).
 	usageFIFO  []string
@@ -634,36 +547,36 @@ func parseClaudePath(relPath string) (isSubagent bool, parentSessionID, subagent
 	base := strings.TrimSuffix(path.Base(norm), ".jsonl")
 	for i := 0; i < len(parts); i++ {
 		if parts[i] == "subagents" && i > 0 {
-			parent := capIdentifier(parts[i-1], maxIdentifierBytes)
-			aid := capIdentifier(strings.TrimPrefix(base, "agent-"), maxIdentifierBytes)
+			parent := kit.CapIdentifier(parts[i-1], maxIdentifierBytes)
+			aid := kit.CapIdentifier(strings.TrimPrefix(base, "agent-"), maxIdentifierBytes)
 			return true, parent, aid
 		}
 	}
-	return false, capIdentifier(base, maxIdentifierBytes), ""
+	return false, kit.CapIdentifier(base, maxIdentifierBytes), ""
 }
 
-func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *runSharedState, emit func(convert.Record) error) error {
+func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *runSharedState) error {
 	isSub, pathParent, pathSubID := parseClaudePath(f.NativeRelativePath)
 
 	initSID := pathParent
 	if isSub {
-		initSID = fmt.Sprintf("%s:subagent:%s", pathParent, pathSubID)
+		initSID = kit.CapSessionID(fmt.Sprintf("%s:subagent:%s", pathParent, pathSubID))
 	}
 	// Hold a pending local session summary until an event binds the real
 	// sessionId (or EOF is reached on a file with no sessionId events) so we
 	// never register a spurious filename-derived session_id in runState.
-	pendingSess := &sessionSummary{
-		sessionID:          initSID,
-		nativeRelativePath: f.NativeRelativePath,
-		isSubagent:         isSub,
-		parentSessionID:    pathParent,
-		subagentID:         pathSubID,
-		agentVersion:       runState.explicitHarnessVersion,
+	pendingSess := &kit.Session{
+		SessionID:          initSID,
+		NativeRelativePath: f.NativeRelativePath,
+		IsSubagent:         isSub,
+		ParentSessionID:    pathParent,
+		SubagentID:         pathSubID,
+		AgentVersion:       runState.explicitHarnessVersion,
 	}
 
 	st := &fileState{
 		relPath:         f.NativeRelativePath,
-		fileTag:         sha256Hex16(fmt.Sprintf("%s#%d", f.NativeRelativePath, f.Generation)),
+		fileTag:         kit.SHA256Hex16(fmt.Sprintf("%s#%d", f.NativeRelativePath, f.Generation)),
 		isSubagent:      isSub,
 		subagentID:      pathSubID,
 		parentSessionID: pathParent,
@@ -672,10 +585,11 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 		curSession:      pendingSess,
 		turnByMsgID:     make(map[string]*turnState),
 		pendingCalls:    make(map[string]*toolCallState),
-		completedCalls:  newBoundedSet(maxCompletedCalls),
-		seenEventUUIDs:  newBoundedSet(maxSeenUUIDs),
+		completedCalls:  kit.NewBoundedSet(maxCompletedCalls),
+		seenEventUUIDs:  kit.NewBoundedSet(maxSeenUUIDs),
 		usageByKey:      make(map[string]*baseUsageEntry, maxRecentUsageKeys),
 	}
+	runState.curSession = pendingSess
 
 	br := bufio.NewReaderSize(f.Reader, 64*1024)
 	for {
@@ -689,7 +603,7 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 		if readErr == io.EOF {
 			// Ignore partial final line lacking a terminating newline.
 			if len(line) > 0 && line[len(line)-1] != '\n' {
-				st.curSession.partialTrailingLines++
+				st.curSession.AddStat("partial_trailing_lines", 1)
 				break
 			}
 			if len(line) == 0 {
@@ -704,18 +618,18 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 			}
 			continue
 		}
-		st.curSession.linesRead++
+		st.curSession.AddStat("lines_read", 1)
 
 		ev, err := decodeRawEvent(trimmed)
 		if err != nil {
-			st.recordParseError(fmt.Sprintf("line %d: %v", st.curSession.linesRead, err))
+			st.curSession.RecordParseError(fmt.Sprintf("line %d: %v", st.curSession.Stat("lines_read"), err))
 			if readErr == io.EOF {
 				break
 			}
 			continue
 		}
 
-		if err := st.processEvent(&ev, emit); err != nil {
+		if err := st.processEvent(&ev); err != nil {
 			return err
 		}
 
@@ -725,10 +639,10 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 	}
 
 	// Flush all remaining open turns, then drain remaining usage entries in FIFO order.
-	if err := st.flushAllTurns(emit); err != nil {
+	if err := st.flushAllTurns(); err != nil {
 		return err
 	}
-	if err := st.drainUsageFIFO(emit); err != nil {
+	if err := st.drainUsageFIFO(); err != nil {
 		return err
 	}
 
@@ -736,108 +650,41 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 	// corrupt-only file), fold the pending filename-derived summary into
 	// runState so a zero-step session_meta is still emitted.
 	if !st.hasSessionFromEvent {
-		target := runState.ensureSession(st.sessionID, st.relPath, st.isSubagent, st.parentSessionID, st.subagentID)
-		mergeSessionCounters(target, st.curSession)
+		target := runState.sessions.Ensure(st.sessionID, st.relPath, st.isSubagent, st.parentSessionID, st.subagentID)
+		target.MergeFrom(st.curSession)
 		st.curSession = target
+		runState.curSession = target
 	}
 
 	return nil
 }
 
-func emitSessionMetaSummary(sess *sessionSummary, firstTranscriptVersion string, emit func(convert.Record) error) error {
-	ver := sess.agentVersion
-	if ver == "" {
-		ver = firstTranscriptVersion
-	}
-	if ver == "" {
-		ver = "unknown"
-	}
-	var modelPtr *string
-	if sess.defaultModel != "" {
-		m := sess.defaultModel
-		modelPtr = &m
-	}
-	var parentPtr *string
-	if sess.isSubagent && sess.parentSessionID != "" {
-		p := sess.parentSessionID
-		parentPtr = &p
-	}
-	stats := map[string]any{
-		"lines_read":              sess.linesRead,
-		"steps_emitted":           sess.stepsEmitted,
-		"usage_records_emitted":   sess.usageEmitted,
-		"partial_trailing_lines":  sess.partialTrailingLines,
-		"skipped_sidechain":       sess.skippedSidechain,
-		"dropped_synthetic":       sess.droppedSynthetic,
-		"compaction_events":       sess.compactionEvents,
-		"api_error_events":        sess.apiErrorEvents,
-		"duplicate_usage_skipped": sess.duplicateUsageSkipped,
-	}
-	if sess.degradedRecords > 0 {
-		stats["degraded_records"] = sess.degradedRecords
-	}
-	if sess.parseErrors > 0 {
-		stats["parse_error"] = map[string]any{
-			"count":       sess.parseErrors,
-			"first_error": truncateRunes(sess.firstParseError, 256),
-		}
-	}
-	meta := &convert.SessionMeta{
-		SessionID:          sess.sessionID,
-		NativeRelativePath: sess.nativeRelativePath,
-		Agent: atifv18.Agent{
-			Name:      "claude-code",
-			Version:   ver,
-			ModelName: modelPtr,
-			Extra: map[string]any{
-				"scion": map[string]any{
-					"parser_version": ParserVersion,
-				},
-			},
-		},
-		IsSubagent:      sess.isSubagent,
-		ParentSessionID: parentPtr,
-		Stats:           stats,
-	}
-	return emitSessionMetaRecord(convert.Record{
-		Type:        convert.RecordTypeSessionMeta,
-		SessionMeta: meta,
-	}, emit)
-}
-
-func (st *fileState) recordDegraded(sessionID string) {
-	if sess, ok := st.run.sessions[sessionID]; ok && sess != nil {
-		sess.degradedRecords++
-		return
-	}
-	if st.curSession != nil {
-		st.curSession.degradedRecords++
-	}
-}
-
-func (st *fileState) switchSessionIfNeeded(nextSID, nextParent, nextSubID string, emit func(convert.Record) error) error {
+func (st *fileState) switchSessionIfNeeded(nextSID, nextParent, nextSubID string) error {
 	if nextSID == "" {
 		return nil
 	}
+	nextSID = kit.CapSessionID(nextSID)
 	if !st.hasSessionFromEvent {
 		st.hasSessionFromEvent = true
-		if st.curSession.stepsEmitted == 0 && st.curSession.usageEmitted == 0 && len(st.openTurns) == 0 && len(st.usageFIFO) == 0 {
+		if st.curSession.StepsEmitted == 0 && st.curSession.UsageEmitted == 0 && len(st.openTurns) == 0 && len(st.usageFIFO) == 0 {
 			// Fold any pre-event counters (lines_read, early parse_error) from
 			// the pending filename-derived bucket into the run-wide session.
 			pending := st.curSession
-			target := st.run.ensureSession(nextSID, st.relPath, st.isSubagent, nextParent, nextSubID)
-			mergeSessionCounters(target, pending)
+			target := st.run.sessions.Ensure(nextSID, st.relPath, st.isSubagent, nextParent, nextSubID)
+			target.MergeFrom(pending)
 			st.curSession = target
-			st.sessionID = nextSID
+			st.run.curSession = target
+			st.sessionID = target.SessionID
 			st.parentSessionID = nextParent
 			st.subagentID = nextSubID
 			return nil
 		}
 		// Steps/usage were already emitted under the filename-derived default;
 		// register it in runState before switching.
-		defaultTarget := st.run.ensureSession(st.sessionID, st.relPath, st.isSubagent, st.parentSessionID, st.subagentID)
-		mergeSessionCounters(defaultTarget, st.curSession)
+		defaultTarget := st.run.sessions.Ensure(st.sessionID, st.relPath, st.isSubagent, st.parentSessionID, st.subagentID)
+		defaultTarget.MergeFrom(st.curSession)
 		st.curSession = defaultTarget
+		st.run.curSession = defaultTarget
 	}
 
 	if nextSID == st.sessionID {
@@ -846,70 +693,62 @@ func (st *fileState) switchSessionIfNeeded(nextSID, nextParent, nextSubID string
 
 	// Mid-file sessionId switch: flush open turns and drain usage under the
 	// previous session before switching so turns are never misattributed.
-	if err := st.flushAllTurns(emit); err != nil {
+	if err := st.flushAllTurns(); err != nil {
 		return err
 	}
-	if err := st.drainUsageFIFO(emit); err != nil {
+	if err := st.drainUsageFIFO(); err != nil {
 		return err
 	}
 
-	st.sessionID = nextSID
+	target := st.run.sessions.Ensure(nextSID, st.relPath, st.isSubagent, nextParent, nextSubID)
+	st.sessionID = target.SessionID
 	st.parentSessionID = nextParent
 	st.subagentID = nextSubID
-	st.curSession = st.run.ensureSession(nextSID, st.relPath, st.isSubagent, nextParent, nextSubID)
+	st.curSession = target
+	st.run.curSession = target
 	return nil
 }
 
-func truncateRunes(s string, maxRunes int) string {
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	return string(runes[:maxRunes])
-}
-
 func (st *fileState) nextStepID() int {
-	st.run.stepIDBySession[st.sessionID]++
-	st.curSession.stepsEmitted++
-	return st.run.stepIDBySession[st.sessionID]
-}
-
-func (st *fileState) recordParseError(msg string) {
-	st.curSession.parseErrors++
-	if st.curSession.firstParseError == "" {
-		st.curSession.firstParseError = msg
+	id := st.run.sessions.NextStepID(st.sessionID)
+	// When st.curSession is still the unbound per-file pending session,
+	// SessionTracker.NextStepID did not find it in sessions, so track
+	// StepsEmitted on the pending session directly until it folds in.
+	if st.run.sessions.Get(st.sessionID) == nil && !st.curSession.IndexOnly {
+		st.curSession.StepsEmitted++
 	}
+	return id
 }
 
-func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error) error {
+func (st *fileState) processEvent(ev *rawEvent) error {
 	// Normalize and cap free-form identifiers at ingestion so no downstream
 	// key, extra field, or envelope can grow unbounded.
-	ev.UUID = capIdentifier(ev.UUID, maxIdentifierBytes)
-	ev.SessionID = capIdentifier(ev.SessionID, maxIdentifierBytes)
-	ev.AgentID = capIdentifier(ev.AgentID, maxIdentifierBytes)
-	ev.Version = capIdentifier(ev.Version, maxIdentifierBytes)
-	ev.RequestID = capIdentifier(ev.RequestID, maxIdentifierBytes)
-	ev.Speed = capIdentifier(ev.Speed, maxIdentifierBytes)
-	ev.CWD = capIdentifier(ev.CWD, maxCWDBytes)
+	ev.UUID = kit.CapIdentifier(ev.UUID, maxIdentifierBytes)
+	ev.SessionID = kit.CapIdentifier(ev.SessionID, maxIdentifierBytes)
+	ev.AgentID = kit.CapIdentifier(ev.AgentID, maxIdentifierBytes)
+	ev.Version = kit.CapIdentifier(ev.Version, maxIdentifierBytes)
+	ev.RequestID = kit.CapIdentifier(ev.RequestID, maxIdentifierBytes)
+	ev.Speed = kit.CapIdentifier(ev.Speed, maxIdentifierBytes)
+	ev.CWD = kit.CapIdentifier(ev.CWD, maxCWDBytes)
 	if ev.Message != nil {
-		ev.Message.ID = capIdentifier(ev.Message.ID, maxIdentifierBytes)
+		ev.Message.ID = kit.CapIdentifier(ev.Message.ID, maxIdentifierBytes)
 		if ev.Message.Model != syntheticModel {
-			ev.Message.Model = capIdentifier(ev.Message.Model, maxIdentifierBytes)
+			ev.Message.Model = kit.CapIdentifier(ev.Message.Model, maxIdentifierBytes)
 		}
-		ev.Message.RequestID = capIdentifier(ev.Message.RequestID, maxIdentifierBytes)
-		ev.Message.Speed = capIdentifier(ev.Message.Speed, maxIdentifierBytes)
-		ev.Message.StopReason = capIdentifier(ev.Message.StopReason, maxIdentifierBytes)
-		ev.Message.StopSequence = capIdentifier(ev.Message.StopSequence, maxIdentifierBytes)
+		ev.Message.RequestID = kit.CapIdentifier(ev.Message.RequestID, maxIdentifierBytes)
+		ev.Message.Speed = kit.CapIdentifier(ev.Message.Speed, maxIdentifierBytes)
+		ev.Message.StopReason = kit.CapIdentifier(ev.Message.StopReason, maxIdentifierBytes)
+		ev.Message.StopSequence = kit.CapIdentifier(ev.Message.StopSequence, maxIdentifierBytes)
 		if ev.Message.Usage != nil {
-			ev.Message.Usage.Speed = capIdentifier(ev.Message.Usage.Speed, maxIdentifierBytes)
-			ev.Message.Usage.ServiceTier = capIdentifier(ev.Message.Usage.ServiceTier, maxIdentifierBytes)
+			ev.Message.Usage.Speed = kit.CapIdentifier(ev.Message.Usage.Speed, maxIdentifierBytes)
+			ev.Message.Usage.ServiceTier = kit.CapIdentifier(ev.Message.Usage.ServiceTier, maxIdentifierBytes)
 			for i := range ev.Message.Usage.Iterations {
 				it := &ev.Message.Usage.Iterations[i]
 				if it.Model != syntheticModel {
-					it.Model = capIdentifier(it.Model, maxIdentifierBytes)
+					it.Model = kit.CapIdentifier(it.Model, maxIdentifierBytes)
 				}
-				it.Speed = capIdentifier(it.Speed, maxIdentifierBytes)
-				it.ServiceTier = capIdentifier(it.ServiceTier, maxIdentifierBytes)
+				it.Speed = kit.CapIdentifier(it.Speed, maxIdentifierBytes)
+				it.ServiceTier = kit.CapIdentifier(it.ServiceTier, maxIdentifierBytes)
 			}
 		}
 	}
@@ -925,7 +764,7 @@ func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error)
 
 	// Skip sidechain lines in parent files; they are read from subagents/agent-*.jsonl.
 	if !st.isSubagent && ev.IsSidechain {
-		st.curSession.skippedSidechain++
+		st.curSession.AddStat("skipped_sidechain", 1)
 		return nil
 	}
 
@@ -936,27 +775,23 @@ func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error)
 		nextParent := st.parentSessionID
 		nextSub := st.subagentID
 		if ev.SessionID != "" {
-			if st.isSubagent {
-				nextParent = ev.SessionID
-			} else {
-				nextParent = ev.SessionID
-			}
+			nextParent = ev.SessionID
 		}
 		if ev.AgentID != "" && st.isSubagent {
 			nextSub = ev.AgentID
 		}
 		nextSID := nextParent
 		if st.isSubagent {
-			nextSID = fmt.Sprintf("%s:subagent:%s", nextParent, nextSub)
+			nextSID = kit.CapSessionID(fmt.Sprintf("%s:subagent:%s", nextParent, nextSub))
 		}
-		if err := st.switchSessionIfNeeded(nextSID, nextParent, nextSub, emit); err != nil {
+		if err := st.switchSessionIfNeeded(nextSID, nextParent, nextSub); err != nil {
 			return err
 		}
 	}
 
 	if ev.Version != "" {
-		if st.curSession.agentVersion == "" {
-			st.curSession.agentVersion = ev.Version
+		if st.curSession.AgentVersion == "" {
+			st.curSession.AgentVersion = ev.Version
 		}
 		if st.run.firstTranscriptVersion == "" {
 			st.run.firstTranscriptVersion = ev.Version
@@ -965,16 +800,16 @@ func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error)
 
 	// Handle summary / compaction boundary lines.
 	if ev.Type == "summary" || (ev.Type == "system" && ev.Subtype == "compact_boundary") {
-		st.curSession.compactionEvents++
-		if err := st.flushAllTurns(emit); err != nil {
+		st.curSession.AddStat("compaction_events", 1)
+		if err := st.flushAllTurns(); err != nil {
 			return err
 		}
 		if strings.TrimSpace(ev.Summary) != "" {
 			copied := true
-			summaryText, wasTrunc := truncateText(ev.Summary, maxFieldTextBytes)
+			summaryText, wasTrunc := kit.TruncateText(ev.Summary, maxFieldTextBytes)
 			step := &atifv18.Step{
 				StepID:          st.nextStepID(),
-				Timestamp:       optStrPtr(normalizeTimestamp(ev.Timestamp)),
+				Timestamp:       kit.OptStrPtr(kit.NormalizeTimestampStrict(ev.Timestamp)),
 				Source:          "system",
 				Message:         atifv18.TextMessage(summaryText),
 				IsCopiedContext: &copied,
@@ -982,16 +817,16 @@ func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error)
 			if wasTrunc {
 				step.Extra = map[string]any{"truncated": true}
 			}
-			return st.emitBoundedStep(step, emit)
+			return st.run.emitter.EmitStep(st.sessionID, step)
 		}
 		return nil
 	}
 
 	// Handle standalone API error lines.
-	isAPIError := ev.IsAPIErrorMessage || ev.Type == "api_error" || hasNonNullJSON(ev.Error)
+	isAPIError := ev.IsAPIErrorMessage || ev.Type == "api_error" || kit.HasNonNullJSON(ev.Error)
 	if isAPIError && ev.Type != "assistant" {
-		st.curSession.apiErrorEvents++
-		return st.recordAPIErrorUsage(ev, emit)
+		st.curSession.AddStat("api_error_events", 1)
+		return st.recordAPIErrorUsage(ev)
 	}
 
 	if ev.Message == nil {
@@ -1000,15 +835,15 @@ func (st *fileState) processEvent(ev *rawEvent, emit func(convert.Record) error)
 
 	switch ev.Type {
 	case "assistant":
-		return st.handleAssistant(ev, isAPIError, emit)
+		return st.handleAssistant(ev, isAPIError)
 	case "user":
-		return st.handleUser(ev, emit)
+		return st.handleUser(ev)
 	default:
 		return nil
 	}
 }
 
-func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(convert.Record) error) error {
+func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool) error {
 	msg := ev.Message
 	// Claude Code 2.1 writes API errors as type:"assistant" with
 	// isApiErrorMessage:true and model:"<synthetic>". Record them as
@@ -1016,21 +851,21 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 	// non-error <synthetic> placeholders, and skip emitting a synthetic ATIF step.
 	if msg.Model == syntheticModel {
 		if isAPIError {
-			st.curSession.apiErrorEvents++
-			return st.recordAPIErrorUsage(ev, emit)
+			st.curSession.AddStat("api_error_events", 1)
+			return st.recordAPIErrorUsage(ev)
 		}
-		st.curSession.droppedSynthetic++
+		st.curSession.AddStat("dropped_synthetic", 1)
 		return nil
 	}
 	if isAPIError {
-		st.curSession.apiErrorEvents++
+		st.curSession.AddStat("api_error_events", 1)
 	}
-	if msg.Model != "" && st.curSession.defaultModel == "" {
-		st.curSession.defaultModel = msg.Model
+	if msg.Model != "" && st.curSession.DefaultModel == "" {
+		st.curSession.DefaultModel = msg.Model
 	}
 
 	// Record usage (including iterations expansion and max-per-channel dedupe).
-	baseKey, err := st.recordAssistantUsage(ev, isAPIError, emit)
+	baseKey, err := st.recordAssistantUsage(ev, isAPIError)
 	if err != nil {
 		return err
 	}
@@ -1049,24 +884,24 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 	}
 	if turn == nil {
 		// Flush completed turns from the head before opening a new turn.
-		if err := st.flushCompletedPrefix(emit); err != nil {
+		if err := st.flushCompletedPrefix(); err != nil {
 			return err
 		}
 		// Enforce bounded open-turn window.
 		for len(st.openTurns) >= maxOpenTurns {
-			if err := st.flushOldestTurn(emit); err != nil {
+			if err := st.flushOldestTurn(); err != nil {
 				return err
 			}
 		}
 
 		modelName := msg.Model
 		if modelName == "" {
-			modelName = st.curSession.defaultModel
+			modelName = st.curSession.DefaultModel
 		}
 		extra := buildAssistantExtra(ev, st.isSubagent, st.subagentID)
 		turn = &turnState{
 			msgID:     msg.ID,
-			timestamp: normalizeTimestamp(ev.Timestamp),
+			timestamp: kit.NormalizeTimestampStrict(ev.Timestamp),
 			modelName: modelName,
 			extra:     extra,
 		}
@@ -1100,9 +935,9 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 	}
 
 	for _, tb := range toolBlocks {
-		callID := capIdentifier(stringField(tb, "id"), maxIdentifierBytes)
+		callID := kit.CapIdentifier(kit.StringField(tb, "id"), maxIdentifierBytes)
 		if callID == "" {
-			callID = capIdentifier(stringField(tb, "tool_use_id"), maxIdentifierBytes)
+			callID = kit.CapIdentifier(kit.StringField(tb, "tool_use_id"), maxIdentifierBytes)
 		}
 		if callID == "" {
 			continue
@@ -1130,7 +965,7 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 		tc := &toolCallState{
 			call: atifv18.ToolCall{
 				ToolCallID:   callID,
-				FunctionName: capIdentifier(stringField(tb, "name"), maxIdentifierBytes),
+				FunctionName: kit.CapIdentifier(kit.StringField(tb, "name"), maxIdentifierBytes),
 				Arguments:    args,
 			},
 		}
@@ -1141,7 +976,7 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool, emit func(co
 	return nil
 }
 
-func (st *fileState) handleUser(ev *rawEvent, emit func(convert.Record) error) error {
+func (st *fileState) handleUser(ev *rawEvent) error {
 	raw := bytes.TrimSpace(ev.Message.Content)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return nil
@@ -1156,10 +991,10 @@ func (st *fileState) handleUser(ev *rawEvent, emit func(convert.Record) error) e
 		if strings.TrimSpace(text) == "" {
 			return nil
 		}
-		if err := st.flushAllTurns(emit); err != nil {
+		if err := st.flushAllTurns(); err != nil {
 			return err
 		}
-		return st.emitUserStep(ev, text, emit)
+		return st.emitUserStep(ev, text)
 	}
 
 	// Array of content blocks (may contain tool_result and/or text blocks).
@@ -1176,14 +1011,14 @@ func (st *fileState) handleUser(ev *rawEvent, emit func(convert.Record) error) e
 			if !ok {
 				continue
 			}
-			btype := stringField(m, "type")
+			btype := kit.StringField(m, "type")
 			switch btype {
 			case "text":
 				if txt, ok := m["text"].(string); ok {
 					textParts = append(textParts, txt)
 				}
 			case "tool_result":
-				callID := capIdentifier(stringField(m, "tool_use_id"), maxIdentifierBytes)
+				callID := kit.CapIdentifier(kit.StringField(m, "tool_use_id"), maxIdentifierBytes)
 				formatted, wasTrunc := formatToolResult(m, ev.ToolUseResult)
 				if tc, ok := st.pendingCalls[callID]; ok && callID != "" {
 					delete(st.pendingCalls, callID)
@@ -1212,24 +1047,24 @@ func (st *fileState) handleUser(ev *rawEvent, emit func(convert.Record) error) e
 		}
 
 		// Flush any turns whose tool calls are now all resolved.
-		if err := st.flushCompletedPrefix(emit); err != nil {
+		if err := st.flushCompletedPrefix(); err != nil {
 			return err
 		}
 
 		joined := strings.Join(textParts, "\n")
 		if strings.TrimSpace(joined) != "" {
-			if err := st.flushAllTurns(emit); err != nil {
+			if err := st.flushAllTurns(); err != nil {
 				return err
 			}
-			return st.emitUserStep(ev, joined, emit)
+			return st.emitUserStep(ev, joined)
 		}
 	}
 
 	return nil
 }
 
-func (st *fileState) emitUserStep(ev *rawEvent, text string, emit func(convert.Record) error) error {
-	text, wasTrunc := truncateText(text, maxFieldTextBytes)
+func (st *fileState) emitUserStep(ev *rawEvent, text string) error {
+	text, wasTrunc := kit.TruncateText(text, maxFieldTextBytes)
 	extra := map[string]any{
 		"scion": map[string]any{
 			"scion_input_channel": "unknown",
@@ -1251,13 +1086,13 @@ func (st *fileState) emitUserStep(ev *rawEvent, text string, emit func(convert.R
 	}
 	step := &atifv18.Step{
 		StepID:          st.nextStepID(),
-		Timestamp:       optStrPtr(normalizeTimestamp(ev.Timestamp)),
+		Timestamp:       kit.OptStrPtr(kit.NormalizeTimestampStrict(ev.Timestamp)),
 		Source:          "user",
 		Message:         atifv18.TextMessage(text),
 		IsCopiedContext: copiedPtr,
 		Extra:           extra,
 	}
-	return st.emitBoundedStep(step, emit)
+	return st.run.emitter.EmitStep(st.sessionID, step)
 }
 
 func (st *fileState) turnHasPendingCalls(t *turnState) bool {
@@ -1269,28 +1104,28 @@ func (st *fileState) turnHasPendingCalls(t *turnState) bool {
 	return false
 }
 
-func (st *fileState) flushCompletedPrefix(emit func(convert.Record) error) error {
+func (st *fileState) flushCompletedPrefix() error {
 	for len(st.openTurns) > 0 {
 		if st.turnHasPendingCalls(st.openTurns[0]) {
 			break
 		}
-		if err := st.flushOldestTurn(emit); err != nil {
+		if err := st.flushOldestTurn(); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (st *fileState) flushAllTurns(emit func(convert.Record) error) error {
+func (st *fileState) flushAllTurns() error {
 	for len(st.openTurns) > 0 {
-		if err := st.flushOldestTurn(emit); err != nil {
+		if err := st.flushOldestTurn(); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (st *fileState) flushOldestTurn(emit func(convert.Record) error) error {
+func (st *fileState) flushOldestTurn() error {
 	turn := st.openTurns[0]
 	st.openTurns = st.openTurns[1:]
 	if turn.msgID != "" && st.turnByMsgID[turn.msgID] == turn {
@@ -1305,32 +1140,32 @@ func (st *fileState) flushOldestTurn(emit func(convert.Record) error) error {
 		llmCalls = 1
 	}
 
-	msgText, msgTrunc := truncateText(strings.Join(turn.textParts, "\n\n"), maxFieldTextBytes)
+	msgText, msgTrunc := kit.TruncateText(strings.Join(turn.textParts, "\n\n"), maxFieldTextBytes)
 	extra := turn.extra
 	if turn.truncated || msgTrunc {
-		extra = ensureExtraMap(extra)
+		extra = kit.EnsureExtraMap(extra)
 		extra["truncated"] = true
 	}
 	if turn.truncatedToolCalls > 0 {
-		extra = ensureExtraMap(extra)
+		extra = kit.EnsureExtraMap(extra)
 		extra["truncated_tool_calls"] = turn.truncatedToolCalls
 	}
 
 	step := &atifv18.Step{
 		StepID:       st.nextStepID(),
-		Timestamp:    optStrPtr(turn.timestamp),
+		Timestamp:    kit.OptStrPtr(turn.timestamp),
 		Source:       "agent",
-		ModelName:    optStrPtr(turn.modelName),
+		ModelName:    kit.OptStrPtr(turn.modelName),
 		Message:      atifv18.TextMessage(msgText),
 		LLMCallCount: &llmCalls,
 		Metrics:      metrics,
 		Extra:        extra,
 	}
 	if len(turn.reasonPart) > 0 {
-		r, rTrunc := truncateText(strings.Join(turn.reasonPart, "\n\n"), maxFieldTextBytes)
+		r, rTrunc := kit.TruncateText(strings.Join(turn.reasonPart, "\n\n"), maxFieldTextBytes)
 		step.ReasoningContent = &r
 		if rTrunc {
-			step.Extra = ensureExtraMap(step.Extra)
+			step.Extra = kit.EnsureExtraMap(step.Extra)
 			step.Extra["truncated"] = true
 		}
 	}
@@ -1349,30 +1184,19 @@ func (st *fileState) flushOldestTurn(emit func(convert.Record) error) error {
 		}
 	}
 
-	return st.emitBoundedStep(step, emit)
+	return st.run.emitter.EmitStep(st.sessionID, step)
 }
 
-// emitBoundedStep routes every ATIF step through the single emitRecord choke
-// point, which enforces full-envelope size <= MaxNormalizerLineBytes, L1 +
-// ATIF-v1.8 schema validity, and lossless-metrics degradation on overflow.
-func (st *fileState) emitBoundedStep(step *atifv18.Step, emit func(convert.Record) error) error {
-	return st.emitRecord(convert.Record{
-		Type:      convert.RecordTypeATIFStep,
-		SessionID: st.sessionID,
-		ATIFStep:  step,
-	}, emit)
-}
-
-func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit func(convert.Record) error) (string, error) {
+func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool) (string, error) {
 	msg := ev.Message
-	rawReqID := firstNonEmpty(ev.RequestID, msg.RequestID)
+	rawReqID := kit.FirstNonEmpty(ev.RequestID, msg.RequestID)
 	shapedReqID := shapeGateRequestID(rawReqID)
-	eventTS := normalizeTimestampStrict(ev.Timestamp)
+	eventTS := kit.NormalizeTimestampStrict(ev.Timestamp)
 	if eventTS == "" {
 		// Never fabricate 1970-01-01T00:00:00Z; mark as parse error and
 		// skip emitting a usage_record with a synthetic timestamp.
 		if msg.Usage != nil || isAPIError {
-			st.recordParseError(fmt.Sprintf("line %d: missing or invalid timestamp %q on assistant usage event", st.curSession.linesRead, ev.Timestamp))
+			st.curSession.RecordParseError(fmt.Sprintf("line %d: missing or invalid timestamp %q on assistant usage event", st.curSession.Stat("lines_read"), ev.Timestamp))
 		}
 		return "", nil
 	}
@@ -1383,7 +1207,7 @@ func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit fu
 		status = telemetrycontract.UsageRecordStatusError
 	}
 
-	modelName, modelSrc := resolveModel(msg.Model)
+	modelName, modelSrc := kit.ResolveModel(msg.Model)
 	usage := msg.Usage
 	if usage == nil {
 		if isAPIError {
@@ -1400,7 +1224,7 @@ func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit fu
 				TokenStatus:        st.effectiveTokenStatus(telemetrycontract.TokenStatusNotReported),
 				IsSubagent:         st.isSubagent,
 				SubagentID:         st.subagentID,
-			}, emit); err != nil {
+			}); err != nil {
 				return "", err
 			}
 			return baseKey, nil
@@ -1415,17 +1239,17 @@ func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit fu
 			rec telemetrycontract.UsageRecordInput
 		}
 		for idx, iter := range usage.Iterations {
-			iterModel := firstNonEmpty(iter.Model, msg.Model)
+			iterModel := kit.FirstNonEmpty(iter.Model, msg.Model)
 			if iterModel == syntheticModel {
 				continue
 			}
 			iterKey := fmt.Sprintf("%s:iter:%d", baseKey, idx+1)
 			tier := resolveServiceTier(
-				firstNonEmpty(iter.Speed, usage.Speed, msg.Speed, ev.Speed),
+				kit.FirstNonEmpty(iter.Speed, usage.Speed, msg.Speed, ev.Speed),
 				"",
-				firstNonEmpty(iter.ServiceTier, usage.ServiceTier),
+				kit.FirstNonEmpty(iter.ServiceTier, usage.ServiceTier),
 			)
-			iterModelName, iterModelSrc := resolveModel(iterModel)
+			iterModelName, iterModelSrc := kit.ResolveModel(iterModel)
 			rec := telemetrycontract.UsageRecordInput{
 				SessionID:          st.sessionID,
 				NativeRequestIDRaw: shapedReqID,
@@ -1436,17 +1260,17 @@ func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit fu
 				ServiceTier:        tier,
 				Status:             status,
 				Calls:              1,
-				Input:              nonNegPtr(iter.InputTokens),
-				Output:             nonNegPtr(iter.OutputTokens),
-				CacheRead:          nonNegPtr(iter.CacheReadInputTokens),
-				CacheWrite:         nonNegPtr(iter.CacheCreationInputTokens),
+				Input:              kit.NonNegPtr(iter.InputTokens),
+				Output:             kit.NonNegPtr(iter.OutputTokens),
+				CacheRead:          kit.NonNegPtr(iter.CacheReadInputTokens),
+				CacheWrite:         kit.NonNegPtr(iter.CacheCreationInputTokens),
 				CacheWrite1h:       cacheWrite1hPtr(iter.CacheCreation),
 				InputDerivation:    telemetrycontract.InputDerivationReported,
 				TokenStatus:        st.effectiveTokenStatus(telemetrycontract.TokenStatusReported),
 				IsSubagent:         st.isSubagent,
 				SubagentID:         st.subagentID,
 			}
-			applyCost(&rec, iter.CostUSD)
+			kit.ApplyCostUSD(&rec, iter.CostUSD)
 			expanded = append(expanded, struct {
 				idx int
 				rec telemetrycontract.UsageRecordInput
@@ -1475,8 +1299,8 @@ func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit fu
 			var totalWeight int64
 			weights := make([]int64, len(expanded))
 			for i := range expanded {
-				w := ptrVal(expanded[i].rec.Input) + ptrVal(expanded[i].rec.Output) +
-					ptrVal(expanded[i].rec.CacheRead) + ptrVal(expanded[i].rec.CacheWrite)
+				w := kit.PtrVal(expanded[i].rec.Input) + kit.PtrVal(expanded[i].rec.Output) +
+					kit.PtrVal(expanded[i].rec.CacheRead) + kit.PtrVal(expanded[i].rec.CacheWrite)
 				weights[i] = w
 				totalWeight += w
 			}
@@ -1497,13 +1321,13 @@ func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit fu
 				expanded[i].rec.ReportedCostSource = "provider"
 			}
 		}
-		if err := st.mergeBaseIterations(baseKey, expanded, emit); err != nil {
+		if err := st.mergeBaseIterations(baseKey, expanded); err != nil {
 			return "", err
 		}
 		return baseKey, nil
 	}
 
-	tier := resolveServiceTier(firstNonEmpty(usage.Speed, msg.Speed, ev.Speed), "", usage.ServiceTier)
+	tier := resolveServiceTier(kit.FirstNonEmpty(usage.Speed, msg.Speed, ev.Speed), "", usage.ServiceTier)
 	costPtr := ev.CostUSD
 	if costPtr == nil {
 		costPtr = msg.CostUSD
@@ -1518,42 +1342,42 @@ func (st *fileState) recordAssistantUsage(ev *rawEvent, isAPIError bool, emit fu
 		ServiceTier:        tier,
 		Status:             status,
 		Calls:              1,
-		Input:              nonNegPtr(usage.InputTokens),
-		Output:             nonNegPtr(usage.OutputTokens),
-		CacheRead:          nonNegPtr(usage.CacheReadInputTokens),
-		CacheWrite:         nonNegPtr(usage.CacheCreationInputTokens),
+		Input:              kit.NonNegPtr(usage.InputTokens),
+		Output:             kit.NonNegPtr(usage.OutputTokens),
+		CacheRead:          kit.NonNegPtr(usage.CacheReadInputTokens),
+		CacheWrite:         kit.NonNegPtr(usage.CacheCreationInputTokens),
 		CacheWrite1h:       cacheWrite1hPtr(usage.CacheCreation),
 		InputDerivation:    telemetrycontract.InputDerivationReported,
 		TokenStatus:        st.effectiveTokenStatus(telemetrycontract.TokenStatusReported),
 		IsSubagent:         st.isSubagent,
 		SubagentID:         st.subagentID,
 	}
-	applyCost(&rec, costPtr)
-	if err := st.mergeBaseAggregate(baseKey, rec, emit); err != nil {
+	kit.ApplyCostUSD(&rec, costPtr)
+	if err := st.mergeBaseAggregate(baseKey, rec); err != nil {
 		return "", err
 	}
 	return baseKey, nil
 }
 
-func (st *fileState) recordAPIErrorUsage(ev *rawEvent, emit func(convert.Record) error) error {
+func (st *fileState) recordAPIErrorUsage(ev *rawEvent) error {
 	rawReqID := ev.RequestID
 	msgID := ""
 	model := ""
 	if ev.Message != nil {
 		msgID = ev.Message.ID
 		model = ev.Message.Model
-		rawReqID = firstNonEmpty(rawReqID, ev.Message.RequestID)
+		rawReqID = kit.FirstNonEmpty(rawReqID, ev.Message.RequestID)
 	}
 	if model == syntheticModel {
 		model = ""
 	}
-	eventTS := normalizeTimestampStrict(ev.Timestamp)
+	eventTS := kit.NormalizeTimestampStrict(ev.Timestamp)
 	if eventTS == "" {
-		st.recordParseError(fmt.Sprintf("line %d: missing or invalid timestamp %q on api_error event", st.curSession.linesRead, ev.Timestamp))
+		st.curSession.RecordParseError(fmt.Sprintf("line %d: missing or invalid timestamp %q on api_error event", st.curSession.Stat("lines_read"), ev.Timestamp))
 		return nil
 	}
 	baseKey := st.buildDedupeKey(msgID, rawReqID, st.sessionID, ev.UUID)
-	modelName, modelSrc := resolveModel(model)
+	modelName, modelSrc := kit.ResolveModel(model)
 	rec := telemetrycontract.UsageRecordInput{
 		SessionID:          st.sessionID,
 		NativeRequestIDRaw: shapeGateRequestID(rawReqID),
@@ -1568,11 +1392,11 @@ func (st *fileState) recordAPIErrorUsage(ev *rawEvent, emit func(convert.Record)
 		IsSubagent:         st.isSubagent,
 		SubagentID:         st.subagentID,
 	}
-	applyCost(&rec, ev.CostUSD)
-	return st.mergeBaseAggregate(baseKey, rec, emit)
+	kit.ApplyCostUSD(&rec, ev.CostUSD)
+	return st.mergeBaseAggregate(baseKey, rec)
 }
 
-func (st *fileState) ensureBaseUsageEntry(baseKey string, emit func(convert.Record) error) (*baseUsageEntry, error) {
+func (st *fileState) ensureBaseUsageEntry(baseKey string) (*baseUsageEntry, error) {
 	if existing, ok := st.usageByKey[baseKey]; ok {
 		return existing, nil
 	}
@@ -1582,7 +1406,7 @@ func (st *fileState) ensureBaseUsageEntry(baseKey string, emit func(convert.Reco
 		st.usageFIFO = st.usageFIFO[1:]
 		oldest := st.usageByKey[oldestKey]
 		delete(st.usageByKey, oldestKey)
-		if err := st.emitBaseUsageEntry(oldest, emit); err != nil {
+		if err := st.emitBaseUsageEntry(oldest); err != nil {
 			return nil, err
 		}
 	}
@@ -1592,8 +1416,8 @@ func (st *fileState) ensureBaseUsageEntry(baseKey string, emit func(convert.Reco
 	return entry, nil
 }
 
-func (st *fileState) mergeBaseAggregate(baseKey string, next telemetrycontract.UsageRecordInput, emit func(convert.Record) error) error {
-	entry, err := st.ensureBaseUsageEntry(baseKey, emit)
+func (st *fileState) mergeBaseAggregate(baseKey string, next telemetrycontract.UsageRecordInput) error {
+	entry, err := st.ensureBaseUsageEntry(baseKey)
 	if err != nil {
 		return err
 	}
@@ -1607,15 +1431,15 @@ func (st *fileState) mergeBaseAggregate(baseKey string, next telemetrycontract.U
 		entry.aggregate = &recCopy
 		return nil
 	}
-	mergeUsageRecord(entry.aggregate, &next)
+	kit.MergeUsageRecord(entry.aggregate, &next)
 	return nil
 }
 
 func (st *fileState) mergeBaseIterations(baseKey string, items []struct {
 	idx int
 	rec telemetrycontract.UsageRecordInput
-}, emit func(convert.Record) error) error {
-	entry, err := st.ensureBaseUsageEntry(baseKey, emit)
+}) error {
+	entry, err := st.ensureBaseUsageEntry(baseKey)
 	if err != nil {
 		return err
 	}
@@ -1627,7 +1451,7 @@ func (st *fileState) mergeBaseIterations(baseKey string, items []struct {
 	}
 	for _, it := range items {
 		if existing, ok := entry.iterations[it.idx]; ok {
-			mergeUsageRecord(existing, &it.rec)
+			kit.MergeUsageRecord(existing, &it.rec)
 		} else {
 			recCopy := it.rec
 			entry.iterations[it.idx] = &recCopy
@@ -1636,7 +1460,7 @@ func (st *fileState) mergeBaseIterations(baseKey string, items []struct {
 	return nil
 }
 
-func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry, emit func(convert.Record) error) error {
+func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry) error {
 	if entry == nil {
 		return nil
 	}
@@ -1649,13 +1473,13 @@ func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry, emit func(convert
 	// either aggregate or iterations form (across files, generations, or
 	// post-eviction windows), suppress subsequent emissions for the same base
 	// key so per-rid1 totals are never double-counted.
-	bkh := hashKey16(entry.baseKey)
+	bkh := kit.HashKey16(entry.baseKey)
 	if st.run.baseKeyFlags[bkh]&baseKeyUsageEmitted != 0 {
 		for _, rec := range recs {
-			if sess, ok := st.run.sessions[rec.SessionID]; ok && sess != nil {
-				sess.duplicateUsageSkipped++
+			if sess := st.run.sessions.Get(rec.SessionID); sess != nil {
+				sess.DuplicateUsageSkipped++
 			} else {
-				st.curSession.duplicateUsageSkipped++
+				st.curSession.DuplicateUsageSkipped++
 			}
 		}
 		return nil
@@ -1663,40 +1487,18 @@ func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry, emit func(convert
 	st.run.baseKeyFlags[bkh] |= baseKeyUsageEmitted
 
 	for _, rec := range recs {
-		// Guarantee run-wide dedupe_key uniqueness across all files,
-		// generations, and post-eviction late chunks.
-		kh := hashKey16(rec.DedupeKey)
-		if _, seen := st.run.emittedDedupeKeys[kh]; seen {
-			if sess, ok := st.run.sessions[rec.SessionID]; ok && sess != nil {
-				sess.duplicateUsageSkipped++
-			} else {
-				st.curSession.duplicateUsageSkipped++
-			}
-			continue
-		}
-		st.run.emittedDedupeKeys[kh] = struct{}{}
-
-		recCopy := rec
-		if sess, ok := st.run.sessions[rec.SessionID]; ok && sess != nil {
-			sess.usageEmitted++
-		} else {
-			st.curSession.usageEmitted++
-		}
-		if err := st.emitRecord(convert.Record{
-			Type:  convert.RecordTypeUsage,
-			Usage: &recCopy,
-		}, emit); err != nil {
+		if err := st.run.emitter.EmitUsage(rec); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (st *fileState) drainUsageFIFO(emit func(convert.Record) error) error {
+func (st *fileState) drainUsageFIFO() error {
 	for _, key := range st.usageFIFO {
 		entry := st.usageByKey[key]
 		delete(st.usageByKey, key)
-		if err := st.emitBaseUsageEntry(entry, emit); err != nil {
+		if err := st.emitBaseUsageEntry(entry); err != nil {
 			return err
 		}
 	}
@@ -1708,7 +1510,7 @@ func (st *fileState) effectiveForceUnverified() bool {
 	if st.run.explicitHarnessVersion != "" {
 		return st.run.explicitForceUnverif
 	}
-	ver := st.curSession.agentVersion
+	ver := st.curSession.AgentVersion
 	if ver == "" {
 		ver = st.run.firstTranscriptVersion
 	}
@@ -1720,33 +1522,6 @@ func (st *fileState) effectiveTokenStatus(base string) string {
 		return telemetrycontract.TokenStatusUnverified
 	}
 	return base
-}
-
-func mergeUsageRecord(dst, next *telemetrycontract.UsageRecordInput) {
-	dst.Input = maxInt64Ptr(dst.Input, next.Input)
-	dst.Output = maxInt64Ptr(dst.Output, next.Output)
-	dst.CacheRead = maxInt64Ptr(dst.CacheRead, next.CacheRead)
-	dst.CacheWrite = maxInt64Ptr(dst.CacheWrite, next.CacheWrite)
-	dst.CacheWrite1h = maxInt64Ptr(dst.CacheWrite1h, next.CacheWrite1h)
-	dst.Reasoning = maxInt64Ptr(dst.Reasoning, next.Reasoning)
-	dst.ReportedCostMicros = maxInt64Ptr(dst.ReportedCostMicros, next.ReportedCostMicros)
-	if dst.ReportedCostMicros != nil && dst.ReportedCostCurrency == "" {
-		dst.ReportedCostCurrency = next.ReportedCostCurrency
-		dst.ReportedCostSource = next.ReportedCostSource
-	}
-	if dst.Model == "" && next.Model != "" {
-		dst.Model = next.Model
-		dst.ModelSource = next.ModelSource
-	}
-	if next.ServiceTier != "" && (dst.ServiceTier == "" || (dst.ServiceTier == "standard" && next.ServiceTier != "standard")) {
-		dst.ServiceTier = next.ServiceTier
-	}
-	if dst.NativeRequestIDRaw == "" && next.NativeRequestIDRaw != "" {
-		dst.NativeRequestIDRaw = next.NativeRequestIDRaw
-	}
-	if next.Status == telemetrycontract.UsageRecordStatusError {
-		dst.Status = telemetrycontract.UsageRecordStatusError
-	}
 }
 
 func (st *fileState) buildStepMetrics(usageBaseKeys []string) (*atifv18.Metrics, int) {
@@ -1771,7 +1546,7 @@ func (st *fileState) buildStepMetrics(usageBaseKeys []string) (*atifv18.Metrics,
 		// Prevent reopened turns (e.g. tool_result arriving between two chunks
 		// of the same message.id) from attributing the same base key's metrics
 		// to two flushed ATIF steps.
-		bh := hashKey16(bk)
+		bh := kit.HashKey16(bk)
 		if st.run.baseKeyFlags[bh]&baseKeyATIFEmitted != 0 {
 			continue
 		}
@@ -1898,7 +1673,7 @@ func (st *fileState) buildStepMetrics(usageBaseKeys []string) (*atifv18.Metrics,
 // all responses and sets `"speed": "fast"` for fast-mode billing multipliers,
 // so `speed` takes precedence over `service_tier` (R2).
 func resolveServiceTier(speedPrimary, speedFallback, serviceTier string) string {
-	return firstNonEmpty(speedPrimary, speedFallback, serviceTier)
+	return kit.FirstNonEmpty(speedPrimary, speedFallback, serviceTier)
 }
 
 func shapeGateRequestID(raw string) string {
@@ -1914,13 +1689,13 @@ func shapeGateRequestID(raw string) string {
 // deterministic per-file ordinal so N id-less API errors remain N distinct rows.
 func (st *fileState) buildDedupeKey(msgID, reqID, sessionID, uuid string) string {
 	if msgID != "" || reqID != "" {
-		return fmt.Sprintf("claude:%s:%s", escapeDedupePart(msgID), escapeDedupePart(reqID))
+		return kit.BuildDedupeKey(HarnessName, msgID, reqID)
 	}
 	if uuid != "" {
-		return fmt.Sprintf("claude:u:%s:%s", escapeDedupePart(sessionID), escapeDedupePart(uuid))
+		return kit.BuildDedupeKey(HarnessName, "u", sessionID, uuid)
 	}
 	st.idlessErrorOrdinal++
-	return fmt.Sprintf("claude:e:%s:%s:%d", escapeDedupePart(sessionID), st.fileTag, st.idlessErrorOrdinal)
+	return fmt.Sprintf("claude:e:%s:%s:%d", kit.EscapeDedupePart(sessionID), st.fileTag, st.idlessErrorOrdinal)
 }
 
 func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolBlocks []map[string]any, truncated bool) {
@@ -1931,7 +1706,7 @@ func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolB
 	if trimmed[0] == '"' {
 		var s string
 		if err := json.Unmarshal(trimmed, &s); err == nil {
-			out, tr := truncateText(strings.TrimSpace(s), maxFieldTextBytes)
+			out, tr := kit.TruncateText(strings.TrimSpace(s), maxFieldTextBytes)
 			return out, "", nil, tr
 		}
 		return "", "", nil, false
@@ -1952,21 +1727,21 @@ func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolB
 	for _, item := range blocks {
 		m, ok := item.(map[string]any)
 		if !ok {
-			if s := stringifyValue(item); strings.TrimSpace(s) != "" {
+			if s := kit.StringifyValue(item); strings.TrimSpace(s) != "" {
 				textParts = append(textParts, strings.TrimSpace(s))
 			}
 			continue
 		}
-		btype := stringField(m, "type")
+		btype := kit.StringField(m, "type")
 		switch btype {
 		case "tool_use":
 			toolBlocks = append(toolBlocks, m)
 		case "image", "document":
 			textParts = append(textParts, formatBinaryBlockPlaceholder(btype, m))
 		case "thinking", "reasoning", "analysis":
-			val := stringField(m, "text")
+			val := kit.StringField(m, "text")
 			if val == "" {
-				val = stringField(m, "thinking")
+				val = kit.StringField(m, "thinking")
 			}
 			if strings.TrimSpace(val) != "" {
 				reasonParts = append(reasonParts, strings.TrimSpace(val))
@@ -1974,7 +1749,7 @@ func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolB
 		case "redacted_thinking":
 			// Ported from Harbor claude_code.py:1027-1055: surface OpenRouter
 			// plaintext reasoning, drop genuine Anthropic ciphertext.
-			data := stringField(m, "data")
+			data := kit.StringField(m, "data")
 			if strings.HasPrefix(data, "openrouter.reasoning:") {
 				payload := strings.TrimPrefix(data, "openrouter.reasoning:")
 				if decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(payload, "=")); err == nil {
@@ -1987,7 +1762,7 @@ func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolB
 				}
 			}
 		case "code":
-			if code := stringField(m, "code"); strings.TrimSpace(code) != "" {
+			if code := kit.StringField(m, "code"); strings.TrimSpace(code) != "" {
 				textParts = append(textParts, strings.TrimSpace(code))
 			}
 		default:
@@ -1998,8 +1773,8 @@ func extractAssistantContent(raw json.RawMessage) (text, reasoning string, toolB
 			}
 		}
 	}
-	joinedText, tr1 := truncateText(strings.Join(textParts, "\n\n"), maxFieldTextBytes)
-	joinedReason, tr2 := truncateText(strings.Join(reasonParts, "\n\n"), maxFieldTextBytes)
+	joinedText, tr1 := kit.TruncateText(strings.Join(textParts, "\n\n"), maxFieldTextBytes)
+	joinedReason, tr2 := kit.TruncateText(strings.Join(reasonParts, "\n\n"), maxFieldTextBytes)
 	return joinedText, joinedReason, toolBlocks, tr1 || tr2
 }
 
@@ -2010,7 +1785,7 @@ func formatBinaryBlockPlaceholder(blockType string, block map[string]any) string
 	mediaType := ""
 	dataBytes := 0
 	if src, ok := block["source"].(map[string]any); ok {
-		mediaType = capIdentifier(stringField(src, "media_type"), maxIdentifierBytes)
+		mediaType = kit.CapIdentifier(kit.StringField(src, "media_type"), maxIdentifierBytes)
 		if d, ok := src["data"].(string); ok {
 			dataBytes = len(d)
 		}
@@ -2037,7 +1812,7 @@ func formatToolResult(block map[string]any, toolUseResultRaw json.RawMessage) (s
 	case []any:
 		for _, item := range v {
 			if m, ok := item.(map[string]any); ok {
-				btype := stringField(m, "type")
+				btype := kit.StringField(m, "type")
 				if btype == "image" || btype == "document" {
 					parts = append(parts, formatBinaryBlockPlaceholder(btype, m))
 					continue
@@ -2047,25 +1822,25 @@ func formatToolResult(block map[string]any, toolUseResultRaw json.RawMessage) (s
 					continue
 				}
 			}
-			if s := strings.TrimSpace(stringifyValue(item)); s != "" {
+			if s := strings.TrimSpace(kit.StringifyValue(item)); s != "" {
 				parts = append(parts, s)
 			}
 		}
 	default:
 		if v != nil {
-			if s := strings.TrimSpace(stringifyValue(v)); s != "" {
+			if s := strings.TrimSpace(kit.StringifyValue(v)); s != "" {
 				parts = append(parts, s)
 			}
 		}
 	}
 	if len(parts) == 0 && len(toolUseResultRaw) > 0 {
 		var toolUseResult map[string]any
-		if decodeJSONObjectIfObject(toolUseResultRaw, &toolUseResult) && len(toolUseResult) > 0 {
+		if kit.DecodeJSONObjectIfObject(toolUseResultRaw, &toolUseResult) && len(toolUseResult) > 0 {
 			var chunks []string
-			if stdout := stringField(toolUseResult, "stdout"); stdout != "" {
+			if stdout := kit.StringField(toolUseResult, "stdout"); stdout != "" {
 				chunks = append(chunks, strings.TrimRight("[stdout]\n"+stdout, "\n\r\t "))
 			}
-			if stderr := stringField(toolUseResult, "stderr"); stderr != "" {
+			if stderr := kit.StringField(toolUseResult, "stderr"); stderr != "" {
 				chunks = append(chunks, strings.TrimRight("[stderr]\n"+stderr, "\n\r\t "))
 			}
 			if len(chunks) > 0 {
@@ -2073,29 +1848,7 @@ func formatToolResult(block map[string]any, toolUseResultRaw json.RawMessage) (s
 			}
 		}
 	}
-	return truncateText(strings.Join(parts, "\n"), maxFieldTextBytes)
-}
-
-func truncateText(s string, maxBytes int) (string, bool) {
-	if len(s) <= maxBytes {
-		return s, false
-	}
-	keep := maxBytes - len(truncationMarker)
-	if keep < 0 {
-		keep = 0
-	}
-	// Avoid splitting a multi-byte UTF-8 rune at the cut boundary.
-	for keep > 0 && (s[keep]&0xC0) == 0x80 {
-		keep--
-	}
-	return s[:keep] + truncationMarker, true
-}
-
-func ensureExtraMap(m map[string]any) map[string]any {
-	if m == nil {
-		return map[string]any{}
-	}
-	return m
+	return kit.TruncateText(strings.Join(parts, "\n"), maxFieldTextBytes)
 }
 
 func buildAssistantExtra(ev *rawEvent, isSubagent bool, subagentID string) map[string]any {
@@ -2123,124 +1876,11 @@ func buildAssistantExtra(ev *rawEvent, isSubagent bool, subagentID string) map[s
 	return extra
 }
 
-func applyCost(rec *telemetrycontract.UsageRecordInput, costUSD *float64) {
-	if costUSD == nil || math.IsNaN(*costUSD) || math.IsInf(*costUSD, 0) || *costUSD < 0 {
-		return
-	}
-	micros := int64(math.Round(*costUSD * 1e6))
-	rec.ReportedCostMicros = &micros
-	rec.ReportedCostCurrency = "USD"
-	rec.ReportedCostSource = "provider"
-}
-
 func cacheWrite1hPtr(cc *rawCacheCreation) *int64 {
 	if cc == nil {
 		return nil
 	}
-	return nonNegPtr(cc.Ephemeral1hInputTokens)
-}
-
-func nonNegPtr(p *int64) *int64 {
-	if p == nil || *p < 0 {
-		return nil
-	}
-	v := *p
-	return &v
-}
-
-func maxInt64Ptr(a, b *int64) *int64 {
-	if a == nil && b == nil {
-		return nil
-	}
-	if a == nil {
-		v := *b
-		return &v
-	}
-	if b == nil {
-		v := *a
-		return &v
-	}
-	if *b > *a {
-		v := *b
-		return &v
-	}
-	v := *a
-	return &v
-}
-
-// resolveModel matches Track 1's resolveModelWithSource semantics: an event
-// model yields (model, "event"); an absent model yields ("unknown", "unknown").
-func resolveModel(model string) (string, string) {
-	if model != "" {
-		return model, telemetrycontract.ModelSourceEvent
-	}
-	return "unknown", telemetrycontract.ModelSourceUnknown
-}
-
-func ptrVal(p *int64) int64 {
-	if p == nil {
-		return 0
-	}
-	return *p
-}
-
-func normalizeTimestamp(ts string) string {
-	return normalizeTimestampStrict(ts)
-}
-
-// normalizeTimestampStrict returns a canonical UTC RFC3339Nano timestamp only
-// when ts parses cleanly as RFC3339/RFC3339Nano with year >= 1; otherwise "".
-func normalizeTimestampStrict(ts string) string {
-	ts = strings.TrimSpace(ts)
-	if ts == "" {
-		return ""
-	}
-	t, err := time.Parse(time.RFC3339Nano, ts)
-	if err != nil || t.Year() < 1 {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339Nano)
-}
-
-func optStrPtr(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-func stringField(m map[string]any, key string) string {
-	v, ok := m[key]
-	if !ok || v == nil {
-		return ""
-	}
-	s, _ := v.(string)
-	return s
-}
-
-func stringifyValue(v any) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return fmt.Sprint(v)
-	}
-	return string(b)
-}
-
-func hasNonNullJSON(raw json.RawMessage) bool {
-	t := bytes.TrimSpace(raw)
-	return len(t) > 0 && !bytes.Equal(t, []byte("null")) && !bytes.Equal(t, []byte(`""`)) && !bytes.Equal(t, []byte("false"))
+	return kit.NonNegPtr(cc.Ephemeral1hInputTokens)
 }
 
 func containsString(ss []string, target string) bool {
