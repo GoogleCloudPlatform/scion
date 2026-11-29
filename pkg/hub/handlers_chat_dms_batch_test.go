@@ -138,7 +138,7 @@ func (w *dmCountingWebChatStore) GetReadStates(ctx context.Context, userID strin
 
 // nativeDMLastMessage is the single-DM last-message read the DM list made
 // before its lookups were batched: conversationRecentMessages with limit 1.
-// It is the reference nativeDMLastMessages must agree with for every key.
+// It is the reference nativeDMLastMessagesFromConversations must agree with for every key.
 func (s *Server) nativeDMLastMessage(ctx context.Context, key string) (*store.Message, error) {
 	recent, err := s.conversationRecentMessages(ctx, key, true, nil, 1)
 	if err != nil {

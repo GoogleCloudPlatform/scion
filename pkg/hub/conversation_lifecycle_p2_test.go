@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -732,4 +733,51 @@ func TestConversationLifecycle_GroupArchiveAndDelete_PositiveUAT(t *testing.T) {
 	assert.Nil(t, gotTopic)
 	_, err = s.GetConversation(ctx, convB.ID)
 	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+type failingDMConversationsStore struct {
+	store.Store
+	err error
+}
+
+func (s *failingDMConversationsStore) GetConversationsByExternalRefs(context.Context, string, []string) (map[string]*store.Conversation, error) {
+	return nil, s.err
+}
+
+func TestConversationLifecycle_ChatDMs_ConversationLookupFault(t *testing.T) {
+	ctx := context.Background()
+	srv, s, wcs, _, alice, _, _, agent, _ := setupLifecycleHub(t)
+
+	dmKey := makeDMKey(agent.ID, alice.ID)
+	_ = seedLifecycleDirectConversation(t, ctx, s, wcs, "native", dmKey, "user", alice.ID, "agent", agent.ID)
+	srv.store = &failingDMConversationsStore{Store: srv.store, err: errors.New("injected conversations lookup failure")}
+
+	// 1. Experiment OFF: degrades to 200 with the DM list (no conversation enrichment).
+	enableConversationLifecycleExperiment(t, srv, false)
+	rec := doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/dms", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var offResp chatDMListResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &offResp))
+	require.Len(t, offResp.DMs, 1)
+	assert.Equal(t, dmKey, offResp.DMs[0].ConversationKey)
+	assert.Empty(t, offResp.DMs[0].ConversationID)
+	assert.Nil(t, offResp.DMs[0].ArchivedAt)
+
+	// 2. Experiment ON + ?archived=include: degrades to 200 with the DM list.
+	enableConversationLifecycleExperiment(t, srv, true)
+	rec = doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/dms?archived=include", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var includeResp chatDMListResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &includeResp))
+	require.Len(t, includeResp.DMs, 1)
+	assert.Equal(t, dmKey, includeResp.DMs[0].ConversationKey)
+	assert.Empty(t, includeResp.DMs[0].ConversationID)
+
+	// 3. Experiment ON + default (exclude): fails closed with 500.
+	rec = doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/dms", nil)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+
+	// 4. Experiment ON + ?archived=only: fails closed with 500.
+	rec = doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/dms?archived=only", nil)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 }

@@ -4192,7 +4192,7 @@ func (s *Server) writeConversationReadState(
 // recent messages, newest first — the (created_at, id) DESC order
 // ListMessages uses by default, the same order handleConversationRead's
 // monotonic guard reasons in. It resolves the same filter
-// handleConversationHistory and the DM list (nativeDMLastMessages) use so
+// handleConversationHistory and the DM list (nativeDMLastMessagesFromConversations) use so
 // mark-unread sees the same message set the history view and the DM list's
 // "last message" do.
 //
@@ -4203,7 +4203,7 @@ func (s *Server) conversationRecentMessages(
 ) ([]store.Message, error) {
 	var filter store.MessageFilter
 	if isDM {
-		// Mention fan-out copies are excluded, matching nativeDMLastMessages —
+		// Mention fan-out copies are excluded, matching nativeDMLastMessagesFromConversations —
 		// chat-thread does not display them, so they must not count as the
 		// "latest message" mark-unread reasons about.
 		parts := strings.Split(key, ":")
@@ -4215,7 +4215,7 @@ func (s *Server) conversationRecentMessages(
 			return nil, err
 		}
 		if conv == nil {
-			// Never-used DM: matches nativeDMLastMessages' behaviour exactly.
+			// Never-used DM: matches nativeDMLastMessagesFromConversations' behaviour exactly.
 			return nil, nil
 		}
 		filter = store.MessageFilter{
@@ -4935,7 +4935,7 @@ func (s *Server) handleSpaceEmoji(w http.ResponseWriter, r *http.Request, projec
 // display them.
 //
 // conversationRecentMessages (mark-unread's "unread from what") and
-// nativeDMLastMessages (the DM list's "unread compared to what") both build
+// nativeDMLastMessagesFromConversations (the DM list's "unread compared to what") both build
 // their filters from it, so a mention-exclusion fix cannot reach only one
 // of them and let a mention row mask mark-unread's effect.
 var nativeDMMessageScope = store.LatestMessageOptions{Channel: "web", ExcludeType: messages.TypeMention}
@@ -5033,7 +5033,8 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	archivedFilter, ok := parseArchivedFilter(w, r, s.experimentEnabled(experiments.ConversationLifecycle))
+	lifecycleEnabled := s.experimentEnabled(experiments.ConversationLifecycle)
+	archivedFilter, ok := parseArchivedFilter(w, r, lifecycleEnabled)
 	if !ok {
 		return
 	}
@@ -5075,28 +5076,40 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 	if len(allKeys) > 0 {
 		refByKey, convsByRef, err = s.resolveDMConversations(ctx, allKeys)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to load DM conversations", nil)
-			return
-		}
-		filteredDMs := dms[:0]
-		for _, dm := range dms {
-			conv := convsByRef[refByKey[dm.ConversationKey]]
-			isArchived := conv != nil && conv.ArchivedAt != nil
-			switch archivedFilter {
-			case store.ArchivedOnly:
-				if !isArchived {
-					continue
-				}
-			case store.ArchivedInclude:
-				// keep all
-			default: // store.ArchivedExclude
-				if isArchived {
-					continue
-				}
+			if lifecycleEnabled && archivedFilter != store.ArchivedInclude {
+				// Fail closed when archived filtering is active so archived
+				// DMs cannot leak into exclude/only responses.
+				writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to load DM conversations", nil)
+				return
 			}
-			filteredDMs = append(filteredDMs, dm)
+			// When the lifecycle experiment is off or archived=include needs
+			// no filtering, degrade as before: list DMs without conversation
+			// or last-message enrichment.
+			slog.Warn("chat dms: batched conversation read failed",
+				"dms", len(allKeys), "error", err)
+			refByKey = nil
+			convsByRef = nil
+		} else {
+			filteredDMs := dms[:0]
+			for _, dm := range dms {
+				conv := convsByRef[refByKey[dm.ConversationKey]]
+				isArchived := conv != nil && conv.ArchivedAt != nil
+				switch archivedFilter {
+				case store.ArchivedOnly:
+					if !isArchived {
+						continue
+					}
+				case store.ArchivedInclude:
+					// keep all
+				default: // store.ArchivedExclude
+					if isArchived {
+						continue
+					}
+				}
+				filteredDMs = append(filteredDMs, dm)
+			}
+			dms = filteredDMs
 		}
-		dms = filteredDMs
 	}
 
 	// Every per-DM lookup below is batched across the whole list, so the

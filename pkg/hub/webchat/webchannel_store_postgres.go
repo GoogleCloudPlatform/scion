@@ -47,7 +47,7 @@ type PgWebChatStore struct {
 
 	// hasConversations caches whether the Ent conversations table exists.
 	// Sticky once true so hot-path reads (GetTopic, ListTopics) avoid a
-	// pg_catalog query per call.
+	// catalog query per call.
 	hasConversations atomic.Bool
 	// hasConvArchivedAt caches whether conversations.archived_at exists
 	// (an isolated test or pre-migration schema may have conversations
