@@ -16,7 +16,15 @@
 
 export * from './types.js';
 export * from './source-extensions.js';
-export { ScionTriggerWhereEditor } from './where-editor.js';
+export {
+  ScionTriggerWhereEditor,
+  DEFAULT_WHERE_DIALECT_RENDERERS,
+  SYSTEM_ONE_STUB_RENDERER,
+  SYSTEM_ONE_REACHABILITY_HINT,
+  type WhereDialectRenderContext,
+  type WhereDialectRowRenderer,
+  type WhereDialectRendererMap,
+} from './where-editor.js';
 export {
   ScionTriggerActionEditor,
   createDefaultMessageAction,

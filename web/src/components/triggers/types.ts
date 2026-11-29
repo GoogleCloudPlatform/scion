@@ -336,18 +336,26 @@ const TRIGGER_DIALECT_REASON_LABELS: Record<TriggerDialectReason, string> = {
   no_usable_instance: 'no usable instance',
 };
 
+const TRIGGER_DIALECT_LABELS: Record<string, string> = {
+  cel: 'CEL',
+  system_one: 'System One',
+};
+
+/**
+ * Formats a human-readable label for a trigger match-rule dialect from a closed map.
+ * Returns undefined for unknown dialects so raw dialect names are never offered as option text.
+ */
+export function lookupTriggerDialectLabel(dialect: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(TRIGGER_DIALECT_LABELS, dialect)
+    ? TRIGGER_DIALECT_LABELS[dialect]
+    : undefined;
+}
+
 /**
  * Formats a human-readable label for a trigger match-rule dialect.
  */
 export function formatTriggerDialectLabel(dialect: string): string {
-  switch (dialect) {
-    case 'cel':
-      return 'CEL';
-    case 'system_one':
-      return 'System One';
-    default:
-      return dialect;
-  }
+  return lookupTriggerDialectLabel(dialect) ?? dialect;
 }
 
 /**
@@ -399,6 +407,7 @@ export function hasNonCelTriggerRules(rules: readonly TriggerMatchRuleSpec[] | u
 export interface TriggerRuleRowError {
   category?: string;
   message: string;
+  path?: string;
   line?: number;
   column?: number;
   dialect?: string;
@@ -455,6 +464,7 @@ export function parseTriggerRuleRowErrors(body: unknown): Record<number, Trigger
             : 'Invalid match rule';
       const rowErr: TriggerRuleRowError = { message };
       if (typeof entry['category'] === 'string') rowErr.category = entry['category'];
+      if (typeof entry['path'] === 'string') rowErr.path = entry['path'];
       if (typeof entry['line'] === 'number') rowErr.line = entry['line'];
       if (typeof entry['column'] === 'number') rowErr.column = entry['column'];
       if (typeof entry['dialect'] === 'string') rowErr.dialect = entry['dialect'];
@@ -464,6 +474,7 @@ export function parseTriggerRuleRowErrors(body: unknown): Record<number, Trigger
   } else if (typeof details['message'] === 'string') {
     const rowErr: TriggerRuleRowError = { message: details['message'] };
     if (typeof details['category'] === 'string') rowErr.category = details['category'];
+    if (typeof details['path'] === 'string') rowErr.path = details['path'];
     if (typeof details['line'] === 'number') rowErr.line = details['line'];
     if (typeof details['column'] === 'number') rowErr.column = details['column'];
     out[0] = rowErr;

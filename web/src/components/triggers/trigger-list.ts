@@ -1342,6 +1342,7 @@ export class ScionTriggerList extends LitElement {
                 </div>
 
                 <scion-trigger-where-editor
+                  .projectId=${this.projectId}
                   .rules=${this.formRules}
                   .admittedDialects=${this.admittedDialects}
                   .rowErrors=${this.whereRowErrors}

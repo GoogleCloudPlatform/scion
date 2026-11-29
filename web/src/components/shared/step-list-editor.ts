@@ -57,12 +57,23 @@ export interface StepListStep {
 export interface StepDialectAdmission {
   dialect: string;
   admitted: boolean;
+  /**
+   * Consumer-mapped closed label explaining why a dialect is not admitted.
+   * Rendered verbatim by Base A (never sanitised); consumers must map from a
+   * closed set and never pass raw server tokens (UI-SH rev 3.1 I1).
+   */
   reason?: string;
+  /**
+   * Consumer-mapped closed display label for the dialect option.
+   * Rendered verbatim by Base A (never sanitised); consumers must map from a
+   * closed set and never pass raw server tokens (UI-SH rev 3.1 I1).
+   */
   label?: string;
 }
 
 /** Per-row (0-based) validation / compile error. */
 export interface StepRowError {
+  path?: string;
   line?: number;
   column?: number;
   category?: string;
@@ -75,13 +86,14 @@ export interface StepRoleBadge {
   variant?: 'primary' | 'success' | 'neutral' | 'warning' | 'danger';
 }
 
-/** Context passed to a consumer's per-dialect body renderer. */
+/** Context passed to a consumer's per-dialect body or slot renderer. */
 export interface StepBodyRenderContext<T extends StepListStep = StepListStep> {
   step: T;
   index: number;
   readonly: boolean;
   nonAdmitted: boolean;
   admission?: StepDialectAdmission | undefined;
+  error?: StepRowError | undefined;
   onChange: (replacement: T) => void;
 }
 
@@ -89,6 +101,13 @@ export interface StepBodyRenderContext<T extends StepListStep = StepListStep> {
 export type StepBodyRenderer<T extends StepListStep = StepListStep> = (
   ctx: StepBodyRenderContext<T>
 ) => TemplateResult | typeof nothing;
+
+/** Optional fallback renderers for Base A's per-row badge, detail, and help slots. */
+export interface StepRowSlotRenderers<T extends StepListStep = StepListStep> {
+  badge?: StepBodyRenderer<T>;
+  detail?: StepBodyRenderer<T>;
+  help?: StepBodyRenderer<T>;
+}
 
 /**
  * Map of dialect name -> body renderer.
@@ -523,6 +542,8 @@ export interface RenderStepListOptions<T extends StepListStep = StepListStep> {
   maxSteps?: number | undefined;
   roles?: Record<string, StepRoleBadge> | undefined;
   renderers: StepDialectRenderers<T>;
+  rowSlots?: StepRowSlotRenderers<T> | undefined;
+  showDisabledDialects?: boolean | undefined;
   createStep?: ((dialect: string) => T) | undefined;
   copy?: Partial<StepListCopy> | undefined;
   attrs?: StepListAttrNames | undefined;
@@ -546,6 +567,8 @@ export function renderStepListEditor<T extends StepListStep>(
     maxSteps,
     roles,
     renderers,
+    rowSlots,
+    showDisabledDialects,
     createStep,
     onStepsChanged,
     onStepSelect,
@@ -554,6 +577,7 @@ export function renderStepListEditor<T extends StepListStep>(
   const attrs: StepListAttrNames = options.attrs ?? DEFAULT_STEP_LIST_ATTRS;
 
   const admittedOptions = controller.getAdmittedOptions(admittedDialects);
+  const selectOptions = showDisabledDialects ? admittedDialects : admittedOptions;
   const effectiveErrors = controller.getEffectiveErrors(rowErrors);
   const atMaxSteps = maxSteps !== undefined && steps.length >= maxSteps;
   const canAdd = !readonly && !atMaxSteps && admittedOptions.length > 0;
@@ -609,6 +633,24 @@ export function renderStepListEditor<T extends StepListStep>(
               const rowReadonly = readonly || nonAdmitted || Boolean(step.readonly);
               const roleBadge = step.role ? roles?.[step.role] : undefined;
               const renderer = renderers[step.dialect] ?? renderers['*'];
+              const rowCtx: StepBodyRenderContext<T> = {
+                step,
+                index,
+                readonly: rowReadonly,
+                nonAdmitted,
+                admission,
+                error: err,
+                onChange: (replacement) => {
+                  const next = controller.replaceStep(
+                    steps,
+                    index,
+                    replacement,
+                    admittedDialects,
+                    readonly
+                  );
+                  if (next) onStepsChanged(next);
+                },
+              };
 
               return html`
                 <div
@@ -654,7 +696,9 @@ export function renderStepListEditor<T extends StepListStep>(
                           >
                         `
                       : nothing}
-                    <slot name="row-badge-${index}"></slot>
+                    <slot name="row-badge-${index}"
+                      >${rowSlots?.badge ? rowSlots.badge(rowCtx) : nothing}</slot
+                    >
                     ${nonAdmitted || step.readonly
                       ? html`
                           <span
@@ -687,10 +731,12 @@ export function renderStepListEditor<T extends StepListStep>(
                               if (next) onStepsChanged(next);
                             }}
                           >
-                            ${admittedOptions.map(
+                            ${selectOptions.map(
                               (d) =>
-                                html`<sl-option value=${d.dialect}
-                                  >${d.label ?? d.dialect}</sl-option
+                                html`<sl-option value=${d.dialect} ?disabled=${!d.admitted}
+                                  >${d.label ?? d.dialect}${!d.admitted && d.reason
+                                    ? ` (${d.reason})`
+                                    : ''}</sl-option
                                 >`
                             )}
                           </sl-select>
@@ -749,23 +795,7 @@ export function renderStepListEditor<T extends StepListStep>(
                         `}
                   </div>
                   ${renderer
-                    ? renderer({
-                        step,
-                        index,
-                        readonly: rowReadonly,
-                        nonAdmitted,
-                        admission,
-                        onChange: (replacement) => {
-                          const next = controller.replaceStep(
-                            steps,
-                            index,
-                            replacement,
-                            admittedDialects,
-                            readonly
-                          );
-                          if (next) onStepsChanged(next);
-                        },
-                      })
+                    ? renderer(rowCtx)
                     : html`
                         <div class="fallback-readonly" data-step-fallback=${index}>
                           Read-only step
@@ -774,7 +804,9 @@ export function renderStepListEditor<T extends StepListStep>(
                             : ''}
                         </div>
                       `}
-                  <slot name="row-detail-${index}"></slot>
+                  <slot name="row-detail-${index}"
+                    >${rowSlots?.detail ? rowSlots.detail(rowCtx) : nothing}</slot
+                  >
                   ${err
                     ? html`
                         <div
@@ -793,7 +825,9 @@ export function renderStepListEditor<T extends StepListStep>(
                         </div>
                       `
                     : nothing}
-                  <slot name="row-help-${index}"></slot>
+                  <slot name="row-help-${index}"
+                    >${rowSlots?.help ? rowSlots.help(rowCtx) : nothing}</slot
+                  >
                 </div>
               `;
             })}
@@ -829,6 +863,12 @@ export class ScionStepListEditor extends LitElement {
 
   @property({ attribute: false })
   renderers: StepDialectRenderers = {};
+
+  @property({ attribute: false })
+  rowSlots?: StepRowSlotRenderers;
+
+  @property({ type: Boolean })
+  showDisabledDialects = false;
 
   @property({ attribute: false })
   createStep?: (dialect: string) => StepListStep;
@@ -880,6 +920,8 @@ export class ScionStepListEditor extends LitElement {
       maxSteps: this.maxSteps,
       roles: this.roles,
       renderers: this.renderers,
+      rowSlots: this.rowSlots,
+      showDisabledDialects: this.showDisabledDialects,
       createStep: this.createStep,
       copy: {
         heading: this.heading,
