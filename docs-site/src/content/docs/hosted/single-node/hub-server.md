@@ -325,6 +325,16 @@ scion server migrate \
 
 The copy reads the SQLite file without changing it, skips rows already in the destination (so a failed run can be restarted), and compares row counts after each table. A restart expects the destination to hold only rows from an earlier run; rows changed or deleted in the source since then are not reconciled, and a row-count mismatch stops the run. The SQLite file is kept unless you pass `--drop-source`.
 
+When the Hub switches to `driver: postgres`, hub-managed chat plugins (such as `scion-plugin-discord`) automatically receive the Postgres connection settings on next start. If you run the Discord plugin against SQLite, migrate its database into the same Postgres instance before restarting the Hub:
+
+```bash
+scion-plugin-discord migrate \
+  --from /var/lib/scion/discord.db \
+  --to "postgres://scion:secret@db.example.com:5432/scion?sslmode=require"
+```
+
+The plugin migration opens the SQLite file strictly read-only, copies all durable tables (`channel_links`, `user_mappings`, `thread_defaults`, `notification_prefs`) and `conversation_context` with idempotent upserts, skips ephemeral cache/TTL tables (`user_project_agents`, `pending_ask_users`, `callback_lookups`), and verifies per-table `COUNT(*)` equality between source and target.
+
 ## Storage Backends
 
 The Hub stores agent templates and other artifacts.
