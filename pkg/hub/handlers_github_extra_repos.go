@@ -54,6 +54,7 @@ const (
 	extraRepoStatusNotInInstallation       = "not_in_installation"
 	extraRepoStatusOwnerMismatch           = "owner_mismatch"
 	extraRepoStatusRemovedFromInstallation = "removed_from_installation"
+	extraRepoStatusCreatorNoAccess         = "creator_no_access"
 
 	// Mutation audit event type for extra-repos updates.
 	mutationTypeProjectGitHubExtraReposUpdate = "project.github_extra_repos.update"
@@ -237,11 +238,40 @@ func (s *Server) buildProjectGitHubExtraReposInfo(ctx context.Context, project *
 	}
 	repoSet := installationRepoSet(inst)
 
+	// For creator-proof associations (not admin-bound), consult only the
+	// in-memory githubAccessCache so cached creator denials surface in the
+	// read model without making any per-read GitHub API calls.
+	var (
+		checkCachedCreatorAccess bool
+		creatorToken             string
+		apiBase                  string
+	)
+	if inst != nil && len(project.GitHubExtraRepos) > 0 {
+		if bound, bindErr := s.githubAdminBindingValid(ctx, project, inst.InstallationID); bindErr == nil && !bound {
+			if project.CreatedBy != "" && s.secretBackend != nil {
+				if tok, hasToken, tokErr := s.lookupCreatorGitHubToken(ctx, project); tokErr == nil && hasToken {
+					checkCachedCreatorAccess = true
+					creatorToken = tok
+					apiBase = s.githubAppAPIBase()
+				}
+			}
+		}
+	}
+
 	entries := make([]ProjectGitHubExtraRepoEntry, 0, len(project.GitHubExtraRepos))
 	for _, e := range project.GitHubExtraRepos {
+		status := computeExtraRepoStatus(e, inst, repoSet)
+		if status == extraRepoStatusOK && checkCachedCreatorAccess {
+			if owner, repoName, ok := strings.Cut(e.Repo, "/"); ok {
+				key := githubAccessCacheKey(project.ID, inst.InstallationID, apiBase, owner, repoName, project.CreatedBy, creatorToken)
+				if access, denied, cached := s.githubAccessCache.get(key); cached && (denied || (!access.Pull && !access.Push)) {
+					status = extraRepoStatusCreatorNoAccess
+				}
+			}
+		}
 		entries = append(entries, ProjectGitHubExtraRepoEntry{
 			Repo:                      e.Repo,
-			Status:                    computeExtraRepoStatus(e, inst, repoSet),
+			Status:                    status,
 			AddedBy:                   e.AddedBy,
 			AddedAt:                   e.AddedAt,
 			RemovedFromInstallationAt: e.RemovedFromInstallationAt,
