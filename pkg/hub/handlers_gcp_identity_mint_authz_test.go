@@ -133,6 +133,17 @@ func (f *gcpMintFixture) mutateAgent(t *testing.T, mutate func(*store.Agent)) {
 	require.NoError(t, f.Store.UpdateAgent(context.Background(), a))
 }
 
+// softDeleteAgent marks the fixture's agent soft-deleted via FinalizeAgentDeletion.
+func (f *gcpMintFixture) softDeleteAgent(t *testing.T) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	n, err := f.Store.FinalizeAgentDeletion(context.Background(), f.AgentID, store.DeletionPredicate{}, store.DeletionFinalizeSoft, store.DeletionFields{
+		DeletedAt: &now,
+	}, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+}
+
 // mutateSA reloads the fixture's SA row, applies mutate, and writes it back.
 // Scope and ScopeID are NOT among the fields UpdateGCPServiceAccount persists
 // (pkg/store/entadapter/external_store.go's UpdateGCPServiceAccount has no
@@ -230,7 +241,7 @@ func TestAgentGCPToken_BaselineFixtureAdmits(t *testing.T) {
 // it explicitly the same way material_runtime.go does.
 func TestAgentGCPToken_DeletedAgentDenied(t *testing.T) {
 	f := newGCPMintFixture(t, "deleted-agent")
-	f.mutateAgent(t, func(a *store.Agent) { a.DeletedAt = time.Now() })
+	f.softDeleteAgent(t)
 	assertMintDenied(t, f)
 }
 

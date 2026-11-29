@@ -247,9 +247,8 @@ func TestRestoreAgent_EventCarriesDisplayRuntime(t *testing.T) {
 		Profiles: []store.BrokerProfile{{Name: "k8s-prod", Type: "kubernetes", Available: true}},
 	}
 	require.NoError(t, f.store.CreateRuntimeBroker(ctx, broker))
-	softDeleteAgent(t, f)
-	// Point the soft-deleted row at the broker (after the delete, so the
-	// delete does not dispatch to it), with no runtime recorded.
+	// Point the row at the broker with no runtime recorded, then soft-delete
+	// directly in the store so the delete does not dispatch to the broker.
 	target, err := f.store.GetAgent(ctx, f.target.ID)
 	require.NoError(t, err)
 	target.RuntimeBrokerID = broker.ID
@@ -259,6 +258,7 @@ func TestRestoreAgent_EventCarriesDisplayRuntime(t *testing.T) {
 	}
 	target.AppliedConfig.Profile = "k8s-prod"
 	require.NoError(t, f.store.UpdateAgent(ctx, target))
+	softDeleteAgentRow(t, f.store, f.target.ID)
 
 	bus := NewChannelEventPublisher()
 	t.Cleanup(bus.Close)

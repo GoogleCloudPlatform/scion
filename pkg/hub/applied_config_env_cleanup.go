@@ -524,7 +524,7 @@ func (e *AppliedConfigEnvCleanupExecutor) stripKeysWithRetry(ctx context.Context
 			return nil
 		}
 
-		err = e.Store.UpdateAgent(ctx, agent)
+		_, err = e.Store.UpdateAgentAppliedConfigMaintenance(ctx, agent.ID, agent.StateVersion, agent.AppliedConfig)
 		if err == nil {
 			return nil
 		}

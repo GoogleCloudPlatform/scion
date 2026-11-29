@@ -21,7 +21,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -884,5 +886,77 @@ func TestAppliedConfigEnvCleanupPreservesExplicitGHEnvForNonInstallationAgents(t
 				}
 			}
 		})
+	}
+}
+
+// TestAppliedConfigEnvCleanup_ScansAndScrubsSoftDeletedAgent pins ptone/scion#9871:
+// soft-deleted agents are retained and restorable, so the env cleanup migration
+// must still scrub secret and residue env keys from their AppliedConfig through
+// UpdateAgentAppliedConfigMaintenance while preserving DeletedAt unchanged.
+func TestAppliedConfigEnvCleanup_ScansAndScrubsSoftDeletedAgent(t *testing.T) {
+	ctx := context.Background()
+	memStore := createTestStore(t)
+
+	project := &store.Project{ID: tid("proj-env-soft-deleted"), Name: "Env Soft Deleted", Slug: "env-soft-deleted"}
+	require.NoError(t, memStore.CreateProject(ctx, project))
+
+	require.NoError(t, memStore.CreateEnvVar(ctx, &store.EnvVar{
+		ID:      tid("envvar-soft-plain"),
+		Key:     "KEEP_PLAIN",
+		Value:   "plain-value",
+		Scope:   store.ScopeProject,
+		ScopeID: project.ID,
+		Secret:  false,
+	}))
+
+	deletedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	agent := &store.Agent{
+		ID:        tid("agent-env-soft-deleted"),
+		Slug:      "agent-env-soft-deleted",
+		Name:      "Soft Deleted Agent",
+		ProjectID: project.ID,
+		DeletedAt: deletedAt,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Env: map[string]string{
+				"GITHUB_TOKEN": "ghp_soft_deleted_secret",
+				"KEEP_PLAIN":   "plain-value",
+				"ORPHAN_VAR":   "residual-secret",
+			},
+			InlineConfig: &api.ScionConfig{
+				Env: map[string]string{
+					"GITHUB_TOKEN": "ghp_soft_deleted_inline",
+					"KEEP_PLAIN":   "plain-value",
+				},
+			},
+		},
+	}
+	require.NoError(t, memStore.CreateAgent(ctx, agent))
+
+	exec := &AppliedConfigEnvCleanupExecutor{Store: memStore, SecretBackend: &cleanupTestSecretBackend{}}
+	var logBuf bytes.Buffer
+	require.NoError(t, exec.Run(ctx, &logBuf, nil))
+
+	updated, err := memStore.GetAgent(ctx, agent.ID)
+	require.NoError(t, err)
+	require.False(t, updated.DeletedAt.IsZero(), "soft-deleted agent must stay soft-deleted")
+	require.True(t, updated.DeletedAt.Equal(deletedAt), "DeletedAt must be preserved unchanged (got %v, want %v)", updated.DeletedAt, deletedAt)
+
+	if _, ok := updated.AppliedConfig.Env["GITHUB_TOKEN"]; ok {
+		t.Errorf("expected GITHUB_TOKEN to be stripped from soft-deleted agent AppliedConfig.Env")
+	}
+	if _, ok := updated.AppliedConfig.Env["ORPHAN_VAR"]; ok {
+		t.Errorf("expected ORPHAN_VAR to be stripped from soft-deleted agent AppliedConfig.Env")
+	}
+	if got := updated.AppliedConfig.Env["KEEP_PLAIN"]; got != "plain-value" {
+		t.Errorf("expected KEEP_PLAIN to be preserved on soft-deleted agent, got %q", got)
+	}
+	if _, ok := updated.AppliedConfig.InlineConfig.Env["GITHUB_TOKEN"]; ok {
+		t.Errorf("expected GITHUB_TOKEN to be stripped from soft-deleted agent InlineConfig.Env")
+	}
+	if got := updated.AppliedConfig.InlineConfig.Env["KEEP_PLAIN"]; got != "plain-value" {
+		t.Errorf("expected InlineConfig.Env[KEEP_PLAIN] to be preserved, got %q", got)
+	}
+	if strings.Contains(logBuf.String(), "WARN") {
+		t.Errorf("unexpected WARN in cleanup log for soft-deleted agent: %s", logBuf.String())
 	}
 }

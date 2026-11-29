@@ -52,14 +52,16 @@ const (
 // fails TestAppliedConfigWritersPreserveNativeCloudRun until it is listed
 // here with how it keeps the decision.
 var appliedConfigWriters = map[string]appliedConfigWriterKind{
-	"CreateAgent":                writerCreate,
-	"buildAgentUpdate":           writerChokePoint,
-	"UpdateAgentConfig":          writerChokePoint,
-	"clearRuntimeTargetOnce":     writerKeyEdit,
-	"SetAgentRuntimeTarget":      writerKeyEdit,
-	"setAgentNativeCloudRunOnce": writerNativeSetter,
-	"applySucceededAgentInfo":    writerRowDerived,
-	"backfillAgentRole":          writerRowDerived,
+	"CreateAgent":                         writerCreate,
+	"buildAgentUpdate":                    writerChokePoint,
+	"UpdateAgentConfig":                   writerChokePoint,
+	"UpdateAgentAppliedConfigMaintenance": writerChokePoint,
+	"FailSoftDeletedAgentReincarnation":   writerChokePoint,
+	"clearRuntimeTargetOnce":              writerKeyEdit,
+	"SetAgentRuntimeTarget":               writerKeyEdit,
+	"setAgentNativeCloudRunOnce":          writerNativeSetter,
+	"applySucceededAgentInfo":             writerRowDerived,
+	"backfillAgentRole":                   writerRowDerived,
 }
 
 // funcCalls returns the names of the functions and methods fn calls.
