@@ -52,10 +52,10 @@ type ActionPolicy struct {
 }
 
 var (
-	sourceKindPolicyMu       sync.RWMutex
-	sourceKindPolicies       = make(map[string]SourceKindPolicy)
-	actionPolicyMu           sync.RWMutex
-	actionPolicies           = map[string]ActionPolicy{
+	sourceKindPolicyMu sync.RWMutex
+	sourceKindPolicies = make(map[string]SourceKindPolicy)
+	actionPolicyMu     sync.RWMutex
+	actionPolicies     = map[string]ActionPolicy{
 		store.TriggerActionDispatchAgent: {SubjectToPreFireGuards: true},
 	}
 )
