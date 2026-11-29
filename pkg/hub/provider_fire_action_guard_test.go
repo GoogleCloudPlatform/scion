@@ -18,6 +18,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,9 +39,6 @@ import (
 // It also pins every production caller of GitHubSourceCommentAction() so no
 // third entry point can obtain a ProviderAction and invoke Fire directly.
 func TestProviderActionFireCallSiteGuard(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	require.NoError(t, err)
-
 	allowedFireSites := map[string]map[string]bool{
 		"provider_fire_action.go":  {"Fire": true},
 		"action_github_comment.go": {"postDispatchAgentAckComment": true},
@@ -56,15 +54,33 @@ func TestProviderActionFireCallSiteGuard(t *testing.T) {
 	foundAccessorSites := make(map[string]bool)
 
 	fset := token.NewFileSet()
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
+	// pkgmove:scan-covers pkg/hub/...
+	// Walks every production Go file under pkg/hub and all subpackages to
+	// enforce the §2.1 call-site invariant for ProviderAction.Fire and
+	// GitHubSourceCommentAction.
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
-		src, rerr := os.ReadFile(name)
-		require.NoError(t, rerr)
-		file, perr := parser.ParseFile(fset, name, src, 0)
-		require.NoError(t, perr)
+		if d.IsDir() {
+			return nil
+		}
+		rel := filepath.ToSlash(path)
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
+			return nil
+		}
+		// trigger/source declares ProviderAction; trigger/github implements CommentAction.
+		if strings.HasPrefix(rel, "trigger/source/") || strings.HasPrefix(rel, "trigger/github/") {
+			return nil
+		}
+		src, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		file, perr := parser.ParseFile(fset, rel, src, 0)
+		if perr != nil {
+			return perr
+		}
 
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -82,8 +98,8 @@ func TestProviderActionFireCallSiteGuard(t *testing.T) {
 					return true
 				}
 				if sel.Sel.Name == "GitHubSourceCommentAction" {
-					foundAccessorSites[name+":"+fnName] = true
-					if !allowedAccessorSites[name][fnName] {
+					foundAccessorSites[rel+":"+fnName] = true
+					if !allowedAccessorSites[rel][fnName] {
 						pos := fset.Position(call.Pos())
 						t.Errorf("%s:%d: disallowed caller %s of GitHubSourceCommentAction()", pos.Filename, pos.Line, fnName)
 					}
@@ -92,8 +108,6 @@ func TestProviderActionFireCallSiteGuard(t *testing.T) {
 				if sel.Sel.Name != "Fire" {
 					return true
 				}
-				// Check whether the Fire call passes a source.ActionFireRequest
-				// or targets GitHubSourceCommentAction() / providerFireAction.action.
 				isProviderActionFire := false
 				if innerCall, ok := sel.X.(*ast.CallExpr); ok {
 					if innerSel, ok := innerCall.Fun.(*ast.SelectorExpr); ok && innerSel.Sel.Name == "GitHubSourceCommentAction" {
@@ -108,8 +122,8 @@ func TestProviderActionFireCallSiteGuard(t *testing.T) {
 					}
 				}
 				if isProviderActionFire {
-					foundFireSites[name+":"+fnName] = true
-					if !allowedFireSites[name][fnName] {
+					foundFireSites[rel+":"+fnName] = true
+					if !allowedFireSites[rel][fnName] {
 						pos := fset.Position(call.Pos())
 						t.Errorf("%s:%d: disallowed ProviderAction.Fire call in %s (only providerFireAction.Fire and postDispatchAgentAckComment are permitted per §2.1)", pos.Filename, pos.Line, fnName)
 					}
@@ -117,28 +131,13 @@ func TestProviderActionFireCallSiteGuard(t *testing.T) {
 				return true
 			})
 		}
-	}
+		return nil
+	})
+	require.NoError(t, err)
 
 	// Ensure both expected sites were actually observed so the guard cannot silently rot.
 	assert.True(t, foundFireSites["provider_fire_action.go:Fire"], "expected ProviderAction.Fire call in provider_fire_action.go:Fire")
 	assert.True(t, foundFireSites["action_github_comment.go:postDispatchAgentAckComment"], "expected ProviderAction.Fire call in action_github_comment.go:postDispatchAgentAckComment")
 	assert.True(t, foundAccessorSites["action_github_comment.go:newGitHubCommentFireAction"], "expected GitHubSourceCommentAction call in newGitHubCommentFireAction")
 	assert.True(t, foundAccessorSites["action_github_comment.go:postDispatchAgentAckComment"], "expected GitHubSourceCommentAction call in postDispatchAgentAckComment")
-
-	// Also verify no production file under pkg/hub/trigger/ (outside trigger/github itself) calls CommentAction.Fire.
-	triggerDir := filepath.Join("trigger")
-	tEntries, err := os.ReadDir(triggerDir)
-	require.NoError(t, err)
-	for _, entry := range tEntries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		full := filepath.Join(triggerDir, name)
-		src, rerr := os.ReadFile(full)
-		require.NoError(t, rerr)
-		if strings.Contains(string(src), "ActionFireRequest") {
-			t.Errorf("%s must not construct ActionFireRequest or call ProviderAction.Fire directly", full)
-		}
-	}
 }
