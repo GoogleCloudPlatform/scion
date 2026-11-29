@@ -69,6 +69,15 @@ func (s *sqlStore) MarkBlobs(ctx context.Context, blobs []BlobMark, now time.Tim
 		return fmt.Errorf("artifacts: begin mark: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if s.dialect == dialectSQLite {
+		// Acquire SQLite's RESERVED write lock before the SELECT so concurrent
+		// writers wait via busy_timeout instead of failing immediately with
+		// SQLITE_BUSY on a DEFERRED SHARED->RESERVED upgrade, while keeping
+		// the reference check and mark writes atomic.
+		if _, err := tx.ExecContext(ctx, `UPDATE artifact_blob SET sha256 = sha256 WHERE sha256 = ?`, ""); err != nil {
+			return fmt.Errorf("artifacts: lock blobs: %w", err)
+		}
+	}
 	rows, err := tx.QueryContext(ctx, s.rebind(`SELECT DISTINCT f.sha256 FROM `+blobReferencedFrom+
 		` AND f.sha256 IN (`+in+`)`), args...)
 	if err != nil {

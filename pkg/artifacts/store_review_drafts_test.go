@@ -561,3 +561,73 @@ func TestReviewDraftStoreListKeys(t *testing.T) {
 		}
 	})
 }
+
+// TestReapReviewDraftsWaitsForConcurrentWriter verifies that ReapReviewDrafts
+// waits for a concurrent writer rather than failing immediately with
+// SQLITE_BUSY from a DEFERRED read-to-write lock upgrade (ptone/scion#10058).
+func TestReapReviewDraftsWaitsForConcurrentWriter(t *testing.T) {
+	forEachDraftBackend(t, func(t *testing.T, _ *sql.DB, st Store, reopen func() *sql.DB) {
+		ctx := context.Background()
+		a1, _, _, _ := seedArtifact(t, st, "")
+		a2, _, _, _ := seedArtifact(t, st, "")
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		cutoff := now.Add(-30 * 24 * time.Hour)
+
+		for _, a := range []*Artifact{a1, a2} {
+			if _, _, err := st.PutReviewDraft(ctx, testDraft(a, PrincipalKindUser, "u1", 1, "doc.md", "old", ""), 0, now.Add(-45*24*time.Hour), 200); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Hold a write lock on a second handle while refreshing a2's draft
+		// past cutoff and touching a1's draft without changing updated_at.
+		other := reopen()
+		tx, err := other.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin concurrent writer: %v", err)
+		}
+		s := st.(*sqlStore)
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_review_draft SET rev = rev
+			WHERE artifact_id = ? AND principal_kind = ? AND principal_ref = ?`),
+			a1.ID, PrincipalKindUser, "u1"); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("acquire write lock: %v", err)
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_review_draft SET updated_at = ?
+			WHERE artifact_id = ? AND principal_kind = ? AND principal_ref = ?`),
+			s.timeArg(now), a2.ID, PrincipalKindUser, "u1"); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("refresh second draft: %v", err)
+		}
+
+		done := make(chan error, 1)
+		var reaped []ReviewDraftKey
+		go func() {
+			var err error
+			reaped, err = st.ReapReviewDrafts(ctx, cutoff, 10)
+			done <- err
+		}()
+
+		// Hold the write lock briefly so ReapReviewDrafts runs its candidate
+		// SELECT and reaches the DELETE while the lock is held.
+		time.Sleep(50 * time.Millisecond)
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit concurrent writer: %v", err)
+		}
+
+		if err := <-done; err != nil {
+			t.Fatalf("ReapReviewDrafts under concurrent writer: %v", err)
+		}
+		// Only a1 should be reaped; a2 was refreshed past cutoff before
+		// ReapReviewDrafts acquired the write lock for its DELETE.
+		if len(reaped) != 1 || reaped[0].ArtifactID != a1.ID {
+			t.Fatalf("reaped = %+v, want only %s", reaped, a1.ID)
+		}
+		if _, err := st.GetReviewDraft(ctx, a1.ID, PrincipalKindUser, "u1"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("expired draft a1 survived: %v", err)
+		}
+		if _, err := st.GetReviewDraft(ctx, a2.ID, PrincipalKindUser, "u1"); err != nil {
+			t.Errorf("concurrently refreshed draft a2 was reaped: %v", err)
+		}
+	})
+}
