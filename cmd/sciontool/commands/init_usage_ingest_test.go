@@ -396,6 +396,57 @@ func TestBuildHubUsageSinkConfig_PrefersLaunchIDOverProbeRunID(t *testing.T) {
 	})
 }
 
+// fakeUsageIngestLedger models the Hub usage ingest endpoint's idempotent
+// deduplication by event_id (matching UsageLedgerStore.IngestUsageBatch's
+// ON CONFLICT (hub_id, event_id) DO NOTHING guarantee) while also recording
+// every raw wire delivery so tests can verify at-least-once delivery semantics.
+// Real Hub/store deduplication is pinned in pkg/hub/usage_ingest_test.go
+// (TestUsageIngest_EndToEndIdempotentAntiSpoofingAndAnomalous) and
+// pkg/store/entadapter/usage_ingest_store_test.go
+// (TestUsageIngest_IdempotentAndLostAckReplay); cmd/sciontool/commands does
+// not import pkg/hub or pkg/store/entadapter (runs under -tags no_sqlite).
+type fakeUsageIngestLedger struct {
+	mu           sync.Mutex
+	wireEvents   []telemetrycontract.UsageEvent
+	dedupedByID  map[string]telemetrycontract.UsageEvent
+	dedupedOrder []string
+	duplicates   int
+}
+
+func newFakeUsageIngestLedger() *fakeUsageIngestLedger {
+	return &fakeUsageIngestLedger{
+		dedupedByID: make(map[string]telemetrycontract.UsageEvent),
+	}
+}
+
+func (l *fakeUsageIngestLedger) ingest(events []telemetrycontract.UsageEvent) (accepted, duplicates int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, ev := range events {
+		l.wireEvents = append(l.wireEvents, ev)
+		if _, exists := l.dedupedByID[ev.EventID]; exists {
+			duplicates++
+			l.duplicates++
+			continue
+		}
+		l.dedupedByID[ev.EventID] = ev
+		l.dedupedOrder = append(l.dedupedOrder, ev.EventID)
+		accepted++
+	}
+	return accepted, duplicates
+}
+
+func (l *fakeUsageIngestLedger) snapshot() (wire []telemetrycontract.UsageEvent, deduped []telemetrycontract.UsageEvent, duplicates int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	wire = append([]telemetrycontract.UsageEvent(nil), l.wireEvents...)
+	deduped = make([]telemetrycontract.UsageEvent, 0, len(l.dedupedOrder))
+	for _, id := range l.dedupedOrder {
+		deduped = append(deduped, l.dedupedByID[id])
+	}
+	return wire, deduped, l.duplicates
+}
+
 // TestDefaultConfig_HubCapabilityEnablesLoopbackNativeUsageEndToEnd verifies
 // ptone/scion#9492 end-to-end from a truly default telemetry configuration
 // (no SCION_TELEMETRY_* or cloud env vars set): telemetry.New() creates the
@@ -429,8 +480,7 @@ func TestDefaultConfig_HubCapabilityEnablesLoopbackNativeUsageEndToEnd(t *testin
 	t.Setenv("SCION_AGENT_ID", "agent-e2e")
 	t.Setenv("SCION_HARNESS", "claude")
 
-	var mu sync.Mutex
-	var gotEvents []telemetrycontract.UsageEvent
+	ledger := newFakeUsageIngestLedger()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/agents/agent-e2e/usage/capabilities":
@@ -450,11 +500,12 @@ func TestDefaultConfig_HubCapabilityEnablesLoopbackNativeUsageEndToEnd(t *testin
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			mu.Lock()
-			gotEvents = append(gotEvents, req.Events...)
-			mu.Unlock()
+			accepted, duplicates := ledger.ingest(req.Events)
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)})
+			_ = json.NewEncoder(w).Encode(telemetrycontract.UsageIngestResponse{
+				Accepted:   accepted,
+				Duplicates: duplicates,
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -512,7 +563,9 @@ func TestDefaultConfig_HubCapabilityEnablesLoopbackNativeUsageEndToEnd(t *testin
 	defer func() { _ = conn.Close() }()
 
 	logClient := collogspb.NewLogsServiceClient(conn)
-	if _, err := logClient.Export(ctx, &collogspb.ExportLogsServiceRequest{
+	exportCtx, exportCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer exportCancel()
+	if _, err := logClient.Export(exportCtx, &collogspb.ExportLogsServiceRequest{
 		ResourceLogs: []*logspb.ResourceLogs{{
 			ScopeLogs: []*logspb.ScopeLogs{{
 				Scope: &commonpb.InstrumentationScope{Name: "com.anthropic.claude_code.events"},
@@ -538,12 +591,203 @@ func TestDefaultConfig_HubCapabilityEnablesLoopbackNativeUsageEndToEnd(t *testin
 		t.Fatalf("Pipeline.Stop: %v", err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(gotEvents) != 1 {
-		t.Fatalf("Hub received %d usage events, want 1", len(gotEvents))
+	wireEvents, dedupedEvents, _ := ledger.snapshot()
+	if len(wireEvents) < 1 {
+		t.Fatalf("Hub received %d wire usage events, want >= 1", len(wireEvents))
 	}
-	ev := gotEvents[0]
+	for i, ev := range wireEvents {
+		if ev.EventID == "" {
+			t.Errorf("wireEvents[%d].EventID is empty; idempotent replay requires a non-empty event_id", i)
+		}
+	}
+	if len(dedupedEvents) != 1 {
+		t.Fatalf("Hub ledger recorded %d unique usage events (from %d wire deliveries), want 1", len(dedupedEvents), len(wireEvents))
+	}
+	ev := dedupedEvents[0]
+	if ev.Model != "claude-haiku-4-5-20251001" {
+		t.Errorf("ev.Model = %q, want claude-haiku-4-5-20251001", ev.Model)
+	}
+	if ev.Input == nil || *ev.Input != 120 || ev.Output == nil || *ev.Output != 30 || ev.CacheRead == nil || *ev.CacheRead != 500 {
+		t.Errorf("unexpected token counts: input=%v output=%v cache_read=%v", ev.Input, ev.Output, ev.CacheRead)
+	}
+}
+
+// TestDefaultConfig_HubUsageIngestDeduplicatesShutdownReplay deterministically
+// exercises the shutdown race from ptone/scion#9995: an in-flight periodic
+// drain POST reaches the Hub ingest handler before Pipeline.Stop cancels the
+// drainer loop context, so the sender sees a canceled send and replays the
+// ready line on its final flush. The test verifies that the sender delivers
+// the event twice with the exact same non-empty EventID and that Hub-style
+// event_id deduplication yields exactly 1 ledger row.
+func TestDefaultConfig_HubUsageIngestDeduplicatesShutdownReplay(t *testing.T) {
+	t.Cleanup(telemetry.SetTelemetryTestSandboxed())
+	t.Setenv("HOME", t.TempDir())
+	for _, k := range []string{
+		telemetry.EnvEnabled,
+		telemetry.EnvCloudEnabled,
+		telemetry.EnvEndpoint,
+		telemetry.EnvCloudProvider,
+		telemetry.EnvProjectID,
+		telemetry.EnvGCPCredentials,
+		telemetry.EnvUsageHubIngest,
+		telemetry.EnvNativeMeteringSupported,
+		"SCION_USAGE_SOURCE",
+	} {
+		t.Setenv(k, "")
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(telemetry.EnvGRPCPort, "0")
+	t.Setenv(telemetry.EnvHTTPPort, "0")
+	t.Setenv("SCION_AGENT_ID", "agent-replay")
+	t.Setenv("SCION_HARNESS", "claude")
+
+	ledger := newFakeUsageIngestLedger()
+	firstEventPostReceived := make(chan struct{})
+	testDone := make(chan struct{})
+	var firstPostOnce sync.Once
+	var eventPostMu sync.Mutex
+	eventPostCount := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agents/agent-replay/usage/capabilities":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(telemetrycontract.UsageCapabilitiesResponse{
+				UsageIngestEnabled:   true,
+				MaxBatchEvents:       500,
+				MaxBatchBytes:        262144,
+				HeartbeatIntervalSec: 60,
+				DrainIntervalSec:     1,
+				HubID:                "hub-replay",
+				RunID:                "run-replay-1",
+			})
+		case "/api/v1/agents/agent-replay/usage/events":
+			var req telemetrycontract.UsageIngestRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			accepted, duplicates := ledger.ingest(req.Events)
+			if len(req.Events) > 0 {
+				eventPostMu.Lock()
+				eventPostCount++
+				n := eventPostCount
+				eventPostMu.Unlock()
+				if n == 1 {
+					// Notify the test that the first POST reached the Hub, then
+					// hold the response until Pipeline.Stop cancels the client
+					// request (simulating an in-flight POST interrupted by Stop).
+					firstPostOnce.Do(func() { close(firstEventPostReceived) })
+					select {
+					case <-r.Context().Done():
+					case <-testDone:
+					}
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(telemetrycontract.UsageIngestResponse{
+				Accepted:   accepted,
+				Duplicates: duplicates,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer func() {
+		close(testDone)
+		srv.Close()
+	}()
+
+	p := telemetry.New()
+	if p == nil {
+		t.Fatal("telemetry.New() = nil on default config, want pipeline")
+	}
+	p.SetAnalyticsOutbox(t.TempDir(), 0, 0)
+
+	newClient := func() *hub.Client {
+		return hub.NewClientWithConfig(srv.URL, "tok-replay", "agent-replay")
+	}
+	ctx := context.Background()
+	if ok := probeAndConfigureUsageIngest(ctx, p, newClient); !ok {
+		t.Fatal("probeAndConfigureUsageIngest = false, want true")
+	}
+	if err := p.Start(ctx); err != nil {
+		t.Fatalf("Pipeline.Start: %v", err)
+	}
+	outcome, err := p.ActivateUsageSource(ctx, telemetry.UsageSourceNative)
+	if err != nil {
+		t.Fatalf("ActivateUsageSource: %v", err)
+	}
+	if outcome != telemetry.UsageActivated {
+		t.Fatalf("ActivateUsageSource = %q, want %q", outcome, telemetry.UsageActivated)
+	}
+
+	conn, err := grpc.NewClient(
+		fmt.Sprintf("127.0.0.1:%d", p.Config().GRPCPort),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	logClient := collogspb.NewLogsServiceClient(conn)
+	exportCtx, exportCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer exportCancel()
+	if _, err := logClient.Export(exportCtx, &collogspb.ExportLogsServiceRequest{
+		ResourceLogs: []*logspb.ResourceLogs{{
+			ScopeLogs: []*logspb.ScopeLogs{{
+				Scope: &commonpb.InstrumentationScope{Name: "com.anthropic.claude_code.events"},
+				LogRecords: []*logspb.LogRecord{{
+					TimeUnixNano: uint64(time.Now().UTC().UnixNano()),
+					Attributes: []*commonpb.KeyValue{
+						{Key: "event.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "api_request"}}},
+						{Key: "model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "claude-haiku-4-5-20251001"}}},
+						{Key: "input_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 120}}},
+						{Key: "output_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 30}}},
+						{Key: "cache_read_tokens", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 500}}},
+					},
+				}},
+			}},
+		}},
+	}); err != nil {
+		t.Fatalf("OTLP gRPC Export: %v", err)
+	}
+
+	// Wait on the explicit signal that the periodic drain POST is in flight at
+	// the Hub handler, then stop the pipeline to cancel it and force a replay.
+	select {
+	case <-firstEventPostReceived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial periodic usage event POST")
+	}
+
+	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := p.Stop(stopCtx); err != nil {
+		t.Fatalf("Pipeline.Stop: %v", err)
+	}
+
+	wireEvents, dedupedEvents, duplicates := ledger.snapshot()
+	if len(wireEvents) != 2 {
+		t.Fatalf("Hub received %d wire usage deliveries, want 2 (canceled in-flight POST + final flush replay)", len(wireEvents))
+	}
+	if wireEvents[0].EventID == "" {
+		t.Fatal("first wire delivery had empty EventID")
+	}
+	if wireEvents[0].EventID != wireEvents[1].EventID {
+		t.Fatalf("replay EventID = %q, want %q (must reuse immutable event_id for Hub deduplication)", wireEvents[1].EventID, wireEvents[0].EventID)
+	}
+	if duplicates != 1 {
+		t.Errorf("duplicates = %d, want 1", duplicates)
+	}
+	if len(dedupedEvents) != 1 {
+		t.Fatalf("Hub ledger recorded %d unique usage events, want 1", len(dedupedEvents))
+	}
+	ev := dedupedEvents[0]
 	if ev.Model != "claude-haiku-4-5-20251001" {
 		t.Errorf("ev.Model = %q, want claude-haiku-4-5-20251001", ev.Model)
 	}
@@ -636,8 +880,7 @@ func TestProvisionerToOverlayToPipelineMeteringEndToEnd(t *testing.T) {
 	t.Setenv("SCION_AGENT_ID", "agent-hop")
 	t.Setenv("SCION_HARNESS", "claude")
 
-	var mu sync.Mutex
-	var gotEvents []telemetrycontract.UsageEvent
+	ledger := newFakeUsageIngestLedger()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/agents/agent-hop/usage/capabilities":
@@ -656,11 +899,12 @@ func TestProvisionerToOverlayToPipelineMeteringEndToEnd(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			mu.Lock()
-			gotEvents = append(gotEvents, req.Events...)
-			mu.Unlock()
+			accepted, duplicates := ledger.ingest(req.Events)
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)})
+			_ = json.NewEncoder(w).Encode(telemetrycontract.UsageIngestResponse{
+				Accepted:   accepted,
+				Duplicates: duplicates,
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -756,7 +1000,9 @@ mod.provision(ctx)
 	}
 	defer func() { _ = conn.Close() }()
 	logClient := collogspb.NewLogsServiceClient(conn)
-	if _, err := logClient.Export(ctx, &collogspb.ExportLogsServiceRequest{
+	exportCtx, exportCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer exportCancel()
+	if _, err := logClient.Export(exportCtx, &collogspb.ExportLogsServiceRequest{
 		ResourceLogs: []*logspb.ResourceLogs{{
 			ScopeLogs: []*logspb.ScopeLogs{{
 				Scope: &commonpb.InstrumentationScope{Name: "com.anthropic.claude_code.events"},
@@ -781,12 +1027,19 @@ mod.provision(ctx)
 		t.Fatalf("Pipeline.Stop: %v", err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(gotEvents) != 1 {
-		t.Fatalf("Hub received %d usage events, want 1", len(gotEvents))
+	wireEvents, dedupedEvents, _ := ledger.snapshot()
+	if len(wireEvents) < 1 {
+		t.Fatalf("Hub received %d wire usage events, want >= 1", len(wireEvents))
 	}
-	if gotEvents[0].Input == nil || *gotEvents[0].Input != 77 || gotEvents[0].Output == nil || *gotEvents[0].Output != 19 {
-		t.Errorf("unexpected token counts: input=%v output=%v", gotEvents[0].Input, gotEvents[0].Output)
+	for i, ev := range wireEvents {
+		if ev.EventID == "" {
+			t.Errorf("wireEvents[%d].EventID is empty; idempotent replay requires a non-empty event_id", i)
+		}
+	}
+	if len(dedupedEvents) != 1 {
+		t.Fatalf("Hub ledger recorded %d unique usage events (from %d wire deliveries), want 1", len(dedupedEvents), len(wireEvents))
+	}
+	if dedupedEvents[0].Input == nil || *dedupedEvents[0].Input != 77 || dedupedEvents[0].Output == nil || *dedupedEvents[0].Output != 19 {
+		t.Errorf("unexpected token counts: input=%v output=%v", dedupedEvents[0].Input, dedupedEvents[0].Output)
 	}
 }

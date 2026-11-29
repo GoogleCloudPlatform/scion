@@ -395,6 +395,12 @@ func (d *AnalyticsDrainer) Start(ctx context.Context) {
 
 // Stop ends the loop, then makes one final bounded drain attempt within
 // ctx (graceful stop). Events still pending stay in the outbox.
+//
+// Delivery is at-least-once: canceling the loop context may abort an
+// in-flight HTTP POST whose outcome is unknown to the client, leaving the
+// outbox cursor unadvanced so the final drain replays the same ready line
+// with its immutable event_id. The Hub usage ingest endpoint deduplicates
+// replays by (hub_id, event_id).
 func (d *AnalyticsDrainer) Stop(ctx context.Context) {
 	if d == nil {
 		return
