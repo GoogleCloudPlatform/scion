@@ -90,18 +90,18 @@ type EffectCeiling struct {
 }
 type InitiatorAttribution struct {
 	AuthorizationRevision int
-	PrincipalID           string
+	InitiatorPrincipalID  string
 }
 type TriggerFieldMask struct{}
 type Trigger struct {
-	ID                   string
-	AuthorityCeiling     EffectCeiling
-	InitiatorAttribution InitiatorAttribution
+	ID               string
+	AuthorityCeiling EffectCeiling
+	InitiatorAttribution
 }
 type Schedule struct {
-	ID                   string
-	AuthorityCeiling     EffectCeiling
-	InitiatorAttribution InitiatorAttribution
+	ID               string
+	AuthorityCeiling EffectCeiling
+	InitiatorAttribution
 }
 type TriggerStore interface {
 	UpdateTrigger(ctx context.Context, tr *Trigger, fields TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *InitiatorAttribution) error
@@ -372,24 +372,64 @@ func (otherReceiver) updateSchedule(ctx context.Context, tr *store.Trigger, ceil
 		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
 			"handlers_triggers.go": `package hub
 import "github.com/GoogleCloudPlatform/scion/pkg/store"
-func (s *Server) updateTrigger(tr *store.Trigger) {
+func (s *Server) updateTrigger(tr *store.Trigger, src []string) {
 	tr.AuthorityCeiling.Kind = store.EffectCeilingPrincipal
 	tr.AuthorityCeiling.PermissionIDs = append(tr.AuthorityCeiling.PermissionIDs, "admin")
+	copy(tr.AuthorityCeiling.PermissionIDs, src)
 	p := &tr.AuthorityCeiling.PermissionIDs
 	_ = p
-	tr.InitiatorAttribution.PrincipalID = "spoofed"
+	tr.InitiatorAttribution.InitiatorPrincipalID = "spoofed"
 	tr.InitiatorAttribution.AuthorizationRevision++
 	q := &tr.InitiatorAttribution.AuthorizationRevision
 	_ = q
 }`,
 		}, nil)
 		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
-		require.Len(t, violations, 6, "must flag all 6 sub-field mutations/address-ofs: %v", violations)
+		require.Len(t, violations, 7, "must flag all 7 sub-field mutations/copy/address-ofs: %v", violations)
 		joined := strings.Join(violations, "\n")
 		assert.Contains(t, joined, "write to .AuthorityCeiling in handlers_triggers.go:(*Server).updateTrigger")
+		assert.Contains(t, joined, "copy into .AuthorityCeiling in handlers_triggers.go:(*Server).updateTrigger")
 		assert.Contains(t, joined, "address-of .AuthorityCeiling in handlers_triggers.go:(*Server).updateTrigger")
 		assert.Contains(t, joined, "write to .InitiatorAttribution in handlers_triggers.go:(*Server).updateTrigger")
 		assert.Contains(t, joined, "address-of .InitiatorAttribution in handlers_triggers.go:(*Server).updateTrigger")
+	})
+
+	t.Run("R2_O5_promoted_embedded_InitiatorAttribution_writes", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+import "github.com/GoogleCloudPlatform/scion/pkg/store"
+func (s *Server) updateTrigger(tr *store.Trigger) {
+	tr.InitiatorPrincipalID = "spoofed"
+	tr.AuthorizationRevision++
+	p := &tr.AuthorizationRevision
+	_ = p
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 3, "must flag promoted writes and address-of through embedded InitiatorAttribution: %v", violations)
+		joined := strings.Join(violations, "\n")
+		assert.Contains(t, joined, "write to .InitiatorAttribution in handlers_triggers.go:(*Server).updateTrigger")
+		assert.Contains(t, joined, "address-of .InitiatorAttribution in handlers_triggers.go:(*Server).updateTrigger")
+	})
+
+	t.Run("R2_O7_unrelated_struct_field_names_not_flagged", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_triggers.go": `package hub
+type unrelated struct {
+	InitiatorAttribution int
+	AuthorityCeiling     int
+}
+func (s *Server) touchUnrelated(u *unrelated) {
+	u.InitiatorAttribution = 1
+	u.InitiatorAttribution++
+	p := &u.InitiatorAttribution
+	u.AuthorityCeiling = 2
+	q := &u.AuthorityCeiling
+	_, _ = p, q
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		assert.Empty(t, violations, "unrelated struct fields named InitiatorAttribution/AuthorityCeiling must not be flagged")
 	})
 
 	t.Run("R1_review1_O3_generic_func_type_param_sink", func(t *testing.T) {

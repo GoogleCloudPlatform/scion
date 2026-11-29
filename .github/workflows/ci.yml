@@ -769,6 +769,9 @@ jobs:
           # write under pkg/hub/... must go through (*Server).reattributeTriggerRevision.
           # Invoked directly, like check-agent-mutators, so exit 1 (finding)
           # and exit 2 (nothing analysed) stay distinct.
+          # Keep this step directly after Check Agent Mutators: both run
+          # go/packages over pkg/hub, so this step reuses the warm export cache
+          # (~6-9s) instead of paying the cold compile cost a second time.
           set +e
           ./hack/check-trigger-reattribution.sh --self-test
           rc=$?

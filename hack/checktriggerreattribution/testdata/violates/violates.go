@@ -18,6 +18,15 @@ func subfieldCeilingWrite(tr *store.Trigger) {
 	tr.AuthorityCeiling.Kind = store.EffectCeilingPrincipal
 }
 
+func promotedAttributionWrite(tr *store.Trigger) {
+	tr.InitiatorPrincipalID = "spoofed"
+	tr.AuthorizationRevision++
+}
+
+func copyCeilingPermissionIDs(tr *store.Trigger, src []string) {
+	copy(tr.AuthorityCeiling.PermissionIDs, src)
+}
+
 func aliasCompositeLit(tr *store.Trigger, ceiling store.EffectCeiling) {
 	*tr = triggerAlias{ID: tr.ID, AuthorityCeiling: ceiling}
 }

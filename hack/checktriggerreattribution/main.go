@@ -29,12 +29,18 @@
 //  1. Any reference to hub.reattributeInitiator (direct call, local function
 //     value alias, or package-level var/func-literal alias) resolved via
 //     go/types outside reattribAllowed (explicit file + receiver+func table).
-//  2. Any direct assignment, increment/decrement, or address-of targeting
-//     .AuthorityCeiling or .InitiatorAttribution — or any sub-field/index
-//     thereof (e.g. tr.AuthorityCeiling.Kind = ..., &tr.AuthorityCeiling.PermissionIDs,
-//     tr.InitiatorAttribution.AuthorizationRevision++) — in any top-level
-//     declaration (FuncDecl or package-level GenDecl/FuncLit) outside
-//     reattribAllowed.
+//  2. Any direct assignment, increment/decrement, copy destination, or
+//     address-of targeting store.Trigger's .AuthorityCeiling or
+//     .InitiatorAttribution — including promoted writes through the embedded
+//     InitiatorAttribution (e.g. tr.AuthorizationRevision++,
+//     tr.InitiatorPrincipalID = ...) and sub-field/index writes
+//     (e.g. tr.AuthorityCeiling.Kind = ..., &tr.AuthorityCeiling.PermissionIDs) —
+//     resolved via go/types info.Selections (so unrelated structs with
+//     same-named fields are not flagged) in any top-level declaration
+//     (FuncDecl or package-level GenDecl/FuncLit) outside reattribAllowed.
+//     Known limit (O6): mutating AuthorityCeiling.PermissionIDs indirectly
+//     through a copied slice header variable (e.g. ids := tr.AuthorityCeiling.PermissionIDs;
+//     ids[0] = "admin") is not tracked by this single-pass AST/type checker.
 //  3. Any composite literal whose resolved type is store.Trigger (including
 //     type aliases and defined types sharing its underlying struct) setting
 //     AuthorityCeiling outside triggerCeilingLiteralAllowed (explicit
@@ -354,20 +360,56 @@ func collectDirectCallSelectors(root ast.Node) map[*ast.SelectorExpr]bool {
 	return direct
 }
 
+// guardedTriggerFieldSelection checks whether sel selects (directly or via an
+// embedded promoted path) the AuthorityCeiling or InitiatorAttribution field
+// of store.Trigger. Using go/types info.Selections catches promoted writes
+// through store.Trigger's embedded InitiatorAttribution (e.g.
+// tr.AuthorizationRevision++) while ignoring unrelated structs that happen to
+// declare fields with the same names.
+func guardedTriggerFieldSelection(sel *ast.SelectorExpr, info *types.Info, storeTriggerType types.Type) string {
+	if info == nil || storeTriggerType == nil {
+		return ""
+	}
+	s := info.Selections[sel]
+	if s == nil || s.Kind() != types.FieldVal {
+		return ""
+	}
+	cur := s.Recv()
+	for _, idx := range s.Index() {
+		cur = types.Unalias(cur)
+		if ptr, ok := cur.(*types.Pointer); ok {
+			cur = types.Unalias(ptr.Elem())
+		}
+		st, ok := cur.Underlying().(*types.Struct)
+		if !ok || idx < 0 || idx >= st.NumFields() {
+			return ""
+		}
+		field := st.Field(idx)
+		if isStoreTriggerType(cur, storeTriggerType) &&
+			(field.Name() == "AuthorityCeiling" || field.Name() == "InitiatorAttribution") {
+			return field.Name()
+		}
+		cur = field.Type()
+	}
+	return ""
+}
+
 // guardedFieldRoot walks a writable/addressable expression inward through
 // selector, index, and dereference chains and reports whether any link selects
-// the AuthorityCeiling or InitiatorAttribution field. This catches both whole-
-// field writes (`tr.AuthorityCeiling = c`) and sub-field mutations
+// store.Trigger's AuthorityCeiling or InitiatorAttribution field (directly or
+// via promotion). This catches whole-field writes (`tr.AuthorityCeiling = c`),
+// promoted embedded writes (`tr.AuthorizationRevision++`,
+// `tr.InitiatorPrincipalID = ...`), and sub-field/index mutations
 // (`tr.AuthorityCeiling.Kind = ...`, `tr.AuthorityCeiling.PermissionIDs[0] = ...`,
-// `&tr.AuthorityCeiling.PermissionIDs`, `tr.InitiatorAttribution.AuthorizationRevision++`).
-func guardedFieldRoot(expr ast.Expr) (string, *ast.SelectorExpr) {
+// `&tr.AuthorityCeiling.PermissionIDs`).
+func guardedFieldRoot(expr ast.Expr, info *types.Info, storeTriggerType types.Type) (string, *ast.SelectorExpr) {
 	cur := expr
 	for cur != nil {
 		cur = ast.Unparen(cur)
 		switch e := cur.(type) {
 		case *ast.SelectorExpr:
-			if e.Sel.Name == "AuthorityCeiling" || e.Sel.Name == "InitiatorAttribution" {
-				return e.Sel.Name, e
+			if field := guardedTriggerFieldSelection(e, info, storeTriggerType); field != "" {
+				return field, e
 			}
 			cur = e.X
 		case *ast.IndexExpr:
@@ -417,7 +459,7 @@ func checkTriggerReattributionPackages(
 				}
 			case *ast.AssignStmt:
 				for _, lhs := range node.Lhs {
-					if field, sel := guardedFieldRoot(lhs); sel != nil {
+					if field, sel := guardedFieldRoot(lhs, info, targets.storeTriggerType); sel != nil {
 						if inReattribAllow {
 							markSeenEntry(reattribSeen, relPath, declKey)
 						} else {
@@ -427,7 +469,7 @@ func checkTriggerReattributionPackages(
 					}
 				}
 			case *ast.IncDecStmt:
-				if field, sel := guardedFieldRoot(node.X); sel != nil {
+				if field, sel := guardedFieldRoot(node.X, info, targets.storeTriggerType); sel != nil {
 					if inReattribAllow {
 						markSeenEntry(reattribSeen, relPath, declKey)
 					} else {
@@ -437,7 +479,7 @@ func checkTriggerReattributionPackages(
 				}
 			case *ast.UnaryExpr:
 				if node.Op == token.AND {
-					if field, sel := guardedFieldRoot(node.X); sel != nil {
+					if field, sel := guardedFieldRoot(node.X, info, targets.storeTriggerType); sel != nil {
 						if inReattribAllow {
 							markSeenEntry(reattribSeen, relPath, declKey)
 						} else {
@@ -469,6 +511,18 @@ func checkTriggerReattributionPackages(
 					violations = append(violations, fmt.Sprintf("%s: non-call selection of UpdateTrigger sink in %s:%s (method values/expressions must not alias UpdateTrigger)", pos, relPath, declKey))
 				}
 			case *ast.CallExpr:
+				if ident, ok := ast.Unparen(node.Fun).(*ast.Ident); ok && len(node.Args) >= 1 {
+					if b, ok := info.Uses[ident].(*types.Builtin); ok && b.Name() == "copy" {
+						if field, sel := guardedFieldRoot(node.Args[0], info, targets.storeTriggerType); sel != nil {
+							if inReattribAllow {
+								markSeenEntry(reattribSeen, relPath, declKey)
+							} else {
+								pos := fset.Position(sel.Pos())
+								violations = append(violations, fmt.Sprintf("%s: copy into .%s in %s:%s (must use Server.reattributeTriggerRevision)", pos, field, relPath, declKey))
+							}
+						}
+					}
+				}
 				if sigMatchesUpdateTrigger(info.TypeOf(node.Fun), targets.updateTriggerBoundSig) && len(node.Args) > 0 {
 					lastArg := node.Args[len(node.Args)-1]
 					if !isNilExpr(info, lastArg) {

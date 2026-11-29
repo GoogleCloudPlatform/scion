@@ -15,3 +15,13 @@ func pauseOnly(ctx context.Context, ts store.TriggerStore, tr *store.Trigger, fi
 func readCeiling(tr *store.Trigger) store.EffectCeiling {
 	return tr.AuthorityCeiling
 }
+
+type unrelatedStruct struct {
+	InitiatorAttribution int
+	AuthorityCeiling     int
+}
+
+func writeUnrelatedStruct(u *unrelatedStruct) {
+	u.InitiatorAttribution = 1
+	u.AuthorityCeiling = 2
+}
