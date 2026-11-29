@@ -825,7 +825,7 @@ func TestFromSettingsPreferADC_PrefersADCOverMetadataOnGCE(t *testing.T) {
 	assert.Equal(t, HeaderProxyAuthorization, mode)
 }
 
-func TestFromSettingsPreferADC_FallsBackToMetadataOnGCEWhenADCFails(t *testing.T) {
+func TestFromSettingsPreferADC_AuthorizedUserOnGCE_ReturnsErrorWithoutMetadataFallback(t *testing.T) {
 	cleanup := overrideGCPDetection(true)
 	defer cleanup()
 	isolateTransportTokenFile(t)
@@ -836,16 +836,15 @@ func TestFromSettingsPreferADC_FallsBackToMetadataOnGCEWhenADCFails(t *testing.T
 	t.Setenv(EnvMetadataMode, "")
 
 	failingADC := func(string) (TokenSource, error) {
-		return nil, fmt.Errorf("no user ADC configured")
+		return nil, fmt.Errorf(`ADC not available: idtoken: unsupported credentials type: "authorized_user"`)
 	}
 
 	settings := &TransportSettings{Mode: "cloudrun_invoker", Audience: "https://audience.example.com"}
-	src, mode, err := FromSettingsPreferADC(settings, failingADC)
-	require.NoError(t, err)
-	require.NotNil(t, src)
-	_, ok := src.(*MetadataSource)
-	assert.True(t, ok, "should fall back to MetadataSource on GCE when ADC fails and metadata is reachable")
-	assert.Equal(t, HeaderServerlessAuthorization, mode)
+	src, _, err := FromSettingsPreferADC(settings, failingADC)
+	require.Error(t, err, "must not silently fall back to GCE metadata SA when ADC rejects authorized_user")
+	assert.Nil(t, src)
+	assert.Contains(t, err.Error(), "authorized_user")
+	assert.Contains(t, err.Error(), "--impersonate-service-account")
 }
 
 func TestFromSettingsPreferADC_NoMetadataFallbackWhenRedirected(t *testing.T) {

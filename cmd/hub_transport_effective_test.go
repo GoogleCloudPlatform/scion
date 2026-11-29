@@ -182,7 +182,9 @@ func TestHubAuthLoginFlow_AppliesHubEntryTransport(t *testing.T) {
 }
 
 // TestUseLoginClientOptions_EffectiveHubAppliesEntryTransport verifies that
-// useLoginClientOptions attaches hubs.<name>.transport for the effective hub.
+// useLoginClientOptions defers effective-hub transport resolution to
+// hubAuthLoginFlow (avoiding duplicate resolution) and that passing those
+// options to hubAuthLoginFlow sends hubs.<name>.transport.
 func TestUseLoginClientOptions_EffectiveHubAppliesEntryTransport(t *testing.T) {
 	setupRegistryTest(t)
 	stubNotOnGCE(t)
@@ -190,34 +192,119 @@ func TestUseLoginClientOptions_EffectiveHubAppliesEntryTransport(t *testing.T) {
 		return staticTransportSource{token: audience + "-use-tok"}, nil
 	})
 
-	const endpoint = "https://effective-iap.example.test"
+	var gotProxyHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotProxyHeader = r.Header.Get("Proxy-Authorization")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
 	require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
-		require.NoError(t, c.AddHub("prod", endpoint))
+		require.NoError(t, c.AddHub("prod", srv.URL))
 		c.Hubs["prod"].Transport = &config.HubTransportConfig{Mode: "iap", Audience: "use-iap-aud"}
 		c.CurrentHub = "prod"
 		return nil
 	}))
 	require.NoError(t, resolveInvocationTarget(findCommand(t, "use"), ModeHuman))
 
-	opts, err := useLoginClientOptions(endpoint)
+	opts, err := useLoginClientOptions(srv.URL)
 	require.NoError(t, err)
-	require.Len(t, opts, 1, "effective hub with transport config should receive WithTransportAuth")
+	assert.Empty(t, opts, "effective hub should defer transport resolution to hubAuthLoginFlow")
+
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("no-browser", true, "")
+	require.NoError(t, cmd.Flags().Set("no-browser", "true"))
+	cmd.SetContext(context.Background())
+
+	_, err = hubAuthLoginFlow(cmd, srv.URL, "google", opts...)
+	require.Error(t, err)
+	assert.Equal(t, "Bearer use-iap-aud-use-tok", gotProxyHeader)
+}
+
+// TestHubRespondsAndAccepts_EffectiveHubAppliesEntryTransport verifies that
+// hubResponds(endpoint, false) and hubAccepts(endpoint, token, false) apply
+// hubs.<name>.transport on the non-fan-out (effective-hub) branch.
+func TestHubRespondsAndAccepts_EffectiveHubAppliesEntryTransport(t *testing.T) {
+	const endpoint = "https://effective-health.example.test"
+
+	t.Run("hubResponds", func(t *testing.T) {
+		stubNotOnGCE(t)
+		clearEffectiveTransportTestEnv(t)
+		stubHubTransportADC(t, func(audience string) (transportauth.TokenSource, error) {
+			return staticTransportSource{token: audience + "-health-tok"}, nil
+		})
+		require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
+			require.NoError(t, c.AddHub("prod", endpoint))
+			c.Hubs["prod"].Transport = &config.HubTransportConfig{Mode: "iap", Audience: "health-aud"}
+			c.CurrentHub = "prod"
+			return nil
+		}))
+
+		rec := &headerRecorder{}
+		orig := http.DefaultTransport
+		http.DefaultTransport = rec
+		t.Cleanup(func() { http.DefaultTransport = orig })
+
+		require.NoError(t, hubResponds(endpoint, false))
+		assert.Equal(t, "Bearer health-aud-health-tok", rec.proxy)
+	})
+
+	t.Run("hubAccepts", func(t *testing.T) {
+		stubNotOnGCE(t)
+		clearEffectiveTransportTestEnv(t)
+		stubHubTransportADC(t, func(audience string) (transportauth.TokenSource, error) {
+			return staticTransportSource{token: audience + "-accepts-tok"}, nil
+		})
+		require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
+			require.NoError(t, c.AddHub("prod", endpoint))
+			c.Hubs["prod"].Transport = &config.HubTransportConfig{Mode: "iap", Audience: "accepts-aud"}
+			c.CurrentHub = "prod"
+			return nil
+		}))
+
+		rec := &headerRecorder{}
+		orig := http.DefaultTransport
+		http.DefaultTransport = rec
+		t.Cleanup(func() { http.DefaultTransport = orig })
+
+		accepted, ok := hubAccepts(endpoint, "user-tok", false)
+		assert.True(t, ok)
+		assert.True(t, accepted)
+		assert.Equal(t, "Bearer accepts-aud-accepts-tok", rec.proxy)
+		assert.Equal(t, "Bearer user-tok", rec.bearer)
+	})
+}
+
+// TestFetchHubAgents_AppliesHubEntryTransport verifies that shell completion's
+// fetchHubAgents attaches hubs.<name>.transport for the effective hub.
+func TestFetchHubAgents_AppliesHubEntryTransport(t *testing.T) {
+	stubNotOnGCE(t)
+	clearEffectiveTransportTestEnv(t)
+	stubHubTransportADC(t, func(audience string) (transportauth.TokenSource, error) {
+		return staticTransportSource{token: audience + "-comp-tok"}, nil
+	})
+
+	const endpoint = "https://effective-comp.example.test"
+	require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
+		require.NoError(t, c.AddHub("prod", endpoint))
+		c.Hubs["prod"].Transport = &config.HubTransportConfig{Mode: "iap", Audience: "comp-aud"}
+		c.CurrentHub = "prod"
+		return nil
+	}))
 
 	rec := &headerRecorder{}
 	orig := http.DefaultTransport
 	http.DefaultTransport = rec
 	t.Cleanup(func() { http.DefaultTransport = orig })
 
-	c, err := newUserHubClient(endpoint, opts...)
+	_, err := fetchHubAgents(context.Background(), endpoint, &config.Settings{})
 	require.NoError(t, err)
-	_, err = c.Health(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, "Bearer use-iap-aud-use-tok", rec.proxy)
+	assert.Equal(t, "Bearer comp-aud-comp-tok", rec.proxy)
 }
 
 // TestFanOutTransport_PrefersADCOverMetadataOnGCE verifies that fanOutTransport
-// prefers ADC over GCE metadata on GCE, and falls back to GCE metadata when
-// ADC fails.
+// prefers ADC over GCE metadata on GCE, and returns an actionable error rather
+// than silently falling back to GCE metadata when ADC fails (e.g. authorized_user).
 func TestFanOutTransport_PrefersADCOverMetadataOnGCE(t *testing.T) {
 	setupRegistryTest(t)
 	origGCE, origADC := transportauth.IsOnGCEFunc, fanOutADCSource
@@ -243,13 +330,14 @@ func TestFanOutTransport_PrefersADCOverMetadataOnGCE(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "fanout-adc-tok", tok)
 
-	// ADC fails on GCE -> falls back to MetadataSource.
+	// ADC fails with authorized_user on GCE (metadata not redirected) ->
+	// must NOT silently fall back to MetadataSource.
 	fanOutADCSource = func(audience string) (transportauth.TokenSource, error) {
-		return nil, fmt.Errorf("no ADC")
+		return nil, fmt.Errorf(`ADC not available: idtoken: unsupported credentials type: "authorized_user"`)
 	}
-	src, mode, err = fanOutTransport(endpoint)
-	require.NoError(t, err)
-	assert.Equal(t, transportauth.HeaderProxyAuthorization, mode)
-	_, ok := src.(*transportauth.MetadataSource)
-	assert.True(t, ok, "should fall back to MetadataSource on GCE when ADC fails")
+	src, _, err = fanOutTransport(endpoint)
+	require.Error(t, err)
+	assert.Nil(t, src, "must not silently fall back to MetadataSource on GCE when ADC fails")
+	assert.Contains(t, err.Error(), "authorized_user")
+	assert.Contains(t, err.Error(), "--impersonate-service-account")
 }

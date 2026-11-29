@@ -572,6 +572,13 @@ export SCION_HUB_ENDPOINT=https://HUB_IAP_URL
 
 The ID token expires after about an hour. Re-run `gcloud` to refresh the file; the CLI re-reads it when it changes. The token file must be a regular file, not a symbolic link. A stored interactive login takes precedence over `SCION_HUB_TOKEN`.
 
+**Using `hubs.<name>.transport` in `~/.scion/context.yaml`:** Alternatively, you can record `transport: {mode: iap, audience: "<CLIENT_ID>"}` on the hub entry in `~/.scion/context.yaml` instead of exporting `SCION_TRANSPORT_*` each session. On user CLI paths, transport credentials resolve in order:
+
+1. `SCION_TRANSPORT_*` environment variables (`SCION_TRANSPORT_TOKEN_FILE`, `SCION_TRANSPORT_TOKEN`, or `SCION_TRANSPORT_AUDIENCE` on GCE) — always win when set.
+2. Application Default Credentials (ADC) for the hub entry's `audience`, supporting `service_account`, `impersonated_service_account`, or `external_account` ADC (and falling back to the GCE metadata server on GCE only when no ADC file is configured).
+
+Because Google's OIDC ID-token library rejects `authorized_user` ADC (from plain `gcloud auth application-default login`), configure ADC with service-account impersonation (`gcloud auth application-default login --impersonate-service-account=SA_EMAIL`) or a service account key (`GOOGLE_APPLICATION_CREDENTIALS`). If `authorized_user` ADC is present, the CLI returns an error with remediation guidance rather than silently falling back to a GCE node service account.
+
 For the single-node VM deployment, the [single-node VM guide](https://github.com/GoogleCloudPlatform/scion/blob/main/docs/deploy/single-node-vm.md#cli-access-via-iap) has the full command sequence with that deployment's resource names. That guide also describes the alternative of running the CLI on the Hub VM over IAP SSH.
 
 ## Brokers behind IAP

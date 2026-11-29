@@ -30,8 +30,11 @@ import (
 )
 
 // ADCSource implements transportauth.TokenSource using Application Default
-// Credentials via google.golang.org/api/idtoken. It supports gcloud ADC login,
-// SA impersonation, and JSON SA key files.
+// Credentials via google.golang.org/api/idtoken. Supported ADC types are
+// service_account, impersonated_service_account (e.g. 'gcloud auth
+// application-default login --impersonate-service-account=<sa>'), and
+// external_account, plus the GCE metadata server when no ADC file is set.
+// Plain user ADC (authorized_user) is not supported by google.golang.org/api/idtoken.
 type ADCSource struct {
 	audience string
 

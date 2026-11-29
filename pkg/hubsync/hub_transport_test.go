@@ -272,7 +272,7 @@ func TestCreateHubClient_AppliesHubEntryTransport(t *testing.T) {
 		}
 	})
 
-	t.Run("prefers ADC over GCE metadata on GCE, falls back when ADC fails", func(t *testing.T) {
+	t.Run("prefers ADC over GCE metadata on GCE and does not silently fall back on ADC error", func(t *testing.T) {
 		clearHubSyncAuthEnv(t)
 		transportauth.IsOnGCEFunc = func() bool { return true }
 		if err := config.UpdateCLIContext(func(c *config.CLIContext) error {
@@ -301,16 +301,20 @@ func TestCreateHubClient_AppliesHubEntryTransport(t *testing.T) {
 			t.Fatalf("Token() = %q, %v; want user-adc-tok", tok, err)
 		}
 
-		// ADC fails on GCE -> falls back to MetadataSource.
+		// ADC fails with authorized_user on GCE (metadata not redirected) ->
+		// returns error with remediation hint rather than silently falling back to MetadataSource.
 		HubTransportADCSource = func(audience string) (transportauth.TokenSource, error) {
-			return nil, fmt.Errorf("no ADC")
+			return nil, fmt.Errorf(`ADC not available: idtoken: unsupported credentials type: "authorized_user"`)
 		}
 		src, _, err = ResolveHubTransport(nil, endpoint)
-		if err != nil {
-			t.Fatalf("ResolveHubTransport (ADC fail on GCE): %v", err)
+		if err == nil {
+			t.Fatalf("ResolveHubTransport (authorized_user on GCE) succeeded with %T; want error", src)
 		}
-		if _, ok := src.(*transportauth.MetadataSource); !ok {
-			t.Fatalf("src type = %T, want *transportauth.MetadataSource", src)
+		if src != nil {
+			t.Fatalf("src = %T, want nil on ADC error", src)
+		}
+		if !strings.Contains(err.Error(), "authorized_user") || !strings.Contains(err.Error(), "--impersonate-service-account") {
+			t.Fatalf("unexpected error: %v", err)
 		}
 	})
 }

@@ -327,7 +327,9 @@ curl -s "$HUB_URL/health" \
 ```
 
 Using the resource path (`/projects/NUMBER/locations/REGION/services/NAME`) as the
-audience will fail with "Invalid JWT audience".
+audience will fail with "Invalid JWT audience". For configuring the `scion` CLI
+(`SCION_TRANSPORT_*` or `hubs.<name>.transport` with ADC), see
+[Proxy Auth (Google IAP) — Workstation CLI access](/scion/hosted/ha/auth-proxy-iap/#workstation-cli-access-a-person).
 :::
 
 :::caution[Always specify harnessConfig when creating agents via the API]
