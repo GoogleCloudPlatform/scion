@@ -1814,7 +1814,9 @@ func finishHubStart(hubCtx *HubContext, projectID, agentName string, resume, res
 		launching = true
 	}
 	message := fmt.Sprintf("Agent '%s' %s via Hub.", agentName, displayStatus)
-	if launching {
+	if resp.AlreadyRunning {
+		message = fmt.Sprintf("Agent '%s' is already running.", agentName)
+	} else if launching {
 		message = fmt.Sprintf("Agent '%s' accepted by Hub and launching.", agentName)
 	}
 
@@ -1828,6 +1830,9 @@ func finishHubStart(hubCtx *HubContext, projectID, agentName string, resume, res
 			Message:  message,
 			Warnings: resp.Warnings,
 			Details:  map[string]interface{}{},
+		}
+		if resp.AlreadyRunning {
+			result.Details["alreadyRunning"] = true
 		}
 		if finalAgent != nil {
 			result.Details["slug"] = finalAgent.Slug

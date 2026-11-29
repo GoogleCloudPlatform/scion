@@ -349,6 +349,9 @@ type GCPIdentityConfig struct {
 type CreateAgentResponse struct {
 	Agent    *Agent   `json:"agent"`
 	Warnings []string `json:"warnings,omitempty"`
+	// AlreadyRunning is true when an explicit resume request targeted an agent
+	// that was already running; no broker dispatch or state mutation occurred.
+	AlreadyRunning bool `json:"alreadyRunning,omitempty"`
 	// UploadURLs is populated during workspace bootstrap (non-git projects).
 	UploadURLs []transfer.UploadURLInfo `json:"uploadUrls,omitempty"`
 	// Expires indicates when the upload URLs expire.

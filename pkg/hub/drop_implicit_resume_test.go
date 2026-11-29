@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -331,6 +332,226 @@ func TestHandleExistingAgent_CreatedAndInFlightUnchanged(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
 			assert.Equal(t, ErrCodeConflict, errResp.Error.Code)
 			assert.False(t, disp.startCalled)
+		}
+	})
+}
+
+// TestHandleExistingAgent_ResumeNonResumablePhases verifies ptone/scion#9958:
+// explicit resume=true requests against agents in non-resumable phases return
+// clear, phase-accurate responses instead of a generic "already exists" 409:
+//   - phase=running (e.g. already auto-woken): idempotent 200 OK with
+//     AlreadyRunning=true (or 409 if secrets or --force were supplied)
+//   - phase=error (without LaunchResumePhase or --force): 409 naming the error
+//     phase and suggesting --force / inspecting logs
+//   - phase=stopping / starting / cloning: 409 naming the in-flight transition
+//   - non-resume requests against running/error/stopping remain generic
+//     duplicate-name 409 conflicts.
+func TestHandleExistingAgent_ResumeNonResumablePhases(t *testing.T) {
+	t.Run("running with resume returns idempotent 200 alreadyRunning", func(t *testing.T) {
+		disp := &recordingResumeDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		ctx := context.Background()
+
+		existing := &store.Agent{
+			ID:              tid("resume-running-ok"),
+			Slug:            "resume-running-ok",
+			Name:            "resume-running-ok",
+			ProjectID:       project.ID,
+			RuntimeBrokerID: tid("broker-create"),
+			Phase:           string(state.PhaseRunning),
+		}
+		require.NoError(t, s.CreateAgent(ctx, existing))
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", CreateAgentRequest{
+			Name:   existing.Slug,
+			Resume: true,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Agent)
+		assert.Equal(t, existing.Slug, resp.Agent.Slug)
+		assert.True(t, resp.AlreadyRunning, "already-running resume should set alreadyRunning=true")
+		assert.Empty(t, resp.Warnings, "no warnings expected when no task was provided")
+		assert.False(t, disp.startCalled, "must not dispatch start for already-running agent")
+		assert.False(t, disp.createCalled, "must not dispatch create")
+		assert.False(t, disp.deleteCalled, "must not dispatch delete")
+	})
+
+	t.Run("running with resume and task returns 200 alreadyRunning with warning", func(t *testing.T) {
+		disp := &recordingResumeDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		ctx := context.Background()
+
+		existing := &store.Agent{
+			ID:              tid("resume-running-task"),
+			Slug:            "resume-running-task",
+			Name:            "resume-running-task",
+			ProjectID:       project.ID,
+			RuntimeBrokerID: tid("broker-create"),
+			Phase:           string(state.PhaseRunning),
+		}
+		require.NoError(t, s.CreateAgent(ctx, existing))
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", CreateAgentRequest{
+			Name:   existing.Slug,
+			Resume: true,
+			Task:   "follow-up prompt",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.True(t, resp.AlreadyRunning)
+		require.NotEmpty(t, resp.Warnings)
+		assert.Contains(t, resp.Warnings[0], "already running")
+		assert.Contains(t, resp.Warnings[0], "scion message")
+		assert.False(t, disp.startCalled)
+	})
+
+	t.Run("running with forceResume returns clear 409", func(t *testing.T) {
+		disp := &recordingResumeDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		ctx := context.Background()
+
+		existing := &store.Agent{
+			ID:              tid("resume-running-force"),
+			Slug:            "resume-running-force",
+			Name:            "resume-running-force",
+			ProjectID:       project.ID,
+			RuntimeBrokerID: tid("broker-create"),
+			Phase:           string(state.PhaseRunning),
+		}
+		require.NoError(t, s.CreateAgent(ctx, existing))
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", CreateAgentRequest{
+			Name:        existing.Slug,
+			Resume:      true,
+			ForceResume: true,
+		})
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeConflict, errResp.Error.Code)
+		assert.Contains(t, errResp.Error.Message, "already running")
+		assert.Contains(t, errResp.Error.Message, "--force")
+		assert.NotContains(t, errResp.Error.Message, "already exists")
+		assert.False(t, disp.startCalled)
+	})
+
+	t.Run("running with resume and secrets returns clear 409", func(t *testing.T) {
+		disp := &recordingResumeDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		enableHubExperiments(t, srv, s, map[string]bool{experiments.AgentSecrets: true})
+		ctx := context.Background()
+
+		existing := &store.Agent{
+			ID:              tid("resume-running-secrets"),
+			Slug:            "resume-running-secrets",
+			Name:            "resume-running-secrets",
+			ProjectID:       project.ID,
+			RuntimeBrokerID: tid("broker-create"),
+			Phase:           string(state.PhaseRunning),
+		}
+		require.NoError(t, s.CreateAgent(ctx, existing))
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", CreateAgentRequest{
+			Name:    existing.Slug,
+			Resume:  true,
+			Secrets: []AgentSecretInput{{Key: "API_KEY", Value: "secret-val"}},
+		})
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeConflict, errResp.Error.Code)
+		assert.Contains(t, errResp.Error.Message, "already running")
+		assert.Contains(t, errResp.Error.Message, "secrets")
+		assert.NotContains(t, errResp.Error.Message, "already exists")
+		assert.False(t, disp.startCalled)
+	})
+
+	t.Run("error phase without force returns actionable 409", func(t *testing.T) {
+		disp := &recordingResumeDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		ctx := context.Background()
+
+		existing := &store.Agent{
+			ID:              tid("resume-error-noforce"),
+			Slug:            "resume-error-noforce",
+			Name:            "resume-error-noforce",
+			ProjectID:       project.ID,
+			RuntimeBrokerID: tid("broker-create"),
+			Phase:           string(state.PhaseError),
+		}
+		require.NoError(t, s.CreateAgent(ctx, existing))
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", CreateAgentRequest{
+			Name:   existing.Slug,
+			Resume: true,
+		})
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeConflict, errResp.Error.Code)
+		assert.Contains(t, errResp.Error.Message, "error phase")
+		assert.Contains(t, errResp.Error.Message, "scion resume --force "+existing.Slug)
+		assert.NotContains(t, errResp.Error.Message, "already exists")
+		assert.Equal(t, string(state.PhaseError), errResp.Error.Details["phase"])
+		assert.False(t, disp.startCalled)
+	})
+
+	t.Run("in-flight transition phases with resume return clear 409", func(t *testing.T) {
+		cases := []struct {
+			phase   state.Phase
+			wantMsg string
+		}{
+			{state.PhaseStopping, "currently stopping"},
+			{state.PhaseStarting, "currently starting"},
+			{state.PhaseCloning, "currently cloning"},
+		}
+
+		for _, tc := range cases {
+			t.Run(string(tc.phase), func(t *testing.T) {
+				disp := &recordingResumeDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+				srv, s, project := setupCreateAgentServer(t, disp)
+				ctx := context.Background()
+
+				slug := "resume-inflight-" + string(tc.phase)
+				existing := &store.Agent{
+					ID:              tid(slug),
+					Slug:            slug,
+					Name:            slug,
+					ProjectID:       project.ID,
+					RuntimeBrokerID: tid("broker-create"),
+					Phase:           string(tc.phase),
+				}
+				require.NoError(t, s.CreateAgent(ctx, existing))
+
+				rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", CreateAgentRequest{
+					Name:   slug,
+					Resume: true,
+				})
+				require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+				var errResp ErrorResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+				assert.Equal(t, ErrCodeConflict, errResp.Error.Code)
+				assert.Contains(t, errResp.Error.Message, tc.wantMsg)
+				assert.NotContains(t, errResp.Error.Message, "already exists")
+				assert.Equal(t, string(tc.phase), errResp.Error.Details["phase"])
+				assert.False(t, disp.startCalled)
+
+				// Plain create (resume=false) keeps generic duplicate-name conflict.
+				recPlain := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", CreateAgentRequest{
+					Name: slug,
+				})
+				require.Equal(t, http.StatusConflict, recPlain.Code, recPlain.Body.String())
+				assert.Contains(t, recPlain.Body.String(), "already exists in this project")
+			})
 		}
 	})
 }

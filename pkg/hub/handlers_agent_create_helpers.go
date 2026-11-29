@@ -1485,8 +1485,14 @@ func (s *Server) existingAgentFlatChecks(ctx context.Context, w http.ResponseWri
 //     session; an errored agent with req.Resume and req.ForceResume is
 //     force-resumed (crash recovery), continuing the interrupted session.
 //     Either path re-reserves quota and dispatches start → existingAgentStarted.
-//     Anything else, including every running agent, is a duplicate →
-//     existingAgentConflict. Existing agents are never deleted here.
+//     When req.Resume is set and resumeInPlaceDecision returns false:
+//     - running: idempotent 200 OK with AlreadyRunning=true (unless
+//     createSecrets or ForceResume is set, which returns 409) →
+//     existingAgentStarted / existingAgentErrored.
+//     - error (without ForceResume): 409 explaining the error phase and
+//     suggesting --force or checking logs → existingAgentErrored.
+//     Non-resume requests against running/error agents remain duplicate-name
+//     conflicts → existingAgentConflict. Existing agents are never deleted here.
 //  3. Env-gather re-provisioning (provisioning + req.GatherEnv): record run
 //     intent stopped, dispatch a broker delete when both a dispatcher and a
 //     runtime broker are set (skipped otherwise; a delete failure aborts
@@ -2008,6 +2014,46 @@ func (s *Server) handleExistingAgent(
 			return existingAgentStarted
 		}
 
+		if req.Resume {
+			details := map[string]interface{}{
+				"agent": existingAgent.Slug,
+				"phase": storedPhase,
+			}
+			switch rest {
+			case string(state.PhaseRunning):
+				if len(createSecrets) > 0 {
+					writeError(w, http.StatusConflict, ErrCodeConflict,
+						fmt.Sprintf("agent %q is already running; cannot apply secrets until the agent stops", existingAgent.Slug),
+						details)
+					return existingAgentErrored
+				}
+				if req.ForceResume {
+					writeError(w, http.StatusConflict, ErrCodeConflict,
+						fmt.Sprintf("agent %q is already running; --force only applies to agents in the error phase", existingAgent.Slug),
+						details)
+					return existingAgentErrored
+				}
+				var warnings []string
+				if strings.TrimSpace(req.Task) != "" {
+					warnings = append(warnings, "agent is already running; task was not applied (use 'scion message' to send a task to a running agent)")
+				}
+				s.enrichAgent(ctx, existingAgent, project, nil)
+				writeJSON(w, http.StatusOK, CreateAgentResponse{
+					Agent:             redactedAgentCopy(ctx, s, existingAgent),
+					AlreadyRunning:    true,
+					Warnings:          warnings,
+					TrajectoryCapture: s.trajectoryCaptureStatusForProject(ctx, project),
+				})
+				return existingAgentStarted
+			case string(state.PhaseError):
+				writeError(w, http.StatusConflict, ErrCodeConflict,
+					fmt.Sprintf("agent %q is in the error phase and cannot be resumed without --force; inspect its logs or run 'scion resume --force %s' to recover",
+						existingAgent.Slug, existingAgent.Slug),
+					details)
+				return existingAgentErrored
+			}
+		}
+
 		return existingAgentConflict
 	}
 
@@ -2313,6 +2359,27 @@ func (s *Server) handleExistingAgent(
 			TrajectoryCapture: s.trajectoryCaptureStatusForProject(ctx, project),
 		})
 		return existingAgentStarted
+	}
+
+	if !req.ProvisionOnly && req.Resume {
+		details := map[string]interface{}{
+			"agent": existingAgent.Slug,
+			"phase": storedPhase,
+		}
+		switch rest {
+		case string(state.PhaseStopping):
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				fmt.Sprintf("agent %q is currently stopping; wait for it to finish stopping and retry 'scion resume %s'",
+					existingAgent.Slug, existingAgent.Slug),
+				details)
+			return existingAgentErrored
+		case string(state.PhaseStarting), string(state.PhaseCloning):
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				fmt.Sprintf("agent %q is currently %s; wait for the transition to complete before resuming",
+					existingAgent.Slug, rest),
+				details)
+			return existingAgentErrored
+		}
 	}
 
 	return existingAgentConflict
