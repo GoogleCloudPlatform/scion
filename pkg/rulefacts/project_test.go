@@ -321,6 +321,7 @@ func TestProject_OutOfScopeCompileFailsWithLineColumn(t *testing.T) {
 	outEng, err := celengine.New(celengine.Environment{
 		Name:       "policy_out_test",
 		Version:    1,
+		Types:      rulefacts.TypeSet(rulefacts.ScopePolicyOut),
 		Variables:  rulefacts.Declarations(rulefacts.ScopePolicyOut, rulefacts.NamingPolicy),
 		Extensions: []celengine.Extension{celengine.ExtensionStrings},
 		Macros:     celengine.MacrosStandard,
@@ -338,6 +339,7 @@ func TestProject_OutOfScopeCompileFailsWithLineColumn(t *testing.T) {
 	inEng, err := celengine.New(celengine.Environment{
 		Name:       "policy_in_test",
 		Version:    1,
+		Types:      rulefacts.TypeSet(rulefacts.ScopePolicyIn),
 		Variables:  rulefacts.Declarations(rulefacts.ScopePolicyIn, rulefacts.NamingPolicy),
 		Extensions: []celengine.Extension{celengine.ExtensionStrings},
 		Macros:     celengine.MacrosStandard,
@@ -353,8 +355,8 @@ func TestProject_OutOfScopeCompileFailsWithLineColumn(t *testing.T) {
 
 	// Amendment A2 §2.3 / §3.4 & A3 §2.1 / §3.1: delivery.cross_project and
 	// conversation.thread_id are statically invisible in policy_out and policy_in.
-	// In R1 (map declarations + authoring path check), Schema.ValidatePath rejects
-	// them at authoring time and direct CEL evaluation yields missing_input.
+	// With R3-b declared object types, both fail at COMPILE time with line/column
+	// and a scope-naming error (as well as Schema.ValidatePath).
 	for _, hidden := range []struct {
 		path string
 		expr string
@@ -364,16 +366,19 @@ func TestProject_OutOfScopeCompileFailsWithLineColumn(t *testing.T) {
 	} {
 		assert.Error(t, rulefacts.Schema.ValidatePath(rulefacts.ScopePolicyOut, hidden.path))
 		assert.Error(t, rulefacts.Schema.ValidatePath(rulefacts.ScopePolicyIn, hidden.path))
-		prog, err := outEng.Compile(hidden.expr, celengine.Kind{Name: "violation", Result: celengine.Bool()})
-		require.NoError(t, err)
-		_, _, evalErr := prog.Eval(context.Background(), rulefacts.Project(rulefacts.Facts{
-			Message:      rulefacts.MessageFacts{Kind: rulefacts.KindText, Type: "chat", Origin: rulefacts.OriginAgent, BodySource: rulefacts.BodySourceEvaluatedInput},
-			Conversation: &rulefacts.ConversationFacts{Kind: "group", ID: "c-1", ThreadID: "t1"},
-			Delivery:     rulefacts.DeliveryFacts{Surface: "agent_to_user", CrossProject: true},
-		}, rulefacts.ScopePolicyOut).Map())
-		var ee *celengine.EvalError
-		require.True(t, errors.As(evalErr, &ee), "expected *EvalError on %s in policy_out, got %T: %v", hidden.path, evalErr, evalErr)
-		assert.Equal(t, celengine.ReasonMissingInput, ee.Reason)
+		_, err := outEng.Compile(hidden.expr, celengine.Kind{Name: "violation", Result: celengine.Bool()})
+		require.Error(t, err, "expected compile error for %s in policy_out", hidden.path)
+		require.True(t, errors.As(err, &ce), "expected *CompileError for %s in policy_out, got %T: %v", hidden.path, err, err)
+		assert.Equal(t, celengine.CategoryType, ce.Category)
+		assert.GreaterOrEqual(t, ce.Line, 1)
+		assert.GreaterOrEqual(t, ce.Column, 1)
+
+		_, err = inEng.Compile(hidden.expr, celengine.Kind{Name: "violation", Result: celengine.Bool()})
+		require.Error(t, err, "expected compile error for %s in policy_in", hidden.path)
+		require.True(t, errors.As(err, &ce), "expected *CompileError for %s in policy_in, got %T: %v", hidden.path, err, err)
+		assert.Equal(t, celengine.CategoryType, ce.Category)
+		assert.GreaterOrEqual(t, ce.Line, 1)
+		assert.GreaterOrEqual(t, ce.Column, 1)
 	}
 }
 
@@ -957,6 +962,7 @@ func TestEndFromAgent_TemplateLookupSemantics(t *testing.T) {
 	eng, err := celengine.New(celengine.Environment{
 		Name:       "tmpl_lookup_test",
 		Version:    1,
+		Types:      rulefacts.TypeSet(rulefacts.ScopePolicyOut),
 		Variables:  rulefacts.Declarations(rulefacts.ScopePolicyOut, rulefacts.NamingPolicy),
 		Extensions: []celengine.Extension{celengine.ExtensionStrings},
 		Macros:     celengine.MacrosStandard,
@@ -1007,17 +1013,19 @@ func TestEndFromAgent_TemplateLookupSemantics(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			act := rulefacts.Project(rulefacts.Facts{
+			f := rulefacts.Facts{
 				Message: rulefacts.MessageFacts{Kind: rulefacts.KindText, Type: "chat", Origin: rulefacts.OriginAgent, BodySource: rulefacts.BodySourceEvaluatedInput},
 				Sender:  &tc.end,
-			}, rulefacts.ScopePolicyOut)
+			}
+			act := rulefacts.Project(f, rulefacts.ScopePolicyOut)
 
 			attrs := act.Map()["sender"].(map[string]any)["attributes"].(map[string]any)
 			assert.Equal(t, tc.wantLookup, attrs["template_lookup"])
 			assert.Equal(t, "tmpl-1", attrs["template_id"])
 			assert.Equal(t, "sha256:v1", attrs["template_version"])
 
-			res, _, err := hasTmplProg.Eval(context.Background(), act.Map())
+			objAct := rulefacts.ProjectObjects(f, rulefacts.ScopePolicyOut)
+			res, _, err := hasTmplProg.Eval(context.Background(), objAct)
 			require.NoError(t, err)
 			gotHas, err := res.Bool()
 			require.NoError(t, err)
@@ -1025,7 +1033,7 @@ func TestEndFromAgent_TemplateLookupSemantics(t *testing.T) {
 
 			if !tc.wantHas {
 				// Direct read of absent attributes.template yields missing_input.
-				_, _, err := readTmplProg.Eval(context.Background(), act.Map())
+				_, _, err := readTmplProg.Eval(context.Background(), objAct)
 				var ee *celengine.EvalError
 				require.True(t, errors.As(err, &ee), "expected *EvalError, got %T: %v", err, err)
 				assert.Equal(t, celengine.ReasonMissingInput, ee.Reason)
@@ -1605,6 +1613,7 @@ func TestProject_ScheduleFireAtIsTimestamp(t *testing.T) {
 	eng, err := celengine.New(celengine.Environment{
 		Name:       "sched_ts_test",
 		Version:    1,
+		Types:      rulefacts.TypeSet(rulefacts.ScopePolicyA2A),
 		Variables:  rulefacts.Declarations(rulefacts.ScopePolicyA2A, rulefacts.NamingPolicy),
 		Extensions: []celengine.Extension{celengine.ExtensionStrings},
 		Macros:     celengine.MacrosStandard,
@@ -1613,7 +1622,7 @@ func TestProject_ScheduleFireAtIsTimestamp(t *testing.T) {
 
 	prog, err := eng.Compile(`message.event.schedule.fire_at == timestamp("2026-11-28T19:00:00Z")`, celengine.Kind{Name: "check", Result: celengine.Bool()})
 	require.NoError(t, err)
-	res, _, err := prog.Eval(context.Background(), rulefacts.Project(facts, rulefacts.ScopePolicyA2A).Map())
+	res, _, err := prog.Eval(context.Background(), rulefacts.ProjectObjects(facts, rulefacts.ScopePolicyA2A))
 	require.NoError(t, err)
 	ok, err := res.Bool()
 	require.NoError(t, err)

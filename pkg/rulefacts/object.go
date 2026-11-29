@@ -44,8 +44,13 @@ type Object struct {
 var _ celengine.ObjectValue = (*Object)(nil)
 
 // NewObject constructs an immutable declared-object runtime value. Only present
-// fields are stored; untyped nil values and typed-nil pointers (such as
-// (*Object)(nil)) are treated as absent and omitted.
+// fields are stored; untyped nil values and typed-nil pointers, maps, and slices
+// (such as (*Object)(nil), map[string]string(nil), []string(nil)) are treated as
+// absent and omitted.
+//
+// Producer contract (RN2): an empty non-nil map or slice (e.g. map[string]string{},
+// []string{}) is PRESENT (has() == true, size() == 0); a nil map or slice is
+// ABSENT (has() == false, direct read yields missing_input).
 func NewObject(typeName string, fields map[string]any) *Object {
 	copied := make(map[string]any, len(fields))
 	for k, v := range fields {
@@ -65,7 +70,12 @@ func isNilFieldValue(v any) bool {
 		return true
 	}
 	rv := reflect.ValueOf(v)
-	return rv.Kind() == reflect.Pointer && rv.IsNil()
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice:
+		return rv.IsNil()
+	default:
+		return false
+	}
 }
 
 // TypeName returns the declared CEL object type name (e.g. "policy_a2a.End").
@@ -222,7 +232,8 @@ func objectValueToMapView(v any) any {
 // "<scope>.EndAttributes" and optional "<scope>.PrincipalRef"), preserving
 // strict absence semantics: absent fields (such as attributes.template when
 // template_lookup != ok, created_by when nil, or root_user_id when empty) are
-// omitted rather than defaulted to zero values.
+// omitted rather than defaulted to zero values. Empty non-nil labels maps are
+// present per RN2.
 func EndObject(scope Scope, e End) *Object {
 	raw := projectEnd(e)
 	fields := make(map[string]any, len(raw))
@@ -241,6 +252,143 @@ func EndObject(scope Scope, e End) *Object {
 		}
 	}
 	return NewObject(ScopedTypeName(scope, "End"), fields)
+}
+
+// MessageObject projects m into a typed *Object of type "<scope>.Message" (with
+// nested "<scope>.Event", "<scope>.EventSource", "<scope>.EventTrigger",
+// "<scope>.EventSchedule", "<scope>.EventExternal", "<scope>.Interaction", and
+// "<scope>.SystemInfo" when present), respecting scope visibility and strict
+// absence semantics.
+func MessageObject(scope Scope, m MessageFacts, visibleEnd *End) *Object {
+	raw := projectMessage(m, scope, visibleEnd)
+	fields := make(map[string]any, len(raw))
+	for k, v := range raw {
+		switch k {
+		case "event":
+			if em, ok := v.(map[string]any); ok {
+				fields[k] = eventObjectFromMap(scope, em)
+			}
+		case "interaction":
+			if im, ok := v.(map[string]any); ok {
+				fields[k] = NewObject(ScopedTypeName(scope, "Interaction"), im)
+			}
+		case "system":
+			if sm, ok := v.(map[string]any); ok {
+				fields[k] = NewObject(ScopedTypeName(scope, "SystemInfo"), sm)
+			}
+		default:
+			fields[k] = v
+		}
+	}
+	return NewObject(ScopedTypeName(scope, "Message"), fields)
+}
+
+func eventObjectFromMap(scope Scope, raw map[string]any) *Object {
+	fields := make(map[string]any, len(raw))
+	for k, v := range raw {
+		switch k {
+		case "source":
+			if m, ok := v.(map[string]any); ok {
+				fields[k] = NewObject(ScopedTypeName(scope, "EventSource"), m)
+			}
+		case "trigger":
+			if m, ok := v.(map[string]any); ok {
+				fields[k] = NewObject(ScopedTypeName(scope, "EventTrigger"), m)
+			}
+		case "schedule":
+			if m, ok := v.(map[string]any); ok {
+				fields[k] = NewObject(ScopedTypeName(scope, "EventSchedule"), m)
+			}
+		case "external":
+			if m, ok := v.(map[string]any); ok {
+				fields[k] = NewObject(ScopedTypeName(scope, "EventExternal"), m)
+			}
+		default:
+			fields[k] = v
+		}
+	}
+	return NewObject(ScopedTypeName(scope, "Event"), fields)
+}
+
+// ConversationObject projects c into a typed *Object of type
+// "<scope>.Conversation", respecting scope visibility (D1, A3, third-party
+// participant lists) and strict absence semantics.
+func ConversationObject(scope Scope, c ConversationFacts) *Object {
+	return NewObject(ScopedTypeName(scope, "Conversation"), projectConversation(c, scope))
+}
+
+// MentionsObject projects m into a typed *Object of type "<scope>.Mentions",
+// respecting scope visibility (third-party identity lists) and strict absence
+// semantics.
+func MentionsObject(scope Scope, m MentionsFacts) *Object {
+	return NewObject(ScopedTypeName(scope, "Mentions"), projectMentions(m, scope))
+}
+
+// DeliveryObject projects d into a typed *Object of type "<scope>.Delivery",
+// respecting scope visibility (A2 delivery.cross_project) and strict absence
+// semantics.
+func DeliveryObject(scope Scope, d DeliveryFacts) *Object {
+	return NewObject(ScopedTypeName(scope, "Delivery"), projectDelivery(d, scope))
+}
+
+// ProjectObjects projects typed Facts into a scope-bounded CEL activation map
+// whose root values are typed *Object instances matching TypeSet(scope)
+// (R3 design §3.3).
+//
+//   - For ScopePolicyOut, ScopePolicyIn, and ScopePolicyA2A, the returned map
+//     binds policy roots ("message", "mentions", "delivery", optional
+//     "conversation", and visible "sender"/"recipient") matching
+//     Declarations(scope, NamingPolicy).
+//   - For ScopeTriggerChat, the returned map is the inner `event` map carrying
+//     typed "message", optional "actor"/"target", optional "conversation",
+//     "mentions", and "delivery" objects; wrap as map[string]any{"event": m}
+//     when evaluating against Declarations(ScopeTriggerChat, NamingTrigger).
+//   - For ScopeLegacyPolicyV1 or invalid scopes, returns nil.
+func ProjectObjects(f Facts, scope Scope) map[string]any {
+	switch scope {
+	case ScopePolicyOut:
+		return projectPolicyObjects(f, scope, f.Sender)
+	case ScopePolicyIn:
+		return projectPolicyObjects(f, scope, f.Recipient)
+	case ScopePolicyA2A:
+		return projectPolicyObjects(f, scope, nil)
+	case ScopeTriggerChat:
+		out := map[string]any{
+			"message":  MessageObject(ScopeTriggerChat, f.Message, nil),
+			"mentions": MentionsObject(ScopeTriggerChat, f.Mentions),
+			"delivery": DeliveryObject(ScopeTriggerChat, f.Delivery),
+		}
+		if f.Conversation != nil {
+			out["conversation"] = ConversationObject(ScopeTriggerChat, *f.Conversation)
+		}
+		if f.Sender != nil {
+			out["actor"] = EndObject(ScopeTriggerChat, *f.Sender)
+		}
+		if f.Recipient != nil {
+			out["target"] = EndObject(ScopeTriggerChat, *f.Recipient)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func projectPolicyObjects(f Facts, scope Scope, visibleEnd *End) map[string]any {
+	vars := map[string]any{
+		"message":  MessageObject(scope, f.Message, visibleEnd),
+		"mentions": MentionsObject(scope, f.Mentions),
+		"delivery": DeliveryObject(scope, f.Delivery),
+	}
+	if f.Conversation != nil {
+		vars["conversation"] = ConversationObject(scope, *f.Conversation)
+	}
+	if (scope == ScopePolicyOut || scope == ScopePolicyA2A) && f.Sender != nil {
+		vars["sender"] = EndObject(scope, *f.Sender)
+	}
+	if (scope == ScopePolicyIn || scope == ScopePolicyA2A) && f.Recipient != nil {
+		vars["recipient"] = EndObject(scope, *f.Recipient)
+	}
+	return vars
 }
 
 func (t CELType) toScopedCELType(scope Scope) celengine.Type {
@@ -262,19 +410,18 @@ func (t CELType) toScopedCELType(scope Scope) celengine.Type {
 	}
 }
 
+var allSchemaRoots = []string{"message", "sender", "recipient", "conversation", "mentions", "delivery"}
+
 // TypeSet derives per-scope declared CEL object types directly from Schema
-// (R3 design §3.1). Every generated type is named "<scope>.<Object>" and
+// for all canonical scopes (policy_out, policy_in, policy_a2a, trigger_chat;
+// R3 design §3.1). Every generated type is named "<scope>.<Object>" and
 // contains only fields statically visible in scope (excluding content-only
-// fields).
-//
-// R3-a vertical slice: emits the End object type (and its nested PrincipalRef
-// and EndAttributes types) for ScopePolicyA2A. Remaining scopes and objects
-// are added in R3-b.
+// fields). Returns nil for ScopeLegacyPolicyV1 and invalid scopes.
 func TypeSet(scope Scope) []celengine.ObjectTypeDecl {
-	if scope != ScopePolicyA2A {
+	if !scope.Valid() || scope == ScopeLegacyPolicyV1 {
 		return nil
 	}
-	return typeSetForRoots(scope, []string{"sender"})
+	return typeSetForRoots(scope, allSchemaRoots)
 }
 
 func typeSetForRoots(scope Scope, roots []string) []celengine.ObjectTypeDecl {
