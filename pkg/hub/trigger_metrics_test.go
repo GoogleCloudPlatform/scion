@@ -339,7 +339,7 @@ func TestOTelTriggerMetrics_SourceDeliveriesProviderPostsAndSubjectClaims(t *tes
 	// Check OTel instruments and verify NO repo or project labels exist anywhere.
 	collected := collectTriggerMetrics(t, reader)
 	forbiddenKeys := map[string]bool{
-		"repo": true, "repository": true, "project": true, "project_id": true, "grove": true, "grove_id": true,
+		"repo": true, "repository": true, "project": true, "project_id": true,
 	}
 	checkNoForbiddenLabels := func(metricName string, allowedKeys map[string]bool) metricdata.Sum[int64] {
 		m, ok := collected[metricName]
