@@ -268,3 +268,109 @@ func TestClaudeConverter_OversizedTurnEnvelopeBudgetLinearCost(t *testing.T) {
 		t.Fatalf("usage metrics not preserved: %+v", out.usage)
 	}
 }
+
+// TestClaudeConverter_DeterminismOversizedMultiKeyArgs verifies byte-identical
+// output across repeated runs for tool calls whose multi-key argument maps
+// exceed 1 MiB encoded (including escape-heavy strings and nested maps with
+// numeric leaves near the boundary).
+func TestClaudeConverter_DeterminismOversizedMultiKeyArgs(t *testing.T) {
+	inputObj := map[string]any{
+		"a": strings.Repeat("<", 300_000),
+		"b": strings.Repeat("x", 5000),
+		"c": strings.Repeat("y", 7000),
+		"d": 1,
+		"nested": map[string]any{
+			"k1": 123456,
+			"k2": strings.Repeat("&", 50_000),
+			"k3": true,
+			"k4": []any{1, 2, 3, strings.Repeat(">", 50_000)},
+		},
+	}
+	contentJSON, err := json.Marshal([]any{
+		map[string]any{
+			"type":  "tool_use",
+			"id":    "toolu_bigargs",
+			"name":  "Write",
+			"input": inputObj,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal tool_use: %v", err)
+	}
+	body := hardeningAsstLine(
+		"a1", "s-det", "m1", "req_01AAAAAAAAAAAAAAAAAA",
+		"2026-11-28T10:00:01Z", `{"input_tokens":10,"output_tokens":5}`,
+		string(contentJSON),
+	)
+
+	var first string
+	for run := 0; run < 30; run++ {
+		out := runAndValidateHardening(t, "2.1.296", []hardeningConvFile{
+			{rel: ".claude/projects/-w/s-det.jsonl", body: body},
+		})
+		var sb strings.Builder
+		for _, l := range out.lines {
+			sb.Write(l)
+			sb.WriteByte('\n')
+		}
+		got := sb.String()
+		if run == 0 {
+			first = got
+			if !strings.Contains(got, `"_truncated":true`) || !strings.Contains(got, `"_original_bytes":`) {
+				t.Fatalf("expected truncated arguments marker, got: %s", got)
+			}
+		} else if got != first {
+			t.Fatalf("non-deterministic output on run %d:\nrun 0: %s\nrun %d: %s", run, first, run, got)
+		}
+	}
+}
+
+// TestClaudeConverter_SingleAggregatedSessionMetaAcrossFilesAndGenerations
+// verifies that a session spanning multiple generations and files emits
+// exactly ONE session_meta with aggregated stats (parse_error, steps, usage,
+// duplicates) and the first-seen native_relative_path.
+func TestClaudeConverter_SingleAggregatedSessionMetaAcrossFilesAndGenerations(t *testing.T) {
+	gen0 := "{corrupt-gen0\n" +
+		`{"type":"user","uuid":"u0","sessionId":"s-multi","timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"g0"}}` + "\n" +
+		hardeningAsstLine("a0", "s-multi", "m0", "req_01GEN000000000000001", "2026-11-28T10:00:01Z", `{"input_tokens":10,"output_tokens":5}`, `[{"type":"text","text":"r0"}]`)
+	gen1 := "{corrupt-gen1\n" +
+		`{"type":"user","uuid":"u1","sessionId":"s-multi","timestamp":"2026-11-28T10:01:00Z","message":{"role":"user","content":"g1"}}` + "\n" +
+		hardeningAsstLine("a1", "s-multi", "m1", "req_01GEN100000000000001", "2026-11-28T10:01:01Z", `{"input_tokens":20,"output_tokens":6}`, `[{"type":"text","text":"r1"}]`) +
+		// Replay of gen0 usage to verify duplicate_usage_skipped aggregation:
+		hardeningAsstLine("a0-replay", "s-multi", "m0", "req_01GEN000000000000001", "2026-11-28T10:00:01Z", `{"input_tokens":10,"output_tokens":5}`, `[{"type":"text","text":"r0"}]`)
+	otherFile := "{corrupt-other\n" +
+		`{"type":"user","uuid":"u2","sessionId":"s-multi","timestamp":"2026-11-28T10:02:00Z","message":{"role":"user","content":"other"}}` + "\n"
+
+	out := runAndValidateHardening(t, "2.1.296", []hardeningConvFile{
+		{rel: ".claude/projects/-w/a-first.jsonl", gen: 0, body: gen0},
+		{rel: ".claude/projects/-w/a-first.jsonl", gen: 1, body: gen1},
+		{rel: ".claude/projects/-w/b-second.jsonl", gen: 0, body: otherFile},
+	})
+
+	if len(out.metas) != 1 {
+		t.Fatalf("expected exactly 1 aggregated session_meta, got %d: %+v", len(out.metas), out.metas)
+	}
+	meta := out.metas[0]
+	if meta.SessionID != "s-multi" {
+		t.Fatalf("session_id = %q, want %q", meta.SessionID, "s-multi")
+	}
+	if meta.NativeRelativePath != ".claude/projects/-w/a-first.jsonl" {
+		t.Fatalf("native_relative_path = %q, want first-seen %q", meta.NativeRelativePath, ".claude/projects/-w/a-first.jsonl")
+	}
+	pe, ok := meta.Stats["parse_error"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing stats.parse_error: %+v", meta.Stats)
+	}
+	if cnt, _ := pe["count"].(int); cnt != 3 {
+		t.Fatalf("stats.parse_error.count = %v, want 3 (aggregated across gen0, gen1, otherFile)", pe["count"])
+	}
+	if got, _ := meta.Stats["steps_emitted"].(int); got != 6 {
+		t.Fatalf("stats.steps_emitted = %v, want 6", meta.Stats["steps_emitted"])
+	}
+	if got, _ := meta.Stats["usage_records_emitted"].(int); got != 2 {
+		t.Fatalf("stats.usage_records_emitted = %v, want 2", meta.Stats["usage_records_emitted"])
+	}
+	if got, _ := meta.Stats["duplicate_usage_skipped"].(int); got != 1 {
+		t.Fatalf("stats.duplicate_usage_skipped = %v, want 1", meta.Stats["duplicate_usage_skipped"])
+	}
+}

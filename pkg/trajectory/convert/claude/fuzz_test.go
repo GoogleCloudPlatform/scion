@@ -496,6 +496,9 @@ func FuzzClaudeConverter(f *testing.F) {
 				if err != nil {
 					t.Fatalf("line %d ValidateSessionMetaLine failed: %v", i, err)
 				}
+				if metaSessions[meta.SessionID] {
+					t.Fatalf("line %d duplicate session_meta for session %q", i, meta.SessionID)
+				}
 				metaSessions[meta.SessionID] = true
 			default:
 				t.Fatalf("line %d unexpected type %q", i, env.Type)

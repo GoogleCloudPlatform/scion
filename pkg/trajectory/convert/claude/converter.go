@@ -159,6 +159,8 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	// - baseKeyFlags tracks run-wide base-key supersession for usage (preventing
 	//   aggregate+iterations double counting across generations/files/evictions)
 	//   and prevents reopened turns from double-counting ATIF step metrics.
+	// - sessions / sessionOrder aggregate session_meta run-wide so each session_id
+	//   emits exactly one session_meta with combined stats across files and generations.
 	explicitVer := capIdentifier(in.HarnessVersion, maxIdentifierBytes)
 	runState := &runSharedState{
 		explicitHarnessVersion: explicitVer,
@@ -167,6 +169,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		lastValidatedStepID:    make(map[string]int),
 		emittedDedupeKeys:      make(map[[16]byte]struct{}),
 		baseKeyFlags:           make(map[[16]byte]uint8),
+		sessions:               make(map[string]*sessionSummary),
 	}
 
 	for _, f := range files {
@@ -177,6 +180,18 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 			continue
 		}
 		if err := c.convertFile(ctx, f, runState, emit); err != nil {
+			return err
+		}
+	}
+
+	// Emit exactly one aggregated session_meta per session_id touched in this
+	// run (including zero-step sessions) in deterministic first-seen order.
+	for _, sid := range runState.sessionOrder {
+		sess := runState.sessions[sid]
+		if sess == nil {
+			continue
+		}
+		if err := emitSessionMetaSummary(sess, runState.firstTranscriptVersion, emit); err != nil {
 			return err
 		}
 	}
@@ -196,6 +211,51 @@ type runSharedState struct {
 	lastValidatedStepID    map[string]int
 	emittedDedupeKeys      map[[16]byte]struct{}
 	baseKeyFlags           map[[16]byte]uint8
+	sessionOrder           []string
+	sessions               map[string]*sessionSummary
+}
+
+func (r *runSharedState) ensureSession(sid, relPath string, isSub bool, parentSID, subID string) *sessionSummary {
+	if existing, ok := r.sessions[sid]; ok {
+		return existing
+	}
+	sess := &sessionSummary{
+		sessionID:          sid,
+		nativeRelativePath: relPath,
+		isSubagent:         isSub,
+		parentSessionID:    parentSID,
+		subagentID:         subID,
+		agentVersion:       r.explicitHarnessVersion,
+	}
+	r.sessions[sid] = sess
+	r.sessionOrder = append(r.sessionOrder, sid)
+	return sess
+}
+
+func mergeSessionCounters(dst, src *sessionSummary) {
+	if dst == nil || src == nil || dst == src {
+		return
+	}
+	dst.linesRead += src.linesRead
+	dst.stepsEmitted += src.stepsEmitted
+	dst.usageEmitted += src.usageEmitted
+	dst.parseErrors += src.parseErrors
+	if dst.firstParseError == "" && src.firstParseError != "" {
+		dst.firstParseError = src.firstParseError
+	}
+	dst.partialTrailingLines += src.partialTrailingLines
+	dst.skippedSidechain += src.skippedSidechain
+	dst.droppedSynthetic += src.droppedSynthetic
+	dst.compactionEvents += src.compactionEvents
+	dst.apiErrorEvents += src.apiErrorEvents
+	dst.duplicateUsageSkipped += src.duplicateUsageSkipped
+	dst.degradedRecords += src.degradedRecords
+	if dst.agentVersion == "" && src.agentVersion != "" {
+		dst.agentVersion = src.agentVersion
+	}
+	if dst.defaultModel == "" && src.defaultModel != "" {
+		dst.defaultModel = src.defaultModel
+	}
 }
 
 func hashKey16(s string) [16]byte {
@@ -526,6 +586,7 @@ type turnState struct {
 
 type sessionSummary struct {
 	sessionID             string
+	nativeRelativePath    string
 	isSubagent            bool
 	parentSessionID       string
 	subagentID            string
@@ -557,10 +618,10 @@ type fileState struct {
 	run                *runSharedState
 	idlessErrorOrdinal int
 
-	// Per-session metadata & counters in deterministic first-seen order.
-	sessionOrder []string
-	sessions     map[string]*sessionSummary
-	curSession   *sessionSummary
+	// curSession points either to a pending per-file default sessionSummary
+	// (before any event in this file carries a sessionId) or directly to the
+	// run-wide runState.sessions[sessionID] entry once bound.
+	curSession *sessionSummary
 
 	// Bounded working sets for streaming conversion.
 	openTurns      []*turnState
@@ -595,12 +656,16 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 	if isSub {
 		initSID = fmt.Sprintf("%s:subagent:%s", pathParent, pathSubID)
 	}
-	initSess := &sessionSummary{
-		sessionID:       initSID,
-		isSubagent:      isSub,
-		parentSessionID: pathParent,
-		subagentID:      pathSubID,
-		agentVersion:    runState.explicitHarnessVersion,
+	// Hold a pending local session summary until an event binds the real
+	// sessionId (or EOF is reached on a file with no sessionId events) so we
+	// never register a spurious filename-derived session_id in runState.
+	pendingSess := &sessionSummary{
+		sessionID:          initSID,
+		nativeRelativePath: f.NativeRelativePath,
+		isSubagent:         isSub,
+		parentSessionID:    pathParent,
+		subagentID:         pathSubID,
+		agentVersion:       runState.explicitHarnessVersion,
 	}
 
 	st := &fileState{
@@ -611,9 +676,7 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 		parentSessionID: pathParent,
 		sessionID:       initSID,
 		run:             runState,
-		sessionOrder:    []string{initSID},
-		sessions:        map[string]*sessionSummary{initSID: initSess},
-		curSession:      initSess,
+		curSession:      pendingSess,
 		turnByMsgID:     make(map[string]*turnState),
 		pendingCalls:    make(map[string]*toolCallState),
 		completedCalls:  newBoundedSet(maxCompletedCalls),
@@ -676,25 +739,22 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 		return err
 	}
 
-	// Always emit session_meta for every session seen in this file (including
-	// zero-step sessions, contract-v3 §E) in deterministic first-seen order.
-	for _, sid := range st.sessionOrder {
-		sess := st.sessions[sid]
-		if sess == nil {
-			continue
-		}
-		if err := st.emitSessionMeta(sess, emit); err != nil {
-			return err
-		}
+	// If no event in this file ever carried a sessionId (e.g. empty or
+	// corrupt-only file), fold the pending filename-derived summary into
+	// runState so a zero-step session_meta is still emitted.
+	if !st.hasSessionFromEvent {
+		target := runState.ensureSession(st.sessionID, st.relPath, st.isSubagent, st.parentSessionID, st.subagentID)
+		mergeSessionCounters(target, st.curSession)
+		st.curSession = target
 	}
 
 	return nil
 }
 
-func (st *fileState) emitSessionMeta(sess *sessionSummary, emit func(convert.Record) error) error {
+func emitSessionMetaSummary(sess *sessionSummary, firstTranscriptVersion string, emit func(convert.Record) error) error {
 	ver := sess.agentVersion
 	if ver == "" {
-		ver = st.run.firstTranscriptVersion
+		ver = firstTranscriptVersion
 	}
 	if ver == "" {
 		ver = "unknown"
@@ -731,7 +791,7 @@ func (st *fileState) emitSessionMeta(sess *sessionSummary, emit func(convert.Rec
 	}
 	meta := &convert.SessionMeta{
 		SessionID:          sess.sessionID,
-		NativeRelativePath: st.relPath,
+		NativeRelativePath: sess.nativeRelativePath,
 		Agent: atifv18.Agent{
 			Name:      "claude-code",
 			Version:   ver,
@@ -746,14 +806,14 @@ func (st *fileState) emitSessionMeta(sess *sessionSummary, emit func(convert.Rec
 		ParentSessionID: parentPtr,
 		Stats:           stats,
 	}
-	return st.emitRecord(convert.Record{
+	return emitSessionMetaRecord(convert.Record{
 		Type:        convert.RecordTypeSessionMeta,
 		SessionMeta: meta,
 	}, emit)
 }
 
 func (st *fileState) recordDegraded(sessionID string) {
-	if sess, ok := st.sessions[sessionID]; ok && sess != nil {
+	if sess, ok := st.run.sessions[sessionID]; ok && sess != nil {
 		sess.degradedRecords++
 		return
 	}
@@ -768,34 +828,23 @@ func (st *fileState) switchSessionIfNeeded(nextSID, nextParent, nextSubID string
 	}
 	if !st.hasSessionFromEvent {
 		st.hasSessionFromEvent = true
-		if nextSID == st.sessionID {
-			st.parentSessionID = nextParent
-			st.subagentID = nextSubID
-			st.curSession.parentSessionID = nextParent
-			st.curSession.subagentID = nextSubID
-			return nil
-		}
-		// Before any steps or usage were emitted under the filename-derived
-		// default session, rename that initial bucket in place so early parse
-		// errors or line counts stay attached to the real session ID.
 		if st.curSession.stepsEmitted == 0 && st.curSession.usageEmitted == 0 && len(st.openTurns) == 0 && len(st.usageFIFO) == 0 {
-			oldSID := st.sessionID
-			delete(st.sessions, oldSID)
-			st.curSession.sessionID = nextSID
-			st.curSession.parentSessionID = nextParent
-			st.curSession.subagentID = nextSubID
-			st.sessions[nextSID] = st.curSession
-			for i, s := range st.sessionOrder {
-				if s == oldSID {
-					st.sessionOrder[i] = nextSID
-					break
-				}
-			}
+			// Fold any pre-event counters (lines_read, early parse_error) from
+			// the pending filename-derived bucket into the run-wide session.
+			pending := st.curSession
+			target := st.run.ensureSession(nextSID, st.relPath, st.isSubagent, nextParent, nextSubID)
+			mergeSessionCounters(target, pending)
+			st.curSession = target
 			st.sessionID = nextSID
 			st.parentSessionID = nextParent
 			st.subagentID = nextSubID
 			return nil
 		}
+		// Steps/usage were already emitted under the filename-derived default;
+		// register it in runState before switching.
+		defaultTarget := st.run.ensureSession(st.sessionID, st.relPath, st.isSubagent, st.parentSessionID, st.subagentID)
+		mergeSessionCounters(defaultTarget, st.curSession)
+		st.curSession = defaultTarget
 	}
 
 	if nextSID == st.sessionID {
@@ -814,20 +863,7 @@ func (st *fileState) switchSessionIfNeeded(nextSID, nextParent, nextSubID string
 	st.sessionID = nextSID
 	st.parentSessionID = nextParent
 	st.subagentID = nextSubID
-	if existing, ok := st.sessions[nextSID]; ok {
-		st.curSession = existing
-		return nil
-	}
-	sess := &sessionSummary{
-		sessionID:       nextSID,
-		isSubagent:      st.isSubagent,
-		parentSessionID: nextParent,
-		subagentID:      nextSubID,
-		agentVersion:    st.run.explicitHarnessVersion,
-	}
-	st.sessions[nextSID] = sess
-	st.sessionOrder = append(st.sessionOrder, nextSID)
-	st.curSession = sess
+	st.curSession = st.run.ensureSession(nextSID, st.relPath, st.isSubagent, nextParent, nextSubID)
 	return nil
 }
 
@@ -1623,7 +1659,7 @@ func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry, emit func(convert
 	bkh := hashKey16(entry.baseKey)
 	if st.run.baseKeyFlags[bkh]&baseKeyUsageEmitted != 0 {
 		for _, rec := range recs {
-			if sess, ok := st.sessions[rec.SessionID]; ok && sess != nil {
+			if sess, ok := st.run.sessions[rec.SessionID]; ok && sess != nil {
 				sess.duplicateUsageSkipped++
 			} else {
 				st.curSession.duplicateUsageSkipped++
@@ -1638,7 +1674,7 @@ func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry, emit func(convert
 		// generations, and post-eviction late chunks.
 		kh := hashKey16(rec.DedupeKey)
 		if _, seen := st.run.emittedDedupeKeys[kh]; seen {
-			if sess, ok := st.sessions[rec.SessionID]; ok && sess != nil {
+			if sess, ok := st.run.sessions[rec.SessionID]; ok && sess != nil {
 				sess.duplicateUsageSkipped++
 			} else {
 				st.curSession.duplicateUsageSkipped++
@@ -1648,7 +1684,7 @@ func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry, emit func(convert
 		st.run.emittedDedupeKeys[kh] = struct{}{}
 
 		recCopy := rec
-		if sess, ok := st.sessions[rec.SessionID]; ok && sess != nil {
+		if sess, ok := st.run.sessions[rec.SessionID]; ok && sess != nil {
 			sess.usageEmitted++
 		} else {
 			st.curSession.usageEmitted++

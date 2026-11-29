@@ -25,23 +25,24 @@ import (
 )
 
 func TestEmitRecord_DegradesInvalidRecordsPreservingMetrics(t *testing.T) {
+	sess := &sessionSummary{
+		sessionID:          "sess-deg",
+		nativeRelativePath: ".claude/projects/-workspace/sess-deg.jsonl",
+		agentVersion:       "2.1.296",
+	}
 	run := &runSharedState{
 		stepIDBySession:     map[string]int{},
 		lastValidatedStepID: map[string]int{},
 		emittedDedupeKeys:   map[[16]byte]struct{}{},
 		baseKeyFlags:        map[[16]byte]uint8{},
-	}
-	sess := &sessionSummary{
-		sessionID:    "sess-deg",
-		agentVersion: "2.1.296",
+		sessionOrder:        []string{"sess-deg"},
+		sessions:            map[string]*sessionSummary{"sess-deg": sess},
 	}
 	st := &fileState{
-		relPath:      ".claude/projects/-workspace/sess-deg.jsonl",
-		sessionID:    "sess-deg",
-		run:          run,
-		sessionOrder: []string{"sess-deg"},
-		sessions:     map[string]*sessionSummary{"sess-deg": sess},
-		curSession:   sess,
+		relPath:    ".claude/projects/-workspace/sess-deg.jsonl",
+		sessionID:  "sess-deg",
+		run:        run,
+		curSession: sess,
 	}
 
 	var emitted []convert.Record
@@ -104,8 +105,8 @@ func TestEmitRecord_DegradesInvalidRecordsPreservingMetrics(t *testing.T) {
 	}
 
 	// 3. Emit session_meta and verify degraded_records == 2.
-	if err := st.emitSessionMeta(sess, collect); err != nil {
-		t.Fatalf("emitSessionMeta: %v", err)
+	if err := emitSessionMetaSummary(sess, "", collect); err != nil {
+		t.Fatalf("emitSessionMetaSummary: %v", err)
 	}
 
 	// 4. Invalid session_meta (oversized stats > 64 KiB and invalid path) must

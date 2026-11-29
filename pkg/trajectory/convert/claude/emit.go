@@ -179,55 +179,68 @@ func truncateToEncodedBudget(s string, maxEncodedBytes int) (string, bool) {
 	return s[:cut] + truncationMarker, true
 }
 
-// approxJSONValueEncodedLen estimates the JSON-encoded byte length of an
-// arbitrary decoded JSON value without allocating, stopping early once it
-// exceeds limit so huge arguments are detected in O(limit) work.
+// approxJSONValueEncodedLen computes a deterministic upper-bound estimate of
+// the JSON-encoded byte length of an arbitrary decoded JSON value without
+// marshalling the whole structure. Map keys are visited in sorted order and
+// every return value is clamped to limit+1 so the result is completely
+// independent of Go's randomized map iteration order.
 func approxJSONValueEncodedLen(v any, limit int) int {
 	if limit <= 0 {
 		return 1
 	}
+	clamp := func(n int) int {
+		if n > limit {
+			return limit + 1
+		}
+		return n
+	}
 	switch x := v.(type) {
 	case nil:
-		return 4
+		return clamp(4)
 	case bool:
-		return 5
+		return clamp(5)
 	case string:
 		if len(x) > limit {
 			return limit + 1
 		}
-		return jsonEncodedStringLen(x)
+		return clamp(jsonEncodedStringLen(x))
 	case json.Number:
-		return len(x)
+		return clamp(len(x))
 	case float64:
-		return 16
+		return clamp(16)
 	case int:
-		return 12
+		return clamp(12)
 	case int64:
-		return 20
+		return clamp(20)
 	case []any:
 		n := 2
 		for _, item := range x {
-			n += approxJSONValueEncodedLen(item, limit-n) + 1
 			if n > limit {
-				return n
+				return limit + 1
 			}
+			n += approxJSONValueEncodedLen(item, limit-n) + 1
 		}
-		return n
+		return clamp(n)
 	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
 		n := 2
-		for k, val := range x {
+		for _, k := range keys {
+			if n > limit {
+				return limit + 1
+			}
 			n += jsonEncodedStringLen(k) + 2
 			if n > limit {
-				return n
+				return limit + 1
 			}
-			n += approxJSONValueEncodedLen(val, limit-n)
-			if n > limit {
-				return n
-			}
+			n += approxJSONValueEncodedLen(x[k], limit-n)
 		}
-		return n
+		return clamp(n)
 	default:
-		return 32
+		return clamp(32)
 	}
 }
 
@@ -283,19 +296,23 @@ func (st *fileState) emitRecord(rec convert.Record, emit func(convert.Record) er
 		return emit(rec)
 
 	case convert.RecordTypeSessionMeta:
-		if rec.SessionMeta == nil {
-			return nil
-		}
-		line, err := convert.MarshalRecord(rec)
-		if err != nil || convert.ValidateRecordLine(convert.RecordTypeSessionMeta, line, HarnessName, 0) != nil {
-			degraded := degradeSessionMeta(*rec.SessionMeta)
-			rec.SessionMeta = &degraded
-		}
-		return emit(rec)
+		return emitSessionMetaRecord(rec, emit)
 
 	default:
 		return emit(rec)
 	}
+}
+
+func emitSessionMetaRecord(rec convert.Record, emit func(convert.Record) error) error {
+	if rec.SessionMeta == nil {
+		return nil
+	}
+	line, err := convert.MarshalRecord(rec)
+	if err != nil || convert.ValidateRecordLine(convert.RecordTypeSessionMeta, line, HarnessName, 0) != nil {
+		degraded := degradeSessionMeta(*rec.SessionMeta)
+		rec.SessionMeta = &degraded
+	}
+	return emit(rec)
 }
 
 // enforceStepEnvelopeBudget guarantees that the full JSONL atif_step envelope
@@ -447,9 +464,13 @@ func enforceStepEnvelopeBudget(sessionID string, step *atifv18.Step, maxBytes in
 		}
 
 		if len(refs) > 0 {
+			sizes := make([]int, len(refs))
+			for i, ref := range refs {
+				sizes[i] = ref.size
+			}
 			nonTextTotal := runningTotal - textSum
 			textBudget := targetBytes - nonTextTotal
-			capPerField := computeWaterFillCap(refsSizes(refs), textBudget, minFieldEnc)
+			capPerField := computeWaterFillCap(sizes, textBudget, minFieldEnc)
 			for _, ref := range refs {
 				if ref.size <= capPerField {
 					continue
@@ -543,24 +564,6 @@ func enforceStepEnvelopeBudget(sessionID string, step *atifv18.Step, maxBytes in
 	}
 	step.Extra = cleanExtra
 	return marshalEnvelope()
-}
-
-func refsSizes[T interface {
-	~struct {
-		kind string
-		idx  int
-		size int
-	}
-}](refs []T) []int {
-	out := make([]int, len(refs))
-	for i := range refs {
-		out[i] = struct {
-			kind string
-			idx  int
-			size int
-		}(refs[i]).size
-	}
-	return out
 }
 
 // computeWaterFillCap returns the largest per-field byte cap >= minCap such
