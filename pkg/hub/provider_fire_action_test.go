@@ -695,12 +695,12 @@ func TestProviderFireAction_IsolatedAuthzGuards(t *testing.T) {
 		// agent is suspended (fails agentStanding).
 		heldAgent := &store.Agent{
 			ID:        uuid.NewString(),
-			Slug:      "suspended-author-agent",
-			Name:      "suspended-author-agent",
+			Slug:      "deleted-author-agent",
+			Name:      "deleted-author-agent",
 			ProjectID: proj.ID,
 			OwnerID:   f.owner.ID,
 			Phase:     "stopped",
-			Suspended: true,
+			DeletedAt: time.Now().UTC(),
 		}
 		require.NoError(t, f.store.CreateAgent(ctx, heldAgent))
 
