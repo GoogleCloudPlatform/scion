@@ -81,6 +81,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth/adcsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/asyncwrite"
@@ -333,7 +334,8 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 	if !enableHub && !cfg.RuntimeBroker.Enabled && !enableWeb && !cfg.MCP.Enabled {
 		return fmt.Errorf("no server components enabled; use --enable-hub, --enable-runtime-broker, --enable-web, or --enable-mcp")
 	}
-	if err := validateMCPStartup(cfg, enableHub); err != nil {
+	standaloneMCPCfg, err := resolveStandaloneMCPStartup(cfg, enableHub)
+	if err != nil {
 		return err
 	}
 
@@ -786,7 +788,7 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 		}
 	} else if cfg.MCP.Enabled {
 		// 11c. Start standalone MCP server listener against server.mcp.hub_endpoint.
-		if err := startStandaloneMCPServer(ctx, shutdownSeq, cfg, &wg, errCh); err != nil {
+		if err := startStandaloneMCPServer(ctx, shutdownSeq, shutdownPlan.httpDrainContext, cfg, standaloneMCPCfg, &wg, errCh); err != nil {
 			return shutdownSeq.startupErr(ctx, err)
 		}
 	}
@@ -2142,30 +2144,46 @@ func checkServerPorts(cfg *config.GlobalConfig) error {
 	return nil
 }
 
-// validateMCPStartup validates MCP listener configuration at startup.
-// In embedded mode (--enable-hub), server.mcp.hub_endpoint is ignored.
-// In standalone mode (without --enable-hub), server.mcp.hub_endpoint is
-// required and must be a valid http(s) origin URL, and any configured
-// transport auth source must use a proxy mode (SCION_TRANSPORT_MODE=iap or
-// cloudrun_invoker) so bridge tokens never land in Authorization.
-func validateMCPStartup(cfg *config.GlobalConfig, hubEnabled bool) error {
-	if cfg == nil || !cfg.MCP.Enabled {
-		return nil
-	}
-	if hubEnabled {
-		return nil
+// standaloneMCPStartupConfig holds the validated Hub endpoint and the
+// process-level transport auth source resolved once at startup for standalone
+// MCP mode so startStandaloneMCPServer does not re-resolve it.
+type standaloneMCPStartupConfig struct {
+	hubEndpoint       string
+	transportAuthSrc  transportauth.TokenSource
+	transportAuthMode transportauth.HeaderMode
+}
+
+// resolveStandaloneMCPStartup validates MCP listener configuration at startup
+// and, in standalone mode (without --enable-hub), resolves the process-level
+// transport auth source once. In embedded mode (--enable-hub),
+// server.mcp.hub_endpoint is ignored and nil is returned.
+func resolveStandaloneMCPStartup(cfg *config.GlobalConfig, hubEnabled bool) (*standaloneMCPStartupConfig, error) {
+	if cfg == nil || !cfg.MCP.Enabled || hubEnabled {
+		return nil, nil
 	}
 	rawEndpoint := strings.TrimSpace(cfg.MCP.HubEndpoint)
 	if rawEndpoint == "" {
-		return fmt.Errorf("--enable-mcp (server.mcp.enabled) without --enable-hub requires %s", config.MCPHubEndpointKey)
+		return nil, fmt.Errorf("--enable-mcp (server.mcp.enabled) without --enable-hub requires %s", config.MCPHubEndpointKey)
 	}
-	if _, err := config.ValidateMCPHubEndpoint(rawEndpoint); err != nil {
-		return err
+	hubEndpoint, err := config.ValidateMCPHubEndpoint(rawEndpoint)
+	if err != nil {
+		return nil, err
 	}
-	if _, _, err := mcpserver.ResolveStandaloneTransportAuth(); err != nil {
-		return err
+	taSrc, taMode, err := mcpserver.ResolveStandaloneTransportAuth()
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	return &standaloneMCPStartupConfig{
+		hubEndpoint:       hubEndpoint,
+		transportAuthSrc:  taSrc,
+		transportAuthMode: taMode,
+	}, nil
+}
+
+// validateMCPStartup validates MCP listener configuration at startup.
+func validateMCPStartup(cfg *config.GlobalConfig, hubEnabled bool) error {
+	_, err := resolveStandaloneMCPStartup(cfg, hubEnabled)
+	return err
 }
 
 func mcpListenParams(cfg *config.GlobalConfig) (host string, port int, path string) {
@@ -2286,34 +2304,32 @@ func startEmbeddedMCPServer(
 func startStandaloneMCPServer(
 	ctx context.Context,
 	shutdownSeq *serverShutdownSequence,
+	httpDrainCtx func(context.Context) (context.Context, context.CancelFunc),
 	cfg *config.GlobalConfig,
+	startupCfg *standaloneMCPStartupConfig,
 	wg *sync.WaitGroup,
 	errCh chan<- error,
 ) error {
 	if cfg == nil || !cfg.MCP.Enabled {
 		return nil
 	}
-	hubEndpoint, err := config.ValidateMCPHubEndpoint(strings.TrimSpace(cfg.MCP.HubEndpoint))
-	if err != nil {
-		return err
+	if startupCfg == nil {
+		var err error
+		startupCfg, err = resolveStandaloneMCPStartup(cfg, false)
+		if err != nil {
+			return err
+		}
 	}
-	if hubEndpoint == "" {
-		return fmt.Errorf("--enable-mcp (server.mcp.enabled) without --enable-hub requires %s", config.MCPHubEndpointKey)
-	}
-	warnIfPlaintextNonLoopbackHubEndpoint(hubEndpoint, log.Printf)
-	taSrc, taMode, err := mcpserver.ResolveStandaloneTransportAuth()
-	if err != nil {
-		return err
-	}
+	warnIfPlaintextNonLoopbackHubEndpoint(startupCfg.hubEndpoint, log.Printf)
 
 	backendOpts := mcpserver.BackendOptions{
-		HubBaseURL:           hubEndpoint,
+		HubBaseURL:           startupCfg.hubEndpoint,
 		Version:              version.Short(),
 		DisableTransportAuth: false,
-		TransportAuthSource:  taSrc,
-		TransportAuthMode:    taMode,
+		TransportAuthSource:  startupCfg.transportAuthSrc,
+		TransportAuthMode:    startupCfg.transportAuthMode,
 	}
-	return launchMCPServer(ctx, shutdownSeq, nil, nil, cfg, mcpserver.NewBackend(backendOpts), mcpserver.NewHubHealthProbe(backendOpts), hubEndpoint, wg, errCh)
+	return launchMCPServer(ctx, shutdownSeq, httpDrainCtx, nil, cfg, mcpserver.NewBackend(backendOpts), mcpserver.NewHubHealthProbe(backendOpts), startupCfg.hubEndpoint, wg, errCh)
 }
 
 // isNonLoopbackHTTPURL reports whether rawURL uses plaintext http:// to a

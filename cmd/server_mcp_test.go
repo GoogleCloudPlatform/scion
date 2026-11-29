@@ -80,6 +80,21 @@ func TestValidateMCPStartup(t *testing.T) {
 			t.Fatal("expected error when SCION_TRANSPORT_MODE=iap is set with no resolvable transport token source")
 		}
 	})
+
+	t.Run("resolveStandaloneMCPStartup_returns_reusable_transport_auth", func(t *testing.T) {
+		const tok = "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDB9.sig"
+		t.Setenv("SCION_TRANSPORT_TOKEN", tok)
+		t.Setenv("SCION_TRANSPORT_MODE", "iap")
+		sc, err := resolveStandaloneMCPStartup(&config.GlobalConfig{
+			MCP: config.MCPServerConfig{Enabled: true, HubEndpoint: "https://hub.example.com/"},
+		}, false)
+		if err != nil {
+			t.Fatalf("resolveStandaloneMCPStartup: %v", err)
+		}
+		if sc == nil || sc.hubEndpoint != "https://hub.example.com" || sc.transportAuthSrc == nil || sc.transportAuthMode != transportauth.HeaderProxyAuthorization {
+			t.Fatalf("unexpected standaloneMCPStartupConfig: %+v", sc)
+		}
+	})
 }
 
 func TestWarnIfPlaintextNonLoopbackHubEndpoint(t *testing.T) {

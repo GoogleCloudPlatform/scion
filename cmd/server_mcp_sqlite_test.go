@@ -303,7 +303,8 @@ func TestStartStandaloneMCPServer_ExperimentWiringAndReadyz(t *testing.T) {
 	errCh := make(chan error, 1)
 	shutdownSeq := newServerShutdownSequence(cancel, nil)
 
-	require.NoError(t, startStandaloneMCPServer(srvCtx, shutdownSeq, &cfg, &wg, errCh))
+	shutdownPlan := serverShutdownPlan{q: shutdownSeq, budget: serverShutdownBudgetFor(&cfg)}
+	require.NoError(t, startStandaloneMCPServer(srvCtx, shutdownSeq, shutdownPlan.httpDrainContext, &cfg, nil, &wg, errCh))
 	t.Cleanup(func() {
 		cancel()
 		wg.Wait()

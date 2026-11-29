@@ -14,7 +14,7 @@ The MCP server is gated by the `hub.mcp_server` [experiment](/scion/reference/ex
 - **Embedded mode** (`--enable-hub --enable-mcp`): binds the MCP listener (default port `9820`) alongside the Hub in the same process and dispatches Hub API calls in-process with no network hop.
 - **Standalone mode** (`--hosted --enable-mcp`, or `--enable-mcp --enable-hub=false`): runs as a stateless HTTP facade against a remote Hub configured by `server.mcp.hub_endpoint`. (In workstation mode without `--hosted`, `scion server start` enables the Hub by default, so pass `--hosted` or `--enable-hub=false` to run standalone.)
 
-Deploy the standalone MCP server against a Hub version that supports the `GET /api/v1/experiments?name=hub.mcp_server` probe (an older Hub ignores `?name=` and omits `hub.mcp_server`, causing `/mcp` to fail closed with `404`).
+Deploy the standalone MCP server against a Hub version that supports the `GET /api/v1/experiments?name=hub.mcp_server` probe (an older Hub ignores `?name=` and omits `hub.mcp_server` for user, agent, and UAT callers, causing `/mcp` to fail closed with `404`, and refuses project visitors on `/api/v1/experiments`, causing visitor requests to fail closed with `403`).
 
 Use **standalone mode** when:
 

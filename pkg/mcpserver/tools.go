@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
@@ -452,16 +453,33 @@ func (s *Server) handleWaitForMessages(ctx context.Context, req *mcp.CallToolReq
 	}
 	defer release()
 
+	cursor := strings.TrimSpace(in.Cursor)
+	if s.shuttingDown.Load() {
+		out := WaitForMessagesOutput{
+			Messages:   []MessageDTO{},
+			NextCursor: cursor,
+			TimedOut:   true,
+			Truncated:  false,
+		}
+		s.auditToolCall(req, auth, "wait_for_messages", in.ConversationID, "shutdown", http.StatusOK, time.Since(start))
+		return jsonToolResult(out), out, nil
+	}
+
 	// Cancel the Hub long-poll immediately if the client drops the HTTP
-	// connection, even on older MCP protocol versions where go-sdk's
-	// PropagateRequestCancellation does not bind the handler context.
+	// connection or the MCP server enters graceful shutdown (standalone mode
+	// has no in-process Hub BeginShutdown to end remote /watch early).
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	defer cancelWatch()
-	if auth.httpDone != nil {
+	var shutdownTriggered atomic.Bool
+	if auth.httpDone != nil || s.shutdownCh != nil {
 		watchDone := watchCtx.Done()
+		shutdownCh := s.shutdownCh
 		go func() {
 			select {
 			case <-auth.httpDone:
+				cancelWatch()
+			case <-shutdownCh:
+				shutdownTriggered.Store(true)
 				cancelWatch()
 			case <-watchDone:
 			}
@@ -469,7 +487,7 @@ func (s *Server) handleWaitForMessages(ctx context.Context, req *mcp.CallToolReq
 	}
 
 	watchOpts := hubclient.WatchOptions{
-		Cursor: strings.TrimSpace(in.Cursor),
+		Cursor: cursor,
 		Filter: filter,
 		Wait:   time.Duration(waitSec) * time.Second,
 	}
@@ -477,6 +495,16 @@ func (s *Server) handleWaitForMessages(ctx context.Context, req *mcp.CallToolReq
 	watchCtx = withClientNameFromRequest(watchCtx, req, auth.UserAgent)
 	wRes, err := s.backend.Watch(watchCtx, auth.Credential, in.ConversationID, watchOpts)
 	if err != nil {
+		if shutdownTriggered.Load() || (s.shuttingDown.Load() && watchCtx.Err() != nil) {
+			out := WaitForMessagesOutput{
+				Messages:   []MessageDTO{},
+				NextCursor: cursor,
+				TimedOut:   true,
+				Truncated:  false,
+			}
+			s.auditToolCall(req, auth, "wait_for_messages", in.ConversationID, "shutdown", http.StatusOK, time.Since(start))
+			return jsonToolResult(out), out, nil
+		}
 		// Design §4.4 cursor rules:
 		// - invalid cursor -> JSON-RPC -32602
 		// - expired/ahead cursor (410) -> restart from head with truncated: true

@@ -84,6 +84,8 @@ type Server struct {
 	handler        http.Handler
 
 	shuttingDown atomic.Bool
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once
 
 	mu       sync.Mutex
 	httpSrv  *http.Server
@@ -144,6 +146,7 @@ func New(opts Options) (*Server, error) {
 		allowedOrigins: origins,
 		principalCache: newPrincipalCache(opts.PrincipalTTL),
 		streams:        NewStreamLimiter(opts.MaxStreamsPerPrincipal),
+		shutdownCh:     make(chan struct{}),
 	}
 	if opts.HubHealthProbe != nil {
 		s.hubHealth = newHubHealthTracker(opts.HubHealthProbe, opts.HubHealthInterval, opts.HubUnhealthyAfter, opts.Now)
@@ -193,10 +196,17 @@ func (s *Server) Handler() http.Handler {
 }
 
 // BeginShutdown marks the MCP server as shutting down so /readyz and new /mcp
-// requests immediately answer 503 Service Unavailable. Safe to call multiple
-// times and suitable for shutdownSeq.addStep(shutdownPhaseMark, ...).
+// requests immediately answer 503 Service Unavailable, and closes shutdownCh
+// so in-flight long-polls (such as wait_for_messages in standalone mode) end
+// promptly with a normal cursor-preserving result. Safe to call multiple times
+// and suitable for shutdownSeq.addStep(shutdownPhaseMark, ...).
 func (s *Server) BeginShutdown() {
 	s.shuttingDown.Store(true)
+	s.shutdownOnce.Do(func() {
+		if s.shutdownCh != nil {
+			close(s.shutdownCh)
+		}
+	})
 }
 
 // Start binds Host:Port and serves until ctx is cancelled or the listener fails.

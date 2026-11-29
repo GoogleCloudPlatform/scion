@@ -127,7 +127,27 @@ const (
 	modeStandalone mcpMode = "standalone"
 )
 
+func enableMCPExperimentOnHub(t *testing.T, ctx context.Context, hubSrv *hub.Server, st store.Store) {
+	t.Helper()
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	hubSrv.SetOperationalSettings(ops)
+	setMCPServerExperiment(t, ctx, st, ops, true)
+}
+
 func startMCPServerForMode(t *testing.T, ctx context.Context, mode mcpMode, hubSrv *hub.Server, wrapTransport func(http.RoundTripper) http.RoundTripper) (endpoint string, cleanup func()) {
+	t.Helper()
+	ep, _, cleanup := startMCPServerForModeWithOpts(t, ctx, mode, hubSrv, wrapTransport, nil)
+	return ep, cleanup
+}
+
+func startMCPServerForModeWithOpts(
+	t *testing.T,
+	ctx context.Context,
+	mode mcpMode,
+	hubSrv *hub.Server,
+	wrapTransport func(http.RoundTripper) http.RoundTripper,
+	mutateOpts func(*mcpserver.Options),
+) (endpoint string, mcpSrv *mcpserver.Server, cleanup func()) {
 	t.Helper()
 
 	var backendOpts mcpserver.BackendOptions
@@ -147,6 +167,9 @@ func startMCPServerForMode(t *testing.T, ctx context.Context, mode mcpMode, hubS
 			DisableTransportAuth: true,
 		}
 	case modeStandalone:
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
 		hubTS := httptest.NewServer(hubSrv.Handler())
 		t.Cleanup(hubTS.Close)
 		rt := hubTS.Client().Transport
@@ -171,6 +194,9 @@ func startMCPServerForMode(t *testing.T, ctx context.Context, mode mcpMode, hubS
 	if mode == modeStandalone {
 		srvOpts.HubHealthProbe = mcpserver.NewHubHealthProbe(backendOpts)
 	}
+	if mutateOpts != nil {
+		mutateOpts(&srvOpts)
+	}
 	mcpSrv, err := mcpserver.New(srvOpts)
 	if err != nil {
 		t.Fatalf("mcpserver.New(%s): %v", mode, err)
@@ -185,11 +211,14 @@ func startMCPServerForMode(t *testing.T, ctx context.Context, mode mcpMode, hubS
 	go func() {
 		srvDone <- mcpSrv.Serve(srvCtx, ln)
 	}()
-	return "http://" + ln.Addr().String() + "/mcp", func() {
-		srvCancel()
-		if err := <-srvDone; err != nil {
-			t.Errorf("mcpSrv.Serve(%s) shutdown error: %v", mode, err)
-		}
+	var once sync.Once
+	return "http://" + ln.Addr().String() + "/mcp", mcpSrv, func() {
+		once.Do(func() {
+			srvCancel()
+			if err := <-srvDone; err != nil {
+				t.Errorf("mcpSrv.Serve(%s) shutdown error: %v", mode, err)
+			}
+		})
 	}
 }
 

@@ -96,6 +96,8 @@ func TestStandalone_HeaderAllowlistStripsCookieAndIAP(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer scion_pat_standalone")
 	req.Header.Set("Cookie", "session=secret-cookie")
 	req.Header.Set("X-Goog-Iap-Jwt-Assertion", "eyJ.iap.assertion")
+	req.Header.Set("Proxy-Authorization", "Bearer caller-injected-iap")
+	req.Header.Set("X-Serverless-Authorization", "Bearer caller-injected-run")
 	req.Header.Set("X-Forwarded-For", "203.0.113.42")
 	req.Header.Set("Forwarded", "for=203.0.113.42;proto=https")
 	req.Header.Set("X-Real-IP", "203.0.113.42")
@@ -122,6 +124,12 @@ func TestStandalone_HeaderAllowlistStripsCookieAndIAP(t *testing.T) {
 		}
 		if h.Get("X-Goog-Iap-Jwt-Assertion") != "" {
 			t.Errorf("request[%d]: X-Goog-Iap-Jwt-Assertion leaked to Hub: %q", i, h.Get("X-Goog-Iap-Jwt-Assertion"))
+		}
+		if h.Get("Proxy-Authorization") != "" {
+			t.Errorf("request[%d]: caller-injected Proxy-Authorization leaked to Hub: %q", i, h.Get("Proxy-Authorization"))
+		}
+		if h.Get("X-Serverless-Authorization") != "" {
+			t.Errorf("request[%d]: caller-injected X-Serverless-Authorization leaked to Hub: %q", i, h.Get("X-Serverless-Authorization"))
 		}
 		if h.Get("X-Forwarded-For") == "203.0.113.42" {
 			t.Errorf("request[%d]: standalone mode passed caller X-Forwarded-For through unchanged: %q", i, h.Get("X-Forwarded-For"))
@@ -217,6 +225,8 @@ func TestStandalone_TransportAuthKeepsCallerAuthorizationSeparate(t *testing.T) 
 			req.Header.Set("Authorization", "Bearer "+callerTok)
 			req.Header.Set("Cookie", "session=drop-me")
 			req.Header.Set("X-Goog-Iap-Jwt-Assertion", "eyJ.drop-me.sig")
+			req.Header.Set("Proxy-Authorization", "Bearer caller-injected-iap")
+			req.Header.Set("X-Serverless-Authorization", "Bearer caller-injected-run")
 
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
@@ -233,12 +243,22 @@ func TestStandalone_TransportAuthKeepsCallerAuthorizationSeparate(t *testing.T) 
 			if len(captured) < 2 {
 				t.Fatalf("expected >= 2 Hub requests (experiments, me), got %d", len(captured))
 			}
+			otherHeader := "X-Serverless-Authorization"
+			if tc.wantHeader == otherHeader {
+				otherHeader = "Proxy-Authorization"
+			}
 			for i, h := range captured {
 				if got := h.Get("Authorization"); got != "Bearer "+callerTok {
 					t.Errorf("request[%d]: Authorization = %q, want %q", i, got, "Bearer "+callerTok)
 				}
 				if got := h.Get(tc.wantHeader); got != "Bearer "+transportTok {
 					t.Errorf("request[%d]: %s = %q, want %q", i, tc.wantHeader, got, "Bearer "+transportTok)
+				}
+				if vals := h.Values(tc.wantHeader); len(vals) != 1 {
+					t.Errorf("request[%d]: %s values = %v, want single bridge token", i, tc.wantHeader, vals)
+				}
+				if got := h.Get(otherHeader); got != "" {
+					t.Errorf("request[%d]: caller-injected %s leaked to Hub: %q", i, otherHeader, got)
 				}
 				if h.Get("Cookie") != "" {
 					t.Errorf("request[%d]: Cookie leaked: %q", i, h.Get("Cookie"))
@@ -1482,5 +1502,178 @@ func TestFormatHubToolError_NonJSONBodiesRedactedForAllStatuses(t *testing.T) {
 	}
 	if !strings.Contains(got, "status 502") {
 		t.Fatalf("expected fixed message with status 502, got: %q", got)
+	}
+}
+
+// TestStandalone_ShutdownDrainsInFlightWaitForMessages verifies R1: in
+// standalone mode with a 30s wait_for_messages blocked on a remote Hub that
+// does not end /watch early, calling BeginShutdown + cancelling Serve's context
+// ends the in-flight tool call promptly with a normal cursor-preserving result
+// (not a dropped connection or transport error), finishes Serve well within
+// ShutdownTimeout, and leaks no goroutines.
+func TestStandalone_ShutdownDrainsInFlightWaitForMessages(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	watchEntered := make(chan struct{}, 1)
+	watchCancelled := make(chan struct{}, 1)
+	fakeHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/experiments":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"experiments": map[string]bool{experiments.MCPServer: true}})
+		case r.URL.Path == "/api/v1/auth/me":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u1", "email": "a@example.com"})
+		case r.URL.Path == "/healthz":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case strings.HasSuffix(r.URL.Path, "/watch"):
+			select {
+			case watchEntered <- struct{}{}:
+			default:
+			}
+			// Hold the long-poll for 30s unless the standalone MCP cancels it.
+			select {
+			case <-r.Context().Done():
+				select {
+				case watchCancelled <- struct{}{}:
+				default:
+				}
+			case <-time.After(30 * time.Second):
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fakeHub.Close()
+
+	baseGoroutines := runtime.NumGoroutine()
+
+	backendOpts := BackendOptions{
+		HubBaseURL:           fakeHub.URL,
+		Transport:            fakeHub.Client().Transport,
+		DisableTransportAuth: false,
+	}
+	var drainCtxUsed atomic.Bool
+	srv, err := New(Options{
+		Backend:         NewBackend(backendOpts),
+		HubHealthProbe:  NewHubHealthProbe(backendOpts),
+		ShutdownTimeout: 10 * time.Second,
+		ShutdownContext: func(parent context.Context) (context.Context, context.CancelFunc) {
+			drainCtxUsed.Store(true)
+			return context.WithTimeout(parent, 5*time.Second)
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(srvCtx, ln) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cl := mcp.NewClient(&mcp.Implementation{Name: "standalone-shutdown-client", Version: "1.0"}, nil)
+	sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: "http://" + ln.Addr().String() + "/mcp",
+		HTTPClient: &http.Client{
+			Transport: &staticHeaderTransport{
+				base:    &http.Transport{DisableKeepAlives: true},
+				headers: map[string]string{"Authorization": "Bearer scion_pat_shutdown"},
+			},
+		},
+	}, nil)
+	if err != nil {
+		srvCancel()
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	type callResult struct {
+		res *mcp.CallToolResult
+		err error
+	}
+	waitCh := make(chan callResult, 1)
+	go func() {
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name: "wait_for_messages",
+			Arguments: map[string]any{
+				"conversation_id": "conv-shutdown",
+				"cursor":          "cur-42",
+				"timeout_seconds": 30,
+			},
+		})
+		waitCh <- callResult{res: res, err: err}
+	}()
+
+	select {
+	case <-watchEntered:
+	case <-time.After(3 * time.Second):
+		srvCancel()
+		t.Fatal("wait_for_messages did not reach Hub /watch")
+	}
+
+	start := time.Now()
+	srv.BeginShutdown()
+	srvCancel()
+
+	var cr callResult
+	select {
+	case cr = <-waitCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight wait_for_messages did not return promptly on standalone shutdown")
+	}
+	if cr.err != nil {
+		t.Fatalf("wait_for_messages returned transport/protocol error on shutdown: %v", cr.err)
+	}
+	if cr.res == nil || cr.res.IsError {
+		t.Fatalf("wait_for_messages returned tool error on shutdown: %+v", cr.res)
+	}
+	var out WaitForMessagesOutput
+	if err := json.Unmarshal([]byte(cr.res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal WaitForMessagesOutput: %v", err)
+	}
+	if !out.TimedOut || out.NextCursor != "cur-42" {
+		t.Fatalf("shutdown WaitForMessagesOutput = %+v, want TimedOut=true NextCursor=cur-42", out)
+	}
+
+	select {
+	case err := <-srvDone:
+		if err != nil {
+			t.Fatalf("Serve returned error on shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve did not exit promptly after shutdown")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("standalone shutdown took %s, want well under 10s budget", elapsed)
+	}
+	if !drainCtxUsed.Load() {
+		t.Fatal("expected ShutdownContext hook to be invoked during standalone Serve shutdown")
+	}
+	select {
+	case <-watchCancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream Hub /watch request context was not cancelled on standalone shutdown")
+	}
+
+	// Verify no goroutine leak after closing client session.
+	_ = sess.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= baseGoroutines+4 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if after := runtime.NumGoroutine(); after > baseGoroutines+4 {
+		t.Fatalf("goroutine count grew from %d to %d after standalone shutdown", baseGoroutines, after)
 	}
 }
