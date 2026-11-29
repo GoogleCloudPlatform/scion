@@ -537,6 +537,21 @@ In standalone mode, configuration is resolved with the following priority (highe
 
 Config changes made via the admin UI are delivered to the running service via Postgres LISTEN/NOTIFY without restart.
 
+### SQLite to Postgres Migration
+
+When moving a Hub from SQLite to Postgres (or moving the Discord plugin from plugin mode with SQLite to Postgres / standalone mode), migrate the plugin's SQLite database before starting the Hub against Postgres:
+
+```bash
+./scion-plugin-discord migrate \
+  --from /var/lib/scion/discord.db \
+  --to "postgres://user:pass@localhost:5432/scion?sslmode=require"
+```
+
+- **Read-only source:** The SQLite file is opened with `mode=ro` and `PRAGMA query_only = ON` and is never modified.
+- **Copied tables:** `channel_links` (`discord_channel_links`), `user_mappings` (`discord_user_mappings`), `thread_defaults` (`discord_thread_defaults`), `notification_prefs` (`discord_notification_prefs`), and `conversation_context` (`discord_conversation_context`).
+- **Skipped ephemeral tables:** `user_project_agents` (1h agent-list cache, repopulated from the hub), `pending_ask_users` (TTL-expiring ask-user state), and `callback_lookups` (TTL-expiring button callback state).
+- **Idempotent & verified:** Writes use `ON CONFLICT DO UPDATE` upserts, and after copying the command checks `COUNT(*)` on source and target for every copied table and fails on any mismatch. The Postgres DSN is redacted in log output.
+
 ## Troubleshooting
 
 ### Disallowed Gateway Intents (Error 4014)

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -35,6 +37,7 @@ type Store interface {
 
 	// Thread defaults — per-thread agent overrides
 	GetThreadDefault(ctx context.Context, channelID, threadID string) (string, error)
+	GetAllThreadDefaults(ctx context.Context) ([]*ThreadDefault, error)
 	SetThreadDefault(ctx context.Context, channelID, threadID, agentSlug string) error
 	DeleteThreadDefault(ctx context.Context, channelID, threadID string) error
 	DeleteThreadDefaultsForChannel(ctx context.Context, channelID string) error
@@ -44,12 +47,14 @@ type Store interface {
 	GetUserMapping(ctx context.Context, discordUserID string) (*DiscordUserMapping, error)
 	GetUserMappingByEmail(ctx context.Context, email string) (*DiscordUserMapping, error)
 	GetUserMappingByScionUserID(ctx context.Context, userID string) (*DiscordUserMapping, error)
+	GetAllUserMappings(ctx context.Context) ([]*DiscordUserMapping, error)
 	DeleteUserMapping(ctx context.Context, discordUserID string) error
 
 	// Conversation context
 	SetConversationContext(ctx context.Context, cc *ConversationContext) error
 	GetConversationContext(ctx context.Context, discordUserID, projectID, agentSlug string) (*ConversationContext, error)
 	GetLatestConversationContext(ctx context.Context, discordUserID, projectID string) (*ConversationContext, error)
+	GetAllConversationContexts(ctx context.Context) ([]*ConversationContext, error)
 
 	// Agent cache
 	// ProjectAgents cache, per user and project. Entries older than
@@ -71,6 +76,7 @@ type Store interface {
 	// Notification preferences
 	SetNotificationPref(ctx context.Context, pref *NotificationPref) error
 	GetNotificationPrefs(ctx context.Context, discordUserID, projectID string) ([]*NotificationPref, error)
+	GetAllNotificationPrefs(ctx context.Context) ([]*NotificationPref, error)
 
 	// Advisory locks (HA singleton coordination).
 	// On Postgres, acquires a session-scoped lock on a dedicated connection.
@@ -96,6 +102,13 @@ type ChannelLink struct {
 	ShowStateChanges bool
 	NotifyInGroup    bool
 	ChatOnly         bool
+}
+
+// ThreadDefault represents a per-thread default agent override.
+type ThreadDefault struct {
+	ChannelID string
+	ThreadID  string
+	AgentSlug string
 }
 
 // DiscordUserMapping links a Discord user to a Scion user identity.
@@ -198,6 +211,98 @@ func NewSQLiteStore(dbPath string) (Store, error) {
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
 	return s, nil
+}
+
+// NewSQLiteStoreReadOnly opens an existing SQLite database in strict read-only
+// mode without running schema DDL or changing the journal mode. It is intended
+// for migrating data out of a SQLite file without modifying it.
+func NewSQLiteStoreReadOnly(dbPath string) (Store, error) {
+	dsn, err := sqliteReadOnlyDSN(dbPath)
+	if err != nil {
+		return nil, err
+	}
+
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite database read-only: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open sqlite database read-only: %w", err)
+	}
+
+	var queryOnly int
+	if err := db.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("verify sqlite query_only pragma: %w", err)
+	}
+	if queryOnly != 1 {
+		_ = db.Close()
+		return nil, fmt.Errorf("verify sqlite query_only pragma: got %d, want 1", queryOnly)
+	}
+
+	return &sqliteStore{db: db}, nil
+}
+
+// sqliteReadOnlyDSN normalizes a bare file path, sqlite:// URL, or file: URI
+// into a modernc.org/sqlite read-only URI with mode=ro and query_only(1).
+func sqliteReadOnlyDSN(dbPath string) (string, error) {
+	p := strings.TrimSpace(dbPath)
+	if p == "" {
+		return "", errors.New("sqlite database path is required")
+	}
+
+	p = strings.TrimPrefix(p, "sqlite://")
+
+	var filePath string
+	var query url.Values
+	if strings.HasPrefix(p, "file:") {
+		rest := strings.TrimPrefix(p, "file:")
+		if idx := strings.IndexByte(rest, '?'); idx >= 0 {
+			filePath = rest[:idx]
+			var err error
+			query, err = url.ParseQuery(rest[idx+1:])
+			if err != nil {
+				return "", fmt.Errorf("parse sqlite uri query: %w", err)
+			}
+		} else {
+			filePath = rest
+			query = url.Values{}
+		}
+	} else {
+		filePath = p
+		query = url.Values{}
+	}
+
+	if filePath == "" {
+		return "", errors.New("sqlite database path is required")
+	}
+	if filePath != ":memory:" {
+		info, err := os.Stat(filePath)
+		if err != nil {
+			return "", fmt.Errorf("stat sqlite database %q: %w", filePath, err)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("sqlite database path %q is a directory", filePath)
+		}
+	}
+
+	query.Set("mode", "ro")
+	hasQueryOnly := false
+	for _, v := range query["_pragma"] {
+		if strings.EqualFold(v, "query_only(1)") || strings.EqualFold(v, "query_only(on)") {
+			hasQueryOnly = true
+			break
+		}
+	}
+	if !hasQueryOnly {
+		query.Add("_pragma", "query_only(1)")
+	}
+
+	escapedPath := strings.NewReplacer("?", "%3F", "#", "%23").Replace(filePath)
+	return "file:" + escapedPath + "?" + query.Encode(), nil
 }
 
 func (s *sqliteStore) createSchema() error {
@@ -354,13 +459,58 @@ func (s *sqliteStore) GetChannelLinksForProject(ctx context.Context, projectID s
 }
 
 func (s *sqliteStore) GetAllChannelLinks(ctx context.Context) ([]*ChannelLink, error) {
-	const q = `SELECT channel_id, guild_id, guild_name, project_id, project_slug, default_agent, linked_by, linked_at, active, show_agent_to_agent, show_state_changes, notify_in_group, chat_only FROM channel_links`
+	hasGuildName, err := s.hasColumn(ctx, "channel_links", "guild_name")
+	if err != nil {
+		return nil, err
+	}
+	hasShowStateChanges, err := s.hasColumn(ctx, "channel_links", "show_state_changes")
+	if err != nil {
+		return nil, err
+	}
+
+	guildNameExpr := "guild_name"
+	if !hasGuildName {
+		guildNameExpr = "'' AS guild_name"
+	}
+	showStateExpr := "show_state_changes"
+	if !hasShowStateChanges {
+		showStateExpr = "0 AS show_state_changes"
+	}
+
+	q := fmt.Sprintf(
+		`SELECT channel_id, guild_id, %s, project_id, project_slug, default_agent, linked_by, linked_at, active, show_agent_to_agent, %s, notify_in_group, chat_only FROM channel_links`,
+		guildNameExpr, showStateExpr,
+	)
 	rows, err := s.db.QueryContext(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	return scanChannelLinks(rows)
+}
+
+func (s *sqliteStore) hasColumn(ctx context.Context, table, column string) (bool, error) {
+	// table is always an internal constant.
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dfltValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *sqliteStore) UpdateChannelLink(ctx context.Context, link *ChannelLink) error {
@@ -417,6 +567,25 @@ func (s *sqliteStore) GetThreadDefault(ctx context.Context, channelID, threadID 
 	return slug, err
 }
 
+func (s *sqliteStore) GetAllThreadDefaults(ctx context.Context) ([]*ThreadDefault, error) {
+	const q = `SELECT channel_id, thread_id, agent_slug FROM thread_defaults`
+	rows, err := s.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var defaults []*ThreadDefault
+	for rows.Next() {
+		var td ThreadDefault
+		if err := rows.Scan(&td.ChannelID, &td.ThreadID, &td.AgentSlug); err != nil {
+			return nil, err
+		}
+		defaults = append(defaults, &td)
+	}
+	return defaults, rows.Err()
+}
+
 func (s *sqliteStore) SetThreadDefault(ctx context.Context, channelID, threadID, agentSlug string) error {
 	const q = `INSERT INTO thread_defaults (channel_id, thread_id, agent_slug)
                VALUES (?, ?, ?)
@@ -467,6 +636,30 @@ func (s *sqliteStore) GetUserMappingByScionUserID(ctx context.Context, userID st
 	const q = `SELECT discord_user_id, discord_username, scion_user_id, scion_email, linked_at FROM user_mappings WHERE scion_user_id = ?`
 	row := s.db.QueryRowContext(ctx, q, userID)
 	return scanUserMapping(row)
+}
+
+func (s *sqliteStore) GetAllUserMappings(ctx context.Context) ([]*DiscordUserMapping, error) {
+	const q = `SELECT discord_user_id, discord_username, scion_user_id, scion_email, linked_at FROM user_mappings`
+	rows, err := s.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var mappings []*DiscordUserMapping
+	for rows.Next() {
+		var m DiscordUserMapping
+		var linkedAt string
+		if err := rows.Scan(&m.DiscordUserID, &m.DiscordUsername, &m.ScionUserID, &m.ScionEmail, &linkedAt); err != nil {
+			return nil, err
+		}
+		m.LinkedAt, err = time.Parse(time.RFC3339, linkedAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse linked_at: %w", err)
+		}
+		mappings = append(mappings, &m)
+	}
+	return mappings, rows.Err()
 }
 
 func (s *sqliteStore) DeleteUserMapping(ctx context.Context, discordUserID string) error {
@@ -529,6 +722,30 @@ ORDER BY last_message_at DESC LIMIT 1`
 		return nil, fmt.Errorf("parse last_message_at: %w", err)
 	}
 	return &cc, nil
+}
+
+func (s *sqliteStore) GetAllConversationContexts(ctx context.Context) ([]*ConversationContext, error) {
+	const q = `SELECT discord_user_id, project_id, agent_slug, last_channel_id, last_message_at FROM conversation_context`
+	rows, err := s.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var contexts []*ConversationContext
+	for rows.Next() {
+		var cc ConversationContext
+		var lastMessageAt string
+		if err := rows.Scan(&cc.DiscordUserID, &cc.ProjectID, &cc.AgentSlug, &cc.LastChannelID, &lastMessageAt); err != nil {
+			return nil, err
+		}
+		cc.LastMessageAt, err = time.Parse(time.RFC3339, lastMessageAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse last_message_at: %w", err)
+		}
+		contexts = append(contexts, &cc)
+	}
+	return contexts, rows.Err()
 }
 
 // --- ProjectAgents ---
@@ -726,6 +943,55 @@ func (s *sqliteStore) GetNotificationPrefs(ctx context.Context, discordUserID, p
 		prefs = append(prefs, &p)
 	}
 	return prefs, rows.Err()
+}
+
+func (s *sqliteStore) GetAllNotificationPrefs(ctx context.Context) ([]*NotificationPref, error) {
+	const q = `SELECT discord_user_id, project_id, agent_slug, enabled, updated_at FROM notification_prefs`
+	rows, err := s.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var prefs []*NotificationPref
+	for rows.Next() {
+		var p NotificationPref
+		var enabled int
+		var updatedAt string
+		if err := rows.Scan(&p.DiscordUserID, &p.ProjectID, &p.AgentSlug, &enabled, &updatedAt); err != nil {
+			return nil, err
+		}
+		p.Enabled = enabled != 0
+		p.UpdatedAt, err = time.Parse(time.RFC3339, updatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse updated_at: %w", err)
+		}
+		prefs = append(prefs, &p)
+	}
+	return prefs, rows.Err()
+}
+
+func (s *sqliteStore) countTable(ctx context.Context, logicalTable string) (int, error) {
+	var q string
+	switch logicalTable {
+	case "channel_links":
+		q = `SELECT COUNT(*) FROM channel_links`
+	case "user_mappings":
+		q = `SELECT COUNT(*) FROM user_mappings`
+	case "thread_defaults":
+		q = `SELECT COUNT(*) FROM thread_defaults`
+	case "notification_prefs":
+		q = `SELECT COUNT(*) FROM notification_prefs`
+	case "conversation_context":
+		q = `SELECT COUNT(*) FROM conversation_context`
+	default:
+		return 0, fmt.Errorf("unsupported sqlite migration table %q", logicalTable)
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx, q).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // --- scan helpers ---

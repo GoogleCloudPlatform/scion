@@ -2,6 +2,7 @@
 // It can run as:
 //   - A go-plugin subprocess (when launched by the scion plugin manager)
 //   - A standalone gRPC service with HA support (--standalone flag or DISCORD_STANDALONE=true)
+//   - A migration tool (SQLite → Postgres)
 //   - A standalone binary that prints usage information
 //
 // Plugin mode is auto-detected via the SCION_PLUGIN magic cookie environment variable.
@@ -40,6 +41,12 @@ func main() {
 		return
 	}
 
+	// Check for subcommands.
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		runMigrate()
+		return
+	}
+
 	if os.Getenv("DISCORD_STANDALONE") == "true" || hasFlag("--standalone") {
 		serveStandalone()
 		return
@@ -55,6 +62,7 @@ func main() {
 	fmt.Println("Modes:")
 	fmt.Println("  (default)      Plugin mode — launched by hub plugin manager")
 	fmt.Println("  --standalone   Standalone gRPC service with HA advisory lock")
+	fmt.Println("  migrate        Migrate data from SQLite to Postgres")
 	fmt.Println()
 	fmt.Println("Configuration keys:")
 	fmt.Println("  bot_token        (required) Discord bot token")
