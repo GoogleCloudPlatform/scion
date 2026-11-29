@@ -4008,7 +4008,7 @@ func TestTriggerDialects_ReasonsAndClosedShape(t *testing.T) {
 	origRules := f.srv.rules
 	ungrantedEng, _, engErr := newRuleEngine()
 	require.NoError(t, engErr)
-	require.NoError(t, ungrantedEng.RegisterDialect(systemone.NewDialect(systemone.DialectConfig{})))
+	require.NoError(t, ungrantedEng.Register(systemone.NewDialect(systemone.DialectConfig{})))
 	require.NoError(t, ungrantedEng.AllowConsumerDialects(triggerrule.ConsumerName, ruleengine.Grant(ruleengine.DialectCEL)))
 	f.srv.rules = ungrantedEng
 	recNotGranted := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
