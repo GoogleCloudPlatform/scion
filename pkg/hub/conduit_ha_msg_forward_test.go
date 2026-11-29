@@ -19,6 +19,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -446,4 +447,210 @@ func TestConduitHA_MessageForward_TimeoutAndTypedError(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusConflict, resp.StatusCode, "broker 404 agent_not_found must map to 409 across cross-hub forward")
+}
+
+// startHABrokerControlChannelFor connects a control-channel-only broker with
+// explicit brokerID and secret to node and waits until affinity is claimed.
+func startHABrokerControlChannelFor(t *testing.T, node *conduitHANode, brokerID string, secret []byte, handler http.Handler) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cc := runtimebroker.NewControlChannelClient(runtimebroker.ControlChannelConfig{
+		HubEndpoint:         node.Public.URL,
+		BrokerID:            brokerID,
+		SecretKey:           secret,
+		ReconnectInitial:    10 * time.Millisecond,
+		ReconnectMax:        50 * time.Millisecond,
+		ReconnectMultiplier: 2,
+		PingInterval:        30 * time.Second,
+		PongWait:            60 * time.Second,
+		WriteWait:           10 * time.Second,
+	}, handler, nil, "ha-msg-test", slog.Default())
+
+	go func() { _ = cc.Connect(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		_ = cc.Close()
+	})
+
+	require.Eventually(t, func() bool {
+		if !cc.IsConnected() || !node.Server.controlChannel.IsConnected(brokerID) {
+			return false
+		}
+		b, err := node.Store.GetRuntimeBroker(context.Background(), brokerID)
+		if err != nil || b == nil || b.ConnectedHubID == nil {
+			return false
+		}
+		return *b.ConnectedHubID == node.Server.InstanceID() && !b.LastHeartbeat.IsZero()
+	}, 10*time.Second, 20*time.Millisecond, "broker %s control channel did not connect and claim affinity on %s", brokerID, node.InstanceID)
+}
+
+// TestConduitHA_MessageForward_ConcurrencyAndBrokerIsolation verifies on real
+// PG17 that cross-hub message forwarding does not suffer head-of-line blocking:
+//   - (a) 5 concurrent sends through non-owning Hub B to a broker with a 2s
+//     handler complete in ~1 broker latency (<5s) and the broker observes >1
+//     request in flight simultaneously.
+//   - (b) A blocked message to broker X on owning Hub A does not delay a
+//     cross-hub send to broker Y on the same owning Hub A.
+func TestConduitHA_MessageForward_ConcurrencyAndBrokerIsolation(t *testing.T) {
+	env := newConduitHAEnv(t)
+	guardSciontoolLog()
+	env.HubA.EnableBrokerRouting(t)
+	env.HubB.EnableBrokerRouting(t)
+
+	var (
+		inflightX    atomic.Int32
+		maxInflightX atomic.Int32
+		blockX       atomic.Bool
+		xEntered     = make(chan struct{}, 1)
+		xRelease     = make(chan struct{})
+	)
+	t.Cleanup(func() {
+		select {
+		case <-xRelease:
+		default:
+			close(xRelease)
+		}
+	})
+
+	handlerX := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/message") {
+			http.NotFound(w, r)
+			return
+		}
+		if blockX.Load() {
+			select {
+			case xEntered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-xRelease:
+			case <-r.Context().Done():
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		cur := inflightX.Add(1)
+		for {
+			prev := maxInflightX.Load()
+			if cur <= prev || maxInflightX.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inflightX.Add(-1)
+		select {
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	startHABrokerControlChannel(t, env, env.HubA, handlerX)
+
+	ownerTok := haUserToken(t, env.HubA, env.Owner)
+	client := &http.Client{Timeout: 15 * time.Second}
+	postToHubB := func(agentID, text string) (int, error) {
+		payload, err := json.Marshal(map[string]any{"message": text})
+		if err != nil {
+			return 0, err
+		}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
+			env.HubB.Public.URL+"/api/v1/agents/"+agentID+"/message", bytes.NewReader(payload))
+		if err != nil {
+			return 0, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+ownerTok)
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode, nil
+	}
+
+	// (a) 5 concurrent sends through non-owning Hub B with a 2s broker handler.
+	const nConcurrent = 5
+	codes := make([]int, nConcurrent)
+	errs := make([]error, nConcurrent)
+	start := time.Now()
+	var wg sync.WaitGroup
+	for i := 0; i < nConcurrent; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			codes[idx], errs[idx] = postToHubB(env.Agent.ID, fmt.Sprintf("concurrent-%d", idx))
+		}(i)
+	}
+	wg.Wait()
+	elapsed := time.Since(start)
+	for i := 0; i < nConcurrent; i++ {
+		require.NoError(t, errs[i])
+		assert.Equal(t, http.StatusOK, codes[i], "concurrent send %d must return 200", i)
+	}
+	assert.Greater(t, maxInflightX.Load(), int32(1), "owning hub must dispatch concurrent forwarded messages in parallel")
+	assert.Less(t, elapsed, 5*time.Second, "5 concurrent 2s sends must finish in ~1 broker latency, not serially (~10s); took %v", elapsed)
+
+	// (b) Cross-broker isolation: seed a second control-channel-only broker Y
+	// on the same owning Hub A, block broker X, and verify a send to broker Y
+	// through non-owning Hub B completes promptly.
+	ctx := context.Background()
+	brokerYID := tid("conduit-ha-broker-y")
+	require.NoError(t, env.HubA.Store.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:      brokerYID,
+		Name:    "Conduit HA Broker Y",
+		Slug:    "conduit-ha-broker-y",
+		Status:  store.BrokerStatusOnline,
+		Created: time.Now(),
+		Updated: time.Now(),
+	}))
+	keyYB64, err := env.HubA.Server.brokerAuthService.GenerateAndStoreSecret(ctx, brokerYID)
+	require.NoError(t, err)
+	secretY, err := base64.StdEncoding.DecodeString(keyYB64)
+	require.NoError(t, err)
+	agentY := &store.Agent{
+		ID:              tid("conduit-ha-agent-y"),
+		Slug:            "conduit-ha-agent-y",
+		Name:            "Conduit HA Agent Y",
+		ProjectID:       env.Project.ID,
+		OwnerID:         env.Owner.ID(),
+		Ancestry:        []string{env.Owner.ID()},
+		RuntimeBrokerID: brokerYID,
+		Phase:           string(state.PhaseRunning),
+	}
+	require.NoError(t, env.HubA.Store.CreateAgent(ctx, agentY))
+
+	handlerY := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/message") {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	startHABrokerControlChannelFor(t, env.HubA, brokerYID, secretY, handlerY)
+
+	blockX.Store(true)
+	blockedDone := make(chan int, 1)
+	go func() {
+		code, _ := postToHubB(env.Agent.ID, "blocked-on-x")
+		blockedDone <- code
+	}()
+	select {
+	case <-xEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked message never reached broker X")
+	}
+
+	yStart := time.Now()
+	yCode, yErr := postToHubB(agentY.ID, "fast-on-y")
+	yElapsed := time.Since(yStart)
+	require.NoError(t, yErr)
+	assert.Equal(t, http.StatusOK, yCode, "send to broker Y must succeed while broker X is blocked")
+	assert.Less(t, yElapsed, 3*time.Second, "send to broker Y must not be delayed by blocked broker X; took %v", yElapsed)
+
+	close(xRelease)
+	select {
+	case code := <-blockedDone:
+		assert.Equal(t, http.StatusOK, code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked message on broker X did not finish after release")
+	}
 }

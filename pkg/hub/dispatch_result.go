@@ -89,13 +89,13 @@ type dispatchFailureEnvelope struct {
 	// AgentIdleSuspending carries a pre-dispatch *errAgentIdleSuspending from
 	// the owning hub (e.g. local in-memory auto-suspend tracker or held agent)
 	// so the originating hub maps it to 409 or triggers auto-wake instead of
-	// returning 500 (ptone/scion#9944 O1).
+	// returning 500.
 	AgentIdleSuspending *dispatchAgentIdleSuspending `json:"agentIdleSuspending,omitempty"`
 	// DeliveryMarkFailed carries a pre-dispatch *errDeliveryMarkFailed message
-	// so callers preserve isPreDispatchDeliveryError classification (O1).
+	// so callers preserve isPreDispatchDeliveryError classification.
 	DeliveryMarkFailed string `json:"deliveryMarkFailed,omitempty"`
 	// AgentNotMessageable carries a pre-dispatch *errAgentNotMessageable (shell
-	// execution container) so callers preserve non-retryable classification (O1).
+	// execution container) so callers preserve non-retryable classification.
 	AgentNotMessageable *dispatchAgentRef `json:"agentNotMessageable,omitempty"`
 }
 
@@ -150,6 +150,15 @@ var dispatchHubSentinels = []struct {
 	{"start_broker_not_connected", errStartBrokerNotConnected},
 	{"start_request_not_sent", errStartRequestNotSent},
 	{"start_run_not_begun", errStartRunNotBegun},
+}
+
+// messageDispatchHubSentinels are sentinel errors carried only for cross-node
+// "message" dispatches so lifecycle op classification (such as start/create
+// rollback vs unknown-outcome handling) is unchanged.
+var messageDispatchHubSentinels = []struct {
+	name string
+	err  error
+}{
 	{"broker_timeout", ErrBrokerTimeout},
 	{"message_deferred", ErrMessageDeferred},
 	{"deadline_exceeded", context.DeadlineExceeded},
@@ -173,6 +182,10 @@ func (e *dispatchHubError) Unwrap() []error { return e.sentinels }
 // broker body is cut to maxBrokerErrorBodyBytes, the same bound the HTTP
 // transport applies when it reads an error body.
 func dispatchFailureResult(execErr error) string {
+	return dispatchFailureResultForOp("", execErr)
+}
+
+func dispatchFailureResultForOp(op string, execErr error) string {
 	var env dispatchFailureEnvelope
 	var se *brokerStatusError
 	if errors.As(execErr, &se) && isHTTPErrorStatus(se.StatusCode) {
@@ -190,6 +203,13 @@ func dispatchFailureResult(execErr error) string {
 	for _, hs := range dispatchHubSentinels {
 		if errors.Is(execErr, hs.err) {
 			env.HubErrors = append(env.HubErrors, hs.name)
+		}
+	}
+	if op == brokerDispatchOpMessage {
+		for _, hs := range messageDispatchHubSentinels {
+			if errors.Is(execErr, hs.err) {
+				env.HubErrors = append(env.HubErrors, hs.name)
+			}
 		}
 	}
 	if !errors.Is(execErr, errStartRequestNotSent) {
@@ -218,34 +238,36 @@ func dispatchFailureResult(execErr error) string {
 		env.SecretResolution = true
 		env.SecretResolutionSource = string(secretResolutionSourceOf(execErr))
 	}
-	var idleErr *errAgentIdleSuspending
-	if errors.As(execErr, &idleErr) && idleErr != nil {
-		d := &dispatchAgentIdleSuspending{
-			ClaimActive:   idleErr.claimActive,
-			SuspendReason: string(idleErr.suspendReason),
-		}
-		if idleErr.agent != nil {
-			d.AgentID = idleErr.agent.ID
-			d.AgentSlug = idleErr.agent.Slug
-			d.Phase = idleErr.agent.Phase
-			if d.SuspendReason == "" {
-				d.SuspendReason = idleErr.agent.SuspendReason
+	if op == brokerDispatchOpMessage {
+		var idleErr *errAgentIdleSuspending
+		if errors.As(execErr, &idleErr) && idleErr != nil {
+			d := &dispatchAgentIdleSuspending{
+				ClaimActive:   idleErr.claimActive,
+				SuspendReason: string(idleErr.suspendReason),
 			}
+			if idleErr.agent != nil {
+				d.AgentID = idleErr.agent.ID
+				d.AgentSlug = idleErr.agent.Slug
+				d.Phase = idleErr.agent.Phase
+				if d.SuspendReason == "" {
+					d.SuspendReason = idleErr.agent.SuspendReason
+				}
+			}
+			env.AgentIdleSuspending = d
 		}
-		env.AgentIdleSuspending = d
-	}
-	var markErr *errDeliveryMarkFailed
-	if errors.As(execErr, &markErr) && markErr != nil {
-		env.DeliveryMarkFailed = markErr.Error()
-	}
-	var notMsgErr *errAgentNotMessageable
-	if errors.As(execErr, &notMsgErr) && notMsgErr != nil {
-		ref := &dispatchAgentRef{}
-		if notMsgErr.agent != nil {
-			ref.AgentID = notMsgErr.agent.ID
-			ref.AgentSlug = notMsgErr.agent.Slug
+		var markErr *errDeliveryMarkFailed
+		if errors.As(execErr, &markErr) && markErr != nil {
+			env.DeliveryMarkFailed = markErr.Error()
 		}
-		env.AgentNotMessageable = ref
+		var notMsgErr *errAgentNotMessageable
+		if errors.As(execErr, &notMsgErr) && notMsgErr != nil {
+			ref := &dispatchAgentRef{}
+			if notMsgErr.agent != nil {
+				ref.AgentID = notMsgErr.agent.ID
+				ref.AgentSlug = notMsgErr.agent.Slug
+			}
+			env.AgentNotMessageable = ref
+		}
 	}
 	if env.BrokerError == nil && env.EnvStillMissing == nil && len(env.HubErrors) == 0 && env.RuntimeTargetRefusal == nil &&
 		!env.AgentDeleted && env.IdentityNotMapped == nil && !env.SecretResolution &&
@@ -285,7 +307,7 @@ func dispatchFailureError(d *store.BrokerDispatch) error {
 			CloudRun: r.CloudRun, Agent: r.Agent, Mode: r.Mode,
 		})
 	}
-	if env != nil && env.AgentIdleSuspending != nil {
+	if d.Op == brokerDispatchOpMessage && env != nil && env.AgentIdleSuspending != nil {
 		r := env.AgentIdleSuspending
 		var ag *store.Agent
 		if r.AgentID != "" || r.AgentSlug != "" || r.Phase != "" || r.SuspendReason != "" {
@@ -302,10 +324,10 @@ func dispatchFailureError(d *store.BrokerDispatch) error {
 			suspendReason: state.SuspendReason(r.SuspendReason),
 		})
 	}
-	if env != nil && env.DeliveryMarkFailed != "" {
+	if d.Op == brokerDispatchOpMessage && env != nil && env.DeliveryMarkFailed != "" {
 		return fmt.Errorf("dispatch %s failed: %w", d.Op, &errDeliveryMarkFailed{err: errors.New(env.DeliveryMarkFailed)})
 	}
-	if env != nil && env.AgentNotMessageable != nil {
+	if d.Op == brokerDispatchOpMessage && env != nil && env.AgentNotMessageable != nil {
 		var ag *store.Agent
 		if env.AgentNotMessageable.AgentID != "" || env.AgentNotMessageable.AgentSlug != "" {
 			ag = &store.Agent{
@@ -321,7 +343,7 @@ func dispatchFailureError(d *store.BrokerDispatch) error {
 	if env != nil && hasEnvNeeds(env.EnvStillMissing) {
 		return fmt.Errorf("dispatch %s failed: %w", d.Op, &ErrEnvStillMissing{Requirements: env.EnvStillMissing})
 	}
-	sentinels := hubSentinelsFromEnvelope(env)
+	sentinels := hubSentinelsFromEnvelopeForOp(d.Op, env)
 	if env != nil && env.AgentDeleted {
 		sentinels = append(sentinels, errQueuedStartAgentDeleted)
 	}
@@ -367,6 +389,10 @@ func brokerErrorFromEnvelope(env *dispatchFailureEnvelope) *brokerStatusError {
 // hubSentinelsFromEnvelope returns the known hub sentinel errors named by
 // the envelope, ignoring unknown names.
 func hubSentinelsFromEnvelope(env *dispatchFailureEnvelope) []error {
+	return hubSentinelsFromEnvelopeForOp("", env)
+}
+
+func hubSentinelsFromEnvelopeForOp(op string, env *dispatchFailureEnvelope) []error {
 	if env == nil {
 		return nil
 	}
@@ -375,6 +401,13 @@ func hubSentinelsFromEnvelope(env *dispatchFailureEnvelope) []error {
 		for _, hs := range dispatchHubSentinels {
 			if hs.name == name {
 				out = append(out, hs.err)
+			}
+		}
+		if op == brokerDispatchOpMessage {
+			for _, hs := range messageDispatchHubSentinels {
+				if hs.name == name {
+					out = append(out, hs.err)
+				}
 			}
 		}
 	}

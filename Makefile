@@ -693,7 +693,8 @@ INTEGRATIONS_HA_POSTGRES_TESTS := TestUpdateIntegration_HA_Accepted \
 # quota admission test, and the 2-node Postgres conduit HA harness tests
 # (TestConduitHA_DeliverCrossNode, TestConduitHA_FaultHooks,
 # TestConduitHA_MessageForward_RoundRobinLB,
-# TestConduitHA_MessageForward_TimeoutAndTypedError).
+# TestConduitHA_MessageForward_TimeoutAndTypedError,
+# TestConduitHA_MessageForward_ConcurrencyAndBrokerIsolation).
 # Each must print a PASS line, and any skip fails (shard.sh postgres).
 HUB_INTEGRATION_POSTGRES_TESTS := TestProjectDeletionService_LockOrderNoDeadlock \
 	TestScheduledSend_TwoHubReplicasPostgres_OneDelivery \
@@ -732,7 +733,8 @@ HUB_INTEGRATION_POSTGRES_TESTS := TestProjectDeletionService_LockOrderNoDeadlock
 	TestConduitHA_2796_C5_SlowReaderIsolationCrossNode \
 	TestConduitHA_C19_FunctionalSmoke \
 	TestConduitHA_MessageForward_RoundRobinLB \
-	TestConduitHA_MessageForward_TimeoutAndTypedError
+	TestConduitHA_MessageForward_TimeoutAndTypedError \
+	TestConduitHA_MessageForward_ConcurrencyAndBrokerIsolation
 
 ## test-hub-postgres: Run the pkg/hub Postgres tests of shard SHARD=K (SHARD=all: every shard holding one)
 # Requires SCION_TEST_POSTGRES_URL (integration tests) and
