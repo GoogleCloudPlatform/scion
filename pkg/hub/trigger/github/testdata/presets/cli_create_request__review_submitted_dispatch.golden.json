@@ -1,0 +1,43 @@
+{
+  "name": "github-review-submitted",
+  "source": {
+    "kind": "github",
+    "id": ""
+  },
+  "match": {
+    "types": [
+      "github.pull_request_review.submitted"
+    ],
+    "rules": [
+      {
+        "dialect": "cel",
+        "expr": "event.attributes.review_state in ['changes_requested'] \u0026\u0026 event.attributes.is_fork == 'false' \u0026\u0026 event.attributes.author_association in ['OWNER', 'MEMBER', 'COLLABORATOR'] \u0026\u0026 event.attributes.sender_type != 'Bot'"
+      }
+    ],
+    "form": {
+      "preset": "github.review_submitted",
+      "version": 1,
+      "fields": {
+        "allow_bots": false,
+        "allowed_associations": [
+          "OWNER",
+          "MEMBER",
+          "COLLABORATOR"
+        ],
+        "include_forks": false,
+        "states": [
+          "changes_requested"
+        ]
+      }
+    }
+  },
+  "action": {
+    "type": "dispatch_agent",
+    "template": "responder",
+    "task": "Address review feedback",
+    "githubToken": "installation"
+  },
+  "subject": {
+    "mode": "new"
+  }
+}

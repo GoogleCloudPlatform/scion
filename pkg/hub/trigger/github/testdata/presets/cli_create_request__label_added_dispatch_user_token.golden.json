@@ -1,0 +1,38 @@
+{
+  "name": "github-label-agent-review",
+  "source": {
+    "kind": "github",
+    "id": ""
+  },
+  "match": {
+    "types": [
+      "github.pull_request.labeled",
+      "github.issues.labeled"
+    ],
+    "rules": [
+      {
+        "dialect": "cel",
+        "expr": "event.attributes.label == 'agent:review' \u0026\u0026 (event.attributes.is_pull_request == 'false' || event.attributes.is_fork == 'false') \u0026\u0026 event.attributes.sender_type != 'Bot'"
+      }
+    ],
+    "form": {
+      "preset": "github.label_added",
+      "version": 1,
+      "fields": {
+        "allow_bots": false,
+        "include_forks": false,
+        "label": "agent:review",
+        "on": "any"
+      }
+    }
+  },
+  "action": {
+    "type": "dispatch_agent",
+    "template": "reviewer",
+    "task": "Handle labeled item",
+    "githubToken": "user_preferred"
+  },
+  "subject": {
+    "mode": "new"
+  }
+}

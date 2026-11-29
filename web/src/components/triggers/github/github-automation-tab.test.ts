@@ -57,15 +57,32 @@ const CLI_CREATE_MESSAGE_GOLDEN = JSON.parse(
 
 /**
  * Normalizes a CLI `CreateTriggerRequest` golden (`action: {...}`) to the P9
- * `actions: [{...}]` shape, mirroring `pkg/hub/handlers_triggers.go:resolveRequestTriggerActions`.
+ * `actions: [{...}]` shape and mirrors Hub normalization on `source.kind = "github"`
+ * (`dispatch_agent` with omitted `githubToken` resolves to `"installation"`,
+ * per `pkg/hub/handlers_triggers.go`).
  */
 function normalizeCliCreateGoldenToActionsArray(
   cliGolden: Record<string, unknown>
 ): Record<string, unknown> {
   const { action, ...rest } = cliGolden;
+  const normalizedAction =
+    action && typeof action === 'object' ? { ...(action as Record<string, unknown>) } : action;
+  const sourceKind =
+    rest['source'] && typeof rest['source'] === 'object'
+      ? (rest['source'] as Record<string, unknown>)['kind']
+      : '';
+  if (
+    sourceKind === 'github' &&
+    normalizedAction &&
+    typeof normalizedAction === 'object' &&
+    (normalizedAction as Record<string, unknown>)['type'] === 'dispatch_agent' &&
+    !(normalizedAction as Record<string, unknown>)['githubToken']
+  ) {
+    (normalizedAction as Record<string, unknown>)['githubToken'] = 'installation';
+  }
   return {
     ...rest,
-    actions: [action],
+    actions: [normalizedAction],
   };
 }
 

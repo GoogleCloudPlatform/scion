@@ -45,11 +45,13 @@ import {
   type TriggerActionSpec,
   type TriggerDefinition,
 } from '../types.js';
-import { createDefaultDispatchAction } from '../action-editor.js';
 import '../action-editor.js';
 import '../where-editor.js';
 import './github-unmatched-settings.js';
 import './github-advanced-rules.js';
+import './github-action-options.js';
+import './github-event-automations.js';
+import { createDefaultGitHubDispatchAction } from './github-action-options.js';
 import {
   isAdvancedGitHubRule,
   type ProjectGitHubTriggerSettings,
@@ -58,12 +60,14 @@ import {
   AUTHOR_ASSOCIATIONS,
   DEFAULT_ALLOWED_ASSOCIATIONS,
   GITHUB_COMMAND_PRESET_ID,
+  GITHUB_COMMENT_ACTION_TYPE,
   buildCommandFiresOnSentence,
   buildGitHubCommandCreateRequest,
   buildGitHubCommandPatchRequest,
   computeWideningReasons,
   createDefaultCommandFields,
   isGitHubCommandTrigger,
+  isGitHubEventAutomationTrigger,
   normalizeCommandWord,
   parseGitHubCommandForm,
   parsePresetCompileFieldErrors,
@@ -90,9 +94,11 @@ export class ScionGithubAutomationTab extends LitElement {
 
   @state() private enabled = false;
   @state() private triggers: TriggerDefinition[] = [];
+  @state() private eventTriggers: TriggerDefinition[] = [];
   @state() private advancedTriggers: TriggerDefinition[] = [];
   @state() private agents: ProjectAgentOption[] = [];
   @state() private presetSchema: TriggerPresetSchema | null = null;
+  @state() private allPresetSchemas: TriggerPresetSchema[] = [];
   @state() private sourceSettings: ProjectGitHubTriggerSettings | null = null;
   @state() private sourceSettingsLoading = false;
   @state() private sourceSettingsError: string | null = null;
@@ -104,7 +110,7 @@ export class ScionGithubAutomationTab extends LitElement {
   @state() private editingTrigger: TriggerDefinition | null = null;
   @state() private formName = '';
   @state() private formFields: GitHubCommandFormFields = createDefaultCommandFields();
-  @state() private formActions: TriggerActionSpec[] = [createDefaultDispatchAction()];
+  @state() private formActions: TriggerActionSpec[] = [createDefaultGitHubDispatchAction()];
   @state() private formSubjectMode = 'new';
 
   @state() private compiling = false;
@@ -407,6 +413,7 @@ export class ScionGithubAutomationTab extends LitElement {
         },
       });
       this.triggers = items.filter(isGitHubCommandTrigger);
+      this.eventTriggers = items.filter(isGitHubEventAutomationTrigger);
       this.advancedTriggers = items.filter(isAdvancedGitHubRule);
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Failed to load GitHub commands';
@@ -420,6 +427,7 @@ export class ScionGithubAutomationTab extends LitElement {
       if (!res.ok) return;
       const presets = (await res.json()) as TriggerPresetSchema[];
       if (Array.isArray(presets)) {
+        this.allPresetSchemas = presets;
         this.presetSchema = presets.find((p) => p.id === GITHUB_COMMAND_PRESET_ID) ?? null;
       }
     } catch {
@@ -464,7 +472,7 @@ export class ScionGithubAutomationTab extends LitElement {
     this.formFields = createDefaultCommandFields();
     this.formName = '';
     this.nameManuallyEdited = false;
-    this.formActions = [createDefaultDispatchAction()];
+    this.formActions = [createDefaultGitHubDispatchAction()];
     this.formSubjectMode = 'new';
     this.compiled = null;
     this.compiling = false;
@@ -486,7 +494,7 @@ export class ScionGithubAutomationTab extends LitElement {
     this.formActions =
       existingActions.length > 0
         ? existingActions.map((a) => ({ ...a }))
-        : [createDefaultDispatchAction()];
+        : [createDefaultGitHubDispatchAction()];
     this.formSubjectMode = tr.subject.mode || 'new';
     // Preserve the stored compiled match/form until the user edits preset fields
     // or explicitly clicks Recompile (R1: a rename-only save must not silently
@@ -984,16 +992,33 @@ export class ScionGithubAutomationTab extends LitElement {
           </div>
 
           <div class="section-divider">
-            <scion-trigger-action-editor
+            ${!(
+              this.formActions.length > 0 &&
+              this.formActions.every((a) => a.type === GITHUB_COMMENT_ACTION_TYPE)
+            )
+              ? html`
+                  <scion-trigger-action-editor
+                    .actions=${this.formActions}
+                    .agents=${this.agents}
+                    .subjectMode=${this.formSubjectMode}
+                    .multiActionEnabled=${true}
+                    data-testid="command-action-editor"
+                    @actions-changed=${(e: CustomEvent<{ actions: TriggerActionSpec[] }>) => {
+                      this.formActions = e.detail.actions;
+                    }}
+                  ></scion-trigger-action-editor>
+                `
+              : nothing}
+            <scion-github-action-options
               .actions=${this.formActions}
               .agents=${this.agents}
               .subjectMode=${this.formSubjectMode}
-              .multiActionEnabled=${true}
-              data-testid="command-action-editor"
+              .suggestedAckBody=${this.compiled?.suggested_action?.ackComment?.body ?? ''}
+              data-testid="command-github-action-options"
               @actions-changed=${(e: CustomEvent<{ actions: TriggerActionSpec[] }>) => {
                 this.formActions = e.detail.actions;
               }}
-            ></scion-trigger-action-editor>
+            ></scion-github-action-options>
           </div>
 
           <div class="field-group section-divider">
@@ -1272,6 +1297,17 @@ export class ScionGithubAutomationTab extends LitElement {
                 </div>
               `}
       </div>
+
+      <scion-github-event-automations
+        .enabled=${this.enabled}
+        .projectId=${this.projectId}
+        .triggers=${this.eventTriggers}
+        .agents=${this.agents}
+        .presetSchemas=${this.allPresetSchemas}
+        .compileDebounceMs=${this.compileDebounceMs}
+        data-testid="github-event-automations"
+        @triggers-changed=${() => void this.loadTriggersInternal()}
+      ></scion-github-event-automations>
 
       <scion-github-unmatched-settings
         .projectId=${this.projectId}
