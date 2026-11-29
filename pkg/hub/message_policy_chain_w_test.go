@@ -390,7 +390,7 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 			SystemOneRule:   `{"version":1,"inputs":["message.body"],"questions":[]}`,
 			OnUncertain:     store.MessagePolicyOutcomeReject,
 			OnFailed:        store.MessagePolicyOutcomeReject,
-			OnFailedReasons: map[string]string{messagepolicy.ReasonDialectDisabled: store.MessagePolicyOutcomeAdmit},
+			OnFailedReasons: map[string]string{"dialect_disabled": store.MessagePolicyOutcomeAdmit},
 		}
 		require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyS1))
 
