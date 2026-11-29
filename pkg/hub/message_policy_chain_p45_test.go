@@ -744,36 +744,80 @@ func TestTest_PerStepJudgment_And_RuntimeParity_P45(t *testing.T) {
 		hubAdmin, err := f.s.GetUser(ctx, hubAdminID)
 		require.NoError(t, err)
 
-		f.srv.messagePolicyTestLimiter = newKeysRateLimiter(messagePolicyTestRatePerSecond, messagePolicyTestBurst)
-		f.calls.Store(0)
-
-		projSecSteps := []store.MessagePolicyStep{
+		// (a) Non-secret live step BEFORE project-secret live step -> 403, 0 calls, 0 tokens.
+		// (b) Unreachable project-secret live step (behind guard=false) -> 403, 0 calls, 0 tokens.
+		for _, tc := range []struct {
+			name  string
+			steps []store.MessagePolicyStep
+		}{
 			{
-				ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne,
-				SystemOne: p45HubBinarySpec("test-inst-projsec", "asks_choice"),
-				VerdictMapping: &store.MessagePolicyVerdictMapping{
-					Question: "asks_choice", Metric: "p_top", Op: ">=", Threshold: 0.85, Verdict: messagepolicy.ChainVerdictReject,
+				name: "single_project_secret_step",
+				steps: []store.MessagePolicyStep{
+					{
+						ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne,
+						SystemOne: p45HubBinarySpec("test-inst-projsec", "asks_choice"),
+						VerdictMapping: &store.MessagePolicyVerdictMapping{
+							Question: "asks_choice", Metric: "p_top", Op: ">=", Threshold: 0.85, Verdict: messagepolicy.ChainVerdictReject,
+						},
+					},
 				},
 			},
-		}
-		rec := p45SessionPost(t, f.srv, hubAdmin, base, map[string]any{
-			"name":         "test-denied-live",
-			"mode":         "enforce",
-			"scope":        map[string]any{"surfaces": []string{"agent_to_user"}},
-			"steps":        projSecSteps,
-			"on_uncertain": "reject",
-			"on_failed":    "reject",
-			"sample": map[string]any{
-				"surface": "agent_to_user",
-				"body":    "Pick A or B?",
+			{
+				name: "non_secret_live_before_project_secret_live",
+				steps: []store.MessagePolicyStep{
+					{
+						ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne,
+						SystemOne: p45HubBinarySpec("test-inst", "asks_choice"),
+					},
+					{
+						ID: "j2", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne,
+						SystemOne: p45HubBinarySpec("test-inst-projsec", "asks_choice"),
+						VerdictMapping: &store.MessagePolicyVerdictMapping{
+							Question: "asks_choice", Metric: "p_top", Op: ">=", Threshold: 0.85, Verdict: messagepolicy.ChainVerdictReject,
+						},
+					},
+				},
 			},
-		})
-		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-		assert.Equal(t, int32(0), f.calls.Load(), "denied live /test step must make 0 provider calls")
-		f.srv.messagePolicyTestLimiter.mu.Lock()
-		buckets := len(f.srv.messagePolicyTestLimiter.buckets)
-		f.srv.messagePolicyTestLimiter.mu.Unlock()
-		assert.Zero(t, buckets, "denied live /test step must consume 0 rate-limit tokens")
+			{
+				name: "unreachable_project_secret_live_behind_false_guard",
+				steps: []store.MessagePolicyStep{
+					{
+						ID: "g1", Role: store.MessagePolicyStepRoleGuard, Dialect: store.MessagePolicyStepDialectCEL,
+						Expr: `false`,
+					},
+					{
+						ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne,
+						SystemOne: p45HubBinarySpec("test-inst-projsec", "asks_choice"),
+						VerdictMapping: &store.MessagePolicyVerdictMapping{
+							Question: "asks_choice", Metric: "p_top", Op: ">=", Threshold: 0.85, Verdict: messagepolicy.ChainVerdictReject,
+						},
+					},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f.srv.messagePolicyTestLimiter = newKeysRateLimiter(messagePolicyTestRatePerSecond, messagePolicyTestBurst)
+				f.calls.Store(0)
+				rec := p45SessionPost(t, f.srv, hubAdmin, base, map[string]any{
+					"name":         "test-denied-" + tc.name,
+					"mode":         "enforce",
+					"scope":        map[string]any{"surfaces": []string{"agent_to_user"}},
+					"steps":        tc.steps,
+					"on_uncertain": "reject",
+					"on_failed":    "reject",
+					"sample": map[string]any{
+						"surface": "agent_to_user",
+						"body":    "Pick A or B?",
+					},
+				})
+				require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+				assert.Equal(t, int32(0), f.calls.Load(), "denied live /test step must make 0 provider calls")
+				f.srv.messagePolicyTestLimiter.mu.Lock()
+				buckets := len(f.srv.messagePolicyTestLimiter.buckets)
+				f.srv.messagePolicyTestLimiter.mu.Unlock()
+				assert.Zero(t, buckets, "denied live /test step must consume 0 rate-limit tokens")
+			})
+		}
 	})
 
 	t.Run("atomic_n_live_rate_limit_429_before_any_evaluation", func(t *testing.T) {

@@ -1548,3 +1548,96 @@ func TestTest_RuntimeParity_TwoJudgmentBudgetExhaustion(t *testing.T) {
 	assert.Equal(t, gateCls.ChainProvenance.Deciding.ID, testCls.ChainProvenance.Deciding.ID)
 	assert.Equal(t, "j2", testCls.ChainProvenance.Deciding.ID)
 }
+
+// TestChainEnricher_CELStepReadsPriorJudgmentFlags pins Delta D-R1: a downstream
+// CEL violation step reading chain.<judgment>.flags[q] evaluates accurately on
+// BOTH RunChainPartition (gate/shadow) and EvaluateChainTestWithJudgments (/test,
+// live and synthetic) for both true and false answers (killing any mutant where
+// chainEnricher returns nil for CEL steps).
+func TestChainEnricher_CELStepReadsPriorJudgmentFlags(t *testing.T) {
+	ctx := systemone.WithProjectID(context.Background(), "proj-1")
+	var answerVal atomic.Bool
+	ad := &p45FakeAdapter{
+		name: "enricher-cel-adapter",
+		caps: p45DefaultCaps(true, nil),
+		invokeFn: func(_ context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+			v := answerVal.Load()
+			dist := map[string]float64{"true": 0.9, "false": 0.1}
+			if !v {
+				dist = map[string]float64{"true": 0.1, "false": 0.9}
+			}
+			ans := make(map[string]provider.Answer, len(req.Rule.Questions))
+			for _, q := range req.Rule.Questions {
+				ans[q.ID] = provider.Answer{
+					QuestionID: q.ID, Primitive: q.Type, Status: provider.AnswerStatusAnswered,
+					Bool: boolPtr(v), Distribution: dist,
+				}
+			}
+			return provider.ModelResult{Answers: ans}, nil
+		},
+	}
+	ev, _ := newP45ChainEvaluator(t, nil, ad, p45Allowlist{"proj-1": {"p45-inst"}})
+	facts := messagepolicy.Facts{
+		Surface:   messagepolicy.SurfaceAgentToUser,
+		Sender:    messagepolicy.SenderFacts{Kind: "agent", ID: "a1", Slug: "a1", ProjectID: "proj-1"},
+		Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: "u1", Slug: "u1"},
+		Message:   messagepolicy.MessageFacts{Type: "message", Body: "hello"},
+	}
+	steps := []messagepolicy.ChainStepInput{
+		{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "asks_choice")},
+		{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `chain.j1.flags["asks_choice"] == true`},
+	}
+
+	assertOutcome := func(t *testing.T, cls messagepolicy.Classification, wantReject bool) {
+		t.Helper()
+		require.NotNil(t, cls.ChainProvenance)
+		if wantReject {
+			assert.Equal(t, messagepolicy.ClassViolation, cls.Class)
+			assert.Equal(t, messagepolicy.ChainVerdictReject, cls.ChainProvenance.Verdict)
+			assert.Equal(t, messagepolicy.HandlingRejectViolation, cls.ChainProvenance.ConsumerHandling)
+			require.NotNil(t, cls.ChainProvenance.Deciding)
+			assert.Equal(t, "v1", cls.ChainProvenance.Deciding.ID)
+		} else {
+			assert.Equal(t, messagepolicy.ClassPass, cls.Class, "unexpected non-pass reason: %s", cls.Reason)
+			assert.Equal(t, messagepolicy.ChainVerdictAllow, cls.ChainProvenance.Verdict)
+			assert.Equal(t, messagepolicy.HandlingContinue, cls.ChainProvenance.ConsumerHandling)
+		}
+	}
+
+	for _, val := range []bool{true, false} {
+		name := "false"
+		if val {
+			name = "true"
+		}
+		t.Run("answer_"+name, func(t *testing.T) {
+			answerVal.Store(val)
+
+			// 1. Gate / shadow RunChainPartition
+			gateRes := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+				Index: 0, PolicyID: "pol-enr-" + name, PolicyName: "pol-enr-" + name, Revision: 1, Steps: steps,
+			}}, "proj-1", facts, messagepolicy.NewSendBudget(), 2*time.Second)
+			require.Len(t, gateRes, 1)
+			assertOutcome(t, gateRes[0].Classification, val)
+
+			// 2. /test live
+			testLive := ev.EvaluateChainTestWithJudgments(ctx, steps, "", "", "proj-1", facts, nil,
+				[]messagepolicy.EvalOption{messagepolicy.WithBudget(messagepolicy.NewSendBudget())}, 2*time.Second)
+			assertOutcome(t, testLive, val)
+
+			// 3. /test synthetic
+			vCopy := val
+			synth := map[string]*systemone.Evaluation{
+				"j1": {
+					EvalID: "synth-j1",
+					Class:  systemone.ClassSuccess,
+					Answers: map[string]systemone.AnswerRecord{
+						"asks_choice": {QuestionID: "asks_choice", Primitive: spec.PrimitiveBinary, Status: provider.AnswerStatusAnswered, Bool: &vCopy},
+					},
+				},
+			}
+			testSynth := ev.EvaluateChainTestWithJudgments(ctx, steps, "", "", "proj-1", facts, synth,
+				[]messagepolicy.EvalOption{messagepolicy.WithBudget(messagepolicy.NewSendBudget())}, 2*time.Second)
+			assertOutcome(t, testSynth, val)
+		})
+	}
+}
