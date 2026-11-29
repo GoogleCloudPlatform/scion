@@ -147,12 +147,17 @@ func (f *fakeLimiter) Allow(_ time.Time) bool {
 
 type fakeAudit struct {
 	receipts       []source.ReceiptAuditRecord
+	sigFailures    []string
 	targetMismatch int
 	selfIgnored    int
 }
 
 func (f *fakeAudit) RecordReceipt(_ context.Context, rec source.ReceiptAuditRecord) {
 	f.receipts = append(f.receipts, rec)
+}
+
+func (f *fakeAudit) RecordSignatureFailure(_ context.Context, _ time.Time, reason string) {
+	f.sigFailures = append(f.sigFailures, reason)
 }
 
 func (f *fakeAudit) RecordTargetMismatch(_ context.Context, _ time.Time) {
@@ -270,8 +275,15 @@ func TestRouteDeps_VerifyFailures(t *testing.T) {
 			wantMetric:     "fake:error",
 		},
 		{
-			name:           "invalid signature",
+			name:           "invalid signature defaults to mismatch audit",
 			verifyErr:      source.ErrInvalidSignature,
+			wantStatus:     http.StatusUnauthorized,
+			wantBodySubstr: "invalid webhook signature",
+			wantMetric:     "fake:error",
+		},
+		{
+			name:           "invalid signature precheck records precheck audit",
+			verifyErr:      &source.SignatureFailureError{Reason: source.SignatureFailureReasonPrecheck, Err: source.ErrInvalidSignature},
 			wantStatus:     http.StatusUnauthorized,
 			wantBodySubstr: "invalid webhook signature",
 			wantMetric:     "fake:error",
@@ -326,6 +338,12 @@ func TestRouteDeps_VerifyFailures(t *testing.T) {
 			}
 			if secretHookCalls != tc.wantSecretHook {
 				t.Errorf("secretHookCalls = %d, want %d", secretHookCalls, tc.wantSecretHook)
+			}
+			if errors.Is(tc.verifyErr, source.ErrInvalidSignature) {
+				wantReason := source.SignatureFailureReason(tc.verifyErr)
+				if len(aud.sigFailures) != 1 || aud.sigFailures[0] != wantReason {
+					t.Errorf("sigFailures = %v, want [%s]", aud.sigFailures, wantReason)
+				}
 			}
 			var skipErr source.ErrSkip
 			if errors.As(tc.verifyErr, &skipErr) {

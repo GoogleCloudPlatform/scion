@@ -50,6 +50,11 @@ const (
 
 	RoutingRoutedToPrimary = "routed_to_primary"
 	RoutingStalePrimary    = "stale_primary"
+
+	// Closed, non-secret signature-failure reason classes recorded on hub audit
+	// events. HTTP responses must remain a uniform 401 and never surface them.
+	SignatureFailureReasonPrecheck = "precheck"
+	SignatureFailureReasonMismatch = "mismatch"
 )
 
 // Sentinel errors recognized by RouteDeps.ServeHTTP when returned (directly or
@@ -79,6 +84,43 @@ func (e ErrSkip) Error() string {
 		return "source: delivery skipped"
 	}
 	return "source: delivery skipped: " + e.Reason
+}
+
+// SignatureFailureError wraps a signature verification sentinel (such as
+// ErrInvalidSignature) with a closed, non-secret SignatureFailureReason* class
+// for hub-side audit logging. Error() delegates to the wrapped sentinel so the
+// failure reason is never surfaced in HTTP responses or generic error strings.
+type SignatureFailureError struct {
+	Reason string
+	Err    error
+}
+
+// Error implements error without revealing Reason.
+func (e *SignatureFailureError) Error() string {
+	if e != nil && e.Err != nil {
+		return e.Err.Error()
+	}
+	return ErrInvalidSignature.Error()
+}
+
+// Unwrap returns the wrapped sentinel so errors.Is(err, ErrInvalidSignature)
+// and provider-specific sentinels remain true.
+func (e *SignatureFailureError) Unwrap() error {
+	if e != nil && e.Err != nil {
+		return e.Err
+	}
+	return ErrInvalidSignature
+}
+
+// SignatureFailureReason extracts the closed SignatureFailureReason* class
+// from err when it wraps *SignatureFailureError, defaulting to
+// SignatureFailureReasonMismatch otherwise.
+func SignatureFailureReason(err error) string {
+	var sfErr *SignatureFailureError
+	if errors.As(err, &sfErr) && sfErr.Reason == SignatureFailureReasonPrecheck {
+		return SignatureFailureReasonPrecheck
+	}
+	return SignatureFailureReasonMismatch
 }
 
 // TargetResult reports the per-target outcome produced by EventSink.EnqueueForTargets.
@@ -143,10 +185,11 @@ type RouteLimiter interface {
 	Allow(now time.Time) bool
 }
 
-// RouteAudit records content-free webhook receipt, target-mismatch, and
-// own-actor ignore audit signals.
+// RouteAudit records content-free webhook receipt, signature-failure,
+// target-mismatch, and own-actor ignore audit signals.
 type RouteAudit interface {
 	RecordReceipt(ctx context.Context, rec ReceiptAuditRecord)
+	RecordSignatureFailure(ctx context.Context, now time.Time, reason string)
 	RecordTargetMismatch(ctx context.Context, now time.Time)
 	RecordSelfIgnored(ctx context.Context)
 }
@@ -607,6 +650,9 @@ func (d RouteDeps) handleVerifyError(w http.ResponseWriter, ctx context.Context,
 		}
 		d.writeError(w, http.StatusServiceUnavailable, "internal_error", msg)
 	case errors.Is(err, ErrInvalidSignature):
+		if d.Audit != nil {
+			d.Audit.RecordSignatureFailure(ctx, now, SignatureFailureReason(err))
+		}
 		d.recordMetric("error")
 		d.writeError(w, http.StatusUnauthorized, "unauthorized", "invalid webhook signature")
 	case errors.Is(err, ErrTargetMismatch):

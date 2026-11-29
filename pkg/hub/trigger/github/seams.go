@@ -110,6 +110,22 @@ func VerifyWebhookSignature(payload []byte, signature string, secret string) boo
 	return source.VerifyHMACSHA256Hex(payload, signature, "sha256=", secret)
 }
 
+// isValidGitHubSignature256Format reports whether sig has the exact syntactic
+// shape "sha256=<64 lowercase hex>" expected for X-Hub-Signature-256.
+func isValidGitHubSignature256Format(sig string) bool {
+	const prefix = "sha256="
+	if len(sig) != len(prefix)+64 || sig[:len(prefix)] != prefix {
+		return false
+	}
+	for i := len(prefix); i < len(sig); i++ {
+		c := sig[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // WebhookTargetMatches checks Stage 3 §4.1 step 1: configured appID > 0,
 // exactly one X-GitHub-Hook-Installation-Target-Type header equal to
 // "integration", and exactly one X-GitHub-Hook-Installation-Target-ID header
@@ -182,9 +198,17 @@ func (v *WireVerifier) Verify(r *http.Request, body []byte, secrets source.Secre
 		return source.Delivery{}, ErrWebhookSecretNotConfigured
 	}
 
+	sigVals := r.Header.Values("X-Hub-Signature-256")
 	sig := r.Header.Get("X-Hub-Signature-256")
 	if !VerifyWebhookSignature(body, sig, secret) {
-		return source.Delivery{}, ErrInvalidWebhookSignature
+		reason := source.SignatureFailureReasonMismatch
+		if len(sigVals) != 1 || !isValidGitHubSignature256Format(sigVals[0]) {
+			reason = source.SignatureFailureReasonPrecheck
+		}
+		return source.Delivery{}, &source.SignatureFailureError{
+			Reason: reason,
+			Err:    ErrInvalidWebhookSignature,
+		}
 	}
 
 	eventName := r.Header.Get("X-GitHub-Event")

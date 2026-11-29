@@ -661,6 +661,10 @@ func (a githubRouteAudit) RecordReceipt(ctx context.Context, rec source.ReceiptA
 	})
 }
 
+func (a githubRouteAudit) RecordSignatureFailure(ctx context.Context, now time.Time, reason string) {
+	a.st.recordSignatureFailureAudit(ctx, now, reason)
+}
+
 func (a githubRouteAudit) RecordTargetMismatch(ctx context.Context, now time.Time) {
 	a.st.recordTargetMismatchAudit(ctx, now)
 }

@@ -107,18 +107,31 @@ func TestWireVerifier_VerifyAndDedupKey(t *testing.T) {
 		t.Errorf("DedupKey must change when body changes")
 	}
 
-	// Bad signature rejected.
+	// Bad signature rejected: malformed format classifies as precheck; valid
+	// sha256=<64 lowercase hex> with wrong secret classifies as mismatch.
 	badSigReq := req.Clone(context.Background())
 	badSigReq.Header.Set("X-Hub-Signature-256", "sha256=0000")
 	if _, err := v.Verify(badSigReq, body, secrets); !errors.Is(err, triggithub.ErrInvalidWebhookSignature) {
 		t.Errorf("expected ErrInvalidWebhookSignature, got %v", err)
+	} else if got := source.SignatureFailureReason(err); got != source.SignatureFailureReasonPrecheck {
+		t.Errorf("malformed sig reason = %q, want %q", got, source.SignatureFailureReasonPrecheck)
 	}
 
-	// Uppercase hex signature rejected.
+	wrongSecretReq := req.Clone(context.Background())
+	wrongSecretReq.Header.Set("X-Hub-Signature-256", signTestWebhook(body, "wrong-secret"))
+	if _, err := v.Verify(wrongSecretReq, body, secrets); !errors.Is(err, triggithub.ErrInvalidWebhookSignature) {
+		t.Errorf("expected ErrInvalidWebhookSignature for wrong secret, got %v", err)
+	} else if got := source.SignatureFailureReason(err); got != source.SignatureFailureReasonMismatch {
+		t.Errorf("wrong-secret sig reason = %q, want %q", got, source.SignatureFailureReasonMismatch)
+	}
+
+	// Uppercase hex signature rejected as precheck.
 	upperSigReq := req.Clone(context.Background())
 	upperSigReq.Header.Set("X-Hub-Signature-256", "sha256="+strings.ToUpper(strings.TrimPrefix(signTestWebhook(body, secret), "sha256=")))
 	if _, err := v.Verify(upperSigReq, body, secrets); !errors.Is(err, triggithub.ErrInvalidWebhookSignature) {
 		t.Errorf("expected ErrInvalidWebhookSignature for uppercase hex, got %v", err)
+	} else if got := source.SignatureFailureReason(err); got != source.SignatureFailureReasonPrecheck {
+		t.Errorf("uppercase hex sig reason = %q, want %q", got, source.SignatureFailureReasonPrecheck)
 	}
 
 	// Target mismatch rejected.
@@ -199,9 +212,10 @@ type stubAudit struct {
 	receipts       int
 }
 
-func (s *stubAudit) RecordReceipt(_ context.Context, _ source.ReceiptAuditRecord) { s.receipts++ }
-func (s *stubAudit) RecordTargetMismatch(_ context.Context, _ time.Time)          { s.targetMismatch++ }
-func (s *stubAudit) RecordSelfIgnored(_ context.Context)                          {}
+func (s *stubAudit) RecordReceipt(_ context.Context, _ source.ReceiptAuditRecord)    { s.receipts++ }
+func (s *stubAudit) RecordSignatureFailure(_ context.Context, _ time.Time, _ string) {}
+func (s *stubAudit) RecordTargetMismatch(_ context.Context, _ time.Time)             { s.targetMismatch++ }
+func (s *stubAudit) RecordSelfIgnored(_ context.Context)                             {}
 
 type stubMetrics struct{ calls int }
 
