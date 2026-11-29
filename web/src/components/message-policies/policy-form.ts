@@ -77,6 +77,37 @@ interface FailedReasonOverride {
   outcome: MessagePolicyOutcome;
 }
 
+interface PendingSaveConfirm {
+  modeChanged: boolean;
+  enabledChanged: boolean;
+  fromMode: string;
+  toMode: MessagePolicyMode;
+  fromEnabled: boolean;
+  toEnabled: boolean;
+  converting: boolean;
+}
+
+function stringArraysEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined
+): boolean {
+  const aa = a ?? [];
+  const bb = b ?? [];
+  if (aa.length !== bb.length) return false;
+  return aa.every((v, i) => v === bb[i]);
+}
+
+function scopesEqual(a: MessagePolicyScope, b: MessagePolicyScope): boolean {
+  if (!stringArraysEqual(a.surfaces, b.surfaces)) return false;
+  const aAll = Boolean(a.sender?.all_agents || !a.sender?.agent_ids?.length);
+  const bAll = Boolean(b.sender?.all_agents || !b.sender?.agent_ids?.length);
+  if (aAll !== bAll) return false;
+  if (!aAll && !stringArraysEqual(a.sender?.agent_ids, b.sender?.agent_ids)) return false;
+  if (!stringArraysEqual(a.recipient?.kinds, b.recipient?.kinds)) return false;
+  if (!stringArraysEqual(a.recipient?.agent_ids, b.recipient?.agent_ids)) return false;
+  return true;
+}
+
 const CHAIN_ROLE_BADGES: Record<string, StepRoleBadge> = {
   guard: { label: 'GUARD', variant: 'primary' },
   violation: { label: 'VIOLATION', variant: 'danger' },
@@ -107,6 +138,9 @@ const CEL_FIELDS_REFERENCE: ReadonlyArray<{ field: string; desc: string }> = [
 export function buildPolicyPayload(input: {
   isEdit: boolean;
   existingRevision?: number | undefined;
+  existingMode?: string | undefined;
+  existingEnabled?: boolean | undefined;
+  existingScope?: MessagePolicyScope | undefined;
   format: AuthoringFormat;
   name: string;
   description: string;
@@ -142,7 +176,51 @@ export function buildPolicyPayload(input: {
     }
   }
 
-  const base = {
+  const includeMode =
+    !input.isEdit || input.existingMode === undefined || input.mode !== input.existingMode;
+  const includeEnabled =
+    !input.isEdit || input.existingEnabled === undefined || input.enabled !== input.existingEnabled;
+  const includeScope =
+    !input.isEdit || input.existingScope === undefined || !scopesEqual(scope, input.existingScope);
+
+  if (input.isEdit) {
+    const patchBase: PatchMessagePolicyRequest = {
+      name: input.name.trim(),
+      description: input.description.trim(),
+      ...(includeEnabled ? { enabled: input.enabled } : {}),
+      ...(includeMode ? { mode: input.mode } : {}),
+      ...(includeScope ? { scope } : {}),
+      on_failed: input.onFailed,
+      // R2: always send on_failed_reasons on PATCH (even `{}`) so removing all
+      // overrides clears them on the server instead of leaving old overrides intact.
+      on_failed_reasons: reasonMap,
+      reject_reason: input.rejectReason.trim(),
+      reject_remediation: input.rejectRemediation.trim(),
+      ...(input.existingRevision !== undefined
+        ? { expected_revision: input.existingRevision }
+        : {}),
+    };
+    if (input.format === 'chain') {
+      const cleanSteps: MessagePolicyStep[] = input.steps.map((s) => ({
+        id: s.id.trim(),
+        role: s.role,
+        dialect: s.dialect,
+        ...(s.expr !== undefined ? { expr: s.expr } : {}),
+        ...(s.reason?.trim() ? { reason: s.reason.trim() } : {}),
+        ...(s.remediation?.trim() ? { remediation: s.remediation.trim() } : {}),
+      }));
+      return {
+        ...patchBase,
+        steps: cleanSteps,
+      };
+    }
+    return {
+      ...patchBase,
+      violation_rule: input.violationRule,
+    };
+  }
+
+  const createBase: CreateMessagePolicyRequest = {
     name: input.name.trim(),
     description: input.description.trim(),
     enabled: input.enabled,
@@ -163,32 +241,14 @@ export function buildPolicyPayload(input: {
       ...(s.reason?.trim() ? { reason: s.reason.trim() } : {}),
       ...(s.remediation?.trim() ? { remediation: s.remediation.trim() } : {}),
     }));
-    if (input.isEdit) {
-      return {
-        ...base,
-        steps: cleanSteps,
-        ...(input.existingRevision !== undefined
-          ? { expected_revision: input.existingRevision }
-          : {}),
-      };
-    }
     return {
-      ...base,
+      ...createBase,
       steps: cleanSteps,
     };
   }
 
-  if (input.isEdit) {
-    return {
-      ...base,
-      violation_rule: input.violationRule,
-      ...(input.existingRevision !== undefined
-        ? { expected_revision: input.existingRevision }
-        : {}),
-    };
-  }
   return {
-    ...base,
+    ...createBase,
     violation_rule: input.violationRule,
   };
 }
@@ -335,6 +395,7 @@ export class ScionMessagePolicyForm extends LitElement {
     expected?: number | undefined;
     current?: number | undefined;
   } | null = null;
+  @state() private pendingSaveConfirm: PendingSaveConfirm | null = null;
 
   private stepCounter = 1;
   private initializedForId: string | null | undefined = undefined;
@@ -591,6 +652,31 @@ export class ScionMessagePolicyForm extends LitElement {
     return this.format === 'chain' ? this.admittedChainModes : (['shadow', 'enforce'] as const);
   }
 
+  private get defaultChainMode(): MessagePolicyMode {
+    // O1: always prefer shadow when admitted, independent of CAP modes list order.
+    if (this.admittedChainModes.includes('shadow')) {
+      return 'shadow';
+    }
+    return this.admittedChainModes[0] ?? 'enforce';
+  }
+
+  private get storedModeNotAdmitted(): boolean {
+    return Boolean(
+      this.policy &&
+      this.format === 'chain' &&
+      !this.convertingFromLegacy &&
+      !this.admittedChainModes.includes(this.mode)
+    );
+  }
+
+  private get storedSurfacesNotAdmitted(): string[] {
+    if (!this.policy || this.format !== 'chain' || this.convertingFromLegacy) {
+      return [];
+    }
+    const admitted = new Set(this.admittedChainSurfaces);
+    return this.selectedSurfaces.filter((s) => !admitted.has(s));
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
     this.syncFromPolicy();
@@ -603,8 +689,9 @@ export class ScionMessagePolicyForm extends LitElement {
         this.syncFromPolicy();
       }
     }
-    if (changed.has('chainCapabilities') && this.format === 'chain') {
-      this.clampChainFieldsToCapabilities();
+    // Never silently clamp an existing stored policy when capabilities change (R1).
+    if (changed.has('chainCapabilities') && !this.policy && this.format === 'chain') {
+      this.clampNewChainFieldsToCapabilities();
     }
   }
 
@@ -616,6 +703,7 @@ export class ScionMessagePolicyForm extends LitElement {
     this.rowErrors = {};
     this.legacyRuleError = null;
     this.revisionConflict = null;
+    this.pendingSaveConfirm = null;
     this.convertingFromLegacy = false;
     this.showLegacyChainPreview = false;
 
@@ -624,7 +712,7 @@ export class ScionMessagePolicyForm extends LitElement {
       this.name = '';
       this.description = '';
       this.enabled = true;
-      this.mode = this.format === 'chain' ? (this.admittedChainModes[0] ?? 'enforce') : 'shadow';
+      this.mode = this.format === 'chain' ? this.defaultChainMode : 'shadow';
       this.selectedSurfaces = this.offeredSurfaces.length > 0 ? [this.offeredSurfaces[0]] : [];
       this.allSenders = true;
       this.senderAgentIds = [];
@@ -661,16 +749,13 @@ export class ScionMessagePolicyForm extends LitElement {
     }));
     this.rejectReason = p.reject_reason ?? '';
     this.rejectRemediation = p.reject_remediation ?? '';
-
-    if (this.format === 'chain') {
-      this.clampChainFieldsToCapabilities();
-    }
+    // R1: Do NOT silently clamp an existing policy's stored mode or surfaces.
   }
 
-  private clampChainFieldsToCapabilities(): void {
+  private clampNewChainFieldsToCapabilities(): void {
     const admittedModes = this.admittedChainModes;
     if (admittedModes.length > 0 && !admittedModes.includes(this.mode)) {
-      this.mode = admittedModes[0];
+      this.mode = this.defaultChainMode;
     }
     const admittedSurfaces = new Set(this.admittedChainSurfaces);
     const filtered = this.selectedSurfaces.filter((s) => admittedSurfaces.has(s));
@@ -711,7 +796,8 @@ export class ScionMessagePolicyForm extends LitElement {
     this.rowErrors = {};
     this.legacyRuleError = null;
     if (next === 'chain') {
-      this.clampChainFieldsToCapabilities();
+      this.mode = this.defaultChainMode;
+      this.clampNewChainFieldsToCapabilities();
       if (this.steps.length === 0) {
         this.steps = [this.makeDefaultStep('violation', 'violation')];
       }
@@ -931,6 +1017,37 @@ export class ScionMessagePolicyForm extends LitElement {
     e?.preventDefault();
     if (this.saving || !this.projectId) return;
 
+    // O2: Do not allow saving an authored chain when chain authoring is unavailable on this hub.
+    if (this.policy && isAuthoredChainPolicy(this.policy) && !this.canAuthorChain) {
+      return;
+    }
+
+    // R1: Every mode or enable change on an existing policy (including legacy -> chain
+    // conversion that changes mode) requires an explicit confirmation dialog before PATCH.
+    if (this.policy) {
+      const modeChanged = this.mode !== this.policy.mode;
+      const enabledChanged = this.enabled !== this.policy.enabled;
+      if (modeChanged || enabledChanged) {
+        this.pendingSaveConfirm = {
+          modeChanged,
+          enabledChanged,
+          fromMode: this.policy.mode,
+          toMode: this.mode,
+          fromEnabled: this.policy.enabled,
+          toEnabled: this.enabled,
+          converting: this.convertingFromLegacy,
+        };
+        return;
+      }
+    }
+
+    await this.executeSave();
+  }
+
+  private async executeSave(): Promise<void> {
+    if (this.saving || !this.projectId) return;
+
+    this.pendingSaveConfirm = null;
     this.saving = true;
     this.formError = null;
     this.rowErrors = {};
@@ -941,6 +1058,9 @@ export class ScionMessagePolicyForm extends LitElement {
     const payload = buildPolicyPayload({
       isEdit,
       existingRevision: this.policy?.revision,
+      existingMode: this.policy?.mode,
+      existingEnabled: this.policy?.enabled,
+      existingScope: this.policy?.scope,
       format: this.format,
       name: this.name,
       description: this.description,
@@ -1055,17 +1175,158 @@ export class ScionMessagePolicyForm extends LitElement {
     );
   }
 
+  private renderSaveConfirmDialog() {
+    const pending = this.pendingSaveConfirm;
+    const effects: string[] = [];
+    let title = 'Confirm policy change';
+    let confirmVariant: 'primary' | 'warning' | 'danger' = 'warning';
+
+    if (pending) {
+      if (pending.modeChanged) {
+        if (pending.toMode === 'enforce') {
+          title = pending.converting
+            ? `Convert "${this.name}" to ENFORCE chain?`
+            : `Switch "${this.name}" to ENFORCE?`;
+          effects.push(
+            'Matching agent sends will be REJECTED (HTTP 422) before they are stored or delivered. Senders will see the reject reason.'
+          );
+          confirmVariant = 'danger';
+        } else {
+          title = `Switch "${this.name}" to shadow?`;
+          effects.push(
+            'Matching agent sends will be recorded in shadow mode only and will not be rejected.'
+          );
+        }
+      }
+      if (pending.enabledChanged) {
+        if (!pending.modeChanged) {
+          title = pending.toEnabled ? `Enable "${this.name}"?` : `Disable "${this.name}"?`;
+        }
+        effects.push(
+          pending.toEnabled
+            ? 'This policy will resume evaluating matching agent sends.'
+            : 'Disabling stops evaluation for this policy immediately.'
+        );
+      }
+    }
+
+    return html`
+      <sl-dialog
+        label=${title}
+        ?open=${Boolean(pending)}
+        data-form-confirm-dialog
+        @sl-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          if (!this.saving) {
+            this.pendingSaveConfirm = null;
+          }
+        }}
+      >
+        <div style="display: flex; flex-direction: column; gap: 0.5rem;" data-form-confirm-body>
+          ${effects.map((line) => html`<p style="margin: 0;">${line}</p>`)}
+        </div>
+        <div slot="footer" style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+          <sl-button
+            size="small"
+            variant="default"
+            ?disabled=${this.saving}
+            data-form-confirm-cancel
+            @click=${() => {
+              this.pendingSaveConfirm = null;
+            }}
+          >
+            Cancel
+          </sl-button>
+          <sl-button
+            size="small"
+            variant=${confirmVariant}
+            ?loading=${this.saving}
+            data-form-confirm-submit
+            @click=${() => void this.executeSave()}
+          >
+            Confirm &amp; Save
+          </sl-button>
+        </div>
+      </sl-dialog>
+    `;
+  }
+
   override render() {
     const isEdit = Boolean(this.policy);
-    const isLegacyPolicy = Boolean(this.policy && !isAuthoredChainPolicy(this.policy));
+    const isAuthoredChain = Boolean(this.policy && isAuthoredChainPolicy(this.policy));
+    const isLegacyPolicy = Boolean(this.policy && !isAuthoredChain);
+
+    // O2: When CAP is absent or disabled, render a read-only state for authored chains
+    // instead of a broken empty form. Row Disable remains usable in the policy list.
+    if (isAuthoredChain && !this.canAuthorChain) {
+      return html`
+        <div class="form-root" data-chain-authoring-unavailable>
+          <sl-alert variant="warning" open>
+            <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+            <div>
+              <strong>Chain authoring isn't available on this hub.</strong>
+              <div>
+                Ordered chain editing is disabled or not advertised by this hub. Existing chains
+                cannot be edited here, though you can still disable or delete this policy from the
+                policy list.
+              </div>
+            </div>
+          </sl-alert>
+          <div class="section">
+            <h3 class="section-title">Stored chain steps (read-only)</h3>
+            <scion-step-list-editor
+              heading="Chain steps"
+              .steps=${getPolicyStepsView(this.policy!)}
+              .admittedDialects=${[{ dialect: 'cel', admitted: true, label: 'CEL' }]}
+              .readonly=${true}
+              .roles=${CHAIN_ROLE_BADGES}
+              .renderers=${this.stepRenderers}
+            ></scion-step-list-editor>
+          </div>
+          <div class="form-footer">
+            <div class="footer-actions">
+              <sl-button
+                size="small"
+                variant="default"
+                data-form-cancel
+                @click=${() => this.handleCancel()}
+              >
+                Close
+              </sl-button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     const canConvert =
       isLegacyPolicy &&
       !this.convertingFromLegacy &&
       this.canAuthorChain &&
       !hasSystemOneRule(this.policy!);
+    const unsupportedSurfaces = this.storedSurfacesNotAdmitted;
 
     return html`
       <form class="form-root" @submit=${(e: Event) => void this.handleSave(e)} data-policy-form>
+        ${this.storedModeNotAdmitted || unsupportedSurfaces.length > 0
+          ? html`
+              <sl-alert variant="warning" open data-chain-scope-not-admitted-banner>
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                <div>
+                  <strong>Stored chain scope is not admitted on this hub.</strong>
+                  <div>
+                    ${this.storedModeNotAdmitted
+                      ? `Stored mode "${this.mode}" is not currently admitted for chain authoring. `
+                      : ''}
+                    ${unsupportedSurfaces.length > 0
+                      ? `Stored surfaces (${unsupportedSurfaces.join(', ')}) are not currently admitted for chain authoring. `
+                      : ''}
+                    Stored values are preserved unchanged unless you explicitly modify them.
+                  </div>
+                </div>
+              </sl-alert>
+            `
+          : nothing}
         ${this.revisionConflict
           ? html`
               <sl-alert variant="warning" open data-revision-conflict-banner>
@@ -1555,6 +1816,7 @@ export class ScionMessagePolicyForm extends LitElement {
           </div>
         </div>
       </form>
+      ${this.renderSaveConfirmDialog()}
     `;
   }
 }

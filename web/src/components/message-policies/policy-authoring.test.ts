@@ -297,7 +297,7 @@ describe('U2 admission capabilities seam (CAP contract: absent, off, Pre-W, Post
     expect(sanitized.max_steps).toBe(8);
   });
 
-  it('returns disabled capabilities when chain_authoring is absent (older hub) or enabled=false', () => {
+  it('returns disabled capabilities when chain_authoring is absent (older hub) or enabled=false (even with non-empty arrays and max_steps=8, O3)', () => {
     expect(extractChainAuthoringCapabilities(undefined)).toEqual(DISABLED_CHAIN_CAPABILITIES);
     expect(extractChainAuthoringCapabilities({})).toEqual(DISABLED_CHAIN_CAPABILITIES);
     expect(
@@ -310,6 +310,20 @@ describe('U2 admission capabilities seam (CAP contract: absent, off, Pre-W, Post
           step_kinds: [],
           max_steps: 0,
         },
+      })
+    ).toEqual(DISABLED_CHAIN_CAPABILITIES);
+    // O3: enabled:false must disable even when arrays are non-empty and max_steps > 0
+    expect(
+      sanitizeChainAuthoringCapabilities({
+        enabled: false,
+        chain_version: 1,
+        surfaces: ['agent_to_user', 'agent_to_conversation'],
+        modes: ['enforce', 'shadow'],
+        step_kinds: [
+          { role: 'guard', dialect: 'cel' },
+          { role: 'violation', dialect: 'cel' },
+        ],
+        max_steps: 8,
       })
     ).toEqual(DISABLED_CHAIN_CAPABILITIES);
   });
@@ -413,6 +427,11 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
 
     expect(form.shadowRoot!.querySelector('[data-mode-option="enforce"]')).not.toBeNull();
     expect(form.shadowRoot!.querySelector('[data-mode-option="shadow"]')).not.toBeNull();
+    // O1: new chain defaults to shadow whenever shadow is admitted, even though enforce is listed first
+    const initialModeGroup = form.shadowRoot!.querySelector(
+      '[data-input-mode]'
+    ) as HTMLInputElement;
+    expect(initialModeGroup.value).toBe('shadow');
     for (const s of ['agent_to_user', 'agent_to_conversation', 'agent_dm', 'mention_delivery']) {
       expect(form.shadowRoot!.querySelector(`[data-surface-checkbox="${s}"]`)).not.toBeNull();
     }
@@ -488,13 +507,23 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
     const warn = form.shadowRoot!.querySelector('[data-conversion-warning]');
     expect(warn?.textContent).toContain('One-way conversion');
 
+    // R1(c): converting a shadow legacy policy to enforce requires confirmation before PATCH
     await form.handleSave();
     await form.updateComplete;
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const confirmDialog = form.shadowRoot!.querySelector('[data-form-confirm-dialog]')!;
+    expect(confirmDialog.hasAttribute('open')).toBe(true);
+    expect(confirmDialog.textContent).toContain('REJECTED (HTTP 422)');
+
+    (form.shadowRoot!.querySelector('[data-form-confirm-submit]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(patchBody).not.toBeNull();
+    });
 
     expect(patchBody).toMatchObject({
       expected_revision: 4,
-      mode: 'enforce', // adjusted to P3-before-W admitted mode
-      scope: { surfaces: ['agent_to_user'] }, // agent_dm dropped for P3-before-W
+      mode: 'enforce',
+      scope: { surfaces: ['agent_to_user'] },
       steps: [
         {
           id: 'violation',
@@ -505,6 +534,157 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
       ],
     });
     expect('violation_rule' in (patchBody ?? {})).toBe(false);
+  });
+
+  it('R1(a)/(b): edit-form Mode and Enabled changes require confirmation dialog before PATCH', async () => {
+    const patchBodies: Array<Record<string, unknown>> = [];
+    fetchSpy.mockImplementation((_url, init) => {
+      patchBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return Promise.resolve(jsonResponse({ ...LEGACY_POLICY, revision: 5 }, 200));
+    });
+
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.policy = LEGACY_POLICY; // mode: 'shadow', enabled: true
+    form.coverage = COVERAGE;
+    form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    // (a) Flip Mode shadow -> enforce
+    const modeGroup = form.shadowRoot!.querySelector('[data-input-mode]') as HTMLInputElement;
+    modeGroup.value = 'enforce';
+    modeGroup.dispatchEvent(new Event('sl-change'));
+    await form.handleSave();
+    await form.updateComplete;
+
+    expect(patchBodies).toHaveLength(0);
+    const dialog = form.shadowRoot!.querySelector('[data-form-confirm-dialog]')!;
+    expect(dialog.hasAttribute('open')).toBe(true);
+    expect(dialog.textContent).toContain('REJECTED (HTTP 422)');
+
+    const saveBtn = form.shadowRoot!.querySelector('[data-form-save]') as HTMLElement;
+    (form.shadowRoot!.querySelector('[data-form-confirm-submit]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(patchBodies).toHaveLength(1);
+      expect(saveBtn.hasAttribute('loading')).toBe(false);
+    });
+    expect(patchBodies[0]).toMatchObject({ mode: 'enforce', expected_revision: 4 });
+    expect('enabled' in patchBodies[0]).toBe(false);
+
+    // (b) Reset mode to shadow, toggle Enabled -> off
+    modeGroup.value = 'shadow';
+    modeGroup.dispatchEvent(new Event('sl-change'));
+    const enabledCheck = form.shadowRoot!.querySelector('[data-input-enabled]') as HTMLInputElement;
+    enabledCheck.checked = false;
+    enabledCheck.dispatchEvent(new Event('sl-change'));
+    await form.handleSave();
+    await form.updateComplete;
+
+    expect(patchBodies).toHaveLength(1); // no second PATCH before confirm
+    expect(dialog.hasAttribute('open')).toBe(true);
+    expect(dialog.textContent).toContain('Disabling stops evaluation');
+
+    (form.shadowRoot!.querySelector('[data-form-confirm-submit]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(patchBodies).toHaveLength(2);
+    });
+    expect(patchBodies[1]).toMatchObject({ enabled: false, expected_revision: 4 });
+    expect('mode' in patchBodies[1]).toBe(false);
+  });
+
+  it('R1(d): opening an authored shadow/agent_dm chain under enforce-only caps does not silently clamp mode/scope on unrelated edit', async () => {
+    let patchBody: Record<string, unknown> | null = null;
+    fetchSpy.mockImplementationOnce((_url, init) => {
+      patchBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return Promise.resolve(jsonResponse({ ...CHAIN_POLICY, revision: 3 }, 200));
+    });
+
+    const wEraShadowChain: MessagePolicy = {
+      ...CHAIN_POLICY,
+      mode: 'shadow',
+      scope: {
+        surfaces: ['agent_to_user', 'agent_dm'],
+        sender: { all_agents: true },
+      },
+    };
+
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.policy = wEraShadowChain;
+    form.coverage = COVERAGE;
+    form.chainCapabilities = P3_BEFORE_W_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    const banner = form.shadowRoot!.querySelector('[data-chain-scope-not-admitted-banner]');
+    expect(banner).not.toBeNull();
+    expect(banner!.textContent).toContain('shadow');
+    expect(banner!.textContent).toContain('agent_dm');
+
+    // Make an unrelated description edit and save
+    const descInput = form.shadowRoot!.querySelector(
+      '[data-input-description]'
+    ) as HTMLInputElement;
+    descInput.value = 'Updated description only';
+    descInput.dispatchEvent(new Event('sl-input'));
+
+    await form.handleSave();
+    await form.updateComplete;
+
+    expect(patchBody).not.toBeNull();
+    expect(patchBody!.description).toBe('Updated description only');
+    expect('mode' in patchBody!).toBe(false);
+    expect('scope' in patchBody!).toBe(false);
+  });
+
+  it('R2: removing all on_failed_reasons overrides on edit sends explicit empty map on_failed_reasons: {}', async () => {
+    let patchBody: Record<string, unknown> | null = null;
+    fetchSpy.mockImplementationOnce((_url, init) => {
+      patchBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return Promise.resolve(jsonResponse({ ...LEGACY_POLICY, revision: 5 }, 200));
+    });
+
+    const policyWithOverrides: MessagePolicy = {
+      ...LEGACY_POLICY,
+      on_failed_reasons: { timeout: 'admit' },
+    };
+
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.policy = policyWithOverrides;
+    form.coverage = COVERAGE;
+    form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    const overrideRow = form.shadowRoot!.querySelector('[data-failed-reason-row="0"]')!;
+    expect(overrideRow).not.toBeNull();
+    (overrideRow.querySelector('sl-icon-button') as HTMLElement).click();
+    await form.updateComplete;
+
+    await form.handleSave();
+    await form.updateComplete;
+
+    expect(patchBody).not.toBeNull();
+    expect('on_failed_reasons' in patchBody!).toBe(true);
+    expect(patchBody!.on_failed_reasons).toEqual({});
+  });
+
+  it('O2: editing an authored chain when CAP is absent/disabled renders read-only unavailable state instead of a broken form', async () => {
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.policy = CHAIN_POLICY;
+    form.coverage = COVERAGE;
+    form.chainCapabilities = DISABLED_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    const unavailable = form.shadowRoot!.querySelector('[data-chain-authoring-unavailable]');
+    expect(unavailable).not.toBeNull();
+    expect(unavailable!.textContent).toContain("Chain authoring isn't available on this hub");
+    expect(form.shadowRoot!.querySelector('[data-form-save]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-policy-form]')).toBeNull();
   });
 
   it('targets row error on 400 invalid_rule and P3 422 details.step/role, and handles 409 conflict + reload', async () => {
@@ -777,6 +957,7 @@ describe('scion-message-policy-list confirmation dialogs (mode, enable/disable, 
           jsonResponse({
             policies: [LEGACY_POLICY, CHAIN_POLICY],
             coverage: COVERAGE,
+            chain_authoring: P3_BEFORE_W_CHAIN_CAPABILITIES,
             total_count: 2,
           })
         );
@@ -787,8 +968,6 @@ describe('scion-message-policy-list confirmation dialogs (mode, enable/disable, 
     const list = document.createElement('scion-message-policy-list') as ScionMessagePolicyList;
     list.projectId = 'proj-1';
     list.canManage = true;
-    list.chainCapabilities = P3_BEFORE_W_CHAIN_CAPABILITIES;
-    list.chainCapabilitiesLocked = true;
     document.body.appendChild(list);
 
     await vi.waitFor(() => {
@@ -868,5 +1047,43 @@ describe('scion-message-policy-list confirmation dialogs (mode, enable/disable, 
     expect(
       list.shadowRoot!.querySelector('[data-policy-mode-toggle="pol-chain-1"]')
     ).not.toBeNull();
+  });
+
+  it('O2: row Disable still works on an authored chain when CAP is absent (older hub)', async () => {
+    let patchBody: Record<string, unknown> | null = null;
+    fetchSpy.mockImplementation((_url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET') {
+        return Promise.resolve(
+          jsonResponse({
+            policies: [CHAIN_POLICY],
+            coverage: COVERAGE,
+            // chain_authoring intentionally absent (older hub)
+            total_count: 1,
+          })
+        );
+      }
+      patchBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return Promise.resolve(jsonResponse({ ...CHAIN_POLICY, enabled: false, revision: 3 }, 200));
+    });
+
+    const list = document.createElement('scion-message-policy-list') as ScionMessagePolicyList;
+    list.projectId = 'proj-1';
+    list.canManage = true;
+    document.body.appendChild(list);
+
+    await vi.waitFor(() => {
+      expect(list.shadowRoot!.querySelector('[data-policy-row="pol-chain-1"]')).not.toBeNull();
+    });
+    expect(list.shadowRoot!.querySelector('[data-policy-mode-toggle="pol-chain-1"]')).toBeNull();
+    (
+      list.shadowRoot!.querySelector('[data-policy-enable-toggle="pol-chain-1"]') as HTMLElement
+    ).click();
+    await list.updateComplete;
+    (list.shadowRoot!.querySelector('[data-confirm-submit]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(patchBody).not.toBeNull();
+    });
+    expect(patchBody).toEqual({ enabled: false, expected_revision: 2 });
   });
 });

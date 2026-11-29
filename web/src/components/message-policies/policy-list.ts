@@ -106,15 +106,7 @@ export class ScionMessagePolicyList extends LitElement {
   @property({ type: Array })
   agents: ProjectAgentSummary[] = [];
 
-  @property({ type: Object })
-  chainCapabilities: ChainAuthoringCapabilities = DISABLED_CHAIN_CAPABILITIES;
-
-  /**
-   * When true, `chainCapabilities` was explicitly supplied (e.g. test fixture)
-   * and is not overwritten by absent `chain_authoring` on GET responses.
-   */
-  @property({ type: Boolean })
-  chainCapabilitiesLocked = false;
+  @state() private chainCapabilities: ChainAuthoringCapabilities = DISABLED_CHAIN_CAPABILITIES;
 
   @state() private policies: MessagePolicy[] = [];
   @state() private coverage: CoverageInfo | null = null;
@@ -526,10 +518,8 @@ export class ScionMessagePolicyList extends LitElement {
 
       this.policies = Array.isArray(data.policies) ? data.policies : [];
       this.coverage = data.coverage ?? null;
-      if (!this.chainCapabilitiesLocked) {
-        // Read CAP `chain_authoring` from GET list response; absent -> disabled (older hub).
-        this.chainCapabilities = extractChainAuthoringCapabilities(data);
-      }
+      // Read CAP `chain_authoring` from GET list response; absent -> disabled (older hub).
+      this.chainCapabilities = extractChainAuthoringCapabilities(data);
       this.totalCount =
         typeof data.total_count === 'number' ? data.total_count : this.policies.length;
       this.nextCursor = data.next_cursor ?? '';

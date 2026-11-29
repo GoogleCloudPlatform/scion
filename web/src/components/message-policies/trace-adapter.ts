@@ -174,9 +174,7 @@ export function adaptTestResponseToStepTrace(
     if (!Number.isInteger(item.index) || item.index < 0) continue;
 
     if (!item.executed) {
-      if (unexecuted.length < MAX_TRACE_STEPS) {
-        unexecuted.push(item.index);
-      }
+      unexecuted.push(item.index);
       steps.push({
         index: item.index,
         id: item.id,

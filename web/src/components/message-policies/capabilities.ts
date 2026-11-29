@@ -179,14 +179,13 @@ export function sanitizeChainAuthoringCapabilities(
 }
 
 /**
- * Extracts and sanitizes `chain_authoring` from a GET list or GET single
- * message-policy response. When the field is absent (older hub) or
+ * Extracts and sanitizes `chain_authoring` from a GET list message-policy
+ * response (`policy-list.ts`). When the field is absent (older hub) or
  * `enabled: false`, returns `DISABLED_CHAIN_CAPABILITIES` so no chain-authoring
  * choices are offered while legacy authoring stays available.
  *
- * TODO(cap-signal): Once CAP lands on main, verify GET list and GET single
- * responses always hydrate this via `extractChainAuthoringCapabilities(resp.chain_authoring)`
- * against the live hub (no new endpoint needed).
+ * TODO(cap-signal): Once CAP lands on main, verify live GET list responses
+ * hydrate `chain_authoring` end-to-end against the real Hub (no new endpoint).
  */
 export function extractChainAuthoringCapabilities(
   response: { chain_authoring?: Partial<ChainAuthoringCapabilities> | null } | null | undefined

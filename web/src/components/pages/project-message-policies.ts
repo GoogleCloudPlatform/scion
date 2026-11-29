@@ -41,11 +41,6 @@ import './not-found.js';
 import '../message-policies/policy-list.js';
 import '../message-policies/policy-outcomes.js';
 import type { ScionMessagePolicyOutcomes } from '../message-policies/policy-outcomes.js';
-import {
-  DISABLED_CHAIN_CAPABILITIES,
-  sanitizeChainAuthoringCapabilities,
-  type ChainAuthoringCapabilities,
-} from '../message-policies/capabilities.js';
 import type { MessagePolicy, ProjectAgentSummary } from '../message-policies/types.js';
 
 interface ProjectSummary {
@@ -67,10 +62,6 @@ export class ScionPageProjectMessagePolicies extends LitElement {
   @property({ type: String })
   projectId = '';
 
-  /** Optional capability override for testing admission fixtures without mocking module internals. */
-  @property({ attribute: false })
-  chainCapabilitiesOverride?: ChainAuthoringCapabilities;
-
   @state() private enabled = false;
   @state() private systemOneOn = false;
   @state() private project: ProjectSummary | null = null;
@@ -84,7 +75,6 @@ export class ScionPageProjectMessagePolicies extends LitElement {
   @state() private policies: MessagePolicy[] = [];
   @state() private allPolicies: MessagePolicy[] = [];
   @state() private agents: ProjectAgentSummary[] = [];
-  @state() private chainCapabilities: ChainAuthoringCapabilities = DISABLED_CHAIN_CAPABILITIES;
 
   private boundOnFeatureFlagsChanged = (): void => {
     const nextEnabled = messagePoliciesEnabled();
@@ -333,12 +323,6 @@ export class ScionPageProjectMessagePolicies extends LitElement {
     }
   }
 
-  private get effectiveChainCapabilities(): ChainAuthoringCapabilities {
-    return this.chainCapabilitiesOverride
-      ? sanitizeChainAuthoringCapabilities(this.chainCapabilitiesOverride)
-      : this.chainCapabilities;
-  }
-
   private get canManagePolicies(): boolean {
     return can(this.project?._capabilities, 'manage_message_policies');
   }
@@ -479,8 +463,6 @@ export class ScionPageProjectMessagePolicies extends LitElement {
               .systemOneEnabled=${this.systemOneOn}
               .canManage=${this.canManagePolicies}
               .agents=${this.agents}
-              .chainCapabilities=${this.effectiveChainCapabilities}
-              .chainCapabilitiesLocked=${Boolean(this.chainCapabilitiesOverride)}
               @policies-loaded=${(
                 e: CustomEvent<{ policies: MessagePolicy[]; filtered?: boolean }>
               ) => {
