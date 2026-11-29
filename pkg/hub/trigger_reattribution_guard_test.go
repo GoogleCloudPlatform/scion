@@ -270,6 +270,8 @@ func TestTriggerReattribution_OnlyViaGuardedHelper(t *testing.T) {
 	fset := token.NewFileSet()
 	files := make(map[string]*ast.File)
 
+	// pkgmove:scan-covers pkg/hub/...
+	// Recursively walks all of pkg/hub and every subpackage (skipping only testdata and hidden dot-directories).
 	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
