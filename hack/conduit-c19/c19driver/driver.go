@@ -748,7 +748,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				mu.Unlock()
 			},
 		}
-		if i < 2 && cfg.EnableBulkTunnelOnAgent0 {
+		if i < 6 && cfg.EnableBulkTunnelOnAgent0 {
 			opt.DialLocal = func(_ context.Context, _, _ string) (net.Conn, error) {
 				serverConn, clientConn := net.Pipe()
 				go func() {
@@ -798,16 +798,19 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	res.AgentCount = len(agents)
 
 	// Pick the agent for the stalled bulk tunnel and agent-session control probe:
-	// default agent 0, preferring agent 1 when agent 0 landed on DrainedRelayInstanceID
-	// (falls back to agent 0 if agent 1 does not expose the tunnel port).
+	// default agent 0, preferring the first agent in [0..min(6,N)) whose session
+	// is not on DrainedRelayInstanceID (falls back to agent 0 if tunnel open fails).
 	probeAgentIdx := 0
 	if cfg.DrainedRelayInstanceID != "" && len(cfg.Agents) > 1 {
+		limit := min(6, len(cfg.Agents))
 		mu.Lock()
-		r0, r1 := agentRelayIDs[0], agentRelayIDs[1]
-		mu.Unlock()
-		if r0 == cfg.DrainedRelayInstanceID && r1 != "" && r1 != cfg.DrainedRelayInstanceID {
-			probeAgentIdx = 1
+		for cand := 0; cand < limit; cand++ {
+			if r := agentRelayIDs[cand]; r != "" && r != cfg.DrainedRelayInstanceID {
+				probeAgentIdx = cand
+				break
+			}
 		}
+		mu.Unlock()
 	}
 
 	// Baseline control-plane latency phase (before stalled tunnel and load).
@@ -1450,9 +1453,34 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	// 5. Interactive PTY echo/keepalive workers (ModePhase2 or drain observer).
+	//    When DrainedRelayInstanceID is set, select half the PTY workers from
+	//    agents owned by the drained relay so 4503 relay_restart is observed
+	//    deterministically behind a round-robin LB.
 	if cfg.PTYWorker != nil && cfg.PTYCount > 0 {
-		for i := 0; i < cfg.PTYCount; i++ {
-			agentIdx := i % len(cfg.Agents)
+		ptyAgentIndices := make([]int, 0, cfg.PTYCount)
+		if cfg.DrainedRelayInstanceID != "" {
+			var drainedIdxs, otherIdxs []int
+			mu.Lock()
+			for idx, rid := range agentRelayIDs {
+				if rid == cfg.DrainedRelayInstanceID {
+					drainedIdxs = append(drainedIdxs, idx)
+				} else {
+					otherIdxs = append(otherIdxs, idx)
+				}
+			}
+			mu.Unlock()
+			wantDrained := max(1, cfg.PTYCount/2)
+			for i := 0; i < wantDrained && i < len(drainedIdxs); i++ {
+				ptyAgentIndices = append(ptyAgentIndices, drainedIdxs[i])
+			}
+			for i := 0; len(ptyAgentIndices) < cfg.PTYCount && i < len(otherIdxs); i++ {
+				ptyAgentIndices = append(ptyAgentIndices, otherIdxs[i])
+			}
+		}
+		for i := len(ptyAgentIndices); i < cfg.PTYCount; i++ {
+			ptyAgentIndices = append(ptyAgentIndices, i%len(cfg.Agents))
+		}
+		for _, agentIdx := range ptyAgentIndices {
 			target := cfg.Agents[agentIdx]
 			wg.Add(1)
 			go func(idx int, agentID string) {

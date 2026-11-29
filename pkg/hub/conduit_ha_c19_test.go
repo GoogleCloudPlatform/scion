@@ -590,7 +590,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			runID := uuid.NewString()
 			_, err := denv.HubA.Store.SetAgentRunID(ctx, ag.ID, runID, nil)
 			require.NoError(t, err)
-			if i < 2 {
+			if i < 4 {
 				require.NoError(t, denv.HubA.Store.UpdateAgentExposedPorts(ctx, ag.ID, []store.ExposedPort{
 					{Port: 8080, Host: "127.0.0.1", Mode: "rw"},
 				}))

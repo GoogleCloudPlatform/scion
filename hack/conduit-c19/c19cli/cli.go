@@ -683,7 +683,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	}
 	if cfg.Mode == c19driver.ModePhase2 || cfg.ExpectDrain {
 		ptyCount := cfg.PTYCount
-		if cfg.ExpectDrain && ptyCount < 4 {
+		if cfg.ExpectDrain && ptyCount < 8 {
 			// Ensure multiple PTY workers span both hubs behind a round-robin LB
 			// so the drained hub always has long-lived PTY streams to close with 4503.
 			ptyCount = min(8, len(targets))
@@ -844,13 +844,14 @@ func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher,
 			}
 			msgIDs = append(msgIDs, id)
 		}
-		if len(chunks) > 1 {
-			flusher.EndGroup(agentID)
-		}
-		pmu.Unlock()
 		if postErr != nil {
+			if len(chunks) > 1 {
+				flusher.EndGroup(agentID)
+			}
+			pmu.Unlock()
 			return postStatus, "", postErr
 		}
+		pmu.Unlock()
 		return flusher.WaitForMessages(ctx, msgIDs)
 	}
 }

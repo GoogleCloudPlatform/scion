@@ -196,9 +196,24 @@ func (f *c19BrokerFlusher) BeginGroup(agentID string, expectedCount int, maxWait
 	}
 	q := f.queueFor(agentID)
 	q.mu.Lock()
+	// Flush any prior periodic messages already buffered for this agent so they
+	// do not mix into the 33-row large-body group and trigger an early flush or
+	// overflow MaxDeliverText (R2/R3).
+	var prior []queuedMsg
+	if len(q.pending) > 0 {
+		if q.timer != nil {
+			q.timer.Stop()
+			q.timer = nil
+		}
+		prior = q.pending
+		q.pending = nil
+	}
 	q.groupExpected = expectedCount
 	q.groupMaxWait = maxWait
 	q.mu.Unlock()
+	if len(prior) > 0 {
+		f.spawnFlush(agentID, q, prior)
+	}
 }
 
 // EndGroup clears an active large-body group expectation for agentID (e.g. if
