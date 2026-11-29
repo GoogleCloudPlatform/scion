@@ -64,6 +64,11 @@ type e2eEnv struct {
 
 func setupE2E(t *testing.T, enableExperiment bool) *e2eEnv {
 	t.Helper()
+	return setupE2EForHarness(t, enableExperiment, "claude")
+}
+
+func setupE2EForHarness(t *testing.T, enableExperiment bool, harness string) *e2eEnv {
+	t.Helper()
 	ctx := context.Background()
 
 	entClient := enttest.NewClient(t)
@@ -115,8 +120,8 @@ func setupE2E(t *testing.T, enableExperiment bool) *e2eEnv {
 		OwnerID:   hub.DevUserID,
 		CreatedBy: hub.DevUserID,
 		AppliedConfig: &store.AgentAppliedConfig{
-			Harness:       "claude",
-			HarnessConfig: "claude-default",
+			Harness:       harness,
+			HarnessConfig: harness + "-default",
 		},
 		Template: "developer",
 	}
@@ -128,8 +133,8 @@ func setupE2E(t *testing.T, enableExperiment bool) *e2eEnv {
 		ProjectID:     proj.ID,
 		AgentID:       agent.ID,
 		AgentSlug:     agent.Slug,
-		Harness:       "claude",
-		HarnessConfig: "claude-default",
+		Harness:       harness,
+		HarnessConfig: harness + "-default",
 		Template:      "developer",
 	})
 	require.NoError(t, err)

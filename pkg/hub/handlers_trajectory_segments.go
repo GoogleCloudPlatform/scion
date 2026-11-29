@@ -413,6 +413,11 @@ func (s *Server) handleAgentTrajectorySegmentsPrepare(w http.ResponseWriter, r *
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	if err := validateTrajectoryPrepareHarness(req.Harness, attr); err != nil {
+		writeError(w, http.StatusBadRequest, telemetrycontract.TrajectoryErrInvalidSegment,
+			err.Error(), map[string]any{"reason": "harness_mismatch"})
+		return
+	}
 
 	stor := s.GetStorage()
 	if stor == nil {
@@ -623,6 +628,22 @@ func (s *Server) handleAgentTrajectorySegmentsPrepare(w http.ResponseWriter, r *
 		ObjectPath: seg.ObjectPath,
 		Upload:     uploadInst,
 	})
+}
+
+// validateTrajectoryPrepareHarness binds req.Harness to the run's recorded
+// harness on run_attribution.harness. If the run's harness is known (non-empty)
+// and differs from reqHarness, prepare rejects the request with 400
+// invalid_segment (reason: harness_mismatch). When run_attribution.harness is
+// empty/unknown, existing behaviour is preserved.
+func validateTrajectoryPrepareHarness(reqHarness string, attr *store.RunAttribution) error {
+	if attr == nil {
+		return nil
+	}
+	recorded := strings.TrimSpace(attr.Harness)
+	if recorded == "" || recorded == reqHarness {
+		return nil
+	}
+	return fmt.Errorf("harness_mismatch: request harness %q does not match run attribution harness %q", reqHarness, recorded)
 }
 
 func validateTrajectoryPrepareRequest(req *telemetrycontract.TrajectorySegmentPrepareRequest) error {

@@ -94,6 +94,17 @@ func TestMain(m *testing.M) {
 			}
 			os.Exit(1)
 		}
+		if strings.HasSuffix(src, "-setsid-stderr.db") {
+			gc := exec.Command("/bin/sleep", "20")
+			gc.Stderr = os.Stderr
+			gc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if serr := gc.Start(); serr != nil {
+				_, _ = fmt.Fprintln(os.Stderr, serr)
+				os.Exit(1)
+			}
+			_ = os.WriteFile(dst+".pid", []byte(strconv.Itoa(gc.Process.Pid)), 0o600)
+			os.Exit(0)
+		}
 		if err := shipper.VacuumSQLiteSnapshotInCurrentProcess(context.Background(), src, dst); err != nil {
 			hitFsize := false
 			if sigCh != nil {
@@ -460,6 +471,28 @@ func TestNewSnapshotProducerAndExportRunner_RootCredentialDrop(t *testing.T) {
 	t.Cleanup(func() { vacuumTimeout = origTimeout })
 	err = prod(context.Background(), filepath.Join(home, "conv-sleep.db"), filepath.Join(shipper.TmpDir(home), "step-timeout-out.db"))
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	vacuumTimeout = origTimeout
+
+	// 8. L1 regression: a vacuum child that leaves behind a setsid grandchild
+	//    holding fd 2 (stderr) open must not hang root's Wait past WaitDelay.
+	origWaitDelay := vacuumWaitDelay
+	vacuumWaitDelay = 500 * time.Millisecond
+	t.Cleanup(func() { vacuumWaitDelay = origWaitDelay })
+	setsidDst := filepath.Join(shipper.TmpDir(home), "setsid-out.db")
+	t.Cleanup(func() {
+		if raw, rerr := os.ReadFile(setsidDst + ".pid"); rerr == nil {
+			if p, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && p > 0 {
+				_ = syscall.Kill(p, syscall.SIGKILL)
+			}
+		}
+		_ = os.Remove(setsidDst + ".pid")
+	})
+	setsidCtx, setsidCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer setsidCancel()
+	start := time.Now()
+	_ = prod(setsidCtx, filepath.Join(home, "conv-setsid-stderr.db"), setsidDst)
+	elapsed := time.Since(start)
+	assert.Less(t, elapsed, 3*time.Second, "vacuum producer must not block past WaitDelay on setsid grandchild holding fd 2 (took %s)", elapsed)
 }
 
 // TestRealSciontoolBinary_InternalSubcommands_RootCredentialDrop pins Pass 5 O4:
@@ -579,7 +612,7 @@ func TestRealSciontoolBinary_InternalSubcommands_RootCredentialDrop(t *testing.T
 }
 
 func TestCappedBuffer_BoundsMemory(t *testing.T) {
-	cb := &cappedBuffer{limit: maxChildStderrBytes}
+	cb := &childStderrBuffer{limit: maxChildStderrBytes}
 	chunk := bytes.Repeat([]byte("X"), 64*1024)
 	for i := 0; i < 32; i++ { // 2 MiB total
 		n, err := cb.Write(chunk)

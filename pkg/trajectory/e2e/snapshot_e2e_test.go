@@ -40,7 +40,7 @@ import (
 )
 
 func TestVerticalSlice_SnapshotShipReassembleAndDedupe(t *testing.T) {
-	env := setupE2E(t, true)
+	env := setupE2EForHarness(t, true, "antigravity")
 	ctx := context.Background()
 
 	rel := ".gemini/antigravity-cli/conversations/conv-e2e.db"

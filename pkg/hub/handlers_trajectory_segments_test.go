@@ -64,6 +64,11 @@ func enableTrajectoryCaptureExperiment(t *testing.T, srv *Server) {
 
 func setupTrajectorySegmentFixture(t *testing.T) (*Server, store.Store, *storage.LocalStorage, *store.Project, *store.Agent, string) {
 	t.Helper()
+	return setupTrajectorySegmentFixtureForHarness(t, "claude")
+}
+
+func setupTrajectorySegmentFixtureForHarness(t *testing.T, harness string) (*Server, store.Store, *storage.LocalStorage, *store.Project, *store.Agent, string) {
+	t.Helper()
 	srv, s := testServer(t)
 	enableTrajectoryCaptureExperiment(t, srv)
 
@@ -83,6 +88,10 @@ func setupTrajectorySegmentFixture(t *testing.T) (*Server, store.Store, *storage
 	}
 	require.NoError(t, s.CreateProject(ctx, proj))
 
+	harnessCfg := ""
+	if harness != "" {
+		harnessCfg = harness + "-default"
+	}
 	runID := "run-" + api.NewUUID()
 	agent := &store.Agent{
 		ID:        api.NewUUID(),
@@ -93,8 +102,8 @@ func setupTrajectorySegmentFixture(t *testing.T) (*Server, store.Store, *storage
 		OwnerID:   DevUserID,
 		CreatedBy: DevUserID,
 		AppliedConfig: &store.AgentAppliedConfig{
-			Harness:       "claude",
-			HarnessConfig: "claude-default",
+			Harness:       harness,
+			HarnessConfig: harnessCfg,
 		},
 		Template: "developer",
 	}
@@ -106,8 +115,8 @@ func setupTrajectorySegmentFixture(t *testing.T) (*Server, store.Store, *storage
 		ProjectID:     proj.ID,
 		AgentID:       agent.ID,
 		AgentSlug:     agent.Slug,
-		Harness:       "claude",
-		HarnessConfig: "claude-default",
+		Harness:       harness,
+		HarnessConfig: harnessCfg,
 		Template:      "developer",
 	})
 	require.NoError(t, err)
@@ -1600,7 +1609,7 @@ func TestTrajectorySegments_GCSConditionalCommitSucceedsFirstAttempt(t *testing.
 }
 
 func TestTrajectorySegments_SnapshotAndExportValidation(t *testing.T) {
-	srv, _, loc, _, agent, tok := setupTrajectorySegmentFixture(t)
+	srv, _, loc, _, agent, tok := setupTrajectorySegmentFixtureForHarness(t, "antigravity")
 	ctx := context.Background()
 
 	raw := []byte("SQLite format 3\x00snapshot-payload-bytes")
@@ -1671,11 +1680,12 @@ func TestTrajectorySegments_SnapshotAndExportValidation(t *testing.T) {
 		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, brainReq)
 	require.Equal(t, http.StatusOK, brainRec.Code, brainRec.Body.String())
 
+	ocSrv, _, _, _, ocAgent, ocTok := setupTrajectorySegmentFixtureForHarness(t, "opencode")
 	ocReq := validSnap
 	ocReq.Harness = "opencode"
 	ocReq.NativeRelativePath = ".local/share/opencode/opencode.db"
-	ocRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
-		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, ocReq)
+	ocRec := doTrajectoryAgentJSON(t, ocSrv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(ocAgent.ID), ocTok, ocReq)
 	require.Equal(t, http.StatusOK, ocRec.Code, ocRec.Body.String())
 
 	// 3. Invalid requests all rejected with 400 invalid_segment.
@@ -1866,4 +1876,66 @@ func TestTrajectorySegments_SnapshotAndExportValidation(t *testing.T) {
 	recGood := doTrajectoryAgentJSON(t, srv, http.MethodPost,
 		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, chunk1Base)
 	require.Equal(t, http.StatusOK, recGood.Code, recGood.Body.String())
+}
+
+func TestTrajectorySegments_PrepareHarnessBinding(t *testing.T) {
+	raw := []byte("SQLite format 3\x00harness-binding-test")
+	comp, rawSHA, compSHA := gzipAndHash(t, raw)
+	artSize := int64(len(raw))
+
+	makeSnapReq := func(harness, path string) telemetrycontract.TrajectorySegmentPrepareRequest {
+		return telemetrycontract.TrajectorySegmentPrepareRequest{
+			Harness:            harness,
+			NativeRelativePath: path,
+			ArtifactKind:       telemetrycontract.TrajectoryArtifactKindSnapshot,
+			Generation:         0,
+			ByteStart:          0,
+			ByteEnd:            artSize,
+			RawSHA256:          rawSHA,
+			CompressedSize:     int64(len(comp)),
+			CompressedSHA256:   compSHA,
+			ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+			ArtifactSize:       &artSize,
+			ArtifactSHA256:     rawSHA,
+			SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		}
+	}
+
+	// 1. Mismatch: run_attribution.harness="claude", req.Harness="antigravity" -> 400 invalid_segment (harness_mismatch).
+	t.Run("mismatch_rejected", func(t *testing.T) {
+		srv, _, _, _, agent, tok := setupTrajectorySegmentFixtureForHarness(t, "claude")
+		req := makeSnapReq("antigravity", ".gemini/antigravity-cli/conversations/conv-mismatch.db")
+		rec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, rec))
+		var body struct {
+			Error struct {
+				Code    string         `json:"code"`
+				Message string         `json:"message"`
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		assert.Equal(t, "harness_mismatch", body.Error.Details["reason"])
+		assert.Contains(t, body.Error.Message, "harness_mismatch")
+	})
+
+	// 2. Match: run_attribution.harness="antigravity", req.Harness="antigravity" -> 200 OK.
+	t.Run("match_accepted", func(t *testing.T) {
+		srv, _, _, _, agent, tok := setupTrajectorySegmentFixtureForHarness(t, "antigravity")
+		req := makeSnapReq("antigravity", ".gemini/antigravity-cli/conversations/conv-match.db")
+		rec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	// 3. Unknown/empty: run_attribution.harness="", req.Harness="opencode" -> 200 OK.
+	t.Run("unknown_harness_accepted", func(t *testing.T) {
+		srv, _, _, _, agent, tok := setupTrajectorySegmentFixtureForHarness(t, "")
+		req := makeSnapReq("opencode", ".local/share/opencode/opencode.db")
+		rec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
 }

@@ -47,15 +47,20 @@ const (
 // (further bounded by the parent round context's deadline).
 var vacuumTimeout = 60 * time.Second
 
-// cappedBuffer implements io.Writer, retaining at most limit bytes while
+// vacuumWaitDelay bounds how long cmd.Wait waits for stderr pipe EOF after
+// the vacuum-sqlite child exits or is killed, so a grandchild holding fd 2
+// open cannot hang root's Wait while state.lock is held.
+var vacuumWaitDelay = 5 * time.Second
+
+// childStderrBuffer implements io.Writer, retaining at most limit bytes while
 // discarding excess input without returning an error so child stderr writes
 // never block or fail with EPIPE.
-type cappedBuffer struct {
+type childStderrBuffer struct {
 	buf   bytes.Buffer
 	limit int
 }
 
-func (c *cappedBuffer) Write(p []byte) (int, error) {
+func (c *childStderrBuffer) Write(p []byte) (int, error) {
 	origLen := len(p)
 	if rem := c.limit - c.buf.Len(); rem > 0 {
 		if len(p) > rem {
@@ -66,7 +71,7 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 	return origLen, nil
 }
 
-func (c *cappedBuffer) String() string {
+func (c *childStderrBuffer) String() string {
 	return c.buf.String()
 }
 
@@ -98,10 +103,18 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 		cmd.Dir = homeDir
 		cmd.Env = rootexec.Env("HOME=" + homeDir)
 		cmd.SysProcAttr = &syscall.SysProcAttr{
+			Setpgid:    true,
 			Credential: suppgroups.Credential(uint32(ownerUID), uint32(ownerGID)),
 		}
-		stderr := &cappedBuffer{limit: maxChildStderrBytes}
+		stderr := &childStderrBuffer{limit: maxChildStderrBytes}
 		cmd.Stderr = stderr
+		cmd.WaitDelay = vacuumWaitDelay
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
 		if err := procreap.RunManaged(cmd); err != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("dropped-privilege vacuum-sqlite cancelled: %w", ctx.Err())
@@ -205,7 +218,7 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 		// cmd.Wait() returns immediately when the leader exits even if a
 		// background grandchild inherited stderr; the immediate process-group
 		// SIGKILL right after Wait() closes the write end and unblocks stderrDone.
-		stderr := &cappedBuffer{limit: maxChildStderrBytes}
+		stderr := &childStderrBuffer{limit: maxChildStderrBytes}
 		stderrR, stderrW, pipeErr := os.Pipe()
 		var stderrDone chan struct{}
 		if pipeErr == nil {
