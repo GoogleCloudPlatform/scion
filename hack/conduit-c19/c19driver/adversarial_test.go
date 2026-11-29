@@ -17,6 +17,7 @@ package c19driver
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,7 +67,11 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		BrokerSessionConcP10:           118,
 		BrokerSessionConcP50:           121,
 		BaselineControlLatencies:       makeBaselineSamples(30, 5*time.Millisecond),
-		LoadControlLatencies:           []time.Duration{8 * time.Millisecond, 9 * time.Millisecond},
+		LoadControlLatencies:           makeBaselineSamples(180, 9*time.Millisecond),
+		BaselineDeliverCallLatencies:   makeBaselineSamples(30, 605*time.Millisecond),
+		LoadDeliverCallLatencies:       makeBaselineSamples(100, 620*time.Millisecond),
+		LoadDeliverCallRegular:         makeBaselineSamples(90, 615*time.Millisecond),
+		LoadDeliverCall512K:            makeBaselineSamples(10, 650*time.Millisecond),
 		DeliverPasteLatencies:          []time.Duration{700 * time.Millisecond},
 		LargePasteLatencies: []time.Duration{
 			time.Second, time.Second, time.Second, time.Second, time.Second,
@@ -80,7 +85,7 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		DrainTriggeredAt:               now.Add(-35 * time.Second),
 		Drain4503Count:                 2,
 		Drain4503RelayRestartCount:     2,
-		Drain4503Delays:                []time.Duration{29 * time.Second},
+		Drain4503Delays:                []time.Duration{12500 * time.Millisecond},
 		DrainAcceptedStreamAttempted:   true,
 		DrainAcceptedStreamEstablished: true,
 		DrainAcceptedStreamFinished:    true,
@@ -100,7 +105,8 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		BrokerHubURL:           "https://hub-a.test",
 		MemoryBudgetBytes:      512 * 1024 * 1024,
 		ExpectDrain:            true,
-		DrainDeadline:          30 * time.Second,
+		HubShutdownGrace:       15 * time.Second,
+		DrainDeadline:          13 * time.Second,
 		DrainDeadlineTolerance: 5 * time.Second,
 		DrainedRelayInstanceID: "hub-b",
 		MessageRowsCreated:     1455,
@@ -108,6 +114,7 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		PGRowsChecked:          true,
 		PGRowsTotal:            1455,
 		PGRowsDelivered:        1455,
+		PGStateBreakdown:       map[string]int64{"delivered:delivered": 1455},
 		AllowUnevaluated:       []string{BarRotateTokenMix, BarPlannedDrainRefusesNew},
 	}
 	return res, opts
@@ -598,6 +605,79 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			},
 		},
 		{
+			name:        "control_probe_load_n_below_90_pct_floor_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.LoadControlLatencies = makeBaselineSamples(100, 9*time.Millisecond)
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarControlP99Added)
+			},
+		},
+		{
+			name:        "deliver_call_p99_regressed_while_pty_probe_fast_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// PTY control probe remains fast (4ms added), but /deliver RPC
+				// p99 regresses by 145ms (>= 100ms) -> must FAIL.
+				res.LoadDeliverCallLatencies = makeBaselineSamples(100, 750*time.Millisecond)
+			},
+		},
+		{
+			name:        "deliver_call_missing_baseline_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.BaselineDeliverCallLatencies = nil
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarDeliverCallP99Added)
+			},
+		},
+		{
+			name:        "deliver_call_baseline_error_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.BaselineDeliverCallErrors = 1
+			},
+		},
+		{
+			name:        "drain_deadline_shorter_than_frozen_profile_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				opts.HubShutdownGrace = 4 * time.Second
+				opts.DrainDeadline = 2 * time.Second
+				opts.DrainDeadlineTolerance = 1 * time.Second
+				res.Drain4503Delays = []time.Duration{2 * time.Second}
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarPlannedDrain4503)
+			},
+		},
+		{
+			name:        "drain_deadline_mismatched_with_grace_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				opts.HubShutdownGrace = 15 * time.Second
+				opts.DrainDeadline = 10 * time.Second
+				res.Drain4503Delays = []time.Duration{10 * time.Second}
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarPlannedDrain4503)
+			},
+		},
+		{
+			name:        "pg_row_stranded_dispatched_with_flusher_exhausted_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, opts *EvalOptions) {
+				opts.PGRowsDelivered = 1454
+				opts.PGStateBreakdown = map[string]int64{"delivered:delivered": 1454, "dispatched": 1}
+				opts.PGNonDeliveredIDs = []string{"msg-1(dispatched)"}
+				res.FlusherNotReachedExhausted = 1
+				res.FlusherNotReachedDetails = []string{"agent=a1 status=503 outcome=not_reached ids=1"}
+			},
+		},
+		{
+			name:        "pg_row_stranded_partial_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.PGRowsDelivered = 1454
+				opts.PGStateBreakdown = map[string]int64{"delivered:delivered": 1454, "partial:timeout": 1}
+				opts.PGNonDeliveredIDs = []string{"msg-2(partial:timeout)"}
+			},
+		},
+		{
 			name:        "broker_rpc_headerless_error_on_surviving_broker_not_excused",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
@@ -1052,5 +1132,111 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 		assert.True(t, pgBar.Waivable)
 		assert.True(t, pgBar.Waived)
 		assert.False(t, pgBar.Pass)
+	})
+}
+
+// TestDriver_OpenLoopControlProbeDefeatsCoordinatedOmission verifies that when
+// a single control probe stalls for >1s during a 4 Hz run, the open-loop
+// scheduler records coordinated-omission samples for all missed ticks so
+// control_p99_added FAILS instead of silently dropping ticks.
+func TestDriver_OpenLoopControlProbeDefeatsCoordinatedOmission(t *testing.T) {
+	var loadCalls atomic.Int64
+	var inLoad atomic.Bool
+	probe := func(ctx context.Context, _ string) error {
+		if inLoad.Load() {
+			n := loadCalls.Add(1)
+			if n == 2 {
+				select {
+				case <-time.After(1500 * time.Millisecond):
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return nil
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+		return nil
+	}
+
+	hubA := startFakeRelayServer(t, "hub-a")
+	cfg := Config{
+		Mode:                   ModePhase2,
+		Duration:               3 * time.Second,
+		ControlProbeRate:       4.0,
+		BaselineControlSamples: 25,
+		Agents:                 []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL}},
+	}
+	var totalCalls atomic.Int64
+	cfg.ControlProbe = func(ctx context.Context, id string) error {
+		c := totalCalls.Add(1)
+		if c > 27 {
+			inLoad.Store(true)
+		}
+		return probe(ctx, id)
+	}
+
+	res, err := Run(context.Background(), cfg)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, res.ControlProbeOmittedTicks, int64(4), "1.5s stall at 4 Hz must record >= 4 omitted ticks")
+	assert.GreaterOrEqual(t, len(res.LoadControlLatencies), 10, "open-loop sampler must record omitted ticks as latency samples")
+
+	rep := BuildReport(res, EvalOptions{})
+	ctrlBar := findBar(t, rep.Bars, BarControlP99Added)
+	assert.True(t, ctrlBar.Evaluated, "control_p99_added must evaluate to FAIL on stall:\n%s", FormatTable(rep))
+	assert.False(t, ctrlBar.Pass, "control_p99_added must FAIL when open-loop probe stalls:\n%s", FormatTable(rep))
+	assert.Greater(t, rep.Latencies.ControlP99AddedMS, 100.0)
+	assert.GreaterOrEqual(t, rep.Counts.ControlProbeOmittedTicks, int64(4))
+}
+
+// TestBrokerRPCRelayHopFloor verifies that broker-rpc mode requires >= 25% of
+// /logs RPCs to land on a hub other than the broker's owning hub, and that a
+// 0% remote run is non-waivable INCOMPLETE.
+func TestBrokerRPCRelayHopFloor(t *testing.T) {
+	base := func() (*Result, EvalOptions) {
+		res, opts := healthyDeliverResult()
+		res.Mode = ModeBrokerRPC
+		res.BrokerRPCsRemote = 250
+		res.BrokerRPCsLocal = 250
+		res.BrokerRPCsRemotePreDrain = 150
+		res.BrokerRPCsLocalPreDrain = 150
+		return res, opts
+	}
+
+	t.Run("50pct_remote_passes", func(t *testing.T) {
+		res, opts := base()
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictPass, rep.Verdict, FormatTable(rep))
+		assert.InDelta(t, 0.5, rep.Counts.BrokerRPCsRemoteShare, 0.01)
+	})
+
+	t.Run("zero_remote_is_non_waivable_incomplete", func(t *testing.T) {
+		res, opts := base()
+		res.BrokerRPCsRemote = 0
+		res.BrokerRPCsLocal = 500
+		res.BrokerRPCsRemotePreDrain = 0
+		res.BrokerRPCsLocalPreDrain = 300
+		opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarBrokerRPCErrors, BarBrokerSessionConcurrency)
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictIncomplete, rep.Verdict, FormatTable(rep))
+		bErr := findBar(t, rep.Bars, BarBrokerRPCErrors)
+		assert.False(t, bErr.Evaluated)
+		assert.False(t, bErr.Waivable)
+		assert.Contains(t, bErr.Observed, "broker_rpc_relay_hop_floor_not_met")
+		bConc := findBar(t, rep.Bars, BarBrokerSessionConcurrency)
+		assert.False(t, bConc.Evaluated)
+		assert.False(t, bConc.Waivable)
+	})
+
+	t.Run("missing_upstream_header_is_incomplete", func(t *testing.T) {
+		res, opts := base()
+		res.BrokerRPCsRemote = 0
+		res.BrokerRPCsLocal = 0
+		res.BrokerRPCsRemotePreDrain = 0
+		res.BrokerRPCsLocalPreDrain = 0
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictIncomplete, rep.Verdict, FormatTable(rep))
+		bErr := findBar(t, rep.Bars, BarBrokerRPCErrors)
+		assert.False(t, bErr.Evaluated)
+		assert.Contains(t, bErr.Observed, "broker_rpc_relay_hop_floor_not_met")
 	})
 }

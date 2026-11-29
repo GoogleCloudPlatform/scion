@@ -266,15 +266,20 @@ func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *test
 			BrokerRPCPacing:        pacing,
 			BrokerSessionHighWater: func() int64 { return hw.Load() },
 			BrokerSessionInFlight:  func() int64 { return inFlight.Load() },
-			BrokerRPC: func(ctx context.Context, _ int) error {
+			BrokerSessionStats:     func() (string, []string, int64) { return "hub-a", []string{"hub-a"}, 0 },
+			BrokerRPCWithUpstream: func(ctx context.Context, seq int) (string, error) {
 				cur := inFlight.Add(1)
 				updateHighWater(&hw, cur)
 				defer inFlight.Add(-1)
+				upstream := "hub-a"
+				if seq%2 == 1 {
+					upstream = "hub-b"
+				}
 				select {
 				case <-ctx.Done():
-					return ctx.Err()
+					return upstream, ctx.Err()
 				case <-time.After(latency):
-					return nil
+					return upstream, nil
 				}
 			},
 		})
@@ -535,4 +540,124 @@ func TestStalledTunnel_MidRunDeathAndNoResumeKilled(t *testing.T) {
 		assert.True(t, bar.Evaluated)
 		assert.False(t, bar.Pass, "stalled tunnel failing load-end resume must FAIL:\n%s", FormatTable(rep))
 	})
+}
+
+// TestDriver_RelayClassificationInversionKillsEqualityMutant runs c19driver.Run
+// in deliver mode with all connected agents on the same relay as the broker
+// ("hub-a"), dispatches real /v1/control/deliver-message RPCs over each agent's
+// Conduit session so OnDeliverTiming runs live, and verifies DeliveriesRemote==0
+// and DeliveriesLocal>0 (killing any agentRelay != brokerRelay -> == mutant).
+func TestDriver_RelayClassificationInversionKillsEqualityMutant(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		sessions = map[string]conduit.LocalSession{}
+	)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/conduit" {
+			http.NotFound(w, r)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		tr := ws.New(conn, ws.Options{})
+		var principal string
+		admitter := fakeRelayAdmitterFunc(func(_ context.Context, h *conduitv1.Hello) (*conduitv1.Welcome, error) {
+			principal = h.GetPrincipalId()
+			return &conduitv1.Welcome{SessionId: "sess-" + principal, RelayInstanceId: "hub-a"}, nil
+		})
+		s, err := conduit.Accept(r.Context(), tr, conduit.Config{Clock: clock.Real()}, admitter)
+		if err != nil {
+			_ = conn.Close()
+			return
+		}
+		ls := s.(conduit.LocalSession)
+		mu.Lock()
+		sessions[principal] = ls
+		mu.Unlock()
+		<-ls.Done()
+	}))
+	t.Cleanup(srv.Close)
+
+	var delSeq atomic.Int64
+	res, err := Run(context.Background(), Config{
+		Mode:                   ModeDeliver,
+		Duration:               800 * time.Millisecond,
+		DeliverInterval:        250 * time.Millisecond,
+		LargeBodyCount:         0,
+		ExtraSubmits:           0,
+		ExtraSubmitDelay:       0,
+		BaselineControlSamples: 2,
+		ControlProbeRate:       2.0,
+		Agents: []AgentTarget{
+			{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: srv.URL},
+			{AgentID: "a1", ProjectID: "p1", LaunchID: "l1", Token: "t1", HubURL: srv.URL},
+		},
+		ControlProbe: func(_ context.Context, _ string) error { return nil },
+		Deliver: func(ctx context.Context, agentID, body string) (int, string, error) {
+			mu.Lock()
+			ls := sessions[agentID]
+			mu.Unlock()
+			if ls == nil {
+				return 503, "", errors.New("agent not connected")
+			}
+			seqStr := time.Now().Format("150405")
+			idNum := delSeq.Add(1)
+			delUUID := "00000000-0000-4000-8000-" + seqStr + string(rune('0'+(idNum/100000)%10)) + string(rune('0'+(idNum/10000)%10)) + string(rune('0'+(idNum/1000)%10)) + string(rune('0'+(idNum/100)%10)) + string(rune('0'+(idNum/10)%10)) + string(rune('0'+idNum%10))
+			payload, _ := json.Marshal(map[string]any{
+				"v":                 1,
+				"delivery_id":       delUUID,
+				"broker_id":         "broker-1",
+				"message_ids":       []string{"msg-1"},
+				"op":                "paste",
+				"text":              body,
+				"deadline_ms":       5000,
+				"not_after_unix_ms": time.Now().Add(92 * time.Second).UnixMilli(),
+				"submit_keys":       []string{"Enter"},
+			})
+			resp, cerr := ls.Call(ctx, &conduitv1.RpcRequest{
+				Method:  http.MethodPost,
+				Path:    "/v1/control/deliver-message",
+				Headers: map[string]string{"Content-Type": "application/json"},
+				Body:    payload,
+			})
+			if cerr != nil {
+				return 502, "", cerr
+			}
+			return int(resp.GetStatus()), "delivered", nil
+		},
+		BrokerSessionStats: func() (string, []string, int64) {
+			return "hub-a", []string{"hub-a"}, 0
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), res.DeliveriesRemote, "all agents share broker relay hub-a so remote deliveries must be 0")
+	assert.Greater(t, res.DeliveriesLocal, int64(0), "all agents share broker relay hub-a so local deliveries must be > 0")
+
+	// Also verify BuildReport rejects an all-local run as non-waivable INCOMPLETE.
+	allLocal, opts := healthyDeliverResult()
+	allLocal.DeliveriesRemote = 0
+	allLocal.DeliveriesLocal = 1125
+	allLocal.LargeDeliveriesRemote = 0
+	allLocal.LargeDeliveriesLocal = 10
+	rep := BuildReport(allLocal, opts)
+	assert.Equal(t, VerdictIncomplete, rep.Verdict, FormatTable(rep))
+	pasteBar := findBar(t, rep.Bars, BarDeliverPasteP99)
+	assert.False(t, pasteBar.Evaluated)
+	assert.Contains(t, pasteBar.Observed, "relay_hop_floor_not_met")
+	deliverCallBar := findBar(t, rep.Bars, BarDeliverCallP99Added)
+	assert.False(t, deliverCallBar.Evaluated)
+	assert.Contains(t, deliverCallBar.Observed, "relay_hop_floor_not_met")
+}
+
+type fakeRelayAdmitterFunc func(context.Context, *conduitv1.Hello) (*conduitv1.Welcome, error)
+
+func (f fakeRelayAdmitterFunc) Admit(ctx context.Context, h *conduitv1.Hello) (*conduitv1.Welcome, error) {
+	return f(ctx, h)
+}
+
+func (f fakeRelayAdmitterFunc) Refresh(context.Context, *conduitv1.AuthRefresh) error {
+	return nil
 }

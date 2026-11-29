@@ -745,7 +745,11 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 				drainBar = b
 			}
 		}
-		assert.True(t, drainBar.Evaluated && drainBar.Pass, "positive drain bar must PASS:\n%s", stdout.String())
+		// All four drain clauses pass; the short 500ms unit-test deadline is
+		// downgraded from PASS to non-waivable INCOMPLETE solely by the frozen
+		// L6 drain_deadline profile check (never a FAIL).
+		assert.False(t, drainBar.Evaluated, "short unit-test deadline must be downgraded to INCOMPLETE by profile gate:\n%s", stdout.String())
+		assert.Contains(t, drainBar.Observed, "profile_deviations: drain_deadline_ms=500!=13000")
 		assert.GreaterOrEqual(t, rep.Drain.RelayRestartCount, int64(1))
 		assert.True(t, rep.Drain.AcceptedStreamAttempted)
 		assert.True(t, rep.Drain.AcceptedStreamFinished)
@@ -961,7 +965,7 @@ func TestPTYNon4503CloseAndReplacementCloseAreErrors(t *testing.T) {
 // Accepted-stream probe waits for its first echo before firing --drain-cmd
 // (defeating a 400ms slow PTY dial), and reports INCOMPLETE with dial HTTP
 // status when the stream never establishes.
-func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
+func TestAcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
 	t.Run("slow_400ms_pty_dial_waits_and_passes", func(t *testing.T) {
 		hub := newFakePlumbingHub(t, 2, "relay_restart")
 		agentsFile := writeAgentsFixture(t, 2)
@@ -1029,7 +1033,10 @@ func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
 				drainBar = b
 			}
 		}
-		assert.True(t, drainBar.Evaluated && drainBar.Pass, "slow dial planned_drain_4503 must PASS:\n%s", stdout.String())
+		// All four drain clauses pass; the short 500ms unit-test deadline is
+		// downgraded from PASS to INCOMPLETE solely by the frozen L6 profile gate.
+		assert.False(t, drainBar.Evaluated, "short unit-test deadline must be downgraded to INCOMPLETE by profile gate:\n%s", stdout.String())
+		assert.Contains(t, drainBar.Observed, "profile_deviations: drain_deadline_ms=500!=13000")
 	})
 
 	t.Run("dial_503_never_establishes_yields_incomplete_with_status", func(t *testing.T) {

@@ -101,10 +101,12 @@ type cliConfig struct {
 	MemoryBudgetBytes       int64
 	DrainAfter              time.Duration
 	DrainCmd                string
+	HubShutdownGrace        time.Duration
 	DrainDeadline           time.Duration
 	DrainDeadlineTolerance  time.Duration
 	DrainedRelayID          string
 	DrainedUpstream         string
+	BrokerUpstream          string
 	ExpectDrain             bool
 	AllowUnevaluated        []string
 	MessageIDsFile          string
@@ -214,13 +216,15 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 	fs.StringVar(&hubRSSPIDsStr, "hub-rss-pids", getenv("C19_HUB_RSS_PIDS"), "Comma-separated hub PIDs to sum VmRSS from /proc/<pid>/status")
 	fs.IntVar(&cfg.DrainedHubPID, "drained-hub-pid", 0, "PID in --hub-rss-pids expected to exit after --drain-cmd (required when --drain-cmd is set with >= 2 PIDs; env: C19_DRAINED_HUB_PID)")
 	fs.StringVar(&cfg.HubRSSCmd, "hub-rss-cmd", getenv("C19_HUB_RSS_CMD"), "Optional shell command printing aggregate hub RSS in bytes")
-	fs.Int64Var(&memoryBudgetMB, "memory-budget-mb", 0, "Peak hub RSS budget in MiB (required unless hub_rss_peak is in --allow-unevaluated)")
+	fs.Int64Var(&memoryBudgetMB, "memory-budget-mb", 0, "Peak hub RSS budget in MiB (required for PASS; non-waivable INCOMPLETE if unset)")
 	fs.DurationVar(&cfg.DrainAfter, "drain-after", 0, "Delay into the load window before running --drain-cmd")
 	fs.StringVar(&cfg.DrainCmd, "drain-cmd", "", "Shell command to trigger a planned hub drain")
-	fs.DurationVar(&cfg.DrainDeadline, "drain-deadline", 30*time.Second, "Expected hub drain deadline for 4503 relay_restart closes")
+	fs.DurationVar(&cfg.HubShutdownGrace, "hub-shutdown-grace", c19driver.L6HubShutdownGrace, "Hub graceful shutdown period (frozen L6 default: 15s; --drain-deadline must equal grace - 2s)")
+	fs.DurationVar(&cfg.DrainDeadline, "drain-deadline", c19driver.L6DrainDeadline, "Expected hub drain deadline for 4503 relay_restart closes (frozen L6 default: 13s = 15s grace - 2s)")
 	fs.DurationVar(&cfg.DrainDeadlineTolerance, "drain-deadline-tolerance", 5*time.Second, "Tolerance added to --drain-deadline when evaluating 4503 close timing")
 	fs.StringVar(&cfg.DrainedRelayID, "drained-relay-id", getenv("C19_DRAINED_RELAY_ID"), "Optional relay_instance_id being drained (defaults to --drained-upstream when set; env: C19_DRAINED_RELAY_ID)")
 	fs.StringVar(&cfg.DrainedUpstream, "drained-upstream", getenv("C19_DRAINED_UPSTREAM"), "Optional LB upstream name (matched against X-Cdt-Upstream header) being drained; drain-window excusal applies only to this upstream (env: C19_DRAINED_UPSTREAM)")
+	fs.StringVar(&cfg.BrokerUpstream, "broker-upstream", getenv("C19_BROKER_UPSTREAM"), "Optional LB upstream name (matched against X-Cdt-Upstream) hosting the broker conduit session for broker-RPC relay-hop classification (env: C19_BROKER_UPSTREAM)")
 	fs.BoolVar(&cfg.ExpectDrain, "expect-drain", false, "Evaluate planned_drain_4503 (relay_restart, deadline, accepted stream, and replacement work)")
 	fs.StringVar(&allowUnevaluatedStr, "allow-unevaluated", "", "Comma-separated bar names to waive (allowlist: rotate_token_mix, planned_drain_refuses_new_streams, pg_rows_delivered with --pg-waiver-reason)")
 	fs.StringVar(&cfg.MessageIDsFile, "message-ids-file", "", "Path to write created Hub message IDs (one per line) for PG audit (required in deliver mode)")
@@ -670,11 +674,16 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 
 	if cfg.Mode == c19driver.ModeDeliver {
 		driverCfg.Deliver = makeLiveDeliver(httpClient, cfg, flusher, recordMsgID, &msgPOSTAttempts)
+		driverCfg.DeliverBaselineProbe = makeLiveDeliverBaselineProbe(httpClient, cfg, flusher, recordMsgID, &msgPOSTAttempts)
 		driverCfg.FlusherAttemptStats = flusher.AttemptStats
+		driverCfg.FlusherDeliverCallStats = flusher.DeliverCallStats
+		driverCfg.ResetDeliverCallStats = flusher.ResetDeliverCallStats
+		driverCfg.FlusherNotReachedStats = flusher.NotReachedExhaustedStats
 		driverCfg.OnLoadComplete = flusher.FlushAll
 	}
 	if broker != nil {
-		driverCfg.BrokerRPC = makeLiveBrokerRPC(httpClient, cfg, targets)
+		driverCfg.BrokerRPCWithUpstream = makeLiveBrokerRPCWithUpstream(httpClient, cfg, targets)
+		driverCfg.BrokerUpstream = cfg.BrokerUpstream
 		driverCfg.BrokerSessionStats = func() (string, []string, int64) {
 			return broker.RelayInstanceID(), broker.Relays(), broker.Reconnects()
 		}
@@ -722,6 +731,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	evalOpts := c19driver.EvalOptions{
 		MemoryBudgetBytes:        cfg.MemoryBudgetBytes,
 		ExpectDrain:              cfg.ExpectDrain,
+		HubShutdownGrace:         cfg.HubShutdownGrace,
 		DrainDeadline:            cfg.DrainDeadline,
 		DrainDeadlineTolerance:   cfg.DrainDeadlineTolerance,
 		DrainedRelayInstanceID:   cfg.DrainedRelayID,
@@ -749,13 +759,15 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 				recipientIDs[i] = t.AgentID
 			}
 			pgCtx, pgCancel := context.WithTimeout(ctx, 15*time.Second)
-			delivered, total, qerr := queryPGRowsDelivered(pgCtx, cfg.PGDSN, cfg.RunTag, recipientIDs, runStartUTC.Add(-5*time.Second))
+			delivered, total, stateBreakdown, nonDeliveredIDs, qerr := queryPGRowsDelivered(pgCtx, cfg.PGDSN, cfg.RunTag, recipientIDs, runStartUTC.Add(-5*time.Second))
 			pgCancel()
 			if qerr != nil {
 				evalOpts.PGRowsQueryErr = qerr.Error()
 			} else {
 				evalOpts.PGRowsDelivered = delivered
 				evalOpts.PGRowsTotal = total
+				evalOpts.PGStateBreakdown = stateBreakdown
+				evalOpts.PGNonDeliveredIDs = nonDeliveredIDs
 			}
 		}
 	}
@@ -861,8 +873,35 @@ func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher,
 	}
 }
 
+func makeLiveDeliverBaselineProbe(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher, onID func(string), postAttempts *atomic.Int64) func(context.Context, string) (time.Duration, error) {
+	var seq atomic.Int64
+	return func(ctx context.Context, agentID string) (time.Duration, error) {
+		n := seq.Add(1)
+		body := fmt.Sprintf("[%s deliver-baseline %d]", cfg.RunTag, n)
+		if postAttempts != nil {
+			postAttempts.Add(1)
+		}
+		id, _, err := createHubMessageRowWithInterrupt(ctx, hc, cfg.MessageHubURL, cfg.UserToken, agentID, body, true)
+		if err != nil {
+			return 0, err
+		}
+		if onID != nil {
+			onID(id)
+		}
+		return flusher.WaitForMessageCallDuration(ctx, id)
+	}
+}
+
 func createHubMessageRow(ctx context.Context, hc *http.Client, hubURL, userToken, agentID, chunk string) (string, int, error) {
-	payload, err := json.Marshal(map[string]any{"message": chunk})
+	return createHubMessageRowWithInterrupt(ctx, hc, hubURL, userToken, agentID, chunk, false)
+}
+
+func createHubMessageRowWithInterrupt(ctx context.Context, hc *http.Client, hubURL, userToken, agentID, chunk string, interrupt bool) (string, int, error) {
+	bodyMap := map[string]any{"message": chunk}
+	if interrupt {
+		bodyMap["interrupt"] = true
+	}
+	payload, err := json.Marshal(bodyMap)
 	if err != nil {
 		return "", 0, err
 	}
@@ -908,29 +947,30 @@ func isBrokerSession429Body(status int, body string) bool {
 	return status == http.StatusBadGateway && strings.Contains(body, "runtime broker returned error 429")
 }
 
-func makeLiveBrokerRPC(hc *http.Client, cfg *cliConfig, targets []c19driver.AgentTarget) func(context.Context, int) error {
-	return func(ctx context.Context, seq int) error {
+func makeLiveBrokerRPCWithUpstream(hc *http.Client, cfg *cliConfig, targets []c19driver.AgentTarget) func(context.Context, int) (string, error) {
+	return func(ctx context.Context, seq int) (string, error) {
 		agentID := targets[seq%len(targets)].AgentID
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.HubURL+"/api/v1/agents/"+agentID+"/logs?tail=1", nil)
 		if err != nil {
-			return err
+			return "", err
 		}
 		req.Header.Set("Authorization", "Bearer "+cfg.UserToken)
 		resp, err := hc.Do(req)
 		if err != nil {
-			return err
+			return "", err
 		}
 		defer func() { _ = resp.Body.Close() }()
+		upstream := resp.Header.Get("X-Cdt-Upstream")
 		if resp.StatusCode == http.StatusOK {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
-			return nil
+			return upstream, nil
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		bodyStr := strings.TrimSpace(string(raw))
-		return &c19driver.HTTPStatusError{
+		return upstream, &c19driver.HTTPStatusError{
 			Status:     resp.StatusCode,
 			Session429: isBrokerSession429Body(resp.StatusCode, bodyStr),
-			Upstream:   resp.Header.Get("X-Cdt-Upstream"),
+			Upstream:   upstream,
 			Err:        fmt.Errorf("GET /api/v1/agents/%s/logs answered %d: %s", agentID, resp.StatusCode, bodyStr),
 		}
 	}
@@ -1519,20 +1559,68 @@ func makeLiveAcceptedStreamProbe(cfg *cliConfig, tlsCfg *tls.Config) func(contex
 // queryPGRowsDelivered selects all messages for this run independently of
 // client-side HTTP success (by recipient_id set, run window, and run_tag in msg)
 // so rows persisted by the Hub on 504/timeout are never hidden from pg_rows_delivered.
-func queryPGRowsDelivered(ctx context.Context, dsn, runTag string, recipientIDs []string, sinceUTC time.Time) (delivered, total int64, err error) {
+// It also returns a per-state breakdown (dispatch_state + delivery_outcome) and
+// up to 20 non-delivered row IDs for diagnosing stranded rows (e.g. dispatched vs partial).
+func queryPGRowsDelivered(ctx context.Context, dsn, runTag string, recipientIDs []string, sinceUTC time.Time) (delivered, total int64, stateBreakdown map[string]int64, nonDeliveredIDs []string, err error) {
 	if len(recipientIDs) == 0 || runTag == "" {
-		return 0, 0, nil
+		return 0, 0, nil, nil, nil
 	}
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
-		return 0, 0, fmt.Errorf("open postgres: %w", err)
+		return 0, 0, nil, nil, fmt.Errorf("open postgres: %w", err)
 	}
 	defer func() { _ = db.Close() }()
-	const q = `SELECT COUNT(*) FILTER (WHERE dispatch_state = 'delivered'), COUNT(*) FROM messages WHERE recipient_id = ANY($1) AND created >= $2 AND msg LIKE '%' || $3 || '%'`
-	if err := db.QueryRowContext(ctx, q, recipientIDs, sinceUTC, runTag).Scan(&delivered, &total); err != nil {
-		return 0, 0, fmt.Errorf("query messages dispatch_state: %w", err)
+
+	const qBreakdown = `SELECT dispatch_state, COALESCE(delivery_outcome, ''), COUNT(*) FROM messages WHERE recipient_id = ANY($1) AND created >= $2 AND msg LIKE '%' || $3 || '%' GROUP BY dispatch_state, COALESCE(delivery_outcome, '')`
+	rows, err := db.QueryContext(ctx, qBreakdown, recipientIDs, sinceUTC, runTag)
+	if err != nil {
+		return 0, 0, nil, nil, fmt.Errorf("query messages dispatch_state breakdown: %w", err)
 	}
-	return delivered, total, nil
+	defer func() { _ = rows.Close() }()
+	stateBreakdown = make(map[string]int64)
+	for rows.Next() {
+		var st, outcome string
+		var cnt int64
+		if err := rows.Scan(&st, &outcome, &cnt); err != nil {
+			return 0, 0, nil, nil, fmt.Errorf("scan dispatch_state breakdown: %w", err)
+		}
+		key := st
+		if outcome != "" {
+			key = st + ":" + outcome
+		}
+		stateBreakdown[key] += cnt
+		total += cnt
+		if st == "delivered" {
+			delivered += cnt
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, nil, nil, fmt.Errorf("iterate dispatch_state breakdown: %w", err)
+	}
+
+	if delivered < total {
+		const qNonDel = `SELECT id, dispatch_state, COALESCE(delivery_outcome, '') FROM messages WHERE recipient_id = ANY($1) AND created >= $2 AND msg LIKE '%' || $3 || '%' AND dispatch_state <> 'delivered' ORDER BY created ASC LIMIT 20`
+		ndRows, err := db.QueryContext(ctx, qNonDel, recipientIDs, sinceUTC, runTag)
+		if err != nil {
+			return delivered, total, stateBreakdown, nil, fmt.Errorf("query non-delivered message ids: %w", err)
+		}
+		defer func() { _ = ndRows.Close() }()
+		for ndRows.Next() {
+			var id, st, outcome string
+			if err := ndRows.Scan(&id, &st, &outcome); err != nil {
+				return delivered, total, stateBreakdown, nil, fmt.Errorf("scan non-delivered message id: %w", err)
+			}
+			entry := fmt.Sprintf("%s(%s)", id, st)
+			if outcome != "" {
+				entry = fmt.Sprintf("%s(%s:%s)", id, st, outcome)
+			}
+			nonDeliveredIDs = append(nonDeliveredIDs, entry)
+		}
+		if err := ndRows.Err(); err != nil {
+			return delivered, total, stateBreakdown, nonDeliveredIDs, fmt.Errorf("iterate non-delivered message ids: %w", err)
+		}
+	}
+	return delivered, total, stateBreakdown, nonDeliveredIDs, nil
 }
 
 func readProcComm(pid int) string {

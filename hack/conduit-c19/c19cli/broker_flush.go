@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GoogleCloudPlatform/scion/hack/conduit-c19/c19driver"
 	"github.com/GoogleCloudPlatform/scion/internal/conduittest"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 )
@@ -47,9 +48,10 @@ type queuedMsg struct {
 }
 
 type flushOutcome struct {
-	status  int
-	outcome string
-	err     error
+	status       int
+	outcome      string
+	err          error
+	callDuration time.Duration
 }
 
 type agentFlushQueue struct {
@@ -83,15 +85,20 @@ type c19BrokerFlusher struct {
 	extraSubmits     int
 	extraSubmitDelay time.Duration
 
-	deliver429s atomic.Int64
-	deliver503s atomic.Int64
+	deliver429s         atomic.Int64
+	deliver503s         atomic.Int64
+	notReachedExhausted atomic.Int64
 
-	mu       sync.Mutex
-	slugToID map[string]string
-	queues   map[string]*agentFlushQueue
-	outcomes map[string]flushOutcome
-	waiters  map[string][]chan flushOutcome
-	wg       sync.WaitGroup
+	mu                sync.Mutex
+	slugToID          map[string]string
+	queues            map[string]*agentFlushQueue
+	outcomes          map[string]flushOutcome
+	waiters           map[string][]chan flushOutcome
+	callLatencies     []time.Duration
+	callRegular       []time.Duration
+	callLarge         []time.Duration
+	notReachedDetails []string
+	wg                sync.WaitGroup
 }
 
 func newC19BrokerFlusher(slugToID map[string]string, debounce time.Duration, extraSubmits int, extraSubmitDelay time.Duration) *c19BrokerFlusher {
@@ -124,6 +131,35 @@ func (f *c19BrokerFlusher) SetBroker(b *conduittest.Broker) {
 // retried 429s are never hidden from http_429_count.
 func (f *c19BrokerFlusher) AttemptStats() (deliver429s, deliver503s int64) {
 	return f.deliver429s.Load(), f.deliver503s.Load()
+}
+
+// DeliverCallStats returns copies of per-attempt /deliver call durations
+// recorded inside flushBatch (all, regular, and 512 KiB).
+func (f *c19BrokerFlusher) DeliverCallStats() (all, regular, large []time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	all = append([]time.Duration(nil), f.callLatencies...)
+	regular = append([]time.Duration(nil), f.callRegular...)
+	large = append([]time.Duration(nil), f.callLarge...)
+	return all, regular, large
+}
+
+// ResetDeliverCallStats clears recorded /deliver call durations (called after
+// the unloaded baseline phase so baseline calls do not mix into load calls).
+func (f *c19BrokerFlusher) ResetDeliverCallStats() {
+	f.mu.Lock()
+	f.callLatencies = nil
+	f.callRegular = nil
+	f.callLarge = nil
+	f.mu.Unlock()
+}
+
+// NotReachedExhaustedStats returns the count and per-batch details of /deliver
+// batches that exhausted pre-paste retries on 503/not_reached.
+func (f *c19BrokerFlusher) NotReachedExhaustedStats() (int64, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.notReachedExhausted.Load(), append([]string(nil), f.notReachedDetails...)
 }
 
 func (f *c19BrokerFlusher) resolveAgentID(slugOrID string) string {
@@ -371,21 +407,42 @@ func (f *c19BrokerFlusher) flushBatch(ctx context.Context, agentID string, q *ag
 		}
 
 		var out flushOutcome
+		isLarge := len(text) >= c19driver.LargeBodyMinBytes
 		for attempt := 1; attempt <= brokerFlushMaxAttempts; attempt++ {
 			callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			callStart := time.Now()
 			status, resp, err := broker.DeliverMessage(callCtx, agentID, req)
+			callDur := time.Since(callStart)
 			cancel()
+			if err == nil && status == http.StatusOK {
+				f.mu.Lock()
+				f.callLatencies = append(f.callLatencies, callDur)
+				if isLarge {
+					f.callLarge = append(f.callLarge, callDur)
+				} else {
+					f.callRegular = append(f.callRegular, callDur)
+				}
+				f.mu.Unlock()
+			}
 			switch status {
 			case http.StatusTooManyRequests:
 				f.deliver429s.Add(1)
 			case http.StatusServiceUnavailable:
 				f.deliver503s.Add(1)
 			}
-			out = flushOutcome{status: status, outcome: string(resp.Outcome), err: err}
+			out = flushOutcome{status: status, outcome: string(resp.Outcome), err: err, callDuration: callDur}
 			if err == nil && status == http.StatusOK {
 				break
 			}
 			if !isRetryablePrePaste(status, string(resp.Outcome), err, ctx.Err() == nil) || attempt == brokerFlushMaxAttempts {
+				if attempt == brokerFlushMaxAttempts && (status == http.StatusServiceUnavailable || string(resp.Outcome) == "not_reached") {
+					f.notReachedExhausted.Add(1)
+					f.mu.Lock()
+					if len(f.notReachedDetails) < 20 {
+						f.notReachedDetails = append(f.notReachedDetails, fmt.Sprintf("agent=%s status=%d outcome=%s ids=%d", agentID, status, resp.Outcome, len(ids)))
+					}
+					f.mu.Unlock()
+				}
 				break
 			}
 			time.Sleep(brokerFlushRetryBackoff)
@@ -444,6 +501,22 @@ func (f *c19BrokerFlusher) WaitForMessages(ctx context.Context, msgIDs []string)
 		lastOutcome = out.outcome
 	}
 	return lastStatus, lastOutcome, nil
+}
+
+// WaitForMessageCallDuration blocks until msgID has been flushed and returns
+// its per-attempt /deliver call duration.
+func (f *c19BrokerFlusher) WaitForMessageCallDuration(ctx context.Context, msgID string) (time.Duration, error) {
+	out, err := f.waitOne(ctx, msgID)
+	if err != nil {
+		return 0, err
+	}
+	if out.err != nil {
+		return out.callDuration, out.err
+	}
+	if out.status != http.StatusOK || out.outcome != string(agentcontrol.OutcomeDelivered) {
+		return out.callDuration, fmt.Errorf("deliver baseline status=%d outcome=%q", out.status, out.outcome)
+	}
+	return out.callDuration, nil
 }
 
 func (f *c19BrokerFlusher) waitOne(ctx context.Context, msgID string) (flushOutcome, error) {

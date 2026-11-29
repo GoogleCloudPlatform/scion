@@ -120,7 +120,11 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		BrokerSessionConcP10:           118,
 		BrokerSessionConcP50:           120,
 		BaselineControlLatencies:       makeBaselineSamples(30, 10*time.Millisecond),
-		LoadControlLatencies:           []time.Duration{15 * time.Millisecond, 25 * time.Millisecond},
+		LoadControlLatencies:           append(makeBaselineSamples(178, 15*time.Millisecond), 25*time.Millisecond, 25*time.Millisecond),
+		BaselineDeliverCallLatencies:   makeBaselineSamples(30, 605*time.Millisecond),
+		LoadDeliverCallLatencies:       makeBaselineSamples(100, 620*time.Millisecond),
+		LoadDeliverCallRegular:         makeBaselineSamples(90, 615*time.Millisecond),
+		LoadDeliverCall512K:            makeBaselineSamples(10, 650*time.Millisecond),
 		DeliverPasteLatencies:          []time.Duration{700 * time.Millisecond, 900 * time.Millisecond},
 		LargePasteLatencies: []time.Duration{
 			1200 * time.Millisecond, 1500 * time.Millisecond, 1200 * time.Millisecond, 1300 * time.Millisecond, 1400 * time.Millisecond,
@@ -152,7 +156,8 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 	rep := BuildReport(res, EvalOptions{
 		MemoryBudgetBytes:        512 * 1024 * 1024,
 		ExpectDrain:              true,
-		DrainDeadline:            15 * time.Second,
+		HubShutdownGrace:         15 * time.Second,
+		DrainDeadline:            13 * time.Second,
 		DrainDeadlineTolerance:   5 * time.Second,
 		DrainedRelayInstanceID:   "hub-b",
 		HubURL:                   "https://lb.test",
@@ -283,7 +288,7 @@ func TestBuildReport_PlannedDrainClauses(t *testing.T) {
 			PTYCount:                       8,
 			ControlProbeRate:               4.0,
 			BaselineControlLatencies:       makeBaselineSamples(30, 5*time.Millisecond),
-			LoadControlLatencies:           []time.Duration{8 * time.Millisecond},
+			LoadControlLatencies:           makeBaselineSamples(120, 8*time.Millisecond),
 			PeakMemoryBytes:                100 * 1024 * 1024,
 			MemorySource:                   "proc_hub_pids",
 			MemoryPIDCount:                 1,
@@ -352,7 +357,8 @@ func TestBuildReport_PlannedDrainClauses(t *testing.T) {
 	repOK := BuildReport(rOK, EvalOptions{
 		MemoryBudgetBytes:      512 * 1024 * 1024,
 		ExpectDrain:            true,
-		DrainDeadline:          15 * time.Second,
+		HubShutdownGrace:       15 * time.Second,
+		DrainDeadline:          13 * time.Second,
 		DrainDeadlineTolerance: 5 * time.Second,
 		AllowUnevaluated:       []string{BarPlannedDrainRefusesNew},
 	})

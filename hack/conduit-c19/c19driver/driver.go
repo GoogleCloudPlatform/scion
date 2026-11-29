@@ -254,6 +254,18 @@ type Config struct {
 	// observed across all /deliver attempts (including retried attempts) inside
 	// the broker flusher so retried 429s are never hidden from http_429_count.
 	FlusherAttemptStats func() (deliver429s, deliver503s int64)
+	// FlusherDeliverCallStats optionally returns per-attempt /deliver call
+	// latencies (all, regular, 512 KiB) recorded during the load phase inside
+	// the broker flusher, plus a reset hook called after the baseline phase.
+	FlusherDeliverCallStats func() (all, regular, large []time.Duration)
+	ResetDeliverCallStats   func()
+	// FlusherNotReachedStats optionally returns the count and details of
+	// /deliver batches that exhausted pre-paste retries on 503/not_reached.
+	FlusherNotReachedStats func() (exhausted int64, details []string)
+	// DeliverBaselineProbe, when set in ModeDeliver, executes one unloaded
+	// /deliver call against agentID during the baseline phase and returns the
+	// per-attempt /deliver call duration.
+	DeliverBaselineProbe func(ctx context.Context, agentID string) (time.Duration, error)
 	// OnLoadComplete, when non-nil, is called after the load loops finish and
 	// before fake agents are closed (e.g. to drain buffered broker flushes).
 	OnLoadComplete func(ctx context.Context) error
@@ -261,6 +273,14 @@ type Config struct {
 	RotateToken func(ctx context.Context, agentID string) error
 	// BrokerRPC invokes one hub->broker list/status/logs RPC. Optional.
 	BrokerRPC func(ctx context.Context, seq int) error
+	// BrokerRPCWithUpstream, when set, is used instead of BrokerRPC so each
+	// /logs response can report its serving hub (X-Cdt-Upstream) for L6b
+	// relay-hop classification.
+	BrokerRPCWithUpstream func(ctx context.Context, seq int) (upstream string, err error)
+	// BrokerUpstream optionally specifies the LB X-Cdt-Upstream name of the
+	// broker's pinned hub for L6b relay-hop classification (when unset, matched
+	// against the broker's Welcome.relay_instance_id).
+	BrokerUpstream string
 	// BrokerSessionHighWater optionally returns the broker-side inbound
 	// conduit RPC in-flight high-water mark observed inside the broker handler.
 	BrokerSessionHighWater func() int64
@@ -345,13 +365,14 @@ func RobustBaselineP99(samples []time.Duration) (time.Duration, bool) {
 type LatencyStats struct {
 	Count int           `json:"count"`
 	P50   time.Duration `json:"p50"`
+	P95   time.Duration `json:"p95"`
 	P99   time.Duration `json:"p99"`
 	Max   time.Duration `json:"max"`
 }
 
-// SummarizeLatencies computes count, nearest-rank p50, nearest-rank p99, and
-// max over samples. Nearest-rank uses idx = ceil(p*n) - 1, so p99 equals the
-// maximum for n <= 100 and never drops the worst sample at small n.
+// SummarizeLatencies computes count, nearest-rank p50, p95, p99, and max over
+// samples. Nearest-rank uses idx = ceil(p*n) - 1, so p99 equals the maximum
+// for n <= 100 and never drops the worst sample at small n.
 func SummarizeLatencies(samples []time.Duration) LatencyStats {
 	if len(samples) == 0 {
 		return LatencyStats{}
@@ -372,6 +393,7 @@ func SummarizeLatencies(samples []time.Duration) LatencyStats {
 	return LatencyStats{
 		Count: n,
 		P50:   pct(0.50),
+		P95:   pct(0.95),
 		P99:   pct(0.99),
 		Max:   cp[n-1],
 	}
@@ -432,6 +454,8 @@ type Result struct {
 	Deliver429s                    int64
 	FlusherDeliver429s             int64
 	FlusherDeliver503s             int64
+	FlusherNotReachedExhausted     int64
+	FlusherNotReachedDetails       []string
 	DeliverErrors                  int64
 	DrainExcusedDeliverErrors      int64
 	LargeBodySucceeded             int64
@@ -442,13 +466,19 @@ type Result struct {
 	RotateTokenErrors              int64
 	BrokerRPCSucceeded             int64
 	BrokerRPCErrors                int64
+	BrokerRPCsRemote               int64
+	BrokerRPCsLocal                int64
+	BrokerRPCsRemotePreDrain       int64
+	BrokerRPCsLocalPreDrain        int64
 	DrainExcusedBrokerRPCErrors    int64
 	BrokerRelocationErrors         int64
 	BrokerRelocationWindow         time.Duration
 	BrokerRelocationBudget         time.Duration
 	BrokerRPC429s                  int64
 	BaselineControlErrors          int64
+	BaselineDeliverCallErrors      int64
 	ControlProbeSucceeded          int64
+	ControlProbeOmittedTicks       int64
 	ControlProbeErrors             int64
 	DrainExcusedControlErrors      int64
 	Control429s                    int64
@@ -510,18 +540,22 @@ type Result struct {
 	MemorySampleErrors             int64
 	MemorySamples                  []MemorySample
 
-	DeliverLatencies         []time.Duration
-	DeliverPasteLatencies    []time.Duration
-	LargePasteLatencies      []time.Duration
-	SendToReceiptDelays      []time.Duration
-	RawSendToReceiptDelays   []time.Duration
-	CombinedDeliverLatencies []time.Duration
-	RotateLatencies          []time.Duration
-	BrokerRPCLatencies       []time.Duration
-	BaselineControlLatencies []time.Duration
-	LoadControlLatencies     []time.Duration
-	PTYLatencies             []time.Duration
-	FirstError               error
+	DeliverLatencies             []time.Duration
+	DeliverPasteLatencies        []time.Duration
+	LargePasteLatencies          []time.Duration
+	BaselineDeliverCallLatencies []time.Duration
+	LoadDeliverCallLatencies     []time.Duration
+	LoadDeliverCallRegular       []time.Duration
+	LoadDeliverCall512K          []time.Duration
+	SendToReceiptDelays          []time.Duration
+	RawSendToReceiptDelays       []time.Duration
+	CombinedDeliverLatencies     []time.Duration
+	RotateLatencies              []time.Duration
+	BrokerRPCLatencies           []time.Duration
+	BaselineControlLatencies     []time.Duration
+	LoadControlLatencies         []time.Duration
+	PTYLatencies                 []time.Duration
+	FirstError                   error
 }
 
 // ShouldExcuseDrainError reports whether a post-upgrade error (without an
@@ -619,7 +653,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	if mode == ModeDeliver && cfg.Deliver == nil {
 		return nil, errors.New("c19driver: Deliver callback is required in deliver mode")
 	}
-	if mode == ModeBrokerRPC && cfg.BrokerRPC == nil {
+	if mode == ModeBrokerRPC && cfg.BrokerRPC == nil && cfg.BrokerRPCWithUpstream == nil {
 		return nil, errors.New("c19driver: BrokerRPC callback is required in broker-rpc mode")
 	}
 	if cfg.Duration <= 0 {
@@ -658,7 +692,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	enablePTY := cfg.EnablePTY || mode == ModePhase2 || cfg.PTYWorker != nil || cfg.ControlProbe != nil
-	runBrokerRPC := cfg.BrokerRPC != nil && (cfg.BrokerRPCCount > 0 || cfg.BrokerRPCContinuous || mode == ModeBrokerRPC)
+	runBrokerRPC := (cfg.BrokerRPC != nil || cfg.BrokerRPCWithUpstream != nil) && (cfg.BrokerRPCCount > 0 || cfg.BrokerRPCContinuous || mode == ModeBrokerRPC)
 	drainWindow := cfg.DrainDeadline
 	if drainWindow <= 0 {
 		drainWindow = 30 * time.Second
@@ -686,6 +720,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		postDrainWork            atomic.Int64
 		postDrainReplacementWork atomic.Int64
 		baselineControlErr       atomic.Int64
+		baselineDeliverCallErr   atomic.Int64
+		controlProbeOmitted      atomic.Int64
 		drainExcusedControlErr   atomic.Int64
 		drainExcusedPTYErr       atomic.Int64
 		admittedCounts           = make([]atomic.Int64, len(cfg.Agents))
@@ -952,6 +988,54 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	// Warmup probes discard initial TCP/TLS setup latency so baseline p99 is not
 	// biased high.
 	runBaselineProbes(probeAgentIdx)
+
+	// Unloaded /deliver call baseline phase (ModeDeliver only, before stalled
+	// tunnel and load loops). Batches across up to 15 non-drained agents so
+	// 30 samples (each with 600ms extra submits) complete in ~1.5s while
+	// remaining completely unloaded.
+	if mode == ModeDeliver && cfg.DeliverBaselineProbe != nil && cfg.BaselineControlSamples > 0 && len(candidates) > 0 {
+		// 2 warmup probes on candidates[0]
+		for i := 0; i < warmupSamples; i++ {
+			callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			_, _ = cfg.DeliverBaselineProbe(callCtx, cfg.Agents[candidates[0]].AgentID)
+			cancel()
+		}
+		batchSize := min(15, len(candidates))
+		var baseSeq atomic.Int64
+		var baseWg sync.WaitGroup
+		for w := 0; w < batchSize; w++ {
+			agID := cfg.Agents[candidates[w]].AgentID
+			baseWg.Add(1)
+			go func(agentID string) {
+				defer baseWg.Done()
+				for {
+					idx := int(baseSeq.Add(1) - 1)
+					if idx >= cfg.BaselineControlSamples {
+						return
+					}
+					callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+					d, derr := cfg.DeliverBaselineProbe(callCtx, agentID)
+					cancel()
+					if derr != nil {
+						baselineDeliverCallErr.Add(1)
+						mu.Lock()
+						if res.FirstError == nil {
+							res.FirstError = fmt.Errorf("baseline deliver call agent %s: %w", agentID, derr)
+						}
+						mu.Unlock()
+						continue
+					}
+					mu.Lock()
+					res.BaselineDeliverCallLatencies = append(res.BaselineDeliverCallLatencies, d)
+					mu.Unlock()
+				}
+			}(agID)
+		}
+		baseWg.Wait()
+		if cfg.ResetDeliverCallStats != nil {
+			cfg.ResetDeliverCallStats()
+		}
+	}
 
 	recordErr := func(e error) {
 		if e == nil {
@@ -1471,8 +1555,12 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		}
 	}
 
-	// 3b. Fixed-rate under-load control probe loop on probeAgentIdx (shares its
+	// 3b. Open-loop under-load control probe loop on probeAgentIdx (shares its
 	//     conduit session with the stalled tunnel, off the broker-RPC churn path).
+	//     Scheduled at absolute tick times loadStart + (k+1)*probeInterval so a
+	//     blocking stall cannot silently drop ticks (coordinated omission): every
+	//     tick that could not start before the blocked probe finished is recorded
+	//     with its actual delay (doneAt - intendedTick).
 	if cfg.ControlProbe != nil && cfg.BaselineControlSamples > 0 && probeAgentIdx >= 0 {
 		probeAgentID := cfg.Agents[probeAgentIdx].AgentID
 		probeInterval := time.Duration(float64(time.Second) / cfg.ControlProbeRate)
@@ -1482,42 +1570,68 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			tick := time.NewTicker(probeInterval)
-			defer tick.Stop()
-			for {
-				select {
-				case <-loadCtx.Done():
+			for k := 0; ; k++ {
+				intended := loadStart.Add(time.Duration(k+1) * probeInterval)
+				if !intended.Before(loadDeadline) {
 					return
-				case <-tick.C:
-					cur := controlInFlight.Add(1)
-					updateHighWater(&controlHighWater, cur)
-					callCtx, cancel := context.WithTimeout(loadCtx, 10*time.Second)
-					start := time.Now()
-					err := cfg.ControlProbe(callCtx, probeAgentID)
-					elapsed := time.Since(start)
-					cancel()
-					controlInFlight.Add(-1)
-					if is429(err) {
-						control429.Add(1)
-					}
-					if err != nil {
-						if atLoadEnd() {
-							return
-						}
-						if shouldExcuseErr(probeAgentIdx, err) {
-							drainExcusedControlErr.Add(1)
-						} else {
-							controlErr.Add(1)
-							recordErr(fmt.Errorf("control probe agent %s: %w", probeAgentID, err))
-						}
-						continue
-					}
-					controlOK.Add(1)
-					recordPostDrainForAgent(probeAgentIdx)
-					mu.Lock()
-					res.LoadControlLatencies = append(res.LoadControlLatencies, elapsed)
-					mu.Unlock()
 				}
+				if wait := time.Until(intended); wait > 0 {
+					select {
+					case <-loadCtx.Done():
+						return
+					case <-time.After(wait):
+					}
+				}
+				if loadCtx.Err() != nil {
+					return
+				}
+				cur := controlInFlight.Add(1)
+				updateHighWater(&controlHighWater, cur)
+				callCtx, cancel := context.WithTimeout(loadCtx, 10*time.Second)
+				err := cfg.ControlProbe(callCtx, probeAgentID)
+				doneAt := time.Now()
+				elapsed := doneAt.Sub(intended)
+				cancel()
+				controlInFlight.Add(-1)
+				if is429(err) {
+					control429.Add(1)
+				}
+				if err != nil {
+					if atLoadEnd() {
+						return
+					}
+					if shouldExcuseErr(probeAgentIdx, err) {
+						drainExcusedControlErr.Add(1)
+					} else {
+						controlErr.Add(1)
+						recordErr(fmt.Errorf("control probe agent %s: %w", probeAgentID, err))
+					}
+					// Advance k past ticks elapsed during the failed call.
+					for {
+						nextIntended := loadStart.Add(time.Duration(k+2) * probeInterval)
+						if !nextIntended.Before(doneAt) || !nextIntended.Before(loadDeadline) {
+							break
+						}
+						k++
+					}
+					continue
+				}
+				controlOK.Add(1)
+				recordPostDrainForAgent(probeAgentIdx)
+				mu.Lock()
+				res.LoadControlLatencies = append(res.LoadControlLatencies, elapsed)
+				// Coordinated-omission accounting: record any ticks whose
+				// intended start passed while this probe was blocked.
+				for {
+					nextIntended := loadStart.Add(time.Duration(k+2) * probeInterval)
+					if !nextIntended.Before(doneAt) || !nextIntended.Before(loadDeadline) {
+						break
+					}
+					k++
+					controlProbeOmitted.Add(1)
+					res.LoadControlLatencies = append(res.LoadControlLatencies, doneAt.Sub(nextIntended))
+				}
+				mu.Unlock()
 			}
 		}()
 	}
@@ -1609,7 +1723,15 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					}
 					callCtx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
 					start := time.Now()
-					err := cfg.BrokerRPC(callCtx, seq)
+					var (
+						upstream string
+						err      error
+					)
+					if cfg.BrokerRPCWithUpstream != nil {
+						upstream, err = cfg.BrokerRPCWithUpstream(callCtx, seq)
+					} else {
+						err = cfg.BrokerRPC(callCtx, seq)
+					}
 					elapsed := time.Since(start)
 					cancel()
 					brokerInFlight.Add(-1)
@@ -1649,11 +1771,35 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					} else {
 						brokerOK.Add(1)
 						// Never count broker /logs RPCs as agent replacement work.
-						if drainTriggered.Load() > 0 {
+						preDrain := drainTriggered.Load() <= 0
+						if !preDrain {
 							postDrainWork.Add(1)
+						}
+						var brokerRelay string
+						if cfg.BrokerSessionStats != nil {
+							brokerRelay, _, _ = cfg.BrokerSessionStats()
 						}
 						mu.Lock()
 						res.BrokerRPCLatencies = append(res.BrokerRPCLatencies, elapsed)
+						if upstream != "" && (cfg.BrokerUpstream != "" || brokerRelay != "") {
+							sameNode := false
+							if cfg.BrokerUpstream != "" {
+								sameNode = upstream == cfg.BrokerUpstream
+							} else {
+								sameNode = upstream == brokerRelay || strings.HasSuffix(brokerRelay, "-"+upstream)
+							}
+							if sameNode {
+								res.BrokerRPCsLocal++
+								if preDrain {
+									res.BrokerRPCsLocalPreDrain++
+								}
+							} else {
+								res.BrokerRPCsRemote++
+								if preDrain {
+									res.BrokerRPCsRemotePreDrain++
+								}
+							}
+						}
 						mu.Unlock()
 					}
 					if cfg.BrokerRPCPacing > 0 {
@@ -1809,6 +1955,17 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		res.FlusherDeliver429s = f429
 		res.FlusherDeliver503s = f503
 	}
+	if cfg.FlusherDeliverCallStats != nil {
+		all, reg, large := cfg.FlusherDeliverCallStats()
+		res.LoadDeliverCallLatencies = all
+		res.LoadDeliverCallRegular = reg
+		res.LoadDeliverCall512K = large
+	}
+	if cfg.FlusherNotReachedStats != nil {
+		exh, details := cfg.FlusherNotReachedStats()
+		res.FlusherNotReachedExhausted = exh
+		res.FlusherNotReachedDetails = details
+	}
 	res.DeliverErrors = deliverErr.Load()
 	res.DrainExcusedDeliverErrors = drainExcusedDeliverErr.Load()
 	res.LargeBodySucceeded = largeOK.Load()
@@ -1826,7 +1983,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 	res.BrokerRPC429s = broker429.Load()
 	res.BaselineControlErrors = baselineControlErr.Load()
+	res.BaselineDeliverCallErrors = baselineDeliverCallErr.Load()
 	res.ControlProbeSucceeded = controlOK.Load()
+	res.ControlProbeOmittedTicks = controlProbeOmitted.Load()
 	res.ControlProbeErrors = controlErr.Load()
 	res.DrainExcusedControlErrors = drainExcusedControlErr.Load()
 	res.Control429s = control429.Load()

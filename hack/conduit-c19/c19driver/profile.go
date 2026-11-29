@@ -37,13 +37,18 @@ const (
 	L6RequiredExtraSubmits      = 2
 	L6RequiredExtraSubmitDelay  = 300 * time.Millisecond
 	L6MinLargeBodyCount         = 10
-	L6MinRPCConcurrency         = conduit.DefaultMaxConcurrentRPCs // 128
-	L6MinSustainedConcShare     = 0.70                             // >= 70% of 100ms steady-state samples >= 116
-	L6MinRemotePeriodicShare    = 0.25                             // >= 25% of periodic deliveries cross a relay hop
-	L6MinRemoteLargeCount       = int64(1)                         // >= 1 512 KiB delivery crosses a relay hop
-	L6MaxDrainToleranceFraction = 0.5                              // drain-deadline-tolerance <= drain_deadline / 2
-	L6MaxDrainToleranceCap      = 10 * time.Second                 // absolute cap on drain-deadline-tolerance
-	L6MaxClockSkewAbs           = time.Duration(0)                 // Lane 2a single-host profile requires 0 clock skew
+	L6MinRPCConcurrency         = conduit.DefaultMaxConcurrentRPCs          // 128
+	L6MinSustainedConcShare     = 0.70                                      // >= 70% of 100ms steady-state samples >= 116
+	L6MinRemotePeriodicShare    = 0.25                                      // >= 25% of periodic deliveries cross a relay hop
+	L6MinRemoteLargeCount       = int64(1)                                  // >= 1 512 KiB delivery crosses a relay hop
+	L6MaxDrainToleranceFraction = 0.5                                       // drain-deadline-tolerance <= drain_deadline / 2
+	L6MaxDrainToleranceCap      = 10 * time.Second                          // absolute cap on drain-deadline-tolerance
+	L6HubShutdownGrace          = 15 * time.Second                          // frozen L6 hub shutdown_grace
+	L6DrainGraceHeadroom        = 2 * time.Second                           // hub Conduit drain cap = shutdown_grace - 2s
+	L6DrainDeadline             = L6HubShutdownGrace - L6DrainGraceHeadroom // 13s
+	L6MinControlLoadFraction    = 0.90                                      // load_n >= 90% of expected control probe ticks
+	L6MinBrokerRPCRemoteShare   = 0.25                                      // >= 25% of broker /logs RPCs cross a relay hop in L6b
+	L6MaxClockSkewAbs           = time.Duration(0)                          // Lane 2a single-host profile requires 0 clock skew
 )
 
 // L6Profile describes the frozen acceptance workload requirements for a C19 mode.
@@ -122,6 +127,7 @@ type WorkloadParams struct {
 	EffectiveMaxConcurrentRPCs int      `json:"effective_max_concurrent_rpcs"`
 	BrokerDebounceMS           int64    `json:"broker_debounce_ms,omitempty"`
 	ClockSkewMS                float64  `json:"clock_skew_ms"`
+	HubShutdownGraceMS         int64    `json:"hub_shutdown_grace_ms,omitempty"`
 	DrainDeadlineMS            int64    `json:"drain_deadline_ms,omitempty"`
 	DrainDeadlineToleranceMS   int64    `json:"drain_deadline_tolerance_ms,omitempty"`
 	StalledTunnel              bool     `json:"stalled_tunnel"`
@@ -189,10 +195,23 @@ func EvaluateProfileDeviations(mode Mode, w WorkloadParams) (all []string, byBar
 		add(fmt.Sprintf("non_default_max_concurrent_rpcs=%d", w.EffectiveMaxConcurrentRPCs), BarHTTP429Count)
 	}
 
-	if w.DrainDeadlineMS > 0 && w.DrainDeadlineToleranceMS > 0 {
-		maxTolMS := min(int64(float64(w.DrainDeadlineMS)*L6MaxDrainToleranceFraction), L6MaxDrainToleranceCap.Milliseconds())
-		if w.DrainDeadlineToleranceMS > maxTolMS {
-			add(fmt.Sprintf("drain_deadline_tolerance_ms=%d>%d", w.DrainDeadlineToleranceMS, maxTolMS), BarPlannedDrain4503)
+	if w.DrainDeadlineMS > 0 {
+		graceMS := w.HubShutdownGraceMS
+		if graceMS <= 0 {
+			graceMS = L6HubShutdownGrace.Milliseconds()
+		}
+		if graceMS != L6HubShutdownGrace.Milliseconds() {
+			add(fmt.Sprintf("hub_shutdown_grace_ms=%d!=%d", graceMS, L6HubShutdownGrace.Milliseconds()), BarPlannedDrain4503)
+		}
+		expectedDeadlineMS := graceMS - L6DrainGraceHeadroom.Milliseconds()
+		if w.DrainDeadlineMS != expectedDeadlineMS {
+			add(fmt.Sprintf("drain_deadline_ms=%d!=%d", w.DrainDeadlineMS, expectedDeadlineMS), BarPlannedDrain4503)
+		}
+		if w.DrainDeadlineToleranceMS > 0 {
+			maxTolMS := min(int64(float64(w.DrainDeadlineMS)*L6MaxDrainToleranceFraction), L6MaxDrainToleranceCap.Milliseconds())
+			if w.DrainDeadlineToleranceMS > maxTolMS {
+				add(fmt.Sprintf("drain_deadline_tolerance_ms=%d>%d", w.DrainDeadlineToleranceMS, maxTolMS), BarPlannedDrain4503)
+			}
 		}
 	}
 
