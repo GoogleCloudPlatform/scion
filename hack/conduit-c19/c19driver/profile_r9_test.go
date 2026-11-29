@@ -255,6 +255,8 @@ func driveFakeClock(t *testing.T, fakeClk *clock.Fake, duration time.Duration, e
 		const stepSize = 2 * time.Millisecond
 		for elapsed := time.Duration(0); elapsed < duration; {
 			if !fakeClk.WaitFor(30*time.Second, func(n int) bool { return n >= expectedTimers }) {
+				t.Errorf("driveFakeClock: timed out waiting for %d pending timers (have %d) at elapsed=%s",
+					expectedTimers, fakeClk.Pending(), elapsed)
 				return
 			}
 			step := stepSize
@@ -393,6 +395,90 @@ func TestFullCycleWorkerStaggerSmoothsOccupancy(t *testing.T) {
 	assert.GreaterOrEqual(t, res.BrokerSessionConcP10, int64(70),
 		"full-cycle stagger must keep steady-state p10 near 85 (got p10=%d, p50=%d, hw=%d)",
 		res.BrokerSessionConcP10, res.BrokerSessionConcP50, res.MaxConcurrentBrokerSessionRPCs)
+}
+
+// TestDefaultClock_LoadDeadlinePropagatedToCallbacks pins that when Config.Clock
+// is unset (the default real clock), loadCtx is created with context.WithDeadline
+// so load-phase callbacks (ControlProbe and continuous BrokerRPC) observe the
+// load-window deadline via ctx.Deadline() rather than only their 10s/15s
+// per-call timeout.
+func TestDefaultClock_LoadDeadlinePropagatedToCallbacks(t *testing.T) {
+	t.Run("control_probe_sees_load_deadline", func(t *testing.T) {
+		hubA := startFakeRelayServer(t, "hub-a")
+		var (
+			calls       atomic.Int64
+			loadCalls   atomic.Int64
+			withLoadDL  atomic.Int64
+			maxObserved atomic.Int64
+		)
+		const dur = 300 * time.Millisecond
+		_, err := Run(context.Background(), Config{
+			Mode:                   ModePhase2,
+			Duration:               dur,
+			ControlProbeRate:       20.0,
+			BaselineControlSamples: 2,
+			Agents: []AgentTarget{
+				{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL},
+			},
+			ControlProbe: func(ctx context.Context, _ string) error {
+				c := calls.Add(1)
+				if c > 4 { // 2 warmup + 2 baseline
+					loadCalls.Add(1)
+					if dl, ok := ctx.Deadline(); ok {
+						rem := time.Until(dl)
+						updateHighWater(&maxObserved, int64(rem))
+						// Load deadline is <= 300ms away (well below the 10s per-call timeout).
+						if rem <= 2*time.Second {
+							withLoadDL.Add(1)
+						}
+					}
+				}
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.Greater(t, loadCalls.Load(), int64(0), "expected at least one load-phase ControlProbe call")
+		assert.Equal(t, loadCalls.Load(), withLoadDL.Load(),
+			"every load-phase ControlProbe must see the load deadline via ctx.Deadline() (max remaining=%s)",
+			time.Duration(maxObserved.Load()))
+	})
+
+	t.Run("broker_rpc_continuous_sees_load_deadline", func(t *testing.T) {
+		hubA := startFakeRelayServer(t, "hub-a")
+		var (
+			rpcCalls    atomic.Int64
+			withLoadDL  atomic.Int64
+			maxObserved atomic.Int64
+		)
+		const dur = 300 * time.Millisecond
+		_, err := Run(context.Background(), Config{
+			Mode:                 ModeBrokerRPC,
+			Duration:             dur,
+			BrokerRPCContinuous:  true,
+			BrokerRPCConcurrency: 2,
+			BrokerRPCPacing:      50 * time.Millisecond,
+			Agents: []AgentTarget{
+				{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL},
+			},
+			BrokerRPC: func(ctx context.Context, _ int) error {
+				rpcCalls.Add(1)
+				if dl, ok := ctx.Deadline(); ok {
+					rem := time.Until(dl)
+					updateHighWater(&maxObserved, int64(rem))
+					// Load deadline is <= 300ms away (well below the 15s per-call timeout).
+					if rem <= 2*time.Second {
+						withLoadDL.Add(1)
+					}
+				}
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.Greater(t, rpcCalls.Load(), int64(0), "expected at least one continuous BrokerRPC call")
+		assert.Equal(t, rpcCalls.Load(), withLoadDL.Load(),
+			"every continuous BrokerRPC must see the load deadline via ctx.Deadline() (max remaining=%s)",
+			time.Duration(maxObserved.Load()))
+	})
 }
 
 type admittedAgentSess struct {

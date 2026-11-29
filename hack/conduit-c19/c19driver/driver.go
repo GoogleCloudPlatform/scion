@@ -230,7 +230,9 @@ type Config struct {
 	PTYCount int
 	// Clock optionally overrides the time source used for the load-window
 	// deadline and broker-RPC worker stagger, pacing, and occupancy sampling
-	// loops (defaults to clock.Real()). Intended for deterministic unit tests.
+	// loops (defaults to clock.Real()). Intended for deterministic unit tests;
+	// only supported for ModeBrokerRPC without ControlProbe, Deliver, or
+	// MemorySampler.
 	Clock clock.Clock
 
 	// ClockSkew is subtracted from raw (receipt - hub_send) send-to-receipt
@@ -1437,19 +1439,30 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	)
 
 	clk := cfg.Clock
+	realClk := clock.Real()
+	useRealClock := clk == nil || clk == realClk
 	if clk == nil {
-		clk = clock.Real()
+		clk = realClk
 	}
 
 	inLoadPhase.Store(true)
 	loadStart := clk.Now()
 	loadDeadline := loadStart.Add(cfg.Duration)
-	loadCtx, loadCancel := context.WithCancel(ctx)
-	loadTimer := clk.AfterFunc(cfg.Duration, loadCancel)
-	defer func() {
-		loadTimer.Stop()
-		loadCancel()
-	}()
+	var (
+		loadCtx    context.Context
+		loadCancel context.CancelFunc
+	)
+	if useRealClock {
+		loadCtx, loadCancel = context.WithDeadline(ctx, loadDeadline)
+		defer loadCancel()
+	} else {
+		loadCtx, loadCancel = context.WithCancel(ctx)
+		loadTimer := clk.AfterFunc(cfg.Duration, loadCancel)
+		defer func() {
+			loadTimer.Stop()
+			loadCancel()
+		}()
+	}
 	atLoadEnd := func() bool {
 		return loadCtx.Err() != nil || !clk.Now().Before(loadDeadline.Add(-5*time.Millisecond))
 	}
