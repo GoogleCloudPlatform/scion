@@ -950,6 +950,13 @@ func (s *Server) addGroupMember(w http.ResponseWriter, r *http.Request, group *s
 	ctx := r.Context()
 	groupID := group.ID
 
+	// Check URL-scoped addMember permission before reading the request body.
+	// Role-hierarchy and CanDelegate checks run in authorizeGroupMemberGrant
+	// after decode because they depend on the requested role and member.
+	if !s.authorize(w, r, groupResource(group), ActionAddMember) {
+		return
+	}
+
 	var req AddGroupMemberRequest
 	if err := readJSON(r, &req); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
@@ -976,9 +983,9 @@ func (s *Server) addGroupMember(w http.ResponseWriter, r *http.Request, group *s
 		return
 	}
 
-	// Authorization on the group: addMember, the role hierarchy, and the
-	// delegation check (see authorizeGroupMemberGrant).
-	grant, ok := s.authorizeGroupMemberGrant(w, r, group, req.Role, req.MemberType, req.MemberID)
+	// Authorization on the group: role hierarchy and delegation check
+	// (ActionAddMember was already checked before reading the body).
+	grant, ok := s.authorizeGroupMemberGrant(w, r, group, req.Role, req.MemberType, req.MemberID, true)
 	if !ok {
 		return
 	}
@@ -1228,13 +1235,15 @@ func (s *Server) auditGroupMemberRemoveTx(ctx context.Context, tx store.Store, g
 // record and, for a user access token, the group closure authority read
 // before CanDelegate ran, which the membership transaction re-reads
 // (recheckGroupClosureTx).
-func (s *Server) authorizeGroupMemberGrant(w http.ResponseWriter, r *http.Request, group *store.Group, role, memberType, memberID string) (grant groupMemberGrant, ok bool) {
+func (s *Server) authorizeGroupMemberGrant(w http.ResponseWriter, r *http.Request, group *store.Group, role, memberType, memberID string, addMemberChecked bool) (grant groupMemberGrant, ok bool) {
 	ctx := r.Context()
 
 	// Only group owners, group admins or callers granted group.addMember
 	// may add members.
-	if !s.authorize(w, r, groupResource(group), ActionAddMember) {
-		return groupMemberGrant{}, false
+	if !addMemberChecked {
+		if !s.authorize(w, r, groupResource(group), ActionAddMember) {
+			return groupMemberGrant{}, false
+		}
 	}
 
 	// Enforce role-hierarchy: only owners can add owners/admins; admins can only add members.
@@ -1345,7 +1354,7 @@ func (s *Server) authorizeGroupMemberGrant(w http.ResponseWriter, r *http.Reques
 // including the delegation check on parent's closure. It writes the refusal
 // response and returns ok=false when the caller may not.
 func (s *Server) authorizeChildGroupGrant(w http.ResponseWriter, r *http.Request, parent *store.Group) (groupMemberGrant, bool) {
-	return s.authorizeGroupMemberGrant(w, r, parent, store.GroupMemberRoleMember, store.GroupMemberTypeGroup, "")
+	return s.authorizeGroupMemberGrant(w, r, parent, store.GroupMemberRoleMember, store.GroupMemberTypeGroup, "", false)
 }
 
 // groupOwnerTokenRefusal is the one refusal a user access token gets when

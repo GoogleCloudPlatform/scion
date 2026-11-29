@@ -2086,6 +2086,16 @@ func (s *Server) handleInviteRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Check authorized domains before reading the request body.
+	authorizedDomains := s.AuthorizedDomains()
+	if len(authorizedDomains) > 0 {
+		if !isEmailInDomains(strings.ToLower(user.Email()), authorizedDomains) {
+			writeError(w, http.StatusForbidden, "unauthorized_domain",
+				"your email domain is not authorized to join this hub", nil)
+			return
+		}
+	}
+
 	var req struct {
 		Code string `json:"code"`
 	}
@@ -2102,16 +2112,6 @@ func (s *Server) handleInviteRedeem(w http.ResponseWriter, r *http.Request) {
 	if s.inviteService == nil {
 		InternalError(w)
 		return
-	}
-
-	// Check authorized domains before allowing redemption
-	authorizedDomains := s.AuthorizedDomains()
-	if len(authorizedDomains) > 0 {
-		if !isEmailInDomains(strings.ToLower(user.Email()), authorizedDomains) {
-			writeError(w, http.StatusForbidden, "unauthorized_domain",
-				"your email domain is not authorized to join this hub", nil)
-			return
-		}
 	}
 
 	invite, err := s.inviteService.RedeemCode(r.Context(), req.Code, user.Email(), user.ID())

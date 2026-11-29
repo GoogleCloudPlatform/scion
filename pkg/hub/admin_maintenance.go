@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/rebuildpreflight"
 	"github.com/GoogleCloudPlatform/scion/pkg/preflight"
@@ -175,6 +176,10 @@ func (s *Server) executeMigration(w http.ResponseWriter, r *http.Request, key st
 	// than silently starting a real run (ptone/scion#1976).
 	params, err := parseMigrationRunRequest(r)
 	if err != nil {
+		if apierr.IsMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+			return
+		}
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, err.Error(), nil)
 		return
 	}
@@ -280,8 +285,9 @@ func parseMigrationRunRequest(r *http.Request) (map[string]string, error) {
 	var body map[string]interface{}
 	if r.Body != nil {
 		defer func() { _ = r.Body.Close() }()
+		r.Body = http.MaxBytesReader(nil, r.Body, apierr.DefaultMaxJSONBodyBytes)
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("invalid request body: %v", err)
+			return nil, fmt.Errorf("invalid request body: %w", err)
 		}
 	}
 	params := parseMigrationParams(body)
@@ -522,7 +528,11 @@ func (s *Server) executeOperation(w http.ResponseWriter, r *http.Request, key st
 	var body map[string]interface{}
 	if r.Body != nil {
 		defer func() { _ = r.Body.Close() }()
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		r.Body = http.MaxBytesReader(w, r.Body, apierr.DefaultMaxJSONBodyBytes)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && apierr.IsMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+			return
+		}
 	}
 	// Check the request as sent, before the parameter parser trims or
 	// drops anything (for example the branch of a Rebuild from git, or

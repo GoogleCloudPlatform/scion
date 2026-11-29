@@ -95,6 +95,22 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	agent, err := s.store.GetAgent(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Agent")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	if agent.RuntimeBrokerID != brokerID {
+		logAuthzDenial(r, GetIdentityFromContext(ctx), Resource{Type: permissions.ResourceBroker, ID: brokerID}, ActionUpdate,
+			"deliver for an agent not assigned to this broker")
+		Forbidden(w)
+		return
+	}
+
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxDeliverRequestBody))
 	if err != nil {
 		writeDeliverAnswer(w, http.StatusRequestEntityTooLarge, agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeTooLarge, Field: agentcontrol.FieldBody})
@@ -121,22 +137,6 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 			field = fe.Field
 		}
 		writeDeliverAnswer(w, http.StatusBadRequest, agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeInvalid, Field: field})
-		return
-	}
-
-	agent, err := s.store.GetAgent(ctx, agentID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Agent")
-			return
-		}
-		writeErrorFromErr(w, err, "")
-		return
-	}
-	if agent.RuntimeBrokerID != brokerID {
-		logAuthzDenial(r, GetIdentityFromContext(ctx), Resource{Type: permissions.ResourceBroker, ID: brokerID}, ActionUpdate,
-			"deliver for an agent not assigned to this broker")
-		Forbidden(w)
 		return
 	}
 
