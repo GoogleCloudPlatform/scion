@@ -72,24 +72,15 @@ func startTrajectoryRunner(
 		}
 	}
 
-	var originHubID string
-	resolveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	if id, rerr := newAnalyticsHubIDResolver(newClient)(resolveCtx); rerr == nil {
-		originHubID = strings.TrimSpace(id)
-	} else {
-		log.Debug("Trajectory shipper: hub ID not resolved at startup: %v", rerr)
-	}
-	cancel()
-
 	runner, err := trajectory.NewRunner(trajectory.Config{
-		HomeDir:          agentHome,
-		RunID:            runID,
-		Harness:          harnessName,
-		OriginHubID:      originHubID,
-		Uploader:         hub.NewTrajectoryUploaderWithProvider(newClient),
-		PeriodicInterval: periodicInterval,
-		OwnerUID:         targetUID,
-		OwnerGID:         targetGID,
+		HomeDir:            agentHome,
+		RunID:              runID,
+		Harness:            harnessName,
+		ResolveOriginHubID: newAnalyticsHubIDResolver(newClient),
+		Uploader:           hub.NewTrajectoryUploaderWithProvider(newClient),
+		PeriodicInterval:   periodicInterval,
+		OwnerUID:           targetUID,
+		OwnerGID:           targetGID,
 	})
 	if err != nil {
 		log.Warn("Failed to initialize trajectory shipper: %v", err)

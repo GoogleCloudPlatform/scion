@@ -25,6 +25,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
@@ -155,6 +156,7 @@ type Config struct {
 // uploads them through an Uploader, and maintains durable watermarks under an
 // exclusive inter-process lock.
 type Shipper struct {
+	mu   sync.RWMutex
 	cfg  Config
 	spec HarnessSpec
 	now  func() time.Time
@@ -206,6 +208,22 @@ func New(cfg Config) (*Shipper, error) {
 		spec: spec,
 		now:  nowFn,
 	}, nil
+}
+
+// SetOriginHubID updates the fallback OriginHubID used when state.json does
+// not already record one. Existing persisted origin_hub_id values are never
+// overwritten. Safe for concurrent use.
+func (s *Shipper) SetOriginHubID(id string) {
+	s.mu.Lock()
+	s.cfg.OriginHubID = id
+	s.mu.Unlock()
+}
+
+func (s *Shipper) originHubID() string {
+	s.mu.RLock()
+	id := s.cfg.OriginHubID
+	s.mu.RUnlock()
+	return id
 }
 
 // BaselineResult summarizes a Baseline call.
@@ -332,7 +350,7 @@ func (s *Shipper) rebaselineLocked(ctx context.Context, st *State, reason string
 		st.Harness = s.spec.Name
 	}
 	if st.OriginHubID == "" {
-		st.OriginHubID = s.cfg.OriginHubID
+		st.OriginHubID = s.originHubID()
 	}
 	if st.Artifacts == nil {
 		st.Artifacts = make(map[string]*ArtifactState)
@@ -711,7 +729,7 @@ func (s *Shipper) initBaselineLocked(existing *State) (*State, []RefusedPath, []
 		st.Harness = s.spec.Name
 	}
 	if st.OriginHubID == "" {
-		st.OriginHubID = s.cfg.OriginHubID
+		st.OriginHubID = s.originHubID()
 	}
 	st.Baselined = true
 	st.BaselinedAt = &now
@@ -867,8 +885,8 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 	}
 
 	originHubDirty := false
-	if st.OriginHubID == "" && s.cfg.OriginHubID != "" {
-		st.OriginHubID = s.cfg.OriginHubID
+	if originID := s.originHubID(); st.OriginHubID == "" && originID != "" {
+		st.OriginHubID = originID
 		originHubDirty = true
 	}
 

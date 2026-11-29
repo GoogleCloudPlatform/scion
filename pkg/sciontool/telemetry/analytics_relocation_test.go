@@ -905,3 +905,89 @@ func TestRelocationParkedUnitClassificationAndFailureInjection(t *testing.T) {
 		})
 	}
 }
+
+// TestRelocationPartialRenameFailureDoesNotLoseParkedEvents verifies Pass-3 O1:
+// when a non-crash rename error interrupts parking after ready-1.jsonl has been
+// moved (leaving ready-2.jsonl, cursor, and relocate_intent on disk), a
+// subsequent RunOnce must not let primary Drain advance the cursor past
+// ready-1.jsonl or delete ready-2.jsonl; after the rename fault clears,
+// recovery finishes parking both ready files and relink delivers both events.
+func TestRelocationPartialRenameFailureDoesNotLoseParkedEvents(t *testing.T) {
+	o := testOutbox(t)
+	if _, err := o.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ev1 := mustAppend(t, o, draftFor("a", "rid1:r1", outboxTestTS), AppendWritten)
+	if _, err := o.finalize(context.Background(), "hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ev2 := mustAppend(t, o, draftFor("a", "rid1:r2", outboxTestTS.Add(time.Second)), AppendWritten)
+	if _, err := o.finalize(context.Background(), "hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure cursor exists at (1, 0) so it is included in the park file list.
+	if err := o.writeCursor(1, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inject a rename failure specifically on ready-2.jsonl (after ready-1.jsonl moves).
+	failReady2 := true
+	o.renameFile = func(oldpath, newpath string) error {
+		if failReady2 && filepath.Base(oldpath) == readyName(2) {
+			return errors.New("injected rename EIO on ready-2")
+		}
+		return os.Rename(oldpath, newpath)
+	}
+
+	cB := &capture{}
+	dB := NewAnalyticsDrainer(o, cB.send, trustedHub("hub-B"))
+	clock := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
+	dB.now = func() time.Time { return clock }
+
+	// Tick 1: unconfirmed candidate (skip Drain check; focus on the confirmed tick).
+	// Set retryAfter in the future only during tick 1 so ready-1 & ready-2 stay pending until confirmation.
+	dB.retryAfter = clock.Add(analyticsRelocationConfirm)
+	dB.RunOnce(context.Background())
+
+	// Tick 2 (confirmed): relocateToHub fails mid-park after moving ready-1.jsonl.
+	// In this SAME RunOnce, primary Drain runs while relocate_intent exists;
+	// it MUST NOT drain ready-2 or advance the cursor past ready-1.
+	clock = clock.Add(analyticsRelocationConfirm)
+	dB.RunOnce(context.Background())
+
+	if len(cB.lines) != 0 {
+		t.Fatalf("primary Drain sent %d lines while relocate_intent was incomplete; want 0", len(cB.lines))
+	}
+	curFile, curOff, err := o.readCursor()
+	if err != nil {
+		t.Fatalf("readCursor: %v", err)
+	}
+	if curFile > 1 || (curFile == 1 && curOff > 0) {
+		t.Fatalf("cursor advanced past parked ready-1 during half-executed relocate_intent: (%d, %d)", curFile, curOff)
+	}
+
+	// Clear the rename fault and run again: recovery completes parking cleanly.
+	failReady2 = false
+	clock = clock.Add(time.Minute)
+	dB.RunOnce(context.Background())
+
+	l := ledger(t, o)
+	if l.PinnedHubID != "hub-B" || l.RelocatedUndelivered != 2 || l.RelocatedHubCount != 1 {
+		t.Fatalf("after recovery: ledger = %+v, want pin=hub-B undelivered=2 hubs=1", l)
+	}
+
+	// Relink back to hub-A: BOTH events from ready-1 and ready-2 must deliver!
+	cA := &capture{}
+	dA := NewAnalyticsDrainer(reopen(t, o), cA.send, trustedHub("hub-A"))
+	runConfirmed(dA)
+	if len(cA.lines) != 2 {
+		t.Fatalf("delivered %d lines on relink, want 2 (no parked event lost)", len(cA.lines))
+	}
+	gotIDs := map[string]bool{}
+	for _, line := range cA.lines {
+		gotIDs[decodeUsage(t, line).EventID] = true
+	}
+	if !gotIDs[ev1.EventID] || !gotIDs[ev2.EventID] {
+		t.Fatalf("delivered IDs = %v, want %s and %s", gotIDs, ev1.EventID, ev2.EventID)
+	}
+}

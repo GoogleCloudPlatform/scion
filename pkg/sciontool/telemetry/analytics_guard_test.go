@@ -702,7 +702,7 @@ func TestGuardRelocationDebounce(t *testing.T) {
 }
 
 // R2 publication order: ObservedHubID and VerifiedHubID are still empty
-// while PinHubID (and, on a confirmed mismatch, recordRelocation) holds
+// while PinHubID (and, on a confirmed mismatch, relocateToHub) holds
 // the outbox lock; they are published only afterwards.
 func TestGuardPublicationOrder(t *testing.T) {
 	type seen struct{ observed, verified string }
@@ -744,11 +744,11 @@ func TestGuardPublicationOrder(t *testing.T) {
 		d.now = func() time.Time { return clock }
 		d.RunOnce(context.Background()) // candidate
 		clock = clock.Add(analyticsRelocationConfirm)
-		got, stop := watch(o, &d, 2) // PinHubID, then recordRelocation
+		got, stop := watch(o, &d, 2) // PinHubID, then relocateToHub
 		d.RunOnce(context.Background())
 		stop()
 		if len(*got) != 2 || (*got)[0] != (seen{}) || (*got)[1] != (seen{}) {
-			t.Fatalf("accessors during PinHubID/recordRelocation = %+v, want empty", *got)
+			t.Fatalf("accessors during PinHubID/relocateToHub = %+v, want empty", *got)
 		}
 		if d.ObservedHubID() != "hub-B" || d.VerifiedHubID() != "hub-B" || ledger(t, o).PinnedHubID != "hub-B" {
 			t.Errorf("after: observed %q verified %q pin %q", d.ObservedHubID(), d.VerifiedHubID(), ledger(t, o).PinnedHubID)

@@ -189,12 +189,14 @@ type AnalyticsDrainer struct {
 	// agrees; a resolution equal to the pin in between clears it.
 	candidate      string
 	candidateSince time.Time
-	// hubCandidate/hubCandidateSince/hubResolveAfter/hubPinConfirmed apply the
-	// same 5-minute confirmation gate to the secondary Hub outbox in dual-run
-	// mode whenever its pin differs from the primary's verified hub.
+	// hubCandidate/hubCandidateSince/hubResolveAfter/hubResolveBackoff/hubPinConfirmed
+	// apply the same 5-minute confirmation gate and 1s..5m resolve backoff to
+	// the secondary Hub outbox in dual-run mode whenever its pin differs from
+	// the primary's verified hub.
 	hubCandidate      string
 	hubCandidateSince time.Time
 	hubResolveAfter   time.Time
+	hubResolveBackoff time.Duration
 	hubPinConfirmed   bool
 	// lastFinalizeWarn rate-limits the unexpected-finalize-failure warning
 	// (drainer goroutine only).
@@ -517,7 +519,16 @@ func (d *AnalyticsDrainer) runOnce(ctx context.Context, final bool) int {
 			rctx, cancel := context.WithTimeout(ctx, analyticsHubIDTimeout)
 			id, err := d.resolve(rctx)
 			cancel()
-			if err == nil {
+			if err != nil {
+				if d.hubResolveBackoff == 0 {
+					d.hubResolveBackoff = analyticsBackoffMin
+				} else if d.hubResolveBackoff *= 2; d.hubResolveBackoff > analyticsBackoffMax {
+					d.hubResolveBackoff = analyticsBackoffMax
+				}
+				d.hubResolveAfter = d.now().Add(d.hubResolveBackoff)
+				log.Debug("Analytics drainer: secondary Hub ID not resolved yet (retry in %s): %v", d.hubResolveBackoff, err)
+			} else {
+				d.hubResolveBackoff = 0
 				if hubPinned, perr := hubOutbox.PinHubID(id); perr == nil {
 					switch {
 					case hubPinned == id:

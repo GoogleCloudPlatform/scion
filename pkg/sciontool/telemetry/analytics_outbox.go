@@ -83,9 +83,6 @@ const (
 	// analyticsMaxLineBytes caps one event line well below Cloud Logging's
 	// per-entry limit (256 KB), so a line can never be rejected for size.
 	analyticsMaxLineBytes = 64 << 10
-	// analyticsMaxHubIDBytes bounds the pinned hub ID (an unauthenticated
-	// /healthz value stamped into every event).
-	analyticsMaxHubIDBytes = 128
 )
 
 // analyticsTmpSweepAge: leftover .ready.tmp-* files older than this are
@@ -350,6 +347,8 @@ type AnalyticsOutbox struct {
 	// parkedMergeHook, when set, is called before merging each classified
 	// parked-unit file into the parent outbox (test seam for failure injection).
 	parkedMergeHook func(name string) error
+	// renameFile replaces os.Rename when moving files into a parked unit (test seam).
+	renameFile func(oldpath, newpath string) error
 }
 
 // readyFile is what Drain reads a ready file through.
@@ -1229,8 +1228,8 @@ func (o *AnalyticsOutbox) appendLineAt(name string, line []byte) (int64, error) 
 
 // PinHubID records hubID as the outbox's hub on first call; later calls
 // with a different value keep the pinned one (never restamping anything)
-// and record nothing: a confirmed relocation is recorded separately
-// (recordRelocation, by the drainer), which is also what HubIDMismatch
+// and record nothing: a confirmed relocation is handled separately
+// (relocateToHub, by the drainer), which is also what HubIDMismatch
 // counts.
 func (o *AnalyticsOutbox) PinHubID(hubID string) (pinned string, err error) {
 	if o == nil {
@@ -1525,11 +1524,15 @@ func (o *AnalyticsOutbox) executeRelocateIntentLocked(in *relocateIntent) error 
 			return err
 		}
 		movedAny := false
+		rename := o.renameFile
+		if rename == nil {
+			rename = os.Rename
+		}
 		for _, name := range in.Files {
 			src := o.path(name)
 			dst := filepath.Join(parkAbs, name)
 			if _, err := os.Stat(src); err == nil {
-				if rerr := os.Rename(src, dst); rerr != nil {
+				if rerr := rename(src, dst); rerr != nil {
 					return fmt.Errorf("analytics outbox: parking %s: %w", name, rerr)
 				}
 				movedAny = true
@@ -2282,21 +2285,32 @@ func (o *AnalyticsOutbox) mergeParkedDeadLetters(unitDir string) error {
 	return nil
 }
 
-// validHubID bounds a hub ID taken from an unauthenticated /healthz body:
-// 1-128 bytes of [A-Za-z0-9._:-], excluding "." and "..".
+// validHubID bounds a hub ID taken from an unauthenticated /healthz body
+// using the shared telemetrycontract validator.
 func validHubID(id string) error {
-	if id == "" || len(id) > analyticsMaxHubIDBytes {
-		return fmt.Errorf("analytics outbox: hub ID length %d outside 1..%d", len(id), analyticsMaxHubIDBytes)
-	}
-	if id == "." || id == ".." {
-		return fmt.Errorf("analytics outbox: hub ID %q is not permitted", id)
-	}
-	for _, c := range id {
-		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("._:-", c) {
-			return fmt.Errorf("analytics outbox: hub ID contains %q; want [A-Za-z0-9._:-]", c)
-		}
+	if err := telemetrycontract.ValidateHubID(id); err != nil {
+		return fmt.Errorf("analytics outbox: %w", err)
 	}
 	return nil
+}
+
+// ensureNoPendingRelocateIntent checks whether a half-executed relocate_intent
+// exists on disk and, if so, recovers it under the outbox lock before Drain or
+// DrainBatch touches active ready files or the cursor. If recovery fails, the
+// active drain is skipped so the cursor can never advance past partially-parked
+// ready files.
+func (o *AnalyticsOutbox) ensureNoPendingRelocateIntent() error {
+	if _, err := os.Stat(o.path(relocateIntentName)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("analytics outbox: %w", err)
+	}
+	unlock, err := o.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return o.recoverRelocateIntentLocked()
 }
 
 // PinnedHubID returns the pinned hub ID, or "".
@@ -2802,6 +2816,9 @@ func (o *AnalyticsOutbox) DrainBatch(ctx context.Context, maxEvents, maxBytes in
 	if o == nil {
 		return 0, errNilOutbox
 	}
+	if err := o.ensureNoPendingRelocateIntent(); err != nil {
+		return 0, err
+	}
 	if maxEvents <= 0 {
 		maxEvents = telemetrycontract.UsageIngestMaxBatchEvents
 	}
@@ -2974,6 +2991,9 @@ func (o *AnalyticsOutbox) DrainBatch(ctx context.Context, maxEvents, maxBytes in
 func (o *AnalyticsOutbox) Drain(ctx context.Context, send AnalyticsSendFunc) (int, error) {
 	if o == nil {
 		return 0, errNilOutbox
+	}
+	if err := o.ensureNoPendingRelocateIntent(); err != nil {
+		return 0, err
 	}
 	files, err := o.readyFiles()
 	if err != nil {

@@ -640,26 +640,14 @@ func validateTrajectoryPrepareRequest(req *telemetrycontract.TrajectorySegmentPr
 }
 
 // validateTrajectoryOriginHubID validates a client-supplied origin_hub_id
-// using the same syntax rules as hub IDs (1..128 bytes of [A-Za-z0-9._:-],
-// excluding "." and "..").
+// using the shared telemetrycontract hub-ID syntax validator (1..128 bytes of
+// [A-Za-z0-9._:-], excluding "." and "..", with no surrounding whitespace).
 func validateTrajectoryOriginHubID(raw string) error {
-	id := strings.TrimSpace(raw)
-	if id == "" {
+	if raw == "" {
 		return nil
 	}
-	if id != raw {
-		return fmt.Errorf("origin_hub_id must not have leading or trailing whitespace")
-	}
-	if len(id) > trajectoryMetadataFieldMaxLen {
-		return fmt.Errorf("origin_hub_id exceeds maximum length of %d bytes", trajectoryMetadataFieldMaxLen)
-	}
-	if id == "." || id == ".." {
-		return fmt.Errorf("origin_hub_id %q is not permitted", id)
-	}
-	for _, c := range id {
-		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("._:-", c) {
-			return fmt.Errorf("origin_hub_id contains invalid character %q; want [A-Za-z0-9._:-]", c)
-		}
+	if err := telemetrycontract.ValidateHubID(raw); err != nil {
+		return fmt.Errorf("invalid origin_hub_id: %w", err)
 	}
 	return nil
 }
