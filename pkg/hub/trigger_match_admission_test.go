@@ -168,7 +168,7 @@ func runPatchSkipsAdmissionForUnchangedElements(t *testing.T, f *triggersTestFix
 		Match: &TriggerMatchPatchSpec{Rules: &paddedExpr},
 	})
 	require.Equal(t, http.StatusBadRequest, paddedExprRec.Code, paddedExprRec.Body.String())
-	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, decodeTriggerRuleError(t, paddedExprRec).Details["reason"])
+	assert.Equal(t, ruleengine.ReasonUnknownDialect, decodeTriggerRuleError(t, paddedExprRec).Details["reason"])
 
 	// 6. User reorder-only PATCH ([cel_B, s1] -> [s1, cel_B]) -> 200, byte-identical modulo order.
 	reordered := []TriggerMatchRuleSpec{
@@ -839,7 +839,7 @@ func TestTriggersAuthoring_PatchUnchangedNonAdmitted_PerPrincipalMatrix(t *testi
 			})
 			assert.Equal(t, p.wantMutateS1Status, mutRec.Code, "mutate S1 body=%s", mutRec.Body.String())
 			if p.wantMutateS1Status == http.StatusBadRequest {
-				assert.Equal(t, ruleengine.ReasonDialectNotAllowed, decodeTriggerRuleError(t, mutRec).Details["reason"])
+				assert.Equal(t, ruleengine.ReasonUnknownDialect, decodeTriggerRuleError(t, mutRec).Details["reason"])
 			}
 		})
 	}
