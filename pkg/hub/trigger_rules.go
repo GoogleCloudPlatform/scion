@@ -46,6 +46,15 @@ const (
 	TriggerDialectReasonNoUsableInstance = "no_usable_instance"
 )
 
+// publishedTriggerDialects is the closed, ordered set of dialects advertised by
+// GET /api/v1/projects/{project}/triggers/dialects (ptone/scion#10063).
+// Consumer-local dialects registered on s.rules for other consumers (such as
+// system_one_synthetic for message_policy_test) are intentionally omitted.
+var publishedTriggerDialects = []string{
+	ruleengine.DialectCEL,
+	systemone.DialectName,
+}
+
 // TriggerDialectCapability is the closed-shape, content-free item returned by
 // GET /api/v1/projects/{project}/triggers/dialects.
 type TriggerDialectCapability struct {
@@ -55,16 +64,16 @@ type TriggerDialectCapability struct {
 }
 
 // triggerDialectCapabilities computes the admitted-dialect capability list for
-// consumer "trigger" in projectID by reusing ruleengine's DialectFor admission
-// decision, the hub's experiment state, and (for system_one) the project's
-// allowlisted enabled instances without external network I/O.
+// consumer "trigger" in projectID over publishedTriggerDialects by reusing
+// ruleengine's DialectFor admission decision, the hub's experiment state, and
+// (for system_one) the project's allowlisted enabled instances without external
+// network I/O.
 func (s *Server) triggerDialectCapabilities(ctx context.Context, projectID string) ([]TriggerDialectCapability, error) {
 	if s == nil || s.rules == nil {
 		return nil, errTriggerRuleEngineNotInitialized
 	}
-	dialects := s.rules.Dialects()
-	caps := make([]TriggerDialectCapability, 0, len(dialects))
-	for _, name := range dialects {
+	caps := make([]TriggerDialectCapability, 0, len(publishedTriggerDialects))
+	for _, name := range publishedTriggerDialects {
 		if _, err := s.rules.DialectFor(triggerrule.ConsumerName, name); err != nil {
 			caps = append(caps, TriggerDialectCapability{
 				Dialect:  name,

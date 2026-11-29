@@ -4148,3 +4148,72 @@ func TestTriggerDialects_AuthzAndExperimentGate(t *testing.T) {
 	enableTriggersExperimentForTest(t, f.srv, false)
 	assert.Equal(t, http.StatusNotFound, f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil).Code)
 }
+
+type fakeUnpublishedTriggerDialect struct {
+	name string
+}
+
+func (d fakeUnpublishedTriggerDialect) Name() string { return d.name }
+
+func (d fakeUnpublishedTriggerDialect) Compile(_ context.Context, rule string, kind ruleengine.Kind, env ruleengine.EnvironmentRef) (ruleengine.Compiled, error) {
+	return ruleengine.NewCompiled(env.Name, d.name, kind, rule), nil
+}
+
+func (d fakeUnpublishedTriggerDialect) Evaluate(_ context.Context, _ ruleengine.Compiled, _ ruleengine.Input, _ ruleengine.Budget) (ruleengine.Decision, error) {
+	return ruleengine.Decision{Kind: ruleengine.KindFilter, Bool: true}, nil
+}
+
+func (d fakeUnpublishedTriggerDialect) Declares() ruleengine.Capabilities {
+	return ruleengine.Capabilities{MaxEvalTime: time.Second}
+}
+
+func TestTriggerDialects_OmitsUnpublishedRegisteredDialects(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+
+	const syntheticDialect = "system_one_synthetic"
+	require.NoError(t, f.srv.rules.Register(fakeUnpublishedTriggerDialect{name: syntheticDialect}))
+	require.NoError(t, f.srv.rules.AllowConsumerDialects(
+		"message_policy_test",
+		ruleengine.Grant(syntheticDialect),
+	))
+	require.Contains(t, f.srv.rules.Dialects(), syntheticDialect)
+
+	// Default hub state: synthetic dialect is omitted; published set reports cel admitted, system_one experiment_off (T2).
+	rec := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), syntheticDialect)
+	caps := assertClosedTriggerDialectShape(t, rec.Body.Bytes())
+	assert.Equal(t, []TriggerDialectCapability{
+		{Dialect: ruleengine.DialectCEL, Admitted: true},
+		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonExperimentOff},
+	}, caps)
+
+	// Admitted system_one state: synthetic dialect remains omitted; cel and system_one are both admitted.
+	require.NoError(t, f.store.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
+		ID:       uuid.NewString(),
+		Name:     "s1-enabled",
+		Adapter:  "typesafe",
+		Model:    "jev-1.14.0",
+		Endpoint: "https://api.typesafe.ai",
+		Auth:     store.SystemOneInstanceAuth{Kind: store.SystemOneAuthKindAPIKey, SecretName: "systemone.instance.enabled"},
+		Enabled:  true,
+	}))
+	require.NoError(t, f.srv.rules.AllowConsumerDialects(
+		triggerrule.ConsumerName,
+		ruleengine.Grant(ruleengine.DialectCEL),
+		ruleengine.GrantIO(systemone.DialectName),
+	))
+	_, _, err := f.store.SetProjectSystemOneInstances(ctx, f.projectID, []string{"s1-enabled"})
+	require.NoError(t, err)
+	setExperimentDefaultForTest(t, f.srv, experiments.SystemOne, true)
+
+	recAdmitted := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, recAdmitted.Code, recAdmitted.Body.String())
+	assert.NotContains(t, recAdmitted.Body.String(), syntheticDialect)
+	capsAdmitted := assertClosedTriggerDialectShape(t, recAdmitted.Body.Bytes())
+	assert.Equal(t, []TriggerDialectCapability{
+		{Dialect: ruleengine.DialectCEL, Admitted: true},
+		{Dialect: systemone.DialectName, Admitted: true},
+	}, capsAdmitted)
+}
