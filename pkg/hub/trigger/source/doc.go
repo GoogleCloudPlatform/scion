@@ -22,11 +22,18 @@
 //
 // ProviderAction invariant (app-shaped-source-seams.md §2.1):
 // ProviderAction.Fire is only ever invoked by the trigger dispatcher inside a
-// leased fire row (or its post-record AfterRecord hook) so marker idempotency,
-// attempts, and once-write outcome bookkeeping are owned in one place with no
-// second entry point. GitHub's github.comment implements ProviderAction in
-// pkg/hub/trigger/github and is wired through pkg/hub's generic
-// providerFireAction adapter behind the dispatcher's action registry.
+// leased fire row so marker idempotency, attempts, and once-write outcome
+// bookkeeping are owned in one place with no second entry point. There is
+// exactly one named exception: the dispatcher's AfterRecord hook may invoke
+// ProviderAction.Fire for the dispatch_agent ack comment only, after
+// FinishTriggerFire, under conditions (i)-(v): (i) caller is still the
+// dispatcher, (ii) at most once via the :ack marker without touching the fire
+// row's outcome, (iii) ceiling plus live authz re-checked at the hook and
+// association re-checked at mint, (iv) bounded with failure recorded on ack
+// audit/metrics only, and (v) enforced by a call-site guard test. GitHub's
+// github.comment implements ProviderAction in pkg/hub/trigger/github and is
+// wired through pkg/hub's generic providerFireAction adapter behind the
+// dispatcher's action registry.
 //
 // Target provenance invariant (app-shaped-source-seams.md §2, carry #7):
 // Target values passed to any IdentityMinter must come exclusively from

@@ -93,8 +93,9 @@ type CommentTarget struct {
 // CommentAction implements source.ProviderAction for github.comment.
 //
 // Per app-shaped-source-seams.md §2.1, Fire must only be invoked by the
-// trigger dispatcher inside a leased fire row (or its post-record AfterRecord
-// hook). req.Payload carries the already-rendered comment body.
+// trigger dispatcher inside a leased fire row, with one named exception: the
+// dispatcher's AfterRecord hook for the dispatch_agent ack comment only, after
+// FinishTriggerFire. req.Payload carries the already-rendered comment body.
 type CommentAction struct {
 	Poster CommentPoster
 

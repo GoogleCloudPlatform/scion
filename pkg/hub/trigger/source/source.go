@@ -269,10 +269,13 @@ type ActionFireResult struct {
 // per-project rate buckets, and short-lived credentials via IdentityMinter.
 //
 // Invariant (app-shaped-source-seams.md §2.1): ProviderAction.Fire is only
-// ever invoked by the trigger dispatcher inside a leased fire row (or its
-// post-record AfterRecord hook) so marker idempotency, attempts, and
-// once-write outcome bookkeeping are owned in one place with no second entry
-// point.
+// ever invoked by the trigger dispatcher inside a leased fire row so marker
+// idempotency, attempts, and once-write outcome bookkeeping are owned in one
+// place with no second entry point. Single named exception: the dispatcher's
+// AfterRecord hook may invoke ProviderAction.Fire for the dispatch_agent ack
+// comment only, after FinishTriggerFire (bounded, at most once via :ack marker,
+// ceiling + live authz + mint association re-checked, failure recorded only on
+// ack audit/metrics, enforced by call-site guard test).
 type ProviderAction interface {
 	Kind() string
 	Validate(ctx context.Context, req ActionValidateRequest) (string, error)
