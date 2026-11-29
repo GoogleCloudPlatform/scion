@@ -51,10 +51,13 @@ const (
 	DefaultMaxListsBytes      = 8 * 1024
 	MaxSubjectBytes           = 256
 
-	MaxTitleBytes             = 512
-	MaxHeadMessageBytes       = 512
-	MaxPushCommits            = 20
-	MaxPushCommitFiles        = 20
+	MaxTitleBytes       = 512
+	MaxHeadMessageBytes = 512
+	MaxPushCommits      = 20
+	MaxPushCommitFiles  = 20
+	// MaxPushRefBytes caps attrs["ref"] (setting ref_truncated = "true" when
+	// truncated) after injective escaping of non-printable Unicode runes
+	// (\u{xxxx}, with \ doubled; setting ref_escaped = "true").
 	MaxPushRefBytes           = 1024
 	MaxPushSHABytes           = 64
 	MaxPushTimestampBytes     = 64
@@ -70,7 +73,8 @@ const (
 	MaxCommandLineBytes       = 1024
 
 	// StaleThreshold is the §4.4 replay-protection freshness window: when
-	// Options.ReceivedAt - Result.OccurredAt exceeds 24h, Normalize sets
+	// Options.ReceivedAt - Result.OccurredAt exceeds 24h, or when the payload
+	// carries no occurred_at timestamp at all (fail closed), Normalize sets
 	// attributes["stale"] = "true".
 	StaleThreshold = 24 * time.Hour
 )
@@ -100,7 +104,9 @@ type Options struct {
 	MentionAliases []string
 
 	// ReceivedAt is the fallback timestamp for Result.OccurredAt when the
-	// webhook payload's primary object carries no timestamp (§4.3).
+	// webhook payload's primary object carries no timestamp (§4.3). Falling back
+	// to ReceivedAt still marks attributes["stale"] = "true" so replay-protected
+	// actions fail closed.
 	ReceivedAt time.Time
 
 	// Size limits; zero or negative values fall back to the Stage 3 defaults.
