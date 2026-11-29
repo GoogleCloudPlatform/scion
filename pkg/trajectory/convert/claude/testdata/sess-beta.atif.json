@@ -1,0 +1,63 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "sess-beta",
+  "agent": {
+    "name": "claude-code",
+    "version": "2.1.296",
+    "model_name": "claude-sonnet-4-6",
+    "extra": {
+      "scion": {
+        "parser_version": "claude-1"
+      }
+    }
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-11-28T10:05:00Z",
+      "source": "user",
+      "message": "Second session prompt.",
+      "extra": {
+        "scion": {
+          "scion_input_channel": "unknown"
+        }
+      }
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-11-28T10:05:02Z",
+      "source": "agent",
+      "model_name": "claude-sonnet-4-6",
+      "message": "Second session reply.",
+      "metrics": {
+        "prompt_tokens": 80,
+        "completion_tokens": 18,
+        "cached_tokens": 20,
+        "cost_usd": 0.0008,
+        "extra": {
+          "scion": {
+            "cache_read": 20,
+            "cache_write": 0,
+            "dedupe_key": "claude:msg_beta1:req_01BETA00000000000001",
+            "input": 60,
+            "input_derivation": "reported",
+            "native_request_id": "rid1:5c596a95e066691d217580e7d4c86283e8b41ad6075370a69280ff35045bf8a4",
+            "output": 18,
+            "token_status": "reported"
+          }
+        }
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "stop_reason": "end_turn"
+      }
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 80,
+    "total_completion_tokens": 18,
+    "total_cached_tokens": 20,
+    "total_cost_usd": 0.0008,
+    "total_steps": 2
+  }
+}

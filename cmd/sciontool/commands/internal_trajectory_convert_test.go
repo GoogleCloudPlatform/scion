@@ -1,0 +1,488 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package commands
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+)
+
+func TestInternalTrajectoryConvert_ClaudeEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	transcriptPath := filepath.Join(dir, "0.jsonl")
+	transcript := strings.Join([]string{
+		`{"type":"user","uuid":"u1","sessionId":"sess-cli-1","version":"2.1.296","timestamp":"2026-11-28T20:00:00Z","message":{"role":"user","content":"List files"}}`,
+		`{"type":"assistant","uuid":"a1","sessionId":"sess-cli-1","version":"2.1.296","timestamp":"2026-11-28T20:00:02Z","requestId":"req_01CLI000000000000001","costUSD":0.0025,"message":{"id":"msg_01","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Done."}],"usage":{"input_tokens":100,"output_tokens":25,"cache_read_input_tokens":40,"cache_creation_input_tokens":10}}}`,
+		"",
+	}, "\n")
+	if err := os.WriteFile(transcriptPath, []byte(transcript), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	req := trajectoryConvertRequest{
+		InterfaceVersion: 1,
+		Harness:          "claude",
+		HarnessVersion:   "2.1.296",
+		ParserVersion:    "claude-1",
+		Mode:             "metadata_only", // must be ignored
+		Run: trajectoryConvertRunInfo{
+			RunID:   "run-1",
+			AgentID: "agent-1",
+		},
+		Artifacts: []trajectoryConvertArtifact{
+			{
+				Key:            ".claude/projects/-workspace/sess-cli-1.jsonl",
+				Path:           transcriptPath,
+				Kind:           "jsonl_append",
+				Generation:     0,
+				ParsedOffset:   0,
+				EndOffset:      int64(len(transcript)),
+				FileOffsetBase: 0,
+			},
+		},
+		State: json.RawMessage(`{}`),
+	}
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal req: %v", err)
+	}
+
+	cmd := newInternalTrajectoryConvertCmd()
+	cmd.SetIn(bytes.NewReader(reqBytes))
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"--harness", "claude", "--parser-version", "claude-1"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute trajectory-convert: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) < 5 {
+		t.Fatalf("expected at least 5 JSONL lines, got %d:\n%s", len(lines), stdout.String())
+	}
+
+	var (
+		usageCount   int
+		stepCount    int
+		metaCount    int
+		offsetsCount int
+		stateCount   int
+	)
+	for i, line := range lines {
+		var env struct {
+			Type    string           `json:"type"`
+			Offsets map[string]int64 `json:"offsets"`
+			State   map[string]any   `json:"state"`
+			Step    json.RawMessage  `json:"step"`
+		}
+		if err := json.Unmarshal([]byte(line), &env); err != nil {
+			t.Fatalf("line %d invalid JSON: %v", i, err)
+		}
+		switch env.Type {
+		case "usage_record":
+			usageCount++
+			if _, _, err := telemetrycontract.ValidateUsageRecordLine([]byte(line), "claude"); err != nil {
+				t.Fatalf("line %d failed ValidateUsageRecordLine: %v\nline: %s", i, err, line)
+			}
+		case "atif_step":
+			stepCount++
+			if _, _, err := telemetrycontract.ValidateATIFStepLine([]byte(line), stepCount-1); err != nil {
+				t.Fatalf("line %d failed ValidateATIFStepLine: %v\nline: %s", i, err, line)
+			}
+		case "session_meta":
+			metaCount++
+			if _, _, err := telemetrycontract.ValidateSessionMetaLine([]byte(line), "claude"); err != nil {
+				t.Fatalf("line %d failed ValidateSessionMetaLine: %v\nline: %s", i, err, line)
+			}
+		case "parsed_offsets":
+			offsetsCount++
+			got := env.Offsets[".claude/projects/-workspace/sess-cli-1.jsonl"]
+			if got != int64(len(transcript)) {
+				t.Fatalf("parsed_offsets = %d, want %d", got, len(transcript))
+			}
+		case "state":
+			stateCount++
+			if i != len(lines)-1 {
+				t.Fatalf("state must be the last line (got index %d of %d)", i, len(lines))
+			}
+			if len(env.State) != 0 {
+				t.Fatalf("expected empty state {}, got %v", env.State)
+			}
+		default:
+			t.Fatalf("unexpected record type %q on line %d", env.Type, i)
+		}
+	}
+
+	if usageCount != 1 || stepCount != 2 || metaCount != 1 || offsetsCount != 1 || stateCount != 1 {
+		t.Fatalf("unexpected counts: usage=%d step=%d meta=%d offsets=%d state=%d",
+			usageCount, stepCount, metaCount, offsetsCount, stateCount)
+	}
+}
+
+// TestInternalTrajectoryConvert_OversizedImageAndTextToolResults verifies R3:
+// a 1.5 MB base64 image tool_result and a >1 MiB plain-text tool_result both
+// emit lines <= telemetrycontract.MaxNormalizerLineBytes that pass
+// ValidateATIFStepLine with step metrics preserved intact.
+func TestInternalTrajectoryConvert_OversizedImageAndTextToolResults(t *testing.T) {
+	dir := t.TempDir()
+	transcriptPath := filepath.Join(dir, "oversized.jsonl")
+
+	imgB64 := strings.Repeat("A", 1_500_000)
+	bigText := strings.Repeat("x", 1_200_000)
+
+	lines := []string{
+		`{"type":"assistant","uuid":"a1","sessionId":"sess-big","version":"2.1.296","timestamp":"2026-11-28T20:00:01Z","requestId":"req_01BIGIMG000000000001","costUSD":0.0020,"message":{"id":"msg_img","role":"assistant","model":"claude-sonnet-4-6","stop_reason":"tool_use","content":[{"type":"text","text":"Reading image"},{"type":"tool_use","id":"toolu_img","name":"Read","input":{"path":"shot.png"}}],"usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":50,"cache_creation_input_tokens":10}}}`,
+		`{"type":"user","uuid":"u1","sessionId":"sess-big","version":"2.1.296","timestamp":"2026-11-28T20:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_img","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + imgB64 + `"}}]}]}}`,
+		`{"type":"assistant","uuid":"a2","sessionId":"sess-big","version":"2.1.296","timestamp":"2026-11-28T20:00:03Z","requestId":"req_01BIGTXT000000000001","costUSD":0.0030,"message":{"id":"msg_txt","role":"assistant","model":"claude-sonnet-4-6","stop_reason":"tool_use","content":[{"type":"text","text":"Reading log"},{"type":"tool_use","id":"toolu_txt","name":"Read","input":{"path":"huge.log"}}],"usage":{"input_tokens":200,"output_tokens":30,"cache_read_input_tokens":60,"cache_creation_input_tokens":0}}}`,
+		`{"type":"user","uuid":"u2","sessionId":"sess-big","version":"2.1.296","timestamp":"2026-11-28T20:00:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_txt","content":"` + bigText + `"}]}}`,
+		"",
+	}
+	content := strings.Join(lines, "\n")
+	if err := os.WriteFile(transcriptPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write oversized transcript: %v", err)
+	}
+
+	req := trajectoryConvertRequest{
+		InterfaceVersion: 1,
+		Harness:          "claude",
+		HarnessVersion:   "2.1.296",
+		ParserVersion:    "claude-1",
+		Artifacts: []trajectoryConvertArtifact{
+			{
+				Key:  ".claude/projects/-workspace/sess-big.jsonl",
+				Path: transcriptPath,
+				Kind: "jsonl_append",
+			},
+		},
+	}
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal req: %v", err)
+	}
+
+	cmd := newInternalTrajectoryConvertCmd()
+	cmd.SetIn(bytes.NewReader(reqBytes))
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"--harness", "claude", "--parser-version", "claude-1"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute trajectory-convert on oversized input: %v", err)
+	}
+
+	outLines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	stepCount := 0
+	var promptTokensSeen []int64
+	for i, line := range outLines {
+		if len(line) > telemetrycontract.MaxNormalizerLineBytes {
+			t.Fatalf("line %d exceeded MaxNormalizerLineBytes: %d > %d", i, len(line), telemetrycontract.MaxNormalizerLineBytes)
+		}
+		var env struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(line), &env); err != nil {
+			t.Fatalf("line %d invalid JSON: %v", i, err)
+		}
+		if env.Type == "atif_step" {
+			stepCount++
+			_, step, err := telemetrycontract.ValidateATIFStepLine([]byte(line), stepCount-1)
+			if err != nil {
+				t.Fatalf("line %d failed ValidateATIFStepLine: %v", i, err)
+			}
+			if step.Metrics == nil || step.Metrics.PromptTokens == nil {
+				t.Fatalf("step %d lost metrics during line-size bounding", stepCount)
+			}
+			promptTokensSeen = append(promptTokensSeen, *step.Metrics.PromptTokens)
+			if stepCount == 1 && !strings.Contains(line, "[image omitted: media_type=image/png, base64_bytes=1500000]") {
+				t.Fatalf("expected image placeholder on step 1, got: %s", line)
+			}
+			if stepCount == 2 && !strings.Contains(line, "... [truncated]") {
+				t.Fatalf("expected truncation marker on step 2")
+			}
+		}
+	}
+	if stepCount != 2 {
+		t.Fatalf("got %d atif_step lines, want 2", stepCount)
+	}
+	if promptTokensSeen[0] != 160 || promptTokensSeen[1] != 260 {
+		t.Fatalf("step prompt_tokens = %v, want [160 260]", promptTokensSeen)
+	}
+}
+
+// TestInternalTrajectoryConvert_PartialTrailingLineParsedOffset verifies O4:
+// parsed_offsets reports the offset immediately after the last consumed '\n',
+// excluding an ignored partial trailing line.
+func TestInternalTrajectoryConvert_PartialTrailingLineParsedOffset(t *testing.T) {
+	dir := t.TempDir()
+	transcriptPath := filepath.Join(dir, "partial.jsonl")
+	completeLine := `{"type":"user","uuid":"u1","sessionId":"sess-p","version":"2.1.296","timestamp":"2026-11-28T20:00:00Z","message":{"role":"user","content":"hello"}}` + "\n"
+	partialLine := `{"type":"user","uuid":"u2","sessionId":"sess-p","message":{"role":"user","content":"unterminated`
+	if err := os.WriteFile(transcriptPath, []byte(completeLine+partialLine), 0o600); err != nil {
+		t.Fatalf("write partial transcript: %v", err)
+	}
+
+	req := trajectoryConvertRequest{
+		InterfaceVersion: 1,
+		Harness:          "claude",
+		HarnessVersion:   "2.1.296",
+		ParserVersion:    "claude-1",
+		Artifacts: []trajectoryConvertArtifact{
+			{
+				Key:            ".claude/projects/-workspace/sess-p.jsonl",
+				Path:           transcriptPath,
+				Kind:           "jsonl_append",
+				FileOffsetBase: 100,
+			},
+		},
+	}
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal req: %v", err)
+	}
+
+	cmd := newInternalTrajectoryConvertCmd()
+	cmd.SetIn(bytes.NewReader(reqBytes))
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"--harness", "claude", "--parser-version", "claude-1"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute trajectory-convert: %v", err)
+	}
+
+	wantOffset := int64(100 + len(completeLine))
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		var env struct {
+			Type    string           `json:"type"`
+			Offsets map[string]int64 `json:"offsets"`
+		}
+		if err := json.Unmarshal([]byte(line), &env); err == nil && env.Type == "parsed_offsets" {
+			found = true
+			got := env.Offsets[".claude/projects/-workspace/sess-p.jsonl"]
+			if got != wantOffset {
+				t.Fatalf("parsed_offsets = %d, want %d (last newline, excluding partial trailing line)", got, wantOffset)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing parsed_offsets line")
+	}
+}
+
+// TestInternalTrajectoryConvert_MalformedNativeLineAndZeroStepSession verifies
+// contract-v3 §E: native-line parse errors are reported under
+// session_meta.stats.parse_error ({"count": N, "first_error": "<=256 chars"})
+// with NO top-level parse_error field, zero-step sessions still emit
+// session_meta, and every emitted line passes the L1 validators.
+func TestInternalTrajectoryConvert_MalformedNativeLineAndZeroStepSession(t *testing.T) {
+	dir := t.TempDir()
+	mixedPath := filepath.Join(dir, "mixed.jsonl")
+	mixed := strings.Join([]string{
+		`{not valid json at all ` + strings.Repeat("x", 400),
+		`{"type":"user","uuid":"u1","sessionId":"sess-mix","version":"2.1.296","timestamp":"2026-11-28T20:00:00Z","message":{"role":"user","content":"hello"}}`,
+		`{"type":"assistant","uuid":"a1","sessionId":"sess-mix","version":"2.1.296","timestamp":"2026-11-28T20:00:01Z","requestId":"req_01MIX000000000000001","message":{"id":"msg_mix","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		"",
+	}, "\n")
+	if err := os.WriteFile(mixedPath, []byte(mixed), 0o600); err != nil {
+		t.Fatalf("write mixed: %v", err)
+	}
+
+	zeroStepPath := filepath.Join(dir, "zerostep.jsonl")
+	zeroStep := "{corrupt-only-line\n"
+	if err := os.WriteFile(zeroStepPath, []byte(zeroStep), 0o600); err != nil {
+		t.Fatalf("write zerostep: %v", err)
+	}
+
+	req := trajectoryConvertRequest{
+		InterfaceVersion: 1,
+		Harness:          "claude",
+		HarnessVersion:   "2.1.296",
+		ParserVersion:    "claude-1",
+		Artifacts: []trajectoryConvertArtifact{
+			{Key: ".claude/projects/-workspace/sess-mix.jsonl", Path: mixedPath, Kind: "jsonl_append"},
+			{Key: ".claude/projects/-workspace/sess-zero.jsonl", Path: zeroStepPath, Kind: "jsonl_append"},
+		},
+	}
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal req: %v", err)
+	}
+
+	cmd := newInternalTrajectoryConvertCmd()
+	cmd.SetIn(bytes.NewReader(reqBytes))
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"--harness", "claude", "--parser-version", "claude-1"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute trajectory-convert: %v", err)
+	}
+
+	prevStepBySession := map[string]int{}
+	metaBySession := map[string]map[string]any{}
+	for i, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			t.Fatalf("line %d invalid JSON: %v", i, err)
+		}
+		typ, _ := raw["type"].(string)
+		switch typ {
+		case "usage_record":
+			if _, _, err := telemetrycontract.ValidateUsageRecordLine([]byte(line), "claude"); err != nil {
+				t.Fatalf("line %d failed ValidateUsageRecordLine: %v", i, err)
+			}
+		case "atif_step":
+			sid, _ := raw["session_id"].(string)
+			_, step, err := telemetrycontract.ValidateATIFStepLine([]byte(line), prevStepBySession[sid])
+			if err != nil {
+				t.Fatalf("line %d failed ValidateATIFStepLine: %v", i, err)
+			}
+			prevStepBySession[sid] = step.StepID
+		case "session_meta":
+			if _, hasTopLevel := raw["parse_error"]; hasTopLevel {
+				t.Fatalf("line %d has disallowed top-level parse_error field: %s", i, line)
+			}
+			if _, _, err := telemetrycontract.ValidateSessionMetaLine([]byte(line), "claude"); err != nil {
+				t.Fatalf("line %d failed ValidateSessionMetaLine: %v\nline: %s", i, err, line)
+			}
+			sid, _ := raw["session_id"].(string)
+			metaBySession[sid] = raw
+		case "parsed_offsets", "state":
+			// framing lines
+		default:
+			t.Fatalf("unexpected record type %q on line %d", typ, i)
+		}
+	}
+
+	for _, sid := range []string{"sess-mix", "sess-zero"} {
+		meta, ok := metaBySession[sid]
+		if !ok {
+			t.Fatalf("missing session_meta for session %q (got %v)", sid, metaBySession)
+		}
+		stats, _ := meta["stats"].(map[string]any)
+		pe, ok := stats["parse_error"].(map[string]any)
+		if !ok {
+			t.Fatalf("session %q missing stats.parse_error: %v", sid, stats)
+		}
+		if cnt, _ := pe["count"].(float64); cnt != 1 {
+			t.Fatalf("session %q stats.parse_error.count = %v, want 1", sid, pe["count"])
+		}
+		fe, _ := pe["first_error"].(string)
+		if fe == "" || len([]rune(fe)) > 256 {
+			t.Fatalf("session %q stats.parse_error.first_error len=%d, want 1..256", sid, len([]rune(fe)))
+		}
+	}
+}
+
+// TestInternalTrajectoryConvert_EscapedPayloadLineCap verifies payloads
+// that expand up to 6x under JSON HTML/control-byte escaping ('<', '&',
+// '\u0001', invalid UTF-8) in single/multiple observations, message text, and
+// reasoning still exit 0 with every output line <= MaxNormalizerLineBytes and
+// step metrics preserved.
+func TestInternalTrajectoryConvert_EscapedPayloadLineCap(t *testing.T) {
+	dir := t.TempDir()
+	transcriptPath := filepath.Join(dir, "escaped.jsonl")
+
+	lt250k := strings.Repeat("<", 250_000)
+	ctrl250k := strings.Repeat(`\u0001`, 250_000)
+	amp150k := strings.Repeat("&", 150_000)
+	// Raw invalid UTF-8 bytes embedded in a JSON string (Go json.Unmarshal turns
+	// invalid UTF-8 into U+FFFD, expanding 1 byte -> 3 bytes).
+	invalidUTF8 := strings.Repeat("\xff", 180_000)
+
+	lines := []string{
+		// 1. Single observation with 250k '<' (1.5 MB escaped):
+		`{"type":"assistant","uuid":"e1","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:01Z","requestId":"req_01ESC000000000000001","message":{"id":"msg_e1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"html"},{"type":"tool_use","id":"toolu_lt","name":"Read","input":{"path":"a.html"}}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"user","uuid":"e2","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_lt","content":"` + lt250k + `"}]}}`,
+		// 2. Single observation with 250k \u0001 control bytes (1.5 MB escaped):
+		`{"type":"assistant","uuid":"e3","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:03Z","requestId":"req_01ESC000000000000002","message":{"id":"msg_e2","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"bin"},{"type":"tool_use","id":"toolu_ctrl","name":"Bash","input":{"command":"cat"}}],"usage":{"input_tokens":20,"output_tokens":5}}}`,
+		`{"type":"user","uuid":"e4","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_ctrl","content":"` + ctrl250k + `"}]}}`,
+		// 3. Multiple observations of '&' + message & reasoning of '<'/invalid UTF-8:
+		`{"type":"assistant","uuid":"e5","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:05Z","requestId":"req_01ESC000000000000003","message":{"id":"msg_e3","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"thinking","thinking":"` + lt250k + `"},{"type":"text","text":"` + lt250k + invalidUTF8 + `"},{"type":"tool_use","id":"toolu_m1","name":"Bash","input":{"command":"a"}},{"type":"tool_use","id":"toolu_m2","name":"Bash","input":{"command":"b"}}],"usage":{"input_tokens":30,"output_tokens":5}}}`,
+		`{"type":"user","uuid":"e6","sessionId":"sess-esc","version":"2.1.296","timestamp":"2026-11-28T20:00:06Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_m1","content":"` + amp150k + `"},{"type":"tool_result","tool_use_id":"toolu_m2","content":"` + amp150k + `"}]}}`,
+		"",
+	}
+	if err := os.WriteFile(transcriptPath, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatalf("write escaped transcript: %v", err)
+	}
+
+	req := trajectoryConvertRequest{
+		InterfaceVersion: 1,
+		Harness:          "claude",
+		HarnessVersion:   "2.1.296",
+		ParserVersion:    "claude-1",
+		Artifacts: []trajectoryConvertArtifact{
+			{Key: ".claude/projects/-workspace/sess-esc.jsonl", Path: transcriptPath, Kind: "jsonl_append"},
+		},
+	}
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal req: %v", err)
+	}
+
+	cmd := newInternalTrajectoryConvertCmd()
+	cmd.SetIn(bytes.NewReader(reqBytes))
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"--harness", "claude", "--parser-version", "claude-1"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute trajectory-convert on escaped payloads failed: %v", err)
+	}
+
+	stepCount := 0
+	for i, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		if len(line) > telemetrycontract.MaxNormalizerLineBytes {
+			t.Fatalf("line %d exceeded MaxNormalizerLineBytes: %d > %d", i, len(line), telemetrycontract.MaxNormalizerLineBytes)
+		}
+		var env struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(line), &env); err != nil {
+			t.Fatalf("line %d invalid JSON: %v", i, err)
+		}
+		if env.Type == "atif_step" {
+			stepCount++
+			_, step, err := telemetrycontract.ValidateATIFStepLine([]byte(line), stepCount-1)
+			if err != nil {
+				t.Fatalf("line %d failed ValidateATIFStepLine: %v", i, err)
+			}
+			if step.Metrics == nil || step.Metrics.PromptTokens == nil {
+				t.Fatalf("step %d lost metrics under escaped-size bounding", stepCount)
+			}
+		}
+	}
+	if stepCount != 3 {
+		t.Fatalf("got %d atif_step lines, want 3", stepCount)
+	}
+}
+
+func TestInternalTrajectoryConvert_HiddenAndSuppressesLogging(t *testing.T) {
+	cmd := newInternalTrajectoryConvertCmd()
+	if !cmd.Hidden {
+		t.Fatal("trajectory-convert must be Hidden")
+	}
+	if !isHookInvocation([]string{"internal", "trajectory-convert", "--harness", "claude"}) {
+		t.Fatal("expected internal trajectory-convert to suppress startup logging")
+	}
+}
