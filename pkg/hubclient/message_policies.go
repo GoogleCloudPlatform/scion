@@ -81,10 +81,12 @@ func (c *client) ProjectMessagePolicies(projectID string) MessagePolicyService {
 }
 
 // MessagePolicyResponse represents a persisted message policy along with the
-// Hub's explicit surface enforcement coverage declaration.
+// Hub's explicit surface enforcement coverage declaration and structural
+// chain-authoring capability signal.
 type MessagePolicyResponse struct {
 	store.MessagePolicy
-	Coverage messagepolicy.CoverageInfo `json:"coverage"`
+	Coverage       messagepolicy.CoverageInfo             `json:"coverage"`
+	ChainAuthoring *messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring,omitempty"`
 }
 
 // ListMessagePoliciesOptions configures filtering and pagination on
@@ -99,10 +101,11 @@ type ListMessagePoliciesOptions struct {
 // ListMessagePoliciesResponse is the response body for
 // GET /api/v1/projects/{id}/message-policies.
 type ListMessagePoliciesResponse struct {
-	Policies   []MessagePolicyResponse    `json:"policies"`
-	Coverage   messagepolicy.CoverageInfo `json:"coverage"`
-	NextCursor string                     `json:"next_cursor,omitempty"`
-	TotalCount int                        `json:"total_count"`
+	Policies       []MessagePolicyResponse                `json:"policies"`
+	Coverage       messagepolicy.CoverageInfo             `json:"coverage"`
+	ChainAuthoring *messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring,omitempty"`
+	NextCursor     string                                 `json:"next_cursor,omitempty"`
+	TotalCount     int                                    `json:"total_count"`
 }
 
 // ListMessagePolicyDecisionsOptions configures filtering and pagination on
