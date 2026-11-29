@@ -16,7 +16,9 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
-ARG HERMES_VERSION=
+# Exact hermes-agent PyPI release; bump deliberately and verify CLI flags in
+# config.yaml (the build-time smoke check below catches flag drift).
+ARG HERMES_VERSION=0.19.0
 
 # Install Node.js 22 LTS (required by Hermes for tool execution).
 # After installing, remove the nodesource apt-source entries so that
@@ -59,10 +61,13 @@ RUN --mount=type=secret,id=pipconf,target=/etc/pip.conf,required=false \
       pip install --no-cache-dir --break-system-packages --ignore-installed "hermes-agent[vertex]"; \
     fi
 
-# Build-time smoke check: prove the freshly installed CLI actually imports
-# and runs before the layer is considered good, rather than only discovering
-# an import-time break at container start.
-RUN hermes --version
+# Build-time smoke check: prove the freshly installed CLI imports, runs,
+# advertises every configured flag in --help, and parses the full argv
+# combinations Scion builds from config.yaml before the layer is considered
+# good, rather than discovering an import-time or CLI-flag break at start.
+RUN --mount=type=bind,source=config.yaml,target=/tmp/config.yaml,readonly \
+    --mount=type=bind,source=check_cli_flags.py,target=/tmp/check_cli_flags.py,readonly \
+    hermes --version && python3 /tmp/check_cli_flags.py /tmp/config.yaml
 
 RUN mkdir -p /home/scion/.hermes /home/scion/.hermes/skills \
   && chown -R scion:scion /home/scion/.hermes

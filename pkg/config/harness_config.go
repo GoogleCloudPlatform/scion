@@ -741,15 +741,16 @@ func ComputeHarnessConfigRevision(dirPath string) string {
 }
 
 var seedSkipFiles = map[string]bool{
-	"Dockerfile":        true,
-	"cloudbuild.yaml":   true,
-	"README.md":         true,
-	"provision_test.py": true,
-	".gitkeep":          true,
-	"init-firewall.sh":  true,
-	"package.json":      true,
-	"package-lock.json": true,
-	"__init__.py":       true,
+	"Dockerfile":         true,
+	"cloudbuild.yaml":    true,
+	"README.md":          true,
+	"provision_test.py":  true,
+	".gitkeep":           true,
+	"init-firewall.sh":   true,
+	"package.json":       true,
+	"package-lock.json":  true,
+	"__init__.py":        true,
+	"check_cli_flags.py": true,
 }
 
 var seedSkipPatterns = []string{
