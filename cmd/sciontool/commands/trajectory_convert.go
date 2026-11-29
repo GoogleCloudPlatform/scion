@@ -112,7 +112,7 @@ Exit codes:
 	f.StringVar(&flags.parserVersion, "parser-version", "", "Override the registry parser_version (must be implemented by this binary)")
 	f.BoolVar(&flags.reconvert, "reconvert", false, "Ignore existing completion markers (writes remain create-if-absent with hash verification)")
 	f.IntVar(&flags.maxRuns, "max-runs", 0, "Maximum number of eligible runs to process in this invocation (0 = unlimited)")
-	f.StringVar(&flags.workDir, "work-dir", "", "Scratch directory for per-run spooling (default $TMPDIR)")
+	f.StringVar(&flags.workDir, "work-dir", "", "Scratch directory for per-run spooling (default $TMPDIR; on Cloud Run gen2 /tmp is in-memory and counts against container memory)")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Discover and evaluate eligible runs without writing any objects")
 	f.StringVar(&flags.format, "format", "text", "Output summary format: text or json")
 	f.DurationVar(&flags.timeout, "timeout", convjob.DefaultConverterTimeout, "Per-run converter subprocess wall-clock timeout")
@@ -136,6 +136,26 @@ func runTrajectoryConvert(cmd *cobra.Command, flags *trajectoryConvertFlags) err
 	}
 	if flags.storageURL == "" {
 		return fmt.Errorf("--storage is required")
+	}
+	if flags.maxAddressSpaceMiB < 0 {
+		return fmt.Errorf("--max-address-space-mib must be non-negative (got %d)", flags.maxAddressSpaceMiB)
+	}
+	if flags.singleRunMaxAddressSpaceMiB < 0 {
+		return fmt.Errorf("--single-run-max-address-space-mib must be non-negative (got %d)", flags.singleRunMaxAddressSpaceMiB)
+	}
+	if flags.singleRun == "" {
+		effectiveConvAS := flags.maxAddressSpaceMiB
+		if effectiveConvAS == 0 {
+			effectiveConvAS = convjob.DefaultConverterMaxAddressSpaceMiB
+		}
+		effectiveSingleRunAS := flags.singleRunMaxAddressSpaceMiB
+		if effectiveSingleRunAS == 0 {
+			effectiveSingleRunAS = convjob.DefaultSingleRunMaxAddressSpaceMiB
+		}
+		if effectiveConvAS > effectiveSingleRunAS {
+			return fmt.Errorf("--max-address-space-mib (%d) must not exceed --single-run-max-address-space-mib (%d)",
+				effectiveConvAS, effectiveSingleRunAS)
+		}
 	}
 
 	opts := convjob.Options{
