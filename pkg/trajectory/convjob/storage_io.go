@@ -34,35 +34,49 @@ import (
 // Failure classification for poison persistence:
 //
 //   - Fatal (batch abort, NO failed marker written):
-//       * Storage authentication/authorization errors (IsStorageAuthError:
-//         401/403, storage.ErrAccessDenied, OAuth retrieve errors).
-//       * Parent context cancellation or deadline exceeded.
+//
+//   - Storage authentication/authorization errors (IsStorageAuthError:
+//     401/403, storage.ErrAccessDenied, OAuth retrieve errors).
+//
+//   - Parent context cancellation or deadline exceeded.
 //
 //   - Deterministic (run marked parse_failed, create-if-absent failed marker
 //     written at sessions.p{pv}.s{seq}.failed.json so subsequent invocations
 //     skip this snapshot from listing alone until --reconvert or a higher seq):
-//       * FailureClassListingError: malformed raw path or mixed harnesses.
-//       * FailureClassManifestInvalid: corrupt manifest JSON, identity or
-//         object_path mismatch, missing committed_at, attribution error.
-//       * FailureClassReassemblyInvalid: contiguity gap, invalid byte range,
-//         missing raw_sha256, declared size cap breach, corrupt gzip/trailer,
-//         decompression bomb (> declared length), length or raw_sha256 mismatch.
-//       * FailureClassBudgetExceeded: per-run parent memory budget exceeded.
-//       * FailureClassConverterTimeout: converter subprocess timed out while
-//         the parent job context is still active.
-//       * FailureClassConverterStdoutExceeded: converter exceeded stdout cap.
-//       * FailureClassConverterExit: converter exited non-zero or by signal.
-//       * FailureClassProtocolError: invalid converter JSONL output or missing
-//         required parsed_offsets / state trailer lines.
-//       * FailureClassHashConflict: existing output object has a differing
-//         SHA-256 (never overwritten).
-//       * FailureClassPanic: recovered panic during run conversion.
+//
+//   - FailureClassListingError: malformed raw path or mixed harnesses.
+//
+//   - FailureClassManifestInvalid: corrupt manifest JSON, identity or
+//     object_path mismatch, missing committed_at, attribution error.
+//
+//   - FailureClassReassemblyInvalid: contiguity gap, invalid byte range,
+//     missing raw_sha256, declared size cap breach, corrupt gzip/trailer,
+//     decompression bomb (> declared length), length or raw_sha256 mismatch.
+//
+//   - FailureClassBudgetExceeded: per-run parent memory budget exceeded.
+//
+//   - FailureClassConverterTimeout: converter subprocess timed out while
+//     the parent job context is still active.
+//
+//   - FailureClassConverterStdoutExceeded: converter exceeded stdout cap.
+//
+//   - FailureClassConverterExit: converter exited non-zero or by signal.
+//
+//   - FailureClassProtocolError: invalid converter JSONL output or missing
+//     required parsed_offsets / state trailer lines.
+//
+//   - FailureClassHashConflict: existing output object has a differing
+//     SHA-256 (never overwritten).
+//
+//   - FailureClassPanic: recovered panic during run conversion.
 //
 //   - Transient (run marked parse_failed, NO failed marker written; eligible
 //     for automatic retry on the next invocation):
-//       * Storage 5xx, 429, network/transport errors, or non-auth I/O failures
-//         during Exists, Download, or Upload.
-//       * Local work-dir / temp-file filesystem I/O failures.
+//
+//   - Storage 5xx, 429, network/transport errors, or non-auth I/O failures
+//     during Exists, Download, or Upload.
+//
+//   - Local work-dir / temp-file filesystem I/O failures.
 const (
 	FailureClassListingError            = "listing_error"
 	FailureClassManifestInvalid         = "manifest_invalid"
