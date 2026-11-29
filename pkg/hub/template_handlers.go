@@ -1052,6 +1052,9 @@ func (s *Server) handleTemplateDownload(w http.ResponseWriter, r *http.Request, 
 		MethodNotAllowed(w, http.MethodGet)
 		return
 	}
+	if !checkAgentReadScope(w, r) {
+		return
+	}
 
 	ctx := r.Context()
 

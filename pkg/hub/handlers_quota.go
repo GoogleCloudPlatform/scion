@@ -1272,6 +1272,10 @@ func (s *Server) getMyUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication required", nil)
 		return
 	}
+	if GetAgentIdentityFromContext(r.Context()) != nil {
+		Forbidden(w)
+		return
+	}
 
 	if s.quotaService == nil {
 		// When quota service is unavailable, return empty usage.

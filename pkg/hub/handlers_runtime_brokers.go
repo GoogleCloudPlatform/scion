@@ -84,6 +84,10 @@ func (s *Server) handleRuntimeBrokers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listRuntimeBrokers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if GetAgentIdentityFromContext(ctx) != nil {
+		Forbidden(w)
+		return
+	}
 	query := r.URL.Query()
 
 	projectID := query.Get("projectId")

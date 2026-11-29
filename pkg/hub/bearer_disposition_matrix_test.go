@@ -1411,6 +1411,7 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"artifact.version.read", http.MethodGet, "/api/v1/artifacts/{id}/versions"}:                          "gated by project:artifact:read scope rather than project:read",
 	{"artifact.version.read", http.MethodGet, "/api/v1/artifacts/{id}/versions/{seq}"}:                    "gated by project:artifact:read scope rather than project:read",
 	{"inbox.capabilities.read", http.MethodGet, "/api/v1/messaging/capabilities"}:                         "static self-service messaging capability discovery",
+	{"inbox.channels.list", http.MethodGet, "/api/v1/message-channels"}:                                   "static self-service message channel discovery",
 	{"inbox.conversation.list", http.MethodGet, "/api/v1/conversations"}:                                  "caller's own inbox conversations (group rows require project:read separately)",
 	{"inbox.conversation.direct.read", http.MethodGet, "/api/v1/conversations/{id}"}:                      "participant-scoped direct conversation owned by the calling agent",
 	{"inbox.conversation.direct.read", http.MethodGet, "/api/v1/conversations/{id}/messages"}:             "participant-scoped direct conversation messages owned by the calling agent",
@@ -1424,6 +1425,7 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"hub.injectedskills.read", http.MethodGet, "/api/v1/hub/settings/injected-skills"}:                   "hub-level injected skills settings for any signed-in identity",
 	{"hub.conduitgrantkeys.read", http.MethodGet, "/api/v1/conduit/grant-keys"}:                           "hub-level conduit grant public keys for any signed-in identity",
 	{"hub.triggerpresets.read", http.MethodGet, "/api/v1/trigger-presets"}:                                "hub-level trigger presets discovery, not a project read",
+	{"env.hub.list", http.MethodGet, "/api/v1/env"}:                                                       "hub-level env listing, not a project read",
 	{"env.hub.read", http.MethodGet, "/api/v1/env/{key}"}:                                                 "hub-level env key lookup, not a project read",
 	{"secret.hub.read", http.MethodGet, "/api/v1/secrets"}:                                                "hub-level secret listing, not a project read",
 	{"secret.hub.read", http.MethodGet, "/api/v1/secrets/{key}"}:                                          "hub-level secret key lookup, not a project read",
@@ -1493,6 +1495,10 @@ var agentProjectReadRefusedForAllAgents = map[liveInventoryKey]agentProjectReadR
 		RequireScopeRefusal: false,
 		Reason:              "resumable shared-dir uploads require a user principal (404 while hub.large_uploads is off, 403 for agents when on)",
 	},
+	{"template.read", http.MethodGet, "/api/v1/templates/{id}/validate"}: {
+		RequireScopeRefusal: false,
+		Reason:              "handleTemplateValidate calls s.authorizeRead directly (refuses all agent tokens with 404)",
+	},
 }
 
 // agentProjectReadFixturePending lists catalogued GET entry points that cannot
@@ -1526,14 +1532,15 @@ func agentProjectReadPositiveAdmitted(key liveInventoryKey, rec *httptest.Respon
 //   - HTTP 403 with error.code == "forbidden" and a scope/permission denial
 //     message ("Missing required scope: project:read" from checkAgentReadScope,
 //     or "Insufficient permissions" from the authz kernel's project.read check), or
-//   - HTTP 404 on inbox.conversation.resolve, which masks denied project
-//     conversation lookups as not_found (paired with a 200 positive control).
+//   - HTTP 404 on inbox.conversation.resolve or skill.read, which mask denied
+//     reads as not_found (paired with a 200 positive control).
 func agentProjectReadRefusedByScope(key liveInventoryKey, rec *httptest.ResponseRecorder) bool {
 	var resp ErrorResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		return false
 	}
-	if key.OperationID == "inbox.conversation.resolve" && rec.Code == http.StatusNotFound && resp.Error.Code == ErrCodeNotFound {
+	if (key.OperationID == "inbox.conversation.resolve" || key.OperationID == "skill.read") &&
+		rec.Code == http.StatusNotFound && resp.Error.Code == ErrCodeNotFound {
 		return true
 	}
 	if rec.Code != http.StatusForbidden || resp.Error.Code != ErrCodeForbidden {
@@ -1672,6 +1679,22 @@ func TestAgentProjectReadScopeMatrix_CatalogEntryPoints(t *testing.T) {
 		CreatedAt: now,
 	}))
 
+	// Seed a global harness config with a bare image name so
+	// GET /api/v1/harness-configs/{id}/image-status returns 200 without
+	// hitting a remote registry.
+	aprmImageHCID := tid("aprm-hc-img")
+	require.NoError(t, m.store.CreateHarnessConfig(ctx, &store.HarnessConfig{
+		ID:      aprmImageHCID,
+		Name:    "aprm-hc-img",
+		Slug:    "aprm-hc-img",
+		Harness: "claude",
+		Scope:   store.HarnessConfigScopeGlobal,
+		Status:  store.HarnessConfigStatusActive,
+		Config:  &store.HarnessConfigData{Image: "scion-test:latest"},
+		Created: now,
+		Updated: now,
+	}))
+
 	fullScopes := ScopesForRole(AgentRoleFull)
 	var withoutScopes []AgentTokenScope
 	for _, sc := range fullScopes {
@@ -1703,6 +1726,9 @@ func TestAgentProjectReadScopeMatrix_CatalogEntryPoints(t *testing.T) {
 		case key.OperationID == "env.read" && key.Pattern == "/api/v1/env/{key}":
 			return doRequestWithAgentToken(t, m.srv, http.MethodGet,
 				"/api/v1/env/"+aprmProjectEnvKey+"?scope=project&scopeId="+m.ids.project, nil, token)
+		case key.OperationID == "harnessconfig.read" && key.Pattern == "/api/v1/harness-configs/{id}/image-status":
+			return doRequestWithAgentToken(t, m.srv, http.MethodGet,
+				"/api/v1/harness-configs/"+aprmImageHCID+"/image-status", nil, token)
 		}
 		return m.request(t, e, token)
 	}
@@ -1955,4 +1981,171 @@ func TestProjectEnvAndGCPSARoutes_AgentProjectReadScope(t *testing.T) {
 				"authorized user caller must remain unaffected: %s", recUser.Body.String())
 		})
 	}
+}
+
+// nonAgentCatalogGETSharedPatternPins lists non-agent-declared catalog GET
+// entry points that share an exact URL pattern with an agent-admitting
+// operation, so a request without variant-specific parameters dispatches to
+// the sibling operation. Every key is staleness-checked against the live catalog.
+var nonAgentCatalogGETSharedPatternPins = map[liveInventoryKey]string{
+	{"skill.file.signedread", http.MethodGet, "/api/v1/skills/{id}/files/{path}"}: "shares its URL pattern with skill.read (which admits agent tokens with project:read); signed-URL reads are non-user",
+}
+
+// TestNonAgentCatalogGETRoutes_RefuseAgentTokens sends a full-role agent JWT
+// to every catalogued GET entry point that does NOT declare PrincipalAgent +
+// CredentialAgentJWT, asserting that every such route refuses the agent token
+// (401, 403, 404, or 410). This closes the blind spot where a route declared
+// user-only in the catalog could silently admit agent tokens outside
+// TestAgentProjectReadScopeMatrix_CatalogEntryPoints.
+func TestNonAgentCatalogGETRoutes_RefuseAgentTokens(t *testing.T) {
+	m := newBearerMatrixFixture(t)
+	tokFull := m.mintAgentTokenWithScopes(t, m.ids.agent, m.ids.project, ScopesForRole(AgentRoleFull))
+
+	seen := map[liveInventoryKey]bool{}
+	checked := 0
+	pinned := 0
+
+	for _, e := range bearerMatrixEntries() {
+		ep := e.EntryPoint
+		if ep.Method != http.MethodGet || specAdmitsAgentJWT(e.Spec) {
+			continue
+		}
+		key := e.key()
+		seen[key] = true
+
+		if reason, ok := nonAgentCatalogGETSharedPatternPins[key]; ok {
+			if strings.TrimSpace(reason) == "" {
+				t.Errorf("non-agent GET pin %v has an empty reason", key)
+			}
+			pinned++
+			continue
+		}
+
+		rec := m.request(t, e, tokFull)
+		switch rec.Code {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+			checked++
+		default:
+			t.Errorf("%s %s %s: non-agent-declared GET route admitted full-role agent token with %d (%s); either refuse agent tokens in the handler or declare PrincipalAgent + CredentialAgentJWT in pkg/hub/authzop: %s",
+				e.Spec.ID, ep.Method, ep.Pattern, rec.Code, bearerMatrixErrorCode(rec), rec.Body.String())
+		}
+	}
+
+	for key := range nonAgentCatalogGETSharedPatternPins {
+		if !seen[key] {
+			t.Errorf("stale non-agent GET pin %v: no non-agent-declared catalog GET entry point", key)
+		}
+	}
+
+	if checked == 0 {
+		t.Fatal("non-agent GET matrix exercised no catalog entry points")
+	}
+	t.Logf("non-agent catalog GET matrix: refused=%d pinned_shared_pattern=%d", checked, pinned)
+}
+
+// TestHubReadRoutes_AgentAdmissionAndRefusals verifies:
+//  1. User-only hub-level read routes (users, groups, runtime-brokers list,
+//     and /api/v1/usage/me) refuse agent tokens with 403 while remaining
+//     unaffected for authorized user callers.
+//  2. Global template and harness-config sub-routes (download, files,
+//     files/{path}, and harness-config validate/image-status) enforce
+//     ScopeProjectRead for agent tokens while admitting agents with
+//     ScopeProjectRead and authorized user callers.
+//  3. Template storage validation (/api/v1/templates/{id}/validate) remains
+//     refused for all agent tokens.
+func TestHubReadRoutes_AgentAdmissionAndRefusals(t *testing.T) {
+	m := newBearerMatrixFixture(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	imageHCID := tid("hub-read-hc-img")
+	require.NoError(t, m.store.CreateHarnessConfig(ctx, &store.HarnessConfig{
+		ID:      imageHCID,
+		Name:    "hub-read-hc-img",
+		Slug:    "hub-read-hc-img",
+		Harness: "claude",
+		Scope:   store.HarnessConfigScopeGlobal,
+		Status:  store.HarnessConfigStatusActive,
+		Config:  &store.HarnessConfigData{Image: "scion-test:latest"},
+		Created: now,
+		Updated: now,
+	}))
+
+	fullTok := m.mintAgentTokenWithScopes(t, m.ids.agent, m.ids.project, ScopesForRole(AgentRoleFull))
+	withoutScope := m.mintAgentTokenWithScopes(t, m.ids.agent, m.ids.project, []AgentTokenScope{ScopeAgentStatusUpdate})
+
+	refusedPaths := []struct {
+		name string
+		path string
+	}{
+		{"user list", "/api/v1/users"},
+		{"user get", "/api/v1/users/" + DevUserID},
+		{"group list", "/api/v1/groups"},
+		{"group get", "/api/v1/groups/" + m.ids.group},
+		{"broker list", "/api/v1/runtime-brokers"},
+		{"usage me", "/api/v1/usage/me"},
+	}
+
+	for _, tc := range refusedPaths {
+		t.Run("refused/"+tc.name, func(t *testing.T) {
+			recFull := doRequestWithAgentToken(t, m.srv, http.MethodGet, tc.path, nil, fullTok)
+			require.Equal(t, http.StatusForbidden, recFull.Code,
+				"full-role agent token must be refused: %s", recFull.Body.String())
+
+			recNoScope := doRequestWithAgentToken(t, m.srv, http.MethodGet, tc.path, nil, withoutScope)
+			require.Equal(t, http.StatusForbidden, recNoScope.Code,
+				"unscoped agent token must be refused: %s", recNoScope.Body.String())
+
+			recUser := doRequest(t, m.srv, http.MethodGet, tc.path, nil)
+			require.Equal(t, http.StatusOK, recUser.Code,
+				"authorized user caller must remain unaffected: %s", recUser.Body.String())
+		})
+	}
+
+	scopedPaths := []struct {
+		name string
+		path string
+	}{
+		{"template download", "/api/v1/templates/" + m.ids.templateFiles + "/download"},
+		{"template files list", "/api/v1/templates/" + m.ids.templateFiles + "/files"},
+		{"template file get", "/api/v1/templates/" + m.ids.templateFiles + "/files/README.md"},
+		{"harness-config download", "/api/v1/harness-configs/" + m.ids.harnessConfigFiles + "/download"},
+		{"harness-config validate", "/api/v1/harness-configs/" + m.ids.harnessConfigFiles + "/validate"},
+		{"harness-config image-status", "/api/v1/harness-configs/" + imageHCID + "/image-status"},
+		{"harness-config files list", "/api/v1/harness-configs/" + m.ids.harnessConfigFiles + "/files"},
+		{"harness-config file get", "/api/v1/harness-configs/" + m.ids.harnessConfigFiles + "/files/README.md"},
+	}
+
+	for _, tc := range scopedPaths {
+		t.Run("scoped/"+tc.name, func(t *testing.T) {
+			recNoScope := doRequestWithAgentToken(t, m.srv, http.MethodGet, tc.path, nil, withoutScope)
+			require.Equal(t, http.StatusForbidden, recNoScope.Code,
+				"agent without project:read must be refused: %s", recNoScope.Body.String())
+			require.True(t, agentProjectReadRefusedByScopeCheck(recNoScope),
+				"refusal must be the project:read scope check: %s", recNoScope.Body.String())
+
+			recFull := doRequestWithAgentToken(t, m.srv, http.MethodGet, tc.path, nil, fullTok)
+			require.Equal(t, http.StatusOK, recFull.Code,
+				"agent with project:read must succeed: %s", recFull.Body.String())
+
+			recUser := doRequest(t, m.srv, http.MethodGet, tc.path, nil)
+			require.Equal(t, http.StatusOK, recUser.Code,
+				"authorized user caller must remain unaffected: %s", recUser.Body.String())
+		})
+	}
+
+	t.Run("refused/template validate", func(t *testing.T) {
+		path := "/api/v1/templates/" + m.ids.template + "/validate"
+		recFull := doRequestWithAgentToken(t, m.srv, http.MethodGet, path, nil, fullTok)
+		require.Equal(t, http.StatusNotFound, recFull.Code,
+			"template validate must remain refused for agents: %s", recFull.Body.String())
+
+		recNoScope := doRequestWithAgentToken(t, m.srv, http.MethodGet, path, nil, withoutScope)
+		require.Equal(t, http.StatusNotFound, recNoScope.Code,
+			"template validate must remain refused for unscoped agents: %s", recNoScope.Body.String())
+
+		recUser := doRequest(t, m.srv, http.MethodGet, path, nil)
+		require.Equal(t, http.StatusOK, recUser.Code,
+			"authorized user caller must remain unaffected: %s", recUser.Body.String())
+	})
 }

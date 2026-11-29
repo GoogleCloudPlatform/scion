@@ -102,6 +102,10 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if GetAgentIdentityFromContext(ctx) != nil {
+		Forbidden(w)
+		return
+	}
 	query := r.URL.Query()
 
 	filter := store.GroupFilter{
@@ -641,6 +645,10 @@ func (s *Server) filterVisibleGroupIDs(ctx context.Context, identity Identity, g
 
 func (s *Server) getGroup(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
+	if GetAgentIdentityFromContext(ctx) != nil {
+		Forbidden(w)
+		return
+	}
 
 	group, err := s.resolveVisibleGroupByIDOrSlug(ctx, GetIdentityFromContext(ctx), id)
 	if err != nil {

@@ -436,6 +436,10 @@ func (s *Server) handleHarnessConfigByID(w http.ResponseWriter, r *http.Request)
 		action = parts[1]
 	}
 
+	if r.Method == http.MethodGet && !checkAgentReadScope(w, r) {
+		return
+	}
+
 	hc, err := s.store.GetHarnessConfig(r.Context(), hcID)
 	if err != nil {
 		// A genuinely missing config uses the same "HarnessConfig not found"
