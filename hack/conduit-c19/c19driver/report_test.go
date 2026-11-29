@@ -145,6 +145,10 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		DrainAcceptedStreamEstablished: true,
 		DrainAcceptedStreamFinished:    true,
 		DrainAcceptedStreamRelay:       "hub-b",
+		DrainRefuseAttempted:           true,
+		DrainRefuseObserved:            true,
+		DrainRefuseAgentID:             "a1",
+		DrainRefuseDetail:              "http 503",
 		PostDrainWorkSucceeded:         12,
 		PostDrainReplacementWork:       5,
 		SessionReconnections:           2,
@@ -170,7 +174,6 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		LargeBodyRowsPerDelivery: 33,
 		BrokerFlushMode:          "mirrored_v2_22_short_debounce",
 		BrokerDebounceMS:         150,
-		AllowUnevaluated:         []string{BarPlannedDrainRefusesNew},
 	})
 	assert.Equal(t, VerdictPass, rep.Verdict)
 	assert.True(t, rep.Pass, "all bars should pass: %+v", rep.Bars)
@@ -256,20 +259,23 @@ func TestBuildReport_UnevaluatedRequiredBarsIncomplete(t *testing.T) {
 	assert.Equal(t, "not exercised: no Hub rotation route", rotBar.Observed)
 	assert.Contains(t, FormatTable(rep), "[INCOMPLETE]")
 
-	// Only design-unmeasurable bars (rotate_token_mix, planned_drain_refuses_new_streams,
-	// and pg_rows_delivered with explicit PGWaiverReason) are waivable; attempting
-	// to waive missing control probes, RSS, stalled tunnel, or planned drain MUST
-	// remain INCOMPLETE.
+	// Only design-unmeasurable bars (rotate_token_mix, and pg_rows_delivered
+	// with explicit PGWaiverReason + matching numeric counts) are waivable;
+	// attempting to waive missing control probes, RSS, stalled tunnel, or
+	// planned drain MUST remain INCOMPLETE.
 	waivers := []string{BarControlP99Added, BarSessionStall, BarHubRSSPeak, BarStalledTunnel, BarPlannedDrain4503, BarPlannedDrainRefusesNew, BarRotateTokenMix, BarPGRowsDelivered}
 	repWaived := BuildReport(res, EvalOptions{
-		AllowUnevaluated: waivers,
-		PGWaiverReason:   "verified via psql",
+		AllowUnevaluated:    waivers,
+		MessagePOSTAttempts: 10,
+		PGWaiverReason:      "verified via psql",
+		PGExternalFound:     10,
+		PGExternalDelivered: 10,
 	})
 	assert.Equal(t, VerdictIncomplete, repWaived.Verdict)
 	assert.False(t, repWaived.Pass)
 	assert.Equal(t, waivers, repWaived.AllowUnevaluated)
 	assert.True(t, findBar(t, repWaived.Bars, BarRotateTokenMix).Waived)
-	assert.True(t, findBar(t, repWaived.Bars, BarPlannedDrainRefusesNew).Waived)
+	assert.False(t, findBar(t, repWaived.Bars, BarPlannedDrainRefusesNew).Waived)
 	assert.True(t, findBar(t, repWaived.Bars, BarPGRowsDelivered).Waived)
 	assert.False(t, findBar(t, repWaived.Bars, BarHubRSSPeak).Waived)
 	assert.False(t, findBar(t, repWaived.Bars, BarPlannedDrain4503).Waived)
@@ -299,9 +305,18 @@ func TestBuildReport_PlannedDrainClauses(t *testing.T) {
 			DrainAcceptedStreamEstablished: true,
 			DrainAcceptedStreamFinished:    true,
 			DrainAcceptedStreamRelay:       "hub-b",
+			DrainRefuseAttempted:           true,
+			DrainRefuseObserved:            true,
+			DrainRefuseAgentID:             "a1",
+			DrainRefuseDetail:              "http 503",
 			StalledTunnelEnabled:           true,
 			StalledBulkBytesAtStart:        256 * 1024,
 			StalledBulkBytesWritten:        256 * 1024,
+			FlowingBulkEnabled:             true,
+			FlowingBulkAgentID:             "a2",
+			FlowingBulkBytesRead:           2 * 1024 * 1024,
+			FlowingBulkDuration:            30 * time.Second,
+			Phase2AgentsByRelay:            map[string]int{"hub-a": 25, "hub-b": 25},
 		}
 	}
 

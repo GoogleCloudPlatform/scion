@@ -50,6 +50,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/envelope"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport/ws"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
@@ -96,9 +97,11 @@ type cliConfig struct {
 	ExtraSubmitDelay        time.Duration
 	ClockSkew               time.Duration
 	HubRSSPIDs              []int
+	HubRSSComm              []string
 	DrainedHubPID           int
 	HubRSSCmd               string
 	MemoryBudgetBytes       int64
+	MemoryBudgetSource      string
 	DrainAfter              time.Duration
 	DrainCmd                string
 	HubShutdownGrace        time.Duration
@@ -112,14 +115,16 @@ type cliConfig struct {
 	MessageIDsFile          string
 	PGDSN                   string
 	PGWaiverReason          string
+	PGExternalFound         int64
+	PGExternalDelivered     int64
 	OutputPath              string
 	JSONStdout              bool
 	InsecureSkipVerify      bool
 }
 
 // Main runs the conduit-c19 CLI with the given arguments and environment and
-// returns the process exit code (0 on PASS, 1 on FAIL/INCOMPLETE/runtime error,
-// 2 on flag parse error).
+// returns the process exit code (0 on PASS / PASS_WITH_WAIVERS, 1 on
+// FAIL/INCOMPLETE/runtime error, 2 on flag parse error).
 func Main(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -137,7 +142,7 @@ func Main(args []string, getenv func(string) string, stdout, stderr io.Writer) i
 		_, _ = fmt.Fprintf(stderr, "conduit-c19: %v\n", err)
 		return 1
 	}
-	if report.Verdict != c19driver.VerdictPass || !report.Pass {
+	if (report.Verdict != c19driver.VerdictPass && report.Verdict != c19driver.VerdictPassWithWaivers) || !report.Pass {
 		return 1
 	}
 	return 0
@@ -174,6 +179,7 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 		brokerSecretStr     string
 		brokerSecretB64     string
 		hubRSSPIDsStr       string
+		hubRSSCommStr       string
 		memoryBudgetMB      int64
 		allowUnevaluatedStr string
 	)
@@ -214,22 +220,26 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 	fs.DurationVar(&cfg.ExtraSubmitDelay, "extra-submit-delay", 300*time.Millisecond, "Delay between extra submits (shipped default: 300ms)")
 	fs.DurationVar(&cfg.ClockSkew, "clock-skew", 0, "Known agent-minus-hub clock skew subtracted from send-to-receipt delay")
 	fs.StringVar(&hubRSSPIDsStr, "hub-rss-pids", getenv("C19_HUB_RSS_PIDS"), "Comma-separated hub PIDs to sum VmRSS from /proc/<pid>/status")
+	fs.StringVar(&hubRSSCommStr, "hub-rss-comm", getenv("C19_HUB_RSS_COMM"), "Comma-separated allowed /proc/<pid>/comm hub binary names (default: scion; env: C19_HUB_RSS_COMM)")
 	fs.IntVar(&cfg.DrainedHubPID, "drained-hub-pid", 0, "PID in --hub-rss-pids expected to exit after --drain-cmd (required when --drain-cmd is set with >= 2 PIDs; env: C19_DRAINED_HUB_PID)")
-	fs.StringVar(&cfg.HubRSSCmd, "hub-rss-cmd", getenv("C19_HUB_RSS_CMD"), "Optional shell command printing aggregate hub RSS in bytes")
+	fs.StringVar(&cfg.HubRSSCmd, "hub-rss-cmd", getenv("C19_HUB_RSS_CMD"), "Optional shell command printing aggregate hub RSS in bytes (labelled cmd_attested)")
 	fs.Int64Var(&memoryBudgetMB, "memory-budget-mb", 0, "Peak hub RSS budget in MiB (required for PASS; non-waivable INCOMPLETE if unset)")
+	fs.StringVar(&cfg.MemoryBudgetSource, "memory-budget-source", "operator_specified", "Provenance label for --memory-budget-mb echoed in report.memory.budget_source")
 	fs.DurationVar(&cfg.DrainAfter, "drain-after", 0, "Delay into the load window before running --drain-cmd")
 	fs.StringVar(&cfg.DrainCmd, "drain-cmd", "", "Shell command to trigger a planned hub drain")
 	fs.DurationVar(&cfg.HubShutdownGrace, "hub-shutdown-grace", c19driver.L6HubShutdownGrace, "Hub graceful shutdown period (frozen L6 default: 15s; --drain-deadline must equal grace - 2s)")
 	fs.DurationVar(&cfg.DrainDeadline, "drain-deadline", c19driver.L6DrainDeadline, "Expected hub drain deadline for 4503 relay_restart closes (frozen L6 default: 13s = 15s grace - 2s)")
 	fs.DurationVar(&cfg.DrainDeadlineTolerance, "drain-deadline-tolerance", 5*time.Second, "Tolerance added to --drain-deadline when evaluating 4503 close timing")
 	fs.StringVar(&cfg.DrainedRelayID, "drained-relay-id", getenv("C19_DRAINED_RELAY_ID"), "Optional relay_instance_id being drained (defaults to --drained-upstream when set; env: C19_DRAINED_RELAY_ID)")
-	fs.StringVar(&cfg.DrainedUpstream, "drained-upstream", getenv("C19_DRAINED_UPSTREAM"), "Optional LB upstream name (matched against X-Cdt-Upstream header) being drained; drain-window excusal applies only to this upstream (env: C19_DRAINED_UPSTREAM)")
+	fs.StringVar(&cfg.DrainedUpstream, "drained-upstream", getenv("C19_DRAINED_UPSTREAM"), "Optional LB upstream name (matched against X-Cdt-Upstream header) being drained; verified against learned upstream->relay map (env: C19_DRAINED_UPSTREAM)")
 	fs.StringVar(&cfg.BrokerUpstream, "broker-upstream", getenv("C19_BROKER_UPSTREAM"), "Optional LB upstream name (matched against X-Cdt-Upstream) hosting the broker conduit session for broker-RPC relay-hop classification (env: C19_BROKER_UPSTREAM)")
-	fs.BoolVar(&cfg.ExpectDrain, "expect-drain", false, "Evaluate planned_drain_4503 (relay_restart, deadline, accepted stream, and replacement work)")
-	fs.StringVar(&allowUnevaluatedStr, "allow-unevaluated", "", "Comma-separated bar names to waive (allowlist: rotate_token_mix, planned_drain_refuses_new_streams, pg_rows_delivered with --pg-waiver-reason)")
+	fs.BoolVar(&cfg.ExpectDrain, "expect-drain", false, "Evaluate planned_drain_4503 and planned_drain_refuses_new_streams")
+	fs.StringVar(&allowUnevaluatedStr, "allow-unevaluated", "", "Comma-separated bar names to waive (allowlist: rotate_token_mix, pg_rows_delivered with --pg-waiver-reason + --pg-external-found/--pg-external-delivered)")
 	fs.StringVar(&cfg.MessageIDsFile, "message-ids-file", "", "Path to write created Hub message IDs (one per line) for PG audit (required in deliver mode)")
 	fs.StringVar(&cfg.PGDSN, "pg-dsn", "", "Optional Postgres DSN to directly verify pg_rows_delivered (prefer env C19_PG_DSN)")
 	fs.StringVar(&cfg.PGWaiverReason, "pg-waiver-reason", "", "Explicit external-verification reason required when waiving pg_rows_delivered via --allow-unevaluated")
+	fs.Int64Var(&cfg.PGExternalFound, "pg-external-found", 0, "External Postgres verification total row count (required with --pg-waiver-reason, checked >= post_attempts)")
+	fs.Int64Var(&cfg.PGExternalDelivered, "pg-external-delivered", 0, "External Postgres verification delivered row count (required with --pg-waiver-reason, checked == --pg-external-found)")
 	fs.StringVar(&cfg.OutputPath, "output", "", "Write machine-readable JSON report to this file path")
 	fs.BoolVar(&cfg.JSONStdout, "json", false, "Print JSON report to stdout instead of the human table")
 	fs.BoolVar(&cfg.InsecureSkipVerify, "insecure-skip-verify", false, "Skip TLS certificate verification (for self-signed testbed LB)")
@@ -342,6 +352,16 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 			cfg.HubRSSPIDs = append(cfg.HubRSSPIDs, pid)
 		}
 	}
+	if hubRSSCommStr != "" {
+		for _, c := range strings.Split(hubRSSCommStr, ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				cfg.HubRSSComm = append(cfg.HubRSSComm, c)
+			}
+		}
+	}
+	if len(cfg.HubRSSComm) == 0 {
+		cfg.HubRSSComm = []string{"scion"}
+	}
 	if memoryBudgetMB > 0 {
 		cfg.MemoryBudgetBytes = memoryBudgetMB * 1024 * 1024
 	}
@@ -350,15 +370,17 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 			name = strings.TrimSpace(name)
 			if name != "" {
 				if !c19driver.IsWaivableBarName(name) {
-					return nil, fmt.Errorf("bar %q cannot be waived via --allow-unevaluated (only rotate_token_mix, planned_drain_refuses_new_streams, and pg_rows_delivered with --pg-waiver-reason are waivable)", name)
+					return nil, fmt.Errorf("bar %q cannot be waived via --allow-unevaluated (only rotate_token_mix, and pg_rows_delivered with --pg-waiver-reason + --pg-external-found/--pg-external-delivered are waivable)", name)
 				}
 				cfg.AllowUnevaluated = append(cfg.AllowUnevaluated, name)
 			}
 		}
 	}
 	cfg.PGWaiverReason = strings.TrimSpace(cfg.PGWaiverReason)
-	if slices.Contains(cfg.AllowUnevaluated, c19driver.BarPGRowsDelivered) && cfg.PGDSN == "" && cfg.PGWaiverReason == "" {
-		return nil, errors.New("--allow-unevaluated=pg_rows_delivered requires --pg-waiver-reason describing external Postgres verification (e.g. psql query output)")
+	if slices.Contains(cfg.AllowUnevaluated, c19driver.BarPGRowsDelivered) && cfg.PGDSN == "" {
+		if cfg.PGWaiverReason == "" || cfg.PGExternalFound <= 0 || cfg.PGExternalDelivered < 0 {
+			return nil, errors.New("--allow-unevaluated=pg_rows_delivered requires --pg-waiver-reason, --pg-external-found (> 0), and --pg-external-delivered")
+		}
 	}
 	if cfg.Mode == c19driver.ModeDeliver && cfg.MessageIDsFile == "" {
 		return nil, errors.New("--message-ids-file is required in deliver mode so created Hub message IDs are preserved for Postgres verification")
@@ -634,6 +656,9 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 
 	runStartUTC := time.Now().UTC()
 
+	upstreamRelayMap := discoverUpstreamRelayMap(ctx, cfg.HubURL, cfg.UserToken, userID, tlsCfg)
+	brokerHubPinned := verifyBrokerHubPinned(ctx, cfg.HubURL, cfg.BrokerHubURL, cfg.UserToken, userID, tlsCfg)
+
 	driverCfg := c19driver.Config{
 		Mode:                     cfg.Mode,
 		RunTag:                   cfg.RunTag,
@@ -659,16 +684,19 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		BaselineControlSamples:   cfg.BaselineControlSamples,
 		ControlProbeRate:         cfg.ControlProbeRate,
 		EnableBulkTunnelOnAgent0: cfg.StalledTunnel,
-		EnablePTY:                true, // agent 0 PTY is used by the agent-session control probe in all modes
+		EnableFlowingBulkTunnel:  cfg.Mode == c19driver.ModePhase2 && cfg.StalledTunnel,
+		EnablePTY:                true, // PTY is used by the agent-session control probe in all modes
 		ClockSkew:                cfg.ClockSkew,
 		DrainAfter:               cfg.DrainAfter,
 		DrainDeadline:            cfg.DrainDeadline,
 		DrainDeadlineTolerance:   cfg.DrainDeadlineTolerance,
 		DrainedRelayInstanceID:   cfg.DrainedRelayID,
 		DrainedUpstream:          cfg.DrainedUpstream,
-		MemorySampler:            makeMemorySampler(cfg.HubRSSPIDs, cfg.HubRSSCmd, cfg.DrainedHubPID, &drainTriggered),
-		// Control probe crosses agent 0's conduit session (sharing it with
-		// the stalled bulk tunnel) and is completely off the broker-RPC churn path.
+		UpstreamRelayMap:         upstreamRelayMap,
+		MemorySampler:            makeMemorySampler(cfg.HubRSSPIDs, cfg.HubRSSCmd, cfg.DrainedHubPID, cfg.HubRSSComm, &drainTriggered),
+		// Control probe crosses the selected non-drained candidate agent's
+		// conduit session (shared with the stalled bulk tunnel) and is
+		// completely off the broker-RPC churn path.
 		ControlProbe: makeLiveAgentSessionProbe(cfg, tlsCfg),
 	}
 
@@ -691,6 +719,9 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	}
 	if cfg.StalledTunnel {
 		driverCfg.StalledTunnel = makeLiveStalledTunnel(cfg, userID, tlsCfg)
+		if cfg.Mode == c19driver.ModePhase2 {
+			driverCfg.FlowingBulkTunnel = makeLiveFlowingBulkTunnel(cfg, userID, tlsCfg)
+		}
 	}
 	if cfg.Mode == c19driver.ModePhase2 || cfg.ExpectDrain {
 		ptyCount := cfg.PTYCount
@@ -707,6 +738,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	}
 	if cfg.DrainCmd != "" {
 		driverCfg.DrainAcceptedStream = makeLiveAcceptedStreamProbe(cfg, tlsCfg)
+		driverCfg.DrainRefuseProbe = makeLiveAgentSessionProbe(cfg, tlsCfg)
 		driverCfg.OnDrainTrigger = func(dctx context.Context) error {
 			drainTriggered.Store(true)
 			drainTriggeredNS.Store(time.Now().UnixNano())
@@ -730,16 +762,22 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 
 	evalOpts := c19driver.EvalOptions{
 		MemoryBudgetBytes:        cfg.MemoryBudgetBytes,
+		MemoryBudgetSource:       cfg.MemoryBudgetSource,
 		ExpectDrain:              cfg.ExpectDrain,
+		DrainAfter:               cfg.DrainAfter,
+		DrainCmd:                 cfg.DrainCmd,
 		HubShutdownGrace:         cfg.HubShutdownGrace,
 		DrainDeadline:            cfg.DrainDeadline,
 		DrainDeadlineTolerance:   cfg.DrainDeadlineTolerance,
 		DrainedRelayInstanceID:   cfg.DrainedRelayID,
+		DrainedUpstream:          cfg.DrainedUpstream,
+		BrokerUpstream:           cfg.BrokerUpstream,
 		AllowUnevaluated:         cfg.AllowUnevaluated,
 		ClockSkew:                cfg.ClockSkew,
 		HubURL:                   cfg.HubURL,
 		MessageHubURL:            cfg.MessageHubURL,
 		BrokerHubURL:             cfg.BrokerHubURL,
+		BrokerHubPinned:          brokerHubPinned,
 		RunTag:                   cfg.RunTag,
 		MessageRowsCreated:       msgRowsCreated.Load(),
 		MessagePOSTAttempts:      msgPOSTAttempts.Load(),
@@ -748,6 +786,8 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		ExtraSubmits:             &cfg.ExtraSubmits,
 		ExtraSubmitDelay:         &cfg.ExtraSubmitDelay,
 		PGWaiverReason:           cfg.PGWaiverReason,
+		PGExternalFound:          cfg.PGExternalFound,
+		PGExternalDelivered:      cfg.PGExternalDelivered,
 	}
 	if cfg.Mode == c19driver.ModeDeliver {
 		evalOpts.BrokerFlushMode = "mirrored_v2_22_short_debounce_with_large_group_coalesce"
@@ -976,11 +1016,12 @@ func makeLiveBrokerRPCWithUpstream(hc *http.Client, cfg *cliConfig, targets []c1
 	}
 }
 
-// makeLiveAgentSessionProbe opens a PTY WebSocket to agentID (agent 0, sharing
-// its conduit session with the stalled bulk TCP tunnel and off the broker-RPC
-// churn path), sends one echo frame, waits for the echo from the agent's fake
-// PTY, and closes cleanly. This measures real agent-session responsiveness and
-// detects session-window / head-of-line stalls.
+// makeLiveAgentSessionProbe opens a PTY WebSocket to agentID (the selected
+// non-drained candidate agent, sharing its conduit session with the stalled
+// bulk TCP tunnel and off the broker-RPC churn path), sends one echo frame,
+// waits for the echo from the agent's fake PTY, and closes cleanly. This
+// measures real agent-session responsiveness and detects session-window /
+// head-of-line stalls.
 func makeLiveAgentSessionProbe(cfg *cliConfig, tlsCfg *tls.Config) func(context.Context, string) error {
 	dialer := &websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
@@ -1401,7 +1442,7 @@ func recordPTYClose(pr *c19driver.PTYResult, ce *websocket.CloseError) {
 // explicitly configured drainedPID disappears with ENOENT after having been
 // readable pre-drain; surviving PIDs continue to be summed and the exited PID
 // is recorded in MemorySample.ExitedAfterDrainPID.
-func makeMemorySampler(pids []int, cmdStr string, drainedPID int, drainTriggered *atomic.Bool) func(context.Context) (c19driver.MemorySample, error) {
+func makeMemorySampler(pids []int, cmdStr string, drainedPID int, allowedComms []string, drainTriggered *atomic.Bool) func(context.Context) (c19driver.MemorySample, error) {
 	if cmdStr != "" {
 		return func(ctx context.Context) (c19driver.MemorySample, error) {
 			out, err := exec.CommandContext(ctx, "sh", "-c", cmdStr).Output()
@@ -1415,7 +1456,7 @@ func makeMemorySampler(pids []int, cmdStr string, drainedPID int, drainTriggered
 			return c19driver.MemorySample{
 				Timestamp: time.Now().UTC(),
 				Bytes:     val,
-				Source:    "cmd",
+				Source:    "cmd_attested",
 				Cmd:       cmdStr,
 			}, nil
 		}
@@ -1431,9 +1472,10 @@ func makeMemorySampler(pids []int, cmdStr string, drainedPID int, drainTriggered
 			mu.Lock()
 			defer mu.Unlock()
 			var (
-				total      int64
-				aliveCount int
-				pidDetails []string
+				total          int64
+				aliveCount     int
+				pidDetails     []string
+				commMismatches []string
 			)
 			drained := drainTriggered != nil && drainTriggered.Load()
 			for _, pid := range pids {
@@ -1463,6 +1505,9 @@ func makeMemorySampler(pids []int, cmdStr string, drainedPID int, drainTriggered
 				} else {
 					pidDetails = append(pidDetails, strconv.Itoa(pid))
 				}
+				if len(allowedComms) > 0 && !slices.Contains(allowedComms, comm) {
+					commMismatches = append(commMismatches, fmt.Sprintf("pid=%d comm=%q want=%v", pid, comm, allowedComms))
+				}
 			}
 			if aliveCount == 0 {
 				return c19driver.MemorySample{}, errors.New("all configured hub PIDs exited")
@@ -1475,10 +1520,237 @@ func makeMemorySampler(pids []int, cmdStr string, drainedPID int, drainTriggered
 				PIDDetails:           pidDetails,
 				ExitedAfterDrainPIDs: len(exitedAfterDrain),
 				ExitedAfterDrainPID:  lastExitedPID,
+				CommMismatches:       commMismatches,
 			}, nil
 		}
 	}
 	return nil
+}
+
+type oneShotTransportDialer struct {
+	tr transport.Conn
+}
+
+func (d oneShotTransportDialer) Dial(_ context.Context) (transport.Conn, error) {
+	return d.tr, nil
+}
+
+// dialConduitWithUpstream opens a single user-principal Conduit session against
+// baseURL and returns both the HTTP upgrade response's X-Cdt-Upstream header
+// and the authenticated Welcome.relay_instance_id, closing the session immediately.
+func dialConduitWithUpstream(ctx context.Context, baseURL, userToken, userID string, tlsCfg *tls.Config) (upstream, relayID string, err error) {
+	if baseURL == "" || userToken == "" || userID == "" {
+		return "", "", errors.New("missing baseURL, userToken, or userID")
+	}
+	wsDialer := &websocket.Dialer{
+		HandshakeTimeout: 5 * time.Second,
+		TLSClientConfig:  tlsCfg,
+	}
+	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, resp, err := wsDialer.DialContext(dctx, httpToWSURL(baseURL)+"/api/v1/conduit", http.Header{
+		"Authorization": {"Bearer " + userToken},
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if resp != nil {
+		upstream = resp.Header.Get("X-Cdt-Upstream")
+	}
+	tr := ws.New(conn, ws.Options{})
+	s, w, derr := conduit.Dial(dctx, oneShotTransportDialer{tr: tr}, conduit.Config{Clock: clock.Real()}, &conduitv1.Hello{
+		PrincipalKind: conduitv1.PrincipalKind_PRINCIPAL_KIND_USER,
+		PrincipalId:   userID,
+	})
+	if derr != nil {
+		_ = conn.Close()
+		return upstream, "", derr
+	}
+	relayID = w.GetRelayInstanceId()
+	_ = s.(conduit.LocalSession).Close()
+	return upstream, relayID, nil
+}
+
+// discoverUpstreamRelayMap learns the authenticated LB X-Cdt-Upstream ->
+// Welcome.relay_instance_id mapping before load starts by making up to 6 quick
+// user-principal Conduit handshakes against hubURL.
+func discoverUpstreamRelayMap(ctx context.Context, hubURL, userToken, userID string, tlsCfg *tls.Config) map[string]string {
+	out := make(map[string]string)
+	for i := 0; i < 6; i++ {
+		up, rid, err := dialConduitWithUpstream(ctx, hubURL, userToken, userID, tlsCfg)
+		if err != nil {
+			continue
+		}
+		if up != "" && rid != "" {
+			out[up] = rid
+		}
+		if len(out) >= 2 && i >= 3 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// verifyBrokerHubPinned verifies that brokerHubURL (when distinct from hubURL)
+// resolves to a single Hub relay_instance_id across 2 consecutive Conduit
+// handshakes, defeating an LB URL alias masquerading as a pinned hub URL.
+func verifyBrokerHubPinned(ctx context.Context, hubURL, brokerHubURL, userToken, userID string, tlsCfg *tls.Config) bool {
+	if brokerHubURL == "" || brokerHubURL == hubURL {
+		return false
+	}
+	var seen string
+	for i := 0; i < 3; i++ {
+		_, rid, err := dialConduitWithUpstream(ctx, brokerHubURL, userToken, userID, tlsCfg)
+		if err != nil || rid == "" {
+			return false
+		}
+		if seen == "" {
+			seen = rid
+		} else if rid != seen {
+			return false
+		}
+	}
+	return seen != ""
+}
+
+// makeLiveFlowingBulkTunnel opens a continuously flowing bulk TCP tunnel on a
+// non-probe, non-drained agent in ModePhase2 (L6a) and drains bytes in a
+// background goroutine until Close is called at load end.
+func makeLiveFlowingBulkTunnel(cfg *cliConfig, userID string, tlsCfg *tls.Config) func(context.Context, string) (c19driver.FlowingBulkTunnelHandle, error) {
+	return func(ctx context.Context, agentID string) (c19driver.FlowingBulkTunnelHandle, error) {
+		var (
+			mu      sync.Mutex
+			streams = map[uint32]conduit.Stream{}
+		)
+		sessCfg := conduit.Config{
+			Clock: clock.Real(),
+			StreamHandler: conduit.StreamHandlerFunc(func(_ context.Context, _ *conduitv1.StreamOpen, ps conduit.PendingStream) error {
+				st, err := ps.Accept()
+				if err != nil {
+					return nil
+				}
+				mu.Lock()
+				streams[st.ID()] = st
+				mu.Unlock()
+				return nil
+			}),
+		}
+		wsDialer := &websocket.Dialer{
+			HandshakeTimeout: 10 * time.Second,
+			TLSClientConfig:  tlsCfg,
+		}
+		d := &ws.Dialer{
+			URL: httpToWSURL(cfg.HubURL) + "/api/v1/conduit",
+			WS:  wsDialer,
+			Header: func(context.Context) (http.Header, error) {
+				return http.Header{"Authorization": {"Bearer " + cfg.UserToken}}, nil
+			},
+		}
+		hello := &conduitv1.Hello{
+			PrincipalKind: conduitv1.PrincipalKind_PRINCIPAL_KIND_USER,
+			PrincipalId:   userID,
+		}
+		dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		var ls conduit.LocalSession
+		for attempt := 0; attempt < 4; attempt++ {
+			s, w, err := conduit.Dial(dialCtx, d, sessCfg, hello)
+			if err != nil {
+				return c19driver.FlowingBulkTunnelHandle{}, fmt.Errorf("dial user conduit for flowing bulk: %w", err)
+			}
+			cand := s.(conduit.LocalSession)
+			if cfg.DrainedRelayID != "" && w.GetRelayInstanceId() == cfg.DrainedRelayID && attempt < 3 {
+				_ = cand.Close()
+				continue
+			}
+			ls = cand
+			break
+		}
+
+		body, err := json.Marshal(map[string]any{
+			"agent":  agentID,
+			"kind":   "tcp",
+			"params": map[string]string{"port": strconv.Itoa(cfg.StalledTunnelPort)},
+		})
+		if err != nil {
+			_ = ls.Close()
+			return c19driver.FlowingBulkTunnelHandle{}, err
+		}
+		resp, err := ls.Call(dialCtx, &conduitv1.RpcRequest{
+			Method: http.MethodPost,
+			Path:   relay.TunnelsRPCPath,
+			Body:   body,
+		})
+		if err != nil {
+			_ = ls.Close()
+			return c19driver.FlowingBulkTunnelHandle{}, fmt.Errorf("open flowing tcp tunnel RPC: %w", err)
+		}
+		if resp.GetStatus() != http.StatusOK {
+			_ = ls.Close()
+			return c19driver.FlowingBulkTunnelHandle{}, fmt.Errorf("open flowing tcp tunnel answered %d: %s", resp.GetStatus(), string(resp.GetBody()))
+		}
+		streamID, err := decodeTunnelStreamID(resp.GetBody())
+		if err != nil {
+			_ = ls.Close()
+			return c19driver.FlowingBulkTunnelHandle{}, err
+		}
+		var st conduit.Stream
+		waitEnd := time.Now().Add(5 * time.Second)
+		for time.Now().Before(waitEnd) {
+			mu.Lock()
+			st = streams[streamID]
+			mu.Unlock()
+			if st != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if st == nil {
+			_ = ls.Close()
+			return c19driver.FlowingBulkTunnelHandle{}, fmt.Errorf("flowing tcp tunnel stream %d did not arrive", streamID)
+		}
+
+		var (
+			bytesRead atomic.Int64
+			closed    atomic.Bool
+			errMu     sync.Mutex
+			readErr   error
+		)
+		go func() {
+			buf := make([]byte, 32*1024)
+			for {
+				n, rerr := st.Read(buf)
+				if n > 0 {
+					bytesRead.Add(int64(n))
+				}
+				if rerr != nil {
+					if !closed.Load() && !errors.Is(rerr, io.EOF) {
+						errMu.Lock()
+						readErr = rerr
+						errMu.Unlock()
+					}
+					return
+				}
+			}
+		}()
+
+		return c19driver.FlowingBulkTunnelHandle{
+			BytesRead: func() int64 { return bytesRead.Load() },
+			Err: func() error {
+				errMu.Lock()
+				defer errMu.Unlock()
+				return readErr
+			},
+			Close: func() {
+				closed.Store(true)
+				_ = st.Close()
+				_ = ls.Close()
+			},
+		}, nil
+	}
 }
 
 // makeLiveAcceptedStreamProbe opens a bounded PTY exchange on an agent whose

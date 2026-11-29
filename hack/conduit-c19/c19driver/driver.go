@@ -150,6 +150,7 @@ type MemorySample struct {
 	Cmd                  string    `json:"cmd,omitempty"`
 	ExitedAfterDrainPIDs int       `json:"exited_after_drain_pids,omitempty"`
 	ExitedAfterDrainPID  int       `json:"exited_after_drain_pid,omitempty"`
+	CommMismatches       []string  `json:"comm_mismatches,omitempty"`
 }
 
 // Config configures a C19 load run.
@@ -239,10 +240,20 @@ type Config struct {
 	// (from Welcome.relay_instance_id).
 	DrainedRelayInstanceID string
 	// DrainedUpstream identifies the LB upstream name (matched against the
-	// X-Cdt-Upstream response header) being drained. Serving-node errors with
-	// X-Cdt-Upstream == DrainedUpstream during the drain window are excused;
-	// errors from surviving upstreams are NEVER excused.
+	// X-Cdt-Upstream response header) being drained. Must match UpstreamRelayMap
+	// -> DrainedRelayInstanceID when UpstreamRelayMap is populated; mislabelled
+	// upstreams are NOT excused and mark drain bars INCOMPLETE.
 	DrainedUpstream string
+	// UpstreamRelayMap maps LB X-Cdt-Upstream header names to authenticated
+	// Welcome.relay_instance_id values learned before load starts. Used to
+	// cross-validate DrainedUpstream and classify L6b broker-RPC relay hops.
+	UpstreamRelayMap map[string]string
+	// EnableFlowingBulkTunnel enables a continuously flowing bulk TCP tunnel on
+	// a non-probe, non-drained agent in ModePhase2 (L6a).
+	EnableFlowingBulkTunnel bool
+	// FlowingBulkTunnel opens a flowing bulk TCP tunnel on agentID and returns
+	// a handle that tracks bytes read until Close is called at load end.
+	FlowingBulkTunnel func(ctx context.Context, agentID string) (FlowingBulkTunnelHandle, error)
 	// MemorySampleInterval controls how often MemorySampler is called during
 	// the load window (default 1s when MemorySampler != nil).
 	MemorySampleInterval time.Duration
@@ -322,6 +333,20 @@ type Config struct {
 	// succeeds; Run waits (bounded) for ready before firing OnDrainTrigger. If
 	// ready never fires, the clause is reported INCOMPLETE with the dial error.
 	DrainAcceptedStream func(ctx context.Context, agentID string, ready chan<- struct{}) error
+	// DrainRefuseProbe, when set alongside OnDrainTrigger, attempts to open a
+	// NEW stream to the draining-session agent shortly after drain trigger to
+	// verify planned_drain_refuses_new_streams. Returning a non-nil error
+	// indicates the draining relay refused the new stream open (PASS); returning
+	// nil indicates the new stream unexpectedly succeeded (FAIL).
+	DrainRefuseProbe func(ctx context.Context, agentID string) error
+}
+
+// FlowingBulkTunnelHandle represents an open continuously flowing bulk TCP
+// tunnel stream in ModePhase2 (L6a).
+type FlowingBulkTunnelHandle struct {
+	BytesRead func() int64
+	Err       func() error
+	Close     func()
 }
 
 // StalledTunnelHandle represents an open stalled bulk TCP tunnel stream.
@@ -431,7 +456,10 @@ type Result struct {
 	ExtraSubmitDelay               time.Duration
 	PTYCount                       int
 	BaselineControlSamples         int
+	DeliverBaselineConcurrency     int
 	ControlProbeRate               float64
+	UpstreamRelayMap               map[string]string
+	DrainedUpstreamMismatch        string
 	BrokerRPCCount                 int
 	BrokerRPCPacing                time.Duration
 	BrokerRPCLatency               time.Duration
@@ -470,6 +498,7 @@ type Result struct {
 	BrokerRPCsLocal                int64
 	BrokerRPCsRemotePreDrain       int64
 	BrokerRPCsLocalPreDrain        int64
+	BrokerRPCsUnmapped             int64
 	DrainExcusedBrokerRPCErrors    int64
 	BrokerRelocationErrors         int64
 	BrokerRelocationWindow         time.Duration
@@ -507,6 +536,10 @@ type Result struct {
 	DrainAcceptedStreamFinished    bool
 	DrainAcceptedStreamRelay       string
 	DrainAcceptedStreamErr         string
+	DrainRefuseAttempted           bool
+	DrainRefuseObserved            bool
+	DrainRefuseAgentID             string
+	DrainRefuseDetail              string
 	BrokerInitialRelay             string
 	BrokerCurrentRelay             string
 	BrokerRelays                   []string
@@ -514,6 +547,12 @@ type Result struct {
 	PostDrainWorkSucceeded         int64
 	PostDrainReplacementWork       int64
 	SessionReconnections           int64
+	Phase2AgentsByRelay            map[string]int
+	FlowingBulkEnabled             bool
+	FlowingBulkAgentID             string
+	FlowingBulkBytesRead           int64
+	FlowingBulkDuration            time.Duration
+	FlowingBulkErr                 string
 	StalledTunnelEnabled           bool
 	StalledTunnelAgentID           string
 	StalledTunnelAgentRelay        string
@@ -537,6 +576,7 @@ type Result struct {
 	MemoryCmd                      string
 	MemoryExitedAfterDrainPIDs     int
 	MemoryExitedAfterDrainPID      int
+	MemoryCommMismatches           []string
 	MemorySampleErrors             int64
 	MemorySamples                  []MemorySample
 
@@ -712,6 +752,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		bulkWritten              atomic.Int64
 		bulkProducerLostAtNS     atomic.Int64
 		bulkProducerLostInDrain  atomic.Bool
+		stalledAgentIdx          atomic.Int64
+		inLoadPhase              atomic.Bool
 		loadFinished             atomic.Bool
 		reconnections            atomic.Int64
 		clampedDelays            atomic.Int64
@@ -739,6 +781,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			PTYCount:                     cfg.PTYCount,
 			BaselineControlSamples:       cfg.BaselineControlSamples,
 			ControlProbeRate:             cfg.ControlProbeRate,
+			UpstreamRelayMap:             cfg.UpstreamRelayMap,
 			BrokerRPCCount:               cfg.BrokerRPCCount,
 			BrokerRPCPacing:              cfg.BrokerRPCPacing,
 			BrokerRPCLatency:             cfg.BrokerRPCLatency,
@@ -748,6 +791,25 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			BrokerRPCEnabled:             runBrokerRPC,
 		}
 	)
+	stalledAgentIdx.Store(-1)
+
+	// Cross-validate DrainedUpstream against UpstreamRelayMap before load starts.
+	// If DrainedUpstream does not map to DrainedRelayInstanceID, disable
+	// upstream-header excusal so a mislabelled surviving hub can NEVER excuse
+	// surviving-node failures, and record DrainedUpstreamMismatch for reporting.
+	effectiveDrainedUpstream := cfg.DrainedUpstream
+	if cfg.DrainedUpstream != "" && cfg.DrainedRelayInstanceID != "" && len(cfg.UpstreamRelayMap) > 0 {
+		mappedRelay, ok := cfg.UpstreamRelayMap[cfg.DrainedUpstream]
+		if !ok || mappedRelay != cfg.DrainedRelayInstanceID {
+			res.DrainedUpstreamMismatch = fmt.Sprintf("drained_upstream %q maps to %q, expected drained_relay_id %q", cfg.DrainedUpstream, mappedRelay, cfg.DrainedRelayInstanceID)
+			effectiveDrainedUpstream = ""
+		}
+	}
+
+	var brokerInitialRelay string
+	if cfg.BrokerSessionStats != nil {
+		brokerInitialRelay, _, _ = cfg.BrokerSessionStats()
+	}
 
 	inDrainWindow := func() bool {
 		trig := drainTriggered.Load()
@@ -764,7 +826,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			rid = agentRelayIDs[agentIdx]
 			mu.Unlock()
 		}
-		return ShouldExcuseServingNodeError(inDrainWindow(), err, rid, cfg.DrainedRelayInstanceID, cfg.DrainedUpstream)
+		return ShouldExcuseServingNodeError(inDrainWindow(), err, rid, cfg.DrainedRelayInstanceID, effectiveDrainedUpstream)
 	}
 
 	shouldExcuseBrokerRPCErr := func(err error) bool {
@@ -772,7 +834,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		if cfg.BrokerSessionStats != nil {
 			brokerRelay, _, _ = cfg.BrokerSessionStats()
 		}
-		return ShouldExcuseServingNodeError(inDrainWindow(), err, brokerRelay, cfg.DrainedRelayInstanceID, cfg.DrainedUpstream)
+		return ShouldExcuseServingNodeError(inDrainWindow(), err, brokerRelay, cfg.DrainedRelayInstanceID, effectiveDrainedUpstream)
 	}
 
 	recordPostDrainForAgent := func(agentIdx int) {
@@ -816,7 +878,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				}
 			},
 			OnDeliverTiming: func(dt conduittest.DeliverTiming) {
-				if dt.Status != http.StatusOK {
+				if dt.Status != http.StatusOK || !inLoadPhase.Load() {
 					return
 				}
 				raw, corrected, clamped, hasDelay := SkewCorrectedDelay(dt.NotAfterUnixMS, dt.ReceiptAt, cfg.ClockSkew)
@@ -877,8 +939,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				mu.Unlock()
 			},
 		}
-		if cfg.EnableBulkTunnelOnAgent0 {
+		if cfg.EnableBulkTunnelOnAgent0 || cfg.EnableFlowingBulkTunnel {
 			opt.DialLocal = func(_ context.Context, _, _ string) (net.Conn, error) {
+				isStalled := int64(agentIdx) == stalledAgentIdx.Load()
 				serverConn, clientConn := net.Pipe()
 				go func() {
 					defer func() { _ = serverConn.Close() }()
@@ -888,11 +951,11 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					}
 					for {
 						n, err := serverConn.Write(chunk)
-						if n > 0 {
+						if n > 0 && isStalled {
 							bulkWritten.Add(int64(n))
 						}
 						if err != nil {
-							if !loadFinished.Load() {
+							if isStalled && !loadFinished.Load() {
 								if bulkProducerLostAtNS.CompareAndSwap(0, time.Now().UnixNano()) {
 									bulkProducerLostInDrain.Store(inDrainWindow())
 								}
@@ -982,6 +1045,19 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		}
 	}
 
+	// Snapshot initial per-relay agent placement for L6a cross-node evaluation.
+	mu.Lock()
+	byRelay := make(map[string]int)
+	for _, rid := range agentRelayIDs {
+		if rid != "" {
+			byRelay[rid]++
+		}
+	}
+	if len(byRelay) > 0 {
+		res.Phase2AgentsByRelay = byRelay
+	}
+	mu.Unlock()
+
 	// Baseline control-plane latency phase (before stalled tunnel and load).
 	// Uses only cfg.ControlProbe (never RotateToken or BrokerRPC) so baseline
 	// measures the agent's conduit session without side effects or churn overlap.
@@ -990,48 +1066,35 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	runBaselineProbes(probeAgentIdx)
 
 	// Unloaded /deliver call baseline phase (ModeDeliver only, before stalled
-	// tunnel and load loops). Batches across up to 15 non-drained agents so
-	// 30 samples (each with 600ms extra submits) complete in ~1.5s while
-	// remaining completely unloaded.
+	// tunnel and load loops). Strictly serial (1 call in flight at a time) so
+	// concurrent baseline calls cannot self-inflate baseline p99 and mask a
+	// real under-load regression.
 	if mode == ModeDeliver && cfg.DeliverBaselineProbe != nil && cfg.BaselineControlSamples > 0 && len(candidates) > 0 {
+		res.DeliverBaselineConcurrency = 1
 		// 2 warmup probes on candidates[0]
 		for i := 0; i < warmupSamples; i++ {
 			callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			_, _ = cfg.DeliverBaselineProbe(callCtx, cfg.Agents[candidates[0]].AgentID)
 			cancel()
 		}
-		batchSize := min(15, len(candidates))
-		var baseSeq atomic.Int64
-		var baseWg sync.WaitGroup
-		for w := 0; w < batchSize; w++ {
-			agID := cfg.Agents[candidates[w]].AgentID
-			baseWg.Add(1)
-			go func(agentID string) {
-				defer baseWg.Done()
-				for {
-					idx := int(baseSeq.Add(1) - 1)
-					if idx >= cfg.BaselineControlSamples {
-						return
-					}
-					callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-					d, derr := cfg.DeliverBaselineProbe(callCtx, agentID)
-					cancel()
-					if derr != nil {
-						baselineDeliverCallErr.Add(1)
-						mu.Lock()
-						if res.FirstError == nil {
-							res.FirstError = fmt.Errorf("baseline deliver call agent %s: %w", agentID, derr)
-						}
-						mu.Unlock()
-						continue
-					}
-					mu.Lock()
-					res.BaselineDeliverCallLatencies = append(res.BaselineDeliverCallLatencies, d)
-					mu.Unlock()
+		for idx := 0; idx < cfg.BaselineControlSamples; idx++ {
+			agID := cfg.Agents[candidates[idx%len(candidates)]].AgentID
+			callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			d, derr := cfg.DeliverBaselineProbe(callCtx, agID)
+			cancel()
+			if derr != nil {
+				baselineDeliverCallErr.Add(1)
+				mu.Lock()
+				if res.FirstError == nil {
+					res.FirstError = fmt.Errorf("baseline deliver call agent %s: %w", agID, derr)
 				}
-			}(agID)
+				mu.Unlock()
+				continue
+			}
+			mu.Lock()
+			res.BaselineDeliverCallLatencies = append(res.BaselineDeliverCallLatencies, d)
+			mu.Unlock()
 		}
-		baseWg.Wait()
 		if cfg.ResetDeliverCallStats != nil {
 			cfg.ResetDeliverCallStats()
 		}
@@ -1089,6 +1152,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		if sample.ExitedAfterDrainPID > 0 {
 			res.MemoryExitedAfterDrainPID = sample.ExitedAfterDrainPID
 		}
+		if len(sample.CommMismatches) > 0 {
+			res.MemoryCommMismatches = append([]string(nil), sample.CommMismatches...)
+		}
 		if sample.Bytes > res.PeakMemoryBytes {
 			res.PeakMemoryBytes = sample.Bytes
 		}
@@ -1120,8 +1186,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				break
 			}
 			tried++
+			stalledAgentIdx.Store(int64(cand))
 			h, herr := cfg.StalledTunnel(ctx, cfg.Agents[cand].AgentID)
 			if herr != nil {
+				stalledAgentIdx.Store(-1)
 				lastErr = herr
 				continue
 			}
@@ -1221,6 +1289,42 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	res.StalledTunnelEnabled = cfg.StalledTunnel != nil
 	res.StalledBulkBytesAtStart = stalledAtStart
 
+	// Open a continuously flowing bulk TCP tunnel on a non-probe, non-drained
+	// candidate agent in ModePhase2 (L6a) so control p99 is measured under real
+	// bulk TCP traffic in addition to the stalled-reader backpressure stream.
+	var (
+		flowingHandle    FlowingBulkTunnelHandle
+		hasFlowingHandle bool
+		flowingStart     time.Time
+	)
+	if mode == ModePhase2 && cfg.EnableFlowingBulkTunnel && cfg.FlowingBulkTunnel != nil {
+		res.FlowingBulkEnabled = true
+		var flowingCand int = -1
+		for _, cand := range candidates {
+			if cand != probeAgentIdx {
+				flowingCand = cand
+				break
+			}
+		}
+		if flowingCand < 0 && len(candidates) > 0 {
+			flowingCand = candidates[0]
+		}
+		if flowingCand >= 0 {
+			agID := cfg.Agents[flowingCand].AgentID
+			res.FlowingBulkAgentID = agID
+			fh, ferr := cfg.FlowingBulkTunnel(ctx, agID)
+			if ferr != nil {
+				res.FlowingBulkErr = ferr.Error()
+			} else {
+				flowingHandle = fh
+				hasFlowingHandle = true
+				flowingStart = time.Now()
+			}
+		} else {
+			res.FlowingBulkErr = "no non-drained candidate agent available for flowing bulk TCP tunnel"
+		}
+	}
+
 	var (
 		deliverAttempt           atomic.Int64
 		deliverPeriodicAttempt   atomic.Int64
@@ -1255,8 +1359,13 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		drainAcceptedFinished    atomic.Bool
 		drainAcceptedRelay       string
 		drainAcceptedErr         string
+		drainRefuseAttempted     atomic.Bool
+		drainRefuseObserved      atomic.Bool
+		drainRefuseAgentID       string
+		drainRefuseDetail        string
 	)
 
+	inLoadPhase.Store(true)
 	loadStart := time.Now()
 	loadDeadline := loadStart.Add(cfg.Duration)
 	loadCtx, loadCancel := context.WithDeadline(ctx, loadDeadline)
@@ -1300,8 +1409,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			// until its first echo round-trip succeeds before firing OnDrainTrigger.
 			// If the stream never establishes, leave Established=false and record the
 			// dial error so planned_drain_4503 reports INCOMPLETE rather than FAIL.
+			var streamAgent string
 			if cfg.DrainAcceptedStream != nil && cfg.DrainedRelayInstanceID != "" {
-				var streamAgent string
 				mu.Lock()
 				for idx, rid := range agentRelayIDs {
 					if rid == cfg.DrainedRelayInstanceID {
@@ -1365,6 +1474,37 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			mu.Unlock()
 			if err := cfg.OnDrainTrigger(loadCtx); err != nil {
 				recordErr(fmt.Errorf("drain trigger: %w", err))
+			} else if cfg.DrainRefuseProbe != nil && streamAgent != "" && drainAcceptedEstablished.Load() {
+				// Probe planned_drain_refuses_new_streams: while streamAgent's
+				// pre-trigger accepted stream keeps its session pinned to the
+				// draining relay, attempt to open a NEW stream to streamAgent
+				// through the LB. The draining relay must refuse it.
+				waitDelay := 300 * time.Millisecond
+				if drainWindow < 2*time.Second {
+					waitDelay = 100 * time.Millisecond
+				}
+				select {
+				case <-loadCtx.Done():
+				case <-time.After(waitDelay):
+					drainRefuseAttempted.Store(true)
+					mu.Lock()
+					drainRefuseAgentID = streamAgent
+					mu.Unlock()
+					pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
+					rerr := cfg.DrainRefuseProbe(pctx, streamAgent)
+					pcancel()
+					if rerr != nil {
+						drainRefuseObserved.Store(true)
+						mu.Lock()
+						drainRefuseDetail = rerr.Error()
+						mu.Unlock()
+					} else {
+						drainRefuseObserved.Store(false)
+						mu.Lock()
+						drainRefuseDetail = "new stream open unexpectedly succeeded on draining session"
+						mu.Unlock()
+					}
+				}
 			}
 		}()
 	}
@@ -1460,6 +1600,43 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			if pacing < 0 {
 				pacing = 0
 			}
+			// Build large-body target indices: when both remote (relay != broker)
+			// and local agents exist, schedule remote-heavy early slots so that
+			// half of the 10 large bodies cross the relay hop AND >= 4/10 fire
+			// before a mid-run planned drain (at e.g. 25s of 45s). When all
+			// agents share the broker's relay, remoteIdxs is empty and the
+			// relay-hop floor honestly fails closed (INCOMPLETE).
+			var remoteIdxs, localIdxs []int
+			mu.Lock()
+			for i := range cfg.Agents {
+				rid := agentRelayIDs[i]
+				if brokerInitialRelay != "" && rid != "" && rid != brokerInitialRelay {
+					remoteIdxs = append(remoteIdxs, i)
+				} else {
+					localIdxs = append(localIdxs, i)
+				}
+			}
+			mu.Unlock()
+			largeTargets := make([]int, cfg.LargeBodyCount)
+			if len(remoteIdxs) > 0 && len(localIdxs) > 0 {
+				// Target half remote and half local overall, placing the remote
+				// targets in the first half so >= 4/10 cross the hop pre-drain.
+				remoteQuota := (cfg.LargeBodyCount + 1) / 2
+				rPos, lPos := 0, 0
+				for i := 0; i < cfg.LargeBodyCount; i++ {
+					if rPos < remoteQuota && (i < 4 || i%2 == 0) {
+						largeTargets[i] = remoteIdxs[rPos%len(remoteIdxs)]
+						rPos++
+					} else {
+						largeTargets[i] = localIdxs[lPos%len(localIdxs)]
+						lPos++
+					}
+				}
+			} else {
+				for i := 0; i < cfg.LargeBodyCount; i++ {
+					largeTargets[i] = (i * len(cfg.Agents) / max(1, cfg.LargeBodyCount)) % len(cfg.Agents)
+				}
+			}
 			for i := 0; i < cfg.LargeBodyCount; i++ {
 				wg.Add(1)
 				go func(idx int) {
@@ -1477,7 +1654,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					if loadCtx.Err() != nil {
 						return
 					}
-					targetIdx := (idx * len(cfg.Agents) / max(1, cfg.LargeBodyCount)) % len(cfg.Agents)
+					targetIdx := largeTargets[idx]
 					target := cfg.Agents[targetIdx]
 					callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 					start := time.Now()
@@ -1598,6 +1775,30 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				}
 				if err != nil {
 					if atLoadEnd() {
+						// Account for an in-flight probe cut off by loadDeadline
+						// as a lower-bound coordinated-omission sample plus any
+						// remaining ticks in the window, so a stall starting in
+						// the final ~10% of the window cannot slip past the bar.
+						endElapsed := loadDeadline.Sub(intended)
+						if endElapsed < 0 {
+							endElapsed = elapsed
+						}
+						mu.Lock()
+						res.LoadControlLatencies = append(res.LoadControlLatencies, endElapsed)
+						for {
+							nextIntended := loadStart.Add(time.Duration(k+2) * probeInterval)
+							if !nextIntended.Before(loadDeadline) {
+								break
+							}
+							k++
+							controlProbeOmitted.Add(1)
+							res.LoadControlLatencies = append(res.LoadControlLatencies, loadDeadline.Sub(nextIntended))
+						}
+						mu.Unlock()
+						if endElapsed >= time.Second {
+							controlErr.Add(1)
+							recordErr(fmt.Errorf("control probe agent %s stalled through load end (%s): %w", probeAgentID, endElapsed.Round(time.Millisecond), err))
+						}
 						return
 					}
 					if shouldExcuseErr(probeAgentIdx, err) {
@@ -1652,6 +1853,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		if cycle <= 0 {
 			cycle = cfg.BrokerRPCPacing
 		}
+		brokerDrainRelocationAllowed := func() bool {
+			return drainTriggered.Load() > 0 && cfg.DrainedRelayInstanceID != "" && brokerInitialRelay == cfg.DrainedRelayInstanceID
+		}
 		if cfg.BrokerSessionInFlight != nil {
 			rampUp := min(cycle, cfg.Duration/2)
 			wg.Add(1)
@@ -1671,7 +1875,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					case <-loadCtx.Done():
 						return
 					case <-tick.C:
-						if cfg.BrokerRelocationState != nil {
+						if cfg.BrokerRelocationState != nil && brokerDrainRelocationAllowed() {
 							if inReloc, _, _ := cfg.BrokerRelocationState(); inReloc {
 								mu.Lock()
 								brokerConcRelocSkipped++
@@ -1743,21 +1947,21 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						if cfg.BrokerRPCCount == 0 && atLoadEnd() {
 							return
 						}
-						// Classify transient broker-relocation 502/503s inside
-						// the bounded GoAway/session-loss->re-admit window separately
-						// (including the brief server-side drain->client-OnEnd gap when
-						// the broker is still on DrainedRelayInstanceID); otherwise fall
-						// back to serving-node excusal keyed on the broker's relay or
-						// X-Cdt-Upstream.
+						// Classify transient broker-relocation 502/503s ONLY when
+						// a planned drain was triggered AND the broker's session
+						// was on DrainedRelayInstanceID. Unplanned broker session
+						// loss (or loss on the surviving hub) is NEVER excused.
 						inReloc := false
-						if cfg.BrokerRelocationState != nil {
-							inReloc, _, _ = cfg.BrokerRelocationState()
-						}
-						if !inReloc && inDrainWindow() && cfg.BrokerSessionStats != nil && cfg.DrainedRelayInstanceID != "" {
-							curRelay, _, _ := cfg.BrokerSessionStats()
-							if curRelay == cfg.DrainedRelayInstanceID {
-								if trig := drainTriggered.Load(); trig > 0 && time.Since(time.Unix(0, trig)) <= brokerDrainOnEndGap {
-									inReloc = true
+						if brokerDrainRelocationAllowed() {
+							if cfg.BrokerRelocationState != nil {
+								inReloc, _, _ = cfg.BrokerRelocationState()
+							}
+							if !inReloc && inDrainWindow() && cfg.BrokerSessionStats != nil {
+								curRelay, _, _ := cfg.BrokerSessionStats()
+								if curRelay == cfg.DrainedRelayInstanceID {
+									if trig := drainTriggered.Load(); trig > 0 && time.Since(time.Unix(0, trig)) <= brokerDrainOnEndGap {
+										inReloc = true
+									}
 								}
 							}
 						}
@@ -1781,24 +1985,40 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						}
 						mu.Lock()
 						res.BrokerRPCLatencies = append(res.BrokerRPCLatencies, elapsed)
-						if upstream != "" && (cfg.BrokerUpstream != "" || brokerRelay != "") {
-							sameNode := false
-							if cfg.BrokerUpstream != "" {
-								sameNode = upstream == cfg.BrokerUpstream
-							} else {
-								sameNode = upstream == brokerRelay || strings.HasSuffix(brokerRelay, "-"+upstream)
-							}
-							if sameNode {
-								res.BrokerRPCsLocal++
-								if startedPreDrain {
-									res.BrokerRPCsLocalPreDrain++
+						if upstream != "" && brokerRelay != "" {
+							if len(cfg.UpstreamRelayMap) > 0 {
+								if servingRelay, ok := cfg.UpstreamRelayMap[upstream]; ok {
+									if servingRelay == brokerRelay {
+										res.BrokerRPCsLocal++
+										if startedPreDrain {
+											res.BrokerRPCsLocalPreDrain++
+										}
+									} else {
+										res.BrokerRPCsRemote++
+										if startedPreDrain {
+											res.BrokerRPCsRemotePreDrain++
+										}
+									}
+								} else {
+									res.BrokerRPCsUnmapped++
+								}
+							} else if cfg.BrokerUpstream != "" {
+								if upstream == cfg.BrokerUpstream {
+									res.BrokerRPCsLocal++
+									if startedPreDrain {
+										res.BrokerRPCsLocalPreDrain++
+									}
+								} else {
+									res.BrokerRPCsRemote++
+									if startedPreDrain {
+										res.BrokerRPCsRemotePreDrain++
+									}
 								}
 							} else {
-								res.BrokerRPCsRemote++
-								if startedPreDrain {
-									res.BrokerRPCsRemotePreDrain++
-								}
+								res.BrokerRPCsUnmapped++
 							}
+						} else {
+							res.BrokerRPCsUnmapped++
 						}
 						mu.Unlock()
 					}
@@ -1936,6 +2156,20 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		}
 	}
 	loadFinished.Store(true)
+	if hasFlowingHandle {
+		if flowingHandle.BytesRead != nil {
+			res.FlowingBulkBytesRead = flowingHandle.BytesRead()
+		}
+		res.FlowingBulkDuration = time.Since(flowingStart)
+		if flowingHandle.Err != nil {
+			if ferr := flowingHandle.Err(); ferr != nil {
+				res.FlowingBulkErr = ferr.Error()
+			}
+		}
+		if flowingHandle.Close != nil {
+			flowingHandle.Close()
+		}
+	}
 	if cfg.OnLoadComplete != nil {
 		drainCtx, drainCancel := context.WithTimeout(ctx, 30*time.Second)
 		if err := cfg.OnLoadComplete(drainCtx); err != nil {
@@ -2030,9 +2264,13 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	res.DrainAcceptedStreamAttempted = drainAcceptedAttempted.Load()
 	res.DrainAcceptedStreamEstablished = drainAcceptedEstablished.Load()
 	res.DrainAcceptedStreamFinished = drainAcceptedFinished.Load()
+	res.DrainRefuseAttempted = drainRefuseAttempted.Load()
+	res.DrainRefuseObserved = drainRefuseObserved.Load()
 	mu.Lock()
 	res.DrainAcceptedStreamRelay = drainAcceptedRelay
 	res.DrainAcceptedStreamErr = drainAcceptedErr
+	res.DrainRefuseAgentID = drainRefuseAgentID
+	res.DrainRefuseDetail = drainRefuseDetail
 	mu.Unlock()
 	if cfg.BrokerSessionStats != nil {
 		cur, relays, reconn := cfg.BrokerSessionStats()

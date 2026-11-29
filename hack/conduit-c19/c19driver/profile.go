@@ -39,8 +39,11 @@ const (
 	L6MinLargeBodyCount         = 10
 	L6MinRPCConcurrency         = conduit.DefaultMaxConcurrentRPCs          // 128
 	L6MinSustainedConcShare     = 0.70                                      // >= 70% of 100ms steady-state samples >= 116
-	L6MinRemotePeriodicShare    = 0.25                                      // >= 25% of periodic deliveries cross a relay hop
-	L6MinRemoteLargeCount       = int64(1)                                  // >= 1 512 KiB delivery crosses a relay hop
+	L6MinRemotePeriodicShare    = 0.40                                      // >= 40% of periodic deliveries cross a relay hop (pre-drain)
+	L6MinRemoteLargeCount       = int64(4)                                  // >= 4/10 512 KiB deliveries cross a relay hop (pre-drain)
+	L6MinRemoteLargeShare       = 0.40                                      // >= 40% of 512 KiB deliveries cross a relay hop
+	L6Phase2MinCrossNodeShare   = 0.40                                      // >= 40% of L6a agents on non-majority hub (split across hubs)
+	L6Phase2MinFlowingBulkBytes = int64(1024 * 1024)                        // >= 1 MiB transferred on flowing bulk TCP stream in L6a
 	L6MaxDrainToleranceFraction = 0.5                                       // drain-deadline-tolerance <= drain_deadline / 2
 	L6MaxDrainToleranceCap      = 10 * time.Second                          // absolute cap on drain-deadline-tolerance
 	L6HubShutdownGrace          = 15 * time.Second                          // frozen L6 hub shutdown_grace
@@ -118,33 +121,48 @@ type WorkloadParams struct {
 	LargeBodyCount             int      `json:"large_body_count"`
 	LargeBodyPacingMS          int64    `json:"large_body_pacing_ms"`
 	PTYCount                   int      `json:"pty_count"`
-	BaselineSamples            int      `json:"baseline_samples"`
-	ControlProbeRate           float64  `json:"control_probe_rate"`
-	RPCConcurrency             int      `json:"rpc_concurrency"`
-	RPCPacingMS                int64    `json:"rpc_pacing_ms"`
-	BrokerRPCLatencyMS         int64    `json:"broker_rpc_latency_ms"`
-	BrokerRPCCount             int      `json:"broker_rpc_count,omitempty"`
-	EffectiveMaxConcurrentRPCs int      `json:"effective_max_concurrent_rpcs"`
-	BrokerDebounceMS           int64    `json:"broker_debounce_ms,omitempty"`
-	ClockSkewMS                float64  `json:"clock_skew_ms"`
-	HubShutdownGraceMS         int64    `json:"hub_shutdown_grace_ms,omitempty"`
-	DrainDeadlineMS            int64    `json:"drain_deadline_ms,omitempty"`
-	DrainDeadlineToleranceMS   int64    `json:"drain_deadline_tolerance_ms,omitempty"`
-	StalledTunnel              bool     `json:"stalled_tunnel"`
-	ProfileDeviations          []string `json:"profile_deviations,omitempty"`
+	BaselineSamples            int               `json:"baseline_samples"`
+	DeliverBaselineConcurrency int               `json:"deliver_baseline_concurrency,omitempty"`
+	ControlProbeRate           float64           `json:"control_probe_rate"`
+	RPCConcurrency             int               `json:"rpc_concurrency"`
+	RPCPacingMS                int64             `json:"rpc_pacing_ms"`
+	BrokerRPCLatencyMS         int64             `json:"broker_rpc_latency_ms"`
+	BrokerRPCCount             int               `json:"broker_rpc_count,omitempty"`
+	EffectiveMaxConcurrentRPCs int               `json:"effective_max_concurrent_rpcs"`
+	BrokerDebounceMS           int64             `json:"broker_debounce_ms,omitempty"`
+	ClockSkewMS                float64           `json:"clock_skew_ms"`
+	HubShutdownGraceMS         int64             `json:"hub_shutdown_grace_ms,omitempty"`
+	DrainAfterMS               int64             `json:"drain_after_ms,omitempty"`
+	DrainCmd                   string            `json:"drain_cmd,omitempty"`
+	DrainDeadlineMS            int64             `json:"drain_deadline_ms,omitempty"`
+	DrainDeadlineToleranceMS   int64             `json:"drain_deadline_tolerance_ms,omitempty"`
+	DrainedUpstream            string            `json:"drained_upstream,omitempty"`
+	DrainedRelayID             string            `json:"drained_relay_id,omitempty"`
+	BrokerUpstream             string            `json:"broker_upstream,omitempty"`
+	UpstreamRelayMap           map[string]string `json:"upstream_relay_map,omitempty"`
+	StalledTunnel              bool              `json:"stalled_tunnel"`
+	FlowingBulkTCP             bool              `json:"flowing_bulk_tcp,omitempty"`
+	ProfileDeviations          []string          `json:"profile_deviations,omitempty"`
 }
 
 // IsWaivableBarName reports whether name is in the strict allowlist of bars
 // that may ever be waived via --allow-unevaluated (only bars unmeasurable by
-// design: rotate_token_mix, planned_drain_refuses_new_streams, and
-// pg_rows_delivered when paired with an explicit external-verification reason).
+// design: rotate_token_mix, and pg_rows_delivered when paired with an explicit
+// external-verification reason AND matching numeric row counts).
 func IsWaivableBarName(name string) bool {
 	switch name {
-	case BarRotateTokenMix, BarPlannedDrainRefusesNew, BarPGRowsDelivered:
+	case BarRotateTokenMix, BarPGRowsDelivered:
 		return true
 	default:
 		return false
 	}
+}
+
+// IsLoadDependentBar reports whether bar name depends on the frozen L6 workload
+// profile (so any profile deviation must mark it non-waivable INCOMPLETE rather
+// than allowing per-bar PASS citation from a weakened run).
+func IsLoadDependentBar(name string) bool {
+	return name != BarRotateTokenMix
 }
 
 // EvaluateProfileDeviations compares the echoed workload parameters against the

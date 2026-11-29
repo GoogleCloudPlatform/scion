@@ -17,6 +17,7 @@ package c19driver
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -68,6 +69,7 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		BrokerSessionConcP50:           121,
 		BaselineControlLatencies:       makeBaselineSamples(30, 5*time.Millisecond),
 		LoadControlLatencies:           makeBaselineSamples(180, 9*time.Millisecond),
+		DeliverBaselineConcurrency:     1,
 		BaselineDeliverCallLatencies:   makeBaselineSamples(30, 605*time.Millisecond),
 		LoadDeliverCallLatencies:       makeBaselineSamples(100, 620*time.Millisecond),
 		LoadDeliverCallRegular:         makeBaselineSamples(90, 615*time.Millisecond),
@@ -82,6 +84,8 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		PeakMemoryBytes:                256 * 1024 * 1024,
 		MemorySource:                   "proc_hub_pids",
 		MemoryPIDCount:                 2,
+		BrokerInitialRelay:             "hub-a",
+		BrokerCurrentRelay:             "hub-a",
 		DrainTriggeredAt:               now.Add(-35 * time.Second),
 		Drain4503Count:                 2,
 		Drain4503RelayRestartCount:     2,
@@ -90,6 +94,10 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		DrainAcceptedStreamEstablished: true,
 		DrainAcceptedStreamFinished:    true,
 		DrainAcceptedStreamRelay:       "hub-b",
+		DrainRefuseAttempted:           true,
+		DrainRefuseObserved:            true,
+		DrainRefuseAgentID:             "a1",
+		DrainRefuseDetail:              "http 503",
 		PostDrainWorkSucceeded:         10,
 		PostDrainReplacementWork:       4,
 		SessionReconnections:           2,
@@ -103,19 +111,21 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 	opts := EvalOptions{
 		HubURL:                 "https://lb.test",
 		BrokerHubURL:           "https://hub-a.test",
+		BrokerHubPinned:        true,
 		MemoryBudgetBytes:      512 * 1024 * 1024,
 		ExpectDrain:            true,
 		HubShutdownGrace:       15 * time.Second,
 		DrainDeadline:          13 * time.Second,
 		DrainDeadlineTolerance: 5 * time.Second,
 		DrainedRelayInstanceID: "hub-b",
+		DrainedUpstream:        "hub-b",
 		MessageRowsCreated:     1455,
 		MessagePOSTAttempts:    1455,
 		PGRowsChecked:          true,
 		PGRowsTotal:            1455,
 		PGRowsDelivered:        1455,
 		PGStateBreakdown:       map[string]int64{"delivered:delivered": 1455},
-		AllowUnevaluated:       []string{BarRotateTokenMix, BarPlannedDrainRefusesNew},
+		AllowUnevaluated:       []string{BarRotateTokenMix},
 	}
 	return res, opts
 }
@@ -124,10 +134,13 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 // hack/conduit-c19/BARS.md catches degraded inputs and yields FAIL or
 // INCOMPLETE (never PASS).
 func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
-	// Baseline sanity check: healthy inputs must PASS.
+	// Baseline sanity check: healthy deliver inputs with rotate_token_mix
+	// waived must yield PASS_WITH_WAIVERS (never plain PASS).
 	baseRes, baseOpts := healthyDeliverResult()
 	baseRep := BuildReport(baseRes, baseOpts)
-	require.Equal(t, VerdictPass, baseRep.Verdict, "healthy baseline must PASS:\n%s", FormatTable(baseRep))
+	require.Equal(t, VerdictPassWithWaivers, baseRep.Verdict, "healthy deliver baseline with waived rotate_token_mix must yield PASS_WITH_WAIVERS:\n%s", FormatTable(baseRep))
+	require.Len(t, baseRep.WaivedClauses, 1)
+	require.Equal(t, BarRotateTokenMix, baseRep.WaivedClauses[0].Bar)
 
 	cases := []struct {
 		name        string
@@ -464,10 +477,90 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			},
 		},
 		{
-			name:        "planned_drain_refuses_new_streams_unwaived_is_incomplete",
+			name:        "planned_drain_refuses_new_streams_not_attempted_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.DrainRefuseAttempted = false
+				res.DrainRefuseObserved = false
+			},
+		},
+		{
+			name:        "planned_drain_refuses_new_streams_accepted_during_drain_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.DrainRefuseAttempted = true
+				res.DrainRefuseObserved = false
+				res.DrainRefuseDetail = "new stream open unexpectedly succeeded on draining session"
+			},
+		},
+		{
+			name:        "deliver_baseline_concurrent_is_non_waivable_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.DeliverBaselineConcurrency = 15
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarDeliverCallP99Added)
+			},
+		},
+		{
+			name:        "drained_upstream_mismatch_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.DrainedUpstreamMismatch = `drained_upstream "hub-a" maps to "hub-a", expected drained_relay_id "hub-b"`
+			},
+		},
+		{
+			name:        "unplanned_broker_relocation_on_surviving_hub_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// Broker is pinned to surviving hub-a while hub-b drains: any
+				// broker reconnect or relocation error MUST FAIL.
+				res.BrokerInitialRelay = "hub-a"
+				res.BrokerReconnects = 1
+				res.BrokerRelocationErrors = 5
+			},
+		},
+		{
+			name:        "pg_waiver_free_text_only_without_numeric_counts_is_incomplete",
 			wantVerdict: VerdictIncomplete,
 			degrade: func(_ *Result, opts *EvalOptions) {
-				opts.AllowUnevaluated = []string{BarRotateTokenMix}
+				opts.PGRowsChecked = false
+				opts.PGWaiverReason = "x"
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarPGRowsDelivered)
+			},
+		},
+		{
+			name:        "pg_waiver_external_shortfall_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.PGRowsChecked = false
+				opts.PGWaiverReason = "checked via psql"
+				opts.PGExternalFound = 1455
+				opts.PGExternalDelivered = 1454
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarPGRowsDelivered)
+			},
+		},
+		{
+			name:        "deliver_relay_hop_periodic_39pct_below_40pct_floor_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.DeliveriesRemote = 390
+				res.DeliveriesLocal = 610
+			},
+		},
+		{
+			name:        "deliver_relay_hop_large_3_of_10_below_4_floor_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				res.LargeDeliveriesRemote = 3
+				res.LargeDeliveriesLocal = 7
+			},
+		},
+		{
+			name:        "hub_rss_comm_mismatch_is_non_waivable_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.MemoryCommMismatches = []string{`pid=1234 comm="sleep" want=[scion]`}
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarHubRSSPeak)
 			},
 		},
 		{
@@ -1099,8 +1192,9 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 
 	// Positive counterpart: 502 ("no HTTP endpoint configured") and 503
 	// inside the bounded broker relocation window are classified into
-	// BrokerRelocationErrors and PASS.
-	t.Run("broker_relocation_in_window_502_and_503_excused_passes", func(t *testing.T) {
+	// BrokerRelocationErrors and PASS ONLY when a drain was triggered AND the
+	// broker's initial relay was the drained relay ("hub-b").
+	t.Run("broker_relocation_in_window_502_and_503_excused_passes_when_on_drained_relay", func(t *testing.T) {
 		err502 := &HTTPStatusError{
 			Status:   502,
 			Upstream: "hub-a",
@@ -1111,27 +1205,46 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 		assert.True(t, ShouldExcuseBrokerRelocationError(true, err503))
 
 		res, opts := healthyDeliverResult()
+		res.BrokerInitialRelay = "hub-b"
+		res.BrokerCurrentRelay = "hub-a"
+		res.BrokerReconnects = 1
 		res.BrokerRelocationErrors = 12
 		res.BrokerRelocationWindow = 1200 * time.Millisecond
 		res.BrokerRelocationBudget = 8 * time.Second
 		rep := BuildReport(res, opts)
-		assert.True(t, rep.Pass, "in-window broker relocation 502/503 must PASS:\n%s", FormatTable(rep))
+		assert.Equal(t, VerdictPassWithWaivers, rep.Verdict, "in-window broker relocation on drained relay must PASS_WITH_WAIVERS:\n%s", FormatTable(rep))
 		assert.Equal(t, int64(12), rep.Counts.BrokerRelocationErrors)
 		assert.InDelta(t, 1200.0, rep.Counts.BrokerRelocationWindowMS, 1.0)
 	})
 
-	t.Run("pg_rows_delivered_waivable_only_with_explicit_reason", func(t *testing.T) {
+	t.Run("pg_rows_delivered_waivable_only_with_reason_and_matching_numeric_counts", func(t *testing.T) {
 		res, opts := healthyDeliverResult()
 		opts.PGRowsChecked = false
-		opts.PGWaiverReason = "verified externally via psql: 1455/1455 delivered"
+		opts.PGWaiverReason = "verified externally via psql"
+		opts.PGExternalFound = 1455
+		opts.PGExternalDelivered = 1455
 		opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarPGRowsDelivered)
 		rep := BuildReport(res, opts)
-		assert.Equal(t, VerdictPass, rep.Verdict, "pg_rows_delivered with explicit reason must be waivable:\n%s", FormatTable(rep))
+		assert.Equal(t, VerdictPassWithWaivers, rep.Verdict, "pg_rows_delivered with reason + matching numeric counts must yield PASS_WITH_WAIVERS:\n%s", FormatTable(rep))
 		assert.Equal(t, opts.PGWaiverReason, rep.PGCheck.WaiverReason)
+		assert.Equal(t, int64(1455), rep.PGCheck.ExternalDelivered)
+		assert.Len(t, rep.WaivedClauses, 2)
 		pgBar := findBar(t, rep.Bars, BarPGRowsDelivered)
 		assert.True(t, pgBar.Waivable)
 		assert.True(t, pgBar.Waived)
 		assert.False(t, pgBar.Pass)
+	})
+
+	t.Run("any_profile_deviation_marks_every_load_dependent_bar_incomplete", func(t *testing.T) {
+		res, opts := healthyDeliverResult()
+		res.AgentCount = 2
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictIncomplete, rep.Verdict)
+		for _, b := range rep.Bars {
+			if IsLoadDependentBar(b.Name) {
+				assert.False(t, b.Pass, "bar %s must not PASS when profile deviated: %+v", b.Name, b)
+			}
+		}
 	})
 }
 
@@ -1238,5 +1351,214 @@ func TestBrokerRPCRelayHopFloor(t *testing.T) {
 		bErr := findBar(t, rep.Bars, BarBrokerRPCErrors)
 		assert.False(t, bErr.Evaluated)
 		assert.Contains(t, bErr.Observed, "broker_rpc_relay_hop_floor_not_met")
+	})
+}
+
+// TestDriver_DeliverBaselineRunsSerially verifies that the unloaded /deliver
+// baseline never runs > 1 concurrent probe in flight and records
+// DeliverBaselineConcurrency == 1.
+func TestDriver_DeliverBaselineRunsSerially(t *testing.T) {
+	hubA := startFakeRelayServer(t, "hub-a")
+	var inFlight, maxInFlight atomic.Int64
+	res, err := Run(context.Background(), Config{
+		Mode:                   ModeDeliver,
+		Duration:               300 * time.Millisecond,
+		DeliverInterval:        200 * time.Millisecond,
+		BaselineControlSamples: 25,
+		ControlProbeRate:       4.0,
+		Agents: []AgentTarget{
+			{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL},
+			{AgentID: "a1", ProjectID: "p1", LaunchID: "l1", Token: "t1", HubURL: hubA.URL},
+			{AgentID: "a2", ProjectID: "p1", LaunchID: "l2", Token: "t2", HubURL: hubA.URL},
+		},
+		ControlProbe: func(_ context.Context, _ string) error { return nil },
+		Deliver:      func(_ context.Context, _, _ string) (int, string, error) { return 200, "delivered", nil },
+		DeliverBaselineProbe: func(_ context.Context, _ string) (time.Duration, error) {
+			cur := inFlight.Add(1)
+			updateHighWater(&maxInFlight, cur)
+			time.Sleep(5 * time.Millisecond)
+			inFlight.Add(-1)
+			return 5 * time.Millisecond, nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), maxInFlight.Load(), "unloaded /deliver baseline must execute strictly serially")
+	assert.Equal(t, 1, res.DeliverBaselineConcurrency)
+	assert.Len(t, res.BaselineDeliverCallLatencies, 25)
+}
+
+// TestDriver_DrainedUpstreamMislabelDoesNotExcuseSurvivor verifies that when
+// --drained-upstream is mislabelled as the surviving hub while UpstreamRelayMap
+// shows it maps to the surviving relay, surviving-hub 500s are NOT excused and
+// the run FAILS (plus DrainedUpstreamMismatch is recorded).
+func TestDriver_DrainedUpstreamMislabelDoesNotExcuseSurvivor(t *testing.T) {
+	hubA := startFakeRelayServer(t, "hub-a")
+	var drained atomic.Bool
+	res, err := Run(context.Background(), Config{
+		Mode:                   ModePhase2,
+		Duration:               1200 * time.Millisecond,
+		BaselineControlSamples: 2,
+		ControlProbeRate:       8.0,
+		DrainAfter:             300 * time.Millisecond,
+		DrainDeadline:          500 * time.Millisecond,
+		DrainedRelayInstanceID: "hub-b",
+		DrainedUpstream:        "hub-a", // mislabelled as surviving hub!
+		UpstreamRelayMap:       map[string]string{"hub-a": "hub-a", "hub-b": "hub-b"},
+		Agents:                 []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL}},
+		OnDrainTrigger: func(_ context.Context) error {
+			drained.Store(true)
+			return nil
+		},
+		ControlProbe: func(_ context.Context, _ string) error {
+			if drained.Load() {
+				return &HTTPStatusError{Status: http.StatusInternalServerError, Upstream: "hub-a", Err: errors.New("surviving hub 500")}
+			}
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.NotEmpty(t, res.DrainedUpstreamMismatch)
+	assert.Equal(t, int64(0), res.DrainExcusedControlErrors, "mislabelled drained-upstream must NOT excuse surviving-hub 500")
+	assert.Greater(t, res.ControlProbeErrors, int64(0))
+	rep := BuildReport(res, EvalOptions{ExpectDrain: true, DrainedRelayInstanceID: "hub-b", DrainedUpstream: "hub-a"})
+	assert.Equal(t, VerdictFail, rep.Verdict, FormatTable(rep))
+}
+
+// TestDriver_EndWindowStallLast10PctFails verifies that a session stall
+// beginning in the final ~10% of the load window (at realistic n >= 100 so only
+// coordinated-omission samples carry nearest-rank p99) FAILS control_p99_added
+// instead of being silently dropped at load end.
+func TestDriver_EndWindowStallLast10PctFails(t *testing.T) {
+	hubA := startFakeRelayServer(t, "hub-a")
+	var total atomic.Int64
+	// 4s @ 25 Hz = 100 expected ticks; stall from load call 91 (last 10%, ~400ms = ~10 ticks).
+	cfg := Config{
+		Mode:                   ModePhase2,
+		Duration:               4 * time.Second,
+		ControlProbeRate:       25.0,
+		BaselineControlSamples: 25,
+		Agents:                 []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL}},
+	}
+	cfg.ControlProbe = func(ctx context.Context, _ string) error {
+		c := total.Add(1)
+		if c > 27+90 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		time.Sleep(2 * time.Millisecond)
+		return nil
+	}
+	res, err := Run(context.Background(), cfg)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, res.ControlProbeOmittedTicks, int64(4), "end-window stall must account remaining ticks as omitted")
+	rep := BuildReport(res, EvalOptions{})
+	ctrlBar := findBar(t, rep.Bars, BarControlP99Added)
+	assert.True(t, ctrlBar.Evaluated, "end-window stall must evaluate to FAIL:\n%s", FormatTable(rep))
+	assert.False(t, ctrlBar.Pass, "stall in final 10%% of window must FAIL control_p99_added:\n%s", FormatTable(rep))
+	assert.Greater(t, rep.Latencies.ControlP99AddedMS, 100.0)
+}
+
+// TestDriver_BrokerUpstreamNamingMismatchNotVacuous verifies that when LB
+// upstream names ("hubA") do not match the broker relay ID ("cdt-a.internal")
+// and no verified UpstreamRelayMap or --broker-upstream is supplied, RPCs are
+// counted as unmapped (not remote) and broker_rpc_errors is INCOMPLETE.
+func TestDriver_BrokerUpstreamNamingMismatchNotVacuous(t *testing.T) {
+	hubA := startFakeRelayServer(t, "hub-a")
+	res, err := Run(context.Background(), Config{
+		Mode:                 ModeBrokerRPC,
+		Duration:             600 * time.Millisecond,
+		BrokerRPCConcurrency: 4,
+		BrokerRPCPacing:      50 * time.Millisecond,
+		Agents:               []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL}},
+		BrokerRPCWithUpstream: func(_ context.Context, _ int) (string, error) {
+			return "hubA", nil // 100% served by broker's own hub under mismatched name
+		},
+		BrokerSessionStats: func() (string, []string, int64) {
+			return "cdt-a.internal", []string{"cdt-a.internal"}, 0
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), res.BrokerRPCsRemote, "unmapped upstream name must NOT be classified as remote")
+	assert.Greater(t, res.BrokerRPCsUnmapped, int64(0), "unmapped upstream name must increment BrokerRPCsUnmapped")
+	rep := BuildReport(res, EvalOptions{})
+	bErr := findBar(t, rep.Bars, BarBrokerRPCErrors)
+	assert.False(t, bErr.Evaluated, "unmapped broker-RPC upstream must be non-waivable INCOMPLETE:\n%s", FormatTable(rep))
+	assert.Contains(t, bErr.Observed, "broker_rpc_unmapped_upstreams")
+}
+
+// TestDriver_UnplannedBrokerRelocationWithoutDrainFails verifies that broker
+// 502/503 relocation errors are NOT excused when no planned drain was triggered.
+func TestDriver_UnplannedBrokerRelocationWithoutDrainFails(t *testing.T) {
+	hubA := startFakeRelayServer(t, "hub-a")
+	var seq atomic.Int64
+	res, err := Run(context.Background(), Config{
+		Mode:                 ModeBrokerRPC,
+		Duration:             500 * time.Millisecond,
+		BrokerRPCConcurrency: 2,
+		BrokerRPCPacing:      50 * time.Millisecond,
+		Agents:               []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL}},
+		BrokerSessionStats:   func() (string, []string, int64) { return "hub-a", []string{"hub-a"}, 1 },
+		BrokerRelocationState: func() (bool, time.Duration, time.Duration) {
+			return true, 500 * time.Millisecond, 8 * time.Second
+		},
+		BrokerRPCWithUpstream: func(_ context.Context, _ int) (string, error) {
+			if seq.Add(1) == 2 {
+				return "hub-a", &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-a", Err: errors.New("broker lost")}
+			}
+			return "hub-a", nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), res.BrokerRelocationErrors, "relocation error without triggered drain must NOT be excused")
+	assert.Greater(t, res.BrokerRPCErrors, int64(0))
+	rep := BuildReport(res, EvalOptions{})
+	bErr := findBar(t, rep.Bars, BarBrokerRPCErrors)
+	assert.True(t, bErr.Evaluated)
+	assert.False(t, bErr.Pass, "unplanned broker loss must FAIL broker_rpc_errors:\n%s", FormatTable(rep))
+}
+
+// TestPhase2_FlowingBulkTCPAndCrossNodeFloor verifies L6a phase2 requires both
+// a flowing bulk TCP tunnel (>= 1 MiB) and a >= 40% cross-node agent split.
+func TestPhase2_FlowingBulkTCPAndCrossNodeFloor(t *testing.T) {
+	base := func() (*Result, EvalOptions) {
+		res, opts := healthyDeliverResult()
+		res.Mode = ModePhase2
+		res.Duration = 30 * time.Second
+		res.PTYCount = 8
+		res.BrokerRPCEnabled = false
+		res.LoadControlLatencies = makeBaselineSamples(120, 9*time.Millisecond)
+		res.FlowingBulkEnabled = true
+		res.FlowingBulkAgentID = "a2"
+		res.FlowingBulkBytesRead = 4 * 1024 * 1024
+		res.FlowingBulkDuration = 30 * time.Second
+		res.Phase2AgentsByRelay = map[string]int{"hub-a": 25, "hub-b": 25}
+		opts.AllowUnevaluated = nil
+		return res, opts
+	}
+
+	t.Run("healthy_phase2_passes_with_zero_waivers", func(t *testing.T) {
+		res, opts := base()
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictPass, rep.Verdict, FormatTable(rep))
+		assert.Empty(t, rep.WaivedClauses)
+		assert.True(t, findBar(t, rep.Bars, BarFlowingBulkTCP).Pass)
+		assert.True(t, findBar(t, rep.Bars, BarPlannedDrainRefusesNew).Pass)
+	})
+
+	t.Run("missing_flowing_bulk_is_incomplete", func(t *testing.T) {
+		res, opts := base()
+		res.FlowingBulkEnabled = false
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictIncomplete, rep.Verdict, FormatTable(rep))
+		assert.False(t, findBar(t, rep.Bars, BarFlowingBulkTCP).Evaluated)
+	})
+
+	t.Run("single_hub_agent_split_is_incomplete", func(t *testing.T) {
+		res, opts := base()
+		res.Phase2AgentsByRelay = map[string]int{"hub-a": 49, "hub-b": 1}
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictIncomplete, rep.Verdict, FormatTable(rep))
+		assert.Contains(t, findBar(t, rep.Bars, BarControlP99Added).Observed, "phase2_cross_node_floor_not_met")
+		assert.Contains(t, findBar(t, rep.Bars, BarFlowingBulkTCP).Observed, "phase2_cross_node_floor_not_met")
 	})
 }

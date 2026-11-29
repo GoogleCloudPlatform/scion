@@ -50,6 +50,7 @@ const (
 	BarBrokerSessionConcurrency = "broker_session_concurrency"
 	BarHubRSSPeak               = "hub_rss_peak"
 	BarStalledTunnel            = "stalled_tunnel_backpressure"
+	BarFlowingBulkTCP           = "flowing_bulk_tcp"
 	BarPlannedDrain4503         = "planned_drain_4503"
 	BarPlannedDrainRefusesNew   = "planned_drain_refuses_new_streams"
 	BarRotateTokenMix           = "rotate_token_mix"
@@ -57,10 +58,19 @@ const (
 
 // Report verdicts.
 const (
-	VerdictPass       = "PASS"
-	VerdictFail       = "FAIL"
-	VerdictIncomplete = "INCOMPLETE"
+	VerdictPass            = "PASS"
+	VerdictPassWithWaivers = "PASS_WITH_WAIVERS"
+	VerdictFail            = "FAIL"
+	VerdictIncomplete      = "INCOMPLETE"
 )
+
+// WaivedClause records one bar waived via --allow-unevaluated along with the
+// external evidence or design justification backing the waiver.
+type WaivedClause struct {
+	Bar      string `json:"bar"`
+	Reason   string `json:"reason"`
+	Evidence string `json:"evidence,omitempty"`
+}
 
 // LatencySummaryMS is the JSON-friendly millisecond summary of a latency distribution.
 type LatencySummaryMS struct {
@@ -107,9 +117,14 @@ type BarResult struct {
 type EvalOptions struct {
 	// MemoryBudgetBytes, when > 0, enforces PeakMemoryBytes <= MemoryBudgetBytes.
 	MemoryBudgetBytes int64
+	// MemoryBudgetSource documents where the RSS budget came from (e.g. "operator_specified").
+	MemoryBudgetSource string
 	// ExpectDrain, when true, evaluates planned_drain_4503 (relay_restart,
 	// deadline, and post-drain replacement clauses).
 	ExpectDrain bool
+	// DrainAfter and DrainCmd echo the configured drain schedule and command.
+	DrainAfter time.Duration
+	DrainCmd   string
 	// HubShutdownGrace records the hub's configured shutdown_grace (default 15s)
 	// used to validate DrainDeadline == HubShutdownGrace - 2s.
 	HubShutdownGrace time.Duration
@@ -119,6 +134,9 @@ type EvalOptions struct {
 	// DrainDeadlineTolerance is added to DrainDeadline when evaluating 4503
 	// close timing (default 5s when DrainDeadline > 0).
 	DrainDeadlineTolerance time.Duration
+	// DrainedUpstream and BrokerUpstream echo the configured LB upstream labels.
+	DrainedUpstream string
+	BrokerUpstream  string
 	// AllowUnevaluated lists bar names explicitly permitted to remain
 	// unevaluated without turning the overall verdict into INCOMPLETE.
 	AllowUnevaluated []string
@@ -175,6 +193,10 @@ type EvalOptions struct {
 	// PGWaiverReason records the explicit external-verification reason required
 	// to waive pg_rows_delivered when --pg-dsn is omitted (e.g. "verified via psql").
 	PGWaiverReason string
+	// PGExternalFound and PGExternalDelivered record the numeric row counts from
+	// external Postgres verification required alongside PGWaiverReason.
+	PGExternalFound     int64
+	PGExternalDelivered int64
 }
 
 // Report is the machine-readable JSON output emitted by hack/conduit-c19.
@@ -236,6 +258,7 @@ type Report struct {
 		BrokerRPCsRemotePreDrain        int64    `json:"broker_rpcs_remote_pre_drain,omitempty"`
 		BrokerRPCsLocalPreDrain         int64    `json:"broker_rpcs_local_pre_drain,omitempty"`
 		BrokerRPCsRemoteSharePreDrain   float64  `json:"broker_rpcs_remote_share_pre_drain,omitempty"`
+		BrokerRPCsUnmapped              int64    `json:"broker_rpcs_unmapped,omitempty"`
 		DrainExcusedBrokerRPCErrors     int64    `json:"drain_excused_broker_rpc_errors,omitempty"`
 		BrokerRelocationErrors          int64    `json:"broker_relocation_errors,omitempty"`
 		BrokerRelocationWindowMS        float64  `json:"broker_relocation_window_ms,omitempty"`
@@ -277,9 +300,15 @@ type Report struct {
 		StalledTunnelLivenessChecked    bool     `json:"stalled_tunnel_liveness_checked,omitempty"`
 		StalledTunnelLiveAtEnd          bool     `json:"stalled_tunnel_live_at_end,omitempty"`
 		StalledTunnelResumedBytes       int64    `json:"stalled_tunnel_resumed_bytes,omitempty"`
-		StalledTunnelLivenessErr        string   `json:"stalled_tunnel_liveness_err,omitempty"`
-		SendToReceiptClamped            int64    `json:"send_to_receipt_clamped"`
-		SessionReconnections            int64    `json:"session_reconnections"`
+		StalledTunnelLivenessErr        string         `json:"stalled_tunnel_liveness_err,omitempty"`
+		FlowingBulkAgentID              string         `json:"flowing_bulk_agent_id,omitempty"`
+		FlowingBulkBytesRead            int64          `json:"flowing_bulk_bytes_read,omitempty"`
+		FlowingBulkMBPS                 float64        `json:"flowing_bulk_mbps,omitempty"`
+		FlowingBulkErr                  string         `json:"flowing_bulk_err,omitempty"`
+		Phase2AgentsByRelay             map[string]int `json:"phase2_agents_by_relay,omitempty"`
+		Phase2CrossNodeShare            float64        `json:"phase2_cross_node_share,omitempty"`
+		SendToReceiptClamped            int64          `json:"send_to_receipt_clamped"`
+		SessionReconnections            int64          `json:"session_reconnections"`
 	} `json:"counts"`
 
 	Latencies struct {
@@ -309,12 +338,14 @@ type Report struct {
 	Memory struct {
 		PeakBytes            int64          `json:"peak_bytes"`
 		BudgetBytes          int64          `json:"budget_bytes,omitempty"`
+		BudgetSource         string         `json:"budget_source,omitempty"`
 		Source               string         `json:"source,omitempty"`
 		PIDCount             int            `json:"pid_count,omitempty"`
 		PIDDetails           []string       `json:"pid_details,omitempty"`
 		Cmd                  string         `json:"cmd,omitempty"`
 		ExitedAfterDrainPIDs int            `json:"exited_after_drain_pids,omitempty"`
 		ExitedAfterDrainPID  int            `json:"exited_after_drain_pid,omitempty"`
+		CommMismatches       []string       `json:"comm_mismatches,omitempty"`
 		SampleErrors         int64          `json:"sample_errors,omitempty"`
 		Samples              []MemorySample `json:"samples,omitempty"`
 	} `json:"memory"`
@@ -335,6 +366,11 @@ type Report struct {
 		AcceptedStreamFinished    bool     `json:"accepted_stream_finished"`
 		AcceptedStreamRelay       string   `json:"accepted_stream_relay,omitempty"`
 		AcceptedStreamErr         string   `json:"accepted_stream_err,omitempty"`
+		RefuseAttempted           bool     `json:"refuse_new_streams_attempted"`
+		RefuseObserved            bool     `json:"refuse_new_streams_observed"`
+		RefuseAgentID             string   `json:"refuse_new_streams_agent_id,omitempty"`
+		RefuseDetail              string   `json:"refuse_new_streams_detail,omitempty"`
+		DrainedUpstreamMismatch   string   `json:"drained_upstream_mismatch,omitempty"`
 		PostDrainWork             int64    `json:"post_drain_work_succeeded"`
 		ReplacementWork           int64    `json:"post_drain_replacement_work"`
 		ReplacementEvaluated      bool     `json:"replacement_evaluated"`
@@ -342,22 +378,25 @@ type Report struct {
 	} `json:"drain"`
 
 	PGCheck struct {
-		Checked         bool             `json:"checked"`
-		Expected        int64            `json:"expected_rows,omitempty"`
-		Total           int64            `json:"found_rows,omitempty"`
-		Delivered       int64            `json:"delivered_rows,omitempty"`
-		StateBreakdown  map[string]int64 `json:"state_breakdown,omitempty"`
-		NonDeliveredIDs []string         `json:"non_delivered_ids,omitempty"`
-		Error           string           `json:"error,omitempty"`
-		WaiverReason    string           `json:"waiver_reason,omitempty"`
+		Checked           bool             `json:"checked"`
+		Expected          int64            `json:"expected_rows,omitempty"`
+		Total             int64            `json:"found_rows,omitempty"`
+		Delivered         int64            `json:"delivered_rows,omitempty"`
+		StateBreakdown    map[string]int64 `json:"state_breakdown,omitempty"`
+		NonDeliveredIDs   []string         `json:"non_delivered_ids,omitempty"`
+		Error             string           `json:"error,omitempty"`
+		WaiverReason      string           `json:"waiver_reason,omitempty"`
+		ExternalFound     int64            `json:"external_found_rows,omitempty"`
+		ExternalDelivered int64            `json:"external_delivered_rows,omitempty"`
 	} `json:"pg_check"`
 
 	PTYCloseEvents []PTYCloseEvent `json:"pty_close_events,omitempty"`
 
-	FirstError string      `json:"first_error,omitempty"`
-	Bars       []BarResult `json:"bars"`
-	Verdict    string      `json:"verdict"`
-	Pass       bool        `json:"pass"`
+	FirstError    string         `json:"first_error,omitempty"`
+	Bars          []BarResult    `json:"bars"`
+	WaivedClauses []WaivedClause `json:"waived_clauses,omitempty"`
+	Verdict       string         `json:"verdict"`
+	Pass          bool           `json:"pass"`
 }
 
 // BuildReport converts a raw c19driver.Result into a structured Report and
@@ -439,6 +478,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		LargeBodyPacingMS:          res.LargeBodyPacing.Milliseconds(),
 		PTYCount:                   res.PTYCount,
 		BaselineSamples:            res.BaselineControlSamples,
+		DeliverBaselineConcurrency: res.DeliverBaselineConcurrency,
 		ControlProbeRate:           res.ControlProbeRate,
 		RPCConcurrency:             r.RPCConcurrency,
 		RPCPacingMS:                res.BrokerRPCPacing.Milliseconds(),
@@ -448,9 +488,16 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		BrokerDebounceMS:           r.BrokerDebounceMS,
 		ClockSkewMS:                r.ClockSkewMS,
 		HubShutdownGraceMS:         hubGrace.Milliseconds(),
+		DrainAfterMS:               opts.DrainAfter.Milliseconds(),
+		DrainCmd:                   opts.DrainCmd,
 		DrainDeadlineMS:            opts.DrainDeadline.Milliseconds(),
 		DrainDeadlineToleranceMS:   drainTol.Milliseconds(),
+		DrainedUpstream:            opts.DrainedUpstream,
+		DrainedRelayID:             opts.DrainedRelayInstanceID,
+		BrokerUpstream:             opts.BrokerUpstream,
+		UpstreamRelayMap:           res.UpstreamRelayMap,
 		StalledTunnel:              res.StalledTunnelEnabled,
+		FlowingBulkTCP:             res.FlowingBulkEnabled,
 	}
 	allDevs, devsByBar := EvaluateProfileDeviations(r.Mode, r.Workload)
 	r.Workload.ProfileDeviations = allDevs
@@ -494,6 +541,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	if totPreBRPC := res.BrokerRPCsRemotePreDrain + res.BrokerRPCsLocalPreDrain; totPreBRPC > 0 {
 		r.Counts.BrokerRPCsRemoteSharePreDrain = float64(res.BrokerRPCsRemotePreDrain) / float64(totPreBRPC)
 	}
+	r.Counts.BrokerRPCsUnmapped = res.BrokerRPCsUnmapped
 	r.Counts.DrainExcusedBrokerRPCErrors = res.DrainExcusedBrokerRPCErrors
 	r.Counts.BrokerRelocationErrors = res.BrokerRelocationErrors
 	r.Counts.BrokerRelocationWindowMS = durMS(res.BrokerRelocationWindow)
@@ -550,6 +598,27 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Counts.StalledTunnelLiveAtEnd = res.StalledTunnelLiveAtEnd
 	r.Counts.StalledTunnelResumedBytes = res.StalledTunnelResumedBytes
 	r.Counts.StalledTunnelLivenessErr = res.StalledTunnelLivenessErr
+	r.Counts.FlowingBulkAgentID = res.FlowingBulkAgentID
+	r.Counts.FlowingBulkBytesRead = res.FlowingBulkBytesRead
+	if res.FlowingBulkDuration > 0 && res.FlowingBulkBytesRead > 0 {
+		r.Counts.FlowingBulkMBPS = (float64(res.FlowingBulkBytesRead) / (1024 * 1024)) / res.FlowingBulkDuration.Seconds()
+	}
+	r.Counts.FlowingBulkErr = res.FlowingBulkErr
+	if len(res.Phase2AgentsByRelay) > 0 {
+		r.Counts.Phase2AgentsByRelay = make(map[string]int, len(res.Phase2AgentsByRelay))
+		totalRelayed := 0
+		maxRelayCount := 0
+		for k, v := range res.Phase2AgentsByRelay {
+			r.Counts.Phase2AgentsByRelay[k] = v
+			totalRelayed += v
+			if v > maxRelayCount {
+				maxRelayCount = v
+			}
+		}
+		if totalRelayed > 0 {
+			r.Counts.Phase2CrossNodeShare = float64(totalRelayed-maxRelayCount) / float64(totalRelayed)
+		}
+	}
 	r.Counts.SendToReceiptClamped = res.SendToReceiptClamped
 	r.Counts.SessionReconnections = res.SessionReconnections
 
@@ -593,6 +662,10 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 
 	r.Memory.PeakBytes = res.PeakMemoryBytes
 	r.Memory.BudgetBytes = opts.MemoryBudgetBytes
+	r.Memory.BudgetSource = opts.MemoryBudgetSource
+	if r.Memory.BudgetSource == "" && opts.MemoryBudgetBytes > 0 {
+		r.Memory.BudgetSource = "operator_specified"
+	}
 	r.Memory.Source = res.MemorySource
 	r.Memory.PIDCount = res.MemoryPIDCount
 	if len(res.MemoryPIDDetails) > 0 {
@@ -601,6 +674,9 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Memory.Cmd = res.MemoryCmd
 	r.Memory.ExitedAfterDrainPIDs = res.MemoryExitedAfterDrainPIDs
 	r.Memory.ExitedAfterDrainPID = res.MemoryExitedAfterDrainPID
+	if len(res.MemoryCommMismatches) > 0 {
+		r.Memory.CommMismatches = append([]string(nil), res.MemoryCommMismatches...)
+	}
 	r.Memory.SampleErrors = res.MemorySampleErrors
 	r.Memory.Samples = res.MemorySamples
 
@@ -615,6 +691,11 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Drain.AcceptedStreamFinished = res.DrainAcceptedStreamFinished
 	r.Drain.AcceptedStreamRelay = res.DrainAcceptedStreamRelay
 	r.Drain.AcceptedStreamErr = res.DrainAcceptedStreamErr
+	r.Drain.RefuseAttempted = res.DrainRefuseAttempted
+	r.Drain.RefuseObserved = res.DrainRefuseObserved
+	r.Drain.RefuseAgentID = res.DrainRefuseAgentID
+	r.Drain.RefuseDetail = res.DrainRefuseDetail
+	r.Drain.DrainedUpstreamMismatch = res.DrainedUpstreamMismatch
 	r.Drain.PostDrainWork = res.PostDrainWorkSucceeded
 	r.Drain.ReplacementWork = res.PostDrainReplacementWork
 	r.Drain.Reconnects = res.SessionReconnections
@@ -641,6 +722,8 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	}
 	r.PGCheck.Error = opts.PGRowsQueryErr
 	r.PGCheck.WaiverReason = strings.TrimSpace(opts.PGWaiverReason)
+	r.PGCheck.ExternalFound = opts.PGExternalFound
+	r.PGCheck.ExternalDelivered = opts.PGExternalDelivered
 	if len(res.PTYCloseEvents) > 0 {
 		r.PTYCloseEvents = append([]PTYCloseEvent(nil), res.PTYCloseEvents...)
 	}
@@ -664,6 +747,15 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 			if b.Required {
 				if b.Waivable && slices.Contains(opts.AllowUnevaluated, b.Name) {
 					b.Waived = true
+					evidence := b.Note
+					if b.Name == BarPGRowsDelivered && r.PGCheck.WaiverReason != "" {
+						evidence = fmt.Sprintf("%s (external_delivered=%d/%d, expected>=%d)", r.PGCheck.WaiverReason, r.PGCheck.ExternalDelivered, r.PGCheck.ExternalFound, r.PGCheck.Expected)
+					}
+					r.WaivedClauses = append(r.WaivedClauses, WaivedClause{
+						Bar:      b.Name,
+						Reason:   b.Observed,
+						Evidence: evidence,
+					})
 				} else {
 					hasIncomplete = true
 				}
@@ -682,6 +774,9 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	case hasIncomplete:
 		r.Verdict = VerdictIncomplete
 		r.Pass = false
+	case len(r.WaivedClauses) > 0:
+		r.Verdict = VerdictPassWithWaivers
+		r.Pass = true
 	default:
 		r.Verdict = VerdictPass
 		r.Pass = true
@@ -1093,6 +1188,17 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 				Pass:      false,
 				Note:      fmt.Sprintf("/deliver baseline_n=%d is below MinRobustBaselineSamples=%d required for 5-window median-of-p99 baseline", r.Latencies.DeliverCallBaseline.Count, MinRobustBaselineSamples),
 			})
+		case res.DeliverBaselineConcurrency > 1:
+			bars = append(bars, BarResult{
+				Name:      BarDeliverCallP99Added,
+				Threshold: "< 100 ms (serial unloaded baseline, concurrency == 1)",
+				Observed:  fmt.Sprintf("unevaluated (deliver_baseline_concurrency=%d != 1)", res.DeliverBaselineConcurrency),
+				Unit:      "ms",
+				Required:  true,
+				Evaluated: false,
+				Pass:      false,
+				Note:      "deliver baseline must run serially (concurrency == 1) so concurrent baseline calls cannot self-inflate baseline p99",
+			})
 		case robustDeliverBaseOK && r.Latencies.DeliverCallLoad.Count > 0:
 			val := r.Latencies.DeliverCallP99AddedMS
 			obs := fmt.Sprintf("%.2f ms (base %.2f [raw %.2f] -> load p50=%.2f p95=%.2f p99=%.2f, n=%d/%d",
@@ -1156,24 +1262,44 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		switch {
 		case !opts.PGRowsChecked:
 			pgReason := strings.TrimSpace(opts.PGWaiverReason)
-			pgWaivable := pgReason != ""
-			pgObs := fmt.Sprintf("unevaluated (no --pg-dsn; post_attempts=%d recorded_ids=%d)", r.Counts.MessagePOSTAttempts, r.Counts.MessageRowsCreated)
-			pgNote := "pass --pg-dsn (env C19_PG_DSN) to verify directly, or waive with --allow-unevaluated=pg_rows_delivered --pg-waiver-reason='<psql verification>' after running: SELECT dispatch_state, COUNT(*) FROM messages WHERE msg LIKE '%<run_tag>%' GROUP BY dispatch_state;"
-			if pgWaivable {
-				pgObs = fmt.Sprintf("unevaluated (external_verification=%q; post_attempts=%d recorded_ids=%d)", pgReason, r.Counts.MessagePOSTAttempts, r.Counts.MessageRowsCreated)
-				pgNote = fmt.Sprintf("waivable with explicit external verification reason: %s", pgReason)
+			// Numeric external evidence is required alongside --pg-waiver-reason:
+			// free text alone can never waive pg_rows_delivered into PASS.
+			if opts.PGExternalFound > 0 && opts.PGExternalDelivered < opts.PGExternalFound {
+				bars = append(bars, BarResult{
+					Name:      BarPGRowsDelivered,
+					Threshold: fmt.Sprintf("delivered == found >= %d (100%% of run rows)", expectedMin),
+					Observed:  fmt.Sprintf("external_delivered=%d external_found=%d post_attempts=%d (reason=%q)", opts.PGExternalDelivered, opts.PGExternalFound, r.Counts.MessagePOSTAttempts, pgReason),
+					Value:     float64(opts.PGExternalDelivered),
+					Unit:      "rows",
+					Required:  true,
+					Evaluated: true,
+					Pass:      false,
+					Note:      "external Postgres verification reported non-delivered rows",
+				})
+			} else {
+				pgNumericOK := expectedMin > 0 && opts.PGExternalFound >= expectedMin && opts.PGExternalDelivered == opts.PGExternalFound
+				pgWaivable := pgReason != "" && pgNumericOK
+				pgObs := fmt.Sprintf("unevaluated (no --pg-dsn; post_attempts=%d recorded_ids=%d)", r.Counts.MessagePOSTAttempts, r.Counts.MessageRowsCreated)
+				pgNote := "pass --pg-dsn (env C19_PG_DSN) to verify directly, or waive with --allow-unevaluated=pg_rows_delivered --pg-waiver-reason='<psql verification>' --pg-external-found=N --pg-external-delivered=N (checked against post_attempts)"
+				if pgWaivable {
+					pgObs = fmt.Sprintf("unevaluated (external_verification=%q external=%d/%d; post_attempts=%d)", pgReason, opts.PGExternalDelivered, opts.PGExternalFound, r.Counts.MessagePOSTAttempts)
+					pgNote = fmt.Sprintf("waivable with explicit external verification reason and matching numeric counts: %s (%d/%d)", pgReason, opts.PGExternalDelivered, opts.PGExternalFound)
+				} else if pgReason != "" {
+					pgObs = fmt.Sprintf("unevaluated (reason=%q missing/mismatched numeric evidence: external=%d/%d vs expected>=%d)", pgReason, opts.PGExternalDelivered, opts.PGExternalFound, expectedMin)
+					pgNote = "pg_rows_delivered waiver requires --pg-external-found >= post_attempts and --pg-external-delivered == --pg-external-found; free text alone is not waivable"
+				}
+				bars = append(bars, BarResult{
+					Name:      BarPGRowsDelivered,
+					Threshold: "100% run rows delivered in PG (found >= POST attempts)",
+					Observed:  pgObs,
+					Unit:      "rows",
+					Required:  true,
+					Evaluated: false,
+					Pass:      false,
+					Waivable:  pgWaivable,
+					Note:      pgNote,
+				})
 			}
-			bars = append(bars, BarResult{
-				Name:      BarPGRowsDelivered,
-				Threshold: "100% run rows delivered in PG (found >= POST attempts)",
-				Observed:  pgObs,
-				Unit:      "rows",
-				Required:  true,
-				Evaluated: false,
-				Pass:      false,
-				Waivable:  pgWaivable,
-				Note:      pgNote,
-			})
 		case opts.PGRowsQueryErr != "":
 			bars = append(bars, BarResult{
 				Name:      BarPGRowsDelivered,
@@ -1309,16 +1435,26 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		if r.Counts.BrokerRelocationErrors > 0 || r.Counts.BrokerRelocationWindowMS > 0 {
 			brokerObs += fmt.Sprintf(" (broker_reloc_err=%d window=%.0fms/%.0fms)", r.Counts.BrokerRelocationErrors, r.Counts.BrokerRelocationWindowMS, r.Counts.BrokerRelocationBudgetMS)
 		}
+		brokerDrainRelocExpected := !res.DrainTriggeredAt.IsZero() && opts.DrainedRelayInstanceID != "" && r.BrokerInitialRelay == opts.DrainedRelayInstanceID
+		unplannedBrokerLoss := (r.BrokerReconnects > 0 || r.Counts.BrokerRelocationErrors > 0) && !brokerDrainRelocExpected
+		if unplannedBrokerLoss {
+			brokerObs += fmt.Sprintf(" [unplanned_broker_loss: reconnects=%d reloc_err=%d initial_relay=%s drained_relay=%s]",
+				r.BrokerReconnects, r.Counts.BrokerRelocationErrors, nonEmpty(r.BrokerInitialRelay, "none"), nonEmpty(opts.DrainedRelayInstanceID, "none"))
+		}
+		brokerNote := fmt.Sprintf("broker_rpc_rps=%.1f/s; client_conc is driver goroutine concurrency (--rpc-concurrency); broker_session_conc is inbound in-flight high-water on the broker conduit session; relocation excusal applies ONLY when a planned drain was triggered with the broker on --drained-relay-id", r.Counts.BrokerRPCRPS)
+		if unplannedBrokerLoss {
+			brokerNote = "unplanned broker session loss or relocation outside a triggered drained-relay drain (must FAIL)"
+		}
 		bars = append(bars, BarResult{
 			Name:      BarBrokerRPCErrors,
-			Threshold: "== 0 (succeeded > 0)",
+			Threshold: "== 0 (succeeded > 0, no unplanned broker loss)",
 			Observed:  brokerObs,
 			Value:     float64(r.Counts.BrokerRPCErrors),
 			Unit:      "count",
 			Required:  true,
 			Evaluated: true,
-			Pass:      r.Counts.BrokerRPCErrors == 0 && r.Counts.BrokerRPCSucceeded > 0,
-			Note:      fmt.Sprintf("broker_rpc_rps=%.1f/s; client_conc is driver goroutine concurrency (--rpc-concurrency); broker_session_conc is inbound in-flight high-water on the broker conduit session; drain-window /logs errors are excused and reported separately", r.Counts.BrokerRPCRPS),
+			Pass:      r.Counts.BrokerRPCErrors == 0 && r.Counts.BrokerRPCSucceeded > 0 && !unplannedBrokerLoss,
+			Note:      brokerNote,
 		})
 
 		// Always evaluate broker_session_concurrency against conduit.DefaultMaxConcurrentRPCs (128)
@@ -1415,17 +1551,46 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		} else if r.Memory.ExitedAfterDrainPIDs > 0 {
 			obs += fmt.Sprintf(", exited_after_drain=%d", r.Memory.ExitedAfterDrainPIDs)
 		}
+		if r.Memory.BudgetSource != "" {
+			obs += fmt.Sprintf(", budget_source=%s", r.Memory.BudgetSource)
+		}
 		obs += ")"
-		bars = append(bars, BarResult{
-			Name:      BarHubRSSPeak,
-			Threshold: formatBudget(opts.MemoryBudgetBytes),
-			Observed:  obs,
-			Value:     float64(r.Memory.PeakBytes),
-			Unit:      "bytes",
-			Required:  true,
-			Evaluated: true,
-			Pass:      r.Memory.PeakBytes <= opts.MemoryBudgetBytes,
-		})
+		if r.Memory.PeakBytes > opts.MemoryBudgetBytes {
+			bars = append(bars, BarResult{
+				Name:      BarHubRSSPeak,
+				Threshold: formatBudget(opts.MemoryBudgetBytes),
+				Observed:  obs,
+				Value:     float64(r.Memory.PeakBytes),
+				Unit:      "bytes",
+				Required:  true,
+				Evaluated: true,
+				Pass:      false,
+			})
+		} else if len(r.Memory.CommMismatches) > 0 {
+			obs += fmt.Sprintf(" [hub_rss_comm_mismatch: %s]", strings.Join(r.Memory.CommMismatches, ", "))
+			bars = append(bars, BarResult{
+				Name:      BarHubRSSPeak,
+				Threshold: formatBudget(opts.MemoryBudgetBytes),
+				Observed:  obs,
+				Value:     float64(r.Memory.PeakBytes),
+				Unit:      "bytes",
+				Required:  true,
+				Evaluated: false,
+				Pass:      false,
+				Note:      "sampled PID /proc/<pid>/comm did not match configured hub binary name (--hub-rss-comm); non-waivable INCOMPLETE",
+			})
+		} else {
+			bars = append(bars, BarResult{
+				Name:      BarHubRSSPeak,
+				Threshold: formatBudget(opts.MemoryBudgetBytes),
+				Observed:  obs,
+				Value:     float64(r.Memory.PeakBytes),
+				Unit:      "bytes",
+				Required:  true,
+				Evaluated: true,
+				Pass:      true,
+			})
+		}
 	default:
 		note := "no hub RSS sampler configured"
 		if r.Memory.PeakBytes > 0 && opts.MemoryBudgetBytes <= 0 {
@@ -1524,6 +1689,50 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 			Pass:      pass,
 			Note:      note,
 		})
+	}
+
+	// 5c. Flowing bulk TCP tunnel bar in ModePhase2 (L6a requires active bulk
+	//     TCP traffic on a non-probe agent alongside PTY + stalled reader).
+	if r.Mode == ModePhase2 {
+		flowingThresh := fmt.Sprintf(">= %d bytes (%.1f MiB)", L6Phase2MinFlowingBulkBytes, bytesMiB(L6Phase2MinFlowingBulkBytes))
+		switch {
+		case !res.FlowingBulkEnabled:
+			bars = append(bars, BarResult{
+				Name:      BarFlowingBulkTCP,
+				Threshold: flowingThresh,
+				Observed:  "unevaluated (flowing bulk TCP tunnel not enabled)",
+				Unit:      "bytes",
+				Required:  true,
+				Evaluated: false,
+				Pass:      false,
+				Note:      "L6a phase2 requires a continuously flowing bulk TCP tunnel on a non-probe agent; non-waivable INCOMPLETE",
+			})
+		case res.FlowingBulkErr != "":
+			bars = append(bars, BarResult{
+				Name:      BarFlowingBulkTCP,
+				Threshold: flowingThresh,
+				Observed:  fmt.Sprintf("bytes=%d (%.2f MB/s) err=%q", res.FlowingBulkBytesRead, r.Counts.FlowingBulkMBPS, res.FlowingBulkErr),
+				Value:     float64(res.FlowingBulkBytesRead),
+				Unit:      "bytes",
+				Required:  true,
+				Evaluated: true,
+				Pass:      false,
+				Note:      "flowing bulk TCP tunnel encountered an error",
+			})
+		default:
+			pass := res.FlowingBulkBytesRead >= L6Phase2MinFlowingBulkBytes
+			bars = append(bars, BarResult{
+				Name:      BarFlowingBulkTCP,
+				Threshold: flowingThresh,
+				Observed:  fmt.Sprintf("%.2f MiB (%.2f MB/s, agent=%s)", bytesMiB(res.FlowingBulkBytesRead), r.Counts.FlowingBulkMBPS, nonEmpty(res.FlowingBulkAgentID, "unknown")),
+				Value:     float64(res.FlowingBulkBytesRead),
+				Unit:      "bytes",
+				Required:  true,
+				Evaluated: true,
+				Pass:      pass,
+				Note:      "continuously flowing bulk TCP tunnel on a non-probe, non-drained agent during L6a load window",
+			})
+		}
 	}
 
 	// 6. Planned drain 4503 observation: evaluates relay_restart, lower+upper
@@ -1640,25 +1849,67 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		}
 	}
 
-	// 6b. Split sub-clause: "planned drain refuses new streams on draining session".
-	//     Not directly observable behind a round-robin LB without node pinning;
-	//     always emitted as unevaluated (INCOMPLETE unless explicitly waived).
-	bars = append(bars, BarResult{
-		Name:      BarPlannedDrainRefusesNew,
-		Threshold: "new stream open on draining hub refused",
-		Observed:  "not exercised: round-robin LB cannot pin new stream to draining hub",
-		Unit:      "count",
-		Required:  true,
-		Evaluated: false,
-		Pass:      false,
-		Waivable:  true,
-		Note:      "verify via direct-node L2/L3 drain check and waive via --allow-unevaluated=planned_drain_refuses_new_streams",
-	})
+	// 6b. Measured sub-clause: "planned drain refuses new streams on draining session".
+	//     After OnDrainTrigger fires, while the accepted-stream agent's session is
+	//     still pinned to the draining relay, the driver opens a new PTY stream to
+	//     that agent through the LB and verifies the draining relay refuses it.
+	switch {
+	case !opts.ExpectDrain:
+		bars = append(bars, BarResult{
+			Name:      BarPlannedDrainRefusesNew,
+			Threshold: "new stream open on draining session refused",
+			Observed:  "unevaluated (planned drain not enabled)",
+			Unit:      "count",
+			Required:  true,
+			Evaluated: false,
+			Pass:      false,
+			Note:      "planned drain not enabled (--expect-drain not set)",
+		})
+	case !res.DrainRefuseAttempted:
+		bars = append(bars, BarResult{
+			Name:      BarPlannedDrainRefusesNew,
+			Threshold: "new stream open on draining session refused",
+			Observed:  "unevaluated (drain refuse probe not attempted)",
+			Unit:      "count",
+			Required:  true,
+			Evaluated: false,
+			Pass:      false,
+			Note:      "post-trigger new-stream refusal probe did not run (requires --drain-cmd and established pre-trigger accepted stream on --drained-relay-id)",
+		})
+	case res.DrainRefuseObserved:
+		bars = append(bars, BarResult{
+			Name:      BarPlannedDrainRefusesNew,
+			Threshold: "new stream open on draining session refused",
+			Observed:  fmt.Sprintf("refused=true (agent=%s, detail=%q)", nonEmpty(res.DrainRefuseAgentID, "unknown"), res.DrainRefuseDetail),
+			Value:     1,
+			Unit:      "count",
+			Required:  true,
+			Evaluated: true,
+			Pass:      true,
+			Note:      "new PTY stream open through LB to draining-session agent was refused while session drained",
+		})
+	default:
+		bars = append(bars, BarResult{
+			Name:      BarPlannedDrainRefusesNew,
+			Threshold: "new stream open on draining session refused",
+			Observed:  fmt.Sprintf("refused=false (agent=%s, detail=%q)", nonEmpty(res.DrainRefuseAgentID, "unknown"), nonEmpty(res.DrainRefuseDetail, "new stream succeeded")),
+			Value:     0,
+			Unit:      "count",
+			Required:  true,
+			Evaluated: true,
+			Pass:      false,
+			Note:      "new PTY stream open to draining-session agent unexpectedly succeeded during planned drain",
+		})
+	}
 
-	// 7. Single-mechanism post-pass for (relay-hop floor in deliver mode)
-	// and (frozen L6 profile deviations). Never downgrades a FAIL to
-	//    INCOMPLETE; only turns an otherwise-PASSing bar into non-waivable
-	//    INCOMPLETE with the exact failing clause(s).
+	// 7. Single-mechanism post-pass for:
+	//    (a) ModeDeliver relay-hop floor (>= 40% periodic & >= 4/10 large pre-drain),
+	//    (b) ModeBrokerRPC relay-hop floor (verified LB-upstream->relay map, remote > 0 & local > 0 & >= 25%),
+	//    (c) ModePhase2 cross-node agent split floor (>= 40%),
+	//    (d) --drained-upstream mismatch against authenticated upstream->relay map, and
+	//    (e) frozen L6 profile deviations across ALL load-dependent bars.
+	//    Never downgrades a FAIL to INCOMPLETE; only turns otherwise-PASSing bars
+	//    into non-waivable INCOMPLETE with the exact failing clause(s).
 	if r.Mode == ModeDeliver {
 		brokerUnpinned := opts.HubURL != "" && !opts.BrokerHubPinned && (opts.BrokerHubURL == "" || opts.BrokerHubURL == opts.HubURL)
 		var relayReason string
@@ -1712,18 +1963,25 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 	if r.Mode == ModeBrokerRPC {
 		windowLabel := "full_run"
 		rpcRemote := r.Counts.BrokerRPCsRemote
-		rpcTotal := r.Counts.BrokerRPCsRemote + r.Counts.BrokerRPCsLocal
+		rpcLocal := r.Counts.BrokerRPCsLocal
+		rpcTotal := rpcRemote + rpcLocal
 		rpcShare := r.Counts.BrokerRPCsRemoteShare
 		if !res.DrainTriggeredAt.IsZero() && (r.Counts.BrokerRPCsRemotePreDrain+r.Counts.BrokerRPCsLocalPreDrain) > 0 {
 			windowLabel = "pre_drain"
 			rpcRemote = r.Counts.BrokerRPCsRemotePreDrain
-			rpcTotal = r.Counts.BrokerRPCsRemotePreDrain + r.Counts.BrokerRPCsLocalPreDrain
+			rpcLocal = r.Counts.BrokerRPCsLocalPreDrain
+			rpcTotal = rpcRemote + rpcLocal
 			rpcShare = r.Counts.BrokerRPCsRemoteSharePreDrain
 		}
 		var brokerRelayReason string
-		if rpcTotal == 0 {
+		switch {
+		case r.Counts.BrokerRPCsUnmapped > 0:
+			brokerRelayReason = fmt.Sprintf("broker_rpc_unmapped_upstreams=%d: verified LB-upstream->relay mapping (or --broker-upstream) required", r.Counts.BrokerRPCsUnmapped)
+		case rpcTotal == 0:
 			brokerRelayReason = fmt.Sprintf("broker_rpc_relay_hop_floor_not_met(%s): remote=0/0 (missing X-Cdt-Upstream response header or broker relay ID)", windowLabel)
-		} else if rpcShare < L6MinBrokerRPCRemoteShare {
+		case rpcRemote == 0 || rpcLocal == 0:
+			brokerRelayReason = fmt.Sprintf("broker_rpc_relay_hop_floor_not_met(%s): remote=%d local=%d (both remote > 0 and local > 0 required to prove verified LB split)", windowLabel, rpcRemote, rpcLocal)
+		case rpcShare < L6MinBrokerRPCRemoteShare:
 			brokerRelayReason = fmt.Sprintf("broker_rpc_relay_hop_floor_not_met(%s): remote=%d/%d (%.1f%% < %.0f%%)", windowLabel, rpcRemote, rpcTotal, rpcShare*100, L6MinBrokerRPCRemoteShare*100)
 		}
 		if brokerRelayReason != "" {
@@ -1743,9 +2001,57 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		}
 	}
 
+	if r.Mode == ModePhase2 {
+		if len(r.Counts.Phase2AgentsByRelay) > 0 && r.Counts.Phase2CrossNodeShare < L6Phase2MinCrossNodeShare {
+			phase2Reason := fmt.Sprintf("phase2_cross_node_floor_not_met: cross_node_share=%.1f%% < %.0f%% (by_relay=%v)",
+				r.Counts.Phase2CrossNodeShare*100, L6Phase2MinCrossNodeShare*100, r.Counts.Phase2AgentsByRelay)
+			for i := range bars {
+				b := &bars[i]
+				if b.Evaluated && b.Pass && (b.Name == BarControlP99Added || b.Name == BarSessionStall || b.Name == BarFlowingBulkTCP) {
+					b.Evaluated = false
+					b.Pass = false
+					b.Waivable = false
+					b.Observed += " [" + phase2Reason + "]"
+					if b.Note != "" {
+						b.Note += "; "
+					}
+					b.Note += phase2Reason
+				}
+			}
+		}
+	}
+
+	if res.DrainedUpstreamMismatch != "" {
+		for i := range bars {
+			b := &bars[i]
+			if b.Evaluated && b.Pass && (b.Name == BarPlannedDrain4503 || b.Name == BarPlannedDrainRefusesNew || b.Name == BarControlP99Added || b.Name == BarSessionStall || b.Name == BarBrokerRPCErrors || b.Name == BarDeliverErrors) {
+				b.Evaluated = false
+				b.Pass = false
+				b.Waivable = false
+				b.Observed += " [drained_upstream_mismatch: " + res.DrainedUpstreamMismatch + "]"
+				if b.Note != "" {
+					b.Note += "; "
+				}
+				b.Note += "drained_upstream_mismatch: " + res.DrainedUpstreamMismatch
+			}
+		}
+	}
+
+	// Global profile-deviation gate: whenever ANY frozen L6 profile deviation
+	// exists, mark every load-dependent bar that would otherwise PASS as
+	// non-waivable INCOMPLETE (never downgrading a FAIL) so weakened runs
+	// cannot produce per-bar PASS citations.
+	allDevs := r.Workload.ProfileDeviations
 	for i := range bars {
 		b := &bars[i]
-		if devs := devsByBar[b.Name]; len(devs) > 0 && b.Evaluated && b.Pass {
+		if !b.Evaluated || !b.Pass {
+			continue
+		}
+		devs := devsByBar[b.Name]
+		if len(devs) == 0 && len(allDevs) > 0 && IsLoadDependentBar(b.Name) {
+			devs = allDevs
+		}
+		if len(devs) > 0 {
 			label := "profile_deviations: " + strings.Join(devs, ", ")
 			b.Evaluated = false
 			b.Pass = false
@@ -1790,12 +2096,26 @@ func FormatTable(r Report) string {
 			verdict = VerdictFail
 		}
 	}
-	brokerMeta := ""
+	verdictLabel := verdict
+	if verdict == VerdictPassWithWaivers && len(r.WaivedClauses) > 0 {
+		names := make([]string, len(r.WaivedClauses))
+		for i, w := range r.WaivedClauses {
+			names[i] = w.Bar
+		}
+		verdictLabel = fmt.Sprintf("%s (waived: %s)", verdict, strings.Join(names, ","))
+	}
+	meta := ""
 	if r.BrokerInitialRelay != "" || r.BrokerCurrentRelay != "" {
-		brokerMeta = fmt.Sprintf(" broker_relay=%s->%s(reconn=%d)", nonEmpty(r.BrokerInitialRelay, "none"), nonEmpty(r.BrokerCurrentRelay, "none"), r.BrokerReconnects)
+		meta += fmt.Sprintf(" broker_relay=%s->%s(reconn=%d)", nonEmpty(r.BrokerInitialRelay, "none"), nonEmpty(r.BrokerCurrentRelay, "none"), r.BrokerReconnects)
+	}
+	if r.Workload.DrainedRelayID != "" || r.Workload.DrainedUpstream != "" {
+		meta += fmt.Sprintf(" drained=%s/%s", nonEmpty(r.Workload.DrainedUpstream, "none"), nonEmpty(r.Workload.DrainedRelayID, "none"))
+	}
+	if r.Workload.BrokerUpstream != "" {
+		meta += fmt.Sprintf(" broker_upstream=%s", r.Workload.BrokerUpstream)
 	}
 	fmt.Fprintf(&sb, "C19 Load Report [%s] mode=%s run_tag=%s agents=%d duration=%dms client_rpc_conc=%d broker_session_rpc_conc=%d%s\n",
-		verdict, r.Mode, r.RunTag, r.AgentCount, r.DurationMS, r.Counts.MaxConcurrentBrokerRPCs, r.Counts.MaxConcurrentBrokerSessionRPCs, brokerMeta)
+		verdictLabel, r.Mode, r.RunTag, r.AgentCount, r.DurationMS, r.Counts.MaxConcurrentBrokerRPCs, r.Counts.MaxConcurrentBrokerSessionRPCs, meta)
 	tw := tabwriter.NewWriter(&sb, 0, 2, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "BAR\tTHRESHOLD\tOBSERVED\tSTATUS")
 	for _, b := range r.Bars {
