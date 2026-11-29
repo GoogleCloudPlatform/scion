@@ -281,7 +281,20 @@ func chainStepSpecsFromStore(in []store.MessagePolicyStep) []messagepolicy.Chain
 	return out
 }
 
-func toMessagePolicyResponse(pol store.MessagePolicy, chainsEnabled, isList bool) MessagePolicyResponse {
+func (s *Server) chainAuthoringScope() messagepolicy.ChainAuthoringScopeInfo {
+	chainsOn := s.experimentEnabled(experiments.MessagePolicyChains)
+	systemOneOn := s.experimentEnabled(experiments.SystemOne)
+	if systemOneOn {
+		if ev := s.MessagePolicyEvaluator(); ev != nil {
+			systemOneOn = ev.SystemOneAdmitted()
+		} else {
+			systemOneOn = false
+		}
+	}
+	return messagepolicy.ChainAuthoringScope(chainsOn, systemOneOn)
+}
+
+func toMessagePolicyResponse(pol store.MessagePolicy, chainScope messagepolicy.ChainAuthoringScopeInfo, isList bool) MessagePolicyResponse {
 	cp := pol.Clone()
 	if cp.Scope.Surfaces == nil {
 		cp.Scope.Surfaces = []string{}
@@ -299,7 +312,7 @@ func toMessagePolicyResponse(pol store.MessagePolicy, chainsEnabled, isList bool
 		cp.RejectReason = cp.Chain.RejectReason
 		cp.RejectRemediation = cp.Chain.RejectRemediation
 		cp.Chain = nil
-	} else if chainsEnabled {
+	} else if chainScope.Enabled {
 		// O2: gate the legacy_mapped steps projection on hub.message_policy_chains
 		// so legacy responses remain byte-identical while the flag is off, and
 		// omit system_one payloads from list projections to keep list responses bounded.
@@ -325,7 +338,7 @@ func toMessagePolicyResponse(pol store.MessagePolicy, chainsEnabled, isList bool
 		Steps:          steps,
 		ChainSource:    chainSource,
 		Coverage:       messagepolicy.Coverage(),
-		ChainAuthoring: messagepolicy.ChainAuthoringScope(chainsEnabled),
+		ChainAuthoring: chainScope,
 	}
 }
 
@@ -1002,15 +1015,15 @@ func (s *Server) handleListMessagePolicies(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	chainsOn := s.experimentEnabled(experiments.MessagePolicyChains)
+	chainScope := s.chainAuthoringScope()
 	out := make([]MessagePolicyResponse, 0, len(res.Items))
 	for i := range res.Items {
-		out = append(out, toMessagePolicyResponse(res.Items[i], chainsOn, true))
+		out = append(out, toMessagePolicyResponse(res.Items[i], chainScope, true))
 	}
 	writeJSON(w, http.StatusOK, ListMessagePoliciesResponse{
 		Policies:       out,
 		Coverage:       messagepolicy.Coverage(),
-		ChainAuthoring: messagepolicy.ChainAuthoringScope(chainsOn),
+		ChainAuthoring: chainScope,
 		NextCursor:     res.NextCursor,
 		TotalCount:     res.TotalCount,
 	})
@@ -1022,7 +1035,7 @@ func (s *Server) handleGetMessagePolicy(w http.ResponseWriter, r *http.Request, 
 		writeErrorFromErr(w, err, "Message policy")
 		return
 	}
-	writeJSON(w, http.StatusOK, toMessagePolicyResponse(*pol, s.experimentEnabled(experiments.MessagePolicyChains), false))
+	writeJSON(w, http.StatusOK, toMessagePolicyResponse(*pol, s.chainAuthoringScope(), false))
 }
 
 // readMessagePolicyBody decodes the bounded JSON request body into dst while
@@ -1199,7 +1212,7 @@ func (s *Server) handleCreateMessagePolicy(w http.ResponseWriter, r *http.Reques
 		AfterSummary: string(afterSummary),
 	})
 
-	writeJSON(w, http.StatusCreated, toMessagePolicyResponse(*policy, s.experimentEnabled(experiments.MessagePolicyChains), false))
+	writeJSON(w, http.StatusCreated, toMessagePolicyResponse(*policy, s.chainAuthoringScope(), false))
 }
 
 func (s *Server) handlePatchMessagePolicy(w http.ResponseWriter, r *http.Request, project *store.Project, policyRef, actorID string) {
@@ -1455,7 +1468,7 @@ func (s *Server) handlePatchMessagePolicy(w http.ResponseWriter, r *http.Request
 		AfterSummary:  string(afterSummary),
 	})
 
-	writeJSON(w, http.StatusOK, toMessagePolicyResponse(*candidate, s.experimentEnabled(experiments.MessagePolicyChains), false))
+	writeJSON(w, http.StatusOK, toMessagePolicyResponse(*candidate, s.chainAuthoringScope(), false))
 }
 
 func (s *Server) handleDeleteMessagePolicy(w http.ResponseWriter, r *http.Request, project *store.Project, policyRef string) {

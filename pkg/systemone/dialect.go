@@ -17,6 +17,7 @@ package systemone
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -379,6 +380,12 @@ func (d *Dialect) Evaluate(ctx context.Context, c ruleengine.Compiled, input rul
 			Reason: eval.Reason,
 			Cause:  evalErr,
 		}
+}
+
+// IsEnabled reports whether the System One dialect is currently enabled by its
+// configured feature flag callback.
+func (d *Dialect) IsEnabled() bool {
+	return d.isEnabled()
 }
 
 func (d *Dialect) isEnabled() bool {
