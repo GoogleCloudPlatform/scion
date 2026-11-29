@@ -43,6 +43,12 @@ const (
 	// pre-existing byte-identical output; new converters should leave
 	// MaxSessionsPerRun unset (0) to inherit DefaultMaxSessionsPerRun.
 	UnlimitedSessions = -1
+
+	// DefaultUnknownSessionID is the sentinel session_id substituted when a
+	// native transcript provides an empty session_id, ensuring all three record
+	// types (atif_step, usage_record, session_meta) and SessionTracker always
+	// resolve to the same valid non-empty key.
+	DefaultUnknownSessionID = "unknown"
 )
 
 // SHA256Hex16 returns the lowercase hex encoding of the first 16 bytes
@@ -74,10 +80,24 @@ func CapIdentifier(s string, maxBytes int) string {
 	return "h:" + SHA256Hex16(s)
 }
 
-// CapSessionID enforces contract-v3 §F's 256-byte cap on session_id by hashing
-// longer values deterministically to "h:<32-hex-chars>".
+// NormalizeSessionID normalizes a session_id in one place for all record types
+// (atif_step, usage_record, session_meta) and SessionTracker: an empty value
+// maps to DefaultUnknownSessionID ("unknown"), and values exceeding maxBytes
+// are deterministically hashed to "h:<32-hex-chars>".
+func NormalizeSessionID(s string, maxBytes int) string {
+	if s == "" {
+		return DefaultUnknownSessionID
+	}
+	if maxBytes <= 0 {
+		maxBytes = MaxSessionIDBytes
+	}
+	return CapIdentifier(s, maxBytes)
+}
+
+// CapSessionID enforces contract-v3 §F's 256-byte cap and non-empty invariant
+// on session_id via NormalizeSessionID(s, MaxSessionIDBytes).
 func CapSessionID(s string) string {
-	return CapIdentifier(s, MaxSessionIDBytes)
+	return NormalizeSessionID(s, MaxSessionIDBytes)
 }
 
 // EscapeDedupePart escapes '%' as "%25" and ':' as "%3A" so colon-separated

@@ -59,9 +59,29 @@ type Session struct {
 	extraStats            []statCounter
 }
 
+// isReservedStatKey reports whether key is managed directly by Session /
+// BuildSessionMeta and must not be overwritten via AddStat.
+func isReservedStatKey(key string) bool {
+	switch key {
+	case "steps_emitted",
+		"usage_records_emitted",
+		"duplicate_usage_skipped",
+		"degraded_records",
+		"parse_error",
+		"index_only",
+		"index_only_reason",
+		"suppressed_steps":
+		return true
+	default:
+		return false
+	}
+}
+
 // AddStat adds delta to a harness-specific integer counter on this session.
+// Reserved kit-managed stat keys (such as "parse_error" or "steps_emitted")
+// and empty keys are ignored so callers cannot corrupt canonical stats shapes.
 func (s *Session) AddStat(key string, delta int) {
-	if s == nil || delta == 0 {
+	if s == nil || delta == 0 || key == "" || isReservedStatKey(key) {
 		return
 	}
 	for i := range s.extraStats {
@@ -194,10 +214,10 @@ func (t *SessionTracker) MaxSessionsPerRun() int {
 	return t.maxSessions
 }
 
-// Ensure returns the existing Session for sid (after capping sid to
-// <= t.maxSessionIDBytes) or creates and registers a new one in first-seen order.
+// Ensure returns the existing Session for sid (after normalizing sid via
+// NormalizeSessionID) or creates and registers a new one in first-seen order.
 func (t *SessionTracker) Ensure(sid, relPath string, isSub bool, parentSID, subID string) *Session {
-	normSID := CapIdentifier(sid, t.maxSessionIDBytes)
+	normSID := NormalizeSessionID(sid, t.maxSessionIDBytes)
 	if existing, ok := t.sessions[normSID]; ok {
 		return existing
 	}
@@ -216,12 +236,12 @@ func (t *SessionTracker) Ensure(sid, relPath string, isSub bool, parentSID, subI
 	return sess
 }
 
-// Get returns the tracked Session for sid (after capping), or nil if absent.
+// Get returns the tracked Session for sid (after normalizing), or nil if absent.
 func (t *SessionTracker) Get(sid string) *Session {
 	if t == nil {
 		return nil
 	}
-	return t.sessions[CapIdentifier(sid, t.maxSessionIDBytes)]
+	return t.sessions[NormalizeSessionID(sid, t.maxSessionIDBytes)]
 }
 
 // IsIndexOnly reports whether sid was marked index-only due to exceeding
@@ -237,7 +257,7 @@ func (t *SessionTracker) IsIndexOnly(sid string) bool {
 // sid across all files and generations, incrementing StepsEmitted on the
 // tracked session (unless it is index-only).
 func (t *SessionTracker) NextStepID(sid string) int {
-	normSID := CapIdentifier(sid, t.maxSessionIDBytes)
+	normSID := NormalizeSessionID(sid, t.maxSessionIDBytes)
 	t.stepIDBySession[normSID]++
 	if sess := t.sessions[normSID]; sess != nil && !sess.IndexOnly {
 		sess.StepsEmitted++

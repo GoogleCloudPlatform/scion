@@ -238,7 +238,7 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 		if rec.ATIFStep == nil {
 			return nil
 		}
-		rec.SessionID = CapIdentifier(rec.SessionID, e.cfg.MaxSessionIDBytes)
+		rec.SessionID = NormalizeSessionID(rec.SessionID, e.cfg.MaxSessionIDBytes)
 		if sess := e.sessions.Get(rec.SessionID); sess != nil && sess.IndexOnly {
 			sess.SuppressedSteps++
 			return nil
@@ -262,18 +262,18 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 			return nil
 		}
 		u := *rec.Usage
-		u.SessionID = CapIdentifier(u.SessionID, e.cfg.MaxSessionIDBytes)
-		// Mark the original dedupe_key BEFORE validation/degradation so
-		// duplicate records (including ones with missing harness prefix or
-		// oversized keys that degrade to a hashed key) are always skipped
-		// instead of being allocated key, key:1, key:2.
-		if !e.dedupe.CheckAndMark(u.DedupeKey) {
+		u.SessionID = NormalizeSessionID(u.SessionID, e.cfg.MaxSessionIDBytes)
+		// Check whether the original dedupe_key was already emitted before
+		// marshalling/validating, but only mark keys for records that are
+		// actually emitted (not records dropped for lacking a valid timestamp).
+		if e.dedupe.Has(u.DedupeKey) {
 			e.recordDuplicateUsage(u.SessionID)
 			return nil
 		}
 		rec.Usage = &u
 		line, err := convert.MarshalRecord(rec)
 		if err == nil && len(line) <= e.cfg.MaxLineBytes && convert.ValidateRecordLine(convert.RecordTypeUsage, line, e.cfg.Harness, 0) == nil {
+			e.dedupe.CheckAndMark(u.DedupeKey)
 			e.recordUsageEmitted(u.SessionID)
 			return e.emit(rec)
 		}
@@ -283,6 +283,7 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 			e.recordDegraded(u.SessionID)
 			return nil
 		}
+		e.dedupe.CheckAndMark(u.DedupeKey)
 		rec.Usage = &degraded
 		e.recordDegraded(degraded.SessionID)
 		e.recordUsageEmitted(degraded.SessionID)
@@ -293,10 +294,7 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 			return nil
 		}
 		m := *rec.SessionMeta
-		m.SessionID = CapIdentifier(m.SessionID, e.cfg.MaxSessionIDBytes)
-		if m.SessionID == "" {
-			m.SessionID = "unknown"
-		}
+		m.SessionID = NormalizeSessionID(m.SessionID, e.cfg.MaxSessionIDBytes)
 		if e.emittedMeta[m.SessionID] {
 			return fmt.Errorf("kit.Emitter: duplicate session_meta for session %q (call EmitAllSessionMeta once at end of run)", m.SessionID)
 		}
@@ -925,7 +923,7 @@ func (e *Emitter) degradeUsageRecord(orig telemetrycontract.UsageRecordInput) (o
 	}
 	maxID := e.cfg.MaxIdentifierBytes
 	out = telemetrycontract.UsageRecordInput{
-		SessionID:          CapIdentifier(orig.SessionID, e.cfg.MaxSessionIDBytes),
+		SessionID:          NormalizeSessionID(orig.SessionID, e.cfg.MaxSessionIDBytes),
 		NativeRequestIDRaw: reqID,
 		DedupeKey:          orig.DedupeKey,
 		EventTS:            eventTS,
@@ -1001,10 +999,7 @@ func (e *Emitter) defaultDegradedRelPath(origRelPath string) string {
 
 func (e *Emitter) degradeSessionMeta(orig convert.SessionMeta) convert.SessionMeta {
 	maxID := e.cfg.MaxIdentifierBytes
-	sid := CapIdentifier(orig.SessionID, e.cfg.MaxSessionIDBytes)
-	if sid == "" {
-		sid = "unknown"
-	}
+	sid := NormalizeSessionID(orig.SessionID, e.cfg.MaxSessionIDBytes)
 	relPath := orig.NativeRelativePath
 	if err := telemetrycontract.ValidateTrajectoryRelativePath(e.cfg.Harness, relPath); err != nil || len(relPath) > 4096 {
 		relPath = e.defaultDegradedRelPath(orig.NativeRelativePath)

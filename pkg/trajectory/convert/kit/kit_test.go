@@ -552,3 +552,151 @@ func TestSessionTracker_CustomLimitsSyncedWithEmitter(t *testing.T) {
 		t.Fatalf("emitted session_meta did not preserve 300-byte session_id: %+v", metas)
 	}
 }
+
+func TestEmitter_EmptySessionIDNormalizedConsistently(t *testing.T) {
+	var emitted []convert.Record
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:       "claude",
+		ParserVersion: "claude-1",
+		AgentName:     "claude-code",
+	}, func(r convert.Record) error {
+		emitted = append(emitted, r)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+
+	sess := em.Sessions().Ensure("", ".claude/projects/-w/.jsonl", false, "", "")
+	if sess.SessionID != kit.DefaultUnknownSessionID {
+		t.Fatalf("Ensure(\"\").SessionID = %q, want %q", sess.SessionID, kit.DefaultUnknownSessionID)
+	}
+	calls := 1
+	if err := em.EmitStep("", &atifv18.Step{
+		StepID:       em.Sessions().NextStepID(""),
+		Source:       "agent",
+		Message:      atifv18.TextMessage("hello"),
+		LLMCallCount: &calls,
+	}); err != nil {
+		t.Fatalf("EmitStep: %v", err)
+	}
+	inTok := int64(10)
+	if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
+		SessionID:   "",
+		DedupeKey:   "claude:empty-sid:1",
+		EventTS:     "2026-11-28T10:00:00Z",
+		Model:       "claude-sonnet-4-6",
+		Status:      telemetrycontract.UsageRecordStatusOK,
+		Calls:       1,
+		Input:       &inTok,
+		TokenStatus: telemetrycontract.TokenStatusReported,
+	}); err != nil {
+		t.Fatalf("EmitUsage: %v", err)
+	}
+	if err := em.EmitAllSessionMeta("2.1.296", nil); err != nil {
+		t.Fatalf("EmitAllSessionMeta: %v", err)
+	}
+
+	if len(emitted) != 3 {
+		t.Fatalf("got %d emitted records, want 3", len(emitted))
+	}
+	var stepSID, usageSID, metaSID string
+	var metaCount int
+	for i, rec := range emitted {
+		line, err := convert.MarshalRecord(rec)
+		if err != nil {
+			t.Fatalf("rec %d marshal: %v", i, err)
+		}
+		if err := convert.ValidateRecordLine(rec.Type, line, "claude", 0); err != nil {
+			t.Fatalf("rec %d (%s) failed validation: %v", i, rec.Type, err)
+		}
+		switch rec.Type {
+		case convert.RecordTypeATIFStep:
+			stepSID = rec.SessionID
+		case convert.RecordTypeUsage:
+			usageSID = rec.Usage.SessionID
+		case convert.RecordTypeSessionMeta:
+			metaCount++
+			metaSID = rec.SessionMeta.SessionID
+		}
+	}
+	if metaCount != 1 {
+		t.Fatalf("meta count = %d, want 1", metaCount)
+	}
+	if metaSID != kit.DefaultUnknownSessionID || stepSID != metaSID || usageSID != metaSID {
+		t.Fatalf("session_id mismatch: step=%q usage=%q meta=%q (want all %q)", stepSID, usageSID, metaSID, kit.DefaultUnknownSessionID)
+	}
+}
+
+func TestSession_AddStatIgnoresReservedKeys(t *testing.T) {
+	sess := &kit.Session{SessionID: "s1", NativeRelativePath: ".claude/projects/-w/s1.jsonl"}
+	sess.AddStat("parse_error", 1)
+	sess.AddStat("steps_emitted", 99)
+	sess.AddStat("usage_records_emitted", 99)
+	sess.AddStat("duplicate_usage_skipped", 99)
+	sess.AddStat("degraded_records", 99)
+	sess.AddStat("index_only", 1)
+	sess.AddStat("index_only_reason", 1)
+	sess.AddStat("suppressed_steps", 99)
+	sess.AddStat("custom_counter", 7)
+
+	meta := kit.BuildSessionMeta(sess, "claude-code", "claude-1", "2.1.296", nil)
+	if _, hasPE := meta.Stats["parse_error"]; hasPE {
+		t.Fatalf("AddStat overwrote reserved parse_error: %+v", meta.Stats)
+	}
+	if meta.Stats["steps_emitted"] != 0 || meta.Stats["usage_records_emitted"] != 0 {
+		t.Fatalf("AddStat overwrote reserved counters: %+v", meta.Stats)
+	}
+	if meta.Stats["custom_counter"] != 7 {
+		t.Fatalf("custom_counter = %v, want 7", meta.Stats["custom_counter"])
+	}
+}
+
+func TestEmitter_DroppedBadTimestampDoesNotConsumeDedupeKey(t *testing.T) {
+	var emitted []telemetrycontract.UsageRecordInput
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:       "claude",
+		ParserVersion: "claude-1",
+		AgentName:     "claude-code",
+	}, func(r convert.Record) error {
+		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
+			emitted = append(emitted, *r.Usage)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+	em.Sessions().Ensure("s1", ".claude/projects/-w/s1.jsonl", false, "", "")
+
+	inTok := int64(42)
+	// First record has bad timestamp -> dropped (must NOT mark dedupe_key).
+	if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
+		SessionID:   "s1",
+		DedupeKey:   "claude:retry-ts:1",
+		EventTS:     "not-a-timestamp",
+		Model:       "claude-sonnet-4-6",
+		Status:      telemetrycontract.UsageRecordStatusOK,
+		Calls:       1,
+		Input:       &inTok,
+		TokenStatus: telemetrycontract.TokenStatusReported,
+	}); err != nil {
+		t.Fatalf("EmitUsage bad ts: %v", err)
+	}
+	// Second record with same dedupe_key and valid timestamp MUST emit.
+	if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
+		SessionID:   "s1",
+		DedupeKey:   "claude:retry-ts:1",
+		EventTS:     "2026-11-28T10:00:01Z",
+		Model:       "claude-sonnet-4-6",
+		Status:      telemetrycontract.UsageRecordStatusOK,
+		Calls:       1,
+		Input:       &inTok,
+		TokenStatus: telemetrycontract.TokenStatusReported,
+	}); err != nil {
+		t.Fatalf("EmitUsage valid ts: %v", err)
+	}
+	if len(emitted) != 1 || emitted[0].DedupeKey != "claude:retry-ts:1" {
+		t.Fatalf("expected second valid record to be emitted after dropped bad-ts record, got %+v", emitted)
+	}
+}
