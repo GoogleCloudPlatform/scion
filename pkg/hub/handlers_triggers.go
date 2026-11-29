@@ -410,10 +410,19 @@ type TriggerSubjectPatchSpec struct {
 }
 
 // authorizeTriggerReuseSubject enforces Stage 3 §6.2: authoring a reuse trigger
-// requires wake authority (agent.lifecycle) in the author's hop ceiling,
-// returning HTTP 400 "reuse requires wake authority" when absent.
-func authorizeTriggerReuseSubject(w http.ResponseWriter, subjectMode string, ceiling store.EffectCeiling, prov store.AuthorityProvenance) bool {
-	if subjectMode != store.TriggerSubjectModeReuse {
+// with a reusable action (dispatch_agent) requires wake authority
+// (agent.lifecycle) in the author's hop ceiling, and for user principals also
+// requires message authority (agent.message) in the hop ceiling, returning
+// HTTP 400 when absent. Non-dispatch actions (message, github.comment) never
+// wake via reuse, so they do not require either permission here.
+func authorizeTriggerReuseSubject(
+	w http.ResponseWriter,
+	subjectMode string,
+	hasDispatchAgent bool,
+	ceiling store.EffectCeiling,
+	prov store.AuthorityProvenance,
+) bool {
+	if subjectMode != store.TriggerSubjectModeReuse || !hasDispatchAgent {
 		return true
 	}
 	if !EffectCeilingAllows(
@@ -422,6 +431,14 @@ func authorizeTriggerReuseSubject(w http.ResponseWriter, subjectMode string, cei
 		false,
 	) {
 		ValidationError(w, "reuse requires wake authority", nil)
+		return false
+	}
+	if prov.SourcePrincipalKind == store.DelegationPrincipalUser && !EffectCeilingAllows(
+		uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling),
+		scheduledMessagePermission,
+		false,
+	) {
+		ValidationError(w, "reuse requires message authority", nil)
 		return false
 	}
 	return true
@@ -921,9 +938,6 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if !ok {
 		return
 	}
-	if !authorizeTriggerReuseSubject(w, subjectMode, ceiling, prov) {
-		return
-	}
 
 	var scalarAction *TriggerActionSpec
 	if !isZeroTriggerActionSpec(req.Action) {
@@ -931,6 +945,9 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 	actionSpecs, _, ok := resolveRequestTriggerActions(w, scalarAction, req.Actions, true)
 	if !ok {
+		return
+	}
+	if !authorizeTriggerReuseSubject(w, subjectMode, actionSpecsHasType(actionSpecs, store.TriggerActionDispatchAgent), ceiling, prov) {
 		return
 	}
 	actions, ok := s.authorizeTriggerActionSpecs(w, r, projectID, sourceKind, ep, matchTypes, subjectMode, actionSpecs, ceiling, prov)
@@ -1536,7 +1553,11 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		if !ok {
 			return
 		}
-		if !authorizeTriggerReuseSubject(w, tr.SubjectMode, ceiling, prov) {
+		hasDispatchAgent := actionsHasType(oldActions, store.TriggerActionDispatchAgent)
+		if updatingActions {
+			hasDispatchAgent = actionSpecsHasType(reqActionSpecs, store.TriggerActionDispatchAgent)
+		}
+		if !authorizeTriggerReuseSubject(w, tr.SubjectMode, hasDispatchAgent, ceiling, prov) {
 			return
 		}
 		if oldSourceKind != store.TriggerSourceKindGitHub &&
@@ -1824,12 +1845,12 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if !ok {
 		return
 	}
-	if !authorizeTriggerReuseSubject(w, tr.SubjectMode, ceiling, prov) {
-		return
-	}
 	storedActions, actErr := triggerActions(*tr)
 	if actErr != nil {
 		writeCorruptTriggerActionsError(w)
+		return
+	}
+	if !authorizeTriggerReuseSubject(w, tr.SubjectMode, actionsHasType(storedActions, store.TriggerActionDispatchAgent), ceiling, prov) {
 		return
 	}
 	normalizedActions, ok := s.authorizeStoredTriggerActions(w, r, projectID, tr.SourceKind, ep, tr.MatchTypes, tr.SubjectMode, storedActions, ceiling, prov)

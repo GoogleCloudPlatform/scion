@@ -253,9 +253,10 @@ func (a *githubCommentAction) Preauthorize(ctx context.Context, req hubfire.Fire
 	return nil, nil
 }
 
-// githubBotSenderRefusal enforces the G4 own-App guard revisit
-// (G1a security S3, Option A) and returns both the sanitized refusal and its
-// structured audit reason:
+// githubBotSenderRefusal enforces the drain-time own-App guard (Stage 3 §5.7)
+// and returns both the sanitized refusal and its structured audit reason:
+//   - when performed_via_app_id matches the configured App ID, refuse as an
+//     own-App event regardless of sender_type (matching ingress IsOwnAppActor);
 //   - while the App's bot login is unknown (GET /app failed and
 //     server.github_app.app_slug is unset), non-object-creating GitHub events
 //     from Bot senders cannot be checked against <slug>[bot] at ingress, so
@@ -266,6 +267,13 @@ func (a *githubCommentAction) Preauthorize(ctx context.Context, req hubfire.Fire
 func (s *Server) githubBotSenderRefusal(ctx context.Context, ev *hubfire.FireEvent) (*FireRefusal, string) {
 	if s == nil || ev == nil || ev.SourceKind != store.TriggerSourceKindGitHub {
 		return nil, ""
+	}
+	if appID := s.githubAppConfiguredID(); appID > 0 {
+		if rawAppID := strings.TrimSpace(ev.Attributes["performed_via_app_id"]); rawAppID != "" {
+			if performedViaAppID, err := strconv.ParseInt(rawAppID, 10, 64); err == nil && performedViaAppID == appID {
+				return &FireRefusal{Reason: "github own app event"}, "github_own_app_event"
+			}
+		}
 	}
 	senderType := strings.TrimSpace(ev.Attributes["sender_type"])
 	if !strings.EqualFold(senderType, "Bot") {

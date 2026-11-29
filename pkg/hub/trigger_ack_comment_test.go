@@ -549,6 +549,53 @@ func TestDispatchAgentAckComment_AgentCallerForbidden(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "ackComment")
 }
 
+func TestGitHubOwnApp_DrainTimeGuardChecksPerformedViaAppID(t *testing.T) {
+	srv, _ := testServer(t)
+	ctx := context.Background()
+
+	srv.mu.Lock()
+	srv.config.GitHubAppConfig.AppID = 778899
+	srv.config.GitHubAppConfig.AppSlug = "scion-test-app"
+	srv.mu.Unlock()
+	srv.githubAppIdentity.reset()
+
+	// Non-Bot sender_type (User) with performed_via_app_id matching configured AppID -> refused.
+	refusal, auditReason := srv.githubBotSenderRefusal(ctx, &hubfire.FireEvent{
+		SourceKind: store.TriggerSourceKindGitHub,
+		Attributes: map[string]string{
+			"sender_type":          "User",
+			"sender":               "alice",
+			"performed_via_app_id": "778899",
+		},
+	})
+	require.NotNil(t, refusal, "drain-time guard must refuse matching performed_via_app_id even when sender_type is not Bot")
+	assert.Equal(t, "github own app event", refusal.Reason)
+	assert.Equal(t, "github_own_app_event", auditReason)
+
+	// Missing sender_type with matching performed_via_app_id -> refused.
+	refusalEmptyType, auditReasonEmptyType := srv.githubBotSenderRefusal(ctx, &hubfire.FireEvent{
+		SourceKind: store.TriggerSourceKindGitHub,
+		Attributes: map[string]string{
+			"sender":               "alice",
+			"performed_via_app_id": "778899",
+		},
+	})
+	require.NotNil(t, refusalEmptyType)
+	assert.Equal(t, "github own app event", refusalEmptyType.Reason)
+	assert.Equal(t, "github_own_app_event", auditReasonEmptyType)
+
+	// Different app ID with non-Bot sender -> allowed.
+	refusalOtherApp, _ := srv.githubBotSenderRefusal(ctx, &hubfire.FireEvent{
+		SourceKind: store.TriggerSourceKindGitHub,
+		Attributes: map[string]string{
+			"sender_type":          "User",
+			"sender":               "alice",
+			"performed_via_app_id": "111222",
+		},
+	})
+	assert.Nil(t, refusalOtherApp, "non-matching performed_via_app_id with User sender must be allowed")
+}
+
 func TestGitHubOwnAppUnknownIdentity_BotRefusal(t *testing.T) {
 	f := newTriggerDispatchAgentFixture(t, "own-app-unknown-id")
 	ctx := context.Background()

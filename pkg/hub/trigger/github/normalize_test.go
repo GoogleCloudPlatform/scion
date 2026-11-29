@@ -1198,7 +1198,7 @@ func TestNormalize_Push(t *testing.T) {
 		resDel, err := Normalize(EventPush, "d-del", delPayload, Options{ReceivedAt: baseNow})
 		require.NoError(t, err)
 		assert.Equal(t, baseNow, resDel.OccurredAt)
-		assert.NotContains(t, resDel.Attributes, "stale")
+		assert.Equal(t, "true", resDel.Attributes["stale"], "missing occurred_at must fail closed as stale (carry #10)")
 		assert.NotContains(t, resDel.Attributes, "head_message")
 		assert.Equal(t, "true", resDel.Attributes["deleted"])
 		assert.Equal(t, "0", resDel.Attributes["commit_count"])
@@ -1449,25 +1449,86 @@ func TestNormalize_Push(t *testing.T) {
 		assert.Equal(t, []string{sha40, sha64}, res.Lists["commits"])
 	})
 
-	t.Run("non_printable_unicode_ref_refused_as_invalid_ref", func(t *testing.T) {
-		for _, badRef := range []string{
-			"refs/heads/main\u200b",
-			"refs/heads/feat/👨\u200d👩",
-		} {
+	t.Run("non_printable_unicode_ref_escaped_and_never_collapsed", func(t *testing.T) {
+		makePush := func(ref string) []byte {
 			raw, err := json.Marshal(map[string]any{
-				"ref":          badRef,
+				"ref":          ref,
 				"before":       strings.Repeat("0", 40),
 				"after":        strings.Repeat("a", 40),
 				"commits":      []any{},
 				"head_commit":  nil,
-				"repository":   map[string]any{"id": 1, "name": "octo-repo", "full_name": "octo-org/octo-repo", "default_branch": "main"},
+				"repository":   map[string]any{"id": 1, "name": "octo-repo", "full_name": "octo-org/octo-repo", "default_branch": "main", "pushed_at": baseNow.Add(-time.Minute).Unix()},
 				"sender":       map[string]any{"login": "alice", "id": 3, "type": "User"},
 				"installation": map[string]any{"id": 10},
 			})
 			require.NoError(t, err)
+			return raw
+		}
 
-			res, err := Normalize(EventPush, "d-nonprint-ref", raw, Options{ReceivedAt: baseNow})
-			require.Error(t, err)
+		// Zero-width space look-alike for refs/heads/main must be accepted with
+		// escaped attrs.ref + ref_escaped=true, never collapsed to refs/heads/main.
+		zwspRef := "refs/heads/main\u200b"
+		resZWSP, err := Normalize(EventPush, "d-zwsp", makePush(zwspRef), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.True(t, resZWSP.Handled)
+		assert.Equal(t, `refs/heads/main\u{200b}`, resZWSP.Attributes["ref"])
+		assert.NotEqual(t, "refs/heads/main", resZWSP.Attributes["ref"])
+		assert.Equal(t, "true", resZWSP.Attributes["ref_escaped"])
+		assert.Equal(t, "false", resZWSP.Attributes["is_default_branch"])
+		assert.True(t, allPrintable(resZWSP.Subject))
+		assert.LessOrEqual(t, len(resZWSP.Subject), MaxSubjectBytes)
+		assert.Contains(t, resZWSP.Subject, "~")
+		assert.NotEqual(t, "github:octo-org/octo-repo@refs/heads/main", resZWSP.Subject)
+
+		// ZWJ emoji ref is accepted with escaped attrs.ref + ref_escaped=true.
+		zwjRef := "refs/heads/feat/👨\u200d👩"
+		resZWJ, err := Normalize(EventPush, "d-zwj", makePush(zwjRef), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.True(t, resZWJ.Handled)
+		assert.Equal(t, `refs/heads/feat/👨\u{200d}👩`, resZWJ.Attributes["ref"])
+		assert.Equal(t, "true", resZWJ.Attributes["ref_escaped"])
+		assert.True(t, allPrintable(resZWJ.Subject))
+		assert.LessOrEqual(t, len(resZWJ.Subject), MaxSubjectBytes)
+
+		// Bidi override and C1 control are escaped and printable.
+		for _, r := range []struct {
+			ref  string
+			want string
+		}{
+			{"refs/heads/a\u202eb", `refs/heads/a\u{202e}b`},
+			{"refs/heads/a\u0090b", `refs/heads/a\u{0090}b`},
+		} {
+			res, err := Normalize(EventPush, "d-ctrl", makePush(r.ref), Options{ReceivedAt: baseNow})
+			require.NoError(t, err)
+			assert.Equal(t, r.want, res.Attributes["ref"])
+			assert.Equal(t, "true", res.Attributes["ref_escaped"])
+			assert.True(t, allPrintable(res.Attributes["ref"]))
+			assert.True(t, allPrintable(res.Subject))
+		}
+
+		// Injectivity: a literal backslash sequence cannot collide with an escaped rune.
+		literalBackslashRef := `refs/heads/main\u{200b}`
+		resLit, err := Normalize(EventPush, "d-lit", makePush(literalBackslashRef), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, `refs/heads/main\\u{200b}`, resLit.Attributes["ref"])
+		assert.NotEqual(t, resZWSP.Attributes["ref"], resLit.Attributes["ref"])
+		assert.Equal(t, "true", resLit.Attributes["ref_escaped"])
+
+		// Normal printable ref has no ref_escaped attribute.
+		resNormal, err := Normalize(EventPush, "d-norm", makePush("refs/heads/main"), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, "refs/heads/main", resNormal.Attributes["ref"])
+		assert.NotContains(t, resNormal.Attributes, "ref_escaped")
+
+		// ASCII whitespace and ASCII control characters are still rejected.
+		for _, badRef := range []string{
+			"refs/heads/bad ref",
+			"refs/heads/bad\x00ref",
+			"refs/heads/bad\nref",
+			"refs/heads/bad\x7fref",
+		} {
+			res, err := Normalize(EventPush, "d-bad-ref", makePush(badRef), Options{ReceivedAt: baseNow})
+			require.Error(t, err, "ref %q must be rejected", badRef)
 			assert.Contains(t, err.Error(), "invalid ref")
 			assert.False(t, res.Handled)
 		}
@@ -1596,4 +1657,166 @@ func TestFormatPushSubject(t *testing.T) {
 		assert.True(t, strings.HasSuffix(got, wantSuffix))
 		assert.Equal(t, got, formatPushSubject(repo, utf8Ref))
 	})
+}
+
+func TestNormalize_PerformedViaAppIDAttribute(t *testing.T) {
+	baseNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	ts := baseNow.Add(-5 * time.Minute).Format(time.RFC3339)
+
+	// Object-creating action records performed_via_app_id as a normalised attribute.
+	commentCreated, err := json.Marshal(map[string]any{
+		"action":       "created",
+		"installation": map[string]any{"id": 10},
+		"repository":   map[string]any{"id": 1, "name": "r", "full_name": "o/r"},
+		"sender":       map[string]any{"login": "alice", "id": 2, "type": "User"},
+		"issue":        map[string]any{"number": 7, "title": "t", "state": "open", "html_url": "https://github.com/o/r/issues/7"},
+		"comment": map[string]any{
+			"id":                       55,
+			"body":                     "hi",
+			"created_at":               ts,
+			"performed_via_github_app": map[string]any{"id": 778899},
+		},
+	})
+	require.NoError(t, err)
+	res, err := Normalize(EventIssueComment, "d-pva-1", commentCreated, Options{ReceivedAt: baseNow})
+	require.NoError(t, err)
+	assert.Equal(t, int64(778899), res.PerformedViaAppID)
+	assert.Equal(t, "778899", res.Attributes["performed_via_app_id"])
+
+	// Non-creating action (edited) must NOT record performed_via_app_id.
+	commentEdited, err := json.Marshal(map[string]any{
+		"action":       "edited",
+		"installation": map[string]any{"id": 10},
+		"repository":   map[string]any{"id": 1, "name": "r", "full_name": "o/r"},
+		"sender":       map[string]any{"login": "alice", "id": 2, "type": "User"},
+		"issue":        map[string]any{"number": 7, "title": "t", "state": "open", "html_url": "https://github.com/o/r/issues/7"},
+		"comment": map[string]any{
+			"id":                       55,
+			"body":                     "edited",
+			"created_at":               ts,
+			"updated_at":               ts,
+			"performed_via_github_app": map[string]any{"id": 778899},
+		},
+	})
+	require.NoError(t, err)
+	resEdited, err := Normalize(EventIssueComment, "d-pva-2", commentEdited, Options{ReceivedAt: baseNow})
+	require.NoError(t, err)
+	assert.Zero(t, resEdited.PerformedViaAppID)
+	assert.NotContains(t, resEdited.Attributes, "performed_via_app_id")
+}
+
+func TestNormalize_MissingOccurredAtFailsClosedAsStale(t *testing.T) {
+	baseNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	issueNoTS, err := json.Marshal(map[string]any{
+		"action":       "opened",
+		"installation": map[string]any{"id": 10},
+		"repository":   map[string]any{"id": 1, "name": "r", "full_name": "o/r"},
+		"sender":       map[string]any{"login": "alice", "id": 2, "type": "User"},
+		"issue":        map[string]any{"number": 9, "title": "no ts", "state": "open"},
+	})
+	require.NoError(t, err)
+
+	res, err := Normalize(EventIssues, "d-nots-1", issueNoTS, Options{ReceivedAt: baseNow})
+	require.NoError(t, err)
+	assert.Equal(t, "true", res.Attributes["stale"], "missing occurred_at must mark event stale")
+	assert.Equal(t, baseNow, res.OccurredAt)
+
+	// Even when ReceivedAt is zero, missing occurred_at still marks stale.
+	resNoRecv, err := Normalize(EventIssues, "d-nots-2", issueNoTS, Options{})
+	require.NoError(t, err)
+	assert.Equal(t, "true", resNoRecv.Attributes["stale"])
+
+	// Control: with a fresh created_at timestamp, stale is not set.
+	issueWithTS, err := json.Marshal(map[string]any{
+		"action":       "opened",
+		"installation": map[string]any{"id": 10},
+		"repository":   map[string]any{"id": 1, "name": "r", "full_name": "o/r"},
+		"sender":       map[string]any{"login": "alice", "id": 2, "type": "User"},
+		"issue":        map[string]any{"number": 9, "title": "has ts", "state": "open", "created_at": baseNow.Add(-time.Minute).Format(time.RFC3339)},
+	})
+	require.NoError(t, err)
+	resFresh, err := Normalize(EventIssues, "d-ts-ok", issueWithTS, Options{ReceivedAt: baseNow})
+	require.NoError(t, err)
+	assert.NotContains(t, resFresh.Attributes, "stale")
+}
+
+func TestNormalize_EnvelopeAttributeBoundsAllFamilies(t *testing.T) {
+	baseNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	ts := baseNow.Add(-time.Minute).Format(time.RFC3339)
+
+	hugeOwner := strings.Repeat("o", 9*1024)
+	hugeRepo := strings.Repeat("r", 9*1024)
+	hugeSenderType := strings.Repeat("T", 9*1024)
+
+	baseEnvelope := func(extra map[string]any) []byte {
+		m := map[string]any{
+			"installation": map[string]any{"id": 10},
+			"repository": map[string]any{
+				"id":             1,
+				"name":           hugeRepo,
+				"full_name":      "octo/widgets",
+				"default_branch": "main",
+				"pushed_at":      baseNow.Add(-time.Minute).Unix(),
+				"owner":          map[string]any{"login": hugeOwner, "id": 1},
+			},
+			"sender": map[string]any{"login": "alice", "id": 2, "type": hugeSenderType},
+		}
+		for k, v := range extra {
+			m[k] = v
+		}
+		raw, err := json.Marshal(m)
+		require.NoError(t, err)
+		return raw
+	}
+
+	prObj := map[string]any{
+		"number": 1, "title": "t", "state": "open", "created_at": ts,
+		"base": map[string]any{"ref": "main", "sha": strings.Repeat("1", 40)},
+		"head": map[string]any{"ref": "feat", "sha": strings.Repeat("2", 40)},
+	}
+
+	cases := []struct {
+		event string
+		extra map[string]any
+	}{
+		{EventPullRequest, map[string]any{"action": "opened", "pull_request": prObj}},
+		{EventIssues, map[string]any{"action": "opened", "issue": map[string]any{"number": 1, "title": "t", "state": "open", "created_at": ts}}},
+		{EventIssueComment, map[string]any{
+			"action":  "created",
+			"issue":   map[string]any{"number": 1, "title": "t", "state": "open"},
+			"comment": map[string]any{"id": 1, "body": "hi", "created_at": ts},
+		}},
+		{EventPullRequestReview, map[string]any{
+			"action":       "submitted",
+			"pull_request": prObj,
+			"review":       map[string]any{"id": 1, "state": "approved", "submitted_at": ts},
+		}},
+		{EventPullRequestReviewComment, map[string]any{
+			"action":       "created",
+			"pull_request": prObj,
+			"comment":      map[string]any{"id": 1, "body": "note", "path": "a.go", "created_at": ts},
+		}},
+		{EventPush, map[string]any{
+			"ref":     "refs/heads/main",
+			"before":  strings.Repeat("0", 40),
+			"after":   strings.Repeat("a", 40),
+			"commits": []any{},
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.event, func(t *testing.T) {
+			res, err := Normalize(tc.event, "d-env-"+tc.event, baseEnvelope(tc.extra), Options{ReceivedAt: baseNow})
+			require.NoError(t, err, "oversize envelope attrs must be bounded, not fail ceiling")
+			assert.True(t, res.Handled)
+			assert.LessOrEqual(t, len(res.Attributes["repo_owner"]), maxLoginBytes)
+			assert.LessOrEqual(t, len(res.Attributes["repo_name"]), maxRepoFullNameBytes)
+			assert.LessOrEqual(t, len(res.Attributes["sender_type"]), maxSenderTypeBytes)
+			assert.LessOrEqual(t, len(res.SenderType), maxSenderTypeBytes)
+			assert.True(t, utf8.ValidString(res.Attributes["repo_owner"]))
+			assert.True(t, utf8.ValidString(res.Attributes["repo_name"]))
+			assert.True(t, utf8.ValidString(res.Attributes["sender_type"]))
+		})
+	}
 }

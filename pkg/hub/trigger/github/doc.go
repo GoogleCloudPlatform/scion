@@ -31,7 +31,12 @@
 //   - issue_comment (created, edited, deleted, plus any unlisted action)
 //   - pull_request_review (submitted, edited, dismissed, plus any unlisted action)
 //   - pull_request_review_comment (created, edited, deleted, plus any unlisted action)
-//   - push (no action; produces github.push with subject github:<owner>/<repo>@<ref>)
+//   - push (no action; produces github.push with subject
+//     github:<owner>/<repo>@<ref>, or a hashed printable subject when the ref
+//     exceeds MaxSubjectBytes or contains non-printable Unicode runes;
+//     non-printable Unicode runes and backslashes in attrs["ref"] are escaped
+//     injectively as \u{xxxx} / \\ with protected attrs["ref_escaped"] = "true",
+//     never collapsed, while whitespace and ASCII controls are rejected)
 //
 // Event families outside this table (including ping, installation,
 // installation_repositories, and check_run) return Result{Handled: false} with
@@ -62,9 +67,12 @@
 // # Replay Freshness and Deferred PR Comment Enrichment
 //
 // When Options.ReceivedAt is non-zero and more than StaleThreshold (24h) after
-// the object's OccurredAt timestamp, Normalize sets attributes["stale"] = "true"
-// so the dispatcher can refuse agent-creating or GitHub-commenting actions on
-// replayed old deliveries (§4.4).
+// the object's OccurredAt timestamp, or when the payload carries no occurred_at
+// timestamp at all (fail closed, even when Result.OccurredAt falls back to
+// Options.ReceivedAt), Normalize sets attributes["stale"] = "true" so the
+// dispatcher can refuse agent-creating or GitHub-commenting actions on replayed
+// or unverified-freshness deliveries (§4.4). Passive message triggers still
+// receive stale deliveries.
 //
 // issue_comment deliveries on pull requests carry issue.pull_request (setting
 // is_pull_request = "true" and pull_request_url) without head/base branch facts.

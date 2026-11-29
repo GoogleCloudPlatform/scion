@@ -32,6 +32,7 @@ const (
 	maxDeliveryIDBytes   = 128
 	maxLoginBytes        = 128
 	maxRepoFullNameBytes = 200
+	maxSenderTypeBytes   = 64
 	pushSubjectHashBytes = 16 // 128 bits (32 lowercase hex chars)
 )
 
@@ -94,12 +95,12 @@ func Normalize(eventName, deliveryID string, payload []byte, opts Options) (Resu
 	repoOwner := splitOwner
 	if ownerMap, ok := optMap(repoMap, "owner"); ok {
 		if login := optCleanString(ownerMap, "login"); login != "" {
-			repoOwner = login
+			repoOwner = truncateUTF8(login, maxLoginBytes)
 		}
 	}
 	repoName := splitRepo
 	if name := optCleanString(repoMap, "name"); name != "" {
-		repoName = name
+		repoName = truncateUTF8(name, maxRepoFullNameBytes)
 	}
 	repoPrivate, err := optBool(repoMap, "private", "repository.private")
 	if err != nil {
@@ -125,6 +126,9 @@ func Normalize(eventName, deliveryID string, payload []byte, opts Options) (Resu
 	senderType, err := optString(senderMap, "type", "sender.type")
 	if err != nil {
 		return Result{}, err
+	}
+	if len(senderType) > maxSenderTypeBytes {
+		senderType = truncateUTF8(senderType, maxSenderTypeBytes)
 	}
 
 	performedViaAppID, err := extractEventPerformedViaAppID(eventName, action, root)
@@ -167,6 +171,9 @@ func Normalize(eventName, deliveryID string, payload []byte, opts Options) (Resu
 	if senderType != "" {
 		attrs["sender_type"] = senderType
 	}
+	if performedViaAppID > 0 {
+		attrs["performed_via_app_id"] = strconv.FormatInt(performedViaAppID, 10)
+	}
 
 	lists := make(map[string][]string)
 
@@ -206,10 +213,15 @@ func Normalize(eventName, deliveryID string, payload []byte, opts Options) (Resu
 		return base, errors.New("github trigger: derived subject exceeds bounds or contains non-printable characters")
 	}
 
-	if occurredAt.IsZero() && !opts.ReceivedAt.IsZero() {
-		occurredAt = opts.ReceivedAt.UTC()
-	}
-	if !opts.ReceivedAt.IsZero() && !occurredAt.IsZero() {
+	if occurredAt.IsZero() {
+		// Fail closed on missing occurred_at so replay-protected actions
+		// (dispatch_agent, github.comment) refuse events without a signed
+		// freshness timestamp; passive message triggers still receive them.
+		attrs["stale"] = "true"
+		if !opts.ReceivedAt.IsZero() {
+			occurredAt = opts.ReceivedAt.UTC()
+		}
+	} else if !opts.ReceivedAt.IsZero() {
 		if opts.ReceivedAt.UTC().Sub(occurredAt) > StaleThreshold {
 			attrs["stale"] = "true"
 		}
@@ -768,7 +780,7 @@ func normalizePush(
 	if err != nil {
 		return "", time.Time{}, false, err
 	}
-	if !allPrintableNonSpace(ref) {
+	if !utf8.ValidString(ref) || hasSpaceOrASCIIControl(ref) {
 		return "", time.Time{}, false, errors.New("github trigger: invalid ref")
 	}
 	before, err := reqString(root, "before", "before")
@@ -799,12 +811,15 @@ func normalizePush(
 	}
 
 	isDefaultBranch := defaultBranch != "" && ref == "refs/heads/"+defaultBranch
-	cleanRef := cleanUTF8(ref)
-	if len(cleanRef) > MaxPushRefBytes {
-		attrs["ref"] = truncateUTF8(cleanRef, MaxPushRefBytes)
+	escapedRef, refEscaped := escapeNonPrintableRef(ref)
+	if refEscaped {
+		attrs["ref_escaped"] = "true"
+	}
+	if len(escapedRef) > MaxPushRefBytes {
+		attrs["ref"] = truncateUTF8(escapedRef, MaxPushRefBytes)
 		attrs["ref_truncated"] = "true"
 	} else {
-		attrs["ref"] = cleanRef
+		attrs["ref"] = escapedRef
 	}
 	attrs["before"] = before
 	attrs["after"] = after
@@ -877,11 +892,12 @@ func normalizePush(
 }
 
 // formatPushSubject formats github:<owner>/<repo>@<ref> bounded to MaxSubjectBytes.
-// When the full subject exceeds 256 bytes, it deterministically truncates the ref
-// on a UTF-8 rune boundary and appends "~<first 32 hex of sha256(ref)>" (128 bits).
+// When the full subject exceeds 256 bytes or contains non-printable runes, it
+// deterministically truncates the escaped printable ref on a UTF-8 rune boundary
+// and appends "~<first 32 hex of sha256(raw ref)>" (128 bits; §4.3).
 func formatPushSubject(repoFullName, ref string) string {
 	full := "github:" + repoFullName + "@" + ref
-	if len(full) <= MaxSubjectBytes {
+	if len(full) <= MaxSubjectBytes && allPrintable(full) {
 		return full
 	}
 	sum := sha256.Sum256([]byte(ref))
@@ -891,7 +907,8 @@ func formatPushSubject(repoFullName, ref string) string {
 	if maxRefPrefix < 0 {
 		maxRefPrefix = 0
 	}
-	return prefixBase + truncateUTF8(ref, maxRefPrefix) + suffix
+	printableRef, _ := escapeNonPrintableRef(ref)
+	return prefixBase + truncateUTF8(printableRef, maxRefPrefix) + suffix
 }
 
 func isGitSHAHex(s string) bool {
@@ -1146,13 +1163,13 @@ func enforceAttributesCeiling(attrs map[string]string, maxBytes int) error {
 		"provider": true, "repo": true, "repo_owner": true, "repo_name": true,
 		"repo_private": true, "installation_id": true, "delivery": true,
 		"event": true, "action": true, "sender": true, "sender_id": true,
-		"sender_type": true, "author_association": true, "number": true,
+		"sender_type": true, "performed_via_app_id": true, "author_association": true, "number": true,
 		"is_pull_request": true, "is_fork": true, "draft": true, "merged": true,
 		"state": true, "mergeable_state": true, "head_repo": true, "enriched": true,
 		"stale": true, "payload_truncated": true, "lists_truncated": true,
 		"mention_detection": true, "mention": true, "command": true,
 		"head_ref": true, "head_sha": true, "base_ref": true, "base_sha": true,
-		"ref": true, "ref_truncated": true, "before": true, "after": true, "is_default_branch": true,
+		"ref": true, "ref_truncated": true, "ref_escaped": true, "before": true, "after": true, "is_default_branch": true,
 		"forced": true, "created": true, "deleted": true, "commit_count": true,
 		"comment_id": true, "review_id": true, "line": true, "path": true,
 		"html_url": true, "comment_url": true, "issue_url": true, "pull_request_url": true,
@@ -1423,4 +1440,37 @@ func allPrintableNonSpace(s string) bool {
 		}
 	}
 	return true
+}
+
+func hasSpaceOrASCIIControl(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// escapeNonPrintableRef returns an injective, printable, bidi-free encoding of a
+// git ref when it contains non-printable Unicode runes (such as ZWSP, ZWJ, or
+// bidi controls) or a literal backslash. Backslashes are doubled so no literal
+// ref can collide with an escaped non-printable sequence, and non-printable
+// runes are rendered as \u{xxxx} (never stripped or collapsed).
+func escapeNonPrintableRef(ref string) (string, bool) {
+	if allPrintable(ref) && !strings.ContainsRune(ref, '\\') {
+		return ref, false
+	}
+	var b strings.Builder
+	b.Grow(len(ref) + 16)
+	for _, r := range ref {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case !unicode.IsPrint(r):
+			fmt.Fprintf(&b, `\u{%04x}`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String(), true
 }
