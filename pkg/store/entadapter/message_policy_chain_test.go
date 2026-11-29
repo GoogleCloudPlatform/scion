@@ -95,10 +95,60 @@ func TestChainStore_RoundTripAndRevision(t *testing.T) {
 	assert.Equal(t, "block_secret", reloaded.Chain.Steps[0].ID)
 	assert.Equal(t, "is_user", reloaded.Chain.Steps[1].ID)
 
-	// Explicit Clear on update removes chain column (NULL).
-	reloaded.Chain = nil
+	// Non-chain field edit (old-shape PATCH preserving Chain) bumps revision and never clears chain.
+	reloaded.Description = "updated description without touching steps"
 	require.NoError(t, mpStore.UpdateMessagePolicy(ctx, reloaded))
 	assert.Equal(t, int64(3), reloaded.Revision)
+
+	afterDescEdit, err := mpStore.GetMessagePolicy(ctx, pol.ID)
+	require.NoError(t, err)
+	require.NotNil(t, afterDescEdit.Chain, "old-shape update must not clear chain")
+	assert.Equal(t, int64(3), afterDescEdit.Revision)
+	assert.Equal(t, "updated description without touching steps", afterDescEdit.Description)
+	require.Len(t, afterDescEdit.Chain.Steps, 2)
+	assert.Equal(t, "block_secret", afterDescEdit.Chain.Steps[0].ID)
+	assert.Equal(t, "is_user", afterDescEdit.Chain.Steps[1].ID)
+
+	// Legacy -> chain conversion in a single UPDATE bumps revision once, sets chain + sentinel,
+	// and clears system_one_refs.
+	legacyPol := &store.MessagePolicy{
+		ProjectID:     projectID,
+		Name:          "legacy-to-chain-store",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		ViolationRule: `message.body.contains("OLD")`,
+		SystemOneRule: `{"version":1,"inputs":["message.body"],"questions":[]}`,
+		SystemOneRefs: []string{"inst-a"},
+		OnUncertain:   store.MessagePolicyOutcomeReject,
+		OnFailed:      store.MessagePolicyOutcomeReject,
+		RejectReason:  "Legacy reason",
+	}
+	require.NoError(t, mpStore.CreateMessagePolicy(ctx, legacyPol))
+	assert.Equal(t, int64(1), legacyPol.Revision)
+
+	legacyPol.Chain = chain.Clone()
+	legacyPol.ViolationRule = "true"
+	legacyPol.SystemOneRule = ""
+	legacyPol.SystemOneRefs = nil
+	legacyPol.RejectReason = "Policy legacy-to-chain-store requires a newer Hub (rule chain); send blocked."
+	legacyPol.RejectRemediation = ""
+	require.NoError(t, mpStore.UpdateMessagePolicy(ctx, legacyPol))
+	assert.Equal(t, int64(2), legacyPol.Revision)
+
+	converted, err := mpStore.GetMessagePolicy(ctx, legacyPol.ID)
+	require.NoError(t, err)
+	require.NotNil(t, converted.Chain)
+	assert.Equal(t, int64(2), converted.Revision)
+	assert.Equal(t, "true", converted.ViolationRule)
+	assert.Empty(t, converted.SystemOneRule)
+	assert.Empty(t, converted.SystemOneRefs)
+	assert.Equal(t, "Policy legacy-to-chain-store requires a newer Hub (rule chain); send blocked.", converted.RejectReason)
+
+	// Explicit Clear on update removes chain column (NULL).
+	afterDescEdit.Chain = nil
+	require.NoError(t, mpStore.UpdateMessagePolicy(ctx, afterDescEdit))
+	assert.Equal(t, int64(4), afterDescEdit.Revision)
 
 	cleared, err := mpStore.GetMessagePolicy(ctx, pol.ID)
 	require.NoError(t, err)

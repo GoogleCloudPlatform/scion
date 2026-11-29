@@ -504,6 +504,15 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 		if remediation != "" {
 			details["remediation"] = remediation
 		}
+		if prov := firstReject.classification.ChainProvenance; prov != nil &&
+			prov.Source == messagepolicy.ChainSourceAuthored &&
+			prov.Deciding != nil &&
+			prov.Deciding.ID != "" {
+			details["step"] = prov.Deciding.ID
+			if prov.Deciding.Role != "" {
+				details["role"] = prov.Deciding.Role
+			}
+		}
 		return h2PolicyOutcome{}, &originPolicyRejection{
 			httpStatus: http.StatusUnprocessableEntity,
 			code:       string(MessageDenialPolicyRejected),
