@@ -78,6 +78,7 @@ type TrajectorySegment struct {
 	ArtifactSize       *int64     `json:"artifactSize,omitempty"`
 	ArtifactSHA256     string     `json:"artifactSha256,omitempty"`
 	SnapshotMethod     string     `json:"snapshotMethod,omitempty"`
+	UploadSource       string     `json:"uploadSource,omitempty"`
 	ObjectPath         string     `json:"objectPath"`
 	ManifestPath       string     `json:"manifestPath,omitempty"`
 	Status             string     `json:"status"`

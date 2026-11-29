@@ -53,6 +53,8 @@ const (
 	FieldArtifactSha256 = "artifact_sha256"
 	// FieldSnapshotMethod holds the string denoting the snapshot_method field in the database.
 	FieldSnapshotMethod = "snapshot_method"
+	// FieldUploadSource holds the string denoting the upload_source field in the database.
+	FieldUploadSource = "upload_source"
 	// FieldObjectPath holds the string denoting the object_path field in the database.
 	FieldObjectPath = "object_path"
 	// FieldManifestPath holds the string denoting the manifest_path field in the database.
@@ -94,6 +96,7 @@ var Columns = []string{
 	FieldArtifactSize,
 	FieldArtifactSha256,
 	FieldSnapshotMethod,
+	FieldUploadSource,
 	FieldObjectPath,
 	FieldManifestPath,
 	FieldStatus,
@@ -150,6 +153,10 @@ var (
 	DefaultIncompleteTail bool
 	// DefaultSessionID holds the default value on creation for the "session_id" field.
 	DefaultSessionID string
+	// DefaultUploadSource holds the default value on creation for the "upload_source" field.
+	DefaultUploadSource string
+	// UploadSourceValidator is a validator for the "upload_source" field. It is called by the builders before save.
+	UploadSourceValidator func(string) error
 	// ObjectPathValidator is a validator for the "object_path" field. It is called by the builders before save.
 	ObjectPathValidator func(string) error
 	// DefaultManifestPath holds the default value on creation for the "manifest_path" field.
@@ -274,6 +281,11 @@ func ByArtifactSha256(opts ...sql.OrderTermOption) OrderOption {
 // BySnapshotMethod orders the results by the snapshot_method field.
 func BySnapshotMethod(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSnapshotMethod, opts...).ToFunc()
+}
+
+// ByUploadSource orders the results by the upload_source field.
+func ByUploadSource(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldUploadSource, opts...).ToFunc()
 }
 
 // ByObjectPath orders the results by the object_path field.
