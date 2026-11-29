@@ -243,6 +243,31 @@ func TestTunnelFallbackWithinNonDrainedRealignsBaseline(t *testing.T) {
 	}
 }
 
+// driveFakeClock advances fakeClk in small deterministic steps across duration,
+// waiting at each step until all expectedTimers (load deadline + sampler +
+// workers) are parked on fakeClk so occupancy samples are completely
+// independent of goroutine scheduling and host CPU load.
+func driveFakeClock(t *testing.T, fakeClk *clock.Fake, duration time.Duration, expectedTimers int) func() {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		const stepSize = 2 * time.Millisecond
+		for elapsed := time.Duration(0); elapsed < duration; {
+			if !fakeClk.WaitFor(30*time.Second, func(n int) bool { return n >= expectedTimers }) {
+				return
+			}
+			step := stepSize
+			if rem := duration - elapsed; rem < step {
+				step = rem
+			}
+			fakeClk.Advance(step)
+			elapsed += step
+		}
+	}()
+	return func() { <-done }
+}
+
 // TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses proves
 // that full-cycle staggering with pacing << latency (4.5:0.3 ratio) sustains
 // >= 70% occupancy at >= 116 in-flight (PASS), whereas the old square-wave
@@ -255,13 +280,20 @@ func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *test
 
 	runProfile := func(t *testing.T, latency, pacing time.Duration) (*Result, BarResult) {
 		t.Helper()
+		const (
+			workers  = 128
+			duration = 2200 * time.Millisecond
+		)
+		fakeClk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+		waitClock := driveFakeClock(t, fakeClk, duration, 1+1+workers)
 		var inFlight, hw atomic.Int64
 		res, err := Run(context.Background(), Config{
 			Mode:                   ModeBrokerRPC,
 			Agents:                 targets,
-			Duration:               2200 * time.Millisecond,
+			Duration:               duration,
+			Clock:                  fakeClk,
 			BrokerRPCContinuous:    true,
-			BrokerRPCConcurrency:   128,
+			BrokerRPCConcurrency:   workers,
 			BrokerRPCLatency:       latency,
 			BrokerRPCPacing:        pacing,
 			BrokerSessionHighWater: func() int64 { return hw.Load() },
@@ -276,14 +308,17 @@ func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *test
 				if seq%2 == 1 {
 					upstream = "hub-b"
 				}
+				ch, stop := clock.After(fakeClk, latency)
 				select {
 				case <-ctx.Done():
+					stop()
 					return upstream, ctx.Err()
-				case <-time.After(latency):
+				case <-ch:
 					return upstream, nil
 				}
 			},
 		})
+		waitClock()
 		require.NoError(t, err)
 		// Set AgentCount=50 and Duration=30s so profile deviations do not mask
 		// the concurrency bar's own PASS/FAIL evaluation.
@@ -319,29 +354,41 @@ func TestFullCycleWorkerStaggerSmoothsOccupancy(t *testing.T) {
 	targets := []AgentTarget{
 		{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL},
 	}
+	const (
+		workers  = 128
+		duration = 1500 * time.Millisecond
+		latency  = 200 * time.Millisecond
+		pacing   = 100 * time.Millisecond
+	)
+	fakeClk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	waitClock := driveFakeClock(t, fakeClk, duration, 1+1+workers)
 	var inFlight, hw atomic.Int64
 	res, err := Run(context.Background(), Config{
 		Mode:                   ModeBrokerRPC,
 		Agents:                 targets,
-		Duration:               1500 * time.Millisecond,
+		Duration:               duration,
+		Clock:                  fakeClk,
 		BrokerRPCContinuous:    true,
-		BrokerRPCConcurrency:   128,
-		BrokerRPCLatency:       200 * time.Millisecond,
-		BrokerRPCPacing:        100 * time.Millisecond,
+		BrokerRPCConcurrency:   workers,
+		BrokerRPCLatency:       latency,
+		BrokerRPCPacing:        pacing,
 		BrokerSessionHighWater: func() int64 { return hw.Load() },
 		BrokerSessionInFlight:  func() int64 { return inFlight.Load() },
 		BrokerRPC: func(ctx context.Context, _ int) error {
 			cur := inFlight.Add(1)
 			updateHighWater(&hw, cur)
 			defer inFlight.Add(-1)
+			ch, stop := clock.After(fakeClk, latency)
 			select {
 			case <-ctx.Done():
+				stop()
 				return ctx.Err()
-			case <-time.After(200 * time.Millisecond):
+			case <-ch:
 				return nil
 			}
 		},
 	})
+	waitClock()
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, res.BrokerSessionConcP10, int64(70),
 		"full-cycle stagger must keep steady-state p10 near 85 (got p10=%d, p50=%d, hw=%d)",

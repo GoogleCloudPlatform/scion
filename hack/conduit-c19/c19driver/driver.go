@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/internal/conduittest"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 	"github.com/gorilla/websocket"
 )
@@ -227,6 +228,11 @@ type Config struct {
 	// PTYCount is the number of concurrent PTY workers to spawn when PTYWorker
 	// is non-nil (default 1).
 	PTYCount int
+	// Clock optionally overrides the time source used for the load-window
+	// deadline and broker-RPC worker stagger, pacing, and occupancy sampling
+	// loops (defaults to clock.Real()). Intended for deterministic unit tests.
+	Clock clock.Clock
+
 	// ClockSkew is subtracted from raw (receipt - hub_send) send-to-receipt
 	// delays to compute skew-corrected send-to-receipt delay.
 	ClockSkew time.Duration
@@ -1430,13 +1436,22 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		drainAcceptedErr         string
 	)
 
+	clk := cfg.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+
 	inLoadPhase.Store(true)
-	loadStart := time.Now()
+	loadStart := clk.Now()
 	loadDeadline := loadStart.Add(cfg.Duration)
-	loadCtx, loadCancel := context.WithDeadline(ctx, loadDeadline)
-	defer loadCancel()
+	loadCtx, loadCancel := context.WithCancel(ctx)
+	loadTimer := clk.AfterFunc(cfg.Duration, loadCancel)
+	defer func() {
+		loadTimer.Stop()
+		loadCancel()
+	}()
 	atLoadEnd := func() bool {
-		return loadCtx.Err() != nil || !time.Now().Before(loadDeadline.Add(-5*time.Millisecond))
+		return loadCtx.Err() != nil || !clk.Now().Before(loadDeadline.Add(-5*time.Millisecond))
 	}
 
 	var wg sync.WaitGroup
@@ -1986,19 +2001,21 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			go func() {
 				defer wg.Done()
 				if rampUp > 0 {
+					ch, stop := clock.After(clk, rampUp)
 					select {
 					case <-loadCtx.Done():
+						stop()
 						return
-					case <-time.After(rampUp):
+					case <-ch:
 					}
 				}
-				tick := time.NewTicker(100 * time.Millisecond)
-				defer tick.Stop()
 				for {
+					ch, stop := clock.After(clk, 100*time.Millisecond)
 					select {
 					case <-loadCtx.Done():
+						stop()
 						return
-					case <-tick.C:
+					case <-ch:
 						if cfg.BrokerRelocationState != nil && brokerDrainRelocationAllowed() {
 							if inReloc, _, _ := cfg.BrokerRelocationState(); inReloc {
 								mu.Lock()
@@ -2023,10 +2040,12 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				if cycle > 0 && workers > 1 {
 					stagger := time.Duration(workerID) * cycle / time.Duration(workers)
 					if stagger > 0 {
+						ch, stop := clock.After(clk, stagger)
 						select {
 						case <-loadCtx.Done():
+							stop()
 							return
-						case <-time.After(stagger):
+						case <-ch:
 						}
 					}
 				}
@@ -2147,12 +2166,14 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						mu.Unlock()
 					}
 					if cfg.BrokerRPCPacing > 0 {
+						ch, stop := clock.After(clk, cfg.BrokerRPCPacing)
 						select {
 						case <-loadCtx.Done():
+							stop()
 							if cfg.BrokerRPCCount == 0 {
 								return
 							}
-						case <-time.After(cfg.BrokerRPCPacing):
+						case <-ch:
 						}
 					}
 				}

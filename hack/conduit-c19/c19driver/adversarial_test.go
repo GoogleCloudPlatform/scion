@@ -1433,20 +1433,32 @@ func TestDriver_DrainedUpstreamMislabelDoesNotExcuseSurvivor(t *testing.T) {
 // instead of being silently dropped at load end.
 func TestDriver_EndWindowStallLast10PctFails(t *testing.T) {
 	hubA := startFakeRelayServer(t, "hub-a")
-	var total atomic.Int64
-	// 4.2s @ 25 Hz = 104 expected ticks; stall from load call 91 (final ~13%, ~560ms = ~14 ticks).
+	var (
+		total       atomic.Int64
+		firstLoadNS atomic.Int64
+	)
+	// 4s @ 25 Hz = 100 expected ticks; stall once we enter the final 10%
+	// (~3.6s into the 4s window, ~400ms / ~10 ticks remaining). Keying on
+	// elapsed load time rather than call count avoids drifting past the
+	// deadline if earlier ticks are omitted under CPU contention.
 	cfg := Config{
 		Mode:                   ModePhase2,
-		Duration:               4200 * time.Millisecond,
+		Duration:               4 * time.Second,
 		ControlProbeRate:       25.0,
 		BaselineControlSamples: 25,
 		Agents:                 []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL}},
 	}
 	cfg.ControlProbe = func(ctx context.Context, _ string) error {
 		c := total.Add(1)
-		if c > 27+90 {
-			<-ctx.Done()
-			return ctx.Err()
+		if c > 27 { // 2 warmup + 25 baseline
+			now := time.Now().UnixNano()
+			firstLoadNS.CompareAndSwap(0, now)
+			// First load probe fires at ~40ms (one 25 Hz tick), so +3560ms
+			// lands at ~3.6s (final 10% of the 4s load window).
+			if time.Duration(now-firstLoadNS.Load()) >= 3560*time.Millisecond {
+				<-ctx.Done()
+				return ctx.Err()
+			}
 		}
 		time.Sleep(2 * time.Millisecond)
 		return nil
