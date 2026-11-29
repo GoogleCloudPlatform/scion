@@ -20,8 +20,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
+	"strconv"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
@@ -83,6 +85,152 @@ func escapeDedupePart(s string) string {
 	return sb.String()
 }
 
+// jsonEncodedByteCost returns the exact number of bytes Go's encoding/json
+// writes for a single rune (including HTML escaping of <, >, & and U+2028/2029).
+func jsonEncodedRuneLen(r rune) int {
+	if r < 0x20 {
+		switch r {
+		case '\b', '\f', '\n', '\r', '\t':
+			return 2
+		default:
+			return 6 // \u00xx
+		}
+	}
+	switch r {
+	case '"', '\\':
+		return 2
+	case '<', '>', '&':
+		return 6 // \u003c, \u003e, \u0026
+	case '\u2028', '\u2029':
+		return 6 // \u2028, \u2029
+	default:
+		if r == utf8.RuneError {
+			return 3
+		}
+		return utf8.RuneLen(r)
+	}
+}
+
+// jsonEncodedStringLen computes the exact byte length of json.Marshal(s)
+// (including surrounding quotes) in O(len(s)) time with zero allocations.
+func jsonEncodedStringLen(s string) int {
+	n := 2 // surrounding quotes
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if b < 0x20 {
+				if b == '\b' || b == '\f' || b == '\n' || b == '\r' || b == '\t' {
+					n += 2
+				} else {
+					n += 6
+				}
+			} else if b == '"' || b == '\\' {
+				n += 2
+			} else if b == '<' || b == '>' || b == '&' {
+				n += 6
+			} else {
+				n++
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			n += 6 // encoding/json writes invalid UTF-8 byte as \ufffd
+		} else if r == '\u2028' || r == '\u2029' {
+			n += 6
+		} else {
+			n += size
+		}
+		i += size
+	}
+	return n
+}
+
+// truncateToEncodedBudget truncates s on a UTF-8 rune boundary so that
+// jsonEncodedStringLen(result) <= maxEncodedBytes, appending truncationMarker
+// when truncated. Runs in O(len(s)) time with at most one string allocation.
+func truncateToEncodedBudget(s string, maxEncodedBytes int) (string, bool) {
+	if jsonEncodedStringLen(s) <= maxEncodedBytes {
+		return s, false
+	}
+	markerEnc := jsonEncodedStringLen(truncationMarker) - 2 // without quotes
+	budget := maxEncodedBytes - 2 - markerEnc               // inner bytes before marker
+	if budget <= 0 {
+		return truncationMarker, true
+	}
+	used := 0
+	cut := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		var cost int
+		if r == utf8.RuneError && size == 1 {
+			cost = 6
+		} else {
+			cost = jsonEncodedRuneLen(r)
+		}
+		if used+cost > budget {
+			break
+		}
+		used += cost
+		cut = i + size
+		i += size
+	}
+	return s[:cut] + truncationMarker, true
+}
+
+// approxJSONValueEncodedLen estimates the JSON-encoded byte length of an
+// arbitrary decoded JSON value without allocating, stopping early once it
+// exceeds limit so huge arguments are detected in O(limit) work.
+func approxJSONValueEncodedLen(v any, limit int) int {
+	if limit <= 0 {
+		return 1
+	}
+	switch x := v.(type) {
+	case nil:
+		return 4
+	case bool:
+		return 5
+	case string:
+		if len(x) > limit {
+			return limit + 1
+		}
+		return jsonEncodedStringLen(x)
+	case json.Number:
+		return len(x)
+	case float64:
+		return 16
+	case int:
+		return 12
+	case int64:
+		return 20
+	case []any:
+		n := 2
+		for _, item := range x {
+			n += approxJSONValueEncodedLen(item, limit-n) + 1
+			if n > limit {
+				return n
+			}
+		}
+		return n
+	case map[string]any:
+		n := 2
+		for k, val := range x {
+			n += jsonEncodedStringLen(k) + 2
+			if n > limit {
+				return n
+			}
+			n += approxJSONValueEncodedLen(val, limit-n)
+			if n > limit {
+				return n
+			}
+		}
+		return n
+	default:
+		return 32
+	}
+}
+
 // emitRecord is the single emit choke point for every usage_record, atif_step,
 // and session_meta leaving the Claude converter. It guarantees:
 //   - the full encoded JSONL envelope is <= telemetrycontract.MaxNormalizerLineBytes;
@@ -103,8 +251,7 @@ func (st *fileState) emitRecord(rec convert.Record, emit func(convert.Record) er
 		rec.SessionID = capIdentifier(rec.SessionID, maxIdentifierBytes*2+16)
 		prevStepID := st.run.lastValidatedStepID[rec.SessionID]
 
-		enforceStepEnvelopeBudget(rec.SessionID, rec.ATIFStep, telemetrycontract.MaxNormalizerLineBytes)
-		line, err := convert.MarshalRecord(rec)
+		line, err := enforceStepEnvelopeBudget(rec.SessionID, rec.ATIFStep, telemetrycontract.MaxNormalizerLineBytes)
 		if err != nil || convert.ValidateRecordLine(convert.RecordTypeATIFStep, line, HarnessName, prevStepID) != nil {
 			rec.ATIFStep = degradeATIFStep(rec.ATIFStep, prevStepID)
 			st.recordDegraded(rec.SessionID)
@@ -124,7 +271,12 @@ func (st *fileState) emitRecord(rec convert.Record, emit func(convert.Record) er
 		}
 		line, err := convert.MarshalRecord(rec)
 		if err != nil || convert.ValidateRecordLine(convert.RecordTypeUsage, line, HarnessName, 0) != nil {
-			degraded := degradeUsageRecord(*rec.Usage, st.run)
+			degraded, ok := degradeUsageRecord(*rec.Usage, st.run)
+			if !ok {
+				st.recordParseError("dropped usage_record without valid timestamp during degradation")
+				st.recordDegraded(rec.Usage.SessionID)
+				return nil
+			}
 			rec.Usage = &degraded
 			st.recordDegraded(degraded.SessionID)
 		}
@@ -148,21 +300,84 @@ func (st *fileState) emitRecord(rec convert.Record, emit func(convert.Record) er
 
 // enforceStepEnvelopeBudget guarantees that the full JSONL atif_step envelope
 // (`{"type":"atif_step","session_id":"...","step":...}`) fits within maxBytes
-// while preserving step.Metrics and step.Metrics.Extra intact.
-func enforceStepEnvelopeBudget(sessionID string, step *atifv18.Step, maxBytes int) {
-	encodedLen := func() int {
-		b, err := convert.MarshalRecord(convert.Record{
+// while preserving step.Metrics and step.Metrics.Extra intact, returning the
+// final encoded envelope bytes.
+//
+// Shrinking is O(fields) using zero-allocation encoded-byte accounting and
+// single-pass water-filling truncation, performing only one confirming
+// full-envelope marshal rather than re-marshalling per iteration.
+func enforceStepEnvelopeBudget(sessionID string, step *atifv18.Step, maxBytes int) ([]byte, error) {
+	marshalEnvelope := func() ([]byte, error) {
+		return convert.MarshalRecord(convert.Record{
 			Type:      convert.RecordTypeATIFStep,
 			SessionID: sessionID,
 			ATIFStep:  step,
 		})
-		if err != nil {
-			return maxBytes + 1
-		}
-		return len(b)
 	}
-	if encodedLen() <= maxBytes {
-		return
+
+	// Compute encoded sizes of all variable fields in O(fields) without
+	// allocating or marshalling the full envelope.
+	fixedEst := 512 + jsonEncodedStringLen(sessionID)
+	if step.ModelName != nil {
+		fixedEst += jsonEncodedStringLen(*step.ModelName)
+	}
+	if step.Extra != nil {
+		fixedEst += approxJSONValueEncodedLen(step.Extra, maxBytes)
+	}
+	if step.Metrics != nil {
+		fixedEst += 512
+		if step.Metrics.Extra != nil {
+			fixedEst += approxJSONValueEncodedLen(step.Metrics.Extra, maxBytes)
+		}
+	}
+
+	msgLen := 0
+	if !step.Message.IsParts {
+		msgLen = jsonEncodedStringLen(step.Message.Text)
+	}
+	reasonLen := 0
+	if step.ReasoningContent != nil {
+		reasonLen = jsonEncodedStringLen(*step.ReasoningContent)
+	}
+
+	argLens := make([]int, len(step.ToolCalls))
+	toolHeaderSum := 0
+	argSum := 0
+	for i := range step.ToolCalls {
+		tc := &step.ToolCalls[i]
+		toolHeaderSum += 64 + jsonEncodedStringLen(tc.ToolCallID) + jsonEncodedStringLen(tc.FunctionName)
+		al := approxJSONValueEncodedLen(tc.Arguments, maxBytes)
+		argLens[i] = al
+		argSum += al
+	}
+
+	var obsLens []int
+	obsHeaderSum := 0
+	obsSum := 0
+	if step.Observation != nil {
+		obsLens = make([]int, len(step.Observation.Results))
+		for i := range step.Observation.Results {
+			res := &step.Observation.Results[i]
+			obsHeaderSum += 96
+			if res.SourceCallID != nil {
+				obsHeaderSum += jsonEncodedStringLen(*res.SourceCallID)
+			}
+			if res.Content != nil && !res.Content.IsParts {
+				ol := jsonEncodedStringLen(res.Content.Text)
+				obsLens[i] = ol
+				obsSum += ol
+			}
+		}
+	}
+
+	runningTotal := fixedEst + msgLen + reasonLen + toolHeaderSum + argSum + obsHeaderSum + obsSum
+
+	// Fast path: when our conservative estimate fits, marshal once and return.
+	if runningTotal <= maxBytes {
+		b, err := marshalEnvelope()
+		if err == nil && len(b) <= maxBytes {
+			return b, nil
+		}
 	}
 
 	markTruncated := func() {
@@ -170,143 +385,209 @@ func enforceStepEnvelopeBudget(sessionID string, step *atifv18.Step, maxBytes in
 		step.Extra["truncated"] = true
 	}
 
-	// Stage 1: iteratively halve the largest text/observation/args offender.
-	for iter := 0; iter < 64 && encodedLen() > maxBytes; iter++ {
-		bestKind := ""
-		bestIdx := -1
-		bestEncLen := 0
+	// Reserve headroom for JSON framing, extra keys, and metrics.
+	const safetyMargin = 16 << 10
+	targetBytes := maxBytes - safetyMargin
+	if targetBytes < 4096 {
+		targetBytes = maxBytes / 2
+	}
 
-		if step.Observation != nil {
-			for i := range step.Observation.Results {
-				c := step.Observation.Results[i].Content
-				if c != nil && !c.IsParts && len(c.Text) > len(truncationMarker)+16 {
-					if eb, err := json.Marshal(c.Text); err == nil && len(eb) > bestEncLen {
-						bestEncLen = len(eb)
-						bestKind = "obs"
-						bestIdx = i
-					}
-				}
-			}
-		}
-		if !step.Message.IsParts && len(step.Message.Text) > len(truncationMarker)+16 {
-			if eb, err := json.Marshal(step.Message.Text); err == nil && len(eb) > bestEncLen {
-				bestEncLen = len(eb)
-				bestKind = "msg"
-			}
-		}
-		if step.ReasoningContent != nil && len(*step.ReasoningContent) > len(truncationMarker)+16 {
-			if eb, err := json.Marshal(*step.ReasoningContent); err == nil && len(eb) > bestEncLen {
-				bestEncLen = len(eb)
-				bestKind = "reason"
-			}
-		}
+	// Phase 1: replace oversized tool_call arguments (> 256 encoded bytes) in
+	// one pass, updating runningTotal arithmetically.
+	if runningTotal > targetBytes && len(step.ToolCalls) > 0 {
 		for i := range step.ToolCalls {
 			if _, already := step.ToolCalls[i].Arguments["_truncated"]; already {
 				continue
 			}
-			if eb, err := json.Marshal(step.ToolCalls[i].Arguments); err == nil && len(eb) > 256 && len(eb) > bestEncLen {
-				bestEncLen = len(eb)
-				bestKind = "args"
-				bestIdx = i
+			if argLens[i] > 256 {
+				origBytes := argLens[i]
+				if origBytes <= maxBytes {
+					if ab, err := json.Marshal(step.ToolCalls[i].Arguments); err == nil {
+						origBytes = len(ab)
+					}
+				}
+				step.ToolCalls[i].Arguments = map[string]any{
+					"_truncated":      true,
+					"_original_bytes": origBytes,
+				}
+				const replacementLen = 48
+				runningTotal -= argLens[i] - replacementLen
+				argLens[i] = replacementLen
+				markTruncated()
 			}
-		}
-
-		if bestKind == "" {
-			break
-		}
-		switch bestKind {
-		case "obs":
-			c := step.Observation.Results[bestIdx].Content
-			newCap := len(c.Text) / 2
-			if newCap < len(truncationMarker)+16 {
-				newCap = len(truncationMarker) + 16
-			}
-			trimmed, _ := truncateText(c.Text, newCap)
-			mc := atifv18.TextMessage(trimmed)
-			step.Observation.Results[bestIdx].Content = &mc
-			step.Observation.Results[bestIdx].Extra = ensureExtraMap(step.Observation.Results[bestIdx].Extra)
-			step.Observation.Results[bestIdx].Extra["truncated"] = true
-			markTruncated()
-		case "msg":
-			newCap := len(step.Message.Text) / 2
-			if newCap < len(truncationMarker)+16 {
-				newCap = len(truncationMarker) + 16
-			}
-			trimmed, _ := truncateText(step.Message.Text, newCap)
-			step.Message = atifv18.TextMessage(trimmed)
-			markTruncated()
-		case "reason":
-			newCap := len(*step.ReasoningContent) / 2
-			if newCap < len(truncationMarker)+16 {
-				newCap = len(truncationMarker) + 16
-			}
-			trimmed, _ := truncateText(*step.ReasoningContent, newCap)
-			step.ReasoningContent = &trimmed
-			markTruncated()
-		case "args":
-			ab, _ := json.Marshal(step.ToolCalls[bestIdx].Arguments)
-			step.ToolCalls[bestIdx].Arguments = map[string]any{
-				"_truncated":      true,
-				"_original_bytes": len(ab),
-			}
-			markTruncated()
 		}
 	}
 
-	// Stage 2: drop excess tool calls (and matching observations) from the tail
-	// if count-driven overhead still exceeds the full envelope budget.
-	if encodedLen() > maxBytes && len(step.ToolCalls) > 0 {
+	// Phase 2: shrink text fields (message, reasoning_content, observations)
+	// in a single O(fields) water-filling pass using zero-alloc encoded budgets.
+	if runningTotal > targetBytes {
+		type textRef struct {
+			kind string
+			idx  int
+			size int
+		}
+		var refs []textRef
+		textSum := 0
+		minFieldEnc := len(truncationMarker) + 32
+		if !step.Message.IsParts && msgLen > minFieldEnc {
+			refs = append(refs, textRef{kind: "msg", size: msgLen})
+			textSum += msgLen
+		}
+		if step.ReasoningContent != nil && reasonLen > minFieldEnc {
+			refs = append(refs, textRef{kind: "reason", size: reasonLen})
+			textSum += reasonLen
+		}
+		if step.Observation != nil {
+			for i, ol := range obsLens {
+				if ol > minFieldEnc {
+					refs = append(refs, textRef{kind: "obs", idx: i, size: ol})
+					textSum += ol
+				}
+			}
+		}
+
+		if len(refs) > 0 {
+			nonTextTotal := runningTotal - textSum
+			textBudget := targetBytes - nonTextTotal
+			capPerField := computeWaterFillCap(refsSizes(refs), textBudget, minFieldEnc)
+			for _, ref := range refs {
+				if ref.size <= capPerField {
+					continue
+				}
+				switch ref.kind {
+				case "msg":
+					trimmed, _ := truncateToEncodedBudget(step.Message.Text, capPerField)
+					newLen := jsonEncodedStringLen(trimmed)
+					step.Message = atifv18.TextMessage(trimmed)
+					runningTotal -= ref.size - newLen
+					markTruncated()
+				case "reason":
+					trimmed, _ := truncateToEncodedBudget(*step.ReasoningContent, capPerField)
+					newLen := jsonEncodedStringLen(trimmed)
+					step.ReasoningContent = &trimmed
+					runningTotal -= ref.size - newLen
+					markTruncated()
+				case "obs":
+					c := step.Observation.Results[ref.idx].Content
+					trimmed, _ := truncateToEncodedBudget(c.Text, capPerField)
+					newLen := jsonEncodedStringLen(trimmed)
+					mc := atifv18.TextMessage(trimmed)
+					step.Observation.Results[ref.idx].Content = &mc
+					step.Observation.Results[ref.idx].Extra = ensureExtraMap(step.Observation.Results[ref.idx].Extra)
+					step.Observation.Results[ref.idx].Extra["truncated"] = true
+					runningTotal -= ref.size - newLen
+					markTruncated()
+				}
+			}
+		}
+	}
+
+	// Phase 3: drop excess tool calls (and matching observations) from the tail
+	// arithmetically if count-driven overhead still exceeds targetBytes.
+	if runningTotal > targetBytes && len(step.ToolCalls) > 0 {
 		droppedTotal := 0
 		if step.Extra != nil {
 			if existing, ok := step.Extra["truncated_tool_calls"].(int); ok {
 				droppedTotal = existing
 			}
 		}
-		for len(step.ToolCalls) > 0 && encodedLen() > maxBytes {
-			keep := len(step.ToolCalls) / 2
-			droppedTotal += len(step.ToolCalls) - keep
-			step.ToolCalls = step.ToolCalls[:keep]
-			filterObservationsToToolCalls(step)
-			markTruncated()
-			step.Extra["truncated_tool_calls"] = droppedTotal
+		for len(step.ToolCalls) > 0 && runningTotal > targetBytes {
+			idx := len(step.ToolCalls) - 1
+			tc := step.ToolCalls[idx]
+			runningTotal -= 64 + jsonEncodedStringLen(tc.ToolCallID) + jsonEncodedStringLen(tc.FunctionName) + argLens[idx]
+			step.ToolCalls = step.ToolCalls[:idx]
+			droppedTotal++
 		}
+		filterObservationsToToolCalls(step)
+		markTruncated()
+		step.Extra["truncated_tool_calls"] = droppedTotal
 	}
 
-	// Stage 3: replace bulky content and non-essential extras with compact
-	// markers while preserving step.Metrics and step.Metrics.Extra intact.
-	if encodedLen() > maxBytes {
-		const fallbackMarker = "[truncated: line exceeded 1 MiB limit]"
-		step.Message = atifv18.TextMessage(fallbackMarker)
-		step.ReasoningContent = nil
-		if len(step.ToolCalls) > 0 {
-			droppedTotal := len(step.ToolCalls)
-			if step.Extra != nil {
-				if existing, ok := step.Extra["truncated_tool_calls"].(int); ok {
-					droppedTotal += existing
-				}
-			}
-			step.ToolCalls = nil
-			step.Observation = nil
-			step.Extra = ensureExtraMap(step.Extra)
-			step.Extra["truncated_tool_calls"] = droppedTotal
-		} else {
-			step.Observation = nil
-		}
-		if step.ModelName != nil {
-			m := capIdentifier(*step.ModelName, maxIdentifierBytes)
-			step.ModelName = &m
-		}
-		cleanExtra := map[string]any{"truncated": true}
-		if step.Extra != nil {
-			if dt, ok := step.Extra["truncated_tool_calls"]; ok {
-				cleanExtra["truncated_tool_calls"] = dt
-			}
-			if step.Source == "user" {
-				cleanExtra["scion"] = map[string]any{"scion_input_channel": "unknown"}
-			}
-		}
-		step.Extra = cleanExtra
+	// Single confirming full-envelope marshal.
+	b, err := marshalEnvelope()
+	if err == nil && len(b) <= maxBytes {
+		return b, nil
 	}
+
+	// Stage 3 fallback: replace bulky content and non-essential extras with
+	// compact markers while preserving step.Metrics and step.Metrics.Extra.
+	const fallbackMarker = "[truncated: line exceeded 1 MiB limit]"
+	step.Message = atifv18.TextMessage(fallbackMarker)
+	step.ReasoningContent = nil
+	if len(step.ToolCalls) > 0 {
+		droppedTotal := len(step.ToolCalls)
+		if step.Extra != nil {
+			if existing, ok := step.Extra["truncated_tool_calls"].(int); ok {
+				droppedTotal += existing
+			}
+		}
+		step.ToolCalls = nil
+		step.Observation = nil
+		step.Extra = ensureExtraMap(step.Extra)
+		step.Extra["truncated_tool_calls"] = droppedTotal
+	} else {
+		step.Observation = nil
+	}
+	if step.ModelName != nil {
+		m := capIdentifier(*step.ModelName, maxIdentifierBytes)
+		step.ModelName = &m
+	}
+	cleanExtra := map[string]any{"truncated": true}
+	if step.Extra != nil {
+		if dt, ok := step.Extra["truncated_tool_calls"]; ok {
+			cleanExtra["truncated_tool_calls"] = dt
+		}
+		if step.Source == "user" {
+			cleanExtra["scion"] = map[string]any{"scion_input_channel": "unknown"}
+		}
+	}
+	step.Extra = cleanExtra
+	return marshalEnvelope()
+}
+
+func refsSizes[T interface {
+	~struct {
+		kind string
+		idx  int
+		size int
+	}
+}](refs []T) []int {
+	out := make([]int, len(refs))
+	for i := range refs {
+		out[i] = struct {
+			kind string
+			idx  int
+			size int
+		}(refs[i]).size
+	}
+	return out
+}
+
+// computeWaterFillCap returns the largest per-field byte cap >= minCap such
+// that sum(min(size, cap)) <= budget, preserving small fields intact while
+// fairly shrinking large ones.
+func computeWaterFillCap(sizes []int, budget, minCap int) int {
+	if len(sizes) == 0 || budget <= len(sizes)*minCap {
+		return minCap
+	}
+	sorted := make([]int, len(sizes))
+	copy(sorted, sizes)
+	sort.Ints(sorted)
+
+	remBudget := budget
+	for i, sz := range sorted {
+		remaining := len(sorted) - i
+		fair := remBudget / remaining
+		if sz <= fair {
+			remBudget -= sz
+			continue
+		}
+		if fair < minCap {
+			return minCap
+		}
+		return fair
+	}
+	return sorted[len(sorted)-1]
 }
 
 func filterObservationsToToolCalls(step *atifv18.Step) {
@@ -404,6 +685,28 @@ func minimalATIFStep(stepID, prevStepID int, src string) *atifv18.Step {
 	}
 }
 
+func extractNonNegInt64(v any) (int64, bool) {
+	switch x := v.(type) {
+	case int64:
+		if x >= 0 {
+			return x, true
+		}
+	case int:
+		if x >= 0 {
+			return int64(x), true
+		}
+	case json.Number:
+		if n, err := strconv.ParseInt(x.String(), 10, 64); err == nil && n >= 0 {
+			return n, true
+		}
+	case float64:
+		if !math.IsNaN(x) && !math.IsInf(x, 0) && x >= 0 && x == math.Trunc(x) && x <= float64(math.MaxInt64) {
+			return int64(x), true
+		}
+	}
+	return 0, false
+}
+
 func sanitizeATIFMetrics(orig *atifv18.Metrics) *atifv18.Metrics {
 	if orig == nil {
 		return nil
@@ -421,7 +724,7 @@ func sanitizeATIFMetrics(orig *atifv18.Metrics) *atifv18.Metrics {
 		if scionRaw, ok := orig.Extra["scion"].(map[string]any); ok {
 			scion := map[string]any{}
 			for _, k := range []string{"input", "output", "cache_read", "cache_write", "cache_write_1h", "reasoning"} {
-				if v, ok := scionRaw[k].(int64); ok && v >= 0 {
+				if v, ok := extractNonNegInt64(scionRaw[k]); ok {
 					scion[k] = v
 				}
 			}
@@ -444,12 +747,17 @@ func sanitizeATIFMetrics(orig *atifv18.Metrics) *atifv18.Metrics {
 	return m
 }
 
-func degradeUsageRecord(orig telemetrycontract.UsageRecordInput, run *runSharedState) telemetrycontract.UsageRecordInput {
+func degradeUsageRecord(orig telemetrycontract.UsageRecordInput, run *runSharedState) (telemetrycontract.UsageRecordInput, bool) {
+	eventTS := normalizeTimestampStrict(orig.EventTS)
+	if eventTS == "" {
+		// Never fabricate a synthetic timestamp on usage_record.
+		return telemetrycontract.UsageRecordInput{}, false
+	}
 	out := telemetrycontract.UsageRecordInput{
 		SessionID:          capIdentifier(orig.SessionID, maxIdentifierBytes*2+16),
 		NativeRequestIDRaw: shapeGateRequestID(orig.NativeRequestIDRaw),
 		DedupeKey:          orig.DedupeKey,
-		EventTS:            normalizeTimestampStrict(orig.EventTS),
+		EventTS:            eventTS,
 		Model:              capIdentifier(orig.Model, maxIdentifierBytes),
 		ModelSource:        orig.ModelSource,
 		ServiceTier:        capIdentifier(orig.ServiceTier, maxIdentifierBytes),
@@ -486,9 +794,6 @@ func degradeUsageRecord(orig telemetrycontract.UsageRecordInput, run *runSharedS
 	if out.ModelSource != "" && out.ModelSource != telemetrycontract.ModelSourceEvent && out.ModelSource != telemetrycontract.ModelSourceConfigured && out.ModelSource != telemetrycontract.ModelSourceUnknown {
 		out.ModelSource = telemetrycontract.ModelSourceUnknown
 	}
-	if out.EventTS == "" {
-		out.EventTS = time.Unix(0, 0).UTC().Format(time.RFC3339)
-	}
 	// Ensure context_input_total (input + cache_read + cache_write) cannot overflow int64.
 	if out.Input != nil && out.CacheRead != nil && *out.Input > math.MaxInt64-*out.CacheRead {
 		out.CacheRead = nil
@@ -515,7 +820,7 @@ func degradeUsageRecord(orig telemetrycontract.UsageRecordInput, run *runSharedS
 		}
 		out.DedupeKey = candidate
 	}
-	return out
+	return out, true
 }
 
 func degradeSessionMeta(orig convert.SessionMeta) convert.SessionMeta {

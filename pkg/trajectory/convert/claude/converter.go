@@ -156,7 +156,9 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	// - stepIDBySession keeps step_id strictly increasing per session across generations.
 	// - lastValidatedStepID tracks the last emitted step_id per session for the emit choke point.
 	// - emittedDedupeKeys guarantees run-wide dedupe_key uniqueness using fixed 16-byte hashes (O(requests)).
-	// - emittedATIFBaseKeys prevents reopened turns from double-counting ATIF step metrics (O(requests)).
+	// - baseKeyFlags tracks run-wide base-key supersession for usage (preventing
+	//   aggregate+iterations double counting across generations/files/evictions)
+	//   and prevents reopened turns from double-counting ATIF step metrics.
 	explicitVer := capIdentifier(in.HarnessVersion, maxIdentifierBytes)
 	runState := &runSharedState{
 		explicitHarnessVersion: explicitVer,
@@ -164,7 +166,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		stepIDBySession:        make(map[string]int),
 		lastValidatedStepID:    make(map[string]int),
 		emittedDedupeKeys:      make(map[[16]byte]struct{}),
-		emittedATIFBaseKeys:    make(map[[16]byte]struct{}),
+		baseKeyFlags:           make(map[[16]byte]uint8),
 	}
 
 	for _, f := range files {
@@ -181,6 +183,11 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	return nil
 }
 
+const (
+	baseKeyUsageEmitted uint8 = 1 << 0
+	baseKeyATIFEmitted  uint8 = 1 << 1
+)
+
 type runSharedState struct {
 	explicitHarnessVersion string
 	explicitForceUnverif   bool
@@ -188,7 +195,7 @@ type runSharedState struct {
 	stepIDBySession        map[string]int
 	lastValidatedStepID    map[string]int
 	emittedDedupeKeys      map[[16]byte]struct{}
-	emittedATIFBaseKeys    map[[16]byte]struct{}
+	baseKeyFlags           map[[16]byte]uint8
 }
 
 func hashKey16(s string) [16]byte {
@@ -235,28 +242,193 @@ func (s *boundedSet) Add(v string) {
 	s.items[v] = struct{}{}
 }
 
+// rawEventJSON is the type-tolerant wire shape of a Claude Code JSONL line.
+// Loosely typed fields (such as toolUseResult, which Claude writes as an
+// object, string, or array depending on tool outcome, or message/usage) are
+// decoded as json.RawMessage and inspected only when they have the expected
+// JSON shape, while scalar fields use flex* decoders so type mismatches on
+// optional fields never turn a valid transcript line into a parse error.
+type rawEventJSON struct {
+	Type              flexString      `json:"type"`
+	Subtype           flexString      `json:"subtype"`
+	UUID              flexString      `json:"uuid"`
+	SessionID         flexString      `json:"sessionId"`
+	AgentID           flexString      `json:"agentId"`
+	Version           flexString      `json:"version"`
+	Timestamp         flexString      `json:"timestamp"`
+	CWD               flexString      `json:"cwd"`
+	GitBranch         flexString      `json:"gitBranch"`
+	RequestID         flexString      `json:"requestId"`
+	Speed             flexString      `json:"speed"`
+	CostUSD           flexFloat64Ptr  `json:"costUSD"`
+	IsSidechain       flexBool        `json:"isSidechain"`
+	IsCompactSummary  flexBool        `json:"isCompactSummary"`
+	IsAPIErrorMessage flexBool        `json:"isApiErrorMessage"`
+	Error             json.RawMessage `json:"error"`
+	Summary           flexString      `json:"summary"`
+	UserType          flexString      `json:"userType"`
+	Message           json.RawMessage `json:"message"`
+	ToolUseResult     json.RawMessage `json:"toolUseResult"`
+}
+
+type rawMessageJSON struct {
+	ID           flexString      `json:"id"`
+	Role         flexString      `json:"role"`
+	Model        flexString      `json:"model"`
+	StopReason   flexString      `json:"stop_reason"`
+	StopSequence flexString      `json:"stop_sequence"`
+	RequestID    flexString      `json:"requestId"`
+	Speed        flexString      `json:"speed"`
+	CostUSD      flexFloat64Ptr  `json:"costUSD"`
+	Content      json.RawMessage `json:"content"`
+	Usage        json.RawMessage `json:"usage"`
+}
+
+type rawUsageJSON struct {
+	InputTokens              flexInt64Ptr    `json:"input_tokens"`
+	OutputTokens             flexInt64Ptr    `json:"output_tokens"`
+	CacheReadInputTokens     flexInt64Ptr    `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens flexInt64Ptr    `json:"cache_creation_input_tokens"`
+	CacheCreation            json.RawMessage `json:"cache_creation"`
+	ServiceTier              flexString      `json:"service_tier"`
+	Speed                    flexString      `json:"speed"`
+	Iterations               json.RawMessage `json:"iterations"`
+}
+
+type rawCacheCreationJSON struct {
+	Ephemeral5mInputTokens flexInt64Ptr `json:"ephemeral_5m_input_tokens"`
+	Ephemeral1hInputTokens flexInt64Ptr `json:"ephemeral_1h_input_tokens"`
+}
+
+type rawUsageIterItemJSON struct {
+	Type                     flexString      `json:"type"`
+	Model                    flexString      `json:"model"`
+	InputTokens              flexInt64Ptr    `json:"input_tokens"`
+	OutputTokens             flexInt64Ptr    `json:"output_tokens"`
+	CacheReadInputTokens     flexInt64Ptr    `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens flexInt64Ptr    `json:"cache_creation_input_tokens"`
+	CacheCreation            json.RawMessage `json:"cache_creation"`
+	ServiceTier              flexString      `json:"service_tier"`
+	Speed                    flexString      `json:"speed"`
+	CostUSD                  flexFloat64Ptr  `json:"costUSD"`
+}
+
+func decodeRawEvent(trimmed []byte) (rawEvent, error) {
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return rawEvent{}, fmt.Errorf("expected JSON object")
+	}
+	var wire rawEventJSON
+	if err := json.Unmarshal(trimmed, &wire); err != nil {
+		return rawEvent{}, err
+	}
+	ev := rawEvent{
+		Type:              string(wire.Type),
+		Subtype:           string(wire.Subtype),
+		UUID:              string(wire.UUID),
+		SessionID:         string(wire.SessionID),
+		AgentID:           string(wire.AgentID),
+		Version:           string(wire.Version),
+		Timestamp:         string(wire.Timestamp),
+		CWD:               string(wire.CWD),
+		GitBranch:         string(wire.GitBranch),
+		RequestID:         string(wire.RequestID),
+		Speed:             string(wire.Speed),
+		CostUSD:           wire.CostUSD.val,
+		IsSidechain:       bool(wire.IsSidechain),
+		IsCompactSummary:  bool(wire.IsCompactSummary),
+		IsAPIErrorMessage: bool(wire.IsAPIErrorMessage),
+		Error:             wire.Error,
+		Summary:           string(wire.Summary),
+		UserType:          string(wire.UserType),
+		ToolUseResult:     wire.ToolUseResult,
+	}
+	var msgWire rawMessageJSON
+	if decodeJSONObjectIfObject(wire.Message, &msgWire) {
+		msg := &rawMessage{
+			ID:           string(msgWire.ID),
+			Role:         string(msgWire.Role),
+			Model:        string(msgWire.Model),
+			StopReason:   string(msgWire.StopReason),
+			StopSequence: string(msgWire.StopSequence),
+			RequestID:    string(msgWire.RequestID),
+			Speed:        string(msgWire.Speed),
+			CostUSD:      msgWire.CostUSD.val,
+			Content:      msgWire.Content,
+		}
+		var usageWire rawUsageJSON
+		if decodeJSONObjectIfObject(msgWire.Usage, &usageWire) {
+			u := &rawUsage{
+				InputTokens:              usageWire.InputTokens.val,
+				OutputTokens:             usageWire.OutputTokens.val,
+				CacheReadInputTokens:     usageWire.CacheReadInputTokens.val,
+				CacheCreationInputTokens: usageWire.CacheCreationInputTokens.val,
+				ServiceTier:              string(usageWire.ServiceTier),
+				Speed:                    string(usageWire.Speed),
+			}
+			var ccWire rawCacheCreationJSON
+			if decodeJSONObjectIfObject(usageWire.CacheCreation, &ccWire) {
+				u.CacheCreation = &rawCacheCreation{
+					Ephemeral5mInputTokens: ccWire.Ephemeral5mInputTokens.val,
+					Ephemeral1hInputTokens: ccWire.Ephemeral1hInputTokens.val,
+				}
+			}
+			var rawIters []json.RawMessage
+			if decodeJSONArrayIfArray(usageWire.Iterations, &rawIters) {
+				for _, ri := range rawIters {
+					var itWire rawUsageIterItemJSON
+					if !decodeJSONObjectIfObject(ri, &itWire) {
+						continue
+					}
+					it := rawUsageIterItem{
+						Type:                     string(itWire.Type),
+						Model:                    string(itWire.Model),
+						InputTokens:              itWire.InputTokens.val,
+						OutputTokens:             itWire.OutputTokens.val,
+						CacheReadInputTokens:     itWire.CacheReadInputTokens.val,
+						CacheCreationInputTokens: itWire.CacheCreationInputTokens.val,
+						ServiceTier:              string(itWire.ServiceTier),
+						Speed:                    string(itWire.Speed),
+						CostUSD:                  itWire.CostUSD.val,
+					}
+					var itCC rawCacheCreationJSON
+					if decodeJSONObjectIfObject(itWire.CacheCreation, &itCC) {
+						it.CacheCreation = &rawCacheCreation{
+							Ephemeral5mInputTokens: itCC.Ephemeral5mInputTokens.val,
+							Ephemeral1hInputTokens: itCC.Ephemeral1hInputTokens.val,
+						}
+					}
+					u.Iterations = append(u.Iterations, it)
+				}
+			}
+			msg.Usage = u
+		}
+		ev.Message = msg
+	}
+	return ev, nil
+}
+
 // rawEvent is the minimal top-level JSON structure of a Claude Code JSONL line.
 type rawEvent struct {
-	Type              string          `json:"type"`
-	Subtype           string          `json:"subtype"`
-	UUID              string          `json:"uuid"`
-	SessionID         string          `json:"sessionId"`
-	AgentID           string          `json:"agentId"`
-	Version           string          `json:"version"`
-	Timestamp         string          `json:"timestamp"`
-	CWD               string          `json:"cwd"`
-	GitBranch         string          `json:"gitBranch"`
-	RequestID         string          `json:"requestId"`
-	Speed             string          `json:"speed"`
-	CostUSD           *float64        `json:"costUSD"`
-	IsSidechain       bool            `json:"isSidechain"`
-	IsCompactSummary  bool            `json:"isCompactSummary"`
-	IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
-	Error             json.RawMessage `json:"error"`
-	Summary           string          `json:"summary"`
-	UserType          string          `json:"userType"`
-	Message           *rawMessage     `json:"message"`
-	ToolUseResult     map[string]any  `json:"toolUseResult"`
+	Type              string
+	Subtype           string
+	UUID              string
+	SessionID         string
+	AgentID           string
+	Version           string
+	Timestamp         string
+	CWD               string
+	GitBranch         string
+	RequestID         string
+	Speed             string
+	CostUSD           *float64
+	IsSidechain       bool
+	IsCompactSummary  bool
+	IsAPIErrorMessage bool
+	Error             json.RawMessage
+	Summary           string
+	UserType          string
+	Message           *rawMessage
+	ToolUseResult     json.RawMessage
 }
 
 type rawMessage struct {
@@ -478,8 +650,8 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 		}
 		st.curSession.linesRead++
 
-		var ev rawEvent
-		if err := json.Unmarshal(trimmed, &ev); err != nil {
+		ev, err := decodeRawEvent(trimmed)
+		if err != nil {
 			st.recordParseError(fmt.Sprintf("line %d: %v", st.curSession.linesRead, err))
 			if readErr == io.EOF {
 				break
@@ -1439,7 +1611,29 @@ func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry, emit func(convert
 	if entry == nil {
 		return nil
 	}
-	for _, rec := range entry.records() {
+	recs := entry.records()
+	if len(recs) == 0 {
+		return nil
+	}
+
+	// Enforce run-wide base-key supersession: once a base key has emitted in
+	// either aggregate or iterations form (across files, generations, or
+	// post-eviction windows), suppress subsequent emissions for the same base
+	// key so per-rid1 totals are never double-counted.
+	bkh := hashKey16(entry.baseKey)
+	if st.run.baseKeyFlags[bkh]&baseKeyUsageEmitted != 0 {
+		for _, rec := range recs {
+			if sess, ok := st.sessions[rec.SessionID]; ok && sess != nil {
+				sess.duplicateUsageSkipped++
+			} else {
+				st.curSession.duplicateUsageSkipped++
+			}
+		}
+		return nil
+	}
+	st.run.baseKeyFlags[bkh] |= baseKeyUsageEmitted
+
+	for _, rec := range recs {
 		// Guarantee run-wide dedupe_key uniqueness across all files,
 		// generations, and post-eviction late chunks.
 		kh := hashKey16(rec.DedupeKey)
@@ -1549,14 +1743,14 @@ func (st *fileState) buildStepMetrics(usageBaseKeys []string) (*atifv18.Metrics,
 		// of the same message.id) from attributing the same base key's metrics
 		// to two flushed ATIF steps.
 		bh := hashKey16(bk)
-		if _, already := st.run.emittedATIFBaseKeys[bh]; already {
+		if st.run.baseKeyFlags[bh]&baseKeyATIFEmitted != 0 {
 			continue
 		}
 		entry, ok := st.usageByKey[bk]
 		if !ok {
 			continue
 		}
-		st.run.emittedATIFBaseKeys[bh] = struct{}{}
+		st.run.baseKeyFlags[bh] |= baseKeyATIFEmitted
 		if primaryBaseKey == "" {
 			primaryBaseKey = entry.baseKey
 		}
@@ -1804,7 +1998,7 @@ func formatBinaryBlockPlaceholder(blockType string, block map[string]any) string
 	return fmt.Sprintf("[%s omitted]", blockType)
 }
 
-func formatToolResult(block map[string]any, toolUseResult map[string]any) (string, bool) {
+func formatToolResult(block map[string]any, toolUseResultRaw json.RawMessage) (string, bool) {
 	var parts []string
 	switch v := block["content"].(type) {
 	case string:
@@ -1835,16 +2029,19 @@ func formatToolResult(block map[string]any, toolUseResult map[string]any) (strin
 			}
 		}
 	}
-	if len(parts) == 0 && len(toolUseResult) > 0 {
-		var chunks []string
-		if stdout := stringField(toolUseResult, "stdout"); stdout != "" {
-			chunks = append(chunks, strings.TrimRight("[stdout]\n"+stdout, "\n\r\t "))
-		}
-		if stderr := stringField(toolUseResult, "stderr"); stderr != "" {
-			chunks = append(chunks, strings.TrimRight("[stderr]\n"+stderr, "\n\r\t "))
-		}
-		if len(chunks) > 0 {
-			parts = append(parts, strings.Join(chunks, "\n"))
+	if len(parts) == 0 && len(toolUseResultRaw) > 0 {
+		var toolUseResult map[string]any
+		if decodeJSONObjectIfObject(toolUseResultRaw, &toolUseResult) && len(toolUseResult) > 0 {
+			var chunks []string
+			if stdout := stringField(toolUseResult, "stdout"); stdout != "" {
+				chunks = append(chunks, strings.TrimRight("[stdout]\n"+stdout, "\n\r\t "))
+			}
+			if stderr := stringField(toolUseResult, "stderr"); stderr != "" {
+				chunks = append(chunks, strings.TrimRight("[stderr]\n"+stderr, "\n\r\t "))
+			}
+			if len(chunks) > 0 {
+				parts = append(parts, strings.Join(chunks, "\n"))
+			}
 		}
 	}
 	return truncateText(strings.Join(parts, "\n"), maxFieldTextBytes)

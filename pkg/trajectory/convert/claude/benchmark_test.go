@@ -263,3 +263,45 @@ func BenchmarkClaudeConverter_200MB(b *testing.B) {
 func BenchmarkClaudeConverter_200MB_SmallLines(b *testing.B) {
 	run200MBBenchmark(b, true)
 }
+
+// BenchmarkClaudeConverter_OversizedTurn128Calls benchmarks a single hostile
+// turn with 128 tool calls each carrying a 256 KiB control-byte (\u0001)
+// observation (~192 MiB raw / encoded) to guard O(fields) envelope shrinking.
+func BenchmarkClaudeConverter_OversizedTurn128Calls(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString(`{"type":"user","uuid":"u0","sessionId":"s1","timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"go"}}` + "\n")
+	var tools []string
+	for i := 0; i < 128; i++ {
+		tools = append(tools, fmt.Sprintf(`{"type":"tool_use","id":"toolu_%d","name":"Bash","input":{"command":"x"}}`, i))
+	}
+	sb.WriteString(fmt.Sprintf(`{"type":"assistant","uuid":"a1","sessionId":"s1","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01AAAAAAAAAAAAAAAAAA","message":{"id":"m1","role":"assistant","model":"claude-sonnet-4-6","content":[%s],"usage":{"input_tokens":1,"output_tokens":1}}}`+"\n", strings.Join(tools, ",")))
+	payload := strings.Repeat(`\u0001`, 256<<10)
+	for i := 0; i < 128; i++ {
+		sb.WriteString(fmt.Sprintf(`{"type":"user","uuid":"r%d","sessionId":"s1","timestamp":"2026-11-28T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%d","content":"%s"}]}}`+"\n", i, i, payload))
+	}
+	raw := sb.String()
+	conv := claude.New()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		start := time.Now()
+		err := conv.Convert(context.Background(), convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".claude/projects/-w/s1.jsonl",
+				Reader:             strings.NewReader(raw),
+			}},
+			HarnessVersion: "2.1.296",
+			RunID:          "run-bench-oversized",
+		}, func(rec convert.Record) error {
+			_, err := convert.MarshalRecord(rec)
+			return err
+		})
+		if err != nil {
+			b.Fatalf("Convert oversized turn: %v", err)
+		}
+		elapsed := time.Since(start)
+		b.SetBytes(int64(len(raw)))
+		b.ReportMetric(elapsed.Seconds(), "wall_s")
+		b.Logf("oversized 128-call turn (%d MiB raw) converted in %s", len(raw)>>20, elapsed.Round(time.Millisecond))
+	}
+}

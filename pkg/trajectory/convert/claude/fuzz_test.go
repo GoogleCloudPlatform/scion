@@ -96,6 +96,32 @@ func (c *fuzzCursor) nextString(allowHuge bool) string {
 	}
 }
 
+func (c *fuzzCursor) nextAnyValue(allowHuge bool) any {
+	switch c.nextByte() % 7 {
+	case 0:
+		return nil
+	case 1:
+		return c.nextByte()%2 == 0
+	case 2:
+		return int64(c.nextByte()) - 64
+	case 3:
+		return float64(c.nextByte()) / 10.0
+	case 4:
+		return c.nextString(allowHuge)
+	case 5:
+		return []any{c.nextString(false), int(c.nextByte()), map[string]any{"type": "text", "text": c.nextString(false)}}
+	default:
+		return map[string]any{"stdout": c.nextString(false), "stderr": c.nextString(false)}
+	}
+}
+
+func (c *fuzzCursor) maybeMangleType(v any, allowHuge bool) any {
+	if c.nextByte()%10 == 0 {
+		return c.nextAnyValue(allowHuge)
+	}
+	return v
+}
+
 func buildFuzzTranscripts(data []byte) ([]convert.File, string) {
 	cur := &fuzzCursor{data: data}
 	mode := cur.nextByte() % 3
@@ -164,20 +190,21 @@ func buildFuzzTranscripts(data []byte) ([]convert.File, string) {
 				curSess = cur.nextString(true)
 			}
 
-			kind := cur.nextByte() % 7
+			kind := cur.nextByte() % 8
 			var line string
 			switch kind {
-			case 0: // user text
+			case 0: // user text (with optional type-varied native fields)
 				obj := map[string]any{
-					"type":      "user",
-					"uuid":      cur.nextString(false),
-					"sessionId": curSess,
-					"version":   cur.nextString(false),
-					"timestamp": "2026-11-28T10:00:00Z",
-					"message": map[string]any{
+					"type":          "user",
+					"uuid":          cur.maybeMangleType(cur.nextString(false), false),
+					"sessionId":     cur.maybeMangleType(curSess, false),
+					"version":       cur.maybeMangleType(cur.nextString(false), false),
+					"timestamp":     cur.maybeMangleType("2026-11-28T10:00:00Z", false),
+					"toolUseResult": cur.nextAnyValue(false),
+					"message": cur.maybeMangleType(map[string]any{
 						"role":    "user",
 						"content": cur.nextString(true),
-					},
+					}, false),
 				}
 				b, _ := json.Marshal(obj)
 				line = string(b)
@@ -203,65 +230,70 @@ func buildFuzzTranscripts(data []byte) ([]convert.File, string) {
 					})
 				}
 				usage := map[string]any{
-					"input_tokens":                int64(cur.nextByte()),
-					"output_tokens":               int64(cur.nextByte()),
-					"cache_read_input_tokens":     int64(cur.nextByte()),
-					"cache_creation_input_tokens": int64(cur.nextByte()),
-					"service_tier":                cur.nextString(false),
-					"speed":                       cur.nextString(false),
+					"input_tokens":                cur.maybeMangleType(int64(cur.nextByte()), false),
+					"output_tokens":               cur.maybeMangleType(int64(cur.nextByte()), false),
+					"cache_read_input_tokens":     cur.maybeMangleType(int64(cur.nextByte()), false),
+					"cache_creation_input_tokens": cur.maybeMangleType(int64(cur.nextByte()), false),
+					"cache_creation":              cur.nextAnyValue(false),
+					"service_tier":                cur.maybeMangleType(cur.nextString(false), false),
+					"speed":                       cur.maybeMangleType(cur.nextString(false), false),
 				}
 				if cur.nextByte()%4 == 0 {
-					usage["iterations"] = []any{
+					usage["iterations"] = cur.maybeMangleType([]any{
 						map[string]any{
 							"type":          "advisor_message",
-							"model":         cur.nextString(false),
-							"input_tokens":  int64(cur.nextByte()),
-							"output_tokens": int64(cur.nextByte()),
+							"model":         cur.maybeMangleType(cur.nextString(false), false),
+							"input_tokens":  cur.maybeMangleType(int64(cur.nextByte()), false),
+							"output_tokens": cur.maybeMangleType(int64(cur.nextByte()), false),
+							"costUSD":       cur.nextAnyValue(false),
 						},
 						map[string]any{
 							"type":          "message",
-							"model":         cur.nextString(false),
-							"input_tokens":  int64(cur.nextByte()),
-							"output_tokens": int64(cur.nextByte()),
+							"model":         cur.maybeMangleType(cur.nextString(false), false),
+							"input_tokens":  cur.maybeMangleType(int64(cur.nextByte()), false),
+							"output_tokens": cur.maybeMangleType(int64(cur.nextByte()), false),
 						},
-					}
+					}, false)
 				}
 				obj := map[string]any{
 					"type":              "assistant",
-					"uuid":              cur.nextString(false),
-					"sessionId":         curSess,
-					"agentId":           cur.nextString(true),
-					"version":           cur.nextString(true),
-					"timestamp":         "2026-11-28T10:00:01Z",
-					"cwd":               cur.nextString(true),
-					"requestId":         reqID,
-					"isSidechain":       isSub,
-					"isApiErrorMessage": cur.nextByte()%8 == 0,
+					"uuid":              cur.maybeMangleType(cur.nextString(false), false),
+					"sessionId":         cur.maybeMangleType(curSess, false),
+					"agentId":           cur.maybeMangleType(cur.nextString(true), false),
+					"version":           cur.maybeMangleType(cur.nextString(true), false),
+					"timestamp":         cur.maybeMangleType("2026-11-28T10:00:01Z", false),
+					"cwd":               cur.maybeMangleType(cur.nextString(true), false),
+					"requestId":         cur.maybeMangleType(reqID, false),
+					"costUSD":           cur.nextAnyValue(false),
+					"isSidechain":       cur.maybeMangleType(isSub, false),
+					"isCompactSummary":  cur.nextAnyValue(false),
+					"isApiErrorMessage": cur.maybeMangleType(cur.nextByte()%8 == 0, false),
 					"message": map[string]any{
-						"id":            msgID,
+						"id":            cur.maybeMangleType(msgID, false),
 						"role":          "assistant",
-						"model":         model,
-						"stop_reason":   cur.nextString(false),
-						"stop_sequence": cur.nextString(true),
+						"model":         cur.maybeMangleType(model, false),
+						"stop_reason":   cur.maybeMangleType(cur.nextString(false), false),
+						"stop_sequence": cur.maybeMangleType(cur.nextString(true), false),
 						"content":       content,
-						"usage":         usage,
+						"usage":         cur.maybeMangleType(usage, false),
 					},
 				}
 				b, _ := json.Marshal(obj)
 				line = string(b)
-			case 2: // user tool_result
+			case 2: // user tool_result with varied toolUseResult JSON types
 				obj := map[string]any{
-					"type":      "user",
-					"uuid":      cur.nextString(false),
-					"sessionId": curSess,
-					"timestamp": "2026-11-28T10:00:02Z",
+					"type":          "user",
+					"uuid":          cur.maybeMangleType(cur.nextString(false), false),
+					"sessionId":     cur.maybeMangleType(curSess, false),
+					"timestamp":     "2026-11-28T10:00:02Z",
+					"toolUseResult": cur.nextAnyValue(false),
 					"message": map[string]any{
 						"role": "user",
 						"content": []any{
 							map[string]any{
 								"type":        "tool_result",
 								"tool_use_id": fmt.Sprintf("toolu_0_%s", cur.nextString(false)),
-								"is_error":    cur.nextString(false),
+								"is_error":    cur.nextAnyValue(false),
 								"content":     cur.nextString(true),
 							},
 						},
@@ -274,7 +306,7 @@ func buildFuzzTranscripts(data []byte) ([]convert.File, string) {
 					"type":      "api_error",
 					"sessionId": curSess,
 					"timestamp": "2026-11-28T10:00:03Z",
-					"error":     map[string]any{"type": "overloaded"},
+					"error":     cur.nextAnyValue(false),
 				}
 				if cur.nextByte()%2 == 0 {
 					obj["requestId"] = cur.nextString(true)
@@ -284,9 +316,10 @@ func buildFuzzTranscripts(data []byte) ([]convert.File, string) {
 			case 4: // summary / compaction
 				obj := map[string]any{
 					"type":      "summary",
+					"subtype":   cur.nextAnyValue(false),
 					"sessionId": curSess,
 					"timestamp": "2026-11-28T10:00:04Z",
-					"summary":   cur.nextString(true),
+					"summary":   cur.maybeMangleType(cur.nextString(true), false),
 				}
 				b, _ := json.Marshal(obj)
 				line = string(b)
@@ -311,6 +344,31 @@ func buildFuzzTranscripts(data []byte) ([]convert.File, string) {
 							},
 						},
 					},
+				}
+				b, _ := json.Marshal(obj)
+				line = string(b)
+			case 6: // every native field assigned an arbitrary JSON type
+				obj := map[string]any{
+					"type":              cur.nextAnyValue(false),
+					"subtype":           cur.nextAnyValue(false),
+					"uuid":              cur.nextAnyValue(false),
+					"sessionId":         cur.nextAnyValue(false),
+					"agentId":           cur.nextAnyValue(false),
+					"version":           cur.nextAnyValue(false),
+					"timestamp":         cur.nextAnyValue(false),
+					"cwd":               cur.nextAnyValue(false),
+					"gitBranch":         cur.nextAnyValue(false),
+					"requestId":         cur.nextAnyValue(false),
+					"speed":             cur.nextAnyValue(false),
+					"costUSD":           cur.nextAnyValue(false),
+					"isSidechain":       cur.nextAnyValue(false),
+					"isCompactSummary":  cur.nextAnyValue(false),
+					"isApiErrorMessage": cur.nextAnyValue(false),
+					"error":             cur.nextAnyValue(false),
+					"summary":           cur.nextAnyValue(false),
+					"userType":          cur.nextAnyValue(false),
+					"message":           cur.nextAnyValue(false),
+					"toolUseResult":     cur.nextAnyValue(false),
 				}
 				b, _ := json.Marshal(obj)
 				line = string(b)

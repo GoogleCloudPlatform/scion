@@ -29,7 +29,7 @@ func TestEmitRecord_DegradesInvalidRecordsPreservingMetrics(t *testing.T) {
 		stepIDBySession:     map[string]int{},
 		lastValidatedStepID: map[string]int{},
 		emittedDedupeKeys:   map[[16]byte]struct{}{},
-		emittedATIFBaseKeys: map[[16]byte]struct{}{},
+		baseKeyFlags:        map[[16]byte]uint8{},
 	}
 	sess := &sessionSummary{
 		sessionID:    "sess-deg",
@@ -162,5 +162,27 @@ func TestEmitRecord_DegradesInvalidRecordsPreservingMetrics(t *testing.T) {
 	stats, _ := metaObj["stats"].(map[string]any)
 	if got, _ := stats["degraded_records"].(float64); got != 2 {
 		t.Fatalf("session_meta stats.degraded_records = %v, want 2", stats["degraded_records"])
+	}
+}
+
+func TestJSONEncodedStringLenMatchesMarshal(t *testing.T) {
+	samples := []string{
+		"",
+		"hello world",
+		`<script>&"\"` + "\n\r\t\x00\x01\x08\x0c\x1f",
+		"line\u2028sep\u2029para",
+		"utf8: 日本語 🚀 café",
+		"invalid:\xff\xfe\x80end",
+		strings.Repeat("\x01", 1024),
+	}
+	for _, s := range samples {
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatalf("json.Marshal(%q): %v", s, err)
+		}
+		got := jsonEncodedStringLen(s)
+		if got != len(b) {
+			t.Fatalf("jsonEncodedStringLen(%q) = %d, want %d (marshaled=%s)", s, got, len(b), b)
+		}
 	}
 }
