@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -38,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -1204,4 +1206,219 @@ func TestGitHubExtraRepos_ScopedTokens(t *testing.T) {
 		"repos": []string{"acme/lib-a"}, "expected_version": emptyVer,
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+// TestGitHubExtraRepos_CreatorProofEnforcement verifies Option A security
+// enforcement: for creator-basis associations (creator_pull / creator_push),
+// extra read-only repositories are limited to repos the project creator can
+// read via their own GitHub token, while admin_binding projects keep their
+// existing behaviour.
+func TestGitHubExtraRepos_CreatorProofEnforcement(t *testing.T) {
+	f := setupExtraReposFixture(t, nil)
+	setGitHubExtraReposExperiment(t, f.srv, true)
+	ctx := context.Background()
+
+	// Configure a local secret backend so githubCreatorRepoAccess can resolve
+	// the creator's user-scope GITHUB_TOKEN.
+	f.srv.SetSecretBackend(secret.NewLocalBackend(f.st, "test-hub-id", "test-secret"))
+
+	creator := &store.User{
+		ID:          tid("er-creator"),
+		Email:       "er-creator@example.com",
+		DisplayName: "Creator Member",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, f.st.CreateUser(ctx, creator))
+	require.NoError(t, f.st.CreateSecret(ctx, &store.Secret{
+		ID:             tid("er-creator-gh-tok"),
+		Key:            "GITHUB_TOKEN",
+		EncryptedValue: "ghp_creator_token",
+		SecretType:     store.SecretTypeEnvironment,
+		Target:         "GITHUB_TOKEN",
+		Scope:          store.ScopeUser,
+		ScopeID:        creator.ID,
+	}))
+
+	// Create a creator-proof project (NO admin binding) whose primary repo is
+	// acme/primary (e.g., public repo where creator has pull only -> creator_pull).
+	creatorProj := &store.Project{
+		ID:                   tid("er-creator-proj"),
+		Name:                 "Creator Proof Project",
+		Slug:                 tid("er-creator-proj"),
+		GitRemote:            f.fakeGH.srv.URL + "/acme/primary",
+		GitHubInstallationID: &f.instID,
+		CreatedBy:            creator.ID,
+		OwnerID:              creator.ID,
+		Created:              time.Now(),
+		Updated:              time.Now(),
+	}
+	require.NoError(t, f.st.CreateProject(ctx, creatorProj))
+	if rd, err := f.st.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject); err == nil && rd != nil {
+		_, err = f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: rd.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      creator.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          creatorProj.ID,
+			CreatedBy:        creator.ID,
+			CreatedAt:        time.Now(),
+		})
+		require.NoError(t, err)
+	}
+
+	// Track per-repo creator access checks to verify caching and no-call-per-read.
+	type repoResult struct {
+		access githubapp.RepoAccess
+		err    error
+	}
+	var checkMu sync.Mutex
+	repoResults := map[string]repoResult{
+		"acme/primary":        {access: githubapp.RepoAccess{Pull: true}}, // creator_pull basis
+		"acme/lib-a":          {access: githubapp.RepoAccess{Pull: true}},
+		"acme/lib-b":          {err: errors.New("github 503 service unavailable")}, // inconclusive
+		"acme/skills-private": {err: githubapp.ErrRepoAccessDenied},                // definitive denial
+	}
+	checkCounts := map[string]int{}
+	f.srv.githubRepoAccessCheck = func(_ context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		key := strings.ToLower(owner + "/" + repo)
+		checkMu.Lock()
+		checkCounts[key]++
+		res, ok := repoResults[key]
+		checkMu.Unlock()
+		if !ok {
+			return githubapp.RepoAccess{}, githubapp.ErrRepoAccessDenied
+		}
+		return res.access, res.err
+	}
+	getCheckCount := func(repo string) int {
+		checkMu.Lock()
+		defer checkMu.Unlock()
+		return checkCounts[strings.ToLower(repo)]
+	}
+
+	// Create an agent in creatorProj to exercise POST /refresh-token extra_read.
+	ag := &store.Agent{
+		ID:        tid("er-creator-agent"),
+		Slug:      tid("er-creator-agent"),
+		Name:      "er-creator-agent",
+		ProjectID: creatorProj.ID,
+		OwnerID:   creator.ID,
+		CreatedBy: creator.ID,
+	}
+	require.NoError(t, f.st.CreateAgent(ctx, ag))
+	agentToken := f.srv.generateRecordedAgentToken(t, ag.ID, creatorProj.ID, []AgentTokenScope{ScopeAgentTokenRefresh}, nil)
+
+	putPath := "/api/v1/projects/" + creatorProj.ID + "/github-extra-repos"
+	refreshPath := "/api/v1/agents/" + ag.ID + "/refresh-token"
+	emptyVer := store.HashGitHubExtraRepos(nil)
+
+	// 1. PUT 422 on definitive denial (creator_no_access).
+	rec := doRequestAsUser(t, f.srv, creator, http.MethodPut, putPath, map[string]any{
+		"repos":            []string{"acme/skills-private"},
+		"expected_version": emptyVer,
+	})
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), ErrCodeCreatorNoAccess)
+
+	// 2. Full attack chain refused: even if acme/skills-private is present in
+	// storage (e.g., creator's access was revoked after save), creator_pull on
+	// public primary MUST NOT mint for acme/skills-private, and refresh-token
+	// must return 404 not_extra_repo with 0 GitHub mints.
+	_, err := f.st.UpdateProjectGitHubExtraRepos(ctx, creatorProj.ID, emptyVer, []store.GitHubExtraRepo{
+		{Repo: "acme/skills-private", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+	})
+	require.NoError(t, err)
+	reloaded, err := f.st.GetProject(ctx, creatorProj.ID)
+	require.NoError(t, err)
+
+	mintsBefore := f.fakeGH.mintCount()
+	_, _, _, mintErr := f.srv.MintGitHubAppExtraReadToken(ctx, reloaded)
+	assert.ErrorIs(t, mintErr, ErrNoExtraRepos)
+	assert.Equal(t, mintsBefore, f.fakeGH.mintCount(), "denied extra repo must trigger 0 GitHub mints")
+
+	refRec := doRequestWithToken(t, f.srv, agentToken, http.MethodPost, refreshPath, map[string]any{
+		"scope": map[string]string{"purpose": "extra_read", "repo": "acme/skills-private"},
+	})
+	assert.Equal(t, http.StatusNotFound, refRec.Code, refRec.Body.String())
+	assert.Contains(t, refRec.Body.String(), ErrCodeNotExtraRepo)
+	assert.Equal(t, mintsBefore, f.fakeGH.mintCount())
+
+	// 3. Inconclusive check: PUT allows save (200), but mint still fails closed
+	// and excludes the inconclusive repo.
+	rec = doRequestAsUser(t, f.srv, creator, http.MethodPut, putPath, map[string]any{
+		"repos":            []string{"acme/lib-b"},
+		"expected_version": store.HashGitHubExtraRepos(reloaded.GitHubExtraRepos),
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	reloaded, err = f.st.GetProject(ctx, creatorProj.ID)
+	require.NoError(t, err)
+
+	_, _, _, mintErr = f.srv.MintGitHubAppExtraReadToken(ctx, reloaded)
+	assert.ErrorIs(t, mintErr, ErrNoExtraRepos, "inconclusive creator check must exclude repo at mint time")
+	assert.Equal(t, mintsBefore, f.fakeGH.mintCount())
+
+	// 4. Mixed list (readable acme/lib-a + unreadable acme/skills-private +
+	// inconclusive acme/lib-b): mint includes ONLY acme/lib-a; refresh-token
+	// serves acme/lib-a (200) and refuses acme/skills-private (404 not_extra_repo).
+	_, err = f.st.UpdateProjectGitHubExtraRepos(ctx, creatorProj.ID, store.HashGitHubExtraRepos(reloaded.GitHubExtraRepos), []store.GitHubExtraRepo{
+		{Repo: "acme/lib-a", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+		{Repo: "acme/lib-b", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+		{Repo: "acme/skills-private", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+	})
+	require.NoError(t, err)
+	reloaded, err = f.st.GetProject(ctx, creatorProj.ID)
+	require.NoError(t, err)
+
+	tok, _, repos, err := f.srv.MintGitHubAppExtraReadToken(ctx, reloaded)
+	require.NoError(t, err)
+	assert.NotEmpty(t, tok)
+	assert.Equal(t, []string{"acme/lib-a"}, repos)
+	assert.Equal(t, []string{"lib-a"}, f.fakeGH.lastMint().Repos)
+
+	// Refresh-token for readable acme/lib-a succeeds.
+	refRec = doRequestWithToken(t, f.srv, agentToken, http.MethodPost, refreshPath, map[string]any{
+		"scope": map[string]string{"purpose": "extra_read", "repo": "acme/lib-a"},
+	})
+	require.Equal(t, http.StatusOK, refRec.Code, refRec.Body.String())
+
+	// Refresh-token for excluded acme/skills-private is refused with 404 not_extra_repo.
+	refRec = doRequestWithToken(t, f.srv, agentToken, http.MethodPost, refreshPath, map[string]any{
+		"scope": map[string]string{"purpose": "extra_read", "repo": "acme/skills-private"},
+	})
+	assert.Equal(t, http.StatusNotFound, refRec.Code, refRec.Body.String())
+	assert.Contains(t, refRec.Body.String(), ErrCodeNotExtraRepo)
+
+	// 5. GitHub call counts bounded: per-repo cache prevents repeat calls across
+	// mints (even after token cache invalidation), and GET /github makes 0 calls
+	// for extra repos.
+	libACallsAfterFirstMint := getCheckCount("acme/lib-a")
+	assert.Equal(t, 1, libACallsAfterFirstMint, "acme/lib-a access check should be called once and cached")
+
+	f.srv.githubTokenCache.invalidateProject(creatorProj.ID)
+	_, _, repos2, err := f.srv.MintGitHubAppExtraReadToken(ctx, reloaded)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acme/lib-a"}, repos2)
+	assert.Equal(t, libACallsAfterFirstMint, getCheckCount("acme/lib-a"), "second mint must reuse githubAccessCache for acme/lib-a")
+
+	getRec := doRequestAsUser(t, f.srv, creator, http.MethodGet, "/api/v1/projects/"+creatorProj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, getRec.Code)
+	assert.Equal(t, libACallsAfterFirstMint, getCheckCount("acme/lib-a"), "GET /github must not trigger extra-repo access checks")
+
+	// 6. admin_binding keeps current behaviour: no creator check on PUT or mint,
+	// even for acme/skills-private.
+	adminPath := "/api/v1/projects/" + f.project.ID + "/github-extra-repos"
+	privCallsBeforeAdmin := getCheckCount("acme/skills-private")
+	rec = doRequestAsUser(t, f.srv, f.projectAdmin, http.MethodPut, adminPath, map[string]any{
+		"repos":            []string{"acme/skills-private"},
+		"expected_version": emptyVer,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	adminProj, err := f.st.GetProject(ctx, f.project.ID)
+	require.NoError(t, err)
+	adminTok, _, adminRepos, err := f.srv.MintGitHubAppExtraReadToken(ctx, adminProj)
+	require.NoError(t, err)
+	assert.NotEmpty(t, adminTok)
+	assert.Equal(t, []string{"acme/skills-private"}, adminRepos)
+	assert.Equal(t, privCallsBeforeAdmin, getCheckCount("acme/skills-private"), "admin_binding must not invoke creator repo access checks")
 }

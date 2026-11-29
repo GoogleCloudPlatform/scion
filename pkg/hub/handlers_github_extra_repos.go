@@ -47,6 +47,7 @@ const (
 	ErrCodeOwnerMismatch         = "owner_mismatch"
 	ErrCodeRepoNotInInstallation = "repo_not_in_installation"
 	ErrCodeNotExtraRepo          = "not_extra_repo"
+	ErrCodeCreatorNoAccess       = "creator_no_access"
 
 	// Status values computed at read and mint time for each extra repo entry.
 	extraRepoStatusOK                      = "ok"
@@ -351,6 +352,17 @@ func (s *Server) handleProjectGitHubExtraRepos(w http.ResponseWriter, r *http.Re
 		primaryLower := strings.ToLower(s.githubOwnerRepo(project.GitRemote))
 		instRepoSet := installationRepoSet(inst)
 
+		// For creator-basis associations (not admin-bound), verify at write time
+		// that the creator is not definitively denied access to each listed repo.
+		// Inconclusive checks may save; MintGitHubAppExtraReadToken still fails closed.
+		checkCreatorAccess := false
+		if len(req.Repos) > 0 {
+			bound, bindErr := s.githubAdminBindingValid(ctx, project, *project.GitHubInstallationID)
+			if bindErr == nil && !bound {
+				checkCreatorAccess = true
+			}
+		}
+
 		existingByLower := make(map[string]store.GitHubExtraRepo, len(project.GitHubExtraRepos))
 		for _, e := range project.GitHubExtraRepos {
 			existingByLower[strings.ToLower(e.Repo)] = e
@@ -392,6 +404,24 @@ func (s *Server) handleProjectGitHubExtraRepos(w http.ResponseWriter, r *http.Re
 				writeError(w, http.StatusUnprocessableEntity, ErrCodeRepoNotInInstallation,
 					fmt.Sprintf("repository %q is not accessible by the project's GitHub App installation", raw), nil)
 				return
+			}
+
+			if checkCreatorAccess {
+				_, repoName, _ := strings.Cut(raw, "/")
+				acc, accErr := s.githubCreatorRepoAccess(ctx, project, *project.GitHubInstallationID, owner, repoName)
+				switch {
+				case errors.Is(accErr, errGitHubAssociationUnauthorized):
+					writeError(w, http.StatusUnprocessableEntity, ErrCodeCreatorNoAccess,
+						fmt.Sprintf("project creator does not have read access to repository %q", raw), nil)
+					return
+				case accErr != nil:
+					// Inconclusive (e.g. GitHub 5xx, timeout, rate limit): allow save;
+					// MintGitHubAppExtraReadToken still excludes it until verified.
+				case !acc.Pull && !acc.Push:
+					writeError(w, http.StatusUnprocessableEntity, ErrCodeCreatorNoAccess,
+						fmt.Sprintf("project creator does not have read access to repository %q", raw), nil)
+					return
+				}
 			}
 
 			entry := store.GitHubExtraRepo{
@@ -486,6 +516,19 @@ func (s *Server) MintGitHubAppExtraReadToken(ctx context.Context, project *store
 		return "", "", nil, fmt.Errorf("load GitHub installation: %w", err)
 	}
 
+	// Authorize the project's association first so we know its proof basis.
+	// For creator-basis associations (creator_push / creator_pull), every extra
+	// repo must independently pass the creator's own pull check (fail closed on
+	// denial, missing token, or inconclusive error).
+	grant, err := s.authorizeGitHubAppAssociation(ctx, project, *project.GitHubInstallationID)
+	if err != nil {
+		slog.WarnContext(ctx, "GitHub App extra-read token refused: association not authorized",
+			"project_id", project.ID, "installation_id", *project.GitHubInstallationID)
+		s.recordGitHubExtraReadMint(ctx, "error")
+		return "", "", nil, err
+	}
+	requiresCreatorProof := grant.Basis != githubAssociationBasisAdminBinding
+
 	repoSet := installationRepoSet(inst)
 	validFull := make([]string, 0, len(project.GitHubExtraRepos))
 	bareNames := make([]string, 0, len(project.GitHubExtraRepos))
@@ -499,9 +542,15 @@ func (s *Server) MintGitHubAppExtraReadToken(ctx context.Context, project *store
 			continue
 		}
 		seen[lower] = true
-		_, repoName, ok := strings.Cut(entry.Repo, "/")
-		if !ok || repoName == "" {
+		owner, repoName, ok := strings.Cut(entry.Repo, "/")
+		if !ok || owner == "" || repoName == "" {
 			continue
+		}
+		if requiresCreatorProof {
+			acc, accErr := s.githubCreatorRepoAccess(ctx, project, *project.GitHubInstallationID, owner, repoName)
+			if accErr != nil || (!acc.Pull && !acc.Push) {
+				continue
+			}
 		}
 		validFull = append(validFull, entry.Repo)
 		bareNames = append(bareNames, repoName)
