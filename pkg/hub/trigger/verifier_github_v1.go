@@ -40,27 +40,32 @@ type GitHubV1Verifier struct {
 	VerifySignature GitHubSignatureVerifyFunc
 }
 
+// IsValidGitHubSignature256Format reports whether sig has the exact syntactic
+// shape "sha256=<64 lowercase hex>" expected for X-Hub-Signature-256.
+func IsValidGitHubSignature256Format(sig string) bool {
+	const prefix = "sha256="
+	if len(sig) != len(prefix)+64 || sig[:len(prefix)] != prefix {
+		return false
+	}
+	for i := len(prefix); i < len(sig); i++ {
+		c := sig[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // Precheck rejects missing, duplicated, or syntactically malformed
 // X-Hub-Signature-256 headers ("sha256=<64 lowercase hex>") before any secret
 // lookup.
 func (v *GitHubV1Verifier) Precheck(r *http.Request) error {
 	if r == nil {
-		return ErrInvalidSignature
+		return newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	sigVals := r.Header.Values(HeaderGitHubSignature256)
-	if len(sigVals) != 1 {
-		return ErrInvalidSignature
-	}
-	const prefix = "sha256="
-	sig := sigVals[0]
-	if len(sig) != len(prefix)+64 || sig[:len(prefix)] != prefix {
-		return ErrInvalidSignature
-	}
-	for i := len(prefix); i < len(sig); i++ {
-		c := sig[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return ErrInvalidSignature
-		}
+	if len(sigVals) != 1 || !IsValidGitHubSignature256Format(sigVals[0]) {
+		return newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	return nil
 }
@@ -69,11 +74,11 @@ func (v *GitHubV1Verifier) Precheck(r *http.Request) error {
 // and extracts bounded X-GitHub-Event and X-GitHub-Delivery headers.
 func (v *GitHubV1Verifier) Verify(r *http.Request, body []byte, secrets []string) (VerifiedHeaders, error) {
 	if r == nil || len(secrets) == 0 {
-		return VerifiedHeaders{}, ErrInvalidSignature
+		return VerifiedHeaders{}, newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 	sigVals := r.Header.Values(HeaderGitHubSignature256)
 	if len(sigVals) != 1 {
-		return VerifiedHeaders{}, ErrInvalidSignature
+		return VerifiedHeaders{}, newSignatureFailureError(SignatureFailureReasonPrecheck)
 	}
 
 	verifyFn := v.VerifySignature
@@ -84,14 +89,21 @@ func (v *GitHubV1Verifier) Verify(r *http.Request, body []byte, secrets []string
 	}
 
 	matched := false
+	hasNonEmptySecret := false
 	for _, secret := range secrets {
+		if secret != "" {
+			hasNonEmptySecret = true
+		}
 		if verifyFn(body, sigVals[0], secret) {
 			matched = true
 			break
 		}
 	}
 	if !matched {
-		return VerifiedHeaders{}, ErrInvalidSignature
+		if !hasNonEmptySecret || !IsValidGitHubSignature256Format(sigVals[0]) {
+			return VerifiedHeaders{}, newSignatureFailureError(SignatureFailureReasonPrecheck)
+		}
+		return VerifiedHeaders{}, newSignatureFailureError(SignatureFailureReasonMismatch)
 	}
 
 	// Validate unsigned GitHub routing headers ONLY after body signature

@@ -35,6 +35,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -298,6 +299,101 @@ func TestHandleGitHubWebhook_InvalidSignature(t *testing.T) {
 
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("expected 401, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandleGitHubWebhook_SignatureFailureReasons_Uniform401AndNoCanaries(t *testing.T) {
+	const (
+		secretCanary  = "CANARY_GH_APP_SECRET_9879"
+		wrongSecret   = "CANARY_GH_APP_WRONG_SECRET_9879"
+		payloadCanary = "CANARY_GH_APP_PAYLOAD_9879"
+		malformedSig  = "CANARY_GH_APP_MALFORMED_SIG_9879"
+	)
+
+	srv, _ := webhookTestServer(t)
+	srv.mu.Lock()
+	srv.config.GitHubAppConfig.WebhookSecret = secretCanary
+	srv.mu.Unlock()
+
+	var auditBuf bytes.Buffer
+	now := time.Date(2026, 11, 29, 7, 30, 0, 0, time.UTC)
+	srv.githubWebhookIngress.mu.Lock()
+	srv.githubWebhookIngress.auditLogger = slog.New(slog.NewJSONHandler(&auditBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	srv.githubWebhookIngress.nowFn = func() time.Time { return now }
+	srv.githubWebhookIngress.mu.Unlock()
+
+	payload := []byte(`{"action":"created","private":"` + payloadCanary + `"}`)
+	wrongSig := signWebhookPayload(payload, wrongSecret)
+	realSig := signWebhookPayload(payload, secretCanary)
+	wrongHex := strings.TrimPrefix(wrongSig, "sha256=")
+	realHex := strings.TrimPrefix(realSig, "sha256=")
+
+	send := func(sig string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", bytes.NewReader(payload))
+		req.Header.Set("X-GitHub-Event", "installation")
+		if sig != "" {
+			req.Header.Set("X-Hub-Signature-256", sig)
+		}
+		rec := httptest.NewRecorder()
+		srv.handleGitHubWebhook(rec, req)
+		return rec
+	}
+
+	// 1. Precheck (malformed signature).
+	recPrecheck := send(malformedSig)
+	if recPrecheck.Code != http.StatusUnauthorized {
+		t.Fatalf("precheck: expected 401, got %d: %s", recPrecheck.Code, recPrecheck.Body.String())
+	}
+
+	// Advance past the 1-minute failure audit window so mismatch emits its own line.
+	now = now.Add(2 * time.Minute)
+
+	// 2. Mismatch (valid sha256=<64 hex> format, wrong secret).
+	recMismatch := send(wrongSig)
+	if recMismatch.Code != http.StatusUnauthorized {
+		t.Fatalf("mismatch: expected 401, got %d: %s", recMismatch.Code, recMismatch.Body.String())
+	}
+
+	// Constraint 1: uniform 401 response across reasons.
+	if !bytes.Equal(recPrecheck.Body.Bytes(), recMismatch.Body.Bytes()) {
+		t.Fatalf("401 bodies differ between precheck and mismatch:\nprecheck: %s\nmismatch: %s",
+			recPrecheck.Body.String(), recMismatch.Body.String())
+	}
+	if fmt.Sprintf("%v", recPrecheck.Header()) != fmt.Sprintf("%v", recMismatch.Header()) {
+		t.Fatalf("401 headers differ between precheck and mismatch: %v vs %v",
+			recPrecheck.Header(), recMismatch.Header())
+	}
+
+	// Audit lines carry closed reasons.
+	lines := strings.Split(strings.TrimSpace(auditBuf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 audit lines, got %d:\n%s", len(lines), auditBuf.String())
+	}
+	wantReasons := []string{trigger.SignatureFailureReasonPrecheck, trigger.SignatureFailureReasonMismatch}
+	for i, want := range wantReasons {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(lines[i]), &entry); err != nil {
+			t.Fatalf("unmarshal audit line %d: %v", i, err)
+		}
+		if entry["event_type"] != trigger.AuditEventSignatureFailed {
+			t.Errorf("line %d event_type = %v, want %s", i, entry["event_type"], trigger.AuditEventSignatureFailed)
+		}
+		if entry["source_kind"] != store.TriggerSourceKindGitHub {
+			t.Errorf("line %d source_kind = %v, want %s", i, entry["source_kind"], store.TriggerSourceKindGitHub)
+		}
+		if entry["reason"] != want {
+			t.Errorf("line %d reason = %v, want %s", i, entry["reason"], want)
+		}
+	}
+
+	// Constraint 2: no secret, payload, signature, or digest canaries in audit or HTTP output.
+	canaries := []string{secretCanary, wrongSecret, payloadCanary, malformedSig, wrongSig, wrongHex, realSig, realHex}
+	for _, out := range []string{auditBuf.String(), recPrecheck.Body.String(), recMismatch.Body.String()} {
+		for _, c := range canaries {
+			if strings.Contains(out, c) {
+				t.Errorf("output leaked canary %q: %s", c, out)
+			}
+		}
 	}
 }
 

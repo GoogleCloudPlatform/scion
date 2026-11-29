@@ -37,6 +37,39 @@ var (
 	ErrInvalidHeader = errors.New("invalid routing header")
 )
 
+// SignatureFailureError wraps ErrInvalidSignature with a closed, non-secret
+// SignatureFailureReason* class for hub-side audit and logging. HTTP responses
+// must never surface Reason and must remain a uniform 401 invalid_signature.
+type SignatureFailureError struct {
+	Reason string
+}
+
+// Error returns ErrInvalidSignature.Error() so the error string never leaks
+// the failure reason if formatted or logged unexpectedly.
+func (e *SignatureFailureError) Error() string {
+	return ErrInvalidSignature.Error()
+}
+
+// Unwrap returns ErrInvalidSignature so errors.Is(err, ErrInvalidSignature)
+// stays true for all signature failure classes.
+func (e *SignatureFailureError) Unwrap() error {
+	return ErrInvalidSignature
+}
+
+func newSignatureFailureError(reason string) error {
+	return &SignatureFailureError{Reason: NormalizeSignatureFailureReason(reason)}
+}
+
+// SignatureFailureReason extracts the closed SignatureFailureReason* class
+// from err when it wraps *SignatureFailureError, returning "" otherwise.
+func SignatureFailureReason(err error) string {
+	var sfErr *SignatureFailureError
+	if errors.As(err, &sfErr) {
+		return NormalizeSignatureFailureReason(sfErr.Reason)
+	}
+	return ""
+}
+
 // VerifiedHeaders carries routing metadata extracted by a Verifier from an
 // authenticated webhook request (Stage 2 §7.2).
 type VerifiedHeaders struct {

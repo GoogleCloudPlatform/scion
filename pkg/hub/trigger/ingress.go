@@ -678,6 +678,10 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// fallback so unsigned requests never receive 503.
 		if pc, ok := verifier.(signaturePrechecker); ok {
 			if pErr := pc.Precheck(r); pErr != nil {
+				reason := SignatureFailureReason(pErr)
+				if reason == "" {
+					reason = SignatureFailureReasonPrecheck
+				}
 				h.rejectedBadSig.Add(1)
 				h.recordMetric(IngressResultRejectedSignature)
 				h.counters.RecordRejected(ep.ID)
@@ -685,7 +689,13 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					ProjectID:  ep.ProjectID,
 					EndpointID: ep.ID,
 					RemoteIP:   clientIP,
+					Reason:     reason,
 				})
+				h.logger.Debug("Webhook signature verification failed",
+					"project_id", ep.ProjectID,
+					"endpoint_id", ep.ID,
+					"reason", reason,
+				)
 				apierr.WriteError(w, http.StatusUnauthorized, apierr.ErrCodeInvalidSignature, "invalid signature", nil)
 				return
 			}
@@ -734,6 +744,10 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRequest, strings.TrimPrefix(vErr.Error(), ErrInvalidHeader.Error()+": "), nil)
 				return
 			}
+			reason := SignatureFailureReason(vErr)
+			if reason == "" {
+				reason = SignatureFailureReasonMismatch
+			}
 			h.rejectedBadSig.Add(1)
 			h.recordMetric(IngressResultRejectedSignature)
 			h.counters.RecordRejected(ep.ID)
@@ -741,7 +755,13 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				ProjectID:  ep.ProjectID,
 				EndpointID: ep.ID,
 				RemoteIP:   clientIP,
+				Reason:     reason,
 			})
+			h.logger.Debug("Webhook signature verification failed",
+				"project_id", ep.ProjectID,
+				"endpoint_id", ep.ID,
+				"reason", reason,
+			)
 			apierr.WriteError(w, http.StatusUnauthorized, apierr.ErrCodeInvalidSignature, "invalid signature", nil)
 			return
 		}

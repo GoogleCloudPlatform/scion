@@ -49,12 +49,39 @@ type ReceiptAuditRecord struct {
 	RemoteIP     string
 }
 
+// Closed-set reason classes for webhook signature verification failures
+// (ptone/scion#9879). Every failure point maps onto one of these non-secret
+// constants so hub-side audit records and logs stay bounded and never carry
+// free-text errors, signatures, secrets, headers, or payload content.
+const (
+	SignatureFailureReasonPrecheck = "precheck"
+	SignatureFailureReasonReplay   = "replay"
+	SignatureFailureReasonMismatch = "mismatch"
+)
+
+// NormalizeSignatureFailureReason returns reason if it is one of the closed
+// SignatureFailureReason* constants, "" if empty, or "unknown" for any
+// unrecognized non-empty value so free text can never enter audit logs.
+func NormalizeSignatureFailureReason(reason string) string {
+	switch reason {
+	case "":
+		return ""
+	case SignatureFailureReasonPrecheck,
+		SignatureFailureReasonReplay,
+		SignatureFailureReasonMismatch:
+		return reason
+	default:
+		return "unknown"
+	}
+}
+
 // SignatureFailureAuditRecord carries content-free metadata for a webhook
 // signature verification failure (§8.1).
 type SignatureFailureAuditRecord struct {
 	ProjectID  string
 	EndpointID string
 	RemoteIP   string
+	Reason     string // optional closed SignatureFailureReason* constant
 }
 
 // AuditSink records webhook receipt and signature-failure audit events.
@@ -167,6 +194,9 @@ func (s *SlogAuditSink) RecordSignatureFailure(ctx context.Context, rec Signatur
 		slog.String("project_id", rec.ProjectID),
 		slog.String("endpoint_id", rec.EndpointID),
 		slog.String("remote_ip", rec.RemoteIP),
+	}
+	if reason := NormalizeSignatureFailureReason(rec.Reason); reason != "" {
+		attrs = append(attrs, slog.String("reason", reason))
 	}
 	if suppressed > 0 {
 		attrs = append(attrs, slog.Int("suppressed_count", suppressed))
