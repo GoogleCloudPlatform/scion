@@ -69,19 +69,22 @@ Build your converter on `pkg/trajectory/convert/kit` so all Track 2 output
 invariants hold by construction:
 
 - **Sort inputs deterministically**: `files := kit.SortFiles(in.Files)`.
-- **Single emit choke point**: create `em, err := kit.NewEmitter(kit.Config{Harness, ParserVersion, AgentName, Sessions, ShapeGateRequestID}, emit)` and emit every record via `em.EmitStep`, `em.EmitUsage`, and `em.EmitAllSessionMeta`. `Emitter` enforces:
+- **Single emit choke point**: create `em, err := kit.NewEmitter(kit.Config{Harness, ParserVersion, AgentName, Sessions, ShapeGateRequestID}, emit)` and emit every record via `em.EmitStep`, `em.EmitUsage`, and `em.EmitAllSessionMeta`. `Emitter` enforces on the encoded wire form:
   - every encoded JSONL envelope `<= telemetrycontract.MaxNormalizerLineBytes` (1 MiB) in O(fields);
-  - every line passes `ValidateUsageRecordLine`, `ValidateSessionMetaLine`, or `ValidateATIFStepLine` + `atifv18.ValidateStepJSON`;
-  - oversized/invalid records degrade to valid marker forms preserving token metrics and incrementing `session_meta.stats.degraded_records`;
-  - run-wide `dedupe_key` uniqueness via `kit.DedupeGuard` (O(requests), ~32–59 B/request; duplicates skipped and counted in `stats.duplicate_usage_skipped`);
+  - UTF-8 sanitization (`strings.ToValidUTF8`) on identifiers, `session_id`, and `dedupe_key` before hashing or dedupe keying so invalid UTF-8 bytes collapsing to U+FFFD on wire cannot create wire duplicates;
+  - every emitted line (normal, degraded, and minimal fallback) passes `ValidateUsageRecordLine`, `ValidateSessionMetaLine`, or `ValidateATIFStepLine` + `atifv18.ValidateStepJSON` before writing;
+  - oversized/invalid records degrade to valid marker forms (capping `ShapeGateRequestID` output, preserving token metrics, and incrementing `session_meta.stats.degraded_records`), falling back to a minimal valid form or dropping+counting if even minimal validation fails;
+  - sequential 1-based `step_id` per session (`step_id == prev + 1`, repairing out-of-sequence IDs and counting in `stats.degraded_records`, dropping on `math.MaxInt32` overflow);
+  - run-wide `dedupe_key` uniqueness via `kit.DedupeGuard` keyed on the wire-form key with single-pass hashing (O(requests), ~32–59 B/request; duplicates skipped and counted in `stats.duplicate_usage_skipped`);
+  - un-ensured session guard: emitting a step or usage record for a session never registered with `Sessions.Ensure` returns an error by default (configurable via `OnUnensuredSession`);
   - at most one `session_meta` per `session_id` per run.
 - **Session aggregation & step IDs**: use `kit.SessionTracker` (`em.Sessions()`):
   - **Call `Ensure` before emitting**: register every session via `Ensure(sid, relPath, isSub, parentSID, subID)` before emitting its steps or usage records so index-only suppression, stats, and `session_meta` stay aligned.
-  - `Ensure` caps `session_id` at `<= 256` bytes (`h:<sha256-prefix>`) and marks sessions beyond `DefaultMaxSessionsPerRun` (10,000) as `index_only` (ATIF steps suppressed with `index_only_reason: "max_sessions_per_run_exceeded"`).
+  - `Ensure` sanitizes `session_id` to valid UTF-8, hashes IDs longer than `256` bytes or already starting with `"h:"` into `h:<sha256-prefix>` so raw IDs cannot collide with hashed IDs, and marks sessions beyond `DefaultMaxSessionsPerRun` (10,000) as `index_only` (ATIF steps suppressed with `index_only_reason: "max_sessions_per_run_exceeded"`).
   - `NextStepID(sid)` allocates strictly monotonic 1-based ATIF `step_id`s per session across files and generations.
   - `RecordParseError(sid, msg)` populates `stats.parse_error = {count, first_error <= 256 chars}`.
   - Call `em.EmitAllSessionMeta(...)` **once** at the end of `Convert`: emitting a second `session_meta` for the same `session_id` returns an error so per-file stats can never be silently dropped.
-  - **Claude-legacy overrides**: `claude-1` passes `MaxSessionIDBytes = 528` and `MaxSessionsPerRun = kit.UnlimitedSessions` via `kit.NewSessionTrackerWithLimits` to preserve pre-kit byte-identical output. New converters must leave both at their defaults (`256` bytes, `10,000` sessions/run per contract-v3 §F).
+  - **Claude-legacy overrides**: `claude-1` sets `MaxSessionIDBytes = 528`, `MaxSessionsPerRun = kit.UnlimitedSessions`, `AllowLegacySessionIDPrefix = true` (leaving pre-existing `"h:"` IDs unhashed), and a no-op `OnUnensuredSession` (for its deferred `pendingSess` path) to preserve pre-kit byte-identical output. New converters must leave all four at their strict defaults (`256` bytes, `10,000` sessions/run, `"h:"` hashing enabled, un-ensured session error enabled).
 - **Identifiers & dedupe keys**: cap free-form strings at ingestion with `kit.CapIdentifier(s, kit.DefaultMaxIdentifierBytes)` and build injective keys with `kit.BuildDedupeKey(harness, parts...)` or `kit.BuildDedupeKeyLengthPrefixed(harness, parts...)`.
 - **Type-tolerant native decoding**: decode loosely typed JSON fields with `kit.FlexString`, `kit.FlexBool`, `kit.FlexInt64Ptr`, `kit.FlexFloat64Ptr`, `kit.DecodeJSONObjectIfObject`, and `kit.DecodeJSONArrayIfArray` so unexpected JSON types on optional fields never drop a valid line.
 - **Timestamps**: parse with `kit.NormalizeTimestampStrict`; never fabricate `1970-01-01T00:00:00Z` or `time.Now()`. If a usage event lacks a valid timestamp, record a parse error and skip it; on ATIF steps omit `timestamp`.
@@ -116,22 +119,31 @@ Every converter PR must include:
 
 ## Contract invariants enforced by `kittest`
 
-Every converter output rule in contract v1 §2/§3 and contract-v3 §E/§F maps to
-an explicit check in `pkg/trajectory/convert/kit/kittest` (each pinned by a
-negative test in `kittest_test.go`):
+`kittest.ValidateOutputLines` uses `convjob.VerifyConverterStream` — the convert
+job's **real** per-line acceptance path (`outputStreamParser.ProcessLine`,
+`Finalize`, `orderSessions`, and `buildAndValidateATIFToFile`) — as its primary
+oracle, asserting zero dropped lines, zero duplicate-usage merges, zero dropped
+steps, zero degraded sessions, zero missing `session_meta` sessions, and zero
+ATIF validation errors (wrapper-owned `parsed_offsets` and `state` lines are
+appended automatically by the oracle).
+
+In addition to the convert job oracle, every converter output rule in contract
+v1 §2/§3 and contract-v3 §E/§F maps to an explicit check in
+`pkg/trajectory/convert/kit/kittest` (each pinned by a negative test in
+`kittest_test.go`):
 
 | # | Contract | Invariant | `kittest` check |
 |---|---|---|---|
-| 1 | v1 §2, §3 | Encoded JSONL line `<= MaxNormalizerLineBytes` (1 MiB) | `ValidateOutputLines` byte length check |
-| 2 | v1 §2, §3 | Valid JSON object with known `type` (`usage_record`, `atif_step`, `session_meta`) | `ValidateOutputLines` envelope decode & type switch |
-| 3 | v1 §3 | `usage_record` closed field allowlist, zero Hub-owned dimension fields, `<harness>:` `dedupe_key` prefix, valid RFC3339 `event_ts`, valid `status`/`calls >= 1`/`token_status`/`input_derivation`, non-negative ints, no int64 overflow | `ValidateUsageRecordLine` + `strippedDims == 0` |
-| 4 | v3 §E | Run-wide unique `dedupe_key` across all files and generations | `seenDedupe` map in `ValidateOutputLines` |
-| 5 | v1 §3 | `atif_step` structural rules, strictly monotonic `step_id` per session, ATIF-v1.8 JSON Schema, `extra.scion` allowlist | `ValidateATIFStepLine` + `atifv18.ValidateStepJSON` |
-| 6 | v1 §3, v3 §E | `session_meta` closed allowlist, valid `native_relative_path`, valid `agent`, `stats <= 64 KiB` | `ValidateSessionMetaLine` |
+| 1 | v1 §2, §3 | Encoded JSONL line `<= MaxNormalizerLineBytes` (1 MiB) | `convjob.VerifyConverterStream` + `ValidateOutputLines` byte length check |
+| 2 | v1 §2, §3 | Valid JSON object with known `type` (`usage_record`, `atif_step`, `session_meta`) | `convjob.VerifyConverterStream` + envelope decode & type switch |
+| 3 | v1 §3 | `usage_record` closed field allowlist, zero Hub-owned dimension fields, `<harness>:` `dedupe_key` prefix, valid RFC3339 `event_ts`, valid `status`/`calls >= 1`/`token_status`/`input_derivation`, non-negative ints, no int64 overflow | `convjob.VerifyConverterStream` + `ValidateUsageRecordLine` + `strippedDims == 0` |
+| 4 | v3 §E | Run-wide unique `dedupe_key` across all files and generations | `convjob.VerifyConverterStream` (`DuplicateUsageMerged == 0`) + `seenDedupe` map |
+| 5 | v1 §3 | `atif_step` structural rules, sequential 1-based `step_id` per session (`step_id == prev + 1`), ATIF-v1.8 JSON Schema, `extra.scion` allowlist | `convjob.VerifyConverterStream` (`DroppedSteps == 0`, `ATIFErrors == nil`) + `ValidateATIFStepLine` + `atifv18.ValidateStepJSON` + sequential check |
+| 6 | v1 §3, v3 §E | `session_meta` closed allowlist, valid `native_relative_path`, valid `agent`, `stats <= 64 KiB` | `convjob.VerifyConverterStream` + `ValidateSessionMetaLine` |
 | 7 | v3 §E | `session_meta.stats.parse_error` (when present) is an object with only `count` (integer `>= 1`) and optional `first_error` (string `<= 256` runes) | `validateSessionMetaStatsParseError` |
 | 8 | v3 §F | Non-empty `session_id <= MaxSessionIDBytes` (default `256`; `528` for `claude-1` legacy) on all record types | Non-empty + length check on `usage_record`, `atif_step`, `session_meta` |
-| 9 | v3 §F | Exactly one `session_meta` per `session_id` per run covering every session that emitted `atif_step` or `usage_record` (no duplicates, no orphans) | `metaSessions` uniqueness + `stepSessions`/`usageSessions` coverage |
-| 10 | v3 §F | Sessions-per-run cap (`MaxSessionsPerRun`, default `10,000`; `kit.UnlimitedSessions` for `claude-1` legacy): at most cap sessions emit `atif_step`; extra sessions carry `stats.index_only=true` and non-empty `index_only_reason` | Session cap check in `ValidateOutputLines` |
+| 9 | v3 §F | Exactly one `session_meta` per `session_id` per run covering every session that emitted `atif_step` or `usage_record` (no duplicates, no orphans) | `convjob.VerifyConverterStream` (`MissingMetaSessions == nil`) + `metaSessions` uniqueness + `stepSessions`/`usageSessions` coverage |
+| 10 | v3 §F | Sessions-per-run cap (`MaxSessionsPerRun`, default `10,000`; `kit.UnlimitedSessions` for `claude-1` legacy): at most cap sessions emit `atif_step`; extra sessions carry `stats.index_only=true` and non-empty `index_only_reason` | `convjob.VerifyConverterStream` + session cap check in `ValidateOutputLines` |
 | 11 | v3 §F | Determinism: byte-identical output over `>= 20` repeated in-process conversions (including reversed `in.Files` order) | `CheckConformance` loop (`MinDeterminismRuns = 20`) |
 | 12 | v3 §F | Non-empty output unless explicitly opted in via `ConformanceOptions.AllowEmpty` | `len(first.Lines) == 0` guard in `CheckConformance` |
 | 13 | v3 §E, §F | Bounded streaming memory: live heap growth per request `<= MaxBytesPerRequest` and projected 2 GiB heap `<= MaxProjected2GiBMiB`, sampled across all record types during `Convert` | `CheckMemorySlope` |

@@ -31,6 +31,7 @@ import (
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob"
 )
 
 // MinDeterminismRuns is the minimum number of repeated in-process conversions
@@ -176,12 +177,53 @@ func CheckFuzzInvariantsWithOptions(t testing.TB, conv convert.Converter, makeIn
 }
 
 // ValidateOutputLines validates an encoded stream of converter JSONL lines
-// against every Track 2 L1 output invariant in contract v1 §2/§3 and
-// contract-v3 §E/§F.
+// using the convert job's REAL acceptance path (convjob.VerifyConverterStream:
+// outputStreamParser + ATIF trajectory assembly/schema validation) as the
+// primary oracle, asserting zero drops, skips, duplicate merges, degraded
+// sessions, or protocol errors, followed by strict converter-contract checks
+// (non-empty/capped session_id, zero stripped usage dims, parse_error shape,
+// session_meta cardinality, and index_only cap metadata).
 func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, opts *ConformanceOptions) {
 	t.Helper()
 	cfg := resolveConformanceOptions(opts)
 
+	// 1. Primary oracle: run the convert job's REAL per-line ingestion and
+	// ATIF trajectory assembly path, asserting zero drops/merges/degradations.
+	if len(lines) > 0 {
+		verifyRes, err := convjob.VerifyConverterStream(lines, convjob.StreamVerifyOptions{
+			Harness:           harness,
+			ParserVersion:     harness + "-1",
+			MaxSessionsPerRun: cfg.MaxSessionsPerRun,
+		})
+		if err != nil {
+			t.Fatalf("convjob acceptance oracle rejected stream: %v", err)
+		}
+		if verifyRes.DroppedLines > 0 {
+			t.Fatalf("convjob acceptance oracle dropped %d line(s) (first_error=%q)",
+				verifyRes.DroppedLines, verifyRes.FirstDropError)
+		}
+		if verifyRes.DuplicateUsageMerged > 0 {
+			t.Fatalf("convjob acceptance oracle merged %d duplicate dedupe_key usage record(s)",
+				verifyRes.DuplicateUsageMerged)
+		}
+		if verifyRes.DroppedSteps > 0 {
+			t.Fatalf("convjob acceptance oracle dropped %d atif_step record(s)", verifyRes.DroppedSteps)
+		}
+		if verifyRes.DegradedSessions > 0 {
+			t.Fatalf("convjob acceptance oracle degraded %d session(s)", verifyRes.DegradedSessions)
+		}
+		if len(verifyRes.MissingMetaSessions) > 0 {
+			t.Fatalf("convjob acceptance oracle found %d session(s) without a session_meta: %v",
+				len(verifyRes.MissingMetaSessions), verifyRes.MissingMetaSessions)
+		}
+		if len(verifyRes.ATIFErrors) > 0 {
+			t.Fatalf("convjob acceptance oracle ATIF assembly/schema failed: %v", verifyRes.ATIFErrors)
+		}
+	}
+
+	// 2. Strict converter-level checks covering invariants that the convert
+	// job normalizes or strips silently (session_id cap, stripped usage dims,
+	// stats.parse_error shape, duplicate session_meta, index_only metadata).
 	seenDedupe := make(map[string]struct{})
 	prevStepBySession := make(map[string]int)
 	stepSessions := make(map[string]bool)
@@ -232,6 +274,10 @@ func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, opts *Con
 			}
 			if len(sid) > cfg.MaxSessionIDBytes {
 				t.Fatalf("line %d step session_id exceeds %d bytes: len=%d", i, cfg.MaxSessionIDBytes, len(sid))
+			}
+			if st.StepID != prevStepBySession[sid]+1 {
+				t.Fatalf("line %d atif_step for session %q has non-sequential step_id %d (want %d)",
+					i, sid, st.StepID, prevStepBySession[sid]+1)
 			}
 			if err := atifv18.ValidateStepJSON(env.Step); err != nil {
 				t.Fatalf("line %d ValidateStepJSON failed: %v", i, err)

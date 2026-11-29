@@ -284,7 +284,7 @@ func TestCheckConformance_RejectsEveryContractViolation(t *testing.T) {
 	}{
 		{
 			name:       "rule1_line_exceeds_1MiB",
-			wantSubstr: "MaxNormalizerLineBytes",
+			wantSubstr: "exceeds",
 			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
 				if err := emit(validStep("s1", 1, strings.Repeat("x", telemetrycontract.MaxNormalizerLineBytes+100))); err != nil {
 					return err
@@ -301,7 +301,7 @@ func TestCheckConformance_RejectsEveryContractViolation(t *testing.T) {
 		},
 		{
 			name:       "rule3_invalid_usage_bad_dedupe_prefix",
-			wantSubstr: "ValidateUsageRecordLine",
+			wantSubstr: "dropped",
 			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
 				if err := emit(validUsage("s1", "wrongprefix:1")); err != nil {
 					return err
@@ -323,21 +323,44 @@ func TestCheckConformance_RejectsEveryContractViolation(t *testing.T) {
 			}},
 		},
 		{
-			name:       "rule5_non_monotonic_atif_step_id",
-			wantSubstr: "ValidateATIFStepLine",
+			name:       "rule5a_non_monotonic_atif_step_id",
+			wantSubstr: "dropped",
 			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
-				if err := emit(validStep("s1", 2, "a")); err != nil {
+				if err := emit(validStep("s1", 1, "a")); err != nil {
 					return err
 				}
-				if err := emit(validStep("s1", 2, "b")); err != nil {
+				if err := emit(validStep("s1", 1, "b")); err != nil {
 					return err
 				}
 				return emit(validMeta("s1", nil))
 			}},
 		},
 		{
-			name:       "rule5_invalid_atif_schema_disallowed_extra_scion",
-			wantSubstr: "ValidateATIFStepLine",
+			name:       "rule5b_atif_step_id_gap_1_then_3",
+			wantSubstr: "not sequential",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				if err := emit(validStep("s1", 1, "a")); err != nil {
+					return err
+				}
+				if err := emit(validStep("s1", 3, "b")); err != nil {
+					return err
+				}
+				return emit(validMeta("s1", nil))
+			}},
+		},
+		{
+			name:       "rule5c_atif_step_id_starts_at_5",
+			wantSubstr: "not sequential",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				if err := emit(validStep("s1", 5, "a")); err != nil {
+					return err
+				}
+				return emit(validMeta("s1", nil))
+			}},
+		},
+		{
+			name:       "rule5d_invalid_atif_schema_disallowed_extra_scion",
+			wantSubstr: "dropped",
 			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
 				rec := validStep("s1", 1, "a")
 				rec.ATIFStep.Extra = map[string]any{"scion": map[string]any{"forbidden": "x"}}
@@ -349,7 +372,7 @@ func TestCheckConformance_RejectsEveryContractViolation(t *testing.T) {
 		},
 		{
 			name:       "rule6_invalid_session_meta_path",
-			wantSubstr: "ValidateSessionMetaLine",
+			wantSubstr: "invalid session_meta",
 			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
 				return emit(convert.Record{
 					Type: convert.RecordTypeSessionMeta,
