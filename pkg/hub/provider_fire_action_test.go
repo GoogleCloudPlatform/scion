@@ -741,3 +741,58 @@ func TestProviderFireAction_IsolatedAuthzGuards(t *testing.T) {
 		assert.Equal(t, "github.comment refused", refusal.Reason)
 	})
 }
+
+type unregisteredPreFireProviderAction struct {
+	kind string
+}
+
+func (a unregisteredPreFireProviderAction) Kind() string { return a.kind }
+func (a unregisteredPreFireProviderAction) ValidatePayload(context.Context, []byte) error {
+	return nil
+}
+func (a unregisteredPreFireProviderAction) Fire(context.Context, source.ActionFireRequest) (source.ActionFireResult, error) {
+	return source.ActionFireResult{}, nil
+}
+
+// TestProviderFireAction_PreauthorizeFailsClosedWhenPreFireGuardPolicyUnregistered
+// defeats Security L1: when a providerFireAction requires pre-fire guards
+// (subjectToPreFireGuards=true) but its action kind is not registered in
+// trigger.ActionSubjectToPreFireGuards, Preauthorize must fail closed.
+func TestProviderFireAction_PreauthorizeFailsClosedWhenPreFireGuardPolicyUnregistered(t *testing.T) {
+	f, _, proj := setupGitHubCommentFixture(t, "prefire-fail-closed")
+	ctx := context.Background()
+
+	const kind = "test.unregistered_prefire_guard"
+	require.False(t, trigger.ActionSubjectToPreFireGuards(kind), "precondition: kind must not be registered")
+
+	action := &providerFireAction{
+		srv:                    f.srv,
+		action:                 unregisteredPreFireProviderAction{kind: kind},
+		subjectToPreFireGuards: true,
+	}
+	req := hubfire.FireRequest{
+		ProjectID:  proj.ID,
+		ActionType: kind,
+		Authority: hubfire.RecordedAuthority{
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   "trig-unreg",
+			FireID:         "fire-unreg",
+		},
+		Event: &hubfire.FireEvent{
+			ID:         "ev-unreg",
+			ProjectID:  proj.ID,
+			SourceKind: store.TriggerSourceKindGitHub,
+			Type:       "github.issue_comment.created",
+			Attributes: map[string]string{
+				"repo":   "acme/widgets",
+				"number": "42",
+				"sender": "alice",
+			},
+		},
+	}
+
+	refusal, err := action.Preauthorize(ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, refusal, "Preauthorize must fail closed when subjectToPreFireGuards is set but policy is unregistered")
+	assert.Equal(t, kind+" refused", refusal.Reason)
+}
