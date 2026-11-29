@@ -234,6 +234,23 @@ func HarnessTrajectorySpecFor(harness string) (HarnessTrajectorySpec, bool) {
 	return spec, true
 }
 
+// RegisteredHarnessTrajectorySpecs returns defensive copies of all built-in
+// harness trajectory specifications sorted by Harness name.
+func RegisteredHarnessTrajectorySpecs() []HarnessTrajectorySpec {
+	names := make([]string, 0, len(harnessTrajectoryRegistry))
+	for h := range harnessTrajectoryRegistry {
+		names = append(names, h)
+	}
+	sort.Strings(names)
+	out := make([]HarnessTrajectorySpec, 0, len(names))
+	for _, h := range names {
+		if spec, ok := HarnessTrajectorySpecFor(h); ok {
+			out = append(out, spec)
+		}
+	}
+	return out
+}
+
 // UsageRecordInput is the validated input form of a converter "usage_record"
 // stdout line before enrichment (contract §3).
 type UsageRecordInput struct {

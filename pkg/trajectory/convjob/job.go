@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
 )
 
@@ -658,9 +659,10 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 }
 
 func resolveParserVersion(harness, override string, supported map[string][]string) (string, bool) {
-	spec, ok := telemetrycontract.HarnessTrajectorySpecFor(harness)
 	defaultPV := ""
-	if ok {
+	if c, ok := convert.Lookup(harness, ""); ok {
+		defaultPV = c.ParserVersion()
+	} else if spec, ok := telemetrycontract.HarnessTrajectorySpecFor(harness); ok {
 		defaultPV = spec.ConverterParserVersion
 	}
 
@@ -680,6 +682,9 @@ func resolveParserVersion(harness, override string, supported map[string][]strin
 		}
 		return pv, false
 	}
+	if _, ok := convert.Lookup(harness, pv); ok {
+		return pv, true
+	}
 	return pv, defaultPV != "" && pv == defaultPV
 }
 
@@ -694,26 +699,17 @@ func isAnyHarnessImplementing(pv string, supported map[string][]string) bool {
 		}
 		return false
 	}
-	// Check built-in registry harnesses. Currently "claude" is registered;
-	// derive harness prefix from pv ("<harness>-<N>") as a lookup hint.
-	if spec, ok := telemetrycontract.HarnessTrajectorySpecFor("claude"); ok && spec.ConverterParserVersion == pv {
-		return true
+	for _, h := range convert.RegisteredHarnesses() {
+		if _, ok := convert.Lookup(h, pv); ok {
+			return true
+		}
 	}
-	if idx := lastDashIndex(pv); idx > 0 {
-		if spec, ok := telemetrycontract.HarnessTrajectorySpecFor(pv[:idx]); ok && spec.ConverterParserVersion == pv {
+	for _, spec := range telemetrycontract.RegisteredHarnessTrajectorySpecs() {
+		if spec.ConverterParserVersion == pv {
 			return true
 		}
 	}
 	return false
-}
-
-func lastDashIndex(s string) int {
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == '-' {
-			return i
-		}
-	}
-	return -1
 }
 
 func defaultConverterCommand(harness, parserVersion string) ([]string, error) {

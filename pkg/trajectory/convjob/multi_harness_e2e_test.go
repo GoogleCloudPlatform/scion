@@ -1,0 +1,454 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package convjob
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude" // register built-in claude converter
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
+)
+
+// fakeSecondHarnessConverter is a test-only second harness converter built on
+// kit for "antigravity" (which already has allow-listed trajectory rules in
+// telemetrycontract but no built-in converter yet).
+type fakeSecondHarnessConverter struct {
+	calls atomic.Int64
+}
+
+func (*fakeSecondHarnessConverter) Harness() string       { return "antigravity" }
+func (*fakeSecondHarnessConverter) ParserVersion() string { return "antigravity-1" }
+
+func (f *fakeSecondHarnessConverter) Convert(ctx context.Context, in convert.Input, emit func(convert.Record) error) error {
+	f.calls.Add(1)
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:       f.Harness(),
+		ParserVersion: f.ParserVersion(),
+		AgentName:     "antigravity",
+	}, emit)
+	if err != nil {
+		return err
+	}
+
+	for _, file := range kit.SortFiles(in.Files) {
+		if file.Reader == nil {
+			continue
+		}
+		sc := bufio.NewScanner(file.Reader)
+		lineNo := 0
+		for sc.Scan() {
+			lineNo++
+			raw := bytes.TrimSpace(sc.Bytes())
+			if len(raw) == 0 {
+				continue
+			}
+			var ev struct {
+				SessionID string           `json:"session_id"`
+				ID        string           `json:"id"`
+				TS        string           `json:"ts"`
+				Model     string           `json:"model"`
+				Text      string           `json:"text"`
+				Input     kit.FlexInt64Ptr `json:"input"`
+				Output    kit.FlexInt64Ptr `json:"output"`
+			}
+			if err := json.Unmarshal(raw, &ev); err != nil {
+				continue
+			}
+			sid := ev.SessionID
+			if sid == "" {
+				sid = "ag-sess"
+			}
+			sess := em.Sessions().Ensure(sid, file.NativeRelativePath, false, "", "")
+			if ev.Model != "" && sess.DefaultModel == "" {
+				sess.DefaultModel = ev.Model
+			}
+			ts := kit.NormalizeTimestampStrict(ev.TS)
+			if ts != "" {
+				model, modelSrc := kit.ResolveModel(ev.Model)
+				if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
+					SessionID:       sess.SessionID,
+					DedupeKey:       kit.BuildDedupeKey(f.Harness(), ev.ID),
+					EventTS:         ts,
+					Model:           model,
+					ModelSource:     modelSrc,
+					Status:          telemetrycontract.UsageRecordStatusOK,
+					Calls:           1,
+					Input:           kit.NonNegPtr(ev.Input.Val),
+					Output:          kit.NonNegPtr(ev.Output.Val),
+					InputDerivation: telemetrycontract.InputDerivationReported,
+					TokenStatus:     telemetrycontract.TokenStatusReported,
+				}); err != nil {
+					return err
+				}
+			}
+			calls := 1
+			step := &atifv18.Step{
+				StepID:       em.Sessions().NextStepID(sess.SessionID),
+				Timestamp:    kit.OptStrPtr(ts),
+				Source:       "agent",
+				ModelName:    kit.OptStrPtr(ev.Model),
+				Message:      atifv18.TextMessage(ev.Text),
+				LLMCallCount: &calls,
+			}
+			if ev.Input.Val != nil || ev.Output.Val != nil {
+				step.Metrics = &atifv18.Metrics{
+					PromptTokens:     kit.NonNegPtr(ev.Input.Val),
+					CompletionTokens: kit.NonNegPtr(ev.Output.Val),
+				}
+			}
+			if err := em.EmitStep(sess.SessionID, step); err != nil {
+				return err
+			}
+		}
+		if err := sc.Err(); err != nil {
+			return err
+		}
+	}
+	return em.EmitAllSessionMeta("0.1.0", nil)
+}
+
+// registryDispatchExecutor executes converters looked up via convert.Lookup
+// using the v1 §2 stdio protocol, proving end-to-end registry-driven routing
+// without hard-coding any harness name.
+type registryDispatchExecutor struct {
+	routed []string
+}
+
+func (e *registryDispatchExecutor) Execute(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+	var in converterRequest
+	if err := json.Unmarshal(req.Input, &in); err != nil {
+		return nil, fmt.Errorf("decode request: %w", err)
+	}
+	conv, ok := convert.Lookup(in.Harness, in.ParserVersion)
+	if !ok {
+		return &trajectory.NormalizeExecResult{
+			ExitCode: 1,
+			Stderr:   []byte(fmt.Sprintf("no converter registered for harness %q parser_version %q", in.Harness, in.ParserVersion)),
+		}, nil
+	}
+	e.routed = append(e.routed, fmt.Sprintf("%s:%s", in.Harness, in.ParserVersion))
+
+	var files []convert.File
+	var opened []*os.File
+	defer func() {
+		for _, f := range opened {
+			_ = f.Close()
+		}
+	}()
+	offsets := make(map[string]int64, len(in.Artifacts))
+	for _, art := range in.Artifacts {
+		f, err := os.Open(art.Path)
+		if err != nil {
+			return &trajectory.NormalizeExecResult{ExitCode: 1, Stderr: []byte(err.Error())}, nil
+		}
+		opened = append(opened, f)
+		files = append(files, convert.File{
+			NativeRelativePath: art.Key,
+			Generation:         art.Generation,
+			Reader:             f,
+			EndOffset:          art.EndOffset,
+		})
+		offsets[art.Key] = art.EndOffset
+	}
+
+	var outLines [][]byte
+	emitLine := func(b []byte) error {
+		if len(b) == 0 {
+			return nil
+		}
+		if req.OnStdoutLine != nil {
+			return req.OnStdoutLine(b)
+		}
+		outLines = append(outLines, b)
+		return nil
+	}
+
+	err := conv.Convert(ctx, convert.Input{
+		Files:          files,
+		HarnessVersion: in.HarnessVersion,
+		RunID:          in.Run.RunID,
+		AgentID:        in.Run.AgentID,
+	}, func(rec convert.Record) error {
+		b, err := convert.MarshalRecord(rec)
+		if err != nil {
+			return err
+		}
+		return emitLine(b)
+	})
+	if err != nil {
+		return &trajectory.NormalizeExecResult{ExitCode: 1, Stderr: []byte(err.Error())}, nil
+	}
+
+	po, _ := json.Marshal(map[string]any{"type": "parsed_offsets", "offsets": offsets})
+	if err := emitLine(po); err != nil {
+		return nil, err
+	}
+	st, _ := json.Marshal(map[string]any{"type": "state", "state": map[string]any{}})
+	if err := emitLine(st); err != nil {
+		return nil, err
+	}
+
+	return &trajectory.NormalizeExecResult{ExitCode: 0, StdoutLines: outLines}, nil
+}
+
+// TestMultiHarnessRoutingEndToEnd registers a test-only second harness
+// converter ("antigravity" / "antigravity-1") and drives convjob.Run end to
+// end over LocalStorage with runs of:
+//   - claude (built-in converter -> claude-1)
+//   - antigravity (test-only second converter -> antigravity-1)
+//   - opencode (no converter registered -> skipped_no_converter)
+//
+// Verifies per-harness routing, parser_version, harness stamping, ATIF
+// validity, and --parser-version without --harness.
+func TestMultiHarnessRoutingEndToEnd(t *testing.T) {
+	fakeAG := &fakeSecondHarnessConverter{}
+	cleanup := convert.RegisterTemporary(fakeAG)
+	t.Cleanup(cleanup)
+
+	const hubID = "hub-multi-harness"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+
+	claudeFixture, err := os.ReadFile(filepath.Join("..", "convert", "claude", "testdata", "sess-alpha.jsonl"))
+	if err != nil {
+		t.Fatalf("read claude fixture: %v", err)
+	}
+	agTranscript := []byte(`{"session_id":"ag-sess-1","id":"req-ag-1","ts":"2026-11-26T10:00:01Z","model":"gemini-3-pro","text":"hello from antigravity","input":120,"output":45}` + "\n")
+	opencodePayload := []byte("sqlite-placeholder-bytes")
+
+	tCommit := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+
+	// 1. Claude run.
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-mh", agentID: "agent-claude", runID: "run-claude-1",
+		harness: "claude", relPath: ".claude/projects/-workspace/sess-alpha.jsonl",
+		generation: 0, byteStart: 0, raw: claudeFixture, committedAt: tCommit, v2: true,
+	})
+	// 2. Antigravity run (second registered converter).
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-mh", agentID: "agent-ag", runID: "run-ag-1",
+		harness: "antigravity", relPath: ".gemini/antigravity-cli/brain/ag-sess-1/.system_generated/logs/transcript_full.jsonl",
+		generation: 0, byteStart: 0, raw: agTranscript, committedAt: tCommit.Add(time.Minute), v2: true,
+	})
+	// 3. OpenCode run (harness with no registered converter).
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-mh", agentID: "agent-oc", runID: "run-oc-1",
+		harness: "opencode", relPath: ".local/share/opencode/opencode.db",
+		generation: 0, byteStart: 0, raw: opencodePayload, committedAt: tCommit.Add(2 * time.Minute), v2: true,
+	})
+
+	exec := &registryDispatchExecutor{}
+	sum, err := Run(context.Background(), Options{
+		Storage:   loc,
+		HubID:     hubID,
+		BaseURI:   "file://" + filepath.Join(rootDir, hubID),
+		Settle:    time.Hour,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  exec,
+		InProcess: true,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if sum.ExitCode() != ExitCodeOK {
+		t.Fatalf("ExitCode = %d, want 0 (summary=%+v)", sum.ExitCode(), sum)
+	}
+	if sum.DiscoveredRuns != 3 || sum.ConvertedRuns != 2 || sum.SkippedRuns != 1 || sum.ParseFailedRuns != 0 {
+		t.Fatalf("unexpected summary counts: discovered=%d converted=%d skipped=%d failed=%d runs=%+v",
+			sum.DiscoveredRuns, sum.ConvertedRuns, sum.SkippedRuns, sum.ParseFailedRuns, sum.Runs)
+	}
+	if fakeAG.calls.Load() != 1 {
+		t.Fatalf("fake antigravity converter called %d times, want 1", fakeAG.calls.Load())
+	}
+
+	byRun := map[string]RunOutcome{}
+	for _, r := range sum.Runs {
+		byRun[r.RunID] = r
+	}
+
+	// Verify Claude run outcome & stamped L1 outputs.
+	claudeOut := byRun["run-claude-1"]
+	if claudeOut.Status != RunStatusConverted || claudeOut.Harness != "claude" || claudeOut.ParserVersion != "claude-1" {
+		t.Fatalf("unexpected claude outcome: %+v", claudeOut)
+	}
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-mh", "agent-claude", "run-claude-1", "claude", "claude-1", 1, claudeOut.DT)
+
+	// Verify Antigravity run outcome & stamped L1 outputs.
+	agOut := byRun["run-ag-1"]
+	if agOut.Status != RunStatusConverted || agOut.Harness != "antigravity" || agOut.ParserVersion != "antigravity-1" || agOut.UsageRecordCount != 1 {
+		t.Fatalf("unexpected antigravity outcome: %+v", agOut)
+	}
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-mh", "agent-ag", "run-ag-1", "antigravity", "antigravity-1", 1, agOut.DT)
+
+	// Verify OpenCode run skipped cleanly with counted reason.
+	ocOut := byRun["run-oc-1"]
+	if ocOut.Status != RunStatusSkippedNoConverter || ocOut.Harness != "opencode" || ocOut.ParserVersion != "" {
+		t.Fatalf("unexpected opencode outcome: %+v", ocOut)
+	}
+
+	// Verify --parser-version antigravity-1 WITHOUT --harness works via registry
+	// (no hardcoded harness names in isAnyHarnessImplementing).
+	sumPV, err := Run(context.Background(), Options{
+		Storage:       loc,
+		HubID:         hubID,
+		BaseURI:       "file://" + filepath.Join(rootDir, hubID),
+		ParserVersion: "antigravity-1",
+		Settle:        time.Hour,
+		SettleSet:     true,
+		Now:           func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:      exec,
+		InProcess:     true,
+	})
+	if err != nil {
+		t.Fatalf("Run --parser-version antigravity-1 failed: %v", err)
+	}
+	byRunPV := map[string]RunOutcome{}
+	for _, r := range sumPV.Runs {
+		byRunPV[r.RunID] = r
+	}
+	if byRunPV["run-ag-1"].Status != RunStatusSkippedAlreadyDone {
+		t.Fatalf("expected run-ag-1 skipped_already_converted, got %+v", byRunPV["run-ag-1"])
+	}
+	if byRunPV["run-claude-1"].Status != RunStatusSkippedFiltered {
+		t.Fatalf("expected run-claude-1 skipped_filtered for --parser-version antigravity-1, got %+v", byRunPV["run-claude-1"])
+	}
+	if byRunPV["run-oc-1"].Status != RunStatusSkippedFiltered {
+		t.Fatalf("expected run-oc-1 skipped_filtered for --parser-version antigravity-1, got %+v", byRunPV["run-oc-1"])
+	}
+
+	// Unknown parser version must still fail fast.
+	if _, err := Run(context.Background(), Options{
+		Storage:       loc,
+		HubID:         hubID,
+		ParserVersion: "nonexistent-99",
+		InProcess:     true,
+	}); err == nil {
+		t.Fatal("expected error for unimplemented --parser-version nonexistent-99")
+	}
+}
+
+func verifyStampedUsageAndATIF(t *testing.T, loc *storage.LocalStorage, hubID, proj, agent, runID, wantHarness, wantPV string, seq int, dt string) {
+	t.Helper()
+	invPath := l1.RunInventoryObjectPath(hubID, dt, proj, agent, runID, wantPV, seq)
+	var inv telemetrycontract.RunInventory
+	if err := json.Unmarshal(readAllObject(t, loc, invPath), &inv); err != nil {
+		t.Fatalf("unmarshal inventory %s: %v", invPath, err)
+	}
+	if inv.ParserVersion != wantPV || len(inv.Chunks) == 0 {
+		t.Fatalf("unexpected inventory for %s: %+v", runID, inv)
+	}
+	chunkPath := l1.UsageRecordsObjectPath(hubID, dt, proj, agent, runID, wantPV, seq, inv.Chunks[0].ChunkID)
+	chunkRaw := gunzipBytes(t, readAllObject(t, loc, chunkPath))
+	sc := bufio.NewScanner(bytes.NewReader(chunkRaw))
+	rows := 0
+	for sc.Scan() {
+		var row struct {
+			Harness       string `json:"harness"`
+			ParserVersion string `json:"parser_version"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
+			t.Fatalf("unmarshal usage row for %s: %v", runID, err)
+		}
+		if row.Harness != wantHarness || row.ParserVersion != wantPV {
+			t.Fatalf("run %s usage row stamped (harness=%q, pv=%q), want (%q, %q)",
+				runID, row.Harness, row.ParserVersion, wantHarness, wantPV)
+		}
+		rows++
+	}
+	if rows == 0 {
+		t.Fatalf("run %s produced 0 usage rows", runID)
+	}
+
+	markerPath := l1.CompletionMarkerObjectPath(hubID, proj, agent, runID, wantPV, seq)
+	var marker l1.SessionIndex
+	if err := json.Unmarshal(readAllObject(t, loc, markerPath), &marker); err != nil {
+		t.Fatalf("unmarshal marker %s: %v", markerPath, err)
+	}
+	if marker.ParserVersion != wantPV || len(marker.Sessions) == 0 {
+		t.Fatalf("unexpected marker for %s: %+v", runID, marker)
+	}
+	for _, s := range marker.Sessions {
+		if s.ATIFObject == nil {
+			t.Fatalf("run %s session %s missing ATIF object", runID, s.SessionID)
+		}
+		atifJSON := gunzipBytes(t, readAllObject(t, loc, *s.ATIFObject))
+		if err := atifv18.ValidateTrajectoryJSON(atifJSON); err != nil {
+			t.Fatalf("run %s ATIF invalid: %v", runID, err)
+		}
+		var traj struct {
+			Agent struct {
+				Extra struct {
+					Scion struct {
+						ParserVersion string `json:"parser_version"`
+					} `json:"scion"`
+				} `json:"extra"`
+			} `json:"agent"`
+		}
+		if err := json.Unmarshal(atifJSON, &traj); err != nil {
+			t.Fatalf("unmarshal ATIF %s: %v", *s.ATIFObject, err)
+		}
+		if traj.Agent.Extra.Scion.ParserVersion != wantPV {
+			t.Fatalf("run %s ATIF agent.extra.scion.parser_version = %q, want %q",
+				runID, traj.Agent.Extra.Scion.ParserVersion, wantPV)
+		}
+	}
+}
+
+// TestConvjobHasNoHardcodedHarnessNames guards that non-test production code in
+// pkg/trajectory/convjob stays 100% registry-driven and never hard-codes a
+// specific harness name.
+func TestConvjobHasNoHardcodedHarnessNames(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	forbidden := []string{`"claude"`, `"codex"`, `"gemini-cli"`, `"antigravity"`, `"opencode"`}
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		text := string(src)
+		for _, tok := range forbidden {
+			if strings.Contains(text, tok) {
+				t.Errorf("%s contains hard-coded harness literal %s; convjob must stay registry-driven", name, tok)
+			}
+		}
+	}
+}

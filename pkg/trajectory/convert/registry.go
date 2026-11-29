@@ -45,6 +45,33 @@ func Register(c Converter) {
 	converters[h] = c
 }
 
+// RegisterTemporary registers c for harness and returns a cleanup function
+// that restores the previous registration (if any). Intended for tests that
+// register a temporary fake harness converter without leaking global state.
+func RegisterTemporary(c Converter) (cleanup func()) {
+	if c == nil {
+		panic("convert.RegisterTemporary: nil converter")
+	}
+	h := c.Harness()
+	pv := c.ParserVersion()
+	if h == "" || pv == "" {
+		panic(fmt.Sprintf("convert.RegisterTemporary: harness (%q) and parser version (%q) must be non-empty", h, pv))
+	}
+	regMu.Lock()
+	prev, hadPrev := converters[h]
+	converters[h] = c
+	regMu.Unlock()
+	return func() {
+		regMu.Lock()
+		defer regMu.Unlock()
+		if hadPrev {
+			converters[h] = prev
+		} else {
+			delete(converters, h)
+		}
+	}
+}
+
 // Lookup returns the registered converter for harness. If parserVersion is
 // non-empty, it must match the converter's ParserVersion().
 func Lookup(harness, parserVersion string) (Converter, bool) {
