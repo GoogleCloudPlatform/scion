@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -1569,7 +1570,7 @@ func (s *Server) handleHarnessConfigReimport(w http.ResponseWriter, r *http.Requ
 
 	var req ReimportHarnessConfigRequest
 	if r.Body != nil && r.Body != http.NoBody {
-		if err := readJSON(r, &req); err != nil {
+		if err := readJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
 			BadRequest(w, "Invalid request body: "+err.Error())
 			return
 		}

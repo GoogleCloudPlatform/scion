@@ -357,6 +357,12 @@ func TestAuthzBeforeRead_Reimports(t *testing.T) {
 				assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 				assert.Greater(t, cr.bytesRead.Load(), int64(0))
 			})
+
+			t.Run("authorized admin accepts empty non-NoBody request body", func(t *testing.T) {
+				cr := newAuthzBeforeReadCountingReader([]byte{})
+				rec := doAuthzBeforeReadReq(t, srv, http.MethodPost, tc.path, cr, adminAuth)
+				assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+			})
 		})
 	}
 }
