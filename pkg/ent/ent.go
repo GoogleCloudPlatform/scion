@@ -83,6 +83,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/limitdefinition"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpauthattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/membershiplosscheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
@@ -284,6 +285,7 @@ func checkColumn(t, c string) error {
 			lifecyclehook.Table:                 lifecyclehook.ValidColumn,
 			lifecyclehookagentphase.Table:       lifecyclehookagentphase.ValidColumn,
 			limitdefinition.Table:               limitdefinition.ValidColumn,
+			mcpauthattempt.Table:                mcpauthattempt.ValidColumn,
 			maintenanceoperation.Table:          maintenanceoperation.ValidColumn,
 			maintenanceoperationrun.Table:       maintenanceoperationrun.ValidColumn,
 			membershiplosscheck.Table:           membershiplosscheck.ValidColumn,

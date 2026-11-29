@@ -53,6 +53,11 @@
 - [agent.secrets.access](#agentsecretsaccess) — List, read, write and delete the secrets available to the calling agent: its own agent-scoped secrets, its project's and its creating user's. A user-scope write is held as a pending secret for the owner's approval (secret.user.pending.*)
 - [agent.stopall](#agentstopall) — Stop all running agents on the hub
 - [agent.stopall.project](#agentstopallproject) — Stop all running agents in a project
+- [agent.mcpauth.create](#agentmcpauthcreate) — Start a native MCP client OAuth login or health-check attempt on an agent. Requires an interactive local human session, caller == agent.created_by, live agent.attach, and hub.mcp_client_auth enabled (404 while off). Agents, visitors, and UATs are refused.
+- [agent.mcpauth.read](#agentmcpauthread) — Poll sanitized status of an MCP client auth attempt. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off). Returns nondisclosing 404 for unauthorized IDs.
+- [agent.mcpauth.authorizationlink](#agentmcpauthauthorizationlink) — Fetch the in-memory OAuth authorization link for an awaiting MCP client auth attempt. Sets Cache-Control: no-store and Referrer-Policy: no-referrer, bypasses response compression, and never persists the URL. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off).
+- [agent.mcpauth.check](#agentmcpauthcheck) — Trigger a native MCP server health check on an authorized or verification_failed attempt. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off).
+- [agent.mcpauth.cancel](#agentmcpauthcancel) — Cancel an active MCP client auth attempt via CAS and terminate its container-side process. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off).
 - [project.membership.add](#projectmembershipadd) — Add a member to a project with a specified role
 - [project.membership.update](#projectmembershipupdate) — Change a project member's role
 - [project.membership.remove](#projectmembershipremove) — Remove a member from a project
@@ -2322,6 +2327,214 @@
 ### Tests
 
 - `pkg/hub:TestStopAllHubForm_RequiresStopAllSelectorAndHubBoundary`
+
+---
+
+## agent.mcpauth.create
+
+**Domain:** agent
+
+**Description:** Start a native MCP client OAuth login or health-check attempt on an agent. Requires an interactive local human session, caller == agent.created_by, live agent.attach, and hub.mcp_client_auth enabled (404 while off). Agents, visitors, and UATs are refused.
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/agents/{id}/mcp-auth/attempts` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `agent.attach`
+
+**Resource Resolver:** agent-from-url
+
+**Effects:** `create-resource`, `emit-external-effect`
+
+### Audit
+
+- **Event Type:** `agent.mcpauth.create`
+- **Context Fields:** actor_id, agent_id, attempt_id, server_name, mode
+- **After Fields:** attempt_id, state, version
+- **Atomic:** No
+- **Non-Atomic Justification:** Attempt row is committed before broker dispatch; audit records metadata only (never OAuth URLs or tokens)
+
+### External Effect Policy
+
+- **Delivery:** `fire_and_forget`
+- **Failure Mode:** `log_and_continue`
+- **Idempotency:** request_id
+- **Retry:** unique (owner_user_id, request_id) replays identical parameters or returns 409 on changed parameters; broker mutex enforces single active attempt per (hub_id, project_id, container_id, server_name)
+- **Auth Before Emit:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`, `conflict`
+
+### Tests
+
+- `pkg/hub:TestMCPAuth_EndToEndAndAuthz`
+
+---
+
+## agent.mcpauth.read
+
+**Domain:** agent
+
+**Description:** Poll sanitized status of an MCP client auth attempt. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off). Returns nondisclosing 404 for unauthorized IDs.
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `agent.attach`
+
+**Resource Resolver:** agent-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestMCPAuth_EndToEndAndAuthz`
+
+---
+
+## agent.mcpauth.authorizationlink
+
+**Domain:** agent
+
+**Description:** Fetch the in-memory OAuth authorization link for an awaiting MCP client auth attempt. Sets Cache-Control: no-store and Referrer-Policy: no-referrer, bypasses response compression, and never persists the URL. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off).
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}/authorization-link` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `agent.attach`
+
+**Resource Resolver:** agent-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`, `conflict`
+
+### Tests
+
+- `pkg/hub:TestMCPAuth_EndToEndAndAuthz`
+
+---
+
+## agent.mcpauth.check
+
+**Domain:** agent
+
+**Description:** Trigger a native MCP server health check on an authorized or verification_failed attempt. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off).
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}/check` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `agent.attach`
+
+**Resource Resolver:** agent-from-url
+
+**Effects:** `update-resource`, `emit-external-effect`
+
+### Audit
+
+- **Event Type:** `agent.mcpauth.check`
+- **Context Fields:** actor_id, agent_id, attempt_id, server_name
+- **After Fields:** attempt_id, state, version
+- **Atomic:** No
+- **Non-Atomic Justification:** CAS transition to checking commits before broker health check dispatch
+
+### External Effect Policy
+
+- **Delivery:** `fire_and_forget`
+- **Failure Mode:** `log_and_continue`
+- **Idempotency:** expected_version
+- **Retry:** duplicate check while checking returns 202 idempotently; CAS enforces state IN (authorized, verification_failed)
+- **Auth Before Emit:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`, `conflict`
+
+### Tests
+
+- `pkg/hub:TestMCPAuth_EndToEndAndAuthz`
+
+---
+
+## agent.mcpauth.cancel
+
+**Domain:** agent
+
+**Description:** Cancel an active MCP client auth attempt via CAS and terminate its container-side process. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off).
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}/cancel` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `agent.attach`
+
+**Resource Resolver:** agent-from-url
+
+**Effects:** `update-resource`, `emit-external-effect`
+
+### Audit
+
+- **Event Type:** `agent.mcpauth.cancel`
+- **Context Fields:** actor_id, agent_id, attempt_id, server_name
+- **After Fields:** attempt_id, state, version
+- **Atomic:** No
+- **Non-Atomic Justification:** CAS transition to cancelled commits before best-effort broker process termination
+
+### External Effect Policy
+
+- **Delivery:** `fire_and_forget`
+- **Failure Mode:** `log_and_continue`
+- **Idempotency:** expected_version
+- **Retry:** repeated cancellation returns current terminal state; never rewrites ready
+- **Auth Before Emit:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`, `conflict`
+
+### Tests
+
+- `pkg/hub:TestMCPAuth_EndToEndAndAuthz`
 
 ---
 

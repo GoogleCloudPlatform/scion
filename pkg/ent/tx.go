@@ -150,6 +150,8 @@ type Tx struct {
 	LifecycleHookAgentPhase *LifecycleHookAgentPhaseClient
 	// LimitDefinition is the client for interacting with the LimitDefinition builders.
 	LimitDefinition *LimitDefinitionClient
+	// MCPAuthAttempt is the client for interacting with the MCPAuthAttempt builders.
+	MCPAuthAttempt *MCPAuthAttemptClient
 	// MaintenanceOperation is the client for interacting with the MaintenanceOperation builders.
 	MaintenanceOperation *MaintenanceOperationClient
 	// MaintenanceOperationRun is the client for interacting with the MaintenanceOperationRun builders.
@@ -498,6 +500,7 @@ func (tx *Tx) init() {
 	tx.LifecycleHook = NewLifecycleHookClient(tx.config)
 	tx.LifecycleHookAgentPhase = NewLifecycleHookAgentPhaseClient(tx.config)
 	tx.LimitDefinition = NewLimitDefinitionClient(tx.config)
+	tx.MCPAuthAttempt = NewMCPAuthAttemptClient(tx.config)
 	tx.MaintenanceOperation = NewMaintenanceOperationClient(tx.config)
 	tx.MaintenanceOperationRun = NewMaintenanceOperationRunClient(tx.config)
 	tx.MembershipLossCheck = NewMembershipLossCheckClient(tx.config)
