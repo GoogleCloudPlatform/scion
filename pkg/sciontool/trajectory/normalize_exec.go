@@ -69,6 +69,11 @@ type NormalizeLimits struct {
 	CPUSeconds         int
 	MaxAddressSpaceMiB int
 	MaxRSSMiB          int
+	// MaxFileSizeMiB sets RLIMIT_FSIZE in MiB. Zero (the default) enforces
+	// RLIMIT_FSIZE=0 so converter subprocesses cannot write files. Process-per-run
+	// worker children that spool temp files or write local storage set a positive
+	// cap (for example 4096 MiB).
+	MaxFileSizeMiB int
 }
 
 // NormalizeExecRequest describes one sandboxed normalizer execution.

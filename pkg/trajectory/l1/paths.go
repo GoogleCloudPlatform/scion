@@ -56,6 +56,16 @@ func RawPrefix(hubID, projectID string) string {
 	return fmt.Sprintf("%s/trajectories/v1/raw/", base)
 }
 
+// ATIFPrefix returns the storage prefix for ATIF trajectories and markers under
+// hubID, optionally narrowed to a single projectID (contract-v3 §F).
+func ATIFPrefix(hubID, projectID string) string {
+	base := strings.TrimRight(hubID, "/")
+	if projectID != "" {
+		return fmt.Sprintf("%s/trajectories/v1/atif/project=%s/", base, projectID)
+	}
+	return fmt.Sprintf("%s/trajectories/v1/atif/", base)
+}
+
 // UsageRecordsObjectPath returns the canonical Tier A usage_records chunk path
 // (contract-v3 §C):
 //
@@ -106,10 +116,21 @@ func CompletionMarkerObjectPath(hubID, projectID, agentID, runID, parserVersion 
 }
 
 // FailedMarkerObjectPath returns the canonical per-release negative
-// (poison-persistence) marker path written when a run fails deterministically:
+// (poison-persistence) marker path written when a run fails permanently or
+// exhausts attempt-counted retries (contract-v3 §F):
 //
-//	{hub_id}/trajectories/v1/atif/project={p}/agent={a}/run={r}/sessions.p{pv}.s{seq}.failed.json
+//	{hub_id}/trajectories/v1/atif/project={p}/agent={a}/run={r}/failed.p{pv}.s{seq}.json
 func FailedMarkerObjectPath(hubID, projectID, agentID, runID, parserVersion string, inventorySeq int) string {
-	return fmt.Sprintf("%s/trajectories/v1/atif/project=%s/agent=%s/run=%s/sessions.p%s.s%d.failed.json",
+	return fmt.Sprintf("%s/trajectories/v1/atif/project=%s/agent=%s/run=%s/failed.p%s.s%d.json",
 		hubID, projectID, agentID, runID, parserVersion, inventorySeq)
+}
+
+// AttemptMarkerObjectPath returns the canonical per-attempt marker path written
+// for attempt-counted failures (timeouts, child crash/OOM/kill, budget breach)
+// under contract-v3 §F:
+//
+//	{hub_id}/trajectories/v1/atif/project={p}/agent={a}/run={r}/attempt.p{pv}.s{seq}.n{attempt}.json
+func AttemptMarkerObjectPath(hubID, projectID, agentID, runID, parserVersion string, inventorySeq, attempt int) string {
+	return fmt.Sprintf("%s/trajectories/v1/atif/project=%s/agent=%s/run=%s/attempt.p%s.s%d.n%d.json",
+		hubID, projectID, agentID, runID, parserVersion, inventorySeq, attempt)
 }

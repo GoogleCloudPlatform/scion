@@ -61,9 +61,22 @@ func TestObjectPathsAndIDs(t *testing.T) {
 	}
 
 	gotFailed := FailedMarkerObjectPath("hub-1", "proj-1", "agent-1", "run-1", "claude-1", 3)
-	wantFailed := "hub-1/trajectories/v1/atif/project=proj-1/agent=agent-1/run=run-1/sessions.pclaude-1.s3.failed.json"
+	wantFailed := "hub-1/trajectories/v1/atif/project=proj-1/agent=agent-1/run=run-1/failed.pclaude-1.s3.json"
 	if gotFailed != wantFailed {
 		t.Fatalf("FailedMarkerObjectPath = %q, want %q", gotFailed, wantFailed)
+	}
+
+	gotAttempt := AttemptMarkerObjectPath("hub-1", "proj-1", "agent-1", "run-1", "claude-1", 3, 2)
+	wantAttempt := "hub-1/trajectories/v1/atif/project=proj-1/agent=agent-1/run=run-1/attempt.pclaude-1.s3.n2.json"
+	if gotAttempt != wantAttempt {
+		t.Fatalf("AttemptMarkerObjectPath = %q, want %q", gotAttempt, wantAttempt)
+	}
+
+	if got := ATIFPrefix("hub-1", ""); got != "hub-1/trajectories/v1/atif/" {
+		t.Fatalf("ATIFPrefix(all) = %q", got)
+	}
+	if got := ATIFPrefix("hub-1", "proj-1"); got != "hub-1/trajectories/v1/atif/project=proj-1/" {
+		t.Fatalf("ATIFPrefix(proj) = %q", got)
 	}
 }
 

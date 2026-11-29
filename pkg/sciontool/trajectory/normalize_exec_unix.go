@@ -146,6 +146,11 @@ func (e *SandboxExecutor) buildCommand(ctx context.Context, req NormalizeExecReq
 		asMiB = DefaultNormalizeMaxAddressSpaceMiB
 	}
 
+	fsizeMiB := req.Limits.MaxFileSizeMiB
+	if fsizeMiB < 0 {
+		return nil, fmt.Errorf("trajectory normalize executor: max_file_size_mib must be non-negative, got %d", fsizeMiB)
+	}
+
 	dropCred, err := validateCredentialMode(e.cfg, e.currentEUID())
 	if err != nil {
 		return nil, err
@@ -156,13 +161,16 @@ func (e *SandboxExecutor) buildCommand(ctx context.Context, req NormalizeExecReq
 		return nil, err
 	}
 
-	shimArgs := make([]string, 0, 7+len(req.Command))
+	shimArgs := make([]string, 0, 9+len(req.Command))
 	shimArgs = append(shimArgs,
 		"internal", "normalize-exec",
 		"--as-mib", strconv.Itoa(asMiB),
 		"--cpu-seconds", strconv.Itoa(cpuSeconds),
-		"--",
 	)
+	if fsizeMiB > 0 {
+		shimArgs = append(shimArgs, "--fsize-mib", strconv.Itoa(fsizeMiB))
+	}
+	shimArgs = append(shimArgs, "--")
 	shimArgs = append(shimArgs, req.Command...)
 
 	cmd := exec.CommandContext(ctx, e.selfExe, shimArgs...)

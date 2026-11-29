@@ -55,15 +55,20 @@ var reservedUsageRecordKeys = map[string]struct{}{
 const SessionIndexSchemaVersion = 1
 
 // FailedMarkerSchemaVersion is the schema_version stamped onto negative
-// (poison-persistence) failure marker documents.
+// (poison-persistence) failure marker documents (contract-v3 §F).
 const FailedMarkerSchemaVersion = 1
 
+// AttemptMarkerSchemaVersion is the schema_version stamped onto per-attempt
+// failure marker documents (contract-v3 §F).
+const AttemptMarkerSchemaVersion = 1
+
 // FailedMarker is written at
-// trajectories/v1/atif/project={p}/agent={a}/run={r}/sessions.p{pv}.s{seq}.failed.json
-// when a run fails deterministically so subsequent invocations skip the
-// snapshot from listing/existence checks without re-downloading raw segments.
-// It contains no wall-clock timestamp so concurrent or repeated failures of
-// the same snapshot produce byte-identical markers under create-if-absent.
+// trajectories/v1/atif/project={p}/agent={a}/run={r}/failed.p{pv}.s{seq}.json
+// when a run fails permanently or exhausts attempt-counted retries so
+// subsequent invocations skip the snapshot from listing alone.
+// It contains no wall-clock timestamp or binary converter_version so concurrent
+// or repeated runs of the same snapshot produce byte-identical markers under
+// create-if-absent.
 type FailedMarker struct {
 	SchemaVersion        int    `json:"schema_version"`
 	RunID                string `json:"run_id"`
@@ -72,11 +77,26 @@ type FailedMarker struct {
 	Status               string `json:"status"`
 	FailureClass         string `json:"failure_class"`
 	Reason               string `json:"reason"`
+	Attempts             int    `json:"attempts,omitempty"`
 	AttributionConflicts int    `json:"attribution_conflicts,omitempty"`
 	DroppedLines         int    `json:"dropped_lines,omitempty"`
 	StrippedDimensions   int    `json:"stripped_dimensions,omitempty"`
 	DuplicateUsageMerged int    `json:"duplicate_usage_merged,omitempty"`
-	ConverterVersion     string `json:"converter_version"`
+}
+
+// AttemptMarker is written at
+// trajectories/v1/atif/project={p}/agent={a}/run={r}/attempt.p{pv}.s{seq}.n{attempt}.json
+// for attempt-counted failures (timeouts, child crash/OOM/kill, budget breach).
+// On the third attempt, a FailedMarker is also written (contract-v3 §F).
+type AttemptMarker struct {
+	SchemaVersion int    `json:"schema_version"`
+	RunID         string `json:"run_id"`
+	ParserVersion string `json:"parser_version"`
+	InventorySeq  int    `json:"inventory_seq"`
+	Attempt       int    `json:"attempt"`
+	Status        string `json:"status"`
+	FailureClass  string `json:"failure_class"`
+	Reason        string `json:"reason"`
 }
 
 // SessionIndexEntry describes one session in a run's completion marker
@@ -96,7 +116,8 @@ type SessionIndexEntry struct {
 
 // SessionIndex is the per-release completion marker written last at
 // trajectories/v1/atif/project={p}/agent={a}/run={r}/sessions.p{pv}.s{seq}.json
-// (contract-v3 §C).
+// (contract-v3 §C, §F). Its bytes depend strictly on the snapshot and
+// parser_version (no converter_version or wall-clock fields).
 type SessionIndex struct {
 	SchemaVersion         int                 `json:"schema_version"`
 	RunID                 string              `json:"run_id"`
@@ -112,7 +133,6 @@ type SessionIndex struct {
 	StrippedDimensions    int                 `json:"stripped_dimensions,omitempty"`
 	DuplicateUsageMerged  int                 `json:"duplicate_usage_merged,omitempty"`
 	ConvertedAt           string              `json:"converted_at"`
-	ConverterVersion      string              `json:"converter_version"`
 }
 
 // GzipDeterministic compresses data with a fixed gzip header (zero mtime,
