@@ -20,11 +20,14 @@ import "runtime"
 
 const (
 	defaultCgroupRoot  = "/sys/fs/cgroup"
+	defaultProcCgroup  = "/proc/self/cgroup"
 	defaultProcMemInfo = "/proc/meminfo"
 )
 
 // Detect reads the effective container CPU and memory limits from Linux cgroups
-// (/sys/fs/cgroup) and host capacity/headroom from runtime.NumCPU and /proc/meminfo.
+// (/sys/fs/cgroup, resolving the process's own cgroup via /proc/self/cgroup and
+// walking ancestors for the tightest effective limit) and host capacity/headroom
+// from runtime.NumCPU and /proc/meminfo.
 func Detect() (Limits, error) {
-	return DetectFrom(defaultCgroupRoot, defaultProcMemInfo, runtime.NumCPU()), nil
+	return DetectFromProc(defaultCgroupRoot, defaultProcCgroup, defaultProcMemInfo, runtime.NumCPU()), nil
 }

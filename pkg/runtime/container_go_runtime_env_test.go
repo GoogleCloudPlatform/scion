@@ -15,10 +15,14 @@
 package runtime
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 )
 
 func TestAppendContainerGoRuntimeEnvArgs(t *testing.T) {
@@ -137,4 +141,134 @@ func TestAppendContainerGoRuntimeEnvArgs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDockerRuntime_Run_GoRuntimeEnvFromLimits(t *testing.T) {
+	tmpDir := t.TempDir()
+	mockDocker := filepath.Join(tmpDir, "mock-docker")
+	if err := os.WriteFile(mockDocker, []byte("#!/bin/sh\necho \"$@\"\n"), 0o755); err != nil {
+		t.Fatalf("failed to write mock docker: %v", err)
+	}
+	rt := &DockerRuntime{Command: mockDocker}
+
+	t.Run("emits GOMAXPROCS and GOMEMLIMIT from limits", func(t *testing.T) {
+		out, err := rt.Run(context.Background(), RunConfig{
+			Harness:      &harness.Generic{},
+			Name:         "test-agent",
+			UnixUsername: "scion",
+			Image:        "scion-agent:latest",
+			Task:         "hello",
+			Resources: &api.ResourceSpec{
+				Limits: api.ResourceList{CPU: "2", Memory: "8Gi"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("DockerRuntime.Run failed: %v", err)
+		}
+		if !strings.Contains(out, "-e GOMAXPROCS=2") {
+			t.Errorf("expected '-e GOMAXPROCS=2' in docker run args, got %q", out)
+		}
+		if !strings.Contains(out, "-e GOMEMLIMIT=7372MiB") {
+			t.Errorf("expected '-e GOMEMLIMIT=7372MiB' in docker run args, got %q", out)
+		}
+	})
+
+	t.Run("explicit env overrides derived values", func(t *testing.T) {
+		out, err := rt.Run(context.Background(), RunConfig{
+			Harness:      &harness.Generic{},
+			Name:         "test-agent",
+			UnixUsername: "scion",
+			Image:        "scion-agent:latest",
+			Task:         "hello",
+			Resources: &api.ResourceSpec{
+				Limits: api.ResourceList{CPU: "2", Memory: "8Gi"},
+			},
+			Env: []string{"GOMAXPROCS=8", "GOMEMLIMIT=off"},
+		})
+		if err != nil {
+			t.Fatalf("DockerRuntime.Run failed: %v", err)
+		}
+		if !strings.Contains(out, "-e GOMAXPROCS=8") {
+			t.Errorf("expected '-e GOMAXPROCS=8' in docker run args, got %q", out)
+		}
+		if strings.Contains(out, "-e GOMAXPROCS=2") {
+			t.Errorf("did not expect derived '-e GOMAXPROCS=2' when explicit GOMAXPROCS=8 is set, got %q", out)
+		}
+		if !strings.Contains(out, "-e GOMEMLIMIT=off") {
+			t.Errorf("expected '-e GOMEMLIMIT=off' in docker run args, got %q", out)
+		}
+		if strings.Contains(out, "-e GOMEMLIMIT=7372MiB") {
+			t.Errorf("did not expect derived '-e GOMEMLIMIT=7372MiB' when explicit GOMEMLIMIT=off is set, got %q", out)
+		}
+	})
+
+	t.Run("template FallbackEnv overrides derived GOMAXPROCS", func(t *testing.T) {
+		out, err := rt.Run(context.Background(), RunConfig{
+			Harness:      &harness.Generic{},
+			Name:         "test-agent",
+			UnixUsername: "scion",
+			Image:        "scion-agent:latest",
+			Task:         "hello",
+			Resources: &api.ResourceSpec{
+				Limits: api.ResourceList{CPU: "2"},
+			},
+			FallbackEnv: map[string]string{"GOMAXPROCS": "6"},
+		})
+		if err != nil {
+			t.Fatalf("DockerRuntime.Run failed: %v", err)
+		}
+		if !strings.Contains(out, "-e GOMAXPROCS=6") {
+			t.Errorf("expected '-e GOMAXPROCS=6' in docker run args, got %q", out)
+		}
+		if strings.Contains(out, "-e GOMAXPROCS=2") {
+			t.Errorf("did not expect derived '-e GOMAXPROCS=2' when FallbackEnv sets GOMAXPROCS=6, got %q", out)
+		}
+	})
+}
+
+func TestPodmanRuntime_Run_GoRuntimeEnvFromLimits(t *testing.T) {
+	t.Run("emits GOMAXPROCS and GOMEMLIMIT from limits", func(t *testing.T) {
+		out := runPodmanRecorded(t, false, RunConfig{
+			Harness:      &harness.Generic{},
+			Name:         "test-agent",
+			UnixUsername: "scion",
+			Image:        "scion-agent:latest",
+			Task:         "hello",
+			Resources: &api.ResourceSpec{
+				Limits: api.ResourceList{CPU: "2", Memory: "8Gi"},
+			},
+		})
+		if !strings.Contains(out, "-e GOMAXPROCS=2") {
+			t.Errorf("expected '-e GOMAXPROCS=2' in podman run args, got %q", out)
+		}
+		if !strings.Contains(out, "-e GOMEMLIMIT=7372MiB") {
+			t.Errorf("expected '-e GOMEMLIMIT=7372MiB' in podman run args, got %q", out)
+		}
+	})
+
+	t.Run("explicit env overrides derived values", func(t *testing.T) {
+		out := runPodmanRecorded(t, false, RunConfig{
+			Harness:      &harness.Generic{},
+			Name:         "test-agent",
+			UnixUsername: "scion",
+			Image:        "scion-agent:latest",
+			Task:         "hello",
+			Resources: &api.ResourceSpec{
+				Limits: api.ResourceList{CPU: "2", Memory: "8Gi"},
+			},
+			Env: []string{"GOMAXPROCS=8", "GOMEMLIMIT=off"},
+		})
+		if !strings.Contains(out, "-e GOMAXPROCS=8") {
+			t.Errorf("expected '-e GOMAXPROCS=8' in podman run args, got %q", out)
+		}
+		if strings.Contains(out, "-e GOMAXPROCS=2") {
+			t.Errorf("did not expect derived '-e GOMAXPROCS=2' when explicit GOMAXPROCS=8 is set, got %q", out)
+		}
+		if !strings.Contains(out, "-e GOMEMLIMIT=off") {
+			t.Errorf("expected '-e GOMEMLIMIT=off' in podman run args, got %q", out)
+		}
+		if strings.Contains(out, "-e GOMEMLIMIT=7372MiB") {
+			t.Errorf("did not expect derived '-e GOMEMLIMIT=7372MiB' when explicit GOMEMLIMIT=off is set, got %q", out)
+		}
+	})
 }

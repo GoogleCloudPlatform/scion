@@ -86,6 +86,137 @@ func TestDetectFrom_CgroupV2(t *testing.T) {
 			t.Errorf("MemoryBytes = %d, want 0", got.MemoryBytes)
 		}
 	})
+
+	t.Run("non-default CFS period is respected", func(t *testing.T) {
+		root := t.TempDir()
+		writeFakeFile(t, root, "cpu.max", "150000 300000\n")
+		writeFakeFile(t, root, "memory.max", "max\n")
+
+		got := DetectFrom(root, "", 16)
+		if got.CPUCores != 0.5 {
+			t.Errorf("CPUCores = %v, want 0.5", got.CPUCores)
+		}
+		env := got.GoRuntimeEnv(nil)
+		if env["GOMAXPROCS"] != "1" {
+			t.Errorf("GOMAXPROCS = %q, want %q", env["GOMAXPROCS"], "1")
+		}
+	})
+
+	t.Run("non-default CFS period scaling multi-core quota", func(t *testing.T) {
+		root := t.TempDir()
+		writeFakeFile(t, root, "cpu.max", "400000 200000\n")
+
+		got := DetectFrom(root, "", 16)
+		if got.CPUCores != 2 {
+			t.Errorf("CPUCores = %v, want 2", got.CPUCores)
+		}
+		env := got.GoRuntimeEnv(nil)
+		if env["GOMAXPROCS"] != "2" {
+			t.Errorf("GOMAXPROCS = %q, want %q", env["GOMAXPROCS"], "2")
+		}
+	})
+}
+
+func TestDetectFromProc_NestedAndParentLimits(t *testing.T) {
+	t.Run("v2 leaf unlimited inherits tightest parent limit", func(t *testing.T) {
+		root := t.TempDir()
+		procCgroup := filepath.Join(t.TempDir(), "cgroup")
+		writeFakeFile(t, filepath.Dir(procCgroup), "cgroup", "0::/kubepods/burstable/pod123/container456\n")
+
+		// Grandparent sets 4 CPUs / 8 GiB; parent sets 1 CPU / 4 GiB; leaf is max.
+		writeFakeFile(t, root, "kubepods/burstable/cpu.max", "400000 100000\n")
+		writeFakeFile(t, root, "kubepods/burstable/memory.max", "8589934592\n")
+		writeFakeFile(t, root, "kubepods/burstable/pod123/cpu.max", "100000 100000\n")
+		writeFakeFile(t, root, "kubepods/burstable/pod123/memory.max", "4294967296\n")
+		writeFakeFile(t, root, "kubepods/burstable/pod123/container456/cpu.max", "max 100000\n")
+		writeFakeFile(t, root, "kubepods/burstable/pod123/container456/memory.max", "max\n")
+
+		got := DetectFromProc(root, procCgroup, "", 32)
+		if got.CPUCores != 1 {
+			t.Errorf("CPUCores = %v, want 1", got.CPUCores)
+		}
+		if got.MemoryBytes != 4<<30 {
+			t.Errorf("MemoryBytes = %d, want %d", got.MemoryBytes, int64(4<<30))
+		}
+	})
+
+	t.Run("v2 takes tightest limit across leaf and parent independently", func(t *testing.T) {
+		root := t.TempDir()
+		procCgroup := filepath.Join(t.TempDir(), "cgroup")
+		writeFakeFile(t, filepath.Dir(procCgroup), "cgroup", "0::/pod/ctr\n")
+
+		// Parent has looser CPU (4) but tighter memory (2 GiB); leaf has tighter CPU (1.5) and looser memory (8 GiB).
+		writeFakeFile(t, root, "pod/cpu.max", "400000 100000\n")
+		writeFakeFile(t, root, "pod/memory.max", "2147483648\n")
+		writeFakeFile(t, root, "pod/ctr/cpu.max", "150000 100000\n")
+		writeFakeFile(t, root, "pod/ctr/memory.max", "8589934592\n")
+
+		got := DetectFromProc(root, procCgroup, "", 16)
+		if got.CPUCores != 1.5 {
+			t.Errorf("CPUCores = %v, want 1.5", got.CPUCores)
+		}
+		if got.MemoryBytes != 2<<30 {
+			t.Errorf("MemoryBytes = %d, want %d", got.MemoryBytes, int64(2<<30))
+		}
+	})
+
+	t.Run("v2 skips missing intermediate parent files gracefully", func(t *testing.T) {
+		root := t.TempDir()
+		procCgroup := filepath.Join(t.TempDir(), "cgroup")
+		writeFakeFile(t, filepath.Dir(procCgroup), "cgroup", "0::/slice/pod/ctr\n")
+
+		// Only root/slice has limits; intermediate pod dir has no cpu.max/memory.max; leaf is max.
+		writeFakeFile(t, root, "slice/cpu.max", "200000 100000\n")
+		writeFakeFile(t, root, "slice/memory.max", "4294967296\n")
+		writeFakeFile(t, root, "slice/pod/ctr/cpu.max", "max 100000\n")
+		writeFakeFile(t, root, "slice/pod/ctr/memory.max", "max\n")
+
+		got := DetectFromProc(root, procCgroup, "", 8)
+		if got.CPUCores != 2 {
+			t.Errorf("CPUCores = %v, want 2", got.CPUCores)
+		}
+		if got.MemoryBytes != 4<<30 {
+			t.Errorf("MemoryBytes = %d, want %d", got.MemoryBytes, int64(4<<30))
+		}
+	})
+
+	t.Run("v2 root cgroup 0::/ behaves identically to default", func(t *testing.T) {
+		root := t.TempDir()
+		procCgroup := filepath.Join(t.TempDir(), "cgroup")
+		writeFakeFile(t, filepath.Dir(procCgroup), "cgroup", "0::/\n")
+		writeFakeFile(t, root, "cpu.max", "200000 100000\n")
+		writeFakeFile(t, root, "memory.max", "max\n")
+
+		got := DetectFromProc(root, procCgroup, "", 32)
+		if got.CPUCores != 2 {
+			t.Errorf("CPUCores = %v, want 2", got.CPUCores)
+		}
+		if got.MemoryBytes != 0 {
+			t.Errorf("MemoryBytes = %d, want 0", got.MemoryBytes)
+		}
+	})
+
+	t.Run("v1 nested cgroup walks parent for tightest limit", func(t *testing.T) {
+		root := t.TempDir()
+		procCgroup := filepath.Join(t.TempDir(), "cgroup")
+		writeFakeFile(t, filepath.Dir(procCgroup), "cgroup", "5:cpu,cpuacct:/docker/ctr1\n8:memory:/docker/ctr1\n")
+
+		// Parent sets 2 CPUs (with non-default 250ms period) and 2 GiB; leaf is unlimited.
+		writeFakeFile(t, root, "cpu/docker/cpu.cfs_quota_us", "500000\n")
+		writeFakeFile(t, root, "cpu/docker/cpu.cfs_period_us", "250000\n")
+		writeFakeFile(t, root, "cpu/docker/ctr1/cpu.cfs_quota_us", "-1\n")
+		writeFakeFile(t, root, "cpu/docker/ctr1/cpu.cfs_period_us", "100000\n")
+		writeFakeFile(t, root, "memory/docker/memory.limit_in_bytes", "2147483648\n")
+		writeFakeFile(t, root, "memory/docker/ctr1/memory.limit_in_bytes", "9223372036854771712\n")
+
+		got := DetectFromProc(root, procCgroup, "", 16)
+		if got.CPUCores != 2 {
+			t.Errorf("CPUCores = %v, want 2", got.CPUCores)
+		}
+		if got.MemoryBytes != 2<<30 {
+			t.Errorf("MemoryBytes = %d, want %d", got.MemoryBytes, int64(2<<30))
+		}
+	})
 }
 
 func TestDetectFrom_CgroupV1Fallback(t *testing.T) {
