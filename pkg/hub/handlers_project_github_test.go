@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1126,14 +1127,17 @@ func TestProjectGitHub_CreatorCheckBoundedConcurrencyAndNegativeCache(t *testing
 	assert.True(t, recovResp.Association.Verified)
 	assert.Equal(t, int32(4), calls.Load(), "GET after negative-cache TTL expiry should retry once")
 
-	// 3. Cancelling the caller's request context does not cancel the detached
-	// creator-access check, so the check completes and populates the access cache.
+	// 3. Cancelling the caller's request context returns immediately with the
+	// unverified state while the shared detached creator-access check continues
+	// and populates the access cache (and serves any other concurrent waiter).
 	advance(11 * time.Minute)
 	detachStarted := make(chan struct{})
 	detachRelease := make(chan struct{})
+	detachReturned := make(chan struct{})
 	var detachOnce sync.Once
 	var checkCtxErr atomic.Value
 	srv.githubRepoAccessCheck = func(checkCtx context.Context, _, _, _, _ string) (githubapp.RepoAccess, error) {
+		defer close(detachReturned)
 		calls.Add(1)
 		detachOnce.Do(func() { close(detachStarted) })
 		<-detachRelease
@@ -1145,20 +1149,62 @@ func TestProjectGitHub_CreatorCheckBoundedConcurrencyAndNegativeCache(t *testing
 
 	reqCtx, cancelReq := context.WithCancel(context.Background())
 	reqDone := make(chan struct{})
+	var cancelledCode int
+	var cancelledResp ProjectGitHubResponse
+	var cancelledDecodeErr error
 	go func() {
 		defer close(reqDone)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil).WithContext(reqCtx)
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
+		cancelledCode = rec.Code
+		cancelledDecodeErr = json.Unmarshal(rec.Body.Bytes(), &cancelledResp)
 	}()
 
 	<-detachStarted
-	cancelReq()
-	time.Sleep(15 * time.Millisecond)
-	close(detachRelease)
-	<-reqDone
 
+	// Launch a second uncancelled caller that joins the same singleflight check.
+	waiterDone := make(chan struct{})
+	var waiterCode int
+	var waiterResp ProjectGitHubResponse
+	var waiterDecodeErr error
+	go func() {
+		defer close(waiterDone)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		waiterCode = rec.Code
+		waiterDecodeErr = json.Unmarshal(rec.Body.Bytes(), &waiterResp)
+	}()
+	time.Sleep(15 * time.Millisecond)
+
+	// Cancel the first request: it must return promptly while detachRelease is still blocked.
+	cancelReq()
+	select {
+	case <-reqDone:
+	case <-time.After(2 * time.Second):
+		close(detachRelease)
+		t.Fatal("cancelled request did not return early while detached check was blocked")
+	}
+	require.NoError(t, cancelledDecodeErr)
+	require.Equal(t, http.StatusOK, cancelledCode)
+	assert.False(t, cancelledResp.Association.Authorized)
+	assert.False(t, cancelledResp.Association.Verified)
+	assert.Equal(t, githubAppErrAssociationUnverified, cancelledResp.Association.ErrorCode)
+	assert.Equal(t, githubAppStatusMessage(githubAppErrAssociationCheckFailed), cancelledResp.Association.Reason)
+
+	// Unblock the shared detached check: it completes without context cancellation
+	// and delivers the authorized result to the uncancelled waiter.
+	close(detachRelease)
+	<-detachReturned
+	<-waiterDone
+
+	require.NoError(t, waiterDecodeErr)
+	require.Equal(t, http.StatusOK, waiterCode)
+	assert.True(t, waiterResp.Association.Authorized)
+	assert.True(t, waiterResp.Association.Verified)
 	assert.Nil(t, checkCtxErr.Load(), "cancelling caller request context must not cancel the creator-access check")
 	assert.Equal(t, int32(5), calls.Load())
 
@@ -1408,4 +1454,320 @@ func TestProjectGitHub_TriggersReadiness(t *testing.T) {
 		assert.False(t, projResp.TriggersReadiness.Ready)
 		assert.NotEmpty(t, projResp.TriggersReadiness.Error)
 	})
+}
+
+func TestProjectGitHub_CreatorCheckCancelledRequestReturnsEarly(t *testing.T) {
+	fakeAPI := newProjectGitHubFakeAPI(t, "early-app", map[string]string{
+		"contents": "write",
+		"metadata": "read",
+	})
+	srv, st, admin := setupProjectGitHubTestHub(t, fakeAPI)
+	ctx := context.Background()
+
+	require.NoError(t, st.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: 8302,
+		AccountLogin:   "acme",
+		AccountType:    "Organization",
+		AppID:          1,
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+	creator := &store.User{
+		ID:          tid("pg-early-creator"),
+		Email:       "pg-early-creator@example.com",
+		DisplayName: "Early Creator",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, creator))
+	require.NoError(t, st.CreateSecret(ctx, &store.Secret{
+		ID:             tid("pg-early-creator-tok"),
+		Key:            "GITHUB_TOKEN",
+		EncryptedValue: "ghp_early_tok",
+		SecretType:     store.SecretTypeEnvironment,
+		Target:         "GITHUB_TOKEN",
+		Scope:          store.ScopeUser,
+		ScopeID:        creator.ID,
+	}))
+	srv.SetSecretBackend(secret.NewLocalBackend(st, "test-hub-id", "test-secret"))
+
+	instID := int64(8302)
+	proj := &store.Project{
+		ID:                   tid("pg-early-proj"),
+		Name:                 "pg-early-proj",
+		Slug:                 tid("pg-early-proj"),
+		GitRemote:            fakeAPI.srv.URL + "/acme/early-repo",
+		CreatedBy:            creator.ID,
+		GitHubInstallationID: &instID,
+		Created:              time.Now(),
+		Updated:              time.Now(),
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	var calls atomic.Int32
+	origCheck := srv.githubRepoAccessCheck
+	t.Cleanup(func() { srv.githubRepoAccessCheck = origCheck })
+	srv.githubRepoAccessCheck = func(_ context.Context, _, _, _, _ string) (githubapp.RepoAccess, error) {
+		defer close(finished)
+		calls.Add(1)
+		close(started)
+		<-release
+		return githubapp.RepoAccess{}, errors.New("transient 503")
+	}
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan githubAssociationCachedEval, 1)
+	go func() {
+		eval, _ := srv.evaluateGitHubAssociationCached(reqCtx, proj, true)
+		done <- eval
+	}()
+
+	<-started
+	cancel()
+
+	select {
+	case eval := <-done:
+		assert.False(t, eval.Authorized)
+		assert.False(t, eval.Verified)
+		assert.Equal(t, githubAppErrAssociationUnverified, eval.ErrorCode)
+		assert.Equal(t, githubAppStatusMessage(githubAppErrAssociationCheckFailed), eval.Reason)
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("evaluateGitHubAssociationCached did not return early on context cancellation")
+	}
+
+	// Let the detached check finish with an inconclusive error; it must populate
+	// the read-model negative cache so a subsequent GET makes 0 additional calls.
+	close(release)
+	<-finished
+
+	rec := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var resp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.False(t, resp.Association.Authorized)
+	assert.False(t, resp.Association.Verified)
+	assert.Equal(t, githubAppErrAssociationUnverified, resp.Association.ErrorCode)
+	assert.Equal(t, int32(1), calls.Load(), "detached inconclusive check must populate negative cache")
+}
+
+func TestProjectGitHub_RefusalStepInAuthorizeReflectedByReadModel(t *testing.T) {
+	fakeAPI := newProjectGitHubFakeAPI(t, "step-app", map[string]string{
+		"contents":      "write",
+		"pull_requests": "write",
+		"issues":        "write",
+		"metadata":      "read",
+	})
+	srv, st, admin := setupProjectGitHubTestHub(t, fakeAPI)
+	ctx := context.Background()
+
+	require.NoError(t, st.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: 8303,
+		AccountLogin:   "acme",
+		AccountType:    "Organization",
+		AppID:          1,
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+	proj := &store.Project{
+		ID:        tid("pg-step-proj"),
+		Name:      "pg-step-proj",
+		Slug:      tid("pg-step-proj"),
+		GitRemote: fakeAPI.srv.URL + "/acme/step-repo",
+		CreatedBy: admin.ID, // no creator token stored
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	bindRec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/projects/"+proj.ID+"/github-installation", map[string]int64{"installation_id": 8303})
+	require.Equal(t, http.StatusOK, bindRec.Code, bindRec.Body.String())
+
+	origExtra := srv.githubAssociationExtraCheck
+	t.Cleanup(func() { srv.githubAssociationExtraCheck = origExtra })
+
+	// 1. Definitive refusal added only inside authorizeGitHubAppAssociation must
+	// be reflected by GET /projects/{id}/github as unauthorized (not unverified
+	// even when the creator has no token, and even with a valid admin binding).
+	srv.githubAssociationExtraCheck = func(_ context.Context, _ *store.Project, _ int64) error {
+		return fmt.Errorf("%w: org policy blocks installation", errGitHubAssociationUnauthorized)
+	}
+	recRefused := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, recRefused.Code, recRefused.Body.String())
+	var refusedResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(recRefused.Body.Bytes(), &refusedResp))
+	assert.False(t, refusedResp.Association.Authorized)
+	assert.True(t, refusedResp.Association.Verified)
+	assert.Equal(t, githubAppErrAssociationUnauthorized, refusedResp.Association.ErrorCode)
+	assert.Equal(t, "org policy blocks installation", refusedResp.Association.Reason)
+	assert.Empty(t, refusedResp.Permissions.Effective)
+
+	// 2. Inconclusive error added inside authorizeGitHubAppAssociation must map
+	// to unverified with fixed safe text (no internal error leakage).
+	srv.invalidateGitHubAssociation(proj.ID)
+	srv.githubAssociationExtraCheck = func(_ context.Context, _ *store.Project, _ int64) error {
+		return fmt.Errorf("%w: sensitive backend timeout detail", errGitHubAssociationCheckFailed)
+	}
+	recInconclusive := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, recInconclusive.Code, recInconclusive.Body.String())
+	var incResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(recInconclusive.Body.Bytes(), &incResp))
+	assert.False(t, incResp.Association.Authorized)
+	assert.False(t, incResp.Association.Verified)
+	assert.Equal(t, githubAppErrAssociationUnverified, incResp.Association.ErrorCode)
+	assert.NotContains(t, incResp.Association.Reason, "sensitive backend timeout detail")
+	assert.Equal(t, githubAppStatusMessage(githubAppErrAssociationCheckFailed), incResp.Association.Reason)
+
+	// 3. An unexpected error wrapping neither sentinel must map to unverified
+	// with fixed safe text (never a verified refusal with raw error text).
+	srv.invalidateGitHubAssociation(proj.ID)
+	srv.githubAssociationExtraCheck = func(_ context.Context, _ *store.Project, _ int64) error {
+		return errors.New("db: secret detail")
+	}
+	recBare := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, recBare.Code, recBare.Body.String())
+	var bareResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(recBare.Body.Bytes(), &bareResp))
+	assert.False(t, bareResp.Association.Authorized)
+	assert.False(t, bareResp.Association.Verified)
+	assert.Equal(t, githubAppErrAssociationUnverified, bareResp.Association.ErrorCode)
+	assert.NotContains(t, bareResp.Association.Reason, "secret detail")
+	assert.Equal(t, githubAppStatusMessage(githubAppErrAssociationCheckFailed), bareResp.Association.Reason)
+
+	// 4. A panic inside the singleflight DoChan function must be recovered and
+	// mapped to unverified with fixed safe text rather than crashing the process.
+	srv.invalidateGitHubAssociation(proj.ID)
+	srv.githubAssociationExtraCheck = func(_ context.Context, _ *store.Project, _ int64) error {
+		panic("boom: internal secret state")
+	}
+	recPanic := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, recPanic.Code, recPanic.Body.String())
+	var panicResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(recPanic.Body.Bytes(), &panicResp))
+	assert.False(t, panicResp.Association.Authorized)
+	assert.False(t, panicResp.Association.Verified)
+	assert.Equal(t, githubAppErrAssociationUnverified, panicResp.Association.ErrorCode)
+	assert.NotContains(t, panicResp.Association.Reason, "boom")
+	assert.NotContains(t, panicResp.Association.Reason, "internal secret state")
+	assert.Equal(t, githubAppStatusMessage(githubAppErrAssociationCheckFailed), panicResp.Association.Reason)
+}
+
+func TestProjectGitHub_PermissionsRoundTripAndNextMint(t *testing.T) {
+	fakeAPI := newProjectGitHubFakeAPI(t, "roundtrip-app", map[string]string{
+		"contents":      "write",
+		"pull_requests": "write",
+		"issues":        "write",
+		"metadata":      "read",
+	})
+	srv, st, admin := setupProjectGitHubTestHub(t, fakeAPI)
+	ctx := context.Background()
+
+	require.NoError(t, st.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: 8304,
+		AccountLogin:   "acme",
+		AccountType:    "Organization",
+		AppID:          1,
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+	proj := &store.Project{
+		ID:        tid("pg-perm-rt"),
+		Name:      "pg-perm-rt",
+		Slug:      tid("pg-perm-rt"),
+		GitRemote: fakeAPI.srv.URL + "/acme/rt-repo",
+		CreatedBy: admin.ID,
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	bindRec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/projects/"+proj.ID+"/github-installation", map[string]int64{"installation_id": 8304})
+	require.Equal(t, http.StatusOK, bindRec.Code, bindRec.Body.String())
+
+	// 1. Initial default mode: read model and mint both use defaults.
+	reloaded, err := st.GetProject(ctx, proj.ID)
+	require.NoError(t, err)
+	_, _, err = srv.mintGitHubAppToken(ctx, reloaded)
+	require.NoError(t, err)
+	defaultMint := fakeAPI.lastMintPerms()
+	require.Equal(t, map[string]string{
+		"contents":      "write",
+		"pull_requests": "write",
+		"issues":        "write",
+		"metadata":      "read",
+	}, defaultMint)
+
+	// 2. PUT custom permissions -> read model reflects custom, and next mint uses the new set.
+	putRec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/projects/"+proj.ID+"/github-permissions", map[string]string{
+		"contents": "read",
+		"metadata": "read",
+	})
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	getCustom := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, getCustom.Code, getCustom.Body.String())
+	var customResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(getCustom.Body.Bytes(), &customResp))
+	assert.Equal(t, "custom", customResp.Permissions.Mode)
+	assert.True(t, customResp.Can.EditPermissions)
+	assert.Equal(t, map[string]string{"contents": "read", "metadata": "read"}, customResp.Permissions.Requested)
+	assert.Equal(t, map[string]string{"contents": "read", "metadata": "read"}, customResp.Permissions.Effective)
+
+	reloaded, err = st.GetProject(ctx, proj.ID)
+	require.NoError(t, err)
+	_, _, err = srv.mintGitHubAppToken(ctx, reloaded)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"contents": "read", "metadata": "read"}, fakeAPI.lastMintPerms())
+
+	// 3. DELETE resets to defaults -> read model returns to default, and next mint uses defaults again.
+	delRec := doRequestAsUser(t, srv, admin, http.MethodDelete, "/api/v1/projects/"+proj.ID+"/github-permissions", nil)
+	require.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
+
+	getReset := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, getReset.Code, getReset.Body.String())
+	var resetResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(getReset.Body.Bytes(), &resetResp))
+	assert.Equal(t, "default", resetResp.Permissions.Mode)
+	assert.Equal(t, defaultMint, resetResp.Permissions.Effective)
+
+	reloaded, err = st.GetProject(ctx, proj.ID)
+	require.NoError(t, err)
+	_, _, err = srv.mintGitHubAppToken(ctx, reloaded)
+	require.NoError(t, err)
+	assert.Equal(t, defaultMint, fakeAPI.lastMintPerms())
+
+	// 4. Read-only project member gets can.edit_permissions=false and 403 on PUT/DELETE.
+	viewer := &store.User{
+		ID:          tid("pg-perm-viewer"),
+		Email:       "pg-perm-viewer@example.com",
+		DisplayName: "Perm Viewer",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, viewer))
+	viewerRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleViewer, store.RoleScopeProject)
+	require.NoError(t, err)
+	require.NotNil(t, viewerRole)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: viewerRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      viewer.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj.ID,
+		CreatedBy:        admin.ID,
+		CreatedAt:        time.Now(),
+	})
+	require.NoError(t, err)
+
+	getViewer := doRequestAsUser(t, srv, viewer, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, getViewer.Code, getViewer.Body.String())
+	var viewerResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(getViewer.Body.Bytes(), &viewerResp))
+	assert.False(t, viewerResp.Can.EditPermissions)
+
+	putDenied := doRequestAsUser(t, srv, viewer, http.MethodPut, "/api/v1/projects/"+proj.ID+"/github-permissions", map[string]string{
+		"contents": "read",
+	})
+	assert.Equal(t, http.StatusForbidden, putDenied.Code, putDenied.Body.String())
+
+	delDenied := doRequestAsUser(t, srv, viewer, http.MethodDelete, "/api/v1/projects/"+proj.ID+"/github-permissions", nil)
+	assert.Equal(t, http.StatusForbidden, delDenied.Code, delDenied.Body.String())
 }
