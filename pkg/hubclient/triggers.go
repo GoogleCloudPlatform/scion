@@ -79,6 +79,9 @@ type TriggerService interface {
 
 	// Render compiles and renders all template slots of a trigger against a stored event without firing.
 	Render(ctx context.Context, id, eventID string) (*TriggerRenderResponse, error)
+
+	// Dialects returns the admitted-dialect capability list for authoring new trigger match rules.
+	Dialects(ctx context.Context) ([]TriggerDialectCapability, error)
 }
 
 // TriggerEventService handles read-only trigger event operations scoped to a project.
@@ -724,6 +727,26 @@ func (s *triggerService) History(ctx context.Context, id string, opts *ListTrigg
 		return nil, err
 	}
 	return apiclient.DecodeRequired[ListTriggerFiresResponse](resp)
+}
+
+// TriggerDialectCapability describes whether a rule dialect is admitted for
+// authoring new trigger match rules in a project.
+type TriggerDialectCapability struct {
+	Dialect  string `json:"dialect"`
+	Admitted bool   `json:"admitted"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+func (s *triggerService) Dialects(ctx context.Context) ([]TriggerDialectCapability, error) {
+	resp, err := s.c.get(ctx, s.basePath()+"/dialects", nil)
+	if err != nil {
+		return nil, err
+	}
+	out, err := apiclient.DecodeRequired[[]TriggerDialectCapability](resp)
+	if err != nil {
+		return nil, err
+	}
+	return *out, nil
 }
 
 func (s *triggerService) Render(ctx context.Context, id, eventID string) (*TriggerRenderResponse, error) {

@@ -38,8 +38,9 @@ import {
   type StepListAttrNames,
 } from '../shared/step-list-editor.js';
 import {
-  ADMITTED_TRIGGER_DIALECTS,
-  type TriggerDialectOption,
+  FALLBACK_TRIGGER_DIALECTS,
+  formatTriggerDialectLabel,
+  type TriggerDialectCapability,
   type TriggerMatchRuleSpec,
   type TriggerRuleRowError,
 } from './types.js';
@@ -102,7 +103,7 @@ export class ScionTriggerWhereEditor extends LitElement {
   rules: TriggerMatchRuleSpec[] = [];
 
   @property({ type: Array })
-  admittedDialects: readonly TriggerDialectOption[] = ADMITTED_TRIGGER_DIALECTS;
+  admittedDialects: readonly TriggerDialectCapability[] = FALLBACK_TRIGGER_DIALECTS;
 
   /** Per-row (0-based) compile errors parsed from 400 invalid_rule responses. */
   @property({ type: Object })
@@ -140,9 +141,10 @@ export class ScionTriggerWhereEditor extends LitElement {
 
   private toStepAdmissions(): StepDialectAdmission[] {
     return this.admittedDialects.map((d) => ({
-      dialect: d.value,
-      admitted: true,
-      label: d.label,
+      dialect: d.dialect,
+      admitted: d.admitted,
+      ...(d.reason !== undefined ? { reason: d.reason } : {}),
+      label: formatTriggerDialectLabel(d.dialect),
     }));
   }
 

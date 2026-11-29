@@ -308,18 +308,66 @@ export interface TriggerRenderResponse {
   notes?: string[];
 }
 
-export interface TriggerDialectOption {
-  value: string;
-  label: string;
+export type TriggerDialectReason = 'not_granted' | 'experiment_off' | 'no_usable_instance';
+
+export interface TriggerDialectCapability {
+  dialect: string;
+  admitted: boolean;
+  reason?: TriggerDialectReason;
 }
 
 /**
- * Dialects admitted for the `trigger` consumer in Stage 2.
- * Additional dialects (e.g., system_one) are added only when granted.
+ * Fallback admitted-dialect capability list used when GET .../triggers/dialects
+ * has not yet loaded or fails. Never used to rewrite or drop existing rows.
  */
-export const ADMITTED_TRIGGER_DIALECTS: readonly TriggerDialectOption[] = [
-  { value: 'cel', label: 'CEL' },
+export const FALLBACK_TRIGGER_DIALECTS: readonly TriggerDialectCapability[] = [
+  { dialect: 'cel', admitted: true },
 ];
+
+const KNOWN_TRIGGER_DIALECT_REASONS = new Set<string>([
+  'not_granted',
+  'experiment_off',
+  'no_usable_instance',
+]);
+
+/**
+ * Formats a human-readable label for a trigger match-rule dialect.
+ */
+export function formatTriggerDialectLabel(dialect: string): string {
+  switch (dialect) {
+    case 'cel':
+      return 'CEL';
+    case 'system_one':
+      return 'System One';
+    default:
+      return dialect;
+  }
+}
+
+/**
+ * Validates and normalizes the JSON response from GET .../triggers/dialects.
+ * Returns null if the payload is not a valid capability array so callers can
+ * safely fall back to FALLBACK_TRIGGER_DIALECTS.
+ */
+export function parseTriggerDialectCapabilities(raw: unknown): TriggerDialectCapability[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: TriggerDialectCapability[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return null;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj['dialect'] !== 'string' || !obj['dialect']) return null;
+    if (typeof obj['admitted'] !== 'boolean') return null;
+    const entry: TriggerDialectCapability = {
+      dialect: obj['dialect'],
+      admitted: obj['admitted'],
+    };
+    if (typeof obj['reason'] === 'string' && KNOWN_TRIGGER_DIALECT_REASONS.has(obj['reason'])) {
+      entry.reason = obj['reason'] as TriggerDialectReason;
+    }
+    out.push(entry);
+  }
+  return out;
+}
 
 /**
  * Returns true if any match rule has a non-empty dialect other than `'cel'`.

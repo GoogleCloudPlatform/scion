@@ -213,4 +213,38 @@ describe('scion-trigger-where-editor', () => {
       { dialect: 'cel', expr: 'event.attributes.b == "2"' },
     ]);
   });
+
+  it('offers only dialects with admitted=true for new rows while keeping non-admitted rows read-only', async () => {
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: false, reason: 'experiment_off' },
+    ];
+    el.rules = [
+      { dialect: 'cel', expr: 'true' },
+      { dialect: 'system_one', expr: '{"question":"q"}' },
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const options = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-where-dialect="0"] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(options).toEqual(['cel']);
+
+    const row1 = el.shadowRoot?.querySelector('[data-where-row="1"]');
+    expect(row1?.hasAttribute('data-where-non-admitted')).toBe(true);
+    expect(row1?.querySelector('sl-select')).toBeNull();
+
+    // When system_one is admitted, both cel and system_one appear in the select.
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    await el.updateComplete;
+    const optionsBoth = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-where-dialect="0"] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(optionsBoth).toEqual(['cel', 'system_one']);
+  });
 });

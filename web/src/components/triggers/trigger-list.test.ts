@@ -1028,4 +1028,122 @@ describe('scion-trigger-list', () => {
       }
     }
   });
+
+  it('wires fetched admitted dialects into where-editor and offers only admitted dialects for new rows', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/triggers/dialects')) {
+        return Promise.resolve(
+          jsonResponse([
+            { dialect: 'cel', admitted: true },
+            { dialect: 'system_one', admitted: true },
+          ])
+        );
+      }
+      return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    expect(
+      fetchMock.mock.calls.some(
+        (call) =>
+          typeof call[0] === 'string' &&
+          call[0].includes('/api/v1/projects/proj-1/triggers/dialects')
+      )
+    ).toBe(true);
+
+    el.openCreateDialog('webhook');
+    await el.updateComplete;
+
+    const whereEl = el.shadowRoot?.querySelector('scion-trigger-where-editor') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    await whereEl.updateComplete;
+
+    (whereEl.shadowRoot?.querySelector('[data-add-where-rule]') as HTMLElement).click();
+    await whereEl.updateComplete;
+
+    const options = Array.from(
+      whereEl.shadowRoot?.querySelectorAll('[data-where-dialect="0"] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(options).toEqual(['cel', 'system_one']);
+  });
+
+  it('falls back to cel-only on dialect fetch failure while keeping stored non-admitted rows read-only and byte-identical', async () => {
+    const systemOneRule = {
+      dialect: 'system_one',
+      expr: '{\n  "question": "is_urgent",\n  "instance": "triage"\n}',
+    };
+    const stored: TriggerDefinition = {
+      ...execTrigger,
+      id: 'tr-dial-fallback',
+      name: 'dial-fallback-rule',
+      action: { type: 'message', agentId: 'ag-1', message: 'hi' },
+      match: {
+        types: ['webhook.received'],
+        rules: [{ dialect: 'cel', expr: 'event.attributes.env == "prod"' }, { ...systemOneRule }],
+      },
+    };
+    const patchBodies: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes('/triggers/dialects')) {
+          return Promise.reject(new Error('network down'));
+        }
+        if (init?.method === 'PATCH' && url.includes('/triggers/tr-dial-fallback')) {
+          const rawBody = typeof init.body === 'string' ? init.body : '';
+          patchBodies.push(JSON.parse(rawBody) as Record<string, unknown>);
+          return Promise.resolve(jsonResponse(stored));
+        }
+        return Promise.resolve(jsonResponse({ triggers: [stored], totalCount: 1 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    (el.shadowRoot?.querySelector('[data-edit-trigger="tr-dial-fallback"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    const whereEl = el.shadowRoot?.querySelector('scion-trigger-where-editor') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    await whereEl.updateComplete;
+
+    // Only CEL is offered for admitted rows / new rows after fallback.
+    const options = Array.from(
+      whereEl.shadowRoot?.querySelectorAll('[data-where-dialect="0"] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(options).toEqual(['cel']);
+
+    // Stored system_one row stays read-only and round-trips byte-identically when editing row 0.
+    const row1 = whereEl.shadowRoot?.querySelector('[data-where-row="1"]');
+    expect(row1?.hasAttribute('data-where-non-admitted')).toBe(true);
+
+    const expr0 = whereEl.shadowRoot?.querySelector('[data-where-expr="0"]') as HTMLTextAreaElement;
+    expr0.value = 'event.attributes.env == "staging"';
+    expr0.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+
+    (el.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const match = patchBodies[0]?.['match'] as {
+      rules: Array<{ dialect: string; expr: string }>;
+    };
+    expect(match.rules).toEqual([
+      { dialect: 'cel', expr: 'event.attributes.env == "staging"' },
+      systemOneRule,
+    ]);
+  });
 });
