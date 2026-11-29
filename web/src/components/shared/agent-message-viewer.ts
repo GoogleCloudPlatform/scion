@@ -216,7 +216,6 @@ export class ScionAgentMessageViewer extends LitElement {
   // Compose state
   @state() private composeText = '';
   @state() private composeInterrupt = false;
-  @state() private composePlain = true;
   @state() private sending = false;
   @state() private sendError: string | null = null;
 
@@ -858,7 +857,7 @@ export class ScionAgentMessageViewer extends LitElement {
         // Broadcast mode: always sends structured_message
         url = this.broadcastUrl;
         body = {
-          structured_message: { msg: text, plain: this.composePlain },
+          structured_message: { msg: text },
           interrupt: this.composeInterrupt,
           ...(clientTz ? { client_timezone: clientTz } : {}),
         };
@@ -866,7 +865,7 @@ export class ScionAgentMessageViewer extends LitElement {
         // Agent-scoped mode
         url = `/api/v1/agents/${this.agentId}/message`;
         body = {
-          structured_message: { msg: text, plain: this.composePlain },
+          structured_message: { msg: text },
           interrupt: this.composeInterrupt,
           ...(clientTz ? { client_timezone: clientTz } : {}),
         };
@@ -979,16 +978,6 @@ export class ScionAgentMessageViewer extends LitElement {
             ${this.sendError ? html`<div class="send-error">${this.sendError}</div>` : nothing}
           </div>
           <div class="compose-actions">
-            <label>
-              <sl-checkbox
-                size="small"
-                ?checked=${this.composePlain}
-                @sl-change=${(e: Event) => {
-                  this.composePlain = (e.target as HTMLInputElement).checked;
-                }}
-              ></sl-checkbox>
-              Plain
-            </label>
             <label>
               <sl-checkbox
                 size="small"

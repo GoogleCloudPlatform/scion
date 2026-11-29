@@ -3569,7 +3569,7 @@ export class ScionPageAgentDetail extends LitElement {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            structured_message: { msg: REINCARNATE_PREPARE_MESSAGE, plain: false },
+            structured_message: { msg: REINCARNATE_PREPARE_MESSAGE },
             interrupt: false,
             wake: true,
           }),

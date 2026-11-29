@@ -20,8 +20,8 @@
  * Textarea with:
  * - Character counter (rune-aware via Intl.Segmenter where available)
  * - 2000 character limit with visual feedback (AC10)
- * - Always sends formatted (plain: false)
- * - Sends via `chat-send` custom event: {text, plain, interrupt, mentions}
+ * - Always sends formatted
+ * - Sends via `chat-send` custom event: {text, interrupt, mentions}
  * - @-mention autocomplete integration (Phase 4)
  * - The composer knows nothing about the network
  * - Send on Enter (Shift+Enter for newline); on touch-primary devices Enter
@@ -113,7 +113,6 @@ export const ATTACHMENT_ACCEPT = '';
 /** Event detail for the chat-send custom event. */
 export interface ChatSendDetail {
   text: string;
-  plain: boolean;
   interrupt: boolean;
   onSuccess: () => void;
   /** Restore composer state on send failure. */
@@ -2378,7 +2377,6 @@ export class ScionChatComposer extends LitElement {
     // Phase-3: Build detail with optional replyToId.
     const detail: ChatSendDetail = {
       text: trimmed,
-      plain: false,
       interrupt,
       mentions,
       attachmentIds,

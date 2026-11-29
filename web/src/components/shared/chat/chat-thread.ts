@@ -3093,7 +3093,6 @@ export class ScionChatThread extends LitElement {
         agentId: eventData.agentId || '',
         createdAt: eventData.createdAt || new Date().toISOString(),
         ...(eventData.channel != null ? { channel: eventData.channel } : {}),
-        ...(eventData.threadId != null ? { threadId: eventData.threadId } : {}),
         ...(eventData.groupId != null ? { groupId: eventData.groupId } : {}),
         ...(eventData.dispatchState != null ? { dispatchState: eventData.dispatchState } : {}),
         ...(eventData.dispatchFailureReason != null
@@ -7348,7 +7347,6 @@ export class ScionChatThread extends LitElement {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: '',
-          plain: false,
           interrupt: false,
           mentions: [],
           attachmentIds: [],
@@ -7425,7 +7423,7 @@ export class ScionChatThread extends LitElement {
 
   // DEPRECATED(wave-1): agentId-based send — remove after v2 is stable and flag is permanently ON.
   private async handleChatSend(e: CustomEvent<ChatSendDetail>): Promise<void> {
-    const { text, plain, interrupt, mentions, onSuccess } = e.detail;
+    const { text, interrupt, mentions, onSuccess } = e.detail;
     if (!text || this.sending) return;
 
     this.sending = true;
@@ -7434,7 +7432,7 @@ export class ScionChatThread extends LitElement {
     try {
       // Build the POST body, including mentions when present.
       const body: Record<string, unknown> = {
-        structured_message: { msg: text, plain },
+        structured_message: { msg: text },
         interrupt,
       };
       if (mentions && mentions.length > 0) {
@@ -8116,7 +8114,6 @@ export class ScionChatThread extends LitElement {
             senderName=${senderDisplayName}
             ?fromAgent=${isFromAgent}
             ?senderIsAgent=${isAgentSender}
-            ?plain=${msg.plain ?? false}
             agentSlug=${isFromAgent ? senderDisplayName : ''}
             timestamp=${msg.createdAt}
             .showHeader=${showHeader}

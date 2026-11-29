@@ -181,7 +181,6 @@ describe('scion-chat-thread artifact references', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: '',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],

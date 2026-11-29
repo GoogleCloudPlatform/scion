@@ -367,7 +367,6 @@ describe('scion-chat-thread starred-only center', () => {
       new CustomEvent('chat-send', {
         detail: {
           text: 'Mock new message',
-          plain: false,
           interrupt: false,
           onSuccess: () => {},
           mentions: [],
