@@ -32,9 +32,10 @@ import (
 )
 
 const (
-	maxStreamRequestBodyBytes = 1 << 20 // 1 MiB
-	streamBackoffInitial      = 250 * time.Millisecond
-	streamBackoffMax          = 10 * time.Second
+	maxStreamRequestBodyBytes           = 1 << 20 // 1 MiB
+	streamBackoffInitial                = 250 * time.Millisecond
+	streamBackoffMax                    = 10 * time.Second
+	maxConsecutiveExperimentCheckErrors = 3
 )
 
 type rawJSONRPCRequest struct {
@@ -78,6 +79,21 @@ func (s *Server) dispatchMCP(next http.Handler) http.Handler {
 			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
 			next.ServeHTTP(w, r)
 			return
+		}
+
+		trimmedBody := bytes.TrimSpace(body)
+		if len(trimmedBody) > 0 && trimmedBody[0] == '[' {
+			var batch []rawJSONRPCRequest
+			if json.Unmarshal(trimmedBody, &batch) == nil {
+				for _, item := range batch {
+					if strings.HasPrefix(item.Method, "events/") {
+						auth, _ := requestAuthFromContext(r.Context())
+						s.auditEventCall(nil, auth, item.Method, "", "invalid_request", http.StatusBadRequest, 0)
+						writeJSONRPCErrorResponse(w, http.StatusBadRequest, item.ID, newJSONRPCError(jsonrpc.CodeInvalidRequest, "JSON-RPC batch requests are not supported for events/* methods", nil))
+						return
+					}
+				}
+			}
 		}
 
 		var rpcReq rawJSONRPCRequest
@@ -415,15 +431,25 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 		s.auditEventCall(nil, auth, "events/stream", convID, resultLabel, finalHubStatus, time.Since(start))
 	}()
 
+	var consecutiveExpErrors int
 	checkExperimentEnabled := func() bool {
-		enabled, expErr := s.backend.ExperimentEnabled(streamCtx, Credential{}, experiments.MCPServer)
+		enabled, expErr := s.backend.ExperimentEnabled(streamCtx, auth.Credential, experiments.MCPServer)
 		if expErr != nil {
 			if streamCtx.Err() != nil {
 				return true
 			}
-			s.logger.Warn("MCP experiment re-check failed on active stream", "error", expErr)
+			consecutiveExpErrors++
+			s.logger.Warn("MCP experiment re-check failed on active stream", "error", expErr, "consecutive_errors", consecutiveExpErrors)
+			if consecutiveExpErrors >= maxConsecutiveExperimentCheckErrors {
+				resultLabel = "experiment_check_failed"
+				finalHubStatus = http.StatusServiceUnavailable
+				sendTerminated(jsonrpc.CodeInternalError, "unable to verify MCP server experiment status", "experiment_check_failed", expErr.Error(), nil)
+				sendFinalResult()
+				return false
+			}
 			return true
 		}
+		consecutiveExpErrors = 0
 		if !enabled {
 			resultLabel = "experiment_disabled"
 			finalHubStatus = http.StatusNotFound

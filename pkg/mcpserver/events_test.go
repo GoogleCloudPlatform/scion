@@ -1562,3 +1562,250 @@ func TestEvents_RejectsWhitespaceAndControlCharsInCursor(t *testing.T) {
 		}
 	}
 }
+
+func TestEventsStream_ExperimentRecheckPassesCallerCredentialAndFailsClosed(t *testing.T) {
+	t.Run("passes_caller_credential", func(t *testing.T) {
+		var (
+			mu           sync.Mutex
+			recheckCreds []Credential
+			streamActive atomic.Bool
+		)
+		sendHB := make(chan struct{})
+
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/auth/me" {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-cred", "email": "cred@example.com"})
+				return
+			}
+			fl := w.(http.Flusher)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			fl.Flush()
+			_, _ = fmt.Fprintf(w, "id: cur-1\nevent: active\ndata: {\"cursor\":\"cur-1\",\"truncated\":false}\n\n")
+			fl.Flush()
+			select {
+			case <-sendHB:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = fmt.Fprintf(w, "id: cur-1\nevent: heartbeat\ndata: {\"cursor\":\"cur-1\"}\n\n")
+			fl.Flush()
+			<-r.Context().Done()
+		})
+
+		backend := NewBackend(BackendOptions{
+			HubBaseURL: "http://in-process",
+			Transport:  &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker: func(_ context.Context, cred Credential, _ string) (bool, error) {
+				if streamActive.Load() {
+					mu.Lock()
+					recheckCreds = append(recheckCreds, cred)
+					mu.Unlock()
+					if cred.Bearer == "" {
+						return false, fmt.Errorf("empty credential on stream re-check")
+					}
+				}
+				return true, nil
+			},
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{Backend: backend, StreamWait: time.Second})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+			`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-cred"}}}`,
+		))
+		req.Header.Set("Authorization", "Bearer scion_pat_caller_cred")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		frames := make(chan sseRPCMessage, 8)
+		go readSSEJSONRPCFrames(resp.Body, frames)
+
+		fr := <-frames
+		if fr.Method != "notifications/events/active" {
+			t.Fatalf("first frame = %q, want notifications/events/active", fr.Method)
+		}
+		streamActive.Store(true)
+		close(sendHB)
+
+		fr = <-frames
+		if fr.Method != "notifications/events/heartbeat" {
+			t.Fatalf("second frame = %q, want notifications/events/heartbeat", fr.Method)
+		}
+		cancel()
+
+		mu.Lock()
+		got := append([]Credential(nil), recheckCreds...)
+		mu.Unlock()
+		if len(got) == 0 {
+			t.Fatal("expected at least one experiment re-check on heartbeat")
+		}
+		for i, c := range got {
+			if c.Bearer != "scion_pat_caller_cred" {
+				t.Fatalf("re-check[%d] credential Bearer = %q, want %q", i, c.Bearer, "scion_pat_caller_cred")
+			}
+		}
+	})
+
+	t.Run("fails_closed_after_consecutive_errors", func(t *testing.T) {
+		var failChecks atomic.Bool
+		triggerErrors := make(chan struct{})
+
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/auth/me" {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-fc", "email": "fc@example.com"})
+				return
+			}
+			fl := w.(http.Flusher)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			fl.Flush()
+			_, _ = fmt.Fprintf(w, "id: cur-1\nevent: active\ndata: {\"cursor\":\"cur-1\",\"truncated\":false}\n\n")
+			fl.Flush()
+			select {
+			case <-triggerErrors:
+			case <-r.Context().Done():
+				return
+			}
+			// Emit 4 heartbeats; the 3rd consecutive experiment check error must terminate the stream.
+			for i := 0; i < 4; i++ {
+				_, _ = fmt.Fprintf(w, "id: cur-1\nevent: heartbeat\ndata: {\"cursor\":\"cur-1\"}\n\n")
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		})
+
+		backend := NewBackend(BackendOptions{
+			HubBaseURL: "http://in-process",
+			Transport:  &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+				if failChecks.Load() {
+					return false, fmt.Errorf("hub experiment probe unavailable")
+				}
+				return true, nil
+			},
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{Backend: backend, StreamWait: time.Second})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(
+			`{"jsonrpc":"2.0","id":2,"method":"events/stream","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-fc"}}}`,
+		))
+		req.Header.Set("Authorization", "Bearer scion_pat_fc")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		frames := make(chan sseRPCMessage, 16)
+		go readSSEJSONRPCFrames(resp.Body, frames)
+
+		fr := <-frames
+		if fr.Method != "notifications/events/active" {
+			t.Fatalf("first frame = %q, want notifications/events/active", fr.Method)
+		}
+
+		failChecks.Store(true)
+		close(triggerErrors)
+
+		var heartbeats int
+		var gotTerminated, gotFinalResult bool
+		for fr := range frames {
+			switch fr.Method {
+			case "notifications/events/heartbeat":
+				heartbeats++
+			case "notifications/events/terminated":
+				var p struct {
+					Reason string `json:"reason"`
+				}
+				_ = json.Unmarshal(fr.Params, &p)
+				if p.Reason != "experiment_check_failed" {
+					t.Fatalf("terminated reason = %q, want experiment_check_failed", p.Reason)
+				}
+				gotTerminated = true
+			case "":
+				if len(fr.Result) > 0 {
+					gotFinalResult = true
+				}
+			}
+		}
+		if heartbeats != maxConsecutiveExperimentCheckErrors-1 {
+			t.Fatalf("heartbeats delivered before fail-closed = %d, want %d", heartbeats, maxConsecutiveExperimentCheckErrors-1)
+		}
+		if !gotTerminated {
+			t.Fatal("expected notifications/events/terminated after consecutive experiment check errors")
+		}
+		if !gotFinalResult {
+			t.Fatal("expected final StreamEventsResult before EOF")
+		}
+	})
+}
+
+func TestEvents_RejectsJSONRPCBatchContainingEventsMethod(t *testing.T) {
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/auth/me" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-batch", "email": "batch@example.com"})
+			return
+		}
+		t.Errorf("Hub should not be called for batched events/* request: %s", r.URL.String())
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           "http://in-process",
+		Transport:            &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker:    func(context.Context, Credential, string) (bool, error) { return true, nil },
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Backend: backend})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	batchBody := `[{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"conversation.message.created","arguments":{"conversation_id":"conv-1"}}}]`
+	for _, mcpName := range []string{"some.other.event", ""} {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(batchBody))
+		req.Header.Set("Authorization", "Bearer scion_pat_batch")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if mcpName != "" {
+			req.Header.Set("Mcp-Name", mcpName)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do(Mcp-Name=%q): %v", mcpName, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("batch Mcp-Name=%q status = %d, want 400 (body=%s)", mcpName, resp.StatusCode, b)
+		}
+		if !strings.Contains(string(b), "-32600") {
+			t.Fatalf("batch Mcp-Name=%q body = %s, want JSON-RPC -32600", mcpName, b)
+		}
+	}
+}
