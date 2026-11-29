@@ -35,7 +35,8 @@ import (
 // required to catch map-iteration-order non-determinism (contract-v3 §F).
 const MinDeterminismRuns = 20
 
-// ConformanceOptions configures CheckConformance.
+// ConformanceOptions configures CheckConformance and
+// CheckFuzzInvariantsWithOptions.
 type ConformanceOptions struct {
 	// DeterminismRuns is the number of repeated in-process conversions to
 	// compare for byte-identical output. Values < MinDeterminismRuns (20) are
@@ -47,6 +48,10 @@ type ConformanceOptions struct {
 	// SkipReverseFileOrder disables reversing in.Files on odd runs (default
 	// false: odd runs reverse in.Files to prove file-order independence).
 	SkipReverseFileOrder bool
+	// AllowEmpty permits a converter to emit 0 records in CheckConformance.
+	// By default (false), empty output fails CheckConformance so a no-op
+	// converter cannot pass vacuously.
+	AllowEmpty bool
 }
 
 // Result holds the validated output records from run 0 of CheckConformance.
@@ -60,14 +65,15 @@ type Result struct {
 // CheckConformance runs conv on makeInput() at least 20 times in one process
 // and asserts all Track 2 L1 output invariants:
 //   - no error and no panic;
+//   - non-empty output (unless opts.AllowEmpty is true);
 //   - every encoded JSONL line <= telemetrycontract.MaxNormalizerLineBytes (1 MiB);
 //   - every line passes its matching L1 validator (ValidateUsageRecordLine,
 //     ValidateSessionMetaLine, ValidateATIFStepLine) and ATIF-v1.8 JSON Schema;
 //   - strictly monotonic ATIF step_id per session;
 //   - run-wide unique dedupe_key on usage_records;
-//   - session_id <= MaxSessionIDBytes (256 bytes);
-//   - exactly one session_meta per session_id (and every session with steps has
-//     a session_meta);
+//   - session_id <= MaxSessionIDBytes (default 256 bytes);
+//   - exactly one session_meta per session_id (and every session with steps or
+//     usage records has a session_meta);
 //   - byte-identical output across all >= 20 repeated conversions (including
 //     with reversed input file order on odd runs).
 func CheckConformance(t testing.TB, conv convert.Converter, makeInput func() convert.Input, opts *ConformanceOptions) Result {
@@ -90,9 +96,13 @@ func CheckConformance(t testing.TB, conv convert.Converter, makeInput func() con
 			cfg.MaxSessionIDBytes = opts.MaxSessionIDBytes
 		}
 		cfg.SkipReverseFileOrder = opts.SkipReverseFileOrder
+		cfg.AllowEmpty = opts.AllowEmpty
 	}
 
 	first := runOnceNoPanic(t, conv, makeInput(), false)
+	if len(first.Lines) == 0 && !cfg.AllowEmpty {
+		t.Fatal("kittest.CheckConformance: converter emitted 0 records (set ConformanceOptions.AllowEmpty=true if empty output is expected)")
+	}
 	ValidateOutputLines(t, conv.Harness(), first.Lines, cfg.MaxSessionIDBytes)
 
 	for run := 1; run < cfg.DeterminismRuns; run++ {
@@ -113,13 +123,24 @@ func CheckConformance(t testing.TB, conv convert.Converter, makeInput func() con
 }
 
 // CheckFuzzInvariants is a fast invariant checker designed for direct use
-// inside any converter's Fuzz* target. It runs conv twice (the second time
-// with reversed in.Files order), asserts no panic/error, byte-identical output,
-// and full L1 + ATIF schema + dedupe_key + session_meta invariants.
+// inside any converter's Fuzz* target using contract-v3 §F defaults
+// (MaxSessionIDBytes = 256).
 func CheckFuzzInvariants(t testing.TB, conv convert.Converter, makeInput func() convert.Input) [][]byte {
+	t.Helper()
+	return CheckFuzzInvariantsWithOptions(t, conv, makeInput, nil)
+}
+
+// CheckFuzzInvariantsWithOptions runs conv twice (the second time with
+// reversed in.Files order), asserts no panic/error, byte-identical output,
+// and full L1 + ATIF schema + dedupe_key + session_meta invariants.
+func CheckFuzzInvariantsWithOptions(t testing.TB, conv convert.Converter, makeInput func() convert.Input, opts *ConformanceOptions) [][]byte {
 	t.Helper()
 	if conv == nil {
 		t.Fatal("kittest.CheckFuzzInvariants: nil converter")
+	}
+	maxSID := kit.MaxSessionIDBytes
+	if opts != nil && opts.MaxSessionIDBytes > 0 {
+		maxSID = opts.MaxSessionIDBytes
 	}
 	r1 := runOnceNoPanic(t, conv, makeInput(), false)
 	r2 := runOnceNoPanic(t, conv, makeInput(), true)
@@ -131,7 +152,7 @@ func CheckFuzzInvariants(t testing.TB, conv convert.Converter, makeInput func() 
 			t.Fatalf("kittest: non-deterministic bytes on line %d", i)
 		}
 	}
-	ValidateOutputLines(t, conv.Harness(), r1.Lines, kit.MaxSessionIDBytes)
+	ValidateOutputLines(t, conv.Harness(), r1.Lines, maxSID)
 	return r1.Lines
 }
 
@@ -145,6 +166,7 @@ func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, maxSessio
 	seenDedupe := make(map[string]struct{})
 	prevStepBySession := make(map[string]int)
 	stepSessions := make(map[string]bool)
+	usageSessions := make(map[string]bool)
 	metaSessions := make(map[string]bool)
 
 	for i, line := range lines {
@@ -172,6 +194,9 @@ func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, maxSessio
 				t.Fatalf("line %d duplicate dedupe_key %q", i, u.DedupeKey)
 			}
 			seenDedupe[u.DedupeKey] = struct{}{}
+			if u.SessionID != "" {
+				usageSessions[u.SessionID] = true
+			}
 		case convert.RecordTypeATIFStep:
 			sid, st, err := telemetrycontract.ValidateATIFStepLine(line, prevStepBySession[env.SessionID])
 			if err != nil {
@@ -205,6 +230,11 @@ func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, maxSessio
 	for sid := range stepSessions {
 		if !metaSessions[sid] {
 			t.Fatalf("session %q emitted atif_step records without a session_meta", sid)
+		}
+	}
+	for sid := range usageSessions {
+		if !metaSessions[sid] {
+			t.Fatalf("session %q emitted usage_record records without a session_meta", sid)
 		}
 	}
 }
@@ -261,8 +291,13 @@ type MemorySlopeConfig struct {
 	SmallBytes int64
 	// LargeBytes is the larger input size (default 100 MiB).
 	LargeBytes int64
-	// SampleEverySteps triggers runtime.GC + HeapAlloc sampling every N steps
-	// (default 20,000).
+	// SampleEveryRecords triggers runtime.GC + HeapAlloc sampling every N
+	// emitted records of ANY type (usage, step, or session_meta) during
+	// Convert so retained per-request heap is measured while live even for
+	// converters that emit usage without steps (default 20,000).
+	SampleEveryRecords int
+	// SampleEverySteps is a legacy alias for SampleEveryRecords when
+	// SampleEveryRecords <= 0.
 	SampleEverySteps int
 	// MaxBytesPerRequest is the upper bound on live-heap growth per additional
 	// usage record (default 96.0 B/request).
@@ -288,8 +323,9 @@ type MemorySlopeResult struct {
 }
 
 // CheckMemorySlope runs conv on small-line inputs at two sizes (SmallBytes and
-// LargeBytes), measures peak live heap, and asserts that per-request heap
-// growth and the 2 GiB projection stay within the configured bounds.
+// LargeBytes), measures peak live heap DURING Convert across all emitted
+// record types, and asserts that per-request heap growth and the 2 GiB
+// projection stay within the configured bounds.
 func CheckMemorySlope(
 	t testing.TB,
 	conv convert.Converter,
@@ -303,8 +339,12 @@ func CheckMemorySlope(
 	if cfg.LargeBytes <= 0 {
 		cfg.LargeBytes = 100 << 20
 	}
-	if cfg.SampleEverySteps <= 0 {
-		cfg.SampleEverySteps = 20_000
+	sampleEvery := cfg.SampleEveryRecords
+	if sampleEvery <= 0 {
+		sampleEvery = cfg.SampleEverySteps
+	}
+	if sampleEvery <= 0 {
+		sampleEvery = 20_000
 	}
 	if cfg.MaxBytesPerRequest <= 0 {
 		cfg.MaxBytesPerRequest = 96.0
@@ -318,20 +358,22 @@ func CheckMemorySlope(
 
 	measure := func(targetBytes int64) (peakLive uint64, steps, usage int) {
 		in := makeInput(targetBytes)
+		records := 0
 		err := conv.Convert(context.Background(), in, func(rec convert.Record) error {
+			records++
 			switch rec.Type {
 			case convert.RecordTypeATIFStep:
 				steps++
-				if steps%cfg.SampleEverySteps == 0 {
-					runtime.GC()
-					var ms runtime.MemStats
-					runtime.ReadMemStats(&ms)
-					if ms.HeapAlloc > peakLive {
-						peakLive = ms.HeapAlloc
-					}
-				}
 			case convert.RecordTypeUsage:
 				usage++
+			}
+			if records%sampleEvery == 0 {
+				runtime.GC()
+				var ms runtime.MemStats
+				runtime.ReadMemStats(&ms)
+				if ms.HeapAlloc > peakLive {
+					peakLive = ms.HeapAlloc
+				}
 			}
 			return nil
 		})
