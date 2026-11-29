@@ -85,14 +85,37 @@ export class ScionFilterBox extends LitElement {
 
   /**
    * Optional formatted result count supplied by the host view (for example
-   * `"12 of 84 agents"` or `"12 matching"`). Rendered in a polite live region
-   * beside the input; hosts may also supply custom markup via `slot="count"`.
+   * `"12 of 84 agents"` or `"12 matching"`). Rendered visually beside the input;
+   * hosts may also supply custom markup via `slot="count"`. Screen-reader
+   * announcements are emitted only on commit via a separate polite live region.
    */
   @property({ type: String, attribute: 'result-count' })
   resultCount = '';
 
+  /**
+   * Optional monotonically increasing counter bumped by the host on each
+   * user-initiated query commit or external selector change. When bumped, the
+   * next settled `resultCount` (once `resultCountLoading` is false) is announced
+   * once to screen readers, while subsequent live updates remain silent.
+   */
+  @property({ type: Number, attribute: false })
+  resultCountCommit = 0;
+
+  /**
+   * True while the host is fetching results for a committed filter. Defers the
+   * commit announcement until loading finishes.
+   */
+  @property({ type: Boolean, attribute: false })
+  resultCountLoading = false;
+
   @state()
   private hasSlottedCount = false;
+
+  @state()
+  private announcedResultCount = '';
+
+  private pendingCountAnnouncement = false;
+  private pendingInputCommit = false;
 
   @state()
   private suggestions: Suggestion[] = [];
@@ -532,6 +555,21 @@ export class ScionFilterBox extends LitElement {
     if (changed.has('value') || changed.has('view')) {
       this.syncExternalValue();
     }
+    if (changed.has('resultCountCommit') && this.resultCountCommit > 0) {
+      this.pendingCountAnnouncement = true;
+      this.pendingInputCommit = false;
+    } else if (
+      this.pendingInputCommit &&
+      this.resultCountCommit === 0 &&
+      changed.has('resultCount')
+    ) {
+      this.pendingCountAnnouncement = true;
+      this.pendingInputCommit = false;
+    }
+    if (this.pendingCountAnnouncement && !this.resultCountLoading) {
+      this.announcedResultCount = this.resultCount.trim();
+      this.pendingCountAnnouncement = false;
+    }
   }
 
   override updated(): void {
@@ -627,6 +665,7 @@ export class ScionFilterBox extends LitElement {
     }
 
     this.lastCommittedValue = raw;
+    this.pendingInputCommit = true;
     this.dispatchEvent(
       new CustomEvent<FilterCommitDetail>('filter-commit', {
         detail: {
@@ -1013,11 +1052,7 @@ export class ScionFilterBox extends LitElement {
             : nothing}
         </div>
 
-        <span
-          class="result-count ${hasCount ? 'has-count' : ''}"
-          part="result-count"
-          aria-live="polite"
-          aria-atomic="true"
+        <span class="result-count ${hasCount ? 'has-count' : ''}" part="result-count"
           ><slot name="count" @slotchange=${this.onCountSlotChange}
             >${this.resultCount || nothing}</slot
           ></span
@@ -1026,6 +1061,15 @@ export class ScionFilterBox extends LitElement {
 
       <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
         ${this.liveAnnouncement}
+      </div>
+
+      <div
+        class="sr-only result-count-announcement"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        ${this.announcedResultCount}
       </div>
 
       <div

@@ -681,6 +681,9 @@ export class AgentGraphPage extends LitElement {
     }
   }
 
+  @state()
+  private filterCommitSeq = 0;
+
   private onFilterInput(e: CustomEvent<FilterInputDetail>): void {
     this.filterQueryText = e.detail.value;
   }
@@ -688,6 +691,7 @@ export class AgentGraphPage extends LitElement {
   private onFilterCommit(e: CustomEvent<FilterCommitDetail>): void {
     this.filterQueryText = e.detail.value;
     this.activeFilterQuery = e.detail.query;
+    this.filterCommitSeq++;
     const params = new URLSearchParams(window.location.search);
     const trimmed = e.detail.value.trim();
     if (trimmed) {
@@ -703,6 +707,7 @@ export class AgentGraphPage extends LitElement {
   private onClearFilter(): void {
     this.filterQueryText = '';
     this.activeFilterQuery = null;
+    this.filterCommitSeq++;
     const params = new URLSearchParams(window.location.search);
     params.delete('q');
     params.delete('project');
@@ -892,6 +897,8 @@ export class AgentGraphPage extends LitElement {
               .value=${this.filterQueryText}
               .valueSuggestions=${this.valueSuggestions}
               .resultCount=${filterResultCount}
+              .resultCountCommit=${this.filterCommitSeq}
+              .resultCountLoading=${this.loading}
               placeholder="Filter graph… (try phase:running harness:antigravity)"
               @filter-input=${this.onFilterInput}
               @filter-commit=${this.onFilterCommit}

@@ -105,7 +105,7 @@ import {
 import { replaceSearch } from '../../client/navigation.js';
 import '../shared/filter-box/filter-box.js';
 import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box/filter-box.js';
-import { UnfilteredAgentTotalTracker, formatAgentWindowFilterCount } from './agent-filter-count.js';
+import { formatAgentWindowFilterCount } from './agent-filter-count.js';
 import {
   buildAgentValueSuggestions,
   canLiveAddAgent,
@@ -279,7 +279,10 @@ export class ScionPageAgents extends LitElement {
   /** The server `?q=` that the currently adopted local set (`this.agents`) was fetched with. */
   private loadedServerQ = '';
   private committedHasClientOnly = false;
-  private totalTracker = new UnfilteredAgentTotalTracker();
+  /** True iff `this.agents` holds the complete unfiltered set for this scope. */
+  private agentsIsUnfiltered = false;
+  @state()
+  private filterCommitSeq = 0;
 
   private get filterContext(): AgentFilterContext {
     return {
@@ -690,25 +693,11 @@ export class ScionPageAgents extends LitElement {
   private boundOnAgentsChanged = this.onAgentsChanged.bind(this);
 
   private boundOnAgentsResync = (): void => {
-    this.totalTracker.invalidate();
     this.agentWindow.markResync();
-    this.requestUpdate();
     this.cancelGraphAncestorsFetch();
     this.attemptedGraphAncestorIds.clear();
     if (this.viewMode === 'graph') {
       this.graphContextVersion++;
-    }
-  };
-
-  private boundOnDisconnected = (): void => {
-    this.totalTracker.invalidate();
-    this.requestUpdate();
-  };
-
-  private boundOnVisibilityChange = (): void => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      this.totalTracker.invalidate();
-      this.requestUpdate();
     }
   };
 
@@ -718,14 +707,7 @@ export class ScionPageAgents extends LitElement {
    * A paged window shows the chip, and a held or capped set is marked as
    * possibly stale.
    */
-  private boundOnAgentCreated = (e: Event): void => {
-    const detail = (e as CustomEvent<{ data?: { agentId?: string } }>).detail?.data;
-    if (!detail?.agentId) {
-      this.totalTracker.invalidate();
-      this.requestUpdate();
-    } else if (this.totalTracker.onCreated(detail.agentId)) {
-      this.requestUpdate();
-    }
+  private boundOnAgentCreated = (): void => {
     if (hasServerOnlyAgentTerms(this.committedFilterQuery, this.filterContext)) {
       this.agentWindow.markMembershipChanged();
     }
@@ -859,11 +841,7 @@ export class ScionPageAgents extends LitElement {
     // Listen for real-time agent updates
     stateManager.addEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.addEventListener('agents-resync', this.boundOnAgentsResync);
-    stateManager.addEventListener('disconnected', this.boundOnDisconnected);
     stateManager.addEventListener('agent-created', this.boundOnAgentCreated);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', this.boundOnVisibilityChange);
-    }
     this.agentWindow.addEventListener('change', this.boundOnWindowChange);
   }
 
@@ -874,11 +852,7 @@ export class ScionPageAgents extends LitElement {
     }
     stateManager.removeEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.removeEventListener('agents-resync', this.boundOnAgentsResync);
-    stateManager.removeEventListener('disconnected', this.boundOnDisconnected);
     stateManager.removeEventListener('agent-created', this.boundOnAgentCreated);
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this.boundOnVisibilityChange);
-    }
     this.agentWindow.removeEventListener('change', this.boundOnWindowChange);
     this.cancelAgentsLoad();
     this.cancelGraphAncestorsFetch();
@@ -948,6 +922,7 @@ export class ScionPageAgents extends LitElement {
     this.filterNotice = '';
     this.filterQueryText = e.detail.value;
     this.filterQuery = e.detail.query;
+    this.filterCommitSeq++;
     this.syncQueryToUrl(e.detail.value);
     const fq = e.detail.query;
     const nextQ = e.detail.serverQ;
@@ -987,6 +962,7 @@ export class ScionPageAgents extends LitElement {
     this.filterNotice = edit.notice ?? '';
     if (next === this.filterQueryText) return;
     this.filterQueryText = next;
+    this.filterCommitSeq++;
     this.syncQueryToUrl(next);
     const parsed = parseFilterQuery(next, knownKeysFor(AGENTS_FILTER_SCHEMA));
     if (!parsed.error && parsed.query) {
@@ -1035,14 +1011,7 @@ export class ScionPageAgents extends LitElement {
    * refresh then costs nothing (the phase changes arrive live).
    */
   private adoptCompleteSet(): void {
-    if (this.loadedServerQ === '') {
-      this.totalTracker.onCompleteLoad({
-        serverQ: '',
-        loadedQ: '',
-        agents: this.agents,
-        sortedComplete: true,
-      });
-    }
+    this.agentsIsUnfiltered = this.loadedServerQ === '';
     this.agentWindow.adoptDrain({
       complete: true,
       capped: false,
@@ -1062,9 +1031,6 @@ export class ScionPageAgents extends LitElement {
     const detail = (e as CustomEvent<{ data: AgentsChangedDetail }>).detail.data;
     // Paged: the window applies the change to its page and member index.
     this.agentWindow.applyChanges(detail);
-    if (this.totalTracker.onDeleted(detail.deleted)) {
-      this.requestUpdate();
-    }
     if (this.agentWindow.state === 'paged') return;
     const merged = mergeChanged(this.agents, detail, {
       getAgent: (id) => stateManager.getAgent(id),
@@ -1082,7 +1048,6 @@ export class ScionPageAgents extends LitElement {
     });
     if (merged !== this.agents) {
       this.agents = merged;
-      this.totalTracker.onMerged(merged, this.agentWindow.incompleteReason);
     } else if (this.hasGraphContextChange(detail)) {
       this.graphContextVersion++;
     }
@@ -1102,7 +1067,6 @@ export class ScionPageAgents extends LitElement {
       await this.loadAgentsForView(trigger);
     } catch (err) {
       if (seq !== this.loadAgentsSeq) return;
-      this.totalTracker.invalidate();
       console.error('Failed to load agents:', err);
       this.error = err instanceof Error ? err.message : 'Failed to load agents';
     } finally {
@@ -1184,9 +1148,6 @@ export class ScionPageAgents extends LitElement {
   private async loadAgentsForView(trigger: AgentListTrigger): Promise<void> {
     const plan = this.agentWindow.planRequest(trigger, this.committedServerQ);
     if (plan === 'none') return;
-    if (trigger === 'chip' || trigger === 'lifecycle-refresh') {
-      this.totalTracker.invalidate();
-    }
     if (plan === 'page') {
       await this.agentWindow.refresh();
       return;
@@ -1197,7 +1158,6 @@ export class ScionPageAgents extends LitElement {
     try {
       adopted = plan === 'fit' ? await this.loadFitAgents(trigger) : await this.drainGlobalAgents();
     } catch (err) {
-      this.totalTracker.invalidate();
       // The stored cursors were minted under the previous view state.
       if (trigger === 'view-change' && this.agentWindow.state === 'paged') {
         this.agentWindow.invalidateCursors();
@@ -1285,28 +1245,15 @@ export class ScionPageAgents extends LitElement {
           partial: false,
           isMember: (agent) => canLiveAddAgent(fq, agent, this.filterContext),
         }).agents;
-        this.totalTracker.onCompleteLoad({
-          serverQ,
-          loadedQ,
-          agents: this.agents,
-          sortedComplete: data.complete === true,
-          stats: data.stats,
-          sawResync: epoch.sawResync,
-        });
+        this.agentsIsUnfiltered =
+          serverQ === '' || (loadedQ === '' && data.complete === true && data.stats !== undefined);
         this.agentWindow.setSmall(epoch.sawResync);
         this.markCompleteSet(loadedQ);
       } else {
         // Paged: `this.agents` stays empty; stats and Stop-all read the
         // member index through the window.
         this.agents = [];
-        this.totalTracker.onPagedLoad({
-          serverQ,
-          loadedQ: refusalKeyForQuery(this.committedFilterQuery, AGENTS_FILTER_SCHEMA),
-          totalCount: data.totalCount ?? null,
-          totalCountApproximate: Boolean(data.totalCountApproximate),
-          stats: data.stats,
-          sawResync: epoch.sawResync,
-        });
+        this.agentsIsUnfiltered = false;
         this.agentWindow.setPaged(this.seedPage(epoch, data), ticket.key);
       }
       return true;
@@ -1347,13 +1294,7 @@ export class ScionPageAgents extends LitElement {
     }
     this.loadedServerQ = drainQ;
     this.agents = result.agents;
-    this.totalTracker.onDrainLoad({
-      drainQ,
-      agents: result.agents,
-      complete: result.complete,
-      capped: result.capped,
-      error: result.error,
-    });
+    this.agentsIsUnfiltered = drainQ === '';
     this.adoptScopeCapabilities(result.capabilities);
     this.agentWindow.adoptDrain(result);
     if (result.complete && !result.capped && !result.error) {
@@ -1405,28 +1346,10 @@ export class ScionPageAgents extends LitElement {
         signal: params.signal,
       });
       if (!response.ok) {
-        this.totalTracker.invalidate();
         throw new Error(await extractApiError(response, 'Failed to load agents'));
       }
       const data = (await response.json()) as GlobalAgentsResponse;
-      if (params.wantStats) {
-        this.totalTracker.onPagedLoad({
-          serverQ: this.committedServerQ,
-          loadedQ: refusalKeyForQuery(this.committedFilterQuery, AGENTS_FILTER_SCHEMA),
-          totalCount: data.totalCount ?? null,
-          totalCountApproximate: Boolean(data.totalCountApproximate),
-          stats: data.stats,
-          sawResync: epoch.sawResync,
-        });
-      } else if (epoch.sawResync) {
-        this.totalTracker.invalidate();
-      }
       return this.seedPage(epoch, data);
-    } catch (err) {
-      if (!this.isAbortError(err)) {
-        this.totalTracker.invalidate();
-      }
-      throw err;
     } finally {
       epoch.close();
     }
@@ -1872,6 +1795,8 @@ export class ScionPageAgents extends LitElement {
           .notice=${this.filterNotice}
           .valueSuggestions=${this.agentValueSuggestions}
           .resultCount=${this.getFilterResultCount()}
+          .resultCountCommit=${this.filterCommitSeq}
+          .resultCountLoading=${this.loading || this.agentsLoading || this.agentWindow.loading}
           placeholder="Filter agents… (try phase:running,error -label:tmp)"
           @filter-input=${this.handleFilterInput}
           @filter-commit=${this.handleFilterCommit}
@@ -1944,14 +1869,7 @@ export class ScionPageAgents extends LitElement {
     return formatAgentWindowFilterCount({
       window: this.agentWindow,
       agentsLength: this.agents.length,
-      agentsIsUnfiltered: this.totalTracker.agentsIsUnfiltered,
-      phaseOnlyServerFilter: !hasNonPhaseServerPredicate(
-        this.committedFilterQuery,
-        AGENTS_FILTER_SCHEMA
-      ),
-      unfilteredTotal: this.totalTracker.unfilteredTotal,
-      unfilteredTotalApproximate: this.totalTracker.unfilteredTotalApproximate,
-      invalidated: this.totalTracker.invalidated,
+      holdsCompleteUnfilteredSet: this.agentsIsUnfiltered,
     });
   }
 
