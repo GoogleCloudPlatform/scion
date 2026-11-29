@@ -56,6 +56,10 @@ const (
 	// GitHub App
 	SecretGitHubAppPrivateKey    = "GITHUB_APP_PRIVATE_KEY"
 	SecretGitHubAppWebhookSecret = "GITHUB_APP_WEBHOOK_SECRET"
+
+	// Jira Cloud
+	SecretJiraWebhookSecret         = "JIRA_WEBHOOK_SECRET"
+	SecretJiraWebhookSecretPrevious = "JIRA_WEBHOOK_SECRET_PREVIOUS"
 )
 
 // IntegrationConfigProvider defines the interface for reading and writing
@@ -235,8 +239,10 @@ func IsSecretConfigKey(key string) bool {
 // included automatically.
 func HubProducerSecretKeys() []string {
 	seen := map[string]struct{}{
-		SecretGitHubAppPrivateKey:    {},
-		SecretGitHubAppWebhookSecret: {},
+		SecretGitHubAppPrivateKey:       {},
+		SecretGitHubAppWebhookSecret:    {},
+		SecretJiraWebhookSecret:         {},
+		SecretJiraWebhookSecretPrevious: {},
 	}
 	for _, mappings := range PluginSecretKeyMap {
 		for _, m := range mappings {

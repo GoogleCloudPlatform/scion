@@ -373,6 +373,9 @@
 - [hub.githubapp.read](#hubgithubappread) — Read GitHub App configuration and installations
 - [hub.githubapp.update](#hubgithubappupdate) — Create, update and delete GitHub App installations, discover installations and sync permissions
 - [hub.githubapp.config.update](#hubgithubappconfigupdate) — Update the GitHub App configuration, which sets the hub's app credentials; an interactive session only
+- [hub.jira.read](#hubjiraread) — Read Jira Cloud site configuration and readiness (404 when hub.jira_integration is off)
+- [hub.jira.update](#hubjiraupdate) — Update Jira Cloud site configuration (404 when hub.jira_integration is off)
+- [hub.jira.webhook.rotate](#hubjirawebhookrotate) — Rotate the Jira Cloud webhook signing secret (returns the new secret once; interactive session only; 404 when hub.jira_integration is off)
 - [quota.read](#quotaread) — Read limit definitions, entitlements, and usage. The route guard checks quota.read on the hub-scoped quota target
 - [quota.create](#quotacreate) — Create limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:create
 - [quota.update](#quotaupdate) — Update limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:update
@@ -14213,6 +14216,102 @@
 ### Tests
 
 - `pkg/hub:TestGitHubAppConfigUpdate_SessionOnlyForTokens`
+
+---
+
+## hub.jira.read
+
+**Domain:** hub
+
+**Description:** Read Jira Cloud site configuration and readiness (404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/jira` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
+
+**Base Permission:** `hub.jira.read`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+
+---
+
+## hub.jira.update
+
+**Domain:** hub
+
+**Description:** Update Jira Cloud site configuration (404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/jira` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
+
+**Base Permission:** `hub.jira.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+
+---
+
+## hub.jira.webhook.rotate
+
+**Domain:** hub
+
+**Description:** Rotate the Jira Cloud webhook signing secret (returns the new secret once; interactive session only; 404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/jira/webhook-secret/rotate` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.jira.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestJiraAPI_RotateWebhookSecret`
 
 ---
 

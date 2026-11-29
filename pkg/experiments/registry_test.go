@@ -947,6 +947,27 @@ func TestGitHubTriggersExperimentRegistered(t *testing.T) {
 	}
 }
 
+// TestJiraIntegrationExperimentRegistered pins hub.jira_integration
+// (ptone/scion#10054): server+web layers, alpha, default off.
+func TestJiraIntegrationExperimentRegistered(t *testing.T) {
+	e, ok := Default().Lookup(JiraIntegration)
+	if !ok {
+		t.Fatalf("%s is not registered", JiraIntegration)
+	}
+	if JiraIntegration != "hub.jira_integration" {
+		t.Fatalf("frozen name changed: %q", JiraIntegration)
+	}
+	if e.Default {
+		t.Fatal("hub.jira_integration must default to off")
+	}
+	if !e.HasLayer(LayerServer) || !e.HasLayer(LayerWeb) {
+		t.Fatalf("must have both LayerServer and LayerWeb, got %v", e.Layers)
+	}
+	if e.Title != "Jira Cloud integration" || e.Issue != "ptone/scion#10054" || e.Stage != StageAlpha || e.Owner != "integrations" || e.ReviewBy != "2027-05-31" {
+		t.Fatalf("unexpected registration: %+v", e)
+	}
+}
+
 // TestTriggersExperimentRegistered pins hub.triggers (ptone/scion#7961):
 // default-off alpha experiment gating both server routes/workers and web UI.
 func TestTriggersExperimentRegistered(t *testing.T) {

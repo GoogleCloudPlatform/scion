@@ -1447,6 +1447,26 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 
 	// -------------------------------------------------------------------------
+	// Hub admin: Jira Cloud integration (ptone/scion#10054, Phase A1)
+	// -------------------------------------------------------------------------
+	"GET /api/v1/jira": {
+		Pattern: "GET /api/v1/jira", RouteID: "jira.config.read",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.jira.read", Resource: "hub", Action: "read",
+	},
+	"PUT /api/v1/jira": {
+		Pattern: "PUT /api/v1/jira", RouteID: "jira.config.update",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
+	},
+	"POST /api/v1/jira/webhook-secret/rotate": {
+		Pattern: "POST /api/v1/jira/webhook-secret/rotate", RouteID: "jira.webhookSecret.rotate",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+
+	// -------------------------------------------------------------------------
 	// Hub test identities (ptone/scion#4240): test_identity.issue at hub
 	// scope, admitting a hub-boundary token carrying test_identity:issue.
 	// The handlers return 404 unless the hub runs with

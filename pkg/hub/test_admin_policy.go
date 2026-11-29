@@ -267,6 +267,8 @@ var testAdminPermissionPolicy = map[string]testAdminPolicy{
 	"hub.validate.execute":           testAdminPolicyAllow,
 	"hub.github_app.read":            testAdminPolicyDeny,
 	"hub.github_app.update":          testAdminPolicyDeny,
+	"hub.jira.read":                  testAdminPolicyDeny,
+	"hub.jira.update":                testAdminPolicyDeny,
 	"hub.metrics.read":               testAdminPolicyAllow,
 	"hub.env_vars.read":              testAdminPolicyDeny,
 	// Explaining other principals' decisions is a read.
@@ -425,7 +427,7 @@ var testAdminMustDenyPermissions = []string{
 
 // testAdminMustDenyPermissionPrefixes are permission families that are
 // deny as a whole.
-var testAdminMustDenyPermissionPrefixes = []string{"hub.federation.", "hub.github_app."}
+var testAdminMustDenyPermissionPrefixes = []string{"hub.federation.", "hub.github_app.", "hub.jira."}
 
 // testAdminLegacyRoutePolicy classifies every legacy admin route: each
 // RouteHubAdmin route without a declared permission (the route guard falls
@@ -564,6 +566,7 @@ var testAdminSettingsSectionPolicy = map[string]testAdminPolicy{
 	"agent_defaults":    testAdminPolicyDeny,
 	"endpoints":         testAdminPolicyDeny,
 	"github_app":        testAdminPolicyDeny,
+	"jira":              testAdminPolicyDeny,
 	"notifications":     testAdminPolicyDeny,
 	"project_defaults":  testAdminPolicyDeny,
 	"federation":        testAdminPolicyDeny,
@@ -740,6 +743,14 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"server.github_app.app_slug":                       testAdminPolicyDeny,
 	"server.github_app.command_mention_aliases":        testAdminPolicyDeny,
 	"server.github_app.extra_repos_policy":             testAdminPolicyDeny,
+	"server.jira":                                      testAdminPolicyDeny,
+	"server.jira.site_url":                             testAdminPolicyDeny,
+	"server.jira.cloud_id":                             testAdminPolicyDeny,
+	"server.jira.webhooks_enabled":                     testAdminPolicyDeny,
+	"server.jira.mcp_enabled":                          testAdminPolicyDeny,
+	"server.jira.mcp_url":                              testAdminPolicyDeny,
+	"server.jira.api_base_url":                         testAdminPolicyDeny,
+	"server.jira.auth_url":                             testAdminPolicyDeny,
 	"server.notification_channels":                     testAdminPolicyDeny,
 	"project_defaults.default_scratchpad":              testAdminPolicyDeny,
 	"server.federation.enabled":                        testAdminPolicyDeny,
@@ -814,6 +825,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.WelcomeProject:                  testAdminPolicyDeny,
 	experiments.SystemOne:                       testAdminPolicyDeny,
 	experiments.GitHubTriggers:                  testAdminPolicyDeny,
+	experiments.JiraIntegration:                 testAdminPolicyDeny,
 	experiments.Triggers:                        testAdminPolicyDeny,
 	experiments.MessagePolicies:                 testAdminPolicyDeny,
 	experiments.MessagePolicyChains:             testAdminPolicyDeny,

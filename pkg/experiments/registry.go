@@ -652,6 +652,13 @@ const GitHubTriggers = "hub.github_triggers"
 // and the web UI surfaces.
 const GitHubExtraRepos = "hub.github_extra_repos"
 
+// JiraIntegration gates the Jira Cloud integration: Hub site configuration
+// (/api/v1/jira, webhook secret rotation), Atlassian service account pool,
+// project Jira links/bindings, agent credential/MCP delivery, and the Admin
+// and Project Jira UI surfaces (ptone/scion#10054). While off, all Jira
+// routes answer 404, dispatch injects nothing, and the web surfaces are hidden.
+const JiraIntegration = "hub.jira_integration"
+
 // Triggers gates Stage 1 event triggers and webhook endpoints
 // (ptone/scion#7961): Server layer returns 404 on /api/v1/hooks/{id} and all
 // /webhook-endpoints, /triggers and /trigger-events project routes and omits
@@ -1493,6 +1500,17 @@ var compiled = []Experiment{
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#836",
 		Owner:       "triggers",
+		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        JiraIntegration,
+		Title:       "Jira Cloud integration",
+		Description: "Enables Jira Cloud site configuration, webhook secret rotation, Atlassian service account pool management, project Jira links and bindings, agent credential and Rovo MCP delivery, and the Admin and Project Jira UI surfaces. Server layer: while off, all Jira routes answer 404 and agent dispatch injects nothing. Web layer: controls visibility of the Admin Jira tab and Project Settings Jira card.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10054",
+		Owner:       "integrations",
 		ReviewBy:    "2027-05-31",
 	},
 	{

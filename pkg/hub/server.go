@@ -487,6 +487,8 @@ type ServerConfig struct {
 	MaxSubscriptionsPerUser int
 	// GitHubAppConfig holds the GitHub App configuration for agent git authentication.
 	GitHubAppConfig GitHubAppServerConfig
+	// JiraConfig holds the Jira Cloud site configuration.
+	JiraConfig JiraServerConfig
 	// HubID is the unique hub instance ID used for secret namespacing.
 	// If empty, secrets are looked up/stored with an empty scope ID.
 	HubID string
@@ -828,6 +830,19 @@ type GitHubAppServerConfig struct {
 	AppSlug               string
 	CommandMentionAliases []string
 	ExtraReposPolicy      string
+}
+
+// JiraServerConfig holds the Jira Cloud site configuration for the Hub server.
+// Secret material (webhook secret, service account credentials) is stored in
+// the secret backend, never in this struct.
+type JiraServerConfig struct {
+	SiteURL         string
+	CloudID         string
+	WebhooksEnabled bool
+	MCPEnabled      bool
+	MCPURL          string
+	APIBaseURL      string
+	AuthURL         string
 }
 
 // DefaultServerConfig returns the default server configuration.
@@ -3179,6 +3194,11 @@ type Server struct {
 
 	// Cached rate limit info from the most recent GitHub App API call
 	githubAppRateLimit *githubapp.RateLimitInfo
+	// jiraHTTPClient overrides the default SSRF-safe HTTP client used to
+	// resolve Jira site tenant_info (test seam).
+	jiraHTTPClient *http.Client
+	// jiraNowFn overrides time.Now for Jira webhook secret expiry (test seam).
+	jiraNowFn func() time.Time
 	// githubAppIdentity caches GET /app metadata, subscribed events, and
 	// permissions for GitHub App trigger readiness and mention detection
 	// (github_app_identity.go).
@@ -9114,6 +9134,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/github-app/repo-routing/{owner}/{repo}", s.guarded("DELETE /api/v1/github-app/repo-routing/{owner}/{repo}", s.requireGitHubTriggers(s.handleDeleteGitHubAppRepoRouting)))
 	s.mux.HandleFunc("GET /api/v1/trigger-presets", s.guarded("GET /api/v1/trigger-presets", s.requireGitHubTriggers(s.handleListTriggerPresets)))
 	s.mux.HandleFunc("POST /api/v1/trigger-presets/compile", s.guarded("POST /api/v1/trigger-presets/compile", s.requireGitHubTriggers(s.handleCompileTriggerPreset)))
+
+	// Jira Cloud integration endpoints (ptone/scion#10054, Phase A1).
+	// Gated behind hub.jira_integration; read uses hub.jira.read, mutations use hub.jira.update.
+	s.mux.HandleFunc("GET /api/v1/jira", s.guarded("GET /api/v1/jira", s.requireExperiment(experiments.JiraIntegration, s.handleGetJira)))
+	s.mux.HandleFunc("PUT /api/v1/jira", s.guarded("PUT /api/v1/jira", s.requireExperiment(experiments.JiraIntegration, s.handleUpdateJira)))
+	s.mux.HandleFunc("POST /api/v1/jira/webhook-secret/rotate", s.guarded("POST /api/v1/jira/webhook-secret/rotate", s.requireExperiment(experiments.JiraIntegration, s.handleRotateJiraWebhookSecret)))
 
 	// Hub test identities (ptone/scion#4240). Always registered; each
 	// handler returns 404 unless --test-mode is member or above.

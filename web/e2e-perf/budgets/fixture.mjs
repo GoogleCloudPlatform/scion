@@ -202,6 +202,7 @@ export function buildFixture() {
           'hub.flat_runtime_brokers': true,
           'hub.github_extra_repos': false,
           'hub.github_triggers': false,
+          'hub.jira_integration': false,
           'hub.k8s_workload_identity_setup': false,
           'hub.large_uploads': false,
           'hub.message_policies': false,

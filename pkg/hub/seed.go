@@ -1119,6 +1119,8 @@ func hubAdminPermissionIDs() []string {
 		"hub.teams_manifest.read": true,
 		"hub.github_app.read":     true,
 		"hub.github_app.update":   true,
+		"hub.jira.read":           true,
+		"hub.jira.update":         true,
 		"hub.metrics.read":        true,
 		"hub.validate.execute":    true,
 		// Hub-level environment variables: list only. Writes and every

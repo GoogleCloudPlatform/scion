@@ -1,0 +1,353 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// roundTripFunc adapts a function to http.RoundTripper so tests can route
+// https://*.atlassian.net requests to an httptest.Server without loosening
+// production URL validation.
+type jiraTestRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f jiraTestRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func jiraRedirectClientToTestServer(ts *httptest.Server) *http.Client {
+	target, _ := url.Parse(ts.URL)
+	base := ts.Client().Transport
+	return &http.Client{
+		Transport: jiraTestRoundTripper(func(req *http.Request) (*http.Response, error) {
+			cloned := req.Clone(req.Context())
+			cloned.URL.Scheme = target.Scheme
+			cloned.URL.Host = target.Host
+			cloned.Host = target.Host
+			return base.RoundTrip(cloned)
+		}),
+	}
+}
+
+func doJiraAdminReq(t *testing.T, srv *Server, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		require.NoError(t, json.NewEncoder(&buf).Encode(body))
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("Authorization", "Bearer "+testDevToken)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestJiraAPI_ExperimentOffReturns404(t *testing.T) {
+	srv, _ := testServer(t)
+	// hub.jira_integration defaults to off.
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/jira", nil},
+		{http.MethodPut, "/api/v1/jira", map[string]any{"site_url": "https://acme.atlassian.net"}},
+		{http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil},
+	} {
+		rec := doJiraAdminReq(t, srv, tc.method, tc.path, tc.body)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s should return 404 when hub.jira_integration is off", tc.method, tc.path)
+	}
+}
+
+func TestJiraAPI_AgentIdentityRefused(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	ctx := context.Background()
+	proj := &store.Project{ID: "10000000-0000-4000-8000-000000000001", Name: "Jira Agent Test", Slug: "jira-agent-test"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	agent := &store.Agent{ID: "10000000-0000-4000-8000-000000000002", Name: "agent-1", Slug: "agent-1", ProjectID: proj.ID}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+
+	agentToken, _, err := srv.GetAgentTokenService().SignAgentToken(AgentTokenGrant{
+		AgentID:   agent.ID,
+		ProjectID: proj.ID,
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+	}, "run-jira-1")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		method   string
+		path     string
+		body     any
+		wantCode int
+	}{
+		{http.MethodGet, "/api/v1/jira", nil, http.StatusForbidden},
+		{http.MethodPut, "/api/v1/jira", map[string]any{"site_url": "https://acme.atlassian.net"}, http.StatusForbidden},
+		// SessionOnly credential-management gate refuses non-session credentials with 401.
+		{http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil, http.StatusUnauthorized},
+	} {
+		var buf bytes.Buffer
+		if tc.body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(tc.body))
+		}
+		req := httptest.NewRequest(tc.method, tc.path, &buf)
+		req.Header.Set("Authorization", "Bearer "+agentToken)
+		if tc.body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, tc.wantCode, rec.Code, "agent identity must be refused on %s %s", tc.method, tc.path)
+	}
+}
+
+func TestJiraAPI_PutValidationAndNormalization(t *testing.T) {
+	srv, _ := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	validUUID := "11111111-2222-3333-4444-555555555555"
+
+	badCases := []struct {
+		name string
+		path string
+		body map[string]any
+	}{
+		{"http site_url", "/api/v1/jira", map[string]any{"site_url": "http://acme.atlassian.net"}},
+		{"non-atlassian host", "/api/v1/jira", map[string]any{"site_url": "https://jira.example.com"}},
+		{"bare atlassian.net", "/api/v1/jira", map[string]any{"site_url": "https://atlassian.net"}},
+		{"nested subdomain", "/api/v1/jira", map[string]any{"site_url": "https://a.b.atlassian.net"}},
+		{"explicit port on site_url", "/api/v1/jira", map[string]any{"site_url": "https://acme.atlassian.net:8443"}},
+		{"http mcp_url", "/api/v1/jira", map[string]any{"mcp_url": "http://mcp.atlassian.com/v2/mcp"}},
+		{"http api_base_url", "/api/v1/jira", map[string]any{"api_base_url": "http://api.atlassian.com"}},
+		{"http auth_url", "/api/v1/jira", map[string]any{"auth_url": "http://auth.atlassian.com"}},
+		{"bad cloud_id UUID", "/api/v1/jira", map[string]any{"cloud_id": "not-a-uuid"}},
+		{"bad force param", "/api/v1/jira?force=notabool", map[string]any{"mcp_enabled": true}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doJiraAdminReq(t, srv, http.MethodPut, tc.path, tc.body)
+			assert.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
+		})
+	}
+
+	// Valid normalization + explicit cloud_id override + ?force=true
+	rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/jira?force=true", map[string]any{
+		"site_url":         "https://ACME.Atlassian.Net/jira/software/?tab=1#frag",
+		"cloud_id":         strings.ToUpper(validUUID),
+		"webhooks_enabled": true,
+		"mcp_enabled":      true,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp JiraConfigResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, "https://acme.atlassian.net", resp.SiteURL)
+	assert.Equal(t, validUUID, resp.CloudID)
+	assert.True(t, resp.WebhooksEnabled)
+	assert.True(t, resp.MCPEnabled)
+	assert.Equal(t, opsettings.JiraDefaultMCPURL, resp.MCPURL)
+	assert.Equal(t, opsettings.JiraDefaultAPIBaseURL, resp.APIBaseURL)
+	assert.Equal(t, opsettings.JiraDefaultAuthURL, resp.AuthURL)
+	assert.True(t, resp.Configured)
+	assert.True(t, resp.Readiness.CloudIDResolved)
+	assert.Empty(t, resp.CloudIDError)
+	assert.True(t, strings.HasSuffix(resp.WebhookURL, "/api/v1/webhooks/jira"))
+}
+
+func TestJiraAPI_CloudIDResolutionSuccessAndFailure(t *testing.T) {
+	resolvedUUID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+	t.Run("success", func(t *testing.T) {
+		srv, _ := testServer(t)
+		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+		var hitPath string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hitPath = r.URL.Path
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"cloudId":"` + resolvedUUID + `"}`))
+		}))
+		defer ts.Close()
+		srv.jiraHTTPClient = jiraRedirectClientToTestServer(ts)
+
+		rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
+			"site_url": "https://acme.atlassian.net/",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, "/_edge/tenant_info", hitPath)
+
+		var resp JiraConfigResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, "https://acme.atlassian.net", resp.SiteURL)
+		assert.Equal(t, resolvedUUID, resp.CloudID)
+		assert.True(t, resp.Readiness.CloudIDResolved)
+		assert.Empty(t, resp.CloudIDError)
+	})
+
+	t.Run("failure still saves site_url with cloud_id_error", func(t *testing.T) {
+		srv, _ := testServer(t)
+		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer ts.Close()
+		srv.jiraHTTPClient = jiraRedirectClientToTestServer(ts)
+
+		rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
+			"site_url":    "https://broken.atlassian.net",
+			"mcp_enabled": true,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp JiraConfigResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, "https://broken.atlassian.net", resp.SiteURL)
+		assert.Empty(t, resp.CloudID)
+		assert.True(t, resp.MCPEnabled)
+		assert.True(t, resp.Configured)
+		assert.False(t, resp.Readiness.CloudIDResolved)
+		assert.Contains(t, resp.CloudIDError, "HTTP 502")
+
+		// Confirm GET reflects the saved state with unresolved cloud_id.
+		getRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusOK, getRec.Code)
+		var getResp JiraConfigResponse
+		require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &getResp))
+		assert.Equal(t, "https://broken.atlassian.net", getResp.SiteURL)
+		assert.Empty(t, getResp.CloudID)
+		assert.False(t, getResp.Readiness.CloudIDResolved)
+	})
+}
+
+func TestJiraAPI_RotateWebhookSecret(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	srv.jiraNowFn = func() time.Time { return now }
+
+	// Before rotation: webhook_secret_set is false.
+	getRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira", nil)
+	require.Equal(t, http.StatusOK, getRec.Code)
+	var getResp JiraConfigResponse
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &getResp))
+	assert.False(t, getResp.WebhookSecretSet)
+	assert.Nil(t, getResp.PreviousSecretExpiresAt)
+
+	// First rotation: generates secret1, no previous secret.
+	rot1Rec := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil)
+	require.Equal(t, http.StatusOK, rot1Rec.Code, rot1Rec.Body.String())
+	assert.Equal(t, "no-store", rot1Rec.Header().Get("Cache-Control"))
+	var rot1 JiraWebhookSecretRotateResponse
+	require.NoError(t, json.Unmarshal(rot1Rec.Body.Bytes(), &rot1))
+	require.NotEmpty(t, rot1.Secret)
+	assert.Nil(t, rot1.PreviousSecretExpiresAt)
+
+	// Verify stored as ScopeHub + SecretTypeInternal.
+	secRow, err := s.GetSecret(context.Background(), JiraSecretWebhookSecret, store.ScopeHub, srv.HubID())
+	require.NoError(t, err)
+	assert.Equal(t, store.SecretTypeInternal, secRow.SecretType)
+
+	// Second rotation: generates secret2, moves secret1 to _PREVIOUS with 24h expiry.
+	rot2Rec := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil)
+	require.Equal(t, http.StatusOK, rot2Rec.Code, rot2Rec.Body.String())
+	var rot2 JiraWebhookSecretRotateResponse
+	require.NoError(t, json.Unmarshal(rot2Rec.Body.Bytes(), &rot2))
+	require.NotEmpty(t, rot2.Secret)
+	assert.NotEqual(t, rot1.Secret, rot2.Secret)
+	require.NotNil(t, rot2.PreviousSecretExpiresAt)
+	assert.Equal(t, now.Add(24*time.Hour), *rot2.PreviousSecretExpiresAt)
+
+	prevRow, err := s.GetSecret(context.Background(), JiraSecretWebhookSecretPrevious, store.ScopeHub, srv.HubID())
+	require.NoError(t, err)
+	assert.Equal(t, store.SecretTypeInternal, prevRow.SecretType)
+
+	// GET /api/v1/jira reports webhook_secret_set=true and previous_secret_expires_at,
+	// and NEVER leaks either secret value.
+	getRec2 := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira", nil)
+	require.Equal(t, http.StatusOK, getRec2.Code)
+	assert.NotContains(t, getRec2.Body.String(), rot1.Secret)
+	assert.NotContains(t, getRec2.Body.String(), rot2.Secret)
+	var getResp2 JiraConfigResponse
+	require.NoError(t, json.Unmarshal(getRec2.Body.Bytes(), &getResp2))
+	assert.True(t, getResp2.WebhookSecretSet)
+	require.NotNil(t, getResp2.PreviousSecretExpiresAt)
+	assert.Equal(t, now.Add(24*time.Hour), *getResp2.PreviousSecretExpiresAt)
+
+	// After 24h elapses, previous_secret_expires_at is omitted.
+	now = now.Add(24*time.Hour + time.Second)
+	getRec3 := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira", nil)
+	require.Equal(t, http.StatusOK, getRec3.Code)
+	var getResp3 JiraConfigResponse
+	require.NoError(t, json.Unmarshal(getRec3.Body.Bytes(), &getResp3))
+	assert.True(t, getResp3.WebhookSecretSet)
+	assert.Nil(t, getResp3.PreviousSecretExpiresAt)
+}
+
+func TestJiraAPI_YAMLFallbackWhenOperationalSettingsNil(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".scion"), 0o700))
+
+	srv, _ := testServer(t)
+	srv.SetOperationalSettings(nil)
+	// Enable hub.jira_integration via the server's experiment registry (without
+	// creating an OperationalSettings service, so the YAML fallback path runs).
+	exp, ok := experiments.Default().Lookup(experiments.JiraIntegration)
+	require.True(t, ok)
+	exp.Default = true
+	reg, err := experiments.NewRegistry([]experiments.Experiment{exp}, nil)
+	require.NoError(t, err)
+	srv.setExperimentRegistry(reg)
+
+	validUUID := "22222222-3333-4444-5555-666666666666"
+	rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
+		"site_url":         "https://yamltest.atlassian.net",
+		"cloud_id":         validUUID,
+		"webhooks_enabled": true,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	data, err := os.ReadFile(filepath.Join(home, ".scion", "settings.yaml"))
+	require.NoError(t, err)
+	content := string(data)
+	assert.Contains(t, content, "yamltest.atlassian.net")
+	assert.Contains(t, content, validUUID)
+	assert.NotContains(t, content, "webhook_secret")
+}

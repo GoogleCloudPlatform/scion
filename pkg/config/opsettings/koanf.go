@@ -196,6 +196,15 @@ var koanfPathToJSONField = map[string]map[string]string{
 		"server.github_app.command_mention_aliases": "command_mention_aliases",
 		"server.github_app.extra_repos_policy":      "extra_repos_policy",
 	},
+	"jira": {
+		"server.jira.site_url":         "site_url",
+		"server.jira.cloud_id":         "cloud_id",
+		"server.jira.webhooks_enabled": "webhooks_enabled",
+		"server.jira.mcp_enabled":      "mcp_enabled",
+		"server.jira.mcp_url":          "mcp_url",
+		"server.jira.api_base_url":     "api_base_url",
+		"server.jira.auth_url":         "auth_url",
+	},
 	"auto_expose_ports": {
 		"auto_expose_ports.enabled": "enabled",
 	},
@@ -281,6 +290,15 @@ var jsonFieldToKoanfPaths = map[string]map[string]string{
 		"app_slug":                "server.github_app.app_slug",
 		"command_mention_aliases": "server.github_app.command_mention_aliases",
 		"extra_repos_policy":      "server.github_app.extra_repos_policy",
+	},
+	"jira": {
+		"site_url":         "server.jira.site_url",
+		"cloud_id":         "server.jira.cloud_id",
+		"webhooks_enabled": "server.jira.webhooks_enabled",
+		"mcp_enabled":      "server.jira.mcp_enabled",
+		"mcp_url":          "server.jira.mcp_url",
+		"api_base_url":     "server.jira.api_base_url",
+		"auth_url":         "server.jira.auth_url",
 	},
 	"auto_expose_ports": {
 		"enabled": "auto_expose_ports.enabled",

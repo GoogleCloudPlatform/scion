@@ -461,6 +461,19 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 	resp.Server.GitHubApp.CommandMentionAliases = slices.Clone(snap.GitHubCommandMentionAliases)
 	resp.Server.GitHubApp.ExtraReposPolicy = snap.GitHubExtraReposPolicy
 
+	// Jira Cloud
+	if snap.JiraSiteURL != "" || snap.JiraCloudID != "" || snap.JiraWebhooksEnabled || snap.JiraMCPEnabled || snap.JiraMCPURL != "" || snap.JiraAPIBaseURL != "" || snap.JiraAuthURL != "" {
+		resp.Server.Jira = &config.V1JiraConfig{
+			SiteURL:         snap.JiraSiteURL,
+			CloudID:         snap.JiraCloudID,
+			WebhooksEnabled: snap.JiraWebhooksEnabled,
+			MCPEnabled:      snap.JiraMCPEnabled,
+			MCPURL:          snap.JiraMCPURL,
+			APIBaseURL:      snap.JiraAPIBaseURL,
+			AuthURL:         snap.JiraAuthURL,
+		}
+	}
+
 	// Notifications — always set from snapshot so an explicit empty DB
 	// value overrides file-loaded channels.
 	resp.Server.NotificationChannels = snap.NotificationChannels
@@ -3005,6 +3018,9 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 		if srv.GitHubApp != nil {
 			keys = append(keys, "server.github_app")
 		}
+		if srv.Jira != nil {
+			keys = append(keys, "server.jira")
+		}
 		if len(srv.NotificationChannels) > 0 {
 			keys = append(keys, "server.notification_channels")
 		}
@@ -3341,6 +3357,22 @@ func buildSingleSectionDoc(req *ServerConfigUpdateRequest, secName string, fp *f
 				d.CommandMentionAliases = slices.Clone(ga.CommandMentionAliases)
 			}
 			d.ExtraReposPolicy = ga.ExtraReposPolicy
+		}
+		doc = d
+
+	case "jira":
+		d := &opsettings.JiraSettings{}
+		if req.Server != nil && req.Server.Jira != nil {
+			jc := req.Server.Jira
+			d.SiteURL = jc.SiteURL
+			d.CloudID = jc.CloudID
+			wh := jc.WebhooksEnabled
+			d.WebhooksEnabled = &wh
+			mc := jc.MCPEnabled
+			d.MCPEnabled = &mc
+			d.MCPURL = jc.MCPURL
+			d.APIBaseURL = jc.APIBaseURL
+			d.AuthURL = jc.AuthURL
 		}
 		doc = d
 
@@ -3886,6 +3918,7 @@ var serverConfigTokenSections = map[string]settingsTokenClass{
 	"access":            settingsTokenRefused,       // administrators, sign-in mode, default user role, sign-in domains
 	"federation":        settingsTokenRefused,       // trusted external issuers
 	"github_app":        settingsTokenRefused,       // the hub's GitHub App credential
+	"jira":              settingsTokenRefused,       // the hub's Jira Cloud site integration
 	"agent_secrets":     settingsTokenRefused,       // which secret scopes agents may write
 	"broker_policy":     settingsTokenRefused,       // which Runtime Brokers may register and run agents
 	"auto_expose_ports": settingsTokenRefused,       // whether agent ports are reachable

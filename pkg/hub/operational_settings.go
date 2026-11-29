@@ -235,6 +235,15 @@ type Layer1Snapshot struct {
 	GitHubCommandMentionAliases []string
 	GitHubExtraReposPolicy      string
 
+	// Jira Cloud (non-secret fields only)
+	JiraSiteURL         string
+	JiraCloudID         string
+	JiraWebhooksEnabled bool
+	JiraMCPEnabled      bool
+	JiraMCPURL          string
+	JiraAPIBaseURL      string
+	JiraAuthURL         string
+
 	// Notifications
 	NotificationChannels []config.V1NotificationChannelConfig
 
@@ -1551,6 +1560,15 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 	snap.GitHubCommandMentionAliases = k.Strings("server.github_app.command_mention_aliases")
 	snap.GitHubExtraReposPolicy = k.String("server.github_app.extra_repos_policy")
 
+	// Jira Cloud
+	snap.JiraSiteURL = k.String("server.jira.site_url")
+	snap.JiraCloudID = k.String("server.jira.cloud_id")
+	snap.JiraWebhooksEnabled = k.Bool("server.jira.webhooks_enabled")
+	snap.JiraMCPEnabled = k.Bool("server.jira.mcp_enabled")
+	snap.JiraMCPURL = k.String("server.jira.mcp_url")
+	snap.JiraAPIBaseURL = k.String("server.jira.api_base_url")
+	snap.JiraAuthURL = k.String("server.jira.auth_url")
+
 	// Notifications
 	if k.Exists("server.notification_channels") {
 		raw := k.Get("server.notification_channels")
@@ -1673,6 +1691,15 @@ func BuildLayer1SnapshotFromFile(gc *config.GlobalConfig) Layer1Snapshot {
 	snap.GitHubAppSlug = gc.GitHubApp.AppSlug
 	snap.GitHubCommandMentionAliases = slices.Clone(gc.GitHubApp.CommandMentionAliases)
 	snap.GitHubExtraReposPolicy = gc.GitHubApp.ExtraReposPolicy
+
+	// Jira Cloud (non-secret)
+	snap.JiraSiteURL = gc.Jira.SiteURL
+	snap.JiraCloudID = gc.Jira.CloudID
+	snap.JiraWebhooksEnabled = gc.Jira.WebhooksEnabled
+	snap.JiraMCPEnabled = gc.Jira.MCPEnabled
+	snap.JiraMCPURL = gc.Jira.MCPURL
+	snap.JiraAPIBaseURL = gc.Jira.APIBaseURL
+	snap.JiraAuthURL = gc.Jira.AuthURL
 
 	// Project defaults — read from settings.yaml project_defaults section
 	snap.DefaultScratchpad = gc.DefaultScratchpad
@@ -2143,6 +2170,23 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	githubAppChanged := s.setGitHubAppPublicLocked(gh)
 	if githubAppChanged {
 		applied = append(applied, "github_app")
+	}
+
+	// Jira Cloud site config: live-reloaded without restart.
+	jiraNext := JiraServerConfig{
+		SiteURL:         snap.JiraSiteURL,
+		CloudID:         snap.JiraCloudID,
+		WebhooksEnabled: snap.JiraWebhooksEnabled,
+		MCPEnabled:      snap.JiraMCPEnabled,
+		MCPURL:          snap.JiraMCPURL,
+		APIBaseURL:      snap.JiraAPIBaseURL,
+		AuthURL:         snap.JiraAuthURL,
+	}
+	if snap.FromOperationalSettings || jiraNext != (JiraServerConfig{}) {
+		if s.config.JiraConfig != jiraNext {
+			s.config.JiraConfig = jiraNext
+			applied = append(applied, "jira")
+		}
 	}
 
 	// Hub name: the configured value, or when unset the name this replica

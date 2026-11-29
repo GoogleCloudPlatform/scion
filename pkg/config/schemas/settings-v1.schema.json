@@ -157,6 +157,7 @@
         },
         "plugins": { "$ref": "#/$defs/serverPlugins" },
         "github_app": { "$ref": "#/$defs/serverGitHubApp" },
+        "jira": { "$ref": "#/$defs/serverJira" },
         "oidc_login": { "$ref": "#/$defs/serverOIDCLogin" },
         "oidc": { "$ref": "#/$defs/serverOIDCProvider" },
         "federation": { "$ref": "#/$defs/serverFederation" }
@@ -3523,6 +3524,21 @@
         "app_slug": { "type": "string", "description": "Optional override for the GitHub App slug used in @mention command detection when GET /app is unavailable." },
         "command_mention_aliases": { "type": "array", "items": { "type": "string" }, "description": "Additional @mention handles (without leading @) accepted alongside the GitHub App slug for slash-command detection." },
         "extra_repos_policy": { "type": "string", "enum": ["project_admin", "hub_admin", "off"], "description": "Who may configure extra read-only repositories on projects: project_admin (default), hub_admin, or off (disables writes and extra-read minting)." }
+      },
+      "additionalProperties": false
+    },
+    "serverJira": {
+      "type": "object",
+      "description": "Jira Cloud integration site configuration. Secret material stays in the secret backend.",
+      "x-since": "1",
+      "properties": {
+        "site_url": { "type": "string", "description": "Normalized HTTPS Jira Cloud site URL (e.g. https://acme.atlassian.net)." },
+        "cloud_id": { "type": "string", "description": "Atlassian Cloud tenant UUID, auto-resolved from {site_url}/_edge/tenant_info or overridden by an admin." },
+        "webhooks_enabled": { "type": "boolean", "description": "Master switch for Jira webhook content handling." },
+        "mcp_enabled": { "type": "boolean", "description": "Hub-wide switch for scion-jira Rovo MCP server injection." },
+        "mcp_url": { "type": "string", "description": "HTTPS URL of the Atlassian Rovo MCP server (default https://mcp.atlassian.com/v2/mcp)." },
+        "api_base_url": { "type": "string", "description": "Base URL for Atlassian Jira REST API calls (default https://api.atlassian.com)." },
+        "auth_url": { "type": "string", "description": "Base URL for Atlassian OAuth token minting (default https://auth.atlassian.com)." }
       },
       "additionalProperties": false
     },

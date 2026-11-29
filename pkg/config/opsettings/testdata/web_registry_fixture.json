@@ -126,6 +126,16 @@
       "server.hub.observability.metrics_enabled",
       "server.hub.observability.tracing_enabled"
     ],
+    "jira": [
+      "server.jira",
+      "server.jira.site_url",
+      "server.jira.cloud_id",
+      "server.jira.webhooks_enabled",
+      "server.jira.mcp_enabled",
+      "server.jira.mcp_url",
+      "server.jira.api_base_url",
+      "server.jira.auth_url"
+    ],
     "lifecycle": [
       "server.hub.auto_suspend_stalled",
       "server.hub.stalled_threshold",
