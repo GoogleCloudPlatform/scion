@@ -68,20 +68,30 @@ const (
 
 // MessagePolicyResponse represents a persisted message policy along with the
 // build's surface enforcement coverage declaration (consumer design §5.3, §11;
-// SP1 §1.2).
+// SP1 §1.2) and structural chain-authoring capability signal.
+//
+// ChainAuthoring reports structural admission only: it does not reflect the
+// caller's mutation permission (clients still use _capabilities.actions) or
+// System One instance usability, and server validation remains authoritative.
+// Clients talking to older Hubs that omit chain_authoring must offer no
+// chain-authoring choices (legacy authoring is unaffected by its absence).
 type MessagePolicyResponse struct {
 	store.MessagePolicy
-	Steps       []store.MessagePolicyStep  `json:"steps,omitempty"`
-	ChainSource string                     `json:"chain_source,omitempty"`
-	Coverage    messagepolicy.CoverageInfo `json:"coverage"`
+	Steps          []store.MessagePolicyStep             `json:"steps,omitempty"`
+	ChainSource    string                                `json:"chain_source,omitempty"`
+	Coverage       messagepolicy.CoverageInfo            `json:"coverage"`
+	ChainAuthoring messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring"`
 }
 
 // ListMessagePoliciesResponse is the response for GET .../message-policies.
+// ChainAuthoring carries the Hub's structural chain-authoring capability
+// signal (see MessagePolicyResponse for semantics).
 type ListMessagePoliciesResponse struct {
-	Policies   []MessagePolicyResponse    `json:"policies"`
-	Coverage   messagepolicy.CoverageInfo `json:"coverage"`
-	NextCursor string                     `json:"next_cursor,omitempty"`
-	TotalCount int                        `json:"total_count"`
+	Policies       []MessagePolicyResponse               `json:"policies"`
+	Coverage       messagepolicy.CoverageInfo            `json:"coverage"`
+	ChainAuthoring messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring"`
+	NextCursor     string                                `json:"next_cursor,omitempty"`
+	TotalCount     int                                   `json:"total_count"`
 }
 
 // ListMessagePolicyDecisionsResponse is the content-free response for
@@ -305,10 +315,11 @@ func toMessagePolicyResponse(pol store.MessagePolicy, chainsEnabled, isList bool
 		chainSource = store.MessagePolicyChainSourceLegacyMapped
 	}
 	return MessagePolicyResponse{
-		MessagePolicy: *cp,
-		Steps:         steps,
-		ChainSource:   chainSource,
-		Coverage:      messagepolicy.Coverage(),
+		MessagePolicy:  *cp,
+		Steps:          steps,
+		ChainSource:    chainSource,
+		Coverage:       messagepolicy.Coverage(),
+		ChainAuthoring: messagepolicy.ChainAuthoringScope(chainsEnabled),
 	}
 }
 
@@ -984,10 +995,11 @@ func (s *Server) handleListMessagePolicies(w http.ResponseWriter, r *http.Reques
 		out = append(out, toMessagePolicyResponse(res.Items[i], chainsOn, true))
 	}
 	writeJSON(w, http.StatusOK, ListMessagePoliciesResponse{
-		Policies:   out,
-		Coverage:   messagepolicy.Coverage(),
-		NextCursor: res.NextCursor,
-		TotalCount: res.TotalCount,
+		Policies:       out,
+		Coverage:       messagepolicy.Coverage(),
+		ChainAuthoring: messagepolicy.ChainAuthoringScope(chainsOn),
+		NextCursor:     res.NextCursor,
+		TotalCount:     res.TotalCount,
 	})
 }
 

@@ -60,10 +60,75 @@ func IsValidChainStepID(id string) bool {
 	return chainStepIDPattern.MatchString(id)
 }
 
+// ChainAuthoringStepKind names an admitted (role, dialect) pair for chain
+// authoring. Role and dialect are paired rather than freely combinable.
+type ChainAuthoringStepKind struct {
+	Role    string `json:"role"`
+	Dialect string `json:"dialect"`
+}
+
+// ChainAuthoringScopeInfo describes the structural chain-authoring surface
+// admitted by this Hub build.
+//
+// Semantics:
+//   - Structural admission only: it does NOT grant or represent the caller's
+//     mutation permission (clients still consult _capabilities.actions) and
+//     does NOT indicate System One instance usability. Server validation
+//     remains authoritative.
+//   - When the hub.message_policy_chains experiment is disabled on the server,
+//     Enabled is false, ChainVersion is ChainVersion (1), MaxSteps is 0, and
+//     Surfaces, Modes, and StepKinds are empty non-nil slices (JSON [], never
+//     null).
+//   - Older Hubs that omit chain_authoring from message-policy responses must
+//     be treated by clients as offering NO chain-authoring choices (no
+//     speculation); legacy (non-chain) authoring availability is unaffected by
+//     its absence.
+type ChainAuthoringScopeInfo struct {
+	Enabled      bool                     `json:"enabled"`
+	ChainVersion int                      `json:"chain_version"`
+	Surfaces     []string                 `json:"surfaces"`
+	Modes        []string                 `json:"modes"`
+	StepKinds    []ChainAuthoringStepKind `json:"step_kinds"`
+	MaxSteps     int                      `json:"max_steps"`
+}
+
+// ChainAuthoringScope is the single source of truth for the structural
+// chain-authoring scope admitted by this build. ValidateAuthoring consults
+// ChainAuthoringScope(true) for surfaces, modes, step role+dialect pairs, and
+// max_steps so the validator and the HTTP capability signal cannot drift.
+func ChainAuthoringScope(experimentEnabled bool) ChainAuthoringScopeInfo {
+	if !experimentEnabled {
+		return ChainAuthoringScopeInfo{
+			Enabled:      false,
+			ChainVersion: ChainVersion,
+			Surfaces:     []string{},
+			Modes:        []string{},
+			StepKinds:    []ChainAuthoringStepKind{},
+			MaxSteps:     0,
+		}
+	}
+	return ChainAuthoringScopeInfo{
+		Enabled:      true,
+		ChainVersion: ChainVersion,
+		Surfaces: []string{
+			SurfaceAgentToUser,
+			SurfaceAgentToConversation,
+		},
+		Modes: []string{
+			ModeEnforce,
+		},
+		StepKinds: []ChainAuthoringStepKind{
+			{Role: StepRoleGuard, Dialect: StepDialectCEL},
+			{Role: StepRoleViolation, Dialect: StepDialectCEL},
+		},
+		MaxSteps: MaxChainSteps,
+	}
+}
+
 // IsP1ChainSurface reports whether surface is supported for chain-native
-// policies in P1 (E1/E2 origin surfaces only: agent_to_user, agent_to_conversation).
+// policies in the current phase.
 func IsP1ChainSurface(surface string) bool {
-	return surface == SurfaceAgentToUser || surface == SurfaceAgentToConversation
+	return slices.Contains(ChainAuthoringScope(true).Surfaces, surface)
 }
 
 // ValidationError carries structured authoring-time validation details so HTTP
@@ -598,29 +663,31 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 			Message: "steps cannot be combined with violation_rule or system_one_rule",
 		}
 	}
-	if len(spec.Steps) == 0 || len(spec.Steps) > MaxChainSteps {
+	scope := ChainAuthoringScope(true)
+	if len(spec.Steps) == 0 || len(spec.Steps) > scope.MaxSteps {
 		return &ValidationError{
 			Code:    ErrCodeValidation,
 			Field:   "steps",
-			Message: fmt.Sprintf("steps must contain between 1 and %d elements", MaxChainSteps),
+			Message: fmt.Sprintf("steps must contain between 1 and %d elements", scope.MaxSteps),
 		}
 	}
 
-	// P1 phase acceptance invariant (SP1 §1.1, policy-chain-plan §5):
-	// enforce mode and E1/E2 origin surfaces only; CEL steps only.
-	if mode != ModeEnforce {
+	// Phase acceptance invariant: consult ChainAuthoringScope(true) as the
+	// single source of truth so validator admission and the HTTP capability
+	// signal cannot drift.
+	if !slices.Contains(scope.Modes, mode) {
 		return &ValidationError{
 			Code:    ErrCodeNotYetSupported,
 			Field:   "mode",
-			Message: fmt.Sprintf("chain policies only support mode %q in this phase (got %q)", ModeEnforce, mode),
+			Message: fmt.Sprintf("chain policies only support mode %q in this phase (got %q)", strings.Join(scope.Modes, ", "), mode),
 		}
 	}
 	for _, s := range spec.Scope.Surfaces {
-		if !IsP1ChainSurface(s) {
+		if !slices.Contains(scope.Surfaces, s) {
 			return &ValidationError{
 				Code:    ErrCodeNotYetSupported,
 				Field:   "scope.surfaces",
-				Message: fmt.Sprintf("chain policies do not yet support surface %q (supported in P1: %s, %s)", s, SurfaceAgentToUser, SurfaceAgentToConversation),
+				Message: fmt.Sprintf("chain policies do not yet support surface %q (supported: %s)", s, strings.Join(scope.Surfaces, ", ")),
 			}
 		}
 	}
@@ -699,20 +766,21 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 			}
 		}
 
-		if st.Role == StepRoleJudgment {
-			judgmentCount++
-			if judgmentCount > MaxChainJudgmentSteps {
-				return &ValidationError{
-					Code:    ErrCodeValidation,
-					Field:   fieldPrefix + ".role",
-					Message: fmt.Sprintf("chain may contain at most %d judgment steps", MaxChainJudgmentSteps),
+		if !slices.Contains(scope.StepKinds, ChainAuthoringStepKind{Role: st.Role, Dialect: st.Dialect}) {
+			if st.Role == StepRoleJudgment {
+				judgmentCount++
+				if judgmentCount > MaxChainJudgmentSteps {
+					return &ValidationError{
+						Code:    ErrCodeValidation,
+						Field:   fieldPrefix + ".role",
+						Message: fmt.Sprintf("chain may contain at most %d judgment steps", MaxChainJudgmentSteps),
+					}
 				}
 			}
-			// P1/2a boundary: reject judgment steps at authoring (SP1 §1.1 option (ii)).
 			return &ValidationError{
 				Code:    ErrCodeNotYetSupported,
 				Field:   fieldPrefix + ".role",
-				Message: "judgment steps are not yet supported in this phase",
+				Message: fmt.Sprintf("%s/%s steps are not yet supported in this phase", st.Role, st.Dialect),
 			}
 		}
 
