@@ -88,16 +88,18 @@ func newSharding(dir string, files map[string]*fileInfo, an *analysis, splits ma
 		if sp, ok := splits[name]; ok {
 			s.tagged[name] = sp.commonSrc
 			s.genFiles[name] = sp.commonInfo
-			out, err := rewrite(sp.splitInfo, assign[sp.splitName])
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", sp.splitName, err)
+			for _, p := range sp.pieces {
+				out, err := rewrite(p.splitInfo, assign[p.splitName])
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", p.splitName, err)
+				}
+				s.tagged[p.splitName] = out
+				g, err := parseFile(filepath.Join(dir, p.splitName), out)
+				if err != nil {
+					return nil, fmt.Errorf("generated %s: %w", p.splitName, err)
+				}
+				s.genFiles[p.splitName] = g
 			}
-			s.tagged[sp.splitName] = out
-			g, err := parseFile(filepath.Join(dir, sp.splitName), out)
-			if err != nil {
-				return nil, fmt.Errorf("generated %s: %w", sp.splitName, err)
-			}
-			s.genFiles[sp.splitName] = g
 			continue
 		}
 		out, err := rewrite(f, assign[name])

@@ -287,10 +287,15 @@ func TestTypesPrivate(t *testing.T) {}
 			splits := map[string]*splitResult{
 				"types_test.go": {
 					origName:   "types_test.go",
-					splitName:  splitName,
 					commonSrc:  []byte(tc.commonSrc),
 					commonInfo: commonInfo,
-					splitInfo:  splitInfo,
+					pieces: []*splitPiece{
+						{
+							splitName: splitName,
+							groupIdx:  -1,
+							splitInfo: splitInfo,
+						},
+					},
 				},
 			}
 			assign := assignShards(an, files, splits, 2)
@@ -325,5 +330,167 @@ func TestStoreEmbedWeightBalancing(t *testing.T) {
 	as := shardOfOverlay(t, files)
 	if as["embed1_test.go"] == as["embed2_test.go"] {
 		t.Fatalf("embed1 and embed2 landed in the same shard %d; want balanced across shards", as["embed1_test.go"])
+	}
+}
+
+func TestSplitHelperFileWithStoreEmbeds(t *testing.T) {
+	// A *_helpers_test.go file with store.Store embeds:
+	// - sharedStore (used by two separate non-common groups) stays in common;
+	// - singleGroupStore + singleGroupHelper (used only by groupA_test.go)
+	//   moves into a group-tied split file assigned to groupA_test.go's shard;
+	// - unusedStore (0 external users) moves into the free split file;
+	// - a helper file without store.Store embeds stays unsplit.
+	tree := map[string]string{
+		"main_test.go": header + `import "testing"
+
+func TestMain(m *testing.M) { m.Run() }
+`,
+		"plain_helpers_test.go": header + `func plainHelper() {}
+`,
+		"store_helpers_test.go": "//go:build !no_sqlite\n\n" + header + `import "example.com/store"
+
+type sharedStore struct {
+	store.Store
+}
+
+func (sharedStore) Shared() {}
+
+type singleGroupStore struct {
+	store.Store
+}
+
+func (singleGroupStore) OnlyA() {}
+
+func newSingleGroupStore() *singleGroupStore {
+	return &singleGroupStore{}
+}
+
+type unusedStore struct {
+	store.Store
+}
+
+func (unusedStore) Unused() {}
+`,
+		"groupa_test.go": "//go:build !no_sqlite\n\n" + header + `import "testing"
+
+func TestGroupA(t *testing.T) {
+	var s sharedStore
+	s.Shared()
+	newSingleGroupStore().OnlyA()
+}
+`,
+		"groupb_test.go": "//go:build !no_sqlite\n\n" + header + `import "testing"
+
+func TestGroupB(t *testing.T) {
+	var s sharedStore
+	s.Shared()
+}
+`,
+	}
+
+	root, dir := writeFiles(t, tree)
+	args := baseArgs(root, dir, "-n", "2")
+	files, _ := overlayFiles(t, args)
+
+	if _, ok := files["plain_helpers_test.go"]; ok {
+		t.Errorf("plain_helpers_test.go without store.Store embeds should not be in overlay")
+	}
+
+	commonSrc, ok := files["store_helpers_test.go"]
+	if !ok {
+		t.Fatalf("expected trimmed store_helpers_test.go in overlay; got %v", sortedKeys(files))
+	}
+	for _, want := range []string{"type sharedStore struct", "func (sharedStore) Shared()"} {
+		if !strings.Contains(commonSrc, want) {
+			t.Errorf("common piece missing %q:\n%s", want, commonSrc)
+		}
+	}
+	for _, forbid := range []string{"singleGroupStore", "newSingleGroupStore", "unusedStore"} {
+		if strings.Contains(commonSrc, forbid) {
+			t.Errorf("common piece should not contain %q:\n%s", forbid, commonSrc)
+		}
+	}
+
+	freeSplitName := splitPrefix + "store_helpers_test.go"
+	freeSrc, ok := files[freeSplitName]
+	if !ok {
+		t.Fatalf("expected %s in overlay; got %v", freeSplitName, sortedKeys(files))
+	}
+	if !strings.Contains(freeSrc, "type unusedStore struct") || strings.Contains(freeSrc, "singleGroupStore") {
+		t.Errorf("unexpected free split piece:\n%s", freeSrc)
+	}
+
+	var groupSplitName, groupSrc string
+	for name, src := range files {
+		if strings.HasPrefix(name, splitPrefix+"g") && strings.HasSuffix(name, "__store_helpers_test.go") {
+			groupSplitName = name
+			groupSrc = src
+			break
+		}
+	}
+	if groupSplitName == "" {
+		t.Fatalf("expected group-tied split piece for store_helpers_test.go; got %v", sortedKeys(files))
+	}
+	for _, want := range []string{"type singleGroupStore struct", "func (singleGroupStore) OnlyA()", "func newSingleGroupStore()"} {
+		if !strings.Contains(groupSrc, want) {
+			t.Errorf("group split piece missing %q:\n%s", want, groupSrc)
+		}
+	}
+
+	as := shardOfOverlay(t, files)
+	if as[groupSplitName] == 0 || as[groupSplitName] != as["groupa_test.go"] {
+		t.Errorf("group split %s landed on shard %d, want same shard as groupa_test.go (%d)", groupSplitName, as[groupSplitName], as["groupa_test.go"])
+	}
+
+	var out bytes.Buffer
+	if err := run(append(args, "-parity"), &out); err != nil {
+		t.Fatalf("-parity failed:\n%s\nerr: %v", out.String(), err)
+	}
+}
+
+func TestSplitSingleGroupConflictIsDeterministic(t *testing.T) {
+	// An unreferenced Test* function in a common file referencing two
+	// single-group helpers from different groups must deterministically promote
+	// both helpers to common rather than depending on map iteration order.
+	tree := map[string]string{
+		"main_test.go": header + `import "testing"
+
+func TestMain(m *testing.M) { m.Run() }
+`,
+		"multi_test.go": header + `import "testing"
+
+func helperA() {}
+func helperB() {}
+
+func TestBoth(t *testing.T) {
+	helperA()
+	helperB()
+}
+`,
+		"user_a_test.go": header + `import "testing"
+
+func TestUserA(t *testing.T) { helperA() }
+`,
+		"user_b_test.go": header + `import "testing"
+
+func TestUserB(t *testing.T) { helperB() }
+`,
+	}
+
+	root, dir := writeFiles(t, tree)
+	args := baseArgs(root, dir, "-n", "2", "-maxgroupdiv", "100")
+
+	var first bytes.Buffer
+	if err := run(append(args, "-parity"), &first); err != nil {
+		t.Fatalf("-parity failed:\n%s\nerr: %v", first.String(), err)
+	}
+	for i := 0; i < 5; i++ {
+		var cur bytes.Buffer
+		if err := run(append(args, "-parity"), &cur); err != nil {
+			t.Fatalf("run %d -parity failed: %v", i, err)
+		}
+		if cur.String() != first.String() {
+			t.Fatalf("non-deterministic output on run %d:\ngot:\n%s\nwant:\n%s", i, cur.String(), first.String())
+		}
 	}
 }
