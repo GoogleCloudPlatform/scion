@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // TestProviderFireAction_TargetProvenanceFromStoredRows enforces carry #7:
@@ -311,7 +312,7 @@ func (s *recordingFireAuditSink) snapshot() []trigger.FireAuditRecord {
 // or counter updates, and allows remaining matched triggers on the same event
 // to fire normally.
 func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrSiblingAction(t *testing.T) {
-	f, _, _, proj := setupAckCommentFixture(t, "ack-slow-gh")
+	f, _, admin, proj := setupAckCommentFixture(t, "ack-slow-gh")
 	ctx := context.Background()
 	creatorCtx := f.userAuth(t, f.sched.creator)
 
@@ -353,7 +354,7 @@ func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrS
 	remote := "https://" + strings.TrimPrefix(slowGH.URL, "http://") + "/acme/widgets"
 	projReload.GitRemote = remote
 	require.NoError(t, f.sched.store.UpdateProject(ctx, projReload))
-	setAdminBinding(t, f.sched.store, projReload, *projReload.GitHubInstallationID, strings.ToLower(strings.TrimPrefix(remote, "https://")), f.sched.creator.ID)
+	setAdminBinding(t, f.sched.store, projReload, *projReload.GitHubInstallationID, util.NormalizeGitRemote(remote), admin.ID)
 	f.sched.srv.invalidateGitHubAssociation(proj.ID)
 
 	// Set a tight ack timeout so the test proves the AfterRecord bound quickly.
