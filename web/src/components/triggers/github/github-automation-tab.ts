@@ -112,13 +112,16 @@ export class ScionGithubAutomationTab extends LitElement {
   private nameManuallyEdited = false;
   private compileTimer: ReturnType<typeof setTimeout> | null = null;
   private compileSeq = 0;
+  private lastLoadedProjectId = '';
 
   private boundOnFlagsChanged = (): void => {
     const next = githubTriggersEnabled();
     if (next === this.enabled) return;
     this.enabled = next;
-    if (next && this.projectId) {
+    if (next && this.projectId && this.projectId !== this.lastLoadedProjectId) {
       void this.loadData();
+    } else if (!next) {
+      this.lastLoadedProjectId = '';
     }
   };
 
@@ -298,11 +301,17 @@ export class ScionGithubAutomationTab extends LitElement {
   override disconnectedCallback(): void {
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFlagsChanged);
     this.clearCompileTimer();
+    this.lastLoadedProjectId = '';
     super.disconnectedCallback();
   }
 
   override updated(changed: Map<string, unknown>): void {
-    if (changed.has('projectId') && this.enabled && this.projectId) {
+    if (
+      changed.has('projectId') &&
+      this.enabled &&
+      this.projectId &&
+      this.projectId !== this.lastLoadedProjectId
+    ) {
       void this.loadData();
     }
   }
@@ -316,6 +325,7 @@ export class ScionGithubAutomationTab extends LitElement {
 
   async loadData(): Promise<void> {
     if (!this.enabled || !this.projectId) return;
+    this.lastLoadedProjectId = this.projectId;
     this.loading = true;
     this.error = null;
     try {
@@ -362,12 +372,28 @@ export class ScionGithubAutomationTab extends LitElement {
   private async loadAgents(): Promise<void> {
     if (!this.enabled || !this.projectId) return;
     try {
-      const res = await apiFetch(
-        `/api/v1/projects/${encodeURIComponent(this.projectId)}/agents?limit=100`
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as { agents?: ProjectAgentOption[] };
-      this.agents = Array.isArray(data.agents) ? data.agents : [];
+      const items = await paginateAll<ProjectAgentOption>({
+        path: `/api/v1/projects/${encodeURIComponent(this.projectId)}/agents`,
+        pageSize: 100,
+        parsePage: (raw) => {
+          const data = raw as {
+            agents?: Array<{ id: string; name: string; status?: string }>;
+            nextCursor?: string;
+          };
+          const pageItems = Array.isArray(data.agents)
+            ? data.agents.map((a) =>
+                a.status !== undefined
+                  ? { id: a.id, name: a.name, status: a.status }
+                  : { id: a.id, name: a.name }
+              )
+            : [];
+          return data.nextCursor
+            ? { items: pageItems, nextCursor: data.nextCursor }
+            : { items: pageItems };
+        },
+      });
+      if (!this.isConnected) return;
+      this.agents = items;
     } catch {
       // Non-fatal: action editor falls back to free-text agent input.
     }
@@ -404,13 +430,35 @@ export class ScionGithubAutomationTab extends LitElement {
         ? existingActions.map((a) => ({ ...a }))
         : [createDefaultDispatchAction()];
     this.formSubjectMode = tr.subject.mode || 'new';
-    this.compiled = null;
+    // Preserve the stored compiled match/form until the user edits preset fields
+    // or explicitly clicks Recompile (R1: a rename-only save must not silently
+    // migrate a drifted preset version).
+    const storedRules =
+      tr.match.rules && tr.match.rules.length > 0
+        ? tr.match.rules.map((r) => ({ dialect: r.dialect, expr: r.expr }))
+        : tr.match.expr
+          ? [{ dialect: tr.match.dialect || 'cel', expr: tr.match.expr }]
+          : [];
+    const storedSubject: CompiledTriggerPreset['subject'] = {
+      mode: tr.subject.mode || 'new',
+    };
+    if (tr.subject.expr) storedSubject.expr = tr.subject.expr;
+    if (tr.subject.coalesce_window) storedSubject.coalesce_window = tr.subject.coalesce_window;
+    this.compiled = {
+      match: {
+        types: [...(tr.match.types ?? [])],
+        rules: storedRules,
+      },
+      subject: storedSubject,
+      form: parsed
+        ? { preset: parsed.preset, version: parsed.version, fields: { ...parsed.fields } }
+        : { preset: GITHUB_COMMAND_PRESET_ID, version: 1, fields: { ...this.formFields } },
+    };
     this.compiling = false;
     this.compileError = null;
     this.compileFieldErrors = {};
     this.saveError = null;
     this.dialogOpen = true;
-    void this.runCompile();
   }
 
   private closeDialog(): void {
@@ -501,14 +549,18 @@ export class ScionGithubAutomationTab extends LitElement {
       if (seq !== this.compileSeq) return;
       if (!res.ok) {
         const cloned = res.clone();
+        let parsedFieldErrors: Record<string, string> = {};
         try {
           const parsedBody = (await cloned.json()) as unknown;
-          this.compileFieldErrors = parsePresetCompileFieldErrors(parsedBody);
+          parsedFieldErrors = parsePresetCompileFieldErrors(parsedBody);
         } catch {
-          this.compileFieldErrors = {};
+          parsedFieldErrors = {};
         }
+        const errMsg = await extractApiError(res, `HTTP ${res.status}`);
+        if (seq !== this.compileSeq) return;
+        this.compileFieldErrors = parsedFieldErrors;
         this.compiled = null;
-        this.compileError = await extractApiError(res, `HTTP ${res.status}`);
+        this.compileError = errMsg;
         return;
       }
       const data = (await res.json()) as CompiledTriggerPreset;
@@ -692,11 +744,12 @@ export class ScionGithubAutomationTab extends LitElement {
     const editingForm = this.editingTrigger
       ? parseGitHubCommandForm(this.editingTrigger.match.form)
       : null;
+    const activeFormVersion = this.compiled?.form.version ?? editingForm?.version;
     const versionDrift = Boolean(
       isEdit &&
-      editingForm &&
+      activeFormVersion !== undefined &&
       this.presetSchema &&
-      editingForm.version !== this.presetSchema.version
+      activeFormVersion !== this.presetSchema.version
     );
     const wideningReasons = computeWideningReasons(this.formFields, this.formActions);
     const canSave =

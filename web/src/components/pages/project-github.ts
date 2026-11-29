@@ -243,6 +243,7 @@ export class ScionPageProjectGithub extends LitElement {
   `;
 
   private boundOnPopState = (): void => {
+    if (!/\/projects\/[^/]+\/github\/?$/.test(window.location.pathname)) return;
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get('tab');
     this.requestedTabParam = tabParam;
@@ -528,10 +529,14 @@ export class ScionPageProjectGithub extends LitElement {
       <div
         class="status-header"
         data-testid="github-status-header"
-        @select-github-tab=${(e: CustomEvent<{ tab?: string }>) => {
-          const tab = e.detail?.tab;
-          if (tab) this.selectTab(tab);
-        }}
+        @select-github-tab=${
+          /* Forward hook for M1.4 header readiness link; no emitter yet. */ (
+            e: CustomEvent<{ tab?: string }>
+          ) => {
+            const tab = e.detail?.tab;
+            if (tab) this.selectTab(tab);
+          }
+        }
       >
         <div class="status-header-item" data-testid="github-header-connection">
           <span class="status-dot ${dotClass}"></span>

@@ -38,33 +38,31 @@ func TestBuildTriggerCreateRequestFromPreset_CommandReviewGolden(t *testing.T) {
 	var compiled hubclient.CompiledTriggerPreset
 	require.NoError(t, json.Unmarshal(compiledBytes, &compiled))
 
-	dispatchAction, _, err := buildDispatchAgentActionSpec(&dispatchAgentFlagValues{
-		template: "code-reviewer",
-		task:     "Review this PR",
-	}, false)
-	require.NoError(t, err)
-
-	messageAction := hubclient.TriggerActionSpec{
-		Type:      "message",
-		AgentName: "lead",
-		Message:   "Handle /review",
-		Wake:      true,
-	}
-
 	cases := []struct {
 		name       string
 		goldenFile string
-		action     hubclient.TriggerActionSpec
+		setupFlags func()
 	}{
 		{
 			name:       "dispatch_agent",
 			goldenFile: "cli_create_request__command_review_dispatch.golden.json",
-			action:     dispatchAction,
+			setupFlags: func() {
+				triggerPresetApplyName = "github-review"
+				triggerPresetApplyAction = "dispatch-agent"
+				triggerPresetApplyDispatchFlags.template = "code-reviewer"
+				triggerPresetApplyDispatchFlags.task = "Review this PR"
+			},
 		},
 		{
 			name:       "message",
 			goldenFile: "cli_create_request__command_review_message.golden.json",
-			action:     messageAction,
+			setupFlags: func() {
+				triggerPresetApplyName = "github-review"
+				triggerPresetApplyAction = "message"
+				triggerPresetApplyAgent = "lead"
+				triggerPresetApplyMessage = "Handle /review"
+				triggerPresetApplyWake = true
+			},
 		},
 	}
 
@@ -72,12 +70,18 @@ func TestBuildTriggerCreateRequestFromPreset_CommandReviewGolden(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			resetTriggerPresetFlags(t)
+			tc.setupFlags()
+
+			action, _, err := validateTriggerPresetApplyAction(nil, false)
+			require.NoError(t, err)
+
 			req, err := buildTriggerCreateRequestFromPreset(
-				"github-review",
-				"",
+				triggerPresetApplyName,
+				triggerPresetApplyDescription,
 				"github",
 				&compiled,
-				tc.action,
+				action,
 			)
 			require.NoError(t, err)
 
