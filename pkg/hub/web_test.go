@@ -2140,16 +2140,167 @@ func TestIsPublicRoute(t *testing.T) {
 		{"/github-app/setup", true},
 		{"/github-app/installed", false},
 		{"/github-app/setup/extra", false},
+		// Additional legitimate public routes.
+		{"/health", true},
+		{"/readyz", true},
+		{"/brand/logo", true},
+		{"/.well-known/openid-configuration", true},
+		{"/invite", true},
+		{"/api/v1/", true},
+		{"/api/v1/projects/", true},
+		{"/api/v1/projects/my%20project", true},
+		{"/api/v1/agents/a/ports/3000/proxy/a/b%2Fc", true},
+		// Encoded slashes in route prefixes or exact public routes.
+		{"/api%2Fv1/projects", false},
+		{"/api%2fv1/projects", false},
+		{"/api/v1%2Fprojects", false},
+		{"/%2Fapi/v1/projects", false},
+		{"/auth%2Fme", false},
+		{"/brand%2Flogo", false},
+		{"/.well-known%2Fopenid-configuration", false},
+		{"/assets%2Fmain.js", false},
+		{"/shoelace%2Fassets/icons/list.svg", false},
+		{"/github-app%2Fsetup", false},
+		// Double-encoded paths.
+		{"/api%252Fv1/projects", false},
+		{"/auth%252Fme", false},
+		{"/%256cogin", false},
+		{"/assets%252Fmain.js", false},
+		// Percent-encoded characters in route prefixes or exact public routes.
+		{"/%61pi/v1/projects", false},
+		{"/%6cogin", false},
+		{"/%68ealthz", false},
+		{"/%66avicon.ico", false},
+		// Dot segments (literal and encoded) and empty segments.
+		{"/api/v1/../projects", false},
+		{"/api/v1/../../projects", false},
+		{"/api/v1/./projects", false},
+		{"/api/v1/%2e%2e/projects", false},
+		{"/api/v1/%2E%2E/projects", false},
+		{"/api/v1/..%2fprojects", false},
+		{"/api/v1/%2e/projects", false},
+		{"/auth/../projects", false},
+		{"/auth/%2e%2e/projects", false},
+		{"/brand/../projects", false},
+		{"/.well-known/../projects", false},
+		{"/./login", false},
+		{"/foo/../login", false},
+		{"/assets/%2e%2e/index.html", false},
+		{"/assets/%2ehidden", false},
+		{"/shoelace/%2e%2e/index.html", false},
+		{"//healthz", false},
+		{"/api/v1//projects", false},
+		{"/auth//me", false},
+		{"/%2fhealthz", false},
+		// Mixed case.
+		{"/API/v1/projects", false},
+		{"/Api/V1/projects", false},
+		{"/AUTH/me", false},
+		{"/LOGIN", false},
+		{"/Login", false},
+		{"/HEALTHZ", false},
+		{"/Assets/main.js", false},
+		{"/Invite", false},
+		{"/GitHub-App/setup", false},
+		// Trailing slash mismatches on exact routes or missing slash on prefix routes.
+		{"/login/", false},
+		{"/invite/", false},
+		{"/healthz/", false},
+		{"/health/", false},
+		{"/readyz/", false},
+		{"/github-app/setup/", false},
+		{"/api/v1", false},
+		// Malformed percent-encoding, encoded backslash, and encoded NUL.
+		{"/api/v1/%zz", false},
+		{"/api/v1/%2", false},
+		{"/api/v1/%5c..", false},
+		{"/api/v1/foo%00bar", false},
+		// Protected routes.
 		{"/", false},
 		{"/projects", false},
 		{"/agents", false},
 		{"/settings", false},
+		{"/onboarding", false},
+		{"/events", false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
 			got := isPublicRoute(tt.path)
 			assert.Equal(t, tt.public, got, "isPublicRoute(%q)", tt.path)
+		})
+	}
+}
+
+func TestSessionAuthMiddleware_EncodedPathNormalization(t *testing.T) {
+	ws := newTestWebServer(t, WebServerConfig{})
+	ws.mux.HandleFunc("/api/v1/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("api-handler"))
+	})
+	handler := ws.buildHandler()
+
+	protectedTargets := []string{
+		"/api%2Fv1/projects",
+		"/api%2fv1/projects",
+		"/api%252Fv1/projects",
+		"/%61pi/v1/projects",
+		"/auth%2Fme",
+		"/auth%252Fme",
+		"/assets%2Fmain.js",
+		"/brand%2Flogo",
+		"/.well-known%2Fopenid-configuration",
+		"/github-app%2Fsetup",
+		"/%6cogin",
+		"/api/v1/../projects",
+		"/api/v1/%2e%2e/projects",
+		"/api/v1/..%2fprojects",
+		"/auth/../projects",
+		"/auth/%2e%2e/projects",
+		"/API/v1/projects",
+		"/LOGIN",
+		"/login/",
+		"/healthz/",
+		"/projects",
+	}
+
+	for _, target := range protectedTargets {
+		t.Run("browser_"+target, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req.Header.Set("Accept", "text/html")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusFound, rec.Code, "target %q should redirect unauthenticated browser", target)
+			assert.Equal(t, "/auth/login", rec.Header().Get("Location"),
+				"target %q should redirect to /auth/login", target)
+		})
+
+		t.Run("nonbrowser_"+target, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusUnauthorized, rec.Code, "target %q should return 401 for unauthenticated non-browser", target)
+		})
+	}
+
+	publicTargets := []struct {
+		target string
+		want   int
+	}{
+		{"/healthz", http.StatusOK},
+		{"/login", http.StatusOK},
+		{"/auth/providers", http.StatusOK},
+		{"/api/v1/projects", http.StatusOK},
+		{"/api/v1/projects/my%20project", http.StatusOK},
+	}
+
+	for _, tc := range publicTargets {
+		t.Run("public_"+tc.target, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			req.Header.Set("Accept", "text/html")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			assert.Equal(t, tc.want, rec.Code, "public target %q should pass through auth", tc.target)
 		})
 	}
 }

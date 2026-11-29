@@ -237,7 +237,7 @@ func (ws *WebServer) serveInternalError(w http.ResponseWriter, r *http.Request) 
 func (ws *WebServer) suspendedUserMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Skip public routes (login, logout, assets, health, etc.)
-		if isPublicRoute(r.URL.Path) {
+		if isPublicRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
