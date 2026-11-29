@@ -187,6 +187,10 @@ func TestResolvedDelivery_InvalidFieldFallsBack(t *testing.T) {
 			HarnessDeliveryConfig{ExtraSubmitDelay: "later"},
 			DeliverySpec{SubmitKeys: []string{"Enter"}, ExtraSubmits: 2, ExtraSubmitDelay: 300 * time.Millisecond},
 		},
+		"escape json slash commands enabled": {
+			HarnessDeliveryConfig{EscapeJSONSlashCommands: boolPtr(true)},
+			DeliverySpec{SubmitKeys: []string{"Enter"}, ExtraSubmits: 2, ExtraSubmitDelay: 300 * time.Millisecond, EscapeJSONSlashCommands: true},
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -197,6 +201,22 @@ func TestResolvedDelivery_InvalidFieldFallsBack(t *testing.T) {
 			}
 		})
 	}
+	t.Run("antigravity defaults escape json slash commands to true", func(t *testing.T) {
+		want := DeliverySpec{SubmitKeys: []string{"Enter"}, ExtraSubmits: 2, ExtraSubmitDelay: 300 * time.Millisecond, EscapeJSONSlashCommands: true}
+		for _, e := range []*HarnessConfigEntry{
+			{Harness: "antigravity"},
+			{Harness: "antigravity", Delivery: &HarnessDeliveryConfig{}},
+		} {
+			if got := e.ResolvedDelivery(); !reflect.DeepEqual(got, want) {
+				t.Fatalf("ResolvedDelivery() = %+v, want %+v", got, want)
+			}
+		}
+		// Explicit false overrides the antigravity default.
+		e := &HarnessConfigEntry{Harness: "antigravity", Delivery: &HarnessDeliveryConfig{EscapeJSONSlashCommands: boolPtr(false)}}
+		if got := e.ResolvedDelivery(); got.EscapeJSONSlashCommands {
+			t.Fatalf("explicit false override failed: got %+v", got)
+		}
+	})
 }
 
 // TestResolvedReady_StrategyFallbackWarnsOnce checks that an invalid strategy
@@ -270,6 +290,7 @@ func TestValidateHarnessConfig_ReadyDeliveryBlocks(t *testing.T) {
 		"one-char key":        "harness: x\ndelivery:\n  submit_keys: [q]\n",
 		"inner semicolon key": "harness: x\ndelivery:\n  submit_keys: ['a;b']\n",
 		"inner dash key":      "harness: x\ndelivery:\n  submit_keys: [M-Enter]\n",
+		"escape json slashes": "harness: x\ndelivery:\n  escape_json_slash_commands: true\n",
 	}
 	for name, doc := range accepted {
 		t.Run("accepted/"+name, func(t *testing.T) {

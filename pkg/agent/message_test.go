@@ -16,6 +16,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1016,6 +1017,77 @@ func TestDeliverImmediate_ExtraSubmitErrorsNameTheKey(t *testing.T) {
 		want := "context canceled before sending Enter to agent 'test-agent': context canceled"
 		if err.Error() != want {
 			t.Fatalf("error = %v, want %q", err, want)
+		}
+	})
+}
+
+func TestDeliver_AntigravityEscapesJSONSlashCommands(t *testing.T) {
+	envelope := "You are receiving a message from the orchestration system:\n\n" +
+		"---BEGIN SCION MESSAGE---\n" +
+		"{\n" +
+		"  \"from\": \"user:alice\",\n" +
+		"  \"type\": \"message\",\n" +
+		"  \"msg\": \"Run /plan then\\n/compact and check https://example.com/foo and /workspace/bar\"\n" +
+		"}\n" +
+		"---END SCION MESSAGE---"
+	plain := "Run /plan then\n/compact and check /workspace/bar"
+
+	deliverWithHarness := func(t *testing.T, harnessName, msg string) string {
+		t.Helper()
+		var calls []string
+		var pasted string
+		mgr := newDeliveryTestManager(api.DeliverySpec{}, &calls)
+		mgr.newHarness = func(string) api.Harness { return harness.New(harnessName) }
+		mgr.Runtime.(*runtime.MockRuntime).ExecWithStdinFunc = func(ctx context.Context, id string, cmd []string, stdin io.Reader) (string, error) {
+			b, err := io.ReadAll(stdin)
+			if err != nil {
+				return "", err
+			}
+			pasted = string(b)
+			return "", nil
+		}
+		if err := mgr.deliverImmediate(context.Background(), "test-agent", "", msg, false); err != nil {
+			t.Fatalf("deliverImmediate(%s): %v", harnessName, err)
+		}
+		return pasted
+	}
+
+	t.Run("antigravity escapes json envelope", func(t *testing.T) {
+		got := deliverWithHarness(t, "antigravity", envelope)
+		if !strings.Contains(got, `Run \/plan then\n\/compact and check https://example.com/foo and \/workspace/bar`) {
+			t.Fatalf("unexpected antigravity envelope output:\n%s", got)
+		}
+		if strings.Contains(got, ` /plan`) || strings.Contains(got, `\n/compact`) || strings.Contains(got, ` /workspace`) {
+			t.Fatalf("unescaped slash token remained in antigravity envelope:\n%s", got)
+		}
+		// Verify JSON inside delimiters remains valid and round-trips to the exact original msg.
+		start := strings.Index(got, "---BEGIN SCION MESSAGE---\n") + len("---BEGIN SCION MESSAGE---\n")
+		end := strings.Index(got[start:], "\n---END SCION MESSAGE---")
+		var decoded struct {
+			Msg string `json:"msg"`
+		}
+		if err := json.Unmarshal([]byte(got[start:start+end]), &decoded); err != nil {
+			t.Fatalf("escaped envelope JSON invalid: %v", err)
+		}
+		wantMsg := "Run /plan then\n/compact and check https://example.com/foo and /workspace/bar"
+		if decoded.Msg != wantMsg {
+			t.Errorf("decoded msg = %q, want %q", decoded.Msg, wantMsg)
+		}
+	})
+
+	t.Run("antigravity leaves plain delivery untouched", func(t *testing.T) {
+		got := deliverWithHarness(t, "antigravity", plain)
+		if got != plain {
+			t.Fatalf("antigravity modified plain delivery:\n got: %q\nwant: %q", got, plain)
+		}
+	})
+
+	t.Run("non-antigravity harness leaves json envelope untouched", func(t *testing.T) {
+		for _, name := range []string{"claude", "gemini-cli", "codex"} {
+			got := deliverWithHarness(t, name, envelope)
+			if got != envelope {
+				t.Fatalf("harness %q modified envelope:\n got: %q\nwant: %q", name, got, envelope)
+			}
 		}
 	})
 }

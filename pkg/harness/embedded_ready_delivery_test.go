@@ -87,6 +87,12 @@ func TestEmbeddedHarnessConfigs_ValuesMatchLegacyTable(t *testing.T) {
 	wantHook := api.ReadySpec{Strategy: "hook", Settle: 1500 * time.Millisecond, Timeout: 90 * time.Second}
 	wantDelay := api.ReadySpec{Strategy: "delay", Settle: 8 * time.Second}
 	wantDelivery := api.DeliverySpec{SubmitKeys: []string{"Enter"}, ExtraSubmits: 2, ExtraSubmitDelay: 300 * time.Millisecond}
+	wantAntigravityDelivery := api.DeliverySpec{
+		SubmitKeys:              []string{"Enter"},
+		ExtraSubmits:            2,
+		ExtraSubmitDelay:        300 * time.Millisecond,
+		EscapeJSONSlashCommands: true,
+	}
 
 	seen := map[string]bool{}
 	for _, name := range AllHarnessNames() {
@@ -106,12 +112,16 @@ func TestEmbeddedHarnessConfigs_ValuesMatchLegacyTable(t *testing.T) {
 			if got := entry.ResolvedReady(); got != want {
 				t.Errorf("ResolvedReady() = %+v, want %+v", got, want)
 			}
-			if got := entry.ResolvedDelivery(); !reflect.DeepEqual(got, wantDelivery) {
-				t.Errorf("ResolvedDelivery() = %+v, want %+v", got, wantDelivery)
+			wantDel := wantDelivery
+			if name == "antigravity" {
+				wantDel = wantAntigravityDelivery
+			}
+			if got := entry.ResolvedDelivery(); !reflect.DeepEqual(got, wantDel) {
+				t.Errorf("ResolvedDelivery() = %+v, want %+v", got, wantDel)
 			}
 			// Host delivery reads the spec through harness.New.
-			if got := New(name).DeliverySpec(); !reflect.DeepEqual(got, wantDelivery) {
-				t.Errorf("New(%q).DeliverySpec() = %+v, want %+v", name, got, wantDelivery)
+			if got := New(name).DeliverySpec(); !reflect.DeepEqual(got, wantDel) {
+				t.Errorf("New(%q).DeliverySpec() = %+v, want %+v", name, got, wantDel)
 			}
 		})
 	}

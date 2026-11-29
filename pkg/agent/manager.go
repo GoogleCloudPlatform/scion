@@ -1524,6 +1524,17 @@ func (m *AgentManager) deliver(ctx context.Context, d deliveryRequest) error {
 		// message without ever submitting it.
 		ds.SubmitKeys = config.DefaultDeliverySpec().SubmitKeys
 	}
+	if ds.EscapeJSONSlashCommands {
+		d.message = harness.EscapeJSONEnvelopeSlashCommands(d.message)
+		if len(d.parts) > 0 {
+			parts := make([]deliveryPart, len(d.parts))
+			for i, p := range d.parts {
+				p.text = harness.EscapeJSONEnvelopeSlashCommands(p.text)
+				parts[i] = p
+			}
+			d.parts = parts
+		}
+	}
 	err = m.deliverResolved(ctx, agent, h, ds, d)
 	if errors.Is(err, errDeliveryInFlight) {
 		// The hub refused a duplicate of a delivery another call owns;

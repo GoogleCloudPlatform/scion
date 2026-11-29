@@ -3781,6 +3781,13 @@ type HarnessDeliveryConfig struct {
 	// ExtraSubmitDelay is the wait before each extra submit, 0 to 5s,
 	// default 300ms.
 	ExtraSubmitDelay string `json:"extra_submit_delay,omitempty" yaml:"extra_submit_delay,omitempty" koanf:"extra_submit_delay"`
+	// EscapeJSONSlashCommands, when true, escapes whitespace-preceded
+	// slash-plus-letter tokens as "\/" inside JSON message envelopes before
+	// pasting into the harness terminal, preventing TUI inline slash-command
+	// expansion while keeping the JSON valid. A pointer so an explicit false
+	// differs from unset; defaults to true for the "antigravity" harness and
+	// false for all others.
+	EscapeJSONSlashCommands *bool `json:"escape_json_slash_commands,omitempty" yaml:"escape_json_slash_commands,omitempty" koanf:"escape_json_slash_commands"`
 }
 
 // DefaultReadySpec returns the ready spec used for strategy when no value is
@@ -3995,8 +4002,13 @@ func (e *HarnessConfigEntry) ResolvedReady() ReadySpec {
 // fails: a field that is invalid (for example from a path that skips
 // Validate) falls back to its default, and a warning is logged once.
 func (e *HarnessConfigEntry) ResolvedDelivery() DeliverySpec {
-	if e == nil || e.Delivery == nil {
+	if e == nil {
 		return DefaultDeliverySpec()
+	}
+	if e.Delivery == nil {
+		spec := DefaultDeliverySpec()
+		spec.EscapeJSONSlashCommands = e.Harness == "antigravity"
+		return spec
 	}
 	d := e.Delivery
 	var spec DeliverySpec
@@ -4009,6 +4021,11 @@ func (e *HarnessConfigEntry) ResolvedDelivery() DeliverySpec {
 	}
 	if spec.ExtraSubmitDelay, err = d.extraSubmitDelay(); err != nil {
 		warnResolveFallback(e.Harness, err)
+	}
+	if d.EscapeJSONSlashCommands != nil {
+		spec.EscapeJSONSlashCommands = *d.EscapeJSONSlashCommands
+	} else {
+		spec.EscapeJSONSlashCommands = e.Harness == "antigravity"
 	}
 	return spec
 }

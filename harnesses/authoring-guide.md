@@ -276,9 +276,10 @@ ready:
   settle: 1.5s        # 0 to 60s; default 8s for delay, 1.5s for hook
   timeout: 90s        # hook only, 10s to 10m; default 90s
 delivery:
-  submit_keys: [Enter]      # 1 to 4 tmux key names; default [Enter]
-  extra_submits: 2          # 0 to 5; default 2
-  extra_submit_delay: 300ms # 0 to 5s; default 300ms
+  submit_keys: [Enter]              # 1 to 4 tmux key names; default [Enter]
+  extra_submits: 2                  # 0 to 5; default 2
+  extra_submit_delay: 300ms         # 0 to 5s; default 300ms
+  escape_json_slash_commands: false # escape whitespace-preceded /<letter> as \/ in JSON envelopes; default true for antigravity, false otherwise
 ```
 
 **`ready`.** One rule: the tool is ready at *signal time + `settle`*.

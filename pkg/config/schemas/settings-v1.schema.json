@@ -946,6 +946,10 @@
           "type": "string",
           "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$",
           "description": "Go duration to wait before each extra submit, 0 to 5s. Default 300ms."
+        },
+        "escape_json_slash_commands": {
+          "type": "boolean",
+          "description": "Escape whitespace-preceded slash-plus-letter tokens as \\/ inside JSON message envelopes before pasting into the harness terminal, preventing TUI inline slash-command expansion while keeping JSON valid. Plain (non-envelope) deliveries are left untouched. Default false."
         }
       },
       "additionalProperties": false
