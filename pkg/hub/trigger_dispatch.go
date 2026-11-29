@@ -56,6 +56,19 @@ type triggerRuntime struct {
 	started              bool
 	projectCapNotify     map[string]time.Time // per-trigger 1h cooldown for project live-agent cap warning log (§7.4)
 	notifyNow            func() time.Time     // optional clock override for notify-on-failure tests
+	ackCommentTimeout    time.Duration        // optional override for AfterRecord ack timeout (defaults to trigger.DefaultPerFireTimeout)
+}
+
+func (s *Server) ackCommentTimeout() time.Duration {
+	if s != nil {
+		s.triggers.mu.Lock()
+		d := s.triggers.ackCommentTimeout
+		s.triggers.mu.Unlock()
+		if d > 0 {
+			return d
+		}
+	}
+	return trigger.DefaultPerFireTimeout
 }
 
 // SetTriggerTemplateRefusalAuditSink overrides the audit sink used for
@@ -628,7 +641,7 @@ func (c serverTriggerCore) OnEventEvaluated(ctx context.Context, ev *store.Trigg
 // authorizeGitHubAppAssociation (using existing caches). Definitive
 // errGitHubAssociationUnauthorized updates project.GitHubAppStatus to
 // association_unauthorized and returns (false, nil) so matched candidates
-// record refused "github association not authorized". Inconclusive
+// record refused "source association not authorized". Inconclusive
 // errGitHubAssociationCheckFailed updates project.GitHubAppStatus to
 // association_check_failed and returns an error so the durable queue backs off
 // and retries until MaxAge without refusing the event.
@@ -919,20 +932,10 @@ func (s *Server) newTriggerDispatcher(queue *durablequeue.StoreQueue) (*trigger.
 		Core:          core,
 		Storage:       s.GetStorage,
 		SubjectClaims: trigger.NewSubjectClaims(s.store, s.store, nil).WithMetrics(metrics),
-		SourceKinds: map[string]trigger.SourceKindPolicy{
-			store.TriggerSourceKindGitHub: {
-				Enabled: func(context.Context) bool {
-					return s.githubTriggersEnabled()
-				},
-				ExperimentName:          experiments.GitHubTriggers,
-				RequiresAssociationAuth: true,
-				MatchesAnySourceID:      true,
-			},
-		},
-		Rules:       s.TriggerRules(),
-		RuleMetrics: s.triggers.ruleMetrics,
-		Metrics:     metrics,
-		Logger:      logger,
+		Rules:         s.TriggerRules(),
+		RuleMetrics:   s.triggers.ruleMetrics,
+		Metrics:       metrics,
+		Logger:        logger,
 	})
 }
 

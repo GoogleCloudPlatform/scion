@@ -432,6 +432,9 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 			return hubfire.FireOutcome{}, a.skipExecFire(ctx, req, p, execReasonSubjectBusy, "subject_busy")
 		}
 		heldClaim = claimed
+		if heldClaim != nil {
+			serverTriggerMetrics{srv: s}.RecordSubjectClaim(SubjectClaimStateActive, 1)
+		}
 	}
 	releaseUnboundClaim := func() {
 		if heldClaim == nil {

@@ -643,7 +643,17 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 	if ev.Status != store.TriggerEventStatusPending {
 		return durablequeue.Result{Done: true}
 	}
-	sourcePolicy, _ := d.sourceKindPolicy(ev.SourceKind)
+	sourcePolicy, ok := d.sourceKindPolicy(ev.SourceKind)
+	if !ok {
+		// Fail closed for unregistered source kinds so a missing policy
+		// registration can never bypass association authorization or gates.
+		d.logger.Warn("trigger: unregistered source kind",
+			"sourceKind", ev.SourceKind, "eventID", ev.ID, "projectID", ev.ProjectID)
+		return durablequeue.Result{
+			RetryAt: d.now().UTC().Add(time.Minute),
+			Err:     errors.New("trigger: unregistered source kind"),
+		}
+	}
 	if !d.isSourceKindEnabled(ctx, sourcePolicy) {
 		// While a source kind's gate is off, queued events wait without
 		// counting toward poison drops.
@@ -1566,9 +1576,6 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				if statusStr == store.TriggerFireStatusFired {
 					fireCount++
 				}
-				if out.AfterRecord != nil {
-					out.AfterRecord(writeCtx)
-				}
 				if d.fireAudit != nil {
 					d.fireAudit.RecordFire(writeCtx, FireAuditRecord{
 						ProjectID:      tr.ProjectID,
@@ -1581,6 +1588,9 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						MatchedThrough: fire.MatchedThrough,
 						DecidedDialect: fire.DecidedDialect,
 					})
+				}
+				if out.AfterRecord != nil {
+					out.AfterRecord(writeCtx)
 				}
 				cancelWrite()
 				continue
@@ -1604,9 +1614,6 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				if statusStr == store.TriggerFireStatusFired {
 					fireCount++
 				}
-				if out.AfterRecord != nil {
-					out.AfterRecord(writeCtx)
-				}
 				recordTrigOutcome(statusStr, out.Error, finishedAt)
 				if d.fireAudit != nil {
 					d.fireAudit.RecordFire(writeCtx, FireAuditRecord{
@@ -1622,6 +1629,9 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					})
 				}
 				d.notifyFireOutcome(writeCtx, tr, &fire, statusStr, out.Error)
+				if out.AfterRecord != nil {
+					out.AfterRecord(writeCtx)
+				}
 			}
 			cancelWrite()
 		}

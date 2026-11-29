@@ -1541,7 +1541,9 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 			if da.payload.AckComment != nil && ev.SourceKind == store.TriggerSourceKindGitHub && a.srv.githubTriggersEnabled() {
 				createdAgent := agent
 				afterRecord = func(postCtx context.Context) {
-					a.srv.postDispatchAgentAckComment(postCtx, req, da, createdAgent)
+					ackCtx, cancel := context.WithTimeout(postCtx, a.srv.ackCommentTimeout())
+					defer cancel()
+					a.srv.postDispatchAgentAckComment(ackCtx, req, da, createdAgent)
 				}
 			}
 			return hubfire.FireOutcome{

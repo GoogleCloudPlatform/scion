@@ -140,3 +140,64 @@ func TestDispatcher_SourceKindPolicyDrivesNonGitHubProvider(t *testing.T) {
 		assert.Equal(t, trigger.ErrFireSourceAssociationUnauthorized, f.Error)
 	}
 }
+
+func TestDispatcher_UnregisteredSourceKindFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	st := newMemTriggerStore()
+	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+
+	tr := &store.Trigger{
+		ID:            "trig-unreg-1",
+		ProjectID:     "proj-1",
+		Name:          "unregistered-source-rule",
+		SourceKind:    "unregistered-provider-xyz",
+		SourceID:      "src-1",
+		MatchTypes:    []string{"custom.event"},
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"agent_id":"a1","message":"hi"}`,
+		Status:        store.TriggerStatusActive,
+		CreatedAt:     now,
+	}
+	st.triggers = append(st.triggers, tr)
+
+	ev := &store.TriggerEvent{
+		ID:         "ev-unreg-1",
+		ProjectID:  "proj-1",
+		SourceKind: "unregistered-provider-xyz",
+		SourceID:   "src-1",
+		Type:       "custom.event",
+		Subject:    "custom:1",
+		Status:     store.TriggerEventStatusPending,
+		ReceivedAt: now,
+		OccurredAt: now,
+	}
+	st.events[ev.ID] = ev
+
+	var fired bool
+	core := &fakeCore{
+		fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+			fired = true
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
+		},
+	}
+
+	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core:  core,
+		Store: st,
+		Now:   func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	payload, err := json.Marshal(trigger.EventQueuePayload{
+		Version: trigger.EventQueuePayloadVersion,
+		EventID: ev.ID,
+	})
+	require.NoError(t, err)
+
+	res := disp.HandleItem(ctx, durablequeue.Item{Kind: trigger.EventQueueKind, DedupKey: ev.ID, Payload: payload, Attempts: 1}, nil)
+	assert.False(t, res.Done, "unregistered source kind must fail closed, not mark done")
+	assert.False(t, res.RetryAt.IsZero(), "unregistered source kind should defer with RetryAt")
+	assert.Error(t, res.Err)
+	assert.False(t, fired, "unregistered source kind must never fire")
+	assert.Empty(t, st.fires)
+}

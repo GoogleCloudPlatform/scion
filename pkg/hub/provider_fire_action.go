@@ -51,6 +51,7 @@ type providerFireAction struct {
 	extractBodySlot     func(rawPayload string) (body string, untrustedVars []string, err error)
 	replaceRenderedBody func(rawPayload, renderedBody string) (string, error)
 	wrapPayloadErr      func(err error) error
+	validateEventTarget func(ev *hubfire.FireEvent, rawPayload string) error
 	resolveTarget       func(ctx context.Context, project *store.Project) (source.Target, error)
 	minter              func() source.IdentityMinter
 	allowRate           func(projectID string) error
@@ -321,6 +322,25 @@ func (a *providerFireAction) Fire(
 			Status: hubfire.FireStatusFailed,
 			Error:  "invalid " + kind + " payload",
 		}, nil
+	}
+
+	// Validate the event target BEFORE spending a rate-bucket token so events
+	// missing required target attributes never consume outbound budget.
+	if a.validateEventTarget != nil {
+		if targetErr := a.validateEventTarget(req.Event, pa.rawPayload); targetErr != nil {
+			slog.WarnContext(ctx, "provider action fire missing event target",
+				"action", kind,
+				"fire_id", req.Authority.FireID,
+				"trigger_id", req.Authority.DefinitionID,
+				"project_id", req.ProjectID,
+				"event_id", req.Event.ID,
+				"error", targetErr)
+			metrics.RecordProviderActionPost(kind, ProviderActionPostStatusFailed)
+			return hubfire.FireOutcome{
+				Status: hubfire.FireStatusFailed,
+				Error:  fallback,
+			}, nil
+		}
 	}
 
 	// Render the body template slot if configured. Never log renderedBody.

@@ -53,9 +53,11 @@ type ActionPolicy struct {
 
 var (
 	sourceKindPolicyMu sync.RWMutex
-	sourceKindPolicies = make(map[string]SourceKindPolicy)
-	actionPolicyMu     sync.RWMutex
-	actionPolicies     = map[string]ActionPolicy{
+	sourceKindPolicies = map[string]SourceKindPolicy{
+		store.TriggerSourceKindWebhook: {},
+	}
+	actionPolicyMu = sync.RWMutex{}
+	actionPolicies = map[string]ActionPolicy{
 		store.TriggerActionDispatchAgent: {SubjectToPreFireGuards: true},
 	}
 )

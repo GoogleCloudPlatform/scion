@@ -173,6 +173,14 @@ func (s *Server) newGitHubCommentFireAction() *providerFireAction {
 			}
 			return fmt.Errorf("%w: %v", errGitHubCommentInvalid, err)
 		},
+		validateEventTarget: func(ev *hubfire.FireEvent, rawPayload string) error {
+			var p GitHubCommentActionPayload
+			if err := json.Unmarshal([]byte(rawPayload), &p); err != nil {
+				return err
+			}
+			_, err := extractGitHubCommentTarget(ev.Type, ev.Attributes, p.ReplyInThread)
+			return err
+		},
 		resolveTarget: func(_ context.Context, project *store.Project) (source.Target, error) {
 			return githubTargetFromStoredProject(project)
 		},
@@ -761,6 +769,11 @@ func (s *Server) postDispatchAgentAckComment(
 			return
 		}
 		recordAckFailure(hubfire.FireStatusRefused, "ackComment render failed")
+		return
+	}
+
+	if _, err := extractGitHubCommentTarget(req.Event.Type, req.Event.Attributes, false); err != nil {
+		recordAckFailure(hubfire.FireStatusFailed, "github comment failed")
 		return
 	}
 

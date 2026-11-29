@@ -487,10 +487,10 @@ func (d *Dispatcher) finishFiringRetryFire(
 	if !finished {
 		return nil
 	}
+	d.recordWaitingFireTerminal(writeCtx, fire, status, errMsg, finishedAt)
 	if afterRecord != nil {
 		afterRecord(writeCtx)
 	}
-	d.recordWaitingFireTerminal(writeCtx, fire, status, errMsg, finishedAt)
 	return nil
 }
 
@@ -514,10 +514,10 @@ func (d *Dispatcher) finishWaitingFire(
 	if !finished {
 		return nil
 	}
+	d.recordWaitingFireTerminal(writeCtx, fire, status, errMsg, finishedAt)
 	if afterRecord != nil {
 		afterRecord(writeCtx)
 	}
-	d.recordWaitingFireTerminal(writeCtx, fire, status, errMsg, finishedAt)
 	return nil
 }
 
