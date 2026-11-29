@@ -136,6 +136,19 @@ describe('formatAgentWindowFilterCount', () => {
       })
     ).toBe('2,000+ matching');
 
+    expect(
+      formatAgentWindowFilterCount({
+        window: fakeWindow({
+          state: 'paged',
+          total: 0,
+          totalApproximate: false,
+          displayLength: 0,
+        }),
+        agentsLength: 0,
+        holdsCompleteUnfilteredSet: false,
+      })
+    ).toBe('0 matching');
+
     // Defensive fallback when paged window has no numeric server total: lower bound from loaded rows.
     expect(
       formatAgentWindowFilterCount({

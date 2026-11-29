@@ -615,15 +615,15 @@ describe('Filter match count across agent views (simplified stateless design, pt
     expect(readResultCount(el)).toBe('1 of 4 agents');
     expect(readAnnouncement(el)).toBe('1 of 3 agents');
 
-    // Clear filter hides count and clears announcement.
-    typeFilter(el, '', 'enter');
+    // Clear filter via tree-view clear-filter (onClearFilter) hides count and clears announcement.
+    const treeView = el.shadowRoot?.querySelector('scion-agent-tree-view');
+    expect(treeView).toBeTruthy();
+    treeView?.dispatchEvent(new CustomEvent('clear-filter', { bubbles: true, composed: true }));
     await flushRender(el);
     expect(readResultCount(el)).toBe('');
     expect(readAnnouncement(el)).toBe('');
 
     // Re-committing via Enter after onClearFilter (filterCommitSeq > 0) announces again.
-    (el as unknown as { onClearFilter: () => void }).onClearFilter();
-    await flushRender(el);
     typeFilter(el, 'phase:running', 'enter');
     await flushRender(el);
     expect(readResultCount(el)).toBe('3 of 4 agents');
@@ -675,6 +675,53 @@ describe('Filter match count across agent views (simplified stateless design, pt
     document.body.appendChild(elDrain);
     await flushRender(elDrain);
     expect(readResultCount(elDrain)).toBe('1 of 3 agents');
+    elDrain.remove();
+
+    // Server-filtered drain on /agents (non-phase query in graph view): must show "N matching", never "N of N".
+    const drainFleet: Agent[] = [
+      mkAgent({ id: 'd1', name: 'Drain 1', phase: 'running', harnessConfig: 'claude' }),
+      mkAgent({ id: 'd2', name: 'Drain 2', phase: 'stopped', harnessConfig: 'claude' }),
+      mkAgent({ id: 'd3', name: 'Drain 3', phase: 'running', harnessConfig: 'gemini' }),
+    ];
+    createHubMock(drainFleet);
+    stateManager.setScope({ type: 'agent-detail', projectId: 'reset-d2', agentId: '__reset_d2__' });
+    stateManager.setScope({ type: 'dashboard' });
+    window.history.replaceState(null, '', '/agents?q=harness%3Aclaude');
+    const elServerDrain = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(elServerDrain);
+    await flushRender(elServerDrain);
+    expect(readResultCount(elServerDrain)).toBe('2 matching');
+  });
+
+  it('<scion-page-agents> hides interim count while label-commit load is in flight', async () => {
+    const initial: Agent[] = [
+      mkAgent({ id: 'l1', name: 'Load 1', phase: 'running', harnessConfig: 'claude' }),
+      mkAgent({ id: 'l2', name: 'Load 2', phase: 'stopped', harnessConfig: 'claude' }),
+      mkAgent({ id: 'l3', name: 'Load 3', phase: 'running', harnessConfig: 'gemini' }),
+    ];
+    let holdFetch: (() => void) | null = null;
+    const hub = createHubMock(initial);
+
+    const el = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    // Hold the next fetch so loadAgents('label-commit') stays in loading=true.
+    hub.state.afterRead = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        holdFetch = resolve;
+      });
+    typeFilter(el, 'harness:claude', 'enter');
+    await flushRender(el);
+
+    expect(readResultCount(el)).toBe('');
+    expect(readAnnouncement(el)).toBe('');
+
+    hub.state.afterRead = null;
+    holdFetch?.();
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('2 matching');
+    expect(readAnnouncement(el)).toBe('2 matching');
   });
 
   it('<scion-page-project-detail> deep-linked phase:running (with/without stats), pendingFilterFetch hiding, and projectId reset', async () => {
@@ -792,5 +839,136 @@ describe('Filter match count across agent views (simplified stateless design, pt
     document.body.appendChild(el3);
     await flushRender(el3);
     expect(readResultCount(el3)).toBe('1 of 2 agents');
+
+    // Changing projectId on an existing element resets agentsIsUnfiltered so stale denominator is never shown.
+    el3.projectId = 'proj-2';
+    await el3.updateComplete;
+    el3.requestUpdate();
+    await el3.updateComplete;
+    expect(readResultCount(el3)).toBe('1 matching');
+  });
+
+  it('<scion-page-agent-graph> hides count and defers announcement while scope reload is loading', async () => {
+    const p1Agents: Agent[] = [
+      mkAgent({
+        id: 'g1',
+        name: 'G1',
+        projectId: 'proj-1',
+        projectSlug: 'alpha',
+        phase: 'running',
+      }),
+      mkAgent({
+        id: 'g2',
+        name: 'G2',
+        projectId: 'proj-1',
+        projectSlug: 'alpha',
+        phase: 'stopped',
+      }),
+    ];
+    const allAgents: Agent[] = [
+      ...p1Agents,
+      mkAgent({ id: 'g3', name: 'G3', projectId: 'proj-2', projectSlug: 'beta', phase: 'running' }),
+    ];
+
+    let holdUnscopedDrain: (() => void) | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const urlStr =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const url = new URL(urlStr, 'http://localhost');
+        if (url.pathname === '/api/v1/agents') {
+          if (url.searchParams.has('fit')) {
+            // Probe returns complete: false so the graph drains the scoped project instead of marking the store complete.
+            return new Response(JSON.stringify({ agents: [p1Agents[0]], complete: false }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (url.searchParams.get('projectId')) {
+            return new Response(JSON.stringify({ agents: p1Agents, totalCount: p1Agents.length }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          // Unscoped drain after clearing project:alpha — hold until released.
+          await new Promise<void>((resolve) => {
+            holdUnscopedDrain = resolve;
+          });
+          return new Response(JSON.stringify({ agents: allAgents, totalCount: allAgents.length }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      })
+    );
+
+    window.history.replaceState(null, '', '/agents/graph?q=project%3Aalpha');
+    const el = document.createElement('scion-page-agent-graph') as AgentGraphPage;
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    expect(readResultCount(el)).toBe('2 of 2 agents');
+    expect(readAnnouncement(el)).toBe('');
+
+    // Switching from project:alpha to phase:running triggers an unscoped drain (loading=true while memberScope is still 'proj-1').
+    typeFilter(el, 'phase:running', 'enter');
+    await flushRender(el);
+
+    expect(readResultCount(el)).toBe('');
+    expect(readAnnouncement(el)).toBe('');
+
+    // Release the drain: count settles and deferred commit announcement fires once.
+    holdUnscopedDrain?.();
+    await flushRender(el);
+    expect(readResultCount(el)).toBe('2 of 3 agents');
+    expect(readAnnouncement(el)).toBe('2 of 3 agents');
+  });
+
+  it('<scion-page-agent-graph> formats capped drain as "N+ of M+ agents"', async () => {
+    let page = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL): Promise<Response> => {
+        const urlStr =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const url = new URL(urlStr, 'http://localhost');
+        if (url.pathname === '/api/v1/agents') {
+          page++;
+          const agents = [
+            mkAgent({ id: `cap-${page}-1`, name: `Cap ${page} 1`, phase: 'running' }),
+            mkAgent({ id: `cap-${page}-2`, name: `Cap ${page} 2`, phase: 'stopped' }),
+          ];
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                agents,
+                nextCursor: String(page),
+                totalCount: 100,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    window.history.replaceState(null, '', '/agents/graph?q=phase%3Arunning');
+    const el = document.createElement('scion-page-agent-graph') as AgentGraphPage;
+    document.body.appendChild(el);
+    await flushRender(el);
+
+    // 4 capped pages * 2 agents = 8 loaded agents (4 running).
+    expect(readResultCount(el)).toBe('4+ of 8+ agents');
   });
 });
