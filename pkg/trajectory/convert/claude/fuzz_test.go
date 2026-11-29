@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit/kittest"
 )
 
@@ -417,8 +418,10 @@ func FuzzClaudeConverter(f *testing.F) {
 				AgentID:        "agent-fuzz",
 			}
 		}, &kittest.ConformanceOptions{
-			// claude-1 preserves its legacy 528-byte session_id cap.
+			// claude-1 preserves its legacy 528-byte session_id cap and
+			// unlimited sessions-per-run behavior.
 			MaxSessionIDBytes: 528,
+			MaxSessionsPerRun: kit.UnlimitedSessions,
 		})
 	})
 }

@@ -503,3 +503,24 @@ func TestClaudeConverter_LegacyUnlimitedSessions(t *testing.T) {
 		t.Fatalf("got steps=%d metas=%d, want %d each", stepCount, metaCount, totalSessions)
 	}
 }
+
+// TestClaudeConverter_EmptyFilenameSessionNormalizedToUnknown verifies that a
+// transcript file whose basename yields an empty session_id (".jsonl") without
+// event-level sessionId emits validator-clean steps, usage, and session_meta
+// all sharing the normalized "unknown" session_id.
+func TestClaudeConverter_EmptyFilenameSessionNormalizedToUnknown(t *testing.T) {
+	body := `{"type":"user","uuid":"u1","timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"hi"}}` + "\n" +
+		`{"type":"assistant","uuid":"a1","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01EMPTY0000000000001","message":{"id":"m1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
+	out := runAndValidateHardening(t, "2.1.296", []hardeningConvFile{
+		{rel: ".claude/projects/-w/.jsonl", body: body},
+	})
+	if len(out.metas) != 1 || out.metas[0].SessionID != "unknown" {
+		t.Fatalf("metas = %+v, want single meta with session_id=unknown", out.metas)
+	}
+	if len(out.usage) != 1 || out.usage[0].SessionID != "unknown" {
+		t.Fatalf("usage = %+v, want single usage with session_id=unknown", out.usage)
+	}
+	if len(out.steps) != 2 {
+		t.Fatalf("steps = %d, want 2", len(out.steps))
+	}
+}

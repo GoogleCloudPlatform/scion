@@ -21,6 +21,7 @@ import (
 	"io"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -121,9 +122,8 @@ type spyTB struct {
 	message string
 }
 
-func (s *spyTB) Helper() {}
-func (s *spyTB) Logf(string, ...any) {
-}
+func (s *spyTB) Helper()            {}
+func (s *spyTB) Logf(string, ...any) {}
 func (s *spyTB) Errorf(format string, args ...any) {
 	s.failed = true
 	s.message = fmt.Sprintf(format, args...)
@@ -206,27 +206,37 @@ func TestCheckMemorySlope(t *testing.T) {
 	}
 }
 
-// --- Negative tests: deliberately broken converters that kittest must reject ---
+// --- Systematic negative tests: one deliberately broken converter per contract rule ---
 
-type emptyConverter struct{}
-
-func (*emptyConverter) Harness() string       { return "claude" }
-func (*emptyConverter) ParserVersion() string { return "claude-1" }
-func (*emptyConverter) Convert(context.Context, convert.Input, func(convert.Record) error) error {
-	return nil
+type fnConverter struct {
+	fn func(ctx context.Context, in convert.Input, emit func(convert.Record) error) error
 }
 
-type orphanUsageConverter struct{}
+func (*fnConverter) Harness() string       { return "claude" }
+func (*fnConverter) ParserVersion() string { return "claude-1" }
+func (c *fnConverter) Convert(ctx context.Context, in convert.Input, emit func(convert.Record) error) error {
+	return c.fn(ctx, in, emit)
+}
 
-func (*orphanUsageConverter) Harness() string       { return "claude" }
-func (*orphanUsageConverter) ParserVersion() string { return "claude-1" }
-func (*orphanUsageConverter) Convert(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+func validMeta(sid string, stats map[string]any) convert.Record {
+	return convert.Record{
+		Type: convert.RecordTypeSessionMeta,
+		SessionMeta: &convert.SessionMeta{
+			SessionID:          sid,
+			NativeRelativePath: ".claude/projects/-w/" + sid + ".jsonl",
+			Agent:              atifv18.Agent{Name: "claude-code", Version: "2.1.296"},
+			Stats:              stats,
+		},
+	}
+}
+
+func validUsage(sid, key string) convert.Record {
 	inTok := int64(10)
-	return emit(convert.Record{
+	return convert.Record{
 		Type: convert.RecordTypeUsage,
 		Usage: &telemetrycontract.UsageRecordInput{
-			SessionID:   "orphan-session",
-			DedupeKey:   "claude:orphan:1",
+			SessionID:   sid,
+			DedupeKey:   key,
 			EventTS:     "2026-11-28T10:00:00Z",
 			Model:       "claude-sonnet-4-6",
 			Status:      telemetrycontract.UsageRecordStatusOK,
@@ -234,30 +244,298 @@ func (*orphanUsageConverter) Convert(_ context.Context, _ convert.Input, emit fu
 			Input:       &inTok,
 			TokenStatus: telemetrycontract.TokenStatusReported,
 		},
-	})
+	}
 }
 
-type perFileMetaThroughKitConverter struct{}
-
-func (*perFileMetaThroughKitConverter) Harness() string       { return "claude" }
-func (*perFileMetaThroughKitConverter) ParserVersion() string { return "claude-1" }
-func (c *perFileMetaThroughKitConverter) Convert(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
-	em, err := kit.NewEmitter(kit.Config{
-		Harness:       c.Harness(),
-		ParserVersion: c.ParserVersion(),
-		AgentName:     "claude-code",
-	}, emit)
-	if err != nil {
-		return err
+func validStep(sid string, stepID int, msg string) convert.Record {
+	calls := 1
+	return convert.Record{
+		Type:      convert.RecordTypeATIFStep,
+		SessionID: sid,
+		ATIFStep: &atifv18.Step{
+			StepID:       stepID,
+			Source:       "agent",
+			Message:      atifv18.TextMessage(msg),
+			LLMCallCount: &calls,
+		},
 	}
-	for _, f := range kit.SortFiles(in.Files) {
-		sess := em.Sessions().Ensure("shared-sess", f.NativeRelativePath, false, "", "")
-		meta := kit.BuildSessionMeta(sess, "claude-code", c.ParserVersion(), "1.0.0", nil)
-		if err := em.EmitSessionMeta(meta); err != nil {
-			return err
+}
+
+// TestCheckConformance_RejectsEveryContractViolation maps each converter output
+// rule in contract v1 §2/§3 and contract-v3 §E/§F to a deliberately broken
+// converter and asserts that kittest rejects it.
+func TestCheckConformance_RejectsEveryContractViolation(t *testing.T) {
+	makeTwoFiles := func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{
+				{NativeRelativePath: ".claude/projects/-w/a.jsonl", Generation: 0, Reader: strings.NewReader("x\n")},
+				{NativeRelativePath: ".claude/projects/-w/a.jsonl", Generation: 1, Reader: strings.NewReader("y\n")},
+			},
 		}
 	}
-	return nil
+
+	var nondetCounter atomic.Int64
+
+	cases := []struct {
+		name       string
+		opts       *kittest.ConformanceOptions
+		wantSubstr string
+		conv       convert.Converter
+	}{
+		{
+			name:       "rule1_line_exceeds_1MiB",
+			wantSubstr: "MaxNormalizerLineBytes",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				if err := emit(validStep("s1", 1, strings.Repeat("x", telemetrycontract.MaxNormalizerLineBytes+100))); err != nil {
+					return err
+				}
+				return emit(validMeta("s1", nil))
+			}},
+		},
+		{
+			name:       "rule2_unknown_record_type",
+			wantSubstr: "unknown converter record type",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				return emit(convert.Record{Type: "bogus"})
+			}},
+		},
+		{
+			name:       "rule3_invalid_usage_bad_dedupe_prefix",
+			wantSubstr: "ValidateUsageRecordLine",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				if err := emit(validUsage("s1", "wrongprefix:1")); err != nil {
+					return err
+				}
+				return emit(validMeta("s1", nil))
+			}},
+		},
+		{
+			name:       "rule4_duplicate_dedupe_key_run_wide",
+			wantSubstr: "duplicate dedupe_key",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				if err := emit(validUsage("s1", "claude:dup:1")); err != nil {
+					return err
+				}
+				if err := emit(validUsage("s1", "claude:dup:1")); err != nil {
+					return err
+				}
+				return emit(validMeta("s1", nil))
+			}},
+		},
+		{
+			name:       "rule5_non_monotonic_atif_step_id",
+			wantSubstr: "ValidateATIFStepLine",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				if err := emit(validStep("s1", 2, "a")); err != nil {
+					return err
+				}
+				if err := emit(validStep("s1", 2, "b")); err != nil {
+					return err
+				}
+				return emit(validMeta("s1", nil))
+			}},
+		},
+		{
+			name:       "rule5_invalid_atif_schema_disallowed_extra_scion",
+			wantSubstr: "ValidateATIFStepLine",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				rec := validStep("s1", 1, "a")
+				rec.ATIFStep.Extra = map[string]any{"scion": map[string]any{"forbidden": "x"}}
+				if err := emit(rec); err != nil {
+					return err
+				}
+				return emit(validMeta("s1", nil))
+			}},
+		},
+		{
+			name:       "rule6_invalid_session_meta_path",
+			wantSubstr: "ValidateSessionMetaLine",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				return emit(convert.Record{
+					Type: convert.RecordTypeSessionMeta,
+					SessionMeta: &convert.SessionMeta{
+						SessionID:          "s1",
+						NativeRelativePath: "outside/allowlist.txt",
+						Agent:              atifv18.Agent{Name: "claude-code", Version: "2.1.296"},
+					},
+				})
+			}},
+		},
+		{
+			name:       "rule7a_parse_error_non_object",
+			wantSubstr: "invalid stats.parse_error",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				return emit(validMeta("s1", map[string]any{"parse_error": 5}))
+			}},
+		},
+		{
+			name:       "rule7b_parse_error_count_zero",
+			wantSubstr: "invalid stats.parse_error",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				return emit(validMeta("s1", map[string]any{
+					"parse_error": map[string]any{"count": 0, "first_error": "oops"},
+				}))
+			}},
+		},
+		{
+			name:       "rule7c_parse_error_first_error_exceeds_256_runes",
+			wantSubstr: "invalid stats.parse_error",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				return emit(validMeta("s1", map[string]any{
+					"parse_error": map[string]any{"count": 1, "first_error": strings.Repeat("x", 300)},
+				}))
+			}},
+		},
+		{
+			name:       "rule7d_parse_error_extra_key",
+			wantSubstr: "invalid stats.parse_error",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				return emit(validMeta("s1", map[string]any{
+					"parse_error": map[string]any{"count": 1, "first_error": "e", "extra": "bad"},
+				}))
+			}},
+		},
+		{
+			name:       "rule8a_empty_session_id_on_usage",
+			wantSubstr: "empty session_id",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				if err := emit(validUsage("", "claude:u:1")); err != nil {
+					return err
+				}
+				return emit(validMeta("unknown", nil))
+			}},
+		},
+		{
+			name:       "rule8b_oversized_session_id_exceeds_256",
+			wantSubstr: "exceeds 256 bytes",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				longSID := strings.Repeat("s", 300)
+				return emit(convert.Record{
+					Type: convert.RecordTypeSessionMeta,
+					SessionMeta: &convert.SessionMeta{
+						SessionID:          longSID,
+						NativeRelativePath: ".claude/projects/-w/s.jsonl",
+						Agent:              atifv18.Agent{Name: "claude-code", Version: "2.1.296"},
+					},
+				})
+			}},
+		},
+		{
+			name:       "rule9a_orphan_step_without_session_meta",
+			wantSubstr: "without a session_meta",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				return emit(validStep("orphan-step", 1, "hi"))
+			}},
+		},
+		{
+			name:       "rule9b_orphan_usage_without_session_meta",
+			wantSubstr: "without a session_meta",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				return emit(validUsage("orphan-usage", "claude:orphan:1"))
+			}},
+		},
+		{
+			name:       "rule9c_duplicate_session_meta_direct",
+			wantSubstr: "duplicate session_meta",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				if err := emit(validMeta("s1", nil)); err != nil {
+					return err
+				}
+				return emit(validMeta("s1", nil))
+			}},
+		},
+		{
+			name:       "rule9d_per_file_session_meta_through_kit",
+			wantSubstr: "duplicate session_meta",
+			conv: &fnConverter{fn: func(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
+				em, err := kit.NewEmitter(kit.Config{Harness: "claude", ParserVersion: "claude-1", AgentName: "claude-code"}, emit)
+				if err != nil {
+					return err
+				}
+				for _, f := range kit.SortFiles(in.Files) {
+					sess := em.Sessions().Ensure("shared-sess", f.NativeRelativePath, false, "", "")
+					meta := kit.BuildSessionMeta(sess, "claude-code", "claude-1", "1.0.0", nil)
+					if err := em.EmitSessionMeta(meta); err != nil {
+						return err
+					}
+				}
+				return nil
+			}},
+		},
+		{
+			name:       "rule10a_sessions_exceed_cap_with_full_steps",
+			opts:       &kittest.ConformanceOptions{MaxSessionsPerRun: 2},
+			wantSubstr: "MaxSessionsPerRun",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				for i := 1; i <= 3; i++ {
+					sid := fmt.Sprintf("s%d", i)
+					if err := emit(validStep(sid, 1, "hi")); err != nil {
+						return err
+					}
+					if err := emit(validMeta(sid, nil)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}},
+		},
+		{
+			name:       "rule10b_session_meta_beyond_cap_missing_index_only",
+			opts:       &kittest.ConformanceOptions{MaxSessionsPerRun: 2},
+			wantSubstr: "stats.index_only=true",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				for i := 1; i <= 3; i++ {
+					sid := fmt.Sprintf("s%d", i)
+					if err := emit(validMeta(sid, nil)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}},
+		},
+		{
+			name:       "rule11_nondeterministic_output_across_runs",
+			wantSubstr: "non-deterministic",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, emit func(convert.Record) error) error {
+				n := nondetCounter.Add(1)
+				if err := emit(validStep("s1", 1, fmt.Sprintf("run-%d", n))); err != nil {
+					return err
+				}
+				return emit(validMeta("s1", nil))
+			}},
+		},
+		{
+			name:       "rule12_empty_output_rejected_by_default",
+			wantSubstr: "emitted 0 records",
+			conv: &fnConverter{fn: func(_ context.Context, _ convert.Input, _ func(convert.Record) error) error {
+				return nil
+			}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			expectKitTestFailure(t, tc.wantSubstr, func(tb testing.TB) {
+				kittest.CheckConformance(tb, tc.conv, makeTwoFiles, tc.opts)
+			})
+		})
+	}
+
+	// Positive opt-in for AllowEmpty.
+	t.Run("rule12_empty_output_allowed_when_opted_in", func(t *testing.T) {
+		kittest.CheckConformance(t, &fnConverter{fn: func(_ context.Context, _ convert.Input, _ func(convert.Record) error) error {
+			return nil
+		}}, makeTwoFiles, &kittest.ConformanceOptions{AllowEmpty: true})
+	})
+
+	// Rule 3b: stripped Hub-owned dimension fields rejected directly via ValidateOutputLines.
+	t.Run("rule3b_usage_with_hub_dimension_field_rejected", func(t *testing.T) {
+		lineWithDim := []byte(`{"type":"usage_record","session_id":"s1","dedupe_key":"claude:k:1","event_ts":"2026-11-28T10:00:00Z","model":"m","status":"ok","calls":1,"token_status":"reported","project_id":"spoofed"}`)
+		metaLine, _ := convert.MarshalRecord(validMeta("s1", nil))
+		expectKitTestFailure(t, "Hub-owned dimension fields", func(tb testing.TB) {
+			kittest.ValidateOutputLines(tb, "claude", [][]byte{lineWithDim, metaLine}, nil)
+		})
+	})
 }
 
 type leakyUsageOnlyConverter struct{}
@@ -301,39 +579,6 @@ func (c *leakyUsageOnlyConverter) Convert(_ context.Context, in convert.Input, e
 	}
 	runtime.KeepAlive(retained)
 	return em.EmitAllSessionMeta("1.0.0", nil)
-}
-
-func TestCheckConformance_RejectsBrokenConverters(t *testing.T) {
-	makeTwoFiles := func() convert.Input {
-		return convert.Input{
-			Files: []convert.File{
-				{NativeRelativePath: ".claude/projects/-w/a.jsonl", Generation: 0, Reader: strings.NewReader("x\n")},
-				{NativeRelativePath: ".claude/projects/-w/a.jsonl", Generation: 1, Reader: strings.NewReader("y\n")},
-			},
-		}
-	}
-
-	t.Run("empty_output_rejected_by_default", func(t *testing.T) {
-		expectKitTestFailure(t, "emitted 0 records", func(tb testing.TB) {
-			kittest.CheckConformance(tb, &emptyConverter{}, makeTwoFiles, nil)
-		})
-	})
-
-	t.Run("empty_output_allowed_when_opted_in", func(t *testing.T) {
-		kittest.CheckConformance(t, &emptyConverter{}, makeTwoFiles, &kittest.ConformanceOptions{AllowEmpty: true})
-	})
-
-	t.Run("orphan_usage_without_session_meta_rejected", func(t *testing.T) {
-		expectKitTestFailure(t, "without a session_meta", func(tb testing.TB) {
-			kittest.CheckConformance(tb, &orphanUsageConverter{}, makeTwoFiles, nil)
-		})
-	})
-
-	t.Run("per_file_session_meta_through_kit_rejected", func(t *testing.T) {
-		expectKitTestFailure(t, "duplicate session_meta", func(tb testing.TB) {
-			kittest.CheckConformance(tb, &perFileMetaThroughKitConverter{}, makeTwoFiles, nil)
-		})
-	})
 }
 
 func TestCheckMemorySlope_RejectsLeakyUsageOnlyConverter(t *testing.T) {

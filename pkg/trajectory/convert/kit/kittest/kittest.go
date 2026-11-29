@@ -22,8 +22,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"runtime"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
@@ -35,8 +37,8 @@ import (
 // required to catch map-iteration-order non-determinism (contract-v3 §F).
 const MinDeterminismRuns = 20
 
-// ConformanceOptions configures CheckConformance and
-// CheckFuzzInvariantsWithOptions.
+// ConformanceOptions configures CheckConformance,
+// CheckFuzzInvariantsWithOptions, and ValidateOutputLines.
 type ConformanceOptions struct {
 	// DeterminismRuns is the number of repeated in-process conversions to
 	// compare for byte-identical output. Values < MinDeterminismRuns (20) are
@@ -45,6 +47,10 @@ type ConformanceOptions struct {
 	// MaxSessionIDBytes caps allowed emitted session_id byte length (defaults
 	// to kit.MaxSessionIDBytes = 256).
 	MaxSessionIDBytes int
+	// MaxSessionsPerRun caps full ATIF-emitting sessions per run (defaults to
+	// kit.DefaultMaxSessionsPerRun = 10,000; pass kit.UnlimitedSessions for
+	// legacy converters such as claude-1).
+	MaxSessionsPerRun int
 	// SkipReverseFileOrder disables reversing in.Files on odd runs (default
 	// false: odd runs reverse in.Files to prove file-order independence).
 	SkipReverseFileOrder bool
@@ -52,6 +58,28 @@ type ConformanceOptions struct {
 	// By default (false), empty output fails CheckConformance so a no-op
 	// converter cannot pass vacuously.
 	AllowEmpty bool
+}
+
+func resolveConformanceOptions(opts *ConformanceOptions) ConformanceOptions {
+	cfg := ConformanceOptions{
+		DeterminismRuns:   MinDeterminismRuns,
+		MaxSessionIDBytes: kit.MaxSessionIDBytes,
+		MaxSessionsPerRun: kit.DefaultMaxSessionsPerRun,
+	}
+	if opts != nil {
+		if opts.DeterminismRuns > cfg.DeterminismRuns {
+			cfg.DeterminismRuns = opts.DeterminismRuns
+		}
+		if opts.MaxSessionIDBytes > 0 {
+			cfg.MaxSessionIDBytes = opts.MaxSessionIDBytes
+		}
+		if opts.MaxSessionsPerRun != 0 {
+			cfg.MaxSessionsPerRun = opts.MaxSessionsPerRun
+		}
+		cfg.SkipReverseFileOrder = opts.SkipReverseFileOrder
+		cfg.AllowEmpty = opts.AllowEmpty
+	}
+	return cfg
 }
 
 // Result holds the validated output records from run 0 of CheckConformance.
@@ -63,17 +91,23 @@ type Result struct {
 }
 
 // CheckConformance runs conv on makeInput() at least 20 times in one process
-// and asserts all Track 2 L1 output invariants:
+// and asserts all Track 2 L1 output invariants (contract v1 §2/§3 and
+// contract-v3 §E/§F):
 //   - no error and no panic;
 //   - non-empty output (unless opts.AllowEmpty is true);
 //   - every encoded JSONL line <= telemetrycontract.MaxNormalizerLineBytes (1 MiB);
-//   - every line passes its matching L1 validator (ValidateUsageRecordLine,
-//     ValidateSessionMetaLine, ValidateATIFStepLine) and ATIF-v1.8 JSON Schema;
+//   - every line passes its matching L1 validator (ValidateUsageRecordLine with
+//     0 stripped dimension fields, ValidateSessionMetaLine, ValidateATIFStepLine)
+//     and ATIF-v1.8 JSON Schema;
 //   - strictly monotonic ATIF step_id per session;
 //   - run-wide unique dedupe_key on usage_records;
-//   - session_id <= MaxSessionIDBytes (default 256 bytes);
-//   - exactly one session_meta per session_id (and every session with steps or
-//     usage records has a session_meta);
+//   - non-empty session_id <= MaxSessionIDBytes (default 256 bytes) on every
+//     record type;
+//   - exactly one session_meta per session_id covering every session that
+//     emitted atif_step or usage_record lines;
+//   - valid stats.parse_error shape ({count >= 1, first_error <= 256 runes});
+//   - sessions-per-run cap (<= MaxSessionsPerRun full ATIF sessions; extra
+//     sessions marked index_only with index_only_reason);
 //   - byte-identical output across all >= 20 repeated conversions (including
 //     with reversed input file order on odd runs).
 func CheckConformance(t testing.TB, conv convert.Converter, makeInput func() convert.Input, opts *ConformanceOptions) Result {
@@ -84,26 +118,13 @@ func CheckConformance(t testing.TB, conv convert.Converter, makeInput func() con
 	if makeInput == nil {
 		t.Fatal("kittest.CheckConformance: nil makeInput")
 	}
-	cfg := ConformanceOptions{
-		DeterminismRuns:   MinDeterminismRuns,
-		MaxSessionIDBytes: kit.MaxSessionIDBytes,
-	}
-	if opts != nil {
-		if opts.DeterminismRuns > cfg.DeterminismRuns {
-			cfg.DeterminismRuns = opts.DeterminismRuns
-		}
-		if opts.MaxSessionIDBytes > 0 {
-			cfg.MaxSessionIDBytes = opts.MaxSessionIDBytes
-		}
-		cfg.SkipReverseFileOrder = opts.SkipReverseFileOrder
-		cfg.AllowEmpty = opts.AllowEmpty
-	}
+	cfg := resolveConformanceOptions(opts)
 
 	first := runOnceNoPanic(t, conv, makeInput(), false)
 	if len(first.Lines) == 0 && !cfg.AllowEmpty {
 		t.Fatal("kittest.CheckConformance: converter emitted 0 records (set ConformanceOptions.AllowEmpty=true if empty output is expected)")
 	}
-	ValidateOutputLines(t, conv.Harness(), first.Lines, cfg.MaxSessionIDBytes)
+	ValidateOutputLines(t, conv.Harness(), first.Lines, &cfg)
 
 	for run := 1; run < cfg.DeterminismRuns; run++ {
 		reverse := !cfg.SkipReverseFileOrder && run%2 == 1
@@ -124,7 +145,7 @@ func CheckConformance(t testing.TB, conv convert.Converter, makeInput func() con
 
 // CheckFuzzInvariants is a fast invariant checker designed for direct use
 // inside any converter's Fuzz* target using contract-v3 §F defaults
-// (MaxSessionIDBytes = 256).
+// (MaxSessionIDBytes = 256, MaxSessionsPerRun = 10,000).
 func CheckFuzzInvariants(t testing.TB, conv convert.Converter, makeInput func() convert.Input) [][]byte {
 	t.Helper()
 	return CheckFuzzInvariantsWithOptions(t, conv, makeInput, nil)
@@ -132,16 +153,14 @@ func CheckFuzzInvariants(t testing.TB, conv convert.Converter, makeInput func() 
 
 // CheckFuzzInvariantsWithOptions runs conv twice (the second time with
 // reversed in.Files order), asserts no panic/error, byte-identical output,
-// and full L1 + ATIF schema + dedupe_key + session_meta invariants.
+// and full L1 + ATIF schema + dedupe_key + session_meta + parse_error +
+// session-cap invariants.
 func CheckFuzzInvariantsWithOptions(t testing.TB, conv convert.Converter, makeInput func() convert.Input, opts *ConformanceOptions) [][]byte {
 	t.Helper()
 	if conv == nil {
 		t.Fatal("kittest.CheckFuzzInvariants: nil converter")
 	}
-	maxSID := kit.MaxSessionIDBytes
-	if opts != nil && opts.MaxSessionIDBytes > 0 {
-		maxSID = opts.MaxSessionIDBytes
-	}
+	cfg := resolveConformanceOptions(opts)
 	r1 := runOnceNoPanic(t, conv, makeInput(), false)
 	r2 := runOnceNoPanic(t, conv, makeInput(), true)
 	if len(r1.Lines) != len(r2.Lines) {
@@ -152,22 +171,23 @@ func CheckFuzzInvariantsWithOptions(t testing.TB, conv convert.Converter, makeIn
 			t.Fatalf("kittest: non-deterministic bytes on line %d", i)
 		}
 	}
-	ValidateOutputLines(t, conv.Harness(), r1.Lines, maxSID)
+	ValidateOutputLines(t, conv.Harness(), r1.Lines, &cfg)
 	return r1.Lines
 }
 
 // ValidateOutputLines validates an encoded stream of converter JSONL lines
-// against every Track 2 L1 output invariant.
-func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, maxSessionIDBytes int) {
+// against every Track 2 L1 output invariant in contract v1 §2/§3 and
+// contract-v3 §E/§F.
+func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, opts *ConformanceOptions) {
 	t.Helper()
-	if maxSessionIDBytes <= 0 {
-		maxSessionIDBytes = kit.MaxSessionIDBytes
-	}
+	cfg := resolveConformanceOptions(opts)
+
 	seenDedupe := make(map[string]struct{})
 	prevStepBySession := make(map[string]int)
 	stepSessions := make(map[string]bool)
 	usageSessions := make(map[string]bool)
 	metaSessions := make(map[string]bool)
+	metaCount := 0
 
 	for i, line := range lines {
 		if len(line) > telemetrycontract.MaxNormalizerLineBytes {
@@ -183,50 +203,84 @@ func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, maxSessio
 		}
 		switch env.Type {
 		case convert.RecordTypeUsage:
-			u, _, err := telemetrycontract.ValidateUsageRecordLine(line, harness)
+			u, strippedDims, err := telemetrycontract.ValidateUsageRecordLine(line, harness)
 			if err != nil {
 				t.Fatalf("line %d ValidateUsageRecordLine failed: %v", i, err)
 			}
-			if len(u.SessionID) > maxSessionIDBytes {
-				t.Fatalf("line %d usage session_id exceeds %d bytes: len=%d", i, maxSessionIDBytes, len(u.SessionID))
+			if strippedDims > 0 {
+				t.Fatalf("line %d usage_record emitted %d Hub-owned dimension fields", i, strippedDims)
+			}
+			if u.SessionID == "" {
+				t.Fatalf("line %d usage_record has empty session_id", i)
+			}
+			if len(u.SessionID) > cfg.MaxSessionIDBytes {
+				t.Fatalf("line %d usage session_id exceeds %d bytes: len=%d", i, cfg.MaxSessionIDBytes, len(u.SessionID))
 			}
 			if _, dup := seenDedupe[u.DedupeKey]; dup {
 				t.Fatalf("line %d duplicate dedupe_key %q", i, u.DedupeKey)
 			}
 			seenDedupe[u.DedupeKey] = struct{}{}
-			if u.SessionID != "" {
-				usageSessions[u.SessionID] = true
-			}
+			usageSessions[u.SessionID] = true
+
 		case convert.RecordTypeATIFStep:
 			sid, st, err := telemetrycontract.ValidateATIFStepLine(line, prevStepBySession[env.SessionID])
 			if err != nil {
 				t.Fatalf("line %d ValidateATIFStepLine failed: %v", i, err)
 			}
-			if len(sid) > maxSessionIDBytes {
-				t.Fatalf("line %d step session_id exceeds %d bytes: len=%d", i, maxSessionIDBytes, len(sid))
+			if sid == "" {
+				t.Fatalf("line %d atif_step has empty session_id", i)
+			}
+			if len(sid) > cfg.MaxSessionIDBytes {
+				t.Fatalf("line %d step session_id exceeds %d bytes: len=%d", i, cfg.MaxSessionIDBytes, len(sid))
 			}
 			if err := atifv18.ValidateStepJSON(env.Step); err != nil {
 				t.Fatalf("line %d ValidateStepJSON failed: %v", i, err)
 			}
 			prevStepBySession[sid] = st.StepID
 			stepSessions[sid] = true
+
 		case convert.RecordTypeSessionMeta:
 			meta, _, err := telemetrycontract.ValidateSessionMetaLine(line, harness)
 			if err != nil {
 				t.Fatalf("line %d ValidateSessionMetaLine failed: %v", i, err)
 			}
-			if len(meta.SessionID) > maxSessionIDBytes {
-				t.Fatalf("line %d session_meta session_id exceeds %d bytes: len=%d", i, maxSessionIDBytes, len(meta.SessionID))
+			if meta.SessionID == "" {
+				t.Fatalf("line %d session_meta has empty session_id", i)
+			}
+			if len(meta.SessionID) > cfg.MaxSessionIDBytes {
+				t.Fatalf("line %d session_meta session_id exceeds %d bytes: len=%d", i, cfg.MaxSessionIDBytes, len(meta.SessionID))
 			}
 			if metaSessions[meta.SessionID] {
 				t.Fatalf("line %d duplicate session_meta for session %q", i, meta.SessionID)
 			}
 			metaSessions[meta.SessionID] = true
+			metaCount++
+
+			if err := validateSessionMetaStatsParseError(meta.Stats); err != nil {
+				t.Fatalf("line %d session_meta %q invalid stats.parse_error: %v", i, meta.SessionID, err)
+			}
+			if cfg.MaxSessionsPerRun > 0 && metaCount > cfg.MaxSessionsPerRun {
+				idxOnly, _ := meta.Stats["index_only"].(bool)
+				reason, _ := meta.Stats["index_only_reason"].(string)
+				if !idxOnly || reason == "" {
+					t.Fatalf("line %d session_meta %q (#%d) exceeded MaxSessionsPerRun (%d) without stats.index_only=true and non-empty index_only_reason",
+						i, meta.SessionID, metaCount, cfg.MaxSessionsPerRun)
+				}
+				if stepSessions[meta.SessionID] {
+					t.Fatalf("line %d index_only session %q emitted atif_step records beyond MaxSessionsPerRun (%d)",
+						i, meta.SessionID, cfg.MaxSessionsPerRun)
+				}
+			}
+
 		default:
 			t.Fatalf("line %d unexpected record type %q", i, env.Type)
 		}
 	}
 
+	if cfg.MaxSessionsPerRun > 0 && len(stepSessions) > cfg.MaxSessionsPerRun {
+		t.Fatalf("%d distinct sessions emitted atif_step records, exceeding MaxSessionsPerRun (%d)",
+			len(stepSessions), cfg.MaxSessionsPerRun)
+	}
 	for sid := range stepSessions {
 		if !metaSessions[sid] {
 			t.Fatalf("session %q emitted atif_step records without a session_meta", sid)
@@ -237,6 +291,46 @@ func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, maxSessio
 			t.Fatalf("session %q emitted usage_record records without a session_meta", sid)
 		}
 	}
+}
+
+// validateSessionMetaStatsParseError enforces contract-v3 §E:
+// when stats.parse_error is present, it must be an object containing only
+// count (integer >= 1) and optional first_error (string <= 256 runes).
+func validateSessionMetaStatsParseError(stats map[string]any) error {
+	if stats == nil {
+		return nil
+	}
+	raw, exists := stats["parse_error"]
+	if !exists {
+		return nil
+	}
+	obj, ok := raw.(map[string]any)
+	if !ok || obj == nil {
+		return fmt.Errorf("must be a JSON object, got %T", raw)
+	}
+	for k := range obj {
+		if k != "count" && k != "first_error" {
+			return fmt.Errorf("disallowed key %q inside stats.parse_error", k)
+		}
+	}
+	rawCnt, hasCnt := obj["count"]
+	if !hasCnt {
+		return fmt.Errorf("missing required count field")
+	}
+	cnt, ok := rawCnt.(float64)
+	if !ok || math.IsNaN(cnt) || math.IsInf(cnt, 0) || cnt < 1 || cnt != math.Trunc(cnt) {
+		return fmt.Errorf("count must be an integer >= 1, got %v (%T)", rawCnt, rawCnt)
+	}
+	if rawFE, hasFE := obj["first_error"]; hasFE && rawFE != nil {
+		fe, ok := rawFE.(string)
+		if !ok {
+			return fmt.Errorf("first_error must be a string, got %T", rawFE)
+		}
+		if utf8.RuneCountInString(fe) > kit.MaxParseErrorFirstErrorRunes {
+			return fmt.Errorf("first_error exceeds %d runes (got %d)", kit.MaxParseErrorFirstErrorRunes, utf8.RuneCountInString(fe))
+		}
+	}
+	return nil
 }
 
 func runOnceNoPanic(t testing.TB, conv convert.Converter, in convert.Input, reverseFiles bool) (res Result) {
