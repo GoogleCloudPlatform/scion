@@ -284,8 +284,8 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 		Revision:  1,
 		CreatedBy: f.owner.ID,
 		UpdatedBy: f.owner.ID,
-		Created:   fixedTime,
-		Updated:   fixedTime,
+		CreatedAt: fixedTime,
+		UpdatedAt: fixedTime,
 	}
 	require.NoError(t, f.s.CreateMessagePolicy(context.Background(), stored))
 
@@ -318,8 +318,8 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 		"revision":      float64(1),
 		"created_by":    f.owner.ID,
 		"updated_by":    f.owner.ID,
-		"created":       persisted.Created.Format(time.RFC3339Nano),
-		"updated":       persisted.Updated.Format(time.RFC3339Nano),
+		"created_at":    persisted.CreatedAt.Format(time.RFC3339Nano),
+		"updated_at":    persisted.UpdatedAt.Format(time.RFC3339Nano),
 		"steps": []any{
 			map[string]any{
 				"id":      "only_user",
