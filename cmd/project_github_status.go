@@ -138,7 +138,7 @@ func runProjectGitHubStatus(ctx context.Context, projects hubclient.ProjectServi
 }
 
 func renderProjectGitHubPermissionsTable(out io.Writer, perms hubclient.ProjectGitHubPermissions) error {
-	_, _ = fmt.Fprintf(out, "Token Permissions (mode: %s)\n", perms.Mode)
+	_, _ = fmt.Fprintf(out, "Token Permissions (mode: %s)\n", stripControlChars(perms.Mode))
 	appGrantKnown := perms.AppGrantKnown || perms.AppGranted != nil
 	if !perms.AppGrantKnown && perms.AppGranted == nil {
 		_, _ = fmt.Fprintln(out, "Note: App permissions not yet loaded.")
@@ -146,13 +146,13 @@ func renderProjectGitHubPermissionsTable(out io.Writer, perms hubclient.ProjectG
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "PERMISSION\tREQUESTED\tAPP GRANT\tEFFECTIVE\tNOTE")
 	for _, row := range projectGitHubPermRows {
-		reqRaw := perms.Requested[row.key]
-		appRaw := perms.AppGranted[row.key]
-		effRaw := perms.Effective[row.key]
+		reqRaw := stripControlChars(perms.Requested[row.key])
+		appRaw := stripControlChars(perms.AppGranted[row.key])
+		effRaw := stripControlChars(perms.Effective[row.key])
 		req := dashIfEmpty(reqRaw)
 		appGrant := dashIfEmpty(appRaw)
 		eff := dashIfEmpty(effRaw)
-		note := formatProjectGitHubPermNote(perms, row.key, reqRaw, appRaw, appGrantKnown)
+		note := stripControlChars(formatProjectGitHubPermNote(perms, row.key, reqRaw, appRaw, appGrantKnown))
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", row.label, req, appGrant, eff, note)
 	}
 	return tw.Flush()
