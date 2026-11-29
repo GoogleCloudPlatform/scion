@@ -2040,6 +2040,38 @@ func TestDecisions_Comment_SingleDeliveredOtherAndReplay(t *testing.T) {
 	assert.True(t, replayOut.Replayed)
 	assert.Equal(t, ans.ResponseMessageID, replayOut.ResponseMessageID)
 
+	// Replay with same key + original RAW untrimmed comment -> 200 replayed
+	// (pins normalization before idempotency replay comparison).
+	rrReplayRaw := f.answer(t, f.bob, row1, map[string]interface{}{
+		"choice_id":       "staging",
+		"comment":         rawComment,
+		"idempotency_key": "idem-single-cmt",
+	})
+	if assert.Equal(t, http.StatusOK, rrReplayRaw.Code, "raw untrimmed comment replay: %s", rrReplayRaw.Body.String()) {
+		var replayRawOut DecisionAnswerResponse
+		require.NoError(t, json.Unmarshal(rrReplayRaw.Body.Bytes(), &replayRawOut))
+		assert.True(t, replayRawOut.Replayed)
+		assert.Equal(t, ans.ResponseMessageID, replayRawOut.ResponseMessageID)
+	}
+
+	// Replay with same key + invalid comment -> 400 validation_error (field=comment),
+	// not 409 already_answered (pins comment validation before idempotency replay).
+	rrReplayBad := f.answer(t, f.bob, row1, map[string]interface{}{
+		"choice_id":       "staging",
+		"comment":         "hi\nthere",
+		"idempotency_key": "idem-single-cmt",
+	})
+	if assert.Equal(t, http.StatusBadRequest, rrReplayBad.Code, "invalid comment replay: %s", rrReplayBad.Body.String()) {
+		badCode, badDet := errorCodeAndDetails(t, rrReplayBad)
+		assert.Equal(t, ErrCodeValidationError, badCode)
+		assert.Equal(t, "comment", badDet["field"])
+		assert.Equal(t, messages.DecisionErrInvalid, badDet["code"])
+	}
+	dAfterBadReplay, err := f.store.GetDecision(ctx, row1)
+	require.NoError(t, err)
+	assert.Len(t, dAfterBadReplay.Answers, 1)
+	assert.Equal(t, trimmedComment, dAfterBadReplay.EffectiveAnswer().Comment)
+
 	// Replay with same key + different comment -> 409 already_answered.
 	rrDiff := f.answer(t, f.bob, row1, map[string]interface{}{
 		"choice_id":       "staging",
