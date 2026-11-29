@@ -444,15 +444,17 @@ export class ScionGithubAutomationTab extends LitElement {
     };
     if (tr.subject.expr) storedSubject.expr = tr.subject.expr;
     if (tr.subject.coalesce_window) storedSubject.coalesce_window = tr.subject.coalesce_window;
+    const storedForm: CompiledTriggerPreset['form'] =
+      tr.match.form && typeof tr.match.form === 'object'
+        ? (JSON.parse(JSON.stringify(tr.match.form)) as CompiledTriggerPreset['form'])
+        : { preset: GITHUB_COMMAND_PRESET_ID, version: 1, fields: { ...this.formFields } };
     this.compiled = {
       match: {
         types: [...(tr.match.types ?? [])],
         rules: storedRules,
       },
       subject: storedSubject,
-      form: parsed
-        ? { preset: parsed.preset, version: parsed.version, fields: { ...parsed.fields } }
-        : { preset: GITHUB_COMMAND_PRESET_ID, version: 1, fields: { ...this.formFields } },
+      form: storedForm,
     };
     this.compiling = false;
     this.compileError = null;

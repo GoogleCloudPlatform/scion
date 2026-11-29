@@ -1061,9 +1061,17 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
   it('discards a stale compile error whose body resolves after a newer compile succeeds', async () => {
     setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
 
+    let markEnteredErrorBranch!: () => void;
+    const enteredErrorBranch = new Promise<void>((resolve) => {
+      markEnteredErrorBranch = resolve;
+    });
     let releaseStaleErrorBody!: () => void;
     const staleBodyGate = new Promise<void>((resolve) => {
       releaseStaleErrorBody = resolve;
+    });
+    let markStaleErrorFinished!: () => void;
+    const staleErrorFinished = new Promise<void>((resolve) => {
+      markStaleErrorFinished = resolve;
     });
     let compileCallCount = 0;
 
@@ -1075,32 +1083,41 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
         if (path.includes('/trigger-presets/compile') && method === 'POST') {
           compileCallCount++;
           if (compileCallCount === 1) {
-            // Return a 400 response whose json()/text() body awaits staleBodyGate
-            const fakeErrorRes = {
-              ok: false,
-              status: 400,
-              clone: () => ({
-                json: async () => {
-                  await staleBodyGate;
-                  return {
-                    error: {
-                      message: 'invalid command',
-                      details: { fields: [{ field: 'command', message: 'invalid syntax' }] },
-                    },
-                  };
+            // Real 400 Response whose cloned body read pauses inside the !res.ok branch
+            // until after compile #2 has succeeded, exercising the post-await seq guard.
+            const realErrorRes = jsonResponse(
+              {
+                error: {
+                  message: 'invalid command',
+                  details: { fields: [{ field: 'command', message: 'invalid syntax' }] },
                 },
-              }),
-              json: async () => {
-                await staleBodyGate;
-                return { error: { message: 'invalid command' } };
               },
-              text: async () => {
+              400
+            );
+            const origClone = realErrorRes.clone.bind(realErrorRes);
+            realErrorRes.clone = () => {
+              const cloned = origClone();
+              const origJson = cloned.json.bind(cloned);
+              cloned.json = async () => {
+                markEnteredErrorBranch();
                 await staleBodyGate;
-                return JSON.stringify({ error: { message: 'invalid command' } });
-              },
-              headers: new Headers({ 'Content-Type': 'application/json' }),
-            } as unknown as Response;
-            return Promise.resolve(fakeErrorRes);
+                return origJson();
+              };
+              return cloned;
+            };
+            const origText = realErrorRes.text.bind(realErrorRes);
+            realErrorRes.text = async () => {
+              const txt = await origText();
+              queueMicrotask(() => markStaleErrorFinished());
+              return txt;
+            };
+            const origJsonMain = realErrorRes.json.bind(realErrorRes);
+            realErrorRes.json = async () => {
+              const data = await origJsonMain();
+              queueMicrotask(() => markStaleErrorFinished());
+              return data;
+            };
+            return Promise.resolve(realErrorRes);
           }
           return Promise.resolve(jsonResponse(COMMAND_DEFAULT_COMPILED));
         }
@@ -1124,13 +1141,11 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     (el.shadowRoot!.querySelector('[data-testid="add-command-btn"]') as HTMLElement).click();
     await el.updateComplete;
 
-    // Trigger compile #1 (returns 400 with suspended body read)
+    // Trigger compile #1 and wait until it has passed the pre-await seq check and entered !res.ok
     setSlInputValue(el.shadowRoot!.querySelector('[data-testid="command-input"]')!, 'bad!');
-    await vi.waitFor(() => {
-      expect(compileCallCount).toBe(1);
-    });
+    await enteredErrorBranch;
 
-    // Trigger compile #2 (succeeds immediately)
+    // Trigger compile #2 (succeeds immediately and enables Save)
     setSlInputValue(el.shadowRoot!.querySelector('[data-testid="command-input"]')!, 'review');
     await vi.waitFor(() => {
       expect(compileCallCount).toBe(2);
@@ -1139,10 +1154,10 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
       ).toBe(false);
     });
 
-    // Now let stale compile #1's error body finish reading
+    // Now release compile #1's suspended 400 body read and wait for runCompile to settle
     releaseStaleErrorBody();
-    await Promise.resolve();
-    await Promise.resolve();
+    await staleErrorFinished;
+    await new Promise((resolve) => setTimeout(resolve, 0));
     await el.updateComplete;
 
     // Stale 400 error MUST NOT overwrite compiled state, show error alerts, or disable Save
@@ -1151,6 +1166,79 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     expect(
       el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!.hasAttribute('disabled')
     ).toBe(false);
+  });
+
+  it('preserves unknown or future fields in stored match.form on a rename-only edit (N2)', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+
+    const existingWithUnknownFormFields = makeCommandTrigger({
+      id: 'tr-future-form',
+      name: 'github-review',
+      match: {
+        types: [...COMMAND_DEFAULT_COMPILED.match.types],
+        rules: COMMAND_DEFAULT_COMPILED.match.rules.map((r) => ({ ...r })),
+        form: {
+          preset: 'github.command',
+          version: 1,
+          extra_meta: { origin: 'future-v1.1' },
+          fields: {
+            command: 'review',
+            on: 'pull_request',
+            allowed_associations: ['OWNER', 'MEMBER', 'COLLABORATOR'],
+            allow_bots: false,
+            include_review_comments: true,
+            include_forks: false,
+            include_body: false,
+            future_option: 'preserve-me',
+          },
+        },
+      },
+    });
+    const patchCalls: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = init?.method || 'GET';
+        if (path.endsWith('/triggers/tr-future-form') && method === 'PATCH') {
+          patchCalls.push(JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>);
+          return Promise.resolve(jsonResponse(existingWithUnknownFormFields));
+        }
+        if (path.includes('/triggers') && method === 'GET') {
+          return Promise.resolve(
+            jsonResponse({ triggers: [existingWithUnknownFormFields], totalCount: 1 })
+          );
+        }
+        return Promise.resolve(jsonResponse([]));
+      })
+    );
+
+    const el = document.createElement('scion-github-automation-tab') as ScionGithubAutomationTab;
+    el.projectId = 'proj-gh-1';
+    el.info = makeGitHubInfo();
+    el.compileDebounceMs = 0;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="edit-command-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot!.querySelector('[data-testid="edit-command-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    setSlInputValue(
+      el.shadowRoot!.querySelector('[data-testid="command-name-input"]')!,
+      'github-review-renamed'
+    );
+    await el.updateComplete;
+    (el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(patchCalls.length).toBe(1);
+    });
+    expect(patchCalls[0]).toEqual({ name: 'github-review-renamed' });
+    expect(patchCalls[0]['match']).toBeUndefined();
   });
 
   it('does not silently migrate a drifted preset on rename, and recompiles when Recompile is clicked', async () => {
