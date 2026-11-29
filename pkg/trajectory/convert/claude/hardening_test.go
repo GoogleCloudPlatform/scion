@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -243,16 +244,25 @@ func TestClaudeConverter_OversizedTurnEnvelopeBudgetLinearCost(t *testing.T) {
 		sb.WriteString(fmt.Sprintf(`{"type":"user","uuid":"r%d","sessionId":"s1","timestamp":"2026-11-28T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%d","content":"%s"}]}}`+"\n", i, i, payload))
 	}
 
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	start := time.Now()
 	out := runAndValidateHardening(t, "2.1.296", []hardeningConvFile{
 		{rel: ".claude/projects/-w/s1.jsonl", body: sb.String()},
 	})
 	elapsed := time.Since(start)
-	t.Logf("128 calls x 256 KiB control-byte observations: input=%d MiB elapsed=%s lines=%d", len(sb.String())>>20, elapsed.Round(time.Millisecond), len(out.lines))
+	runtime.ReadMemStats(&after)
+	allocDelta := after.TotalAlloc - before.TotalAlloc
+	inputBytes := uint64(len(sb.String()))
+	t.Logf("128 calls x 256 KiB control-byte observations: input=%d MiB alloc=%d MiB (%.1fx input) elapsed=%s lines=%d",
+		inputBytes>>20, allocDelta>>20, float64(allocDelta)/float64(inputBytes), elapsed.Round(time.Millisecond), len(out.lines))
 
-	const maxElapsed = 15 * time.Second
-	if elapsed > maxElapsed {
-		t.Fatalf("oversized turn took %s (want <= %s); possible quadratic re-marshalling regression", elapsed, maxElapsed)
+	// Quadratic full-envelope re-marshalling allocated >12 GiB (>60x input);
+	// O(fields) accounting stays within ~6x input (independent of CPU speed or -race).
+	maxAllocBytes := inputBytes * 12
+	if allocDelta > maxAllocBytes {
+		t.Fatalf("oversized turn allocated %d MiB (> 12x input of %d MiB); possible quadratic re-marshalling regression",
+			allocDelta>>20, inputBytes>>20)
 	}
 	if len(out.usage) != 1 || out.usage[0].Input == nil || *out.usage[0].Input != 10 {
 		t.Fatalf("usage metrics not preserved: %+v", out.usage)
