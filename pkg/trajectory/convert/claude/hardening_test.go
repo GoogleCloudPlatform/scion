@@ -241,7 +241,7 @@ func TestClaudeConverter_OversizedTurnEnvelopeBudgetLinearCost(t *testing.T) {
 	sb.WriteString(hardeningAsstLine("a1", "s1", "m1", "req_01AAAAAAAAAAAAAAAAAA", "2026-11-28T10:00:01Z", `{"input_tokens":10,"output_tokens":5}`, "["+strings.Join(tools, ",")+"]"))
 	payload := strings.Repeat(`\u0001`, 256<<10)
 	for i := 0; i < 128; i++ {
-		sb.WriteString(fmt.Sprintf(`{"type":"user","uuid":"r%d","sessionId":"s1","timestamp":"2026-11-28T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%d","content":"%s"}]}}`+"\n", i, i, payload))
+		fmt.Fprintf(&sb, `{"type":"user","uuid":"r%d","sessionId":"s1","timestamp":"2026-11-28T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%d","content":"%s"}]}}`+"\n", i, i, payload)
 	}
 
 	var before, after runtime.MemStats

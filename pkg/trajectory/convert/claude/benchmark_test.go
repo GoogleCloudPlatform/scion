@@ -274,10 +274,10 @@ func BenchmarkClaudeConverter_OversizedTurn128Calls(b *testing.B) {
 	for i := 0; i < 128; i++ {
 		tools = append(tools, fmt.Sprintf(`{"type":"tool_use","id":"toolu_%d","name":"Bash","input":{"command":"x"}}`, i))
 	}
-	sb.WriteString(fmt.Sprintf(`{"type":"assistant","uuid":"a1","sessionId":"s1","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01AAAAAAAAAAAAAAAAAA","message":{"id":"m1","role":"assistant","model":"claude-sonnet-4-6","content":[%s],"usage":{"input_tokens":1,"output_tokens":1}}}`+"\n", strings.Join(tools, ",")))
+	fmt.Fprintf(&sb, `{"type":"assistant","uuid":"a1","sessionId":"s1","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01AAAAAAAAAAAAAAAAAA","message":{"id":"m1","role":"assistant","model":"claude-sonnet-4-6","content":[%s],"usage":{"input_tokens":1,"output_tokens":1}}}`+"\n", strings.Join(tools, ","))
 	payload := strings.Repeat(`\u0001`, 256<<10)
 	for i := 0; i < 128; i++ {
-		sb.WriteString(fmt.Sprintf(`{"type":"user","uuid":"r%d","sessionId":"s1","timestamp":"2026-11-28T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%d","content":"%s"}]}}`+"\n", i, i, payload))
+		fmt.Fprintf(&sb, `{"type":"user","uuid":"r%d","sessionId":"s1","timestamp":"2026-11-28T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%d","content":"%s"}]}}`+"\n", i, i, payload)
 	}
 	raw := sb.String()
 	conv := claude.New()
