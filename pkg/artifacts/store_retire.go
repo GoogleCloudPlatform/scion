@@ -504,16 +504,15 @@ func (s *sqlStore) setOwnerOrphaned(ctx context.Context, owner Owner, orphaned b
 	if limit <= 0 {
 		return 0, errors.New("artifacts: SetOwnerOrphaned needs a positive limit")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("artifacts: begin orphan mark: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	cond, action := `orphaned_at IS NULL`, EventOrphaned
 	if !orphaned {
 		cond, action = `orphaned_at IS NOT NULL`, EventUnorphaned
 	}
-	rows, err := tx.QueryContext(ctx, s.rebind(`SELECT id, scope_ref FROM artifact
+	// Select candidate IDs outside the write transaction so SQLite does not
+	// acquire a SHARED lock inside a DEFERRED transaction and fail immediately
+	// with SQLITE_BUSY (bypassing busy_timeout) when upgrading to a write lock
+	// on the subsequent UPDATE.
+	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT id, scope_ref FROM artifact
 		WHERE owner_kind = ? AND owner_ref = ? AND deleted_at IS NULL AND `+notAttachmentScope("scope_kind")+` AND `+cond+`
 		ORDER BY id LIMIT `+strconv.Itoa(limit)), owner.Kind, owner.Ref)
 	if err != nil {
@@ -534,6 +533,14 @@ func (s *sqlStore) setOwnerOrphaned(ctx context.Context, owner Owner, orphaned b
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("artifacts: find owner's artifacts: %w", err)
 	}
+	if len(ids) == 0 && s.beforeOrphanUpdate == nil {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("artifacts: begin orphan mark: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	if s.beforeOrphanUpdate != nil {
 		if err := s.beforeOrphanUpdate(tx); err != nil {
 			return 0, err

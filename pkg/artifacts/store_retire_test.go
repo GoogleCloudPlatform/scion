@@ -544,3 +544,53 @@ func TestStoreDeleteArtifactScopeGuard(t *testing.T) {
 		onlyEvent(t, st, a.ID, EventDeleted, testActor)
 	})
 }
+
+// TestSetOwnerOrphanedWaitsForConcurrentWriter verifies that SetOwnerOrphaned
+// waits for a concurrent writer rather than failing immediately with
+// SQLITE_BUSY from a DEFERRED read-to-write lock upgrade (ptone/scion#9942).
+func TestSetOwnerOrphanedWaitsForConcurrentWriter(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, db *sql.DB, st Store, reopen func() *sql.DB) {
+		ctx := context.Background()
+		a := seedOwned(t, st, PrincipalKindAgent, "agent-busy")
+
+		other := reopen()
+		tx, err := other.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin concurrent writer: %v", err)
+		}
+		if _, err := tx.ExecContext(ctx, st.(*sqlStore).rebind(`UPDATE artifact SET id = id WHERE id = ?`), a.ID); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("acquire write lock: %v", err)
+		}
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		done := make(chan error, 1)
+		var changed []ArtifactRef
+		go func() {
+			var err error
+			changed, err = st.SetOwnerOrphaned(ctx, Owner{Kind: PrincipalKindAgent, Ref: "agent-busy"}, true, now, 10)
+			done <- err
+		}()
+
+		// Hold the write lock briefly so SetOwnerOrphaned runs its candidate
+		// SELECT and reaches the UPDATE while the lock is held.
+		time.Sleep(50 * time.Millisecond)
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit concurrent writer: %v", err)
+		}
+
+		if err := <-done; err != nil {
+			t.Fatalf("SetOwnerOrphaned under concurrent writer: %v", err)
+		}
+		if len(changed) != 1 || changed[0].ID != a.ID {
+			t.Fatalf("changed = %v, want [%s]", changed, a.ID)
+		}
+		got, err := st.GetArtifact(ctx, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.OrphanedAt == nil {
+			t.Fatalf("artifact %s was not marked orphaned", a.ID)
+		}
+	})
+}
