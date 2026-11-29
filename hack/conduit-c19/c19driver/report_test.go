@@ -107,7 +107,7 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		EffectiveMaxConcurrentRPCs:     128,
 		MaxConcurrentBrokerRPCs:        128,
 		MaxConcurrentBrokerSessionRPCs: 120,
-		BaselineControlLatencies:       []time.Duration{5 * time.Millisecond, 10 * time.Millisecond},
+		BaselineControlLatencies:       makeBaselineSamples(30, 10*time.Millisecond),
 		LoadControlLatencies:           []time.Duration{15 * time.Millisecond, 25 * time.Millisecond},
 		DeliverPasteLatencies:          []time.Duration{700 * time.Millisecond, 900 * time.Millisecond},
 		LargePasteLatencies:            []time.Duration{1200 * time.Millisecond, 1500 * time.Millisecond},
@@ -123,6 +123,7 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		Drain4503Reasons:               []string{"relay_restart", "relay_restart"},
 		Drain4503Delays:                []time.Duration{11 * time.Second, 14 * time.Second},
 		DrainAcceptedStreamAttempted:   true,
+		DrainAcceptedStreamEstablished: true,
 		DrainAcceptedStreamFinished:    true,
 		DrainAcceptedStreamRelay:       "hub-b",
 		PostDrainWorkSucceeded:         12,
@@ -246,23 +247,24 @@ func TestBuildReport_UnevaluatedRequiredBarsIncomplete(t *testing.T) {
 func TestBuildReport_PlannedDrainClauses(t *testing.T) {
 	base := func() *Result {
 		return &Result{
-			Mode:                         ModePhase2,
-			Duration:                     10 * time.Second,
-			AgentCount:                   2,
-			BaselineControlLatencies:     []time.Duration{5 * time.Millisecond},
-			LoadControlLatencies:         []time.Duration{8 * time.Millisecond},
-			PeakMemoryBytes:              100 * 1024 * 1024,
-			MemorySource:                 "proc_hub_pids",
-			MemoryPIDCount:               1,
-			Drain4503Count:               1,
-			Drain4503RelayRestartCount:   1,
-			Drain4503Reasons:             []string{"relay_restart"},
-			DrainAcceptedStreamAttempted: true,
-			DrainAcceptedStreamFinished:  true,
-			DrainAcceptedStreamRelay:     "hub-b",
-			StalledTunnelEnabled:         true,
-			StalledBulkBytesAtStart:      256 * 1024,
-			StalledBulkBytesWritten:      256 * 1024,
+			Mode:                           ModePhase2,
+			Duration:                       10 * time.Second,
+			AgentCount:                     2,
+			BaselineControlLatencies:       makeBaselineSamples(30, 5*time.Millisecond),
+			LoadControlLatencies:           []time.Duration{8 * time.Millisecond},
+			PeakMemoryBytes:                100 * 1024 * 1024,
+			MemorySource:                   "proc_hub_pids",
+			MemoryPIDCount:                 1,
+			Drain4503Count:                 1,
+			Drain4503RelayRestartCount:     1,
+			Drain4503Reasons:               []string{"relay_restart"},
+			DrainAcceptedStreamAttempted:   true,
+			DrainAcceptedStreamEstablished: true,
+			DrainAcceptedStreamFinished:    true,
+			DrainAcceptedStreamRelay:       "hub-b",
+			StalledTunnelEnabled:           true,
+			StalledBulkBytesAtStart:        256 * 1024,
+			StalledBulkBytesWritten:        256 * 1024,
 		}
 	}
 
@@ -399,7 +401,7 @@ func TestBuildReport_BarFailures(t *testing.T) {
 		BrokerRPCErrors:          2,
 		Total429s:                3,
 		BrokerRPC429s:            3,
-		BaselineControlLatencies: []time.Duration{10 * time.Millisecond},
+		BaselineControlLatencies: makeBaselineSamples(30, 10*time.Millisecond),
 		LoadControlLatencies:     []time.Duration{150 * time.Millisecond}, // +140ms >= 100ms
 		LargePasteLatencies:      []time.Duration{9 * time.Second},        // > 8s
 		SendToReceiptDelays:      []time.Duration{11 * time.Second},       // > 10s

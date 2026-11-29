@@ -24,6 +24,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func makeBaselineSamples(n int, d time.Duration) []time.Duration {
+	out := make([]time.Duration, n)
+	for i := range out {
+		out[i] = d
+	}
+	return out
+}
+
 func healthyDeliverResult() (*Result, EvalOptions) {
 	now := time.Now()
 	res := &Result{
@@ -46,31 +54,35 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		PTYEchoSucceeded:               40,
 		MaxConcurrentBrokerRPCs:        128,
 		MaxConcurrentBrokerSessionRPCs: 128,
-		BaselineControlLatencies:       []time.Duration{5 * time.Millisecond, 6 * time.Millisecond},
+		BaselineControlLatencies:       makeBaselineSamples(30, 5*time.Millisecond),
 		LoadControlLatencies:           []time.Duration{8 * time.Millisecond, 9 * time.Millisecond},
 		DeliverPasteLatencies:          []time.Duration{700 * time.Millisecond},
 		LargePasteLatencies: []time.Duration{
 			time.Second, time.Second, time.Second, time.Second, time.Second,
 			time.Second, time.Second, time.Second, time.Second, time.Second,
 		},
-		SendToReceiptDelays:          []time.Duration{500 * time.Millisecond},
-		CombinedDeliverLatencies:     []time.Duration{1500 * time.Millisecond},
-		PeakMemoryBytes:              256 * 1024 * 1024,
-		MemorySource:                 "proc_hub_pids",
-		MemoryPIDCount:               2,
-		DrainTriggeredAt:             now.Add(-35 * time.Second),
-		Drain4503Count:               2,
-		Drain4503RelayRestartCount:   2,
-		Drain4503Delays:              []time.Duration{29 * time.Second},
-		DrainAcceptedStreamAttempted: true,
-		DrainAcceptedStreamFinished:  true,
-		DrainAcceptedStreamRelay:     "hub-b",
-		PostDrainWorkSucceeded:       10,
-		PostDrainReplacementWork:     4,
-		SessionReconnections:         2,
-		StalledTunnelEnabled:         true,
-		StalledBulkBytesAtStart:      256 * 1024,
-		StalledBulkBytesWritten:      256 * 1024,
+		SendToReceiptDelays:            []time.Duration{500 * time.Millisecond},
+		CombinedDeliverLatencies:       []time.Duration{1500 * time.Millisecond},
+		PeakMemoryBytes:                256 * 1024 * 1024,
+		MemorySource:                   "proc_hub_pids",
+		MemoryPIDCount:                 2,
+		DrainTriggeredAt:               now.Add(-35 * time.Second),
+		Drain4503Count:                 2,
+		Drain4503RelayRestartCount:     2,
+		Drain4503Delays:                []time.Duration{29 * time.Second},
+		DrainAcceptedStreamAttempted:   true,
+		DrainAcceptedStreamEstablished: true,
+		DrainAcceptedStreamFinished:    true,
+		DrainAcceptedStreamRelay:       "hub-b",
+		PostDrainWorkSucceeded:         10,
+		PostDrainReplacementWork:       4,
+		SessionReconnections:           2,
+		StalledTunnelEnabled:           true,
+		StalledBulkBytesAtStart:        256 * 1024,
+		StalledBulkBytesWritten:        256 * 1024,
+		StalledTunnelLivenessChecked:   true,
+		StalledTunnelLiveAtEnd:         true,
+		StalledTunnelResumedBytes:      320 * 1024,
 	}
 	opts := EvalOptions{
 		MemoryBudgetBytes:      512 * 1024 * 1024,
@@ -641,6 +653,61 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 				} else {
 					res.BrokerRPCErrors = 1
 				}
+			},
+		},
+		{
+			name:        "stalled_tunnel_closed_midrun_outside_drain_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R1 (close-at-3s mutant): producer exited before load end outside
+				// drain window even though at_start == written == 256 KiB.
+				res.StalledTunnelLostAt = time.Now().Add(-27 * time.Second)
+				res.StalledTunnelLostInDrain = false
+				res.StalledTunnelLiveAtEnd = false
+			},
+		},
+		{
+			name:        "stalled_tunnel_lost_during_drain_is_incomplete_never_pass",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R1: Stream lost inside drain window is INCOMPLETE (never PASS).
+				res.StalledTunnelLostAt = time.Now().Add(-15 * time.Second)
+				res.StalledTunnelLostInDrain = true
+				res.StalledTunnelLiveAtEnd = false
+			},
+		},
+		{
+			name:        "stalled_tunnel_resume_flow_liveness_failed",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R1: Stream failed load-end resume-flow check.
+				res.StalledTunnelLivenessChecked = true
+				res.StalledTunnelLiveAtEnd = false
+				res.StalledTunnelLivenessErr = "resume read stalled tunnel: EOF"
+			},
+		},
+		{
+			name:        "control_p99_single_baseline_outlier_cannot_mask_195ms_added",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R2: 29x5ms + 1x150ms baseline vs 177x5ms + {190,200,210}ms load;
+				// 5-window median baseline p99 is 5ms so added = 195ms >= 100ms -> FAIL.
+				base := makeBaselineSamples(30, 5*time.Millisecond)
+				base[29] = 150 * time.Millisecond
+				load := makeBaselineSamples(180, 5*time.Millisecond)
+				load[177] = 190 * time.Millisecond
+				load[178] = 200 * time.Millisecond
+				load[179] = 210 * time.Millisecond
+				res.BaselineControlLatencies = base
+				res.LoadControlLatencies = load
+			},
+		},
+		{
+			name:        "control_p99_small_baseline_n_is_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// R2: baseline_n < MinRobustBaselineSamples (25) -> INCOMPLETE.
+				res.BaselineControlLatencies = makeBaselineSamples(10, 5*time.Millisecond)
 			},
 		},
 	}

@@ -302,7 +302,7 @@ func TestFlusherRetried429StillCountedAndPreSendRetry(t *testing.T) {
 		Mode:                     c19driver.ModePhase2,
 		Duration:                 5 * time.Second,
 		AgentCount:               1,
-		BaselineControlLatencies: []time.Duration{time.Millisecond},
+		BaselineControlLatencies: make([]time.Duration, 30),
 		LoadControlLatencies:     []time.Duration{2 * time.Millisecond},
 		FlusherDeliver429s:       c429,
 		PeakMemoryBytes:          10 * 1024 * 1024,
@@ -593,7 +593,7 @@ func TestCLI_Plumbing_BrokerRPCConcurrency(t *testing.T) {
 		"--duration=800ms",
 		"--rpc-concurrency=" + strconv.Itoa(wantConc),
 		"--broker-rpc-latency=120ms",
-		"--baseline-samples=4",
+		"--baseline-samples=25",
 		"--control-probe-rate=10",
 		"--stalled-tunnel=false",
 		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams",
@@ -630,7 +630,7 @@ func TestCLI_Plumbing_BrokerSession429Detected(t *testing.T) {
 		"--rpc-concurrency=16",
 		"--broker-rpc-latency=30ms",
 		"--broker-max-concurrent-rpcs=2",
-		"--baseline-samples=2",
+		"--baseline-samples=25",
 		"--stalled-tunnel=false",
 		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams",
 	}, func(string) string { return "" }, io.Discard)
@@ -661,7 +661,7 @@ func TestCLI_Plumbing_ControlProbeDetectsSessionDelay(t *testing.T) {
 		"--user-token=user-tok",
 		"--duration=1200ms",
 		"--pty-count=1",
-		"--baseline-samples=4",
+		"--baseline-samples=25",
 		"--control-probe-rate=8",
 		"--stalled-tunnel=false",
 		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams",
@@ -697,7 +697,7 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--user-token=user-tok",
 			"--duration=2500ms",
 			"--pty-count=2",
-			"--baseline-samples=3",
+			"--baseline-samples=25",
 			"--control-probe-rate=8",
 			"--stalled-tunnel=false",
 			"--drain-after=200ms",
@@ -744,7 +744,7 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--user-token=user-tok",
 			"--duration=1200ms",
 			"--pty-count=2",
-			"--baseline-samples=3",
+			"--baseline-samples=25",
 			"--control-probe-rate=10",
 			"--stalled-tunnel=false",
 			"--drain-after=100ms",
@@ -775,7 +775,7 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--user-token=user-tok",
 			"--duration=1200ms",
 			"--pty-count=2",
-			"--baseline-samples=3",
+			"--baseline-samples=25",
 			"--control-probe-rate=10",
 			"--stalled-tunnel=false",
 			"--drain-after=100ms",
@@ -949,6 +949,15 @@ func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
 		var drainFired atomic.Bool
 		ctl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			drainFired.Store(true)
+			// Refuse any NEW accepted-stream PTY dials after drain fires (simulating
+			// a real draining hub) — kills any mutant that drops the ready-wait back
+			// to a fixed 100ms sleep! Only refuse for 250ms so post-4503 replacement
+			// PTY re-dials still succeed.
+			hub.ptyDialFailStatus.Store(http.StatusServiceUnavailable)
+			go func() {
+				time.Sleep(250 * time.Millisecond)
+				hub.ptyDialFailStatus.Store(0)
+			}()
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer ctl.Close()
@@ -976,7 +985,7 @@ func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
 			"--user-token=user-tok",
 			"--duration=4s",
 			"--pty-count=2",
-			"--baseline-samples=2",
+			"--baseline-samples=25",
 			"--control-probe-rate=4",
 			"--stalled-tunnel=false",
 			"--drain-after=300ms",
@@ -1024,7 +1033,7 @@ func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
 			Mode:                           c19driver.ModePhase2,
 			Duration:                       5 * time.Second,
 			AgentCount:                     2,
-			BaselineControlLatencies:       []time.Duration{time.Millisecond},
+			BaselineControlLatencies:       make([]time.Duration, 30),
 			LoadControlLatencies:           []time.Duration{2 * time.Millisecond},
 			PTYEchoSucceeded:               4,
 			DrainTriggeredAt:               time.Now().Add(-2 * time.Second),
@@ -1105,4 +1114,146 @@ func TestR2_LargeGroupDeterministicCoalescing(t *testing.T) {
 	assert.Equal(t, string(agentcontrol.OutcomeDelivered), outcome)
 	assert.Equal(t, int32(1), deliverCalls.Load(), "all grouped chunks must coalesce into a single /deliver call")
 	assert.GreaterOrEqual(t, lastTextLen.Load(), int64(nChunks*100))
+}
+
+// R3: Open-loop periodic delivery schedule must reach >= 90% offered_load even
+// with the production 2s broker debounce (longer than the 1s deliver interval)
+// and slow within-spec deliveries (2.5s end-to-end).
+func TestR3_OpenLoopOfferedLoadWith2sDebounce(t *testing.T) {
+	hub := newFakePlumbingHub(t, 0, "")
+	agentsFile := writeAgentsFixture(t, 2)
+	rawAgents, err := os.ReadFile(agentsFile)
+	require.NoError(t, err)
+	var targets []c19driver.AgentTarget
+	require.NoError(t, json.Unmarshal(rawAgents, &targets))
+
+	// Wire a real c19BrokerFlusher with production 2s debounce + 200ms /deliver latency.
+	deliverSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/deliver") {
+			time.Sleep(200 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"v":1,"delivery_id":"d-r3","outcome":"delivered"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer deliverSrv.Close()
+
+	b, err := conduittest.StartBroker(conduittest.BrokerOptions{
+		HubURL:       deliverSrv.URL,
+		BrokerID:     "brk-r3",
+		BrokerSecret: []byte("01234567890123456789012345678901"),
+		HTTPClient:   deliverSrv.Client(),
+	})
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+
+	flusher := newC19BrokerFlusher(map[string]string{
+		targets[0].AgentID: targets[0].AgentID,
+		targets[1].AgentID: targets[1].AgentID,
+	}, 2*time.Second, 0, 0)
+	flusher.SetBroker(b)
+
+	res, err := c19driver.Run(context.Background(), c19driver.Config{
+		Mode:            c19driver.ModeDeliver,
+		Agents:          targets,
+		DefaultHubURL:   hub.server.URL,
+		Duration:        3 * time.Second,
+		DeliverInterval: 1 * time.Second,
+		Deliver: func(ctx context.Context, agentID, body string) (int, string, error) {
+			id := "m-" + uuid.NewString()[:8]
+			flusher.enqueue(agentID, queuedMsg{id: id, text: body}, false)
+			return flusher.WaitForMessages(ctx, []string{id})
+		},
+		OnLoadComplete: flusher.FlushAll,
+	})
+	require.NoError(t, err)
+	// Expected periodic attempts = 2 agents * (3s / 1s) = 6; 90% = 6.
+	assert.GreaterOrEqual(t, res.DeliverPeriodicAttempts, int64(6),
+		"open-loop schedule must reach >= 90%% offered_load even at 2s production debounce (got %d)", res.DeliverPeriodicAttempts)
+	assert.Equal(t, res.DeliverPeriodicAttempts, res.DeliverSucceeded, "all scheduled deliveries must complete")
+
+	rep := c19driver.BuildReport(res, c19driver.EvalOptions{})
+	for _, bar := range rep.Bars {
+		if bar.Name == c19driver.BarOfferedLoad {
+			assert.True(t, bar.Pass, "offered_load bar must PASS at 2s debounce:\n%s", c19driver.FormatTable(rep))
+		}
+	}
+}
+
+// R3 (kills mutant mA): Broker /logs RPCs succeeding after drain trigger MUST
+// NEVER count as agent replacement work (PostDrainReplacementWork == 0 when no
+// agent PTY/probe/deliver work ran after drain).
+func TestR3_BrokerRPCsNeverCountAsAgentReplacementWork(t *testing.T) {
+	hub := newFakePlumbingHub(t, 0, "")
+	agentsFile := writeAgentsFixture(t, 2)
+
+	// Start broker so /logs RPCs succeed, and run c19driver.Run directly with
+	// ONLY BrokerRPC (no ControlProbe, no PTYWorker, no Deliver) + an agent
+	// session reconnect after drain trigger.
+	broker, err := conduittest.StartBroker(conduittest.BrokerOptions{
+		HubURL:       hub.server.URL,
+		BrokerID:     "brk-ma",
+		BrokerSecret: []byte("01234567890123456789012345678901"),
+		RPCHandler: conduit.RPCHandlerFunc(func(_ context.Context, req *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+			envReq := envelope.RPCToRequest(req)
+			return envelope.ResponseToRPC(wsprotocol.NewResponseEnvelope(
+				envReq.RequestID, http.StatusOK,
+				map[string]string{"Content-Type": "application/json"},
+				[]byte(`{"logs":"ok"}`),
+			))
+		}),
+	})
+	require.NoError(t, err)
+	defer func() { _ = broker.Close() }()
+	wctx, wcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	require.NoError(t, broker.WaitHealthy(wctx))
+	wcancel()
+
+	rawAgents, err := os.ReadFile(agentsFile)
+	require.NoError(t, err)
+	var targets []c19driver.AgentTarget
+	require.NoError(t, json.Unmarshal(rawAgents, &targets))
+
+	res, err := c19driver.Run(context.Background(), c19driver.Config{
+		Mode:                 c19driver.ModeBrokerRPC,
+		Agents:               targets,
+		DefaultHubURL:        hub.server.URL,
+		Duration:             1500 * time.Millisecond,
+		BrokerRPCContinuous:  true,
+		BrokerRPCConcurrency: 4,
+		BrokerRPCPacing:      50 * time.Millisecond,
+		DrainAfter:           300 * time.Millisecond,
+		DrainDeadline:        1 * time.Second,
+		BrokerRPC: func(ctx context.Context, _ int) error {
+			req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, hub.server.URL+"/api/v1/agents/"+targets[0].AgentID+"/logs?tail=1", nil)
+			if rerr != nil {
+				return rerr
+			}
+			resp, derr := http.DefaultClient.Do(req)
+			if derr != nil {
+				return derr
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return fmt.Errorf("status %d", resp.StatusCode)
+			}
+			return nil
+		},
+		OnDrainTrigger: func(_ context.Context) error {
+			hub.mu.Lock()
+			for _, s := range hub.agentSessions {
+				_ = s.Close()
+			}
+			hub.mu.Unlock()
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Greater(t, res.BrokerRPCSucceeded, int64(0), "broker RPCs must succeed")
+	assert.Greater(t, res.PostDrainWorkSucceeded, int64(0), "post-drain broker RPCs ran")
+	assert.GreaterOrEqual(t, res.SessionReconnections, int64(1), "agents must have re-admitted after drain")
+	assert.Equal(t, int64(0), res.PostDrainReplacementWork,
+		"broker /logs RPCs must NEVER be credited as agent replacement work")
 }

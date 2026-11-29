@@ -207,10 +207,12 @@ func TestConduitHA_C19_FunctionalSmoke(t *testing.T) {
 				return nil
 			})
 		},
-		StalledTunnel: func(_ context.Context, agentID string) (func(), error) {
+		StalledTunnel: func(_ context.Context, agentID string) (c19driver.StalledTunnelHandle, error) {
 			tc := haDialUserTunnel(t, env.HubA, env.Owner, ownerTok)
 			st := tc.openTCP(t, agentID, 8080)
-			return func() { _ = st.Close() }, nil
+			return c19driver.StalledTunnelHandle{
+				Close: func() { _ = st.Close() },
+			}, nil
 		},
 	})
 	require.NoError(t, err)
@@ -332,7 +334,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			"--hub-url=" + env.HubA.Public.URL,
 			"--agents-file=" + agentsFile,
 			"--duration=2500ms",
-			"--baseline-samples=6",
+			"--baseline-samples=25",
 			"--control-probe-rate=8",
 			"--hub-rss-pids=" + strconv.Itoa(os.Getpid()),
 			"--memory-budget-mb=8192",
@@ -463,11 +465,10 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 
 	// R1 + R2 + R5: Deliver mode through an in-process round-robin LB in front
 	// of both hubs:
-	//  - persisted_failed_row_caught_by_pg (R5): seeds an agent assigned to an
-	//    offline broker ID (no control channel or Conduit session on either hub),
-	//    so POST /message persists the row and fails dispatch via a product-defined
-	//    path independent of ptone/scion#9944. pg_rows_delivered queries Postgres
-	//    by run_tag and catches the failed row honestly.
+	//  - persisted_failed_row_caught_by_pg (R5): proxies Hub B so POST /message
+	//    succeeds and persists real Postgres rows while POST .../deliver returns
+	//    HTTP 500, proving pg_rows_delivered catches non-delivered rows by
+	//    run_tag independent of ptone/scion#9944.
 	//  - pinned_passes_across_lb: with --message-hub-url + --broker-hub-url pinned
 	//    to Hub B (while PTY, probe, stalled tunnel, and /logs stay on the
 	//    round-robin LB), the run PASSes with HubPinDisclosure, BrokerInitialRelay,
@@ -589,7 +590,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			runID := uuid.NewString()
 			_, err := denv.HubA.Store.SetAgentRunID(ctx, ag.ID, runID, nil)
 			require.NoError(t, err)
-			if i == 0 {
+			if i < 2 {
 				require.NoError(t, denv.HubA.Store.UpdateAgentExposedPorts(ctx, ag.ID, []store.ExposedPort{
 					{Port: 8080, Host: "127.0.0.1", Mode: "rw"},
 				}))
@@ -645,7 +646,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			"--agents-file=" + dAgentsFile,
 			"--duration=12s",
 			"--pty-count=4",
-			"--baseline-samples=6",
+			"--baseline-samples=25",
 			"--control-probe-rate=10",
 			"--hub-rss-pids=" + strconv.Itoa(os.Getpid()),
 			"--memory-budget-mb=8192",

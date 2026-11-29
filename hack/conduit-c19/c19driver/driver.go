@@ -265,10 +265,10 @@ type Config struct {
 	// agent's conduit session (off the broker-RPC churn path) for baseline vs
 	// under-load p99 measurement. Never falls back to RotateToken or BrokerRPC.
 	ControlProbe func(ctx context.Context, agentID string) error
-	// StalledTunnel opens a bulk TCP tunnel stream to Agents[0] and leaves its
-	// reader completely stalled until the returned close function is called.
-	// Optional.
-	StalledTunnel func(ctx context.Context, agentID string) (closeFn func(), err error)
+	// StalledTunnelHandle represents an open stalled bulk TCP tunnel stream.
+	// ResumeAndRead is invoked at load end (before Close) to verify that the
+	// stream is still open and bytes resume flowing when the reader unblocks (R1).
+	StalledTunnel func(ctx context.Context, agentID string) (StalledTunnelHandle, error)
 	// PTYWorker runs an interactive PTY echo/keepalive session against agentID
 	// until ctx is cancelled or the server closes the stream (e.g. 4503 drain).
 	PTYWorker func(ctx context.Context, agentID string) (*PTYResult, error)
@@ -283,6 +283,43 @@ type Config struct {
 	// succeeds; Run waits (bounded) for ready before firing OnDrainTrigger. If
 	// ready never fires, the clause is reported INCOMPLETE with the dial error.
 	DrainAcceptedStream func(ctx context.Context, agentID string, ready chan<- struct{}) error
+}
+
+// StalledTunnelHandle represents an open stalled bulk TCP tunnel stream.
+// ResumeAndRead is called at load end (before Close) to prove the stream is
+// still open and blocked by receive-window backpressure rather than torn down.
+type StalledTunnelHandle struct {
+	ResumeAndRead func(ctx context.Context) (bytesRead int64, err error)
+	Close         func()
+}
+
+// MinRobustBaselineSamples is the minimum number of baseline control probe
+// samples required for 5-window median-of-p99 evaluation (R2). Below this,
+// control_p99_added reports INCOMPLETE so a small baseline cannot mask added
+// latency with a single outlier max.
+const MinRobustBaselineSamples = 25
+
+// RobustBaselineP99 computes an outlier-resistant baseline p99 by splitting
+// samples into 5 contiguous windows, taking nearest-rank p99 of each window,
+// and returning the median of those 5 window p99s. Returns (0, false) when
+// len(samples) < MinRobustBaselineSamples.
+func RobustBaselineP99(samples []time.Duration) (time.Duration, bool) {
+	n := len(samples)
+	if n < MinRobustBaselineSamples {
+		return 0, false
+	}
+	const numWindows = 5
+	winP99s := make([]time.Duration, 0, numWindows)
+	for w := 0; w < numWindows; w++ {
+		start := w * n / numWindows
+		end := (w + 1) * n / numWindows
+		if end <= start {
+			continue
+		}
+		winP99s = append(winP99s, SummarizeLatencies(samples[start:end]).P99)
+	}
+	slices.Sort(winP99s)
+	return winP99s[len(winP99s)/2], true
 }
 
 // LatencyStats summarizes a slice of recorded durations.
@@ -409,6 +446,12 @@ type Result struct {
 	StalledTunnelEnabled           bool
 	StalledBulkBytesAtStart        int64
 	StalledBulkBytesWritten        int64
+	StalledTunnelLostAt            time.Time
+	StalledTunnelLostInDrain       bool
+	StalledTunnelLivenessChecked   bool
+	StalledTunnelLiveAtEnd         bool
+	StalledTunnelResumedBytes      int64
+	StalledTunnelLivenessErr       string
 	SendToReceiptClamped           int64
 	PeakMemoryBytes                int64
 	MemorySource                   string
@@ -584,6 +627,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	var (
 		mu                       sync.Mutex
 		bulkWritten              atomic.Int64
+		bulkProducerLostAtNS     atomic.Int64
+		bulkProducerLostInDrain  atomic.Bool
+		loadFinished             atomic.Bool
 		reconnections            atomic.Int64
 		clampedDelays            atomic.Int64
 		memSampleErrs            atomic.Int64
@@ -702,7 +748,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				mu.Unlock()
 			},
 		}
-		if i == 0 && cfg.EnableBulkTunnelOnAgent0 {
+		if i < 2 && cfg.EnableBulkTunnelOnAgent0 {
 			opt.DialLocal = func(_ context.Context, _, _ string) (net.Conn, error) {
 				serverConn, clientConn := net.Pipe()
 				go func() {
@@ -717,6 +763,11 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 							bulkWritten.Add(int64(n))
 						}
 						if err != nil {
+							if !loadFinished.Load() {
+								if bulkProducerLostAtNS.CompareAndSwap(0, time.Now().UnixNano()) {
+									bulkProducerLostInDrain.Store(inDrainWindow())
+								}
+							}
 							return
 						}
 					}
@@ -746,13 +797,26 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}()
 	res.AgentCount = len(agents)
 
+	// Pick the agent for the stalled bulk tunnel and agent-session control probe:
+	// default agent 0, preferring agent 1 when agent 0 landed on DrainedRelayInstanceID
+	// (falls back to agent 0 if agent 1 does not expose the tunnel port).
+	probeAgentIdx := 0
+	if cfg.DrainedRelayInstanceID != "" && len(cfg.Agents) > 1 {
+		mu.Lock()
+		r0, r1 := agentRelayIDs[0], agentRelayIDs[1]
+		mu.Unlock()
+		if r0 == cfg.DrainedRelayInstanceID && r1 != "" && r1 != cfg.DrainedRelayInstanceID {
+			probeAgentIdx = 1
+		}
+	}
+
 	// Baseline control-plane latency phase (before stalled tunnel and load).
 	// Uses only cfg.ControlProbe (never RotateToken or BrokerRPC) so baseline
 	// measures the agent's conduit session without side effects or churn overlap.
 	// Warmup probes discard initial TCP/TLS setup latency so baseline p99 is not
 	// biased high.
 	if cfg.ControlProbe != nil && cfg.BaselineControlSamples > 0 {
-		probeAgentID := cfg.Agents[0].AgentID
+		probeAgentID := cfg.Agents[probeAgentIdx].AgentID
 		for i := 0; i < warmupSamples; i++ {
 			callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			_ = cfg.ControlProbe(callCtx, probeAgentID)
@@ -833,12 +897,26 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	// Open the stalled bulk tunnel stream before the load window starts so its
 	// receive window fills and backpressures before any workload begins.
 	var stalledAtStart int64
+	var stalledHandle StalledTunnelHandle
+	var hasStalledHandle bool
 	if cfg.StalledTunnel != nil {
-		closeTunnel, err := cfg.StalledTunnel(ctx, cfg.Agents[0].AgentID)
+		h, err := cfg.StalledTunnel(ctx, cfg.Agents[probeAgentIdx].AgentID)
+		if err != nil && probeAgentIdx != 0 {
+			// Fallback to agent 0 if agent 1 did not expose the tunnel port.
+			probeAgentIdx = 0
+			h, err = cfg.StalledTunnel(ctx, cfg.Agents[0].AgentID)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("c19driver: open stalled tunnel: %w", err)
 		}
-		defer closeTunnel()
+		stalledHandle = h
+		hasStalledHandle = true
+		if stalledHandle.Close != nil {
+			defer func() {
+				loadFinished.Store(true)
+				stalledHandle.Close()
+			}()
+		}
 
 		if cfg.EnableBulkTunnelOnAgent0 {
 			deadline := time.Now().Add(10 * time.Second)
@@ -1034,10 +1112,11 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		}()
 	}
 
-	// 1. Per-agent periodic delivery loops (ModeDeliver).
-	// Serialize per-agent deliver calls with a per-agent mutex so periodic and
-	// 512 KiB deliveries to the same agent do not overlap.
-	agentDeliverMu := make([]sync.Mutex, len(cfg.Agents))
+	// 1. Open-loop per-agent periodic delivery schedule (ModeDeliver, R3).
+	//    Each periodic delivery is scheduled at its absolute per-agent offset
+	//    (loadStart + stagger + k*DeliverInterval), counted immediately when
+	//    scheduled, and executed asynchronously with a bounded deadline so slow
+	//    deliveries or production 2s broker debounce never drop ticks.
 	if mode == ModeDeliver && cfg.Deliver != nil {
 		msgPrefix := "c19"
 		if cfg.RunTag != "" {
@@ -1048,72 +1127,69 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			go func(idx int, agentID string) {
 				defer wg.Done()
 				stagger := time.Duration(idx) * cfg.DeliverInterval / time.Duration(len(cfg.Agents))
-				if stagger > 0 {
-					select {
-					case <-loadCtx.Done():
+				for k := 0; ; k++ {
+					targetTime := loadStart.Add(stagger + time.Duration(k)*cfg.DeliverInterval)
+					if !targetTime.Before(loadDeadline) {
 						return
-					case <-time.After(stagger):
 					}
-				}
-				seq := 0
-				sendOne := func() {
-					agentDeliverMu[idx].Lock()
-					defer agentDeliverMu[idx].Unlock()
-					callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-					defer cancel()
-					start := time.Now()
+					if wait := time.Until(targetTime); wait > 0 {
+						select {
+						case <-loadCtx.Done():
+							return
+						case <-time.After(wait):
+						}
+					}
+					if loadCtx.Err() != nil {
+						return
+					}
+					seq := k
 					deliverAttempt.Add(1)
 					deliverPeriodicAttempt.Add(1)
-					status, outcome, err := cfg.Deliver(callCtx, agentID, fmt.Sprintf("%s-agent-%d-msg-%d", msgPrefix, idx, seq))
-					elapsed := time.Since(start)
-					seq++
-					// When FlusherAttemptStats is wired, /deliver 429s are counted
-					// once in FlusherDeliver429s; only count /message 429s (HTTPStatusError)
-					// here to avoid double-counting.
-					if is429(err) || (cfg.FlusherAttemptStats == nil && status == http.StatusTooManyRequests) {
-						deliver429.Add(1)
-					}
-					if err != nil || status != http.StatusOK {
-						if shouldExcuseErr(idx, err) {
-							drainExcusedDeliverErr.Add(1)
+					wg.Add(1)
+					go func(seqNum int) {
+						defer wg.Done()
+						callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+						defer cancel()
+						start := time.Now()
+						status, outcome, err := cfg.Deliver(callCtx, agentID, fmt.Sprintf("%s-agent-%d-msg-%d", msgPrefix, idx, seqNum))
+						elapsed := time.Since(start)
+						// When FlusherAttemptStats is wired, /deliver 429s are counted
+						// once in FlusherDeliver429s; only count /message 429s (HTTPStatusError)
+						// here to avoid double-counting.
+						if is429(err) || (cfg.FlusherAttemptStats == nil && status == http.StatusTooManyRequests) {
+							deliver429.Add(1)
+						}
+						if err != nil || status != http.StatusOK {
+							if shouldExcuseErr(idx, err) {
+								drainExcusedDeliverErr.Add(1)
+								return
+							}
+							deliverErr.Add(1)
+							if err != nil {
+								recordErr(fmt.Errorf("deliver agent %s: %w", agentID, err))
+							} else {
+								recordErr(fmt.Errorf("deliver agent %s: status %d", agentID, status))
+							}
 							return
 						}
-						deliverErr.Add(1)
-						if err != nil {
-							recordErr(fmt.Errorf("deliver agent %s: %w", agentID, err))
-						} else {
-							recordErr(fmt.Errorf("deliver agent %s: status %d", agentID, status))
+						if outcome != "delivered" {
+							deliverNonDelivered.Add(1)
+							recordErr(fmt.Errorf("deliver agent %s: outcome %q, want delivered", agentID, outcome))
+							return
 						}
-						return
-					}
-					if outcome != "delivered" {
-						deliverNonDelivered.Add(1)
-						recordErr(fmt.Errorf("deliver agent %s: outcome %q, want delivered", agentID, outcome))
-						return
-					}
-					deliverOK.Add(1)
-					recordPostDrainForAgent(idx)
-					mu.Lock()
-					res.DeliverLatencies = append(res.DeliverLatencies, elapsed)
-					mu.Unlock()
-				}
-				sendOne()
-				tick := time.NewTicker(cfg.DeliverInterval)
-				defer tick.Stop()
-				for {
-					select {
-					case <-loadCtx.Done():
-						return
-					case <-tick.C:
-						sendOne()
-					}
+						deliverOK.Add(1)
+						recordPostDrainForAgent(idx)
+						mu.Lock()
+						res.DeliverLatencies = append(res.DeliverLatencies, elapsed)
+						mu.Unlock()
+					}(seq)
 				}
 			}(i, target.AgentID)
 		}
 
 		// 2. Large (512 KiB) deliver-message bodies: one goroutine per body
 		//    dispatched at its absolute offset from loadStart so a slow body
-		//    cannot shift or drop later bodies (R2).
+		//    cannot shift or drop later bodies (R2). Off the periodic schedule.
 		if cfg.LargeBodyCount > 0 {
 			largePayload := strings.Repeat("X", LargeBodyBytes)
 			pacing := cfg.LargeBodyPacing
@@ -1142,14 +1218,12 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					}
 					targetIdx := idx % len(cfg.Agents)
 					target := cfg.Agents[targetIdx]
-					agentDeliverMu[targetIdx].Lock()
 					callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 					start := time.Now()
 					deliverAttempt.Add(1)
 					status, outcome, err := cfg.Deliver(callCtx, target.AgentID, largePayload)
 					elapsed := time.Since(start)
 					cancel()
-					agentDeliverMu[targetIdx].Unlock()
 					if is429(err) || (cfg.FlusherAttemptStats == nil && status == http.StatusTooManyRequests) {
 						deliver429.Add(1)
 					}
@@ -1220,10 +1294,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		}
 	}
 
-	// 3b. Fixed-rate under-load control probe loop on agent 0 (shares its
+	// 3b. Fixed-rate under-load control probe loop on probeAgentIdx (shares its
 	//     conduit session with the stalled tunnel, off the broker-RPC churn path).
 	if cfg.ControlProbe != nil && cfg.BaselineControlSamples > 0 {
-		probeAgentID := cfg.Agents[0].AgentID
+		probeAgentID := cfg.Agents[probeAgentIdx].AgentID
 		probeInterval := time.Duration(float64(time.Second) / cfg.ControlProbeRate)
 		if probeInterval < 10*time.Millisecond {
 			probeInterval = 10 * time.Millisecond
@@ -1253,7 +1327,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						if atLoadEnd() {
 							return
 						}
-						if shouldExcuseErr(0, err) {
+						if shouldExcuseErr(probeAgentIdx, err) {
 							drainExcusedControlErr.Add(1)
 						} else {
 							controlErr.Add(1)
@@ -1262,7 +1336,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						continue
 					}
 					controlOK.Add(1)
-					recordPostDrainForAgent(0)
+					recordPostDrainForAgent(probeAgentIdx)
 					mu.Lock()
 					res.LoadControlLatencies = append(res.LoadControlLatencies, elapsed)
 					mu.Unlock()
@@ -1427,6 +1501,49 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	wg.Wait()
+	// Snapshot stalled bulk bytes BEFORE resume-flow liveness check and before
+	// closing the stalled tunnel (R1).
+	stalledBytesAtLoadEnd := bulkWritten.Load()
+	if lostNS := bulkProducerLostAtNS.Load(); lostNS > 0 {
+		res.StalledTunnelLostAt = time.Unix(0, lostNS).UTC()
+		res.StalledTunnelLostInDrain = bulkProducerLostInDrain.Load()
+	}
+	if hasStalledHandle {
+		res.StalledTunnelLivenessChecked = true
+		if res.StalledTunnelLostAt.IsZero() && stalledHandle.ResumeAndRead != nil {
+			rctx, rcancel := context.WithTimeout(ctx, 5*time.Second)
+			readBytes, rerr := stalledHandle.ResumeAndRead(rctx)
+			rcancel()
+			res.StalledTunnelResumedBytes = readBytes
+			// Wait briefly for WINDOW_UPDATE to unblock the live producer so
+			// bulkWritten advances beyond stalledBytesAtLoadEnd.
+			producerResumed := bulkWritten.Load() > stalledBytesAtLoadEnd
+			if !producerResumed && rerr == nil && cfg.EnableBulkTunnelOnAgent0 {
+				waitEnd := time.Now().Add(1500 * time.Millisecond)
+				for time.Now().Before(waitEnd) {
+					if bulkWritten.Load() > stalledBytesAtLoadEnd {
+						producerResumed = true
+						break
+					}
+					time.Sleep(25 * time.Millisecond)
+				}
+			}
+			if rerr != nil {
+				res.StalledTunnelLivenessErr = rerr.Error()
+				res.StalledTunnelLiveAtEnd = false
+			} else if cfg.EnableBulkTunnelOnAgent0 {
+				res.StalledTunnelLiveAtEnd = readBytes > 0 && producerResumed && bulkProducerLostAtNS.Load() == 0
+				if !res.StalledTunnelLiveAtEnd && res.StalledTunnelLivenessErr == "" {
+					res.StalledTunnelLivenessErr = fmt.Sprintf("stream did not resume producer flow (read=%d, producer_resumed=%t)", readBytes, producerResumed)
+				}
+			} else {
+				res.StalledTunnelLiveAtEnd = readBytes > 0
+			}
+		} else if res.StalledTunnelLostAt.IsZero() {
+			res.StalledTunnelLiveAtEnd = true
+		}
+	}
+	loadFinished.Store(true)
 	if cfg.OnLoadComplete != nil {
 		drainCtx, drainCancel := context.WithTimeout(ctx, 30*time.Second)
 		if err := cfg.OnLoadComplete(drainCtx); err != nil {
@@ -1500,7 +1617,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	res.PostDrainWorkSucceeded = postDrainWork.Load()
 	res.PostDrainReplacementWork = postDrainReplacementWork.Load()
 	res.SessionReconnections = reconnections.Load()
-	res.StalledBulkBytesWritten = bulkWritten.Load()
+	res.StalledBulkBytesWritten = stalledBytesAtLoadEnd
 	res.SendToReceiptClamped = clampedDelays.Load()
 	res.MemorySampleErrors = memSampleErrs.Load()
 	return res, nil

@@ -196,6 +196,7 @@ type Report struct {
 		BrokerRelocationErrors         int64   `json:"broker_relocation_errors,omitempty"`
 		BrokerRelocationWindowMS       float64 `json:"broker_relocation_window_ms,omitempty"`
 		BrokerRelocationBudgetMS       float64 `json:"broker_relocation_budget_ms,omitempty"`
+		BrokerRPCRPS                   float64 `json:"broker_rpc_rps,omitempty"`
 		BaselineControlErrors          int64   `json:"baseline_control_errors"`
 		ControlProbeSucceeded          int64   `json:"control_probe_succeeded"`
 		ControlProbeErrors             int64   `json:"control_probe_errors"`
@@ -214,12 +215,19 @@ type Report struct {
 		MaxConcurrentControls          int64   `json:"max_concurrent_controls"`
 		StalledBulkBytesAtStart        int64   `json:"stalled_bulk_bytes_at_start"`
 		StalledBulkBytesWritten        int64   `json:"stalled_bulk_bytes_written"`
+		StalledTunnelLostAt            string  `json:"stalled_tunnel_lost_at,omitempty"`
+		StalledTunnelLostInDrain       bool    `json:"stalled_tunnel_lost_in_drain,omitempty"`
+		StalledTunnelLivenessChecked   bool    `json:"stalled_tunnel_liveness_checked,omitempty"`
+		StalledTunnelLiveAtEnd         bool    `json:"stalled_tunnel_live_at_end,omitempty"`
+		StalledTunnelResumedBytes      int64   `json:"stalled_tunnel_resumed_bytes,omitempty"`
+		StalledTunnelLivenessErr       string  `json:"stalled_tunnel_liveness_err,omitempty"`
 		SendToReceiptClamped           int64   `json:"send_to_receipt_clamped"`
 		SessionReconnections           int64   `json:"session_reconnections"`
 	} `json:"counts"`
 
 	Latencies struct {
 		ControlBaseline          LatencySummaryMS `json:"control_baseline"`
+		ControlBaselineRobustP99 float64          `json:"control_baseline_robust_p99_ms,omitempty"`
 		ControlLoad              LatencySummaryMS `json:"control_load"`
 		ControlP99AddedMS        float64          `json:"control_p99_added_ms"`
 		DeliverEndToEnd          LatencySummaryMS `json:"deliver_end_to_end"`
@@ -342,6 +350,12 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Counts.BrokerRelocationErrors = res.BrokerRelocationErrors
 	r.Counts.BrokerRelocationWindowMS = durMS(res.BrokerRelocationWindow)
 	r.Counts.BrokerRelocationBudgetMS = durMS(res.BrokerRelocationBudget)
+	if res.Duration > 0 {
+		totalBrokerRPCs := res.BrokerRPCSucceeded + res.BrokerRPCErrors + res.DrainExcusedBrokerRPCErrors + res.BrokerRelocationErrors
+		if totalBrokerRPCs > 0 {
+			r.Counts.BrokerRPCRPS = float64(totalBrokerRPCs) / res.Duration.Seconds()
+		}
+	}
 	r.Counts.BaselineControlErrors = res.BaselineControlErrors
 	r.Counts.ControlProbeSucceeded = res.ControlProbeSucceeded
 	r.Counts.ControlProbeErrors = res.ControlProbeErrors
@@ -361,12 +375,25 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Counts.MaxConcurrentControls = res.MaxConcurrentControls
 	r.Counts.StalledBulkBytesAtStart = res.StalledBulkBytesAtStart
 	r.Counts.StalledBulkBytesWritten = res.StalledBulkBytesWritten
+	if !res.StalledTunnelLostAt.IsZero() {
+		r.Counts.StalledTunnelLostAt = res.StalledTunnelLostAt.UTC().Format(time.RFC3339Nano)
+	}
+	r.Counts.StalledTunnelLostInDrain = res.StalledTunnelLostInDrain
+	r.Counts.StalledTunnelLivenessChecked = res.StalledTunnelLivenessChecked
+	r.Counts.StalledTunnelLiveAtEnd = res.StalledTunnelLiveAtEnd
+	r.Counts.StalledTunnelResumedBytes = res.StalledTunnelResumedBytes
+	r.Counts.StalledTunnelLivenessErr = res.StalledTunnelLivenessErr
 	r.Counts.SendToReceiptClamped = res.SendToReceiptClamped
 	r.Counts.SessionReconnections = res.SessionReconnections
 
 	r.Latencies.ControlBaseline = summarizeMS(res.BaselineControlLatencies)
 	r.Latencies.ControlLoad = summarizeMS(res.LoadControlLatencies)
-	added := r.Latencies.ControlLoad.P99MS - r.Latencies.ControlBaseline.P99MS
+	baseRefMS := r.Latencies.ControlBaseline.P99MS
+	if robustP99, ok := RobustBaselineP99(res.BaselineControlLatencies); ok {
+		r.Latencies.ControlBaselineRobustP99 = durMS(robustP99)
+		baseRefMS = r.Latencies.ControlBaselineRobustP99
+	}
+	added := r.Latencies.ControlLoad.P99MS - baseRefMS
 	if added < 0 {
 		added = 0
 	}
@@ -399,7 +426,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Drain.Reasons = res.Drain4503Reasons
 	r.Drain.OtherReasons = res.Drain4503OtherReasons
 	r.Drain.AcceptedStreamAttempted = res.DrainAcceptedStreamAttempted
-	r.Drain.AcceptedStreamEstablished = res.DrainAcceptedStreamEstablished || res.DrainAcceptedStreamFinished
+	r.Drain.AcceptedStreamEstablished = res.DrainAcceptedStreamEstablished
 	r.Drain.AcceptedStreamFinished = res.DrainAcceptedStreamFinished
 	r.Drain.AcceptedStreamRelay = res.DrainAcceptedStreamRelay
 	r.Drain.AcceptedStreamErr = res.DrainAcceptedStreamErr
@@ -467,9 +494,15 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 	var bars []BarResult
 
-	// 1. Control RPC p99 added vs baseline (< 100 ms, v2.17). Required in all modes.
-	//    Fails if baseline or non-drain load probes errored even when successful samples were fast.
+	// 1. Control RPC p99 added vs robust baseline (< 100 ms, v2.17). Required in all modes.
+	//    R2: Uses 5-window median-of-p99 baseline (requiring baseline_n >= 25,
+	//    else INCOMPLETE) so a single baseline outlier cannot mask added latency.
 	probeNonDrainErrs := r.Counts.BaselineControlErrors + r.Counts.ControlProbeErrors
+	_, robustBaseOK := RobustBaselineP99(res.BaselineControlLatencies)
+	baseRefMS := r.Latencies.ControlBaseline.P99MS
+	if robustBaseOK {
+		baseRefMS = r.Latencies.ControlBaselineRobustP99
+	}
 	switch {
 	case probeNonDrainErrs > 0:
 		val := r.Latencies.ControlP99AddedMS
@@ -477,7 +510,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			Name:      BarControlP99Added,
 			Threshold: "< 100 ms (0 probe errors)",
 			Observed: fmt.Sprintf("%.2f ms (base %.2f -> load %.2f, n=%d/%d, base_err=%d, load_err=%d)",
-				val, r.Latencies.ControlBaseline.P99MS, r.Latencies.ControlLoad.P99MS,
+				val, baseRefMS, r.Latencies.ControlLoad.P99MS,
 				r.Latencies.ControlBaseline.Count, r.Latencies.ControlLoad.Count,
 				r.Counts.BaselineControlErrors, r.Counts.ControlProbeErrors),
 			Value:     val,
@@ -485,12 +518,23 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			Required:  true,
 			Evaluated: true,
 			Pass:      false,
-			Note:      "agent-0 conduit session control probes failed outside drain window (possible session-window stall)",
+			Note:      "agent conduit session control probes failed outside drain window (possible session-window stall)",
 		})
-	case r.Latencies.ControlBaseline.Count > 0 && r.Latencies.ControlLoad.Count > 0:
+	case !robustBaseOK && r.Latencies.ControlBaseline.Count > 0 && r.Latencies.ControlLoad.Count > 0:
+		bars = append(bars, BarResult{
+			Name:      BarControlP99Added,
+			Threshold: fmt.Sprintf("< 100 ms (baseline_n >= %d)", MinRobustBaselineSamples),
+			Observed:  fmt.Sprintf("unevaluated (baseline_n=%d < %d, load_n=%d)", r.Latencies.ControlBaseline.Count, MinRobustBaselineSamples, r.Latencies.ControlLoad.Count),
+			Unit:      "ms",
+			Required:  true,
+			Evaluated: false,
+			Pass:      false,
+			Note:      fmt.Sprintf("baseline_n=%d is below MinRobustBaselineSamples=%d required for 5-window median-of-p99 baseline; increase --baseline-samples", r.Latencies.ControlBaseline.Count, MinRobustBaselineSamples),
+		})
+	case robustBaseOK && r.Latencies.ControlLoad.Count > 0:
 		val := r.Latencies.ControlP99AddedMS
-		obs := fmt.Sprintf("%.2f ms (base %.2f -> load %.2f, n=%d/%d",
-			val, r.Latencies.ControlBaseline.P99MS, r.Latencies.ControlLoad.P99MS,
+		obs := fmt.Sprintf("%.2f ms (base %.2f [raw %.2f] -> load %.2f, n=%d/%d",
+			val, baseRefMS, r.Latencies.ControlBaseline.P99MS, r.Latencies.ControlLoad.P99MS,
 			r.Latencies.ControlBaseline.Count, r.Latencies.ControlLoad.Count)
 		if r.Counts.DrainExcusedControlErrors > 0 {
 			obs += fmt.Sprintf(", drain_excused=%d", r.Counts.DrainExcusedControlErrors)
@@ -505,7 +549,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			Required:  true,
 			Evaluated: true,
 			Pass:      val < BarControlP99AddedMaxMS,
-			Note:      "agent-0 conduit session PTY open+echo probe (off broker-RPC churn path)",
+			Note:      fmt.Sprintf("agent conduit session PTY open+echo probe; baseline_n=%d (5-window median p99=%.2fms, raw_p99=%.2fms), load_n=%d (p99=%.2fms)", r.Latencies.ControlBaseline.Count, baseRefMS, r.Latencies.ControlBaseline.P99MS, r.Latencies.ControlLoad.Count, r.Latencies.ControlLoad.P99MS),
 		})
 	default:
 		bars = append(bars, BarResult{
@@ -899,7 +943,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 
 	// 4. Broker RPC error & broker-session concurrency bars in every mode where broker-RPC churn ran.
 	if r.Mode == ModeBrokerRPC || res.BrokerRPCEnabled {
-		brokerObs := fmt.Sprintf("errors=%d succeeded=%d client_conc=%d broker_session_conc=%d", r.Counts.BrokerRPCErrors, r.Counts.BrokerRPCSucceeded, r.Counts.MaxConcurrentBrokerRPCs, r.Counts.MaxConcurrentBrokerSessionRPCs)
+		brokerObs := fmt.Sprintf("errors=%d succeeded=%d rps=%.1f/s client_conc=%d broker_session_conc=%d", r.Counts.BrokerRPCErrors, r.Counts.BrokerRPCSucceeded, r.Counts.BrokerRPCRPS, r.Counts.MaxConcurrentBrokerRPCs, r.Counts.MaxConcurrentBrokerSessionRPCs)
 		if r.Counts.DrainExcusedBrokerRPCErrors > 0 {
 			brokerObs += fmt.Sprintf(" (drain_excused=%d)", r.Counts.DrainExcusedBrokerRPCErrors)
 		}
@@ -915,7 +959,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			Required:  true,
 			Evaluated: true,
 			Pass:      r.Counts.BrokerRPCErrors == 0 && r.Counts.BrokerRPCSucceeded > 0,
-			Note:      "client_conc is driver goroutine concurrency (--rpc-concurrency); broker_session_conc is inbound in-flight high-water on the broker conduit session; drain-window /logs errors are excused and reported separately",
+			Note:      fmt.Sprintf("broker_rpc_rps=%.1f/s; client_conc is driver goroutine concurrency (--rpc-concurrency); broker_session_conc is inbound in-flight high-water on the broker conduit session; drain-window /logs errors are excused and reported separately", r.Counts.BrokerRPCRPS),
 		})
 
 		// Always evaluate broker_session_concurrency against conduit.DefaultMaxConcurrentRPCs (128)
@@ -988,13 +1032,19 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 		})
 	}
 
-	// 5b. Stalled bulk TCP tunnel backpressure bar (R6: L6a/b/c require one bulk
-	//     tunnel stream with a stalled reader; disabled => INCOMPLETE, never
-	//     stalled => FAIL).
-	if !res.StalledTunnelEnabled {
+	// 5b. Stalled bulk TCP tunnel backpressure + liveness bar (R1/R6: L6a/b/c
+	//     require one bulk tunnel stream with a stalled reader that stays alive
+	//     through load end and resumes flowing when unblocked).
+	//     - Disabled => INCOMPLETE (waivable)
+	//     - Lost mid-run inside drain window => INCOMPLETE with lost_at (never silent PASS)
+	//     - Lost mid-run outside drain window => FAIL with lost_at
+	//     - Not filled / kept flowing / failed resume-flow liveness check => FAIL
+	stalledThreshold := fmt.Sprintf("at_start >= %d && written <= at_start + %d && live_at_end", conduit.DefaultStreamWindow, conduit.DefaultStreamWindow)
+	switch {
+	case !res.StalledTunnelEnabled:
 		bars = append(bars, BarResult{
 			Name:      BarStalledTunnel,
-			Threshold: fmt.Sprintf("at_start >= %d && written <= at_start + %d", conduit.DefaultStreamWindow, conduit.DefaultStreamWindow),
+			Threshold: stalledThreshold,
 			Observed:  "unevaluated (stalled tunnel disabled)",
 			Unit:      "bytes",
 			Required:  true,
@@ -1002,20 +1052,48 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions) []BarResult {
 			Pass:      false,
 			Note:      "stalled bulk TCP tunnel was disabled (--stalled-tunnel=false); waive via --allow-unevaluated=stalled_tunnel_backpressure only for diagnostic runs",
 		})
-	} else {
+	case !res.StalledTunnelLostAt.IsZero() && res.StalledTunnelLostInDrain:
+		bars = append(bars, BarResult{
+			Name:      BarStalledTunnel,
+			Threshold: stalledThreshold,
+			Observed:  fmt.Sprintf("at_start=%d written=%d lost_at=%s (drain_excused)", res.StalledBulkBytesAtStart, res.StalledBulkBytesWritten, r.Counts.StalledTunnelLostAt),
+			Value:     float64(res.StalledBulkBytesWritten),
+			Unit:      "bytes",
+			Required:  true,
+			Evaluated: false,
+			Pass:      false,
+			Note:      fmt.Sprintf("stalled tunnel producer exited during planned drain window at %s; reported INCOMPLETE (never PASS when stream did not survive load)", r.Counts.StalledTunnelLostAt),
+		})
+	case !res.StalledTunnelLostAt.IsZero():
+		bars = append(bars, BarResult{
+			Name:      BarStalledTunnel,
+			Threshold: stalledThreshold,
+			Observed:  fmt.Sprintf("at_start=%d written=%d lost_at=%s", res.StalledBulkBytesAtStart, res.StalledBulkBytesWritten, r.Counts.StalledTunnelLostAt),
+			Value:     float64(res.StalledBulkBytesWritten),
+			Unit:      "bytes",
+			Required:  true,
+			Evaluated: true,
+			Pass:      false,
+			Note:      fmt.Sprintf("stalled tunnel stream/session died mid-run before load end at %s", r.Counts.StalledTunnelLostAt),
+		})
+	default:
 		filled := res.StalledBulkBytesAtStart >= conduit.DefaultStreamWindow
 		stayedStalled := res.StalledBulkBytesWritten <= res.StalledBulkBytesAtStart+conduit.DefaultStreamWindow
-		pass := filled && stayedStalled
-		note := "stalled bulk TCP tunnel filled receive window and remained backpressured"
-		if !filled {
+		liveOK := !res.StalledTunnelLivenessChecked || res.StalledTunnelLiveAtEnd
+		pass := filled && stayedStalled && liveOK
+		note := fmt.Sprintf("stalled bulk TCP tunnel filled receive window, remained backpressured, and resumed flowing at load end (resumed_bytes=%d)", res.StalledTunnelResumedBytes)
+		switch {
+		case !filled:
 			note = fmt.Sprintf("stalled tunnel only filled %d bytes (< DefaultStreamWindow %d)", res.StalledBulkBytesAtStart, conduit.DefaultStreamWindow)
-		} else if !stayedStalled {
+		case !stayedStalled:
 			note = fmt.Sprintf("stalled tunnel kept flowing (%d -> %d bytes, delta > 1 stream window)", res.StalledBulkBytesAtStart, res.StalledBulkBytesWritten)
+		case !liveOK:
+			note = fmt.Sprintf("stalled tunnel failed load-end liveness check: %s", nonEmpty(res.StalledTunnelLivenessErr, "stream did not resume flowing"))
 		}
 		bars = append(bars, BarResult{
 			Name:      BarStalledTunnel,
-			Threshold: fmt.Sprintf("at_start >= %d && written <= at_start + %d", conduit.DefaultStreamWindow, conduit.DefaultStreamWindow),
-			Observed:  fmt.Sprintf("at_start=%d written=%d", res.StalledBulkBytesAtStart, res.StalledBulkBytesWritten),
+			Threshold: stalledThreshold,
+			Observed:  fmt.Sprintf("at_start=%d written=%d live_at_end=%t resumed=%d", res.StalledBulkBytesAtStart, res.StalledBulkBytesWritten, liveOK, res.StalledTunnelResumedBytes),
 			Value:     float64(res.StalledBulkBytesWritten),
 			Unit:      "bytes",
 			Required:  true,

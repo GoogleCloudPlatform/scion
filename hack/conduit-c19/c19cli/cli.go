@@ -787,6 +787,15 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 // recorded via onID immediately after its POST succeeds so partial failures
 // still populate --message-ids-file.
 func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher, onID func(string), postAttempts *atomic.Int64) func(context.Context, string, string) (int, string, error) {
+	// R3: Serialize only the POST /message phase per agent (so 33-row large
+	// groups do not interleave with periodic POSTs), while WaitForMessages runs
+	// unlocked so open-loop periodic ticks never block on debounce or /deliver.
+	var postMuMap sync.Map // agentID -> *sync.Mutex
+	getPostMu := func(agentID string) *sync.Mutex {
+		v, _ := postMuMap.LoadOrStore(agentID, &sync.Mutex{})
+		return v.(*sync.Mutex)
+	}
+
 	return func(ctx context.Context, agentID, body string) (int, string, error) {
 		var chunks []string
 		if len(body) >= c19driver.LargeBodyMinBytes {
@@ -807,29 +816,40 @@ func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher,
 			chunks = splitChunksForJoin(body, maxMessageChunkBytes, brokerFlushSeparator)
 		}
 
+		pmu := getPostMu(agentID)
+		pmu.Lock()
 		// R2: For multi-row 512 KiB deliveries, hold the flusher's debounce
 		// (bounded to 45s) until all 33 rows arrive so slow /message POSTs
 		// under 128-way churn cannot split a large body into sub-threshold flushes.
 		if len(chunks) > 1 {
 			flusher.BeginGroup(agentID, len(chunks), 45*time.Second)
-			defer flusher.EndGroup(agentID)
 		}
-
 		// Post chunks sequentially so chunk order is preserved and small
 		// single-host testbeds are not CPU-stampeded.
 		msgIDs := make([]string, 0, len(chunks))
+		var postErr error
+		var postStatus int
 		for _, ch := range chunks {
 			if postAttempts != nil {
 				postAttempts.Add(1)
 			}
 			id, st, err := createHubMessageRow(ctx, hc, cfg.MessageHubURL, cfg.UserToken, agentID, ch)
 			if err != nil {
-				return st, "", err
+				postStatus = st
+				postErr = err
+				break
 			}
 			if onID != nil {
 				onID(id)
 			}
 			msgIDs = append(msgIDs, id)
+		}
+		if len(chunks) > 1 {
+			flusher.EndGroup(agentID)
+		}
+		pmu.Unlock()
+		if postErr != nil {
+			return postStatus, "", postErr
 		}
 		return flusher.WaitForMessages(ctx, msgIDs)
 	}
@@ -993,8 +1013,8 @@ func decodeTunnelStreamID(body []byte) (uint32, error) {
 	return id, nil
 }
 
-func makeLiveStalledTunnel(cfg *cliConfig, userID string, tlsCfg *tls.Config) func(context.Context, string) (func(), error) {
-	return func(ctx context.Context, agentID string) (func(), error) {
+func makeLiveStalledTunnel(cfg *cliConfig, userID string, tlsCfg *tls.Config) func(context.Context, string) (c19driver.StalledTunnelHandle, error) {
+	return func(ctx context.Context, agentID string) (c19driver.StalledTunnelHandle, error) {
 		var (
 			mu      sync.Mutex
 			streams = map[uint32]conduit.Stream{}
@@ -1029,11 +1049,23 @@ func makeLiveStalledTunnel(cfg *cliConfig, userID string, tlsCfg *tls.Config) fu
 		}
 		dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		s, _, err := conduit.Dial(dialCtx, d, sessCfg, hello)
-		if err != nil {
-			return nil, fmt.Errorf("dial user conduit: %w", err)
+		var ls conduit.LocalSession
+		// If --drained-relay-id is set and the round-robin LB placed the user
+		// Conduit session on the draining hub, re-dial through --hub-url up to
+		// 3 times so the stalled tunnel's user session sits on a surviving hub.
+		for attempt := 0; attempt < 4; attempt++ {
+			s, w, err := conduit.Dial(dialCtx, d, sessCfg, hello)
+			if err != nil {
+				return c19driver.StalledTunnelHandle{}, fmt.Errorf("dial user conduit: %w", err)
+			}
+			cand := s.(conduit.LocalSession)
+			if cfg.DrainedRelayID != "" && w.GetRelayInstanceId() == cfg.DrainedRelayID && attempt < 3 {
+				_ = cand.Close()
+				continue
+			}
+			ls = cand
+			break
 		}
-		ls := s.(conduit.LocalSession)
 
 		body, err := json.Marshal(map[string]any{
 			"agent":  agentID,
@@ -1042,7 +1074,7 @@ func makeLiveStalledTunnel(cfg *cliConfig, userID string, tlsCfg *tls.Config) fu
 		})
 		if err != nil {
 			_ = ls.Close()
-			return nil, err
+			return c19driver.StalledTunnelHandle{}, err
 		}
 		resp, err := ls.Call(dialCtx, &conduitv1.RpcRequest{
 			Method: http.MethodPost,
@@ -1051,16 +1083,16 @@ func makeLiveStalledTunnel(cfg *cliConfig, userID string, tlsCfg *tls.Config) fu
 		})
 		if err != nil {
 			_ = ls.Close()
-			return nil, fmt.Errorf("open tcp tunnel RPC: %w", err)
+			return c19driver.StalledTunnelHandle{}, fmt.Errorf("open tcp tunnel RPC: %w", err)
 		}
 		if resp.GetStatus() != http.StatusOK {
 			_ = ls.Close()
-			return nil, fmt.Errorf("open tcp tunnel answered %d: %s", resp.GetStatus(), string(resp.GetBody()))
+			return c19driver.StalledTunnelHandle{}, fmt.Errorf("open tcp tunnel answered %d: %s", resp.GetStatus(), string(resp.GetBody()))
 		}
 		streamID, err := decodeTunnelStreamID(resp.GetBody())
 		if err != nil {
 			_ = ls.Close()
-			return nil, err
+			return c19driver.StalledTunnelHandle{}, err
 		}
 
 		deadline := time.Now().Add(10 * time.Second)
@@ -1075,17 +1107,57 @@ func makeLiveStalledTunnel(cfg *cliConfig, userID string, tlsCfg *tls.Config) fu
 			select {
 			case <-ctx.Done():
 				_ = ls.Close()
-				return nil, ctx.Err()
+				return c19driver.StalledTunnelHandle{}, ctx.Err()
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
 		if stream == nil {
 			_ = ls.Close()
-			return nil, fmt.Errorf("tunnel stream %d did not arrive", streamID)
+			return c19driver.StalledTunnelHandle{}, fmt.Errorf("tunnel stream %d did not arrive", streamID)
 		}
-		return func() {
-			_ = stream.Close()
-			_ = ls.Close()
+		return c19driver.StalledTunnelHandle{
+			// R1: Read >= DefaultStreamWindow + 64 KiB at load end to trigger
+			// WINDOW_UPDATE and prove the stream and user session are still
+			// alive and resume flowing when the reader unblocks.
+			ResumeAndRead: func(rctx context.Context) (int64, error) {
+				select {
+				case <-ls.Done():
+					return 0, errors.New("stalled tunnel user session closed before load end")
+				default:
+				}
+				const targetBytes = int64(conduit.DefaultStreamWindow) + 64*1024
+				type readRes struct {
+					n   int64
+					err error
+				}
+				done := make(chan readRes, 1)
+				go func() {
+					buf := make([]byte, 32*1024)
+					var total int64
+					for total < targetBytes {
+						n, rerr := stream.Read(buf)
+						total += int64(n)
+						if rerr != nil {
+							done <- readRes{n: total, err: rerr}
+							return
+						}
+					}
+					done <- readRes{n: total}
+				}()
+				select {
+				case res := <-done:
+					if res.err != nil {
+						return res.n, fmt.Errorf("resume read stalled tunnel after %d bytes: %w", res.n, res.err)
+					}
+					return res.n, nil
+				case <-rctx.Done():
+					return 0, fmt.Errorf("resume read stalled tunnel timed out: %w", rctx.Err())
+				}
+			},
+			Close: func() {
+				_ = stream.Close()
+				_ = ls.Close()
+			},
 		}, nil
 	}
 }
