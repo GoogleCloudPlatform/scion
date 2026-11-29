@@ -23,7 +23,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -88,6 +87,56 @@ func (s *Server) triggerSimulateAudit() trigger.SimulateAuditSink {
 	return trigger.NewSlogAuditSink(trigger.SlogAuditConfig{})
 }
 
+const defaultTriggerSimulateRateWindow = 250 * time.Millisecond
+
+// SetTriggerSimulateRateWindow overrides the per-project replica rate window
+// for POST /triggers/simulate (test helper). Zero uses the 250ms default; a
+// negative duration disables the cap for tests that issue rapid sequential
+// simulate calls against the same project.
+func (s *Server) SetTriggerSimulateRateWindow(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.triggers.mu.Lock()
+	s.triggers.simulateRateWindow = d
+	s.triggers.simulateLastAt = nil
+	s.triggers.mu.Unlock()
+}
+
+// allowTriggerSimulate enforces the design §3.3 hard cap of one simulate
+// request per 250 ms per project per replica.
+func (s *Server) allowTriggerSimulate(projectID string) bool {
+	if s == nil || projectID == "" {
+		return true
+	}
+	s.triggers.mu.Lock()
+	defer s.triggers.mu.Unlock()
+
+	win := s.triggers.simulateRateWindow
+	if win < 0 {
+		return true
+	}
+	if win == 0 {
+		win = defaultTriggerSimulateRateWindow
+	}
+	now := time.Now()
+	if s.triggers.simulateLastAt == nil {
+		s.triggers.simulateLastAt = make(map[string]time.Time)
+	}
+	if last, ok := s.triggers.simulateLastAt[projectID]; ok && now.Sub(last) < win {
+		return false
+	}
+	if len(s.triggers.simulateLastAt) >= 1000 {
+		for k, ts := range s.triggers.simulateLastAt {
+			if now.Sub(ts) >= win {
+				delete(s.triggers.simulateLastAt, k)
+			}
+		}
+	}
+	s.triggers.simulateLastAt[projectID] = now
+	return true
+}
+
 // simulateTriggers handles POST /api/v1/projects/{projectId}/triggers/simulate.
 //
 // Security invariant (dry-run side-effect-free):
@@ -100,6 +149,13 @@ func (s *Server) triggerSimulateAudit() trigger.SimulateAuditSink {
 //   - includeValues defaults to true for users and false for agents.
 func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projectID string) {
 	ctx := r.Context()
+
+	if !s.allowTriggerSimulate(projectID) {
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusTooManyRequests, ErrCodeRateLimited,
+			"trigger simulate rate limit exceeded (max 1 request per 250ms per project)", nil)
+		return
+	}
 
 	var req SimulateTriggersRequest
 	r.Body = http.MaxBytesReader(w, r.Body, maxTriggerRequestBodyBytes)
@@ -167,7 +223,7 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 		Store:            s.store,
 		SubjectClaims:    trigger.NewSubjectClaims(s.store, s.store, nil),
 		SourceAuthorizer: dryRunSourceAuthorizer{srv: s},
-		SourceEnricher:   serverTriggerCore{srv: s},
+		SourceEnricher:   dryRunSourceEnricher{srv: s},
 		PreFireRefuser:   serverTriggerCore{srv: s},
 		ActionPreviewer:  dryRunActionPreviewer{srv: s},
 		LimitsPreviewer:  dryRunLimitsPreviewer{srv: s},
@@ -180,10 +236,11 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 	}
 
 	var (
-		notes        []string
-		rulesChanged bool
-		notEvalCount int
-		matchedCount int
+		notes          []string
+		rulesChanged   bool
+		s1NotEvalCount int
+		ioNotEvalCount int
+		matchedCount   int
 	)
 	for _, c := range evalRes.Candidates {
 		if c.Outcome == trigger.CandidateOutcomeMatched {
@@ -194,17 +251,32 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 		}
 		for _, el := range c.Elements {
 			if el.Class == triggerrule.MatchClassNotEvaluated {
-				notEvalCount++
+				if el.Dialect == "system_one" {
+					s1NotEvalCount++
+				} else {
+					ioNotEvalCount++
+				}
 			}
 		}
 	}
 	if rulesChanged {
 		notes = append(notes, "rules changed since this event; trace reflects current rules")
 	}
-	if notEvalCount == 1 {
+	if evalRes.EnrichmentStatus != "" {
+		notes = append(notes, "enrichment: "+evalRes.EnrichmentStatus)
+		if evalRes.EnrichmentStatus == trigger.EnrichmentStatusRun {
+			notes = append(notes, "source enrichment run now, not as of the event")
+		}
+	}
+	if s1NotEvalCount == 1 {
 		notes = append(notes, "1 System One element not evaluated")
-	} else if notEvalCount > 1 {
-		notes = append(notes, fmt.Sprintf("%d System One elements not evaluated", notEvalCount))
+	} else if s1NotEvalCount > 1 {
+		notes = append(notes, fmt.Sprintf("%d System One elements not evaluated", s1NotEvalCount))
+	}
+	if ioNotEvalCount == 1 {
+		notes = append(notes, "1 non-CEL element not evaluated")
+	} else if ioNotEvalCount > 1 {
+		notes = append(notes, fmt.Sprintf("%d non-CEL elements not evaluated", ioNotEvalCount))
 	}
 
 	evSummary := SimulateEventSummary{
@@ -345,39 +417,28 @@ type dryRunSourceAuthorizer struct {
 }
 
 func (a dryRunSourceAuthorizer) AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (bool, error) {
-	if ev == nil || ev.SourceKind != store.TriggerSourceKindGitHub {
-		return true, nil
-	}
-	if a.srv == nil || a.srv.store == nil {
-		return false, nil
-	}
-	instID, err := strconv.ParseInt(strings.TrimSpace(ev.SourceID), 10, 64)
-	if err != nil || instID <= 0 {
-		return false, nil
-	}
-	project, err := a.srv.store.GetProject(ctx, ev.ProjectID)
-	if err != nil {
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			return false, nil
-		}
-		return false, err
-	}
-	if project == nil || project.GitHubInstallationID == nil || *project.GitHubInstallationID != instID {
-		return false, nil
-	}
-	if _, authzErr := a.srv.authorizeGitHubAppAssociation(ctx, project, instID); authzErr != nil {
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-		if errors.Is(authzErr, errGitHubAssociationCheckFailed) {
-			return false, authzErr
+	if a.srv == nil {
+		if ev == nil || ev.SourceKind != store.TriggerSourceKindGitHub {
+			return true, nil
 		}
 		return false, nil
 	}
-	return true, nil
+	return a.srv.authorizeGitHubEventSource(ctx, ev, false)
+}
+
+// dryRunSourceEnricher wraps serverTriggerCore's SourceEnricher with
+// withDryRunPreview(ctx) so GitHub installation token minting never writes
+// project.GitHubAppStatus or publishes project-updated events (R2, design rev 1.1 §9).
+type dryRunSourceEnricher struct {
+	srv *Server
+}
+
+func (e dryRunSourceEnricher) NeedsEnrichment(ev *hubfire.FireEvent) bool {
+	return serverTriggerCore{srv: e.srv}.NeedsEnrichment(ev)
+}
+
+func (e dryRunSourceEnricher) Enrich(ctx context.Context, ev *hubfire.FireEvent) (map[string]string, map[string][]string, error) {
+	return serverTriggerCore{srv: e.srv}.Enrich(withDryRunPreview(ctx), ev)
 }
 
 // dryRunActionPreviewer validates each action and checks the trigger's recorded

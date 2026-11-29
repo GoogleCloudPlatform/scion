@@ -58,6 +58,7 @@ const (
 	CandidateReasonPaused             = "paused"
 	CandidateReasonNotEvaluated       = "not_evaluated"
 	CandidateReasonSourceUnauthorized = "source_unauthorized"
+	CandidateReasonSourceMismatch     = "source_mismatch"
 	CandidateReasonCorruptActions     = "corrupt_actions"
 )
 
@@ -75,12 +76,22 @@ const (
 	ActionCheckFailed  = "failed"
 	ActionCheckRefused = "refused"
 	ActionCheckSkipped = "skipped"
+	ActionCheckUnknown = "unknown"
 )
 
 // Closed CandidateLimitsTrace values.
 const (
 	LimitPreviewOK        = "ok"
 	LimitPreviewWouldSkip = "would_skip"
+	LimitPreviewUnknown   = "unknown"
+)
+
+// Closed EvalResult.EnrichmentStatus values (test-events-and-simulate-design rev 1.1 §9).
+const (
+	EnrichmentStatusStored        = "stored"
+	EnrichmentStatusRun           = "run"
+	EnrichmentStatusFailed        = "failed"
+	EnrichmentStatusSkippedBudget = "skipped(budget)"
 )
 
 // FireEventFromStored converts a stored store.TriggerEvent into a
@@ -227,7 +238,10 @@ type EvalDeps struct {
 	LimitsPreviewer          LimitsPreviewer
 	Logger                   *slog.Logger
 	Now                      func() time.Time
-	RuleNow                  func() time.Time // optional clock for ruleengine eval/compile timing (nil = real time.Now)
+	// RuleNow is a test-only clock override for ruleengine eval/compile timing.
+	// Production callers must leave RuleNow nil so ruleengine measures real
+	// monotonic wall-clock elapsed time against context deadlines.
+	RuleNow func() time.Time
 
 	// Live-mode callbacks (ignored in EvalDryRun).
 	OnBeforeIO    func(ctx context.Context) error
@@ -236,12 +250,14 @@ type EvalDeps struct {
 	OnCompileMiss func(dialect string)
 }
 
-// EvalResult holds the per-candidate traces, total rule budget spent, and the
-// (possibly in-memory enriched) event from Evaluate.
+// EvalResult holds the per-candidate traces, total rule budget spent, the
+// (possibly in-memory enriched) event, and the content-free enrichment outcome
+// from Evaluate.
 type EvalResult struct {
-	Candidates    []CandidateTrace
-	BudgetUsed    time.Duration
-	EnrichedEvent *hubfire.FireEvent
+	Candidates       []CandidateTrace
+	BudgetUsed       time.Duration
+	EnrichedEvent    *hubfire.FireEvent
+	EnrichmentStatus string
 }
 
 // Evaluate runs the trigger dispatcher's per-event decision logic over
@@ -347,6 +363,7 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 		sourceAuthChecked bool
 		sourceAuthorized  bool
 		enrichmentChecked bool
+		enrichmentStatus  string
 		webhookEPChecked  bool
 		webhookEP         *store.WebhookEndpoint
 		baseActBuilt      bool
@@ -380,6 +397,15 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			},
 			MatchedThrough: "0/0",
 			TriggerObj:     tr,
+		}
+
+		// O4: in dry run, skip any candidate whose source does not match the event's source
+		// (e.g. an explicit triggerIds entry for a different endpoint or source kind).
+		if isDryRun && !triggerMatchesEventSource(tr, &baseEvent) {
+			cand.Outcome = CandidateOutcomeSkipped
+			cand.Reason = CandidateReasonSourceMismatch
+			results = append(results, cand)
+			continue
 		}
 
 		typeStart := nowFn()
@@ -466,23 +492,32 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 				if !isDryRun && deps.OnBeforeIO != nil {
 					if lErr := deps.OnBeforeIO(ctx); lErr != nil {
 						return EvalResult{
-							Candidates:    results,
-							BudgetUsed:    budget.Spent(),
-							EnrichedEvent: &baseEvent,
+							Candidates:       results,
+							BudgetUsed:       budget.Spent(),
+							EnrichedEvent:    &baseEvent,
+							EnrichmentStatus: enrichmentStatus,
 						}, lErr
 					}
 				}
 				enrichedAttrs, enrichedLists, enrichErr := deps.SourceEnricher.Enrich(ctx, &baseEvent)
 				if ctx.Err() != nil {
 					return EvalResult{
-						Candidates:    results,
-						BudgetUsed:    budget.Spent(),
-						EnrichedEvent: &baseEvent,
+						Candidates:       results,
+						BudgetUsed:       budget.Spent(),
+						EnrichedEvent:    &baseEvent,
+						EnrichmentStatus: enrichmentStatus,
 					}, errors.New("trigger: event handler canceled")
 				}
 				if enrichErr != nil {
-					logger.Warn("trigger: source enrichment failed",
-						"eventID", baseEvent.ID, "projectID", baseEvent.ProjectID, "sourceKind", baseEvent.SourceKind, "error", enrichErr)
+					if errors.Is(enrichErr, context.DeadlineExceeded) {
+						enrichmentStatus = EnrichmentStatusSkippedBudget
+					} else {
+						enrichmentStatus = EnrichmentStatusFailed
+					}
+					if !isDryRun {
+						logger.Warn("trigger: source enrichment failed",
+							"eventID", baseEvent.ID, "projectID", baseEvent.ProjectID, "sourceKind", baseEvent.SourceKind, "error", enrichErr)
+					}
 					if enrichedAttrs != nil {
 						baseEvent.Attributes = enrichedAttrs
 						if enrichedLists != nil {
@@ -498,6 +533,7 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 						}
 					}
 				} else {
+					enrichmentStatus = EnrichmentStatusRun
 					if enrichedAttrs != nil {
 						baseEvent.Attributes = enrichedAttrs
 					}
@@ -508,12 +544,15 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 				if !isDryRun && deps.OnEnriched != nil {
 					if uErr := deps.OnEnriched(ctx, baseEvent.Attributes, baseEvent.Lists); uErr != nil {
 						return EvalResult{
-							Candidates:    results,
-							BudgetUsed:    budget.Spent(),
-							EnrichedEvent: &baseEvent,
+							Candidates:       results,
+							BudgetUsed:       budget.Spent(),
+							EnrichedEvent:    &baseEvent,
+							EnrichmentStatus: enrichmentStatus,
 						}, uErr
 					}
 				}
+			} else if baseEvent.Attributes["enriched"] != "" {
+				enrichmentStatus = EnrichmentStatusStored
 			}
 		}
 
@@ -808,6 +847,12 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			cand.Actions = previewCandidateActions(ctx, tr, actions, &baseEvent, storedEv, deps, &webhookEPChecked, &webhookEP)
 			if deps.LimitsPreviewer != nil {
 				cand.Limits = deps.LimitsPreviewer.PreviewLimits(ctx, tr, actions)
+			} else {
+				// O5: missing LimitsPreviewer in dry run yields "unknown", never "ok".
+				cand.Limits = &CandidateLimitsTrace{
+					Rate:        LimitPreviewUnknown,
+					Concurrency: LimitPreviewUnknown,
+				}
 			}
 		}
 
@@ -815,9 +860,10 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 	}
 
 	return EvalResult{
-		Candidates:    results,
-		BudgetUsed:    budget.Spent(),
-		EnrichedEvent: &baseEvent,
+		Candidates:       results,
+		BudgetUsed:       budget.Spent(),
+		EnrichedEvent:    &baseEvent,
+		EnrichmentStatus: enrichmentStatus,
 	}, nil
 }
 
@@ -860,6 +906,12 @@ func previewCandidateSubject(
 	}
 
 	if mode == store.TriggerSubjectModeNew || fireSubject == "" {
+		return sub
+	}
+
+	if deps.SubjectClaims == nil {
+		// Nit / G1: never report "free" when SubjectClaims is unavailable in dry run.
+		sub.Preview = SubjectPreviewUnknown
 		return sub
 	}
 
@@ -950,6 +1002,17 @@ func previewCandidateActions(
 		}
 
 		// Source-specific pre-fire refusal guard (e.g. GitHub own-App bot guard).
+		if ActionSubjectToPreFireGuards(act.Type) && deps.PreFireRefuser == nil {
+			// O5: missing PreFireRefuser in dry run yields "unknown", never "ok".
+			out = append(out, CandidateActionTrace{
+				Index:     actionIdx,
+				Type:      act.Type,
+				Validate:  ActionCheckUnknown,
+				Authority: ActionCheckUnknown,
+				Note:      "pre-fire guard checker not configured",
+			})
+			continue
+		}
 		if deps.PreFireRefuser != nil {
 			if reason, _, refused := deps.PreFireRefuser.PreFireRefusal(ctx, tr, act.Type, baseEvent); refused {
 				out = append(out, CandidateActionTrace{
@@ -968,13 +1031,29 @@ func previewCandidateActions(
 			continue
 		}
 
+		// O5: missing ActionPreviewer in dry run yields "unknown", never "ok".
 		out = append(out, CandidateActionTrace{
-			Index:    actionIdx,
-			Type:     act.Type,
-			Validate: ActionCheckOK,
+			Index:     actionIdx,
+			Type:      act.Type,
+			Validate:  ActionCheckUnknown,
+			Authority: ActionCheckUnknown,
+			Note:      "action previewer not configured",
 		})
 	}
 	return out
+}
+
+func triggerMatchesEventSource(tr *store.Trigger, ev *hubfire.FireEvent) bool {
+	if tr == nil || ev == nil {
+		return false
+	}
+	if tr.SourceKind != ev.SourceKind {
+		return false
+	}
+	if ev.SourceKind == store.TriggerSourceKindGitHub {
+		return tr.SourceID == "" || tr.SourceID == ev.SourceID
+	}
+	return tr.SourceID == ev.SourceID
 }
 
 func checkEventSourceReplayProtected(

@@ -85,16 +85,25 @@ func TestTriggerSimulateCmd_JSONAndText(t *testing.T) {
 	origEvent := triggerSimulateEventRef
 	origTriggers := triggerSimulateTriggers
 	origFormat := triggerSimulateFormat
+	origIncludeValues := triggerSimulateIncludeValues
 	t.Cleanup(func() {
 		triggerSimulateEventRef = origEvent
 		triggerSimulateTriggers = origTriggers
 		triggerSimulateFormat = origFormat
+		triggerSimulateIncludeValues = origIncludeValues
+		_ = triggerSimulateCmd.Flags().Set("include-values", "false")
+		if f := triggerSimulateCmd.Flags().Lookup("include-values"); f != nil {
+			f.Changed = false
+		}
 	})
 
-	// JSON output via --format json
+	// JSON output via --format json (include-values omitted -> nil)
 	triggerSimulateEventRef = eventID
 	triggerSimulateTriggers = []string{trigID}
 	triggerSimulateFormat = "json"
+	if f := triggerSimulateCmd.Flags().Lookup("include-values"); f != nil {
+		f.Changed = false
+	}
 
 	var runErr error
 	jsonOut := captureStdout(t, func() {
@@ -103,6 +112,25 @@ func TestTriggerSimulateCmd_JSONAndText(t *testing.T) {
 	require.NoError(t, runErr)
 	assert.Equal(t, eventID, gotReq.EventID)
 	assert.Equal(t, []string{trigID}, gotReq.TriggerIDs)
+	assert.Nil(t, gotReq.IncludeValues, "omitting --include-values must leave IncludeValues nil for server defaults")
+
+	// Explicit --include-values=true sends IncludeValues=true
+	require.NoError(t, triggerSimulateCmd.Flags().Set("include-values", "true"))
+	_ = captureStdout(t, func() {
+		runErr = runTriggerSimulate(triggerSimulateCmd, nil)
+	})
+	require.NoError(t, runErr)
+	require.NotNil(t, gotReq.IncludeValues)
+	assert.True(t, *gotReq.IncludeValues)
+
+	// Explicit --include-values=false sends IncludeValues=false
+	require.NoError(t, triggerSimulateCmd.Flags().Set("include-values", "false"))
+	_ = captureStdout(t, func() {
+		runErr = runTriggerSimulate(triggerSimulateCmd, nil)
+	})
+	require.NoError(t, runErr)
+	require.NotNil(t, gotReq.IncludeValues)
+	assert.False(t, *gotReq.IncludeValues)
 
 	var decoded hubclient.SimulateTriggersResponse
 	require.NoError(t, json.Unmarshal([]byte(jsonOut), &decoded))

@@ -288,9 +288,9 @@ func (s *Server) mintGitHubAppTokenInternal(
 		s.mu.Unlock()
 	}
 
-	// Success — update project status (primary mints only; extra-read mints
-	// never mutate the project's primary GitHubAppStatus).
-	if !extraRead {
+	// Success — update project status (primary mints only; extra-read mints and
+	// dry-run preview never mutate project.GitHubAppStatus or publish project-updated).
+	if !extraRead && !isDryRunPreview(ctx) {
 		now := timeNow()
 		project.GitHubAppStatus = &store.GitHubAppProjectStatus{
 			State:         store.GitHubAppStateOK,
@@ -309,7 +309,12 @@ func (s *Server) mintGitHubAppTokenInternal(
 
 // updateProjectGitHubAppStatus is a helper to update a project's GitHub App status
 // via a narrow status-only store write so concurrent project updates are never reverted.
+// In dry-run preview (isDryRunPreview(ctx)), it is a no-op so simulate never writes
+// project status or publishes project-updated events.
 func (s *Server) updateProjectGitHubAppStatus(ctx context.Context, project *store.Project, state, errorCode, errorMessage string) {
+	if isDryRunPreview(ctx) {
+		return
+	}
 	now := timeNow()
 	project.GitHubAppStatus = &store.GitHubAppProjectStatus{
 		State:        state,

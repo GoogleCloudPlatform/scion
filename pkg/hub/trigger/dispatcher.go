@@ -333,7 +333,9 @@ type DispatcherConfig struct {
 	Metrics            DispatcherMetrics
 	Logger             *slog.Logger
 	Now                func() time.Time
-	RuleNow            func() time.Time // optional clock for ruleengine eval/compile timing (nil = real time.Now)
+	// RuleNow is a test-only clock override for ruleengine eval/compile timing.
+	// Production callers must leave RuleNow nil.
+	RuleNow func() time.Time
 }
 
 // DrainerOptions configures a durablequeue.Drainer driving a Dispatcher.

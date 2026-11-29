@@ -50,6 +50,8 @@ type triggerRuntime struct {
 	ruleMetrics          *trigger.OTelRuleEvalMetrics
 	templateRefusalAudit trigger.TemplateRefusalAuditSink
 	simulateAudit        trigger.SimulateAuditSink
+	simulateLastAt       map[string]time.Time // per-project 250ms simulate rate cap (§3.3)
+	simulateRateWindow   time.Duration        // zero uses defaultTriggerSimulateRateWindow (250ms); negative disables in tests
 	drainer              *durablequeue.Drainer
 	retryDrainer         *durablequeue.Drainer
 	cancel               context.CancelFunc
@@ -651,17 +653,32 @@ func (c serverTriggerCore) OnEventEvaluated(ctx context.Context, ev *store.Trigg
 // association_check_failed and returns an error so the durable queue backs off
 // and retries until MaxAge without refusing the event.
 func (c serverTriggerCore) AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (bool, error) {
+	if c.srv == nil {
+		if ev == nil || ev.SourceKind != store.TriggerSourceKindGitHub {
+			return true, nil
+		}
+		return false, nil
+	}
+	return c.srv.authorizeGitHubEventSource(ctx, ev, true)
+}
+
+// authorizeGitHubEventSource checks whether a github event's installation
+// association is authorized on its project. When persistStatus is true (live
+// dispatch), definitive/inconclusive failures update project.GitHubAppStatus
+// and successes clear prior error status; when false (dry-run simulate), the
+// check is strictly read-only.
+func (s *Server) authorizeGitHubEventSource(ctx context.Context, ev *store.TriggerEvent, persistStatus bool) (bool, error) {
 	if ev == nil || ev.SourceKind != store.TriggerSourceKindGitHub {
 		return true, nil
 	}
-	if c.srv == nil || c.srv.store == nil {
+	if s == nil || s.store == nil {
 		return false, nil
 	}
 	instID, err := strconv.ParseInt(strings.TrimSpace(ev.SourceID), 10, 64)
 	if err != nil || instID <= 0 {
 		return false, nil
 	}
-	project, err := c.srv.store.GetProject(ctx, ev.ProjectID)
+	project, err := s.store.GetProject(ctx, ev.ProjectID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
@@ -674,23 +691,31 @@ func (c serverTriggerCore) AuthorizeEventSource(ctx context.Context, ev *store.T
 	if project == nil || project.GitHubInstallationID == nil || *project.GitHubInstallationID != instID {
 		return false, nil
 	}
-	if _, authzErr := c.srv.authorizeGitHubAppAssociation(ctx, project, instID); authzErr != nil {
+	if _, authzErr := s.authorizeGitHubAppAssociation(ctx, project, instID); authzErr != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		errCode := githubAssociationErrorCode(authzErr)
-		c.srv.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateError,
-			errCode, githubAppStatusMessage(errCode))
+		if persistStatus {
+			errCode := githubAssociationErrorCode(authzErr)
+			s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateError,
+				errCode, githubAppStatusMessage(errCode))
+		}
 		if errors.Is(authzErr, errGitHubAssociationCheckFailed) {
-			slog.WarnContext(ctx, "GitHub trigger fire deferred: installation association check inconclusive; will retry",
-				"project_id", project.ID, "installation_id", instID, "event_id", ev.ID, "error", authzErr)
+			if persistStatus {
+				slog.WarnContext(ctx, "GitHub trigger fire deferred: installation association check inconclusive; will retry",
+					"project_id", project.ID, "installation_id", instID, "event_id", ev.ID, "error", authzErr)
+			}
 			return false, authzErr
 		}
-		slog.WarnContext(ctx, "GitHub trigger fire refused: installation association not authorized",
-			"project_id", project.ID, "installation_id", instID, "event_id", ev.ID, "error", authzErr)
+		if persistStatus {
+			slog.WarnContext(ctx, "GitHub trigger fire refused: installation association not authorized",
+				"project_id", project.ID, "installation_id", instID, "event_id", ev.ID, "error", authzErr)
+		}
 		return false, nil
 	}
-	c.srv.clearProjectGitHubAssociationErrorStatus(ctx, project)
+	if persistStatus {
+		s.clearProjectGitHubAssociationErrorStatus(ctx, project)
+	}
 	return true, nil
 }
 

@@ -95,7 +95,11 @@ func TestTriggerSimulate(t *testing.T) {
 
 	auditSink := &spySimulateAuditSink{}
 	f.srv.SetTriggerSimulateAuditSink(auditSink)
-	t.Cleanup(func() { f.srv.SetTriggerSimulateAuditSink(nil) })
+	f.srv.SetTriggerSimulateRateWindow(-1) // disable 250ms cap for sequential subtests; tested explicitly below
+	t.Cleanup(func() {
+		f.srv.SetTriggerSimulateAuditSink(nil)
+		f.srv.SetTriggerSimulateRateWindow(0)
+	})
 
 	// Create an outsider user who has no membership in f.projectID.
 	outsider := &store.User{
@@ -507,4 +511,324 @@ func TestTriggerSimulate(t *testing.T) {
 		})
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
+
+	t.Run("O3: per-project replica rate cap enforces 1 simulate per 250ms (429)", func(t *testing.T) {
+		f.srv.SetTriggerSimulateRateWindow(250 * time.Millisecond)
+		t.Cleanup(func() { f.srv.SetTriggerSimulateRateWindow(-1) })
+
+		rec1 := f.doTrigger(t, f.memberAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			EventID: ev.ID,
+		})
+		require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+
+		rec2 := f.doTrigger(t, f.memberAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			EventID: ev.ID,
+		})
+		assert.Equal(t, http.StatusTooManyRequests, rec2.Code, rec2.Body.String())
+		assert.Contains(t, rec2.Body.String(), ErrCodeRateLimited)
+	})
+
+	t.Run("O4: explicit triggerIds whose source does not match event reports source_mismatch", func(t *testing.T) {
+		rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			EventID:    ev.ID,
+			TriggerIDs: []string{trMatch.ID},
+		})
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		// Create a trigger bound to a different endpoint (agentEp) and simulate it against owner's ep event.
+		otherEpTrig := &store.Trigger{
+			ID:            api.NewUUID(),
+			ProjectID:     f.projectID,
+			Name:          "sim-other-ep-trig",
+			Status:        store.TriggerStatusActive,
+			SourceKind:    store.TriggerSourceKindWebhook,
+			SourceID:      agentEp.ID,
+			MatchTypes:    []string{"deploy.started"},
+			ActionType:    store.TriggerActionMessage,
+			ActionPayload: `{"agentId":"` + f.agentA.ID + `","message":"hi"}`,
+			CreatedAt:     time.Now().UTC(),
+			UpdatedAt:     time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, otherEpTrig))
+
+		recMismatch := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			EventID:    ev.ID,
+			TriggerIDs: []string{otherEpTrig.ID},
+		})
+		require.Equal(t, http.StatusOK, recMismatch.Code, recMismatch.Body.String())
+		var resp SimulateTriggersResponse
+		require.NoError(t, json.Unmarshal(recMismatch.Body.Bytes(), &resp))
+		require.Len(t, resp.Candidates, 1)
+		assert.Equal(t, trigger.CandidateOutcomeSkipped, resp.Candidates[0].Outcome)
+		assert.Equal(t, trigger.CandidateReasonSourceMismatch, resp.Candidates[0].Reason)
+	})
+
+	t.Run("R1: pure dry-run action preview writes zero scheduled-exec audits, zero mutation audits, and zero event publishes", func(t *testing.T) {
+		execAuditor := &spySimulateExecAuditor{}
+		f.srv.SetAuditLogger(execAuditor)
+		t.Cleanup(func() { f.srv.SetAuditLogger(nil) })
+
+		evPub := &spySimulateEventPublisher{NoopEventPublisher: NoopEventPublisher{}}
+		origPub := f.srv.events
+		f.srv.SetEventPublisher(evPub)
+		t.Cleanup(func() { f.srv.SetEventPublisher(origPub) })
+
+		// 1. Exec trigger (experiment off -> Preauthorize skipExecFire; and stopped agent -> Authorize skipExecFire).
+		execTrig := &store.Trigger{
+			ID:            api.NewUUID(),
+			ProjectID:     f.projectID,
+			Name:          "sim-exec-r1",
+			Status:        store.TriggerStatusActive,
+			SourceKind:    store.TriggerSourceKindWebhook,
+			SourceID:      ep.ID,
+			MatchTypes:    []string{"deploy.started"},
+			ActionType:    store.TriggerActionExec,
+			ActionPayload: `{"agentId":"` + f.agentA.ID + `","command":["true"],"timeoutSeconds":10}`,
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind: "user",
+				InitiatorPrincipalID:   f.owner.ID,
+				AuthorizationRevision:  1,
+			},
+			CreatedAt: time.Now().UTC(),
+			UpdatedAt: time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, execTrig))
+
+		// 2. Dispatch_agent trigger authored by member requesting "full" role, then revoke/deny CanDelegate
+		// by giving the author a viewer-only role (or requesting admin/full role that member cannot delegate).
+		memberDenyTrig := &store.Trigger{
+			ID:            api.NewUUID(),
+			ProjectID:     f.projectID,
+			Name:          "sim-delegate-deny-r1",
+			Status:        store.TriggerStatusActive,
+			SourceKind:    store.TriggerSourceKindWebhook,
+			SourceID:      ep.ID,
+			MatchTypes:    []string{"deploy.started"},
+			ActionType:    store.TriggerActionDispatchAgent,
+			ActionPayload: `{"template":"default","task":"hi","agentRole":"full"}`,
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind: "user",
+				InitiatorPrincipalID:   f.member.ID,
+				AuthorizationRevision:  1,
+			},
+			CreatedAt: time.Now().UTC(),
+			UpdatedAt: time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, memberDenyTrig))
+
+		mutBefore, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{Limit: 200})
+		require.NoError(t, err)
+
+		// (a) exec with hub.exec_schedules off -> authority: skipped, 0 scheduled-exec audits
+		setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, false)
+		recExecOff := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			EventID:    ev.ID,
+			TriggerIDs: []string{execTrig.ID},
+		})
+		require.Equal(t, http.StatusOK, recExecOff.Code, recExecOff.Body.String())
+		var respExecOff SimulateTriggersResponse
+		require.NoError(t, json.Unmarshal(recExecOff.Body.Bytes(), &respExecOff))
+		require.Len(t, respExecOff.Candidates, 1)
+		require.Len(t, respExecOff.Candidates[0].Actions, 1)
+		assert.Equal(t, trigger.ActionCheckSkipped, respExecOff.Candidates[0].Actions[0].Authority)
+		assert.Empty(t, execAuditor.snapshot(), "simulate with exec experiment off must emit zero scheduled-exec audits")
+
+		// (b) exec with hub.exec_schedules on + stopped target agent -> Authorize skipExecFire, 0 scheduled-exec audits
+		setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, true)
+		t.Cleanup(func() { setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, false) })
+		recExecStopped := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			EventID:    ev.ID,
+			TriggerIDs: []string{execTrig.ID},
+		})
+		require.Equal(t, http.StatusOK, recExecStopped.Code, recExecStopped.Body.String())
+		assert.Empty(t, execAuditor.snapshot(), "simulate with stopped exec target must emit zero scheduled-exec audits")
+
+		// (c) dispatch_agent with CanDelegate deny -> authority: refused, 0 new mutation-audit rows
+		recDelegateDeny := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			EventID:    ev.ID,
+			TriggerIDs: []string{memberDenyTrig.ID},
+		})
+		require.Equal(t, http.StatusOK, recDelegateDeny.Code, recDelegateDeny.Body.String())
+		var respDeny SimulateTriggersResponse
+		require.NoError(t, json.Unmarshal(recDelegateDeny.Body.Bytes(), &respDeny))
+		require.Len(t, respDeny.Candidates, 1)
+		require.Len(t, respDeny.Candidates[0].Actions, 1)
+		assert.Equal(t, trigger.ActionCheckRefused, respDeny.Candidates[0].Actions[0].Authority)
+
+		mutAfter, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{Limit: 200})
+		require.NoError(t, err)
+		assert.Equal(t, len(mutBefore), len(mutAfter), "simulate with CanDelegate deny must write zero mutation_audit rows")
+		assert.Zero(t, evPub.count.Load(), "simulate must publish zero event-bus events")
+	})
+
+	t.Run("R2: dry-run GitHub enrichment writes no project.GitHubAppStatus and publishes no project-updated", func(t *testing.T) {
+		setExperimentDefaultForTest(t, f.srv, experiments.GitHubTriggers, true)
+		t.Cleanup(func() { setExperimentDefaultForTest(t, f.srv, experiments.GitHubTriggers, false) })
+
+		evPub := &spySimulateEventPublisher{NoopEventPublisher: NoopEventPublisher{}}
+		origPub := f.srv.events
+		f.srv.SetEventPublisher(evPub)
+		t.Cleanup(func() { f.srv.SetEventPublisher(origPub) })
+
+		// Bind a GitHub installation to f.projectID with GitHubAppStatus == nil.
+		instID := int64(99001)
+		require.NoError(t, f.store.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+			InstallationID: instID,
+			AccountLogin:   "org",
+			AccountType:    "Organization",
+			AppID:          12345,
+			Status:         store.GitHubInstallationStatusActive,
+		}))
+		proj, err := f.store.GetProject(ctx, f.projectID)
+		require.NoError(t, err)
+		proj.GitHubInstallationID = &instID
+		proj.GitHubAppStatus = nil
+		require.NoError(t, f.store.UpdateProject(ctx, proj))
+		// Mark f.owner as super-admin so authorizeGitHubAppAssociation passes via admin binding.
+		rd, err := f.store.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+		require.NoError(t, err)
+		require.NoError(t, f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               api.NewUUID(),
+			PrincipalType:    "user",
+			PrincipalID:      f.owner.ID,
+			RoleDefinitionID: rd.ID,
+			ScopeType:        store.RoleScopeSystem,
+			ScopeID:          "",
+			CreatedAt:        time.Now().UTC(),
+		}))
+		// Update binding actor so admin-binding check passes.
+		proj.CreatedBy = f.owner.ID
+		require.NoError(t, f.store.UpdateProject(ctx, proj))
+		// Reset any publish counts from setup.
+		evPub.count.Store(0)
+
+		ghTrig := &store.Trigger{
+			ID:            api.NewUUID(),
+			ProjectID:     f.projectID,
+			Name:          "sim-gh-r2",
+			Status:        store.TriggerStatusActive,
+			SourceKind:    store.TriggerSourceKindGitHub,
+			SourceID:      "",
+			MatchTypes:    []string{"issue_comment.created"},
+			ActionType:    store.TriggerActionMessage,
+			ActionPayload: `{"agentId":"` + f.agentA.ID + `","message":"hi"}`,
+			CreatedAt:     time.Now().UTC(),
+			UpdatedAt:     time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, ghTrig))
+
+		// (a) Unenriched PR issue_comment event (no "enriched" attribute) -> runs dry-run enricher,
+		// hits mint path, MUST NOT write project.GitHubAppStatus or publish project-updated.
+		unenrichedEv := &store.TriggerEvent{
+			ID:         api.NewUUID(),
+			ProjectID:  f.projectID,
+			SourceKind: store.TriggerSourceKindGitHub,
+			SourceID:   "99001",
+			Type:       "issue_comment.created",
+			Subject:    "github:org/repo#1",
+			DedupKey:   "sim-gh-unenriched-1",
+			OccurredAt: eventTime,
+			ReceivedAt: eventTime,
+			Attributes: map[string]string{
+				"event":           "issue_comment",
+				"is_pull_request": "true",
+				"repo":            "org/repo",
+				"number":          "1",
+			},
+			Payload:      `{"action":"created"}`,
+			PayloadBytes: 20,
+			Status:       store.TriggerEventStatusProcessed,
+			CreatedAt:    eventTime,
+		}
+		require.NoError(t, f.store.CreateTriggerEvent(ctx, unenrichedEv))
+
+		recUnenriched := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			EventID:    unenrichedEv.ID,
+			TriggerIDs: []string{ghTrig.ID},
+		})
+		require.Equal(t, http.StatusOK, recUnenriched.Code, recUnenriched.Body.String())
+		var respUnenriched SimulateTriggersResponse
+		require.NoError(t, json.Unmarshal(recUnenriched.Body.Bytes(), &respUnenriched))
+
+		projAfter, err := f.store.GetProject(ctx, f.projectID)
+		require.NoError(t, err)
+		assert.Nil(t, projAfter.GitHubAppStatus, "dry-run GitHub enrichment must NOT write project.GitHubAppStatus")
+		assert.Zero(t, evPub.count.Load(), "dry-run GitHub enrichment must NOT publish project-updated")
+
+		// (b) Stored-enriched PR issue_comment event -> prefers stored enrichment, zero mint/status/publish.
+		storedEnrichedEv := &store.TriggerEvent{
+			ID:         api.NewUUID(),
+			ProjectID:  f.projectID,
+			SourceKind: store.TriggerSourceKindGitHub,
+			SourceID:   "99001",
+			Type:       "issue_comment.created",
+			Subject:    "github:org/repo#2",
+			DedupKey:   "sim-gh-stored-1",
+			OccurredAt: eventTime,
+			ReceivedAt: eventTime,
+			Attributes: map[string]string{
+				"event":           "issue_comment",
+				"is_pull_request": "true",
+				"repo":            "org/repo",
+				"number":          "2",
+				"enriched":        "true",
+			},
+			Payload:      `{"action":"created"}`,
+			PayloadBytes: 20,
+			Status:       store.TriggerEventStatusProcessed,
+			CreatedAt:    eventTime,
+		}
+		require.NoError(t, f.store.CreateTriggerEvent(ctx, storedEnrichedEv))
+
+		recStored := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			EventID:    storedEnrichedEv.ID,
+			TriggerIDs: []string{ghTrig.ID},
+		})
+		require.Equal(t, http.StatusOK, recStored.Code, recStored.Body.String())
+		var respStored SimulateTriggersResponse
+		require.NoError(t, json.Unmarshal(recStored.Body.Bytes(), &respStored))
+		assert.Contains(t, respStored.Notes, "enrichment: stored")
+		assert.NotContains(t, respStored.Notes, "source enrichment run now, not as of the event")
+
+		projAfter2, err := f.store.GetProject(ctx, f.projectID)
+		require.NoError(t, err)
+		assert.Nil(t, projAfter2.GitHubAppStatus, "stored-enriched simulate must NOT write project.GitHubAppStatus")
+		assert.Zero(t, evPub.count.Load(), "stored-enriched simulate must NOT publish project-updated")
+	})
+}
+
+type spySimulateExecAuditor struct {
+	mu      sync.Mutex
+	records []ScheduledExecAuditEvent
+}
+
+func (s *spySimulateExecAuditor) LogAuditEvent(_ context.Context, _ AuditEvent) {}
+
+func (s *spySimulateExecAuditor) LogScheduledExecEvent(_ context.Context, ev ScheduledExecAuditEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = append(s.records, ev)
+}
+
+func (s *spySimulateExecAuditor) snapshot() []ScheduledExecAuditEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]ScheduledExecAuditEvent, len(s.records))
+	copy(out, s.records)
+	return out
+}
+
+type spySimulateEventPublisher struct {
+	NoopEventPublisher
+	count atomic.Int32
+}
+
+func (p *spySimulateEventPublisher) PublishProjectUpdated(_ context.Context, _ *store.Project) {
+	p.count.Add(1)
+}
+func (p *spySimulateEventPublisher) PublishAgentCreated(_ context.Context, _ *store.Agent) {
+	p.count.Add(1)
+}
+func (p *spySimulateEventPublisher) PublishAgentStatus(_ context.Context, _ *store.Agent) {
+	p.count.Add(1)
 }

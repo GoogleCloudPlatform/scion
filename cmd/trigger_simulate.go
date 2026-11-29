@@ -24,9 +24,10 @@ import (
 )
 
 var (
-	triggerSimulateEventRef string
-	triggerSimulateTriggers []string
-	triggerSimulateFormat   string
+	triggerSimulateEventRef      string
+	triggerSimulateTriggers      []string
+	triggerSimulateFormat        string
+	triggerSimulateIncludeValues bool
 )
 
 var triggerSimulateCmd = &cobra.Command{
@@ -78,10 +79,16 @@ func runTriggerSimulate(cmd *cobra.Command, args []string) error {
 		triggerIDs = append(triggerIDs, fullID)
 	}
 
-	resp, err := hubCtx.Client.Triggers(projectID).Simulate(ctx, &hubclient.SimulateTriggersRequest{
+	simReq := &hubclient.SimulateTriggersRequest{
 		EventID:    fullEventID,
 		TriggerIDs: triggerIDs,
-	})
+	}
+	if cmd != nil && cmd.Flags().Changed("include-values") {
+		v := triggerSimulateIncludeValues
+		simReq.IncludeValues = &v
+	}
+
+	resp, err := hubCtx.Client.Triggers(projectID).Simulate(ctx, simReq)
 	if err != nil {
 		return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to simulate triggers: %w", formatTriggerAPIError(err)))
 	}
@@ -198,4 +205,5 @@ func init() {
 	triggerSimulateCmd.Flags().StringVar(&triggerSimulateEventRef, "event", "", "Stored trigger event ID (or unique prefix) to simulate against (required)")
 	triggerSimulateCmd.Flags().StringArrayVar(&triggerSimulateTriggers, "trigger", nil, "Limit simulation to specific trigger ID or name (repeatable)")
 	triggerSimulateCmd.Flags().StringVar(&triggerSimulateFormat, "format", "text", "Output format: text or json")
+	triggerSimulateCmd.Flags().BoolVar(&triggerSimulateIncludeValues, "include-values", false, "Include event subject/attributes and derived subject values in the response (defaults to true for users, false for agents when omitted)")
 }

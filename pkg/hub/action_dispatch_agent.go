@@ -847,15 +847,17 @@ func (s *Server) authorizeDispatchAgentFire(
 		ScopeID:   projectID,
 	})
 	if !delegateDecision.Allowed {
-		s.emitMutationAudit(ctx, &store.MutationAuditRecord{
-			MutationType:       mutationTypeAgentDelegation,
-			ActorPrincipalKind: auth.PrincipalKind,
-			ActorPrincipalID:   auth.PrincipalID,
-			TargetType:         targetType,
-			TargetID:           fireID,
-			CanDelegateResult:  "deny",
-			CanDelegateReason:  delegateDecision.Reason,
-		})
+		if !isDryRunPreview(ctx) {
+			s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+				MutationType:       mutationTypeAgentDelegation,
+				ActorPrincipalKind: auth.PrincipalKind,
+				ActorPrincipalID:   auth.PrincipalID,
+				TargetType:         targetType,
+				TargetID:           fireID,
+				CanDelegateResult:  "deny",
+				CanDelegateReason:  delegateDecision.Reason,
+			})
+		}
 		return headlessResolvedRole{}, nil, fmt.Errorf("scheduled dispatch principal %s %q failed CanDelegate at fire time: %s",
 			auth.PrincipalKind, auth.PrincipalID, delegateDecision.Reason)
 	}
@@ -934,27 +936,31 @@ func (a *dispatchAgentAction) Authorize(
 		if errors.Is(err, errDispatchAgentProjectLookup) {
 			return nil, nil, err
 		}
-		slog.Warn("Scheduler: dispatch_agent refused at fire time",
-			"eventID", fireID,
-			"definitionKind", req.Authority.DefinitionKind,
-			"definitionID", req.Authority.DefinitionID,
-			"projectID", req.ProjectID,
-			"principal_kind", auth.PrincipalKind,
-			"principal_id", auth.PrincipalID,
-			"authorization_revision", auth.Revision,
-			"error", err)
+		if !isDryRunPreview(ctx) {
+			slog.Warn("Scheduler: dispatch_agent refused at fire time",
+				"eventID", fireID,
+				"definitionKind", req.Authority.DefinitionKind,
+				"definitionID", req.Authority.DefinitionID,
+				"projectID", req.ProjectID,
+				"principal_kind", auth.PrincipalKind,
+				"principal_id", auth.PrincipalID,
+				"authorization_revision", auth.Revision,
+				"error", err)
+		}
 		return nil, dispatchAgentRefusalReason(req, err), nil
 	}
 
 	edgeCeiling, edgeProvenance, err := s.fireEffectCeiling(ctx, auth)
 	if err != nil {
 		if errors.Is(err, errScheduledAuthorityDenied) {
-			slog.Warn("Scheduler: dispatch_agent ceiling denied at fire time",
-				"eventID", fireID,
-				"definitionKind", req.Authority.DefinitionKind,
-				"definitionID", req.Authority.DefinitionID,
-				"projectID", req.ProjectID,
-				"error", err)
+			if !isDryRunPreview(ctx) {
+				slog.Warn("Scheduler: dispatch_agent ceiling denied at fire time",
+					"eventID", fireID,
+					"definitionKind", req.Authority.DefinitionKind,
+					"definitionID", req.Authority.DefinitionID,
+					"projectID", req.ProjectID,
+					"error", err)
+			}
 			return nil, dispatchAgentRefusalReason(req, err), nil
 		}
 		return nil, nil, err

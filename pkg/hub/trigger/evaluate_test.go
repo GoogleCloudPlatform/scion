@@ -615,3 +615,397 @@ func TestEvaluate_DryRun_SubjectClaimsWithoutPeekLive_NeverCallsLive(t *testing.
 	assert.Equal(t, "org/repo#77", res.Candidates[0].Subject.Value)
 	assert.Empty(t, res.Candidates[0].Subject.AgentID)
 }
+
+type uncertainStubDialect struct{}
+
+func (uncertainStubDialect) Name() string { return "uncertain_stub" }
+func (uncertainStubDialect) Declares() ruleengine.Capabilities {
+	return ruleengine.Capabilities{ResultKinds: []ruleengine.Kind{ruleengine.KindFilter}}
+}
+func (uncertainStubDialect) Compile(_ context.Context, _ string, k ruleengine.Kind, env ruleengine.EnvironmentRef) (ruleengine.Compiled, error) {
+	return ruleengine.NewCompiled(env.Consumer, "uncertain_stub", k, "u"), nil
+}
+func (uncertainStubDialect) Evaluate(_ context.Context, _ ruleengine.Compiled, _ ruleengine.Input, _ ruleengine.Budget) (ruleengine.Decision, error) {
+	return ruleengine.Decision{}, &ruleengine.UncertainError{Reason: "abstain"}
+}
+
+type advancingClockDialect struct {
+	step func()
+}
+
+func (advancingClockDialect) Name() string { return "slow_clock" }
+func (advancingClockDialect) Declares() ruleengine.Capabilities {
+	return ruleengine.Capabilities{ResultKinds: []ruleengine.Kind{ruleengine.KindFilter}}
+}
+func (advancingClockDialect) Compile(_ context.Context, _ string, k ruleengine.Kind, env ruleengine.EnvironmentRef) (ruleengine.Compiled, error) {
+	return ruleengine.NewCompiled(env.Consumer, "slow_clock", k, "s"), nil
+}
+func (a advancingClockDialect) Evaluate(_ context.Context, _ ruleengine.Compiled, _ ruleengine.Input, _ ruleengine.Budget) (ruleengine.Decision, error) {
+	if a.step != nil {
+		a.step()
+	}
+	return ruleengine.Decision{Kind: ruleengine.KindFilter, Bool: true}, nil
+}
+
+// TestEvaluate_GoldenRuleTraceByteIdentical_O1 covers O1 golden fixtures:
+// uncertain, budget-exceeded (advancing fake RuleNow clock), and paused (dry run).
+func TestEvaluate_GoldenRuleTraceByteIdentical_O1(t *testing.T) {
+	ctx := context.Background()
+	fixedNow := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+
+	t.Run("uncertain dialect golden bytes", func(t *testing.T) {
+		celEng, err := celengine.New(triggerrule.Env(), triggerrule.Stage1Limits(), triggerrule.Stage1CacheConfig())
+		require.NoError(t, err)
+		celDialect, err := ruleengine.NewCELDialect(celEng)
+		require.NoError(t, err)
+		re := ruleengine.NewEngine()
+		require.NoError(t, re.Register(celDialect))
+		require.NoError(t, re.Register(uncertainStubDialect{}))
+		require.NoError(t, re.AllowConsumerDialects(
+			triggerrule.ConsumerName,
+			ruleengine.Grant(ruleengine.DialectCEL),
+			ruleengine.Grant("uncertain_stub"),
+		))
+		rules, err := triggerrule.New(re)
+		require.NoError(t, err)
+
+		st := newMemTriggerStore()
+		core := &fakeCore{}
+		core.enabled.Store(true)
+		ev := &store.TriggerEvent{
+			ID: "ev-o1-uncertain", ProjectID: "proj-1",
+			SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+			Type: "deploy.started", Subject: "svc/api", Status: store.TriggerEventStatusPending,
+			Payload: `{}`, OccurredAt: fixedNow, ReceivedAt: fixedNow,
+		}
+		st.events[ev.ID] = ev
+		st.triggers = append(st.triggers, &store.Trigger{
+			ID: "tr-o1-uncertain", ProjectID: "proj-1", Name: "uncertain",
+			Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+			MatchTypes: []string{"deploy.started"},
+			MatchRules: []store.TriggerMatchRule{
+				{Dialect: "uncertain_stub", Expr: "maybe"},
+				{Dialect: "cel", Expr: "true"},
+			},
+			ActionType: store.TriggerActionMessage, ActionPayload: `{"agentId":"ag-1","message":"hi"}`,
+			InitiatorAttribution: store.InitiatorAttribution{AuthorizationRevision: 1},
+			CreatedAt:            fixedNow,
+		})
+
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core: core, Store: st, Rules: rules,
+			Now: func() time.Time { return fixedNow }, RuleNow: func() time.Time { return fixedNow },
+		})
+		require.NoError(t, err)
+		qp, _ := json.Marshal(trigger.EventQueuePayload{Version: trigger.EventQueuePayloadVersion, EventID: ev.ID})
+		res := disp.HandleItem(ctx, durablequeue.Item{Payload: qp}, nopLease{})
+		require.True(t, res.Done, "err=%v", res.Err)
+
+		st.mu.Lock()
+		var gotFire *store.TriggerFire
+		for _, f := range st.fires {
+			gotFire = f
+		}
+		st.mu.Unlock()
+		require.NotNil(t, gotFire)
+		assert.Equal(t, store.TriggerFireStatusSkipped, gotFire.Status)
+		assert.Equal(t, trigger.ErrFireRuleUncertain, gotFire.Error)
+		assert.Equal(t,
+			`{"elements":[{"i":1,"dialect":"uncertain_stub","class":"uncertain","reason":"abstain","duration_ms":0}],"unexecuted":[2],"budget_remaining_ms":1000}`,
+			gotFire.RuleTrace,
+		)
+	})
+
+	t.Run("budget-exceeded mid-chain golden bytes with advancing RuleNow clock", func(t *testing.T) {
+		curTime := fixedNow
+		adv := advancingClockDialect{
+			step: func() { curTime = curTime.Add(1500 * time.Millisecond) },
+		}
+		celEng, err := celengine.New(triggerrule.Env(), triggerrule.Stage1Limits(), triggerrule.Stage1CacheConfig())
+		require.NoError(t, err)
+		celDialect, err := ruleengine.NewCELDialect(celEng)
+		require.NoError(t, err)
+		re := ruleengine.NewEngine()
+		require.NoError(t, re.Register(celDialect))
+		require.NoError(t, re.Register(adv))
+		require.NoError(t, re.AllowConsumerDialects(
+			triggerrule.ConsumerName,
+			ruleengine.Grant(ruleengine.DialectCEL),
+			ruleengine.Grant("slow_clock"),
+		))
+		rules, err := triggerrule.New(re)
+		require.NoError(t, err)
+
+		st := newMemTriggerStore()
+		core := &fakeCore{}
+		core.enabled.Store(true)
+		ev := &store.TriggerEvent{
+			ID: "ev-o1-budget", ProjectID: "proj-1",
+			SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+			Type: "deploy.started", Subject: "svc/api", Status: store.TriggerEventStatusPending,
+			Payload: `{}`, OccurredAt: fixedNow, ReceivedAt: fixedNow,
+		}
+		st.events[ev.ID] = ev
+		st.triggers = append(st.triggers, &store.Trigger{
+			ID: "tr-o1-budget", ProjectID: "proj-1", Name: "budget",
+			Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+			MatchTypes: []string{"deploy.started"},
+			MatchRules: []store.TriggerMatchRule{
+				{Dialect: "slow_clock", Expr: "slow"},
+				{Dialect: "cel", Expr: "true"},
+			},
+			ActionType: store.TriggerActionMessage, ActionPayload: `{"agentId":"ag-1","message":"hi"}`,
+			InitiatorAttribution: store.InitiatorAttribution{AuthorizationRevision: 1},
+			CreatedAt:            fixedNow,
+		})
+
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core: core, Store: st, Rules: rules,
+			RuleBudget: time.Second,
+			Now:        func() time.Time { return fixedNow },
+			RuleNow:    func() time.Time { return curTime },
+		})
+		require.NoError(t, err)
+		qp, _ := json.Marshal(trigger.EventQueuePayload{Version: trigger.EventQueuePayloadVersion, EventID: ev.ID})
+		res := disp.HandleItem(ctx, durablequeue.Item{Payload: qp}, nopLease{})
+		require.True(t, res.Done, "err=%v", res.Err)
+
+		st.mu.Lock()
+		var gotFire *store.TriggerFire
+		for _, f := range st.fires {
+			gotFire = f
+		}
+		st.mu.Unlock()
+		require.NotNil(t, gotFire)
+		assert.Equal(t, store.TriggerFireStatusSkipped, gotFire.Status)
+		assert.Equal(t, trigger.ErrFireRuleBudgetExhausted, gotFire.Error)
+		assert.Equal(t,
+			`{"elements":[{"i":1,"dialect":"slow_clock","class":"budget","reason":"budget_exhausted","duration_ms":1500}],"unexecuted":[2],"budget_remaining_ms":0}`,
+			gotFire.RuleTrace,
+		)
+	})
+
+	t.Run("paused trigger dry-run trace", func(t *testing.T) {
+		rules := newTestCELRules(t)
+		ev := &hubfire.FireEvent{
+			ID: "ev-o1-paused", ProjectID: "proj-1",
+			SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+			Type: "deploy.started", Subject: "svc/api", Payload: []byte(`{}`),
+		}
+		tr := &store.Trigger{
+			ID: "tr-o1-paused", ProjectID: "proj-1", Name: "paused",
+			Status: store.TriggerStatusPaused, SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+			MatchTypes: []string{"deploy.started"},
+			MatchRules: []store.TriggerMatchRule{{Dialect: "cel", Expr: "true"}},
+		}
+		res, err := trigger.Evaluate(ctx, trigger.EvalInput{
+			Event: ev, Triggers: []*store.Trigger{tr}, Mode: trigger.EvalDryRun,
+		}, trigger.EvalDeps{Rules: rules})
+		require.NoError(t, err)
+		require.Len(t, res.Candidates, 1)
+		assert.Equal(t, trigger.CandidateOutcomeSkipped, res.Candidates[0].Outcome)
+		assert.Equal(t, trigger.CandidateReasonPaused, res.Candidates[0].Reason)
+		assert.Empty(t, res.Candidates[0].Elements)
+		assert.Equal(t, "0/0", res.Candidates[0].MatchedThrough)
+	})
+}
+
+type spyLease struct {
+	renewCalls atomic.Int32
+	held       bool
+	onRenew    func()
+}
+
+func (s *spyLease) Renew(context.Context) (bool, error) {
+	s.renewCalls.Add(1)
+	if s.onRenew != nil {
+		s.onRenew()
+	}
+	return s.held, nil
+}
+
+type fakeCoreWithEnricher struct {
+	fakeCore
+	enricher *fakeDryRunEnricher
+}
+
+func (c *fakeCoreWithEnricher) NeedsEnrichment(ev *hubfire.FireEvent) bool {
+	return c.enricher.NeedsEnrichment(ev)
+}
+func (c *fakeCoreWithEnricher) Enrich(ctx context.Context, ev *hubfire.FireEvent) (map[string]string, map[string][]string, error) {
+	return c.enricher.Enrich(ctx, ev)
+}
+
+// TestDispatcher_RenewsLeaseBeforeEnrichment kills O2 mutant m1b (skipping lease
+// renewal before SourceEnricher.Enrich).
+func TestDispatcher_RenewsLeaseBeforeEnrichment(t *testing.T) {
+	ctx := context.Background()
+	fixedNow := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	rules := newTestCELRules(t)
+
+	st := newMemTriggerStore()
+	enr := &fakeDryRunEnricher{}
+	core := &fakeCoreWithEnricher{enricher: enr}
+	core.enabled.Store(true)
+
+	ev := &store.TriggerEvent{
+		ID: "ev-lease-enrich", ProjectID: "proj-1",
+		SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+		Type: "issue.opened", Subject: "org/repo#1", Status: store.TriggerEventStatusPending,
+		Payload: `{}`, OccurredAt: fixedNow, ReceivedAt: fixedNow,
+	}
+	st.events[ev.ID] = ev
+	st.triggers = append(st.triggers, &store.Trigger{
+		ID: "tr-lease-enrich", ProjectID: "proj-1", Name: "t",
+		Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+		MatchTypes: []string{"issue.opened"},
+		ActionType: store.TriggerActionMessage, ActionPayload: `{"agentId":"ag-1","message":"hi"}`,
+		CreatedAt: fixedNow,
+	})
+
+	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core: core, Store: st, Rules: rules, Now: func() time.Time { return fixedNow },
+	})
+	require.NoError(t, err)
+	qp, _ := json.Marshal(trigger.EventQueuePayload{Version: trigger.EventQueuePayloadVersion, EventID: ev.ID})
+
+	// Lease lost right before enrichment -> Enrich must NOT be called.
+	lostLease := &spyLease{held: false}
+	res := disp.HandleItem(ctx, durablequeue.Item{Payload: qp}, lostLease)
+	require.Error(t, res.Err)
+	assert.Contains(t, res.Err.Error(), "queue lease lost")
+	assert.Equal(t, int32(1), lostLease.renewCalls.Load(), "lease.Renew must be called before Enrich")
+	assert.Zero(t, enr.calls.Load(), "Enrich must not run when lease is lost")
+}
+
+// TestDispatcher_CorruptActionsIncrementsMatchCount kills O2 mutant m1c
+// (corrupt_actions failing to increment match_count on MarkTriggerEventProcessed).
+func TestDispatcher_CorruptActionsIncrementsMatchCount(t *testing.T) {
+	ctx := context.Background()
+	fixedNow := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	rules := newTestCELRules(t)
+
+	st := newMemTriggerStore()
+	core := &fakeCore{}
+	core.enabled.Store(true)
+
+	ev := &store.TriggerEvent{
+		ID: "ev-corrupt-act", ProjectID: "proj-1",
+		SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+		Type: "deploy.started", Subject: "svc/api", Status: store.TriggerEventStatusPending,
+		Payload: `{}`, OccurredAt: fixedNow, ReceivedAt: fixedNow,
+	}
+	st.events[ev.ID] = ev
+	st.triggers = append(st.triggers, &store.Trigger{
+		ID: "tr-corrupt-act", ProjectID: "proj-1", Name: "corrupt-act",
+		Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+		MatchTypes:     []string{"deploy.started"},
+		ActionsCorrupt: true,
+		CreatedAt:      fixedNow,
+	})
+
+	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core: core, Store: st, Rules: rules, Now: func() time.Time { return fixedNow },
+	})
+	require.NoError(t, err)
+	qp, _ := json.Marshal(trigger.EventQueuePayload{Version: trigger.EventQueuePayloadVersion, EventID: ev.ID})
+	res := disp.HandleItem(ctx, durablequeue.Item{Payload: qp}, nopLease{})
+	require.True(t, res.Done, "err=%v", res.Err)
+
+	st.mu.Lock()
+	gotEv := st.events[ev.ID]
+	st.mu.Unlock()
+	assert.Equal(t, 1, gotEv.MatchCount, "corrupt_actions candidate matched rules so match_count must be incremented")
+}
+
+// TestEvaluate_DryRun_MetricSilence kills O2 mutant m6 (dry run emitting
+// OnRuleEval or OnCompileMiss live metrics).
+func TestEvaluate_DryRun_MetricSilence(t *testing.T) {
+	ctx := context.Background()
+	rules := newTestCELRules(t)
+
+	var ruleEvalCalls, compileMissCalls atomic.Int32
+	ev := &hubfire.FireEvent{
+		ID: "ev-metric-silence", ProjectID: "proj-1",
+		SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+		Type: "deploy.started", Subject: "svc/api", Payload: []byte(`{"env":"prod"}`),
+	}
+	tr := &store.Trigger{
+		ID: "tr-metric-silence", ProjectID: "proj-1", Name: "m",
+		Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+		MatchTypes:    []string{"deploy.started"},
+		MatchRules:    []store.TriggerMatchRule{{Dialect: "cel", Expr: `event.payload.env == "prod"`}},
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"agentId":"ag-1","message":"hi"}`,
+	}
+
+	_, err := trigger.Evaluate(ctx, trigger.EvalInput{
+		Event: ev, Triggers: []*store.Trigger{tr}, Mode: trigger.EvalDryRun,
+	}, trigger.EvalDeps{
+		Rules: rules,
+		OnRuleEval: func(context.Context, string, string, time.Duration) {
+			ruleEvalCalls.Add(1)
+		},
+		OnCompileMiss: func(string) {
+			compileMissCalls.Add(1)
+		},
+	})
+	require.NoError(t, err)
+	assert.Zero(t, ruleEvalCalls.Load(), "EvalDryRun must never emit OnRuleEval metrics")
+	assert.Zero(t, compileMissCalls.Load(), "EvalDryRun must never emit OnCompileMiss metrics")
+}
+
+// TestEvaluate_DryRun_SourceMismatchAndMissingPreviewers covers O4, O5, and the
+// nil-SubjectClaims nit (no permissive "ok" or "free" defaults in dry run).
+func TestEvaluate_DryRun_SourceMismatchAndMissingPreviewers(t *testing.T) {
+	ctx := context.Background()
+	rules := newTestCELRules(t)
+
+	ev := &hubfire.FireEvent{
+		ID: "ev-o4-o5", ProjectID: "proj-1",
+		SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+		Type: "deploy.started", Subject: "svc/api", Payload: []byte(`{}`),
+	}
+	trWrongEndpoint := &store.Trigger{
+		ID: "tr-wrong-ep", ProjectID: "proj-1", Name: "wrong-ep",
+		Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-OTHER",
+		MatchTypes: []string{"deploy.started"},
+	}
+	trMatchedNoPreviewers := &store.Trigger{
+		ID: "tr-no-prev", ProjectID: "proj-1", Name: "no-prev",
+		Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindWebhook, SourceID: "ep-1",
+		MatchTypes:  []string{"deploy.started"},
+		SubjectMode: store.TriggerSubjectModeSkip,
+		Actions: []store.TriggerAction{
+			{Type: store.TriggerActionDispatchAgent, Payload: `{"template":"default","task":"hi"}`},
+			{Type: store.TriggerActionMessage, Payload: `{"agentId":"ag-1","message":"hi"}`},
+		},
+	}
+
+	res, err := trigger.Evaluate(ctx, trigger.EvalInput{
+		Event: ev, Triggers: []*store.Trigger{trWrongEndpoint, trMatchedNoPreviewers}, Mode: trigger.EvalDryRun,
+	}, trigger.EvalDeps{
+		Rules: rules,
+		// Deliberately nil: SubjectClaims, PreFireRefuser, ActionPreviewer, LimitsPreviewer.
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Candidates, 2)
+
+	// O4: mismatched source trigger is skipped with source_mismatch.
+	assert.Equal(t, trigger.CandidateOutcomeSkipped, res.Candidates[0].Outcome)
+	assert.Equal(t, trigger.CandidateReasonSourceMismatch, res.Candidates[0].Reason)
+
+	// O5 + Nit: missing previewers and SubjectClaims report "unknown", never "ok"/"free".
+	c1 := res.Candidates[1]
+	assert.Equal(t, trigger.CandidateOutcomeMatched, c1.Outcome)
+	require.NotNil(t, c1.Subject)
+	assert.Equal(t, trigger.SubjectPreviewUnknown, c1.Subject.Preview)
+	require.Len(t, c1.Actions, 2)
+	assert.Equal(t, trigger.ActionCheckUnknown, c1.Actions[0].Validate)
+	assert.Equal(t, trigger.ActionCheckUnknown, c1.Actions[0].Authority)
+	assert.Equal(t, trigger.ActionCheckUnknown, c1.Actions[1].Validate)
+	assert.Equal(t, trigger.ActionCheckUnknown, c1.Actions[1].Authority)
+	require.NotNil(t, c1.Limits)
+	assert.Equal(t, trigger.LimitPreviewUnknown, c1.Limits.Rate)
+	assert.Equal(t, trigger.LimitPreviewUnknown, c1.Limits.Concurrency)
+}

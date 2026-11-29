@@ -882,6 +882,7 @@ func (r *Rules) Match(ctx context.Context, scope celengine.CacheScope, rule Rule
 
 	dec, err := r.engine.Evaluate(ctx, compiled, ruleengine.Input{Activation: act.toMap()}, ruleengine.Budget{
 		Tracker: cfg.tracker,
+		Now:     cfg.now,
 	})
 	if err != nil {
 		return false, err
@@ -1497,6 +1498,7 @@ func (r *Rules) Subject(ctx context.Context, scope celengine.CacheScope, rule Ru
 
 	dec, err := r.engine.Evaluate(ctx, compiled, ruleengine.Input{Activation: act.toMap()}, ruleengine.Budget{
 		Tracker: cfg.tracker,
+		Now:     cfg.now,
 	})
 	if err != nil {
 		return "", err
