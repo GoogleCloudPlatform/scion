@@ -1,0 +1,389 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package kittest provides reusable conformance, fuzz-invariant, and
+// memory-slope test helpers for Track 2 L1 harness converters under
+// pkg/trajectory/convert/.
+package kittest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"runtime"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
+)
+
+// MinDeterminismRuns is the minimum number of repeated in-process conversions
+// required to catch map-iteration-order non-determinism (contract-v3 §F).
+const MinDeterminismRuns = 20
+
+// ConformanceOptions configures CheckConformance.
+type ConformanceOptions struct {
+	// DeterminismRuns is the number of repeated in-process conversions to
+	// compare for byte-identical output. Values < MinDeterminismRuns (20) are
+	// raised to MinDeterminismRuns.
+	DeterminismRuns int
+	// MaxSessionIDBytes caps allowed emitted session_id byte length (defaults
+	// to kit.MaxSessionIDBytes = 256).
+	MaxSessionIDBytes int
+	// SkipReverseFileOrder disables reversing in.Files on odd runs (default
+	// false: odd runs reverse in.Files to prove file-order independence).
+	SkipReverseFileOrder bool
+}
+
+// Result holds the validated output records from run 0 of CheckConformance.
+type Result struct {
+	Lines [][]byte
+	Usage []telemetrycontract.UsageRecordInput
+	Steps []atifv18.Step
+	Metas []convert.SessionMeta
+}
+
+// CheckConformance runs conv on makeInput() at least 20 times in one process
+// and asserts all Track 2 L1 output invariants:
+//   - no error and no panic;
+//   - every encoded JSONL line <= telemetrycontract.MaxNormalizerLineBytes (1 MiB);
+//   - every line passes its matching L1 validator (ValidateUsageRecordLine,
+//     ValidateSessionMetaLine, ValidateATIFStepLine) and ATIF-v1.8 JSON Schema;
+//   - strictly monotonic ATIF step_id per session;
+//   - run-wide unique dedupe_key on usage_records;
+//   - session_id <= MaxSessionIDBytes (256 bytes);
+//   - exactly one session_meta per session_id (and every session with steps has
+//     a session_meta);
+//   - byte-identical output across all >= 20 repeated conversions (including
+//     with reversed input file order on odd runs).
+func CheckConformance(t testing.TB, conv convert.Converter, makeInput func() convert.Input, opts *ConformanceOptions) Result {
+	t.Helper()
+	if conv == nil {
+		t.Fatal("kittest.CheckConformance: nil converter")
+	}
+	if makeInput == nil {
+		t.Fatal("kittest.CheckConformance: nil makeInput")
+	}
+	cfg := ConformanceOptions{
+		DeterminismRuns:   MinDeterminismRuns,
+		MaxSessionIDBytes: kit.MaxSessionIDBytes,
+	}
+	if opts != nil {
+		if opts.DeterminismRuns > cfg.DeterminismRuns {
+			cfg.DeterminismRuns = opts.DeterminismRuns
+		}
+		if opts.MaxSessionIDBytes > 0 {
+			cfg.MaxSessionIDBytes = opts.MaxSessionIDBytes
+		}
+		cfg.SkipReverseFileOrder = opts.SkipReverseFileOrder
+	}
+
+	first := runOnceNoPanic(t, conv, makeInput(), false)
+	ValidateOutputLines(t, conv.Harness(), first.Lines, cfg.MaxSessionIDBytes)
+
+	for run := 1; run < cfg.DeterminismRuns; run++ {
+		reverse := !cfg.SkipReverseFileOrder && run%2 == 1
+		next := runOnceNoPanic(t, conv, makeInput(), reverse)
+		if len(next.Lines) != len(first.Lines) {
+			t.Fatalf("kittest: non-deterministic line count on run %d (reverse=%v): got %d, want %d",
+				run, reverse, len(next.Lines), len(first.Lines))
+		}
+		for i := range first.Lines {
+			if !bytes.Equal(next.Lines[i], first.Lines[i]) {
+				t.Fatalf("kittest: non-deterministic bytes on run %d line %d (reverse=%v):\nrun 0: %s\nrun %d: %s",
+					run, i, reverse, first.Lines[i], run, next.Lines[i])
+			}
+		}
+	}
+	return first
+}
+
+// CheckFuzzInvariants is a fast invariant checker designed for direct use
+// inside any converter's Fuzz* target. It runs conv twice (the second time
+// with reversed in.Files order), asserts no panic/error, byte-identical output,
+// and full L1 + ATIF schema + dedupe_key + session_meta invariants.
+func CheckFuzzInvariants(t testing.TB, conv convert.Converter, makeInput func() convert.Input) [][]byte {
+	t.Helper()
+	if conv == nil {
+		t.Fatal("kittest.CheckFuzzInvariants: nil converter")
+	}
+	r1 := runOnceNoPanic(t, conv, makeInput(), false)
+	r2 := runOnceNoPanic(t, conv, makeInput(), true)
+	if len(r1.Lines) != len(r2.Lines) {
+		t.Fatalf("kittest: non-deterministic line count: %d vs %d", len(r1.Lines), len(r2.Lines))
+	}
+	for i := range r1.Lines {
+		if !bytes.Equal(r1.Lines[i], r2.Lines[i]) {
+			t.Fatalf("kittest: non-deterministic bytes on line %d", i)
+		}
+	}
+	ValidateOutputLines(t, conv.Harness(), r1.Lines, kit.MaxSessionIDBytes)
+	return r1.Lines
+}
+
+// ValidateOutputLines validates an encoded stream of converter JSONL lines
+// against every Track 2 L1 output invariant.
+func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, maxSessionIDBytes int) {
+	t.Helper()
+	if maxSessionIDBytes <= 0 {
+		maxSessionIDBytes = kit.MaxSessionIDBytes
+	}
+	seenDedupe := make(map[string]struct{})
+	prevStepBySession := make(map[string]int)
+	stepSessions := make(map[string]bool)
+	metaSessions := make(map[string]bool)
+
+	for i, line := range lines {
+		if len(line) > telemetrycontract.MaxNormalizerLineBytes {
+			t.Fatalf("line %d exceeded MaxNormalizerLineBytes: %d > %d", i, len(line), telemetrycontract.MaxNormalizerLineBytes)
+		}
+		var env struct {
+			Type      string          `json:"type"`
+			SessionID string          `json:"session_id"`
+			Step      json.RawMessage `json:"step"`
+		}
+		if err := json.Unmarshal(line, &env); err != nil {
+			t.Fatalf("line %d invalid JSON: %v", i, err)
+		}
+		switch env.Type {
+		case convert.RecordTypeUsage:
+			u, _, err := telemetrycontract.ValidateUsageRecordLine(line, harness)
+			if err != nil {
+				t.Fatalf("line %d ValidateUsageRecordLine failed: %v", i, err)
+			}
+			if len(u.SessionID) > maxSessionIDBytes {
+				t.Fatalf("line %d usage session_id exceeds %d bytes: len=%d", i, maxSessionIDBytes, len(u.SessionID))
+			}
+			if _, dup := seenDedupe[u.DedupeKey]; dup {
+				t.Fatalf("line %d duplicate dedupe_key %q", i, u.DedupeKey)
+			}
+			seenDedupe[u.DedupeKey] = struct{}{}
+		case convert.RecordTypeATIFStep:
+			sid, st, err := telemetrycontract.ValidateATIFStepLine(line, prevStepBySession[env.SessionID])
+			if err != nil {
+				t.Fatalf("line %d ValidateATIFStepLine failed: %v", i, err)
+			}
+			if len(sid) > maxSessionIDBytes {
+				t.Fatalf("line %d step session_id exceeds %d bytes: len=%d", i, maxSessionIDBytes, len(sid))
+			}
+			if err := atifv18.ValidateStepJSON(env.Step); err != nil {
+				t.Fatalf("line %d ValidateStepJSON failed: %v", i, err)
+			}
+			prevStepBySession[sid] = st.StepID
+			stepSessions[sid] = true
+		case convert.RecordTypeSessionMeta:
+			meta, _, err := telemetrycontract.ValidateSessionMetaLine(line, harness)
+			if err != nil {
+				t.Fatalf("line %d ValidateSessionMetaLine failed: %v", i, err)
+			}
+			if len(meta.SessionID) > maxSessionIDBytes {
+				t.Fatalf("line %d session_meta session_id exceeds %d bytes: len=%d", i, maxSessionIDBytes, len(meta.SessionID))
+			}
+			if metaSessions[meta.SessionID] {
+				t.Fatalf("line %d duplicate session_meta for session %q", i, meta.SessionID)
+			}
+			metaSessions[meta.SessionID] = true
+		default:
+			t.Fatalf("line %d unexpected record type %q", i, env.Type)
+		}
+	}
+
+	for sid := range stepSessions {
+		if !metaSessions[sid] {
+			t.Fatalf("session %q emitted atif_step records without a session_meta", sid)
+		}
+	}
+}
+
+func runOnceNoPanic(t testing.TB, conv convert.Converter, in convert.Input, reverseFiles bool) (res Result) {
+	t.Helper()
+	if reverseFiles && len(in.Files) > 1 {
+		files := make([]convert.File, len(in.Files))
+		copy(files, in.Files)
+		for i, j := 0, len(files)-1; i < j; i, j = i+1, j-1 {
+			files[i], files[j] = files[j], files[i]
+		}
+		in.Files = files
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("kittest: converter panicked: %v", r)
+		}
+	}()
+	err := conv.Convert(context.Background(), in, func(rec convert.Record) error {
+		b, err := convert.MarshalRecord(rec)
+		if err != nil {
+			return fmt.Errorf("marshal %s: %w", rec.Type, err)
+		}
+		if len(b) == 0 {
+			return nil
+		}
+		res.Lines = append(res.Lines, b)
+		switch rec.Type {
+		case convert.RecordTypeUsage:
+			if rec.Usage != nil {
+				res.Usage = append(res.Usage, *rec.Usage)
+			}
+		case convert.RecordTypeATIFStep:
+			if rec.ATIFStep != nil {
+				res.Steps = append(res.Steps, *rec.ATIFStep)
+			}
+		case convert.RecordTypeSessionMeta:
+			if rec.SessionMeta != nil {
+				res.Metas = append(res.Metas, *rec.SessionMeta)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("kittest: Convert returned error: %v", err)
+	}
+	return res
+}
+
+// MemorySlopeConfig configures CheckMemorySlope.
+type MemorySlopeConfig struct {
+	// SmallBytes is the smaller input size (default 25 MiB).
+	SmallBytes int64
+	// LargeBytes is the larger input size (default 100 MiB).
+	LargeBytes int64
+	// SampleEverySteps triggers runtime.GC + HeapAlloc sampling every N steps
+	// (default 20,000).
+	SampleEverySteps int
+	// MaxBytesPerRequest is the upper bound on live-heap growth per additional
+	// usage record (default 96.0 B/request).
+	MaxBytesPerRequest float64
+	// MaxProjected2GiBMiB is the upper bound on projected live heap at the
+	// 2 GiB raw transcript cap (default 256.0 MiB).
+	MaxProjected2GiBMiB float64
+	// Projected2GiBRequests is the assumed request count at 2 GiB raw input
+	// (default 1,600,000).
+	Projected2GiBRequests float64
+}
+
+// MemorySlopeResult reports measured heap growth and 2 GiB projection.
+type MemorySlopeResult struct {
+	SmallHeapBytes   uint64
+	LargeHeapBytes   uint64
+	SmallSteps       int
+	LargeSteps       int
+	SmallUsage       int
+	LargeUsage       int
+	BytesPerRequest  float64
+	Projected2GiBMiB float64
+}
+
+// CheckMemorySlope runs conv on small-line inputs at two sizes (SmallBytes and
+// LargeBytes), measures peak live heap, and asserts that per-request heap
+// growth and the 2 GiB projection stay within the configured bounds.
+func CheckMemorySlope(
+	t testing.TB,
+	conv convert.Converter,
+	makeInput func(targetBytes int64) convert.Input,
+	cfg MemorySlopeConfig,
+) MemorySlopeResult {
+	t.Helper()
+	if cfg.SmallBytes <= 0 {
+		cfg.SmallBytes = 25 << 20
+	}
+	if cfg.LargeBytes <= 0 {
+		cfg.LargeBytes = 100 << 20
+	}
+	if cfg.SampleEverySteps <= 0 {
+		cfg.SampleEverySteps = 20_000
+	}
+	if cfg.MaxBytesPerRequest <= 0 {
+		cfg.MaxBytesPerRequest = 96.0
+	}
+	if cfg.MaxProjected2GiBMiB <= 0 {
+		cfg.MaxProjected2GiBMiB = 256.0
+	}
+	if cfg.Projected2GiBRequests <= 0 {
+		cfg.Projected2GiBRequests = 1_600_000
+	}
+
+	measure := func(targetBytes int64) (peakLive uint64, steps, usage int) {
+		in := makeInput(targetBytes)
+		err := conv.Convert(context.Background(), in, func(rec convert.Record) error {
+			switch rec.Type {
+			case convert.RecordTypeATIFStep:
+				steps++
+				if steps%cfg.SampleEverySteps == 0 {
+					runtime.GC()
+					var ms runtime.MemStats
+					runtime.ReadMemStats(&ms)
+					if ms.HeapAlloc > peakLive {
+						peakLive = ms.HeapAlloc
+					}
+				}
+			case convert.RecordTypeUsage:
+				usage++
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("kittest.CheckMemorySlope Convert(%.1f MiB): %v", float64(targetBytes)/(1<<20), err)
+		}
+		runtime.GC()
+		var after runtime.MemStats
+		runtime.ReadMemStats(&after)
+		if after.HeapAlloc > peakLive {
+			peakLive = after.HeapAlloc
+		}
+		return peakLive, steps, usage
+	}
+
+	heapSmall, stepsSmall, usageSmall := measure(cfg.SmallBytes)
+	heapLarge, stepsLarge, usageLarge := measure(cfg.LargeBytes)
+
+	deltaUsage := usageLarge - usageSmall
+	if deltaUsage <= 0 {
+		t.Fatalf("kittest.CheckMemorySlope: expected positive usage growth (%d -> %d)", usageSmall, usageLarge)
+	}
+	var growth int64
+	if heapLarge > heapSmall {
+		growth = int64(heapLarge - heapSmall)
+	}
+	bytesPerReq := float64(growth) / float64(deltaUsage)
+	projected2GiBMiB := (float64(heapSmall) + bytesPerReq*cfg.Projected2GiBRequests) / (1 << 20)
+
+	res := MemorySlopeResult{
+		SmallHeapBytes:   heapSmall,
+		LargeHeapBytes:   heapLarge,
+		SmallSteps:       stepsSmall,
+		LargeSteps:       stepsLarge,
+		SmallUsage:       usageSmall,
+		LargeUsage:       usageLarge,
+		BytesPerRequest:  bytesPerReq,
+		Projected2GiBMiB: projected2GiBMiB,
+	}
+
+	t.Logf("kittest memory slope: small=%.1fMiB (usage=%d, heap=%.2fMiB) large=%.1fMiB (usage=%d, heap=%.2fMiB) slope=%.1f B/req projected_2GiB=%.1f MiB",
+		float64(cfg.SmallBytes)/(1<<20), usageSmall, float64(heapSmall)/(1<<20),
+		float64(cfg.LargeBytes)/(1<<20), usageLarge, float64(heapLarge)/(1<<20),
+		bytesPerReq, projected2GiBMiB)
+
+	if bytesPerReq > cfg.MaxBytesPerRequest {
+		t.Fatalf("kittest.CheckMemorySlope: per-request heap slope %.1f B/req exceeded bound %.1f B/req",
+			bytesPerReq, cfg.MaxBytesPerRequest)
+	}
+	if projected2GiBMiB > cfg.MaxProjected2GiBMiB {
+		t.Fatalf("kittest.CheckMemorySlope: projected 2 GiB live heap %.1f MiB exceeded bound %.1f MiB",
+			projected2GiBMiB, cfg.MaxProjected2GiBMiB)
+	}
+	return res
+}

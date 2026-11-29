@@ -1,0 +1,327 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package kit
+
+import (
+	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
+)
+
+const (
+	// MaxParseErrorFirstErrorRunes caps stats.parse_error.first_error per
+	// contract-v3 §E.
+	MaxParseErrorFirstErrorRunes = 256
+
+	// IndexOnlyReasonMaxSessions is recorded in session_meta.stats when a
+	// session exceeds MaxSessionsPerRun (contract-v3 §F).
+	IndexOnlyReasonMaxSessions = "max_sessions_per_run_exceeded"
+)
+
+// Session holds run-wide aggregated metadata and counters for a single
+// session_id across all files and generations.
+type Session struct {
+	SessionID             string
+	NativeRelativePath    string
+	IsSubagent            bool
+	ParentSessionID       string
+	SubagentID            string
+	AgentVersion          string
+	DefaultModel          string
+	IndexOnly             bool
+	StepsEmitted          int
+	SuppressedSteps       int
+	UsageEmitted          int
+	ParseErrors           int
+	FirstParseError       string
+	DuplicateUsageSkipped int
+	DegradedRecords       int
+	ExtraStats            map[string]int
+}
+
+// AddStat adds delta to a harness-specific integer counter on this session.
+func (s *Session) AddStat(key string, delta int) {
+	if s == nil || delta == 0 {
+		return
+	}
+	if s.ExtraStats == nil {
+		s.ExtraStats = make(map[string]int)
+	}
+	s.ExtraStats[key] += delta
+}
+
+// Stat returns the current value of a harness-specific integer counter.
+func (s *Session) Stat(key string) int {
+	if s == nil || s.ExtraStats == nil {
+		return 0
+	}
+	return s.ExtraStats[key]
+}
+
+// RecordParseError increments ParseErrors and captures the first error message
+// (truncated to <= 256 runes on emission per contract-v3 §E).
+func (s *Session) RecordParseError(msg string) {
+	if s == nil {
+		return
+	}
+	s.ParseErrors++
+	if s.FirstParseError == "" && msg != "" {
+		s.FirstParseError = msg
+	}
+}
+
+// MergeFrom folds counters and fallback metadata from src into s. Used when
+// folding a pending pre-event file session into a bound run-wide session.
+func (s *Session) MergeFrom(src *Session) {
+	if s == nil || src == nil || s == src {
+		return
+	}
+	s.StepsEmitted += src.StepsEmitted
+	s.SuppressedSteps += src.SuppressedSteps
+	s.UsageEmitted += src.UsageEmitted
+	s.ParseErrors += src.ParseErrors
+	if s.FirstParseError == "" && src.FirstParseError != "" {
+		s.FirstParseError = src.FirstParseError
+	}
+	s.DuplicateUsageSkipped += src.DuplicateUsageSkipped
+	s.DegradedRecords += src.DegradedRecords
+	for k, v := range src.ExtraStats {
+		s.AddStat(k, v)
+	}
+	if s.AgentVersion == "" && src.AgentVersion != "" {
+		s.AgentVersion = src.AgentVersion
+	}
+	if s.DefaultModel == "" && src.DefaultModel != "" {
+		s.DefaultModel = src.DefaultModel
+	}
+}
+
+// SessionTracker aggregates session metadata, counters, and monotonic ATIF
+// step IDs across all files and generations of a single run.
+//
+// Invariants enforced:
+//   - Every session_id is capped at <= MaxSessionIDBytes (256 bytes, §F) via
+//     deterministic "h:<sha256-prefix>" hashing.
+//   - Exactly ONE session_meta is produced per session_id per run, in
+//     deterministic first-seen order, with stats aggregated across all files
+//     and generations (§F).
+//   - Sessions beyond maxSessions (default DefaultMaxSessionsPerRun = 10,000,
+//     §F) are marked IndexOnly so ATIF steps are suppressed with a counted
+//     reason while Tier A usage_records and session_meta still emit.
+//   - NextStepID is strictly monotonic (1, 2, 3, ...) per session_id across
+//     files and generations.
+type SessionTracker struct {
+	maxSessions          int
+	maxSessionIDBytes    int
+	explicitAgentVersion string
+	order                []string
+	sessions             map[string]*Session
+	stepIDBySession      map[string]int
+}
+
+// NewSessionTracker creates a run-wide SessionTracker.
+// maxSessions <= 0 defaults to DefaultMaxSessionsPerRun (10,000).
+func NewSessionTracker(maxSessions int, explicitAgentVersion string) *SessionTracker {
+	if maxSessions <= 0 {
+		maxSessions = DefaultMaxSessionsPerRun
+	}
+	return &SessionTracker{
+		maxSessions:          maxSessions,
+		maxSessionIDBytes:    MaxSessionIDBytes,
+		explicitAgentVersion: explicitAgentVersion,
+		sessions:             make(map[string]*Session),
+		stepIDBySession:      make(map[string]int),
+	}
+}
+
+// Ensure returns the existing Session for sid (after capping sid to
+// <= MaxSessionIDBytes) or creates and registers a new one in first-seen order.
+func (t *SessionTracker) Ensure(sid, relPath string, isSub bool, parentSID, subID string) *Session {
+	normSID := CapIdentifier(sid, t.maxSessionIDBytes)
+	if existing, ok := t.sessions[normSID]; ok {
+		return existing
+	}
+	indexOnly := t.maxSessions > 0 && len(t.sessions) >= t.maxSessions
+	sess := &Session{
+		SessionID:          normSID,
+		NativeRelativePath: relPath,
+		IsSubagent:         isSub,
+		ParentSessionID:    parentSID,
+		SubagentID:         subID,
+		AgentVersion:       t.explicitAgentVersion,
+		IndexOnly:          indexOnly,
+	}
+	t.sessions[normSID] = sess
+	t.order = append(t.order, normSID)
+	return sess
+}
+
+// Get returns the tracked Session for sid (after capping), or nil if absent.
+func (t *SessionTracker) Get(sid string) *Session {
+	if t == nil {
+		return nil
+	}
+	return t.sessions[CapIdentifier(sid, t.maxSessionIDBytes)]
+}
+
+// IsIndexOnly reports whether sid was marked index-only due to exceeding
+// maxSessions.
+func (t *SessionTracker) IsIndexOnly(sid string) bool {
+	if sess := t.Get(sid); sess != nil {
+		return sess.IndexOnly
+	}
+	return false
+}
+
+// NextStepID allocates the next strictly increasing 1-based ATIF step_id for
+// sid across all files and generations, incrementing StepsEmitted on the
+// tracked session (unless it is index-only).
+func (t *SessionTracker) NextStepID(sid string) int {
+	normSID := CapIdentifier(sid, t.maxSessionIDBytes)
+	t.stepIDBySession[normSID]++
+	if sess := t.sessions[normSID]; sess != nil && !sess.IndexOnly {
+		sess.StepsEmitted++
+	}
+	return t.stepIDBySession[normSID]
+}
+
+// RecordParseError records a native parse error on the tracked session for sid.
+func (t *SessionTracker) RecordParseError(sid, msg string) {
+	if sess := t.Get(sid); sess != nil {
+		sess.RecordParseError(msg)
+	}
+}
+
+// RecordDegraded increments degraded_records on the tracked session for sid.
+func (t *SessionTracker) RecordDegraded(sid string) {
+	if sess := t.Get(sid); sess != nil {
+		sess.DegradedRecords++
+	}
+}
+
+// RecordDuplicateUsage increments duplicate_usage_skipped on the tracked
+// session for sid.
+func (t *SessionTracker) RecordDuplicateUsage(sid string) {
+	if sess := t.Get(sid); sess != nil {
+		sess.DuplicateUsageSkipped++
+	}
+}
+
+// RecordUsageEmitted increments usage_records_emitted on the tracked session
+// for sid.
+func (t *SessionTracker) RecordUsageEmitted(sid string) {
+	if sess := t.Get(sid); sess != nil {
+		sess.UsageEmitted++
+	}
+}
+
+// Order returns a copy of tracked session IDs in deterministic first-seen order.
+func (t *SessionTracker) Order() []string {
+	if t == nil {
+		return nil
+	}
+	out := make([]string, len(t.order))
+	copy(out, t.order)
+	return out
+}
+
+// Sessions returns all tracked sessions in deterministic first-seen order.
+func (t *SessionTracker) Sessions() []*Session {
+	if t == nil {
+		return nil
+	}
+	out := make([]*Session, 0, len(t.order))
+	for _, sid := range t.order {
+		if sess := t.sessions[sid]; sess != nil {
+			out = append(out, sess)
+		}
+	}
+	return out
+}
+
+// BuildSessionMeta constructs the canonical convert.SessionMeta for sess,
+// populating stats.parse_error = {count, first_error <= 256 chars},
+// degraded_records (when > 0), index_only metadata (when over session cap),
+// and any defaultZeroStatKeys + ExtraStats counters.
+func BuildSessionMeta(
+	sess *Session,
+	agentName string,
+	parserVersion string,
+	fallbackAgentVersion string,
+	defaultZeroStatKeys []string,
+) *convert.SessionMeta {
+	ver := sess.AgentVersion
+	if ver == "" {
+		ver = fallbackAgentVersion
+	}
+	if ver == "" {
+		ver = "unknown"
+	}
+	var modelPtr *string
+	if sess.DefaultModel != "" {
+		m := sess.DefaultModel
+		modelPtr = &m
+	}
+	var parentPtr *string
+	if sess.IsSubagent && sess.ParentSessionID != "" {
+		p := sess.ParentSessionID
+		parentPtr = &p
+	}
+
+	stats := map[string]any{
+		"steps_emitted":           sess.StepsEmitted,
+		"usage_records_emitted":   sess.UsageEmitted,
+		"duplicate_usage_skipped": sess.DuplicateUsageSkipped,
+	}
+	for _, k := range defaultZeroStatKeys {
+		stats[k] = sess.Stat(k)
+	}
+	for k, v := range sess.ExtraStats {
+		stats[k] = v
+	}
+	if sess.DegradedRecords > 0 {
+		stats["degraded_records"] = sess.DegradedRecords
+	}
+	if sess.IndexOnly {
+		stats["index_only"] = true
+		stats["index_only_reason"] = IndexOnlyReasonMaxSessions
+		if sess.SuppressedSteps > 0 {
+			stats["suppressed_steps"] = sess.SuppressedSteps
+		}
+	}
+	if sess.ParseErrors > 0 {
+		stats["parse_error"] = map[string]any{
+			"count":       sess.ParseErrors,
+			"first_error": TruncateRunes(sess.FirstParseError, MaxParseErrorFirstErrorRunes),
+		}
+	}
+
+	return &convert.SessionMeta{
+		SessionID:          sess.SessionID,
+		NativeRelativePath: sess.NativeRelativePath,
+		Agent: atifv18.Agent{
+			Name:      agentName,
+			Version:   ver,
+			ModelName: modelPtr,
+			Extra: map[string]any{
+				"scion": map[string]any{
+					"parser_version": parserVersion,
+				},
+			},
+		},
+		IsSubagent:      sess.IsSubagent,
+		ParentSessionID: parentPtr,
+		Stats:           stats,
+	}
+}

@@ -1,0 +1,428 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package kit_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
+)
+
+func TestCapIdentifierAndSessionID(t *testing.T) {
+	short := "sess-123"
+	if got := kit.CapIdentifier(short, 256); got != short {
+		t.Fatalf("short identifier modified: %q", got)
+	}
+	exact := strings.Repeat("a", 256)
+	if got := kit.CapSessionID(exact); got != exact {
+		t.Fatalf("exact 256-byte session_id modified: len=%d", len(got))
+	}
+	over := strings.Repeat("a", 257)
+	capped1 := kit.CapSessionID(over)
+	capped2 := kit.CapSessionID(over)
+	if capped1 != capped2 {
+		t.Fatalf("CapSessionID not deterministic: %q vs %q", capped1, capped2)
+	}
+	if !strings.HasPrefix(capped1, "h:") || len(capped1) != 34 {
+		t.Fatalf("CapSessionID format = %q (len=%d), want h:<32-hex>", capped1, len(capped1))
+	}
+	other := strings.Repeat("b", 257)
+	if kit.CapSessionID(other) == capped1 {
+		t.Fatalf("distinct oversized identifiers collided")
+	}
+}
+
+func TestDedupeKeyInjectivityAndGuard(t *testing.T) {
+	// Ensure ":" and "%" in components cannot collide across fields.
+	k1 := kit.BuildDedupeKey("claude", "a:b", "c")
+	k2 := kit.BuildDedupeKey("claude", "a", "b:c")
+	k3 := kit.BuildDedupeKey("claude", "a%3Ab", "c")
+	if k1 == k2 || k1 == k3 || k2 == k3 {
+		t.Fatalf("BuildDedupeKey collision: k1=%q k2=%q k3=%q", k1, k2, k3)
+	}
+
+	lp1 := kit.BuildDedupeKeyLengthPrefixed("codex", "a:b", "c")
+	lp2 := kit.BuildDedupeKeyLengthPrefixed("codex", "a", "b:c")
+	if lp1 == lp2 {
+		t.Fatalf("BuildDedupeKeyLengthPrefixed collision: %q vs %q", lp1, lp2)
+	}
+
+	g := kit.NewDedupeGuard()
+	if !g.CheckAndMark(k1) {
+		t.Fatal("first CheckAndMark returned false")
+	}
+	if g.CheckAndMark(k1) {
+		t.Fatal("duplicate CheckAndMark returned true")
+	}
+	if !g.Has(k1) || g.Has(k2) {
+		t.Fatal("Has mismatch")
+	}
+	u1 := g.AllocateUnique(k1)
+	if u1 == k1 || !strings.HasPrefix(u1, k1+":") {
+		t.Fatalf("AllocateUnique(%q) = %q", k1, u1)
+	}
+	u2 := g.AllocateUnique(k1)
+	if u2 == u1 || u2 == k1 {
+		t.Fatalf("second AllocateUnique(%q) collided: %q", k1, u2)
+	}
+	if g.Len() != 3 {
+		t.Fatalf("Len() = %d, want 3", g.Len())
+	}
+}
+
+func TestBoundedSetFIFO(t *testing.T) {
+	s := kit.NewBoundedSet(2)
+	s.Add("a")
+	s.Add("b")
+	if !s.Has("a") || !s.Has("b") {
+		t.Fatal("expected a and b in set")
+	}
+	s.Add("c") // evicts "a"
+	if s.Has("a") || !s.Has("b") || !s.Has("c") {
+		t.Fatal("expected FIFO eviction of a")
+	}
+	// Re-adding existing element should not evict.
+	s.Add("b")
+	if !s.Has("b") || !s.Has("c") {
+		t.Fatal("re-add unexpectedly evicted")
+	}
+}
+
+func TestFlexJSONDecoding(t *testing.T) {
+	type sample struct {
+		Str kit.FlexString     `json:"str"`
+		B   kit.FlexBool       `json:"b"`
+		F   kit.FlexFloat64Ptr `json:"f"`
+		I   kit.FlexInt64Ptr   `json:"i"`
+		Obj json.RawMessage    `json:"obj"`
+		Arr json.RawMessage    `json:"arr"`
+	}
+
+	// Hostile types for every field must decode without error.
+	hostile := `{"str":["not","a","str"],"b":"yes","f":"NaN","i":3.14,"obj":"a string","arr":{"not":"array"}}`
+	var s sample
+	if err := json.Unmarshal([]byte(hostile), &s); err != nil {
+		t.Fatalf("hostile types returned error: %v", err)
+	}
+	if s.Str != "" || bool(s.B) || s.F.Val != nil || s.I.Val != nil {
+		t.Fatalf("expected zero values for mismatched types, got %+v", s)
+	}
+	var objDst map[string]any
+	if kit.DecodeJSONObjectIfObject(s.Obj, &objDst) {
+		t.Fatal("DecodeJSONObjectIfObject accepted string")
+	}
+	var arrDst []any
+	if kit.DecodeJSONArrayIfArray(s.Arr, &arrDst) {
+		t.Fatal("DecodeJSONArrayIfArray accepted object")
+	}
+
+	// Valid types decode properly.
+	valid := `{"str":"ok","b":true,"f":1.25,"i":42,"obj":{"k":"v"},"arr":[1,2]}`
+	var v sample
+	if err := json.Unmarshal([]byte(valid), &v); err != nil {
+		t.Fatalf("valid JSON failed: %v", err)
+	}
+	if v.Str != "ok" || !bool(v.B) || v.F.Val == nil || *v.F.Val != 1.25 || v.I.Val == nil || *v.I.Val != 42 {
+		t.Fatalf("unexpected decoded values: %+v", v)
+	}
+	if !kit.DecodeJSONObjectIfObject(v.Obj, &objDst) || objDst["k"] != "v" {
+		t.Fatalf("DecodeJSONObjectIfObject failed: %+v", objDst)
+	}
+	if !kit.DecodeJSONArrayIfArray(v.Arr, &arrDst) || len(arrDst) != 2 {
+		t.Fatalf("DecodeJSONArrayIfArray failed: %+v", arrDst)
+	}
+}
+
+func TestNormalizeTimestampStrict_NoFabrication(t *testing.T) {
+	if got := kit.NormalizeTimestampStrict("2026-11-28T10:00:01+02:00"); got != "2026-11-28T08:00:01Z" {
+		t.Fatalf("got %q, want UTC RFC3339", got)
+	}
+	for _, bad := range []string{"", "not-a-ts", "0000-01-01T00:00:00Z", "1234567890", "2026-13-99T00:00:00Z"} {
+		if got := kit.NormalizeTimestampStrict(bad); got != "" {
+			t.Fatalf("NormalizeTimestampStrict(%q) = %q, want empty (never fabricate)", bad, got)
+		}
+	}
+}
+
+func TestJSONEncodedStringLenMatchesMarshal(t *testing.T) {
+	samples := []string{
+		"",
+		"hello world",
+		`<script>&"\"` + "\n\r\t\x00\x01\x08\x0c\x1f",
+		"line\u2028sep\u2029para",
+		"utf8: 日本語 🚀 café",
+		"invalid:\xff\xfe\x80end",
+		strings.Repeat("\x01", 1024),
+	}
+	for _, s := range samples {
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatalf("json.Marshal(%q): %v", s, err)
+		}
+		if got := kit.JSONEncodedStringLen(s); got != len(b) {
+			t.Fatalf("JSONEncodedStringLen(%q) = %d, want %d", s, got, len(b))
+		}
+	}
+}
+
+func TestEmitter_DegradesHostileRecordsAndPreservesMetrics(t *testing.T) {
+	var emitted []convert.Record
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:       "claude",
+		ParserVersion: "claude-1",
+		AgentName:     "claude-code",
+	}, func(r convert.Record) error {
+		emitted = append(emitted, r)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+
+	sess := em.Sessions().Ensure("sess-1", ".claude/projects/-w/sess-1.jsonl", false, "", "")
+	sess.RecordParseError(strings.Repeat("é", 400))
+
+	inTok := int64(120)
+	outTok := int64(30)
+	badTS := "bad-ts"
+	calls := 1
+	// 1. Invalid ATIF step (bad timestamp + disallowed metrics.extra.scion key).
+	if err := em.EmitStep("sess-1", &atifv18.Step{
+		StepID:       em.Sessions().NextStepID("sess-1"),
+		Timestamp:    &badTS,
+		Source:       "agent",
+		Message:      atifv18.TextMessage("hi"),
+		LLMCallCount: &calls,
+		Metrics: &atifv18.Metrics{
+			PromptTokens:     &inTok,
+			CompletionTokens: &outTok,
+			Extra: map[string]any{
+				"scion": map[string]any{
+					"input":          inTok,
+					"output":         outTok,
+					"disallowed_key": "boom",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("EmitStep bad: %v", err)
+	}
+
+	// 2. Hostile oversized ATIF step (escapable control bytes + invalid UTF-8 + many tool calls).
+	tcs := make([]atifv18.ToolCall, 0, 128)
+	obs := make([]atifv18.ObservationResult, 0, 128)
+	for i := 0; i < 128; i++ {
+		cid := fmt.Sprintf("tc_%d", i)
+		tcs = append(tcs, atifv18.ToolCall{
+			ToolCallID:   cid,
+			FunctionName: "Bash",
+			Arguments:    map[string]any{"cmd": strings.Repeat("<\x01\xff", 4000)},
+		})
+		mc := atifv18.TextMessage(strings.Repeat("\x01\xff<>", 8000))
+		obs = append(obs, atifv18.ObservationResult{
+			SourceCallID: &cid,
+			Content:      &mc,
+		})
+	}
+	if err := em.EmitStep("sess-1", &atifv18.Step{
+		StepID:       em.Sessions().NextStepID("sess-1"),
+		Source:       "agent",
+		Message:      atifv18.TextMessage(strings.Repeat("\x01", 300_000)),
+		ToolCalls:    tcs,
+		Observation:  &atifv18.Observation{Results: obs},
+		LLMCallCount: &calls,
+		Metrics:      &atifv18.Metrics{PromptTokens: &inTok, CompletionTokens: &outTok},
+	}); err != nil {
+		t.Fatalf("EmitStep oversized: %v", err)
+	}
+
+	// 3. Invalid usage_record (oversized model, bad dedupe prefix, invalid calls/status).
+	if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
+		SessionID:   "sess-1",
+		DedupeKey:   "wrong:" + strings.Repeat("x", 1_500_000),
+		EventTS:     "2026-11-28T10:00:01Z",
+		Model:       strings.Repeat("<", 300_000),
+		Status:      "bogus",
+		Calls:       0,
+		Input:       &inTok,
+		Output:      &outTok,
+		TokenStatus: "bogus",
+	}); err != nil {
+		t.Fatalf("EmitUsage bad: %v", err)
+	}
+
+	// 4. Usage record without valid timestamp must be dropped (never fabricate timestamp).
+	if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
+		SessionID:   "sess-1",
+		DedupeKey:   "claude:no-ts",
+		EventTS:     "not-a-timestamp",
+		Model:       "m",
+		Status:      telemetrycontract.UsageRecordStatusOK,
+		Calls:       1,
+		TokenStatus: telemetrycontract.TokenStatusReported,
+	}); err != nil {
+		t.Fatalf("EmitUsage no-ts: %v", err)
+	}
+
+	// 5. Duplicate valid usage_record must be skipped and counted.
+	validUsage := telemetrycontract.UsageRecordInput{
+		SessionID:   "sess-1",
+		DedupeKey:   "claude:dup-key",
+		EventTS:     "2026-11-28T10:00:02Z",
+		Model:       "claude-sonnet-4-6",
+		ModelSource: telemetrycontract.ModelSourceEvent,
+		Status:      telemetrycontract.UsageRecordStatusOK,
+		Calls:       1,
+		Input:       &inTok,
+		Output:      &outTok,
+		TokenStatus: telemetrycontract.TokenStatusReported,
+	}
+	if err := em.EmitUsage(validUsage); err != nil {
+		t.Fatalf("EmitUsage valid 1: %v", err)
+	}
+	if err := em.EmitUsage(validUsage); err != nil {
+		t.Fatalf("EmitUsage valid 2 (dup): %v", err)
+	}
+
+	// 6. Emit aggregated session_meta; calling twice must emit only once.
+	if err := em.EmitAllSessionMeta("", nil); err != nil {
+		t.Fatalf("EmitAllSessionMeta 1: %v", err)
+	}
+	if err := em.EmitAllSessionMeta("", nil); err != nil {
+		t.Fatalf("EmitAllSessionMeta 2: %v", err)
+	}
+
+	// Validate every emitted record.
+	prevStep := 0
+	var metaCount int
+	var usageCount int
+	for i, rec := range emitted {
+		line, err := convert.MarshalRecord(rec)
+		if err != nil {
+			t.Fatalf("rec %d marshal: %v", i, err)
+		}
+		if len(line) > telemetrycontract.MaxNormalizerLineBytes {
+			t.Fatalf("rec %d exceeded 1 MiB: %d", i, len(line))
+		}
+		if err := convert.ValidateRecordLine(rec.Type, line, "claude", prevStep); err != nil {
+			t.Fatalf("rec %d (%s) failed validation: %v", i, rec.Type, err)
+		}
+		switch rec.Type {
+		case convert.RecordTypeATIFStep:
+			prevStep = rec.ATIFStep.StepID
+			if rec.ATIFStep.Metrics == nil || *rec.ATIFStep.Metrics.PromptTokens != 120 {
+				t.Fatalf("rec %d lost prompt_tokens", i)
+			}
+		case convert.RecordTypeUsage:
+			usageCount++
+		case convert.RecordTypeSessionMeta:
+			metaCount++
+			pe, ok := rec.SessionMeta.Stats["parse_error"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing stats.parse_error: %+v", rec.SessionMeta.Stats)
+			}
+			fe, _ := pe["first_error"].(string)
+			if utf8.RuneCountInString(fe) > 256 {
+				t.Fatalf("first_error exceeded 256 runes: %d", utf8.RuneCountInString(fe))
+			}
+			if rec.SessionMeta.Stats["duplicate_usage_skipped"] != 1 {
+				t.Fatalf("duplicate_usage_skipped = %v, want 1", rec.SessionMeta.Stats["duplicate_usage_skipped"])
+			}
+			if rec.SessionMeta.Stats["degraded_records"] != 3 {
+				t.Fatalf("degraded_records = %v, want 3 (bad step + bad usage + dropped no-ts usage)", rec.SessionMeta.Stats["degraded_records"])
+			}
+		}
+	}
+	if metaCount != 1 {
+		t.Fatalf("session_meta count = %d, want 1", metaCount)
+	}
+	if usageCount != 2 {
+		t.Fatalf("usage_record count = %d, want 2 (1 degraded + 1 valid; dup skipped, no-ts dropped)", usageCount)
+	}
+}
+
+func TestSessionTracker_MaxSessionsCapAndLongSessionID(t *testing.T) {
+	var emitted []convert.Record
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:           "claude",
+		ParserVersion:     "claude-1",
+		AgentName:         "claude-code",
+		MaxSessionsPerRun: 2,
+	}, func(r convert.Record) error {
+		emitted = append(emitted, r)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+
+	longSID := strings.Repeat("S", 400)
+	s1 := em.Sessions().Ensure(longSID, ".claude/projects/-w/s1.jsonl", false, "", "")
+	s2 := em.Sessions().Ensure("s2", ".claude/projects/-w/s2.jsonl", false, "", "")
+	s3 := em.Sessions().Ensure("s3", ".claude/projects/-w/s3.jsonl", false, "", "")
+
+	if len(s1.SessionID) > kit.MaxSessionIDBytes || !strings.HasPrefix(s1.SessionID, "h:") {
+		t.Fatalf("long session_id not capped: %q (len=%d)", s1.SessionID, len(s1.SessionID))
+	}
+	if s1.IndexOnly || s2.IndexOnly {
+		t.Fatal("first 2 sessions should not be index-only")
+	}
+	if !s3.IndexOnly {
+		t.Fatal("3rd session should be index-only when MaxSessionsPerRun=2")
+	}
+
+	// Emit a step for each session; s3's step must be suppressed.
+	for _, sid := range []string{longSID, "s2", "s3"} {
+		if err := em.EmitStep(sid, &atifv18.Step{
+			StepID:  em.Sessions().NextStepID(sid),
+			Source:  "user",
+			Message: atifv18.TextMessage("hi"),
+			Extra:   map[string]any{"scion": map[string]any{"scion_input_channel": "unknown"}},
+		}); err != nil {
+			t.Fatalf("EmitStep %s: %v", sid, err)
+		}
+	}
+	if err := em.EmitAllSessionMeta("", nil); err != nil {
+		t.Fatalf("EmitAllSessionMeta: %v", err)
+	}
+
+	stepSessions := map[string]int{}
+	metas := map[string]*convert.SessionMeta{}
+	for _, rec := range emitted {
+		switch rec.Type {
+		case convert.RecordTypeATIFStep:
+			stepSessions[rec.SessionID]++
+		case convert.RecordTypeSessionMeta:
+			metas[rec.SessionMeta.SessionID] = rec.SessionMeta
+		}
+	}
+	if stepSessions[s1.SessionID] != 1 || stepSessions["s2"] != 1 || stepSessions["s3"] != 0 {
+		t.Fatalf("unexpected step counts: %+v", stepSessions)
+	}
+	m3 := metas["s3"]
+	if m3 == nil {
+		t.Fatal("missing session_meta for index-only session s3")
+	}
+	if m3.Stats["index_only"] != true || m3.Stats["index_only_reason"] != kit.IndexOnlyReasonMaxSessions || m3.Stats["suppressed_steps"] != 1 {
+		t.Fatalf("unexpected index-only stats for s3: %+v", m3.Stats)
+	}
+}
