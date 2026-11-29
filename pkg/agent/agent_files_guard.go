@@ -609,7 +609,18 @@ func removeAllInRoot(rootDir, rel string, makeWritable bool) error {
 	if makeWritable && fi.IsDir() {
 		makeWritableInRoot(cur, leaf, fi)
 	}
-	return cur.RemoveAll(leaf)
+	rmErr := cur.RemoveAll(leaf)
+	if rmErr != nil && errors.Is(rmErr, fs.ErrPermission) {
+		curPath := rootDir
+		if len(parts) > 1 {
+			curPath = filepath.Join(append([]string{rootDir}, parts[:len(parts)-1]...)...)
+		}
+		if ownerErr := findForeignOwnerInAgentRoot(cur, curPath, leaf); ownerErr != nil {
+			ownerErr.Err = rmErr
+			return ownerErr
+		}
+	}
+	return rmErr
 }
 
 // makeWritableInRoot walks name inside parent via os.Root, making real

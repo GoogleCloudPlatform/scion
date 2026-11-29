@@ -102,6 +102,30 @@ func TestDeleteAgent_BrokerErrorBodyNotRelayed(t *testing.T) {
 	assert.NotContains(t, got.Message, brokerBodyMarker)
 }
 
+// TestDeleteAgent_BrokerOwnershipMismatchCauseRelayedActionably: when the
+// broker returns a 500 runtime_error with cause=file_ownership_mismatch, the
+// hub relays a fixed, path-free remediation message instead of an opaque 500.
+func TestDeleteAgent_BrokerOwnershipMismatchCauseRelayedActionably(t *testing.T) {
+	srv, s := testServer(t)
+	srv.SetDispatcher(&deleteDispatcher{
+		deleteErr: &brokerStatusError{
+			StatusCode: http.StatusInternalServerError,
+			Body:       `{"error":{"code":"runtime_error","message":"` + brokerBodyMarker + `","details":{"cause":"file_ownership_mismatch"}}}`,
+		},
+	})
+	_, _, agent := setupOnlineBrokerAgent(t, s, "owner-mismatch")
+
+	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
+
+	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), brokerBodyMarker)
+	var errResp ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+	assert.Equal(t, ErrCodeRuntimeError, errResp.Error.Code)
+	assert.Contains(t, errResp.Error.Message, "agent directory contains files not owned by the broker user")
+	assert.Contains(t, errResp.Error.Message, "fix ownership")
+}
+
 // TestAgentPortProxy_TunnelErrorTextNotRelayed: when the agent side of the
 // legacy port tunnel answers with an error (here: nothing listens on the
 // port), the client gets 502, the same code and the fixed message, never

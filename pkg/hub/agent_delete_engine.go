@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1336,6 +1337,13 @@ func (e *deletionEngine) classifyDispatchFailure(dispatchErr error, since time.T
 		// not a gateway failure.
 		code = store.DeletionCodeConflict
 		msg = "Failed to delete agent on runtime broker: " + se.brokerErrorMessage()
+	} else if errors.As(dispatchErr, &se) && se.StatusCode == http.StatusInternalServerError &&
+		se.brokerErrorCode() == ErrCodeRuntimeError &&
+		se.brokerErrorDetails()["cause"] == api.BrokerRuntimeCauseFileOwnershipMismatch {
+		// The broker could not delete the agent directory because it contains
+		// files owned by a different host UID (ptone/scion#10032). Relay a
+		// fixed, path-free remediation message rather than an opaque 500.
+		msg = "Failed to delete agent on runtime broker: agent directory contains files not owned by the broker user; fix ownership of the agent directory on the broker host and retry"
 	} else if isBrokerRuntimeUnavailable(dispatchErr) {
 		// The broker does not have the agent's recorded runtime available
 		// (ptone/scion#2748): nothing ran there and the agent may still be
