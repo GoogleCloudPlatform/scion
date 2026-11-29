@@ -113,10 +113,14 @@ function formatGitHubRoutingSummary(
     };
   }
 
-  return {
-    text: `Events for ${repoLabel} go to this project`,
-    isWarning: false,
-  };
+  if (routing.status === 'none') {
+    return {
+      text: `Events for ${repoLabel} go to this project`,
+      isWarning: false,
+    };
+  }
+
+  return null;
 }
 
 @customElement('scion-page-project-github')

@@ -1354,7 +1354,7 @@ describe('Project GitHub page shell (M1.5)', () => {
       el.shadowRoot!.querySelector('[data-testid="github-header-routing-warning"]')?.textContent
     ).toContain('Multiple projects share Acme/api');
 
-    // Single candidate (primary_project null, other_projects empty) -> "go to this project"
+    // Single candidate (status === 'none', primary_project null, other_projects empty) -> "go to this project"
     tabGroup.dispatchEvent(
       new CustomEvent('github-trigger-settings-changed', {
         detail: {
@@ -1366,6 +1366,7 @@ describe('Project GitHub page shell (M1.5)', () => {
               primary_project: null,
               is_primary: false,
               other_projects: [],
+              status: 'none',
             },
           },
         },
@@ -1376,8 +1377,38 @@ describe('Project GitHub page shell (M1.5)', () => {
     await el.updateComplete;
 
     expect(
+      el.shadowRoot!.querySelector('[data-testid="github-header-routing"]')?.hasAttribute('hidden')
+    ).toBe(false);
+    expect(
       el.shadowRoot!.querySelector('[data-testid="github-header-routing-text"]')?.textContent
     ).toContain('Events for Acme/api go to this project');
+
+    // Non-candidate project (empty status, primary_project null, other_projects empty) -> routing hidden
+    tabGroup.dispatchEvent(
+      new CustomEvent('github-trigger-settings-changed', {
+        detail: {
+          settings: {
+            unmatched_command_reply: false,
+            unmatched_command_text: '',
+            readiness: { ready: true },
+            routing: {
+              primary_project: null,
+              is_primary: false,
+              other_projects: [],
+              status: '',
+            },
+          },
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-header-routing"]')?.hasAttribute('hidden')
+    ).toBe(true);
+    expect(el.shadowRoot!.querySelector('[data-testid="github-header-routing-text"]')).toBeNull();
 
     // Flag off clears and hides routing
     setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': false });
