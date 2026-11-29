@@ -90,3 +90,61 @@ func TestClient_Heartbeat_OmitsLiveWork(t *testing.T) {
 	require.NoError(t, client.Heartbeat(context.Background()))
 	assert.Equal(t, map[string]json.RawMessage{"heartbeat": json.RawMessage(`true`)}, body)
 }
+
+// Tier 3 KindBackground travels in "backgroundWork" with "liveWork" omitted so
+// older Hubs that cannot enforce runtime-tiered caps drop it as an unknown
+// JSON field rather than holding the agent indefinitely (ptone/scion#9751).
+func TestClient_StartHeartbeat_BackgroundWorkUsesSeparateField(t *testing.T) {
+	var mu sync.Mutex
+	var rawBodies [][]byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		rawBodies = append(rawBodies, raw)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := NewClientWithConfig(server.URL, "test-token", "agent-123")
+	calls := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := client.StartHeartbeat(ctx, &HeartbeatConfig{
+		Interval: 10 * time.Millisecond,
+		Timeout:  time.Second,
+		LiveWork: func() *liveness.LiveWork {
+			calls++
+			if calls == 1 {
+				return &liveness.LiveWork{
+					Kind:          liveness.KindBackground,
+					SuppressStall: false,
+					Detail:        "flock (pid 90, background)",
+				}
+			}
+			cancel()
+			return nil
+		},
+	})
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.GreaterOrEqual(t, len(rawBodies), 1)
+
+	var body map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(rawBodies[0], &body))
+	assert.JSONEq(t, `true`, string(body["heartbeat"]))
+	_, hasLiveWork := body["liveWork"]
+	assert.False(t, hasLiveWork, "KindBackground must never populate liveWork")
+	assert.JSONEq(t, `{"kind":"background","detail":"flock (pid 90, background)"}`, string(body["backgroundWork"]))
+
+	// An older Hub decoding only the pre-#9751 fields sees LiveWork == nil.
+	var oldHub struct {
+		Heartbeat bool               `json:"heartbeat"`
+		LiveWork  *liveness.LiveWork `json:"liveWork"`
+	}
+	require.NoError(t, json.Unmarshal(rawBodies[0], &oldHub))
+	assert.True(t, oldHub.Heartbeat)
+	assert.Nil(t, oldHub.LiveWork, "older Hub must ignore backgroundWork")
+}

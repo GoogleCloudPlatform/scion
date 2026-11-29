@@ -229,7 +229,7 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	// A reincarnation that starts after the read above must still win: the
 	// store re-checks Guard 0b on the row it locks (ptone/scion#2887).
 	status.GuardReincarnation = true
-	if status.LiveWork != nil && status.LiveWork.Kind == store.LiveWorkKindBackground {
+	if status.BackgroundWork != nil || (status.LiveWork != nil && status.LiveWork.Kind == store.LiveWorkKindBackground) {
 		caps := s.backgroundLivenessCaps()
 		status.BackgroundLivenessCaps = &caps
 	}
@@ -345,20 +345,22 @@ func statusUpdateIsEmpty(su store.AgentStatusUpdate) bool {
 		su.RuntimeState == "" && su.TaskSummary == "" && !su.Heartbeat &&
 		len(su.Metadata) == 0 && su.CurrentTurns == nil && su.CurrentModelCalls == nil &&
 		su.StartedAt == "" && !su.ClearExit && su.ClearMessageIf == "" &&
-		!su.ClearTerminalRemnants && su.LiveWork == nil
+		!su.ClearTerminalRemnants && su.LiveWork == nil && su.BackgroundWork == nil
 }
 
 // statusUpdateIsHeartbeatOnly reports whether su carries the heartbeat flag
 // and nothing else statusUpdateIsEmpty counts: the agent's periodic
 // heartbeat report. It publishes no status event (ptone/scion#5233). The
-// heartbeat's live work (ptone/scion#7855) keeps it heartbeat-only: it
-// writes only the live-work timestamps, which no status event carries.
+// heartbeat's live work (ptone/scion#7855) and background work
+// (ptone/scion#9751) keep it heartbeat-only: they write only the live-work
+// timestamps, which no status event carries.
 func statusUpdateIsHeartbeatOnly(su store.AgentStatusUpdate) bool {
 	if !su.Heartbeat {
 		return false
 	}
 	su.Heartbeat = false
 	su.LiveWork = nil
+	su.BackgroundWork = nil
 	return statusUpdateIsEmpty(su)
 }
 

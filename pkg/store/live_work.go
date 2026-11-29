@@ -62,16 +62,18 @@ type BackgroundLivenessCaps struct {
 	Reserved time.Duration
 }
 
-// IsReservedLivenessRuntime reports whether runtime holds hard cluster or
-// hosted instance reservations (Kubernetes pod requests, Cloud Run / Substrate
-// instance allocation) even at zero realized CPU, so it uses the reserved
-// background liveness cap.
+// IsReservedLivenessRuntime reports whether runtime uses the shorter reserved
+// background liveness cap (30m default). Local runtimes (docker, podman,
+// container) use the local cap (2h default); all other runtimes — including
+// kubernetes/k8s, remote, cloudrun, cloudrun-sandbox, substrate, and any
+// unknown or empty runtime — fail closed to the reserved cap for cost safety
+// (ptone/scion#9751).
 func IsReservedLivenessRuntime(runtime string) bool {
 	switch strings.ToLower(strings.TrimSpace(runtime)) {
-	case "kubernetes", "k8s", "remote", "cloudrun", "cloudrun-sandbox", "substrate":
-		return true
-	default:
+	case "docker", "podman", "container":
 		return false
+	default:
+		return true
 	}
 }
 

@@ -54,10 +54,10 @@ func TestAgentStatusUpdate_DecodesLiveWork(t *testing.T) {
 }
 
 func TestIsReservedLivenessRuntime(t *testing.T) {
-	for _, rt := range []string{"kubernetes", "k8s", "remote", "cloudrun", "cloudrun-sandbox", "substrate", " Kubernetes "} {
-		assert.True(t, IsReservedLivenessRuntime(rt), "expected reserved: %q", rt)
+	for _, rt := range []string{"kubernetes", "k8s", "remote", "cloudrun", "cloudrun-sandbox", "substrate", " Kubernetes ", "", "unknown", "future-cloud"} {
+		assert.True(t, IsReservedLivenessRuntime(rt), "expected reserved (fail-closed): %q", rt)
 	}
-	for _, rt := range []string{"docker", "podman", "container", "", "local"} {
+	for _, rt := range []string{"docker", "podman", "container", " Docker "} {
 		assert.False(t, IsReservedLivenessRuntime(rt), "expected local: %q", rt)
 	}
 }
@@ -66,13 +66,17 @@ func TestBackgroundLivenessAllowed(t *testing.T) {
 	now := time.Now().UTC()
 	ago := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
 
-	// Defaults: local = 2h, reserved = 30m.
+	// Defaults: local = 2h, reserved (including empty/unknown) = 30m.
 	assert.True(t, BackgroundLivenessAllowed(now, "docker", nil, ago(119*time.Minute), nil, nil, nil))
 	assert.False(t, BackgroundLivenessAllowed(now, "docker", nil, ago(2*time.Hour), nil, nil, nil))
 	assert.True(t, BackgroundLivenessAllowed(now, "kubernetes", nil, ago(29*time.Minute), nil, nil, nil))
 	assert.False(t, BackgroundLivenessAllowed(now, "kubernetes", nil, ago(30*time.Minute), nil, nil, nil))
 	assert.False(t, BackgroundLivenessAllowed(now, "cloudrun", nil, ago(31*time.Minute), nil, nil, nil))
 	assert.False(t, BackgroundLivenessAllowed(now, "substrate", nil, ago(31*time.Minute), nil, nil, nil))
+	assert.True(t, BackgroundLivenessAllowed(now, "", nil, ago(29*time.Minute), nil, nil, nil))
+	assert.False(t, BackgroundLivenessAllowed(now, "", nil, ago(30*time.Minute), nil, nil, nil))
+	assert.False(t, BackgroundLivenessAllowed(now, "unknown", nil, ago(30*time.Minute), nil, nil, nil))
+	assert.False(t, BackgroundLivenessAllowed(now, "future-cloud", nil, ago(30*time.Minute), nil, nil, nil))
 
 	// Zero cap disables background liveness immediately.
 	zeroCaps := &BackgroundLivenessCaps{Local: 0, Reserved: 0}

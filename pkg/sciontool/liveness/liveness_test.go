@@ -468,4 +468,35 @@ func TestSample_BackgroundLowCPUProcess(t *testing.T) {
 		assert.Equal(t, KindBackground, lw.Kind)
 		assert.Equal(t, "sleep (pid 46, background)", lw.Detail)
 	})
+
+	t.Run("tool tree active during snapshot seal is excluded from startup snapshot", func(t *testing.T) {
+		f := newFakeProcTree(t, idleManaged...)
+		boot := time.Unix(1_700_000_000, 0)
+		f.boot = boot
+		f.since = boot.Add(60 * time.Second)
+		f.now = boot.Add(65 * time.Second)
+		f.act = state.ActivityExecuting
+
+		// Seal sample lands while the harness is executing a tool call that
+		// launches a background child (`sleep 300 &`). Both tool processes
+		// started at/after actSince (60s * 100 ticks/s = 6000).
+		toolSh := fakeProc{pid: 90, ppid: 42, comm: "sh", uid: agentUID, ticks: 1, start: 6000}
+		bgChild := fakeProc{pid: 91, ppid: 90, comm: "sleep", uid: agentUID, ticks: 0, start: 6005}
+		lw := f.sample(append(idleTree(0), toolSh, bgChild)...)
+		require.NotNil(t, lw)
+		assert.Equal(t, KindToolCall, lw.Kind)
+		assert.True(t, lw.SuppressStall)
+
+		// The tool shell exits, the background child is reparented to PID 1,
+		// and the agent becomes idle. Because bgChild was excluded from the
+		// startup snapshot (via skip), it must report KindBackground.
+		f.act = state.ActivityIdle
+		f.now = boot.Add(95 * time.Second)
+		bgChild.ppid = 1
+		lw = f.sample(append(idleTree(100), bgChild)...)
+		require.NotNil(t, lw, "backgrounded tool child must not be absorbed into startup snapshot")
+		assert.Equal(t, KindBackground, lw.Kind)
+		assert.False(t, lw.SuppressStall)
+		assert.Equal(t, "sleep (pid 91, background)", lw.Detail)
+	})
 }

@@ -2692,7 +2692,8 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	}
 	// Live work from the container's heartbeat (ptone/scion#7855,
 	// ptone/scion#9751): Tier 1/2/attached/exec live work guards auto-suspend;
-	// Tier 3 ("background") guards auto-suspend only while within the runtime's
+	// Tier 3 (BackgroundWork, or defensive LiveWork with kind "background")
+	// guards auto-suspend only while within the runtime's
 	// BackgroundLivenessCaps and never suppresses STALLED. Work with
 	// SuppressStall also keeps the stall sweep off the agent (MarkStalledAgents).
 	if su.LiveWork != nil {
@@ -2708,6 +2709,13 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			if su.LiveWork.SuppressStall {
 				upd.SetLastLiveWorkAt(now)
 			}
+		}
+	} else if su.BackgroundWork != nil {
+		if store.BackgroundLivenessAllowed(
+			now, current.Runtime, su.BackgroundLivenessCaps,
+			current.LastActivityEvent, current.LastLiveWorkAt, current.LastDeliveryAt, current.StartedAt,
+		) {
+			upd.SetLastLiveProcessAt(now)
 		}
 	}
 

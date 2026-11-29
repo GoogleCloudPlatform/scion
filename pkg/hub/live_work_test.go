@@ -181,14 +181,17 @@ func TestBackgroundLiveness_TieredCapsAndSweeps(t *testing.T) {
 	}
 
 	bgHB := store.AgentStatusUpdate{
-		Heartbeat: true,
-		LiveWork:  &store.LiveWork{Kind: store.LiveWorkKindBackground, SuppressStall: false, Detail: "flock (pid 90, background)"},
+		Heartbeat:      true,
+		BackgroundWork: &store.LiveWork{Kind: store.LiveWorkKindBackground, SuppressStall: false, Detail: "flock (pid 90, background)"},
 	}
 
 	// 1. Local runtime (docker): 90m since last activity (< 2h default) ->
 	//    protected against idle and stalled auto-suspend, but NOT against STALLED.
+	//    Like any heartbeat-only report, it publishes no status event.
 	localWithin := newAgent("bg-local-within", "docker", string(state.ActivityWorking), 90*time.Minute)
+	probe := newStatusEventProbe(t, srv, localWithin.ID)
 	postAgentStatus(t, srv, localWithin.ID, bgHB)
+	assert.Equal(t, 0, probe.drain(), "a heartbeat with backgroundWork publishes no status event")
 	got, err := s.GetAgent(ctx, localWithin.ID)
 	require.NoError(t, err)
 	assert.True(t, got.HasRecentLiveWork(time.Now()), "local agent within 2h cap is protected")
@@ -268,4 +271,13 @@ func TestBackgroundLiveness_TieredCapsAndSweeps(t *testing.T) {
 	gotK8sExtended, err := s.GetAgent(ctx, k8sExtended.ID)
 	require.NoError(t, err)
 	assert.True(t, gotK8sExtended.HasRecentLiveWork(time.Now()), "1h override extends kubernetes cap")
+
+	// 5. Version-skew safety (R1): an older Hub decoding only {heartbeat, liveWork}
+	//    ignores the new backgroundWork field, so it never stamps
+	//    last_live_process_at and the agent stays eligible for idle-suspend.
+	oldHubAgent := newAgent("bg-old-hub-skew", "kubernetes", string(state.ActivityIdle), 45*time.Minute)
+	postAgentStatus(t, srv, oldHubAgent.ID, store.AgentStatusUpdate{Heartbeat: true})
+	gotOld, err := s.GetAgent(ctx, oldHubAgent.ID)
+	require.NoError(t, err)
+	assert.False(t, gotOld.HasRecentLiveWork(time.Now()), "heartbeat without liveWork/backgroundWork never stamps last_live_process_at")
 }

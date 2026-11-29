@@ -486,6 +486,10 @@ func TestStatusUpdateIsHeartbeatOnly(t *testing.T) {
 			Heartbeat: true, LiveWork: &store.LiveWork{Kind: "process", SuppressStall: true},
 		}, true},
 		{"live work without heartbeat", store.AgentStatusUpdate{LiveWork: &store.LiveWork{Kind: "process"}}, false},
+		{"heartbeat with background work", store.AgentStatusUpdate{
+			Heartbeat: true, BackgroundWork: &store.LiveWork{Kind: store.LiveWorkKindBackground},
+		}, true},
+		{"background work without heartbeat", store.AgentStatusUpdate{BackgroundWork: &store.LiveWork{Kind: store.LiveWorkKindBackground}}, false},
 		{"activity alone", store.AgentStatusUpdate{Activity: "thinking"}, false},
 	}
 	for _, c := range cases {

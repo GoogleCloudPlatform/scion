@@ -1770,14 +1770,18 @@ type AgentStatusUpdate struct {
 	Heartbeat       bool              `json:"heartbeat,omitempty"`
 	Metadata        map[string]string `json:"metadata,omitempty"`
 	// LiveWork is the live work the container's heartbeat reports
-	// (ptone/scion#7855, ptone/scion#9751); nil when there is none. It sets
-	// last_live_process_at (subject to BackgroundLivenessCaps for kind
-	// "background"), and last_live_work_at when SuppressStall is set.
+	// (ptone/scion#7855); nil when there is none. It sets
+	// last_live_process_at, and last_live_work_at when SuppressStall is set.
 	LiveWork *LiveWork `json:"liveWork,omitempty"`
+	// BackgroundWork is Tier 3 low-CPU background work reported on the
+	// container's heartbeat (ptone/scion#9751). Carried separately from
+	// LiveWork so older Hubs that lack runtime-tiered caps drop it as an
+	// unknown JSON field. Subject to BackgroundLivenessCaps; never sets
+	// last_live_work_at or un-stalls.
+	BackgroundWork *LiveWork `json:"backgroundWork,omitempty"`
 	// BackgroundLivenessCaps supplies the Hub's effective runtime-tiered
-	// extension caps for LiveWork.Kind == LiveWorkKindBackground
-	// (ptone/scion#9751). Nil falls back to the compiled defaults. Internal
-	// to the hub — json:"-".
+	// extension caps for BackgroundWork (ptone/scion#9751). Nil falls back
+	// to the compiled defaults. Internal to the hub — json:"-".
 	BackgroundLivenessCaps *BackgroundLivenessCaps `json:"-"`
 
 	// Limits tracking (reported by sciontool)
