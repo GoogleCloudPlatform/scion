@@ -326,7 +326,10 @@ func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *test
 		// the concurrency bar's own PASS/FAIL evaluation.
 		res.AgentCount = L6MinAgents
 		res.Duration = L6BrokerRPCMinDuration
-		rep := BuildReport(res, EvalOptions{})
+		rep := BuildReport(res, EvalOptions{
+			CandidateSHA:    "c91627855dbffde889053aa49f3c0f0b5397c7fc",
+			BuildProvenance: &Provenance{BuildRevisionSource: "unavailable"},
+		})
 		return res, findBar(t, rep.Bars, BarBrokerSessionConcurrency)
 	}
 
