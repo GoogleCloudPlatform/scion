@@ -15,7 +15,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,7 +63,7 @@ func TestAuditM1_XForwardedForAllowlist(t *testing.T) {
 		},
 		DisableTransportAuth: true,
 	})
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	srv, err := New(Options{Backend: backend, Logger: logger})
 	if err != nil {
@@ -526,7 +525,7 @@ func TestSendMessage_TargetXORAndUnknownAgentCandidates(t *testing.T) {
 		},
 		DisableTransportAuth: true,
 	})
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	srv, err := New(Options{Backend: backend, Logger: logger})
 	if err != nil {
@@ -807,7 +806,7 @@ func TestWaitForMessages_CursorExpiredAndInvalidCursor(t *testing.T) {
 		},
 		DisableTransportAuth: true,
 	})
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	srv, err := New(Options{Backend: backend, Logger: logger})
 	if err != nil {
@@ -901,7 +900,7 @@ func TestResources_ErrorCodeMapping(t *testing.T) {
 		},
 		DisableTransportAuth: true,
 	})
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	srv, err := New(Options{Backend: backend, Logger: logger})
 	if err != nil {

@@ -47,6 +47,7 @@ type HubBackend interface {
 	GetConversation(ctx context.Context, c Credential, convID string) (*ConversationSummary, error)
 	GetMessage(ctx context.Context, c Credential, convID, msgID string) (*MessageDTO, error)
 	Watch(ctx context.Context, c Credential, convID string, o hubclient.WatchOptions) (*hubclient.WatchResult, error)
+	WatchStream(ctx context.Context, c Credential, convID string, o hubclient.WatchOptions) (*hubclient.WatchStream, error)
 	ExperimentEnabled(ctx context.Context, c Credential, name string) (bool, error)
 }
 
@@ -157,12 +158,12 @@ func (b *hubBackend) clientFor(c Credential) (hubclient.Client, error) {
 	return hubclient.New(b.baseURL, opts...)
 }
 
-// validatePathSegment rejects empty and dot-segment path inputs ("", ".", "..")
-// so caller-supplied identifiers cannot steer URL path resolution to sibling
-// Hub routes (Audit L1).
+// validatePathSegment rejects empty, dot-segment ("", ".", ".."), and
+// path-separator ("/", "\") inputs so caller-supplied identifiers cannot steer
+// URL path resolution to sibling Hub routes (Audit L1, P2 audit I3).
 func validatePathSegment(field, value string) error {
-	if value == "" || value == "." || value == ".." {
-		return fmt.Errorf("invalid %s: must not be empty, '.', or '..'", field)
+	if value == "" || value == "." || value == ".." || strings.ContainsAny(value, `/\`) {
+		return fmt.Errorf("invalid %s: must not be empty, '.', '..', or contain path separators", field)
 	}
 	return nil
 }
@@ -584,9 +585,23 @@ func (b *hubBackend) Watch(ctx context.Context, c Credential, convID string, o h
 	return cl.Conversations().Watch(ctx, convID, o)
 }
 
+func (b *hubBackend) WatchStream(ctx context.Context, c Credential, convID string, o hubclient.WatchOptions) (*hubclient.WatchStream, error) {
+	if err := validatePathSegment("conversation_id", convID); err != nil {
+		return nil, err
+	}
+	cl, err := b.clientFor(c)
+	if err != nil {
+		return nil, err
+	}
+	return cl.Conversations().WatchStream(ctx, convID, o)
+}
+
 func (b *hubBackend) ExperimentEnabled(ctx context.Context, c Credential, name string) (bool, error) {
 	if b.expCheck != nil {
 		return b.expCheck(ctx, c, name)
+	}
+	if c.Bearer == "" && c.Federation == "" {
+		return false, errors.New("mcpserver: caller credential required for standalone experiment check")
 	}
 	if val, ok := b.expCache.get(name); ok {
 		return val, nil

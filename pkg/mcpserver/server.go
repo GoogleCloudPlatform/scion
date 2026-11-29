@@ -37,6 +37,9 @@ const (
 	DefaultPath = "/mcp"
 	// DefaultPrincipalCacheTTL is the maximum TTL for /api/v1/auth/me caching.
 	DefaultPrincipalCacheTTL = 60 * time.Second
+	// MaxRequestBodyBytes is the shared 1 MiB maximum HTTP POST body size enforced
+	// by both dispatchMCP and go-sdk's StreamableHTTPHandler.
+	MaxRequestBodyBytes int64 = 1 << 20
 )
 
 // Options configures a Scion MCP server.
@@ -80,6 +83,7 @@ type Server struct {
 	principalCache *principalCache
 	streams        *StreamLimiter
 	hubHealth      *hubHealthTracker
+	streamWait     time.Duration
 	mcpServer      *mcp.Server
 	handler        http.Handler
 
@@ -131,6 +135,7 @@ func New(opts Options) (*Server, error) {
 	if opts.StreamWait == 0 {
 		opts.StreamWait = DefaultStreamWait
 	}
+	streamWait := opts.StreamWait
 
 	origins := make(map[string]struct{}, len(opts.AllowedOrigins))
 	for _, o := range opts.AllowedOrigins {
@@ -146,20 +151,28 @@ func New(opts Options) (*Server, error) {
 		allowedOrigins: origins,
 		principalCache: newPrincipalCache(opts.PrincipalTTL),
 		streams:        NewStreamLimiter(opts.MaxStreamsPerPrincipal),
+		streamWait:     streamWait,
 		shutdownCh:     make(chan struct{}),
 	}
 	if opts.HubHealthProbe != nil {
 		s.hubHealth = newHubHealthTracker(opts.HubHealthProbe, opts.HubHealthInterval, opts.HubUnhealthyAfter, opts.Now)
 	}
 
+	caps := &mcp.ServerCapabilities{}
+	caps.AddExtension(EventsExtensionID, map[string]any{})
+
 	mcpSrv := mcp.NewServer(&mcp.Implementation{
 		Name:    "scion-mcp",
 		Version: opts.Version,
 	}, &mcp.ServerOptions{
-		Logger: opts.Logger,
+		Logger:       opts.Logger,
+		Capabilities: caps,
 	})
 	s.registerTools(mcpSrv)
 	s.registerResources(mcpSrv)
+	if err := s.registerEvents(mcpSrv); err != nil {
+		return nil, err
+	}
 	if opts.ExtraTools != nil {
 		opts.ExtraTools(mcpSrv)
 	}
@@ -174,6 +187,7 @@ func New(opts Options) (*Server, error) {
 			// (e.g. host.docker.internal) or service hostnames; Origin allowlist
 			// and required bearer/federation auth enforce DNS-rebinding defense.
 			DisableLocalhostProtection: true,
+			MaxRequestBodyBytes:        MaxRequestBodyBytes,
 			// Tie in-flight handler contexts (wait_for_messages, events/stream)
 			// to the originating HTTP request context so client disconnects
 			// cancel upstream Hub long-polls promptly.
@@ -182,7 +196,7 @@ func New(opts Options) (*Server, error) {
 	)
 
 	mux := http.NewServeMux()
-	mux.Handle(opts.Path, s.frontDoor(streamable))
+	mux.Handle(opts.Path, s.frontDoor(s.dispatchMCP(streamable)))
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/readyz", s.handleReadyz)
 	s.handler = mux
@@ -197,9 +211,9 @@ func (s *Server) Handler() http.Handler {
 
 // BeginShutdown marks the MCP server as shutting down so /readyz and new /mcp
 // requests immediately answer 503 Service Unavailable, and closes shutdownCh
-// so in-flight long-polls (such as wait_for_messages in standalone mode) end
-// promptly with a normal cursor-preserving result. Safe to call multiple times
-// and suitable for shutdownSeq.addStep(shutdownPhaseMark, ...).
+// so in-flight long-polls (wait_for_messages) and active events/stream loops
+// drain cleanly. Safe to call multiple times and suitable for
+// shutdownSeq.addStep(shutdownPhaseMark, ...).
 func (s *Server) BeginShutdown() {
 	s.shuttingDown.Store(true)
 	s.shutdownOnce.Do(func() {
