@@ -34,6 +34,25 @@ import (
 // is not immediately killed.
 const MinSnapshotProductionDeadline = 2 * time.Second
 
+type snapshotMaxBytesCtxKey struct{}
+
+// WithSnapshotMaxBytes attaches the remaining temp/run byte cap to ctx so
+// privilege-dropped SnapshotProducer implementations can enforce a hard OS
+// RLIMIT_FSIZE ceiling in the child process.
+func WithSnapshotMaxBytes(ctx context.Context, maxBytes int64) context.Context {
+	return context.WithValue(ctx, snapshotMaxBytesCtxKey{}, maxBytes)
+}
+
+// SnapshotMaxBytesFromContext extracts the temp/run byte cap attached by
+// WithSnapshotMaxBytes, or 0 if unset.
+func SnapshotMaxBytesFromContext(ctx context.Context) int64 {
+	if ctx == nil {
+		return 0
+	}
+	v, _ := ctx.Value(snapshotMaxBytesCtxKey{}).(int64)
+	return v
+}
+
 func recordPrunedGenerationFloor(st *State, runID, artPath string, entry *ArtifactState) {
 	if st == nil || entry == nil {
 		return
@@ -400,6 +419,41 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			return false, nil
 		}
 
+		// If this artifact was previously recorded as too_large for this run,
+		// do not retry until a new run starts, more cap headroom frees up, or
+		// the source shrinks below the remaining cap.
+		if entry.SnapshotTooLarge {
+			capFreed := remTempCap > entry.SnapshotTooLargeCap
+			newRun := entry.SnapshotTooLargeRunID != s.cfg.RunID
+			sourceShrank := art.Kind == ArtifactKindSnapshot && (fp.Size+fp.WALSize) <= remTempCap && !fp.matchesEntry(entry)
+			exportChanged := art.Kind == ArtifactKindExport && !fp.matchesEntry(entry)
+			if !capFreed && !newRun && !sourceShrank && !exportChanged {
+				return false, nil
+			}
+			entry.SnapshotTooLarge = false
+			entry.SnapshotTooLargeCap = 0
+			entry.SnapshotTooLargeRunID = ""
+		}
+
+		// Pre-check source db + wal size before running VACUUM INTO so an
+		// oversized database never writes a multi-megabyte temp file to disk.
+		if art.Kind == ArtifactKindSnapshot && (fp.Size+fp.WALSize) > remTempCap {
+			capErr := fmt.Errorf("%w: source size %d exceeds remaining temp/run cap %d", ErrSnapshotCapExceeded, fp.Size+fp.WALSize, remTempCap)
+			attemptTime := now
+			entry.SnapshotAttemptedAt = &attemptTime
+			entry.SnapshotTooLarge = true
+			entry.SnapshotTooLargeCap = remTempCap
+			entry.SnapshotTooLargeRunID = s.cfg.RunID
+			fp.applyToEntry(entry)
+			entry.LastError = capErr.Error()
+			entry.UpdatedAt = &now
+			if err := SaveState(s.cfg.HomeDir, st); err != nil {
+				return true, err
+			}
+			res.ArtifactErrors[art.NativeRelativePath] = capErr
+			return false, nil
+		}
+
 		tmpDir, err := ensureTmpDir(resolvedHome)
 		if err != nil {
 			res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("ensure snapshot tmp dir: %w", err)
@@ -427,12 +481,18 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			prodErr = s.runExport(ctx, resolvedHome, art.ExportCommand, dstPath, remTempCap)
 		} else {
 			srcAbs := filepath.Join(resolvedHome, filepath.FromSlash(art.NativeRelativePath))
-			prodErr = s.produceSnapshot(ctx, srcAbs, dstPath)
+			prodErr = s.produceSnapshot(WithSnapshotMaxBytes(ctx, remTempCap), srcAbs, dstPath)
 		}
 		if prodErr != nil {
 			_ = removeTmpFileNoFollow(resolvedHome, tmpName)
 			if errors.Is(prodErr, context.Canceled) || (errors.Is(prodErr, context.DeadlineExceeded) && ctx.Err() != nil) {
 				return true, prodErr
+			}
+			if errors.Is(prodErr, ErrSnapshotCapExceeded) {
+				entry.SnapshotTooLarge = true
+				entry.SnapshotTooLargeCap = remTempCap
+				entry.SnapshotTooLargeRunID = s.cfg.RunID
+				fp.applyToEntry(entry)
 			}
 			entry.ConsecutiveFailures++
 			entry.LastError = prodErr.Error()
@@ -458,7 +518,15 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 		if tmpSize > remTempCap {
 			_ = f.Close()
 			_ = removeTmpFileNoFollow(resolvedHome, tmpName)
-			res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: size %d exceeds remaining temp/run cap %d", ErrExportOutputCapExceeded, tmpSize, remTempCap)
+			capErr := fmt.Errorf("%w: size %d exceeds remaining temp/run cap %d", ErrSnapshotCapExceeded, tmpSize, remTempCap)
+			entry.SnapshotTooLarge = true
+			entry.SnapshotTooLargeCap = remTempCap
+			entry.SnapshotTooLargeRunID = s.cfg.RunID
+			fp.applyToEntry(entry)
+			entry.LastError = capErr.Error()
+			entry.UpdatedAt = &now
+			_ = SaveState(s.cfg.HomeDir, st)
+			res.ArtifactErrors[art.NativeRelativePath] = capErr
 			return false, nil
 		}
 

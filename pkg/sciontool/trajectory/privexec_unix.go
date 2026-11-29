@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -36,7 +38,8 @@ import (
 // newSnapshotProducer returns a SnapshotProducer that never parses agent-writable
 // SQLite databases as root in-process. When sciontool runs as root (euid == 0),
 // it re-execs "/proc/self/exe internal vacuum-sqlite" dropped to ownerUID:ownerGID
-// with a clean rootexec environment (no secrets). If euid == 0 and no non-root
+// with a clean rootexec environment (no secrets) and passes --max-bytes so the
+// child enforces RLIMIT_FSIZE at the OS level. If euid == 0 and no non-root
 // ownerUID is configured, it fails closed with shipper.ErrRootSQLiteRefused.
 // When already running as a non-root user, it returns nil so the shipper uses
 // VacuumSQLiteSnapshot in-process.
@@ -49,7 +52,11 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 			return shipper.ErrRootSQLiteRefused
 		}
 		selfExe := rootexec.SelfExe()
-		cmd := exec.CommandContext(ctx, selfExe, "internal", "vacuum-sqlite", "--src", srcPath, "--dst", dstPath)
+		args := []string{"internal", "vacuum-sqlite", "--src", srcPath, "--dst", dstPath}
+		if maxBytes := shipper.SnapshotMaxBytesFromContext(ctx); maxBytes > 0 {
+			args = append(args, "--max-bytes", strconv.FormatInt(maxBytes, 10))
+		}
+		cmd := exec.CommandContext(ctx, selfExe, args...)
 		cmd.Dir = homeDir
 		cmd.Env = rootexec.Env("HOME=" + homeDir)
 		cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -61,6 +68,9 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 			if ctx.Err() != nil {
 				return fmt.Errorf("dropped-privilege vacuum-sqlite cancelled: %w", ctx.Err())
 			}
+			if isSIGXFSZ(err) || strings.Contains(stderr.String(), shipper.ErrSnapshotCapExceeded.Error()) {
+				return shipper.ErrSnapshotCapExceeded
+			}
 			msg := strings.TrimSpace(stderr.String())
 			if msg != "" {
 				return fmt.Errorf("dropped-privilege vacuum-sqlite failed: %w: %s", err, msg)
@@ -71,10 +81,46 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 	}
 }
 
+// resolveExportExecutable resolves ExportCommand[0] without consulting the
+// parent process's ambient PATH:
+//   - Absolute paths are used directly.
+//   - Relative paths containing '/' (e.g. "./foo") are refused.
+//   - Bare command names are resolved strictly against rootexec.SearchPath
+//     (the same PATH passed in the child's rootexec.Env).
+func resolveExportExecutable(cmd0 string) (string, error) {
+	if cmd0 == "" {
+		return "", errors.New("shipper: export_command[0] is empty")
+	}
+	if filepath.IsAbs(cmd0) {
+		return cmd0, nil
+	}
+	if strings.ContainsRune(cmd0, '/') {
+		return "", fmt.Errorf("shipper: export_command[0] %q must be an absolute path or bare command name", cmd0)
+	}
+	for _, dir := range rootexec.SearchPath {
+		cand := filepath.Join(dir, cmd0)
+		fi, err := os.Stat(cand)
+		if err == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0 {
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("shipper: export_command[0] %q not found in %s", cmd0, strings.Join(rootexec.SearchPath, ":"))
+}
+
+func isSIGXFSZ(err error) bool {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ProcessState == nil {
+		return false
+	}
+	ws, ok := exitErr.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGXFSZ
+}
+
 // newExportRunner returns an ExportRunner that executes an export rule's argv
 // template directly (no shell) with {out} substituted, a clean environment
-// (no secrets), a 60s timeout, and a live output-cap monitor. When running as
-// root (euid == 0), it drops privileges to ownerUID:ownerGID (failing closed
+// (no secrets), a 60s timeout, RLIMIT_FSIZE + live output-cap monitoring, and
+// process-group teardown (both on cancel and after normal exit). When running
+// as root (euid == 0), it drops privileges to ownerUID:ownerGID (failing closed
 // with shipper.ErrRootExportRefused if ownerUID <= 0).
 func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunner {
 	return func(ctx context.Context, argv []string, dstPath string, maxBytes int64) error {
@@ -85,11 +131,15 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 		if err != nil {
 			return err
 		}
+		exePath, err := resolveExportExecutable(expanded[0])
+		if err != nil {
+			return err
+		}
 
 		runCtx, cancel := context.WithTimeout(ctx, shipper.DefaultExportTimeout)
 		defer cancel()
 
-		cmd := exec.CommandContext(runCtx, expanded[0], expanded[1:]...)
+		cmd := exec.CommandContext(runCtx, exePath, expanded[1:]...)
 		cmd.Dir = homeDir
 		cmd.Env = rootexec.Env("HOME=" + homeDir)
 		sysProcAttr := &syscall.SysProcAttr{Setpgid: true}
@@ -104,6 +154,21 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 			}
 			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
+
+		var tok *procreap.Token
+		startErr := procreap.Gated(func() error {
+			if serr := cmd.Start(); serr != nil {
+				return serr
+			}
+			tok = procreap.RegisterManagedPID(cmd.Process.Pid)
+			applyChildFsizeLimit(cmd.Process.Pid, maxBytes)
+			return nil
+		})
+		if startErr != nil {
+			return fmt.Errorf("start export command: %w", startErr)
+		}
+		pid := cmd.Process.Pid
+		defer procreap.UnregisterManagedPID(cmd.Process.Pid, tok)
 
 		capExceeded := make(chan struct{}, 1)
 		done := make(chan struct{})
@@ -131,16 +196,22 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 			}()
 		}
 
-		runErr := procreap.RunManaged(cmd)
+		runErr := cmd.Wait()
 		close(done)
+		// Kill the entire process group even after a normal exit so any
+		// background grandchildren left behind by the exporter cannot survive.
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
 
 		select {
 		case <-capExceeded:
-			return shipper.ErrExportOutputCapExceeded
+			return shipper.ErrSnapshotCapExceeded
 		default:
 		}
 
 		if runErr != nil {
+			if isSIGXFSZ(runErr) {
+				return shipper.ErrSnapshotCapExceeded
+			}
 			if ctx.Err() != nil {
 				return fmt.Errorf("export command cancelled: %w", ctx.Err())
 			}
@@ -152,7 +223,7 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 
 		if maxBytes > 0 {
 			if fi, serr := os.Lstat(dstPath); serr == nil && fi.Size() > maxBytes {
-				return shipper.ErrExportOutputCapExceeded
+				return shipper.ErrSnapshotCapExceeded
 			}
 		}
 		return nil

@@ -102,6 +102,13 @@ func decompressSegments(t *testing.T, segs []Segment, gen int) []byte {
 	return buf.Bytes()
 }
 
+func testSnapshotProducer() SnapshotProducer {
+	if os.Geteuid() == 0 {
+		return VacuumSQLiteSnapshotInCurrentProcess
+	}
+	return nil
+}
+
 func TestDiscover_AntigravityAndOpenCodeRules(t *testing.T) {
 	home := t.TempDir()
 
@@ -154,13 +161,14 @@ func TestSnapshotRoundTrip_ReassemblesByteIdenticallyAndOpens(t *testing.T) {
 	up := newRecordingUploader(nil)
 	now := time.Date(2026, 11, 28, 23, 0, 0, 0, time.UTC)
 	s, err := New(Config{
-		HomeDir:         home,
-		RunID:           "run-snap-1",
-		Harness:         "antigravity",
-		MaxSegmentBytes: 4096, // force multiple segments
-		MaxRoundBytes:   1 << 20,
-		Uploader:        up,
-		Now:             func() time.Time { return now },
+		HomeDir:          home,
+		RunID:            "run-snap-1",
+		Harness:          "antigravity",
+		MaxSegmentBytes:  4096, // force multiple segments
+		MaxRoundBytes:    1 << 20,
+		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
+		Now:              func() time.Time { return now },
 	})
 	require.NoError(t, err)
 	_, err = s.Baseline(context.Background())
@@ -235,6 +243,9 @@ func TestSnapshotDedupeAndIntervalRules(t *testing.T) {
 		Uploader: up,
 		SnapshotProducer: func(ctx context.Context, srcPath, dstPath string) error {
 			vacuumCalls.Add(1)
+			if os.Geteuid() == 0 {
+				return VacuumSQLiteSnapshotInCurrentProcess(ctx, srcPath, dstPath)
+			}
 			return VacuumSQLiteSnapshot(ctx, srcPath, dstPath)
 		},
 		Now: func() time.Time { return now },
@@ -336,6 +347,9 @@ func TestSnapshotCrashMidGenerationResumeAndAbandon(t *testing.T) {
 		Uploader:        up,
 		SnapshotProducer: func(ctx context.Context, srcPath, dstPath string) error {
 			vacuumCalls.Add(1)
+			if os.Geteuid() == 0 {
+				return VacuumSQLiteSnapshotInCurrentProcess(ctx, srcPath, dstPath)
+			}
 			return VacuumSQLiteSnapshot(ctx, srcPath, dstPath)
 		},
 		Now: func() time.Time { return now },
@@ -643,6 +657,7 @@ func TestPrune_SnapshotInProgressNeverPruned(t *testing.T) {
 		MaxSegmentBytes:  4096,
 		MaxRoundBytes:    4096, // commit chunk 0, leaving SnapshotInProgress != nil and Pending == nil
 		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
 	})
 	require.NoError(t, err)
 
@@ -691,6 +706,7 @@ func TestSnapshotTempDiskCap_AggregateAcrossMultipleDBs(t *testing.T) {
 		BackfillExisting: true,
 		MaxRunBytes:      runCap,
 		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
 	})
 	require.NoError(t, err)
 
@@ -786,15 +802,25 @@ func TestPrune_RetrackedPathAdvancesGenerationFloor(t *testing.T) {
 
 func TestFinalRound_ShipsJSONLBeforeSnapshotAndRespectsShortDeadline(t *testing.T) {
 	home := t.TempDir()
-	// Antigravity has both a snapshot rule (.db) and a jsonl_append rule (brain transcript).
-	dbRel := ".gemini/antigravity-cli/conversations/conv-order.db"
-	jsonlRel := ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl"
+	// Use a spec where the snapshot path (".a-snap/...") sorts lexicographically
+	// BEFORE the jsonl_append path (".z-jsonl/..."), so a mutant that removes
+	// final-round JSONL-first partitioning would ship snapshot first and fail.
+	dbRel := ".a-snap/conv-order.db"
+	jsonlRel := ".z-jsonl/transcript.jsonl"
 	dbPath := filepath.Join(home, filepath.FromSlash(dbRel))
 	jsonlPath := filepath.Join(home, filepath.FromSlash(jsonlRel))
 
 	createTestSQLiteDB(t, dbPath, []string{"order-test"}, false)
 	require.NoError(t, os.MkdirAll(filepath.Dir(jsonlPath), 0o755))
 	require.NoError(t, os.WriteFile(jsonlPath, []byte("{\"turn\":1}"), 0o600)) // no trailing newline -> final tail
+
+	spec := &HarnessSpec{
+		Name: "order-test",
+		Rules: []ArtifactRule{
+			{Root: ".a-snap", Suffix: ".db", Kind: ArtifactKindSnapshot, SnapshotMinInterval: 5 * time.Minute},
+			{Root: ".z-jsonl", Suffix: ".jsonl", Kind: ArtifactKindJSONLAppend},
+		},
+	}
 
 	var shippedOrder []ArtifactKind
 	up := newRecordingUploader(func(_ context.Context, seg Segment) (ShipResult, error) {
@@ -804,13 +830,14 @@ func TestFinalRound_ShipsJSONLBeforeSnapshotAndRespectsShortDeadline(t *testing.
 	s, err := New(Config{
 		HomeDir:          home,
 		RunID:            "run-order",
-		Harness:          "antigravity",
+		Spec:             spec,
 		BackfillExisting: true,
 		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
 	})
 	require.NoError(t, err)
 
-	// 1. PreStop/Final round with ample deadline: JSONL ships BEFORE snapshot.
+	// 1. PreStop/Final round with ample deadline: JSONL ships BEFORE snapshot even though ".a-snap" < ".z-jsonl".
 	r1, err := s.RunRound(context.Background(), RoundOptions{Final: true, Reason: ReasonPreStop})
 	require.NoError(t, err)
 	require.Equal(t, 2, r1.SegmentsShipped)
@@ -832,4 +859,126 @@ func TestFinalRound_ShipsJSONLBeforeSnapshotAndRespectsShortDeadline(t *testing.
 	require.NoError(t, err)
 	require.Empty(t, r2.ArtifactErrors)
 	assert.Equal(t, []ArtifactKind{ArtifactKindJSONLAppend}, shippedOrder, "short deadline should ship JSONL and skip new snapshot production")
+}
+
+func TestSnapshotDeadlineCancellation_NotCountedAsArtifactFailure(t *testing.T) {
+	home := t.TempDir()
+	rel := ".gemini/antigravity-cli/conversations/conv-deadline.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+	createTestSQLiteDB(t, dbPath, []string{"deadline-row"}, false)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-deadline",
+		Harness:          "antigravity",
+		BackfillExisting: true,
+		Uploader:         newRecordingUploader(nil),
+		SnapshotProducer: func(pctx context.Context, _, _ string) error {
+			// Simulate round deadline expiring mid-VACUUM.
+			cancel()
+			<-pctx.Done()
+			return pctx.Err()
+		},
+	})
+	require.NoError(t, err)
+
+	res, err := s.RunRound(ctx, RoundOptions{Reason: ReasonPeriodic})
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, res.ArtifactErrors, "context cancellation must not be recorded as an artifact error")
+
+	st, exists, lerr := LoadState(home)
+	require.NoError(t, lerr)
+	if exists && st.Artifacts[rel] != nil {
+		assert.Equal(t, 0, st.Artifacts[rel].ConsecutiveFailures, "context cancellation must not increment ConsecutiveFailures")
+		assert.Empty(t, st.Artifacts[rel].LastError)
+	}
+}
+
+func TestSnapshotOversizedSource_PreCheckTooLargeNoVacuumAndNoRetry(t *testing.T) {
+	home := t.TempDir()
+	rel := ".gemini/antigravity-cli/conversations/conv-huge.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+	// Build a ~216 KiB database with MaxRunBytes = 20_000 (matching the review probe).
+	var rows []string
+	for i := 0; i < 400; i++ {
+		rows = append(rows, strings.Repeat("oversized-probe-row-", 25))
+	}
+	createTestSQLiteDB(t, dbPath, rows, false)
+
+	var vacuumCalls atomic.Int32
+	now := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC)
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-too-large",
+		Harness:          "antigravity",
+		BackfillExisting: true,
+		MaxRunBytes:      20_000,
+		Uploader:         newRecordingUploader(nil),
+		SnapshotProducer: func(ctx context.Context, srcPath, dstPath string) error {
+			vacuumCalls.Add(1)
+			if os.Geteuid() == 0 {
+				return VacuumSQLiteSnapshotInCurrentProcess(ctx, srcPath, dstPath)
+			}
+			return VacuumSQLiteSnapshot(ctx, srcPath, dstPath)
+		},
+		Now: func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	// Round 1: pre-check rejects before VACUUM INTO, reports ErrSnapshotCapExceeded once,
+	// persists SnapshotTooLarge=true, and leaves tmp/ empty (0 bytes peak).
+	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Contains(t, r1.ArtifactErrors, rel)
+	assert.ErrorIs(t, r1.ArtifactErrors[rel], ErrSnapshotCapExceeded)
+	assert.Equal(t, int32(0), vacuumCalls.Load(), "oversized source must be rejected before VACUUM INTO")
+	_, tmpErr := os.Stat(TmpDir(home))
+	assert.True(t, os.IsNotExist(tmpErr), "tmp dir should not even be populated for pre-checked oversized DB")
+
+	st, _, err := LoadState(home)
+	require.NoError(t, err)
+	require.True(t, st.Artifacts[rel].SnapshotTooLarge)
+
+	// Rounds 2 & 3 (6 minutes apart, unchanged source): skipped silently with 0 VACUUM calls.
+	for i := 0; i < 2; i++ {
+		now = now.Add(6 * time.Minute)
+		rn, rerr := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, rerr)
+		assert.Empty(t, rn.ArtifactErrors, "too_large should only be reported once while unchanged")
+		assert.Equal(t, 0, rn.SegmentsShipped)
+		assert.Equal(t, int32(0), vacuumCalls.Load())
+	}
+}
+
+func TestDiscover_PathPatternPrunesSubtreeDescent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 000 does not block root ReadDir")
+	}
+	home := t.TempDir()
+	ocRoot := filepath.Join(home, ".local/share/opencode")
+	require.NoError(t, os.MkdirAll(filepath.Join(ocRoot, "storage", "deep"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(ocRoot, "snapshot", "objects"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(ocRoot, "opencode.db"), []byte("db"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(ocRoot, "storage", "deep", "opencode.db"), []byte("ignored"), 0o600))
+
+	// Make storage/ and snapshot/ unreadable; if Discover descended into them,
+	// it would record RefusedPaths errors. With PathPattern pruning, it skips them cleanly.
+	require.NoError(t, os.Chmod(filepath.Join(ocRoot, "storage"), 0o000))
+	require.NoError(t, os.Chmod(filepath.Join(ocRoot, "snapshot"), 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(filepath.Join(ocRoot, "storage"), 0o755)
+		_ = os.Chmod(filepath.Join(ocRoot, "snapshot"), 0o755)
+	})
+
+	spec, ok := HarnessSpecFor("opencode")
+	require.True(t, ok)
+	res, err := Discover(home, spec)
+	require.NoError(t, err)
+	assert.Empty(t, res.Refused, "pruned storage/ and snapshot/ subtrees must not be read or refused")
+	require.Len(t, res.Artifacts, 1)
+	assert.Equal(t, ".local/share/opencode/opencode.db", res.Artifacts[0].NativeRelativePath)
 }

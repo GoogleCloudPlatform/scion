@@ -208,17 +208,18 @@ var execSiteAllowlist = map[execSite]string{
 	{
 		File: "pkg/sciontool/trajectory/privexec_unix.go",
 		Func: "newSnapshotProducer",
-		Call: `exec.CommandContext(ctx, selfExe, "internal", "vacuum-sqlite", "--src", srcPath, "--dst", dstPath)`,
+		Call: `exec.CommandContext(ctx, selfExe, args...)`,
 	}: "selfExe comes from rootexec.SelfExe() (/proc/self/exe) and drops privileges via Credential",
 
 	// trajectory's newExportRunner executes a harness's configured export CLI
-	// template directly without a shell; when running as root (euid == 0), it
-	// drops privileges via Credential to ownerUID:ownerGID (failing closed with
-	// shipper.ErrRootExportRefused if ownerUID <= 0) with a clean rootexec.Env.
+	// template directly without a shell; exePath is resolved against
+	// rootexec.SearchPath (never ambient PATH) or is absolute, and when running
+	// as root (euid == 0), it drops privileges via Credential to ownerUID:ownerGID
+	// (failing closed with shipper.ErrRootExportRefused if ownerUID <= 0).
 	{
 		File: "pkg/sciontool/trajectory/privexec_unix.go",
 		Func: "newExportRunner",
-		Call: `exec.CommandContext(runCtx, expanded[0], expanded[1:]...)`,
+		Call: `exec.CommandContext(runCtx, exePath, expanded[1:]...)`,
 	}: reasonDropOrFailClosed,
 }
 

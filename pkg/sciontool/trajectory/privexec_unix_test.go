@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/shipper"
@@ -54,6 +56,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		var src, dst string
+		var maxBytes int64
 		for i := 3; i < len(os.Args)-1; i++ {
 			switch os.Args[i] {
 			case "--src":
@@ -62,10 +65,29 @@ func TestMain(m *testing.M) {
 			case "--dst":
 				dst = os.Args[i+1]
 				i++
+			case "--max-bytes":
+				maxBytes, _ = strconv.ParseInt(os.Args[i+1], 10, 64)
+				i++
 			}
 		}
+		if maxBytes > 0 {
+			signal.Ignore(syscall.SIGXFSZ)
+			lim := &unix.Rlimit{Cur: uint64(maxBytes), Max: uint64(maxBytes)}
+			if err := unix.Setrlimit(unix.RLIMIT_FSIZE, lim); err != nil {
+				_, _ = fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+		if strings.HasSuffix(src, "-sleep.db") {
+			time.Sleep(5 * time.Second)
+			os.Exit(0)
+		}
 		if err := shipper.VacuumSQLiteSnapshotInCurrentProcess(context.Background(), src, dst); err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, err)
+			if maxBytes > 0 {
+				_, _ = fmt.Fprintln(os.Stderr, shipper.ErrSnapshotCapExceeded.Error()+": "+err.Error())
+			} else {
+				_, _ = fmt.Fprintln(os.Stderr, err)
+			}
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -122,12 +144,41 @@ printf '{"exported":true}\n' > "$out"
 	require.NoError(t, err)
 	assert.Equal(t, "{\"exported\":true}\n", string(got))
 
-	// 2. Output exceeding cap returns ErrExportOutputCapExceeded.
+	// 2. Output exceeding cap returns ErrSnapshotCapExceeded (enforced via RLIMIT_FSIZE + monitor).
 	out2 := filepath.Join(t.TempDir(), "exp2.out")
 	err = runner(context.Background(), []string{fakeExporter, "--big", "--out={out}"}, out2, 4096)
-	assert.ErrorIs(t, err, shipper.ErrExportOutputCapExceeded)
+	assert.ErrorIs(t, err, shipper.ErrSnapshotCapExceeded)
+	if fi, serr := os.Stat(out2); serr == nil {
+		assert.LessOrEqual(t, fi.Size(), int64(4097), "RLIMIT_FSIZE must cap on-disk file size")
+	}
 
-	// 3. Context timeout kills the entire process group including grandchildren.
+	// 3. O4: relative ./ command and ambient-PATH-only bare command are refused.
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	_, rerrRel := resolveExportExecutable("./fake-export")
+	assert.Error(t, rerrRel)
+	_, rerrAmbient := resolveExportExecutable("fake-export")
+	assert.Error(t, rerrAmbient, "bare command in ambient PATH outside rootexec.SearchPath must not resolve")
+
+	// 4. O2: background grandchild left behind by a normally-exiting exporter is killed.
+	bgPidFile := filepath.Join(t.TempDir(), "bg-grandchild.pid")
+	bgScript := filepath.Join(binDir, "bg-export")
+	require.NoError(t, os.WriteFile(bgScript, []byte("#!/bin/sh\nsleep 30 &\necho $! > \"$1\"\nprintf 'ok' > \"$2\"\nexit 0\n"), 0o755))
+	outBG := filepath.Join(t.TempDir(), "exp-bg.out")
+	require.NoError(t, runner(context.Background(), []string{bgScript, bgPidFile, "{out}"}, outBG, 4096))
+	bgPIDBytes, err := os.ReadFile(bgPidFile)
+	require.NoError(t, err)
+	bgPID, err := strconv.Atoi(strings.TrimSpace(string(bgPIDBytes)))
+	require.NoError(t, err)
+	bgDeadline := time.Now().Add(2 * time.Second)
+	for syscall.Kill(bgPID, 0) != syscall.ESRCH {
+		if time.Now().After(bgDeadline) {
+			_ = syscall.Kill(bgPID, syscall.SIGKILL)
+			t.Fatalf("background grandchild PID %d survived normal exporter exit", bgPID)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// 5. Context timeout kills the entire process group including grandchildren.
 	out3 := filepath.Join(t.TempDir(), "exp3.out")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
@@ -274,4 +325,35 @@ func TestNewSnapshotProducerAndExportRunner_RootCredentialDrop(t *testing.T) {
 	entries, err := os.ReadDir(shipper.TmpDir(home))
 	require.NoError(t, err)
 	assert.Empty(t, entries)
+
+	// 4. Hard RLIMIT_FSIZE bound in dropped vacuum child: calling newSnapshotProducer
+	//    directly with a 4096-byte cap on a larger DB fails with ErrSnapshotCapExceeded
+	//    and never writes > 4096 bytes to disk.
+	bigDBPath := filepath.Join(home, ".gemini/antigravity-cli/conversations/conv-rlimit.db")
+	bigDB, err := sql.Open("sqlite", bigDBPath)
+	require.NoError(t, err)
+	_, err = bigDB.Exec(`CREATE TABLE blobs (id INTEGER PRIMARY KEY, body TEXT);`)
+	require.NoError(t, err)
+	for i := 0; i < 200; i++ {
+		_, err = bigDB.Exec(`INSERT INTO blobs(body) VALUES (?);`, strings.Repeat("rlimit-test-payload-", 20))
+		require.NoError(t, err)
+	}
+	require.NoError(t, bigDB.Close())
+	require.NoError(t, os.Chown(bigDBPath, nobodyUID, nobodyGID))
+
+	rlimitDst := filepath.Join(shipper.TmpDir(home), "rlimit-out.db")
+	prod := newSnapshotProducer(home, nobodyUID, nobodyGID)
+	err = prod(shipper.WithSnapshotMaxBytes(context.Background(), 4096), bigDBPath, rlimitDst)
+	assert.ErrorIs(t, err, shipper.ErrSnapshotCapExceeded)
+	if fi, serr := os.Stat(rlimitDst); serr == nil {
+		assert.LessOrEqual(t, fi.Size(), int64(4096), "RLIMIT_FSIZE must prevent temp file from exceeding cap")
+		_ = os.Remove(rlimitDst)
+	}
+
+	// 5. N1 regression: dropped vacuum child killed by round deadline returns
+	//    wrapped context.DeadlineExceeded so shipper does not count it as an artifact failure.
+	dlCtx, dlCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer dlCancel()
+	err = prod(dlCtx, filepath.Join(home, "conv-sleep.db"), filepath.Join(shipper.TmpDir(home), "sleep-out.db"))
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }

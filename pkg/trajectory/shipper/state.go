@@ -96,9 +96,13 @@ var (
 	// encountered without Config.ExportRunner configured.
 	ErrExportRunnerNotConfigured = errors.New("shipper: export runner is not configured")
 
-	// ErrExportOutputCapExceeded is returned when an export command's output
-	// exceeds the remaining per-run raw byte cap.
-	ErrExportOutputCapExceeded = errors.New("shipper: export output exceeds remaining run cap")
+	// ErrSnapshotCapExceeded is returned when a snapshot or export artifact
+	// exceeds the remaining per-run temp/raw byte cap.
+	ErrSnapshotCapExceeded = errors.New("shipper: snapshot or export output exceeds remaining temp/run cap")
+
+	// ErrExportOutputCapExceeded is an alias for ErrSnapshotCapExceeded kept
+	// for callers checking export-specific cap errors.
+	ErrExportOutputCapExceeded = ErrSnapshotCapExceeded
 )
 
 // StateDir returns the absolute path to the shipper state directory under homeDir.
@@ -221,6 +225,9 @@ type ArtifactState struct {
 	SnapshotSize          int64               `json:"snapshot_size,omitempty"`
 	SnapshotCommittedAt   *time.Time          `json:"snapshot_committed_at,omitempty"`
 	SnapshotAttemptedAt   *time.Time          `json:"snapshot_attempted_at,omitempty"`
+	SnapshotTooLarge      bool                `json:"snapshot_too_large,omitempty"`
+	SnapshotTooLargeCap   int64               `json:"snapshot_too_large_cap,omitempty"`
+	SnapshotTooLargeRunID string              `json:"snapshot_too_large_run_id,omitempty"`
 	SnapshotSourceSize    int64               `json:"snapshot_source_size,omitempty"`
 	SnapshotSourceMtimeNS int64               `json:"snapshot_source_mtime_ns,omitempty"`
 	SnapshotWALSize       int64               `json:"snapshot_wal_size,omitempty"`
@@ -318,49 +325,52 @@ func (s State) MarshalJSON() ([]byte, error) {
 type artifactStateAlias ArtifactState
 
 var knownArtifactStateFields = map[string]struct{}{
-	"native_relative_path":     {},
-	"artifact_kind":            {},
-	"inode":                    {},
-	"device":                   {},
-	"file_id":                  {},
-	"generation":               {},
-	"generation_start_offset":  {},
-	"raw_committed_offset":     {},
-	"parsed_offset":            {},
-	"guard_hash":               {},
-	"guard_len":                {},
-	"pending":                  {},
-	"baseline":                 {},
-	"baseline_set":             {},
-	"baseline_offset":          {},
-	"baseline_guard_hash":      {},
-	"baseline_guard_len":       {},
-	"rebaseline_offset":        {},
-	"rebaseline_guard_hash":    {},
-	"rebaseline_guard_len":     {},
-	"needs_baseline":           {},
-	"skip_to_next_newline":     {},
-	"origin_hub_id":            {},
-	"consecutive_failures":     {},
-	"last_error":               {},
-	"last_generation_reason":   {},
-	"rejected":                 {},
-	"rejected_reason":          {},
-	"rejected_run_id":          {},
-	"truncated":                {},
-	"truncated_run_id":         {},
-	"snapshot_sha256":          {},
-	"snapshot_size":            {},
-	"snapshot_committed_at":    {},
-	"snapshot_attempted_at":    {},
-	"snapshot_source_size":     {},
-	"snapshot_source_mtime_ns": {},
-	"snapshot_wal_size":        {},
-	"snapshot_wal_mtime_ns":    {},
-	"snapshot_has_wal":         {},
-	"snapshot_in_progress":     {},
-	"absent_rounds":            {},
-	"updated_at":               {},
+	"native_relative_path":      {},
+	"artifact_kind":             {},
+	"inode":                     {},
+	"device":                    {},
+	"file_id":                   {},
+	"generation":                {},
+	"generation_start_offset":   {},
+	"raw_committed_offset":      {},
+	"parsed_offset":             {},
+	"guard_hash":                {},
+	"guard_len":                 {},
+	"pending":                   {},
+	"baseline":                  {},
+	"baseline_set":              {},
+	"baseline_offset":           {},
+	"baseline_guard_hash":       {},
+	"baseline_guard_len":        {},
+	"rebaseline_offset":         {},
+	"rebaseline_guard_hash":     {},
+	"rebaseline_guard_len":      {},
+	"needs_baseline":            {},
+	"skip_to_next_newline":      {},
+	"origin_hub_id":             {},
+	"consecutive_failures":      {},
+	"last_error":                {},
+	"last_generation_reason":    {},
+	"rejected":                  {},
+	"rejected_reason":           {},
+	"rejected_run_id":           {},
+	"truncated":                 {},
+	"truncated_run_id":          {},
+	"snapshot_sha256":           {},
+	"snapshot_size":             {},
+	"snapshot_committed_at":     {},
+	"snapshot_attempted_at":     {},
+	"snapshot_too_large":        {},
+	"snapshot_too_large_cap":    {},
+	"snapshot_too_large_run_id": {},
+	"snapshot_source_size":      {},
+	"snapshot_source_mtime_ns":  {},
+	"snapshot_wal_size":         {},
+	"snapshot_wal_mtime_ns":     {},
+	"snapshot_has_wal":          {},
+	"snapshot_in_progress":      {},
+	"absent_rounds":             {},
+	"updated_at":                {},
 }
 
 // UnmarshalJSON decodes ArtifactState while preserving unknown fields in Extra.

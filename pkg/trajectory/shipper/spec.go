@@ -388,6 +388,9 @@ func walkRuleDir(
 			continue
 		}
 		if entry.IsDir() {
+			if rule.PathPattern != "" && !patternCanDescendDir(rule.PathPattern, childRelWithinRoot) {
+				continue
+			}
 			walkRuleDir(resolvedRuleRoot, childPath, childRel, childRelWithinRoot, spec, rule, visitedDirs, seenRel, res)
 			continue
 		}
@@ -432,6 +435,26 @@ func walkRuleDir(
 			ExportCommand:       exportCmd,
 		})
 	}
+}
+
+// patternCanDescendDir reports whether any file inside directory dirRelWithinRoot
+// could possibly match slash-separated path.Match pattern. For example,
+// pattern "opencode*.db" has 1 segment and never descends into subdirectories,
+// and "*/.system_generated/logs/transcript_full.jsonl" prunes sibling subtrees
+// whose segments cannot match.
+func patternCanDescendDir(pattern, dirRelWithinRoot string) bool {
+	patSegs := strings.Split(pattern, "/")
+	dirSegs := strings.Split(dirRelWithinRoot, "/")
+	if len(dirSegs) >= len(patSegs) {
+		return false
+	}
+	for i, seg := range dirSegs {
+		matched, err := path.Match(patSegs[i], seg)
+		if err != nil || !matched {
+			return false
+		}
+	}
+	return true
 }
 
 // extractSessionID derives an optional harness session identifier from a
