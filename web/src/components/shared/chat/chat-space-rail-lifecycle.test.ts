@@ -604,4 +604,32 @@ describe('scion-chat-space-rail conversation lifecycle', () => {
     expect(dialog.projectId).toBe(SPACE.projectId);
     expect(dialog.projectName).toBe(SPACE.projectName);
   });
+
+  it('settles in-flight bulk delete keys from the rail when the experiment flag flips off mid-run (O1)', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const el = await mountRail({ filter: 'all' });
+
+    const events: Array<{ type: string; keys: string[] }> = [];
+    el.addEventListener('bulk-cleanup-deleting', (e: Event) => {
+      events.push({ type: 'deleting', keys: (e as CustomEvent<{ keys: string[] }>).detail.keys });
+    });
+    el.addEventListener('bulk-cleanup-delete-settled', (e: Event) => {
+      events.push({ type: 'settled', keys: (e as CustomEvent<{ keys: string[] }>).detail.keys });
+    });
+
+    const dialog = el.shadowRoot.querySelector('scion-chat-bulk-cleanup-dialog') as any;
+    expect(dialog).not.toBeNull();
+    // Simulate active delete key tracked inside the dialog
+    dialog.addActiveDeleteKeys(['dm:user:u1:agent:a1']);
+    expect(events).toEqual([{ type: 'deleting', keys: ['dm:user:u1:agent:a1'] }]);
+
+    // Flipping the flag off unmounts the dialog; rail stays mounted and must emit settled
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, false);
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector('scion-chat-bulk-cleanup-dialog')).toBeNull();
+    expect(events).toEqual([
+      { type: 'deleting', keys: ['dm:user:u1:agent:a1'] },
+      { type: 'settled', keys: ['dm:user:u1:agent:a1'] },
+    ]);
+  });
 });

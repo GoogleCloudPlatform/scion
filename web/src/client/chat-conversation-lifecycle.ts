@@ -103,6 +103,7 @@ export interface BulkExecutionResult {
   inactiveBefore: string;
   items: BulkLifecycleItem[];
   truncated: boolean;
+  stoppedWithErrors: boolean;
   pagesFetched: number;
   errorMessage?: string;
 }
@@ -408,20 +409,64 @@ export async function bulkConversationLifecycle(
 export async function executeBulkConversationLifecycle(
   req: Omit<BulkLifecycleRequest, 'dryRun' | 'inactiveDays'> & { inactiveBefore: string },
   opts?: {
+    /** Known candidate keys for page 1 (from the preview) to suppress local delete toasts before page 1 runs. */
+    initialPageKeys?: readonly string[];
+    /** Called before each execute page with the exact keys about to be acted on (delete mode). */
+    onBeforePage?: (keys: string[], pageNumber: number) => void;
+    /** Called after each execute page settles (even on error) with the same keys passed to `onBeforePage`. */
+    onAfterPage?: (keys: string[], pageNumber: number) => void;
     onPage?: (page: BulkLifecycleResponse, pageNumber: number) => void;
   }
 ): Promise<BulkExecutionResult> {
   const itemOrder: string[] = [];
   const itemsById = new Map<string, BulkLifecycleItem>();
   let lastTruncated = false;
+  let stoppedWithErrors = false;
   let pagesFetched = 0;
 
   while (true) {
     pagesFetched++;
-    const res = await bulkConversationLifecycle({
-      ...req,
-      dryRun: false,
-    });
+
+    let pageKeys: string[] = [];
+    if (req.action === 'delete' && opts?.onBeforePage) {
+      if (pagesFetched === 1 && opts.initialPageKeys) {
+        pageKeys = [...opts.initialPageKeys];
+      } else {
+        const peek = await bulkConversationLifecycle({ ...req, dryRun: true });
+        if (!peek.ok) {
+          return {
+            ok: false,
+            action: req.action,
+            inactiveBefore: req.inactiveBefore,
+            items: itemOrder.map((id) => itemsById.get(id)!),
+            truncated: lastTruncated,
+            stoppedWithErrors,
+            pagesFetched,
+            errorMessage: peek.errorMessage,
+          };
+        }
+        pageKeys = peek.data.items
+          .filter((i) => i.status === 'would_delete')
+          .map((i) => i.key)
+          .filter(Boolean);
+      }
+      if (pageKeys.length > 0) {
+        opts.onBeforePage(pageKeys, pagesFetched);
+      }
+    }
+
+    let res: BulkLifecycleApiResult;
+    try {
+      res = await bulkConversationLifecycle({
+        ...req,
+        dryRun: false,
+      });
+    } finally {
+      if (pageKeys.length > 0) {
+        opts?.onAfterPage?.(pageKeys, pagesFetched);
+      }
+    }
+
     if (!res.ok) {
       return {
         ok: false,
@@ -429,6 +474,7 @@ export async function executeBulkConversationLifecycle(
         inactiveBefore: req.inactiveBefore,
         items: itemOrder.map((id) => itemsById.get(id)!),
         truncated: lastTruncated,
+        stoppedWithErrors,
         pagesFetched,
         errorMessage: res.errorMessage,
       };
@@ -436,6 +482,7 @@ export async function executeBulkConversationLifecycle(
 
     const page = res.data;
     let mutated = 0;
+    let pageHasErrors = false;
     for (const item of page.items) {
       const id = item.conversationId || item.key;
       if (!itemsById.has(id)) {
@@ -444,12 +491,17 @@ export async function executeBulkConversationLifecycle(
       itemsById.set(id, item);
       if (item.status === 'deleted' || item.status === 'archived') {
         mutated++;
+      } else if (item.status === 'error') {
+        pageHasErrors = true;
       }
     }
     lastTruncated = page.truncated;
     opts?.onPage?.(page, pagesFetched);
 
     if (!page.truncated || mutated === 0) {
+      if (page.truncated && mutated === 0 && pageHasErrors) {
+        stoppedWithErrors = true;
+      }
       break;
     }
   }
@@ -460,6 +512,7 @@ export async function executeBulkConversationLifecycle(
     inactiveBefore: req.inactiveBefore,
     items: itemOrder.map((id) => itemsById.get(id)!),
     truncated: lastTruncated,
+    stoppedWithErrors,
     pagesFetched,
   };
 }

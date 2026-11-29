@@ -613,6 +613,7 @@ export class ScionChatSpaceRail extends LitElement {
     projectId: string;
     projectName: string;
   } | null = null;
+  private _activeBulkDeleteKeys = new Set<string>();
   private _archivedDMsLoaded = false;
   private _archivedThreadsLoadedSpaces = new Set<string>();
   private _onFeatureFlagsChanged = (): void => {
@@ -1856,6 +1857,9 @@ export class ScionChatSpaceRail extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    if (this._activeBulkDeleteKeys.size > 0) {
+      this.handleBulkDeleteKeys('remove', [...this._activeBulkDeleteKeys]);
+    }
     this.pullToRefresh.detach();
     this.starred.removeEventListener('change', this.handleStarredChange);
     stateManager.removeEventListener('chat-stars-updated', this.handleStarredInvalidate);
@@ -5177,12 +5181,36 @@ export class ScionChatSpaceRail extends LitElement {
             .mode=${this.bulkCleanupDialog?.mode ?? 'direct'}
             .projectId=${this.bulkCleanupDialog?.projectId ?? ''}
             .projectName=${this.bulkCleanupDialog?.projectName ?? ''}
+            .onBulkDeleteKeys=${this.handleBulkDeleteKeys}
             @bulk-cleanup-close=${this.handleBulkCleanupClose}
             @bulk-cleanup-completed=${this.handleBulkCleanupCompleted}
           ></scion-chat-bulk-cleanup-dialog>`
         : nothing}
     `;
   }
+
+  private readonly handleBulkDeleteKeys = (op: 'add' | 'remove', keys: string[]): void => {
+    if (keys.length === 0) return;
+    if (op === 'add') {
+      for (const k of keys) this._activeBulkDeleteKeys.add(k);
+      this.dispatchEvent(
+        new CustomEvent('bulk-cleanup-deleting', {
+          detail: { keys },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    } else {
+      for (const k of keys) this._activeBulkDeleteKeys.delete(k);
+      this.dispatchEvent(
+        new CustomEvent('bulk-cleanup-delete-settled', {
+          detail: { keys },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+  };
 
   private openBulkCleanup(mode: 'direct' | 'group', projectId = '', projectName = ''): void {
     if (!conversationLifecycleEnabled()) return;

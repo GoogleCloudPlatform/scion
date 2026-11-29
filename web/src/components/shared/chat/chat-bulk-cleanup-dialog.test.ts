@@ -283,7 +283,30 @@ describe('scion-chat-bulk-cleanup-dialog', () => {
           truncated: true,
         })
       )
-      // 3. Execute page 2
+      // 3. Pre-page 2 dry-run peek (for exact per-key toast suppression)
+      .mockResolvedValueOnce(
+        jsonResponse({
+          dryRun: true,
+          action: 'delete',
+          inactiveBefore: '2026-08-31T00:00:00Z',
+          items: [
+            {
+              conversationId: 'conv-2',
+              kind: 'direct',
+              key: 'dm:user:u1:agent:a2',
+              peer: { kind: 'agent', id: 'a2', name: 'bot-2' },
+              projectId: null,
+              displayName: 'bot-2',
+              lastActivityAt: '2026-06-02T00:00:00Z',
+              archivedAt: null,
+              status: 'would_delete',
+              reason: null,
+            },
+          ],
+          truncated: false,
+        })
+      )
+      // 4. Execute page 2
       .mockResolvedValueOnce(
         jsonResponse({
           dryRun: false,
@@ -309,9 +332,13 @@ describe('scion-chat-bulk-cleanup-dialog', () => {
 
     const el = await mountDialog({ mode: 'direct', pageLimit: 1 });
     const events: string[] = [];
-    el.addEventListener('bulk-cleanup-deleting', () => events.push('deleting'));
+    el.addEventListener('bulk-cleanup-deleting', (e) =>
+      events.push(`deleting:${(e as CustomEvent<{ keys: string[] }>).detail.keys.join(',')}`)
+    );
     el.addEventListener('bulk-cleanup-completed', () => events.push('completed'));
-    el.addEventListener('bulk-cleanup-delete-settled', () => events.push('settled'));
+    el.addEventListener('bulk-cleanup-delete-settled', (e) =>
+      events.push(`settled:${(e as CustomEvent<{ keys: string[] }>).detail.keys.join(',')}`)
+    );
 
     // Switch action to delete
     const actionGroup = el.shadowRoot!.querySelector(
@@ -330,6 +357,7 @@ describe('scion-chat-bulk-cleanup-dialog', () => {
       el.shadowRoot!.querySelector('[data-bulk-delete-warning]')?.textContent ?? '';
     expect(warningText).toContain('all participants');
     expect(warningText).toContain('cannot be undone');
+    expect(warningText).toContain('including more not shown above');
     expect(el.shadowRoot!.querySelector('[data-bulk-truncated]')).not.toBeNull();
 
     // Confirm
@@ -341,9 +369,10 @@ describe('scion-chat-bulk-cleanup-dialog', () => {
       expect(el.shadowRoot!.querySelector('[data-bulk-results]')).not.toBeNull();
     });
 
-    expect(apiFetchMock).toHaveBeenCalledTimes(3);
+    expect(apiFetchMock).toHaveBeenCalledTimes(4);
     const execBody1 = JSON.parse(apiFetchMock.mock.calls[1][1]?.body as string);
-    const execBody2 = JSON.parse(apiFetchMock.mock.calls[2][1]?.body as string);
+    const peekBody2 = JSON.parse(apiFetchMock.mock.calls[2][1]?.body as string);
+    const execBody2 = JSON.parse(apiFetchMock.mock.calls[3][1]?.body as string);
     expect(execBody1).toEqual({
       action: 'delete',
       inactiveBefore: '2026-08-31T00:00:00Z',
@@ -352,13 +381,20 @@ describe('scion-chat-bulk-cleanup-dialog', () => {
       dryRun: false,
       limit: 1,
     });
+    expect(peekBody2).toEqual({ ...execBody1, dryRun: true });
     expect(execBody2).toEqual(execBody1);
 
     const summaryText =
       el.shadowRoot!.querySelector('[data-bulk-results-summary]')?.textContent ?? '';
     expect(summaryText).toContain('2 deleted');
     expect(el.shadowRoot!.textContent).toContain('Completed in 2 batches');
-    expect(events).toEqual(['deleting', 'completed', 'settled']);
+    expect(events).toEqual([
+      'deleting:dm:user:u1:agent:a1',
+      'settled:dm:user:u1:agent:a1',
+      'deleting:dm:user:u1:agent:a2',
+      'settled:dm:user:u1:agent:a2',
+      'completed',
+    ]);
   });
 
   it('ignores bubbled sl-request-close events from nested controls', async () => {
@@ -375,5 +411,270 @@ describe('scion-chat-bulk-cleanup-dialog', () => {
     const dialog = el.shadowRoot!.querySelector('sl-dialog') as HTMLElement;
     dialog.dispatchEvent(new CustomEvent('sl-request-close', { bubbles: true }));
     expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops stale in-flight preview responses after close and reopen on a different project (R1)', async () => {
+    let resolveProjA!: (res: Response) => void;
+    apiFetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveProjA = resolve;
+        })
+    );
+
+    const el = await mountDialog({ mode: 'group', projectId: 'proj-A', projectName: 'Project A' });
+    (el.shadowRoot!.querySelector('[data-bulk-preview-btn]') as HTMLElement).click();
+    await el.updateComplete;
+
+    // Close dialog and reopen for proj-B before proj-A's preview resolves
+    el.open = false;
+    await el.updateComplete;
+    el.projectId = 'proj-B';
+    el.projectName = 'Project B';
+    el.open = true;
+    await el.updateComplete;
+
+    // Now proj-A's stale preview arrives
+    resolveProjA(
+      jsonResponse({
+        dryRun: true,
+        action: 'archive',
+        inactiveBefore: '2026-08-31T00:00:00Z',
+        items: [
+          {
+            conversationId: 'conv-a1',
+            kind: 'group',
+            key: 'topic-a1',
+            peer: null,
+            projectId: 'proj-A',
+            displayName: 'stale-thread-a',
+            lastActivityAt: '2026-06-01T00:00:00Z',
+            archivedAt: null,
+            status: 'would_archive',
+            reason: null,
+          },
+        ],
+        truncated: false,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+
+    // Stale preview MUST be dropped and Confirm MUST remain disabled
+    expect(el.shadowRoot!.querySelector('[data-bulk-preview]')).toBeNull();
+    const confirmBtn = el.shadowRoot!.querySelector('[data-bulk-confirm-btn]') as HTMLButtonElement;
+    expect(confirmBtn.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('invalidates preview and disables Confirm when action or scope changes after preview (R1)', async () => {
+    apiFetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        dryRun: true,
+        action: 'archive',
+        inactiveBefore: '2026-08-31T00:00:00Z',
+        items: [
+          {
+            conversationId: 'conv-1',
+            kind: 'direct',
+            key: 'dm:user:u1:agent:a1',
+            peer: { kind: 'agent', id: 'a1', name: 'old-bot' },
+            projectId: null,
+            displayName: 'old-bot',
+            lastActivityAt: '2026-06-01T00:00:00Z',
+            archivedAt: null,
+            status: 'would_archive',
+            reason: null,
+          },
+        ],
+        truncated: false,
+      })
+    );
+
+    const el = await mountDialog({ mode: 'direct' });
+    (el.shadowRoot!.querySelector('[data-bulk-preview-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-bulk-preview]')).not.toBeNull();
+    });
+    const confirmBtn = el.shadowRoot!.querySelector('[data-bulk-confirm-btn]') as HTMLButtonElement;
+    expect(confirmBtn.hasAttribute('disabled')).toBe(false);
+
+    // Changing action invalidates preview and disables Confirm
+    const actionGroup = el.shadowRoot!.querySelector(
+      '[data-bulk-action-group]'
+    ) as HTMLInputElement;
+    actionGroup.value = 'delete';
+    actionGroup.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-bulk-preview]')).toBeNull();
+    expect(confirmBtn.hasAttribute('disabled')).toBe(true);
+
+    // Re-preview, then switch mode/projectId -> resets preview and disables Confirm
+    apiFetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        dryRun: true,
+        action: 'delete',
+        inactiveBefore: '2026-08-31T00:00:00Z',
+        items: [
+          {
+            conversationId: 'conv-1',
+            kind: 'direct',
+            key: 'dm:user:u1:agent:a1',
+            peer: { kind: 'agent', id: 'a1', name: 'old-bot' },
+            projectId: null,
+            displayName: 'old-bot',
+            lastActivityAt: '2026-06-01T00:00:00Z',
+            archivedAt: null,
+            status: 'would_delete',
+            reason: null,
+          },
+        ],
+        truncated: false,
+      })
+    );
+    (el.shadowRoot!.querySelector('[data-bulk-preview-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-bulk-preview]')).not.toBeNull();
+    });
+    el.mode = 'group';
+    el.projectId = 'proj-2';
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-bulk-preview]')).toBeNull();
+    expect(confirmBtn.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('settles active delete keys via rail hook if dialog disconnects mid-run (O1)', async () => {
+    let resolveExec!: (res: Response) => void;
+    apiFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          dryRun: true,
+          action: 'delete',
+          inactiveBefore: '2026-08-31T00:00:00Z',
+          items: [
+            {
+              conversationId: 'conv-1',
+              kind: 'direct',
+              key: 'dm:user:u1:agent:a1',
+              peer: { kind: 'agent', id: 'a1', name: 'old-bot' },
+              projectId: null,
+              displayName: 'old-bot',
+              lastActivityAt: '2026-06-01T00:00:00Z',
+              archivedAt: null,
+              status: 'would_delete',
+              reason: null,
+            },
+          ],
+          truncated: false,
+        })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveExec = resolve;
+          })
+      );
+
+    const hookCalls: Array<{ op: string; keys: string[] }> = [];
+    const el = await mountDialog({ mode: 'direct' });
+    el.onBulkDeleteKeys = (op, keys) => hookCalls.push({ op, keys });
+
+    const actionGroup = el.shadowRoot!.querySelector(
+      '[data-bulk-action-group]'
+    ) as HTMLInputElement;
+    actionGroup.value = 'delete';
+    actionGroup.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+
+    (el.shadowRoot!.querySelector('[data-bulk-preview-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-bulk-preview]')).not.toBeNull();
+    });
+
+    (el.shadowRoot!.querySelector('[data-bulk-confirm-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(hookCalls).toEqual([{ op: 'add', keys: ['dm:user:u1:agent:a1'] }]);
+    });
+
+    // Disconnect mid-run (e.g. feature flag turned off)
+    el.remove();
+    expect(hookCalls).toEqual([
+      { op: 'add', keys: ['dm:user:u1:agent:a1'] },
+      { op: 'remove', keys: ['dm:user:u1:agent:a1'] },
+    ]);
+
+    // Resolve dangling promise cleanly
+    resolveExec(
+      jsonResponse({
+        dryRun: false,
+        action: 'delete',
+        inactiveBefore: '2026-08-31T00:00:00Z',
+        items: [],
+        truncated: false,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 0));
+  });
+
+  it('shows persistent-error wording instead of retry-again when run stops with mutated=0 due to errors (O3)', async () => {
+    apiFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          dryRun: true,
+          action: 'archive',
+          inactiveBefore: '2026-08-31T00:00:00Z',
+          items: [
+            {
+              conversationId: 'conv-1',
+              kind: 'direct',
+              key: 'dm:user:u1:agent:a1',
+              peer: { kind: 'agent', id: 'a1', name: 'old-bot' },
+              projectId: null,
+              displayName: 'old-bot',
+              lastActivityAt: '2026-06-01T00:00:00Z',
+              archivedAt: null,
+              status: 'would_archive',
+              reason: null,
+            },
+          ],
+          truncated: true,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          dryRun: false,
+          action: 'archive',
+          inactiveBefore: '2026-08-31T00:00:00Z',
+          items: [
+            {
+              conversationId: 'conv-1',
+              kind: 'direct',
+              key: 'dm:user:u1:agent:a1',
+              peer: { kind: 'agent', id: 'a1', name: 'old-bot' },
+              projectId: null,
+              displayName: 'old-bot',
+              lastActivityAt: '2026-06-01T00:00:00Z',
+              archivedAt: null,
+              status: 'error',
+              reason: 'internal_error',
+            },
+          ],
+          truncated: true,
+        })
+      );
+
+    const el = await mountDialog({ mode: 'direct' });
+    (el.shadowRoot!.querySelector('[data-bulk-preview-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-bulk-preview]')).not.toBeNull();
+    });
+    (el.shadowRoot!.querySelector('[data-bulk-confirm-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-bulk-results-truncated]')).not.toBeNull();
+    });
+
+    const note =
+      el.shadowRoot!.querySelector('[data-bulk-results-truncated]')?.textContent?.trim() ?? '';
+    expect(note).toContain('Some conversations could not be processed');
+    expect(note).not.toContain('run cleanup again');
   });
 });

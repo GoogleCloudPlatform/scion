@@ -56,6 +56,7 @@ import {
   type BulkLifecycleAction,
   type BulkLifecycleItem,
   type BulkLifecycleKind,
+  type BulkLifecyclePeerKind,
   type BulkLifecycleResponse,
 } from '../../../client/chat-conversation-lifecycle.js';
 import { DisplayZoneController } from '../../../utils/display-zone-controller.js';
@@ -70,6 +71,26 @@ export interface BulkCleanupCompletedDetail {
   mode: BulkLifecycleKind;
   projectId: string;
   items: BulkLifecycleItem[];
+}
+
+type StoredPreviewParams =
+  | {
+      action: BulkLifecycleAction;
+      mode: 'direct';
+      projectId: '';
+      peerKind: BulkLifecyclePeerKind;
+      limit: number;
+    }
+  | {
+      action: BulkLifecycleAction;
+      mode: 'group';
+      projectId: string;
+      limit: number;
+    };
+
+interface StoredPreview {
+  response: BulkLifecycleResponse;
+  params: StoredPreviewParams;
 }
 
 @customElement('scion-chat-bulk-cleanup-dialog')
@@ -97,6 +118,13 @@ export class ScionChatBulkCleanupDialog extends LitElement {
   @property({ type: Number })
   pageLimit = BULK_DEFAULT_LIMIT;
 
+  /**
+   * Optional pre/post-page hook owned by the parent rail (which stays mounted
+   * even if the dialog disconnects mid-run when the experiment flag flips off).
+   */
+  @property({ attribute: false })
+  onBulkDeleteKeys?: (op: 'add' | 'remove', keys: string[]) => void;
+
   @state() private inactiveDaysInput = String(BULK_DEFAULT_INACTIVE_DAYS);
   @state() private action: BulkLifecycleAction = 'archive';
   @state() private includePeople = false;
@@ -104,8 +132,15 @@ export class ScionChatBulkCleanupDialog extends LitElement {
   @state() private executing = false;
   @state() private batchNumber = 0;
   @state() private error = '';
-  @state() private preview: BulkLifecycleResponse | null = null;
+  @state() private previewState: StoredPreview | null = null;
   @state() private result: BulkExecutionResult | null = null;
+
+  /**
+   * Monotonic counter bumped on open/close/scope/field changes and on every new
+   * preview request so out-of-order stale preview responses are dropped (R1).
+   */
+  private _previewGeneration = 0;
+  private _activeDeleteKeys = new Set<string>();
 
   readonly _zone = new DisplayZoneController(this);
 
@@ -330,11 +365,29 @@ export class ScionChatBulkCleanupDialog extends LitElement {
     }
   `;
 
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this._previewGeneration++;
+    if (this._activeDeleteKeys.size > 0) {
+      this.removeActiveDeleteKeys([...this._activeDeleteKeys]);
+    }
+  }
+
   protected override willUpdate(changed: PropertyValues<this>): void {
-    if (changed.has('open') && this.open) {
-      this.resetState();
+    if (changed.has('open')) {
+      this._previewGeneration++;
+      if (this.open) {
+        this.resetState();
+      } else {
+        this.previewing = false;
+        this.previewState = null;
+        this.result = null;
+        this.error = '';
+      }
     } else if (this.open && (changed.has('mode') || changed.has('projectId'))) {
-      this.preview = null;
+      this._previewGeneration++;
+      this.previewing = false;
+      this.previewState = null;
       this.result = null;
       this.error = '';
     }
@@ -348,14 +401,48 @@ export class ScionChatBulkCleanupDialog extends LitElement {
     this.executing = false;
     this.batchNumber = 0;
     this.error = '';
-    this.preview = null;
+    this.previewState = null;
     this.result = null;
   }
 
   private invalidatePreview(): void {
-    this.preview = null;
+    this._previewGeneration++;
+    this.previewing = false;
+    this.previewState = null;
     this.result = null;
     this.error = '';
+  }
+
+  private addActiveDeleteKeys(keys: string[]): void {
+    if (keys.length === 0) return;
+    for (const k of keys) this._activeDeleteKeys.add(k);
+    if (this.onBulkDeleteKeys) {
+      this.onBulkDeleteKeys('add', keys);
+    } else {
+      this.dispatchEvent(
+        new CustomEvent<BulkCleanupDeletingDetail>('bulk-cleanup-deleting', {
+          detail: { keys },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+  }
+
+  private removeActiveDeleteKeys(keys: string[]): void {
+    if (keys.length === 0) return;
+    for (const k of keys) this._activeDeleteKeys.delete(k);
+    if (this.onBulkDeleteKeys) {
+      this.onBulkDeleteKeys('remove', keys);
+    } else {
+      this.dispatchEvent(
+        new CustomEvent<BulkCleanupDeletingDetail>('bulk-cleanup-delete-settled', {
+          detail: { keys },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
   }
 
   private get dialogTitle(): string {
@@ -425,37 +512,63 @@ export class ScionChatBulkCleanupDialog extends LitElement {
       return;
     }
 
+    const gen = ++this._previewGeneration;
+    const params: StoredPreviewParams =
+      this.mode === 'direct'
+        ? {
+            action: this.action,
+            mode: 'direct',
+            projectId: '',
+            peerKind: this.includePeople ? 'any' : 'agent',
+            limit: this.effectiveLimit,
+          }
+        : {
+            action: this.action,
+            mode: 'group',
+            projectId: this.projectId,
+            limit: this.effectiveLimit,
+          };
+
     this.previewing = true;
     this.error = '';
     this.result = null;
     try {
       const res = await bulkConversationLifecycle({
-        action: this.action,
+        action: params.action,
         inactiveDays: validated.days,
-        kinds: [this.mode],
-        ...(this.mode === 'direct'
-          ? { peerKind: this.includePeople ? 'any' : 'agent' }
-          : { projectId: this.projectId }),
+        kinds: [params.mode],
+        ...(params.mode === 'direct'
+          ? { peerKind: params.peerKind }
+          : { projectId: params.projectId }),
         dryRun: true,
-        limit: this.effectiveLimit,
+        limit: params.limit,
       });
+      if (gen !== this._previewGeneration || !this.open) {
+        return;
+      }
       if (!res.ok) {
-        this.preview = null;
+        this.previewState = null;
         this.error = res.errorMessage;
         return;
       }
-      this.preview = res.data;
+      this.previewState = { response: res.data, params };
     } catch (err) {
-      this.preview = null;
+      if (gen !== this._previewGeneration || !this.open) {
+        return;
+      }
+      this.previewState = null;
       this.error = err instanceof Error ? err.message : 'Failed to preview inactive conversations.';
     } finally {
-      this.previewing = false;
+      if (gen === this._previewGeneration) {
+        this.previewing = false;
+      }
     }
   };
 
   private readonly handleConfirm = async (): Promise<void> => {
-    const preview = this.preview;
-    if (!preview || this.executing || this.previewing) return;
+    const snapshot = this.previewState;
+    if (!snapshot || this.executing || this.previewing) return;
+    const { response: preview, params } = snapshot;
     const counts = countBulkStatuses(preview.items);
     if (counts.actionable === 0 && !preview.truncated) return;
 
@@ -463,33 +576,33 @@ export class ScionChatBulkCleanupDialog extends LitElement {
     this.batchNumber = 1;
     this.error = '';
 
-    const deleteKeys =
-      this.action === 'delete'
-        ? preview.items.filter((i) => i.status === 'would_delete').map((i) => i.key)
+    const initialPageKeys =
+      params.action === 'delete'
+        ? preview.items
+            .filter((i) => i.status === 'would_delete')
+            .map((i) => i.key)
+            .filter(Boolean)
         : [];
-
-    if (this.action === 'delete') {
-      this.dispatchEvent(
-        new CustomEvent<BulkCleanupDeletingDetail>('bulk-cleanup-deleting', {
-          detail: { keys: deleteKeys },
-          bubbles: true,
-          composed: true,
-        })
-      );
-    }
 
     try {
       const execResult = await executeBulkConversationLifecycle(
         {
-          action: this.action,
+          action: params.action,
           inactiveBefore: preview.inactiveBefore,
-          kinds: [this.mode],
-          ...(this.mode === 'direct'
-            ? { peerKind: this.includePeople ? 'any' : 'agent' }
-            : { projectId: this.projectId }),
-          limit: this.effectiveLimit,
+          kinds: [params.mode],
+          ...(params.mode === 'direct'
+            ? { peerKind: params.peerKind }
+            : { projectId: params.projectId }),
+          limit: params.limit,
         },
         {
+          initialPageKeys,
+          onBeforePage: (keys) => {
+            this.addActiveDeleteKeys(keys);
+          },
+          onAfterPage: (keys) => {
+            this.removeActiveDeleteKeys(keys);
+          },
           onPage: (_page, pageNumber) => {
             this.batchNumber = pageNumber + 1;
           },
@@ -505,9 +618,9 @@ export class ScionChatBulkCleanupDialog extends LitElement {
         this.dispatchEvent(
           new CustomEvent<BulkCleanupCompletedDetail>('bulk-cleanup-completed', {
             detail: {
-              action: this.action,
-              mode: this.mode,
-              projectId: this.projectId,
+              action: params.action,
+              mode: params.mode,
+              projectId: params.projectId,
               items: execResult.items,
             },
             bubbles: true,
@@ -518,14 +631,8 @@ export class ScionChatBulkCleanupDialog extends LitElement {
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Bulk cleanup failed unexpectedly.';
     } finally {
-      if (this.action === 'delete') {
-        this.dispatchEvent(
-          new CustomEvent<BulkCleanupDeletingDetail>('bulk-cleanup-delete-settled', {
-            detail: { keys: deleteKeys },
-            bubbles: true,
-            composed: true,
-          })
-        );
+      if (this._activeDeleteKeys.size > 0) {
+        this.removeActiveDeleteKeys([...this._activeDeleteKeys]);
       }
       this.executing = false;
     }
@@ -650,7 +757,9 @@ export class ScionChatBulkCleanupDialog extends LitElement {
             <div class="delete-warning" role="alert" data-bulk-delete-warning>
               <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
               <span>
-                Deleting removes these conversations for all participants and cannot be undone.
+                ${preview.truncated
+                  ? 'Deleting removes these conversations—including more not shown above—for all participants and cannot be undone.'
+                  : 'Deleting removes these conversations for all participants and cannot be undone.'}
               </span>
             </div>
           `
@@ -681,7 +790,9 @@ export class ScionChatBulkCleanupDialog extends LitElement {
         </div>
         ${result.truncated
           ? html`<p class="truncated-note" data-bulk-results-truncated>
-              More matching conversations remain; run cleanup again to continue.
+              ${result.stoppedWithErrors || counts.error > 0
+                ? 'Some conversations could not be processed. Review the errors below.'
+                : 'More matching conversations remain; run cleanup again to continue.'}
             </p>`
           : nothing}
         ${this.renderItemsTable(result.items, false)}
@@ -691,16 +802,18 @@ export class ScionChatBulkCleanupDialog extends LitElement {
 
   override render() {
     const daysValidation = validateInactiveDays(this.inactiveDaysInput);
-    const previewCounts = this.preview ? countBulkStatuses(this.preview.items) : null;
+    const preview = this.previewState?.response ?? null;
+    const confirmAction = this.previewState?.params.action ?? this.action;
+    const previewCounts = preview ? countBulkStatuses(preview.items) : null;
     const confirmDisabled =
-      !this.preview ||
+      !preview ||
       !previewCounts ||
-      (previewCounts.actionable === 0 && !this.preview.truncated) ||
+      (previewCounts.actionable === 0 && !preview.truncated) ||
       this.previewing ||
       this.executing;
     const confirmCountLabel =
-      this.preview && previewCounts && (previewCounts.actionable > 0 || this.preview.truncated)
-        ? ` (${previewCounts.actionable}${this.preview.truncated ? '+' : ''})`
+      preview && previewCounts && (previewCounts.actionable > 0 || preview.truncated)
+        ? ` (${previewCounts.actionable}${preview.truncated ? '+' : ''})`
         : '';
 
     return html`
@@ -728,7 +841,7 @@ export class ScionChatBulkCleanupDialog extends LitElement {
             <sl-button
               class="preview-btn"
               data-bulk-preview-btn
-              variant=${this.preview ? 'default' : 'primary'}
+              variant=${preview ? 'default' : 'primary'}
               ?loading=${this.previewing}
               ?disabled=${!daysValidation.valid || this.previewing || this.executing}
               @click=${this.handlePreview}
@@ -797,8 +910,8 @@ export class ScionChatBulkCleanupDialog extends LitElement {
           : nothing}
         ${this.result
           ? this.renderResultsSection(this.result)
-          : this.preview
-            ? this.renderPreviewSection(this.preview)
+          : preview
+            ? this.renderPreviewSection(preview)
             : nothing}
 
         <div slot="footer" class="footer-actions">
@@ -819,12 +932,12 @@ export class ScionChatBulkCleanupDialog extends LitElement {
                 </sl-button>
                 <sl-button
                   data-bulk-confirm-btn
-                  variant=${this.action === 'delete' ? 'danger' : 'primary'}
+                  variant=${confirmAction === 'delete' ? 'danger' : 'primary'}
                   ?loading=${this.executing}
                   ?disabled=${confirmDisabled}
                   @click=${this.handleConfirm}
                 >
-                  ${this.action === 'delete'
+                  ${confirmAction === 'delete'
                     ? 'Confirm delete'
                     : 'Confirm archive'}${confirmCountLabel}
                 </sl-button>
