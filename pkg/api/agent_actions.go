@@ -144,3 +144,12 @@ const MoveReincarnationIDQueryParam = "moveReincarnationId"
 // shared worktree after all containment, guard, sharer-refcount, and run-owner
 // checks have passed; non-forced deletes keep failing closed.
 const ForceDeleteQueryParam = "force"
+
+// CaptureHoldQueryParam is the query parameter ("true") on a hub-to-broker
+// delete requesting a Tokenomics P6.2 deletion custody hold (ptone/scion#9254).
+// When set on a delete that removes files (hard delete or purgeRetained, never
+// softDelete or localOnly), the broker runs the pre_delete harvest and refuses
+// with 409 BrokerErrCodeCapturePending if harvestable trajectory bytes or
+// deliverable usage events remain after a transient failure, leaving files
+// intact.
+const CaptureHoldQueryParam = "captureHold"

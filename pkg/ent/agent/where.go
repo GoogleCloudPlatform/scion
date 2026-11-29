@@ -441,6 +441,16 @@ func DeletionRequest(v string) predicate.Agent {
 	return predicate.Agent(sql.FieldEQ(FieldDeletionRequest, v))
 }
 
+// DeletionRetryCount applies equality check predicate on the "deletion_retry_count" field. It's identical to DeletionRetryCountEQ.
+func DeletionRetryCount(v int) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldDeletionRetryCount, v))
+}
+
+// DeletionNextRetryAt applies equality check predicate on the "deletion_next_retry_at" field. It's identical to DeletionNextRetryAtEQ.
+func DeletionNextRetryAt(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldDeletionNextRetryAt, v))
+}
+
 // RunIntent applies equality check predicate on the "run_intent" field. It's identical to RunIntentEQ.
 func RunIntent(v string) predicate.Agent {
 	return predicate.Agent(sql.FieldEQ(FieldRunIntent, v))
@@ -5284,6 +5294,96 @@ func DeletionRequestEqualFold(v string) predicate.Agent {
 // DeletionRequestContainsFold applies the ContainsFold predicate on the "deletion_request" field.
 func DeletionRequestContainsFold(v string) predicate.Agent {
 	return predicate.Agent(sql.FieldContainsFold(FieldDeletionRequest, v))
+}
+
+// DeletionRetryCountEQ applies the EQ predicate on the "deletion_retry_count" field.
+func DeletionRetryCountEQ(v int) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldDeletionRetryCount, v))
+}
+
+// DeletionRetryCountNEQ applies the NEQ predicate on the "deletion_retry_count" field.
+func DeletionRetryCountNEQ(v int) predicate.Agent {
+	return predicate.Agent(sql.FieldNEQ(FieldDeletionRetryCount, v))
+}
+
+// DeletionRetryCountIn applies the In predicate on the "deletion_retry_count" field.
+func DeletionRetryCountIn(vs ...int) predicate.Agent {
+	return predicate.Agent(sql.FieldIn(FieldDeletionRetryCount, vs...))
+}
+
+// DeletionRetryCountNotIn applies the NotIn predicate on the "deletion_retry_count" field.
+func DeletionRetryCountNotIn(vs ...int) predicate.Agent {
+	return predicate.Agent(sql.FieldNotIn(FieldDeletionRetryCount, vs...))
+}
+
+// DeletionRetryCountGT applies the GT predicate on the "deletion_retry_count" field.
+func DeletionRetryCountGT(v int) predicate.Agent {
+	return predicate.Agent(sql.FieldGT(FieldDeletionRetryCount, v))
+}
+
+// DeletionRetryCountGTE applies the GTE predicate on the "deletion_retry_count" field.
+func DeletionRetryCountGTE(v int) predicate.Agent {
+	return predicate.Agent(sql.FieldGTE(FieldDeletionRetryCount, v))
+}
+
+// DeletionRetryCountLT applies the LT predicate on the "deletion_retry_count" field.
+func DeletionRetryCountLT(v int) predicate.Agent {
+	return predicate.Agent(sql.FieldLT(FieldDeletionRetryCount, v))
+}
+
+// DeletionRetryCountLTE applies the LTE predicate on the "deletion_retry_count" field.
+func DeletionRetryCountLTE(v int) predicate.Agent {
+	return predicate.Agent(sql.FieldLTE(FieldDeletionRetryCount, v))
+}
+
+// DeletionNextRetryAtEQ applies the EQ predicate on the "deletion_next_retry_at" field.
+func DeletionNextRetryAtEQ(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldDeletionNextRetryAt, v))
+}
+
+// DeletionNextRetryAtNEQ applies the NEQ predicate on the "deletion_next_retry_at" field.
+func DeletionNextRetryAtNEQ(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldNEQ(FieldDeletionNextRetryAt, v))
+}
+
+// DeletionNextRetryAtIn applies the In predicate on the "deletion_next_retry_at" field.
+func DeletionNextRetryAtIn(vs ...time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldIn(FieldDeletionNextRetryAt, vs...))
+}
+
+// DeletionNextRetryAtNotIn applies the NotIn predicate on the "deletion_next_retry_at" field.
+func DeletionNextRetryAtNotIn(vs ...time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldNotIn(FieldDeletionNextRetryAt, vs...))
+}
+
+// DeletionNextRetryAtGT applies the GT predicate on the "deletion_next_retry_at" field.
+func DeletionNextRetryAtGT(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldGT(FieldDeletionNextRetryAt, v))
+}
+
+// DeletionNextRetryAtGTE applies the GTE predicate on the "deletion_next_retry_at" field.
+func DeletionNextRetryAtGTE(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldGTE(FieldDeletionNextRetryAt, v))
+}
+
+// DeletionNextRetryAtLT applies the LT predicate on the "deletion_next_retry_at" field.
+func DeletionNextRetryAtLT(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldLT(FieldDeletionNextRetryAt, v))
+}
+
+// DeletionNextRetryAtLTE applies the LTE predicate on the "deletion_next_retry_at" field.
+func DeletionNextRetryAtLTE(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldLTE(FieldDeletionNextRetryAt, v))
+}
+
+// DeletionNextRetryAtIsNil applies the IsNil predicate on the "deletion_next_retry_at" field.
+func DeletionNextRetryAtIsNil() predicate.Agent {
+	return predicate.Agent(sql.FieldIsNull(FieldDeletionNextRetryAt))
+}
+
+// DeletionNextRetryAtNotNil applies the NotNil predicate on the "deletion_next_retry_at" field.
+func DeletionNextRetryAtNotNil() predicate.Agent {
+	return predicate.Agent(sql.FieldNotNull(FieldDeletionNextRetryAt))
 }
 
 // RunIntentEQ applies the EQ predicate on the "run_intent" field.

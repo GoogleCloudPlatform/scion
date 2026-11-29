@@ -235,6 +235,8 @@ var (
 		{Name: "deletion_error", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "deletion_prior", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "deletion_request", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "deletion_retry_count", Type: field.TypeInt, Default: 0},
+		{Name: "deletion_next_retry_at", Type: field.TypeTime, Nullable: true},
 		{Name: "run_intent", Type: field.TypeString, Nullable: true},
 		{Name: "run_intent_at", Type: field.TypeTime, Nullable: true},
 		{Name: "run_intent_marked_at", Type: field.TypeTime, Nullable: true},
@@ -263,7 +265,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "agents_projects_agents",
-				Columns:    []*schema.Column{AgentsColumns[103]},
+				Columns:    []*schema.Column{AgentsColumns[105]},
 				RefColumns: []*schema.Column{ProjectsColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -282,17 +284,17 @@ var (
 			{
 				Name:    "agent_slug_project_id",
 				Unique:  true,
-				Columns: []*schema.Column{AgentsColumns[3], AgentsColumns[103]},
+				Columns: []*schema.Column{AgentsColumns[3], AgentsColumns[105]},
 			},
 			{
 				Name:    "agent_project_id_owner_id",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[103], AgentsColumns[8]},
+				Columns: []*schema.Column{AgentsColumns[105], AgentsColumns[8]},
 			},
 			{
 				Name:    "agent_project_id_created_by",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[103], AgentsColumns[7]},
+				Columns: []*schema.Column{AgentsColumns[105], AgentsColumns[7]},
 			},
 			{
 				Name:    "agent_owner_id_phase_activity",
@@ -315,12 +317,12 @@ var (
 			{
 				Name:    "agent_runtime_broker_id_run_intent",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[29], AgentsColumns[85]},
+				Columns: []*schema.Column{AgentsColumns[29], AgentsColumns[87]},
 			},
 			{
 				Name:    "agent_start_claim_state_start_claim_lease_until",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[90], AgentsColumns[94]},
+				Columns: []*schema.Column{AgentsColumns[92], AgentsColumns[96]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "start_claim_id IS NOT NULL",
 				},

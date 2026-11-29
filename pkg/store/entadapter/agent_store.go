@@ -177,6 +177,7 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 		DeletionError:       a.DeletionError,
 		DeletionPrior:       a.DeletionPrior,
 		DeletionRequest:     a.DeletionRequest,
+		DeletionRetryCount:  a.DeletionRetryCount,
 	}
 	if a.RunIDUpdatedAt != nil {
 		t := *a.RunIDUpdatedAt
@@ -194,6 +195,7 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 	sa.DeletionLeaseAt = copyTimePtr(a.DeletionLeaseAt)
 	sa.DeletionStartedAt = copyTimePtr(a.DeletionStartedAt)
 	sa.DeletionFailedAt = copyTimePtr(a.DeletionFailedAt)
+	sa.DeletionNextRetryAt = copyTimePtr(a.DeletionNextRetryAt)
 	if a.LaunchDeadline != nil {
 		sa.LaunchDeadline = *a.LaunchDeadline
 	}
@@ -4769,7 +4771,7 @@ func runIDWritable(now time.Time) predicate.Agent {
 		agent.DeletedAtIsNil(),
 		agent.Or(
 			agent.DeletionStateIsNil(),
-			agent.DeletionStateNotIn(store.DeletionStateDeleting, store.DeletionStateFinalizing),
+			agent.DeletionStateNotIn(store.DeletionStateDeleting, store.DeletionStateFinalizing, store.DeletionStateHeld),
 			agent.And(
 				agent.DeletionStateEQ(store.DeletionStateDeleting),
 				agent.Or(agent.DeletionLeaseAtIsNil(), agent.DeletionLeaseAtLTE(now)),

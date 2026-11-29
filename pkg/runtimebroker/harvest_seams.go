@@ -352,6 +352,59 @@ func (s *Server) runPreDeleteHarvest(
 	return &rep
 }
 
+// shouldHoldPreDelete decides whether a pre_delete harvest Report warrants a
+// Tokenomics P6.2 custody hold (409 capture_pending) when captureHold=true.
+//
+// Proceed (return false) when:
+//   - rep is nil (no harvest engine configured);
+//   - rep.Outcome is complete, nothing_pending, or unavailable;
+//   - neither harvestable trajectory bytes nor deliverable usage events remain
+//     after a transient failure (hub_mismatch and usage_rejected are never
+//     hold conditions, nor are trajectory=no_state/capture_refused/skipped).
+//
+// Hold (return true) when rep.Outcome is failed or partial and either:
+//   - trajectory is not no_state/capture_refused/skipped and either
+//     pending_bytes > 0 or trajectory failed transiently; OR
+//   - usage failed (not skipped/hub_mismatch, not usage_rejected) and either
+//     usage_events_pending > 0 or error_code is transient.
+func shouldHoldPreDelete(rep *harvest.Report) bool {
+	if rep == nil {
+		return false
+	}
+	switch rep.Outcome {
+	case harvest.OutcomeComplete, harvest.OutcomeNothingPending, harvest.OutcomeUnavailable:
+		return false
+	}
+	trajIgnored := rep.Trajectory == harvest.TrajectoryNoState ||
+		rep.Trajectory == harvest.TrajectoryCaptureRefused ||
+		rep.Trajectory == harvest.TrajectorySkipped
+	if !trajIgnored {
+		if rep.PendingBytes > 0 {
+			return true
+		}
+		if rep.Trajectory == harvest.TrajectoryError && isTransientHarvestErrorCode(rep.ErrorCode) {
+			return true
+		}
+	}
+	if rep.Usage == harvest.UsageError &&
+		rep.ErrorCode != harvest.ErrCodeHubMismatch &&
+		rep.ErrorCode != harvest.ErrCodeUsageRejected {
+		if rep.UsageEventsPending > 0 || isTransientHarvestErrorCode(rep.ErrorCode) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTransientHarvestErrorCode(code string) bool {
+	switch code {
+	case harvest.ErrCodeHubUnavailable, harvest.ErrCodeLockTimeout, harvest.ErrCodeDeadline, "":
+		return true
+	default:
+		return false
+	}
+}
+
 // runPreResetHarvest runs a bounded pre_reset harvest before Reprovision with
 // ResetHome moves the broker-local home aside (or before the next Run lazily
 // clears an NFS home leaf on Cloud Run / K8s NFS).

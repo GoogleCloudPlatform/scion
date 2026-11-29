@@ -163,6 +163,14 @@ const (
 	// were not created by the move (409). The message names no host path.
 	BrokerErrCodeMoveMarkerMismatch = "move_marker_mismatch"
 
+	// BrokerErrCodeCapturePending marks a CaptureHoldQueryParam delete that
+	// kept the agent's files intact because the pre_delete harvest left
+	// harvestable trajectory bytes or deliverable usage events after a
+	// transient failure (409, Tokenomics P6.2, ptone/scion#9254). The Hub
+	// holds the delete and retries with backoff until the harvest succeeds
+	// or a privileged force delete overrides it.
+	BrokerErrCodeCapturePending = "capture_pending"
+
 	// BrokerErrCodeMoveBundleJobConflict marks a move-bundle export or import
 	// POST refused (409) because a job for a different reincarnation ID is
 	// currently running for the same agent.

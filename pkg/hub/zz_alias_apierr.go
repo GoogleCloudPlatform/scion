@@ -54,6 +54,7 @@ const (
 	ErrCodeConflict                         = apierr.ErrCodeConflict
 	ErrCodeConversationNotResolved          = apierr.ErrCodeConversationNotResolved
 	ErrCodeDeleteInProgress                 = apierr.ErrCodeDeleteInProgress
+	ErrCodeCaptureForceDeleteForbidden      = apierr.ErrCodeCaptureForceDeleteForbidden
 	ErrCodeStartOutcomeUnknown              = apierr.ErrCodeStartOutcomeUnknown
 	ErrCodeOutcomeUnknown                   = apierr.ErrCodeOutcomeUnknown
 	ErrCodeDeliveryFailed                   = apierr.ErrCodeDeliveryFailed

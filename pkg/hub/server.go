@@ -1495,6 +1495,10 @@ type DeleteAgentOptions struct {
 	// worktree entry for the last sharer after containment and refcount
 	// checks pass.
 	Force bool
+	// CaptureHold requests a Tokenomics P6.2 deletion custody hold
+	// (api.CaptureHoldQueryParam, ptone/scion#9254): the broker keeps files
+	// and answers 409 capture_pending if pre_delete harvest fails transiently.
+	CaptureHold bool
 }
 
 // deleteAgentQuery renders opts (and the context's linked-project path) as
@@ -1527,6 +1531,9 @@ func deleteAgentQuery(ctx context.Context, projectID string, opts DeleteAgentOpt
 	}
 	if opts.Force {
 		query += "&" + api.ForceDeleteQueryParam + "=true"
+	}
+	if opts.CaptureHold {
+		query += "&" + api.CaptureHoldQueryParam + "=true"
 	}
 	// The recorded runtime (GoogleCloudPlatform/scion#2423) rides on ctx, as
 	// for every other existing-agent operation, so both transports send it
@@ -8068,6 +8075,10 @@ func (s *Server) registerSchedulerHandlers() {
 	// applied live, and the handler skips the agent purge while it is 0.
 	// The scheduled-event purge inside it always runs.
 	s.scheduler.RegisterRecurringSingleton("soft-delete-purge", 60, store.LockSoftDeletePurge, s.purgeHandler())
+	// Tokenomics P6.2 deletion custody-hold retry singleton (ptone/scion#9254):
+	// re-dispatches held agent deletes every minute according to per-agent
+	// exponential backoff (1m..1h) until harvest succeeds or force-deleted.
+	s.scheduler.RegisterRecurringSingleton(deletionHoldRetryJobName, 1, store.LockDeletionHoldRetry, s.deletionHoldRetryHandler())
 	s.scheduler.RegisterRecurringSingleton("scheduled-exec-run-sweep", 1, store.LockScheduledExecRunSweep, s.scheduledExecRunSweepHandler())
 	s.scheduler.RegisterRecurringSingleton("command-run-sweep", 1, store.LockCommandRunSweep, s.commandRunSweepHandler())
 	s.scheduler.RegisterRecurringSingleton("schedule-evaluator", 1, store.LockScheduleEvaluator, s.evaluateSchedulesHandler())

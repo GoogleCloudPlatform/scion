@@ -73,6 +73,7 @@ export function effectiveDeletion(
   nowMs: number
 ): DeletionInfo | null {
   if (!deletion) return null;
+  if (deletion.state === 'held') return deletion;
   let view = deletion;
   if (deletion.state === 'deleting') {
     const lease = leaseExpiryMs(deletion);
@@ -116,6 +117,7 @@ const FAILURE_TEXT: Record<string, string> = {
  */
 export function deletionBadgeLabel(d: DeletionInfo): string {
   if (d.state === 'deleting') return 'Deleting…';
+  if (d.state === 'held') return 'Delete held';
   if (d.code === 'abandoned') return 'Delete interrupted';
   const detail = d.error || (d.code ? (FAILURE_TEXT[d.code] ?? d.code.replace(/_/g, ' ')) : '');
   return detail ? `Delete failed: ${detail}` : 'Delete failed';
@@ -131,7 +133,9 @@ const FINALIZING_CODES = new Set(['revoke_failed', 'finalize_failed']);
  * returns 409 `delete_in_progress`, and Force is the way out.
  */
 export function deletionBlocksStart(d: DeletionInfo | null | undefined): boolean {
-  if (!d || d.state !== 'failed') return false;
+  if (!d) return false;
+  if (d.state === 'held') return true;
+  if (d.state !== 'failed') return false;
   return d.code === 'in_doubt' || d.stage === 'finalizing' || FINALIZING_CODES.has(d.code ?? '');
 }
 
@@ -152,7 +156,9 @@ export const START_BLOCKED_BY_DELETE_MESSAGE =
  * overridden with force, so offering Force delete is misleading.
  */
 export function deletionAllowsForce(d: DeletionInfo | null | undefined): boolean {
-  if (!d || d.state !== 'failed') return false;
+  if (!d) return false;
+  if (d.state === 'held') return true;
+  if (d.state !== 'failed') return false;
   return d.code !== 'placement_conflict';
 }
 

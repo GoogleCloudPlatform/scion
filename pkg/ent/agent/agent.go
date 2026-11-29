@@ -186,6 +186,10 @@ const (
 	FieldDeletionPrior = "deletion_prior"
 	// FieldDeletionRequest holds the string denoting the deletion_request field in the database.
 	FieldDeletionRequest = "deletion_request"
+	// FieldDeletionRetryCount holds the string denoting the deletion_retry_count field in the database.
+	FieldDeletionRetryCount = "deletion_retry_count"
+	// FieldDeletionNextRetryAt holds the string denoting the deletion_next_retry_at field in the database.
+	FieldDeletionNextRetryAt = "deletion_next_retry_at"
 	// FieldRunIntent holds the string denoting the run_intent field in the database.
 	FieldRunIntent = "run_intent"
 	// FieldRunIntentAt holds the string denoting the run_intent_at field in the database.
@@ -368,6 +372,8 @@ var Columns = []string{
 	FieldDeletionError,
 	FieldDeletionPrior,
 	FieldDeletionRequest,
+	FieldDeletionRetryCount,
+	FieldDeletionNextRetryAt,
 	FieldRunIntent,
 	FieldRunIntentAt,
 	FieldRunIntentMarkedAt,
@@ -471,6 +477,8 @@ var (
 	DefaultDeletionPrior string
 	// DefaultDeletionRequest holds the default value on creation for the "deletion_request" field.
 	DefaultDeletionRequest string
+	// DefaultDeletionRetryCount holds the default value on creation for the "deletion_retry_count" field.
+	DefaultDeletionRetryCount int
 	// DefaultStartClaimKind holds the default value on creation for the "start_claim_kind" field.
 	DefaultStartClaimKind string
 	// DefaultStartClaimState holds the default value on creation for the "start_claim_state" field.
@@ -980,6 +988,16 @@ func ByDeletionPrior(opts ...sql.OrderTermOption) OrderOption {
 // ByDeletionRequest orders the results by the deletion_request field.
 func ByDeletionRequest(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldDeletionRequest, opts...).ToFunc()
+}
+
+// ByDeletionRetryCount orders the results by the deletion_retry_count field.
+func ByDeletionRetryCount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDeletionRetryCount, opts...).ToFunc()
+}
+
+// ByDeletionNextRetryAt orders the results by the deletion_next_retry_at field.
+func ByDeletionNextRetryAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDeletionNextRetryAt, opts...).ToFunc()
 }
 
 // ByRunIntent orders the results by the run_intent field.

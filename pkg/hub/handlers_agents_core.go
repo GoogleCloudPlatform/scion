@@ -5457,6 +5457,10 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 	if !s.authorize(w, r, agentResource(agent), ActionUpdate) {
 		return
 	}
+	if agent.DeletionState == store.DeletionStateHeld {
+		deleteInProgressRefusal(agent.ID).write(w)
+		return
+	}
 
 	var updates struct {
 		Name         string                 `json:"name,omitempty"`
@@ -6545,6 +6549,30 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 		}
 	}
 
+	// Tokenomics P6.2 H4: when force=true is requested on an agent where
+	// custody hold applies (H1) or that is already in deletion_state=held,
+	// require project.trajectory.force_delete and synchronously record a
+	// MutationAudit row plus a terminal trajectory_harvests gap row before
+	// claiming/dispatching.
+	if params.force && (agent.DeletionState == store.DeletionStateHeld || s.shouldCaptureHold(ctx, agent, false)) {
+		if !s.authorizeTrajectoryForceDelete(ctx, identity, agent) {
+			writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
+				"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
+				map[string]interface{}{
+					"agentId":   agent.ID,
+					"projectId": agent.ProjectID,
+				})
+			return
+		}
+		if err := s.recordTrajectoryForceDeleteAuditAndGap(ctx, agent, query.Get("reason")); err != nil {
+			s.agentLifecycleLog.Error("agent force_delete: failed to record audit/gap rows before dispatch",
+				"agent_id", agent.ID, "project_id", agent.ProjectID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to record trajectory force-delete audit", nil)
+			return
+		}
+	}
+
 	for attempt := 0; ; attempt++ {
 		// Idempotency: an already-deleted agent returns 204.
 		if !agent.DeletedAt.IsZero() {
@@ -6631,6 +6659,8 @@ func (s *Server) awaitAgentDeletion(w http.ResponseWriter, r *http.Request, plan
 		switch out.kind {
 		case deletionOutcomeDeleted:
 			w.WriteHeader(http.StatusNoContent)
+		case deletionOutcomeHeld:
+			s.writeDeleteAccepted(w, plan.snapshot.ID, isAdmin)
 		case deletionOutcomeFailed:
 			writeDeletionFailureWithRefusal(w, plan.snapshot.ID, out.code, out.message, out.retryAfter, out.refusal, isAdmin)
 		default: // lost: someone else holds the row now

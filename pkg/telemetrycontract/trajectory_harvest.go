@@ -27,20 +27,22 @@ const (
 	TrajectoryHarvestMaxIDBytes        = 128
 )
 
-// Broker harvest trigger values (P6.1 contract §3).
+// Broker harvest trigger values (P6.1 contract §3, P6.2 H4).
 const (
-	TrajectoryHarvestTriggerPostExit  = "post_exit"
-	TrajectoryHarvestTriggerPreDelete = "pre_delete"
-	TrajectoryHarvestTriggerPreReset  = "pre_reset"
+	TrajectoryHarvestTriggerPostExit    = "post_exit"
+	TrajectoryHarvestTriggerPreDelete   = "pre_delete"
+	TrajectoryHarvestTriggerPreReset    = "pre_reset"
+	TrajectoryHarvestTriggerForceDelete = "force_delete"
 )
 
-// Broker harvest outcome values (P6.1 contract §3).
+// Broker harvest outcome values (P6.1 contract §3, P6.2 H4).
 const (
 	TrajectoryHarvestOutcomeComplete       = "complete"
 	TrajectoryHarvestOutcomeNothingPending = "nothing_pending"
 	TrajectoryHarvestOutcomePartial        = "partial"
 	TrajectoryHarvestOutcomeFailed         = "failed"
 	TrajectoryHarvestOutcomeUnavailable    = "unavailable"
+	TrajectoryHarvestOutcomeForced         = "forced"
 )
 
 // Broker harvest trajectory sub-status values (P6.1 contract §3).
@@ -62,26 +64,28 @@ const (
 	TrajectoryHarvestUsageSkipped        = "skipped"
 )
 
-// IsValidTrajectoryHarvestTrigger reports whether s is a valid P6.1 harvest trigger.
+// IsValidTrajectoryHarvestTrigger reports whether s is a valid harvest trigger.
 func IsValidTrajectoryHarvestTrigger(s string) bool {
 	switch s {
 	case TrajectoryHarvestTriggerPostExit,
 		TrajectoryHarvestTriggerPreDelete,
-		TrajectoryHarvestTriggerPreReset:
+		TrajectoryHarvestTriggerPreReset,
+		TrajectoryHarvestTriggerForceDelete:
 		return true
 	default:
 		return false
 	}
 }
 
-// IsValidTrajectoryHarvestOutcome reports whether s is a valid P6.1 harvest outcome.
+// IsValidTrajectoryHarvestOutcome reports whether s is a valid harvest outcome.
 func IsValidTrajectoryHarvestOutcome(s string) bool {
 	switch s {
 	case TrajectoryHarvestOutcomeComplete,
 		TrajectoryHarvestOutcomeNothingPending,
 		TrajectoryHarvestOutcomePartial,
 		TrajectoryHarvestOutcomeFailed,
-		TrajectoryHarvestOutcomeUnavailable:
+		TrajectoryHarvestOutcomeUnavailable,
+		TrajectoryHarvestOutcomeForced:
 		return true
 	default:
 		return false

@@ -1550,6 +1550,47 @@ func (_u *AgentUpdate) ClearDeletionRequest() *AgentUpdate {
 	return _u
 }
 
+// SetDeletionRetryCount sets the "deletion_retry_count" field.
+func (_u *AgentUpdate) SetDeletionRetryCount(v int) *AgentUpdate {
+	_u.mutation.ResetDeletionRetryCount()
+	_u.mutation.SetDeletionRetryCount(v)
+	return _u
+}
+
+// SetNillableDeletionRetryCount sets the "deletion_retry_count" field if the given value is not nil.
+func (_u *AgentUpdate) SetNillableDeletionRetryCount(v *int) *AgentUpdate {
+	if v != nil {
+		_u.SetDeletionRetryCount(*v)
+	}
+	return _u
+}
+
+// AddDeletionRetryCount adds value to the "deletion_retry_count" field.
+func (_u *AgentUpdate) AddDeletionRetryCount(v int) *AgentUpdate {
+	_u.mutation.AddDeletionRetryCount(v)
+	return _u
+}
+
+// SetDeletionNextRetryAt sets the "deletion_next_retry_at" field.
+func (_u *AgentUpdate) SetDeletionNextRetryAt(v time.Time) *AgentUpdate {
+	_u.mutation.SetDeletionNextRetryAt(v)
+	return _u
+}
+
+// SetNillableDeletionNextRetryAt sets the "deletion_next_retry_at" field if the given value is not nil.
+func (_u *AgentUpdate) SetNillableDeletionNextRetryAt(v *time.Time) *AgentUpdate {
+	if v != nil {
+		_u.SetDeletionNextRetryAt(*v)
+	}
+	return _u
+}
+
+// ClearDeletionNextRetryAt clears the value of the "deletion_next_retry_at" field.
+func (_u *AgentUpdate) ClearDeletionNextRetryAt() *AgentUpdate {
+	_u.mutation.ClearDeletionNextRetryAt()
+	return _u
+}
+
 // SetRunIntent sets the "run_intent" field.
 func (_u *AgentUpdate) SetRunIntent(v string) *AgentUpdate {
 	_u.mutation.SetRunIntent(v)
@@ -2641,6 +2682,18 @@ func (_u *AgentUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.DeletionRequestCleared() {
 		_spec.ClearField(agent.FieldDeletionRequest, field.TypeString)
+	}
+	if value, ok := _u.mutation.DeletionRetryCount(); ok {
+		_spec.SetField(agent.FieldDeletionRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedDeletionRetryCount(); ok {
+		_spec.AddField(agent.FieldDeletionRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.DeletionNextRetryAt(); ok {
+		_spec.SetField(agent.FieldDeletionNextRetryAt, field.TypeTime, value)
+	}
+	if _u.mutation.DeletionNextRetryAtCleared() {
+		_spec.ClearField(agent.FieldDeletionNextRetryAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.RunIntent(); ok {
 		_spec.SetField(agent.FieldRunIntent, field.TypeString, value)
@@ -4521,6 +4574,47 @@ func (_u *AgentUpdateOne) ClearDeletionRequest() *AgentUpdateOne {
 	return _u
 }
 
+// SetDeletionRetryCount sets the "deletion_retry_count" field.
+func (_u *AgentUpdateOne) SetDeletionRetryCount(v int) *AgentUpdateOne {
+	_u.mutation.ResetDeletionRetryCount()
+	_u.mutation.SetDeletionRetryCount(v)
+	return _u
+}
+
+// SetNillableDeletionRetryCount sets the "deletion_retry_count" field if the given value is not nil.
+func (_u *AgentUpdateOne) SetNillableDeletionRetryCount(v *int) *AgentUpdateOne {
+	if v != nil {
+		_u.SetDeletionRetryCount(*v)
+	}
+	return _u
+}
+
+// AddDeletionRetryCount adds value to the "deletion_retry_count" field.
+func (_u *AgentUpdateOne) AddDeletionRetryCount(v int) *AgentUpdateOne {
+	_u.mutation.AddDeletionRetryCount(v)
+	return _u
+}
+
+// SetDeletionNextRetryAt sets the "deletion_next_retry_at" field.
+func (_u *AgentUpdateOne) SetDeletionNextRetryAt(v time.Time) *AgentUpdateOne {
+	_u.mutation.SetDeletionNextRetryAt(v)
+	return _u
+}
+
+// SetNillableDeletionNextRetryAt sets the "deletion_next_retry_at" field if the given value is not nil.
+func (_u *AgentUpdateOne) SetNillableDeletionNextRetryAt(v *time.Time) *AgentUpdateOne {
+	if v != nil {
+		_u.SetDeletionNextRetryAt(*v)
+	}
+	return _u
+}
+
+// ClearDeletionNextRetryAt clears the value of the "deletion_next_retry_at" field.
+func (_u *AgentUpdateOne) ClearDeletionNextRetryAt() *AgentUpdateOne {
+	_u.mutation.ClearDeletionNextRetryAt()
+	return _u
+}
+
 // SetRunIntent sets the "run_intent" field.
 func (_u *AgentUpdateOne) SetRunIntent(v string) *AgentUpdateOne {
 	_u.mutation.SetRunIntent(v)
@@ -5642,6 +5736,18 @@ func (_u *AgentUpdateOne) sqlSave(ctx context.Context) (_node *Agent, err error)
 	}
 	if _u.mutation.DeletionRequestCleared() {
 		_spec.ClearField(agent.FieldDeletionRequest, field.TypeString)
+	}
+	if value, ok := _u.mutation.DeletionRetryCount(); ok {
+		_spec.SetField(agent.FieldDeletionRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedDeletionRetryCount(); ok {
+		_spec.AddField(agent.FieldDeletionRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.DeletionNextRetryAt(); ok {
+		_spec.SetField(agent.FieldDeletionNextRetryAt, field.TypeTime, value)
+	}
+	if _u.mutation.DeletionNextRetryAtCleared() {
+		_spec.ClearField(agent.FieldDeletionNextRetryAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.RunIntent(); ok {
 		_spec.SetField(agent.FieldRunIntent, field.TypeString, value)

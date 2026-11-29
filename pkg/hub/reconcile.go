@@ -623,6 +623,9 @@ func (s *Server) execDispatchDelete(ctx context.Context, d store.BrokerDispatch)
 		if args.Force {
 			ctx = api.ContextWithForceDelete(ctx)
 		}
+		if args.CaptureHold {
+			ctx = withCaptureHold(ctx)
+		}
 	}
 	// A delete engine's intent applies only while the claim it was created
 	// under is still the row's current claim, live or failed in_doubt (see

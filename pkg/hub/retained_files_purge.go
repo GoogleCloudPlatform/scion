@@ -186,7 +186,11 @@ func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff
 		return s.retainedPurgeKeepOrGiveUp(log, a, cutoff, "no dispatcher")
 	}
 
-	dctx, cancel := context.WithTimeout(withPurgeRetained(ctx), retainedPurgeDispatchTimeout)
+	baseCtx := withPurgeRetained(ctx)
+	if s.shouldCaptureHold(ctx, row, false) {
+		baseCtx = withCaptureHold(baseCtx)
+	}
+	dctx, cancel := context.WithTimeout(baseCtx, retainedPurgeDispatchTimeout)
 	err = dispatcher.DispatchAgentDelete(dctx, row, true, false, false, time.Time{})
 	cancel()
 	switch outcome, reason := classifyRetainedPurgeResult(err); outcome {

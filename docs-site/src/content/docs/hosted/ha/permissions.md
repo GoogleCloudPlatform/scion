@@ -423,6 +423,14 @@ The `hub-admin` role is at revision 16 (and `super-admin` is at revision 17). Re
 - **Mandatory read audit:** every segment download issues a short-lived signed GET URL (5 minutes) and synchronously records a `trajectory_segment_read` audit row before the URL is returned.
 - **Sign-in only:** `project.trajectory.read` has no user access token (UAT) selector in P5; UATs are refused (`403`).
 
+### Track 2 Trajectory Custody-Hold Force Delete (`project.trajectory.force_delete`)
+
+`project.trajectory.force_delete` gates overriding a deletion custody hold (`DELETE /api/v1/agents/{id}?force=true` or `scion delete --force`) when `tokenomics.trajectory_capture` is enabled with effective `capture_policy=full` or the agent is already in `deletion_state=held`.
+
+- **Built-in roles:** granted to `project-owner` (revision 20), `project-admin` (revision 18), `hub-admin` (revision 22), and `super-admin` (revision 23). Not granted to `project-member`, `project-viewer`, `project-visitor`, or agents.
+- **Refusal without permission:** `403` with code `capture_force_delete_forbidden`; no state changes.
+- **Mandatory audit & gap row:** before dispatching the delete with `captureHold=false`, the Hub synchronously records a `MutationAudit` row (`agent_trajectory_force_delete`) and a terminal `trajectory_harvests` row (`trigger=force_delete`, `outcome=forced`, `trajectory=skipped`, `usage=skipped`, copying pending counts from the latest `pre_delete` row if present).
+
 ### Admin-managed Runtime Brokers (`broker.manage`)
 
 `broker.manage` is a hub-only permission that gates registering a Runtime Broker as admin-managed (`POST /api/v1/brokers` with `adminManaged: true`, CLI `--admin-managed`) and approving or revoking an existing Runtime Broker's admin-managed status (`PATCH /api/v1/runtime-brokers/{id}` with `{"adminManaged": true|false}`, CLI `scion runtime-broker update <broker> --admin-managed=true|false`).

@@ -175,6 +175,12 @@ func hubDeletePendingReason(o hubDeleteOutcome) string {
 	err := o.Wait.Err
 	switch o.Wait.Outcome {
 	case hubclient.DeletionTimedOut:
+		if d := o.Wait.Deletion; d != nil && d.State == hubclient.DeletionStateHeld {
+			if d.Error != "" {
+				return fmt.Sprintf("delete held awaiting trajectory capture (%s)", d.Error)
+			}
+			return "delete held awaiting trajectory capture"
+		}
 		if err != nil {
 			return fmt.Sprintf("could not read the agent when the wait ended: %v", err)
 		}

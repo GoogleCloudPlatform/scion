@@ -186,6 +186,10 @@ func applyAgentDeletionFields(ctx context.Context, tx *ent.Tx, row *ent.Agent, s
 	if set.Request != nil {
 		upd.SetDeletionRequest(*set.Request)
 	}
+	if set.RetryCount != nil {
+		upd.SetDeletionRetryCount(*set.RetryCount)
+	}
+	applyTime(set.NextRetryAt, set.ClearNextRetryAt, upd.SetDeletionNextRetryAt, upd.ClearDeletionNextRetryAt)
 	if set.Phase != nil {
 		upd.SetPhase(*set.Phase)
 	}
@@ -222,6 +226,35 @@ func applyAgentDeletionFields(ctx context.Context, tx *ent.Tx, row *ent.Agent, s
 		return 0, mapError(err)
 	}
 	return n, nil
+}
+
+// ListHeldDeletionAgents implements store.AgentStore.
+func (s *AgentStore) ListHeldDeletionAgents(ctx context.Context, readyBefore time.Time, limit int) ([]store.Agent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.client.Agent.Query().
+		Where(
+			agent.DeletedAtIsNil(),
+			agent.DeletionStateEQ(store.DeletionStateHeld),
+			agent.Or(
+				agent.DeletionNextRetryAtIsNil(),
+				agent.DeletionNextRetryAtLTE(readyBefore),
+			),
+		).
+		Order(ent.Asc(agent.FieldDeletionNextRetryAt), ent.Asc(agent.FieldID)).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]store.Agent, 0, len(rows))
+	for _, r := range rows {
+		if sa := entAgentToStore(r); sa != nil {
+			out = append(out, *sa)
+		}
+	}
+	return out, nil
 }
 
 // outstandingDispatchStates are the broker_dispatch states that mean an

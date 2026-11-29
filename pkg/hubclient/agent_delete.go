@@ -30,7 +30,12 @@ import (
 const (
 	DeletionStateDeleting = "deleting" // includes the hub's finalizing step
 	DeletionStateFailed   = "failed"
+	DeletionStateHeld     = "held" // awaiting trajectory capture harvest (P6.2)
 )
+
+// DeletionCodeCapturePending is the DeletionInfo.Code value for a held delete
+// awaiting trajectory capture harvest (Tokenomics P6.2, ptone/scion#9254).
+const DeletionCodeCapturePending = "capture_pending"
 
 // DeletionStageFinalizing is the DeletionInfo.Stage value for a row whose
 // teardown has run and that is finalizing. It mirrors

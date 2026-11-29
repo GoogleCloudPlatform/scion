@@ -356,6 +356,12 @@ func TestRegisteredPermissionsConsumed(t *testing.T) {
 		// and message policies (ptone/scion#10464): custom roles only, inert
 		// until direct-authoring enforcement lands.
 		"rule.author_direct": "Direct rule authoring permission for agent principals (ptone/scion#10464), NonRouteUse only; inert until direct-authoring enforcement lands",
+		// project.trajectory.force_delete is checked inline within the
+		// agent.delete-gated DELETE /api/v1/agents/{id}?force=true handler
+		// (performAgentDelete -> authorizeTrajectoryForceDelete) when custody
+		// hold applies or the agent is held, not as a route base permission
+		// (Tokenomics P6.2, ptone/scion#9254).
+		"project.trajectory.force_delete": "Checked inline within agent.lifecycle.delete when force=true overrides trajectory capture custody hold, not a route base permission (ptone/scion#9254)",
 	}
 
 	var unconsumed []string

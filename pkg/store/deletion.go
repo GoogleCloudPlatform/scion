@@ -117,6 +117,10 @@ type DeletionFields struct {
 	Prior   *string
 	Request *string
 
+	RetryCount       *int
+	NextRetryAt      *time.Time
+	ClearNextRetryAt bool
+
 	Phase    *string
 	Activity *string
 

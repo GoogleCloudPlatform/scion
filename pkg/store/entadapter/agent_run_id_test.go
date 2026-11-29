@@ -252,7 +252,7 @@ func TestRunIDWritable_MatchesGoPredicate(t *testing.T) {
 	now := time.Now()
 	live, expired := now.Add(time.Minute), now.Add(-time.Minute)
 	states := []*string{nil}
-	for _, st := range []string{"", store.DeletionStateDeleting, store.DeletionStateFinalizing, store.DeletionStateFailed} {
+	for _, st := range []string{"", store.DeletionStateDeleting, store.DeletionStateFinalizing, store.DeletionStateFailed, store.DeletionStateHeld} {
 		st := st
 		states = append(states, &st)
 	}

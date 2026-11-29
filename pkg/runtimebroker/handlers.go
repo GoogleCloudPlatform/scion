@@ -3320,6 +3320,7 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	removeBranch := query.Get("removeBranch") == "true"
 	softDelete := query.Get("softDelete") == "true"
 	forceDelete := query.Get(api.ForceDeleteQueryParam) == "true"
+	captureHold := query.Get(api.CaptureHoldQueryParam) == "true"
 	// localOnly removes only this broker's own state for the agent (its
 	// container, broker-local agent directory and home): never the agent's
 	// files on the shared NFS export and never its branch. The hub sends it
@@ -3758,19 +3759,34 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 		}
 	}
 
-	// Tokenomics P6.1 pre_delete harvest: runs before ownership transitions
-	// and file removal whenever files will be deleted (including purgeRetained)
-	// and at soft-delete time — skipped for localOnly deletes (where a moved
-	// agent's shared NFS home is now owned by another broker).
+	// Tokenomics P6.1/P6.2 pre_delete harvest: runs before ownership
+	// transitions and file removal whenever files will be deleted (including
+	// purgeRetained) and at soft-delete time — skipped for localOnly deletes
+	// (where a moved agent's shared NFS home is now owned by another broker).
 	//
 	// Bounded by the delete's notAfter fence (if set), and the fence is
 	// rechecked immediately after harvest before beginOwnedDelete/DeleteTarget
 	// so a slow harvest never pushes file deletion past the Hub's deadline.
-	// [P6.2 hook]: returns *harvest.Report for future custody-hold checks; in
-	// P6.1 the delete proceeds unless the fence has expired.
-	if (filesToDelete || softDelete || (deleteFiles && projectPath == "" && deleteHubProjectID != "")) && !filesOfOtherRun && !localOnly {
-		_ = s.runPreDeleteHarvest(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
+	//
+	// When captureHold=true and files would actually be removed (hard delete,
+	// NFS home delete, or purgeRetained; never softDelete or localOnly), a
+	// harvest leaving pending capture or failing to run refuses with
+	// 409 capture_pending while leaving the container stopped and all files
+	// intact (P6.2 H2).
+	willRemoveFiles := filesToDelete || (deleteFiles && projectPath == "" && deleteHubProjectID != "")
+	if (willRemoveFiles || softDelete) && !filesOfOtherRun && !localOnly {
+		rep := s.runPreDeleteHarvest(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
 		if s.refuseStaleDelete(w, fence, "harvested", id, projectID, runID) {
+			return
+		}
+		if captureHold && willRemoveFiles && !softDelete && shouldHoldPreDelete(rep) {
+			span.SetStatus(codes.Error, "capture pending custody hold")
+			s.agentLifecycleLog.Info("Agent delete held: pre_delete harvest left capture pending; files kept intact",
+				"agent_id", id, "project_id", agentProjectID, "run_id", runID,
+				"outcome", rep.Outcome, "trajectory", rep.Trajectory, "usage", rep.Usage,
+				"pending_bytes", rep.PendingBytes, "usage_events_pending", rep.UsageEventsPending,
+				"error_code", rep.ErrorCode)
+			CapturePending(w, rep.PendingBytes, rep.OldestPendingAt, rep.UsageEventsPending, rep.ErrorCode)
 			return
 		}
 	}

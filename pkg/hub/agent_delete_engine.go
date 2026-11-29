@@ -90,6 +90,7 @@ const (
 	deletionOutcomeDeleted deletionOutcomeKind = iota + 1
 	deletionOutcomeFailed
 	deletionOutcomeLost
+	deletionOutcomeHeld
 )
 
 // deletionOutcome is sent exactly once on the engine's completion channel.
@@ -351,6 +352,23 @@ func (s *Server) claimAgentDeletion(ctx context.Context, agentID string, p agent
 					}
 					writeRequest()
 				}
+			} else if cur.DeletionState == store.DeletionStateHeld && !p.force {
+				// Re-claim of a custody-held delete (retry singleton or plain
+				// DELETE retry): replay the stored deletion_request and keep
+				// DeletionRetryCount so exponential backoff advances if the
+				// broker still answers 409 capture_pending (P6.2 H3).
+				if stored, ok := storedDeletionRequest(cur); ok {
+					req = stored
+				} else {
+					req = store.DeletionRequestInfo{
+						DeleteFiles:  p.deleteFiles,
+						RemoveBranch: p.removeBranch,
+						Force:        false,
+						RequestedBy:  p.requestedBy,
+						Soft:         false,
+					}
+					writeRequest()
+				}
 			} else {
 				// Soft unless force, hard, no retention, or an incomplete
 				// async create (T1 §0c, evaluated on the post-claim row):
@@ -366,12 +384,15 @@ func (s *Server) claimAgentDeletion(ctx context.Context, agentID string, p agent
 					req.DeleteFiles = false
 				}
 				writeRequest()
+				zero := 0
+				f.RetryCount = &zero
+				f.ClearNextRetryAt = true
 			}
 		},
 	}
 
 	preds := []store.DeletionPredicate{
-		{States: []string{store.DeletionStateNone, store.DeletionStateFailed}, DeletedAtNull: true},
+		{States: []string{store.DeletionStateNone, store.DeletionStateFailed, store.DeletionStateHeld}, DeletedAtNull: true},
 		{States: []string{store.DeletionStateDeleting, store.DeletionStateFinalizing}, DeletedAtNull: true, LeaseExpiredBefore: &now},
 	}
 	for _, pred := range preds {
@@ -1009,8 +1030,12 @@ func (e *deletionEngine) dispatch() (out deletionOutcome, ok bool) {
 	if req.Force {
 		ctx = api.ContextWithForceDelete(ctx)
 	}
+	if !req.Soft && req.DeleteFiles && s.shouldCaptureHold(ctx, agent, req.Force) {
+		ctx = withCaptureHold(ctx)
+	}
 	s.agentLifecycleLog.Debug("delete engine: dispatching fenced delete",
-		"agent_id", agent.ID, "claim", e.plan.claim, "not_after", notAfter.UTC().Format(time.RFC3339))
+		"agent_id", agent.ID, "claim", e.plan.claim, "not_after", notAfter.UTC().Format(time.RFC3339),
+		"capture_hold", captureHoldFrom(ctx))
 	err := dispatcher.DispatchAgentDelete(ctx, agent, req.DeleteFiles, req.RemoveBranch, req.Soft, startedAt)
 	if err == nil {
 		e.teardownConfirmed = true
@@ -1018,6 +1043,9 @@ func (e *deletionEngine) dispatch() (out deletionOutcome, ok bool) {
 	}
 	if e.isLost() {
 		return e.lost(), false
+	}
+	if info, ok := capturePendingDetails(err); ok {
+		return e.holdCapturePending(info), false
 	}
 	if isStaleDeleteDispatch(err) {
 		// The broker (or the executing node) did nothing: the dispatch was
@@ -1254,6 +1282,9 @@ func (e *deletionEngine) retryReportedRunDelete(ctx context.Context, first *Dele
 	}
 	if e.isLost() {
 		return e.lost(), false
+	}
+	if info, ok := capturePendingDetails(err); ok {
+		return e.holdCapturePending(info), false
 	}
 	if isStaleDeleteDispatch(err) {
 		s.agentLifecycleLog.Warn("delete engine: delete of the run the broker held refused as stale; abandoning the claim",
@@ -1590,9 +1621,11 @@ func (e *deletionEngine) finish() (deletionOutcome, bool) {
 		empty := ""
 		// The soft finish clears the whole marker (the claim epoch is kept),
 		// so a restored agent carries no stale banner.
+		zeroRetry := 0
 		set := store.DeletionFields{
 			State: &none, Phase: &stopped, DeletedAt: &now,
 			Code: &empty, Error: &empty, Prior: &empty, Request: &empty,
+			RetryCount: &zeroRetry, ClearNextRetryAt: true,
 			ClearLeaseAt: true, ClearStartedAt: true, ClearFailedAt: true,
 		}
 		if r := e.retriedRun; r != nil {
@@ -1876,6 +1909,10 @@ func (s *Server) resolveJoinFromRow(w http.ResponseWriter, ctx context.Context, 
 	now := time.Now()
 	if row.DeletionActive(now) {
 		return false
+	}
+	if row.DeletionState == store.DeletionStateHeld {
+		s.writeDeleteAccepted(w, agentID, isAdmin)
+		return true
 	}
 	if code := row.DeletionEffectiveCode(now); code != "" {
 		writeDeletionFailureWithRefusal(w, agentID, code, row.DeletionError, deletionRetryAfterFor(agentID, row.DeletionClaim),

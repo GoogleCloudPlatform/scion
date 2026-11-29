@@ -66,6 +66,8 @@ var ProjectTargetApplicability = map[string]bool{
 	"project.chat_post": true,
 	// project.trajectory.read targets an existing project's raw trajectory segments.
 	"project.trajectory.read": true,
+	// project.trajectory.force_delete overrides custody hold on an existing project's agent delete.
+	"project.trajectory.force_delete": true,
 
 	// skill.* — create/read/update/delete/list can target a project-scoped
 	// skill; *_global and register are explicitly hub-catalog actions.

@@ -19,12 +19,15 @@ import (
 	"time"
 )
 
-// Agent.DeletionState values (design ptone/scion#2483 §2.1).
+// Agent.DeletionState values (design ptone/scion#2483 §2.1, P6.2 ptone/scion#9254).
 const (
 	DeletionStateNone       = ""
 	DeletionStateDeleting   = "deleting"
 	DeletionStateFinalizing = "finalizing"
 	DeletionStateFailed     = "failed"
+	// DeletionStateHeld: a delete held awaiting trajectory capture harvest
+	// on a project with capture_policy=full (Tokenomics P6.2).
+	DeletionStateHeld = "held"
 )
 
 // Deletion failure codes (design §2.2). DeletionCodeAbandoned is never
@@ -44,6 +47,10 @@ const (
 	// is inconsistent, so nothing was dispatched and force delete does not
 	// override it (ptone/scion#4844).
 	DeletionCodePlacementConflict = "placement_conflict"
+	// DeletionCodeCapturePending: the broker refused to remove files because
+	// pre_delete harvest left harvestable bytes or deliverable usage events
+	// after a transient failure (Tokenomics P6.2, ptone/scion#9254).
+	DeletionCodeCapturePending = "capture_pending"
 )
 
 // DeletionDisplayTTL is how long a failed delete stays visible in the view
@@ -162,7 +169,7 @@ func (a *Agent) DeletionActive(now time.Time) bool {
 // (ptone/scion#2550 P1).
 func DeletionHoldsRow(state string, leaseAt *time.Time, now time.Time) bool {
 	switch state {
-	case DeletionStateFinalizing:
+	case DeletionStateFinalizing, DeletionStateHeld:
 		return true
 	case DeletionStateDeleting:
 		return leaseAt != nil && leaseAt.After(now)
@@ -184,7 +191,7 @@ func (a *Agent) DeletionEffectiveCode(now time.Time) string {
 		return ""
 	}
 	switch {
-	case a.DeletionState == DeletionStateFailed:
+	case a.DeletionState == DeletionStateFailed, a.DeletionState == DeletionStateHeld:
 		return a.DeletionCode
 	case deletionInProgressState(a.DeletionState) && !a.DeletionActive(now):
 		if a.DeletionCode != "" {
@@ -226,6 +233,11 @@ func ComputeAgentDeletion(a *Agent, now time.Time) *DeletionInfo {
 	}
 	if a.DeletionStartedAt != nil {
 		info.StartedAt = *a.DeletionStartedAt
+	}
+	if a.DeletionState == DeletionStateHeld {
+		info.State = DeletionStateHeld
+		info.Code = a.DeletionCode
+		return info // never expires from view
 	}
 	if a.DeletionState == DeletionStateFinalizing {
 		info.Stage = DeletionStageFinalizing

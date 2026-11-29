@@ -38,13 +38,13 @@ func deletionActive(a *store.Agent) bool {
 }
 
 // deleteStopNoop reports whether a stop request is a 200 no-op because the
-// agent is already going down: a delete is active, or the row is
-// finalizing (teardown has run, even if the lease expired).
+// agent is already going down: a delete is active, held awaiting trajectory
+// capture harvest, or finalizing (teardown has run, even if the lease expired).
 func deleteStopNoop(a *store.Agent) bool {
 	if a == nil {
 		return false
 	}
-	return deletionActive(a) || a.DeletionState == store.DeletionStateFinalizing
+	return deletionActive(a) || a.DeletionState == store.DeletionStateFinalizing || a.DeletionState == store.DeletionStateHeld
 }
 
 // deletedOrDeleteHeld reports whether an agent row that still exists is
@@ -523,6 +523,8 @@ func (s *Server) reloadGuardedColumns(ctx context.Context, a *store.Agent) error
 	a.DeletionError = fresh.DeletionError
 	a.DeletionPrior = fresh.DeletionPrior
 	a.DeletionRequest = fresh.DeletionRequest
+	a.DeletionRetryCount = fresh.DeletionRetryCount
+	a.DeletionNextRetryAt = fresh.DeletionNextRetryAt
 	return nil
 }
 
