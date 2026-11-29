@@ -488,9 +488,12 @@ func TestInternalTrajectoryConvert_HiddenAndSuppressesLogging(t *testing.T) {
 	}
 }
 
-// TestInternalTrajectoryConvert_SpecConvertersAreRegistered ensures every
-// harness trajectory spec declaring a ConverterParserVersion has a matching
-// converter registered in sciontool via convert.Register.
+// TestInternalTrajectoryConvert_SpecConvertersAreRegistered ensures
+// bidirectional consistency between telemetrycontract.HarnessTrajectorySpec
+// and the converters registered in sciontool via convert.Register:
+//   - every spec declaring a ConverterParserVersion has a matching converter;
+//   - every registered converter has a matching spec with the same
+//     ConverterParserVersion.
 func TestInternalTrajectoryConvert_SpecConvertersAreRegistered(t *testing.T) {
 	for _, spec := range telemetrycontract.RegisteredHarnessTrajectorySpecs() {
 		if spec.ConverterParserVersion == "" {
@@ -499,6 +502,22 @@ func TestInternalTrajectoryConvert_SpecConvertersAreRegistered(t *testing.T) {
 		if _, ok := convert.Lookup(spec.Harness, spec.ConverterParserVersion); !ok {
 			t.Errorf("telemetrycontract spec for %q declares ConverterParserVersion=%q, but no converter is registered in sciontool (missing blank import in internal_trajectory_convert.go?)",
 				spec.Harness, spec.ConverterParserVersion)
+		}
+	}
+	for _, h := range convert.RegisteredHarnesses() {
+		c, ok := convert.Lookup(h, "")
+		if !ok {
+			continue
+		}
+		spec, hasSpec := telemetrycontract.HarnessTrajectorySpecFor(h)
+		if !hasSpec {
+			t.Errorf("converter %q (%s) is registered in sciontool but has no HarnessTrajectorySpec in pkg/telemetrycontract",
+				h, c.ParserVersion())
+			continue
+		}
+		if spec.ConverterParserVersion != c.ParserVersion() {
+			t.Errorf("converter %q parser_version %q does not match telemetrycontract ConverterParserVersion %q",
+				h, c.ParserVersion(), spec.ConverterParserVersion)
 		}
 	}
 }

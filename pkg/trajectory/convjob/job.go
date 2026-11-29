@@ -102,7 +102,9 @@ type Options struct {
 	ConverterCommand func(harness, parserVersion string) ([]string, error)
 	// SupportedParserVersions optionally overrides which parser_version values
 	// this binary implements (keyed by harness -> set of parser versions).
-	// When nil, defaults to the registry's ConverterParserVersion per harness.
+	// When nil, defaults to the converters registered in pkg/trajectory/convert
+	// (convert.Lookup / convert.RegisteredHarnesses); harnesses without a
+	// registered converter in this binary are skipped as skipped_no_converter.
 	SupportedParserVersions map[string][]string
 	Limits                  trajectory.NormalizeLimits
 	// GoMemLimit configures GOMEMLIMIT via ExtraEnv for Go converter

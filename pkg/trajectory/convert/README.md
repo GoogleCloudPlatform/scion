@@ -21,9 +21,14 @@ Add or update `<h>` in `harnessTrajectoryRegistry` (`HarnessTrajectorySpec`):
   `Kind` (`jsonl_append`, `snapshot`, or `export`). Both the L0 shipper and
   the L1 `session_meta` path validator read from this registry.
 - **`ConverterParserVersion`**: set to `"<h>-1"` (must match
-  `^[a-z0-9-]+-[0-9]+$`). Leaving this empty tells `sciontool trajectory convert`
-  that no converter exists yet and causes runs of `<h>` to be skipped cleanly as
-  `skipped_no_converter`.
+  `^[a-z0-9-]+-[0-9]+$` and equal your converter's `ParserVersion()`). In
+  production, `sciontool trajectory convert` dispatches strictly to converters
+  registered in `pkg/trajectory/convert` (blank-imported in
+  `cmd/sciontool/commands/internal_trajectory_convert.go`); runs for any
+  harness without a registered converter are skipped cleanly as
+  `skipped_no_converter`. Bidirectional parity between `ConverterParserVersion`
+  and `convert.Register` is enforced by
+  `TestInternalTrajectoryConvert_SpecConvertersAreRegistered`.
 - **`RequestIDScope` / `RequestIDEvent`**: set when Track 1 emits native
   request IDs for `<h>` so `telemetrycontract.NativeRequestIDHashForHarness`
   produces the exact same `rid1:` hash as Track 1. Leave empty when Track 1
@@ -108,3 +113,25 @@ Every converter PR must include:
    Track 1): drive the real Track 1 decoder (`pkg/sciontool/telemetry`) and
    your Track 2 converter on the same synthetic inputs and assert identical
    `rid1:` hashes and matching per-`rid1` token totals.
+
+## Contract invariants enforced by `kittest`
+
+Every converter output rule in contract v1 §2/§3 and contract-v3 §E/§F maps to
+an explicit check in `pkg/trajectory/convert/kit/kittest` (each pinned by a
+negative test in `kittest_test.go`):
+
+| # | Contract | Invariant | `kittest` check |
+|---|---|---|---|
+| 1 | v1 §2, §3 | Encoded JSONL line `<= MaxNormalizerLineBytes` (1 MiB) | `ValidateOutputLines` byte length check |
+| 2 | v1 §2, §3 | Valid JSON object with known `type` (`usage_record`, `atif_step`, `session_meta`) | `ValidateOutputLines` envelope decode & type switch |
+| 3 | v1 §3 | `usage_record` closed field allowlist, zero Hub-owned dimension fields, `<harness>:` `dedupe_key` prefix, valid RFC3339 `event_ts`, valid `status`/`calls >= 1`/`token_status`/`input_derivation`, non-negative ints, no int64 overflow | `ValidateUsageRecordLine` + `strippedDims == 0` |
+| 4 | v3 §E | Run-wide unique `dedupe_key` across all files and generations | `seenDedupe` map in `ValidateOutputLines` |
+| 5 | v1 §3 | `atif_step` structural rules, strictly monotonic `step_id` per session, ATIF-v1.8 JSON Schema, `extra.scion` allowlist | `ValidateATIFStepLine` + `atifv18.ValidateStepJSON` |
+| 6 | v1 §3, v3 §E | `session_meta` closed allowlist, valid `native_relative_path`, valid `agent`, `stats <= 64 KiB` | `ValidateSessionMetaLine` |
+| 7 | v3 §E | `session_meta.stats.parse_error` (when present) is an object with only `count` (integer `>= 1`) and optional `first_error` (string `<= 256` runes) | `validateSessionMetaStatsParseError` |
+| 8 | v3 §F | Non-empty `session_id <= MaxSessionIDBytes` (default `256`; `528` for `claude-1` legacy) on all record types | Non-empty + length check on `usage_record`, `atif_step`, `session_meta` |
+| 9 | v3 §F | Exactly one `session_meta` per `session_id` per run covering every session that emitted `atif_step` or `usage_record` (no duplicates, no orphans) | `metaSessions` uniqueness + `stepSessions`/`usageSessions` coverage |
+| 10 | v3 §F | Sessions-per-run cap (`MaxSessionsPerRun`, default `10,000`; `kit.UnlimitedSessions` for `claude-1` legacy): at most cap sessions emit `atif_step`; extra sessions carry `stats.index_only=true` and non-empty `index_only_reason` | Session cap check in `ValidateOutputLines` |
+| 11 | v3 §F | Determinism: byte-identical output over `>= 20` repeated in-process conversions (including reversed `in.Files` order) | `CheckConformance` loop (`MinDeterminismRuns = 20`) |
+| 12 | v3 §F | Non-empty output unless explicitly opted in via `ConformanceOptions.AllowEmpty` | `len(first.Lines) == 0` guard in `CheckConformance` |
+| 13 | v3 §E, §F | Bounded streaming memory: live heap growth per request `<= MaxBytesPerRequest` and projected 2 GiB heap `<= MaxProjected2GiBMiB`, sampled across all record types during `Convert` | `CheckMemorySlope` |
