@@ -41,6 +41,7 @@ area        oidckeys
 area        trigger                 # imports apierr, hubfire, trigger/source
 area        webchat
 
+testsupport internal/hubstorefakes
 testsupport internal/hubtestutil
 
 # Intentionally undeclared standalone test-only subpackages (no production
