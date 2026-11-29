@@ -281,7 +281,7 @@ func TestListProjectAgentsSorted_CompleteBudget_HigherRowCost_RacedWorstCase_Wit
 			f := sortedListSetup(t)
 			f.createAgentsBulk(t, tc.n, "cbraced", string(state.PhaseStopped), nil)
 			key := mintScopedUAT(t, f.srv, f.owner.ID, f.project.ID, []string{"agent:list"})
-			f.srv.store = &racingAllMembersStore{Store: f.store}
+			f.srv.store = newRacingAllMembersHookStore(f.store, nil)
 
 			emitter := &recordingDecisionAuditEmitter{}
 			f.srv.authzService.SetDecisionAuditEmitter(emitter)

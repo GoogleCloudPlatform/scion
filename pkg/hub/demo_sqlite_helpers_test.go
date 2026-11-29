@@ -69,7 +69,7 @@ func setupDemoPolicyTest(t *testing.T) (*Server, store.Store, *store.User, *stor
 // audited setup (seedProjectCreatorMembership emits a mutation audit whose
 // goroutine reads srv.store). Tests call fault.Arm() where they used to
 // assign srv.store, which would race that goroutine (ptone/scion#3184).
-func setupDemoPolicyTestWithFault[W store.Store](t *testing.T, wrap func(inner store.Store, fault *storeFaultSwitch) W) (*Server, store.Store, *store.User, *store.User, *store.Project, W, *storeFaultSwitch) {
+func setupDemoPolicyTestWithFault[W any](t *testing.T, wrap func(inner store.Store, fault *storeFaultSwitch) W) (*Server, store.Store, *store.User, *store.User, *store.Project, W, *storeFaultSwitch) {
 	t.Helper()
 	srv, s, wrapped, fault := testServerWithStoreFault(t, wrap)
 	alice, bob, project := setupDemoPolicyOn(t, srv, s)

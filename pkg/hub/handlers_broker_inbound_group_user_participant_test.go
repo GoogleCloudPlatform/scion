@@ -113,7 +113,7 @@ func TestBrokerInboundRouted_GroupRepeatPost_DoesNotDuplicateUser(t *testing.T) 
 func TestBrokerInboundRouted_GroupParticipantFailure_StillDelivers(t *testing.T) {
 	t.Parallel()
 	env := setupRoutedTestEnv(t)
-	env.srv.store = &failingParticipantStore{Store: env.store}
+	env.srv.store = newFailingParticipantStore(env.store)
 
 	rec := env.doRoutedRequest(t, routedThreadPost(env, "group-user-thread-3", "hello"))
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
@@ -250,7 +250,7 @@ func TestBrokerInbound_GroupPost_DeferredAgent_ListsOnlyUser(t *testing.T) {
 func TestBrokerInbound_GroupParticipantFailure_StillDelivers(t *testing.T) {
 	t.Parallel()
 	f := setupDEF135(t)
-	f.srv.store = &failingParticipantStore{Store: f.store}
+	f.srv.store = newFailingParticipantStore(f.store)
 
 	rec := f.sendBrokerInbound(t, legacyThreadPost(f, "legacy-group-thread-3", "hello"), "", "", "")
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())

@@ -46,6 +46,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/managedagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -224,12 +225,25 @@ type deleteCountingEventPublisher struct {
 // releaseAgentQuotas calls and returns the counter.
 func countQuotaReleases(t *testing.T, srv *Server) func() int {
 	t.Helper()
-	cs := &quotaReleaseCountingStore{Store: srv.store}
+	var mu sync.Mutex
+	var count int
+	inner := srv.store
+	cs := &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetLimitDefinitionByName: func(ctx context.Context, name string) (*store.LimitDefinition, error) {
+			if name == "max_agents_per_project" {
+				mu.Lock()
+				count++
+				mu.Unlock()
+			}
+			return inner.GetLimitDefinitionByName(ctx, name)
+		},
+	}
 	srv.quotaService = &QuotaService{store: cs, logger: slog.Default()}
 	return func() int {
-		cs.mu.Lock()
-		defer cs.mu.Unlock()
-		return cs.count
+		mu.Lock()
+		defer mu.Unlock()
+		return count
 	}
 }
 
@@ -2209,9 +2223,7 @@ func seedHumanMessage(t *testing.T, s store.Store, proj *store.Project, topicID,
 // spaceMembersStore wraps a real store to count ListAgents calls and to
 // inject failures and hooks into the members endpoint's store reads.
 type spaceMembersStore struct {
-	store.Store
-	// fault gates every override below; nil means always active.
-	fault              *storeFaultSwitch
+	hook               *hubstorefakes.HookStore
 	listAgentsCalls    int
 	getUserCalls       int
 	getUsersByIDsCalls int
@@ -2229,10 +2241,57 @@ type spaceMembersStore struct {
 	onEffectiveGroups func()
 }
 
+func (s *spaceMembersStore) asStore() store.Store { return s.hook }
+
 // newSpaceMembersStore is the installStoreFault wrap func for
 // spaceMembersStore. Set its knobs and hooks before arming.
 func newSpaceMembersStore(inner store.Store, fault *storeFaultSwitch) *spaceMembersStore {
-	return &spaceMembersStore{Store: inner, fault: fault}
+	s := &spaceMembersStore{}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnListAgents: func(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
+			s.listAgentsCalls++
+			if s.failListAgentsOnCall == s.listAgentsCalls {
+				return nil, errors.New("injected list agents failure")
+			}
+			page, err := inner.ListAgents(ctx, filter, opts)
+			if err == nil && s.onAgentPage != nil {
+				s.onAgentPage(s.listAgentsCalls, page.NextCursor == "")
+			}
+			return page, err
+		},
+		OnGetEffectiveGroups: func(ctx context.Context, userID string) ([]string, error) {
+			if s.onEffectiveGroups != nil {
+				s.onEffectiveGroups()
+			}
+			return inner.GetEffectiveGroups(ctx, userID)
+		},
+		OnListProjectMembers: func(ctx context.Context, projectID string) ([]*store.ProjectMembership, error) {
+			if s.failProjectMembers {
+				return nil, errors.New("injected list project members failure")
+			}
+			members, err := inner.ListProjectMembers(ctx, projectID)
+			if err == nil {
+				s.lastProjectMembers = members
+			}
+			return members, err
+		},
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			if s.lastProjectMembers != nil {
+				s.getUserCalls++
+			}
+			return inner.GetUser(ctx, id)
+		},
+		OnGetUsersByIDs: func(ctx context.Context, ids []string) (map[string]*store.User, error) {
+			s.getUsersByIDsCalls++
+			if s.failGetUsersByIDs {
+				return nil, errors.New("injected get users by IDs failure")
+			}
+			return inner.GetUsersByIDs(ctx, ids)
+		},
+	}
+	return s
 }
 
 // createSpaceMembersAgents creates n agents in projectID owned by ownerID.
@@ -2530,24 +2589,34 @@ func unreachableSend(t *testing.T, srv *Server, s store.Store, topicID, content 
 	return rec.Code, resp, m
 }
 
-// transientAgentLookupStore wraps a store and injects a non-ErrNotFound error
+// newTransientAgentLookupStore wraps a store and injects a non-ErrNotFound error
 // from GetAgentBySlug for a specific slug, to exercise the nit-1 fix: a
 // transient store error resolving a topic's default agent must not be
 // classified the same as "deleted".
-type transientAgentLookupStore struct {
-	store.Store
-	failSlug string
-	err      error
+func newTransientAgentLookupStore(inner store.Store, failSlug string, err error) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetAgentBySlug: func(ctx context.Context, projectID, slug string) (*store.Agent, error) {
+			if slug == failSlug {
+				return nil, err
+			}
+			return inner.GetAgentBySlug(ctx, projectID, slug)
+		},
+	}
 }
 
-// errListAgentsStore wraps a store and forces ListAgents to fail, which is
+// newErrListAgentsStore wraps a store and forces ListAgents to fail, which is
 // the seam resolveRoutingAgents (via listAllProjectAgents) uses to list
 // project agents for mention resolution. Injecting a failure there is the
 // cleanest way to force resolveRoutingAgents to return a non-nil error
 // without adding a hacky new seam to production code.
-type errListAgentsStore struct {
-	store.Store
-	err error
+func newErrListAgentsStore(inner store.Store, err error) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnListAgents: func(_ context.Context, _ store.AgentFilter, _ store.ListOptions) (*store.ListResult[store.Agent], error) {
+			return nil, err
+		},
+	}
 }
 
 func userIdentityFor(u *store.User) UserIdentity {
@@ -3224,11 +3293,19 @@ func mustJSON(t *testing.T, v interface{}) []byte {
 	return data
 }
 
-// failingParticipantStore wraps a real store.Store and makes both
+// newFailingParticipantStore wraps a real store.Store and makes both
 // AddParticipant and EnsureParticipant always fail, to exercise AC-12: a
 // participant-row insert failure must never fail or alter the send response.
-type failingParticipantStore struct {
-	store.Store
+func newFailingParticipantStore(inner store.Store) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnAddParticipant: func(_ context.Context, _ *store.ConversationParticipant) error {
+			return errors.New("injected AddParticipant failure")
+		},
+		OnEnsureParticipant: func(_ context.Context, _ *store.ConversationParticipant) error {
+			return errors.New("injected EnsureParticipant failure")
+		},
+	}
 }
 
 // getHealthSummaryBrokers fetches the health summary and returns both the
@@ -3267,11 +3344,16 @@ func createSummaryBroker(t *testing.T, s store.Store, b *store.RuntimeBroker) {
 	require.NoError(t, s.CreateRuntimeBroker(context.Background(), b))
 }
 
-// pingFailStore wraps a real store but reports the database as unreachable,
+// newPingFailStore wraps a real store but reports the database as unreachable,
 // so GetHealthInfo's critical database check fails while everything else
 // (stats queries, summary aggregation) still works.
-type pingFailStore struct {
-	store.Store
+func newPingFailStore(inner store.Store) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnPing: func(_ context.Context) error {
+			return errors.New("database is down")
+		},
+	}
 }
 
 type mockIntegrationManager struct {
@@ -4600,10 +4682,26 @@ func brokerAuthSetup(t *testing.T) *brokerAuthFixture {
 // getBrokerProjects' handling of a provider record whose project lookup
 // fails, without needing a real deleted-row or connection-failure fixture.
 type getProjectErrStore struct {
-	store.Store
-	fault     *storeFaultSwitch // nil: always active
+	hook      *hubstorefakes.HookStore
 	projectID string
 	err       error
+}
+
+func (g *getProjectErrStore) asStore() store.Store { return g.hook }
+
+func newGetProjectErrStore(inner store.Store, fault *storeFaultSwitch, projectID string, err error) *getProjectErrStore {
+	g := &getProjectErrStore{projectID: projectID, err: err}
+	g.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnGetProject: func(ctx context.Context, id string) (*store.Project, error) {
+			if id == g.projectID {
+				return nil, g.err
+			}
+			return inner.GetProject(ctx, id)
+		},
+	}
+	return g
 }
 
 // countingBrokerLoadStore wraps a store.Store and counts calls to
@@ -4616,10 +4714,42 @@ type getProjectErrStore struct {
 // updateRuntimeBrokerCalls counts broker row writes, so a test can prove the
 // heartbeat handler writes the row only when the refreshed state changed.
 type countingBrokerLoadStore struct {
-	store.Store
+	hook                     *hubstorefakes.HookStore
 	getRuntimeBrokerCalls    int
 	getRuntimeBrokerErr      error
 	updateRuntimeBrokerCalls int
+}
+
+func (s *countingBrokerLoadStore) asStore() store.Store { return s.hook }
+
+func newCountingBrokerLoadStore(inner store.Store, getErr error) *countingBrokerLoadStore {
+	s := &countingBrokerLoadStore{getRuntimeBrokerErr: getErr}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnUpdateRuntimeBroker: func(ctx context.Context, broker *store.RuntimeBroker) error {
+			s.updateRuntimeBrokerCalls++
+			return inner.UpdateRuntimeBroker(ctx, broker)
+		},
+		OnRefreshRuntimeBrokerState: func(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error {
+			wrote := false
+			err := inner.RefreshRuntimeBrokerState(ctx, id, func(b *store.RuntimeBroker) bool {
+				wrote = refresh(b)
+				return wrote
+			})
+			if err == nil && wrote {
+				s.updateRuntimeBrokerCalls++
+			}
+			return err
+		},
+		OnGetRuntimeBroker: func(ctx context.Context, id string) (*store.RuntimeBroker, error) {
+			s.getRuntimeBrokerCalls++
+			if s.getRuntimeBrokerErr != nil {
+				return nil, s.getRuntimeBrokerErr
+			}
+			return inner.GetRuntimeBroker(ctx, id)
+		},
+	}
+	return s
 }
 
 func setupScheduledEventTest(t *testing.T) (*Server, store.Store, string) {
@@ -4884,8 +5014,15 @@ func unwrapTestFixtureClamp(s store.Store) store.Store {
 	return s
 }
 
-// kindErrStore fails every user lookup with a store error.
-type kindErrStore struct{ store.Store }
+// newKindErrStore fails every user lookup with a store error.
+func newKindErrStore(inner store.Store) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetUser: func(_ context.Context, _ string) (*store.User, error) {
+			return nil, errors.New("store unavailable")
+		},
+	}
+}
 
 // enableTestIdentitiesForTest turns the feature on for a server built by a
 // shared helper (the effect of --test-mode=member).
@@ -5885,56 +6022,6 @@ func sortedTo(to []string) []string {
 	return c
 }
 
-func (s *spaceMembersStore) ListAgents(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
-	if !s.fault.Active() {
-		return s.Store.ListAgents(ctx, filter, opts)
-	}
-	s.listAgentsCalls++
-	if s.failListAgentsOnCall == s.listAgentsCalls {
-		return nil, errors.New("injected list agents failure")
-	}
-	page, err := s.Store.ListAgents(ctx, filter, opts)
-	if err == nil && s.onAgentPage != nil {
-		s.onAgentPage(s.listAgentsCalls, page.NextCursor == "")
-	}
-	return page, err
-}
-
-func (s *spaceMembersStore) GetEffectiveGroups(ctx context.Context, userID string) ([]string, error) {
-	if s.onEffectiveGroups != nil && s.fault.Active() {
-		s.onEffectiveGroups()
-	}
-	return s.Store.GetEffectiveGroups(ctx, userID)
-}
-
-func (s *spaceMembersStore) ListProjectMembers(ctx context.Context, projectID string) ([]*store.ProjectMembership, error) {
-	if s.failProjectMembers && s.fault.Active() {
-		return nil, errors.New("injected list project members failure")
-	}
-	members, err := s.Store.ListProjectMembers(ctx, projectID)
-	if err == nil && s.fault.Active() {
-		s.lastProjectMembers = members
-	}
-	return members, err
-}
-
-func (s *spaceMembersStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if s.fault.Active() && s.lastProjectMembers != nil {
-		s.getUserCalls++
-	}
-	return s.Store.GetUser(ctx, id)
-}
-
-func (s *spaceMembersStore) GetUsersByIDs(ctx context.Context, ids []string) (map[string]*store.User, error) {
-	if s.fault.Active() {
-		s.getUsersByIDsCalls++
-		if s.failGetUsersByIDs {
-			return nil, errors.New("injected get users by IDs failure")
-		}
-	}
-	return s.Store.GetUsersByIDs(ctx, ids)
-}
-
 func (p *readStateAtPublishSpy) PublishUserMessage(ctx context.Context, msg *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, _ ...ChatEventOption) {
 	p.called = true
 	p.messageID = msg.ID
@@ -5957,17 +6044,6 @@ func (p *readStateAtPublishSpy) PublishUserMessage(ctx context.Context, msg *sto
 		lastRead = p.readStateAtPublish.LastReadMessageID
 	}
 	p.hasUnreadAtPublish = p.lastMessageIDAtPublish != "" && p.lastMessageIDAtPublish != lastRead
-}
-
-func (t *transientAgentLookupStore) GetAgentBySlug(ctx context.Context, projectID, slug string) (*store.Agent, error) {
-	if slug == t.failSlug {
-		return nil, t.err
-	}
-	return t.Store.GetAgentBySlug(ctx, projectID, slug)
-}
-
-func (e *errListAgentsStore) ListAgents(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
-	return nil, e.err
 }
 
 func (r *deadlineRecorder) SetWriteDeadline(t time.Time) error {
@@ -6119,16 +6195,6 @@ func (m *mockGCPTokenGeneratorVerifyFail) VerifyImpersonation(_ context.Context,
 func (m *mockGCPTokenGeneratorVerifyFail) ServiceAccountEmail() string {
 	return m.email
 }
-
-func (s *failingParticipantStore) AddParticipant(_ context.Context, _ *store.ConversationParticipant) error {
-	return errors.New("injected AddParticipant failure")
-}
-
-func (s *failingParticipantStore) EnsureParticipant(_ context.Context, _ *store.ConversationParticipant) error {
-	return errors.New("injected EnsureParticipant failure")
-}
-
-func (pingFailStore) Ping(context.Context) error { return errors.New("database is down") }
 
 func (m *mockIntegrationManager) ListPlugins() []string {
 	keys := make([]string, 0, len(m.plugins))
@@ -6335,40 +6401,6 @@ const (
 	nonAdminUserEmail = "scoped-admin@test.local"
 )
 
-func (g *getProjectErrStore) GetProject(ctx context.Context, id string) (*store.Project, error) {
-	if g.fault.Active() && id == g.projectID {
-		return nil, g.err
-	}
-	return g.Store.GetProject(ctx, id)
-}
-
-func (s *countingBrokerLoadStore) UpdateRuntimeBroker(ctx context.Context, broker *store.RuntimeBroker) error {
-	s.updateRuntimeBrokerCalls++
-	return s.Store.UpdateRuntimeBroker(ctx, broker)
-}
-
-// RefreshRuntimeBrokerState is the heartbeat's broker write; a refresh that
-// reports a change and is stored counts as one broker row write.
-func (s *countingBrokerLoadStore) RefreshRuntimeBrokerState(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error {
-	wrote := false
-	err := s.Store.RefreshRuntimeBrokerState(ctx, id, func(b *store.RuntimeBroker) bool {
-		wrote = refresh(b)
-		return wrote
-	})
-	if err == nil && wrote {
-		s.updateRuntimeBrokerCalls++
-	}
-	return err
-}
-
-func (s *countingBrokerLoadStore) GetRuntimeBroker(ctx context.Context, id string) (*store.RuntimeBroker, error) {
-	s.getRuntimeBrokerCalls++
-	if s.getRuntimeBrokerErr != nil {
-		return nil, s.getRuntimeBrokerErr
-	}
-	return s.Store.GetRuntimeBroker(ctx, id)
-}
-
 // seedScheduleAuthorAgent stores the agent that authzHelperAgent names, in
 // projectID, so the agent can author schedules: a schedule revision records
 // the author's effect ceiling, which for an agent is computed from its
@@ -6422,10 +6454,6 @@ func (f *federatedTestIdentity) authzClassification() (PrincipalKind, Credential
 	return PrincipalKindFederatedUser, CredentialKindFederation
 }
 
-func (kindErrStore) GetUser(context.Context, string) (*store.User, error) {
-	return nil, errors.New("store unavailable")
-}
-
 // brokerLinkAuthzFixture extends the shared bypassAgents fixture with a
 // broker that is not yet a provider of f.proj, and a project member bound
 // via project-member (agent.create, but no project.update).
@@ -6436,14 +6464,6 @@ type brokerLinkAuthzFixture struct {
 	// member holds project-member on f.proj: can create agents, cannot
 	// update the project.
 	member *store.User
-}
-
-// quotaReleaseCountingStore counts project quota releases: every
-// releaseAgentQuotas call looks up max_agents_per_project once.
-type quotaReleaseCountingStore struct {
-	store.Store
-	mu    sync.Mutex
-	count int
 }
 
 const testSkillRef = "gh://owner/repo/my-skill@main"
@@ -6637,15 +6657,6 @@ func (f *brokerLinkAuthzFixture) defaultBroker(t *testing.T, projectID string) s
 	p, err := f.store.GetProject(context.Background(), projectID)
 	require.NoError(t, err)
 	return p.DefaultRuntimeBrokerID
-}
-
-func (c *quotaReleaseCountingStore) GetLimitDefinitionByName(ctx context.Context, name string) (*store.LimitDefinition, error) {
-	if name == "max_agents_per_project" {
-		c.mu.Lock()
-		c.count++
-		c.mu.Unlock()
-	}
-	return c.Store.GetLimitDefinitionByName(ctx, name)
 }
 
 func (d *def135Dispatcher) DispatchAgentMessage(_ context.Context, agent *store.Agent, message string, interrupt bool, structuredMsg *messages.StructuredMessage) error {

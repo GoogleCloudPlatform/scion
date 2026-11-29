@@ -101,12 +101,12 @@ func newFedHopFixture(t *testing.T, name string, withUsersRow bool) (*msFixture,
 	t.Helper()
 	f := newMSFixture(t, name)
 	fedID := fedPrincipalID("ceiling-" + name)
-	fs := &federatedBindingStore{Store: f.srv.authzService.store, groups: map[string][]string{}, users: map[string]*store.User{}}
+	fs := newFederatedBindingStore(f.srv.authzService.store)
 	if withUsersRow {
 		fs.users[fedID] = &store.User{ID: fedID, Email: "fed@idp.example", Role: "member", Status: store.UserStatusActive}
 	}
 	orig := f.srv.authzService.store
-	f.srv.authzService.store = fs
+	f.srv.authzService.store = fs.asStore()
 	t.Cleanup(func() { f.srv.authzService.store = orig })
 	return f, fs, fedID
 }

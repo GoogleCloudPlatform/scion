@@ -408,10 +408,10 @@ func installRollbackStore(t *testing.T, srv *Server, s store.Store, faults rollb
 	t.Helper()
 	cs, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *rollbackClaimStore {
 		if faults.runIntent {
-			inner = runIntentErrStore{inner}
+			inner = newRunIntentErrStore(inner)
 		}
 		if faults.compensation || faults.assignDeactErr != nil {
-			inner = &createTxFaultStore{Store: inner, auditErrFor: mutationTypeAgentCreateDispatchFailed, assignDeactErr: faults.assignDeactErr}
+			inner = (&createTxFaultStore{auditErrFor: mutationTypeAgentCreateDispatchFailed, assignDeactErr: faults.assignDeactErr}).wrap(inner)
 		}
 		return &rollbackClaimStore{Store: inner, fault: f, finalizeErr: faults.finalizeErr}
 	})

@@ -341,7 +341,7 @@ func TestPhase4_ParticipantInsertFailure_DoesNotFailSend(t *testing.T) {
 	}))
 	setTopicConversationID(t, db, s, topicID, proj.ID)
 
-	srv.store = &failingParticipantStore{Store: s}
+	srv.store = newFailingParticipantStore(s)
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/chat/conversations/"+topicID+"/messages",
 		map[string]string{"content": "please help despite the failure"})

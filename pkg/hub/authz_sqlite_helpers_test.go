@@ -43,6 +43,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -355,11 +356,18 @@ func setupCanDelegateTest(t *testing.T) (*AuthzService, store.Store) {
 	return authz, s
 }
 
-// edgeLookupErrStore fails GetDelegationEdgesForDelegate for one delegate
+// newEdgeLookupErrStore fails GetDelegationEdgesForDelegate for one delegate
 // with an error other than store.ErrNotFound.
-type edgeLookupErrStore struct {
-	store.Store
-	failID string
+func newEdgeLookupErrStore(inner store.Store, failID string) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetDelegationEdgesForDelegate: func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
+			if delegateID == failID {
+				return nil, errors.New("injected delegation edge lookup fault")
+			}
+			return inner.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
+		},
+	}
 }
 
 // stubSourceResolver returns a fixed source user or error.
@@ -509,10 +517,24 @@ func readonlyRoleUATSelectors(t *testing.T) []string {
 	return readSelectors
 }
 
-// ambiguousEdgeStore returns every edge of dupID twice.
-type ambiguousEdgeStore struct {
-	store.Store
-	dupID string
+// newAmbiguousEdgeStore returns every edge of dupID twice.
+func newAmbiguousEdgeStore(inner store.Store, dupID string) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetDelegationEdgesForDelegate: func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
+			edges, err := inner.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
+			if err != nil || delegateID != dupID {
+				return edges, err
+			}
+			out := make([]*store.DelegationEdge, 0, 2*len(edges))
+			for _, e := range edges {
+				cp := *e
+				cp.ID = e.ID + "-dup"
+				out = append(out, e, &cp)
+			}
+			return out, nil
+		},
+	}
 }
 
 type ceilingFixture struct {
@@ -587,11 +609,18 @@ func execAgent(id, projectID string, ancestry []string) AgentIdentity {
 	}}
 }
 
-// extraEdgeStore adds one more delegation edge for delegateID.
-type extraEdgeStore struct {
-	store.Store
-	delegateID string
-	extra      *store.DelegationEdge
+// newExtraEdgeStore adds one more delegation edge for delegateID.
+func newExtraEdgeStore(inner store.Store, delegateID string, extra *store.DelegationEdge) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetDelegationEdgesForDelegate: func(ctx context.Context, delegateType, delegateIDArg string) ([]*store.DelegationEdge, error) {
+			edges, err := inner.GetDelegationEdgesForDelegate(ctx, delegateType, delegateIDArg)
+			if err != nil || delegateIDArg != delegateID {
+				return edges, err
+			}
+			return append(edges, extra), nil
+		},
+	}
 }
 
 // gcpUseResource builds the Resource Decide sees for one gcp_service_account
@@ -934,9 +963,32 @@ func newProvenanceFixture(t *testing.T, name string, devLocal bool) provenanceFi
 
 // faultStore fails the named lookups.
 type faultStore struct {
-	store.Store
 	edges, users, agents bool
 	userID               string // when set, only GetUser(userID) fails
+}
+
+func (s *faultStore) wrap(inner store.Store) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetDelegationEdgesForDelegate: func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
+			if s.edges {
+				return nil, errProvenanceStoreFault
+			}
+			return inner.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
+		},
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			if s.users && (s.userID == "" || s.userID == id) {
+				return nil, errProvenanceStoreFault
+			}
+			return inner.GetUser(ctx, id)
+		},
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			if s.agents {
+				return nil, errProvenanceStoreFault
+			}
+			return inner.GetAgent(ctx, id)
+		},
+	}
 }
 
 // parseHubProduction parses the non-test Go files of this package and of its
@@ -1203,7 +1255,7 @@ func fedPrincipalID(sub string) string { return fedTestIssuer + ":" + sub }
 // store. It can also inject a fault for each federated read and serve extra
 // access-constraint rows.
 type federatedBindingStore struct {
-	store.Store
+	hook             *hubstorefakes.HookStore
 	mu               sync.Mutex
 	bindings         []*store.RoleBinding
 	groups           map[string][]string
@@ -1215,12 +1267,108 @@ type federatedBindingStore struct {
 	failConstraints  bool
 }
 
+func (s *federatedBindingStore) asStore() store.Store { return s.hook }
+
+func newFederatedBindingStore(inner store.Store) *federatedBindingStore {
+	s := &federatedBindingStore{
+		groups: map[string][]string{},
+		users:  map[string]*store.User{},
+	}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			if !isFedTestPrincipal(id) {
+				return inner.GetUser(ctx, id)
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.failUser {
+				return nil, errors.New("injected: user lookup failure")
+			}
+			if u, ok := s.users[id]; ok {
+				cp := *u
+				return &cp, nil
+			}
+			return nil, store.ErrNotFound
+		},
+		OnGetEffectiveGroups: func(ctx context.Context, userID string) ([]string, error) {
+			if !isFedTestPrincipal(userID) {
+				return inner.GetEffectiveGroups(ctx, userID)
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.failGroups {
+				return nil, errors.New("injected: group resolution failure")
+			}
+			return append([]string(nil), s.groups[userID]...), nil
+		},
+		OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
+			s.mu.Lock()
+			fail := s.failBindings && len(principals) > 0 && isFedTestPrincipal(principals[0].ID)
+			s.mu.Unlock()
+			if fail {
+				return nil, errors.New("injected: binding lookup failure")
+			}
+			var real []store.PrincipalRef
+			wanted := map[string]bool{}
+			for _, p := range principals {
+				wanted[p.Type+":"+p.ID] = true
+				if !isFedTestPrincipal(p.ID) {
+					real = append(real, p)
+				}
+			}
+			var out []*store.RoleBinding
+			if len(real) > 0 {
+				got, err := inner.ListRoleBindingsForPrincipals(ctx, real, scopeTypes, scopeIDs)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, got...)
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			for _, b := range s.bindings {
+				if !wanted[b.PrincipalType+":"+b.PrincipalID] {
+					continue
+				}
+				if len(scopeTypes) > 0 && !slices.Contains(scopeTypes, b.ScopeType) {
+					continue
+				}
+				if len(scopeIDs) > 0 && !slices.Contains(scopeIDs, b.ScopeID) && b.ScopeType != store.RoleScopeSystem {
+					continue
+				}
+				cp := *b
+				out = append(out, &cp)
+			}
+			return out, nil
+		},
+		OnListAccessConstraints: func(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error) {
+			s.mu.Lock()
+			fail := s.failConstraints
+			extra := append([]*store.AccessConstraint(nil), s.extraConstraints...)
+			s.mu.Unlock()
+			if fail {
+				return nil, errors.New("injected: access constraint load failure")
+			}
+			page, err := inner.ListAccessConstraints(ctx, limit, offset)
+			if err != nil {
+				return nil, err
+			}
+			if offset == 0 {
+				page = append(page, extra...)
+			}
+			return page, nil
+		},
+	}
+	return s
+}
+
 func newFedFixture(t *testing.T, name string) *fedFixture {
 	t.Helper()
 	f := newRPAFixture(t, "fed"+name)
 	owners := installAgentOwnerOverride(t, f.srv)
-	fs := &federatedBindingStore{Store: owners, groups: map[string][]string{}, users: map[string]*store.User{}}
-	f.srv.authzService.store = fs
+	fs := newFederatedBindingStore(owners.asStore())
+	f.srv.authzService.store = fs.asStore()
 	return &fedFixture{rpaFixture: f, fed: fs, owners: owners}
 }
 
@@ -1246,9 +1394,9 @@ func newRPAFixture(t *testing.T, name string) *rpaFixture {
 		ownerID:   tid("rpa-" + name + "-powner"),
 	}
 	createRS1Project(t, s, f.projectID, f.ownerID)
-	f.counting = &rpaStore{Store: s, getUserCalls: map[string]int{}}
+	f.counting = newRPAStore(s)
 	orig := srv.authzService.store
-	srv.authzService.store = f.counting
+	srv.authzService.store = f.counting.asStore()
 	t.Cleanup(func() { srv.authzService.store = orig })
 	return f
 }
@@ -1570,33 +1718,49 @@ func agentGrantableTuples(f *a1Fixture) []rawTuple {
 	}
 }
 
-// failEffectiveGroupsStore fails GetEffectiveGroups (Step 2: principal
+// newFailEffectiveGroupsStore fails GetEffectiveGroups (Step 2: principal
 // resolution).
-type failEffectiveGroupsStore struct {
-	store.Store
-	failErr error
+func newFailEffectiveGroupsStore(inner store.Store, failErr error) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetEffectiveGroups: func(_ context.Context, _ string) ([]string, error) {
+			return nil, failErr
+		},
+	}
 }
 
-// failBindingsStore fails ListRoleBindingsForPrincipals (Step 3: role-binding
+// newFailBindingsStore fails ListRoleBindingsForPrincipals (Step 3: role-binding
 // resolution).
-type failBindingsStore struct {
-	store.Store
-	failErr error
+func newFailBindingsStore(inner store.Store, failErr error) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnListRoleBindingsForPrincipals: func(_ context.Context, _ []store.PrincipalRef, _, _ []string) ([]*store.RoleBinding, error) {
+			return nil, failErr
+		},
+	}
 }
 
-// failRoleDefsStore fails GetRoleDefinitionsByIDs (Step 4: role-definition
+// newFailRoleDefsStore fails GetRoleDefinitionsByIDs (Step 4: role-definition
 // resolution). It only fires when there is at least one role-definition ID to
 // load, matching loadRoleDefinitions's short-circuit on an empty ID list.
-type failRoleDefsStore struct {
-	store.Store
-	failErr error
+func newFailRoleDefsStore(inner store.Store, failErr error) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetRoleDefinitionsByIDs: func(_ context.Context, _ []string) (map[string]*store.RoleDefinition, error) {
+			return nil, failErr
+		},
+	}
 }
 
-// failConstraintsStore fails ListAccessConstraints (Step 7c: access-constraint
+// newFailConstraintsStore fails ListAccessConstraints (Step 7c: access-constraint
 // load), while principal and binding resolution succeed normally.
-type failConstraintsStore struct {
-	store.Store
-	failErr error
+func newFailConstraintsStore(inner store.Store, failErr error) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnListAccessConstraints: func(_ context.Context, _, _ int) ([]*store.AccessConstraint, error) {
+			return nil, failErr
+		},
+	}
 }
 
 // selfToken builds a token identity with the given boundary and selectors.
@@ -1618,12 +1782,34 @@ func authzTestSetup(t *testing.T) (*AuthzService, store.Store) {
 
 // errorInjectingStore wraps a real store and allows injecting errors into
 // specific methods. All other methods delegate to the embedded store.
-type errorInjectingStore struct {
-	store.Store
+type errorInjectingStoreOpts struct {
 	fault                         *storeFaultSwitch // nil: always active
 	getEffectiveGroupsErr         error
 	getEffectiveGroupsForAgentErr error
 	getGroupMembersErr            error
+}
+
+func newErrorInjectingStore(inner store.Store, opts errorInjectingStoreOpts) *hubstorefakes.HookStore {
+	h := &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: opts.fault,
+	}
+	if opts.getEffectiveGroupsErr != nil {
+		h.OnGetEffectiveGroups = func(_ context.Context, _ string) ([]string, error) {
+			return nil, opts.getEffectiveGroupsErr
+		}
+	}
+	if opts.getEffectiveGroupsForAgentErr != nil {
+		h.OnGetEffectiveGroupsForAgent = func(_ context.Context, _ string) ([]string, error) {
+			return nil, opts.getEffectiveGroupsForAgentErr
+		}
+	}
+	if opts.getGroupMembersErr != nil {
+		h.OnGetGroupMembers = func(_ context.Context, _ string) ([]store.GroupMember, error) {
+			return nil, opts.getGroupMembersErr
+		}
+	}
+	return h
 }
 
 func assertUnrecordedDeny(t *testing.T, d Decision) {
@@ -1735,13 +1921,6 @@ func (f *bypassAgentsFixture) asBroker(t *testing.T, method, path string, body i
 	return rec
 }
 
-func (s *edgeLookupErrStore) GetDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
-	if delegateID == s.failID {
-		return nil, errors.New("injected delegation edge lookup fault")
-	}
-	return s.Store.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
-}
-
 func (r stubSourceResolver) ResolveExecutionSource(context.Context, *store.Agent) (*store.User, error) {
 	return r.user, r.err
 }
@@ -1775,20 +1954,6 @@ var notAdmittedReasons = []string{
 	"credential kind does not match identity",
 	"unrecognized credential kind",
 	deliveryGateReason,
-}
-
-func (s *ambiguousEdgeStore) GetDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
-	edges, err := s.Store.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
-	if err != nil || delegateID != s.dupID {
-		return edges, err
-	}
-	out := make([]*store.DelegationEdge, 0, 2*len(edges))
-	for _, e := range edges {
-		cp := *e
-		cp.ID = e.ID + "-dup"
-		out = append(out, e, &cp)
-	}
-	return out, nil
 }
 
 // authz returns an AuthzService on store s with explicit flags.
@@ -1835,14 +2000,6 @@ func (f ceilingFixture) walkHop(t *testing.T, authz *AuthzService, agentID, perm
 	return allowed, cause
 }
 
-func (s *extraEdgeStore) GetDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
-	edges, err := s.Store.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
-	if err != nil || delegateID != s.delegateID {
-		return edges, err
-	}
-	return append(edges, s.extra), nil
-}
-
 // userChild creates an agent whose single edge is a recorded session edge
 // from the fixture user.
 func (f provenanceFixture) userChild(t *testing.T, name string, c store.EffectCeiling) *store.Agent {
@@ -1874,27 +2031,6 @@ func (f provenanceFixture) devUserInProject(t *testing.T, status string) {
 	setUserStatus(t, f.store, DevUserID, status)
 }
 
-func (s *faultStore) GetDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
-	if s.edges {
-		return nil, errProvenanceStoreFault
-	}
-	return s.Store.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
-}
-
-func (s *faultStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if s.users && (s.userID == "" || s.userID == id) {
-		return nil, errProvenanceStoreFault
-	}
-	return s.Store.GetUser(ctx, id)
-}
-
-func (s *faultStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if s.agents {
-		return nil, errProvenanceStoreFault
-	}
-	return s.Store.GetAgent(ctx, id)
-}
-
 func (s *federatedBindingStore) addBinding(rb *store.RoleBinding) *store.RoleBinding {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1919,93 +2055,6 @@ func (s *federatedBindingStore) set(fn func(*federatedBindingStore)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fn(s)
-}
-
-func (s *federatedBindingStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if !isFedTestPrincipal(id) {
-		return s.Store.GetUser(ctx, id)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.failUser {
-		return nil, errors.New("injected: user lookup failure")
-	}
-	if u, ok := s.users[id]; ok {
-		cp := *u
-		return &cp, nil
-	}
-	return nil, store.ErrNotFound
-}
-
-func (s *federatedBindingStore) GetEffectiveGroups(ctx context.Context, userID string) ([]string, error) {
-	if !isFedTestPrincipal(userID) {
-		return s.Store.GetEffectiveGroups(ctx, userID)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.failGroups {
-		return nil, errors.New("injected: group resolution failure")
-	}
-	return append([]string(nil), s.groups[userID]...), nil
-}
-
-func (s *federatedBindingStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
-	s.mu.Lock()
-	fail := s.failBindings && len(principals) > 0 && isFedTestPrincipal(principals[0].ID)
-	s.mu.Unlock()
-	if fail {
-		return nil, errors.New("injected: binding lookup failure")
-	}
-	var real []store.PrincipalRef
-	wanted := map[string]bool{}
-	for _, p := range principals {
-		wanted[p.Type+":"+p.ID] = true
-		if !isFedTestPrincipal(p.ID) {
-			real = append(real, p)
-		}
-	}
-	var out []*store.RoleBinding
-	if len(real) > 0 {
-		got, err := s.Store.ListRoleBindingsForPrincipals(ctx, real, scopeTypes, scopeIDs)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, got...)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, b := range s.bindings {
-		if !wanted[b.PrincipalType+":"+b.PrincipalID] {
-			continue
-		}
-		if len(scopeTypes) > 0 && !slices.Contains(scopeTypes, b.ScopeType) {
-			continue
-		}
-		if len(scopeIDs) > 0 && !slices.Contains(scopeIDs, b.ScopeID) && b.ScopeType != store.RoleScopeSystem {
-			continue
-		}
-		cp := *b
-		out = append(out, &cp)
-	}
-	return out, nil
-}
-
-func (s *federatedBindingStore) ListAccessConstraints(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error) {
-	s.mu.Lock()
-	fail := s.failConstraints
-	extra := append([]*store.AccessConstraint(nil), s.extraConstraints...)
-	s.mu.Unlock()
-	if fail {
-		return nil, errors.New("injected: access constraint load failure")
-	}
-	page, err := s.Store.ListAccessConstraints(ctx, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	if offset == 0 {
-		page = append(page, extra...)
-	}
-	return page, nil
 }
 
 // hubUser creates an active user with hub membership and no project binding.
@@ -2272,43 +2321,6 @@ type projectPrincipalFixture struct {
 	agentRes  Resource
 }
 
-func (s *failEffectiveGroupsStore) GetEffectiveGroups(ctx context.Context, userID string) ([]string, error) {
-	return nil, s.failErr
-}
-
-func (s *failBindingsStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
-	return nil, s.failErr
-}
-
-func (s *failRoleDefsStore) GetRoleDefinitionsByIDs(ctx context.Context, ids []string) (map[string]*store.RoleDefinition, error) {
-	return nil, s.failErr
-}
-
-func (s *failConstraintsStore) ListAccessConstraints(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error) {
-	return nil, s.failErr
-}
-
-func (s *errorInjectingStore) GetEffectiveGroups(ctx context.Context, userID string) ([]string, error) {
-	if s.getEffectiveGroupsErr != nil && s.fault.Active() {
-		return nil, s.getEffectiveGroupsErr
-	}
-	return s.Store.GetEffectiveGroups(ctx, userID)
-}
-
-func (s *errorInjectingStore) GetEffectiveGroupsForAgent(ctx context.Context, agentID string) ([]string, error) {
-	if s.getEffectiveGroupsForAgentErr != nil && s.fault.Active() {
-		return nil, s.getEffectiveGroupsForAgentErr
-	}
-	return s.Store.GetEffectiveGroupsForAgent(ctx, agentID)
-}
-
-func (s *errorInjectingStore) GetGroupMembers(ctx context.Context, groupID string) ([]store.GroupMember, error) {
-	if s.getGroupMembersErr != nil && s.fault.Active() {
-		return nil, s.getGroupMembersErr
-	}
-	return s.Store.GetGroupMembers(ctx, groupID)
-}
-
 func isFedTestPrincipal(id string) bool { return strings.HasPrefix(id, fedTestIssuer+":") }
 
 type parentCeilingFixture struct {
@@ -2336,11 +2348,40 @@ type fedFixture struct {
 // ProjectMembershipEvidence (requireActiveUser), so a fault there is a real
 // store fault inside the admission lookup.
 type rpaStore struct {
-	store.Store
+	hook            *hubstorefakes.HookStore
 	mu              sync.Mutex
 	getUserCalls    map[string]int
 	failGetUserFor  string
 	failBindingsFor string
+}
+
+func (s *rpaStore) asStore() store.Store { return s.hook }
+
+func newRPAStore(inner store.Store) *rpaStore {
+	s := &rpaStore{getUserCalls: map[string]int{}}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
+			s.mu.Lock()
+			fail := s.failBindingsFor != "" && len(principals) > 0 && principals[0].ID == s.failBindingsFor
+			s.mu.Unlock()
+			if fail {
+				return nil, errors.New("injected: binding lookup failure")
+			}
+			return inner.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+		},
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			s.mu.Lock()
+			s.getUserCalls[id]++
+			fail := s.failGetUserFor != "" && s.failGetUserFor == id
+			s.mu.Unlock()
+			if fail {
+				return nil, errors.New("injected: user lookup failure")
+			}
+			return inner.GetUser(ctx, id)
+		},
+	}
+	return s
 }
 
 // rpaPrincipal names the two principal classes every row runs for.
@@ -2522,31 +2563,10 @@ func (f *fedFixture) evaluate(t *testing.T, ident Identity, res Resource, perm s
 // ListRoleBindingsForPrincipals fails when the closure's first (direct)
 // principal is failBindingsFor: a binding lookup fault, a fault class
 // distinct from the GetUser fault.
-func (s *rpaStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
-	s.mu.Lock()
-	fail := s.failBindingsFor != "" && len(principals) > 0 && principals[0].ID == s.failBindingsFor
-	s.mu.Unlock()
-	if fail {
-		return nil, errors.New("injected: binding lookup failure")
-	}
-	return s.Store.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
-}
-
 func (s *rpaStore) setBindingFault(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failBindingsFor = id
-}
-
-func (s *rpaStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	s.mu.Lock()
-	s.getUserCalls[id]++
-	fail := s.failGetUserFor != "" && s.failGetUserFor == id
-	s.mu.Unlock()
-	if fail {
-		return nil, errors.New("injected: user lookup failure")
-	}
-	return s.Store.GetUser(ctx, id)
 }
 
 func (s *rpaStore) calls(id string) int {
@@ -2571,9 +2591,34 @@ var rpaUATScopes = []string{"agent:attach", "agent:read"}
 // cannot be stored today (see ptone/scion#3427). The agent is stored with a
 // local owner and GetAgent reports the federated owner instead.
 type agentOwnerOverrideStore struct {
-	store.Store
+	hook   *hubstorefakes.HookStore
 	mu     *sync.Mutex
 	owners map[string]string // agent ID -> owner principal ID
+}
+
+func (s *agentOwnerOverrideStore) asStore() store.Store { return s.hook }
+
+func newAgentOwnerOverrideStore(inner store.Store, mu *sync.Mutex, owners map[string]string) *agentOwnerOverrideStore {
+	s := &agentOwnerOverrideStore{mu: mu, owners: owners}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			a, err := inner.GetAgent(ctx, id)
+			if err != nil || a == nil {
+				return a, err
+			}
+			s.mu.Lock()
+			owner, ok := s.owners[id]
+			s.mu.Unlock()
+			if ok {
+				cp := *a
+				cp.OwnerID = owner
+				return &cp, nil
+			}
+			return a, nil
+		},
+	}
+	return s
 }
 
 // storeFedAgent stores an agent in projectID with a local owner and records
@@ -2600,20 +2645,4 @@ type fedOutcome struct {
 	stageKind string
 	admission ProjectAdmissionResult
 	admErr    error
-}
-
-func (s *agentOwnerOverrideStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	a, err := s.Store.GetAgent(ctx, id)
-	if err != nil || a == nil {
-		return a, err
-	}
-	s.mu.Lock()
-	owner, ok := s.owners[id]
-	s.mu.Unlock()
-	if ok {
-		cp := *a
-		cp.OwnerID = owner
-		return &cp, nil
-	}
-	return a, nil
 }

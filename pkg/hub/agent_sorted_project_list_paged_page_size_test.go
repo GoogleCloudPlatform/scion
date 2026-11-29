@@ -238,6 +238,6 @@ func TestListProjectAgentsSorted_PagedRaced_PageSizeBound_StaysUnderRacedCeiling
 
 // newRacingAllMembersStore is the installStoreFault wrap func for
 // racingAllMembersStore.
-func newRacingAllMembersStore(inner store.Store, fault *storeFaultSwitch) *racingAllMembersStore {
-	return &racingAllMembersStore{Store: inner, fault: fault}
+func newRacingAllMembersStore(inner store.Store, fault *storeFaultSwitch) store.Store {
+	return newRacingAllMembersHookStore(inner, fault)
 }

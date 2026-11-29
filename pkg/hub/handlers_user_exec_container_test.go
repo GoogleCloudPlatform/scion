@@ -546,7 +546,7 @@ func TestExecContainer_AC13_IndeterminateAuthzFailsClosed(t *testing.T) {
 
 	// Swap authzService to one backed by a store whose effective-group lookup
 	// fails, producing an indeterminate authz decision (DenyCauseResolutionError).
-	failing := &failEffectiveGroupsStore{Store: s, failErr: errors.New("injected authz store fault")}
+	failing := newFailEffectiveGroupsStore(s, errors.New("injected authz store fault"))
 	srv.authzService = NewAuthzService(failing, slog.Default())
 
 	res, err = srv.ResolveExecContainer(ctx, u.ID)

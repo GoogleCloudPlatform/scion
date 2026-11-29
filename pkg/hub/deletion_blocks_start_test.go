@@ -118,8 +118,8 @@ func TestAgentGet_DeletionBlocksStartCheckErrorOmits(t *testing.T) {
 	srv, s := testServer(t)
 	// The wrapper fails every dispatch lookup; setup below writes through
 	// the unwrapped store, so only the server's reads see the error.
-	installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) *dispatchErrStore {
-		return &dispatchErrStore{Store: inner}
+	installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+		return newDispatchErrStore(inner)
 	})
 	agent := setupBrokerAgentInPhase(t, s, "bs-err", state.PhaseStopped)
 	// Not held by the row itself, so the check has to read the dispatch table.

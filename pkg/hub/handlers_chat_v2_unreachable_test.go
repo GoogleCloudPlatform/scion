@@ -423,7 +423,7 @@ func TestUnreachableNC_DispatchErrorBranch_ResponseReasonSanitizedLikeRow(t *tes
 func TestUnreachableNC_RoutingPlanError_DeletedDefault_NotMislabelledUnreachable(t *testing.T) {
 	d := &brokerMockDispatcher{}
 	srv, s, topic, _ := unreachableTestSetup(t, "running", true, d)
-	srv.store = &errListAgentsStore{Store: s, err: errors.New("list agents: connection reset by peer")}
+	srv.store = newErrListAgentsStore(s, errors.New("list agents: connection reset by peer"))
 
 	code, resp, m := unreachableSend(t, srv, s, topic, "hello")
 	if code != http.StatusCreated {
@@ -464,7 +464,7 @@ func TestUnreachableNC_TransientDefaultLookupError_FallsThroughToHumanToHuman(t 
 	}
 	setTopicConversationID(t, db, s, topicID, proj.ID)
 
-	srv.store = &transientAgentLookupStore{Store: s, failSlug: "ghost-agent", err: errors.New("connection reset by peer")}
+	srv.store = newTransientAgentLookupStore(s, "ghost-agent", errors.New("connection reset by peer"))
 
 	code, resp, m := unreachableSend(t, srv, s, topicID, "hello")
 	if code != http.StatusCreated {

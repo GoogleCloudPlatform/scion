@@ -273,7 +273,7 @@ func msgAuthzSetup(t *testing.T) (*Server, store.Store, *store.User, *store.User
 // (seedProjectCreatorMembership emits a mutation audit whose goroutine
 // reads srv.store). Tests call fault.Arm() where they used to assign
 // srv.store, which would race that goroutine (ptone/scion#3184).
-func msgAuthzSetupWithFault[W store.Store](t *testing.T, wrap func(inner store.Store, fault *storeFaultSwitch) W) (*Server, store.Store, *store.User, *store.User, string, W, *storeFaultSwitch) {
+func msgAuthzSetupWithFault[W any](t *testing.T, wrap func(inner store.Store, fault *storeFaultSwitch) W) (*Server, store.Store, *store.User, *store.User, string, W, *storeFaultSwitch) {
 	t.Helper()
 	srv, s, wrapped, fault := testServerWithStoreFault(t, wrap)
 	owner, member, projectID := msgAuthzSetupOn(t, srv, s)

@@ -46,7 +46,7 @@ func TestAuthz_IsIndeterminate_PrincipalResolutionError(t *testing.T) {
 		ID: userID, Email: "dbe-principal@test.com", DisplayName: "u", Role: "member", Status: "active",
 	}))
 
-	failing := &failEffectiveGroupsStore{Store: s, failErr: errors.New("injected principal resolution failure")}
+	failing := newFailEffectiveGroupsStore(s, errors.New("injected principal resolution failure"))
 	authz := NewAuthzService(failing, slog.Default())
 
 	user := NewAuthenticatedUser(userID, "dbe-principal@test.com", "u", "member", "api")
@@ -67,7 +67,7 @@ func TestAuthz_IsIndeterminate_BindingResolutionError(t *testing.T) {
 		ID: userID, Email: "dbe-binding@test.com", DisplayName: "u", Role: "member", Status: "active",
 	}))
 
-	failing := &failBindingsStore{Store: s, failErr: errors.New("injected binding resolution failure")}
+	failing := newFailBindingsStore(s, errors.New("injected binding resolution failure"))
 	authz := NewAuthzService(failing, slog.Default())
 
 	user := NewAuthenticatedUser(userID, "dbe-binding@test.com", "u", "member", "api")
@@ -90,7 +90,7 @@ func TestAuthz_IsIndeterminate_RoleDefinitionResolutionError(t *testing.T) {
 	// actually called (it short-circuits on an empty ID list).
 	createTestUserWithProjectRole(t, s, userID, "dbe-roledef@test.com", projectID, store.ProjectRoleMember)
 
-	failing := &failRoleDefsStore{Store: s, failErr: errors.New("injected role-definition resolution failure")}
+	failing := newFailRoleDefsStore(s, errors.New("injected role-definition resolution failure"))
 	authz := NewAuthzService(failing, slog.Default())
 
 	user := NewAuthenticatedUser(userID, "dbe-roledef@test.com", "u", "member", "api")
@@ -117,7 +117,7 @@ func TestAuthz_IsIndeterminate_AccessConstraintLoadError(t *testing.T) {
 		ID: userID, Email: "dbe-constraint@test.com", DisplayName: "u", Role: "member", Status: "active",
 	}))
 
-	failing := &failConstraintsStore{Store: s, failErr: errors.New("injected access-constraint load failure")}
+	failing := newFailConstraintsStore(s, errors.New("injected access-constraint load failure"))
 	authz := NewAuthzService(failing, slog.Default())
 
 	user := NewAuthenticatedUser(userID, "dbe-constraint@test.com", "u", "member", "api")

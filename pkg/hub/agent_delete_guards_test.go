@@ -475,7 +475,7 @@ func TestDeleteGuard_Heartbeat(t *testing.T) {
 func TestStartGate_StoreErrorFailsClosed(t *testing.T) {
 	srv, s := testServer(t)
 	agent := setupBrokerAgentInPhase(t, s, "dg-failclosed", state.PhaseStopped)
-	srv.store = &dispatchErrStore{Store: s}
+	srv.store = newDispatchErrStore(s)
 	ref := srv.startGate(context.Background(), agent, startEntryStart)
 	require.True(t, ref.refuses())
 	assert.Equal(t, http.StatusInternalServerError, ref.HTTPStatus)

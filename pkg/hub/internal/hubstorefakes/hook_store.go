@@ -38,46 +38,46 @@ type HookStore struct {
 	store.Store
 	Fault *hubtestutil.StoreFaultSwitch
 
-	OnAddParticipant                         func(ctx context.Context, p *store.ConversationParticipant) error
-	OnClaimAgentStart                        func(ctx context.Context, agentID, opID string, kind store.StartClaimKind, owner string, lease time.Duration) (store.StartClaim, error)
-	OnCountAgents                            func(ctx context.Context, filter store.AgentFilter) (int, error)
-	OnCountAgentsByPhaseIDs                  func(ctx context.Context, filter store.AgentFilter) ([]store.IDPhase, error)
-	OnCreateMutationAudit                    func(ctx context.Context, r *store.MutationAuditRecord) error
-	OnCreateNotificationSubscription         func(ctx context.Context, sub *store.NotificationSubscription) error
-	OnDeactivateAgentServiceAccountAssigns   func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
-	OnDeactivateDelegationEdgesForDelegate   func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error)
-	OnDeleteAgent                            func(ctx context.Context, id string) error
-	OnEnsureParticipant                      func(ctx context.Context, p *store.ConversationParticipant) error
-	OnFinalizeAgentDeletion                  func(ctx context.Context, id string, pred store.DeletionPredicate, mode store.DeletionFinalizeMode, set store.DeletionFields, hook store.DeletionFinalizeHook) (int, error)
-	OnGetAgent                               func(ctx context.Context, id string) (*store.Agent, error)
-	OnGetAgentBySlug                         func(ctx context.Context, projectID, slug string) (*store.Agent, error)
-	OnGetAgentsByIDs                         func(ctx context.Context, ids []string) (map[string]*store.Agent, error)
-	OnGetDelegationEdgesForDelegate          func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error)
-	OnGetEffectiveGroups                     func(ctx context.Context, userID string) ([]string, error)
-	OnGetEffectiveGroupsForAgent             func(ctx context.Context, agentID string) ([]string, error)
-	OnGetGroupMembers                        func(ctx context.Context, groupID string) ([]store.GroupMember, error)
-	OnGetLimitDefinitionByName               func(ctx context.Context, name string) (*store.LimitDefinition, error)
-	OnGetProject                             func(ctx context.Context, id string) (*store.Project, error)
-	OnGetRoleDefinitionsByIDs                func(ctx context.Context, ids []string) (map[string]*store.RoleDefinition, error)
-	OnGetRuntimeBroker                       func(ctx context.Context, id string) (*store.RuntimeBroker, error)
-	OnGetUser                                func(ctx context.Context, id string) (*store.User, error)
-	OnGetUserAccessToken                     func(ctx context.Context, id string) (*store.UserAccessToken, error)
-	OnGetUsersByIDs                          func(ctx context.Context, ids []string) (map[string]*store.User, error)
-	OnHasOutstandingBrokerDispatch           func(ctx context.Context, agentID, op string) (bool, error)
-	OnListAccessConstraints                  func(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error)
-	OnListAgentMembers                       func(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error)
-	OnListAgents                             func(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error)
-	OnListProjectMembers                     func(ctx context.Context, projectID string) ([]*store.ProjectMembership, error)
-	OnListRoleBindingsForPrincipals          func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error)
-	OnPing                                   func(ctx context.Context) error
-	OnRefreshRuntimeBrokerState              func(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error
-	OnRevokeAgentCredentialsByAgent          func(ctx context.Context, agentID, revokedBy, reason string) (int, error)
-	OnSwapAutoSuspendRunIntent               func(ctx context.Context, agentID string, intent store.RunIntent, clear bool) (store.RunIntent, time.Time, error)
-	OnSwapRunIntent                          func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
-	OnSwapSystemRunIntent                    func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
-	OnUpdateAgentDeletion                    func(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error)
-	OnUpdateRuntimeBroker                    func(ctx context.Context, broker *store.RuntimeBroker) error
-	OnWithTx                                 func(ctx context.Context, fn func(tx store.Store) error) error
+	OnAddParticipant                       func(ctx context.Context, p *store.ConversationParticipant) error
+	OnClaimAgentStart                      func(ctx context.Context, agentID, opID string, kind store.StartClaimKind, owner string, lease time.Duration) (store.StartClaim, error)
+	OnCountAgents                          func(ctx context.Context, filter store.AgentFilter) (int, error)
+	OnCountAgentsByPhaseIDs                func(ctx context.Context, filter store.AgentFilter) ([]store.IDPhase, error)
+	OnCreateMutationAudit                  func(ctx context.Context, r *store.MutationAuditRecord) error
+	OnCreateNotificationSubscription       func(ctx context.Context, sub *store.NotificationSubscription) error
+	OnDeactivateAgentServiceAccountAssigns func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
+	OnDeactivateDelegationEdgesForDelegate func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error)
+	OnDeleteAgent                          func(ctx context.Context, id string) error
+	OnEnsureParticipant                    func(ctx context.Context, p *store.ConversationParticipant) error
+	OnFinalizeAgentDeletion                func(ctx context.Context, id string, pred store.DeletionPredicate, mode store.DeletionFinalizeMode, set store.DeletionFields, hook store.DeletionFinalizeHook) (int, error)
+	OnGetAgent                             func(ctx context.Context, id string) (*store.Agent, error)
+	OnGetAgentBySlug                       func(ctx context.Context, projectID, slug string) (*store.Agent, error)
+	OnGetAgentsByIDs                       func(ctx context.Context, ids []string) (map[string]*store.Agent, error)
+	OnGetDelegationEdgesForDelegate        func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error)
+	OnGetEffectiveGroups                   func(ctx context.Context, userID string) ([]string, error)
+	OnGetEffectiveGroupsForAgent           func(ctx context.Context, agentID string) ([]string, error)
+	OnGetGroupMembers                      func(ctx context.Context, groupID string) ([]store.GroupMember, error)
+	OnGetLimitDefinitionByName             func(ctx context.Context, name string) (*store.LimitDefinition, error)
+	OnGetProject                           func(ctx context.Context, id string) (*store.Project, error)
+	OnGetRoleDefinitionsByIDs              func(ctx context.Context, ids []string) (map[string]*store.RoleDefinition, error)
+	OnGetRuntimeBroker                     func(ctx context.Context, id string) (*store.RuntimeBroker, error)
+	OnGetUser                              func(ctx context.Context, id string) (*store.User, error)
+	OnGetUserAccessToken                   func(ctx context.Context, id string) (*store.UserAccessToken, error)
+	OnGetUsersByIDs                        func(ctx context.Context, ids []string) (map[string]*store.User, error)
+	OnHasOutstandingBrokerDispatch         func(ctx context.Context, agentID, op string) (bool, error)
+	OnListAccessConstraints                func(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error)
+	OnListAgentMembers                     func(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error)
+	OnListAgents                           func(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error)
+	OnListProjectMembers                   func(ctx context.Context, projectID string) ([]*store.ProjectMembership, error)
+	OnListRoleBindingsForPrincipals        func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error)
+	OnPing                                 func(ctx context.Context) error
+	OnRefreshRuntimeBrokerState            func(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error
+	OnRevokeAgentCredentialsByAgent        func(ctx context.Context, agentID, revokedBy, reason string) (int, error)
+	OnSwapAutoSuspendRunIntent             func(ctx context.Context, agentID string, intent store.RunIntent, clear bool) (store.RunIntent, time.Time, error)
+	OnSwapRunIntent                        func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
+	OnSwapSystemRunIntent                  func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
+	OnUpdateAgentDeletion                  func(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error)
+	OnUpdateRuntimeBroker                  func(ctx context.Context, broker *store.RuntimeBroker) error
+	OnWithTx                               func(ctx context.Context, fn func(tx store.Store) error) error
 }
 
 func (h *HookStore) AddParticipant(ctx context.Context, p *store.ConversationParticipant) error {

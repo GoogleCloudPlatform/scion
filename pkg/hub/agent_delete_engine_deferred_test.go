@@ -51,8 +51,8 @@ func newDeferredDeleteFixture(t *testing.T, suffix string, dispatchEvents EventP
 	t.Cleanup(bus.Close)
 	pub := newDeleteRecordingPublisher(bus)
 	srv.events = pub
-	hooks := &engineHookStore{Store: s}
-	srv.store = hooks
+	hooks := newEngineHookStore(s)
+	srv.store = hooks.asStore()
 	client := &mockRuntimeBrokerClient{returnErr: ErrLifecycleDeferred}
 	d := NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default())
 	if dispatchEvents == nil {
@@ -200,8 +200,8 @@ func TestDeleteWaitTimeoutFn_DefaultAndBudget(t *testing.T) {
 // stop → 200, no expiresAt. A retry DELETE finalizes without re-dispatching.
 func TestAgentDeleteEngine_RevokeFailure(t *testing.T) {
 	srv, s, pub, disp := engineTestServer(t)
-	hooks := &engineHookStore{Store: s}
-	srv.store = hooks
+	hooks := newEngineHookStore(s)
+	srv.store = hooks.asStore()
 	hooks.setRevokeErr(errors.New("credential store down"))
 	agent := setupBrokerAgentInPhase(t, s, "revoke", state.PhaseRunning)
 
@@ -242,8 +242,8 @@ func TestAgentDeleteEngine_RevokeFailure(t *testing.T) {
 func TestAgentDeleteEngine_FullDispatchBudgetStillRevokes(t *testing.T) {
 	setDeleteKnob(t, &deleteDispatchBudget, 300*time.Millisecond)
 	srv, s, _, disp := engineTestServer(t)
-	hooks := &engineHookStore{Store: s}
-	srv.store = hooks
+	hooks := newEngineHookStore(s)
+	srv.store = hooks.asStore()
 	disp.setFn(func(ctx context.Context, _ *store.Agent) error {
 		dl, ok := ctx.Deadline()
 		require.True(t, ok)

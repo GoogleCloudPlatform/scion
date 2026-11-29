@@ -165,7 +165,7 @@ func TestWorseHealthStatus(t *testing.T) {
 // make the composite status "unhealthy", distinct from "degraded".
 func TestGetHealthInfo_UnhealthyWhenDatabaseDown(t *testing.T) {
 	srv, _ := testServer(t)
-	srv.store = pingFailStore{srv.store}
+	srv.store = newPingFailStore(srv.store)
 
 	info := srv.GetHealthInfo(context.Background())
 	assert.Equal(t, HealthStatusUnhealthy, info.Status)
@@ -189,7 +189,7 @@ func TestHealthz_StatusIsFirstField(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.True(t, strings.HasPrefix(rec.Body.String(), `{"status":"healthy"`), "got %s", rec.Body.String())
 
-	srv.store = pingFailStore{srv.store}
+	srv.store = newPingFailStore(srv.store)
 	rec = doRequest(t, srv, http.MethodGet, "/healthz", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.True(t, strings.HasPrefix(rec.Body.String(), `{"status":"unhealthy"`), "got %s", rec.Body.String())

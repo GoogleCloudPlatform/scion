@@ -133,8 +133,8 @@ func TestListAgentsSorted_MalformedV2CursorRejectedBeforeAnyRead(t *testing.T) {
 	parts[3] = "not-a-time"
 	malformed := base64.URLEncoding.EncodeToString([]byte(strings.Join(parts, ",")))
 
-	spy := &globalCallSpyStore{Store: f.store}
-	f.srv.store = spy
+	spy := newGlobalCallSpyStore(f.store)
+	f.srv.store = spy.asStore()
 	emitter := &recordingDecisionAuditEmitter{}
 	f.srv.authzService.SetDecisionAuditEmitter(emitter)
 

@@ -258,7 +258,7 @@ func TestGCSLink_SAUse_AccessConstraintFailuresDeny(t *testing.T) {
 		{
 			"principal resolution error",
 			func(inner store.Store, fault *storeFaultSwitch) store.Store {
-				return &errorInjectingStore{Store: inner, fault: fault, getEffectiveGroupsForAgentErr: injected}
+				return newErrorInjectingStore(inner, errorInjectingStoreOpts{fault: fault, getEffectiveGroupsForAgentErr: injected})
 			},
 			"principal resolution error (fail-closed)",
 		},

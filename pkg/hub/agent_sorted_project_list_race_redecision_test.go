@@ -110,7 +110,7 @@ func TestListProjectAgentsSorted_IncludeDeleted_Paged(t *testing.T) {
 // newOwnerChangingAfterMembersStore is the installStoreFault wrap func for
 // ownerChangingAfterMembersStore. Set agentID and newOwnerID before arming.
 func newOwnerChangingAfterMembersStore(inner store.Store, fault *storeFaultSwitch) *ownerChangingAfterMembersStore {
-	return &ownerChangingAfterMembersStore{Store: inner, fault: fault}
+	return newOwnerChangingAfterMembersHookStore(inner, fault, "", "")
 }
 
 // TestListProjectAgentsSorted_Race_OwnerChange_BecomesUnreadable proves: a

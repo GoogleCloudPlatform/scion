@@ -56,6 +56,12 @@ pkg/store/storetest/domains_delegation_descendants.go | DelegationDescendantsCon
 pkg/store/storetest/domains_group_membership.go | GroupMembershipCleanupConformance | 1
 pkg/store/storetest/domains_project_broker.go | ProjectDomain | 1
 
+# --- Hub testsupport store wrapper (declared testsupport in hack/areadag/dag.txt) ---
+
+# HookStore.DeleteAgent delegates to the embedded store.Store when no hook is
+# active; hubstorefakes is unimportable from production code (check-areadag).
+pkg/hub/internal/hubstorefakes/hook_store.go | DeleteAgent | 1
+
 # --- Unrelated methods of the same name ---------------------------------------
 
 # managedagent google Backend.DeleteAgent calls the cloud client's

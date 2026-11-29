@@ -443,7 +443,7 @@ func TestListRowReadCeiling_ActionAndBoundaryProjectChecks(t *testing.T) {
 func TestAgentListReadRule_ScopedTokenRacedRowStaysListed(t *testing.T) {
 	f := readRuleSetup(t, 6, func(i int) bool { return i%2 == 0 })
 	key := mintScopedUAT(t, f.srv, f.caller.ID, f.project.ID, []string{"agent:list"})
-	f.srv.store = &racingAllMembersStore{Store: f.store}
+	f.srv.store = newRacingAllMembersHookStore(f.store, nil)
 
 	rec := doRequestWithUAT(t, f.srv, key, http.MethodGet, f.listPath("sort=updated&limit=500"), nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -472,7 +472,7 @@ func TestAgentListReadRule_ScopedTokenRacedRowLeavesReads(t *testing.T) {
 	key := mintScopedUAT(t, f.srv, f.caller.ID, f.project.ID, []string{"agent:list"})
 	require.NotEmpty(t, f.readable)
 	moved := f.readable[0]
-	f.srv.store = &ownerChangingAfterMembersStore{Store: f.store, agentID: moved, newOwnerID: f.owner.ID}
+	f.srv.store = newOwnerChangingAfterMembersHookStore(f.store, nil, moved, f.owner.ID).asStore()
 
 	emitter := &recordingDecisionAuditEmitter{}
 	f.srv.authzService.SetDecisionAuditEmitter(emitter)

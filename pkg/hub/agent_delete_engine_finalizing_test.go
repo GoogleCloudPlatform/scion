@@ -56,7 +56,7 @@ func newFinalizingFixture(t *testing.T, suffix string, retention time.Duration) 
 	t.Helper()
 	srv, s, _, disp := engineTestServer(t)
 	hooks, _ := installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) *engineHookStore {
-		return &engineHookStore{Store: inner}
+		return newEngineHookStore(inner)
 	})
 	srv.config.SoftDeleteRetention = retention
 	srv.config.SoftDeleteRetainFiles = false

@@ -49,6 +49,11 @@
 #     direct store call. The textual grep pattern matches the method name but
 #     the actual code path goes through the HTTP API layer.
 #
+#     pkg/hub/internal/hubstorefakes/ is excluded because it is a testsupport-
+#     only store wrapper package (declared testsupport in hack/areadag/dag.txt,
+#     enforced unimportable from production code by hack/check-areadag.sh) that
+#     delegates HookStore.AddParticipant to its embedded store.Store.
+#
 # Test files (*_test.go) are excluded: test fixtures legitimately call store
 # methods to set up state. The guard protects production code paths.
 #
@@ -106,6 +111,7 @@ grep -rEn 'UpsertConversationByExternalRef|\.CreateConversation\(|\.AddParticipa
   | grep -v '^./pkg/messaging/' \
   | grep -v '^./pkg/store/' \
   | grep -v '^./pkg/hub/handlers_conversations\.go' \
+  | grep -v '^./pkg/hub/internal/hubstorefakes/' \
   | grep -v '^./cmd/conversation\.go' \
   | grep -v '^./vendor/' \
   >"$tmp" || true

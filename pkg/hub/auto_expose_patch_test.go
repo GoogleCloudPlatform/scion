@@ -322,7 +322,7 @@ func TestApplyAgentUpdate_AutoExposeProjectLookupFailure(t *testing.T) {
 		appliedEnv:   map[string]string{"TEMPLATE_KEY": "x", aePorts: "true"},
 		createInputs: ciWithEnv(nil),
 	})
-	srv.store = &getProjectErrStore{Store: srv.store, projectID: project.ID, err: errors.New("lookup failed")}
+	srv.store = newGetProjectErrStore(srv.store, nil, project.ID, errors.New("lookup failed")).asStore()
 
 	updated := patchAndReload(t, srv, s, agent.ID, configureRowEditBody(t))
 

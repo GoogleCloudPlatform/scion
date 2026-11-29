@@ -1044,7 +1044,7 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// (0) admin tier on, every user read failing: the account-status gate's
 	// users-row read is the first user read in decide, and it refuses
 	// before step 0c.
-	unread := NewAuthzService(kindErrStore{Store: s}, srv.authzService.logger)
+	unread := NewAuthzService(newKindErrStore(s), srv.authzService.logger)
 	setAuthzTestAdminTier(unread, func(string) bool { return true }, time.Now)
 	d = unread.Decide(ctx, req)
 	t.Logf("(0) user row unreadable, tier on: allowed=%v denied_by=%q reason=%q deny_cause=%q", d.Allowed, d.DeniedBy, d.Reason, d.DenyCause)

@@ -76,7 +76,7 @@ func TestDelegationCeiling_EdgeLookupErrorDenies(t *testing.T) {
 			require.True(t, d.Allowed, "%s with a live edge store: reason %q", name, d.Reason)
 		}
 
-		faulty := NewAuthzService(&edgeLookupErrStore{Store: f.store, failID: f.parentID}, slog.Default())
+		faulty := NewAuthzService(newEdgeLookupErrStore(f.store, f.parentID), slog.Default())
 		for name, d := range f.decisions(faulty, f.parentID) {
 			assert.False(t, d.Allowed, "%s: reason %q", name, d.Reason)
 			assert.Equal(t, DeniedByDelegationCeiling, d.DeniedBy, name)
@@ -96,7 +96,7 @@ func TestDelegationCeiling_EdgeLookupErrorDenies(t *testing.T) {
 			require.True(t, d.Allowed, "%s with a live edge store: reason %q", name, d.Reason)
 		}
 
-		faulty := NewAuthzService(&edgeLookupErrStore{Store: f.store, failID: f.parentID}, slog.Default())
+		faulty := NewAuthzService(newEdgeLookupErrStore(f.store, f.parentID), slog.Default())
 		for name, d := range f.decisions(faulty, childID) {
 			assert.False(t, d.Allowed, "%s: reason %q", name, d.Reason)
 			assert.Equal(t, DeniedByDelegationCeiling, d.DeniedBy, name)
@@ -141,12 +141,12 @@ func TestWalkDelegationChain_DuplicateActiveEdgesDenyRead(t *testing.T) {
 	f := newCeilingStoreErrorFixture(t, "dup")
 	secondUser := tid("cse-user-dup-2")
 	createDCUser(t, f.store, secondUser, "cse-dup-2@test.com", f.projectID, store.ProjectRoleOwner)
-	st := &extraEdgeStore{Store: f.store, delegateID: f.parentID, extra: &store.DelegationEdge{
+	st := newExtraEdgeStore(f.store, f.parentID, &store.DelegationEdge{
 		ID:            tid("cse-dup-extra-edge"),
 		DelegatorType: store.DelegationPrincipalUser, DelegatorID: secondUser,
 		DelegateType: store.DelegationPrincipalAgent, DelegateID: f.parentID,
 		ScopeType: store.RoleScopeProject, ScopeID: f.projectID, Role: string(AgentRoleFull), Active: true,
-	}}
+	})
 	ctx := context.Background()
 	res := Resource{Type: "project", ID: f.projectID}
 

@@ -40,6 +40,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -391,9 +392,23 @@ func assertSAGateUnrecordedDenied(t *testing.T, rec *httptest.ResponseRecorder) 
 	assert.Equal(t, scaUnrecordedDenyMsg, decodeTargetAPIError(t, rec).Message)
 }
 
-// runIntentErrStore fails every run-intent write, including a start claim.
-type runIntentErrStore struct {
-	store.Store
+// newRunIntentErrStore fails every run-intent write, including a start claim.
+func newRunIntentErrStore(inner store.Store) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnSwapRunIntent: func(context.Context, string, store.RunIntent) (store.RunIntent, time.Time, error) {
+			return "", time.Time{}, errors.New("injected run intent fault")
+		},
+		OnSwapSystemRunIntent: func(context.Context, string, store.RunIntent) (store.RunIntent, time.Time, error) {
+			return "", time.Time{}, errors.New("injected run intent fault")
+		},
+		OnSwapAutoSuspendRunIntent: func(context.Context, string, store.RunIntent, bool) (store.RunIntent, time.Time, error) {
+			return "", time.Time{}, errors.New("injected run intent fault")
+		},
+		OnClaimAgentStart: func(context.Context, string, string, store.StartClaimKind, string, time.Duration) (store.StartClaim, error) {
+			return store.StartClaim{}, errors.New("injected run intent fault")
+		},
+	}
 }
 
 // createRollbackSite is one create failure site: the dispatcher and server
@@ -413,7 +428,6 @@ type createRollbackSite struct {
 // createTxFaultStore injects failures into the writes of the agent-create
 // transaction and its compensation, including inside WithTx.
 type createTxFaultStore struct {
-	store.Store
 	// auditErrFor fails CreateMutationAudit for records of this mutation
 	// type.
 	auditErrFor string
@@ -424,6 +438,63 @@ type createTxFaultStore struct {
 	// outerDeleteErr fails DeleteAgent outside a transaction, and every
 	// FinalizeAgentDeletion (the conditional compensation's row delete).
 	outerDeleteErr error
+}
+
+func (s *createTxFaultStore) wrap(inner store.Store) *hubstorefakes.HookStore {
+	cfg := *s
+	wrapTx := func(tx store.Store) *hubstorefakes.HookStore {
+		c := cfg
+		c.outerDeleteErr = nil
+		return c.wrap(tx)
+	}
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+			return inner.WithTx(ctx, func(tx store.Store) error { return fn(wrapTx(tx)) })
+		},
+		OnFinalizeAgentDeletion: func(ctx context.Context, id string, pred store.DeletionPredicate, mode store.DeletionFinalizeMode, set store.DeletionFields, hook store.DeletionFinalizeHook) (int, error) {
+			if cfg.outerDeleteErr != nil {
+				return 0, cfg.outerDeleteErr
+			}
+			var wrapped store.DeletionFinalizeHook
+			if hook != nil {
+				wrapped = func(ctx context.Context, tx store.Store, a *store.Agent, m store.DeletionFinalizeMode) error {
+					return hook(ctx, wrapTx(tx), a, m)
+				}
+			}
+			return inner.FinalizeAgentDeletion(ctx, id, pred, mode, set, wrapped)
+		},
+		OnCreateMutationAudit: func(ctx context.Context, r *store.MutationAuditRecord) error {
+			if cfg.auditErrFor != "" && r.MutationType == cfg.auditErrFor {
+				return errors.New("injected mutation audit write fault")
+			}
+			return inner.CreateMutationAudit(ctx, r)
+		},
+		OnDeleteAgent: func(ctx context.Context, id string) error {
+			if cfg.outerDeleteErr != nil {
+				return cfg.outerDeleteErr
+			}
+			return inner.DeleteAgent(ctx, id)
+		},
+		OnCreateNotificationSubscription: func(ctx context.Context, sub *store.NotificationSubscription) error {
+			if cfg.subErr != nil {
+				return cfg.subErr
+			}
+			return inner.CreateNotificationSubscription(ctx, sub)
+		},
+		OnDeactivateDelegationEdgesForDelegate: func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error) {
+			if cfg.deactErr != nil {
+				return 0, cfg.deactErr
+			}
+			return inner.DeactivateDelegationEdgesForDelegate(ctx, delegateType, delegateID, d)
+		},
+		OnDeactivateAgentServiceAccountAssigns: func(ctx context.Context, agentID string, d store.Deactivation) (int, error) {
+			if cfg.assignDeactErr != nil {
+				return 0, cfg.assignDeactErr
+			}
+			return inner.DeactivateAgentServiceAccountAssignments(ctx, agentID, d)
+		},
+	}
 }
 
 // agentAudits returns the mutation audit records of type for agentID.
@@ -686,13 +757,17 @@ type fakeMintingTokenGenerator struct {
 	failWith error
 }
 
-// revokeFailingCredentialStore wraps a real store.Store and makes
+// newRevokeFailingCredentialStore wraps a real store.Store and makes
 // RevokeAgentCredentialsByAgent always fail, so a test can verify a
 // revoke-store error is logged and swallowed rather than masking or
 // replacing the original dispatch/handler error.
-type revokeFailingCredentialStore struct {
-	store.Store
-	failWith error
+func newRevokeFailingCredentialStore(inner store.Store, failWith error) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnRevokeAgentCredentialsByAgent: func(_ context.Context, _, _, _ string) (int, error) {
+			return 0, failWith
+		},
+	}
 }
 
 // buildAgentRefreshRequest constructs a POST .../token/refresh request whose
@@ -713,7 +788,7 @@ func buildAgentRefreshRequest(agentID string, claims *AgentTokenClaims, credenti
 // engineHookStore wraps the server's store to inject faults and observe the
 // engine's store calls.
 type engineHookStore struct {
-	store.Store
+	hook             *hubstorefakes.HookStore
 	mu               sync.Mutex
 	revokeErr        error
 	revokeCalls      int
@@ -733,6 +808,63 @@ type engineHookStore struct {
 	// afterDeletionWrite, when set, observes every UpdateAgentDeletion
 	// predicate and its result after the write ran.
 	afterDeletionWrite func(pred store.DeletionPredicate, n int)
+}
+
+func (h *engineHookStore) asStore() store.Store { return h.hook }
+
+func newEngineHookStore(inner store.Store) *engineHookStore {
+	h := &engineHookStore{}
+	h.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnUpdateAgentDeletion: func(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error) {
+			h.mu.Lock()
+			if h.missClaims && set.BumpClaim {
+				h.claimMisses++
+				h.mu.Unlock()
+				return 0, nil
+			}
+			if obs := h.onDeletionWrite; obs != nil {
+				h.mu.Unlock()
+				obs(pred)
+				h.mu.Lock()
+			}
+			match := h.failDeletionWrite
+			if match != nil && match(set) {
+				h.failDeletionWrite = nil
+				h.mu.Unlock()
+				return 0, errInjectedDeletionWrite
+			}
+			after := h.afterDeletionWrite
+			h.mu.Unlock()
+			n, err := inner.UpdateAgentDeletion(ctx, id, pred, set)
+			if after != nil && err == nil {
+				after(pred, n)
+			}
+			return n, err
+		},
+		OnRevokeAgentCredentialsByAgent: func(ctx context.Context, agentID, by, reason string) (int, error) {
+			h.mu.Lock()
+			h.revokeCalls++
+			h.revokeCtxErrs = append(h.revokeCtxErrs, ctx.Err())
+			err := h.revokeErr
+			h.mu.Unlock()
+			if err != nil {
+				return 0, err
+			}
+			return inner.RevokeAgentCredentialsByAgent(ctx, agentID, by, reason)
+		},
+		OnHasOutstandingBrokerDispatch: func(ctx context.Context, agentID, op string) (bool, error) {
+			h.mu.Lock()
+			hook := h.onHasOutstanding
+			h.onHasOutstanding = nil
+			h.mu.Unlock()
+			if hook != nil {
+				hook()
+			}
+			return inner.HasOutstandingBrokerDispatch(ctx, agentID, op)
+		},
+	}
+	return h
 }
 
 var errInjectedDeletionWrite = errors.New("injected deletion write error")
@@ -1039,7 +1171,14 @@ type deleteGuardDispatcher struct {
 	stops  int
 }
 
-type dispatchErrStore struct{ store.Store }
+func newDispatchErrStore(inner store.Store) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnHasOutstandingBrokerDispatch: func(context.Context, string, string) (bool, error) {
+			return false, errors.New("boom")
+		},
+	}
+}
 
 // deliverySetup creates a server, project, two agents with a broker and
 // dispatcher, and a DM conversation — common scaffolding for delivery
@@ -1812,10 +1951,10 @@ func newReissueMintFixture(t *testing.T, name string) (*mintFixture, *reissueFau
 	t.Helper()
 	srv, s := testServer(t)
 	faults, sw := installStoreFault(t, srv, func(inner store.Store, fault *storeFaultSwitch) *reissueFaultStore {
-		return &reissueFaultStore{Store: inner, fault: fault}
+		return newReissueFaultStore(inner, fault)
 	})
 	faults.sw = sw
-	srv.authzService.store = faults
+	srv.authzService.store = faults.asStore()
 	project := setupProjectWithBroker(t, s, name, name)
 	client := &mintBrokerClient{mockRuntimeBrokerClient: &mockRuntimeBrokerClient{}}
 	disp := NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default())
@@ -1894,9 +2033,35 @@ func sessionProv(userID string) store.AuthorityProvenance {
 
 // globalCallSpyStore counts every store read the global sorted path can make.
 type globalCallSpyStore struct {
-	store.Store
+	hook  *hubstorefakes.HookStore
 	mu    sync.Mutex
 	calls []string
+}
+
+func (g *globalCallSpyStore) asStore() store.Store { return g.hook }
+
+func newGlobalCallSpyStore(inner store.Store) *globalCallSpyStore {
+	g := &globalCallSpyStore{}
+	g.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnListAgents: func(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
+			g.record("ListAgents")
+			return inner.ListAgents(ctx, filter, opts)
+		},
+		OnCountAgents: func(ctx context.Context, filter store.AgentFilter) (int, error) {
+			g.record("CountAgents")
+			return inner.CountAgents(ctx, filter)
+		},
+		OnCountAgentsByPhaseIDs: func(ctx context.Context, filter store.AgentFilter) ([]store.IDPhase, error) {
+			g.record("CountAgentsByPhaseIDs")
+			return inner.CountAgentsByPhaseIDs(ctx, filter)
+		},
+		OnListAgentMembers: func(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
+			g.record("ListAgentMembers")
+			return inner.ListAgentMembers(ctx, filter, sort, dir, max)
+		},
+	}
+	return g
 }
 
 // setRawAgentTimes overwrites an agent's stored time columns with literal
@@ -2070,27 +2235,91 @@ func walkAllPagesIDsAs(t *testing.T, f *sortedListFixture, user *store.User, dir
 // called, simulating every page item racing between the member read and the
 // full-row read -- the n-items generalization of
 // mutatingAfterMembersStore, which only races one row.
-type racingAllMembersStore struct {
-	store.Store
-	fault *storeFaultSwitch // nil: always active
-	once  sync.Once
+func newRacingAllMembersHookStore(inner store.Store, fault *storeFaultSwitch) *hubstorefakes.HookStore {
+	var once sync.Once
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnListAgentMembers: func(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
+			members, err := inner.ListAgentMembers(ctx, filter, sort, dir, max)
+			if err != nil {
+				return members, err
+			}
+			once.Do(func() {
+				for _, m := range members {
+					a, gerr := inner.GetAgent(ctx, m.ID)
+					if gerr != nil {
+						continue
+					}
+					a.Labels = map[string]string{"raced": "true"}
+					_ = inner.UpdateAgent(ctx, a)
+				}
+			})
+			return members, nil
+		},
+	}
 }
 
 // ownerChangingAfterMembersStore mutates an agent's OwnerID (via the real
 // store) the first time ListAgentMembers is called, simulating a write
 // landing between the member read and the full-row read.
 type ownerChangingAfterMembersStore struct {
-	store.Store
-	fault      *storeFaultSwitch // nil: always active
+	hook       *hubstorefakes.HookStore
 	once       sync.Once
 	agentID    string
 	newOwnerID string
 }
 
+func (o *ownerChangingAfterMembersStore) asStore() store.Store { return o.hook }
+
+func newOwnerChangingAfterMembersHookStore(inner store.Store, fault *storeFaultSwitch, agentID, newOwnerID string) *ownerChangingAfterMembersStore {
+	o := &ownerChangingAfterMembersStore{agentID: agentID, newOwnerID: newOwnerID}
+	o.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnListAgentMembers: func(ctx context.Context, filter store.AgentFilter, sortKey, dir string, max int) ([]store.AgentMember, error) {
+			members, err := inner.ListAgentMembers(ctx, filter, sortKey, dir, max)
+			if err != nil {
+				return members, err
+			}
+			o.once.Do(func() {
+				a, gerr := inner.GetAgent(ctx, o.agentID)
+				if gerr != nil {
+					return
+				}
+				a.OwnerID = o.newOwnerID
+				_ = inner.UpdateAgent(ctx, a)
+			})
+			return members, nil
+		},
+	}
+	return o
+}
+
 // newFieldMutatingAfterMembersStore is the installStoreFault wrap func for
 // fieldMutatingAfterMembersStore. Set agentID and mutate before arming.
 func newFieldMutatingAfterMembersStore(inner store.Store, fault *storeFaultSwitch) *fieldMutatingAfterMembersStore {
-	return &fieldMutatingAfterMembersStore{Store: inner, fault: fault}
+	f := &fieldMutatingAfterMembersStore{}
+	f.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnListAgentMembers: func(ctx context.Context, filter store.AgentFilter, sortKey, dir string, max int) ([]store.AgentMember, error) {
+			members, err := inner.ListAgentMembers(ctx, filter, sortKey, dir, max)
+			if err != nil {
+				return members, err
+			}
+			f.once.Do(func() {
+				a, gerr := inner.GetAgent(ctx, f.agentID)
+				if gerr != nil {
+					return
+				}
+				f.mutate(a)
+				_ = inner.UpdateAgent(ctx, a)
+			})
+			return members, nil
+		},
+	}
+	return f
 }
 
 // sortedListFixture builds a project with an owner (full capabilities) and a
@@ -2117,7 +2346,7 @@ func sortedListSetup(t *testing.T) *sortedListFixture {
 // audit whose goroutine reads srv.store). Tests call fault.Arm() where they
 // used to assign f.srv.store, which would race that goroutine
 // (ptone/scion#3184).
-func sortedListSetupWithFault[W store.Store](t *testing.T, wrap func(inner store.Store, fault *storeFaultSwitch) W) (*sortedListFixture, W, *storeFaultSwitch) {
+func sortedListSetupWithFault[W any](t *testing.T, wrap func(inner store.Store, fault *storeFaultSwitch) W) (*sortedListFixture, W, *storeFaultSwitch) {
 	t.Helper()
 	srv, s, wrapped, fault := testServerWithStoreFault(t, wrap)
 	return sortedListSetupOn(t, srv, s), wrapped, fault
@@ -2134,33 +2363,144 @@ func mustDecodeListAgentsResponse(t *testing.T, rec interface{ Bytes() []byte })
 // countingAgentStore: it passes calls straight through, uncounted, until
 // the switch is armed.
 func newCountingAgentStore(inner store.Store, fault *storeFaultSwitch) *countingAgentStore {
-	return &countingAgentStore{Store: inner, fault: fault}
+	c := &countingAgentStore{}
+	c.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnCountAgents: func(ctx context.Context, filter store.AgentFilter) (int, error) {
+			c.mu.Lock()
+			c.countAgentsCalls++
+			c.mu.Unlock()
+			if c.fakeCandidateSize > 0 {
+				return c.fakeCandidateSize, nil
+			}
+			return inner.CountAgents(ctx, filter)
+		},
+		OnListAgentMembers: func(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
+			c.mu.Lock()
+			c.membersCalls++
+			c.maxSeen = max
+			c.mu.Unlock()
+			if c.fakeCandidateSize > 0 {
+				n := c.fakeCandidateSize
+				if n > max {
+					n = max
+				}
+				out := make([]store.AgentMember, n)
+				for i := range out {
+					out[i] = store.AgentMember{ID: fmt.Sprintf("fake-%d", i), ProjectID: filter.ProjectID}
+				}
+				return out, nil
+			}
+			return inner.ListAgentMembers(ctx, filter, sort, dir, max)
+		},
+		OnGetAgentsByIDs: func(ctx context.Context, ids []string) (map[string]*store.Agent, error) {
+			c.mu.Lock()
+			c.getByIDsCalls++
+			c.mu.Unlock()
+			return inner.GetAgentsByIDs(ctx, ids)
+		},
+		OnListAgents: func(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
+			c.mu.Lock()
+			c.listAgentsCalls++
+			c.listAgentsIDs = append(c.listAgentsIDs, append([]string(nil), filter.IDs...))
+			c.mu.Unlock()
+			return inner.ListAgents(ctx, filter, opts)
+		},
+	}
+	return c
 }
 
 // newRaceMembersStore returns an installStoreFault wrap func for a
 // raceMembersStore over a countingAgentStore, both gated by the switch.
 func newRaceMembersStore(memberCount int) func(store.Store, *storeFaultSwitch) *raceMembersStore {
 	return func(inner store.Store, fault *storeFaultSwitch) *raceMembersStore {
-		return &raceMembersStore{countingAgentStore: newCountingAgentStore(inner, fault), memberCount: memberCount}
+		c := newCountingAgentStore(inner, fault)
+		r := &raceMembersStore{countingAgentStore: c, memberCount: memberCount}
+		c.hook.OnListAgentMembers = func(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
+			c.mu.Lock()
+			c.membersCalls++
+			c.mu.Unlock()
+			n := r.memberCount
+			if n > max {
+				n = max
+			}
+			out := make([]store.AgentMember, n)
+			for i := range out {
+				out[i] = store.AgentMember{ID: fmt.Sprintf("race-%d", i), ProjectID: filter.ProjectID}
+			}
+			return out, nil
+		}
+		return r
 	}
 }
 
 // newMutatingAfterMembersStore is the installStoreFault wrap func for
 // mutatingAfterMembersStore. Set agentID and newLabels before arming.
 func newMutatingAfterMembersStore(inner store.Store, fault *storeFaultSwitch) *mutatingAfterMembersStore {
-	return &mutatingAfterMembersStore{Store: inner, fault: fault}
+	m := &mutatingAfterMembersStore{}
+	m.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnListAgentMembers: func(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
+			members, err := inner.ListAgentMembers(ctx, filter, sort, dir, max)
+			if err != nil {
+				return members, err
+			}
+			m.once.Do(func() {
+				a, gerr := inner.GetAgent(ctx, m.agentID)
+				if gerr != nil {
+					return
+				}
+				a.Labels = m.newLabels
+				_ = inner.UpdateAgent(ctx, a)
+			})
+			return members, nil
+		},
+	}
+	return m
 }
 
 // newDeletingAfterMembersStore is the installStoreFault wrap func for
 // deletingAfterMembersStore. Set agentID before arming.
 func newDeletingAfterMembersStore(inner store.Store, fault *storeFaultSwitch) *deletingAfterMembersStore {
-	return &deletingAfterMembersStore{Store: inner, fault: fault}
+	d := &deletingAfterMembersStore{}
+	d.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnListAgentMembers: func(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
+			members, err := inner.ListAgentMembers(ctx, filter, sort, dir, max)
+			if err != nil {
+				return members, err
+			}
+			d.once.Do(func() { _ = inner.DeleteAgent(ctx, d.agentID) })
+			return members, nil
+		},
+	}
+	return d
 }
 
 // newReprojectingListAgentsStore is the installStoreFault wrap func for
 // reprojectingListAgentsStore. Set agentID and newProjectID before arming.
 func newReprojectingListAgentsStore(inner store.Store, fault *storeFaultSwitch) *reprojectingListAgentsStore {
-	return &reprojectingListAgentsStore{Store: inner, fault: fault}
+	r := &reprojectingListAgentsStore{}
+	r.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnListAgents: func(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
+			result, err := inner.ListAgents(ctx, filter, opts)
+			if err != nil {
+				return result, err
+			}
+			for i := range result.Items {
+				if result.Items[i].ID == r.agentID {
+					result.Items[i].ProjectID = r.newProjectID
+				}
+			}
+			return result, nil
+		},
+	}
+	return r
 }
 
 // rawBodyWithoutServerTime returns rec's raw response body with the
@@ -2646,86 +2986,6 @@ func (f *legacyFixture) progenyLaunch(t *testing.T) func(child *store.Agent) boo
 	}
 }
 
-func (runIntentErrStore) SwapRunIntent(context.Context, string, store.RunIntent) (store.RunIntent, time.Time, error) {
-	return "", time.Time{}, errors.New("injected run intent fault")
-}
-
-func (runIntentErrStore) SwapSystemRunIntent(context.Context, string, store.RunIntent) (store.RunIntent, time.Time, error) {
-	return "", time.Time{}, errors.New("injected run intent fault")
-}
-
-func (runIntentErrStore) SwapAutoSuspendRunIntent(context.Context, string, store.RunIntent, bool) (store.RunIntent, time.Time, error) {
-	return "", time.Time{}, errors.New("injected run intent fault")
-}
-
-// ClaimAgentStart fails too: a create-and-start records its run intent with
-// its start claim.
-func (runIntentErrStore) ClaimAgentStart(context.Context, string, string, store.StartClaimKind, string, time.Duration) (store.StartClaim, error) {
-	return store.StartClaim{}, errors.New("injected run intent fault")
-}
-
-func (s *createTxFaultStore) wrap(tx store.Store) *createTxFaultStore {
-	c := *s
-	c.Store = tx
-	c.outerDeleteErr = nil
-	return &c
-}
-
-func (s *createTxFaultStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
-	return s.Store.WithTx(ctx, func(tx store.Store) error { return fn(s.wrap(tx)) })
-}
-
-// FinalizeAgentDeletion is the conditional compensation's transaction
-// (ptone/scion#3557): its hook sees the same faults as WithTx, and
-// outerDeleteErr fails it (it is a row delete outside WithTx).
-func (s *createTxFaultStore) FinalizeAgentDeletion(ctx context.Context, id string, pred store.DeletionPredicate, mode store.DeletionFinalizeMode, set store.DeletionFields, hook store.DeletionFinalizeHook) (int, error) {
-	if s.outerDeleteErr != nil {
-		return 0, s.outerDeleteErr
-	}
-	var wrapped store.DeletionFinalizeHook
-	if hook != nil {
-		wrapped = func(ctx context.Context, tx store.Store, a *store.Agent, m store.DeletionFinalizeMode) error {
-			return hook(ctx, s.wrap(tx), a, m)
-		}
-	}
-	return s.Store.FinalizeAgentDeletion(ctx, id, pred, mode, set, wrapped)
-}
-
-func (s *createTxFaultStore) CreateMutationAudit(ctx context.Context, r *store.MutationAuditRecord) error {
-	if s.auditErrFor != "" && r.MutationType == s.auditErrFor {
-		return errors.New("injected mutation audit write fault")
-	}
-	return s.Store.CreateMutationAudit(ctx, r)
-}
-
-func (s *createTxFaultStore) DeleteAgent(ctx context.Context, id string) error {
-	if s.outerDeleteErr != nil {
-		return s.outerDeleteErr
-	}
-	return s.Store.DeleteAgent(ctx, id)
-}
-
-func (s *createTxFaultStore) CreateNotificationSubscription(ctx context.Context, sub *store.NotificationSubscription) error {
-	if s.subErr != nil {
-		return s.subErr
-	}
-	return s.Store.CreateNotificationSubscription(ctx, sub)
-}
-
-func (s *createTxFaultStore) DeactivateDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error) {
-	if s.deactErr != nil {
-		return 0, s.deactErr
-	}
-	return s.Store.DeactivateDelegationEdgesForDelegate(ctx, delegateType, delegateID, d)
-}
-
-func (s *createTxFaultStore) DeactivateAgentServiceAccountAssignments(ctx context.Context, agentID string, d store.Deactivation) (int, error) {
-	if s.assignDeactErr != nil {
-		return 0, s.assignDeactErr
-	}
-	return s.Store.DeactivateAgentServiceAccountAssignments(ctx, agentID, d)
-}
-
 // createWithRequestID issues the fixture's create with request metadata
 // carrying requestID, as the request-log middleware installs it, and
 // returns the response and the compensation-failure records logged while
@@ -2862,64 +3122,10 @@ func (f *fakeMintingTokenGenerator) lastJTI() string {
 	return f.jtis[len(f.jtis)-1]
 }
 
-func (s *revokeFailingCredentialStore) RevokeAgentCredentialsByAgent(ctx context.Context, agentID, revokedBy, reason string) (int, error) {
-	return 0, s.failWith
-}
-
-func (h *engineHookStore) UpdateAgentDeletion(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error) {
-	h.mu.Lock()
-	if h.missClaims && set.BumpClaim {
-		h.claimMisses++
-		h.mu.Unlock()
-		return 0, nil
-	}
-	if obs := h.onDeletionWrite; obs != nil {
-		h.mu.Unlock()
-		obs(pred)
-		h.mu.Lock()
-	}
-	match := h.failDeletionWrite
-	if match != nil && match(set) {
-		h.failDeletionWrite = nil
-		h.mu.Unlock()
-		return 0, errInjectedDeletionWrite
-	}
-	after := h.afterDeletionWrite
-	h.mu.Unlock()
-	n, err := h.Store.UpdateAgentDeletion(ctx, id, pred, set)
-	if after != nil && err == nil {
-		after(pred, n)
-	}
-	return n, err
-}
-
 func (h *engineHookStore) setFailDeletionWrite(fn func(set store.DeletionFields) bool) {
 	h.mu.Lock()
 	h.failDeletionWrite = fn
 	h.mu.Unlock()
-}
-
-func (h *engineHookStore) RevokeAgentCredentialsByAgent(ctx context.Context, agentID, by, reason string) (int, error) {
-	h.mu.Lock()
-	h.revokeCalls++
-	h.revokeCtxErrs = append(h.revokeCtxErrs, ctx.Err())
-	err := h.revokeErr
-	h.mu.Unlock()
-	if err != nil {
-		return 0, err
-	}
-	return h.Store.RevokeAgentCredentialsByAgent(ctx, agentID, by, reason)
-}
-
-func (h *engineHookStore) HasOutstandingBrokerDispatch(ctx context.Context, agentID, op string) (bool, error) {
-	h.mu.Lock()
-	hook := h.onHasOutstanding
-	h.onHasOutstanding = nil
-	h.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	return h.Store.HasOutstandingBrokerDispatch(ctx, agentID, op)
 }
 
 func (h *engineHookStore) setRevokeErr(err error) {
@@ -3037,10 +3243,6 @@ func (d *deleteGuardDispatcher) DispatchAgentStart(_ context.Context, agent *sto
 func (d *deleteGuardDispatcher) DispatchAgentStop(_ context.Context, _ *store.Agent) error {
 	d.stops++
 	return nil
-}
-
-func (d *dispatchErrStore) HasOutstandingBrokerDispatch(context.Context, string, string) (bool, error) {
-	return false, errors.New("boom")
 }
 
 func (l *hookLog) add(name string) {
@@ -3166,26 +3368,6 @@ func (g *globalCallSpyStore) record(name string) {
 	g.mu.Unlock()
 }
 
-func (g *globalCallSpyStore) ListAgents(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
-	g.record("ListAgents")
-	return g.Store.ListAgents(ctx, filter, opts)
-}
-
-func (g *globalCallSpyStore) CountAgents(ctx context.Context, filter store.AgentFilter) (int, error) {
-	g.record("CountAgents")
-	return g.Store.CountAgents(ctx, filter)
-}
-
-func (g *globalCallSpyStore) CountAgentsByPhaseIDs(ctx context.Context, filter store.AgentFilter) ([]store.IDPhase, error) {
-	g.record("CountAgentsByPhaseIDs")
-	return g.Store.CountAgentsByPhaseIDs(ctx, filter)
-}
-
-func (g *globalCallSpyStore) ListAgentMembers(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
-	g.record("ListAgentMembers")
-	return g.Store.ListAgentMembers(ctx, filter, sort, dir, max)
-}
-
 // mintGlobalCursor requests page 0 of the global endpoint with query and
 // returns its nextCursor, failing the test if there is none.
 func (f *globalSortedFixture) mintGlobalCursor(t *testing.T, user *store.User, query string) string {
@@ -3252,40 +3434,6 @@ func (f *globalSortedFixture) createAgentsBulk(t *testing.T, n int, slugPrefix, 
 	})
 	require.NoError(t, err)
 	return agents
-}
-
-func (r *racingAllMembersStore) ListAgentMembers(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
-	members, err := r.Store.ListAgentMembers(ctx, filter, sort, dir, max)
-	if err != nil || !r.fault.Active() {
-		return members, err
-	}
-	r.once.Do(func() {
-		for _, m := range members {
-			a, gerr := r.GetAgent(ctx, m.ID)
-			if gerr != nil {
-				continue
-			}
-			a.Labels = map[string]string{"raced": "true"}
-			_ = r.UpdateAgent(ctx, a)
-		}
-	})
-	return members, nil
-}
-
-func (o *ownerChangingAfterMembersStore) ListAgentMembers(ctx context.Context, filter store.AgentFilter, sortKey, dir string, max int) ([]store.AgentMember, error) {
-	members, err := o.Store.ListAgentMembers(ctx, filter, sortKey, dir, max)
-	if err != nil || !o.fault.Active() {
-		return members, err
-	}
-	o.once.Do(func() {
-		a, gerr := o.GetAgent(ctx, o.agentID)
-		if gerr != nil {
-			return
-		}
-		a.OwnerID = o.newOwnerID
-		_ = o.UpdateAgent(ctx, a)
-	})
-	return members, nil
 }
 
 // agentJWTFor mints a project-scoped agent token for agentID, usable against
@@ -3701,9 +3849,8 @@ type credRecord func() *string
 //     transaction fails;
 //   - beforeTx: runs once, before the next transaction begins.
 type reissueFaultStore struct {
-	store.Store
-	fault *storeFaultSwitch
-	sw    *storeFaultSwitch
+	hook *hubstorefakes.HookStore
+	sw   *storeFaultSwitch
 
 	failParentID   string
 	failParentOnce atomic.Bool
@@ -3730,6 +3877,93 @@ type reissueFaultStore struct {
 	beforeTx func()
 }
 
+func (s *reissueFaultStore) asStore() store.Store { return s.hook }
+
+func newReissueFaultStore(inner store.Store, fault *storeFaultSwitch) *reissueFaultStore {
+	s := &reissueFaultStore{}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnCreateMutationAudit: func(ctx context.Context, r *store.MutationAuditRecord) error {
+			if s.batchAuditFail && r.MutationType == mutationTypeAgentScopesReissueBatch {
+				return errors.New("injected batch audit write fault")
+			}
+			return inner.CreateMutationAudit(ctx, r)
+		},
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			if s.failUserID != "" && id == s.failUserID {
+				return nil, errors.New("injected user read fault")
+			}
+			return inner.GetUser(ctx, id)
+		},
+		OnGetUserAccessToken: func(ctx context.Context, id string) (*store.UserAccessToken, error) {
+			if s.uatReadErr {
+				return nil, errors.New("injected access token read fault")
+			}
+			return inner.GetUserAccessToken(ctx, id)
+		},
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			if id == s.failParentID && s.failParentOnce.CompareAndSwap(true, false) {
+				s.parentFired.Add(1)
+				return nil, errors.New("injected agent read fault")
+			}
+			if s.committed.Load() && id == s.nilAgentAfterCommitID {
+				return nil, nil
+			}
+			return inner.GetAgent(ctx, id)
+		},
+		OnGetDelegationEdgesForDelegate: func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
+			if s.edgeReadErr && delegateType == store.DelegationPrincipalAgent {
+				return nil, errors.New("injected delegation edge read fault")
+			}
+			edges, err := inner.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
+			if err != nil || delegateID != s.dupEdgeAgentID || len(edges) == 0 {
+				return edges, err
+			}
+			dup := *edges[0]
+			dup.ID = "duplicate"
+			return append(edges, &dup), nil
+		},
+		OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+			if h := s.beforeTx; h != nil {
+				s.beforeTx = nil
+				h()
+			}
+			err := inner.WithTx(ctx, func(tx store.Store) error {
+				if s.auditFailInTx || s.nilAgentInTxID != "" {
+					baseTx := tx
+					txHook := &hubstorefakes.HookStore{Store: baseTx}
+					if s.auditFailInTx {
+						txHook.OnCreateMutationAudit = func(ctx context.Context, r *store.MutationAuditRecord) error {
+							if r.MutationType == mutationTypeAgentScopesReissued {
+								s.auditFired.Add(1)
+								return errors.New("injected audit write fault")
+							}
+							return baseTx.CreateMutationAudit(ctx, r)
+						}
+					}
+					if s.nilAgentInTxID != "" {
+						nilID := s.nilAgentInTxID
+						txHook.OnGetAgent = func(ctx context.Context, id string) (*store.Agent, error) {
+							if id == nilID {
+								return nil, nil
+							}
+							return baseTx.GetAgent(ctx, id)
+						}
+					}
+					tx = txHook
+				}
+				return fn(tx)
+			})
+			if err == nil {
+				s.committed.Store(true)
+			}
+			return err
+		},
+	}
+	return s
+}
+
 // fieldMutatingAfterMembersStore generalizes labelsNilToEmptyAfterMembersStore
 // (and mutatingAfterMembersStore) to any single-field mutation applied after
 // the first ListAgentMembers call: closes a gap where the original
@@ -3737,19 +3971,19 @@ type reissueFaultStore struct {
 // normalizeResourceForCompare normalizes both Labels and Ancestry, in both
 // directions.
 type fieldMutatingAfterMembersStore struct {
-	store.Store
-	fault   *storeFaultSwitch // nil: always active
+	hook    *hubstorefakes.HookStore
 	once    sync.Once
 	agentID string
 	mutate  func(a *store.Agent)
 }
 
+func (f *fieldMutatingAfterMembersStore) asStore() store.Store { return f.hook }
+
 // countingAgentStore wraps a real store.Store and lets tests fake
 // CountAgents/ListAgentMembers results, or count calls, without paying for
 // thousands of real row inserts in the test SQLite backend.
 type countingAgentStore struct {
-	store.Store
-	fault             *storeFaultSwitch // nil: always counting/faking
+	hook              *hubstorefakes.HookStore
 	mu                sync.Mutex
 	countAgentsCalls  int
 	membersCalls      int
@@ -3760,39 +3994,46 @@ type countingAgentStore struct {
 	maxSeen           int        // last "max" ListAgentMembers was called with
 }
 
+func (c *countingAgentStore) asStore() store.Store { return c.hook }
+
 // raceMembersStore always answers ListAgentMembers with memberCount rows
 // (capped at the caller's max), independent of CountAgents' answer,
 // simulating candidate growth between the two reads.
 type raceMembersStore struct {
-	*countingAgentStore
-	memberCount int
+	countingAgentStore *countingAgentStore
+	memberCount        int
 }
+
+func (r *raceMembersStore) asStore() store.Store { return r.countingAgentStore.asStore() }
 
 // mutatingAfterMembersStore mutates an agent's labels (via the real store,
 // bypassing the read path) the first time ListAgentMembers is called,
 // simulating a write landing between the member read and the full-row
 // read.
 type mutatingAfterMembersStore struct {
-	store.Store
-	fault     *storeFaultSwitch // nil: always active
+	hook      *hubstorefakes.HookStore
 	once      sync.Once
 	agentID   string
 	newLabels map[string]string
 }
 
+func (m *mutatingAfterMembersStore) asStore() store.Store { return m.hook }
+
 type deletingAfterMembersStore struct {
-	store.Store
-	fault   *storeFaultSwitch // nil: always active
+	hook    *hubstorefakes.HookStore
 	once    sync.Once
 	agentID string
 }
 
+func (d *deletingAfterMembersStore) asStore() store.Store { return d.hook }
+
 type reprojectingListAgentsStore struct {
-	store.Store
-	fault        *storeFaultSwitch // nil: always active
+	hook         *hubstorefakes.HookStore
 	agentID      string
 	newProjectID string
 }
+
+func (r *reprojectingListAgentsStore) asStore() store.Store { return r.hook }
 
 type tzDispatchFixture struct {
 	d      *HTTPAgentDispatcher
@@ -3913,210 +4154,8 @@ type capturedLog struct {
 	attrs map[string]any
 }
 
-func (s *reissueFaultStore) CreateMutationAudit(ctx context.Context, r *store.MutationAuditRecord) error {
-	if s.fault.Active() && s.batchAuditFail && r.MutationType == mutationTypeAgentScopesReissueBatch {
-		return errors.New("injected batch audit write fault")
-	}
-	return s.Store.CreateMutationAudit(ctx, r)
-}
-
-func (s *reissueFaultStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if s.fault.Active() && s.failUserID != "" && id == s.failUserID {
-		return nil, errors.New("injected user read fault")
-	}
-	return s.Store.GetUser(ctx, id)
-}
-
-func (s *reissueFaultStore) GetUserAccessToken(ctx context.Context, id string) (*store.UserAccessToken, error) {
-	if s.fault.Active() && s.uatReadErr {
-		return nil, errors.New("injected access token read fault")
-	}
-	return s.Store.GetUserAccessToken(ctx, id)
-}
-
 // arm turns the configured faults on.
 func (s *reissueFaultStore) arm() { s.sw.Arm() }
-
-func (s *reissueFaultStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if s.fault.Active() && id == s.failParentID && s.failParentOnce.CompareAndSwap(true, false) {
-		s.parentFired.Add(1)
-		return nil, errors.New("injected agent read fault")
-	}
-	if s.fault.Active() && s.committed.Load() && id == s.nilAgentAfterCommitID {
-		return nil, nil
-	}
-	return s.Store.GetAgent(ctx, id)
-}
-
-func (s *reissueFaultStore) GetDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
-	if s.fault.Active() && s.edgeReadErr && delegateType == store.DelegationPrincipalAgent {
-		return nil, errors.New("injected delegation edge read fault")
-	}
-	edges, err := s.Store.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
-	if err != nil || !s.fault.Active() || delegateID != s.dupEdgeAgentID || len(edges) == 0 {
-		return edges, err
-	}
-	dup := *edges[0]
-	dup.ID = "duplicate"
-	return append(edges, &dup), nil
-}
-
-func (s *reissueFaultStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
-	if !s.fault.Active() {
-		return s.Store.WithTx(ctx, fn)
-	}
-	if h := s.beforeTx; h != nil {
-		s.beforeTx = nil
-		h()
-	}
-	err := s.Store.WithTx(ctx, func(tx store.Store) error {
-		if s.auditFailInTx {
-			tx = &auditFailStore{Store: tx, fired: &s.auditFired}
-		}
-		if s.nilAgentInTxID != "" {
-			tx = &reissueNilAgentStore{Store: tx, id: s.nilAgentInTxID}
-		}
-		return fn(tx)
-	})
-	if err == nil {
-		s.committed.Store(true)
-	}
-	return err
-}
-
-func (f *fieldMutatingAfterMembersStore) ListAgentMembers(ctx context.Context, filter store.AgentFilter, sortKey, dir string, max int) ([]store.AgentMember, error) {
-	members, err := f.Store.ListAgentMembers(ctx, filter, sortKey, dir, max)
-	if err != nil || !f.fault.Active() {
-		return members, err
-	}
-	f.once.Do(func() {
-		a, gerr := f.GetAgent(ctx, f.agentID)
-		if gerr != nil {
-			return
-		}
-		f.mutate(a)
-		_ = f.UpdateAgent(ctx, a)
-	})
-	return members, nil
-}
-
-func (c *countingAgentStore) CountAgents(ctx context.Context, filter store.AgentFilter) (int, error) {
-	if !c.fault.Active() {
-		return c.Store.CountAgents(ctx, filter)
-	}
-	c.mu.Lock()
-	c.countAgentsCalls++
-	c.mu.Unlock()
-	if c.fakeCandidateSize > 0 {
-		return c.fakeCandidateSize, nil
-	}
-	return c.Store.CountAgents(ctx, filter)
-}
-
-func (c *countingAgentStore) ListAgentMembers(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
-	if !c.fault.Active() {
-		return c.Store.ListAgentMembers(ctx, filter, sort, dir, max)
-	}
-	c.mu.Lock()
-	c.membersCalls++
-	c.maxSeen = max
-	c.mu.Unlock()
-	if c.fakeCandidateSize > 0 {
-		n := c.fakeCandidateSize
-		if n > max {
-			n = max
-		}
-		out := make([]store.AgentMember, n)
-		for i := range out {
-			out[i] = store.AgentMember{ID: fmt.Sprintf("fake-%d", i), ProjectID: filter.ProjectID}
-		}
-		return out, nil
-	}
-	return c.Store.ListAgentMembers(ctx, filter, sort, dir, max)
-}
-
-func (c *countingAgentStore) GetAgentsByIDs(ctx context.Context, ids []string) (map[string]*store.Agent, error) {
-	if !c.fault.Active() {
-		return c.Store.GetAgentsByIDs(ctx, ids)
-	}
-	c.mu.Lock()
-	c.getByIDsCalls++
-	c.mu.Unlock()
-	return c.Store.GetAgentsByIDs(ctx, ids)
-}
-
-// ListAgents is overridden so tests can observe loadFullRowsForPage's actual
-// full-row read: how many times it runs per request, and exactly which IDs
-// it asks for (the old getByIDsCalls assertion in
-// TestListProjectAgentsSorted_CandidateCeiling was vacuous after the
-// full-row read moved from GetAgentsByIDs to ListAgents to honor
-// includeDeleted, so it passed regardless of what the handler actually did).
-func (c *countingAgentStore) ListAgents(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
-	if !c.fault.Active() {
-		return c.Store.ListAgents(ctx, filter, opts)
-	}
-	c.mu.Lock()
-	c.listAgentsCalls++
-	c.listAgentsIDs = append(c.listAgentsIDs, append([]string(nil), filter.IDs...))
-	c.mu.Unlock()
-	return c.Store.ListAgents(ctx, filter, opts)
-}
-
-func (r *raceMembersStore) ListAgentMembers(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
-	if !r.fault.Active() {
-		return r.Store.ListAgentMembers(ctx, filter, sort, dir, max)
-	}
-	r.mu.Lock()
-	r.membersCalls++
-	r.mu.Unlock()
-	n := r.memberCount
-	if n > max {
-		n = max
-	}
-	out := make([]store.AgentMember, n)
-	for i := range out {
-		out[i] = store.AgentMember{ID: fmt.Sprintf("race-%d", i), ProjectID: filter.ProjectID}
-	}
-	return out, nil
-}
-
-func (m *mutatingAfterMembersStore) ListAgentMembers(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
-	members, err := m.Store.ListAgentMembers(ctx, filter, sort, dir, max)
-	if err != nil || !m.fault.Active() {
-		return members, err
-	}
-	m.once.Do(func() {
-		a, gerr := m.GetAgent(ctx, m.agentID)
-		if gerr != nil {
-			return
-		}
-		a.Labels = m.newLabels
-		_ = m.UpdateAgent(ctx, a)
-	})
-	return members, nil
-}
-
-func (d *deletingAfterMembersStore) ListAgentMembers(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error) {
-	members, err := d.Store.ListAgentMembers(ctx, filter, sort, dir, max)
-	if err != nil || !d.fault.Active() {
-		return members, err
-	}
-	d.once.Do(func() { _ = d.DeleteAgent(ctx, d.agentID) })
-	return members, nil
-}
-
-func (r *reprojectingListAgentsStore) ListAgents(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
-	result, err := r.Store.ListAgents(ctx, filter, opts)
-	if err != nil || !r.fault.Active() {
-		return result, err
-	}
-	for i := range result.Items {
-		if result.Items[i].ID == r.agentID {
-			result.Items[i].ProjectID = r.newProjectID
-		}
-	}
-	return result, nil
-}
 
 func (f *tzDispatchFixture) seedEnv(t *testing.T, scope, scopeID, value, mode string) {
 	t.Helper()
@@ -4141,32 +4180,4 @@ func (f *tzDispatchFixture) restartTZ(t *testing.T) string {
 	t.Helper()
 	require.NoError(t, f.d.DispatchAgentRestart(context.Background(), f.agent))
 	return f.client.lastRestartResolvedEnv["TZ"]
-}
-
-// reissueNilAgentStore answers GetAgent for id with no row and no error.
-type reissueNilAgentStore struct {
-	store.Store
-	id string
-}
-
-// auditFailStore fails the agent_scopes_reissued audit write; the
-// reissueFaultStore wraps a transaction's store with it.
-type auditFailStore struct {
-	store.Store
-	fired *atomic.Int32
-}
-
-func (s *reissueNilAgentStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if id == s.id {
-		return nil, nil
-	}
-	return s.Store.GetAgent(ctx, id)
-}
-
-func (s *auditFailStore) CreateMutationAudit(ctx context.Context, r *store.MutationAuditRecord) error {
-	if r.MutationType == mutationTypeAgentScopesReissued {
-		s.fired.Add(1)
-		return errors.New("injected audit write fault")
-	}
-	return s.Store.CreateMutationAudit(ctx, r)
 }

@@ -1357,10 +1357,9 @@ func TestGetEffectivePermissions_GroupResolutionFailure_FailsClosed(t *testing.T
 
 	// Create an AuthzService with the error-injecting store wrapper.
 	injectedErr := errors.New("simulated store failure")
-	errStore := &errorInjectingStore{
-		Store:                 realStore,
+	errStore := newErrorInjectingStore(realStore, errorInjectingStoreOpts{
 		getEffectiveGroupsErr: injectedErr,
-	}
+	})
 	authzWithErr := NewAuthzService(errStore, slog.Default())
 
 	perms, err := authzWithErr.getEffectivePermissions(ctx,
@@ -1402,10 +1401,9 @@ func TestResolveAdminUsers_GetGroupMembersFailure_FailsClosed(t *testing.T) {
 
 	// Inject GetGroupMembers error into the production lockout resolver.
 	injectedErr := errors.New("simulated GetGroupMembers failure")
-	errStore := &errorInjectingStore{
-		Store:              realStore,
+	errStore := newErrorInjectingStore(realStore, errorInjectingStoreOpts{
 		getGroupMembersErr: injectedErr,
-	}
+	})
 	preview := &PreviewService{store: errStore}
 
 	_, err = preview.resolveAdminUsers(ctx, time.Now(), ScopeTypeSystem, "")
@@ -1445,10 +1443,9 @@ func TestResolveAdminUsers_GetEffectiveGroupsFailure_FailsClosed(t *testing.T) {
 
 	// Inject GetEffectiveGroups error into the production lockout resolver.
 	injectedErr := errors.New("simulated GetEffectiveGroups failure")
-	errStore := &errorInjectingStore{
-		Store:                 realStore,
+	errStore := newErrorInjectingStore(realStore, errorInjectingStoreOpts{
 		getEffectiveGroupsErr: injectedErr,
-	}
+	})
 	preview := &PreviewService{store: errStore}
 
 	_, err = preview.resolveAdminUsers(ctx, time.Now(), ScopeTypeSystem, "")

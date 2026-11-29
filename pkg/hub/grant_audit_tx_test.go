@@ -74,7 +74,7 @@ func TestRoleBindingAuditFailureRollsBack(t *testing.T) {
 	srv, real, role, userID := roleBindingFixture(t, "create")
 	req := createRoleBindingRequest{RoleDefinitionID: role.ID, PrincipalType: store.RoleBindingPrincipalUser, PrincipalID: userID, ScopeType: store.RoleScopeSystem}
 
-	srv.store = &createTxFaultStore{Store: real, auditErrFor: "role_binding_create"}
+	srv.store = (&createTxFaultStore{auditErrFor: "role_binding_create"}).wrap(real)
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/admin/role-bindings", req)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 	assert.Empty(t, userRoleBindings(t, real, userID, role.ID), "no binding after the audit failure")
@@ -94,7 +94,7 @@ func TestRoleBindingDeleteAuditFailureRollsBack(t *testing.T) {
 	srv, real, role, userID := roleBindingFixture(t, "delete")
 	rb := createBindingViaAPI(t, srv, createRoleBindingRequest{RoleDefinitionID: role.ID, PrincipalType: store.RoleBindingPrincipalUser, PrincipalID: userID, ScopeType: store.RoleScopeSystem})
 
-	srv.store = &createTxFaultStore{Store: real, auditErrFor: "role_binding_delete"}
+	srv.store = (&createTxFaultStore{auditErrFor: "role_binding_delete"}).wrap(real)
 	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/admin/role-bindings/"+rb.ID, nil)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 	_, err := real.GetRoleBinding(context.Background(), rb.ID)
@@ -123,7 +123,7 @@ func TestGroupMemberAuditFailureRollsBack(t *testing.T) {
 	req := AddGroupMemberRequest{MemberType: store.GroupMemberTypeUser, MemberID: userID, Role: store.GroupMemberRoleMember}
 	path := "/api/v1/groups/" + group.ID + "/members"
 
-	srv.store = &createTxFaultStore{Store: real, auditErrFor: "group_member_add"}
+	srv.store = (&createTxFaultStore{auditErrFor: "group_member_add"}).wrap(real)
 	rec := doRequest(t, srv, http.MethodPost, path, req)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 	members, err := real.GetGroupMembers(ctx, group.ID)
@@ -399,8 +399,8 @@ func groupDeleteFixture(t *testing.T, s store.Store, name string) (*store.Group,
 // never swapped.
 func TestGroupDeleteAuditFailureRollsBack(t *testing.T) {
 	srv, real := testServer(t)
-	installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) *createTxFaultStore {
-		return &createTxFaultStore{Store: inner, auditErrFor: "group_delete"}
+	installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+		return (&createTxFaultStore{auditErrFor: "group_delete"}).wrap(inner)
 	})
 	ctx := context.Background()
 	group, userID, path := groupDeleteFixture(t, real, "gd-audit-fault")
