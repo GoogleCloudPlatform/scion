@@ -117,6 +117,7 @@ type cliConfig struct {
 	PGWaiverReason          string
 	PGExternalFound         int64
 	PGExternalDelivered     int64
+	CandidateSHA            string
 	OutputPath              string
 	JSONStdout              bool
 	InsecureSkipVerify      bool
@@ -238,8 +239,9 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 	fs.StringVar(&cfg.MessageIDsFile, "message-ids-file", "", "Path to write created Hub message IDs (one per line) for PG audit (required in deliver mode)")
 	fs.StringVar(&cfg.PGDSN, "pg-dsn", "", "Optional Postgres DSN to directly verify pg_rows_delivered (prefer env C19_PG_DSN)")
 	fs.StringVar(&cfg.PGWaiverReason, "pg-waiver-reason", "", "Explicit external-verification reason required when waiving pg_rows_delivered via --allow-unevaluated")
-	fs.Int64Var(&cfg.PGExternalFound, "pg-external-found", 0, "External Postgres verification total row count (required with --pg-waiver-reason, checked >= post_attempts)")
+	fs.Int64Var(&cfg.PGExternalFound, "pg-external-found", 0, "External Postgres verification total row count (required with --pg-waiver-reason, checked == post_attempts)")
 	fs.Int64Var(&cfg.PGExternalDelivered, "pg-external-delivered", 0, "External Postgres verification delivered row count (required with --pg-waiver-reason, checked == --pg-external-found)")
+	fs.StringVar(&cfg.CandidateSHA, "candidate-sha", getenv("C19_CANDIDATE_SHA"), "Git commit SHA of the candidate build under test (required in L6 modes; echoed and cross-checked against binary build info; env: C19_CANDIDATE_SHA)")
 	fs.StringVar(&cfg.OutputPath, "output", "", "Write machine-readable JSON report to this file path")
 	fs.BoolVar(&cfg.JSONStdout, "json", false, "Print JSON report to stdout instead of the human table")
 	fs.BoolVar(&cfg.InsecureSkipVerify, "insecure-skip-verify", false, "Skip TLS certificate verification (for self-signed testbed LB)")
@@ -619,12 +621,13 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	}
 
 	var (
-		msgRowsCreated   atomic.Int64
-		msgPOSTAttempts  atomic.Int64
-		msgIDsMu         sync.Mutex
-		createdMsgIDs    []string
-		drainTriggered   atomic.Bool
-		drainTriggeredNS atomic.Int64
+		msgRowsCreated      atomic.Int64
+		msgPOSTAttempts     atomic.Int64
+		msgPOSTDrainRetries atomic.Int64
+		msgIDsMu            sync.Mutex
+		createdMsgIDs       []string
+		drainTriggered      atomic.Bool
+		drainTriggeredNS    atomic.Int64
 	)
 	recordMsgID := func(id string) {
 		if id == "" {
@@ -701,7 +704,30 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	}
 
 	if cfg.Mode == c19driver.ModeDeliver {
-		driverCfg.Deliver = makeLiveDeliver(httpClient, cfg, flusher, recordMsgID, &msgPOSTAttempts)
+		verifiedDrainedUpstream, _ := c19driver.VerifiedDrainedUpstream(cfg.DrainedUpstream, cfg.DrainedRelayID, upstreamRelayMap)
+		drainTol := cfg.DrainDeadlineTolerance
+		if drainTol <= 0 {
+			drainTol = 5 * time.Second
+		}
+		excusalWindow := cfg.DrainDeadline + drainTol
+		if cfg.DrainDeadline <= 0 {
+			excusalWindow = 0
+		}
+		postRetryPolicy := &postDrainRetryPolicy{
+			inDrainWindow: func() bool {
+				trig := drainTriggeredNS.Load()
+				if trig <= 0 || excusalWindow <= 0 {
+					return false
+				}
+				return time.Since(time.Unix(0, trig)) <= excusalWindow
+			},
+			verifiedDrainedUpstream: verifiedDrainedUpstream,
+			retryHubURL:             cfg.HubURL,
+			maxRetries:              defaultMaxDrainPOSTRetries,
+			backoffs:                defaultDrainPOSTRetryBackoffs,
+			onRetry:                 func() { msgPOSTDrainRetries.Add(1) },
+		}
+		driverCfg.Deliver = makeLiveDeliver(httpClient, cfg, flusher, recordMsgID, &msgPOSTAttempts, postRetryPolicy)
 		driverCfg.DeliverBaselineProbe = makeLiveDeliverBaselineProbe(httpClient, cfg, flusher, recordMsgID, &msgPOSTAttempts)
 		driverCfg.FlusherAttemptStats = flusher.AttemptStats
 		driverCfg.FlusherDeliverCallStats = flusher.DeliverCallStats
@@ -781,6 +807,8 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		RunTag:                   cfg.RunTag,
 		MessageRowsCreated:       msgRowsCreated.Load(),
 		MessagePOSTAttempts:      msgPOSTAttempts.Load(),
+		MessagePOSTDrainRetries:  msgPOSTDrainRetries.Load(),
+		CandidateSHA:             cfg.CandidateSHA,
 		LargeBodyRowsPerDelivery: largeBodyRowsPerDelivery,
 		ExpectedLargeBodyCount:   cfg.LargeBodyCount,
 		ExtraSubmits:             &cfg.ExtraSubmits,
@@ -834,6 +862,26 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	return report, nil
 }
 
+const defaultMaxDrainPOSTRetries = 3
+
+var defaultDrainPOSTRetryBackoffs = []time.Duration{
+	100 * time.Millisecond,
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+}
+
+// postDrainRetryPolicy bounds retries for POST /message calls refused with
+// HTTP 503 inside the planned drain window by the verified drained upstream
+// before any message row has been persisted.
+type postDrainRetryPolicy struct {
+	inDrainWindow           func() bool
+	verifiedDrainedUpstream string
+	retryHubURL             string
+	maxRetries              int
+	backoffs                []time.Duration
+	onRetry                 func()
+}
+
 // makeLiveDeliver posts real user messages via POST /api/v1/agents/{id}/message
 // (posting 33 x 15,000-byte rows sequentially for 512 KiB deliveries while the
 // broker flusher holds a bounded deterministic group window so all 33 rows
@@ -843,7 +891,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 // itself. The CLI never calls /deliver directly. Each created message ID is
 // recorded via onID immediately after its POST succeeds so partial failures
 // still populate --message-ids-file.
-func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher, onID func(string), postAttempts *atomic.Int64) func(context.Context, string, string) (int, string, error) {
+func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher, onID func(string), postAttempts *atomic.Int64, retryPolicy *postDrainRetryPolicy) func(context.Context, string, string) (int, string, error) {
 	// Serialize only the POST /message phase per agent (so 33-row large
 	// groups do not interleave with periodic POSTs), while WaitForMessages runs
 	// unlocked so open-loop periodic ticks never block on debounce or /deliver.
@@ -890,7 +938,7 @@ func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher,
 			if postAttempts != nil {
 				postAttempts.Add(1)
 			}
-			id, st, err := createHubMessageRow(ctx, hc, cfg.MessageHubURL, cfg.UserToken, agentID, ch)
+			id, st, err := postHubMessageWithDrainRetry(ctx, hc, cfg.MessageHubURL, cfg.UserToken, agentID, ch, false, retryPolicy)
 			if err != nil {
 				postStatus = st
 				postErr = err
@@ -932,34 +980,35 @@ func makeLiveDeliverBaselineProbe(hc *http.Client, cfg *cliConfig, flusher *c19B
 	}
 }
 
-func createHubMessageRow(ctx context.Context, hc *http.Client, hubURL, userToken, agentID, chunk string) (string, int, error) {
-	return createHubMessageRowWithInterrupt(ctx, hc, hubURL, userToken, agentID, chunk, false)
+func createHubMessageRowWithInterrupt(ctx context.Context, hc *http.Client, hubURL, userToken, agentID, chunk string, interrupt bool) (string, int, error) {
+	id, st, _, err := createHubMessageRowRaw(ctx, hc, hubURL, userToken, agentID, chunk, interrupt)
+	return id, st, err
 }
 
-func createHubMessageRowWithInterrupt(ctx context.Context, hc *http.Client, hubURL, userToken, agentID, chunk string, interrupt bool) (string, int, error) {
+func createHubMessageRowRaw(ctx context.Context, hc *http.Client, hubURL, userToken, agentID, chunk string, interrupt bool) (string, int, []byte, error) {
 	bodyMap := map[string]any{"message": chunk}
 	if interrupt {
 		bodyMap["interrupt"] = true
 	}
 	payload, err := json.Marshal(bodyMap)
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hubURL+"/api/v1/agents/"+agentID+"/message", bytes.NewReader(payload))
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+userToken)
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", resp.StatusCode, &c19driver.HTTPStatusError{
+		return "", resp.StatusCode, raw, &c19driver.HTTPStatusError{
 			Status:   resp.StatusCode,
 			Upstream: resp.Header.Get("X-Cdt-Upstream"),
 			Err:      fmt.Errorf("POST /api/v1/agents/%s/message: %s", agentID, strings.TrimSpace(string(raw))),
@@ -969,12 +1018,128 @@ func createHubMessageRowWithInterrupt(ctx context.Context, hc *http.Client, hubU
 		MessageID string `json:"message_id"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return "", resp.StatusCode, fmt.Errorf("decode message response: %w", err)
+		return "", resp.StatusCode, raw, fmt.Errorf("decode message response: %w", err)
 	}
 	if out.MessageID == "" {
-		return "", resp.StatusCode, errors.New("POST /message response missing message_id")
+		return "", resp.StatusCode, raw, errors.New("POST /message response missing message_id")
 	}
-	return out.MessageID, resp.StatusCode, nil
+	return out.MessageID, resp.StatusCode, raw, nil
+}
+
+// responseBodyHasMessageID reports whether a non-2xx Hub error payload
+// indicates a message row was already persisted in Postgres (e.g.
+// shuttingDownDMError(msgID) or dispatchFailedError(msgID) setting
+// error.details.message_id). Retrying such a response would create a duplicate
+// row and is strictly forbidden.
+func responseBodyHasMessageID(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var payload struct {
+		MessageID string `json:"message_id"`
+		Details   struct {
+			MessageID string `json:"message_id"`
+		} `json:"details"`
+		Error struct {
+			MessageID string `json:"message_id"`
+			Details   struct {
+				MessageID string `json:"message_id"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return false
+	}
+	return strings.TrimSpace(payload.MessageID) != "" ||
+		strings.TrimSpace(payload.Details.MessageID) != "" ||
+		strings.TrimSpace(payload.Error.MessageID) != "" ||
+		strings.TrimSpace(payload.Error.Details.MessageID) != ""
+}
+
+// postHubMessageWithDrainRetry posts one message row and, ONLY when refused
+// with HTTP 503 inside the planned drain window by the verified drained
+// upstream before any message row exists (no message_id in error body),
+// retries with bounded backoff through policy.retryHubURL (--hub-url).
+// Any refusal outside the drain window, from a non-drained/unverified upstream,
+// with a persisted message_id, or after retry exhaustion is returned with
+// NonExcused=true so it always FAILS deliver_errors and never silently drops.
+func postHubMessageWithDrainRetry(
+	ctx context.Context,
+	hc *http.Client,
+	initialHubURL, userToken, agentID, chunk string,
+	interrupt bool,
+	policy *postDrainRetryPolicy,
+) (string, int, error) {
+	maxRetries := 0
+	retryURL := initialHubURL
+	if policy != nil {
+		maxRetries = policy.maxRetries
+		if policy.retryHubURL != "" {
+			retryURL = policy.retryHubURL
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		targetURL := initialHubURL
+		if attempt > 0 {
+			targetURL = retryURL
+		}
+		id, st, raw, err := createHubMessageRowRaw(ctx, hc, targetURL, userToken, agentID, chunk, interrupt)
+		if err == nil {
+			return id, st, nil
+		}
+		var se *c19driver.HTTPStatusError
+		hasSE := errors.As(err, &se)
+		eligible := policy != nil &&
+			policy.inDrainWindow != nil && policy.inDrainWindow() &&
+			st == http.StatusServiceUnavailable &&
+			hasSE &&
+			policy.verifiedDrainedUpstream != "" &&
+			se.Upstream == policy.verifiedDrainedUpstream &&
+			!responseBodyHasMessageID(raw)
+
+		if eligible && attempt < maxRetries {
+			if policy.onRetry != nil {
+				policy.onRetry()
+			}
+			var delay time.Duration
+			if len(policy.backoffs) > 0 {
+				idx := attempt
+				if idx >= len(policy.backoffs) {
+					idx = len(policy.backoffs) - 1
+				}
+				delay = policy.backoffs[idx]
+			}
+			if delay > 0 {
+				t := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return "", 0, &c19driver.HTTPStatusError{
+						Status:     0,
+						NonExcused: true,
+						Err:        fmt.Errorf("POST /message drain retry canceled after %d retry(s): %w", attempt+1, ctx.Err()),
+					}
+				case <-t.C:
+				}
+			}
+			continue
+		}
+
+		// Not eligible for retry, or retry budget exhausted: mark NonExcused so
+		// c19driver never silently excuses a dropped or failed message POST.
+		if hasSE {
+			se.NonExcused = true
+			if eligible && attempt > 0 {
+				se.Err = fmt.Errorf("drain retry budget exhausted after %d retries: %w", attempt, se.Err)
+			}
+			return "", st, se
+		}
+		return "", st, &c19driver.HTTPStatusError{
+			Status:     st,
+			NonExcused: true,
+			Err:        err,
+		}
+	}
 }
 
 // isBrokerSession429Body detects a broker conduit session 429 refusal that the

@@ -1358,3 +1358,196 @@ func TestR3_BrokerRPCsNeverCountAsAgentReplacementWork(t *testing.T) {
 	assert.Equal(t, int64(0), res.PostDrainReplacementWork,
 		"broker /logs RPCs must NEVER be credited as agent replacement work")
 }
+
+func TestParseFlags_CandidateSHA(t *testing.T) {
+	emptyEnv := func(string) string { return "" }
+	cfg, err := parseFlags([]string{
+		"--mode=phase2",
+		"--hub-url=http://lb.test",
+		"--agents-file=/tmp/agents.json",
+		"--user-token=tok",
+		"--candidate-sha=c91627855dbffde889053aa49f3c0f0b5397c7fc",
+	}, emptyEnv, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, "c91627855dbffde889053aa49f3c0f0b5397c7fc", cfg.CandidateSHA)
+
+	envMap := map[string]string{
+		"C19_CANDIDATE_SHA": "abcdef1234567890",
+	}
+	cfgEnv, err := parseFlags([]string{
+		"--mode=phase2",
+		"--hub-url=http://lb.test",
+		"--agents-file=/tmp/agents.json",
+		"--user-token=tok",
+	}, func(k string) string { return envMap[k] }, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, "abcdef1234567890", cfgEnv.CandidateSHA)
+}
+
+// TestPostHubMessageWithDrainRetry verifies all O3/T1 semantics:
+//   - live case: 2 drain-window pre-row 503s from verified drained upstream are
+//     retried through --hub-url, succeeding with retries counted separately and
+//     creating exactly 1 row per intended message;
+//   - 503 from surviving hub is NOT retried and returned NonExcused;
+//   - 503 outside drain window is NOT retried and returned NonExcused;
+//   - exhausted retry budget returns NonExcused (never excused in deliver_errors);
+//   - a POST that created a row (error body carries message_id) is NOT retried,
+//     preventing duplicate rows.
+func TestPostHubMessageWithDrainRetry(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("live_case_two_drain_window_503s_retried_through_hub_url", func(t *testing.T) {
+		var calls atomic.Int32
+		var rowsCreated atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			if n <= 2 {
+				w.Header().Set("X-Cdt-Upstream", "hub-b")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":{"code":"unavailable","message":"the server is shutting down; retry shortly"}}`)
+				return
+			}
+			rowsCreated.Add(1)
+			w.Header().Set("X-Cdt-Upstream", "hub-a")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"message_id":"msg-ok-1"}`)
+		}))
+		defer srv.Close()
+
+		var retries atomic.Int64
+		policy := &postDrainRetryPolicy{
+			inDrainWindow:           func() bool { return true },
+			verifiedDrainedUpstream: "hub-b",
+			retryHubURL:             srv.URL,
+			maxRetries:              3,
+			backoffs:                []time.Duration{time.Millisecond, time.Millisecond},
+			onRetry:                 func() { retries.Add(1) },
+		}
+
+		id, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hello", false, policy)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, st)
+		assert.Equal(t, "msg-ok-1", id)
+		assert.Equal(t, int64(2), retries.Load(), "must count and disclose exactly 2 retries")
+		assert.Equal(t, int32(1), rowsCreated.Load(), "must create exactly 1 row")
+		assert.Equal(t, int32(3), calls.Load())
+	})
+
+	t.Run("503_from_surviving_hub_not_retried_and_not_excused", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("X-Cdt-Upstream", "hub-a") // surviving hub, NOT hub-b
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"code":"unavailable","message":"surviving hub 503"}}`)
+		}))
+		defer srv.Close()
+
+		var retries atomic.Int64
+		policy := &postDrainRetryPolicy{
+			inDrainWindow:           func() bool { return true },
+			verifiedDrainedUpstream: "hub-b",
+			retryHubURL:             srv.URL,
+			maxRetries:              3,
+			backoffs:                []time.Duration{time.Millisecond},
+			onRetry:                 func() { retries.Add(1) },
+		}
+
+		_, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hello", false, policy)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, st)
+		assert.Equal(t, int64(0), retries.Load(), "surviving hub 503 must never be retried")
+		assert.Equal(t, int32(1), calls.Load())
+		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", "hub-b"),
+			"surviving hub POST 503 must NEVER be excused even when agent was on drained relay")
+	})
+
+	t.Run("503_outside_drain_window_not_retried_and_not_excused", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("X-Cdt-Upstream", "hub-b")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"code":"unavailable","message":"shutting down"}}`)
+		}))
+		defer srv.Close()
+
+		var retries atomic.Int64
+		policy := &postDrainRetryPolicy{
+			inDrainWindow:           func() bool { return false },
+			verifiedDrainedUpstream: "hub-b",
+			retryHubURL:             srv.URL,
+			maxRetries:              3,
+			backoffs:                []time.Duration{time.Millisecond},
+			onRetry:                 func() { retries.Add(1) },
+		}
+
+		_, _, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hello", false, policy)
+		require.Error(t, err)
+		assert.Equal(t, int64(0), retries.Load())
+		assert.Equal(t, int32(1), calls.Load())
+		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", "hub-b"))
+	})
+
+	t.Run("retries_exhausted_returns_non_excused_error", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("X-Cdt-Upstream", "hub-b")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"code":"unavailable","message":"shutting down"}}`)
+		}))
+		defer srv.Close()
+
+		var retries atomic.Int64
+		policy := &postDrainRetryPolicy{
+			inDrainWindow:           func() bool { return true },
+			verifiedDrainedUpstream: "hub-b",
+			retryHubURL:             srv.URL,
+			maxRetries:              3,
+			backoffs:                []time.Duration{time.Millisecond},
+			onRetry:                 func() { retries.Add(1) },
+		}
+
+		_, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hello", false, policy)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, st)
+		assert.Equal(t, int64(3), retries.Load())
+		assert.Equal(t, int32(4), calls.Load(), "1 initial attempt + 3 retries")
+		assert.Contains(t, err.Error(), "drain retry budget exhausted")
+		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", "hub-b"),
+			"exhausted drain retries must NEVER be excused")
+	})
+
+	t.Run("post_that_created_row_and_errored_must_not_retry_or_duplicate", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("X-Cdt-Upstream", "hub-b")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			// Matches Hub shuttingDownDMError(msgID) shape: row was already
+			// persisted before shutdown fired, so error.details.message_id is set.
+			_, _ = io.WriteString(w, `{"error":{"code":"unavailable","message":"the server is shutting down; retry shortly","details":{"message_id":"msg-persisted-1"}}}`)
+		}))
+		defer srv.Close()
+
+		var retries atomic.Int64
+		policy := &postDrainRetryPolicy{
+			inDrainWindow:           func() bool { return true },
+			verifiedDrainedUpstream: "hub-b",
+			retryHubURL:             srv.URL,
+			maxRetries:              3,
+			backoffs:                []time.Duration{time.Millisecond},
+			onRetry:                 func() { retries.Add(1) },
+		}
+
+		_, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hello", false, policy)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, st)
+		assert.Equal(t, int64(0), retries.Load(), "post-persist 503 with message_id must NEVER retry")
+		assert.Equal(t, int32(1), calls.Load(), "must not issue a second POST that would create a duplicate row")
+		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", "hub-b"))
+	})
+}

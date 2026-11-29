@@ -129,6 +129,12 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		PGRowsDelivered:        1455,
 		PGStateBreakdown:       map[string]int64{"delivered:delivered": 1455},
 		AllowUnevaluated:       []string{BarRotateTokenMix},
+		CandidateSHA:           "c91627855dbffde889053aa49f3c0f0b5397c7fc",
+		BuildProvenance: &Provenance{
+			BuildRevision:       "c91627855dbffde889053aa49f3c0f0b5397c7fc",
+			BuildRevisionSource: "vcs",
+			BuildVCSRevision:    "c91627855dbffde889053aa49f3c0f0b5397c7fc",
+		},
 	}
 	return res, opts
 }
@@ -1181,6 +1187,70 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarDeliverPasteP99, BarSendToReceiptMax, BarCombinedDeliver)
 			},
 		},
+		// O3 / T1: silently dropped POST, duplicate PG row, or non-excused POST 503 must FAIL.
+		{
+			name:        "o3_silently_dropped_post_fewer_pg_rows_than_post_attempts_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.DrainExcusedDeliverErrors = 2
+				opts.MessagePOSTAttempts = 1487
+				opts.MessageRowsCreated = 1485
+				opts.PGRowsTotal = 1485
+				opts.PGRowsDelivered = 1485
+			},
+		},
+		{
+			name:        "o3_duplicate_pg_row_exceeding_post_attempts_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.MessagePOSTAttempts = 1455
+				opts.MessageRowsCreated = 1455
+				opts.PGRowsTotal = 1456
+				opts.PGRowsDelivered = 1456
+			},
+		},
+		{
+			name:        "o3_non_excused_503_from_surviving_hub_or_exhausted_retries_fails",
+			wantVerdict: VerdictFail,
+			degrade: func(res *Result, _ *EvalOptions) {
+				// NonExcused HTTPStatusError must never be excused even inside the
+				// drain window for a drained-relay agent or drained upstream.
+				err503 := &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-b", NonExcused: true}
+				if ShouldExcuseServingNodeError(true, err503, "hub-b", "hub-b", "hub-b") {
+					res.DrainExcusedDeliverErrors = 1
+				} else {
+					res.DeliverErrors = 1
+				}
+			},
+		},
+		// O5: missing, invalid, or mismatched candidate SHA must yield non-waivable INCOMPLETE.
+		{
+			name:        "o5_missing_candidate_sha_non_waivable_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.CandidateSHA = ""
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarControlP99Added, BarDeliverErrors)
+			},
+		},
+		{
+			name:        "o5_invalid_candidate_sha_non_waivable_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.CandidateSHA = "not-a-valid-sha"
+			},
+		},
+		{
+			name:        "o5_mismatched_candidate_sha_vs_build_info_non_waivable_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.CandidateSHA = "1111111111111111111111111111111111111111"
+				opts.BuildProvenance = &Provenance{
+					BuildRevision:       "2222222222222222222222222222222222222222",
+					BuildRevisionSource: "vcs",
+					BuildVCSRevision:    "2222222222222222222222222222222222222222",
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -1192,6 +1262,43 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			assert.Equal(t, tc.wantVerdict, rep.Verdict, "degraded case %s verdict mismatch:\n%s", tc.name, FormatTable(rep))
 		})
 	}
+
+	// Positive counterpart for O3/T1: 2 pre-row drain-window 503 POSTs retried
+	// through --hub-url so every intended message ends as 1 delivered PG row
+	// PASSes with the retries disclosed.
+	t.Run("o3_drain_retried_posts_disclosed_and_passes", func(t *testing.T) {
+		res, opts := healthyDeliverResult()
+		opts.MessagePOSTAttempts = 1487
+		opts.MessageRowsCreated = 1487
+		opts.MessagePOSTDrainRetries = 2
+		opts.PGRowsTotal = 1487
+		opts.PGRowsDelivered = 1487
+		opts.PGStateBreakdown = map[string]int64{"delivered:delivered": 1487}
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictPassWithWaivers, rep.Verdict, "retried drain-window POSTs with 1:1 delivered PG rows must PASS_WITH_WAIVERS:\n%s", FormatTable(rep))
+		assert.Equal(t, int64(2), rep.Counts.MessagePOSTDrainRetries)
+		assert.Contains(t, findBar(t, rep.Bars, BarPGRowsDelivered).Observed, "post_drain_retries=2")
+		assert.Contains(t, findBar(t, rep.Bars, BarDeliverErrors).Observed, "post_drain_retries=2")
+	})
+
+	// Positive counterpart for O5: -buildvcs=false build (unavailable VCS info)
+	// with a valid --candidate-sha PASSes without mismatch, and an abbreviated
+	// prefix matching vcs.revision also PASSes.
+	t.Run("o5_buildvcs_false_and_prefix_match_pass", func(t *testing.T) {
+		res, opts := healthyDeliverResult()
+		opts.BuildProvenance = &Provenance{BuildRevisionSource: "unavailable"}
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictPassWithWaivers, rep.Verdict, FormatTable(rep))
+		assert.False(t, rep.Provenance.Mismatch)
+		assert.Equal(t, "unavailable", rep.Provenance.BuildRevisionSource)
+		assert.Equal(t, opts.CandidateSHA, rep.Provenance.CandidateSHA)
+
+		res2, opts2 := healthyDeliverResult()
+		opts2.CandidateSHA = "c9162785"
+		rep2 := BuildReport(res2, opts2)
+		assert.Equal(t, VerdictPassWithWaivers, rep2.Verdict, FormatTable(rep2))
+		assert.False(t, rep2.Provenance.Mismatch)
+	})
 
 	// Positive counterpart: 502 ("no HTTP endpoint configured") and 503
 	// inside the bounded broker relocation window are classified into

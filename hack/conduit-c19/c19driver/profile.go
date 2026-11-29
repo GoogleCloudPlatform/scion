@@ -16,6 +16,7 @@ package c19driver
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
@@ -143,6 +144,9 @@ type WorkloadParams struct {
 	UpstreamRelayMap           map[string]string `json:"upstream_relay_map,omitempty"`
 	StalledTunnel              bool              `json:"stalled_tunnel"`
 	FlowingBulkTCP             bool              `json:"flowing_bulk_tcp,omitempty"`
+	CandidateSHA               string            `json:"candidate_sha,omitempty"`
+	BuildRevision              string            `json:"build_revision,omitempty"`
+	CandidateSHAMismatch       string            `json:"candidate_sha_mismatch,omitempty"`
 	ProfileDeviations          []string          `json:"profile_deviations,omitempty"`
 }
 
@@ -178,6 +182,14 @@ func EvaluateProfileDeviations(mode Mode, w WorkloadParams) (all []string, byBar
 		for _, b := range bars {
 			byBar[b] = append(byBar[b], label)
 		}
+	}
+
+	if strings.TrimSpace(w.CandidateSHA) == "" {
+		add("candidate_sha_missing")
+	} else if !IsValidCandidateSHA(w.CandidateSHA) {
+		add(fmt.Sprintf("candidate_sha_invalid=%q", w.CandidateSHA))
+	} else if w.CandidateSHAMismatch != "" {
+		add(fmt.Sprintf("candidate_sha_mismatch=%s!=%s", w.CandidateSHA, w.BuildRevision))
 	}
 
 	if w.Agents < p.MinAgents {

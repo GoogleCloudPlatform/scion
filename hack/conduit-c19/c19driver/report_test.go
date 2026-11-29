@@ -175,6 +175,8 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		LargeBodyRowsPerDelivery: 33,
 		BrokerFlushMode:          "mirrored_v2_22_short_debounce",
 		BrokerDebounceMS:         150,
+		CandidateSHA:             "c91627855dbffde889053aa49f3c0f0b5397c7fc",
+		BuildProvenance:          &Provenance{BuildRevisionSource: "unavailable"},
 	})
 	assert.Equal(t, VerdictPass, rep.Verdict)
 	assert.True(t, rep.Pass, "all bars should pass: %+v", rep.Bars)
@@ -377,6 +379,8 @@ func TestBuildReport_PlannedDrainClauses(t *testing.T) {
 		DrainDeadline:          13 * time.Second,
 		DrainDeadlineTolerance: 5 * time.Second,
 		AllowUnevaluated:       []string{BarPlannedDrainRefusesNew},
+		CandidateSHA:           "c91627855dbffde889053aa49f3c0f0b5397c7fc",
+		BuildProvenance:        &Provenance{BuildRevisionSource: "unavailable"},
 	})
 	assert.Equal(t, VerdictPass, repOK.Verdict)
 	assert.True(t, findBar(t, repOK.Bars, BarPlannedDrain4503).Pass)

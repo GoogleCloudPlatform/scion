@@ -158,9 +158,18 @@ type EvalOptions struct {
 	RunTag string
 	// MessageRowsCreated is the count of Hub message rows whose POST returned 2xx.
 	MessageRowsCreated int64
-	// MessagePOSTAttempts is the total number of POST /message attempts issued
+	// MessagePOSTAttempts is the total number of intended POST /message rows
 	// (including timeouts/504s that may still have persisted a row in PG).
+	// Drain-window pre-row 503 retries for the same intended message are counted
+	// separately in MessagePOSTDrainRetries rather than inflating this count.
 	MessagePOSTAttempts int64
+	// MessagePOSTDrainRetries is the count of bounded drain-window retries
+	// issued for pre-row HTTP 503 refusals from the verified drained upstream.
+	MessagePOSTDrainRetries int64
+	// CandidateSHA is the CLI-supplied candidate Git commit SHA (--candidate-sha).
+	CandidateSHA string
+	// BuildProvenance optionally overrides ReadBinaryProvenance() for deterministic tests.
+	BuildProvenance *Provenance
 	// LargeBodyRowsPerDelivery records how many Hub message rows are bound per
 	// 512 KiB delivery (e.g. 33 for ceil(512KiB/15886) with \n\n join).
 	LargeBodyRowsPerDelivery int
@@ -204,6 +213,7 @@ type Report struct {
 	TimestampUTC               string         `json:"timestamp_utc"`
 	Mode                       Mode           `json:"mode"`
 	RunTag                     string         `json:"run_tag,omitempty"`
+	Provenance                 Provenance     `json:"provenance"`
 	HubURL                     string         `json:"hub_url,omitempty"`
 	MessageHubURL              string         `json:"message_hub_url,omitempty"`
 	BrokerHubURL               string         `json:"broker_hub_url,omitempty"`
@@ -248,6 +258,7 @@ type Report struct {
 		LargeBodyRowsPerDelivery        int            `json:"large_body_rows_per_delivery,omitempty"`
 		MessageRowsCreated              int64          `json:"message_rows_created,omitempty"`
 		MessagePOSTAttempts             int64          `json:"message_post_attempts,omitempty"`
+		MessagePOSTDrainRetries         int64          `json:"message_post_drain_retries,omitempty"`
 		RotateTokenSucceeded            int64          `json:"rotate_token_succeeded"`
 		RotateTokenErrors               int64          `json:"rotate_token_errors"`
 		BrokerRPCSucceeded              int64          `json:"broker_rpc_succeeded"`
@@ -466,6 +477,14 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	if hubGrace <= 0 && opts.DrainDeadline > 0 {
 		hubGrace = L6HubShutdownGrace
 	}
+	var baseProv Provenance
+	if opts.BuildProvenance != nil {
+		baseProv = *opts.BuildProvenance
+	} else {
+		baseProv = ReadBinaryProvenance()
+	}
+	r.Provenance = evaluateProvenance(opts.CandidateSHA, baseProv)
+
 	prof := L6ProfileForMode(r.Mode)
 	r.Workload = WorkloadParams{
 		Profile:                    prof.Name,
@@ -499,6 +518,9 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		UpstreamRelayMap:           res.UpstreamRelayMap,
 		StalledTunnel:              res.StalledTunnelEnabled,
 		FlowingBulkTCP:             res.FlowingBulkEnabled,
+		CandidateSHA:               r.Provenance.CandidateSHA,
+		BuildRevision:              r.Provenance.BuildRevision,
+		CandidateSHAMismatch:       r.Provenance.MismatchDetail,
 	}
 	allDevs, devsByBar := EvaluateProfileDeviations(r.Mode, r.Workload)
 	r.Workload.ProfileDeviations = allDevs
@@ -528,6 +550,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Counts.LargeBodyRowsPerDelivery = opts.LargeBodyRowsPerDelivery
 	r.Counts.MessageRowsCreated = opts.MessageRowsCreated
 	r.Counts.MessagePOSTAttempts = opts.MessagePOSTAttempts
+	r.Counts.MessagePOSTDrainRetries = opts.MessagePOSTDrainRetries
 	r.Counts.RotateTokenSucceeded = res.RotateTokenSucceeded
 	r.Counts.RotateTokenErrors = res.RotateTokenErrors
 	r.Counts.BrokerRPCSucceeded = res.BrokerRPCSucceeded
@@ -1240,6 +1263,10 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		badDeliveries := r.Counts.DeliverErrors + r.Counts.DeliverNonDelivered + r.Counts.LargeBodyErrors
 		deliverErrObs := fmt.Sprintf("errors=%d non_delivered=%d succeeded=%d", r.Counts.DeliverErrors, r.Counts.DeliverNonDelivered, r.Counts.DeliverSucceeded)
 		deliverErrNote := "broker-observed /deliver HTTP outcomes only (not PG row state; Postgres terminal state is checked by pg_rows_delivered)"
+		if r.Counts.MessagePOSTDrainRetries > 0 {
+			deliverErrObs += fmt.Sprintf(" post_drain_retries=%d", r.Counts.MessagePOSTDrainRetries)
+			deliverErrNote += fmt.Sprintf("; retried %d pre-row drain-window 503 POST(s) through --hub-url", r.Counts.MessagePOSTDrainRetries)
+		}
 		if r.Counts.FlusherNotReachedExhausted > 0 {
 			deliverErrObs += fmt.Sprintf(" not_reached_exhausted=%d", r.Counts.FlusherNotReachedExhausted)
 			deliverErrNote += fmt.Sprintf("; flusher exhausted 503/not_reached retries on %d batch(es)", r.Counts.FlusherNotReachedExhausted)
@@ -1268,7 +1295,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 			if opts.PGExternalFound > 0 && opts.PGExternalDelivered < opts.PGExternalFound {
 				bars = append(bars, BarResult{
 					Name:      BarPGRowsDelivered,
-					Threshold: fmt.Sprintf("delivered == found >= %d (100%% of run rows)", expectedMin),
+					Threshold: fmt.Sprintf("delivered == found == %d (100%% of run rows)", expectedMin),
 					Observed:  fmt.Sprintf("external_delivered=%d external_found=%d post_attempts=%d (reason=%q)", opts.PGExternalDelivered, opts.PGExternalFound, r.Counts.MessagePOSTAttempts, pgReason),
 					Value:     float64(opts.PGExternalDelivered),
 					Unit:      "rows",
@@ -1278,20 +1305,20 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 					Note:      "external Postgres verification reported non-delivered rows",
 				})
 			} else {
-				pgNumericOK := expectedMin > 0 && opts.PGExternalFound >= expectedMin && opts.PGExternalDelivered == opts.PGExternalFound
+				pgNumericOK := expectedMin > 0 && opts.PGExternalFound == expectedMin && opts.PGExternalDelivered == opts.PGExternalFound
 				pgWaivable := pgReason != "" && pgNumericOK
 				pgObs := fmt.Sprintf("unevaluated (no --pg-dsn; post_attempts=%d recorded_ids=%d)", r.Counts.MessagePOSTAttempts, r.Counts.MessageRowsCreated)
-				pgNote := "pass --pg-dsn (env C19_PG_DSN) to verify directly, or waive with --allow-unevaluated=pg_rows_delivered --pg-waiver-reason='<psql verification>' --pg-external-found=N --pg-external-delivered=N (checked against post_attempts)"
+				pgNote := "pass --pg-dsn (env C19_PG_DSN) to verify directly, or waive with --allow-unevaluated=pg_rows_delivered --pg-waiver-reason='<psql verification>' --pg-external-found=N --pg-external-delivered=N (checked == post_attempts)"
 				if pgWaivable {
 					pgObs = fmt.Sprintf("unevaluated (external_verification=%q external=%d/%d; post_attempts=%d)", pgReason, opts.PGExternalDelivered, opts.PGExternalFound, r.Counts.MessagePOSTAttempts)
 					pgNote = fmt.Sprintf("waivable with explicit external verification reason and matching numeric counts: %s (%d/%d)", pgReason, opts.PGExternalDelivered, opts.PGExternalFound)
 				} else if pgReason != "" {
-					pgObs = fmt.Sprintf("unevaluated (reason=%q missing/mismatched numeric evidence: external=%d/%d vs expected>=%d)", pgReason, opts.PGExternalDelivered, opts.PGExternalFound, expectedMin)
-					pgNote = "pg_rows_delivered waiver requires --pg-external-found >= post_attempts and --pg-external-delivered == --pg-external-found; free text alone is not waivable"
+					pgObs = fmt.Sprintf("unevaluated (reason=%q missing/mismatched numeric evidence: external=%d/%d vs expected==%d)", pgReason, opts.PGExternalDelivered, opts.PGExternalFound, expectedMin)
+					pgNote = "pg_rows_delivered waiver requires --pg-external-found == post_attempts and --pg-external-delivered == --pg-external-found; free text alone is not waivable"
 				}
 				bars = append(bars, BarResult{
 					Name:      BarPGRowsDelivered,
-					Threshold: "100% run rows delivered in PG (found >= POST attempts)",
+					Threshold: "100% run rows delivered in PG (found == POST attempts)",
 					Observed:  pgObs,
 					Unit:      "rows",
 					Required:  true,
@@ -1304,7 +1331,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		case opts.PGRowsQueryErr != "":
 			bars = append(bars, BarResult{
 				Name:      BarPGRowsDelivered,
-				Threshold: "100% run rows delivered in PG (found >= POST attempts)",
+				Threshold: "100% run rows delivered in PG (found == POST attempts)",
 				Observed:  fmt.Sprintf("query_error=%s", opts.PGRowsQueryErr),
 				Unit:      "rows",
 				Required:  true,
@@ -1313,8 +1340,11 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 				Note:      "Postgres verification query failed",
 			})
 		default:
-			pass := expectedMin > 0 && opts.PGRowsTotal >= expectedMin && opts.PGRowsDelivered == opts.PGRowsTotal
+			pass := expectedMin > 0 && opts.PGRowsTotal == expectedMin && opts.PGRowsDelivered == opts.PGRowsTotal
 			pgObs := fmt.Sprintf("delivered=%d found=%d post_attempts=%d recorded=%d", opts.PGRowsDelivered, opts.PGRowsTotal, r.Counts.MessagePOSTAttempts, r.Counts.MessageRowsCreated)
+			if r.Counts.MessagePOSTDrainRetries > 0 {
+				pgObs += fmt.Sprintf(" post_drain_retries=%d", r.Counts.MessagePOSTDrainRetries)
+			}
 			if len(r.PGCheck.StateBreakdown) > 0 {
 				keys := make([]string, 0, len(r.PGCheck.StateBreakdown))
 				for k := range r.PGCheck.StateBreakdown {
@@ -1335,13 +1365,16 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 				pgObs += fmt.Sprintf(" non_delivered=[%s]", strings.Join(preview, ","))
 			}
 			pgNote := "direct Postgres query over all run rows (by run_tag, recipients, and run window) independent of client HTTP success"
+			if r.Counts.MessagePOSTDrainRetries > 0 {
+				pgNote += fmt.Sprintf("; %d pre-row drain-window 503 POST(s) retried through --hub-url", r.Counts.MessagePOSTDrainRetries)
+			}
 			if r.Counts.FlusherNotReachedExhausted > 0 {
 				pgObs += fmt.Sprintf(" flusher_not_reached_exhausted=%d", r.Counts.FlusherNotReachedExhausted)
 				pgNote += fmt.Sprintf("; flusher exhausted 503/not_reached retries on %d batch(es)", r.Counts.FlusherNotReachedExhausted)
 			}
 			bars = append(bars, BarResult{
 				Name:      BarPGRowsDelivered,
-				Threshold: fmt.Sprintf("delivered == found >= %d (100%% of run rows)", expectedMin),
+				Threshold: fmt.Sprintf("delivered == found == %d (100%% of run rows)", expectedMin),
 				Observed:  pgObs,
 				Value:     float64(opts.PGRowsDelivered),
 				Unit:      "rows",
@@ -2126,6 +2159,12 @@ func FormatTable(r Report) string {
 	}
 	if r.Workload.BrokerUpstream != "" {
 		meta += fmt.Sprintf(" broker_upstream=%s", r.Workload.BrokerUpstream)
+	}
+	if r.Provenance.CandidateSHA != "" {
+		meta += fmt.Sprintf(" candidate_sha=%s", r.Provenance.CandidateSHA)
+		if r.Provenance.Mismatch {
+			meta += "(MISMATCH)"
+		}
 	}
 	fmt.Fprintf(&sb, "C19 Load Report [%s] mode=%s run_tag=%s agents=%d duration=%dms client_rpc_conc=%d broker_session_rpc_conc=%d%s\n",
 		verdictLabel, r.Mode, r.RunTag, r.AgentCount, r.DurationMS, r.Counts.MaxConcurrentBrokerRPCs, r.Counts.MaxConcurrentBrokerSessionRPCs, meta)
