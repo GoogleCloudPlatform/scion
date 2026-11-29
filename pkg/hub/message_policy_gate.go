@@ -73,6 +73,7 @@ type OTelMessagePolicyMetrics struct {
 	shadowDrops     metric.Int64Counter
 	admissionErrors metric.Int64Counter
 	uncovered       metric.Int64Counter
+	selfExemptions  metric.Int64Counter
 }
 
 // NewOTelMessagePolicyMetrics constructs OTel instruments for the message
@@ -102,12 +103,17 @@ func NewOTelMessagePolicyMetrics(mp metric.MeterProvider) (*OTelMessagePolicyMet
 	if err != nil {
 		return nil, err
 	}
+	selfExempt, err := meter.Int64Counter("scion.message_policy.self_delivery_exemptions", metric.WithUnit("{message}"))
+	if err != nil {
+		return nil, err
+	}
 	return &OTelMessagePolicyMetrics{
 		evaluations:     evals,
 		durationMs:      dur,
 		shadowDrops:     drops,
 		admissionErrors: admErrs,
 		uncovered:       uncov,
+		selfExemptions:  selfExempt,
 	}, nil
 }
 
@@ -199,6 +205,24 @@ func (s *Server) recordMessagePolicyUncovered(snap h2FactSnapshot) {
 		"project_id", snap.projectID,
 		"sender_id", snap.senderID,
 		"conversation_id", snap.convID,
+	)
+}
+
+func (s *Server) recordMessagePolicySelfExemption(surface, projectID, agentID string) {
+	s.messagePolicySelfExemptions.Add(1)
+	if m := s.messagePolicyMetrics.Load(); m != nil {
+		m.selfExemptions.Add(context.Background(), 1, metric.WithAttributes(
+			attribute.String("surface", surface),
+		))
+	}
+	log := s.messageLog
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Debug("message policy gate: skipping self-delivery unit",
+		"surface", surface,
+		"project_id", projectID,
+		"agent_id", agentID,
 	)
 }
 

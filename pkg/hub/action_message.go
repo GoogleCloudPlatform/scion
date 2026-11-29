@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -49,11 +50,37 @@ type messageAction struct {
 }
 
 type messageAuthorized struct {
-	payload  MessageEventPayload
-	agent    *store.Agent
-	auth     FireAuthority
-	autoWake bool
-	wake     bool
+	payload      MessageEventPayload
+	agent        *store.Agent
+	auth         FireAuthority
+	autoWake     bool
+	wake         bool
+	SelfDelivery bool
+}
+
+// scheduledMessageSelfDelivery classifies a deferred message fire as
+// self-delivery strictly via its RECORDED principal (never the scheduler
+// identity, CreatedBy history, or payload contents; CLI-SH §3.7,
+// ptone/scion#9950).
+func scheduledMessageSelfDelivery(auth FireAuthority, identity Identity, target *store.Agent) bool {
+	if target == nil || target.ID == "" {
+		return false
+	}
+	if auth.PrincipalKind != store.DelegationPrincipalAgent || auth.PrincipalID == "" {
+		return false
+	}
+	if identity == nil || isDelegatedAgentIdentity(identity) {
+		return false
+	}
+	agentIdent, ok := identity.(AgentIdentity)
+	if !ok || agentIdent.ID() != auth.PrincipalID {
+		return false
+	}
+	return messaging.IsSelfDelivery(
+		messaging.AgentPrincipalRef(auth.PrincipalID),
+		messaging.AgentPrincipalRef(target.ID),
+		false,
+	)
 }
 
 func (a *messageAction) Type() string {
@@ -232,11 +259,12 @@ func (a *messageAction) Authorize(
 	}
 
 	return &messageAuthorized{
-		payload:  payload,
-		agent:    agent,
-		auth:     auth,
-		autoWake: autoWake,
-		wake:     wake,
+		payload:      payload,
+		agent:        agent,
+		auth:         auth,
+		autoWake:     autoWake,
+		wake:         wake,
+		SelfDelivery: scheduledMessageSelfDelivery(auth, identity, agent),
 	}, nil, nil
 }
 
@@ -492,6 +520,10 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
 		return hubfire.FireOutcome{}, fmt.Errorf("no dispatcher available to deliver message")
+	}
+
+	if ma.SelfDelivery && s.experimentEnabled(experiments.MessagePolicies) {
+		s.recordMessagePolicySelfExemption("scheduled_message", req.ProjectID, agent.ID)
 	}
 
 	// Reconstruct structured message from payload to preserve traits like Plain.
