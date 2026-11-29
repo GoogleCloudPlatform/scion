@@ -182,7 +182,8 @@ func FuzzKitEmitter(f *testing.F) {
 					Source:  src,
 					Message: atifv18.TextMessage(c.s(true)),
 				}
-				if src == "agent" {
+				switch src {
+				case "agent":
 					m := c.s(false)
 					st.ModelName = &m
 					st.Metrics = &atifv18.Metrics{
@@ -210,7 +211,7 @@ func FuzzKitEmitter(f *testing.F) {
 							Content:      &txt,
 						})
 					}
-				} else if src == "user" {
+				case "user":
 					st.Extra = map[string]any{"scion": map[string]any{"scion_input_channel": "unknown"}}
 				}
 				if err := em.EmitStep(sid, st); err != nil {
