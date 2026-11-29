@@ -436,8 +436,8 @@ func TestConvertJob_PoisonPersistenceAndTransientRetry(t *testing.T) {
 	if sum4Skip.ConvertedRuns != 0 || sum4Skip.SkippedRuns != 2 || sum4Skip.ParseFailedRuns != 0 || sum4Skip.ExitCode() != ExitCodeOK {
 		t.Fatalf("Pass 4 unexpected summary: %+v", sum4Skip)
 	}
-	if sum4Skip.Runs[0].RunID != "run-crash" || sum4Skip.Runs[0].Status != RunStatusSkippedPreviouslyFail {
-		t.Fatalf("Pass 4 run-crash = %+v, want skipped_previously_failed", sum4Skip.Runs[0])
+	if len(sum4Skip.Runs) != 0 || sum4Skip.SkipCounts[RunStatusSkippedPreviouslyFail] != 1 || sum4Skip.SkipCounts[RunStatusSkippedAlreadyDone] != 1 {
+		t.Fatalf("Pass 4 routine skip counts = %+v (runs=%d), want 1 previously_failed + 1 already_converted and 0 per-run entries", sum4Skip.SkipCounts, len(sum4Skip.Runs))
 	}
 	if exec.calls.Load() != callsBefore {
 		t.Fatalf("Pass 4 converter calls = %d, want 0", exec.calls.Load()-callsBefore)

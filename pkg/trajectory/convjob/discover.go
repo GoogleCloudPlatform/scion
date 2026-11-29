@@ -37,9 +37,26 @@ const (
 	maxManifestBytes = 1 << 20
 
 	// DefaultDiscoveryPageSize bounds how many objects or prefixes each
-	// storage.List call fetches per page during streaming discovery.
-	DefaultDiscoveryPageSize = 500
+	// storage.List call fetches per page during streaming discovery (matches
+	// GCS's default 1000-item API page size).
+	DefaultDiscoveryPageSize = 1000
 )
+
+// listStorageError distinguishes a storage.List failure from an error returned
+// by a caller's per-candidate callback so Run can record transient per-project
+// listing failures without aborting remaining projects (contract-v3 §G).
+type listStorageError struct {
+	prefix string
+	err    error
+}
+
+func (e *listStorageError) Error() string {
+	return fmt.Sprintf("list prefix %s: %v", e.prefix, e.err)
+}
+
+func (e *listStorageError) Unwrap() error {
+	return e.err
+}
 
 // RunKey uniquely identifies a discovered run in storage.
 type RunKey struct {
@@ -327,7 +344,7 @@ func streamRunCandidatesForPrefix(ctx context.Context, store storage.Storage, hu
 			StartOffset: startOffset,
 		})
 		if err != nil {
-			return fmt.Errorf("list raw prefix %s: %w", prefix, err)
+			return &listStorageError{prefix: prefix, err: err}
 		}
 		for _, obj := range res.Objects {
 			if cand, ok := acc.add(obj); ok {
@@ -374,8 +391,10 @@ func DiscoverSingleRunCandidate(ctx context.Context, store storage.Storage, hubI
 // groups them by path-derived (project_id, agent_id, run_id) without
 // downloading any manifests (contract-v3 §E).
 //
-// For large hubs, prefer WalkRawProjects + StreamProjectRunCandidates (used by
-// Run) so parent memory stays bounded to one project/run at a time.
+// Candidates are returned in storage lexical full-path order (GCS order),
+// consistent with Run (contract-v3 §G). For large hubs, prefer
+// WalkRawProjects + StreamProjectRunCandidates (used by Run) so parent memory
+// stays bounded to one project/run at a time.
 func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, projectID string) ([]RunCandidate, error) {
 	var candidates []RunCandidate
 	collect := func(cand RunCandidate) error {
@@ -394,17 +413,6 @@ func DiscoverRunCandidates(ctx context.Context, store storage.Storage, hubID, pr
 			return nil, err
 		}
 	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		a, b := candidates[i].Key, candidates[j].Key
-		if a.ProjectID != b.ProjectID {
-			return a.ProjectID < b.ProjectID
-		}
-		if a.AgentID != b.AgentID {
-			return a.AgentID < b.AgentID
-		}
-		return a.RunID < b.RunID
-	})
 
 	return candidates, nil
 }
@@ -574,7 +582,7 @@ func discoverATIFMarkersPaged(ctx context.Context, store storage.Storage, hubID,
 			StartOffset: startOffset,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("list atif prefix %s: %w", prefix, err)
+			return nil, &listStorageError{prefix: prefix, err: err}
 		}
 		for _, obj := range res.Objects {
 			kind, mk, attempt, ok := parseATIFMarkerPath(hubID, obj.Name)

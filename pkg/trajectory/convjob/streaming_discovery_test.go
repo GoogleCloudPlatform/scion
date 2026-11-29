@@ -177,6 +177,13 @@ func TestDiscoverAndRun_StreamsPerProjectAndRunBounded(t *testing.T) {
 	if sum.SkippedRuns != expectedAlreadyDone {
 		t.Fatalf("SkippedRuns = %d, want %d", sum.SkippedRuns, expectedAlreadyDone)
 	}
+	if sum.SkipCounts[RunStatusSkippedAlreadyDone] != expectedAlreadyDone {
+		t.Fatalf("SkipCounts[%q] = %d, want %d", RunStatusSkippedAlreadyDone, sum.SkipCounts[RunStatusSkippedAlreadyDone], expectedAlreadyDone)
+	}
+	// Per contract-v3 §G, routine skips must not add per-run entries to Runs.
+	if len(sum.Runs) != expectedConverted {
+		t.Fatalf("len(sum.Runs) = %d, want %d (already-converted skips must not retain RunOutcome entries)", len(sum.Runs), expectedConverted)
+	}
 
 	// 1. Peak retained names in the streaming accumulator must be bounded by a
 	// single run (segsPerRun segments + segsPerRun manifests = 6), never the
@@ -281,6 +288,18 @@ func TestRun_RejectsConverterASAboveSingleRunAS(t *testing.T) {
 		}
 	})
 
+	t.Run("converter AS above default single-run AS (zero) fails", func(t *testing.T) {
+		_, err := Run(context.Background(), Options{
+			HubID: "hub-1",
+			Limits: trajectory.NormalizeLimits{
+				MaxAddressSpaceMiB: 8192,
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "--max-address-space-mib") || !strings.Contains(err.Error(), "--single-run-max-address-space-mib") {
+			t.Fatalf("err = %v, want explicit error when converter AS exceeds default single-run AS", err)
+		}
+	})
+
 	t.Run("negative address space limits fail", func(t *testing.T) {
 		if _, err := Run(context.Background(), Options{
 			HubID:  "hub-1",
@@ -295,4 +314,241 @@ func TestRun_RejectsConverterASAboveSingleRunAS(t *testing.T) {
 			t.Fatal("expected error for negative --single-run-max-address-space-mib")
 		}
 	})
+}
+
+// TestDiscoverAndRun_LocalLexicalOrderAndSiblingPrefixes verifies paginated
+// discovery on LocalStorage at page sizes 1..N when path components are
+// prefixes of siblings followed by bytes < '/' ('-workspace'/'-workspace-sub',
+// '<sess>/subagents/...'/'<sess>.jsonl', and sibling IDs p/p-2/p.3 at project,
+// agent, and run levels). Asserts exact inventory_seq, no duplicate run keys,
+// and the full run set.
+func TestDiscoverAndRun_LocalLexicalOrderAndSiblingPrefixes(t *testing.T) {
+	const hubID = "hub-lexical"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+
+	tCommit := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	// 1. Single run with 3 tricky Claude relPaths (3 segments each => seq=9).
+	trickyRelPaths := []string{
+		"-workspace/s1.jsonl",
+		"-workspace/s1/subagents/agent-a.jsonl",
+		"-workspace-sub/s2.jsonl",
+	}
+	projects := []string{"p", "p-2", "p.3"}
+	agents := []string{"dev", "dev-2", "dev.x"}
+	runs := []string{"r", "r-2", "r.3"}
+
+	wantSeqByKey := make(map[RunKey]int)
+	for _, proj := range projects {
+		for _, ag := range agents {
+			for _, runID := range runs {
+				key := RunKey{ProjectID: proj, AgentID: ag, RunID: runID}
+				if proj == "p" && ag == "dev" && runID == "r" {
+					for _, rel := range trickyRelPaths {
+						var byteStart int64
+						for s := 0; s < 3; s++ {
+							chunk := []byte(fmt.Sprintf("{\"line\":%d}\n", s))
+							writeRawSegment(t, loc, testSegmentSpec{
+								hubID: hubID, projectID: proj, agentID: ag, runID: runID,
+								harness: "claude", relPath: rel, generation: 0, byteStart: byteStart,
+								raw: chunk, committedAt: tCommit.Add(time.Duration(s) * time.Minute), v2: true,
+							})
+							byteStart += int64(len(chunk))
+						}
+					}
+					wantSeqByKey[key] = 9
+				} else {
+					writeRawSegment(t, loc, testSegmentSpec{
+						hubID: hubID, projectID: proj, agentID: ag, runID: runID,
+						harness: "claude", relPath: "-workspace/s1.jsonl", generation: 0, byteStart: 0,
+						raw: []byte("{\"line\":0}\n"), committedAt: tCommit, v2: true,
+					})
+					wantSeqByKey[key] = 1
+				}
+			}
+		}
+	}
+
+	for _, pageSize := range []int{1, 2, 3, 4, 5, 7, 10, 50} {
+		sum, err := Run(context.Background(), Options{
+			Storage:      loc,
+			HubID:        hubID,
+			BaseURI:      "file://" + rootDir + "/" + hubID,
+			Settle:       time.Hour,
+			SettleSet:    true,
+			Now:          func() time.Time { return tCommit.Add(4 * time.Hour) },
+			DryRun:       true,
+			InProcess:    true,
+			ListPageSize: pageSize,
+		})
+		if err != nil {
+			t.Fatalf("pageSize=%d Run: %v", pageSize, err)
+		}
+		if sum.DiscoveredRuns != len(wantSeqByKey) {
+			t.Fatalf("pageSize=%d DiscoveredRuns = %d, want %d", pageSize, sum.DiscoveredRuns, len(wantSeqByKey))
+		}
+		seen := make(map[RunKey]int, len(sum.Runs))
+		for _, r := range sum.Runs {
+			k := RunKey{ProjectID: r.ProjectID, AgentID: r.AgentID, RunID: r.RunID}
+			if _, dup := seen[k]; dup {
+				t.Fatalf("pageSize=%d duplicate run key %+v", pageSize, k)
+			}
+			seen[k] = r.InventorySeq
+			if wantSeq, ok := wantSeqByKey[k]; !ok {
+				t.Fatalf("pageSize=%d unexpected run key %+v", pageSize, k)
+			} else if r.InventorySeq != wantSeq {
+				t.Fatalf("pageSize=%d run %+v InventorySeq = %d, want %d", pageSize, k, r.InventorySeq, wantSeq)
+			}
+		}
+		if len(seen) != len(wantSeqByKey) {
+			t.Fatalf("pageSize=%d discovered %d unique runs, want %d", pageSize, len(seen), len(wantSeqByKey))
+		}
+	}
+}
+
+// TestRun_SummarySkipsBoundedByRoutineSkipCounts verifies contract-v3 §G:
+// retained Summary.Runs entries do not grow with the number of already-done
+// runs; routine skips are reported only in SkipCounts.
+func TestRun_SummarySkipsBoundedByRoutineSkipCounts(t *testing.T) {
+	const (
+		hubID       = "hub-skip-bound"
+		alreadyDone = 40
+		eligible    = 2
+	)
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	zero := int64(0)
+
+	for i := 0; i < alreadyDone+eligible; i++ {
+		runID := fmt.Sprintf("run-%03d", i)
+		writeRawSegment(t, loc, testSegmentSpec{
+			hubID: hubID, projectID: "proj-1", agentID: "agent-1", runID: runID,
+			harness: "claude", relPath: ".claude/projects/w/sess.jsonl", generation: 0, byteStart: 0,
+			raw: []byte("{\"line\":0}\n"), committedAt: tCommit, v2: true,
+		})
+		if i < alreadyDone {
+			mp := l1.CompletionMarkerObjectPath(hubID, "proj-1", "agent-1", runID, "claude-1", 1)
+			if _, err := loc.Upload(context.Background(), mp, bytes.NewReader([]byte(`{"schema_version":1}`)), storage.UploadOptions{
+				ContentType:       "application/json",
+				IfGenerationMatch: &zero,
+			}); err != nil {
+				t.Fatalf("upload marker %s: %v", mp, err)
+			}
+		}
+	}
+
+	sum, err := Run(context.Background(), Options{
+		Storage:   loc,
+		HubID:     hubID,
+		BaseURI:   "file://" + rootDir + "/" + hubID,
+		Settle:    time.Hour,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  &fakeClaudeExecutor{},
+		InProcess: true,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if sum.ConvertedRuns != eligible || sum.SkippedRuns != alreadyDone {
+		t.Fatalf("summary counts = converted:%d skipped:%d, want %d/%d", sum.ConvertedRuns, sum.SkippedRuns, eligible, alreadyDone)
+	}
+	if sum.SkipCounts[RunStatusSkippedAlreadyDone] != alreadyDone {
+		t.Fatalf("SkipCounts[%q] = %d, want %d", RunStatusSkippedAlreadyDone, sum.SkipCounts[RunStatusSkippedAlreadyDone], alreadyDone)
+	}
+	if len(sum.Runs) != eligible {
+		t.Fatalf("len(sum.Runs) = %d, want %d (already-done runs must not be retained in Summary.Runs)", len(sum.Runs), eligible)
+	}
+}
+
+type faultInjectingListStorage struct {
+	storage.Storage
+	failPrefix string
+	failErr    error
+}
+
+func (f *faultInjectingListStorage) List(ctx context.Context, opts storage.ListOptions) (*storage.ListResult, error) {
+	if f.failPrefix != "" && strings.HasPrefix(opts.Prefix, f.failPrefix) {
+		return nil, f.failErr
+	}
+	return f.Storage.List(ctx, opts)
+}
+
+// TestRun_TransientProjectListErrorContinuesAndExitsOne verifies contract-v3 §G:
+// a transient listing error in one project is recorded in Summary.ProjectErrors
+// while remaining projects still convert and ExitCode() returns 1; a storage
+// auth error aborts immediately.
+func TestRun_TransientProjectListErrorContinuesAndExitsOne(t *testing.T) {
+	const hubID = "hub-proj-err"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	for _, proj := range []string{"proj-a", "proj-b", "proj-c"} {
+		writeRawSegment(t, loc, testSegmentSpec{
+			hubID: hubID, projectID: proj, agentID: "agent-1", runID: "run-1",
+			harness: "claude", relPath: ".claude/projects/w/sess.jsonl", generation: 0, byteStart: 0,
+			raw: []byte("{\"line\":0}\n"), committedAt: tCommit, v2: true,
+		})
+	}
+
+	// 1. Transient error on proj-b raw listing: proj-a and proj-c convert; exit code 1.
+	transientStore := &faultInjectingListStorage{
+		Storage:    loc,
+		failPrefix: l1.RawPrefix(hubID, "proj-b"),
+		failErr:    fmt.Errorf("transient 503 backend error"),
+	}
+	sum, err := Run(context.Background(), Options{
+		Storage:   transientStore,
+		HubID:     hubID,
+		BaseURI:   "file://" + rootDir + "/" + hubID,
+		Settle:    time.Hour,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  &fakeClaudeExecutor{},
+		InProcess: true,
+	})
+	if err != nil {
+		t.Fatalf("transient project list error must not abort Run, got err=%v", err)
+	}
+	if sum.ConvertedRuns != 2 {
+		t.Fatalf("ConvertedRuns = %d, want 2 (proj-a and proj-c)", sum.ConvertedRuns)
+	}
+	if len(sum.ProjectErrors) != 1 || sum.ProjectErrors[0].ProjectID != "proj-b" {
+		t.Fatalf("ProjectErrors = %+v, want 1 error for proj-b", sum.ProjectErrors)
+	}
+	if sum.ExitCode() != ExitCodeFatal {
+		t.Fatalf("ExitCode() = %d, want %d", sum.ExitCode(), ExitCodeFatal)
+	}
+
+	// 2. Auth error on proj-b aborts immediately (proj-c is never processed).
+	authStore := &faultInjectingListStorage{
+		Storage:    loc,
+		failPrefix: l1.RawPrefix(hubID, "proj-b"),
+		failErr:    storage.ErrAccessDenied,
+	}
+	_, err = Run(context.Background(), Options{
+		Storage:   authStore,
+		HubID:     hubID,
+		BaseURI:   "file://" + rootDir + "/" + hubID,
+		Settle:    time.Hour,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  &fakeClaudeExecutor{},
+		InProcess: true,
+		Reconvert: true,
+	})
+	if err == nil || !IsStorageAuthError(err) {
+		t.Fatalf("expected immediate storage auth error, got err=%v", err)
+	}
 }

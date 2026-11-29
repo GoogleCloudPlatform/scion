@@ -18,6 +18,7 @@ package convjob
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 )
 
@@ -147,7 +149,43 @@ func TestCloudRunFitness_NonRootReadOnlyCwdAndWorkDir(t *testing.T) {
 		t.Errorf("expected read-only dir to remain empty, found %d entries", len(roEntries))
 	}
 
-	// 2. Follow-up 10 CLI exit code check: --max-address-space-mib above
+	// 2. Verify SandboxExecutor scrubs ambient sensitive env vars under
+	// AllowCurrentNonRoot.
+	envBin, err := exec.LookPath("env")
+	if err != nil {
+		t.Fatalf("LookPath(env): %v", err)
+	}
+	t.Setenv("SCION_HUB_TOKEN", "must-not-leak-to-converter")
+	t.Setenv("GOOGLE_API_KEY", "must-not-leak-to-converter")
+	sbExec, err := trajectory.NewSandboxExecutor(trajectory.SandboxExecutorConfig{
+		HomeDir:             workDir,
+		AllowCurrentNonRoot: true,
+		SelfExe:             sciontoolBin,
+	})
+	if err != nil {
+		t.Fatalf("NewSandboxExecutor: %v", err)
+	}
+	envRes, err := sbExec.Execute(context.Background(), trajectory.NormalizeExecRequest{
+		Command: []string{envBin},
+		Limits: trajectory.NormalizeLimits{
+			CPUSeconds:         10,
+			MaxAddressSpaceMiB: 512,
+		},
+		Timeout: 10 * time.Second,
+	})
+	if err != nil || envRes.ExitCode != 0 {
+		t.Fatalf("sandbox env check failed: err=%v res=%+v", err, envRes)
+	}
+	var childEnvLines []string
+	for _, line := range envRes.StdoutLines {
+		childEnvLines = append(childEnvLines, string(line))
+	}
+	childEnv := strings.Join(childEnvLines, "\n")
+	if strings.Contains(childEnv, "SCION_HUB_TOKEN") || strings.Contains(childEnv, "GOOGLE_API_KEY") || strings.Contains(childEnv, "must-not-leak") {
+		t.Fatalf("ambient secrets leaked into sandboxed child environment:\n%s", childEnv)
+	}
+
+	// 3. CLI exit code check: --max-address-space-mib above
 	// --single-run-max-address-space-mib must exit 1 with an explicit error.
 	badCmd := exec.Command(
 		sciontoolBin, "trajectory", "convert",

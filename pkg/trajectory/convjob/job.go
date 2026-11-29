@@ -16,6 +16,7 @@ package convjob
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -177,20 +178,48 @@ type RunOutcome struct {
 	Error                 string `json:"error,omitempty"`
 }
 
-// Summary is the structured output of a converter job invocation.
-type Summary struct {
-	HubID           string       `json:"hub_id"`
-	DryRun          bool         `json:"dry_run"`
-	DiscoveredRuns  int          `json:"discovered_runs"`
-	ConvertedRuns   int          `json:"converted_runs"`
-	ParseFailedRuns int          `json:"parse_failed_runs"`
-	SkippedRuns     int          `json:"skipped_runs"`
-	Runs            []RunOutcome `json:"runs"`
+// ProjectError records a transient storage listing error for a single project
+// so remaining projects continue processing while the job exits non-zero (1)
+// at the end (contract-v3 §G).
+type ProjectError struct {
+	ProjectID string `json:"project_id"`
+	Error     string `json:"error"`
 }
 
-// ExitCode returns 0 when all selected runs converted or skipped cleanly, or 2
-// when at least one run ended in parse_failed.
+// Summary is the structured output of a converter job invocation.
+//
+// Per contract-v3 §G, routine skips (skipped_already_converted,
+// skipped_previously_failed, skipped_no_converter, skipped_filtered) are
+// aggregated in SkipCounts rather than appended to Runs so parent memory does
+// not grow with hub history. Runs retains entries for converted, parse_failed,
+// skipped_unsettled, skipped_max_runs, and dry_run outcomes.
+type Summary struct {
+	HubID           string         `json:"hub_id"`
+	DryRun          bool           `json:"dry_run"`
+	DiscoveredRuns  int            `json:"discovered_runs"`
+	ConvertedRuns   int            `json:"converted_runs"`
+	ParseFailedRuns int            `json:"parse_failed_runs"`
+	SkippedRuns     int            `json:"skipped_runs"`
+	SkipCounts      map[string]int `json:"skip_counts,omitempty"`
+	ProjectErrors   []ProjectError `json:"project_errors,omitempty"`
+	Runs            []RunOutcome   `json:"runs"`
+}
+
+func (s *Summary) recordRoutineSkip(status string) {
+	s.SkippedRuns++
+	if s.SkipCounts == nil {
+		s.SkipCounts = make(map[string]int)
+	}
+	s.SkipCounts[status]++
+}
+
+// ExitCode returns 1 when any project hit a transient listing error, 2 when at
+// least one run ended in parse_failed, or 0 when all selected runs converted
+// or skipped cleanly.
 func (s *Summary) ExitCode() int {
+	if s != nil && len(s.ProjectErrors) > 0 {
+		return ExitCodeFatal
+	}
 	if s != nil && s.ParseFailedRuns > 0 {
 		return ExitCodeParseFailed
 	}
@@ -312,9 +341,13 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	if effectiveConvAS == 0 {
 		effectiveConvAS = DefaultConverterMaxAddressSpaceMiB
 	}
-	if opts.SingleRunLimits.MaxAddressSpaceMiB > 0 && effectiveConvAS > opts.SingleRunLimits.MaxAddressSpaceMiB {
+	effectiveSingleRunAS := opts.SingleRunLimits.MaxAddressSpaceMiB
+	if effectiveSingleRunAS == 0 {
+		effectiveSingleRunAS = DefaultSingleRunMaxAddressSpaceMiB
+	}
+	if effectiveConvAS > effectiveSingleRunAS {
 		return nil, fmt.Errorf("--max-address-space-mib (%d) must not exceed --single-run-max-address-space-mib (%d)",
-			effectiveConvAS, opts.SingleRunLimits.MaxAddressSpaceMiB)
+			effectiveConvAS, effectiveSingleRunAS)
 	}
 	if opts.MaxStdoutBytes < 0 {
 		return nil, fmt.Errorf("--max-stdout-bytes must be non-negative (got %d)", opts.MaxStdoutBytes)
@@ -399,10 +432,19 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 		// moving to the next project (contract-v3 §F).
 		markerIdx, err := discoverATIFMarkersPaged(ctx, store, hubID, projectID, pageSize)
 		if err != nil {
-			return err
+			if IsStorageAuthError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				return err
+			}
+			// Transient listing error in one project: record it (never marked)
+			// and continue remaining projects; exit 1 at end (contract-v3 §G).
+			summary.ProjectErrors = append(summary.ProjectErrors, ProjectError{
+				ProjectID: projectID,
+				Error:     err.Error(),
+			})
+			return nil
 		}
 
-		return streamRunCandidatesForPrefix(ctx, store, hubID, l1.RawPrefix(hubID, projectID), pageSize, opts.onDiscoveryAccumulatorPeak, func(cand RunCandidate) error {
+		streamErr := streamRunCandidatesForPrefix(ctx, store, hubID, l1.RawPrefix(hubID, projectID), pageSize, opts.onDiscoveryAccumulatorPeak, func(cand RunCandidate) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -430,23 +472,13 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 				ParserVersion: pv,
 				InventorySeq:  cand.InventorySeq,
 			}
-			completedPath, hasCompletionMarker := markerIdx.Completed[mk]
-			failedPath, hasFailedMarker := markerIdx.Failed[mk]
+			_, hasCompletionMarker := markerIdx.Completed[mk]
+			_, hasFailedMarker := markerIdx.Failed[mk]
 			existingAttempts := markerIdx.Attempts[mk]
 
 			if cand.ListingErr != nil {
 				if pv != "" && supported && !opts.Reconvert && hasFailedMarker {
-					summary.SkippedRuns++
-					summary.Runs = append(summary.Runs, RunOutcome{
-						ProjectID:     cand.Key.ProjectID,
-						AgentID:       cand.Key.AgentID,
-						RunID:         cand.Key.RunID,
-						Harness:       cand.Harness,
-						ParserVersion: pv,
-						InventorySeq:  cand.InventorySeq,
-						Status:        RunStatusSkippedPreviouslyFail,
-						MarkerPath:    failedPath,
-					})
+					summary.recordRoutineSkip(RunStatusSkippedPreviouslyFail)
 					return nil
 				}
 				out := RunOutcome{
@@ -473,47 +505,20 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 				if opts.ParserVersion != "" {
 					status = RunStatusSkippedFiltered
 				}
-				summary.SkippedRuns++
-				summary.Runs = append(summary.Runs, RunOutcome{
-					ProjectID:    cand.Key.ProjectID,
-					AgentID:      cand.Key.AgentID,
-					RunID:        cand.Key.RunID,
-					Harness:      cand.Harness,
-					InventorySeq: cand.InventorySeq,
-					Status:       status,
-				})
+				summary.recordRoutineSkip(status)
 				return nil
 			}
 
 			// 3. Listing-only completion-marker and failed-marker checks (zero
 			// per-run HEAD/Exists calls and zero manifest downloads, contract-v3 §F).
+			// Routine skips are aggregated in SkipCounts only (contract-v3 §G).
 			if !opts.Reconvert {
 				if hasCompletionMarker {
-					summary.SkippedRuns++
-					summary.Runs = append(summary.Runs, RunOutcome{
-						ProjectID:     cand.Key.ProjectID,
-						AgentID:       cand.Key.AgentID,
-						RunID:         cand.Key.RunID,
-						Harness:       cand.Harness,
-						ParserVersion: pv,
-						InventorySeq:  cand.InventorySeq,
-						Status:        RunStatusSkippedAlreadyDone,
-						MarkerPath:    completedPath,
-					})
+					summary.recordRoutineSkip(RunStatusSkippedAlreadyDone)
 					return nil
 				}
 				if hasFailedMarker {
-					summary.SkippedRuns++
-					summary.Runs = append(summary.Runs, RunOutcome{
-						ProjectID:     cand.Key.ProjectID,
-						AgentID:       cand.Key.AgentID,
-						RunID:         cand.Key.RunID,
-						Harness:       cand.Harness,
-						ParserVersion: pv,
-						InventorySeq:  cand.InventorySeq,
-						Status:        RunStatusSkippedPreviouslyFail,
-						MarkerPath:    failedPath,
-					})
+					summary.recordRoutineSkip(RunStatusSkippedPreviouslyFail)
 					return nil
 				}
 			}
@@ -621,6 +626,22 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 			summary.Runs = append(summary.Runs, outcome)
 			return nil
 		})
+		if streamErr != nil {
+			var listErr *listStorageError
+			if errors.As(streamErr, &listErr) &&
+				!IsStorageAuthError(listErr.err) &&
+				!errors.Is(listErr.err, context.Canceled) &&
+				!errors.Is(listErr.err, context.DeadlineExceeded) &&
+				ctx.Err() == nil {
+				summary.ProjectErrors = append(summary.ProjectErrors, ProjectError{
+					ProjectID: projectID,
+					Error:     listErr.Error(),
+				})
+				return nil
+			}
+			return streamErr
+		}
+		return nil
 	}
 
 	if opts.ProjectID != "" {

@@ -627,8 +627,8 @@ func TestConvertJob_SectionD_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run 3 error: %v", err)
 	}
-	if sum3.SkippedRuns != 1 || sum3.Runs[0].Status != RunStatusSkippedAlreadyDone {
-		t.Fatalf("Run 3 summary = %+v, want skipped_already_converted", sum3)
+	if sum3.SkippedRuns != 1 || sum3.SkipCounts[RunStatusSkippedAlreadyDone] != 1 || len(sum3.Runs) != 0 {
+		t.Fatalf("Run 3 summary = %+v, want skipped_already_converted counter without per-run entry", sum3)
 	}
 	if exec.calls.Load() != callsBefore {
 		t.Fatal("Run 3 invoked converter despite completion marker existing")

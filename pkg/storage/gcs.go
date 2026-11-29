@@ -425,6 +425,11 @@ func (s *GCSStorage) List(ctx context.Context, opts ListOptions) (*ListResult, e
 	}
 
 	it := s.bucket.Objects(ctx, query)
+	if opts.MaxResults > 0 {
+		// Fetch one extra item beyond MaxResults so the NextOffset peek
+		// does not waste a second GCS API page or discard half a 1000-item page.
+		it.PageInfo().MaxSize = opts.MaxResults + 1
+	}
 
 	result := &ListResult{}
 	count := 0

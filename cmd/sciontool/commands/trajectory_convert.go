@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"sort"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
@@ -91,10 +92,23 @@ command must run as a non-root user (for example, pass --user in docker run);
 the sandbox executor fails closed when invoked as UID 0 without a privilege-drop
 target.
 
+Cloud Run gen2 memory note: on Cloud Run gen2, /tmp (and in-memory empty_dir
+volumes) count against the container's memory limit. Size the container memory
+to hold parent, single-run worker, and converter RSS (soft-capped by
+--gomemlimit) plus one run's spooled files under --work-dir.
+
+Summary output: routine skips (skipped_already_converted,
+skipped_previously_failed, skipped_no_converter, skipped_filtered) are
+reported as per-status counts in skip_counts rather than per-run entries in
+runs so parent memory stays bounded across large hub histories. Transient
+per-project listing errors are recorded in project_errors and cause exit 1
+after remaining projects finish.
+
 Exit codes:
   0  Every selected run converted or skipped cleanly.
   2  One or more runs ended in parse_failed (others completed).
-  1  Fatal error (invalid flags, unsupported parser version, or storage auth failure).`,
+  1  Fatal error (invalid flags, unsupported parser version, storage auth
+     failure, or transient project listing error).`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTrajectoryConvert(cmd, flags)
 		},
@@ -136,26 +150,6 @@ func runTrajectoryConvert(cmd *cobra.Command, flags *trajectoryConvertFlags) err
 	}
 	if flags.storageURL == "" {
 		return fmt.Errorf("--storage is required")
-	}
-	if flags.maxAddressSpaceMiB < 0 {
-		return fmt.Errorf("--max-address-space-mib must be non-negative (got %d)", flags.maxAddressSpaceMiB)
-	}
-	if flags.singleRunMaxAddressSpaceMiB < 0 {
-		return fmt.Errorf("--single-run-max-address-space-mib must be non-negative (got %d)", flags.singleRunMaxAddressSpaceMiB)
-	}
-	if flags.singleRun == "" {
-		effectiveConvAS := flags.maxAddressSpaceMiB
-		if effectiveConvAS == 0 {
-			effectiveConvAS = convjob.DefaultConverterMaxAddressSpaceMiB
-		}
-		effectiveSingleRunAS := flags.singleRunMaxAddressSpaceMiB
-		if effectiveSingleRunAS == 0 {
-			effectiveSingleRunAS = convjob.DefaultSingleRunMaxAddressSpaceMiB
-		}
-		if effectiveConvAS > effectiveSingleRunAS {
-			return fmt.Errorf("--max-address-space-mib (%d) must not exceed --single-run-max-address-space-mib (%d)",
-				effectiveConvAS, effectiveSingleRunAS)
-		}
 	}
 
 	opts := convjob.Options{
@@ -243,6 +237,23 @@ func writeTrajectoryConvertSummary(w io.Writer, summary *convjob.Summary, format
 		summary.HubID, summary.DiscoveredRuns, summary.ConvertedRuns, summary.ParseFailedRuns, summary.SkippedRuns, summary.DryRun)
 	if err != nil {
 		return err
+	}
+	if len(summary.SkipCounts) > 0 {
+		keys := make([]string, 0, len(summary.SkipCounts))
+		for k := range summary.SkipCounts {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if _, err := fmt.Fprintf(w, "  skip_count status=%q count=%d\n", k, summary.SkipCounts[k]); err != nil {
+				return err
+			}
+		}
+	}
+	for _, pe := range summary.ProjectErrors {
+		if _, err := fmt.Fprintf(w, "  project_error project=%q error=%q\n", pe.ProjectID, pe.Error); err != nil {
+			return err
+		}
 	}
 	for _, r := range summary.Runs {
 		line := fmt.Sprintf("  %s project=%q agent=%q run=%q harness=%q pv=%q seq=%d",
