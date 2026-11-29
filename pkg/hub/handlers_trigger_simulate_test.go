@@ -777,7 +777,7 @@ func TestTriggerSimulate(t *testing.T) {
 		require.NoError(t, err)
 		storedCD.ActionPayload = `{"template":"default","task":"hi","agentRole":"full"}`
 		storedCD.Actions = []store.TriggerAction{{Type: store.TriggerActionDispatchAgent, Payload: storedCD.ActionPayload}}
-		require.NoError(t, f.store.UpdateTrigger(ctx, storedCD))
+		require.NoError(t, f.store.UpdateTrigger(ctx, storedCD, store.TriggerFieldMask{ActionPayload: true, Actions: true}, storedCD.AuthorizationRevision, storedCD.AuthorizationRevision != 0, nil))
 
 		trDispatchLostCreate := createTrig(revokedAuth, CreateTriggerRequest{
 			Name:   "purity-dispatch-lost-create",
