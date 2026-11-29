@@ -42,6 +42,10 @@ const (
 	HandlingRejectMapping   = "reject:mapping"
 	HandlingOutcomeFailed   = "outcome:on_failed:"
 	HandlingOutcomeUncert   = "outcome:on_uncertain:"
+
+	// MaxChainTraceBytes bounds the serialized engine trace per message-policy
+	// ChainRun (well below ruleengine.MaxChainTraceBytesCeiling).
+	MaxChainTraceBytes = 16 * 1024
 )
 
 // ChainStepInput is one authored step passed into the P1 ChainRun adapter.
@@ -140,12 +144,6 @@ func IsCELChainSupported(steps []ChainStepInput) bool {
 		}
 	}
 	return true
-}
-
-// IsP1ChainSupported is an alias for IsCELChainSupported retained for callers
-// expecting the P1 predicate name.
-func IsP1ChainSupported(steps []ChainStepInput) bool {
-	return IsCELChainSupported(steps)
 }
 
 // LegacyReservedJudgmentNames returns the reserved legacy judgment-carry
@@ -282,6 +280,77 @@ func makeChainStepPolicy(steps []ChainStepInput) ruleengine.StepPolicy {
 	}
 }
 
+// prepareCELChainEval normalizes ctx and runs the shared pre-run ctx/budget
+// checks for EvaluateLegacyCELChain, EvaluateChain, and EvaluateChainTest.
+func prepareCELChainEval(
+	ctx context.Context,
+	source string,
+	opts []EvalOption,
+) (context.Context, evalConfig, *Classification) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		cls := ClassifyError(&ruleengine.FailedError{Reason: celengine.ReasonCanceled, Cause: err})
+		cls.ChainProvenance = NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassCanceled), cls.Reason)
+		return ctx, evalConfig{}, &cls
+	}
+	cfg := applyEvalOpts(opts)
+	if cfg.tracker != nil && cfg.tracker.Exhausted() {
+		cls := ClassifyError(ruleengine.ErrBudgetExhausted)
+		cls.ChainProvenance = NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassBudget), cls.Reason)
+		return ctx, cfg, &cls
+	}
+	return ctx, cfg, nil
+}
+
+// runCELChain constructs and drives an inline-only ruleengine.ChainRun using
+// shared A1 domains, ChainLimits, StepPolicy, and provenance classification.
+func (e *Evaluator) runCELChain(
+	ctx context.Context,
+	steps []ChainStepInput,
+	elements []ruleengine.ChainElement,
+	enricher ruleengine.Enricher,
+	reserved []string,
+	source string,
+	rejectReason string,
+	rejectRemediation string,
+	facts Facts,
+	cfg evalConfig,
+) Classification {
+	inlineDom := ruleengine.Domain{
+		Ctx: ctx,
+		Budget: ruleengine.Budget{
+			MaxEvalTime: cfg.maxEvalTime,
+			Tracker:     cfg.tracker,
+		},
+	}
+	ioDom := ruleengine.Domain{
+		Ctx: ctx,
+	}
+
+	act := NewChainBaseActivation(facts)
+	run, err := e.engine.NewChainRun(
+		ruleengine.ChainDomains{Inline: inlineDom, IO: ioDom},
+		ruleengine.Chain{Elements: elements},
+		ruleengine.Input{Activation: act.Map()},
+		ruleengine.ChainLimits{
+			MaxElements:   MaxChainSteps,
+			MaxTraceBytes: MaxChainTraceBytes,
+		},
+		makeChainStepPolicy(steps),
+		enricher,
+		reserved,
+	)
+	if err != nil {
+		cls := ClassifyError(err)
+		cls.ChainProvenance = NewPreRunChainProvenanceWithSource(source, string(ruleengine.StepClassFailed), cls.Reason)
+		return cls
+	}
+
+	return driveChainRunWithSource(run, steps, source, rejectReason, rejectRemediation)
+}
+
 // EvaluateLegacyCELChain evaluates a legacy CEL-only policy (chain == NULL &&
 // system_one_rule == "") through ruleengine.ChainRun using MapLegacyToSteps
 // ([violation{id:"violation"}]) in the v1 CEL environment as a Source-form
@@ -300,19 +369,9 @@ func (e *Evaluator) EvaluateLegacyCELChain(
 	facts Facts,
 	opts ...EvalOption,
 ) Classification {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		cls := ClassifyError(&ruleengine.FailedError{Reason: celengine.ReasonCanceled, Cause: err})
-		cls.ChainProvenance = NewPreRunChainProvenanceWithSource(ChainSourceLegacyMapped, string(ruleengine.StepClassCanceled), cls.Reason)
-		return cls
-	}
-	cfg := applyEvalOpts(opts)
-	if cfg.tracker != nil && cfg.tracker.Exhausted() {
-		cls := ClassifyError(ruleengine.ErrBudgetExhausted)
-		cls.ChainProvenance = NewPreRunChainProvenanceWithSource(ChainSourceLegacyMapped, string(ruleengine.StepClassBudget), cls.Reason)
-		return cls
+	ctx, cfg, preErr := prepareCELChainEval(ctx, ChainSourceLegacyMapped, opts)
+	if preErr != nil {
+		return *preErr
 	}
 
 	mapped := MapLegacyToSteps(violationRule, "")
@@ -342,37 +401,18 @@ func (e *Evaluator) EvaluateLegacyCELChain(
 		}
 	}
 
-	inlineDom := ruleengine.Domain{
-		Ctx: ctx,
-		Budget: ruleengine.Budget{
-			MaxEvalTime: cfg.maxEvalTime,
-			Tracker:     cfg.tracker,
-		},
-	}
-	ioDom := ruleengine.Domain{
-		Ctx: ctx,
-	}
-
-	act := NewChainBaseActivation(facts)
-	run, err := e.engine.NewChainRun(
-		ruleengine.ChainDomains{Inline: inlineDom, IO: ioDom},
-		ruleengine.Chain{Elements: elements},
-		ruleengine.Input{Activation: act.Map()},
-		ruleengine.ChainLimits{
-			MaxElements:   MaxChainSteps,
-			MaxTraceBytes: 16 * 1024,
-		},
-		makeChainStepPolicy(steps),
+	return e.runCELChain(
+		ctx,
+		steps,
+		elements,
 		legacyJudgmentEnricher{judgments: facts.Judgments},
 		LegacyReservedJudgmentNames(),
+		ChainSourceLegacyMapped,
+		rejectReason,
+		rejectRemediation,
+		facts,
+		cfg,
 	)
-	if err != nil {
-		cls := ClassifyError(err)
-		cls.ChainProvenance = NewPreRunChainProvenanceWithSource(ChainSourceLegacyMapped, string(ruleengine.StepClassFailed), cls.Reason)
-		return cls
-	}
-
-	return driveChainRunWithSource(run, steps, ChainSourceLegacyMapped, rejectReason, rejectRemediation)
 }
 
 // EvaluateChain evaluates a CEL-only ordered rule chain through
@@ -392,13 +432,9 @@ func (e *Evaluator) EvaluateChain(
 	facts Facts,
 	opts ...EvalOption,
 ) Classification {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		cls := ClassifyError(&ruleengine.FailedError{Reason: celengine.ReasonCanceled, Cause: err})
-		cls.ChainProvenance = NewPreRunChainProvenance(string(ruleengine.StepClassCanceled), cls.Reason)
-		return cls
+	ctx, cfg, preErr := prepareCELChainEval(ctx, ChainSourceAuthored, opts)
+	if preErr != nil {
+		return *preErr
 	}
 	if !IsCELChainSupported(steps) {
 		return Classification{
@@ -406,12 +442,6 @@ func (e *Evaluator) EvaluateChain(
 			Reason:          ReasonChainUnsupported,
 			ChainProvenance: NewPreRunChainProvenance("", ReasonChainUnsupported),
 		}
-	}
-	cfg := applyEvalOpts(opts)
-	if cfg.tracker != nil && cfg.tracker.Exhausted() {
-		cls := ClassifyError(ruleengine.ErrBudgetExhausted)
-		cls.ChainProvenance = NewPreRunChainProvenance(string(ruleengine.StepClassBudget), cls.Reason)
-		return cls
 	}
 
 	// Pre-compile every CEL step via CachedCompile before NewChainRun.
@@ -445,37 +475,18 @@ func (e *Evaluator) EvaluateChain(
 		}
 	}
 
-	inlineDom := ruleengine.Domain{
-		Ctx: ctx,
-		Budget: ruleengine.Budget{
-			MaxEvalTime: cfg.maxEvalTime,
-			Tracker:     cfg.tracker,
-		},
-	}
-	ioDom := ruleengine.Domain{
-		Ctx: ctx,
-	}
-
-	act := NewChainBaseActivation(facts)
-	run, err := e.engine.NewChainRun(
-		ruleengine.ChainDomains{Inline: inlineDom, IO: ioDom},
-		ruleengine.Chain{Elements: elements},
-		ruleengine.Input{Activation: act.Map()},
-		ruleengine.ChainLimits{
-			MaxElements:   MaxChainSteps,
-			MaxTraceBytes: 16 * 1024,
-		},
-		makeChainStepPolicy(steps),
+	return e.runCELChain(
+		ctx,
+		steps,
+		elements,
 		ruleengine.NoopEnricher{},
 		nil,
+		ChainSourceAuthored,
+		chainRejectReason,
+		chainRejectRemediation,
+		facts,
+		cfg,
 	)
-	if err != nil {
-		cls := ClassifyError(err)
-		cls.ChainProvenance = NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
-		return cls
-	}
-
-	return driveChainRunWithSource(run, steps, ChainSourceAuthored, chainRejectReason, chainRejectRemediation)
 }
 
 // driveChainRun advances an inline-only authored ChainRun to completion and

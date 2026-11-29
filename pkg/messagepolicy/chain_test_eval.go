@@ -18,14 +18,13 @@ import (
 	"context"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 )
 
 // EvaluateChainTest compiles each CEL step without populating the runtime LRU
-// cache (SP1 §1.3 L21, §1.6) and evaluates a P1 CEL-only ordered rule chain
-// through ruleengine.ChainRun. Used by the policy /test endpoint so transient
-// authoring tests do not churn the runtime cache.
+// cache (SP1 §1.3 L21, §1.6) and evaluates a CEL-only ordered rule chain
+// through the shared runCELChain scaffold. Used by the policy /test endpoint so
+// transient authoring tests do not churn the runtime cache.
 func (e *Evaluator) EvaluateChainTest(
 	ctx context.Context,
 	steps []ChainStepInput,
@@ -34,26 +33,16 @@ func (e *Evaluator) EvaluateChainTest(
 	facts Facts,
 	opts ...EvalOption,
 ) Classification {
-	if ctx == nil {
-		ctx = context.Background()
+	ctx, cfg, preErr := prepareCELChainEval(ctx, ChainSourceAuthored, opts)
+	if preErr != nil {
+		return *preErr
 	}
-	if err := ctx.Err(); err != nil {
-		cls := ClassifyError(&ruleengine.FailedError{Reason: celengine.ReasonCanceled, Cause: err})
-		cls.ChainProvenance = NewPreRunChainProvenance(string(ruleengine.StepClassCanceled), cls.Reason)
-		return cls
-	}
-	if !IsP1ChainSupported(steps) {
+	if !IsCELChainSupported(steps) {
 		return Classification{
 			Class:           ClassFailed,
 			Reason:          ReasonChainUnsupported,
 			ChainProvenance: NewPreRunChainProvenance("", ReasonChainUnsupported),
 		}
-	}
-	cfg := applyEvalOpts(opts)
-	if cfg.tracker != nil && cfg.tracker.Exhausted() {
-		cls := ClassifyError(ruleengine.ErrBudgetExhausted)
-		cls.ChainProvenance = NewPreRunChainProvenance(string(ruleengine.StepClassBudget), cls.Reason)
-		return cls
 	}
 
 	elements := make([]ruleengine.ChainElement, len(steps))
@@ -77,64 +66,16 @@ func (e *Evaluator) EvaluateChainTest(
 		}
 	}
 
-	stepPolicy := func(out ruleengine.StepOutcome) ruleengine.Control {
-		if out.Index < 0 || out.Index >= len(steps) {
-			return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-		}
-		role := steps[out.Index].Role
-		switch out.Class {
-		case ruleengine.StepClassPass:
-			switch role {
-			case StepRoleGuard:
-				return ruleengine.Control{Stop: false}
-			case StepRoleViolation:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictReject}
-			default:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-			}
-		case ruleengine.StepClassFail:
-			switch role {
-			case StepRoleGuard:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictSkipPolicy}
-			case StepRoleViolation:
-				return ruleengine.Control{Stop: false}
-			default:
-				return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-			}
-		default:
-			return ruleengine.Control{Stop: true, Verdict: ChainVerdictError}
-		}
-	}
-
-	inlineDom := ruleengine.Domain{
-		Ctx: ctx,
-		Budget: ruleengine.Budget{
-			MaxEvalTime: cfg.maxEvalTime,
-			Tracker:     cfg.tracker,
-		},
-	}
-	ioDom := ruleengine.Domain{
-		Ctx: ctx,
-	}
-
-	act := NewChainBaseActivation(facts)
-	run, err := e.engine.NewChainRun(
-		ruleengine.ChainDomains{Inline: inlineDom, IO: ioDom},
-		ruleengine.Chain{Elements: elements},
-		ruleengine.Input{Activation: act.Map()},
-		ruleengine.ChainLimits{
-			MaxElements:   MaxChainSteps,
-			MaxTraceBytes: 16 * 1024,
-		},
-		stepPolicy,
+	return e.runCELChain(
+		ctx,
+		steps,
+		elements,
 		ruleengine.NoopEnricher{},
 		nil,
+		ChainSourceAuthored,
+		chainRejectReason,
+		chainRejectRemediation,
+		facts,
+		cfg,
 	)
-	if err != nil {
-		cls := ClassifyError(err)
-		cls.ChainProvenance = NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
-		return cls
-	}
-
-	return driveChainRun(run, steps, chainRejectReason, chainRejectRemediation)
 }

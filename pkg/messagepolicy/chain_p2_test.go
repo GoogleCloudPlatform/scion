@@ -374,3 +374,150 @@ func TestBuildLegacyJudgmentEnricherMap_JSONShapedOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"judgment_flags":{"is_urgent":true},"judgment_labels":{"severity":"high"},"judgment_scores":{}}`, string(legacyRaw))
 }
+
+// TestIsRecipientIndependentCached_SharesCacheWithEvaluateLegacyCELChain
+// verifies Review O1: compiling the independence check with ruleengine.KindFilter
+// shares the exact celengine cache entry with EvaluateLegacyCELChain under
+// ScopeForPolicy(policyID, revision) (1 cold miss + 1 hit, no double compile).
+func TestIsRecipientIndependentCached_SharesCacheWithEvaluateLegacyCELChain(t *testing.T) {
+	ctx := context.Background()
+	celV1, err := messagepolicy.NewCELEngine()
+	require.NoError(t, err)
+	celV2, err := messagepolicy.NewChainCELEngine()
+	require.NoError(t, err)
+	dial, err := ruleengine.NewCELDialect(celV1, celV2)
+	require.NoError(t, err)
+	eng := ruleengine.NewEngine()
+	require.NoError(t, eng.Register(dial))
+	require.NoError(t, eng.AllowConsumerDialects(
+		messagepolicy.ConsumerName,
+		ruleengine.Grant(ruleengine.DialectCEL),
+	))
+	ev, err := messagepolicy.New(eng)
+	require.NoError(t, err)
+
+	expr := `message.body.contains("SECRET")`
+	indep, err := ev.IsRecipientIndependentCached(ctx, "pol-o1", 3, expr, "")
+	require.NoError(t, err)
+	assert.True(t, indep)
+
+	afterIndep := celV1.CacheStats()
+	assert.Equal(t, uint64(1), afterIndep.Misses, "cold independence check records 1 miss")
+	assert.Equal(t, uint64(0), afterIndep.Hits)
+
+	cls := ev.EvaluateLegacyCELChain(ctx, "pol-o1", 3, expr, "", "", messagepolicy.Facts{
+		Surface: messagepolicy.SurfaceMentionDelivery,
+		Message: messagepolicy.MessageFacts{Body: "contains SECRET"},
+	}, messagepolicy.WithBudget(messagepolicy.NewSendBudget()))
+	assert.Equal(t, messagepolicy.ClassViolation, cls.Class)
+
+	afterEval := celV1.CacheStats()
+	assert.Equal(t, uint64(1), afterEval.Misses, "EvaluateLegacyCELChain must reuse the cache entry warmed by IsRecipientIndependentCached")
+	assert.Equal(t, uint64(1), afterEval.Hits, "EvaluateLegacyCELChain must hit the shared KindFilter cache entry")
+}
+
+// TestEvaluateChainTest_ParityWithEvaluateChain verifies the Integration
+// addendum: /test (EvaluateChainTest) and runtime (EvaluateChain) share the
+// same scaffold and produce identical verdict, deciding step, through, class,
+// reason, and unexecuted steps on the same chain while EvaluateChainTest never
+// populates the runtime CEL LRU cache.
+func TestEvaluateChainTest_ParityWithEvaluateChain(t *testing.T) {
+	ctx := context.Background()
+	celV1, err := messagepolicy.NewCELEngine()
+	require.NoError(t, err)
+	celV2, err := messagepolicy.NewChainCELEngine()
+	require.NoError(t, err)
+	dial, err := ruleengine.NewCELDialect(celV1, celV2)
+	require.NoError(t, err)
+	eng := ruleengine.NewEngine()
+	require.NoError(t, eng.Register(dial))
+	require.NoError(t, eng.AllowConsumerDialects(
+		messagepolicy.ConsumerName,
+		ruleengine.Grant(ruleengine.DialectCEL),
+	))
+	ev, err := messagepolicy.New(eng)
+	require.NoError(t, err)
+
+	steps := []messagepolicy.ChainStepInput{
+		{
+			ID:      "only_user",
+			Role:    messagepolicy.StepRoleGuard,
+			Dialect: messagepolicy.StepDialectCEL,
+			Expr:    `surface == "agent_to_user"`,
+		},
+		{
+			ID:          "no_secret",
+			Role:        messagepolicy.StepRoleViolation,
+			Dialect:     messagepolicy.StepDialectCEL,
+			Expr:        `message.body.contains("SECRET")`,
+			Reason:      "Step blocked SECRET",
+			Remediation: "Remove SECRET",
+		},
+	}
+
+	cases := []struct {
+		name  string
+		steps []messagepolicy.ChainStepInput
+		facts messagepolicy.Facts
+	}{
+		{
+			name:  "guard false -> skip_policy",
+			steps: steps,
+			facts: messagepolicy.Facts{
+				Surface: messagepolicy.SurfaceAgentToConversation,
+				Message: messagepolicy.MessageFacts{Body: "SECRET"},
+			},
+		},
+		{
+			name:  "guard true + violation true -> reject",
+			steps: steps,
+			facts: messagepolicy.Facts{
+				Surface: messagepolicy.SurfaceAgentToUser,
+				Message: messagepolicy.MessageFacts{Body: "contains SECRET"},
+			},
+		},
+		{
+			name:  "guard true + violation false -> allow",
+			steps: steps,
+			facts: messagepolicy.Facts{
+				Surface: messagepolicy.SurfaceAgentToUser,
+				Message: messagepolicy.MessageFacts{Body: "clean message"},
+			},
+		},
+		{
+			name: "unsupported judgment step -> chain_unsupported",
+			steps: []messagepolicy.ChainStepInput{
+				{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne},
+			},
+			facts: messagepolicy.Facts{Surface: messagepolicy.SurfaceAgentToUser},
+		},
+	}
+
+	// Run all /test cases first and confirm zero runtime cache churn.
+	testResults := make([]messagepolicy.Classification, len(cases))
+	for i, tc := range cases {
+		testResults[i] = ev.EvaluateChainTest(ctx, tc.steps, "chain default", "chain rem", tc.facts, messagepolicy.WithBudget(messagepolicy.NewSendBudget()))
+	}
+	assert.Equal(t, uint64(0), celV2.CacheStats().Misses, "EvaluateChainTest must not populate runtime LRU cache")
+	assert.Equal(t, uint64(0), celV2.CacheStats().Hits)
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			testCls := testResults[i]
+			rtCls := ev.EvaluateChain(ctx, fmt.Sprintf("pol-parity-%d", i), 1, tc.steps, "chain default", "chain rem", tc.facts, messagepolicy.WithBudget(messagepolicy.NewSendBudget()))
+
+			assert.Equal(t, rtCls.Class, testCls.Class)
+			assert.Equal(t, rtCls.Reason, testCls.Reason)
+			assert.Equal(t, rtCls.DecidingReason, testCls.DecidingReason)
+			assert.Equal(t, rtCls.DecidingRemediation, testCls.DecidingRemediation)
+			require.NotNil(t, rtCls.ChainProvenance)
+			require.NotNil(t, testCls.ChainProvenance)
+			assert.Equal(t, rtCls.ChainProvenance.Verdict, testCls.ChainProvenance.Verdict)
+			assert.Equal(t, rtCls.ChainProvenance.Deciding, testCls.ChainProvenance.Deciding)
+			assert.Equal(t, rtCls.ChainProvenance.Through, testCls.ChainProvenance.Through)
+			assert.Equal(t, rtCls.ChainProvenance.EngineClass, testCls.ChainProvenance.EngineClass)
+			assert.Equal(t, rtCls.ChainProvenance.ConsumerHandling, testCls.ChainProvenance.ConsumerHandling)
+			assert.Equal(t, rtCls.ChainProvenance.Unexecuted, testCls.ChainProvenance.Unexecuted)
+		})
+	}
+}

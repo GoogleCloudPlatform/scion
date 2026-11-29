@@ -103,7 +103,7 @@ func (e *Evaluator) isRecipientIndependent(
 			ruleengine.DialectCEL,
 			ScopeForPolicy(policyID, revision),
 			violationRule,
-			KindViolation,
+			ruleengine.KindFilter,
 			ViolationEnvironmentRef(),
 		)
 	} else {
@@ -111,7 +111,7 @@ func (e *Evaluator) isRecipientIndependent(
 			ctx,
 			ruleengine.DialectCEL,
 			violationRule,
-			KindViolation,
+			ruleengine.KindFilter,
 			ViolationEnvironmentRef(),
 		)
 	}
