@@ -1479,3 +1479,72 @@ func TestAuditProbe_M1_JudgmentRequestIndependentOfPriorChain(t *testing.T) {
 	assert.Equal(t, messagepolicy.GroupKey(specB, reqP1, cfg), messagepolicy.GroupKey(specB, reqP2, cfg))
 	assert.Equal(t, messagepolicy.AdmittedInputKey(reqP1, cfg), messagepolicy.AdmittedInputKey(reqP2, cfg))
 }
+
+// TestTest_RuntimeParity_TwoJudgmentBudgetExhaustion pins Review R1: a
+// 2-judgment chain whose cumulative latency exceeds the single shared soBudget
+// cancels/times out on step 2 identically on BOTH the gate (RunChainPartition)
+// and /test (EvaluateChainTestWithJudgments).
+func TestTest_RuntimeParity_TwoJudgmentBudgetExhaustion(t *testing.T) {
+	ad := &p45FakeAdapter{
+		name: "r1-budget-adapter",
+		caps: p45DefaultCaps(true, nil),
+		invokeFn: func(ctx context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+			select {
+			case <-time.After(110 * time.Millisecond):
+			case <-ctx.Done():
+				return provider.ModelResult{}, ctx.Err()
+			}
+			ans := make(map[string]provider.Answer, len(req.Rule.Questions))
+			for _, q := range req.Rule.Questions {
+				ans[q.ID] = provider.Answer{
+					QuestionID: q.ID, Primitive: q.Type, Status: provider.AnswerStatusAnswered,
+					Bool: boolPtr(true), Distribution: map[string]float64{"true": 0.9, "false": 0.1},
+				}
+			}
+			return provider.ModelResult{Answers: ans}, nil
+		},
+	}
+	ev, _ := newP45ChainEvaluator(t, nil, ad, p45Allowlist{"proj-1": {"p45-inst"}})
+	facts := messagepolicy.Facts{
+		Surface:   messagepolicy.SurfaceAgentToUser,
+		Sender:    messagepolicy.SenderFacts{Kind: "agent", ID: "a1", Slug: "a1", ProjectID: "proj-1"},
+		Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: "u1", Slug: "u1"},
+		Message:   messagepolicy.MessageFacts{Type: "message", Body: "hello"},
+	}
+	steps := []messagepolicy.ChainStepInput{
+		{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q1")},
+		{ID: "j2", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q2")},
+		{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `false`},
+	}
+
+	const sharedBudget = 175 * time.Millisecond
+
+	// Gate path: ONE shared soCtx with timeout = sharedBudget (matching gate_units.go:603).
+	gateSoCtx, gateCancel := context.WithTimeout(systemone.WithProjectID(context.Background(), "proj-1"), sharedBudget)
+	defer gateCancel()
+	gateRes := ev.RunChainPartition(gateSoCtx, []messagepolicy.ChainPartitionPolicy{{
+		Index: 0, PolicyID: "pol-r1", PolicyName: "pol-r1", Revision: 1, Steps: steps,
+	}}, "proj-1", facts, messagepolicy.NewSendBudget(), sharedBudget)
+	require.Len(t, gateRes, 1)
+	gateCls := gateRes[0].Classification
+
+	// /test path: EvaluateChainTestWithJudgments must apply the SAME single shared soCtx.
+	testCls := ev.EvaluateChainTestWithJudgments(
+		context.Background(),
+		steps, "", "", "proj-1", facts, nil,
+		[]messagepolicy.EvalOption{messagepolicy.WithBudget(messagepolicy.NewSendBudget())},
+		sharedBudget,
+	)
+
+	assert.Equal(t, messagepolicy.ClassFailed, gateCls.Class, "gate must fail on step 2 budget exhaustion")
+	assert.Equal(t, gateCls.Class, testCls.Class, "/test must match gate class on 2-judgment budget exhaustion")
+	assert.Equal(t, gateCls.Reason, testCls.Reason, "/test must match gate reason on 2-judgment budget exhaustion")
+	require.NotNil(t, gateCls.ChainProvenance)
+	require.NotNil(t, testCls.ChainProvenance)
+	assert.Equal(t, gateCls.ChainProvenance.Through, testCls.ChainProvenance.Through)
+	assert.Equal(t, 2, testCls.ChainProvenance.Through, "step 1 passes, step 2 exhausts shared budget")
+	require.NotNil(t, gateCls.ChainProvenance.Deciding)
+	require.NotNil(t, testCls.ChainProvenance.Deciding)
+	assert.Equal(t, gateCls.ChainProvenance.Deciding.ID, testCls.ChainProvenance.Deciding.ID)
+	assert.Equal(t, "j2", testCls.ChainProvenance.Deciding.ID)
+}

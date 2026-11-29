@@ -157,6 +157,178 @@ type ChainPartitionResult struct {
 	Elapsed        time.Duration
 }
 
+// chainRunBuildOptions configures the single shared ChainRun constructor used
+// by both the gate/shadow round scheduler (RunChainPartition) and /test
+// (EvaluateChainTestWithJudgments) so only compile mode, grouping, and
+// synthetic test judgments differ (Review R1).
+type chainRunBuildOptions struct {
+	policyID           string
+	revision           int64
+	steps              []ChainStepInput
+	rejectReason       string
+	rejectRemediation  string
+	digest             string
+	projectID          string
+	facts              Facts
+	baseAct            map[string]any
+	baseReq            systemone.Request
+	admittedInputKey   string
+	keyCfg             GroupKeyConfig
+	celTracker         *ruleengine.BudgetTracker
+	celMaxEvalTime     time.Duration
+	soBudget           time.Duration
+	useCachedCEL       bool // true for gate/shadow (Source form); false for /test (uncached Compile)
+	enableGrouping     bool // true for gate/shadow; false for /test
+	syntheticJudgments map[string]*systemone.Evaluation
+}
+
+func (e *Evaluator) newPolicyChainRun(
+	soCtx context.Context,
+	opts chainRunBuildOptions,
+) (*ruleengine.ChainRun, *stepPolicyRecorder, *Classification) {
+	elems := make([]ruleengine.ChainElement, len(opts.steps))
+	scope := ScopeForPolicy(opts.policyID, opts.revision)
+	envRef := ChainStepEnvironmentRef()
+
+	for si, st := range opts.steps {
+		switch st.Role {
+		case StepRoleGuard, StepRoleViolation:
+			if opts.useCachedCEL {
+				elems[si] = ruleengine.ChainElement{
+					Index:   si,
+					Dialect: ruleengine.DialectCEL,
+					Kind:    ruleengine.KindFilter,
+					Source: &ruleengine.ChainElementSource{
+						Expr:       st.Expr,
+						Scope:      scope,
+						Kind:       ruleengine.KindFilter,
+						EnvRef:     envRef,
+						EnvVersion: ChainEnvironmentVersion,
+					},
+					Role: st.Role,
+				}
+			} else {
+				compileStart := time.Now()
+				compiled, err := e.CompileChainStep(soCtx, st.Expr)
+				if opts.celTracker != nil {
+					opts.celTracker.Charge(time.Since(compileStart))
+				}
+				if err != nil {
+					cls := ClassifyError(err)
+					prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
+					prov.Digest = opts.digest
+					cls.ChainProvenance = prov
+					return nil, nil, &cls
+				}
+				elems[si] = ruleengine.ChainElement{
+					Index:    si,
+					Dialect:  ruleengine.DialectCEL,
+					Kind:     ruleengine.KindFilter,
+					Compiled: compiled,
+					Role:     st.Role,
+				}
+			}
+
+		case StepRoleJudgment:
+			if synthEval, isSynth := opts.syntheticJudgments[st.ID]; isSynth && synthEval != nil {
+				rawEval, mErr := json.Marshal(synthEval)
+				if mErr != nil {
+					cls := ClassifyError(mErr)
+					prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
+					prov.Digest = opts.digest
+					cls.ChainProvenance = prov
+					return nil, nil, &cls
+				}
+				compiled, cErr := e.engine.Compile(
+					soCtx,
+					SyntheticDialectName,
+					string(rawEval),
+					ruleengine.KindJudgment,
+					ruleengine.EnvironmentRef{
+						Consumer: TestConsumerName,
+						Name:     EnvironmentName,
+					},
+				)
+				if cErr != nil {
+					cls := ClassifyError(cErr)
+					prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
+					prov.Digest = opts.digest
+					cls.ChainProvenance = prov
+					return nil, nil, &cls
+				}
+				elems[si] = ruleengine.ChainElement{
+					Index:    si,
+					Dialect:  SyntheticDialectName,
+					Kind:     ruleengine.KindJudgment,
+					Compiled: compiled,
+					Role:     st.Role,
+				}
+			} else {
+				compiled, cErr := e.CompileChainJudgment(soCtx, string(st.SystemOne))
+				if cErr != nil {
+					cls := e.classifyChainCompileErr(cErr, opts.digest)
+					return nil, nil, &cls
+				}
+				gKey := ""
+				if opts.enableGrouping {
+					specCompiled, _ := systemone.CompiledSpec(compiled)
+					gKey = GroupKey(specCompiled, opts.baseReq, opts.keyCfg)
+				}
+				elems[si] = ruleengine.ChainElement{
+					Index:    si,
+					Dialect:  systemone.DialectName,
+					Kind:     ruleengine.KindJudgment,
+					Compiled: compiled,
+					Role:     st.Role,
+					GroupKey: gKey,
+				}
+			}
+		}
+	}
+
+	rec := newStepPolicyRecorder()
+	polReq := opts.baseReq
+	polReq.RuleID = opts.policyID
+	polReq.Revision = opts.revision
+
+	run, runErr := e.engine.NewChainRun(
+		ruleengine.ChainDomains{
+			Inline: ruleengine.Domain{
+				Ctx: soCtx,
+				Budget: ruleengine.Budget{
+					MaxEvalTime: opts.celMaxEvalTime,
+					Tracker:     opts.celTracker,
+				},
+			},
+			IO: ruleengine.Domain{
+				Ctx:    soCtx,
+				Budget: ruleengine.Budget{MaxEvalTime: opts.soBudget},
+			},
+		},
+		ruleengine.Chain{Elements: elems},
+		ruleengine.Input{
+			Activation:       opts.baseAct,
+			Payload:          polReq,
+			AdmittedInputKey: opts.admittedInputKey,
+		},
+		ruleengine.ChainLimits{
+			MaxElements:   MaxChainSteps,
+			MaxTraceBytes: MaxChainTraceBytes,
+		},
+		makeChainStepPolicyWithRecorder(opts.steps, rec),
+		chainEnricher{steps: opts.steps},
+		nil,
+	)
+	if runErr != nil {
+		cls := ClassifyError(runErr)
+		prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
+		prov.Digest = opts.digest
+		cls.ChainProvenance = prov
+		return nil, nil, &cls
+	}
+	return run, rec, nil
+}
+
 // RunChainPartition executes a batch of admitted chain-native policies on a
 // single partition using the P4+P5 round scheduler (SP2 §2.1, P4+P5 §§1.3, 2.1):
 //
@@ -247,91 +419,27 @@ func (e *Evaluator) RunChainPartition(
 			continue
 		}
 
-		// Build chain elements: CEL in Source form (lazy at reach), judgment
-		// eagerly compiled with GroupKey (P4+P5 §2.1).
-		elems := make([]ruleengine.ChainElement, len(pol.Steps))
-		scope := ScopeForPolicy(pol.PolicyID, pol.Revision)
-		envRef := ChainStepEnvironmentRef()
-		var compileErrCls *Classification
-		for si, st := range pol.Steps {
-			switch st.Role {
-			case StepRoleGuard, StepRoleViolation:
-				elems[si] = ruleengine.ChainElement{
-					Index:   si,
-					Dialect: ruleengine.DialectCEL,
-					Kind:    ruleengine.KindFilter,
-					Source: &ruleengine.ChainElementSource{
-						Expr:       st.Expr,
-						Scope:      scope,
-						Kind:       ruleengine.KindFilter,
-						EnvRef:     envRef,
-						EnvVersion: ChainEnvironmentVersion,
-					},
-					Role: st.Role,
-				}
-			case StepRoleJudgment:
-				compiled, cErr := e.CompileChainJudgment(soCtx, string(st.SystemOne))
-				if cErr != nil {
-					cls := e.classifyChainCompileErr(cErr, digest)
-					compileErrCls = &cls
-					break
-				}
-				specCompiled, _ := systemone.CompiledSpec(compiled)
-				gKey := GroupKey(specCompiled, baseReq, keyCfg)
-				elems[si] = ruleengine.ChainElement{
-					Index:    si,
-					Dialect:  systemone.DialectName,
-					Kind:     ruleengine.KindJudgment,
-					Compiled: compiled,
-					Role:     st.Role,
-					GroupKey: gKey,
-				}
-			}
-			if compileErrCls != nil {
-				break
-			}
-		}
-		if compileErrCls != nil {
-			results[i] = ChainPartitionResult{Index: pol.Index, Classification: *compileErrCls, Elapsed: time.Since(start)}
-			continue
-		}
-
-		rec := newStepPolicyRecorder()
-		polReq := baseReq
-		polReq.RuleID = pol.PolicyID
-		polReq.Revision = pol.Revision
-
-		run, runErr := e.engine.NewChainRun(
-			ruleengine.ChainDomains{
-				Inline: ruleengine.Domain{
-					Ctx:    soCtx,
-					Budget: ruleengine.Budget{Tracker: celTracker},
-				},
-				IO: ruleengine.Domain{
-					Ctx:    soCtx,
-					Budget: ruleengine.Budget{MaxEvalTime: soBudget},
-				},
-			},
-			ruleengine.Chain{Elements: elems},
-			ruleengine.Input{
-				Activation:       baseAct,
-				Payload:          polReq,
-				AdmittedInputKey: admittedKey,
-			},
-			ruleengine.ChainLimits{
-				MaxElements:   MaxChainSteps,
-				MaxTraceBytes: MaxChainTraceBytes,
-			},
-			makeChainStepPolicyWithRecorder(pol.Steps, rec),
-			chainEnricher{steps: pol.Steps},
-			nil,
-		)
-		if runErr != nil {
-			cls := ClassifyError(runErr)
-			prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
-			prov.Digest = digest
-			cls.ChainProvenance = prov
-			results[i] = ChainPartitionResult{Index: pol.Index, Classification: cls, Elapsed: time.Since(start)}
+		// Build ChainRun through the shared constructor (Review R1).
+		run, rec, preCls := e.newPolicyChainRun(soCtx, chainRunBuildOptions{
+			policyID:          pol.PolicyID,
+			revision:          pol.Revision,
+			steps:             pol.Steps,
+			rejectReason:      pol.RejectReason,
+			rejectRemediation: pol.RejectRemediation,
+			digest:            digest,
+			projectID:         projectID,
+			facts:             facts,
+			baseAct:           baseAct,
+			baseReq:           baseReq,
+			admittedInputKey:  admittedKey,
+			keyCfg:            keyCfg,
+			celTracker:        celTracker,
+			soBudget:          soBudget,
+			useCachedCEL:      true,
+			enableGrouping:    true,
+		})
+		if preCls != nil {
+			results[i] = ChainPartitionResult{Index: pol.Index, Classification: *preCls, Elapsed: time.Since(start)}
 			continue
 		}
 

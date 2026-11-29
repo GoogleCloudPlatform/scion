@@ -16,7 +16,6 @@ package messagepolicy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -64,10 +63,11 @@ func (e *Evaluator) EvaluateChainTest(
 // with optional per-step synthetic judgments (keyed by step ID) and live
 // judgment steps for any judgment step without a synthetic entry (P4+P5 §1.5).
 //
-// It shares NewChainRun, makeChainStepPolicyWithRecorder, chainEnricher,
-// ChainDomains, ChainLimits, and classifyChainResultWithMeta with the gate.
-// Only the uncached compile, no grouping, and TestConsumerName for synthetic
-// steps differ. Unreached live steps never yield a PendingStep and never cause
+// It shares the gate's ONE shared soCtx timeout semantics, newPolicyChainRun
+// element/ChainRun builder, StepPolicy, chainEnricher, ChainDomains,
+// ChainLimits, and classifyChainResultWithMeta (Review R1). Only the uncached
+// compile mode, disabled grouping, and TestConsumerName for synthetic steps
+// differ. Unreached live steps never yield a PendingStep and never cause
 // provider I/O.
 func (e *Evaluator) EvaluateChainTestWithJudgments(
 	ctx context.Context,
@@ -95,130 +95,44 @@ func (e *Evaluator) EvaluateChainTestWithJudgments(
 		}
 	}
 
-	evalCtx := ctx
-	if projectID != "" && systemone.ProjectIDFromContext(evalCtx) == "" {
-		evalCtx = systemone.WithProjectID(evalCtx, projectID)
-	}
-
-	elements := make([]ruleengine.ChainElement, len(steps))
-	for i, st := range steps {
-		switch st.Role {
-		case StepRoleGuard, StepRoleViolation:
-			compileStart := time.Now()
-			compiled, err := e.CompileChainStep(evalCtx, st.Expr)
-			if cfg.tracker != nil {
-				cfg.tracker.Charge(time.Since(compileStart))
-			}
-			if err != nil {
-				cls := ClassifyError(err)
-				prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
-				prov.Digest = digest
-				cls.ChainProvenance = prov
-				return cls
-			}
-			elements[i] = ruleengine.ChainElement{
-				Index:    i,
-				Dialect:  ruleengine.DialectCEL,
-				Kind:     ruleengine.KindFilter,
-				Compiled: compiled,
-				Role:     st.Role,
-			}
-
-		case StepRoleJudgment:
-			if synthEval, isSynth := syntheticJudgments[st.ID]; isSynth && synthEval != nil {
-				rawEval, mErr := json.Marshal(synthEval)
-				if mErr != nil {
-					cls := ClassifyError(mErr)
-					prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
-					prov.Digest = digest
-					cls.ChainProvenance = prov
-					return cls
-				}
-				compiled, cErr := e.engine.Compile(
-					evalCtx,
-					SyntheticDialectName,
-					string(rawEval),
-					ruleengine.KindJudgment,
-					ruleengine.EnvironmentRef{
-						Consumer: TestConsumerName,
-						Name:     EnvironmentName,
-					},
-				)
-				if cErr != nil {
-					cls := ClassifyError(cErr)
-					prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
-					prov.Digest = digest
-					cls.ChainProvenance = prov
-					return cls
-				}
-				elements[i] = ruleengine.ChainElement{
-					Index:    i,
-					Dialect:  SyntheticDialectName,
-					Kind:     ruleengine.KindJudgment,
-					Compiled: compiled,
-					Role:     st.Role,
-				}
-			} else {
-				compiled, cErr := e.CompileChainJudgment(evalCtx, string(st.SystemOne))
-				if cErr != nil {
-					return e.classifyChainCompileErr(cErr, digest)
-				}
-				elements[i] = ruleengine.ChainElement{
-					Index:    i,
-					Dialect:  systemone.DialectName,
-					Kind:     ruleengine.KindJudgment,
-					Compiled: compiled,
-					Role:     st.Role,
-				}
-			}
-		}
-	}
-
 	if soBudget <= 0 {
 		soBudget = DefaultSystemOneSendBudget
 	}
-	inlineDom := ruleengine.Domain{
-		Ctx: evalCtx,
-		Budget: ruleengine.Budget{
-			MaxEvalTime: cfg.maxEvalTime,
-			Tracker:     cfg.tracker,
-		},
+	// Share the gate's ONE shared soCtx deadline across all steps in the chain
+	// (Review R1): a 2-judgment chain whose cumulative time exceeds soBudget
+	// cancels on step 2 identically to the gate.
+	soCtx := ctx
+	if ChainHasJudgmentSteps(steps) {
+		var soCancel context.CancelFunc
+		soCtx, soCancel = context.WithTimeout(ctx, soBudget)
+		defer soCancel()
 	}
-	ioDom := ruleengine.Domain{
-		Ctx: evalCtx,
-		Budget: ruleengine.Budget{
-			MaxEvalTime: soBudget,
-		},
+	if projectID != "" && systemone.ProjectIDFromContext(soCtx) == "" {
+		soCtx = systemone.WithProjectID(soCtx, projectID)
 	}
 
-	act := NewChainBaseActivation(facts)
-	rec := newStepPolicyRecorder()
-	req := systemone.Request{
+	baseReq := systemone.Request{
 		Input:     BuildSystemOneInput(facts),
 		ProjectID: projectID,
 	}
-
-	run, err := e.engine.NewChainRun(
-		ruleengine.ChainDomains{Inline: inlineDom, IO: ioDom},
-		ruleengine.Chain{Elements: elements},
-		ruleengine.Input{
-			Activation: act.Map(),
-			Payload:    req,
-		},
-		ruleengine.ChainLimits{
-			MaxElements:   MaxChainSteps,
-			MaxTraceBytes: MaxChainTraceBytes,
-		},
-		makeChainStepPolicyWithRecorder(steps, rec),
-		chainEnricher{steps: steps},
-		nil,
-	)
-	if err != nil {
-		cls := ClassifyError(err)
-		prov := NewPreRunChainProvenance(string(ruleengine.StepClassFailed), cls.Reason)
-		prov.Digest = digest
-		cls.ChainProvenance = prov
-		return cls
+	run, rec, preCls := e.newPolicyChainRun(soCtx, chainRunBuildOptions{
+		steps:              steps,
+		rejectReason:       chainRejectReason,
+		rejectRemediation:  chainRejectRemediation,
+		digest:             digest,
+		projectID:          projectID,
+		facts:              facts,
+		baseAct:            NewChainBaseActivation(facts).Map(),
+		baseReq:            baseReq,
+		celTracker:         cfg.tracker,
+		celMaxEvalTime:     cfg.maxEvalTime,
+		soBudget:           soBudget,
+		useCachedCEL:       false,
+		enableGrouping:     false,
+		syntheticJudgments: syntheticJudgments,
+	})
+	if preCls != nil {
+		return *preCls
 	}
 
 	// Drive the run through Next() -> EvaluatePending() -> Resume() (no grouping in /test).

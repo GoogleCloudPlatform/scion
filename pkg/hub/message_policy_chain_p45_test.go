@@ -347,17 +347,110 @@ func TestNewChainCap_Executions(t *testing.T) {
 	assert.False(t, capped[6], "7th CEL-only chain (J=0) must be admitted even after cut")
 	assert.False(t, capped[7], "legacy policy is NEVER capped even when sorting after chains")
 
-	// Execute end-to-end with capped policy only to verify 1 row on first matched unit and 0 provider calls.
-	f.calls.Store(0)
-	// Force L=110 with 10 legacy dependent policies (10 * 11 = 110) so a 1-judgment chain is capped with 0 provider calls on the chain.
-	capOnlyMatches := []matchedPolicyUnits{
-		{policy: matches[5].policy, unitIdxs: []int{0, 1, 2}},
+	// End-to-end cap verification (Review R2):
+	// Fill L = 110 with 10 legacy dependent System One policies (10 * 11 = 110),
+	// then append a 1-judgment chain (unique question "capped_q", unitIdxs [0, 1, 2])
+	// and a CEL-only chain (J = 0). Verify:
+	//  - capped chain emits EXACTLY 1 row on its first matched unit (unit 0)
+	//    with failed/system_one_cap_exceeded, OutcomeReject, non-empty Digest,
+	//    and ZERO provider calls for "capped_q";
+	//  - CEL-only chain (J = 0) still evaluates and passes;
+	//  - shadow mode computes its own cap independently (not starved by enforce).
+	var cappedQCalls atomic.Int32
+	fCap := newP45HubFixture(t, "cap-e2e-inst", func(w http.ResponseWriter, r *http.Request) {
+		var bodyBuf bytes.Buffer
+		_, _ = bodyBuf.ReadFrom(r.Body)
+		if strings.Contains(bodyBuf.String(), "capped_q") {
+			cappedQCalls.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "jev-1.14.0",
+			"answers": {"asks_choice": {"type": "noul", "noul": 0.92}},
+			"usage": {"input_tokens": 18, "output_tokens": 1}
+		}`))
+	})
+
+	e2eUnits := make([]policyEvalUnit, 11)
+	e2eUnits[0] = p45MakeUnit(fCap.project.ID, store.MessagePolicySurfaceAgentToConversation, fCap.sender.ID, "conversation", fCap.conv.ID, "hello")
+	for ui := 1; ui <= 10; ui++ {
+		e2eUnits[ui] = p45MakeUnit(fCap.project.ID, store.MessagePolicySurfaceMentionDelivery, fCap.sender.ID, "agent", fmt.Sprintf("agent-%02d", ui), "hello")
 	}
-	// Verify capped row shape directly via evaluateMatchedPoliciesAcrossUnits using 10 legacy S1 policies + 1 chain policy.
-	_ = capOnlyMatches
-	rows := f.srv.evaluateMatchedPoliciesAcrossUnits(ctx, matches[4:7], units[:2], f.project.ID, messagepolicy.NewSendBudget(), 2*time.Second, store.MessagePolicyModeEnforce)
-	// matches[4:7] fits within 110 when evaluated alone, so test cap row emission with L=110 via computeChainExecutionCap + gate path:
-	require.NotEmpty(t, rows)
+	e2eDepS1 := json.RawMessage(`{
+		"spec": {
+			"version": 1,
+			"binding": {"instance": "cap-e2e-inst"},
+			"questions": [{"id": "asks_choice", "type": "binary", "instructions": "check?"}]
+		},
+		"inputs": ["message.body", "recipient.slug"]
+	}`)
+
+	e2eMatches := make([]matchedPolicyUnits, 0, 12)
+	for k := 0; k < 10; k++ {
+		e2eMatches = append(e2eMatches, matchedPolicyUnits{
+			policy: store.MessagePolicy{
+				ID: fmt.Sprintf("leg-%02d", k), Name: fmt.Sprintf("leg-%02d", k), Revision: 1,
+				Mode: store.MessagePolicyModeEnforce, ViolationRule: `false`, SystemOneRule: string(e2eDepS1),
+				OnUncertain: store.MessagePolicyOutcomeAdmit, OnFailed: store.MessagePolicyOutcomeAdmit,
+			},
+			unitIdxs: allUnits,
+		})
+	}
+	cappedChainPol := store.MessagePolicy{
+		ID: "capped-chain", Name: "capped-chain", Revision: 1, Mode: store.MessagePolicyModeEnforce,
+		OnUncertain: store.MessagePolicyOutcomeAdmit, OnFailed: store.MessagePolicyOutcomeReject,
+		Chain: &store.MessagePolicyChain{
+			Version: 1,
+			Steps: []store.MessagePolicyStep{
+				{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: p45HubBinarySpec("cap-e2e-inst", "capped_q")},
+				{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `false`},
+			},
+		},
+	}
+	celOnlyPol := store.MessagePolicy{
+		ID: "cel-after-cut", Name: "cel-after-cut", Revision: 1, Mode: store.MessagePolicyModeEnforce,
+		OnFailed: store.MessagePolicyOutcomeReject,
+		Chain: &store.MessagePolicyChain{
+			Version: 1,
+			Steps: []store.MessagePolicyStep{
+				{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `false`},
+			},
+		},
+	}
+	e2eMatches = append(e2eMatches,
+		matchedPolicyUnits{policy: cappedChainPol, unitIdxs: []int{0, 1, 2}},
+		matchedPolicyUnits{policy: celOnlyPol, unitIdxs: []int{0}},
+	)
+
+	rows := fCap.srv.evaluateMatchedPoliciesAcrossUnits(ctx, e2eMatches, e2eUnits, fCap.project.ID, messagepolicy.NewSendBudget(), 2*time.Second, store.MessagePolicyModeEnforce)
+	var cappedRows []unitPolicyEvalRow
+	var celRows []unitPolicyEvalRow
+	for _, r := range rows {
+		switch r.policy.ID {
+		case "capped-chain":
+			cappedRows = append(cappedRows, r)
+		case "cel-after-cut":
+			celRows = append(celRows, r)
+		}
+	}
+	require.Len(t, cappedRows, 1, "capped chain policy must emit EXACTLY ONE row on its first matched unit")
+	assert.Equal(t, 0, cappedRows[0].unitIdx, "capped row must be on first matched unit")
+	assert.Equal(t, messagepolicy.ClassFailed, cappedRows[0].classification.Class)
+	assert.Equal(t, messagepolicy.ReasonSystemOneCapExceeded, cappedRows[0].classification.Reason)
+	assert.Equal(t, messagepolicy.OutcomeReject, cappedRows[0].outcome)
+	require.NotNil(t, cappedRows[0].classification.ChainProvenance)
+	assert.NotEmpty(t, cappedRows[0].classification.ChainProvenance.Digest)
+	assert.Equal(t, int32(0), cappedQCalls.Load(), "capped chain policy must make ZERO provider calls")
+
+	require.Len(t, celRows, 1, "CEL-only chain (J=0) must still be admitted after cut")
+	assert.Equal(t, messagepolicy.ClassPass, celRows[0].classification.Class)
+
+	// Shadow mode computes its own cap independently: cappedChainPol alone in shadow is NOT capped.
+	shadowPol := cappedChainPol
+	shadowPol.Mode = store.MessagePolicyModeShadow
+	shadowRows := fCap.srv.evaluateMatchedPoliciesAcrossUnits(ctx, []matchedPolicyUnits{{policy: shadowPol, unitIdxs: []int{0}}}, e2eUnits[:1], fCap.project.ID, messagepolicy.NewSendBudget(), 2*time.Second, store.MessagePolicyModeShadow)
+	require.Len(t, shadowRows, 1)
+	assert.NotEqual(t, messagepolicy.ReasonSystemOneCapExceeded, shadowRows[0].classification.Reason, "shadow cap must be computed independently of enforce")
 }
 
 func TestScheduler_PartitionsNotMerged_And_LegacyBatchesUnchangedOrder(t *testing.T) {
