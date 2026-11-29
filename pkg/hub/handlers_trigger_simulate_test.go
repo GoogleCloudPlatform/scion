@@ -213,6 +213,7 @@ func TestTriggerSimulate(t *testing.T) {
 		Attributes: map[string]string{
 			"endpoint_name":  ep.Name,
 			"signature_mode": store.WebhookSignatureModeScionV1,
+			"delivery":       "deliv-sim-1",
 			"secret_tag":     secretSentinel,
 		},
 		Payload:      `{"env":"prod","note":"` + secretSentinel + `"}`,
