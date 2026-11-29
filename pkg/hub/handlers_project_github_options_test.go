@@ -381,12 +381,15 @@ func TestProjectGitHubOptions_AuthzGatingAndKinds(t *testing.T) {
 	assert.True(t, truncResp.Truncated)
 	assert.Empty(t, truncResp.Error)
 
-	// 9. Failure returns 200 {kind, values: [], error: "unavailable"} with no upstream text.
+	// 9. Failure returns 200 {kind, values: [], error: "unavailable"} with no upstream text,
+	// and failures are not cached so a subsequent call immediately recovers.
 	now = now.Add(65 * time.Second)
 	labelsMode.Store(2)
+	callsBeforeFail := labelsCalls.Load()
 	rr = doRequestAsUser(t, srv, author, http.MethodGet, basePath+"?kind=labels", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	assert.NotContains(t, rr.Body.String(), "SENSITIVE_UPSTREAM_GITHUB_ERROR_TEXT")
+	assert.Equal(t, callsBeforeFail+1, labelsCalls.Load())
 
 	var errResp ProjectGitHubOptionsResponse
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &errResp))
@@ -395,6 +398,129 @@ func TestProjectGitHubOptions_AuthzGatingAndKinds(t *testing.T) {
 	assert.Empty(t, errResp.Values)
 	assert.Equal(t, "unavailable", errResp.Error)
 	assert.Nil(t, errResp.FetchedAt)
+
+	// Immediate follow-up without advancing clock must hit GitHub again and succeed.
+	labelsMode.Store(0)
+	rr = doRequestAsUser(t, srv, author, http.MethodGet, basePath+"?kind=labels", nil)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, callsBeforeFail+2, labelsCalls.Load(), "failures must not be cached")
+	var recovResp ProjectGitHubOptionsResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &recovResp))
+	assert.Equal(t, []string{"bug", "agent:review"}, recovResp.Values)
+	assert.Empty(t, recovResp.Error)
+}
+
+func TestProjectGitHubOptions_CacheIsolatedAcrossProjects(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setGitHubOptionsExperiments(t, srv, true, true)
+
+	now := time.Date(2026, 11, 29, 13, 0, 0, 0, time.UTC)
+	srv.githubOptionsCache.now = func() time.Time { return now }
+	srv.githubTokenCache.now = func() time.Time { return now }
+
+	var repoACalls, repoBCalls atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":          42,
+			"slug":        "iso-test-app",
+			"permissions": map[string]string{"issues": "read", "metadata": "read"},
+		})
+	})
+	mux.HandleFunc("/app/installations/9002/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token":       "ghs_iso_token",
+			"expires_at":  now.Add(time.Hour).Format(time.RFC3339),
+			"permissions": map[string]string{"issues": "read", "metadata": "read"},
+		})
+	})
+	mux.HandleFunc("/repos/acme/repo-a/labels", func(w http.ResponseWriter, r *http.Request) {
+		repoACalls.Add(1)
+		_ = json.NewEncoder(w).Encode([]map[string]string{{"name": "alpha-only"}})
+	})
+	mux.HandleFunc("/repos/acme/repo-b/labels", func(w http.ResponseWriter, r *http.Request) {
+		repoBCalls.Add(1)
+		_ = json.NewEncoder(w).Encode([]map[string]string{{"name": "beta-only"}})
+	})
+	gh := httptest.NewServer(mux)
+	t.Cleanup(gh.Close)
+
+	admin := createUserForGitHubOptionsTest(t, s, "ghopt-iso-admin", store.UserRoleAdmin)
+	superRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: superRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      admin.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        store.SystemReconcileCreatedBy,
+	})
+	require.NoError(t, err)
+	author := createUserForGitHubOptionsTest(t, s, "ghopt-iso-author", store.UserRoleMember)
+
+	srv.mu.Lock()
+	srv.config.GitHubAppConfig.APIBaseURL = gh.URL
+	srv.config.GitHubAppConfig.AppID = 42
+	srv.config.GitHubAppConfig.PrivateKey = generateTestGitHubAppKey(t)
+	srv.mu.Unlock()
+
+	var instID int64 = 9002
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: instID,
+		AccountLogin:   "acme",
+		AccountType:    "Organization",
+		AppID:          42,
+		Repositories:   []string{"acme/repo-a", "acme/repo-b"},
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+
+	mkBoundProject := func(slug, repo string) *store.Project {
+		remote := gh.URL + "/acme/" + repo
+		bindingRaw, mErr := json.Marshal(githubInstallationBinding{
+			InstallationID: instID,
+			Remote:         util.NormalizeGitRemote(remote),
+			BoundBy:        admin.ID,
+			BoundAt:        now,
+		})
+		require.NoError(t, mErr)
+		p := &store.Project{
+			ID:                   tid(slug),
+			Name:                 slug,
+			Slug:                 slug,
+			GitRemote:            remote,
+			GitHubInstallationID: &instID,
+			CreatedBy:            admin.ID,
+			Created:              now,
+			Updated:              now,
+		}
+		require.NoError(t, s.CreateProject(ctx, p))
+		stored, gErr := s.GetProject(ctx, p.ID)
+		require.NoError(t, gErr)
+		stored.Annotations = map[string]string{githubInstallationBindingAnnotation: string(bindingRaw)}
+		require.NoError(t, s.UpdateProject(ctx, stored))
+		bindProjectRoleForGitHubOptionsTest(t, s, stored.ID, author.ID, store.ProjectRoleMember)
+		return stored
+	}
+
+	projA := mkBoundProject("ghopt-iso-a", "repo-a")
+	projB := mkBoundProject("ghopt-iso-b", "repo-b")
+
+	rrA := doRequestAsUser(t, srv, author, http.MethodGet, "/api/v1/projects/"+projA.ID+"/github/options?kind=labels", nil)
+	require.Equal(t, http.StatusOK, rrA.Code, rrA.Body.String())
+	var respA ProjectGitHubOptionsResponse
+	require.NoError(t, json.Unmarshal(rrA.Body.Bytes(), &respA))
+	assert.Equal(t, []string{"alpha-only"}, respA.Values)
+
+	rrB := doRequestAsUser(t, srv, author, http.MethodGet, "/api/v1/projects/"+projB.ID+"/github/options?kind=labels", nil)
+	require.Equal(t, http.StatusOK, rrB.Code, rrB.Body.String())
+	var respB ProjectGitHubOptionsResponse
+	require.NoError(t, json.Unmarshal(rrB.Body.Bytes(), &respB))
+	assert.Equal(t, []string{"beta-only"}, respB.Values)
+
+	assert.Equal(t, int32(1), repoACalls.Load())
+	assert.Equal(t, int32(1), repoBCalls.Load())
 }
 
 func TestProjectGitHubOptions_ScopedTokens(t *testing.T) {

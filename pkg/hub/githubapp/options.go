@@ -33,6 +33,11 @@ const (
 
 	optionsPageSize = 100
 
+	// maxOptionsRequests hard-caps outbound GitHub API requests per
+	// ListLabels/ListBranches call: two 100-item pages for MaxRepoOptionValues
+	// (200) plus at most one probe page when no Link header is present.
+	maxOptionsRequests = MaxRepoOptionValues/optionsPageSize + 1
+
 	// defaultOptionsRequestTimeout bounds outbound label/branch listing calls
 	// when the caller has not already set a context deadline.
 	defaultOptionsRequestTimeout = 10 * time.Second
@@ -101,28 +106,14 @@ func (c *Client) listRepoNamedItems(ctx context.Context, installationToken, owne
 	values := make([]string, 0)
 	seen := make(map[string]struct{})
 	truncated := false
-	page := 1
 
-	for {
-		perPage := optionsPageSize
-		probeOnly := len(values) >= MaxRepoOptionValues
-		if probeOnly {
-			perPage = 1
-		}
-
+	for page := 1; page <= maxOptionsRequests; page++ {
 		endpoint := fmt.Sprintf("%s/repos/%s/%s/%s?per_page=%d&page=%d",
-			c.apiBaseURL, url.PathEscape(owner), url.PathEscape(repo), resource, perPage, page)
+			c.apiBaseURL, url.PathEscape(owner), url.PathEscape(repo), resource, optionsPageSize, page)
 
 		items, linkHeader, err := c.fetchNamedItemsPage(ctx, installationToken, endpoint)
 		if err != nil {
 			return nil, false, err
-		}
-
-		if probeOnly {
-			if len(items) > 0 {
-				truncated = true
-			}
-			break
 		}
 
 		for _, item := range items {
@@ -144,21 +135,18 @@ func (c *Client) listRepoNamedItems(ctx context.Context, installationToken, owne
 		if truncated {
 			break
 		}
-		if len(items) < perPage {
+		if len(items) < optionsPageSize {
 			break
 		}
-		if len(values) >= MaxRepoOptionValues {
-			// When GitHub includes a Link header, rely on rel="next" to avoid
-			// an extra round trip. When no Link header is present, probe the
-			// next page with per_page=1 to distinguish exactly 200 items from >200.
-			if linkHeader != "" {
-				if hasLinkRelNext(linkHeader) {
-					truncated = true
-				}
+		if linkHeader != "" {
+			if !hasLinkRelNext(linkHeader) {
+				break
+			}
+			if len(values) >= MaxRepoOptionValues {
+				truncated = true
 				break
 			}
 		}
-		page++
 	}
 
 	return values, truncated, nil

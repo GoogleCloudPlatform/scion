@@ -131,6 +131,7 @@ export class ScionGithubAutomationTab extends LitElement {
   @state() private deleting = false;
 
   private nameManuallyEdited = false;
+  private comboboxLoadFailed = false;
   private compileTimer: ReturnType<typeof setTimeout> | null = null;
   private compileSeq = 0;
   private lastLoadedProjectId = '';
@@ -472,6 +473,9 @@ export class ScionGithubAutomationTab extends LitElement {
       if (Array.isArray(presets)) {
         this.allPresetSchemas = presets;
         this.presetSchema = presets.find((p) => p.id === GITHUB_COMMAND_PRESET_ID) ?? null;
+        if (this.dialogOpen) {
+          this.ensureComboboxLoaded();
+        }
       }
     } catch {
       // Non-fatal: built-in defaults remain usable if schema fetch fails.
@@ -574,11 +578,22 @@ export class ScionGithubAutomationTab extends LitElement {
     this.ensureComboboxLoaded();
   }
 
+  private get commandOptionSource(): string {
+    return this.presetSchema?.fields.find((f) => f.name === 'command')?.options?.source ?? '';
+  }
+
   private ensureComboboxLoaded(): void {
-    if (this.comboboxReady) return;
-    void import('./github-options-combobox.js').then(() => {
-      this.comboboxReady = true;
-    });
+    if (this.comboboxReady || this.comboboxLoadFailed || !this.commandOptionSource) return;
+    void import('./github-options-combobox.js')
+      .then(() => {
+        this.comboboxReady = true;
+      })
+      .catch((err: unknown) => {
+        if (!this.comboboxLoadFailed) {
+          this.comboboxLoadFailed = true;
+          console.warn('Failed to load GitHub options combobox; using free text input', err);
+        }
+      });
   }
 
   private closeDialog(): void {
@@ -917,7 +932,7 @@ export class ScionGithubAutomationTab extends LitElement {
 
           <div class="field-grid">
             <div class="field-group">
-              ${this.dialogOpen && this.comboboxReady
+              ${this.dialogOpen && this.comboboxReady && this.commandOptionSource
                 ? html`
                     <scion-github-options-combobox
                       label="Command"
@@ -925,8 +940,7 @@ export class ScionGithubAutomationTab extends LitElement {
                       helpText="Command word without leading slash (e.g. review, fix, plan)."
                       ?required=${true}
                       .projectId=${this.projectId}
-                      .optionSource=${this.presetSchema?.fields.find((f) => f.name === 'command')
-                        ?.options?.source ?? 'github.commands_in_use'}
+                      .optionSource=${this.commandOptionSource}
                       .value=${this.formFields.command}
                       data-testid="command-input"
                       @sl-input=${(e: Event) => {
