@@ -1535,11 +1535,15 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
       elUnknown.compileDebounceMs = 0;
       document.body.appendChild(elUnknown);
 
+      // Wait for initial loadData() -> consumeAddPresetQueryParam() to settle, and
+      // invoke loadData() directly so any error or unexpected open from consume is awaited.
       await vi.waitFor(() => {
         expect(
-          elUnknown.shadowRoot?.querySelector('[data-testid="add-command-btn"]')
+          elUnknown.shadowRoot?.querySelector('[data-testid="commands-empty-state"]')
         ).not.toBeNull();
       });
+      await elUnknown.loadData();
+      await elUnknown.updateComplete;
       expect(
         elUnknown.shadowRoot?.querySelector('[data-testid="command-dialog"]')?.hasAttribute('open')
       ).toBe(false);
@@ -1556,5 +1560,85 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     } finally {
       window.history.replaceState({}, '', origHref);
     }
+  });
+
+  it('disables Save and blocks submit on command dialog when ack is enabled with a blank body', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+
+    const postCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = init?.method || 'GET';
+        if (path.includes('/trigger-presets/compile')) {
+          return Promise.resolve(jsonResponse(COMMAND_DEFAULT_COMPILED));
+        }
+        if (path.includes('/triggers') && method === 'POST') {
+          postCalls.push(path);
+          return Promise.resolve(jsonResponse(makeCommandTrigger(), 201));
+        }
+        if (path.includes('/triggers') && method === 'GET') {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (path.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse([]));
+      })
+    );
+
+    const el = document.createElement('scion-github-automation-tab') as ScionGithubAutomationTab;
+    el.projectId = 'proj-gh-1';
+    el.info = makeGitHubInfo();
+    el.compileDebounceMs = 0;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="add-command-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot!.querySelector('[data-testid="add-command-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    setSlInputValue(el.shadowRoot!.querySelector('[data-testid="command-input"]')!, 'review');
+    await vi.waitFor(() => {
+      const btn = el.shadowRoot?.querySelector('[data-testid="save-command-btn"]');
+      expect(btn?.hasAttribute('disabled')).toBe(false);
+    });
+
+    const extras = el.shadowRoot!.querySelector('[data-testid="command-github-action-options"]')!;
+    await (extras as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    // Toggle ack on, then clear body to whitespace
+    setSlCheckboxChecked(
+      extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-toggle"]')!,
+      true
+    );
+    await el.updateComplete;
+    await (extras as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    setSlInputValue(extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-body"]')!, '   ');
+    await el.updateComplete;
+    await (extras as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    expect(extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-error"]')).not.toBeNull();
+    const saveBtn = el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement;
+    expect(saveBtn.hasAttribute('disabled')).toBe(true);
+
+    // Clicking disabled button and calling submitForm() directly must both refuse to POST
+    saveBtn.click();
+    await (el as unknown as { submitForm(): Promise<void> }).submitForm();
+    await el.updateComplete;
+    expect(postCalls).toHaveLength(0);
+    expect(el.shadowRoot!.querySelector('[data-testid="save-error"]')).not.toBeNull();
+
+    // Unchecking ack re-enables Save
+    setSlCheckboxChecked(
+      extras.shadowRoot!.querySelector('[data-testid="dispatch-ack-toggle"]')!,
+      false
+    );
+    await el.updateComplete;
+    expect(saveBtn.hasAttribute('disabled')).toBe(false);
   });
 });
