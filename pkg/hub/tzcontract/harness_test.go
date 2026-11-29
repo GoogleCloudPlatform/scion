@@ -408,9 +408,9 @@ type sseEvent struct {
 }
 
 // devSessionCookie signs in to the hub's web server as a browser would: it
-// mints a single-use code at /auth/dev-launch with the dev token, opens the
-// sign-in link without following its redirect, and returns the session
-// cookie the link set.
+// mints a single-use code at /auth/dev-launch with the dev token, submits the
+// same-origin confirmation form at /auth/dev-signin without following its
+// redirect, and returns the session cookie the 303 response set.
 func (h *hubProc) devSessionCookie() *http.Cookie {
 	h.t.Helper()
 	req, err := http.NewRequest(http.MethodPost, h.base+"/auth/dev-launch", nil)
@@ -423,22 +423,32 @@ func (h *hubProc) devSessionCookie() *http.Cookie {
 		h.t.Fatalf("dev-launch: %v", err)
 	}
 	var launch struct {
-		SignInPath string `json:"signInPath"`
+		Code string `json:"code"`
 	}
 	err = json.NewDecoder(resp.Body).Decode(&launch)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || err != nil || !strings.HasPrefix(launch.SignInPath, "/") {
+	if resp.StatusCode != http.StatusOK || err != nil || launch.Code == "" {
 		h.t.Fatalf("dev-launch: status %d, decode error %v", resp.StatusCode, err)
 	}
 	noRedirect := &http.Client{
 		Timeout:       60 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	resp, err = noRedirect.Get(h.base + launch.SignInPath)
+	form := url.Values{"code": {launch.Code}, "next": {"/"}}
+	postReq, err := http.NewRequest(http.MethodPost, h.base+"/auth/dev-signin", strings.NewReader(form.Encode()))
+	if err != nil {
+		h.t.Fatalf("dev sign-in request: %v", err)
+	}
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.Header.Set("Origin", h.base)
+	resp, err = noRedirect.Do(postReq)
 	if err != nil {
 		h.t.Fatalf("dev sign-in: %v", err)
 	}
 	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		h.t.Fatalf("dev sign-in: status %d, want %d", resp.StatusCode, http.StatusSeeOther)
+	}
 	for _, c := range resp.Cookies() {
 		if c.Name == "scion_sess" && c.Value != "" {
 			return c

@@ -231,9 +231,9 @@ function extractCookies(res: Response, baseURL: string): Array<Record<string, un
 
 /**
  * Returns a single-use dev sign-in link for a hub running with dev auth:
- * the URL a browser opens to get the dev admin's session cookie. The code
- * is minted with the dev token (`POST /auth/dev-launch`), as
- * `scion server open` does. A dev-auth hub signs no browser in without one.
+ * the URL a browser opens to reach the confirmation page and sign in as the
+ * dev admin. The code is minted with the dev token (`POST /auth/dev-launch`),
+ * as `scion server open` does. A dev-auth hub signs no browser in without one.
  */
 export async function devSignInURL(baseURL: string, devToken: string): Promise<string> {
   const resp = await fetch(`${baseURL}/auth/dev-launch`, {
@@ -248,6 +248,31 @@ export async function devSignInURL(baseURL: string, devToken: string): Promise<s
     throw new Error('devSignInURL: /auth/dev-launch returned no sign-in path');
   }
   return `${baseURL}${body.signInPath}`;
+}
+
+/**
+ * Signs a Playwright page in as the dev admin through the full dev sign-in
+ * flow: opens the single-use link (`GET /auth/dev-signin`, which renders the
+ * confirmation page without consuming the code) and clicks "Continue to sign
+ * in" to submit the same-origin `POST /auth/dev-signin` form.
+ */
+export async function signInWithDevLink(
+  page: Page,
+  baseURL: string,
+  devToken: string,
+  next?: string
+): Promise<void> {
+  const signInURL = await devSignInURL(baseURL, devToken);
+  const target = next ? `${signInURL}&next=${encodeURIComponent(next)}` : signInURL;
+  await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 15_000 });
+  const button = page.getByRole('button', { name: 'Continue to sign in' });
+  await Promise.all([
+    page.waitForURL((u) => u.pathname !== '/auth/dev-signin', {
+      waitUntil: 'domcontentloaded',
+      timeout: 15_000,
+    }),
+    button.click(),
+  ]);
 }
 
 /**

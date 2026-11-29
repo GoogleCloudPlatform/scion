@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -187,8 +188,8 @@ func newDevAuthWebServer(t *testing.T, overrides ...func(*WebServerConfig)) *Web
 }
 
 // devSignIn signs a browser in to a dev-auth web server the way a user does:
-// it mints a code at the launch endpoint with the dev token, opens the
-// sign-in link, and returns the session cookies the link set.
+// it mints a code at the launch endpoint with the dev token, submits the
+// confirm form at devSignInPath, and returns the session cookies set.
 func devSignIn(t *testing.T, ws *WebServer) []*http.Cookie {
 	t.Helper()
 	h := ws.Handler()
@@ -200,7 +201,11 @@ func devSignIn(t *testing.T, ws *WebServer) []*http.Cookie {
 	var launch devLaunchResponse
 	require.NoError(t, json.Unmarshal(mintRec.Body.Bytes(), &launch))
 
-	signIn := httptest.NewRequest(http.MethodGet, launch.SignInPath, nil)
+	form := url.Values{"code": {launch.Code}, "next": {"/"}}
+	signIn := httptest.NewRequest(http.MethodPost, devSignInPath, strings.NewReader(form.Encode()))
+	signIn.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	signIn.Header.Set("Origin", "http://example.com")
+	signIn.Header.Set("Sec-Fetch-Site", "same-origin")
 	signInRec := httptest.NewRecorder()
 	h.ServeHTTP(signInRec, signIn)
 	require.Equal(t, http.StatusSeeOther, signInRec.Code, signInRec.Body.String())

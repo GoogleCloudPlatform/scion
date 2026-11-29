@@ -1408,9 +1408,11 @@ func TestViewAsMember_TerminationAndW6(t *testing.T) {
 		ws.Handler().ServeHTTP(launchRec, launchReq)
 		require.Equal(t, http.StatusOK, launchRec.Code, launchRec.Body.String())
 		var launchResp struct {
+			Code       string `json:"code"`
 			SignInPath string `json:"signInPath"`
 		}
 		require.NoError(t, json.Unmarshal(launchRec.Body.Bytes(), &launchResp))
+		require.NotEmpty(t, launchResp.Code)
 		require.NotEmpty(t, launchResp.SignInPath)
 
 		// Pre-seed cookie with vam=true, then drive dev sign-in on that same cookie.
@@ -1421,7 +1423,11 @@ func TestViewAsMember_TerminationAndW6(t *testing.T) {
 		sess.Values[sessKeyViewAsMember] = true
 		require.NoError(t, sess.Save(rSetup, wSetup))
 
-		signInReq := httptest.NewRequest(http.MethodGet, launchResp.SignInPath, nil)
+		form := url.Values{"code": {launchResp.Code}, "next": {"/"}}
+		signInReq := httptest.NewRequest(http.MethodPost, devSignInPath, strings.NewReader(form.Encode()))
+		signInReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		signInReq.Header.Set("Origin", "http://example.com")
+		signInReq.Header.Set("Sec-Fetch-Site", "same-origin")
 		for _, c := range wSetup.Result().Cookies() {
 			signInReq.AddCookie(c)
 		}

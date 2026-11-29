@@ -15,11 +15,13 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"html/template"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,16 +36,18 @@ import (
 // Dev sign-in (dev auth only). A web session for the dev user is created
 // only from a sign-in link: the holder of the dev token (the CLI that
 // started the server) asks for a code at devLaunchPath, then opens
-// devSignInPath?code=... in the browser. The code is random, single use,
-// short lived, kept only as a hash in this process's memory and never
-// logged. A request with no session and no code gets no dev session: it
-// takes the normal login path.
+// devSignInPath?code=... in the browser. GET renders a minimal confirmation
+// page without consuming the code (so link previews and prefetchers cannot
+// burn it), and POST redeems the code once for a fresh session cookie. The
+// code is random, single use, short lived, kept only as a hash in this
+// process's memory and never logged. A request with no session and no code
+// gets no dev session: it takes the normal login path.
 const (
 	// devLaunchPath mints a sign-in code: POST, Authorization: Bearer
 	// <dev token>.
 	devLaunchPath = "/auth/dev-launch"
-	// devSignInPath exchanges a code for the session cookie: GET
-	// ?code=...&next=/path.
+	// devSignInPath renders the confirm page on GET (?code=...&next=/path)
+	// and exchanges the form-posted code for the session cookie on POST.
 	devSignInPath = "/auth/dev-signin"
 
 	// devSignInCodeTTL is how long a code can be used after it is minted.
@@ -52,6 +56,10 @@ const (
 	devSignInMaxPending = 32
 	// devSignInCodeBytes is the code's random length.
 	devSignInCodeBytes = 32
+	// devSignInMaxBody bounds the form-encoded POST body on devSignInPath.
+	devSignInMaxBody = 4 << 10
+	// devSignInConfirmCSP is the strict zero-script CSP on the confirm page.
+	devSignInConfirmCSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
 
 // devSignInCodes holds the pending sign-in codes by SHA-256 hash.
@@ -88,6 +96,23 @@ func (c *devSignInCodes) issue() (code string, expiry time.Time, ok bool) {
 	expiry = now.Add(devSignInCodeTTL)
 	c.pending[sha256.Sum256([]byte(code))] = expiry
 	return code, expiry, true
+}
+
+// peek reports whether code is pending and unexpired without consuming or
+// mutating it, so GET requests (including chat link previews) never burn a
+// single-use code.
+func (c *devSignInCodes) peek(code string) bool {
+	if code == "" {
+		return false
+	}
+	h := sha256.Sum256([]byte(code))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	exp, found := c.pending[h]
+	if !found {
+		return false
+	}
+	return c.now().Before(exp)
 }
 
 // consume reports whether code is pending and unexpired. A known code is
@@ -152,31 +177,167 @@ func (ws *WebServer) handleDevLaunch(w http.ResponseWriter, r *http.Request) {
 const devSignInRefusedText = "This sign-in link is not valid: it was already used or it has expired.\n" +
 	"Run 'scion server open' in a terminal to open a new one.\n"
 
-// handleDevSignIn exchanges a sign-in code for a fresh dev web session and
-// redirects to next (a local path, "/" by default).
-// Route: GET /auth/dev-signin?code=...&next=/path
+type devSignInConfirmData struct {
+	Code string
+	Next string
+}
+
+// devSignInConfirmTmpl is the minimal, zero-JS confirmation page served on
+// GET /auth/dev-signin. html/template auto-escapes Code and Next.
+var devSignInConfirmTmpl = template.Must(template.New("dev-signin-confirm").Parse(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Sign in to Scion</title>
+<style>
+body{font-family:system-ui,-apple-system,sans-serif;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center;background:#f8fafc;color:#0f172a}
+main{max-width:24rem;width:100%;padding:2rem;background:#fff;border:1px solid #e2e8f0;border-radius:0.75rem;box-shadow:0 1px 3px rgba(0,0,0,0.08);text-align:center}
+h1{margin:0 0 0.75rem;font-size:1.25rem}
+p{margin:0 0 1.5rem;font-size:0.9375rem;color:#475569;line-height:1.5}
+button{appearance:none;border:0;border-radius:0.5rem;padding:0.75rem 1.25rem;font-size:0.9375rem;font-weight:600;background:#0f172a;color:#fff;cursor:pointer;width:100%}
+button:hover{background:#1e293b}
+@media (prefers-color-scheme:dark){body{background:#0f172a;color:#f8fafc}main{background:#1e293b;border-color:#334155}p{color:#cbd5e1}button{background:#f8fafc;color:#0f172a}button:hover{background:#e2e8f0}}
+</style>
+</head>
+<body>
+<main>
+<h1>Sign in to Scion</h1>
+<p>Continue to complete sign-in with your single-use link.</p>
+<form method="POST" action="/auth/dev-signin">
+<input type="hidden" name="code" value="{{.Code}}">
+<input type="hidden" name="next" value="{{.Next}}">
+<button type="submit">Continue to sign in</button>
+</form>
+</main>
+</body>
+</html>
+`))
+
+// devSignInOriginAllowed reports whether a POST to /auth/dev-signin came from
+// this server's own origin.
+//
+// When Sec-Fetch-Site is present (all modern browsers), it must be
+// "same-origin"; an explicit non-"null" Origin must also match the request
+// Host or configured BaseURL. "Origin: null" is permitted only alongside
+// "Sec-Fetch-Site: same-origin" because browsers send "Origin: null" on
+// same-origin form POSTs from a page served with "Referrer-Policy: no-referrer"
+// (while cross-site and sandboxed-iframe POSTs send "Sec-Fetch-Site: cross-site").
+//
+// When Sec-Fetch-Site is absent (older browsers or non-browser clients), a
+// non-empty, non-"null" Origin matching Host or BaseURL is required so
+// missing-origin and cross-origin POSTs are refused before consuming the code.
+func (ws *WebServer) devSignInOriginAllowed(r *http.Request) bool {
+	sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+
+	originMatchesServer := func() bool {
+		if origin == "" || strings.EqualFold(origin, "null") {
+			return false
+		}
+		if originMatchesHost(origin, r.Host) {
+			return true
+		}
+		if ws.config.BaseURL != "" {
+			o, oErr := url.Parse(origin)
+			b, bErr := url.Parse(ws.config.BaseURL)
+			if oErr == nil && bErr == nil && o.Host != "" && b.Host != "" &&
+				strings.EqualFold(o.Scheme, b.Scheme) && originMatchesHost(origin, b.Host) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if sfs != "" {
+		if !strings.EqualFold(sfs, "same-origin") {
+			return false
+		}
+		if origin == "" || strings.EqualFold(origin, "null") {
+			return true
+		}
+		return originMatchesServer()
+	}
+	return originMatchesServer()
+}
+
+func (ws *WebServer) writeDevSignInRefused(w http.ResponseWriter) {
+	ws.logger().Info("Dev sign-in link refused")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write([]byte(devSignInRefusedText))
+}
+
+// handleDevSignIn handles GET (render zero-JS confirmation page without
+// consuming the code) and POST (same-origin check, consume code, set fresh
+// dev web session, redirect to local next path) on /auth/dev-signin.
+// HEAD and other methods are refused with 405 without consuming the code.
 func (ws *WebServer) handleDevSignIn(w http.ResponseWriter, r *http.Request) {
 	if ws.config.DevAuthToken == "" || ws.devSignIn == nil {
 		http.NotFound(w, r)
 		return
 	}
-	// GET only: a HEAD (a link prefetcher or unfurler) must not use up the
-	// code.
-	if r.Method != http.MethodGet {
-		MethodNotAllowed(w, http.MethodGet)
-		return
+	switch r.Method {
+	case http.MethodGet:
+		ws.handleDevSignInGet(w, r)
+	case http.MethodPost:
+		ws.handleDevSignInPost(w, r)
+	default:
+		MethodNotAllowed(w, http.MethodGet+", "+http.MethodPost)
 	}
+}
+
+func (ws *WebServer) handleDevSignInGet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	// The link carries the code: keep it out of the Referer of any
 	// request the next page makes.
 	w.Header().Set("Referrer-Policy", "no-referrer")
 
 	q := r.URL.Query()
-	if !ws.devSignIn.consume(q.Get("code")) {
-		ws.logger().Info("Dev sign-in link refused")
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(devSignInRefusedText))
+	code := q.Get("code")
+	if !ws.devSignIn.peek(code) {
+		ws.writeDevSignInRefused(w)
+		return
+	}
+
+	var buf bytes.Buffer
+	if err := devSignInConfirmTmpl.Execute(&buf, devSignInConfirmData{
+		Code: code,
+		Next: localRedirectPath(q.Get("next")),
+	}); err != nil {
+		ws.logger().Error("Failed to render dev sign-in confirm page", "error", err)
+		ws.serveInternalError(w, r)
+		return
+	}
+	w.Header().Set("Content-Security-Policy", devSignInConfirmCSP)
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
+}
+
+func (ws *WebServer) handleDevSignInPost(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
+	if !ws.devSignInOriginAllowed(r) {
+		ws.logger().Info("Dev sign-in link refused", "reason", "origin_refused")
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, "cross-origin sign-in is not allowed", nil)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, devSignInMaxBody)
+	if err := r.ParseForm(); err != nil {
+		ws.logger().Info("Dev sign-in link refused", "reason", "invalid_form")
+		BadRequest(w, "invalid form body")
+		return
+	}
+
+	code := r.PostForm.Get("code")
+	next := localRedirectPath(r.PostForm.Get("next"))
+	if !ws.devSignIn.consume(code) {
+		ws.writeDevSignInRefused(w)
 		return
 	}
 
@@ -196,7 +357,7 @@ func (ws *WebServer) handleDevSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.logger().Info("Dev sign-in link used")
-	http.Redirect(w, r, localRedirectPath(q.Get("next")), http.StatusSeeOther)
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 // populateDevSession writes the dev user's identity into session, with a

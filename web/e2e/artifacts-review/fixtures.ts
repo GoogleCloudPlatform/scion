@@ -28,7 +28,7 @@ import { inflateRawSync } from 'node:zlib';
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
-import { devSignInURL } from '../harness/auth.js';
+import { signInWithDevLink } from '../harness/auth.js';
 import { readHubState } from '../harness/hub.js';
 import type { HubState } from '../harness/hub.js';
 import { solidPng } from '../artifacts-access/render-fixtures.js';
@@ -208,10 +208,7 @@ export function artifactPage(project: string, id: string): string {
  */
 export async function openArtifact(page: Page, project: string, id: string): Promise<void> {
   const h = hub();
-  const signInURL = await devSignInURL(h.baseURL, h.devToken);
-  await page.goto(`${signInURL}&next=${encodeURIComponent(artifactPage(project, id))}`, {
-    waitUntil: 'domcontentloaded',
-  });
+  await signInWithDevLink(page, h.baseURL, h.devToken, artifactPage(project, id));
   await expect(page.locator('scion-page-artifact-detail')).toBeAttached({ timeout: 30_000 });
   await expect(page.locator('scion-page-artifact-detail scion-detail-header').first()).toBeVisible({
     timeout: 30_000,

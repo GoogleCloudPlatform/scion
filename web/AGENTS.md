@@ -298,7 +298,7 @@ These tips were collected during validation work and are useful for agents debug
 
 - **Agent status updates** use `POST /api/v1/agents/{id}/status`, not `PATCH`. The handler only accepts POST.
 - **Agent creation response** wraps the agent under an `"agent"` key: `{ "agent": { "id": "...", ... }, "warnings": [...] }`.
-- **SSE endpoint** (`/events?sub=...`) requires a session cookie, not a Bearer token. A Bearer request gets no session cookie. To get one with curl, request a dev sign-in link with `POST /auth/dev-launch` and the dev token, open the returned `signInPath` with a cookie jar (`curl -c jar.txt "http://localhost:8080<signInPath>"`), then pass the jar with `-b jar.txt`.
+- **SSE endpoint** (`/events?sub=...`) requires a session cookie, not a Bearer token. A Bearer request gets no session cookie. To get one with curl, request a dev sign-in code with `POST /auth/dev-launch` and the dev token, redeem it with a same-origin form POST and cookie jar (`curl -c jar.txt -X POST -H "Origin: http://localhost:8080" --data-urlencode "code=<code>" "http://localhost:8080/auth/dev-signin"`), then pass the jar with `-b jar.txt`.
 
 ### SSE event format
 
@@ -359,7 +359,7 @@ When using the Chrome DevTools MCP tools (`take_screenshot`, `take_snapshot`, `c
 
 ### Browser authentication
 
-- **Sign in with a dev sign-in link.** Dev auth no longer creates a session on the first page load; a request without a session goes to `/login`. Get a single-use link with `POST /auth/dev-launch` and the dev token (`Authorization: Bearer scion_dev_...`), then open the returned `signInPath` (see `pkg/hub/web_devsignin.go`, and `web/e2e/harness/auth.ts` for a scripted version). On a fresh server home, every page then redirects to `/onboarding` until onboarding is completed.
+- **Sign in with a dev sign-in link.** Dev auth no longer creates a session on the first page load; a request without a session goes to `/login`. Get a single-use link with `POST /auth/dev-launch` and the dev token (`Authorization: Bearer scion_dev_...`), then open the returned `signInPath` and click "Continue to sign in" (or submit a same-origin `POST /auth/dev-signin` with form-encoded `code`; see `pkg/hub/web_devsignin.go`, and `signInWithDevLink` in `web/e2e/harness/auth.ts` for a scripted version). On a fresh server home, every page then redirects to `/onboarding` until onboarding is completed.
 - **For API calls via curl**, send the dev token as `Authorization: Bearer scion_dev_...` on each request. A request that carries an Authorization header gets no session, so no `scion_sess` cookie comes back.
 
 ### Taking screenshots and snapshots
