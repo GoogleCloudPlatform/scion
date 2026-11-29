@@ -175,6 +175,10 @@ type BrokerCapabilities struct {
 	// passthrough and non-Hub config/bundle injection for blocked GitHub token
 	// keys (ptone/scion#8058).
 	GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+	// HubGHCredentialRef indicates this broker populates githubCredentialRef
+	// on Hub-resolved gh:// skills so it resolves GH_* project PATs locally
+	// when the Hub omits DownloadToken (ptone/scion#9549).
+	HubGHCredentialRef bool `json:"hubGhCredentialRef,omitempty"`
 }
 
 // ProjectInfo is a summary of a project registered on this broker.

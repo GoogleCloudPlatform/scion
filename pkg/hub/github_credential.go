@@ -17,14 +17,17 @@ package hub
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ghauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -36,9 +39,24 @@ const SecretKeyGitHubScopeKey = "github_scope_hmac_key"
 
 // initGitHubScopeKey loads or creates the dedicated GitHub credential scope
 // HMAC key through the Hub's purpose-key mechanism (signing ring in keyring
-// mode; ensureSigningKey in legacy mode). If the key cannot be loaded on a
-// non-strict deployment, the server logs a warning and falls back to truncated
-// SHA-256 scopes rather than failing startup.
+// mode; ensureSigningKey in legacy mode).
+//
+// Keyring rotation: in keyring mode, secretCredentialScope derives the HMAC
+// from the signing ring's active generation. Rotating the active generation
+// therefore changes every "secret:<hmac>" scope and orphans older DB cache rows
+// until PurgeExpired sweeps them. Because retiring old generations is the point
+// of keyring rotation (no single generation is guaranteed to remain across
+// rotations), this one-time cache miss on rotation is accepted as the safe
+// direction — it never causes cross-principal collisions or weaker keying.
+//
+// Fail-closed keying (no unkeyed SHA-256 fallback): because scopes are
+// persisted in github_resolution_cache, falling back to unkeyed SHA-256 would
+// allow offline PAT confirmation from DB rows. On deployments that require a
+// stable signing key (GCP secret backend or RequireStableSigningKey), a missing
+// key fails startup. On non-strict deployments (e.g. dev/workstation), an
+// ephemeral random 32-byte per-process key is generated (matching
+// initPortViewKey): cache entries are still HMAC-keyed and only miss across
+// restarts or replicas.
 func (s *Server) initGitHubScopeKey(ctx context.Context) error {
 	if s.keyringManaged() {
 		keys, err := s.managedCapabilityKeys(SecretKeyGitHubScopeKey)
@@ -59,9 +77,13 @@ func (s *Server) initGitHubScopeKey(ctx context.Context) error {
 		if isGCPBackend || s.config.RequireStableSigningKey {
 			return fmt.Errorf("github scope HMAC key: %w", err)
 		}
-		slog.Warn("GitHub scope HMAC key could not be loaded or persisted; falling back to SHA-256 credential scopes",
-			"error", err)
-		return nil
+		slog.Warn("GitHub scope HMAC key could not be loaded or persisted; using an ephemeral in-memory key "+
+			"(secret-scoped GitHub cache entries will not be shared across replicas or restarts)", "error", err)
+		key = make([]byte, 32)
+		if _, rerr := rand.Read(key); rerr != nil {
+			return fmt.Errorf("generate ephemeral github scope HMAC key: %w", rerr)
+		}
+		s.recordSigningKeySource(SecretKeyGitHubScopeKey, signingKeySourceEphemeral)
 	}
 	s.mu.Lock()
 	s.githubScopeKeys = fixedCapabilityKeys(key)
@@ -78,12 +100,13 @@ func (s *Server) githubScopeCapabilityKeys() capabilityKeys {
 // ghCredRequest identifies the resource scope, GitHub repository, and caller
 // for unified Hub GitHub credential resolution.
 type ghCredRequest struct {
-	Scope     string // store.TemplateScopeProject | store.TemplateScopeGlobal | store.TemplateScopeUser
-	ScopeID   string
-	Owner     string
-	Repo      string
-	Requester UserIdentity // optional; defaults to GetUserIdentityFromContext(ctx)
-	Quiet     bool         // log credential selection at Debug instead of Info (e.g. per-agent-create drift checks)
+	Scope          string // store.TemplateScopeProject | store.TemplateScopeGlobal | store.TemplateScopeUser
+	ScopeID        string
+	Owner          string
+	Repo           string
+	Requester      UserIdentity                // optional; defaults to GetUserIdentityFromContext(ctx)
+	Quiet          bool                        // log credential selection at Debug instead of Info (e.g. per-agent-create drift checks, skill resolution)
+	AppPermissions *githubapp.TokenPermissions // optional; when set, narrows GitHub App installation token permissions
 }
 
 // githubCredential resolves the GitHub credential and principal scope for a
@@ -107,7 +130,7 @@ func (s *Server) githubCredential(ctx context.Context, r ghCredRequest) githubfe
 		if r.ScopeID == "" {
 			return githubfetch.Credential{Scope: githubfetch.AnonScope, Kind: githubfetch.CredAnonymous}
 		}
-		return s.projectGitHubCredential(ctx, r.ScopeID, r.Owner, r.Repo, r.Quiet)
+		return s.projectGitHubCredential(ctx, r.ScopeID, r.Owner, r.Repo, r.Quiet, r.AppPermissions)
 	case store.TemplateScopeGlobal:
 		return s.scopedGitHubCredential(ctx, secret.ScopeHub, s.HubID(), r.Owner, r.Repo, r.Quiet)
 	case store.TemplateScopeUser:
@@ -124,6 +147,9 @@ func (s *Server) githubCredential(ctx context.Context, r ghCredRequest) githubfe
 }
 
 func (s *Server) logGitHubCredentialSelection(quiet bool, msg string, args ...any) {
+	if s.resourceLog == nil {
+		return
+	}
 	if quiet {
 		s.resourceLog.Debug(msg, args...)
 		return
@@ -131,7 +157,7 @@ func (s *Server) logGitHubCredentialSelection(quiet bool, msg string, args ...an
 	s.resourceLog.Info(msg, args...)
 }
 
-func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, repo string, quiet bool) githubfetch.Credential {
+func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, repo string, quiet bool, appPerms *githubapp.TokenPermissions) githubfetch.Credential {
 	if val, key := s.ghConventionCredential(ctx, secret.ScopeProject, projectID, owner, repo); val != "" {
 		s.logGitHubCredentialSelection(quiet, "using project credential for resource import", "projectID", projectID, "secret", key)
 		return githubfetch.Credential{
@@ -144,18 +170,39 @@ func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, 
 	var hint string
 	project, err := s.store.GetProject(ctx, projectID)
 	if err == nil && project != nil && project.GitHubInstallationID != nil {
-		token, _, mintErr := s.MintGitHubAppTokenForProject(ctx, project)
-		if mintErr == nil && token != "" {
-			return githubfetch.Credential{
-				Token: token,
-				Scope: "app:" + strconv.FormatInt(*project.GitHubInstallationID, 10),
-				Kind:  githubfetch.CredAppInstallation,
-			}
-		}
-		if mintErr != nil {
-			s.resourceLog.Warn("GitHub App token mint failed; falling through to fallback credential",
-				"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+		// Each project's GitHub App token is strictly repository-scoped to the
+		// project's associated git remote (grant.Repo). Only mint/use the App
+		// credential when the requested owner/repo matches that associated repo,
+		// and include the repo slug in the credential scope
+		// ("app:<installationID>:<lower(owner/repo)>") so distinct projects on
+		// the same installation never share cache rows, denial memos, or
+		// cooldowns across different repositories.
+		projOwner, projRepo, remoteOK := githubapp.RemoteOwnerRepo(project.GitRemote, s.githubAppWebHost())
+		if !remoteOK {
 			hint = "GitHub App token could not be minted"
+		} else if strings.EqualFold(projOwner, owner) && strings.EqualFold(projRepo, repo) {
+			var (
+				token   string
+				mintErr error
+			)
+			if appPerms != nil {
+				token, _, mintErr = s.MintGitHubAppTokenWithPermissions(ctx, project, *appPerms)
+			} else {
+				token, _, mintErr = s.MintGitHubAppTokenForProject(ctx, project)
+			}
+			if mintErr == nil && token != "" {
+				return githubfetch.Credential{
+					Token: token,
+					Scope: "app:" + strconv.FormatInt(*project.GitHubInstallationID, 10) + ":" +
+						strings.ToLower(projOwner) + "/" + strings.ToLower(projRepo),
+					Kind: githubfetch.CredAppInstallation,
+				}
+			}
+			if mintErr != nil {
+				s.resourceLog.Warn("GitHub App token mint failed; falling through to fallback credential",
+					"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+				hint = "GitHub App token could not be minted"
+			}
 		}
 	}
 
@@ -196,22 +243,45 @@ func (s *Server) scopedGitHubCredential(ctx context.Context, credScope, scopeID,
 }
 
 // secretCredentialScope returns "secret:<16-byte-hex>" keyed via HMAC-SHA256
-// from the Hub's dedicated SecretKeyGitHubScopeKey purpose key. If the key is
-// unavailable (e.g. minimal unit-test Server or failed key derivation), it logs
-// without secret material and falls back to truncated SHA-256.
+// from the Hub's dedicated SecretKeyGitHubScopeKey purpose key.
+//
+// In keyring mode this uses the active signing generation; rotating the active
+// generation changes every "secret:" scope and orphans prior DB cache rows
+// until PurgeExpired clears them (accepted as the safe direction).
+//
+// If the purpose key is unavailable (for example, a minimal unit-test Server
+// that skipped initGitHubScopeKey, or a ring whose active generation passed
+// sign_until), it lazily generates a per-Server ephemeral random 32-byte key
+// rather than falling back to unkeyed SHA-256, so persisted cache keys never
+// allow offline PAT confirmation.
 func (s *Server) secretCredentialScope(token string) string {
+	var mat []byte
 	keys := s.githubScopeCapabilityKeys()
 	if keys.configured() {
 		if k, _, err := keys.issue(); err == nil {
-			if mat := k.Bytes(); len(mat) > 0 {
-				mac := hmac.New(sha256.New, mat)
-				_, _ = mac.Write([]byte(token))
-				sum := mac.Sum(nil)
-				return "secret:" + hex.EncodeToString(sum[:16])
-			}
-		} else {
-			s.resourceLog.Warn("github scope HMAC key issuance unavailable; falling back to SHA-256 scope", "error", err)
+			mat = k.Bytes()
+		} else if s.resourceLog != nil && s.githubScopeKeyWarned.CompareAndSwap(false, true) {
+			s.resourceLog.Warn("github scope HMAC key issuance unavailable; using ephemeral per-process key", "error", err)
 		}
 	}
-	return "secret:" + githubfetch.TokenFingerprint(token)[:32]
+	if len(mat) == 0 {
+		mat = s.ephemeralGitHubScopeKey()
+	}
+	mac := hmac.New(sha256.New, mat)
+	_, _ = mac.Write([]byte(token))
+	sum := mac.Sum(nil)
+	return "secret:" + hex.EncodeToString(sum[:16])
+}
+
+func (s *Server) ephemeralGitHubScopeKey() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.githubScopeEphemeralKey) == 0 {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			panic(fmt.Sprintf("crypto/rand failed generating ephemeral github scope key: %v", err))
+		}
+		s.githubScopeEphemeralKey = key
+	}
+	return s.githubScopeEphemeralKey
 }

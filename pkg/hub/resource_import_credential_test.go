@@ -96,6 +96,7 @@ func createAppInstalledProject(t *testing.T, srv *Server, s store.Store, project
 	id := installationID
 	if err := s.CreateProject(ctx, &store.Project{
 		ID: projectID, Name: projectID, Slug: projectID,
+		GitRemote:            "https://github.com/acme-corp/templates",
 		GitHubInstallationID: &id,
 		Created:              time.Now(), Updated: time.Now(),
 	}); err != nil {

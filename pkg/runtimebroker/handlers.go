@@ -478,6 +478,8 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			HomeFiles: true,
 			// Installation-only GitHub token host-env passthrough guard (ptone/scion#8058).
 			GitHubTokenInstallationOnly: true,
+			// Broker-side GH_* credential lookup for PAT-resolved Hub gh:// skills (ptone/scion#9549).
+			HubGHCredentialRef: true,
 		},
 		Profiles:         s.buildInfoProfiles(runtimeType),
 		WorkspaceStorage: s.workspaceStorageDescriptor(),

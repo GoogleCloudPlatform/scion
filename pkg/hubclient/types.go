@@ -511,6 +511,11 @@ type BrokerCapabilities struct {
 	// githubTokenInstallationOnly dispatch flag (ptone/scion#8058;
 	// store.BrokerCapabilities.GitHubTokenInstallationOnly is its counterpart).
 	GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+	// HubGHCredentialRef indicates the broker populates githubCredentialRef
+	// on Hub-resolved gh:// skills for broker-side GH_* PAT download lookup
+	// (ptone/scion#9549; store.BrokerCapabilities.HubGHCredentialRef is its
+	// counterpart).
+	HubGHCredentialRef bool `json:"hubGhCredentialRef,omitempty"`
 	// ReprovisionEmptyPerAgent indicates the broker's reprovision reuses an
 	// empty-per-agent workspace in place
 	// (store.BrokerCapabilities.ReprovisionEmptyPerAgent is its counterpart).
