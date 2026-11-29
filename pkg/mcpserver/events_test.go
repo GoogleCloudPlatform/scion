@@ -1915,8 +1915,8 @@ func TestEventsStream_StandaloneFrontDoorCallerCredentialAndXFFPeerAppend(t *tes
 	var expAuthHeader, watchXFF string
 
 	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/api/v1/experiments":
+		switch r.URL.Path {
+		case "/api/v1/experiments":
 			mu.Lock()
 			expAuthHeader = r.Header.Get("Authorization")
 			mu.Unlock()
@@ -1924,7 +1924,7 @@ func TestEventsStream_StandaloneFrontDoorCallerCredentialAndXFFPeerAppend(t *tes
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"experiments": map[string]bool{experiments.MCPServer: true},
 			})
-		case r.URL.Path == "/api/v1/auth/me":
+		case "/api/v1/auth/me":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-sa", "email": "sa@example.com"})
 		default:
