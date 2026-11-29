@@ -989,6 +989,10 @@ func TestResourceTypeLiterals_AllInRegistry(t *testing.T) {
 // present when the pin was added; a new entry needs a review that the
 // value can only hold registry types. Keep it sorted.
 var unresolvedResourceTypeValues = []string{
+	// authorizeProviderFire: resourceType is passed by registered provider
+	// actions (currently github.comment with permissions.ResourceGitHubTrigger)
+	// and authorizeGitHubCommentFire, always a registry resource type.
+	"action_provider_fire.go: resourceType",
 	// delegatedListScope and flushListFilter: resourceType is the item
 	// resource type of an admitted delegated list route, passed by its
 	// handler as a registry type ("agent" from listAgentsDelegated and

@@ -4368,6 +4368,9 @@ type ScheduledExecRunFinish struct {
 	// firing or fired, along with trigger counters and subject-claim release.
 	FireStatus string
 	FireError  string
+	// ReleasedClaims, when non-nil, receives the number of active trigger
+	// subject claims released by FinishScheduledExecRun when the CAS wins.
+	ReleasedClaims *int
 }
 
 // ScheduledEventSort constants for ordering ListScheduledEvents results.

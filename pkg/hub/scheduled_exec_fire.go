@@ -269,6 +269,8 @@ func (s *Server) finishScheduledExecRunWithOutputStatus(ctx context.Context, run
 	} else if run.CaptureMode != "" && fallbackOutputStatus != "" {
 		fin.OutputStatus = fallbackOutputStatus
 	}
+	var releasedClaims int
+	fin.ReleasedClaims = &releasedClaims
 	won, err := s.store.FinishScheduledExecRun(ctx, fin)
 	if err != nil {
 		slog.Warn("Scheduler: exec run outcome not recorded", "runID", run.RunID(), "outcome", outcome, "error", err)
@@ -276,6 +278,13 @@ func (s *Server) finishScheduledExecRunWithOutputStatus(ctx context.Context, run
 	}
 	if !won {
 		return false, nil
+	}
+	if releasedClaims > 0 {
+		// The subject_claims counter is per-process, so crash-recovery reaping,
+		// abandoned-claim takeover, and DB cascades are not counted.
+		m := serverTriggerMetrics{srv: s}
+		m.RecordSubjectClaim(SubjectClaimStateActive, -int64(releasedClaims))
+		m.RecordSubjectClaim(SubjectClaimStateReleased, int64(releasedClaims))
 	}
 	a := newScheduledExecRunAudit(run)
 	a.Outcome = outcome

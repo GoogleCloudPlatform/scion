@@ -108,6 +108,13 @@ type FireErrorSanitizer interface {
 	SanitizedReasons() (known []string, fallback string)
 }
 
+// FirePreFireGuarded is an optional capability implemented by FireActions that
+// declare whether they are subject to trigger pre-fire replay/loop guards
+// (stale-event refusal and PreFireRefuser checks).
+type FirePreFireGuarded interface {
+	SubjectToPreFireGuards() bool
+}
+
 // FirePreauthorizer is an optional capability implemented by FireActions that
 // evaluate definition-kind guards, feature gates, or staleness windows after
 // ValidatePayload and before recorded-authority resolution, returning either a
@@ -162,9 +169,17 @@ func (r *actionRegistry) Types() []string {
 	return out
 }
 
-// RegisterAction registers a FireAction on the server's fire-core registry.
+// RegisterAction registers a FireAction on the server's fire-core registry and
+// propagates any declared pre-fire guard policy to trigger.RegisterActionPolicy.
 func (s *Server) RegisterAction(a FireAction) {
 	s.actions.Register(a)
+	if a != nil {
+		if g, ok := a.(FirePreFireGuarded); ok {
+			trigger.RegisterActionPolicy(a.Type(), trigger.ActionPolicy{
+				SubjectToPreFireGuards: g.SubjectToPreFireGuards(),
+			})
+		}
+	}
 }
 
 // LookupAction returns the FireAction registered on s for actionType.

@@ -280,3 +280,96 @@ func TestOTelTriggerMetrics_SkippedFireReasonsCompileBudgetAndAgentNameInUse(t *
 	assert.Equal(t, int64(1), gotByReason[trigger.FireSkipReasonCommentRateLimited])
 	assert.Equal(t, int64(1), gotByReason[trigger.FireSkipReasonOther])
 }
+
+func TestOTelTriggerMetrics_SourceDeliveriesProviderPostsAndSubjectClaims(t *testing.T) {
+	rec, snap, reader := newTestOTelTriggerMetrics(t)
+
+	// 1. scion.hub.trigger.source.deliveries
+	for _, res := range []string{
+		SourceDeliveryResultAccepted,
+		SourceDeliveryResultDuplicate,
+		SourceDeliveryResultSelfIgnored,
+		SourceDeliveryResultTargetMismatch,
+		SourceDeliveryResultRateLimited,
+		SourceDeliveryResultUnsupported,
+		SourceDeliveryResultSkipped,
+		SourceDeliveryResultError,
+	} {
+		rec.RecordDelivery(store.TriggerSourceKindGitHub, res)
+	}
+	// Unknown values map to closed-set "other".
+	rec.RecordDelivery("acme/widgets", "free-text-error")
+
+	// 2. scion.hub.trigger.provider_action.posts
+	for _, st := range []string{
+		ProviderActionPostStatusPosted,
+		ProviderActionPostStatusDeduplicated,
+		ProviderActionPostStatusRefused,
+		ProviderActionPostStatusRateLimited,
+		ProviderActionPostStatusFailed,
+		ProviderActionPostStatusAckPosted,
+		ProviderActionPostStatusAckFailed,
+	} {
+		rec.RecordProviderActionPost(store.TriggerActionGitHubComment, st)
+	}
+	rec.RecordProviderActionPost("custom/project", "unexpected")
+
+	// 3. scion.hub.trigger.subject_claims
+	rec.RecordSubjectClaim(SubjectClaimStateActive, 2)
+	rec.RecordSubjectClaim(SubjectClaimStateActive, -1)
+	rec.RecordSubjectClaim(SubjectClaimStateReleased, 1)
+
+	// Check snapshot dual-write.
+	s := snap.GetSnapshot()
+	assert.Equal(t, int64(1), s.SourceDeliveries[store.TriggerSourceKindGitHub][SourceDeliveryResultAccepted])
+	assert.Equal(t, int64(1), s.SourceDeliveries[store.TriggerSourceKindGitHub][SourceDeliveryResultSelfIgnored])
+	assert.Equal(t, int64(1), s.SourceDeliveries[store.TriggerSourceKindGitHub][SourceDeliveryResultTargetMismatch])
+	assert.Equal(t, int64(1), s.SourceDeliveries[store.TriggerSourceKindGitHub][SourceDeliveryResultRateLimited])
+	assert.Equal(t, int64(1), s.SourceDeliveries[triggerMetricLabelOther][triggerMetricLabelOther])
+
+	assert.Equal(t, int64(1), s.ProviderActionPosts[store.TriggerActionGitHubComment][ProviderActionPostStatusPosted])
+	assert.Equal(t, int64(1), s.ProviderActionPosts[store.TriggerActionGitHubComment][ProviderActionPostStatusDeduplicated])
+	assert.Equal(t, int64(1), s.ProviderActionPosts[store.TriggerActionGitHubComment][ProviderActionPostStatusAckPosted])
+	assert.Equal(t, int64(1), s.ProviderActionPosts[store.TriggerActionGitHubComment][ProviderActionPostStatusAckFailed])
+	assert.Equal(t, int64(1), s.ProviderActionPosts[triggerMetricLabelOther][triggerMetricLabelOther])
+
+	assert.Equal(t, int64(1), s.SubjectClaims[SubjectClaimStateActive])
+	assert.Equal(t, int64(1), s.SubjectClaims[SubjectClaimStateReleased])
+
+	// Check OTel instruments and verify NO repo or project labels exist anywhere.
+	collected := collectTriggerMetrics(t, reader)
+	forbiddenKeys := map[string]bool{
+		"repo": true, "repository": true, "project": true, "project_id": true,
+	}
+	checkNoForbiddenLabels := func(metricName string, allowedKeys map[string]bool) metricdata.Sum[int64] {
+		m, ok := collected[metricName]
+		require.True(t, ok, "expected OTel metric %s", metricName)
+		sum, ok := m.Data.(metricdata.Sum[int64])
+		require.True(t, ok, "expected Sum[int64] for %s", metricName)
+		for _, dp := range sum.DataPoints {
+			for _, kv := range dp.Attributes.ToSlice() {
+				k := string(kv.Key)
+				assert.False(t, forbiddenKeys[k], "metric %s must not carry high-cardinality label %q", metricName, k)
+				assert.True(t, allowedKeys[k], "metric %s has unexpected label %q", metricName, k)
+			}
+		}
+		return sum
+	}
+
+	delivSum := checkNoForbiddenLabels(MetricTriggerSourceDeliveries, map[string]bool{"source_kind": true, "result": true})
+	assert.GreaterOrEqual(t, len(delivSum.DataPoints), 9)
+
+	postsSum := checkNoForbiddenLabels(MetricTriggerProviderActionPosts, map[string]bool{"kind": true, "status": true})
+	assert.GreaterOrEqual(t, len(postsSum.DataPoints), 8)
+
+	claimsSum := checkNoForbiddenLabels(MetricTriggerSubjectClaims, map[string]bool{"state": true})
+	assert.False(t, claimsSum.IsMonotonic, "subject_claims must be an up-down counter (non-monotonic)")
+	gotClaims := make(map[string]int64)
+	for _, dp := range claimsSum.DataPoints {
+		if v, ok := dp.Attributes.Value("state"); ok {
+			gotClaims[v.AsString()] = dp.Value
+		}
+	}
+	assert.Equal(t, int64(1), gotClaims[SubjectClaimStateActive])
+	assert.Equal(t, int64(1), gotClaims[SubjectClaimStateReleased])
+}

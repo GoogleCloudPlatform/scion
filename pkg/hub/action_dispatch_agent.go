@@ -756,9 +756,8 @@ func (a *dispatchAgentAction) Preauthorize(ctx context.Context, req hubfire.Fire
 	}
 	// Defence in depth for callers invoking fireAction directly (bypassing
 	// trigger.Dispatcher's PreFireRefuser hook).
-	// TODO(G7): re-home behind provider action / post-fire hook (app-shaped-source-seams §2.1)
-	if refusal, _ := a.srv.githubBotSenderRefusal(ctx, req.Event); refusal != nil {
-		return refusal, nil
+	if reason, _, refused := a.srv.preFireRefusal(ctx, req.Authority.DefinitionID, req.ActionType, req.Event); refused {
+		return &FireRefusal{Reason: reason}, nil
 	}
 	return nil, nil
 }
@@ -1292,7 +1291,7 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 		bindCommitted bool
 	)
 	if subjectMode == store.TriggerSubjectModeSkip || subjectMode == store.TriggerSubjectModeReuse {
-		claims := trigger.NewSubjectClaims(a.srv.store, a.srv.store, time.Now)
+		claims := trigger.NewSubjectClaims(a.srv.store, a.srv.store, time.Now).WithMetrics(serverTriggerMetrics{srv: a.srv})
 		claimSubject := fireSubject
 		if claimSubject == "" {
 			// Unreachable from the dispatcher (which sets FireSubject from deriveFireSubject); kept for non-dispatcher callers.
@@ -1538,14 +1537,20 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 			if agent != nil {
 				agentID = agent.ID
 			}
-			// TODO(G7): re-home behind provider action / post-fire hook (app-shaped-source-seams §2.1)
+			var afterRecord func(context.Context)
 			if da.payload.AckComment != nil && ev.SourceKind == store.TriggerSourceKindGitHub && a.srv.githubTriggersEnabled() {
-				a.srv.postDispatchAgentAckComment(ctx, req, da, agent)
+				createdAgent := agent
+				afterRecord = func(postCtx context.Context) {
+					ackCtx, cancel := context.WithTimeout(postCtx, a.srv.ackCommentTimeout())
+					defer cancel()
+					a.srv.postDispatchAgentAckComment(ackCtx, req, da, createdAgent)
+				}
 			}
 			return hubfire.FireOutcome{
 				Status:        hubfire.FireStatusFired,
 				ResultRef:     agentID,
 				TargetAgentID: agentID,
+				AfterRecord:   afterRecord,
 			}, nil
 		}
 		var limitSkip *triggerLimitSkipError

@@ -884,7 +884,7 @@ func (s *Server) authorizeTriggerGitHubCommentAuthoring(
 		return "", false
 	}
 
-	action := &githubCommentAction{srv: s}
+	action := s.newGitHubCommentFireAction()
 	normalized, err := action.Validate(ctx, identity, projectID, string(raw))
 	if err != nil {
 		switch {

@@ -56,6 +56,19 @@ type triggerRuntime struct {
 	started              bool
 	projectCapNotify     map[string]time.Time // per-trigger 1h cooldown for project live-agent cap warning log (§7.4)
 	notifyNow            func() time.Time     // optional clock override for notify-on-failure tests
+	ackCommentTimeout    time.Duration        // optional override for AfterRecord ack timeout (defaults to trigger.DefaultPerFireTimeout)
+}
+
+func (s *Server) ackCommentTimeout() time.Duration {
+	if s != nil {
+		s.triggers.mu.Lock()
+		d := s.triggers.ackCommentTimeout
+		s.triggers.mu.Unlock()
+		if d > 0 {
+			return d
+		}
+	}
+	return trigger.DefaultPerFireTimeout
 }
 
 // SetTriggerTemplateRefusalAuditSink overrides the audit sink used for
@@ -610,6 +623,10 @@ func (c serverTriggerCore) Experiment(name string) bool {
 	return c.srv.experimentEnabled(name)
 }
 
+func (s *Server) preFireRefusal(ctx context.Context, triggerID, actionType string, ev *hubfire.FireEvent) (string, string, bool) {
+	return (serverTriggerCore{srv: s}).PreFireRefusal(ctx, &store.Trigger{ID: triggerID}, actionType, ev)
+}
+
 func (c serverTriggerCore) OnEventEvaluated(ctx context.Context, ev *store.TriggerEvent, outcome trigger.EventEvaluationOutcome, attempts int) {
 	if c.srv == nil || ev == nil {
 		return
@@ -628,7 +645,7 @@ func (c serverTriggerCore) OnEventEvaluated(ctx context.Context, ev *store.Trigg
 // authorizeGitHubAppAssociation (using existing caches). Definitive
 // errGitHubAssociationUnauthorized updates project.GitHubAppStatus to
 // association_unauthorized and returns (false, nil) so matched candidates
-// record refused "github association not authorized". Inconclusive
+// record refused "source association not authorized". Inconclusive
 // errGitHubAssociationCheckFailed updates project.GitHubAppStatus to
 // association_check_failed and returns an error so the durable queue backs off
 // and retries until MaxAge without refusing the event.
@@ -918,7 +935,7 @@ func (s *Server) newTriggerDispatcher(queue *durablequeue.StoreQueue) (*trigger.
 		TxRunner:      txRunner,
 		Core:          core,
 		Storage:       s.GetStorage,
-		SubjectClaims: trigger.NewSubjectClaims(s.store, s.store, nil),
+		SubjectClaims: trigger.NewSubjectClaims(s.store, s.store, nil).WithMetrics(metrics),
 		Rules:         s.TriggerRules(),
 		RuleMetrics:   s.triggers.ruleMetrics,
 		Metrics:       metrics,
@@ -988,6 +1005,11 @@ func (s *Server) runTriggerMaintenance(ctx context.Context) {
 		Logger: logging.Subsystem("hub.triggers"),
 	})
 	serverTriggerMetrics{srv: s}.RecordReaperRun(res.FiresReaped, runAt, err)
+	if res.ClaimsReleased > 0 {
+		m := serverTriggerMetrics{srv: s}
+		m.RecordSubjectClaim(SubjectClaimStateActive, -int64(res.ClaimsReleased))
+		m.RecordSubjectClaim(SubjectClaimStateReleased, int64(res.ClaimsReleased))
+	}
 	if err != nil {
 		slog.Error("Scheduler: trigger maintenance failed", "error", err)
 	}

@@ -352,7 +352,7 @@ func TestGitHubWebhookIngress_GateOffWrongTargetReturns200IgnoredNoRejectedAudit
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.JSONEq(t, `{"status":"ignored","event":"issue_comment"}`, rec.Body.String())
 	assert.Empty(t, f.auditBuf.String(), "gate-off must not emit trigger.github.rejected audit")
-	assert.Equal(t, int64(0), f.srv.githubWebhookIngress.targetMismatchCount.Load())
+	assert.Equal(t, int64(0), f.srv.TriggerSnapshotMetrics().GetSnapshot().SourceDeliveries[store.TriggerSourceKindGitHub][SourceDeliveryResultTargetMismatch])
 }
 
 // TestGitHubWebhookIngress_ErrorPathLogsViaHubAPIError proves that rejected

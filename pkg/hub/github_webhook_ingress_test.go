@@ -631,7 +631,7 @@ func TestGitHubWebhookIngress_OwnAppSenderIgnoredAndThirdPartyBotAccepted(t *tes
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &selfResp))
 	assert.Equal(t, GitHubWebhookStatusIgnored, selfResp.Status)
 	assert.Equal(t, "self", selfResp.Reason)
-	assert.Equal(t, int64(1), f.srv.githubWebhookIngress.selfIgnoredCount.Load())
+	assert.Equal(t, int64(1), f.srv.TriggerSnapshotMetrics().GetSnapshot().SourceDeliveries[store.TriggerSourceKindGitHub][SourceDeliveryResultSelfIgnored])
 
 	evs, err := f.store.ListTriggerEvents(context.Background(), store.TriggerEventFilter{ProjectID: proj.ID}, store.ListOptions{})
 	require.NoError(t, err)
@@ -1467,7 +1467,7 @@ func TestGitHubWebhookIngress_OwnAppUnknownIdentityPerformedViaAppAndRetryBackof
 	require.NoError(t, json.Unmarshal(recOwn.Body.Bytes(), &ownResp))
 	assert.Equal(t, GitHubWebhookStatusIgnored, ownResp.Status)
 	assert.Equal(t, "self", ownResp.Reason)
-	assert.Equal(t, int64(1), f.srv.githubWebhookIngress.selfIgnoredCount.Load())
+	assert.Equal(t, int64(1), f.srv.TriggerSnapshotMetrics().GetSnapshot().SourceDeliveries[store.TriggerSourceKindGitHub][SourceDeliveryResultSelfIgnored])
 	assert.Equal(t, int64(1), mockGH.hits.Load(), "initial lazy GET /app should run once")
 
 	warnLines := parseAuditLines(t, f.warnBuf.String())
@@ -1917,12 +1917,12 @@ func TestGitHubWebhookIngress_PushEvent(t *testing.T) {
 
 	// 4. Own-App push (sender <app-slug>[bot], type Bot) is ignored before row creation.
 	botBody := samplePushPayload(t, f.instID, "acme/widgets", "refs/heads/main", "scion-bot[bot]", "Bot", f.currentTime().Add(-time.Minute))
-	beforeSelf := f.srv.githubWebhookIngress.selfIgnoredCount.Load()
+	beforeSelf := f.srv.TriggerSnapshotMetrics().GetSnapshot().SourceDeliveries[store.TriggerSourceKindGitHub][SourceDeliveryResultSelfIgnored]
 	recSelf := f.postDelivery(t, githubtrigger.EventPush, uuid.NewString(), botBody, nil)
 	require.Equal(t, http.StatusAccepted, recSelf.Code, recSelf.Body.String())
 	var selfResp GitHubWebhookAcceptedResponse
 	require.NoError(t, json.Unmarshal(recSelf.Body.Bytes(), &selfResp))
 	assert.Equal(t, GitHubWebhookStatusIgnored, selfResp.Status)
 	assert.Equal(t, "self", selfResp.Reason)
-	assert.Equal(t, beforeSelf+1, f.srv.githubWebhookIngress.selfIgnoredCount.Load())
+	assert.Equal(t, beforeSelf+1, f.srv.TriggerSnapshotMetrics().GetSnapshot().SourceDeliveries[store.TriggerSourceKindGitHub][SourceDeliveryResultSelfIgnored])
 }

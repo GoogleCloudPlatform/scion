@@ -2613,7 +2613,7 @@ func TestDispatcher_GitHubSourceAuthorizerRefusesAllMatchedCandidatesOnce(t *tes
 	for _, f := range fires.Items {
 		gotTrIDs = append(gotTrIDs, f.TriggerID)
 		assert.Equal(t, store.TriggerFireStatusRefused, f.Status)
-		assert.Equal(t, trigger.ErrFireGitHubAssociationUnauthorized, f.Error)
+		assert.Equal(t, trigger.ErrFireSourceAssociationUnauthorized, f.Error)
 		assert.NotNil(t, f.FinishedAt)
 	}
 	assert.ElementsMatch(t, []string{trMatch1, trMatch2}, gotTrIDs)
@@ -2624,7 +2624,7 @@ func TestDispatcher_GitHubSourceAuthorizerRefusesAllMatchedCandidatesOnce(t *tes
 		assert.Equal(t, 1, tr.FireCount)
 		assert.Equal(t, 1, tr.ErrorCount)
 		assert.Equal(t, store.TriggerFireStatusRefused, tr.LastFireStatus)
-		assert.Equal(t, trigger.ErrFireGitHubAssociationUnauthorized, tr.LastFireError)
+		assert.Equal(t, trigger.ErrFireSourceAssociationUnauthorized, tr.LastFireError)
 	}
 }
 
@@ -3036,7 +3036,7 @@ func TestDispatcher_GitHubSourceAuthorizationPrecedesRuleEvaluation(t *testing.T
 		}
 		for _, id := range []string{trCorruptID, trMatchCELID, trNoMatchCELID} {
 			assert.Equal(t, store.TriggerFireStatusRefused, byTr[id].Status)
-			assert.Equal(t, trigger.ErrFireGitHubAssociationUnauthorized, byTr[id].Error)
+			assert.Equal(t, trigger.ErrFireSourceAssociationUnauthorized, byTr[id].Error)
 		}
 	})
 
@@ -3588,7 +3588,7 @@ func TestDispatcher_GitHubSubjectModeSkip_UnauthorizedRefusesWithoutSkipClaimAnd
 	}
 
 	assert.Equal(t, store.TriggerFireStatusRefused, byEv[evUnauth].Status)
-	assert.Equal(t, trigger.ErrFireGitHubAssociationUnauthorized, byEv[evUnauth].Error)
+	assert.Equal(t, trigger.ErrFireSourceAssociationUnauthorized, byEv[evUnauth].Error)
 	assert.Equal(t, "github:octo-org/octo-repo#42", byEv[evUnauth].Subject)
 
 	assert.Equal(t, store.TriggerFireStatusFired, byEv[evAuth1].Status)

@@ -161,3 +161,163 @@ func TestDispatcher_FireOutcomeNotifier_MultiActionAndExpired(t *testing.T) {
 	assert.Equal(t, hubfire.FireStatusExpired, calls[2].outcome.Status)
 	assert.Equal(t, trigger.ErrFireOfflineQueueExpired, calls[2].outcome.Error)
 }
+
+type orderingTriggerStore struct {
+	*memTriggerStore
+	mu     *sync.Mutex
+	events *[]string
+}
+
+func (s *orderingTriggerStore) FinishTriggerFire(ctx context.Context, fireID, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error) {
+	finished, err := s.memTriggerStore.FinishTriggerFire(ctx, fireID, status, resultRef, targetAgentID, errMsg, finishedAt)
+	if err == nil && finished {
+		s.mu.Lock()
+		*s.events = append(*s.events, "FinishTriggerFire")
+		s.mu.Unlock()
+	}
+	return finished, err
+}
+
+type orderingFireAuditSink struct {
+	mu      *sync.Mutex
+	events  *[]string
+	records []trigger.FireAuditRecord
+}
+
+func (s *orderingFireAuditSink) RecordFire(_ context.Context, rec trigger.FireAuditRecord) {
+	s.mu.Lock()
+	s.records = append(s.records, rec)
+	*s.events = append(*s.events, "RecordFire")
+	s.mu.Unlock()
+}
+
+type orderingNotifyCore struct {
+	*fakeCore
+	mu     *sync.Mutex
+	events *[]string
+}
+
+var _ trigger.FireOutcomeNotifier = (*orderingNotifyCore)(nil)
+
+func (c *orderingNotifyCore) NotifyFireOutcome(_ context.Context, _ *store.Trigger, _ *store.TriggerFire, _ hubfire.FireOutcome) {
+	c.mu.Lock()
+	*c.events = append(*c.events, "notify")
+	c.mu.Unlock()
+}
+
+// TestDispatcher_AfterRecordOrdering_MainAndRetry pins the post-fire sequence
+// FinishTriggerFire -> RecordFire -> notify -> AfterRecord on both the main
+// dispatcher path (HandleItem) and the retry path (HandleFireRetryItem).
+func TestDispatcher_AfterRecordOrdering_MainAndRetry(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+
+	var mu sync.Mutex
+	var events []string
+
+	baseStore := newMemTriggerStore()
+	ordStore := &orderingTriggerStore{memTriggerStore: baseStore, mu: &mu, events: &events}
+	auditSink := &orderingFireAuditSink{mu: &mu, events: &events}
+
+	projID := uuid.NewString()
+	epID := uuid.NewString()
+	trID := uuid.NewString()
+	baseStore.triggers = append(baseStore.triggers, &store.Trigger{
+		ID:         trID,
+		ProjectID:  projID,
+		Name:       "order-check",
+		SourceKind: store.TriggerSourceKindWebhook,
+		SourceID:   epID,
+		MatchTypes: []string{"webhook.received"},
+		Actions: []store.TriggerAction{
+			{Type: store.TriggerActionMessage, Payload: `{"agentId":"a1","message":"hello"}`},
+		},
+		SubjectMode: store.TriggerSubjectModeNew,
+		Status:      store.TriggerStatusActive,
+	})
+
+	evID := uuid.NewString()
+	baseStore.events[evID] = &store.TriggerEvent{
+		ID:         evID,
+		ProjectID:  projID,
+		SourceKind: store.TriggerSourceKindWebhook,
+		SourceID:   epID,
+		Type:       "webhook.received",
+		Subject:    "s-order",
+		Status:     store.TriggerEventStatusPending,
+		OccurredAt: now,
+		ReceivedAt: now,
+	}
+
+	fc := &fakeCore{}
+	fc.enabled.Store(true)
+	fc.fireFn = func(_ context.Context, req hubfire.FireRequest) hubfire.FireOutcome {
+		fireID := req.Authority.FireID
+		return hubfire.FireOutcome{
+			Status:    hubfire.FireStatusFired,
+			ResultRef: "ok-ref",
+			AfterRecord: func(context.Context) {
+				mu.Lock()
+				var foundAudit bool
+				for _, rec := range auditSink.records {
+					if rec.FireID == fireID {
+						foundAudit = true
+						break
+					}
+				}
+				events = append(events, "AfterRecord")
+				mu.Unlock()
+				assert.True(t, foundAudit, "RecordFire must run before AfterRecord for fire %s", fireID)
+			},
+		}
+	}
+	ordCore := &orderingNotifyCore{fakeCore: fc, mu: &mu, events: &events}
+
+	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core:      ordCore,
+		Store:     ordStore,
+		FireAudit: auditSink,
+		Now:       func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	// 1. Main dispatcher path (HandleItem).
+	payload, err := json.Marshal(trigger.EventQueuePayload{Version: trigger.EventQueuePayloadVersion, EventID: evID})
+	require.NoError(t, err)
+	res := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 1}, nil)
+	require.True(t, res.Done, "err=%v", res.Err)
+
+	wantOrder := []string{"FinishTriggerFire", "RecordFire", "notify", "AfterRecord"}
+	mu.Lock()
+	gotMain := append([]string(nil), events...)
+	events = nil
+	mu.Unlock()
+	assert.Equal(t, wantOrder, gotMain, "main dispatcher path must execute FinishTriggerFire -> RecordFire -> notify -> AfterRecord")
+
+	// 2. Retry path (HandleFireRetryItem -> finishFiringRetryFire).
+	retryFireID := uuid.NewString()
+	waitUntil := now.Add(10 * time.Minute)
+	wf := &store.TriggerFire{
+		ID:          retryFireID,
+		ProjectID:   projID,
+		TriggerID:   trID,
+		EventID:     evID,
+		Subject:     "s-order",
+		ActionType:  store.TriggerActionMessage,
+		ActionIndex: 0,
+		Status:      store.TriggerFireStatusWaiting,
+		WaitUntil:   &waitUntil,
+		Attempts:    1,
+	}
+	baseStore.fires[retryFireID] = wf
+	baseStore.byFireID[retryFireID] = wf
+	retryPayload, err := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: retryFireID})
+	require.NoError(t, err)
+	retryRes := disp.HandleFireRetryItem(ctx, durablequeue.Item{Payload: retryPayload, Attempts: 1}, nil)
+	require.True(t, retryRes.Done, "err=%v", retryRes.Err)
+
+	mu.Lock()
+	gotRetry := append([]string(nil), events...)
+	mu.Unlock()
+	assert.Equal(t, wantOrder, gotRetry, "retry path must execute FinishTriggerFire -> RecordFire -> notify -> AfterRecord")
+}

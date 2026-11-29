@@ -1262,3 +1262,289 @@ func TestTriggerExec_SubjectOptIn_ClaimReleaseOnOverlap_AndFireRateCap(t *testin
 	assert.Equal(t, startsBefore, f.capture.count(execRoutePath(agentcontrol.RouteExecStart)),
 		"rate-limited fire must not send exec-start")
 }
+
+// TestTriggerExec_RefusedAdmissionSymmetricSubjectClaimCounter defeats R2:
+// when a skip-mode exec trigger takes a subject claim and is then refused
+// admission (execRuns capacity full), releasing the unbound claim must leave
+// SubjectClaims[active] at its starting value (0, not -1) and increment
+// SubjectClaims[released] by 1.
+func TestTriggerExec_RefusedAdmissionSymmetricSubjectClaimCounter(t *testing.T) {
+	f := newExecRouteFixture(t)
+	enableTriggerExecExperiments(t, f.srv)
+	f.srv.SetHubID("test-hub-p8-claim-sym")
+	f.srv.SetSecretBackend(secret.NewLocalBackendWithCipher(f.store, f.srv.hubID, f.srv.cipher))
+	f.startAgent(t)
+
+	ctx := context.Background()
+	projectID := f.launched.ProjectID
+
+	ep := &store.WebhookEndpoint{
+		ID:                  api.NewUUID(),
+		ProjectID:           projectID,
+		Name:                "skip-sym-hook",
+		OwnerPrincipalKind:  store.DelegationPrincipalUser,
+		OwnerPrincipalID:    f.owner.ID(),
+		OwnerCredentialKind: store.InitiatorCredentialKindSession,
+		SignatureMode:       store.WebhookSignatureModeScionV1,
+		SecretVersion:       1,
+		Status:              store.WebhookEndpointStatusActive,
+	}
+	require.NoError(t, f.store.CreateWebhookEndpoint(ctx, ep))
+
+	payloadJSON, err := (&scheduledExecPayload{
+		AgentID:        f.launched.ID,
+		AgentName:      f.launched.Slug,
+		Command:        []string{"/bin/sh", "-c", "echo ok"},
+		TimeoutSeconds: 30,
+	}).encode()
+	require.NoError(t, err)
+
+	tr := &store.Trigger{
+		ID:            api.NewUUID(),
+		ProjectID:     projectID,
+		Name:          "skip-sym-exec-trig",
+		SourceKind:    store.TriggerSourceKindWebhook,
+		SourceID:      ep.ID,
+		MatchTypes:    []string{"webhook.received"},
+		ActionType:    store.TriggerActionExec,
+		ActionPayload: payloadJSON,
+		SubjectMode:   store.TriggerSubjectModeSkip,
+		Status:        store.TriggerStatusActive,
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind:  "user",
+			InitiatorPrincipalID:    f.owner.ID(),
+			InitiatorCredentialKind: "session",
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+		},
+		AuthorityCeiling: store.EffectCeiling{
+			Kind: store.EffectCeilingPrincipal,
+		},
+	}
+	require.NoError(t, f.store.CreateTrigger(ctx, tr))
+
+	ev := &store.TriggerEvent{
+		ID:         api.NewUUID(),
+		ProjectID:  projectID,
+		SourceKind: store.TriggerSourceKindWebhook,
+		SourceID:   ep.ID,
+		Type:       "webhook.received",
+		Subject:    "sym-job",
+		DedupKey:   "sym-dedup-1",
+		Attributes: map[string]string{"delivery": api.NewUUID()},
+		Status:     store.TriggerEventStatusPending,
+		OccurredAt: time.Now().UTC(),
+		ReceivedAt: time.Now().UTC(),
+	}
+	require.NoError(t, f.store.CreateTriggerEvent(ctx, ev))
+
+	tf := &store.TriggerFire{
+		ID:         api.NewUUID(),
+		ProjectID:  projectID,
+		TriggerID:  tr.ID,
+		EventID:    ev.ID,
+		Subject:    "sym-job",
+		ActionType: store.TriggerActionExec,
+		Status:     store.TriggerFireStatusFiring,
+		LeaseUntil: time.Now().UTC().Add(time.Minute),
+		StartedAt:  time.Now().UTC(),
+	}
+	claimed, _, err := f.store.ClaimTriggerFire(ctx, tf)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	// Saturate tracked-run capacity so exec takes the subject claim and then
+	// fails admission, exercising releaseUnboundClaim.
+	f.srv.execRuns.mu.Lock()
+	prevUsed := f.srv.execRuns.used
+	f.srv.execRuns.used = execSeamInt(&scheduledExecMaxTracked)
+	f.srv.execRuns.mu.Unlock()
+	t.Cleanup(func() {
+		f.srv.execRuns.mu.Lock()
+		f.srv.execRuns.used = prevUsed
+		f.srv.execRuns.mu.Unlock()
+	})
+
+	beforeSnap := f.srv.TriggerSnapshotMetrics().GetSnapshot()
+	startActive := beforeSnap.SubjectClaims[SubjectClaimStateActive]
+	startReleased := beforeSnap.SubjectClaims[SubjectClaimStateReleased]
+
+	out := f.srv.fireAction(ctx, hubfire.FireRequest{
+		ProjectID: projectID,
+		Authority: hubfire.RecordedAuthority{
+			Attribution:    tr.InitiatorAttribution,
+			Ceiling:        tr.AuthorityCeiling,
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   tr.ID,
+			FireID:         tf.ID,
+		},
+		ActionType: store.TriggerActionExec,
+		Payload:    firstTriggerAction(*tr).Payload,
+		Event: &hubfire.FireEvent{
+			ID:         ev.ID,
+			ProjectID:  projectID,
+			SourceKind: ev.SourceKind,
+			SourceID:   ev.SourceID,
+			Type:       ev.Type,
+			Subject:    ev.Subject,
+			Attributes: ev.Attributes,
+			Trigger: &hubfire.FireTriggerRef{
+				ID:          tr.ID,
+				Name:        tr.Name,
+				SubjectMode: store.TriggerSubjectModeSkip,
+				FireSubject: "sym-job",
+			},
+		},
+		Executor: hubfire.ExecutorContext{Kind: "trigger_drainer", ID: "trigger_event:" + ev.ID},
+	})
+	assert.Equal(t, hubfire.FireStatusSkipped, out.Status)
+	assert.Equal(t, execReasonCapacity, out.Error)
+
+	afterSnap := f.srv.TriggerSnapshotMetrics().GetSnapshot()
+	assert.Equal(t, startActive, afterSnap.SubjectClaims[SubjectClaimStateActive],
+		"subject_claims{active} must return to starting value after take+release, not go negative")
+	assert.Equal(t, startReleased+1, afterSnap.SubjectClaims[SubjectClaimStateReleased])
+}
+
+// TestTriggerExec_AdmittedCompletionSymmetricSubjectClaimCounter proves that
+// an admitted skip-mode trigger exec run balances its subject_claims{active}
+// acquire (+1) when FinishScheduledExecRun releases the claim on completion
+// (-1 active, +1 released).
+func TestTriggerExec_AdmittedCompletionSymmetricSubjectClaimCounter(t *testing.T) {
+	f := newExecRouteFixture(t)
+	enableTriggerExecExperiments(t, f.srv)
+	f.startAgent(t)
+
+	ctx := context.Background()
+	projectID := f.launched.ProjectID
+
+	ep := &store.WebhookEndpoint{
+		ID:                  api.NewUUID(),
+		ProjectID:           projectID,
+		Name:                "skip-admit-sym-ep",
+		OwnerPrincipalKind:  store.DelegationPrincipalUser,
+		OwnerPrincipalID:    f.owner.ID(),
+		OwnerCredentialKind: store.InitiatorCredentialKindSession,
+		SignatureMode:       store.WebhookSignatureModeScionV1,
+		SecretVersion:       1,
+		Status:              store.WebhookEndpointStatusActive,
+	}
+	require.NoError(t, f.store.CreateWebhookEndpoint(ctx, ep))
+
+	payloadJSON, err := (&scheduledExecPayload{
+		AgentID:        f.launched.ID,
+		AgentName:      f.launched.Slug,
+		Command:        []string{"/bin/sh", "-c", "echo ok"},
+		TimeoutSeconds: 30,
+	}).encode()
+	require.NoError(t, err)
+
+	tr := &store.Trigger{
+		ID:            api.NewUUID(),
+		ProjectID:     projectID,
+		Name:          "skip-admit-sym-exec-trig",
+		SourceKind:    store.TriggerSourceKindWebhook,
+		SourceID:      ep.ID,
+		MatchTypes:    []string{"webhook.received"},
+		ActionType:    store.TriggerActionExec,
+		ActionPayload: payloadJSON,
+		SubjectMode:   store.TriggerSubjectModeSkip,
+		Status:        store.TriggerStatusActive,
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind:  "user",
+			InitiatorPrincipalID:    f.owner.ID(),
+			InitiatorCredentialKind: "session",
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+		},
+		AuthorityCeiling: store.EffectCeiling{
+			Kind: store.EffectCeilingPrincipal,
+		},
+	}
+	require.NoError(t, f.store.CreateTrigger(ctx, tr))
+
+	ev := &store.TriggerEvent{
+		ID:         api.NewUUID(),
+		ProjectID:  projectID,
+		SourceKind: store.TriggerSourceKindWebhook,
+		SourceID:   ep.ID,
+		Type:       "webhook.received",
+		Subject:    "sym-admit-job",
+		DedupKey:   "sym-admit-dedup-1",
+		Attributes: map[string]string{"delivery": api.NewUUID()},
+		Status:     store.TriggerEventStatusPending,
+		OccurredAt: time.Now().UTC(),
+		ReceivedAt: time.Now().UTC(),
+	}
+	require.NoError(t, f.store.CreateTriggerEvent(ctx, ev))
+
+	tf := &store.TriggerFire{
+		ID:         api.NewUUID(),
+		ProjectID:  projectID,
+		TriggerID:  tr.ID,
+		EventID:    ev.ID,
+		Subject:    "sym-admit-job",
+		ActionType: store.TriggerActionExec,
+		Status:     store.TriggerFireStatusFiring,
+		LeaseUntil: time.Now().UTC().Add(time.Minute),
+		StartedAt:  time.Now().UTC(),
+	}
+	claimed, _, err := f.store.ClaimTriggerFire(ctx, tf)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	beforeSnap := f.srv.TriggerSnapshotMetrics().GetSnapshot()
+	startActive := beforeSnap.SubjectClaims[SubjectClaimStateActive]
+	startReleased := beforeSnap.SubjectClaims[SubjectClaimStateReleased]
+
+	out := f.srv.fireAction(ctx, hubfire.FireRequest{
+		ProjectID: projectID,
+		Authority: hubfire.RecordedAuthority{
+			Attribution:    tr.InitiatorAttribution,
+			Ceiling:        tr.AuthorityCeiling,
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   tr.ID,
+			FireID:         tf.ID,
+		},
+		ActionType: store.TriggerActionExec,
+		Payload:    firstTriggerAction(*tr).Payload,
+		Event: &hubfire.FireEvent{
+			ID:         ev.ID,
+			ProjectID:  projectID,
+			SourceKind: ev.SourceKind,
+			SourceID:   ev.SourceID,
+			Type:       ev.Type,
+			Subject:    ev.Subject,
+			Attributes: ev.Attributes,
+			Trigger: &hubfire.FireTriggerRef{
+				ID:          tr.ID,
+				Name:        tr.Name,
+				SubjectMode: store.TriggerSubjectModeSkip,
+				FireSubject: "sym-admit-job",
+			},
+		},
+		Executor: hubfire.ExecutorContext{Kind: "trigger_drainer", ID: "trigger_event:" + ev.ID},
+	})
+	require.Equal(t, hubfire.FireStatusFired, out.Status, "err=%s", out.Error)
+	require.NotNil(t, out.AfterRecord, "admitted exec fire must return AfterRecord to start tracker")
+	out.AfterRecord(ctx)
+
+	// Wait for the detached exec tracker to finish the run via FinishScheduledExecRun.
+	require.Eventually(t, func() bool {
+		gotFire, gErr := f.store.GetTriggerFire(ctx, tf.ID)
+		return gErr == nil && gotFire != nil && gotFire.FinishedAt != nil
+	}, 10*time.Second, 25*time.Millisecond, "expected admitted exec run to finish")
+
+	// Also verify the counter balances once FinishScheduledExecRun returns.
+	require.Eventually(t, func() bool {
+		snap := f.srv.TriggerSnapshotMetrics().GetSnapshot()
+		return snap.SubjectClaims[SubjectClaimStateReleased] == startReleased+1 &&
+			snap.SubjectClaims[SubjectClaimStateActive] == startActive
+	}, 5*time.Second, 20*time.Millisecond, "subject_claims{active} must return to starting value and released must increment by 1")
+
+	afterSnap := f.srv.TriggerSnapshotMetrics().GetSnapshot()
+	assert.Equal(t, startActive, afterSnap.SubjectClaims[SubjectClaimStateActive],
+		"subject_claims{active} must return to starting value after admitted exec finishes")
+	assert.Equal(t, startReleased+1, afterSnap.SubjectClaims[SubjectClaimStateReleased],
+		"subject_claims{released} must increment by 1 when FinishScheduledExecRun releases the claim")
+}
