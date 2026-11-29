@@ -519,9 +519,15 @@ func TestTest_PerStepJudgment_And_RuntimeParity_P45(t *testing.T) {
 		require.Len(t, resp.Steps, 2)
 		require.NotNil(t, resp.Steps[1].Synthetic)
 		assert.True(t, *resp.Steps[1].Synthetic)
+		assert.Equal(t, messagepolicy.SyntheticDialectName, resp.Steps[1].Dialect, "synthetic step must keep system_one_synthetic dialect name")
 		assert.True(t, resp.Steps[1].Executed)
 		require.NotNil(t, resp.Steps[1].Observed)
 		assert.InDelta(t, 0.91, *resp.Steps[1].Observed, 1e-9)
+
+		// Concurrence condition 2: /test traces are never written to live decision storage.
+		decs, err := f.s.ListMessagePolicyDecisions(context.Background(), store.MessagePolicyDecisionFilter{ProjectID: f.project.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, decs.Items, "/test must never persist decision rows")
 	})
 
 	t.Run("invalid_step_judgments_id_returns_400_with_exact_field", func(t *testing.T) {
@@ -675,14 +681,6 @@ func TestShadow_ChainOwnRunsNoReuse_P45(t *testing.T) {
 	job := buildMultiUnitShadowJob([]matchedPolicyUnits{{policy: shadowPol, unitIdxs: []int{0}}}, []policyEvalUnit{unit}, 0, f.project.ID)
 	f.srv.processMultiUnitShadowJob(ctx, *job)
 	assert.Equal(t, int32(2), f.calls.Load(), "shadow must execute its own provider call with zero enforce->shadow reuse")
-}
-
-func TestTriggerDialects_ExcludesSynthetic(t *testing.T) {
-	f := newP45HubFixture(t, "trig-inst", nil)
-	path := fmt.Sprintf("/api/v1/projects/%s/triggers/dialects", f.project.ID)
-	rec := doRequestAsUser(t, f.srv, f.owner, http.MethodGet, path, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.NotContains(t, rec.Body.String(), messagepolicy.SyntheticDialectName, "/triggers/dialects must never list system_one_synthetic")
 }
 
 func TestSecurityProbes_P45(t *testing.T) {

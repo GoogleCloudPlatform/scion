@@ -2015,6 +2015,10 @@ func populateTestChainResponse(
 		if st.Role == store.MessagePolicyStepRoleJudgment {
 			_, isSynth := syntheticJudgments[st.ID]
 			sr.Synthetic = &isSynth
+			if isSynth {
+				// Concurrence condition 2: never relabel synthetic steps as system_one.
+				sr.Dialect = messagepolicy.SyntheticDialectName
+			}
 		}
 		if obs, ok := observedMetrics[st.ID]; ok {
 			obsCopy := obs
@@ -2038,6 +2042,9 @@ func populateTestChainResponse(
 			}
 			dur := tr.DurationMs
 			stepResults[tr.Index].Executed = true
+			if tr.Dialect != "" {
+				stepResults[tr.Index].Dialect = tr.Dialect
+			}
 			stepResults[tr.Index].Class = tr.Class
 			stepResults[tr.Index].Reason = tr.Reason
 			stepResults[tr.Index].DurationMs = &dur

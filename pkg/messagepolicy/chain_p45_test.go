@@ -937,18 +937,60 @@ func TestScheduler_WorkedExample_LaterRound_GuardStops_AdmittedInputKey_NoNextWh
 	})
 
 	t.Run("AdmittedInputKey_SameProjectCoalesces_DifferentProjectSeparates", func(t *testing.T) {
-		req1 := systemone.Request{Input: messagepolicy.BuildSystemOneInput(facts), ProjectID: "proj-1", RuleID: "pol-1", Revision: 1}
-		req2 := systemone.Request{Input: messagepolicy.BuildSystemOneInput(facts), ProjectID: "proj-1", RuleID: "pol-2", Revision: 9}
-		reqOtherProj := systemone.Request{Input: messagepolicy.BuildSystemOneInput(facts), ProjectID: "proj-2", RuleID: "pol-1", Revision: 1}
+		canaryFacts := facts
+		canaryFacts.Message.Body = "SECRET_CANARY_INPUT_NEVER_IN_KEY"
+		elemIdx0 := 0
+		elemIdx1 := 1
+		req1 := systemone.Request{Input: messagepolicy.BuildSystemOneInput(canaryFacts), ProjectID: "proj-1", RuleID: "pol-1", Revision: 1, ElementIndex: &elemIdx0}
+		req2 := systemone.Request{Input: messagepolicy.BuildSystemOneInput(canaryFacts), ProjectID: "proj-1", RuleID: "pol-2", Revision: 9, ElementIndex: &elemIdx1}
+		reqOtherProj := systemone.Request{Input: messagepolicy.BuildSystemOneInput(canaryFacts), ProjectID: "proj-2", RuleID: "pol-1", Revision: 1}
 		cfg1 := messagepolicy.GroupKeyConfig{Consumer: messagepolicy.ConsumerName, Dialect: systemone.DialectName, AllowlistRef: "proj-1", MaxEvalTime: time.Second}
+		cfgDiffBudget := messagepolicy.GroupKeyConfig{Consumer: messagepolicy.ConsumerName, Dialect: systemone.DialectName, AllowlistRef: "proj-1", MaxEvalTime: 2 * time.Second}
 		cfg2 := messagepolicy.GroupKeyConfig{Consumer: messagepolicy.ConsumerName, Dialect: systemone.DialectName, AllowlistRef: "proj-2", MaxEvalTime: time.Second}
 
 		k1 := messagepolicy.AdmittedInputKey(req1, cfg1)
 		k2 := messagepolicy.AdmittedInputKey(req2, cfg1)
+		kDiffBudget := messagepolicy.AdmittedInputKey(req1, cfgDiffBudget)
 		kOther := messagepolicy.AdmittedInputKey(reqOtherProj, cfg2)
 		assert.NotEmpty(t, k1)
-		assert.Equal(t, k1, k2, "different RuleID/Revision with same project+input must produce equal AdmittedInputKey")
+		assert.NotContains(t, k1, "SECRET_CANARY_INPUT_NEVER_IN_KEY", "AdmittedInputKey must be a digest, never raw content")
+		assert.Equal(t, k1, k2, "different RuleID/Revision/ElementIndex with same project+input must produce equal AdmittedInputKey")
+		assert.NotEqual(t, k1, kDiffBudget, "different MaxEvalTime must produce distinct AdmittedInputKey")
 		assert.NotEqual(t, k1, kOther, "different ProjectID must produce distinct AdmittedInputKey")
+	})
+
+	t.Run("EvaluateGroup_MissingAdmittedInputKey_Refused", func(t *testing.T) {
+		adapter := makeAdapter(0)
+		ev, eng := newP45ChainEvaluator(t, nil, adapter, p45Allowlist{"proj-1": {"p45-inst"}})
+		c1, err := ev.CompileChainJudgment(ctx, string(s1A))
+		require.NoError(t, err)
+		c2, err := ev.CompileChainJudgment(ctx, string(s1A))
+		require.NoError(t, err)
+		dom := ruleengine.Domain{Ctx: ctx, Budget: ruleengine.Budget{MaxEvalTime: time.Second}}
+		r1, err := eng.NewChainRun(
+			ruleengine.ChainDomains{Inline: dom, IO: dom},
+			ruleengine.Chain{Elements: []ruleengine.ChainElement{{Index: 0, Dialect: systemone.DialectName, Kind: ruleengine.KindJudgment, Compiled: c1, GroupKey: "gk-1"}}},
+			ruleengine.Input{Payload: systemone.Request{Input: messagepolicy.BuildSystemOneInput(facts), ProjectID: "proj-1", RuleID: "p1"}, AdmittedInputKey: "s1input:v1:abc"},
+			ruleengine.ChainLimits{MaxElements: 8},
+			nil, nil, nil,
+		)
+		require.NoError(t, err)
+		// r2 intentionally omits AdmittedInputKey (with distinct RuleID so payload hash differs).
+		r2, err := eng.NewChainRun(
+			ruleengine.ChainDomains{Inline: dom, IO: dom},
+			ruleengine.Chain{Elements: []ruleengine.ChainElement{{Index: 0, Dialect: systemone.DialectName, Kind: ruleengine.KindJudgment, Compiled: c2, GroupKey: "gk-1"}}},
+			ruleengine.Input{Payload: systemone.Request{Input: messagepolicy.BuildSystemOneInput(facts), ProjectID: "proj-1", RuleID: "p2"}},
+			ruleengine.ChainLimits{MaxElements: 8},
+			nil, nil, nil,
+		)
+		require.NoError(t, err)
+		_, p1, _, err := r1.Next()
+		require.NoError(t, err)
+		_, p2, _, err := r2.Next()
+		require.NoError(t, err)
+		_, groupErr := eng.EvaluateGroup(p1, []*ruleengine.PendingStep{p2})
+		require.Error(t, groupErr, "EvaluateGroup must refuse a member with missing AdmittedInputKey")
+		assert.Equal(t, int32(0), adapter.calls.Load(), "refused group must make 0 provider calls")
 	})
 
 	t.Run("NoNextWhileDispatched_RaceChecked", func(t *testing.T) {
@@ -1104,8 +1146,55 @@ func TestSyntheticDialect_NotAdmittedForGate_OrTriggers(t *testing.T) {
 	require.ErrorAs(t, err, &unsup)
 	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, unsup.Reason)
 
-	// Test consumer ("message_policy_test") IS admitted.
+	// Test consumer ("message_policy_test") IS admitted, and synthetic evaluation
+	// carries typed TraceProvenance{synthetic: true} without relabelling dialect.
 	assert.True(t, eng.Supports(messagepolicy.TestConsumerName, messagepolicy.SyntheticDialectName))
+	synthCompiled, err := eng.Compile(
+		context.Background(),
+		messagepolicy.SyntheticDialectName,
+		`{"class":"success"}`,
+		ruleengine.KindJudgment,
+		ruleengine.EnvironmentRef{Consumer: messagepolicy.TestConsumerName, Name: messagepolicy.EnvironmentName},
+	)
+	require.NoError(t, err)
+	dom := ruleengine.Domain{Ctx: context.Background(), Budget: ruleengine.Budget{MaxEvalTime: time.Second}}
+	sRun, err := eng.NewChainRun(
+		ruleengine.ChainDomains{Inline: dom, IO: dom},
+		ruleengine.Chain{Elements: []ruleengine.ChainElement{{Index: 0, Dialect: messagepolicy.SyntheticDialectName, Kind: ruleengine.KindJudgment, Compiled: synthCompiled}}},
+		ruleengine.Input{},
+		ruleengine.ChainLimits{MaxElements: 8},
+		nil, nil, nil,
+	)
+	require.NoError(t, err)
+	_, pend, _, err := sRun.Next()
+	require.NoError(t, err)
+	require.NotNil(t, pend)
+	require.NoError(t, eng.EvaluatePending(pend))
+	_, err = sRun.Resume()
+	require.NoError(t, err)
+	res, trace := sRun.Result()
+	require.Len(t, res.Steps, 1)
+	assert.Equal(t, messagepolicy.SyntheticDialectName, res.Steps[0].Dialect, "must never relabel synthetic dialect as system_one")
+	require.Len(t, trace.Elements, 1)
+	assert.Equal(t, true, trace.Elements[0].Provenance["synthetic"])
+
+	// Authoring a stored policy naming system_one_synthetic MUST fail with 400 validation_error.
+	ev, _ := newP45ChainEvaluator(t, nil, adapter, p45Allowlist{"proj-1": {"p45-inst"}})
+	_, authErr := ev.ValidateAuthoring(context.Background(), messagepolicy.AuthoringSpec{
+		Name:     "no-synthetic-authored",
+		Mode:     messagepolicy.ModeEnforce,
+		Scope:    messagepolicy.Scope{Surfaces: []string{messagepolicy.SurfaceAgentToUser}},
+		HasSteps: true,
+		Steps: []messagepolicy.ChainStepSpec{
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.SyntheticDialectName, SystemOne: p45BinarySpec("p45-inst", "q1")},
+		},
+		OnUncertain: messagepolicy.OutcomeReject,
+		OnFailed:    messagepolicy.OutcomeReject,
+	})
+	var ve *messagepolicy.ValidationError
+	require.ErrorAs(t, authErr, &ve)
+	assert.Equal(t, messagepolicy.ErrCodeValidation, ve.Code)
+	assert.Equal(t, "steps[0].dialect", ve.Field)
 }
 
 func TestChainProvenance_UnknownKeysTolerated(t *testing.T) {

@@ -264,6 +264,9 @@ func (d *syntheticSystemOneDialect) Declares() ruleengine.Capabilities {
 		MaxEvalTime:  5 * time.Second,
 		ResultKinds:  []ruleengine.Kind{ruleengine.KindJudgment},
 		TraceReasons: traceReasons,
+		TraceFields: []ruleengine.TraceField{
+			{Name: "synthetic", Kind: ruleengine.TraceFieldBool},
+		},
 		CopyDetail: func(v any) any {
 			ev, ok := v.(*systemone.Evaluation)
 			if !ok || ev == nil {
@@ -302,21 +305,23 @@ func (d *syntheticSystemOneDialect) Evaluate(_ context.Context, c ruleengine.Com
 		}
 	}
 	cp := systemone.CloneEvaluation(prog.eval)
+	prov := ruleengine.NewTraceProvenance(map[string]any{"synthetic": true})
 	switch cp.Class {
 	case systemone.ClassUncertain:
-		return ruleengine.Decision{Kind: c.Kind(), Detail: cp}, &ruleengine.UncertainError{
+		return ruleengine.Decision{Kind: c.Kind(), Detail: cp, Provenance: prov}, &ruleengine.UncertainError{
 			Reason: cp.Reason,
 			Cause:  &systemone.EvaluationError{Eval: cp},
 		}
 	case systemone.ClassFailed:
-		return ruleengine.Decision{Kind: c.Kind(), Detail: cp}, &ruleengine.FailedError{
+		return ruleengine.Decision{Kind: c.Kind(), Detail: cp, Provenance: prov}, &ruleengine.FailedError{
 			Reason: cp.Reason,
 			Cause:  &systemone.EvaluationError{Eval: cp},
 		}
 	default:
 		return ruleengine.Decision{
-			Kind:   c.Kind(),
-			Detail: cp,
+			Kind:       c.Kind(),
+			Detail:     cp,
+			Provenance: prov,
 		}, nil
 	}
 }
