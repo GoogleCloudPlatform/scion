@@ -255,9 +255,16 @@ func (s *Server) mintGitHubAppTokenInternal(
 		}
 		// The stored status is shown to users: Message is fixed per code;
 		// GitHub's text and the error reach only the log, rendered
-		// (ptone/scion#7498).
-		slog.ErrorContext(ctx, "GitHub App token mint failed", "project_id", project.ID,
-			"error_code", errorCode, "error", upstreamText(err.Error()), "upstream", upstreamText(upstream))
+		// (ptone/scion#7498). Under dry-run preview (simulate), log at Info
+		// with dry_run=true rather than Error so dry-run mint failures never
+		// trigger operational error alerts while keeping diagnostics visible.
+		if isDryRunPreview(ctx) {
+			slog.InfoContext(ctx, "GitHub App token mint failed", "dry_run", true, "project_id", project.ID,
+				"error_code", errorCode, "error", upstreamText(err.Error()), "upstream", upstreamText(upstream))
+		} else {
+			slog.ErrorContext(ctx, "GitHub App token mint failed", "project_id", project.ID,
+				"error_code", errorCode, "error", upstreamText(err.Error()), "upstream", upstreamText(upstream))
+		}
 
 		if !extraRead {
 			state := store.GitHubAppStateError
