@@ -62,6 +62,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
@@ -540,6 +541,11 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 
+	archivedFilter, ok := parseArchivedFilter(w, r, s.experimentEnabled(experiments.ConversationLifecycle))
+	if !ok {
+		return
+	}
+
 	s.mu.RLock()
 	wcs := s.webChatStore
 	s.mu.RUnlock()
@@ -549,7 +555,14 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 
-	topics, err := wcs.ListTopics(r.Context(), projectID)
+	listTopicsForProject := func() ([]WebChatTopic, error) {
+		if archivedFilter == store.ArchivedExclude {
+			return wcs.ListTopics(r.Context(), projectID)
+		}
+		return wcs.ListTopicsWithFilter(r.Context(), projectID, archivedFilter)
+	}
+
+	topics, err := listTopicsForProject()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to list threads", nil)
 		return
@@ -560,11 +573,12 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, proje
 	// The last thread of a space cannot be deleted, so zero threads never
 	// means a user removed them, and a #general a user deleted while other
 	// threads remain is not resurrected. Templates are not chat spaces.
+	// Skip when listing archived-only threads, where 0 is normal.
 	// Best-effort: if the re-list fails, answer with the original (empty)
 	// list rather than failing the open; the next open retries.
-	if len(topics) == 0 && !project.IsTemplate() {
+	if archivedFilter != store.ArchivedOnly && len(topics) == 0 && !project.IsTemplate() {
 		s.ensureProjectGeneralTopic(r.Context(), project)
-		if relisted, relistErr := wcs.ListTopics(r.Context(), projectID); relistErr != nil {
+		if relisted, relistErr := listTopicsForProject(); relistErr != nil {
 			slog.Warn("chat threads: re-list after #general backfill failed",
 				"project_id", projectID, "error", relistErr)
 		} else {
@@ -625,10 +639,12 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, proje
 			Name:           t.Name,
 			IsGeneral:      t.IsGeneral,
 			DefaultAgent:   t.DefaultAgent,
+			ConversationID: t.ConversationID,
 			CreatedBy:      t.CreatedBy,
 			CreatedAt:      t.CreatedAt,
 			LastMessageID:  t.LastMessageID,
 			LastActivityAt: t.LastActivityAt,
+			ArchivedAt:     t.ArchivedAt,
 		}
 		unread := t.LastMessageID != ""
 		if rs, ok := readMap[t.ID]; ok {
@@ -987,65 +1003,11 @@ func (s *Server) handleTopicPatch(w http.ResponseWriter, r *http.Request, topicI
 	writeJSON(w, http.StatusOK, updated)
 }
 
-// handleTopicDelete handles DELETE /api/v1/chat/topics/{topicId}. A token
-// also needs inbox:write for the topic's project.
+// handleTopicDelete handles DELETE /api/v1/chat/topics/{topicId} via the
+// shared conversationLifecycle service. A token also needs inbox:write for
+// the topic's project.
 func (s *Server) handleTopicDelete(w http.ResponseWriter, r *http.Request, topicID string) {
-	user := GetUserIdentityFromContext(r.Context())
-	if user == nil {
-		Forbidden(w)
-		return
-	}
-	token, ok := s.requireChatSelector(w, r, permInboxWrite)
-	if !ok {
-		return
-	}
-
-	s.mu.RLock()
-	wcs := s.webChatStore
-	s.mu.RUnlock()
-
-	if wcs == nil {
-		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Chat not available", nil)
-		return
-	}
-
-	topic, err := wcs.GetTopic(r.Context(), topicID)
-	if err != nil || topic == nil {
-		NotFound(w, "Thread")
-		return
-	}
-
-	project, err := s.store.GetProject(r.Context(), topic.ProjectID)
-	if err != nil {
-		NotFound(w, "Project")
-		return
-	}
-	if !s.authorize(w, r, projectResource(project), ActionRead) {
-		return
-	}
-	if !s.authorizeChatTokenProject(w, r, token, permInboxWrite, project.ID, chatRefuseForbidden) {
-		return
-	}
-	// Deleting the thread is its delete action (chatThreadAccess).
-	if !s.requireChatThreadAction(w, r, user, chatThreadRef{Key: topicID, Project: project}, "Thread", ChatActionDelete) {
-		return
-	}
-
-	if err := wcs.DeleteTopic(r.Context(), topicID); err != nil {
-		if strings.Contains(err.Error(), "last thread") {
-			ValidationError(w, "cannot delete the last thread", nil)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete thread", nil)
-		return
-	}
-
-	s.events.PublishChatTopicEvent(r.Context(), topic.ProjectID, "deleted", *topic)
-	s.deleteScheduledMessagesOfConversation(r.Context(), topicID)
-	s.deleteMessageStarsOfConversation(r.Context(), topicID)
-	s.removeDeletedTopicFromThreadGroups(r.Context(), topic)
-
-	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+	s.lifecycle().DeleteTopicRoute(w, r, topicID)
 }
 
 // validateDefaultAgent checks that the given identifier (slug or UUID) is a
@@ -5083,6 +5045,11 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	archivedFilter, ok := parseArchivedFilter(w, r, s.experimentEnabled(experiments.ConversationLifecycle))
+	if !ok {
+		return
+	}
+
 	s.mu.RLock()
 	wcs := s.webChatStore
 	s.mu.RUnlock()
@@ -5106,6 +5073,40 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		dms = visible
+	}
+
+	// Batch-load linked native conversations (one query) to obtain
+	// conversationId and archivedAt for filtering and response enrichment.
+	allKeys := make([]string, 0, len(dms))
+	for _, dm := range dms {
+		allKeys = append(allKeys, dm.ConversationKey)
+	}
+	var convsByRef map[string]*store.Conversation
+	if len(allKeys) > 0 {
+		convsByRef, err = s.store.GetConversationsByExternalRefs(ctx, "native", allKeys)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to load DM conversations", nil)
+			return
+		}
+		filteredDMs := dms[:0]
+		for _, dm := range dms {
+			conv := convsByRef[dm.ConversationKey]
+			isArchived := conv != nil && conv.ArchivedAt != nil
+			switch archivedFilter {
+			case store.ArchivedOnly:
+				if !isArchived {
+					continue
+				}
+			case store.ArchivedInclude:
+				// keep all
+			default: // store.ArchivedExclude
+				if isArchived {
+					continue
+				}
+			}
+			filteredDMs = append(filteredDMs, dm)
+		}
+		dms = filteredDMs
 	}
 
 	// Every per-DM lookup below is batched across the whole list, so the
@@ -5169,6 +5170,10 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 			PeerID:          dm.PeerID,
 			PeerKind:        dm.PeerKind,
 			LastActivityAt:  dm.LastActivityAt,
+		}
+		if conv := convsByRef[dm.ConversationKey]; conv != nil {
+			entry.ConversationID = conv.ID
+			entry.ArchivedAt = conv.ArchivedAt
 		}
 		if lastMessage := lastMessages[dm.ConversationKey]; lastMessage != nil {
 			entry.LastMessageID = lastMessage.ID
@@ -6550,19 +6555,21 @@ type chatTopicListResponse struct {
 }
 
 type chatTopicEntry struct {
-	ID                string    `json:"id"`
-	ProjectID         string    `json:"projectId"`
-	Name              string    `json:"name"`
-	IsGeneral         bool      `json:"isGeneral"`
-	DefaultAgent      string    `json:"defaultAgent,omitempty"`
-	CreatedBy         string    `json:"createdBy"`
-	CreatedAt         time.Time `json:"createdAt"`
-	LastMessageID     string    `json:"lastMessageId,omitempty"`
-	LastActivityAt    time.Time `json:"lastActivityAt"`
-	LastReadMessageID string    `json:"lastReadMessageId,omitempty"`
-	Pinned            bool      `json:"pinned"`
-	Muted             bool      `json:"muted"`
-	HasUnread         bool      `json:"hasUnread"`
+	ID                string     `json:"id"`
+	ProjectID         string     `json:"projectId"`
+	Name              string     `json:"name"`
+	IsGeneral         bool       `json:"isGeneral"`
+	DefaultAgent      string     `json:"defaultAgent,omitempty"`
+	ConversationID    string     `json:"conversationId,omitempty"`
+	CreatedBy         string     `json:"createdBy"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	LastMessageID     string     `json:"lastMessageId,omitempty"`
+	LastActivityAt    time.Time  `json:"lastActivityAt"`
+	ArchivedAt        *time.Time `json:"archivedAt,omitempty"`
+	LastReadMessageID string     `json:"lastReadMessageId,omitempty"`
+	Pinned            bool       `json:"pinned"`
+	Muted             bool       `json:"muted"`
+	HasUnread         bool       `json:"hasUnread"`
 	// HasUnreadMention is true when an unread message (after the caller's
 	// read watermark) in this thread mentions the caller.
 	HasUnreadMention bool `json:"hasUnreadMention"`
@@ -6678,17 +6685,19 @@ type chatDMListResponse struct {
 }
 
 type chatDMEntry struct {
-	ConversationKey   string    `json:"conversationKey"`
-	PeerID            string    `json:"peerId"`
-	PeerKind          string    `json:"peerKind"`
-	PeerName          string    `json:"peerName,omitempty"`
-	PeerEmail         string    `json:"peerEmail,omitempty"`
-	PeerSlug          string    `json:"peerSlug,omitempty"`
-	LastMessageID     string    `json:"lastMessageId,omitempty"`
-	LastActivityAt    time.Time `json:"lastActivityAt"`
-	LastReadMessageID string    `json:"-"`
-	HasUnread         bool      `json:"hasUnread"`
-	Muted             bool      `json:"muted"`
+	ConversationKey   string     `json:"conversationKey"`
+	ConversationID    string     `json:"conversationId,omitempty"`
+	PeerID            string     `json:"peerId"`
+	PeerKind          string     `json:"peerKind"`
+	PeerName          string     `json:"peerName,omitempty"`
+	PeerEmail         string     `json:"peerEmail,omitempty"`
+	PeerSlug          string     `json:"peerSlug,omitempty"`
+	LastMessageID     string     `json:"lastMessageId,omitempty"`
+	LastActivityAt    time.Time  `json:"lastActivityAt"`
+	ArchivedAt        *time.Time `json:"archivedAt,omitempty"`
+	LastReadMessageID string     `json:"-"`
+	HasUnread         bool       `json:"hasUnread"`
+	Muted             bool       `json:"muted"`
 
 	// PeerDeleted is true when the peer is an agent that has been deleted
 	// (soft-deleted, or no longer has an agent row). Such a DM is kept

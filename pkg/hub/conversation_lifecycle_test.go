@@ -40,8 +40,15 @@ import (
 
 type lifecycleEventRecorder struct {
 	noopEventPublisher
-	mu     sync.Mutex
-	events []recordedDMLifecycle
+	mu          sync.Mutex
+	events      []recordedDMLifecycle
+	topicEvents []recordedTopicLifecycle
+}
+
+type recordedTopicLifecycle struct {
+	projectID string
+	action    string
+	topic     WebChatTopic
 }
 
 type recordedDMLifecycle struct {
@@ -49,6 +56,24 @@ type recordedDMLifecycle struct {
 	action         string
 	conversationID string
 	subjects       []string
+}
+
+func (r *lifecycleEventRecorder) PublishChatTopicEvent(_ context.Context, projectID string, action string, topic WebChatTopic) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.topicEvents = append(r.topicEvents, recordedTopicLifecycle{
+		projectID: projectID,
+		action:    action,
+		topic:     topic,
+	})
+}
+
+func (r *lifecycleEventRecorder) topicSnapshot() []recordedTopicLifecycle {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]recordedTopicLifecycle, len(r.topicEvents))
+	copy(out, r.topicEvents)
+	return out
 }
 
 func (r *lifecycleEventRecorder) PublishChatDMLifecycleEvent(_ context.Context, dmKey, action, conversationID string) {

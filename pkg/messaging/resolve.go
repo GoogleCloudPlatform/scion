@@ -509,6 +509,7 @@ func resolveThread(ctx context.Context, s ResolutionStore, name string, rctx Res
 		result, err := s.ListConversations(ctx, store.ConversationFilter{
 			ProjectID: rctx.ProjectID,
 			Kind:      "group",
+			Archived:  store.ArchivedInclude,
 		}, store.ListOptions{Limit: 100, Cursor: cursor})
 		if err != nil {
 			return nil, fmt.Errorf("listing conversations in project %s: %w", rctx.ProjectID, err)

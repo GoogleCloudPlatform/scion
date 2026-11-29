@@ -4766,6 +4766,14 @@ type ConversationStore interface {
 	// Returns ErrNotFound if the conversation doesn't exist.
 	DeleteConversation(ctx context.Context, id string) error
 
+	// SetConversationArchived sets (when at != nil) or clears (when at == nil)
+	// conversations.archived_at on a live (deleted_at IS NULL) conversation.
+	// Archiving an already-archived conversation is idempotent and preserves
+	// its existing ArchivedAt timestamp. If pred.InactiveBefore is non-nil,
+	// the row must also have last_activity_at < *pred.InactiveBefore.
+	// Returns ErrNotFound if no live conversation matches the predicates.
+	SetConversationArchived(ctx context.Context, id string, at *time.Time, pred ArchivePredicate) (*Conversation, error)
+
 	// ListConversations returns conversations matching the filter.
 	ListConversations(ctx context.Context, filter ConversationFilter, opts ListOptions) (*ListResult[Conversation], error)
 
@@ -4807,6 +4815,12 @@ type ConversationStore interface {
 
 	// GetConversationsForPrincipal returns conversations a principal participates in (active, left_at IS NULL).
 	GetConversationsForPrincipal(ctx context.Context, principalKind, principalID string) ([]Conversation, error)
+
+	// GetConversationsForPrincipalFiltered returns conversations a principal
+	// actively participates in (left_at IS NULL, conversation deleted_at IS NULL),
+	// honouring filter.Archived ("exclude" default | "include" | "only") and any
+	// other non-empty filter fields.
+	GetConversationsForPrincipalFiltered(ctx context.Context, principalKind, principalID string, filter ConversationFilter) ([]Conversation, error)
 
 	// AddAddressee adds an addressee record to a message.
 	// Returns ErrAlreadyExists if the addressee already exists.

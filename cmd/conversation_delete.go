@@ -44,7 +44,7 @@ var (
 var conversationDeleteCmd = &cobra.Command{
 	Use:   "delete <conversation-ref>...",
 	Short: "Delete one or more conversations",
-	Long: `Soft-delete one or more native direct-message conversations for both participants.
+	Long: `Soft-delete one or more native direct-message or project group conversations for all participants.
 
 Conversation references:
   conv:<uuid>     Direct conversation ID (full 36-character UUID)

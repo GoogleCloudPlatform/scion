@@ -186,6 +186,24 @@ func (s *Server) chatUnreadDetail(ctx context.Context, identity Identity, userID
 		visibleDMs = append(visibleDMs, dm)
 		dmKeys = append(dmKeys, dm.ConversationKey)
 	}
+	// Exclude archived DMs from unread badges and Unread DMs (design §3.1).
+	if len(dmKeys) > 0 {
+		convsByRef, convErr := s.store.GetConversationsByExternalRefs(ctx, "native", dmKeys)
+		if convErr != nil {
+			return detail, fmt.Errorf("DM conversations: %w", convErr)
+		}
+		activeDMs := visibleDMs[:0]
+		activeKeys := dmKeys[:0]
+		for _, dm := range visibleDMs {
+			if c := convsByRef[dm.ConversationKey]; c != nil && c.ArchivedAt != nil {
+				continue
+			}
+			activeDMs = append(activeDMs, dm)
+			activeKeys = append(activeKeys, dm.ConversationKey)
+		}
+		visibleDMs = activeDMs
+		dmKeys = activeKeys
+	}
 	// The DM list derives unread from the latest message, not from the
 	// webchat_dm watermark; use the same source so the badge and the list
 	// agree. Unlike the list, a failed read fails the count, as the thread

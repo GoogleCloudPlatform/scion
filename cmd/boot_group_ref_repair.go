@@ -93,7 +93,8 @@ func runGroupRefRepair(ctx context.Context, s store.Store) {
 	cursor := ""
 	for {
 		result, listErr := s.ListConversations(ctx, store.ConversationFilter{
-			Kind: "group",
+			Kind:     "group",
+			Archived: store.ArchivedInclude,
 		}, store.ListOptions{Limit: 500, Cursor: cursor})
 		if listErr != nil {
 			// RUN-LEVEL failure: could not list. Do NOT write the marker.

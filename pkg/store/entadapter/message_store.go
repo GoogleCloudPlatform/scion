@@ -391,7 +391,8 @@ func bumpConversationSeq(ctx context.Context, drv dialect.Driver, cid uuid.UUID,
 	} else if isPostgres {
 		query = "UPDATE " + conversation.Table +
 			" SET " + conversation.FieldLastMessageSeq + " = " + conversation.FieldLastMessageSeq + " + 1, " +
-			conversation.FieldLastActivityAt + " = CASE WHEN " + conversation.FieldLastActivityAt + " < $1 THEN $1 ELSE " + conversation.FieldLastActivityAt + " END" +
+			conversation.FieldLastActivityAt + " = CASE WHEN " + conversation.FieldLastActivityAt + " < $1 THEN $1 ELSE " + conversation.FieldLastActivityAt + " END, " +
+			conversation.FieldArchivedAt + " = NULL" +
 			" WHERE " + conversation.FieldID + " = $2" +
 			" RETURNING " + conversation.FieldLastMessageSeq
 		args = []any{timeArg(dialect.Postgres, activityAt.UTC()), cid}
@@ -402,7 +403,8 @@ func bumpConversationSeq(ctx context.Context, drv dialect.Driver, cid uuid.UUID,
 		normCol := "(CASE WHEN instr(" + col + ", ' m=') > 0 THEN substr(" + col + ", 1, instr(" + col + ", ' m=') - 1) ELSE " + col + " END)"
 		query = "UPDATE " + conversation.Table +
 			" SET " + conversation.FieldLastMessageSeq + " = " + conversation.FieldLastMessageSeq + " + 1, " +
-			col + " = CASE WHEN " + normCol + " < ? THEN ? ELSE " + col + " END" +
+			col + " = CASE WHEN " + normCol + " < ? THEN ? ELSE " + col + " END, " +
+			conversation.FieldArchivedAt + " = NULL" +
 			" WHERE " + conversation.FieldID + " = ?" +
 			" RETURNING " + conversation.FieldLastMessageSeq
 		tsArg := timeArg(drv.Dialect(), activityAt)

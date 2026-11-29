@@ -151,7 +151,8 @@ func (s *DMMigrationService) collectDirectConversations(ctx context.Context, bat
 
 	for {
 		page, err := s.store.ListConversations(ctx, store.ConversationFilter{
-			Kind: "direct",
+			Kind:     "direct",
+			Archived: store.ArchivedInclude,
 		}, store.ListOptions{
 			Limit:  batchSize,
 			Cursor: cursor,

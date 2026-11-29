@@ -157,7 +157,10 @@ func (e *GroupParticipantModeCleanupExecutor) run(ctx context.Context, logger io
 	cursor := ""
 	const pageSize = 200
 	for {
-		page, err := e.Store.ListConversations(ctx, store.ConversationFilter{Kind: "group"}, store.ListOptions{
+		page, err := e.Store.ListConversations(ctx, store.ConversationFilter{
+			Kind:     "group",
+			Archived: store.ArchivedInclude,
+		}, store.ListOptions{
 			Limit:          pageSize,
 			Cursor:         cursor,
 			SkipTotalCount: true,

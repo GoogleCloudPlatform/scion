@@ -2081,3 +2081,169 @@ func TestUpsertConversationByExternalRef_PrimaryKeyClashFails(t *testing.T) {
 	_, err = s.GetConversationByExternalRef(ctx, "telegram", "pk-second")
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
+
+func TestSetConversationArchived(t *testing.T) {
+	s := newTestConversationStore(t)
+	ctx := context.Background()
+
+	oldActivity := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Microsecond)
+	conv := &store.Conversation{
+		ID:             uuid.NewString(),
+		Kind:           "direct",
+		Surface:        "native",
+		ExternalRef:    "dm:user:a:user:b",
+		LastActivityAt: oldActivity,
+	}
+	require.NoError(t, s.CreateConversation(ctx, conv))
+
+	// 1. Predicate mismatch (cutoff older than last_activity_at) -> ErrNotFound, untouched.
+	tooOld := oldActivity.Add(-time.Hour)
+	t1 := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	_, err := s.SetConversationArchived(ctx, conv.ID, &t1, store.ArchivePredicate{InactiveBefore: &tooOld})
+	require.ErrorIs(t, err, store.ErrNotFound)
+	got, err := s.GetConversation(ctx, conv.ID)
+	require.NoError(t, err)
+	assert.Nil(t, got.ArchivedAt)
+
+	// 2. Archive with matching predicate -> sets ArchivedAt.
+	cutoff := oldActivity.Add(time.Hour)
+	archived, err := s.SetConversationArchived(ctx, conv.ID, &t1, store.ArchivePredicate{InactiveBefore: &cutoff})
+	require.NoError(t, err)
+	require.NotNil(t, archived.ArchivedAt)
+	assert.True(t, archived.ArchivedAt.Equal(t1))
+
+	// 3. Idempotent archive preserves original ArchivedAt.
+	t2 := time.Now().UTC().Truncate(time.Microsecond)
+	archivedAgain, err := s.SetConversationArchived(ctx, conv.ID, &t2, store.ArchivePredicate{})
+	require.NoError(t, err)
+	require.NotNil(t, archivedAgain.ArchivedAt)
+	assert.True(t, archivedAgain.ArchivedAt.Equal(t1), "idempotent archive must preserve original archivedAt")
+
+	// 4. Unarchive clears ArchivedAt (and is idempotent).
+	unarchived, err := s.SetConversationArchived(ctx, conv.ID, nil, store.ArchivePredicate{})
+	require.NoError(t, err)
+	assert.Nil(t, unarchived.ArchivedAt)
+
+	unarchivedAgain, err := s.SetConversationArchived(ctx, conv.ID, nil, store.ArchivePredicate{})
+	require.NoError(t, err)
+	assert.Nil(t, unarchivedAgain.ArchivedAt)
+
+	// 5. Soft-deleted conversation -> ErrNotFound.
+	require.NoError(t, s.DeleteConversation(ctx, conv.ID))
+	_, err = s.SetConversationArchived(ctx, conv.ID, &t2, store.ArchivePredicate{})
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestConversationFilter_Archived(t *testing.T) {
+	s := newTestConversationStore(t)
+	ctx := context.Background()
+
+	aliceID := uuid.NewString()
+	peer1 := uuid.NewString()
+	peer2 := uuid.NewString()
+
+	activeConv := &store.Conversation{
+		ID:          uuid.NewString(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: "dm:user:" + aliceID + ":user:" + peer1,
+	}
+	archivedConv := &store.Conversation{
+		ID:          uuid.NewString(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: "dm:user:" + aliceID + ":user:" + peer2,
+	}
+	require.NoError(t, s.CreateConversation(ctx, activeConv))
+	require.NoError(t, s.CreateConversation(ctx, archivedConv))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: activeConv.ID, PrincipalKind: "user", PrincipalID: aliceID, Role: "member",
+	}))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: archivedConv.ID, PrincipalKind: "user", PrincipalID: aliceID, Role: "member",
+	}))
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	_, err := s.SetConversationArchived(ctx, archivedConv.ID, &now, store.ArchivePredicate{})
+	require.NoError(t, err)
+
+	// ListConversations default ("") -> exclude archived.
+	res, err := s.ListConversations(ctx, store.ConversationFilter{}, store.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 1)
+	assert.Equal(t, activeConv.ID, res.Items[0].ID)
+
+	// ListConversations ArchivedOnly -> only archived.
+	res, err = s.ListConversations(ctx, store.ConversationFilter{Archived: store.ArchivedOnly}, store.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 1)
+	assert.Equal(t, archivedConv.ID, res.Items[0].ID)
+
+	// ListConversations ArchivedInclude -> both.
+	res, err = s.ListConversations(ctx, store.ConversationFilter{Archived: store.ArchivedInclude}, store.ListOptions{})
+	require.NoError(t, err)
+	assert.Len(t, res.Items, 2)
+
+	// GetConversationsForPrincipalFiltered honours exclude / only / include.
+	ex, err := s.GetConversationsForPrincipalFiltered(ctx, "user", aliceID, store.ConversationFilter{Archived: store.ArchivedExclude})
+	require.NoError(t, err)
+	require.Len(t, ex, 1)
+	assert.Equal(t, activeConv.ID, ex[0].ID)
+
+	only, err := s.GetConversationsForPrincipalFiltered(ctx, "user", aliceID, store.ConversationFilter{Archived: store.ArchivedOnly})
+	require.NoError(t, err)
+	require.Len(t, only, 1)
+	assert.Equal(t, archivedConv.ID, only[0].ID)
+
+	inc, err := s.GetConversationsForPrincipalFiltered(ctx, "user", aliceID, store.ConversationFilter{Archived: store.ArchivedInclude})
+	require.NoError(t, err)
+	assert.Len(t, inc, 2)
+}
+
+func TestCreateMessage_AutoUnarchive(t *testing.T) {
+	client := enttest.NewClient(t)
+	cs := NewConversationStore(client)
+	ms := NewMessageStore(client)
+	ctx := context.Background()
+
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+	conv := &store.Conversation{
+		ID:          uuid.NewString(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: "dm:user:" + userA + ":user:" + userB,
+	}
+	require.NoError(t, cs.CreateConversation(ctx, conv))
+
+	archTime := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Microsecond)
+	_, err := cs.SetConversationArchived(ctx, conv.ID, &archTime, store.ArchivePredicate{})
+	require.NoError(t, err)
+
+	// New message with non-zero timestamp clears archived_at (auto-unarchive).
+	msg1 := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      uuid.NewString(),
+		ConversationID: conv.ID,
+		Sender:         "user:" + userA,
+		SenderID:       userA,
+		Recipient:      "user:" + userB,
+		RecipientID:    userB,
+		Msg:            "wake up",
+		Type:           "chat",
+		CreatedAt:      time.Now().UTC(),
+	}
+	require.NoError(t, ms.CreateMessage(ctx, msg1))
+
+	got, err := cs.GetConversation(ctx, conv.ID)
+	require.NoError(t, err)
+	assert.Nil(t, got.ArchivedAt, "new message must clear archived_at")
+
+	// Archive committing after a message stays archived (last-commit-wins).
+	archAfter := time.Now().UTC().Truncate(time.Microsecond)
+	_, err = cs.SetConversationArchived(ctx, conv.ID, &archAfter, store.ArchivePredicate{})
+	require.NoError(t, err)
+	gotAfter, err := cs.GetConversation(ctx, conv.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotAfter.ArchivedAt, "archive committing after a message must stay archived")
+}

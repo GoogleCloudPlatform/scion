@@ -255,7 +255,7 @@ var chatOperations = []OperationSpec{
 	{
 		ID:          "chat.topic.delete",
 		Domain:      "chat",
-		Description: "Delete a chat thread (soft delete; the last thread of a space stays). Needs project:read on the thread's project; a token also needs inbox:write for it. Then the delete action of chat-thread-access (project.chat_post on the account); a reader without it gets 403 chat_post_denied with details.chat_action delete and reason read_only, and the thread stays",
+		Description: "Delete a chat thread via the shared conversationLifecycle service (soft delete; the last active thread of a space stays). Ungated by hub.conversation_lifecycle (archived-aware last-thread rule applies when enabled). Needs project:read on the thread's project; a token also needs inbox:write for it. Then the delete action of chat-thread-access (project.chat_post on the account); a reader without it gets 403 chat_post_denied with details.chat_action delete and reason read_only, and the thread stays",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/chat/topics/{id}", Method: "DELETE"},
 		},

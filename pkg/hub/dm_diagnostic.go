@@ -79,7 +79,7 @@ type DMDiagnosticMigration struct {
 func RunDMDiagnostic(ctx context.Context, s store.Store) (*DMDiagnosticReport, error) {
 	report := &DMDiagnosticReport{}
 
-	filter := store.ConversationFilter{Kind: "direct"}
+	filter := store.ConversationFilter{Kind: "direct", Archived: store.ArchivedInclude}
 	opts := store.ListOptions{
 		Limit:          dmDiagnosticPageSize,
 		SkipTotalCount: true,

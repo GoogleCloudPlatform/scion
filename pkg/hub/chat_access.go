@@ -56,6 +56,7 @@ const (
 	ChatActionCreateGroup     = "create_group"
 	ChatActionRename          = "rename"
 	ChatActionDelete          = "delete"
+	ChatActionArchive         = "archive"
 	ChatActionSetDefaultAgent = "set_default_agent"
 	ChatActionAddParticipant  = "add_participant"
 	ChatActionEditOwn         = "edit_own"
@@ -83,6 +84,7 @@ var chatThreadWriteActions = []string{
 	ChatActionPost,
 	ChatActionRename,
 	ChatActionDelete,
+	ChatActionArchive,
 	ChatActionSetDefaultAgent,
 	ChatActionAddParticipant,
 	ChatActionEditOwn,

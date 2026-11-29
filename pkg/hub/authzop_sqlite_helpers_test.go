@@ -1615,6 +1615,8 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/conversations/{id}/default-agent": {"id": f.inbox.groupConversation},
 		"/api/v1/conversations/{id}/participants":  {"id": f.inbox.groupConversation},
 		"/api/v1/conversations/{id}/leave":         {"id": f.inbox.leaveConversation},
+		"/api/v1/conversations/{id}/archive":       {"id": f.inbox.groupConversation},
+		"/api/v1/conversations/{id}/unarchive":     {"id": f.inbox.groupConversation},
 
 		// --- chat thread group family ---
 		"/api/v1/thread-groups/{id}":                          {"id": f.inbox.threadGroup},

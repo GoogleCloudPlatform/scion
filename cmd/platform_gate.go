@@ -60,6 +60,8 @@ var windowsAllowed = map[string]bool{
 	"conversation.messages":     true,
 	"conversation.create":       true,
 	"conversation.delete":       true,
+	"conversation.archive":      true,
+	"conversation.unarchive":    true,
 	"conversation.get":          true,
 	"conversation.get-message":  true,
 	"conversation.set-default":  true,

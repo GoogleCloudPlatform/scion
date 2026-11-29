@@ -35,6 +35,7 @@ type (
 	ChatSearchFilter             = webchat.ChatSearchFilter
 	ChatSearchResult             = webchat.ChatSearchResult
 	DMPromotedEvent              = webchat.DMPromotedEvent
+	DeleteTopicOptions           = webchat.DeleteTopicOptions
 	MessagePosition              = webchat.MessagePosition
 	MessageStarStore             = webchat.MessageStarStore
 	PromoteKeys                  = webchat.PromoteKeys
@@ -99,9 +100,12 @@ const (
 )
 
 var (
-	NewWebChannelBus = webchat.NewWebChannelBus
-	NewWebChatStore  = webchat.NewWebChatStore
-	WithSearchDB     = webchat.WithSearchDB
+	ErrConversationNotLinked = webchat.ErrConversationNotLinked
+	ErrLastThread            = webchat.ErrLastThread
+	ErrLifecycleSkipped      = webchat.ErrLifecycleSkipped
+	NewWebChannelBus         = webchat.NewWebChannelBus
+	NewWebChatStore          = webchat.NewWebChatStore
+	WithSearchDB             = webchat.WithSearchDB
 )
 
 func messageStarStoreFrom(p0 webchat.WebChatStore) webchat.MessageStarStore {

@@ -501,6 +501,46 @@ func (s *PgWebChatStore) CreateTopic(ctx context.Context, topic WebChatTopic) er
 
 // GetTopic returns a topic by ID. Returns nil if not found or soft-deleted.
 func (s *PgWebChatStore) GetTopic(ctx context.Context, topicID string) (*WebChatTopic, error) {
+	hasConv, err := s.tableExists(ctx, "conversations")
+	if err != nil {
+		return nil, err
+	}
+	if hasConv {
+		conversationsTable, err := s.table(ctx, "conversations")
+		if err != nil {
+			return nil, err
+		}
+		query := `
+SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
+       COALESCE(t.conversation_id, ''),
+       t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
+       t.last_activity_at, t.deleted_at, c.archived_at
+  FROM webchat_topic t
+  LEFT JOIN ` + conversationsTable + ` c ON c.id = NULLIF(t.conversation_id, '')::uuid
+ WHERE t.id = $1 AND t.deleted_at IS NULL
+`
+		var t WebChatTopic
+		var activityAt *time.Time
+		var deletedAt *time.Time
+		var archivedAt *time.Time
+		err = s.db.QueryRowContext(ctx, query, topicID).Scan(
+			&t.ID, &t.ProjectID, &t.Name, &t.IsGeneral, &t.DefaultAgent,
+			&t.ConversationID,
+			&t.CreatedBy, &t.CreatedAt, &t.LastMessageID, &activityAt, &deletedAt, &archivedAt)
+		if err != nil {
+			if err == sql.ErrNoRows {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("webchat store: get topic: %w", err)
+		}
+		if activityAt != nil {
+			t.LastActivityAt = *activityAt
+		}
+		t.DeletedAt = deletedAt
+		t.ArchivedAt = archivedAt
+		return &t, nil
+	}
+
 	const query = `
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
@@ -512,7 +552,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	var t WebChatTopic
 	var activityAt *time.Time
 	var deletedAt *time.Time
-	err := s.db.QueryRowContext(ctx, query, topicID).Scan(
+	err = s.db.QueryRowContext(ctx, query, topicID).Scan(
 		&t.ID, &t.ProjectID, &t.Name, &t.IsGeneral, &t.DefaultAgent,
 		&t.ConversationID,
 		&t.CreatedBy, &t.CreatedAt, &t.LastMessageID, &activityAt, &deletedAt)
@@ -560,15 +600,21 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	return &t, nil
 }
 
-// ListTopics returns non-deleted topics for a project, ordered by last_activity_at DESC.
+// ListTopics returns non-deleted, non-archived topics for a project, ordered by last_activity_at DESC.
 func (s *PgWebChatStore) ListTopics(ctx context.Context, projectID string) ([]WebChatTopic, error) {
-	return s.listTopics(ctx, projectID, false)
+	return s.ListTopicsWithFilter(ctx, projectID, store.ArchivedExclude)
+}
+
+// ListTopicsWithFilter returns non-deleted topics for a project filtered by
+// their linked conversation's archived state, ordered by last_activity_at DESC.
+func (s *PgWebChatStore) ListTopicsWithFilter(ctx context.Context, projectID string, archived store.ArchivedFilter) ([]WebChatTopic, error) {
+	return s.listTopics(ctx, projectID, false, archived)
 }
 
 // ListTopicsIncludingDeleted returns all topics (including soft-deleted ones)
 // for a project, ordered by last_activity_at DESC.
 func (s *PgWebChatStore) ListTopicsIncludingDeleted(ctx context.Context, projectID string) ([]WebChatTopic, error) {
-	return s.listTopics(ctx, projectID, true)
+	return s.listTopics(ctx, projectID, true, store.ArchivedInclude)
 }
 
 // ListTopicsIncludingDeletedForProjects returns all topics (including
@@ -631,8 +677,16 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	return out, nil
 }
 
-func (s *PgWebChatStore) listTopics(ctx context.Context, projectID string, includeDeleted bool) ([]WebChatTopic, error) {
-	query := `
+func (s *PgWebChatStore) listTopics(ctx context.Context, projectID string, includeDeleted bool, archived store.ArchivedFilter) ([]WebChatTopic, error) {
+	hasConv, err := s.tableExists(ctx, "conversations")
+	if err != nil {
+		return nil, err
+	}
+	if !hasConv {
+		if !includeDeleted && archived == store.ArchivedOnly {
+			return nil, nil
+		}
+		query := `
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
        created_by, created_at, COALESCE(last_message_id, ''),
@@ -641,8 +695,8 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
  WHERE project_id = $1 AND deleted_at IS NULL
  ORDER BY last_activity_at DESC
 `
-	if includeDeleted {
-		query = `
+		if includeDeleted {
+			query = `
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
        created_by, created_at, COALESCE(last_message_id, ''),
@@ -651,7 +705,53 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
  WHERE project_id = $1
  ORDER BY last_activity_at DESC
 `
+		}
+		rows, err := s.db.QueryContext(ctx, query, projectID)
+		if err != nil {
+			return nil, fmt.Errorf("webchat store: list topics: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+
+		var topics []WebChatTopic
+		for rows.Next() {
+			var t WebChatTopic
+			var activityAt *time.Time
+			var deletedAt *time.Time
+			if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &t.IsGeneral, &t.DefaultAgent,
+				&t.ConversationID,
+				&t.CreatedBy, &t.CreatedAt, &t.LastMessageID, &activityAt, &deletedAt); err != nil {
+				return nil, fmt.Errorf("webchat store: scan topic: %w", err)
+			}
+			if activityAt != nil {
+				t.LastActivityAt = *activityAt
+			}
+			t.DeletedAt = deletedAt
+			topics = append(topics, t)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("webchat store: list topics rows: %w", err)
+		}
+		return topics, nil
 	}
+
+	conversationsTable, err := s.table(ctx, "conversations")
+	if err != nil {
+		return nil, err
+	}
+	whereClause := "t.project_id = $1"
+	if !includeDeleted {
+		whereClause += " AND t.deleted_at IS NULL" + topicArchivedWhereClause(archived)
+	}
+	query := `
+SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
+       COALESCE(t.conversation_id, ''),
+       t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
+       t.last_activity_at, t.deleted_at, c.archived_at
+  FROM webchat_topic t
+  LEFT JOIN ` + conversationsTable + ` c ON c.id = NULLIF(t.conversation_id, '')::uuid
+ WHERE ` + whereClause + `
+ ORDER BY t.last_activity_at DESC
+`
 	rows, err := s.db.QueryContext(ctx, query, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("webchat store: list topics: %w", err)
@@ -663,15 +763,17 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 		var t WebChatTopic
 		var activityAt *time.Time
 		var deletedAt *time.Time
+		var archivedAt *time.Time
 		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &t.IsGeneral, &t.DefaultAgent,
 			&t.ConversationID,
-			&t.CreatedBy, &t.CreatedAt, &t.LastMessageID, &activityAt, &deletedAt); err != nil {
+			&t.CreatedBy, &t.CreatedAt, &t.LastMessageID, &activityAt, &deletedAt, &archivedAt); err != nil {
 			return nil, fmt.Errorf("webchat store: scan topic: %w", err)
 		}
 		if activityAt != nil {
 			t.LastActivityAt = *activityAt
 		}
 		t.DeletedAt = deletedAt
+		t.ArchivedAt = archivedAt
 		topics = append(topics, t)
 	}
 	if err := rows.Err(); err != nil {
@@ -681,10 +783,23 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	return topics, nil
 }
 
-// ListTopicsByProjects returns non-deleted topics for several projects in
-// one query, ordered by project_id and then last_activity_at DESC.
+// ListTopicsByProjects returns non-deleted, non-archived topics for several
+// projects in one query, ordered by project_id and then last_activity_at DESC.
 func (s *PgWebChatStore) ListTopicsByProjects(ctx context.Context, projectIDs []string) ([]WebChatTopic, error) {
+	return s.ListTopicsByProjectsWithFilter(ctx, projectIDs, store.ArchivedExclude)
+}
+
+// ListTopicsByProjectsWithFilter returns non-deleted topics for several
+// projects, filtered by their linked conversation's archived state.
+func (s *PgWebChatStore) ListTopicsByProjectsWithFilter(ctx context.Context, projectIDs []string, archived store.ArchivedFilter) ([]WebChatTopic, error) {
 	if len(projectIDs) == 0 {
+		return nil, nil
+	}
+	hasConv, err := s.tableExists(ctx, "conversations")
+	if err != nil {
+		return nil, err
+	}
+	if !hasConv && archived == store.ArchivedOnly {
 		return nil, nil
 	}
 	placeholders := make([]string, len(projectIDs))
@@ -693,7 +808,8 @@ func (s *PgWebChatStore) ListTopicsByProjects(ctx context.Context, projectIDs []
 		placeholders[i] = fmt.Sprintf("$%d", i+1)
 		args[i] = id
 	}
-	query := fmt.Sprintf(`
+	if !hasConv {
+		query := fmt.Sprintf(`
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
        created_by, created_at, COALESCE(last_message_id, ''),
@@ -702,6 +818,48 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
  WHERE project_id IN (%s) AND deleted_at IS NULL
  ORDER BY project_id, last_activity_at DESC
 `, strings.Join(placeholders, ","))
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("webchat store: list topics by projects: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+
+		var topics []WebChatTopic
+		for rows.Next() {
+			var t WebChatTopic
+			var activityAt *time.Time
+			var deletedAt *time.Time
+			if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &t.IsGeneral, &t.DefaultAgent,
+				&t.ConversationID,
+				&t.CreatedBy, &t.CreatedAt, &t.LastMessageID, &activityAt, &deletedAt); err != nil {
+				return nil, fmt.Errorf("webchat store: scan topic: %w", err)
+			}
+			if activityAt != nil {
+				t.LastActivityAt = *activityAt
+			}
+			t.DeletedAt = deletedAt
+			topics = append(topics, t)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("webchat store: list topics by projects rows: %w", err)
+		}
+		return topics, nil
+	}
+
+	conversationsTable, err := s.table(ctx, "conversations")
+	if err != nil {
+		return nil, err
+	}
+	query := fmt.Sprintf(`
+SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
+       COALESCE(t.conversation_id, ''),
+       t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
+       t.last_activity_at, t.deleted_at, c.archived_at
+  FROM webchat_topic t
+  LEFT JOIN %s c ON c.id = NULLIF(t.conversation_id, '')::uuid
+ WHERE t.project_id IN (%s) AND t.deleted_at IS NULL%s
+ ORDER BY t.project_id, t.last_activity_at DESC
+`, conversationsTable, strings.Join(placeholders, ","), topicArchivedWhereClause(archived))
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("webchat store: list topics by projects: %w", err)
@@ -713,15 +871,17 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 		var t WebChatTopic
 		var activityAt *time.Time
 		var deletedAt *time.Time
+		var archivedAt *time.Time
 		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &t.IsGeneral, &t.DefaultAgent,
 			&t.ConversationID,
-			&t.CreatedBy, &t.CreatedAt, &t.LastMessageID, &activityAt, &deletedAt); err != nil {
+			&t.CreatedBy, &t.CreatedAt, &t.LastMessageID, &activityAt, &deletedAt, &archivedAt); err != nil {
 			return nil, fmt.Errorf("webchat store: scan topic: %w", err)
 		}
 		if activityAt != nil {
 			t.LastActivityAt = *activityAt
 		}
 		t.DeletedAt = deletedAt
+		t.ArchivedAt = archivedAt
 		topics = append(topics, t)
 	}
 	if err := rows.Err(); err != nil {
@@ -841,11 +1001,14 @@ func (s *PgWebChatStore) UpdateTopic(ctx context.Context, topicID string, update
 }
 
 // DeleteTopic soft-deletes a topic and its linked conversation in the same
-// transaction. Returns an error if it is the last thread.
-// The count-check and soft-delete are wrapped in a transaction with FOR UPDATE
-// to prevent a TOCTOU race where two concurrent deletes both see count=2 and
-// leave 0 threads.
+// transaction. Returns ErrLastThread if it is the last thread.
 func (s *PgWebChatStore) DeleteTopic(ctx context.Context, topicID string) error {
+	return s.DeleteTopicWithOptions(ctx, topicID, DeleteTopicOptions{})
+}
+
+// DeleteTopicWithOptions soft-deletes a topic and its linked conversation in
+// the same transaction using FOR UPDATE row locking on the project's topics.
+func (s *PgWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID string, opts DeleteTopicOptions) error {
 	var projectID string
 	err := s.db.QueryRowContext(ctx, "SELECT project_id FROM webchat_topic WHERE id = $1 AND deleted_at IS NULL", topicID).Scan(&projectID)
 	if err != nil {
@@ -855,9 +1018,16 @@ func (s *PgWebChatStore) DeleteTopic(ctx context.Context, topicID string) error 
 		return fmt.Errorf("webchat store: delete topic check: %w", err)
 	}
 
-	conversationsTable, err := s.table(ctx, "conversations")
+	hasConv, err := s.tableExists(ctx, "conversations")
 	if err != nil {
 		return err
+	}
+	var conversationsTable string
+	if hasConv {
+		conversationsTable, err = s.table(ctx, "conversations")
+		if err != nil {
+			return err
+		}
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -868,40 +1038,86 @@ func (s *PgWebChatStore) DeleteTopic(ctx context.Context, topicID string) error 
 
 	// Lock all active topic rows for this project to prevent concurrent deletes.
 	// We SELECT individual rows with FOR UPDATE rather than COUNT(*) because
-	// PostgreSQL does not allow FOR UPDATE with aggregate functions.
+	// PostgreSQL does not allow FOR UPDATE with aggregate functions or outer joins.
 	rows, err := tx.QueryContext(ctx,
 		"SELECT id FROM webchat_topic WHERE project_id = $1 AND deleted_at IS NULL FOR UPDATE",
 		projectID)
 	if err != nil {
 		return fmt.Errorf("webchat store: delete topic lock: %w", err)
 	}
-	var count int
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("webchat store: delete topic scan: %w", err)
 		}
-		count++
 	}
 	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("webchat store: delete topic rows: %w", err)
 	}
-	if count <= 1 {
-		return fmt.Errorf("webchat store: delete topic: cannot delete the last thread")
+
+	var convID sql.NullString
+	var topicActivity sql.NullTime
+	if err := tx.QueryRowContext(ctx,
+		"SELECT conversation_id, last_activity_at FROM webchat_topic WHERE id = $1 AND deleted_at IS NULL",
+		topicID).Scan(&convID, &topicActivity); err != nil {
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return fmt.Errorf("webchat store: delete topic lookup: %w", err)
+	}
+
+	if opts.InactiveBefore != nil {
+		var lastActivity time.Time
+		var ok bool
+		if hasConv && convID.Valid && convID.String != "" {
+			var convActivity sql.NullTime
+			if err := tx.QueryRowContext(ctx,
+				`SELECT last_activity_at FROM `+conversationsTable+` WHERE id = $1::uuid AND deleted_at IS NULL`,
+				convID.String).Scan(&convActivity); err == nil && convActivity.Valid {
+				lastActivity = convActivity.Time
+				ok = true
+			}
+		}
+		if !ok && topicActivity.Valid {
+			lastActivity = topicActivity.Time
+			ok = true
+		}
+		if !ok || !lastActivity.Before(*opts.InactiveBefore) {
+			return ErrLifecycleSkipped
+		}
+	}
+
+	var otherActive int
+	if opts.ArchivedAware && hasConv {
+		err = tx.QueryRowContext(ctx, `
+SELECT COUNT(*)
+  FROM webchat_topic t
+  LEFT JOIN `+conversationsTable+` c ON c.id = NULLIF(t.conversation_id, '')::uuid
+ WHERE t.project_id = $1 AND t.deleted_at IS NULL AND t.id <> $2 AND c.archived_at IS NULL
+`, projectID, topicID).Scan(&otherActive)
+	} else {
+		err = tx.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM webchat_topic WHERE project_id = $1 AND deleted_at IS NULL AND id <> $2",
+			projectID, topicID).Scan(&otherActive)
+	}
+	if err != nil {
+		return fmt.Errorf("webchat store: delete topic count: %w", err)
+	}
+	if otherActive < 1 {
+		return ErrLastThread
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	// Soft-delete the authoritative conversations row first while
-	// webchat_topic.deleted_at IS NULL so the subquery resolves the active
-	// topic's conversation_id.
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE `+conversationsTable+` SET deleted_at = $1
-		  WHERE id = (SELECT conversation_id::uuid FROM webchat_topic WHERE id = $2 AND deleted_at IS NULL)
-		    AND deleted_at IS NULL`,
-		now, topicID); err != nil {
-		return fmt.Errorf("webchat store: delete linked conversation: %w", err)
+	if hasConv && convID.Valid && convID.String != "" {
+		// Soft-delete the authoritative conversations row first.
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE `+conversationsTable+` SET deleted_at = $1
+			  WHERE id = $2::uuid AND deleted_at IS NULL`,
+			now, convID.String); err != nil {
+			return fmt.Errorf("webchat store: delete linked conversation: %w", err)
+		}
 	}
 
 	// Mirror soft-delete to webchat_topic within the same transaction.
@@ -914,6 +1130,125 @@ func (s *PgWebChatStore) DeleteTopic(ctx context.Context, topicID string) error 
 	if _, err := tx.ExecContext(ctx,
 		"DELETE FROM webchat_mention WHERE conversation_key = $1", topicID); err != nil {
 		return fmt.Errorf("webchat store: delete topic mentions: %w", err)
+	}
+
+	return tx.Commit()
+}
+
+// ArchiveTopicGuarded sets (at != nil) or clears (at == nil) archived_at on
+// the topic's linked conversation inside a transaction holding the project
+// topic FOR UPDATE lock.
+func (s *PgWebChatStore) ArchiveTopicGuarded(ctx context.Context, topicID string, at *time.Time, inactiveBefore *time.Time) error {
+	hasConv, err := s.tableExists(ctx, "conversations")
+	if err != nil {
+		return err
+	}
+	if !hasConv {
+		return ErrConversationNotLinked
+	}
+	conversationsTable, err := s.table(ctx, "conversations")
+	if err != nil {
+		return err
+	}
+
+	var projectID string
+	var convID sql.NullString
+	err = s.db.QueryRowContext(ctx,
+		"SELECT project_id, conversation_id FROM webchat_topic WHERE id = $1 AND deleted_at IS NULL",
+		topicID).Scan(&projectID, &convID)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return store.ErrNotFound
+		}
+		return fmt.Errorf("webchat store: archive topic check: %w", err)
+	}
+	if !convID.Valid || convID.String == "" {
+		return ErrConversationNotLinked
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("webchat store: archive topic begin tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	// Lock all non-deleted topics in the project before checking active count.
+	rows, err := tx.QueryContext(ctx,
+		"SELECT id FROM webchat_topic WHERE project_id = $1 AND deleted_at IS NULL FOR UPDATE",
+		projectID)
+	if err != nil {
+		return fmt.Errorf("webchat store: archive topic lock: %w", err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("webchat store: archive topic scan: %w", err)
+		}
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("webchat store: archive topic rows: %w", err)
+	}
+
+	if err := tx.QueryRowContext(ctx,
+		"SELECT conversation_id FROM webchat_topic WHERE id = $1 AND deleted_at IS NULL",
+		topicID).Scan(&convID); err != nil {
+		if err == sql.ErrNoRows {
+			return store.ErrNotFound
+		}
+		return fmt.Errorf("webchat store: archive topic lookup: %w", err)
+	}
+	if !convID.Valid || convID.String == "" {
+		return ErrConversationNotLinked
+	}
+
+	var archivedAt sql.NullTime
+	var lastActivity sql.NullTime
+	if err := tx.QueryRowContext(ctx,
+		`SELECT archived_at, last_activity_at FROM `+conversationsTable+` WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
+		convID.String).Scan(&archivedAt, &lastActivity); err != nil {
+		if err == sql.ErrNoRows {
+			return store.ErrNotFound
+		}
+		return fmt.Errorf("webchat store: archive topic conversation lookup: %w", err)
+	}
+
+	if inactiveBefore != nil {
+		if !lastActivity.Valid || !lastActivity.Time.Before(*inactiveBefore) {
+			return ErrLifecycleSkipped
+		}
+	}
+
+	if at != nil {
+		if archivedAt.Valid {
+			// Already archived — idempotent, preserve existing archived_at.
+			return tx.Commit()
+		}
+		var otherActive int
+		if err := tx.QueryRowContext(ctx, `
+SELECT COUNT(*)
+  FROM webchat_topic t
+  LEFT JOIN `+conversationsTable+` c ON c.id = NULLIF(t.conversation_id, '')::uuid
+ WHERE t.project_id = $1 AND t.deleted_at IS NULL AND t.id <> $2 AND c.archived_at IS NULL
+`, projectID, topicID).Scan(&otherActive); err != nil {
+			return fmt.Errorf("webchat store: archive topic active count: %w", err)
+		}
+		if otherActive < 1 {
+			return ErrLastThread
+		}
+		ts := at.UTC().Truncate(time.Microsecond)
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE `+conversationsTable+` SET archived_at = $1 WHERE id = $2::uuid AND deleted_at IS NULL AND archived_at IS NULL`,
+			ts, convID.String); err != nil {
+			return fmt.Errorf("webchat store: archive topic update: %w", err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE `+conversationsTable+` SET archived_at = NULL WHERE id = $1::uuid AND deleted_at IS NULL`,
+			convID.String); err != nil {
+			return fmt.Errorf("webchat store: unarchive topic update: %w", err)
+		}
 	}
 
 	return tx.Commit()
