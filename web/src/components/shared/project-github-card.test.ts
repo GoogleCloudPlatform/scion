@@ -838,3 +838,167 @@ describe('Project GitHub App card (M1.1)', () => {
     });
   });
 });
+
+describe('Project GitHub App card — non-admin connect experience (M1.3)', () => {
+  beforeAll(async () => {
+    await import('./project-github-card.js');
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  function makeUnassociatedInfo(overrides?: Partial<ProjectGitHubInfo>): ProjectGitHubInfo {
+    return makeProjectGitHub({
+      association: {
+        installation_id: null,
+        account_login: '',
+        basis: null,
+        write_allowed: false,
+        authorized: false,
+        verified: true,
+        error_code: '',
+        reason: '',
+      },
+      status: null,
+      ...overrides,
+    });
+  }
+
+  it('shows How to connect with both §3.5 paths for a non-admin project reader, never offers Bind, and makes no discovery or installation-list requests', async () => {
+    const requestedUrls: string[] = [];
+    const readerInfo = makeUnassociatedInfo({
+      app: {
+        configured: true,
+        slug: 'scion-bot',
+        web_host: 'github.com',
+        installation_url: 'https://github.com/apps/scion-bot/installations/new',
+      },
+      remote: { owner: 'acme', repo: 'web', on_app_host: true },
+      can: {
+        bind: false,
+        unbind: false,
+        check: false,
+        edit_permissions: false,
+        edit_extra_repos: false,
+        discover: false,
+      },
+    });
+
+    const el = await mountCard((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      requestedUrls.push(`${init?.method ?? 'GET'} ${path}`);
+      return createFetchHandler({ githubInfo: readerInfo })(url, init);
+    });
+    el.projectSlug = 'web-alice';
+    el.section = 'connection';
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-testid="github-app-section"]')).not.toBeNull();
+    const howToConnect = root.querySelector('[data-testid="github-how-to-connect"]');
+    expect(howToConnect).not.toBeNull();
+
+    // Option 1: hub admin bind with exact CLI command using project slug
+    const optAdmin = root.querySelector('[data-testid="github-connect-option-admin"]');
+    expect(optAdmin?.textContent).toContain('scion project github bind --project web-alice');
+
+    // Option 2: creator personal GitHub token in user secrets
+    const optCreator = root.querySelector('[data-testid="github-connect-option-creator"]');
+    expect(optCreator?.textContent).toContain('GITHUB_TOKEN');
+    expect(optCreator?.textContent).toContain('acme/web');
+    expect(optCreator?.textContent).toContain("Only the project creator's token counts.");
+    const secretsLink = optCreator?.querySelector('a[href="/profile/secrets"]');
+    expect(secretsLink).not.toBeNull();
+
+    // Never offered Bind or Discover
+    expect(root.querySelector('[data-testid="github-bind-button"]')).toBeNull();
+    expect(root.querySelector('[data-testid="github-discover-button"]')).toBeNull();
+    expect(root.querySelector('[data-testid="github-install-link"]')).toBeNull();
+
+    // Request log must contain no discovery or installation-list calls
+    expect(requestedUrls.some((u) => u.includes('/api/v1/github-app/installations'))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes('/discover'))).toBe(false);
+  });
+
+  it('shows Discover button and install link alongside the two paths when can.bind is false and can.discover is true', async () => {
+    const discoverOnlyInfo = makeUnassociatedInfo({
+      app: {
+        configured: true,
+        slug: 'scion-bot',
+        web_host: 'github.com',
+        installation_url: 'https://github.com/apps/scion-bot/installations/new',
+      },
+      remote: { owner: 'acme', repo: 'web', on_app_host: true },
+      can: {
+        bind: false,
+        unbind: false,
+        check: false,
+        edit_permissions: false,
+        edit_extra_repos: false,
+        discover: true,
+      },
+    });
+
+    const el = await mountCard(createFetchHandler({ githubInfo: discoverOnlyInfo }));
+    el.projectSlug = 'web-alice';
+    el.section = 'connection';
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-testid="github-how-to-connect"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="github-discover-button"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="github-install-link"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="github-bind-button"]')).toBeNull();
+  });
+
+  it('shows Bind installation (and not the non-admin paths) when can.bind is true on an unassociated project', async () => {
+    const binderInfo = makeUnassociatedInfo({
+      can: {
+        bind: true,
+        unbind: true,
+        check: true,
+        edit_permissions: true,
+        edit_extra_repos: true,
+        discover: true,
+      },
+    });
+
+    const el = await mountCard(createFetchHandler({ githubInfo: binderInfo }));
+    el.projectSlug = 'acme-api';
+    el.section = 'connection';
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-testid="github-bind-button"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="github-how-to-connect"]')).toBeNull();
+  });
+
+  it('stays hidden for non-GitHub remotes and makes no admin endpoint requests', async () => {
+    const requestedUrls: string[] = [];
+    const nonGitHubInfo = makeUnassociatedInfo({
+      remote: { owner: '', repo: '', on_app_host: false },
+      can: {
+        bind: false,
+        unbind: false,
+        check: false,
+        edit_permissions: false,
+        edit_extra_repos: false,
+        discover: false,
+      },
+    });
+
+    const el = await mountCard((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      requestedUrls.push(`${init?.method ?? 'GET'} ${path}`);
+      return createFetchHandler({ githubInfo: nonGitHubInfo })(url, init);
+    });
+    el.section = 'connection';
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('[data-testid="github-app-section"]')).toBeNull();
+    expect(requestedUrls.some((u) => u.includes('/api/v1/github-app/installations'))).toBe(false);
+  });
+});

@@ -117,6 +117,9 @@ export class ScionProjectGithubCard extends LitElement {
   @property({ type: String })
   projectId = '';
 
+  @property({ type: String })
+  projectSlug = '';
+
   /**
    * Which part of the card to render:
    * - `'all'` (default): full card (connection + permissions)
@@ -232,6 +235,45 @@ export class ScionProjectGithubCard extends LitElement {
 
     .github-no-install p {
       margin: 0.5rem 0;
+    }
+
+    .github-how-to-connect {
+      text-align: left;
+      margin-top: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .github-how-to-connect h3 {
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--scion-text);
+      margin: 0;
+    }
+
+    .github-connect-option {
+      padding: 0.75rem 1rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      font-size: 0.875rem;
+      color: var(--scion-text);
+      line-height: 1.5;
+    }
+
+    .github-connect-option code {
+      font-family: var(--scion-font-mono);
+      font-size: 0.8125rem;
+      background: var(--scion-surface);
+      padding: 0.125rem 0.375rem;
+      border-radius: var(--scion-radius-sm, var(--scion-radius));
+      border: 1px solid var(--scion-border);
+    }
+
+    .github-connect-option a {
+      color: var(--scion-primary);
+      text-decoration: underline;
     }
 
     .github-status-row {
@@ -969,6 +1011,7 @@ export class ScionProjectGithubCard extends LitElement {
     const canDiscover = info.can.discover === true;
     const webHost = info.app.web_host || 'github.com';
     const installationUrl = info.app.installation_url || '';
+    const bindCommand = `scion project github bind --project ${this.projectSlug || this.projectId}`;
 
     const stateIcon = (s: string | undefined) => {
       switch (s) {
@@ -1092,11 +1135,11 @@ export class ScionProjectGithubCard extends LitElement {
                             </p>
                           `
                         : ''}
-                      <div
-                        style="margin-top: 0.75rem; display: flex; justify-content: center; gap: 0.5rem; flex-wrap: wrap;"
-                      >
-                        ${canBind
-                          ? html`
+                      ${canBind
+                        ? html`
+                            <div
+                              style="margin-top: 0.75rem; display: flex; justify-content: center; gap: 0.5rem; flex-wrap: wrap;"
+                            >
                               <sl-button
                                 variant="primary"
                                 size="small"
@@ -1107,23 +1150,67 @@ export class ScionProjectGithubCard extends LitElement {
                               >
                                 Bind installation
                               </sl-button>
-                            `
-                          : ''}
-                        ${canDiscover
-                          ? html`
-                              <sl-button
-                                variant="default"
-                                size="small"
-                                ?disabled=${this.githubAppLoading}
-                                @click=${() => this.discoverGitHubInstallation()}
+                              ${canDiscover
+                                ? html`
+                                    <sl-button
+                                      variant="default"
+                                      size="small"
+                                      data-testid="github-discover-button"
+                                      ?disabled=${this.githubAppLoading}
+                                      @click=${() => this.discoverGitHubInstallation()}
+                                    >
+                                      <sl-icon slot="prefix" name="search"></sl-icon>
+                                      Discover Installation
+                                    </sl-button>
+                                  `
+                                : ''}
+                            </div>
+                            ${renderBindPicker()}
+                          `
+                        : html`
+                            <div class="github-how-to-connect" data-testid="github-how-to-connect">
+                              <h3>How to connect</h3>
+                              <div
+                                class="github-connect-option"
+                                data-testid="github-connect-option-admin"
                               >
-                                <sl-icon slot="prefix" name="search"></sl-icon>
-                                Discover Installation
-                              </sl-button>
-                            `
-                          : ''}
-                      </div>
-                      ${renderBindPicker()}
+                                <strong>Option 1 — ask a hub admin to bind it.</strong>
+                                They can click <em>Bind installation</em> here or run
+                                <code>${bindCommand}</code>.
+                              </div>
+                              <div
+                                class="github-connect-option"
+                                data-testid="github-connect-option-creator"
+                              >
+                                <strong>Option 2 — prove access yourself.</strong>
+                                If you created this project, store a personal GitHub token
+                                (<code>GITHUB_TOKEN</code>) with access to
+                                ${info.remote.owner && info.remote.repo
+                                  ? html`<code>${info.remote.owner}/${info.remote.repo}</code>`
+                                  : 'this repository'}
+                                in your <a href="/profile/secrets">user secrets</a>, then ask a hub
+                                admin to run Discover. Only the project creator's token counts.
+                              </div>
+                            </div>
+                            ${canDiscover
+                              ? html`
+                                  <div
+                                    style="margin-top: 0.75rem; display: flex; justify-content: center; gap: 0.5rem; flex-wrap: wrap;"
+                                  >
+                                    <sl-button
+                                      variant="default"
+                                      size="small"
+                                      data-testid="github-discover-button"
+                                      ?disabled=${this.githubAppLoading}
+                                      @click=${() => this.discoverGitHubInstallation()}
+                                    >
+                                      <sl-icon slot="prefix" name="search"></sl-icon>
+                                      Discover Installation
+                                    </sl-button>
+                                  </div>
+                                `
+                              : ''}
+                          `}
                     `}
               </div>
             `

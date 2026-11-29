@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -131,8 +133,8 @@ func TestHandleGitHubAppSetup_FirstSetupCreatesInstallation(t *testing.T) {
 	if rec.Code != http.StatusFound {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusFound, rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("Location"); got != "/github-app/installed?installation_id=12345" {
-		t.Fatalf("expected redirect to /github-app/installed?installation_id=12345, got %q", got)
+	if got := rec.Header().Get("Location"); got != "/github-app/installed?installation_id=12345&matched=0" {
+		t.Fatalf("expected redirect to /github-app/installed?installation_id=12345&matched=0, got %q", got)
 	}
 
 	got, err := s.GetGitHubInstallation(context.Background(), 12345)
@@ -224,8 +226,8 @@ func TestHandleGitHubAppSetup_RepeatedSetupUpdatesExistingAndPreservesUnrelatedF
 	if rec.Code != http.StatusFound {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusFound, rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("Location"); got != "/github-app/installed?installation_id=12345" {
-		t.Fatalf("expected redirect to /github-app/installed?installation_id=12345, got %q", got)
+	if got := rec.Header().Get("Location"); got != "/github-app/installed?installation_id=12345&matched=0" {
+		t.Fatalf("expected redirect to /github-app/installed?installation_id=12345&matched=0, got %q", got)
 	}
 
 	got, err := s.GetGitHubInstallation(ctx, 12345)
@@ -446,8 +448,8 @@ func TestHandleGitHubAppSetup_PublicRouteAuthorizationUnchanged(t *testing.T) {
 		t.Fatalf("expected unauthenticated GET /github-app/setup to return %d, got %d: %s",
 			http.StatusFound, rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("Location"); got != "/github-app/installed?installation_id=54321" {
-		t.Fatalf("expected redirect to /github-app/installed?installation_id=54321, got %q", got)
+	if got := rec.Header().Get("Location"); got != "/github-app/installed?installation_id=54321&matched=0" {
+		t.Fatalf("expected redirect to /github-app/installed?installation_id=54321&matched=0, got %q", got)
 	}
 
 	got, err := s.GetGitHubInstallation(context.Background(), 54321)
@@ -513,8 +515,8 @@ func TestCombinedWebServer_GitHubAppSetupForwardsToHub(t *testing.T) {
 		if rec.Code != http.StatusFound {
 			t.Fatalf("expected status %d, got %d: %s", http.StatusFound, rec.Code, rec.Body.String())
 		}
-		if got := rec.Header().Get("Location"); got != "/github-app/installed?installation_id=67890" {
-			t.Fatalf("Location = %q, want %q", got, "/github-app/installed?installation_id=67890")
+		if got := rec.Header().Get("Location"); got != "/github-app/installed?installation_id=67890&matched=0" {
+			t.Fatalf("Location = %q, want %q", got, "/github-app/installed?installation_id=67890&matched=0")
 		}
 
 		got, err := s.GetGitHubInstallation(context.Background(), 67890)
@@ -678,4 +680,128 @@ func TestServer_GitHubAppSetupRateLimiter_CleanupRunsInBackground(t *testing.T) 
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("second IP was still refused after 2s; StartBackgroundServices did not run githubAppSetupRateLimiter.StartCleanup")
+}
+
+func TestHandleGitHubAppSetup_RedirectCarriesMatchedCountAndIsSameOrigin(t *testing.T) {
+	fakeGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/88888":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":88888,"app_id":42,"account":{"login":"acme","type":"Organization"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/88888/access_tokens":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"token":"ghs_test_token","expires_at":%q}`,
+				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"total_count":2,"repositories":[{"full_name":"acme/widgets"},{"full_name":"acme/no-token"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
+			if r.Header.Get("Authorization") != "Bearer ghp_creator_valid" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"full_name":"acme/widgets","permissions":{"pull":true,"push":true}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fakeGH.Close()
+
+	assertSameOriginRedirect := func(t *testing.T, loc string, wantInstallID, wantMatched string) {
+		t.Helper()
+		if strings.HasPrefix(loc, "//") {
+			t.Fatalf("redirect Location %q must not be protocol-relative", loc)
+		}
+		u, err := url.Parse(loc)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", loc, err)
+		}
+		if u.Scheme != "" || u.Host != "" {
+			t.Fatalf("redirect Location %q must be relative/same-origin (got scheme=%q host=%q)", loc, u.Scheme, u.Host)
+		}
+		if u.Path != "/github-app/installed" {
+			t.Fatalf("redirect path = %q, want /github-app/installed", u.Path)
+		}
+		if got := u.Query().Get("installation_id"); got != wantInstallID {
+			t.Fatalf("installation_id = %q, want %q", got, wantInstallID)
+		}
+		if got := u.Query().Get("matched"); got != wantMatched {
+			t.Fatalf("matched = %q, want %q", got, wantMatched)
+		}
+	}
+
+	t.Run("matched=0 when project lacks creator proof and ignores redirect params", func(t *testing.T) {
+		srv, s := setupTestServer(t, fakeGH.URL)
+		ctx := context.Background()
+		if err := s.CreateProject(ctx, &store.Project{
+			ID:        "00000000-0000-4000-8000-000000000010",
+			Name:      "No Token Project",
+			Slug:      "no-token-project",
+			GitRemote: fakeGH.URL + "/acme/no-token.git",
+			CreatedBy: "creator-without-token",
+		}); err != nil {
+			t.Fatalf("CreateProject: %v", err)
+		}
+
+		req := httptest.NewRequest(
+			http.MethodGet,
+			"/github-app/setup?installation_id=88888&setup_action=https://evil.example&redirect=https://evil.example&next=//evil.example",
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.handleGitHubAppSetup(rec, req)
+
+		if rec.Code != http.StatusFound {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusFound, rec.Code, rec.Body.String())
+		}
+		assertSameOriginRedirect(t, rec.Header().Get("Location"), "88888", "0")
+	})
+
+	t.Run("matched=1 when one project passes creator proof and another does not", func(t *testing.T) {
+		srv, s := setupTestServer(t, fakeGH.URL)
+		ctx := context.Background()
+		const creatorID = "creator-with-token"
+		if err := s.CreateSecret(ctx, &store.Secret{
+			ID:             "00000000-0000-4000-8000-000000000099",
+			Key:            "GITHUB_TOKEN",
+			EncryptedValue: "ghp_creator_valid",
+			SecretType:     store.SecretTypeEnvironment,
+			Target:         "GITHUB_TOKEN",
+			Scope:          store.ScopeUser,
+			ScopeID:        creatorID,
+		}); err != nil {
+			t.Fatalf("CreateSecret: %v", err)
+		}
+		srv.SetSecretBackend(secret.NewLocalBackend(s, "test-hub-id", "test-secret"))
+
+		if err := s.CreateProject(ctx, &store.Project{
+			ID:        "00000000-0000-4000-8000-000000000011",
+			Name:      "Authorized Project",
+			Slug:      "authorized-project",
+			GitRemote: fakeGH.URL + "/acme/widgets.git",
+			CreatedBy: creatorID,
+		}); err != nil {
+			t.Fatalf("CreateProject (authorized): %v", err)
+		}
+		if err := s.CreateProject(ctx, &store.Project{
+			ID:        "00000000-0000-4000-8000-000000000012",
+			Name:      "Unauthorized Project",
+			Slug:      "unauthorized-project",
+			GitRemote: fakeGH.URL + "/acme/no-token.git",
+			CreatedBy: "creator-without-token",
+		}); err != nil {
+			t.Fatalf("CreateProject (unauthorized): %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/github-app/setup?installation_id=88888&setup_action=install", nil)
+		rec := httptest.NewRecorder()
+		srv.handleGitHubAppSetup(rec, req)
+
+		if rec.Code != http.StatusFound {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusFound, rec.Code, rec.Body.String())
+		}
+		assertSameOriginRedirect(t, rec.Header().Get("Location"), "88888", "1")
+	})
 }

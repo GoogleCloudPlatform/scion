@@ -1038,4 +1038,82 @@ describe('Project GitHub page shell (M1.5)', () => {
     const autoTab = el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')!;
     expect(autoTab.hasAttribute('active')).toBe(true);
   });
+
+  it('renders the Connection tab with both §3.5 paths for a non-admin project reader on an unassociated project with no admin API calls', async () => {
+    const requestedUrls: string[] = [];
+    const readerInfo = makeProjectGitHub({
+      app: {
+        configured: true,
+        slug: 'scion-bot',
+        web_host: 'github.com',
+      },
+      remote: { owner: 'Acme', repo: 'api', on_app_host: true },
+      association: {
+        installation_id: null,
+        account_login: '',
+        basis: null,
+        write_allowed: false,
+        authorized: false,
+        verified: true,
+        error_code: '',
+        reason: '',
+      },
+      status: null,
+      can: {
+        bind: false,
+        unbind: false,
+        check: false,
+        edit_permissions: false,
+        edit_extra_repos: false,
+        discover: false,
+      },
+    });
+    const readerProject = {
+      ...GITHUB_PROJECT,
+      _capabilities: { actions: ['read'] },
+    };
+
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        requestedUrls.push(`${init?.method ?? 'GET'} ${path}`);
+        if (path.endsWith(`/api/v1/projects/${readerProject.id}/github`)) {
+          return Promise.resolve(jsonResponse(readerInfo));
+        }
+        if (path.match(/\/api\/v1\/projects\/[^/]+(\?.*)?$/)) {
+          return Promise.resolve(jsonResponse(readerProject));
+        }
+        return Promise.resolve(jsonResponse({}));
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="github-status-header"]')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    const connTab = el.shadowRoot!.querySelector('[data-testid="github-tab-connection"]')!;
+    expect(connTab.hasAttribute('active')).toBe(true);
+
+    const connCard = el.shadowRoot!.querySelector(
+      '[data-testid="github-panel-connection"] scion-project-github-card'
+    ) as HTMLElement & { updateComplete: Promise<boolean> };
+    expect(connCard).not.toBeNull();
+    await connCard.updateComplete;
+
+    const cardRoot = connCard.shadowRoot!;
+    expect(cardRoot.querySelector('[data-testid="github-how-to-connect"]')).not.toBeNull();
+    expect(
+      cardRoot.querySelector('[data-testid="github-connect-option-admin"]')?.textContent
+    ).toContain('scion project github bind --project acme-api');
+    expect(
+      cardRoot.querySelector('[data-testid="github-connect-option-creator"]')?.textContent
+    ).toContain("Only the project creator's token counts.");
+    expect(cardRoot.querySelector('[data-testid="github-bind-button"]')).toBeNull();
+    expect(requestedUrls.some((u) => u.includes('/api/v1/github-app/installations'))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes('/discover'))).toBe(false);
+  });
 });

@@ -26,7 +26,9 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch } from '../../client/api.js';
+import { loadAdminStatus } from '../../client/admin-status.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
+import { hasAnyPermission } from '../../lib/admin-permissions.js';
 
 import type {
   PageData,
@@ -64,13 +66,31 @@ export class ScionPageGitHubAppSetup extends LitElement {
   private error: string | null = null;
 
   @state()
-  private discoveryResult: { total: number; matched: number } | null = null;
+  private discoveryResult: {
+    total: number;
+    matched: number;
+    matchedInstallations: number;
+  } | null = null;
+
+  @state()
+  private setupMatched: number | null = null;
+
+  @state()
+  private canDiscover = false;
+
+  @state()
+  private canViewAdminIntegrations = false;
 
   @state()
   private checkingProjects = new Set<string>();
 
   override connectedCallback(): void {
     super.connectedCallback();
+
+    const params = new URLSearchParams(window.location.search);
+    const rawMatched = params.get('matched');
+    this.setupMatched =
+      rawMatched !== null && /^\d+$/.test(rawMatched) ? Number.parseInt(rawMatched, 10) : null;
 
     void this.loadHubProjectCapabilities();
     void this.initPage();
@@ -85,9 +105,19 @@ export class ScionPageGitHubAppSetup extends LitElement {
   private async initPage(): Promise<void> {
     this.loading = true;
     try {
-      // Run discovery first to sync installations and auto-match projects,
-      // then load projects to show the updated state.
-      await this.discoverInstallations();
+      const adminStatus = await loadAdminStatus(this.pageData?.user?.id);
+      if (!this.isConnected) return;
+      this.canDiscover = hasAnyPermission(adminStatus, ['hub.github_app.update']);
+      this.canViewAdminIntegrations = hasAnyPermission(adminStatus, [
+        'hub.integrations.read',
+        'hub.github_app.read',
+      ]);
+
+      // Only hub admins with GitHub App update permission run discovery;
+      // non-admins must never call the admin-only discovery endpoint.
+      if (this.canDiscover) {
+        await this.discoverInstallations();
+      }
       await this.loadProjects();
     } catch (err) {
       console.error('Failed to initialize setup page:', err);
@@ -109,12 +139,14 @@ export class ScionPageGitHubAppSetup extends LitElement {
           total: number;
         };
         let matched = 0;
+        let matchedInstallations = 0;
         for (const inst of data.installations) {
           if (inst.matched_projects?.length) {
             matched += inst.matched_projects.length;
+            matchedInstallations++;
           }
         }
-        this.discoveryResult = { total: data.total, matched };
+        this.discoveryResult = { total: data.total, matched, matchedInstallations };
       }
     } catch (err) {
       console.warn('Installation discovery failed:', err);
@@ -296,6 +328,57 @@ export class ScionPageGitHubAppSetup extends LitElement {
       margin: 0 0 1rem 0;
     }
 
+    .connect-card {
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-lg);
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .connect-card h2 {
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--scion-text);
+      margin: 0 0 0.25rem 0;
+    }
+
+    .connect-card .subtitle {
+      color: var(--scion-text-muted);
+      font-size: 0.875rem;
+      margin: 0 0 1rem 0;
+    }
+
+    .connect-options {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .connect-option {
+      padding: 0.75rem 1rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      font-size: 0.875rem;
+      color: var(--scion-text);
+      line-height: 1.5;
+    }
+
+    .connect-option code {
+      font-family: var(--scion-font-mono);
+      font-size: 0.8125rem;
+      background: var(--scion-surface);
+      padding: 0.125rem 0.375rem;
+      border-radius: var(--scion-radius-sm, var(--scion-radius));
+      border: 1px solid var(--scion-border);
+    }
+
+    .connect-option a {
+      color: var(--scion-primary);
+      text-decoration: underline;
+    }
+
     .projects-card {
       background: var(--scion-surface, #ffffff);
       border: 1px solid var(--scion-border, #e2e8f0);
@@ -413,6 +496,16 @@ export class ScionPageGitHubAppSetup extends LitElement {
       `;
     }
 
+    const hasMatchedSignal = this.setupMatched !== null || this.discoveryResult !== null;
+    const effectiveMatched = Math.max(this.setupMatched ?? 0, this.discoveryResult?.matched ?? 0);
+    const showConnectPaths = !this.canDiscover || (hasMatchedSignal && effectiveMatched === 0);
+    const matchedFromDiscovery =
+      this.discoveryResult !== null &&
+      this.discoveryResult.matched > 0 &&
+      this.discoveryResult.matched >= (this.setupMatched ?? 0);
+    const multipleInstallations =
+      matchedFromDiscovery && this.discoveryResult!.matchedInstallations > 1;
+
     return html`
       <div class="page-header">
         <h1>
@@ -421,28 +514,66 @@ export class ScionPageGitHubAppSetup extends LitElement {
         </h1>
         <p>
           Your GitHub App installation has been recorded. Set up projects for your repositories
-          below, or manage hub-level GitHub App settings under
-          <a href="/admin/integrations/github">Integrations → GitHub</a>.
+          below${this.canViewAdminIntegrations
+            ? html`, or manage hub-level GitHub App settings under
+                <a href="/admin/integrations/github">Integrations → GitHub</a>.`
+            : '.'}
         </p>
       </div>
 
       ${this.error
         ? html`
-            <div class="error-banner">
+            <div class="error-banner" data-testid="github-setup-error">
               <sl-icon name="exclamation-triangle"></sl-icon>
               <span>${this.error}</span>
             </div>
           `
         : nothing}
-      ${this.discoveryResult && this.discoveryResult.matched > 0
+      ${effectiveMatched > 0
         ? html`
-            <div class="success-banner">
+            <div class="success-banner" data-testid="github-setup-matched-banner">
               <sl-icon name="check-circle"></sl-icon>
               <span>
-                Auto-matched ${this.discoveryResult.matched}
-                project${this.discoveryResult.matched !== 1 ? 's' : ''} with GitHub App
-                installation${this.discoveryResult.total !== 1 ? 's' : ''}.
+                Auto-matched ${effectiveMatched} project${effectiveMatched !== 1 ? 's' : ''} with
+                ${multipleInstallations
+                  ? 'GitHub App installations'
+                  : 'the GitHub App installation'}.
               </span>
+            </div>
+          `
+        : nothing}
+      ${showConnectPaths
+        ? html`
+            <div class="connect-card" data-testid="github-how-to-connect">
+              <h2>How to connect a project</h2>
+              <p class="subtitle">
+                ${hasMatchedSignal && effectiveMatched === 0
+                  ? 'No existing projects were automatically connected to this installation.'
+                  : 'To connect an existing project to this GitHub App installation, choose one of the options below.'}
+              </p>
+              <div class="connect-options">
+                <div class="connect-option" data-testid="github-connect-option-admin">
+                  ${this.canDiscover
+                    ? html`
+                        <strong>Option 1 — bind the installation directly.</strong>
+                        Open the project's Connection tab and click <em>Bind installation</em>, or
+                        run <code>scion project github bind --project &lt;slug&gt;</code>.
+                      `
+                    : html`
+                        <strong>Option 1 — ask a hub admin to bind it.</strong>
+                        They can open the project's GitHub Connection tab and click
+                        <em>Bind installation</em>, or run
+                        <code>scion project github bind --project &lt;slug&gt;</code>.
+                      `}
+                </div>
+                <div class="connect-option" data-testid="github-connect-option-creator">
+                  <strong>Option 2 — prove access yourself.</strong>
+                  If you created the project, store a personal GitHub token
+                  (<code>GITHUB_TOKEN</code>) with access to the repository in your
+                  <a href="/profile/secrets">user secrets</a>, then ask a hub admin to run Discover.
+                  Only the project creator's token counts.
+                </div>
+              </div>
             </div>
           `
         : nothing}
@@ -530,7 +661,17 @@ export class ScionPageGitHubAppSetup extends LitElement {
           <sl-button
             size="small"
             variant="default"
-            @click=${() => navigateTo(`/projects/${project.id}/settings`)}
+            data-testid="project-connection-button"
+            @click=${() =>
+              navigateTo(`/projects/${encodeURIComponent(project.id)}/github?tab=connection`)}
+          >
+            <sl-icon slot="prefix" name="github"></sl-icon>
+            Connection
+          </sl-button>
+          <sl-button
+            size="small"
+            variant="default"
+            @click=${() => navigateTo(`/projects/${encodeURIComponent(project.id)}/settings`)}
           >
             <sl-icon slot="prefix" name="gear"></sl-icon>
             Settings
