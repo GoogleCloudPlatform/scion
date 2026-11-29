@@ -65,9 +65,9 @@ func runProjectGitHubStatus(ctx context.Context, projects hubclient.ProjectServi
 	}
 
 	if info.Remote.Owner != "" && info.Remote.Repo != "" {
-		_, _ = fmt.Fprintf(out, "Repository:    %s/%s", stripControlChars(info.Remote.Owner), stripControlChars(info.Remote.Repo))
-		if info.App.WebHost != "" {
-			_, _ = fmt.Fprintf(out, " (%s)", info.App.WebHost)
+		_, _ = fmt.Fprintf(out, "Repository:    %s/%s", singleLine(info.Remote.Owner), singleLine(info.Remote.Repo))
+		if webHost := singleLine(info.App.WebHost); webHost != "" {
+			_, _ = fmt.Fprintf(out, " (%s)", webHost)
 		}
 		_, _ = fmt.Fprintln(out)
 	} else {
@@ -75,8 +75,8 @@ func runProjectGitHubStatus(ctx context.Context, projects hubclient.ProjectServi
 	}
 
 	if info.App.Configured {
-		if info.App.Slug != "" {
-			_, _ = fmt.Fprintf(out, "GitHub App:    @%s (configured)\n", stripControlChars(info.App.Slug))
+		if slug := singleLine(info.App.Slug); slug != "" {
+			_, _ = fmt.Fprintf(out, "GitHub App:    @%s (configured)\n", slug)
 		} else {
 			_, _ = fmt.Fprintln(out, "GitHub App:    configured")
 		}
@@ -87,7 +87,7 @@ func runProjectGitHubStatus(ctx context.Context, projects hubclient.ProjectServi
 	if info.Association.InstallationID == nil {
 		_, _ = fmt.Fprintln(out, "Association:   not connected")
 	} else {
-		acct := stripControlChars(info.Association.AccountLogin)
+		acct := singleLine(info.Association.AccountLogin)
 		if acct != "" {
 			_, _ = fmt.Fprintf(out, "Installation:  %s (#%d)\n", acct, *info.Association.InstallationID)
 		} else {
@@ -100,12 +100,13 @@ func runProjectGitHubStatus(ctx context.Context, projects hubclient.ProjectServi
 			}
 			switch basis {
 			case "admin_binding":
-				binder := stripControlChars(info.Association.BoundByName)
+				binder := singleLine(info.Association.BoundByName)
 				if binder == "" {
-					binder = stripControlChars(info.Association.BoundBy)
+					binder = singleLine(info.Association.BoundBy)
 				}
-				if binder != "" && info.Association.BoundAt != "" {
-					_, _ = fmt.Fprintf(out, "Authorized by: admin_binding (%s, %s)\n", binder, info.Association.BoundAt)
+				boundAt := singleLine(info.Association.BoundAt)
+				if binder != "" && boundAt != "" {
+					_, _ = fmt.Fprintf(out, "Authorized by: admin_binding (%s, %s)\n", binder, boundAt)
 				} else if binder != "" {
 					_, _ = fmt.Fprintf(out, "Authorized by: admin_binding (%s)\n", binder)
 				} else {
@@ -116,19 +117,19 @@ func runProjectGitHubStatus(ctx context.Context, projects hubclient.ProjectServi
 			case "creator_pull":
 				_, _ = fmt.Fprintln(out, "Authorized by: creator_pull (read-only)")
 			default:
-				_, _ = fmt.Fprintf(out, "Authorized by: %s\n", stripControlChars(basis))
+				_, _ = fmt.Fprintf(out, "Authorized by: %s\n", singleLine(basis))
 			}
 		} else if !info.Association.Verified {
-			_, _ = fmt.Fprintf(out, "Authorized:    unverified (%s)\n", stripControlChars(info.Association.Reason))
+			_, _ = fmt.Fprintf(out, "Authorized:    unverified (%s)\n", singleLine(info.Association.Reason))
 		} else {
-			_, _ = fmt.Fprintf(out, "Authorized:    no (%s)\n", stripControlChars(info.Association.Reason))
+			_, _ = fmt.Fprintf(out, "Authorized:    no (%s)\n", singleLine(info.Association.Reason))
 		}
 	}
 
 	if info.Status != nil && info.Status.State != "" {
-		_, _ = fmt.Fprintf(out, "Status:        %s", stripControlChars(info.Status.State))
-		if info.Status.ErrorMessage != "" {
-			_, _ = fmt.Fprintf(out, " (%s)", stripControlChars(info.Status.ErrorMessage))
+		_, _ = fmt.Fprintf(out, "Status:        %s", singleLine(info.Status.State))
+		if errMsg := singleLine(info.Status.ErrorMessage); errMsg != "" {
+			_, _ = fmt.Fprintf(out, " (%s)", errMsg)
 		}
 		_, _ = fmt.Fprintln(out)
 	}
@@ -138,7 +139,7 @@ func runProjectGitHubStatus(ctx context.Context, projects hubclient.ProjectServi
 }
 
 func renderProjectGitHubPermissionsTable(out io.Writer, perms hubclient.ProjectGitHubPermissions) error {
-	_, _ = fmt.Fprintf(out, "Token Permissions (mode: %s)\n", stripControlChars(perms.Mode))
+	_, _ = fmt.Fprintf(out, "Token Permissions (mode: %s)\n", singleLine(perms.Mode))
 	appGrantKnown := perms.AppGrantKnown || perms.AppGranted != nil
 	if !perms.AppGrantKnown && perms.AppGranted == nil {
 		_, _ = fmt.Fprintln(out, "Note: App permissions not yet loaded.")
@@ -146,13 +147,13 @@ func renderProjectGitHubPermissionsTable(out io.Writer, perms hubclient.ProjectG
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "PERMISSION\tREQUESTED\tAPP GRANT\tEFFECTIVE\tNOTE")
 	for _, row := range projectGitHubPermRows {
-		reqRaw := stripControlChars(perms.Requested[row.key])
-		appRaw := stripControlChars(perms.AppGranted[row.key])
-		effRaw := stripControlChars(perms.Effective[row.key])
+		reqRaw := singleLine(perms.Requested[row.key])
+		appRaw := singleLine(perms.AppGranted[row.key])
+		effRaw := singleLine(perms.Effective[row.key])
 		req := dashIfEmpty(reqRaw)
 		appGrant := dashIfEmpty(appRaw)
 		eff := dashIfEmpty(effRaw)
-		note := stripControlChars(formatProjectGitHubPermNote(perms, row.key, reqRaw, appRaw, appGrantKnown))
+		note := singleLine(formatProjectGitHubPermNote(perms, row.key, reqRaw, appRaw, appGrantKnown))
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", row.label, req, appGrant, eff, note)
 	}
 	return tw.Flush()

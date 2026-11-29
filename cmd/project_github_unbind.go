@@ -56,6 +56,6 @@ func runProjectGitHubUnbind(ctx context.Context, projects hubclient.ProjectServi
 		})
 	}
 
-	_, _ = fmt.Fprintf(out, "Removed GitHub App installation from project %s.\n", projectID)
+	_, _ = fmt.Fprintf(out, "Removed GitHub App installation from project %s.\n", singleLine(projectID))
 	return nil
 }
