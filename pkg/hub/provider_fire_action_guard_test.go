@@ -15,129 +15,240 @@
 package hub
 
 import (
+	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
-	"os"
+	"go/types"
 	"path/filepath"
-	"strings"
+	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
 )
 
+const (
+	providerActionHubPkgPath    = "github.com/GoogleCloudPlatform/scion/pkg/hub"
+	providerActionSourcePkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+)
+
+var allowedProviderActionFireSites = map[string]bool{
+	providerActionHubPkgPath + ":action_provider_fire.go:(*providerFireAction).Fire":             true,
+	providerActionHubPkgPath + ":action_github_comment.go:(*Server).postDispatchAgentAckComment": true,
+}
+
+func guardExprString(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		return "*" + guardExprString(e.X)
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return guardExprString(e.X) + "." + e.Sel.Name
+	case *ast.IndexExpr:
+		return guardExprString(e.X) + "[" + guardExprString(e.Index) + "]"
+	default:
+		return fmt.Sprintf("%T", expr)
+	}
+}
+
+func guardFuncName(fd *ast.FuncDecl) string {
+	if fd.Recv == nil || len(fd.Recv.List) == 0 {
+		return fd.Name.Name
+	}
+	return fmt.Sprintf("(%s).%s", guardExprString(fd.Recv.List[0].Type), fd.Name.Name)
+}
+
+func implementsProviderAction(t types.Type, iface *types.Interface) bool {
+	if t == nil {
+		return false
+	}
+	if types.Implements(t, iface) {
+		return true
+	}
+	if _, isPtr := t.(*types.Pointer); !isPtr {
+		if types.Implements(types.NewPointer(t), iface) {
+			return true
+		}
+	}
+	return false
+}
+
+// scanProviderActionFireSites type-checks the given non-test packages and
+// returns every site ("<pkgPath>:<baseFile>:<funcName>") that references or
+// invokes Fire on source.ProviderAction or any type implementing it.
+func scanProviderActionFireSites(t *testing.T, overlay map[string][]byte, patterns ...string) map[string][]string {
+	t.Helper()
+
+	cfg := &packages.Config{
+		Mode:       packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:        ".",
+		Tests:      false,
+		BuildFlags: []string{"-tags=no_sqlite"},
+		Overlay:    overlay,
+	}
+	// pkgmove:scan-covers pkg/hub/...
+	// Type-checks all non-test packages under pkg/hub/... via go/packages.
+	pkgs, err := packages.Load(cfg, patterns...)
+	require.NoError(t, err, "packages.Load %v", patterns)
+	require.Equal(t, 0, packages.PrintErrors(pkgs), "package load errors for %v", patterns)
+
+	var providerActionIface *types.Interface
+	for _, pkg := range pkgs {
+		if pkg.PkgPath != providerActionSourcePkgPath {
+			continue
+		}
+		obj := pkg.Types.Scope().Lookup("ProviderAction")
+		require.NotNil(t, obj, "source.ProviderAction not found in %s", providerActionSourcePkgPath)
+		iface, ok := obj.Type().Underlying().(*types.Interface)
+		require.True(t, ok, "source.ProviderAction is not an interface")
+		providerActionIface = iface
+		break
+	}
+	require.NotNil(t, providerActionIface, "package %s was not loaded", providerActionSourcePkgPath)
+
+	sites := make(map[string][]string)
+	for _, pkg := range pkgs {
+		if pkg.TypesInfo == nil {
+			continue
+		}
+		for _, f := range pkg.Syntax {
+			inspectNode := func(node ast.Node, enclosing string) {
+				ast.Inspect(node, func(n ast.Node) bool {
+					sel, ok := n.(*ast.SelectorExpr)
+					if !ok || sel.Sel.Name != "Fire" {
+						return true
+					}
+					selection := pkg.TypesInfo.Selections[sel]
+					if selection == nil {
+						return true
+					}
+					if selection.Kind() != types.MethodVal && selection.Kind() != types.MethodExpr {
+						return true
+					}
+					if !implementsProviderAction(selection.Recv(), providerActionIface) {
+						return true
+					}
+					pos := pkg.Fset.Position(sel.Pos())
+					key := fmt.Sprintf("%s:%s:%s", pkg.PkgPath, filepath.Base(pos.Filename), enclosing)
+					sites[key] = append(sites[key], fmt.Sprintf("%s:%d", pos.Filename, pos.Line))
+					return true
+				})
+			}
+			for _, decl := range f.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					if d.Body != nil {
+						inspectNode(d.Body, guardFuncName(d))
+					}
+				case *ast.GenDecl:
+					inspectNode(d, "<package-init>")
+				}
+			}
+		}
+	}
+	return sites
+}
+
+func disallowedProviderActionFireSites(sites map[string][]string) []string {
+	var disallowed []string
+	for site := range sites {
+		if !allowedProviderActionFireSites[site] {
+			disallowed = append(disallowed, site)
+		}
+	}
+	sort.Strings(disallowed)
+	return disallowed
+}
+
 // TestProviderActionFireCallSiteGuard enforces app-shaped-source-seams.md §2.1
-// condition (v): ProviderAction.Fire may only be invoked from:
+// condition (v): ProviderAction.Fire (on source.ProviderAction or any concrete
+// type implementing it) may only be invoked from:
 //  1. pkg/hub/action_provider_fire.go ((*providerFireAction).Fire — the
 //     dispatcher's leased fire row), and
 //  2. pkg/hub/action_github_comment.go ((*Server).postDispatchAgentAckComment —
 //     the single named exception: the dispatcher's AfterRecord ack comment
 //     hook after FinishTriggerFire).
-//
-// It also pins every production caller of GitHubSourceCommentAction() so no
-// third entry point can obtain a ProviderAction and invoke Fire directly.
 func TestProviderActionFireCallSiteGuard(t *testing.T) {
-	allowedFireSites := map[string]map[string]bool{
-		"action_provider_fire.go":  {"Fire": true},
-		"action_github_comment.go": {"postDispatchAgentAckComment": true},
+	sites := scanProviderActionFireSites(t, nil, "./...")
+
+	for _, site := range disallowedProviderActionFireSites(sites) {
+		t.Errorf("disallowed ProviderAction.Fire site %s (%v); only (*providerFireAction).Fire and (*Server).postDispatchAgentAckComment are permitted per §2.1", site, sites[site])
 	}
-	allowedAccessorSites := map[string]map[string]bool{
-		"action_github_comment.go": {
-			"newGitHubCommentFireAction":  true,
-			"postDispatchAgentAckComment": true,
-		},
-	}
-
-	foundFireSites := make(map[string]bool)
-	foundAccessorSites := make(map[string]bool)
-
-	fset := token.NewFileSet()
-	// pkgmove:scan-covers pkg/hub/...
-	// Walks every production Go file under pkg/hub and all subpackages to
-	// enforce the §2.1 call-site invariant for ProviderAction.Fire and
-	// GitHubSourceCommentAction.
-	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			return nil
-		}
-		rel := filepath.ToSlash(path)
-		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
-			return nil
-		}
-		// trigger/source declares ProviderAction; trigger/github implements CommentAction.
-		if strings.HasPrefix(rel, "trigger/source/") || strings.HasPrefix(rel, "trigger/github/") {
-			return nil
-		}
-		src, rerr := os.ReadFile(path)
-		if rerr != nil {
-			return rerr
-		}
-		file, perr := parser.ParseFile(fset, rel, src, 0)
-		if perr != nil {
-			return perr
-		}
-
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			fnName := fn.Name.Name
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				if sel.Sel.Name == "GitHubSourceCommentAction" {
-					foundAccessorSites[rel+":"+fnName] = true
-					if !allowedAccessorSites[rel][fnName] {
-						pos := fset.Position(call.Pos())
-						t.Errorf("%s:%d: disallowed caller %s of GitHubSourceCommentAction()", pos.Filename, pos.Line, fnName)
-					}
-					return true
-				}
-				if sel.Sel.Name != "Fire" {
-					return true
-				}
-				isProviderActionFire := false
-				if innerCall, ok := sel.X.(*ast.CallExpr); ok {
-					if innerSel, ok := innerCall.Fun.(*ast.SelectorExpr); ok && innerSel.Sel.Name == "GitHubSourceCommentAction" {
-						isProviderActionFire = true
-					}
-				}
-				for _, arg := range call.Args {
-					if comp, ok := arg.(*ast.CompositeLit); ok {
-						if tSel, ok := comp.Type.(*ast.SelectorExpr); ok && tSel.Sel.Name == "ActionFireRequest" {
-							isProviderActionFire = true
-						}
-					}
-				}
-				if isProviderActionFire {
-					foundFireSites[rel+":"+fnName] = true
-					if !allowedFireSites[rel][fnName] {
-						pos := fset.Position(call.Pos())
-						t.Errorf("%s:%d: disallowed ProviderAction.Fire call in %s (only providerFireAction.Fire and postDispatchAgentAckComment are permitted per §2.1)", pos.Filename, pos.Line, fnName)
-					}
-				}
-				return true
-			})
-		}
-		return nil
-	})
-	require.NoError(t, err)
 
 	// Ensure both expected sites were actually observed so the guard cannot silently rot.
-	assert.True(t, foundFireSites["action_provider_fire.go:Fire"], "expected ProviderAction.Fire call in action_provider_fire.go:Fire")
-	assert.True(t, foundFireSites["action_github_comment.go:postDispatchAgentAckComment"], "expected ProviderAction.Fire call in action_github_comment.go:postDispatchAgentAckComment")
-	assert.True(t, foundAccessorSites["action_github_comment.go:newGitHubCommentFireAction"], "expected GitHubSourceCommentAction call in newGitHubCommentFireAction")
-	assert.True(t, foundAccessorSites["action_github_comment.go:postDispatchAgentAckComment"], "expected GitHubSourceCommentAction call in postDispatchAgentAckComment")
+	for want := range allowedProviderActionFireSites {
+		assert.NotEmpty(t, sites[want], "expected ProviderAction.Fire call at %s", want)
+	}
+}
+
+// TestProviderActionFireCallSiteGuard_SelfTestMutants proves that the
+// type-based guard catches all five mutant shapes (M1-M5), including variable
+// requests, parameter-passed ProviderAction in pkg/hub/trigger, and concrete
+// CommentAction calls inside pkg/hub/trigger/github.
+func TestProviderActionFireCallSiteGuard_SelfTestMutants(t *testing.T) {
+	hubDir, err := filepath.Abs(".")
+	require.NoError(t, err)
+
+	overlay := map[string][]byte{
+		filepath.Join(hubDir, "zz_provider_fire_guard_mutants.go"): []byte(`package hub
+
+import (
+	"context"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+)
+
+func (s *Server) guardMutantM1(ctx context.Context) {
+	_, _ = s.GitHubSourceCommentAction().Fire(ctx, source.ActionFireRequest{})
+}
+
+func (s *Server) guardMutantM2(ctx context.Context) {
+	req := source.ActionFireRequest{}
+	_, _ = s.newGitHubCommentFireAction().action.Fire(ctx, req)
+}
+
+func guardMutantM5(ctx context.Context, pa source.ProviderAction) {
+	_, _ = pa.Fire(ctx, source.ActionFireRequest{})
+}
+`),
+		filepath.Join(hubDir, "trigger", "zz_provider_fire_guard_mutants.go"): []byte(`package trigger
+
+import (
+	"context"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+)
+
+func guardMutantM3(ctx context.Context, pa source.ProviderAction, req source.ActionFireRequest) {
+	_, _ = pa.Fire(ctx, req)
+}
+`),
+		filepath.Join(hubDir, "trigger", "github", "zz_provider_fire_guard_mutants.go"): []byte(`package github
+
+import (
+	"context"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+)
+
+func guardMutantM4(ctx context.Context) {
+	_, _ = (&CommentAction{}).Fire(ctx, source.ActionFireRequest{})
+}
+`),
+	}
+
+	sites := scanProviderActionFireSites(t, overlay, ".", "./trigger", "./trigger/github", "./trigger/source")
+	disallowed := disallowedProviderActionFireSites(sites)
+
+	wantMutants := []string{
+		providerActionHubPkgPath + ":zz_provider_fire_guard_mutants.go:(*Server).guardMutantM1",
+		providerActionHubPkgPath + ":zz_provider_fire_guard_mutants.go:(*Server).guardMutantM2",
+		providerActionHubPkgPath + ":zz_provider_fire_guard_mutants.go:guardMutantM5",
+		providerActionHubPkgPath + "/trigger:zz_provider_fire_guard_mutants.go:guardMutantM3",
+		providerActionHubPkgPath + "/trigger/github:zz_provider_fire_guard_mutants.go:guardMutantM4",
+	}
+	for _, want := range wantMutants {
+		assert.Contains(t, disallowed, want, "guard must catch mutant %s", want)
+	}
 }
