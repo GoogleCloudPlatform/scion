@@ -28,11 +28,108 @@ import (
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
+
+// Closed reason tokens returned by GET /api/v1/projects/{project}/triggers/dialects
+// when a dialect is not admitted for authoring new trigger match rules
+// (mixed-rule-arrays §11 item 2; ptone/scion#9930).
+const (
+	TriggerDialectReasonNotGranted       = "not_granted"
+	TriggerDialectReasonExperimentOff    = "experiment_off"
+	TriggerDialectReasonNoUsableInstance = "no_usable_instance"
+)
+
+// TriggerDialectCapability is the closed-shape, content-free item returned by
+// GET /api/v1/projects/{project}/triggers/dialects.
+type TriggerDialectCapability struct {
+	Dialect  string `json:"dialect"`
+	Admitted bool   `json:"admitted"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// triggerDialectCapabilities computes the admitted-dialect capability list for
+// consumer "trigger" in projectID by reusing ruleengine's DialectFor admission
+// decision, the hub's experiment state, and (for system_one) the project's
+// allowlisted enabled instances without external network I/O.
+func (s *Server) triggerDialectCapabilities(ctx context.Context, projectID string) ([]TriggerDialectCapability, error) {
+	if s == nil || s.rules == nil {
+		return nil, errTriggerRuleEngineNotInitialized
+	}
+	dialects := s.rules.Dialects()
+	caps := make([]TriggerDialectCapability, 0, len(dialects))
+	for _, name := range dialects {
+		if _, err := s.rules.DialectFor(triggerrule.ConsumerName, name); err != nil {
+			caps = append(caps, TriggerDialectCapability{
+				Dialect:  name,
+				Admitted: false,
+				Reason:   TriggerDialectReasonNotGranted,
+			})
+			continue
+		}
+		if name == systemone.DialectName {
+			if !s.experimentEnabled(experiments.SystemOne) {
+				caps = append(caps, TriggerDialectCapability{
+					Dialect:  name,
+					Admitted: false,
+					Reason:   TriggerDialectReasonExperimentOff,
+				})
+				continue
+			}
+			usable, err := s.hasUsableProjectSystemOneInstance(ctx, projectID)
+			if err != nil {
+				return nil, err
+			}
+			if !usable {
+				caps = append(caps, TriggerDialectCapability{
+					Dialect:  name,
+					Admitted: false,
+					Reason:   TriggerDialectReasonNoUsableInstance,
+				})
+				continue
+			}
+		}
+		caps = append(caps, TriggerDialectCapability{
+			Dialect:  name,
+			Admitted: true,
+		})
+	}
+	return caps, nil
+}
+
+// hasUsableProjectSystemOneInstance reports whether projectID has at least one
+// allowlisted System One provider instance that currently exists and is enabled.
+// It uses local store lookups only (no outbound provider I/O or secret reads).
+func (s *Server) hasUsableProjectSystemOneInstance(ctx context.Context, projectID string) (bool, error) {
+	if s.store == nil {
+		return false, nil
+	}
+	allowed, err := s.store.GetProjectSystemOneInstances(ctx, projectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, instName := range allowed {
+		inst, err := s.store.GetSystemOneInstanceByName(ctx, instName)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			return false, err
+		}
+		if inst != nil && inst.Enabled {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 var (
 	errTriggerRuleEngineNotInitialized = errors.New("trigger rule engine is not initialized")

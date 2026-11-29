@@ -44,8 +44,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -3941,4 +3943,191 @@ func TestTriggersAuthoring_SubjectModeSkipCreatePatchAndResume(t *testing.T) {
 	stored, err := f.store.GetTrigger(ctx, created.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.TriggerSubjectModeSkip, stored.SubjectMode)
+}
+
+func setExperimentDefaultForTest(t *testing.T, srv *Server, name string, enabled bool) {
+	t.Helper()
+	var active []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		if e.Name == name {
+			e.Default = enabled
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+}
+
+func assertClosedTriggerDialectShape(t *testing.T, raw []byte) []TriggerDialectCapability {
+	t.Helper()
+	var rawItems []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &rawItems), "response must be a JSON array of objects: %s", string(raw))
+	allowedReasons := map[string]bool{
+		TriggerDialectReasonNotGranted:       true,
+		TriggerDialectReasonExperimentOff:    true,
+		TriggerDialectReasonNoUsableInstance: true,
+	}
+	for i, item := range rawItems {
+		for k := range item {
+			assert.Contains(t, []string{"dialect", "admitted", "reason"}, k, "unexpected key %q on element %d", k, i)
+		}
+		admitted, ok := item["admitted"].(bool)
+		require.True(t, ok, "element %d admitted must be bool", i)
+		dialect, ok := item["dialect"].(string)
+		require.True(t, ok && dialect != "", "element %d dialect must be non-empty string", i)
+		if admitted {
+			_, hasReason := item["reason"]
+			assert.False(t, hasReason, "admitted element %d (%s) must omit reason", i, dialect)
+		} else {
+			reason, ok := item["reason"].(string)
+			require.True(t, ok && allowedReasons[reason], "non-admitted element %d (%s) has invalid reason %v", i, dialect, item["reason"])
+		}
+	}
+	var caps []TriggerDialectCapability
+	require.NoError(t, json.Unmarshal(raw, &caps))
+	return caps
+}
+
+func TestTriggerDialects_ReasonsAndClosedShape(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+
+	// 1. Default hub configuration: cel is granted/admitted; system_one is registered
+	//    on s.rules but not granted to consumer "trigger" -> not_granted.
+	rec := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	caps := assertClosedTriggerDialectShape(t, rec.Body.Bytes())
+	assert.Equal(t, []TriggerDialectCapability{
+		{Dialect: ruleengine.DialectCEL, Admitted: true},
+		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonNotGranted},
+	}, caps)
+
+	// Seed an enabled and a disabled System One instance in the store.
+	require.NoError(t, f.store.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
+		ID:       uuid.NewString(),
+		Name:     "s1-enabled",
+		Adapter:  "typesafe",
+		Model:    "jev-1.14.0",
+		Endpoint: "https://api.typesafe.ai",
+		Auth:     store.SystemOneInstanceAuth{Kind: store.SystemOneAuthKindAPIKey, SecretName: "systemone.instance.enabled"},
+		Enabled:  true,
+	}))
+	require.NoError(t, f.store.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
+		ID:       uuid.NewString(),
+		Name:     "s1-disabled",
+		Adapter:  "typesafe",
+		Model:    "jev-1.14.0",
+		Endpoint: "https://api.typesafe.ai",
+		Auth:     store.SystemOneInstanceAuth{Kind: store.SystemOneAuthKindAPIKey, SecretName: "systemone.instance.disabled"},
+		Enabled:  false,
+	}))
+
+	// Grant system_one (with IO) to consumer "trigger" and allowlist the enabled instance.
+	require.NoError(t, f.srv.rules.AllowConsumerDialects(
+		triggerrule.ConsumerName,
+		ruleengine.Grant(ruleengine.DialectCEL),
+		ruleengine.GrantIO(systemone.DialectName),
+	))
+	_, _, err := f.store.SetProjectSystemOneInstances(ctx, f.projectID, []string{"s1-enabled"})
+	require.NoError(t, err)
+
+	// 2. Granted + usable instance present, but hub.system_one experiment OFF -> experiment_off.
+	setExperimentDefaultForTest(t, f.srv, experiments.SystemOne, false)
+	recExpOff := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, recExpOff.Code, recExpOff.Body.String())
+	capsExpOff := assertClosedTriggerDialectShape(t, recExpOff.Body.Bytes())
+	assert.Equal(t, []TriggerDialectCapability{
+		{Dialect: ruleengine.DialectCEL, Admitted: true},
+		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonExperimentOff},
+	}, capsExpOff)
+
+	// 3. Granted + hub.system_one ON + empty project allowlist -> no_usable_instance.
+	setExperimentDefaultForTest(t, f.srv, experiments.SystemOne, true)
+	_, _, err = f.store.SetProjectSystemOneInstances(ctx, f.projectID, []string{})
+	require.NoError(t, err)
+	recNoInst := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, recNoInst.Code, recNoInst.Body.String())
+	capsNoInst := assertClosedTriggerDialectShape(t, recNoInst.Body.Bytes())
+	assert.Equal(t, []TriggerDialectCapability{
+		{Dialect: ruleengine.DialectCEL, Admitted: true},
+		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonNoUsableInstance},
+	}, capsNoInst)
+
+	// 4. Granted + hub.system_one ON + only disabled instance allowlisted -> no_usable_instance.
+	_, _, err = f.store.SetProjectSystemOneInstances(ctx, f.projectID, []string{"s1-disabled"})
+	require.NoError(t, err)
+	recDisabledInst := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, recDisabledInst.Code, recDisabledInst.Body.String())
+	capsDisabledInst := assertClosedTriggerDialectShape(t, recDisabledInst.Body.Bytes())
+	assert.Equal(t, []TriggerDialectCapability{
+		{Dialect: ruleengine.DialectCEL, Admitted: true},
+		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonNoUsableInstance},
+	}, capsDisabledInst)
+
+	// 5. Granted + hub.system_one ON + enabled instance allowlisted -> admitted: true (no reason).
+	_, _, err = f.store.SetProjectSystemOneInstances(ctx, f.projectID, []string{"s1-disabled", "s1-enabled"})
+	require.NoError(t, err)
+	recAdmitted := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, recAdmitted.Code, recAdmitted.Body.String())
+	capsAdmitted := assertClosedTriggerDialectShape(t, recAdmitted.Body.Bytes())
+	assert.Equal(t, []TriggerDialectCapability{
+		{Dialect: ruleengine.DialectCEL, Admitted: true},
+		{Dialect: systemone.DialectName, Admitted: true},
+	}, capsAdmitted)
+}
+
+func TestTriggerDialects_AuthzAndExperimentGate(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+
+	// Unauthenticated -> 401.
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+f.projectID+"/triggers/dialects", nil)
+	recUnauth := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(recUnauth, reqUnauth)
+	assert.Equal(t, http.StatusUnauthorized, recUnauth.Code)
+
+	// Method not allowed -> 405.
+	assert.Equal(t, http.StatusMethodNotAllowed, f.doTrigger(t, f.ownerAuth, "dialects", http.MethodPost, nil).Code)
+
+	// Project roles: owner, admin, member have trigger.read -> 200; viewer lacks it -> 403.
+	assert.Equal(t, http.StatusOK, f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil).Code)
+	assert.Equal(t, http.StatusOK, f.doTrigger(t, f.adminAuth, "dialects", http.MethodGet, nil).Code)
+	assert.Equal(t, http.StatusOK, f.doTrigger(t, f.memberAuth, "dialects", http.MethodGet, nil).Code)
+	assert.Equal(t, http.StatusForbidden, f.doTrigger(t, f.viewerAuth, "dialects", http.MethodGet, nil).Code)
+
+	// Scoped UATs.
+	projBoundary := TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.projectID}
+	wrongProjBoundary := TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.otherProjID}
+	readUAT := scheduleTestUAT(t, f.ownerAuth, projBoundary, "trigger:read")
+	noTriggerUAT := scheduleTestUAT(t, f.ownerAuth, projBoundary, "project:read")
+	wrongProjUAT := scheduleTestUAT(t, f.ownerAuth, wrongProjBoundary, "trigger:read")
+	assert.Equal(t, http.StatusOK, f.doTrigger(t, readUAT, "dialects", http.MethodGet, nil).Code)
+	assert.Equal(t, http.StatusForbidden, f.doTrigger(t, noTriggerUAT, "dialects", http.MethodGet, nil).Code)
+	assert.Equal(t, http.StatusForbidden, f.doTrigger(t, wrongProjUAT, "dialects", http.MethodGet, nil).Code)
+
+	// Agent in project with project:read -> 200; agent without project:read -> 403; cross-project agent -> 403.
+	assert.Equal(t, http.StatusOK, f.doTrigger(t, f.agentAAuth, "dialects", http.MethodGet, nil).Code)
+	assert.Equal(t, http.StatusForbidden, f.doTrigger(t, f.agentNoneJWT, "dialects", http.MethodGet, nil).Code)
+
+	otherAgent := &store.Agent{
+		ID:        tid("trig-agent-other-proj"),
+		Slug:      "other-proj-agent",
+		Name:      "other-proj-agent",
+		ProjectID: f.otherProjID,
+		Phase:     string(state.PhaseRunning),
+		Created:   time.Now().UTC(),
+		Updated:   time.Now().UTC(),
+	}
+	require.NoError(t, f.store.CreateAgent(ctx, otherAgent))
+	otherAgentAuth := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: otherAgent.ID},
+		ProjectID: f.otherProjID,
+		Scopes:    []AgentTokenScope{ScopeProjectRead},
+	}}
+	assert.Equal(t, http.StatusForbidden, f.doTrigger(t, otherAgentAuth, "dialects", http.MethodGet, nil).Code)
+
+	// hub.triggers experiment OFF -> 404.
+	enableTriggersExperimentForTest(t, f.srv, false)
+	assert.Equal(t, http.StatusNotFound, f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil).Code)
 }

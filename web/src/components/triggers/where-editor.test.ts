@@ -17,7 +17,13 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import './where-editor.js';
 import type { ScionTriggerWhereEditor } from './where-editor.js';
-import { parseTriggerRuleRowErrors, type TriggerMatchRuleSpec } from './types.js';
+import {
+  formatTriggerDialectReason,
+  parseTriggerDialectCapabilities,
+  parseTriggerRuleRowErrors,
+  type TriggerDialectCapability,
+  type TriggerMatchRuleSpec,
+} from './types.js';
 
 describe('scion-trigger-where-editor', () => {
   afterEach(() => {
@@ -212,5 +218,114 @@ describe('scion-trigger-where-editor', () => {
       { dialect: 'cel', expr: 'event.attributes.a == "edited"' },
       { dialect: 'cel', expr: 'event.attributes.b == "2"' },
     ]);
+  });
+
+  it('offers only dialects with admitted=true for new rows while keeping non-admitted rows read-only', async () => {
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: false, reason: 'experiment_off' },
+    ];
+    el.rules = [
+      { dialect: 'cel', expr: 'true' },
+      { dialect: 'system_one', expr: '{"question":"q"}' },
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const options = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-where-dialect="0"] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(options).toEqual(['cel']);
+
+    const row1 = el.shadowRoot?.querySelector('[data-where-row="1"]');
+    expect(row1?.hasAttribute('data-where-non-admitted')).toBe(true);
+    expect(row1?.querySelector('sl-select')).toBeNull();
+
+    // When system_one is admitted, both cel and system_one appear in the select.
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    await el.updateComplete;
+    const optionsBoth = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-where-dialect="0"] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(optionsBoth).toEqual(['cel', 'system_one']);
+  });
+
+  it('parses trigger dialect capabilities, drops unknown reasons, and rejects malformed payloads', () => {
+    expect(
+      parseTriggerDialectCapabilities([
+        { dialect: 'cel', admitted: true },
+        { dialect: 'system_one', admitted: false, reason: 'not_granted' },
+        { dialect: 'other_a', admitted: false, reason: 'experiment_off' },
+        { dialect: 'other_b', admitted: false, reason: 'no_usable_instance' },
+      ])
+    ).toEqual([
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: false, reason: 'not_granted' },
+      { dialect: 'other_a', admitted: false, reason: 'experiment_off' },
+      { dialect: 'other_b', admitted: false, reason: 'no_usable_instance' },
+    ]);
+
+    // Unknown reason strings are stripped so arbitrary text can never be echoed.
+    expect(
+      parseTriggerDialectCapabilities([
+        { dialect: 'system_one', admitted: false, reason: '<img src=x> instance prod-secret' },
+      ])
+    ).toEqual([{ dialect: 'system_one', admitted: false }]);
+
+    // Malformed payloads return null so callers fall back safely.
+    expect(parseTriggerDialectCapabilities([{ dialect: '', admitted: true }])).toBeNull();
+    expect(parseTriggerDialectCapabilities([{ dialect: 'cel', admitted: 'yes' }])).toBeNull();
+    expect(parseTriggerDialectCapabilities([null])).toBeNull();
+    expect(parseTriggerDialectCapabilities({ dialects: [] })).toBeNull();
+  });
+
+  it('renders mapped reason labels for known tokens and omits unknown reasons', async () => {
+    expect(formatTriggerDialectReason('not_granted')).toBe('not granted for this project');
+    expect(formatTriggerDialectReason('experiment_off')).toBe('experiment off');
+    expect(formatTriggerDialectReason('no_usable_instance')).toBe('no usable instance');
+    expect(formatTriggerDialectReason('bogus_reason')).toBeUndefined();
+    expect(formatTriggerDialectReason('toString')).toBeUndefined();
+    expect(formatTriggerDialectReason(undefined)).toBeUndefined();
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.rules = [{ dialect: 'system_one', expr: '{"question":"q"}' }];
+    document.body.appendChild(el);
+
+    for (const [token, expectedLabel] of [
+      ['not_granted', 'not granted for this project'],
+      ['experiment_off', 'experiment off'],
+      ['no_usable_instance', 'no usable instance'],
+    ] as const) {
+      el.admittedDialects = [
+        { dialect: 'cel', admitted: true },
+        { dialect: 'system_one', admitted: false, reason: token },
+      ];
+      await el.updateComplete;
+      const ta = el.shadowRoot?.querySelector('[data-where-expr="0"]') as HTMLTextAreaElement;
+      expect(ta.getAttribute('help-text')).toBe(
+        `This rule uses system_one (${expectedLabel}); edit it with the CLI or API.`
+      );
+      expect(ta.getAttribute('help-text')).not.toContain(token);
+    }
+
+    // Unknown reason must never be rendered raw.
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      {
+        dialect: 'system_one',
+        admitted: false,
+        reason: 'raw_unknown_token' as unknown as TriggerDialectCapability['reason'],
+      },
+    ];
+    await el.updateComplete;
+    const taUnknown = el.shadowRoot?.querySelector('[data-where-expr="0"]') as HTMLTextAreaElement;
+    expect(taUnknown.getAttribute('help-text')).toBe(
+      'This rule uses system_one; edit it with the CLI or API.'
+    );
+    expect(taUnknown.getAttribute('help-text')).not.toContain('raw_unknown_token');
   });
 });

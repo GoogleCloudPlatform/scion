@@ -28,17 +28,19 @@ import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
 import {
-  ADMITTED_TRIGGER_DIALECTS,
+  FALLBACK_TRIGGER_DIALECTS,
   fireStatusBadgeVariant,
   formatRedactedExecSummary,
   getTriggerActions,
   hasNonCelTriggerRules,
+  parseTriggerDialectCapabilities,
   parseTriggerRuleRowErrors,
   type ListTriggerEventsResponse,
   type ListTriggersResponse,
   type ProjectAgentOption,
   type TriggerActionSpec,
   type TriggerDefinition,
+  type TriggerDialectCapability,
   type TriggerMatchRuleSpec,
   type TriggerNotifySpec,
   type TriggerRenderResponse,
@@ -89,6 +91,8 @@ export class ScionTriggerList extends LitElement {
   multiActionEnabled = true;
 
   @state() private triggers: TriggerDefinition[] = [];
+  @state() private admittedDialects: readonly TriggerDialectCapability[] =
+    FALLBACK_TRIGGER_DIALECTS;
   @state() private loading = true;
   @state() private error: string | null = null;
   @state() private expandedIds = new Set<string>();
@@ -134,6 +138,8 @@ export class ScionTriggerList extends LitElement {
   @state() private deleting = false;
 
   private handledDeepLink = false;
+  private dialectsRequestId = 0;
+  private dialectsProjectId = '';
 
   static override styles = [
     resourceStyles,
@@ -252,6 +258,7 @@ export class ScionTriggerList extends LitElement {
     super.connectedCallback();
     if (this.projectId) {
       void this.loadTriggers();
+      void this.loadDialects();
     }
     this.maybeOpenPendingCreate();
   }
@@ -259,10 +266,37 @@ export class ScionTriggerList extends LitElement {
   override updated(changed: Map<string, unknown>): void {
     if (changed.has('projectId') && this.projectId) {
       void this.loadTriggers();
+      void this.loadDialects();
     }
     if (changed.has('pendingCreateSource') || changed.has('pendingCreatePreset')) {
       this.handledDeepLink = false;
       this.maybeOpenPendingCreate();
+    }
+  }
+
+  async loadDialects(): Promise<void> {
+    if (!this.projectId) return;
+    if (this.dialectsProjectId !== this.projectId) {
+      this.dialectsProjectId = this.projectId;
+      this.admittedDialects = FALLBACK_TRIGGER_DIALECTS;
+    }
+    const reqId = ++this.dialectsRequestId;
+    try {
+      const res = await apiFetch(
+        `/api/v1/projects/${encodeURIComponent(this.projectId)}/triggers/dialects`
+      );
+      if (reqId !== this.dialectsRequestId) return;
+      if (!res.ok) {
+        this.admittedDialects = FALLBACK_TRIGGER_DIALECTS;
+        return;
+      }
+      const data: unknown = await res.json();
+      if (reqId !== this.dialectsRequestId) return;
+      const parsed = parseTriggerDialectCapabilities(data);
+      this.admittedDialects = parsed ?? FALLBACK_TRIGGER_DIALECTS;
+    } catch {
+      if (reqId !== this.dialectsRequestId) return;
+      this.admittedDialects = FALLBACK_TRIGGER_DIALECTS;
     }
   }
 
@@ -1309,7 +1343,7 @@ export class ScionTriggerList extends LitElement {
 
                 <scion-trigger-where-editor
                   .rules=${this.formRules}
-                  .admittedDialects=${ADMITTED_TRIGGER_DIALECTS}
+                  .admittedDialects=${this.admittedDialects}
                   .rowErrors=${this.whereRowErrors}
                   @rules-changed=${(e: CustomEvent<{ rules: TriggerMatchRuleSpec[] }>) => {
                     this.handleWhereRulesChanged(e.detail.rules);

@@ -38,8 +38,10 @@ import {
   type StepListAttrNames,
 } from '../shared/step-list-editor.js';
 import {
-  ADMITTED_TRIGGER_DIALECTS,
-  type TriggerDialectOption,
+  FALLBACK_TRIGGER_DIALECTS,
+  formatTriggerDialectLabel,
+  formatTriggerDialectReason,
+  type TriggerDialectCapability,
   type TriggerMatchRuleSpec,
   type TriggerRuleRowError,
 } from './types.js';
@@ -68,7 +70,7 @@ const WHERE_LIST_COPY = {
 };
 
 function renderWhereRuleBody(ctx: StepBodyRenderContext<TriggerMatchRuleSpec>) {
-  const { step, index, readonly, nonAdmitted, onChange } = ctx;
+  const { step, index, readonly, nonAdmitted, admission, onChange } = ctx;
   return html`
     <sl-textarea
       class="expr-input"
@@ -77,7 +79,9 @@ function renderWhereRuleBody(ctx: StepBodyRenderContext<TriggerMatchRuleSpec>) {
       resize="auto"
       placeholder="event.attributes.env == 'prod'"
       help-text=${nonAdmitted
-        ? `This rule uses ${step.dialect}; edit it with the CLI or API.`
+        ? admission?.reason
+          ? `This rule uses ${step.dialect} (${admission.reason}); edit it with the CLI or API.`
+          : `This rule uses ${step.dialect}; edit it with the CLI or API.`
         : nothing}
       ?readonly=${readonly}
       .value=${step.expr}
@@ -102,7 +106,7 @@ export class ScionTriggerWhereEditor extends LitElement {
   rules: TriggerMatchRuleSpec[] = [];
 
   @property({ type: Array })
-  admittedDialects: readonly TriggerDialectOption[] = ADMITTED_TRIGGER_DIALECTS;
+  admittedDialects: readonly TriggerDialectCapability[] = FALLBACK_TRIGGER_DIALECTS;
 
   /** Per-row (0-based) compile errors parsed from 400 invalid_rule responses. */
   @property({ type: Object })
@@ -139,11 +143,15 @@ export class ScionTriggerWhereEditor extends LitElement {
   }
 
   private toStepAdmissions(): StepDialectAdmission[] {
-    return this.admittedDialects.map((d) => ({
-      dialect: d.value,
-      admitted: true,
-      label: d.label,
-    }));
+    return this.admittedDialects.map((d) => {
+      const reasonLabel = formatTriggerDialectReason(d.reason);
+      return {
+        dialect: d.dialect,
+        admitted: d.admitted,
+        ...(reasonLabel !== undefined ? { reason: reasonLabel } : {}),
+        label: formatTriggerDialectLabel(d.dialect),
+      };
+    });
   }
 
   override render() {

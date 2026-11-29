@@ -261,6 +261,14 @@ func TestTriggerService(t *testing.T) {
 			ServerTime: now,
 		})
 	})
+	mux.HandleFunc("/api/v1/projects/proj-1/triggers/dialects", func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]TriggerDialectCapability{
+			{Dialect: "cel", Admitted: true},
+			{Dialect: "system_one", Admitted: false, Reason: "not_granted"},
+		})
+	})
 	mux.HandleFunc("/api/v1/projects/proj-1/triggers/tr-456/render", func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "evt-1", r.URL.Query().Get("eventId"))
@@ -347,6 +355,13 @@ func TestTriggerService(t *testing.T) {
 	require.NotNil(t, rendered.Slots.Name)
 	assert.Equal(t, "pr-42", rendered.Slots.Name.Rendered)
 	assert.Empty(t, rendered.Errors)
+
+	dialects, err := svc.Dialects(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []TriggerDialectCapability{
+		{Dialect: "cel", Admitted: true},
+		{Dialect: "system_one", Admitted: false, Reason: "not_granted"},
+	}, dialects)
 
 	require.NoError(t, svc.Delete(ctx, "tr-456"))
 }

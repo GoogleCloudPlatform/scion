@@ -483,6 +483,12 @@ func (s *Server) handleTriggers(w http.ResponseWriter, r *http.Request, projectI
 				MethodNotAllowed(w, http.MethodGet, http.MethodPost)
 				return
 			}
+		} else if triggerPath == "dialects" {
+			if r.Method != http.MethodGet {
+				MethodNotAllowed(w, http.MethodGet)
+				return
+			}
+			authzAction = ActionRead
 		} else {
 			subAction := ""
 			if len(pathParts) > 1 {
@@ -553,6 +559,10 @@ func (s *Server) handleTriggers(w http.ResponseWriter, r *http.Request, projectI
 			case http.MethodPost:
 				s.createTrigger(w, r, projectID)
 			}
+			return
+		}
+		if triggerPath == "dialects" {
+			s.listTriggerDialects(w, r, projectID)
 			return
 		}
 
@@ -1029,6 +1039,15 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 
 	setTriggerETag(w, tr.AuthorizationRevision)
 	writeJSON(w, http.StatusCreated, buildTriggerResponse(s.newExecRevealer(ctx), tr))
+}
+
+func (s *Server) listTriggerDialects(w http.ResponseWriter, r *http.Request, projectID string) {
+	caps, err := s.triggerDialectCapabilities(r.Context(), projectID)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, caps)
 }
 
 func (s *Server) listTriggers(w http.ResponseWriter, r *http.Request, projectID string) {
