@@ -122,7 +122,7 @@ type spyTB struct {
 	message string
 }
 
-func (s *spyTB) Helper()            {}
+func (s *spyTB) Helper()             {}
 func (s *spyTB) Logf(string, ...any) {}
 func (s *spyTB) Errorf(format string, args ...any) {
 	s.failed = true
