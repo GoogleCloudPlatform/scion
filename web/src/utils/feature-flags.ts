@@ -589,6 +589,20 @@ export function k8sWorkloadIdentitySetupEnabled(): boolean {
 }
 
 /**
+ * Native MCP client OAuth login and verification flow (hub.mcp_client_auth,
+ * ptone/scion#10066): gates the private per-agent MCP auth review page
+ * (`/agents/:id/mcp-auth`). Presentation only: the hub enforces the experiment
+ * on all `/api/v1/agents/:id/mcp-auth/*` endpoints (404 while off).
+ * Default OFF.
+ */
+export const MCP_CLIENT_AUTH_FLAG = 'hub.mcp_client_auth';
+
+/** Whether the private MCP client auth review UI is enabled in this session. */
+export function mcpClientAuthEnabled(): boolean {
+  return isFeatureEnabled(MCP_CLIENT_AUTH_FLAG);
+}
+
+/**
  * Project message policies (hub.message_policies, ptone/scion#8047):
  * exposes the message-policies experiment flag for UI presentation.
  * Presentation only: the hub enforces the experiment (404 when off) and
