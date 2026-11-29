@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -342,6 +343,7 @@ func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrS
 	})
 	slowMux.HandleFunc("/repos/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/comments") {
+			_, _ = io.Copy(io.Discard, r.Body)
 			commentReqStarted.Store(true)
 			select {
 			case <-r.Context().Done():
