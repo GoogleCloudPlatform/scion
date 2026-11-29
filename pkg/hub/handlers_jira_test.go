@@ -103,23 +103,22 @@ func TestJiraAPI_AgentIdentityRefused(t *testing.T) {
 	agent := &store.Agent{ID: "10000000-0000-4000-8000-000000000002", Name: "agent-1", Slug: "agent-1", ProjectID: proj.ID}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 
-	agentToken, _, err := srv.GetAgentTokenService().SignAgentToken(AgentTokenGrant{
+	agentToken, cred, err := srv.GetAgentTokenService().SignAgentToken(AgentTokenGrant{
 		AgentID:   agent.ID,
 		ProjectID: proj.ID,
 		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
 	}, "run-jira-1")
 	require.NoError(t, err)
+	require.NoError(t, s.CreateAgentCredential(ctx, cred))
 
 	for _, tc := range []struct {
-		method   string
-		path     string
-		body     any
-		wantCode int
+		method string
+		path   string
+		body   any
 	}{
-		{http.MethodGet, "/api/v1/jira", nil, http.StatusForbidden},
-		{http.MethodPut, "/api/v1/jira", map[string]any{"site_url": "https://acme.atlassian.net"}, http.StatusForbidden},
-		// SessionOnly credential-management gate refuses non-session credentials with 401.
-		{http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil, http.StatusUnauthorized},
+		{http.MethodGet, "/api/v1/jira", nil},
+		{http.MethodPut, "/api/v1/jira", map[string]any{"site_url": "https://acme.atlassian.net"}},
+		{http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil},
 	} {
 		var buf bytes.Buffer
 		if tc.body != nil {
@@ -132,7 +131,7 @@ func TestJiraAPI_AgentIdentityRefused(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
-		assert.Equal(t, tc.wantCode, rec.Code, "agent identity must be refused on %s %s", tc.method, tc.path)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "agent identity must be refused on %s %s", tc.method, tc.path)
 	}
 }
 

@@ -642,7 +642,7 @@ func (s *Server) resolveJiraCloudID(ctx context.Context, siteURL string) (string
 	if err != nil {
 		return "", fmt.Errorf("tenant_info request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("tenant_info returned HTTP %d", resp.StatusCode)

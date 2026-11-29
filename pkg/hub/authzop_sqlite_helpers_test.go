@@ -904,7 +904,8 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 			e.Name == experiments.Triggers || e.Name == experiments.TokenomicsUsageLedger ||
 			e.Name == experiments.TokenomicsTokenBudgets ||
 			e.Name == experiments.TokenomicsTrajectoryCapture ||
-			e.Name == experiments.AccessConstraints {
+			e.Name == experiments.AccessConstraints ||
+			e.Name == experiments.JiraIntegration {
 			e.Default = true
 		}
 		active = append(active, e)
