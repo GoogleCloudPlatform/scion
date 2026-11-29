@@ -65,6 +65,7 @@ type managedService struct {
 	username             string
 	env                  []string // merged environment
 	requirePrivilegeDrop bool
+	now                  func() time.Time // optional clock for testing; nil defaults to time.Now
 
 	// log file handles (opened once, closed on shutdown)
 	stdoutFile    *os.File
@@ -637,7 +638,11 @@ func (svc *managedService) writeLifecycle(format string, args ...interface{}) {
 	if svc.lifecycleFile == nil {
 		return
 	}
-	timestamp := log.Timestamp(time.Now())
+	now := svc.now
+	if now == nil {
+		now = time.Now
+	}
+	timestamp := log.Timestamp(now())
 	msg := fmt.Sprintf(format, args...)
 	_, _ = fmt.Fprintf(svc.lifecycleFile, "[%s] %s\n", timestamp, msg)
 }
