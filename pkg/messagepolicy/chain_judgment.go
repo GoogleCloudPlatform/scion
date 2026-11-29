@@ -109,7 +109,14 @@ type chainEnricher struct {
 	steps []ChainStepInput
 }
 
-func (e chainEnricher) Additions(_ int, j ruleengine.JudgmentView) (map[string]any, error) {
+func (e chainEnricher) Additions(step int, j ruleengine.JudgmentView) (map[string]any, error) {
+	// Judgment (system_one) steps read only Input.Payload, never CEL Activation
+	// bindings. Returning nil avoids hashing prior-step chain.* maps into the
+	// IO step's admitted-input hash, which would otherwise cause round-2 groups
+	// with different prior judgments to fail with incompatible_group (Audit M1).
+	if step >= 0 && step < len(e.steps) && e.steps[step].Role == StepRoleJudgment {
+		return nil, nil
+	}
 	return map[string]any{
 		"chain": BuildChainEnricherMap(e.steps, j),
 	}, nil

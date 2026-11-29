@@ -621,6 +621,68 @@ func TestTest_PerStepJudgment_And_RuntimeParity_P45(t *testing.T) {
 		assert.Equal(t, gateRows[0].classification.Class, testResp.Class)
 	})
 
+	t.Run("denied_live_step_403_zero_calls_zero_tokens", func(t *testing.T) {
+		ctx := context.Background()
+		// Create a project-scoped named-secret instance allowlisted to f.project.
+		_, _, err := f.srv.secretBackend.Set(ctx, &secret.SetSecretInput{
+			Name:       "P45_PROJ_KEY",
+			Value:      "sk-p45-proj-secret",
+			SecretType: store.SecretTypeEnvironment,
+			Scope:      store.ScopeProject,
+			ScopeID:    f.project.ID,
+		})
+		require.NoError(t, err)
+		superAdminID := hubConfigTokenUser(t, f.s, "p45-l2-super", store.SystemRoleSuperAdmin)
+		superAdmin, err := f.s.GetUser(ctx, superAdminID)
+		require.NoError(t, err)
+		createRec := doRequestAsUser(t, f.srv, superAdmin, http.MethodPost, "/api/v1/admin/system-one/instances", map[string]any{
+			"name":    "test-inst-projsec",
+			"adapter": "typesafe",
+			"model":   "jev-1.14.0",
+			"auth":    map[string]any{"kind": "api_key", "secretName": "P45_PROJ_KEY"},
+			"options": map[string]string{"secret_scope": "project"},
+		})
+		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+		_, _, err = f.s.AddProjectSystemOneInstance(ctx, f.project.ID, "test-inst-projsec")
+		require.NoError(t, err)
+
+		// HubAdmin holds project.read + project.manage_message_policies, NOT project.secret_read.
+		hubAdminID := hubConfigTokenUser(t, f.s, "p45-l2-hubadmin", store.SystemRoleHubAdmin)
+		hubAdmin, err := f.s.GetUser(ctx, hubAdminID)
+		require.NoError(t, err)
+
+		f.srv.messagePolicyTestLimiter = newKeysRateLimiter(messagePolicyTestRatePerSecond, messagePolicyTestBurst)
+		f.calls.Store(0)
+
+		projSecSteps := []store.MessagePolicyStep{
+			{
+				ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne,
+				SystemOne: p45HubBinarySpec("test-inst-projsec", "asks_choice"),
+				VerdictMapping: &store.MessagePolicyVerdictMapping{
+					Question: "asks_choice", Metric: "p_top", Op: ">=", Threshold: 0.85, Verdict: messagepolicy.ChainVerdictReject,
+				},
+			},
+		}
+		rec := p45SessionPost(t, f.srv, hubAdmin, base, map[string]any{
+			"name":         "test-denied-live",
+			"mode":         "enforce",
+			"scope":        map[string]any{"surfaces": []string{"agent_to_user"}},
+			"steps":        projSecSteps,
+			"on_uncertain": "reject",
+			"on_failed":    "reject",
+			"sample": map[string]any{
+				"surface": "agent_to_user",
+				"body":    "Pick A or B?",
+			},
+		})
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		assert.Equal(t, int32(0), f.calls.Load(), "denied live /test step must make 0 provider calls")
+		f.srv.messagePolicyTestLimiter.mu.Lock()
+		buckets := len(f.srv.messagePolicyTestLimiter.buckets)
+		f.srv.messagePolicyTestLimiter.mu.Unlock()
+		assert.Zero(t, buckets, "denied live /test step must consume 0 rate-limit tokens")
+	})
+
 	t.Run("atomic_n_live_rate_limit_429_before_any_evaluation", func(t *testing.T) {
 		f.srv.messagePolicyTestLimiter = newKeysRateLimiter(messagePolicyTestRatePerSecond, 1)
 		f.calls.Store(0)

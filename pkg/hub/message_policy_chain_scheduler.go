@@ -21,7 +21,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -201,6 +200,7 @@ func (s *Server) runPhaseAChainPartitions(
 	units []policyEvalUnit,
 	isIndependent []bool,
 	capped []bool,
+	chainsEnabled bool,
 	projectID string,
 	budget *ruleengine.BudgetTracker,
 	soBudget time.Duration,
@@ -212,7 +212,7 @@ func (s *Server) runPhaseAChainPartitions(
 		depCopyRes:   make(map[unitMatchKey]policyEvalResult),
 	}
 	ev := s.messagePolicyGate.evaluator
-	if ev == nil || !s.experimentEnabled(experiments.MessagePolicyChains) {
+	if ev == nil || !chainsEnabled {
 		return out
 	}
 	if mode != store.MessagePolicyModeEnforce && mode != store.MessagePolicyModeShadow {

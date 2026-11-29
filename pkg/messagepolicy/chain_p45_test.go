@@ -1265,3 +1265,217 @@ func TestChainProvenance_UnknownKeysTolerated(t *testing.T) {
 	_ = errors.New
 	_ = strPtr
 }
+
+// TestAuditProbe_Round2GroupDifferentPriorJudgments verifies Audit M1:
+// round-2 grouping across policies whose round-1 judgments differed must
+// succeed (3 provider calls total: 2 in round 1, 1 grouped call in round 2)
+// because judgment steps receive nil CEL enricher additions.
+func TestAuditProbe_Round2GroupDifferentPriorJudgments(t *testing.T) {
+	ctx := systemone.WithProjectID(context.Background(), "proj-1")
+	ad := &p45FakeAdapter{
+		name: "audit-r2-adapter",
+		caps: p45DefaultCaps(true, nil),
+		invokeFn: func(_ context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+			ans := make(map[string]provider.Answer, len(req.Rule.Questions))
+			for _, q := range req.Rule.Questions {
+				ans[q.ID] = provider.Answer{
+					QuestionID: q.ID, Primitive: q.Type, Status: provider.AnswerStatusAnswered,
+					Bool: boolPtr(true), Distribution: map[string]float64{"true": 0.9, "false": 0.1},
+				}
+			}
+			return provider.ModelResult{Answers: ans}, nil
+		},
+	}
+	ev, _ := newP45ChainEvaluator(t, nil, ad, p45Allowlist{"proj-1": {"p45-inst"}})
+	facts := messagepolicy.Facts{
+		Surface:   messagepolicy.SurfaceAgentToUser,
+		Sender:    messagepolicy.SenderFacts{Kind: "agent", ID: "a1", Slug: "a1", ProjectID: "proj-1"},
+		Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: "u1", Slug: "u1"},
+		Message:   messagepolicy.MessageFacts{Type: "message", Body: "hello"},
+	}
+	js := func(id string, s json.RawMessage) messagepolicy.ChainStepInput {
+		return messagepolicy.ChainStepInput{ID: id, Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: s}
+	}
+	sA := p45BinarySpec("p45-inst", "qa")
+	sB := p45BinarySpec("p45-inst", "qb")
+	sC := p45BinarySpec("p45-inst", "qc")
+
+	pols := []messagepolicy.ChainPartitionPolicy{
+		{Index: 0, PolicyID: "pol-a", PolicyName: "pol-a", Revision: 1, Steps: []messagepolicy.ChainStepInput{js("ja", sA), js("jb", sB)}},
+		{Index: 1, PolicyID: "pol-b", PolicyName: "pol-b", Revision: 1, Steps: []messagepolicy.ChainStepInput{js("jc", sC), js("jb", sB)}},
+	}
+	res := ev.RunChainPartition(ctx, pols, "proj-1", facts, messagepolicy.NewSendBudget(), 2*time.Second)
+	require.Len(t, res, 2)
+	for _, r := range res {
+		assert.Equal(t, messagepolicy.ClassPass, r.Classification.Class, "policy %d failed: %s", r.Index, r.Classification.Reason)
+	}
+	assert.Equal(t, int32(3), ad.calls.Load(), "2 calls in round 1 (ja, jc) + 1 grouped call in round 2 (jb)")
+	assert.NotEmpty(t, res[0].Classification.ChainProvenance.Steps[1].GroupID)
+	assert.Equal(t, res[0].Classification.ChainProvenance.Steps[1].GroupID, res[1].Classification.ChainProvenance.Steps[1].GroupID)
+}
+
+// TestAuditProbe_Round2GroupSamePriorJudgments_Control is the positive control
+// for TestAuditProbe_Round2GroupDifferentPriorJudgments (2 grouped calls total).
+func TestAuditProbe_Round2GroupSamePriorJudgments_Control(t *testing.T) {
+	ctx := systemone.WithProjectID(context.Background(), "proj-1")
+	ad := &p45FakeAdapter{
+		name: "audit-r2-ctrl-adapter",
+		caps: p45DefaultCaps(true, nil),
+		invokeFn: func(_ context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+			ans := make(map[string]provider.Answer, len(req.Rule.Questions))
+			for _, q := range req.Rule.Questions {
+				ans[q.ID] = provider.Answer{
+					QuestionID: q.ID, Primitive: q.Type, Status: provider.AnswerStatusAnswered,
+					Bool: boolPtr(true), Distribution: map[string]float64{"true": 0.9, "false": 0.1},
+				}
+			}
+			return provider.ModelResult{Answers: ans}, nil
+		},
+	}
+	ev, _ := newP45ChainEvaluator(t, nil, ad, p45Allowlist{"proj-1": {"p45-inst"}})
+	facts := messagepolicy.Facts{
+		Surface:   messagepolicy.SurfaceAgentToUser,
+		Sender:    messagepolicy.SenderFacts{Kind: "agent", ID: "a1", Slug: "a1", ProjectID: "proj-1"},
+		Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: "u1", Slug: "u1"},
+		Message:   messagepolicy.MessageFacts{Type: "message", Body: "hello"},
+	}
+	js := func(id string, s json.RawMessage) messagepolicy.ChainStepInput {
+		return messagepolicy.ChainStepInput{ID: id, Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: s}
+	}
+	sA := p45BinarySpec("p45-inst", "qa")
+	sB := p45BinarySpec("p45-inst", "qb")
+
+	pols := []messagepolicy.ChainPartitionPolicy{
+		{Index: 0, PolicyID: "pol-a", PolicyName: "pol-a", Revision: 1, Steps: []messagepolicy.ChainStepInput{js("ja", sA), js("jb", sB)}},
+		{Index: 1, PolicyID: "pol-b", PolicyName: "pol-b", Revision: 1, Steps: []messagepolicy.ChainStepInput{js("ja", sA), js("jb", sB)}},
+	}
+	res := ev.RunChainPartition(ctx, pols, "proj-1", facts, messagepolicy.NewSendBudget(), 2*time.Second)
+	require.Len(t, res, 2)
+	for _, r := range res {
+		assert.Equal(t, messagepolicy.ClassPass, r.Classification.Class, "control policy %d failed: %s", r.Index, r.Classification.Reason)
+	}
+	assert.Equal(t, int32(2), ad.calls.Load(), "control: 1 grouped call in round 1 + 1 grouped call in round 2")
+}
+
+// TestAuditProbe_M1_JudgmentRequestIndependentOfPriorChain pins triggers-arch's
+// 3 binding conditions for the M1 fix:
+//  1. Two chain runs whose prior chain.* judgments differ produce BYTE-IDENTICAL
+//     System One provider ModelRequests and identical GroupKey/AdmittedInputKey.
+//  2. SystemOneContentEnv / BuildSystemOneInput never expose or read chain.*
+//     activation values (a mutant threading chain.* into ModelRequest fails).
+//  3. The same rule holds on the /test path (EvaluateChainTestWithJudgments)
+//     and shadow path (which shares RunChainPartition + chainEnricher).
+func TestAuditProbe_M1_JudgmentRequestIndependentOfPriorChain(t *testing.T) {
+	ctx := systemone.WithProjectID(context.Background(), "proj-1")
+
+	// Condition 2 guard: SystemOneContentEnv declares no chain.* input fields.
+	env := messagepolicy.SystemOneContentEnv()
+	for _, f := range env.Fields {
+		assert.False(t, len(f.Name) >= 5 && f.Name[:5] == "chain", "SystemOneContentEnv must never declare a chain.* field: %q", f.Name)
+	}
+
+	facts := messagepolicy.Facts{
+		Surface:   messagepolicy.SurfaceAgentToUser,
+		Sender:    messagepolicy.SenderFacts{Kind: "agent", ID: "a1", Slug: "a1", ProjectID: "proj-1"},
+		Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: "u1", Slug: "u1"},
+		Message:   messagepolicy.MessageFacts{Type: "message", Body: "deterministic body"},
+	}
+	s1Input := messagepolicy.BuildSystemOneInput(facts)
+	for _, f := range s1Input.Fields {
+		assert.False(t, len(f.Name) >= 5 && f.Name[:5] == "chain", "BuildSystemOneInput must never include a chain.* field: %q", f.Name)
+	}
+
+	var mu sync.Mutex
+	var capturedReqs [][]byte
+	var qaAnswer atomic.Bool
+	ad := &p45FakeAdapter{
+		name: "m1-byte-id-adapter",
+		caps: p45DefaultCaps(true, nil),
+		invokeFn: func(_ context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+			if len(req.Rule.Questions) == 1 && req.Rule.Questions[0].ID == "qb" {
+				// Zero out RequestID (per-call nonce) before comparing canonical request bytes.
+				reqCopy := req
+				reqCopy.RequestID = ""
+				b, err := json.Marshal(reqCopy)
+				if err == nil {
+					mu.Lock()
+					capturedReqs = append(capturedReqs, b)
+					mu.Unlock()
+				}
+			}
+			ans := make(map[string]provider.Answer, len(req.Rule.Questions))
+			for _, q := range req.Rule.Questions {
+				v := true
+				dist := map[string]float64{"true": 0.9, "false": 0.1}
+				if q.ID == "qa" {
+					v = qaAnswer.Load()
+					if !v {
+						dist = map[string]float64{"true": 0.1, "false": 0.9}
+					}
+				}
+				ans[q.ID] = provider.Answer{
+					QuestionID: q.ID, Primitive: q.Type, Status: provider.AnswerStatusAnswered,
+					Bool: boolPtr(v), Distribution: dist,
+				}
+			}
+			return provider.ModelResult{Answers: ans}, nil
+		},
+	}
+	ev, _ := newP45ChainEvaluator(t, nil, ad, p45Allowlist{"proj-1": {"p45-inst"}})
+
+	sA := p45BinarySpec("p45-inst", "qa")
+	sB := p45BinarySpec("p45-inst", "qb")
+	steps := []messagepolicy.ChainStepInput{
+		{ID: "ja", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: sA},
+		{ID: "jb", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: sB},
+	}
+
+	// Condition 1 (gate / shadow RunChainPartition): run twice with different ja answers (true vs false).
+	qaAnswer.Store(true)
+	res1 := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+		Index: 0, PolicyID: "p1", PolicyName: "p1", Revision: 1, Steps: steps,
+	}}, "proj-1", facts, messagepolicy.NewSendBudget(), 2*time.Second)
+	require.Len(t, res1, 1)
+	assert.Equal(t, messagepolicy.ClassPass, res1[0].Classification.Class)
+
+	qaAnswer.Store(false)
+	res2 := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+		Index: 0, PolicyID: "p2", PolicyName: "p2", Revision: 2, Steps: steps,
+	}}, "proj-1", facts, messagepolicy.NewSendBudget(), 2*time.Second)
+	require.Len(t, res2, 1)
+	assert.Equal(t, messagepolicy.ClassPass, res2[0].Classification.Class)
+
+	// Condition 3 (/test path): EvaluateChainTestWithJudgments with synthetic ja (true vs false) and live jb.
+	for _, synthVal := range []bool{true, false} {
+		v := synthVal
+		synth := map[string]*systemone.Evaluation{
+			"ja": {
+				EvalID: "synth-ja",
+				Class:  systemone.ClassSuccess,
+				Answers: map[string]systemone.AnswerRecord{
+					"qa": {QuestionID: "qa", Primitive: spec.PrimitiveBinary, Status: provider.AnswerStatusAnswered, Bool: &v},
+				},
+			},
+		}
+		testCls := ev.EvaluateChainTestWithJudgments(ctx, steps, "", "", "proj-1", facts, synth, []messagepolicy.EvalOption{messagepolicy.WithBudget(messagepolicy.NewSendBudget())}, 2*time.Second)
+		assert.Equal(t, messagepolicy.ClassPass, testCls.Class)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, capturedReqs, 4, "expected 2 gate/shadow + 2 /test live requests for jb")
+	for i := 1; i < len(capturedReqs); i++ {
+		assert.Equal(t, string(capturedReqs[0]), string(capturedReqs[i]),
+			"jb provider ModelRequest #%d must be byte-identical regardless of prior chain.* judgment values or gate vs /test path", i)
+	}
+	// Verify identical GroupKey & AdmittedInputKey across the two policies.
+	cB, err := ev.CompileChainJudgment(ctx, string(sB))
+	require.NoError(t, err)
+	specB, ok := systemone.CompiledSpec(cB)
+	require.True(t, ok)
+	cfg := messagepolicy.GroupKeyConfig{Consumer: messagepolicy.ConsumerName, Dialect: systemone.DialectName, AllowlistRef: "proj-1", MaxEvalTime: 2 * time.Second}
+	reqP1 := systemone.Request{Input: s1Input, ProjectID: "proj-1", RuleID: "p1", Revision: 1}
+	reqP2 := systemone.Request{Input: s1Input, ProjectID: "proj-1", RuleID: "p2", Revision: 2}
+	assert.Equal(t, messagepolicy.GroupKey(specB, reqP1, cfg), messagepolicy.GroupKey(specB, reqP2, cfg))
+	assert.Equal(t, messagepolicy.AdmittedInputKey(reqP1, cfg), messagepolicy.AdmittedInputKey(reqP2, cfg))
+}

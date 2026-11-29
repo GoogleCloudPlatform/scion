@@ -764,7 +764,7 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 	// Phase A (P4+P5 §1.3): run admitted chain-native policies with >=1 judgment
 	// step across origin, independent-copy, and dependent-copy partitions after
 	// legacy System One batches.
-	phaseAChain := s.runPhaseAChainPartitions(soCtx, matches, units, isIndependent, chainCapped, projectID, budget, soBudget, mode)
+	phaseAChain := s.runPhaseAChainPartitions(soCtx, matches, units, isIndependent, chainCapped, chainsEnabled, projectID, budget, soBudget, mode)
 
 	// Phase B: assemble decision rows in deterministic matches order.
 	rows := make([]unitPolicyEvalRow, 0, len(matches)*2)
@@ -799,7 +799,7 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 				cls = phaseAChain.originRes[i].classification
 				elapsed = phaseAChain.originRes[i].elapsed
 			case pol.HasChain():
-				cls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, 0, u.snap, u, budget)
+				cls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, 0, u.snap, u, budget, chainsEnabled)
 			case !polHasS1 && bodyTruncated:
 				cls = messagepolicy.Classification{Class: messagepolicy.ClassFailed, Reason: messagepolicy.ReasonBodyTruncated}
 			case u.factsUnavailable || (u.unmentionedUnavailable && policyUsesUnmentionedAgentSlugs(pol)):
@@ -869,7 +869,7 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 					primaryCls = phaseAChain.indepCopyRes[i].classification
 					elapsed = phaseAChain.indepCopyRes[i].elapsed
 				case pol.HasChain():
-					primaryCls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, primaryUnitIdx, primaryUnit.snap, primaryUnit, budget)
+					primaryCls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, primaryUnitIdx, primaryUnit.snap, primaryUnit, budget, chainsEnabled)
 				case !polHasS1 && bodyTruncated:
 					primaryCls = messagepolicy.Classification{Class: messagepolicy.ClassFailed, Reason: messagepolicy.ReasonBodyTruncated}
 				case polHasS1 && indepCopyS1Res[i].policy != nil:
@@ -925,7 +925,7 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 				cls = r.classification
 				elapsed = r.elapsed
 			case pol.HasChain():
-				cls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, ui, u.snap, u, budget)
+				cls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, ui, u.snap, u, budget, chainsEnabled)
 			case !polHasS1 && bodyTruncated:
 				cls = messagepolicy.Classification{Class: messagepolicy.ClassFailed, Reason: messagepolicy.ReasonBodyTruncated}
 			case u.factsUnavailable || (u.unmentionedUnavailable && policyUsesUnmentionedAgentSlugs(pol)):
@@ -1019,6 +1019,7 @@ func (s *Server) evaluateChainPolicyOnUnit(
 	snap h2FactSnapshot,
 	u *policyEvalUnit,
 	budget *ruleengine.BudgetTracker,
+	chainsEnabled bool,
 ) (messagepolicy.Classification, time.Duration) {
 	digest := computePolicyChainDigest(pol)
 	preRunProv := func(reason string) *messagepolicy.ChainDecisionProvenance {
@@ -1028,7 +1029,7 @@ func (s *Server) evaluateChainPolicyOnUnit(
 	}
 
 	// D3: hub.message_policy_chains off -> failed/chain_disabled via on_failed*.
-	if !s.experimentEnabled(experiments.MessagePolicyChains) {
+	if !chainsEnabled {
 		return messagepolicy.Classification{
 			Class:           messagepolicy.ClassFailed,
 			Reason:          messagepolicy.ReasonChainDisabled,
