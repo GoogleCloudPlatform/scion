@@ -318,6 +318,7 @@ func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrS
 
 	var commentReqStarted atomic.Bool
 	var commentCtxCanceled atomic.Bool
+	unblockSlow := make(chan struct{})
 	slowMux := http.NewServeMux()
 	slowMux.HandleFunc("/app", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -342,14 +343,21 @@ func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrS
 	slowMux.HandleFunc("/repos/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/comments") {
 			commentReqStarted.Store(true)
-			<-r.Context().Done()
-			commentCtxCanceled.Store(true)
+			select {
+			case <-r.Context().Done():
+				commentCtxCanceled.Store(true)
+			case <-unblockSlow:
+			}
 			return
 		}
 		http.NotFound(w, r)
 	})
 	slowGH := httptest.NewServer(slowMux)
-	t.Cleanup(slowGH.Close)
+	t.Cleanup(func() {
+		close(unblockSlow)
+		slowGH.CloseClientConnections()
+		slowGH.Close()
+	})
 
 	f.sched.srv.mu.Lock()
 	f.sched.srv.config.GitHubAppConfig.APIBaseURL = slowGH.URL
@@ -454,7 +462,7 @@ func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrS
 	require.True(t, res.Done, "err=%v", res.Err)
 	assert.Less(t, elapsed, 5*time.Second, "slow GitHub ack must be bounded by ackCommentTimeout")
 	assert.True(t, commentReqStarted.Load(), "expected ack POST request to be attempted")
-	assert.True(t, commentCtxCanceled.Load(), "expected ack POST context to be canceled by timeout")
+	assert.Eventually(t, commentCtxCanceled.Load, 2*time.Second, 10*time.Millisecond, "expected ack POST context to be canceled by timeout")
 
 	// Both triggers must be recorded fired.
 	for _, tid := range []string{tr1.ID, tr2.ID} {
