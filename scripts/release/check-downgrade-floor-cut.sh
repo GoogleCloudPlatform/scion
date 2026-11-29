@@ -26,7 +26,8 @@
 # hand-written migration homes listed in its header. A destructive change then
 # needs a floor no earlier than the first nightly to contain the commit, or a
 # "Downgrade-Floor: not-needed: <reason>" trailer in a commit message in the
-# checked range (in the PR description, so the squash commit carries it).
+# checked range. Put it in a branch commit body: upstream squash commits keep
+# branch commit bodies, not the PR description.
 # Changes to what stored values mean outside those homes stay invisible.
 #
 # The cut time comes from the single daily cron in build-nightly.yml. GitHub
@@ -346,7 +347,7 @@ if [ "$MODE" = destructive ]; then
     echo "DowngradeFloor check passed: the unchanged floor '${HEAD_FLOOR}' already covers a commit ${WHEN} (cut ${CUT_HHMM} UTC)."
     exit 0
   fi
-  emit_error "Destructive schema or migration change ${WHEN}, but pkg/version.DowngradeFloor is still '${HEAD_FLOOR}' ($(format_date "$FLOOR_DATE")): bump it to ${WANT} (cut ${CUT_HHMM} UTC), or add a 'Downgrade-Floor: not-needed: <reason>' trailer if older binaries can ignore the change."
+  emit_error "Destructive schema or migration change ${WHEN}, but pkg/version.DowngradeFloor is still '${HEAD_FLOOR}' ($(format_date "$FLOOR_DATE")): bump it to ${WANT} (cut ${CUT_HHMM} UTC). If older binaries can ignore the change, a 'Downgrade-Floor: not-needed: <reason>' trailer in a branch commit body accepts it before merge; after merge, bump the floor in a follow-up."
   exit 1
 fi
 

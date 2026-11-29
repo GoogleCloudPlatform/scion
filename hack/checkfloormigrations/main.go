@@ -40,9 +40,12 @@
 // cmd/*data_migration*.go or cmd/server_dm_migration.go; non-comment "drop"
 // lines added or removed in pkg/ent/entc/client.go; and destructive SQL
 // (DROP, RENAME, ALTER COLUMN, UPDATE ... SET, DELETE FROM, ADD COLUMN ...
-// NOT NULL without DEFAULT) added to pkg/artifacts/schema.go, or DDL of that
-// kind added to the webchat stores (pkg/hub/webchannel_store*.go,
-// pkg/hub/webchat_*_store*.go), which also hold runtime queries.
+// NOT NULL without DEFAULT, ADD CONSTRAINT) added to pkg/artifacts/schema.go;
+// steps added to the artifacts migration list in pkg/artifacts/store_sql.go
+// (a Go-coded apply step, or SQL constants with such statements, wherever in
+// pkg/artifacts they are defined); and DDL of that kind added to the webchat
+// stores (pkg/hub/webchannel_store*.go, pkg/hub/webchat_*_store*.go), which
+// also hold runtime queries. Paths are relative to the repository root.
 //
 // Usage: go run ./hack/checkfloormigrations --base REV --head REV
 //
@@ -170,7 +173,7 @@ func gitShow(rev, path string) ([]byte, error) {
 	if out, err := exec.Command("git", "rev-parse", "-q", "--verify", rev+"^{commit}").Output(); err != nil || len(out) == 0 {
 		return nil, fmt.Errorf("unknown revision %q", rev)
 	}
-	tree, err := exec.Command("git", "ls-tree", "--name-only", rev, "--", path).Output()
+	tree, err := exec.Command("git", "ls-tree", "--full-tree", "--name-only", rev, "--", path).Output()
 	if err != nil {
 		return nil, fmt.Errorf("git ls-tree %s -- %s: %w", rev, path, err)
 	}
@@ -202,6 +205,10 @@ var (
 	// migrations with runtime queries, so only DDL counts there. Additive
 	// steps (CREATE TABLE/INDEX, nullable or defaulted ADD COLUMN) stay quiet.
 	ladderFileRE   = regexp.MustCompile(`^pkg/artifacts/schema\.go$`)
+	ladderListPath = "pkg/artifacts/store_sql.go"
+	ladderEntryRE  = regexp.MustCompile(`^\{\s*name:\s*(\w+)(.*)\}`)
+	ladderSQLRefRE = regexp.MustCompile(`\b(?:sqlite|postgres):\s*(\w+)`)
+	addConstraint  = regexp.MustCompile(`(?i)\badd\s+constraint\b`)
 	ddlFileRE      = regexp.MustCompile(`^pkg/hub/(webchannel_store|webchat_[a-z]+_store)[^/]*\.go$`)
 	ddlLineRE      = regexp.MustCompile(`(?i)\b(drop|rename|alter\s+column)\b`)
 	rewriteLineRE  = regexp.MustCompile(`(?i)\b(update\s+\w+\s+set|delete\s+from)\b`)
@@ -212,7 +219,10 @@ var (
 )
 
 func handWritten(base, head string) ([]string, error) {
-	args := append([]string{"diff", "--name-status", "--no-renames", base, head, "--"}, migrationPaths...)
+	args := []string{"diff", "--name-status", "--no-renames", base, head, "--"}
+	for _, p := range migrationPaths {
+		args = append(args, ":(top)"+p)
+	}
 	out, err := exec.Command("git", args...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("git diff %s %s: %w", base, head, err)
@@ -246,12 +256,15 @@ func handWritten(base, head string) ([]string, error) {
 			if hit != "" {
 				findings = append(findings, "drop logic changed in "+path+": "+hit)
 			}
+		case path == ladderListPath && status == "M":
+			ladder, err := artifactsLadder(base, head)
+			if err != nil {
+				return nil, err
+			}
+			findings = append(findings, ladder...)
 		case ladderFileRE.MatchString(path) || ddlFileRE.MatchString(path):
 			ladder := ladderFileRE.MatchString(path)
-			hit, err := changedLines(base, head, path, false, func(l string) bool {
-				return ddlLineRE.MatchString(l) || (ladder && rewriteLineRE.MatchString(l)) ||
-					(addColumnRE.MatchString(l) && notNullRE.MatchString(l) && !defaultRE.MatchString(l))
-			})
+			hit, err := changedLines(base, head, path, false, func(l string) bool { return destructiveSQL(l, ladder) })
 			if err != nil {
 				return nil, err
 			}
@@ -263,10 +276,107 @@ func handWritten(base, head string) ([]string, error) {
 	return findings, nil
 }
 
+// destructiveSQL reports whether one line of SQL drops, renames or alters a
+// column, adds a constraint, or adds a NOT NULL column without a default;
+// with rewrites, also UPDATE ... SET and DELETE FROM.
+func destructiveSQL(line string, rewrites bool) bool {
+	return ddlLineRE.MatchString(line) || addConstraint.MatchString(line) ||
+		(rewrites && rewriteLineRE.MatchString(line)) ||
+		(addColumnRE.MatchString(line) && notNullRE.MatchString(line) && !defaultRE.MatchString(line))
+}
+
+// artifactsLadder classifies steps added to the artifacts migration list in
+// pkg/artifacts/store_sql.go: a Go-coded step (apply:) is a hand-written data
+// migration; an SQL step is classified by the text of the constants it
+// names, wherever in pkg/artifacts they are defined.
+func artifactsLadder(base, head string) ([]string, error) {
+	diff, err := exec.Command("git", "diff", "-U0", base, head, "--", ":(top)"+ladderListPath).Output()
+	if err != nil {
+		return nil, fmt.Errorf("git diff %s: %w", ladderListPath, err)
+	}
+	var consts map[string]string
+	var findings []string
+	for _, d := range strings.Split(string(diff), "\n") {
+		if !strings.HasPrefix(d, "+") || strings.HasPrefix(d, "+++") {
+			continue
+		}
+		m := ladderEntryRE.FindStringSubmatch(strings.TrimSpace(d[1:]))
+		if m == nil {
+			continue
+		}
+		name, rest := m[1], m[2]
+		if strings.Contains(rest, "apply:") {
+			findings = append(findings, "Go-coded artifacts migration step added: "+name)
+		}
+		for _, ref := range ladderSQLRefRE.FindAllStringSubmatch(rest, -1) {
+			if consts == nil {
+				if consts, err = packageConsts(head, "pkg/artifacts"); err != nil {
+					return nil, err
+				}
+			}
+			text, ok := consts[ref[1]]
+			if !ok {
+				return nil, fmt.Errorf("artifacts migration %s: constant %s not found in pkg/artifacts at %s", name, ref[1], head)
+			}
+			for _, l := range strings.Split(text, "\n") {
+				l = strings.TrimSpace(l)
+				if l != "" && !strings.HasPrefix(l, "--") && destructiveSQL(l, true) {
+					findings = append(findings, fmt.Sprintf("destructive SQL in artifacts migration %s (%s): %s", name, ref[1], l))
+					break
+				}
+			}
+		}
+	}
+	return findings, nil
+}
+
+// packageConsts returns the string constants declared in the non-test Go
+// files of DIR at REV.
+func packageConsts(rev, dir string) (map[string]string, error) {
+	out, err := exec.Command("git", "ls-tree", "--full-tree", "--name-only", rev, "--", dir+"/").Output()
+	if err != nil {
+		return nil, fmt.Errorf("git ls-tree %s %s: %w", rev, dir, err)
+	}
+	consts := map[string]string{}
+	for _, path := range strings.Fields(string(out)) {
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		src, err := gitShow(rev, path)
+		if err != nil {
+			return nil, err
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, src, 0)
+		if err != nil {
+			return nil, fmt.Errorf("%s at %s: %w", path, rev, err)
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs := spec.(*ast.ValueSpec)
+				for i, n := range vs.Names {
+					if i >= len(vs.Values) {
+						break
+					}
+					if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if v, err := strconv.Unquote(lit.Value); err == nil {
+							consts[n.Name] = v
+						}
+					}
+				}
+			}
+		}
+	}
+	return consts, nil
+}
+
 // changedLines returns the first added (and, with removed, removed) line of
 // PATH between BASE and HEAD that is not a comment and satisfies match.
 func changedLines(base, head, path string, removed bool, match func(string) bool) (string, error) {
-	diff, err := exec.Command("git", "diff", "-U0", base, head, "--", path).Output()
+	diff, err := exec.Command("git", "diff", "-U0", base, head, "--", ":(top)"+path).Output()
 	if err != nil {
 		return "", fmt.Errorf("git diff %s: %w", path, err)
 	}

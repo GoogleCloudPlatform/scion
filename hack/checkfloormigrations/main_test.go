@@ -548,3 +548,194 @@ func TestUnreadableSchemaBlobFailsClosed(t *testing.T) {
 		t.Fatalf("run exit %d, want 2", rc)
 	}
 }
+
+// R2-residual (rm-mig-rev r2): artifacts ladder steps whose SQL lives in
+// store_*.go and is registered in store_sql.go.
+func TestArtifactsLadder(t *testing.T) {
+	dir, git, write := gitRepo(t)
+	list := func(entries ...string) string {
+		return "package artifacts\n\nvar migrations = []migration{\n" +
+			"\t{name: migrationInitial, sqlite: sqliteSchema, postgres: postgresSchema},\n" +
+			strings.Join(entries, "") + "}\n"
+	}
+	write("pkg/artifacts/schema.go", "package artifacts\nconst sqliteSchema = `CREATE TABLE a (x TEXT)`\nconst postgresSchema = sqliteSchema\n")
+	write("pkg/artifacts/store_sql.go", list())
+	write("pkg/artifacts/store_grants.go", "package artifacts\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	base := git("rev-parse", "HEAD")
+
+	write("pkg/artifacts/store_review_requests.go", "package artifacts\n"+
+		"const migrationReviewRequests = \"0015_review_requests\"\n"+
+		"const sqliteReviewRequests = `\n-- drop nothing in a comment\nALTER TABLE artifact_review_request DROP COLUMN note;\n`\n"+
+		"const postgresReviewRequests = `ALTER TABLE artifact_review_request DROP COLUMN note`\n"+
+		"const migrationSessions = \"0013_sessions\"\n"+
+		"const sqliteSessions = `CREATE TABLE IF NOT EXISTS s (id TEXT PRIMARY KEY)`\n"+
+		"const postgresSessions = `CREATE TABLE IF NOT EXISTS s (id TEXT PRIMARY KEY)`\n")
+	write("pkg/artifacts/store_grants.go", "package artifacts\nimport \"fmt\"\nvar errDrop = fmt.Errorf(\"artifacts: drop grants: %w\", nil)\n")
+	write("pkg/artifacts/store_sql.go", list(
+		"\t{name: migrationSessions, sqlite: sqliteSessions, postgres: postgresSessions},\n",
+		"\t{name: migrationLadder, apply: applyLadder},\n",
+		"\t{name: migrationReviewRequests, sqlite: sqliteReviewRequests, postgres: postgresReviewRequests},\n",
+	))
+	git("add", "-A")
+	git("commit", "-q", "-m", "head")
+	chdir(t, dir)
+	got, err := handWritten(base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"Go-coded artifacts migration step added: migrationLadder",
+		"destructive SQL in artifacts migration migrationReviewRequests (sqliteReviewRequests): ALTER TABLE artifact_review_request DROP COLUMN note;",
+		"destructive SQL in artifacts migration migrationReviewRequests (postgresReviewRequests): ALTER TABLE artifact_review_request DROP COLUMN note",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+
+	// A step naming a constant that does not exist fails closed.
+	write("pkg/artifacts/store_sql.go", list("\t{name: migrationGhost, sqlite: sqliteGhost, postgres: postgresGhost},\n"))
+	git("add", "-A")
+	git("commit", "-q", "-m", "ghost")
+	if _, err := handWritten(base, "HEAD"); err == nil || !strings.Contains(err.Error(), "sqliteGhost") {
+		t.Errorf("missing constant: err = %v, want a not-found error", err)
+	}
+}
+
+func TestLadderRewriteAndRemovedLines(t *testing.T) {
+	dir, git, write := gitRepo(t)
+	write("pkg/artifacts/schema.go", "package artifacts\nconst old = `UPDATE a SET x = 1`\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	base := git("rev-parse", "HEAD")
+	chdir(t, dir)
+
+	// Removing a destructive line is not itself destructive.
+	write("pkg/artifacts/schema.go", "package artifacts\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "remove")
+	if got, err := handWritten(base, "HEAD"); err != nil || got != nil {
+		t.Errorf("removed line: got %q, %v; want nothing", got, err)
+	}
+
+	write("pkg/artifacts/schema.go", "package artifacts\nconst rw = `UPDATE artifact_grant SET permission = ?`\nconst ck = `ALTER TABLE artifact_grant ADD CONSTRAINT p CHECK (permission <> '')`\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "rewrite")
+	got, err := handWritten(base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"destructive SQL migration step in pkg/artifacts/schema.go: const rw = `UPDATE artifact_grant SET permission = ?`"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("UPDATE ... SET: got %q", got)
+	}
+	write("pkg/artifacts/schema.go", "package artifacts\nconst ck = `ALTER TABLE artifact_grant ADD CONSTRAINT p CHECK (permission <> '')`\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "constraint")
+	if got, err := handWritten(base, "HEAD"); err != nil || len(got) != 1 || !strings.Contains(got[0], "ADD CONSTRAINT") {
+		t.Errorf("ADD CONSTRAINT: got %q, %v", got, err)
+	}
+}
+
+// O5 (rm-mig-rev r2): running from a subdirectory must see the same changes.
+func TestRunFromSubdirectory(t *testing.T) {
+	dir, git, write := gitRepo(t)
+	write(schemaPath, baseSchema)
+	write("pkg/ent/entc/client.go", "package entc\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	base := git("rev-parse", "HEAD")
+	write(schemaPath, strings.Replace(baseSchema, `{Name: "name", Type: field.TypeString},`, `{Name: "name", Type: field.TypeString, Nullable: true},`, 1))
+	write("pkg/ent/entc/migrate_x.go", "package entc\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "head")
+
+	chdir(t, dir)
+	fromRoot, err := check(base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fromRoot) == 0 {
+		t.Fatal("no findings from the root")
+	}
+	chdir(t, filepath.Join(dir, "pkg", "ent"))
+	fromSub, err := check(base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(fromSub, fromRoot) {
+		t.Errorf("from a subdirectory: got %q, want %q", fromSub, fromRoot)
+	}
+}
+
+// O7 (rm-mig-rev r2): the existing-column and nullable conditions of the
+// added-FK rule, tested independently, and FKs between new tables.
+func TestForeignKeyConditionsIndependent(t *testing.T) {
+	withFK := func(newCol, column, onDelete string) string {
+		after := baseSchema
+		if newCol != "" {
+			after = edit(t, `{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+	}`, `{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+		`+newCol+`,
+	}`)
+		}
+		return strings.Replace(after, `				OnDelete:   schema.SetNull,
+			},
+		},`, `				OnDelete:   schema.SetNull,
+			},
+			{
+				Symbol:     "agents_fk_extra",
+				Columns:    []*schema.Column{`+column+`},
+				RefColumns: []*schema.Column{AgentsColumns[0]},
+				OnDelete:   `+onDelete+`,
+			},
+		},`, 1)
+	}
+	want := []string{"foreign key added on existing table: agents.agents_fk_extra"}
+	// Existing column that is nullable, with CASCADE: older binaries may
+	// already write values that violate it.
+	if got := classify(t, withFK("", "AgentsColumns[3]", "schema.Cascade")); !reflect.DeepEqual(got, want) {
+		t.Errorf("existing nullable column: got %q", got)
+	}
+	// New NOT NULL column with a default, with CASCADE: older binaries insert
+	// the default, which may violate it.
+	if got := classify(t, withFK(`{Name: "owner_id", Type: field.TypeUUID, Default: "00000000-0000-0000-0000-000000000000"}`, "AgentsColumns[4]", "schema.Cascade")); !reflect.DeepEqual(got, want) {
+		t.Errorf("new defaulted NOT NULL column: got %q", got)
+	}
+
+	// A new table's FK to another new table is safe whatever its action.
+	after := edit(t, `)
+
+func init() {`, `	ParentsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+	}
+	ParentsTable = &schema.Table{
+		Name:       "parents",
+		Columns:    ParentsColumns,
+		PrimaryKey: []*schema.Column{ParentsColumns[0]},
+	}
+	ChildrenColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "parent_id", Type: field.TypeUUID},
+	}
+	ChildrenTable = &schema.Table{
+		Name:       "children",
+		Columns:    ChildrenColumns,
+		PrimaryKey: []*schema.Column{ChildrenColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "children_parents_children",
+				Columns:    []*schema.Column{ChildrenColumns[1]},
+				RefColumns: []*schema.Column{ParentsColumns[0]},
+			},
+		},
+	}
+)
+
+func init() {
+	ChildrenTable.ForeignKeys[0].RefTable = ParentsTable`)
+	if got := classify(t, after); got != nil {
+		t.Errorf("FK between new tables: got %q, want nothing", got)
+	}
+}
