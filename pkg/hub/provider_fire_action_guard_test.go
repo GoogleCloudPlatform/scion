@@ -30,7 +30,7 @@ import (
 
 // TestProviderActionFireCallSiteGuard enforces app-shaped-source-seams.md §2.1
 // condition (v): ProviderAction.Fire may only be invoked from:
-//  1. pkg/hub/provider_fire_action.go ((*providerFireAction).Fire — the
+//  1. pkg/hub/action_provider_fire.go ((*providerFireAction).Fire — the
 //     dispatcher's leased fire row), and
 //  2. pkg/hub/action_github_comment.go ((*Server).postDispatchAgentAckComment —
 //     the single named exception: the dispatcher's AfterRecord ack comment
@@ -40,7 +40,7 @@ import (
 // third entry point can obtain a ProviderAction and invoke Fire directly.
 func TestProviderActionFireCallSiteGuard(t *testing.T) {
 	allowedFireSites := map[string]map[string]bool{
-		"provider_fire_action.go":  {"Fire": true},
+		"action_provider_fire.go":  {"Fire": true},
 		"action_github_comment.go": {"postDispatchAgentAckComment": true},
 	}
 	allowedAccessorSites := map[string]map[string]bool{
@@ -136,7 +136,7 @@ func TestProviderActionFireCallSiteGuard(t *testing.T) {
 	require.NoError(t, err)
 
 	// Ensure both expected sites were actually observed so the guard cannot silently rot.
-	assert.True(t, foundFireSites["provider_fire_action.go:Fire"], "expected ProviderAction.Fire call in provider_fire_action.go:Fire")
+	assert.True(t, foundFireSites["action_provider_fire.go:Fire"], "expected ProviderAction.Fire call in action_provider_fire.go:Fire")
 	assert.True(t, foundFireSites["action_github_comment.go:postDispatchAgentAckComment"], "expected ProviderAction.Fire call in action_github_comment.go:postDispatchAgentAckComment")
 	assert.True(t, foundAccessorSites["action_github_comment.go:newGitHubCommentFireAction"], "expected GitHubSourceCommentAction call in newGitHubCommentFireAction")
 	assert.True(t, foundAccessorSites["action_github_comment.go:postDispatchAgentAckComment"], "expected GitHubSourceCommentAction call in postDispatchAgentAckComment")
