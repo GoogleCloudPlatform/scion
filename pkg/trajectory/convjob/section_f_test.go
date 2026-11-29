@@ -142,13 +142,13 @@ func TestConvertJob_TransientHandlerIONoFailedMarker(t *testing.T) {
 // completing a release with a degraded session.
 func TestConvertJob_ATIFBuildIOErrorNeverCompletesDegraded(t *testing.T) {
 	sa := &sessionAccum{
-		meta: telemetrycontract.SessionMeta{
+		Meta: telemetrycontract.SessionMeta{
 			SessionID:          "s1",
 			NativeRelativePath: ".claude/projects/-w/s1.jsonl",
 			Agent:              telemetrycontract.ATIFAgent{Name: "claude", Version: "2.1.0"},
 		},
-		stepsFile: filepath.Join(t.TempDir(), "nonexistent-steps.jsonl"),
-		stepCount: 1,
+		StepsFile: filepath.Join(t.TempDir(), "nonexistent-steps.jsonl"),
+		StepCount: 1,
 	}
 	attr := l1.RunAttribution{
 		HubID: "h1", OriginHubID: "h1", ProjectID: "p1", AgentID: "a1", RunID: "r1",

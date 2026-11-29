@@ -31,7 +31,7 @@ import (
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
-	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob/stream"
 )
 
 // MinDeterminismRuns is the minimum number of repeated in-process conversions
@@ -188,9 +188,10 @@ func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, opts *Con
 	cfg := resolveConformanceOptions(opts)
 
 	// 1. Primary oracle: run the convert job's REAL per-line ingestion and
-	// ATIF trajectory assembly path, asserting zero drops/merges/degradations.
+	// ATIF trajectory assembly path (pkg/trajectory/convjob/stream), asserting
+	// zero drops/merges/degradations.
 	if len(lines) > 0 {
-		verifyRes, err := convjob.VerifyConverterStream(lines, convjob.StreamVerifyOptions{
+		verifyRes, err := stream.VerifyConverterStream(lines, stream.VerifyOptions{
 			Harness:           harness,
 			ParserVersion:     harness + "-1",
 			MaxSessionsPerRun: cfg.MaxSessionsPerRun,
