@@ -24,7 +24,53 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+// MinSnapshotProductionDeadline is the minimum remaining context deadline
+// required to start a new SQLite VACUUM INTO or export subprocess. When a
+// short-budget round (such as pre_stop) has less time remaining, new snapshot
+// production is skipped so final JSONL shipping is not starved and the child
+// is not immediately killed.
+const MinSnapshotProductionDeadline = 2 * time.Second
+
+func recordPrunedGenerationFloor(st *State, runID, artPath string, entry *ArtifactState) {
+	if st == nil || entry == nil {
+		return
+	}
+	if entry.Generation == 0 && generationIsProvablyEmpty(entry) {
+		return
+	}
+	if st.PrunedGenerationFloorsRunID != runID {
+		st.PrunedGenerationFloors = make(map[string]int)
+		st.PrunedGenerationFloorsRunID = runID
+	}
+	if st.PrunedGenerationFloors == nil {
+		st.PrunedGenerationFloors = make(map[string]int)
+	}
+	if prev, ok := st.PrunedGenerationFloors[artPath]; !ok || entry.Generation > prev {
+		st.PrunedGenerationFloors[artPath] = entry.Generation
+	}
+}
+
+func applyPrunedGenerationFloorLocked(st *State, runID, artPath string, entry *ArtifactState, offset int64, guardHash string, guardLen int) {
+	if st == nil || entry == nil || len(st.PrunedGenerationFloors) == 0 {
+		return
+	}
+	if st.PrunedGenerationFloorsRunID != runID {
+		st.PrunedGenerationFloors = nil
+		st.PrunedGenerationFloorsRunID = ""
+		return
+	}
+	floor, ok := st.PrunedGenerationFloors[artPath]
+	if !ok {
+		return
+	}
+	for entry.Generation <= floor {
+		startGenerationLocked(entry, offset, guardHash, guardLen, GenReasonPrunedRetrack, true)
+	}
+	delete(st.PrunedGenerationFloors, artPath)
+}
 
 // SnapshotProducer produces a consistent point-in-time SQLite snapshot of
 // srcPath at dstPath (a non-existent path inside the shipper's private 0700
@@ -230,6 +276,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			UpdatedAt:          &now,
 		}
 		startGenerationLocked(entry, 0, "", 0, "", false)
+		applyPrunedGenerationFloorLocked(st, s.cfg.RunID, art.NativeRelativePath, entry, 0, "", 0)
 		setBaselineOnceLocked(entry, false, 0, "", 0)
 		st.Artifacts[art.NativeRelativePath] = entry
 	} else {
@@ -301,6 +348,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 		} else {
 			_ = removeTmpFileNoFollow(resolvedHome, snap.TempName)
 			entry.SnapshotInProgress = nil
+			entry.SnapshotAttemptedAt = nil
 			startGenerationLocked(entry, 0, "", 0, GenReasonSnapshotAbandoned, true)
 			res.GenerationBumps++
 			entry.UpdatedAt = &now
@@ -324,7 +372,17 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 		if minInterval <= 0 {
 			minInterval = DefaultSnapshotMinInterval
 		}
-		if !ignoreInterval && entry.SnapshotCommittedAt != nil && now.Sub(*entry.SnapshotCommittedAt) < minInterval {
+		lastSnap := entry.SnapshotCommittedAt
+		if entry.SnapshotAttemptedAt != nil && (lastSnap == nil || entry.SnapshotAttemptedAt.After(*lastSnap)) {
+			lastSnap = entry.SnapshotAttemptedAt
+		}
+		if !ignoreInterval && lastSnap != nil && now.Sub(*lastSnap) < minInterval {
+			return false, nil
+		}
+
+		// Skip starting a new snapshot/export subprocess when the remaining
+		// round deadline is too short to complete safely (e.g. tail of pre_stop).
+		if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) < MinSnapshotProductionDeadline {
 			return false, nil
 		}
 
@@ -360,6 +418,9 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			return false, nil
 		}
 		dstPath := filepath.Join(tmpDir, tmpName)
+
+		attemptTime := now
+		entry.SnapshotAttemptedAt = &attemptTime
 
 		var prodErr error
 		if art.Kind == ArtifactKindExport {

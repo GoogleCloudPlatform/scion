@@ -58,6 +58,9 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := procreap.RunManaged(cmd); err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("dropped-privilege vacuum-sqlite cancelled: %w", ctx.Err())
+			}
 			msg := strings.TrimSpace(stderr.String())
 			if msg != "" {
 				return fmt.Errorf("dropped-privilege vacuum-sqlite failed: %w: %s", err, msg)

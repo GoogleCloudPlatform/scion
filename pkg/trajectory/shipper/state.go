@@ -65,6 +65,7 @@ const (
 	GenReasonRebaseline        = "rebaseline"
 	GenReasonSnapshot          = "snapshot"
 	GenReasonSnapshotAbandoned = "snapshot_abandoned"
+	GenReasonPrunedRetrack     = "pruned_retrack"
 )
 
 // Sentinel errors returned by shipper filesystem safety checks.
@@ -158,23 +159,25 @@ type InProgressSnapshot struct {
 // State is the durable state persisted to <home>/.scion/trajectory-shipper/state.json.
 // Unknown top-level JSON fields are preserved in Extra across load/save cycles.
 type State struct {
-	Version                  int                       `json:"version"`
-	Harness                  string                    `json:"harness,omitempty"`
-	OriginHubID              string                    `json:"origin_hub_id,omitempty"`
-	Baselined                bool                      `json:"baselined"`
-	BaselinedAt              *time.Time                `json:"baselined_at,omitempty"`
-	LastRebaselineReason     string                    `json:"last_rebaseline_reason,omitempty"`
-	LastRebaselineAt         *time.Time                `json:"last_rebaseline_at,omitempty"`
-	RefusedPendingRebaseline bool                      `json:"refused_pending_rebaseline,omitempty"`
-	BackfillExisting         bool                      `json:"backfill_existing,omitempty"`
-	DeferredBaselinePrefixes []string                  `json:"deferred_baseline_prefixes,omitempty"`
-	NextStartPath            string                    `json:"next_start_path,omitempty"`
-	Truncated                bool                      `json:"truncated,omitempty"`
-	TruncatedRunID           string                    `json:"truncated_run_id,omitempty"`
-	TruncatedReason          string                    `json:"truncated_reason,omitempty"`
-	RunBytesShipped          int64                     `json:"run_bytes_shipped,omitempty"`
-	RunBytesShippedRunID     string                    `json:"run_bytes_shipped_run_id,omitempty"`
-	Artifacts                map[string]*ArtifactState `json:"artifacts"`
+	Version                     int                       `json:"version"`
+	Harness                     string                    `json:"harness,omitempty"`
+	OriginHubID                 string                    `json:"origin_hub_id,omitempty"`
+	Baselined                   bool                      `json:"baselined"`
+	BaselinedAt                 *time.Time                `json:"baselined_at,omitempty"`
+	LastRebaselineReason        string                    `json:"last_rebaseline_reason,omitempty"`
+	LastRebaselineAt            *time.Time                `json:"last_rebaseline_at,omitempty"`
+	RefusedPendingRebaseline    bool                      `json:"refused_pending_rebaseline,omitempty"`
+	BackfillExisting            bool                      `json:"backfill_existing,omitempty"`
+	DeferredBaselinePrefixes    []string                  `json:"deferred_baseline_prefixes,omitempty"`
+	NextStartPath               string                    `json:"next_start_path,omitempty"`
+	Truncated                   bool                      `json:"truncated,omitempty"`
+	TruncatedRunID              string                    `json:"truncated_run_id,omitempty"`
+	TruncatedReason             string                    `json:"truncated_reason,omitempty"`
+	RunBytesShipped             int64                     `json:"run_bytes_shipped,omitempty"`
+	RunBytesShippedRunID        string                    `json:"run_bytes_shipped_run_id,omitempty"`
+	PrunedGenerationFloors      map[string]int            `json:"pruned_generation_floors,omitempty"`
+	PrunedGenerationFloorsRunID string                    `json:"pruned_generation_floors_run_id,omitempty"`
+	Artifacts                   map[string]*ArtifactState `json:"artifacts"`
 
 	// Extra preserves unknown JSON fields for forward compatibility.
 	Extra map[string]json.RawMessage `json:"-"`
@@ -217,6 +220,7 @@ type ArtifactState struct {
 	SnapshotSHA256        string              `json:"snapshot_sha256,omitempty"`
 	SnapshotSize          int64               `json:"snapshot_size,omitempty"`
 	SnapshotCommittedAt   *time.Time          `json:"snapshot_committed_at,omitempty"`
+	SnapshotAttemptedAt   *time.Time          `json:"snapshot_attempted_at,omitempty"`
 	SnapshotSourceSize    int64               `json:"snapshot_source_size,omitempty"`
 	SnapshotSourceMtimeNS int64               `json:"snapshot_source_mtime_ns,omitempty"`
 	SnapshotWALSize       int64               `json:"snapshot_wal_size,omitempty"`
@@ -242,23 +246,25 @@ func (a *ArtifactState) Key() ArtifactKey {
 type stateAlias State
 
 var knownStateFields = map[string]struct{}{
-	"version":                    {},
-	"harness":                    {},
-	"origin_hub_id":              {},
-	"baselined":                  {},
-	"baselined_at":               {},
-	"last_rebaseline_reason":     {},
-	"last_rebaseline_at":         {},
-	"refused_pending_rebaseline": {},
-	"backfill_existing":          {},
-	"deferred_baseline_prefixes": {},
-	"next_start_path":            {},
-	"truncated":                  {},
-	"truncated_run_id":           {},
-	"truncated_reason":           {},
-	"run_bytes_shipped":          {},
-	"run_bytes_shipped_run_id":   {},
-	"artifacts":                  {},
+	"version":                         {},
+	"harness":                         {},
+	"origin_hub_id":                   {},
+	"baselined":                       {},
+	"baselined_at":                    {},
+	"last_rebaseline_reason":          {},
+	"last_rebaseline_at":              {},
+	"refused_pending_rebaseline":      {},
+	"backfill_existing":               {},
+	"deferred_baseline_prefixes":      {},
+	"next_start_path":                 {},
+	"truncated":                       {},
+	"truncated_run_id":                {},
+	"truncated_reason":                {},
+	"run_bytes_shipped":               {},
+	"run_bytes_shipped_run_id":        {},
+	"pruned_generation_floors":        {},
+	"pruned_generation_floors_run_id": {},
+	"artifacts":                       {},
 }
 
 // UnmarshalJSON decodes State while preserving unknown fields in Extra.
@@ -346,6 +352,7 @@ var knownArtifactStateFields = map[string]struct{}{
 	"snapshot_sha256":          {},
 	"snapshot_size":            {},
 	"snapshot_committed_at":    {},
+	"snapshot_attempted_at":    {},
 	"snapshot_source_size":     {},
 	"snapshot_source_mtime_ns": {},
 	"snapshot_wal_size":        {},

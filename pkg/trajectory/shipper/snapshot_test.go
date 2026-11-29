@@ -266,7 +266,18 @@ func TestSnapshotDedupeAndIntervalRules(t *testing.T) {
 	assert.Equal(t, 0, r3.SegmentsShipped)
 	assert.Equal(t, int32(2), vacuumCalls.Load())
 
-	// Modify DB content after interval has passed (> 5m since round 1): ships generation 1!
+	// O3: Touch mtime again only 1 minute after the deduped attempt (< 5m):
+	// rate-limited from SnapshotAttemptedAt so VACUUM is NOT re-run!
+	now = now.Add(1 * time.Minute)
+	future2 := future.Add(time.Minute)
+	require.NoError(t, os.Chtimes(dbPath, future2, future2))
+	r3b, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Equal(t, 0, r3b.SegmentsShipped)
+	assert.Equal(t, int32(2), vacuumCalls.Load(), "attempt rate limit must prevent repeated VACUUM on deduped touches")
+
+	// Modify DB content after interval has passed (> 5m since last attempt): ships generation 1!
+	now = now.Add(6 * time.Minute)
 	insertSQLiteRow(t, dbPath, "second-row")
 	r4, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
 	require.NoError(t, err)
@@ -527,8 +538,11 @@ func TestExportArtifact_FakeRunnerCapAndTimeout(t *testing.T) {
 	assert.Empty(t, tmpEntries)
 
 	// 3. Missing ExportRunner fails closed with ErrExportRunnerNotConfigured.
+	homeNoRunner := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(homeNoRunner, ".fake-export"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(homeNoRunner, ".fake-export/state.marker"), []byte("v1"), 0o600))
 	sNoRunner, err := New(Config{
-		HomeDir:          homeBig,
+		HomeDir:          homeNoRunner,
 		RunID:            "run-exp-none",
 		Spec:             spec,
 		BackfillExisting: true,
@@ -696,4 +710,126 @@ func TestSnapshotTempDiskCap_AggregateAcrossMultipleDBs(t *testing.T) {
 			"round %d: aggregate tmp/ size (%d) must not exceed MaxRunBytes (%d)", round, totalBytes, runCap)
 		assert.Greater(t, totalBytes, int64(0), "at least one snapshot temp file should be retained for retry")
 	}
+}
+
+func TestPrune_RetrackedPathAdvancesGenerationFloor(t *testing.T) {
+	home := t.TempDir()
+	rel := ".claude/projects/-workspace/sess-retrack.jsonl"
+	fullPath := filepath.Join(home, filepath.FromSlash(rel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(fullPath), 0o755))
+
+	// Pre-existing 20-byte baseline before capture starts.
+	require.NoError(t, os.WriteFile(fullPath, []byte("{\"baseline\":\"0001\"}\n"), 0o600))
+
+	up := newRecordingUploader(nil)
+	s, err := New(Config{
+		HomeDir:  home,
+		RunID:    "run-retrack",
+		Harness:  "claude",
+		Uploader: up,
+	})
+	require.NoError(t, err)
+	_, err = s.Baseline(context.Background())
+	require.NoError(t, err)
+
+	// Append new bytes after baseline offset 20 and ship -> commits gen 0 [20, 31).
+	f, err := os.OpenFile(fullPath, os.O_WRONLY|os.O_APPEND, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString("{\"new\":10}\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, r1.SegmentsShipped)
+	require.Len(t, up.segments, 1)
+	assert.Equal(t, 0, up.segments[0].Generation)
+	assert.Equal(t, int64(20), up.segments[0].ByteStart)
+	assert.Equal(t, int64(31), up.segments[0].ByteEnd)
+
+	// Delete the file and run 3 full scans -> pruned, floor 0 recorded.
+	require.NoError(t, os.Remove(fullPath))
+	for i := 0; i < 3; i++ {
+		_, err = s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+	}
+	st, _, err := LoadState(home)
+	require.NoError(t, err)
+	assert.NotContains(t, st.Artifacts, rel)
+	assert.Equal(t, 0, st.PrunedGenerationFloors[rel])
+
+	// Recreate the same path with completely different content starting at offset 0.
+	// Must start in generation 1 (floor+1), NEVER overlapping generation 0!
+	require.NoError(t, os.WriteFile(fullPath, []byte("{\"recreated\":\"new-content-longer-than-20\"}\n"), 0o600))
+	r2, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, r2.SegmentsShipped)
+	require.Len(t, up.segments, 2)
+	assert.Equal(t, 1, up.segments[1].Generation, "re-tracked path must advance past pruned generation floor")
+	assert.Equal(t, int64(0), up.segments[1].ByteStart)
+
+	// Verify no two committed segments in the same generation overlap.
+	byGen := make(map[int][]Segment)
+	for _, seg := range up.segments {
+		byGen[seg.Generation] = append(byGen[seg.Generation], seg)
+	}
+	for gen, segs := range byGen {
+		for i := 0; i < len(segs); i++ {
+			for j := i + 1; j < len(segs); j++ {
+				a, b := segs[i], segs[j]
+				overlaps := a.ByteStart < b.ByteEnd && b.ByteStart < a.ByteEnd
+				assert.False(t, overlaps, "gen %d has overlapping segments [%d,%d) and [%d,%d)", gen, a.ByteStart, a.ByteEnd, b.ByteStart, b.ByteEnd)
+			}
+		}
+	}
+}
+
+func TestFinalRound_ShipsJSONLBeforeSnapshotAndRespectsShortDeadline(t *testing.T) {
+	home := t.TempDir()
+	// Antigravity has both a snapshot rule (.db) and a jsonl_append rule (brain transcript).
+	dbRel := ".gemini/antigravity-cli/conversations/conv-order.db"
+	jsonlRel := ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl"
+	dbPath := filepath.Join(home, filepath.FromSlash(dbRel))
+	jsonlPath := filepath.Join(home, filepath.FromSlash(jsonlRel))
+
+	createTestSQLiteDB(t, dbPath, []string{"order-test"}, false)
+	require.NoError(t, os.MkdirAll(filepath.Dir(jsonlPath), 0o755))
+	require.NoError(t, os.WriteFile(jsonlPath, []byte("{\"turn\":1}"), 0o600)) // no trailing newline -> final tail
+
+	var shippedOrder []ArtifactKind
+	up := newRecordingUploader(func(_ context.Context, seg Segment) (ShipResult, error) {
+		shippedOrder = append(shippedOrder, seg.ArtifactKind)
+		return ShipResult{Outcome: OutcomeCommitted, SegmentID: "seg-ok"}, nil
+	})
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-order",
+		Harness:          "antigravity",
+		BackfillExisting: true,
+		Uploader:         up,
+	})
+	require.NoError(t, err)
+
+	// 1. PreStop/Final round with ample deadline: JSONL ships BEFORE snapshot.
+	r1, err := s.RunRound(context.Background(), RoundOptions{Final: true, Reason: ReasonPreStop})
+	require.NoError(t, err)
+	require.Equal(t, 2, r1.SegmentsShipped)
+	require.Equal(t, []ArtifactKind{ArtifactKindJSONLAppend, ArtifactKindSnapshot}, shippedOrder)
+
+	// 2. Short remaining deadline (< MinSnapshotProductionDeadline): snapshot
+	//    production is skipped cleanly without error, while JSONL still ships.
+	insertSQLiteRow(t, dbPath, "after-short-deadline")
+	f, err := os.OpenFile(jsonlPath, os.O_WRONLY|os.O_APPEND, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString("\n{\"turn\":2}")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	shippedOrder = nil
+	shortCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	r2, err := s.RunRound(shortCtx, RoundOptions{Final: true, Reason: ReasonPreStop})
+	require.NoError(t, err)
+	require.Empty(t, r2.ArtifactErrors)
+	assert.Equal(t, []ArtifactKind{ArtifactKindJSONLAppend}, shippedOrder, "short deadline should ship JSONL and skip new snapshot production")
 }

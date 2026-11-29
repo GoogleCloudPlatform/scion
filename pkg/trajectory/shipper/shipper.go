@@ -429,6 +429,7 @@ func (s *Shipper) rebaselineLocked(ctx context.Context, st *State, reason string
 				}
 				st.Artifacts[art.NativeRelativePath] = entry
 				startGenerationLocked(entry, 0, "", 0, "", false)
+				applyPrunedGenerationFloorLocked(st, s.cfg.RunID, art.NativeRelativePath, entry, 0, "", 0)
 			} else {
 				if entry.OriginHubID != "" {
 					originHubID = entry.OriginHubID
@@ -753,6 +754,11 @@ func (s *Shipper) ResetForRun(ctx context.Context, runID string) error {
 		clearRunTruncation(st)
 		changed = true
 	}
+	if len(st.PrunedGenerationFloors) > 0 && (runID == "" || st.PrunedGenerationFloorsRunID != runID) {
+		st.PrunedGenerationFloors = nil
+		st.PrunedGenerationFloorsRunID = ""
+		changed = true
+	}
 	for _, entry := range st.Artifacts {
 		if entry.Rejected && (runID == "" || entry.RejectedRunID != runID) {
 			entry.Rejected = false
@@ -1032,10 +1038,28 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 	completedFullScan := true
 	stateDirty := originHubDirty
 	if n > 0 {
+		ordered := disc.Artifacts
+		isFinalRound := opts.Final || opts.Reason == ReasonSessionEnd || opts.Reason == ReasonPreStop
+		if isFinalRound {
+			// In final / session_end / pre_stop rounds, ship jsonl_append
+			// artifacts before snapshot/export artifacts so a slow VACUUM INTO
+			// cannot starve final JSONL tail shipping under a short stop budget.
+			ordered = make([]DiscoveredArtifact, 0, n)
+			for _, a := range disc.Artifacts {
+				if a.Kind != ArtifactKindSnapshot && a.Kind != ArtifactKindExport {
+					ordered = append(ordered, a)
+				}
+			}
+			for _, a := range disc.Artifacts {
+				if a.Kind == ArtifactKindSnapshot || a.Kind == ArtifactKindExport {
+					ordered = append(ordered, a)
+				}
+			}
+		}
 		start := 0
-		if st.NextStartPath != "" {
+		if !isFinalRound && st.NextStartPath != "" {
 			idx := sort.Search(n, func(i int) bool {
-				return disc.Artifacts[i].NativeRelativePath >= st.NextStartPath
+				return ordered[i].NativeRelativePath >= st.NextStartPath
 			})
 			if idx < n {
 				start = idx
@@ -1046,9 +1070,9 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 		for i := 0; i < n; i++ {
 			idx := (start + i) % n
 			lastIdx = idx
-			art := disc.Artifacts[idx]
+			art := ordered[idx]
 			if err := ctx.Err(); err != nil {
-				st.NextStartPath = disc.Artifacts[(lastIdx+1)%n].NativeRelativePath
+				st.NextStartPath = ordered[(lastIdx+1)%n].NativeRelativePath
 				_ = SaveState(s.cfg.HomeDir, st)
 				return res, err
 			}
@@ -1070,7 +1094,7 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 				stopRound, err = s.shipArtifactLocked(ctx, resolvedHome, st, art, effectiveMaxSeg, opts.Final, &remainingBudget, res)
 			}
 			if err != nil {
-				st.NextStartPath = disc.Artifacts[(lastIdx+1)%n].NativeRelativePath
+				st.NextStartPath = ordered[(lastIdx+1)%n].NativeRelativePath
 				_ = SaveState(s.cfg.HomeDir, st)
 				return res, err
 			}
@@ -1079,7 +1103,7 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 			}
 			if stopRound {
 				completedFullScan = false
-				nextPath := disc.Artifacts[(lastIdx+1)%n].NativeRelativePath
+				nextPath := ordered[(lastIdx+1)%n].NativeRelativePath
 				if st.NextStartPath != nextPath {
 					st.NextStartPath = nextPath
 					stateDirty = true
@@ -1104,7 +1128,7 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 			if firstBudgetSkipIdx >= 0 {
 				nextIdx = firstBudgetSkipIdx
 			}
-			nextPath := disc.Artifacts[nextIdx].NativeRelativePath
+			nextPath := ordered[nextIdx].NativeRelativePath
 			if st.NextStartPath != nextPath {
 				st.NextStartPath = nextPath
 				stateDirty = true
@@ -1161,6 +1185,7 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 			entry.AbsentRounds++
 			stateDirty = true
 			if entry.AbsentRounds > MaxAbsentRoundsBeforePrune {
+				recordPrunedGenerationFloor(st, s.cfg.RunID, path, entry)
 				delete(st.Artifacts, path)
 			}
 		}
@@ -1238,6 +1263,7 @@ func (s *Shipper) shipArtifactLocked(
 			UpdatedAt:          &now,
 		}
 		startGenerationLocked(entry, 0, "", 0, "", false)
+		applyPrunedGenerationFloorLocked(st, s.cfg.RunID, art.NativeRelativePath, entry, 0, "", 0)
 		setBaselineOnceLocked(entry, false, 0, "", 0)
 		st.Artifacts[art.NativeRelativePath] = entry
 	} else {
