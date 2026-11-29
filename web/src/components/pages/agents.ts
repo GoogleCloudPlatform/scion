@@ -105,6 +105,7 @@ import {
 import { replaceSearch } from '../../client/navigation.js';
 import '../shared/filter-box/filter-box.js';
 import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box/filter-box.js';
+import { formatAgentWindowFilterCount } from './agent-filter-count.js';
 import {
   buildAgentValueSuggestions,
   canLiveAddAgent,
@@ -133,6 +134,7 @@ import {
   collectMissingAncestorIds,
   expandGraphMatchesWithAncestors,
   fetchMissingGraphAncestors,
+  isEmptyGraphQuery,
   type GraphFilterResult,
 } from './agent-graph-filter.js';
 import '../shared/messageability-indicator.js';
@@ -277,6 +279,10 @@ export class ScionPageAgents extends LitElement {
   /** The server `?q=` that the currently adopted local set (`this.agents`) was fetched with. */
   private loadedServerQ = '';
   private committedHasClientOnly = false;
+  /** True iff `this.agents` holds the complete unfiltered set for this scope. */
+  private agentsIsUnfiltered = false;
+  @state()
+  private filterCommitSeq = 0;
 
   private get filterContext(): AgentFilterContext {
     return {
@@ -916,6 +922,7 @@ export class ScionPageAgents extends LitElement {
     this.filterNotice = '';
     this.filterQueryText = e.detail.value;
     this.filterQuery = e.detail.query;
+    this.filterCommitSeq++;
     this.syncQueryToUrl(e.detail.value);
     const fq = e.detail.query;
     const nextQ = e.detail.serverQ;
@@ -955,6 +962,7 @@ export class ScionPageAgents extends LitElement {
     this.filterNotice = edit.notice ?? '';
     if (next === this.filterQueryText) return;
     this.filterQueryText = next;
+    this.filterCommitSeq++;
     this.syncQueryToUrl(next);
     const parsed = parseFilterQuery(next, knownKeysFor(AGENTS_FILTER_SCHEMA));
     if (!parsed.error && parsed.query) {
@@ -1003,6 +1011,7 @@ export class ScionPageAgents extends LitElement {
    * refresh then costs nothing (the phase changes arrive live).
    */
   private adoptCompleteSet(): void {
+    this.agentsIsUnfiltered = this.loadedServerQ === '';
     this.agentWindow.adoptDrain({
       complete: true,
       capped: false,
@@ -1236,12 +1245,15 @@ export class ScionPageAgents extends LitElement {
           partial: false,
           isMember: (agent) => canLiveAddAgent(fq, agent, this.filterContext),
         }).agents;
+        this.agentsIsUnfiltered =
+          serverQ === '' || (loadedQ === '' && data.complete === true && data.stats !== undefined);
         this.agentWindow.setSmall(epoch.sawResync);
         this.markCompleteSet(loadedQ);
       } else {
         // Paged: `this.agents` stays empty; stats and Stop-all read the
         // member index through the window.
         this.agents = [];
+        this.agentsIsUnfiltered = false;
         this.agentWindow.setPaged(this.seedPage(epoch, data), ticket.key);
       }
       return true;
@@ -1282,6 +1294,7 @@ export class ScionPageAgents extends LitElement {
     }
     this.loadedServerQ = drainQ;
     this.agents = result.agents;
+    this.agentsIsUnfiltered = drainQ === '';
     this.adoptScopeCapabilities(result.capabilities);
     this.agentWindow.adoptDrain(result);
     if (result.complete && !result.capped && !result.error) {
@@ -1781,6 +1794,9 @@ export class ScionPageAgents extends LitElement {
           .value=${this.filterQueryText}
           .notice=${this.filterNotice}
           .valueSuggestions=${this.agentValueSuggestions}
+          .resultCount=${this.getFilterResultCount()}
+          .resultCountCommit=${this.filterCommitSeq}
+          .resultCountLoading=${this.loading || this.agentsLoading || this.agentWindow.loading}
           placeholder="Filter agents… (try phase:running,error -label:tmp)"
           @filter-input=${this.handleFilterInput}
           @filter-commit=${this.handleFilterCommit}
@@ -1837,6 +1853,24 @@ export class ScionPageAgents extends LitElement {
   /** Whether a filter query is currently active. */
   private get hasActiveFilter(): boolean {
     return this.filterQueryText.trim() !== '' || this.committedServerQ !== '';
+  }
+
+  private get hasCommittedFilter(): boolean {
+    return (
+      this.committedServerQ !== '' ||
+      (this.committedFilterQuery !== null && !isEmptyGraphQuery(this.committedFilterQuery))
+    );
+  }
+
+  private getFilterResultCount(): string {
+    if (!this.hasCommittedFilter || this.loading || Boolean(this.error)) {
+      return '';
+    }
+    return formatAgentWindowFilterCount({
+      window: this.agentWindow,
+      agentsLength: this.agents.length,
+      holdsCompleteUnfilteredSet: this.agentsIsUnfiltered,
+    });
   }
 
   private renderNoMatchingAgents(): TemplateResult {

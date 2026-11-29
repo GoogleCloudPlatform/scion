@@ -820,4 +820,143 @@ describe('<scion-filter-box>', () => {
     await el.updateComplete;
     expect(el.value).toBe('by:"Sam Taylor"');
   });
+
+  it('renders resultCount visibly without live-region spam and announces only on commit', async () => {
+    const el = await mount();
+    const countEl = el.shadowRoot?.querySelector('.result-count') as HTMLElement | null;
+    const liveEl = el.shadowRoot?.querySelector('.result-count-announcement') as HTMLElement | null;
+    expect(countEl).not.toBeNull();
+    expect(countEl?.getAttribute('aria-live')).toBeNull();
+    expect(countEl?.classList.contains('has-count')).toBe(false);
+    expect(countEl?.textContent?.trim()).toBe('');
+
+    expect(liveEl).not.toBeNull();
+    expect(liveEl?.getAttribute('role')).toBe('status');
+    expect(liveEl?.getAttribute('aria-live')).toBe('polite');
+    expect(liveEl?.getAttribute('aria-atomic')).toBe('true');
+    expect(liveEl?.textContent?.trim()).toBe('');
+
+    // Initial or live update without a commit updates visible text but stays silent.
+    el.resultCount = '12 of 84 agents';
+    await el.updateComplete;
+    expect(countEl?.classList.contains('has-count')).toBe(true);
+    expect(countEl?.textContent?.trim()).toBe('12 of 84 agents');
+    expect(liveEl?.textContent?.trim()).toBe('');
+
+    // Typing without committing does not alter visible count or announce.
+    const input = el.shadowRoot?.querySelector('input') as HTMLInputElement;
+    input.value = 'phase:stopped';
+    input.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    expect(countEl?.textContent?.trim()).toBe('12 of 84 agents');
+    expect(liveEl?.textContent?.trim()).toBe('');
+
+    // Synchronous commit (via resultCountCommit) announces once.
+    el.resultCountCommit = 1;
+    el.resultCount = '8 of 84 agents';
+    await el.updateComplete;
+    expect(liveEl?.textContent?.trim()).toBe('8 of 84 agents');
+
+    // Subsequent SSE live update updates visible count without re-announcing.
+    el.resultCount = '7 of 84 agents';
+    await el.updateComplete;
+    expect(countEl?.textContent?.trim()).toBe('7 of 84 agents');
+    expect(liveEl?.textContent?.trim()).toBe('8 of 84 agents');
+
+    // Async commit waits while resultCountLoading is true, then announces once settled.
+    el.resultCountCommit = 2;
+    el.resultCountLoading = true;
+    await el.updateComplete;
+    expect(liveEl?.textContent?.trim()).toBe('8 of 84 agents');
+
+    el.resultCountLoading = false;
+    el.resultCount = '600 matching';
+    await el.updateComplete;
+    expect(liveEl?.textContent?.trim()).toBe('600 matching');
+
+    // Clearing the filter on commit collapses visible count and clears announcement.
+    el.resultCountCommit = 3;
+    el.resultCount = '';
+    await el.updateComplete;
+    expect(countEl?.classList.contains('has-count')).toBe(false);
+    expect(countEl?.textContent?.trim()).toBe('');
+    expect(liveEl?.textContent?.trim()).toBe('');
+  });
+
+  it('announces once on Enter commit even when host omits resultCountCommit', async () => {
+    const el = await mount();
+    const liveEl = el.shadowRoot?.querySelector('.result-count-announcement') as HTMLElement | null;
+    el.addEventListener('filter-commit', () => {
+      el.resultCount = '5 matching';
+    });
+    const input = el.shadowRoot?.querySelector('input') as HTMLInputElement;
+    input.focus();
+    input.value = 'phase:running';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await el.updateComplete;
+    expect(liveEl?.textContent?.trim()).toBe('5 matching');
+
+    // Subsequent live update stays silent.
+    el.resultCount = '4 matching';
+    await el.updateComplete;
+    expect(liveEl?.textContent?.trim()).toBe('5 matching');
+  });
+
+  it('supports custom count content via the named count slot', async () => {
+    const el = await mount();
+    const span = document.createElement('span');
+    span.slot = 'count';
+    span.textContent = '3 matching';
+    el.appendChild(span);
+    await el.updateComplete;
+
+    const slot = el.shadowRoot?.querySelector('slot[name="count"]') as HTMLSlotElement | null;
+    expect(slot).not.toBeNull();
+    // HappyDOM may not always fire slotchange synchronously on append; trigger if needed.
+    slot?.dispatchEvent(new Event('slotchange'));
+    await el.updateComplete;
+
+    const countEl = el.shadowRoot?.querySelector('.result-count') as HTMLElement | null;
+    expect(countEl?.classList.contains('has-count')).toBe(true);
+    expect(slot?.assignedNodes({ flatten: true })).toContain(span);
+  });
+
+  it('handles removed result-count attribute and nullish resultCount without throwing', async () => {
+    const el = await mount();
+    const countEl = el.shadowRoot?.querySelector('.result-count') as HTMLElement | null;
+    const liveEl = el.shadowRoot?.querySelector('.result-count-announcement') as HTMLElement | null;
+
+    // Attribute usage sets resultCount; removing the attribute converts to null in Lit.
+    el.setAttribute('result-count', '5 matching');
+    el.resultCountCommit = 1;
+    await el.updateComplete;
+    expect(countEl?.classList.contains('has-count')).toBe(true);
+    expect(countEl?.textContent?.trim()).toBe('5 matching');
+    expect(liveEl?.textContent?.trim()).toBe('5 matching');
+
+    el.removeAttribute('result-count');
+    await el.updateComplete;
+    expect(countEl?.classList.contains('has-count')).toBe(false);
+    expect(countEl?.textContent?.trim()).toBe('');
+
+    el.resultCountCommit = 2;
+    await el.updateComplete;
+    expect(countEl?.classList.contains('has-count')).toBe(false);
+    expect(countEl?.textContent?.trim()).toBe('');
+    expect(liveEl?.textContent?.trim()).toBe('');
+
+    // Explicit undefined from an untyped caller also clears cleanly on commit.
+    el.resultCount = '3 matching';
+    el.resultCountCommit = 3;
+    await el.updateComplete;
+    expect(liveEl?.textContent?.trim()).toBe('3 matching');
+
+    (el as unknown as { resultCount: string | undefined }).resultCount = undefined;
+    el.resultCountCommit = 4;
+    await el.updateComplete;
+    expect(countEl?.classList.contains('has-count')).toBe(false);
+    expect(countEl?.textContent?.trim()).toBe('');
+    expect(liveEl?.textContent?.trim()).toBe('');
+  });
 });

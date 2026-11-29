@@ -131,6 +131,7 @@ import {
 } from '../../client/project-github.js';
 import '../shared/filter-box/filter-box.js';
 import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box/filter-box.js';
+import { formatAgentWindowFilterCount } from './agent-filter-count.js';
 import {
   buildAgentValueSuggestions,
   canLiveAddAgent,
@@ -159,6 +160,7 @@ import {
   collectMissingAncestorIds,
   expandGraphMatchesWithAncestors,
   fetchMissingGraphAncestors,
+  isEmptyGraphQuery,
   type GraphFilterResult,
 } from './agent-graph-filter.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
@@ -230,6 +232,7 @@ interface SortedAgentsResponse {
   agents: Agent[];
   nextCursor?: string;
   totalCount: number;
+  totalCountApproximate?: boolean;
   complete?: boolean;
   sort?: string;
   dir?: string;
@@ -477,6 +480,12 @@ export class ScionPageProjectDetail extends LitElement {
   private serverQBeforeCommit = '';
   private filterQueryBeforeCommit: FilterQuery | null = null;
   private hasClientOnlyBeforeCommit = false;
+  /** True iff `this.agents` holds the complete unfiltered set for this project. */
+  private agentsIsUnfiltered = false;
+  @state()
+  private pendingFilterFetch = false;
+  @state()
+  private filterCommitSeq = 0;
 
   private get filterContext(): AgentFilterContext {
     return {
@@ -1653,6 +1662,7 @@ export class ScionPageProjectDetail extends LitElement {
       void this.loadAdminStatusForUser();
     }
     if (changed.has('projectId')) {
+      this.agentsIsUnfiltered = false;
       this.cancelGraphAncestorsFetch();
       this.attemptedGraphAncestorIds.clear();
     }
@@ -2202,6 +2212,7 @@ export class ScionPageProjectDetail extends LitElement {
     if (trigger === 'page-load') {
       this.hasAgentsResult = false;
       this.agents = [];
+      this.agentsIsUnfiltered = false;
       this.agentScopeCapabilities = undefined;
       this.agentWindow.setSmall();
     }
@@ -2249,6 +2260,9 @@ export class ScionPageProjectDetail extends LitElement {
     }
     const viewEpoch = this.viewEpoch;
     let adopted: boolean;
+    if (trigger === 'label-commit') {
+      this.pendingFilterFetch = true;
+    }
     this.beginLoadingIndicator();
     try {
       adopted =
@@ -2257,6 +2271,9 @@ export class ScionPageProjectDetail extends LitElement {
           : await this.drainProjectAgents(trigger);
     } finally {
       this.endLoadingIndicator();
+      if (trigger === 'label-commit') {
+        this.pendingFilterFetch = false;
+      }
     }
     if (adopted) {
       this.hasAgentsResult = true;
@@ -2360,14 +2377,13 @@ export class ScionPageProjectDetail extends LitElement {
     // page's own copies (`this.agents`, the window).
     if (data.complete) {
       // The complete set: the response plus live creates it predates.
-      this.loadedServerQ = refusalKeyForQuery(
-        this.committedFilterQuery,
-        PROJECT_AGENTS_FILTER_SCHEMA
-      );
+      const loadedQ = refusalKeyForQuery(this.committedFilterQuery, PROJECT_AGENTS_FILTER_SCHEMA);
+      this.loadedServerQ = loadedQ;
       this.agents = epoch.seed(data.agents || [], {
         partial: false,
         isMember: (agent) => this.isProjectMember(agent),
       }).agents;
+      this.agentsIsUnfiltered = serverQ === '' || (loadedQ === '' && data.stats !== undefined);
       if (!this.agentScopeCapabilities) {
         this.agentScopeCapabilities = this.agents.find((a) => a._capabilities)?._capabilities;
       }
@@ -2376,6 +2392,7 @@ export class ScionPageProjectDetail extends LitElement {
       // Paged: `this.agents` stays empty; stats and Stop-all read the
       // member index through `agentStats` instead.
       this.agents = [];
+      this.agentsIsUnfiltered = false;
       this.agentWindow.setPaged(this.seedPage(epoch, data), ticket.key);
     }
     return true;
@@ -2426,6 +2443,7 @@ export class ScionPageProjectDetail extends LitElement {
 
     this.loadedServerQ = drainQ;
     this.agents = result.agents;
+    this.agentsIsUnfiltered = drainQ === '';
     this.agentScopeCapabilities =
       result.capabilities ?? this.agents.find((a) => a._capabilities)?._capabilities;
     this.agentWindow.adoptDrain(result);
@@ -2577,6 +2595,7 @@ export class ScionPageProjectDetail extends LitElement {
       agents: seeded.agents,
       nextCursor: data.nextCursor,
       totalCount: data.totalCount,
+      totalCountApproximate: data.totalCountApproximate,
       stats: this.freshStats(data.stats),
       liveChanged: epoch.changedIds,
       liveUnknown: epoch.unknownChanges,
@@ -2899,6 +2918,7 @@ export class ScionPageProjectDetail extends LitElement {
     this.filterNotice = '';
     this.filterQueryText = e.detail.value;
     this.filterQuery = e.detail.query;
+    this.filterCommitSeq++;
     this.syncQueryToUrl(e.detail.value);
     const fq = e.detail.query;
     const nextQ = e.detail.serverQ;
@@ -2941,6 +2961,7 @@ export class ScionPageProjectDetail extends LitElement {
     this.filterNotice = edit.notice ?? '';
     if (next === this.filterQueryText) return;
     this.filterQueryText = next;
+    this.filterCommitSeq++;
     this.syncQueryToUrl(next);
     const parsed = parseFilterQuery(next, knownKeysFor(PROJECT_AGENTS_FILTER_SCHEMA));
     if (!parsed.error && parsed.query) {
@@ -2993,6 +3014,29 @@ export class ScionPageProjectDetail extends LitElement {
 
   private get hasActiveDialectFilter(): boolean {
     return this.filterQueryText.trim() !== '' || this.committedServerQ !== '';
+  }
+
+  private get hasCommittedFilter(): boolean {
+    return (
+      this.committedServerQ !== '' ||
+      (this.committedFilterQuery !== null && !isEmptyGraphQuery(this.committedFilterQuery))
+    );
+  }
+
+  private getFilterResultCount(): string {
+    if (
+      !this.hasCommittedFilter ||
+      !this.hasAgentsResult ||
+      Boolean(this.agentsLoadError) ||
+      this.pendingFilterFetch
+    ) {
+      return '';
+    }
+    return formatAgentWindowFilterCount({
+      window: this.agentWindow,
+      agentsLength: this.agents.length,
+      holdsCompleteUnfilteredSet: this.agentsIsUnfiltered,
+    });
   }
 
   private onToggleColumn(id: ProjectAgentColumnId): void {
@@ -3069,6 +3113,11 @@ export class ScionPageProjectDetail extends LitElement {
           .value=${this.filterQueryText}
           .notice=${this.filterNotice}
           .valueSuggestions=${this.agentValueSuggestions}
+          .resultCount=${this.getFilterResultCount()}
+          .resultCountCommit=${this.filterCommitSeq}
+          .resultCountLoading=${this.agentsLoading ||
+          this.agentWindow.loading ||
+          this.pendingFilterFetch}
           placeholder="Filter agents… (try phase:running,error -label:tmp)"
           @filter-input=${this.handleFilterInput}
           @filter-commit=${this.handleFilterCommit}
