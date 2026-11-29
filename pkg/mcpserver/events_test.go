@@ -317,13 +317,13 @@ func TestEvents_CapabilitiesListPollAndStreamUnit(t *testing.T) {
 	trFrames := make(chan sseRPCMessage, 8)
 	go readSSEJSONRPCFrames(trResp.Body, trFrames)
 
-	trErrFrame := <-trFrames
-	if trErrFrame.Method != "notifications/events/error" {
-		t.Fatalf("transient first frame = %q, want notifications/events/error", trErrFrame.Method)
-	}
 	trActiveFrame := <-trFrames
 	if trActiveFrame.Method != "notifications/events/active" {
-		t.Fatalf("transient recovery frame = %q, want notifications/events/active", trActiveFrame.Method)
+		t.Fatalf("transient first frame = %q, want notifications/events/active", trActiveFrame.Method)
+	}
+	trErrFrame := <-trFrames
+	if trErrFrame.Method != "notifications/events/error" {
+		t.Fatalf("transient error frame = %q, want notifications/events/error", trErrFrame.Method)
 	}
 	trCancel()
 	_ = trResp.Body.Close()
