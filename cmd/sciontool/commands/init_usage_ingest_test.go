@@ -563,7 +563,9 @@ func TestDefaultConfig_HubCapabilityEnablesLoopbackNativeUsageEndToEnd(t *testin
 	defer func() { _ = conn.Close() }()
 
 	logClient := collogspb.NewLogsServiceClient(conn)
-	if _, err := logClient.Export(ctx, &collogspb.ExportLogsServiceRequest{
+	exportCtx, exportCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer exportCancel()
+	if _, err := logClient.Export(exportCtx, &collogspb.ExportLogsServiceRequest{
 		ResourceLogs: []*logspb.ResourceLogs{{
 			ScopeLogs: []*logspb.ScopeLogs{{
 				Scope: &commonpb.InstrumentationScope{Name: "com.anthropic.claude_code.events"},
@@ -733,7 +735,9 @@ func TestDefaultConfig_HubUsageIngestDeduplicatesShutdownReplay(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 
 	logClient := collogspb.NewLogsServiceClient(conn)
-	if _, err := logClient.Export(ctx, &collogspb.ExportLogsServiceRequest{
+	exportCtx, exportCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer exportCancel()
+	if _, err := logClient.Export(exportCtx, &collogspb.ExportLogsServiceRequest{
 		ResourceLogs: []*logspb.ResourceLogs{{
 			ScopeLogs: []*logspb.ScopeLogs{{
 				Scope: &commonpb.InstrumentationScope{Name: "com.anthropic.claude_code.events"},
@@ -996,7 +1000,9 @@ mod.provision(ctx)
 	}
 	defer func() { _ = conn.Close() }()
 	logClient := collogspb.NewLogsServiceClient(conn)
-	if _, err := logClient.Export(ctx, &collogspb.ExportLogsServiceRequest{
+	exportCtx, exportCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer exportCancel()
+	if _, err := logClient.Export(exportCtx, &collogspb.ExportLogsServiceRequest{
 		ResourceLogs: []*logspb.ResourceLogs{{
 			ScopeLogs: []*logspb.ScopeLogs{{
 				Scope: &commonpb.InstrumentationScope{Name: "com.anthropic.claude_code.events"},
