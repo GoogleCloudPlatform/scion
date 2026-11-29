@@ -46,7 +46,12 @@ import {
   type StepTraceOutcomeLabels,
   type StepTraceStep,
 } from '../shared/step-trace.js';
-import type { CandidateActionTrace, CandidateTrace, SimulateEventSummary } from './types.js';
+import {
+  TRIGGER_ACTION_TYPES,
+  type CandidateActionTrace,
+  type CandidateTrace,
+  type SimulateEventSummary,
+} from './types.js';
 
 /** Hard UI caps (I3) applied before passing data to `<scion-step-trace>` or rendering. */
 export const MAX_TRACE_CANDIDATES = 32;
@@ -54,6 +59,7 @@ export const MAX_TRACE_STEPS_PER_CANDIDATE = 64;
 export const MAX_TRACE_UNEXECUTED_PER_CANDIDATE = 64;
 export const MAX_TRACE_ACTIONS_PER_CANDIDATE = 32;
 export const MAX_TRACE_NOTES = 16;
+export const MAX_TRACE_EVENT_ATTRIBUTES = 64;
 
 /**
  * Closed outcome & element-class vocabulary (I1):
@@ -130,14 +136,27 @@ export const SUBJECT_PREVIEW_LABELS: Readonly<StepTraceOutcomeLabels> = Object.f
   free: Object.freeze({ label: 'Free', variant: 'success' as const }),
   busy: Object.freeze({ label: 'Busy', variant: 'warning' as const }),
   reuse: Object.freeze({ label: 'Reuse', variant: 'primary' as const }),
+  unknown: Object.freeze({ label: 'Unknown', variant: 'neutral' as const }),
 });
 
-/** Closed action type vocabulary (I1). */
+/** Closed action type vocabulary (I1; keys derived from `TRIGGER_ACTION_TYPES` matching `pkg/store/trigger_store.go`). */
 export const ACTION_TYPE_LABELS: Readonly<StepTraceOutcomeLabels> = Object.freeze({
-  dispatch_agent: Object.freeze({ label: 'Dispatch agent', variant: 'primary' as const }),
-  message: Object.freeze({ label: 'Message', variant: 'primary' as const }),
-  github_comment: Object.freeze({ label: 'GitHub comment', variant: 'primary' as const }),
-  exec: Object.freeze({ label: 'Exec', variant: 'primary' as const }),
+  [TRIGGER_ACTION_TYPES.DISPATCH_AGENT]: Object.freeze({
+    label: 'Dispatch agent',
+    variant: 'primary' as const,
+  }),
+  [TRIGGER_ACTION_TYPES.MESSAGE]: Object.freeze({
+    label: 'Message',
+    variant: 'primary' as const,
+  }),
+  [TRIGGER_ACTION_TYPES.GITHUB_COMMENT]: Object.freeze({
+    label: 'GitHub comment',
+    variant: 'primary' as const,
+  }),
+  [TRIGGER_ACTION_TYPES.EXEC]: Object.freeze({
+    label: 'Exec',
+    variant: 'primary' as const,
+  }),
 });
 
 /** Closed action validate/authority vocabulary (I1, rev 1.1). */
@@ -146,6 +165,7 @@ export const ACTION_CHECK_LABELS: Readonly<StepTraceOutcomeLabels> = Object.free
   refused: Object.freeze({ label: 'Refused', variant: 'danger' as const }),
   skipped: Object.freeze({ label: 'Skipped', variant: 'neutral' as const }),
   failed: Object.freeze({ label: 'Failed', variant: 'danger' as const }),
+  unknown: Object.freeze({ label: 'Unknown', variant: 'neutral' as const }),
 });
 
 /** Closed rate/concurrency limit preview vocabulary (I1). */
@@ -252,9 +272,13 @@ export function adaptCandidateToStepTrace(candidate: CandidateTrace): AdaptedCan
   const through = parseMatchedThrough(candidate.matched_through);
 
   let decidingIndex: number | undefined;
-  if (candidate.outcome !== 'matched' && steps.length > 0) {
-    const nonMatched = [...steps].reverse().find((s) => s.class !== 'matched');
-    decidingIndex = nonMatched ? nonMatched.index : steps[steps.length - 1].index;
+  if (candidate.outcome !== 'matched' && uniqueSteps.length > 0) {
+    const nonMatched = [...uniqueSteps].reverse().find((s) => s.class !== 'matched');
+    const candidateIdx = nonMatched ? nonMatched.index : uniqueSteps[uniqueSteps.length - 1].index;
+    // Only highlight decidingIndex if the deciding step is within the visible (uncapped) slice.
+    if (steps.some((s) => s.index === candidateIdx)) {
+      decidingIndex = candidateIdx;
+    }
   }
 
   return {
@@ -584,9 +608,14 @@ export class ScionTriggerMatchTrace extends LitElement {
     const ev = this.event;
     if (!ev) return nothing;
     const hasSubject = typeof ev.subject === 'string' && ev.subject.length > 0;
-    const attrEntries =
+    const allAttrEntries =
       ev.attributes && typeof ev.attributes === 'object' ? Object.entries(ev.attributes) : [];
-    if (!hasSubject && attrEntries.length === 0) return nothing;
+    if (!hasSubject && allAttrEntries.length === 0) return nothing;
+
+    const attrsTruncated = allAttrEntries.length > MAX_TRACE_EVENT_ATTRIBUTES;
+    const attrEntries = attrsTruncated
+      ? allAttrEntries.slice(0, MAX_TRACE_EVENT_ATTRIBUTES)
+      : allAttrEntries;
 
     return html`
       <div class="subblock" data-simulate-event-values>
@@ -605,6 +634,14 @@ export class ScionTriggerMatchTrace extends LitElement {
             `
           )}
         </dl>
+        ${attrsTruncated
+          ? html`
+              <div class="truncated-note" data-event-attributes-truncated>
+                Showing first ${MAX_TRACE_EVENT_ATTRIBUTES} of ${allAttrEntries.length} event
+                attributes (truncated).
+              </div>
+            `
+          : nothing}
       </div>
     `;
   }
@@ -755,10 +792,14 @@ export class ScionTriggerMatchTrace extends LitElement {
         >
           <span class="candidate-header-left">
             <sl-icon name=${expanded ? 'chevron-down' : 'chevron-right'}></sl-icon>
-            <span class="candidate-name">${cand.trigger.name || 'Unnamed trigger'}</span>
-            <span class="candidate-id" data-candidate-trigger-id>${cand.trigger.id}</span>
-            <span class="muted">rev ${cand.trigger.revision}</span>
-            ${this.renderClosedChip(cand.trigger.status, TRIGGER_STATUS_LABELS, 'trigger-status')}
+            <span class="candidate-name">${cand.trigger?.name || 'Unnamed trigger'}</span>
+            ${cand.trigger?.id
+              ? html`<span class="candidate-id" data-candidate-trigger-id>${cand.trigger.id}</span>`
+              : nothing}
+            ${typeof cand.trigger?.revision === 'number'
+              ? html`<span class="muted">rev ${cand.trigger.revision}</span>`
+              : nothing}
+            ${this.renderClosedChip(cand.trigger?.status, TRIGGER_STATUS_LABELS, 'trigger-status')}
           </span>
           <span class="candidate-header-right">
             ${this.renderClosedChip(cand.outcome, TRIGGER_OUTCOME_LABELS, 'candidate-outcome')}

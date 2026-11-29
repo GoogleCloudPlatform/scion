@@ -50,6 +50,9 @@ export {
   MAX_TRACE_CANDIDATES,
   MAX_TRACE_STEPS_PER_CANDIDATE,
   MAX_TRACE_UNEXECUTED_PER_CANDIDATE,
+  MAX_TRACE_ACTIONS_PER_CANDIDATE,
+  MAX_TRACE_NOTES,
+  MAX_TRACE_EVENT_ATTRIBUTES,
   adaptCandidateToStepTrace,
   capCandidates,
 } from './trigger-match-trace.js';

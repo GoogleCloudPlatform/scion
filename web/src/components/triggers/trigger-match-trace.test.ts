@@ -17,7 +17,11 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import './trigger-match-trace.js';
 import {
+  ACTION_TYPE_LABELS,
+  MAX_TRACE_ACTIONS_PER_CANDIDATE,
   MAX_TRACE_CANDIDATES,
+  MAX_TRACE_EVENT_ATTRIBUTES,
+  MAX_TRACE_NOTES,
   MAX_TRACE_STEPS_PER_CANDIDATE,
   MAX_TRACE_UNEXECUTED_PER_CANDIDATE,
   TRIGGER_DIALECT_LABELS,
@@ -29,7 +33,7 @@ import {
   type ScionTriggerMatchTrace,
 } from './trigger-match-trace.js';
 import type { ScionStepTrace } from '../shared/step-trace.js';
-import type { CandidateTrace } from './types.js';
+import { TRIGGER_ACTION_TYPES, type CandidateTrace } from './types.js';
 
 function makeCandidate(overrides: Partial<CandidateTrace> = {}): CandidateTrace {
   return {
@@ -435,5 +439,214 @@ describe('scion-trigger-match-trace', () => {
     ).toBe(htmlPayload);
     // Never parsed as an <img> element
     expect(elWithVals.shadowRoot?.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  it('maps every real store action type literal including github.comment without unknown-token', async () => {
+    // Store literals from pkg/store/trigger_store.go (not copied from ACTION_TYPE_LABELS).
+    const expectedActions: ReadonlyArray<{ raw: string; label: string }> = [
+      { raw: 'message', label: 'Message' },
+      { raw: 'dispatch_agent', label: 'Dispatch agent' },
+      { raw: 'exec', label: 'Exec' },
+      { raw: 'github.comment', label: 'GitHub comment' },
+    ];
+
+    expect(Object.values(TRIGGER_ACTION_TYPES).sort()).toEqual(
+      expectedActions.map((a) => a.raw).sort()
+    );
+    for (const { raw } of expectedActions) {
+      expect(Object.prototype.hasOwnProperty.call(ACTION_TYPE_LABELS, raw)).toBe(true);
+    }
+
+    const el = await mountTrace({
+      candidates: [
+        makeCandidate({
+          outcome: 'matched',
+          reason: undefined,
+          actions: expectedActions.map((a, index) => ({
+            index,
+            type: a.raw,
+            validate: 'ok',
+            authority: 'ok',
+          })),
+        }),
+      ],
+    });
+
+    const chips = el.shadowRoot?.querySelectorAll('[data-token-kind="action-type"]') ?? [];
+    expect(chips).toHaveLength(expectedActions.length);
+    expectedActions.forEach(({ raw, label }, i) => {
+      expect(chips[i].textContent?.trim()).toBe(label);
+      expect(chips[i].getAttribute('data-token-value')).toBe(raw);
+      expect(chips[i].hasAttribute('data-unknown-token')).toBe(false);
+    });
+  });
+
+  it('resolves Object.prototype keys to unknown across all closed maps (I1)', async () => {
+    for (const k of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf']) {
+      const el = await mountTrace({
+        candidates: [
+          makeCandidate({
+            trigger: { id: 'x', name: 'n', revision: 1, status: k },
+            outcome: k,
+            reason: k,
+            decided_dialect: k,
+            elements: [{ i: 0, dialect: k, class: k, reason: k, duration_ms: 1 }],
+            subject: { mode: k, preview: k },
+            actions: [{ index: 0, type: k, validate: k, authority: k }],
+            limits: { rate: k, concurrency: k },
+          }),
+        ],
+      });
+
+      expect(el.shadowRoot?.querySelectorAll('[data-unknown-token]').length).toBeGreaterThanOrEqual(
+        10
+      );
+      const st = el.shadowRoot?.querySelector('scion-step-trace') as ScionStepTrace;
+      expect(st.debugRawTokens).toBe(false);
+      expect(st.hasAttribute('debug-raw-tokens') || st.hasAttribute('debugrawtokens')).toBe(false);
+      const combined = `${el.shadowRoot?.innerHTML ?? ''}\n${st.shadowRoot?.innerHTML ?? ''}`;
+      expect(combined).not.toContain('function');
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('never emits URL-bearing, style, or inline event attributes from javascript:/data: values (I2)', async () => {
+    const bad = 'javascript:alert(1)';
+    const data = 'data:text/html,<script>alert(1)</script>';
+    const urlAttrs = [
+      'href',
+      'src',
+      'action',
+      'formaction',
+      'xlink:href',
+      'srcset',
+      'poster',
+      'data',
+    ];
+
+    const el = await mountTrace({
+      candidates: [
+        makeCandidate({
+          trigger: { id: bad, name: data, revision: 1, status: 'active' },
+          matched_through: bad,
+          subject: { agent_id: data, value: bad, mode: 'new', preview: 'free' },
+          actions: [{ index: 0, type: 'message', validate: 'ok', note: data }],
+          elements: [{ i: 0, dialect: 'cel', class: 'false', duration_ms: 1, provenance: bad }],
+        }),
+      ],
+      notes: [bad, data],
+      event: {
+        id: bad,
+        type: 't',
+        subject: data,
+        attributes: { [bad]: data, 'x" onmouseover="y': '<img src=x>' },
+        source: { kind: 'webhook', id: bad },
+        synthetic: false,
+      },
+    });
+
+    const roots: ShadowRoot[] = [
+      el.shadowRoot!,
+      ...[...el.shadowRoot!.querySelectorAll('scion-step-trace')].map(
+        (s) => (s as ScionStepTrace).shadowRoot!
+      ),
+    ];
+    for (const root of roots) {
+      for (const node of root.querySelectorAll('*')) {
+        for (const attr of node.getAttributeNames()) {
+          expect(urlAttrs.includes(attr) || attr === 'style' || attr.startsWith('on')).toBe(false);
+        }
+      }
+      expect(root.querySelectorAll('img,script,iframe,a')).toHaveLength(0);
+    }
+    expect(el.shadowRoot?.textContent).toContain('<img src=x>');
+  });
+
+  it('caps notes, actions, and event attributes with explicit truncated notes (I3)', async () => {
+    const notes = Array.from({ length: 100 }, (_, i) => `note-${i}`);
+    const actions = Array.from({ length: 200 }, (_, i) => ({
+      index: i,
+      type: 'message',
+      validate: 'ok',
+    }));
+    const attributes: Record<string, string> = {};
+    for (let i = 0; i < MAX_TRACE_EVENT_ATTRIBUTES + 36; i++) {
+      attributes[`attr_${i}`] = `val_${i}`;
+    }
+
+    const el = await mountTrace({
+      candidates: [makeCandidate({ actions })],
+      notes,
+      event: {
+        type: 'webhook.received',
+        attributes,
+        source: { kind: 'webhook', id: 'ep-1' },
+        synthetic: false,
+      },
+    });
+
+    expect(el.shadowRoot?.querySelectorAll('.notes-list li')).toHaveLength(MAX_TRACE_NOTES);
+    expect(el.shadowRoot?.querySelector('[data-notes-truncated]')).toBeTruthy();
+
+    expect(el.shadowRoot?.querySelectorAll('[data-candidate-action]')).toHaveLength(
+      MAX_TRACE_ACTIONS_PER_CANDIDATE
+    );
+    expect(el.shadowRoot?.querySelector('[data-actions-truncated]')).toBeTruthy();
+
+    expect(el.shadowRoot?.querySelectorAll('[data-event-value-attr]')).toHaveLength(
+      MAX_TRACE_EVENT_ATTRIBUTES
+    );
+    expect(el.shadowRoot?.querySelector('[data-event-attributes-truncated]')).toBeTruthy();
+  });
+
+  it('labels engine-legitimate unknown values for preview and action checks without data-unknown-token', async () => {
+    const el = await mountTrace({
+      candidates: [
+        makeCandidate({
+          outcome: 'matched',
+          reason: undefined,
+          subject: { mode: 'new', preview: 'unknown' },
+          actions: [{ index: 0, type: 'message', validate: 'unknown', authority: 'unknown' }],
+        }),
+      ],
+    });
+
+    const previewChip = el.shadowRoot?.querySelector('[data-token-kind="subject-preview"]');
+    const validateChip = el.shadowRoot?.querySelector('[data-token-kind="action-validate"]');
+    const authChip = el.shadowRoot?.querySelector('[data-token-kind="action-authority"]');
+
+    for (const chip of [previewChip, validateChip, authChip]) {
+      expect(chip?.textContent?.trim()).toBe('Unknown');
+      expect(chip?.getAttribute('data-token-value')).toBe('unknown');
+      expect(chip?.hasAttribute('data-unknown-token')).toBe(false);
+    }
+  });
+
+  it('renders gracefully without throwing when a candidate omits trigger metadata', async () => {
+    const malformed = makeCandidate();
+    delete (malformed as Partial<CandidateTrace>).trigger;
+
+    const el = await mountTrace({ candidates: [malformed] });
+    expect(el.shadowRoot?.querySelectorAll('[data-candidate-row]')).toHaveLength(1);
+    expect(el.shadowRoot?.textContent).toContain('Unnamed trigger');
+  });
+
+  it('omits decidingIndex when the deciding step falls past the step cap', () => {
+    const elements = Array.from({ length: MAX_TRACE_STEPS_PER_CANDIDATE + 2 }, (_, i) => ({
+      i,
+      dialect: 'cel',
+      class: i === MAX_TRACE_STEPS_PER_CANDIDATE + 1 ? 'false' : 'matched',
+      duration_ms: 1,
+    }));
+    const adapted = adaptCandidateToStepTrace(
+      makeCandidate({
+        elements,
+        outcome: 'no_match',
+        reason: 'element_false',
+      })
+    );
+    expect(adapted.stepsTruncated).toBe(true);
+    expect(adapted.steps).toHaveLength(MAX_TRACE_STEPS_PER_CANDIDATE);
+    expect(adapted.decidingIndex).toBeUndefined();
   });
 });

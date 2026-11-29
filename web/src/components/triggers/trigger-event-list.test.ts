@@ -424,4 +424,128 @@ describe('scion-trigger-event-list', () => {
     expect(trace.shadowRoot?.textContent).toContain('Trigger B');
     expect(trace.shadowRoot?.textContent).not.toContain('Stale Trigger A');
   });
+
+  it('drops stale simulate responses that resolve after the detail dialog closes', async () => {
+    setServerFlags({ 'hub.triggers': true });
+
+    const ev = {
+      id: 'ev-close',
+      projectId: 'proj-1',
+      source: { kind: 'webhook', id: 'ep-1' },
+      type: 'webhook.received',
+      subject: '',
+      dedupKey: 'deliv-close',
+      occurredAt: '2026-11-20T10:00:00Z',
+      receivedAt: '2026-11-20T10:00:00Z',
+      payloadBytes: 10,
+      status: 'processed',
+      matchCount: 0,
+      fireCount: 0,
+      createdAt: '2026-11-20T10:00:00Z',
+    };
+
+    let resolveSim!: (res: Response) => void;
+    const simPromise = new Promise<Response>((resolve) => {
+      resolveSim = resolve;
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/triggers/simulate')) return simPromise;
+        if (url.includes('/trigger-events/ev-close')) return Promise.resolve(jsonResponse(ev));
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        return Promise.resolve(jsonResponse({ events: [ev], totalCount: 1 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await el.openEventDetail('ev-close', { explain: true });
+    await el.updateComplete;
+
+    const dialog = el.shadowRoot?.querySelector('[data-event-detail-dialog]') as HTMLElement;
+    dialog.dispatchEvent(new Event('sl-after-hide'));
+    await el.updateComplete;
+
+    resolveSim(
+      jsonResponse({
+        event: {
+          id: 'ev-close',
+          type: 'webhook.received',
+          source: { kind: 'webhook', id: 'ep-1' },
+          synthetic: false,
+        },
+        candidates: [
+          {
+            trigger: { id: 'tr-stale', name: 'STALE_AFTER_CLOSE', revision: 1, status: 'active' },
+            types: { match: true },
+            elements: [],
+            matched_through: '0/0',
+            outcome: 'matched',
+          },
+        ],
+        budgetUsedMs: 1,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('scion-trigger-match-trace')).toBeNull();
+    expect(el.shadowRoot?.textContent).not.toContain('STALE_AFTER_CLOSE');
+    expect((el as unknown as { explainResult: unknown }).explainResult).toBeNull();
+    expect((el as unknown as { explainLoading: boolean }).explainLoading).toBe(false);
+  });
+
+  it('drops stale event detail fetches when switching from event A to event B', async () => {
+    setServerFlags({ 'hub.triggers': true });
+
+    const mk = (id: string) => ({
+      id,
+      projectId: 'proj-1',
+      source: { kind: 'webhook', id: 'ep-1' },
+      type: 'webhook.received',
+      subject: '',
+      dedupKey: `deliv-${id}`,
+      occurredAt: '2026-11-20T10:00:00Z',
+      receivedAt: '2026-11-20T10:00:00Z',
+      payloadBytes: 10,
+      status: 'processed',
+      matchCount: 1,
+      fireCount: 0,
+      createdAt: '2026-11-20T10:00:00Z',
+    });
+
+    let resolveDetailA!: (res: Response) => void;
+    const detailAPromise = new Promise<Response>((resolve) => {
+      resolveDetailA = resolve;
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/trigger-events/ev-a')) return detailAPromise;
+        if (url.includes('/trigger-events/ev-b')) return Promise.resolve(jsonResponse(mk('ev-b')));
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+
+    const pendingA = el.openEventDetail('ev-a');
+    await el.openEventDetail('ev-b');
+    resolveDetailA(jsonResponse(mk('ev-a')));
+    await pendingA;
+    await el.updateComplete;
+
+    expect((el as unknown as { detailEvent: { id: string } | null }).detailEvent?.id).toBe('ev-b');
+  });
 });

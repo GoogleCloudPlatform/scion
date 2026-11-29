@@ -96,6 +96,20 @@ export interface TriggerMatchSpec {
   rulesBroken?: boolean;
 }
 
+/**
+ * Closed trigger action-type identifiers matching `pkg/store/trigger_store.go`
+ * (`TriggerActionMessage`, `TriggerActionDispatchAgent`, `TriggerActionExec`,
+ * `TriggerActionGitHubComment`).
+ */
+export const TRIGGER_ACTION_TYPES = Object.freeze({
+  MESSAGE: 'message',
+  DISPATCH_AGENT: 'dispatch_agent',
+  EXEC: 'exec',
+  GITHUB_COMMENT: 'github.comment',
+} as const);
+
+export type TriggerActionType = (typeof TRIGGER_ACTION_TYPES)[keyof typeof TRIGGER_ACTION_TYPES];
+
 export interface TriggerActionSpec {
   type: string;
   agentId?: string;
