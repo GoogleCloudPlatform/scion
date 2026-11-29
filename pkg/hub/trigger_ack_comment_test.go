@@ -341,12 +341,14 @@ func TestDispatchAgentAckComment_FireLeaseLossOutcomeIsolationAndNoBodyLog(t *te
 		"command":    "review",
 	}
 
-	// 1. Fired dispatch renders PhasePost result.* and posts exactly one ack comment with marker.
+	// 1. Fired dispatch renders PhasePost result.* and posts exactly one ack comment with :ack marker via AfterRecord.
 	req1 := makeReq(fireID, 1, DispatchAgentNameConflictSuffix, baseAttrs)
 	out1 := f.sched.srv.fireAction(ctx, req1)
 	require.Equal(t, hubfire.FireStatusFired, out1.Status, out1.Error)
 	require.NotEmpty(t, out1.TargetAgentID)
 	assert.Equal(t, out1.TargetAgentID, out1.ResultRef)
+	require.NotNil(t, out1.AfterRecord, "ack comment must run via FireOutcome.AfterRecord")
+	out1.AfterRecord(ctx)
 
 	gh.mu.Lock()
 	require.Len(t, gh.comments, 1)
@@ -360,12 +362,14 @@ func TestDispatchAgentAckComment_FireLeaseLossOutcomeIsolationAndNoBodyLog(t *te
 	assert.Contains(t, posted.Body, "[open]("+expectedURL+")")
 	assert.Contains(t, posted.Body, "[fire "+fireID+"]")
 	assert.Contains(t, posted.Body, "@alice")
-	assert.True(t, strings.HasSuffix(posted.Body, "<!-- scion fire:"+fireID+" -->"), "body: %s", posted.Body)
+	assert.True(t, strings.HasSuffix(posted.Body, "<!-- scion fire:"+fireID+":ack -->"), "body: %s", posted.Body)
 
-	// 2. Lease-loss retry (Attempts > 1 with same fireID) scans comments for marker and does NOT double-post.
+	// 2. Lease-loss retry (Attempts > 1 with same fireID) scans comments for :ack marker and does NOT double-post.
 	reqLeaseRetry := makeReq(fireID, 2, DispatchAgentNameConflictSuffix, baseAttrs)
 	outRetry := f.sched.srv.fireAction(ctx, reqLeaseRetry)
 	require.Equal(t, hubfire.FireStatusFired, outRetry.Status, outRetry.Error)
+	require.NotNil(t, outRetry.AfterRecord)
+	outRetry.AfterRecord(ctx)
 
 	gh.mu.Lock()
 	assert.Equal(t, 1, gh.postCount, "lease-loss retry must not post a duplicate ack comment")
@@ -377,6 +381,7 @@ func TestDispatchAgentAckComment_FireLeaseLossOutcomeIsolationAndNoBodyLog(t *te
 	outSkipped := f.sched.srv.fireAction(ctx, reqSkipped)
 	require.Equal(t, hubfire.FireStatusSkipped, outSkipped.Status)
 	assert.Equal(t, "agent name in use", outSkipped.Error)
+	assert.Nil(t, outSkipped.AfterRecord)
 
 	gh.mu.Lock()
 	assert.Equal(t, 1, gh.postCount, "skipped dispatch must not post ack comment")
@@ -392,6 +397,7 @@ func TestDispatchAgentAckComment_FireLeaseLossOutcomeIsolationAndNoBodyLog(t *te
 	})
 	outRefused := f.sched.srv.fireAction(ctx, reqRefused)
 	require.Equal(t, hubfire.FireStatusRefused, outRefused.Status)
+	assert.Nil(t, outRefused.AfterRecord)
 
 	gh.mu.Lock()
 	assert.Equal(t, 1, gh.postCount, "refused dispatch must not post ack comment")
@@ -413,6 +419,8 @@ func TestDispatchAgentAckComment_FireLeaseLossOutcomeIsolationAndNoBodyLog(t *te
 	require.Equal(t, hubfire.FireStatusFired, outPermDenied.Status, "ack failure must not change dispatch outcome")
 	require.NotEmpty(t, outPermDenied.TargetAgentID)
 	assert.Empty(t, outPermDenied.Error)
+	require.NotNil(t, outPermDenied.AfterRecord)
+	outPermDenied.AfterRecord(ctx)
 
 	gh.mu.Lock()
 	assert.Equal(t, 1, gh.postCount, "ack without issues:write permission must be refused")
@@ -474,6 +482,8 @@ func TestDispatchAgentAckComment_FireLeaseLossOutcomeIsolationAndNoBodyLog(t *te
 	outCeilingDenied := f.sched.srv.fireAction(ctx, reqCeilingDenied)
 	require.Equal(t, hubfire.FireStatusFired, outCeilingDenied.Status, "revoked github_trigger.comment must not fail dispatch (err=%s, log=%s)", outCeilingDenied.Error, logBuf.String())
 	assert.Empty(t, outCeilingDenied.Error)
+	require.NotNil(t, outCeilingDenied.AfterRecord)
+	outCeilingDenied.AfterRecord(ctx)
 
 	gh.mu.Lock()
 	assert.Equal(t, 1, gh.postCount, "ack without github_trigger.comment in ceiling must not post")
@@ -503,6 +513,8 @@ func TestDispatchAgentAckComment_FireLeaseLossOutcomeIsolationAndNoBodyLog(t *te
 	reqNoURL.Payload = string(noURLPayload)
 	outNoURL := f.sched.srv.fireAction(ctx, reqNoURL)
 	require.Equal(t, hubfire.FireStatusFired, outNoURL.Status, outNoURL.Error)
+	require.NotNil(t, outNoURL.AfterRecord)
+	outNoURL.AfterRecord(ctx)
 
 	gh.mu.Lock()
 	require.Len(t, gh.comments, 2)

@@ -24,10 +24,24 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+func init() {
+	// Register GitHub's source-kind and action policies for trigger package
+	// tests, mirroring Server.registerFireActions in pkg/hub.
+	trigger.RegisterSourceKind(store.TriggerSourceKindGitHub, trigger.SourceKindPolicy{
+		ExperimentName:          experiments.GitHubTriggers,
+		RequiresAssociationAuth: true,
+		MatchesAnySourceID:      true,
+	})
+	trigger.RegisterActionPolicy(store.TriggerActionGitHubComment, trigger.ActionPolicy{
+		SubjectToPreFireGuards: true,
+	})
+}
 
 func TestSourceKindPolicy_RegisterLookupAndActionPolicy(t *testing.T) {
 	trigger.RegisterSourceKind("jira-test", trigger.SourceKindPolicy{
@@ -48,22 +62,22 @@ func TestSourceKindPolicy_RegisterLookupAndActionPolicy(t *testing.T) {
 
 func TestDispatcher_SourceKindPolicyDrivesNonGitHubProvider(t *testing.T) {
 	ctx := context.Background()
-	st := newFakeTriggerStore()
+	st := newMemTriggerStore()
 	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
 
 	tr := &store.Trigger{
-		ID:         "trig-jira-1",
-		ProjectID:  "proj-1",
-		Name:       "jira-comment-rule",
-		SourceKind: "jira",
-		SourceID:   "", // MatchesAnySourceID matches empty source_id
-		MatchTypes: []string{"jira.comment.created"},
-		ActionType: store.TriggerActionMessage,
+		ID:            "trig-jira-1",
+		ProjectID:     "proj-1",
+		Name:          "jira-comment-rule",
+		SourceKind:    "jira",
+		SourceID:      "", // MatchesAnySourceID matches empty source_id
+		MatchTypes:    []string{"jira.comment.created"},
+		ActionType:    store.TriggerActionMessage,
 		ActionPayload: `{"agent_id":"a1","message":"hi"}`,
-		Status:     store.TriggerStatusActive,
-		CreatedAt:  now,
+		Status:        store.TriggerStatusActive,
+		CreatedAt:     now,
 	}
-	st.triggers[tr.ID] = *tr
+	st.triggers = append(st.triggers, tr)
 
 	ev := &store.TriggerEvent{
 		ID:         "ev-jira-1",
@@ -76,17 +90,15 @@ func TestDispatcher_SourceKindPolicyDrivesNonGitHubProvider(t *testing.T) {
 		ReceivedAt: now,
 		OccurredAt: now,
 	}
-	st.events[ev.ID] = *ev
+	st.events[ev.ID] = ev
 
 	enabled := false
 	authorized := false
-	core := &fakeCoreWithSourceAuth{
-		fakeCore: fakeCore{
-			fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
-				return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
-			},
+	core := &fakeCore{
+		fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
 		},
-		authFn: func(_ context.Context, _ *store.TriggerEvent) (bool, error) {
+		authorizeSourceFn: func(_ context.Context, _ *store.TriggerEvent) (bool, error) {
 			return authorized, nil
 		},
 	}
@@ -110,7 +122,7 @@ func TestDispatcher_SourceKindPolicyDrivesNonGitHubProvider(t *testing.T) {
 		EventID: ev.ID,
 	})
 	require.NoError(t, err)
-	item := durablequeue.Item{ID: "q-1", Payload: payload, Attempts: 1}
+	item := durablequeue.Item{Kind: trigger.EventQueueKind, DedupKey: ev.ID, Payload: payload, Attempts: 1}
 
 	// 1. Policy Enabled() == false defers without firing.
 	resDisabled := disp.HandleItem(ctx, item, nil)

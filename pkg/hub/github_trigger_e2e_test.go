@@ -682,7 +682,7 @@ func TestGitHubTriggerE2E_SignedWebhookToFakeAgentHistoryRedeliveryAndRefusal(t 
 	require.Len(t, hist2.Fires, 2)
 	assert.Equal(t, unauthEventID, hist2.Fires[0].EventID)
 	assert.Equal(t, store.TriggerFireStatusRefused, hist2.Fires[0].Status)
-	assert.Equal(t, trigger.ErrFireGitHubAssociationUnauthorized, hist2.Fires[0].Error)
+	assert.Equal(t, trigger.ErrFireSourceAssociationUnauthorized, hist2.Fires[0].Error)
 
 	updatedProj, err := f.store.GetProject(ctx, f.projectID)
 	require.NoError(t, err)
