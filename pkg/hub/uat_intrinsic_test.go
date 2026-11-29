@@ -293,7 +293,7 @@ func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 			"authorizeMessageFire":                true, // scheduler/deferred ceiling: not a token hop
 			"authorizeScheduledWake":              true, // scheduler ceiling: not a token hop
 			"authorizeExecFire":                   true, // scheduler/deferred ceiling: not a token hop
-			"authorizeGitHubCommentFire":          true, // deferred trigger ceiling: not a token hop
+			"authorizeProviderFire":               true, // deferred trigger ceiling: not a token hop
 			"checkRecordedTriggerCreateAuthority": true, // deferred trigger ceiling: not a token hop (M1 pre-egress)
 		},
 		"childRoleWithinCeiling": {

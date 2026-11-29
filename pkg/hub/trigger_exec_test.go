@@ -1331,6 +1331,7 @@ func TestTriggerExec_RefusedAdmissionSymmetricSubjectClaimCounter(t *testing.T) 
 		Type:       "webhook.received",
 		Subject:    "sym-job",
 		DedupKey:   "sym-dedup-1",
+		Attributes: map[string]string{"delivery": api.NewUUID()},
 		Status:     store.TriggerEventStatusPending,
 		OccurredAt: time.Now().UTC(),
 		ReceivedAt: time.Now().UTC(),
