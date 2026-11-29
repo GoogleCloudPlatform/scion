@@ -321,8 +321,54 @@ test('@static the members back button is at least 44px', async ({ page }, testIn
   await expect(page.locator('.v2-panels')).toHaveAttribute('data-panel', 'right');
   await page.waitForTimeout(400);
 
-  const height = await partHeight(page, '.v2-members-header .mobile-back', '[part="base"]');
+  const height = await partHeight(page, '.v2-members .mobile-back', '[part="base"]');
   expect(height).toBeGreaterThanOrEqual(MIN_ROW_PX);
+});
+
+test('@static the members sort button shares the Members heading row and is at least 44px on mobile', async ({
+  page,
+}, testInfo) => {
+  await openChatRail(page);
+  await openGeneralThread(page);
+  const isDesktop = testInfo.project.name === 'desktop-1440';
+  if (!isDesktop) {
+    await page.locator('.mobile-members').click();
+    await expect(page.locator('.v2-panels')).toHaveAttribute('data-panel', 'right');
+    await page.waitForTimeout(400);
+  }
+
+  await expect(page.locator('scion-chat-members .members-toolbar')).toHaveCount(0);
+  const header = page.locator('scion-chat-members .members-header');
+  const title = header.locator('.members-title');
+  const sortBtn = header.locator('.sort-btn');
+
+  await expect(title).toHaveText('Members');
+  await expect(sortBtn).toBeVisible();
+
+  const headerBox = await header.boundingBox();
+  const titleBox = await title.boundingBox();
+  const sortBox = await sortBtn.boundingBox();
+  expect(headerBox).not.toBeNull();
+  expect(titleBox).not.toBeNull();
+  expect(sortBox).not.toBeNull();
+
+  // Sort button is right-aligned on the same row as the Members heading,
+  // contained within the header bounds without wrapping or clipping.
+  const titleMidY = titleBox!.y + titleBox!.height / 2;
+  const sortMidY = sortBox!.y + sortBox!.height / 2;
+  expect(Math.abs(titleMidY - sortMidY)).toBeLessThanOrEqual(4);
+  expect(sortBox!.x).toBeGreaterThan(titleBox!.x);
+  expect(sortBox!.x + sortBox!.width).toBeLessThanOrEqual(headerBox!.x + headerBox!.width + 1);
+
+  if (!isDesktop) {
+    const sortBase = await computedBoxDeepRetrying(
+      page,
+      'sl-icon-button[label="Sort members"]',
+      '[part="base"]'
+    );
+    expect(sortBase.widthPx).toBeGreaterThanOrEqual(MIN_ROW_PX);
+    expect(sortBase.heightPx).toBeGreaterThanOrEqual(MIN_ROW_PX);
+  }
 });
 
 test('@static the composer Send control has the accessible name "Send"', async ({ page }) => {

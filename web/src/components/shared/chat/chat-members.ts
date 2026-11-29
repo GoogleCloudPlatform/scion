@@ -463,13 +463,21 @@ export class ScionChatMembers extends LitElement {
       max-width: 260px;
     }
 
-    /* Sort toolbar */
-    .members-toolbar {
+    /* Members heading row (title + sort control) */
+    .members-header {
       display: flex;
       align-items: center;
-      justify-content: flex-end;
-      padding: 0.375rem 0.75rem;
+      gap: 0.25rem;
+      padding: 0.5rem 0.75rem;
       border-bottom: 1px solid var(--scion-border, #e2e8f0);
+      font-size: var(--chat-fs-md);
+      font-weight: 600;
+      color: var(--scion-text, #1e293b);
+    }
+
+    .members-title {
+      flex: 1;
+      min-width: 0;
     }
 
     .people-search {
@@ -633,6 +641,10 @@ export class ScionChatMembers extends LitElement {
     }
 
     @media (max-width: 768px) {
+      .members-header {
+        padding: 0.375rem 0.75rem;
+      }
+
       .sort-btn::part(base) {
         width: 44px;
         height: 44px;
@@ -781,7 +793,7 @@ export class ScionChatMembers extends LitElement {
 
   override render() {
     return html`
-      ${this.renderToolbar()} ${this.renderPeopleSearch()}
+      ${this.renderHeader()} ${this.renderPeopleSearch()}
       <div class="members-body">${this.renderHumans()} ${this.renderAgents()}</div>
       ${this.contextMenuTarget && !this.menuAsSheet ? this.renderContextMenu() : nothing}
       ${this.renderMenuSheet()}
@@ -914,11 +926,13 @@ export class ScionChatMembers extends LitElement {
     }
   }
 
-  /** Render the sort toolbar at the top of the members sidebar. */
-  private renderToolbar() {
+  /** Render the Members heading row with the right-aligned sort menu. */
+  private renderHeader() {
     return html`
-      <div class="members-toolbar">
-        <sl-dropdown>
+      <div class="members-header">
+        <slot name="header-prefix"></slot>
+        <span class="members-title">Members</span>
+        <sl-dropdown placement="bottom-end">
           <sl-icon-button
             slot="trigger"
             name="sort-down"

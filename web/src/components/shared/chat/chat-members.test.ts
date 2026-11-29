@@ -340,19 +340,56 @@ describe('scion-chat-members unread', () => {
     expect(memberRow(el, 'Bob')?.querySelector('.unread-dot')).not.toBeNull();
   });
 
-  it('renders no All/Unread filter control, only the sort menu', async () => {
+  it('renders no All/Unread filter control, only the sort menu in the Members header row', async () => {
     const el = await mount([agent()]);
     el.unreadFromIds = ['agent-1'];
     await el.updateComplete;
 
-    const toolbar = el.shadowRoot?.querySelector('.members-toolbar');
-    expect(toolbar?.querySelector('.sort-btn')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('.members-toolbar')).toBeNull();
+    const header = el.shadowRoot?.querySelector('.members-header');
+    expect(header).not.toBeNull();
+    expect(header?.querySelector('.members-title')?.textContent?.trim()).toBe('Members');
+    expect(header?.querySelector('slot[name="header-prefix"]')).not.toBeNull();
+    const dropdown = header?.querySelector('sl-dropdown');
+    expect(dropdown?.getAttribute('placement')).toBe('bottom-end');
+    expect(header?.querySelector('.sort-btn')).not.toBeNull();
     expect(el.shadowRoot?.querySelector('.filter-toggle')).toBeNull();
     const labels = [...(el.shadowRoot?.querySelectorAll('button') ?? [])].map((b) =>
       b.textContent?.trim()
     );
     expect(labels).not.toContain('All');
     expect(labels).not.toContain('Unread');
+  });
+
+  it('sorts members from the heading-row sort menu', async () => {
+    const el = await mount([
+      agent({
+        id: 'agent-b',
+        displayName: 'Bravo',
+        lastActivityEvent: '2026-04-01T10:00:00Z',
+      }),
+      agent({
+        id: 'agent-a',
+        displayName: 'Alpha',
+        lastActivityEvent: '2026-04-01T09:00:00Z',
+      }),
+    ]);
+
+    const names = () =>
+      [...(el.shadowRoot?.querySelectorAll('.member-name') ?? [])].map((n) =>
+        n.textContent?.trim()
+      );
+    expect(names()).toEqual(['Alpha', 'Bravo']);
+
+    const menu = el.shadowRoot?.querySelector('.members-header sl-menu');
+    const activityItem = menu?.querySelector('sl-menu-item[value="activity"]') as HTMLElement;
+    expect(activityItem).not.toBeNull();
+    menu?.dispatchEvent(
+      new CustomEvent('sl-select', { detail: { item: activityItem }, bubbles: true })
+    );
+    await el.updateComplete;
+
+    expect(names()).toEqual(['Bravo', 'Alpha']);
   });
 });
 
