@@ -84,6 +84,15 @@ func (TrajectorySegment) Fields() []ent.Field {
 		field.String("session_id").
 			Optional().
 			Default(""),
+		field.Int64("artifact_size").
+			Optional().
+			Nillable(),
+		field.String("artifact_sha256").
+			Optional().
+			Nillable(),
+		field.String("snapshot_method").
+			Optional().
+			Nillable(),
 		field.String("object_path").
 			NotEmpty().
 			Immutable(),

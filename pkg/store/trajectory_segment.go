@@ -39,6 +39,9 @@ type TrajectorySegmentCommitExpectation struct {
 	CompressedSHA256 string
 	IncompleteTail   bool
 	SessionID        string
+	ArtifactSize     *int64
+	ArtifactSHA256   string
+	SnapshotMethod   string
 }
 
 // TrajectorySegmentIdentity is the unique natural key of a raw trajectory
@@ -72,6 +75,9 @@ type TrajectorySegment struct {
 	CompressedSHA256   string     `json:"compressedSha256"`
 	IncompleteTail     bool       `json:"incompleteTail"`
 	SessionID          string     `json:"sessionId,omitempty"`
+	ArtifactSize       *int64     `json:"artifactSize,omitempty"`
+	ArtifactSHA256     string     `json:"artifactSha256,omitempty"`
+	SnapshotMethod     string     `json:"snapshotMethod,omitempty"`
 	ObjectPath         string     `json:"objectPath"`
 	ManifestPath       string     `json:"manifestPath,omitempty"`
 	Status             string     `json:"status"`
@@ -102,6 +108,14 @@ type TrajectorySegmentStore interface {
 	// GetTrajectorySegmentByIdentity returns the trajectory_segments row for
 	// the given natural identity, or ErrNotFound if no row exists.
 	GetTrajectorySegmentByIdentity(ctx context.Context, id TrajectorySegmentIdentity) (*TrajectorySegment, error)
+
+	// GetTrajectorySegmentForGeneration returns an existing trajectory_segments
+	// row (pending or committed, preferring committed) for
+	// (agentID, runID, harness, nativeRelativePath, generation), or ErrNotFound
+	// if no row exists for that generation. Used to enforce consistent
+	// artifact_size and artifact_sha256 across all segments of a snapshot/export
+	// generation.
+	GetTrajectorySegmentForGeneration(ctx context.Context, agentID, runID, harness, nativeRelativePath string, generation int) (*TrajectorySegment, error)
 
 	// CommitTrajectorySegment marks a pending segment as committed with the
 	// Hub-authored manifest path and commit timestamp, conditionally matching

@@ -138,14 +138,16 @@ type Runner struct {
 	shipper *shipper.Shipper
 	now     func() time.Time
 
-	mu             sync.Mutex
-	started        bool
-	originResolved bool
-	backoffUntil   time.Time
-	loopCancel     context.CancelFunc
-	roundCancel    context.CancelFunc
-	wakeListener   io.Closer
-	doneCh         chan struct{}
+	mu               sync.Mutex
+	started          bool
+	originResolved   bool
+	backoffUntil     time.Time
+	loopCancel       context.CancelFunc
+	roundCancel      context.CancelFunc
+	wakeListener     io.Closer
+	doneCh           chan struct{}
+	gapLogged        bool
+	lastGapArtifacts int
 
 	sessionEndCh chan struct{}
 	modelEndCh   chan struct{}
@@ -196,13 +198,15 @@ func NewRunner(cfg Config) (*Runner, error) {
 	}
 
 	s, err := shipper.New(shipper.Config{
-		HomeDir:     cfg.HomeDir,
-		RunID:       cfg.RunID,
-		Harness:     cfg.Harness,
-		OriginHubID: cfg.OriginHubID,
-		LockTimeout: cfg.LockTimeout,
-		Uploader:    cfg.Uploader,
-		Now:         nowFn,
+		HomeDir:          cfg.HomeDir,
+		RunID:            cfg.RunID,
+		Harness:          cfg.Harness,
+		OriginHubID:      cfg.OriginHubID,
+		LockTimeout:      cfg.LockTimeout,
+		Uploader:         cfg.Uploader,
+		SnapshotProducer: newSnapshotProducer(cfg.HomeDir, cfg.OwnerUID, cfg.OwnerGID),
+		ExportRunner:     newExportRunner(cfg.HomeDir, cfg.OwnerUID, cfg.OwnerGID),
+		Now:              nowFn,
 	})
 	if err != nil {
 		return nil, err
@@ -518,13 +522,41 @@ func (r *Runner) executeRound(parent context.Context, opts shipper.RoundOptions,
 		return
 	}
 
+	r.mu.Lock()
+	r.lastGapArtifacts = res.GapArtifacts
+	shouldLogGap := res.GapArtifacts > 0 && !r.gapLogged
+	if shouldLogGap {
+		r.gapLogged = true
+	}
+	r.mu.Unlock()
+	if shouldLogGap {
+		log.Info("Trajectory ship round (%s): %d artifact(s) skipped with capture gap (%s)",
+			opts.Reason, res.GapArtifacts, shipper.SnapshotGapPreBaselineContent)
+	}
+
 	if len(res.ArtifactErrors) > 0 {
 		log.Warn("Trajectory ship round (%s) encountered %d artifact error(s)", opts.Reason, len(res.ArtifactErrors))
 	}
 	if res.SegmentsShipped > 0 || res.GenerationBumps > 0 {
-		log.Info("Trajectory ship round (%s): segments=%d bytes=%d bumps=%d",
-			opts.Reason, res.SegmentsShipped, res.BytesShipped, res.GenerationBumps)
+		if res.GapArtifacts > 0 {
+			log.Info("Trajectory ship round (%s): segments=%d bytes=%d bumps=%d gaps=%d",
+				opts.Reason, res.SegmentsShipped, res.BytesShipped, res.GenerationBumps, res.GapArtifacts)
+		} else {
+			log.Info("Trajectory ship round (%s): segments=%d bytes=%d bumps=%d",
+				opts.Reason, res.SegmentsShipped, res.BytesShipped, res.GenerationBumps)
+		}
 	}
+}
+
+// LastGapArtifacts returns the count of artifacts skipped with a recorded
+// capture gap during the most recent completed shipping round.
+func (r *Runner) LastGapArtifacts() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastGapArtifacts
 }
 
 // ResolveRunID resolves the agent's run ID for shipper.Config.RunID, checking:

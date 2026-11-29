@@ -410,6 +410,9 @@ func buildPrepareRequest(seg shipper.Segment) telemetrycontract.TrajectorySegmen
 		IncompleteTail:     seg.IncompleteTail,
 		SessionID:          seg.SessionID,
 		OriginHubID:        seg.OriginHubID,
+		ArtifactSize:       seg.ArtifactSize,
+		ArtifactSHA256:     seg.ArtifactSHA256,
+		SnapshotMethod:     seg.SnapshotMethod,
 	}
 }
 

@@ -173,6 +173,73 @@ func (_u *TrajectorySegmentUpdate) ClearSessionID() *TrajectorySegmentUpdate {
 	return _u
 }
 
+// SetArtifactSize sets the "artifact_size" field.
+func (_u *TrajectorySegmentUpdate) SetArtifactSize(v int64) *TrajectorySegmentUpdate {
+	_u.mutation.ResetArtifactSize()
+	_u.mutation.SetArtifactSize(v)
+	return _u
+}
+
+// SetNillableArtifactSize sets the "artifact_size" field if the given value is not nil.
+func (_u *TrajectorySegmentUpdate) SetNillableArtifactSize(v *int64) *TrajectorySegmentUpdate {
+	if v != nil {
+		_u.SetArtifactSize(*v)
+	}
+	return _u
+}
+
+// AddArtifactSize adds value to the "artifact_size" field.
+func (_u *TrajectorySegmentUpdate) AddArtifactSize(v int64) *TrajectorySegmentUpdate {
+	_u.mutation.AddArtifactSize(v)
+	return _u
+}
+
+// ClearArtifactSize clears the value of the "artifact_size" field.
+func (_u *TrajectorySegmentUpdate) ClearArtifactSize() *TrajectorySegmentUpdate {
+	_u.mutation.ClearArtifactSize()
+	return _u
+}
+
+// SetArtifactSha256 sets the "artifact_sha256" field.
+func (_u *TrajectorySegmentUpdate) SetArtifactSha256(v string) *TrajectorySegmentUpdate {
+	_u.mutation.SetArtifactSha256(v)
+	return _u
+}
+
+// SetNillableArtifactSha256 sets the "artifact_sha256" field if the given value is not nil.
+func (_u *TrajectorySegmentUpdate) SetNillableArtifactSha256(v *string) *TrajectorySegmentUpdate {
+	if v != nil {
+		_u.SetArtifactSha256(*v)
+	}
+	return _u
+}
+
+// ClearArtifactSha256 clears the value of the "artifact_sha256" field.
+func (_u *TrajectorySegmentUpdate) ClearArtifactSha256() *TrajectorySegmentUpdate {
+	_u.mutation.ClearArtifactSha256()
+	return _u
+}
+
+// SetSnapshotMethod sets the "snapshot_method" field.
+func (_u *TrajectorySegmentUpdate) SetSnapshotMethod(v string) *TrajectorySegmentUpdate {
+	_u.mutation.SetSnapshotMethod(v)
+	return _u
+}
+
+// SetNillableSnapshotMethod sets the "snapshot_method" field if the given value is not nil.
+func (_u *TrajectorySegmentUpdate) SetNillableSnapshotMethod(v *string) *TrajectorySegmentUpdate {
+	if v != nil {
+		_u.SetSnapshotMethod(*v)
+	}
+	return _u
+}
+
+// ClearSnapshotMethod clears the value of the "snapshot_method" field.
+func (_u *TrajectorySegmentUpdate) ClearSnapshotMethod() *TrajectorySegmentUpdate {
+	_u.mutation.ClearSnapshotMethod()
+	return _u
+}
+
 // SetManifestPath sets the "manifest_path" field.
 func (_u *TrajectorySegmentUpdate) SetManifestPath(v string) *TrajectorySegmentUpdate {
 	_u.mutation.SetManifestPath(v)
@@ -378,6 +445,27 @@ func (_u *TrajectorySegmentUpdate) sqlSave(ctx context.Context) (_node int, err 
 	if _u.mutation.SessionIDCleared() {
 		_spec.ClearField(trajectorysegment.FieldSessionID, field.TypeString)
 	}
+	if value, ok := _u.mutation.ArtifactSize(); ok {
+		_spec.SetField(trajectorysegment.FieldArtifactSize, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedArtifactSize(); ok {
+		_spec.AddField(trajectorysegment.FieldArtifactSize, field.TypeInt64, value)
+	}
+	if _u.mutation.ArtifactSizeCleared() {
+		_spec.ClearField(trajectorysegment.FieldArtifactSize, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.ArtifactSha256(); ok {
+		_spec.SetField(trajectorysegment.FieldArtifactSha256, field.TypeString, value)
+	}
+	if _u.mutation.ArtifactSha256Cleared() {
+		_spec.ClearField(trajectorysegment.FieldArtifactSha256, field.TypeString)
+	}
+	if value, ok := _u.mutation.SnapshotMethod(); ok {
+		_spec.SetField(trajectorysegment.FieldSnapshotMethod, field.TypeString, value)
+	}
+	if _u.mutation.SnapshotMethodCleared() {
+		_spec.ClearField(trajectorysegment.FieldSnapshotMethod, field.TypeString)
+	}
 	if value, ok := _u.mutation.ManifestPath(); ok {
 		_spec.SetField(trajectorysegment.FieldManifestPath, field.TypeString, value)
 	}
@@ -561,6 +649,73 @@ func (_u *TrajectorySegmentUpdateOne) SetNillableSessionID(v *string) *Trajector
 // ClearSessionID clears the value of the "session_id" field.
 func (_u *TrajectorySegmentUpdateOne) ClearSessionID() *TrajectorySegmentUpdateOne {
 	_u.mutation.ClearSessionID()
+	return _u
+}
+
+// SetArtifactSize sets the "artifact_size" field.
+func (_u *TrajectorySegmentUpdateOne) SetArtifactSize(v int64) *TrajectorySegmentUpdateOne {
+	_u.mutation.ResetArtifactSize()
+	_u.mutation.SetArtifactSize(v)
+	return _u
+}
+
+// SetNillableArtifactSize sets the "artifact_size" field if the given value is not nil.
+func (_u *TrajectorySegmentUpdateOne) SetNillableArtifactSize(v *int64) *TrajectorySegmentUpdateOne {
+	if v != nil {
+		_u.SetArtifactSize(*v)
+	}
+	return _u
+}
+
+// AddArtifactSize adds value to the "artifact_size" field.
+func (_u *TrajectorySegmentUpdateOne) AddArtifactSize(v int64) *TrajectorySegmentUpdateOne {
+	_u.mutation.AddArtifactSize(v)
+	return _u
+}
+
+// ClearArtifactSize clears the value of the "artifact_size" field.
+func (_u *TrajectorySegmentUpdateOne) ClearArtifactSize() *TrajectorySegmentUpdateOne {
+	_u.mutation.ClearArtifactSize()
+	return _u
+}
+
+// SetArtifactSha256 sets the "artifact_sha256" field.
+func (_u *TrajectorySegmentUpdateOne) SetArtifactSha256(v string) *TrajectorySegmentUpdateOne {
+	_u.mutation.SetArtifactSha256(v)
+	return _u
+}
+
+// SetNillableArtifactSha256 sets the "artifact_sha256" field if the given value is not nil.
+func (_u *TrajectorySegmentUpdateOne) SetNillableArtifactSha256(v *string) *TrajectorySegmentUpdateOne {
+	if v != nil {
+		_u.SetArtifactSha256(*v)
+	}
+	return _u
+}
+
+// ClearArtifactSha256 clears the value of the "artifact_sha256" field.
+func (_u *TrajectorySegmentUpdateOne) ClearArtifactSha256() *TrajectorySegmentUpdateOne {
+	_u.mutation.ClearArtifactSha256()
+	return _u
+}
+
+// SetSnapshotMethod sets the "snapshot_method" field.
+func (_u *TrajectorySegmentUpdateOne) SetSnapshotMethod(v string) *TrajectorySegmentUpdateOne {
+	_u.mutation.SetSnapshotMethod(v)
+	return _u
+}
+
+// SetNillableSnapshotMethod sets the "snapshot_method" field if the given value is not nil.
+func (_u *TrajectorySegmentUpdateOne) SetNillableSnapshotMethod(v *string) *TrajectorySegmentUpdateOne {
+	if v != nil {
+		_u.SetSnapshotMethod(*v)
+	}
+	return _u
+}
+
+// ClearSnapshotMethod clears the value of the "snapshot_method" field.
+func (_u *TrajectorySegmentUpdateOne) ClearSnapshotMethod() *TrajectorySegmentUpdateOne {
+	_u.mutation.ClearSnapshotMethod()
 	return _u
 }
 
@@ -798,6 +953,27 @@ func (_u *TrajectorySegmentUpdateOne) sqlSave(ctx context.Context) (_node *Traje
 	}
 	if _u.mutation.SessionIDCleared() {
 		_spec.ClearField(trajectorysegment.FieldSessionID, field.TypeString)
+	}
+	if value, ok := _u.mutation.ArtifactSize(); ok {
+		_spec.SetField(trajectorysegment.FieldArtifactSize, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedArtifactSize(); ok {
+		_spec.AddField(trajectorysegment.FieldArtifactSize, field.TypeInt64, value)
+	}
+	if _u.mutation.ArtifactSizeCleared() {
+		_spec.ClearField(trajectorysegment.FieldArtifactSize, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.ArtifactSha256(); ok {
+		_spec.SetField(trajectorysegment.FieldArtifactSha256, field.TypeString, value)
+	}
+	if _u.mutation.ArtifactSha256Cleared() {
+		_spec.ClearField(trajectorysegment.FieldArtifactSha256, field.TypeString)
+	}
+	if value, ok := _u.mutation.SnapshotMethod(); ok {
+		_spec.SetField(trajectorysegment.FieldSnapshotMethod, field.TypeString, value)
+	}
+	if _u.mutation.SnapshotMethodCleared() {
+		_spec.ClearField(trajectorysegment.FieldSnapshotMethod, field.TypeString)
 	}
 	if value, ok := _u.mutation.ManifestPath(); ok {
 		_spec.SetField(trajectorysegment.FieldManifestPath, field.TypeString, value)

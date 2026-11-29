@@ -39,3 +39,25 @@ func readStateFile(_ string) ([]byte, bool, error) {
 func writeStateFile(_ string, _ []byte) error {
 	return fmt.Errorf("write shipper state: %w on this platform", errors.ErrUnsupported)
 }
+
+func isRootUser() bool {
+	return false
+}
+
+func randomSnapshotTmpName(_, _ string) (string, error) {
+	return "", fmt.Errorf("snapshot temp file: %w on this platform", errors.ErrUnsupported)
+}
+
+func ensureTmpDir(_ string) (string, error) {
+	return "", fmt.Errorf("snapshot temp dir: %w on this platform", errors.ErrUnsupported)
+}
+
+func openTmpFileNoFollow(_, _ string) (*os.File, os.FileInfo, error) {
+	return nil, nil, fmt.Errorf("open snapshot temp file: %w on this platform", errors.ErrUnsupported)
+}
+
+func removeTmpFileNoFollow(_, _ string) error {
+	return fmt.Errorf("remove snapshot temp file: %w on this platform", errors.ErrUnsupported)
+}
+
+func cleanupOrphanTmpFiles(_ string, _ map[string]struct{}) {}

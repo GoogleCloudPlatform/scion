@@ -137,11 +137,53 @@
 // first use with owner-only permissions (0600) and is never unlinked, ensuring
 // that sciontool and broker harvest always synchronize on the same inode.
 //
-// The exclusive lock is held across [Uploader.Ship] (network I/O) for the full
+// The exclusive lock is held across [Uploader.Ship] (network I/O) and across
+// snapshot/export production subprocesses (up to 60s per artifact) for the full
 // duration of a [Shipper.RunRound] call (bounded by MaxRoundBytes and the
 // caller's context), so other lock users (hook processes, P6 broker harvest, P7
 // normalizers using [WithLockedState]) must size LockTimeout and context
 // deadlines accordingly.
+//
+// # Snapshot and Export Artifacts
+//
+// In addition to append-only JSONL logs (`jsonl_append`), the shipper supports
+// whole-artifact `snapshot` (SQLite `VACUUM INTO`) and `export` (CLI argv
+// template with `{out}` placeholder, no shell) kinds:
+//   - Generation-per-snapshot semantics: each produced snapshot or export is
+//     shipped as one complete generation (`generation` = snapshot sequence
+//     number), sliced into contiguous segments with `incomplete_tail=false`,
+//     carrying `artifact_size`, `artifact_sha256`, and `snapshot_method`
+//     (`vacuum_into` or `raw_copy` for snapshots; omitted for exports). Readers
+//     and P7 converters treat a generation as complete only when committed
+//     segments cover `[0, artifact_size)` and ignore incomplete generations.
+//   - Private temp directory (`tmp/`): temporary snapshot/export outputs live
+//     under `<home>/.scion/trajectory-shipper/tmp/` (mode 0700, chowned to the
+//     home owner when created by root). Root opens temp files exclusively via
+//     pinned `openat(O_NOFOLLOW)` (`openTmpFileNoFollow`) requiring `S_IFREG`,
+//     `Nlink == 1`, and strict `ownerUID == homeUID` (refusing root-owned or
+//     third-party files so an agent cannot swap or rename a root-owned file
+//     into `tmp/`). Temp files are removed only via pinned `unlinkat`
+//     (`removeTmpFileNoFollow`), bounded in aggregate by the remaining run cap,
+//     and released immediately on commit, abandon, gap recording, or source
+//     deletion mid-generation.
+//   - Pre-baseline privacy gap (`SnapshotGap`): a `snapshot` or `export`
+//     artifact whose source file (or export marker) already existed at the
+//     run's baseline or at a rebaseline holds inseparable pre-baseline history
+//     and is NEVER shipped (unless the caller explicitly opted into
+//     `Config.BackfillExisting=true`). The shipper persists
+//     `SnapshotGap="pre_baseline_content"` and `SnapshotGapRecordedAt`, logs
+//     once per run, reports `RoundResult.GapArtifacts`, and releases any
+//     in-progress temp file. Downstream broker raw-copy harvest (S4) MUST
+//     honour `SnapshotGap` and skip gapped entries.
+//   - Privilege-drop invariant: root (`euid == 0`) NEVER parses agent-writable
+//     SQLite databases in-process (`VacuumSQLiteSnapshot` fails closed with
+//     [ErrRootSQLiteRefused]). In-container `sciontool` re-execs itself
+//     (`internal vacuum-sqlite` / `internal exec-export`) dropped to the home
+//     owner's UID/GID with a clean environment, `RLIMIT_FSIZE`, per-step
+//     timeouts, and capped stderr capture.
+//   - No state pruning: entries in `state.json` are never pruned, ensuring
+//     baseline offsets and `SnapshotGap` markers survive temporary file absence
+//     or directory moves.
 //
 // # Structural Invariants (Append-Only Generations & Write-Once Baseline)
 //

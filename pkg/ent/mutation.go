@@ -129203,6 +129203,10 @@ type TrajectorySegmentMutation struct {
 	compressed_sha256    *string
 	incomplete_tail      *bool
 	session_id           *string
+	artifact_size        *int64
+	addartifact_size     *int64
+	artifact_sha256      *string
+	snapshot_method      *string
 	object_path          *string
 	manifest_path        *string
 	status               *string
@@ -130058,6 +130062,174 @@ func (m *TrajectorySegmentMutation) ResetSessionID() {
 	delete(m.clearedFields, trajectorysegment.FieldSessionID)
 }
 
+// SetArtifactSize sets the "artifact_size" field.
+func (m *TrajectorySegmentMutation) SetArtifactSize(i int64) {
+	m.artifact_size = &i
+	m.addartifact_size = nil
+}
+
+// ArtifactSize returns the value of the "artifact_size" field in the mutation.
+func (m *TrajectorySegmentMutation) ArtifactSize() (r int64, exists bool) {
+	v := m.artifact_size
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldArtifactSize returns the old "artifact_size" field's value of the TrajectorySegment entity.
+// If the TrajectorySegment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TrajectorySegmentMutation) OldArtifactSize(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldArtifactSize is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldArtifactSize requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldArtifactSize: %w", err)
+	}
+	return oldValue.ArtifactSize, nil
+}
+
+// AddArtifactSize adds i to the "artifact_size" field.
+func (m *TrajectorySegmentMutation) AddArtifactSize(i int64) {
+	if m.addartifact_size != nil {
+		*m.addartifact_size += i
+	} else {
+		m.addartifact_size = &i
+	}
+}
+
+// AddedArtifactSize returns the value that was added to the "artifact_size" field in this mutation.
+func (m *TrajectorySegmentMutation) AddedArtifactSize() (r int64, exists bool) {
+	v := m.addartifact_size
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearArtifactSize clears the value of the "artifact_size" field.
+func (m *TrajectorySegmentMutation) ClearArtifactSize() {
+	m.artifact_size = nil
+	m.addartifact_size = nil
+	m.clearedFields[trajectorysegment.FieldArtifactSize] = struct{}{}
+}
+
+// ArtifactSizeCleared returns if the "artifact_size" field was cleared in this mutation.
+func (m *TrajectorySegmentMutation) ArtifactSizeCleared() bool {
+	_, ok := m.clearedFields[trajectorysegment.FieldArtifactSize]
+	return ok
+}
+
+// ResetArtifactSize resets all changes to the "artifact_size" field.
+func (m *TrajectorySegmentMutation) ResetArtifactSize() {
+	m.artifact_size = nil
+	m.addartifact_size = nil
+	delete(m.clearedFields, trajectorysegment.FieldArtifactSize)
+}
+
+// SetArtifactSha256 sets the "artifact_sha256" field.
+func (m *TrajectorySegmentMutation) SetArtifactSha256(s string) {
+	m.artifact_sha256 = &s
+}
+
+// ArtifactSha256 returns the value of the "artifact_sha256" field in the mutation.
+func (m *TrajectorySegmentMutation) ArtifactSha256() (r string, exists bool) {
+	v := m.artifact_sha256
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldArtifactSha256 returns the old "artifact_sha256" field's value of the TrajectorySegment entity.
+// If the TrajectorySegment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TrajectorySegmentMutation) OldArtifactSha256(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldArtifactSha256 is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldArtifactSha256 requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldArtifactSha256: %w", err)
+	}
+	return oldValue.ArtifactSha256, nil
+}
+
+// ClearArtifactSha256 clears the value of the "artifact_sha256" field.
+func (m *TrajectorySegmentMutation) ClearArtifactSha256() {
+	m.artifact_sha256 = nil
+	m.clearedFields[trajectorysegment.FieldArtifactSha256] = struct{}{}
+}
+
+// ArtifactSha256Cleared returns if the "artifact_sha256" field was cleared in this mutation.
+func (m *TrajectorySegmentMutation) ArtifactSha256Cleared() bool {
+	_, ok := m.clearedFields[trajectorysegment.FieldArtifactSha256]
+	return ok
+}
+
+// ResetArtifactSha256 resets all changes to the "artifact_sha256" field.
+func (m *TrajectorySegmentMutation) ResetArtifactSha256() {
+	m.artifact_sha256 = nil
+	delete(m.clearedFields, trajectorysegment.FieldArtifactSha256)
+}
+
+// SetSnapshotMethod sets the "snapshot_method" field.
+func (m *TrajectorySegmentMutation) SetSnapshotMethod(s string) {
+	m.snapshot_method = &s
+}
+
+// SnapshotMethod returns the value of the "snapshot_method" field in the mutation.
+func (m *TrajectorySegmentMutation) SnapshotMethod() (r string, exists bool) {
+	v := m.snapshot_method
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSnapshotMethod returns the old "snapshot_method" field's value of the TrajectorySegment entity.
+// If the TrajectorySegment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TrajectorySegmentMutation) OldSnapshotMethod(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSnapshotMethod is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSnapshotMethod requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSnapshotMethod: %w", err)
+	}
+	return oldValue.SnapshotMethod, nil
+}
+
+// ClearSnapshotMethod clears the value of the "snapshot_method" field.
+func (m *TrajectorySegmentMutation) ClearSnapshotMethod() {
+	m.snapshot_method = nil
+	m.clearedFields[trajectorysegment.FieldSnapshotMethod] = struct{}{}
+}
+
+// SnapshotMethodCleared returns if the "snapshot_method" field was cleared in this mutation.
+func (m *TrajectorySegmentMutation) SnapshotMethodCleared() bool {
+	_, ok := m.clearedFields[trajectorysegment.FieldSnapshotMethod]
+	return ok
+}
+
+// ResetSnapshotMethod resets all changes to the "snapshot_method" field.
+func (m *TrajectorySegmentMutation) ResetSnapshotMethod() {
+	m.snapshot_method = nil
+	delete(m.clearedFields, trajectorysegment.FieldSnapshotMethod)
+}
+
 // SetObjectPath sets the "object_path" field.
 func (m *TrajectorySegmentMutation) SetObjectPath(s string) {
 	m.object_path = &s
@@ -130370,7 +130542,7 @@ func (m *TrajectorySegmentMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TrajectorySegmentMutation) Fields() []string {
-	fields := make([]string, 0, 24)
+	fields := make([]string, 0, 27)
 	if m.hub_id != nil {
 		fields = append(fields, trajectorysegment.FieldHubID)
 	}
@@ -130421,6 +130593,15 @@ func (m *TrajectorySegmentMutation) Fields() []string {
 	}
 	if m.session_id != nil {
 		fields = append(fields, trajectorysegment.FieldSessionID)
+	}
+	if m.artifact_size != nil {
+		fields = append(fields, trajectorysegment.FieldArtifactSize)
+	}
+	if m.artifact_sha256 != nil {
+		fields = append(fields, trajectorysegment.FieldArtifactSha256)
+	}
+	if m.snapshot_method != nil {
+		fields = append(fields, trajectorysegment.FieldSnapshotMethod)
 	}
 	if m.object_path != nil {
 		fields = append(fields, trajectorysegment.FieldObjectPath)
@@ -130485,6 +130666,12 @@ func (m *TrajectorySegmentMutation) Field(name string) (ent.Value, bool) {
 		return m.IncompleteTail()
 	case trajectorysegment.FieldSessionID:
 		return m.SessionID()
+	case trajectorysegment.FieldArtifactSize:
+		return m.ArtifactSize()
+	case trajectorysegment.FieldArtifactSha256:
+		return m.ArtifactSha256()
+	case trajectorysegment.FieldSnapshotMethod:
+		return m.SnapshotMethod()
 	case trajectorysegment.FieldObjectPath:
 		return m.ObjectPath()
 	case trajectorysegment.FieldManifestPath:
@@ -130542,6 +130729,12 @@ func (m *TrajectorySegmentMutation) OldField(ctx context.Context, name string) (
 		return m.OldIncompleteTail(ctx)
 	case trajectorysegment.FieldSessionID:
 		return m.OldSessionID(ctx)
+	case trajectorysegment.FieldArtifactSize:
+		return m.OldArtifactSize(ctx)
+	case trajectorysegment.FieldArtifactSha256:
+		return m.OldArtifactSha256(ctx)
+	case trajectorysegment.FieldSnapshotMethod:
+		return m.OldSnapshotMethod(ctx)
 	case trajectorysegment.FieldObjectPath:
 		return m.OldObjectPath(ctx)
 	case trajectorysegment.FieldManifestPath:
@@ -130684,6 +130877,27 @@ func (m *TrajectorySegmentMutation) SetField(name string, value ent.Value) error
 		}
 		m.SetSessionID(v)
 		return nil
+	case trajectorysegment.FieldArtifactSize:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetArtifactSize(v)
+		return nil
+	case trajectorysegment.FieldArtifactSha256:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetArtifactSha256(v)
+		return nil
+	case trajectorysegment.FieldSnapshotMethod:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSnapshotMethod(v)
+		return nil
 	case trajectorysegment.FieldObjectPath:
 		v, ok := value.(string)
 		if !ok {
@@ -130756,6 +130970,9 @@ func (m *TrajectorySegmentMutation) AddedFields() []string {
 	if m.addcharged_bytes != nil {
 		fields = append(fields, trajectorysegment.FieldChargedBytes)
 	}
+	if m.addartifact_size != nil {
+		fields = append(fields, trajectorysegment.FieldArtifactSize)
+	}
 	return fields
 }
 
@@ -130774,6 +130991,8 @@ func (m *TrajectorySegmentMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedCompressedSize()
 	case trajectorysegment.FieldChargedBytes:
 		return m.AddedChargedBytes()
+	case trajectorysegment.FieldArtifactSize:
+		return m.AddedArtifactSize()
 	}
 	return nil, false
 }
@@ -130818,6 +131037,13 @@ func (m *TrajectorySegmentMutation) AddField(name string, value ent.Value) error
 		}
 		m.AddChargedBytes(v)
 		return nil
+	case trajectorysegment.FieldArtifactSize:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddArtifactSize(v)
+		return nil
 	}
 	return fmt.Errorf("unknown TrajectorySegment numeric field %s", name)
 }
@@ -130831,6 +131057,15 @@ func (m *TrajectorySegmentMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(trajectorysegment.FieldSessionID) {
 		fields = append(fields, trajectorysegment.FieldSessionID)
+	}
+	if m.FieldCleared(trajectorysegment.FieldArtifactSize) {
+		fields = append(fields, trajectorysegment.FieldArtifactSize)
+	}
+	if m.FieldCleared(trajectorysegment.FieldArtifactSha256) {
+		fields = append(fields, trajectorysegment.FieldArtifactSha256)
+	}
+	if m.FieldCleared(trajectorysegment.FieldSnapshotMethod) {
+		fields = append(fields, trajectorysegment.FieldSnapshotMethod)
 	}
 	if m.FieldCleared(trajectorysegment.FieldManifestPath) {
 		fields = append(fields, trajectorysegment.FieldManifestPath)
@@ -130857,6 +131092,15 @@ func (m *TrajectorySegmentMutation) ClearField(name string) error {
 		return nil
 	case trajectorysegment.FieldSessionID:
 		m.ClearSessionID()
+		return nil
+	case trajectorysegment.FieldArtifactSize:
+		m.ClearArtifactSize()
+		return nil
+	case trajectorysegment.FieldArtifactSha256:
+		m.ClearArtifactSha256()
+		return nil
+	case trajectorysegment.FieldSnapshotMethod:
+		m.ClearSnapshotMethod()
 		return nil
 	case trajectorysegment.FieldManifestPath:
 		m.ClearManifestPath()
@@ -130922,6 +131166,15 @@ func (m *TrajectorySegmentMutation) ResetField(name string) error {
 		return nil
 	case trajectorysegment.FieldSessionID:
 		m.ResetSessionID()
+		return nil
+	case trajectorysegment.FieldArtifactSize:
+		m.ResetArtifactSize()
+		return nil
+	case trajectorysegment.FieldArtifactSha256:
+		m.ResetArtifactSha256()
+		return nil
+	case trajectorysegment.FieldSnapshotMethod:
+		m.ResetSnapshotMethod()
 		return nil
 	case trajectorysegment.FieldObjectPath:
 		m.ResetObjectPath()

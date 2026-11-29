@@ -18,9 +18,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
@@ -32,7 +34,25 @@ type ArtifactKind string
 const (
 	// ArtifactKindJSONLAppend identifies append-only JSONL files captured as
 	// byte-range segments.
-	ArtifactKindJSONLAppend ArtifactKind = "jsonl_append"
+	ArtifactKindJSONLAppend ArtifactKind = telemetrycontract.TrajectoryArtifactKindJSONLAppend
+
+	// ArtifactKindSnapshot identifies point-in-time SQLite database snapshots
+	// captured as generation-per-snapshot chunked segments.
+	ArtifactKindSnapshot ArtifactKind = telemetrycontract.TrajectoryArtifactKindSnapshot
+
+	// ArtifactKindExport identifies CLI-exported artifacts captured as
+	// generation-per-export chunked segments.
+	ArtifactKindExport ArtifactKind = telemetrycontract.TrajectoryArtifactKindExport
+
+	// SnapshotMethodVacuumInto indicates an in-container SQLite VACUUM INTO snapshot.
+	SnapshotMethodVacuumInto = telemetrycontract.TrajectorySnapshotMethodVacuumInto
+
+	// SnapshotMethodRawCopy indicates a broker raw-copy snapshot.
+	SnapshotMethodRawCopy = telemetrycontract.TrajectorySnapshotMethodRawCopy
+
+	// DefaultSnapshotMinInterval is the default minimum interval between
+	// periodic snapshot/export captures of the same artifact.
+	DefaultSnapshotMinInterval = telemetrycontract.DefaultTrajectorySnapshotMinInterval
 )
 
 // MaxNativeRelativePathBytes is the wire-contract upper bound on a
@@ -49,6 +69,15 @@ type ArtifactRule struct {
 	Suffix string
 	// Kind is the artifact capture kind (for example ArtifactKindJSONLAppend).
 	Kind ArtifactKind
+	// PathPattern is an optional slash-separated glob pattern (path.Match
+	// syntax) matched against the path relative to Root.
+	PathPattern string
+	// SnapshotMinInterval bounds how frequently snapshot/export artifacts are
+	// re-captured during periodic rounds (defaults to DefaultSnapshotMinInterval).
+	SnapshotMinInterval time.Duration
+	// ExportCommand is an argv template with "{out}" as the output-path
+	// placeholder, required when Kind == ArtifactKindExport. Executed without a shell.
+	ExportCommand []string
 }
 
 // HarnessSpec defines the allow-listed artifact discovery rules for a harness.
@@ -73,10 +102,18 @@ func HarnessSpecFor(name string) (HarnessSpec, bool) {
 	}
 	rules := make([]ArtifactRule, len(reg.Rules))
 	for i, r := range reg.Rules {
+		var exportCmd []string
+		if len(r.ExportCommand) > 0 {
+			exportCmd = make([]string, len(r.ExportCommand))
+			copy(exportCmd, r.ExportCommand)
+		}
 		rules[i] = ArtifactRule{
-			Root:   r.Root,
-			Suffix: r.Suffix,
-			Kind:   ArtifactKind(r.Kind),
+			Root:                r.Root,
+			Suffix:              r.Suffix,
+			Kind:                ArtifactKind(r.Kind),
+			PathPattern:         r.PathPattern,
+			SnapshotMinInterval: r.SnapshotMinInterval,
+			ExportCommand:       exportCmd,
 		}
 	}
 	return HarnessSpec{
@@ -90,12 +127,14 @@ func HarnessSpecFor(name string) (HarnessSpec, bool) {
 // public discovery API for downstream consumers (such as P6 broker harvest and
 // P7 normalizers).
 type DiscoveredArtifact struct {
-	NativeRelativePath string
-	AbsPath            string
-	RuleRootAbs        string
-	RelWithinRuleRoot  string
-	Kind               ArtifactKind
-	SessionID          string
+	NativeRelativePath  string
+	AbsPath             string
+	RuleRootAbs         string
+	RelWithinRuleRoot   string
+	Kind                ArtifactKind
+	SessionID           string
+	SnapshotMinInterval time.Duration
+	ExportCommand       []string
 }
 
 // RefusedPath records a path skipped during discovery due to a safety check
@@ -116,27 +155,38 @@ type DiscoveryResult struct {
 // the wire contract and the harness's allow-listed roots. On success it returns
 // the matching ArtifactKind.
 func ValidateNativeRelativePath(rel string, spec HarnessSpec) (ArtifactKind, error) {
+	rule, err := matchArtifactRule(rel, spec)
+	if err != nil {
+		return "", err
+	}
+	return rule.Kind, nil
+}
+
+func matchArtifactRule(rel string, spec HarnessSpec) (ArtifactRule, error) {
 	if rel == "" {
-		return "", errors.New("native_relative_path is empty")
+		return ArtifactRule{}, errors.New("native_relative_path is empty")
 	}
 	if len(rel) > MaxNativeRelativePathBytes {
-		return "", fmt.Errorf("native_relative_path exceeds %d bytes", MaxNativeRelativePathBytes)
+		return ArtifactRule{}, fmt.Errorf("native_relative_path exceeds %d bytes", MaxNativeRelativePathBytes)
 	}
-	if strings.HasPrefix(rel, "/") {
-		return "", errors.New("native_relative_path must be relative")
+	if strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") {
+		return ArtifactRule{}, errors.New("native_relative_path must be relative")
 	}
 	if strings.ContainsRune(rel, '\\') {
-		return "", errors.New("native_relative_path must not contain backslashes")
+		return ArtifactRule{}, errors.New("native_relative_path must not contain backslashes")
 	}
 	for i := 0; i < len(rel); i++ {
 		b := rel[i]
 		if b < 0x20 || b == 0x7f {
-			return "", errors.New("native_relative_path must not contain control characters")
+			return ArtifactRule{}, errors.New("native_relative_path must not contain control characters")
 		}
 	}
 	for _, seg := range strings.Split(rel, "/") {
 		if seg == "" || seg == "." || seg == ".." {
-			return "", fmt.Errorf("native_relative_path contains invalid segment %q", seg)
+			return ArtifactRule{}, fmt.Errorf("native_relative_path contains invalid segment %q", seg)
+		}
+		if strings.HasSuffix(seg, ".seg.gz") || strings.HasSuffix(seg, ".manifest.json") {
+			return ArtifactRule{}, fmt.Errorf("native_relative_path segment %q must not end with .seg.gz or .manifest.json", seg)
 		}
 	}
 
@@ -145,11 +195,26 @@ func ValidateNativeRelativePath(rel string, spec HarnessSpec) (ArtifactKind, err
 		if root == "" {
 			continue
 		}
-		if strings.HasPrefix(rel, root+"/") && (rule.Suffix == "" || strings.HasSuffix(rel, rule.Suffix)) {
-			return rule.Kind, nil
+		prefix := root + "/"
+		if !strings.HasPrefix(rel, prefix) {
+			continue
 		}
+		if rule.Suffix != "" && !strings.HasSuffix(rel, rule.Suffix) {
+			continue
+		}
+		rest := strings.TrimPrefix(rel, prefix)
+		if rule.Suffix != "" && rest == rule.Suffix {
+			continue
+		}
+		if rule.PathPattern != "" {
+			matched, err := path.Match(rule.PathPattern, rest)
+			if err != nil || !matched {
+				continue
+			}
+		}
+		return rule, nil
 	}
-	return "", fmt.Errorf("native_relative_path %q does not match any allow-listed root for harness %q", rel, spec.Name)
+	return ArtifactRule{}, fmt.Errorf("native_relative_path %q does not match any allow-listed root for harness %q", rel, spec.Name)
 }
 
 // Discover scans homeDir for artifacts matching spec. Symlinks at or below a
@@ -323,6 +388,9 @@ func walkRuleDir(
 			continue
 		}
 		if entry.IsDir() {
+			if rule.PathPattern != "" && !patternCanDescendDir(rule.PathPattern, childRelWithinRoot) {
+				continue
+			}
 			walkRuleDir(resolvedRuleRoot, childPath, childRel, childRelWithinRoot, spec, rule, visitedDirs, seenRel, res)
 			continue
 		}
@@ -333,7 +401,13 @@ func walkRuleDir(
 		if rule.Suffix != "" && !strings.HasSuffix(name, rule.Suffix) {
 			continue
 		}
-		kind, err := ValidateNativeRelativePath(childRel, spec)
+		if rule.PathPattern != "" {
+			matched, perr := path.Match(rule.PathPattern, childRelWithinRoot)
+			if perr != nil || !matched {
+				continue
+			}
+		}
+		matchedRule, err := matchArtifactRule(childRel, spec)
 		if err != nil {
 			res.Refused = append(res.Refused, RefusedPath{
 				NativeRelativePath: childRel,
@@ -345,15 +419,42 @@ func walkRuleDir(
 			continue
 		}
 		seenRel[childRel] = struct{}{}
+		var exportCmd []string
+		if len(matchedRule.ExportCommand) > 0 {
+			exportCmd = make([]string, len(matchedRule.ExportCommand))
+			copy(exportCmd, matchedRule.ExportCommand)
+		}
 		res.Artifacts = append(res.Artifacts, DiscoveredArtifact{
-			NativeRelativePath: childRel,
-			AbsPath:            childPath,
-			RuleRootAbs:        resolvedRuleRoot,
-			RelWithinRuleRoot:  childRelWithinRoot,
-			Kind:               kind,
-			SessionID:          extractSessionID(spec.Name, childRel),
+			NativeRelativePath:  childRel,
+			AbsPath:             childPath,
+			RuleRootAbs:         resolvedRuleRoot,
+			RelWithinRuleRoot:   childRelWithinRoot,
+			Kind:                matchedRule.Kind,
+			SessionID:           extractSessionID(spec.Name, childRel),
+			SnapshotMinInterval: matchedRule.SnapshotMinInterval,
+			ExportCommand:       exportCmd,
 		})
 	}
+}
+
+// patternCanDescendDir reports whether any file inside directory dirRelWithinRoot
+// could possibly match slash-separated path.Match pattern. For example,
+// pattern "opencode*.db" has 1 segment and never descends into subdirectories,
+// and "*/.system_generated/logs/transcript_full.jsonl" prunes sibling subtrees
+// whose segments cannot match.
+func patternCanDescendDir(pattern, dirRelWithinRoot string) bool {
+	patSegs := strings.Split(pattern, "/")
+	dirSegs := strings.Split(dirRelWithinRoot, "/")
+	if len(dirSegs) >= len(patSegs) {
+		return false
+	}
+	for i, seg := range dirSegs {
+		matched, err := path.Match(patSegs[i], seg)
+		if err != nil || !matched {
+			return false
+		}
+	}
+	return true
 }
 
 // extractSessionID derives an optional harness session identifier from a

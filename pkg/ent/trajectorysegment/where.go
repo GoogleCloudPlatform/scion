@@ -149,6 +149,21 @@ func SessionID(v string) predicate.TrajectorySegment {
 	return predicate.TrajectorySegment(sql.FieldEQ(FieldSessionID, v))
 }
 
+// ArtifactSize applies equality check predicate on the "artifact_size" field. It's identical to ArtifactSizeEQ.
+func ArtifactSize(v int64) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEQ(FieldArtifactSize, v))
+}
+
+// ArtifactSha256 applies equality check predicate on the "artifact_sha256" field. It's identical to ArtifactSha256EQ.
+func ArtifactSha256(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEQ(FieldArtifactSha256, v))
+}
+
+// SnapshotMethod applies equality check predicate on the "snapshot_method" field. It's identical to SnapshotMethodEQ.
+func SnapshotMethod(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEQ(FieldSnapshotMethod, v))
+}
+
 // ObjectPath applies equality check predicate on the "object_path" field. It's identical to ObjectPathEQ.
 func ObjectPath(v string) predicate.TrajectorySegment {
 	return predicate.TrajectorySegment(sql.FieldEQ(FieldObjectPath, v))
@@ -1127,6 +1142,206 @@ func SessionIDEqualFold(v string) predicate.TrajectorySegment {
 // SessionIDContainsFold applies the ContainsFold predicate on the "session_id" field.
 func SessionIDContainsFold(v string) predicate.TrajectorySegment {
 	return predicate.TrajectorySegment(sql.FieldContainsFold(FieldSessionID, v))
+}
+
+// ArtifactSizeEQ applies the EQ predicate on the "artifact_size" field.
+func ArtifactSizeEQ(v int64) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEQ(FieldArtifactSize, v))
+}
+
+// ArtifactSizeNEQ applies the NEQ predicate on the "artifact_size" field.
+func ArtifactSizeNEQ(v int64) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNEQ(FieldArtifactSize, v))
+}
+
+// ArtifactSizeIn applies the In predicate on the "artifact_size" field.
+func ArtifactSizeIn(vs ...int64) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldIn(FieldArtifactSize, vs...))
+}
+
+// ArtifactSizeNotIn applies the NotIn predicate on the "artifact_size" field.
+func ArtifactSizeNotIn(vs ...int64) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNotIn(FieldArtifactSize, vs...))
+}
+
+// ArtifactSizeGT applies the GT predicate on the "artifact_size" field.
+func ArtifactSizeGT(v int64) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldGT(FieldArtifactSize, v))
+}
+
+// ArtifactSizeGTE applies the GTE predicate on the "artifact_size" field.
+func ArtifactSizeGTE(v int64) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldGTE(FieldArtifactSize, v))
+}
+
+// ArtifactSizeLT applies the LT predicate on the "artifact_size" field.
+func ArtifactSizeLT(v int64) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldLT(FieldArtifactSize, v))
+}
+
+// ArtifactSizeLTE applies the LTE predicate on the "artifact_size" field.
+func ArtifactSizeLTE(v int64) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldLTE(FieldArtifactSize, v))
+}
+
+// ArtifactSizeIsNil applies the IsNil predicate on the "artifact_size" field.
+func ArtifactSizeIsNil() predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldIsNull(FieldArtifactSize))
+}
+
+// ArtifactSizeNotNil applies the NotNil predicate on the "artifact_size" field.
+func ArtifactSizeNotNil() predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNotNull(FieldArtifactSize))
+}
+
+// ArtifactSha256EQ applies the EQ predicate on the "artifact_sha256" field.
+func ArtifactSha256EQ(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEQ(FieldArtifactSha256, v))
+}
+
+// ArtifactSha256NEQ applies the NEQ predicate on the "artifact_sha256" field.
+func ArtifactSha256NEQ(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNEQ(FieldArtifactSha256, v))
+}
+
+// ArtifactSha256In applies the In predicate on the "artifact_sha256" field.
+func ArtifactSha256In(vs ...string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldIn(FieldArtifactSha256, vs...))
+}
+
+// ArtifactSha256NotIn applies the NotIn predicate on the "artifact_sha256" field.
+func ArtifactSha256NotIn(vs ...string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNotIn(FieldArtifactSha256, vs...))
+}
+
+// ArtifactSha256GT applies the GT predicate on the "artifact_sha256" field.
+func ArtifactSha256GT(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldGT(FieldArtifactSha256, v))
+}
+
+// ArtifactSha256GTE applies the GTE predicate on the "artifact_sha256" field.
+func ArtifactSha256GTE(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldGTE(FieldArtifactSha256, v))
+}
+
+// ArtifactSha256LT applies the LT predicate on the "artifact_sha256" field.
+func ArtifactSha256LT(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldLT(FieldArtifactSha256, v))
+}
+
+// ArtifactSha256LTE applies the LTE predicate on the "artifact_sha256" field.
+func ArtifactSha256LTE(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldLTE(FieldArtifactSha256, v))
+}
+
+// ArtifactSha256Contains applies the Contains predicate on the "artifact_sha256" field.
+func ArtifactSha256Contains(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldContains(FieldArtifactSha256, v))
+}
+
+// ArtifactSha256HasPrefix applies the HasPrefix predicate on the "artifact_sha256" field.
+func ArtifactSha256HasPrefix(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldHasPrefix(FieldArtifactSha256, v))
+}
+
+// ArtifactSha256HasSuffix applies the HasSuffix predicate on the "artifact_sha256" field.
+func ArtifactSha256HasSuffix(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldHasSuffix(FieldArtifactSha256, v))
+}
+
+// ArtifactSha256IsNil applies the IsNil predicate on the "artifact_sha256" field.
+func ArtifactSha256IsNil() predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldIsNull(FieldArtifactSha256))
+}
+
+// ArtifactSha256NotNil applies the NotNil predicate on the "artifact_sha256" field.
+func ArtifactSha256NotNil() predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNotNull(FieldArtifactSha256))
+}
+
+// ArtifactSha256EqualFold applies the EqualFold predicate on the "artifact_sha256" field.
+func ArtifactSha256EqualFold(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEqualFold(FieldArtifactSha256, v))
+}
+
+// ArtifactSha256ContainsFold applies the ContainsFold predicate on the "artifact_sha256" field.
+func ArtifactSha256ContainsFold(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldContainsFold(FieldArtifactSha256, v))
+}
+
+// SnapshotMethodEQ applies the EQ predicate on the "snapshot_method" field.
+func SnapshotMethodEQ(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEQ(FieldSnapshotMethod, v))
+}
+
+// SnapshotMethodNEQ applies the NEQ predicate on the "snapshot_method" field.
+func SnapshotMethodNEQ(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNEQ(FieldSnapshotMethod, v))
+}
+
+// SnapshotMethodIn applies the In predicate on the "snapshot_method" field.
+func SnapshotMethodIn(vs ...string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldIn(FieldSnapshotMethod, vs...))
+}
+
+// SnapshotMethodNotIn applies the NotIn predicate on the "snapshot_method" field.
+func SnapshotMethodNotIn(vs ...string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNotIn(FieldSnapshotMethod, vs...))
+}
+
+// SnapshotMethodGT applies the GT predicate on the "snapshot_method" field.
+func SnapshotMethodGT(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldGT(FieldSnapshotMethod, v))
+}
+
+// SnapshotMethodGTE applies the GTE predicate on the "snapshot_method" field.
+func SnapshotMethodGTE(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldGTE(FieldSnapshotMethod, v))
+}
+
+// SnapshotMethodLT applies the LT predicate on the "snapshot_method" field.
+func SnapshotMethodLT(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldLT(FieldSnapshotMethod, v))
+}
+
+// SnapshotMethodLTE applies the LTE predicate on the "snapshot_method" field.
+func SnapshotMethodLTE(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldLTE(FieldSnapshotMethod, v))
+}
+
+// SnapshotMethodContains applies the Contains predicate on the "snapshot_method" field.
+func SnapshotMethodContains(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldContains(FieldSnapshotMethod, v))
+}
+
+// SnapshotMethodHasPrefix applies the HasPrefix predicate on the "snapshot_method" field.
+func SnapshotMethodHasPrefix(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldHasPrefix(FieldSnapshotMethod, v))
+}
+
+// SnapshotMethodHasSuffix applies the HasSuffix predicate on the "snapshot_method" field.
+func SnapshotMethodHasSuffix(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldHasSuffix(FieldSnapshotMethod, v))
+}
+
+// SnapshotMethodIsNil applies the IsNil predicate on the "snapshot_method" field.
+func SnapshotMethodIsNil() predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldIsNull(FieldSnapshotMethod))
+}
+
+// SnapshotMethodNotNil applies the NotNil predicate on the "snapshot_method" field.
+func SnapshotMethodNotNil() predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNotNull(FieldSnapshotMethod))
+}
+
+// SnapshotMethodEqualFold applies the EqualFold predicate on the "snapshot_method" field.
+func SnapshotMethodEqualFold(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEqualFold(FieldSnapshotMethod, v))
+}
+
+// SnapshotMethodContainsFold applies the ContainsFold predicate on the "snapshot_method" field.
+func SnapshotMethodContainsFold(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldContainsFold(FieldSnapshotMethod, v))
 }
 
 // ObjectPathEQ applies the EQ predicate on the "object_path" field.
