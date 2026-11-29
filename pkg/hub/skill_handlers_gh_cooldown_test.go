@@ -283,8 +283,8 @@ func TestResolveGitHubSkill_InstallationCooldownUsesUnifiedScope(t *testing.T) {
 	}))
 	bindProjectForTest(t, srv, s, project, instID, "acme", "skills")
 
-	// Start the installation's cooldown using the unified Credential.Scope ("app:<id>").
-	appScope := "app:" + strconv.FormatInt(instID, 10)
+	// Start the installation's cooldown using the unified repo-scoped Credential.Scope ("app:<id>:<owner>/<repo>").
+	appScope := "app:" + strconv.FormatInt(instID, 10) + ":acme/skills"
 	srv.ghCooldown.Record(appScope, 30*time.Second)
 
 	const uri = "gh://acme/skills/s@main"

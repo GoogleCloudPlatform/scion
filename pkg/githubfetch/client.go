@@ -229,6 +229,18 @@ func (c *Client) ResolveRefConditional(ctx context.Context, s Source, cred Crede
 	return res, s, notModified, nil
 }
 
+// CheckCommit probes /repos/{owner}/{repo}/commits/{commitSHA} directly without
+// taking ResolveRef's offline SHA fast path. Used by callers to disambiguate a
+// 404 from ListTree on a SHA-pinned ref (missing path at a valid commit vs
+// revoked credential / missing repo or commit).
+func (c *Client) CheckCommit(ctx context.Context, s Source, commitSHA string, cred Credential) error {
+	if s.Owner == "" || s.Repo == "" || commitSHA == "" {
+		return &Error{Kind: KindInvalidSource, Hint: "missing owner, repo, or commit SHA"}
+	}
+	_, _, err := c.resolveCommitSHA(ctx, s, commitSHA, RefSHA, cred, "")
+	return err
+}
+
 type matchingRefEntry struct {
 	Ref    string `json:"ref"`
 	Object struct {

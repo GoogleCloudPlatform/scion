@@ -1798,19 +1798,24 @@ func (s *Server) handleSkillsResolve(w http.ResponseWriter, r *http.Request) {
 	var resolved []ResolvedSkillResponse
 	var resolveErrors []ResolveSkillError
 
-	// Resolving a gh:// URI with a non-empty ProjectID makes the Hub mint that
-	// project's GitHub App token, so the caller must be authorized for the
-	// project — otherwise anyone could borrow another project's installation to
-	// read its private repositories. An empty ProjectID resolves anonymously
-	// (no token minted). Evaluated once, up front, and only when the request
-	// actually contains a gh:// URI.
+	// Resolving a gh:// URI with a non-empty ProjectID makes the Hub resolve
+	// with the project's GitHub credentials (GH_REPO > GH_OWNER > GitHub App >
+	// GITHUB_TOKEN), so the caller must be authorized for the project —
+	// otherwise anyone could borrow another project's credentials to read its
+	// private repositories. Note (D2): a project GITHUB_TOKEN gives every
+	// project skill reader metadata visibility over every repository that PAT
+	// can read. An empty ProjectID resolves anonymously (no token used).
+	// Evaluated once, up front, and only when the request actually contains a
+	// gh:// URI.
 	ghProjectAllowed := true
 	ghCanReceiveDownloadToken := false
+	ghBrokerSupportsPATDownload := true
 	ghDeniedMessage := "caller may not resolve GitHub skills for this project"
 	if hasGitHubSkillRef(req.Skills) {
 		if req.ProjectID != "" {
 			ghProjectAllowed = s.canUseProjectGitHubToken(ctx, req.ProjectID)
 			ghCanReceiveDownloadToken = ghProjectAllowed && s.canReceiveProjectGitHubDownloadToken(ctx, req.ProjectID)
+			ghBrokerSupportsPATDownload = s.callerBrokerSupportsHubGHCredentialRef(ctx)
 		} else {
 			// With no ProjectID the Hub fetches public repositories and
 			// writes its resolution cache on the caller's behalf: a user
@@ -1835,7 +1840,7 @@ func (s *Server) handleSkillsResolve(w http.ResponseWriter, r *http.Request) {
 					skillRef.URI, agent.SkillErrCodeForbidden, 0, ghDeniedMessage))
 				continue
 			}
-			ghResolved, err := s.resolveGitHubSkillWithCredMemo(ctx, skillRef.URI, req.ProjectID, refSHAMemo, credMemo)
+			ghResolved, err := s.resolveGitHubSkillWithCredMemo(ctx, skillRef.URI, req.ProjectID, refSHAMemo, credMemo, ghBrokerSupportsPATDownload)
 			if err != nil {
 				resolveErrors = append(resolveErrors, *newSkillResolveError(ctx, skillResolveSourceGitHub,
 					skillRef.URI, ghErrorCode(err), ghErrorStatus(err), err.Error()))
@@ -2093,6 +2098,31 @@ func (s *Server) canReceiveProjectGitHubDownloadToken(ctx context.Context, proje
 		return s.agentStanding(ctx, agentIdent.ID()) == nil
 	}
 	return false
+}
+
+// callerBrokerSupportsHubGHCredentialRef reports whether a broker or agent
+// caller is backed by a runtime broker that advertises
+// Capabilities.HubGHCredentialRef (so it resolves GH_* project PATs locally
+// when the Hub omits DownloadToken). Non-broker/agent callers (users / UATs)
+// do not run broker downloads and always return true.
+func (s *Server) callerBrokerSupportsHubGHCredentialRef(ctx context.Context) bool {
+	var brokerID string
+	if brokerIdent := GetBrokerIdentityFromContext(ctx); brokerIdent != nil {
+		brokerID = brokerIdent.BrokerID()
+	} else if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil {
+		ag, err := s.store.GetAgent(ctx, agentIdent.ID())
+		if err != nil || ag == nil || ag.RuntimeBrokerID == "" {
+			return false
+		}
+		brokerID = ag.RuntimeBrokerID
+	} else {
+		return true
+	}
+	broker, err := s.store.GetRuntimeBroker(ctx, brokerID)
+	if err != nil || broker == nil || broker.Capabilities == nil {
+		return false
+	}
+	return broker.Capabilities.HubGHCredentialRef
 }
 
 // canUseProjectGitHubToken reports whether the caller in ctx is permitted to have
@@ -2405,10 +2435,10 @@ func (s *Server) githubCooldown() *agent.GitHubCooldown {
 //     cached ref and tree rows for {host, owner, repo, scope}, writes the
 //     1-minute negative memo, and is never masked by a stale entry.
 func (s *Server) resolveGitHubSkill(ctx context.Context, rawURI, projectID string, refSHAMemo *ghSHAMemo) (*ResolvedSkillResponse, error) {
-	return s.resolveGitHubSkillWithCredMemo(ctx, rawURI, projectID, refSHAMemo, nil)
+	return s.resolveGitHubSkillWithCredMemo(ctx, rawURI, projectID, refSHAMemo, nil, true)
 }
 
-func (s *Server) resolveGitHubSkillWithCredMemo(ctx context.Context, rawURI, projectID string, refSHAMemo *ghSHAMemo, credMemo *ghCredMemo) (*ResolvedSkillResponse, error) {
+func (s *Server) resolveGitHubSkillWithCredMemo(ctx context.Context, rawURI, projectID string, refSHAMemo *ghSHAMemo, credMemo *ghCredMemo, brokerSupportsPATDownload bool) (*ResolvedSkillResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -2459,6 +2489,17 @@ func (s *Server) resolveGitHubSkillWithCredMemo(ctx context.Context, rawURI, pro
 	}
 	scope := cred.EffectiveScope()
 	isAnon := scope == githubfetch.AnonScope
+
+	// Mixed-version broker compatibility (ptone/scion#9549): static PATs are
+	// never returned in DownloadToken, so a broker downloading a PAT-resolved
+	// private skill must advertise HubGHCredentialRef (setting
+	// githubCredentialRef on Hub-resolved gh:// skills for local GH_* lookup).
+	// When an older broker/agent lacks the capability, return a per-URI
+	// resolve_failed error so the broker falls back to its local resolver.
+	// App-credential results (with DownloadToken) and anon results are unaffected.
+	if cred.Kind == githubfetch.CredSecret && !brokerSupportsPATDownload {
+		return nil, fmt.Errorf("gh:// skill resolved with project PAT requires a runtime broker advertising hubGhCredentialRef")
+	}
 
 	// 3. Compute canonical cache and flight keys
 	ep := s.skillGitHubEndpoint()
@@ -2804,7 +2845,19 @@ func (s *Server) fetchAndCacheGitHubSkill(
 		resolved, _, notMod, err := client.ResolveRefConditional(ctx, src, cred, prevETag)
 		if err != nil {
 			if isGHAuthoritativeDenial(err) {
-				s.deleteGHRepoScopeCache(ctx, ep, ghRef.Owner, ghRef.Repo, scope)
+				var ghe *githubfetch.Error
+				if scope == githubfetch.AnonScope && errors.As(err, &ghe) && ghe.Kind == githubfetch.KindNotFound {
+					// Anonymous 404 on a bogus ref must not purge other cached
+					// anon rows for the public repository.
+					if s.ghResolutionStore != nil {
+						if derr := s.ghResolutionStore.Delete(ctx, refKey); derr != nil {
+							slog.WarnContext(ctx, "github_resolution_cache: failed to delete anon ref entry on not_found",
+								"uri", rawURI, "error", derr)
+						}
+					}
+				} else {
+					s.deleteGHRepoScopeCache(ctx, ep, ghRef.Owner, ghRef.Repo, scope)
+				}
 				s.rememberGHDenial(flightKey, err)
 			}
 			return nil, err
@@ -2875,30 +2928,73 @@ func (s *Server) fetchAndCacheGitHubSkill(
 	tree, err := client.ListTree(ctx, src, commitSHA, cred, githubfetch.SkillLimits())
 	if err != nil {
 		if isGHAuthoritativeDenial(err) {
-			var ghe *githubfetch.Error
-			if refProven && errors.As(err, &ghe) && ghe.Kind == githubfetch.KindNotFound {
-				// A live ResolveRefConditional call succeeded in this flight,
-				// proving repo and credential access right now; a 404 from
-				// ListTree therefore means this skill path does not exist at
-				// commitSHA. Delete only this path's tree row so a missing path
-				// does not evict other skills/refs in the shared repo scope.
+			deleteExactTree := func() {
 				if s.ghResolutionStore != nil {
 					if derr := s.ghResolutionStore.Delete(ctx, treeKey); derr != nil {
 						slog.WarnContext(ctx, "github_resolution_cache: failed to delete tree entry on path not_found",
 							"uri", rawURI, "error", derr)
 					}
 				}
-			} else {
-				// Purge the entire {host, owner, repo, scope} cache whenever
-				// access was not freshly proven in this flight (fresh ref cache
-				// hit, refSHAMemo hit, or SHA-pinned !isBranchRef) or on
-				// auth_rejected/forbidden. For SHA-pinned resolves, a ListTree
-				// 404 purges the repo scope (including anon rows) by design,
-				// since ListTree alone cannot distinguish a missing SHA from
-				// credential revocation.
-				s.deleteGHRepoScopeCache(ctx, ep, ghRef.Owner, ghRef.Repo, scope)
 			}
-			s.rememberGHDenial(flightKey, err)
+			var ghe *githubfetch.Error
+			if errors.As(err, &ghe) && ghe.Kind == githubfetch.KindNotFound {
+				switch {
+				case scope == githubfetch.AnonScope:
+					// Anonymous 404 (e.g. unknown SHA or missing path) deletes
+					// only the exact tree row so unauthenticated probes cannot
+					// purge other cached anon rows of a public repository.
+					deleteExactTree()
+					s.rememberGHDenial(flightKey, err)
+				case refProven:
+					// A live ResolveRefConditional call succeeded in this flight,
+					// proving repo and credential access right now; delete only
+					// this path's tree row.
+					deleteExactTree()
+					s.rememberGHDenial(flightKey, err)
+				default:
+					// Ref was not proven in this flight (fresh ref hit,
+					// refSHAMemo hit, or SHA-pinned !isBranchRef). Make one
+					// live probe inside the flight (with stored ETag on branch
+					// refs so 304 is free) to disambiguate a missing skill path
+					// from a revoked credential or missing repo/commit.
+					var probeErr error
+					if isBranchRef {
+						prevETag := ""
+						switch {
+						case freshRef != nil:
+							prevETag = freshRef.ETag
+						case staleRef != nil:
+							prevETag = staleRef.ETag
+						case s.ghResolutionStore != nil:
+							if row, lerr := s.ghResolutionStore.load(ctx, refKey); lerr == nil && row != nil {
+								prevETag = row.ETag
+							}
+						}
+						_, _, _, probeErr = client.ResolveRefConditional(ctx, src, cred, prevETag)
+					} else {
+						probeErr = client.CheckCommit(ctx, src, commitSHA, cred)
+					}
+					if probeErr == nil {
+						// Repo and credential are still valid (200 or 304):
+						// delete only this path's tree row and memoize denial.
+						deleteExactTree()
+						s.rememberGHDenial(flightKey, err)
+					} else if isGHAuthoritativeDenial(probeErr) {
+						// Credential revoked or repo/commit gone: purge all
+						// cached rows for {host, owner, repo, scope}.
+						s.deleteGHRepoScopeCache(ctx, ep, ghRef.Owner, ghRef.Repo, scope)
+						s.rememberGHDenial(flightKey, probeErr)
+					} else {
+						// Transient probe failure: avoid wiping innocent sibling
+						// rows on a transient upstream error.
+						deleteExactTree()
+					}
+				}
+			} else {
+				// auth_rejected / forbidden: purge all cached rows for the scope.
+				s.deleteGHRepoScopeCache(ctx, ep, ghRef.Owner, ghRef.Repo, scope)
+				s.rememberGHDenial(flightKey, err)
+			}
 		}
 		return nil, err
 	}

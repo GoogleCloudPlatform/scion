@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ghauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
@@ -169,26 +170,41 @@ func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, 
 	var hint string
 	project, err := s.store.GetProject(ctx, projectID)
 	if err == nil && project != nil && project.GitHubInstallationID != nil {
-		var (
-			token   string
-			mintErr error
-		)
-		if appPerms != nil {
-			token, _, mintErr = s.MintGitHubAppTokenWithPermissions(ctx, project, *appPerms)
-		} else {
-			token, _, mintErr = s.MintGitHubAppTokenForProject(ctx, project)
-		}
-		if mintErr == nil && token != "" {
-			return githubfetch.Credential{
-				Token: token,
-				Scope: "app:" + strconv.FormatInt(*project.GitHubInstallationID, 10),
-				Kind:  githubfetch.CredAppInstallation,
+		// Each project's GitHub App token is strictly repository-scoped to the
+		// project's associated git remote (grant.Repo). Only mint/use the App
+		// credential when the requested owner/repo matches that associated repo,
+		// and include the repo slug in the credential scope
+		// ("app:<installationID>:<lower(owner/repo)>") so distinct projects on
+		// the same installation never share cache rows, denial memos, or
+		// cooldowns across different repositories.
+		projOwner, projRepo, remoteOK := githubapp.RemoteOwnerRepo(project.GitRemote, s.githubAppWebHost())
+		if !remoteOK || (strings.EqualFold(projOwner, owner) && strings.EqualFold(projRepo, repo)) {
+			var (
+				token   string
+				mintErr error
+			)
+			if appPerms != nil {
+				token, _, mintErr = s.MintGitHubAppTokenWithPermissions(ctx, project, *appPerms)
+			} else {
+				token, _, mintErr = s.MintGitHubAppTokenForProject(ctx, project)
 			}
-		}
-		if mintErr != nil {
-			s.resourceLog.Warn("GitHub App token mint failed; falling through to fallback credential",
-				"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
-			hint = "GitHub App token could not be minted"
+			if mintErr == nil && token != "" {
+				scopeOwner, scopeRepo := projOwner, projRepo
+				if !remoteOK {
+					scopeOwner, scopeRepo = owner, repo
+				}
+				return githubfetch.Credential{
+					Token: token,
+					Scope: "app:" + strconv.FormatInt(*project.GitHubInstallationID, 10) + ":" +
+						strings.ToLower(scopeOwner) + "/" + strings.ToLower(scopeRepo),
+					Kind: githubfetch.CredAppInstallation,
+				}
+			}
+			if mintErr != nil {
+				s.resourceLog.Warn("GitHub App token mint failed; falling through to fallback credential",
+					"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+				hint = "GitHub App token could not be minted"
+			}
 		}
 	}
 

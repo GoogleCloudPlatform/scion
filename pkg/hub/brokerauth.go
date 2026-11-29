@@ -380,6 +380,8 @@ func capabilitiesFromStrings(names []string) *store.BrokerCapabilities {
 			caps.HomeFiles = true
 		case "githubtokeninstallationonly", "github_token_installation_only":
 			caps.GitHubTokenInstallationOnly = true
+		case "hubghcredentialref", "hub_gh_credential_ref":
+			caps.HubGHCredentialRef = true
 		case "reprovisionemptyperagent", "reprovision_empty_per_agent":
 			caps.ReprovisionEmptyPerAgent = true
 		case "changedfields", "changed_fields":

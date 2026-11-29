@@ -87,6 +87,10 @@ func StaticCapabilities(rt scionrt.Runtime, nodeImageRegistry string) *hubclient
 		// passthrough and non-Hub config injection for blocked GitHub token
 		// keys (ptone/scion#8058).
 		GitHubTokenInstallationOnly: true,
+		// This broker sets githubCredentialRef on Hub-resolved gh:// skills so
+		// PAT-resolved skills download with the broker's GH_* chain
+		// (ptone/scion#9549).
+		HubGHCredentialRef: true,
 	}
 }
 
@@ -180,6 +184,7 @@ func StaticCapabilityNames(rt scionrt.Runtime) []string {
 	add(c.AttachmentDelivery, "attachmentDelivery")
 	add(c.HomeFiles, "homeFiles")
 	add(c.GitHubTokenInstallationOnly, "githubTokenInstallationOnly")
+	add(c.HubGHCredentialRef, "hubGhCredentialRef")
 	return names
 }
 

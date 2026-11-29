@@ -597,12 +597,12 @@ func TestSkillsResolve_P4_SharedCooldownWithReimport(t *testing.T) {
 	require.ErrorAs(t, err, &ghe)
 	require.Equal(t, githubfetch.KindRateLimited, ghe.Kind)
 
-	// Reimport uses the same githubCredential -> Credential.Scope ("app:8181")
+	// Reimport uses the same githubCredential -> Credential.Scope ("app:8181:acme/limited")
 	// and the same srv.githubCooldown().
 	reimportCred := srv.githubCredential(ctx, ghCredRequest{
 		Scope: store.TemplateScopeProject, ScopeID: project.ID, Owner: "acme", Repo: "limited",
 	})
-	assert.Equal(t, "app:"+strconv.FormatInt(instID, 10), reimportCred.Scope)
+	assert.Equal(t, "app:"+strconv.FormatInt(instID, 10)+":acme/limited", reimportCred.Scope)
 	_, active := srv.githubCooldown().Active(reimportCred.EffectiveScope())
 	assert.True(t, active, "cooldown triggered by skills must be active for reimport on the same principal")
 
@@ -1224,4 +1224,524 @@ func TestSkillsResolve_P4_ListTreeNotFoundDeletesOnlyPath(t *testing.T) {
 		Count(ctx)
 	require.NoError(t, err)
 	assert.Zero(t, count, "ListTree 403 must wipe all cached rows for the repo/scope")
+}
+
+// TestSkillsResolve_P4_AppScopeIsolatedAcrossProjectsOnSameInstallation verifies
+// Security M1: two projects sharing one GitHub App installation are each bound
+// to their own repository. Project A (bound to acme/repo-a) must NOT read
+// Project B's cached private listing for acme/repo-b, and Project A's 404 must
+// NOT purge Project B's cached rows or set Project B's denial memo.
+func TestSkillsResolve_P4_AppScopeIsolatedAcrossProjectsOnSameInstallation(t *testing.T) {
+	const (
+		instID     = int64(9191)
+		owner      = "acme"
+		repoA      = "repo-a"
+		repoB      = "repo-b"
+		shaB       = "cccccccccccccccccccccccccccccccccccccccc"
+		uriB       = "gh://" + owner + "/" + repoB + "/secret@main"
+		tokenRepoB = "ghs_inst9191_repo_b_only"
+	)
+
+	var repoBCalls atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"permissions": map[string]string{"contents": "read", "metadata": "read"}})
+	})
+	mux.HandleFunc("/app/installations/"+strconv.FormatInt(instID, 10)+"/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Repositories []string `json:"repositories"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		tok := "ghs_inst9191_other"
+		if len(body.Repositories) == 1 && body.Repositories[0] == repoB {
+			tok = tokenRepoB
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token":      tok,
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		})
+	})
+	mux.HandleFunc("/repos/"+owner+"/"+repoB+"/commits/main", func(w http.ResponseWriter, r *http.Request) {
+		repoBCalls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+tokenRepoB {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(shaB))
+	})
+	mux.HandleFunc(ghTreeTestPath(owner, repoB, shaB, "skills/secret"), func(w http.ResponseWriter, r *http.Request) {
+		repoBCalls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+tokenRepoB {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ghTreeTestSingleFile))
+	})
+	gh := httptest.NewServer(mux)
+	t.Cleanup(gh.Close)
+
+	srv, st, alice, _, projectA := setupSkillAuthzTest(t)
+	entClient := enttest.NewClient(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(entClient)
+	wireFakeSkillGitHub(srv, gh.URL)
+	srv.config.GitHubAppConfig.AppID = 1
+	srv.config.GitHubAppConfig.PrivateKey = generateTestGitHubAppKey(t)
+
+	ctx := context.Background()
+	// Create Project B with its own member Bob (Alice has no access to Project B).
+	projectB := &store.Project{
+		ID:   tid("project-b-m1"),
+		Name: "project-b-m1",
+		Slug: "project-b-m1",
+	}
+	require.NoError(t, st.CreateProject(ctx, projectB))
+	bob := createNamedTestUser(t, st, "bob-m1", store.UserRoleMember)
+	createTestUserWithProjectRole(t, st, bob.ID, bob.Email, projectB.ID, store.ProjectRoleMember)
+
+	require.NoError(t, st.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: instID,
+		AccountLogin:   owner,
+		AccountType:    "Organization",
+		AppID:          1,
+		Repositories:   []string{owner + "/" + repoA, owner + "/" + repoB},
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+	bindProjectForTest(t, srv, st, projectA, instID, owner, repoA)
+	bindProjectForTest(t, srv, st, projectB, instID, owner, repoB)
+
+	resolve := func(t *testing.T, u *store.User, projID string) ResolveSkillsResponse {
+		t.Helper()
+		rec := doRequestAsUser(t, srv, u, http.MethodPost, "/api/v1/skills/resolve",
+			ResolveSkillsRequest{Skills: []ResolveSkillRef{{URI: uriB}}, ProjectID: projID})
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		var resp ResolveSkillsResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+		return resp
+	}
+
+	// 1. Bob resolves acme/repo-b via Project B -> caches under app:9191:acme/repo-b.
+	respB := resolve(t, bob, projectB.ID)
+	require.Empty(t, respB.Errors)
+	require.Len(t, respB.Resolved, 1)
+	callsAfterB := repoBCalls.Load()
+	require.Equal(t, int64(2), callsAfterB)
+
+	// 2. Alice (member of Project A, bound to acme/repo-a) tries to resolve
+	// acme/repo-b via Project A -> must NOT read Project B's cache!
+	respA := resolve(t, alice, projectA.ID)
+	require.Empty(t, respA.Resolved, "Project A must NOT read Project B's cached private listing")
+	require.Len(t, respA.Errors, 1)
+	assert.Equal(t, agent.SkillErrCodeNotFound, respA.Errors[0].Code)
+
+	// 3. Alice's 404 must NOT purge Project B's cached rows or set Project B's
+	// denial memo: Bob's next resolve hits cache with 0 new GitHub calls.
+	callsBeforeBobRetry := repoBCalls.Load()
+	respB2 := resolve(t, bob, projectB.ID)
+	require.Empty(t, respB2.Errors)
+	require.Len(t, respB2.Resolved, 1)
+	assert.Equal(t, callsBeforeBobRetry, repoBCalls.Load(),
+		"Project A's 404 must not purge Project B's cached rows or poison Project B's memo")
+}
+
+// TestSkillsResolve_P4_Anon404DoesNotPurgePublicRepoCache verifies Security L2:
+// an anonymous 404 on an unknown SHA (ListTree) or bogus branch (ResolveRef)
+// deletes only that exact key and never purges other cached anon rows for the
+// public repository.
+func TestSkillsResolve_P4_Anon404DoesNotPurgePublicRepoCache(t *testing.T) {
+	const (
+		owner     = "acme"
+		repo      = "public-l2-repo"
+		sha       = "dddddddddddddddddddddddddddddddddddddddd"
+		bogusSHA  = "0000000000000000000000000000000000000000"
+		goodURI   = "gh://" + owner + "/" + repo + "/good@main"
+		bogusSHAU = "gh://" + owner + "/" + repo + "/good@" + bogusSHA
+		bogusRefU = "gh://" + owner + "/" + repo + "/good@no-such-branch"
+	)
+
+	var goodCalls atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/"+owner+"/"+repo+"/commits/main", func(w http.ResponseWriter, _ *http.Request) {
+		goodCalls.Add(1)
+		_, _ = w.Write([]byte(sha))
+	})
+	mux.HandleFunc("/repos/"+owner+"/"+repo+"/commits/no-such-branch", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	})
+	mux.HandleFunc(ghTreeTestPath(owner, repo, sha, "skills/good"), func(w http.ResponseWriter, _ *http.Request) {
+		goodCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ghTreeTestSingleFile))
+	})
+	mux.HandleFunc(ghTreeTestPath(owner, repo, bogusSHA, "skills/good"), func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	})
+	gh := httptest.NewServer(mux)
+	t.Cleanup(gh.Close)
+
+	srv, _, _, _, _ := setupSkillAuthzTest(t)
+	entClient := enttest.NewClient(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(entClient)
+	wireFakeSkillGitHub(srv, gh.URL)
+
+	ctx := context.Background()
+	// 1. Populate anon cache for good@main (ref + tree = 2 rows).
+	_, err := srv.resolveGitHubSkill(ctx, goodURI, "", nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), goodCalls.Load())
+
+	// 2. Anonymous 404 on unknown SHA (ListTree) and bogus branch (ResolveRef).
+	_, err = srv.resolveGitHubSkill(ctx, bogusSHAU, "", nil)
+	require.Error(t, err)
+	_, err = srv.resolveGitHubSkill(ctx, bogusRefU, "", nil)
+	require.Error(t, err)
+
+	// 3. Public repo's cached anon rows must still be intact (0 new API calls).
+	count, err := entClient.GitHubResolutionCache.Query().
+		Where(githubresolutioncache.TokenScopeEQ(githubfetch.AnonScope)).
+		Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, count, "anon 404 on unknown SHA or bogus ref must not purge other anon rows")
+
+	_, err = srv.resolveGitHubSkill(ctx, goodURI, "", nil)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), goodCalls.Load(), "good@main must still be served from anon cache")
+}
+
+// TestSkillsResolve_P4_BrokerPATCapabilityGate verifies R1 (fix round 5):
+//   - A broker without Capabilities.HubGHCredentialRef receives a per-URI
+//     resolve_failed error for a PAT-resolved private skill (so older brokers
+//     fall back to their local GitHubSkillResolver as before).
+//   - A broker advertising Capabilities.HubGHCredentialRef receives the resolved
+//     result (without DownloadToken) so it downloads with its local GH_* chain.
+//   - App-resolved skills (with DownloadToken) still succeed for older brokers.
+func TestSkillsResolve_P4_BrokerPATCapabilityGate(t *testing.T) {
+	const (
+		owner = "acme"
+		repo  = "cap-gate-repo"
+		sha   = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+		uri   = "gh://" + owner + "/" + repo + "/s@main"
+		pat   = "ghp_cap_gate_pat"
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/"+owner+"/"+repo+"/commits/main", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+pat {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(sha))
+	})
+	mux.HandleFunc(ghTreeTestPath(owner, repo, sha, "skills/s"), func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+pat {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ghTreeTestSingleFile))
+	})
+	gh := httptest.NewServer(mux)
+	t.Cleanup(gh.Close)
+
+	srv, st, _, _, project := setupSkillAuthzTest(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	wireFakeSkillGitHub(srv, gh.URL)
+	useReimportCredBackend(srv, secret.ScopeProject, project.ID, map[string]string{
+		"GH_ACME": pat,
+	})
+
+	ctx := context.Background()
+	oldBrokerID := tid("old-broker-cap-gate")
+	newBrokerID := tid("new-broker-cap-gate")
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:           oldBrokerID,
+		Name:         "old-broker",
+		Slug:         "old-broker",
+		Status:       store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{HubGHCredentialRef: false},
+	}))
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:           newBrokerID,
+		Name:         "new-broker",
+		Slug:         "new-broker",
+		Status:       store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{HubGHCredentialRef: true},
+	}))
+	for _, b := range []struct{ id, name string }{{oldBrokerID, "old-broker"}, {newBrokerID, "new-broker"}} {
+		require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID:  project.ID,
+			BrokerID:   b.id,
+			BrokerName: b.name,
+			Status:     "online",
+		}))
+	}
+
+	resolveAsBroker := func(t *testing.T, brokerID string) ResolveSkillsResponse {
+		t.Helper()
+		raw, err := json.Marshal(ResolveSkillsRequest{
+			Skills:    []ResolveSkillRef{{URI: uri}},
+			ProjectID: project.ID,
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/skills/resolve", strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(brokerID)))
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		var resp ResolveSkillsResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+		return resp
+	}
+
+	// 1. Old broker without HubGHCredentialRef -> per-URI resolve_failed error (fallback path).
+	oldResp := resolveAsBroker(t, oldBrokerID)
+	require.Empty(t, oldResp.Resolved, "old broker lacking HubGHCredentialRef must not receive PAT-resolved result")
+	require.Len(t, oldResp.Errors, 1)
+	assert.Equal(t, agent.SkillErrCodeResolveFailed, oldResp.Errors[0].Code)
+
+	// 2. New broker advertising HubGHCredentialRef -> resolved result (without DownloadToken).
+	newResp := resolveAsBroker(t, newBrokerID)
+	require.Empty(t, newResp.Errors)
+	require.Len(t, newResp.Resolved, 1)
+	assert.Empty(t, newResp.Resolved[0].DownloadToken, "PAT-resolved skill must never carry DownloadToken")
+	assert.Equal(t, safeShortSHA(sha), newResp.Resolved[0].ResolvedVersion)
+}
+
+// TestSkillsResolve_P4_ListTree404DisambiguatesViaLiveRefProbe verifies R2 (fix round 5):
+//   - Repeated [good@main, missing@main] batches across negative-memo cycles
+//     disambiguate missing@main's ListTree 404 via a live ResolveRefConditional
+//     (sending stored ETag -> 304) and keep good@main's tree cached (1 tree call total).
+//   - For SHA-pinned refs, a ListTree 404 probes commits/{sha}: 200 preserves
+//     sibling cached rows, while 404 purges the repo scope.
+func TestSkillsResolve_P4_ListTree404DisambiguatesViaLiveRefProbe(t *testing.T) {
+	const (
+		owner      = "acme"
+		repo       = "r2-probe-repo"
+		sha        = "ffffffffffffffffffffffffffffffffffffffff"
+		goodURI    = "gh://" + owner + "/" + repo + "/good@main"
+		missingURI = "gh://" + owner + "/" + repo + "/missing@main"
+		shaMissURI = "gh://" + owner + "/" + repo + "/missing@" + sha
+		pat        = "ghp_r2_probe_pat"
+	)
+
+	var (
+		goodTreeCalls atomic.Int64
+		got304Probe   atomic.Bool
+		shaRevoked    atomic.Bool
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/"+owner+"/"+repo+"/commits/main", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") == `"etag-r2"` {
+			got304Probe.Store(true)
+			w.Header().Set("ETag", `"etag-r2"`)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"etag-r2"`)
+		_, _ = w.Write([]byte(sha))
+	})
+	mux.HandleFunc("/repos/"+owner+"/"+repo+"/commits/"+sha, func(w http.ResponseWriter, _ *http.Request) {
+		if shaRevoked.Load() {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(sha))
+	})
+	mux.HandleFunc(ghTreeTestPath(owner, repo, sha, "skills/good"), func(w http.ResponseWriter, _ *http.Request) {
+		goodTreeCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ghTreeTestSingleFile))
+	})
+	mux.HandleFunc(ghTreeTestPath(owner, repo, sha, "skills/missing"), func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	})
+	gh := httptest.NewServer(mux)
+	t.Cleanup(gh.Close)
+
+	srv, _, alice, _, project := setupSkillAuthzTest(t)
+	entClient := enttest.NewClient(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(entClient)
+	wireFakeSkillGitHub(srv, gh.URL)
+	useReimportCredBackend(srv, secret.ScopeProject, project.ID, map[string]string{
+		"GITHUB_TOKEN": pat,
+	})
+
+	ctx := context.Background()
+	ep := srv.skillGitHubEndpoint()
+	cred := srv.githubCredential(ctx, ghCredRequest{
+		Scope: store.TemplateScopeProject, ScopeID: project.ID, Owner: owner, Repo: repo,
+	})
+	scope := cred.EffectiveScope()
+	refKey := githubfetch.RefCacheKey(ep.APIHost(), owner, repo, "main", scope)
+
+	resolveBatch := func(t *testing.T, uris ...string) ResolveSkillsResponse {
+		t.Helper()
+		refs := make([]ResolveSkillRef, len(uris))
+		for i, u := range uris {
+			refs[i] = ResolveSkillRef{URI: u}
+		}
+		rec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/skills/resolve",
+			ResolveSkillsRequest{Skills: refs, ProjectID: project.ID})
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp ResolveSkillsResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+		return resp
+	}
+
+	// Cycle 1: [good@main, missing@main]. missing@main hits refSHAMemo, ListTree 404 ->
+	// live ResolveRefConditional with stored ETag -> 304 -> preserves good@main.
+	resp1 := resolveBatch(t, goodURI, missingURI)
+	require.Len(t, resp1.Resolved, 1)
+	require.Len(t, resp1.Errors, 1)
+	assert.Equal(t, agent.SkillErrCodeNotFound, resp1.Errors[0].Code)
+	assert.True(t, got304Probe.Load(), "disambiguation probe must send stored ETag and accept 304")
+	assert.Equal(t, int64(1), goodTreeCalls.Load())
+
+	// Cycle 2 (after memo expiry): good@main stays cached (still 1 tree call total!).
+	srv.ghFailures.Clear(refKey + ":skills/missing")
+	resp2 := resolveBatch(t, goodURI, missingURI)
+	require.Len(t, resp2.Resolved, 1)
+	require.Len(t, resp2.Errors, 1)
+	assert.Equal(t, int64(1), goodTreeCalls.Load(), "repeated [good@main, missing@main] must keep good's tree cached")
+
+	// SHA-pinned ListTree 404 with valid commit (commits/{sha} -> 200) preserves sibling rows.
+	respSHA := resolveBatch(t, shaMissURI)
+	require.Empty(t, respSHA.Resolved)
+	require.Len(t, respSHA.Errors, 1)
+	count, err := entClient.GitHubResolutionCache.Query().
+		Where(githubresolutioncache.TokenScopeEQ(scope)).
+		Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, count, "SHA-pinned ListTree 404 with valid commits/{sha} must preserve sibling rows")
+
+	// SHA-pinned ListTree 404 with revoked credential (commits/{sha} -> 404) purges repo scope.
+	shaMissKey := githubfetch.TreeCacheKey(ep.APIHost(), owner, repo, sha, "skills/missing", scope)
+	srv.ghFailures.Clear(shaMissKey)
+	shaRevoked.Store(true)
+	respSHARevoked := resolveBatch(t, shaMissURI)
+	require.Empty(t, respSHARevoked.Resolved)
+	require.Len(t, respSHARevoked.Errors, 1)
+	count, err = entClient.GitHubResolutionCache.Query().
+		Where(githubresolutioncache.TokenScopeEQ(scope)).
+		Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, count, "SHA-pinned ListTree 404 with commits/{sha} 404 must purge repo scope")
+}
+
+// TestSkillsResolve_P4_DownloadTokenIsAppOnly pins that DownloadToken is only
+// populated for CredAppInstallation and is NEVER populated for PAT (GH_* or
+// GITHUB_TOKEN) or anonymous resolutions, even when the caller is an authorized
+// provider broker advertising HubGHCredentialRef.
+func TestSkillsResolve_P4_DownloadTokenIsAppOnly(t *testing.T) {
+	const (
+		instID      = int64(9292)
+		owner       = "acme"
+		repo        = "dl-token-pin-repo"
+		sha         = "1212121212121212121212121212121212121212"
+		uri         = "gh://" + owner + "/" + repo + "/s@main"
+		patOwner    = "ghp_pin_owner_pat"
+		patDefault  = "ghp_pin_default_pat"
+		mintedToken = "ghs_pin_app_token_only"
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"permissions": map[string]string{"contents": "read", "metadata": "read"}})
+	})
+	mux.HandleFunc("/app/installations/"+strconv.FormatInt(instID, 10)+"/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token":      mintedToken,
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		})
+	})
+	mux.HandleFunc("/repos/"+owner+"/"+repo+"/commits/main", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(sha))
+	})
+	mux.HandleFunc(ghTreeTestPath(owner, repo, sha, "skills/s"), func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ghTreeTestSingleFile))
+	})
+	gh := httptest.NewServer(mux)
+	t.Cleanup(gh.Close)
+
+	srv, st, _, _, project := setupSkillAuthzTest(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	wireFakeSkillGitHub(srv, gh.URL)
+	srv.config.GitHubAppConfig.AppID = 1
+	srv.config.GitHubAppConfig.PrivateKey = generateTestGitHubAppKey(t)
+
+	ctx := context.Background()
+	brokerID := tid("pin-broker")
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:           brokerID,
+		Name:         "pin-broker",
+		Slug:         "pin-broker",
+		Status:       store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{HubGHCredentialRef: true},
+	}))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  project.ID,
+		BrokerID:   brokerID,
+		BrokerName: "pin-broker",
+		Status:     "online",
+	}))
+
+	resolveAsBroker := func(t *testing.T) ResolveSkillsResponse {
+		t.Helper()
+		raw, err := json.Marshal(ResolveSkillsRequest{
+			Skills:    []ResolveSkillRef{{URI: uri}},
+			ProjectID: project.ID,
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/skills/resolve", strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(brokerID)))
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		var resp ResolveSkillsResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+		return resp
+	}
+
+	// 1. Anon -> DownloadToken MUST be empty.
+	resp := resolveAsBroker(t)
+	require.Empty(t, resp.Errors)
+	require.Len(t, resp.Resolved, 1)
+	assert.Empty(t, resp.Resolved[0].DownloadToken, "anon resolution must never populate DownloadToken")
+
+	// 2. GITHUB_TOKEN PAT -> DownloadToken MUST be empty.
+	useReimportCredBackend(srv, secret.ScopeProject, project.ID, map[string]string{"GITHUB_TOKEN": patDefault})
+	resp = resolveAsBroker(t)
+	require.Empty(t, resp.Errors)
+	require.Len(t, resp.Resolved, 1)
+	assert.Empty(t, resp.Resolved[0].DownloadToken, "GITHUB_TOKEN PAT must never populate DownloadToken")
+
+	// 3. GH_ACME PAT -> DownloadToken MUST be empty.
+	useReimportCredBackend(srv, secret.ScopeProject, project.ID, map[string]string{"GH_ACME": patOwner})
+	resp = resolveAsBroker(t)
+	require.Empty(t, resp.Errors)
+	require.Len(t, resp.Resolved, 1)
+	assert.Empty(t, resp.Resolved[0].DownloadToken, "GH_ACME PAT must never populate DownloadToken")
+
+	// 4. GitHub App installation (no overriding GH_ACME) -> DownloadToken MUST equal mintedToken.
+	srv.secretBackend = secret.NewLocalBackend(st, srv.HubID(), "")
+	require.NoError(t, st.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: instID,
+		AccountLogin:   owner,
+		AccountType:    "Organization",
+		AppID:          1,
+		Repositories:   []string{owner + "/" + repo},
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+	bindProjectForTest(t, srv, st, project, instID, owner, repo)
+	resp = resolveAsBroker(t)
+	require.Empty(t, resp.Errors)
+	require.Len(t, resp.Resolved, 1)
+	assert.Equal(t, mintedToken, resp.Resolved[0].DownloadToken, "App installation must populate DownloadToken for authorized broker")
 }

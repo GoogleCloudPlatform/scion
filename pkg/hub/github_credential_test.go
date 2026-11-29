@@ -83,6 +83,7 @@ func TestGitHubCredential_ScopeHMACAndPrecedence(t *testing.T) {
 
 	t.Run("app mint failure falls through to GITHUB_TOKEN with Hint", func(t *testing.T) {
 		installID := int64(12345)
+		project.GitRemote = "https://github.com/acme/repo"
 		project.GitHubInstallationID = &installID
 		require.NoError(t, s.UpdateProject(ctx, project))
 
