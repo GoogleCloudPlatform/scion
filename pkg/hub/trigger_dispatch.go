@@ -138,13 +138,27 @@ var (
 
 // CheckRecordedAuthority implements trigger.RecordedAuthorityChecker for System
 // One-bearing triggers before any model evaluation or egress (T2 M1). Delegates
-// to Server.checkTriggerRecordedAuthority in firecore_authority.go so
-// resolveRecordedAuthority remains contained in firecore_*.go.
+// to Server.checkRecordedTriggerCreateAuthority in firecore_authority.go so
+// resolveRecordedAuthority stays contained in firecore_*.go without referencing
+// store.Trigger there.
 func (c serverTriggerCore) CheckRecordedAuthority(ctx context.Context, tr *store.Trigger) (string, error) {
-	if c.srv == nil {
+	if c.srv == nil || tr == nil {
 		return "", errors.New("trigger recorded authority checker unavailable")
 	}
-	return c.srv.checkTriggerRecordedAuthority(ctx, tr)
+	rec := hubfire.RecordedAuthority{
+		DefinitionKind: hubfire.DefinitionKindTrigger,
+		DefinitionID:   tr.ID,
+		Attribution:    tr.InitiatorAttribution,
+		Ceiling:        tr.AuthorityCeiling,
+	}
+	allowed, err := c.srv.checkRecordedTriggerCreateAuthority(ctx, tr.ProjectID, rec)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		return trigger.ErrFireRecordedAuthorityRefused, nil
+	}
+	return "", nil
 }
 
 func (c serverTriggerCore) NotifyFireOutcome(ctx context.Context, tr *store.Trigger, fire *store.TriggerFire, outcome hubfire.FireOutcome) {

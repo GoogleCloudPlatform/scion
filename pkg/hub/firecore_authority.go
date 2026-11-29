@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
 )
@@ -391,56 +390,52 @@ func (s *Server) fireEffectCeiling(ctx context.Context, auth FireAuthority) (sto
 	}, nil
 }
 
-// checkTriggerRecordedAuthority validates the recorded authority of a System
-// One-bearing trigger before any model evaluation or egress (T2 M1). Contained
-// in firecore_authority.go per Stage 1 §16.4 (TestFireCoreAuthorityCallersContained).
-// Terminal authority denials return (trigger.ErrFireRecordedAuthorityRefused, nil);
-// transient lookup or context errors return ("", err) so the queue retries
-// without recording a terminal refusal and with zero provider I/O.
-func (s *Server) checkTriggerRecordedAuthority(ctx context.Context, tr *store.Trigger) (string, error) {
-	if s == nil || tr == nil {
-		return "", errors.New("trigger recorded authority checker unavailable")
+// checkRecordedTriggerCreateAuthority validates the recorded authority of a
+// System One-bearing trigger before any model evaluation or egress (T2 M1).
+// Contained in firecore_authority.go per Stage 1 §16.4
+// (TestFireCoreAuthorityCallersContained) and takes hubfire.RecordedAuthority
+// (never store.Trigger) per TestFireCoreContainment.
+// Terminal authority denials return (false, nil); transient lookup or context
+// errors return (false, err) so the queue retries without recording a terminal
+// refusal and with zero provider I/O.
+func (s *Server) checkRecordedTriggerCreateAuthority(ctx context.Context, projectID string, rec hubfire.RecordedAuthority) (bool, error) {
+	if s == nil {
+		return false, errors.New("trigger recorded authority checker unavailable")
 	}
 	// Use trigger.create (not trigger.update): project members and trigger:create-only
 	// UATs hold create as their authoring authority; composes with D2 and runtime D1.
 	const permID = "trigger.create"
-	rec := hubfire.RecordedAuthority{
-		DefinitionKind: hubfire.DefinitionKindTrigger,
-		DefinitionID:   tr.ID,
-		Attribution:    tr.InitiatorAttribution,
-		Ceiling:        tr.AuthorityCeiling,
-	}
-	auth, identity, err := s.resolveRecordedAuthority(ctx, rec, tr.ProjectID, permID)
+	auth, identity, err := s.resolveRecordedAuthority(ctx, rec, projectID, permID)
 	if err != nil {
 		if errors.Is(err, errScheduledAuthorityDenied) || errors.Is(err, errScheduledAuthorityUnrecorded) {
-			return trigger.ErrFireRecordedAuthorityRefused, nil
+			return false, nil
 		}
-		return "", err
+		return false, err
 	}
 	if !EffectCeilingAllows(auth.Ceiling, permID, false) {
-		return trigger.ErrFireRecordedAuthorityRefused, nil
+		return false, nil
 	}
 	if auth.PrincipalKind == store.DelegationPrincipalUser {
 		userIdent, ok := identity.(UserIdentity)
 		if !ok {
-			return trigger.ErrFireRecordedAuthorityRefused, nil
+			return false, nil
 		}
 		if s.authzService == nil {
-			return "", errors.New("authorization service is uninitialized")
+			return false, errors.New("authorization service is uninitialized")
 		}
 		decision := s.authzService.Decide(ctx, AuthzRequest{
 			Principal:  principalContextForIdentity(userIdent),
 			Credential: credentialContextForIdentity(userIdent),
-			Resource:   triggerResource(tr.ProjectID),
+			Resource:   triggerResource(projectID),
 			Action:     ActionCreate,
 			Permission: permID,
 		})
 		if !decision.Allowed {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return "", ctxErr
+				return false, ctxErr
 			}
-			return trigger.ErrFireRecordedAuthorityRefused, nil
+			return false, nil
 		}
 	}
-	return "", nil
+	return true, nil
 }
