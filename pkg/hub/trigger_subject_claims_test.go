@@ -121,10 +121,10 @@ func TestDispatchAgentTrigger_SubjectModeSkip_TwoReplicasConcurrency(t *testing.
 
 	// Claim both queue items separately (one per replica) and run them concurrently.
 	now := time.Now().UTC()
-	itemsA, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "replica-a", now, now.Add(time.Minute), 1)
+	itemsA, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "replica-a", now, now.Add(time.Minute), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, itemsA, 1)
-	itemsB, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "replica-b", now, now.Add(time.Minute), 1)
+	itemsB, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "replica-b", now, now.Add(time.Minute), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, itemsB, 1)
 

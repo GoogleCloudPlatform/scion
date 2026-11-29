@@ -102,22 +102,42 @@ func WithQueueMetrics(m QueueMetrics) QueueOption {
 	}
 }
 
+// WithKindMaxPermanent configures the poison bound used by StoreQueue.Nudge for
+// kind when no local drainer with a lower bound is registered.
+func WithKindMaxPermanent(kind string, maxPermanent int) QueueOption {
+	return func(q *StoreQueue) {
+		if kind != "" && maxPermanent > 0 {
+			if q.kindMaxPermanent == nil {
+				q.kindMaxPermanent = make(map[string]int)
+			}
+			q.kindMaxPermanent[kind] = maxPermanent
+		}
+	}
+}
+
 // drainerRegistrar is implemented by Queue implementations (such as StoreQueue)
-// that can notify local drainers when Wake(kind) is called.
+// that can notify local drainers when Wake(kind) is called and track their
+// poison bounds for Nudge.
 type drainerRegistrar interface {
-	registerWake(kind string, fn func()) (unregister func())
+	registerWake(kind string, maxPermanent int, fn func()) (unregister func())
+}
+
+type registeredDrainer struct {
+	wake         func()
+	maxPermanent int
 }
 
 // StoreQueue implements Queue over a store.DurableQueueStore and fans out
 // Wake(kind) notifications to locally registered drainers of that kind.
 type StoreQueue struct {
-	store   store.DurableQueueStore
-	now     func() time.Time
-	metrics QueueMetrics
+	store            store.DurableQueueStore
+	now              func() time.Time
+	metrics          QueueMetrics
+	kindMaxPermanent map[string]int
 
 	mu     sync.RWMutex
 	nextID uint64
-	wakers map[string]map[uint64]func()
+	wakers map[string]map[uint64]registeredDrainer
 }
 
 var _ Queue = (*StoreQueue)(nil)
@@ -129,7 +149,7 @@ func NewQueue(s store.DurableQueueStore, opts ...QueueOption) *StoreQueue {
 	q := &StoreQueue{
 		store:  s,
 		now:    time.Now,
-		wakers: make(map[string]map[uint64]func()),
+		wakers: make(map[string]map[uint64]registeredDrainer),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -183,8 +203,8 @@ func (q *StoreQueue) Wake(kind string) {
 	q.mu.RLock()
 	byID := q.wakers[kind]
 	fns := make([]func(), 0, len(byID))
-	for _, fn := range byID {
-		fns = append(fns, fn)
+	for _, reg := range byID {
+		fns = append(fns, reg.wake)
 	}
 	q.mu.RUnlock()
 
@@ -193,14 +213,33 @@ func (q *StoreQueue) Wake(kind string) {
 	}
 }
 
-// Nudge makes unleased items of kind with the given dedup keys eligible for
-// immediate claiming (without delaying items already due earlier) using the
-// queue clock, and wakes local drainers of kind when any keys were supplied.
+func (q *StoreQueue) maxPermanentForKind(kind string) int {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	bound := 0
+	if m, ok := q.kindMaxPermanent[kind]; ok && m > 0 {
+		bound = m
+	}
+	for _, reg := range q.wakers[kind] {
+		if reg.maxPermanent > 0 && (bound == 0 || reg.maxPermanent < bound) {
+			bound = reg.maxPermanent
+		}
+	}
+	if bound <= 0 {
+		return DefaultMaxPermanent
+	}
+	return bound
+}
+
+// Nudge makes unleased, non-poisoned items of kind with the given dedup keys
+// eligible for immediate claiming (without delaying items already due earlier)
+// using the queue clock, and wakes local drainers of kind when any keys were
+// supplied.
 func (q *StoreQueue) Nudge(ctx context.Context, kind string, dedupKeys []string) (int, error) {
 	if q == nil || q.store == nil {
 		return 0, errors.New("durablequeue: queue store is nil")
 	}
-	n, err := q.store.NudgeDurableItems(ctx, kind, dedupKeys, q.now().UTC())
+	n, err := q.store.NudgeDurableItems(ctx, kind, dedupKeys, q.now().UTC(), q.maxPermanentForKind(kind))
 	if err != nil {
 		return 0, err
 	}
@@ -216,23 +255,24 @@ func (q *StoreQueue) Nudge(ctx context.Context, kind string, dedupKeys []string)
 	return n, nil
 }
 
-// Register attaches d to q so q.Wake(d.Kind()) nudges d. The returned function
-// unregisters d and is safe to call multiple times.
+// Register attaches d to q so q.Wake(d.Kind()) nudges d and q.Nudge respects
+// d's MaxPermanent poison bound. The returned function unregisters d and is
+// safe to call multiple times.
 func (q *StoreQueue) Register(d *Drainer) func() {
 	if q == nil || d == nil {
 		return func() {}
 	}
-	return q.registerWake(d.Kind(), d.Wake)
+	return q.registerWake(d.Kind(), d.cfg.MaxPermanent, d.Wake)
 }
 
-func (q *StoreQueue) registerWake(kind string, fn func()) func() {
+func (q *StoreQueue) registerWake(kind string, maxPermanent int, fn func()) func() {
 	q.mu.Lock()
 	q.nextID++
 	id := q.nextID
 	if q.wakers[kind] == nil {
-		q.wakers[kind] = make(map[uint64]func())
+		q.wakers[kind] = make(map[uint64]registeredDrainer)
 	}
-	q.wakers[kind][id] = fn
+	q.wakers[kind][id] = registeredDrainer{wake: fn, maxPermanent: maxPermanent}
 	q.mu.Unlock()
 
 	var once sync.Once

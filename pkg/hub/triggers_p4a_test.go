@@ -626,7 +626,7 @@ func TestTriggerLimits_RateConcurrencyAndProjectCap(t *testing.T) {
 		require.NoError(t, err)
 		dqStore := f.sched.store.(store.DurableQueueStore)
 		now := time.Now().UTC()
-		rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "test-owner", now, now.Add(time.Minute), 20)
+		rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "test-owner", now, now.Add(time.Minute), 20, 0)
 		require.NoError(t, err)
 		require.NotEmpty(t, rows)
 		for _, r := range rows {

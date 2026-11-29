@@ -100,7 +100,7 @@ func (m *memQueueStore) EnqueueDurableItem(_ context.Context, _ store.Tx, row st
 	return cp.Seq, nil
 }
 
-func (m *memQueueStore) ClaimDurableItems(_ context.Context, kind, owner string, now, leaseUntil time.Time, limit int) ([]store.DurableQueueRow, error) {
+func (m *memQueueStore) ClaimDurableItems(_ context.Context, kind, owner string, now, leaseUntil time.Time, limit, maxPermanent int) ([]store.DurableQueueRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.claims++
@@ -110,6 +110,9 @@ func (m *memQueueStore) ClaimDurableItems(_ context.Context, kind, owner string,
 			continue
 		}
 		if r.LeaseUntil != nil && !r.LeaseUntil.Before(now) {
+			continue
+		}
+		if maxPermanent > 0 && r.PermanentFailures >= maxPermanent {
 			continue
 		}
 		cands = append(cands, r)
@@ -135,7 +138,7 @@ func (m *memQueueStore) ClaimDurableItems(_ context.Context, kind, owner string,
 	return out, nil
 }
 
-func (m *memQueueStore) ClaimDurableItemsFair(_ context.Context, kind, owner, afterProjectID string, now, leaseUntil time.Time, limit int) (store.DurableQueueFairClaimResult, error) {
+func (m *memQueueStore) ClaimDurableItemsFair(_ context.Context, kind, owner, afterProjectID string, now, leaseUntil time.Time, limit, maxPermanent int) (store.DurableQueueFairClaimResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.claims++
@@ -152,6 +155,9 @@ func (m *memQueueStore) ClaimDurableItemsFair(_ context.Context, kind, owner, af
 			continue
 		}
 		if r.LeaseUntil != nil && !r.LeaseUntil.Before(now) {
+			continue
+		}
+		if maxPermanent > 0 && r.PermanentFailures >= maxPermanent {
 			continue
 		}
 		byProj[r.ProjectID] = append(byProj[r.ProjectID], r)
@@ -385,7 +391,7 @@ func (m *memQueueStore) DurableQueueStats(_ context.Context, kind, projectID str
 	return st, nil
 }
 
-func (m *memQueueStore) NudgeDurableItems(_ context.Context, kind string, dedupKeys []string, now time.Time) (int, error) {
+func (m *memQueueStore) NudgeDurableItems(_ context.Context, kind string, dedupKeys []string, now time.Time, maxPermanent int) (int, error) {
 	if err := store.ValidateDurableQueueKind(kind); err != nil {
 		return 0, err
 	}
@@ -421,6 +427,9 @@ func (m *memQueueStore) NudgeDurableItems(_ context.Context, kind string, dedupK
 			continue
 		}
 		if r.LeaseUntil != nil && !r.LeaseUntil.Before(now) {
+			continue
+		}
+		if maxPermanent > 0 && r.PermanentFailures >= maxPermanent {
 			continue
 		}
 		if r.NextAttemptAt.After(now) {
@@ -1689,7 +1698,7 @@ func TestQueueNudge_SemanticsAndLocalWake(t *testing.T) {
 		NotBefore: cur,
 	})
 	require.NoError(t, err)
-	leasedRows, err := st.ClaimDurableItems(ctx, "test.echo", "holder", cur, cur.Add(time.Hour), 1)
+	leasedRows, err := st.ClaimDurableItems(ctx, "test.echo", "holder", cur, cur.Add(time.Hour), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, leasedRows, 1)
 
@@ -1792,7 +1801,7 @@ func TestQueueNudge_SemanticsAndLocalWake(t *testing.T) {
 
 	// Peer-replica wake check: when another replica already lowered next_attempt_at <= now
 	// (so NudgeDurableItems returns n=0), q.Nudge with non-empty keys still wakes the local drainer!
-	_, err = st.NudgeDurableItems(ctx, "test.echo", []string{"other-key"}, nowFn())
+	_, err = st.NudgeDurableItems(ctx, "test.echo", []string{"other-key"}, nowFn(), 0)
 	require.NoError(t, err)
 	nudgedZero, err := q.Nudge(ctx, "test.echo", []string{"other-key"})
 	require.NoError(t, err)
@@ -2038,12 +2047,12 @@ type exhaustedSweepStore struct {
 	stopOnCall int
 }
 
-func (s *exhaustedSweepStore) ClaimDurableItems(ctx context.Context, kind, owner string, now, leaseUntil time.Time, limit int) ([]store.DurableQueueRow, error) {
+func (s *exhaustedSweepStore) ClaimDurableItems(ctx context.Context, kind, owner string, now, leaseUntil time.Time, limit, maxPermanent int) ([]store.DurableQueueRow, error) {
 	s.fifoCalls++
-	return s.memQueueStore.ClaimDurableItems(ctx, kind, owner, now, leaseUntil, limit)
+	return s.memQueueStore.ClaimDurableItems(ctx, kind, owner, now, leaseUntil, limit, maxPermanent)
 }
 
-func (s *exhaustedSweepStore) ClaimDurableItemsFair(_ context.Context, _, _, afterProjectID string, _, _ time.Time, _ int) (store.DurableQueueFairClaimResult, error) {
+func (s *exhaustedSweepStore) ClaimDurableItemsFair(_ context.Context, _, _, afterProjectID string, _, _ time.Time, _, _ int) (store.DurableQueueFairClaimResult, error) {
 	idx := s.calls
 	s.calls++
 	s.afterSeen = append(s.afterSeen, afterProjectID)
@@ -2143,4 +2152,86 @@ func TestDrainerFairByProject_ExhaustedSweepBoundsIdleWorkAndStopsOnWrap(t *test
 	require.NoError(t, err)
 	assert.Zero(t, res4.Claimed)
 	assert.Equal(t, "p0129", st2.afterSeen[129], "pass 3 must resume from empty pass 2's nextCursor")
+}
+
+// poisonedClaimStore is a test double that ignores poison bounds on ClaimDurableItems
+// (simulating a custom store or lowered MaxPermanent) to verify Drainer.handleRow's
+// defensive poison-bound check (ptone/scion#10028).
+type poisonedClaimStore struct {
+	*memQueueStore
+}
+
+func (s *poisonedClaimStore) ClaimDurableItems(ctx context.Context, kind, owner string, now, leaseUntil time.Time, limit, _ int) ([]store.DurableQueueRow, error) {
+	return s.memQueueStore.ClaimDurableItems(ctx, kind, owner, now, leaseUntil, limit, 0)
+}
+
+func TestDrainer_HandleRowRefusesPoisonedItem(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 5, 0, 0, 0, time.UTC)
+	mem := newMemQueueStore()
+	seq, err := mem.EnqueueDurableItem(ctx, nil, store.DurableQueueRow{
+		Kind:      "test.defensive_poison",
+		DedupKey:  "already-poisoned",
+		Payload:   []byte(`{"bad":true}`),
+		CreatedAt: now,
+		NotBefore: now,
+	})
+	require.NoError(t, err)
+
+	// Mark the row already poisoned (PermanentFailures == 2 >= MaxPermanent == 2)
+	// and due right now, bypassing the initial maintain trim by running a
+	// non-maintenance pass via a wrapper whose first trim returns nothing.
+	mem.mu.Lock()
+	mem.rows[seq].PermanentFailures = 2
+	mem.rows[seq].Attempts = 2
+	mem.rows[seq].NextAttemptAt = now
+	mem.mu.Unlock()
+
+	var trimCount atomic.Int32
+	var dropped []durablequeue.Item
+	var handlerCalls atomic.Int32
+
+	st := &skipFirstTrimStore{
+		poisonedClaimStore: &poisonedClaimStore{memQueueStore: mem},
+		trimCount:          &trimCount,
+	}
+
+	d, err := durablequeue.NewDrainer(durablequeue.DrainerConfig{
+		Store:        st,
+		Kind:         "test.defensive_poison",
+		MaxPermanent: 2,
+		Now:          func() time.Time { return now },
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		OnDrop: func(_ context.Context, items []durablequeue.Item, reason string) {
+			if reason == durablequeue.DropReasonPoison {
+				dropped = append(dropped, items...)
+			}
+		},
+		Handler: func(_ context.Context, _ durablequeue.Item, _ durablequeue.Lease) durablequeue.Result {
+			handlerCalls.Add(1)
+			return durablequeue.Result{Done: true}
+		},
+	})
+	require.NoError(t, err)
+
+	res, err := d.DrainOnce(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, handlerCalls.Load(), "handleRow must never invoke Handler on an already-poisoned row")
+	assert.Zero(t, res.Done)
+	assert.Zero(t, res.Permanent)
+	assert.Equal(t, 1, res.Dropped, "handleRow must release lease and trigger immediate poison trim")
+	require.Len(t, dropped, 1)
+	assert.Equal(t, "already-poisoned", dropped[0].DedupKey)
+}
+
+type skipFirstTrimStore struct {
+	*poisonedClaimStore
+	trimCount *atomic.Int32
+}
+
+func (s *skipFirstTrimStore) TrimDurableQueue(ctx context.Context, kind string, now time.Time, maxAge time.Duration, maxRows, maxPermanent int) (store.DurableQueueTrim, error) {
+	if s.trimCount.Add(1) == 1 {
+		return store.DurableQueueTrim{}, nil
+	}
+	return s.poisonedClaimStore.TrimDurableQueue(ctx, kind, now, maxAge, maxRows, maxPermanent)
 }

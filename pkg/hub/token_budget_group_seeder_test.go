@@ -83,7 +83,7 @@ func drainGroupSeedQueueAt(t *testing.T, ctx context.Context, st store.Store, se
 	require.True(t, ok, "store must implement DurableQueueStore")
 	drained := 0
 	for {
-		claimed, err := dqs.ClaimDurableItems(ctx, usageGroupBudgetSeedQueueKind, "test-drainer", at, at.Add(60*time.Second), 10)
+		claimed, err := dqs.ClaimDurableItems(ctx, usageGroupBudgetSeedQueueKind, "test-drainer", at, at.Add(60*time.Second), 10, 0)
 		require.NoError(t, err)
 		if len(claimed) == 0 {
 			break

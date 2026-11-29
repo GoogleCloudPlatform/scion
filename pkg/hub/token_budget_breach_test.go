@@ -613,7 +613,7 @@ func TestBudgetBreach_SuspendAndPauseSweepAndReverify(t *testing.T) {
 
 	dqs, ok := s.(store.DurableQueueStore)
 	require.True(t, ok)
-	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 10)
+	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 10, 0)
 	require.NoError(t, err)
 	require.Len(t, items, 2)
 
@@ -983,7 +983,7 @@ func TestBudgetBreach_HangingNoticesDoNotDropEnqueuesOrNotifications(t *testing.
 	dqs, ok := s.(store.DurableQueueStore)
 	require.True(t, ok)
 	afterGrace := now.Add(h.gracePeriod + time.Second)
-	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 20)
+	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 20, 0)
 	require.NoError(t, err)
 	assert.Len(t, items, numAgents, "all %d running agents must have durable suspend items even when notices hang", numAgents)
 
@@ -1231,7 +1231,7 @@ func TestBudgetBreach_NeverSuspendExperimentOffSuspendsNormally(t *testing.T) {
 	require.True(t, ok)
 	afterGrace := now.Add(h.gracePeriod + time.Second)
 	h.nowFn = func() time.Time { return afterGrace }
-	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 10)
+	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 10, 0)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 
@@ -1361,7 +1361,7 @@ func TestBudgetBreach_ScopeSweeps_UserUserProjectGroup(t *testing.T) {
 	dqs, ok := s.(store.DurableQueueStore)
 	require.True(t, ok)
 	afterGrace := now.Add(h.gracePeriod + time.Second)
-	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 10)
+	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 10, 0)
 	require.NoError(t, err)
 	var queuedAgents []string
 	for _, it := range items {
@@ -1462,7 +1462,7 @@ func TestBudgetBreach_SuspendPublishesStatusAndNotifiesWatchers(t *testing.T) {
 
 	dqs, ok := s.(store.DurableQueueStore)
 	require.True(t, ok)
-	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 10)
+	items, err := dqs.ClaimDurableItems(ctx, usageBudgetSuspendQueueKind, "test-hub", afterGrace, afterGrace.Add(time.Minute), 10, 0)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 

@@ -210,10 +210,10 @@ func TestTriggerG4a_Reuse_TwoConcurrentDrainersAndWakeSuspended(t *testing.T) {
 
 	dqStore := f.sched.store.(store.DurableQueueStore)
 	claimNow := time.Now().UTC()
-	itemsA, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "replica-a", claimNow, claimNow.Add(time.Minute), 1)
+	itemsA, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "replica-a", claimNow, claimNow.Add(time.Minute), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, itemsA, 1)
-	itemsB, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "replica-b", claimNow, claimNow.Add(time.Minute), 1)
+	itemsB, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "replica-b", claimNow, claimNow.Add(time.Minute), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, itemsB, 1)
 
@@ -1103,7 +1103,7 @@ func TestTriggerG4a_ReuseWithCoalesceWindow(t *testing.T) {
 	dqStore := f.sched.store.(store.DurableQueueStore)
 	claimNext := func(t *testing.T) durablequeue.Item {
 		t.Helper()
-		rows, cErr := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "worker-1", time.Now().UTC().Add(time.Hour), time.Now().UTC().Add(2*time.Hour), 1)
+		rows, cErr := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "worker-1", time.Now().UTC().Add(time.Hour), time.Now().UTC().Add(2*time.Hour), 1, 0)
 		require.NoError(t, cErr)
 		require.Len(t, rows, 1)
 		_, _ = dqStore.CompleteDurableItem(ctx, rows[0].Seq, "worker-1")
@@ -1339,7 +1339,7 @@ func TestTriggerG4a_Reuse_UnboundClaimAndLostClaimRaceDeferAndDeliver(t *testing
 	dqStore := f.sched.store.(store.DurableQueueStore)
 	claimNextItem := func(owner string) durablequeue.Item {
 		t.Helper()
-		rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, owner, time.Now().UTC(), time.Now().UTC().Add(time.Minute), 1)
+		rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, owner, time.Now().UTC(), time.Now().UTC().Add(time.Minute), 1, 0)
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
 		r := rows[0]

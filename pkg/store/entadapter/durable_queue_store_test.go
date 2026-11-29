@@ -86,7 +86,7 @@ func TestDurableQueueEnqueueAndTxAtomicity(t *testing.T) {
 		LastError:         "preset error",
 	})
 	require.NoError(t, err)
-	presetClaimed, err := cs.ClaimDurableItems(ctx, "preset.check", "worker-1", base, base.Add(time.Minute), 1)
+	presetClaimed, err := cs.ClaimDurableItems(ctx, "preset.check", "worker-1", base, base.Add(time.Minute), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, presetClaimed, 1)
 	assert.Equal(t, seqPreset, presetClaimed[0].Seq)
@@ -254,20 +254,20 @@ func TestDurableQueueClaimOrderingAndLeaseLifecycle(t *testing.T) {
 	require.NoError(t, err)
 
 	// Before t0+10s nothing in test.echo is due.
-	claimed, err := cs.ClaimDurableItems(ctx, "test.echo", "owner-a", t0.Add(5*time.Second), t0.Add(35*time.Second), 10)
+	claimed, err := cs.ClaimDurableItems(ctx, "test.echo", "owner-a", t0.Add(5*time.Second), t0.Add(35*time.Second), 10, 0)
 	require.NoError(t, err)
 	assert.Empty(t, claimed)
 
 	// At t0+30s early-1 and early-2 are due (in seq order); delayed is still future.
 	now := t0.Add(30 * time.Second)
-	claimed, err = cs.ClaimDurableItems(ctx, "test.echo", "owner-a", now, now.Add(30*time.Second), 10)
+	claimed, err = cs.ClaimDurableItems(ctx, "test.echo", "owner-a", now, now.Add(30*time.Second), 10, 0)
 	require.NoError(t, err)
 	require.Len(t, claimed, 2)
 	assert.Equal(t, []int64{seqEarly1, seqEarly2}, []int64{claimed[0].Seq, claimed[1].Seq})
 	assert.Equal(t, []byte(`{"id":"early-1"}`), claimed[0].Payload)
 
 	// While leased, owner-b cannot claim them.
-	otherClaim, err := cs.ClaimDurableItems(ctx, "test.echo", "owner-b", now.Add(5*time.Second), now.Add(35*time.Second), 10)
+	otherClaim, err := cs.ClaimDurableItems(ctx, "test.echo", "owner-b", now.Add(5*time.Second), now.Add(35*time.Second), 10, 0)
 	require.NoError(t, err)
 	assert.Empty(t, otherClaim)
 
@@ -298,7 +298,7 @@ func TestDurableQueueClaimOrderingAndLeaseLifecycle(t *testing.T) {
 	// At t0+4m both delayed (next_attempt_at=t0+2m) and early-2 (next_attempt_at=t0+3m)
 	// are due.
 	now4m := t0.Add(4 * time.Minute)
-	claimed, err = cs.ClaimDurableItems(ctx, "test.echo", "owner-b", now4m, now4m.Add(30*time.Second), 10)
+	claimed, err = cs.ClaimDurableItems(ctx, "test.echo", "owner-b", now4m, now4m.Add(30*time.Second), 10, 0)
 	require.NoError(t, err)
 	require.Len(t, claimed, 2)
 	assert.Equal(t, seqDelayed, claimed[0].Seq)
@@ -324,7 +324,7 @@ func TestDurableQueueClaimOrderingAndLeaseLifecycle(t *testing.T) {
 	assert.True(t, failHeld)
 
 	now7m := t0.Add(7 * time.Minute)
-	claimed, err = cs.ClaimDurableItems(ctx, "test.echo", "owner-a", now7m, now7m.Add(30*time.Second), 10)
+	claimed, err = cs.ClaimDurableItems(ctx, "test.echo", "owner-a", now7m, now7m.Add(30*time.Second), 10, 0)
 	require.NoError(t, err)
 	require.Len(t, claimed, 2)
 	assert.Equal(t, []int64{seqEarly2, seqDelayed}, []int64{claimed[0].Seq, claimed[1].Seq})
@@ -335,7 +335,7 @@ func TestDurableQueueClaimOrderingAndLeaseLifecycle(t *testing.T) {
 	// and the row's attempt/error fields completely intact).
 	expiredAt := now7m.Add(31 * time.Second)
 	ownerBLeaseUntil := expiredAt.Add(30 * time.Second)
-	reclaimed, err := cs.ClaimDurableItems(ctx, "test.echo", "owner-b", expiredAt, ownerBLeaseUntil, 1)
+	reclaimed, err := cs.ClaimDurableItems(ctx, "test.echo", "owner-b", expiredAt, ownerBLeaseUntil, 1, 0)
 	require.NoError(t, err)
 	require.Len(t, reclaimed, 1)
 	assert.Equal(t, seqEarly2, reclaimed[0].Seq)
@@ -600,7 +600,7 @@ func TestDurableQueueStats(t *testing.T) {
 		NotBefore: tOldest,
 	})
 	require.NoError(t, err)
-	claimedActive, err := cs.ClaimDurableItems(ctx, "test.echo", "w1", tOldest, activeLease, 1)
+	claimedActive, err := cs.ClaimDurableItems(ctx, "test.echo", "w1", tOldest, activeLease, 1, 0)
 	require.NoError(t, err)
 	require.Len(t, claimedActive, 1)
 
@@ -613,7 +613,7 @@ func TestDurableQueueStats(t *testing.T) {
 		NotBefore: tNewer,
 	})
 	require.NoError(t, err)
-	claimedExpired, err := cs.ClaimDurableItems(ctx, "test.echo", "w2", tNewer, expiredLease, 1)
+	claimedExpired, err := cs.ClaimDurableItems(ctx, "test.echo", "w2", tNewer, expiredLease, 1, 0)
 	require.NoError(t, err)
 	require.Len(t, claimedExpired, 1)
 
@@ -695,12 +695,12 @@ func TestDurableQueueConcurrentClaimDisjointSets(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			c1, err1 = cs.ClaimDurableItems(ctx, kind, "claimer-1", now, now.Add(time.Minute), 20)
+			c1, err1 = cs.ClaimDurableItems(ctx, kind, "claimer-1", now, now.Add(time.Minute), 20, 0)
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			c2, err2 = cs.ClaimDurableItems(ctx, kind, "claimer-2", now, now.Add(time.Minute), 20)
+			c2, err2 = cs.ClaimDurableItems(ctx, kind, "claimer-2", now, now.Add(time.Minute), 20, 0)
 		}()
 		close(start)
 		wg.Wait()
@@ -799,7 +799,7 @@ func TestDurableQueueNudge(t *testing.T) {
 
 	// 1. Input validation: invalid kinds (even with empty key list) and oversized key lists.
 	for _, badKind := range []string{"", "Upper.case", ".leading", "trailing.", "a..b", "bad-dash", strings.Repeat("a", 65)} {
-		_, err := cs.NudgeDurableItems(ctx, badKind, nil, now)
+		_, err := cs.NudgeDurableItems(ctx, badKind, nil, now, 0)
 		require.ErrorIs(t, err, store.ErrInvalidInput, "kind=%q", badKind)
 	}
 
@@ -807,15 +807,15 @@ func TestDurableQueueNudge(t *testing.T) {
 	for i := range oversized {
 		oversized[i] = "same-dup-key" // pre-dedup length must still enforce the bound
 	}
-	_, err := cs.NudgeDurableItems(ctx, "test.echo", oversized, now)
+	_, err := cs.NudgeDurableItems(ctx, "test.echo", oversized, now, 0)
 	require.ErrorIs(t, err, store.ErrInvalidInput)
 
 	// 2. Empty key list and unknown keys are no-ops.
-	n, err := cs.NudgeDurableItems(ctx, "test.echo", nil, now)
+	n, err := cs.NudgeDurableItems(ctx, "test.echo", nil, now, 0)
 	require.NoError(t, err)
 	assert.Zero(t, n)
 
-	n, err = cs.NudgeDurableItems(ctx, "test.echo", []string{}, now)
+	n, err = cs.NudgeDurableItems(ctx, "test.echo", []string{}, now, 0)
 	require.NoError(t, err)
 	assert.Zero(t, n)
 
@@ -824,7 +824,7 @@ func TestDurableQueueNudge(t *testing.T) {
 	assert.True(t, store.IsNudgeableDedupKey(strings.Repeat("x", store.MaxDurableQueueDedupKeyLen)))
 	assert.False(t, store.IsNudgeableDedupKey(strings.Repeat("x", store.MaxDurableQueueDedupKeyLen+1)))
 
-	n, err = cs.NudgeDurableItems(ctx, "test.echo", []string{"unknown-a", "", strings.Repeat("x", store.MaxDurableQueueDedupKeyLen+1)}, now)
+	n, err = cs.NudgeDurableItems(ctx, "test.echo", []string{"unknown-a", "", strings.Repeat("x", store.MaxDurableQueueDedupKeyLen+1)}, now, 0)
 	require.NoError(t, err)
 	assert.Zero(t, n)
 
@@ -846,11 +846,11 @@ func TestDurableQueueNudge(t *testing.T) {
 	// Leased items: one with lease_until > now, one at exact boundary lease_until == now.
 	seqLeasedActive := enq("test.echo", "leased-active", t0)
 	seqLeasedBoundary := enq("test.echo", "leased-boundary", t0)
-	claimedActive, err := cs.ClaimDurableItems(ctx, "test.echo", "worker-live", t0, now.Add(time.Minute), 1)
+	claimedActive, err := cs.ClaimDurableItems(ctx, "test.echo", "worker-live", t0, now.Add(time.Minute), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, claimedActive, 1)
 	assert.Equal(t, seqLeasedActive, claimedActive[0].Seq)
-	claimedBoundary, err := cs.ClaimDurableItems(ctx, "test.echo", "worker-boundary", t0, now, 1)
+	claimedBoundary, err := cs.ClaimDurableItems(ctx, "test.echo", "worker-boundary", t0, now, 1, 0)
 	require.NoError(t, err)
 	require.Len(t, claimedBoundary, 1)
 	assert.Equal(t, seqLeasedBoundary, claimedBoundary[0].Seq)
@@ -892,12 +892,12 @@ func TestDurableQueueNudge(t *testing.T) {
 		"already-early",
 		"already-at-now",
 		"does-not-exist",
-	}, now)
+	}, now, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 3, nudged, "only expired-lease, nudge-1, and nudge-2 should be updated")
 
 	// Idempotency: repeating the exact same nudge at the same now updates 0 rows.
-	nudgedAgain, err := cs.NudgeDurableItems(ctx, "test.echo", []string{"expired-lease", "nudge-1", "nudge-2"}, now)
+	nudgedAgain, err := cs.NudgeDurableItems(ctx, "test.echo", []string{"expired-lease", "nudge-1", "nudge-2"}, now, 0)
 	require.NoError(t, err)
 	assert.Zero(t, nudgedAgain)
 
@@ -929,7 +929,7 @@ func TestDurableQueueNudge(t *testing.T) {
 	// Verify ClaimDurableItems at now claims the due unleased items in exact (next_attempt_at, seq) order:
 	// 1. seqAlreadyEarly (next_attempt_at = now - 10s)
 	// 2. seqExpiredLease, seqNudge1, seqNudge2, seqAlreadyAtNow (all next_attempt_at == now, ordered by seq ASC)
-	claimed, err := cs.ClaimDurableItems(ctx, "test.echo", "drainer-1", now, now.Add(time.Minute), 20)
+	claimed, err := cs.ClaimDurableItems(ctx, "test.echo", "drainer-1", now, now.Add(time.Minute), 20, 0)
 	require.NoError(t, err)
 	gotSeqs := make([]int64, len(claimed))
 	for i, r := range claimed {
@@ -950,7 +950,7 @@ func TestDurableQueueNudge(t *testing.T) {
 	err = cs.WithTx(ctx, func(tx store.Store) error {
 		dqs, ok := tx.(store.DurableQueueStore)
 		require.True(t, ok)
-		txNudged, nerr := dqs.NudgeDurableItems(ctx, "test.tx_nudge", []string{"tx-item"}, time.Time{})
+		txNudged, nerr := dqs.NudgeDurableItems(ctx, "test.tx_nudge", []string{"tx-item"}, time.Time{}, 0)
 		if nerr != nil {
 			return nerr
 		}
@@ -962,10 +962,10 @@ func TestDurableQueueNudge(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, rowTxAfterRollback.NextAttemptAt.Equal(farFuture), "rolled-back tx nudge must not persist")
 
-	zeroNowNudged, err := cs.NudgeDurableItems(ctx, "test.tx_nudge", []string{"tx-item"}, time.Time{})
+	zeroNowNudged, err := cs.NudgeDurableItems(ctx, "test.tx_nudge", []string{"tx-item"}, time.Time{}, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, zeroNowNudged)
-	claimedZeroNow, err := cs.ClaimDurableItems(ctx, "test.tx_nudge", "drainer-zero", time.Now().UTC().Add(time.Second), time.Now().UTC().Add(time.Minute), 1)
+	claimedZeroNow, err := cs.ClaimDurableItems(ctx, "test.tx_nudge", "drainer-zero", time.Now().UTC().Add(time.Second), time.Now().UTC().Add(time.Minute), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, claimedZeroNow, 1)
 	assert.Equal(t, seqTx, claimedZeroNow[0].Seq)
@@ -1005,14 +1005,14 @@ func TestDurableQueueNudgeMaxKeysAndConcurrentClaim(t *testing.T) {
 		require.NoError(t, err)
 	}
 	countMaxUpdates.Store(true)
-	nudged, err := cs.NudgeDurableItems(ctx, "test.max_nudge", keys, now)
+	nudged, err := cs.NudgeDurableItems(ctx, "test.max_nudge", keys, now, 0)
 	countMaxUpdates.Store(false)
 	require.NoError(t, err)
 	assert.Equal(t, store.MaxDurableQueueNudgeKeys, nudged)
 	expectedChunks := (store.MaxDurableQueueNudgeKeys + durableQueueDeleteBatch - 1) / durableQueueDeleteBatch
 	assert.Equal(t, int32(expectedChunks), maxUpdateCalls.Load())
 
-	claimedMax, err := cs.ClaimDurableItems(ctx, "test.max_nudge", "claimer", now, now.Add(time.Minute), store.MaxDurableQueueNudgeKeys+10)
+	claimedMax, err := cs.ClaimDurableItems(ctx, "test.max_nudge", "claimer", now, now.Add(time.Minute), store.MaxDurableQueueNudgeKeys+10, 0)
 	require.NoError(t, err)
 	assert.Len(t, claimedMax, store.MaxDurableQueueNudgeKeys)
 
@@ -1045,7 +1045,7 @@ func TestDurableQueueNudgeMaxKeysAndConcurrentClaim(t *testing.T) {
 		const window, step = 12, 8
 		for startIdx := 0; startIdx < len(allKeys); startIdx += step {
 			endIdx := min(len(allKeys), startIdx+window)
-			n, nerr := cs.NudgeDurableItems(ctx, "test.race_nudge", allKeys[startIdx:endIdx], now)
+			n, nerr := cs.NudgeDurableItems(ctx, "test.race_nudge", allKeys[startIdx:endIdx], now, 0)
 			if nerr != nil {
 				return total, nerr
 			}
@@ -1074,7 +1074,7 @@ func TestDurableQueueNudgeMaxKeysAndConcurrentClaim(t *testing.T) {
 				nudgersFinished = true
 			default:
 			}
-			batch, cerr := cs.ClaimDurableItems(ctx, "test.race_nudge", owner, now, now.Add(time.Minute), 7)
+			batch, cerr := cs.ClaimDurableItems(ctx, "test.race_nudge", owner, now, now.Add(time.Minute), 7, 0)
 			if cerr != nil {
 				return out, cerr
 			}
@@ -1159,17 +1159,17 @@ func TestDurableQueueNudgeMaxKeysAndConcurrentClaim(t *testing.T) {
 	go func() {
 		defer leaseRaceWG.Done()
 		<-raceStart
-		nLease, nLeaseErr = cs.NudgeDurableItems(ctx, "test.race_claim_lease", raceKeys, earlierNow)
+		nLease, nLeaseErr = cs.NudgeDurableItems(ctx, "test.race_claim_lease", raceKeys, earlierNow, 0)
 	}()
 	go func() {
 		defer leaseRaceWG.Done()
 		<-raceStart
-		lc1, lcerr1 = cs.ClaimDurableItems(ctx, "test.race_claim_lease", "replica-1", now, now.Add(time.Minute), 25)
+		lc1, lcerr1 = cs.ClaimDurableItems(ctx, "test.race_claim_lease", "replica-1", now, now.Add(time.Minute), 25, 0)
 	}()
 	go func() {
 		defer leaseRaceWG.Done()
 		<-raceStart
-		lc2, lcerr2 = cs.ClaimDurableItems(ctx, "test.race_claim_lease", "replica-2", now, now.Add(time.Minute), 25)
+		lc2, lcerr2 = cs.ClaimDurableItems(ctx, "test.race_claim_lease", "replica-2", now, now.Add(time.Minute), 25, 0)
 	}()
 	close(raceStart)
 	leaseRaceWG.Wait()
@@ -1260,7 +1260,7 @@ func TestDurableQueueNudgeChunking(t *testing.T) {
 	// 1. Multi-chunk pass nudges all eligible rows across both chunks and sums the count.
 	trackUpdates = true
 	updateCalls = 0
-	nudged, err := cs.NudgeDurableItems(ctx, "test.chunk_nudge", inputKeys, t1)
+	nudged, err := cs.NudgeDurableItems(ctx, "test.chunk_nudge", inputKeys, t1, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, updateCalls, "536 unique keys must execute in 2 UPDATE batches")
 	assert.Equal(t, totalEligible, nudged)
@@ -1268,7 +1268,7 @@ func TestDurableQueueNudgeChunking(t *testing.T) {
 	// 2. Mid-loop error on the second chunk returns chunk 1's running total and maps the error as transient.
 	updateCalls = 0
 	failOnUpdateCall = 2
-	partial, err := cs.NudgeDurableItems(ctx, "test.chunk_nudge", inputKeys, t2)
+	partial, err := cs.NudgeDurableItems(ctx, "test.chunk_nudge", inputKeys, t2, 0)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, injectedErr)
 	assert.ErrorIs(t, err, store.ErrTransient, "chunk update busy failure should wrap store.ErrTransient")
@@ -1278,13 +1278,13 @@ func TestDurableQueueNudgeChunking(t *testing.T) {
 	// 3. Retrying at t2 after clearing the fault nudges only the remaining second-chunk rows.
 	updateCalls = 0
 	failOnUpdateCall = 0
-	rem, err := cs.NudgeDurableItems(ctx, "test.chunk_nudge", inputKeys, t2)
+	rem, err := cs.NudgeDurableItems(ctx, "test.chunk_nudge", inputKeys, t2, 0)
 	trackUpdates = false
 	require.NoError(t, err)
 	assert.Equal(t, 2, updateCalls)
 	assert.Equal(t, chunk2Eligible, rem)
 
-	claimed, err := cs.ClaimDurableItems(ctx, "test.chunk_nudge", "claimer", t2, t2.Add(time.Minute), totalKeys+10)
+	claimed, err := cs.ClaimDurableItems(ctx, "test.chunk_nudge", "claimer", t2, t2.Add(time.Minute), totalKeys+10, 0)
 	require.NoError(t, err)
 	assert.Len(t, claimed, alreadyDue+totalEligible)
 }
@@ -1327,7 +1327,7 @@ func TestDurableQueueClaimFair_FloodDoesNotStarveVictim(t *testing.T) {
 	leaseUntil := now.Add(time.Minute)
 
 	// Pass 1 (afterProjectID=""): proj-a and proj-b each get 2 items, interleaved round-robin.
-	res1, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", "owner-1", "", now, leaseUntil, 4)
+	res1, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", "owner-1", "", now, leaseUntil, 4, 0)
 	require.NoError(t, err)
 	b1 := res1.Rows
 	require.Len(t, b1, 4)
@@ -1348,7 +1348,7 @@ func TestDurableQueueClaimFair_FloodDoesNotStarveVictim(t *testing.T) {
 	// Pass 2 (afterProjectID="proj-b"): wraps to proj-a then proj-b. proj-b has only 1 item left,
 	// so the top-up pass fills the 4th slot from proj-a (no lost batch capacity), while NextCursor
 	// stays at the furthest probed project ("proj-b").
-	res2, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", "owner-2", res1.NextCursor, now, leaseUntil, 4)
+	res2, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", "owner-2", res1.NextCursor, now, leaseUntil, 4, 0)
 	require.NoError(t, err)
 	b2 := res2.Rows
 	require.Len(t, b2, 4)
@@ -1394,7 +1394,7 @@ func TestDurableQueueClaimFair_ManyProjectsRoundRobinAndEmptyProjectID(t *testin
 	// 3 passes of limit=4 cover 12 slots across 10 projects -> every project (including "") is served.
 	for pass := 0; pass < 3; pass++ {
 		owner := fmt.Sprintf("owner-%d", pass)
-		claimRes, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", owner, cursor, now, now.Add(time.Minute), 4)
+		claimRes, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", owner, cursor, now, now.Add(time.Minute), 4, 0)
 		require.NoError(t, err)
 		require.Len(t, claimRes.Rows, 4)
 		for _, r := range claimRes.Rows {
@@ -1448,14 +1448,14 @@ func TestDurableQueueClaimFair_SingleProjectFullBatchAndBackoffLease(t *testing.
 
 	now := t0.Add(time.Minute)
 	// Single due project gets full batch of 4 in exact (next_attempt_at, seq) order.
-	res1, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", "owner-1", "", now, now.Add(30*time.Second), 4)
+	res1, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", "owner-1", "", now, now.Add(30*time.Second), 4, 0)
 	require.NoError(t, err)
 	batch := res1.Rows
 	require.Len(t, batch, 4)
 	assert.Equal(t, bSeqs[:4], []int64{batch[0].Seq, batch[1].Seq, batch[2].Seq, batch[3].Seq})
 
 	// Active leases are skipped; next claim gets the remaining 2 due items of proj-b.
-	res2, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", "owner-2", "proj-b", now.Add(5*time.Second), now.Add(35*time.Second), 4)
+	res2, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", "owner-2", "proj-b", now.Add(5*time.Second), now.Add(35*time.Second), 4, 0)
 	require.NoError(t, err)
 	batch2 := res2.Rows
 	require.Len(t, batch2, 2)
@@ -1479,7 +1479,7 @@ func TestDurableQueueClaimFair_SingleProjectFullBatchAndBackoffLease(t *testing.
 	require.True(t, held)
 
 	// At now+40s: batch[3] and batch2[0..1] leases are expired; batch[1] still leased; batch[0] in backoff.
-	res3, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", "owner-3", "", now.Add(40*time.Second), now.Add(2*time.Minute), 4)
+	res3, err := cs.ClaimDurableItemsFair(ctx, "trigger.event", "owner-3", "", now.Add(40*time.Second), now.Add(2*time.Minute), 4, 0)
 	require.NoError(t, err)
 	reclaimed := res3.Rows
 	require.Len(t, reclaimed, 3)
@@ -1518,14 +1518,14 @@ func TestDurableQueueClaimFair_ConcurrentClaimersNoDuplicateNoLoss(t *testing.T)
 			defer wg.Done()
 			<-start
 			var r store.DurableQueueFairClaimResult
-			r, err1 = cs.ClaimDurableItemsFair(ctx, kind, "fair-claimer-1", "", now, now.Add(time.Minute), 20)
+			r, err1 = cs.ClaimDurableItemsFair(ctx, kind, "fair-claimer-1", "", now, now.Add(time.Minute), 20, 0)
 			c1 = r.Rows
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
 			var r store.DurableQueueFairClaimResult
-			r, err2 = cs.ClaimDurableItemsFair(ctx, kind, "fair-claimer-2", "proj-2", now, now.Add(time.Minute), 20)
+			r, err2 = cs.ClaimDurableItemsFair(ctx, kind, "fair-claimer-2", "proj-2", now, now.Add(time.Minute), 20, 0)
 			c2 = r.Rows
 		}()
 		close(start)
@@ -1589,7 +1589,7 @@ func TestDurableQueueClaimFair_FutureBacklogBoundedCostAndResumeCursor(t *testin
 	require.NoError(t, err)
 
 	// Call 1 (cursor=""): probes p00..p15 (16 projects), returns 0 rows, Exhausted=true, Wrapped=false.
-	r1, err := cs.ClaimDurableItemsFair(ctx, "trigger.backoff_budget", "w1", "", now, now.Add(time.Minute), 4)
+	r1, err := cs.ClaimDurableItemsFair(ctx, "trigger.backoff_budget", "w1", "", now, now.Add(time.Minute), 4, 0)
 	require.NoError(t, err)
 	assert.Empty(t, r1.Rows)
 	assert.Equal(t, "p15", r1.NextCursor)
@@ -1597,7 +1597,7 @@ func TestDurableQueueClaimFair_FutureBacklogBoundedCostAndResumeCursor(t *testin
 	assert.False(t, r1.Wrapped)
 
 	// Call 2 (cursor="p15"): probes p16..p31 (16 projects), returns 0 rows, Exhausted=true, Wrapped=false.
-	r2, err := cs.ClaimDurableItemsFair(ctx, "trigger.backoff_budget", "w1", r1.NextCursor, now, now.Add(time.Minute), 4)
+	r2, err := cs.ClaimDurableItemsFair(ctx, "trigger.backoff_budget", "w1", r1.NextCursor, now, now.Add(time.Minute), 4, 0)
 	require.NoError(t, err)
 	assert.Empty(t, r2.Rows)
 	assert.Equal(t, "p31", r2.NextCursor)
@@ -1606,7 +1606,7 @@ func TestDurableQueueClaimFair_FutureBacklogBoundedCostAndResumeCursor(t *testin
 
 	// Call 3 (cursor="p31"): probes p32..p40 (9 projects), wraps and probes p00..p06 (7 projects) to fill budget,
 	// claiming p40 with Wrapped=true and NextCursor="p06" (furthest probed project).
-	r3, err := cs.ClaimDurableItemsFair(ctx, "trigger.backoff_budget", "w1", r2.NextCursor, now, now.Add(time.Minute), 4)
+	r3, err := cs.ClaimDurableItemsFair(ctx, "trigger.backoff_budget", "w1", r2.NextCursor, now, now.Add(time.Minute), 4, 0)
 	require.NoError(t, err)
 	require.Len(t, r3.Rows, 1)
 	assert.Equal(t, "p40", r3.Rows[0].ProjectID)
@@ -1644,7 +1644,7 @@ func TestDurableQueueClaimFair_FutureBacklogBoundedCostAndResumeCursor(t *testin
 	require.NoError(t, err)
 
 	claimStart := time.Now()
-	claimedRes, err := cs.ClaimDurableItemsFair(ctx, "trigger.heavy_backoff", "w-heavy", "p-zzz", now, now.Add(time.Minute), 4)
+	claimedRes, err := cs.ClaimDurableItemsFair(ctx, "trigger.heavy_backoff", "w-heavy", "p-zzz", now, now.Add(time.Minute), 4, 0)
 	claimElapsed := time.Since(claimStart)
 	require.NoError(t, err)
 	require.Len(t, claimedRes.Rows, 1)
@@ -1655,11 +1655,179 @@ func TestDurableQueueClaimFair_FutureBacklogBoundedCostAndResumeCursor(t *testin
 
 	// Idle queue (0 due rows, 10k future rows) must also stay fast and report Exhausted=false.
 	idleStart := time.Now()
-	idleRes, err := cs.ClaimDurableItemsFair(ctx, "trigger.heavy_backoff", "w-idle", "p-zzz", now, now.Add(time.Minute), 4)
+	idleRes, err := cs.ClaimDurableItemsFair(ctx, "trigger.heavy_backoff", "w-idle", "p-zzz", now, now.Add(time.Minute), 4, 0)
 	idleElapsed := time.Since(idleStart)
 	require.NoError(t, err)
 	assert.Empty(t, idleRes.Rows)
 	assert.False(t, idleRes.Exhausted)
 	assert.True(t, idleRes.Wrapped)
 	assert.Less(t, idleElapsed, 250*time.Millisecond, "idle fair claim over 10k future rows must stay O(log N), took %s", idleElapsed)
+}
+
+func TestDurableQueuePoisonBound_NudgeAndClaims(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	now := time.Date(2026, 11, 29, 6, 0, 0, 0, time.UTC)
+	future := now.Add(2 * time.Hour)
+
+	enq := func(kind, proj, key string, perm int) int64 {
+		t.Helper()
+		seq, err := cs.EnqueueDurableItem(ctx, nil, store.DurableQueueRow{
+			Kind:      kind,
+			ProjectID: proj,
+			DedupKey:  key,
+			Payload:   []byte(`{"k":"v"}`),
+			CreatedAt: now,
+			NotBefore: future,
+		})
+		require.NoError(t, err)
+		if perm > 0 {
+			require.NoError(t, cs.client.DurableQueueItem.UpdateOneID(seq).
+				SetPermanentFailures(perm).
+				SetAttempts(perm).
+				Exec(ctx))
+		}
+		return seq
+	}
+
+	// 1. NudgeDurableItems with maxPermanent=2 must skip poisoned rows (>=2)
+	//    and nudge non-poisoned rows (0 and 1).
+	seqClean := enq("test.poison_nudge", "proj-a", "clean", 0)
+	seqBelow := enq("test.poison_nudge", "proj-a", "below-bound", 1)
+	seqAt := enq("test.poison_nudge", "proj-a", "at-bound", 2)
+	seqAbove := enq("test.poison_nudge", "proj-a", "above-bound", 5)
+
+	nudged, err := cs.NudgeDurableItems(ctx, "test.poison_nudge", []string{"clean", "below-bound", "at-bound", "above-bound"}, now, 2)
+	require.NoError(t, err)
+	assert.Equal(t, 2, nudged, "only rows with permanent_failures < maxPermanent should be nudged")
+
+	for _, seq := range []int64{seqAt, seqAbove} {
+		row, gerr := cs.client.DurableQueueItem.Get(ctx, seq)
+		require.NoError(t, gerr)
+		assert.True(t, row.NextAttemptAt.UTC().Equal(future), "poisoned row seq=%d next_attempt_at must stay unchanged", seq)
+	}
+	for _, seq := range []int64{seqClean, seqBelow} {
+		row, gerr := cs.client.DurableQueueItem.Get(ctx, seq)
+		require.NoError(t, gerr)
+		assert.True(t, row.NextAttemptAt.UTC().Equal(now), "non-poisoned row seq=%d should be nudged to now", seq)
+	}
+
+	// 2. Even if poisoned rows have next_attempt_at <= now (e.g., pre-upgrade or direct DB update),
+	//    ClaimDurableItems with maxPermanent=2 must never claim them.
+	require.NoError(t, cs.client.DurableQueueItem.Update().
+		Where().
+		SetNextAttemptAt(now).
+		Exec(ctx))
+
+	claimed, err := cs.ClaimDurableItems(ctx, "test.poison_nudge", "worker-fifo", now, now.Add(time.Minute), 10, 2)
+	require.NoError(t, err)
+	require.Len(t, claimed, 2)
+	assert.Equal(t, []string{"clean", "below-bound"}, []string{claimed[0].DedupKey, claimed[1].DedupKey})
+
+	// Second claim with maxPermanent=2 must return empty (only poisoned rows remain unleased).
+	claimed2, err := cs.ClaimDurableItems(ctx, "test.poison_nudge", "worker-fifo-2", now, now.Add(time.Minute), 10, 2)
+	require.NoError(t, err)
+	assert.Empty(t, claimed2)
+
+	// With maxPermanent=0 (unbounded), poisoned rows remain claimable for callers that disable filtering.
+	unbounded, err := cs.ClaimDurableItems(ctx, "test.poison_nudge", "worker-unbounded", now, now.Add(time.Minute), 10, 0)
+	require.NoError(t, err)
+	assert.Len(t, unbounded, 2)
+
+	// 3. ClaimDurableItemsFair with maxPermanent=2 must exclude poisoned rows from
+	//    discovery, selection, and hasAnyDueQueueRow (Exhausted=false when only poisoned rows exist).
+	enqFair := func(proj, key string, perm int, due time.Time) {
+		t.Helper()
+		seq, err := cs.EnqueueDurableItem(ctx, nil, store.DurableQueueRow{
+			Kind:      "test.poison_fair",
+			ProjectID: proj,
+			DedupKey:  key,
+			Payload:   []byte(`{}`),
+			CreatedAt: now,
+			NotBefore: due,
+		})
+		require.NoError(t, err)
+		if perm > 0 {
+			require.NoError(t, cs.client.DurableQueueItem.UpdateOneID(seq).
+				SetPermanentFailures(perm).
+				SetAttempts(perm).
+				Exec(ctx))
+		}
+	}
+	enqFair("proj-a", "a-poison", 2, now)
+	enqFair("proj-b", "b-poison", 2, now)
+	enqFair("proj-b", "b-healthy", 1, now)
+	enqFair("proj-c", "c-poison", 3, now)
+
+	fairRes, err := cs.ClaimDurableItemsFair(ctx, "test.poison_fair", "worker-fair", "", now, now.Add(time.Minute), 4, 2)
+	require.NoError(t, err)
+	require.Len(t, fairRes.Rows, 1)
+	assert.Equal(t, "b-healthy", fairRes.Rows[0].DedupKey)
+
+	// With >16 future projects and one poisoned due row beyond the probe budget,
+	// ClaimDurableItemsFair must report Exhausted=false (hasAnyDueQueueRow ignores poisoned rows).
+	for i := 0; i < 25; i++ {
+		enqFair(fmt.Sprintf("p-future-%02d", i), fmt.Sprintf("f-%02d", i), 0, future)
+	}
+	enqFair("p-zzz-poison", "z-poison", 2, now)
+	idleFair, err := cs.ClaimDurableItemsFair(ctx, "test.poison_fair", "worker-fair-2", "", now, now.Add(time.Minute), 2, 2)
+	require.NoError(t, err)
+	assert.Empty(t, idleFair.Rows)
+	assert.False(t, idleFair.Exhausted, "poisoned due row beyond probe budget must not set Exhausted=true")
+
+	// 4. Liveness: poisoned due rows sitting at the head of a limit=1 claim window
+	//    must not starve healthy due rows behind them on either FIFO or fair claim.
+	enqDue := func(kind, proj, key string, perm int, due time.Time) {
+		t.Helper()
+		seq, err := cs.EnqueueDurableItem(ctx, nil, store.DurableQueueRow{
+			Kind:      kind,
+			ProjectID: proj,
+			DedupKey:  key,
+			Payload:   []byte(`{}`),
+			CreatedAt: due,
+			NotBefore: due,
+		})
+		require.NoError(t, err)
+		if perm > 0 {
+			require.NoError(t, cs.client.DurableQueueItem.UpdateOneID(seq).
+				SetPermanentFailures(perm).
+				SetAttempts(perm).
+				Exec(ctx))
+		}
+	}
+
+	// 4a. FIFO liveness: 3 poisoned due rows earlier in (next_attempt_at, seq) order
+	//     than 1 healthy due row; limit=1 must skip the poisoned head and claim the healthy row.
+	enqDue("test.poison_liveness_fifo", "proj-a", "fifo-poison-1", 2, now.Add(-3*time.Second))
+	enqDue("test.poison_liveness_fifo", "proj-a", "fifo-poison-2", 2, now.Add(-2*time.Second))
+	enqDue("test.poison_liveness_fifo", "proj-a", "fifo-poison-3", 5, now.Add(-1*time.Second))
+	enqDue("test.poison_liveness_fifo", "proj-a", "fifo-healthy", 1, now)
+
+	fifoLive, err := cs.ClaimDurableItems(ctx, "test.poison_liveness_fifo", "worker-live-fifo", now, now.Add(time.Minute), 1, 2)
+	require.NoError(t, err)
+	require.Len(t, fifoLive, 1, "poisoned due rows at head of FIFO limit=1 window must not starve healthy row")
+	assert.Equal(t, "fifo-healthy", fifoLive[0].DedupKey)
+
+	// 4b. Fair liveness (single project): 3 poisoned due rows ahead of 1 healthy due row
+	//     in the same project; limit=1 must skip them and return the healthy row.
+	enqDue("test.poison_liveness_fair", "proj-a", "fair-poison-1", 2, now.Add(-3*time.Second))
+	enqDue("test.poison_liveness_fair", "proj-a", "fair-poison-2", 2, now.Add(-2*time.Second))
+	enqDue("test.poison_liveness_fair", "proj-a", "fair-poison-3", 5, now.Add(-1*time.Second))
+	enqDue("test.poison_liveness_fair", "proj-a", "fair-healthy", 1, now)
+
+	fairLive, err := cs.ClaimDurableItemsFair(ctx, "test.poison_liveness_fair", "worker-live-fair", "", now, now.Add(time.Minute), 1, 2)
+	require.NoError(t, err)
+	require.Len(t, fairLive.Rows, 1, "poisoned due rows at head of fair limit=1 window must not starve healthy row")
+	assert.Equal(t, "fair-healthy", fairLive.Rows[0].DedupKey)
+
+	// 4c. Fair liveness (cross-project discovery): a poisoned-only project sorted before
+	//     a healthy project must not consume the limit=1 project discovery slot.
+	enqDue("test.poison_liveness_fair_proj", "proj-0-poison", "p0-poison-1", 2, now.Add(-2*time.Second))
+	enqDue("test.poison_liveness_fair_proj", "proj-0-poison", "p0-poison-2", 3, now.Add(-1*time.Second))
+	enqDue("test.poison_liveness_fair_proj", "proj-1-healthy", "p1-healthy", 1, now)
+
+	fairProjLive, err := cs.ClaimDurableItemsFair(ctx, "test.poison_liveness_fair_proj", "worker-live-fair-proj", "", now, now.Add(time.Minute), 1, 2)
+	require.NoError(t, err)
+	require.Len(t, fairProjLive.Rows, 1, "poisoned-only project ahead in cursor order must not starve healthy project at limit=1")
+	assert.Equal(t, "p1-healthy", fairProjLive.Rows[0].DedupKey)
 }

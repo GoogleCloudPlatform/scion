@@ -664,7 +664,7 @@ func TestGitHubTriggerCommandMatrix_E2E(t *testing.T) {
 				now = simNow
 				clockMu.Unlock()
 			}
-			rows, cErr := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "g6e-drainer", now, now.Add(time.Minute), 20)
+			rows, cErr := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "g6e-drainer", now, now.Add(time.Minute), 20, 0)
 			require.NoError(t, cErr)
 			if len(rows) == 0 {
 				return handled

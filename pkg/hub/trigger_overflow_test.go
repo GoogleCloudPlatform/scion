@@ -274,7 +274,7 @@ func TestTriggerOverflow_AcceptanceItem10_EndToEnd(t *testing.T) {
 	dqStore, ok := f.store.(store.DurableQueueStore)
 	require.True(t, ok)
 	now := time.Now().UTC()
-	rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "overflow-test", now, now.Add(time.Minute), 10)
+	rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "overflow-test", now, now.Add(time.Minute), 10, 0)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	for _, r := range rows {
@@ -492,7 +492,7 @@ func TestTriggerOverflow_TemplatingOptionalAndRequired_FireAndRenderParity(t *te
 	dqStore, ok := f.store.(store.DurableQueueStore)
 	require.True(t, ok)
 	claimNow := time.Now().UTC().Add(time.Second)
-	rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "o2-test", claimNow, claimNow.Add(time.Minute), 10)
+	rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "o2-test", claimNow, claimNow.Add(time.Minute), 10, 0)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	it := durablequeue.Item{Seq: rows[0].Seq, Kind: rows[0].Kind, DedupKey: rows[0].DedupKey, Payload: rows[0].Payload, Attempts: rows[0].Attempts}

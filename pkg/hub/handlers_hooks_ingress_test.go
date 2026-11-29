@@ -560,7 +560,7 @@ func TestWebhookIngress_HappyPathDuplicateAuditAndNoSecretLeak(t *testing.T) {
 	assert.NotContains(t, fmt.Sprintf("%+v", storedEv.Attributes), sentinelSecret)
 
 	// Inspect durable queue items via DurableQueueStore (1 from rec1 + 1 pre-seeded for queue-dup check).
-	claimed, err := dqs.ClaimDurableItems(ctx, trigger.EventQueueKind, "test-drainer", now.Add(time.Second), now.Add(2*time.Minute), 10)
+	claimed, err := dqs.ClaimDurableItems(ctx, trigger.EventQueueKind, "test-drainer", now.Add(time.Second), now.Add(2*time.Minute), 10, 0)
 	require.NoError(t, err)
 	require.Len(t, claimed, 2)
 	assert.Equal(t, accepted1.EventID, claimed[0].DedupKey)
