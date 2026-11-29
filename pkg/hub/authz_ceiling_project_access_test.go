@@ -117,7 +117,7 @@ func newFedHopFixture(t *testing.T, name string, withUsersRow bool) (*msFixture,
 func TestCeilingUserHop_FederatedUserNoProjectBinding_Denied(t *testing.T) {
 	f, fs, fedID := newFedHopFixture(t, "fed-nobinding", true)
 	ctx := context.Background()
-	u, err := fs.GetUser(ctx, fedID)
+	u, err := fs.asStore().GetUser(ctx, fedID)
 	require.NoError(t, err)
 	res := agentResource(f.agentA)
 	res.OwnerID = fedID
@@ -148,7 +148,7 @@ func TestCeilingUserHop_ProjectAccessFault_Indeterminate(t *testing.T) {
 	f, fs, fedID := newFedHopFixture(t, "fed-fault", true)
 	ctx := context.Background()
 	fs.set(func(s *federatedBindingStore) { s.failBindings = true })
-	u, err := fs.GetUser(ctx, fedID)
+	u, err := fs.asStore().GetUser(ctx, fedID)
 	require.NoError(t, err)
 	res := agentResource(f.agentA)
 	res.OwnerID = fedID

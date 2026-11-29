@@ -83,7 +83,7 @@ func TestSpaceMembers_MemoizedAttachMatchesUnmemoized(t *testing.T) {
 		}
 	}
 	fault.Arm()
-	srv.authzService.store = wrapped
+	srv.authzService.store = wrapped.asStore()
 	emitter := &parityRecordingAuditEmitter{}
 	srv.authzService.SetDecisionAuditEmitter(emitter)
 	srv.authzService.DecisionAuditSampleRate = 1.0
