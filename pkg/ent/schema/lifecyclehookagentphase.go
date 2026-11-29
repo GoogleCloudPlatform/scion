@@ -37,6 +37,8 @@ type LifecycleHookAgentPhase struct {
 // Fields of the LifecycleHookAgentPhase.
 func (LifecycleHookAgentPhase) Fields() []ent.Field {
 	return []ent.Field{
+		field.Int("id").
+			Immutable(),
 		// agent_id is the primary key (string UUID of the agent). Unique
 		// ensures one row per agent.
 		field.String("agent_id").

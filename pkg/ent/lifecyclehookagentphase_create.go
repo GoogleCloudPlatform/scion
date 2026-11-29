@@ -48,6 +48,12 @@ func (_c *LifecycleHookAgentPhaseCreate) SetNillableUpdatedAt(v *time.Time) *Lif
 	return _c
 }
 
+// SetID sets the "id" field.
+func (_c *LifecycleHookAgentPhaseCreate) SetID(v int) *LifecycleHookAgentPhaseCreate {
+	_c.mutation.SetID(v)
+	return _c
+}
+
 // Mutation returns the LifecycleHookAgentPhaseMutation object of the builder.
 func (_c *LifecycleHookAgentPhaseCreate) Mutation() *LifecycleHookAgentPhaseMutation {
 	return _c.mutation
@@ -124,8 +130,10 @@ func (_c *LifecycleHookAgentPhaseCreate) sqlSave(ctx context.Context) (*Lifecycl
 		}
 		return nil, err
 	}
-	id := _spec.ID.Value.(int64)
-	_node.ID = int(id)
+	if _spec.ID.Value != _node.ID {
+		id := _spec.ID.Value.(int64)
+		_node.ID = int(id)
+	}
 	_c.mutation.id = &_node.ID
 	_c.mutation.done = true
 	return _node, nil
@@ -137,6 +145,10 @@ func (_c *LifecycleHookAgentPhaseCreate) createSpec() (*LifecycleHookAgentPhase,
 		_spec = sqlgraph.NewCreateSpec(lifecyclehookagentphase.Table, sqlgraph.NewFieldSpec(lifecyclehookagentphase.FieldID, field.TypeInt))
 	)
 	_spec.OnConflict = _c.conflict
+	if id, ok := _c.mutation.ID(); ok {
+		_node.ID = id
+		_spec.ID.Value = id
+	}
 	if value, ok := _c.mutation.AgentID(); ok {
 		_spec.SetField(lifecyclehookagentphase.FieldAgentID, field.TypeString, value)
 		_node.AgentID = value
@@ -225,17 +237,23 @@ func (u *LifecycleHookAgentPhaseUpsert) UpdateUpdatedAt() *LifecycleHookAgentPha
 	return u
 }
 
-// UpdateNewValues updates the mutable fields using the new values that were set on create.
+// UpdateNewValues updates the mutable fields using the new values that were set on create except the ID field.
 // Using this option is equivalent to using:
 //
 //	client.LifecycleHookAgentPhase.Create().
 //		OnConflict(
 //			sql.ResolveWithNewValues(),
+//			sql.ResolveWith(func(u *sql.UpdateSet) {
+//				u.SetIgnore(lifecyclehookagentphase.FieldID)
+//			}),
 //		).
 //		Exec(ctx)
 func (u *LifecycleHookAgentPhaseUpsertOne) UpdateNewValues() *LifecycleHookAgentPhaseUpsertOne {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
+		if _, exists := u.create.mutation.ID(); exists {
+			s.SetIgnore(lifecyclehookagentphase.FieldID)
+		}
 		if _, exists := u.create.mutation.AgentID(); exists {
 			s.SetIgnore(lifecyclehookagentphase.FieldAgentID)
 		}
@@ -378,7 +396,7 @@ func (_c *LifecycleHookAgentPhaseCreateBulk) Save(ctx context.Context) ([]*Lifec
 					return nil, err
 				}
 				mutation.id = &nodes[i].ID
-				if specs[i].ID.Value != nil {
+				if specs[i].ID.Value != nil && nodes[i].ID == 0 {
 					id := specs[i].ID.Value.(int64)
 					nodes[i].ID = int(id)
 				}
@@ -468,12 +486,18 @@ type LifecycleHookAgentPhaseUpsertBulk struct {
 //	client.LifecycleHookAgentPhase.Create().
 //		OnConflict(
 //			sql.ResolveWithNewValues(),
+//			sql.ResolveWith(func(u *sql.UpdateSet) {
+//				u.SetIgnore(lifecyclehookagentphase.FieldID)
+//			}),
 //		).
 //		Exec(ctx)
 func (u *LifecycleHookAgentPhaseUpsertBulk) UpdateNewValues() *LifecycleHookAgentPhaseUpsertBulk {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
 		for _, b := range u.create.builders {
+			if _, exists := b.mutation.ID(); exists {
+				s.SetIgnore(lifecyclehookagentphase.FieldID)
+			}
 			if _, exists := b.mutation.AgentID(); exists {
 				s.SetIgnore(lifecyclehookagentphase.FieldAgentID)
 			}

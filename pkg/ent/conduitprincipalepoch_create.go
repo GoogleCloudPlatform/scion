@@ -39,6 +39,12 @@ func (_c *ConduitPrincipalEpochCreate) SetEpoch(v int64) *ConduitPrincipalEpochC
 	return _c
 }
 
+// SetID sets the "id" field.
+func (_c *ConduitPrincipalEpochCreate) SetID(v int) *ConduitPrincipalEpochCreate {
+	_c.mutation.SetID(v)
+	return _c
+}
+
 // Mutation returns the ConduitPrincipalEpochMutation object of the builder.
 func (_c *ConduitPrincipalEpochCreate) Mutation() *ConduitPrincipalEpochMutation {
 	return _c.mutation
@@ -106,8 +112,10 @@ func (_c *ConduitPrincipalEpochCreate) sqlSave(ctx context.Context) (*ConduitPri
 		}
 		return nil, err
 	}
-	id := _spec.ID.Value.(int64)
-	_node.ID = int(id)
+	if _spec.ID.Value != _node.ID {
+		id := _spec.ID.Value.(int64)
+		_node.ID = int(id)
+	}
 	_c.mutation.id = &_node.ID
 	_c.mutation.done = true
 	return _node, nil
@@ -119,6 +127,10 @@ func (_c *ConduitPrincipalEpochCreate) createSpec() (*ConduitPrincipalEpoch, *sq
 		_spec = sqlgraph.NewCreateSpec(conduitprincipalepoch.Table, sqlgraph.NewFieldSpec(conduitprincipalepoch.FieldID, field.TypeInt))
 	)
 	_spec.OnConflict = _c.conflict
+	if id, ok := _c.mutation.ID(); ok {
+		_node.ID = id
+		_spec.ID.Value = id
+	}
 	if value, ok := _c.mutation.PrincipalKind(); ok {
 		_spec.SetField(conduitprincipalepoch.FieldPrincipalKind, field.TypeString, value)
 		_node.PrincipalKind = value
@@ -201,17 +213,23 @@ func (u *ConduitPrincipalEpochUpsert) AddEpoch(v int64) *ConduitPrincipalEpochUp
 	return u
 }
 
-// UpdateNewValues updates the mutable fields using the new values that were set on create.
+// UpdateNewValues updates the mutable fields using the new values that were set on create except the ID field.
 // Using this option is equivalent to using:
 //
 //	client.ConduitPrincipalEpoch.Create().
 //		OnConflict(
 //			sql.ResolveWithNewValues(),
+//			sql.ResolveWith(func(u *sql.UpdateSet) {
+//				u.SetIgnore(conduitprincipalepoch.FieldID)
+//			}),
 //		).
 //		Exec(ctx)
 func (u *ConduitPrincipalEpochUpsertOne) UpdateNewValues() *ConduitPrincipalEpochUpsertOne {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
+		if _, exists := u.create.mutation.ID(); exists {
+			s.SetIgnore(conduitprincipalepoch.FieldID)
+		}
 		if _, exists := u.create.mutation.PrincipalKind(); exists {
 			s.SetIgnore(conduitprincipalepoch.FieldPrincipalKind)
 		}
@@ -349,7 +367,7 @@ func (_c *ConduitPrincipalEpochCreateBulk) Save(ctx context.Context) ([]*Conduit
 					return nil, err
 				}
 				mutation.id = &nodes[i].ID
-				if specs[i].ID.Value != nil {
+				if specs[i].ID.Value != nil && nodes[i].ID == 0 {
 					id := specs[i].ID.Value.(int64)
 					nodes[i].ID = int(id)
 				}
@@ -439,12 +457,18 @@ type ConduitPrincipalEpochUpsertBulk struct {
 //	client.ConduitPrincipalEpoch.Create().
 //		OnConflict(
 //			sql.ResolveWithNewValues(),
+//			sql.ResolveWith(func(u *sql.UpdateSet) {
+//				u.SetIgnore(conduitprincipalepoch.FieldID)
+//			}),
 //		).
 //		Exec(ctx)
 func (u *ConduitPrincipalEpochUpsertBulk) UpdateNewValues() *ConduitPrincipalEpochUpsertBulk {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
 		for _, b := range u.create.builders {
+			if _, exists := b.mutation.ID(); exists {
+				s.SetIgnore(conduitprincipalepoch.FieldID)
+			}
 			if _, exists := b.mutation.PrincipalKind(); exists {
 				s.SetIgnore(conduitprincipalepoch.FieldPrincipalKind)
 			}
