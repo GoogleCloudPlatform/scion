@@ -209,7 +209,7 @@ var (
 	ladderEntryRE  = regexp.MustCompile(`^\{\s*name:\s*(\w+)(.*)\}`)
 	ladderSQLRefRE = regexp.MustCompile(`\b(?:sqlite|postgres):\s*(\w+)`)
 	addConstraint  = regexp.MustCompile(`(?i)\badd\s+constraint\b`)
-	ddlFileRE      = regexp.MustCompile(`^pkg/hub/(webchannel_store|webchat_[a-z]+_store)[^/]*\.go$`)
+	ddlFileRE      = regexp.MustCompile(`^pkg/hub/(?:webchat/)?(webchannel_store|webchat_[a-z]+_store)[^/]*\.go$`)
 	ddlLineRE      = regexp.MustCompile(`(?i)\b(drop|rename|alter\s+column)\b`)
 	rewriteLineRE  = regexp.MustCompile(`(?i)\b(update\s+\w+\s+set|delete\s+from)\b`)
 	addColumnRE    = regexp.MustCompile(`(?i)\badd\s+column\b`)

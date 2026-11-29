@@ -20,7 +20,7 @@ GOLANGCI_LINT         ?= $(GOLANGCI_LINT_PATCHED)
 
 .DEFAULT_GOAL := help
 
-.PHONY: all build build-a2a-bridge test-a2a-integration install test test-fast test-hub-sqlite test-sqlite-nonhub test-cmd-sqlite test-fast-ci test-launch-store-postgres test-store-postgres test-store-postgres-others test-store-postgres-env-check test-store-postgres-integrationtest test-store-postgres-entadapter test-store-postgres-tail testpart-selftest hubshard-skip-summary-selftest hubshard-shard-run-selftest test-hub-postgres test-hub-postgres-env-check test-hub-postgres-default test-hub-postgres-integration hub-postgres-integration-shards test-webchat-postgres test-conduit-authz-postgres test-artifacts-postgres test-fixture-coverage hubshard-parity hub-dupcheck build-hub-shard test-hub-shard test-hub-shards vet-hub-shard vet lint lint-ci vet-integration vet-integration-ci vet-integration-extras compat-literals check-annotation-prefix check-authz-guards check-conversation-upsert-guard check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-winsec-guard check-security-marker-gates check-agent-mutators check-trigger-reattribution cli-time-zones time-literals check-raw-sql-predicates check-setenv-guard check-harness-coverage check-atif-schema test-image-scripts check-image-go-dirs check-authorization-catalog check-route-authz-manifest check-method-not-allowed check-debug-defaults check-sqlite-coverage sqlite-ci-pkgs check-extras-go-images check-downgrade-floor-selftest check-docs-links check-custom golangci-lint golangci-lint-build golangci-lint-split-selftest web web-budget web-typecheck web-lint web-test fmt fmt-check tidy-extras ci ci-full clean help container-sciontool container-scion container-binaries proto proto-check ent-check tidy-check check-entsql-driver-assert
+.PHONY: all build build-a2a-bridge test-a2a-integration install test test-fast test-hub-sqlite test-sqlite-nonhub test-cmd-sqlite test-fast-ci test-launch-store-postgres test-store-postgres test-store-postgres-others test-store-postgres-env-check test-store-postgres-integrationtest test-store-postgres-entadapter test-store-postgres-tail testpart-selftest hubshard-skip-summary-selftest hubshard-shard-run-selftest test-hub-postgres test-hub-postgres-env-check test-hub-postgres-default test-hub-postgres-integration hub-postgres-integration-shards test-webchat-postgres test-webchat-pkg-postgres test-conduit-authz-postgres test-artifacts-postgres test-fixture-coverage hubshard-parity hub-dupcheck build-hub-shard test-hub-shard test-hub-shards vet-hub-shard vet lint lint-ci vet-integration vet-integration-ci vet-integration-extras compat-literals check-annotation-prefix check-authz-guards check-conversation-upsert-guard check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-winsec-guard check-security-marker-gates check-agent-mutators check-trigger-reattribution cli-time-zones time-literals check-raw-sql-predicates check-setenv-guard check-harness-coverage check-atif-schema test-image-scripts check-image-go-dirs check-authorization-catalog check-route-authz-manifest check-method-not-allowed check-debug-defaults check-sqlite-coverage sqlite-ci-pkgs check-extras-go-images check-downgrade-floor-selftest check-docs-links check-custom golangci-lint golangci-lint-build golangci-lint-split-selftest web web-budget web-typecheck web-lint web-test fmt fmt-check tidy-extras ci ci-full clean help container-sciontool container-scion container-binaries proto proto-check ent-check tidy-check check-entsql-driver-assert
 
 ## all: Build the web frontend and compile the Go binary (run 'make install' separately to install)
 all: web build
@@ -761,9 +761,9 @@ test-hub-postgres-env-check:
 		exit 1; \
 	fi
 
-## test-hub-postgres-default: The default-tag half of test-hub-postgres (WEBCHAT_POSTGRES_TESTS, CONDUIT_AUTHZ_POSTGRES_TESTS) for SHARD=K
+## test-hub-postgres-default: The default-tag half of test-hub-postgres (HUB_WEBCHAT_POSTGRES_TESTS, CONDUIT_AUTHZ_POSTGRES_TESTS) for SHARD=K
 test-hub-postgres-default: test-hub-postgres-env-check
-	@./hack/hubshard/shard.sh postgres $(SHARD) "" $(WEBCHAT_POSTGRES_TESTS) $(CONDUIT_AUTHZ_POSTGRES_TESTS)
+	@./hack/hubshard/shard.sh postgres $(SHARD) "" $(HUB_WEBCHAT_POSTGRES_TESTS) $(CONDUIT_AUTHZ_POSTGRES_TESTS)
 
 ## test-hub-postgres-integration: The -tags integration half of test-hub-postgres (HUB_INTEGRATION_POSTGRES_TESTS) for SHARD=K
 test-hub-postgres-integration: test-hub-postgres-env-check
@@ -775,29 +775,13 @@ hub-postgres-integration-shards:
 	@located=$$(./hack/hubshard/hubshard.sh -tags integration -locate $(HUB_INTEGRATION_POSTGRES_TESTS)) || exit 1; \
 	echo "$$located" | awk '{print $$2}' | sort -nu
 
-## test-webchat-postgres: Run the pkg/hub web chat store Postgres tests against a real server
+## test-webchat-postgres: Run the web chat store Postgres tests (pkg/hub/webchat and pkg/hub) against a real server
 # Requires SCION_TEST_POSTGRES_DSN (a pgx connection string). The selected
 # tests self-skip without it, so the target fails if the variable is unset,
-# if any selected test skips, or if any test listed in
-# WEBCHAT_POSTGRES_TESTS reports no PASS line. Each test runs in its
-# pkg/hub shard (hack/hubshard/shard.sh postgres); CI runs them in the
-# pkg/hub shard jobs (test-hub-postgres-default). The tests drop and recreate the
-# webchat_* tables, so point the DSN at a scratch database. go test output
-# is streamed with tee (shard.sh runs under bash pipefail) so a step killed
-# mid-run still shows what ran (ptone/scion#4083).
-WEBCHAT_POSTGRES_TESTS := TestListTopicsByProjects_Postgres \
-	TestC4Fix_Postgres_FreshDB \
-	TestC4Fix_Postgres_PreExistingDB \
-	TestC4Fix_Postgres_Idempotent \
-	TestC4Fix_Postgres_PreExistingDB_Idempotent \
-	TestUnreadMentionKeys_Postgres \
-	TestScheduledStore_Postgres \
-	TestMessageStarStore_Postgres \
-	TestWebChatStore_Postgres_MessagesInOtherSchema \
-	TestWebChatStore_Postgres_ThreadMigrationsWaitForMessagesTable \
-	TestWebChatStore_Postgres_ThreadMigrationsRunOnce \
-	TestUserPrefsThreadGroupsMarker_Postgres \
-	TestUserPrefsThreadGroupsMigratedAt_Postgres_PreExistingDB \
+# if any selected test skips, or if any listed test reports no PASS line.
+# The tests drop and recreate the webchat_* tables, so point the DSN at a
+# scratch database.
+HUB_WEBCHAT_POSTGRES_TESTS := TestScheduledStore_Postgres \
 	TestChatSearchLiteralWildcards_Postgres \
 	TestChatSearchDeletedAndEdited_Postgres \
 	TestChatSearchDifferential_Postgres \
@@ -805,18 +789,52 @@ WEBCHAT_POSTGRES_TESTS := TestListTopicsByProjects_Postgres \
 	TestChatSearchVisibility_Postgres \
 	TestChatSearchStoreTimeoutStopsStatement_Postgres \
 	TestPromoteDM_ReallocatesConversationSeqWithoutCollision_Postgres \
-	TestTopicIdentityOwnership_Postgres \
-	TestTopicReconcile_Postgres \
-	TestUpdateTopic_ConcurrentLockOrder_Postgres \
 	TestChatSearchConversationIDWithoutThreadID_Postgres \
 	TestBackfillNativeMessageConversations_Idempotent_Postgres
 
-test-webchat-postgres:
+WEBCHAT_PKG_POSTGRES_TESTS := TestListTopicsByProjects_Postgres \
+	TestC4Fix_Postgres_FreshDB \
+	TestC4Fix_Postgres_PreExistingDB \
+	TestC4Fix_Postgres_Idempotent \
+	TestC4Fix_Postgres_PreExistingDB_Idempotent \
+	TestUnreadMentionKeys_Postgres \
+	TestMessageStarStore_Postgres \
+	TestWebChatStore_Postgres_MessagesInOtherSchema \
+	TestWebChatStore_Postgres_ThreadMigrationsWaitForMessagesTable \
+	TestWebChatStore_Postgres_ThreadMigrationsRunOnce \
+	TestUserPrefsThreadGroupsMarker_Postgres \
+	TestUserPrefsThreadGroupsMigratedAt_Postgres_PreExistingDB \
+	TestTopicIdentityOwnership_Postgres \
+	TestTopicReconcile_Postgres \
+	TestUpdateTopic_ConcurrentLockOrder_Postgres
+
+test-webchat-pkg-postgres:
 	@if [ -z "$$SCION_TEST_POSTGRES_DSN" ]; then \
 		echo "ERROR: SCION_TEST_POSTGRES_DSN is not set -- the Postgres tests would silently skip instead of running." >&2; \
 		exit 1; \
 	fi
-	@./hack/hubshard/shard.sh postgres all "" $(WEBCHAT_POSTGRES_TESTS)
+	@pattern=$$(printf '%s\n' $(WEBCHAT_PKG_POSTGRES_TESTS) | paste -sd '|' -); \
+	go test -buildvcs=false -count=1 -timeout 10m -v -run "^($$pattern)$$" ./pkg/hub/webchat > /tmp/test-webchat-pkg-postgres.log 2>&1; \
+	rc=$$?; \
+	cat /tmp/test-webchat-pkg-postgres.log; \
+	if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	if grep -qE '^[[:space:]]*--- SKIP' /tmp/test-webchat-pkg-postgres.log; then \
+		echo "ERROR: one or more pkg/hub/webchat Postgres tests were skipped -- see '--- SKIP' lines above." >&2; \
+		exit 1; \
+	fi; \
+	for t in $(WEBCHAT_PKG_POSTGRES_TESTS); do \
+		if ! grep -qE "^--- PASS: $$t " /tmp/test-webchat-pkg-postgres.log; then \
+			echo "ERROR: pkg/hub/webchat Postgres test $$t did not report PASS." >&2; \
+			exit 1; \
+		fi; \
+	done
+
+test-webchat-postgres: test-webchat-pkg-postgres
+	@if [ -z "$$SCION_TEST_POSTGRES_DSN" ]; then \
+		echo "ERROR: SCION_TEST_POSTGRES_DSN is not set -- the Postgres tests would silently skip instead of running." >&2; \
+		exit 1; \
+	fi
+	@./hack/hubshard/shard.sh postgres all "" $(HUB_WEBCHAT_POSTGRES_TESTS)
 
 ## test-conduit-authz-postgres: Run the conduit user-stream re-check tests (criterion 16b, P tier) against a real Postgres server
 # Requires SCION_TEST_POSTGRES_DSN (a pgx connection string). Two hub nodes

@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
@@ -108,7 +109,7 @@ func TestReconcileMessageStars_StopsAtSweepBoundWhileStarsKeepChanging(t *testin
 	scan := &scriptedStarScanner{rows: 3, purgePerSweep: 1}
 	lim := messageStarReconcileLimits{Batch: 10, BatchTimeout: time.Minute, MaxSweeps: 3}
 	report, err := reconcileMessageStars(context.Background(), scan, lim, nil)
-	require.ErrorIs(t, err, errMessageStarReconcileNotExhausted)
+	require.ErrorIs(t, err, webchat.ErrMessageStarReconcileNotExhausted)
 	assert.Equal(t, messageStarReconcileReport{Sweeps: 3, Examined: 9, Purged: 3}, report)
 }
 
@@ -313,7 +314,7 @@ func TestChatStarReconcileExecutor_NotExhaustedFails(t *testing.T) {
 	var log bytes.Buffer
 	exec := &ChatStarReconcileExecutor{srv: f.srv, limits: &messageStarReconcileLimits{Batch: 1, BatchTimeout: 10 * time.Second, MaxSweeps: 1}}
 	err = exec.Run(context.Background(), &log, nil)
-	require.ErrorIs(t, err, errMessageStarReconcileNotExhausted)
+	require.ErrorIs(t, err, webchat.ErrMessageStarReconcileNotExhausted)
 	assert.True(t, strings.Contains(log.String(), "Total: sweeps 1, examined 1, repaired 0, purged 1"), log.String())
 	assert.NotContains(t, log.String(), "Complete")
 }

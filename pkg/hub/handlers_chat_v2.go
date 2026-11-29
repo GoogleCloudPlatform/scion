@@ -64,6 +64,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
@@ -5929,7 +5930,7 @@ func (s *Server) handleChatSearch(w http.ResponseWriter, r *http.Request) {
 
 	results, nextCursor, err := wcs.SearchChatMessages(searchCtx, filter)
 	if err != nil {
-		if errors.Is(err, ErrInvalidSearchCursor) {
+		if errors.Is(err, webchat.ErrInvalidSearchCursor) {
 			// A client error that ran no query: no metric sample and no
 			// slow line, so it cannot drown the 6.5 signal (round-2 R2-02).
 			writeInvalidCursor(w)

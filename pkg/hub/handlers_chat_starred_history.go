@@ -210,7 +210,7 @@ func (s *Server) starredHistoryAround(w http.ResponseWriter, r *http.Request, ca
 	if err != nil {
 		return fail(err)
 	}
-	if len(refs) != 1 || !refs[0].matches(sc.starSelector()) {
+	if len(refs) != 1 || !refs[0].Matches(sc.starSelector()) {
 		return nil, nil, 0, false, true
 	}
 	anchor, err := s.store.GetMessage(ctx, aroundID)

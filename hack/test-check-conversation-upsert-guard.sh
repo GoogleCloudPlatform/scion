@@ -24,8 +24,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 GUARD="./hack/check-conversation-upsert-guard.sh"
-SQLITE="pkg/hub/webchannel_store.go"
-POSTGRES="pkg/hub/webchannel_store_postgres.go"
+SQLITE="pkg/hub/webchat/webchannel_store.go"
+POSTGRES="pkg/hub/webchat/webchannel_store_postgres.go"
 INJECT_OTHER="pkg/hub/c1_negative_test_inject.go"
 
 # --- Backup and cleanup ---

@@ -1725,6 +1725,14 @@ jobs:
           SCION_TEST_POSTGRES_DSN: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
         run: make test-artifacts-postgres
 
+      # The pkg/hub/webchat store has its own Postgres SQL (webchat_* tables
+      # created at Init), moved out of pkg/hub (ptone/scion#4269).
+      - name: Run webchat store tests (Postgres)
+        if: ${{ !cancelled() }}
+        env:
+          SCION_TEST_POSTGRES_DSN: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+        run: make test-webchat-pkg-postgres
+
       # tz-refactor design §2.2 / AC1: the real-binary timestamp contract
       # test. It runs the SQLite and Postgres cases (about 2-3 minutes,
       # including the binary build) and runs
