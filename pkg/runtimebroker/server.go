@@ -584,15 +584,12 @@ type Server struct {
 	saDiscoveryClients   map[string]kubernetes.Interface
 	saDiscoveryClientsMu sync.Mutex
 
-	// harvestEngine performs bounded post_exit, pre_delete, and pre_reset
-	// trajectory + usage harvests (Tokenomics P6.1). When nil, harvest seams
-	// lazily construct a default engine if any HubConnection is configured.
+	// harvestEngine performs bounded pre_delete and pre_reset trajectory +
+	// usage harvests (Tokenomics P6.1; post_exit deferred to a follow-up).
+	// When nil, harvest seams lazily construct a default engine if any
+	// HubConnection is configured.
 	harvestEngineMu sync.RWMutex
 	harvestEngine   *harvest.Engine
-	// exitHarvestTracker tracks running->exited transitions fed by
-	// HeartbeatService and schedules at most one async post_exit harvest per
-	// (agent, run).
-	exitHarvestTracker *exitHarvestTracker
 	// newDiscoveryClient, when set, replaces the Kubernetes client builder
 	// of saDiscoveryClientset (kubeconfig path, context, timeout). Tests
 	// use it.

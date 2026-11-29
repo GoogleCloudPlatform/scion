@@ -72,6 +72,7 @@ const (
 	ErrCodeDeadline        = "deadline"
 	ErrCodeMissingRunID    = "missing_run_id"
 	ErrCodeSegmentTooLarge = "segment_too_large"
+	ErrCodeSegmentConflict = "segment_conflict"
 	ErrCodeUsageRejected   = "usage_rejected"
 )
 

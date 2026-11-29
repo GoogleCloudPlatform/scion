@@ -36,6 +36,10 @@ const (
 // through pinned O_NOFOLLOW descriptors and acquires an exclusive cross-process
 // advisory lock, honoring both timeout and context cancellation.
 func acquireStateLock(ctx context.Context, homeDir string, timeout time.Duration) (*filelock.Lock, error) {
+	return acquireStateLockOpts(ctx, homeDir, timeout, true)
+}
+
+func acquireStateLockOpts(ctx context.Context, homeDir string, timeout time.Duration, create bool) (*filelock.Lock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -43,7 +47,7 @@ func acquireStateLock(ctx context.Context, homeDir string, timeout time.Duration
 		timeout = DefaultLockTimeout
 	}
 
-	f, err := openStateLockFile(homeDir)
+	f, err := openStateLockFile(homeDir, create)
 	if err != nil {
 		return nil, err
 	}

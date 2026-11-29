@@ -314,6 +314,9 @@ func TestEngine_Harvest_CaptureRefusedAndRunCap(t *testing.T) {
 		if err := os.MkdirAll(sessDir, 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
+		if err := os.WriteFile(filepath.Join(sessDir, "s.jsonl"), nil, 0o600); err != nil {
+			t.Fatalf("create: %v", err)
+		}
 		sh, _ := shipper.New(shipper.Config{HomeDir: homeDir, Harness: "claude"})
 		if _, err := sh.Baseline(context.Background()); err != nil {
 			t.Fatalf("Baseline: %v", err)
@@ -354,6 +357,9 @@ func TestEngine_Harvest_ShipperLockHeldNeverSteals(t *testing.T) {
 	sessDir := filepath.Join(homeDir, ".claude", "projects", "p")
 	if err := os.MkdirAll(sessDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "s.jsonl"), nil, 0o600); err != nil {
+		t.Fatalf("create: %v", err)
 	}
 	sh, _ := shipper.New(shipper.Config{HomeDir: homeDir, Harness: "claude"})
 	if _, err := sh.Baseline(context.Background()); err != nil {
@@ -464,6 +470,9 @@ func TestEngine_Harvest_StateHarnessPreferredOverHint(t *testing.T) {
 	if err := os.MkdirAll(sessDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(sessDir, "s.jsonl"), nil, 0o600); err != nil {
+		t.Fatalf("create: %v", err)
+	}
 	sh, err := shipper.New(shipper.Config{HomeDir: homeDir, Harness: "claude"})
 	if err != nil {
 		t.Fatalf("shipper.New: %v", err)
@@ -522,6 +531,9 @@ func TestEngine_Harvest_CtxAwareAgentLockAndPrune(t *testing.T) {
 	sessDir := filepath.Join(homeDir, ".claude", "projects", "p")
 	if err := os.MkdirAll(sessDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "s.jsonl"), nil, 0o600); err != nil {
+		t.Fatalf("create: %v", err)
 	}
 	sh, _ := shipper.New(shipper.Config{HomeDir: homeDir, Harness: "claude"})
 	if _, err := sh.Baseline(context.Background()); err != nil {
@@ -596,6 +608,14 @@ func TestClassifyShipperError_LocalVsHTTP(t *testing.T) {
 	tooLargeErr := &HTTPError{Operation: "upload", StatusCode: http.StatusRequestEntityTooLarge, Code: "payload_too_large"}
 	if got := classifyShipperError(tooLargeErr); got != ErrCodeSegmentTooLarge {
 		t.Fatalf("413 HTTP error code = %q, want %q", got, ErrCodeSegmentTooLarge)
+	}
+	dialWrapped := fmt.Errorf("%w: dial tcp 127.0.0.1:1: connection refused", shipper.ErrUploader)
+	if got := classifyShipperError(dialWrapped); got != ErrCodeHubUnavailable {
+		t.Fatalf("uploader dial error code = %q, want %q", got, ErrCodeHubUnavailable)
+	}
+	conflictWrapped := fmt.Errorf("%w: %w: segment_conflict", shipper.ErrUploader, shipper.ErrSegmentConflict)
+	if got := classifyShipperError(conflictWrapped); got != ErrCodeSegmentConflict {
+		t.Fatalf("conflict error code = %q, want %q", got, ErrCodeSegmentConflict)
 	}
 }
 

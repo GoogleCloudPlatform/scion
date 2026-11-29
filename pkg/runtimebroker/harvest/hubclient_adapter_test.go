@@ -113,6 +113,9 @@ func TestHubClientAdapter_EndToEndOverHTTP(t *testing.T) {
 	if err := os.MkdirAll(sessDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(sessDir, "s.jsonl"), nil, 0o600); err != nil {
+		t.Fatalf("create: %v", err)
+	}
 	sh, err := shipper.New(shipper.Config{HomeDir: homeDir, Harness: "claude"})
 	if err != nil {
 		t.Fatalf("shipper.New: %v", err)

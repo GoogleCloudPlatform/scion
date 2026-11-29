@@ -24,7 +24,7 @@ import (
 
 // openStateLockFile fails closed on platforms where pinned dirfd state locking
 // is not supported.
-func openStateLockFile(_ string) (*os.File, error) {
+func openStateLockFile(_ string, _ bool) (*os.File, error) {
 	return nil, fmt.Errorf("open shipper lock: %w on this platform", errors.ErrUnsupported)
 }
 
@@ -36,7 +36,7 @@ func readStateFile(_ string) ([]byte, bool, error) {
 
 // writeStateFile fails closed on platforms where pinned dirfd state writing is
 // not supported.
-func writeStateFile(_ string, _ []byte) error {
+func writeStateFile(_ string, _ []byte, _ bool) error {
 	return fmt.Errorf("write shipper state: %w on this platform", errors.ErrUnsupported)
 }
 

@@ -21,7 +21,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -375,13 +374,13 @@ func (e *Engine) harvestTrajectory(
 	}
 
 	if target.RunID == "" {
-		pb, ot := estimateTrajectoryPending(target.HomeDir, spec, st)
+		pb, ot := shipper.PendingBytesForTracked(ctx, target.HomeDir, spec, st)
 		report.Trajectory = TrajectoryError
 		return pb, ot, false, ErrCodeMissingRunID, "run_id is required for broker trajectory harvest"
 	}
 
 	if hubClient == nil {
-		pb, ot := estimateTrajectoryPending(target.HomeDir, spec, st)
+		pb, ot := shipper.PendingBytesForTracked(ctx, target.HomeDir, spec, st)
 		report.Trajectory = TrajectoryError
 		return pb, ot, false, ErrCodeHubUnavailable, "hub client not configured"
 	}
@@ -403,6 +402,11 @@ func (e *Engine) harvestTrajectory(
 		// HMAC signed-request body limit on Hub-proxied broker PUTs.
 		MaxSegmentBytes: telemetrycontract.BrokerProxiedUploadMaxRawBytes,
 		LockTimeout:     lockTimeout,
+		// Broker harvest mode: never walk the home directory (ships only
+		// state.json-tracked artifacts via pinned openArtifactNoFollow) and
+		// never create .scion / trajectory-shipper / state.lock.
+		HarvestMode:      true,
+		NoCreateStateDir: true,
 		Uploader: &brokerUploader{
 			hub:     hubClient,
 			agentID: target.AgentID,
@@ -420,6 +424,7 @@ func (e *Engine) harvestTrajectory(
 		totalBytes     int64
 		policyRefused  bool
 		captureUnavail bool
+		noState        bool
 		hadError       bool
 		firstErr       error
 	)
@@ -438,6 +443,10 @@ func (e *Engine) harvestTrajectory(
 			Reason: reason,
 		})
 		if rerr != nil {
+			if errors.Is(rerr, shipper.ErrNoState) && totalSegments == 0 {
+				noState = true
+				break
+			}
 			hadError = true
 			if firstErr == nil {
 				firstErr = rerr
@@ -475,6 +484,9 @@ func (e *Engine) harvestTrajectory(
 	report.BytesCommitted = totalBytes
 
 	switch {
+	case noState:
+		report.Trajectory = TrajectoryNoState
+		return 0, time.Time{}, false, "", ""
 	case policyRefused || captureUnavail:
 		report.Trajectory = TrajectoryCaptureRefused
 		return 0, time.Time{}, false, "", ""
@@ -485,14 +497,14 @@ func (e *Engine) harvestTrajectory(
 			report.Trajectory = TrajectoryNothingPending
 		}
 		if stAfter, okAfter, _ := shipper.LoadState(target.HomeDir); okAfter && stAfter != nil {
-			pb, ot := estimateTrajectoryPending(target.HomeDir, spec, stAfter)
+			pb, ot := shipper.PendingBytesForTracked(ctx, target.HomeDir, spec, stAfter)
 			return pb, ot, true, "", ""
 		}
 		return 0, time.Time{}, true, "", ""
 	case hadError:
 		report.Trajectory = TrajectoryError
 		if stAfter, okAfter, _ := shipper.LoadState(target.HomeDir); okAfter && stAfter != nil {
-			pendingBytes, oldest = estimateTrajectoryPending(target.HomeDir, spec, stAfter)
+			pendingBytes, oldest = shipper.PendingBytesForTracked(ctx, target.HomeDir, spec, stAfter)
 		}
 		code := classifyShipperError(firstErr)
 		msg := ""
@@ -602,6 +614,8 @@ func classifyShipperError(err error) string {
 		return ErrCodeUIDMismatch
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return ErrCodeDeadline
+	case errors.Is(err, shipper.ErrSegmentConflict):
+		return ErrCodeSegmentConflict
 	default:
 		if status, code, _, ok := extractHTTPStatusAndCode(err); ok {
 			if status == http.StatusRequestEntityTooLarge ||
@@ -609,6 +623,12 @@ func classifyShipperError(err error) string {
 				code == "payload_too_large" {
 				return ErrCodeSegmentTooLarge
 			}
+			if status == http.StatusConflict {
+				return ErrCodeSegmentConflict
+			}
+			return ErrCodeHubUnavailable
+		}
+		if errors.Is(err, shipper.ErrUploader) {
 			return ErrCodeHubUnavailable
 		}
 		return ErrCodeHomeUnreadable
@@ -635,42 +655,6 @@ func classifyOutboxError(err error) string {
 	default:
 		return ErrCodeHubUnavailable
 	}
-}
-
-// estimateTrajectoryPending computes remaining unshipped bytes and oldest mtime
-// across discovered artifacts without mutating state or creating files.
-func estimateTrajectoryPending(homeDir string, spec shipper.HarnessSpec, st *shipper.State) (int64, time.Time) {
-	resolvedHome, err := pathcanon.Resolve(homeDir)
-	if err != nil {
-		return 0, time.Time{}
-	}
-	disc, err := shipper.Discover(resolvedHome, spec)
-	if err != nil {
-		return 0, time.Time{}
-	}
-	var total int64
-	var oldest time.Time
-	for _, art := range disc.Artifacts {
-		full := filepath.Join(resolvedHome, filepath.FromSlash(art.NativeRelativePath))
-		fi, err := os.Lstat(full)
-		if err != nil || !fi.Mode().IsRegular() {
-			continue
-		}
-		var committed int64
-		if st != nil {
-			if entry := st.Artifacts[art.NativeRelativePath]; entry != nil {
-				committed = entry.RawCommittedOffset
-			}
-		}
-		if fi.Size() > committed {
-			total += fi.Size() - committed
-			mt := fi.ModTime()
-			if oldest.IsZero() || mt.Before(oldest) {
-				oldest = mt
-			}
-		}
-	}
-	return total, oldest
 }
 
 // sanitizeReportError removes absolute host paths (especially homeDir) and

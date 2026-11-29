@@ -39,57 +39,66 @@ func MapHTTPStatusToShipResult(statusCode int, code, message string, err error) 
 	switch statusCode {
 	case http.StatusNotFound:
 		return ShipResult{
-			Outcome: OutcomeCaptureUnavailable,
-			Message: msg,
+			Outcome:    OutcomeCaptureUnavailable,
+			Message:    msg,
+			HTTPStatus: statusCode,
 		}, nil
 
 	case http.StatusConflict:
 		return ShipResult{
-			Outcome: OutcomeConflict,
-			Message: msg,
+			Outcome:    OutcomeConflict,
+			Message:    msg,
+			HTTPStatus: statusCode,
 		}, err
 
 	case http.StatusBadRequest:
 		return ShipResult{
-			Outcome: OutcomeRejected,
-			Message: msg,
+			Outcome:    OutcomeRejected,
+			Message:    msg,
+			HTTPStatus: statusCode,
 		}, err
 
 	case http.StatusRequestEntityTooLarge:
 		if code == telemetrycontract.TrajectoryErrRunCapExceeded {
 			return ShipResult{
-				Outcome: OutcomeRunCapExceeded,
-				Message: msg,
+				Outcome:    OutcomeRunCapExceeded,
+				Message:    msg,
+				HTTPStatus: statusCode,
 			}, nil
 		}
 		return ShipResult{
-			Outcome: OutcomeRejected,
-			Message: msg,
+			Outcome:    OutcomeRejected,
+			Message:    msg,
+			HTTPStatus: statusCode,
 		}, err
 
 	case http.StatusForbidden:
 		if code == telemetrycontract.TrajectoryErrCaptureDisabled ||
 			code == telemetrycontract.TrajectoryErrCaptureMetadataOnly {
 			return ShipResult{
-				Outcome: OutcomePolicyRefused,
-				Message: code,
+				Outcome:    OutcomePolicyRefused,
+				Message:    code,
+				HTTPStatus: statusCode,
 			}, nil
 		}
 		return ShipResult{
-			Outcome: OutcomeRetryable,
-			Message: msg,
+			Outcome:    OutcomeRetryable,
+			Message:    msg,
+			HTTPStatus: statusCode,
 		}, err
 
 	case http.StatusGone, http.StatusUnprocessableEntity:
 		return ShipResult{
-			Outcome: OutcomeRetryable,
-			Message: msg,
+			Outcome:    OutcomeRetryable,
+			Message:    msg,
+			HTTPStatus: statusCode,
 		}, err
 
 	default:
 		return ShipResult{
-			Outcome: OutcomeRetryable,
-			Message: msg,
+			Outcome:    OutcomeRetryable,
+			Message:    msg,
+			HTTPStatus: statusCode,
 		}, err
 	}
 }

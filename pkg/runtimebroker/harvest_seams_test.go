@@ -129,6 +129,10 @@ func setupHarvestTestAgentHome(t *testing.T, slug, projectID string) (projDir, a
 	if err := os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(`{"harness":"claude"}`), 0o600); err != nil {
 		t.Fatalf("write scion-agent.json: %v", err)
 	}
+	sessPath = filepath.Join(sessDir, "s.jsonl")
+	if err := os.WriteFile(sessPath, nil, 0o600); err != nil {
+		t.Fatalf("create session before baseline: %v", err)
+	}
 	sh, err := shipper.New(shipper.Config{HomeDir: homeDir, Harness: "claude"})
 	if err != nil {
 		t.Fatalf("shipper.New: %v", err)
@@ -136,71 +140,10 @@ func setupHarvestTestAgentHome(t *testing.T, slug, projectID string) (projDir, a
 	if _, err := sh.Baseline(context.Background()); err != nil {
 		t.Fatalf("Baseline: %v", err)
 	}
-	sessPath = filepath.Join(sessDir, "s.jsonl")
 	if err := os.WriteFile(sessPath, []byte("{\"msg\":\"hello\"}\n"), 0o600); err != nil {
 		t.Fatalf("write session: %v", err)
 	}
 	return projDir, agentDir, homeDir, sessPath
-}
-
-func TestExitHarvestTracker_TransitionsDebounceAndPrune(t *testing.T) {
-	var mu sync.Mutex
-	var scheduled []api.AgentInfo
-	tracker := newExitHarvestTracker(func(ag api.AgentInfo) {
-		mu.Lock()
-		scheduled = append(scheduled, ag)
-		mu.Unlock()
-	})
-
-	// 1. Agent already exited on first sight -> must NOT trigger.
-	tracker.observe([]api.AgentInfo{
-		{Name: "ag-1", ProjectID: "p1", RunID: "r0", ContainerStatus: "exited (0)", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	}, true)
-	if len(scheduled) != 0 {
-		t.Fatalf("expected 0 scheduled for already-exited agent, got %d", len(scheduled))
-	}
-
-	// 2. Agent running -> then OOM killed (exited 137) -> triggers once.
-	tracker.observe([]api.AgentInfo{
-		{Name: "ag-1", ProjectID: "p1", RunID: "r1", ContainerStatus: "Up 5 seconds", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	}, true)
-	tracker.observe([]api.AgentInfo{
-		{Name: "ag-1", ProjectID: "p1", RunID: "r1", ContainerStatus: "Exited (137) 1 second ago", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	}, true)
-	if len(scheduled) != 1 || scheduled[0].RunID != "r1" {
-		t.Fatalf("expected 1 scheduled for r1, got %+v", scheduled)
-	}
-
-	// 3. Repeated exited heartbeat for same (agent, run) -> debounced.
-	tracker.observe([]api.AgentInfo{
-		{Name: "ag-1", ProjectID: "p1", RunID: "r1", ContainerStatus: "Exited (137) 30 seconds ago", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	}, true)
-	if len(scheduled) != 1 {
-		t.Fatalf("expected debounce to keep count at 1, got %d", len(scheduled))
-	}
-
-	// 4. New run starts, then a transient listing error (complete=false, empty
-	//    list) must NOT prune lastRunning, so the subsequent exit still fires
-	//    post_exit (O1).
-	tracker.observe([]api.AgentInfo{
-		{Name: "ag-1", ProjectID: "p1", RunID: "r2", ContainerStatus: "running", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	}, true)
-	tracker.observe(nil, false)
-	tracker.observe([]api.AgentInfo{
-		{Name: "ag-1", ProjectID: "p1", RunID: "r2", ContainerStatus: "stopped", Labels: map[string]string{api.LabelAgentID: "aid-1"}},
-	}, true)
-	if len(scheduled) != 2 || scheduled[1].RunID != "r2" {
-		t.Fatalf("expected 2 scheduled (r1, r2) across transient list error, got %+v", scheduled)
-	}
-
-	// 5. Agent vanishes from a complete listing -> maps are pruned (O4).
-	tracker.observe(nil, true)
-	tracker.mu.Lock()
-	lr, tr := len(tracker.lastRunning), len(tracker.triggered)
-	tracker.mu.Unlock()
-	if lr != 0 || tr != 0 {
-		t.Fatalf("expected tracker maps pruned to 0, got lastRunning=%d triggered=%d", lr, tr)
-	}
 }
 
 func TestPreDeleteAndPreResetHarvestSeams(t *testing.T) {
@@ -441,6 +384,99 @@ func TestDeleteAgentFenced_HarvestRunsBeforeDeleteTarget(t *testing.T) {
 	}
 }
 
+// TestDeleteAgentFenced_SoftDeleteAndPurgeRetainedHarvestBeforeDeleteTarget
+// verifies Pass 4 O5: both softDelete=true and purgeRetained=true (file-only
+// retained agent) trigger pre_delete harvest before DeleteTarget.
+func TestDeleteAgentFenced_SoftDeleteAndPurgeRetainedHarvestBeforeDeleteTarget(t *testing.T) {
+	t.Run("softDelete", func(t *testing.T) {
+		agentUUID := api.NewUUID()
+		projID := api.NewUUID()
+		projDir, _, _, _ := setupHarvestTestAgentHome(t, "ag-soft", projID)
+
+		rt := scionrt.NewDockerRuntime()
+		mgr := &harvestHandlerManager{
+			rt: rt,
+			listAgents: []api.AgentInfo{
+				{
+					Name:        "ag-soft",
+					ProjectID:   projID,
+					ProjectPath: projDir,
+					RunID:       "run-soft",
+					Labels:      map[string]string{api.LabelAgentID: agentUUID},
+				},
+			},
+		}
+		fakeHub := &seamFakeHub{
+			onPrepare: func(_ context.Context) {
+				mgr.mu.Lock()
+				mgr.events = append(mgr.events, "harvest")
+				mgr.mu.Unlock()
+			},
+		}
+
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/v1/agents/ag-soft?projectId="+projID+"&agentId="+agentUUID+"&runId=run-soft&deleteFiles=false&softDelete=true&projectPath="+projDir,
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("softDelete status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if len(mgr.events) != 2 || mgr.events[0] != "harvest" || mgr.events[1] != "delete_target" {
+			t.Fatalf("softDelete expected [harvest delete_target], got %v", mgr.events)
+		}
+	})
+
+	t.Run("purgeRetained", func(t *testing.T) {
+		agentUUID := api.NewUUID()
+		projID := api.NewUUID()
+		projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-purge", projID)
+		// Write a real soft-delete mark so purgeRetained accepts the retained files.
+		infoPath := filepath.Join(homeDir, "agent-info.json")
+		if err := os.WriteFile(infoPath, []byte(`{"name":"ag-purge","phase":"deleted","deletedAt":"2026-10-01T00:00:00Z"}`), 0o600); err != nil {
+			t.Fatalf("write soft-delete mark: %v", err)
+		}
+
+		rt := scionrt.NewDockerRuntime()
+		mgr := &harvestHandlerManager{
+			rt: rt,
+			// No live container: file-only purgeRetained delete.
+			listAgents: nil,
+		}
+		fakeHub := &seamFakeHub{
+			onPrepare: func(_ context.Context) {
+				mgr.mu.Lock()
+				mgr.events = append(mgr.events, "harvest")
+				mgr.mu.Unlock()
+			},
+		}
+
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/v1/agents/ag-purge?projectId="+projID+"&agentId="+agentUUID+"&runId=run-purge&deleteFiles=true&purgeRetained=true&projectPath="+projDir,
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("purgeRetained status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if len(mgr.events) != 2 || mgr.events[0] != "harvest" || mgr.events[1] != "delete_target" {
+			t.Fatalf("purgeRetained expected [harvest delete_target], got %v", mgr.events)
+		}
+	})
+}
+
 // TestDeleteAgentFenced_LocalOnlySkipsHarvest defeats R4: a localOnly delete
 // must never run pre_delete harvest and must leave state.json untouched.
 func TestDeleteAgentFenced_LocalOnlySkipsHarvest(t *testing.T) {
@@ -639,42 +675,62 @@ func TestPreDeleteHarvest_EmptyRunIDResolvesFromHostState(t *testing.T) {
 	}
 }
 
-// TestHeartbeatService_OnAgentListingTriggersPostExitHarvest exercises the
-// real HeartbeatService.onAgentListing hook wired by newHeartbeatService (O1).
-func TestHeartbeatService_OnAgentListingTriggersPostExitHarvest(t *testing.T) {
-	fakeHub := &seamFakeHub{}
-	aid := api.NewUUID()
-	rt := &scionrt.SubstrateRuntime{}
+// TestDeleteAgentFenced_PreDeleteAndDeleteTargetLeaveNoResidue verifies Pass 4
+// R1: after pre_delete harvest completes and DeleteTarget removes the agent
+// directory, no background harvest recreates files or directories under agentDir.
+func TestDeleteAgentFenced_PreDeleteAndDeleteTargetLeaveNoResidue(t *testing.T) {
+	agentUUID := api.NewUUID()
+	projID := api.NewUUID()
+	projDir, agentDir, homeDir, _ := setupHarvestTestAgentHome(t, "ag-clean-del", projID)
+
+	rt := scionrt.NewDockerRuntime()
 	mgr := &harvestHandlerManager{
 		rt: rt,
 		listAgents: []api.AgentInfo{
-			{Name: "ag-hb", ProjectID: "p1", RunID: "r1", Runtime: "substrate", ContainerStatus: "running", Labels: map[string]string{api.LabelAgentID: aid}},
+			{
+				Name:        "ag-clean-del",
+				ProjectID:   projID,
+				ProjectPath: projDir,
+				RunID:       "run-clean-del",
+				Labels:      map[string]string{api.LabelAgentID: agentUUID},
+			},
 		},
 	}
+	fakeHub := &seamFakeHub{}
 	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
 	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
 
-	hb := srv.newHeartbeatService(&mockRuntimeBrokerService{}, "b1", "http://hub.local", time.Hour)
-	// Heartbeat 1: running
-	_ = hb.buildHeartbeat(context.Background())
-	// Heartbeat 2: exited
-	mgr.mu.Lock()
-	mgr.listAgents[0].ContainerStatus = "exited (0)"
-	mgr.mu.Unlock()
-	_ = hb.buildHeartbeat(context.Background())
+	req := httptest.NewRequest(
+		http.MethodDelete,
+		"/api/v1/agents/ag-clean-del?projectId="+projID+"&agentId="+agentUUID+"&runId=run-clean-del&deleteFiles=true&projectPath="+projDir,
+		nil,
+	)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if fakeHub.reportCount() > 0 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
 	}
-	if fakeHub.reportCount() != 1 {
-		t.Fatalf("expected 1 post_exit unavailable report via HeartbeatService, got %d", fakeHub.reportCount())
+	// Simulate DeleteTarget removing the agent directory and verify a subsequent
+	// harvest attempt against the removed home creates nothing and leaves no residue.
+	if err := os.RemoveAll(agentDir); err != nil {
+		t.Fatalf("RemoveAll(agentDir): %v", err)
 	}
-	if rep := fakeHub.lastReport(); rep.Outcome != harvest.OutcomeUnavailable || rep.Trigger != string(harvest.TriggerPostExit) {
-		t.Fatalf("unexpected report: %+v", rep)
+	repAfter := srv.getHarvestEngine().Harvest(context.Background(), harvest.Target{
+		AgentID:      agentUUID,
+		Slug:         "ag-clean-del",
+		ProjectID:    projID,
+		RunID:        "run-clean-del",
+		Harness:      "claude",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, harvest.TriggerPreDelete)
+	if repAfter.Outcome != harvest.OutcomeUnavailable {
+		t.Fatalf("expected outcome=unavailable on removed home, got %+v", repAfter)
+	}
+	if _, err := os.Stat(agentDir); !os.IsNotExist(err) {
+		t.Fatalf("expected no residue at %s after delete, stat err = %v", agentDir, err)
 	}
 }
 

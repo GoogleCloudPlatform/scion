@@ -98,6 +98,22 @@ var (
 	// ErrSnapshotCapExceeded is returned when a snapshot or export artifact
 	// exceeds the remaining per-run temp/raw byte cap.
 	ErrSnapshotCapExceeded = errors.New("shipper: snapshot or export output exceeds remaining temp/run cap")
+
+	// ErrNoState is returned in NoCreateStateDir / HarvestMode when the shipper
+	// state directory, lock file, or baselined state.json does not exist.
+	ErrNoState = errors.New("shipper: state directory or baselined state does not exist")
+
+	// ErrDiscoverLimitExceeded is returned by DiscoverContext when a home
+	// directory exceeds the per-round entry or artifact discovery cap.
+	ErrDiscoverLimitExceeded = errors.New("shipper: discovery entry limit exceeded")
+
+	// ErrUploader wraps errors originating from Uploader/Prober/Committer calls
+	// (network failures, 5xx, 409 conflicts, rejections) so callers can
+	// distinguish Hub/uploader failures from local home filesystem errors.
+	ErrUploader = errors.New("shipper: uploader error")
+
+	// ErrSegmentConflict wraps 409 segment_conflict responses from the Hub.
+	ErrSegmentConflict = errors.New("shipper: segment conflict")
 )
 
 // StateDir returns the absolute path to the shipper state directory under homeDir.
@@ -445,6 +461,10 @@ func LoadState(homeDir string) (*State, bool, error) {
 // root + fsync + renameat). On non-Unix platforms it fails closed with
 // errors.ErrUnsupported.
 func SaveState(homeDir string, st *State) error {
+	return saveStateOpts(homeDir, st, true)
+}
+
+func saveStateOpts(homeDir string, st *State, createDir bool) error {
 	if st == nil {
 		return errors.New("state is nil")
 	}
@@ -461,7 +481,7 @@ func SaveState(homeDir string, st *State) error {
 	}
 	data = append(data, '\n')
 
-	return writeStateFile(homeDir, data)
+	return writeStateFile(homeDir, data, createDir)
 }
 
 // WithLockedState acquires the exclusive inter-process state lock for homeDir,

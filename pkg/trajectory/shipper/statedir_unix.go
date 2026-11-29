@@ -178,25 +178,41 @@ func openOrCreateDirNoFollow(parentFD int, name, displayPath string, homeUID, ho
 	return fd, nil
 }
 
-// openStateLockFile opens or creates <home>/.scion/trajectory-shipper/state.lock
-// through a pinned directory descriptor (O_NOFOLLOW), enforcing private
-// ownership and chowning to the home owner when created as root.
-func openStateLockFile(homeDir string) (*os.File, error) {
-	dirFD, homeUID, homeGID, err := openPinnedStateDir(homeDir, true)
+// openStateLockFile opens (and when create is true, creates)
+// <home>/.scion/trajectory-shipper/state.lock through a pinned directory
+// descriptor (O_NOFOLLOW), enforcing private ownership and chowning to the home
+// owner when created as root. When create is false, a missing state directory
+// or missing lock file returns an error wrapping ErrNoState and os.ErrNotExist.
+func openStateLockFile(homeDir string, create bool) (*os.File, error) {
+	dirFD, homeUID, homeGID, err := openPinnedStateDir(homeDir, create)
 	if err != nil {
+		if !create && errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %w", ErrNoState, err)
+		}
 		return nil, err
 	}
 	defer func() { _ = unix.Close(dirFD) }()
 
 	lockPath := LockPath(homeDir)
 	created := false
-	fd, err := unix.Openat(dirFD, LockFileName, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0o600)
-	if err == nil {
-		created = true
-	} else if errors.Is(err, syscall.EEXIST) {
+	var fd int
+	if create {
+		fd, err = unix.Openat(dirFD, LockFileName, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0o600)
+		if err == nil {
+			created = true
+		} else if errors.Is(err, syscall.EEXIST) {
+			fd, err = unix.Openat(dirFD, LockFileName, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+			if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+				fd, err = unix.Openat(dirFD, LockFileName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+			}
+		}
+	} else {
 		fd, err = unix.Openat(dirFD, LockFileName, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 		if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
 			fd, err = unix.Openat(dirFD, LockFileName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+		}
+		if errors.Is(err, syscall.ENOENT) {
+			return nil, fmt.Errorf("%w: %w", ErrNoState, os.ErrNotExist)
 		}
 	}
 	if err != nil {
@@ -328,10 +344,14 @@ func readStateFile(homeDir string) ([]byte, bool, error) {
 
 // writeStateFile atomically writes data to <home>/.scion/trajectory-shipper/state.json
 // through a pinned directory descriptor (temp file + fchmod 0600 + fchown to
-// home owner when root + fsync + renameat).
-func writeStateFile(homeDir string, data []byte) error {
-	dirFD, homeUID, homeGID, err := openPinnedStateDir(homeDir, true)
+// home owner when root + fsync + renameat). When createDir is false, a missing
+// state directory returns an error wrapping ErrNoState and os.ErrNotExist.
+func writeStateFile(homeDir string, data []byte, createDir bool) error {
+	dirFD, homeUID, homeGID, err := openPinnedStateDir(homeDir, createDir)
 	if err != nil {
+		if !createDir && errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %w", ErrNoState, err)
+		}
 		return err
 	}
 	defer func() { _ = unix.Close(dirFD) }()

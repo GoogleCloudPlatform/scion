@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -84,7 +85,7 @@ const (
 	OutcomeRejected ShipOutcome = "rejected"
 )
 
-// ShipResult is returned by Uploader.Ship and Prober.Probe.
+// ShipResult is returned by Uploader.Ship, Prober.Probe, and Committer.Commit.
 type ShipResult struct {
 	Outcome   ShipOutcome
 	SegmentID string
@@ -94,6 +95,9 @@ type ShipResult struct {
 	// distinguish an already-committed segment (lost ACK) from one that still
 	// requires an upload.
 	PrepareState string
+	// HTTPStatus, when non-zero, records the Hub HTTP status code that produced
+	// this outcome (for example 422 on Commit when the segment object is absent).
+	HTTPStatus int
 }
 
 // Uploader delivers a single prepared Segment to the Hub (prepare -> PUT -> commit).
@@ -109,6 +113,16 @@ type Uploader interface {
 // backoff window are rebaselined away instead of shipped retroactively.
 type Prober interface {
 	Probe(ctx context.Context, seg Segment) (ShipResult, error)
+}
+
+// Committer is an optional interface implemented by Uploaders that can commit a
+// prepared segment ID without re-uploading payload bytes. When an oversized
+// crash-left Pending segment's prepare answers upload_required, the shipper
+// tries Commit first so an object already uploaded before crash commits without
+// a 409 generation bump; only on 422 (object missing) does it discard Pending
+// and re-plan under MaxSegmentBytes.
+type Committer interface {
+	Commit(ctx context.Context, segmentID string) (ShipResult, error)
 }
 
 // Config configures a Shipper instance.
@@ -154,6 +168,19 @@ type Config struct {
 	// exclusive state.lock (default 10s).
 	LockTimeout time.Duration
 
+	// NoCreateStateDir prevents RunRound from creating .scion,
+	// .scion/trajectory-shipper, or state.lock (openPinnedStateDir create=false)
+	// and prevents inventing a baseline when state.json is missing or
+	// unbaselined (returning ErrNoState instead). Used by Runtime Broker
+	// harvests so a harvest never creates files/dirs in a home that lacks them.
+	NoCreateStateDir bool
+
+	// HarvestMode enables broker-harvest mode: RunRound skips directory
+	// discovery (never calls Discover/DiscoverContext) and ships only artifacts
+	// already tracked in state.json via pinned openArtifactNoFollow, skipping
+	// missing files cleanly. Implies NoCreateStateDir.
+	HarvestMode bool
+
 	// Uploader ships prepared segments. Required for RunRound and ResumeCatchup;
 	// may be nil if only Baseline or ResetForRun is called.
 	Uploader Uploader
@@ -179,6 +206,14 @@ type Shipper struct {
 	cfg  Config
 	spec HarnessSpec
 	now  func() time.Time
+}
+
+func (s *Shipper) noCreate() bool {
+	return s.cfg.NoCreateStateDir || s.cfg.HarvestMode
+}
+
+func (s *Shipper) saveState(st *State) error {
+	return saveStateOpts(s.cfg.HomeDir, st, !s.noCreate())
 }
 
 // New constructs a validated Shipper.
@@ -978,7 +1013,7 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 		return nil, err
 	}
 
-	lock, err := acquireStateLock(ctx, s.cfg.HomeDir, s.cfg.LockTimeout)
+	lock, err := acquireStateLockOpts(ctx, s.cfg.HomeDir, s.cfg.LockTimeout, !s.noCreate())
 	if err != nil {
 		return nil, err
 	}
@@ -994,6 +1029,9 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 		return nil, err
 	}
 	if !exists || !st.Baselined {
+		if s.noCreate() {
+			return nil, ErrNoState
+		}
 		var refused []RefusedPath
 		st, refused, _, err = s.initBaselineLocked(st)
 		if err != nil {
@@ -1013,7 +1051,7 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 	if st.Truncated {
 		if s.cfg.RunID != "" && st.TruncatedRunID != "" && st.TruncatedRunID != s.cfg.RunID {
 			clearRunTruncation(st)
-			if err := SaveState(s.cfg.HomeDir, st); err != nil {
+			if err := s.saveState(st); err != nil {
 				return nil, err
 			}
 		} else {
@@ -1027,9 +1065,41 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 		return nil, fmt.Errorf("resolve home directory %s: %w", s.cfg.HomeDir, err)
 	}
 
-	disc, err := Discover(resolvedHome, s.spec)
-	if err != nil {
-		return nil, err
+	var disc *DiscoveryResult
+	if s.cfg.HarvestMode {
+		disc = &DiscoveryResult{}
+		for rel, entry := range st.Artifacts {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if entry == nil || entry.NeedsBaseline {
+				continue
+			}
+			kind, verr := ValidateNativeRelativePath(rel, s.spec)
+			if verr != nil {
+				disc.Refused = append(disc.Refused, RefusedPath{
+					NativeRelativePath: rel,
+					Reason:             verr.Error(),
+				})
+				continue
+			}
+			disc.Artifacts = append(disc.Artifacts, DiscoveredArtifact{
+				NativeRelativePath: rel,
+				Kind:               kind,
+				SessionID:          extractSessionID(s.spec.Name, rel),
+			})
+		}
+		sort.Slice(disc.Artifacts, func(i, j int) bool {
+			return disc.Artifacts[i].NativeRelativePath < disc.Artifacts[j].NativeRelativePath
+		})
+		sort.Slice(disc.Refused, func(i, j int) bool {
+			return disc.Refused[i].NativeRelativePath < disc.Refused[j].NativeRelativePath
+		})
+	} else {
+		disc, err = DiscoverContext(ctx, resolvedHome, s.spec)
+		if err != nil {
+			return nil, err
+		}
 	}
 	res.RefusedPaths = disc.Refused
 	res.ArtifactsScanned = len(disc.Artifacts)
@@ -1080,7 +1150,7 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 			art := ordered[idx]
 			if err := ctx.Err(); err != nil {
 				st.NextStartPath = ordered[(lastIdx+1)%n].NativeRelativePath
-				_ = SaveState(s.cfg.HomeDir, st)
+				_ = s.saveState(st)
 				return res, err
 			}
 			if remainingBudget <= 0 {
@@ -1102,7 +1172,7 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 			}
 			if err != nil {
 				st.NextStartPath = ordered[(lastIdx+1)%n].NativeRelativePath
-				_ = SaveState(s.cfg.HomeDir, st)
+				_ = s.saveState(st)
 				return res, err
 			}
 			if !budgetBefore && res.BudgetExhausted && remainingBudget == remainingBefore && firstBudgetSkipIdx == -1 {
@@ -1193,7 +1263,7 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 		cleanupOrphanTmpFiles(resolvedHome, activeTmp)
 	}
 	if stateDirty {
-		if err := SaveState(s.cfg.HomeDir, st); err != nil {
+		if err := s.saveState(st); err != nil {
 			return res, err
 		}
 	}
@@ -1232,13 +1302,17 @@ func (s *Shipper) shipArtifactLocked(
 		}
 		st.Artifacts[art.NativeRelativePath] = entry
 		tracked = true
-		if err := SaveState(s.cfg.HomeDir, st); err != nil {
+		if err := s.saveState(st); err != nil {
 			return true, err
 		}
 	}
 
 	f, fi, err := openArtifactNoFollow(resolvedHome, art.NativeRelativePath)
 	if err != nil {
+		if s.cfg.HarvestMode && errors.Is(err, os.ErrNotExist) {
+			// Tracked artifact was removed or rotated before harvest; skip cleanly.
+			return false, nil
+		}
 		res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("open artifact: %w", err)
 		return false, nil
 	}
@@ -1285,7 +1359,7 @@ func (s *Shipper) shipArtifactLocked(
 		entry.RejectedReason = ""
 		entry.RejectedRunID = ""
 		entry.UpdatedAt = &now
-		if err := SaveState(s.cfg.HomeDir, st); err != nil {
+		if err := s.saveState(st); err != nil {
 			return true, err
 		}
 	}
@@ -1328,7 +1402,7 @@ func (s *Shipper) shipArtifactLocked(
 		entry.SkipToNextNewline = skipToNextNL
 		entry.LastError = ""
 		entry.UpdatedAt = &now
-		if err := SaveState(s.cfg.HomeDir, st); err != nil {
+		if err := s.saveState(st); err != nil {
 			return true, err
 		}
 	}
@@ -1396,7 +1470,7 @@ func (s *Shipper) shipArtifactLocked(
 		entry.RebaselineGuardLen = gl
 		entry.SkipToNextNewline = false
 		entry.UpdatedAt = &now
-		if err := SaveState(s.cfg.HomeDir, st); err != nil {
+		if err := s.saveState(st); err != nil {
 			return true, err
 		}
 	}
@@ -1475,8 +1549,7 @@ func (s *Shipper) shipArtifactLocked(
 						return false, nil
 					}
 					probeRes, probeErr := prober.Probe(ctx, pendingSeg)
-					switch {
-					case probeRes.Outcome == OutcomeCommitted && probeErr == nil && probeRes.PrepareState == "committed":
+					commitPending := func() (bool, error) {
 						nextGuardHash, nextGuardLen, gerr := computePostCommitGuard(f, entry.RawCommittedOffset, buf)
 						if gerr != nil {
 							res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("compute post-commit guard: %w", gerr)
@@ -1486,16 +1559,63 @@ func (s *Shipper) shipArtifactLocked(
 						if cerr := commitSegmentLocked(entry, pendingSeg.ByteStart, entry.Pending.ByteEnd, nextGuardHash, nextGuardLen, now); cerr != nil {
 							return true, cerr
 						}
-						if serr := SaveState(s.cfg.HomeDir, st); serr != nil {
+						if serr := s.saveState(st); serr != nil {
 							return true, serr
 						}
 						res.SegmentsShipped++
 						res.BytesShipped += pendingSeg.RawSize
 						*remainingBudget -= pendingSeg.RawSize
+						return false, nil
+					}
+					switch {
+					case probeRes.Outcome == OutcomeCommitted && probeErr == nil && probeRes.PrepareState == "committed":
+						stop, fatal := commitPending()
+						if fatal != nil || stop || res.ArtifactErrors[art.NativeRelativePath] != nil {
+							return stop, fatal
+						}
 						continue
-					case probeRes.Outcome == OutcomeCommitted || probeRes.Outcome == OutcomeRejected:
-						// Hub answered upload_required (not yet committed) or rejected
-						// the oversized prepare; discard Pending and re-plan under effectiveMaxSeg.
+					case probeRes.Outcome == OutcomeCommitted && probeErr == nil:
+						// Hub answered upload_required. If the in-container shipper already
+						// uploaded the object before crashing, committing the existing
+						// pending segment_id advances the watermark without a 409 generation
+						// bump; only on 422 (object missing) discard Pending and re-plan.
+						if committer, canCommit := s.cfg.Uploader.(Committer); canCommit && probeRes.SegmentID != "" {
+							commitRes, commitErr := committer.Commit(ctx, probeRes.SegmentID)
+							switch {
+							case commitRes.Outcome == OutcomeCommitted && commitErr == nil:
+								stop, fatal := commitPending()
+								if fatal != nil || stop || res.ArtifactErrors[art.NativeRelativePath] != nil {
+									return stop, fatal
+								}
+								continue
+							case commitRes.HTTPStatus == http.StatusUnprocessableEntity:
+								// Object missing in storage: discard oversized Pending and re-plan.
+								entry.Pending = nil
+							case commitRes.Outcome == OutcomeConflict:
+								msg := commitRes.Message
+								if msg == "" && commitErr != nil {
+									msg = commitErr.Error()
+								}
+								if msg == "" {
+									msg = GenReasonConflict
+								}
+								if berr := s.bumpGenerationLocked(f, st, entry, fid, fileSize, GenReasonConflict, msg, true, res); berr != nil {
+									return true, berr
+								}
+								res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: %w: %s", ErrUploader, ErrSegmentConflict, msg)
+								return false, nil
+							default:
+								// Transient commit error (5xx / network): keep Pending intact for retry.
+								if commitErr != nil {
+									res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: %w", ErrUploader, commitErr)
+								}
+								return false, nil
+							}
+						} else {
+							entry.Pending = nil
+						}
+					case probeRes.Outcome == OutcomeRejected:
+						// Hub rejected the oversized prepare; discard Pending and re-plan under MaxSegmentBytes.
 						entry.Pending = nil
 					case probeRes.Outcome == OutcomeCaptureUnavailable:
 						res.CaptureUnavailable = true
@@ -1522,12 +1642,12 @@ func (s *Shipper) shipArtifactLocked(
 						if berr := s.bumpGenerationLocked(f, st, entry, fid, fileSize, GenReasonConflict, msg, true, res); berr != nil {
 							return true, berr
 						}
-						res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("segment conflict: %s", msg)
+						res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: %w: %s", ErrUploader, ErrSegmentConflict, msg)
 						return false, nil
 					default:
 						// Transient probe failure (5xx / network): keep Pending intact for retry.
 						if probeErr != nil {
-							res.ArtifactErrors[art.NativeRelativePath] = probeErr
+							res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: %w", ErrUploader, probeErr)
 						}
 						return false, nil
 					}
@@ -1687,7 +1807,7 @@ func (s *Shipper) shipArtifactLocked(
 				IncompleteTail: seg.IncompleteTail,
 			}
 			entry.UpdatedAt = &now
-			if err := SaveState(s.cfg.HomeDir, st); err != nil {
+			if err := s.saveState(st); err != nil {
 				return true, err
 			}
 		}
@@ -1706,10 +1826,10 @@ func (s *Shipper) shipArtifactLocked(
 				entry.ConsecutiveFailures++
 				entry.LastError = shipErr.Error()
 				entry.UpdatedAt = &now
-				if err := SaveState(s.cfg.HomeDir, st); err != nil {
+				if err := s.saveState(st); err != nil {
 					return true, err
 				}
-				res.ArtifactErrors[art.NativeRelativePath] = shipErr
+				res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: %w", ErrUploader, shipErr)
 				if *remainingBudget <= 0 {
 					res.BudgetExhausted = true
 				}
@@ -1719,7 +1839,7 @@ func (s *Shipper) shipArtifactLocked(
 				return true, err
 			}
 			s.recordRunBytesShipped(st, seg.RawSize)
-			if err := SaveState(s.cfg.HomeDir, st); err != nil {
+			if err := s.saveState(st); err != nil {
 				return true, err
 			}
 			res.SegmentsShipped++
@@ -1736,7 +1856,11 @@ func (s *Shipper) shipArtifactLocked(
 			if err := s.bumpGenerationLocked(f, st, entry, fid, fileSize, GenReasonConflict, msg, true, res); err != nil {
 				return true, err
 			}
-			res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("segment conflict: %s", msg)
+			if shipErr != nil {
+				res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: %w: %w", ErrUploader, ErrSegmentConflict, shipErr)
+			} else {
+				res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: %w: %s", ErrUploader, ErrSegmentConflict, msg)
+			}
 			if *remainingBudget <= 0 {
 				res.BudgetExhausted = true
 			}
@@ -1757,10 +1881,14 @@ func (s *Shipper) shipArtifactLocked(
 			entry.ConsecutiveFailures++
 			entry.LastError = msg
 			entry.UpdatedAt = &now
-			if err := SaveState(s.cfg.HomeDir, st); err != nil {
+			if err := s.saveState(st); err != nil {
 				return true, err
 			}
-			res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("segment rejected: %s", msg)
+			if shipErr != nil {
+				res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: segment rejected: %w", ErrUploader, shipErr)
+			} else {
+				res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: segment rejected: %s", ErrUploader, msg)
+			}
 			return false, nil
 
 		case OutcomeCaptureUnavailable:
@@ -1768,7 +1896,7 @@ func (s *Shipper) shipArtifactLocked(
 			// refusal (and apply backoff) even if persisting state fails.
 			res.CaptureUnavailable = true
 			st.RefusedPendingRebaseline = true
-			if err := SaveState(s.cfg.HomeDir, st); err != nil {
+			if err := s.saveState(st); err != nil {
 				return true, err
 			}
 			return true, nil
@@ -1784,7 +1912,7 @@ func (s *Shipper) shipArtifactLocked(
 			res.PolicyRefused = true
 			res.PolicyRefusedReason = msg
 			st.RefusedPendingRebaseline = true
-			if err := SaveState(s.cfg.HomeDir, st); err != nil {
+			if err := s.saveState(st); err != nil {
 				return true, err
 			}
 			return true, nil
@@ -1803,7 +1931,7 @@ func (s *Shipper) shipArtifactLocked(
 			entry.Truncated = true
 			entry.TruncatedRunID = s.cfg.RunID
 			entry.UpdatedAt = &now
-			if err := SaveState(s.cfg.HomeDir, st); err != nil {
+			if err := s.saveState(st); err != nil {
 				return true, err
 			}
 			res.Truncated = true
@@ -1823,10 +1951,10 @@ func (s *Shipper) shipArtifactLocked(
 			entry.ConsecutiveFailures++
 			entry.LastError = errObj.Error()
 			entry.UpdatedAt = &now
-			if err := SaveState(s.cfg.HomeDir, st); err != nil {
+			if err := s.saveState(st); err != nil {
 				return true, err
 			}
-			res.ArtifactErrors[art.NativeRelativePath] = errObj
+			res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("%w: %w", ErrUploader, errObj)
 			if *remainingBudget <= 0 {
 				res.BudgetExhausted = true
 			}
@@ -1919,7 +2047,7 @@ func (s *Shipper) bumpGenerationLocked(
 		entry.LastError = errMsg
 	}
 	entry.UpdatedAt = &now
-	if err := SaveState(s.cfg.HomeDir, st); err != nil {
+	if err := s.saveState(st); err != nil {
 		return err
 	}
 	res.GenerationBumps++

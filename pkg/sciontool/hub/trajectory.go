@@ -396,6 +396,35 @@ func (u *TrajectoryUploader) Probe(ctx context.Context, seg shipper.Segment) (sh
 	}, nil
 }
 
+// Commit implements shipper.Committer by invoking segments:commit for an
+// already-prepared segment ID without re-uploading payload bytes.
+func (u *TrajectoryUploader) Commit(ctx context.Context, segmentID string) (shipper.ShipResult, error) {
+	if u == nil || u.newClient == nil {
+		return shipper.ShipResult{Outcome: shipper.OutcomeRetryable, Message: "hub client provider not configured"},
+			errors.New("trajectory uploader: hub client provider not configured")
+	}
+	client := u.newClient()
+	if client == nil || !client.IsConfigured() {
+		return shipper.ShipResult{Outcome: shipper.OutcomeRetryable, Message: "hub client not configured"},
+			errors.New("trajectory uploader: hub client not configured")
+	}
+	commitResp, err := client.CommitTrajectorySegment(ctx, segmentID)
+	if err != nil {
+		return mapTrajectoryShipError(err)
+	}
+	if commitResp.State != "" && commitResp.State != telemetrycontract.TrajectorySegmentStateCommitted {
+		err := fmt.Errorf("trajectory commit returned unexpected state %q", commitResp.State)
+		return shipper.ShipResult{
+			Outcome: shipper.OutcomeRetryable,
+			Message: err.Error(),
+		}, err
+	}
+	return shipper.ShipResult{
+		Outcome:   shipper.OutcomeCommitted,
+		SegmentID: commitResp.SegmentID,
+	}, nil
+}
+
 func buildPrepareRequest(seg shipper.Segment) telemetrycontract.TrajectorySegmentPrepareRequest {
 	return telemetrycontract.TrajectorySegmentPrepareRequest{
 		Harness:            seg.Harness,

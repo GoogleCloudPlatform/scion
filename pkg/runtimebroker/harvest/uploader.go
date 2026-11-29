@@ -34,8 +34,9 @@ type brokerUploader struct {
 }
 
 var (
-	_ shipper.Uploader = (*brokerUploader)(nil)
-	_ shipper.Prober   = (*brokerUploader)(nil)
+	_ shipper.Uploader  = (*brokerUploader)(nil)
+	_ shipper.Prober    = (*brokerUploader)(nil)
+	_ shipper.Committer = (*brokerUploader)(nil)
 )
 
 func (u *brokerUploader) buildPrepareRequest(seg shipper.Segment) PrepareSegmentRequest {
@@ -70,6 +71,28 @@ func (u *brokerUploader) Probe(ctx context.Context, seg shipper.Segment) (shippe
 		Outcome:      shipper.OutcomeCommitted,
 		SegmentID:    prepResp.SegmentID,
 		PrepareState: prepResp.State,
+	}, nil
+}
+
+func (u *brokerUploader) Commit(ctx context.Context, segmentID string) (shipper.ShipResult, error) {
+	if u == nil || u.hub == nil {
+		err := errors.New("broker harvest uploader: hub client not configured")
+		return shipper.ShipResult{Outcome: shipper.OutcomeRetryable, Message: err.Error()}, err
+	}
+	commitResp, err := u.hub.CommitTrajectorySegment(ctx, u.agentID, segmentID)
+	if err != nil {
+		return mapBrokerShipError(err)
+	}
+	if commitResp.State != "" && commitResp.State != telemetrycontract.TrajectorySegmentStateCommitted {
+		err := fmt.Errorf("trajectory commit returned unexpected state %q", commitResp.State)
+		return shipper.ShipResult{
+			Outcome: shipper.OutcomeRetryable,
+			Message: err.Error(),
+		}, err
+	}
+	return shipper.ShipResult{
+		Outcome:   shipper.OutcomeCommitted,
+		SegmentID: commitResp.SegmentID,
 	}, nil
 }
 

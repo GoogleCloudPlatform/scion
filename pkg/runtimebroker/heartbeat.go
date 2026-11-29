@@ -88,12 +88,6 @@ type HeartbeatService struct {
 	// (Server.startsInFlightSnapshot). Optional: when nil, the heartbeat
 	// neither lists starts nor advertises the capability.
 	startsInFlight func() []launchKey
-	// onAgentListing, when set, is called synchronously after each heartbeat
-	// listing with the listed agents and whether every runtime target listed
-	// without error (used by post_exit harvest transition tracking). The
-	// callback must return quickly without blocking the heartbeat loop; the
-	// harvest itself runs asynchronously.
-	onAgentListing func(agents []api.AgentInfo, complete bool)
 	log            *slog.Logger
 
 	// defaultRuntime is the broker's own default runtime instance, set once
@@ -867,17 +861,6 @@ func (s *HeartbeatService) gatherProjectAgents(ctx context.Context, startsBefore
 	}
 
 	agents = s.dropVanishedPodReportsForStarts(agents, startsBefore)
-
-	if s.onAgentListing != nil {
-		allOK := true
-		for _, err := range listErrs {
-			if err != nil {
-				allOK = false
-				break
-			}
-		}
-		s.onAgentListing(agents, allOK)
-	}
 
 	// A project filter (multi-hub mode) drops projects whose ownership is
 	// inferred from local settings, so the reported list is not a reliable
