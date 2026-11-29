@@ -24,6 +24,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -506,7 +507,8 @@ func ValidateUsageRecordLine(line []byte, harness string) (UsageRecordInput, int
 
 	var strippedDims int
 	cleaned := make(map[string]json.RawMessage, len(rawObj))
-	for k, v := range rawObj {
+	for _, k := range sortedRawMapKeys(rawObj) {
+		v := rawObj[k]
 		if _, isDim := usageRecordDimensionFields[k]; isDim {
 			strippedDims++
 			continue
@@ -609,7 +611,8 @@ func ValidateSessionMetaLine(line []byte, harness string) (SessionMeta, int, err
 		return SessionMeta{}, 0, fmt.Errorf("session_meta: %w", err)
 	}
 
-	for k, v := range rawObj {
+	for _, k := range sortedRawMapKeys(rawObj) {
+		v := rawObj[k]
 		if _, allowed := sessionMetaAllowedFields[k]; !allowed {
 			return SessionMeta{}, 0, fmt.Errorf("session_meta: disallowed field %q", k)
 		}
@@ -693,7 +696,7 @@ func validateSessionMetaAgent(agentRaw []byte) (ATIFAgent, int, error) {
 	if err != nil {
 		return ATIFAgent{}, 0, fmt.Errorf("agent: %w", err)
 	}
-	for k := range obj {
+	for _, k := range sortedRawMapKeys(obj) {
 		if _, allowed := atifAgentAllowedFields[k]; !allowed {
 			return ATIFAgent{}, 0, fmt.Errorf("agent: disallowed field %q", k)
 		}
@@ -721,7 +724,8 @@ func validateSessionMetaAgent(agentRaw []byte) (ATIFAgent, int, error) {
 		if err != nil {
 			return ATIFAgent{}, 0, fmt.Errorf("agent.extra: %w", err)
 		}
-		for k, scionRaw := range extraObj {
+		for _, k := range sortedRawMapKeys(extraObj) {
+			scionRaw := extraObj[k]
 			if !strings.EqualFold(k, "scion") {
 				continue
 			}
@@ -736,9 +740,9 @@ func validateSessionMetaAgent(agentRaw []byte) (ATIFAgent, int, error) {
 		}
 		if len(extraObj) > 0 {
 			extra = make(map[string]any, len(extraObj))
-			for k, v := range extraObj {
+			for _, k := range sortedRawMapKeys(extraObj) {
 				var decoded any
-				if err := json.Unmarshal(v, &decoded); err != nil {
+				if err := json.Unmarshal(extraObj[k], &decoded); err != nil {
 					return ATIFAgent{}, 0, fmt.Errorf("agent.extra.%s: %w", k, err)
 				}
 				extra[k] = decoded
@@ -766,7 +770,7 @@ func ValidateATIFStepLine(line []byte, prevStepID int) (string, ATIFStep, error)
 	if err != nil {
 		return "", ATIFStep{}, fmt.Errorf("atif_step line: %w", err)
 	}
-	for k := range obj {
+	for _, k := range sortedRawMapKeys(obj) {
 		if _, allowed := atifStepEnvelopeAllowedFields[k]; !allowed {
 			return "", ATIFStep{}, fmt.Errorf("atif_step line: disallowed envelope field %q", k)
 		}
@@ -925,7 +929,8 @@ func validateATIFExtraScion(extraObj map[string]json.RawMessage, source string) 
 	if err != nil {
 		return fmt.Errorf("extra.scion: %w", err)
 	}
-	for k, v := range scionObj {
+	for _, k := range sortedRawMapKeys(scionObj) {
+		v := scionObj[k]
 		switch {
 		case k == "scion_input_channel":
 			if source != "user" {
@@ -976,6 +981,15 @@ func validateATIFExtraScion(extraObj map[string]json.RawMessage, source string) 
 func isInSet(set map[string]struct{}, k string) bool {
 	_, ok := set[k]
 	return ok
+}
+
+func sortedRawMapKeys(m map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func parseRequiredString(obj map[string]json.RawMessage, name string) (string, error) {
