@@ -1012,11 +1012,20 @@ func (s *Server) handleGetMessagePolicy(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, toMessagePolicyResponse(*pol, s.experimentEnabled(experiments.MessagePolicyChains), false))
 }
 
+func readMessagePolicyJSON(r *http.Request, v any) error {
+	if r.Body == nil {
+		return fmt.Errorf("empty request body")
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
 func (s *Server) handleCreateMessagePolicy(w http.ResponseWriter, r *http.Request, project *store.Project, actorID string) {
 	ctx := r.Context()
 	r.Body = http.MaxBytesReader(w, r.Body, maxMessagePolicyWriteBodyBytes)
 	var req CreateMessagePolicyRequest
-	if err := readJSON(r, &req); err != nil {
+	if err := readMessagePolicyJSON(r, &req); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
 		return
 	}
@@ -1132,7 +1141,7 @@ func (s *Server) handlePatchMessagePolicy(w http.ResponseWriter, r *http.Request
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxMessagePolicyWriteBodyBytes)
 	var req PatchMessagePolicyRequest
-	if err := readJSON(r, &req); err != nil {
+	if err := readMessagePolicyJSON(r, &req); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
 		return
 	}
@@ -1416,7 +1425,7 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxMessagePolicyTestBodyBytes)
 	var req TestMessagePolicyRequest
-	if err := readJSON(r, &req); err != nil {
+	if err := readMessagePolicyJSON(r, &req); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
 		return
 	}
@@ -1513,13 +1522,6 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 		var scope store.MessagePolicyScope
 		if inline.Scope != nil {
 			scope = inline.Scope.Clone()
-		} else if isChainTest {
-			scope = store.MessagePolicyScope{
-				Surfaces: []string{
-					store.MessagePolicySurfaceAgentToUser,
-					store.MessagePolicySurfaceAgentToConversation,
-				},
-			}
 		} else {
 			scope = store.MessagePolicyScope{
 				Surfaces: messagepolicy.Coverage().EnforcedSurfaces,

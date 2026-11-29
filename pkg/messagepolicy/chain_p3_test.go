@@ -204,7 +204,7 @@ func TestChainAuthoring_Validation_P3Matrix(t *testing.T) {
 		wantCode string
 	}{
 		{
-			name: "valid enforce chain on P1 surfaces",
+			name: "valid enforce chain on covered surfaces",
 			spec: AuthoringSpec{
 				Name:     "p3-valid",
 				Mode:     ModeEnforce,
@@ -215,7 +215,7 @@ func TestChainAuthoring_Validation_P3Matrix(t *testing.T) {
 			},
 		},
 		{
-			name: "shadow mode rejected",
+			name: "shadow mode accepted in W",
 			spec: AuthoringSpec{
 				Name:     "p3-shadow",
 				Mode:     ModeShadow,
@@ -224,10 +224,9 @@ func TestChainAuthoring_Validation_P3Matrix(t *testing.T) {
 				Steps:    validSteps,
 				OnFailed: OutcomeReject,
 			},
-			wantCode: ErrCodeNotYetSupported,
 		},
 		{
-			name: "omitted mode defaults to shadow and is rejected",
+			name: "omitted mode defaults to shadow and is accepted in W",
 			spec: AuthoringSpec{
 				Name:     "p3-default-mode",
 				Scope:    Scope{Surfaces: []string{SurfaceAgentToUser}},
@@ -235,10 +234,9 @@ func TestChainAuthoring_Validation_P3Matrix(t *testing.T) {
 				Steps:    validSteps,
 				OnFailed: OutcomeReject,
 			},
-			wantCode: ErrCodeNotYetSupported,
 		},
 		{
-			name: "agent_dm surface rejected",
+			name: "agent_dm surface accepted in W",
 			spec: AuthoringSpec{
 				Name:     "p3-dm",
 				Mode:     ModeEnforce,
@@ -247,10 +245,9 @@ func TestChainAuthoring_Validation_P3Matrix(t *testing.T) {
 				Steps:    validSteps,
 				OnFailed: OutcomeReject,
 			},
-			wantCode: ErrCodeNotYetSupported,
 		},
 		{
-			name: "mention_delivery surface rejected",
+			name: "mention_delivery surface accepted in W",
 			spec: AuthoringSpec{
 				Name:     "p3-mention",
 				Mode:     ModeEnforce,
@@ -259,7 +256,18 @@ func TestChainAuthoring_Validation_P3Matrix(t *testing.T) {
 				Steps:    validSteps,
 				OnFailed: OutcomeReject,
 			},
-			wantCode: ErrCodeNotYetSupported,
+		},
+		{
+			name: "uncovered surface group_post rejected",
+			spec: AuthoringSpec{
+				Name:     "p3-group-post",
+				Mode:     ModeEnforce,
+				Scope:    Scope{Surfaces: []string{SurfaceGroupPost}},
+				HasSteps: true,
+				Steps:    validSteps,
+				OnFailed: OutcomeReject,
+			},
+			wantCode: ErrCodeSurfaceNotCovered,
 		},
 		{
 			name: "judgment step rejected",

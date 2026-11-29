@@ -146,7 +146,8 @@ func TestChainConvert_LegacyToChainAndGuards(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 	assert.Contains(t, rr.Body.String(), ErrCodeValidationError)
 
-	// 6. Convert out of phase scope (shadow mode, agent_dm surface, judgment step) -> 400 not_yet_supported.
+	// 6. W phase scope: converting shadow and agent_dm legacy policies succeeds (200);
+	// judgment step remains 400 not_yet_supported.
 	legacyShadow := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "legacy-shadow",
@@ -158,8 +159,7 @@ func TestChainConvert_LegacyToChainAndGuards(t *testing.T) {
 	}
 	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyShadow))
 	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyShadow.ID, PatchMessagePolicyRequest{Steps: &steps})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+	assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
 	legacyDM := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
@@ -172,8 +172,7 @@ func TestChainConvert_LegacyToChainAndGuards(t *testing.T) {
 	}
 	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyDM))
 	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyDM.ID, PatchMessagePolicyRequest{Steps: &steps})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+	assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
 	judgmentSteps := []store.MessagePolicyStep{
 		{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{}`)},
@@ -467,15 +466,19 @@ func TestTest_PerStep(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
 
-	// 6. Phase validator enforced on /test: shadow mode and agent_dm surface -> 400 not_yet_supported.
+	// 6. W phase validator on /test: shadow mode accepted (action=shadow).
 	rr = f.ownerReq(t, http.MethodPost, base+"/test", TestMessagePolicyRequest{
 		Mode:     store.MessagePolicyModeShadow,
 		Steps:    steps,
 		OnFailed: store.MessagePolicyOutcomeReject,
-		Sample:   &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "hi"},
+		Sample:   &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "SECRET"},
 	})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var shadowTestResp TestMessagePolicyResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &shadowTestResp))
+	assert.Equal(t, store.MessagePolicyModeShadow, shadowTestResp.Mode)
+	assert.Equal(t, store.MessagePolicyActionShadow, shadowTestResp.Action)
+	assert.Equal(t, store.MessagePolicyClassViolation, shadowTestResp.Class)
 
 	// 7. No decision row persisted by any /test call.
 	decs, err := f.s.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
@@ -801,8 +804,8 @@ func TestChainDisabledFlag(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, beforeNeg.Enabled)
 
-	shadowMode := store.MessagePolicyModeShadow
-	dmScope := store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}}
+	badMode := "bogus_mode"
+	uncoveredScope := store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceGroupPost}}
 	judgmentSteps := []store.MessagePolicyStep{
 		{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{}`)},
 		{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `true`},
@@ -816,14 +819,14 @@ func TestChainDisabledFlag(t *testing.T) {
 		wantCode string
 	}{
 		{
-			name:     "disable+mode_shadow",
-			req:      PatchMessagePolicyRequest{Enabled: &disabled, Mode: &shadowMode},
-			wantCode: messagepolicy.ErrCodeNotYetSupported,
+			name:     "disable+mode_invalid",
+			req:      PatchMessagePolicyRequest{Enabled: &disabled, Mode: &badMode},
+			wantCode: ErrCodeValidationError,
 		},
 		{
-			name:     "disable+scope_agent_dm",
-			req:      PatchMessagePolicyRequest{Enabled: &disabled, Scope: &dmScope},
-			wantCode: messagepolicy.ErrCodeNotYetSupported,
+			name:     "disable+scope_uncovered",
+			req:      PatchMessagePolicyRequest{Enabled: &disabled, Scope: &uncoveredScope},
+			wantCode: messagepolicy.ErrCodeSurfaceNotCovered,
 		},
 		{
 			name:     "disable+steps_judgment",

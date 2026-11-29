@@ -292,8 +292,8 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 	wantChainAuthoring := map[string]any{
 		"enabled":       true,
 		"chain_version": float64(1),
-		"surfaces":      []any{"agent_to_user", "agent_to_conversation"},
-		"modes":         []any{"enforce"},
+		"surfaces":      []any{"agent_to_user", "agent_to_conversation", "agent_dm", "mention_delivery"},
+		"modes":         []any{"enforce", "shadow"},
 		"step_kinds": []any{
 			map[string]any{"role": "guard", "dialect": "cel"},
 			map[string]any{"role": "violation", "dialect": "cel"},

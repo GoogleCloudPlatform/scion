@@ -63,7 +63,7 @@ package version
 //     rows exist) and cannot read triggers stored in triggers.actions with empty
 //     legacy action_type.
 //
-// Current floor (nightly-20261129):
+// Earlier guarded migrations (nightly-20261129):
 //   - Agent review requests write bounded principal review grants marked with
 //     created_by_ref = "system:review_request" (BoundedReviewCreator,
 //     ptone/scion#5548, ptone/scion#9296 Phase 4); older binaries do not
@@ -74,4 +74,13 @@ package version
 //     nullable JSON column + message_policy_decisions.chain provenance): chain-native
 //     policy rows store a fail-closed sentinel in violation_rule so older binaries
 //     cannot silently bypass them, and cannot honor the chain column.
-const DowngradeFloor = "nightly-20261129"
+//
+// Current floor (nightly-20261130):
+//   - Widened message-policy chain authoring (W, SP1 §4): chain-native CEL
+//     policies may now target all four enforced surfaces (agent_to_user,
+//     agent_to_conversation, agent_dm, mention_delivery) in both enforce and
+//     shadow modes. A P1-era binary (nightly-20261129) treats widened chains on
+//     agent_dm/mention_delivery/shadow as failed/chain_unsupported through
+//     on_failed*, so a supported downgrade would stop enforcing widened enforce
+//     chains configured with on_failed=admit.
+const DowngradeFloor = "nightly-20261130"

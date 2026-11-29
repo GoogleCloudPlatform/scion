@@ -113,9 +113,12 @@ func ChainAuthoringScope(experimentEnabled bool) ChainAuthoringScopeInfo {
 		Surfaces: []string{
 			SurfaceAgentToUser,
 			SurfaceAgentToConversation,
+			SurfaceAgentDM,
+			SurfaceMentionDelivery,
 		},
 		Modes: []string{
 			ModeEnforce,
+			ModeShadow,
 		},
 		StepKinds: []ChainAuthoringStepKind{
 			{Role: StepRoleGuard, Dialect: StepDialectCEL},
