@@ -1633,7 +1633,7 @@ func TestTrajectorySegments_SnapshotAndExportValidation(t *testing.T) {
 	}
 
 	// 1. Valid snapshot prepare -> PUT -> commit stamps artifact_size, artifact_sha256,
-	// artifact_kind, and snapshot_method into the manifest (schema_version stays "1").
+	// artifact_kind, and snapshot_method alongside v2 attribution fields into the manifest.
 	prepRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
 		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, validSnap)
 	require.Equal(t, http.StatusOK, prepRec.Code, prepRec.Body.String())
@@ -1656,7 +1656,8 @@ func TestTrajectorySegments_SnapshotAndExportValidation(t *testing.T) {
 	defer func() { _ = mrc.Close() }()
 	var manifest telemetrycontract.TrajectorySegmentManifest
 	require.NoError(t, json.NewDecoder(mrc).Decode(&manifest))
-	assert.Equal(t, "1", manifest.SchemaVersion)
+	assert.Equal(t, telemetrycontract.TrajectoryManifestSchemaVersion, manifest.SchemaVersion)
+	assert.Equal(t, agent.Slug, manifest.AgentSlug)
 	assert.Equal(t, telemetrycontract.TrajectoryArtifactKindSnapshot, manifest.ArtifactKind)
 	require.NotNil(t, manifest.ArtifactSize)
 	assert.Equal(t, artSize, *manifest.ArtifactSize)
