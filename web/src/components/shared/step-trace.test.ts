@@ -872,4 +872,53 @@ describe('scion-step-trace', () => {
         ?.getAttribute('data-debug-raw-token')
     ).toBe(injectedReason);
   });
+
+  it('keeps debugRawTokens JS-property-only (ignores HTML attributes) and caps data-debug-raw-token to 128 chars (L1)', async () => {
+    const canary = 'ATTR_ENABLED_RAW_TOKEN_CANARY';
+
+    for (const attrMarkup of [
+      '<scion-step-trace debugrawtokens="false"></scion-step-trace>',
+      '<scion-step-trace debugrawtokens=""></scion-step-trace>',
+      '<scion-step-trace debugrawtokens></scion-step-trace>',
+    ]) {
+      const host = document.createElement('div');
+      host.innerHTML = attrMarkup;
+      const el = host.firstElementChild as ScionStepTrace;
+      el.steps = [{ index: 0, dialect: 'cel', class: 'matched', reason: canary }];
+      el.outcomeLabels = TRIGGER_LABELS;
+      el.dialectLabels = TRIGGER_DIALECT_LABELS;
+      el.reasonLabels = TRIGGER_REASON_LABELS;
+      document.body.appendChild(host);
+      await el.updateComplete;
+
+      expect(el.debugRawTokens).toBe(false);
+      expect(el.shadowRoot?.textContent ?? '').not.toContain(canary);
+      expect(el.shadowRoot?.innerHTML ?? '').not.toContain(canary);
+      expect(collectAllAttributes(el.shadowRoot).join('\n')).not.toContain(canary);
+      expect(
+        el.shadowRoot
+          ?.querySelector('[data-step-row="0"] [data-step-reason]')
+          ?.hasAttribute('data-debug-raw-token')
+      ).toBe(false);
+      host.remove();
+    }
+
+    // Setting JS property el.debugRawTokens = true still works and truncates >128 chars.
+    const longToken = `${'a'.repeat(128)}TRUNCATED_TAIL_CANARY`;
+    const el = document.createElement('scion-step-trace') as ScionStepTrace;
+    el.steps = [{ index: 0, dialect: 'cel', class: 'matched', reason: longToken }];
+    el.outcomeLabels = TRIGGER_LABELS;
+    el.dialectLabels = TRIGGER_DIALECT_LABELS;
+    el.reasonLabels = TRIGGER_REASON_LABELS;
+    el.debugRawTokens = true;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const reasonChip = el.shadowRoot?.querySelector('[data-step-row="0"] [data-step-reason]');
+    expect(reasonChip?.textContent?.trim()).toBe('unknown');
+    expect(reasonChip?.getAttribute('data-debug-raw-token')).toBe('a'.repeat(128));
+    expect(reasonChip?.getAttribute('data-debug-raw-token')?.length).toBe(128);
+    expect(el.shadowRoot?.innerHTML ?? '').not.toContain('TRUNCATED_TAIL_CANARY');
+    expect(collectAllAttributes(el.shadowRoot).join('\n')).not.toContain('TRUNCATED_TAIL_CANARY');
+  });
 });

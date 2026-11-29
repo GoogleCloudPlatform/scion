@@ -216,6 +216,7 @@ export const STEP_TRACE_VALUE_ALLOWLIST: Readonly<Record<string, TraceValueField
 
 const TRACE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 const LOWER_HEX_RE = /^[0-9a-f]+$/;
+const MAX_DEBUG_RAW_TOKEN_LEN = 128;
 const VALID_STEP_TRACE_VARIANTS: ReadonlySet<string> = new Set<StepTraceVariant>([
   'primary',
   'success',
@@ -661,11 +662,12 @@ export class ScionStepTrace extends LitElement {
   dialectLabels: StepTraceOutcomeLabels = {};
 
   /**
-   * Opt-in debug flag (default `false`): when `true`, unmapped tokens expose
-   * their raw string ONLY in `data-debug-raw-token` on the `"unknown"` chip
-   * (never in `textContent`).
+   * Opt-in debug flag (default `false`, JS-property-only via `attribute: false`
+   * so HTML attributes like `debugrawtokens="false"` cannot enable it): when
+   * `true`, unmapped tokens expose their raw string (truncated to 128 chars)
+   * ONLY in `data-debug-raw-token` on the `"unknown"` chip (never in `textContent`).
    */
-  @property({ type: Boolean })
+  @property({ attribute: false })
   debugRawTokens = false;
 
   /** Display density: `compact` or `expanded`. */
@@ -749,7 +751,7 @@ export class ScionStepTrace extends LitElement {
     const resolved = resolveOutcome(rawToken, labels);
     const debugRaw =
       this.debugRawTokens && !resolved.known && typeof rawToken === 'string' && rawToken.length > 0
-        ? rawToken
+        ? rawToken.slice(0, MAX_DEBUG_RAW_TOKEN_LEN)
         : nothing;
     const tokenAttr = resolved.known && resolved.token ? resolved.token : 'unknown';
     return html`
