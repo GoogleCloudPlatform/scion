@@ -475,8 +475,9 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 	rr = f.ownerReq(t, http.MethodPatch, base+"/"+polResp.ID, PatchMessagePolicyRequest{Enabled: &disabled})
 	require.Equal(t, http.StatusOK, rr.Code)
 
-	// 4. Persisted chain policy on non-P1 paths (shadow, agent_dm, mention_delivery)
-	// resolves as failed/chain_unsupported via on_failed=admit with NO sentinel evaluation (D4).
+	// 4. Persisted chain policy with a shape unsupported in P2 (judgment step)
+	// on agent_dm/shadow resolves as failed/chain_unsupported via on_failed=admit
+	// with NO sentinel evaluation (D4).
 	seedUnsupported := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "seeded-unsupported-chain",
@@ -488,7 +489,7 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
 			Steps: []store.MessagePolicyStep{
-				{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "false"},
+				{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
 			},
 		},
 		OnFailed: store.MessagePolicyOutcomeAdmit,
@@ -524,7 +525,7 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 	assert.Equal(t, messagepolicy.HandlingOutcomeFailed+messagepolicy.ReasonChainUnsupported, prov.ConsumerHandling)
 	assert.Equal(t, messagepolicy.ChainVerdictError, prov.Verdict)
 
-	// Also verify shadow mode on a seeded chain policy -> failed/chain_unsupported, never sentinel.
+	// Also verify shadow mode on a seeded unsupported (judgment) chain policy -> failed/chain_unsupported, never sentinel.
 	seedShadow := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "seeded-shadow-chain",
@@ -536,7 +537,7 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
 			Steps: []store.MessagePolicyStep{
-				{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "false"},
+				{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
 			},
 		},
 		OnFailed: store.MessagePolicyOutcomeAdmit,

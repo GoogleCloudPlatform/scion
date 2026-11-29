@@ -440,7 +440,19 @@ func (s *Server) processMessagePolicyShadowJob(ctx context.Context, job messageP
 		var elapsed time.Duration
 		switch {
 		case pol.HasChain():
-			classification, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, store.MessagePolicyModeShadow, 0, job.snapshot, nil, budget)
+			if !s.experimentEnabled(experiments.MessagePolicyChains) {
+				classification = messagepolicy.Classification{
+					Class:           messagepolicy.ClassFailed,
+					Reason:          messagepolicy.ReasonChainDisabled,
+					ChainProvenance: messagepolicy.NewPreRunChainProvenance("", messagepolicy.ReasonChainDisabled),
+				}
+			} else {
+				classification = messagepolicy.Classification{
+					Class:           messagepolicy.ClassFailed,
+					Reason:          messagepolicy.ReasonChainUnsupported,
+					ChainProvenance: messagepolicy.NewPreRunChainProvenance("", messagepolicy.ReasonChainUnsupported),
+				}
+			}
 		case !polHasS1 && bodyTruncated:
 			classification = messagepolicy.Classification{
 				Class:  messagepolicy.ClassFailed,

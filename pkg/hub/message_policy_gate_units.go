@@ -719,6 +719,10 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 			case polHasS1 && originS1Res[i].policy != nil:
 				cls = originS1Res[i].classification
 				elapsed = originS1Res[i].elapsed
+			case !polHasS1:
+				start := time.Now()
+				cls = s.evalLegacyCELPolicyWithFacts(ctx, pol, u.facts, u.act, budget)
+				elapsed = time.Since(start)
 			default:
 				start := time.Now()
 				cls = s.evalOneMessagePolicyWithFacts(ctx, pol, projectID, u.facts, u.act, budget, soBudget)
@@ -773,6 +777,10 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 				case polHasS1 && indepCopyS1Res[i].policy != nil:
 					primaryCls = indepCopyS1Res[i].classification
 					elapsed = indepCopyS1Res[i].elapsed
+				case !polHasS1:
+					start := time.Now()
+					primaryCls = s.evalLegacyCELPolicyWithFacts(ctx, pol, primaryUnit.facts, primaryUnit.act, budget)
+					elapsed = time.Since(start)
 				default:
 					start := time.Now()
 					primaryCls = s.evalOneMessagePolicyWithFacts(ctx, pol, projectID, primaryUnit.facts, primaryUnit.act, budget, soBudget)
@@ -815,6 +823,10 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 				r := depCopyS1Res[unitMatchKey{matchIdx: i, unitIdx: ui}]
 				cls = r.classification
 				elapsed = r.elapsed
+			case !polHasS1:
+				start := time.Now()
+				cls = s.evalLegacyCELPolicyWithFacts(ctx, pol, u.facts, u.act, budget)
+				elapsed = time.Since(start)
 			default:
 				start := time.Now()
 				cls = s.evalOneMessagePolicyWithFacts(ctx, pol, projectID, u.facts, u.act, budget, soBudget)
@@ -842,14 +854,55 @@ func chainStepInputsFromStore(in []store.MessagePolicyStep) []messagepolicy.Chai
 	return out
 }
 
+// evalLegacyCELPolicyWithFacts evaluates a legacy CEL-only policy
+// (chain == NULL && system_one_rule == "") through the ChainRun adapter via
+// MapLegacyToSteps in env v1 (Source form, lazy compile at reach, A1 §4 D1).
+// Legacy-mapped evaluation is NOT gated by hub.message_policy_chains (SP1 §1.8).
+func (s *Server) evalLegacyCELPolicyWithFacts(
+	ctx context.Context,
+	pol *store.MessagePolicy,
+	facts messagepolicy.Facts,
+	act messagepolicy.Activation,
+	budget *ruleengine.BudgetTracker,
+) messagepolicy.Classification {
+	if fn := s.messagePolicyGate.evalOverride; fn != nil {
+		if c, handled := fn(ctx, pol, act, budget); handled {
+			return c
+		}
+	}
+	ev := s.messagePolicyGate.evaluator
+	if ev == nil {
+		cls := messagepolicy.ClassifyError(&ruleengine.UnsupportedDialectError{
+			Dialect:  ruleengine.DialectCEL,
+			Consumer: messagepolicy.ConsumerName,
+			Reason:   ruleengine.ReasonConsumerNotRegistered,
+		})
+		cls.ChainProvenance = messagepolicy.NewPreRunChainProvenanceWithSource(messagepolicy.ChainSourceLegacyMapped, "", cls.Reason)
+		return cls
+	}
+	return ev.EvaluateLegacyCELChain(
+		ctx,
+		pol.ID,
+		pol.Revision,
+		pol.ViolationRule,
+		pol.RejectReason,
+		pol.RejectRemediation,
+		facts,
+		messagepolicy.WithBudget(budget),
+	)
+}
+
 // evaluateChainPolicyOnUnit evaluates a persisted chain-native policy on one
-// unit under P1 runtime boundaries (D3 chain_disabled, D4 chain_unsupported).
+// unit under P2 runtime boundaries (D3 chain_disabled, D4 chain_unsupported).
+// All covered surfaces, copy units, and both enforce and shadow modes are
+// evaluated for CEL-only v1 chains; judgment/system_one steps, unknown roles or
+// dialects, and non-v1 documents return failed/chain_unsupported via on_failed*.
 // It never executes the legacy sentinel columns.
 func (s *Server) evaluateChainPolicyOnUnit(
 	ctx context.Context,
 	pol *store.MessagePolicy,
 	mode string,
-	unitIdx int,
+	_ int,
 	snap h2FactSnapshot,
 	u *policyEvalUnit,
 	budget *ruleengine.BudgetTracker,
@@ -863,15 +916,14 @@ func (s *Server) evaluateChainPolicyOnUnit(
 		}, 0
 	}
 
-	// D4: P1 supports E1/E2 origin enforce CEL-only chains of version 1 only.
-	// Any other version, path (shadow, copy unit, agent_dm, mention_delivery),
-	// or non-CEL chain shape returns failed/chain_unsupported via on_failed*
-	// without running the chain or the legacy sentinel.
+	// D4: P2 supports CEL-only v1 chains across all covered surfaces, copy
+	// units, and enforce/shadow modes. Any non-v1 version, unknown mode, or
+	// non-CEL chain shape (e.g. judgment/system_one step) returns
+	// failed/chain_unsupported via on_failed* without running the chain or the
+	// legacy sentinel.
 	if pol == nil || pol.Chain == nil ||
 		pol.Chain.Version != store.MessagePolicyChainVersion ||
-		mode != store.MessagePolicyModeEnforce ||
-		unitIdx != 0 ||
-		!messagepolicy.IsP1ChainSurface(snap.surface) {
+		(mode != store.MessagePolicyModeEnforce && mode != store.MessagePolicyModeShadow) {
 		return messagepolicy.Classification{
 			Class:           messagepolicy.ClassFailed,
 			Reason:          messagepolicy.ReasonChainUnsupported,
@@ -879,7 +931,7 @@ func (s *Server) evaluateChainPolicyOnUnit(
 		}, 0
 	}
 	steps := chainStepInputsFromStore(pol.Chain.Steps)
-	if !messagepolicy.IsP1ChainSupported(steps) {
+	if !messagepolicy.IsCELChainSupported(steps) {
 		return messagepolicy.Classification{
 			Class:           messagepolicy.ClassFailed,
 			Reason:          messagepolicy.ReasonChainUnsupported,

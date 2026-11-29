@@ -118,12 +118,45 @@ func cloneStringsNonNil(in []string) []string {
 	return slices.Clone(in)
 }
 
+func baseActivationVars(f Facts) map[string]any {
+	truncBody, origBytes, wasTruncated := TruncateBodyUTF8(f.Message.Body, MaxBodyBytes)
+
+	return map[string]any{
+		"surface": f.Surface,
+		"sender": map[string]string{
+			"kind":       f.Sender.Kind,
+			"id":         f.Sender.ID,
+			"slug":       f.Sender.Slug,
+			"project_id": f.Sender.ProjectID,
+		},
+		"recipient": map[string]string{
+			"kind": f.Recipient.Kind,
+			"id":   f.Recipient.ID,
+			"slug": f.Recipient.Slug,
+		},
+		"message": map[string]any{
+			"type":             f.Message.Type,
+			"body":             truncBody,
+			"body_truncated":   wasTruncated,
+			"bytes":            int64(origBytes),
+			"has_choices":      f.Message.HasChoices,
+			"urgent":           f.Message.Urgent,
+			"attachment_count": int64(f.Message.AttachmentCount),
+		},
+		"mentioned_agent_ids": cloneStringsNonNil(f.MentionedAgentIDs),
+		"mentioned_user_ids":  cloneStringsNonNil(f.MentionedUserIDs),
+		"conversation": map[string]any{
+			"kind":                  f.Conversation.Kind,
+			"agent_participant_ids": cloneStringsNonNil(f.Conversation.AgentParticipantIDs),
+			"user_participant_ids":  cloneStringsNonNil(f.Conversation.UserParticipantIDs),
+		},
+	}
+}
+
 // NewActivation constructs a message_policy v1 CEL Activation from f.
 // Unevaluated judgment maps are populated as empty maps so reading any key
 // produces EvalError{Reason: "missing_input"} -> ClassFailed, never false.
 func NewActivation(f Facts) Activation {
-	truncBody, origBytes, wasTruncated := TruncateBodyUTF8(f.Message.Body, MaxBodyBytes)
-
 	flags := make(map[string]bool, len(f.Judgments.Flags))
 	maps.Copy(flags, f.Judgments.Flags)
 
@@ -133,79 +166,19 @@ func NewActivation(f Facts) Activation {
 	scores := make(map[string]float64, len(f.Judgments.Scores))
 	maps.Copy(scores, f.Judgments.Scores)
 
-	vars := map[string]any{
-		"surface": f.Surface,
-		"sender": map[string]string{
-			"kind":       f.Sender.Kind,
-			"id":         f.Sender.ID,
-			"slug":       f.Sender.Slug,
-			"project_id": f.Sender.ProjectID,
-		},
-		"recipient": map[string]string{
-			"kind": f.Recipient.Kind,
-			"id":   f.Recipient.ID,
-			"slug": f.Recipient.Slug,
-		},
-		"message": map[string]any{
-			"type":             f.Message.Type,
-			"body":             truncBody,
-			"body_truncated":   wasTruncated,
-			"bytes":            int64(origBytes),
-			"has_choices":      f.Message.HasChoices,
-			"urgent":           f.Message.Urgent,
-			"attachment_count": int64(f.Message.AttachmentCount),
-		},
-		"mentioned_agent_ids": cloneStringsNonNil(f.MentionedAgentIDs),
-		"mentioned_user_ids":  cloneStringsNonNil(f.MentionedUserIDs),
-		"conversation": map[string]any{
-			"kind":                  f.Conversation.Kind,
-			"agent_participant_ids": cloneStringsNonNil(f.Conversation.AgentParticipantIDs),
-			"user_participant_ids":  cloneStringsNonNil(f.Conversation.UserParticipantIDs),
-		},
-		"judgment_flags":  flags,
-		"judgment_labels": labels,
-		"judgment_scores": scores,
-	}
+	vars := baseActivationVars(f)
+	vars["judgment_flags"] = flags
+	vars["judgment_labels"] = labels
+	vars["judgment_scores"] = scores
 	return Activation{vars: vars}
 }
 
 // NewChainBaseActivation constructs a message_policy_chain v2 base CEL
 // Activation from f without the reserved legacy judgment_* variables
-// (Amendment A1 §5). The ChainRun Enricher supplies `chain.*` per step.
+// (Amendment A1 §5). The ChainRun Enricher supplies `chain.*` (or reserved
+// legacy judgment_* maps for legacy-mapped runs) per step.
 func NewChainBaseActivation(f Facts) Activation {
-	truncBody, origBytes, wasTruncated := TruncateBodyUTF8(f.Message.Body, MaxBodyBytes)
-
-	vars := map[string]any{
-		"surface": f.Surface,
-		"sender": map[string]string{
-			"kind":       f.Sender.Kind,
-			"id":         f.Sender.ID,
-			"slug":       f.Sender.Slug,
-			"project_id": f.Sender.ProjectID,
-		},
-		"recipient": map[string]string{
-			"kind": f.Recipient.Kind,
-			"id":   f.Recipient.ID,
-			"slug": f.Recipient.Slug,
-		},
-		"message": map[string]any{
-			"type":             f.Message.Type,
-			"body":             truncBody,
-			"body_truncated":   wasTruncated,
-			"bytes":            int64(origBytes),
-			"has_choices":      f.Message.HasChoices,
-			"urgent":           f.Message.Urgent,
-			"attachment_count": int64(f.Message.AttachmentCount),
-		},
-		"mentioned_agent_ids": cloneStringsNonNil(f.MentionedAgentIDs),
-		"mentioned_user_ids":  cloneStringsNonNil(f.MentionedUserIDs),
-		"conversation": map[string]any{
-			"kind":                  f.Conversation.Kind,
-			"agent_participant_ids": cloneStringsNonNil(f.Conversation.AgentParticipantIDs),
-			"user_participant_ids":  cloneStringsNonNil(f.Conversation.UserParticipantIDs),
-		},
-	}
-	return Activation{vars: vars}
+	return Activation{vars: baseActivationVars(f)}
 }
 
 // Map returns the underlying CEL activation variable bindings.
