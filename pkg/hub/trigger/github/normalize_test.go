@@ -15,6 +15,8 @@
 package github
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1360,7 +1362,10 @@ func TestNormalize_Push(t *testing.T) {
 		assert.LessOrEqual(t, len(res.Subject), MaxSubjectBytes)
 		assert.True(t, utf8.ValidString(res.Subject))
 		assert.Equal(t, formatPushSubject("octo-org/octo-repo", longRef), res.Subject)
-		assert.Contains(t, res.Subject, "~")
+		wantSum := sha256.Sum256([]byte(longRef))
+		wantSuffix := "~" + hex.EncodeToString(wantSum[:pushSubjectHashBytes])
+		assert.Equal(t, 1+2*pushSubjectHashBytes, len(wantSuffix))
+		assert.True(t, strings.HasSuffix(res.Subject, wantSuffix))
 		assert.Equal(t, longRef, res.Attributes["ref"])
 		assert.Equal(t, strings.Repeat("a", 64), res.Attributes["after"])
 
@@ -1488,5 +1493,107 @@ func TestNormalize_Push(t *testing.T) {
 		assert.LessOrEqual(t, len(res.Attributes["pusher"]), MaxPushActorNameBytes)
 		assert.True(t, utf8.ValidString(res.Attributes["pusher"]))
 		assert.Equal(t, strings.Repeat("p", MaxPushActorNameBytes-1), res.Attributes["pusher"])
+	})
+}
+
+func TestFormatPushSubject(t *testing.T) {
+	t.Run("exact_256_byte_subject_is_not_hashed", func(t *testing.T) {
+		repo := "octo-org/octo-repo"
+		prefixLen := len("github:" + repo + "@")
+		ref := "refs/heads/" + strings.Repeat("a", MaxSubjectBytes-prefixLen-len("refs/heads/"))
+		full := "github:" + repo + "@" + ref
+		require.Equal(t, MaxSubjectBytes, len(full))
+
+		got := formatPushSubject(repo, ref)
+		assert.Equal(t, full, got)
+		assert.NotContains(t, got, "~")
+	})
+
+	t.Run("257_byte_subject_hashes_with_128_bit_sha256_suffix", func(t *testing.T) {
+		repo := "octo-org/octo-repo"
+		prefixLen := len("github:" + repo + "@")
+		ref := "refs/heads/" + strings.Repeat("a", MaxSubjectBytes-prefixLen-len("refs/heads/")+1)
+		require.Equal(t, MaxSubjectBytes+1, len("github:"+repo+"@"+ref))
+
+		got := formatPushSubject(repo, ref)
+		sum := sha256.Sum256([]byte(ref))
+		wantSuffix := "~" + hex.EncodeToString(sum[:16])
+
+		assert.Equal(t, MaxSubjectBytes, len(got))
+		assert.True(t, utf8.ValidString(got))
+		assert.True(t, allPrintable(got))
+		assert.True(t, strings.HasPrefix(got, "github:"+repo+"@refs/heads/"))
+		assert.True(t, strings.HasSuffix(got, wantSuffix))
+		// Verify the hash suffix is strictly 32 lowercase hex characters (128 bits).
+		idx := strings.LastIndexByte(got, '~')
+		require.Greater(t, idx, 0)
+		hashPart := got[idx+1:]
+		assert.Len(t, hashPart, 32)
+		assert.Equal(t, strings.ToLower(hashPart), hashPart)
+	})
+
+	t.Run("distinct_long_refs_sharing_prefix_produce_distinct_subjects", func(t *testing.T) {
+		repo := "octo-org/octo-repo"
+		shared := "refs/heads/" + strings.Repeat("x", 300)
+		refA := shared + "-alpha"
+		refB := shared + "-beta"
+
+		subjA := formatPushSubject(repo, refA)
+		subjB := formatPushSubject(repo, refB)
+		assert.LessOrEqual(t, len(subjA), MaxSubjectBytes)
+		assert.LessOrEqual(t, len(subjB), MaxSubjectBytes)
+		assert.NotEqual(t, subjA, subjB)
+		assert.Equal(t, subjA, formatPushSubject(repo, refA))
+		assert.Equal(t, subjB, formatPushSubject(repo, refB))
+	})
+
+	t.Run("max_repo_full_name_with_long_ref_fits_within_256_bytes", func(t *testing.T) {
+		// Maximum valid repository.full_name is maxRepoFullNameBytes (200):
+		// "github:" (7) + 200 + "@" (1) = 208 bytes, leaving 48 bytes for ref prefix + "~" + 32 hex.
+		maxRepo := strings.Repeat("o", 99) + "/" + strings.Repeat("r", 100)
+		require.Equal(t, maxRepoFullNameBytes, len(maxRepo))
+		longRef := "refs/heads/" + strings.Repeat("branch-", 20)
+
+		got := formatPushSubject(maxRepo, longRef)
+		sum := sha256.Sum256([]byte(longRef))
+		wantSuffix := "~" + hex.EncodeToString(sum[:16])
+
+		assert.Equal(t, MaxSubjectBytes, len(got))
+		assert.True(t, strings.HasPrefix(got, "github:"+maxRepo+"@refs/heads/bran"))
+		assert.True(t, strings.HasSuffix(got, wantSuffix))
+		assert.True(t, allPrintable(got))
+
+		// Also verify end-to-end through Normalize so the MaxSubjectBytes gate passes.
+		raw, err := json.Marshal(map[string]any{
+			"ref":          longRef,
+			"before":       strings.Repeat("0", 40),
+			"after":        strings.Repeat("a", 40),
+			"commits":      []any{},
+			"head_commit":  nil,
+			"repository":   map[string]any{"id": 1, "name": strings.Repeat("r", 100), "full_name": maxRepo, "default_branch": "main"},
+			"sender":       map[string]any{"login": "alice", "id": 3, "type": "User"},
+			"installation": map[string]any{"id": 10},
+		})
+		require.NoError(t, err)
+
+		res, err := Normalize(EventPush, "d-max-repo-push", raw, Options{ReceivedAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)})
+		require.NoError(t, err)
+		assert.True(t, res.Handled)
+		assert.Equal(t, got, res.Subject)
+	})
+
+	t.Run("multibyte_utf8_ref_truncates_on_rune_boundary", func(t *testing.T) {
+		repo := "octo-org/octo-repo"
+		// Each 'é' is 2 bytes; choose a length that exceeds MaxSubjectBytes and forces a boundary cut.
+		utf8Ref := "refs/heads/a" + strings.Repeat("é", 130)
+		got := formatPushSubject(repo, utf8Ref)
+		sum := sha256.Sum256([]byte(utf8Ref))
+		wantSuffix := "~" + hex.EncodeToString(sum[:16])
+
+		assert.LessOrEqual(t, len(got), MaxSubjectBytes)
+		assert.True(t, utf8.ValidString(got))
+		assert.True(t, allPrintable(got))
+		assert.True(t, strings.HasSuffix(got, wantSuffix))
+		assert.Equal(t, got, formatPushSubject(repo, utf8Ref))
 	})
 }

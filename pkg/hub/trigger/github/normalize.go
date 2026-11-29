@@ -32,6 +32,7 @@ const (
 	maxDeliveryIDBytes   = 128
 	maxLoginBytes        = 128
 	maxRepoFullNameBytes = 200
+	pushSubjectHashBytes = 16 // 128 bits (32 lowercase hex chars)
 )
 
 // Normalize converts a verified GitHub App webhook delivery into a normalised
@@ -877,14 +878,14 @@ func normalizePush(
 
 // formatPushSubject formats github:<owner>/<repo>@<ref> bounded to MaxSubjectBytes.
 // When the full subject exceeds 256 bytes, it deterministically truncates the ref
-// on a UTF-8 rune boundary and appends "~<first 12 hex of sha256(ref)>" (§4.3).
+// on a UTF-8 rune boundary and appends "~<first 32 hex of sha256(ref)>" (128 bits).
 func formatPushSubject(repoFullName, ref string) string {
 	full := "github:" + repoFullName + "@" + ref
 	if len(full) <= MaxSubjectBytes {
 		return full
 	}
 	sum := sha256.Sum256([]byte(ref))
-	suffix := "~" + hex.EncodeToString(sum[:])[:12]
+	suffix := "~" + hex.EncodeToString(sum[:pushSubjectHashBytes])
 	prefixBase := "github:" + repoFullName + "@"
 	maxRefPrefix := MaxSubjectBytes - len(prefixBase) - len(suffix)
 	if maxRefPrefix < 0 {
