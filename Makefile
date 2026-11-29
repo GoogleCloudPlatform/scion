@@ -1216,13 +1216,13 @@ tidy-extras:
 	fi; \
 	echo "All extras modules tidied."
 
-## ci: Run fast CI checks (format check, vet, custom lint checks, tests, build)
-ci: fmt-check lint check-custom test-fast build
+## ci: Run fast CI checks (format check, go.mod tidy check, vet, custom lint checks, tests, build)
+ci: fmt-check tidy-check lint check-custom test-fast build
 	@echo ""
 	@echo "CI passed."
 
-## ci-full: Run the full CI pipeline locally (mirrors GitHub Actions, includes web + golangci-lint)
-ci-full: fmt-check web web-budget web-typecheck web-lint web-test lint vet-integration vet-integration-extras check-custom check-agent-mutators check-trigger-reattribution golangci-lint-split-selftest golangci-lint test-fast test-fixture-coverage build
+## ci-full: Run the local CI mirror (includes web, tidy/ent checks, golangci-lint, tz-contract; omits DB/hub-shard/E2E/platform-runner suites)
+ci-full: fmt-check tidy-check ent-check web web-budget web-typecheck web-lint web-test lint vet-integration vet-integration-extras check-custom check-agent-mutators check-trigger-reattribution golangci-lint-split-selftest golangci-lint test-fast test-fixture-coverage test-tz-contract build
 	@echo ""
 	@echo "CI (full) passed."
 
