@@ -55,8 +55,9 @@ func observeReExec(t *testing.T) *atomic.Int32 {
 // ownership fixup or sidecar services.
 func stubRunInitSideEffects(t *testing.T) {
 	t.Helper()
+	stubUID, stubGID := nonRootTestUIDGID()
 	origSetupHostUser := runSetupHostUser
-	runSetupHostUser = func(bool) (int, int, bool) { return os.Getuid(), os.Getgid(), false }
+	runSetupHostUser = func(bool) (int, int, bool) { return stubUID, stubGID, false }
 	t.Cleanup(func() { runSetupHostUser = origSetupHostUser })
 
 	withRunGitCloneWorkspace(t, func(uid, gid int, home string, requirePrivilegeDrop bool) error { return nil })

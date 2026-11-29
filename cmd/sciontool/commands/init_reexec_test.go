@@ -106,6 +106,9 @@ func TestReExecIntegration(t *testing.T) {
 	if os.Getenv("SCION_INTEGRATION_TEST") == "" {
 		t.Skip("skipping integration test: SCION_INTEGRATION_TEST not set")
 	}
+	if os.Geteuid() == 0 {
+		t.Skip("skipping integration test as root: subprocess runs real sciontool init against container paths")
+	}
 	if _, err := os.Stat("/proc/self/environ"); err != nil {
 		t.Skip("skipping: /proc filesystem not available")
 	}

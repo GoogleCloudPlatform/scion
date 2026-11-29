@@ -195,6 +195,10 @@ func TestNewSubstrateServeServer_PrivilegeDropPreconditionRejectsBootstrap(t *te
 	t.Setenv("SCION_HOST_GID", "")
 	testutil.ScrubHubEnv(t)
 
+	origFixup := bootstrapRootfsFixup
+	t.Cleanup(func() { bootstrapRootfsFixup = origFixup })
+	bootstrapRootfsFixup = func(string) {}
+
 	var initCalled bool
 	stubRunInit := func(argv []string, opts InitRunOptions) int {
 		initCalled = true
@@ -1459,9 +1463,10 @@ func TestRunInit_ThreadsRequirePrivilegeDropToEveryGatedCallSite(t *testing.T) {
 
 			var gotSetupHostUser *bool
 			origSetupHostUser := runSetupHostUser
+			stubUID, stubGID := nonRootTestUIDGID()
 			runSetupHostUser = func(rpd bool) (int, int, bool) {
 				gotSetupHostUser = &rpd
-				return os.Getuid(), os.Getgid(), false
+				return stubUID, stubGID, false
 			}
 			t.Cleanup(func() { runSetupHostUser = origSetupHostUser })
 
@@ -1563,7 +1568,7 @@ func TestRunInit_PinsLifecycleManagerAndTokenOwnerCheckCallSites(t *testing.T) {
 			// without CAP_CHOWN) when the target uid already owns the path —
 			// an arbitrary uid would fail loudly there for reasons unrelated
 			// to what this test checks.
-			stubUID, stubGID := os.Getuid(), os.Getgid()
+			stubUID, stubGID := nonRootTestUIDGID()
 			origSetupHostUser := runSetupHostUser
 			runSetupHostUser = func(rpd bool) (int, int, bool) {
 				return stubUID, stubGID, false

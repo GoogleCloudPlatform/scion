@@ -430,11 +430,24 @@ func TestFixupRootfsForScion_NoopWhenAlreadyCorrect(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, "a"), []byte("x"), 0o644); err != nil {
+	entryPath := filepath.Join(home, "a")
+	if err := os.WriteFile(entryPath, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// When running as root, t.TempDir() and files created inside it are owned
+	// by uid 0 (root), which fixupRootfsForScion is supposed to re-chown.
+	// Chown the fixture to 1000:1000 first so this test exercises its
+	// "already non-root-owned" no-op path under root too.
+	if os.Geteuid() == 0 {
+		if err := os.Chown(home, 1000, 1000); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(entryPath, 1000, 1000); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	beforeUID, ok := ownerUIDOf(statFile(t, filepath.Join(home, "a")))
+	beforeUID, ok := ownerUIDOf(statFile(t, entryPath))
 	if !ok {
 		t.Fatal("could not read the test file's owning uid")
 	}

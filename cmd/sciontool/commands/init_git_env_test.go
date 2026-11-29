@@ -58,8 +58,9 @@ func TestConfigureGitCommandWithPolicy_FromScratchEnvAndWithheldFiltering(t *tes
 	}
 
 	t.Run("uid>0 uses agentHome and excludes ambient/withheld vars", func(t *testing.T) {
+		uid, gid := nonRootTestUIDGID()
 		cmd := exec.CommandContext(context.Background(), "git", "status")
-		configureGitCommandWithPolicy(cmd, os.Getuid(), os.Getgid(), "/home/scion", pol)
+		configureGitCommandWithPolicy(cmd, uid, gid, "/home/scion", pol)
 		want := []string{
 			"PATH=" + strings.Join(rootexec.SearchPath, ":"),
 			"HOME=/home/scion",

@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
@@ -227,7 +229,7 @@ func (s *Supervisor) Run(ctx context.Context, args []string) (int, error) {
 	// that the child process needs to write to. Without this, the child (running as
 	// UID/GID from the credential drop) gets permission denied on its own home.
 	if s.config.UID > 0 && s.config.GID > 0 && s.config.Username != "" {
-		home := "/home/" + s.config.Username
+		home := resolveSupervisorHomeDir(s.config.Username)
 		err := chownRecursive(home, s.config.UID, s.config.GID, s.config.RequirePrivilegeDrop)
 		if err != nil {
 			log.Error("Failed to chown home directory %s: %v", home, err)
@@ -702,3 +704,43 @@ func logChownEntryError(name string, cerr error) {
 // it) without needing a real mount to exercise. The production value is
 // fixed; only tests reassign it, and always restore it afterward.
 var checkMountSource = fsutil.CheckMountSource
+
+var (
+	homeBaseDirMu         sync.RWMutex
+	homeBaseDir           = "/home"
+	homeBaseDirOverridden bool
+)
+
+// SetHomeBaseDirForTest redirects Supervisor.Run's home-directory chown base
+// from "/home" to dir for the duration of a test (or TestMain), returning a
+// cleanup function that restores the previous value. Under `go test`,
+// Supervisor.Run panics if it attempts to chown "/home/<username>" without
+// this override active, preventing a root test runner from mutating the
+// container's real /home/scion (ptone/scion#10004).
+func SetHomeBaseDirForTest(dir string) func() {
+	homeBaseDirMu.Lock()
+	origDir := homeBaseDir
+	origOverridden := homeBaseDirOverridden
+	homeBaseDir = dir
+	homeBaseDirOverridden = true
+	homeBaseDirMu.Unlock()
+
+	return func() {
+		homeBaseDirMu.Lock()
+		homeBaseDir = origDir
+		homeBaseDirOverridden = origOverridden
+		homeBaseDirMu.Unlock()
+	}
+}
+
+func resolveSupervisorHomeDir(username string) string {
+	homeBaseDirMu.RLock()
+	base := homeBaseDir
+	overridden := homeBaseDirOverridden
+	homeBaseDirMu.RUnlock()
+
+	if testing.Testing() && !overridden {
+		panic(fmt.Sprintf("scion/supervisor: Supervisor.Run attempted to chown /home/%s during a test without supervisor.SetHomeBaseDirForTest()", username))
+	}
+	return filepath.Join(base, username)
+}

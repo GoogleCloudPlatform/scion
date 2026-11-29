@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -27,7 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
-const (
+var (
 	execContainerMOTDPath          = "/etc/motd"
 	execContainerProfileScriptPath = "/etc/profile.d/scion-exec-container.sh"
 )
@@ -144,6 +145,9 @@ Detach with Ctrl-b d (typing exit starts a fresh shell).
 // no-op. Failures (e.g. non-root container or read-only /etc) are logged and
 // do not block container startup.
 func writeExecContainerMOTD() {
+	if testing.Testing() && (filepath.Clean(execContainerMOTDPath) == "/etc/motd" || strings.HasPrefix(filepath.Clean(execContainerProfileScriptPath), "/etc/")) {
+		panic("writeExecContainerMOTD: refusing to write real /etc paths under go test; redirect execContainerMOTDPath and execContainerProfileScriptPath")
+	}
 	if err := writeExecContainerMOTDAt(os.Getenv, execContainerMOTDPath, execContainerProfileScriptPath); err != nil {
 		log.Error("Failed to write execution container MOTD: %v", err)
 	}

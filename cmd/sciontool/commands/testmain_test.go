@@ -18,6 +18,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/metadata"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/supervisor"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging/loglevel"
 )
@@ -255,6 +256,9 @@ func TestMain(m *testing.M) {
 	sandboxHomeDir = tmpHome
 	conduitHostKeyDir = filepath.Join(tmpHome, "conduit-hostkey")
 	playwrightFfmpegSeedDir = filepath.Join(tmpHome, "scion-playwright-ffmpeg")
+	execContainerMOTDPath = filepath.Join(tmpHome, "etc", "motd")
+	execContainerProfileScriptPath = filepath.Join(tmpHome, "etc", "profile.d", "scion-exec-container.sh")
+	terminationLogPath = filepath.Join(tmpHome, "termination-log")
 	_ = os.Setenv("HOME", tmpHome)
 	_ = os.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
 	if err := disableGoTelemetry(filepath.Join(tmpHome, ".config")); err != nil {
@@ -284,6 +288,10 @@ func TestMain(m *testing.M) {
 	// the real ~/.scion/scion-token. SetTokenHome overrides that resolver
 	// directly.
 	restoreTokenHome := hub.SetTokenHome(tmpHome)
+	// Redirect Supervisor.Run's home-directory chown target away from the
+	// container's real /home/<username> so a test running as root with a
+	// non-zero target UID never recursively chowns /home/scion.
+	restoreSupervisorHomeBase := supervisor.SetHomeBaseDirForTest(filepath.Join(tmpHome, "home"))
 
 	privateTmpBase, err := os.MkdirTemp("", "sciontool-test-private-tmp-*")
 	if err != nil {
@@ -296,6 +304,10 @@ func TestMain(m *testing.M) {
 	// privateRootTmpDir var. Point it at this throwaway directory via the
 	// exported test seam instead of the real, root-owned "/run/scion/tmp".
 	restorePrivateRootTmpDir := substrate.SetPrivateRootTmpDirForTest(filepath.Join(privateTmpBase, "run", "scion", "tmp"))
+	// Keep shell-isolation RunInit tests that run as root off the real
+	// /run/sciontool/auth runtime token store.
+	runtimeTokenPathForInit = filepath.Join(privateTmpBase, "run", "sciontool", "auth", hub.TokenFile)
+	restoreRuntimeTokenStore := hub.SetRuntimeTokenStoreForTest(filepath.Join(privateTmpBase, "run"))
 
 	postTestMainScionEnv = make(map[string]string)
 	for _, entry := range os.Environ() {
@@ -305,7 +317,9 @@ func TestMain(m *testing.M) {
 	}
 
 	code := m.Run()
+	restoreRuntimeTokenStore()
 	restoreTokenHome()
+	restoreSupervisorHomeBase()
 	restorePrivateRootTmpDir()
 	if err := removeSandboxHome(privateTmpBase); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: failed to remove private-tmp-dir sandbox %s: %v\n", privateTmpBase, err)
