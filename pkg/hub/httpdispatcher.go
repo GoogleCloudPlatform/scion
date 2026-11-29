@@ -5111,6 +5111,11 @@ func (d *HTTPAgentDispatcher) DispatchAgentMessage(ctx context.Context, agent *s
 	}
 	ctx = withRecordedRuntime(ctx, agent.Runtime)
 
+	// Keep the unmodified caller StructuredMessage for cross-node forwarding
+	// (O2): legacyAttachmentCopy is not idempotent, so forwarding the original
+	// lets the owning hub apply legacyAttachmentCopy and issue capabilities once.
+	origStructuredMsg := structuredMsg
+
 	// Fresh capabilities on every attempt, retries included, from the plan
 	// the render site stored on the message (ptone/scion#4596).
 	// Under the legacy envelope (no rendered text) the plan is applied to
@@ -5130,9 +5135,31 @@ func (d *HTTPAgentDispatcher) DispatchAgentMessage(ctx context.Context, agent *s
 
 	err = d.client.MessageAgent(ctx, agent.RuntimeBrokerID, endpoint, agent.Slug, agent.ProjectID, message, interrupt, structuredMsg)
 	if errors.Is(err, errMessageForward) && d.events != nil && d.commandBus != nil {
-		return d.deferredMessage(ctx, agent, message, interrupt, structuredMsg)
+		return d.deferredMessage(ctx, agent, message, interrupt, origStructuredMsg)
 	}
 	return err
+}
+
+// messageDispatchWaitTimeout is the rolling wait window for deferredMessage;
+// defaults to dispatchRollingTimeout (90s) and is a var so tests can exercise
+// the ErrDispatchFailed rolling-timeout path with a live caller ctx (O5).
+var messageDispatchWaitTimeout = dispatchRollingTimeout
+
+// messageDispatchMaxClockSkewMargin caps the safety margin subtracted from
+// broker_dispatch.deadline_at so small hub clock skew does not cause the owning
+// hub to deliver after the originating waiter already timed out (O4).
+const messageDispatchMaxClockSkewMargin = time.Second
+
+func messageDispatchDeadline(dl time.Time, now time.Time) time.Time {
+	rem := dl.Sub(now)
+	if rem <= 0 {
+		return dl
+	}
+	margin := rem / 5
+	if margin > messageDispatchMaxClockSkewMargin {
+		margin = messageDispatchMaxClockSkewMargin
+	}
+	return dl.Add(-margin)
 }
 
 // deferredMessage forwards a message to the hub replica that owns the target
@@ -5183,8 +5210,9 @@ func (d *HTTPAgentDispatcher) deferredMessage(
 	// 1. Subscribe BEFORE writing intent so we don't miss the completion event.
 	eventCh, unsub := d.events.Subscribe("broker.dispatch." + dispatchID + ".done")
 
-	// 2. Insert the durable intent row (bounded by the caller's deadline when
-	//    set so an already-expired row is skipped on the owning hub).
+	// 2. Insert the durable intent row (bounded by the caller's deadline minus
+	//    a bounded clock-skew margin so an already-expired row is skipped on
+	//    the owning hub and reaped if never claimed).
 	dispatch := &store.BrokerDispatch{
 		ID:        dispatchID,
 		BrokerID:  agent.RuntimeBrokerID,
@@ -5195,7 +5223,8 @@ func (d *HTTPAgentDispatcher) deferredMessage(
 		Args:      argsJSON,
 	}
 	if dl, ok := ctx.Deadline(); ok {
-		dispatch.DeadlineAt = &dl
+		adjusted := messageDispatchDeadline(dl, time.Now())
+		dispatch.DeadlineAt = &adjusted
 	}
 	setBrokerDispatchInitiator(ctx, dispatch)
 	if err := d.store.InsertBrokerDispatch(ctx, dispatch); err != nil {
@@ -5212,8 +5241,9 @@ func (d *HTTPAgentDispatcher) deferredMessage(
 			"brokerID", agent.RuntimeBrokerID, "dispatchID", dispatchID, "error", err)
 	}
 
-	// 4. Wait synchronously for the owning hub to complete, bounded by ctx.
-	result, err := waitForDispatchDone(ctx, eventCh, unsub, d.store, dispatchID)
+	// 4. Wait synchronously for the owning hub to complete, bounded by ctx and
+	//    messageDispatchWaitTimeout.
+	result, err := waitForDispatchDone(ctx, eventCh, unsub, d.store, dispatchID, messageDispatchWaitTimeout)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDispatchFailed) {
 			// Bounded re-read: if the owning hub finished right as the deadline
@@ -5226,7 +5256,11 @@ func (d *HTTPAgentDispatcher) deferredMessage(
 					return nil
 				}
 				if row.State == store.DispatchStateFailed {
-					return dispatchFailureError(row)
+					derr := dispatchFailureError(row)
+					if errors.Is(derr, context.DeadlineExceeded) {
+						return ErrBrokerTimeout
+					}
+					return derr
 				}
 			}
 			return ErrBrokerTimeout
@@ -5234,7 +5268,11 @@ func (d *HTTPAgentDispatcher) deferredMessage(
 		return err
 	}
 	if result.State == store.DispatchStateFailed {
-		return dispatchFailureError(result)
+		derr := dispatchFailureError(result)
+		if errors.Is(derr, context.DeadlineExceeded) {
+			return ErrBrokerTimeout
+		}
+		return derr
 	}
 	return nil
 }

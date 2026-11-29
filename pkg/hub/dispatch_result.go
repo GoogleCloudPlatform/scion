@@ -15,12 +15,14 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -84,6 +86,30 @@ type dispatchFailureEnvelope struct {
 	// secret backend ("env_settings"); empty means secrets. A node that
 	// does not know the field rebuilds the secrets message.
 	SecretResolutionSource string `json:"secretResolutionSource,omitempty"`
+	// AgentIdleSuspending carries a pre-dispatch *errAgentIdleSuspending from
+	// the owning hub (e.g. local in-memory auto-suspend tracker or held agent)
+	// so the originating hub maps it to 409 or triggers auto-wake instead of
+	// returning 500 (ptone/scion#9944 O1).
+	AgentIdleSuspending *dispatchAgentIdleSuspending `json:"agentIdleSuspending,omitempty"`
+	// DeliveryMarkFailed carries a pre-dispatch *errDeliveryMarkFailed message
+	// so callers preserve isPreDispatchDeliveryError classification (O1).
+	DeliveryMarkFailed string `json:"deliveryMarkFailed,omitempty"`
+	// AgentNotMessageable carries a pre-dispatch *errAgentNotMessageable (shell
+	// execution container) so callers preserve non-retryable classification (O1).
+	AgentNotMessageable *dispatchAgentRef `json:"agentNotMessageable,omitempty"`
+}
+
+type dispatchAgentIdleSuspending struct {
+	AgentID       string `json:"agentId,omitempty"`
+	AgentSlug     string `json:"agentSlug,omitempty"`
+	Phase         string `json:"phase,omitempty"`
+	ClaimActive   bool   `json:"claimActive,omitempty"`
+	SuspendReason string `json:"suspendReason,omitempty"`
+}
+
+type dispatchAgentRef struct {
+	AgentID   string `json:"agentId,omitempty"`
+	AgentSlug string `json:"agentSlug,omitempty"`
 }
 
 // dispatchIdentityNotMapped is the wire form of an
@@ -124,6 +150,9 @@ var dispatchHubSentinels = []struct {
 	{"start_broker_not_connected", errStartBrokerNotConnected},
 	{"start_request_not_sent", errStartRequestNotSent},
 	{"start_run_not_begun", errStartRunNotBegun},
+	{"broker_timeout", ErrBrokerTimeout},
+	{"message_deferred", ErrMessageDeferred},
+	{"deadline_exceeded", context.DeadlineExceeded},
 }
 
 // dispatchHubError is a failure the executing node returned with hub
@@ -189,8 +218,38 @@ func dispatchFailureResult(execErr error) string {
 		env.SecretResolution = true
 		env.SecretResolutionSource = string(secretResolutionSourceOf(execErr))
 	}
+	var idleErr *errAgentIdleSuspending
+	if errors.As(execErr, &idleErr) && idleErr != nil {
+		d := &dispatchAgentIdleSuspending{
+			ClaimActive:   idleErr.claimActive,
+			SuspendReason: string(idleErr.suspendReason),
+		}
+		if idleErr.agent != nil {
+			d.AgentID = idleErr.agent.ID
+			d.AgentSlug = idleErr.agent.Slug
+			d.Phase = idleErr.agent.Phase
+			if d.SuspendReason == "" {
+				d.SuspendReason = idleErr.agent.SuspendReason
+			}
+		}
+		env.AgentIdleSuspending = d
+	}
+	var markErr *errDeliveryMarkFailed
+	if errors.As(execErr, &markErr) && markErr != nil {
+		env.DeliveryMarkFailed = markErr.Error()
+	}
+	var notMsgErr *errAgentNotMessageable
+	if errors.As(execErr, &notMsgErr) && notMsgErr != nil {
+		ref := &dispatchAgentRef{}
+		if notMsgErr.agent != nil {
+			ref.AgentID = notMsgErr.agent.ID
+			ref.AgentSlug = notMsgErr.agent.Slug
+		}
+		env.AgentNotMessageable = ref
+	}
 	if env.BrokerError == nil && env.EnvStillMissing == nil && len(env.HubErrors) == 0 && env.RuntimeTargetRefusal == nil &&
-		!env.AgentDeleted && env.IdentityNotMapped == nil && !env.SecretResolution {
+		!env.AgentDeleted && env.IdentityNotMapped == nil && !env.SecretResolution &&
+		env.AgentIdleSuspending == nil && env.DeliveryMarkFailed == "" && env.AgentNotMessageable == nil {
 		return ""
 	}
 	out, err := json.Marshal(env)
@@ -225,6 +284,36 @@ func dispatchFailureError(d *store.BrokerDispatch) error {
 			Account: r.Account, Profile: r.Profile, Broker: r.Broker, Namespace: r.Namespace,
 			CloudRun: r.CloudRun, Agent: r.Agent, Mode: r.Mode,
 		})
+	}
+	if env != nil && env.AgentIdleSuspending != nil {
+		r := env.AgentIdleSuspending
+		var ag *store.Agent
+		if r.AgentID != "" || r.AgentSlug != "" || r.Phase != "" || r.SuspendReason != "" {
+			ag = &store.Agent{
+				ID:            r.AgentID,
+				Slug:          r.AgentSlug,
+				Phase:         r.Phase,
+				SuspendReason: r.SuspendReason,
+			}
+		}
+		return fmt.Errorf("dispatch %s failed: %w", d.Op, &errAgentIdleSuspending{
+			agent:         ag,
+			claimActive:   r.ClaimActive,
+			suspendReason: state.SuspendReason(r.SuspendReason),
+		})
+	}
+	if env != nil && env.DeliveryMarkFailed != "" {
+		return fmt.Errorf("dispatch %s failed: %w", d.Op, &errDeliveryMarkFailed{err: errors.New(env.DeliveryMarkFailed)})
+	}
+	if env != nil && env.AgentNotMessageable != nil {
+		var ag *store.Agent
+		if env.AgentNotMessageable.AgentID != "" || env.AgentNotMessageable.AgentSlug != "" {
+			ag = &store.Agent{
+				ID:   env.AgentNotMessageable.AgentID,
+				Slug: env.AgentNotMessageable.AgentSlug,
+			}
+		}
+		return fmt.Errorf("dispatch %s failed: %w", d.Op, &errAgentNotMessageable{agent: ag})
 	}
 	if se := brokerErrorFromEnvelope(env); se != nil {
 		return fmt.Errorf("dispatch %s failed: %w", d.Op, se)

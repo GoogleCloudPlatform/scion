@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -320,6 +321,451 @@ func TestDeferredMessage_TimeoutDoesNotRetryOrDuplicate(t *testing.T) {
 			row, err := cs.GetBrokerDispatch(ctx, dID)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantState, row.State)
+			assert.Empty(t, row.Args, "message broker_dispatch.args must be scrubbed on terminal state %s", tc.wantState)
 		})
 	}
+}
+
+// TestDeferredMessage_RollingTimeoutDoesNotRetryOrDuplicate (O5) pins that when
+// waitForDispatchDone expires on the rolling timeout (ErrDispatchFailed) while
+// the caller's context is still live, deferredMessage returns ErrBrokerTimeout
+// (never ErrMessageDeferred), so dispatchWithBrokerRetry does NOT retry and
+// inserts only a single broker_dispatch row.
+func TestDeferredMessage_RollingTimeoutDoesNotRetryOrDuplicate(t *testing.T) {
+	origTimeout := messageDispatchWaitTimeout
+	messageDispatchWaitTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { messageDispatchWaitTimeout = origTimeout })
+
+	ctx := context.Background()
+	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "p", Slug: "p-" + uuid.NewString()[:8], OwnerID: uuid.NewString()}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+	brokerID := uuid.NewString()
+	require.NoError(t, cs.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID: brokerID, Name: "b", Slug: "b-" + uuid.NewString()[:8], Status: store.BrokerStatusOnline,
+	}))
+	ag := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "a-" + uuid.NewString()[:8],
+		Name:            "a",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		Phase:           string(state.PhaseRunning),
+	}
+	require.NoError(t, cs.CreateAgent(ctx, ag))
+
+	events := NewChannelEventPublisher()
+	defer events.Close()
+
+	fc := &forwardTriggerClient{returnErr: errMessageForward}
+	disp := NewHTTPAgentDispatcherWithClient(cs, fc, false, slog.Default())
+	disp.SetCrossNodeDeps(events, NoopCommandBus{})
+
+	// Caller context stays live well past the 80ms rolling wait timeout.
+	liveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	err := dispatchWithBrokerRetry(liveCtx, noopMarker(ag), nil, disp, ag, "rolling timeout", false, nil)
+	require.ErrorIs(t, err, ErrBrokerTimeout, "rolling timeout must surface as ErrBrokerTimeout, not ErrMessageDeferred")
+	require.NoError(t, liveCtx.Err(), "caller context must still be live when rolling timeout returns")
+	assert.Equal(t, int32(1), fc.calls.Load(), "dispatchWithBrokerRetry must NOT retry after rolling timeout")
+
+	pending, err := cs.ListPendingDispatch(ctx, brokerID)
+	require.NoError(t, err)
+	assert.Len(t, pending, 1, "exactly one broker_dispatch row must be inserted")
+}
+
+// TestExecDispatchMessage_ForwardedRedriveAndLiveSend (R1) verifies that a
+// forwarded hold re-drive of a claimed dispatched row while the redrive-lease
+// agent_delivery_holds marker is still present delivers to the broker exactly
+// once and does NOT re-hold the row in awaiting_session, and that a normal
+// live send without a hold marker also delivers once.
+func TestExecDispatchMessage_ForwardedRedriveAndLiveSend(t *testing.T) {
+	ctx := context.Background()
+	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "p", Slug: "p-" + uuid.NewString()[:8], OwnerID: uuid.NewString()}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+	brokerID := uuid.NewString()
+	require.NoError(t, cs.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID: brokerID, Name: "b", Slug: "b-" + uuid.NewString()[:8], Status: store.BrokerStatusOnline,
+	}))
+	ag := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "a-" + uuid.NewString()[:8],
+		Name:            "a",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		Runtime:         "cloudrun",
+		Phase:           string(state.PhaseRunning),
+	}
+	require.NoError(t, cs.CreateAgent(ctx, ag))
+	_, err := cs.SetAgentRunID(ctx, ag.ID, uuid.NewString(), nil)
+	require.NoError(t, err)
+
+	var dispatches atomic.Int32
+	ownerDisp := &reconcileTestDispatcher{
+		onMessage: func(*store.Agent, string) error {
+			dispatches.Add(1)
+			return nil
+		},
+	}
+	ownerSrv := &Server{
+		store:             cs,
+		instanceID:        "hub-owner",
+		agentLifecycleLog: slog.Default(),
+	}
+	ownerSrv.SetDispatcher(ownerDisp)
+	ownerSrv.execDispatch = ownerSrv.executeDispatch
+
+	t.Run("forwarded_redrive_with_lease_marker", func(t *testing.T) {
+		dispatches.Store(0)
+		msgID := uuid.NewString()
+		require.NoError(t, cs.CreateMessage(ctx, &store.Message{
+			ID:            msgID,
+			ProjectID:     proj.ID,
+			Sender:        "user:u1",
+			SenderID:      proj.OwnerID,
+			Recipient:     "agent:" + ag.Slug,
+			RecipientID:   ag.ID,
+			Msg:           "held redrive body",
+			Type:          messages.TypeInstruction,
+			AgentID:       ag.ID,
+			DispatchState: store.MessageDispatchDispatched,
+		}))
+
+		// Simulate the hold lifecycle: bind -> unbind with no_session proof ->
+		// HoldMessageAwaitingSession -> acquire redrive lease -> ClaimHeldMessages.
+		// After ClaimHeldMessages, the row is "dispatched" while the
+		// agent_delivery_holds marker remains present (held_count=0, future hold_until).
+		delID := "del-" + uuid.NewString()[:8]
+		bindRes, err := cs.BindMessageDelivery(ctx, ag.ID, delID, []string{msgID}, time.Now())
+		require.NoError(t, err)
+		require.Equal(t, store.DeliveryBound, bindRes.Result)
+		require.NoError(t, cs.UnbindMessageDeliveryWithProof(ctx, delID, []string{msgID}, store.MessageNotReachedNoSession))
+
+		held, err := cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+			MessageID:   msgID,
+			AgentID:     ag.ID,
+			MaxProofAge: 2 * time.Minute,
+			HoldTTL:     10 * time.Minute,
+			MaxHeld:     100,
+		})
+		require.NoError(t, err)
+		require.True(t, held)
+
+		acquired, err := cs.AcquireAgentRedriveLease(ctx, ag.ID, "hub-redrive", 2*time.Minute)
+		require.NoError(t, err)
+		require.True(t, acquired)
+
+		claimed, err := cs.ClaimHeldMessages(store.WithRedriveLeaseOwner(ctx, "hub-redrive"), ag.ID, 64)
+		require.NoError(t, err)
+		require.Len(t, claimed, 1)
+		hasHold, err := cs.HasAgentDeliveryHold(ctx, ag.ID)
+		require.NoError(t, err)
+		require.True(t, hasHold, "redrive-lease marker must remain present during re-drive")
+
+		argsJSON, err := MarshalDispatchArgs(&MessageDispatchArgs{
+			MessageID:       msgID,
+			Message:         "held redrive body",
+			StoredMessageID: msgID,
+		})
+		require.NoError(t, err)
+		dl := time.Now().Add(30 * time.Second)
+		dID := uuid.NewString()
+		require.NoError(t, cs.InsertBrokerDispatch(ctx, &store.BrokerDispatch{
+			ID:         dID,
+			BrokerID:   brokerID,
+			AgentID:    ag.ID,
+			AgentSlug:  ag.Slug,
+			ProjectID:  proj.ID,
+			Op:         brokerDispatchOpMessage,
+			Args:       argsJSON,
+			DeadlineAt: &dl,
+		}))
+
+		ownerSrv.reconcileBroker(ctx, brokerID)
+		assert.Equal(t, int32(1), dispatches.Load(), "forwarded hold re-drive must deliver exactly once")
+
+		msgRow, err := cs.GetMessage(ctx, msgID)
+		require.NoError(t, err)
+		assert.NotEqual(t, store.MessageDispatchAwaitingSession, msgRow.DispatchState, "forwarded re-drive must not be re-held")
+
+		dRow, err := cs.GetBrokerDispatch(ctx, dID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStateDone, dRow.State)
+		assert.Empty(t, dRow.Args, "done message broker_dispatch.args must be scrubbed")
+
+		require.NoError(t, cs.ReleaseAgentRedriveLease(ctx, ag.ID, "hub-redrive"))
+	})
+
+	t.Run("live_send_without_hold_marker", func(t *testing.T) {
+		dispatches.Store(0)
+		msgID := uuid.NewString()
+		require.NoError(t, cs.CreateMessage(ctx, &store.Message{
+			ID:            msgID,
+			ProjectID:     proj.ID,
+			Sender:        "user:u1",
+			SenderID:      proj.OwnerID,
+			Recipient:     "agent:" + ag.Slug,
+			RecipientID:   ag.ID,
+			Msg:           "live send body",
+			Type:          messages.TypeInstruction,
+			AgentID:       ag.ID,
+			DispatchState: store.MessageDispatchDispatched,
+		}))
+		argsJSON, err := MarshalDispatchArgs(&MessageDispatchArgs{
+			MessageID:       msgID,
+			Message:         "live send body",
+			StoredMessageID: msgID,
+		})
+		require.NoError(t, err)
+		dl := time.Now().Add(30 * time.Second)
+		dID := uuid.NewString()
+		require.NoError(t, cs.InsertBrokerDispatch(ctx, &store.BrokerDispatch{
+			ID:         dID,
+			BrokerID:   brokerID,
+			AgentID:    ag.ID,
+			AgentSlug:  ag.Slug,
+			ProjectID:  proj.ID,
+			Op:         brokerDispatchOpMessage,
+			Args:       argsJSON,
+			DeadlineAt: &dl,
+		}))
+
+		ownerSrv.reconcileBroker(ctx, brokerID)
+		assert.Equal(t, int32(1), dispatches.Load(), "live send must deliver exactly once")
+		dRow, err := cs.GetBrokerDispatch(ctx, dID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStateDone, dRow.State)
+		assert.Empty(t, dRow.Args)
+	})
+}
+
+// TestBrokerDispatch_MessageArgsScrubbedAndReaped (R2) verifies that
+// broker_dispatch.args for op "message" is scrubbed on done, failed,
+// ReapExpiredPendingDispatch (past deadline_at), and ReapStuckDispatch.
+func TestBrokerDispatch_MessageArgsScrubbedAndReaped(t *testing.T) {
+	ctx := context.Background()
+	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
+	brokerID := uuid.NewString()
+	const secretBody = "SENSITIVE_MESSAGE_BODY_R2"
+
+	insertMsgDispatch := func(t *testing.T, deadline *time.Time) string {
+		t.Helper()
+		id := uuid.NewString()
+		argsJSON, err := MarshalDispatchArgs(&MessageDispatchArgs{
+			MessageID: uuid.NewString(),
+			Message:   secretBody,
+		})
+		require.NoError(t, err)
+		require.NoError(t, cs.InsertBrokerDispatch(ctx, &store.BrokerDispatch{
+			ID:         id,
+			BrokerID:   brokerID,
+			Op:         brokerDispatchOpMessage,
+			Args:       argsJSON,
+			DeadlineAt: deadline,
+		}))
+		return id
+	}
+
+	t.Run("done_scrubs_args", func(t *testing.T) {
+		id := insertMsgDispatch(t, nil)
+		claimed, err := cs.ClaimBrokerDispatch(ctx, id, "hub-a")
+		require.NoError(t, err)
+		require.True(t, claimed)
+		require.NoError(t, cs.CompleteBrokerDispatch(ctx, id, ""))
+		row, err := cs.GetBrokerDispatch(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStateDone, row.State)
+		assert.Empty(t, row.Args)
+		assert.NotContains(t, row.Args, secretBody)
+	})
+
+	t.Run("failed_scrubs_args", func(t *testing.T) {
+		id := insertMsgDispatch(t, nil)
+		claimed, err := cs.ClaimBrokerDispatch(ctx, id, "hub-a")
+		require.NoError(t, err)
+		require.True(t, claimed)
+		require.NoError(t, cs.FailBrokerDispatch(ctx, id, "boom", ""))
+		row, err := cs.GetBrokerDispatch(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStateFailed, row.State)
+		assert.Empty(t, row.Args)
+		assert.NotContains(t, row.Args, secretBody)
+	})
+
+	t.Run("reap_expired_pending_past_deadline_scrubs_args", func(t *testing.T) {
+		past := time.Now().Add(-time.Second)
+		id := insertMsgDispatch(t, &past)
+		// staleBefore is far in the past so reaping must happen via deadline_at.
+		reaped, err := cs.ReapExpiredPendingDispatch(ctx, time.Now().Add(-time.Hour))
+		require.NoError(t, err)
+		assert.Equal(t, 1, reaped)
+		row, err := cs.GetBrokerDispatch(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStateFailed, row.State)
+		assert.Empty(t, row.Args)
+		assert.NotContains(t, row.Args, secretBody)
+	})
+
+	t.Run("reap_stuck_in_progress_scrubs_args", func(t *testing.T) {
+		past := time.Now().Add(-time.Second)
+		id := insertMsgDispatch(t, &past)
+		claimed, err := cs.ClaimBrokerDispatch(ctx, id, "hub-a")
+		require.NoError(t, err)
+		require.True(t, claimed)
+		// maxAttempts=0 forces immediate terminal fail in ReapStuckDispatch.
+		_, failed, err := cs.ReapStuckDispatch(ctx, time.Now().Add(-time.Hour), 0)
+		require.NoError(t, err)
+		assert.Equal(t, 1, failed)
+		row, err := cs.GetBrokerDispatch(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStateFailed, row.State)
+		assert.Empty(t, row.Args)
+		assert.NotContains(t, row.Args, secretBody)
+	})
+}
+
+// TestDispatchFailureError_MessageTypedErrorsRoundTrip (O1) verifies that
+// pre-dispatch and timeout errors preserve their concrete types / sentinels
+// across broker_dispatch.result so originating hubs classify 409, auto-wake,
+// and broker-unreachable identically to local dispatch.
+func TestDispatchFailureError_MessageTypedErrorsRoundTrip(t *testing.T) {
+	t.Run("agent_idle_suspending", func(t *testing.T) {
+		orig := &errAgentIdleSuspending{
+			agent:         &store.Agent{ID: "ag-1", Slug: "worker-1", Phase: string(state.PhaseRunning)},
+			claimActive:   true,
+			suspendReason: state.SuspendReasonIdle,
+		}
+		res := dispatchFailureResult(orig)
+		require.NotEmpty(t, res)
+		rebuilt := dispatchFailureError(&store.BrokerDispatch{Op: brokerDispatchOpMessage, Error: orig.Error(), Result: res})
+		var got *errAgentIdleSuspending
+		require.ErrorAs(t, rebuilt, &got)
+		assert.True(t, got.claimActive)
+		assert.Equal(t, state.SuspendReasonIdle, got.suspendReason)
+		require.NotNil(t, got.agent)
+		assert.Equal(t, "worker-1", got.agent.Slug)
+	})
+
+	t.Run("delivery_mark_failed", func(t *testing.T) {
+		orig := &errDeliveryMarkFailed{err: errors.New("db locked")}
+		res := dispatchFailureResult(orig)
+		require.NotEmpty(t, res)
+		rebuilt := dispatchFailureError(&store.BrokerDispatch{Op: brokerDispatchOpMessage, Error: orig.Error(), Result: res})
+		var got *errDeliveryMarkFailed
+		require.ErrorAs(t, rebuilt, &got)
+		assert.True(t, isPreDispatchDeliveryError(rebuilt))
+	})
+
+	t.Run("agent_not_messageable", func(t *testing.T) {
+		orig := &errAgentNotMessageable{agent: &store.Agent{ID: "ag-2", Slug: "shell-1"}}
+		res := dispatchFailureResult(orig)
+		require.NotEmpty(t, res)
+		rebuilt := dispatchFailureError(&store.BrokerDispatch{Op: brokerDispatchOpMessage, Error: orig.Error(), Result: res})
+		var got *errAgentNotMessageable
+		require.ErrorAs(t, rebuilt, &got)
+		assert.True(t, isPreDispatchDeliveryError(rebuilt))
+	})
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"broker_timeout", ErrBrokerTimeout},
+		{"message_deferred", ErrMessageDeferred},
+		{"deadline_exceeded", context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := dispatchFailureResult(tc.err)
+			require.NotEmpty(t, res)
+			rebuilt := dispatchFailureError(&store.BrokerDispatch{Op: brokerDispatchOpMessage, Error: tc.err.Error(), Result: res})
+			assert.ErrorIs(t, rebuilt, tc.err)
+		})
+	}
+}
+
+// TestDeferredMessage_ForwardsOriginalStructuredMessage (O2) verifies that
+// DispatchAgentMessage forwards the unmodified caller StructuredMessage (not
+// the legacyAttachmentCopy) so the owning hub applies legacyAttachmentCopy
+// once instead of duplicating legacy attachment lines.
+func TestDeferredMessage_ForwardsOriginalStructuredMessage(t *testing.T) {
+	ctx := context.Background()
+	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "p", Slug: "p-" + uuid.NewString()[:8], OwnerID: uuid.NewString()}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+	brokerID := uuid.NewString()
+	require.NoError(t, cs.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID: brokerID, Name: "b", Slug: "b-" + uuid.NewString()[:8], Status: store.BrokerStatusOnline,
+	}))
+	ag := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "a-" + uuid.NewString()[:8],
+		Name:            "a",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		Phase:           string(state.PhaseRunning),
+	}
+	require.NoError(t, cs.CreateAgent(ctx, ag))
+
+	events := NewChannelEventPublisher()
+	defer events.Close()
+
+	fc := &forwardTriggerClient{returnErr: errMessageForward}
+	disp := NewHTTPAgentDispatcherWithClient(cs, fc, false, slog.Default())
+	disp.SetCrossNodeDeps(events, NoopCommandBus{})
+
+	origSM := &messages.StructuredMessage{
+		Version:   messages.Version,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Sender:    "user:u1",
+		Recipient: "agent:" + ag.Slug,
+		Msg:       "plain body without rendered DeliveryText",
+		Type:      messages.TypeInstruction,
+		AttachmentPlan: []messages.AttachmentPlanEntry{
+			{
+				Delivery: messages.AttachmentDelivery{
+					ArtifactID: uuid.NewString(),
+					MessageID:  uuid.NewString(),
+					Name:       "doc.txt",
+					MimeType:   "text/plain",
+					Size:       42,
+					SHA256:     strings.Repeat("a", 64),
+				},
+				InboxPath: "~/.scion/inbox/m1/doc.txt",
+				Name:      "doc.txt",
+				State:     messages.AttachmentDeliverable,
+			},
+		},
+	}
+
+	shortCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	_ = disp.DispatchAgentMessage(shortCtx, ag, origSM.Msg, false, origSM)
+
+	pending, err := cs.ListPendingDispatch(ctx, brokerID)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+
+	gotArgs, err := UnmarshalMessageArgs(pending[0].Args)
+	require.NoError(t, err)
+	require.NotNil(t, gotArgs.StructuredMsg)
+	assert.Equal(t, "plain body without rendered DeliveryText", gotArgs.StructuredMsg.Msg,
+		"forwarded StructuredMsg must be the unmodified original, not legacyAttachmentCopy")
+	assert.Empty(t, gotArgs.StructuredMsg.Attachments,
+		"legacyAttachmentCopy must not have populated Attachments before forwarding")
+	assert.Len(t, gotArgs.AttachmentPlan, 1)
+}
+
+// TestMessageDispatchDeadline_ClockSkewMargin (O4) verifies that
+// messageDispatchDeadline subtracts a bounded safety margin from the caller's
+// deadline.
+func TestMessageDispatchDeadline_ClockSkewMargin(t *testing.T) {
+	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	assert.Equal(t, now.Add(29*time.Second), messageDispatchDeadline(now.Add(30*time.Second), now))
+	assert.Equal(t, now.Add(1600*time.Millisecond), messageDispatchDeadline(now.Add(2*time.Second), now))
+	assert.Equal(t, now.Add(320*time.Millisecond), messageDispatchDeadline(now.Add(400*time.Millisecond), now))
 }

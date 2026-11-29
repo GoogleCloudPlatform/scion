@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -773,11 +774,15 @@ func (s *Server) execDispatchMessage(ctx context.Context, d store.BrokerDispatch
 			}
 		}
 	}
-	// A held agent (ptone/scion#3433) is never delivered to.
+	// A held agent (ptone/scion#3433) is never delivered to. Surface as
+	// *errAgentIdleSuspending so the originating hub maps it to 409 rather
+	// than a generic 500 (O1).
 	if held, err := s.agentHeld(ctx, agent.ID); err != nil {
 		return "", fmt.Errorf("agent %s hold lookup: %w", agent.ID, err)
 	} else if held {
-		return "", fmt.Errorf("agent %s is suspended", agent.ID)
+		heldAgent := *agent
+		heldAgent.Phase = string(state.PhaseSuspended)
+		return "", &errAgentIdleSuspending{agent: &heldAgent}
 	}
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
@@ -795,9 +800,10 @@ func (s *Server) execDispatchMessage(ctx context.Context, d store.BrokerDispatch
 		defer cancel()
 	}
 
-	if _, err := s.holdOrDispatch(dispatchCtx, agent, args.MessageID, nil, func() error {
-		return dispatchMarkedAgentMessage(dispatchCtx, s.deliveryMarker(), nil, nil, dispatcher, agent, args.Message, args.Interrupt, sm)
-	}); err != nil {
+	// Replay the exact layer that was forwarded: the originating hub already
+	// applied holdOrDispatch (or intentionally bypassed it during hold
+	// re-drive, where the redrive-lease marker stays present; R1).
+	if err := dispatchMarkedAgentMessage(dispatchCtx, s.deliveryMarker(), nil, nil, dispatcher, agent, args.Message, args.Interrupt, sm); err != nil {
 		return "", fmt.Errorf("dispatch message: %w", err)
 	}
 	return "", nil
