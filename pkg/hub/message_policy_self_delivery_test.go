@@ -334,9 +334,17 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 		}))
 
 		rr := sliceBSendE3b(t, f, f.sender, sibling, map[string]any{
-			"message":   "hello sibling",
-			"thread_id": "dm:" + f.sender.ID + ":" + f.sender.ID,
-			"metadata":  map[string]string{"self": "true", "recipient_id": f.sender.ID},
+			"structured_message": map[string]any{
+				"version":      messages.Version,
+				"sender":       "agent:" + f.sender.Slug,
+				"sender_id":    f.sender.ID,
+				"recipient":    "agent:" + sibling.Slug,
+				"recipient_id": sibling.ID,
+				"msg":          "hello sibling",
+				"type":         messages.TypeInstruction,
+				"thread_id":    "dm:" + f.sender.ID + ":" + f.sender.ID,
+				"metadata":     map[string]string{"self": "true", "recipient_id": f.sender.ID},
+			},
 		})
 		require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
 		assert.Equal(t, int32(1), providerCalls.Load())
@@ -368,8 +376,16 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 		// ExecuteAgentDM receives convKind="group", so policy evaluates and rejects.
 		sliceBResetDispatcher(f.dispatcher)
 		rrGroup := sliceBSendE3b(t, f, f.sender, f.sender, map[string]any{
-			"message":         "attempting policy bypass into group",
-			"conversation_id": f.groupConv.ID,
+			"structured_message": map[string]any{
+				"version":         messages.Version,
+				"sender":          "agent:" + f.sender.Slug,
+				"sender_id":       f.sender.ID,
+				"recipient":       "agent:" + f.sender.Slug,
+				"recipient_id":    f.sender.ID,
+				"msg":             "attempting policy bypass into group",
+				"type":            messages.TypeInstruction,
+				"conversation_id": f.groupConv.ID,
+			},
 		})
 		require.Equal(t, http.StatusUnprocessableEntity, rrGroup.Code, rrGroup.Body.String())
 		assert.Empty(t, f.dispatcher.getCalls(), "rejected group-context self-send must not dispatch")
