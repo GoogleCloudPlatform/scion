@@ -1,0 +1,353 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// @vitest-environment happy-dom
+
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { apiFetch } from '../../../client/api.js';
+import { showConfirm } from '../confirm-dialog.js';
+import { showToast } from '../../../utils/toast.js';
+import {
+  CONVERSATION_LIFECYCLE_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../../../utils/feature-flags.js';
+import type { ChatDMListEntry } from '../../../client/chat-unread-dms.js';
+import type { ChatSpace, ChatSpaceThread } from './chat-space-rail.js';
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- `el` is the rail
+   custom element accessed through its private fields, matching sibling
+   chat-space-rail-*.test.ts files. */
+
+vi.mock('../../../client/api.js', async () => {
+  const actual =
+    await vi.importActual<typeof import('../../../client/api.js')>('../../../client/api.js');
+  return {
+    ...actual,
+    apiFetch: vi.fn(() => Promise.resolve(new Response('{}', { status: 200 }))),
+  };
+});
+
+vi.mock('../confirm-dialog.js', () => ({
+  showConfirm: vi.fn(() => Promise.resolve(true)),
+}));
+
+vi.mock('../../../utils/toast.js', () => ({
+  showToast: vi.fn(),
+}));
+
+const apiFetchMock = vi.mocked(apiFetch);
+const showConfirmMock = vi.mocked(showConfirm);
+const showToastMock = vi.mocked(showToast);
+
+const SPACE: ChatSpace = {
+  projectId: 'proj-1',
+  projectName: 'Alpha',
+  projectSlug: 'alpha',
+  unreadCount: 0,
+  hasUnreadMention: false,
+};
+
+const THREAD_ACTIVE: ChatSpaceThread = {
+  id: 'topic-1',
+  name: 'general',
+  isGeneral: true,
+  pinned: false,
+  conversationId: 'conv-topic-1',
+  hasUnread: false,
+  hasUnreadMention: false,
+};
+
+const DM_AGENT: ChatDMListEntry = {
+  conversationKey: 'dm:user:u1:agent:a1',
+  conversationId: 'conv-dm-agent',
+  peerId: 'a1',
+  peerKind: 'agent',
+  peerName: 'worker-bot',
+  lastMessageId: 'msg-1',
+  hasUnread: true,
+  muted: false,
+};
+
+const DM_USER: ChatDMListEntry = {
+  conversationKey: 'dm:user:u1:user:u2',
+  conversationId: 'conv-dm-user',
+  peerId: 'u2',
+  peerKind: 'user',
+  peerName: 'Alice',
+  lastMessageId: 'msg-2',
+  hasUnread: true,
+  muted: false,
+};
+
+async function mountRail(opts?: {
+  spaces?: ChatSpace[];
+  threads?: ChatSpaceThread[];
+  dms?: ChatDMListEntry[];
+  filter?: 'all' | 'unread';
+  selectedProjectId?: string;
+}): Promise<any> {
+  const el = document.createElement('scion-chat-space-rail') as any;
+  document.body.appendChild(el);
+  await new Promise((r) => setTimeout(r, 0));
+  el.currentUserId = 'u1';
+  el.spaces = opts?.spaces ?? [SPACE];
+  el.threadsBySpace = new Map([[SPACE.projectId, opts?.threads ?? [THREAD_ACTIVE]]]);
+  el.collapsedSpaces = new Set<string>();
+  el.loading = false;
+  el.dms = opts?.dms ?? [DM_AGENT, DM_USER];
+  el.selectedProjectId = opts?.selectedProjectId ?? SPACE.projectId;
+  if (opts?.filter) el.spaceFilter = opts.filter;
+  await el.updateComplete;
+  return el;
+}
+
+describe('scion-chat-space-rail conversation lifecycle', () => {
+  beforeAll(async () => {
+    await import('./chat-space-rail.js');
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetServerFlagStateForTests();
+    delete window.__SCION_FEATURES__;
+    apiFetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
+    showConfirmMock.mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
+    document.body.innerHTML = '';
+  });
+
+  it('hides all lifecycle affordances when hub.conversation_lifecycle is off (criterion 18)', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, false);
+    const el = await mountRail({ filter: 'unread' });
+
+    expect(el.shadowRoot.querySelector('[data-archived-section]')).toBeNull();
+    expect(el.shadowRoot.querySelector('[data-dm-menu-btn]')).toBeNull();
+
+    // Right-clicking a DM row opens no menu
+    const dmRow = el.shadowRoot.querySelector('.dm-item') as HTMLElement;
+    expect(dmRow).not.toBeNull();
+    dmRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector('.context-menu')).toBeNull();
+
+    // Thread menu does not offer Archive
+    const actions = el.threadMenuActions(THREAD_ACTIVE, SPACE.projectId);
+    expect(actions.some((a: { id: string }) => a.id === 'archive' || a.id === 'unarchive')).toBe(
+      false
+    );
+  });
+
+  it('offers DM menu actions and deletes agent/user DMs with peer-specific copy (criterion 14)', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const el = await mountRail({ filter: 'unread' });
+
+    const menuBtns = el.shadowRoot.querySelectorAll('[data-dm-menu-btn]');
+    expect(menuBtns.length).toBe(2);
+
+    // Open menu on agent DM
+    (menuBtns[0] as HTMLButtonElement).click();
+    await el.updateComplete;
+    const menuItems = Array.from(
+      el.shadowRoot.querySelectorAll('.context-menu .context-menu-item')
+    ).map((n) => (n as HTMLElement).textContent?.trim());
+    expect(menuItems).toContain('Mark as read');
+    expect(menuItems).toContain('Archive');
+    expect(menuItems).toContain('Copy as Markdown');
+    expect(menuItems).toContain('Download as Markdown');
+    expect(menuItems).toContain('Delete');
+
+    // Delete agent DM
+    apiFetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const deletedEvents: CustomEvent[] = [];
+    el.addEventListener('conversation-deleted', (e: Event) => deletedEvents.push(e as CustomEvent));
+    const deleteBtn = Array.from(
+      el.shadowRoot.querySelectorAll('.context-menu .context-menu-item')
+    ).find((n) => (n as HTMLElement).textContent?.includes('Delete')) as HTMLElement;
+    deleteBtn.click();
+    await vi.waitFor(() => {
+      expect(apiFetchMock).toHaveBeenCalledWith('/api/v1/conversations/conv-dm-agent', {
+        method: 'DELETE',
+      });
+    });
+    expect(showConfirmMock).toHaveBeenCalledWith(
+      "Delete your conversation with worker-bot? It's removed for everyone in it. This can't be undone.",
+      expect.objectContaining({ variant: 'danger' })
+    );
+    expect(el.dms.map((d: ChatDMListEntry) => d.conversationKey)).toEqual([
+      DM_USER.conversationKey,
+    ]);
+    expect(deletedEvents).toHaveLength(1);
+    expect(deletedEvents[0].detail.conversationKey).toBe(DM_AGENT.conversationKey);
+
+    // Delete user-to-user DM checks peer-named copy
+    apiFetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await el.updateComplete;
+    const remainingBtn = el.shadowRoot.querySelector('[data-dm-menu-btn]') as HTMLButtonElement;
+    remainingBtn.click();
+    await el.updateComplete;
+    const deleteBtn2 = Array.from(
+      el.shadowRoot.querySelectorAll('.context-menu .context-menu-item')
+    ).find((n) => (n as HTMLElement).textContent?.includes('Delete')) as HTMLElement;
+    deleteBtn2.click();
+    await vi.waitFor(() => {
+      expect(apiFetchMock).toHaveBeenCalledWith('/api/v1/conversations/conv-dm-user', {
+        method: 'DELETE',
+      });
+    });
+    expect(showConfirmMock).toHaveBeenLastCalledWith(
+      "Delete your conversation with Alice? It's also removed for Alice. This can't be undone.",
+      expect.objectContaining({ variant: 'danger' })
+    );
+  });
+
+  it('adds Archive to thread menu and shows last_thread message on 409', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const el = await mountRail({ filter: 'all' });
+
+    const actions = el.threadMenuActions(THREAD_ACTIVE, SPACE.projectId);
+    const archiveAction = actions.find((a: { id: string }) => a.id === 'archive');
+    expect(archiveAction).toBeDefined();
+
+    apiFetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ error: { code: 'last_thread', message: 'cannot archive last' } }),
+        { status: 409 }
+      )
+    );
+    archiveAction.run();
+    await vi.waitFor(() => {
+      expect(showToastMock).toHaveBeenCalledWith(
+        'A project needs at least one active thread.',
+        'danger'
+      );
+    });
+  });
+
+  it('lazily loads archived DMs and threads in the collapsed Archived disclosure and unarchives (criterion 15)', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const el = await mountRail({ filter: 'all' });
+
+    // Collapsed by default — no archived fetches yet
+    const toggle = el.shadowRoot.querySelector('[data-archived-toggle]') as HTMLButtonElement;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(apiFetchMock).not.toHaveBeenCalledWith('/api/v1/chat/dms?archived=only');
+
+    apiFetchMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/chat/dms?archived=only') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              dms: [
+                {
+                  conversationKey: 'dm:user:u1:agent:a9',
+                  conversationId: 'conv-arch-dm',
+                  peerId: 'a9',
+                  peerKind: 'agent',
+                  peerName: 'archived-bot',
+                  archivedAt: '2026-11-28T00:00:00Z',
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (url === '/api/v1/chat/spaces/proj-1/threads?archived=only') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              threads: [
+                {
+                  id: 'topic-arch-1',
+                  name: 'old-topic',
+                  isGeneral: false,
+                  pinned: false,
+                  conversationId: 'conv-arch-topic',
+                  archivedAt: '2026-11-28T00:00:00Z',
+                  hasUnread: false,
+                  hasUnreadMention: false,
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (url === '/api/v1/conversations/conv-arch-dm/unarchive') {
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    toggle.click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot.querySelector('[data-archived-dm-key="dm:user:u1:agent:a9"]')
+      ).not.toBeNull();
+      expect(
+        el.shadowRoot.querySelector('[data-archived-thread-id="topic-arch-1"]')
+      ).not.toBeNull();
+    });
+
+    // Unarchive the DM via its kebab menu
+    const archDmRow = el.shadowRoot.querySelector(
+      '[data-archived-dm-key="dm:user:u1:agent:a9"]'
+    ) as HTMLElement;
+    const archDmMenuBtn = archDmRow.querySelector('[data-dm-menu-btn]') as HTMLButtonElement;
+    archDmMenuBtn.click();
+    await el.updateComplete;
+
+    const unarchiveBtn = Array.from(
+      el.shadowRoot.querySelectorAll('.context-menu .context-menu-item')
+    ).find((n) => (n as HTMLElement).textContent?.includes('Unarchive')) as HTMLElement;
+    expect(unarchiveBtn).toBeDefined();
+    unarchiveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(apiFetchMock).toHaveBeenCalledWith('/api/v1/conversations/conv-arch-dm/unarchive', {
+        method: 'POST',
+      });
+    });
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector('[data-archived-dm-key="dm:user:u1:agent:a9"]')).toBeNull();
+  });
+
+  it('updates lists on live DM/topic lifecycle events and auto-unarchives on incoming message', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const el = await mountRail({ filter: 'unread' });
+
+    el.handleDMLifecycleEvent({
+      conversationKey: DM_AGENT.conversationKey,
+      conversationId: DM_AGENT.conversationId,
+      action: 'deleted',
+    });
+    expect(
+      el.dms.some((d: ChatDMListEntry) => d.conversationKey === DM_AGENT.conversationKey)
+    ).toBe(false);
+
+    // Seed archived DM and simulate incoming message auto-unarchive
+    el.archivedDMs = [{ ...DM_USER, archivedAt: '2026-11-28T00:00:00Z' }];
+    expect(el.isArchivedKey(DM_USER.conversationKey)).toBe(true);
+    el.handleIncomingMessageAutoUnarchive(DM_USER.conversationKey);
+    expect(el.isArchivedKey(DM_USER.conversationKey)).toBe(false);
+  });
+});

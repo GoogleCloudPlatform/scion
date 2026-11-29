@@ -368,6 +368,21 @@ export function commandRequestsEnabled(): boolean {
 }
 
 /**
+ * Conversation lifecycle (hub.conversation_lifecycle, ptone/scion#9841):
+ * shows DM row menus (Archive/Unarchive, Export, Delete), thread
+ * Archive/Unarchive, the collapsed Archived disclosure in the chat rail, and
+ * the archived-conversation banner. Presentation only: the hub enforces the
+ * experiment on `/api/v1/conversations` lifecycle routes and `?archived=`.
+ * Default OFF.
+ */
+export const CONVERSATION_LIFECYCLE_FLAG = 'hub.conversation_lifecycle';
+
+/** Whether conversation lifecycle UI surfaces are enabled in this session. */
+export function conversationLifecycleEnabled(): boolean {
+  return isFeatureEnabled(CONVERSATION_LIFECYCLE_FLAG);
+}
+
+/**
  * Custom default user role (hub.custom_default_user_role): shows eligible
  * custom system-scope roles in the Default User Role selector on Admin > Server
  * Config and documents custom-role behavior. Presentation only: the hub
