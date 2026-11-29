@@ -1190,11 +1190,27 @@ jobs:
           GOTOOLCHAIN: local
           GOGC: '50'
         run: |
+          set -euo pipefail
           GOOS=windows GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/scion
           GOOS=windows GOARCH=arm64 go build -buildvcs=false -o /dev/null ./cmd/scion
-          # pkg/hub/maintenance and pkg/runtimebroker: unix-only code and tests
-          # must keep the packages (tests included) compiling for Windows.
-          GOOS=windows GOARCH=amd64 go vet ./pkg/util/privatefs/... ./pkg/util/pathcanon/... ./pkg/util/filelock/... ./pkg/tunnelclient/... ./pkg/hub/maintenance/... ./pkg/runtimebroker/...
+          # Vet every module package in ./cmd/scion's GOOS=windows import graph
+          # (tests included) so Unix-only APIs in test files fail CI on Windows.
+          # One explicit exclusion list; every other imported package is vetted.
+          mod=github.com/GoogleCloudPlatform/scion
+          exclude=(
+            "${mod}/pkg/hub"           # unsharded test compile needs ~12 GiB (OOMs hosted runners)
+            "${mod}/pkg/harness"       # test graph imports container-only pkg/sciontool/supervisor (docs-repo/agents/windows-platform-seams.md)
+            "${mod}/pkg/agentplugin"   # pre-existing Unix-only test (ptone/scion#10099)
+            "${mod}/pkg/brokerconvert" # pre-existing Unix-only test (ptone/scion#10099)
+            "${mod}/pkg/hubsync"       # pre-existing Unix-only test (ptone/scion#10099)
+            "${mod}/pkg/provision"     # pre-existing Unix-only test (ptone/scion#10099)
+          )
+          pkgs=$(GOOS=windows GOARCH=amd64 go list -deps ./cmd/scion \
+            | grep "^${mod}/" \
+            | grep -vxF -f <(printf '%s\n' "${exclude[@]}") \
+            | sort -u)
+          test -n "$pkgs"
+          GOOS=windows GOARCH=amd64 go vet -buildvcs=false $pkgs
 
       - name: Save Go cache
         uses: ./.github/actions/save-go-cache

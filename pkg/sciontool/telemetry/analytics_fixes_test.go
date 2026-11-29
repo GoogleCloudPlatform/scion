@@ -17,7 +17,6 @@ import (
 
 	"cloud.google.com/go/logging"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
-	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -285,18 +284,11 @@ func TestAnalyticsStopLeavesBudgetForExporter(t *testing.T) {
 // failure after the lock is held consumes the seq (visible gap).
 func TestOutboxAppendFailuresLeaveEvidence(t *testing.T) {
 	o := testOutbox(t)
-	f, err := os.OpenFile(filepath.Join(o.Dir(), "lock"), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
+	release := holdOutboxLock(t, o.Dir())
 	if _, err := o.AppendUsage(draftUsage(telemetrycontract.SourceIdentityComposite, "cmp1:a", 1)); !errors.Is(err, ErrAnalyticsOutboxLocked) {
 		t.Fatalf("append under a held lock = %v", err)
 	}
-	_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-	_ = f.Close()
+	release()
 	if st := o.Stats(); st.PersistedAppendFailed != 1 {
 		t.Errorf("persisted append_failed = %d, want 1", st.PersistedAppendFailed)
 	}

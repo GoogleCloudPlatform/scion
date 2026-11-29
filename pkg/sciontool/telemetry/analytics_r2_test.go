@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
-	"golang.org/x/sys/unix"
 )
 
 var errInjectedSync = errors.New("injected sync failure")
@@ -431,13 +430,7 @@ func TestOutboxFinalizeStreamsLeftoversWhileHeld(t *testing.T) {
 // check). The lock must still be released, not leaked.
 func TestOutboxLockTimeoutHandoffReleases(t *testing.T) {
 	o := testOutbox(t)
-	holder, err := os.OpenFile(filepath.Join(o.Dir(), "lock"), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Flock(int(holder.Fd()), unix.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
+	release := holdOutboxLock(t, o.Dir())
 	o.lockWait = 50 * time.Millisecond
 	acquired := make(chan struct{})
 	proceed := make(chan struct{})
@@ -455,7 +448,7 @@ func TestOutboxLockTimeoutHandoffReleases(t *testing.T) {
 	}
 	// Release the holder: the abandoned goroutine now acquires the flock
 	// and parks in the hook, after the caller has given up.
-	_ = unix.Flock(int(holder.Fd()), unix.LOCK_UN)
+	release()
 	<-acquired
 	close(proceed)
 
@@ -467,7 +460,6 @@ func TestOutboxLockTimeoutHandoffReleases(t *testing.T) {
 		t.Fatalf("lock leaked by the abandoned goroutine: %v", err)
 	}
 	unlock()
-	_ = holder.Close()
 }
 
 // WP2 r4 O2: discarding an intent requires "absent" to be durable: if
@@ -607,20 +599,13 @@ func TestOutboxLedgerSnapshotTracksWritePaths(t *testing.T) {
 func TestLazyOpenLockTimeoutPersistsAppendFailed(t *testing.T) {
 	setAnalyticsEnv(t, "antigravity")
 	o := testOutbox(t) // initialized outbox, as the pipeline leaves it
-	holder, err := os.OpenFile(filepath.Join(o.Dir(), "lock"), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Flock(int(holder.Fd()), unix.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
+	release := holdOutboxLock(t, o.Dir())
 	hook := NewLazyUsageAnalytics(o.Dir(), nil, telemetrycontract.UsageSourceHooks)
-	_, err = hook.Record(UsageObservation{SourceKind: "hook.antigravity.model_end", Status: "success", Calls: 1, TokenStatus: "not_reported"})
+	_, err := hook.Record(UsageObservation{SourceKind: "hook.antigravity.model_end", Status: "success", Calls: 1, TokenStatus: "not_reported"})
 	if err == nil {
 		t.Fatal("record under a held lock succeeded")
 	}
-	_ = unix.Flock(int(holder.Fd()), unix.LOCK_UN)
-	_ = holder.Close()
+	release()
 	fresh, err := OpenAnalyticsOutbox(o.Dir())
 	if err != nil {
 		t.Fatal(err)
@@ -635,19 +620,12 @@ func TestLazyOpenLockTimeoutPersistsAppendFailed(t *testing.T) {
 // disable analytics when the outbox is already initialized.
 func TestPipelineOpenToleratesLockTimeout(t *testing.T) {
 	o := testOutbox(t)
-	holder, err := os.OpenFile(filepath.Join(o.Dir(), "lock"), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Flock(int(holder.Fd()), unix.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
+	release := holdOutboxLock(t, o.Dir())
 	if _, err := OpenAnalyticsOutbox(o.Dir()); !errors.Is(err, ErrAnalyticsOutboxLocked) {
 		t.Fatalf("premise: a strict open under the held lock must time out, got %v", err)
 	}
 	tolerant, err := openAnalyticsOutboxTolerant(o.Dir(), nil)
-	_ = unix.Flock(int(holder.Fd()), unix.LOCK_UN)
-	_ = holder.Close()
+	release()
 	if err != nil || tolerant == nil {
 		t.Fatalf("tolerant open under a held lock = %v", err)
 	}
