@@ -542,8 +542,13 @@ func TestAgentDeleteHold_O2_RetainedPurgeCapturePendingNeverGivesUp(t *testing.T
 	// Soft-delete the agent 60 days ago (well past retainedPurgeGiveUp = 30d).
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	oldDeletedAt := now.Add(-60 * 24 * time.Hour)
-	ag.DeletedAt = oldDeletedAt
-	require.NoError(t, st.UpdateAgent(ctx, ag))
+	n, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+		DeletedAt: &oldDeletedAt,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	ag, err = st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
 
 	disp.deleteErr = capturePendingBrokerErr(1024, 1, "hub_unavailable")
 
@@ -606,10 +611,6 @@ func TestAgentDeleteHold_R3_ForceDeleteOnlyWritesGapOnActualDispatch(t *testing.
 		srv, st, disp := newCaptureHoldTestServer(t, true)
 		proj, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
 
-		// Soft-delete the agent (not purge-held).
-		ag.DeletedAt = time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
-		require.NoError(t, st.UpdateAgent(ctx, ag))
-
 		// Even a plain project member (without project.trajectory.force_delete)
 		// gets idempotent 204 and writes no audit/gap row.
 		memberID := api.NewUUID()
@@ -627,6 +628,16 @@ func TestAgentDeleteHold_R3_ForceDeleteOnlyWritesGapOnActualDispatch(t *testing.
 		require.NoError(t, err)
 		ag.OwnerID = memberID
 		require.NoError(t, st.UpdateAgent(ctx, ag))
+
+		// Soft-delete the agent (not purge-held).
+		deletedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+		n, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+			DeletedAt: &deletedAt,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		ag, err = st.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
 
 		memberIdent := NewAuthenticatedUser(memberID, "soft-member@example.com", "Soft Member", store.UserRoleMember, "web")
 		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID+"?force=true", nil)
@@ -697,20 +708,6 @@ func TestAgentDeleteHold_R3_ForceDeleteOnlyWritesGapOnActualDispatch(t *testing.
 		srv, st, disp := newCaptureHoldTestServer(t, true)
 		proj, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
 
-		// Soft-delete and mark purge-held.
-		now := time.Now().UTC().Truncate(time.Microsecond)
-		ag.DeletedAt = now.Add(-45 * 24 * time.Hour)
-		require.NoError(t, st.UpdateAgent(ctx, ag))
-		held := store.DeletionStateHeld
-		code := store.DeletionCodeCapturePending
-		summary := "awaiting trajectory capture harvest (512 B trajectory pending, hub_unavailable)"
-		_, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNotNull: true}, store.DeletionFields{
-			State: &held,
-			Code:  &code,
-			Error: &summary,
-		})
-		require.NoError(t, err)
-
 		// Unprivileged member gets 403 capture_force_delete_forbidden.
 		memberID := api.NewUUID()
 		require.NoError(t, st.CreateUser(ctx, &store.User{
@@ -725,10 +722,25 @@ func TestAgentDeleteHold_R3_ForceDeleteOnlyWritesGapOnActualDispatch(t *testing.
 			ScopeType: store.RoleScopeProject, ScopeID: proj.ID,
 		})
 		require.NoError(t, err)
+		ag.OwnerID = memberID
+		require.NoError(t, st.UpdateAgent(ctx, ag))
+
+		// Soft-delete and mark purge-held.
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		oldDeletedAt := now.Add(-45 * 24 * time.Hour)
+		held := store.DeletionStateHeld
+		code := store.DeletionCodeCapturePending
+		summary := "awaiting trajectory capture harvest (512 B trajectory pending, hub_unavailable)"
+		n, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+			DeletedAt: &oldDeletedAt,
+			State:     &held,
+			Code:      &code,
+			Error:     &summary,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
 		heldRow, err := st.GetAgent(ctx, ag.ID)
 		require.NoError(t, err)
-		heldRow.OwnerID = memberID
-		require.NoError(t, st.UpdateAgent(ctx, heldRow))
 
 		memberIdent := NewAuthenticatedUser(memberID, "purge-member@example.com", "Purge Member", store.UserRoleMember, "web")
 		reqDeny := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID+"?force=true", nil)
