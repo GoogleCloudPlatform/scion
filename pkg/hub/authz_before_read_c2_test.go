@@ -235,6 +235,48 @@ func TestAuthzBeforeReadC2_Decisions(t *testing.T) {
 			assert.Zero(t, body.bytesRead.Load())
 		})
 
+		t.Run("UAT bound to other project gets 404 via DM self-scope check when asker agent is gone and reads 0 bytes", func(t *testing.T) {
+			// When the DM peer agent has been deleted, loadAuthorizedDecisionPrompt
+			// succeeds (authorizeDecisionChatKey allows gone peer agents) so the
+			// post-load DM UAT project-boundary check (newSelfScopeCheck) is the
+			// gate that refuses the other-project UAT.
+			goneAgent := &store.Agent{
+				ID: api.NewUUID(), Slug: "dec-asker-gone", Name: "dec-asker-gone",
+				ProjectID: projA.ID, Phase: string(state.PhaseRunning),
+				OwnerID: alice.ID, Ancestry: []string{alice.ID},
+				MessageMode: store.MessageModeProject,
+			}
+			require.NoError(t, st.CreateAgent(ctx, goneAgent))
+			goneDMKey, err := messages.DMConversationKey("user", alice.ID, "agent", goneAgent.ID)
+			require.NoError(t, err)
+			goneMsg := &store.Message{
+				ID: api.NewUUID(), ProjectID: projA.ID,
+				Sender: "agent:" + goneAgent.Slug, SenderID: goneAgent.ID,
+				Recipient: "user:" + alice.ID, ThreadID: goneDMKey, Channel: "web",
+				CreatedAt: time.Now().UTC().Add(-10 * time.Minute),
+			}
+			_, err = st.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+				Message: goneMsg, Intro: "Please choose", AskerAgentID: goneAgent.ID, AskerAgentName: goneAgent.Slug, Decisions: decs,
+			})
+			require.NoError(t, err)
+			require.NoError(t, st.DeleteAgent(ctx, goneAgent.ID))
+
+			gonePath := "/api/v1/decision-prompts/" + goneMsg.ID + "/dismiss"
+
+			otherProjUAT := mintHubConfigToken(t, srv, alice.ID, TokenBoundary{Kind: BoundaryKindProject, ProjectID: projB.ID}, "inbox:write")
+			body := newC2CountingReader(malformed)
+			rec := c2DoRaw(t, srv, http.MethodPost, gonePath, otherProjUAT, body)
+			assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			assert.Zero(t, body.bytesRead.Load())
+
+			// Control: a UAT bound to projA passes the DM self-scope check and reaches body decode.
+			sameProjUAT := mintHubConfigToken(t, srv, alice.ID, TokenBoundary{Kind: BoundaryKindProject, ProjectID: projA.ID}, "inbox:write")
+			ctrlBody := newC2CountingReader(malformed)
+			ctrlRec := c2DoRaw(t, srv, http.MethodPost, gonePath, sameProjUAT, ctrlBody)
+			assert.Equal(t, http.StatusBadRequest, ctrlRec.Code, ctrlRec.Body.String())
+			assert.Positive(t, ctrlBody.bytesRead.Load())
+		})
+
 		t.Run("authorized participant decodes body and gets 400 on malformed JSON", func(t *testing.T) {
 			body := newC2CountingReader(malformed)
 			rec := c2DoRaw(t, srv, http.MethodPost, path, aliceTok, body)
@@ -389,6 +431,27 @@ func TestAuthzBeforeReadC2_FixtureCleanup(t *testing.T) {
 		assert.Zero(t, body.bytesRead.Load())
 	})
 
+	t.Run("workload credential without delegation state gets 403 and reads 0 bytes", func(t *testing.T) {
+		// Direct invocation with a workload-delegation credential context and no
+		// workloadDelegationState: rejected with 403 and 0 bytes read. Also pin
+		// cleanupScopeFor's own fail-closed behavior for this context.
+		issuerIdent := NewAuthenticatedUser(member.ID, member.Email, member.DisplayName, store.UserRoleAdmin, "api")
+		reqCtx := contextWithIdentity(context.Background(), issuerIdent)
+		reqCtx = contextWithCredentialContext(reqCtx, CredentialContext{
+			Kind: CredentialKindWorkloadDelegation,
+			ID:   api.NewUUID(),
+		})
+		_, ok := srv.cleanupScopeFor(reqCtx, issuerIdent)
+		assert.False(t, ok, "cleanupScopeFor must fail closed without workload delegation state")
+
+		body := newC2CountingReader(nonEmpty)
+		req := httptest.NewRequest(http.MethodPost, path, body).WithContext(reqCtx)
+		rec := httptest.NewRecorder()
+		srv.handleTestIdentityCleanup(rec, req)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		assert.Zero(t, body.bytesRead.Load())
+	})
+
 	t.Run("authorized issuer with non-empty body gets 400", func(t *testing.T) {
 		body := newC2CountingReader(nonEmpty)
 		rec := c2DoRaw(t, srv, http.MethodPost, path, issuerTok, body)
@@ -455,6 +518,56 @@ func TestAuthzBeforeReadC2_TestIdentities(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			assert.Positive(t, body.bytesRead.Load())
 		})
+
+		t.Run("admin-kind identity caller failing testAdminCredentialIssuer gets 403 and reads 0 bytes", func(t *testing.T) {
+			// Enable admin web sessions so testIdentityWebKindAdmitted passes; issuerA
+			// owns adminTarget (passes canManageTestIdentity) and issuerATok carries
+			// test_identity:issue (passes testIdentityCallerAdmitting), but lacks
+			// test_identity:issue_admin so testAdminCredentialIssuer refuses with 403.
+			prevGate := srv.testAdminGate
+			prevWeb := srv.testAdminWeb
+			t.Cleanup(func() {
+				srv.testAdminGate = prevGate
+				srv.testAdminWeb = prevWeb
+			})
+			srv.testAdminGate = testAdminGate{hubAdmin: true}
+			srv.testAdminWeb = testAdminWebState{on: true}
+
+			issuanceID := api.NewUUID()
+			exp := time.Now().Add(time.Hour)
+			adminTarget := &store.User{
+				ID:          api.NewUUID(),
+				Email:       "test-admin-web-" + api.NewUUID()[:12] + "@scion-test-hub-admin.invalid",
+				DisplayName: "Admin Web Code Target",
+				Role:        store.UserRoleMember,
+				Status:      store.UserStatusActive,
+				Kind:        store.UserKindTestHubAdmin,
+				ExpiresAt:   &exp,
+				IssuedBy:    &issuerAID,
+				IssuanceID:  &issuanceID,
+				Created:     time.Now(),
+			}
+			rd, err := st.GetRoleDefinitionByName(context.Background(), store.SystemRoleHubAdmin, store.RoleScopeSystem)
+			require.NoError(t, err)
+			require.NotNil(t, rd)
+			_, err = st.CreateTestAdminUser(context.Background(), adminTarget, rd.ID)
+			require.NoError(t, err)
+
+			adminPath := "/api/v1/test-identities/" + adminTarget.ID + "/web-login-code"
+
+			body := newC2CountingReader(malformed)
+			rec := c2DoRaw(t, srv, http.MethodPost, adminPath, issuerATok, body)
+			assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			assert.Zero(t, body.bytesRead.Load())
+
+			// Control: a UAT carrying test_identity:issue_admin passes testAdminCredentialIssuer
+			// and reaches decodeTestIdentityBody (400 on malformed JSON).
+			adminIssueTok := mintHubConfigToken(t, srv, issuerAID, hubBoundary(), "test_identity:issue_admin")
+			ctrlBody := newC2CountingReader(malformed)
+			ctrlRec := c2DoRaw(t, srv, http.MethodPost, adminPath, adminIssueTok, ctrlBody)
+			assert.Equal(t, http.StatusBadRequest, ctrlRec.Code, ctrlRec.Body.String())
+			assert.Positive(t, ctrlBody.bytesRead.Load())
+		})
 	})
 
 	t.Run("handleIssueTestAdminTokenThroughDelegation", func(t *testing.T) {
@@ -502,6 +615,62 @@ func TestAuthzBeforeReadC2_TestIdentities(t *testing.T) {
 			rec := httptest.NewRecorder()
 			srv.handleIssueTestAdminTokenThroughDelegation(rec, req, callerIdent, wl, allowed)
 			assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			assert.Zero(t, body.bytesRead.Load())
+		})
+
+		t.Run("managed identity with non-live-admin grantor failing testAdminCredentialIssuer gets 403 and reads 0 bytes", func(t *testing.T) {
+			// The delegation manages demotedAdmin and the tier is enabled, so the
+			// request reaches testAdminCredentialIssuer, where canIssueTestAdmin
+			// rejects the non-admin grantor with 403 before decodeTestIdentityBody.
+			demotedGrantor := &store.User{
+				ID:          api.NewUUID(),
+				Email:       "demoted-grantor-" + api.NewUUID()[:8] + "@example.com",
+				DisplayName: "Demoted Grantor",
+				Role:        store.UserRoleMember,
+				Status:      store.UserStatusActive,
+			}
+			require.NoError(t, st.CreateUser(context.Background(), demotedGrantor))
+
+			demotedDelegID := api.NewUUID()
+			demotedIssuanceID := api.NewUUID()
+			demotedAdmin := &store.User{
+				ID:                 api.NewUUID(),
+				Email:              "test-admin-demoted-" + api.NewUUID()[:12] + "@scion-test-hub-admin.invalid",
+				DisplayName:        "Managed Admin of Demoted Grantor",
+				Role:               store.UserRoleMember,
+				Status:             store.UserStatusActive,
+				Kind:               store.UserKindTestHubAdmin,
+				ExpiresAt:          &exp,
+				IssuedBy:           &demotedGrantor.ID,
+				IssuanceID:         &demotedIssuanceID,
+				IssuerDelegationID: &demotedDelegID,
+				Created:            time.Now(),
+			}
+			_, err := st.CreateTestAdminUser(context.Background(), demotedAdmin, rd.ID)
+			require.NoError(t, err)
+
+			demotedWL := &workloadDelegationState{
+				delegation: &store.TestIdentityDelegation{
+					ID:        demotedDelegID,
+					GrantorID: demotedGrantor.ID,
+					Scope:     testIdentityDelegationAdminScope,
+				},
+			}
+			demotedCaller := NewAuthenticatedUser(demotedGrantor.ID, demotedGrantor.Email, demotedGrantor.DisplayName, store.UserRoleMember, "api")
+
+			body := newC2CountingReader(malformed)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/test-identities/"+demotedAdmin.ID+"/token", body)
+			req.SetPathValue("id", demotedAdmin.ID)
+			reqCtx := contextWithCredentialContext(req.Context(), CredentialContext{
+				Kind: CredentialKindWorkloadDelegation,
+				ID:   demotedWL.delegation.ID,
+			})
+			reqCtx = context.WithValue(reqCtx, workloadDelegationStateKey{}, demotedWL)
+			req = req.WithContext(reqCtx)
+			rec := httptest.NewRecorder()
+			srv.handleIssueTestAdminTokenThroughDelegation(rec, req, demotedCaller, demotedWL, allowed)
+			assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), testAdminReasonNotLiveAdmin)
 			assert.Zero(t, body.bytesRead.Load())
 		})
 
