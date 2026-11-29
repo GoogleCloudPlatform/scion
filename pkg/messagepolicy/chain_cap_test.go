@@ -206,9 +206,10 @@ func TestChainAuthoringScope_ParityTable(t *testing.T) {
 						Role:    sk.Role,
 						Dialect: sk.Dialect,
 					}
-					if sk.Dialect == messagepolicy.StepDialectCEL {
+					switch sk.Dialect {
+					case messagepolicy.StepDialectCEL:
 						step.Expr = "true"
-					} else if sk.Dialect == messagepolicy.StepDialectSystemOne {
+					case messagepolicy.StepDialectSystemOne:
 						step.SystemOne = json.RawMessage(`{"version":1}`)
 					}
 					steps := []messagepolicy.ChainStepSpec{step}
