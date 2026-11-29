@@ -172,9 +172,9 @@ func (f *mpChainP2Fixture) senderAgentIdent() AgentIdentity {
 
 func (f *mpChainP2Fixture) delegatedSenderIdent() *DelegatedAgentIdentity {
 	return &DelegatedAgentIdentity{
-		agentID:   f.sender.ID,
-		projectID: f.project.ID,
-		issuerID:  f.owner.ID,
+		agentID:           f.sender.ID,
+		agentProjectID:    f.project.ID,
+		authorizingUserID: f.owner.ID,
 	}
 }
 
