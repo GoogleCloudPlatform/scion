@@ -299,12 +299,12 @@ func singleLineStrings(v reflect.Value) {
 	}
 }
 
-// singleLine turns line breaks (CR, LF, and Unicode line/paragraph separators)
-// into spaces and removes every other control character and Unicode format/bidi
-// character (see stripControlChars).
+// singleLine turns line breaks (CR, LF, NEL U+0085, and Unicode line/paragraph
+// separators U+2028/U+2029) into spaces and removes every other control
+// character and Unicode format/bidi character (see stripControlChars).
 func singleLine(s string) string {
 	return stripControlChars(strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' {
+		if r == '\n' || r == '\r' || r == '\u0085' || r == '\u2028' || r == '\u2029' {
 			return ' '
 		}
 		return r

@@ -583,7 +583,7 @@ func TestProjectGitHub_SanitizesSingleLineAndBidi(t *testing.T) {
 
 	assertNoUnsafeChars := func(t *testing.T, out string) {
 		t.Helper()
-		for _, bad := range []string{"\x1b", "\x07", "\x7f", "\r", "\t", "\u202a", "\u202e", "\u202c", "\u2066", "\u2069", "\u200e", "\u200f", "\u200b", "\ufeff", "\u2028", "\u2029"} {
+		for _, bad := range []string{"\x1b", "\x07", "\x7f", "\r", "\t", "\u0085", "\u202a", "\u202e", "\u202c", "\u2066", "\u2069", "\u200e", "\u200f", "\u200b", "\ufeff", "\u2028", "\u2029", "\U000e0067", "\U000e007f"} {
 			assert.NotContains(t, out, bad, "output must not contain %q", bad)
 		}
 	}
@@ -597,7 +597,7 @@ func TestProjectGitHub_SanitizesSingleLineAndBidi(t *testing.T) {
 				App: hubclient.ProjectGitHubApp{
 					Configured: true,
 					Slug:       "scion\n\r\t\u202ebot\u202c-café",
-					WebHost:    "github.com\nFake: line\r\t\u2066host\u2069",
+					WebHost:    "github.com\nFake: line\r\t\u2066host\u2069\u2028ls",
 				},
 				Remote: hubclient.ProjectGitHubRemote{
 					Owner:     "acme\n\r\t\u200eorg",
@@ -610,21 +610,21 @@ func TestProjectGitHub_SanitizesSingleLineAndBidi(t *testing.T) {
 					Basis:          &adminBasis,
 					WriteAllowed:   true,
 					BoundBy:        "user\n\r\t\u2066id",
-					BoundByName:    "Dana\n\r\t\u202eAdmin café",
-					BoundAt:        "2026-11-20T12:00:00Z\nForged: line\r\t\u202e",
+					BoundByName:    "Dana\n\r\t\u202eAdmin می\u200cخواهم 👨\u200d👩\u200d👧",
+					BoundAt:        "2026-11-20T12:00:00Z\nForged: line\r\t\u202e\u2029ps",
 					Authorized:     true,
 					Verified:       true,
 				},
 				Status: &hubclient.GitHubAppProjectStatus{
 					State:        "error\n\r\t\u202estate",
-					ErrorMessage: "bad\n\r\t\u2066token\u2069 日本語",
+					ErrorMessage: "bad\n\r\t\u0085\u2066token\u2069\U000e0067\U000e007f 日本語",
 				},
 				Permissions: hubclient.ProjectGitHubPermissions{
 					Mode:          "custom\nForged\r\t\u202e",
 					AppGrantKnown: true,
-					Requested:     map[string]string{"contents": "write\nForged\tcol\r\u202e"},
-					AppGranted:    map[string]string{"contents": "read\n\r\t\u2066"},
-					Effective:     map[string]string{"contents": "read\n\r\t\u200f"},
+					Requested:     map[string]string{"contents": "write\nForged\tcol\r\u202e\u2028sep"},
+					AppGranted:    map[string]string{"contents": "read\n\r\t\u2066\u2029ps"},
+					Effective:     map[string]string{"contents": "read\n\r\t\u200f\u0085nel"},
 					CapReasons:    map[string]string{"contents": "app_grant"},
 				},
 			},
@@ -637,19 +637,22 @@ func TestProjectGitHub_SanitizesSingleLineAndBidi(t *testing.T) {
 		assert.NotContains(t, out, "\nFake: line")
 		assert.NotContains(t, out, "\nForged: line")
 		assert.NotContains(t, out, "\nForged")
-		assert.Contains(t, out, "Repository:    acme  org/api  日本語 (github.com Fake: line host)")
+		assert.Contains(t, out, "Repository:    acme  org/api  日本語 (github.com Fake: line host ls)")
 		assert.Contains(t, out, "GitHub App:    @scion  bot-café (configured)")
 		assert.Contains(t, out, "Installation:  acme  login (#4412)")
-		assert.Contains(t, out, "Authorized by: admin_binding (Dana  Admin café, 2026-11-20T12:00:00Z Forged: line )")
-		assert.Contains(t, out, "Status:        error  state (bad  token 日本語)")
+		assert.Contains(t, out, "Authorized by: admin_binding (Dana  Admin می\u200cخواهم 👨\u200d👩\u200d👧, 2026-11-20T12:00:00Z Forged: line  ps)")
+		assert.Contains(t, out, "Status:        error  state (bad   token 日本語)")
 		assert.Contains(t, out, "Token Permissions (mode: custom Forged )")
+		assert.Contains(t, out, "write Forgedcol  sep")
+		assert.Contains(t, out, "read   ps")
+		assert.Contains(t, out, "read   nel")
 
 		// Fallback to BoundBy when BoundByName is empty, and custom basis + unauthorized reason.
 		projects.info.Association.BoundByName = ""
 		buf.Reset()
 		require.NoError(t, runProjectGitHubStatus(context.Background(), projects, "proj-1", &buf))
 		assertNoUnsafeChars(t, buf.String())
-		assert.Contains(t, buf.String(), "Authorized by: admin_binding (user  id, 2026-11-20T12:00:00Z Forged: line )")
+		assert.Contains(t, buf.String(), "Authorized by: admin_binding (user  id, 2026-11-20T12:00:00Z Forged: line  ps)")
 
 		customBasis := "custom\nForged\r\t\u202ebasis"
 		projects.info.Association.Basis = &customBasis
@@ -751,7 +754,7 @@ func TestProjectGitHub_SanitizesSingleLineAndBidi(t *testing.T) {
 					Mode:          "custom\nForged\r\t\u202e",
 					AppGrantKnown: true,
 					Requested: map[string]string{
-						"contents": "write\nForged\tcol\r\u202e",
+						"contents": "write\nForged\tcol\r\u202e\u2028ls\u2029ps\u0085nel",
 						"metadata": "read",
 					},
 					AppGranted: map[string]string{

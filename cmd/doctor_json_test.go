@@ -343,6 +343,27 @@ func TestDoctorJSON_MessagesAreOneLine(t *testing.T) {
 	assert.Equal(t, "do this", doc.General.Checks[0].Remediation)
 }
 
+func TestDoctorJSON_RawHealthSummaryPreservesCfAndChecksKeepJoiners(t *testing.T) {
+	rawSummary := `{"status":"degraded","hub":{"version":"1.0\u202e"},"note":"می\u200cخواهم 👨\u200d👩\u200d👧"}`
+	var buf bytes.Buffer
+	r := &doctorReport{stdout: &buf, json: true, HealthSummary: json.RawMessage(rawSummary)}
+	r.add(&r.General, scionruntime.CheckResult{
+		Name:    "bidi",
+		Status:  "warn",
+		Message: "ok \u202ebidi\u202c می\u200cخواهم 👨\u200d👩\u200d👧",
+	})
+	require.NoError(t, r.finish())
+
+	var doc struct {
+		General       doctorJSONSection `json:"general"`
+		HealthSummary json.RawMessage   `json:"healthSummary"`
+	}
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &doc))
+	require.Len(t, doc.General.Checks, 1)
+	assert.Equal(t, "ok bidi می\u200cخواهم 👨\u200d👩\u200d👧", doc.General.Checks[0].Message)
+	assert.JSONEq(t, rawSummary, string(doc.HealthSummary))
+}
+
 func TestDoctorDisplayEndpoint(t *testing.T) {
 	tests := map[string]string{
 		// Rule C: no "@", shown as scheme, host, port and path.

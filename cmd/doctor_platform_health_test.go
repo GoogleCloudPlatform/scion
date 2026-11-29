@@ -663,17 +663,20 @@ func TestDoctorHubChecks_UnhealthyHealthzSummaryUnavailable(t *testing.T) {
 
 func TestStripControlChars(t *testing.T) {
 	tests := map[string]string{
-		"plain text":                           "plain text",
-		"line one\nline two":                   "line one\nline two",
-		"a\x1b[31mred\x1b[0m":                  "a[31mred[0m",
-		"bell\x07 tab\t cr\r del\x7f":          "bell tab cr del",
-		"c1 \u009b2J and \u0085next line":      "c1 2J and next line",
-		"bidi \u202ereversed\u202c":            "bidi reversed",
-		"isolates \u2066a\u2067b\u2068c\u2069": "isolates abc",
-		"marks \u200elrm\u200frlm\u061calm":    "marks lrmrlmalm",
-		"embed \u202a\u202b\u202dok":           "embed ok",
-		"format \u200bzwsp\ufeffbom\u00adshy":  "format zwspbomshy",
-		"unicode stays: \u00e9\u2713 café 日本語": "unicode stays: \u00e9\u2713 café 日本語",
+		"plain text":                            "plain text",
+		"line one\nline two":                    "line one\nline two",
+		"a\x1b[31mred\x1b[0m":                   "a[31mred[0m",
+		"bell\x07 tab\t cr\r del\x7f":           "bell tab cr del",
+		"c1 \u009b2J and \u0085next line":       "c1 2J and next line",
+		"bidi \u202ereversed\u202c":             "bidi reversed",
+		"isolates \u2066a\u2067b\u2068c\u2069":  "isolates abc",
+		"marks \u200elrm\u200frlm\u061calm":     "marks lrmrlmalm",
+		"embed \u202a\u202b\u202dok":            "embed ok",
+		"tags \U000e0001\U000e0067\U000e007fok": "tags ok",
+		"format \u200bzwsp\ufeffbom\u00adshy":   "format zwspbomshy",
+		"persian zwnj: می\u200cخواهم":           "persian zwnj: می\u200cخواهم",
+		"emoji zwj: 👨\u200d👩\u200d👧":            "emoji zwj: 👨\u200d👩\u200d👧",
+		"unicode stays: \u00e9\u2713 café 日本語":  "unicode stays: \u00e9\u2713 café 日本語",
 	}
 	for in, want := range tests {
 		assert.Equal(t, want, stripControlChars(in), "%q", in)
@@ -826,8 +829,10 @@ func TestSingleLine(t *testing.T) {
 	assert.Equal(t, "a b  c d", singleLine("a\nb\r\nc\x1b\x07 d"))
 	assert.Equal(t, "plain", singleLine("plain"))
 	assert.Equal(t, "no tab", singleLine("no\t tab"))
+	assert.Equal(t, "nel a b", singleLine("nel\u0085a\u0085b"))
 	assert.Equal(t, "sep a b", singleLine("sep\u2028a\u2029b"))
-	assert.Equal(t, "bidi text", singleLine("\u202ebidi\u202c \u2066text\u2069\u200e\u200f\ufeff"))
+	assert.Equal(t, "bidi text", singleLine("\u202ebidi\u202c \u2066text\u2069\u200e\u200f\ufeff\U000e0067\U000e007f"))
+	assert.Equal(t, "می\u200cخواهم 👨\u200d👩\u200d👧", singleLine("می\u200cخواهم 👨\u200d👩\u200d👧"))
 	assert.Equal(t, "café 日本語 ✓", singleLine("café 日本語 ✓"))
 }
 
