@@ -177,7 +177,9 @@ func (c *Client) ApplyTransportHeaders(h http.Header) error {
 
 // SetTransportAuth installs src as the client's transport credential
 // source, sent in the header selected by mode. NewClient configures this
-// automatically; it is for clients built with NewClientWithConfig.
+// automatically; it is for clients built with NewClientWithConfig and
+// must be called before starting background refresh loops or concurrent
+// requests.
 func (c *Client) SetTransportAuth(src transportauth.TokenSource, mode transportauth.HeaderMode) {
 	c.setOIDCTransport(src, mode)
 }

@@ -41,6 +41,11 @@ import (
 
 func newIsolatedResetHarness(t *testing.T, mode hub.TokenStoreMode, alsoAccept ...string) (*resetHarness, string) {
 	t.Helper()
+	return newIsolatedResetHarnessWithClientSetup(t, mode, nil, alsoAccept...)
+}
+
+func newIsolatedResetHarnessWithClientSetup(t *testing.T, mode hub.TokenStoreMode, setupClient func(*resetHarness), alsoAccept ...string) (*resetHarness, string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Cleanup(hub.SetTokenHome(home))
 	t.Cleanup(hub.SetRuntimeTokenStoreForTest())
@@ -66,6 +71,9 @@ func newIsolatedResetHarness(t *testing.T, mode hub.TokenStoreMode, alsoAccept .
 	accept := append([]string{h.newTok}, alsoAccept...)
 	h.hub = newCredHub(t, accept...)
 	h.client = hub.NewClientWithConfig(h.hub.srv.URL, h.oldTok, "agent-1")
+	if setupClient != nil {
+		setupClient(h)
+	}
 
 	refreshCtx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
@@ -1436,14 +1444,16 @@ func TestStartCredentialFileWatch_IsolatedTakesPreExistingAgentHandoff(t *testin
 }
 
 func TestStartCredentialFileWatch_IsolatedTakesPreExistingTransportHandoff(t *testing.T) {
-	h, _ := newIsolatedResetHarness(t, hub.TokenStoreRuntimeFile)
-
-	// Configure a hub-provided transport source with an initial token.
-	curTransport := testCredential(t, "cur-transport", h.now)
-	if err := hub.WriteTransportTokenFile(curTransport, 0, 0); err != nil {
-		t.Fatalf("WriteTransportTokenFile: %v", err)
-	}
-	h.client.SetTransportAuth(hub.NewTransportTokenFileSource(), transportauth.HeaderProxyAuthorization)
+	var curTransport string
+	h, _ := newIsolatedResetHarnessWithClientSetup(t, hub.TokenStoreRuntimeFile, func(h *resetHarness) {
+		// Configure a hub-provided transport source with an initial token
+		// before StartTokenRefresh starts reading the client's OIDC source.
+		curTransport = testCredential(t, "cur-transport", h.now)
+		if err := hub.WriteTransportTokenFile(curTransport, 0, 0); err != nil {
+			t.Fatalf("WriteTransportTokenFile: %v", err)
+		}
+		h.client.SetTransportAuth(hub.NewTransportTokenFileSource(), transportauth.HeaderProxyAuthorization)
+	})
 
 	// Write a transport handoff (even with the same value as current) BEFORE
 	// startCredentialFileWatch creates the watcher.
