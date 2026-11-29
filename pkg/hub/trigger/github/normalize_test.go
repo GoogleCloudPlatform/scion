@@ -2001,18 +2001,59 @@ func TestNormalize_PullRequestRefEscaping(t *testing.T) {
 	})
 
 	t.Run("escaped_flags_are_protected_under_attributes_ceiling", func(t *testing.T) {
-		// Fill unprotected attrs (milestone title, body) past the 8 KiB ceiling while
-		// setting both base_ref and head_ref to escaped values; verify the escaped flags
-		// survive shrinking alongside base_ref and head_ref.
-		payload := makePRPayload(EventPullRequest, "main\u200b", "feat/x\u202ey", map[string]any{
-			"body":      strings.Repeat("b", 6000),
-			"milestone": map[string]any{"title": strings.Repeat("m", 3000)},
-		})
-		res, err := Normalize(EventPullRequest, "d-prot", payload, Options{ReceivedAt: baseNow})
+		// Pin that head_ref_escaped and base_ref_escaped are in the protected set:
+		// with no unprotected keys present and protected keys exceeding the ceiling
+		// by less than the encoded size of either flag, enforceAttributesCeiling
+		// must fail closed with ErrAttributesCeilingExceeded instead of deleting
+		// either flag to fit under the limit.
+		for _, flag := range []string{"head_ref_escaped", "base_ref_escaped"} {
+			t.Run(flag, func(t *testing.T) {
+				attrs := map[string]string{
+					"provider": "github",
+					"head_ref": strings.Repeat("a", DefaultMaxAttributesBytes-60),
+					flag:       "true",
+				}
+				// Ensure encoded JSON exceeds DefaultMaxAttributesBytes by only a few
+				// bytes so deleting the ~25-byte flag entry would otherwise bring it
+				// under the ceiling.
+				for {
+					enc, err := encodeCompactJSON(attrs)
+					require.NoError(t, err)
+					if len(enc) > DefaultMaxAttributesBytes {
+						require.Less(t, len(enc)-DefaultMaxAttributesBytes, len(flag)+len(`"":"true",`))
+						break
+					}
+					attrs["head_ref"] += "a"
+				}
+				err := enforceAttributesCeiling(attrs, DefaultMaxAttributesBytes)
+				require.ErrorIs(t, err, ErrAttributesCeilingExceeded)
+				assert.Equal(t, "true", attrs[flag])
+			})
+		}
+	})
+
+	t.Run("escaped_ref_growth_exceeding_ceiling_fails_while_printable_4_5kib_accepted", func(t *testing.T) {
+		// 900 ZWSP runes (2.7 KiB raw) expand to 7.2 KiB escaped (plus JSON
+		// backslash escaping -> >8 KiB) and fail with ErrAttributesCeilingExceeded.
+		zwspOverflow := "feat/" + strings.Repeat("\u200b", 900)
+		_, err := Normalize(EventPullRequest, "d-zwsp-overflow", makePRPayload(EventPullRequest, "main", zwspOverflow, nil), Options{ReceivedAt: baseNow})
+		require.ErrorIs(t, err, ErrAttributesCeilingExceeded)
+
+		// Same check for base_ref.
+		_, err = Normalize(EventPullRequest, "d-base-zwsp-overflow", makePRPayload(EventPullRequest, zwspOverflow, "feat/ok", nil), Options{ReceivedAt: baseNow})
+		require.ErrorIs(t, err, ErrAttributesCeilingExceeded)
+
+		// A shorter escaped ref that fits under the ceiling is accepted.
+		zwspOK := "feat/" + strings.Repeat("\u200b", 200)
+		resShort, err := Normalize(EventPullRequest, "d-zwsp-ok", makePRPayload(EventPullRequest, "main", zwspOK, nil), Options{ReceivedAt: baseNow})
 		require.NoError(t, err)
-		assert.Equal(t, `main\u{200b}`, res.Attributes["base_ref"])
-		assert.Equal(t, "true", res.Attributes["base_ref_escaped"])
-		assert.Equal(t, `feat/x\u{202e}y`, res.Attributes["head_ref"])
-		assert.Equal(t, "true", res.Attributes["head_ref_escaped"])
+		assert.Equal(t, "true", resShort.Attributes["head_ref_escaped"])
+
+		// A 4.5 KiB printable ref is still accepted without truncation.
+		printable4500 := "feat/" + strings.Repeat("a", 4500)
+		resPrint, err := Normalize(EventPullRequest, "d-print-4500", makePRPayload(EventPullRequest, "main", printable4500, nil), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, printable4500, resPrint.Attributes["head_ref"])
+		assert.NotContains(t, resPrint.Attributes, "head_ref_escaped")
 	})
 }

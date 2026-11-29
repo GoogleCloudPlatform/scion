@@ -29,7 +29,10 @@
 //     and backslashes in attrs["base_ref"] and attrs["head_ref"] are escaped
 //     injectively as \u{xxxx} / \\ with protected attrs["base_ref_escaped"]
 //     and attrs["head_ref_escaped"] = "true" on all PR-carrying families and
-//     during PR comment enrichment)
+//     during PR comment enrichment; escaping can grow head_ref/base_ref, and
+//     refs whose escaped form causes protected attributes to exceed the 8 KiB
+//     ceiling fail with ErrAttributesCeilingExceeded and skip with
+//     attributes_ceiling)
 //   - issues (opened, edited, closed, reopened, labeled, unlabeled, assigned,
 //     unassigned, plus any unlisted action)
 //   - issue_comment (created, edited, deleted, plus any unlisted action)
@@ -82,7 +85,8 @@
 // is_pull_request = "true" and pull_request_url) without head/base branch facts.
 // Drainer-side enrichment (§5.5, wired in G2 after G1 lands) later populates:
 // base_ref, base_sha, head_ref, head_sha, head_repo, is_fork, draft, merged,
-// state, enriched ("true" or "failed"), lists["labels"],
+// state, enriched ("true" or "failed"), conditional base_ref_escaped and
+// head_ref_escaped ("true" when escaped), lists["labels"],
 // lists["requested_reviewers"], and lists["enriched"]. Normalize leaves those
 // PR-only keys unset on issue_comment events.
 package github

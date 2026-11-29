@@ -370,4 +370,34 @@ func TestApplyPullRequestEnrichment_RefEscaping(t *testing.T) {
 			t.Errorf("unexpected head_ref_escaped")
 		}
 	})
+
+	t.Run("escaped_ref_growth_exceeding_ceiling_returns_ceiling_error", func(t *testing.T) {
+		zwsp900 := "feat/" + strings.Repeat(`\u200b`, 900)
+		prOverflow := []byte(`{
+			"state": "open", "draft": false, "merged": false,
+			"base": {"ref": "main", "sha": "b1"},
+			"head": {"ref": "` + zwsp900 + `", "sha": "h1", "repo": {"full_name": "octo-org/octo-repo"}}
+		}`)
+		_, _, err := ApplyPullRequestEnrichment(baseAttrs, nil, prOverflow)
+		if !errors.Is(err, ErrAttributesCeilingExceeded) {
+			t.Fatalf("err = %v, want ErrAttributesCeilingExceeded", err)
+		}
+
+		printable4500 := "feat/" + strings.Repeat("a", 4500)
+		prPrintable := []byte(`{
+			"state": "open", "draft": false, "merged": false,
+			"base": {"ref": "main", "sha": "b1"},
+			"head": {"ref": "` + printable4500 + `", "sha": "h1", "repo": {"full_name": "octo-org/octo-repo"}}
+		}`)
+		attrs, _, err := ApplyPullRequestEnrichment(baseAttrs, nil, prPrintable)
+		if err != nil {
+			t.Fatalf("ApplyPullRequestEnrichment(4.5 KiB printable): %v", err)
+		}
+		if attrs["head_ref"] != printable4500 {
+			t.Errorf("head_ref len = %d, want %d", len(attrs["head_ref"]), len(printable4500))
+		}
+		if _, has := attrs["head_ref_escaped"]; has {
+			t.Errorf("unexpected head_ref_escaped for printable ref")
+		}
+	})
 }
