@@ -128,6 +128,39 @@ func (f sourceStatFingerprint) applyToEntry(entry *ArtifactState) {
 	entry.SnapshotHasWAL = f.HasWAL
 }
 
+func (f sourceStatFingerprint) matchesTooLargeEntry(entry *ArtifactState) bool {
+	if entry == nil {
+		return false
+	}
+	return entry.SnapshotTooLargeSourceSize == f.Size &&
+		entry.SnapshotTooLargeSourceMtimeNS == f.MtimeNS &&
+		entry.SnapshotTooLargeWALSize == f.WALSize &&
+		entry.SnapshotTooLargeWALMtimeNS == f.WALMtimeNS &&
+		entry.SnapshotTooLargeHasWAL == f.HasWAL
+}
+
+func (f sourceStatFingerprint) applyTooLargeToEntry(entry *ArtifactState, capBytes int64, runID string) {
+	entry.SnapshotTooLarge = true
+	entry.SnapshotTooLargeCap = capBytes
+	entry.SnapshotTooLargeRunID = runID
+	entry.SnapshotTooLargeSourceSize = f.Size
+	entry.SnapshotTooLargeSourceMtimeNS = f.MtimeNS
+	entry.SnapshotTooLargeWALSize = f.WALSize
+	entry.SnapshotTooLargeWALMtimeNS = f.WALMtimeNS
+	entry.SnapshotTooLargeHasWAL = f.HasWAL
+}
+
+func clearSnapshotTooLarge(entry *ArtifactState) {
+	entry.SnapshotTooLarge = false
+	entry.SnapshotTooLargeCap = 0
+	entry.SnapshotTooLargeRunID = ""
+	entry.SnapshotTooLargeSourceSize = 0
+	entry.SnapshotTooLargeSourceMtimeNS = 0
+	entry.SnapshotTooLargeWALSize = 0
+	entry.SnapshotTooLargeWALMtimeNS = 0
+	entry.SnapshotTooLargeHasWAL = false
+}
+
 func statSiblingWALNoFollow(resolvedHome, nativeRelativePath string) (size, mtimeNS int64, hasWAL bool, err error) {
 	f, fi, oerr := openArtifactNoFollow(resolvedHome, nativeRelativePath+"-wal")
 	if oerr != nil {
@@ -421,18 +454,18 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 
 		// If this artifact was previously recorded as too_large for this run,
 		// do not retry until a new run starts, more cap headroom frees up, or
-		// the source shrinks below the remaining cap.
+		// the source shrinks below the remaining cap. Compare against the
+		// dedicated too_large fingerprint so the last committed snapshot's
+		// fingerprint is never overwritten.
 		if entry.SnapshotTooLarge {
 			capFreed := remTempCap > entry.SnapshotTooLargeCap
 			newRun := entry.SnapshotTooLargeRunID != s.cfg.RunID
-			sourceShrank := art.Kind == ArtifactKindSnapshot && (fp.Size+fp.WALSize) <= remTempCap && !fp.matchesEntry(entry)
-			exportChanged := art.Kind == ArtifactKindExport && !fp.matchesEntry(entry)
+			sourceShrank := art.Kind == ArtifactKindSnapshot && (fp.Size+fp.WALSize) <= remTempCap && !fp.matchesTooLargeEntry(entry)
+			exportChanged := art.Kind == ArtifactKindExport && !fp.matchesTooLargeEntry(entry)
 			if !capFreed && !newRun && !sourceShrank && !exportChanged {
 				return false, nil
 			}
-			entry.SnapshotTooLarge = false
-			entry.SnapshotTooLargeCap = 0
-			entry.SnapshotTooLargeRunID = ""
+			clearSnapshotTooLarge(entry)
 		}
 
 		// Pre-check source db + wal size before running VACUUM INTO so an
@@ -441,10 +474,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			capErr := fmt.Errorf("%w: source size %d exceeds remaining temp/run cap %d", ErrSnapshotCapExceeded, fp.Size+fp.WALSize, remTempCap)
 			attemptTime := now
 			entry.SnapshotAttemptedAt = &attemptTime
-			entry.SnapshotTooLarge = true
-			entry.SnapshotTooLargeCap = remTempCap
-			entry.SnapshotTooLargeRunID = s.cfg.RunID
-			fp.applyToEntry(entry)
+			fp.applyTooLargeToEntry(entry, remTempCap, s.cfg.RunID)
 			entry.LastError = capErr.Error()
 			entry.UpdatedAt = &now
 			if err := SaveState(s.cfg.HomeDir, st); err != nil {
@@ -489,10 +519,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 				return true, prodErr
 			}
 			if errors.Is(prodErr, ErrSnapshotCapExceeded) {
-				entry.SnapshotTooLarge = true
-				entry.SnapshotTooLargeCap = remTempCap
-				entry.SnapshotTooLargeRunID = s.cfg.RunID
-				fp.applyToEntry(entry)
+				fp.applyTooLargeToEntry(entry, remTempCap, s.cfg.RunID)
 			}
 			entry.ConsecutiveFailures++
 			entry.LastError = prodErr.Error()
@@ -519,10 +546,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			_ = f.Close()
 			_ = removeTmpFileNoFollow(resolvedHome, tmpName)
 			capErr := fmt.Errorf("%w: size %d exceeds remaining temp/run cap %d", ErrSnapshotCapExceeded, tmpSize, remTempCap)
-			entry.SnapshotTooLarge = true
-			entry.SnapshotTooLargeCap = remTempCap
-			entry.SnapshotTooLargeRunID = s.cfg.RunID
-			fp.applyToEntry(entry)
+			fp.applyTooLargeToEntry(entry, remTempCap, s.cfg.RunID)
 			entry.LastError = capErr.Error()
 			entry.UpdatedAt = &now
 			_ = SaveState(s.cfg.HomeDir, st)

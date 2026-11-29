@@ -767,9 +767,7 @@ func (s *Shipper) ResetForRun(ctx context.Context, runID string) error {
 			changed = true
 		}
 		if entry.SnapshotTooLarge && (runID == "" || entry.SnapshotTooLargeRunID != runID) {
-			entry.SnapshotTooLarge = false
-			entry.SnapshotTooLargeCap = 0
-			entry.SnapshotTooLargeRunID = ""
+			clearSnapshotTooLarge(entry)
 			changed = true
 		}
 	}

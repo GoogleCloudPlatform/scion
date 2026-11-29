@@ -92,6 +92,40 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if len(os.Args) >= 3 && os.Args[1] == "internal" && os.Args[2] == "exec-export" {
+		if os.Geteuid() == 0 {
+			_, _ = fmt.Fprintln(os.Stderr, shipper.ErrRootExportRefused)
+			os.Exit(1)
+		}
+		var maxBytes int64
+		var target []string
+		for i := 3; i < len(os.Args); i++ {
+			if os.Args[i] == "--" {
+				target = os.Args[i+1:]
+				break
+			}
+			if os.Args[i] == "--max-bytes" && i+1 < len(os.Args) {
+				maxBytes, _ = strconv.ParseInt(os.Args[i+1], 10, 64)
+				i++
+			}
+		}
+		if len(target) == 0 {
+			_, _ = fmt.Fprintln(os.Stderr, "exec-export missing target command")
+			os.Exit(1)
+		}
+		if maxBytes > 0 {
+			capBytes := uint64(maxBytes) + 1
+			lim := &unix.Rlimit{Cur: capBytes, Max: capBytes}
+			if err := unix.Setrlimit(unix.RLIMIT_FSIZE, lim); err != nil {
+				_, _ = fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+		if err := syscall.Exec(target[0], target, os.Environ()); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	os.Exit(m.Run())
 }
 
@@ -254,6 +288,16 @@ func TestNewSnapshotProducerAndExportRunner_RootCredentialDrop(t *testing.T) {
 	uidBytes, err := os.ReadFile(outPath)
 	require.NoError(t, err)
 	assert.Equal(t, strconv.Itoa(nobodyUID), strings.TrimSpace(string(uidBytes)))
+
+	// 2b. Dropped-UID export enforces RLIMIT_FSIZE even without CAP_SYS_RESOURCE.
+	bigScriptPath := filepath.Join(binDir, "write-big")
+	require.NoError(t, os.WriteFile(bigScriptPath, []byte("#!/bin/sh\ndd if=/dev/zero of=\"$1\" bs=1024 count=20 2>/dev/null\nexit 0\n"), 0o755))
+	outBigRoot := filepath.Join(home, "big.out")
+	err = expDropped(context.Background(), []string{bigScriptPath, "{out}"}, outBigRoot, 4096)
+	assert.ErrorIs(t, err, shipper.ErrSnapshotCapExceeded)
+	if fi, serr := os.Stat(outBigRoot); serr == nil {
+		assert.LessOrEqual(t, fi.Size(), int64(4097), "RLIMIT_FSIZE must cap dropped-UID export file size")
+	}
 
 	// 3. Positive root-to-agent-UID SQLite VACUUM INTO drop end-to-end through shipper:
 	//    - child runs as UID 65534 without SUPER_SECRET_TOKEN (checked in TestMain)

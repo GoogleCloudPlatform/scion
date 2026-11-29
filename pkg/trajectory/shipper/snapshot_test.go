@@ -24,6 +24,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -528,7 +529,7 @@ func TestExportArtifact_FakeRunnerCapAndTimeout(t *testing.T) {
 	got := decompressSegments(t, up.segments, 0)
 	assert.Equal(t, "{\"exported\":true,\"msg\":\"hello\"}\n", string(got))
 
-	// 2. Output exceeding MaxRunBytes fails with ErrExportOutputCapExceeded and cleans up temp file.
+	// 2. Output exceeding MaxRunBytes fails with ErrSnapshotCapExceeded and cleans up temp file.
 	homeBig := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(homeBig, ".fake-export"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(homeBig, ".fake-export/state.marker"), []byte("v1"), 0o600))
@@ -547,7 +548,7 @@ func TestExportArtifact_FakeRunnerCapAndTimeout(t *testing.T) {
 	rBig, err := sBig.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
 	require.NoError(t, err)
 	require.Contains(t, rBig.ArtifactErrors, triggerRel)
-	assert.ErrorIs(t, rBig.ArtifactErrors[triggerRel], ErrExportOutputCapExceeded)
+	assert.ErrorIs(t, rBig.ArtifactErrors[triggerRel], ErrSnapshotCapExceeded)
 	tmpEntries, _ := os.ReadDir(TmpDir(homeBig))
 	assert.Empty(t, tmpEntries)
 
@@ -952,6 +953,144 @@ func TestSnapshotOversizedSource_PreCheckTooLargeNoVacuumAndNoRetry(t *testing.T
 		assert.Equal(t, 0, rn.SegmentsShipped)
 		assert.Equal(t, int32(0), vacuumCalls.Load())
 	}
+}
+
+func TestSnapshotTooLarge_PreservesCommittedFingerprintAndShipsWhenCapOpens(t *testing.T) {
+	rel := ".gemini/antigravity-cli/conversations/conv-n-r1.db"
+	bigRows := make([]string, 50)
+	for i := range bigRows {
+		bigRows[i] = fmt.Sprintf("row-%02d-%s", i, strings.Repeat("Z", 4096))
+	}
+
+	// Case 1: Run A ships gen 0, DB grows past cap and is marked too_large,
+	// then Run B starts with ample cap (ResetForRun) and source unchanged -> gen 1 must ship.
+	t.Run("new_run_with_larger_cap", func(t *testing.T) {
+		home := t.TempDir()
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+		createTestSQLiteDB(t, dbPath, []string{"initial-small-row"}, false)
+
+		up := newRecordingUploader(nil)
+		now := time.Date(2026, 11, 29, 5, 0, 0, 0, time.UTC)
+		sA, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-A",
+			Harness:          "antigravity",
+			BackfillExisting: true,
+			MaxRunBytes:      40_000,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		require.NoError(t, err)
+
+		r0, err := sA.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		require.Equal(t, 1, r0.SegmentsShipped)
+		st0, _, err := LoadState(home)
+		require.NoError(t, err)
+		gen0SHA := st0.Artifacts[rel].SnapshotSHA256
+		gen0SrcSize := st0.Artifacts[rel].SnapshotSourceSize
+		require.NotEmpty(t, gen0SHA)
+
+		// Grow the DB past the remaining cap and advance clock past min interval.
+		createTestSQLiteDB(t, dbPath, bigRows, false)
+		now = now.Add(6 * time.Minute)
+		rTooBig, err := sA.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		require.Contains(t, rTooBig.ArtifactErrors, rel)
+		assert.ErrorIs(t, rTooBig.ArtifactErrors[rel], ErrSnapshotCapExceeded)
+
+		stTooBig, _, err := LoadState(home)
+		require.NoError(t, err)
+		entry := stTooBig.Artifacts[rel]
+		require.True(t, entry.SnapshotTooLarge)
+		assert.Equal(t, gen0SrcSize, entry.SnapshotSourceSize, "too_large must not overwrite committed SnapshotSourceSize")
+		assert.Equal(t, gen0SHA, entry.SnapshotSHA256)
+		assert.Greater(t, entry.SnapshotTooLargeSourceSize, gen0SrcSize)
+
+		// Start Run B with ample cap, ResetForRun("run-B"), source untouched.
+		sB, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-B",
+			Harness:          "antigravity",
+			BackfillExisting: true,
+			MaxRunBytes:      1 << 30,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		require.NoError(t, err)
+		require.NoError(t, sB.ResetForRun(context.Background(), "run-B"))
+
+		rB, err := sB.RunRound(context.Background(), RoundOptions{Reason: ReasonSessionEnd, Final: true})
+		require.NoError(t, err)
+		assert.Empty(t, rB.ArtifactErrors)
+		assert.GreaterOrEqual(t, rB.SegmentsShipped, 1, "gen 1 must ship in Run B without touching the source")
+
+		stB, _, err := LoadState(home)
+		require.NoError(t, err)
+		assert.Equal(t, 1, stB.Artifacts[rel].Generation)
+		assert.NotEqual(t, gen0SHA, stB.Artifacts[rel].SnapshotSHA256)
+		assert.False(t, stB.Artifacts[rel].SnapshotTooLarge)
+	})
+
+	// Case 2: Within the same run, cap headroom frees up while source is unchanged -> gen 1 must ship.
+	t.Run("cap_freed_in_same_run", func(t *testing.T) {
+		home := t.TempDir()
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+		createTestSQLiteDB(t, dbPath, []string{"initial-small-row"}, false)
+
+		up := newRecordingUploader(nil)
+		now := time.Date(2026, 11, 29, 5, 30, 0, 0, time.UTC)
+		sSmall, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-C",
+			Harness:          "antigravity",
+			BackfillExisting: true,
+			MaxRunBytes:      40_000,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		require.NoError(t, err)
+
+		r0, err := sSmall.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		require.Equal(t, 1, r0.SegmentsShipped)
+		st0, _, err := LoadState(home)
+		require.NoError(t, err)
+		gen0SHA := st0.Artifacts[rel].SnapshotSHA256
+
+		createTestSQLiteDB(t, dbPath, bigRows, false)
+		now = now.Add(6 * time.Minute)
+		rTooBig, err := sSmall.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.ErrorIs(t, rTooBig.ArtifactErrors[rel], ErrSnapshotCapExceeded)
+
+		// Same run_id, cap headroom opens up, source untouched.
+		now = now.Add(6 * time.Minute)
+		sAmple, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-C",
+			Harness:          "antigravity",
+			BackfillExisting: true,
+			MaxRunBytes:      1 << 30,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		require.NoError(t, err)
+		rFreed, err := sAmple.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Empty(t, rFreed.ArtifactErrors)
+		assert.GreaterOrEqual(t, rFreed.SegmentsShipped, 1, "gen 1 must ship once cap headroom frees up in the same run")
+
+		stFreed, _, err := LoadState(home)
+		require.NoError(t, err)
+		assert.Equal(t, 1, stFreed.Artifacts[rel].Generation)
+		assert.NotEqual(t, gen0SHA, stFreed.Artifacts[rel].SnapshotSHA256)
+		assert.False(t, stFreed.Artifacts[rel].SnapshotTooLarge)
+	})
 }
 
 func TestDiscover_PathPatternPrunesSubtreeDescent(t *testing.T) {

@@ -12,8 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build unix && !linux
+//go:build !unix
 
-package trajectory
+package commands
 
-func applyChildFsizeLimit(_ int, _ int64) {}
+import "errors"
+
+func execExportWithFsizeLimit(_ string, _ []string, _ int64) error {
+	return errors.New("exec-export is only supported on Unix")
+}

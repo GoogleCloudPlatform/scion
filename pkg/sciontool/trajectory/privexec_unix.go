@@ -135,11 +135,23 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 		if err != nil {
 			return err
 		}
+		selfExe := rootexec.SelfExe()
+
+		// Re-exec self via "internal exec-export" so the dropped-privilege child
+		// lowers its own RLIMIT_FSIZE before calling syscall.Exec on exePath.
+		// Setting RLIMIT_FSIZE in-child works in root containers without
+		// CAP_SYS_RESOURCE and eliminates any Start->prlimit race window.
+		args := []string{"internal", "exec-export"}
+		if maxBytes > 0 {
+			args = append(args, "--max-bytes", strconv.FormatInt(maxBytes, 10))
+		}
+		args = append(args, "--", exePath)
+		args = append(args, expanded[1:]...)
 
 		runCtx, cancel := context.WithTimeout(ctx, shipper.DefaultExportTimeout)
 		defer cancel()
 
-		cmd := exec.CommandContext(runCtx, exePath, expanded[1:]...)
+		cmd := exec.CommandContext(runCtx, selfExe, args...)
 		cmd.Dir = homeDir
 		cmd.Env = rootexec.Env("HOME=" + homeDir)
 		sysProcAttr := &syscall.SysProcAttr{Setpgid: true}
@@ -161,7 +173,6 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 				return serr
 			}
 			tok = procreap.RegisterManagedPID(cmd.Process.Pid)
-			applyChildFsizeLimit(cmd.Process.Pid, maxBytes)
 			return nil
 		})
 		if startErr != nil {

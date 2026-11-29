@@ -211,16 +211,17 @@ var execSiteAllowlist = map[execSite]string{
 		Call: `exec.CommandContext(ctx, selfExe, args...)`,
 	}: "selfExe comes from rootexec.SelfExe() (/proc/self/exe) and drops privileges via Credential",
 
-	// trajectory's newExportRunner executes a harness's configured export CLI
-	// template directly without a shell; exePath is resolved against
-	// rootexec.SearchPath (never ambient PATH) or is absolute, and when running
-	// as root (euid == 0), it drops privileges via Credential to ownerUID:ownerGID
-	// (failing closed with shipper.ErrRootExportRefused if ownerUID <= 0).
+	// trajectory's newExportRunner re-execs rootexec.SelfExe()
+	// ("/proc/self/exe" internal exec-export) so the dropped-privilege child
+	// lowers its own RLIMIT_FSIZE before exec'ing the resolved export binary
+	// (exePath is resolved against rootexec.SearchPath or is absolute; when
+	// running as root it drops privileges via Credential to ownerUID:ownerGID
+	// and fails closed with shipper.ErrRootExportRefused if ownerUID <= 0).
 	{
 		File: "pkg/sciontool/trajectory/privexec_unix.go",
 		Func: "newExportRunner",
-		Call: `exec.CommandContext(runCtx, exePath, expanded[1:]...)`,
-	}: reasonDropOrFailClosed,
+		Call: `exec.CommandContext(runCtx, selfExe, args...)`,
+	}: "selfExe comes from rootexec.SelfExe() (/proc/self/exe) and drops privileges via Credential",
 }
 
 // aliasKind records what kind of exec constructor a package-level var
