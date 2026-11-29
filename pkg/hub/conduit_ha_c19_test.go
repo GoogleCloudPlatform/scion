@@ -258,9 +258,9 @@ func TestConduitHA_C19_FunctionalSmoke(t *testing.T) {
 	}
 }
 
-// TestConduitHA_C19_LiveCLI exercises the actual built hack/conduit-c19 CLI
-// binary against a real 2-node Postgres HA Hub (newConduitHAEnv with production
-// CreateAuthenticatedDispatcher wired on both hubs) in all three modes:
+// TestConduitHA_C19_LiveCLI exercises hack/conduit-c19 (c19cli.RunArgs)
+// in-process against a real 2-node Postgres HA Hub (newConduitHAEnv with
+// production CreateAuthenticatedDispatcher wired on both hubs) in all three modes:
 //   - phase2: PTY + stalled bulk TCP tunnel + agent-session control probe
 //   - broker-rpc: concurrent /logs broker RPCs + stalled tunnel + control probe
 //   - deliver: real Hub POST /message -> broker control channel -> broker /deliver
@@ -367,7 +367,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		rep, out, err := runCLI(t,
 			"--mode=phase2",
 			"--pty-count=4",
-			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,control_p99_added",
+			"--allow-unevaluated=planned_drain_refuses_new_streams",
 		)
 		require.NoError(t, err, "phase2 CLI failed:\n%s", out)
 		assert.Contains(t, rep.Workload.ProfileDeviations, "agents=6<50")
@@ -394,7 +394,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			"--rpc-concurrency=128",
 			"--rpc-pacing=100ms",
 			"--broker-rpc-latency=2500ms",
-			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,control_p99_added,broker_session_concurrency",
+			"--allow-unevaluated=planned_drain_refuses_new_streams",
 		)
 		require.NoError(t, err, "broker-rpc CLI failed:\n%s", out)
 		assert.Contains(t, rep.Workload.ProfileDeviations, "agents=6<50")
@@ -430,7 +430,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			"--extra-submit-delay=50ms",
 			"--message-ids-file="+idsFile,
 			"--pg-dsn="+env.DSN,
-			"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix,control_p99_added,offered_load,deliver_paste_p99,send_to_receipt_max,combined_deliver_max",
+			"--allow-unevaluated=planned_drain_refuses_new_streams,rotate_token_mix",
 		)
 		require.NoError(t, err, "deliver CLI failed:\n%s", out)
 		assert.Contains(t, rep.Workload.ProfileDeviations, "agents=6<50")
@@ -439,7 +439,6 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		assertBarPass(t, rep, c19driver.BarDeliverErrors)
 		assertBarPass(t, rep, c19driver.BarPGRowsDelivered)
 		assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
-		assertBarPass(t, rep, c19driver.BarBrokerSessionConcurrency)
 		assertBarPass(t, rep, c19driver.BarHubRSSPeak)
 		assertBarPass(t, rep, c19driver.BarStalledTunnel)
 		t.Logf("deliver latencies (logged, not asserted on CI loopback): control_added=%.2fms paste512k_p99=%.2fms send_to_receipt_max=%.2fms remote=%d/%d large_remote=%d/%d",
@@ -473,7 +472,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		}
 	})
 
-	// r1-R4: In deliver mode against the real Hub, a broker-session 429 on /logs
+	// In deliver mode against the real Hub, a broker-session 429 on /logs
 	// churn (surfaced by Hub handleAgentLogs as HTTP 502) must be detected,
 	// counted in http_429_count, and FAIL the run.
 	t.Run("deliver_broker_session_429", func(t *testing.T) {
@@ -490,7 +489,8 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			"--extra-submits=0",
 			"--stalled-tunnel=false",
 			"--message-ids-file="+idsFile,
-			"--allow-unevaluated=stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix,pg_rows_delivered",
+			"--allow-unevaluated=planned_drain_refuses_new_streams,rotate_token_mix,pg_rows_delivered",
+			"--pg-waiver-reason=negative 429 test",
 		)
 		require.NoError(t, err, "deliver_broker_session_429 returned runtime err:\n%s", out)
 		assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "broker-session 429 in deliver mode must FAIL:\n%s", out)
@@ -499,9 +499,9 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		assert.Greater(t, rep.Counts.Total429s, int64(0))
 	})
 
-	// R1 + R2 + R5: Deliver mode through an in-process round-robin LB in front
+	// Deliver mode through an in-process round-robin LB in front
 	// of both hubs:
-	//  - persisted_failed_row_caught_by_pg (R5): proxies Hub B so POST /message
+	//  - persisted_failed_row_caught_by_pg: proxies Hub B so POST /message
 	//    succeeds and persists real Postgres rows while POST .../deliver returns
 	//    HTTP 500, proving pg_rows_delivered catches non-delivered rows by
 	//    run_tag independent of ptone/scion#9944.
@@ -550,7 +550,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 				"--stalled-tunnel=false",
 				"--message-ids-file="+idsFile,
 				"--pg-dsn="+env.DSN,
-				"--allow-unevaluated=stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix",
+				"--allow-unevaluated=planned_drain_refuses_new_streams,rotate_token_mix",
 			)
 			require.NoError(t, err, "fail-deliver LB run returned runtime err:\n%s", out)
 			assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "persisted-then-failed row must FAIL:\n%s", out)
@@ -580,7 +580,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 				"--extra-submit-delay=50ms",
 				"--message-ids-file="+idsFile,
 				"--pg-dsn="+env.DSN,
-				"--allow-unevaluated=planned_drain_4503,planned_drain_refuses_new_streams,rotate_token_mix,control_p99_added,offered_load,deliver_paste_p99,send_to_receipt_max,combined_deliver_max",
+				"--allow-unevaluated=planned_drain_refuses_new_streams,rotate_token_mix",
 			)
 			require.NoError(t, err, "pinned LB deliver failed:\n%s", out)
 			assertBarPass(t, rep, c19driver.BarSessionStall)
@@ -588,7 +588,6 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			assertBarPass(t, rep, c19driver.BarDeliverErrors)
 			assertBarPass(t, rep, c19driver.BarPGRowsDelivered)
 			assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
-			assertBarPass(t, rep, c19driver.BarBrokerSessionConcurrency)
 			assertBarPass(t, rep, c19driver.BarHubRSSPeak)
 			assertBarPass(t, rep, c19driver.BarStalledTunnel)
 			assert.NotEmpty(t, rep.HubPinDisclosure)
@@ -603,7 +602,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		})
 	})
 
-	// R4 + R5 + fixverify: Real-Hub planned drain through round-robin LB using
+	// Real-Hub planned drain through round-robin LB using
 	// production Server.DrainConduitForShutdown across ALL three modes (phase2,
 	// broker-rpc, deliver):
 	//  - Healthy drain of hub-b with --drained-upstream=hub-b --drained-relay-id=hub-b
@@ -696,7 +695,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			"--drain-after=2s",
 			"--drain-cmd=curl -fsS " + ctl.URL,
 			"--drain-deadline=4s",
-			"--drain-deadline-tolerance=3s",
+			"--drain-deadline-tolerance=2s",
 			"--drained-upstream=hub-b",
 			"--drained-relay-id=hub-b",
 			"--expect-drain",
@@ -715,7 +714,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 
 	t.Run("lb_phase2_drain", func(t *testing.T) {
 		extra := func(_ *conduitHAEnv) []string {
-			return []string{"--allow-unevaluated=planned_drain_refuses_new_streams,control_p99_added"}
+			return []string{"--allow-unevaluated=planned_drain_refuses_new_streams"}
 		}
 		t.Run("healthy_drain_passes", func(t *testing.T) {
 			rep, out := runLBDrainSubtest(t, "phase2", false, extra)
@@ -748,7 +747,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 				"--rpc-concurrency=128",
 				"--rpc-pacing=300ms",
 				"--broker-rpc-latency=4500ms",
-				"--allow-unevaluated=planned_drain_refuses_new_streams,control_p99_added,broker_session_concurrency",
+				"--allow-unevaluated=planned_drain_refuses_new_streams",
 			}
 		}
 		t.Run("healthy_drain_passes", func(t *testing.T) {
@@ -790,7 +789,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 				"--extra-submit-delay=50ms",
 				"--message-ids-file=" + filepath.Join(t.TempDir(), "ids.txt"),
 				"--pg-dsn=" + denv.DSN,
-				"--allow-unevaluated=rotate_token_mix,planned_drain_refuses_new_streams,control_p99_added,offered_load,deliver_paste_p99,send_to_receipt_max,combined_deliver_max",
+				"--allow-unevaluated=rotate_token_mix,planned_drain_refuses_new_streams",
 			}
 		}
 		t.Run("healthy_drain_passes", func(t *testing.T) {
@@ -800,7 +799,6 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			assertBarPass(t, rep, c19driver.BarDeliverErrors)
 			assertBarPass(t, rep, c19driver.BarPGRowsDelivered)
 			assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
-			assertBarPass(t, rep, c19driver.BarBrokerSessionConcurrency)
 			assertBarPass(t, rep, c19driver.BarHubRSSPeak)
 			assertBarPass(t, rep, c19driver.BarStalledTunnel)
 			assertBarPass(t, rep, c19driver.BarPlannedDrain4503)

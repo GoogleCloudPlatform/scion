@@ -95,6 +95,7 @@ type BarResult struct {
 	Required  bool    `json:"required"`
 	Evaluated bool    `json:"evaluated"`
 	Pass      bool    `json:"pass"`
+	Waivable  bool    `json:"waivable,omitempty"`
 	Waived    bool    `json:"waived,omitempty"`
 	Note      string  `json:"note,omitempty"`
 }
@@ -119,11 +120,15 @@ type EvalOptions struct {
 	ClockSkew time.Duration
 	// HubURL is recorded in the report metadata.
 	HubURL string
-	// MessageHubURL and BrokerHubURL record optional per-role hub pins (R1).
+	// MessageHubURL and BrokerHubURL record optional per-role hub pins.
 	MessageHubURL string
 	BrokerHubURL  string
+	// BrokerHubPinned explicitly asserts that BrokerHubURL points to a single
+	// hub instance (rather than a round-robin LB). When false and HubURL != "",
+	// BrokerHubURL must differ from HubURL for relay-hop classification to be valid.
+	BrokerHubPinned bool
 	// DrainedRelayInstanceID records the relay expected to own the bounded
-	// pre-trigger accepted stream during planned drain (R5).
+	// pre-trigger accepted stream during planned drain.
 	DrainedRelayInstanceID string
 	// RunTag overrides res.RunTag if set.
 	RunTag string
@@ -156,6 +161,9 @@ type EvalOptions struct {
 	PGRowsTotal int64
 	// PGRowsQueryErr records any error encountered while querying Postgres.
 	PGRowsQueryErr string
+	// PGWaiverReason records the explicit external-verification reason required
+	// to waive pg_rows_delivered when --pg-dsn is omitted (e.g. "verified via psql").
+	PGWaiverReason string
 }
 
 // Report is the machine-readable JSON output emitted by hack/conduit-c19.
@@ -276,6 +284,8 @@ type Report struct {
 		BudgetBytes          int64          `json:"budget_bytes,omitempty"`
 		Source               string         `json:"source,omitempty"`
 		PIDCount             int            `json:"pid_count,omitempty"`
+		PIDDetails           []string       `json:"pid_details,omitempty"`
+		Cmd                  string         `json:"cmd,omitempty"`
 		ExitedAfterDrainPIDs int            `json:"exited_after_drain_pids,omitempty"`
 		ExitedAfterDrainPID  int            `json:"exited_after_drain_pid,omitempty"`
 		SampleErrors         int64          `json:"sample_errors,omitempty"`
@@ -305,11 +315,12 @@ type Report struct {
 	} `json:"drain"`
 
 	PGCheck struct {
-		Checked   bool   `json:"checked"`
-		Expected  int64  `json:"expected_rows,omitempty"`
-		Total     int64  `json:"found_rows,omitempty"`
-		Delivered int64  `json:"delivered_rows,omitempty"`
-		Error     string `json:"error,omitempty"`
+		Checked      bool   `json:"checked"`
+		Expected     int64  `json:"expected_rows,omitempty"`
+		Total        int64  `json:"found_rows,omitempty"`
+		Delivered    int64  `json:"delivered_rows,omitempty"`
+		Error        string `json:"error,omitempty"`
+		WaiverReason string `json:"waiver_reason,omitempty"`
 	} `json:"pg_check"`
 
 	PTYCloseEvents []PTYCloseEvent `json:"pty_close_events,omitempty"`
@@ -379,6 +390,10 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	if delivInt <= 0 && r.Mode == ModeDeliver {
 		delivInt = L6MaxDeliverInterval
 	}
+	drainTol := opts.DrainDeadlineTolerance
+	if drainTol <= 0 && opts.DrainDeadline > 0 {
+		drainTol = 5 * time.Second
+	}
 	prof := L6ProfileForMode(r.Mode)
 	r.Workload = WorkloadParams{
 		Profile:                    prof.Name,
@@ -398,6 +413,9 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		BrokerRPCCount:             res.BrokerRPCCount,
 		EffectiveMaxConcurrentRPCs: r.EffectiveMaxConcurrentRPCs,
 		BrokerDebounceMS:           r.BrokerDebounceMS,
+		ClockSkewMS:                r.ClockSkewMS,
+		DrainDeadlineMS:            opts.DrainDeadline.Milliseconds(),
+		DrainDeadlineToleranceMS:   drainTol.Milliseconds(),
 		StalledTunnel:              res.StalledTunnelEnabled,
 	}
 	allDevs, devsByBar := EvaluateProfileDeviations(r.Mode, r.Workload)
@@ -513,6 +531,10 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Memory.BudgetBytes = opts.MemoryBudgetBytes
 	r.Memory.Source = res.MemorySource
 	r.Memory.PIDCount = res.MemoryPIDCount
+	if len(res.MemoryPIDDetails) > 0 {
+		r.Memory.PIDDetails = append([]string(nil), res.MemoryPIDDetails...)
+	}
+	r.Memory.Cmd = res.MemoryCmd
 	r.Memory.ExitedAfterDrainPIDs = res.MemoryExitedAfterDrainPIDs
 	r.Memory.ExitedAfterDrainPID = res.MemoryExitedAfterDrainPID
 	r.Memory.SampleErrors = res.MemorySampleErrors
@@ -545,6 +567,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.PGCheck.Total = opts.PGRowsTotal
 	r.PGCheck.Delivered = opts.PGRowsDelivered
 	r.PGCheck.Error = opts.PGRowsQueryErr
+	r.PGCheck.WaiverReason = strings.TrimSpace(opts.PGWaiverReason)
 	if len(res.PTYCloseEvents) > 0 {
 		r.PTYCloseEvents = append([]PTYCloseEvent(nil), res.PTYCloseEvents...)
 	}
@@ -560,10 +583,13 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	for i := range r.Bars {
 		b := &r.Bars[i]
 		if !b.Evaluated {
-			// Unevaluated bars must never claim pass=true.
+			// Unevaluated bars must never claim pass=true. Only bars explicitly
+			// marked Waivable (unmeasurable by design) may be waived via
+			// --allow-unevaluated; profile deviations, relay-hop shortfalls,
+			// disabled components, and missing measurements can never be waived.
 			b.Pass = false
 			if b.Required {
-				if slices.Contains(opts.AllowUnevaluated, b.Name) {
+				if b.Waivable && slices.Contains(opts.AllowUnevaluated, b.Name) {
 					b.Waived = true
 				} else {
 					hasIncomplete = true
@@ -594,7 +620,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 	var bars []BarResult
 
 	// 1. Control RPC p99 added vs robust baseline (< 100 ms, v2.17). Required in all modes.
-	//    R2: Uses 5-window median-of-p99 baseline (requiring baseline_n >= 25,
+	//    Uses 5-window median-of-p99 baseline (requiring baseline_n >= 25,
 	//    else INCOMPLETE) so a single baseline outlier cannot mask added latency.
 	probeNonDrainErrs := r.Counts.BaselineControlErrors + r.Counts.ControlProbeErrors
 	_, robustBaseOK := RobustBaselineP99(res.BaselineControlLatencies)
@@ -942,15 +968,24 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		expectedMin := max(r.Counts.MessageRowsCreated, r.Counts.MessagePOSTAttempts)
 		switch {
 		case !opts.PGRowsChecked:
+			pgReason := strings.TrimSpace(opts.PGWaiverReason)
+			pgWaivable := pgReason != ""
+			pgObs := fmt.Sprintf("unevaluated (no --pg-dsn; post_attempts=%d recorded_ids=%d)", r.Counts.MessagePOSTAttempts, r.Counts.MessageRowsCreated)
+			pgNote := "pass --pg-dsn (env C19_PG_DSN) to verify directly, or waive with --allow-unevaluated=pg_rows_delivered --pg-waiver-reason='<psql verification>' after running: SELECT dispatch_state, COUNT(*) FROM messages WHERE msg LIKE '%<run_tag>%' GROUP BY dispatch_state;"
+			if pgWaivable {
+				pgObs = fmt.Sprintf("unevaluated (external_verification=%q; post_attempts=%d recorded_ids=%d)", pgReason, r.Counts.MessagePOSTAttempts, r.Counts.MessageRowsCreated)
+				pgNote = fmt.Sprintf("waivable with explicit external verification reason: %s", pgReason)
+			}
 			bars = append(bars, BarResult{
 				Name:      BarPGRowsDelivered,
 				Threshold: "100% run rows delivered in PG (found >= POST attempts)",
-				Observed:  fmt.Sprintf("unevaluated (no --pg-dsn; post_attempts=%d recorded_ids=%d)", r.Counts.MessagePOSTAttempts, r.Counts.MessageRowsCreated),
+				Observed:  pgObs,
 				Unit:      "rows",
 				Required:  true,
 				Evaluated: false,
 				Pass:      false,
-				Note:      "pass --pg-dsn (env C19_PG_DSN) to verify directly, or run psql by run_tag: SELECT dispatch_state, COUNT(*) FROM messages WHERE msg LIKE '%<run_tag>%' GROUP BY dispatch_state;",
+				Waivable:  pgWaivable,
+				Note:      pgNote,
 			})
 		case opts.PGRowsQueryErr != "":
 			bars = append(bars, BarResult{
@@ -1044,6 +1079,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 				Required:  true,
 				Evaluated: false,
 				Pass:      false,
+				Waivable:  true,
 				Note:      "Hub has no HTTP route invoking Server.RequestAgentTokenRotation; waive via --allow-unevaluated=rotate_token_mix",
 			})
 		}
@@ -1151,8 +1187,13 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		})
 	case opts.MemoryBudgetBytes > 0 && r.Memory.PeakBytes > 0:
 		obs := fmt.Sprintf("%.1f MiB (source=%s", bytesMiB(r.Memory.PeakBytes), nonEmpty(r.Memory.Source, "unknown"))
-		if r.Memory.PIDCount > 0 {
+		if len(r.Memory.PIDDetails) > 0 {
+			obs += fmt.Sprintf(", pids=[%s]", strings.Join(r.Memory.PIDDetails, ","))
+		} else if r.Memory.PIDCount > 0 {
 			obs += fmt.Sprintf(", pids=%d", r.Memory.PIDCount)
+		}
+		if r.Memory.Cmd != "" {
+			obs += fmt.Sprintf(", cmd=%q", r.Memory.Cmd)
 		}
 		if r.Memory.ExitedAfterDrainPID > 0 {
 			obs += fmt.Sprintf(", exited_after_drain_pid=%d", r.Memory.ExitedAfterDrainPID)
@@ -1188,7 +1229,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		})
 	}
 
-	// 5b. Stalled bulk TCP tunnel backpressure + liveness bar (R1/R6: L6a/b/c
+	// 5b. Stalled bulk TCP tunnel backpressure + liveness bar (L6a/b/c
 	//     require one bulk tunnel stream with a stalled reader that stays alive
 	//     through load end and resumes flowing when unblocked).
 	//     - Disabled => INCOMPLETE (waivable)
@@ -1395,47 +1436,59 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 		Required:  true,
 		Evaluated: false,
 		Pass:      false,
+		Waivable:  true,
 		Note:      "verify via direct-node L2/L3 drain check and waive via --allow-unevaluated=planned_drain_refuses_new_streams",
 	})
 
-	// 7. Single-mechanism post-pass for R2 (relay-hop floor in deliver mode) and
-	//    R1 (frozen L6 profile deviations). Never downgrades a FAIL to INCOMPLETE;
-	//    only turns an otherwise-PASSing bar into INCOMPLETE with the exact reason.
-	//    When a planned drain occurred (DrainTriggeredAt non-zero) and pre-drain
-	//    deliveries were classified, the relay-hop floor is evaluated over the
-	//    pre-drain window (while both hubs are active); otherwise over the full run.
+	// 7. Single-mechanism post-pass for (relay-hop floor in deliver mode)
+	// and (frozen L6 profile deviations). Never downgrades a FAIL to
+	//    INCOMPLETE; only turns an otherwise-PASSing bar into non-waivable
+	//    INCOMPLETE with the exact failing clause(s).
 	if r.Mode == ModeDeliver {
-		windowLabel := "full_run"
-		periodicRemote := r.Counts.DeliveriesRemote
-		periodicTotal := r.Counts.DeliveriesRemote + r.Counts.DeliveriesLocal
-		periodicShare := r.Counts.DeliveriesRemoteShare
-		largeRemote := r.Counts.LargeDeliveriesRemote
-		largeTotal := r.Counts.LargeDeliveriesRemote + r.Counts.LargeDeliveriesLocal
-		if !res.DrainTriggeredAt.IsZero() && (r.Counts.DeliveriesRemotePreDrain+r.Counts.DeliveriesLocalPreDrain) > 0 {
-			windowLabel = "pre_drain"
-			periodicRemote = r.Counts.DeliveriesRemotePreDrain
-			periodicTotal = r.Counts.DeliveriesRemotePreDrain + r.Counts.DeliveriesLocalPreDrain
-			periodicShare = r.Counts.DeliveriesRemoteSharePreDrain
-			largeRemote = r.Counts.LargeDeliveriesRemotePreDrain
-			largeTotal = r.Counts.LargeDeliveriesRemotePreDrain + r.Counts.LargeDeliveriesLocalPreDrain
+		brokerUnpinned := opts.HubURL != "" && !opts.BrokerHubPinned && (opts.BrokerHubURL == "" || opts.BrokerHubURL == opts.HubURL)
+		var relayReason string
+		if brokerUnpinned {
+			relayReason = "broker_hub_url_not_pinned: relay-hop classification requires --broker-hub-url pinned to a single hub (got broker_hub_url == hub_url)"
+		} else {
+			windowLabel := "full_run"
+			periodicRemote := r.Counts.DeliveriesRemote
+			periodicTotal := r.Counts.DeliveriesRemote + r.Counts.DeliveriesLocal
+			periodicShare := r.Counts.DeliveriesRemoteShare
+			largeRemote := r.Counts.LargeDeliveriesRemote
+			largeTotal := r.Counts.LargeDeliveriesRemote + r.Counts.LargeDeliveriesLocal
+			if !res.DrainTriggeredAt.IsZero() && (r.Counts.DeliveriesRemotePreDrain+r.Counts.DeliveriesLocalPreDrain) > 0 {
+				windowLabel = "pre_drain"
+				periodicRemote = r.Counts.DeliveriesRemotePreDrain
+				periodicTotal = r.Counts.DeliveriesRemotePreDrain + r.Counts.DeliveriesLocalPreDrain
+				periodicShare = r.Counts.DeliveriesRemoteSharePreDrain
+				largeRemote = r.Counts.LargeDeliveriesRemotePreDrain
+				largeTotal = r.Counts.LargeDeliveriesRemotePreDrain + r.Counts.LargeDeliveriesLocalPreDrain
+			}
+			var failingClauses []string
+			if periodicTotal == 0 || periodicShare < L6MinRemotePeriodicShare {
+				failingClauses = append(failingClauses, fmt.Sprintf("periodic_remote=%d/%d (%.1f%% < %.0f%%)",
+					periodicRemote, periodicTotal, periodicShare*100, L6MinRemotePeriodicShare*100))
+			}
+			if largeRemote < L6MinRemoteLargeCount {
+				failingClauses = append(failingClauses, fmt.Sprintf("large_remote=%d/%d (need >= %d)",
+					largeRemote, largeTotal, L6MinRemoteLargeCount))
+			}
+			if len(failingClauses) > 0 {
+				relayReason = fmt.Sprintf("relay_hop_floor_not_met(%s): %s", windowLabel, strings.Join(failingClauses, ", "))
+			}
 		}
-		relayHopOK := periodicTotal > 0 &&
-			periodicShare >= L6MinRemotePeriodicShare &&
-			largeRemote >= L6MinRemoteLargeCount
-		if !relayHopOK {
-			reason := fmt.Sprintf("relay_hop_floor_not_met(%s): periodic_remote=%d/%d (%.1f%% < %.0f%%), large_remote=%d/%d (need >= %d)",
-				windowLabel, periodicRemote, periodicTotal, periodicShare*100, L6MinRemotePeriodicShare*100,
-				largeRemote, largeTotal, L6MinRemoteLargeCount)
+		if relayReason != "" {
 			for i := range bars {
 				b := &bars[i]
 				if b.Evaluated && b.Pass && (b.Name == BarDeliverPasteP99 || b.Name == BarSendToReceiptMax || b.Name == BarCombinedDeliver) {
 					b.Evaluated = false
 					b.Pass = false
-					b.Observed += " [" + reason + "]"
+					b.Waivable = false
+					b.Observed += " [" + relayReason + "]"
 					if b.Note != "" {
 						b.Note += "; "
 					}
-					b.Note += reason
+					b.Note += relayReason
 				}
 			}
 		}
@@ -1447,6 +1500,7 @@ func evaluateBars(r *Report, res *Result, opts EvalOptions, devsByBar map[string
 			label := "profile_deviations: " + strings.Join(devs, ", ")
 			b.Evaluated = false
 			b.Pass = false
+			b.Waivable = false
 			b.Observed += " [" + label + "]"
 			if b.Note != "" {
 				b.Note += "; "

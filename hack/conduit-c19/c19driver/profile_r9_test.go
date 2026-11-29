@@ -110,7 +110,7 @@ func TestWorkloadJSONEchoesAllParameters(t *testing.T) {
 	}
 }
 
-// TestProbeAndTunnelNeverFallBackToDrainedAgent verifies the R3 must-defeat
+// TestProbeAndTunnelNeverFallBackToDrainedAgent verifies the must-defeat
 // case: agents 0 and 1 are both admitted on the drained hub (hub-b), and only
 // agents 0 and 1 expose the tunnel port. The driver must NEVER open the stalled
 // tunnel on a drained agent, must report stalled_tunnel_backpressure as
@@ -279,9 +279,10 @@ func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *test
 			},
 		})
 		require.NoError(t, err)
-		// Set AgentCount=50 so profile deviation does not mask the concurrency
-		// bar's own PASS/FAIL evaluation.
+		// Set AgentCount=50 and Duration=30s so profile deviations do not mask
+		// the concurrency bar's own PASS/FAIL evaluation.
 		res.AgentCount = L6MinAgents
+		res.Duration = L6BrokerRPCMinDuration
 		rep := BuildReport(res, EvalOptions{})
 		return res, findBar(t, rep.Bars, BarBrokerSessionConcurrency)
 	}
@@ -300,6 +301,45 @@ func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *test
 	assert.True(t, okBar.Pass, "4.5:0.3 ratio must PASS sustained concurrency bar (hw=%d, at_target=%d/%d, p10=%d, p50=%d)",
 		okRes.MaxConcurrentBrokerSessionRPCs, okRes.BrokerSessionConcAtTarget, okRes.BrokerSessionConcSamples,
 		okRes.BrokerSessionConcP10, okRes.BrokerSessionConcP50)
+}
+
+// TestFullCycleWorkerStaggerSmoothsOccupancy verifies that broker-RPC workers
+// are staggered across the full cycle (latency + pacing) rather than pacing
+// alone. With latency=200ms and pacing=100ms, full-cycle stagger holds steady
+// in-flight near 128*200/300 = 85 (p10 >= 70), whereas pacing-only stagger
+// collapses into a 0..128 square wave (p10 << 50).
+func TestFullCycleWorkerStaggerSmoothsOccupancy(t *testing.T) {
+	hubA := startFakeRelayServer(t, "hub-a")
+	targets := []AgentTarget{
+		{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL},
+	}
+	var inFlight, hw atomic.Int64
+	res, err := Run(context.Background(), Config{
+		Mode:                   ModeBrokerRPC,
+		Agents:                 targets,
+		Duration:               1500 * time.Millisecond,
+		BrokerRPCContinuous:    true,
+		BrokerRPCConcurrency:   128,
+		BrokerRPCLatency:       200 * time.Millisecond,
+		BrokerRPCPacing:        100 * time.Millisecond,
+		BrokerSessionHighWater: func() int64 { return hw.Load() },
+		BrokerSessionInFlight:  func() int64 { return inFlight.Load() },
+		BrokerRPC: func(ctx context.Context, _ int) error {
+			cur := inFlight.Add(1)
+			updateHighWater(&hw, cur)
+			defer inFlight.Add(-1)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+				return nil
+			}
+		},
+	})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, res.BrokerSessionConcP10, int64(70),
+		"full-cycle stagger must keep steady-state p10 near 85 (got p10=%d, p50=%d, hw=%d)",
+		res.BrokerSessionConcP10, res.BrokerSessionConcP50, res.MaxConcurrentBrokerSessionRPCs)
 }
 
 type admittedAgentSess struct {
@@ -420,10 +460,10 @@ func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.S
 
 // TestStalledTunnel_MidRunDeathAndNoResumeKilled exercises the real DialLocal
 // bulk producer and load-end ResumeAndRead liveness check inside c19driver.Run:
-//   - Subtest 1 (kills mR1a): closing the real tunnel stream mid-run causes the
+//   - Subtest 1: closing the real tunnel stream mid-run causes the
 //     DialLocal producer to exit early, recording StalledTunnelLostAt and
 //     failing stalled_tunnel_backpressure.
-//   - Subtest 2 (kills mR1b): if ResumeAndRead does not drain bytes / unblock
+//   - Subtest 2: if ResumeAndRead does not drain bytes / unblock
 //     the producer at load end, StalledTunnelLiveAtEnd is false and
 //     stalled_tunnel_backpressure FAILS.
 func TestStalledTunnel_MidRunDeathAndNoResumeKilled(t *testing.T) {
@@ -452,7 +492,7 @@ func TestStalledTunnel_MidRunDeathAndNoResumeKilled(t *testing.T) {
 				}()
 				return StalledTunnelHandle{
 					// Return synthetic positive bytes so ONLY StalledTunnelLostAt
-					// can catch the mid-run death (directly kills mR1a).
+					// can catch the mid-run death.
 					ResumeAndRead: func(context.Context) (int64, error) { return 320 * 1024, nil },
 					Close:         func() { _ = openedStream.Close() },
 				}, nil
@@ -481,7 +521,7 @@ func TestStalledTunnel_MidRunDeathAndNoResumeKilled(t *testing.T) {
 				require.NoError(t, oerr)
 				return StalledTunnelHandle{
 					// Do not read any bytes from st: producer stays blocked and
-					// readBytes == 0, so LiveAtEnd MUST be false (kills mR1b).
+					// readBytes == 0, so LiveAtEnd MUST be false.
 					ResumeAndRead: func(context.Context) (int64, error) { return 0, nil },
 					Close:         func() { _ = st.Close() },
 				}, nil

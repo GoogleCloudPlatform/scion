@@ -146,6 +146,8 @@ type MemorySample struct {
 	Bytes                int64     `json:"bytes"`
 	Source               string    `json:"source"`
 	PIDCount             int       `json:"pid_count,omitempty"`
+	PIDDetails           []string  `json:"pid_details,omitempty"`
+	Cmd                  string    `json:"cmd,omitempty"`
 	ExitedAfterDrainPIDs int       `json:"exited_after_drain_pids,omitempty"`
 	ExitedAfterDrainPID  int       `json:"exited_after_drain_pid,omitempty"`
 }
@@ -269,8 +271,8 @@ type Config struct {
 	// BrokerSessionStats optionally returns the broker Conduit session's current
 	// Welcome.relay_instance_id, the chronological list of admitted relay IDs,
 	// and the count of broker Conduit session reconnections. Used to attribute
-	// broker placement in reports (R4) and key broker-RPC drain excusal on the
-	// broker's relay rather than an unrelated agent's relay (R3).
+	// broker placement in reports and key broker-RPC drain excusal on the
+	// broker's relay rather than an unrelated agent's relay.
 	BrokerSessionStats func() (currentRelay string, relays []string, reconnects int64)
 	// BrokerRelocationState optionally reports whether the broker is inside a
 	// bounded GoAway/session-loss relocation window (reconnect_after_ms + tol),
@@ -284,7 +286,7 @@ type Config struct {
 	ControlProbe func(ctx context.Context, agentID string) error
 	// StalledTunnelHandle represents an open stalled bulk TCP tunnel stream.
 	// ResumeAndRead is invoked at load end (before Close) to verify that the
-	// stream is still open and bytes resume flowing when the reader unblocks (R1).
+	// stream is still open and bytes resume flowing when the reader unblocks.
 	StalledTunnel func(ctx context.Context, agentID string) (StalledTunnelHandle, error)
 	// PTYWorker runs an interactive PTY echo/keepalive session against agentID
 	// until ctx is cancelled or the server closes the stream (e.g. 4503 drain).
@@ -311,7 +313,7 @@ type StalledTunnelHandle struct {
 }
 
 // MinRobustBaselineSamples is the minimum number of baseline control probe
-// samples required for 5-window median-of-p99 evaluation (R2). Below this,
+// samples required for 5-window median-of-p99 evaluation. Below this,
 // control_p99_added reports INCOMPLETE so a small baseline cannot mask added
 // latency with a single outlier max.
 const MinRobustBaselineSamples = 25
@@ -501,6 +503,8 @@ type Result struct {
 	PeakMemoryBytes                int64
 	MemorySource                   string
 	MemoryPIDCount                 int
+	MemoryPIDDetails               []string
+	MemoryCmd                      string
 	MemoryExitedAfterDrainPIDs     int
 	MemoryExitedAfterDrainPID      int
 	MemorySampleErrors             int64
@@ -989,6 +993,12 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		if sample.PIDCount > 0 {
 			res.MemoryPIDCount = sample.PIDCount
 		}
+		if len(sample.PIDDetails) > 0 {
+			res.MemoryPIDDetails = append([]string(nil), sample.PIDDetails...)
+		}
+		if sample.Cmd != "" {
+			res.MemoryCmd = sample.Cmd
+		}
 		if sample.ExitedAfterDrainPIDs > res.MemoryExitedAfterDrainPIDs {
 			res.MemoryExitedAfterDrainPIDs = sample.ExitedAfterDrainPIDs
 		}
@@ -1201,7 +1211,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				return
 			case <-time.After(cfg.DrainAfter):
 			}
-			// R1 + R5: Pick an agent whose session is owned by DrainedRelayInstanceID,
+			// Pick an agent whose session is owned by DrainedRelayInstanceID,
 			// start DrainAcceptedStream, and wait (bounded by min(5s, deadline/2))
 			// until its first echo round-trip succeeds before firing OnDrainTrigger.
 			// If the stream never establishes, leave Established=false and record the
@@ -1275,7 +1285,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		}()
 	}
 
-	// 1. Open-loop per-agent periodic delivery schedule (ModeDeliver, R3).
+	// 1. Open-loop per-agent periodic delivery schedule (ModeDeliver).
 	//    Each periodic delivery is scheduled at its absolute per-agent offset
 	//    (loadStart + stagger + k*DeliverInterval), counted immediately when
 	//    scheduled, and executed asynchronously with a bounded deadline so slow
@@ -1356,7 +1366,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 
 		// 2. Large (512 KiB) deliver-message bodies: one goroutine per body
 		//    dispatched at its absolute offset from loadStart so a slow body
-		//    cannot shift or drop later bodies (R2). Off the periodic schedule.
+		//    cannot shift or drop later bodies. Off the periodic schedule.
 		if cfg.LargeBodyCount > 0 {
 			largePayload := strings.Repeat("X", LargeBodyBytes)
 			pacing := cfg.LargeBodyPacing
@@ -1610,7 +1620,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						if cfg.BrokerRPCCount == 0 && atLoadEnd() {
 							return
 						}
-						// R3 + R4: Classify transient broker-relocation 502/503s inside
+						// Classify transient broker-relocation 502/503s inside
 						// the bounded GoAway/session-loss->re-admit window separately
 						// (including the brief server-side drain->client-OnEnd gap when
 						// the broker is still on DrainedRelayInstanceID); otherwise fall
@@ -1638,7 +1648,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						}
 					} else {
 						brokerOK.Add(1)
-						// R3: Never count broker /logs RPCs as agent replacement work.
+						// Never count broker /logs RPCs as agent replacement work.
 						if drainTriggered.Load() > 0 {
 							postDrainWork.Add(1)
 						}
@@ -1738,7 +1748,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 
 	wg.Wait()
 	// Snapshot stalled bulk bytes BEFORE resume-flow liveness check and before
-	// closing the stalled tunnel (R1).
+	// closing the stalled tunnel.
 	stalledBytesAtLoadEnd := bulkWritten.Load()
 	if lostNS := bulkProducerLostAtNS.Load(); lostNS > 0 {
 		res.StalledTunnelLostAt = time.Unix(0, lostNS).UTC()

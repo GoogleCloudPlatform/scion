@@ -36,7 +36,7 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 	now := time.Now()
 	res := &Result{
 		Mode:                           ModeDeliver,
-		Duration:                       30 * time.Second,
+		Duration:                       45 * time.Second,
 		DeliverInterval:                2 * time.Second,
 		AgentCount:                     50,
 		ExpectedLargeBodyCount:         10,
@@ -46,11 +46,11 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		ExpectedBrokerRPCConcurrency:   128,
 		EffectiveMaxConcurrentRPCs:     128,
 		BrokerRPCEnabled:               true,
-		DeliverAttempts:                760,
-		DeliverPeriodicAttempts:        750,
-		DeliverSucceeded:               760,
-		DeliveriesRemote:               375,
-		DeliveriesLocal:                375,
+		DeliverAttempts:                1135,
+		DeliverPeriodicAttempts:        1125,
+		DeliverSucceeded:               1135,
+		DeliveriesRemote:               560,
+		DeliveriesLocal:                565,
 		LargeDeliveriesRemote:          5,
 		LargeDeliveriesLocal:           5,
 		LargeBodySucceeded:             10,
@@ -96,16 +96,18 @@ func healthyDeliverResult() (*Result, EvalOptions) {
 		StalledTunnelResumedBytes:      320 * 1024,
 	}
 	opts := EvalOptions{
+		HubURL:                 "https://lb.test",
+		BrokerHubURL:           "https://hub-a.test",
 		MemoryBudgetBytes:      512 * 1024 * 1024,
 		ExpectDrain:            true,
 		DrainDeadline:          30 * time.Second,
 		DrainDeadlineTolerance: 5 * time.Second,
 		DrainedRelayInstanceID: "hub-b",
-		MessageRowsCreated:     1080,
-		MessagePOSTAttempts:    1080,
+		MessageRowsCreated:     1455,
+		MessagePOSTAttempts:    1455,
 		PGRowsChecked:          true,
-		PGRowsTotal:            1080,
-		PGRowsDelivered:        1080,
+		PGRowsTotal:            1455,
+		PGRowsDelivered:        1455,
 		AllowUnevaluated:       []string{BarRotateTokenMix, BarPlannedDrainRefusesNew},
 	}
 	return res, opts
@@ -488,7 +490,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "drain_window_surviving_hub_probe_error_not_excused",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// r3-R1: errors on agents owned by the surviving hub ("hub-a")
+				// errors on agents owned by the surviving hub ("hub-a")
 				// during the drain of "hub-b" must NEVER be excused.
 				if ShouldExcuseDrainError(true, "hub-a", "hub-b") {
 					res.DrainExcusedControlErrors = 1
@@ -581,7 +583,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "planned_drain_empty_delays_no_panic_fails",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// O2: relay_restart >= 1 with empty Drain4503Delays must not panic.
+				// relay_restart >= 1 with empty Drain4503Delays must not panic.
 				res.Drain4503Delays = nil
 			},
 		},
@@ -589,7 +591,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "planned_drain_broker_rpc_only_post_drain_no_agent_replacement_fails",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R3: Post-drain work from broker RPCs alone does NOT count as
+				// Post-drain work from broker RPCs alone does NOT count as
 				// agent replacement work; replacement_work == 0 must FAIL.
 				res.PostDrainWorkSucceeded = 2500
 				res.PostDrainReplacementWork = 0
@@ -599,7 +601,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "broker_rpc_headerless_error_on_surviving_broker_not_excused",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R3: Even if agent seq%N sits on hub-b, a header-less broker
+				// Even if agent seq%N sits on hub-b, a header-less broker
 				// RPC error when the broker's session is on surviving hub-a
 				// MUST NOT be excused.
 				if ShouldExcuseServingNodeError(true, context.DeadlineExceeded, "hub-a", "hub-b", "hub-b") {
@@ -613,7 +615,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "pty_headerless_replacement_redial_failure_not_excused",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R3: A header-less PTY replacement re-dial failure inside the
+				// A header-less PTY replacement re-dial failure inside the
 				// drain window passes empty agentRelayID and MUST NOT be excused.
 				if ShouldExcuseServingNodeError(true, context.DeadlineExceeded, "", "hub-b", "hub-b") {
 					res.DrainExcusedPTYErrors = 1
@@ -626,7 +628,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "broker_relocation_502_beyond_window_fails",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R4: Broker-relocation 502 beyond reconnect_after_ms + tolerance
+				// Broker-relocation 502 beyond reconnect_after_ms + tolerance
 				// (inRelocWindow=false) MUST NOT be excused and must FAIL.
 				err502 := &HTTPStatusError{
 					Status:   502,
@@ -644,7 +646,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "broker_relocation_503_beyond_window_fails",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R4: Future retryable 503 beyond relocation window MUST FAIL.
+				// Future retryable 503 beyond relocation window MUST FAIL.
 				err503 := &HTTPStatusError{Status: 503, Upstream: "hub-a"}
 				if ShouldExcuseBrokerRelocationError(false, err503) {
 					res.BrokerRelocationErrors = 1
@@ -657,7 +659,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "broker_relocation_500_inside_window_fails",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R4: Non-relocation 500 error inside the relocation window MUST FAIL.
+				// Non-relocation 500 error inside the relocation window MUST FAIL.
 				err500 := &HTTPStatusError{Status: 500, Upstream: "hub-a"}
 				if ShouldExcuseBrokerRelocationError(true, err500) {
 					res.BrokerRelocationErrors = 1
@@ -670,7 +672,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "stalled_tunnel_closed_midrun_outside_drain_fails",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R1 (close-at-3s mutant): producer exited before load end outside
+				// producer exited before load end outside
 				// drain window even though at_start == written == 256 KiB.
 				res.StalledTunnelLostAt = time.Now().Add(-27 * time.Second)
 				res.StalledTunnelLostInDrain = false
@@ -681,7 +683,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "stalled_tunnel_lost_during_drain_is_incomplete_never_pass",
 			wantVerdict: VerdictIncomplete,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R1: Stream lost inside drain window is INCOMPLETE (never PASS).
+				// Stream lost inside drain window is INCOMPLETE (never PASS).
 				res.StalledTunnelLostAt = time.Now().Add(-15 * time.Second)
 				res.StalledTunnelLostInDrain = true
 				res.StalledTunnelLiveAtEnd = false
@@ -691,7 +693,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "stalled_tunnel_resume_flow_liveness_failed",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R1: Stream failed load-end resume-flow check.
+				// Stream failed load-end resume-flow check.
 				res.StalledTunnelLivenessChecked = true
 				res.StalledTunnelLiveAtEnd = false
 				res.StalledTunnelLivenessErr = "resume read stalled tunnel: EOF"
@@ -701,7 +703,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			name:        "control_p99_single_baseline_outlier_cannot_mask_195ms_added",
 			wantVerdict: VerdictFail,
 			degrade: func(res *Result, _ *EvalOptions) {
-				// R2: 29x5ms + 1x150ms baseline vs 177x5ms + {190,200,210}ms load;
+				// 29x5ms + 1x150ms baseline vs 177x5ms + {190,200,210}ms load;
 				// 5-window median baseline p99 is 5ms so added = 195ms >= 100ms -> FAIL.
 				base := makeBaselineSamples(30, 5*time.Millisecond)
 				base[29] = 150 * time.Millisecond
@@ -753,8 +755,8 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 			degrade: func(res *Result, _ *EvalOptions) {
 				// Weakening --agents=2 below L6 N=50 must not PASS.
 				res.AgentCount = 2
-				res.DeliverPeriodicAttempts = 30
-				res.DeliverAttempts = 40
+				res.DeliverPeriodicAttempts = 45
+				res.DeliverAttempts = 55
 			},
 		},
 		{
@@ -866,6 +868,143 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 				}
 			},
 		},
+		// Waiver allowlist cases: waivers MUST NEVER turn a profile
+		// deviation, relay-hop shortfall, disabled component, or missing
+		// measurement into PASS.
+		{
+			name:        "waiver_cannot_bypass_agents_2",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.AgentCount = 2
+				res.DeliverPeriodicAttempts = 45
+				res.DeliverAttempts = 55
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated,
+					BarControlP99Added, BarOfferedLoad, BarDeliverPasteP99, BarSendToReceiptMax, BarCombinedDeliver)
+			},
+		},
+		{
+			name:        "waiver_cannot_bypass_extra_submits_0",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.ExtraSubmits = 0
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarDeliverPasteP99, BarCombinedDeliver)
+			},
+		},
+		{
+			name:        "waiver_cannot_bypass_relay_hop_zero",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.DeliveriesRemote = 0
+				res.DeliveriesLocal = 1125
+				res.LargeDeliveriesRemote = 0
+				res.LargeDeliveriesLocal = 10
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarDeliverPasteP99, BarSendToReceiptMax, BarCombinedDeliver)
+			},
+		},
+		{
+			name:        "waiver_cannot_bypass_stalled_tunnel_disabled",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.StalledTunnelEnabled = false
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarStalledTunnel)
+			},
+		},
+		{
+			name:        "waiver_cannot_bypass_no_drain",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.ExpectDrain = false
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarPlannedDrain4503)
+			},
+		},
+		{
+			name:        "waiver_cannot_bypass_no_rss",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.PeakMemoryBytes = 0
+				opts.MemoryBudgetBytes = 0
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarHubRSSPeak)
+			},
+		},
+		{
+			name:        "waiver_cannot_bypass_non_default_max_concurrent_rpcs",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.EffectiveMaxConcurrentRPCs = 256
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarHTTP429Count)
+			},
+		},
+		{
+			name:        "waiver_cannot_bypass_clamped_send_to_receipt",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.SendToReceiptClamped = 3
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarSendToReceiptMax)
+			},
+		},
+		{
+			name:        "waiver_cannot_bypass_small_baseline_n",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.BaselineControlLatencies = makeBaselineSamples(10, 5*time.Millisecond)
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarControlP99Added)
+			},
+		},
+		{
+			name:        "waiver_cannot_bypass_unsampled_broker_concurrency",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.BrokerSessionConcSamples = 0
+				res.BrokerSessionConcAtTarget = 0
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarBrokerSessionConcurrency)
+			},
+		},
+		{
+			name:        "waiver_cannot_bypass_pg_rows_without_reason",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.PGRowsChecked = false
+				opts.PGWaiverReason = ""
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarPGRowsDelivered)
+			},
+		},
+		{
+			name:        "profile_duration_1s_cannot_pass_even_with_waivers",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				res.Duration = time.Second
+				res.DeliverPeriodicAttempts = 25
+				res.DeliverAttempts = 35
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated,
+					BarControlP99Added, BarOfferedLoad, BarDeliverPasteP99, BarSendToReceiptMax, BarCombinedDeliver, BarBrokerSessionConcurrency)
+			},
+		},
+		{
+			name:        "profile_drain_tolerance_1h_with_immediate_kill_cannot_pass",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(res *Result, opts *EvalOptions) {
+				opts.DrainDeadlineTolerance = time.Hour
+				res.Drain4503Delays = []time.Duration{0}
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarPlannedDrain4503)
+			},
+		},
+		{
+			name:        "profile_nonzero_clock_skew_cannot_pass_even_with_waivers",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.ClockSkew = 5 * time.Second
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarSendToReceiptMax, BarCombinedDeliver)
+			},
+		},
+		{
+			name:        "o1_unpinned_broker_hub_url_invalidates_relay_hop_even_with_waivers",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.BrokerHubURL = opts.HubURL
+				opts.BrokerHubPinned = false
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarDeliverPasteP99, BarSendToReceiptMax, BarCombinedDeliver)
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -878,7 +1017,7 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 		})
 	}
 
-	// R4 positive counterpart: 502 ("no HTTP endpoint configured") and 503
+	// Positive counterpart: 502 ("no HTTP endpoint configured") and 503
 	// inside the bounded broker relocation window are classified into
 	// BrokerRelocationErrors and PASS.
 	t.Run("broker_relocation_in_window_502_and_503_excused_passes", func(t *testing.T) {
@@ -899,5 +1038,19 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 		assert.True(t, rep.Pass, "in-window broker relocation 502/503 must PASS:\n%s", FormatTable(rep))
 		assert.Equal(t, int64(12), rep.Counts.BrokerRelocationErrors)
 		assert.InDelta(t, 1200.0, rep.Counts.BrokerRelocationWindowMS, 1.0)
+	})
+
+	t.Run("pg_rows_delivered_waivable_only_with_explicit_reason", func(t *testing.T) {
+		res, opts := healthyDeliverResult()
+		opts.PGRowsChecked = false
+		opts.PGWaiverReason = "verified externally via psql: 1455/1455 delivered"
+		opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarPGRowsDelivered)
+		rep := BuildReport(res, opts)
+		assert.Equal(t, VerdictPass, rep.Verdict, "pg_rows_delivered with explicit reason must be waivable:\n%s", FormatTable(rep))
+		assert.Equal(t, opts.PGWaiverReason, rep.PGCheck.WaiverReason)
+		pgBar := findBar(t, rep.Bars, BarPGRowsDelivered)
+		assert.True(t, pgBar.Waivable)
+		assert.True(t, pgBar.Waived)
+		assert.False(t, pgBar.Pass)
 	})
 }

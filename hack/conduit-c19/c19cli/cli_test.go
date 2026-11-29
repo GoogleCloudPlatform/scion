@@ -62,27 +62,38 @@ func TestParseFlags_ValidationAndEnvFallback(t *testing.T) {
 	_, err = parseFlags([]string{"--mode=deliver", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t"}, emptyEnv, io.Discard)
 	require.ErrorContains(t, err, "--broker-id")
 
-	// L6 modes refuse to start without hub RSS budget/source or drain config
-	// unless waived via --allow-unevaluated.
+	// Strict waiver allowlist: non-allowlisted bars must be rejected at parse time,
+	// and pg_rows_delivered requires --pg-waiver-reason when --pg-dsn is omitted.
+	for _, disallowed := range []string{"hub_rss_peak", "planned_drain_4503", "stalled_tunnel_backpressure", "control_p99_added", "deliver_paste_p99", "offered_load"} {
+		_, err = parseFlags([]string{
+			"--mode=phase2", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
+			"--allow-unevaluated=" + disallowed,
+		}, emptyEnv, io.Discard)
+		require.ErrorContains(t, err, "cannot be waived", "bar %s must be rejected at parse time", disallowed)
+	}
 	_, err = parseFlags([]string{
-		"--mode=phase2", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
+		"--mode=deliver", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
+		"--broker-id=b", "--broker-secret=s", "--message-ids-file=/tmp/ids.txt",
+		"--allow-unevaluated=pg_rows_delivered",
 	}, emptyEnv, io.Discard)
-	require.ErrorContains(t, err, "hub RSS")
+	require.ErrorContains(t, err, "--pg-waiver-reason")
 
 	_, err = parseFlags([]string{
-		"--mode=phase2", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
-		"--allow-unevaluated=hub_rss_peak",
+		"--mode=deliver", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
+		"--broker-id=b", "--broker-secret=s", "--message-ids-file=/tmp/ids.txt",
+		"--allow-unevaluated=rotate_token_mix,planned_drain_refuses_new_streams,pg_rows_delivered",
+		"--pg-waiver-reason=verified via psql",
 	}, emptyEnv, io.Discard)
-	require.ErrorContains(t, err, "planned drain")
+	require.NoError(t, err)
 
-	// O3: --drain-cmd with >= 2 PIDs requires --drained-hub-pid.
+	// --drain-cmd with >= 2 PIDs requires --drained-hub-pid.
 	_, err = parseFlags([]string{
 		"--mode=phase2", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
 		"--hub-rss-pids=12,34", "--memory-budget-mb=512", "--drain-cmd=true",
 	}, emptyEnv, io.Discard)
 	require.ErrorContains(t, err, "--drained-hub-pid")
 
-	// R2(a): --message-ids-file is mandatory in deliver mode.
+	// --message-ids-file is mandatory in deliver mode.
 	b64 := base64.StdEncoding.EncodeToString([]byte("secret-bytes"))
 	envMap := map[string]string{
 		"C19_HUB_URL":           "http://hub.local/",
@@ -121,7 +132,7 @@ func TestParseFlags_ValidationAndEnvFallback(t *testing.T) {
 	assert.NotEmpty(t, cfg.RunTag)
 }
 
-// R1: Secrets in environment variables must NEVER appear in usage output on -h
+// Secrets in environment variables must NEVER appear in usage output on -h
 // or any flag parse error.
 func TestParseFlags_NoSecretsInUsageOrErrors(t *testing.T) {
 	sentinels := map[string]string{
@@ -143,7 +154,7 @@ func TestParseFlags_NoSecretsInUsageOrErrors(t *testing.T) {
 	}
 }
 
-// R-2: decodeTunnelStreamID uses shared relay.TunnelResponseStreamIDKey ("streamId")
+// decodeTunnelStreamID uses shared relay.TunnelResponseStreamIDKey ("streamId")
 // and resolveUserID resolves the principal ID from GET /api/v1/auth/me.
 func TestR2_DecodeStreamIDAndResolveUserID(t *testing.T) {
 	id, err := decodeTunnelStreamID([]byte(`{"streamId":42,"kind":"tcp"}`))
@@ -192,7 +203,7 @@ func TestMemorySampler_NoSelfFallbackAndUnreadablePIDFails(t *testing.T) {
 	assert.Equal(t, 1, s.PIDCount)
 }
 
-// R3 + O3: Two configured hub PIDs, explicitly designated drainedPID exits
+// Two configured hub PIDs, explicitly designated drainedPID exits
 // after drain trigger -> sampler records the exact exited PID and continues
 // summing surviving PIDs (no false FAIL). Exiting a non-drained PID or exiting
 // before drain trigger still fails the sample.
@@ -228,7 +239,7 @@ func TestMemorySampler_DrainedPIDExitsCleanly(t *testing.T) {
 	assert.Equal(t, 1, s2.ExitedAfterDrainPIDs)
 	assert.Equal(t, childPID, s2.ExitedAfterDrainPID)
 
-	// Contrast (O3): killing a NON-drained PID (drainedPID points to self, not child2)
+	// Contrast: killing a NON-drained PID (drainedPID points to self, not child2)
 	// must FAIL even after drain trigger.
 	child2 := exec.Command("sleep", "30")
 	require.NoError(t, child2.Start())
@@ -244,7 +255,7 @@ func TestMemorySampler_DrainedPIDExitsCleanly(t *testing.T) {
 	require.Error(t, err, "non-drained PID exiting after drain trigger must fail the sample")
 }
 
-// R2 + v2.22 §2.4: A /deliver 429 that succeeds on retry must still be counted
+// A /deliver 429 that succeeds on retry must still be counted
 // in AttemptStats and fail http_429_count; pre-send connection errors (status 0)
 // are retryable when the parent context is alive.
 func TestFlusherRetried429StillCountedAndPreSendRetry(t *testing.T) {
@@ -316,7 +327,7 @@ func TestFlusherRetried429StillCountedAndPreSendRetry(t *testing.T) {
 	assert.Equal(t, int64(1), rep.Counts.Total429s)
 }
 
-// R-1 / R8: 512 KiB chunking with "\n\n" join fits inside MaxDeliverText
+// 512 KiB chunking with "\n\n" join fits inside MaxDeliverText
 // (512 KiB) in a single sub-flush; 33 chunks of 15,000 raw bytes plus Hub
 // DeliveryText framing (~450 B/row) land at ~510 KiB (>= LargeBodyMinBytes).
 func TestSplitChunksForJoinAndSubFlushes(t *testing.T) {
@@ -364,9 +375,9 @@ func (a *fakeAdmitter) Refresh(_ context.Context, _ *conduitv1.AuthRefresh) erro
 }
 
 // fakePlumbingHub is a minimal in-process HTTP + Conduit WS stub used strictly
-// for unit/plumbing tests of broker-session concurrency (R5), broker-session
-// 429 -> 502 detection (R4), agent-session control-probe delay sensitivity (R-4),
-// and planned-drain 4503 reason handling (R-5). Real Hub wire compatibility for
+// for unit/plumbing tests of broker-session concurrency, broker-session
+// 429 -> 502 detection, agent-session control-probe delay sensitivity,
+// and planned-drain 4503 reason handling. Real Hub wire compatibility for
 // all three modes (including control channel, stalled tunnel, and PG rows) is
 // covered by TestConduitHA_C19_LiveCLI in pkg/hub/conduit_ha_c19_test.go.
 type fakePlumbingHub struct {
@@ -576,7 +587,7 @@ func writeAgentsFixture(t *testing.T, count int) string {
 	return p
 }
 
-// R5 + O1: Broker-side handler latency proves real in-flight concurrency on the
+// Broker-side handler latency proves real in-flight concurrency on the
 // broker conduit session reaches >= 0.9 * DefaultMaxConcurrentRPCs (128).
 func TestCLI_Plumbing_BrokerRPCConcurrency(t *testing.T) {
 	hub := newFakePlumbingHub(t, 0, "")
@@ -596,14 +607,14 @@ func TestCLI_Plumbing_BrokerRPCConcurrency(t *testing.T) {
 		"--baseline-samples=25",
 		"--control-probe-rate=10",
 		"--stalled-tunnel=false",
-		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams,control_p99_added,broker_session_concurrency",
+		"--allow-unevaluated=planned_drain_refuses_new_streams",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)
 
 	var stdout, stderr bytes.Buffer
 	rep, err := run(context.Background(), cfg, &stdout, &stderr)
 	require.NoError(t, err)
-	assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "table:\n%s", stdout.String())
+	assert.Equal(t, c19driver.VerdictIncomplete, rep.Verdict, "downscaled non-drain run must be INCOMPLETE:\n%s", stdout.String())
 	assert.Contains(t, rep.Workload.ProfileDeviations, "agents=4<50")
 	const minExpected int64 = 116 // ceil(0.9 * 128)
 	assert.GreaterOrEqual(t, rep.Counts.MaxConcurrentBrokerSessionRPCs, minExpected,
@@ -615,7 +626,7 @@ func TestCLI_Plumbing_BrokerRPCConcurrency(t *testing.T) {
 	assert.Equal(t, int64(0), rep.Counts.Total429s)
 }
 
-// R4: Broker-session 429s (triggered by low MaxConcurrentRPCs on the broker
+// Broker-session 429s (triggered by low MaxConcurrentRPCs on the broker
 // conduit session and mapped by Hub /logs to HTTP 502) must be counted in
 // http_429_count and FAIL the run.
 func TestCLI_Plumbing_BrokerSession429Detected(t *testing.T) {
@@ -635,7 +646,7 @@ func TestCLI_Plumbing_BrokerSession429Detected(t *testing.T) {
 		"--broker-max-concurrent-rpcs=2",
 		"--baseline-samples=25",
 		"--stalled-tunnel=false",
-		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams",
+		"--allow-unevaluated=planned_drain_refuses_new_streams",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)
 
@@ -649,7 +660,7 @@ func TestCLI_Plumbing_BrokerSession429Detected(t *testing.T) {
 	assert.Greater(t, rep.Counts.BrokerRPCErrors, int64(0))
 }
 
-// R-4: Injecting delay into agent 0's PTY session during load must move
+// Injecting delay into agent 0's PTY session during load must move
 // control_p99_added past 100ms and FAIL the bar.
 func TestCLI_Plumbing_ControlProbeDetectsSessionDelay(t *testing.T) {
 	hub := newFakePlumbingHub(t, 0, "")
@@ -667,7 +678,7 @@ func TestCLI_Plumbing_ControlProbeDetectsSessionDelay(t *testing.T) {
 		"--baseline-samples=25",
 		"--control-probe-rate=8",
 		"--stalled-tunnel=false",
-		"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_4503,planned_drain_refuses_new_streams",
+		"--allow-unevaluated=planned_drain_refuses_new_streams",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)
 
@@ -685,7 +696,7 @@ func TestCLI_Plumbing_ControlProbeDetectsSessionDelay(t *testing.T) {
 		"injected agent-session delay must move control_p99_added >= 100ms (got %.2fms)", rep.Latencies.ControlP99AddedMS)
 }
 
-// R-5 / R2(b) / O2: Planned drain tests — verifies negative cases (zero
+// Planned drain tests — verifies negative cases (zero
 // reconnects, non-relay_restart 4503) FAIL and positive case (4503 in deadline
 // window + accepted stream completes + agent reconnects + PTY re-dials) PASSES.
 func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
@@ -706,10 +717,10 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-after=200ms",
 			"--drain-cmd=true",
 			"--drain-deadline=500ms",
-			"--drain-deadline-tolerance=500ms",
+			"--drain-deadline-tolerance=250ms",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams,control_p99_added,session_stall",
+			"--allow-unevaluated=planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -728,7 +739,13 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		rep, err := run(context.Background(), cfg, &stdout, &stderr)
 		require.NoError(t, err)
-		assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "positive drain test must PASS:\n%s", stdout.String())
+		var drainBar c19driver.BarResult
+		for _, b := range rep.Bars {
+			if b.Name == c19driver.BarPlannedDrain4503 {
+				drainBar = b
+			}
+		}
+		assert.True(t, drainBar.Evaluated && drainBar.Pass, "positive drain bar must PASS:\n%s", stdout.String())
 		assert.GreaterOrEqual(t, rep.Drain.RelayRestartCount, int64(1))
 		assert.True(t, rep.Drain.AcceptedStreamAttempted)
 		assert.True(t, rep.Drain.AcceptedStreamFinished)
@@ -755,7 +772,7 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-deadline=5s",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams,control_p99_added,session_stall",
+			"--allow-unevaluated=planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -786,7 +803,7 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 			"--drain-deadline=5s",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams,control_p99_added,session_stall",
+			"--allow-unevaluated=planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -800,7 +817,7 @@ func TestCLI_Plumbing_PlannedDrain4503(t *testing.T) {
 	})
 }
 
-// R3: Any PTY close other than an in-window 4503 relay_restart on the primary
+// Any PTY close other than an in-window 4503 relay_restart on the primary
 // stream (e.g. 1011 internal error, or 4503 outside drain, or any close on the
 // replacement stream) must increment EchoErrors, record CloseEvents, and FAIL
 // session_stall.
@@ -886,7 +903,7 @@ func TestPTYNon4503CloseAndReplacementCloseAreErrors(t *testing.T) {
 		assert.Equal(t, "replacement", pr.CloseEvents[1].Stream)
 	})
 
-	// R3: A header-less PTY replacement re-dial failure (no X-Cdt-Upstream)
+	// A header-less PTY replacement re-dial failure (no X-Cdt-Upstream)
 	// inside the drain window must count as EchoErrors, never DrainWindowErrors.
 	t.Run("headerless_replacement_redial_failure_is_error", func(t *testing.T) {
 		var connNum atomic.Int32
@@ -941,7 +958,7 @@ func TestPTYNon4503CloseAndReplacementCloseAreErrors(t *testing.T) {
 	})
 }
 
-// R1: Accepted-stream probe waits for its first echo before firing --drain-cmd
+// Accepted-stream probe waits for its first echo before firing --drain-cmd
 // (defeating a 400ms slow PTY dial), and reports INCOMPLETE with dial HTTP
 // status when the stream never establishes.
 func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
@@ -993,11 +1010,11 @@ func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
 			"--stalled-tunnel=false",
 			"--drain-after=300ms",
 			"--drain-cmd=curl -fsS " + ctl.URL,
-			"--drain-deadline=1500ms",
-			"--drain-deadline-tolerance=1500ms",
+			"--drain-deadline=500ms",
+			"--drain-deadline-tolerance=250ms",
 			"--drained-relay-id=fake-hub-a",
 			"--expect-drain",
-			"--allow-unevaluated=hub_rss_peak,stalled_tunnel_backpressure,planned_drain_refuses_new_streams,control_p99_added,session_stall",
+			"--allow-unevaluated=planned_drain_refuses_new_streams",
 		}, func(string) string { return "" }, io.Discard)
 		require.NoError(t, err)
 
@@ -1006,7 +1023,13 @@ func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, rep.Drain.AcceptedStreamEstablished, "slow dial must establish before trigger:\n%s", stdout.String())
 		assert.True(t, rep.Drain.AcceptedStreamFinished, "established accepted stream must finish:\n%s", stdout.String())
-		assert.Equal(t, c19driver.VerdictPass, rep.Verdict, "slow dial must PASS:\n%s", stdout.String())
+		var drainBar c19driver.BarResult
+		for _, b := range rep.Bars {
+			if b.Name == c19driver.BarPlannedDrain4503 {
+				drainBar = b
+			}
+		}
+		assert.True(t, drainBar.Evaluated && drainBar.Pass, "slow dial planned_drain_4503 must PASS:\n%s", stdout.String())
 	})
 
 	t.Run("dial_503_never_establishes_yields_incomplete_with_status", func(t *testing.T) {
@@ -1061,7 +1084,7 @@ func TestR1_AcceptedStreamSlowDialWaitsAndDialFailIsIncomplete(t *testing.T) {
 	})
 }
 
-// R2: Deterministic large-body group coalescing holds the flusher until all 33
+// Deterministic large-body group coalescing holds the flusher until all 33
 // chunks arrive even when inter-chunk gaps exceed the short sliding debounce.
 func TestR2_LargeGroupDeterministicCoalescing(t *testing.T) {
 	var deliverCalls atomic.Int32
@@ -1119,7 +1142,7 @@ func TestR2_LargeGroupDeterministicCoalescing(t *testing.T) {
 	assert.GreaterOrEqual(t, lastTextLen.Load(), int64(nChunks*100))
 }
 
-// R3: Open-loop periodic delivery schedule must reach >= 90% offered_load even
+// Open-loop periodic delivery schedule must reach >= 90% offered_load even
 // with the production 2s broker debounce (longer than the 1s deliver interval)
 // and slow within-spec deliveries (2.5s end-to-end).
 func TestR3_OpenLoopOfferedLoadWith2sDebounce(t *testing.T) {
@@ -1186,7 +1209,7 @@ func TestR3_OpenLoopOfferedLoadWith2sDebounce(t *testing.T) {
 	}
 }
 
-// R3 (kills mutant mA): Broker /logs RPCs succeeding after drain trigger MUST
+// Broker /logs RPCs succeeding after drain trigger MUST
 // NEVER count as agent replacement work (PostDrainReplacementWork == 0 when no
 // agent PTY/probe/deliver work ran after drain).
 func TestR3_BrokerRPCsNeverCountAsAgentReplacementWork(t *testing.T) {

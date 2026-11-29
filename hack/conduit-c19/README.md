@@ -22,13 +22,12 @@ Before running `conduit-c19` against a live HA Hub:
     "slug": "c19-agent-00",
     "project_id": "project-uuid",
     "launch_id": "run-uuid-0",
-    "token": "<agent-jwt>",
-    "hub_url": "https://hub-a.internal:8443"
+    "token": "<agent-jwt>"
   }
 ]
 ```
 
-If `hub_url` is omitted per entry, agents use `--hub-url` (or round-robin across `--hub-urls`). If `slug` is omitted, the driver resolves it at startup via `GET /api/v1/agents/{id}`.
+**Important for `--expect-drain` runs:** omit `hub_url` (or set it to `--hub-url`, the round-robin LB) so agents on the drained hub re-admit onto the surviving hub rather than re-dialing the drained hub directly. If `hub_url` is omitted per entry, agents use `--hub-url` (or round-robin across `--hub-urls`). If `slug` is omitted, the driver resolves it at startup via `GET /api/v1/agents/{id}`.
 
 3. **User credentials:** Provide a user bearer JWT via `C19_USER_TOKEN` (preferred over `--user-token`). When `--stalled-tunnel` is enabled and `--user-id` / `C19_USER_ID` is omitted, the driver resolves the authenticated user principal ID from `GET /api/v1/auth/me`.
 
@@ -145,12 +144,14 @@ C19_PG_DSN="postgres://postgres@pg.internal:5432/scion?sslmode=disable" \
 
 See [BARS.md](BARS.md) for the complete per-bar audit table (every bar across all modes, numerator/denominator, gating error counters, minimum sample and offered-load gates, waivability, and exact `PASS`/`FAIL`/`INCOMPLETE` conditions).
 
-- **Frozen L6 profile enforcement (`workload` JSON + `profile_deviations`):**
-  - Every workload parameter (`profile`, `agents`, `duration_ms`, `deliver_interval_ms`, `extra_submits`, `extra_submit_delay_ms`, `large_body_count`, `large_body_pacing_ms`, `pty_count`, `baseline_samples`, `control_probe_rate`, `rpc_concurrency`, `rpc_pacing_ms`, `broker_rpc_latency_ms`, `effective_max_concurrent_rpcs`, `broker_debounce_ms`, `stalled_tunnel`) is echoed in `report.workload`.
-  - Any deviation from the selected mode's frozen L6 profile (`L6a`/`L6b`/`L6c` in [BARS.md](BARS.md)) is listed in `workload.profile_deviations` and marks the affected profile bars `INCOMPLETE` (never downgrading a `FAIL` to `INCOMPLETE`). Weakening `--deliver-interval=1h`, `--extra-submits=0`, `--agents=2`, or `--large-body-count=1` can never produce `PASS`.
+- **Frozen L6 profile enforcement & strict waiver allowlist (`workload` JSON + `profile_deviations`):**
+  - Every workload parameter (`profile`, `agents`, `duration_ms`, `deliver_interval_ms`, `extra_submits`, `extra_submit_delay_ms`, `large_body_count`, `large_body_pacing_ms`, `pty_count`, `baseline_samples`, `control_probe_rate`, `rpc_concurrency`, `rpc_pacing_ms`, `broker_rpc_latency_ms`, `effective_max_concurrent_rpcs`, `broker_debounce_ms`, `clock_skew_ms`, `drain_deadline_ms`, `drain_deadline_tolerance_ms`, `stalled_tunnel`) is echoed in `report.workload`.
+  - Any deviation from the selected mode's frozen L6 profile (`L6a`/`L6b`/`L6c` in [BARS.md](BARS.md)) is listed in `workload.profile_deviations` and marks the affected profile bars non-waivable `INCOMPLETE` (never downgrading a `FAIL` to `INCOMPLETE`).
+  - `--allow-unevaluated` is strictly allowlisted to the 3 bars unmeasurable by design: `rotate_token_mix`, `planned_drain_refuses_new_streams`, and `pg_rows_delivered` (the latter ONLY with `--pg-waiver-reason='<external psql verification>'`, echoed in `pg_check.waiver_reason`). Any other bar name is rejected at startup (exit `2`), and `BuildReport` refuses to waive any bar with `waivable: false`. Weakening `--deliver-interval=1h`, `--extra-submits=0`, `--agents=2`, `--large-body-count=1`, `--duration=1s`, `--drain-deadline-tolerance=1h`, `--clock-skew=5s`, disabling `--stalled-tunnel`, or omitting drain/RSS can **never** produce `PASS`.
 - **Relay-hop share (`deliveries_remote`/`deliveries_local`, `large_remote`/`large_local`):**
   - In `deliver` mode, every HTTP 200 delivery is classified as **remote** when the agent's current `Welcome.relay_instance_id` differs from the broker's current relay, and **local** otherwise (emitting both full-run and pre-drain counts).
-  - When a planned drain occurs (`--drain-after=25s` inside `--duration=45s`), the relay-hop floor (`>= 25%` of periodic deliveries remote AND `>= 1` 512 KiB delivery remote) is evaluated over the **pre-drain window** while both hubs are active (otherwise over the full run); if not met, `deliver_paste_p99`, `send_to_receipt_max`, and `combined_deliver_max` are marked `INCOMPLETE` with the exact share disclosed.
+  - **Requires `--broker-hub-url` pinned to a single hub** (differing from `--hub-url` LB): because `/deliver` goes to `--broker-hub-url`, the broker's relay ID is only a valid stand-in for the serving hub when `--broker-hub-url` is pinned; if unpinned (`broker_hub_url == hub_url`), the relay-hop floor is marked non-waivable `INCOMPLETE` (`broker_hub_url_not_pinned`).
+  - When a planned drain occurs (`--drain-after=25s` inside `--duration=45s`), the relay-hop floor (`>= 25%` of periodic deliveries remote AND `>= 1` 512 KiB delivery remote) is evaluated over the **pre-drain window** while both hubs are active (otherwise over the full run); if not met, `deliver_paste_p99`, `send_to_receipt_max`, and `combined_deliver_max` are marked non-waivable `INCOMPLETE` with the failing clause(s) disclosed.
 - **What "control p99" (`control_p99_added`) & `session_stall` measure (all modes):**
   - A live PTY WebSocket open + single echo + clean close on a non-drained candidate agent (selected in order from agents NOT on `--drained-relay-id`, shared with the stalled bulk TCP tunnel, and completely off the broker `/logs` churn path). Baseline and under-load probes always target the exact same non-drained agent (`probe_agent_id`, `stalled_tunnel_agent_id` echoed in JSON); if no non-drained candidate accepts the stalled tunnel, `stalled_tunnel_backpressure` reports `INCOMPLETE` with the reason rather than falling back onto a draining hub.
   - Baseline runs 2 discarded warmup probes followed by `--baseline-samples` (default 30, min 25) recorded probes before opening the stalled tunnel or load loops; under-load probes run at a fixed configurable rate (`--control-probe-rate`, default `4.0`/s).

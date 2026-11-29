@@ -90,7 +90,7 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 	res := &Result{
 		Mode:                           ModeDeliver,
 		RunTag:                         "c19-test-1",
-		Duration:                       10 * time.Second,
+		Duration:                       45 * time.Second,
 		DeliverInterval:                2 * time.Second,
 		AgentCount:                     50,
 		ExpectedLargeBodyCount:         10,
@@ -99,11 +99,11 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		ControlProbeRate:               4.0,
 		ExpectedRotateTokenCount:       5,
 		BrokerRPCEnabled:               true,
-		DeliverAttempts:                260,
-		DeliverPeriodicAttempts:        250,
-		DeliverSucceeded:               260,
-		DeliveriesRemote:               125,
-		DeliveriesLocal:                125,
+		DeliverAttempts:                1135,
+		DeliverPeriodicAttempts:        1125,
+		DeliverSucceeded:               1135,
+		DeliveriesRemote:               560,
+		DeliveriesLocal:                565,
 		LargeDeliveriesRemote:          5,
 		LargeDeliveriesLocal:           5,
 		LargeBodySucceeded:             10,
@@ -156,6 +156,7 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 		DrainDeadlineTolerance:   5 * time.Second,
 		DrainedRelayInstanceID:   "hub-b",
 		HubURL:                   "https://lb.test",
+		BrokerHubURL:             "https://hub-a.test",
 		MessageRowsCreated:       314,
 		MessagePOSTAttempts:      314,
 		PGRowsChecked:            true,
@@ -204,7 +205,7 @@ func TestBuildReport_AllBarsPass(t *testing.T) {
 	assert.Contains(t, tbl, BarBrokerRPCErrors)
 }
 
-// R1: Missing required bars must produce INCOMPLETE (never PASS) and never set
+// Missing required bars must produce INCOMPLETE (never PASS) and never set
 // pass=true on an unevaluated bar.
 func TestBuildReport_UnevaluatedRequiredBarsIncomplete(t *testing.T) {
 	res := &Result{
@@ -250,30 +251,34 @@ func TestBuildReport_UnevaluatedRequiredBarsIncomplete(t *testing.T) {
 	assert.Equal(t, "not exercised: no Hub rotation route", rotBar.Observed)
 	assert.Contains(t, FormatTable(rep), "[INCOMPLETE]")
 
-	// Explicitly waiving those unevaluated bars is echoed in report and allows PASS.
+	// Only design-unmeasurable bars (rotate_token_mix, planned_drain_refuses_new_streams,
+	// and pg_rows_delivered with explicit PGWaiverReason) are waivable; attempting
+	// to waive missing control probes, RSS, stalled tunnel, or planned drain MUST
+	// remain INCOMPLETE.
 	waivers := []string{BarControlP99Added, BarSessionStall, BarHubRSSPeak, BarStalledTunnel, BarPlannedDrain4503, BarPlannedDrainRefusesNew, BarRotateTokenMix, BarPGRowsDelivered}
 	repWaived := BuildReport(res, EvalOptions{
 		AllowUnevaluated: waivers,
+		PGWaiverReason:   "verified via psql",
 	})
-	assert.Equal(t, VerdictPass, repWaived.Verdict)
-	assert.True(t, repWaived.Pass)
+	assert.Equal(t, VerdictIncomplete, repWaived.Verdict)
+	assert.False(t, repWaived.Pass)
 	assert.Equal(t, waivers, repWaived.AllowUnevaluated)
-	for _, b := range repWaived.Bars {
-		if !b.Evaluated {
-			assert.False(t, b.Pass, "waived unevaluated bar %q must still have pass=false", b.Name)
-			assert.True(t, b.Waived)
-		}
-	}
+	assert.True(t, findBar(t, repWaived.Bars, BarRotateTokenMix).Waived)
+	assert.True(t, findBar(t, repWaived.Bars, BarPlannedDrainRefusesNew).Waived)
+	assert.True(t, findBar(t, repWaived.Bars, BarPGRowsDelivered).Waived)
+	assert.False(t, findBar(t, repWaived.Bars, BarHubRSSPeak).Waived)
+	assert.False(t, findBar(t, repWaived.Bars, BarPlannedDrain4503).Waived)
+	assert.False(t, findBar(t, repWaived.Bars, BarStalledTunnel).Waived)
 }
 
-// R-5: Planned drain evaluates relay_restart, deadline, and post-drain
+// Planned drain evaluates relay_restart, deadline, and post-drain
 // replacement clauses; unmeasurable clauses stay unevaluated (INCOMPLETE),
 // never PASS.
 func TestBuildReport_PlannedDrainClauses(t *testing.T) {
 	base := func() *Result {
 		return &Result{
 			Mode:                           ModePhase2,
-			Duration:                       10 * time.Second,
+			Duration:                       30 * time.Second,
 			AgentCount:                     50,
 			PTYCount:                       8,
 			ControlProbeRate:               4.0,
@@ -355,7 +360,7 @@ func TestBuildReport_PlannedDrainClauses(t *testing.T) {
 	assert.True(t, findBar(t, repOK.Bars, BarPlannedDrain4503).Pass)
 }
 
-// R2: Nearest-rank p99 must not drop the worst sample at small n.
+// Nearest-rank p99 must not drop the worst sample at small n.
 // Nine 1s pastes + one 9s paste of 512 KiB must FAIL the <= 8s bar.
 func TestBuildReport_NearestRankP99CatchesSmallNTail(t *testing.T) {
 	pastes := make([]time.Duration, 10)
@@ -385,7 +390,7 @@ func TestBuildReport_NearestRankP99CatchesSmallNTail(t *testing.T) {
 	assert.InDelta(t, 9000.0, pasteBar.Value, 0.01)
 }
 
-// R3: 512 KiB paste bar must never fall back to small bodies and must fail if
+// 512 KiB paste bar must never fall back to small bodies and must fail if
 // fewer than ExpectedLargeBodyCount 512 KiB samples were recorded.
 func TestBuildReport_512KPasteDoesNotFallbackToSmallBodies(t *testing.T) {
 	baseRes := Result{
@@ -413,7 +418,7 @@ func TestBuildReport_512KPasteDoesNotFallbackToSmallBodies(t *testing.T) {
 	assert.False(t, findBar(t, repPartial.Bars, BarDeliverPasteP99).Pass)
 }
 
-// R4 + R6 + Consider (drain reason): broker-RPC errors fail deliver mode,
+// broker-RPC errors fail deliver mode,
 // memory sample errors fail hub_rss_peak, and non-relay_restart 4503s do not
 // satisfy planned_drain_4503.
 func TestBuildReport_BarFailures(t *testing.T) {

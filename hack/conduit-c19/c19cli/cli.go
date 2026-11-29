@@ -109,6 +109,7 @@ type cliConfig struct {
 	AllowUnevaluated        []string
 	MessageIDsFile          string
 	PGDSN                   string
+	PGWaiverReason          string
 	OutputPath              string
 	JSONStdout              bool
 	InsecureSkipVerify      bool
@@ -205,8 +206,8 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 	fs.IntVar(&cfg.BaselineControlSamples, "baseline-samples", 30, "Baseline agent-session control probes measured before load starts (after 2 warmup probes)")
 	fs.Float64Var(&cfg.ControlProbeRate, "control-probe-rate", c19driver.DefaultControlProbeRate, "Under-load control probe frequency in probes/sec (default 4.0)")
 	fs.IntVar(&cfg.PTYCount, "pty-count", 4, "Number of concurrent PTY echo/keepalive sessions in phase2 mode (or drain observers)")
-	fs.BoolVar(&cfg.StalledTunnel, "stalled-tunnel", true, "Open a stalled bulk TCP tunnel on agent 0")
-	fs.IntVar(&cfg.StalledTunnelPort, "stalled-tunnel-port", 8080, "Exposed port on agent 0 for the stalled bulk TCP tunnel")
+	fs.BoolVar(&cfg.StalledTunnel, "stalled-tunnel", true, "Open a stalled bulk TCP tunnel on the selected non-drained candidate agent")
+	fs.IntVar(&cfg.StalledTunnelPort, "stalled-tunnel-port", 8080, "Exposed port on candidate agents for the stalled bulk TCP tunnel")
 	fs.IntVar(&cfg.ExtraSubmits, "extra-submits", 2, "Extra submit count for deliver-message (shipped default: 2)")
 	fs.DurationVar(&cfg.ExtraSubmitDelay, "extra-submit-delay", 300*time.Millisecond, "Delay between extra submits (shipped default: 300ms)")
 	fs.DurationVar(&cfg.ClockSkew, "clock-skew", 0, "Known agent-minus-hub clock skew subtracted from send-to-receipt delay")
@@ -221,9 +222,10 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 	fs.StringVar(&cfg.DrainedRelayID, "drained-relay-id", getenv("C19_DRAINED_RELAY_ID"), "Optional relay_instance_id being drained (defaults to --drained-upstream when set; env: C19_DRAINED_RELAY_ID)")
 	fs.StringVar(&cfg.DrainedUpstream, "drained-upstream", getenv("C19_DRAINED_UPSTREAM"), "Optional LB upstream name (matched against X-Cdt-Upstream header) being drained; drain-window excusal applies only to this upstream (env: C19_DRAINED_UPSTREAM)")
 	fs.BoolVar(&cfg.ExpectDrain, "expect-drain", false, "Evaluate planned_drain_4503 (relay_restart, deadline, accepted stream, and replacement work)")
-	fs.StringVar(&allowUnevaluatedStr, "allow-unevaluated", "", "Comma-separated bar names explicitly permitted to remain unevaluated (echoed in report)")
+	fs.StringVar(&allowUnevaluatedStr, "allow-unevaluated", "", "Comma-separated bar names to waive (allowlist: rotate_token_mix, planned_drain_refuses_new_streams, pg_rows_delivered with --pg-waiver-reason)")
 	fs.StringVar(&cfg.MessageIDsFile, "message-ids-file", "", "Path to write created Hub message IDs (one per line) for PG audit (required in deliver mode)")
 	fs.StringVar(&cfg.PGDSN, "pg-dsn", "", "Optional Postgres DSN to directly verify pg_rows_delivered (prefer env C19_PG_DSN)")
+	fs.StringVar(&cfg.PGWaiverReason, "pg-waiver-reason", "", "Explicit external-verification reason required when waiving pg_rows_delivered via --allow-unevaluated")
 	fs.StringVar(&cfg.OutputPath, "output", "", "Write machine-readable JSON report to this file path")
 	fs.BoolVar(&cfg.JSONStdout, "json", false, "Print JSON report to stdout instead of the human table")
 	fs.BoolVar(&cfg.InsecureSkipVerify, "insecure-skip-verify", false, "Skip TLS certificate verification (for self-signed testbed LB)")
@@ -343,20 +345,16 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 		for _, name := range strings.Split(allowUnevaluatedStr, ",") {
 			name = strings.TrimSpace(name)
 			if name != "" {
+				if !c19driver.IsWaivableBarName(name) {
+					return nil, fmt.Errorf("bar %q cannot be waived via --allow-unevaluated (only rotate_token_mix, planned_drain_refuses_new_streams, and pg_rows_delivered with --pg-waiver-reason are waivable)", name)
+				}
 				cfg.AllowUnevaluated = append(cfg.AllowUnevaluated, name)
 			}
 		}
 	}
-
-	if !slices.Contains(cfg.AllowUnevaluated, c19driver.BarHubRSSPeak) {
-		if cfg.MemoryBudgetBytes <= 0 || (len(cfg.HubRSSPIDs) == 0 && cfg.HubRSSCmd == "") {
-			return nil, errors.New("hub RSS measurement requires --memory-budget-mb and (--hub-rss-pids or --hub-rss-cmd), or pass --allow-unevaluated=hub_rss_peak")
-		}
-	}
-	if !slices.Contains(cfg.AllowUnevaluated, c19driver.BarPlannedDrain4503) {
-		if !cfg.ExpectDrain && cfg.DrainCmd == "" {
-			return nil, errors.New("planned drain verification requires --expect-drain (and --drain-cmd/--drain-after), or pass --allow-unevaluated=planned_drain_4503")
-		}
+	cfg.PGWaiverReason = strings.TrimSpace(cfg.PGWaiverReason)
+	if slices.Contains(cfg.AllowUnevaluated, c19driver.BarPGRowsDelivered) && cfg.PGDSN == "" && cfg.PGWaiverReason == "" {
+		return nil, errors.New("--allow-unevaluated=pg_rows_delivered requires --pg-waiver-reason describing external Postgres verification (e.g. psql query output)")
 	}
 	if cfg.Mode == c19driver.ModeDeliver && cfg.MessageIDsFile == "" {
 		return nil, errors.New("--message-ids-file is required in deliver mode so created Hub message IDs are preserved for Postgres verification")
@@ -497,7 +495,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		Timeout: 120 * time.Second,
 	}
 
-	// R-2: resolve authenticated user principal ID from Hub /api/v1/auth/me
+	// resolve authenticated user principal ID from Hub /api/v1/auth/me
 	// when --user-id is omitted and the stalled tunnel is enabled.
 	userID := cfg.UserID
 	if cfg.StalledTunnel && userID == "" {
@@ -555,7 +553,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 			sessCfg.MaxConcurrentRPCs = cfg.BrokerMaxConcurrentRPCs
 		}
 
-		// R-1 (product path): in deliver mode, also connect the broker's real
+		// in deliver mode, also connect the broker's real
 		// control channel so Hub HybridBrokerClient.MessageAgent dispatches
 		// reach c19BrokerFlusher, which mirrors v2.22 flush/batching and calls
 		// /deliver itself (never racing /deliver from the CLI).
@@ -613,7 +611,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 			msgIDsMu.Unlock()
 		}
 	}
-	// O5: flush recorded message IDs in a defer so IDs are preserved even if
+	// flush recorded message IDs in a defer so IDs are preserved even if
 	// Run returns a runtime error.
 	writeIDsFile := func() error {
 		if cfg.MessageIDsFile == "" {
@@ -739,6 +737,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		ExpectedLargeBodyCount:   cfg.LargeBodyCount,
 		ExtraSubmits:             &cfg.ExtraSubmits,
 		ExtraSubmitDelay:         &cfg.ExtraSubmitDelay,
+		PGWaiverReason:           cfg.PGWaiverReason,
 	}
 	if cfg.Mode == c19driver.ModeDeliver {
 		evalOpts.BrokerFlushMode = "mirrored_v2_22_short_debounce_with_large_group_coalesce"
@@ -793,7 +792,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 // recorded via onID immediately after its POST succeeds so partial failures
 // still populate --message-ids-file.
 func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher, onID func(string), postAttempts *atomic.Int64) func(context.Context, string, string) (int, string, error) {
-	// R3: Serialize only the POST /message phase per agent (so 33-row large
+	// Serialize only the POST /message phase per agent (so 33-row large
 	// groups do not interleave with periodic POSTs), while WaitForMessages runs
 	// unlocked so open-loop periodic ticks never block on debounce or /deliver.
 	var postMuMap sync.Map // agentID -> *sync.Mutex
@@ -824,7 +823,7 @@ func makeLiveDeliver(hc *http.Client, cfg *cliConfig, flusher *c19BrokerFlusher,
 
 		pmu := getPostMu(agentID)
 		pmu.Lock()
-		// R2: For multi-row 512 KiB deliveries, hold the flusher's debounce
+		// For multi-row 512 KiB deliveries, hold the flusher's debounce
 		// (bounded to 45s) until all 33 rows arrive so slow /message POSTs
 		// under 128-way churn cannot split a large body into sub-threshold flushes.
 		if len(chunks) > 1 {
@@ -941,7 +940,7 @@ func makeLiveBrokerRPC(hc *http.Client, cfg *cliConfig, targets []c19driver.Agen
 // its conduit session with the stalled bulk TCP tunnel and off the broker-RPC
 // churn path), sends one echo frame, waits for the echo from the agent's fake
 // PTY, and closes cleanly. This measures real agent-session responsiveness and
-// detects session-window / head-of-line stalls (R-4).
+// detects session-window / head-of-line stalls.
 func makeLiveAgentSessionProbe(cfg *cliConfig, tlsCfg *tls.Config) func(context.Context, string) error {
 	dialer := &websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
@@ -1123,7 +1122,7 @@ func makeLiveStalledTunnel(cfg *cliConfig, userID string, tlsCfg *tls.Config) fu
 			return c19driver.StalledTunnelHandle{}, fmt.Errorf("tunnel stream %d did not arrive", streamID)
 		}
 		return c19driver.StalledTunnelHandle{
-			// R1: Read >= DefaultStreamWindow + 64 KiB at load end to trigger
+			// Read >= DefaultStreamWindow + 64 KiB at load end to trigger
 			// WINDOW_UPDATE and prove the stream and user session are still
 			// alive and resume flowing when the reader unblocks.
 			ResumeAndRead: func(rctx context.Context) (int64, error) {
@@ -1202,7 +1201,7 @@ func makeLivePTYWorker(cfg *cliConfig, tlsCfg *tls.Config, drainTriggeredNS *ato
 			if isReplacement {
 				streamName = "replacement"
 			}
-			// R3: ONLY a 4503 relay_restart close on the primary stream inside
+			// ONLY a 4503 relay_restart close on the primary stream inside
 			// the planned-drain window is excused. Every other close (1011,
 			// 1001, 4401, 4502, 4503 outside drain, or ANY close on the
 			// replacement stream) is counted as a PTY error and reported.
@@ -1321,7 +1320,7 @@ func makeLivePTYWorker(cfg *cliConfig, tlsCfg *tls.Config, drainTriggeredNS *ato
 					Err:      derr,
 				}
 			}
-			// R3: Pass empty agentRelayID on replacement PTY re-dial so header-less
+			// Pass empty agentRelayID on replacement PTY re-dial so header-less
 			// re-dial failures are NEVER silently excused; only responses carrying
 			// X-Cdt-Upstream == DrainedUpstream inside the drain window are excused.
 			if c19driver.ShouldExcuseServingNodeError(inDrainWindow(), dialErr, "", cfg.DrainedRelayID, cfg.DrainedUpstream) {
@@ -1377,6 +1376,7 @@ func makeMemorySampler(pids []int, cmdStr string, drainedPID int, drainTriggered
 				Timestamp: time.Now().UTC(),
 				Bytes:     val,
 				Source:    "cmd",
+				Cmd:       cmdStr,
 			}, nil
 		}
 	}
@@ -1393,6 +1393,7 @@ func makeMemorySampler(pids []int, cmdStr string, drainedPID int, drainTriggered
 			var (
 				total      int64
 				aliveCount int
+				pidDetails []string
 			)
 			drained := drainTriggered != nil && drainTriggered.Load()
 			for _, pid := range pids {
@@ -1416,6 +1417,12 @@ func makeMemorySampler(pids []int, cmdStr string, drainedPID int, drainTriggered
 				seenReadable[pid] = true
 				total += b
 				aliveCount++
+				comm := readProcComm(pid)
+				if comm != "" {
+					pidDetails = append(pidDetails, fmt.Sprintf("%d(%s)", pid, comm))
+				} else {
+					pidDetails = append(pidDetails, strconv.Itoa(pid))
+				}
 			}
 			if aliveCount == 0 {
 				return c19driver.MemorySample{}, errors.New("all configured hub PIDs exited")
@@ -1425,6 +1432,7 @@ func makeMemorySampler(pids []int, cmdStr string, drainedPID int, drainTriggered
 				Bytes:                total,
 				Source:               "proc_hub_pids",
 				PIDCount:             aliveCount,
+				PIDDetails:           pidDetails,
 				ExitedAfterDrainPIDs: len(exitedAfterDrain),
 				ExitedAfterDrainPID:  lastExitedPID,
 			}, nil
@@ -1525,6 +1533,14 @@ func queryPGRowsDelivered(ctx context.Context, dsn, runTag string, recipientIDs 
 		return 0, 0, fmt.Errorf("query messages dispatch_state: %w", err)
 	}
 	return delivered, total, nil
+}
+
+func readProcComm(pid int) string {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 func readProcVmRSS(path string) (int64, error) {

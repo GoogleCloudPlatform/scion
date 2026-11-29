@@ -26,24 +26,31 @@ import (
 // deviation disclosure is driven from these definitions in one place so no bar
 // can vacuously PASS on weakened flags.
 const (
-	L6MinAgents                = 50
-	L6MinBaselineSamples       = MinRobustBaselineSamples // 25
-	L6MinControlProbeRate      = DefaultControlProbeRate  // 4.0 Hz
-	L6Phase2MinPTYCount        = 4
-	L6MaxDeliverInterval       = 2 * time.Second
-	L6RequiredExtraSubmits     = 2
-	L6RequiredExtraSubmitDelay = 300 * time.Millisecond
-	L6MinLargeBodyCount        = 10
-	L6MinRPCConcurrency        = conduit.DefaultMaxConcurrentRPCs // 128
-	L6MinSustainedConcShare    = 0.70                             // >= 70% of 100ms steady-state samples >= 116
-	L6MinRemotePeriodicShare   = 0.25                             // >= 25% of periodic deliveries cross a relay hop
-	L6MinRemoteLargeCount      = int64(1)                         // >= 1 512 KiB delivery crosses a relay hop
+	L6MinAgents                 = 50
+	L6Phase2MinDuration         = 30 * time.Second
+	L6BrokerRPCMinDuration      = 30 * time.Second
+	L6DeliverMinDuration        = 45 * time.Second
+	L6MinBaselineSamples        = MinRobustBaselineSamples // 25
+	L6MinControlProbeRate       = DefaultControlProbeRate  // 4.0 Hz
+	L6Phase2MinPTYCount         = 4
+	L6MaxDeliverInterval        = 2 * time.Second
+	L6RequiredExtraSubmits      = 2
+	L6RequiredExtraSubmitDelay  = 300 * time.Millisecond
+	L6MinLargeBodyCount         = 10
+	L6MinRPCConcurrency         = conduit.DefaultMaxConcurrentRPCs // 128
+	L6MinSustainedConcShare     = 0.70                             // >= 70% of 100ms steady-state samples >= 116
+	L6MinRemotePeriodicShare    = 0.25                             // >= 25% of periodic deliveries cross a relay hop
+	L6MinRemoteLargeCount       = int64(1)                         // >= 1 512 KiB delivery crosses a relay hop
+	L6MaxDrainToleranceFraction = 0.5                              // drain-deadline-tolerance <= drain_deadline / 2
+	L6MaxDrainToleranceCap      = 10 * time.Second                 // absolute cap on drain-deadline-tolerance
+	L6MaxClockSkewAbs           = time.Duration(0)                 // Lane 2a single-host profile requires 0 clock skew
 )
 
 // L6Profile describes the frozen acceptance workload requirements for a C19 mode.
 type L6Profile struct {
 	Name                     string        `json:"name"`
 	MinAgents                int           `json:"min_agents"`
+	MinDuration              time.Duration `json:"min_duration"`
 	MinBaselineSamples       int           `json:"min_baseline_samples"`
 	MinControlProbeRate      float64       `json:"min_control_probe_rate"`
 	MinPTYCount              int           `json:"min_pty_count,omitempty"`
@@ -70,14 +77,17 @@ func L6ProfileForMode(mode Mode) L6Profile {
 	switch mode {
 	case ModePhase2:
 		base.Name = "L6a"
+		base.MinDuration = L6Phase2MinDuration
 		base.MinPTYCount = L6Phase2MinPTYCount
 	case ModeBrokerRPC:
 		base.Name = "L6b"
+		base.MinDuration = L6BrokerRPCMinDuration
 		base.RequireBrokerRPC = true
 		base.MinRPCConcurrency = L6MinRPCConcurrency
 		base.MinSustainedConcShare = L6MinSustainedConcShare
 	default: // ModeDeliver
 		base.Name = "L6c"
+		base.MinDuration = L6DeliverMinDuration
 		base.RequireBrokerRPC = true
 		base.MinRPCConcurrency = L6MinRPCConcurrency
 		base.MinSustainedConcShare = L6MinSustainedConcShare
@@ -111,14 +121,30 @@ type WorkloadParams struct {
 	BrokerRPCCount             int      `json:"broker_rpc_count,omitempty"`
 	EffectiveMaxConcurrentRPCs int      `json:"effective_max_concurrent_rpcs"`
 	BrokerDebounceMS           int64    `json:"broker_debounce_ms,omitempty"`
+	ClockSkewMS                float64  `json:"clock_skew_ms"`
+	DrainDeadlineMS            int64    `json:"drain_deadline_ms,omitempty"`
+	DrainDeadlineToleranceMS   int64    `json:"drain_deadline_tolerance_ms,omitempty"`
 	StalledTunnel              bool     `json:"stalled_tunnel"`
 	ProfileDeviations          []string `json:"profile_deviations,omitempty"`
+}
+
+// IsWaivableBarName reports whether name is in the strict allowlist of bars
+// that may ever be waived via --allow-unevaluated (only bars unmeasurable by
+// design: rotate_token_mix, planned_drain_refuses_new_streams, and
+// pg_rows_delivered when paired with an explicit external-verification reason).
+func IsWaivableBarName(name string) bool {
+	switch name {
+	case BarRotateTokenMix, BarPlannedDrainRefusesNew, BarPGRowsDelivered:
+		return true
+	default:
+		return false
+	}
 }
 
 // EvaluateProfileDeviations compares the echoed workload parameters against the
 // frozen L6 profile for mode. It returns the complete ordered list of deviation
 // labels and a map from canonical bar name to the specific deviations that make
-// that bar INCOMPLETE (unless the bar already failed).
+// that bar INCOMPLETE (never waivable, and never downgrading a FAIL).
 func EvaluateProfileDeviations(mode Mode, w WorkloadParams) (all []string, byBar map[string][]string) {
 	p := L6ProfileForMode(mode)
 	byBar = make(map[string][]string)
@@ -140,6 +166,17 @@ func EvaluateProfileDeviations(mode Mode, w WorkloadParams) (all []string, byBar
 		add(fmt.Sprintf("agents=%d<%d", w.Agents, p.MinAgents), bars...)
 	}
 
+	if minDurMS := p.MinDuration.Milliseconds(); minDurMS > 0 && w.DurationMS < minDurMS {
+		bars := []string{BarControlP99Added}
+		switch mode {
+		case ModeBrokerRPC:
+			bars = append(bars, BarBrokerSessionConcurrency)
+		case ModeDeliver:
+			bars = append(bars, BarOfferedLoad, BarDeliverPasteP99, BarSendToReceiptMax, BarCombinedDeliver, BarBrokerSessionConcurrency)
+		}
+		add(fmt.Sprintf("duration_ms=%d<%d", w.DurationMS, minDurMS), bars...)
+	}
+
 	if w.ControlProbeRate > 0 && w.ControlProbeRate < p.MinControlProbeRate {
 		add(fmt.Sprintf("control_probe_rate=%.2f<%.2f", w.ControlProbeRate, p.MinControlProbeRate), BarControlP99Added)
 	}
@@ -150,6 +187,13 @@ func EvaluateProfileDeviations(mode Mode, w WorkloadParams) (all []string, byBar
 
 	if w.EffectiveMaxConcurrentRPCs != p.MaxConcurrentRPCsDefault {
 		add(fmt.Sprintf("non_default_max_concurrent_rpcs=%d", w.EffectiveMaxConcurrentRPCs), BarHTTP429Count)
+	}
+
+	if w.DrainDeadlineMS > 0 && w.DrainDeadlineToleranceMS > 0 {
+		maxTolMS := min(int64(float64(w.DrainDeadlineMS)*L6MaxDrainToleranceFraction), L6MaxDrainToleranceCap.Milliseconds())
+		if w.DrainDeadlineToleranceMS > maxTolMS {
+			add(fmt.Sprintf("drain_deadline_tolerance_ms=%d>%d", w.DrainDeadlineToleranceMS, maxTolMS), BarPlannedDrain4503)
+		}
 	}
 
 	if p.RequireBrokerRPC {
@@ -179,6 +223,10 @@ func EvaluateProfileDeviations(mode Mode, w WorkloadParams) (all []string, byBar
 		if w.LargeBodyCount < p.MinLargeBodyCount {
 			add(fmt.Sprintf("large_body_count=%d<%d", w.LargeBodyCount, p.MinLargeBodyCount),
 				BarDeliverPasteP99)
+		}
+		if w.ClockSkewMS != 0 {
+			add(fmt.Sprintf("clock_skew_ms=%.1f!=0", w.ClockSkewMS),
+				BarSendToReceiptMax, BarCombinedDeliver)
 		}
 	}
 

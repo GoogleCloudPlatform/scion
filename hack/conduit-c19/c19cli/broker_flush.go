@@ -198,7 +198,7 @@ func (f *c19BrokerFlusher) BeginGroup(agentID string, expectedCount int, maxWait
 	q.mu.Lock()
 	// Flush any prior periodic messages already buffered for this agent so they
 	// do not mix into the 33-row large-body group and trigger an early flush or
-	// overflow MaxDeliverText (R2/R3).
+	// overflow MaxDeliverText.
 	var prior []queuedMsg
 	if len(q.pending) > 0 {
 		if q.timer != nil {
