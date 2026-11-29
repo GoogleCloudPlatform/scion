@@ -210,12 +210,15 @@ func (s *stubSink) EnqueueForTargets(_ context.Context, _ source.Event, _ string
 type stubAudit struct {
 	targetMismatch int
 	receipts       int
+	sigFailures    []string
 }
 
-func (s *stubAudit) RecordReceipt(_ context.Context, _ source.ReceiptAuditRecord)    { s.receipts++ }
-func (s *stubAudit) RecordSignatureFailure(_ context.Context, _ time.Time, _ string) {}
-func (s *stubAudit) RecordTargetMismatch(_ context.Context, _ time.Time)             { s.targetMismatch++ }
-func (s *stubAudit) RecordSelfIgnored(_ context.Context)                             {}
+func (s *stubAudit) RecordReceipt(_ context.Context, _ source.ReceiptAuditRecord) { s.receipts++ }
+func (s *stubAudit) RecordSignatureFailure(_ context.Context, _ time.Time, reason string) {
+	s.sigFailures = append(s.sigFailures, reason)
+}
+func (s *stubAudit) RecordTargetMismatch(_ context.Context, _ time.Time) { s.targetMismatch++ }
+func (s *stubAudit) RecordSelfIgnored(_ context.Context)                 {}
 
 type stubMetrics struct{ calls int }
 
@@ -332,6 +335,120 @@ func TestWireVerifier_RouteDeps_GateFlipNeverBypassesChecks(t *testing.T) {
 			}
 			if aud.targetMismatch != tc.wantMismatch || met.calls != tc.wantMetrics {
 				t.Errorf("audit mismatch=%d (want %d), metrics=%d (want %d)", aud.targetMismatch, tc.wantMismatch, met.calls, tc.wantMetrics)
+			}
+		})
+	}
+}
+
+func TestWireVerifier_RouteDeps_SignatureFailureReasons_Uniform401(t *testing.T) {
+	const (
+		secret      = "sig-reason-table-secret"
+		wrongSecret = "sig-reason-table-wrong-secret"
+	)
+	body := []byte(`{"action":"created"}`)
+	validSig := signTestWebhook(body, secret)
+	wrongSecretSig := signTestWebhook(body, wrongSecret)
+	upperHexSig := "sha256=" + strings.ToUpper(strings.TrimPrefix(validSig, "sha256="))
+
+	cases := []struct {
+		name       string
+		setHeaders func(h http.Header)
+		wantReason string
+	}{
+		{
+			name:       "missing",
+			setHeaders: func(h http.Header) {},
+			wantReason: source.SignatureFailureReasonPrecheck,
+		},
+		{
+			name: "empty",
+			setHeaders: func(h http.Header) {
+				h.Set("X-Hub-Signature-256", "")
+			},
+			wantReason: source.SignatureFailureReasonPrecheck,
+		},
+		{
+			name: "duplicated",
+			setHeaders: func(h http.Header) {
+				h.Add("X-Hub-Signature-256", wrongSecretSig)
+				h.Add("X-Hub-Signature-256", wrongSecretSig)
+			},
+			wantReason: source.SignatureFailureReasonPrecheck,
+		},
+		{
+			name: "wrong_prefix",
+			setHeaders: func(h http.Header) {
+				h.Set("X-Hub-Signature-256", "sha1="+strings.TrimPrefix(wrongSecretSig, "sha256="))
+			},
+			wantReason: source.SignatureFailureReasonPrecheck,
+		},
+		{
+			name: "wrong_length",
+			setHeaders: func(h http.Header) {
+				h.Set("X-Hub-Signature-256", "sha256=deadbeef")
+			},
+			wantReason: source.SignatureFailureReasonPrecheck,
+		},
+		{
+			name: "uppercase_hex",
+			setHeaders: func(h http.Header) {
+				h.Set("X-Hub-Signature-256", upperHexSig)
+			},
+			wantReason: source.SignatureFailureReasonPrecheck,
+		},
+		{
+			name: "valid_format_wrong_secret",
+			setHeaders: func(h http.Header) {
+				h.Set("X-Hub-Signature-256", wrongSecretSig)
+			},
+			wantReason: source.SignatureFailureReasonMismatch,
+		},
+	}
+
+	var baselineBody []byte
+	var baselineHeader http.Header
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			norm := &stubNormalizer{}
+			sink := &stubSink{}
+			aud := &stubAudit{}
+			deps := source.RouteDeps{
+				Kind:       triggithub.SourceKind,
+				Verifier:   &triggithub.WireVerifier{ExpectedAppID: 12345},
+				Normalizer: norm,
+				Sink:       sink,
+				Audit:      aud,
+				Secrets:    source.SecretFunc(func(context.Context) (string, error) { return secret, nil }),
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", bytes.NewReader(body))
+			req.Header.Set("X-GitHub-Event", triggithub.EventInstallation)
+			tc.setHeaders(req.Header)
+
+			rec := httptest.NewRecorder()
+			deps.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401: %s", rec.Code, rec.Body.String())
+			}
+			if norm.calls != 0 || sink.calls != 0 {
+				t.Errorf("Normalize (%d) and Sink (%d) must not be called on signature failure", norm.calls, sink.calls)
+			}
+			if len(aud.sigFailures) != 1 || aud.sigFailures[0] != tc.wantReason {
+				t.Fatalf("sigFailures = %v, want [%s]", aud.sigFailures, tc.wantReason)
+			}
+
+			if baselineBody == nil {
+				baselineBody = append([]byte(nil), rec.Body.Bytes()...)
+				baselineHeader = rec.Header().Clone()
+			} else {
+				if !bytes.Equal(baselineBody, rec.Body.Bytes()) {
+					t.Errorf("401 body differs from baseline:\ngot:  %s\nwant: %s", rec.Body.String(), string(baselineBody))
+				}
+				if baselineHeader.Get("Content-Type") != rec.Header().Get("Content-Type") || len(baselineHeader) != len(rec.Header()) {
+					t.Errorf("401 headers differ from baseline: got %v, want %v", rec.Header(), baselineHeader)
+				}
 			}
 		})
 	}
