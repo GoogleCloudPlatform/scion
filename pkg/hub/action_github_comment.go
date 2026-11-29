@@ -63,7 +63,7 @@ const (
 
 var (
 	errGitHubCommentNotAssociated = errors.New("project does not have an authorized GitHub App association")
-	errGitHubCommentInvalid       = errors.New("invalid github.comment payload")
+	errGitHubCommentInvalid       = githubtrigger.ErrInvalidCommentPayload
 )
 
 func init() {

@@ -195,7 +195,7 @@ func TestDispatchAgentAckComment_AfterRecordDispatcherAndLeaseLoss(t *testing.T)
 	require.NoError(t, err)
 
 	// 1. Dispatcher drains the event: fire is recorded `fired`, then AfterRecord posts ack with :ack marker.
-	res := disp.HandleItem(ctx, durablequeue.Item{ID: "q-ack-1", Payload: qp, Attempts: 1}, nil)
+	res := disp.HandleItem(ctx, durablequeue.Item{Kind: trigger.EventQueueKind, DedupKey: ev.ID, Payload: qp, Attempts: 1}, nil)
 	require.True(t, res.Done, "err=%v", res.Err)
 
 	fires, err := f.sched.store.ListTriggerFires(ctx, store.TriggerFireFilter{
@@ -222,7 +222,7 @@ func TestDispatchAgentAckComment_AfterRecordDispatcherAndLeaseLoss(t *testing.T)
 
 	// 2. Simulated lease-loss redelivery of the same queue item after fire is already recorded `fired`:
 	// dispatcher sees the terminal fire row and never re-runs AfterRecord (at-most-once).
-	resRedeliver := disp.HandleItem(ctx, durablequeue.Item{ID: "q-ack-1", Payload: qp, Attempts: 2}, nil)
+	resRedeliver := disp.HandleItem(ctx, durablequeue.Item{Kind: trigger.EventQueueKind, DedupKey: ev.ID, Payload: qp, Attempts: 2}, nil)
 	require.True(t, resRedeliver.Done)
 	gh.mu.Lock()
 	assert.Equal(t, 1, gh.postCount, "lease-loss redelivery must not double-post ack")
@@ -261,7 +261,7 @@ func TestDispatchAgentAckComment_AfterRecordDispatcherAndLeaseLoss(t *testing.T)
 	})
 	require.NoError(t, err)
 
-	res2 := disp.HandleItem(ctx, durablequeue.Item{ID: "q-ack-2", Payload: qp2, Attempts: 1}, nil)
+	res2 := disp.HandleItem(ctx, durablequeue.Item{Kind: trigger.EventQueueKind, DedupKey: ev2.ID, Payload: qp2, Attempts: 1}, nil)
 	require.True(t, res2.Done, "err=%v", res2.Err)
 
 	fires2, err := f.sched.store.ListTriggerFires(ctx, store.TriggerFireFilter{
