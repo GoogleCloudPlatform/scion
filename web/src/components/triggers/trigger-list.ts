@@ -139,6 +139,7 @@ export class ScionTriggerList extends LitElement {
 
   private handledDeepLink = false;
   private dialectsRequestId = 0;
+  private dialectsProjectId = '';
 
   static override styles = [
     resourceStyles,
@@ -275,6 +276,10 @@ export class ScionTriggerList extends LitElement {
 
   async loadDialects(): Promise<void> {
     if (!this.projectId) return;
+    if (this.dialectsProjectId !== this.projectId) {
+      this.dialectsProjectId = this.projectId;
+      this.admittedDialects = FALLBACK_TRIGGER_DIALECTS;
+    }
     const reqId = ++this.dialectsRequestId;
     try {
       const res = await apiFetch(

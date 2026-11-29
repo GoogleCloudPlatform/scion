@@ -330,6 +330,12 @@ const KNOWN_TRIGGER_DIALECT_REASONS = new Set<string>([
   'no_usable_instance',
 ]);
 
+const TRIGGER_DIALECT_REASON_LABELS: Record<TriggerDialectReason, string> = {
+  not_granted: 'not granted for this project',
+  experiment_off: 'experiment off',
+  no_usable_instance: 'no usable instance',
+};
+
 /**
  * Formats a human-readable label for a trigger match-rule dialect.
  */
@@ -342,6 +348,18 @@ export function formatTriggerDialectLabel(dialect: string): string {
     default:
       return dialect;
   }
+}
+
+/**
+ * Formats a closed trigger dialect non-admission reason token into
+ * human-readable copy. Unknown or absent tokens return undefined so raw
+ * strings are never rendered in the UI.
+ */
+export function formatTriggerDialectReason(reason: string | undefined): string | undefined {
+  if (!reason) return undefined;
+  return Object.prototype.hasOwnProperty.call(TRIGGER_DIALECT_REASON_LABELS, reason)
+    ? TRIGGER_DIALECT_REASON_LABELS[reason as TriggerDialectReason]
+    : undefined;
 }
 
 /**

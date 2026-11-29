@@ -1146,4 +1146,184 @@ describe('scion-trigger-list', () => {
       systemOneRule,
     ]);
   });
+
+  it('ignores stale dialect responses from a previous project after switching projects', async () => {
+    const resolveAQueue: Array<(r: Response) => void> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/projects/proj-a/triggers/dialects')) {
+          return new Promise<Response>((r) => {
+            resolveAQueue.push(r);
+          });
+        }
+        if (url.includes('/projects/proj-b/triggers/dialects')) {
+          return Promise.resolve(jsonResponse([{ dialect: 'cel', admitted: true }]));
+        }
+        return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-a';
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    el.projectId = 'proj-b';
+    await el.updateComplete;
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Resolve all in-flight proj-a requests after proj-b has loaded.
+    for (const resolveA of resolveAQueue) {
+      resolveA(
+        jsonResponse([
+          { dialect: 'cel', admitted: true },
+          { dialect: 'system_one', admitted: true },
+        ])
+      );
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    expect((el as unknown as { admittedDialects: unknown }).admittedDialects).toEqual([
+      { dialect: 'cel', admitted: true },
+    ]);
+  });
+
+  it('falls back to cel-only on non-OK dialect response after a prior good list', async () => {
+    let call = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/triggers/dialects')) {
+          call++;
+          return Promise.resolve(
+            call <= 2
+              ? jsonResponse([
+                  { dialect: 'cel', admitted: true },
+                  { dialect: 'system_one', admitted: true },
+                ])
+              : jsonResponse({ error: 'forbidden' }, 403)
+          );
+        }
+        return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    expect((el as unknown as { admittedDialects: unknown }).admittedDialects).toEqual([
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ]);
+
+    await el.loadDialects();
+    await el.updateComplete;
+
+    expect((el as unknown as { admittedDialects: unknown }).admittedDialects).toEqual([
+      { dialect: 'cel', admitted: true },
+    ]);
+  });
+
+  it('falls back to cel-only on malformed dialect body after a prior good list', async () => {
+    let call = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/triggers/dialects')) {
+          call++;
+          return Promise.resolve(
+            call <= 2
+              ? jsonResponse([
+                  { dialect: 'cel', admitted: true },
+                  { dialect: 'system_one', admitted: true },
+                ])
+              : jsonResponse({ dialects: [{ dialect: 'system_one', admitted: true }] })
+          );
+        }
+        return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    expect((el as unknown as { admittedDialects: unknown }).admittedDialects).toEqual([
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ]);
+
+    await el.loadDialects();
+    await el.updateComplete;
+
+    expect((el as unknown as { admittedDialects: unknown }).admittedDialects).toEqual([
+      { dialect: 'cel', admitted: true },
+    ]);
+  });
+
+  it('resets admittedDialects to cel-only immediately on project change while next fetch is pending', async () => {
+    let resolveB: (r: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/projects/proj-a/triggers/dialects')) {
+          return Promise.resolve(
+            jsonResponse([
+              { dialect: 'cel', admitted: true },
+              { dialect: 'system_one', admitted: true },
+            ])
+          );
+        }
+        if (url.includes('/projects/proj-b/triggers/dialects')) {
+          return new Promise<Response>((r) => {
+            resolveB = r;
+          });
+        }
+        return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-a';
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    expect((el as unknown as { admittedDialects: unknown }).admittedDialects).toEqual([
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ]);
+
+    // Switch to proj-b while its dialect fetch is still pending.
+    el.projectId = 'proj-b';
+    await el.updateComplete;
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    expect((el as unknown as { admittedDialects: unknown }).admittedDialects).toEqual([
+      { dialect: 'cel', admitted: true },
+    ]);
+
+    el.openCreateDialog('webhook');
+    await el.updateComplete;
+    const whereEl = el.shadowRoot?.querySelector('scion-trigger-where-editor') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    await whereEl.updateComplete;
+    (whereEl.shadowRoot?.querySelector('[data-add-where-rule]') as HTMLElement).click();
+    await whereEl.updateComplete;
+    const options = Array.from(
+      whereEl.shadowRoot?.querySelectorAll('[data-where-dialect="0"] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(options).toEqual(['cel']);
+
+    resolveB(jsonResponse([{ dialect: 'cel', admitted: true }]));
+  });
 });
