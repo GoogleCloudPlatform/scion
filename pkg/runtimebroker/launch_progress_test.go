@@ -21,12 +21,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -681,6 +684,7 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 		{api.LaunchCodeTelemetryEnforcementUnsupported, api.LaunchStepLaunching, "", "the runtime broker does not support enforced telemetry; upgrade the broker"},
 		{api.LaunchCodeBudgetExhausted, api.LaunchStepLaunching, "", "the token budget has been exhausted"},
 		{api.LaunchCodeBudgetUnmeasured, api.LaunchStepLaunching, "", "the harness is not measured for token usage under this project's policy"},
+		{api.LaunchCodeInvalidMaxDuration, api.LaunchStepLaunching, "", "invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)"},
 		// A reason that is not an enum (free text) is never reported.
 		{api.LaunchCodeCrashLoop, api.LaunchStepContainerStart, "back-off restarting ns-secret/agent-secret-pod", "the agent container keeps crashing on start"},
 	} {
@@ -748,6 +752,146 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 		}
 		if strings.Contains(msg, "/var/secret/path") {
 			t.Fatalf("message %q leaked raw error details", msg)
+		}
+	})
+	t.Run("invalid_max_duration sentinel classifies cleanly without leaking raw details", func(t *testing.T) {
+		err := fmt.Errorf("agent /var/secret/broker/path: %w: invalid duration \"1d\"", agent.ErrInvalidMaxDuration)
+		code, step, msg := classifyStartError(context.Background(), err, "", api.LaunchStepLaunching, store.LaunchKindStart)
+		wantMsg := launchFailureText[api.LaunchCodeInvalidMaxDuration]
+		if code != api.LaunchCodeInvalidMaxDuration || step != api.LaunchStepLaunching || msg != wantMsg {
+			t.Fatalf("got (%q, %q, %q), want (%q, %q, %q)", code, step, msg, api.LaunchCodeInvalidMaxDuration, api.LaunchStepLaunching, wantMsg)
+		}
+		if strings.Contains(msg, "/var/secret/broker/path") {
+			t.Fatalf("message %q leaked raw broker path", msg)
+		}
+	})
+}
+
+// TestRunLaunch_InvalidMaxDurationEndToEnd verifies that a hub-dispatched
+// launch whose effective max_duration is invalid — whether from a template
+// ("1d") or a stored hub default_max_duration ("-5m") — fails with
+// invalid_max_duration and an actionable message naming max_duration rather
+// than generic runtime_error.
+func TestRunLaunch_InvalidMaxDurationEndToEnd(t *testing.T) {
+	setupBrokerEnv := func(t *testing.T, tplName, tplJSON, agentName, agentJSON string) string {
+		t.Helper()
+		t.Setenv("SCION_MAX_DURATION", "")
+		tmpDir := t.TempDir()
+		t.Chdir(tmpDir)
+		t.Setenv("HOME", tmpDir)
+
+		globalScionDir := filepath.Join(tmpDir, ".scion")
+		hcDir := filepath.Join(globalScionDir, "harness-configs", "test-harness")
+		if err := os.MkdirAll(hcDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte("harness: gemini\nuser: scion\nimage: test-image:latest\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		tplDir := filepath.Join(globalScionDir, "templates", tplName)
+		if err := os.MkdirAll(tplDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tplDir, "scion-agent.json"), []byte(tplJSON), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte("schema_version: \"1\"\nactive_profile: local\nprofiles:\n  local:\n    runtime: docker\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		projectScionDir := filepath.Join(tmpDir, "project", ".scion")
+		if err := os.MkdirAll(projectScionDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		// Also place the harness-config, template, and settings in projectScionDir
+		// because runTestLaunch -> newAsyncTestServer overrides HOME.
+		projHCDir := filepath.Join(projectScionDir, "harness-configs", "test-harness")
+		if err := os.MkdirAll(projHCDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projHCDir, "config.yaml"), []byte("harness: gemini\nuser: scion\nimage: test-image:latest\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		projTplDir := filepath.Join(projectScionDir, "templates", tplName)
+		if err := os.MkdirAll(projTplDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projTplDir, "scion-agent.json"), []byte(tplJSON), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectScionDir, "settings.yaml"), []byte("schema_version: \"1\"\nactive_profile: local\nprofiles:\n  local:\n    runtime: docker\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if agentName != "" {
+			agentDir := filepath.Join(projectScionDir, "agents", agentName)
+			if err := os.MkdirAll(filepath.Join(agentDir, "home"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(agentJSON), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return projectScionDir
+	}
+
+	t.Run("template max_duration 1d", func(t *testing.T) {
+		projectScionDir := setupBrokerEnv(t, "bad-dur-tpl", `{"default_harness_config": "test-harness", "max_duration": "1d"}`, "", "")
+		ran := false
+		realMgr := agent.NewManager(&scionrt.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+			RunFunc: func(_ context.Context, _ scionrt.RunConfig) (string, error) {
+				ran = true
+				return "mock-id", nil
+			},
+		})
+		rtb, _ := runTestLaunch(t, "tpl-bad-dur", func(ctx context.Context, _ api.StartOptions, _ *launchTestEnv) (*api.AgentInfo, error) {
+			return realMgr.Start(ctx, api.StartOptions{
+				Name: "tpl-bad-dur", Template: "bad-dur-tpl", ProjectPath: projectScionDir, BrokerMode: true, NoAuth: true,
+			})
+		}, nil, nil)
+		if ran {
+			t.Fatal("runtime.Run must not be called for invalid template max_duration")
+		}
+		term := terminalReport(rtb)
+		if term == nil || term.State != hubclient.AgentLaunchReportStateFailed {
+			t.Fatalf("terminal = %+v, want failed", term)
+		}
+		if term.ErrorCode != api.LaunchCodeInvalidMaxDuration {
+			t.Fatalf("error code = %q, want %q", term.ErrorCode, api.LaunchCodeInvalidMaxDuration)
+		}
+		if want := launchFailureText[api.LaunchCodeInvalidMaxDuration]; term.Message != want {
+			t.Fatalf("message = %q, want %q", term.Message, want)
+		}
+	})
+
+	t.Run("stored hub default_max_duration -5m", func(t *testing.T) {
+		projectScionDir := setupBrokerEnv(t, "default", `{"default_harness_config": "test-harness"}`, "hub-def-bad", `{"harness": "generic"}`)
+		ran := false
+		realMgr := agent.NewManager(&scionrt.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+			RunFunc: func(_ context.Context, _ scionrt.RunConfig) (string, error) {
+				ran = true
+				return "mock-id", nil
+			},
+		})
+		rtb, _ := runTestLaunch(t, "hub-def-bad", func(ctx context.Context, _ api.StartOptions, _ *launchTestEnv) (*api.AgentInfo, error) {
+			ctx = api.ContextWithHubAgentDefaults(ctx, &api.HubAgentDefaults{MaxDuration: "-5m"})
+			return realMgr.Start(ctx, api.StartOptions{
+				Name: "hub-def-bad", ProjectPath: projectScionDir, BrokerMode: true, NoAuth: true,
+			})
+		}, nil, nil)
+		if ran {
+			t.Fatal("runtime.Run must not be called for invalid hub default_max_duration")
+		}
+		term := terminalReport(rtb)
+		if term == nil || term.State != hubclient.AgentLaunchReportStateFailed {
+			t.Fatalf("terminal = %+v, want failed", term)
+		}
+		if term.ErrorCode != api.LaunchCodeInvalidMaxDuration {
+			t.Fatalf("error code = %q, want %q", term.ErrorCode, api.LaunchCodeInvalidMaxDuration)
+		}
+		if want := launchFailureText[api.LaunchCodeInvalidMaxDuration]; term.Message != want {
+			t.Fatalf("message = %q, want %q", term.Message, want)
 		}
 	})
 }

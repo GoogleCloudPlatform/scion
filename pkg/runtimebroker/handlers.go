@@ -2396,6 +2396,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			markAttemptFailed(http.StatusServiceUnavailable, projectShareNotMountedText(err))
 		case errors.Is(err, scionrt.ErrImageLacksNetnsSetup):
 			markAttemptFailed(http.StatusUnprocessableEntity, launchFailureText[api.LaunchCodeImageLacksNetnsSetup])
+		case errors.Is(err, agent.ErrInvalidMaxDuration):
+			markAttemptFailed(http.StatusUnprocessableEntity, launchFailureText[api.LaunchCodeInvalidMaxDuration])
 		default:
 			markAttemptFailed(http.StatusInternalServerError, "failed to create agent")
 		}
@@ -2515,6 +2517,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, ErrCodeProjectStorageUnavailable, projectShareNotMountedText(err), nil)
 		case errors.Is(err, scionrt.ErrImageLacksNetnsSetup):
 			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeImageLacksNetnsSetup, launchFailureText[api.LaunchCodeImageLacksNetnsSetup], nil)
+		case errors.Is(err, agent.ErrInvalidMaxDuration):
+			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeInvalidMaxDuration, launchFailureText[api.LaunchCodeInvalidMaxDuration], nil)
 		default:
 			writeCreateRuntimeError(w, err)
 		}
@@ -4655,6 +4659,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			writeError(w, http.StatusServiceUnavailable, ErrCodeProjectStorageUnavailable, projectShareNotMountedText(err), details)
 		case errors.Is(err, scionrt.ErrImageLacksNetnsSetup):
 			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeImageLacksNetnsSetup, launchFailureText[api.LaunchCodeImageLacksNetnsSetup], details)
+		case errors.Is(err, agent.ErrInvalidMaxDuration):
+			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeInvalidMaxDuration, launchFailureText[api.LaunchCodeInvalidMaxDuration], details)
 		default:
 			writeError(w, http.StatusInternalServerError, ErrCodeRuntimeError, runtimeOpError("start agent", err).Error(), details)
 		}
@@ -5928,6 +5934,10 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		}
 		if errors.Is(err, scionrt.ErrImageLacksNetnsSetup) {
 			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeImageLacksNetnsSetup, launchFailureText[api.LaunchCodeImageLacksNetnsSetup], details)
+			return
+		}
+		if errors.Is(err, agent.ErrInvalidMaxDuration) {
+			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeInvalidMaxDuration, launchFailureText[api.LaunchCodeInvalidMaxDuration], details)
 			return
 		}
 		if errors.Is(err, agent.ErrContainerNameInUse) {

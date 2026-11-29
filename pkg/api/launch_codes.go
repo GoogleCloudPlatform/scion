@@ -183,4 +183,8 @@ const (
 	// harness does not report live token usage (unmeasured, unknown, or
 	// calls_only).
 	LaunchCodeBudgetUnmeasured = "budget_unmeasured"
+	// LaunchCodeInvalidMaxDuration: the agent's resolved max_duration (from
+	// agent config, template, project default, or hub default) failed strict
+	// duration parsing on the runtime broker.
+	LaunchCodeInvalidMaxDuration = "invalid_max_duration"
 )

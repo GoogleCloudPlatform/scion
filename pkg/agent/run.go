@@ -767,7 +767,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		finalScionCfg = withLimits(finalScionCfg, ownLimits)
 		clampedLimits = applyDefaultLimits(ctx, finalScionCfg, settings)
 		if _, err := finalScionCfg.ParseMaxDuration(); err != nil {
-			return nil, fmt.Errorf("invalid max_duration: %w", err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidMaxDuration, err)
 		}
 	}
 
@@ -1768,9 +1768,11 @@ authDone:
 			opts.Env["SCION_HUB_URL"] = finalScionCfg.Hub.Endpoint
 		}
 	}
+	// Config-derived max_duration is already checked above; this also guards
+	// a direct SCION_MAX_DURATION override supplied via opts.Env.
 	if rawDur, ok := opts.Env["SCION_MAX_DURATION"]; ok {
 		if _, err := api.ParseDuration(rawDur); err != nil {
-			return nil, fmt.Errorf("invalid SCION_MAX_DURATION: %w", err)
+			return nil, fmt.Errorf("%w (SCION_MAX_DURATION): %w", ErrInvalidMaxDuration, err)
 		}
 	}
 
@@ -3232,9 +3234,11 @@ authDone:
 	}
 	var runDeadlineStr string
 	if api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.AgentPolicyDurationBackstop) {
+		// Defense-in-depth: the earlier ParseMaxDuration check after
+		// applyDefaultLimits is the authoritative guard for config-derived values.
 		effDur, err := finalScionCfg.ParseMaxDuration()
 		if err != nil {
-			return nil, fmt.Errorf("invalid max_duration: %w", err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidMaxDuration, err)
 		}
 		if effDur > 0 {
 			totalBudget := effDur + api.DurationBackstopTotalGrace
