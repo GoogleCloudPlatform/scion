@@ -1644,9 +1644,9 @@ var compiled = []Experiment{
 	{
 		Name:        ConversationLifecycle,
 		Title:       "Conversation lifecycle",
-		Description: "Enables conversation delete, archive, unarchive, and bulk inactivity cleanup on /api/v1/conversations (ptone/scion#9841). While off, lifecycle routes answer 404.",
+		Description: "Enables conversation delete, archive, unarchive, and bulk inactivity cleanup on /api/v1/conversations and web chat lifecycle menus/archived view (ptone/scion#9841). While off, lifecycle routes answer 404 and web affordances stay hidden.",
 		Default:     false,
-		Layers:      []Layer{LayerServer},
+		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#9841",
 		Owner:       "native-chat",

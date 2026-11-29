@@ -194,6 +194,7 @@ export function buildFixture() {
           'hub.chat_retention': false,
           'hub.code_span_mentions': false,
           'hub.command_requests': false,
+          'hub.conversation_lifecycle': false,
           'hub.custom_default_user_role': false,
           'hub.decision_retention': false,
           'hub.effective_permissions': false,
