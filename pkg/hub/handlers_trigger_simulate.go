@@ -364,7 +364,7 @@ func (s *Server) loadSimulateCandidates(
 		SourceKind: ev.SourceKind,
 		Status:     store.TriggerStatusActive,
 	}
-	if ev.SourceKind == store.TriggerSourceKindGitHub {
+	if policy, ok := trigger.LookupSourceKind(ev.SourceKind); ok && policy.MatchesAnySourceID {
 		if ev.SourceID == "" {
 			filter.SourceIDs = []string{""}
 		} else {
