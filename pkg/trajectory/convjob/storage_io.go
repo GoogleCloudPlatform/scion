@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"net/http"
@@ -210,7 +211,7 @@ func isRetryableUploadError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, storage.ErrPreconditionFailed) || IsStorageAuthError(err) {
+	if errors.Is(err, storage.ErrPreconditionFailed) || IsStorageAuthError(err) || errors.Is(err, stream.ErrSpoolIntegrity) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -298,15 +299,86 @@ func WriteFileIfAbsentVerify(
 	return handleWritePreconditionOrErr(ctx, store, objectPath, wantHash, upErr)
 }
 
+// verifyingUploadReader enforces exact byte count and SHA-256 digest in-stream
+// during a single-pass upload read, closing the verify-then-upload TOCTOU
+// window. It never delivers bytes beyond want and returns an error wrapping
+// stream.ErrSpoolIntegrity instead of io.EOF on any size or digest mismatch so
+// storage providers (GCS via CloseWithError, Local via temp-file abort) abort
+// without committing.
+type verifyingUploadReader struct {
+	r       io.Reader
+	h       hash.Hash
+	n       int64
+	want    int64
+	wantHex string
+	err     error
+}
+
+func (v *verifyingUploadReader) Read(p []byte) (int, error) {
+	if v.err != nil {
+		return 0, v.err
+	}
+	rem := v.want - v.n
+	if rem == 0 {
+		// Already delivered exactly v.want bytes; probe 1 byte to detect any
+		// trailing growth beyond v.want before checking the digest at EOF.
+		var probe [1]byte
+		pn, perr := v.r.Read(probe[:])
+		if pn > 0 {
+			v.err = fmt.Errorf("output spool grew past expected %d bytes during upload: %w", v.want, stream.ErrSpoolIntegrity)
+			return 0, v.err
+		}
+		if perr == io.EOF {
+			gotHex := hex.EncodeToString(v.h.Sum(nil))
+			if !strings.EqualFold(gotHex, v.wantHex) {
+				v.err = fmt.Errorf("output spool sha256 mismatch during upload (got %s, want %s): %w", gotHex, v.wantHex, stream.ErrSpoolIntegrity)
+				return 0, v.err
+			}
+			return 0, io.EOF
+		}
+		if perr != nil {
+			v.err = perr
+			return 0, perr
+		}
+		return 0, nil
+	}
+	buf := p
+	if int64(len(buf)) > rem {
+		buf = buf[:rem]
+	}
+	n, err := v.r.Read(buf)
+	if n > 0 {
+		_, _ = v.h.Write(buf[:n])
+		v.n += int64(n)
+	}
+	if err == io.EOF {
+		if v.n != v.want {
+			v.err = fmt.Errorf("output spool truncated during upload (got %d bytes, want %d): %w", v.n, v.want, stream.ErrSpoolIntegrity)
+			return n, v.err
+		}
+		gotHex := hex.EncodeToString(v.h.Sum(nil))
+		if !strings.EqualFold(gotHex, v.wantHex) {
+			v.err = fmt.Errorf("output spool sha256 mismatch during upload (got %s, want %s): %w", gotHex, v.wantHex, stream.ErrSpoolIntegrity)
+			return n, v.err
+		}
+		return n, io.EOF
+	}
+	if err != nil {
+		v.err = err
+		return n, err
+	}
+	return n, nil
+}
+
 // WriteHandleIfAbsentVerify streams an open, parent-held *os.File (typically an
 // immediately-unlinked anonymous file) into objectPath using create-if-absent
 // (IfGenerationMatch=0) with bounded retries on transient upload errors.
 //
-// Immediately before uploading (and on every retry), it seeks f to 0, verifies
-// its full byte count and SHA-256 against wantSize and wantHash (recorded in
-// parent memory when building the output), rewinds that same open descriptor to
-// 0, and streams from it directly. Any mismatch or missing digest fails closed
-// with stream.ErrSpoolIntegrity and publishes nothing.
+// On each upload attempt, it seeks f to 0 and streams it through
+// verifyingUploadReader, which verifies exact byte count and SHA-256 against
+// wantSize and wantHash in-stream (single pass, no verify-then-upload TOCTOU).
+// Any mismatch or missing digest returns stream.ErrSpoolIntegrity instead of
+// io.EOF so storage providers abort without committing.
 func WriteHandleIfAbsentVerify(
 	ctx context.Context,
 	store storage.Storage,
@@ -316,8 +388,8 @@ func WriteHandleIfAbsentVerify(
 	wantHash string,
 	contentType string,
 ) (written bool, sha256Hex string, err error) {
-	if f == nil || wantHash == "" {
-		return false, "", fmt.Errorf("output handle integrity error for %s: missing handle or digest: %w", objectPath, stream.ErrSpoolIntegrity)
+	if f == nil || wantHash == "" || wantSize < 0 {
+		return false, "", fmt.Errorf("output handle integrity error for %s: missing handle, negative size, or empty digest: %w", objectPath, stream.ErrSpoolIntegrity)
 	}
 	zero := int64(0)
 	maxAttempts := uploadRetryMaxAttempts
@@ -335,26 +407,22 @@ func WriteHandleIfAbsentVerify(
 		if _, sErr := f.Seek(0, io.SeekStart); sErr != nil {
 			return false, "", fmt.Errorf("seek output handle for %s: %w", objectPath, sErr)
 		}
-		h := sha256.New()
-		n, cErr := io.Copy(h, f)
-		if cErr != nil {
-			return false, "", fmt.Errorf("hash output handle for %s: %w", objectPath, cErr)
+		vr := &verifyingUploadReader{
+			r:       f,
+			h:       sha256.New(),
+			want:    wantSize,
+			wantHex: wantHash,
 		}
-		gotHash := hex.EncodeToString(h.Sum(nil))
-		if n != wantSize || !strings.EqualFold(gotHash, wantHash) {
-			return false, "", fmt.Errorf("output spool integrity mismatch for %s (got %d bytes sha256=%s, want %d bytes sha256=%s): %w",
-				objectPath, n, gotHash, wantSize, wantHash, stream.ErrSpoolIntegrity)
-		}
-		if _, sErr := f.Seek(0, io.SeekStart); sErr != nil {
-			return false, "", fmt.Errorf("rewind output handle for %s: %w", objectPath, sErr)
-		}
-		_, upErr = store.Upload(ctx, objectPath, io.LimitReader(f, wantSize), storage.UploadOptions{
+		_, upErr = store.Upload(ctx, objectPath, vr, storage.UploadOptions{
 			ContentType:       contentType,
 			IfGenerationMatch: &zero,
 			Idempotent:        true,
 		})
 		if upErr == nil {
 			return true, wantHash, nil
+		}
+		if errors.Is(upErr, stream.ErrSpoolIntegrity) {
+			return false, "", upErr
 		}
 		if !isRetryableUploadError(upErr) {
 			break
