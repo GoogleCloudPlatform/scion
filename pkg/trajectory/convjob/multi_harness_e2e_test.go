@@ -37,6 +37,7 @@ import (
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/geminicli" // register built-in gemini-cli converter
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/musecode" // register built-in muse-code converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/pi"       // register built-in pi converter
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
 )
 
@@ -737,6 +738,99 @@ func TestGeminiCLIAndClaudeEndToEnd(t *testing.T) {
 	}
 	if sum2.ConvertedRuns != 0 || sum2.SkipCounts[string(RunStatusSkippedAlreadyDone)] != 2 {
 		t.Fatalf("second Run unexpected summary: converted=%d skip_counts=%+v", sum2.ConvertedRuns, sum2.SkipCounts)
+	}
+}
+
+// TestConvertJob_MultiHarness_PiAndClaudeE2E verifies that the standalone
+// convert job converts a real pi run (branched session + compaction usage) end
+// to end alongside a claude run on local storage, stamps all Tier A and Tier B
+// objects cleanly, and is idempotent on reconvert.
+func TestConvertJob_MultiHarness_PiAndClaudeE2E(t *testing.T) {
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	hubID := "hub-pi-e2e"
+	tCommit := time.Date(2026, 11, 29, 18, 0, 0, 0, time.UTC)
+
+	claudeRaw, err := os.ReadFile(filepath.Join("..", "convert", "claude", "testdata", "sess-alpha.jsonl"))
+	if err != nil {
+		t.Fatalf("read claude fixture: %v", err)
+	}
+	piSession := []byte(strings.Join([]string{
+		`{"type":"session","version":3,"id":"pi-sess-e2e","timestamp":"2026-11-29T18:00:00Z","cwd":"/workspace"}`,
+		`{"type":"model_change","id":"e1","parentId":"","timestamp":"2026-11-29T18:00:01Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}`,
+		`{"type":"message","id":"e2","parentId":"e1","timestamp":"2026-11-29T18:00:02Z","message":{"role":"user","content":"List files in workspace."}}`,
+		`{"type":"message","id":"e3","parentId":"e2","timestamp":"2026-11-29T18:00:03Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"thinking","thinking":"Inspect directory."},{"type":"toolCall","id":"tc1","name":"bash","arguments":{"command":"ls"}}],"usage":{"input":300,"output":40,"cacheRead":100,"cacheWrite":20,"reasoning":10,"cost":{"total":0.0025}},"stopReason":"toolUse"}}`,
+		`{"type":"message","id":"e4","parentId":"e3","timestamp":"2026-11-29T18:00:04Z","message":{"role":"toolResult","toolCallId":"tc1","toolName":"bash","content":[{"type":"text","text":"README.md\n"}],"isError":false}}`,
+		`{"type":"message","id":"e5-abandoned","parentId":"e4","timestamp":"2026-11-29T18:00:05Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Abandoned draft."}],"usage":{"input":350,"output":15,"cacheRead":120,"cacheWrite":0,"reasoning":0,"cost":{"total":0.001}},"stopReason":"stop"}}`,
+		`{"type":"compaction","id":"e6","parentId":"e4","timestamp":"2026-11-29T18:00:06Z","summary":"Compacted earlier file listing.","tokensBefore":500,"usage":{"input":100,"output":25,"cacheRead":0,"cacheWrite":0,"reasoning":0,"cost":{"total":0.0005}}}`,
+		`{"type":"message","id":"e7","parentId":"e6","timestamp":"2026-11-29T18:00:07Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Found README.md."}],"usage":{"input":180,"output":20,"cacheRead":50,"cacheWrite":0,"reasoning":5,"cost":{"total":0.0012}},"stopReason":"stop"}}`,
+	}, "\n") + "\n")
+
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-pi-e2e", agentID: "agent-claude", runID: "run-claude-e2e",
+		harness: "claude", relPath: ".claude/projects/-workspace/sess-alpha.jsonl",
+		generation: 0, byteStart: 0, raw: claudeRaw, committedAt: tCommit, v2: true,
+	})
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-pi-e2e", agentID: "agent-pi", runID: "run-pi-e2e",
+		harness: "pi", relPath: ".pi/agent/sessions/--workspace--/2026-11-29T18-00-00Z_pi-sess-e2e.jsonl",
+		generation: 0, byteStart: 0, raw: piSession, committedAt: tCommit.Add(time.Minute), v2: true,
+	})
+
+	exec := &registryDispatchExecutor{}
+	opts := Options{
+		Storage:   loc,
+		HubID:     hubID,
+		BaseURI:   "file://" + filepath.Join(rootDir, hubID),
+		Settle:    time.Hour,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  exec,
+		InProcess: true,
+	}
+
+	sum, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if sum.ExitCode() != ExitCodeOK {
+		t.Fatalf("ExitCode = %d, want 0 (summary=%+v)", sum.ExitCode(), sum)
+	}
+	if sum.DiscoveredRuns != 2 || sum.ConvertedRuns != 2 || sum.ParseFailedRuns != 0 {
+		t.Fatalf("unexpected summary: discovered=%d converted=%d failed=%d runs=%+v",
+			sum.DiscoveredRuns, sum.ConvertedRuns, sum.ParseFailedRuns, sum.Runs)
+	}
+
+	byRun := map[string]RunOutcome{}
+	for _, r := range sum.Runs {
+		byRun[r.RunID] = r
+	}
+
+	claudeOut := byRun["run-claude-e2e"]
+	if claudeOut.Status != RunStatusConverted || claudeOut.Harness != "claude" || claudeOut.ParserVersion != "claude-1" {
+		t.Fatalf("unexpected claude outcome: %+v", claudeOut)
+	}
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-pi-e2e", "agent-claude", "run-claude-e2e", "claude", "claude-1", 1, claudeOut.DT)
+
+	// Pi run: 4 usage_records (e3 + e5-abandoned + e6 compaction + e7), 1 session.
+	piOut := byRun["run-pi-e2e"]
+	if piOut.Status != RunStatusConverted || piOut.Harness != "pi" || piOut.ParserVersion != "pi-1" || piOut.UsageRecordCount != 4 || piOut.SessionCount != 1 {
+		t.Fatalf("unexpected pi outcome: %+v", piOut)
+	}
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-pi-e2e", "agent-pi", "run-pi-e2e", "pi", "pi-1", 1, piOut.DT)
+
+	// Reconvert must verify byte-identical hashes and succeed without conflict.
+	reconvOpts := opts
+	reconvOpts.Reconvert = true
+	sumReconv, err := Run(context.Background(), reconvOpts)
+	if err != nil {
+		t.Fatalf("Reconvert Run failed: %v", err)
+	}
+	if sumReconv.ExitCode() != ExitCodeOK || sumReconv.ConvertedRuns != 2 {
+		t.Fatalf("unexpected reconvert summary: %+v", sumReconv)
 	}
 }
 
