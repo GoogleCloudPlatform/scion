@@ -286,3 +286,24 @@ func (s *Server) sourceKindPolicyEnabled(ctx context.Context, policy trigger.Sou
 	}
 	return policy.CheckExperiments(s.experimentEnabled)
 }
+
+// handleProjectTriggerSourcesRoutes dispatches
+// /api/v1/projects/{id}/trigger-sources/{kind} to the registered per-kind
+// settings handler after checking the source kind's experiment gate.
+func (s *Server) handleProjectTriggerSourcesRoutes(w http.ResponseWriter, r *http.Request, projectID, subPath string) {
+	kind, ok := strings.CutPrefix(subPath, "trigger-sources/")
+	if !ok || kind == "" || strings.Contains(kind, "/") {
+		NotFound(w, "Trigger source")
+		return
+	}
+	reg, hasReg := LookupTriggerSourceHub(kind)
+	if !hasReg || reg.SettingsHandler == nil {
+		NotFound(w, "Trigger source")
+		return
+	}
+	if policy, hasPolicy := trigger.LookupSourceKind(kind); hasPolicy && !s.sourceKindPolicyEnabled(r.Context(), policy) {
+		NotFound(w, "route")
+		return
+	}
+	reg.SettingsHandler(s, w, r, projectID)
+}
