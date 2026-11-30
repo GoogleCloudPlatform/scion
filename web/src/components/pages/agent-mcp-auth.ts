@@ -34,7 +34,7 @@ import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch } from '../../client/api.js';
-import { seedChatDraft } from '../../client/chat-drafts.js';
+import { chatDraftStorageKey, seedChatDraft } from '../../client/chat-drafts.js';
 import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.js';
 import {
   MCP_AUTH_APPROVED_SERVER,
@@ -63,7 +63,7 @@ import {
   type McpAuthReturnContext,
   type McpAuthUnsupportedReason,
 } from '../../client/mcp-auth.js';
-import { navigateTo } from '../../client/navigation.js';
+import { navigateTo, stripBasePath } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { stateManager } from '../../client/state.js';
 import type { Agent, AgentMCPServerConfig } from '../../shared/types.js';
@@ -124,6 +124,9 @@ export class ScionPageAgentMcpAuth extends LitElement {
 
   @state()
   private restoringAttempt = false;
+
+  @state()
+  private restoreError = false;
 
   @state()
   private restoredFromReload = false;
@@ -418,7 +421,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
   }
 
   private extractAgentIdFromPath(): string {
-    const match = window.location.pathname.match(/^\/agents\/([^/]+)\/mcp-auth$/);
+    const match = stripBasePath(window.location.pathname).match(/^\/agents\/([^/]+)\/mcp-auth$/);
     return match?.[1] ? decodeURIComponent(match[1]) : '';
   }
 
@@ -482,15 +485,22 @@ export class ScionPageAgentMcpAuth extends LitElement {
    * `GET /api/v1/agents/{id}/mcp-auth/attempts?server_name=auth-probe`
    * (or explicit `?attempt=<id>`), never silently starting a second login
    * or storing attempt state in browser storage (p1-functional-assessment.md #1).
+   *
+   * Returns true if an attempt was restored. Only `404` is treated as benign
+   * (no attempt / experiment disabled); `405` and other `4xx/5xx` errors are
+   * surfaced explicitly so the page never renders a misleading idle Connect
+   * button that would fail with `409`.
    */
-  private async restoreSavedAttempt(): Promise<void> {
-    if (!this.agentId || this.destroyed) return;
+  private async restoreSavedAttempt(): Promise<boolean> {
+    if (!this.agentId || this.destroyed) return false;
     const unsupported = this.unsupportedReason;
     if (unsupported?.code === 'non_creator' || unsupported?.code === 'no_attach_permission') {
-      return;
+      return false;
     }
 
     this.restoringAttempt = true;
+    this.restoreError = false;
+    this.inlineError = null;
     try {
       let current: McpAuthAttempt | null = null;
       if (this.returnContext.attemptId) {
@@ -499,19 +509,20 @@ export class ScionPageAgentMcpAuth extends LitElement {
         const attempts = await listMcpAuthAttempts(this.agentId, MCP_AUTH_APPROVED_SERVER);
         current = selectCurrentMcpAuthAttempt(attempts);
       }
-      if (this.destroyed || !current) return;
+      if (this.destroyed || !current) return false;
       this.restoredFromReload = !isTerminalMcpAuthState(current.state) || current.state === 'ready';
       this.applyAttemptUpdate(current);
+      return true;
     } catch (err) {
-      if (this.destroyed) return;
-      if (
-        err instanceof McpAuthApiError &&
-        (err.status === 404 || err.status === 403 || err.status === 405 || err.status === 410)
-      ) {
-        return;
+      if (this.destroyed) return false;
+      if (err instanceof McpAuthApiError && err.status === 404) {
+        return false;
       }
-      // Transient error restoring attempt: surface inline so user can retry without starting a second login.
+      // Surface 405, 403, 410, 5xx, and network failures explicitly rather than
+      // falling back to an idle Connect state that can fail with 409.
+      this.restoreError = true;
       this.setErrorFromApi(err);
+      return false;
     } finally {
       if (!this.destroyed) {
         this.restoringAttempt = false;
@@ -658,6 +669,15 @@ export class ScionPageAgentMcpAuth extends LitElement {
         };
         return;
       }
+      if (err.status === 405) {
+        this.inlineError = {
+          ...(err.code ? { code: err.code } : {}),
+          title: 'Attempt restore unavailable',
+          detail:
+            'The Hub rejected loading MCP authorization attempts (HTTP 405). Reload recovery is unavailable until the Hub supports listing attempts.',
+        };
+        return;
+      }
       if (err.status === 403) {
         this.inlineError = {
           code: 'permission_revoked',
@@ -702,7 +722,15 @@ export class ScionPageAgentMcpAuth extends LitElement {
       this.applyAttemptUpdate(created);
     } catch (err) {
       if (!this.destroyed) {
-        this.setErrorFromApi(err);
+        if (err instanceof McpAuthApiError && err.status === 409) {
+          const restored = await this.restoreSavedAttempt();
+          if (this.destroyed) return;
+          if (!restored && !this.inlineError) {
+            this.setErrorFromApi(err);
+          }
+        } else {
+          this.setErrorFromApi(err);
+        }
       }
     } finally {
       if (!this.destroyed) {
@@ -868,11 +896,23 @@ export class ScionPageAgentMcpAuth extends LitElement {
       this.returnContext.conversationKey || buildAgentDMKey(this.agentId, currentUserId);
 
     if (conversationKey) {
-      seedChatDraft(conversationKey, draft);
+      let alreadySeeded = false;
+      try {
+        const existing = localStorage.getItem(chatDraftStorageKey(conversationKey));
+        alreadySeeded = Boolean(existing?.trimEnd().endsWith(draft));
+      } catch {
+        // Ignore storage errors in private browsing mode.
+      }
+      if (!alreadySeeded) {
+        seedChatDraft(conversationKey, draft);
+      }
     }
 
+    const chatReturnTo = this.returnContext.returnTo?.startsWith('/chat/')
+      ? this.returnContext.returnTo
+      : null;
     const targetPath =
-      this.returnContext.returnTo ||
+      chatReturnTo ||
       (conversationKey ? chatConversationPath({ conversationKey }) : null) ||
       `/agents/${encodeURIComponent(this.agentId)}`;
     navigateTo(targetPath);
@@ -1112,6 +1152,30 @@ export class ScionPageAgentMcpAuth extends LitElement {
     const blockedBySupport = this.unsupportedReason !== null;
 
     if (!attempt) {
+      if (this.restoreError) {
+        return html`
+          <div class="status-row" data-testid="mcp-auth-state-restore-error">
+            <sl-badge variant="danger" pill>Status unavailable</sl-badge>
+          </div>
+          <p>
+            Could not check whether an active authorization attempt already exists. Retry loading
+            status before starting a new connection.
+          </p>
+          <div class="actions">
+            <sl-button
+              variant="primary"
+              ?disabled=${this.restoringAttempt || this.actionPending !== null}
+              data-testid="mcp-auth-retry-restore-btn"
+              @click=${(): void => {
+                void this.restoreSavedAttempt();
+              }}
+            >
+              <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+              Retry status check
+            </sl-button>
+          </div>
+        `;
+      }
       return html`
         <div class="status-row">
           <sl-badge variant="neutral" pill>Not started</sl-badge>

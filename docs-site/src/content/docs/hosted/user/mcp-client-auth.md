@@ -89,7 +89,7 @@ Chat messages, thread metadata, and shared logs never contain the OAuth authoriz
 
 ### Reload, Cancel, and Retry
 
-- **Page reload:** Reloading `/agents/<id>/mcp-auth` restores your creator-owned current attempt from the Hub without silently starting a second login.
+- **Page reload:** Reloading `/agents/<id>/mcp-auth` queries the Hub for your creator-owned current attempt (`GET /api/v1/agents/{id}/mcp-auth/attempts`) and restores it without silently starting a second login (or displays an explicit error state if attempt listing fails).
 - **Cancel / Cancel & retry:** Active attempts expose explicit **Cancel** and **Cancel & retry** actions backed by compare-and-swap (`expected_version`). Cancelling terminates the container-side login process and preserves attempt history rather than deleting rows.
 
 ## 4. Fresh Check of Previously Verified Sessions
@@ -98,7 +98,7 @@ A `ready` attempt is bounded by `expires_at` and is never an enduring credential
 
 - Once `expires_at` elapses, the review page displays **Previously verified; check again** instead of **Ready**.
 - Click **Check connection again** (or **Check existing connection** when reopening the page) to create a `check`-mode attempt. This runs the native authenticated health check without starting an implicit OAuth consent flow.
-- If the native session is still valid, the new attempt reaches **Ready**. If the token expired or was revoked, the attempt fails with `login_required` so you can explicitly click **Connect** to sign in again.
+- If the native session is still valid, the new attempt reaches **Ready**. If the token expired or was revoked, the attempt fails with `login_required` so you can explicitly click **Retry connection** to sign in again.
 
 ## 5. Test-Branch Run and Access Path
 

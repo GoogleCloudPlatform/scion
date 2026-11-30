@@ -64,13 +64,29 @@ export interface McpAuthUnsupportedReason {
   detail: string;
 }
 
-/** Validates that a return path is a safe relative in-app route (no scheme or protocol-relative URL). */
+const RETURN_PATH_SENTINEL_ORIGIN = 'https://scion.invalid';
+
+/**
+ * Validates that a return path is a safe relative in-app route (no scheme,
+ * protocol-relative URL, backslash, or C0/DEL control characters).
+ */
 export function sanitizeMcpAuthReturnPath(path: string | null | undefined): string | null {
   if (!path) return null;
+  // Reject control characters (including CR, LF, TAB, NUL) and backslashes anywhere.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\\]/.test(path)) return null;
   const trimmed = path.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
-  if (/[\r\n]/.test(trimmed)) return null;
-  return trimmed;
+  // Reject leading percent-encoded backslash or slash (e.g. `/%5Cevil`, `/%2Fevil`).
+  if (/^\/(?:%5c|%2f)/i.test(trimmed)) return null;
+  try {
+    const resolved = new URL(trimmed, RETURN_PATH_SENTINEL_ORIGIN);
+    if (resolved.origin !== RETURN_PATH_SENTINEL_ORIGIN) return null;
+    if (!resolved.pathname.startsWith('/') || resolved.pathname.startsWith('//')) return null;
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -177,6 +193,7 @@ export function evaluateMcpAuthSupport(
   }
 
   if (agent.appliedConfig !== undefined) {
+    // Keep transport/header checks aligned with `pkg/hub/handlers_mcp_auth.go:resolveMCPAuthServerConfig`.
     const cfg = agent.appliedConfig?.inlineConfig?.mcp_servers?.[MCP_AUTH_APPROVED_SERVER];
     const transport = cfg?.transport?.trim().toLowerCase() ?? '';
     const hasStaticAuthHeader = Object.keys(cfg?.headers ?? {}).some(
