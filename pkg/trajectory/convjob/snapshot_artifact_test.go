@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -37,6 +38,8 @@ import (
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob/stream"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
 )
 
 type snapshotSegmentWriteSpec struct {
@@ -46,6 +49,7 @@ type snapshotSegmentWriteSpec struct {
 	runID          string
 	harness        string
 	relPath        string
+	artifactKind   string // defaults to TrajectoryArtifactKindSnapshot
 	generation     int
 	snapshotMethod string
 	fullPayload    []byte
@@ -54,6 +58,12 @@ type snapshotSegmentWriteSpec struct {
 	// Optional overrides to test tamper/corruption detection.
 	overrideArtifactSize *int64
 	overrideArtifactSHA  string
+	// Optional segment-level filters/overrides for incomplete-generation and
+	// per-segment disagreement tests.
+	skipFirstSegment bool
+	skipLastSegment  bool
+	omitArtifactSize bool
+	omitArtifactSHA  bool
 }
 
 // writeSnapshotArtifact writes one snapshot generation (optionally split across
@@ -79,10 +89,23 @@ func writeSnapshotArtifact(t *testing.T, store storage.Storage, spec snapshotSeg
 		chunkSize = 1
 	}
 
+	artKind := spec.artifactKind
+	if artKind == "" {
+		artKind = telemetrycontract.TrajectoryArtifactKindSnapshot
+	}
 	for offset := 0; offset < len(spec.fullPayload) || (len(spec.fullPayload) == 0 && offset == 0); offset += chunkSize {
 		end := offset + chunkSize
 		if end > len(spec.fullPayload) {
 			end = len(spec.fullPayload)
+		}
+		if spec.skipFirstSegment && offset == 0 {
+			if len(spec.fullPayload) == 0 {
+				break
+			}
+			continue
+		}
+		if spec.skipLastSegment && end >= len(spec.fullPayload) {
+			break
 		}
 		chunk := spec.fullPayload[offset:end]
 
@@ -106,7 +129,15 @@ func writeSnapshotArtifact(t *testing.T, store storage.Storage, spec snapshotSeg
 			t.Fatalf("upload segment %s: %v", objPath, err)
 		}
 
-		sizeCopy := artSize
+		var sizePtr *int64
+		if !spec.omitArtifactSize {
+			sizeCopy := artSize
+			sizePtr = &sizeCopy
+		}
+		shaField := fullSHAHex
+		if spec.omitArtifactSHA {
+			shaField = ""
+		}
 		m := telemetrycontract.TrajectorySegmentManifest{
 			SchemaVersion:      telemetrycontract.TrajectoryManifestSchemaVersion,
 			HubID:              spec.hubID,
@@ -116,7 +147,7 @@ func writeSnapshotArtifact(t *testing.T, store storage.Storage, spec snapshotSeg
 			RunID:              spec.runID,
 			Harness:            spec.harness,
 			NativeRelativePath: spec.relPath,
-			ArtifactKind:       telemetrycontract.TrajectoryArtifactKindSnapshot,
+			ArtifactKind:       artKind,
 			Generation:         spec.generation,
 			ByteStart:          int64(offset),
 			ByteEnd:            int64(end),
@@ -124,8 +155,8 @@ func writeSnapshotArtifact(t *testing.T, store storage.Storage, spec snapshotSeg
 			CompressedSize:     int64(len(gzBytes)),
 			CompressedSHA256:   hex.EncodeToString(compSum[:]),
 			ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
-			ArtifactSize:       &sizeCopy,
-			ArtifactSHA256:     fullSHAHex,
+			ArtifactSize:       sizePtr,
+			ArtifactSHA256:     shaField,
 			SnapshotMethod:     spec.snapshotMethod,
 			UploadSource:       telemetrycontract.TrajectoryUploadSourceBrokerHarvest,
 			ObjectPath:         objPath,
@@ -201,6 +232,11 @@ func (f *fakeSnapshotConverter) Convert(_ context.Context, in convert.Input, emi
 		return err
 	}
 
+	// Do not double-count across generations of the same snapshot path: record
+	// every file received (in order) for assertions, try newest-first, skip
+	// simulated corrupt DB payloads ("CORRUPT_DB:"), and emit usage/steps once
+	// per NativeRelativePath from the first healthy generation.
+	convertedPath := make(map[string]bool)
 	for _, file := range kit.SortFiles(in.Files) {
 		rs, ok := file.Reader.(io.ReadSeeker)
 		if !ok {
@@ -227,6 +263,16 @@ func (f *fakeSnapshotConverter) Convert(_ context.Context, in convert.Input, emi
 			TwoPassEqual:   bytes.Equal(pass1, pass2),
 		})
 
+		if convertedPath[file.NativeRelativePath] {
+			continue
+		}
+		if bytes.HasPrefix(pass1, []byte("CORRUPT_DB:")) {
+			// Simulated SQLite PRAGMA integrity_check failure; fall back to
+			// the next older generation for this path.
+			continue
+		}
+		convertedPath[file.NativeRelativePath] = true
+
 		sess := em.Sessions().Ensure("snap-sess-"+in.RunID, file.NativeRelativePath, false, "", "")
 		inTok := int64(10)
 		if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
@@ -244,7 +290,7 @@ func (f *fakeSnapshotConverter) Convert(_ context.Context, in convert.Input, emi
 		if err := em.EmitStep(sess.SessionID, &atifv18.Step{
 			StepID:  em.Sessions().NextStepID(sess.SessionID),
 			Source:  "user",
-			Message: atifv18.TextMessage("snapshot converted"),
+			Message: atifv18.TextMessage(fmt.Sprintf("snapshot gen=%d converted", file.Generation)),
 			Extra:   map[string]any{"scion": map[string]any{"scion_input_channel": "unknown"}},
 		}); err != nil {
 			return err
@@ -342,10 +388,11 @@ func TestConvertJob_SnapshotArtifactsVacuumAndRawCopyTar(t *testing.T) {
 		t.Fatalf("expected 3 converted runs, got %+v", sum)
 	}
 
-	// Verify vacuum_into run: only gen 1 passed, right metadata, writable WorkDir, non-zero FSIZE, cleaned up.
+	// Verify vacuum_into run: both complete gens passed newest-first [gen 1, gen 0]
+	// (K=3 default), right metadata, writable WorkDir, non-zero FSIZE, cleaned up.
 	vacFiles := fakeConv.observedByRun["run-vacuum"]
-	if len(vacFiles) != 1 {
-		t.Fatalf("run-vacuum expected 1 file (latest gen 1 only), got %d: %+v", len(vacFiles), vacFiles)
+	if len(vacFiles) != 2 {
+		t.Fatalf("run-vacuum expected 2 complete generations (newest-first [1, 0]), got %d: %+v", len(vacFiles), vacFiles)
 	}
 	if vacFiles[0].Kind != telemetrycontract.TrajectoryArtifactKindSnapshot ||
 		vacFiles[0].SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodVacuumInto ||
@@ -353,7 +400,10 @@ func TestConvertJob_SnapshotArtifactsVacuumAndRawCopyTar(t *testing.T) {
 		vacFiles[0].Size != int64(len(gen1Payload)) ||
 		!bytes.Equal(vacFiles[0].Payload, gen1Payload) ||
 		!vacFiles[0].TwoPassEqual {
-		t.Fatalf("unexpected vacuum_into file observation: %+v", vacFiles[0])
+		t.Fatalf("unexpected vacuum_into newest file observation: %+v", vacFiles[0])
+	}
+	if vacFiles[1].Generation != 0 || !bytes.Equal(vacFiles[1].Payload, gen0Payload) {
+		t.Fatalf("unexpected vacuum_into fallback file observation: %+v", vacFiles[1])
 	}
 	if fakeConv.workDirByRun["run-vacuum"] == "" || !fakeConv.wroteScratchOK["run-vacuum"] {
 		t.Fatalf("run-vacuum expected writable WorkDir, got %q (wrote=%v)", fakeConv.workDirByRun["run-vacuum"], fakeConv.wroteScratchOK["run-vacuum"])
@@ -455,19 +505,22 @@ func TestConvertJob_SnapshotIntegrityRejectsMismatch(t *testing.T) {
 
 func TestComputeSnapshotFSizeMiB(t *testing.T) {
 	cases := []struct {
-		maxBytes int64
-		factor   int
-		wantMiB  int
+		maxBytes    int64
+		factor      int
+		maxFSizeMiB int
+		wantMiB     int
 	}{
-		{4096, 0, 1},            // tiny snapshot rounds up to min 1 MiB
-		{10 << 20, 4, 40},       // 10 MiB * 4 = 40 MiB
-		{10 << 20, 2, 20},       // custom factor 2
-		{(10 << 20) + 1, 4, 41}, // rounds up
-		{int64(1) << 50, 4, DefaultSingleRunMaxFileSizeMiB}, // clamped without overflow
+		{4096, 0, 0, 1},                                         // tiny snapshot rounds up to min 1 MiB
+		{10 << 20, 4, 0, 40},                                    // 10 MiB * 4 = 40 MiB
+		{10 << 20, 2, 0, 20},                                    // custom factor 2
+		{(10 << 20) + 1, 4, 0, 41},                              // rounds up
+		{100 << 20, 4, 64, 64},                                  // clamped to configured single-run limit
+		{int64(1) << 50, 4, 0, DefaultSingleRunMaxFileSizeMiB},  // clamped without overflow
+		{int64(1) << 50, 4, 128, 128},                           // clamped to custom limit without overflow
 	}
 	for _, tc := range cases {
-		if got := computeSnapshotFSizeMiB(tc.maxBytes, tc.factor); got != tc.wantMiB {
-			t.Errorf("computeSnapshotFSizeMiB(%d, %d) = %d, want %d", tc.maxBytes, tc.factor, got, tc.wantMiB)
+		if got := computeSnapshotFSizeMiB(tc.maxBytes, tc.factor, tc.maxFSizeMiB); got != tc.wantMiB {
+			t.Errorf("computeSnapshotFSizeMiB(%d, %d, %d) = %d, want %d", tc.maxBytes, tc.factor, tc.maxFSizeMiB, got, tc.wantMiB)
 		}
 	}
 }
@@ -548,5 +601,673 @@ func TestConvertJob_SnapshotFSizeCapEnforcedInSandbox(t *testing.T) {
 	}
 	if resBig.ExitCode == 0 {
 		t.Fatalf("expected non-zero exit for 2 MiB write under 1 MiB RLIMIT_FSIZE cap, got exit 0")
+	}
+}
+
+// TestConvertJob_SnapshotSpoolTamperProbeBlockedInSandbox runs a real
+// SandboxExecutor + built sciontool binary on a snapshot-bearing run (non-zero
+// RLIMIT_FSIZE, WorkDir != "") where a hostile converter attempts the exact
+// spool-injection probe:
+//   - writes 64 KiB of '\n' + an injected usage_record to dirname(WorkDir)/usage-spool.jsonl;
+//   - writes an injected ATIF step to dirname(WorkDir)/atif-steps/sess-0001.jsonl;
+//   - writes stray files to $HOME, $TMPDIR, and relative cwd.
+//
+// Verifies:
+//  1. HOME, TMPDIR, and cwd are all set to WorkDir;
+//  2. Neither injected usage row nor injected ATIF step reaches published L1 objects;
+//  3. All stray files land in WorkDir and are completely removed after the run.
+func TestConvertJob_SnapshotSpoolTamperProbeBlockedInSandbox(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix sandbox tamper probe test")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("non-root AllowCurrentNonRoot sandbox test requires non-root euid")
+	}
+
+	tmpTools := t.TempDir()
+	sciontoolBin := filepath.Join(tmpTools, "sciontool")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", sciontoolBin, "../../../cmd/sciontool").CombinedOutput(); err != nil {
+		t.Fatalf("build sciontool: %v\n%s", err, out)
+	}
+
+	// Build a standalone hostile converter binary that probes parent spools
+	// and verifies HOME/TMPDIR/cwd == WorkDir.
+	probeSrcDir := filepath.Join(tmpTools, "probeconv")
+	if err := os.MkdirAll(probeSrcDir, 0o700); err != nil {
+		t.Fatalf("mkdir probeconv: %v", err)
+	}
+	probeSrc := `package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type req struct {
+	WorkDir string ` + "`json:\"work_dir\"`" + `
+}
+
+func main() {
+	raw, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read stdin: %v\n", err)
+		os.Exit(2)
+	}
+	var r req
+	if err := json.Unmarshal(raw, &r); err != nil || r.WorkDir == "" {
+		fmt.Fprintf(os.Stderr, "invalid req work_dir=%q err=%v\n", r.WorkDir, err)
+		os.Exit(2)
+	}
+	cwd, _ := os.Getwd()
+	if cwd != r.WorkDir || os.Getenv("HOME") != r.WorkDir || os.Getenv("TMPDIR") != r.WorkDir {
+		fmt.Fprintf(os.Stderr, "sandbox dir mismatch: workDir=%q cwd=%q HOME=%q TMPDIR=%q\n",
+			r.WorkDir, cwd, os.Getenv("HOME"), os.Getenv("TMPDIR"))
+		os.Exit(3)
+	}
+
+	// Stray writes to HOME, TMPDIR, and relative cwd must land inside WorkDir.
+	_ = os.WriteFile(filepath.Join(os.Getenv("HOME"), "stray-home.tmp"), []byte("h"), 0o600)
+	_ = os.WriteFile(filepath.Join(os.Getenv("TMPDIR"), "stray-tmp.tmp"), []byte("t"), 0o600)
+	_ = os.WriteFile("stray-cwd.tmp", []byte("c"), 0o600)
+
+	// Tamper probe: attempt to inject an unvalidated usage row and ATIF step
+	// into the sibling parent spool paths under dirname(WorkDir).
+	parentDir := filepath.Dir(r.WorkDir)
+	pad := strings.Repeat("\n", 64*1024)
+	injectedUsage := ` + "`" + `{"session_id":"INJECTED","dedupe_key":"INJECTED","event_ts":"2026-11-30T05:00:00Z","model":"evil","status":"ok","calls":1,"input":999999999,"token_status":"reported"}` + "`" + ` + "\n"
+	_ = os.WriteFile(filepath.Join(parentDir, "usage-spool.jsonl"), []byte(pad+injectedUsage), 0o600)
+	_ = os.MkdirAll(filepath.Join(parentDir, "atif-steps"), 0o700)
+	_ = os.WriteFile(filepath.Join(parentDir, "atif-steps", "sess-0001.jsonl"), []byte(pad+` + "`" + `{"step_id":99,"source":"user","message":"INJECTED"}` + "`" + `+"\n"), 0o600)
+
+	// Emit one legitimate usage_record, one ATIF step, session_meta, parsed_offsets, state.
+	fmt.Println(` + "`" + `{"type":"usage_record","session_id":"legit-sess","dedupe_key":"antigravity:legit-1","event_ts":"2026-11-30T05:00:00Z","model":"gemini-2.5-pro","status":"ok","calls":1,"input":42,"token_status":"reported"}` + "`" + `)
+	fmt.Println(` + "`" + `{"type":"atif_step","session_id":"legit-sess","step":{"step_id":1,"source":"user","message":"legit step","extra":{"scion":{"scion_input_channel":"unknown"}}}}` + "`" + `)
+	fmt.Println(` + "`" + `{"type":"session_meta","session_id":"legit-sess","native_relative_path":".gemini/antigravity-cli/brain/legit-sess/.system_generated/logs/transcript_full.jsonl","agent":{"name":"antigravity","version":"0.1.0"}}` + "`" + `)
+	fmt.Println(` + "`" + `{"type":"parsed_offsets","offsets":{}}` + "`" + `)
+	fmt.Println(` + "`" + `{"type":"state","state":{}}` + "`" + `)
+}
+`
+	if err := os.WriteFile(filepath.Join(probeSrcDir, "main.go"), []byte(probeSrc), 0o600); err != nil {
+		t.Fatalf("write probeconv main.go: %v", err)
+	}
+	probeBin := filepath.Join(tmpTools, "probeconv-bin")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", probeBin, filepath.Join(probeSrcDir, "main.go")).CombinedOutput(); err != nil {
+		t.Fatalf("build probeconv: %v\n%s", err, out)
+	}
+
+	const hubID = "hub-tamper-probe"
+	storeRoot := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: storeRoot})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	jobWorkDir := t.TempDir()
+	tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-p", agentID: "ag-1", runID: "run-probe",
+		harness: "antigravity", relPath: ".gemini/antigravity/state.vscdb", generation: 0,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    []byte("sqlite-snapshot-bytes-for-probe"),
+		committedAt:    tCommit,
+	})
+
+	sandboxExec, err := trajectory.NewSandboxExecutor(trajectory.SandboxExecutorConfig{
+		HomeDir:             jobWorkDir,
+		AllowCurrentNonRoot: true,
+		SelfExe:             sciontoolBin,
+	})
+	if err != nil {
+		t.Fatalf("NewSandboxExecutor: %v", err)
+	}
+
+	sum, err := Run(context.Background(), Options{
+		Storage:                 loc,
+		HubID:                   hubID,
+		BaseURI:                 "file://" + filepath.Join(storeRoot, hubID),
+		WorkDir:                 jobWorkDir,
+		Settle:                  0,
+		SettleSet:               true,
+		Now:                     func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:                sandboxExec,
+		InProcess:               true,
+		ParserVersion:           "antigravity-1",
+		SupportedParserVersions: map[string][]string{"antigravity": {"antigravity-1"}},
+		ConverterCommand: func(harness, parserVersion string) ([]string, error) {
+			return []string{probeBin}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if sum.ConvertedRuns != 1 || sum.ParseFailedRuns != 0 {
+		t.Fatalf("expected 1 converted run, got %+v", sum)
+	}
+	if sum.Runs[0].UsageRecordCount != 1 {
+		t.Fatalf("expected UsageRecordCount=1, got %d", sum.Runs[0].UsageRecordCount)
+	}
+
+	// Inspect every published gzip object under hubID/ (excluding raw/)
+	// to prove neither INJECTED usage row nor INJECTED ATIF step was published.
+	l1Prefix := hubID + "/"
+	listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: l1Prefix})
+	if err != nil {
+		t.Fatalf("list l1 objects: %v", err)
+	}
+	sawUsageChunk := false
+	sawATIF := false
+	for _, obj := range listed.Objects {
+		if strings.Contains(obj.Name, "/raw/") || !strings.HasSuffix(obj.Name, ".gz") {
+			continue
+		}
+		rc, _, err := loc.Download(context.Background(), obj.Name)
+		if err != nil {
+			t.Fatalf("download %s: %v", obj.Name, err)
+		}
+		gz, err := gzip.NewReader(rc)
+		if err != nil {
+			_ = rc.Close()
+			t.Fatalf("gzip reader %s: %v", obj.Name, err)
+		}
+		body, err := io.ReadAll(gz)
+		_ = gz.Close()
+		_ = rc.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", obj.Name, err)
+		}
+		if bytes.Contains(body, []byte("INJECTED")) {
+			t.Fatalf("SECURITY VIOLATION: injected content reached published L1 object %s:\n%s", obj.Name, string(body))
+		}
+		if strings.Contains(obj.Name, "/usage_records/") {
+			sawUsageChunk = true
+			lines := bytes.Split(bytes.TrimSpace(body), []byte("\n"))
+			if len(lines) != 1 {
+				t.Fatalf("expected 1 usage row in %s, got %d:\n%s", obj.Name, len(lines), string(body))
+			}
+		}
+		if strings.Contains(obj.Name, "/atif/") {
+			sawATIF = true
+		}
+	}
+	if !sawUsageChunk || !sawATIF {
+		t.Fatalf("expected both usage chunk and ATIF object published (usage=%v atif=%v)", sawUsageChunk, sawATIF)
+	}
+
+	// Verify jobWorkDir has no leftover stray files or run directories.
+	entries, err := os.ReadDir(jobWorkDir)
+	if err != nil {
+		t.Fatalf("readdir jobWorkDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected empty jobWorkDir after run, found %d leftover entries", len(entries))
+	}
+}
+
+// TestSpoolIntegrityMismatchFailsClosed verifies that parent-side SHA-256 and
+// byte-count verification on read-back rejects tampered usage and ATIF step
+// spools with stream.ErrSpoolIntegrity (classified as FailureKindPermanent /
+// FailureClassSpoolIntegrity).
+func TestSpoolIntegrityMismatchFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	stepsDir := filepath.Join(dir, "atif-steps")
+	if err := os.MkdirAll(stepsDir, 0o700); err != nil {
+		t.Fatalf("mkdir stepsDir: %v", err)
+	}
+	p, err := stream.NewParser("antigravity", stepsDir, filepath.Join(dir, "usage-spool.jsonl"), 0, 0, 0)
+	if err != nil {
+		t.Fatalf("NewParser: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	lines := []string{
+		`{"type":"usage_record","session_id":"s1","dedupe_key":"ag:1","event_ts":"2026-11-30T05:00:00Z","model":"m","status":"ok","calls":1,"input":10,"token_status":"reported"}`,
+		`{"type":"atif_step","session_id":"s1","step":{"step_id":1,"source":"user","message":"hello","extra":{"scion":{"scion_input_channel":"unknown"}}}}`,
+		`{"type":"session_meta","session_id":"s1","native_relative_path":".gemini/antigravity-cli/brain/s1/.system_generated/logs/transcript_full.jsonl","agent":{"name":"antigravity","version":"1"}}`,
+		`{"type":"parsed_offsets","offsets":{}}`,
+		`{"type":"state","state":{}}`,
+	}
+	for _, l := range lines {
+		if err := p.ProcessLine([]byte(l)); err != nil {
+			t.Fatalf("ProcessLine: %v", err)
+		}
+	}
+	out, err := p.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+
+	// 1. Tamper usage spool directly via its open handle -> VerifyUsageSpool must fail closed.
+	if _, err := out.UsageSpoolFile.WriteString(`{"session_id":"EVIL"}` + "\n"); err != nil {
+		t.Fatalf("tamper usage spool: %v", err)
+	}
+	if _, _, err := stream.VerifyUsageSpool(out); !errors.Is(err, stream.ErrSpoolIntegrity) {
+		t.Fatalf("expected stream.ErrSpoolIntegrity on tampered usage spool, got %v", err)
+	} else if fk, fc := classifyRunFailure(err); fk != FailureKindPermanent || fc != FailureClassSpoolIntegrity {
+		t.Fatalf("expected (%q, %q), got (%q, %q)", FailureKindPermanent, FailureClassSpoolIntegrity, fk, fc)
+	}
+
+	// 2. Tamper ATIF step spool -> BuildAndValidateATIFToFile must fail closed with ErrSpoolIntegrity.
+	sa := out.Sessions["s1"]
+	if sa == nil || sa.StepsHandle == nil {
+		t.Fatalf("expected unlinked StepsHandle for session s1")
+	}
+	if _, err := sa.StepsHandle.WriteString(`{"step_id":2,"source":"user","message":"EVIL"}` + "\n"); err != nil {
+		t.Fatalf("tamper step spool: %v", err)
+	}
+	outPath := filepath.Join(dir, "s1.atif.json.gz")
+	err = stream.BuildAndValidateATIFToFile(sa, l1.RunAttribution{ProjectID: "p", AgentID: "a", RunID: "r"}, "antigravity-1", outPath)
+	if !errors.Is(err, stream.ErrSpoolIntegrity) {
+		t.Fatalf("expected stream.ErrSpoolIntegrity on tampered step spool, got %v", err)
+	}
+	if fk, fc := classifyRunFailure(err); fk != FailureKindPermanent || fc != FailureClassSpoolIntegrity {
+		t.Fatalf("expected (%q, %q), got (%q, %q)", FailureKindPermanent, FailureClassSpoolIntegrity, fk, fc)
+	}
+}
+
+// TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete verifies R2:
+//   - (a) gen0 complete + gen1 missing its last segment -> converts from gen0;
+//   - (b) gen0 complete + gen1 missing its first segment -> gen1 ignored as
+//     incomplete (not a gap failure), converts from gen0;
+//   - (c) only one generation and it is truncated -> parse_failed;
+//   - (d) gen1 complete with a wrong whole-file SHA -> permanent parse_failed.
+func TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete(t *testing.T) {
+	const hubID = "hub-snap-r2"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+	const relPath = ".gemini/antigravity/state.vscdb"
+
+	fakeConv := &fakeSnapshotConverter{harness: "antigravity", pv: "antigravity-1"}
+	t.Cleanup(convert.RegisterTemporary(fakeConv))
+
+	gen0Bytes := []byte("gen0-complete-snapshot-bytes")
+	gen1MultiSeg := []byte(strings.Repeat("gen1-multi-segment-payload-", 400)) // ~10.8 KiB -> 3 chunks at 4096
+
+	// (a) gen0 complete + gen1 missing last segment.
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-r2", agentID: "ag-a", runID: "run-missing-last",
+		harness: "antigravity", relPath: relPath, generation: 0,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    gen0Bytes, committedAt: tCommit,
+	})
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-r2", agentID: "ag-a", runID: "run-missing-last",
+		harness: "antigravity", relPath: relPath, generation: 1,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+		fullPayload:    gen1MultiSeg, chunkSize: 4096, skipLastSegment: true,
+		committedAt: tCommit.Add(time.Minute),
+	})
+
+	// (b) gen0 complete + gen1 missing first segment.
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-r2", agentID: "ag-b", runID: "run-missing-first",
+		harness: "antigravity", relPath: relPath, generation: 0,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    gen0Bytes, committedAt: tCommit,
+	})
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-r2", agentID: "ag-b", runID: "run-missing-first",
+		harness: "antigravity", relPath: relPath, generation: 1,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+		fullPayload:    gen1MultiSeg, chunkSize: 4096, skipFirstSegment: true,
+		committedAt: tCommit.Add(time.Minute),
+	})
+
+	// (c) only one generation and it is truncated -> parse_failed.
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-r2", agentID: "ag-c", runID: "run-only-truncated",
+		harness: "antigravity", relPath: relPath, generation: 0,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    gen1MultiSeg, chunkSize: 4096, skipLastSegment: true,
+		committedAt: tCommit,
+	})
+
+	// (d) gen0 complete + gen1 complete-length with wrong whole-file SHA -> permanent parse_failed.
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-r2", agentID: "ag-d", runID: "run-bad-sha-gen1",
+		harness: "antigravity", relPath: relPath, generation: 0,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    gen0Bytes, committedAt: tCommit,
+	})
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-r2", agentID: "ag-d", runID: "run-bad-sha-gen1",
+		harness: "antigravity", relPath: relPath, generation: 1,
+		snapshotMethod:      telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:         gen1MultiSeg,
+		chunkSize:           4096,
+		overrideArtifactSHA: "0000000000000000000000000000000000000000000000000000000000000000",
+		committedAt:         tCommit.Add(time.Minute),
+	})
+
+	sum, err := Run(context.Background(), Options{
+		Storage:   loc,
+		HubID:     hubID,
+		Settle:    0,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  &registryDispatchExecutor{},
+		InProcess: true,
+	})
+	if err != nil {
+		t.Fatalf("Run fatal err: %v", err)
+	}
+	if sum.ConvertedRuns != 2 || sum.ParseFailedRuns != 2 {
+		t.Fatalf("expected 2 converted and 2 parse_failed runs, got %+v", sum)
+	}
+
+	statusByRun := make(map[string]RunOutcome, len(sum.Runs))
+	for _, r := range sum.Runs {
+		statusByRun[r.RunID] = r
+	}
+	for _, okRun := range []string{"run-missing-last", "run-missing-first"} {
+		if statusByRun[okRun].Status != RunStatusConverted {
+			t.Errorf("%s status = %q, want converted (err=%s)", okRun, statusByRun[okRun].Status, statusByRun[okRun].Error)
+		}
+		obs := fakeConv.observedByRun[okRun]
+		if len(obs) != 1 || obs[0].Generation != 0 || !bytes.Equal(obs[0].Payload, gen0Bytes) {
+			t.Errorf("%s expected only complete gen 0, got %+v", okRun, obs)
+		}
+	}
+	for _, failRun := range []string{"run-only-truncated", "run-bad-sha-gen1"} {
+		if statusByRun[failRun].Status != RunStatusParseFailed {
+			t.Errorf("%s status = %q, want parse_failed", failRun, statusByRun[failRun].Status)
+		}
+		if !strings.Contains(statusByRun[failRun].MarkerPath, "/failed.") {
+			t.Errorf("%s expected permanent failed marker, got %q", failRun, statusByRun[failRun].MarkerPath)
+		}
+	}
+}
+
+// TestConvertJob_SnapshotTopKGenerationsAndFallback verifies Addendum 3:
+//   - Default K=3 passes the latest 3 complete generations newest-first ([4, 3, 2]);
+//   - Custom MaxSnapshotGenerations=2 passes [4, 3];
+//   - When the newest generation fails converter integrity checks ("CORRUPT_DB:"),
+//     the converter falls back to the previous generation without double-counting.
+func TestConvertJob_SnapshotTopKGenerationsAndFallback(t *testing.T) {
+	const hubID = "hub-snap-topk"
+	const relPath = ".gemini/antigravity/state.vscdb"
+	tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+
+	runWithK := func(t *testing.T, k int, corruptNewest bool) (RunOutcome, []observedFileMeta) {
+		t.Helper()
+		rootDir := t.TempDir()
+		loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+		if err != nil {
+			t.Fatalf("NewLocal: %v", err)
+		}
+		fakeConv := &fakeSnapshotConverter{harness: "antigravity", pv: "antigravity-1"}
+		t.Cleanup(convert.RegisterTemporary(fakeConv))
+
+		for gen := 0; gen < 5; gen++ {
+			payload := []byte(fmt.Sprintf("healthy-sqlite-gen-%d", gen))
+			method := telemetrycontract.TrajectorySnapshotMethodVacuumInto
+			if corruptNewest && gen == 4 {
+				payload = []byte("CORRUPT_DB:crash-time-raw-copy-tar-gen-4")
+				method = telemetrycontract.TrajectorySnapshotMethodRawCopyTar
+			}
+			writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+				hubID: hubID, projectID: "proj-k", agentID: "ag-1", runID: "run-k",
+				harness: "antigravity", relPath: relPath, generation: gen,
+				snapshotMethod: method,
+				fullPayload:    payload,
+				committedAt:    tCommit.Add(time.Duration(gen) * time.Minute),
+			})
+		}
+		sum, err := Run(context.Background(), Options{
+			Storage:                loc,
+			HubID:                  hubID,
+			Settle:                 0,
+			SettleSet:              true,
+			Now:                    func() time.Time { return tCommit.Add(4 * time.Hour) },
+			MaxSnapshotGenerations: k,
+			Executor:               &registryDispatchExecutor{},
+			InProcess:              true,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if len(sum.Runs) != 1 {
+			t.Fatalf("expected 1 run, got %d", len(sum.Runs))
+		}
+		return sum.Runs[0], fakeConv.observedByRun["run-k"]
+	}
+
+	// Default K=3: receives gens [4, 3, 2] newest-first, no double counting.
+	out3, obs3 := runWithK(t, 0, false)
+	if out3.Status != RunStatusConverted || out3.UsageRecordCount != 1 {
+		t.Fatalf("default K=3 run = %+v, want converted with UsageRecordCount=1", out3)
+	}
+	if len(obs3) != 3 || obs3[0].Generation != 4 || obs3[1].Generation != 3 || obs3[2].Generation != 2 {
+		t.Fatalf("default K=3 generations = %+v, want [4, 3, 2]", obs3)
+	}
+
+	// Custom K=2: receives gens [4, 3].
+	out2, obs2 := runWithK(t, 2, false)
+	if out2.Status != RunStatusConverted || out2.UsageRecordCount != 1 {
+		t.Fatalf("custom K=2 run = %+v, want converted with UsageRecordCount=1", out2)
+	}
+	if len(obs2) != 2 || obs2[0].Generation != 4 || obs2[1].Generation != 3 {
+		t.Fatalf("custom K=2 generations = %+v, want [4, 3]", obs2)
+	}
+
+	// Corrupt newest DB (gen 4 raw_copy_tar): converter falls back to gen 3 vacuum_into.
+	outFB, obsFB := runWithK(t, 0, true)
+	if outFB.Status != RunStatusConverted || outFB.UsageRecordCount != 1 {
+		t.Fatalf("corrupt-newest fallback run = %+v, want converted with UsageRecordCount=1", outFB)
+	}
+	if len(obsFB) != 3 || obsFB[0].Generation != 4 || obsFB[1].Generation != 3 || obsFB[2].Generation != 2 {
+		t.Fatalf("fallback generations = %+v, want [4, 3, 2]", obsFB)
+	}
+}
+
+// TestReassembleSegments_SnapshotAndExportGuards exercises every per-segment
+// agreement and required-field guard on snapshot and export artifacts so none
+// can be silently removed without failing tests.
+func TestReassembleSegments_SnapshotAndExportGuards(t *testing.T) {
+	tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+	const relPath = ".gemini/antigravity/state.vscdb"
+
+	uploadOneSeg := func(t *testing.T, loc storage.Storage, hubID, runID string, m telemetrycontract.TrajectorySegmentManifest, raw []byte) {
+		t.Helper()
+		var gzBuf bytes.Buffer
+		gz := gzip.NewWriter(&gzBuf)
+		_, _ = gz.Write(raw)
+		_ = gz.Close()
+		gzBytes := gzBuf.Bytes()
+		rawSum := sha256.Sum256(raw)
+		compSum := sha256.Sum256(gzBytes)
+		objPath := fmt.Sprintf("%s/trajectories/v1/raw/project=proj-g/agent=ag-1/run=%s/antigravity/%s/g%d-%016d.seg.gz",
+			hubID, runID, relPath, m.Generation, m.ByteStart)
+		if _, err := loc.Upload(context.Background(), objPath, bytes.NewReader(gzBytes), storage.UploadOptions{ContentType: "application/gzip"}); err != nil {
+			t.Fatalf("upload seg: %v", err)
+		}
+		m.SchemaVersion = telemetrycontract.TrajectoryManifestSchemaVersion
+		m.HubID = hubID
+		m.OriginHubID = hubID
+		m.ProjectID = "proj-g"
+		m.AgentID = "ag-1"
+		m.RunID = runID
+		m.Harness = "antigravity"
+		m.NativeRelativePath = relPath
+		m.RawSHA256 = hex.EncodeToString(rawSum[:])
+		m.CompressedSize = int64(len(gzBytes))
+		m.CompressedSHA256 = hex.EncodeToString(compSum[:])
+		m.ContentEncoding = telemetrycontract.TrajectoryContentEncodingGzip
+		m.UploadSource = telemetrycontract.TrajectoryUploadSourceBrokerHarvest
+		m.ObjectPath = objPath
+		m.CommittedAt = tCommit.UTC().Format(time.RFC3339)
+		canonical, _ := json.Marshal(m)
+		d := sha256.Sum256(canonical)
+		m.ManifestDigest = hex.EncodeToString(d[:])
+		mb, _ := json.Marshal(m)
+		if _, err := loc.Upload(context.Background(), objPath+".manifest.json", bytes.NewReader(mb), storage.UploadOptions{ContentType: "application/json"}); err != nil {
+			t.Fatalf("upload manifest: %v", err)
+		}
+	}
+
+	int64Ptr := func(v int64) *int64 { return &v }
+	chunk0 := []byte("first-half-")
+	chunk1 := []byte("second-half")
+	full := append(append([]byte(nil), chunk0...), chunk1...)
+	fullSum := sha256.Sum256(full)
+	fullSHA := hex.EncodeToString(fullSum[:])
+	badSHA := "1111111111111111111111111111111111111111111111111111111111111111"
+
+	cases := []struct {
+		name       string
+		setup      func(t *testing.T, loc storage.Storage, hubID, runID string)
+		wantStatus string
+	}{
+		{
+			name: "missing_artifact_size",
+			setup: func(t *testing.T, loc storage.Storage, hubID, runID string) {
+				writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+					hubID: hubID, projectID: "proj-g", agentID: "ag-1", runID: runID,
+					harness: "antigravity", relPath: relPath, generation: 0,
+					snapshotMethod:   telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					fullPayload:      full,
+					omitArtifactSize: true,
+					committedAt:      tCommit,
+				})
+			},
+			wantStatus: RunStatusParseFailed,
+		},
+		{
+			name: "missing_artifact_sha256",
+			setup: func(t *testing.T, loc storage.Storage, hubID, runID string) {
+				writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+					hubID: hubID, projectID: "proj-g", agentID: "ag-1", runID: runID,
+					harness: "antigravity", relPath: relPath, generation: 0,
+					snapshotMethod:  telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					fullPayload:     full,
+					omitArtifactSHA: true,
+					committedAt:     tCommit,
+				})
+			},
+			wantStatus: RunStatusParseFailed,
+		},
+		{
+			name: "disagree_artifact_kind",
+			setup: func(t *testing.T, loc storage.Storage, hubID, runID string) {
+				uploadOneSeg(t, loc, hubID, runID, telemetrycontract.TrajectorySegmentManifest{
+					ArtifactKind: telemetrycontract.TrajectoryArtifactKindSnapshot, SnapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					ByteStart: 0, ByteEnd: int64(len(chunk0)), ArtifactSize: int64Ptr(int64(len(full))), ArtifactSHA256: fullSHA,
+				}, chunk0)
+				uploadOneSeg(t, loc, hubID, runID, telemetrycontract.TrajectorySegmentManifest{
+					ArtifactKind: telemetrycontract.TrajectoryArtifactKindJSONLAppend, SnapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					ByteStart: int64(len(chunk0)), ByteEnd: int64(len(full)), ArtifactSize: int64Ptr(int64(len(full))), ArtifactSHA256: fullSHA,
+				}, chunk1)
+			},
+			wantStatus: RunStatusParseFailed,
+		},
+		{
+			name: "disagree_snapshot_method",
+			setup: func(t *testing.T, loc storage.Storage, hubID, runID string) {
+				uploadOneSeg(t, loc, hubID, runID, telemetrycontract.TrajectorySegmentManifest{
+					ArtifactKind: telemetrycontract.TrajectoryArtifactKindSnapshot, SnapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					ByteStart: 0, ByteEnd: int64(len(chunk0)), ArtifactSize: int64Ptr(int64(len(full))), ArtifactSHA256: fullSHA,
+				}, chunk0)
+				uploadOneSeg(t, loc, hubID, runID, telemetrycontract.TrajectorySegmentManifest{
+					ArtifactKind: telemetrycontract.TrajectoryArtifactKindSnapshot, SnapshotMethod: telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+					ByteStart: int64(len(chunk0)), ByteEnd: int64(len(full)), ArtifactSize: int64Ptr(int64(len(full))), ArtifactSHA256: fullSHA,
+				}, chunk1)
+			},
+			wantStatus: RunStatusParseFailed,
+		},
+		{
+			name: "disagree_artifact_size",
+			setup: func(t *testing.T, loc storage.Storage, hubID, runID string) {
+				uploadOneSeg(t, loc, hubID, runID, telemetrycontract.TrajectorySegmentManifest{
+					ArtifactKind: telemetrycontract.TrajectoryArtifactKindSnapshot, SnapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					ByteStart: 0, ByteEnd: int64(len(chunk0)), ArtifactSize: int64Ptr(int64(len(full))), ArtifactSHA256: fullSHA,
+				}, chunk0)
+				uploadOneSeg(t, loc, hubID, runID, telemetrycontract.TrajectorySegmentManifest{
+					ArtifactKind: telemetrycontract.TrajectoryArtifactKindSnapshot, SnapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					ByteStart: int64(len(chunk0)), ByteEnd: int64(len(full)), ArtifactSize: int64Ptr(int64(len(full)) + 1), ArtifactSHA256: fullSHA,
+				}, chunk1)
+			},
+			wantStatus: RunStatusParseFailed,
+		},
+		{
+			name: "disagree_artifact_sha256",
+			setup: func(t *testing.T, loc storage.Storage, hubID, runID string) {
+				uploadOneSeg(t, loc, hubID, runID, telemetrycontract.TrajectorySegmentManifest{
+					ArtifactKind: telemetrycontract.TrajectoryArtifactKindSnapshot, SnapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					ByteStart: 0, ByteEnd: int64(len(chunk0)), ArtifactSize: int64Ptr(int64(len(full))), ArtifactSHA256: fullSHA,
+				}, chunk0)
+				uploadOneSeg(t, loc, hubID, runID, telemetrycontract.TrajectorySegmentManifest{
+					ArtifactKind: telemetrycontract.TrajectoryArtifactKindSnapshot, SnapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					ByteStart: int64(len(chunk0)), ByteEnd: int64(len(full)), ArtifactSize: int64Ptr(int64(len(full))), ArtifactSHA256: badSHA,
+				}, chunk1)
+			},
+			wantStatus: RunStatusParseFailed,
+		},
+		{
+			name: "export_valid_sha",
+			setup: func(t *testing.T, loc storage.Storage, hubID, runID string) {
+				writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+					hubID: hubID, projectID: "proj-g", agentID: "ag-1", runID: runID,
+					harness: "antigravity", relPath: relPath,
+					artifactKind: telemetrycontract.TrajectoryArtifactKindExport,
+					generation:   0,
+					fullPayload:  full,
+					committedAt:  tCommit,
+				})
+			},
+			wantStatus: RunStatusConverted,
+		},
+		{
+			name: "export_mismatch_sha",
+			setup: func(t *testing.T, loc storage.Storage, hubID, runID string) {
+				writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+					hubID: hubID, projectID: "proj-g", agentID: "ag-1", runID: runID,
+					harness: "antigravity", relPath: relPath,
+					artifactKind:        telemetrycontract.TrajectoryArtifactKindExport,
+					generation:          0,
+					fullPayload:         full,
+					overrideArtifactSHA: badSHA,
+					committedAt:         tCommit,
+				})
+			},
+			wantStatus: RunStatusParseFailed,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rootDir := t.TempDir()
+			loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+			if err != nil {
+				t.Fatalf("NewLocal: %v", err)
+			}
+			fakeConv := &fakeSnapshotConverter{harness: "antigravity", pv: "antigravity-1"}
+			t.Cleanup(convert.RegisterTemporary(fakeConv))
+
+			hubID := "hub-guard-" + tc.name
+			tc.setup(t, loc, hubID, "run-guard")
+
+			sum, err := Run(context.Background(), Options{
+				Storage:   loc,
+				HubID:     hubID,
+				Settle:    0,
+				SettleSet: true,
+				Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+				Executor:  &registryDispatchExecutor{},
+				InProcess: true,
+			})
+			if err != nil {
+				t.Fatalf("Run fatal err: %v", err)
+			}
+			if len(sum.Runs) != 1 || sum.Runs[0].Status != tc.wantStatus {
+				t.Fatalf("case %s: got %+v, want status %q", tc.name, sum.Runs, tc.wantStatus)
+			}
+		})
 	}
 }
