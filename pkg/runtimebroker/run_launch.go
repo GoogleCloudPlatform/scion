@@ -387,6 +387,9 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 		info, err := lc.mgr.Start(ctx, lc.opts)
 		// The async failure path cleans up the launch's journaled handles.
 		err = s.completeOwnedStart(ctx, lc.mgr, lc.opts.RunID, err, false)
+		if err != nil && lc.opts.OnDeferredResumeCancel != nil {
+			lc.opts.OnDeferredResumeCancel()
+		}
 		startCh <- startResult{info, err}
 	}()
 

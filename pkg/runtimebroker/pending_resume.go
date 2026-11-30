@@ -19,38 +19,75 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
-// defaultPendingResumeTTL bounds how long a held-back wake-on-message resume
-// instruction waits for the waking message before falling back to standalone
-// delivery. Sized above the hub's wakeReadyTimeout (30s) plus message
-// persistence and dispatch headroom.
+// defaultPendingResumeTTL is the minimum TTL for a held-back wake-on-message
+// resume instruction after Runtime.Run succeeds. Sized above the hub's
+// wakeReadyTimeout (30s) plus message persistence and dispatch headroom.
 const defaultPendingResumeTTL = 90 * time.Second
+
+// pendingResumeTTLMargin is added to the harness readiness window when
+// deriving the pending-resume TTL from a harness ReadySpec.
+const pendingResumeTTLMargin = 60 * time.Second
 
 // standaloneResumeDeliverTimeout bounds the background fallback delivery when
 // a pending resume entry's TTL expires.
 const standaloneResumeDeliverTimeout = 30 * time.Second
+
+// pendingResumeTimer abstracts *time.Timer so tests can inject a fake clock.
+type pendingResumeTimer interface {
+	Stop() bool
+}
+
+func defaultPendingResumeAfterFunc(d time.Duration, f func()) pendingResumeTimer {
+	return time.AfterFunc(d, f)
+}
+
+// pendingResumeTTLForReadySpec derives the post-Run pending-resume TTL from
+// the harness ReadySpec: max(90s, ready.timeout + 60s) for hook-strategy
+// harnesses, and max(90s, ready.settle + 60s) for delay/idle-strategy
+// harnesses.
+func pendingResumeTTLForReadySpec(spec api.ReadySpec) time.Duration {
+	var base time.Duration
+	switch spec.Strategy {
+	case state.ReadyStrategyHook:
+		base = spec.Timeout
+	default:
+		base = spec.Settle
+	}
+	ttl := base + pendingResumeTTLMargin
+	if ttl < defaultPendingResumeTTL {
+		return defaultPendingResumeTTL
+	}
+	return ttl
+}
 
 // pendingResume holds a deferred wake-on-message resume instruction for an
 // agent that was started promptless with WakeForMessage=true.
 type pendingResume struct {
 	agentID    string
 	projectID  string
-	wake       string      // instruction to append after the waking message(s)
-	standalone string      // instruction to deliver alone if no message arrives
-	runID      string      // run the entry belongs to (opts.RunID)
-	seq        uint64      // monotonic generation to guard timer expiry
-	timer      *time.Timer // TTL fallback timer
+	wake       string             // instruction to append after the waking message(s)
+	standalone string             // instruction to deliver alone if no message arrives
+	runID      string             // run the entry belongs to (opts.RunID)
+	readySpec  api.ReadySpec      // harness readiness spec used to derive TTL at arm time
+	armed      bool               // true once Runtime.Run succeeded and TTL timer was armed
+	seq        uint64             // monotonic generation to guard timer expiry
+	timer      pendingResumeTimer // TTL fallback timer (nil while unarmed)
 }
 
 // pendingResumeRegistry tracks per-agent deferred wake-on-message resume
 // instructions on the Runtime Broker Server. All methods are safe for
 // concurrent use and nil-receiver safe.
 type pendingResumeRegistry struct {
-	mu      sync.Mutex
-	nextSeq uint64
-	closed  bool
-	entries map[string]pendingResume
+	mu        sync.Mutex
+	nextSeq   uint64
+	closed    bool
+	entries   map[string]pendingResume
+	afterFunc func(time.Duration, func()) pendingResumeTimer // defaults to time.AfterFunc
 }
 
 func newPendingResumeRegistry() *pendingResumeRegistry {
@@ -59,14 +96,81 @@ func newPendingResumeRegistry() *pendingResumeRegistry {
 	}
 }
 
+func (r *pendingResumeRegistry) scheduleTimer(d time.Duration, f func()) pendingResumeTimer {
+	if r.afterFunc != nil {
+		return r.afterFunc(d, f)
+	}
+	return defaultPendingResumeAfterFunc(d, f)
+}
+
 func pendingResumeKey(agentID, projectID string) string {
 	return agentID + "\x00" + projectID
 }
 
-// put stores p under key, replacing any previous entry (and stopping its
-// timer). If ttl > 0 and onExpire != nil, a timer is armed to invoke onExpire
-// if the entry is still present under the same generation and runID when ttl
-// elapses.
+// putUnarmed stores p under key with armed=false and no TTL timer, replacing
+// any previous entry (and stopping its timer). sendMessage's take() can claim
+// an unarmed entry while Runtime.Run is still in flight; arm() later starts
+// the TTL timer if the entry has not already been taken or dropped.
+func (r *pendingResumeRegistry) putUnarmed(key string, p pendingResume) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	if prev, ok := r.entries[key]; ok && prev.timer != nil {
+		prev.timer.Stop()
+	}
+	r.nextSeq++
+	p.seq = r.nextSeq
+	p.armed = false
+	p.timer = nil
+	r.entries[key] = p
+}
+
+// arm starts the TTL timer for an existing unarmed entry matching key and
+// runID (if non-empty). Returns true if the entry was armed; returns false if
+// it was already taken by sendMessage, dropped, replaced by another run, or
+// already armed.
+func (r *pendingResumeRegistry) arm(key, runID string, ttl time.Duration, onExpire func(pendingResume)) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return false
+	}
+	cur, ok := r.entries[key]
+	if !ok || cur.armed || (runID != "" && cur.runID != runID) {
+		return false
+	}
+	cur.armed = true
+	if ttl > 0 && onExpire != nil {
+		seq := cur.seq
+		entryRunID := cur.runID
+		cur.timer = r.scheduleTimer(ttl, func() {
+			r.mu.Lock()
+			entry, ok := r.entries[key]
+			if !ok || entry.seq != seq || entry.runID != entryRunID {
+				r.mu.Unlock()
+				return
+			}
+			delete(r.entries, key)
+			r.mu.Unlock()
+			onExpire(entry)
+		})
+	}
+	r.entries[key] = cur
+	return true
+}
+
+// put stores p under key as armed, replacing any previous entry (and stopping
+// its timer). If ttl > 0 and onExpire != nil, a timer is armed to invoke
+// onExpire if the entry is still present under the same generation and runID
+// when ttl elapses.
 func (r *pendingResumeRegistry) put(key string, p pendingResume, ttl time.Duration, onExpire func(pendingResume)) {
 	if r == nil {
 		return
@@ -82,10 +186,11 @@ func (r *pendingResumeRegistry) put(key string, p pendingResume, ttl time.Durati
 	r.nextSeq++
 	seq := r.nextSeq
 	p.seq = seq
+	p.armed = true
 	p.timer = nil
 	if ttl > 0 && onExpire != nil {
 		runID := p.runID
-		p.timer = time.AfterFunc(ttl, func() {
+		p.timer = r.scheduleTimer(ttl, func() {
 			r.mu.Lock()
 			cur, ok := r.entries[key]
 			if !ok || cur.seq != seq || cur.runID != runID {
@@ -181,11 +286,22 @@ func (r *pendingResumeRegistry) has(key string) bool {
 	return ok
 }
 
-func (s *Server) effectivePendingResumeTTL() time.Duration {
+// isArmed reports whether key currently holds an armed pending entry. Used in tests.
+func (r *pendingResumeRegistry) isArmed(key string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cur, ok := r.entries[key]
+	return ok && cur.armed
+}
+
+func (s *Server) effectivePendingResumeTTL(spec api.ReadySpec) time.Duration {
 	if s.pendingResumeTTL > 0 {
 		return s.pendingResumeTTL
 	}
-	return defaultPendingResumeTTL
+	return pendingResumeTTLForReadySpec(spec)
 }
 
 // deliverStandaloneResume is the TTL fallback when a message-triggered wake

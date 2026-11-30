@@ -2910,14 +2910,30 @@ authDone:
 		deferredWake       string
 		deferredStandalone string
 		hasDeferredResume  bool
+		deferredArmed      bool
+		deferredCancelled  bool
 		memoryRestored     bool
 	)
+	cancelDeferredResume := func() {
+		if hasDeferredResume && !deferredCancelled && opts.OnDeferredResumeCancel != nil {
+			deferredCancelled = true
+			opts.OnDeferredResumeCancel()
+		}
+	}
 	if opts.Resume && task == "" && harnessUsesTaskFlag(h, finalScionCfg) {
 		standalone := harness.ResumePromptForPriorStatus(opts.PriorStatus)
 		if opts.WakeForMessage && opts.OnDeferredResume != nil {
 			deferredWake = harness.WakeResumeInstruction(opts.PriorStatus)
 			deferredStandalone = standalone
 			hasDeferredResume = true
+			if opts.OnDeferredResumePrepare != nil {
+				opts.OnDeferredResumePrepare(deferredWake, deferredStandalone, h.ReadySpec())
+			}
+			defer func() {
+				if !deferredArmed {
+					cancelDeferredResume()
+				}
+			}()
 		} else {
 			task = standalone
 			priorStatusNotice = true
@@ -3218,9 +3234,12 @@ authDone:
 			}
 			return ""
 		}(),
-		Debug:                util.DebugEnabled(),
-		Resume:               harnessResume(opts),
-		OnMemoryRestored:     func() { memoryRestored = true },
+		Debug:  util.DebugEnabled(),
+		Resume: harnessResume(opts),
+		OnMemoryRestored: func() {
+			memoryRestored = true
+			cancelDeferredResume()
+		},
 		Persistence:          opts.Persistence,
 		MetadataInterception: metadataInterceptionGranted(m.Runtime.Name(), networkMode, finalAgentEnv),
 		ExtraHosts:           runExtraHosts,
@@ -3383,6 +3402,7 @@ authDone:
 	slog.Info("agent start: runtime.Run complete", "agent", opts.Name,
 		"total_elapsed_ms", time.Since(startEntry).Milliseconds())
 	if hasDeferredResume && !memoryRestored {
+		deferredArmed = true
 		opts.OnDeferredResume(deferredWake, deferredStandalone)
 	}
 	if copiedHome {
@@ -3458,6 +3478,7 @@ authDone:
 				if updateErr := UpdateAgentConfig(opts.Name, opts.ProjectPath, string(state.PhaseError), m.Runtime.Name(), profileName); updateErr != nil {
 					util.Debugf("Start: failed to mark agent error in local config: %v", updateErr)
 				}
+				cancelDeferredResume()
 				return nil, fmt.Errorf("container started but exited immediately (status: %s). Container logs:\n%s", a.ContainerStatus, logs)
 			}
 			a.Detached = detached

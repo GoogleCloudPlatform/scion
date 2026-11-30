@@ -387,7 +387,7 @@ func TestStart_WakeForMessage_SkipsDeferredResumeOnMemoryRestoredActor(t *testin
 			}
 			rt := &resumeSuspender{MockRuntime: mock, supported: true}
 
-			var deferredCalls int
+			var prepareCalls, deferredCalls, cancelCalls int
 			if _, err := NewManager(rt).Start(context.Background(), api.StartOptions{
 				Name:              "resume-test",
 				ProjectPath:       projectScionDir,
@@ -399,14 +399,30 @@ func TestStart_WakeForMessage_SkipsDeferredResumeOnMemoryRestoredActor(t *testin
 				HarnessConfigPath: hcDir,
 				PriorStatus:       prior,
 				Env:               map[string]string{"SCION_PROJECT_ID": identityProjB},
+				OnDeferredResumePrepare: func(_, _ string, _ api.ReadySpec) {
+					prepareCalls++
+				},
 				OnDeferredResume: func(_, _ string) {
 					deferredCalls++
+				},
+				OnDeferredResumeCancel: func() {
+					cancelCalls++
 				},
 			}); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
+			if prepareCalls != 1 {
+				t.Fatalf("OnDeferredResumePrepare calls = %d, want 1", prepareCalls)
+			}
 			if deferredCalls != tc.wantDeferred {
 				t.Fatalf("OnDeferredResume calls = %d, want %d", deferredCalls, tc.wantDeferred)
+			}
+			wantCancel := 0
+			if tc.memoryRestored {
+				wantCancel = 1
+			}
+			if cancelCalls != wantCancel {
+				t.Fatalf("OnDeferredResumeCancel calls = %d, want %d", cancelCalls, wantCancel)
 			}
 		})
 	}

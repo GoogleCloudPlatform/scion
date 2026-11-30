@@ -33,6 +33,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -4562,20 +4563,54 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	opts.WakeForMessage = startReq.WakeForMessage
 
 	// Clear any stale deferred resume instruction from an earlier run before
-	// starting. When WakeForMessage is set, AgentManager.Start calls
-	// OnDeferredResume if it suppresses the harness's CLI resume prompt.
+	// starting. When WakeForMessage is set, AgentManager.Start registers an
+	// unarmed entry before Runtime.Run (OnDeferredResumePrepare), arms the TTL
+	// timer after Runtime.Run succeeds (OnDeferredResume), or drops it on
+	// failure/memory-restore (OnDeferredResumeCancel).
 	prKey := pendingResumeKey(id, projectID)
 	s.pendingResume.drop(prKey)
 	if opts.WakeForMessage {
 		runID := opts.RunID
+		var (
+			preparedMu        sync.Mutex
+			prepared          bool
+			deferredReadySpec api.ReadySpec
+		)
+		opts.OnDeferredResumePrepare = func(wake, standalone string, ready api.ReadySpec) {
+			preparedMu.Lock()
+			prepared = true
+			deferredReadySpec = ready
+			preparedMu.Unlock()
+			s.pendingResume.putUnarmed(prKey, pendingResume{
+				agentID:    id,
+				projectID:  projectID,
+				wake:       wake,
+				standalone: standalone,
+				runID:      runID,
+				readySpec:  ready,
+			})
+		}
 		opts.OnDeferredResume = func(wake, standalone string) {
+			preparedMu.Lock()
+			wasPrepared := prepared
+			ready := deferredReadySpec
+			preparedMu.Unlock()
+			ttl := s.effectivePendingResumeTTL(ready)
+			if wasPrepared {
+				s.pendingResume.arm(prKey, runID, ttl, s.deliverStandaloneResume)
+				return
+			}
 			s.pendingResume.put(prKey, pendingResume{
 				agentID:    id,
 				projectID:  projectID,
 				wake:       wake,
 				standalone: standalone,
 				runID:      runID,
-			}, s.effectivePendingResumeTTL(), s.deliverStandaloneResume)
+				readySpec:  ready,
+			}, ttl, s.deliverStandaloneResume)
+		}
+		opts.OnDeferredResumeCancel = func() {
+			s.pendingResume.dropIfRun(prKey, runID)
 		}
 	}
 

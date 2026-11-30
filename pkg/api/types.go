@@ -1596,23 +1596,25 @@ type PriorStatus struct {
 }
 
 type StartOptions struct {
-	Name              string
-	Task              string
-	PriorStatus       *PriorStatus
-	WakeForMessage    bool                          // start was triggered by a waking message
-	OnDeferredResume  func(wake, standalone string) `json:"-"` // broker hook; nil outside the broker
-	Template          string
-	TemplateName      string // Human-friendly template slug (overrides Template for labels when hydration replaces Template with a cache path)
-	Profile           string
-	HarnessConfig     string
-	HarnessConfigPath string // Resolved local dir for the harness-config (set when hydrated from the Hub); bypasses on-disk FindHarnessConfigDir lookup
-	HarnessConfigID   string // Hub harness-config record ID of the hydrated HarnessConfigPath (set with it by the broker); empty otherwise
-	HarnessAuth       string // Late-binding override for auth_selected_type (api-key, oauth-token, auth-file, vertex-ai)
-	Image             string
-	ProjectPath       string
-	Env               map[string]string
-	ResolvedSecrets   []ResolvedSecret
-	BrokerMode        bool // When true, auth gathering skips local sources (broker env + filesystem)
+	Name                    string
+	Task                    string
+	PriorStatus             *PriorStatus
+	WakeForMessage          bool                                           // start was triggered by a waking message
+	OnDeferredResumePrepare func(wake, standalone string, ready ReadySpec) `json:"-"` // broker hook: register unarmed entry before Runtime.Run; nil outside the broker
+	OnDeferredResume        func(wake, standalone string)                  `json:"-"` // broker hook: arm TTL timer after Runtime.Run succeeds; nil outside the broker
+	OnDeferredResumeCancel  func()                                         `json:"-"` // broker hook: drop pending entry on Run failure or memory restore; nil outside the broker
+	Template                string
+	TemplateName            string // Human-friendly template slug (overrides Template for labels when hydration replaces Template with a cache path)
+	Profile                 string
+	HarnessConfig           string
+	HarnessConfigPath       string // Resolved local dir for the harness-config (set when hydrated from the Hub); bypasses on-disk FindHarnessConfigDir lookup
+	HarnessConfigID         string // Hub harness-config record ID of the hydrated HarnessConfigPath (set with it by the broker); empty otherwise
+	HarnessAuth             string // Late-binding override for auth_selected_type (api-key, oauth-token, auth-file, vertex-ai)
+	Image                   string
+	ProjectPath             string
+	Env                     map[string]string
+	ResolvedSecrets         []ResolvedSecret
+	BrokerMode              bool // When true, auth gathering skips local sources (broker env + filesystem)
 	// HostedMode is true when the Runtime Broker serving this start runs
 	// on a hosted server (not workstation mode). Member-written config is
 	// then checked by pkg/hostedguard. Unlike BrokerMode, which is true for

@@ -482,6 +482,100 @@ func TestStart_WakeForMessage_TaskFlagHarness_DefersResumePrompt(t *testing.T) {
 	}
 }
 
+// TestStart_WakeForMessage_DeferredResumeOrderingAndCancel verifies that
+// AgentManager.Start calls OnDeferredResumePrepare before Runtime.Run with the
+// harness's ReadySpec, calls OnDeferredResume only after Runtime.Run succeeds,
+// and calls OnDeferredResumeCancel (never OnDeferredResume) when Runtime.Run
+// returns an error.
+func TestStart_WakeForMessage_DeferredResumeOrderingAndCancel(t *testing.T) {
+	hcDir := writeTestContainerScriptHarnessConfig(t, "gemini-cli", "--prompt-interactive")
+	prior := &api.PriorStatus{Activity: "completed", Summary: "done"}
+
+	t.Run("prepare before Run, arm after Run succeeds", func(t *testing.T) {
+		_, projectScionDir := newResumePhaseTestFixture(t, func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+			return nil, nil
+		})
+		var events []string
+		var gotReady api.ReadySpec
+		mgr := NewManager(&runtime.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+			RunFunc: func(_ context.Context, _ runtime.RunConfig) (string, error) {
+				events = append(events, "run")
+				return "mock-id", nil
+			},
+		})
+		if _, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:              "resume-test",
+			ProjectPath:       projectScionDir,
+			BrokerMode:        true,
+			NoAuth:            true,
+			Resume:            true,
+			WakeForMessage:    true,
+			HarnessConfig:     "gemini-cli",
+			HarnessConfigPath: hcDir,
+			PriorStatus:       prior,
+			OnDeferredResumePrepare: func(_, _ string, ready api.ReadySpec) {
+				events = append(events, "prepare")
+				gotReady = ready
+			},
+			OnDeferredResume: func(_, _ string) {
+				events = append(events, "arm")
+			},
+			OnDeferredResumeCancel: func() {
+				events = append(events, "cancel")
+			},
+		}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if want := "prepare,run,arm"; strings.Join(events, ",") != want {
+			t.Fatalf("event order = %q, want %q", strings.Join(events, ","), want)
+		}
+		if gotReady.Strategy == "" {
+			t.Errorf("OnDeferredResumePrepare received empty ReadySpec: %+v", gotReady)
+		}
+	})
+
+	t.Run("Run error cancels deferred resume without arming", func(t *testing.T) {
+		_, projectScionDir := newResumePhaseTestFixture(t, func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+			return nil, nil
+		})
+		var events []string
+		mgr := NewManager(&runtime.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+			RunFunc: func(_ context.Context, _ runtime.RunConfig) (string, error) {
+				events = append(events, "run")
+				return "", errors.New("container start failed")
+			},
+		})
+		_, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:              "resume-test",
+			ProjectPath:       projectScionDir,
+			BrokerMode:        true,
+			NoAuth:            true,
+			Resume:            true,
+			WakeForMessage:    true,
+			HarnessConfig:     "gemini-cli",
+			HarnessConfigPath: hcDir,
+			PriorStatus:       prior,
+			OnDeferredResumePrepare: func(_, _ string, _ api.ReadySpec) {
+				events = append(events, "prepare")
+			},
+			OnDeferredResume: func(_, _ string) {
+				events = append(events, "arm")
+			},
+			OnDeferredResumeCancel: func() {
+				events = append(events, "cancel")
+			},
+		})
+		if err == nil {
+			t.Fatal("expected Start error when Runtime.Run fails")
+		}
+		if want := "prepare,run,cancel"; strings.Join(events, ",") != want {
+			t.Fatalf("event order = %q, want %q", strings.Join(events, ","), want)
+		}
+	})
+}
+
 // TestStart_NonWakeResume_Unchanged (T3) verifies that non-wake resumes
 // (manual resume, etc.) produce byte-for-byte identical argv to before moving
 // DefaultResumePrompt selection from GetCommand into AgentManager.Start,
