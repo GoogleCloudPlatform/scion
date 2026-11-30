@@ -287,6 +287,18 @@ Example:
 
 The deprecation notice also appears in the admin UI when deprecated variables are detected.
 
+## GitHub App Extra Repositories Policy
+
+`server.github_app.extra_repos_policy` (section `github_app`, field `extra_repos_policy`) is a Layer-1 operational setting that controls who may edit a project's list of extra read-only GitHub repositories (behind the `hub.github_extra_repos` [experiment](/scion/reference/experiments/)). It applies live without restarting the Hub and propagates across replicas. It can be updated via `PUT /api/v1/admin/server-config`, `PUT /api/v1/github-app` (`extra_repos_policy`), or **Integrations → GitHub** in the Admin UI (refused for test-admin identities).
+
+| Value | Behavior |
+|-------|----------|
+| `project_admin` *(default)* | Any principal with `project.update` on the project may manage its extra read-only repositories. |
+| `hub_admin` | Requires `hub.github_app.update` in addition to `project.update` to modify a project's list. |
+| `off` | Kill switch: `PUT`/`DELETE /api/v1/projects/{id}/github-extra-repos` return `403 extra_repos_disabled` and `extra_read` token minting is refused (`404 not_extra_repo` on `refresh-token`). |
+
+Unrecognized values are rejected with `400 validation_error` on `PUT /api/v1/github-app` and fail closed as disabled at runtime.
+
 ## Maintenance Mode
 
 Maintenance mode set through the admin API (`PUT /api/v1/admin/maintenance`) is stored in the Hub database on every driver, so it survives restarts. Until a maintenance row exists, the Hub reports and builds on the state it started with (`SCION_SERVER_ADMIN_MODE` or `settings.yaml` `admin_mode`).

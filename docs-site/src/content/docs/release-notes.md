@@ -16,6 +16,17 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## GitHub App integration: Project GitHub page, Integrations → GitHub, extra read-only repositories, and schema-aware presets
+
+GitHub App management and automation have been consolidated into dedicated admin and project surfaces, alongside experimental extra read-only repository access and schema-aware trigger presets:
+
+- **Project GitHub page (`/projects/{id}/github`):** Projects with a repository on the configured GitHub App host now have a single **GitHub** page with **Connection**, **Agent access**, and (when `hub.triggers` and `hub.github_triggers` are on) **Automation** tabs, backed by `GET /api/v1/projects/{id}/github` and [`scion project github`](/scion/reference/cli/#scion-project) (`status`, `bind`, `unbind`, `permissions`, `repos`). GitHub rules on the project **Triggers** page are read-only and link back to the project GitHub page.
+- **Admin Integrations → GitHub:** Hub-level GitHub App setup, installation discovery, permission sync, and repository primary-project routing now live under **Integrations → GitHub** rather than **Server Config**.
+- **Extra read-only repositories (`hub.github_extra_repos`, experimental):** Projects associated with a GitHub App installation can list up to 20 sibling repositories from the same installation account (`PUT`/`DELETE /api/v1/projects/{id}/github-extra-repos`, `scion project github repos`) so agents can clone/fetch them via a separate read-only installation token and Hub-side `gh://` skills can resolve from them. Governed by the Hub-level [`server.github_app.extra_repos_policy`](/scion/reference/admin-settings/#github-app-extra-repositories-policy) setting (`project_admin` default, `hub_admin`, or `off`).
+- **Schema-aware presets:** Trigger presets (`GET /api/v1/trigger-presets`) now include optional `PresetField.options` descriptors pointing at provider-backed option sources (`GET /api/v1/projects/{id}/github/options?kind=labels|branches|commands_in_use`), and [`scion trigger preset apply --strict`](/scion/reference/cli/#scion-trigger) fails instead of warning when a preset widens eligibility.
+<!-- TODO(M6): mention Installation agent default role after ptone/scion#9837 -->
+- **Downgrade behaviour (no `DowngradeFloor` bump):** All schema changes are additive, so `pkg/version.DowngradeFloor` is not bumped. If a Hub is downgraded to an older binary that predates these fields, it treats `subject_mode = reuse` as `new` and ignores `coalescing` and `deferred` fire rows.
+
 ## Project broadcast removed
 
 The project broadcast feature has been removed:
