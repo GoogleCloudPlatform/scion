@@ -21,10 +21,11 @@ import (
 
 // HostEntry maps a provider's web, git, and API hosts.
 type HostEntry struct {
-	Provider Provider
-	WebHost  string   // canonical web host, e.g. "gitlab.com"
-	GitHosts []string // https clone hosts and ssh hosts (e.g. "ssh.dev.azure.com", "altssh.gitlab.com")
-	APIHosts []string // fixed endpoint set the fetcher may contact, incl. redirect targets
+	Provider       Provider
+	WebHost        string   // canonical web host, e.g. "gitlab.com"
+	WebHostAliases []string // additional web hostnames or single-label wildcards, e.g. "*.visualstudio.com"
+	GitHosts       []string // https clone hosts and ssh hosts (e.g. "ssh.dev.azure.com", "altssh.gitlab.com")
+	APIHosts       []string // fixed endpoint set the fetcher may contact, incl. redirect targets
 }
 
 type wildcardHost struct {
@@ -51,14 +52,18 @@ func NewHostTable(entries ...HostEntry) *HostTable {
 	}
 	for _, raw := range entries {
 		e := HostEntry{
-			Provider: raw.Provider,
-			WebHost:  strings.ToLower(strings.TrimSpace(raw.WebHost)),
-			GitHosts: normalizeHostList(raw.GitHosts),
-			APIHosts: normalizeHostList(raw.APIHosts),
+			Provider:       raw.Provider,
+			WebHost:        strings.ToLower(strings.TrimSpace(raw.WebHost)),
+			WebHostAliases: normalizeHostList(raw.WebHostAliases),
+			GitHosts:       normalizeHostList(raw.GitHosts),
+			APIHosts:       normalizeHostList(raw.APIHosts),
 		}
 		t.entries = append(t.entries, e)
 		if e.WebHost != "" {
 			t.addHost(e.WebHost, e, true)
+		}
+		for _, h := range e.WebHostAliases {
+			t.addHost(h, e, true)
 		}
 		for _, h := range e.GitHosts {
 			t.addHost(h, e, false)
@@ -119,10 +124,11 @@ var defaultHostTable = NewHostTable(
 		APIHosts: []string{"gitlab.com"},
 	},
 	HostEntry{
-		Provider: AzureDevOps,
-		WebHost:  "dev.azure.com",
-		GitHosts: []string{"dev.azure.com", "ssh.dev.azure.com", "*.visualstudio.com", "vs-ssh.visualstudio.com"},
-		APIHosts: []string{"dev.azure.com", "*.visualstudio.com"},
+		Provider:       AzureDevOps,
+		WebHost:        "dev.azure.com",
+		WebHostAliases: []string{"*.visualstudio.com"},
+		GitHosts:       []string{"dev.azure.com", "ssh.dev.azure.com", "*.visualstudio.com", "vs-ssh.visualstudio.com"},
+		APIHosts:       []string{"dev.azure.com", "*.visualstudio.com"},
 	},
 	HostEntry{
 		Provider: Bitbucket,
@@ -146,12 +152,7 @@ func (t *HostTable) Entries() []HostEntry {
 	}
 	out := make([]HostEntry, len(t.entries))
 	for i, e := range t.entries {
-		out[i] = HostEntry{
-			Provider: e.Provider,
-			WebHost:  e.WebHost,
-			GitHosts: slices.Clone(e.GitHosts),
-			APIHosts: slices.Clone(e.APIHosts),
-		}
+		out[i] = cloneHostEntry(e)
 	}
 	return out
 }
@@ -190,6 +191,11 @@ func (t *HostTable) LookupWebHost(host string) (HostEntry, bool) {
 	if e, ok := t.webExact[h]; ok {
 		return cloneHostEntry(e), true
 	}
+	// Do not let a wildcard web alias (such as *.visualstudio.com) match an
+	// exact non-web host (such as vs-ssh.visualstudio.com).
+	if _, isExactNonWeb := t.exact[h]; isExactNonWeb {
+		return HostEntry{}, false
+	}
 	for _, w := range t.webWild {
 		if matchSingleLabelWildcard(h, w.suffix) {
 			return cloneHostEntry(w.entry), true
@@ -199,6 +205,7 @@ func (t *HostTable) LookupWebHost(host string) (HostEntry, bool) {
 }
 
 func cloneHostEntry(e HostEntry) HostEntry {
+	e.WebHostAliases = slices.Clone(e.WebHostAliases)
 	e.GitHosts = slices.Clone(e.GitHosts)
 	e.APIHosts = slices.Clone(e.APIHosts)
 	return e

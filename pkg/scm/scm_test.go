@@ -158,6 +158,18 @@ func TestHostTableLookup(t *testing.T) {
 	if _, ok := tbl.LookupWebHost("ssh.dev.azure.com"); ok {
 		t.Errorf("LookupWebHost(ssh.dev.azure.com) = true, want false")
 	}
+	if e, ok := tbl.LookupWebHost("dev.azure.com"); !ok || e.Provider != scm.AzureDevOps {
+		t.Errorf("LookupWebHost(dev.azure.com) = (%+v, %v), want AzureDevOps", e, ok)
+	}
+	if e, ok := tbl.LookupWebHost("acme.visualstudio.com"); !ok || e.Provider != scm.AzureDevOps {
+		t.Errorf("LookupWebHost(acme.visualstudio.com) = (%+v, %v), want AzureDevOps", e, ok)
+	}
+	if _, ok := tbl.LookupWebHost("vs-ssh.visualstudio.com"); ok {
+		t.Errorf("LookupWebHost(vs-ssh.visualstudio.com) = true, want false")
+	}
+	if _, ok := tbl.LookupWebHost("a.b.visualstudio.com"); ok {
+		t.Errorf("LookupWebHost(a.b.visualstudio.com) = true, want false")
+	}
 
 	// Nil receiver falls back to DefaultHostTable.
 	var nilTbl *scm.HostTable
