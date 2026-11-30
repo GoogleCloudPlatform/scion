@@ -188,17 +188,17 @@ func TestAgentLifecycle_StartCallerDenialStays404(t *testing.T) {
 	assertSkillErrorRelayed(t, rec, http.StatusNotFound, "not_found")
 }
 
-// TestAgentLifecycle_StartOtherErrorStays502 pins that non-skill start
-// failures keep the generic 502.
+// TestAgentLifecycle_StartOtherErrorStays502 pins that non-relayed start
+// failures (plain errors and broker 404 agent_not_found) keep the generic 502.
 func TestAgentLifecycle_StartOtherErrorStays502(t *testing.T) {
 	tests := []struct {
 		name string
 		err  error
 	}{
 		{name: "plain error", err: errors.New("connection refused")},
-		{name: "broker 404 not_found", err: &brokerStatusError{
+		{name: "broker 404 agent_not_found", err: &brokerStatusError{
 			StatusCode: http.StatusNotFound,
-			Body:       `{"error":{"code":"not_found","message":"agent not found"}}`,
+			Body:       `{"error":{"code":"agent_not_found","message":"agent not found"}}`,
 		}},
 	}
 	for _, tc := range tests {

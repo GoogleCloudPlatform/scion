@@ -16,7 +16,6 @@ package config
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -322,17 +321,6 @@ func (e *StoredProfileRuntimeNotFoundError) Error() string {
 	}
 	return fmt.Sprintf("runtime %q not found for profile %q in the hub's stored settings (available runtimes: %s)",
 		e.Runtime, e.Profile, available)
-}
-
-// IsStoredProfileError reports whether err is one of the typed errors
-// ResolveRuntime returns when the hub's stored profiles do not resolve:
-// *ActiveProfileError, *StoredProfileNotFoundError or
-// *StoredProfileRuntimeNotFoundError.
-func IsStoredProfileError(err error) bool {
-	var ape *ActiveProfileError
-	var spe *StoredProfileNotFoundError
-	var sre *StoredProfileRuntimeNotFoundError
-	return errors.As(err, &ape) || errors.As(err, &spe) || errors.As(err, &sre)
 }
 
 // joinAvailableProfiles lists the stored profile names, then the retained

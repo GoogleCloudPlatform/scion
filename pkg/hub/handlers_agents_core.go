@@ -7527,10 +7527,10 @@ func relayWorkspaceStorageUnconfigured(w http.ResponseWriter, err error) bool {
 
 // relayBrokerRefusal writes a broker refusal of a dispatch -- 422
 // harness_config_unusable, 422 storage_migration_required, 403 forbidden,
-// 400 validation_error, 409 conflict or 503 project_storage_unavailable --
-// with the broker's status, code and message instead of the generic 502,
-// and reports whether it did. For any other error it writes nothing and
-// returns false.
+// 400 validation_error, 404 not_found, 409 conflict or 503
+// project_storage_unavailable -- with the broker's status, code and message
+// instead of the generic 502, and reports whether it did. For any other error
+// it writes nothing and returns false.
 //
 // The 422 harness_config_unusable and 403 forbidden answers are the broker's
 // refusal of the harness-config a dispatch would run: its provisioner cannot
@@ -7586,6 +7586,11 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 		writeError(w, se.StatusCode, code, projectPathRefusalGeneric, nil)
 		return true
 	case se.StatusCode == http.StatusConflict && code == ErrCodeConflict:
+	case se.StatusCode == http.StatusNotFound && code == ErrCodeNotFound:
+		// A configured harness-config or template that did not resolve on the
+		// broker during create, start, or restart (ptone/scion#1316, #5433,
+		// #5682). Matches only ErrCodeNotFound, not agent_not_found or plain
+		// non-JSON 404s.
 	case se.StatusCode == http.StatusForbidden && code == ErrCodeForbidden:
 		// Harness-config policy is today the broker's only producer of a
 		// 403 "forbidden". If the broker ever sends 403 forbidden with a

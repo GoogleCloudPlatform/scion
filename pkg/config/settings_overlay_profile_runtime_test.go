@@ -52,9 +52,6 @@ func TestResolveRuntime_StoredProfileRuntimeMissingIsTyped(t *testing.T) {
 			if sre.Profile != "cluster" || sre.Runtime != "gke" {
 				t.Errorf("error fields = %+v, want profile cluster, runtime gke", sre)
 			}
-			if !IsStoredProfileError(err) {
-				t.Errorf("IsStoredProfileError(%v) = false, want true", err)
-			}
 			for _, want := range []string{`runtime "gke" not found for profile "cluster"`, "available runtimes: docker"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not contain %q", err, want)
@@ -74,7 +71,7 @@ func TestResolveRuntime_ProfileRuntimeMissingUntypedWithoutOverlay(t *testing.T)
 	}
 	_, _, err := vs.ResolveRuntime("")
 	var sre *StoredProfileRuntimeNotFoundError
-	if errors.As(err, &sre) || IsStoredProfileError(err) {
+	if errors.As(err, &sre) {
 		t.Fatalf("no overlay: got a stored-profile error: %v", err)
 	}
 	if err == nil || err.Error() != `runtime "gke" not found for profile "cluster"` {
@@ -97,16 +94,5 @@ func TestResolveRuntime_StoredProfileOverFileRuntimesIsTyped(t *testing.T) {
 	var sre *StoredProfileRuntimeNotFoundError
 	if !errors.As(err, &sre) {
 		t.Fatalf("ResolveRuntime(cluster) error = %v, want *StoredProfileRuntimeNotFoundError", err)
-	}
-}
-
-// IsStoredProfileError covers the existing stored-profile errors and not a
-// plain error.
-func TestIsStoredProfileError(t *testing.T) {
-	if !IsStoredProfileError(&ActiveProfileError{}) || !IsStoredProfileError(&StoredProfileNotFoundError{}) {
-		t.Error("IsStoredProfileError should match the active-profile and stored-profile errors")
-	}
-	if IsStoredProfileError(errors.New(`profile "x" not found`)) || IsStoredProfileError(nil) {
-		t.Error("IsStoredProfileError should not match a plain error or nil")
 	}
 }
