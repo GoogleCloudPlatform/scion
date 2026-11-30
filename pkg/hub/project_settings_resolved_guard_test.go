@@ -1022,6 +1022,7 @@ func TestResolvedSettings_MirrorAcceptsServerOutput(t *testing.T) {
 				HubValue:   float64(120),
 			},
 		},
+		Revision: 7,
 	}
 
 	b, err := json.Marshal(server)
@@ -1032,6 +1033,7 @@ func TestResolvedSettings_MirrorAcceptsServerOutput(t *testing.T) {
 		"a real server response must unmarshal into the hubclient mirror; the "+
 			"JSON-tag equality assertion above checks names only and cannot see "+
 			"a type change. Payload: %s", b)
+	assert.Equal(t, int64(7), mirror.Revision)
 
 	entry, ok := mirror.Settings[projectSettingDefaultModel]
 	require.Truef(t, ok, "the mirror lost the %q entry", projectSettingDefaultModel)

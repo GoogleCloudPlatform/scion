@@ -404,6 +404,8 @@ type ResolvedProjectSettings struct {
 	Project *ProjectSettings `json:"project"`
 	// Settings is keyed by annotation key.
 	Settings map[string]ResolvedProjectSetting `json:"settings"`
+	// Revision is the project's optimistic concurrency settings revision.
+	Revision int64 `json:"revision"`
 }
 
 // ProjectResourceSpec defines default resource requirements at the project level.

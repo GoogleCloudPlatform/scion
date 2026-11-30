@@ -170,6 +170,11 @@ type ResolvedProjectSettings struct {
 	// Settings is keyed by annotation key. Its key set is exactly
 	// projectSettingKeys — enforced by TestResolvedSettings_RegistryNoDrift.
 	Settings map[string]ResolvedProjectSetting `json:"settings"`
+
+	// Revision is the project's optimistic concurrency settings revision,
+	// matching GET /settings so callers can send expected_revision on PUT
+	// without a second round trip.
+	Revision int64 `json:"revision"`
 }
 
 // hubDefaultSource identifies which hub-side configuration source is consulted
@@ -498,6 +503,7 @@ func (s *Server) resolvedProjectSettings(project *store.Project) *ResolvedProjec
 	return &ResolvedProjectSettings{
 		Project:  s.projectSettingsForResponse(project),
 		Settings: settings,
+		Revision: project.SettingsRevision,
 	}
 }
 

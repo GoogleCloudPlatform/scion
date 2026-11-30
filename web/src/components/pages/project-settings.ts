@@ -41,6 +41,7 @@ import { current, projectTrail, projectsRoot, type Named } from '../../client/cr
 import { brokerPolicyStyles, renderPolicyBlockedTag } from '../shared/broker-policy-badges.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import '../shared/breadcrumb.js';
+import { readSettingsSaveError, type SettingsConflict } from '../../shared/settings-save-errors.js';
 import { projectVisitorsVisible } from '../../shared/project-visitors.js';
 import { isBrokerKubernetesOnly } from '../../shared/runtime-kind.js';
 import { KUBERNETES_BLOCK_HINT } from '../../shared/gcp-identity-state.js';
@@ -171,6 +172,8 @@ interface ProjectSettings {
   defaultThinkingLevel?: number | null | undefined;
   maxAgentRole?: string | undefined;
   defaultAgentRole?: string | undefined;
+  revision?: number | undefined;
+  expected_revision?: number | undefined;
 }
 
 /**
@@ -201,6 +204,7 @@ interface ResolvedHubSetting {
 interface ResolvedProjectSettings {
   project: ProjectSettings;
   settings: Record<string, ResolvedHubSetting>;
+  revision?: number | undefined;
 }
 
 interface HarnessConfigEntry {
@@ -297,6 +301,12 @@ export class ScionPageProjectSettings extends LitElement {
 
   @state()
   private settingsSuccess: string | null = null;
+
+  @state()
+  private settingsRevision: number | null = null;
+
+  @state()
+  private settingsConflict: { message: string; conflicted: SettingsConflict[] } | null = null;
 
   @state()
   private activeConfigTab = 'general';
@@ -777,6 +787,36 @@ export class ScionPageProjectSettings extends LitElement {
         border-radius: var(--scion-radius, 0.5rem);
         color: var(--sl-color-danger-700, #b91c1c);
         margin-bottom: 1rem;
+      }
+
+      .conflict-banner {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        padding: 0.75rem 1rem;
+        margin-top: 1rem;
+        border-radius: var(--scion-radius, 0.5rem);
+        background: var(--sl-color-warning-50, #fffbeb);
+        border: 1px solid var(--sl-color-warning-200, #fde68a);
+        color: var(--sl-color-warning-800, #92400e);
+        font-size: 0.875rem;
+      }
+
+      .conflict-banner-title {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        font-weight: 600;
+      }
+
+      .conflict-banner-title sl-icon {
+        font-size: 1rem;
+      }
+
+      .conflict-banner-actions {
+        display: flex;
+        gap: 0.5rem;
+        margin-top: 0.25rem;
       }
 
       sl-tab-group {
@@ -1512,6 +1552,12 @@ export class ScionPageProjectSettings extends LitElement {
         // as GET /settings, so the PUT path is unchanged.
         this.settings = resolved.project || {};
         this.resolvedSettings = resolved.settings || {};
+        this.settingsRevision =
+          typeof resolved.revision === 'number'
+            ? resolved.revision
+            : typeof resolved.project?.revision === 'number'
+              ? resolved.project.revision
+              : null;
         this.trajectoryCaptureStatus = this.settings.trajectory_capture ?? null;
 
         // Extract telemetry hub default from the resolved response, replacing
@@ -1540,6 +1586,8 @@ export class ScionPageProjectSettings extends LitElement {
         if (fallbackResponse.ok) {
           this.settings = (await fallbackResponse.json()) as ProjectSettings;
         }
+        this.settingsRevision =
+          typeof this.settings.revision === 'number' ? this.settings.revision : null;
         this.resolvedSettings = {};
         this.trajectoryCaptureStatus = this.settings.trajectory_capture ?? null;
         // Also try loading telemetry default from public settings
@@ -1550,8 +1598,11 @@ export class ScionPageProjectSettings extends LitElement {
         if (fallbackResponse.ok) {
           this.settings = (await fallbackResponse.json()) as ProjectSettings;
         }
+        this.settingsRevision =
+          typeof this.settings.revision === 'number' ? this.settings.revision : null;
         this.resolvedSettings = {};
       }
+      this.settingsConflict = null;
 
       // Populate form state from settings (same as before)
       this.configDefaultTemplate = this.settings.defaultTemplate || '';
@@ -2558,9 +2609,41 @@ export class ScionPageProjectSettings extends LitElement {
     return html`<span class="config-status error" role="alert">${this.settingsError}</span>`;
   }
 
+  private renderSettingsConflictBanner(): TemplateResult | typeof nothing {
+    if (!this.settingsConflict) return nothing;
+    return html`
+      <div class="conflict-banner" role="alert" data-conflict-banner="project_settings">
+        <div class="conflict-banner-title">
+          <sl-icon name="exclamation-triangle"></sl-icon>
+          Project settings have been changed since you loaded this page
+        </div>
+        <div>
+          Reload to see the latest values, then make your changes again. Unsaved edits on this page
+          will be discarded.
+        </div>
+        <div class="conflict-banner-actions">
+          <sl-button
+            size="small"
+            variant="warning"
+            @click=${() => {
+              this.settingsConflict = null;
+              this.settingsError = null;
+              this.settingsSuccess = null;
+              void this.loadResolvedSettings();
+            }}
+          >
+            <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+            Reload
+          </sl-button>
+        </div>
+      </div>
+    `;
+  }
+
   private async handleSaveConfig(): Promise<void> {
     this.settingsError = null;
     this.settingsSuccess = null;
+    this.settingsConflict = null;
     this.profileDefaultErrors = { byProfile: {}, general: [] };
     this.profileDefaultWarnings = { byProfile: {}, general: [] };
     this.brokerDefaultErrors = { byBroker: {}, general: [] };
@@ -2680,6 +2763,9 @@ export class ScionPageProjectSettings extends LitElement {
       if (brokerDefaultsDirty) {
         body.defaultGCPIdentityServiceAccountIDByBroker = brokerMapFromRows(this.brokerDefaultRows);
       }
+      if (this.settingsRevision !== null) {
+        body.expected_revision = this.settingsRevision;
+      }
 
       const response = await apiFetch(`/api/v1/projects/${this.projectId}/settings`, {
         method: 'PUT',
@@ -2688,6 +2774,15 @@ export class ScionPageProjectSettings extends LitElement {
       });
 
       if (!response.ok) {
+        const saveErr = await readSettingsSaveError(response.clone());
+        if (saveErr.kind === 'conflict') {
+          this.settingsConflict = {
+            message:
+              saveErr.message || 'Project settings changed concurrently; reload and save again.',
+            conflicted: saveErr.conflicted,
+          };
+          return;
+        }
         if (profileDefaultsDirty || brokerDefaultsDirty) {
           try {
             const errBody: unknown = await response.clone().json();
@@ -2707,8 +2802,14 @@ export class ScionPageProjectSettings extends LitElement {
         throw new Error(await extractApiError(response, `Failed to save: HTTP ${response.status}`));
       }
 
-      const saved = (await response.json()) as ProjectSettings & { warnings?: unknown };
-      const { warnings, ...savedSettings } = saved;
+      const saved = (await response.json()) as ProjectSettings & {
+        revision?: unknown;
+        warnings?: unknown;
+      };
+      const { warnings, revision, ...savedSettings } = saved;
+      if (typeof revision === 'number') {
+        this.settingsRevision = revision;
+      }
       this.settings = savedSettings;
       this.loadProfileDefaultRows(savedSettings.defaultGCPIdentityServiceAccountIDByProfile);
       this.loadBrokerDefaultRows(savedSettings.defaultGCPIdentityServiceAccountIDByBroker);
@@ -3693,6 +3794,7 @@ export class ScionPageProjectSettings extends LitElement {
 
         ${canEdit && this.activeConfigTab !== 'brokers'
           ? html`
+              ${this.renderSettingsConflictBanner()}
               <div class="config-actions">
                 ${this.renderSettingsError()}
                 ${this.settingsSuccess
