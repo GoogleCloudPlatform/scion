@@ -27,11 +27,6 @@ const (
 	// NamingTrigger declares the top-level trigger event root (event, carrying
 	// event.actor, event.target, and event.message with event.message.context).
 	NamingTrigger Naming = "trigger"
-
-	// NamingLegacyPolicyV1 declares the legacy message_policy v1 top-level fact
-	// roots (surface, sender, recipient, message, mentioned_agent_ids,
-	// mentioned_user_ids, conversation) for compatibility verification.
-	NamingLegacyPolicyV1 Naming = "legacy_policy_v1"
 )
 
 // Declarations returns the CEL top-level variable declarations for the given
@@ -41,11 +36,10 @@ const (
 // For canonical scopes under NamingPolicy, structured objects are declared as
 // per-scope declared object types ("<scope>.<Object>") matching TypeSet(scope).
 // NamingTrigger keeps `event` as map(string, dyn) (carrying typed object values
-// for message/actor/target alongside open maps). NamingLegacyPolicyV1 stays
-// frozen as map/scalar types.
+// for message/actor/target alongside open maps).
 //
-// Consumer-owned variables (such as chain.*, judgment_flags/labels/scores, or
-// trigger.*) are not part of this contract and are appended by each consumer.
+// Consumer-owned variables (such as chain.* or trigger.*) are not part of this
+// contract and are appended by each consumer.
 func Declarations(scope Scope, outer Naming) []celengine.Variable {
 	if !scope.Valid() {
 		return nil
@@ -59,26 +53,7 @@ func Declarations(scope Scope, outer Naming) []celengine.Variable {
 			{Name: "event", Type: celengine.Map(celengine.String(), celengine.Dyn())},
 		}
 
-	case NamingLegacyPolicyV1:
-		if scope != ScopeLegacyPolicyV1 {
-			return nil
-		}
-		// Exact mirror of today's frozen message_policy v1 mechanical variables
-		// (excluding consumer-owned judgment_* maps).
-		return []celengine.Variable{
-			{Name: "surface", Type: celengine.String()},
-			{Name: "sender", Type: celengine.Map(celengine.String(), celengine.String())},
-			{Name: "recipient", Type: celengine.Map(celengine.String(), celengine.String())},
-			{Name: "message", Type: celengine.Map(celengine.String(), celengine.Dyn())},
-			{Name: "mentioned_agent_ids", Type: celengine.List(celengine.String())},
-			{Name: "mentioned_user_ids", Type: celengine.List(celengine.String())},
-			{Name: "conversation", Type: celengine.Map(celengine.String(), celengine.Dyn())},
-		}
-
 	case NamingPolicy:
-		if scope == ScopeLegacyPolicyV1 {
-			return nil
-		}
 		// Derive top-level roots strictly from Schema visibility for scope,
 		// emitting per-scope declared object types matching TypeSet(scope).
 		rootOrder := []string{"message", "sender", "recipient", "conversation", "mentions", "delivery"}

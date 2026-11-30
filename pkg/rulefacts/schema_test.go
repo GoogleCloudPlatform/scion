@@ -144,7 +144,7 @@ func TestSchema_VisibilityAndValidatePath(t *testing.T) {
 	}
 
 	// conversation.unmentioned_agent_slugs is content-only, not a CEL fact path.
-	for _, sc := range append(rulefacts.AllScopes, rulefacts.ScopeLegacyPolicyV1) {
+	for _, sc := range rulefacts.AllScopes {
 		assert.Error(t, rulefacts.Schema.ValidatePath(sc, "conversation.unmentioned_agent_slugs"))
 	}
 
@@ -152,24 +152,6 @@ func TestSchema_VisibilityAndValidatePath(t *testing.T) {
 	fireAtField, ok := rulefacts.Schema.Lookup("message.event.schedule.fire_at")
 	require.True(t, ok)
 	assert.Equal(t, rulefacts.CELKindTimestamp, fireAtField.Type.Kind)
-
-	// O-2: ScopeLegacyPolicyV1 is mirror-only (uses legacy flat names, not
-	// canonical registry paths), so it has no bit in Schema.Fields and
-	// ValidatePath rejects it for all paths.
-	assert.Equal(t, rulefacts.ScopeSet(0), rulefacts.ScopeLegacyPolicyV1.Bit())
-	assert.Empty(t, rulefacts.Schema.VisibleIn(rulefacts.ScopeLegacyPolicyV1))
-	for _, p := range []string{
-		"message.kind",
-		"message.origin",
-		"message.type",
-		"delivery.surface",
-		"surface",
-		"sender.attributes",
-		"conversation.ref",
-	} {
-		assert.Error(t, rulefacts.Schema.ValidatePath(rulefacts.ScopeLegacyPolicyV1, p),
-			"legacy_policy_v1 is mirror-only and must not validate path %q in Schema", p)
-	}
 }
 
 // TestSchema_IdentityCarrierCensus pins Amendment A3 §2.4: every string or

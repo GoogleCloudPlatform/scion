@@ -97,9 +97,6 @@ func deepCopyValue(v any) any {
 //     Callers evaluating against Declarations(ScopeTriggerChat, NamingTrigger)
 //     (which declares the top-level `event` variable) wrap it as
 //     map[string]any{"event": act.Map()}.
-//   - ScopeLegacyPolicyV1 emits strictly today's frozen message_policy v1 keys
-//     (test/compatibility mirror; production legacy activation stays in
-//     pkg/messagepolicy).
 func Project(f Facts, scope Scope) Activation {
 	switch scope {
 	case ScopePolicyOut:
@@ -121,11 +118,6 @@ func Project(f Facts, scope Scope) Activation {
 		return Activation{
 			scope: scope,
 			vars:  projectTriggerChat(f),
-		}
-	case ScopeLegacyPolicyV1:
-		return Activation{
-			scope: scope,
-			vars:  projectLegacyPolicyV1(f),
 		}
 	default:
 		return Activation{scope: scope, vars: map[string]any{}}
@@ -172,68 +164,6 @@ func projectTriggerChat(f Facts) map[string]any {
 		eventMap["target"] = projectEnd(*f.Recipient)
 	}
 	return eventMap
-}
-
-// projectLegacyPolicyV1 emits strictly today's frozen message_policy v1
-// mechanical activation keys (matching messagepolicy.NewActivation, excluding
-// consumer-owned judgment_* maps). It never emits new v1-contract fields such
-// as message.kind, message.origin, message.event, or end attributes.
-func projectLegacyPolicyV1(f Facts) map[string]any {
-	body, origBytes, truncated := boundBody(f.Message)
-
-	senderMap := map[string]string{
-		"kind":       "",
-		"id":         "",
-		"slug":       "",
-		"project_id": "",
-	}
-	if f.Sender != nil {
-		senderMap["kind"] = string(f.Sender.Kind)
-		senderMap["id"] = f.Sender.ID
-		senderMap["slug"] = f.Sender.Slug
-		senderMap["project_id"] = f.Sender.ProjectID
-	}
-
-	recipientMap := map[string]string{
-		"kind": "",
-		"id":   "",
-		"slug": "",
-	}
-	if f.Recipient != nil {
-		recipientMap["kind"] = string(f.Recipient.Kind)
-		recipientMap["id"] = f.Recipient.ID
-		recipientMap["slug"] = f.Recipient.Slug
-	}
-
-	convKind := ""
-	var convAgentIDs, convUserIDs []string
-	if f.Conversation != nil {
-		convKind = f.Conversation.Kind
-		convAgentIDs = f.Conversation.AgentParticipantIDs
-		convUserIDs = f.Conversation.UserParticipantIDs
-	}
-
-	return map[string]any{
-		"surface":   f.Delivery.Surface,
-		"sender":    senderMap,
-		"recipient": recipientMap,
-		"message": map[string]any{
-			"type":             f.Message.Type,
-			"body":             body,
-			"body_truncated":   truncated,
-			"bytes":            origBytes,
-			"has_choices":      f.Message.HasChoices,
-			"urgent":           f.Message.Urgent,
-			"attachment_count": f.Message.AttachmentCount,
-		},
-		"mentioned_agent_ids": cloneStringsNonNil(f.Mentions.AgentIDs),
-		"mentioned_user_ids":  cloneStringsNonNil(f.Mentions.UserIDs),
-		"conversation": map[string]any{
-			"kind":                  convKind,
-			"agent_participant_ids": cloneStringsNonNil(convAgentIDs),
-			"user_participant_ids":  cloneStringsNonNil(convUserIDs),
-		},
-	}
 }
 
 func boundBody(m MessageFacts) (string, int64, bool) {

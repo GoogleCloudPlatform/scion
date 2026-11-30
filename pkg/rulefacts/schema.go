@@ -129,11 +129,6 @@ const (
 
 	// ScopeTriggerChat is the post-persist conversation-trigger scope (a2a-equivalent per ptone Q1).
 	ScopeTriggerChat Scope = "trigger_chat"
-
-	// ScopeLegacyPolicyV1 is the frozen legacy message_policy v1 mirror scope.
-	// It is test/compatibility-only and never widens the frozen v1 surface:
-	// production legacy activation remains in pkg/messagepolicy.
-	ScopeLegacyPolicyV1 Scope = "legacy_policy_v1"
 )
 
 // AllScopes lists the four canonical contract scopes in deterministic order.
@@ -147,16 +142,14 @@ var AllScopes = []Scope{
 // Valid reports whether s is a recognized scope.
 func (s Scope) Valid() bool {
 	switch s {
-	case ScopePolicyOut, ScopePolicyIn, ScopePolicyA2A, ScopeTriggerChat, ScopeLegacyPolicyV1:
+	case ScopePolicyOut, ScopePolicyIn, ScopePolicyA2A, ScopeTriggerChat:
 		return true
 	default:
 		return false
 	}
 }
 
-// Bit returns the ScopeSet bit corresponding to s, or 0 if s is invalid or is
-// the mirror-only ScopeLegacyPolicyV1 (which is not part of the canonical
-// registry's ScopeSet).
+// Bit returns the ScopeSet bit corresponding to s, or 0 if s is invalid.
 func (s Scope) Bit() ScopeSet {
 	switch s {
 	case ScopePolicyOut:
