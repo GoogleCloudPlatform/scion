@@ -345,7 +345,7 @@ func TestConduitAuthzRecheck_StoreFaultDefers(t *testing.T) {
 			w.assertOpen(t)
 			assert.Equal(t, 1, f.a.Len())
 
-			f.srv.store = fs.inner // recovered
+			f.srv.store = fs.Store // recovered
 			f.clk.Advance(60 * time.Second)
 			assert.Equal(t, "4401 authz_expired", w.waitClosed(t))
 		})
@@ -361,7 +361,7 @@ func TestConduitAuthzRecheck_AuthzLookupFaultDefers(t *testing.T) {
 	fs := newConduitFaultStore(f.srv.authzService.store)
 	fs.failBindingsList.Store(true)
 	f.srv.authzService.store = fs.asStore()
-	t.Cleanup(func() { f.srv.authzService.store = fs.inner })
+	t.Cleanup(func() { f.srv.authzService.store = fs.Store })
 
 	f.srv.publishConduitAuthzChanged(conduitAuthzMatch{UserID: f.u1.ID()})
 	f.metrics.wait(t, "notify/deferred_unavailable/pty", 1)
@@ -379,7 +379,7 @@ func TestConduitAuthzRecheck_DenyWithStoreProbeFailureDefers(t *testing.T) {
 	fs.getAgentOKCalls.Store(1) // the check's agent read succeeds, the probe after the deny fails
 	fs.failGetAgent.Store(true)
 	f.srv.store = fs.asStore()
-	t.Cleanup(func() { f.srv.store = fs.inner })
+	t.Cleanup(func() { f.srv.store = fs.Store })
 
 	f.a.Recheck(context.Background(), conduitAuthzTriggerNotify, conduitAuthzMatch{})
 	assert.Equal(t, []string{"notify/deferred_unavailable/pty"}, f.metrics.list())

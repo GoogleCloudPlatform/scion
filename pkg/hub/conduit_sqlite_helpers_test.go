@@ -89,7 +89,7 @@ func newListenGapPublisher() *listenGapPublisher {
 // conduitFaultStore makes selected reads fail.
 type conduitFaultStore struct {
 	hook             *hubstorefakes.HookStore
-	inner            store.Store
+	Store            store.Store
 	failGetAgent     atomic.Bool
 	getAgentOKCalls  atomic.Int32 // GetAgent calls that still succeed when failGetAgent is set
 	failGetUser      atomic.Bool
@@ -97,7 +97,7 @@ type conduitFaultStore struct {
 }
 
 func newConduitFaultStore(inner store.Store) *conduitFaultStore {
-	s := &conduitFaultStore{inner: inner}
+	s := &conduitFaultStore{Store: inner}
 	s.hook = &hubstorefakes.HookStore{
 		Store: inner,
 		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {

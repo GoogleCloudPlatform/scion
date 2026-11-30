@@ -1477,7 +1477,7 @@ func TestConduitTunnel_TransientFaults(t *testing.T) {
 		tf := newTunnelFixture(t)
 		fs := newConduitFaultStore(tf.srv.authzService.store)
 		tf.srv.authzService.store = fs.asStore()
-		t.Cleanup(func() { tf.srv.authzService.store = fs.inner })
+		t.Cleanup(func() { tf.srv.authzService.store = fs.Store })
 		tf.startAgent(t, tf.public.URL, tf.launched)
 		c := tf.ownerClient(t)
 		fs.failBindingsList.Store(true)
