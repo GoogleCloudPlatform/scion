@@ -1,0 +1,337 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"fmt"
+	"go/ast"
+	"go/types"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
+)
+
+const (
+	seamGuardTriggerGitHubPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
+	seamGuardGitHubAppPkgPath     = "github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+)
+
+var seamGuardFiles = []string{
+	"github_app_route.go",
+	"github_webhook_ingress.go",
+}
+
+var expectedGitHubSourceSeamAccessors = []string{
+	"GitHubSourceWireVerifier",
+	"GitHubSourceInstallationResolver",
+	"GitHubSourceNormalizer",
+	"GitHubSourceActorIdentity",
+}
+
+func seamGuardExprString(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		return "*" + seamGuardExprString(e.X)
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return seamGuardExprString(e.X) + "." + e.Sel.Name
+	case *ast.IndexExpr:
+		return seamGuardExprString(e.X) + "[" + seamGuardExprString(e.Index) + "]"
+	default:
+		return fmt.Sprintf("%T", expr)
+	}
+}
+
+func isForbiddenSeamProviderPkg(pkgPath string) bool {
+	return pkgPath == seamGuardTriggerGitHubPkgPath ||
+		strings.HasPrefix(pkgPath, seamGuardTriggerGitHubPkgPath+"/") ||
+		pkgPath == seamGuardGitHubAppPkgPath ||
+		strings.HasPrefix(pkgPath, seamGuardGitHubAppPkgPath+"/")
+}
+
+// typeMentionsForbiddenProviderPkg reports the first forbidden provider package
+// referenced anywhere within typ (including named types, aliases, pointers,
+// composite types, and function signatures).
+func typeMentionsForbiddenProviderPkg(typ types.Type, seen map[types.Type]bool) string {
+	if typ == nil || seen[typ] {
+		return ""
+	}
+	seen[typ] = true
+
+	switch t := typ.(type) {
+	case *types.Named:
+		if obj := t.Obj(); obj != nil && obj.Pkg() != nil && isForbiddenSeamProviderPkg(obj.Pkg().Path()) {
+			return obj.Pkg().Path() + "." + obj.Name()
+		}
+		if args := t.TypeArgs(); args != nil {
+			for i := 0; i < args.Len(); i++ {
+				if hit := typeMentionsForbiddenProviderPkg(args.At(i), seen); hit != "" {
+					return hit
+				}
+			}
+		}
+	case *types.Alias:
+		if obj := t.Obj(); obj != nil && obj.Pkg() != nil && isForbiddenSeamProviderPkg(obj.Pkg().Path()) {
+			return obj.Pkg().Path() + "." + obj.Name()
+		}
+		return typeMentionsForbiddenProviderPkg(types.Unalias(t), seen)
+	case *types.Pointer:
+		return typeMentionsForbiddenProviderPkg(t.Elem(), seen)
+	case *types.Slice:
+		return typeMentionsForbiddenProviderPkg(t.Elem(), seen)
+	case *types.Array:
+		return typeMentionsForbiddenProviderPkg(t.Elem(), seen)
+	case *types.Chan:
+		return typeMentionsForbiddenProviderPkg(t.Elem(), seen)
+	case *types.Map:
+		if hit := typeMentionsForbiddenProviderPkg(t.Key(), seen); hit != "" {
+			return hit
+		}
+		return typeMentionsForbiddenProviderPkg(t.Elem(), seen)
+	case *types.Signature:
+		for _, tuple := range []*types.Tuple{t.Params(), t.Results()} {
+			if tuple == nil {
+				continue
+			}
+			for i := 0; i < tuple.Len(); i++ {
+				if hit := typeMentionsForbiddenProviderPkg(tuple.At(i).Type(), seen); hit != "" {
+					return hit
+				}
+			}
+		}
+	case *types.Struct:
+		for i := 0; i < t.NumFields(); i++ {
+			if hit := typeMentionsForbiddenProviderPkg(t.Field(i).Type(), seen); hit != "" {
+				return hit
+			}
+		}
+	case *types.Interface:
+		for i := 0; i < t.NumMethods(); i++ {
+			if hit := typeMentionsForbiddenProviderPkg(t.Method(i).Type(), seen); hit != "" {
+				return hit
+			}
+		}
+	case *types.TypeParam:
+		return typeMentionsForbiddenProviderPkg(t.Constraint(), seen)
+	}
+	return ""
+}
+
+type seamGuardScanResult struct {
+	foundFiles    map[string]bool
+	seenLegacy    bool
+	violations    []string
+	seamAccessors map[string]bool
+}
+
+// scanGitHubRouteAndIngressSeamBoundaries type-checks pkg/hub (and, when
+// patterns is empty, every guardScanSubdirs area package) and verifies that
+// github_app_route.go and github_webhook_ingress.go never import or reference
+// trigger/github or githubapp via any selector expression, identifier, or
+// same-package helper whose type exposes a provider type.
+func scanGitHubRouteAndIngressSeamBoundaries(t *testing.T, overlay map[string][]byte, patterns ...string) seamGuardScanResult {
+	t.Helper()
+
+	if len(patterns) == 0 {
+		dirs := mustGuardScanDirs(t, ".")
+		patterns = make([]string, 0, len(dirs))
+		for _, d := range dirs {
+			if d == "." {
+				patterns = append(patterns, ".")
+			} else {
+				patterns = append(patterns, "./"+filepath.ToSlash(d))
+			}
+		}
+	}
+	cfg := &packages.Config{
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:     ".",
+		Tests:   false,
+		Overlay: overlay,
+	}
+	// pkgmove:scan-covers guardScanSubdirs
+	// Type-checks pkg/hub and every guardScanSubdirs area package via mustGuardScanDirs to locate and inspect github_app_route.go and github_webhook_ingress.go.
+	pkgs, err := packages.Load(cfg, patterns...)
+	require.NoError(t, err, "packages.Load %v", patterns)
+	require.Equal(t, 0, packages.PrintErrors(pkgs), "package load errors for %v", patterns)
+
+	guarded := make(map[string]bool, len(seamGuardFiles))
+	for _, f := range seamGuardFiles {
+		guarded[f] = true
+	}
+
+	res := seamGuardScanResult{
+		foundFiles:    make(map[string]bool),
+		seamAccessors: make(map[string]bool),
+	}
+
+	for _, pkg := range pkgs {
+		if pkg.TypesInfo == nil {
+			continue
+		}
+		for _, f := range pkg.Syntax {
+			filePos := pkg.Fset.Position(f.Pos())
+			base := filepath.Base(filePos.Filename)
+			if base == "handlers_github_app_webhook.go" {
+				res.seenLegacy = true
+			}
+			if !guarded[base] {
+				continue
+			}
+			res.foundFiles[base] = true
+
+			for _, imp := range f.Imports {
+				impPath, uerr := strconv.Unquote(imp.Path.Value)
+				require.NoError(t, uerr)
+				if isForbiddenSeamProviderPkg(impPath) {
+					pos := pkg.Fset.Position(imp.Pos())
+					res.violations = append(res.violations, fmt.Sprintf("%s:%d imports forbidden package %s", base, pos.Line, impPath))
+				}
+			}
+
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.ImportSpec:
+					return false
+				case *ast.SelectorExpr:
+					pos := pkg.Fset.Position(node.Pos())
+					if strings.HasPrefix(node.Sel.Name, "GitHubSource") {
+						res.seamAccessors[node.Sel.Name] = true
+					}
+					if obj := pkg.TypesInfo.Uses[node.Sel]; obj != nil && obj.Pkg() != nil && isForbiddenSeamProviderPkg(obj.Pkg().Path()) {
+						res.violations = append(res.violations, fmt.Sprintf("%s:%d selector %s.%s references %s.%s", base, pos.Line, seamGuardExprString(node.X), node.Sel.Name, obj.Pkg().Path(), obj.Name()))
+						return true
+					}
+					if sel := pkg.TypesInfo.Selections[node]; sel != nil {
+						if obj := sel.Obj(); obj != nil && obj.Pkg() != nil && isForbiddenSeamProviderPkg(obj.Pkg().Path()) {
+							res.violations = append(res.violations, fmt.Sprintf("%s:%d selector %s.%s selects %s.%s", base, pos.Line, seamGuardExprString(node.X), node.Sel.Name, obj.Pkg().Path(), obj.Name()))
+							return true
+						}
+					}
+					if hit := typeMentionsForbiddenProviderPkg(pkg.TypesInfo.TypeOf(node), map[types.Type]bool{}); hit != "" {
+						res.violations = append(res.violations, fmt.Sprintf("%s:%d selector %s.%s exposes provider type %s", base, pos.Line, seamGuardExprString(node.X), node.Sel.Name, hit))
+						return true
+					}
+				case *ast.Ident:
+					if obj := pkg.TypesInfo.Uses[node]; obj != nil && obj.Pkg() != nil && isForbiddenSeamProviderPkg(obj.Pkg().Path()) {
+						pos := pkg.Fset.Position(node.Pos())
+						res.violations = append(res.violations, fmt.Sprintf("%s:%d identifier %s references %s.%s", base, pos.Line, node.Name, obj.Pkg().Path(), obj.Name()))
+					}
+				}
+				return true
+			})
+		}
+	}
+
+	sort.Strings(res.violations)
+	return res
+}
+
+// TestGitHubRouteAndIngressSeamGuard enforces M4.2 §3.2:
+// github_app_route.go and github_webhook_ingress.go must reference
+// pkg/hub/trigger/github and pkg/hub/githubapp only through the Server's
+// GitHubSource*() seam accessors, and handlers_github_app_webhook.go must no
+// longer exist.
+func TestGitHubRouteAndIngressSeamGuard(t *testing.T) {
+	res := scanGitHubRouteAndIngressSeamBoundaries(t, nil)
+
+	assert.False(t, res.seenLegacy, "handlers_github_app_webhook.go must be deleted")
+	for _, wantFile := range seamGuardFiles {
+		assert.True(t, res.foundFiles[wantFile], "guarded file %s must exist and be scanned", wantFile)
+	}
+	assert.Empty(t, res.violations, "route and ingress files must not reference trigger/github or githubapp directly")
+	for _, accessor := range expectedGitHubSourceSeamAccessors {
+		assert.True(t, res.seamAccessors[accessor], "expected seam accessor %s to be called from guarded route/ingress files", accessor)
+	}
+}
+
+// TestGitHubRouteAndIngressSeamGuard_SelfTestMutants proves that the AST seam
+// guard catches direct imports, aliased imports, dot-imports, and same-package
+// helper calls whose signatures expose trigger/github or githubapp types.
+func TestGitHubRouteAndIngressSeamGuard_SelfTestMutants(t *testing.T) {
+	hubDir, err := filepath.Abs(".")
+	require.NoError(t, err)
+
+	routePath := filepath.Join(hubDir, "github_app_route.go")
+	ingressPath := filepath.Join(hubDir, "github_webhook_ingress.go")
+
+	origIngress, err := os.ReadFile(ingressPath)
+	require.NoError(t, err)
+
+	// Combine all four mutant shapes into one packages.Load(".") pass:
+	//   - M1 (github_app_route.go): direct githubapp import + selector
+	//   - M2 (github_webhook_ingress.go): aliased trigger/github import + selector
+	//   - M3 (github_app_route.go): same-package helper exposing *githubapp.Client
+	//   - M4 (github_app_route.go): dot-import of trigger/github + bare identifier
+	routeMutant := `package hub
+
+import (
+	"net/http"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	. "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
+)
+
+func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
+	_ = githubapp.VerifyWebhookSignature(nil, "", "")
+	_, _ = s.getGitHubAppClient()
+	_ = EventInstallation
+	s.githubSourceRouteDeps().ServeHTTP(w, r)
+}
+`
+	ingressMutant := strings.Replace(
+		string(origIngress),
+		`"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"`,
+		"gh \""+seamGuardTriggerGitHubPkgPath+"\"\n\t\"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source\"",
+		1,
+	) + "\nvar _ = gh.EventInstallation\n"
+
+	res := scanGitHubRouteAndIngressSeamBoundaries(t, map[string][]byte{
+		routePath:   []byte(routeMutant),
+		ingressPath: []byte(ingressMutant),
+	}, ".")
+
+	assert.True(t, anyContains(res.violations, "github_app_route.go:", "imports forbidden package "+seamGuardGitHubAppPkgPath), "M1 import not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_app_route.go:", "selector githubapp.VerifyWebhookSignature"), "M1 selector not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_webhook_ingress.go:", "imports forbidden package "+seamGuardTriggerGitHubPkgPath), "M2 import not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_webhook_ingress.go:", "selector gh.EventInstallation"), "M2 selector not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_app_route.go:", "exposes provider type "+seamGuardGitHubAppPkgPath+".Client"), "M3 indirect helper not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_app_route.go:", "imports forbidden package "+seamGuardTriggerGitHubPkgPath), "M4 dot-import not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_app_route.go:", "identifier EventInstallation references "+seamGuardTriggerGitHubPkgPath+".EventInstallation"), "M4 identifier not caught: %v", res.violations)
+}
+
+func anyContains(items []string, substrs ...string) bool {
+	for _, item := range items {
+		matched := true
+		for _, sub := range substrs {
+			if !strings.Contains(item, sub) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
