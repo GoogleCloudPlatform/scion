@@ -2698,8 +2698,8 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		subPath = parts[1]
 	}
 
-	// Skip the register endpoint - it's handled separately
-	if projectIDRaw == "register" {
+	// Skip the register and import endpoints - they are handled separately
+	if projectIDRaw == "register" || projectIDRaw == "import" {
 		NotFound(w, "Project")
 		return
 	}

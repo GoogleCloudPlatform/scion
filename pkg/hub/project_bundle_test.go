@@ -44,7 +44,11 @@ import (
 func setupBundleTestServer(t *testing.T, enableExperiment bool) (*Server, store.Store) {
 	t.Helper()
 	srv, s := testServer(t)
-	stor, err := storage.NewLocalStorage(t.TempDir())
+	stor, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "test",
+		LocalPath: t.TempDir(),
+	})
 	require.NoError(t, err)
 	srv.SetStorage(stor)
 	if enableExperiment {
@@ -283,7 +287,7 @@ func TestProjectBundle_AuthzAndExperimentGate(t *testing.T) {
 		OwnerID:   DevUserID,
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
-	agentToken, err := srv.agentTokenService.GenerateAgentToken(agent.ID, src.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+	agentToken, err := srv.GenerateAgentToken(agent.ID, src.ID, nil, AgentRoleFull, nil)
 	require.NoError(t, err)
 
 	expAgentReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+src.ID+"/export", nil)
@@ -388,14 +392,13 @@ func TestProjectBundle_ImportRollback(t *testing.T) {
 	_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *failCreateTemplateStore {
 		return &failCreateTemplateStore{Store: inner, fault: sw}
 	})
-	fault.Enable()
+	fault.Arm()
 
 	rec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
 		Name:           "Rollback Project",
 		Slug:           "rollback-project",
 		ExpectedDigest: digest,
 	}, buf.Bytes(), "")
-	fault.Disable()
 
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 

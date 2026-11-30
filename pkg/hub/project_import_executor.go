@@ -93,6 +93,12 @@ func (s *Server) executeProjectImport(
 		}
 	}()
 
+	// The caller becomes the imported project's owner: the request credential
+	// must cover the owner role before anything is written (matching clone).
+	if !s.authorizeProjectOwnerGrant(w, ctx) {
+		return
+	}
+
 	// ── Step 2: Create project row and owner role binding ────────────────
 	if err := s.createProjectWithOwner(ctx, project, callerID); err != nil {
 		if errors.Is(err, errProjectOwnerBinding) {

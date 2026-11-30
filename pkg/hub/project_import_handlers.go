@@ -203,10 +203,6 @@ func (s *Server) authorizeProjectBundleImport(ctx context.Context, w http.Respon
 		return nil, errors.New("forbidden: cannot create projects")
 	}
 
-	if !s.authorizeProjectOwnerGrant(w, ctx) {
-		return nil, errors.New("forbidden: cannot grant owner role")
-	}
-
 	return userIdent, nil
 }
 
