@@ -513,6 +513,10 @@ scion trigger github primary set acme/backend --project backend-prod
 | Offline queue TTL (`--queue-ttl`) | 24 h | 60 s – 48 h | `expired` |
 | Event and fire history retention | 7 days | Hub constant | Purged hourly |
 
+## GitHub
+
+When `hub.github_triggers` is enabled, GitHub App repository sources (`source_kind: "github"`) are configured from the project's **GitHub** page (`/projects/{id}/github`) rather than here. See [Working with GitHub](/scion/hosted/user/github/) for GitHub commands, event automations, unmatched-command replies, and how GitHub-managed rules appear on the Triggers page.
+
 ## CLI Reference
 
 See [`scion trigger`](/scion/reference/cli/#scion-trigger) in the CLI Reference for the complete list of subcommands and flags.
