@@ -550,6 +550,10 @@ func printAgentSendConfirmation(name, target string, resp *hubclient.MessageResp
 		fmt.Printf("agent %s is reincarnating; message saved to history and will be seen on catch-up%s.\n", name, receiptSuffix(resp.MessageID, resp.ConversationID))
 		return
 	}
+	if resp != nil && resp.Held {
+		fmt.Printf("Message accepted; the agent is starting, and the message will be delivered when it is ready%s.\n", receiptSuffix(resp.MessageID, resp.ConversationID))
+		return
+	}
 	fmt.Println(agentAcceptedLine(target, resp))
 }
 

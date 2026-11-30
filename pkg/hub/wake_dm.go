@@ -64,6 +64,11 @@ const (
 type WakeResult struct {
 	// Outcome is the wake result state.
 	Outcome WakeOutcome
+	// StillInitializing is true when waitForAgentReady timed out with
+	// errStillInitializing (the agent is running/initializing, not yet ready
+	// to accept input). Callers hold the message with hold_kind=ready instead
+	// of dispatching into broker memory (ptone/scion#10319).
+	StillInitializing bool
 }
 
 // wakeReadyTimeout bounds a wake's wait for the resumed agent's first
@@ -269,6 +274,7 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 		launchCtx, cancelLaunch := detachLaunchKeepDeadline(ctx)
 		defer cancelLaunch()
 		callerDeadline, hasCallerDeadline := launchCtx.Deadline()
+		var stillInitializing bool
 		err := s.startAgentCore(launchCtx, agent, StartOpts{Kind: store.StartClaimWake, Resume: true, KeepCallerDeadline: true, SyncDispatchBound: true, AfterStart: func(ctx context.Context, st startedState) error {
 			// deleteWon reports whether a delete won after the resume
 			// landed (the dispatch has already removed the landed run,
@@ -340,7 +346,10 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 				}
 			}
 			readyActivity, readyErr = s.waitForAgentReady(ctx, agent.ID, wait)
-			if readyErr != nil {
+			if errors.Is(readyErr, errStillInitializing) {
+				stillInitializing = true
+				readyErr = nil
+			} else if readyErr != nil {
 				// A delete that wins during the wait usually ends it with
 				// an unexpected phase (its claim writes stopping) or a
 				// gone row. That is the delete's answer, not a runtime
@@ -530,7 +539,7 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 		// launch context: a sender that left must not suppress it.
 		s.publishAgentStatusFresh(launchCtx, agent)
 
-		return &WakeResult{Outcome: WakeResumed}, nil
+		return &WakeResult{Outcome: WakeResumed, StillInitializing: stillInitializing}, nil
 
 	case state.PhaseRunning:
 		// Already running — no-op. Do not restart.

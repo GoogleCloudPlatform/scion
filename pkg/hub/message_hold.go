@@ -157,6 +157,54 @@ func (s *Server) applyPrepareOrHold(
 	return false, nil
 }
 
+// holdMessageAwaitingReady transitions a persisted message row directly into
+// awaiting_session with HoldKind="ready" and TTL server.hub.message_ready_hold
+// (default 5m) when a wake timed out with errStillInitializing
+// (ptone/scion#10319). If the agent became ready while the hold was committing,
+// it immediately nudges redrive rather than waiting for the 30s backstop sweep.
+func (s *Server) holdMessageAwaitingReady(
+	ctx context.Context,
+	agent *store.Agent,
+	messageID string,
+	storeMsg *store.Message,
+) (bool, error) {
+	if s == nil || s.store == nil || agent == nil || messageID == "" {
+		return false, nil
+	}
+	finCtx, finCancel := finalizationContext(ctx)
+	held, err := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
+		MessageID: messageID,
+		AgentID:   agent.ID,
+		HoldTTL:   s.messageReadyHoldTTL(),
+		MaxHeld:   s.heldMessagesCap(),
+		HoldKind:  store.MessageHoldKindReady,
+	})
+	finCancel()
+	if err != nil {
+		slog.Error("message-hold: hold awaiting ready failed",
+			"agent_id", agent.ID, "message_id", messageID, "error", err)
+		return false, errHoldPrepareFailed
+	}
+	if !held {
+		return false, nil
+	}
+	if storeMsg != nil {
+		storeMsg.DispatchState = store.MessageDispatchAwaitingSession
+		storeMsg.HoldKind = store.MessageHoldKindReady
+		storeMsg.HoldLaunchID = agent.RunID
+		storeMsg.DispatchedAt = nil
+	}
+	if s.messageLog != nil {
+		s.messageLog.Info("message held awaiting agent readiness",
+			"message_id", messageID,
+			"agent_id", agent.ID,
+			"project_id", agent.ProjectID,
+		)
+	}
+	s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
+	return true, nil
+}
+
 // refreshHoldLaunchAfterWake re-runs PrepareOrHoldMessage against the newly
 // started container incarnation after synchronous auto-wake, updating
 // hold_launch_id on messageID (and queueing behind any active hold marker on

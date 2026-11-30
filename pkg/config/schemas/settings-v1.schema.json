@@ -1838,6 +1838,12 @@
           "x-env-var": "SCION_SERVER_HUB_MISSINGAGENTGRACE",
           "x-since": "1"
         },
+        "message_ready_hold": {
+          "type": "string",
+          "description": "How long a message held awaiting agent harness readiness (hold_kind=ready) waits before expiring to failed (e.g. '5m'; default '5m').",
+          "x-env-var": "SCION_SERVER_HUB_MESSAGEREADYHOLD",
+          "x-since": "1"
+        },
         "conduit": {
           "type": "object",
           "description": "Conduit relay and stream grant settings (hub.conduit experiment). Read at startup; restart required to change. Invalid values are a startup error.",

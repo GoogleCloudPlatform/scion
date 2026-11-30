@@ -71,6 +71,7 @@ var dbFileOnlyRequestPaths = [][]string{
 	{"server", "oidc"},
 	{"server", "hub", "agent_endpoint"},
 	{"server", "hub", "missing_agent_grace"},
+	{"server", "hub", "message_ready_hold"},
 	{"server", "hub", "conduit"},
 	{"server", "hub", "port_proxy"},
 	{"server", "hub", "sse"},

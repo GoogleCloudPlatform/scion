@@ -2998,6 +2998,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// already in flight (starting) is waited for (autoWakeModeOf).
 	autoWakeUser := s.autoWakeModeOf(agent) != autoWakeNone
 	userWake := req.Wake || autoWakeUser
+	wakeStillInitializing := false
 	if autoWakeUser && !senderIsAgent && !delegatedSender && !deferDelivery {
 		if ctx.Err() != nil {
 			WriteAgentDMError(w, requestEndedRefusal().dmError())
@@ -3023,6 +3024,9 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			WriteAgentDMError(w, startInProgressDMError(agent, awaitErr))
 			return
 		}
+		if agentStillInitializing(agent) {
+			wakeStillInitializing = true
+		}
 	} else if userWake && !senderIsAgent && !delegatedSender && !deferDelivery {
 		if ctx.Err() != nil {
 			WriteAgentDMError(w, requestEndedRefusal().dmError())
@@ -3047,6 +3051,9 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		// deferred, exactly as for a migrating recipient.
 		if wakeResult != nil && wakeResult.Outcome == WakeDeferred {
 			deferDelivery = true
+		}
+		if wakeResult != nil && wakeResult.StillInitializing {
+			wakeStillInitializing = true
 		}
 	}
 
@@ -3186,6 +3193,8 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		humanMsgDispatchState := store.MessageDispatchDispatched
 		if deferDelivery {
 			humanMsgDispatchState = store.MessageDispatchDeferred
+		} else if wakeStillInitializing {
+			humanMsgDispatchState = store.MessageDispatchPending
 		}
 		storeMsg := &store.Message{
 			ID:            api.NewUUID(),
@@ -3663,6 +3672,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			_ = json.NewEncoder(w).Encode(MessageDeliveryResponse{
 				MessageID:      dmResult.MessageID,
 				Status:         deliveryStatus,
+				Held:           dmResult.Held,
 				Agent:          agent.Slug,
 				AgentPhase:     agent.Phase,
 				MentionResults: mentionResults,
@@ -3823,6 +3833,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// notify subscription is independent of whether this specific message
 	// reached the migrating primary. Gating them here silently dropped both
 	// with no way for the sender to tell.
+	var heldDelivery bool
 	if !deferDelivery {
 		// Managed agent path: deliver message directly via backend, bypass broker.
 		if isManagedAgentRuntime(agent.Runtime) {
@@ -3902,9 +3913,16 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				}))
 			}
 
-			if _, err := s.holdOrDispatch(retryCtx, agent, persistedMsgID, nil, func() error {
-				return dispatchWithBrokerRetry(retryCtx, s.deliveryMarker(), nil, dispatcher, agent, dispatchMsg.Msg, req.Interrupt, dispatchMsg, retryOpts...)
-			}); err != nil {
+			var dispatchErr error
+			if wakeStillInitializing && persistedMsgID != "" {
+				heldDelivery, dispatchErr = s.holdMessageAwaitingReady(retryCtx, agent, persistedMsgID, nil)
+			}
+			if !heldDelivery && dispatchErr == nil {
+				heldDelivery, dispatchErr = s.holdOrDispatch(retryCtx, agent, persistedMsgID, nil, func() error {
+					return dispatchWithBrokerRetry(retryCtx, s.deliveryMarker(), nil, dispatcher, agent, dispatchMsg.Msg, req.Interrupt, dispatchMsg, retryOpts...)
+				})
+			}
+			if err := dispatchErr; err != nil {
 				var wakeRefused *errAutoWakeRefused
 				if errors.As(err, &wakeRefused) && wakeRefused.dmErr != nil {
 					if persistedMsgID != "" {
@@ -4061,6 +4079,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	_ = json.NewEncoder(w).Encode(MessageDeliveryResponse{
 		MessageID:          persistedMsgID,
 		Status:             deliveryStatus,
+		Held:               heldDelivery,
 		Agent:              agent.Slug,
 		AgentPhase:         agent.Phase,
 		MentionResults:     mentionResults,
@@ -4076,6 +4095,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 type MessageDeliveryResponse struct {
 	MessageID      string                   `json:"message_id"`
 	Status         string                   `json:"status"`
+	Held           bool                     `json:"held,omitempty"`
 	Agent          string                   `json:"agent"`
 	AgentPhase     string                   `json:"agent_phase"`
 	MentionResults []messages.MentionResult `json:"mention_results,omitempty"`

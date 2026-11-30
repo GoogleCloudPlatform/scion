@@ -46,6 +46,7 @@ import (
 // expiry, re-validation, or re-drive failures.
 const (
 	holdFailReasonSessionTimeout       = "agent session did not connect"
+	holdFailReasonReadyTimeout         = store.MessageHoldFailReasonReadyTimeout
 	holdFailReasonAgentStopped         = "agent stopped"
 	holdFailReasonCannotReceiveConduit = "agent cannot receive messages over conduit"
 	holdFailReasonAgentRestarted       = "agent restarted before delivery"
@@ -319,6 +320,25 @@ func (s *Server) maybeScheduleHeldMessageRedriveIfConnected(agentID string) {
 	}()
 }
 
+// maybeScheduleHeldMessageRedriveIfReady checks whether agentID already
+// accepts input (for example, an A1/A2 ready report landed while the ready
+// hold was committing) and immediately schedules re-drive so the row does not
+// wait for the 30s backstop sweep (ptone/scion#10319).
+func (s *Server) maybeScheduleHeldMessageRedriveIfReady(ctx context.Context, agentID string) {
+	if s == nil || s.store == nil || agentID == "" {
+		return
+	}
+	finCtx, finCancel := finalizationContext(ctx)
+	agent, err := s.store.GetAgent(finCtx, agentID)
+	finCancel()
+	if err != nil || agent == nil {
+		return
+	}
+	if (state.AgentState{Phase: state.Phase(agent.Phase), Activity: state.Activity(agent.Activity)}).AcceptsInput() {
+		s.scheduleHeldMessageRedrive(agentID)
+	}
+}
+
 // scheduleHeldMessageRedrive coalesces re-drive triggers per agent (singleflight
 // with one queued follow-up pass when nudged mid-run; AC A2-6, A2-S5) and runs
 // off the request path on a detached, bounded context.
@@ -500,18 +520,33 @@ func (s *Server) sweepHeldMessages(parentCtx context.Context) {
 		if agent.IdleSuspendClaimActive || !heldMessageTargetPhaseEligible(agent.Phase) {
 			continue
 		}
+		ready := (state.AgentState{Phase: state.Phase(agent.Phase), Activity: state.Activity(agent.Activity)}).AcceptsInput()
 		if !conduitDeliverOn {
+			if ready {
+				s.scheduleHeldMessageRedrive(agentID)
+			}
 			continue
 		}
 		sessState, serr := s.agentConduitDeliverSessionState(ctx, agent)
 		if serr != nil {
+			if ready {
+				s.scheduleHeldMessageRedrive(agentID)
+			}
 			continue
 		}
 		switch sessState {
 		case agentDeliverSessionReady:
 			s.scheduleHeldMessageRedrive(agentID)
 		case agentDeliverSessionUnsupported:
-			s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit)
+			if ready {
+				s.scheduleHeldMessageRedrive(agentID)
+			} else {
+				s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit)
+			}
+		case agentDeliverSessionNone:
+			if ready {
+				s.scheduleHeldMessageRedrive(agentID)
+			}
 		}
 	}
 }
@@ -603,7 +638,11 @@ func (s *Server) notifyExpiredHeldMessages(ctx context.Context, expired []store.
 			}
 			agentCache[targetID] = agent
 		}
-		s.notifyStoredMessageSenderFailed(ctx, agent, msg, reason)
+		rowReason := reason
+		if msg.DispatchFailureReason != nil && *msg.DispatchFailureReason != "" {
+			rowReason = *msg.DispatchFailureReason
+		}
+		s.notifyStoredMessageSenderFailed(ctx, agent, msg, rowReason)
 	}
 }
 
@@ -649,7 +688,7 @@ const (
 // reconstruction via storedMessageDispatch (A2-S1), back-to-back dispatch, and
 // inter-batch settling (AC A2-3b).
 func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID string) {
-	if s == nil || s.store == nil || agentID == "" || !s.conduitDeliverEnabled() {
+	if s == nil || s.store == nil || agentID == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(parentCtx, messageHoldRedriveTimeout)
@@ -680,17 +719,24 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 		return
 	}
 
-	sessState, err := s.agentConduitDeliverSessionState(ctx, agent)
-	if err != nil {
-		return
+	canRedriveReady := (state.AgentState{Phase: state.Phase(agent.Phase), Activity: state.Activity(agent.Activity)}).AcceptsInput()
+	canRedriveSession := false
+	if s.conduitDeliverEnabled() {
+		sessState, serr := s.agentConduitDeliverSessionState(ctx, agent)
+		if serr == nil {
+			switch sessState {
+			case agentDeliverSessionUnsupported:
+				if !canRedriveReady {
+					s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit)
+					return
+				}
+			case agentDeliverSessionReady:
+				canRedriveSession = true
+			}
+		}
 	}
-	switch sessState {
-	case agentDeliverSessionUnsupported:
-		s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit)
+	if !canRedriveReady && !canRedriveSession {
 		return
-	case agentDeliverSessionNone:
-		return
-	case agentDeliverSessionReady:
 	}
 
 	dispatcher := s.GetDispatcher()
@@ -738,7 +784,7 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 		}
 		// Reschedule only when this pass actually claimed progress (RV3-R1), so an
 		// unswept past-deadline marker can never self-schedule into a tight loop.
-		if claimedAny && !reheldOnTransient && ctx.Err() == nil && s.conduitDeliverEnabled() {
+		if claimedAny && !reheldOnTransient && ctx.Err() == nil {
 			chkCtx, chkCancel := finalizationContext(ctx)
 			stillHeld, herr := s.store.HasAgentDeliveryHold(chkCtx, agentID)
 			chkCancel()
@@ -749,11 +795,19 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 	}()
 
 	claimCtx := store.WithRedriveLeaseOwner(ctx, leaseOwner)
+	switch {
+	case canRedriveReady && canRedriveSession:
+		// Both session and ready holds are eligible; claim in FIFO order.
+	case canRedriveReady:
+		claimCtx = store.WithClaimHoldKinds(claimCtx, store.MessageHoldKindReady)
+	case canRedriveSession:
+		claimCtx = store.WithClaimHoldKinds(claimCtx, store.MessageHoldKindSession)
+	}
 	var pendingSettleIDs []string
 	webMentionCache := newHeldWebMentionCache()
 
 	for {
-		if ctx.Err() != nil || !s.conduitDeliverEnabled() {
+		if ctx.Err() != nil {
 			return
 		}
 		claimLimit := messageHoldClaimBatchSize - len(pendingSettleIDs)
@@ -1006,6 +1060,9 @@ func (s *Server) reholdOrFailClaimedRow(ctx context.Context, agentID string, row
 
 	var target *store.Agent
 	reason := holdFailReasonSessionTimeout
+	if row.HoldKind == store.MessageHoldKindReady {
+		reason = holdFailReasonReadyTimeout
+	}
 	agent, gerr := s.store.GetAgent(finCtx, agentID)
 	switch {
 	case errors.Is(gerr, store.ErrNotFound):

@@ -2030,6 +2030,9 @@ type V1ServerHubConfig struct {
 	// runtime broker's complete heartbeat inventory before the Hub marks it
 	// as having no container (e.g., "3m"; minimum "1m").
 	MissingAgentGrace string `json:"missing_agent_grace,omitempty" yaml:"missing_agent_grace,omitempty" koanf:"missing_agent_grace"`
+	// MessageReadyHold bounds how long a message held awaiting agent harness
+	// readiness (hold_kind=ready) waits before expiring to failed (default "5m").
+	MessageReadyHold string `json:"message_ready_hold,omitempty" yaml:"message_ready_hold,omitempty" koanf:"message_ready_hold"`
 	// StartClaimLeaseTTL is the lease of a start claim; the holder renews it
 	// every third of this (e.g., "90s"; 30s to 5m).
 	StartClaimLeaseTTL string `json:"start_claim_lease_ttl,omitempty" yaml:"start_claim_lease_ttl,omitempty" koanf:"start_claim_lease_ttl"`
@@ -5078,6 +5081,11 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 				gc.Hub.MissingAgentGrace = d
 			}
 		}
+		if v1.Hub.MessageReadyHold != "" {
+			if d, err := time.ParseDuration(v1.Hub.MessageReadyHold); err == nil {
+				gc.Hub.MessageReadyHold = d
+			}
+		}
 		for _, f := range []struct {
 			v   string
 			dst *time.Duration
@@ -5682,6 +5690,9 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 	}
 	if gc.Hub.MissingAgentGrace > 0 {
 		v1Hub.MissingAgentGrace = gc.Hub.MissingAgentGrace.String()
+	}
+	if gc.Hub.MessageReadyHold > 0 {
+		v1Hub.MessageReadyHold = gc.Hub.MessageReadyHold.String()
 	}
 	if c := gc.Hub.Conduit; !c.IsZero() {
 		v1Hub.Conduit = &V1ServerHubConduitConfig{

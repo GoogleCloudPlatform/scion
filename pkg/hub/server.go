@@ -356,6 +356,10 @@ type ServerConfig struct {
 	// existing preempted or evicted exit reason is kept) (default: 3 minutes,
 	// minimum: 1 minute; lower values use the default).
 	MissingAgentGrace time.Duration
+	// MessageReadyHold bounds how long a message held awaiting agent harness
+	// readiness (hold_kind=ready) waits before expiring to failed.
+	// Default: 5 minutes (ptone/scion#10319).
+	MessageReadyHold time.Duration
 	// AutoSuspendStalled controls whether stalled agents are automatically
 	// suspended (container stopped, phase set to "suspended"). Default: false.
 	AutoSuspendStalled bool

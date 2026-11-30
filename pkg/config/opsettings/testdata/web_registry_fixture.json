@@ -272,6 +272,7 @@
     "server.hub.csp_report_raw_samples",
     "server.hub.membership_sweep_report_only",
     "server.hub.missing_agent_grace",
+    "server.hub.message_ready_hold",
     "server.hub.conduit",
     "server.hub.port_proxy",
     "server.hub.sse",

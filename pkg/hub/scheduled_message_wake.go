@@ -347,7 +347,7 @@ func (s *Server) awaitStartInProgress(ctx context.Context, agent *store.Agent) e
 	if err == nil {
 		activity, err = s.waitForAgentReady(ctx, agent.ID, wakeReadyTimeout)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errStillInitializing) {
 		s.messageLog.Warn("wake: the start in progress did not bring the target up",
 			"agent_id", agent.ID, "error", err)
 		return errStartInProgressNotReady

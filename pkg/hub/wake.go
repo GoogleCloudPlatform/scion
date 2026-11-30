@@ -16,11 +16,19 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 )
+
+// errStillInitializing is returned by waitForAgentReady when the readiness
+// timeout expires while the resumed agent is running/initializing (the
+// container is up, but its harness has not reported a ready activity yet).
+// Callers persist the message and hold it in the Hub DB (hold_kind=ready)
+// instead of pushing it into broker memory (ptone/scion#10319).
+var errStillInitializing = errors.New("agent still initializing at readiness timeout")
 
 // legacyResumedPhase is a non-standard phase value that a resuming agent's
 // broker may report instead of the canonical state.PhaseRunning; pkg/agent/run.go
@@ -59,9 +67,9 @@ func (s *Server) waitForAgentReady(ctx context.Context, agentID string, timeout 
 		select {
 		case <-ctx.Done():
 			if initializing && parent.Err() == nil {
-				s.messageLog.Info("wake: agent still initializing at readiness timeout; delivering into broker buffer",
+				s.messageLog.Info("wake: agent still initializing at readiness timeout; holding message until ready",
 					"agent_id", agentID, "timeout", timeout)
-				return state.ActivityInitializing, nil
+				return state.ActivityInitializing, errStillInitializing
 			}
 			return last, fmt.Errorf("timed out waiting for agent to become ready")
 		case <-ticker.C:

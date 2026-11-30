@@ -250,6 +250,11 @@ type AgentDMResult struct {
 	// Outcome is the delivery result state.
 	Outcome AgentDMOutcome
 
+	// Held is true when the message was persisted and placed in an
+	// awaiting_session hold (for example hold_kind=ready after a wake
+	// readiness timeout; ptone/scion#10319).
+	Held bool
+
 	// MessageID is the persisted message's UUID. Empty when Outcome is
 	// AgentDMFailed (no persistence occurred).
 	MessageID string
@@ -561,6 +566,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	// buffered dispatch, which a starting agent receives once up.
 	autoWake := false
 	wakeQueued := false
+	wakeStillInitializing := false
 	if isShellAgent(input.TargetAgent) {
 		return nil, shellAgentNotMessageableError(input.TargetAgent)
 	}
@@ -614,6 +620,9 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 				if awaitErr != nil {
 					return nil, startInProgressDMError(input.TargetAgent, awaitErr)
 				}
+				if agentStillInitializing(input.TargetAgent) {
+					wakeStillInitializing = true
+				}
 				break
 			}
 			wakeResult, wakeErr := s.wakeAgentForDMAuthorized(ctx, input.TargetAgent, s.explicitWakeAuthorize(ctx, input.SenderIdentity))
@@ -626,6 +635,9 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 			if wakeResult != nil && wakeResult.Outcome == WakeDeferred {
 				// Another start is in progress: keep the message, deferred.
 				deferred = true
+			}
+			if wakeResult != nil && wakeResult.StillInitializing {
+				wakeStillInitializing = true
 			}
 		case !input.SkipPhaseGate || input.Type != messages.TypeMention:
 			// SkipPhaseGate applies only to mention deliveries — a non-mention
@@ -908,34 +920,39 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	dctx = withShutdownDrainDispatch(dctx)
 	var dispatchErr error
 	var held bool
-	if isManagedAgentRuntime(input.TargetAgent.Runtime) {
-		// D4: managed runtimes stay unconverted — a managed agent may not
-		// have the scion CLI to fetch with. Unchanged: input.Msg, full body.
-		dispatchErr = s.managedAgentMessage(dctx, input.TargetAgent, input.Msg, input.Urgent || input.Interrupt)
-	} else if dispatcher := s.GetDispatcher(); dispatcher != nil && input.TargetAgent.RuntimeBrokerID != "" {
-		var retryOpts []dispatchRetryOption
-		if !isFanoutMention {
-			retryOpts = append(retryOpts, withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
-				if input.BeforeWake != nil {
-					input.BeforeWake()
-				}
-				wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
-				defer wcancel()
-				if err := s.syncWakeForDM(wctx, target, input.Wake, input.SenderIdentity); err != nil {
-					return nil, nil, err
-				}
-				freshCtx, freshCancel := dispatchContext(ctx, agentDMDispatchTimeout)
-				freshCtx = withDispatchMessageID(freshCtx, msgID)
-				if err := s.refreshHoldLaunchAfterWake(freshCtx, target, msgID, storeMsg); err != nil {
-					freshCancel()
-					return nil, nil, err
-				}
-				return freshCtx, freshCancel, nil
-			}))
+	if wakeStillInitializing {
+		held, dispatchErr = s.holdMessageAwaitingReady(dctx, input.TargetAgent, msgID, storeMsg)
+	}
+	if !held && dispatchErr == nil {
+		if isManagedAgentRuntime(input.TargetAgent.Runtime) {
+			// D4: managed runtimes stay unconverted — a managed agent may not
+			// have the scion CLI to fetch with. Unchanged: input.Msg, full body.
+			dispatchErr = s.managedAgentMessage(dctx, input.TargetAgent, input.Msg, input.Urgent || input.Interrupt)
+		} else if dispatcher := s.GetDispatcher(); dispatcher != nil && input.TargetAgent.RuntimeBrokerID != "" {
+			var retryOpts []dispatchRetryOption
+			if !isFanoutMention {
+				retryOpts = append(retryOpts, withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
+					if input.BeforeWake != nil {
+						input.BeforeWake()
+					}
+					wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
+					defer wcancel()
+					if err := s.syncWakeForDM(wctx, target, input.Wake, input.SenderIdentity); err != nil {
+						return nil, nil, err
+					}
+					freshCtx, freshCancel := dispatchContext(ctx, agentDMDispatchTimeout)
+					freshCtx = withDispatchMessageID(freshCtx, msgID)
+					if err := s.refreshHoldLaunchAfterWake(freshCtx, target, msgID, storeMsg); err != nil {
+						freshCancel()
+						return nil, nil, err
+					}
+					return freshCtx, freshCancel, nil
+				}))
+			}
+			held, dispatchErr = s.holdOrDispatch(dctx, input.TargetAgent, msgID, storeMsg, func() error {
+				return dispatchWithBrokerRetry(withDispatchMessageID(dctx, msgID), s.deliveryMarker(), nil, dispatcher, input.TargetAgent, dispatchMsg.Msg, input.Urgent || input.Interrupt, dispatchMsg, retryOpts...)
+			})
 		}
-		held, dispatchErr = s.holdOrDispatch(dctx, input.TargetAgent, msgID, storeMsg, func() error {
-			return dispatchWithBrokerRetry(withDispatchMessageID(dctx, msgID), s.deliveryMarker(), nil, dispatcher, input.TargetAgent, dispatchMsg.Msg, input.Urgent || input.Interrupt, dispatchMsg, retryOpts...)
-		})
 	}
 
 	// 12. Finalize dispatch state (#1689).
@@ -1081,6 +1098,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	// Return accepted result.
 	return &AgentDMResult{
 		Outcome:            AgentDMAccepted,
+		Held:               held,
 		MessageID:          msgID,
 		Recipient:          storeMsg.Recipient,
 		RecipientID:        storeMsg.RecipientID,
