@@ -135,7 +135,7 @@ type countingEvalSecretBackend struct {
 	reads atomic.Int64
 }
 
-func (c *countingEvalSecretBackend) Get(ctx context.Context, key, scope, scopeID string) (*secret.SecretValue, error) {
+func (c *countingEvalSecretBackend) Get(ctx context.Context, key, scope, scopeID string) (*secret.SecretWithValue, error) {
 	c.reads.Add(1)
 	return c.SecretBackend.Get(ctx, key, scope, scopeID)
 }
