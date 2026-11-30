@@ -43,8 +43,8 @@ This script's job:
 
 from __future__ import annotations
 
-import json
 import os
+import stat
 import sys
 from typing import Any, Callable
 
@@ -91,17 +91,62 @@ AUTH = scion_harness.AuthSpec(
 )
 
 
-def _update_gemini_settings(settings_path: str, gemini_auth_type: str) -> None:
-    """Update ~/.gemini/settings.json with the Gemini-native auth type."""
+def _default_warn(msg: str) -> None:
+    print(f"gemini-cli provision: warning: {msg}", file=sys.stderr)
+
+
+def _load_gemini_settings(settings_path: str) -> dict[str, Any]:
+    """Load ~/.gemini/settings.json, failing closed on unreadable or non-object files.
+
+    Returns {} when settings_path does not exist. Raises OSError when an
+    existing path cannot be read (including unreadable files, directories,
+    FIFOs/special files, or dangling symlinks), is not valid UTF-8 / JSON
+    (e.g. JSONC or deeply nested JSON), or does not decode to a JSON object.
+    """
     expanded = scion_harness.expand_path(settings_path)
-    settings: dict[str, Any] = {}
-    if os.path.isfile(expanded):
-        try:
-            settings = scion_harness.load_json(expanded) or {}
-        except (OSError, json.JSONDecodeError):
-            settings = {}
-    if not isinstance(settings, dict):
-        settings = {}
+    try:
+        os.lstat(expanded)
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise OSError(f"existing {expanded} could not be read: {exc}") from exc
+
+    try:
+        st = os.stat(expanded)
+    except OSError as exc:
+        raise OSError(f"existing {expanded} could not be read: {exc}") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"existing {expanded} could not be read: not a regular file")
+
+    try:
+        loaded = scion_harness.load_json(expanded)
+    except OSError as exc:
+        raise OSError(f"existing {expanded} could not be read: {exc}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise OSError(f"existing {expanded} is not valid JSON: {exc}") from exc
+
+    if not isinstance(loaded, dict):
+        raise OSError(f"existing {expanded} is not a JSON object")
+    return loaded
+
+
+def _update_gemini_settings(
+    settings_path: str,
+    gemini_auth_type: str,
+    warn_fn: Callable[[str], None] | None = None,
+) -> None:
+    """Update ~/.gemini/settings.json with the Gemini-native auth type.
+
+    Fails closed (warns and leaves the file untouched) when an existing
+    settings.json cannot be read or is not a JSON object.
+    """
+    expanded = scion_harness.expand_path(settings_path)
+    warn = warn_fn or _default_warn
+    try:
+        settings = _load_gemini_settings(expanded)
+    except OSError as exc:
+        warn(f"{exc}; leaving settings.json unchanged (skipping auth update)")
+        return
 
     security = settings.get("security")
     if not isinstance(security, dict):
@@ -122,6 +167,37 @@ def _update_gemini_settings(settings_path: str, gemini_auth_type: str) -> None:
         if not auth:
             security.pop("auth", None)
 
+    scion_harness.atomic_write_json(expanded, settings)
+
+
+def _apply_telemetry_settings(
+    settings_path: str,
+    enabled: bool,
+    port: str,
+    warn_fn: Callable[[str], None] | None = None,
+) -> None:
+    """Update the telemetry block in ~/.gemini/settings.json.
+
+    Fails closed (warns and leaves the file untouched) when an existing
+    settings.json cannot be read or is not a JSON object.
+    """
+    expanded = scion_harness.expand_path(settings_path)
+    warn = warn_fn or _default_warn
+    try:
+        settings = _load_gemini_settings(expanded)
+    except OSError as exc:
+        warn(f"{exc}; leaving settings.json unchanged (skipping telemetry update)")
+        return
+
+    settings["telemetry"] = {
+        "enabled": bool(enabled),
+        "target": "local",
+        "otlpEndpoint": f"http://127.0.0.1:{port}",
+        "otlpProtocol": "grpc",
+        "logPrompts": False,
+        "traces": False,
+        "useCollector": False,
+    }
     scion_harness.atomic_write_json(expanded, settings)
 
 
@@ -229,18 +305,18 @@ def _apply_model(ctx: scion_harness.ProvisionContext) -> None:
     here: see _resolve_model() for precedence. When nothing resolves, any
     existing model.name is removed so a refreshed settings.json never keeps
     a stale model.
+
+    Fails closed (warns and leaves the file untouched) when an existing
+    settings.json cannot be read or is not a JSON object.
     """
     model = _resolve_model(ctx)
 
     settings_path = scion_harness.expand_path(GEMINI_SETTINGS_FILE)
-    settings: dict[str, Any] = {}
-    if os.path.isfile(settings_path):
-        try:
-            settings = scion_harness.load_json(settings_path) or {}
-        except (OSError, json.JSONDecodeError):
-            settings = {}
-    if not isinstance(settings, dict):
-        settings = {}
+    try:
+        settings = _load_gemini_settings(settings_path)
+    except OSError as exc:
+        ctx.warn(f"{exc}; leaving settings.json unchanged (skipping model update)")
+        return
 
     model_section = settings.get("model")
     if not isinstance(model_section, dict):
@@ -288,7 +364,7 @@ def _translate_mcp_server(
     Returns None (and logs a warning) when the entry is missing required fields
     or uses an unsupported transport.
     """
-    warn = warn_fn or (lambda msg: print(f"gemini-cli provision: warning: {msg}", file=sys.stderr))
+    warn = warn_fn or _default_warn
     raw_transport = spec.get("transport")
     transport = raw_transport.strip() if isinstance(raw_transport, str) else ""
 
@@ -306,23 +382,13 @@ def _translate_mcp_server(
             out["env"] = {str(k): str(v) for k, v in env.items()}
         return out
 
-    if transport == "sse":
+    if transport in ("sse", "streamable-http"):
         url = spec.get("url")
         if not isinstance(url, str) or not url.strip():
-            warn(f"mcp server {name!r}: sse transport missing url")
+            warn(f"mcp server {name!r}: {transport} transport missing url")
             return None
-        out = {"url": url.strip()}
-        headers = spec.get("headers")
-        if isinstance(headers, dict) and headers:
-            out["headers"] = {str(k): str(v) for k, v in headers.items()}
-        return out
-
-    if transport == "streamable-http":
-        url = spec.get("url")
-        if not isinstance(url, str) or not url.strip():
-            warn(f"mcp server {name!r}: streamable-http transport missing url")
-            return None
-        out = {"httpUrl": url.strip()}
+        url_key = "url" if transport == "sse" else "httpUrl"
+        out = {url_key: url.strip()}
         headers = spec.get("headers")
         if isinstance(headers, dict) and headers:
             out["headers"] = {str(k): str(v) for k, v in headers.items()}
@@ -340,17 +406,7 @@ def _write_mcp_servers(servers: dict[str, dict[str, Any]]) -> None:
     preserving existing user settings and hooks untouched.
     """
     settings_path = scion_harness.expand_path(GEMINI_SETTINGS_FILE)
-    settings: dict[str, Any] = {}
-    if os.path.isfile(settings_path):
-        try:
-            loaded = scion_harness.load_json(settings_path)
-        except (OSError, ValueError) as exc:
-            raise OSError(
-                f"existing {settings_path} is not valid JSON: {exc}"
-            ) from exc
-        if not isinstance(loaded, dict):
-            raise OSError(f"existing {settings_path} is not a JSON object")
-        settings = loaded
+    settings = _load_gemini_settings(settings_path)
 
     mcp_servers = settings.get("mcpServers")
     if not isinstance(mcp_servers, dict):
@@ -366,8 +422,20 @@ def _write_mcp_servers(servers: dict[str, dict[str, Any]]) -> None:
 def provision(ctx: scion_harness.ProvisionContext) -> None:
     resolved = ctx.select_auth(AUTH)
 
+    settings_path = scion_harness.expand_path(GEMINI_SETTINGS_FILE)
+    settings_writable = True
+    try:
+        _load_gemini_settings(settings_path)
+    except OSError as exc:
+        settings_writable = False
+        ctx.warn(
+            f"{exc}; leaving settings.json unchanged "
+            "(auth, telemetry, model, and MCP settings not written)"
+        )
+
     gemini_auth_type = _GEMINI_AUTH_TYPE_MAP.get(resolved.method, "")
-    _update_gemini_settings(GEMINI_SETTINGS_FILE, gemini_auth_type)
+    if settings_writable:
+        _update_gemini_settings(settings_path, gemini_auth_type, ctx.warn)
 
     env = _build_env_overlay(resolved.method, resolved.env_key, ctx.warn)
     tel = scion_harness.resolve_native_telemetry(ctx)
@@ -397,19 +465,8 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
     # stay off either way.
     if enabled:
         env["SCION_USAGE_SOURCE"] = "native"
-    settings_path = scion_harness.expand_path(GEMINI_SETTINGS_FILE)
-    try:
-        settings = scion_harness.load_json(settings_path) if os.path.isfile(settings_path) else {}
-    except (OSError, json.JSONDecodeError):
-        settings = {}
-    if not isinstance(settings, dict):
-        settings = {}
-    settings["telemetry"] = {
-        "enabled": bool(enabled), "target": "local",
-        "otlpEndpoint": f"http://127.0.0.1:{port}", "otlpProtocol": "grpc",
-        "logPrompts": False, "traces": False, "useCollector": False,
-    }
-    scion_harness.atomic_write_json(settings_path, settings)
+    if settings_writable:
+        _apply_telemetry_settings(settings_path, enabled, port, ctx.warn)
     extra: dict[str, Any] | None = None
     if resolved.method == "vertex-ai":
         extra = {"vertex_ai": True}
@@ -425,17 +482,18 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
     ctx.write_outputs(resolved, env=env, extra=extra)
     ctx.info(f"method={resolved.method}")
 
-    # Apply the resolved model to ~/.gemini/settings.json: SCION_MODEL,
-    # else the harness-config default tier (see _resolve_model).
-    _apply_model(ctx)
+    if settings_writable:
+        # Apply the resolved model to ~/.gemini/settings.json: SCION_MODEL,
+        # else the harness-config default tier (see _resolve_model).
+        _apply_model(ctx)
 
-    # Translate and merge universal inputs/mcp-servers.json into
-    # ~/.gemini/settings.json under mcpServers.
-    scion_harness.apply_mcp_translated(
-        ctx,
-        lambda name, spec: _translate_mcp_server(name, spec, ctx.warn),
-        _write_mcp_servers,
-    )
+        # Translate and merge universal inputs/mcp-servers.json into
+        # ~/.gemini/settings.json under mcpServers.
+        scion_harness.apply_mcp_translated(
+            ctx,
+            lambda name, spec: _translate_mcp_server(name, spec, ctx.warn),
+            _write_mcp_servers,
+        )
 
     harness_cfg = ctx.harness_config
     instructions_file = str(harness_cfg.get("instructions_file") or ".gemini/GEMINI.md")
