@@ -88,6 +88,7 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   FLAT_BROKERS_FLAG,
   isFeatureEnabled,
+  systemOneEnabled,
   tokenBudgetsEnabled,
   trajectoryCaptureEnabled,
 } from '../../utils/feature-flags.js';
@@ -115,6 +116,7 @@ import '../shared/resource-import.js';
 import '../shared/injected-skills-panel.js';
 import '../shared/pre-start-hook-list.js';
 import '../shared/token-budgets-panel.js';
+import '../shared/project-system-one-instances-panel.js';
 import {
   fetchProjectGitHub,
   isProjectGitHubConnected,
@@ -349,6 +351,9 @@ export class ScionPageProjectSettings extends LitElement {
   private tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
 
   @state()
+  private systemOneFlagEnabled = systemOneEnabled();
+
+  @state()
   private projectBudgets: UsageBudgetEntry[] = [];
 
   @state()
@@ -468,8 +473,15 @@ export class ScionPageProjectSettings extends LitElement {
         this.projectBudgetsError = null;
       }
     }
+    this.systemOneFlagEnabled = systemOneEnabled();
     this.requestUpdate();
   };
+
+  private get canManageSystemOneInstances(): boolean {
+    return (
+      this.systemOneFlagEnabled && can(this.project?._capabilities, 'manage_system_one_instances')
+    );
+  }
 
   // Agent authorization
   @state()
@@ -1094,6 +1106,7 @@ export class ScionPageProjectSettings extends LitElement {
       }
     }
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
+    this.systemOneFlagEnabled = systemOneEnabled();
     void this.loadProject();
     void this.loadHubPreStartHook();
     void this.loadDropdownTemplates();
@@ -3718,6 +3731,11 @@ export class ScionPageProjectSettings extends LitElement {
     const canEdit = canAny(this.project!._capabilities, 'update', 'manage');
     if (!canEdit) return '';
 
+    const effectiveResourcesTab =
+      this.activeResourcesTab === 'system-one-instances' && !this.canManageSystemOneInstances
+        ? 'env-vars'
+        : this.activeResourcesTab;
+
     return html`
       <div class="section">
         <h2>Project Resources</h2>
@@ -3728,39 +3746,47 @@ export class ScionPageProjectSettings extends LitElement {
             this.activeResourcesTab = (e.detail as { name: string }).name;
           }}
         >
-          <sl-tab slot="nav" panel="env-vars" ?active=${this.activeResourcesTab === 'env-vars'}
+          <sl-tab slot="nav" panel="env-vars" ?active=${effectiveResourcesTab === 'env-vars'}
             >Environment Variables</sl-tab
           >
-          <sl-tab slot="nav" panel="secrets" ?active=${this.activeResourcesTab === 'secrets'}
+          <sl-tab slot="nav" panel="secrets" ?active=${effectiveResourcesTab === 'secrets'}
             >Secrets</sl-tab
           >
-          <sl-tab
-            slot="nav"
-            panel="shared-dirs"
-            ?active=${this.activeResourcesTab === 'shared-dirs'}
+          <sl-tab slot="nav" panel="shared-dirs" ?active=${effectiveResourcesTab === 'shared-dirs'}
             >Shared Directories</sl-tab
           >
-          <sl-tab slot="nav" panel="templates" ?active=${this.activeResourcesTab === 'templates'}
+          <sl-tab slot="nav" panel="templates" ?active=${effectiveResourcesTab === 'templates'}
             >Templates</sl-tab
           >
           <sl-tab
             slot="nav"
             panel="harness-configs"
-            ?active=${this.activeResourcesTab === 'harness-configs'}
+            ?active=${effectiveResourcesTab === 'harness-configs'}
             >Harness Configs</sl-tab
           >
           <sl-tab
             slot="nav"
             panel="pre-start-hooks"
-            ?active=${this.activeResourcesTab === 'pre-start-hooks'}
+            ?active=${effectiveResourcesTab === 'pre-start-hooks'}
             >Pre-Start Hooks</sl-tab
           >
-          <sl-tab slot="nav" panel="gcp-sa" ?active=${this.activeResourcesTab === 'gcp-sa'}
+          <sl-tab slot="nav" panel="gcp-sa" ?active=${effectiveResourcesTab === 'gcp-sa'}
             >GCP Service Accounts</sl-tab
           >
-          <sl-tab slot="nav" panel="skills" ?active=${this.activeResourcesTab === 'skills'}
+          <sl-tab slot="nav" panel="skills" ?active=${effectiveResourcesTab === 'skills'}
             >Skills</sl-tab
           >
+          ${this.canManageSystemOneInstances
+            ? html`
+                <sl-tab
+                  slot="nav"
+                  panel="system-one-instances"
+                  ?active=${effectiveResourcesTab === 'system-one-instances'}
+                  data-tab-system-one-instances
+                  >System One instances</sl-tab
+                >
+              `
+            : nothing}
 
           <sl-tab-panel name="env-vars">
             <scion-env-var-list
@@ -3807,6 +3833,20 @@ export class ScionPageProjectSettings extends LitElement {
               scopeId=${this.projectId}
             ></scion-injected-skills-panel>
           </sl-tab-panel>
+
+          ${this.canManageSystemOneInstances
+            ? html`
+                <sl-tab-panel name="system-one-instances">
+                  ${effectiveResourcesTab === 'system-one-instances'
+                    ? html`
+                        <scion-project-system-one-instances-panel
+                          projectId=${this.projectId}
+                        ></scion-project-system-one-instances-panel>
+                      `
+                    : nothing}
+                </sl-tab-panel>
+              `
+            : nothing}
         </sl-tab-group>
       </div>
     `;
