@@ -266,17 +266,43 @@ func TestTrajectoryRead_AuthzMatrixAndReadAudit(t *testing.T) {
 	require.Equal(t, http.StatusOK, doTrajectoryUserGet(t, srv, dlPath, hubAdminTok).Code)
 	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 3)
 
-	// 7. Scoped UATs are refused (session-only in P5; project.trajectory.read has no UATScope).
-	uatAdmin, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminA.ID), CreateTokenParams{
+	// 7. Scoped UATs: require project_trajectory:read on the agent's project
+	// (p7-followups #7). Without the scope or on another project -> 403; with
+	// project_trajectory:read on projA -> 200 and read-audited.
+	uatWithoutScope, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminA.ID), CreateTokenParams{
 		UserID:   adminA.ID,
-		Name:     "traj-uat-admin-session-only",
+		Name:     "traj-uat-without-scope",
 		Boundary: projectBoundary(projA.ID),
 		Scopes:   []string{"agent:read", "project:read"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, listPath, uatAdmin).Code)
-	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, dlPath, uatAdmin).Code)
+	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, listPath, uatWithoutScope).Code)
+	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, dlPath, uatWithoutScope).Code)
 	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 3)
+
+	uatWithScope, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminA.ID), CreateTokenParams{
+		UserID:   adminA.ID,
+		Name:     "traj-uat-with-scope",
+		Boundary: projectBoundary(projA.ID),
+		Scopes:   []string{"project_trajectory:read"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, doTrajectoryUserGet(t, srv, listPath, uatWithScope).Code)
+	assert.Equal(t, http.StatusOK, doTrajectoryUserGet(t, srv, dlPath, uatWithScope).Code)
+	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 4)
+
+	// UAT with project_trajectory:read on projB cannot read projA's agent.
+	adminB := createTrajectoryTestUserWithRole(t, s, "traj-admin-b@example.com", store.ProjectRoleAdmin, store.RoleScopeProject, projB.ID)
+	uatWrongProject, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminB.ID), CreateTokenParams{
+		UserID:   adminB.ID,
+		Name:     "traj-uat-wrong-project",
+		Boundary: projectBoundary(projB.ID),
+		Scopes:   []string{"project_trajectory:read"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, listPath, uatWrongProject).Code)
+	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, dlPath, uatWrongProject).Code)
+	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 4)
 }
 
 func TestTrajectoryRead_ExperimentOffReturns404(t *testing.T) {

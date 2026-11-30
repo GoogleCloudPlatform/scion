@@ -108,6 +108,12 @@ var windowsAllowed = map[string]bool{
 	"usage.budgets":          true,
 	"usage.budgets.override": true,
 
+	// Track 2 trajectory read/export (ptone/scion#9954):
+	// Purely client-side Hub API calls; local exports use privatefs + pathcanon.
+	"trajectory":        true,
+	"trajectory.list":   true,
+	"trajectory.export": true,
+
 	// Event triggers and webhook endpoints (ptone/scion#8028): pure Hub API
 	// calls, no local writes.
 	"trigger":                       true,

@@ -631,6 +631,13 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 				return "/api/v1/agents/" + f.agentA.ID + "/trajectory/segments/seg-1/download"
 			},
 		},
+		"GET /api/v1/agents/{id}/trajectory/runs/{runId}/sessions/{sessionId}/download": {
+			reason: "user-only audit-logged trajectory ATIF download; refuses agent tokens",
+			method: http.MethodGet,
+			path: func(f *standingCoverageFixture) string {
+				return "/api/v1/agents/" + f.agentA.ID + "/trajectory/runs/run-1/sessions/sess-1/download"
+			},
+		},
 		"POST /api/v1/agents/{id}/workspace/sync-from": {
 			reason: "user/broker-only workspace sync; refuses agent tokens",
 			method: http.MethodPost,

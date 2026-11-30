@@ -4989,6 +4989,14 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		s.handleAgentTrajectorySegmentDownload(w, r, id, route.Suffix.Param)
 	case AgentRouteTrajectoryContent:
 		s.handleAgentTrajectorySegmentContent(w, r, id, route.Suffix.Param)
+	case AgentRouteTrajectoryRuns:
+		s.handleAgentTrajectoryRunsList(w, r, id)
+	case AgentRouteTrajectoryRunSessions:
+		s.handleAgentTrajectoryRunSessionsList(w, r, id, route.Suffix.Param)
+	case AgentRouteTrajectorySessionDownload:
+		s.handleAgentTrajectorySessionATIFDownload(w, r, id, route.Suffix.Param, route.Suffix.SecondParam)
+	case AgentRouteTrajectorySessionContent:
+		s.handleAgentTrajectorySessionATIFContentRead(w, r, id, route.Suffix.Param, route.Suffix.SecondParam)
 
 	case AgentRouteHoldLift:
 		s.handleAgentHoldLift(w, r, id)
