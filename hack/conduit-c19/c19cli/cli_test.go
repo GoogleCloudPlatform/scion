@@ -1551,3 +1551,145 @@ func TestPostHubMessageWithDrainRetry(t *testing.T) {
 		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", "hub-b"))
 	})
 }
+
+// TestBuildPostRetryPolicy_WindowAndVerifiedUpstream pins the production
+// buildPostRetryPolicy wiring used by run():
+//   - before drain trigger -> 0 retries, NonExcused error;
+//   - after drain window (deadline + tolerance) -> 0 retries, NonExcused error (kills M4);
+//   - empty or mislabelled upstream_relay_map -> 0 retries, NonExcused error (kills M5);
+//   - inside drain window with verified upstream mapping -> retries through --hub-url and succeeds.
+func TestBuildPostRetryPolicy_WindowAndVerifiedUpstream(t *testing.T) {
+	ctx := context.Background()
+
+	newMockLB := func(t *testing.T) (*httptest.Server, *atomic.Int32) {
+		t.Helper()
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				w.Header().Set("X-Cdt-Upstream", "hub-b")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":{"code":"unavailable","message":"the server is shutting down; retry shortly"}}`)
+				return
+			}
+			w.Header().Set("X-Cdt-Upstream", "hub-a")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"message_id":"msg-retried-1"}`)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &calls
+	}
+
+	verifiedMap := map[string]string{"hub-a": "hub-a", "hub-b": "hub-b"}
+
+	t.Run("before_drain_trigger_no_retry_and_not_excused", func(t *testing.T) {
+		srv, calls := newMockLB(t)
+		var trigNS, retries atomic.Int64 // trigNS == 0 (drain not triggered)
+		cfg := &cliConfig{
+			HubURL:                 srv.URL,
+			DrainedUpstream:        "hub-b",
+			DrainedRelayID:         "hub-b",
+			DrainDeadline:          200 * time.Millisecond,
+			DrainDeadlineTolerance: 100 * time.Millisecond,
+		}
+		policy := buildPostRetryPolicy(cfg, verifiedMap, &trigNS, &retries)
+		policy.backoffs = []time.Duration{time.Millisecond}
+
+		_, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hi", false, policy)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, st)
+		assert.Equal(t, int64(0), retries.Load())
+		assert.Equal(t, int32(1), calls.Load())
+		assert.False(t, c19driver.ShouldExcuseServingNodeError(false, err, "hub-b", "hub-b", "hub-b"))
+	})
+
+	t.Run("after_drain_window_expired_no_retry_and_not_excused", func(t *testing.T) {
+		srv, calls := newMockLB(t)
+		var trigNS, retries atomic.Int64
+		// Triggered 500ms ago, window is 200ms + 100ms = 300ms -> outside window.
+		trigNS.Store(time.Now().Add(-500 * time.Millisecond).UnixNano())
+		cfg := &cliConfig{
+			HubURL:                 srv.URL,
+			DrainedUpstream:        "hub-b",
+			DrainedRelayID:         "hub-b",
+			DrainDeadline:          200 * time.Millisecond,
+			DrainDeadlineTolerance: 100 * time.Millisecond,
+		}
+		policy := buildPostRetryPolicy(cfg, verifiedMap, &trigNS, &retries)
+		policy.backoffs = []time.Duration{time.Millisecond}
+
+		_, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hi", false, policy)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, st)
+		assert.Equal(t, int64(0), retries.Load(), "refusal after drain window must never retry")
+		assert.Equal(t, int32(1), calls.Load())
+		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", "hub-b"))
+	})
+
+	t.Run("unverified_empty_upstream_map_no_retry_and_not_excused", func(t *testing.T) {
+		srv, calls := newMockLB(t)
+		var trigNS, retries atomic.Int64
+		trigNS.Store(time.Now().UnixNano())
+		cfg := &cliConfig{
+			HubURL:                 srv.URL,
+			DrainedUpstream:        "hub-b",
+			DrainedRelayID:         "hub-b",
+			DrainDeadline:          2 * time.Second,
+			DrainDeadlineTolerance: 1 * time.Second,
+		}
+		policy := buildPostRetryPolicy(cfg, nil, &trigNS, &retries)
+		policy.backoffs = []time.Duration{time.Millisecond}
+
+		_, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hi", false, policy)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, st)
+		assert.Equal(t, int64(0), retries.Load(), "unverified drained upstream (empty map) must never retry")
+		assert.Equal(t, int32(1), calls.Load())
+		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", ""))
+	})
+
+	t.Run("mislabelled_upstream_map_no_retry_and_not_excused", func(t *testing.T) {
+		srv, calls := newMockLB(t)
+		var trigNS, retries atomic.Int64
+		trigNS.Store(time.Now().UnixNano())
+		cfg := &cliConfig{
+			HubURL:                 srv.URL,
+			DrainedUpstream:        "hub-b",
+			DrainedRelayID:         "hub-b",
+			DrainDeadline:          2 * time.Second,
+			DrainDeadlineTolerance: 1 * time.Second,
+		}
+		mislabelled := map[string]string{"hub-b": "hub-a"}
+		policy := buildPostRetryPolicy(cfg, mislabelled, &trigNS, &retries)
+		policy.backoffs = []time.Duration{time.Millisecond}
+
+		_, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hi", false, policy)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, st)
+		assert.Equal(t, int64(0), retries.Load(), "mislabelled drained upstream must never retry")
+		assert.Equal(t, int32(1), calls.Load())
+		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", ""))
+	})
+
+	t.Run("inside_window_and_verified_upstream_retries_and_succeeds", func(t *testing.T) {
+		srv, calls := newMockLB(t)
+		var trigNS, retries atomic.Int64
+		trigNS.Store(time.Now().UnixNano())
+		cfg := &cliConfig{
+			HubURL:                 srv.URL,
+			DrainedUpstream:        "hub-b",
+			DrainedRelayID:         "hub-b",
+			DrainDeadline:          2 * time.Second,
+			DrainDeadlineTolerance: 1 * time.Second,
+		}
+		policy := buildPostRetryPolicy(cfg, verifiedMap, &trigNS, &retries)
+		policy.backoffs = []time.Duration{time.Millisecond}
+
+		id, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hi", false, policy)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, st)
+		assert.Equal(t, "msg-retried-1", id)
+		assert.Equal(t, int64(1), retries.Load())
+		assert.Equal(t, int32(2), calls.Load())
+	})
+}

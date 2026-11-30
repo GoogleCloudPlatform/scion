@@ -328,7 +328,7 @@ func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *test
 		res.Duration = L6BrokerRPCMinDuration
 		rep := BuildReport(res, EvalOptions{
 			CandidateSHA:    "c91627855dbffde889053aa49f3c0f0b5397c7fc",
-			BuildProvenance: &Provenance{BuildRevisionSource: "unavailable"},
+			BuildProvenance: &Provenance{BuildRevision: "c91627855dbffde889053aa49f3c0f0b5397c7fc", BuildRevisionSource: "ldflags"},
 		})
 		return res, findBar(t, rep.Bars, BarBrokerSessionConcurrency)
 	}

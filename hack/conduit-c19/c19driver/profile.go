@@ -146,6 +146,7 @@ type WorkloadParams struct {
 	FlowingBulkTCP             bool              `json:"flowing_bulk_tcp,omitempty"`
 	CandidateSHA               string            `json:"candidate_sha,omitempty"`
 	BuildRevision              string            `json:"build_revision,omitempty"`
+	BuildRevisionSource        string            `json:"build_revision_source,omitempty"`
 	CandidateSHAMismatch       string            `json:"candidate_sha_mismatch,omitempty"`
 	ProfileDeviations          []string          `json:"profile_deviations,omitempty"`
 }
@@ -190,6 +191,8 @@ func EvaluateProfileDeviations(mode Mode, w WorkloadParams) (all []string, byBar
 		add(fmt.Sprintf("candidate_sha_invalid=%q", w.CandidateSHA))
 	} else if w.CandidateSHAMismatch != "" {
 		add(fmt.Sprintf("candidate_sha_mismatch=%s!=%s", w.CandidateSHA, w.BuildRevision))
+	} else if w.BuildRevisionSource == "unavailable" || strings.TrimSpace(w.BuildRevision) == "" {
+		add("candidate_sha_unverified=build_revision_source:unavailable")
 	}
 
 	if w.Agents < p.MinAgents {

@@ -1251,6 +1251,14 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:        "o5_unavailable_build_info_non_waivable_incomplete",
+			wantVerdict: VerdictIncomplete,
+			degrade: func(_ *Result, opts *EvalOptions) {
+				opts.BuildProvenance = &Provenance{BuildRevisionSource: "unavailable"}
+				opts.AllowUnevaluated = append(opts.AllowUnevaluated, BarControlP99Added, BarDeliverErrors)
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -1281,16 +1289,20 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 		assert.Contains(t, findBar(t, rep.Bars, BarDeliverErrors).Observed, "post_drain_retries=2")
 	})
 
-	// Positive counterpart for O5: -buildvcs=false build (unavailable VCS info)
-	// with a valid --candidate-sha PASSes without mismatch, and an abbreviated
-	// prefix matching vcs.revision also PASSes.
-	t.Run("o5_buildvcs_false_and_prefix_match_pass", func(t *testing.T) {
+	// Positive counterpart for O5: an -ldflags-injected build matching
+	// --candidate-sha and an abbreviated prefix matching vcs.revision both PASS,
+	// while build_revision_source="unavailable" records candidate_sha_unverified
+	// and marks FormatTable UNVERIFIED.
+	t.Run("o5_ldflags_and_prefix_match_pass_and_unavailable_marks_unverified", func(t *testing.T) {
 		res, opts := healthyDeliverResult()
-		opts.BuildProvenance = &Provenance{BuildRevisionSource: "unavailable"}
+		opts.BuildProvenance = &Provenance{
+			BuildRevision:       opts.CandidateSHA,
+			BuildRevisionSource: "ldflags",
+		}
 		rep := BuildReport(res, opts)
 		assert.Equal(t, VerdictPassWithWaivers, rep.Verdict, FormatTable(rep))
 		assert.False(t, rep.Provenance.Mismatch)
-		assert.Equal(t, "unavailable", rep.Provenance.BuildRevisionSource)
+		assert.Equal(t, "ldflags", rep.Provenance.BuildRevisionSource)
 		assert.Equal(t, opts.CandidateSHA, rep.Provenance.CandidateSHA)
 
 		res2, opts2 := healthyDeliverResult()
@@ -1298,6 +1310,13 @@ func TestAdversarial_DegradedInputsNeverPass(t *testing.T) {
 		rep2 := BuildReport(res2, opts2)
 		assert.Equal(t, VerdictPassWithWaivers, rep2.Verdict, FormatTable(rep2))
 		assert.False(t, rep2.Provenance.Mismatch)
+
+		res3, opts3 := healthyDeliverResult()
+		opts3.BuildProvenance = &Provenance{BuildRevisionSource: "unavailable"}
+		rep3 := BuildReport(res3, opts3)
+		assert.Equal(t, VerdictIncomplete, rep3.Verdict)
+		assert.Contains(t, rep3.Workload.ProfileDeviations, "candidate_sha_unverified=build_revision_source:unavailable")
+		assert.Contains(t, FormatTable(rep3), "(UNVERIFIED:build_revision_source=unavailable)")
 	})
 
 	// Positive counterpart: 502 ("no HTTP endpoint configured") and 503

@@ -704,29 +704,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	}
 
 	if cfg.Mode == c19driver.ModeDeliver {
-		verifiedDrainedUpstream, _ := c19driver.VerifiedDrainedUpstream(cfg.DrainedUpstream, cfg.DrainedRelayID, upstreamRelayMap)
-		drainTol := cfg.DrainDeadlineTolerance
-		if drainTol <= 0 {
-			drainTol = 5 * time.Second
-		}
-		excusalWindow := cfg.DrainDeadline + drainTol
-		if cfg.DrainDeadline <= 0 {
-			excusalWindow = 0
-		}
-		postRetryPolicy := &postDrainRetryPolicy{
-			inDrainWindow: func() bool {
-				trig := drainTriggeredNS.Load()
-				if trig <= 0 || excusalWindow <= 0 {
-					return false
-				}
-				return time.Since(time.Unix(0, trig)) <= excusalWindow
-			},
-			verifiedDrainedUpstream: verifiedDrainedUpstream,
-			retryHubURL:             cfg.HubURL,
-			maxRetries:              defaultMaxDrainPOSTRetries,
-			backoffs:                defaultDrainPOSTRetryBackoffs,
-			onRetry:                 func() { msgPOSTDrainRetries.Add(1) },
-		}
+		postRetryPolicy := buildPostRetryPolicy(cfg, upstreamRelayMap, &drainTriggeredNS, &msgPOSTDrainRetries)
 		driverCfg.Deliver = makeLiveDeliver(httpClient, cfg, flusher, recordMsgID, &msgPOSTAttempts, postRetryPolicy)
 		driverCfg.DeliverBaselineProbe = makeLiveDeliverBaselineProbe(httpClient, cfg, flusher, recordMsgID, &msgPOSTAttempts)
 		driverCfg.FlusherAttemptStats = flusher.AttemptStats
@@ -880,6 +858,43 @@ type postDrainRetryPolicy struct {
 	maxRetries              int
 	backoffs                []time.Duration
 	onRetry                 func()
+}
+
+// buildPostRetryPolicy constructs the production drain-window POST /message
+// retry policy used by run(), binding the drain-window time check against
+// drainTriggeredNS and cross-validating cfg.DrainedUpstream against
+// upstreamRelayMap before permitting any retry.
+func buildPostRetryPolicy(cfg *cliConfig, upstreamRelayMap map[string]string, drainTriggeredNS *atomic.Int64, retries *atomic.Int64) *postDrainRetryPolicy {
+	verifiedDrainedUpstream, _ := c19driver.VerifiedDrainedUpstream(cfg.DrainedUpstream, cfg.DrainedRelayID, upstreamRelayMap)
+	drainTol := cfg.DrainDeadlineTolerance
+	if drainTol <= 0 {
+		drainTol = 5 * time.Second
+	}
+	excusalWindow := cfg.DrainDeadline + drainTol
+	if cfg.DrainDeadline <= 0 {
+		excusalWindow = 0
+	}
+	return &postDrainRetryPolicy{
+		inDrainWindow: func() bool {
+			if drainTriggeredNS == nil {
+				return false
+			}
+			trig := drainTriggeredNS.Load()
+			if trig <= 0 || excusalWindow <= 0 {
+				return false
+			}
+			return time.Since(time.Unix(0, trig)) <= excusalWindow
+		},
+		verifiedDrainedUpstream: verifiedDrainedUpstream,
+		retryHubURL:             cfg.HubURL,
+		maxRetries:              defaultMaxDrainPOSTRetries,
+		backoffs:                defaultDrainPOSTRetryBackoffs,
+		onRetry: func() {
+			if retries != nil {
+				retries.Add(1)
+			}
+		},
+	}
 }
 
 // makeLiveDeliver posts real user messages via POST /api/v1/agents/{id}/message

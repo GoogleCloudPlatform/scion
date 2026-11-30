@@ -520,6 +520,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		FlowingBulkTCP:             res.FlowingBulkEnabled,
 		CandidateSHA:               r.Provenance.CandidateSHA,
 		BuildRevision:              r.Provenance.BuildRevision,
+		BuildRevisionSource:        r.Provenance.BuildRevisionSource,
 		CandidateSHAMismatch:       r.Provenance.MismatchDetail,
 	}
 	allDevs, devsByBar := EvaluateProfileDeviations(r.Mode, r.Workload)
@@ -2164,6 +2165,8 @@ func FormatTable(r Report) string {
 		meta += fmt.Sprintf(" candidate_sha=%s", r.Provenance.CandidateSHA)
 		if r.Provenance.Mismatch {
 			meta += "(MISMATCH)"
+		} else if r.Provenance.BuildRevisionSource == "unavailable" || strings.TrimSpace(r.Provenance.BuildRevision) == "" {
+			meta += "(UNVERIFIED:build_revision_source=unavailable)"
 		}
 	}
 	fmt.Fprintf(&sb, "C19 Load Report [%s] mode=%s run_tag=%s agents=%d duration=%dms client_rpc_conc=%d broker_session_rpc_conc=%d%s\n",
