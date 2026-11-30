@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -1021,6 +1022,34 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	require.NoError(t, err)
 	f.trajectorySegment = trajCommitted.ID
 
+	// Seed one converted ATIF session index and object for f.agent/li-run so
+	// the trajectory runs/sessions/download entry points reach 200 for
+	// admitting bearer tokens.
+	if stor := srv.GetStorage(); stor != nil {
+		liHubID := srv.usageLedgerHubID()
+		liATIFPath := l1.ATIFObjectPath(liHubID, f.project, f.agent, "li-run", l1.SessionKey(".claude/projects/-workspace/sess.jsonl"), "claude-1", 1, "json", "gzip")
+		_, err := stor.Upload(ctx, liATIFPath, bytes.NewReader([]byte("li-atif-bytes")), storage.UploadOptions{ContentType: "application/gzip"})
+		require.NoError(t, err)
+		idxBytes, err := json.Marshal(l1.SessionIndex{
+			SchemaVersion:     l1.SessionIndexSchemaVersion,
+			RunID:             "li-run",
+			ParserVersion:     "claude-1",
+			InventorySeq:      1,
+			ATIFSchemaVersion: "ATIF-v1.8",
+			FileFormat:        "json",
+			Sessions: []l1.SessionIndexEntry{{
+				SessionID:          "li-sess",
+				NativeRelativePath: ".claude/projects/-workspace/sess.jsonl",
+				ATIFObject:         &liATIFPath,
+				StepCount:          1,
+				NormalizeStatus:    "ok",
+			}},
+		})
+		require.NoError(t, err)
+		_, err = stor.Upload(ctx, l1.CompletionMarkerObjectPath(liHubID, f.project, f.agent, "li-run", "claude-1", 1), bytes.NewReader(idxBytes), storage.UploadOptions{ContentType: "application/json"})
+		require.NoError(t, err)
+	}
+
 	// Hub test identities: turn the feature on (--test-mode=member)
 	// and seed one live identity. Its issuer is the bearer matrix's
 	// super-admin (newBearerMatrixFixture), so that user's hub token may
@@ -1310,18 +1339,22 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{projectId}/agents/{id}/message":                     {"projectId": f.project, "id": f.agent},
 
 		// --- agent self-access family (agent JWT routes) ---
-		"/api/v1/agents/{id}/token/refresh":                            {"id": f.agent},
-		"/api/v1/agents/{id}/refresh-token":                            {"id": f.agent},
-		"/api/v1/agents/{id}/outbound-message":                         {"id": f.agent},
-		"/api/v1/agents/{id}/metrics":                                  {"id": f.agent},
-		"/api/v1/agents/{id}/usage/events":                             {"id": f.agent},
-		"/api/v1/agents/{id}/usage/capabilities":                       {"id": f.agent},
-		"/api/v1/agents/{id}/trajectory/segments:prepare":              {"id": f.agent},
-		"/api/v1/agents/{id}/trajectory/segments:commit":               {"id": f.agent},
-		"/api/v1/agents/{id}/trajectory/segments":                      {"id": f.agent},
-		"/api/v1/agents/{id}/trajectory/segments/{segmentId}/download": {"id": f.agent, "segmentId": f.trajectorySegment},
-		"/api/v1/agents/{id}/trajectory/segments/{segmentId}/content":  {"id": f.agent, "segmentId": f.trajectorySegment},
-		"/api/v1/projects/{projectId}/agents/{id}/outbound-message":    {"projectId": f.project, "id": f.agent},
+		"/api/v1/agents/{id}/token/refresh":                                         {"id": f.agent},
+		"/api/v1/agents/{id}/refresh-token":                                         {"id": f.agent},
+		"/api/v1/agents/{id}/outbound-message":                                      {"id": f.agent},
+		"/api/v1/agents/{id}/metrics":                                               {"id": f.agent},
+		"/api/v1/agents/{id}/usage/events":                                          {"id": f.agent},
+		"/api/v1/agents/{id}/usage/capabilities":                                    {"id": f.agent},
+		"/api/v1/agents/{id}/trajectory/segments:prepare":                           {"id": f.agent},
+		"/api/v1/agents/{id}/trajectory/segments:commit":                            {"id": f.agent},
+		"/api/v1/agents/{id}/trajectory/segments":                                   {"id": f.agent},
+		"/api/v1/agents/{id}/trajectory/segments/{segmentId}/download":              {"id": f.agent, "segmentId": f.trajectorySegment},
+		"/api/v1/agents/{id}/trajectory/segments/{segmentId}/content":               {"id": f.agent, "segmentId": f.trajectorySegment},
+		"/api/v1/agents/{id}/trajectory/runs":                                       {"id": f.agent},
+		"/api/v1/agents/{id}/trajectory/runs/{runId}/sessions":                      {"id": f.agent, "runId": "li-run"},
+		"/api/v1/agents/{id}/trajectory/runs/{runId}/sessions/{sessionId}/download": {"id": f.agent, "runId": "li-run", "sessionId": "li-sess"},
+		"/api/v1/agents/{id}/trajectory/runs/{runId}/sessions/{sessionId}/content":  {"id": f.agent, "runId": "li-run", "sessionId": "li-sess"},
+		"/api/v1/projects/{projectId}/agents/{id}/outbound-message":                 {"projectId": f.project, "id": f.agent},
 
 		// --- agent lifecycle family ---
 		"/api/v1/agents/{id}/start":                            {"id": f.agentLifecycle},

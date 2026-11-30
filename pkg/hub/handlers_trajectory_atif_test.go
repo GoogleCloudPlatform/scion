@@ -33,6 +33,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -73,16 +74,17 @@ func setupATIFReadFixture(t *testing.T) *atifTestFixture {
 	require.NoError(t, err)
 	srv.setExperimentRegistry(reg)
 
-	stor, err := storage.NewLocalStorage(storage.Config{
+	stor, err := storage.NewLocal(storage.Config{
 		Provider:  storage.ProviderLocal,
+		Bucket:    "local",
 		LocalPath: t.TempDir(),
 	})
 	require.NoError(t, err)
 	srv.SetStorage(stor)
 
-	projA := &store.Project{ID: api.NewUUID(), Name: "Proj A", Slug: "proj-a", Visibility: store.VisibilityPrivate}
+	projA := &store.Project{ID: api.NewUUID(), Name: "Proj A", Slug: "proj-a"}
 	require.NoError(t, s.CreateProject(ctx, projA))
-	projB := &store.Project{ID: api.NewUUID(), Name: "Proj B", Slug: "proj-b", Visibility: store.VisibilityPrivate}
+	projB := &store.Project{ID: api.NewUUID(), Name: "Proj B", Slug: "proj-b"}
 	require.NoError(t, s.CreateProject(ctx, projB))
 
 	agentA := &store.Agent{
@@ -91,27 +93,34 @@ func setupATIFReadFixture(t *testing.T) *atifTestFixture {
 		Name:      "ATIF Agent A",
 		ProjectID: projA.ID,
 		RunID:     "run-converted",
-		Phase:     string(api.PhaseRunning),
+		OwnerID:   DevUserID,
+		CreatedBy: DevUserID,
 	}
 	require.NoError(t, s.CreateAgent(ctx, agentA))
 
-	agentTok, err := srv.agentTokenService.GenerateAgentToken(agentA.ID, projA.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+	agentTok, cred, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
+		AgentID:   agentA.ID,
+		ProjectID: projA.ID,
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+	}, agentA.RunID)
 	require.NoError(t, err)
+	require.NoError(t, s.CreateAgentCredential(ctx, cred))
 
 	mkUser := func(email, roleName, scopeType, scopeID string) *store.User {
 		u := &store.User{ID: api.NewUUID(), Email: email, DisplayName: email, Role: store.UserRoleMember, Status: "active"}
 		require.NoError(t, s.CreateUser(ctx, u))
 		if roleName != "" {
-			role, err := s.GetRoleByName(ctx, roleName)
+			role, err := s.GetRoleDefinitionByName(ctx, roleName, scopeType)
 			require.NoError(t, err)
-			require.NoError(t, s.CreateRoleBinding(ctx, &store.RoleBinding{
-				ID:            api.NewUUID(),
-				RoleID:        role.ID,
-				PrincipalType: store.PrincipalTypeUser,
-				PrincipalID:   u.ID,
-				ScopeType:     scopeType,
-				ScopeID:       scopeID,
-			}))
+			_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+				ID:               api.NewUUID(),
+				RoleDefinitionID: role.ID,
+				PrincipalType:    "user",
+				PrincipalID:      u.ID,
+				ScopeType:        scopeType,
+				ScopeID:          scopeID,
+			})
+			require.NoError(t, err)
 		}
 		return u
 	}
@@ -135,9 +144,9 @@ func setupATIFReadFixture(t *testing.T) *atifTestFixture {
 
 func (f *atifTestFixture) sessionTok(t *testing.T, u *store.User) string {
 	t.Helper()
-	tok, err := f.srv.userTokenService.GenerateTokenPair(u.ID, u.Email, u.DisplayName, u.Role, ClientTypeWeb)
+	tok, _, _, err := f.srv.userTokenService.GenerateTokenPair(u.ID, u.Email, u.DisplayName, u.Role, ClientTypeWeb)
 	require.NoError(t, err)
-	return tok.AccessToken
+	return tok
 }
 
 func (f *atifTestFixture) doGet(t *testing.T, reqPath, bearer string) *httptest.ResponseRecorder {
@@ -206,9 +215,11 @@ func (f *atifTestFixture) commitRawSegment(t *testing.T, runID, harness, relPath
 
 func (f *atifTestFixture) listATIFAudits(t *testing.T, targetID string) []*store.MutationAuditRecord {
 	t.Helper()
-	rows, err := f.s.ListMutationAudits(context.Background(), store.MutationAuditFilter{
+	rows, _, err := f.s.ListMutationAudits(context.Background(), store.MutationAuditFilter{
 		MutationType: mutationTypeTrajectoryATIFRead,
+		TargetType:   trajectoryATIFReadAuditTargetType,
 		TargetID:     targetID,
+		Limit:        50,
 	})
 	require.NoError(t, err)
 	return rows
@@ -607,7 +618,7 @@ func TestTrajectoryATIF_PathContainmentAndAuditFailureBlocksDownload(t *testing.
 		}},
 	})
 	escRec := f.doGet(t, telemetrycontract.TrajectorySessionATIFDownloadAgentPath(f.agentA.ID, runEscape, "sess-bad"), tok)
-	assert.Equal(t, http.StatusInternalServerError, escRec.Code)
+	assert.Equal(t, http.StatusBadGateway, escRec.Code)
 	assert.Empty(t, f.listATIFAudits(t, runEscape+"/sess-bad"))
 
 	// 2. Audit write failure blocks URL issuance with 500.
@@ -626,11 +637,16 @@ func TestTrajectoryATIF_PathContainmentAndAuditFailureBlocksDownload(t *testing.
 			StepCount:          1,
 		}},
 	})
-	installStoreFault(t, f.srv, func(h *storeFaultHooks) {
-		h.OnCreateMutationAudit = func(ctx context.Context, record *store.MutationAuditRecord) error {
-			return errors.New("audit store unavailable")
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: sw,
+			OnCreateMutationAudit: func(ctx context.Context, record *store.MutationAuditRecord) error {
+				return errors.New("audit store unavailable")
+			},
 		}
 	})
+	fault.Arm()
 	failRec := f.doGet(t, telemetrycontract.TrajectorySessionATIFDownloadAgentPath(f.agentA.ID, runAudit, "sess-1"), tok)
 	assert.Equal(t, http.StatusInternalServerError, failRec.Code)
 	assert.NotContains(t, failRec.Body.String(), "sig=")

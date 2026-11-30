@@ -292,7 +292,6 @@ func TestTrajectoryRead_AuthzMatrixAndReadAudit(t *testing.T) {
 	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 4)
 
 	// UAT with project_trajectory:read on projB cannot read projA's agent.
-	adminB := createTrajectoryTestUserWithRole(t, s, "traj-admin-b@example.com", store.ProjectRoleAdmin, store.RoleScopeProject, projB.ID)
 	uatWrongProject, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminB.ID), CreateTokenParams{
 		UserID:   adminB.ID,
 		Name:     "traj-uat-wrong-project",
