@@ -668,6 +668,12 @@ func TestCLI_Plumbing_BrokerRPCConcurrency(t *testing.T) {
 	agentsFile := writeAgentsFixture(t, 4)
 
 	const wantConc = 128
+	// Use a 600ms handler hold over a 2s window so the per-RPC duty cycle
+	// (hold / (hold + HTTP+WS turnaround)) stays well above 116/128 (90.6%)
+	// even under -race and CPU contention, and so the 100ms steady-state
+	// sampler collects ~14 samples after the 600ms ramp-up. Keep the default
+	// 4 Hz control-probe rate (~8 probes over 2s, matching the original 800ms
+	// run's ~8 probes).
 	cfg, err := parseFlags([]string{
 		"--mode=broker-rpc",
 		"--hub-url=" + hub.server.URL,
@@ -675,11 +681,11 @@ func TestCLI_Plumbing_BrokerRPCConcurrency(t *testing.T) {
 		"--user-token=user-tok",
 		"--broker-id=broker-1",
 		"--broker-secret=super-secret-key",
-		"--duration=800ms",
+		"--duration=2s",
 		"--rpc-concurrency=" + strconv.Itoa(wantConc),
-		"--broker-rpc-latency=120ms",
+		"--broker-rpc-latency=600ms",
 		"--baseline-samples=25",
-		"--control-probe-rate=10",
+		"--control-probe-rate=4",
 		"--stalled-tunnel=false",
 	}, func(string) string { return "" }, io.Discard)
 	require.NoError(t, err)

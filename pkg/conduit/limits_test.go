@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -336,6 +337,361 @@ func TestMaxConcurrentRPCs(t *testing.T) {
 	close(h.release)
 	if r := waitCall(t, first); r.err != nil || r.resp.GetStatus() != 200 {
 		t.Fatalf("first call = %v, %v", r.resp, r.err)
+	}
+}
+
+// TestMaxConcurrentRPCs_SlotReleasedBeforeReply: a caller strictly bounded to
+// MaxConcurrentRPCs in-flight calls must never see a spurious 429 when sending
+// the next RPC immediately after receiving a reply.
+func TestMaxConcurrentRPCs_SlotReleasedBeforeReply(t *testing.T) {
+	t.Run("deterministic_at_writer_claim", func(t *testing.T) {
+		var calls atomic.Int32
+		firstRan := make(chan struct{})
+		secondEntered := make(chan struct{})
+		h := RPCHandlerFunc(func(context.Context, *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+			switch calls.Add(1) {
+			case 1:
+				close(firstRan)
+			case 2:
+				close(secondEntered)
+			}
+			return &conduitv1.RpcResponse{Status: 200}
+		})
+		pingAtWriter := make(chan struct{})
+		releasePing := make(chan struct{})
+		replyAtWriter := make(chan struct{})
+		releaseReply := make(chan struct{})
+		var pingOnce, replyOnce, releasePingOnce, releaseReplyOnce sync.Once
+		ic := func(dir Direction, f *conduitv1.Frame) []*conduitv1.Frame {
+			if dir == Outbound && f.GetPing() != nil {
+				pingOnce.Do(func() {
+					close(pingAtWriter)
+					<-releasePing
+				})
+			}
+			if dir == Outbound && f.GetRpcResponse() != nil && f.GetRpcResponse().GetStatus() == 200 {
+				replyOnce.Do(func() {
+					close(replyAtWriter)
+					<-releaseReply
+				})
+			}
+			return []*conduitv1.Frame{f}
+		}
+		p := newPair(t, Config{}, Config{RPCHandler: h, MaxConcurrentRPCs: 1, Interceptor: ic, WriteWait: time.Hour})
+		defer releasePingOnce.Do(func() { close(releasePing) })
+		defer releaseReplyOnce.Do(func() { close(releaseReply) })
+
+		// Phase 1: stall writeLoop on a Ping so the first reply queues behind it
+		// unclaimed. The slot must remain occupied until writeLoop claims the reply
+		// (releasing after enqueue/before claim would let a second call slip in).
+		p.relay.sendInternal(&conduitv1.Frame{Body: &conduitv1.Frame_Ping{Ping: &conduitv1.Ping{Nonce: 1}}})
+		select {
+		case <-pingAtWriter:
+		case <-time.After(5 * time.Second):
+			t.Fatal("ping did not reach writer")
+		}
+
+		first := goCall(p.dialer)
+		select {
+		case <-firstRan:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first handler did not run")
+		}
+		eventually(t, "first reply queued behind ping", func() bool {
+			return p.relay.Stats().QueuedControlBytes > 0
+		})
+		// While the first reply is queued and unclaimed, a concurrent call must
+		// be refused with 429 (not admitted into the handler).
+		excess := goCall(p.dialer)
+		eventually(t, "excess call queued 429 while first reply unclaimed", func() bool {
+			// Wait until the relay has read and handled the excess request.
+			return calls.Load() >= 2 || p.relay.Stats().QueuedControlBytes > 30
+		})
+		p.relay.mu.Lock()
+		queuedInFlight := len(p.relay.inboundRPC)
+		p.relay.mu.Unlock()
+		if queuedInFlight != 1 || calls.Load() != 1 {
+			t.Fatalf("while first reply unclaimed: len(inboundRPC)=%d calls=%d; want 1, 1", queuedInFlight, calls.Load())
+		}
+
+		// Phase 2: unblock the Ping so writeLoop claims the first reply frame
+		// (and stalls in Interceptor before WriteFrame). At that exact point the
+		// slot must already be free so a new call is admitted immediately.
+		releasePingOnce.Do(func() { close(releasePing) })
+		select {
+		case <-replyAtWriter:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first reply did not reach writer")
+		}
+
+		p.relay.mu.Lock()
+		inFlight := len(p.relay.inboundRPC)
+		p.relay.mu.Unlock()
+		if inFlight != 0 {
+			t.Fatalf("len(inboundRPC) at writer = %d; want 0 (slot not released before write)", inFlight)
+		}
+
+		second := goCall(p.dialer)
+		select {
+		case <-secondEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("second call was not admitted after first reply was claimed by writer")
+		}
+
+		releaseReplyOnce.Do(func() { close(releaseReply) })
+		if r := waitCall(t, first); r.err != nil || r.resp.GetStatus() != 200 {
+			t.Fatalf("first call = %v, %v; want 200", r.resp, r.err)
+		}
+		if r := waitCall(t, excess); r.err != nil || r.resp.GetStatus() != 429 {
+			t.Fatalf("excess call while reply unclaimed = %v, %v; want 429", r.resp, r.err)
+		}
+		if r := waitCall(t, second); r.err != nil || r.resp.GetStatus() != 200 {
+			t.Fatalf("second call = %v, %v; want 200", r.resp, r.err)
+		}
+	})
+
+	t.Run("concurrent_at_cap_no_429", func(t *testing.T) {
+		const maxConc = 8
+		h := RPCHandlerFunc(func(context.Context, *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+			return &conduitv1.RpcResponse{Status: 200}
+		})
+		p := newPair(t, Config{}, Config{RPCHandler: h, MaxConcurrentRPCs: maxConc})
+		errCh := make(chan error, maxConc)
+		var wg sync.WaitGroup
+		for w := range maxConc {
+			wg.Add(1)
+			go func(worker int) {
+				defer wg.Done()
+				for i := range 250 {
+					resp, err := p.dialer.Call(context.Background(), &conduitv1.RpcRequest{})
+					if err != nil {
+						errCh <- fmt.Errorf("worker %d call %d: err = %v", worker, i, err)
+						return
+					}
+					if resp.GetStatus() != 200 {
+						errCh <- fmt.Errorf("worker %d call %d: status = %d; want 200", worker, i, resp.GetStatus())
+						return
+					}
+				}
+			}(w)
+		}
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestMaxConcurrentRPCs_ReplyBacklogBounded: when the outbound writer is
+// stalled, queued/blocked RPC replies remain counted against MaxConcurrentRPCs
+// so inbound handlers and reply memory cannot grow without bound.
+func TestMaxConcurrentRPCs_ReplyBacklogBounded(t *testing.T) {
+	var ran atomic.Int32
+	h := RPCHandlerFunc(func(context.Context, *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+		ran.Add(1)
+		return &conduitv1.RpcResponse{Status: 200, Body: make([]byte, 4096)}
+	})
+	var inboundReqs atomic.Int32
+	atWriter := make(chan struct{})
+	release := make(chan struct{})
+	var interceptOnce sync.Once
+	var releaseOnce sync.Once
+	ic := func(dir Direction, f *conduitv1.Frame) []*conduitv1.Frame {
+		if dir == Inbound && f.GetRpcRequest() != nil {
+			inboundReqs.Add(1)
+		}
+		if dir == Outbound && f.GetRpcResponse() != nil && f.GetRpcResponse().GetStatus() == 200 {
+			interceptOnce.Do(func() {
+				close(atWriter)
+				<-release
+			})
+		}
+		return []*conduitv1.Frame{f}
+	}
+	p := newPair(t, Config{}, Config{RPCHandler: h, MaxConcurrentRPCs: 1, BufferBudget: 1024, Interceptor: ic, WriteWait: time.Hour})
+	defer releaseOnce.Do(func() { close(release) })
+
+	const totalCalls = 50
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var okCount, tooManyCount atomic.Int32
+	var wg sync.WaitGroup
+	for range totalCalls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := p.dialer.Call(ctx, &conduitv1.RpcRequest{})
+			if err != nil {
+				return
+			}
+			switch resp.GetStatus() {
+			case 200:
+				okCount.Add(1)
+			case 429:
+				tooManyCount.Add(1)
+			}
+		}()
+	}
+
+	select {
+	case <-atWriter:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first reply did not reach writer")
+	}
+	// Wait until all 50 requests have been read by the relay while the writer
+	// is still stalled. At most 2 handlers may run: 1 held at Interceptor whose
+	// slot was claimed + 1 holding the single MaxConcurrentRPCs slot while its
+	// reply waits on the stalled writer/BufferBudget. The remaining 48 must be
+	// refused with 429 (queued behind the stalled writer).
+	eventually(t, "all requests read by relay while writer stalled", func() bool {
+		return inboundReqs.Load() == totalCalls
+	})
+	if n := ran.Load(); n > 2 {
+		t.Fatalf("cap exceeded: %d handlers ran while replies were unsent (want <= 2)", n)
+	}
+
+	releaseOnce.Do(func() { close(release) })
+	wg.Wait()
+	if got := okCount.Load(); got < 1 || got > 2 {
+		t.Fatalf("ok responses = %d; want 1..2", got)
+	}
+	if got := okCount.Load() + tooManyCount.Load(); got != totalCalls {
+		t.Fatalf("ok (%d) + 429 (%d) = %d; want %d", okCount.Load(), tooManyCount.Load(), got, totalCalls)
+	}
+}
+
+// TestMaxConcurrentRPCs_DrainDeliversQueuedReply: a draining session must not
+// close while an inbound RPC reply is queued in the scheduler, and must write
+// the reply before closing as drained.
+func TestMaxConcurrentRPCs_DrainDeliversQueuedReply(t *testing.T) {
+	handlerRan := make(chan struct{})
+	h := RPCHandlerFunc(func(context.Context, *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+		close(handlerRan)
+		return &conduitv1.RpcResponse{Status: 200, Body: []byte("drained-ok")}
+	})
+	pingAtWriter := make(chan struct{})
+	releasePing := make(chan struct{})
+	var pingOnce sync.Once
+	var releaseOnce sync.Once
+	ic := func(dir Direction, f *conduitv1.Frame) []*conduitv1.Frame {
+		if dir == Outbound && f.GetPing() != nil {
+			pingOnce.Do(func() {
+				close(pingAtWriter)
+				<-releasePing
+			})
+		}
+		return []*conduitv1.Frame{f}
+	}
+	p := newPair(t, Config{}, Config{RPCHandler: h, MaxConcurrentRPCs: 1, Interceptor: ic, WriteWait: time.Hour})
+	defer releaseOnce.Do(func() { close(releasePing) })
+
+	// Stall writeLoop on an outbound Ping so the RPC reply queues behind it
+	// without being claimed yet.
+	p.relay.sendInternal(&conduitv1.Frame{Body: &conduitv1.Frame_Ping{Ping: &conduitv1.Ping{Nonce: 1}}})
+	select {
+	case <-pingAtWriter:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ping did not reach writer")
+	}
+
+	call := goCall(p.dialer)
+	select {
+	case <-handlerRan:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not run")
+	}
+	// Wait until the reply is queued behind the blocked Ping (inboundRPC still
+	// holds the request and scheduler has a queued control frame).
+	eventually(t, "rpc reply queued in scheduler", func() bool {
+		return p.relay.Stats().QueuedControlBytes > 0
+	})
+
+	// Initiate drain while the reply is queued and unclaimed.
+	if err := p.relay.GoAway(GoAwayOptions{Code: CloseRelayRestart, Reason: "draining", DrainDeadline: 5 * time.Second}); err != nil {
+		t.Fatalf("GoAway: %v", err)
+	}
+	p.relay.mu.Lock()
+	closingEarly := p.relay.closing
+	p.relay.mu.Unlock()
+	if closingEarly {
+		t.Fatal("draining session queued close-after-flush while inbound RPC reply was still unclaimed")
+	}
+	select {
+	case <-p.relay.Done():
+		t.Fatal("session closed before queued RPC reply was written")
+	default:
+	}
+
+	// Unblock writeLoop: Ping writes, then RPC reply is claimed (triggering
+	// closeIfDrained -> sentinel queued behind reply), then reply writes, then
+	// session closes cleanly as drained.
+	releaseOnce.Do(func() { close(releasePing) })
+	r := waitCall(t, call)
+	if r.err != nil || r.resp.GetStatus() != 200 || string(r.resp.GetBody()) != "drained-ok" {
+		t.Fatalf("call during drain = %v, %v; want 200 drained-ok", r.resp, r.err)
+	}
+	select {
+	case <-p.relay.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("draining session did not close after queued reply was written")
+	}
+}
+
+// TestMaxConcurrentRPCs_CloseWhileReplyQueued: closing a session while replies
+// are queued or blocked on BufferBudget cleans up inboundRPC cleanly without
+// leaking slots or double-releasing.
+func TestMaxConcurrentRPCs_CloseWhileReplyQueued(t *testing.T) {
+	var entered atomic.Int32
+	h := RPCHandlerFunc(func(context.Context, *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+		entered.Add(1)
+		return &conduitv1.RpcResponse{Status: 200, Body: make([]byte, 4096)}
+	})
+	atWriter := make(chan struct{})
+	release := make(chan struct{})
+	var interceptOnce sync.Once
+	var releaseOnce sync.Once
+	ic := func(dir Direction, f *conduitv1.Frame) []*conduitv1.Frame {
+		if dir == Outbound && f.GetRpcResponse() != nil && f.GetRpcResponse().GetStatus() == 200 {
+			interceptOnce.Do(func() {
+				close(atWriter)
+				<-release
+			})
+		}
+		return []*conduitv1.Frame{f}
+	}
+	p := newPair(t, Config{}, Config{RPCHandler: h, MaxConcurrentRPCs: 1, BufferBudget: 1024, Interceptor: ic, WriteWait: time.Hour})
+	defer releaseOnce.Do(func() { close(release) })
+
+	c1 := goCall(p.dialer)
+	select {
+	case <-atWriter:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first reply did not reach writer")
+	}
+	c2 := goCall(p.dialer)
+	eventually(t, "second handler entered while first reply stalled", func() bool {
+		return entered.Load() == 2
+	})
+
+	// Close the relay session while c2's reply is queued/blocked on BufferBudget.
+	_ = p.relay.Close()
+	releaseOnce.Do(func() { close(release) })
+
+	select {
+	case <-p.relay.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay did not close")
+	}
+	_ = waitCall(t, c1)
+	_ = waitCall(t, c2)
+
+	p.relay.mu.Lock()
+	remaining := len(p.relay.inboundRPC)
+	p.relay.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("len(inboundRPC) after close = %d; want 0", remaining)
 	}
 }
 

@@ -537,9 +537,17 @@ func (s *session) fail(err error) {
 			streams = append(streams, st)
 		}
 		s.streams = map[uint32]*stream{}
+		rpcCancels := make([]context.CancelFunc, 0, len(s.inboundRPC))
+		for _, c := range s.inboundRPC {
+			rpcCancels = append(rpcCancels, c)
+		}
+		s.inboundRPC = map[string]context.CancelFunc{}
 		timers := []clock.Timer{s.pingTimer, s.watchdog, s.drainTimer}
 		sessionID := s.info.SessionID
 		s.mu.Unlock()
+		for _, c := range rpcCancels {
+			c()
+		}
 		for _, t := range timers {
 			if t != nil {
 				t.Stop()
@@ -1619,12 +1627,22 @@ func (s *session) handleRPCRequest(req *conduitv1.RpcRequest) {
 	s.inboundRPC[id] = cancel
 	s.mu.Unlock()
 	go func() {
-		defer func() {
+		var released atomic.Bool
+		releaseSlot := func() {
+			if !released.CompareAndSwap(false, true) {
+				return
+			}
 			s.mu.Lock()
 			delete(s.inboundRPC, id)
 			s.mu.Unlock()
 			cancel()
-			s.closeIfDrained() // after the reply was queued
+			s.closeIfDrained()
+		}
+		queued := false
+		defer func() {
+			if !queued {
+				releaseSlot()
+			}
 		}()
 		resp := h.HandleRPC(ctx, req)
 		if ctx.Err() != nil {
@@ -1646,7 +1664,28 @@ func (s *session) handleRPCRequest(req *conduitv1.RpcRequest) {
 			s.cfg.Logger.Warn("conduit rpc response failed to encode; answering 500", "request_id", id, "error", err)
 			frame = &conduitv1.Frame{Body: &conduitv1.Frame_RpcResponse{RpcResponse: &conduitv1.RpcResponse{RequestId: id, Status: 500, Body: []byte(rpcResponseEncodeFailedBody)}}}
 		}
-		_ = s.sendControl(s.ctx, frame)
+		// Keep the request in s.inboundRPC until writeLoop claims the reply
+		// frame right before writing it to the transport:
+		//   - while the reply waits in the scheduler or blocks on BufferBudget,
+		//     the slot stays counted against MaxConcurrentRPCs so a slow or
+		//     stalled writer cannot let inbound handlers and reply memory grow
+		//     without bound;
+		//   - releasing inside claim runs before WriteFrame, so a caller that
+		//     immediately sends its next RPC upon receiving the reply cannot
+		//     race with cleanup and hit a spurious 429;
+		//   - closeIfDrained runs from claim (enqueueing the close-after-flush
+		//     sentinel behind this reply), so a draining session still writes
+		//     the reply before closing.
+		of := &outFrame{
+			f: frame, class: classControl, size: int64(proto.Size(frame)),
+			claim: func() bool {
+				releaseSlot()
+				return true
+			},
+		}
+		if err := s.sched.enqueue(of, s.ctx.Done(), s.ctx.Err); err == nil {
+			queued = true
+		}
 	}()
 }
 
