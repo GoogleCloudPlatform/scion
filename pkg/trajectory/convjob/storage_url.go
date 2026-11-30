@@ -16,6 +16,15 @@
 // trajectory converter job (`sciontool trajectory convert`, contract-v3 §C).
 // It has no Hub client, no Hub token, and is never imported by pkg/hub or
 // pkg/runtimebroker (AC8).
+//
+// # Scale Tests
+//
+// Heavy synthetic scale tests (500+ MiB raw RSS measurement and 12k x 64 KiB
+// hostile session-ID process isolation) are skipped in default `go test` runs
+// and in `-short` mode. Smaller variants run by default to preserve bounded-RSS
+// and hostile-run isolation coverage. To run the full scale tests explicitly:
+//
+//	SCION_TRAJECTORY_SCALE_TESTS=1 go test -buildvcs=false -v -run 'TestRealClaudeConverter_(500MBRawPeakRSS|Hostile12kSessionIDsProcessIsolation)' ./pkg/trajectory/convjob/...
 package convjob
 
 import (
