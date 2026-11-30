@@ -753,9 +753,113 @@ if [ "${P_DRY_RUN}" = "true" ]; then
   exit 0
 fi
 
+# cloudbuild_pushed_images <yaml>: prints the image names whose :$_TAG ref
+# the Cloud Build config actually pushes — either via a step with --push (and
+# -t/--tag $_REGISTRY/<name>:$_TAG) or via the top-level images: section.
+# Non-pushed intermediate build-* steps (such as in cloudbuild-omni.yaml) and
+# --build-arg BASE_IMAGE=$_REGISTRY/...:$_TAG references are excluded.
+cloudbuild_pushed_images() {
+  awk '
+    function add(name) {
+      if (name != "" && !seen[name]++) print name
+    }
+    function extract_tag_image(s,   m) {
+      if (match(s, /\$\{?_REGISTRY\}?\/[^[:space:]\047",:]+:\$\{?_TAG\}?/)) {
+        m = substr(s, RSTART, RLENGTH)
+        sub(/^[^\/]*\//, "", m)
+        sub(/:.*/, "", m)
+        return m
+      }
+      return ""
+    }
+    function flush_step(   i) {
+      if (step_push) {
+        for (i = 1; i <= step_n; i++) add(step_imgs[i])
+      }
+      step_push = 0
+      step_n = 0
+      want_tag = 0
+    }
+    /^[[:space:]]*#/ { next }
+    /^[A-Za-z_][A-Za-z0-9_]*:/ {
+      flush_step()
+      if ($0 ~ /^steps:[[:space:]]*($|#)/) {
+        section = "steps"
+        step_indent = -1
+      } else if ($0 ~ /^images:[[:space:]]*($|#)/) {
+        section = "images"
+      } else {
+        section = ""
+      }
+      next
+    }
+    section == "images" {
+      if ($0 ~ /^[[:space:]]*-[[:space:]]+/) {
+        add(extract_tag_image($0))
+      }
+      next
+    }
+    section == "steps" {
+      if ($0 ~ /^[[:space:]]*-[[:space:]]+[A-Za-z0-9_]+:([[:space:]]|$)/) {
+        match($0, /^[[:space:]]*/)
+        indent = RLENGTH
+        if (step_indent < 0) step_indent = indent
+        if (indent == step_indent) {
+          flush_step()
+          if ($0 !~ /^[[:space:]]*-[[:space:]]+args:[[:space:]]*\[/) {
+            next
+          }
+        } else {
+          next
+        }
+      }
+      if ($0 ~ /^[[:space:]]*(-[[:space:]]+)?args:[[:space:]]*\[/) {
+        line = $0
+        sub(/\][[:space:]]*#.*$/, "]", line)
+        if (line ~ /(^|[^A-Za-z0-9_-])--push([^A-Za-z0-9_-]|$)/) {
+          step_push = 1
+        }
+        rest = line
+        while (match(rest, /([\047"](-t|--tag)[\047"][[:space:]]*,[[:space:]]*[\047"][^\047"]*[\047"]|[\047"](-t=|--tag=)[^\047"]*[\047"])/)) {
+          tok = substr(rest, RSTART, RLENGTH)
+          rest = substr(rest, RSTART + RLENGTH)
+          img = extract_tag_image(tok)
+          if (img != "") step_imgs[++step_n] = img
+        }
+        next
+      }
+      if ($0 ~ /^[[:space:]]+-[[:space:]]+/) {
+        val = $0
+        sub(/^[[:space:]]+-[[:space:]]+/, "", val)
+        sub(/[[:space:]]*#.*$/, "", val)
+        sub(/[[:space:]]+$/, "", val)
+        gsub(/^[\047"]|[\047"]$/, "", val)
+        if (want_tag) {
+          img = extract_tag_image(val)
+          if (img != "") step_imgs[++step_n] = img
+          want_tag = 0
+        } else if (val == "--push") {
+          step_push = 1
+        } else if (val == "-t" || val == "--tag") {
+          want_tag = 1
+        } else if (val ~ /^(-t=|--tag=)/) {
+          img = extract_tag_image(val)
+          if (img != "") step_imgs[++step_n] = img
+        }
+        next
+      }
+    }
+    END { flush_step() }
+  ' "$1"
+}
+
 # The image list comes from the "Steps:" banner every supported
 # build-images.sh prints ("Steps:    a b c", optionally followed by a
-# parenthesised note in cloud-build mode).
+# parenthesised note in cloud-build mode). For --builder cloud-build, the
+# "Steps:" banner lists every build-* step id in the config, including
+# intermediate steps that never push (e.g. cloudbuild-omni.yaml pushes only
+# scion-omni via images:). When the submitted config file is present in
+# SRC_DIR, narrow IMAGES to the :$_TAG images it actually pushes.
 IMAGES=()
 steps_line="$(sed -n 's/^Steps:[[:space:]]*//p' "${BUILD_LOG}" | head -n 1)"
 STEP_WORDS=()
@@ -766,6 +870,21 @@ for w in ${STEP_WORDS[@]+"${STEP_WORDS[@]}"}; do
     *) IMAGES+=("${w}") ;;
   esac
 done
+if [ "${P_BUILDER}" = "cloud-build" ]; then
+  cb_config="$(sed -n 's/^Config:[[:space:]]*//p' "${BUILD_LOG}" | head -n 1)"
+  case "${cb_config}" in
+    ""|/*|../*|*/../*|*/..|..) cb_config="" ;;
+  esac
+  if [ -n "${cb_config}" ] && [ -f "${SRC_DIR}/${cb_config}" ]; then
+    CB_PUSHED=()
+    while IFS= read -r w; do
+      [ -n "${w}" ] && CB_PUSHED+=("${w}")
+    done < <(cloudbuild_pushed_images "${SRC_DIR}/${cb_config}")
+    if [ ${#CB_PUSHED[@]} -gt 0 ]; then
+      IMAGES=("${CB_PUSHED[@]}")
+    fi
+  fi
+fi
 if [ ${#IMAGES[@]} -eq 0 ]; then
   warn "could not read the step list from build-images.sh output; the summary and manifest list no images"
 fi

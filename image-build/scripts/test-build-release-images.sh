@@ -122,9 +122,10 @@ fi
 if [ "${builder}" = "cloud-build" ]; then
   # Target mode, as v0.3.0-preview.5's build-images.sh prints it; its
   # builder only submits (gcloud builds submit --async) and returns.
-  echo "Config:   image-build/cloudbuild.yaml"
+  cb_cfg="${STUB_CB_CONFIG:-image-build/cloudbuild.yaml}"
+  echo "Config:   ${cb_cfg}"
   echo "Steps:    ${steps}  (image builds in config)"
-  echo "==> [cloud-build] submitting target '${target}' via image-build/cloudbuild.yaml"
+  echo "==> [cloud-build] submitting target '${target}' via ${cb_cfg}"
   echo "ID: stub-build-0001  STATUS: QUEUED"
   # gcloud prints the build's resource name on stderr.
   echo "Created [https://cloudbuild.googleapis.com/v1/projects/stub-proj/locations/global/builds/${STUB_CB_ID:-0b1c2d3e-0000-4000-8000-000000000001}]." >&2
@@ -1012,6 +1013,183 @@ run_driver v1.0.0 --repo "${REPO_URL}" --channel-tag stable "${CB_X[@]}"
 check_rc "cloud-build channel (recorded step outputs): exit 0" 0 "${RC}"
 check_contains "cloud-build channel (recorded step outputs): tags the recorded digest" "gcloud artifacts docker tags add ${AR}/core-base@$(bd core-base) ${AR}/core-base:stable" "$(ctr)"
 check_eq "cloud-build channel (recorded step outputs): four channel tags" "4" "$(ctr | grep -c 'tags add' || true)"
+
+# Omni target (ptone/scion#7550): cloudbuild-omni.yaml has seven non-pushed
+# build-* steps and pushes only scion-omni via images:. The driver must want
+# only pushed :$_TAG refs (not every build-* step from the Steps: banner).
+UP_CB="${TMP}/up-cb"
+cp -R "${UP}" "${UP_CB}"
+git -C "${UP_CB}" checkout -q v1.0.0
+cp "${SCRIPT_DIR}/../cloudbuild-omni.yaml" "${UP_CB}/image-build/cloudbuild-omni.yaml"
+cat > "${UP_CB}/image-build/cloudbuild-common-stub.yaml" <<'YAML'
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-scion-base'
+    entrypoint: 'bash'
+    args:
+      - '/workspace/image-build/scripts/buildx-record-digest.sh'
+      - '$_REGISTRY/scion-base:$_TAG'
+      - 'buildx'
+      - 'build'
+      - '--build-arg'
+      - 'BASE_IMAGE=$_REGISTRY/core-base:$_TAG'
+      - '-t'
+      - '$_REGISTRY/scion-base:$_SHORT_SHA'
+      - '-t'
+      - '$_REGISTRY/scion-base:$_TAG'
+      - '--push'
+      - '.'
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-scion-hub'
+    entrypoint: 'bash'
+    args: ['/workspace/image-build/scripts/buildx-record-digest.sh', '$_REGISTRY/scion-hub:$_TAG', 'buildx', 'build', '--build-arg', 'BASE_IMAGE=$_REGISTRY/scion-base:$_TAG', '-t', '$_REGISTRY/scion-hub:$_SHORT_SHA', '-t', '$_REGISTRY/scion-hub:$_TAG', '--push', '.']
+YAML
+cat > "${UP_CB}/image-build/cloudbuild-all-stub.yaml" <<'YAML'
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-core-base'
+    args: ['buildx', 'build', '-t', '$_REGISTRY/core-base:$_SHORT_SHA', '-t', '$_REGISTRY/core-base:$_TAG', '.']
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'push-core-base'
+    entrypoint: 'bash'
+    args: ['/workspace/image-build/scripts/buildx-record-digest.sh', '$_REGISTRY/core-base:$_TAG', 'buildx', 'build', '-t', '$_REGISTRY/core-base:$_SHORT_SHA', '-t', '$_REGISTRY/core-base:$_TAG', '--push', '.']
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-scion-base'
+    entrypoint: 'bash'
+    args: ['/workspace/image-build/scripts/buildx-record-digest.sh', '$_REGISTRY/scion-base:$_TAG', 'buildx', 'build', '--build-arg', 'BASE_IMAGE=$_REGISTRY/core-base:$_SHORT_SHA', '-t', '$_REGISTRY/scion-base:$_SHORT_SHA', '-t', '$_REGISTRY/scion-base:$_TAG', '--push', '.']
+YAML
+cat > "${UP_CB}/image-build/cloudbuild-parser-edge-stub.yaml" <<'YAML'
+steps:
+  - id: 'build-unpushed'
+    name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'buildx'
+      - 'build'
+      - '-t'
+      - '$_REGISTRY/unpushed:$_TAG'
+      - '.'
+  - entrypoint: 'bash'
+    name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'buildx'
+      - 'build'
+      - '-t'
+      - '$_REGISTRY/reordered:$_TAG'
+      - ubuntu:latest
+      - '--push'
+      - '.'
+    volumes:
+      - name: 'docker-cache'
+        path: '/cache'
+  - args: ['buildx', 'build', '-t', '$_REGISTRY/inline-first:$_TAG', '--push', '.']
+    name: 'gcr.io/cloud-builders/docker'
+  - name: 'gcr.io/cloud-builders/docker'
+    args: ['buildx', 'build', '-t', '$_REGISTRY/comment-only:$_TAG', '.'] # --push is not used
+  - name: 'gcr.io/cloud-builders/docker'
+    args: ['buildx', 'build', '--build-arg', 'COLOR=#fff', '-t', '$_REGISTRY/hash-arg:$_TAG', '--push', '.'] # real push
+YAML
+git -C "${UP_CB}" add image-build/cloudbuild-omni.yaml image-build/cloudbuild-common-stub.yaml image-build/cloudbuild-all-stub.yaml image-build/cloudbuild-parser-edge-stub.yaml
+git -C "${UP_CB}" commit -q -m "add cloudbuild configs"
+git -C "${UP_CB}" tag -f v1.0.0
+S_CB="$(git -C "${UP_CB}" rev-parse --short HEAD)"
+
+reset_cache
+: > "${TMP}/cbimages"; : > "${TMP}/cbstepout"; : > "${TMP}/ar"
+printf '%s\t%s\n' "${AR}/scion-omni:v1.0.0" "$(bd scion-omni)" >> "${TMP}/cbimages"
+printf '%s\t%s\n' "${AR}/scion-omni:${S_CB}" "$(bd scion-omni)" >> "${TMP}/cbimages"
+printf '%s %s\n' "${AR}/scion-omni:v1.0.0" "$(bd scion-omni)" >> "${TMP}/ar"
+present "remote:${AR}/scion-base:v1.0.0"
+RUN_ENV=(
+  STUB_CB_CONFIG="image-build/cloudbuild-omni.yaml"
+  STUB_BANNER="thick-prep scion-base scion-claude scion-codex scion-opencode scion-antigravity scion-grok-build scion-omni"
+)
+run_driver v1.0.0 --repo "file://${UP_CB}" --channel-tag stable "${CB_X[@]}" --target omni
+RUN_ENV=()
+check_rc "cloud-build omni channel: exit 0" 0 "${RC}"
+check_eq "cloud-build omni channel: only scion-omni tagged" \
+  "gcloud artifacts docker tags add ${AR}/scion-omni@$(bd scion-omni) ${AR}/scion-omni:stable" \
+  "$(ctr | grep 'tags add' || true)"
+M="$(cat "${CACHE}/scion/image-src/v1.0.0/build-manifest.json" 2>/dev/null || true)"
+check_contains "cloud-build omni channel: manifest records scion-omni" "\"scion-omni\": {\"ref\": \"${AR}/scion-omni:v1.0.0\", \"digest\": \"$(bd scion-omni)\", \"tag_digest\": \"$(bd scion-omni)\", \"channel_ref\": \"${AR}/scion-omni:stable\"}" "${M}"
+check_not_contains "cloud-build omni channel: manifest omits non-pushed thick-prep" "thick-prep" "${M}"
+check_not_contains "cloud-build omni channel: manifest omits non-pushed scion-claude" "scion-claude" "${M}"
+
+# Omni submit-only (no --channel-tag): summary and manifest also list only scion-omni.
+reset_cache
+present "remote:${AR}/scion-base:v1.0.0"
+RUN_ENV=(
+  STUB_CB_CONFIG="image-build/cloudbuild-omni.yaml"
+  STUB_BANNER="thick-prep scion-base scion-claude scion-codex scion-opencode scion-antigravity scion-grok-build scion-omni"
+)
+run_driver v1.0.0 --repo "file://${UP_CB}" "${CB_X[@]}" --target omni
+RUN_ENV=()
+check_rc "cloud-build omni submit-only: exit 0" 0 "${RC}"
+M="$(cat "${CACHE}/scion/image-src/v1.0.0/build-manifest.json" 2>/dev/null || true)"
+check_contains "cloud-build omni submit-only: manifest lists scion-omni" "\"scion-omni\":" "${M}"
+check_not_contains "cloud-build omni submit-only: manifest omits non-pushed thick-prep" "thick-prep" "${M}"
+
+# Pushing config with BASE_IMAGE=$_REGISTRY/core-base:$_TAG (multiline + inline args):
+# must want only scion-base and scion-hub, NOT core-base from --build-arg.
+reset_cache
+: > "${TMP}/cbimages"; : > "${TMP}/cbstepout"; : > "${TMP}/ar"
+for n in scion-base scion-hub; do
+  printf '%s\t%s\n' "${AR}/${n}:v1.0.0" "$(bd "${n}")" >> "${TMP}/cbimages"
+  printf '%s %s\n' "${AR}/${n}:v1.0.0" "$(bd "${n}")" >> "${TMP}/ar"
+done
+present "remote:${AR}/core-base:v1.0.0"
+RUN_ENV=(
+  STUB_CB_CONFIG="image-build/cloudbuild-common-stub.yaml"
+  STUB_BANNER="scion-base scion-hub"
+)
+run_driver v1.0.0 --repo "file://${UP_CB}" --channel-tag stable "${CB_X[@]}" --target common
+RUN_ENV=()
+check_rc "cloud-build common config (BASE_IMAGE not wanted): exit 0" 0 "${RC}"
+check_eq "cloud-build common config: tags scion-base and scion-hub only" \
+  "gcloud artifacts docker tags add ${AR}/scion-base@$(bd scion-base) ${AR}/scion-base:stable
+gcloud artifacts docker tags add ${AR}/scion-hub@$(bd scion-hub) ${AR}/scion-hub:stable" \
+  "$(ctr | grep 'tags add' || true)"
+
+# Config with non-pushed build-core-base + pushed push-core-base + build-scion-base:
+# core-base is wanted once (from push-core-base), along with scion-base.
+reset_cache
+: > "${TMP}/cbimages"; : > "${TMP}/cbstepout"; : > "${TMP}/ar"
+for n in core-base scion-base; do
+  printf '%s\t%s\n' "${AR}/${n}:v1.0.0" "$(bd "${n}")" >> "${TMP}/cbimages"
+  printf '%s %s\n' "${AR}/${n}:v1.0.0" "$(bd "${n}")" >> "${TMP}/ar"
+done
+RUN_ENV=(
+  STUB_CB_CONFIG="image-build/cloudbuild-all-stub.yaml"
+  STUB_BANNER="core-base scion-base"
+)
+run_driver v1.0.0 --repo "file://${UP_CB}" --channel-tag stable "${CB_X[@]}" --target all
+RUN_ENV=()
+check_rc "cloud-build all config (split build+push): exit 0" 0 "${RC}"
+check_eq "cloud-build all config: tags core-base and scion-base" \
+  "gcloud artifacts docker tags add ${AR}/core-base@$(bd core-base) ${AR}/core-base:stable
+gcloud artifacts docker tags add ${AR}/scion-base@$(bd scion-base) ${AR}/scion-base:stable" \
+  "$(ctr | grep 'tags add' || true)"
+
+# Config with reordered step keys (- id:, - entrypoint:, - args: [...]), nested
+# volumes: - name:, unquoted colon args, inline args comment mentioning --push,
+# and a '#' inside a quoted build-arg before --push.
+reset_cache
+: > "${TMP}/cbimages"; : > "${TMP}/cbstepout"; : > "${TMP}/ar"
+for n in reordered inline-first hash-arg; do
+  printf '%s\t%s\n' "${AR}/${n}:v1.0.0" "$(bd "${n}")" >> "${TMP}/cbimages"
+  printf '%s %s\n' "${AR}/${n}:v1.0.0" "$(bd "${n}")" >> "${TMP}/ar"
+done
+RUN_ENV=(
+  STUB_CB_CONFIG="image-build/cloudbuild-parser-edge-stub.yaml"
+  STUB_BANNER="unpushed reordered inline-first comment-only hash-arg"
+)
+run_driver v1.0.0 --repo "file://${UP_CB}" --channel-tag stable "${CB_X[@]}" --target all
+RUN_ENV=()
+check_rc "cloud-build parser edge cases: exit 0" 0 "${RC}"
+check_eq "cloud-build parser edge cases: tags only truly pushed images" \
+  "gcloud artifacts docker tags add ${AR}/reordered@$(bd reordered) ${AR}/reordered:stable
+gcloud artifacts docker tags add ${AR}/inline-first@$(bd inline-first) ${AR}/inline-first:stable
+gcloud artifacts docker tags add ${AR}/hash-arg@$(bd hash-arg) ${AR}/hash-arg:stable" \
+  "$(ctr | grep 'tags add' || true)"
 
 # cb_stop <name> <message> [driver args after the version...]: the run stops
 # with rc 1 and the message, and nothing is tagged.

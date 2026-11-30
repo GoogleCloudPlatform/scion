@@ -428,8 +428,14 @@ Other behaviour:
     `<ref> sha256:<hex>` line per image in `results.buildStepOutputs`. It
     requires `:<version>` to point to that digest, then runs `gcloud
     artifacts docker tags add <image>@<digest> <image>:<channel>`.
-  - Each `cloudbuild*.yaml` push step runs `scripts/buildx-record-digest.sh`,
-    which writes that line for its `:<version>` ref from `buildx --metadata-file`.
+  - Each `buildx build --push` step in the driver-submitted `cloudbuild*.yaml`
+    configs (and generated single-harness configs) runs
+    `scripts/buildx-record-digest.sh`, which writes that line for its
+    `:<version>` ref from `buildx --metadata-file`. `cloudbuild-omni.yaml`
+    instead pushes `scion-omni` through `images:` (so Cloud Build reports its
+    digest in `results.images`, and the driver narrows the wanted list to the
+    pushed `:$_TAG` refs of the submitted config). `cloudbuild-hub-gke.yaml` is
+    not a `build-images.sh` target and does not record digests.
   - A failed build, a timeout or a missing result stops the run before any
     channel tag moves. A release tree whose `cloudbuild*.yaml` files report
     neither result stops at "no build-result digest".

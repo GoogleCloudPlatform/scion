@@ -333,6 +333,127 @@ func TestCloudBuildCopySourcesSurviveIgnoreFile(t *testing.T) {
 	t.Logf("checked %d Dockerfile build steps", total)
 }
 
+const digestRecorderScript = "image-build/scripts/buildx-record-digest.sh"
+
+// cloudBuildUsesDigestRecorder reports whether any step of the Cloud Build
+// config invokes image-build/scripts/buildx-record-digest.sh.
+func cloudBuildUsesDigestRecorder(name, content string) (bool, error) {
+	var cfg struct {
+		Steps []cbContractStep `yaml:"steps"`
+	}
+	if err := yaml.Unmarshal([]byte(content), &cfg); err != nil {
+		return false, fmt.Errorf("%s: %v", name, err)
+	}
+	for _, st := range cfg.Steps {
+		for _, a := range st.Args {
+			if a == digestRecorderScript || strings.HasSuffix(a, "/"+digestRecorderScript) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// checkCloudBuildDigestRecorderSurvivesIgnoreFile returns violations if
+// digestRecorderScript is untracked or dropped by the ignore file
+// (ignoreName, ignoreContent) for a Cloud Build config that invokes it.
+func checkCloudBuildDigestRecorderSurvivesIgnoreFile(t *testing.T, tracked []string, cfgName, ignoreName, ignoreContent string) []string {
+	t.Helper()
+	isTracked := false
+	for _, f := range tracked {
+		if f == digestRecorderScript {
+			isTracked = true
+			break
+		}
+	}
+	if !isTracked {
+		return []string{fmt.Sprintf("%s: invokes %s, which is not a tracked file", cfgName, digestRecorderScript)}
+	}
+	lines, err := expandGcloudIgnore(ignoreName, ignoreContent, func(rel string) (string, error) {
+		return readRepoFile(t, rel), nil
+	})
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %v", cfgName, err)}
+	}
+	ignored := gitIgnoredBy(t, lines, []string{digestRecorderScript})
+	if idx, ok := ignored[digestRecorderScript]; ok {
+		l := lines[idx]
+		return []string{fmt.Sprintf("%s: invokes %s, but %s drops it (pattern %q at %s)",
+			cfgName, digestRecorderScript, ignoreName, l.text, l.origin)}
+	}
+	return nil
+}
+
+// TestCloudBuildDigestRecorderSurvivesIgnoreFile enforces that every in-repo
+// Cloud Build config whose steps run buildx-record-digest.sh uploads with an
+// ignore file that keeps that script (ptone/scion#7551).
+func TestCloudBuildDigestRecorderSurvivesIgnoreFile(t *testing.T) {
+	tracked := repoTrackedFiles(t)
+	checked := 0
+	for _, cfg := range cloudBuildConfigs(t, tracked) {
+		content := readRepoFile(t, cfg)
+		uses, err := cloudBuildUsesDigestRecorder(cfg, content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !uses {
+			continue
+		}
+		checked++
+		ig := cloudBuildIgnoreFile(content)
+		for _, e := range checkCloudBuildDigestRecorderSurvivesIgnoreFile(t, tracked, cfg, ig, readRepoFile(t, ig)) {
+			t.Error(e)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("found no image-build/cloudbuild*.yaml invoking " + digestRecorderScript)
+	}
+	t.Logf("checked %d Cloud Build configs invoking %s", checked, digestRecorderScript)
+}
+
+// TestCloudBuildDigestRecorderContractDetectsViolations proves the recorder
+// ignore-file contract fails when an ignore file drops buildx-record-digest.sh.
+func TestCloudBuildDigestRecorderContractDetectsViolations(t *testing.T) {
+	tracked := repoTrackedFiles(t)
+	def := readRepoFile(t, ".gcloudignore")
+
+	if errs := checkCloudBuildDigestRecorderSurvivesIgnoreFile(t, tracked, "image-build/cloudbuild.yaml", ".gcloudignore", def); len(errs) != 0 {
+		t.Errorf("real .gcloudignore reported unexpected violations: %q", errs)
+	}
+	expectViolation(t, "exact script path ignored",
+		checkCloudBuildDigestRecorderSurvivesIgnoreFile(t, tracked, "image-build/cloudbuild.yaml", ".gcloudignore", def+"\n"+digestRecorderScript+"\n"),
+		"invokes "+digestRecorderScript+", but .gcloudignore drops it")
+	expectViolation(t, "parent scripts dir ignored",
+		checkCloudBuildDigestRecorderSurvivesIgnoreFile(t, tracked, "image-build/cloudbuild.yaml", ".gcloudignore", def+"\n/image-build/scripts/\n"),
+		"invokes "+digestRecorderScript+", but .gcloudignore drops it")
+}
+
+func TestCloudBuildUsesDigestRecorder(t *testing.T) {
+	cases := []struct {
+		name string
+		arg  string
+		want bool
+	}{
+		{"workspace path", "/workspace/" + digestRecorderScript, true},
+		{"bare relative path", digestRecorderScript, true},
+		{"dot-slash relative path", "./" + digestRecorderScript, true},
+		{"different prefix without slash boundary", "other-" + digestRecorderScript, false},
+		{"unrelated script", "/workspace/image-build/scripts/other.sh", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fmt.Sprintf("steps:\n  - name: 'gcr.io/cloud-builders/docker'\n    args: [%q, 'buildx', 'build', '.']\n", tc.arg)
+			got, err := cloudBuildUsesDigestRecorder("synthetic.yaml", cfg)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("cloudBuildUsesDigestRecorder(%q) = %v, want %v", tc.arg, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestCloudBuildConfigsDocumentTargetIgnoreFile: cloud-build.sh uploads target
 // <t> with image-build/gcloudignore-<t> when it exists, so cloudbuild-<t>.yaml
 // must document that same file, or the check above would use the wrong one.
