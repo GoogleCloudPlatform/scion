@@ -119,7 +119,7 @@ func TestProjectDelete_PlacementCheckFailureLeavesAgentUnflagged(t *testing.T) {
 	// which returned the injected error.
 	var failedReads atomic.Int32
 	faulty := brokerReadCountingStore{
-		Store: &brokerReadErrStore{Store: f.s, err: errors.New("broker read failed")},
+		Store: newBrokerReadErrStore(f.s, errors.New("broker read failed"), nil),
 		reads: &failedReads,
 	}
 	err := checkProjectAgentsDeletedTx(context.Background(), faulty, f.project.ID)

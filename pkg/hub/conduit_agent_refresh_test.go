@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/registry"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 	"github.com/stretchr/testify/assert"
@@ -341,7 +342,7 @@ func TestConduitAgentRefresh_StoreFaultKeepsSession(t *testing.T) {
 	ls := refreshSession(t, f)
 	tok := f.agentToken(t, f.launched)
 
-	f.srv.authConfig.CredentialStore = &erroringCredentialStore{Store: f.store, err: errors.New("credential store unavailable for testing")}
+	f.srv.authConfig.CredentialStore = newErroringCredentialStore(f.store, errors.New("credential store unavailable for testing"), nil)
 	require.NoError(t, ls.RefreshAuth([]byte(tok), 0))
 	require.Eventually(t, func() bool { return refreshes(conduitRefreshUnevaluated) == 1 }, refreshWait, 10*time.Millisecond)
 	assert.Zero(t, refreshes(conduitRefreshRefused))
@@ -362,8 +363,8 @@ func TestConduitAgentRefresh_StoreFaultKeepsSession(t *testing.T) {
 // cannot be read is unevaluated too, not a refusal.
 func TestConduitAgentRefresh_AgentReadFaultKeepsSession(t *testing.T) {
 	wantErr := errors.New("agent read unavailable for testing")
-	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, fault *storeFaultSwitch) *agentReadFaultStore {
-		return &agentReadFaultStore{Store: inner, err: wantErr, fault: fault}
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, fault *storeFaultSwitch) store.Store {
+		return newAgentReadFaultStore(inner, wantErr, fault)
 	})
 	srv, s, _, project := setupCredentialTestServerOn(t, srv, s)
 	agentID := tid("agent-refresh-read-fault")
@@ -383,18 +384,15 @@ func TestConduitAgentRefresh_AgentReadFaultKeepsSession(t *testing.T) {
 		&conduitv1.AuthRefresh{Credential: []byte(tok)}), "unevaluated keeps the session")
 }
 
-// agentReadFaultStore fails GetAgent while its switch is armed.
-type agentReadFaultStore struct {
-	store.Store
-	err   error
-	fault *storeFaultSwitch
-}
-
-func (s *agentReadFaultStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if !s.fault.Active() {
-		return s.Store.GetAgent(ctx, id)
+// newAgentReadFaultStore fails GetAgent while its switch is armed.
+func newAgentReadFaultStore(inner store.Store, err error, fault *storeFaultSwitch) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnGetAgent: func(_ context.Context, _ string) (*store.Agent, error) {
+			return nil, err
+		},
 	}
-	return nil, s.err
 }
 
 // TestConduitAgentRefresh_StandingReadFaultKeepsSession: a store fault while

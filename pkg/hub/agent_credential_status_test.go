@@ -31,37 +31,35 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// erroringCredentialStore wraps a store.Store but makes
+// newErroringCredentialStore wraps a store.Store and makes
 // GetAgentCredentialByJTIHash fail with a fixed error while fault is active
 // (always, when fault is nil), simulating a credential-store outage. All
 // other methods delegate to the embedded store.
-type erroringCredentialStore struct {
-	store.Store
-	err   error
-	fault *storeFaultSwitch
-}
-
-func (e *erroringCredentialStore) GetAgentCredentialByJTIHash(ctx context.Context, jtiHash string) (*store.AgentCredential, error) {
-	if !e.fault.Active() {
-		return e.Store.GetAgentCredentialByJTIHash(ctx, jtiHash)
+func newErroringCredentialStore(inner store.Store, err error, fault *storeFaultSwitch) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnGetAgentCredentialByJTIHash: func(_ context.Context, _ string) (*store.AgentCredential, error) {
+			return nil, err
+		},
 	}
-	return nil, e.err
 }
 
 // setupCredentialTestServerWithCredFault is setupCredentialTestServer with
-// the server's store wrapped in an erroringCredentialStore (returning err)
+// the server's store wrapped in newErroringCredentialStore (returning err)
 // before setup. The wrapper delegates until the returned switch is
 // armed; arm it instead of reassigning srv.store after setup, which races
 // the setup's emitMutationAudit goroutines (ptone/scion#2577).
 func setupCredentialTestServerWithCredFault(t *testing.T, err error) (*Server, store.Store, *store.User, *store.Project, *storeFaultSwitch) {
 	t.Helper()
-	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, fault *storeFaultSwitch) *erroringCredentialStore {
-		return &erroringCredentialStore{Store: inner, err: err, fault: fault}
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, fault *storeFaultSwitch) store.Store {
+		return newErroringCredentialStore(inner, err, fault)
 	})
 	srv, s, user, project := setupCredentialTestServerOn(t, srv, s)
 	return srv, s, user, project, fault
@@ -144,10 +142,7 @@ func TestAgentAuthStoreErrorReturns503(t *testing.T) {
 
 	// From this point on, credential-status evaluation cannot succeed or
 	// determine "not found" — simulate a credential-store outage.
-	srv.authConfig.CredentialStore = &erroringCredentialStore{
-		Store: s,
-		err:   errors.New("credential store unavailable for testing"),
-	}
+	srv.authConfig.CredentialStore = newErroringCredentialStore(s, errors.New("credential store unavailable for testing"), nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agentID, nil)
 	req.Header.Set("X-Scion-Agent-Token", token)
@@ -500,7 +495,7 @@ func TestAgentAuthNilCredentialNilErrorReturns503(t *testing.T) {
 	require.NoError(t, err)
 
 	// A nil err makes the wrapper return (nil, nil).
-	srv.authConfig.CredentialStore = &erroringCredentialStore{Store: s}
+	srv.authConfig.CredentialStore = newErroringCredentialStore(s, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agentID, nil)
 	req.Header.Set("X-Scion-Agent-Token", token)

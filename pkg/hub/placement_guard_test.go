@@ -43,6 +43,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/grant"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -201,27 +202,24 @@ func (s *agentOverrideStore) GetAgent(ctx context.Context, id string) (*store.Ag
 	return s.Store.GetAgent(ctx, id)
 }
 
-// brokerReadErrStore fails GetRuntimeBroker with err: always when fault is
+// newBrokerReadErrStore fails GetRuntimeBroker with err: always when fault is
 // nil, otherwise only while fault is armed (installed through the store
 // fault switch, so the server's store is never reassigned).
-type brokerReadErrStore struct {
-	store.Store
-	err   error
-	fault *storeFaultSwitch
-}
-
-func (s *brokerReadErrStore) GetRuntimeBroker(ctx context.Context, id string) (*store.RuntimeBroker, error) {
-	if s.fault.Active() {
-		return nil, s.err
+func newBrokerReadErrStore(inner store.Store, err error, fault *storeFaultSwitch) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnGetRuntimeBroker: func(_ context.Context, _ string) (*store.RuntimeBroker, error) {
+			return nil, err
+		},
 	}
-	return s.Store.GetRuntimeBroker(ctx, id)
 }
 
 // brokerReadFaultWrap is a flatHubOpts.storeWrap (and installStoreFault
 // wrapper) that fails every Runtime Broker row read with err once armed.
 func brokerReadFaultWrap(err error) func(inner store.Store, fault *storeFaultSwitch) store.Store {
 	return func(inner store.Store, fault *storeFaultSwitch) store.Store {
-		return &brokerReadErrStore{Store: inner, err: err, fault: fault}
+		return newBrokerReadErrStore(inner, err, fault)
 	}
 }
 
@@ -365,7 +363,7 @@ func TestRequirePinnedPlacement_States(t *testing.T) {
 
 	t.Run("store error is returned, not a refusal", func(t *testing.T) {
 		boom := errors.New("injected broker read failure")
-		st := &brokerReadErrStore{Store: f.s, err: boom}
+		st := newBrokerReadErrStore(f.s, boom, nil)
 		for _, a := range []*store.Agent{
 			{ID: "a", RuntimeBrokerID: f.flat.ID},
 			{ID: "b", RuntimeBrokerID: f.flat.ID, PinnedRuntimeBrokerID: f.flat.ID, PinnedRuntimeTargetID: f.flat.RuntimeTarget.ID, PinnedRuntimeTargetType: "docker"},

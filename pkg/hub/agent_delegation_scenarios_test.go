@@ -159,7 +159,7 @@ func TestAgentDelegationScenario_ExchangeStatusLookupFaultIs503(t *testing.T) {
 	fault := &storeFaultSwitch{}
 	fault.Arm()
 	prev := f.srv.authConfig.CredentialStore
-	f.srv.authConfig.CredentialStore = &erroringCredentialStore{Store: f.store, err: errors.New("credential store down"), fault: fault}
+	f.srv.authConfig.CredentialStore = newErroringCredentialStore(f.store, errors.New("credential store down"), fault)
 	restore := func() { f.srv.authConfig.CredentialStore = prev }
 	t.Cleanup(restore)
 

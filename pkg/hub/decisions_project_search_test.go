@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -414,22 +415,21 @@ func TestDecisionAgentFacetViews_LabelsAndHints(t *testing.T) {
 	}, got)
 }
 
-// interruptingDecisionStore fails ListDecisionFacets the way an interrupted
+// newInterruptingDecisionStore fails ListDecisionFacets the way an interrupted
 // SQLite query does: it waits for the search deadline, then returns an error
 // that does not wrap the context's.
-type interruptingDecisionStore struct {
-	store.Store
-}
-
-func (s *interruptingDecisionStore) ListDecisionFacets(ctx context.Context, projectIDs, chatKeys []string) ([]store.ProjectDecisionActor, []store.ProjectDecisionActor, []string, error) {
-	<-ctx.Done()
-	return nil, nil, nil, errors.New("interrupted (9)")
+func newInterruptingDecisionStore(inner store.Store, _ *storeFaultSwitch) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnListDecisionFacets: func(ctx context.Context, _, _ []string) ([]store.ProjectDecisionActor, []store.ProjectDecisionActor, []string, error) {
+			<-ctx.Done()
+			return nil, nil, nil, errors.New("interrupted (9)")
+		},
+	}
 }
 
 func TestProjectDecisions_SearchDeadlineWithNonContextErrorIsTimeout(t *testing.T) {
-	srv, rawStore, alice, bob, project, _, _ := setupDemoPolicyTestWithFault(t, func(inner store.Store, _ *storeFaultSwitch) *interruptingDecisionStore {
-		return &interruptingDecisionStore{Store: inner}
-	})
+	srv, rawStore, alice, bob, project, _, _ := setupDemoPolicyTestWithFault(t, newInterruptingDecisionStore)
 	f := newDecisionsFixtureOn(t, srv, rawStore, alice, bob, project)
 	setDecisionsExperiment(t, f.srv, true)
 	f.topicPrompt(t, `[{"id":"ship-now","question":"Deploy?","choices":["yes","no"]}]`, false)

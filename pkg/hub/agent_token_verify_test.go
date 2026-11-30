@@ -49,7 +49,7 @@ func TestAgentAuthCredentialFaultBeforeHold(t *testing.T) {
 	token, err := srv.GenerateAgentToken(agentID, project.ID, nil, AgentRoleFull, nil)
 	require.NoError(t, err)
 
-	srv.authConfig.CredentialStore = &erroringCredentialStore{Store: s, err: errors.New("credential store unavailable for testing")}
+	srv.authConfig.CredentialStore = newErroringCredentialStore(s, errors.New("credential store unavailable for testing"), nil)
 	srv.authConfig.HoldStore = fixedHoldStore{AgentHoldStore: s, held: true}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agentID, nil)

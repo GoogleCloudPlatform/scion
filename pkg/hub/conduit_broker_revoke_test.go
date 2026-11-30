@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport/ws"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 	"github.com/gorilla/websocket"
@@ -75,7 +76,7 @@ func newBrokerRevokeFixture(t *testing.T, events EventPublisher, mods ...func(*C
 	var m conduitStreamAuthzMetrics = f.metrics
 	f.srv.conduitAuthzMetrics.Store(&m)
 	f.faults, _ = installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *conduitBrokerFaultStore {
-		return &conduitBrokerFaultStore{Store: inner, secretReads: map[string]int{}, readsCh: make(chan struct{})}
+		return newConduitBrokerFaultStore(inner)
 	})
 	if events == nil {
 		events = NewChannelEventPublisher()
@@ -566,7 +567,7 @@ func TestConduitBrokerRevoke_ResyncAfterListenGap(t *testing.T) {
 
 // conduitBrokerFaultStore makes the broker reads fail on demand.
 type conduitBrokerFaultStore struct {
-	store.Store
+	hook       *hubstorefakes.HookStore
 	failBroker atomic.Bool
 	failSecret atomic.Bool
 
@@ -575,32 +576,43 @@ type conduitBrokerFaultStore struct {
 	readsCh     chan struct{}  // closed and replaced on every completed read
 }
 
+func newConduitBrokerFaultStore(inner store.Store) *conduitBrokerFaultStore {
+	s := &conduitBrokerFaultStore{
+		secretReads: map[string]int{},
+		readsCh:     make(chan struct{}),
+	}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetRuntimeBroker: func(ctx context.Context, id string) (*store.RuntimeBroker, error) {
+			if s.failBroker.Load() {
+				return nil, errInjectedStoreFault
+			}
+			return inner.GetRuntimeBroker(ctx, id)
+		},
+		OnGetBrokerSecret: func(ctx context.Context, id string) (*store.BrokerSecret, error) {
+			if s.failSecret.Load() {
+				return nil, errInjectedStoreFault
+			}
+			sec, err := inner.GetBrokerSecret(ctx, id)
+			s.mu.Lock()
+			s.secretReads[id]++
+			close(s.readsCh)
+			s.readsCh = make(chan struct{})
+			s.mu.Unlock()
+			return sec, err
+		},
+	}
+	return s
+}
+
+func (s *conduitBrokerFaultStore) asStore() store.Store { return s.hook }
+
 // secretReadsOf returns the completed secret reads of broker id and a
 // channel closed on the next one.
 func (s *conduitBrokerFaultStore) secretReadsOf(id string) (int, <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.secretReads[id], s.readsCh
-}
-
-func (s *conduitBrokerFaultStore) GetRuntimeBroker(ctx context.Context, id string) (*store.RuntimeBroker, error) {
-	if s.failBroker.Load() {
-		return nil, errInjectedStoreFault
-	}
-	return s.Store.GetRuntimeBroker(ctx, id)
-}
-
-func (s *conduitBrokerFaultStore) GetBrokerSecret(ctx context.Context, id string) (*store.BrokerSecret, error) {
-	if s.failSecret.Load() {
-		return nil, errInjectedStoreFault
-	}
-	sec, err := s.Store.GetBrokerSecret(ctx, id)
-	s.mu.Lock()
-	s.secretReads[id]++
-	close(s.readsCh)
-	s.readsCh = make(chan struct{})
-	s.mu.Unlock()
-	return sec, err
 }
 
 // TestConduitBrokerRevoke_StoreFaultDefers: a re-check whose store read
