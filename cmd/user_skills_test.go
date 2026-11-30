@@ -704,12 +704,20 @@ func TestRunUserSkillsFromDirectory_StripsUserinfo(t *testing.T) {
 	assert.NotContains(t, receivedSourceURL, "token")
 	assert.NotContains(t, receivedSourceURL, "secret")
 	assert.Contains(t, receivedSourceURL, "github.com/org/repo/tree/main/skills")
+
+	receivedSourceURL = ""
+	err = runUserSkillsFromDirectory(userSkillsAddCmd,
+		"https://oauth2:glpat-secret@gitlab.com/grp/sub/repo/-/tree/main/skills?ref_type=heads")
+	assert.NoError(t, err)
+	assert.NotContains(t, receivedSourceURL, "oauth2")
+	assert.NotContains(t, receivedSourceURL, "glpat-secret")
+	assert.Equal(t, "https://gitlab.com/grp/sub/repo/-/tree/main/skills?ref_type=heads", receivedSourceURL)
 }
 
 func TestRunUserSkillsFromDirectory_InvalidURL(t *testing.T) {
 	err := runUserSkillsFromDirectory(userSkillsAddCmd, "ftp://example.com/skills")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "--from-directory must be an https://github.com/")
+	assert.Contains(t, err.Error(), "--from-directory must be a supported HTTPS repository directory URL")
 }
 
 func TestRunUserSkillsAdd_FromDirConflictWithAs(t *testing.T) {

@@ -16,21 +16,26 @@ package cmd
 
 import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
-// remoteFetchCredential returns the GitHub credential the CLI sends when it
-// fetches source itself, or an anonymous githubfetch.Credential. For a GitHub
-// folder URL it reads the caller's environment in the same order the Hub uses
-// for project credentials: GH_{OWNER}__{REPO}, then GH_{OWNER} (see
-// pkg/ghauth), then GITHUB_TOKEN. Other sources (archives, rclone, other
-// hosts) read nothing. Only the variable name is logged, never its value.
-func remoteFetchCredential(source string) githubfetch.Credential {
-	cred, name := config.EnvGitHubCredentialWithName(source)
+// remoteFetchCredential returns the SCM credential the CLI sends when it
+// fetches source itself, or an anonymous scmfetch.Credential. For a registered
+// SCM folder URL it reads the caller's environment in the same order the Hub
+// uses for project credentials: deepest-first provider convention keys (see
+// pkg/scmauth), then the provider's default key (e.g. GITHUB_TOKEN,
+// GITLAB_TOKEN). Keys are read only for the URL's own provider. Other sources
+// (archives, rclone, other hosts) read nothing. Only the variable name is
+// logged, never its value.
+func remoteFetchCredential(source string) scmfetch.Credential {
+	repo, ok := config.SCMRepoForURL(source)
+	if !ok {
+		return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
+	}
+	cred, name := config.EnvSCMCredentialWithName(repo)
 	if name != "" {
-		owner, repo, _ := config.GitHubRepoForURL(source)
-		util.Debugf("github: using credential %s for %s/%s", name, owner, repo)
+		util.Debugf("%s: using credential %s for %s", repo.Provider, name, repo.Path.String())
 	}
 	return cred
 }

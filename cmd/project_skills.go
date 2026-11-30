@@ -25,8 +25,10 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
@@ -361,18 +363,38 @@ func printSkillInjectionTable(entries []api.SkillInjectionEntry) {
 	_ = tw.Flush()
 }
 
-// looksLikeGitHubDirectoryURL returns true if s appears to be a GitHub
-// directory URL of the form https://github.com/org/repo/tree/<ref>/...
-// This is a client-side pre-check; the server validates authoritatively.
-func looksLikeGitHubDirectoryURL(s string) bool {
+// looksLikeSCMDirectoryURL returns true if s appears to be an HTTPS repository
+// directory URL on a supported SaaS SCM host (GitHub, GitLab, Azure DevOps, or
+// Bitbucket). This is a client-side pre-check; the Hub validates authoritatively.
+func looksLikeSCMDirectoryURL(s string) bool {
 	u, err := url.Parse(s)
-	if err != nil {
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || u.User != nil {
 		return false
 	}
-	return u.Scheme == "https" &&
-		strings.EqualFold(u.Host, "github.com") &&
-		strings.Contains(u.Path, "/tree/")
+	if u.Port() != "" && u.Port() != "443" {
+		return false
+	}
+	provider, ok := config.DefaultAllowedSCMWebHost(u.Hostname(), true)
+	if !ok {
+		return false
+	}
+	switch provider {
+	case scm.GitHub:
+		return strings.Contains(u.Path, "/tree/")
+	case scm.GitLab:
+		return strings.Contains(u.Path, "/-/tree/")
+	case scm.AzureDevOps:
+		return strings.Contains(u.Path, "/_git/")
+	case scm.Bitbucket:
+		return strings.Contains(u.Path, "/src/")
+	default:
+		return false
+	}
 }
+
+const fromDirectoryUsageMsg = "--from-directory must be a supported HTTPS repository directory URL " +
+	"(for example https://github.com/<owner>/<repo>/tree/<ref>/<path> or " +
+	"https://gitlab.com/<group>/<project>/-/tree/<ref>/<path>)"
 
 func runProjectSkillsFromDirectory(cmd *cobra.Command, projectArg, dirURL string) error {
 	// Fix 1: Strip userinfo (e.g. token:secret@) before sending.
@@ -382,8 +404,8 @@ func runProjectSkillsFromDirectory(cmd *cobra.Command, projectArg, dirURL string
 	}
 
 	// Fix 2: Client-side URL validation.
-	if !looksLikeGitHubDirectoryURL(dirURL) {
-		return newUsageError("--from-directory must be an https://github.com/.../tree/<ref>/... URL")
+	if !looksLikeSCMDirectoryURL(dirURL) {
+		return newUsageError(fromDirectoryUsageMsg)
 	}
 
 	// Fix 4: Split nil-error check.

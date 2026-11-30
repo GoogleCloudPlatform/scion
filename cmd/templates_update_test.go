@@ -197,13 +197,14 @@ func TestUpdateAllTemplates(t *testing.T) {
 			{ID: "b", Name: "b", Scope: "project", SourceURL: ghSource},
 			{ID: "bad", Name: "bad", Scope: "user", SourceURL: ghSource},
 			{ID: "gitlab", Name: "gitlab", Scope: "global", SourceURL: "https://gitlab.com/acme/repo/-/tree/main/t"},
+			{ID: "other-host", Name: "other-host", Scope: "global", SourceURL: "https://example.com/acme/repo/tree/main/t"},
 			{ID: "creds", Name: "creds", Scope: "global", SourceURL: "https://user:secret@github.com/acme/repo/tree/main/t"},
 		},
 		reimportErr: map[string]error{"bad": errors.New("boom")},
 	}
 	err := updateAllTemplates(context.Background(), svc, "", "", time.Minute)
 	require.Error(t, err, "a failed reimport makes the command fail")
-	assert.Equal(t, []string{"a", "b", "bad"}, svc.reimported, "templates without a GitHub source URL are skipped, not attempted")
+	assert.Equal(t, []string{"a", "b", "bad", "gitlab"}, svc.reimported, "templates without a refreshable SCM source URL are skipped, not attempted")
 	for _, o := range svc.overrides {
 		assert.Empty(t, o)
 	}
@@ -269,14 +270,20 @@ func TestUpdateAllTemplates_PerTemplateDeadline(t *testing.T) {
 
 func TestTemplateSourceRefreshable(t *testing.T) {
 	for raw, want := range map[string]bool{
-		ghSource:                                  true,
-		"https://GitHub.com/acme/repo":            true,
+		ghSource:                       true,
+		"https://GitHub.com/acme/repo": true,
+		"https://gitlab.com/acme/repo": true,
+		"https://GitLab.com/grp/sub/repo/-/tree/main/.scion/templates/t": true,
+		"https://gitlab.com/acme/repo/-/archive/main/repo-main.tar.gz":   false,
+		"https://github.com/acme/repo/archive/main.tar.gz":               false,
 		"":                                        false,
 		"builtin://scion/1.0/template/default":    false,
 		"http://github.com/acme/repo":             false,
-		"https://gitlab.com/acme/repo":            false,
+		"http://gitlab.com/acme/repo":             false,
 		"https://other.github.com/acme/repo":      false,
+		"https://other.gitlab.com/acme/repo":      false,
 		"https://user:secret@github.com/acme/rep": false,
+		"https://user:secret@gitlab.com/acme/rep": false,
 		":gcs:bucket/path":                        false,
 	} {
 		assert.Equal(t, want, templateSourceRefreshable(raw), raw)
@@ -485,7 +492,7 @@ func TestUpdateAllTemplates_NotRefreshed(t *testing.T) {
 			require.NoError(t, updateAllTemplates(context.Background(), svc, "", "", time.Minute))
 		})
 		assert.Contains(t, out, "not refreshed, keeping 1111111")
-		assert.Contains(t, out, "Updated 1, not refreshed 1 (rate limited), skipped 0 (no GitHub source URL), failed 0")
+		assert.Contains(t, out, "Updated 1, not refreshed 1 (rate limited), skipped 0 (no refreshable source URL), failed 0")
 	})
 
 	t.Run("json output exits zero with distinct notRefreshed count", func(t *testing.T) {
