@@ -17,8 +17,11 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +31,82 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+func setEvalExperimentOverrides(t *testing.T, srv *Server, overrides map[string]bool) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"overrides": overrides})
+	require.NoError(t, err)
+	ops := srv.GetOperationalSettings()
+	require.NotNil(t, ops)
+	_, err = ops.Update(context.Background(), "experiments", json.RawMessage(raw), "test-admin", 0)
+	require.NoError(t, err)
+}
+
+func bindEvalProjectRole(t *testing.T, s store.Store, userID, projectID, roleName string) {
+	t.Helper()
+	ctx := context.Background()
+	role, err := s.GetRoleDefinitionByName(ctx, roleName, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: role.ID,
+		PrincipalType:    "user",
+		PrincipalID:      userID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+	})
+	require.NoError(t, err)
+}
+
+func mintEvalUAT(t *testing.T, srv *Server, user *store.User, boundary TokenBoundary, scopes ...string) string {
+	t.Helper()
+	ident := NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, string(ClientTypeAPI))
+	ctx := contextWithIdentity(context.Background(), ident)
+	ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindInteractive, ID: "eval-test-session"})
+	key, _, err := srv.uatService.CreateTokenWithParams(ctx, CreateTokenParams{
+		UserID:   user.ID,
+		Name:     "eval-" + api.NewUUID()[:8],
+		Boundary: boundary,
+		Scopes:   scopes,
+	})
+	require.NoError(t, err)
+	return key
+}
+
+func doEvalBearerReq(t *testing.T, srv *Server, method, path, token string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		require.NoError(t, json.NewEncoder(&buf).Encode(body))
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func doEvalIdentityReq(t *testing.T, srv *Server, ident Identity, cc CredentialContext, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		require.NoError(t, json.NewEncoder(&buf).Encode(body))
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	ctx := contextWithIdentity(req.Context(), ident)
+	ctx = contextWithCredentialContext(ctx, cc)
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req.WithContext(ctx))
+	return rec
+}
 
 // TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate pins the S1a
 // foundation stub for POST /api/v1/projects/{id}/system-one/evaluations
@@ -70,8 +149,8 @@ func TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate(t *testing.T) {
 		OwnerID: member.ID,
 	}
 	require.NoError(t, s.CreateProject(ctx, proj))
-	bindProjectRole(t, s, member.ID, proj.ID, store.ProjectRoleMember)
-	bindProjectRole(t, s, viewer.ID, proj.ID, store.ProjectRoleViewer)
+	bindEvalProjectRole(t, s, member.ID, proj.ID, store.ProjectRoleMember)
+	bindEvalProjectRole(t, s, viewer.ID, proj.ID, store.ProjectRoleViewer)
 
 	otherProj := &store.Project{
 		ID:      api.NewUUID(),
@@ -80,34 +159,40 @@ func TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate(t *testing.T) {
 		OwnerID: member.ID,
 	}
 	require.NoError(t, s.CreateProject(ctx, otherProj))
-	bindProjectRole(t, s, member.ID, otherProj.ID, store.ProjectRoleMember)
+	bindEvalProjectRole(t, s, member.ID, otherProj.ID, store.ProjectRoleMember)
 
 	path := "/api/v1/projects/" + proj.ID + "/system-one/evaluations"
-	memberIdent := NewAuthenticatedUser(member.ID, member.Email, member.DisplayName, member.Role, "api")
-	viewerIdent := NewAuthenticatedUser(viewer.ID, viewer.Email, viewer.DisplayName, viewer.Role, "api")
 
 	// 1. Default off -> 404 for both POST and GET.
-	rec := doRequestAsUser(t, srv, memberIdent, http.MethodPost, path, map[string]any{})
+	rec := doRequestAsUser(t, srv, member, http.MethodPost, path, map[string]any{})
 	assert.Equal(t, http.StatusNotFound, rec.Code)
-	rec = doRequestAsUser(t, srv, memberIdent, http.MethodGet, path, nil)
+	rec = doRequestAsUser(t, srv, member, http.MethodGet, path, nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 
 	// 2. Only hub.system_one enabled -> still 404.
-	setExperimentEnabled(t, srv, experiments.SystemOne, true)
-	rec = doRequestAsUser(t, srv, memberIdent, http.MethodPost, path, map[string]any{})
+	setEvalExperimentOverrides(t, srv, map[string]bool{
+		experiments.SystemOne:         true,
+		experiments.SystemOneEvaluate: false,
+	})
+	rec = doRequestAsUser(t, srv, member, http.MethodPost, path, map[string]any{})
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 
 	// 3. Only hub.system_one_evaluate enabled -> still 404.
-	setExperimentEnabled(t, srv, experiments.SystemOne, false)
-	setExperimentEnabled(t, srv, experiments.SystemOneEvaluate, true)
-	rec = doRequestAsUser(t, srv, memberIdent, http.MethodPost, path, map[string]any{})
+	setEvalExperimentOverrides(t, srv, map[string]bool{
+		experiments.SystemOne:         false,
+		experiments.SystemOneEvaluate: true,
+	})
+	rec = doRequestAsUser(t, srv, member, http.MethodPost, path, map[string]any{})
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 
 	// 4. Both enabled -> method dispatch + authz active.
-	setExperimentEnabled(t, srv, experiments.SystemOne, true)
+	setEvalExperimentOverrides(t, srv, map[string]bool{
+		experiments.SystemOne:         true,
+		experiments.SystemOneEvaluate: true,
+	})
 
 	// 4a. Non-POST -> 405.
-	rec = doRequestAsUser(t, srv, memberIdent, http.MethodGet, path, nil)
+	rec = doRequestAsUser(t, srv, member, http.MethodGet, path, nil)
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 
 	// 4b. Unauthenticated -> 401.
@@ -115,28 +200,28 @@ func TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 
 	// 4c. Viewer lacks system_one.evaluate -> 403.
-	rec = doRequestAsUser(t, srv, viewerIdent, http.MethodPost, path, map[string]any{})
+	rec = doRequestAsUser(t, srv, viewer, http.MethodPost, path, map[string]any{})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
 	// 4d. Member with session JWT holds system_one.evaluate -> passes authz (501 stub).
-	rec = doRequestAsUser(t, srv, memberIdent, http.MethodPost, path, map[string]any{})
+	rec = doRequestAsUser(t, srv, member, http.MethodPost, path, map[string]any{})
 	assert.Equal(t, http.StatusNotImplemented, rec.Code)
 
-	// 4e. Scoped UAT: with system_one:evaluate on project boundary -> 501; without -> 403; wrong project -> 404/403.
-	uatWithScope := projectOpsMint(t, srv, member.ID, projectBoundary(proj.ID), "system_one:evaluate")
-	rec = doRequestWithBearer(t, srv, uatWithScope, http.MethodPost, path, map[string]any{})
+	// 4e. Scoped UAT: with system_one:evaluate on project/hub boundary -> 501; without -> 403; wrong project -> 403.
+	uatWithScope := mintEvalUAT(t, srv, member, projectBoundary(proj.ID), "system_one:evaluate")
+	rec = doEvalBearerReq(t, srv, http.MethodPost, path, uatWithScope, map[string]any{})
 	assert.Equal(t, http.StatusNotImplemented, rec.Code)
 
-	uatHubWithScope := projectOpsMint(t, srv, member.ID, hubBoundary(), "system_one:evaluate")
-	rec = doRequestWithBearer(t, srv, uatHubWithScope, http.MethodPost, path, map[string]any{})
+	uatHubWithScope := mintEvalUAT(t, srv, member, hubBoundary(), "system_one:evaluate")
+	rec = doEvalBearerReq(t, srv, http.MethodPost, path, uatHubWithScope, map[string]any{})
 	assert.Equal(t, http.StatusNotImplemented, rec.Code)
 
-	uatNoScope := projectOpsMint(t, srv, member.ID, projectBoundary(proj.ID), "project:read")
-	rec = doRequestWithBearer(t, srv, uatNoScope, http.MethodPost, path, map[string]any{})
+	uatNoScope := mintEvalUAT(t, srv, member, projectBoundary(proj.ID), "project:read")
+	rec = doEvalBearerReq(t, srv, http.MethodPost, path, uatNoScope, map[string]any{})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
-	uatOtherProj := projectOpsMint(t, srv, member.ID, projectBoundary(otherProj.ID), "system_one:evaluate")
-	rec = doRequestWithBearer(t, srv, uatOtherProj, http.MethodPost, path, map[string]any{})
+	uatOtherProj := mintEvalUAT(t, srv, member, projectBoundary(otherProj.ID), "system_one:evaluate")
+	rec = doEvalBearerReq(t, srv, http.MethodPost, path, uatOtherProj, map[string]any{})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
 	// 4f. Agent JWTs:
@@ -161,7 +246,10 @@ func TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate(t *testing.T) {
 				Scopes:    ScopesForRole(tc.role),
 			}}
 			agentIdent.claims.Subject = agentID
-			rec := doRequestWithIdentity(t, srv, agentIdent, http.MethodPost, path, map[string]any{})
+			rec := doEvalIdentityReq(t, srv, agentIdent, CredentialContext{
+				Kind: CredentialKindAgentJWT,
+				ID:   "ajwt-" + tc.name,
+			}, http.MethodPost, path, map[string]any{})
 			assert.Equal(t, tc.wantCode, rec.Code)
 		})
 	}

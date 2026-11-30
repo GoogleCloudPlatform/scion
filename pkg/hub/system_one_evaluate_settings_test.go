@@ -88,8 +88,8 @@ func TestProjectSettings_SystemOneEvaluationValidationAndAuthz(t *testing.T) {
 		OwnerID: owner.ID,
 	}
 	require.NoError(t, s.CreateProject(ctx, proj))
-	bindProjectRole(t, s, owner.ID, proj.ID, store.ProjectRoleOwner)
-	bindProjectRole(t, s, member.ID, proj.ID, store.ProjectRoleMember)
+	bindEvalProjectRole(t, s, owner.ID, proj.ID, store.ProjectRoleOwner)
+	bindEvalProjectRole(t, s, member.ID, proj.ID, store.ProjectRoleMember)
 
 	// Seed Hub instances:
 	// - inst-managed: no secret_scope (eligible)
@@ -107,11 +107,9 @@ func TestProjectSettings_SystemOneEvaluationValidationAndAuthz(t *testing.T) {
 	require.NoError(t, err)
 
 	settingsPath := "/api/v1/projects/" + proj.ID + "/settings"
-	ownerIdent := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "api")
-	memberIdent := NewAuthenticatedUser(member.ID, member.Email, member.DisplayName, member.Role, "api")
 
 	// 1. Non-owner member refused (403).
-	rec := doRequestAsUser(t, srv, memberIdent, http.MethodPut, settingsPath, map[string]any{
+	rec := doRequestAsUser(t, srv, member, http.MethodPut, settingsPath, map[string]any{
 		"systemOneEvaluation": "users",
 	})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
@@ -122,44 +120,47 @@ func TestProjectSettings_SystemOneEvaluationValidationAndAuthz(t *testing.T) {
 		Scopes:    ScopesForRole(AgentRoleFull),
 	}}
 	agentIdent.claims.Subject = api.NewUUID()
-	rec = doRequestWithIdentity(t, srv, agentIdent, http.MethodPut, settingsPath, map[string]any{
+	rec = doEvalIdentityReq(t, srv, agentIdent, CredentialContext{
+		Kind: CredentialKindAgentJWT,
+		ID:   "ajwt-settings",
+	}, http.MethodPut, settingsPath, map[string]any{
 		"systemOneEvaluation": "users_and_agents",
 	})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
 	// 3. Invalid mode refused (400).
-	rec = doRequestAsUser(t, srv, ownerIdent, http.MethodPut, settingsPath, map[string]any{
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, settingsPath, map[string]any{
 		"systemOneEvaluation": "everyone",
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 
 	// 4. Instance not in project allowlist refused (400).
-	rec = doRequestAsUser(t, srv, ownerIdent, http.MethodPut, settingsPath, map[string]any{
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, settingsPath, map[string]any{
 		"systemOneEvaluationInstances": []string{"inst-unlisted"},
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 
 	// 5. Project-scoped instance refused (400).
-	rec = doRequestAsUser(t, srv, ownerIdent, http.MethodPut, settingsPath, map[string]any{
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, settingsPath, map[string]any{
 		"systemOneEvaluationInstances": []string{"inst-proj"},
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 
 	// 6. project_or_hub-scoped instance refused (400).
-	rec = doRequestAsUser(t, srv, ownerIdent, http.MethodPut, settingsPath, map[string]any{
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, settingsPath, map[string]any{
 		"systemOneEvaluationInstances": []string{"inst-proj-or-hub"},
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 
 	// 7. Default outside evaluation subset refused (400).
-	rec = doRequestAsUser(t, srv, ownerIdent, http.MethodPut, settingsPath, map[string]any{
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, settingsPath, map[string]any{
 		"systemOneEvaluationInstances":       []string{"inst-hub"},
 		"systemOneEvaluationDefaultInstance": "inst-managed",
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 
 	// 8. Valid owner write with both hub-credentialed instances + valid default succeeds (200).
-	rec = doRequestAsUser(t, srv, ownerIdent, http.MethodPut, settingsPath, map[string]any{
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, settingsPath, map[string]any{
 		"systemOneEvaluation":                "users_and_agents",
 		"systemOneEvaluationInstances":       []string{"inst-managed", "inst-hub"},
 		"systemOneEvaluationDefaultInstance": "inst-hub",
@@ -180,15 +181,9 @@ func TestProjectClone_ResetsSystemOneEvaluationModeToOff(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
 
-	owner := &store.User{
-		ID:          api.NewUUID(),
-		Email:       "s1a-clone-owner@example.com",
-		DisplayName: "Clone Owner",
-		Role:        store.UserRoleMember,
-		Status:      "active",
-	}
-	require.NoError(t, s.CreateUser(ctx, owner))
-	bindSystemRole(t, s, owner.ID, store.SystemRoleHubMember)
+	ownerID := hubConfigTokenUser(t, s, "s1a-clone-owner", store.SystemRoleHubMember)
+	owner, err := s.GetUser(ctx, ownerID)
+	require.NoError(t, err)
 
 	src := &store.Project{
 		ID:      api.NewUUID(),
@@ -202,10 +197,9 @@ func TestProjectClone_ResetsSystemOneEvaluationModeToOff(t *testing.T) {
 		},
 	}
 	require.NoError(t, s.CreateProject(ctx, src))
-	bindProjectRole(t, s, owner.ID, src.ID, store.ProjectRoleOwner)
+	bindEvalProjectRole(t, s, owner.ID, src.ID, store.ProjectRoleOwner)
 
-	ownerIdent := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "api")
-	rec := doRequestAsUser(t, srv, ownerIdent, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", map[string]any{
+	rec := doRequestAsUser(t, srv, owner, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", map[string]any{
 		"name": "S1a Clone Dest",
 	})
 	require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
@@ -287,7 +281,7 @@ func TestServer_SystemOneEvaluateRuleConsumerRegistration(t *testing.T) {
 	assert.False(t, eng.Supports(systemone.EvaluateConsumerName, ruleengine.DialectCEL))
 	assert.False(t, eng.Supports("unregistered_eval_consumer", systemone.DialectName))
 
-	setExperimentEnabled(t, srv, experiments.SystemOne, true)
+	setEvalExperimentOverrides(t, srv, map[string]bool{experiments.SystemOne: true})
 
 	rawRule := `{"dialect":"system_one","inputs":["input.text"],"spec":{"version":1,"questions":[{"id":"q1","type":"binary","instructions":"Check"}],"output":{"question":"q1"}}}`
 	for _, other := range []string{"trigger", "message_policy"} {
