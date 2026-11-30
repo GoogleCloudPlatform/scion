@@ -337,6 +337,77 @@ func TestConstraintAuditRoutePermissionClassification(t *testing.T) {
 	}
 }
 
+// TestRouteMetadataAgreesWithAuthzManifest ensures that:
+//  1. No route in routeMetadataTable sets a Permission under a classification
+//     that ignores Permission (such as RouteAuthenticated).
+//  2. Every route classified as "admin" in routeAuthzManifest is classified as
+//     RouteHubAdmin in routeMetadataTable, except for explicitly documented
+//     inline-authorization routes.
+func TestRouteMetadataAgreesWithAuthzManifest(t *testing.T) {
+	// Routes intentionally listed as "admin" in routeAuthzManifest whose
+	// routeMetadataTable classification is not RouteHubAdmin because
+	// authorization is method-aware or returns a custom status (e.g. 404)
+	// in the handler.
+	adminManifestExemptions := map[string]RouteClassification{
+		"/api/v1/admin/role-bindings":                     RouteAuthenticated,
+		"/api/v1/admin/role-bindings/":                    RouteAuthenticated,
+		"GET /api/v1/admin/access-constraints/{id}/audit": RoutePolicy,
+	}
+
+	var deadPerms []string
+	for pattern, meta := range routeMetadataTable {
+		if meta.Permission == "" {
+			continue
+		}
+		switch meta.Classification {
+		case RouteHubAdmin, RoutePolicy, RouteWorkstation:
+			// Classification honors Permission.
+		default:
+			deadPerms = append(deadPerms, pattern+" (classification="+string(meta.Classification)+", permission="+meta.Permission+")")
+		}
+	}
+	sort.Strings(deadPerms)
+	if len(deadPerms) > 0 {
+		t.Errorf("routes declare Permission under a classification that ignores it:\n%s", strings.Join(deadPerms, "\n"))
+	}
+
+	var mismatches []string
+	for pattern, posture := range routeAuthzManifest {
+		if posture != "admin" {
+			continue
+		}
+		meta, ok := routeMetadataTable[pattern]
+		if !ok {
+			mismatches = append(mismatches, pattern+" (manifest=admin, missing from routeMetadataTable)")
+			continue
+		}
+		if wantClass, exempt := adminManifestExemptions[pattern]; exempt {
+			if meta.Classification != wantClass {
+				mismatches = append(mismatches, pattern+" (exempted as "+string(wantClass)+", got "+string(meta.Classification)+")")
+			}
+			continue
+		}
+		if meta.Classification != RouteHubAdmin {
+			mismatches = append(mismatches, pattern+" (manifest=admin, routeMetadataTable="+string(meta.Classification)+")")
+		}
+	}
+	sort.Strings(mismatches)
+	if len(mismatches) > 0 {
+		t.Errorf("routeAuthzManifest \"admin\" routes disagree with routeMetadataTable:\n%s", strings.Join(mismatches, "\n"))
+	}
+
+	var staleExemptions []string
+	for pattern := range adminManifestExemptions {
+		if routeAuthzManifest[pattern] != "admin" {
+			staleExemptions = append(staleExemptions, pattern+" (manifest="+routeAuthzManifest[pattern]+")")
+		}
+	}
+	sort.Strings(staleExemptions)
+	if len(staleExemptions) > 0 {
+		t.Errorf("stale adminManifestExemptions entries:\n%s", strings.Join(staleExemptions, "\n"))
+	}
+}
+
 func TestRegisteredRoutesHavePermissionClassification(t *testing.T) {
 	source, err := os.ReadFile("server.go")
 	if err != nil {

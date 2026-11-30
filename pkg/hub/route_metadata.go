@@ -1343,7 +1343,7 @@ var routeMetadataTable = map[string]RouteMetadata{
 
 	"/api/v1/admin/effective-access": {
 		Pattern: "/api/v1/admin/effective-access", RouteID: "admin.effectiveAccess",
-		Classification: RouteAuthenticated,
+		Classification: RouteHubAdmin,
 		Permission:     "hub.audit.read", Resource: "hub", Action: "read",
 	},
 	"/api/v1/admin/effective-permissions": {
