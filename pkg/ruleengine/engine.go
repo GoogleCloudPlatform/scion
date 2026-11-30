@@ -63,6 +63,10 @@ type Capabilities struct {
 	// into the same ChainRun (which would self-deadlock), and it must be pure and
 	// fast.
 	CopyDetail func(any) any
+	// Batch declares optional multi-step request batching limits for a
+	// BatchDialect. A nil Batch capability means the dialect always runs on the
+	// single-call/group path.
+	Batch *BatchCapability
 }
 
 // EnvironmentRef identifies the consumer and schema environment a rule compiles against.
@@ -396,10 +400,38 @@ type CachedCompileGateDialect interface {
 // Engine dispatches rule compilation and evaluation by dialect, enforces
 // deny-by-default per-consumer dialect grants, and bounds evaluation time and budgets.
 type Engine struct {
-	mu       sync.RWMutex
-	dialects map[string]Dialect
-	allowed  map[string]map[string]DialectGrant // consumer -> dialect -> grant; absent = deny-by-default
-	groupSeq atomic.Uint64
+	mu              sync.RWMutex
+	dialects        map[string]Dialect
+	allowed         map[string]map[string]DialectGrant // consumer -> dialect -> grant; absent = deny-by-default
+	groupSeq        atomic.Uint64
+	batchSeq        atomic.Uint64
+	batchingEnabled atomic.Pointer[func() bool]
+}
+
+// SetBatchingEnabled installs the engine-wide predicate governing whether
+// EvaluateBatch may fuse compatible reached steps into batched dialect calls.
+// When fn is nil (the fail-safe default) or returns false, EvaluateBatch
+// executes every unit via the ordinary EvaluateGroup / EvaluatePending path.
+func (e *Engine) SetBatchingEnabled(fn func() bool) {
+	if e == nil {
+		return
+	}
+	if fn == nil {
+		e.batchingEnabled.Store(nil)
+		return
+	}
+	e.batchingEnabled.Store(&fn)
+}
+
+func (e *Engine) isBatchingEnabled() bool {
+	if e == nil {
+		return false
+	}
+	p := e.batchingEnabled.Load()
+	if p == nil || *p == nil {
+		return false
+	}
+	return (*p)()
 }
 
 // NewEngine creates an empty rule Engine registry.

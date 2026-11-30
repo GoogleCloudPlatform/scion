@@ -15,6 +15,7 @@
 package ruleengine_test
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -77,5 +78,62 @@ func TestLeafImports(t *testing.T) {
 				t.Errorf("pkg/ruleengine/%s imports disallowed external package %q", ent.Name(), imp)
 			}
 		}
+	}
+}
+
+// TestNoProviderNamesInRuleEngine verifies that non-test Go code in
+// pkg/ruleengine never branches on or embeds concrete provider/adapter names
+// (A2 §1, §10).
+func TestNoProviderNamesInRuleEngine(t *testing.T) {
+	forbidden := []string{
+		"gemini",
+		"jevwire",
+		"typesafe",
+		"vertex",
+		"openai",
+		"anthropic",
+		"systemone",
+	}
+	root := moduleRoot(t)
+	dir := filepath.Join(root, "pkg", "ruleengine")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") || strings.HasSuffix(ent.Name(), "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(dir, ent.Name()), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.Ident:
+				low := strings.ToLower(node.Name)
+				for _, bad := range forbidden {
+					if strings.Contains(low, bad) {
+						t.Errorf("pkg/ruleengine/%s identifier %q contains forbidden provider token %q", ent.Name(), node.Name, bad)
+					}
+				}
+			case *ast.BasicLit:
+				if node.Kind != token.STRING {
+					return true
+				}
+				val, err := strconv.Unquote(node.Value)
+				if err != nil {
+					return true
+				}
+				low := strings.ToLower(val)
+				for _, bad := range forbidden {
+					if strings.Contains(low, bad) {
+						t.Errorf("pkg/ruleengine/%s string literal %q contains forbidden provider token %q", ent.Name(), val, bad)
+					}
+				}
+			}
+			return true
+		})
 	}
 }
