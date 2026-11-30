@@ -2502,16 +2502,15 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 			// agent's own workspace path, and git refuses to check the branch
 			// out while any other worktree still holds it (ptone/scion#5071).
 			usedExistingWorktree := false
-			repoRoot, repoRootErr := util.RepoRootDir(projectDir)
-			if repoRootErr == nil && util.BranchExistsIn(repoRoot, targetBranch) {
-				if existingPath, err := util.FindWorktreeByBranchIn(repoRoot, targetBranch); err == nil && existingPath != "" && worktreeInPlace(existingPath) {
+			if gitRepoRoot != "" && util.BranchExistsIn(gitRepoRoot, targetBranch) {
+				if existingPath, err := util.FindWorktreeByBranchIn(gitRepoRoot, targetBranch); err == nil && existingPath != "" && worktreeInPlace(existingPath) {
 					workspaceSource = existingPath
 					agentWorkspace = "" // Using external worktree
 					usedExistingWorktree = true
 					fmt.Printf("Warning: Relying on existing worktree for branch '%s' at '%s'\n", targetBranch, existingPath)
 					// Register as sharer for refcounted teardown (I3). Fail loudly:
 					// an untracked agent breaks the refcount (premature/leaked removal).
-					if regErr := registerSharer(repoRoot, targetBranch, existingPath, agentName); regErr != nil {
+					if regErr := registerSharer(gitRepoRoot, targetBranch, existingPath, agentName); regErr != nil {
 						return fmt.Errorf("register sharer (attach): %w", regErr)
 					}
 					// Record, broker-side, that this worktree is the agent's own
@@ -2578,9 +2577,13 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 				util.Debugf("provision: worktree created in %s", time.Since(worktreeStart))
 				// Register as sharer for refcounted teardown (I3). Fail loudly:
 				// an untracked agent breaks the refcount (premature/leaked removal).
-				root, rootErr := util.RepoRootDir(projectDir)
-				if rootErr != nil {
-					return fmt.Errorf("resolve repo root for sharer registration: %w", rootErr)
+				root := gitRepoRoot
+				if root == "" {
+					var rootErr error
+					root, rootErr = util.RepoRootDir(projectDir)
+					if rootErr != nil {
+						return fmt.Errorf("resolve repo root for sharer registration: %w", rootErr)
+					}
 				}
 				if regErr := registerSharer(root, worktreeBranch, agentWorkspace, agentName); regErr != nil {
 					return fmt.Errorf("register sharer (create): %w", regErr)
