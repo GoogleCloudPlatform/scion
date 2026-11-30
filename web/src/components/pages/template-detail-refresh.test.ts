@@ -187,6 +187,42 @@ describe('template detail: Refresh from Source', () => {
       'not a GitHub folder URL'
     );
   });
+
+  it('renders a non-error warning status when rate-limited and keeping prior commit', async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith('/reimport') && init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse({
+            templates: [],
+            count: 0,
+            status: 'not_refreshed',
+            reason: 'not refreshed, keeping abcdef0 (GitHub rate limit exceeded; retry later)',
+            keptCommit: 'abcdef0123456789abcdef0123456789abcdef01',
+            retryAfterSeconds: 45,
+          })
+        );
+      }
+      return Promise.resolve(
+        jsonResponse(
+          makeTemplate({
+            sourceUrl: GH_SOURCE,
+            sourceCommit: 'abcdef0123456789abcdef0123456789abcdef01',
+          })
+        )
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    element = await createElement();
+
+    refreshButton(element)!.click();
+    await flush(element);
+
+    expect(element.shadowRoot?.querySelector('.reimport-status.warning')?.textContent).toContain(
+      'not refreshed, keeping abcdef0'
+    );
+    expect(element.shadowRoot?.querySelector('.reimport-status.error')).toBeNull();
+    expect(element.shadowRoot?.querySelector('.reimport-status.success')).toBeNull();
+  });
 });
 
 describe('template detail: message mode', () => {

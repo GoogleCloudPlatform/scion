@@ -59,11 +59,20 @@ func allFailuresHaveCode(failures []ImportFailure, code string) bool {
 	return true
 }
 
+// ReimportStatusNotRefreshed is returned in ImportTemplatesResponse.Status
+// (and ResourceImportEvent.Status on the NDJSON done event) when a transient
+// rate limit prevents refreshing a template and its prior commit is kept.
+const ReimportStatusNotRefreshed = "not_refreshed"
+
 // ImportTemplatesResponse is returned after a direct template import completes.
 type ImportTemplatesResponse struct {
-	Templates []string        `json:"templates"`
-	Count     int             `json:"count"`
-	Failed    []ImportFailure `json:"failed,omitempty"`
+	Templates         []string        `json:"templates"`
+	Count             int             `json:"count"`
+	Failed            []ImportFailure `json:"failed,omitempty"`
+	Status            string          `json:"status,omitempty"`
+	Reason            string          `json:"reason,omitempty"`
+	KeptCommit        string          `json:"keptCommit,omitempty"`
+	RetryAfterSeconds int64           `json:"retryAfterSeconds,omitempty"`
 }
 
 // handleProjectImportTemplates imports templates directly from a remote URL into
@@ -520,6 +529,14 @@ func importErrorEvent(err error) ResourceImportEvent {
 			code = "rate_limited"
 		}
 		return ResourceImportEvent{Type: ImportEventError, Code: code, Reason: ife.Message}
+	}
+	var rfe *reimportFetchError
+	if errors.As(err, &rfe) {
+		code := ""
+		if rfe.Kind == githubfetch.KindRateLimited {
+			code = "rate_limited"
+		}
+		return ResourceImportEvent{Type: ImportEventError, Code: code, Reason: rfe.Message}
 	}
 	return ResourceImportEvent{Type: ImportEventError, Reason: err.Error()}
 }

@@ -148,8 +148,11 @@ export class ScionResourceList extends LitElement {
   @state() private deleteFiles = true;
 
   @state() private _refreshAllRunning = false;
-  @state() private _itemRefreshStatus: Map<string, 'pending' | 'running' | 'success' | 'error'> =
-    new Map();
+  @state() private _itemRefreshStatus: Map<
+    string,
+    'pending' | 'running' | 'success' | 'kept' | 'error'
+  > = new Map();
+  private _itemRefreshReason: Map<string, string> = new Map();
 
   private _statusClearTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -384,6 +387,9 @@ export class ScionResourceList extends LitElement {
     }
     .refresh-status .refresh-success {
       color: var(--sl-color-success-600, #16a34a);
+    }
+    .refresh-status .refresh-kept {
+      color: var(--sl-color-warning-600);
     }
     .refresh-status .refresh-error {
       color: var(--sl-color-danger-600, #dc2626);
@@ -640,6 +646,7 @@ export class ScionResourceList extends LitElement {
       this._statusClearTimer = undefined;
     }
     this._itemRefreshStatus.clear();
+    this._itemRefreshReason.clear();
 
     this._refreshAllRunning = true;
 
@@ -663,27 +670,48 @@ export class ScionResourceList extends LitElement {
           const errMsg = await extractApiError(response, `HTTP ${response.status}`);
           throw new Error(errMsg);
         }
+        const body = (await response.json().catch(() => null)) as {
+          status?: string;
+          reason?: string;
+          keptCommit?: string;
+        } | null;
+        if (body?.status === 'not_refreshed') {
+          this._itemRefreshStatus.set(item.id, 'kept');
+          const reason =
+            body.reason ||
+            (body.keptCommit
+              ? `Not refreshed, keeping ${body.keptCommit.slice(0, 7)}`
+              : 'Not refreshed (rate limited)');
+          this._itemRefreshReason.set(item.id, reason);
+          this.requestUpdate();
+          return { id: item.id, name: item.name, outcome: 'kept' as const, reason };
+        }
         this._itemRefreshStatus.set(item.id, 'success');
         this.requestUpdate();
-        return { id: item.id, name: item.name, success: true };
+        return { id: item.id, name: item.name, outcome: 'success' as const };
       } catch (err) {
         this._itemRefreshStatus.set(item.id, 'error');
         this.requestUpdate();
-        return { id: item.id, name: item.name, success: false, error: err };
+        return { id: item.id, name: item.name, outcome: 'error' as const, error: err };
       }
     });
 
     this._refreshAllRunning = false;
 
     // Show summary toast
-    const succeeded = results.filter((r) => r.success).length;
-    const failed = refreshable.length - succeeded;
+    const succeeded = results.filter((r) => r.outcome === 'success').length;
+    const kept = results.filter((r) => r.outcome === 'kept').length;
+    const failed = results.filter((r) => r.outcome === 'error').length;
     const noun = this.kindLabel;
-    if (failed === 0) {
+    if (failed === 0 && kept === 0) {
       showToast(
         `Refreshed ${succeeded} ${noun}${succeeded !== 1 ? 's' : ''} successfully`,
         'success'
       );
+    } else if (kept > 0 && failed === 0) {
+      showToast(`Refreshed ${succeeded}, kept ${kept} (rate limited)`, 'warning');
+    } else if (kept > 0) {
+      showToast(`Refreshed ${succeeded}, kept ${kept} (rate limited), ${failed} failed`, 'warning');
     } else {
       showToast(`Refreshed ${succeeded}/${refreshable.length}, ${failed} failed`, 'warning');
     }
@@ -694,6 +722,7 @@ export class ScionResourceList extends LitElement {
     // Clear status indicators after delay
     this._statusClearTimer = setTimeout(() => {
       this._itemRefreshStatus.clear();
+      this._itemRefreshReason.clear();
       this.requestUpdate();
       this._statusClearTimer = undefined;
     }, 3000);
@@ -793,6 +822,12 @@ export class ScionResourceList extends LitElement {
             aria-label="Refresh successful"
           ></sl-icon
         ></span>`;
+      case 'kept': {
+        const reason = this._itemRefreshReason.get(item.id) || 'Not refreshed (rate limited)';
+        return html`<span class="refresh-status" title=${reason}
+          ><sl-icon class="refresh-kept" name="exclamation-triangle" aria-label=${reason}></sl-icon
+        ></span>`;
+      }
       case 'error':
         return html`<span class="refresh-status"
           ><sl-icon class="refresh-error" name="x-circle" aria-label="Refresh failed"></sl-icon

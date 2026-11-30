@@ -157,6 +157,40 @@ func TestTemplateReimport(t *testing.T) {
 	if resp.Count != 1 || len(resp.Templates) != 1 || resp.Templates[0] != "my-template" {
 		t.Errorf("unexpected response %+v", resp)
 	}
+	if resp.NotRefreshed() {
+		t.Errorf("normal reimport must not report NotRefreshed()")
+	}
+}
+
+func TestTemplateReimport_NotRefreshed(t *testing.T) {
+	const sha = "1111111111111111111111111111111111111111"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ReimportTemplateResponse{
+			Templates:         []string{},
+			Count:             0,
+			Status:            ReimportStatusNotRefreshed,
+			Reason:            "not refreshed, keeping 1111111 (GitHub rate limit exceeded; retry later)",
+			KeptCommit:        sha,
+			RetryAfterSeconds: 45,
+		})
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	resp, err := client.Templates().Reimport(context.Background(), "tmpl-1", "")
+	if err != nil {
+		t.Fatalf("Reimport: %v", err)
+	}
+	if !resp.NotRefreshed() {
+		t.Fatalf("expected NotRefreshed() == true, got %+v", resp)
+	}
+	if resp.KeptCommit != sha || resp.RetryAfterSeconds != 45 || resp.Count != 0 {
+		t.Errorf("unexpected response %+v", resp)
+	}
 }
 
 func TestTemplateReimport_ErrorStatus(t *testing.T) {

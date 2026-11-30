@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1091,4 +1092,271 @@ func TestTemplateReimport_ForcedTarballStrategySucceeds(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, defaultFakeReimportSHA, got.SourceCommit)
 	assert.Len(t, got.Files, 2)
+}
+
+func doNDJSONRequestAsUser(t *testing.T, srv *Server, user *store.User, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	token, _, _, err := srv.userTokenService.GenerateTokenPair(
+		user.ID, user.Email, user.DisplayName, user.Role, ClientTypeWeb,
+	)
+	require.NoError(t, err)
+	var reqBody []byte
+	if body != nil {
+		reqBody, err = json.Marshal(body)
+		require.NoError(t, err)
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(reqBody))
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/x-ndjson")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestTemplateReimport_RateLimitedKeepsPriorCommit(t *testing.T) {
+	srv, s, _ := testTemplateBootstrapServer(t)
+	ctx := context.Background()
+	admin := newReimportAdmin(t, s)
+	tmpl := createReimportTemplate(t, s, "tmpl-rate-limit-keep", "my-template", store.TemplateScopeGlobal, "", reimportTestSource+"/my-template")
+
+	const commit1 = "1111111111111111111111111111111111111111"
+	fetcher := &fakeReimportGitHub{}
+	fetcher.setCommitBody(commit1, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commit1},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/README.md", body: "v1"},
+	}))
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	cd := githubfetch.NewCooldown(func() time.Time { return now })
+	srv.templateGitHubClient = githubfetch.New(githubfetch.Options{
+		Endpoint:   githubfetch.DefaultEndpoint(),
+		Doer:       fetcher,
+		Cooldown:   cd,
+		Clock:      func() time.Time { return now },
+		MaxRetries: 0,
+	})
+	reimportPath := "/api/v1/templates/" + tmpl.ID + "/reimport"
+
+	// Initial successful reimport populates SourceCommit and ContentHash.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	before, err := s.GetTemplate(ctx, tmpl.ID)
+	require.NoError(t, err)
+	require.Equal(t, commit1, before.SourceCommit)
+	require.NotEmpty(t, before.ContentHash)
+
+	// Next reimport hits HTTP 429: must return HTTP 200 with transient
+	// "not_refreshed" status, keep stored commit/hash untouched, and not fail.
+	fetcher.err = &remotefetch.Error{
+		Reason: remotefetch.ReasonStatus,
+		Status: http.StatusTooManyRequests,
+		Header: http.Header{"Retry-After": {"45"}},
+		Detail: "status 429",
+	}
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp ImportTemplatesResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, ReimportStatusNotRefreshed, resp.Status)
+	assert.Contains(t, resp.Reason, "not refreshed, keeping 1111111")
+	assert.Equal(t, commit1, resp.KeptCommit)
+	assert.Equal(t, int64(45), resp.RetryAfterSeconds)
+	assert.Equal(t, 0, resp.Count)
+	assert.Empty(t, resp.Templates)
+	assert.Empty(t, resp.Failed)
+
+	after, err := s.GetTemplate(ctx, tmpl.ID)
+	require.NoError(t, err)
+	assert.Equal(t, before.SourceCommit, after.SourceCommit, "SourceCommit must not change")
+	assert.Equal(t, before.ContentHash, after.ContentHash, "ContentHash must not change")
+
+	// Immediate follow-up hits active githubfetch.Cooldown (zero new upstream
+	// calls) and also returns HTTP 200 "not_refreshed" keeping commit1.
+	urlsBefore := len(fetcher.recordedURLs())
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, urlsBefore, len(fetcher.recordedURLs()), "active cooldown must short-circuit upstream fetch")
+
+	var cdResp ImportTemplatesResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cdResp))
+	assert.Equal(t, ReimportStatusNotRefreshed, cdResp.Status)
+	assert.Contains(t, cdResp.Reason, "not refreshed, keeping 1111111")
+	assert.Equal(t, commit1, cdResp.KeptCommit)
+	assert.Greater(t, cdResp.RetryAfterSeconds, int64(0))
+}
+
+func TestTemplateReimport_RateLimitedNDJSONKeepsPriorCommit(t *testing.T) {
+	srv, s, _ := testTemplateBootstrapServer(t)
+	admin := newReimportAdmin(t, s)
+	tmpl := createReimportTemplate(t, s, "tmpl-rate-limit-ndjson", "my-template", store.TemplateScopeGlobal, "", reimportTestSource+"/my-template")
+
+	const commit1 = "abcdef0123456789abcdef0123456789abcdef01"
+	fetcher := &fakeReimportGitHub{}
+	fetcher.setCommitBody(commit1, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commit1},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+	}))
+	srv.templateGitHubClient = newFakeReimportGitHubClient(t, fetcher)
+	reimportPath := "/api/v1/templates/" + tmpl.ID + "/reimport"
+
+	// Populate prior commit + content hash.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Rate-limited NDJSON reimport must emit a non-error done event with
+	// status=not_refreshed and never emit an error event.
+	srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{
+		err: &remotefetch.Error{
+			Reason: remotefetch.ReasonStatus,
+			Status: http.StatusTooManyRequests,
+			Header: http.Header{"Retry-After": {"30"}},
+			Detail: "status 429",
+		},
+	})
+	rec = doNDJSONRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Header().Get("Content-Type"), "application/x-ndjson")
+
+	var events []ResourceImportEvent
+	for _, line := range strings.Split(strings.TrimSpace(rec.Body.String()), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var ev ResourceImportEvent
+		require.NoError(t, json.Unmarshal([]byte(line), &ev), "line: %s", line)
+		events = append(events, ev)
+	}
+	require.NotEmpty(t, events)
+	for _, ev := range events {
+		assert.NotEqual(t, ImportEventError, ev.Type, "kept rate limit must not emit an error event")
+	}
+	last := events[len(events)-1]
+	assert.Equal(t, ImportEventDone, last.Type)
+	assert.Equal(t, ReimportStatusNotRefreshed, last.Status)
+	assert.Contains(t, last.Reason, "not refreshed, keeping abcdef0")
+	assert.Equal(t, commit1, last.KeptCommit)
+	assert.Equal(t, int64(30), last.RetryAfterSeconds)
+
+	// Without a prior SourceCommit, NDJSON must still emit an error event with code=rate_limited.
+	noCommitTmpl := createReimportTemplate(t, s, "tmpl-rate-limit-ndjson-nocommit", "no-commit", store.TemplateScopeGlobal, "", reimportTestSource+"/no-commit")
+	srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{
+		err: &remotefetch.Error{
+			Reason: remotefetch.ReasonStatus,
+			Status: http.StatusTooManyRequests,
+			Header: http.Header{"Retry-After": {"30"}},
+			Detail: "status 429",
+		},
+	})
+	rec = doNDJSONRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+noCommitTmpl.ID+"/reimport", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var errEvents []ResourceImportEvent
+	for _, line := range strings.Split(strings.TrimSpace(rec.Body.String()), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var ev ResourceImportEvent
+		require.NoError(t, json.Unmarshal([]byte(line), &ev), "line: %s", line)
+		errEvents = append(errEvents, ev)
+	}
+	require.Len(t, errEvents, 1)
+	assert.Equal(t, ImportEventError, errEvents[0].Type)
+	assert.Equal(t, "rate_limited", errEvents[0].Code)
+}
+
+func TestTemplateReimport_RateLimitedGuardRails(t *testing.T) {
+	srv, s, _ := testTemplateBootstrapServer(t)
+	ctx := context.Background()
+	admin := newReimportAdmin(t, s)
+
+	const commit1 = "2222222222222222222222222222222222222222"
+	rateLimitErr := &remotefetch.Error{
+		Reason: remotefetch.ReasonStatus,
+		Status: http.StatusTooManyRequests,
+		Header: http.Header{"Retry-After": {"60"}},
+		Detail: "status 429",
+	}
+
+	// Create a template and populate SourceCommit + ContentHash via a real reimport.
+	populated := createReimportTemplate(t, s, "tmpl-guard-populated", "my-template", store.TemplateScopeGlobal, "", reimportTestSource+"/my-template")
+	fetcher := &fakeReimportGitHub{}
+	fetcher.setCommitBody(commit1, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commit1},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+	}))
+	srv.templateGitHubClient = newFakeReimportGitHubClient(t, fetcher)
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+populated.ID+"/reimport", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	t.Run("empty SourceCommit still returns 429", func(t *testing.T) {
+		tmpl := &store.Template{
+			ID:          tid("tmpl-guard-nocommit"),
+			Name:        "my-template-nocommit",
+			Slug:        "my-template-nocommit",
+			Harness:     "claude",
+			Scope:       store.TemplateScopeGlobal,
+			Status:      store.TemplateStatusActive,
+			SourceURL:   reimportTestSource + "/my-template",
+			ContentHash: "sha256:abc",
+		}
+		require.NoError(t, s.CreateTemplate(ctx, tmpl))
+		stored, err := s.GetTemplate(ctx, tmpl.ID)
+		require.NoError(t, err)
+		require.Equal(t, "sha256:abc", stored.ContentHash)
+		require.Empty(t, stored.SourceCommit)
+
+		srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{err: rateLimitErr})
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "rate_limited")
+	})
+
+	t.Run("empty ContentHash still returns 429", func(t *testing.T) {
+		tmpl := &store.Template{
+			ID:           tid("tmpl-guard-nohash"),
+			Name:         "my-template-nohash",
+			Slug:         "my-template-nohash",
+			Harness:      "claude",
+			Scope:        store.TemplateScopeGlobal,
+			Status:       store.TemplateStatusActive,
+			SourceURL:    reimportTestSource + "/my-template",
+			SourceCommit: commit1,
+		}
+		require.NoError(t, s.CreateTemplate(ctx, tmpl))
+		stored, err := s.GetTemplate(ctx, tmpl.ID)
+		require.NoError(t, err)
+		require.Equal(t, commit1, stored.SourceCommit)
+		require.Empty(t, stored.ContentHash)
+
+		srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{err: rateLimitErr})
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "rate_limited")
+	})
+
+	t.Run("sourceUrl override to different URL still returns 429", func(t *testing.T) {
+		srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{err: rateLimitErr})
+		override := "https://github.com/acme/other/tree/main/templates/my-template"
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+populated.ID+"/reimport",
+			ReimportTemplateRequest{SourceURL: override})
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "rate_limited")
+	})
+
+	for name, fetchErr := range map[string]error{
+		"auth rejected 401": &remotefetch.Error{Reason: remotefetch.ReasonStatus, Status: http.StatusUnauthorized, Detail: "status 401"},
+		"forbidden SSO 403": &remotefetch.Error{Reason: remotefetch.ReasonStatus, Status: http.StatusForbidden, Header: http.Header{"X-Github-Sso": {"required"}}, Detail: "status 403"},
+		"not found 404":     &remotefetch.Error{Reason: remotefetch.ReasonStatus, Status: http.StatusNotFound, Detail: "status 404"},
+	} {
+		t.Run(name+" is never downgraded to kept", func(t *testing.T) {
+			srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{err: fetchErr})
+			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+populated.ID+"/reimport", nil)
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "reimport_failed")
+			assert.NotContains(t, rec.Body.String(), ReimportStatusNotRefreshed)
+		})
+	}
 }

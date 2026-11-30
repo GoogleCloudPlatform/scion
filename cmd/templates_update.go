@@ -166,6 +166,22 @@ func inCurrentProject(t *hubclient.Template, currentProject string) bool {
 	return t.ScopeID == currentProject || t.ProjectID == currentProject
 }
 
+func reimportNotRefreshedReason(res *hubclient.ReimportTemplateResponse) string {
+	if res == nil {
+		return "not refreshed (rate limited)"
+	}
+	if res.Reason != "" {
+		return res.Reason
+	}
+	if len(res.KeptCommit) >= 7 {
+		return fmt.Sprintf("not refreshed, keeping %s", res.KeptCommit[:7])
+	}
+	if res.KeptCommit != "" {
+		return fmt.Sprintf("not refreshed, keeping %s", res.KeptCommit)
+	}
+	return "not refreshed (rate limited)"
+}
+
 func updateSingleTemplate(ctx context.Context, svc hubclient.TemplateService, name, urlOverride, scope, currentProject string) error {
 	var matches []*hubclient.Template
 	opts := &hubclient.ListTemplatesOptions{Name: name, Scope: scope, Status: "active"}
@@ -233,6 +249,33 @@ func updateSingleTemplate(ctx context.Context, svc hubclient.TemplateService, na
 		return fmt.Errorf("reimport failed: %w", err)
 	}
 
+	if result.NotRefreshed() {
+		reason := reimportNotRefreshedReason(result)
+		if isJSONOutput() {
+			details := map[string]interface{}{
+				"name":     name,
+				"imported": result.Templates,
+				"count":    result.Count,
+				"status":   result.Status,
+				"reason":   reason,
+			}
+			if result.KeptCommit != "" {
+				details["keptCommit"] = result.KeptCommit
+			}
+			if result.RetryAfterSeconds > 0 {
+				details["retryAfterSeconds"] = result.RetryAfterSeconds
+			}
+			return outputJSON(ActionResult{
+				Status:  "warn",
+				Command: "templates update",
+				Message: reason,
+				Details: details,
+			})
+		}
+		fmt.Printf("Template %q: %s\n", name, reason)
+		return nil
+	}
+
 	if isJSONOutput() {
 		return outputJSON(ActionResult{
 			Status:  "success",
@@ -271,8 +314,9 @@ func updateAllTemplates(ctx context.Context, svc hubclient.TemplateService, scop
 		opts.Page.Cursor = resp.Page.NextCursor
 	}
 
-	var updated, skipped, failed int
+	var updated, notRefreshed, skipped, failed int
 	failures := []map[string]string{}
+	notRefreshedItems := []map[string]interface{}{}
 	jsonOut := isJSONOutput()
 	for _, t := range templates {
 		if !templateSourceRefreshable(t.SourceURL) {
@@ -283,7 +327,7 @@ func updateAllTemplates(ctx context.Context, svc hubclient.TemplateService, scop
 			fmt.Printf("Updating %q (%s) from %s...\n", t.Name, t.Scope, displaySourceURL(t.SourceURL))
 		}
 		tctx, cancel := context.WithTimeout(ctx, perTemplate)
-		_, err := svc.Reimport(tctx, t.ID, "")
+		res, err := svc.Reimport(tctx, t.ID, "")
 		cancel()
 		if err != nil {
 			if !jsonOut {
@@ -295,25 +339,54 @@ func updateAllTemplates(ctx context.Context, svc hubclient.TemplateService, scop
 			failed++
 			continue
 		}
+		if res.NotRefreshed() {
+			reason := reimportNotRefreshedReason(res)
+			if !jsonOut {
+				fmt.Printf("  %s\n", reason)
+			}
+			entry := map[string]interface{}{
+				"id": t.ID, "name": t.Name, "scope": t.Scope, "reason": reason,
+			}
+			if res.KeptCommit != "" {
+				entry["keptCommit"] = res.KeptCommit
+			}
+			if res.RetryAfterSeconds > 0 {
+				entry["retryAfterSeconds"] = res.RetryAfterSeconds
+			}
+			notRefreshedItems = append(notRefreshedItems, entry)
+			notRefreshed++
+			continue
+		}
 		if !jsonOut {
 			fmt.Printf("  Done.\n")
 		}
 		updated++
 	}
 
-	msg := fmt.Sprintf("Updated %d, skipped %d (no GitHub source URL), failed %d", updated, skipped, failed)
+	var msg string
+	if notRefreshed > 0 {
+		msg = fmt.Sprintf("Updated %d, not refreshed %d (rate limited), skipped %d (no GitHub source URL), failed %d",
+			updated, notRefreshed, skipped, failed)
+	} else {
+		msg = fmt.Sprintf("Updated %d, skipped %d (no GitHub source URL), failed %d", updated, skipped, failed)
+	}
 	if jsonOut {
 		status := "success"
-		if failed > 0 {
+		if failed > 0 || notRefreshed > 0 {
 			status = "warn"
+		}
+		details := map[string]interface{}{
+			"updated": updated, "skipped": skipped, "failed": failed, "failures": failures,
+		}
+		if notRefreshed > 0 {
+			details["notRefreshed"] = notRefreshed
+			details["notRefreshedItems"] = notRefreshedItems
 		}
 		if err := outputJSON(ActionResult{
 			Status:  status,
 			Command: "templates update --all",
 			Message: msg,
-			Details: map[string]interface{}{
-				"updated": updated, "skipped": skipped, "failed": failed, "failures": failures,
-			},
+			Details: details,
 		}); err != nil {
 			return err
 		}
