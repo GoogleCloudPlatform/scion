@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -35,6 +36,9 @@ import (
 )
 
 func TestConversationBulk_DryRunPreviewTableAndNoMutation(t *testing.T) {
+	clitime.SetZone(time.UTC)
+	t.Cleanup(func() { clitime.SetZone(nil) })
+
 	cutoff := time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)
 	archivedAt := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
 	var requests []hubclient.BulkLifecycleRequest

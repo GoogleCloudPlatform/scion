@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/spf13/cobra"
@@ -383,11 +384,11 @@ func printBulkPreviewTable(w io.Writer, items []hubclient.BulkLifecycleItem) {
 		label := bulkItemLabel(it)
 		lastAct := "-"
 		if !it.LastActivityAt.IsZero() {
-			lastAct = it.LastActivityAt.UTC().Format("2006-01-02 15:04:05Z")
+			lastAct = clitime.Format(it.LastActivityAt, clitime.Full)
 		}
 		archived := "no"
 		if it.ArchivedAt != nil {
-			archived = it.ArchivedAt.UTC().Format("2006-01-02")
+			archived = clitime.Format(*it.ArchivedAt, clitime.Full)
 		}
 		status := it.Status
 		if status == "skipped" && it.Reason != nil && *it.Reason != "" {
