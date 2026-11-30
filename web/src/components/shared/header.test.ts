@@ -2143,3 +2143,33 @@ describe('mode switcher: wide Terminals chevron dropdown (ptone/scion#8284)', ()
     }
   });
 });
+
+describe('lazy notification tray loading (ptone/scion#10290)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('upgrades <scion-notification-tray>, hides its internal trigger, and opens its panel on bell click', async () => {
+    const el = await mountHeader({
+      user: { id: 'u1', email: 'u1@example.com', name: 'User One' },
+    });
+
+    await vi.waitFor(() => {
+      const trayEl = el.shadowRoot?.querySelector('scion-notification-tray');
+      const innerBtn = trayEl?.shadowRoot?.querySelector<HTMLElement>('.bell-btn');
+      expect(innerBtn).not.toBeNull();
+      expect(innerBtn?.style.display).toBe('none');
+    });
+
+    const bellBtn = el.shadowRoot?.querySelector<HTMLElement>(
+      '.wide-right sl-icon-button[name="bell"]'
+    );
+    expect(bellBtn).not.toBeNull();
+    bellBtn!.click();
+
+    await vi.waitFor(() => {
+      const trayEl = el.shadowRoot?.querySelector('scion-notification-tray');
+      expect(trayEl?.shadowRoot?.querySelector('[role="dialog"]')).not.toBeNull();
+    });
+  });
+});

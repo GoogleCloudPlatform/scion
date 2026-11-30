@@ -33,7 +33,6 @@ import { configureReadinessMarks, readinessNavigationStarted } from './readiness
 import { legacyAgentRedirect } from './agent-routes.js';
 import { legacyIntegrationRedirect } from '../components/pages/admin-integrations-tabs.js';
 import { CHAT_DM_ROUTE, CHAT_SPACE_ROUTE, CHAT_THREAD_ROUTE } from './chat-routes.js';
-import { chatNotifications } from './chat-notifications.js';
 import { chatUnread, startChatUnreadIfEligible } from './chat-unread.js';
 import type { TerminalCoordinator } from './terminal-coordinator.js';
 import type { TerminalWorkspaceRoot } from './terminal-workspace-root.js';
@@ -1115,12 +1114,23 @@ async function init(): Promise<void> {
   if (currentUser?.id) {
     stateManager.setCurrentUserId(currentUser.id);
     // Chat message popups are driven off those events. Started here rather
-    // than from the chat page because a DM has to reach you on any page.
-    chatNotifications.start({
+    // than from the chat page because a DM has to reach you on any page,
+    // but loaded lazily so chat-notifications (and audio/list-cache helpers)
+    // stay out of the initial entry bundle (ptone/scion#10290).
+    const chatNotificationIdentity = {
       id: currentUser.id,
       email: currentUser.email,
       name: currentUser.name,
-    });
+    };
+    void import('./chat-notifications.js')
+      .then(({ chatNotifications }) => {
+        if (!accountTornDown && currentUser?.id === chatNotificationIdentity.id) {
+          chatNotifications.start(chatNotificationIdentity);
+        }
+      })
+      .catch((err) => {
+        console.warn('[Scion] Failed to load chat notifications:', err);
+      });
     // The recent-files index (native chat quick palette "Documents") is
     // scoped to this identity + hub/base path; initialize only now that the
     // user is known.

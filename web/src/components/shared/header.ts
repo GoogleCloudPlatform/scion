@@ -71,7 +71,6 @@ import {
   renderBrandLogoImages,
   renderCompactBrandMark,
 } from './brand-mark.js';
-import './notification-tray.js';
 import { isMacPlatform } from '../../utils/platform.js';
 import { hasOpenModalDescendant } from './open-modal.js';
 import {
@@ -145,6 +144,35 @@ export function preloadHeaderTerminalsMenu(): Promise<HeaderTerminalsMenuMod> {
     cachedTerminalsMenuMod = m;
     return m;
   }));
+}
+
+let notificationTrayLoaded = false;
+let notificationTrayLoadPromise: Promise<unknown> | null = null;
+
+/**
+ * Single-flight lazy loader for `<scion-notification-tray>` (ptone/scion#10290).
+ * Keeps the tray component out of the initial entry bundle (`assets/main.js`)
+ * while upgrading the mounted element as soon as the header connects for a
+ * signed-in user or when the user clicks the bell button.
+ */
+export function preloadNotificationTray(): Promise<unknown> {
+  if (notificationTrayLoaded || customElements.get('scion-notification-tray')) {
+    notificationTrayLoaded = true;
+    return Promise.resolve();
+  }
+  if (!notificationTrayLoadPromise) {
+    const load = import('./notification-tray.js')
+      .then((mod) => {
+        notificationTrayLoaded = true;
+        return mod;
+      })
+      .catch((err) => {
+        if (notificationTrayLoadPromise === load) notificationTrayLoadPromise = null;
+        throw err;
+      });
+    notificationTrayLoadPromise = load;
+  }
+  return notificationTrayLoadPromise;
 }
 
 @customElement('scion-header')
@@ -1503,15 +1531,52 @@ export class ScionHeader extends LitElement {
   // ----------------------------------------------------------------------
 
   /**
+   * Loads `<scion-notification-tray>` lazily and hides its internal trigger
+   * button as soon as the upgraded element completes its first render.
+   */
+  private async ensureNotificationTrayLoaded(): Promise<void> {
+    if (!notificationTrayLoaded && !customElements.get('scion-notification-tray')) {
+      try {
+        await preloadNotificationTray();
+      } catch {
+        return;
+      }
+    } else {
+      notificationTrayLoaded = true;
+    }
+    if (!this.isConnected) return;
+    await this.updateComplete;
+    const tray = this.shadowRoot?.querySelector('scion-notification-tray') as
+      | (HTMLElement & { updateComplete?: Promise<boolean> })
+      | null;
+    if (tray?.updateComplete) {
+      await tray.updateComplete;
+    }
+    if (this.isConnected) {
+      this.hideTrayTriggers();
+    }
+  }
+
+  /**
    * Programmatically open the notification tray by clicking its (hidden)
    * trigger button. This reuses the tray's own toggle logic, including the
    * click-outside handler and data refresh.
    */
   private openNotificationTray(): void {
-    const tray = this.shadowRoot?.querySelector('scion-notification-tray');
-    if (!tray) return;
-    const btn = tray.shadowRoot?.querySelector('.bell-btn') as HTMLElement | null;
-    btn?.click();
+    const clickTrayBtn = (): void => {
+      const tray = this.shadowRoot?.querySelector('scion-notification-tray');
+      if (!tray) return;
+      const btn = tray.shadowRoot?.querySelector('.bell-btn') as HTMLElement | null;
+      btn?.click();
+    };
+    if (notificationTrayLoaded || customElements.get('scion-notification-tray')) {
+      notificationTrayLoaded = true;
+      clickTrayBtn();
+      return;
+    }
+    void this.ensureNotificationTrayLoaded().then(() => {
+      if (this.isConnected) clickTrayBtn();
+    });
   }
 
   /**
@@ -1698,6 +1763,10 @@ export class ScionHeader extends LitElement {
     window.addEventListener(VIEW_MODE_SHORTCUTS_CHANGED_EVENT, this.handleViewModeShortcutsChanged);
     window.addEventListener('storage', this.handleViewModeShortcutsStorage);
     window.addEventListener('keydown', this.handleViewModeShortcut, true);
+
+    if (this.user) {
+      void this.ensureNotificationTrayLoaded();
+    }
   }
 
   override disconnectedCallback(): void {
@@ -1736,6 +1805,9 @@ export class ScionHeader extends LitElement {
 
   override updated(changedProperties: Map<string, unknown>): void {
     if (changedProperties.has('currentPath')) this.rememberModePath();
+    if (changedProperties.has('user') && this.user) {
+      void this.ensureNotificationTrayLoaded();
+    }
     if (this.terminalsMenuMounted) {
       queueMicrotask(() => this.terminalsMenuMod?.syncTerminalsTriggerAria(this.shadowRoot));
     }
