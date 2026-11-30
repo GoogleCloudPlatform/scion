@@ -253,22 +253,22 @@ func (s *Summary) ExitCode() int {
 }
 
 type resolvedConfig struct {
-	hubID               string
-	baseURI             string
-	workDir             string
-	converterCommand    func(harness, parserVersion string) ([]string, error)
-	limits              trajectory.NormalizeLimits
-	goMemLimit          string
-	maxStdoutBytes      int64
-	maxRunMemoryBytes   int64
-	maxATIFBytes        int64
+	hubID                   string
+	baseURI                 string
+	workDir                 string
+	converterCommand        func(harness, parserVersion string) ([]string, error)
+	limits                  trajectory.NormalizeLimits
+	goMemLimit              string
+	maxStdoutBytes          int64
+	maxRunMemoryBytes       int64
+	maxATIFBytes            int64
 	maxSessionsPerRun       int
 	snapshotFSizeFactor     int
 	maxSnapshotGenerations  int
 	singleRunMaxFileSizeMiB int
 	timeout                 time.Duration
-	maxRowsPerChunk     int
-	onStdoutLineHook    func([]byte) error
+	maxRowsPerChunk         int
+	onStdoutLineHook        func([]byte) error
 }
 
 func buildResolvedConfig(opts Options, hubID, baseURI string) resolvedConfig {

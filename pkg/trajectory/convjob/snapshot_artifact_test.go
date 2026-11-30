@@ -510,13 +510,13 @@ func TestComputeSnapshotFSizeMiB(t *testing.T) {
 		maxFSizeMiB int
 		wantMiB     int
 	}{
-		{4096, 0, 0, 1},                                         // tiny snapshot rounds up to min 1 MiB
-		{10 << 20, 4, 0, 40},                                    // 10 MiB * 4 = 40 MiB
-		{10 << 20, 2, 0, 20},                                    // custom factor 2
-		{(10 << 20) + 1, 4, 0, 41},                              // rounds up
-		{100 << 20, 4, 64, 64},                                  // clamped to configured single-run limit
-		{int64(1) << 50, 4, 0, DefaultSingleRunMaxFileSizeMiB},  // clamped without overflow
-		{int64(1) << 50, 4, 128, 128},                           // clamped to custom limit without overflow
+		{4096, 0, 0, 1},            // tiny snapshot rounds up to min 1 MiB
+		{10 << 20, 4, 0, 40},       // 10 MiB * 4 = 40 MiB
+		{10 << 20, 2, 0, 20},       // custom factor 2
+		{(10 << 20) + 1, 4, 0, 41}, // rounds up
+		{100 << 20, 4, 64, 64},     // clamped to configured single-run limit
+		{int64(1) << 50, 4, 0, DefaultSingleRunMaxFileSizeMiB}, // clamped without overflow
+		{int64(1) << 50, 4, 128, 128},                          // clamped to custom limit without overflow
 	}
 	for _, tc := range cases {
 		if got := computeSnapshotFSizeMiB(tc.maxBytes, tc.factor, tc.maxFSizeMiB); got != tc.wantMiB {
