@@ -173,4 +173,96 @@ describe('resource list: Refresh All from Source', () => {
     element = el;
     expect(refreshAllButton(el)).toBeDefined();
   });
+
+  it('marks rate-limited kept rows distinctly and summarizes kept and failed in toast', async () => {
+    const items = [
+      { id: 'ok', name: 'ok', sourceUrl: GH_SOURCE },
+      { id: 'kept', name: 'kept', sourceUrl: GH_SOURCE },
+      { id: 'fail', name: 'fail', sourceUrl: GH_SOURCE },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method !== 'POST') return Promise.resolve(jsonResponse({ templates: items }));
+        if (url.includes('/kept/reimport')) {
+          return Promise.resolve(
+            jsonResponse({
+              templates: [],
+              count: 0,
+              status: 'not_refreshed',
+              reason: 'not refreshed, keeping 1111111 (GitHub rate limit exceeded; retry later)',
+              keptCommit: '1111111111111111111111111111111111111111',
+              retryAfterSeconds: 30,
+            })
+          );
+        }
+        if (url.includes('/fail/reimport')) {
+          return Promise.resolve(
+            jsonResponse({ error: { code: 'reimport_failed', message: 'boom' } }, 400)
+          );
+        }
+        return Promise.resolve(jsonResponse({ templates: ['ok'], count: 1 }));
+      })
+    );
+
+    const el = document.createElement('scion-resource-list');
+    el.kind = 'template';
+    el.scope = 'global';
+    document.body.appendChild(el);
+    element = el;
+    await flush(el);
+
+    refreshAllButton(el)!.click();
+    await flush(el);
+
+    expect(el.shadowRoot?.querySelector('.refresh-kept')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('.refresh-success')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('.refresh-error')).not.toBeNull();
+    const { showToast } = await import('../../utils/toast.js');
+    expect(showToast).toHaveBeenCalledWith(
+      'Refreshed 1, kept 1 (rate limited), 1 failed',
+      'warning'
+    );
+  });
+
+  it('summarizes kept without failures when all non-refreshed rows were rate limited', async () => {
+    const items = [
+      { id: 'ok', name: 'ok', sourceUrl: GH_SOURCE },
+      { id: 'kept', name: 'kept', sourceUrl: GH_SOURCE },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method !== 'POST') return Promise.resolve(jsonResponse({ templates: items }));
+        if (url.includes('/kept/reimport')) {
+          return Promise.resolve(
+            jsonResponse({
+              templates: [],
+              count: 0,
+              status: 'not_refreshed',
+              reason: 'not refreshed, keeping 2222222 (GitHub rate limit exceeded; retry later)',
+              keptCommit: '2222222222222222222222222222222222222222',
+              retryAfterSeconds: 30,
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({ templates: ['ok'], count: 1 }));
+      })
+    );
+
+    const el = document.createElement('scion-resource-list');
+    el.kind = 'template';
+    el.scope = 'global';
+    document.body.appendChild(el);
+    element = el;
+    await flush(el);
+
+    refreshAllButton(el)!.click();
+    await flush(el);
+
+    expect(el.shadowRoot?.querySelector('.refresh-kept')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('.refresh-error')).toBeNull();
+    const { showToast } = await import('../../utils/toast.js');
+    expect(showToast).toHaveBeenCalledWith('Refreshed 1, kept 1 (rate limited)', 'warning');
+  });
 });

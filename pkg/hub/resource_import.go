@@ -115,6 +115,16 @@ type ResourceImportEvent struct {
 	Imported []string `json:"imported,omitempty"`
 	Skipped  []string `json:"skipped,omitempty"`
 	Failed   []string `json:"failed,omitempty"`
+	// Status is set on done when the operation ended in a non-error transient
+	// state (for example "not_refreshed" when a rate limit kept a template's
+	// prior commit).
+	Status string `json:"status,omitempty"`
+	// KeptCommit is the stored 40-hex commit SHA retained when Status is
+	// "not_refreshed".
+	KeptCommit string `json:"keptCommit,omitempty"`
+	// RetryAfterSeconds advises how many seconds to wait before retrying when
+	// Status is "not_refreshed".
+	RetryAfterSeconds int64 `json:"retryAfterSeconds,omitempty"`
 }
 
 // importProgressFunc receives import progress events. It may be nil (the

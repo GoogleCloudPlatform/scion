@@ -121,11 +121,26 @@ type ReimportTemplateFailure struct {
 	Reason string `json:"reason"`
 }
 
+// ReimportStatusNotRefreshed is returned in ReimportTemplateResponse.Status
+// when a transient rate limit prevents refreshing a template and its prior
+// stored commit is kept.
+const ReimportStatusNotRefreshed = "not_refreshed"
+
 // ReimportTemplateResponse is the response from reimporting a template.
 type ReimportTemplateResponse struct {
-	Templates []string                  `json:"templates"`
-	Count     int                       `json:"count"`
-	Failed    []ReimportTemplateFailure `json:"failed,omitempty"`
+	Templates         []string                  `json:"templates"`
+	Count             int                       `json:"count"`
+	Failed            []ReimportTemplateFailure `json:"failed,omitempty"`
+	Status            string                    `json:"status,omitempty"`
+	Reason            string                    `json:"reason,omitempty"`
+	KeptCommit        string                    `json:"keptCommit,omitempty"`
+	RetryAfterSeconds int64                     `json:"retryAfterSeconds,omitempty"`
+}
+
+// NotRefreshed reports whether the Hub kept the template's prior commit
+// because a transient rate limit prevented refreshing it.
+func (r *ReimportTemplateResponse) NotRefreshed() bool {
+	return r != nil && r.Status == ReimportStatusNotRefreshed
 }
 
 // CloneTemplateRequest is the request for cloning a template.

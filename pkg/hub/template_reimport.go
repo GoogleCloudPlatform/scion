@@ -16,6 +16,7 @@ package hub
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -81,6 +82,47 @@ func resolveTemplateReimportSource(stored, override string) (githubfetch.Source,
 		return githubfetch.Source{}, "", &reimportSourceError{"unsupported_source", msg}
 	}
 	return src, raw, nil
+}
+
+// reimportNotRefreshed describes a transient rate-limited template reimport
+// that kept the template's previously stored commit untouched.
+type reimportNotRefreshed struct {
+	Status            string
+	Reason            string
+	KeptCommit        string
+	RetryAfterSeconds int64
+}
+
+func templateReimportRetryAfterSeconds(d time.Duration) int64 {
+	secs := int64(math.Ceil(d.Seconds()))
+	if secs < 1 {
+		secs = int64(githubfetch.CooldownDefault / time.Second)
+	}
+	return secs
+}
+
+// templateReimportKeptOnRateLimit decides whether a reimport failure can be
+// reported as a transient non-error "not refreshed, keeping <commit>" status.
+// It applies only when GitHub rate-limited the fetch (including an active
+// cooldown), the template already has a valid stored SourceCommit and
+// ContentHash, and sourceURL matches the template's stored SourceURL (no
+// override to a different URL). Auth, forbidden, not-found, and validation
+// failures are never downgraded.
+func templateReimportKeptOnRateLimit(tmpl *store.Template, sourceURL string, err error) (*reimportNotRefreshed, bool) {
+	var rfe *reimportFetchError
+	if !errors.As(err, &rfe) || rfe.Kind != githubfetch.KindRateLimited {
+		return nil, false
+	}
+	prevCommit := validateSourceCommit(tmpl.SourceCommit)
+	if prevCommit == "" || tmpl.ContentHash == "" || strings.TrimSpace(tmpl.SourceURL) != sourceURL {
+		return nil, false
+	}
+	return &reimportNotRefreshed{
+		Status:            ReimportStatusNotRefreshed,
+		Reason:            fmt.Sprintf("not refreshed, keeping %s (GitHub rate limit exceeded; retry later)", prevCommit[:7]),
+		KeptCommit:        prevCommit,
+		RetryAfterSeconds: templateReimportRetryAfterSeconds(rfe.RetryAfter),
+	}, true
 }
 
 // handleTemplateReimport refreshes a template from its stored source URL (or
@@ -185,19 +227,42 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 	}
 
 	if importAcceptsNDJSON(r) {
-		s.streamImport(w, run)
+		s.streamImport(w, func(progress importProgressFunc) ([]string, error) {
+			imported, err := run(progress)
+			if err != nil {
+				if kept, ok := templateReimportKeptOnRateLimit(tmpl, sourceURL, err); ok {
+					emit(progress, ResourceImportEvent{
+						Type:              ImportEventDone,
+						Status:            kept.Status,
+						Reason:            kept.Reason,
+						KeptCommit:        kept.KeptCommit,
+						RetryAfterSeconds: kept.RetryAfterSeconds,
+					})
+					return nil, nil
+				}
+			}
+			return imported, err
+		})
 		return
 	}
 
 	var failures []ImportFailure
 	imported, err := run(failureCollector(&failures))
 	if err != nil {
+		if kept, ok := templateReimportKeptOnRateLimit(tmpl, sourceURL, err); ok {
+			writeJSON(w, http.StatusOK, ImportTemplatesResponse{
+				Templates:         []string{},
+				Count:             0,
+				Status:            kept.Status,
+				Reason:            kept.Reason,
+				KeptCommit:        kept.KeptCommit,
+				RetryAfterSeconds: kept.RetryAfterSeconds,
+			})
+			return
+		}
 		var rfe *reimportFetchError
 		if errors.As(err, &rfe) && rfe.Kind == githubfetch.KindRateLimited {
-			secs := int64(math.Ceil(rfe.RetryAfter.Seconds()))
-			if secs < 1 {
-				secs = int64(githubfetch.CooldownDefault / time.Second)
-			}
+			secs := templateReimportRetryAfterSeconds(rfe.RetryAfter)
 			w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
 			writeError(w, http.StatusTooManyRequests, "rate_limited", rfe.Message, nil)
 			return
