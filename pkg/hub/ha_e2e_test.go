@@ -146,8 +146,12 @@ func adminReq(method, url, body string) *http.Request {
 		r = httptest.NewRequest(method, url, nil)
 	}
 	admin := NewAuthenticatedUser("u1", "admin@e2e.test", "Admin", "admin", "cli")
-	r = r.WithContext(contextWithIdentity(r.Context(), admin))
-	return r
+	// Attach an interactive session credential, matching adminRequest in
+	// admin_helpers_test.go: handlePutServerConfigDB requires an interactive
+	// session for session-gated keys such as server.hub.admin_emails and
+	// server.auth.user_access_mode.
+	ctx := contextWithCredentialContext(contextWithIdentity(r.Context(), admin), CredentialContext{Kind: CredentialKindInteractive})
+	return r.WithContext(ctx)
 }
 
 // ----- AC1: PUT on A → GET on B returns + enforces within ≤2s -----
@@ -442,6 +446,9 @@ func TestHA_AC5_EnvOverrideOneHub(t *testing.T) {
 	require.NoError(t, err)
 
 	// Hub A: env override on admin_emails + bootstrap koanf reflecting the env.
+	// Set the process env var too so computeSupersededKeys's source attribution
+	// (config.LoadEnvKoanf) reports "server_env".
+	t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "env@test.com")
 	envKA := koanf.New(".")
 	require.NoError(t, envKA.Load(confmap.Provider(map[string]interface{}{
 		"server.hub.admin_emails": []interface{}{"env@test.com"},
@@ -486,13 +493,13 @@ func TestHA_AC5_EnvOverrideOneHub(t *testing.T) {
 		"AC5: managed access section should have superseded keys on A")
 	var foundAdmin bool
 	for _, sk := range respA.SupersededKeys["access"] {
-		if sk.Key == "admin_emails" {
+		if sk.Key == "server.hub.admin_emails" {
 			foundAdmin = true
 			assert.Equal(t, "server_env", sk.Source,
-				"AC5: superseded admin_emails source should be server_env")
+				"AC5: superseded server.hub.admin_emails source should be server_env")
 		}
 	}
-	assert.True(t, foundAdmin, "AC5: admin_emails must appear in superseded_keys for access")
+	assert.True(t, foundAdmin, "AC5: server.hub.admin_emails must appear in superseded_keys for access")
 
 	// GET on B: same DB value, no env_overrides, no superseded keys.
 	rrB := httptest.NewRecorder()
@@ -565,8 +572,20 @@ func TestHA_AC7_ConcurrentCAS(t *testing.T) {
 		assert.Equal(t, 1, got409, "AC7 CAS: exactly one 409")
 	})
 
-	// Subtest: without CAS — both succeed, both audited.
+	// Subtest: without CAS — map sections (runtimes, profiles, harness_configs)
+	// use last-writer-wins when expected_revisions is omitted, whereas merged
+	// sections like access use implicit CAS against the row revision read during
+	// merge (see ServerConfigUpdateDBRequest.ExpectedRevisions).
 	t.Run("WithoutCAS", func(t *testing.T) {
+		_, err := env.storeA.UpsertHubSetting(ctx, "harness_configs",
+			json.RawMessage(`{"orig":{"harness":"claude"}}`),
+			"seed", -1, "seeded")
+		require.NoError(t, err)
+		_, err = env.opsA.Refresh(ctx)
+		require.NoError(t, err)
+		_, err = env.opsB.Refresh(ctx)
+		require.NoError(t, err)
+
 		var wg sync.WaitGroup
 		results := make([]int, 2)
 		wg.Add(2)
@@ -574,9 +593,7 @@ func TestHA_AC7_ConcurrentCAS(t *testing.T) {
 		for i := 0; i < 2; i++ {
 			go func(idx int) {
 				defer wg.Done()
-				body := fmt.Sprintf(`{
-					"server":{"hub":{"admin_emails":["lww%d@test.com"]},"auth":{}}
-				}`, idx)
+				body := fmt.Sprintf(`{"harness_configs":{"lww-%d":{"harness":"claude"}}}`, idx)
 				ops := env.opsA
 				srv := env.srvA
 				if idx == 1 {
@@ -595,7 +612,7 @@ func TestHA_AC7_ConcurrentCAS(t *testing.T) {
 		}
 
 		// Verify the winner is audited (updated_by set).
-		row, err := env.storeA.GetHubSetting(context.Background(), "access")
+		row, err := env.storeA.GetHubSetting(context.Background(), "harness_configs")
 		require.NoError(t, err)
 		assert.NotEmpty(t, row.UpdatedBy, "AC7 LWW: updated_by should be set")
 	})
