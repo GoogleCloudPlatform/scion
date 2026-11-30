@@ -295,7 +295,7 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &created))
 				assert.Equal(t, mode, created.Mode)
 				assert.Equal(t, []string{surface}, created.Scope.Surfaces)
-				assert.Equal(t, store.MessagePolicyChainSourceAuthored, created.ChainSource)
+				assert.Len(t, created.Steps, 2)
 
 				// (b) PATCH scope and mode change (toggle mode and swap surface, then restore).
 				otherMode := store.MessagePolicyModeShadow
@@ -334,12 +334,13 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 				}
 				require.NoError(t, f.s.CreateMessagePolicy(ctx, legacy))
 				rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-					Steps: &celSteps,
+					Steps:            &celSteps,
+					ExpectedRevision: 1,
 				})
 				require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 				var converted MessagePolicyResponse
 				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &converted))
-				assert.Equal(t, store.MessagePolicyChainSourceAuthored, converted.ChainSource)
+				assert.Len(t, converted.Steps, 2)
 				assert.Equal(t, mode, converted.Mode)
 				assert.Equal(t, []string{surface}, converted.Scope.Surfaces)
 
@@ -396,15 +397,17 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 		require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyS1))
 
 		rr := f.ownerReq(t, http.MethodPatch, base+"/"+legacyS1.ID, PatchMessagePolicyRequest{
-			Steps: &celSteps,
+			Steps:            &celSteps,
+			ExpectedRevision: 1,
 		})
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
 		assert.Contains(t, rr.Body.String(), ErrCodeValidationError)
 
 		emptyReasons := map[string]string{}
 		rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyS1.ID, PatchMessagePolicyRequest{
-			Steps:           &celSteps,
-			OnFailedReasons: &emptyReasons,
+			Steps:            &celSteps,
+			OnFailedReasons:  &emptyReasons,
+			ExpectedRevision: 1,
 		})
 		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
@@ -461,8 +464,9 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 			assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeSurfaceNotCovered)
 
 			rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, PatchMessagePolicyRequest{
-				Scope: &uncovScope,
-				Steps: &celSteps,
+				Scope:            &uncovScope,
+				Steps:            &celSteps,
+				ExpectedRevision: 1,
 			})
 			assert.Equal(t, http.StatusBadRequest, rr.Code)
 			assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeSurfaceNotCovered)
@@ -500,7 +504,7 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
 		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeUnsupportedDialect)
 
-		rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, PatchMessagePolicyRequest{Steps: &jSteps})
+		rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, PatchMessagePolicyRequest{Steps: &jSteps, ExpectedRevision: 1})
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
 		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeUnsupportedDialect)
 
@@ -516,7 +520,7 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 	})
 
 	// 5. scope.direction -> 400 not_yet_supported (field scope.direction) across
-	// create (chain & legacy), PATCH, convert, and /test (both top-level and nested
+	// create, PATCH, convert, and /test (both top-level and nested
 	// policy.scope.direction).
 	t.Run("scope_direction_rejected_400", func(t *testing.T) {
 		assertDirectionRejected := func(t *testing.T, rr *httptest.ResponseRecorder) {
@@ -529,13 +533,10 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 		createChainBody := `{"name":"w-dir-create","mode":"enforce","scope":{"direction":"outbound","surfaces":["agent_to_user"]},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}],"on_failed":"reject"}`
 		assertDirectionRejected(t, f.ownerReq(t, http.MethodPost, base, createChainBody))
 
-		createLegacyBody := `{"name":"w-dir-legacy","mode":"enforce","scope":{"direction":"outbound","surfaces":["agent_to_user"]},"violation_rule":"true","on_failed":"reject"}`
-		assertDirectionRejected(t, f.ownerReq(t, http.MethodPost, base, createLegacyBody))
-
 		patchBody := `{"scope":{"direction":"outbound","surfaces":["agent_to_user"]}}`
 		assertDirectionRejected(t, f.ownerReq(t, http.MethodPatch, base+"/"+negTarget.ID, patchBody))
 
-		convertBody := `{"scope":{"direction":"outbound","surfaces":["agent_to_user"]},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}]}`
+		convertBody := `{"scope":{"direction":"outbound","surfaces":["agent_to_user"]},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}],"expected_revision":1}`
 		assertDirectionRejected(t, f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, convertBody))
 
 		testTopBody := `{"mode":"enforce","scope":{"direction":"outbound","surfaces":["agent_to_user"]},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}],"on_failed":"reject","sample":{"surface":"agent_to_user","body":"hi"}}`

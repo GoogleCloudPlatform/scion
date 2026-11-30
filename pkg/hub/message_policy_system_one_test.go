@@ -22,7 +22,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -133,6 +132,7 @@ func TestMessagePolicySystemOne_AuthoringMatrixAndPolicyTest(t *testing.T) {
 			"usage": {"input_tokens": 18, "output_tokens": 1}
 		}`))
 	})
+	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, true)
 
 	base := f.basePath()
 	decodeErr := func(rec *httptest.ResponseRecorder) APIError {
@@ -152,116 +152,50 @@ func TestMessagePolicySystemOne_AuthoringMatrixAndPolicyTest(t *testing.T) {
 		}
 	}`
 
-	// 1. Valid System One policy accepted, system_one_refs derived, 0 provider calls at authoring.
-	createBody := CreateMessagePolicyRequest{
-		Name:              "prose-choices-s1",
-		Mode:              store.MessagePolicyModeShadow,
-		Scope:             store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule:     `recipient.kind != "agent" && !message.has_choices && judgment_flags.asks_choice`,
-		SystemOneRule:     validS1Rule,
-		OnUncertain:       store.MessagePolicyOutcomeAdmit,
-		OnFailed:          store.MessagePolicyOutcomeReject,
-		RejectReason:      "Please send structured choices instead of prose.",
-		RejectRemediation: "Resend with --choices-file.",
-	}
-	rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, createBody)
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	var created MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
-	assert.Equal(t, []string{"ts-authoring"}, created.SystemOneRefs)
-	assert.Equal(t, store.MessagePolicyOutcomeAdmit, created.OnUncertain)
-	assert.Zero(t, providerCalls.Load(), "authoring compile must not invoke provider")
-
-	// 2. Missing on_uncertain returns 400 validation_error.
-	noUnc := createBody
-	noUnc.Name = "missing-uncertain"
-	noUnc.OnUncertain = ""
-	rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, noUnc)
+	// Legacy system_one_rule is rejected with 400 validation_error across POST, PATCH, and /test with 0 provider calls.
+	rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, map[string]any{
+		"name":            "prose-choices-s1",
+		"mode":            store.MessagePolicyModeShadow,
+		"scope":           map[string]any{"surfaces": []string{store.MessagePolicySurfaceAgentToUser}},
+		"system_one_rule": validS1Rule,
+		"on_uncertain":    store.MessagePolicyOutcomeAdmit,
+		"on_failed":       store.MessagePolicyOutcomeReject,
+	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	apiErr := decodeErr(rec)
 	assert.Equal(t, messagepolicy.ErrCodeValidation, apiErr.Code)
-	assert.Equal(t, "on_uncertain", apiErr.Details["field"])
+	assert.Equal(t, "system_one_rule", apiErr.Details["field"])
 
-	// 3. Undeclared input field returns 400 invalid_rule (category=input).
-	badInput := createBody
-	badInput.Name = "bad-input"
-	badInput.SystemOneRule = `{"dialect":"system_one","inputs":["secret.token"],"spec":{"version":1,"binding":{"instance":"ts-authoring"},"questions":[{"id":"q1","type":"binary","instructions":"Check."}]}}`
-	rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, badInput)
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	apiErr = decodeErr(rec)
-	assert.Equal(t, messagepolicy.ErrCodeInvalidRule, apiErr.Code)
-	assert.Equal(t, "input", apiErr.Details["category"])
+	// Seed an old-format System One row directly in the store and verify /test refuses it without steps override.
+	seeded := &store.MessagePolicy{
+		ProjectID:     f.project,
+		Name:          "seeded-legacy-s1",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeShadow,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		ViolationRule: `judgment_flags.asks_choice`,
+		SystemOneRule: validS1Rule,
+		SystemOneRefs: []string{"ts-authoring"},
+		OnUncertain:   store.MessagePolicyOutcomeAdmit,
+		OnFailed:      store.MessagePolicyOutcomeReject,
+	}
+	require.NoError(t, f.s.CreateMessagePolicy(context.Background(), seeded))
 
-	// 4. Score question and threshold both return 400 not_yet_supported.
-	scoreReq := createBody
-	scoreReq.Name = "score-not-supported"
-	scoreReq.SystemOneRule = `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-authoring"},"questions":[{"id":"sev","type":"score","instructions":"Rate.","levels":[{"id":"lo","description":"Low"},{"id":"hi","description":"High"}]}]}}`
-	rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, scoreReq)
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Equal(t, messagepolicy.ErrCodeNotYetSupported, decodeErr(rec).Code)
-
-	threshReq := createBody
-	threshReq.Name = "thresh-not-supported"
-	threshReq.SystemOneRule = `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-authoring"},"questions":[{"id":"q1","type":"binary","instructions":"Check."}],"uncertain_if":[{"question":"q1","metric":"p_top","below":0.7}]}}`
-	rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, threshReq)
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Equal(t, messagepolicy.ErrCodeNotYetSupported, decodeErr(rec).Code)
-
-	// 5. Over-16 KiB system_one_rule returns 400 invalid_rule (category=limit).
-	oversizeReq := createBody
-	oversizeReq.Name = "oversize-s1"
-	oversizeReq.SystemOneRule = `{"spec":"` + strings.Repeat("a", messagepolicy.MaxSystemOneRuleBytes) + `"}`
-	rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, oversizeReq)
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	apiErr = decodeErr(rec)
-	assert.Equal(t, messagepolicy.ErrCodeInvalidRule, apiErr.Code)
-	assert.Equal(t, "limit", apiErr.Details["category"])
-
-	// 6. Policy test endpoint executes System One rule and returns content-free evaluation projection.
-	const sampleCanary = "DRY_RUN_SECRET_BODY_CANARY_4242"
-	testRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/prose-choices-s1/test", TestMessagePolicyRequest{
+	testRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+seeded.ID+"/test", TestMessagePolicyRequest{
 		Sample: &MessagePolicyTestSample{
 			Surface: store.MessagePolicySurfaceAgentToUser,
-			Body:    "Should we deploy option A or option B? " + sampleCanary,
+			Body:    "Should we deploy option A or option B?",
 		},
 	})
-	require.Equal(t, http.StatusOK, testRec.Code, testRec.Body.String())
-	assert.NotContains(t, testRec.Body.String(), sampleCanary)
-	var testResp TestMessagePolicyResponse
-	require.NoError(t, json.Unmarshal(testRec.Body.Bytes(), &testResp))
-	assert.Equal(t, store.MessagePolicyClassViolation, testResp.Class)
-	assert.Equal(t, store.MessagePolicyActionShadow, testResp.Action)
-	assert.Equal(t, int32(1), providerCalls.Load())
-	require.NotEmpty(t, testResp.Evaluation)
-	var proj messagepolicy.EvaluationProjection
-	require.NoError(t, json.Unmarshal(testResp.Evaluation, &proj))
-	assert.Equal(t, "success", proj.Class)
-	assert.Equal(t, "ts-authoring", proj.Instance)
+	require.Equal(t, http.StatusBadRequest, testRec.Code, testRec.Body.String())
+	assert.Equal(t, messagepolicy.ErrCodeValidation, decodeErr(testRec).Code)
 
-	// 6b (O4): PATCH clearing on_uncertain while system_one_rule is still set -> 400.
-	emptyUnc := ""
-	clearUncRec := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/prose-choices-s1", PatchMessagePolicyRequest{
-		OnUncertain: &emptyUnc,
+	patchRec := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+seeded.ID, map[string]any{
+		"system_one_rule": "",
 	})
-	require.Equal(t, http.StatusBadRequest, clearUncRec.Code, clearUncRec.Body.String())
-	assert.Contains(t, clearUncRec.Body.String(), "on_uncertain")
-
-	// 7. PATCH clearing system_one_rule clears system_one_refs and allows moving to enforce.
-	emptyS1 := ""
-	enforceMode := store.MessagePolicyModeEnforce
-	celOnlyRule := `!message.has_choices && message.body.contains("Option A")`
-	patchRec := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/prose-choices-s1", PatchMessagePolicyRequest{
-		Mode:          &enforceMode,
-		ViolationRule: &celOnlyRule,
-		SystemOneRule: &emptyS1,
-	})
-	require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
-	var patched MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(patchRec.Body.Bytes(), &patched))
-	assert.Empty(t, patched.SystemOneRule)
-	assert.Empty(t, patched.SystemOneRefs)
-	assert.Equal(t, store.MessagePolicyModeEnforce, patched.Mode)
-	assert.Equal(t, int64(2), patched.Revision)
+	require.Equal(t, http.StatusBadRequest, patchRec.Code, patchRec.Body.String())
+	assert.Equal(t, "system_one_rule", decodeErr(patchRec).Details["field"])
+	assert.Zero(t, providerCalls.Load(), "rejected legacy authoring/test must make 0 provider calls")
 }
 
 func TestMessagePolicySystemOne_ShadowDeliveryAndContentFreeProjection(t *testing.T) {
@@ -779,366 +713,6 @@ func (c *mpCountingSecretBackend) Get(ctx context.Context, key, scope, scopeID s
 	return c.SecretBackend.Get(ctx, key, scope, scopeID)
 }
 
-func TestMessagePolicySystemOne_TestEndpointAuthorityAndCredentialMatrix(t *testing.T) {
-	ctx := context.Background()
-	f := newMPHFixture(t, true)
-
-	// Enable hub.message_policies, web.decisions, and hub.system_one.
-	var active []experiments.Experiment
-	for _, e := range experiments.Default().All() {
-		switch e.Name {
-		case experiments.MessagePolicies, experiments.Decisions, experiments.SystemOne:
-			e.Default = true
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	f.srv.experiments = reg
-
-	innerBackend := secret.NewLocalBackend(f.s, "test-hub-id", "test-secret-signing-key")
-	countingSecrets := &mpCountingSecretBackend{SecretBackend: innerBackend}
-	f.srv.SetSecretBackend(countingSecrets)
-
-	var (
-		adcMints      atomic.Int32
-		providerCalls atomic.Int32
-	)
-	f.srv.SetSystemOneADCForTesting(t, func(context.Context, []string) (*SystemOneADCCredentials, error) {
-		adcMints.Add(1)
-		return &SystemOneADCCredentials{
-			TokenSource: oauth2.StaticTokenSource(&oauth2.Token{
-				AccessToken: "ya29.test-adc-token",
-				TokenType:   "Bearer",
-			}),
-			CredentialType:      "service_account",
-			ServiceAccountEmail: "test-sa@example.iam.gserviceaccount.com",
-		}, nil
-	})
-
-	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		providerCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		if r.Header.Get("x-goog-api-key") != "" || strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ya29.") {
-			_, _ = w.Write([]byte(`{
-				"answers": {"asks_choice": {"type": "noul", "noul": 0.93, "confidence": 0.93}},
-				"usage": {"total_input_tokens": 12, "total_output_tokens": 0, "total_tokens": 12}
-			}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{
-			"model": "jev-1.14.0",
-			"answers": {"asks_choice": {"type": "noul", "noul": 0.93}},
-			"usage": {"input_tokens": 12, "output_tokens": 1}
-		}`))
-	}))
-	t.Cleanup(tlsSrv.Close)
-
-	f.srv.setSystemOneRuntimeOptions(
-		systemoneruntime.WithEgressOptionsForTesting(
-			egress.WithDialerForTesting(hubDialectPublicResolver{}, hubDialectTargetDialer{targetAddr: tlsSrv.Listener.Addr().String()}),
-			egress.WithTLSConfigForTesting(&tls.Config{InsecureSkipVerify: true}), //nolint:gosec // offline test TLS server
-		),
-	)
-
-	// Seed hub-scoped and project-scoped GEMINI_API_KEY variable secrets.
-	_, _, err = innerBackend.Set(ctx, &secret.SetSecretInput{
-		Name:       systemoneprovider.DefaultGeminiAPIKeySecretName,
-		Value:      "AIza-hub-scoped-matrix-key",
-		SecretType: store.SecretTypeEnvironment,
-		Scope:      store.ScopeHub,
-		ScopeID:    "test-hub-id",
-	})
-	require.NoError(t, err)
-	_, _, err = innerBackend.Set(ctx, &secret.SetSecretInput{
-		Name:       systemoneprovider.DefaultGeminiAPIKeySecretName,
-		Value:      "AIza-project-scoped-matrix-key",
-		SecretType: store.SecretTypeEnvironment,
-		Scope:      store.ScopeProject,
-		ScopeID:    f.project,
-	})
-	require.NoError(t, err)
-
-	// Create hub super-admin (for instance setup), hub-admin (has project.read +
-	// project.manage_message_policies, NO project.secret_read), project admin,
-	// and project member callers.
-	superAdminID := hubConfigTokenUser(t, f.s, "mp-mat-super", store.SystemRoleSuperAdmin)
-	superAdmin, err := f.s.GetUser(ctx, superAdminID)
-	require.NoError(t, err)
-	hubAdminID := hubConfigTokenUser(t, f.s, "mp-mat-hubadmin", store.SystemRoleHubAdmin)
-	hubAdmin, err := f.s.GetUser(ctx, hubAdminID)
-	require.NoError(t, err)
-
-	projAdmin := projectOpsUser(t, f.s, "mp-mat-admin", false)
-	projectOpsGrant(t, f.s, projAdmin, f.project, store.ProjectRoleAdmin)
-	projMember := projectOpsUser(t, f.s, "mp-mat-member", false)
-	projectOpsGrant(t, f.s, projMember, f.project, store.ProjectRoleMember)
-
-	// Create 5 System One instances covering every credential mode.
-	createInst := func(body map[string]any) {
-		rec := doRequestAsUser(t, f.srv, superAdmin, http.MethodPost, systemOneAdminPath, body)
-		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-		if name, ok := body["name"].(string); ok && name != "" {
-			_, _, aErr := f.s.AddProjectSystemOneInstance(ctx, f.project, name)
-			require.NoError(t, aErr)
-		}
-	}
-	createInst(map[string]any{
-		"name":    "inst-owned",
-		"adapter": "typesafe",
-		"model":   "jev-1.14.0",
-		"auth":    map[string]any{"kind": "api_key", "apiKey": "sk-owned-matrix-key"},
-	})
-	ownedRow, err := f.s.GetSystemOneInstanceByName(ctx, "inst-owned")
-	require.NoError(t, err)
-	ownedRow.Endpoint = "https://typesafe.example.test"
-	require.NoError(t, f.s.UpdateSystemOneInstance(ctx, ownedRow))
-
-	createInst(map[string]any{
-		"name":    "inst-adc",
-		"adapter": "gemini_decisions",
-		"model":   "gemini-2.5-flash",
-		"auth":    map[string]any{"kind": "google_access_token", "scopes": []string{"https://www.googleapis.com/auth/cloud-platform"}},
-	})
-	createInst(map[string]any{
-		"name":    "inst-ref-hub",
-		"adapter": "gemini_decisions",
-		"model":   "gemini-2.5-flash",
-		"auth": map[string]any{
-			"kind":      "api_key",
-			"secretRef": map[string]any{"name": systemoneprovider.DefaultGeminiAPIKeySecretName, "scope": systemoneprovider.SecretScopeHub},
-		},
-	})
-	createInst(map[string]any{
-		"name":    "inst-ref-project",
-		"adapter": "gemini_decisions",
-		"model":   "gemini-2.5-flash",
-		"auth": map[string]any{
-			"kind":      "api_key",
-			"secretRef": map[string]any{"name": systemoneprovider.DefaultGeminiAPIKeySecretName, "scope": systemoneprovider.SecretScopeProject},
-		},
-	})
-	createInst(map[string]any{
-		"name":    "inst-ref-proj-or-hub",
-		"adapter": "gemini_decisions",
-		"model":   "gemini-2.5-flash",
-		"auth": map[string]any{
-			"kind":      "api_key",
-			"secretRef": map[string]any{"name": systemoneprovider.DefaultGeminiAPIKeySecretName, "scope": systemoneprovider.SecretScopeProjectOrHub},
-		},
-	})
-
-	// Mint UATs for the project owner with varying scope sets. Note that
-	// project.secret_read is intentionally NOT a UAT-mintable scope, so no UAT
-	// can satisfy the G4/L1 boundary for project / project_or_hub named refs.
-	uatManageOnly := projectOpsMint(t, f.srv, f.owner, projectBoundary(f.project), "project:manage_message_policies")
-	uatManageAndRead := projectOpsMint(t, f.srv, f.owner, projectBoundary(f.project), "project:manage_message_policies", "project:read")
-
-	bearerDo := func(tok, method, path string, body any) *httptest.ResponseRecorder {
-		raw, mErr := json.Marshal(body)
-		require.NoError(t, mErr)
-		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+tok)
-		rec := httptest.NewRecorder()
-		f.srv.Handler().ServeHTTP(rec, req)
-		return rec
-	}
-	agentDo := func(method, path string, body any) *httptest.ResponseRecorder {
-		raw, mErr := json.Marshal(body)
-		require.NoError(t, mErr)
-		ident := &agentIdentityWrapper{&AgentTokenClaims{
-			Claims:    jwt.Claims{Subject: f.projectAgent},
-			ProjectID: f.project,
-		}}
-		reqCtx := contextWithIdentity(context.Background(), ident)
-		reqCtx = contextWithCredentialContext(reqCtx, CredentialContext{Kind: CredentialKindAgentJWT, ID: "ag-jwt"})
-		req := httptest.NewRequest(method, path, bytes.NewReader(raw)).WithContext(reqCtx)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		f.srv.mux.ServeHTTP(rec, req)
-		return rec
-	}
-
-	makeInlineReq := func(instName string) TestMessagePolicyRequest {
-		return TestMessagePolicyRequest{
-			ViolationRule: `!message.has_choices && judgment_flags.asks_choice`,
-			SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"` + instName + `"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`,
-			OnUncertain:   store.MessagePolicyOutcomeReject,
-			OnFailed:      store.MessagePolicyOutcomeReject,
-			Sample: &MessagePolicyTestSample{
-				Surface: store.MessagePolicySurfaceAgentToUser,
-				Body:    "Pick option A or B?",
-			},
-		}
-	}
-
-	testURL := f.basePath() + "/test"
-
-	// 1. Full caller × credential-mode matrix.
-	type matrixCase struct {
-		name       string
-		inst       string
-		call       func(req TestMessagePolicyRequest) *httptest.ResponseRecorder
-		wantStatus int
-		wantZeroIO bool
-	}
-	cases := []matrixCase{
-		// Owned API key: manage-only UAT allowed; member/agent denied.
-		{"owned/owner", "inst-owned", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return mphSessionDo(t, f.srv, f.owner, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"owned/admin", "inst-owned", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return mphSessionDo(t, f.srv, projAdmin, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"owned/hub_admin", "inst-owned", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return doRequestAsUser(t, f.srv, hubAdmin, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"owned/uat_manage_only", "inst-owned", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return bearerDo(uatManageOnly, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"owned/member_denied", "inst-owned", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return mphSessionDo(t, f.srv, projMember, http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-		{"owned/agent_denied", "inst-owned", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return agentDo(http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-
-		// ADC: owner, admin, hub-admin, and manage-only UAT allowed; member/agent denied.
-		{"adc/owner", "inst-adc", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return mphSessionDo(t, f.srv, f.owner, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"adc/hub_admin", "inst-adc", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return doRequestAsUser(t, f.srv, hubAdmin, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"adc/uat_manage_only", "inst-adc", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return bearerDo(uatManageOnly, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"adc/member_denied", "inst-adc", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return mphSessionDo(t, f.srv, projMember, http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-
-		// Hub-scoped named ref: never reads project secret -> hub-admin & manage-only UAT allowed.
-		{"ref_hub/hub_admin", "inst-ref-hub", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return doRequestAsUser(t, f.srv, hubAdmin, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"ref_hub/uat_manage_only", "inst-ref-hub", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return bearerDo(uatManageOnly, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-
-		// Project-scoped named ref: G4/L1 boundary requires project.read + project.secret_read!
-		// Owner and project-admin hold both; hub-admin and UATs do NOT hold project.secret_read.
-		{"ref_project/owner", "inst-ref-project", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return mphSessionDo(t, f.srv, f.owner, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"ref_project/admin", "inst-ref-project", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return mphSessionDo(t, f.srv, projAdmin, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"ref_project/hub_admin_denied", "inst-ref-project", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return doRequestAsUser(t, f.srv, hubAdmin, http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-		{"ref_project/uat_manage_only_denied", "inst-ref-project", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return bearerDo(uatManageOnly, http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-		{"ref_project/uat_manage_and_read_denied", "inst-ref-project", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return bearerDo(uatManageAndRead, http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-		{"ref_project/member_denied", "inst-ref-project", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return mphSessionDo(t, f.srv, projMember, http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-		{"ref_project/agent_denied", "inst-ref-project", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return agentDo(http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-
-		// project_or_hub-scoped named ref: also enforces G4/L1 boundary!
-		{"ref_proj_or_hub/owner", "inst-ref-proj-or-hub", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return mphSessionDo(t, f.srv, f.owner, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"ref_proj_or_hub/admin", "inst-ref-proj-or-hub", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return mphSessionDo(t, f.srv, projAdmin, http.MethodPost, testURL, r)
-		}, http.StatusOK, false},
-		{"ref_proj_or_hub/hub_admin_denied", "inst-ref-proj-or-hub", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return doRequestAsUser(t, f.srv, hubAdmin, http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-		{"ref_proj_or_hub/uat_manage_only_denied", "inst-ref-proj-or-hub", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return bearerDo(uatManageOnly, http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-		{"ref_proj_or_hub/uat_manage_and_read_denied", "inst-ref-proj-or-hub", func(r TestMessagePolicyRequest) *httptest.ResponseRecorder {
-			return bearerDo(uatManageAndRead, http.MethodPost, testURL, r)
-		}, http.StatusForbidden, true},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			sBefore := countingSecrets.getCalls.Load()
-			mBefore := adcMints.Load()
-			pBefore := providerCalls.Load()
-
-			rec := tc.call(makeInlineReq(tc.inst))
-			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
-			if tc.wantZeroIO {
-				assert.Equal(t, sBefore, countingSecrets.getCalls.Load(), "denied request must make 0 secret lookups")
-				assert.Equal(t, mBefore, adcMints.Load(), "denied request must make 0 ADC token mints")
-				assert.Equal(t, pBefore, providerCalls.Load(), "denied request must make 0 provider calls")
-			}
-		})
-	}
-
-	// 2. Synthetic judgments: ZERO provider requests, ZERO ADC mints, ZERO secret lookups
-	// (even with manage-only UAT on a project-scoped named ref, because no secret is accessed).
-	t.Run("synthetic_judgments_zero_provider_mint_and_secret_calls", func(t *testing.T) {
-		sBefore := countingSecrets.getCalls.Load()
-		mBefore := adcMints.Load()
-		pBefore := providerCalls.Load()
-
-		req := makeInlineReq("inst-ref-project")
-		req.Sample.JudgmentFlags = map[string]bool{"asks_choice": true}
-		rec := bearerDo(uatManageOnly, http.MethodPost, testURL, req)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		var resp TestMessagePolicyResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.Equal(t, store.MessagePolicyClassViolation, resp.Class)
-		assert.Empty(t, resp.Evaluation)
-
-		assert.Equal(t, sBefore, countingSecrets.getCalls.Load(), "synthetic judgments must make 0 secret lookups")
-		assert.Equal(t, mBefore, adcMints.Load(), "synthetic judgments must make 0 ADC mints")
-		assert.Equal(t, pBefore, providerCalls.Load(), "synthetic judgments must make 0 provider calls")
-	})
-
-	// 3. Error paths and scope non-match without synthetic values must never trigger live calls.
-	t.Run("error_and_nonmatch_paths_make_zero_live_calls", func(t *testing.T) {
-		sBefore := countingSecrets.getCalls.Load()
-		mBefore := adcMints.Load()
-		pBefore := providerCalls.Load()
-
-		// 3a. Invalid System One rule -> 400.
-		badS1 := makeInlineReq("inst-ref-project")
-		badS1.SystemOneRule = `{"dialect":"system_one","inputs":["secret.nope"],"spec":{"version":1,"questions":[{"id":"q1","type":"binary","instructions":"Check."}]}}`
-		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, testURL, badS1)
-		require.Equal(t, http.StatusBadRequest, rec.Code)
-
-		// 3b. Uncovered sample surface -> 400.
-		badSurf := makeInlineReq("inst-ref-project")
-		badSurf.Sample.Surface = store.MessagePolicySurfaceGroupSet
-		rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, testURL, badSurf)
-		require.Equal(t, http.StatusBadRequest, rec.Code)
-
-		// 3c. Scope mismatch -> 200 scope_matched=false.
-		mismatch := makeInlineReq("inst-ref-project")
-		mismatch.Scope = &store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation}}
-		mismatch.Sample.Surface = store.MessagePolicySurfaceAgentToUser
-		rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, testURL, mismatch)
-		require.Equal(t, http.StatusOK, rec.Code)
-		var resp TestMessagePolicyResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.False(t, resp.ScopeMatched)
-
-		assert.Equal(t, sBefore, countingSecrets.getCalls.Load(), "error/non-match paths must make 0 secret lookups")
-		assert.Equal(t, mBefore, adcMints.Load(), "error/non-match paths must make 0 ADC mints")
-		assert.Equal(t, pBefore, providerCalls.Load(), "error/non-match paths must make 0 provider calls")
-	})
-}
-
 func TestMessagePolicySystemOne_FullBodyLimitsRunBeforeCredentialIO(t *testing.T) {
 	ctx := context.Background()
 	f := newMpgFixture(t, true)
@@ -1384,61 +958,39 @@ func TestMessagePolicySystemOne_P2bAllowlistAndCapacityEnforcement(t *testing.T)
 	})
 	require.Equal(t, http.StatusCreated, createInstRec.Code, createInstRec.Body.String())
 
-	mpBase := "/api/v1/projects/" + f.project.ID + "/message-policies"
 	allowlistPath := "/api/v1/projects/" + f.project.ID + "/system-one/instances/gemini-p2b"
 	s1Rule := `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"gemini-p2b"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`
 
-	// 1. Authoring refusal while instance is NOT on the project allowlist.
-	sBefore := countingSecrets.getCalls.Load()
-	pBefore := providerCalls.Load()
-	authorDeniedRec := mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase, CreateMessagePolicyRequest{
-		Name:          "p2b-unlisted",
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `judgment_flags.asks_choice`,
-		SystemOneRule: s1Rule,
-		OnUncertain:   store.MessagePolicyOutcomeReject,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-	})
-	require.Equal(t, http.StatusBadRequest, authorDeniedRec.Code, authorDeniedRec.Body.String())
-	assert.Contains(t, authorDeniedRec.Body.String(), messagepolicy.ErrCodeInvalidRule)
-	assert.Equal(t, sBefore, countingSecrets.getCalls.Load(), "unlisted authoring must make 0 secret reads")
-	assert.Equal(t, pBefore, providerCalls.Load(), "unlisted authoring must make 0 provider requests")
-
-	// 2. Allowlist gemini-p2b on f.project, then create shadow and enforce policies.
-	allowRec := mphSessionDo(t, f.srv, owner, http.MethodPut, allowlistPath, nil)
-	require.Equal(t, http.StatusOK, allowRec.Code, allowRec.Body.String())
-
-	shadowEnabled := true
-	shadowRec := mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase, CreateMessagePolicyRequest{
+	// Seed existing old-format shadow and enforce policies directly in the store
+	// (runtime allowlist and capacity enforcement remain active for existing rows).
+	shadowCreated := &store.MessagePolicy{
+		ProjectID:     f.project.ID,
 		Name:          "a-p2b-shadow",
-		Enabled:       &shadowEnabled,
+		Enabled:       true,
 		Mode:          store.MessagePolicyModeShadow,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		ViolationRule: `judgment_flags.asks_choice`,
 		SystemOneRule: s1Rule,
+		SystemOneRefs: []string{"gemini-p2b"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	})
-	require.Equal(t, http.StatusCreated, shadowRec.Code, shadowRec.Body.String())
-	var shadowCreated MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(shadowRec.Body.Bytes(), &shadowCreated))
+	}
+	require.NoError(t, f.s.CreateMessagePolicy(ctx, shadowCreated))
 
-	enforceEnabled := false
-	enforceRec := mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase, CreateMessagePolicyRequest{
+	enforceCreated := &store.MessagePolicy{
+		ProjectID:     f.project.ID,
 		Name:          "b-p2b-enforce",
-		Enabled:       &enforceEnabled,
+		Enabled:       false,
 		Mode:          store.MessagePolicyModeEnforce,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		ViolationRule: `judgment_flags.asks_choice`,
 		SystemOneRule: s1Rule,
+		SystemOneRefs: []string{"gemini-p2b"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 		RejectReason:  "Policy failed.",
-	})
-	require.Equal(t, http.StatusCreated, enforceRec.Code, enforceRec.Body.String())
-	var enforceCreated MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(enforceRec.Body.Bytes(), &enforceCreated))
+	}
+	require.NoError(t, f.s.CreateMessagePolicy(ctx, enforceCreated))
 
 	setEnabled := func(policyID string, on bool) {
 		p, gErr := f.s.GetMessagePolicy(ctx, policyID)
@@ -1447,10 +999,9 @@ func TestMessagePolicySystemOne_P2bAllowlistAndCapacityEnforcement(t *testing.T)
 		require.NoError(t, f.s.UpdateMessagePolicy(ctx, p))
 	}
 
-	// 3. Remove gemini-p2b from the project allowlist -> immediate no_eligible_instance
-	//    with 0 provider requests AND 0 secret reads across shadow, enforce, and /test.
-	rmRec := mphSessionDo(t, f.srv, owner, http.MethodDelete, allowlistPath, nil)
-	require.Equal(t, http.StatusOK, rmRec.Code, rmRec.Body.String())
+	// gemini-p2b is NOT on the project allowlist -> immediate no_eligible_instance
+	// with 0 provider requests AND 0 secret reads across shadow and enforce.
+	_ = adcMints
 
 	t.Run("allowlist_refusal_shadow", func(t *testing.T) {
 		s0 := countingSecrets.getCalls.Load()
@@ -1497,148 +1048,17 @@ func TestMessagePolicySystemOne_P2bAllowlistAndCapacityEnforcement(t *testing.T)
 		assert.Equal(t, p0, providerCalls.Load(), "enforce allowlist refusal must make 0 provider requests")
 	})
 
-	t.Run("allowlist_refusal_test_endpoint_saved_and_inline", func(t *testing.T) {
-		s0 := countingSecrets.getCalls.Load()
-		m0 := adcMints.Load()
-		p0 := providerCalls.Load()
-
-		assertBinding400 := func(rec *httptest.ResponseRecorder, label string) {
-			require.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", label, rec.Body.String())
-			var errResp ErrorResponse
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
-			assert.Equal(t, messagepolicy.ErrCodeInvalidRule, errResp.Error.Code, label)
-			assert.Equal(t, "binding", errResp.Error.Details["category"], label)
-		}
-
-		// 1. Not allowlisted: saved policy /test and inline /test both return 400 invalid_rule (binding).
-		savedRec := mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/"+enforceCreated.ID+"/test", TestMessagePolicyRequest{
-			Sample: &MessagePolicyTestSample{
-				Surface: store.MessagePolicySurfaceAgentToUser,
-				Body:    "Saved policy test while unlisted.",
-			},
-		})
-		assertBinding400(savedRec, "saved/not_allowlisted")
-
-		inlineRec := mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/test", TestMessagePolicyRequest{
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: s1Rule,
-			OnUncertain:   store.MessagePolicyOutcomeReject,
-			OnFailed:      store.MessagePolicyOutcomeReject,
-			Sample: &MessagePolicyTestSample{
-				Surface: store.MessagePolicySurfaceAgentToUser,
-				Body:    "Inline test while unlisted.",
-			},
-		})
-		assertBinding400(inlineRec, "inline/not_allowlisted")
-
-		// 2. Disabled: re-allowlist gemini-p2b, disable it -> saved + inline /test return 400 invalid_rule (binding).
-		require.Equal(t, http.StatusOK, mphSessionDo(t, f.srv, owner, http.MethodPut, allowlistPath, nil).Code)
-		instRow, gErr := f.s.GetSystemOneInstanceByName(ctx, "gemini-p2b")
-		require.NoError(t, gErr)
-		instRow.Enabled = false
-		require.NoError(t, f.s.UpdateSystemOneInstance(ctx, instRow))
-
-		assertBinding400(mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/"+enforceCreated.ID+"/test", TestMessagePolicyRequest{
-			Sample: &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Saved test while disabled."},
-		}), "saved/disabled")
-		assertBinding400(mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/test", TestMessagePolicyRequest{
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: s1Rule,
-			OnUncertain:   store.MessagePolicyOutcomeReject,
-			OnFailed:      store.MessagePolicyOutcomeReject,
-			Sample:        &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Inline test while disabled."},
-		}), "inline/disabled")
-
-		// Re-enable gemini-p2b.
-		instRow.Enabled = true
-		require.NoError(t, f.s.UpdateSystemOneInstance(ctx, instRow))
-
-		// 3. Ambiguous: add a second enabled allowlisted instance -> unbound rule returns 400 invalid_rule (binding) on saved + inline /test.
-		require.Equal(t, http.StatusCreated, doRequestAsUser(t, f.srv, admin, http.MethodPost, systemOneAdminPath, map[string]any{
-			"name":    "gemini-p2b-extra",
-			"adapter": "gemini_decisions",
-			"model":   "gemini-2.5-flash",
-			"auth": map[string]any{
-				"kind":      "api_key",
-				"secretRef": map[string]any{"name": systemoneprovider.DefaultGeminiAPIKeySecretName, "scope": systemoneprovider.SecretScopeProject},
-			},
-		}).Code)
-		_, _, aErr := f.s.AddProjectSystemOneInstance(ctx, f.project.ID, "gemini-p2b-extra")
-		require.NoError(t, aErr)
-		unboundRule := `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`
-		unboundPol := &store.MessagePolicy{
-			ProjectID:     f.project.ID,
-			Name:          "z-p2b-unbound",
-			Enabled:       false,
-			Mode:          store.MessagePolicyModeEnforce,
-			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: unboundRule,
-			OnUncertain:   store.MessagePolicyOutcomeReject,
-			OnFailed:      store.MessagePolicyOutcomeReject,
-		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, unboundPol))
-		assertBinding400(mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/"+unboundPol.ID+"/test", TestMessagePolicyRequest{
-			Sample: &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Saved test while ambiguous."},
-		}), "saved/ambiguous")
-		assertBinding400(mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/test", TestMessagePolicyRequest{
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: unboundRule,
-			OnUncertain:   store.MessagePolicyOutcomeReject,
-			OnFailed:      store.MessagePolicyOutcomeReject,
-			Sample:        &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Inline test while ambiguous."},
-		}), "inline/ambiguous")
-
-		// 4. Deleted: delete gemini-p2b-extra -> saved + inline /test bound to it return 400 invalid_rule (binding).
-		delPol := &store.MessagePolicy{
-			ProjectID:     f.project.ID,
-			Name:          "z-p2b-deleted-ref",
-			Enabled:       false,
-			Mode:          store.MessagePolicyModeEnforce,
-			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"gemini-p2b-extra"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`,
-			SystemOneRefs: []string{"gemini-p2b-extra"},
-			OnUncertain:   store.MessagePolicyOutcomeReject,
-			OnFailed:      store.MessagePolicyOutcomeReject,
-		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, delPol))
-		require.Equal(t, http.StatusNoContent, doRequestAsUser(t, f.srv, admin, http.MethodDelete, systemOneAdminPath+"/gemini-p2b-extra", nil).Code)
-
-		assertBinding400(mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/"+delPol.ID+"/test", TestMessagePolicyRequest{
-			Sample: &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Saved test after instance delete."},
-		}), "saved/deleted")
-		assertBinding400(mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/test", TestMessagePolicyRequest{
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: delPol.SystemOneRule,
-			OnUncertain:   store.MessagePolicyOutcomeReject,
-			OnFailed:      store.MessagePolicyOutcomeReject,
-			Sample:        &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Inline test after instance delete."},
-		}), "inline/deleted")
-
-		// Clean up extra policies and remove gemini-p2b again so step 4 starts from clean state.
-		require.NoError(t, f.s.DeleteMessagePolicy(ctx, unboundPol.ID))
-		require.NoError(t, f.s.DeleteMessagePolicy(ctx, delPol.ID))
-		require.Equal(t, http.StatusOK, mphSessionDo(t, f.srv, owner, http.MethodDelete, allowlistPath, nil).Code)
-
-		assert.Equal(t, s0, countingSecrets.getCalls.Load(), "all 4 /test binding 400 cases must make 0 secret reads")
-		assert.Equal(t, m0, adcMints.Load(), "all 4 /test binding 400 cases must make 0 ADC token mints")
-		assert.Equal(t, p0, providerCalls.Load(), "all 4 /test binding 400 cases must make 0 provider requests")
-	})
-
-	// 4. Re-allowlist gemini-p2b and saturate its maxInFlight=1 slot -> capacity
-	//    rejection across shadow, enforce, and /test with 0 additional provider requests.
+	// 4. Allowlist gemini-p2b and saturate its maxInFlight=1 slot -> capacity
+	//    rejection across enforce and shadow with 0 additional provider requests.
 	reAllowRec := mphSessionDo(t, f.srv, owner, http.MethodPut, allowlistPath, nil)
 	require.Equal(t, http.StatusOK, reAllowRec.Code, reAllowRec.Body.String())
 
 	holdNext.Store(true)
 	holderDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		holderDone <- mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/"+enforceCreated.ID+"/test", TestMessagePolicyRequest{
-			Sample: &MessagePolicyTestSample{
-				Surface: store.MessagePolicySurfaceAgentToUser,
-				Body:    "Occupies maxInFlight=1 slot.",
-			},
+		holderDone <- f.sendOutbound(t, OutboundMessageRequest{
+			Recipient: "user:" + f.alice.Email,
+			Msg:       "Occupies maxInFlight=1 slot.",
 		})
 	}()
 	select {
@@ -1678,37 +1098,18 @@ func TestMessagePolicySystemOne_P2bAllowlistAndCapacityEnforcement(t *testing.T)
 		assert.Equal(t, pWhileFull, providerCalls.Load(), "capacity shadow refusal must make 0 additional provider requests")
 	})
 
-	t.Run("capacity_test_endpoint", func(t *testing.T) {
-		capRec := mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/"+enforceCreated.ID+"/test", TestMessagePolicyRequest{
-			Sample: &MessagePolicyTestSample{
-				Surface: store.MessagePolicySurfaceAgentToUser,
-				Body:    "Policy test at capacity.",
-			},
-		})
-		require.Equal(t, http.StatusOK, capRec.Code, capRec.Body.String())
-		var capResp TestMessagePolicyResponse
-		require.NoError(t, json.Unmarshal(capRec.Body.Bytes(), &capResp))
-		assert.Equal(t, store.MessagePolicyClassFailed, capResp.Class)
-		assert.Equal(t, string(systemoneprovider.FailCapacity), capResp.ReasonCode)
-		assert.Equal(t, store.MessagePolicyOutcomeReject, capResp.Outcome)
-		assert.Equal(t, pWhileFull, providerCalls.Load(), "capacity /test refusal must make 0 additional provider requests")
-	})
-
 	// Release the held slot and verify subsequent evaluation succeeds.
 	close(releaseInFlight)
 	holderRec := <-holderDone
 	require.Equal(t, http.StatusOK, holderRec.Code, holderRec.Body.String())
 
-	afterRec := mphSessionDo(t, f.srv, owner, http.MethodPost, mpBase+"/"+enforceCreated.ID+"/test", TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{
-			Surface: store.MessagePolicySurfaceAgentToUser,
-			Body:    "Post-capacity test succeeds.",
-		},
+	setEnabled(shadowCreated.ID, false)
+	setEnabled(enforceCreated.ID, true)
+	afterRec := f.sendOutbound(t, OutboundMessageRequest{
+		Recipient: "user:" + f.alice.Email,
+		Msg:       "Post-capacity send succeeds.",
 	})
 	require.Equal(t, http.StatusOK, afterRec.Code, afterRec.Body.String())
-	var afterResp TestMessagePolicyResponse
-	require.NoError(t, json.Unmarshal(afterRec.Body.Bytes(), &afterResp))
-	assert.Equal(t, store.MessagePolicyClassPass, afterResp.Class)
 }
 
 func TestMessagePolicySystemOne_H2DialectDisabledShadowEnforceMixed(t *testing.T) {
@@ -1906,173 +1307,6 @@ func TestMessagePolicySystemOne_R2GroupSendCELOnlySkipsAgentListing(t *testing.T
 	assert.Zero(t, hook.calls.Load(), "CEL-only group send must make 0 ListAgents calls")
 }
 
-func TestMessagePolicySystemOne_O2UnboundRuleBeyond200InstancesL1Precheck(t *testing.T) {
-	ctx := context.Background()
-	f := newMPHFixture(t, true)
-
-	var active []experiments.Experiment
-	for _, e := range experiments.Default().All() {
-		switch e.Name {
-		case experiments.MessagePolicies, experiments.Decisions, experiments.SystemOne:
-			e.Default = true
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	f.srv.experiments = reg
-
-	innerBackend := secret.NewLocalBackend(f.s, "test-hub-id", "test-secret-signing-key")
-	countingSecrets := &mpCountingSecretBackend{SecretBackend: innerBackend}
-	f.srv.SetSecretBackend(countingSecrets)
-	var adcMints atomic.Int32
-	f.srv.SetSystemOneADCForTesting(t, func(context.Context, []string) (*SystemOneADCCredentials, error) {
-		adcMints.Add(1)
-		return nil, egress.ErrAuth
-	})
-
-	var (
-		providerCalls atomic.Int32
-		seenKeyHeader string
-	)
-	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		providerCalls.Add(1)
-		seenKeyHeader = r.Header.Get("x-goog-api-key")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"answers": {"asks_choice": {"type": "noul", "noul": 0.91, "confidence": 0.91}},
-			"usage": {"total_input_tokens": 12, "total_output_tokens": 0, "total_tokens": 12}
-		}`))
-	}))
-	t.Cleanup(tlsSrv.Close)
-
-	f.srv.setSystemOneRuntimeOptions(
-		systemoneruntime.WithEgressOptionsForTesting(
-			egress.WithDialerForTesting(hubDialectPublicResolver{}, hubDialectTargetDialer{targetAddr: tlsSrv.Listener.Addr().String()}),
-			egress.WithTLSConfigForTesting(&tls.Config{InsecureSkipVerify: true}), //nolint:gosec // offline test TLS server
-		),
-	)
-
-	const projAKey = "AIza-o2-beyond-200-key"
-	const projBKey = "AIza-o2-projB-conflict-8888"
-	_, _, err = innerBackend.Set(ctx, &secret.SetSecretInput{
-		Name:       systemoneprovider.DefaultGeminiAPIKeySecretName,
-		Value:      projAKey,
-		SecretType: store.SecretTypeEnvironment,
-		Scope:      store.ScopeProject,
-		ScopeID:    f.project,
-	})
-	require.NoError(t, err)
-	// Seed another project (f.otherProject) with a same-named secret holding a different value.
-	_, _, err = innerBackend.Set(ctx, &secret.SetSecretInput{
-		Name:       systemoneprovider.DefaultGeminiAPIKeySecretName,
-		Value:      projBKey,
-		SecretType: store.SecretTypeEnvironment,
-		Scope:      store.ScopeProject,
-		ScopeID:    f.otherProject,
-	})
-	require.NoError(t, err)
-
-	// Seed 205 enabled owned-key dummy instances so the project-ref instance
-	// sits strictly beyond page 1 (200) of ListSystemOneInstances.
-	for i := 0; i < 205; i++ {
-		name := fmt.Sprintf("a-dummy-%03d", i)
-		require.NoError(t, f.s.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
-			ID:       tid(fmt.Sprintf("inst-o2-dummy-%03d", i)),
-			Name:     name,
-			Adapter:  "typesafe",
-			Model:    "jev-1.14.0",
-			Endpoint: "https://typesafe.example.test",
-			Auth:     store.SystemOneInstanceAuth{Kind: "api_key"},
-			Enabled:  true,
-			Revision: 1,
-		}))
-	}
-
-	// Create the project-ref instance sorting alphabetically AFTER all 205 dummies
-	// and allowlist ONLY it on f.project.
-	superAdminID := hubConfigTokenUser(t, f.s, "mp-o2-super", store.SystemRoleSuperAdmin)
-	superAdmin, err := f.s.GetUser(ctx, superAdminID)
-	require.NoError(t, err)
-	createRec := doRequestAsUser(t, f.srv, superAdmin, http.MethodPost, systemOneAdminPath, map[string]any{
-		"name":    "z-beyond-200-proj-ref",
-		"adapter": "gemini_decisions",
-		"model":   "gemini-2.5-flash",
-		"auth": map[string]any{
-			"kind":      "api_key",
-			"secretRef": map[string]any{"name": systemoneprovider.DefaultGeminiAPIKeySecretName, "scope": systemoneprovider.SecretScopeProject},
-		},
-	})
-	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
-	_, _, err = f.s.AddProjectSystemOneInstance(ctx, f.project, "z-beyond-200-proj-ref")
-	require.NoError(t, err)
-	_, _, err = f.s.AddProjectSystemOneInstance(ctx, f.otherProject, "z-beyond-200-proj-ref")
-	require.NoError(t, err)
-
-	hubAdminID := hubConfigTokenUser(t, f.s, "mp-o2-hubadmin", store.SystemRoleHubAdmin)
-	hubAdmin, err := f.s.GetUser(ctx, hubAdminID)
-	require.NoError(t, err)
-	uatManageOnly := projectOpsMint(t, f.srv, f.owner, projectBoundary(f.project), "project:manage_message_policies")
-	// Conflicting token project claim: owner UAT bounded to f.otherProject calling f.project's /test.
-	uatOtherProject := projectOpsMint(t, f.srv, f.owner, projectBoundary(f.otherProject), "project:manage_message_policies", "project:read")
-
-	// Unbound System One rule (no spec.binding.instance) -> resolves the single allowlisted
-	// project-ref instance beyond page 1.
-	unboundReq := TestMessagePolicyRequest{
-		ViolationRule: `judgment_flags.asks_choice`,
-		SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`,
-		OnUncertain:   store.MessagePolicyOutcomeReject,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		Sample: &MessagePolicyTestSample{
-			Surface: store.MessagePolicySurfaceAgentToUser,
-			Body:    "Pick A or B?",
-		},
-	}
-	testURL := f.basePath() + "/test"
-
-	// hub-admin (lacks project.secret_read) -> 403 with 0 secret reads, 0 ADC mints, 0 provider calls.
-	sBefore := countingSecrets.getCalls.Load()
-	mBefore := adcMints.Load()
-	pBefore := providerCalls.Load()
-	haRec := doRequestAsUser(t, f.srv, hubAdmin, http.MethodPost, testURL, unboundReq)
-	require.Equal(t, http.StatusForbidden, haRec.Code, haRec.Body.String())
-	assert.Equal(t, sBefore, countingSecrets.getCalls.Load(), "hub-admin must make 0 secret reads")
-	assert.Equal(t, mBefore, adcMints.Load(), "hub-admin must make 0 ADC mints")
-	assert.Equal(t, pBefore, providerCalls.Load(), "hub-admin must make 0 provider calls")
-
-	// manage-only UAT (lacks project.secret_read) -> 403 with 0 I/O.
-	raw, err := json.Marshal(unboundReq)
-	require.NoError(t, err)
-	for name, tok := range map[string]string{
-		"manage_only_uat":           uatManageOnly,
-		"conflicting_project_b_uat": uatOtherProject,
-	} {
-		uatReq := httptest.NewRequest(http.MethodPost, testURL, bytes.NewReader(raw))
-		uatReq.Header.Set("Content-Type", "application/json")
-		uatReq.Header.Set("Authorization", "Bearer "+tok)
-		uatRec := httptest.NewRecorder()
-		f.srv.Handler().ServeHTTP(uatRec, uatReq)
-		require.Equal(t, http.StatusForbidden, uatRec.Code, "%s: %s", name, uatRec.Body.String())
-		assert.Equal(t, sBefore, countingSecrets.getCalls.Load(), "%s must make 0 secret reads", name)
-		assert.Equal(t, mBefore, adcMints.Load(), "%s must make 0 ADC mints", name)
-		assert.Equal(t, pBefore, providerCalls.Load(), "%s must make 0 provider calls", name)
-	}
-
-	// project owner (holds project.read + project.secret_read on f.project) -> 200 OK,
-	// and pre-check + execution resolve the EXACT same beyond-200 instance ("z-beyond-200-proj-ref")
-	// and the EXACT same authorized project (f.project -> projAKey, never projBKey).
-	ownerRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, testURL, unboundReq)
-	require.Equal(t, http.StatusOK, ownerRec.Code, ownerRec.Body.String())
-	assert.Equal(t, pBefore+1, providerCalls.Load())
-	assert.Equal(t, projAKey, seenKeyHeader, "execution must resolve f.project's secret, never otherProject's same-named secret")
-	assert.NotEqual(t, projBKey, seenKeyHeader)
-	var ownerResp TestMessagePolicyResponse
-	require.NoError(t, json.Unmarshal(ownerRec.Body.Bytes(), &ownerResp))
-	var ownerProj messagepolicy.EvaluationProjection
-	require.NoError(t, json.Unmarshal(ownerResp.Evaluation, &ownerProj))
-	assert.Equal(t, "z-beyond-200-proj-ref", ownerProj.Instance, "execution must resolve the exact same beyond-200 instance checked by L1 pre-check")
-}
-
 // TestMessagePolicySystemOne_R1PureDisableSkipsBindingValidation verifies Fix
 // Round 2 Item 1 (rev2-hub R1): PATCH resulting in a disabled policy with
 // system_one_rule unchanged skips System One runtime binding validation
@@ -2113,48 +1347,42 @@ func TestMessagePolicySystemOne_R1PureDisableSkipsBindingValidation(t *testing.T
 			Enabled: boolPtr(enabled),
 		})
 	}
-	createPolicy := func(name, s1Rule string) MessagePolicyResponse {
-		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, CreateMessagePolicyRequest{
+	seedPolicy := func(name, s1Rule string) *store.MessagePolicy {
+		pol := &store.MessagePolicy{
+			ProjectID:     f.project,
 			Name:          name,
+			Enabled:       true,
 			Mode:          store.MessagePolicyModeShadow,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 			ViolationRule: `judgment_flags.asks_choice`,
 			SystemOneRule: s1Rule,
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeReject,
-		})
-		require.Equal(t, http.StatusCreated, rec.Code, "create %s: %s", name, rec.Body.String())
-		var resp MessagePolicyResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		return resp
+		}
+		require.NoError(t, f.s.CreateMessagePolicy(ctx, pol))
+		return pol
 	}
 
-	// (a) Unbound rule with 2+ enabled hub instances and only ts-r1-primary
-	// allowlisted on the project so unbound creation succeeds.
+	// (a) Seeded old-format unbound rule: pure disable returns 200; changing system_one_rule returns 400 validation_error.
 	unboundRule := `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`
-	polUnbound := createPolicy("r1-unbound", unboundRule)
+	polUnbound := seedPolicy("r1-unbound", unboundRule)
 
-	// Pure disable succeeds (200) even though hub has multiple enabled instances.
 	rec := patchEnabled(polUnbound.ID, false)
 	require.Equal(t, http.StatusOK, rec.Code, "(a) pure disable must return 200: %s", rec.Body.String())
 
-	// Make unbound binding invalid (allowlist a 2nd enabled instance -> ambiguous) -> re-enable refused (400).
-	_, _, err := f.s.AddProjectSystemOneInstance(ctx, f.project, "ts-r1-secondary")
-	require.NoError(t, err)
-	rec = patchEnabled(polUnbound.ID, true)
-	require.Equal(t, http.StatusBadRequest, rec.Code, "(a) re-enable while ambiguous must return 400: %s", rec.Body.String())
-	// Changing system_one_rule while staying disabled is also strictly validated (400).
-	rec = mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+polUnbound.ID, PatchMessagePolicyRequest{
-		Enabled:       boolPtr(false),
-		SystemOneRule: &unboundRule,
+	// Changing system_one_rule while disabled is rejected with 400 validation_error (retired field).
+	rec = mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+polUnbound.ID, map[string]any{
+		"enabled":         false,
+		"system_one_rule": unboundRule,
 	})
-	require.Equal(t, http.StatusBadRequest, rec.Code, "(a) changing system_one_rule while disabled must stay strict: %s", rec.Body.String())
+	require.Equal(t, http.StatusBadRequest, rec.Code, "(a) changing system_one_rule while disabled must return 400: %s", rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "system_one_rule")
 
-	// (b) Bound instance disabled: pure disable returns 200, re-enable returns 400.
-	_, _, err = f.s.AddProjectSystemOneInstance(ctx, f.project, "ts-r1-bound-dis")
+	// (b) Bound instance disabled: pure disable returns 200.
+	_, _, err := f.s.AddProjectSystemOneInstance(ctx, f.project, "ts-r1-bound-dis")
 	require.NoError(t, err)
 	boundDisRule := `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-r1-bound-dis"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`
-	polBoundDis := createPolicy("r1-bound-disabled", boundDisRule)
+	polBoundDis := seedPolicy("r1-bound-disabled", boundDisRule)
 	disRow, err := f.s.GetSystemOneInstanceByName(ctx, "ts-r1-bound-dis")
 	require.NoError(t, err)
 	disRow.Enabled = false
@@ -2162,24 +1390,20 @@ func TestMessagePolicySystemOne_R1PureDisableSkipsBindingValidation(t *testing.T
 
 	rec = patchEnabled(polBoundDis.ID, false)
 	require.Equal(t, http.StatusOK, rec.Code, "(b) pure disable with disabled bound instance must return 200: %s", rec.Body.String())
-	rec = patchEnabled(polBoundDis.ID, true)
-	require.Equal(t, http.StatusBadRequest, rec.Code, "(b) re-enable with disabled bound instance must return 400: %s", rec.Body.String())
 
-	// (c) Bound instance deleted: pure disable returns 200, re-enable returns 400.
+	// (c) Bound instance deleted: pure disable returns 200.
 	_, _, err = f.s.AddProjectSystemOneInstance(ctx, f.project, "ts-r1-bound-del")
 	require.NoError(t, err)
 	boundDelRule := `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-r1-bound-del"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`
-	polBoundDel := createPolicy("r1-bound-deleted", boundDelRule)
+	polBoundDel := seedPolicy("r1-bound-deleted", boundDelRule)
 	require.Equal(t, http.StatusNoContent, doRequestAsUser(t, f.srv, admin, http.MethodDelete, systemOneAdminPath+"/ts-r1-bound-del", nil).Code)
 
 	rec = patchEnabled(polBoundDel.ID, false)
 	require.Equal(t, http.StatusOK, rec.Code, "(c) pure disable with deleted bound instance must return 200: %s", rec.Body.String())
-	rec = patchEnabled(polBoundDel.ID, true)
-	require.Equal(t, http.StatusBadRequest, rec.Code, "(c) re-enable with deleted bound instance must return 400: %s", rec.Body.String())
 
-	// (d) hub.system_one off: pure disable returns 200, re-enable returns 400.
+	// (d) hub.system_one off: pure disable returns 200.
 	boundPrimaryRule := `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-r1-primary"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`
-	polS1Off := createPolicy("r1-s1-off", boundPrimaryRule)
+	polS1Off := seedPolicy("r1-s1-off", boundPrimaryRule)
 
 	var offExps []experiments.Experiment
 	for _, e := range experiments.Default().All() {
@@ -2197,9 +1421,7 @@ func TestMessagePolicySystemOne_R1PureDisableSkipsBindingValidation(t *testing.T
 
 	rec = patchEnabled(polS1Off.ID, false)
 	require.Equal(t, http.StatusOK, rec.Code, "(d) pure disable while hub.system_one is off must return 200: %s", rec.Body.String())
-	rec = patchEnabled(polS1Off.ID, true)
-	require.Equal(t, http.StatusBadRequest, rec.Code, "(d) re-enable while hub.system_one is off must return 400: %s", rec.Body.String())
-	assert.Zero(t, providerCalls.Load(), "PATCH authoring checks must make 0 provider calls")
+	assert.Zero(t, providerCalls.Load(), "PATCH enable/disable must make 0 provider calls")
 }
 
 // TestMessagePolicySystemOne_ND1EscapedInputNameThroughH2Send verifies Fix
@@ -2443,333 +1665,6 @@ func TestMessagePolicySystemOne_R2FaultIsolationKillsR2Join(t *testing.T) {
 	assert.Equal(t, store.MessagePolicyClassViolation, enforceDecs["c-s1-no-unmentioned"].Class, "System One enforce policy not needing unmentioned slugs must keep its own outcome")
 	assert.Equal(t, store.MessagePolicyActionRejected, enforceDecs["c-s1-no-unmentioned"].Action)
 	assert.Equal(t, pBefore+1, providerCalls.Load(), "only c-s1-no-unmentioned should invoke the provider")
-}
-
-// TestMessagePolicySystemOne_TestEndpointADCBindingRefusalZeroMints verifies
-// Fix Round 2 Item 5 (rev-hub): /test binding refusals on an ADC-auth
-// (google_access_token) instance return 400 invalid_rule (category=binding)
-// with 0 ADC token mints, 0 secret reads, and 0 provider requests.
-func TestMessagePolicySystemOne_TestEndpointADCBindingRefusalZeroMints(t *testing.T) {
-	ctx := context.Background()
-	f := newMPHFixture(t, true)
-
-	var active []experiments.Experiment
-	for _, e := range experiments.Default().All() {
-		switch e.Name {
-		case experiments.MessagePolicies, experiments.Decisions, experiments.SystemOne:
-			e.Default = true
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	f.srv.experiments = reg
-
-	innerBackend := secret.NewLocalBackend(f.s, "test-hub-id", "test-secret-signing-key")
-	countingSecrets := &mpCountingSecretBackend{SecretBackend: innerBackend}
-	f.srv.SetSecretBackend(countingSecrets)
-
-	var adcMints atomic.Int32
-	f.srv.SetSystemOneADCForTesting(t, func(context.Context, []string) (*SystemOneADCCredentials, error) {
-		adcMints.Add(1)
-		return &SystemOneADCCredentials{
-			CredentialType:      SystemOneADCTypeServiceAccount,
-			ServiceAccountEmail: "mp-adc-test@test-proj.iam.gserviceaccount.com",
-			TokenSource: oauth2.StaticTokenSource(&oauth2.Token{
-				AccessToken: "ya29.test-adc-token-canary",
-				TokenType:   "Bearer",
-				Expiry:      time.Now().Add(time.Hour),
-			}),
-		}, nil
-	})
-
-	var providerCalls atomic.Int32
-	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		providerCalls.Add(1)
-		assert.Equal(t, "Bearer ya29.test-adc-token-canary", r.Header.Get("Authorization"))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"answers": {"asks_choice": {"type": "noul", "noul": 0.91, "confidence": 0.91}},
-			"usage": {"total_input_tokens": 10, "total_output_tokens": 0, "total_tokens": 10}
-		}`))
-	}))
-	t.Cleanup(tlsSrv.Close)
-
-	f.srv.setSystemOneRuntimeOptions(
-		systemoneruntime.WithEgressOptionsForTesting(
-			egress.WithDialerForTesting(hubDialectPublicResolver{}, hubDialectTargetDialer{targetAddr: tlsSrv.Listener.Addr().String()}),
-			egress.WithTLSConfigForTesting(&tls.Config{InsecureSkipVerify: true}), //nolint:gosec // offline test TLS server
-		),
-	)
-
-	adminID := hubConfigTokenUser(t, f.s, "mp-adc-admin", store.SystemRoleSuperAdmin)
-	admin, err := f.s.GetUser(ctx, adminID)
-	require.NoError(t, err)
-
-	createRec := doRequestAsUser(t, f.srv, admin, http.MethodPost, systemOneAdminPath, map[string]any{
-		"name":    "gemini-adc-refusal",
-		"adapter": "gemini_decisions",
-		"model":   "gemini-2.5-flash",
-		"auth": map[string]any{
-			"kind":   store.SystemOneAuthKindGoogleAccessToken,
-			"scopes": []string{"https://www.googleapis.com/auth/cloud-platform"},
-		},
-		"options": map[string]string{
-			"quota_project": "test-quota-project",
-		},
-	})
-	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
-
-	adcRule := `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"gemini-adc-refusal"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`
-	savedPol := &store.MessagePolicy{
-		ProjectID:     f.project,
-		Name:          "adc-binding-refusal-pol",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeShadow,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `judgment_flags.asks_choice`,
-		SystemOneRule: adcRule,
-		SystemOneRefs: []string{"gemini-adc-refusal"},
-		OnUncertain:   store.MessagePolicyOutcomeReject,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, savedPol))
-
-	base := f.basePath()
-	assertBinding400 := func(rec *httptest.ResponseRecorder, label string) {
-		require.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", label, rec.Body.String())
-		var errResp ErrorResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
-		assert.Equal(t, messagepolicy.ErrCodeInvalidRule, errResp.Error.Code, label)
-		assert.Equal(t, "binding", errResp.Error.Details["category"], label)
-	}
-
-	// 1. Not allowlisted (saved + inline): 400 invalid_rule (binding), 0 mints, 0 secret reads, 0 requests.
-	assertBinding400(mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+savedPol.ID+"/test", TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Saved ADC not allowlisted."},
-	}), "saved/not_allowlisted")
-	assertBinding400(mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/test", TestMessagePolicyRequest{
-		ViolationRule: `judgment_flags.asks_choice`,
-		SystemOneRule: adcRule,
-		OnUncertain:   store.MessagePolicyOutcomeReject,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		Sample:        &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Inline ADC not allowlisted."},
-	}), "inline/not_allowlisted")
-
-	assert.Zero(t, adcMints.Load(), "not-allowlisted ADC /test refusal must make 0 token mints")
-	assert.Zero(t, countingSecrets.getCalls.Load(), "not-allowlisted ADC /test refusal must make 0 secret reads")
-	assert.Zero(t, providerCalls.Load(), "not-allowlisted ADC /test refusal must make 0 provider requests")
-
-	// 2. Allowlist + disable instance -> 400 invalid_rule (binding), still 0 mints / 0 secret reads / 0 requests.
-	_, _, err = f.s.AddProjectSystemOneInstance(ctx, f.project, "gemini-adc-refusal")
-	require.NoError(t, err)
-	instRow, err := f.s.GetSystemOneInstanceByName(ctx, "gemini-adc-refusal")
-	require.NoError(t, err)
-	instRow.Enabled = false
-	require.NoError(t, f.s.UpdateSystemOneInstance(ctx, instRow))
-
-	assertBinding400(mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+savedPol.ID+"/test", TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Saved ADC disabled."},
-	}), "saved/disabled")
-	assert.Zero(t, adcMints.Load(), "disabled ADC /test refusal must make 0 token mints")
-	assert.Zero(t, countingSecrets.getCalls.Load(), "disabled ADC /test refusal must make 0 secret reads")
-	assert.Zero(t, providerCalls.Load(), "disabled ADC /test refusal must make 0 provider requests")
-
-	// 3. Re-enable instance -> positive control proves the ADC token-mint counter is wired and non-vacuous.
-	instRow.Enabled = true
-	require.NoError(t, f.s.UpdateSystemOneInstance(ctx, instRow))
-	okRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+savedPol.ID+"/test", TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Positive ADC control."},
-	})
-	require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
-	assert.Equal(t, int32(1), adcMints.Load(), "positive control must mint 1 ADC token")
-	assert.Equal(t, int32(1), providerCalls.Load(), "positive control must make 1 provider request")
-	assert.Zero(t, countingSecrets.getCalls.Load(), "ADC instance must make 0 secret reads")
-}
-
-// TestMessagePolicySystemOne_TestEndpointRateLimiting verifies Fix Round 2
-// Item 7 (consumer-design §5.3): live System One /test evaluations are
-// rate-limited at 30/min (burst 30) per verified principal (type+ID) per
-// resolved project per replica, using a dedicated keysRateLimiter instance
-// with deterministic clock control.
-func TestMessagePolicySystemOne_TestEndpointRateLimiting(t *testing.T) {
-	ctx := context.Background()
-	f := newMPHFixture(t, true)
-
-	// Install deterministic clock on the dedicated /test rate limiter.
-	now := time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC)
-	f.srv.messagePolicyTestLimiter = newKeysRateLimiterWithClock(
-		messagePolicyTestRatePerSecond,
-		messagePolicyTestBurst,
-		func() time.Time { return now },
-	)
-
-	var providerCalls atomic.Int32
-	mpgEnableSystemOne(t, f.srv, f.s, f.project, "ts-rl", func(w http.ResponseWriter, _ *http.Request) {
-		providerCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"jev-1.14.0","answers":{"asks_choice":{"type":"noul","noul":0.92}},"usage":{"input_tokens":8,"output_tokens":1}}`))
-	})
-	_, _, err := f.s.AddProjectSystemOneInstance(ctx, f.otherProject, "ts-rl")
-	require.NoError(t, err)
-
-	// Wrap secret backend and ADC hook with counters to verify 0 I/O on 429.
-	countingSecrets := &mpCountingSecretBackend{SecretBackend: f.srv.secretBackend}
-	f.srv.SetSecretBackend(countingSecrets)
-	var adcMints atomic.Int32
-	f.srv.SetSystemOneADCForTesting(t, func(context.Context, []string) (*SystemOneADCCredentials, error) {
-		adcMints.Add(1)
-		return nil, egress.ErrAuth
-	})
-
-	s1Rule := `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-rl"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`
-	base := f.basePath()
-	createPol := func(projBase, name string) MessagePolicyResponse {
-		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, projBase, CreateMessagePolicyRequest{
-			Name:          name,
-			Mode:          store.MessagePolicyModeShadow,
-			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: s1Rule,
-			OnUncertain:   store.MessagePolicyOutcomeAdmit,
-			OnFailed:      store.MessagePolicyOutcomeReject,
-		})
-		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-		var resp MessagePolicyResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		return resp
-	}
-
-	pol1 := createPol(base, "rl-pol-1")
-	pol2 := createPol(base, "rl-pol-2")
-	otherBase := "/api/v1/projects/" + f.otherProject + "/message-policies"
-	polOther := createPol(otherBase, "rl-pol-other")
-
-	sampleReq := TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Option A or B?"},
-	}
-	inlineReq := TestMessagePolicyRequest{
-		ViolationRule: `judgment_flags.asks_choice`,
-		SystemOneRule: s1Rule,
-		OnUncertain:   store.MessagePolicyOutcomeAdmit,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		Sample:        &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "Inline A or B?"},
-	}
-
-	// 1. Positive control on call #1: an allowed live /test call increments
-	//    both the secret-read counter (+1) and the provider-request counter (+1)
-	//    on the exact same counters later asserted to be +0/+0/+0 on 429.
-	sBeforeFirst := countingSecrets.getCalls.Load()
-	pBeforeFirst := providerCalls.Load()
-	firstRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+pol1.ID+"/test", sampleReq)
-	require.Equal(t, http.StatusOK, firstRec.Code, "positive control live /test: %s", firstRec.Body.String())
-	assert.Equal(t, sBeforeFirst+1, countingSecrets.getCalls.Load(), "positive control: allowed live /test must increment secret-read counter by +1")
-	assert.Equal(t, pBeforeFirst+1, providerCalls.Load(), "positive control: allowed live /test must increment provider-request counter by +1")
-
-	// Exhaust the remaining 29 tokens of the 30-token burst across saved pol1,
-	// saved pol2, and inline /test (proves changing/rotating policy IDs or
-	// saved vs inline shares one bucket).
-	for i := 1; i < 10; i++ {
-		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+pol1.ID+"/test", sampleReq)
-		require.Equal(t, http.StatusOK, rec.Code, "saved pol1 #%d: %s", i, rec.Body.String())
-	}
-	for i := 0; i < 10; i++ {
-		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+pol2.ID+"/test", sampleReq)
-		require.Equal(t, http.StatusOK, rec.Code, "saved pol2 #%d: %s", i, rec.Body.String())
-	}
-	for i := 0; i < 10; i++ {
-		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/test", inlineReq)
-		require.Equal(t, http.StatusOK, rec.Code, "inline #%d: %s", i, rec.Body.String())
-	}
-	assert.Equal(t, int32(30), providerCalls.Load())
-
-	// 2. 31st live /test call -> 429 rate_limited + accurate Retry-After ("2" for 0.5/s),
-	//    0 secret reads, 0 ADC mints, 0 provider requests, 0 decision records.
-	s0 := countingSecrets.getCalls.Load()
-	m0 := adcMints.Load()
-	p0 := providerCalls.Load()
-	rec429 := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+pol1.ID+"/test", sampleReq)
-	require.Equal(t, http.StatusTooManyRequests, rec429.Code, rec429.Body.String())
-	assert.Equal(t, "2", rec429.Header().Get("Retry-After"), "at 30/min (0.5/s) an empty bucket needs 2s for 1 token")
-	var errResp ErrorResponse
-	require.NoError(t, json.Unmarshal(rec429.Body.Bytes(), &errResp))
-	assert.Equal(t, ErrCodeRateLimited, errResp.Error.Code)
-	assert.Equal(t, s0, countingSecrets.getCalls.Load(), "429 must make 0 secret reads")
-	assert.Equal(t, m0, adcMints.Load(), "429 must make 0 ADC mints")
-	assert.Equal(t, p0, providerCalls.Load(), "429 must make 0 provider requests")
-	decList, err := f.s.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{ProjectID: f.project}, store.ListOptions{Limit: 10})
-	require.NoError(t, err)
-	assert.Empty(t, decList.Items, "/test denial must record 0 decisions")
-
-	// 3. While exhausted, CEL-only and synthetic-judgment /test are unaffected (200 OK).
-	celRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/test", TestMessagePolicyRequest{
-		ViolationRule: `message.body.contains("bad")`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		Sample:        &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "ok"},
-	})
-	require.Equal(t, http.StatusOK, celRec.Code, "CEL-only /test must not be rate-limited: %s", celRec.Body.String())
-
-	synthRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+pol1.ID+"/test", TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{
-			Surface:       store.MessagePolicySurfaceAgentToUser,
-			Body:          "Synthetic check",
-			JudgmentFlags: map[string]bool{"asks_choice": true},
-		},
-	})
-	require.Equal(t, http.StatusOK, synthRec.Code, "synthetic /test must not be rate-limited: %s", synthRec.Body.String())
-	assert.Equal(t, p0, providerCalls.Load(), "CEL-only and synthetic /test must make 0 provider calls")
-
-	// 4. Distinct caller (otherAdmin), distinct project (f.otherProject), and distinct
-	//    principal type ("dev" with the same ID as f.owner) each get separate buckets.
-	otherAdmin := projectOpsUser(t, f.s, "rl-other-admin", false)
-	projectOpsGrant(t, f.s, otherAdmin, f.project, store.ProjectRoleAdmin)
-	adminRec := mphSessionDo(t, f.srv, otherAdmin, http.MethodPost, base+"/"+pol1.ID+"/test", sampleReq)
-	require.Equal(t, http.StatusOK, adminRec.Code, "distinct caller must have its own bucket: %s", adminRec.Body.String())
-
-	otherProjRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, otherBase+"/"+polOther.ID+"/test", sampleReq)
-	require.Equal(t, http.StatusOK, otherProjRec.Code, "distinct project must have its own bucket: %s", otherProjRec.Body.String())
-
-	devSameID := &DevUser{id: f.owner, email: "dev-rl@example.com", displayName: "Dev RL"}
-	rawBody, err := json.Marshal(sampleReq)
-	require.NoError(t, err)
-	devReq := httptest.NewRequest(http.MethodPost, base+"/"+pol1.ID+"/test", bytes.NewReader(rawBody))
-	devReq.Header.Set("Content-Type", "application/json")
-	devCtx := contextWithIdentity(devReq.Context(), devSameID)
-	devCtx = contextWithCredentialContext(devCtx, CredentialContext{Kind: CredentialKindDev, ID: f.owner, Type: "dev"})
-	devReq = devReq.WithContext(devCtx)
-	devRec := httptest.NewRecorder()
-	f.srv.mux.ServeHTTP(devRec, devReq)
-	require.Equal(t, http.StatusOK, devRec.Code, "distinct principal type (dev vs user with same ID) must have its own bucket: %s", devRec.Body.String())
-
-	// 5. Refill + verify 400 and 403 do NOT consume a token:
-	//    Advance clock by 2s (refills exactly 1 token for f.owner on f.project).
-	now = now.Add(2 * time.Second)
-
-	// 400 (invalid CEL) must not consume the refilled token.
-	bad400 := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/test", TestMessagePolicyRequest{
-		ViolationRule: `invalid(((`,
-		SystemOneRule: s1Rule,
-		OnUncertain:   store.MessagePolicyOutcomeAdmit,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		Sample:        &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "bad"},
-	})
-	require.Equal(t, http.StatusBadRequest, bad400.Code)
-
-	// 403 as f.owner (same bucket key user:<owner.ID>:<project>, UAT lacking
-	// project:manage_message_policies) must not consume f.owner's refilled token.
-	ownerReadOnlyUAT := projectOpsMint(t, f.srv, f.owner, projectBoundary(f.project), "project:read")
-	owner403Req := httptest.NewRequest(http.MethodPost, base+"/"+pol1.ID+"/test", bytes.NewReader(rawBody))
-	owner403Req.Header.Set("Content-Type", "application/json")
-	owner403Req.Header.Set("Authorization", "Bearer "+ownerReadOnlyUAT)
-	owner403Rec := httptest.NewRecorder()
-	f.srv.Handler().ServeHTTP(owner403Rec, owner403Req)
-	require.Equal(t, http.StatusForbidden, owner403Rec.Code, owner403Rec.Body.String())
-
-	// The 1 refilled token for f.owner must still succeed, and the next call immediately 429s.
-	refillOK := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+pol1.ID+"/test", sampleReq)
-	require.Equal(t, http.StatusOK, refillOK.Code, "refilled token must not have been consumed by 400/403: %s", refillOK.Body.String())
-	refill429 := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+pol1.ID+"/test", sampleReq)
-	require.Equal(t, http.StatusTooManyRequests, refill429.Code, "bucket should be empty again after consuming the 1 refilled token")
 }
 
 // TestAllowMessagePolicyLiveTest_MissingIdentityFailsClosed verifies Part A

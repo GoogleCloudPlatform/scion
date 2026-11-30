@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
@@ -50,6 +51,7 @@ func newMPHFixture(t *testing.T, policiesOn bool) *mphFixture {
 	t.Helper()
 	srv, s := testServer(t)
 	mpgSetExperiment(t, srv, policiesOn, true)
+	setServerExperimentDefault(t, srv, experiments.MessagePolicyChains, policiesOn)
 
 	ctx := context.Background()
 	project := projectOpsProject(t, s, "mph-proj")
@@ -123,7 +125,14 @@ func mphValidCreateBody(name string) CreateMessagePolicyRequest {
 				store.MessagePolicySurfaceAgentToConversation,
 			},
 		},
-		ViolationRule:     `!message.has_choices && message.body.matches("(?i)option a|option b")`,
+		Steps: []store.MessagePolicyStep{
+			{
+				ID:      "violation",
+				Role:    store.MessagePolicyStepRoleViolation,
+				Dialect: store.MessagePolicyStepDialectCEL,
+				Expr:    `!message.has_choices && message.body.matches("(?i)option a|option b")`,
+			},
+		},
 		OnFailed:          store.MessagePolicyOutcomeReject,
 		RejectReason:      "Message blocked by {policy} for {recipient}",
 		RejectRemediation: "Resend with scion message --choices",
@@ -285,17 +294,25 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 			Kind: "direct",
 		},
 	})
-	clsBefore := ev.EvaluateViolation(context.Background(), created.ID, 1, created.ViolationRule, act)
+	clsBefore := ev.EvaluateViolation(context.Background(), created.ID, 1, created.Steps[0].Expr, act)
 	assert.Equal(t, messagepolicy.ClassViolation, clsBefore.Class)
 	assert.Equal(t, 1, celEng.CacheStats().Entries, "revision 1 compiled rule should be cached")
 
-	// 4. PATCH bumps revision to 2, updates mode/rule, and calls Invalidate with
+	// 4. PATCH bumps revision to 2, updates mode/steps, and calls Invalidate with
 	// Consumer: "message_policy" (target 5).
 	newMode := store.MessagePolicyModeEnforce
 	newRule := `message.body.contains("FORBIDDEN_TOKEN")`
+	newSteps := []store.MessagePolicyStep{
+		{
+			ID:      "violation",
+			Role:    store.MessagePolicyStepRoleViolation,
+			Dialect: store.MessagePolicyStepDialectCEL,
+			Expr:    newRule,
+		},
+	}
 	patchRec := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+created.Name, PatchMessagePolicyRequest{
 		Mode:             &newMode,
-		ViolationRule:    &newRule,
+		Steps:            &newSteps,
 		ExpectedRevision: 1,
 	})
 	require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
@@ -304,7 +321,8 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 	require.NoError(t, json.Unmarshal(patchRec.Body.Bytes(), &patched))
 	assert.Equal(t, int64(2), patched.Revision)
 	assert.Equal(t, store.MessagePolicyModeEnforce, patched.Mode)
-	assert.Equal(t, newRule, patched.ViolationRule)
+	require.Len(t, patched.Steps, 1)
+	assert.Equal(t, newRule, patched.Steps[0].Expr)
 
 	invals := spy.snapshot()
 	require.Len(t, invals, 1, "PATCH must call Invalidate once")
@@ -318,7 +336,7 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 
 	// Evaluating with the updated policy takes effect immediately: the old
 	// "Option A" phrase now passes, while "FORBIDDEN_TOKEN" violates.
-	clsAfterOldSample := ev.EvaluateViolation(context.Background(), patched.ID, patched.Revision, patched.ViolationRule, act)
+	clsAfterOldSample := ev.EvaluateViolation(context.Background(), patched.ID, patched.Revision, patched.Steps[0].Expr, act)
 	assert.Equal(t, messagepolicy.ClassPass, clsAfterOldSample.Class)
 
 	// Stale ExpectedRevision -> 409 revision_conflict.
@@ -329,7 +347,7 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, staleRec.Code, staleRec.Body.String())
 
 	// Prime cache at revision 2, then DELETE -> 204 and cache invalidated again.
-	_ = ev.EvaluateViolation(context.Background(), patched.ID, patched.Revision, patched.ViolationRule, act)
+	_ = ev.EvaluateViolation(context.Background(), patched.ID, patched.Revision, patched.Steps[0].Expr, act)
 	assert.Equal(t, 1, celEng.CacheStats().Entries)
 
 	delRec := mphSessionDo(t, f.srv, f.owner, http.MethodDelete, base+"/"+created.ID, nil)
@@ -388,7 +406,7 @@ func TestMessagePolicyHandlers_AuthoringValidation400s(t *testing.T) {
 
 	t.Run("cel syntax error returns invalid_rule with line column category", func(t *testing.T) {
 		body := mphValidCreateBody("bad-syntax")
-		body.ViolationRule = `message.body.contains(`
+		body.Steps[0].Expr = `message.body.contains(`
 		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, body)
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		apiErr := decodeErr(t, rec)
@@ -400,7 +418,7 @@ func TestMessagePolicyHandlers_AuthoringValidation400s(t *testing.T) {
 
 	t.Run("cel unknown variable and non-bool return invalid_rule with category", func(t *testing.T) {
 		unknownBody := mphValidCreateBody("bad-unknown")
-		unknownBody.ViolationRule = `nonexistent_ident == true`
+		unknownBody.Steps[0].Expr = `nonexistent_ident == true`
 		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, unknownBody)
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		apiErr := decodeErr(t, rec)
@@ -408,7 +426,7 @@ func TestMessagePolicyHandlers_AuthoringValidation400s(t *testing.T) {
 		assert.Equal(t, "unknown_variable", apiErr.Details["category"])
 
 		nonBoolBody := mphValidCreateBody("bad-result-type")
-		nonBoolBody.ViolationRule = `sender.slug`
+		nonBoolBody.Steps[0].Expr = `sender.slug`
 		rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, nonBoolBody)
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		apiErr = decodeErr(t, rec)
@@ -418,7 +436,7 @@ func TestMessagePolicyHandlers_AuthoringValidation400s(t *testing.T) {
 
 	t.Run("non-literal and oversized regex return invalid_rule with category (target 4a)", func(t *testing.T) {
 		dynRegex := mphValidCreateBody("bad-dyn-regex")
-		dynRegex.ViolationRule = `message.body.matches(sender.slug)`
+		dynRegex.Steps[0].Expr = `message.body.matches(sender.slug)`
 		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, dynRegex)
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		apiErr := decodeErr(t, rec)
@@ -426,7 +444,7 @@ func TestMessagePolicyHandlers_AuthoringValidation400s(t *testing.T) {
 		assert.Equal(t, "regex_literal_required", apiErr.Details["category"])
 
 		bigRegex := mphValidCreateBody("bad-big-regex")
-		bigRegex.ViolationRule = `message.body.matches("` + strings.Repeat("a", 600) + `")`
+		bigRegex.Steps[0].Expr = `message.body.matches("` + strings.Repeat("a", 600) + `")`
 		rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, bigRegex)
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		apiErr = decodeErr(t, rec)
@@ -434,24 +452,20 @@ func TestMessagePolicyHandlers_AuthoringValidation400s(t *testing.T) {
 		assert.Equal(t, "size", apiErr.Details["category"])
 	})
 
-	t.Run("system_one_rule requires on_uncertain and refuses invalid or unsupported specs", func(t *testing.T) {
-		missingUnc := mphValidCreateBody("m2-missing-uncertain")
-		missingUnc.SystemOneRule = `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"questions":[{"id":"asks_choice","type":"binary","instructions":"Ask choice?"}]}}`
-		missingUnc.OnUncertain = ""
-		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, missingUnc)
+	t.Run("legacy system_one_rule is rejected with 400 validation_error", func(t *testing.T) {
+		legacyS1Body := map[string]any{
+			"name":            "m2-removed-legacy-s1",
+			"scope":           map[string]any{"surfaces": []string{store.MessagePolicySurfaceAgentToUser}},
+			"steps":           mphValidCreateBody("tmp").Steps,
+			"system_one_rule": `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"questions":[{"id":"asks_choice","type":"binary","instructions":"Ask choice?"}]}}`,
+			"on_uncertain":    messagepolicy.OutcomeReject,
+			"on_failed":       store.MessagePolicyOutcomeReject,
+		}
+		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, legacyS1Body)
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		apiErr := decodeErr(t, rec)
 		assert.Equal(t, messagepolicy.ErrCodeValidation, apiErr.Code)
-		assert.Equal(t, "on_uncertain", apiErr.Details["field"])
-
-		// With hub.system_one experiment OFF, compiling system_one_rule returns 400 unsupported_dialect.
-		withUnc := mphValidCreateBody("m2-disabled-dialect")
-		withUnc.SystemOneRule = missingUnc.SystemOneRule
-		withUnc.OnUncertain = messagepolicy.OutcomeReject
-		rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, withUnc)
-		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-		apiErr = decodeErr(t, rec)
-		assert.Equal(t, messagepolicy.ErrCodeUnsupportedDialect, apiErr.Code)
+		assert.Equal(t, "system_one_rule", apiErr.Details["field"])
 	})
 
 	t.Run("uncovered surface returns 400 surface_not_covered and covered agent surfaces accept own-project agent_ids", func(t *testing.T) {
@@ -605,8 +619,15 @@ func TestMessagePolicyHandlers_TestEndpoint_16KiBAndContentFree(t *testing.T) {
 	require.Equal(t, messagepolicy.MaxBodyBytes, len(full16KiB))
 
 	testReq := TestMessagePolicyRequest{
-		Mode:              store.MessagePolicyModeEnforce,
-		ViolationRule:     `!message.has_choices && message.body.matches("(?i)(option a|option b|choose one|pick one|1\\)|2\\))")`,
+		Mode: store.MessagePolicyModeEnforce,
+		Steps: []store.MessagePolicyStep{
+			{
+				ID:      "violation",
+				Role:    store.MessagePolicyStepRoleViolation,
+				Dialect: store.MessagePolicyStepDialectCEL,
+				Expr:    `!message.has_choices && message.body.matches("(?i)(option a|option b|choose one|pick one|1\\)|2\\))")`,
+			},
+		},
 		OnFailed:          store.MessagePolicyOutcomeReject,
 		RejectReason:      "Blocked by {policy} for {recipient}",
 		RejectRemediation: "Use scion message --choices",
@@ -631,11 +652,18 @@ func TestMessagePolicyHandlers_TestEndpoint_16KiBAndContentFree(t *testing.T) {
 	assert.Equal(t, messagepolicy.MaxBodyBytes, testResp.BodyBytes)
 	assert.False(t, testResp.BodyTruncated)
 
-	// Missing input (judgment_flags.asks_choice absent in M1) resolves via
+	// Missing input (judgment_flags.asks_choice absent) resolves via
 	// on_failed_reasons["missing_input"] without echoing body text (target 4).
 	missingInputReq := TestMessagePolicyRequest{
-		Mode:            store.MessagePolicyModeEnforce,
-		ViolationRule:   `judgment_flags.asks_choice`,
+		Mode: store.MessagePolicyModeEnforce,
+		Steps: []store.MessagePolicyStep{
+			{
+				ID:      "violation",
+				Role:    store.MessagePolicyStepRoleViolation,
+				Dialect: store.MessagePolicyStepDialectCEL,
+				Expr:    `judgment_flags.asks_choice`,
+			},
+		},
 		OnFailed:        store.MessagePolicyOutcomeReject,
 		OnFailedReasons: map[string]string{"missing_input": store.MessagePolicyOutcomeAdmit},
 		Sample: &MessagePolicyTestSample{
@@ -860,9 +888,16 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 	require.NoError(t, json.Unmarshal(seedRec.Body.Bytes(), &baseline))
 
 	testPayload := map[string]any{
-		"violation_rule": `message.body.contains("option a")`,
-		"on_failed":      "reject",
-		"sample":         map[string]any{"body": "pick option a"},
+		"steps": []map[string]any{
+			{
+				"id":      "violation",
+				"role":    "violation",
+				"dialect": "cel",
+				"expr":    `message.body.contains("option a")`,
+			},
+		},
+		"on_failed": "reject",
+		"sample":    map[string]any{"body": "pick option a"},
 	}
 	storedTestPayload := map[string]any{
 		"sample": map[string]any{"body": "benign status"},
@@ -1199,6 +1234,7 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 // sender agent_ids matches at send time and rejects with HTTP 422.
 func TestMessagePolicyHandlers_CanonicalizeSenderAgentIDsAndEnforceMatches(t *testing.T) {
 	f := newMpgFixture(t, true)
+	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, true)
 	ctx := context.Background()
 	owner := projectOpsUser(t, f.s, "mph-r1-owner", false)
 	projectOpsGrant(t, f.s, owner, f.project.ID, store.ProjectRoleOwner)
@@ -1221,7 +1257,14 @@ func TestMessagePolicyHandlers_CanonicalizeSenderAgentIDsAndEnforceMatches(t *te
 				AgentIDs: []string{upperPaddedSender, unhyphenatedPeer, bracedDuplicateSender},
 			},
 		},
-		ViolationRule:     `message.body.contains("BLOCK_NONCANON")`,
+		Steps: []store.MessagePolicyStep{
+			{
+				ID:      "violation",
+				Role:    store.MessagePolicyStepRoleViolation,
+				Dialect: store.MessagePolicyStepDialectCEL,
+				Expr:    `message.body.contains("BLOCK_NONCANON")`,
+			},
+		},
 		OnFailed:          "  reject  ",
 		RejectReason:      "Blocked by {policy} for {recipient}",
 		RejectRemediation: "Remove forbidden token",
@@ -1298,8 +1341,15 @@ func TestMessagePolicyHandlers_CanonicalizeSenderAgentIDsAndEnforceMatches(t *te
 				AgentIDs: []string{unhyphenatedUpperSender},
 			},
 		},
-		ViolationRule: `message.body.contains("BLOCK_NONCANON")`,
-		OnFailed:      " reject ",
+		Steps: []store.MessagePolicyStep{
+			{
+				ID:      "violation",
+				Role:    store.MessagePolicyStepRoleViolation,
+				Dialect: store.MessagePolicyStepDialectCEL,
+				Expr:    `message.body.contains("BLOCK_NONCANON")`,
+			},
+		},
+		OnFailed: " reject ",
 		Sample: &MessagePolicyTestSample{
 			Surface: store.MessagePolicySurfaceAgentToUser,
 			Body:    "BLOCK_NONCANON dry run",
