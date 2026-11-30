@@ -23,13 +23,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func sdsTestNFSBlock() *V1NFSConfig {
-	return &V1NFSConfig{
-		MountRoot: "/srv/nfs",
-		Shares:    []V1NFSShare{{ID: "share-1", PVName: "pv-1"}},
-	}
-}
-
 func TestResolveProfileSetting_Generic(t *testing.T) {
 	vs := &VersionedSettings{
 		Runtimes: map[string]V1RuntimeConfig{"k8s": {SharedDirStorageClass: "rt-class"}},

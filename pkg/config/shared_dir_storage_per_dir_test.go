@@ -24,16 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func perDirNFSBlock() *V1SharedDirStorageConfig {
-	return &V1SharedDirStorageConfig{
-		Backend: "local",
-		NFS: &V1NFSConfig{
-			MountRoot: "/mnt/nfs",
-			Shares:    []V1NFSShare{{ID: "share-1", PVName: "pv-1"}},
-		},
-	}
-}
-
 // A settings file that uses only the per-dir key on a runtime entry and no
 // schema_version is still read as v1, so the key is not dropped.
 func TestDetectSettingsFormat_PerDirKeyIsV1Indicator(t *testing.T) {

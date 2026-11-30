@@ -129,9 +129,13 @@ const (
 	// for held agents, so one replica sends them per tick.
 	LockMembershipStopRetry AdvisoryLockKey = 0x5C100028
 
-	// LockInlineSecretsMigration guards the one-shot migration of inline
-	// plugin secrets from settings.yaml to the secret backend at boot time.
-	LockInlineSecretsMigration AdvisoryLockKey = 0x5C100011
+	// LockPluginSecretsMigration guards the one-shot migration of plugin
+	// secrets from settings/config files to the secret backend at boot time.
+	// The numeric value 0x5C100011 is a persisted advisory-lock key shared
+	// across replicas and must not change; renaming the Go identifier is safe,
+	// but changing the value would break mutual exclusion across mixed-version
+	// replicas.
+	LockPluginSecretsMigration AdvisoryLockKey = 0x5C100011
 
 	// LockNonceCacheEviction guards the periodic HMAC nonce cache eviction
 	// that purges expired nonce entries from the database.

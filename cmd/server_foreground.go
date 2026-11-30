@@ -559,7 +559,7 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 			gcpBackend.SetHubName(cfg.Hub.ResolveHubName())
 		}
 		if sbErr == nil && entClient != nil {
-			runWithAdvisoryLock(ctx, s, store.LockInlineSecretsMigration, "retire variable secret leftovers", func() {
+			runWithAdvisoryLock(ctx, s, store.LockPluginSecretsMigration, "retire variable secret leftovers", func() {
 				if err := entc.MigrateRetireVariableSecretTypeLeftovers(ctx, entClient, secretBackend); err != nil {
 					log.Printf("Warning: failed to clean up retired variable secrets: %v", err)
 				}
@@ -5493,10 +5493,10 @@ func isObserverBroker(pluginMgr *scionplugin.Manager, name string) bool {
 }
 
 // initPluginManager creates and loads a plugin manager from versioned settings.
-// The secretBackend parameter (may be nil) enables one-shot migration of inline
+// The secretBackend parameter (may be nil) enables one-shot migration of plugin
 // secrets to the backend before ResolvePluginConfig strips them.
 // The dataStore parameter (may be nil) is used to acquire an advisory lock
-// around the inline secrets migration to prevent races across replicas.
+// around the plugin secrets migration to prevent races across replicas.
 func initPluginManager(ctx context.Context, secretBackend secret.SecretBackend, dataStore store.Store) *scionplugin.Manager {
 	logger := logging.Subsystem("plugin")
 	mgr := scionplugin.NewManager(logger)
@@ -5523,11 +5523,11 @@ func initPluginManager(ctx context.Context, secretBackend secret.SecretBackend, 
 		Broker: make(map[string]scionplugin.PluginEntry),
 	}
 	// Migrate plugin secrets under advisory lock to prevent concurrent replicas
-	// from racing the one-shot migration (audit finding C6). The lock key stays
-	// LockInlineSecretsMigration: it is a persisted name, and renaming it would
-	// stop replicas on different versions from excluding each other.
+	// from racing the one-shot migration (audit finding C6). The numeric value of
+	// LockPluginSecretsMigration (0x5C100011) is a persisted advisory-lock key and
+	// must not change, or replicas on different versions will not exclude each other.
 	if secretBackend != nil {
-		runWithAdvisoryLock(ctx, dataStore, store.LockInlineSecretsMigration, "plugin secrets migration", func() {
+		runWithAdvisoryLock(ctx, dataStore, store.LockPluginSecretsMigration, "plugin secrets migration", func() {
 			for name, entry := range vs.Server.Plugins.Broker {
 				secretmigration.MigratePluginSecrets(ctx, secretBackend, name, entry.Config, entry.ConfigFile)
 			}

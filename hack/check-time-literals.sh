@@ -60,4 +60,4 @@ if ! go build -buildvcs=false -o "$tmpbin" ./hack/checktimeliterals 2>&1; then
   exit 3
 fi
 
-exec "$tmpbin" "$@"
+"$tmpbin" "$@"
