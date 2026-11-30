@@ -2337,15 +2337,16 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	statusOwned := true
 
 	// Guard 0c, enforced inside the transaction (design ptone/scion#2483
-	// §2.1 Guards): while a delete holds a live lease, or once the row is
+	// §2.1 Guards, P6.2 H3): while a delete holds a live lease, while the row
+	// is held awaiting trajectory capture harvest, or once the row is
 	// soft-deleted, a status report must not move phase, activity or the
 	// exit fields — a report read before the delete claim cannot land after
 	// it. The handler applies the same guard (guardAgentPhaseTransition);
 	// this repeats it on the locked row. A start's own write (StartWrite)
 	// is held by the start-block rule instead, which also covers a
 	// finalizing row whose lease expired.
-	// DeletionHoldsRow is a superset of entAgentDeletionActive.
-	deleteHolds := entAgentDeletionActive(current, now)
+	// DeletionHoldsRow is a superset of entAgentDeletionActive || held.
+	deleteHolds := entAgentDeletionActive(current, now) || current.DeletionState == store.DeletionStateHeld
 	if su.StartWrite {
 		deleteHolds = store.DeletionHoldsRow(current.DeletionState, current.DeletionLeaseAt, now)
 	}

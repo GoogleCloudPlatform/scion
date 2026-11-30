@@ -404,6 +404,29 @@ func TestAgentStore_UpdateAgentStatus_DeletionGuard(t *testing.T) {
 		assert.Nil(t, got.ExitCode)
 	})
 
+	t.Run("held row", func(t *testing.T) {
+		a := makeAgent(projectID, "c-held")
+		a.Phase = "stopped"
+		a.Activity = ""
+		require.NoError(t, s.CreateAgent(ctx, a))
+		held := store.DeletionStateHeld
+		code := store.DeletionCodeCapturePending
+		n, err := s.UpdateAgentDeletion(ctx, a.ID, store.DeletionPredicate{}, store.DeletionFields{
+			State: &held, Code: &code, ClearLeaseAt: true, BumpClaim: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, report))
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "stopped", got.Phase)
+		assert.Equal(t, "", got.Activity)
+		assert.Equal(t, "", got.Message)
+		assert.Equal(t, "", got.ExitReason)
+		assert.Nil(t, got.ExitCode)
+	})
+
 	t.Run("soft-deleted row", func(t *testing.T) {
 		a := makeAgent(projectID, "c-soft")
 		require.NoError(t, s.CreateAgent(ctx, a))

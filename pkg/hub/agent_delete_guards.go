@@ -37,6 +37,17 @@ func deletionActive(a *store.Agent) bool {
 	return a.DeletionActive(time.Now())
 }
 
+// deleteOwnsStatus reports whether a delete owns the agent's status fields
+// (Phase/Activity/Message/ExitCode/ExitReason): either a delete holds a live
+// lease (deleting/finalizing) or the row is held awaiting trajectory capture
+// harvest (P6.2 H3/L1).
+func deleteOwnsStatus(a *store.Agent) bool {
+	if a == nil {
+		return false
+	}
+	return deletionActive(a) || a.DeletionState == store.DeletionStateHeld
+}
+
 // deleteStopNoop reports whether a stop request is a 200 no-op because the
 // agent is already going down: a delete is active, held awaiting trajectory
 // capture harvest, or finalizing (teardown has run, even if the lease expired).

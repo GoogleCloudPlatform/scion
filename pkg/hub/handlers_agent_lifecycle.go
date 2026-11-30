@@ -304,7 +304,7 @@ const (
 // own and has no reason here.
 func statusGuardNoopReason(agent *store.Agent) string {
 	switch {
-	case deletionActive(agent) || !agent.DeletedAt.IsZero():
+	case deleteOwnsStatus(agent) || !agent.DeletedAt.IsZero():
 		return statusUpdateReasonDeleteInProgress
 	case reincarnationInFlight(agent):
 		return statusUpdateReasonReincarnationInFlight
@@ -381,14 +381,15 @@ func statusUpdateIsHeartbeatOnly(su store.AgentStatusUpdate) bool {
 func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpdate) {
 	currentPhase := state.Phase(agent.Phase)
 
-	// Guard 0c: a delete in progress (design ptone/scion#2483 §2.1) owns the
-	// agent's Phase/Activity/ExitCode/ExitReason/Message, exactly like a
-	// reincarnation (Guard 0b): a dying container's report must not revive a
-	// row the delete engine is tearing down. A soft-deleted row is done — no
+	// Guard 0c: a delete in progress (design ptone/scion#2483 §2.1) or a
+	// custody-held delete (P6.2 H3) owns the agent's Phase/Activity/ExitCode/
+	// ExitReason/Message, exactly like a reincarnation (Guard 0b): a dying
+	// container's report must not revive a row the delete engine is tearing
+	// down or holding for capture harvest. A soft-deleted row is done — no
 	// report changes it. The store repeats this check inside the
 	// UpdateAgentStatus transaction, so a delete claim that lands between
 	// this read and that write is still honored.
-	if deletionActive(agent) || !agent.DeletedAt.IsZero() {
+	if deleteOwnsStatus(agent) || !agent.DeletedAt.IsZero() {
 		status.Phase = ""
 		status.Activity = ""
 		status.ExitCode = nil
