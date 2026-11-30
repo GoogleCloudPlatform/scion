@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -472,6 +473,176 @@ func TestGitHubSkillResolver_Parallel_RecoversPanic(t *testing.T) {
 	}
 	if strings.Contains(e.Message, "credential-value") || strings.Contains(e.Message, "test-token") {
 		t.Errorf("error message carries panic or credential material: %q", e.Message)
+	}
+}
+
+// panicFromSentinelFrame is intentionally non-inlined so its function name
+// appears verbatim in runtime/debug.Stack() if a recovery handler logs a raw
+// stack trace.
+//
+//go:noinline
+func panicFromSentinelFrame(panicVal any) {
+	panic(panicVal)
+}
+
+type sentinelPanicTransport struct {
+	fakeSkillTransport
+	panicVal any
+}
+
+func (p *sentinelPanicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, ":skills/boom") {
+		panicFromSentinelFrame(p.panicVal)
+	}
+	return p.fakeSkillTransport.RoundTrip(req)
+}
+
+// assertNoForbiddenInRecords fails if any captured slog record contains a
+// forbidden substring or includes raw "panic" / "stack" attributes.
+func assertNoForbiddenInRecords(t *testing.T, records []slog.Record, forbidden []string) {
+	t.Helper()
+	for _, rec := range records {
+		line, attrs := refLogRender(t, rec)
+		if _, hasPanic := attrs["panic"]; hasPanic {
+			t.Errorf("log record must not include raw panic attribute: %s", line)
+		}
+		if _, hasStack := attrs["stack"]; hasStack {
+			t.Errorf("log record must not include raw stack attribute: %s", line)
+		}
+		for _, secret := range forbidden {
+			if strings.Contains(line, secret) {
+				t.Errorf("log record %q contains forbidden material %q: %s", rec.Message, secret, line)
+			}
+		}
+	}
+}
+
+// TestGitHubSkillResolver_PanicOutcome_NoSecretOrStackInLogs verifies that
+// panicOutcome logs only the redacted skill ref and the panic type — never the
+// panic value and never a raw stack trace (checked via the non-inlined
+// panicFromSentinelFrame frame name and absence of "panic"/"stack" attributes)
+// across all captured slog records.
+func TestGitHubSkillResolver_PanicOutcome_NoSecretOrStackInLogs(t *testing.T) {
+	const tokenSecret = "ghp_secretTokenValueMustNotLeak12345"
+
+	cases := []struct {
+		name          string
+		panicVal      any
+		wantPanicType string
+		forbidden     []string
+	}{
+		{
+			name:          "string panic value",
+			panicVal:      "auth failed with " + tokenSecret,
+			wantPanicType: "string",
+			forbidden:     []string{tokenSecret, "panicFromSentinelFrame", "test-token"},
+		},
+		{
+			name:          "error panic value",
+			panicVal:      errors.New("Bearer " + tokenSecret),
+			wantPanicType: "*errors.errorString",
+			forbidden:     []string{tokenSecret, "panicFromSentinelFrame", "test-token"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			records := captureSlog(t)
+			pt := &sentinelPanicTransport{
+				panicVal: tc.panicVal,
+			}
+			r := &GitHubSkillResolver{
+				httpClient: &http.Client{Transport: pt},
+				token:      "test-token",
+				apiBase:    "http://github.invalid",
+				rawBase:    "http://github.invalid/raw",
+			}
+
+			refs := []api.SkillReference{skillRef("skill-0"), skillRef("boom")}
+			res, err := r.Resolve(context.Background(), refs, ResolveOpts{})
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if got, want := resolvedNames(res), []string{"skill-0"}; !reflect.DeepEqual(got, want) {
+				t.Errorf("resolved = %v, want %v", got, want)
+			}
+			if len(res.Errors) != 1 {
+				t.Fatalf("got %d errors, want 1: %+v", len(res.Errors), res.Errors)
+			}
+			e := res.Errors[0]
+			if e.URI != refs[1].URI || e.Code != SkillErrCodeResolveFailed {
+				t.Errorf("error = %+v, want %s for %s", e, SkillErrCodeResolveFailed, refs[1].URI)
+			}
+			if e.Message != "internal error during GitHub skill resolution" {
+				t.Errorf("error message = %q, want generic message", e.Message)
+			}
+
+			_, attrs := refLogFind(t, *records, "github: panic during skill resolution")
+			refLogAssertAttr(t, attrs, "uri", refs[1].URI)
+			refLogAssertAttr(t, attrs, "panic_type", tc.wantPanicType)
+			assertNoForbiddenInRecords(t, *records, tc.forbidden)
+			for _, secret := range tc.forbidden {
+				if strings.Contains(e.Message, secret) {
+					t.Errorf("returned error contains forbidden material %q: %q", secret, e.Message)
+				}
+			}
+		})
+	}
+}
+
+// TestGitHubSkillResolver_CachedFlightPanic_NoSecretInLogsOrError verifies
+// that a panic recovered inside GitHubResolutionCache's singleflight goroutine
+// (the default production path when resolutionCache != nil) logs only the
+// redacted ref and panic type and returns a generic error without the panic
+// value or raw stack trace across all captured slog records.
+func TestGitHubSkillResolver_CachedFlightPanic_NoSecretInLogsOrError(t *testing.T) {
+	const tokenSecret = "ghp_cachedFlightSecretMustNotLeak67890"
+
+	cache, err := newTestResolutionCache(t.TempDir(), 5*time.Minute)
+	if err != nil {
+		t.Fatalf("NewGitHubResolutionCache: %v", err)
+	}
+
+	records := captureSlog(t)
+	pt := &sentinelPanicTransport{
+		panicVal: "cached fetch failed with " + tokenSecret,
+	}
+	r := &GitHubSkillResolver{
+		httpClient:      &http.Client{Transport: pt},
+		token:           "test-token",
+		apiBase:         "http://github.invalid",
+		rawBase:         "http://github.invalid/raw",
+		resolutionCache: cache,
+	}
+
+	refs := []api.SkillReference{skillRef("skill-0"), skillRef("boom")}
+	res, err := r.Resolve(context.Background(), refs, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if got, want := resolvedNames(res), []string{"skill-0"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("resolved = %v, want %v", got, want)
+	}
+	if len(res.Errors) != 1 {
+		t.Fatalf("got %d errors, want 1: %+v", len(res.Errors), res.Errors)
+	}
+	e := res.Errors[0]
+	if e.URI != refs[1].URI || e.Code != SkillErrCodeResolveFailed {
+		t.Errorf("error = %+v, want %s for %s", e, SkillErrCodeResolveFailed, refs[1].URI)
+	}
+	if e.Message != "internal error during GitHub skill resolution" {
+		t.Errorf("error message = %q, want generic message", e.Message)
+	}
+
+	_, attrs := refLogFind(t, *records, "github: panic during skill resolution")
+	refLogAssertAttr(t, attrs, "uri", refs[1].URI+" (default)")
+	refLogAssertAttr(t, attrs, "panic_type", "string")
+	forbidden := []string{tokenSecret, "panicFromSentinelFrame", "test-token"}
+	assertNoForbiddenInRecords(t, *records, forbidden)
+	for _, secret := range forbidden {
+		if strings.Contains(e.Message, secret) {
+			t.Errorf("returned error contains forbidden material %q: %q", secret, e.Message)
+		}
 	}
 }
 

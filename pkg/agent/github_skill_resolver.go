@@ -26,7 +26,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -698,9 +697,12 @@ func (r *GitHubSkillResolver) fileDownloadSem() chan struct{} {
 }
 
 // panicOutcome reports a panic recovered while resolving ref.
+// Only the redacted ref and the panic type are logged — never the panic value
+// or a raw stack trace — so a panic on a path holding tokens or response
+// bodies cannot write secret material to logs.
 func panicOutcome(ref api.SkillReference, p any) refOutcome {
 	slog.Error("github: panic during skill resolution",
-		"uri", LoggedSkillRef(ref.URI), "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+		"uri", LoggedSkillRef(ref.URI), "panic_type", fmt.Sprintf("%T", p))
 	return refOutcome{rerr: &ResolveError{
 		URI: ref.URI, Code: SkillErrCodeResolveFailed,
 		Message: "internal error during GitHub skill resolution",
