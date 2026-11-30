@@ -261,3 +261,38 @@ func TestMCPAuthAttemptStore_ExpireAndPurgeOnlyTerminal(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, mcpauth.StateStarting, stillThere.State)
 }
+
+func TestMCPAuthAttemptStore_ListActiveAcrossAgents(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	s := NewMCPAuthAttemptStore(client)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	agent1 := uuid.NewString()
+	agent2 := uuid.NewString()
+	a1, _, err := s.CreateMCPAuthAttempt(ctx, newTestMCPAuthAttempt(agent1, uuid.NewString(), mcpauth.ModeLogin, now))
+	require.NoError(t, err)
+	a2, _, err := s.CreateMCPAuthAttempt(ctx, newTestMCPAuthAttempt(agent2, uuid.NewString(), mcpauth.ModeLogin, now.Add(time.Second)))
+	require.NoError(t, err)
+	a3, _, err := s.CreateMCPAuthAttempt(ctx, newTestMCPAuthAttempt(agent2, uuid.NewString(), mcpauth.ModeLogin, now.Add(2*time.Second)))
+	require.NoError(t, err)
+
+	// Cancel a3 so it is terminal.
+	ec := mcpauth.ErrCancelled
+	_, err = s.TransitionMCPAuthAttempt(ctx, store.MCPAuthAttemptTransition{
+		ID:              a3.ID,
+		ExpectedVersion: a3.Version,
+		AllowedFrom:     []mcpauth.State{mcpauth.StateStarting},
+		ToState:         mcpauth.StateCancelled,
+		ErrorCode:       &ec,
+		Now:             now.Add(3 * time.Second),
+	})
+	require.NoError(t, err)
+
+	allActive, err := s.ListActiveMCPAuthAttempts(ctx, "", "")
+	require.NoError(t, err)
+	require.Len(t, allActive, 2)
+	ids := []string{allActive[0].ID, allActive[1].ID}
+	assert.Contains(t, ids, a1.ID)
+	assert.Contains(t, ids, a2.ID)
+}

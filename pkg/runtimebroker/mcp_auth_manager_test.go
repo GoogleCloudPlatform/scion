@@ -401,3 +401,139 @@ func TestMCPAuthManager_LiveContainerPinningAndMismatch(t *testing.T) {
 	require.ErrorAs(t, err, &be)
 	assert.Equal(t, mcpauth.ErrPlacementChanged, be.ErrorCode)
 }
+
+func TestMCPAuthManager_BlankContainerIDRecoveryAndCancelReleasesExclusivity(t *testing.T) {
+	exec := &fakeMCPAuthExecutor{
+		containerAlive: true,
+		versionOut:     "2.1.332 (Claude Code)\n",
+	}
+	mgr := newTestMCPAuthManager(exec)
+	target := mcpAuthTarget{
+		RuntimeCmd:  "docker",
+		ContainerID: "docker-cid-real-1",
+		RunID:       "run-rec-1",
+		AgentID:     "agent-rec-1",
+		ExecUser:    "scion",
+		WorkDir:     "/workspace",
+	}
+	unpinnedBinding := mcpauth.BrokerBinding{
+		HubID:                "hub-1",
+		ProjectID:            "proj-1",
+		AgentID:              "agent-rec-1",
+		AgentSlug:            "agent-rec",
+		ContainerID:          "", // Hub had provisional token and blanked it
+		AgentRunID:           "run-rec-1",
+		AgentGeneration:      1,
+		AttemptID:            "att-rec-1",
+		ProcessNonce:         "nonce-rec-1",
+		ServerName:           "auth-probe",
+		ExpectedServerURL:    "https://fixture.test/mcp",
+		ExpectedCallbackPort: 18541,
+		ConfigSHA256:         "cfg-rec-1",
+		InitiatingUserID:     "user-1",
+	}
+
+	receipt, err := mgr.Start(context.Background(), target, mcpauth.BrokerStartRequest{
+		Binding:  unpinnedBinding,
+		Mode:     mcpauth.ModeLogin,
+		Deadline: time.Now().UTC().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "docker-cid-real-1", receipt.ContainerID)
+	exec.mu.Lock()
+	firstProc := exec.lastProc
+	exec.mu.Unlock()
+	require.NotNil(t, firstProc)
+
+	// Simulate Hub Start receipt never applied: Hub polls GetStatus with blank ContainerID.
+	statusReceipt, err := mgr.GetStatus(unpinnedBinding)
+	require.NoError(t, err)
+	assert.Equal(t, "docker-cid-real-1", statusReceipt.ContainerID)
+
+	// Hub cancels with blank ContainerID -> must terminate process AND release exclusivity key.
+	cancelReceipt, err := mgr.Cancel(unpinnedBinding)
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateCancelled, cancelReceipt.State)
+	assert.True(t, firstProc.terminated.Load())
+
+	// A fresh attempt on the same container + server must NOT hit busy!
+	freshBinding := unpinnedBinding
+	freshBinding.AttemptID = "att-rec-2"
+	freshBinding.ProcessNonce = "nonce-rec-2"
+	freshReceipt, err := mgr.Start(context.Background(), target, mcpauth.BrokerStartRequest{
+		Binding:  freshBinding,
+		Mode:     mcpauth.ModeLogin,
+		Deadline: time.Now().UTC().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "att-rec-2", freshReceipt.AttemptID)
+	_, _ = mgr.Cancel(freshBinding)
+}
+
+func TestMCPAuthManager_TerminalReceiptRetentionAndPruning(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	var mu sync.Mutex
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	exec := &fakeMCPAuthExecutor{
+		containerAlive: true,
+		versionOut:     "2.1.332 (Claude Code)\n",
+	}
+	mgr := &MCPAuthManager{
+		sessions: make(map[string]*mcpAuthSession),
+		active:   make(map[mcpAuthExclusivityKey]string),
+		adapter:  harness.NewClaudeMCPAuthAdapter(),
+		executor: exec,
+		nowFunc:  clock,
+	}
+	target := mcpAuthTarget{
+		RuntimeCmd:  "docker",
+		ContainerID: "docker-cid-prune",
+		RunID:       "run-prune",
+		AgentID:     "agent-prune",
+	}
+	binding := mcpauth.BrokerBinding{
+		HubID:                "hub-1",
+		ProjectID:            "proj-1",
+		AgentID:              "agent-prune",
+		AgentSlug:            "agent-prune",
+		ContainerID:          "docker-cid-prune",
+		AgentRunID:           "run-prune",
+		AgentGeneration:      1,
+		AttemptID:            "att-prune-1",
+		ProcessNonce:         "nonce-prune-1",
+		ServerName:           "auth-probe",
+		ExpectedServerURL:    "https://fixture.test/mcp",
+		ExpectedCallbackPort: 18541,
+		ConfigSHA256:         "cfg-prune-1",
+		InitiatingUserID:     "user-1",
+	}
+	_, err := mgr.Start(context.Background(), target, mcpauth.BrokerStartRequest{
+		Binding:  binding,
+		Mode:     mcpauth.ModeLogin,
+		Deadline: now.Add(2 * time.Minute),
+	})
+	require.NoError(t, err)
+	_, err = mgr.Cancel(binding)
+	require.NoError(t, err)
+
+	// Within 10-minute retention window: receipt is still returned.
+	mu.Lock()
+	now = now.Add(5 * time.Minute)
+	mu.Unlock()
+	r, err := mgr.GetStatus(binding)
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateCancelled, r.State)
+
+	// Past 10-minute retention window: receipt is pruned -> 410 session_lost.
+	mu.Lock()
+	now = now.Add(6 * time.Minute)
+	mu.Unlock()
+	_, err = mgr.GetStatus(binding)
+	var be *mcpauth.BrokerError
+	require.ErrorAs(t, err, &be)
+	assert.Equal(t, mcpauth.ErrSessionLost, be.ErrorCode)
+}

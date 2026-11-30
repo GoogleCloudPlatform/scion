@@ -1272,6 +1272,7 @@ var agentOperations = []OperationSpec{
 		Domain:      "agent",
 		Description: "Poll sanitized status of an MCP client auth attempt. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off). Returns nondisclosing 404 for unauthorized IDs.",
 		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/agents/{id}/mcp-auth/attempts", Method: "GET"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}", Method: "GET"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser},

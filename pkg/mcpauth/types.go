@@ -208,6 +208,60 @@ func ValidErrorCode(c ErrorCode) bool {
 	}
 }
 
+// Hub/native MCP configuration normalization constants (ptone/scion#10067).
+const (
+	// CanonicalHubTransport is the universal Scion transport name for streamable
+	// HTTP MCP servers (matching api.MCPTransportStreamableHTTP).
+	CanonicalHubTransport = "streamable-http"
+
+	// NativeClaudeHTTPTransport is Claude Code's native transport value for
+	// streamable HTTP MCP servers (`claude mcp add --transport http`, `"type": "http"`).
+	NativeClaudeHTTPTransport = "http"
+
+	// CanonicalHubScope is the universal Scion scope name for user-level MCP
+	// servers (matching api.MCPScopeGlobal).
+	CanonicalHubScope = "global"
+
+	// NativeClaudeUserScope is Claude Code's native CLI scope corresponding to
+	// CanonicalHubScope (`claude mcp add --scope user`, top-level .claude.json mcpServers).
+	NativeClaudeUserScope = "user"
+)
+
+// NormalizeHTTPTransport reconciles Hub universal transport ("streamable-http")
+// and native Claude CLI transport ("http") into the canonical Hub transport
+// ("streamable-http"). Returns ("", false) for any other transport.
+func NormalizeHTTPTransport(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case CanonicalHubTransport, NativeClaudeHTTPTransport:
+		return CanonicalHubTransport, true
+	default:
+		return "", false
+	}
+}
+
+// NativeClaudeTransport maps a universal Scion transport name to Claude Code's
+// native `.claude.json` `type` value.
+func NativeClaudeTransport(raw string) string {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if norm == CanonicalHubTransport || norm == NativeClaudeHTTPTransport {
+		return NativeClaudeHTTPTransport
+	}
+	return norm
+}
+
+// NormalizeMCPAuthScope reconciles Hub universal scope ("" or "global") with
+// Claude Code's native user scope ("user"). Project-scoped or unrecognized
+// scopes return ("", "", false) because v1 MCP client auth requires native
+// user scope (`--scope user`, top-level .claude.json mcpServers).
+func NormalizeMCPAuthScope(raw string) (hubScope, nativeScope string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", CanonicalHubScope:
+		return CanonicalHubScope, NativeClaudeUserScope, true
+	default:
+		return "", "", false
+	}
+}
+
 // ServerFingerprintInput is the canonical representation of an MCP server
 // configuration hashed into config_sha256.
 type ServerFingerprintInput struct {
@@ -221,10 +275,14 @@ type ServerFingerprintInput struct {
 // ComputeConfigSHA256 computes a deterministic lowercase hex SHA-256 over the
 // normalized server configuration fields.
 func ComputeConfigSHA256(in ServerFingerprintInput) string {
+	transport := strings.ToLower(strings.TrimSpace(in.Transport))
+	if canon, ok := NormalizeHTTPTransport(transport); ok {
+		transport = canon
+	}
 	norm := ServerFingerprintInput{
 		ServerName:   strings.TrimSpace(in.ServerName),
-		Transport:    strings.ToLower(strings.TrimSpace(in.Transport)),
-		URL:          strings.TrimSpace(in.URL),
+		Transport:    transport,
+		URL:          strings.TrimRight(strings.TrimSpace(in.URL), "/"),
 		CallbackPort: in.CallbackPort,
 		ClientID:     strings.TrimSpace(in.ClientID),
 	}

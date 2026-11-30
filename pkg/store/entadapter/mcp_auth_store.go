@@ -249,7 +249,44 @@ func (s *MCPAuthAttemptStore) GetMCPAuthAttemptByRequestID(ctx context.Context, 
 }
 
 // ListActiveMCPAuthAttempts returns nonterminal attempts for agentID (and optional serverName), newest first.
+// When agentID is empty, returns up to 200 active attempts across all agents for background sweeps.
 func (s *MCPAuthAttemptStore) ListActiveMCPAuthAttempts(ctx context.Context, agentID, serverName string) ([]*store.MCPAuthAttempt, error) {
+	preds := []predicate.MCPAuthAttempt{
+		mcpauthattempt.StateIn(nonTerminalMCPAuthStates...),
+	}
+	if agentID != "" {
+		aid, err := parseGetID(agentID)
+		if err != nil {
+			if err == store.ErrNotFound {
+				return nil, nil
+			}
+			return nil, err
+		}
+		preds = append(preds, mcpauthattempt.AgentIDEQ(aid))
+	}
+	if serverName != "" {
+		preds = append(preds, mcpauthattempt.ServerNameEQ(serverName))
+	}
+	q := s.client.MCPAuthAttempt.Query().
+		Where(preds...).
+		Order(ent.Desc(mcpauthattempt.FieldCreatedAt))
+	if agentID == "" {
+		q = q.Limit(200)
+	}
+	rows, err := q.All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.MCPAuthAttempt, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, entMCPAuthAttemptToStore(r))
+	}
+	return out, nil
+}
+
+// ListMCPAuthAttemptsForOwner returns up to limit attempts (active and terminal)
+// owned by ownerUserID for agentID (and optional serverName), newest first.
+func (s *MCPAuthAttemptStore) ListMCPAuthAttemptsForOwner(ctx context.Context, agentID, ownerUserID, serverName string, limit int) ([]*store.MCPAuthAttempt, error) {
 	aid, err := parseGetID(agentID)
 	if err != nil {
 		if err == store.ErrNotFound {
@@ -257,9 +294,19 @@ func (s *MCPAuthAttemptStore) ListActiveMCPAuthAttempts(ctx context.Context, age
 		}
 		return nil, err
 	}
+	oid, err := parseGetID(ownerUserID)
+	if err != nil {
+		if err == store.ErrNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
 	preds := []predicate.MCPAuthAttempt{
 		mcpauthattempt.AgentIDEQ(aid),
-		mcpauthattempt.StateIn(nonTerminalMCPAuthStates...),
+		mcpauthattempt.OwnerUserIDEQ(oid),
 	}
 	if serverName != "" {
 		preds = append(preds, mcpauthattempt.ServerNameEQ(serverName))
@@ -267,6 +314,7 @@ func (s *MCPAuthAttemptStore) ListActiveMCPAuthAttempts(ctx context.Context, age
 	rows, err := s.client.MCPAuthAttempt.Query().
 		Where(preds...).
 		Order(ent.Desc(mcpauthattempt.FieldCreatedAt)).
+		Limit(limit).
 		All(ctx)
 	if err != nil {
 		return nil, mapError(err)
