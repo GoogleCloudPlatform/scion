@@ -113,22 +113,33 @@ func dirTotalBytes(root string) (int64, error) {
 }
 
 // workDirQuotaPollInterval controls how frequently the live WorkDir quota
-// monitor polls dirTotalBytes while a snapshot converter subprocess is running.
+// monitor polls dirTotalBytes and statfsAvailBytes while a snapshot converter
+// subprocess is running.
 var workDirQuotaPollInterval = 100 * time.Millisecond
+
+// statfsAvailBytesFn is the filesystem free-space probe used for live quota
+// monitoring and ENOSPC attribution (overridable in unit tests).
+var statfsAvailBytesFn = statfsAvailBytes
 
 // classifyRunFailureForMode wraps classifyRunFailure for the live converter
 // Execute error path. On snapshot runs (non-zero RLIMIT_FSIZE and writable
 // WorkDir), ENOSPC is attempt-counted as file_size_exceeded ONLY when this
-// run's converter actually caused the exhaustion (WorkDir measurement failed,
-// WorkDir exceeded its quota, or WorkDir consumed at least half of the pre-run
-// available space when the filesystem had room for maxWorkDirBytes). Otherwise
-// ENOSPC stays transient per contract-v3 §F so an externally full disk cannot
-// poison healthy runs.
-func classifyRunFailureForMode(err error, hasSnapshot bool, workDirUsed, maxWorkDirBytes, availBefore int64, workDirMeasureErr error) (string, string) {
+// run's converter actually caused the exhaustion — measured by the larger of
+// visible WorkDir bytes and the peak net filesystem free-space drop
+// (availBefore - availNow - parentSpoolBytes) over the converter's lifetime,
+// catching unlinked-but-open files and writes outside WorkDir on the same
+// filesystem. Genuine external disk pressure (low availBefore with no
+// converter-driven drop, or drop fully explained by parent spool writes) stays
+// transient per contract-v3 §F.
+func classifyRunFailureForMode(err error, hasSnapshot bool, workDirUsed, fsDeltaConsumed, maxWorkDirBytes, availBefore int64, workDirMeasureErr error) (string, string) {
 	if hasSnapshot && isNoSpaceErr(err) {
+		effectiveUsed := workDirUsed
+		if fsDeltaConsumed > effectiveUsed {
+			effectiveUsed = fsDeltaConsumed
+		}
 		converterCaused := workDirMeasureErr != nil ||
-			(maxWorkDirBytes > 0 && workDirUsed > maxWorkDirBytes) ||
-			(workDirUsed > 0 && availBefore > 0 && availBefore >= maxWorkDirBytes && workDirUsed >= availBefore/2)
+			(maxWorkDirBytes > 0 && effectiveUsed > maxWorkDirBytes) ||
+			(effectiveUsed > 0 && availBefore > 0 && availBefore >= maxWorkDirBytes && effectiveUsed >= availBefore/2)
 		if converterCaused {
 			return FailureKindAttempt, FailureClassFileSizeExceeded
 		}
@@ -411,23 +422,57 @@ func convertRunIsolated(
 		extraEnv = map[string]string{"GOMEMLIMIT": cfg.goMemLimit}
 	}
 
+	var availBefore int64
+	var maxNetFSConsumed atomic.Int64
+	if hasSnapshot && convWorkDir != "" {
+		availBefore = statfsAvailBytesFn(convWorkDir)
+	}
+
+	// recordStatfsSample measures the current filesystem free-space drop net
+	// of the parent's own spool bytes written and updates maxNetFSConsumed.
+	// Returns the current net consumed bytes (0 when statfs is unavailable or
+	// free space did not drop).
+	recordStatfsSample := func() int64 {
+		if availBefore <= 0 || convWorkDir == "" {
+			return 0
+		}
+		availNow := statfsAvailBytesFn(convWorkDir)
+		if availNow < 0 {
+			return 0
+		}
+		netConsumed := availBefore - availNow - streamParser.SpoolBytesWritten()
+		if netConsumed <= 0 {
+			return 0
+		}
+		for {
+			prev := maxNetFSConsumed.Load()
+			if netConsumed <= prev || maxNetFSConsumed.CompareAndSwap(prev, netConsumed) {
+				break
+			}
+		}
+		return netConsumed
+	}
+
 	safeOnStdoutLine := func(b []byte) (lineErr error) {
 		defer func() {
 			if r := recover(); r != nil {
 				lineErr = permanentErr(FailureClassPanic, fmt.Errorf("panic while processing converter output: %v", r))
 			}
 		}()
-		return streamParser.ProcessLine(b)
-	}
-
-	var availBefore int64
-	if hasSnapshot && convWorkDir != "" {
-		availBefore = statfsAvailBytes(convWorkDir)
+		lErr := streamParser.ProcessLine(b)
+		if lErr != nil && hasSnapshot && isNoSpaceErr(lErr) {
+			// Sample filesystem free space immediately while the converter is
+			// still alive so unlinked-but-open files that caused this ENOSPC
+			// are captured even if they exit before the next monitor tick.
+			recordStatfsSample()
+		}
+		return lErr
 	}
 
 	execCtx, cancelExec := context.WithCancel(ctx)
 	var liveQuotaExceeded atomic.Bool
 	var liveQuotaBytes atomic.Int64
+	var liveQuotaMsg atomic.Value // string
 	var watchDone chan struct{}
 	if hasSnapshot && convWorkDir != "" && maxWorkDirBytes > 0 {
 		watchDone = make(chan struct{})
@@ -444,7 +489,25 @@ func convertRunIsolated(
 				case <-execCtx.Done():
 					return
 				case <-ticker.C:
-					if used, uErr := dirTotalBytes(convWorkDir); uErr == nil && used > maxWorkDirBytes {
+					// 1. Check filesystem free-space delta net of parent spool
+					// bytes: immune to chmod 000, unlinked-but-open files, and
+					// writes outside WorkDir on the same filesystem.
+					if netFS := recordStatfsSample(); netFS > maxWorkDirBytes {
+						liveQuotaBytes.Store(netFS)
+						liveQuotaExceeded.Store(true)
+						cancelExec()
+						return
+					}
+					// 2. Walk WorkDir; fail closed on any non-ENOENT error
+					// (e.g. chmod 000 subdirectory attempting to blind the monitor).
+					used, uErr := dirTotalBytes(convWorkDir)
+					if uErr != nil && !os.IsNotExist(uErr) {
+						liveQuotaMsg.Store(fmt.Sprintf("measure converter WorkDir during execution: %v", uErr))
+						liveQuotaExceeded.Store(true)
+						cancelExec()
+						return
+					}
+					if uErr == nil && used > maxWorkDirBytes {
 						liveQuotaBytes.Store(used)
 						liveQuotaExceeded.Store(true)
 						cancelExec()
@@ -469,6 +532,11 @@ func convertRunIsolated(
 	if watchDone != nil {
 		<-watchDone
 	}
+	if hasSnapshot && convWorkDir != "" {
+		// Sample once more after Execute returns (before RemoveAll) to capture
+		// fast bursts or files written outside WorkDir on the same filesystem.
+		recordStatfsSample()
+	}
 	var reapErr error
 	var workDirQuotaErr error
 	var workDirUsed int64
@@ -485,17 +553,27 @@ func convertRunIsolated(
 		// any walk error.
 		_ = makeTreeWritable(convWorkDir)
 		workDirUsed, workDirMeasureErr = dirTotalBytes(convWorkDir)
+		fsDelta := maxNetFSConsumed.Load()
 		if liveQuotaExceeded.Load() {
-			observed := liveQuotaBytes.Load()
-			if workDirUsed > observed {
-				observed = workDirUsed
+			if msg, ok := liveQuotaMsg.Load().(string); ok && msg != "" {
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, errors.New(msg))
+			} else {
+				observed := liveQuotaBytes.Load()
+				if workDirUsed > observed {
+					observed = workDirUsed
+				}
+				if fsDelta > observed {
+					observed = fsDelta
+				}
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir/filesystem usage %d exceeded %d byte cap during execution", observed, maxWorkDirBytes))
 			}
-			workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeded %d byte cap during execution", observed, maxWorkDirBytes))
 		} else if maxWorkDirBytes > 0 {
 			if workDirMeasureErr != nil {
 				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("measure converter WorkDir size: %w", workDirMeasureErr))
 			} else if workDirUsed > maxWorkDirBytes {
 				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeds %d byte cap", workDirUsed, maxWorkDirBytes))
+			} else if fsDelta > maxWorkDirBytes {
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter filesystem usage %d exceeds %d byte cap", fsDelta, maxWorkDirBytes))
 			}
 		}
 		_ = os.RemoveAll(convWorkDir)
@@ -519,9 +597,10 @@ func convertRunIsolated(
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("execute converter: %v", err)
 		// Unclassified errors remain FailureKindTransient per contract-v3 §F.
-		// Live ENOSPC on snapshot runs is attempt-counted only when this run's
-		// converter caused the exhaustion (not an externally full disk).
-		fk, fc := classifyRunFailureForMode(err, hasSnapshot, workDirUsed, maxWorkDirBytes, availBefore, workDirMeasureErr)
+		// Live ENOSPC on snapshot runs is attempt-counted when this run's
+		// converter caused the exhaustion (visible WorkDir bytes or net
+		// filesystem free-space drop over the converter's lifetime).
+		fk, fc := classifyRunFailureForMode(err, hasSnapshot, workDirUsed, maxNetFSConsumed.Load(), maxWorkDirBytes, availBefore, workDirMeasureErr)
 		return outcome, fk, fc, nil
 	}
 	if workDirQuotaErr != nil {

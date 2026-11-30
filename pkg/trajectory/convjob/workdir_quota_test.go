@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -43,6 +44,7 @@ func TestClassifyRunFailureForMode_ENOSPCAttribution(t *testing.T) {
 		name        string
 		hasSnapshot bool
 		used        int64
+		fsDelta     int64
 		availBefore int64
 		measureErr  error
 		wantKind    string
@@ -52,6 +54,7 @@ func TestClassifyRunFailureForMode_ENOSPCAttribution(t *testing.T) {
 			name:        "external_full_disk_zero_written_stays_transient",
 			hasSnapshot: true,
 			used:        0,
+			fsDelta:     0,
 			availBefore: 1 << 20,
 			wantKind:    FailureKindTransient,
 		},
@@ -59,21 +62,50 @@ func TestClassifyRunFailureForMode_ENOSPCAttribution(t *testing.T) {
 			name:        "external_nearly_full_disk_small_legit_write_stays_transient",
 			hasSnapshot: true,
 			used:        4 << 10,
+			fsDelta:     4 << 10,
 			availBefore: 8 << 10, // availBefore < maxCap
+			wantKind:    FailureKindTransient,
+		},
+		{
+			name:        "parent_spool_only_drop_net_zero_stays_transient",
+			hasSnapshot: true,
+			used:        0,
+			fsDelta:     0,
+			availBefore: 500 << 20,
 			wantKind:    FailureKindTransient,
 		},
 		{
 			name:        "healthy_disk_small_write_stays_transient",
 			hasSnapshot: true,
 			used:        1 << 20,
+			fsDelta:     1 << 20,
 			availBefore: 500 << 20,
 			wantKind:    FailureKindTransient,
 		},
 		{
-			name:        "converter_exceeded_quota_is_attempt_counted",
+			name:        "converter_exceeded_quota_visible_is_attempt_counted",
 			hasSnapshot: true,
 			used:        maxCap + 1,
+			fsDelta:     0,
 			availBefore: 500 << 20,
+			wantKind:    FailureKindAttempt,
+			wantClass:   FailureClassFileSizeExceeded,
+		},
+		{
+			name:        "unlinked_fd_or_outside_workdir_exceeded_quota_is_attempt_counted",
+			hasSnapshot: true,
+			used:        0, // invisible to post-kill WorkDir walk
+			fsDelta:     maxCap + 1,
+			availBefore: 500 << 20,
+			wantKind:    FailureKindAttempt,
+			wantClass:   FailureClassFileSizeExceeded,
+		},
+		{
+			name:        "unlinked_fd_consumed_half_of_free_space_is_attempt_counted",
+			hasSnapshot: true,
+			used:        0,
+			fsDelta:     60 << 20,
+			availBefore: 120 << 20, // availBefore >= maxCap && fsDelta >= availBefore/2
 			wantKind:    FailureKindAttempt,
 			wantClass:   FailureClassFileSizeExceeded,
 		},
@@ -81,7 +113,8 @@ func TestClassifyRunFailureForMode_ENOSPCAttribution(t *testing.T) {
 			name:        "converter_consumed_half_of_free_space_is_attempt_counted",
 			hasSnapshot: true,
 			used:        60 << 20,
-			availBefore: 120 << 20, // availBefore >= maxCap && used >= availBefore/2
+			fsDelta:     60 << 20,
+			availBefore: 120 << 20,
 			wantKind:    FailureKindAttempt,
 			wantClass:   FailureClassFileSizeExceeded,
 		},
@@ -89,6 +122,7 @@ func TestClassifyRunFailureForMode_ENOSPCAttribution(t *testing.T) {
 			name:        "workdir_measure_error_fails_closed_attempt_counted",
 			hasSnapshot: true,
 			used:        0,
+			fsDelta:     0,
 			availBefore: 500 << 20,
 			measureErr:  errors.New("permission denied"),
 			wantKind:    FailureKindAttempt,
@@ -98,6 +132,7 @@ func TestClassifyRunFailureForMode_ENOSPCAttribution(t *testing.T) {
 			name:        "jsonl_only_run_stays_transient",
 			hasSnapshot: false,
 			used:        maxCap + 1,
+			fsDelta:     maxCap + 1,
 			availBefore: 500 << 20,
 			wantKind:    FailureKindTransient,
 		},
@@ -105,7 +140,7 @@ func TestClassifyRunFailureForMode_ENOSPCAttribution(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gotKind, gotClass := classifyRunFailureForMode(enospc, tc.hasSnapshot, tc.used, maxCap, tc.availBefore, tc.measureErr)
+			gotKind, gotClass := classifyRunFailureForMode(enospc, tc.hasSnapshot, tc.used, tc.fsDelta, maxCap, tc.availBefore, tc.measureErr)
 			if gotKind != tc.wantKind || gotClass != tc.wantClass {
 				t.Fatalf("classifyRunFailureForMode() = (%q, %q), want (%q, %q)", gotKind, gotClass, tc.wantKind, tc.wantClass)
 			}
@@ -113,37 +148,16 @@ func TestClassifyRunFailureForMode_ENOSPCAttribution(t *testing.T) {
 	}
 }
 
-type runawayWorkDirExecutor struct {
-	canceled chan struct{}
+type quotaFuncExecutor struct {
+	fn func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error)
 }
 
-func (e *runawayWorkDirExecutor) Execute(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
-	if req.WorkDir == "" {
-		return nil, errors.New("expected non-empty WorkDir")
-	}
-	// Write 2 MiB across two files inside WorkDir (exceeding the 1 MiB cap)
-	// and then wait until the live WorkDir quota monitor cancels ctx.
-	chunk := bytes.Repeat([]byte("a"), 1<<20)
-	for i := 0; i < 2; i++ {
-		if err := os.WriteFile(filepath.Join(req.WorkDir, fmt.Sprintf("blob-%d.tmp", i)), chunk, 0o600); err != nil {
-			return nil, err
-		}
-	}
-	select {
-	case <-ctx.Done():
-		close(e.canceled)
-		return nil, ctx.Err()
-	case <-time.After(15 * time.Second):
-		return nil, errors.New("live WorkDir quota monitor did not cancel runaway converter")
-	}
+func (f *quotaFuncExecutor) Execute(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+	return f.fn(ctx, req)
 }
 
-func TestConvertJob_LiveWorkDirQuotaMonitorCancelsRunawayConverter(t *testing.T) {
-	origPoll := workDirQuotaPollInterval
-	workDirQuotaPollInterval = 20 * time.Millisecond
-	t.Cleanup(func() { workDirQuotaPollInterval = origPoll })
-
-	const hubID = "hub-live-quota"
+func runSnapshotTestWithExecutor(t *testing.T, hubID, runID string, maxFileSizeMiB int, execImpl trajectory.NormalizeExecutor) (*Summary, *storage.LocalStorage) {
+	t.Helper()
 	storeRoot := t.TempDir()
 	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: storeRoot})
 	if err != nil {
@@ -151,15 +165,12 @@ func TestConvertJob_LiveWorkDirQuotaMonitorCancelsRunawayConverter(t *testing.T)
 	}
 	tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
 	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
-		hubID: hubID, projectID: "proj-q", agentID: "ag-q", runID: "run-live-quota",
+		hubID: hubID, projectID: "proj-q", agentID: "ag-q", runID: runID,
 		harness: "antigravity", relPath: ".gemini/antigravity/state.vscdb", generation: 0,
 		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 		fullPayload:    []byte("tiny-snapshot-bytes"),
 		committedAt:    tCommit,
 	})
-
-	execStub := &runawayWorkDirExecutor{canceled: make(chan struct{})}
-	start := time.Now()
 	sum, err := Run(context.Background(), Options{
 		Storage:                 loc,
 		HubID:                   hubID,
@@ -168,23 +179,64 @@ func TestConvertJob_LiveWorkDirQuotaMonitorCancelsRunawayConverter(t *testing.T)
 		SettleSet:               true,
 		Now:                     func() time.Time { return tCommit.Add(4 * time.Hour) },
 		Timeout:                 30 * time.Second,
-		Limits:                  trajectory.NormalizeLimits{MaxFileSizeMiB: 1}, // 1 MiB WorkDir cap
-		Executor:                execStub,
+		Limits:                  trajectory.NormalizeLimits{MaxFileSizeMiB: maxFileSizeMiB},
+		Executor:                execImpl,
 		InProcess:               true,
 		ParserVersion:           "antigravity-1",
 		SupportedParserVersions: map[string][]string{"antigravity": {"antigravity-1"}},
 		ConverterCommand:        func(_, _ string) ([]string, error) { return []string{"/bin/true"}, nil },
 	})
-	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("Run returned fatal err: %v", err)
 	}
-	if elapsed > 5*time.Second {
+	return sum, loc
+}
+
+func hasAttempt1Marker(t *testing.T, loc *storage.LocalStorage, hubID string) bool {
+	t.Helper()
+	listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: hubID + "/"})
+	if err != nil {
+		t.Fatalf("list storage: %v", err)
+	}
+	for _, obj := range listed.Objects {
+		if strings.Contains(obj.Name, "attempt.pantigravity-1.s1.n1.json") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestConvertJob_LiveWorkDirQuotaMonitorCancelsRunawayConverter(t *testing.T) {
+	origPoll := workDirQuotaPollInterval
+	workDirQuotaPollInterval = 20 * time.Millisecond
+	t.Cleanup(func() { workDirQuotaPollInterval = origPoll })
+
+	var canceled atomic.Bool
+	start := time.Now()
+	sum, loc := runSnapshotTestWithExecutor(t, "hub-live-quota", "run-live-quota", 1, &quotaFuncExecutor{
+		fn: func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+			if req.WorkDir == "" {
+				return nil, errors.New("expected non-empty WorkDir")
+			}
+			chunk := bytes.Repeat([]byte("a"), 1<<20)
+			for i := 0; i < 2; i++ {
+				if err := os.WriteFile(filepath.Join(req.WorkDir, fmt.Sprintf("blob-%d.tmp", i)), chunk, 0o600); err != nil {
+					return nil, err
+				}
+			}
+			select {
+			case <-ctx.Done():
+				canceled.Store(true)
+				return nil, ctx.Err()
+			case <-time.After(15 * time.Second):
+				return nil, errors.New("live WorkDir quota monitor did not cancel runaway converter")
+			}
+		},
+	})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("expected live quota monitor to cancel runaway converter quickly, took %v", elapsed)
 	}
-	select {
-	case <-execStub.canceled:
-	default:
+	if !canceled.Load() {
 		t.Fatalf("expected executor context to be canceled by live quota monitor")
 	}
 	if sum.ParseFailedRuns != 1 || sum.ConvertedRuns != 0 {
@@ -193,19 +245,176 @@ func TestConvertJob_LiveWorkDirQuotaMonitorCancelsRunawayConverter(t *testing.T)
 	if !strings.Contains(sum.Runs[0].Error, "exceeded") {
 		t.Fatalf("expected WorkDir quota exceeded error, got %q", sum.Runs[0].Error)
 	}
-
-	// Verify attempt 1 marker was persisted (attempt-counted file_size_exceeded).
-	listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: hubID + "/"})
-	if err != nil {
-		t.Fatalf("list storage: %v", err)
-	}
-	sawAttempt := false
-	for _, obj := range listed.Objects {
-		if strings.Contains(obj.Name, "attempt.pantigravity-1.s1.n1.json") {
-			sawAttempt = true
-		}
-	}
-	if !sawAttempt {
+	if !hasAttempt1Marker(t, loc, "hub-live-quota") {
 		t.Fatalf("expected attempt 1 marker for live WorkDir quota breach")
 	}
+}
+
+// TestConvertJob_LiveWorkDirQuotaMonitor_Chmod000SubdirFailsClosed verifies
+// that a converter cannot blind the live WorkDir monitor by chmodding a
+// subdirectory to 000 — either immediately or after the first successful poll.
+func TestConvertJob_LiveWorkDirQuotaMonitor_Chmod000SubdirFailsClosed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix chmod 000 test")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 000 does not block root")
+	}
+	origPoll := workDirQuotaPollInterval
+	workDirQuotaPollInterval = 20 * time.Millisecond
+	t.Cleanup(func() { workDirQuotaPollInterval = origPoll })
+
+	for _, tc := range []struct {
+		name        string
+		delayBefore time.Duration
+	}{
+		{name: "chmod_000_before_first_poll", delayBefore: 0},
+		{name: "chmod_000_after_first_poll", delayBefore: 60 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var canceled atomic.Bool
+			start := time.Now()
+			sum, loc := runSnapshotTestWithExecutor(t, "hub-chmod000-"+tc.name, "run-chmod000", 1, &quotaFuncExecutor{
+				fn: func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+					if tc.delayBefore > 0 {
+						time.Sleep(tc.delayBefore)
+					}
+					hidden := filepath.Join(req.WorkDir, "hidden")
+					if err := os.MkdirAll(hidden, 0o700); err != nil {
+						return nil, err
+					}
+					if err := os.WriteFile(filepath.Join(hidden, "blob"), bytes.Repeat([]byte("x"), 2<<20), 0o600); err != nil {
+						return nil, err
+					}
+					if err := os.Chmod(hidden, 0o000); err != nil {
+						return nil, err
+					}
+					select {
+					case <-ctx.Done():
+						canceled.Store(true)
+						return nil, ctx.Err()
+					case <-time.After(10 * time.Second):
+						return nil, errors.New("live monitor was blinded by chmod 000")
+					}
+				},
+			})
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
+				t.Fatalf("expected live monitor to cancel quickly on chmod 000, took %v", elapsed)
+			}
+			if !canceled.Load() {
+				t.Fatalf("expected executor context to be canceled by live monitor on chmod 000")
+			}
+			if sum.ParseFailedRuns != 1 || sum.ConvertedRuns != 0 {
+				t.Fatalf("expected 1 parse_failed run, got %+v", sum)
+			}
+			if !hasAttempt1Marker(t, loc, "hub-chmod000-"+tc.name) {
+				t.Fatalf("expected attempt 1 marker on chmod 000 live monitor breach")
+			}
+		})
+	}
+}
+
+// TestConvertJob_LiveMonitorAndENOSPC_HiddenDiskFillAttemptCounted verifies
+// that a converter cannot launder its own disk exhaustion as transient by
+// filling unlinked-but-open files or writing outside WorkDir on the same
+// filesystem, while genuine external disk pressure (low availBefore, no drop)
+// stays transient per contract-v3 §F.
+func TestConvertJob_LiveMonitorAndENOSPC_HiddenDiskFillAttemptCounted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix statfs/ENOSPC test")
+	}
+	origPoll := workDirQuotaPollInterval
+	origStatfs := statfsAvailBytesFn
+	workDirQuotaPollInterval = 20 * time.Millisecond
+	t.Cleanup(func() {
+		workDirQuotaPollInterval = origPoll
+		statfsAvailBytesFn = origStatfs
+	})
+
+	// (a) Unlinked-but-open fd fill: WorkDir walk sees 0 bytes, but statfs
+	// free space drops by 2 MiB (> 1 MiB cap) -> live monitor cancels AND
+	// attempt 1 marker is written.
+	t.Run("unlinked_open_fd_canceled_live_and_attempt_counted", func(t *testing.T) {
+		var simulatedAvail atomic.Int64
+		simulatedAvail.Store(500 << 20)
+		statfsAvailBytesFn = func(_ string) int64 { return simulatedAvail.Load() }
+
+		var canceled atomic.Bool
+		sum, loc := runSnapshotTestWithExecutor(t, "hub-unlinked-fill", "run-unlinked-fill", 1, &quotaFuncExecutor{
+			fn: func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+				p := filepath.Join(req.WorkDir, "u")
+				f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+				if err != nil {
+					return nil, err
+				}
+				_ = os.Remove(p) // unlink while keeping fd open
+				defer func() { _ = f.Close() }()
+				if _, err := f.Write(bytes.Repeat([]byte("u"), 2<<20)); err != nil {
+					return nil, err
+				}
+				// Reflect the 2 MiB drop deterministically in statfs.
+				simulatedAvail.Add(-(2 << 20))
+				select {
+				case <-ctx.Done():
+					canceled.Store(true)
+					return nil, fmt.Errorf("spool write: %w", syscall.ENOSPC)
+				case <-time.After(5 * time.Second):
+					return nil, fmt.Errorf("spool write: %w", syscall.ENOSPC)
+				}
+			},
+		})
+		if !canceled.Load() {
+			t.Fatalf("expected live monitor to cancel unlinked-open-fd fill via statfs delta")
+		}
+		if sum.ParseFailedRuns != 1 {
+			t.Fatalf("expected 1 parse_failed run, got %+v", sum)
+		}
+		if !hasAttempt1Marker(t, loc, "hub-unlinked-fill") {
+			t.Fatalf("expected attempt 1 marker for unlinked-open-fd fill")
+		}
+	})
+
+	// (b) Write outside WorkDir on the same filesystem returning ENOSPC
+	// immediately (even before a monitor tick fires): post-Execute statfs
+	// sample captures the drop -> attempt-counted, NOT transient.
+	t.Run("write_outside_workdir_immediate_enospc_attempt_counted", func(t *testing.T) {
+		var simulatedAvail atomic.Int64
+		simulatedAvail.Store(500 << 20)
+		statfsAvailBytesFn = func(_ string) int64 { return simulatedAvail.Load() }
+
+		outsideDir := t.TempDir()
+		sum, loc := runSnapshotTestWithExecutor(t, "hub-outside-fill", "run-outside-fill", 1, &quotaFuncExecutor{
+			fn: func(_ context.Context, _ trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+				if err := os.WriteFile(filepath.Join(outsideDir, "outside.bin"), bytes.Repeat([]byte("o"), 2<<20), 0o600); err != nil {
+					return nil, err
+				}
+				simulatedAvail.Add(-(2 << 20))
+				return nil, fmt.Errorf("spool write: %w", syscall.ENOSPC)
+			},
+		})
+		if sum.ParseFailedRuns != 1 {
+			t.Fatalf("expected 1 parse_failed run, got %+v", sum)
+		}
+		if !hasAttempt1Marker(t, loc, "hub-outside-fill") {
+			t.Fatalf("expected attempt 1 marker for outside-WorkDir ENOSPC")
+		}
+	})
+
+	// (c) Genuine external disk pressure (low availBefore < cap, zero drop
+	// during converter execution): ENOSPC stays transient (NO attempt marker).
+	t.Run("external_full_disk_no_drop_stays_transient", func(t *testing.T) {
+		statfsAvailBytesFn = func(_ string) int64 { return 64 << 10 } // 64 KiB < 1 MiB cap, constant
+
+		sum, loc := runSnapshotTestWithExecutor(t, "hub-ext-full", "run-ext-full", 1, &quotaFuncExecutor{
+			fn: func(_ context.Context, _ trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+				return nil, fmt.Errorf("spool write: %w", syscall.ENOSPC)
+			},
+		})
+		if sum.ParseFailedRuns != 1 {
+			t.Fatalf("expected 1 parse_failed run, got %+v", sum)
+		}
+		if hasAttempt1Marker(t, loc, "hub-ext-full") {
+			t.Fatalf("expected NO attempt marker for genuine external full-disk ENOSPC")
+		}
+	})
 }

@@ -35,6 +35,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -254,6 +255,7 @@ type Parser struct {
 	usageSpoolFile     *os.File
 	usageSpoolHW       *hashingWriter
 	usageSpoolWriter   *bufio.Writer
+	spoolBytesWritten  atomic.Int64
 	out                *ParsedOutput
 	seenDedupeKeys     map[[16]byte]struct{}
 	stepWriters        map[string]*openStepWriter
@@ -346,6 +348,13 @@ func (p *Parser) chargeMemory(additional int64) error {
 	}
 	p.trackedBytes += additional
 	return nil
+}
+
+// SpoolBytesWritten returns the cumulative number of bytes written by the
+// parent stream parser to its usage and ATIF step spools so far. Safe to call
+// concurrently from a live disk-quota monitor while ProcessLine is active.
+func (p *Parser) SpoolBytesWritten() int64 {
+	return p.spoolBytesWritten.Load()
 }
 
 // Close flushes and closes all open spool file writers and unlinked spool
@@ -692,6 +701,7 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 		if err := p.usageSpoolWriter.WriteByte('\n'); err != nil {
 			return fmt.Errorf("spool usage_record newline: %w", err)
 		}
+		p.spoolBytesWritten.Add(int64(len(recBytes)) + 1)
 		p.out.UsageRecordCount++
 
 	case "atif_step":
@@ -756,6 +766,7 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 		if err := p.writeStepLine(sessionID, sa, compactStep); err != nil {
 			return fmt.Errorf("spool ATIF step: %w", err)
 		}
+		p.spoolBytesWritten.Add(int64(len(compactStep)) + 1)
 		sa.StepsBytes += int64(len(compactStep)) + 1
 		sa.StepCount++
 		sa.PrevStepID = step.StepID

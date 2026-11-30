@@ -180,27 +180,30 @@ type Options struct {
 
 // RunOutcome describes the result of evaluating or converting one run.
 type RunOutcome struct {
-	ProjectID                       string `json:"project_id"`
-	AgentID                         string `json:"agent_id"`
-	RunID                           string `json:"run_id"`
-	Harness                         string `json:"harness"`
-	ParserVersion                   string `json:"parser_version,omitempty"`
-	InventorySeq                    int    `json:"inventory_seq"`
-	DT                              string `json:"dt,omitempty"`
-	Status                          string `json:"status"`
-	UsageRecordCount                int    `json:"usage_record_count,omitempty"`
-	SessionCount                    int    `json:"session_count,omitempty"`
-	ObjectsWritten                  int    `json:"objects_written,omitempty"`
-	ObjectsVerified                 int    `json:"objects_verified,omitempty"`
-	PeakRSSBytes                    int64  `json:"peak_rss_bytes,omitempty"`
-	ChildPeakRSSBytes               int64  `json:"child_peak_rss_bytes,omitempty"`
-	AttributionConflicts            int    `json:"attribution_conflicts,omitempty"`
-	AttributionIncomplete           bool   `json:"attribution_incomplete,omitempty"`
-	DroppedLines                    int    `json:"dropped_lines,omitempty"`
-	FirstDropError                  string `json:"first_drop_error,omitempty"`
-	StrippedDimensions              int    `json:"stripped_dimensions,omitempty"`
-	DuplicateUsageMerged            int    `json:"duplicate_usage_merged,omitempty"`
-	SkippedCorruptGenerations       int    `json:"skipped_corrupt_generations,omitempty"`
+	ProjectID                 string `json:"project_id"`
+	AgentID                   string `json:"agent_id"`
+	RunID                     string `json:"run_id"`
+	Harness                   string `json:"harness"`
+	ParserVersion             string `json:"parser_version,omitempty"`
+	InventorySeq              int    `json:"inventory_seq"`
+	DT                        string `json:"dt,omitempty"`
+	Status                    string `json:"status"`
+	UsageRecordCount          int    `json:"usage_record_count,omitempty"`
+	SessionCount              int    `json:"session_count,omitempty"`
+	ObjectsWritten            int    `json:"objects_written,omitempty"`
+	ObjectsVerified           int    `json:"objects_verified,omitempty"`
+	PeakRSSBytes              int64  `json:"peak_rss_bytes,omitempty"`
+	ChildPeakRSSBytes         int64  `json:"child_peak_rss_bytes,omitempty"`
+	AttributionConflicts      int    `json:"attribution_conflicts,omitempty"`
+	AttributionIncomplete     bool   `json:"attribution_incomplete,omitempty"`
+	DroppedLines              int    `json:"dropped_lines,omitempty"`
+	FirstDropError            string `json:"first_drop_error,omitempty"`
+	StrippedDimensions        int    `json:"stripped_dimensions,omitempty"`
+	DuplicateUsageMerged      int    `json:"duplicate_usage_merged,omitempty"`
+	SkippedCorruptGenerations int    `json:"skipped_corrupt_generations,omitempty"`
+	// NewestSnapshotGenerationSkipped is true when the newest generation of any
+	// whole-file snapshot/export artifact was skipped (whether incomplete or
+	// corrupt) and conversion fell back to an older generation (or failed).
 	NewestSnapshotGenerationSkipped bool   `json:"newest_snapshot_generation_skipped,omitempty"`
 	SpoolMode                       string `json:"spool_mode,omitempty"`
 	MarkerPath                      string `json:"marker_path,omitempty"`
