@@ -138,11 +138,15 @@ func agentAttachmentRelPath(agentPath string) (string, bool) {
 	return "", false
 }
 
-// AttachmentWarning names one attachment the hub could not record on an
-// agent's outbound message. The send itself still goes ahead; the warning is
-// returned to the sender so the drop is not silent (ptone/scion#3667).
+// AttachmentWarning names one attachment the hub could not record or bind on
+// a message. The send itself still goes ahead; the warning is returned to the
+// sender so the drop is not silent (ptone/scion#3667, ptone/scion#6766).
 type AttachmentWarning struct {
-	// Path is the attachment path exactly as the sender supplied it.
+	// ID is the uploaded attachment ID when the warning concerns a named
+	// attachment upload that could not be bound. Omitted for staged-path
+	// ingestion warnings.
+	ID string `json:"id,omitempty"`
+	// Path is the attachment path or filename as supplied by the sender.
 	Path string `json:"path"`
 	// Reason is a short, host-independent explanation. It never contains the
 	// hub's own filesystem paths.

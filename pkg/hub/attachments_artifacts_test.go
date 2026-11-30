@@ -909,30 +909,129 @@ func TestAttachmentArtifacts_SettingsSectionDisabled(t *testing.T) {
 	require.Equal(t, http.StatusOK, f.download(t, f.uc, sent).status)
 }
 
-// failBindStore is an artifact store whose BindAttachment always loses, as
-// to a concurrent send of the same upload.
-type failBindStore struct{ artifacts.Store }
-
-func (failBindStore) BindAttachment(context.Context, string, string, string, string, string, time.Time) error {
-	return artifacts.ErrAttachmentBound
-}
-
 // An attachment whose bind is lost after the message is stored is left out
-// of the message: not in the response, not in history.
+// of the message (not in the response, not in history) and reported back to
+// the sender in attachmentWarnings (ptone/scion#6766).
 func TestAttachmentArtifacts_LostBindLeftOut(t *testing.T) {
 	f := newRefFixture(t)
 	st := enableAttachmentArtifacts(t, f)
 	dm := dmKeyFor(t, "user", f.ua.ID, "user", f.uc.ID)
 	id := f.uploadAs(t, f.ua, "", "race.txt", "lost")
-	f.srv.SetArtifactStore(failBindStore{st})
+	f.srv.SetArtifactStore(failBindStore{Store: st})
 
 	resp := f.sendWith(t, f.ua, dm, id)
 	assert.Empty(t, resp.Attachments, "the response names no attachment it could not bind")
+	require.Len(t, resp.AttachmentWarnings, 1, "the dropped attachment must be reported to the sender")
+	assert.Equal(t, AttachmentWarning{
+		ID:     id,
+		Path:   "race.txt",
+		Reason: attachmentWarnAlreadyBound,
+	}, resp.AttachmentWarnings[0])
 	hist := f.history(t, f.ua, dm)
 	assert.Empty(t, hist.MessageAttachments[resp.ID], "history names none either")
 	a, err := st.GetAttachment(context.Background(), id)
 	require.NoError(t, err)
 	assert.Equal(t, artifacts.ScopeKindUpload, a.ScopeKind, "the upload is still unsent")
+}
+
+// TestAttachmentArtifacts_LostBindChatV2AgentRouted verifies the agent-routed
+// chat v2 send path reports dropped attachments in attachmentWarnings when
+// binding fails after persistence (ptone/scion#6766).
+func TestAttachmentArtifacts_LostBindChatV2AgentRouted(t *testing.T) {
+	f := newRefFixture(t)
+	st := enableAttachmentArtifacts(t, f)
+	ctx := context.Background()
+	brokerID := uuid.NewString()
+	require.NoError(t, f.st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID: brokerID, Name: "chat-v2-bind-broker", Slug: "chat-v2-bind-broker", Status: store.BrokerStatusOnline,
+	}))
+	f.aa.Phase = "running"
+	f.aa.RuntimeBrokerID = brokerID
+	require.NoError(t, f.st.UpdateAgent(ctx, f.aa))
+	f.srv.SetDispatcher(&recordingDispatcher{})
+
+	dm := dmKeyFor(t, "agent", f.aa.ID, "user", f.ua.ID)
+	id := f.uploadAs(t, f.ua, f.projA.ID, "agent-race.txt", "lost")
+	f.srv.SetArtifactStore(failBindStore{Store: st})
+
+	resp := f.sendWith(t, f.ua, dm, id)
+	assert.Empty(t, resp.Attachments, "the response names no attachment it could not bind")
+	require.Len(t, resp.AttachmentWarnings, 1, "the dropped attachment must be reported to the sender")
+	assert.Equal(t, AttachmentWarning{
+		ID:     id,
+		Path:   "agent-race.txt",
+		Reason: attachmentWarnAlreadyBound,
+	}, resp.AttachmentWarnings[0])
+}
+
+// TestBindChatAttachments_Warnings tests bindChatAttachments directly for
+// an already-sent upload (real ErrAttachmentBound from the artifact store),
+// a missing message project, other bind errors, and a mixed bound/dropped
+// batch (ptone/scion#6766).
+func TestBindChatAttachments_Warnings(t *testing.T) {
+	f := newRefFixture(t)
+	st := enableAttachmentArtifacts(t, f)
+	ctx := context.Background()
+	proj := f.projA.ID
+
+	// 1. Real already-sent upload: bind once to msg-1, then attempt to bind
+	// the same upload to msg-2 alongside a fresh upload.
+	alreadySentID := f.uploadAs(t, f.ua, proj, "sent-earlier.txt", "first")
+	freshID := f.uploadAs(t, f.ua, proj, "fresh.txt", "second")
+	require.NoError(t, f.srv.attachmentService().BindAttachment(ctx, alreadySentID, artifacts.PrincipalKindUser, f.ua.ID, "msg-1", proj))
+
+	bound, warnings := f.srv.bindChatAttachments(ctx, artifacts.PrincipalKindUser, f.ua.ID, "msg-2", &proj, []AttachmentRef{
+		newArtifactAttachmentRef(artifacts.AttachmentInfo{ID: alreadySentID, Name: "sent-earlier.txt"}),
+		newArtifactAttachmentRef(artifacts.AttachmentInfo{ID: freshID, Name: "fresh.txt"}),
+	})
+	require.Len(t, bound, 1)
+	assert.Equal(t, freshID, bound[0].ID)
+	require.Len(t, warnings, 1)
+	assert.Equal(t, AttachmentWarning{
+		ID:     alreadySentID,
+		Path:   "sent-earlier.txt",
+		Reason: attachmentWarnAlreadyBound,
+	}, warnings[0])
+
+	// 2. Nil project (project could not be derived) drops every artifact ref
+	// with attachmentWarnNoProject.
+	noProjID := f.uploadAs(t, f.ua, proj, "no-proj.txt", "third")
+	bound, warnings = f.srv.bindChatAttachments(ctx, artifacts.PrincipalKindUser, f.ua.ID, "msg-3", nil, []AttachmentRef{
+		newArtifactAttachmentRef(artifacts.AttachmentInfo{ID: noProjID, Name: "no-proj.txt"}),
+	})
+	assert.Empty(t, bound)
+	require.Len(t, warnings, 1)
+	assert.Equal(t, AttachmentWarning{
+		ID:     noProjID,
+		Path:   "no-proj.txt",
+		Reason: attachmentWarnNoProject,
+	}, warnings[0])
+
+	// 3. Error mapping for ErrAttachmentNotOwned, ErrNotFound, and generic errors.
+	for _, tc := range []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{name: "not_owned", err: artifacts.ErrAttachmentNotOwned, reason: attachmentWarnNotOwned},
+		{name: "not_found", err: artifacts.ErrNotFound, reason: attachmentWarnMissingUpload},
+		{name: "unavailable", err: artifacts.ErrUnavailable, reason: attachmentWarnBindFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.srv.SetArtifactStore(failBindStore{Store: st, err: tc.err})
+			t.Cleanup(func() { f.srv.SetArtifactStore(st) })
+			bound, warnings := f.srv.bindChatAttachments(ctx, artifacts.PrincipalKindUser, f.ua.ID, "msg-err", &proj, []AttachmentRef{
+				newArtifactAttachmentRef(artifacts.AttachmentInfo{ID: noProjID, Name: ""}),
+			})
+			assert.Empty(t, bound)
+			require.Len(t, warnings, 1)
+			assert.Equal(t, AttachmentWarning{
+				ID:     noProjID,
+				Path:   noProjID, // falls back to ID when Name is empty
+				Reason: tc.reason,
+			}, warnings[0])
+		})
+	}
 }
 
 // With the artifact service serving the route and no legacy store, an

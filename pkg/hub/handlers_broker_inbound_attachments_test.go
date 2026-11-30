@@ -1075,3 +1075,36 @@ func TestBrokerSenderContext_SingleIdentitySetter(t *testing.T) {
 	got = brokerSenderContextRefs(map[string]*ast.File{"zz_planted.go": planted}, "brokerSenderContext")
 	assert.Equal(t, map[string]int{"zz_planted.go:plantedSetter": 1}, got)
 }
+
+// TestBrokerInboundAttachments_LostBindReportsWarning verifies that a broker
+// inbound message whose named attachment cannot be bound after persistence
+// reports the drop in attachment_warnings (ptone/scion#6766).
+func TestBrokerInboundAttachments_LostBindReportsWarning(t *testing.T) {
+	f, _ := newBrokerAttFixture(t)
+	up := brokerUpload(t, f.srv, "user:"+f.ua.Email, f.projA.ID, []string{f.target.Slug}, brokerAttFile{name: "broker-race.txt", content: "lost"})
+	require.Equal(t, http.StatusCreated, up.Code, up.Body.String())
+	var upResp struct {
+		Attachments []AttachmentRef `json:"attachments"`
+	}
+	require.NoError(t, json.Unmarshal(up.Body.Bytes(), &upResp))
+	require.Len(t, upResp.Attachments, 1)
+	id := upResp.Attachments[0].ID
+
+	f.srv.SetArtifactStore(failBindStore{Store: f.art})
+	t.Cleanup(func() { f.srv.SetArtifactStore(f.art) })
+
+	rec := brokerInbound(t, f.srv, "user:"+f.ua.Email, f.target, []string{id})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var resp struct {
+		Delivered          bool                `json:"delivered"`
+		AttachmentWarnings []AttachmentWarning `json:"attachment_warnings"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.True(t, resp.Delivered)
+	require.Len(t, resp.AttachmentWarnings, 1)
+	assert.Equal(t, AttachmentWarning{
+		ID:     id,
+		Path:   "broker-race.txt",
+		Reason: attachmentWarnAlreadyBound,
+	}, resp.AttachmentWarnings[0])
+}

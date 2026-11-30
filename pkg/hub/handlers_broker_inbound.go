@@ -536,6 +536,7 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 	persisted := false
 	var persistErr error
 	var boundAttachments []AttachmentRef
+	var attachmentWarnings []AttachmentWarning
 	if len(attachRefs) > 0 {
 		if err := persistInbound(); err != nil {
 			log.Error("Failed to persist inbound broker message with attachments",
@@ -545,7 +546,7 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		persisted = true
-		boundAttachments = s.bindChatAttachments(senderCtx, artifacts.PrincipalKindUser, senderUser.ID(), storeMsg.ID,
+		boundAttachments, attachmentWarnings = s.bindChatAttachments(senderCtx, artifacts.PrincipalKindUser, senderUser.ID(), storeMsg.ID,
 			s.bindProject(senderCtx, storeMsg, attachRefs), attachRefs)
 		req.Message.AttachmentDeliveries = attachmentDeliveries(storeMsg.ID, boundAttachments)
 		s.applyAttachmentPlan(r.Context(), agent, req.Message)
@@ -787,6 +788,9 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	if agentReincarnating {
 		resp["deferred"] = "agent is reincarnating"
+	}
+	if len(attachmentWarnings) > 0 {
+		resp["attachment_warnings"] = attachmentWarnings
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

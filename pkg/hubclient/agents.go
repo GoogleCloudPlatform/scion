@@ -1021,11 +1021,14 @@ type MessageResponse struct {
 	AttachmentWarnings []AttachmentWarning `json:"attachment_warnings,omitempty"`
 }
 
-// AttachmentWarning names one attachment the hub could not record on a sent
-// message, for example because the file was staged on a different broker
-// than the hub and so does not exist on the hub host.
+// AttachmentWarning names one attachment the hub could not record or bind on a
+// sent message, for example because the file was staged on a different broker
+// than the hub or because a named upload was already bound to another message.
 type AttachmentWarning struct {
-	// Path is the attachment path as sent.
+	// ID is the uploaded attachment ID when the warning concerns a named
+	// attachment upload that could not be bound.
+	ID string `json:"id,omitempty"`
+	// Path is the attachment path or filename as sent.
 	Path string `json:"path"`
 	// Reason is the hub's short explanation.
 	Reason string `json:"reason"`

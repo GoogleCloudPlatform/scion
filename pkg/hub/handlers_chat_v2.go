@@ -2176,8 +2176,10 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	recordedRefs := s.recordMessageArtifacts(ctx, storeMsg.ID, artifactRefs)
 
 	// Attachments stored as artifacts move to the message's scope now that
-	// it is stored; one that cannot be bound is left out of the message.
-	attachmentRefs = s.bindChatAttachments(ctx, artifacts.PrincipalKindUser, user.ID(), storeMsg.ID, s.bindProject(ctx, storeMsg, attachmentRefs), attachmentRefs)
+	// it is stored; one that cannot be bound is left out of the message and
+	// reported back to the sender in attachmentWarnings (ptone/scion#6766).
+	var attachmentWarnings []AttachmentWarning
+	attachmentRefs, attachmentWarnings = s.bindChatAttachments(ctx, artifacts.PrincipalKindUser, user.ID(), storeMsg.ID, s.bindProject(ctx, storeMsg, attachmentRefs), attachmentRefs)
 	// Legacy AttachmentStore files are staged into the project's scratchpad
 	// only now: every check that can refuse the send (authorization, validation,
 	// wake, conversation resolution, persistence) has passed. Artifact-backed
@@ -2770,6 +2772,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		CreatedAt:           now,
 		Mentions:            mentionResults,
 		Attachments:         s.filterReadableAttachments(ctx, storeMsg.ID, attachmentRefs),
+		AttachmentWarnings:  attachmentWarnings,
 		DispatchState:       storeMsg.DispatchState,
 		DispatchFailureCode: dispatchFailureCode,
 		ArtifactWarning:     artifactWarning,
@@ -2989,8 +2992,10 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 	}
 
 	// Attachments stored as artifacts move to the message's scope now that
-	// it is stored; one that cannot be bound is left out of the message.
-	attachmentRefs = s.bindChatAttachments(ctx, artifacts.PrincipalKindUser, user.ID(), storeMsg.ID, s.bindProject(ctx, storeMsg, attachmentRefs), attachmentRefs)
+	// it is stored; one that cannot be bound is left out of the message and
+	// reported back to the sender in attachmentWarnings (ptone/scion#6766).
+	var attachmentWarnings []AttachmentWarning
+	attachmentRefs, attachmentWarnings = s.bindChatAttachments(ctx, artifacts.PrincipalKindUser, user.ID(), storeMsg.ID, s.bindProject(ctx, storeMsg, attachmentRefs), attachmentRefs)
 
 	// W7: Link attachments to the persisted message.
 	if wcs != nil && len(attachmentRefs) > 0 {
@@ -3047,13 +3052,14 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 	}
 
 	resp := chatMessageResponse{
-		ID:          storeMsg.ID,
-		Content:     displayContent,
-		Sender:      storeMsg.Sender,
-		SenderID:    storeMsg.SenderID,
-		Type:        storeMsg.Type,
-		CreatedAt:   now,
-		Attachments: s.filterReadableAttachments(ctx, storeMsg.ID, attachmentRefs),
+		ID:                 storeMsg.ID,
+		Content:            displayContent,
+		Sender:             storeMsg.Sender,
+		SenderID:           storeMsg.SenderID,
+		Type:               storeMsg.Type,
+		CreatedAt:          now,
+		Attachments:        s.filterReadableAttachments(ctx, storeMsg.ID, attachmentRefs),
+		AttachmentWarnings: attachmentWarnings,
 	}
 	if storeMsg.ConversationID != "" && storeMsg.ConversationSeq > 0 {
 		resp.Cursor = string(eventfeed.EncodeCursor(storeMsg.ConversationID, storeMsg.ConversationSeq))
@@ -6591,6 +6597,9 @@ type chatMessageResponse struct {
 	Cursor      string                   `json:"cursor,omitempty"`
 	Mentions    []messages.MentionResult `json:"mentions,omitempty"`
 	Attachments []AttachmentRef          `json:"attachments,omitempty"` // W7
+	// AttachmentWarnings lists named attachments that could not be bound to
+	// the message (ptone/scion#6766). The message was still sent without them.
+	AttachmentWarnings []AttachmentWarning `json:"attachmentWarnings,omitempty"`
 
 	// Artifacts are the message's artifact references as the sender sees
 	// them; ArtifactWarning is set when some were not attached

@@ -333,3 +333,26 @@ func TestSendMessageViaConversation_AgentRef_AttachmentWarning(t *testing.T) {
 		assert.Equal(t, "file not found on the hub host", resp.AttachmentWarnings[0].Reason)
 	})
 }
+
+// A human sender's @agent send can also receive attachment warnings when a
+// named upload could not be bound on the hub (ptone/scion#6766).
+func TestSendMessageViaConversation_HumanAgentRef_AttachmentWarning(t *testing.T) {
+	ref := &messaging.Reference{Kind: messaging.RefAgent, Value: "builder", Raw: "@builder"}
+
+	setAttachWarnState(t, "")
+	t.Setenv("SCION_AGENT_NAME", "")
+	projectID := "proj-attach-warn-human-agent"
+	srv, sends := newAttachWarnHub(t, projectID)
+	hubCtx := attachWarnHubCtx(t, srv, projectID)
+
+	var sendErr error
+	stdout, stderr := captureStdoutStderr(t, func() {
+		sendErr = sendMessageViaConversation(hubCtx, ref, "see attached", false, false, nil)
+	})
+	require.NoError(t, sendErr, "a warning must not turn the send into an error")
+	assert.EqualValues(t, 1, atomic.LoadInt32(sends))
+	assert.Contains(t, stdout, "Message accepted for agent 'builder' (message msg-agent).")
+	assert.Equal(t, 1, strings.Count(stderr,
+		"Warning: attachment "+attachWarnPath+" was not delivered: file not found on the hub host"),
+		"human send must surface attachment warnings to stderr: %s", stderr)
+}

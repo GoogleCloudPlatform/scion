@@ -1718,9 +1718,14 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			return err
 		}
 		// Attachments stored as artifacts are bound now that the row exists
-		// (ptone/scion#4596); one that cannot be bound is left out.
-		boundAttachments = s.bindChatAttachments(storeCtx, artifacts.PrincipalKindAgent, agent.ID, storeMsg.ID,
+		// (ptone/scion#4596); one that cannot be bound is left out and
+		// reported back to the sender in attachment_warnings (ptone/scion#6766).
+		var bindWarnings []AttachmentWarning
+		boundAttachments, bindWarnings = s.bindChatAttachments(storeCtx, artifacts.PrincipalKindAgent, agent.ID, storeMsg.ID,
 			s.bindProject(storeCtx, storeMsg, artifactAttachments), artifactAttachments)
+		if len(bindWarnings) > 0 {
+			attachmentWarnings = append(attachmentWarnings, bindWarnings...)
+		}
 		// Record mention rows before publish: clients refetch the thread
 		// list and its mention dots on the SSE event.
 		s.recordHumanMentions(storeCtx, req.ThreadID, storeMsg.ID, mentionedHumans)
@@ -3106,6 +3111,9 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// artifactWarning reports artifact references not attached on the
 	// non-agent-sender path below (admitMessageArtifacts).
 	var artifactWarning string
+	// userAttachWarnings reports named artifact attachments that could not be
+	// bound on the non-agent-sender path below (ptone/scion#6766).
+	var userAttachWarnings []AttachmentWarning
 	// dispatchMsg (#2257, design auto-offload-large-dm §4.4) is the object
 	// actually rendered a second time and dispatched below; it defaults to
 	// today's structuredMsg (possibly nil) and is only replaced with an
@@ -3676,7 +3684,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			// stored message and delivered into the agent's home
 			// (ptone/scion#4596). An unpersisted message binds nothing.
 			if user := GetUserIdentityFromContext(ctx); user != nil && len(attachRefs) > 0 {
-				boundUserAttachments = s.bindChatAttachments(ctx, artifacts.PrincipalKindUser, user.ID(), storeMsg.ID,
+				boundUserAttachments, userAttachWarnings = s.bindChatAttachments(ctx, artifacts.PrincipalKindUser, user.ID(), storeMsg.ID,
 					s.bindProject(ctx, storeMsg, attachRefs), attachRefs)
 				structuredMsg.AttachmentDeliveries = attachmentDeliveries(storeMsg.ID, boundUserAttachments)
 			}
@@ -3980,16 +3988,17 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(MessageDeliveryResponse{
-			MessageID:       persistedMsgID,
-			Status:          "deferred",
-			Agent:           agent.Slug,
-			AgentPhase:      agent.Phase,
-			MentionResults:  mentionResults,
-			Deferred:        s.deferredReason(agent),
-			ArtifactWarning: artifactWarning,
-			ConversationID:  persistedConversationID,
-			Cursor:          persistedCursor,
-			ConversationKey: visitorConvKey,
+			MessageID:          persistedMsgID,
+			Status:             "deferred",
+			Agent:              agent.Slug,
+			AgentPhase:         agent.Phase,
+			MentionResults:     mentionResults,
+			Deferred:           s.deferredReason(agent),
+			AttachmentWarnings: userAttachWarnings,
+			ArtifactWarning:    artifactWarning,
+			ConversationID:     persistedConversationID,
+			Cursor:             persistedCursor,
+			ConversationKey:    visitorConvKey,
 		})
 		return
 	}
@@ -3997,15 +4006,16 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(MessageDeliveryResponse{
-		MessageID:       persistedMsgID,
-		Status:          deliveryStatus,
-		Agent:           agent.Slug,
-		AgentPhase:      agent.Phase,
-		MentionResults:  mentionResults,
-		ArtifactWarning: artifactWarning,
-		ConversationID:  persistedConversationID,
-		Cursor:          persistedCursor,
-		ConversationKey: visitorConvKey,
+		MessageID:          persistedMsgID,
+		Status:             deliveryStatus,
+		Agent:              agent.Slug,
+		AgentPhase:         agent.Phase,
+		MentionResults:     mentionResults,
+		AttachmentWarnings: userAttachWarnings,
+		ArtifactWarning:    artifactWarning,
+		ConversationID:     persistedConversationID,
+		Cursor:             persistedCursor,
+		ConversationKey:    visitorConvKey,
 	})
 }
 
