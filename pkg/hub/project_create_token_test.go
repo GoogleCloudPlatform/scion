@@ -471,7 +471,8 @@ func TestProjectRegisterToken_EmbeddedBrokerFormIsSessionOnly(t *testing.T) {
 }
 
 // TestBuiltInRoles_SuperAdminRevision pins the super-admin revision and its
-// latest changes: revision 21 adds project.manage_pre_start_hooks
+// latest changes: revision 23 adds system_one.evaluate (ptone/scion#10138),
+// revision 22 adds project.trajectory.read (ptone/scion#9250), revision 21 adds project.manage_pre_start_hooks
 // (ptone/scion#9355), revision 20 adds project.manage_system_one_instances
 // (ptone/scion#8045), revision 19 adds webhook_endpoint.send
 // (ptone/scion#8061), revision 18 adds webhook_endpoint.update
@@ -489,7 +490,8 @@ func TestProjectRegisterToken_EmbeddedBrokerFormIsSessionOnly(t *testing.T) {
 // revision 8 drops project.register, a reserved row.
 func TestBuiltInRoles_SuperAdminRevision(t *testing.T) {
 	admin := builtInRoleByName(t, store.SystemRoleSuperAdmin)
-	assert.Equal(t, 22, admin.Revision)
+	assert.Equal(t, 23, admin.Revision)
+	assert.Contains(t, admin.Permissions, "system_one.evaluate")
 	assert.Contains(t, admin.Permissions, "project.trajectory.read")
 	assert.Contains(t, admin.Permissions, "project.manage_system_one_instances")
 	assert.Contains(t, admin.Permissions, "broker.manage")

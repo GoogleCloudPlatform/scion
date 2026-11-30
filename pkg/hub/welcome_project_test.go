@@ -1380,11 +1380,13 @@ func TestWelcome_CoordinatorRoleIsProjectScopedWithNoHubWideRole(t *testing.T) {
 	assert.True(t, strings.HasSuffix(agent.AppliedConfig.Task,
 		" (user:"+DevUserID+") once with scion message; ask what project they want to start; then wait."), agent.AppliedConfig.Task)
 
-	// (2) scopes: project:agent:create, and every scope is project-relative.
+	// (2) scopes: project:agent:create, and every scope is project-relative
+	// (system_one:evaluate is project-scoped to the agent's own project,
+	// ptone/scion#10138).
 	scopes := ScopesForRole(AgentRole(agent.AppliedConfig.AgentRole))
 	assert.Contains(t, scopes, ScopeAgentCreate)
 	for _, sc := range scopes {
-		assert.True(t, strings.HasPrefix(string(sc), "project:") || strings.HasPrefix(string(sc), "agent:"),
+		assert.True(t, strings.HasPrefix(string(sc), "project:") || strings.HasPrefix(string(sc), "agent:") || sc == ScopeSystemOneEvaluate,
 			"scope %s is project-relative", sc)
 	}
 	// (3) the token is bound to the welcome project.

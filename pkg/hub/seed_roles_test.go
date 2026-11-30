@@ -223,7 +223,8 @@ func TestBuiltInRoles_HubAdminConstraintPermissions(t *testing.T) {
 // (ptone/scion#4603).
 func TestBuiltInRoles_HubAdminRevision(t *testing.T) {
 	admin := builtInRoleByName(t, store.SystemRoleHubAdmin)
-	assert.Equal(t, 21, admin.Revision)
+	assert.Equal(t, 22, admin.Revision)
+	assert.Contains(t, admin.Permissions, "system_one.evaluate")
 	assert.Contains(t, admin.Permissions, "project.trajectory.read")
 	assert.Contains(t, admin.Permissions, "project.manage_system_one_instances")
 	assert.Contains(t, admin.Permissions, "broker.manage")
@@ -1193,9 +1194,9 @@ func TestProjectRoleExactPermissionSets(t *testing.T) {
 // TestProjectRoleRevisions verifies the current revision of each project role.
 func TestProjectRoleRevisions(t *testing.T) {
 	wantRevisions := map[string]int{
-		store.ProjectRoleOwner:   19,
-		store.ProjectRoleAdmin:   17,
-		store.ProjectRoleMember:  11,
+		store.ProjectRoleOwner:   20,
+		store.ProjectRoleAdmin:   18,
+		store.ProjectRoleMember:  12,
 		store.ProjectRoleVisitor: 1,
 		store.ProjectRoleViewer:  2,
 	}
@@ -1220,9 +1221,9 @@ func TestProjectRoleReconciliationConverges(t *testing.T) {
 		revision    int
 		permissions func() []string
 	}{
-		{store.ProjectRoleOwner, 19, projectOwnerPermissionIDs},
-		{store.ProjectRoleAdmin, 17, projectAdminPermissionIDs},
-		{store.ProjectRoleMember, 11, projectMemberCuratedPermissionIDs},
+		{store.ProjectRoleOwner, 20, projectOwnerPermissionIDs},
+		{store.ProjectRoleAdmin, 18, projectAdminPermissionIDs},
+		{store.ProjectRoleMember, 12, projectMemberCuratedPermissionIDs},
 		{store.ProjectRoleVisitor, 1, projectVisitorPermissionIDs},
 		{store.ProjectRoleViewer, 2, projectViewerPermissionIDs},
 	}

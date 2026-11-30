@@ -163,6 +163,7 @@ func TestLegacyChainsWithholdOnlyOptionalRoleScopes(t *testing.T) {
 	assert.Equal(t, map[string]bool{
 		"artifact.create": true, "artifact.read": true, "artifact.update": true, "artifact.delete": true, "artifact.request_review": true,
 		"skill.create": true, "skill.update": true,
+		"system_one.evaluate": true,
 		"hub.federation.read": true, "hub.federation.update": true, "hub.teams_manifest.update": true,
 		"agent.log_append": true, "project.register": true,
 	}, legacyChainExcludedPermissions)
@@ -189,6 +190,7 @@ func TestLegacyChainsWithholdOnlyOptionalRoleScopes(t *testing.T) {
 		{"artifact.update", Resource{Type: "artifact", ParentType: "project", ParentID: "p"}},
 		{"skill.create", Resource{Type: "skill", ParentType: "project", ParentID: "p"}},
 		{"skill.update", Resource{Type: "skill", ParentType: "project", ParentID: "p"}},
+		{"system_one.evaluate", Resource{Type: "project", ID: "p"}},
 	} {
 		assert.False(t, EffectCeilingAllows(unrecorded, tc.perm, false), "unrecorded denies %s at use", tc.perm)
 		assert.True(t, EffectCeilingAllows(principal, tc.perm, false), "principal allows %s", tc.perm)
