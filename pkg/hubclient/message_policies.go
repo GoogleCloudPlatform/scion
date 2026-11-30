@@ -85,10 +85,9 @@ func (c *client) ProjectMessagePolicies(projectID string) MessagePolicyService {
 // chain-authoring capability signal.
 type MessagePolicyResponse struct {
 	store.MessagePolicy
-	Steps            []store.MessagePolicyStep              `json:"steps,omitempty"`
-	NeedsReauthoring bool                                   `json:"needs_reauthoring,omitempty"`
-	Coverage         messagepolicy.CoverageInfo             `json:"coverage"`
-	ChainAuthoring   *messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring,omitempty"`
+	Steps          []store.MessagePolicyStep              `json:"steps,omitempty"`
+	Coverage       messagepolicy.CoverageInfo             `json:"coverage"`
+	ChainAuthoring *messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring,omitempty"`
 }
 
 // ListMessagePoliciesOptions configures filtering and pagination on

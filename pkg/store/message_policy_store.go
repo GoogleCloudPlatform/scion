@@ -95,11 +95,6 @@ const (
 	MessagePolicyStepDialectCEL       = "cel"
 	MessagePolicyStepDialectSystemOne = "system_one"
 
-	// MessagePolicyChainSource constants distinguish authored chains from
-	// read-time mapped legacy policies on GET responses (SP1 §1.2).
-	MessagePolicyChainSourceAuthored     = "authored"
-	MessagePolicyChainSourceLegacyMapped = "legacy_mapped"
-
 	// MutationTypeMessagePolicyLegacyDeleted is the MutationAudit mutation_type
 	// recorded for each old-format (chain IS NULL) message policy deleted by
 	// startup cleanup.
