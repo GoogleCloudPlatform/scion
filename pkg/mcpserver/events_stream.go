@@ -1210,6 +1210,7 @@ func (s *Server) serveInboxEventsStream(
 
 	var dummyCursor string
 	var dummyTruncated bool
+	reconnecting := false
 
 	for {
 		if streamCtx.Err() != nil {
@@ -1255,6 +1256,15 @@ func (s *Server) serveInboxEventsStream(
 				backoff = nextBackoff(backoff)
 				continue
 			}
+			if reconnecting {
+				// Signal a potential gap across the upstream reconnect (e.g.
+				// Hub max-age timeout or transient drop) so best-effort
+				// clients reconcile via per-conversation cursors.
+				if err := sendActive(true); err != nil {
+					_ = curStream.Close()
+					return
+				}
+			}
 		}
 
 		stopClose := context.AfterFunc(streamCtx, func() {
@@ -1262,17 +1272,37 @@ func (s *Server) serveInboxEventsStream(
 		})
 
 		readCh := make(chan inboxReadResult, 1)
+		readDone := make(chan struct{})
+		readerExited := make(chan struct{})
 		go func(st *hubclient.UserMessageStream) {
+			defer close(readerExited)
 			defer close(readCh)
 			for {
 				fr, rErr := st.Next()
 				if rErr != nil {
-					readCh <- inboxReadResult{err: rErr}
+					select {
+					case readCh <- inboxReadResult{err: rErr}:
+					case <-readDone:
+					case <-streamCtx.Done():
+					}
 					return
 				}
-				readCh <- inboxReadResult{frame: fr}
+				select {
+				case readCh <- inboxReadResult{frame: fr}:
+				case <-readDone:
+					return
+				case <-streamCtx.Done():
+					return
+				}
 			}
 		}(curStream)
+
+		closeReader := func() {
+			close(readDone)
+			stopClose()
+			_ = curStream.Close()
+			<-readerExited
+		}
 
 		streamGotFrame := false
 		shouldReconnectImmediately := false
@@ -1283,13 +1313,11 @@ func (s *Server) serveInboxEventsStream(
 				break readLoop
 			case <-heartbeatTicker.C:
 				if !checkExperimentEnabled() {
-					stopClose()
-					_ = curStream.Close()
+					closeReader()
 					return
 				}
 				if err := sendHeartbeat(); err != nil {
-					stopClose()
-					_ = curStream.Close()
+					closeReader()
 					return
 				}
 			case rr, ok := <-readCh:
@@ -1302,20 +1330,17 @@ func (s *Server) serveInboxEventsStream(
 				case "message":
 					if rr.frame.Message != nil {
 						if err := sendInboxEvent(rr.frame.Message); err != nil {
-							stopClose()
-							_ = curStream.Close()
+							closeReader()
 							return
 						}
 					}
 				case "heartbeat":
 					if !checkExperimentEnabled() {
-						stopClose()
-						_ = curStream.Close()
+						closeReader()
 						return
 					}
 					if err := sendHeartbeat(); err != nil {
-						stopClose()
-						_ = curStream.Close()
+						closeReader()
 						return
 					}
 					heartbeatTicker.Reset(wait)
@@ -1323,15 +1348,15 @@ func (s *Server) serveInboxEventsStream(
 					// Hub signaled credential/membership end ("error") or max
 					// stream age ("timeout"); break and reconnect immediately
 					// so 401/403 maps cleanly to notifications/events/terminated
-					// and timeout resumes seamlessly.
+					// and timeout resumes with active{truncated:true}.
 					shouldReconnectImmediately = true
 					break readLoop
 				}
 			}
 		}
 
-		stopClose()
-		_ = curStream.Close()
+		closeReader()
+		reconnecting = true
 
 		if streamCtx.Err() != nil {
 			if s.shuttingDown.Load() {

@@ -353,6 +353,7 @@ var routeMetadataTable = map[string]RouteMetadata{
 	"/api/v1/users/me/messages/stream": {
 		Pattern: "/api/v1/users/me/messages/stream", RouteID: "users.me.messages.stream",
 		Classification: RouteAuthenticated,
+		VisitorMethods: []string{http.MethodGet},
 	},
 	"/api/v1/users/me/templates": {
 		Pattern: "/api/v1/users/me/templates", RouteID: "users.me.templates",

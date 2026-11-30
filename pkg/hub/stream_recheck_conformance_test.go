@@ -54,6 +54,7 @@ var streamRecheckOperations = map[authzop.OperationID]streamRecheckMode{
 	"project.messagelogs.read": streamRecheckToken,
 	"agent.attach":             streamRecheckToken,
 	"hub.diagnostics.read":     streamRecheckEvery,
+	"inbox.messages.stream":    streamRecheckToken,
 }
 
 // streamRecheckExemptCredentials lists the catalog credential kinds a

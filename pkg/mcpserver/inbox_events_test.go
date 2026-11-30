@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -318,4 +319,207 @@ func TestInboxEvents_ListPollAndStreamUnit(t *testing.T) {
 	if strings.Contains(htmlBuf.String(), "secret-internal-proxy-token") {
 		t.Fatalf("raw non-JSON Hub error leaked into MCP response: %s", htmlBuf.String())
 	}
+}
+
+// TestInboxEvents_StreamReconnectEmitsTruncatedActive verifies O1: when the
+// upstream Hub inbox stream closes (e.g. max-age timeout or transient EOF) and
+// reconnects, MCP emits notifications/events/active with cursor: null and
+// truncated: true before streaming subsequent events.
+func TestInboxEvents_StreamReconnectEmitsTruncatedActive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var attempt atomic.Int32
+	hubMux := http.NewServeMux()
+	hubMux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-reconn"})
+	})
+	hubMux.HandleFunc("/api/v1/users/me/messages/stream", func(w http.ResponseWriter, r *http.Request) {
+		n := attempt.Add(1)
+		flusher := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
+
+		switch n {
+		case 1:
+			_, _ = fmt.Fprint(w, "event: message\ndata: {\"id\":\"m-1\",\"projectId\":\"p1\",\"sender\":\"agent:a\",\"senderId\":\"a1\",\"recipient\":\"user:user-reconn\",\"recipientId\":\"user-reconn\",\"msg\":\"before-timeout\",\"type\":\"instruction\",\"conversationId\":\"c1\",\"cursor\":\"cur-1\",\"createdAt\":\"2026-11-30T00:00:00Z\"}\n\n")
+			flusher.Flush()
+			_, _ = fmt.Fprint(w, "event: timeout\ndata: {\"message\":\"stream timeout, please reconnect\"}\n\n")
+			flusher.Flush()
+		case 2:
+			_, _ = fmt.Fprint(w, "event: message\ndata: {\"id\":\"m-2\",\"projectId\":\"p1\",\"sender\":\"agent:a\",\"senderId\":\"a1\",\"recipient\":\"user:user-reconn\",\"recipientId\":\"user-reconn\",\"msg\":\"after-timeout\",\"type\":\"instruction\",\"conversationId\":\"c1\",\"cursor\":\"cur-2\",\"createdAt\":\"2026-11-30T00:00:01Z\"}\n\n")
+			flusher.Flush()
+			// Close cleanly (EOF) to test non-timeout upstream drop reconnect too.
+		default:
+			_, _ = fmt.Fprint(w, "event: message\ndata: {\"id\":\"m-3\",\"projectId\":\"p1\",\"sender\":\"agent:a\",\"senderId\":\"a1\",\"recipient\":\"user:user-reconn\",\"recipientId\":\"user-reconn\",\"msg\":\"after-eof\",\"type\":\"instruction\",\"conversationId\":\"c1\",\"cursor\":\"cur-3\",\"createdAt\":\"2026-11-30T00:00:02Z\"}\n\n")
+			flusher.Flush()
+			<-r.Context().Done()
+		}
+	})
+	hubTS := httptest.NewServer(hubMux)
+	defer hubTS.Close()
+
+	backend := NewBackend(BackendOptions{
+		HubBaseURL: hubTS.URL,
+		Transport:  hubTS.Client().Transport,
+		Version:    "test-o1",
+		ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+			return true, nil
+		},
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Version: "test-o1", Backend: backend, StreamWait: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	mcpTS := httptest.NewServer(srv.Handler())
+	defer mcpTS.Close()
+
+	sCtx, sCancel := context.WithCancel(ctx)
+	defer sCancel()
+	body := `{"jsonrpc":"2.0","id":"reconn-1","method":"events/stream","params":{"name":"inbox.message.created"}}`
+	req, _ := http.NewRequestWithContext(sCtx, http.MethodPost, mcpTS.URL+"/mcp", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer scion_pat_reconn")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /mcp: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	frames := make(chan sseRPCMessage, 32)
+	go readSSEJSONRPCFrames(resp.Body, frames)
+
+	expectActive := func(wantTruncated bool, label string) {
+		t.Helper()
+		fr := <-frames
+		if fr.Method != "notifications/events/active" {
+			t.Fatalf("%s: got method %q, want notifications/events/active", label, fr.Method)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(fr.Params, &m); err != nil {
+			t.Fatalf("%s: unmarshal: %v", label, err)
+		}
+		if v, ok := m["cursor"]; !ok || v != nil {
+			t.Fatalf("%s: cursor = %#v (present=%v), want null", label, v, ok)
+		}
+		if got, _ := m["truncated"].(bool); got != wantTruncated {
+			t.Fatalf("%s: truncated = %v, want %v", label, got, wantTruncated)
+		}
+	}
+	expectEvent := func(wantText string, label string) {
+		t.Helper()
+		fr := <-frames
+		if fr.Method != "notifications/events/event" {
+			t.Fatalf("%s: got method %q, want notifications/events/event", label, fr.Method)
+		}
+		var occ EventOccurrence
+		if err := json.Unmarshal(fr.Params, &occ); err != nil {
+			t.Fatalf("%s: unmarshal: %v", label, err)
+		}
+		if occ.Data.Text != wantText {
+			t.Fatalf("%s: text = %q, want %q", label, occ.Data.Text, wantText)
+		}
+	}
+
+	expectActive(false, "initial active")
+	expectEvent("before-timeout", "msg 1")
+	expectActive(true, "reconnect after timeout")
+	expectEvent("after-timeout", "msg 2")
+	expectActive(true, "reconnect after EOF")
+	expectEvent("after-eof", "msg 3")
+}
+
+// TestInboxEvents_StreamDisconnectNoGoroutineLeak is the R2 regression test:
+// disconnecting a client while rapid inbox frames are in flight must not leak
+// the upstream reader goroutine.
+func TestInboxEvents_StreamDisconnectNoGoroutineLeak(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	hubMux := http.NewServeMux()
+	hubMux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-leak"})
+	})
+	hubMux.HandleFunc("/api/v1/users/me/messages/stream", func(w http.ResponseWriter, r *http.Request) {
+		flusher := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
+		// Blast frames continuously so the 1-slot readCh is saturated when the client disconnects.
+		for i := 0; i < 200; i++ {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			_, err := fmt.Fprintf(w, "event: message\ndata: {\"id\":\"m-%d\",\"projectId\":\"p1\",\"sender\":\"agent:a\",\"senderId\":\"a1\",\"recipient\":\"user:user-leak\",\"recipientId\":\"user-leak\",\"msg\":\"burst-%d\",\"type\":\"instruction\",\"conversationId\":\"c1\",\"cursor\":\"cur-%d\",\"createdAt\":\"2026-11-30T00:00:00Z\"}\n\n", i, i, i)
+			if err != nil {
+				return
+			}
+			flusher.Flush()
+			time.Sleep(1 * time.Millisecond)
+		}
+		<-r.Context().Done()
+	})
+	hubTS := httptest.NewServer(hubMux)
+	defer hubTS.Close()
+
+	backend := NewBackend(BackendOptions{
+		HubBaseURL: hubTS.URL,
+		Transport:  hubTS.Client().Transport,
+		Version:    "test-r2",
+		ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+			return true, nil
+		},
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Version: "test-r2", Backend: backend, StreamWait: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	mcpTS := httptest.NewServer(srv.Handler())
+	defer mcpTS.Close()
+
+	// Warm up one call so http.DefaultTransport / httptest pool goroutines are in baseline.
+	runtime.GC()
+	time.Sleep(30 * time.Millisecond)
+	baseline := runtime.NumGoroutine()
+
+	const iterations = 12
+	body := `{"jsonrpc":"2.0","id":"leak-1","method":"events/stream","params":{"name":"inbox.message.created"}}`
+	for i := 0; i < iterations; i++ {
+		reqCtx, reqCancel := context.WithCancel(ctx)
+		req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, mcpTS.URL+"/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Authorization", "Bearer scion_pat_leak")
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			reqCancel()
+			t.Fatalf("iter %d: POST /mcp: %v", i, err)
+		}
+		// Read a tiny prefix so frames are actively flowing, then abruptly disconnect.
+		buf := make([]byte, 64)
+		_, _ = resp.Body.Read(buf)
+		reqCancel()
+		_ = resp.Body.Close()
+	}
+
+	// Wait up to 2s for all handler + reader goroutines to exit.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		if runtime.NumGoroutine() <= baseline+4 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("goroutine leak after %d mid-flight disconnects: baseline=%d, current=%d", iterations, baseline, runtime.NumGoroutine())
 }

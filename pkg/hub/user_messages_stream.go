@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -51,6 +52,47 @@ func (s *Server) handleUserMeMessagesStream(w http.ResponseWriter, r *http.Reque
 	s.requireExperiment(experiments.MCPServer, s.streamUserMeMessages)(w, r)
 }
 
+// visitorHasActiveGrant reports whether visitorID holds at least one currently
+// active project-visitor grant whose project still exists.
+func (s *Server) visitorHasActiveGrant(ctx context.Context, visitorID string) bool {
+	if s.store == nil || visitorID == "" {
+		return false
+	}
+	bindings, err := s.visitorGrantBindings(ctx, visitorID)
+	if err != nil || len(bindings) == 0 {
+		return false
+	}
+	now := time.Now()
+	for _, rb := range bindings {
+		if !isBindingActive(rb, now) {
+			continue
+		}
+		proj, pErr := s.store.GetProject(ctx, rb.ScopeID)
+		if pErr == nil && proj != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// visitorMayReceiveInboxMessage enforces P5's visitor DM authorization rules
+// per delivered inbox message: the conversation must be a direct DM between
+// the visitor and a non-deleted agent in a project where the visitor holds a
+// current active grant and may message the agent.
+func (s *Server) visitorMayReceiveInboxMessage(ctx context.Context, visitor *VisitorIdentity, convID string) bool {
+	if visitor == nil || convID == "" {
+		return false
+	}
+	conv, agent, err := s.matchVisitorOwnDMConversation(ctx, visitor, convID)
+	if err != nil || conv == nil || agent == nil {
+		return false
+	}
+	if allowed, _, _ := s.authorizeAgentMessage(ctx, visitor, agent, false); !allowed {
+		return false
+	}
+	return authorizeDMRead(conv, visitor.Type(), visitor.ID())
+}
+
 func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 	if _, isNoop := s.events.(noopEventPublisher); isNoop || s.events == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented",
@@ -71,31 +113,69 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 		Unauthorized(w)
 		return
 	}
-	if isVisitorIdentity(identity) {
-		logAuthzDenial(r, identity, Resource{Type: "user", ID: identity.ID()}, ActionRead, "user messages stream is not open to visitors")
-		writeVisitorRefusal(w)
-		return
-	}
-	cls, token := inboxCredentialOf(ctx)
-	if cls != inboxCredentialSession && cls != inboxCredentialToken {
-		logAuthzDenial(r, identity, Resource{Type: "user", ID: identity.ID()}, ActionRead, "credential cannot stream user inbox messages")
-		Forbidden(w)
-		return
-	}
-	user, ok := identity.(UserIdentity)
-	if !ok || isNilIdentity(user) {
-		Forbidden(w)
-		return
-	}
-	userID := user.ID()
 
-	// Subscribe to membership changes BEFORE authorizing the token so a
-	// membership change published during setup is queued and re-checked
+	var (
+		visitor *VisitorIdentity
+		token   *ScopedUserIdentity
+		user    UserIdentity
+		userID  string
+	)
+
+	if isVisitorIdentity(identity) {
+		v, ok := identity.(*VisitorIdentity)
+		if !ok || v == nil {
+			writeVisitorRefusal(w)
+			return
+		}
+		// Double gate: visitors are admitted only while both
+		// federation.project_visitors and hub.mcp_server are enabled.
+		if !s.experimentEnabled(experiments.FederationProjectVisitors) || !s.experimentEnabled(experiments.MCPServer) {
+			logAuthzDenial(r, identity, Resource{Type: "user", ID: identity.ID()}, ActionRead, "user messages stream visitor experiment is off")
+			writeVisitorRefusal(w)
+			return
+		}
+		cred := GetCredentialContextFromContext(ctx)
+		if cred.Kind == "" {
+			cred = credentialContextForIdentity(identity)
+		}
+		if cred.Kind != CredentialKindFederation {
+			logAuthzDenial(r, identity, Resource{Type: "user", ID: identity.ID()}, ActionRead, "visitor stream requires federation credential")
+			writeVisitorRefusal(w)
+			return
+		}
+		visitor = v
+		user = v
+		userID = v.ID()
+	} else {
+		var cls inboxCredential
+		cls, token = inboxCredentialOf(ctx)
+		if cls != inboxCredentialSession && cls != inboxCredentialToken {
+			logAuthzDenial(r, identity, Resource{Type: "user", ID: identity.ID()}, ActionRead, "credential cannot stream user inbox messages")
+			Forbidden(w)
+			return
+		}
+		u, ok := identity.(UserIdentity)
+		if !ok || isNilIdentity(u) {
+			Forbidden(w)
+			return
+		}
+		user = u
+		userID = u.ID()
+	}
+
+	// Subscribe to membership changes BEFORE authorizing the token or visitor
+	// grants so a revocation published during setup is queued and re-checked
 	// immediately when the loop starts (ptone/scion#7494).
 	membershipCh, unsubscribeMembership := subscribeMembershipChanged(ep, userID)
 	defer unsubscribeMembership()
 
-	if cls == inboxCredentialToken {
+	if visitor != nil {
+		if !s.visitorHasActiveGrant(ctx, userID) {
+			logAuthzDenial(r, identity, Resource{Type: "user", ID: userID}, ActionRead, "visitor has no active project grant")
+			writeVisitorRefusal(w)
+			return
+		}
+	} else if token != nil {
 		if !s.authorizeInboxToken(w, r, token, permInboxRead) {
 			return
 		}
@@ -119,13 +199,26 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 	//   - user.<id>.chat.message: group/topic thread messages (PublishChatMemberMessage)
 	//   - user.<id>.chat.dm:      web-channel DM messages (PublishUserMessage)
 	//   - user.<id>.message:      all messages addressed to user:<id> (PublishUserMessage)
-	// A web-channel DM addressed to the user fires on both user.<id>.message
-	// and user.<id>.chat.dm, so the loop deduplicates by message ID.
-	ch, unsubscribe := ep.Subscribe(
-		"user."+userID+".chat.message",
-		"user."+userID+".chat.dm",
-		"user."+userID+".message",
+	// Visitors only ever receive own-DM messages, so they subscribe only to the
+	// DM subjects (never user.<id>.chat.message). A web-channel DM addressed to
+	// the user fires on both user.<id>.message and user.<id>.chat.dm, so the
+	// loop deduplicates by message ID.
+	var (
+		ch          <-chan Event
+		unsubscribe func()
 	)
+	if visitor != nil {
+		ch, unsubscribe = ep.Subscribe(
+			"user."+userID+".chat.dm",
+			"user."+userID+".message",
+		)
+	} else {
+		ch, unsubscribe = ep.Subscribe(
+			"user."+userID+".chat.message",
+			"user."+userID+".chat.dm",
+			"user."+userID+".message",
+		)
+	}
 	defer unsubscribe()
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -147,10 +240,22 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 	timeout := time.NewTimer(userMessagesStreamMaxAge)
 	defer timeout.Stop()
 
-	// stillAuthorized re-checks the credential and membership while the stream
-	// is open. A revoked/expired UAT, a suspended user, or a project-boundary
-	// UAT whose holder left its boundary project ends the stream.
+	// stillAuthorized re-checks the credential, visitor grants, and membership
+	// while the stream is open. A revoked/expired UAT, a suspended user, a
+	// project-boundary UAT whose holder left its boundary project, or a visitor
+	// whose project grants were revoked/expired ends the stream.
 	stillAuthorized := func() bool {
+		if visitor != nil {
+			if !s.experimentEnabled(experiments.FederationProjectVisitors) || !s.experimentEnabled(experiments.MCPServer) {
+				return false
+			}
+			if s.store != nil && userID != "" {
+				if u, err := s.store.GetUser(ctx, userID); err == nil && u != nil && u.Status == store.UserStatusSuspended {
+					return false
+				}
+			}
+			return s.visitorHasActiveGrant(ctx, userID)
+		}
 		if token != nil {
 			if !s.bearerStillValid(ctx) {
 				return false
@@ -215,6 +320,9 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 			if !s.experimentEnabled(experiments.MCPServer) {
 				return
 			}
+			if visitor != nil && !s.experimentEnabled(experiments.FederationProjectVisitors) {
+				return
+			}
 			var payload UserMessageEvent
 			if err := json.Unmarshal(evt.Data, &payload); err != nil {
 				continue
@@ -227,20 +335,28 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 			if payload.ID != "" && !seen.add(payload.ID) {
 				continue
 			}
-			if token != nil {
-				allowed, _ := s.newSelfScopeCheck(ctx, identity, permInboxRead).decide(payload.ProjectID)
-				if !allowed {
+			if visitor != nil {
+				if !s.visitorMayReceiveInboxMessage(ctx, visitor, payload.ConversationID) {
 					continue
 				}
-				// Artifact refs and artifact-backed attachments are session-only
-				// (ptone/scion#4596).
 				payload.Metadata = nil
 				payload.Attachments = legacyAttachmentRefs(payload.Attachments)
-			}
-			if payload.ProjectID != "" && s.authzService != nil && s.store != nil {
-				proj, err := s.store.GetProject(ctx, payload.ProjectID)
-				if err != nil || proj == nil || !s.authzService.CheckAccess(ctx, underlyingUser, projectResource(proj), ActionRead).Allowed {
-					continue
+			} else {
+				if token != nil {
+					allowed, _ := s.newSelfScopeCheck(ctx, identity, permInboxRead).decide(payload.ProjectID)
+					if !allowed {
+						continue
+					}
+					// Artifact refs and artifact-backed attachments are session-only
+					// (ptone/scion#4596).
+					payload.Metadata = nil
+					payload.Attachments = legacyAttachmentRefs(payload.Attachments)
+				}
+				if payload.ProjectID != "" && s.authzService != nil && s.store != nil {
+					proj, err := s.store.GetProject(ctx, payload.ProjectID)
+					if err != nil || proj == nil || !s.authzService.CheckAccess(ctx, underlyingUser, projectResource(proj), ActionRead).Allowed {
+						continue
+					}
 				}
 			}
 			if payload.Cursor == "" && payload.ConversationID != "" && payload.ID != "" && s.store != nil {
@@ -259,11 +375,19 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 			if !s.experimentEnabled(experiments.MCPServer) {
 				return
 			}
+			if visitor != nil && !stillAuthorized() {
+				endStreamForCredential(ctx, w, flusher)
+				return
+			}
 			_, _ = fmt.Fprint(w, "event: heartbeat\ndata: {}\n\n")
 			flusher.Flush()
 
 		case <-expRecheck.C:
 			if !s.experimentEnabled(experiments.MCPServer) {
+				return
+			}
+			if visitor != nil && !stillAuthorized() {
+				endStreamForCredential(ctx, w, flusher)
 				return
 			}
 

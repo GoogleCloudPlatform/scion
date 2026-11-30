@@ -43,9 +43,17 @@ type userStreamSSEFrame struct {
 
 func startUserMessagesSSE(t *testing.T, srv *Server, ctx context.Context, bearer string, user *store.User) (*http.Response, <-chan userStreamSSEFrame, func()) {
 	t.Helper()
+	var ident Identity
+	if bearer == "" && user != nil {
+		ident = NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, string(ClientTypeWeb))
+	}
+	return startUserMessagesSSEWithIdentity(t, srv, ctx, bearer, ident)
+}
+
+func startUserMessagesSSEWithIdentity(t *testing.T, srv *Server, ctx context.Context, bearer string, ident Identity) (*http.Response, <-chan userStreamSSEFrame, func()) {
+	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if bearer == "" && user != nil {
-			ident := NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, string(ClientTypeWeb))
+		if bearer == "" && ident != nil {
 			r = r.WithContext(contextWithIdentity(r.Context(), ident))
 			srv.mux.ServeHTTP(w, r)
 			return
@@ -484,4 +492,282 @@ func TestUserMeMessagesStream_RevocationMembershipExperimentAndLifecycle(t *test
 		assert.True(t, sawHeartbeat, "expected at least one heartbeat frame, got %v", closedFrames)
 		assert.True(t, sawTimeout, "expected timeout frame on max stream age, got %v", closedFrames)
 	})
+}
+
+// TestUserMeMessagesStream_ProjectReadFilter verifies O2: for both a
+// hub-boundary UAT and an interactive session, messages in a project the caller
+// cannot read are filtered out while messages in a readable project are
+// delivered.
+func TestUserMeMessagesStream_ProjectReadFilter(t *testing.T) {
+	for _, mode := range []string{"hub_uat", "session"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newChatFixture(t)
+			ctx := context.Background()
+			setExperimentOverrides(t, f.srv, map[string]bool{experiments.MCPServer: true})
+
+			ep := NewChannelEventPublisher()
+			t.Cleanup(ep.Close)
+			f.srv.SetEventPublisher(ep)
+
+			memberUser, err := f.s.GetUser(ctx, f.member)
+			require.NoError(t, err)
+			// f.member is a member of f.projA, NOT f.projB.
+
+			var bearer string
+			var sessUser *store.User
+			if mode == "hub_uat" {
+				bearer = f.mint(t, f.member, hubBoundary(), "inbox:read")
+			} else {
+				sessUser = memberUser
+			}
+
+			sCtx, sCancel := context.WithCancel(ctx)
+			defer sCancel()
+			resp, frames, cleanup := startUserMessagesSSE(t, f.srv, sCtx, bearer, sessUser)
+			defer cleanup()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			now := time.Now().UTC()
+
+			// Publish a message in unreadable f.projB -> must NOT be delivered.
+			ep.PublishUserMessage(ctx, &store.Message{
+				ID:              "msg-unreadable-proj",
+				ProjectID:       f.projB,
+				Sender:          "agent:" + f.agentB.Slug,
+				SenderID:        f.agentB.ID,
+				Recipient:       "user:" + f.member,
+				RecipientID:     f.member,
+				AgentID:         f.agentB.ID,
+				Msg:             "secret from unreadable project",
+				Type:            "instruction",
+				ConversationID:  "conv-proj-b",
+				ConversationSeq: 1,
+				CreatedAt:       now,
+			}, nil, nil)
+
+			// Publish a message in readable f.projA -> MUST be delivered.
+			ep.PublishUserMessage(ctx, &store.Message{
+				ID:              "msg-readable-proj",
+				ProjectID:       f.projA,
+				Sender:          "agent:" + f.agentA.Slug,
+				SenderID:        f.agentA.ID,
+				Recipient:       "user:" + f.member,
+				RecipientID:     f.member,
+				AgentID:         f.agentA.ID,
+				Msg:             "allowed from readable project",
+				Type:            "instruction",
+				ConversationID:  "conv-proj-a",
+				ConversationSeq: 2,
+				CreatedAt:       now,
+			}, nil, nil)
+
+			fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+			require.True(t, ok)
+			assert.Equal(t, "message", fr.Event)
+			var ev UserMessageEvent
+			require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
+			assert.Equal(t, "msg-readable-proj", ev.ID)
+			assert.Equal(t, f.projA, ev.ProjectID)
+		})
+	}
+}
+
+// TestUserMeMessagesStream_VisitorOwnDMAndRevocation verifies P5 visitor
+// admission on GET /api/v1/users/me/messages/stream:
+//   - refused when either federation.project_visitors or hub.mcp_server is off;
+//   - delivers only messages in the visitor's own DM with an agent in a granted project;
+//   - filters out group messages, another user's DM, and foreign-project agent DMs;
+//   - ends the stream when the visitor's grant is revoked.
+func TestUserMeMessagesStream_VisitorOwnDMAndRevocation(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := context.Background()
+
+	ep := NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	f.srv.SetEventPublisher(ep)
+
+	// Make agents messageable by project visitors (MessageMode = "project").
+	f.agentA.MessageMode = "project"
+	require.NoError(t, f.s.UpdateAgent(ctx, f.agentA))
+	f.agentB.MessageMode = "project"
+	require.NoError(t, f.s.UpdateAgent(ctx, f.agentB))
+
+	// Create a federated visitor user with a project-visitor grant on f.projA ONLY.
+	visitorID := tid("inbox-visitor-user")
+	require.NoError(t, f.s.CreateUser(ctx, &store.User{
+		ID:          visitorID,
+		Email:       "visitor-inbox@external.test",
+		DisplayName: "External Visitor",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindFederated,
+	}))
+	visitorRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleVisitor, store.RoleScopeProject)
+	require.NoError(t, err)
+	visitorGrant, err := f.s.CreateVisitorRoleBinding(ctx, &store.RoleBinding{
+		ID:               tid("visitor-grant-projA"),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      visitorID,
+		RoleDefinitionID: visitorRole.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.projA,
+		CreatedBy:        f.member,
+	})
+	require.NoError(t, err)
+
+	visitor := NewVisitorIdentity(visitorID, "https://issuer.test", "sub-inbox-v", "visitor-inbox@external.test", "External Visitor")
+
+	// 1. Either experiment off -> refused (404 when hub.mcp_server off, 403 when federation.project_visitors off).
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.MCPServer:                 false,
+		experiments.FederationProjectVisitors: true,
+	})
+	assert.Equal(t, http.StatusNotFound, requestAsIdentity(t, f.srv, visitor, http.MethodGet, userMeMessagesStreamPath, nil).Code)
+
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.MCPServer:                 true,
+		experiments.FederationProjectVisitors: false,
+	})
+	assert.Equal(t, http.StatusForbidden, requestAsIdentity(t, f.srv, visitor, http.MethodGet, userMeMessagesStreamPath, nil).Code)
+
+	// Enable both experiments.
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.MCPServer:                 true,
+		experiments.FederationProjectVisitors: true,
+	})
+
+	// Create conversations in the store:
+	// (a) Visitor's own DM with agentA (in granted projA) -> ALLOWED.
+	ownDMKey := "dm:agent:" + f.agentA.ID + ":user:" + visitorID
+	ownDMConv := &store.Conversation{
+		ID:          tid("conv-visitor-own-dm"),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: ownDMKey,
+		ProjectID:   &f.projA,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, ownDMConv))
+
+	// (b) Visitor's DM with agentB (in ungranted projB) -> REFUSED.
+	foreignDMKey := "dm:agent:" + f.agentB.ID + ":user:" + visitorID
+	foreignDMConv := &store.Conversation{
+		ID:          tid("conv-visitor-foreign-dm"),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: foreignDMKey,
+		ProjectID:   &f.projB,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, foreignDMConv))
+
+	// (c) Another user's DM with agentA -> REFUSED.
+	otherDMKey := "dm:agent:" + f.agentA.ID + ":user:" + f.member
+	otherDMConv := &store.Conversation{
+		ID:          tid("conv-other-user-dm"),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: otherDMKey,
+		ProjectID:   &f.projA,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, otherDMConv))
+
+	// (d) Group conversation in projA -> REFUSED.
+	groupConv := &store.Conversation{
+		ID:          tid("conv-projA-group"),
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + f.projA + ":topic-1",
+		ProjectID:   &f.projA,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, groupConv))
+
+	// 2. Open stream as visitor.
+	sCtx, sCancel := context.WithCancel(ctx)
+	defer sCancel()
+	resp, frames, cleanup := startUserMessagesSSEWithIdentity(t, f.srv, sCtx, "", visitor)
+	defer cleanup()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	now := time.Now().UTC()
+
+	// Publish group message -> must NOT be delivered.
+	ep.PublishChatMemberMessage(ctx, &store.Message{
+		ID:              "v-msg-group",
+		ProjectID:       f.projA,
+		Sender:          "agent:" + f.agentA.Slug,
+		SenderID:        f.agentA.ID,
+		Recipient:       "thread:topic-1",
+		Msg:             "group msg",
+		Type:            "instruction",
+		ConversationID:  groupConv.ID,
+		ConversationSeq: 1,
+		CreatedAt:       now,
+	}, nil, nil, []string{visitorID})
+
+	// Publish foreign-project DM -> must NOT be delivered.
+	ep.PublishUserMessage(ctx, &store.Message{
+		ID:              "v-msg-foreign-dm",
+		ProjectID:       f.projB,
+		Sender:          "agent:" + f.agentB.Slug,
+		SenderID:        f.agentB.ID,
+		Recipient:       "user:" + visitorID,
+		RecipientID:     visitorID,
+		AgentID:         f.agentB.ID,
+		Msg:             "foreign project dm",
+		Type:            "instruction",
+		ConversationID:  foreignDMConv.ID,
+		ConversationSeq: 1,
+		CreatedAt:       now,
+	}, nil, nil)
+
+	// Publish another user's DM addressed to visitorID (crafted/stale) -> must NOT be delivered.
+	ep.PublishUserMessage(ctx, &store.Message{
+		ID:              "v-msg-other-dm",
+		ProjectID:       f.projA,
+		Sender:          "agent:" + f.agentA.Slug,
+		SenderID:        f.agentA.ID,
+		Recipient:       "user:" + visitorID,
+		RecipientID:     visitorID,
+		AgentID:         f.agentA.ID,
+		Msg:             "other user dm",
+		Type:            "instruction",
+		ConversationID:  otherDMConv.ID,
+		ConversationSeq: 1,
+		CreatedAt:       now,
+	}, nil, nil)
+
+	// Publish visitor's own DM in granted projA -> MUST be delivered!
+	ep.PublishUserMessage(ctx, &store.Message{
+		ID:              "v-msg-own-dm",
+		ProjectID:       f.projA,
+		Sender:          "agent:" + f.agentA.Slug,
+		SenderID:        f.agentA.ID,
+		Recipient:       "user:" + visitorID,
+		RecipientID:     visitorID,
+		AgentID:         f.agentA.ID,
+		Msg:             "hello visitor",
+		Type:            "instruction",
+		Channel:         "web",
+		ThreadID:        ownDMKey,
+		ConversationID:  ownDMConv.ID,
+		ConversationSeq: 5,
+		CreatedAt:       now,
+	}, nil, []artifacts.MessageRef{{ArtifactID: "art-v", Seq: 1}})
+
+	fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+	require.True(t, ok)
+	assert.Equal(t, "message", fr.Event)
+	var ev UserMessageEvent
+	require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
+	assert.Equal(t, "v-msg-own-dm", ev.ID)
+	assert.Equal(t, ownDMConv.ID, ev.ConversationID)
+	assert.Equal(t, string(eventfeed.EncodeCursor(ownDMConv.ID, 5)), ev.Cursor)
+	assert.Nil(t, ev.Metadata, "visitor stream must strip session-only artifact metadata")
+
+	// 3. Revoke visitor's grant and publish membershipChanged -> stream ends with event: error.
+	require.NoError(t, f.s.DeleteRoleBinding(ctx, visitorGrant.ID))
+	f.srv.publishMembershipChanged(visitorID, f.projA)
+
+	closedFrames := waitUserSSEClosed(t, frames, 3*time.Second)
+	require.NotEmpty(t, closedFrames)
+	assert.Equal(t, "error", closedFrames[len(closedFrames)-1].Event)
 }
