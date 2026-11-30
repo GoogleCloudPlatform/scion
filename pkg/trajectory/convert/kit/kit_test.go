@@ -1081,3 +1081,29 @@ func TestSanitizeUTF8_MatchesJSONRoundTripAndPreservesRunLength(t *testing.T) {
 		t.Fatalf("DuplicateUsageSkipped = %d, want 0", s1.DuplicateUsageSkipped)
 	}
 }
+
+func TestSortFiles_TransitiveForMixedKinds(t *testing.T) {
+	const p = ".gemini/antigravity/state.vscdb"
+	s0 := convert.File{NativeRelativePath: p, Kind: telemetrycontract.TrajectoryArtifactKindSnapshot, Generation: 0}
+	s2 := convert.File{NativeRelativePath: p, Kind: telemetrycontract.TrajectoryArtifactKindSnapshot, Generation: 2}
+	j1 := convert.File{NativeRelativePath: p, Kind: telemetrycontract.TrajectoryArtifactKindJSONLAppend, Generation: 1}
+
+	perms := [][]convert.File{
+		{s0, s2, j1},
+		{s0, j1, s2},
+		{s2, s0, j1},
+		{s2, j1, s0},
+		{j1, s0, s2},
+		{j1, s2, s0},
+	}
+	for i, perm := range perms {
+		got := kit.SortFiles(perm)
+		if len(got) != 3 ||
+			got[0].Kind != telemetrycontract.TrajectoryArtifactKindJSONLAppend || got[0].Generation != 1 ||
+			got[1].Kind != telemetrycontract.TrajectoryArtifactKindSnapshot || got[1].Generation != 2 ||
+			got[2].Kind != telemetrycontract.TrajectoryArtifactKindSnapshot || got[2].Generation != 0 {
+			t.Errorf("permutation %d: got [(%s,%d), (%s,%d), (%s,%d)], want [(jsonl_append,1), (snapshot,2), (snapshot,0)]",
+				i, got[0].Kind, got[0].Generation, got[1].Kind, got[1].Generation, got[2].Kind, got[2].Generation)
+		}
+	}
+}

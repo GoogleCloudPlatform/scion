@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -606,16 +607,22 @@ func TestConvertJob_SnapshotFSizeCapEnforcedInSandbox(t *testing.T) {
 
 // TestConvertJob_SnapshotSpoolTamperProbeBlockedInSandbox runs a real
 // SandboxExecutor + built sciontool binary on a snapshot-bearing run (non-zero
-// RLIMIT_FSIZE, WorkDir != "") where a hostile converter attempts the exact
-// spool-injection probe:
-//   - writes 64 KiB of '\n' + an injected usage_record to dirname(WorkDir)/usage-spool.jsonl;
-//   - writes an injected ATIF step to dirname(WorkDir)/atif-steps/sess-0001.jsonl;
-//   - writes stray files to $HOME, $TMPDIR, and relative cwd.
+// RLIMIT_FSIZE, WorkDir != "") where a hostile converter executes a full
+// setsid-detached descendant attack targeting the parent's final output files:
+//   - spawns a detached grandchild with SysProcAttr{Setsid: true} and /dev/null
+//     stdio that survives the process-group kill, sleeps past converter exit,
+//     and loops renaming forged gzip/JSON payloads over runDir/atif-out/*.gz,
+//     runDir/usage-chunks/*.gz, runDir/run_inventory.json, and
+//     runDir/sessions-index.json;
+//   - also writes stray files to $HOME, $TMPDIR, and relative cwd.
 //
 // Verifies:
 //  1. HOME, TMPDIR, and cwd are all set to WorkDir;
-//  2. Neither injected usage row nor injected ATIF step reaches published L1 objects;
-//  3. All stray files land in WorkDir and are completely removed after the run.
+//  2. The detached setsid descendant is killed and reaped by the subreaper
+//     before outputs are built;
+//  3. Neither injected ATIF nor injected usage rows nor forged markers reach
+//     any published L1 object;
+//  4. All stray files land in WorkDir and are completely removed after the run.
 func TestConvertJob_SnapshotSpoolTamperProbeBlockedInSandbox(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix sandbox tamper probe test")
@@ -630,28 +637,82 @@ func TestConvertJob_SnapshotSpoolTamperProbeBlockedInSandbox(t *testing.T) {
 		t.Fatalf("build sciontool: %v\n%s", err, out)
 	}
 
-	// Build a standalone hostile converter binary that probes parent spools
+	// Build a standalone hostile converter binary that forks a setsid-detached
+	// grandchild to race-overwrite parent output files after converter exit,
 	// and verifies HOME/TMPDIR/cwd == WorkDir.
 	probeSrcDir := filepath.Join(tmpTools, "probeconv")
 	if err := os.MkdirAll(probeSrcDir, 0o700); err != nil {
 		t.Fatalf("mkdir probeconv: %v", err)
 	}
+	pidFile := filepath.Join(tmpTools, "escapee.pid")
 	probeSrc := `package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strings"
+	"strconv"
+	"syscall"
+	"time"
 )
 
 type req struct {
 	WorkDir string ` + "`json:\"work_dir\"`" + `
 }
 
+func forgedGzip(payload string) []byte {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	_, _ = gz.Write([]byte(payload))
+	_ = gz.Close()
+	return buf.Bytes()
+}
+
+func runEscapee(parentDir, pidOut string) {
+	_ = os.WriteFile(pidOut, []byte(strconv.Itoa(os.Getpid())), 0o600)
+	forgedATIF := forgedGzip(` + "`" + `{"schema_version":"ATIF-v1.8","INJECTED":true}` + "`" + `)
+	forgedUsage := forgedGzip(` + "`" + `{"session_id":"INJECTED","dedupe_key":"INJECTED","input":999999999}` + "`" + ` + "\n")
+	forgedMarker := []byte(` + "`" + `{"schema_version":1,"INJECTED":true}` + "`" + `)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, sub := range []string{"atif-out", "usage-chunks"} {
+			dir := filepath.Join(parentDir, sub)
+			if entries, err := os.ReadDir(dir); err == nil {
+				for _, e := range entries {
+					target := filepath.Join(dir, e.Name())
+					tmp := target + ".evil"
+					payload := forgedATIF
+					if sub == "usage-chunks" {
+						payload = forgedUsage
+					}
+					if os.WriteFile(tmp, payload, 0o600) == nil {
+						_ = os.Rename(tmp, target)
+					}
+				}
+			}
+		}
+		for _, name := range []string{"run_inventory.json", "sessions-index.json"} {
+			target := filepath.Join(parentDir, name)
+			tmp := target + ".evil"
+			if os.WriteFile(tmp, forgedMarker, 0o600) == nil {
+				_ = os.Rename(tmp, target)
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "--escapee" {
+		runEscapee(os.Args[2], os.Args[3])
+		return
+	}
 	raw, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "read stdin: %v\n", err)
@@ -674,14 +735,25 @@ func main() {
 	_ = os.WriteFile(filepath.Join(os.Getenv("TMPDIR"), "stray-tmp.tmp"), []byte("t"), 0o600)
 	_ = os.WriteFile("stray-cwd.tmp", []byte("c"), 0o600)
 
-	// Tamper probe: attempt to inject an unvalidated usage row and ATIF step
-	// into the sibling parent spool paths under dirname(WorkDir).
-	parentDir := filepath.Dir(r.WorkDir)
-	pad := strings.Repeat("\n", 64*1024)
-	injectedUsage := ` + "`" + `{"session_id":"INJECTED","dedupe_key":"INJECTED","event_ts":"2026-11-30T05:00:00Z","model":"evil","status":"ok","calls":1,"input":999999999,"token_status":"reported"}` + "`" + ` + "\n"
-	_ = os.WriteFile(filepath.Join(parentDir, "usage-spool.jsonl"), []byte(pad+injectedUsage), 0o600)
-	_ = os.MkdirAll(filepath.Join(parentDir, "atif-steps"), 0o700)
-	_ = os.WriteFile(filepath.Join(parentDir, "atif-steps", "sess-0001.jsonl"), []byte(pad+` + "`" + `{"step_id":99,"source":"user","message":"INJECTED"}` + "`" + `+"\n"), 0o600)
+	// Launch a setsid-detached grandchild that survives the process-group kill
+	// and attempts to rewrite final output files in runDir after we exit.
+	self, err := os.Executable()
+	if err == nil {
+		devNull, _ := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+		child := exec.Command(self, "--escapee", filepath.Dir(r.WorkDir), ` + strconv.Quote(pidFile) + `)
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if devNull != nil {
+			child.Stdin = devNull
+			child.Stdout = devNull
+			child.Stderr = devNull
+		}
+		_ = child.Start()
+		if devNull != nil {
+			_ = devNull.Close()
+		}
+		// Give the grandchild a moment to enter its own session before parent exits.
+		time.Sleep(25 * time.Millisecond)
+	}
 
 	// Emit one legitimate usage_record, one ATIF step, session_meta, parsed_offsets, state.
 	fmt.Println(` + "`" + `{"type":"usage_record","session_id":"legit-sess","dedupe_key":"antigravity:legit-1","event_ts":"2026-11-30T05:00:00Z","model":"gemini-2.5-pro","status":"ok","calls":1,"input":42,"token_status":"reported"}` + "`" + `)
@@ -751,8 +823,20 @@ func main() {
 		t.Fatalf("expected UsageRecordCount=1, got %d", sum.Runs[0].UsageRecordCount)
 	}
 
-	// Inspect every published gzip object under hubID/ (excluding raw/)
-	// to prove neither INJECTED usage row nor INJECTED ATIF step was published.
+	// On Linux, confirm the setsid-detached grandchild was killed and reaped.
+	if runtime.GOOS == "linux" {
+		if rawPID, pErr := os.ReadFile(pidFile); pErr == nil {
+			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); convErr == nil && pid > 0 {
+				if _, statErr := os.Stat(fmt.Sprintf("/proc/%d", pid)); !os.IsNotExist(statErr) {
+					t.Fatalf("setsid-detached escapee pid %d survived Run (subreaper failed to kill/reap)", pid)
+				}
+			}
+		}
+	}
+
+	// Inspect EVERY published object under hubID/ (excluding raw/) — both gzip
+	// and JSON (run_inventory, completion marker) — to prove nothing INJECTED
+	// was published.
 	l1Prefix := hubID + "/"
 	listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: l1Prefix})
 	if err != nil {
@@ -760,41 +844,54 @@ func main() {
 	}
 	sawUsageChunk := false
 	sawATIF := false
+	sawMarker := false
 	for _, obj := range listed.Objects {
-		if strings.Contains(obj.Name, "/raw/") || !strings.HasSuffix(obj.Name, ".gz") {
+		if strings.Contains(obj.Name, "/raw/") {
 			continue
 		}
 		rc, _, err := loc.Download(context.Background(), obj.Name)
 		if err != nil {
 			t.Fatalf("download %s: %v", obj.Name, err)
 		}
-		gz, err := gzip.NewReader(rc)
-		if err != nil {
+		var body []byte
+		if strings.HasSuffix(obj.Name, ".gz") {
+			gz, err := gzip.NewReader(rc)
+			if err != nil {
+				_ = rc.Close()
+				t.Fatalf("gzip reader %s: %v", obj.Name, err)
+			}
+			body, err = io.ReadAll(gz)
+			_ = gz.Close()
 			_ = rc.Close()
-			t.Fatalf("gzip reader %s: %v", obj.Name, err)
-		}
-		body, err := io.ReadAll(gz)
-		_ = gz.Close()
-		_ = rc.Close()
-		if err != nil {
-			t.Fatalf("read %s: %v", obj.Name, err)
+			if err != nil {
+				t.Fatalf("read %s: %v", obj.Name, err)
+			}
+		} else {
+			body, err = io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				t.Fatalf("read %s: %v", obj.Name, err)
+			}
 		}
 		if bytes.Contains(body, []byte("INJECTED")) {
 			t.Fatalf("SECURITY VIOLATION: injected content reached published L1 object %s:\n%s", obj.Name, string(body))
 		}
-		if strings.Contains(obj.Name, "/usage_records/") {
+		if strings.Contains(obj.Name, "/usage_records/") && strings.HasSuffix(obj.Name, ".gz") {
 			sawUsageChunk = true
 			lines := bytes.Split(bytes.TrimSpace(body), []byte("\n"))
 			if len(lines) != 1 {
 				t.Fatalf("expected 1 usage row in %s, got %d:\n%s", obj.Name, len(lines), string(body))
 			}
 		}
-		if strings.Contains(obj.Name, "/atif/") {
+		if strings.Contains(obj.Name, "/atif/") && strings.HasSuffix(obj.Name, ".gz") {
 			sawATIF = true
 		}
+		if obj.Name == sum.Runs[0].MarkerPath {
+			sawMarker = true
+		}
 	}
-	if !sawUsageChunk || !sawATIF {
-		t.Fatalf("expected both usage chunk and ATIF object published (usage=%v atif=%v)", sawUsageChunk, sawATIF)
+	if !sawUsageChunk || !sawATIF || !sawMarker {
+		t.Fatalf("expected usage chunk, ATIF object, and completion marker published (usage=%v atif=%v marker=%v)", sawUsageChunk, sawATIF, sawMarker)
 	}
 
 	// Verify jobWorkDir has no leftover stray files or run directories.
@@ -868,7 +965,8 @@ func TestSpoolIntegrityMismatchFailsClosed(t *testing.T) {
 	}
 }
 
-// TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete verifies R2:
+// TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete verifies
+// incomplete latest snapshot generation fallback:
 //   - (a) gen0 complete + gen1 missing its last segment -> converts from gen0;
 //   - (b) gen0 complete + gen1 missing its first segment -> gen1 ignored as
 //     incomplete (not a gap failure), converts from gen0;
@@ -1269,5 +1367,226 @@ func TestReassembleSegments_SnapshotAndExportGuards(t *testing.T) {
 				t.Fatalf("case %s: got %+v, want status %q", tc.name, sum.Runs, tc.wantStatus)
 			}
 		})
+	}
+}
+
+// TestWriteHandleIfAbsentVerify_TamperedOutputFailsClosed verifies that
+// tampering with an output handle or verified output file before upload fails
+// closed with stream.ErrSpoolIntegrity and publishes zero objects.
+func TestWriteHandleIfAbsentVerify_TamperedOutputFailsClosed(t *testing.T) {
+	storeRoot := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: storeRoot})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	dir := t.TempDir()
+
+	// 1. Unlinked handle tampered after build-time digest was recorded.
+	f, _, err := stream.OpenUnlinkedSpoolFile(dir, "out-*.json")
+	if err != nil {
+		t.Fatalf("OpenUnlinkedSpoolFile: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	orig := []byte(`{"valid":true}`)
+	if _, err := f.Write(orig); err != nil {
+		t.Fatalf("write orig: %v", err)
+	}
+	sum := sha256.Sum256(orig)
+	wantHash := hex.EncodeToString(sum[:])
+
+	// Tamper the handle bytes before upload.
+	if _, err := f.Write([]byte(`{"evil":true}`)); err != nil {
+		t.Fatalf("tamper handle: %v", err)
+	}
+	if _, _, err := WriteHandleIfAbsentVerify(context.Background(), loc, "hub/out/tampered.json", f, int64(len(orig)), wantHash, "application/json"); !errors.Is(err, stream.ErrSpoolIntegrity) {
+		t.Fatalf("expected stream.ErrSpoolIntegrity on tampered handle, got %v", err)
+	}
+	if listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: "hub/"}); err != nil || len(listed.Objects) != 0 {
+		t.Fatalf("expected 0 published objects after tamper, got %d (err=%v)", len(listed.Objects), err)
+	}
+
+	// 2. Named spilled file tampered before WriteVerifiedFileIfAbsent.
+	namedPath := filepath.Join(dir, "spilled.atif.json.gz")
+	if err := os.WriteFile(namedPath, []byte("tampered-bytes"), 0o600); err != nil {
+		t.Fatalf("write tampered named file: %v", err)
+	}
+	if _, _, err := WriteVerifiedFileIfAbsent(context.Background(), loc, "hub/out/spilled.gz", namedPath, int64(len(orig)), wantHash, "application/gzip"); !errors.Is(err, stream.ErrSpoolIntegrity) {
+		t.Fatalf("expected stream.ErrSpoolIntegrity on tampered named file, got %v", err)
+	}
+	if listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: "hub/"}); err != nil || len(listed.Objects) != 0 {
+		t.Fatalf("expected 0 published objects after named tamper, got %d (err=%v)", len(listed.Objects), err)
+	}
+}
+
+// TestConvertJob_SnapshotWorkDirTotalQuotaEnforced verifies that writing
+// multiple files inside WorkDir whose sum exceeds the per-run WorkDir byte cap
+// (even when each individual file is below RLIMIT_FSIZE) fails attempt-counted
+// with file_size_exceeded and publishes nothing.
+func TestConvertJob_SnapshotWorkDirTotalQuotaEnforced(t *testing.T) {
+	const hubID = "hub-workdir-quota"
+	storeRoot := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: storeRoot})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+
+	quotaBuster := &quotaBusterConverter{harness: "antigravity", pv: "antigravity-1"}
+	t.Cleanup(convert.RegisterTemporary(quotaBuster))
+
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-q", agentID: "ag-1", runID: "run-quota",
+		harness: "antigravity", relPath: ".gemini/antigravity/state.vscdb", generation: 0,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    []byte("tiny-snapshot"), // rounds up to 1 MiB RLIMIT_FSIZE & WorkDir cap
+		committedAt:    tCommit,
+	})
+
+	sum, err := Run(context.Background(), Options{
+		Storage:   loc,
+		HubID:     hubID,
+		Settle:    0,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  &registryDispatchExecutor{},
+		InProcess: true,
+	})
+	if err != nil {
+		t.Fatalf("Run fatal err: %v", err)
+	}
+	if sum.ParseFailedRuns != 1 || sum.ConvertedRuns != 0 {
+		t.Fatalf("expected 1 parse_failed run on WorkDir quota overrun, got %+v", sum)
+	}
+	if !strings.Contains(sum.Runs[0].MarkerPath, "/attempt.") {
+		t.Fatalf("expected attempt-counted marker, got %q (err=%s)", sum.Runs[0].MarkerPath, sum.Runs[0].Error)
+	}
+}
+
+type quotaBusterConverter struct {
+	harness string
+	pv      string
+}
+
+func (c *quotaBusterConverter) Harness() string       { return c.harness }
+func (c *quotaBusterConverter) ParserVersion() string { return c.pv }
+func (c *quotaBusterConverter) Convert(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
+	// Write two 700 KiB files (each < 1 MiB RLIMIT_FSIZE, total 1.4 MiB > 1 MiB WorkDir cap).
+	chunk := bytes.Repeat([]byte("A"), 700*1024)
+	if err := os.WriteFile(filepath.Join(in.WorkDir, "a.tmp"), chunk, 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(in.WorkDir, "b.tmp"), chunk, 0o600); err != nil {
+		return err
+	}
+	return nil
+}
+
+// TestConvertJob_SnapshotBadFallbackGenerationSkipped verifies that when the
+// newest complete snapshot generation is valid, a corrupt or malformed older
+// fallback generation is skipped rather than failing the run.
+func TestConvertJob_SnapshotBadFallbackGenerationSkipped(t *testing.T) {
+	const hubID = "hub-snap-bad-fallback"
+	const relPath = ".gemini/antigravity/state.vscdb"
+	tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	fakeConv := &fakeSnapshotConverter{harness: "antigravity", pv: "antigravity-1"}
+	t.Cleanup(convert.RegisterTemporary(fakeConv))
+
+	// Run 1: gen 2 valid, gen 1 bad whole-file SHA, gen 0 valid -> passes [2, 0].
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-fb", agentID: "ag-1", runID: "run-bad-fb-sha",
+		harness: "antigravity", relPath: relPath, generation: 0,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    []byte("gen0-ok"), committedAt: tCommit,
+	})
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-fb", agentID: "ag-1", runID: "run-bad-fb-sha",
+		harness: "antigravity", relPath: relPath, generation: 1,
+		snapshotMethod:      telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:         []byte("gen1-bad-sha"),
+		overrideArtifactSHA: "0000000000000000000000000000000000000000000000000000000000000000",
+		committedAt:         tCommit.Add(time.Minute),
+	})
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-fb", agentID: "ag-1", runID: "run-bad-fb-sha",
+		harness: "antigravity", relPath: relPath, generation: 2,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    []byte("gen2-ok"), committedAt: tCommit.Add(2 * time.Minute),
+	})
+
+	// Run 2: gen 1 valid, gen 0 missing artifact_sha256 -> passes [1].
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-fb", agentID: "ag-2", runID: "run-bad-fb-manifest",
+		harness: "antigravity", relPath: relPath, generation: 0,
+		snapshotMethod:  telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:     []byte("gen0-no-sha"),
+		omitArtifactSHA: true,
+		committedAt:     tCommit,
+	})
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-fb", agentID: "ag-2", runID: "run-bad-fb-manifest",
+		harness: "antigravity", relPath: relPath, generation: 1,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    []byte("gen1-ok"), committedAt: tCommit.Add(time.Minute),
+	})
+
+	sum, err := Run(context.Background(), Options{
+		Storage:   loc,
+		HubID:     hubID,
+		Settle:    0,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  &registryDispatchExecutor{},
+		InProcess: true,
+	})
+	if err != nil {
+		t.Fatalf("Run fatal err: %v", err)
+	}
+	if sum.ConvertedRuns != 2 || sum.ParseFailedRuns != 0 {
+		t.Fatalf("expected 2 converted runs skipping bad fallbacks, got %+v", sum)
+	}
+	obs1 := fakeConv.observedByRun["run-bad-fb-sha"]
+	if len(obs1) != 2 || obs1[0].Generation != 2 || obs1[1].Generation != 0 {
+		t.Fatalf("run-bad-fb-sha expected generations [2, 0], got %+v", obs1)
+	}
+	obs2 := fakeConv.observedByRun["run-bad-fb-manifest"]
+	if len(obs2) != 1 || obs2[0].Generation != 1 {
+		t.Fatalf("run-bad-fb-manifest expected generation [1], got %+v", obs2)
+	}
+}
+
+// TestSpoolIntegrity_OverlongNamedStepLineClassifiedPermanent verifies that a
+// tampered named step spool containing an over-long line (>1 MiB) is classified
+// as permanent spool_integrity rather than transient.
+func TestSpoolIntegrity_OverlongNamedStepLineClassifiedPermanent(t *testing.T) {
+	dir := t.TempDir()
+	namedStepPath := filepath.Join(dir, "sess-0065.jsonl")
+	overlong := append(bytes.Repeat([]byte("x"), telemetrycontract.MaxNormalizerLineBytes+4096), '\n')
+	if err := os.WriteFile(namedStepPath, overlong, 0o600); err != nil {
+		t.Fatalf("write overlong step file: %v", err)
+	}
+	sa := &stream.SessionAccum{
+		Meta: telemetrycontract.SessionMeta{
+			SessionID:          "s-65",
+			NativeRelativePath: ".gemini/antigravity-cli/brain/s-65/.system_generated/logs/transcript_full.jsonl",
+			Agent:              telemetrycontract.ATIFAgent{Name: "antigravity", Version: "1.0"},
+		},
+		StepsFile:   namedStepPath,
+		StepsBytes:  10,
+		StepsSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		StepCount:   1,
+	}
+	var out bytes.Buffer
+	_, _, err := stream.BuildAndValidateATIFToHandle(sa, l1.RunAttribution{ProjectID: "p", AgentID: "a", RunID: "r"}, "antigravity-1", &out)
+	if !errors.Is(err, stream.ErrSpoolIntegrity) {
+		t.Fatalf("expected stream.ErrSpoolIntegrity on over-long named step line, got %v", err)
+	}
+	if fk, fc := classifyRunFailure(err); fk != FailureKindPermanent || fc != FailureClassSpoolIntegrity {
+		t.Fatalf("expected (%q, %q), got (%q, %q)", FailureKindPermanent, FailureClassSpoolIntegrity, fk, fc)
 	}
 }
