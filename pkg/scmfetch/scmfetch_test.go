@@ -325,3 +325,104 @@ func TestExtractTarGz_UnknownFileSizeTreeVerification(t *testing.T) {
 		t.Errorf("ExtractResult = %+v, want 1 file / %d bytes", res, len(content))
 	}
 }
+
+func TestExtractTarGz_TopDirContainsAndSizeCheck(t *testing.T) {
+	makeTar := func(topDir string, files map[string][]byte) []byte {
+		var buf bytes.Buffer
+		gzw := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gzw)
+		_ = tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeDir,
+			Name:     topDir + "/",
+			Mode:     0o755,
+		})
+		for name, body := range files {
+			_ = tw.WriteHeader(&tar.Header{
+				Typeflag: tar.TypeReg,
+				Name:     topDir + "/" + name,
+				Mode:     0o644,
+				Size:     int64(len(body)),
+			})
+			_, _ = tw.Write(body)
+		}
+		_ = tw.Close()
+		_ = gzw.Close()
+		return buf.Bytes()
+	}
+
+	const shaPrefix = "53b64fde053d"
+	content := []byte("hello bitbucket\n")
+
+	t.Run("matching top-dir and matching size succeeds", func(t *testing.T) {
+		raw := makeTar("ws-repo-"+shaPrefix, map[string][]byte{"sub/file.txt": content})
+		root, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+
+		tree := &scmfetch.Tree{
+			Files: []scmfetch.File{{Path: "file.txt", Mode: 0o644, Size: int64(len(content))}},
+		}
+		res, err := scmfetch.ExtractTarGz(bytes.NewReader(raw), root, scmfetch.TarExtractOptions{
+			Provider:              scm.Bitbucket,
+			Repo:                  "ws/repo",
+			SubPath:               "sub",
+			RequireTopDirContains: shaPrefix,
+			Tree:                  tree,
+			Limits:                scmfetch.ImportHostedLimits(),
+		})
+		if err != nil {
+			t.Fatalf("ExtractTarGz err = %v", err)
+		}
+		if res.Files != 1 || res.Bytes != int64(len(content)) {
+			t.Errorf("ExtractResult = %+v, want 1 file / %d bytes", res, len(content))
+		}
+	})
+
+	t.Run("mismatched top-dir fails with KindUpstream", func(t *testing.T) {
+		raw := makeTar("ws-repo-deadbeef0000", map[string][]byte{"sub/file.txt": content})
+		root, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+
+		_, err = scmfetch.ExtractTarGz(bytes.NewReader(raw), root, scmfetch.TarExtractOptions{
+			Provider:              scm.Bitbucket,
+			Repo:                  "ws/repo",
+			SubPath:               "sub",
+			RequireTopDirContains: shaPrefix,
+			Limits:                scmfetch.ImportHostedLimits(),
+		})
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
+			t.Fatalf("err = %v, want KindUpstream", err)
+		}
+	})
+
+	t.Run("mismatched file size against tree fails with KindUpstream", func(t *testing.T) {
+		raw := makeTar("ws-repo-"+shaPrefix, map[string][]byte{"sub/file.txt": content})
+		root, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+
+		tree := &scmfetch.Tree{
+			Files: []scmfetch.File{{Path: "file.txt", Mode: 0o644, Size: int64(len(content)) + 5}},
+		}
+		_, err = scmfetch.ExtractTarGz(bytes.NewReader(raw), root, scmfetch.TarExtractOptions{
+			Provider:              scm.Bitbucket,
+			Repo:                  "ws/repo",
+			SubPath:               "sub",
+			RequireTopDirContains: shaPrefix,
+			Tree:                  tree,
+			Limits:                scmfetch.ImportHostedLimits(),
+		})
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
+			t.Fatalf("err = %v, want KindUpstream", err)
+		}
+	})
+}
