@@ -720,6 +720,51 @@ func OrderSessions(sessions map[string]*SessionAccum, harness, harnessVersion st
 	return list
 }
 
+// AssignATIFObjects computes the deterministic ATIF object path for every
+// eligible ATIF-emitting session in ordered (as returned by OrderSessions).
+//
+// Per contract-v3 §G (ATIF session_key collisions):
+//   - The first ATIF-emitting session for a given native_relative_path keeps
+//     l1.SessionKey(native_relative_path) = sha256(path)[:16].
+//   - Each subsequent colliding session in deterministic session order uses
+//     l1.SessionKeyWithSessionID(native_relative_path, session_id) =
+//     sha256(path + "\x00" + session_id)[:16].
+//   - No session's ATIF is dropped for a key collision, and runs without
+//     collisions produce byte-identical paths.
+//
+// Both pkg/trajectory/convjob (production) and VerifyConverterStream (kittest
+// oracle) call this single function so ATIF assignment cannot drift.
+func AssignATIFObjects(
+	ordered []*SessionAccum,
+	hubID, projectID, agentID, runID, parserVersion string,
+	inventorySeq int,
+) map[string]string {
+	atifPathByID := make(map[string]string, len(ordered))
+	usedSessionKeys := make(map[string]struct{}, len(ordered))
+	for _, sa := range ordered {
+		if !sa.ShouldEmitATIF() {
+			continue
+		}
+		sk := l1.SessionKey(sa.Meta.NativeRelativePath)
+		if _, dupKey := usedSessionKeys[sk]; dupKey {
+			sk = l1.SessionKeyWithSessionID(sa.Meta.NativeRelativePath, sa.Meta.SessionID)
+		}
+		usedSessionKeys[sk] = struct{}{}
+		atifPathByID[sa.Meta.SessionID] = l1.ATIFObjectPath(
+			hubID,
+			projectID,
+			agentID,
+			runID,
+			sk,
+			parserVersion,
+			inventorySeq,
+			telemetrycontract.ATIFFileFormatJSON,
+			telemetrycontract.TrajectoryContentEncodingGzip,
+		)
+	}
+	return atifPathByID
+}
+
 // BuildAndValidateATIFToFile streams the assembled ATIF-v1.8 JSON trajectory
 // directly into a deterministic gzip file on disk without holding the full
 // steps slice or marshalled JSON in memory.

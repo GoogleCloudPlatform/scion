@@ -130,6 +130,8 @@ func VerifyConverterStream(lines [][]byte, opts VerifyOptions) (VerifyResult, er
 	}
 
 	ordered := OrderSessions(parsed.Sessions, opts.Harness, "verify")
+	atifPathByID := AssignATIFObjects(ordered, "verify-hub", attr.ProjectID, attr.AgentID, attr.RunID, pv, 1)
+	seenATIFPaths := make(map[string]string, len(atifPathByID))
 	atifDir := filepath.Join(workDir, "atif-out")
 	if err := os.MkdirAll(atifDir, 0o700); err != nil {
 		return VerifyResult{}, fmt.Errorf("create atif dir: %w", err)
@@ -156,6 +158,16 @@ func VerifyConverterStream(lines [][]byte, opts VerifyOptions) (VerifyResult, er
 		if !sa.ShouldEmitATIF() {
 			continue
 		}
+		assignedPath := atifPathByID[sa.Meta.SessionID]
+		if assignedPath == "" {
+			res.ATIFErrors = append(res.ATIFErrors, fmt.Sprintf("session %q: missing assigned ATIF object path", sa.Meta.SessionID))
+			continue
+		}
+		if prevSID, dup := seenATIFPaths[assignedPath]; dup {
+			res.ATIFErrors = append(res.ATIFErrors, fmt.Sprintf("session %q: duplicate ATIF object path %q (collides with %q)", sa.Meta.SessionID, assignedPath, prevSID))
+			continue
+		}
+		seenATIFPaths[assignedPath] = sa.Meta.SessionID
 		outFile := filepath.Join(atifDir, fmt.Sprintf("sess-%04d.atif.json.gz", i))
 		if err := BuildAndValidateATIFToFile(sa, attr, pv, outFile); err != nil {
 			res.ATIFErrors = append(res.ATIFErrors, fmt.Sprintf("session %q: %v", sa.Meta.SessionID, err))

@@ -325,42 +325,23 @@ func convertRunIsolated(
 	outcome.StrippedDimensions = parsed.StrippedDims
 	outcome.DuplicateUsageMerged = parsed.DuplicateUsageMerged
 
-	// 3. Order sessions deterministically and precompute ATIF paths/URIs for
-	// sessions that will emit an ATIF object (zero-step sessions, sessions
-	// over the per-run cap, sessions with dropped ATIF steps, and sessions
-	// colliding on session_key degrade to index-only entries without losing
-	// Tier A usage_records).
+	// 3. Order sessions deterministically and assign ATIF object paths via the
+	// shared stream.AssignATIFObjects helper (contract-v3 §G: first session per
+	// native_relative_path keeps sha256(path)[:16]; colliding sessions use
+	// sha256(path + "\x00" + session_id)[:16] so no ATIF is dropped).
 	orderedSessions := orderSessions(parsed.Sessions, snap.Harness, attr.HarnessVersion)
-	sessionURIByID := make(map[string]string, len(orderedSessions))
-	atifPathByID := make(map[string]string, len(orderedSessions))
-	usedSessionKeys := make(map[string]struct{}, len(orderedSessions))
-	for _, sa := range orderedSessions {
-		if !sa.ShouldEmitATIF() {
-			continue
-		}
-		sk := l1.SessionKey(sa.Meta.NativeRelativePath)
-		if _, dupKey := usedSessionKeys[sk]; dupKey {
-			// Degrade colliding session to index-only rather than failing the
-			// run with a HashConflictError on the shared ATIF object path.
-			streamParser.AddSessionErrors(sa.Meta.SessionID, 1, "session_key collision")
-			sa.ATIFDegraded = true
-			sa.DroppedStepCount++
-			continue
-		}
-		usedSessionKeys[sk] = struct{}{}
-		objPath := l1.ATIFObjectPath(
-			cfg.hubID,
-			snap.Key.ProjectID,
-			snap.Key.AgentID,
-			snap.Key.RunID,
-			sk,
-			parserVersion,
-			snap.InventorySeq,
-			telemetrycontract.ATIFFileFormatJSON,
-			telemetrycontract.TrajectoryContentEncodingGzip,
-		)
-		atifPathByID[sa.Meta.SessionID] = objPath
-		sessionURIByID[sa.Meta.SessionID] = buildTrajectoryURI(cfg.baseURI, objPath)
+	atifPathByID := stream.AssignATIFObjects(
+		orderedSessions,
+		cfg.hubID,
+		snap.Key.ProjectID,
+		snap.Key.AgentID,
+		snap.Key.RunID,
+		parserVersion,
+		snap.InventorySeq,
+	)
+	sessionURIByID := make(map[string]string, len(atifPathByID))
+	for sid, objPath := range atifPathByID {
+		sessionURIByID[sid] = buildTrajectoryURI(cfg.baseURI, objPath)
 	}
 
 	// 4. Stream-build and validate all eligible ATIF objects to disk before
