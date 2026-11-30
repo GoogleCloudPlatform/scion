@@ -1134,14 +1134,29 @@ func TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete(t *testin
 	if got := statusByRun["run-missing-last"].SkippedCorruptGenerations; got != 0 {
 		t.Errorf("run-missing-last SkippedCorruptGenerations = %d, want 0", got)
 	}
+	if !statusByRun["run-missing-last"].NewestSnapshotGenerationSkipped {
+		t.Errorf("run-missing-last NewestSnapshotGenerationSkipped = false, want true")
+	}
 	if got := statusByRun["run-missing-first"].SkippedCorruptGenerations; got != 0 {
 		t.Errorf("run-missing-first SkippedCorruptGenerations = %d, want 0", got)
+	}
+	if !statusByRun["run-missing-first"].NewestSnapshotGenerationSkipped {
+		t.Errorf("run-missing-first NewestSnapshotGenerationSkipped = false, want true")
 	}
 	if got := statusByRun["run-bad-sha-gen1"].SkippedCorruptGenerations; got != 1 {
 		t.Errorf("run-bad-sha-gen1 SkippedCorruptGenerations = %d, want 1", got)
 	}
+	if !statusByRun["run-bad-sha-gen1"].NewestSnapshotGenerationSkipped {
+		t.Errorf("run-bad-sha-gen1 NewestSnapshotGenerationSkipped = false, want true")
+	}
 	if got := statusByRun["run-all-bad-sha"].SkippedCorruptGenerations; got != 2 {
 		t.Errorf("run-all-bad-sha SkippedCorruptGenerations = %d, want 2", got)
+	}
+	if !statusByRun["run-all-bad-sha"].NewestSnapshotGenerationSkipped {
+		t.Errorf("run-all-bad-sha NewestSnapshotGenerationSkipped = false, want true")
+	}
+	if sum.NewestSnapshotGenerationsSkipped != 5 {
+		t.Errorf("summary NewestSnapshotGenerationsSkipped = %d, want 5", sum.NewestSnapshotGenerationsSkipped)
 	}
 	for _, okRun := range []string{"run-missing-last", "run-missing-first", "run-bad-sha-gen1"} {
 		if statusByRun[okRun].Status != RunStatusConverted {
@@ -1636,6 +1651,12 @@ func TestConvertJob_SnapshotBadFallbackGenerationSkipped(t *testing.T) {
 		if r.SkippedCorruptGenerations != 1 {
 			t.Errorf("%s SkippedCorruptGenerations = %d, want 1", r.RunID, r.SkippedCorruptGenerations)
 		}
+		if r.NewestSnapshotGenerationSkipped {
+			t.Errorf("%s NewestSnapshotGenerationSkipped = true, want false (newest gen was valid)", r.RunID)
+		}
+	}
+	if sum.NewestSnapshotGenerationsSkipped != 0 {
+		t.Errorf("summary NewestSnapshotGenerationsSkipped = %d, want 0", sum.NewestSnapshotGenerationsSkipped)
 	}
 	obs1 := fakeConv.observedByRun["run-bad-fb-sha"]
 	if len(obs1) != 2 || obs1[0].Generation != 2 || obs1[1].Generation != 0 {
@@ -1675,5 +1696,77 @@ func TestSpoolIntegrity_OverlongNamedStepLineClassifiedPermanent(t *testing.T) {
 	}
 	if fk, fc := classifyRunFailure(err); fk != FailureKindPermanent || fc != FailureClassSpoolIntegrity {
 		t.Fatalf("expected (%q, %q), got (%q, %q)", FailureKindPermanent, FailureClassSpoolIntegrity, fk, fc)
+	}
+}
+
+// TestConvertJob_SnapshotCorruptBeyondKNotCounted verifies that manifest-error
+// historical generations older than the K newest verified generations are NOT
+// counted in SkippedCorruptGenerations and do not set
+// NewestSnapshotGenerationSkipped.
+func TestConvertJob_SnapshotCorruptBeyondKNotCounted(t *testing.T) {
+	const hubID = "hub-snap-beyond-k"
+	const relPath = ".gemini/antigravity/state.vscdb"
+	tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	fakeConv := &fakeSnapshotConverter{harness: "antigravity", pv: "antigravity-1"}
+	t.Cleanup(convert.RegisterTemporary(fakeConv))
+
+	// gen 0 has a corrupt manifest (missing artifact_sha256), while gen 1 and
+	// gen 2 are valid and K=2 -> gen 0 is beyond K and must not be counted.
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-bk", agentID: "ag-1", runID: "run-beyond-k",
+		harness: "antigravity", relPath: relPath, generation: 0,
+		snapshotMethod:  telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:     []byte("gen0-corrupt-manifest"),
+		omitArtifactSHA: true,
+		committedAt:     tCommit,
+	})
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-bk", agentID: "ag-1", runID: "run-beyond-k",
+		harness: "antigravity", relPath: relPath, generation: 1,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    []byte("gen1-ok"),
+		committedAt:    tCommit.Add(time.Minute),
+	})
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-bk", agentID: "ag-1", runID: "run-beyond-k",
+		harness: "antigravity", relPath: relPath, generation: 2,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    []byte("gen2-ok"),
+		committedAt:    tCommit.Add(2 * time.Minute),
+	})
+
+	sum, err := Run(context.Background(), Options{
+		Storage:                loc,
+		HubID:                  hubID,
+		Settle:                 0,
+		SettleSet:              true,
+		MaxSnapshotGenerations: 2,
+		Now:                    func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:               &registryDispatchExecutor{},
+		InProcess:              true,
+	})
+	if err != nil {
+		t.Fatalf("Run fatal err: %v", err)
+	}
+	if sum.ConvertedRuns != 1 || sum.ParseFailedRuns != 0 {
+		t.Fatalf("expected 1 converted run, got %+v", sum)
+	}
+	if sum.SkippedCorruptGenerations != 0 || sum.Runs[0].SkippedCorruptGenerations != 0 {
+		t.Fatalf("expected 0 SkippedCorruptGenerations for corrupt gen beyond K, got summary=%d run=%d",
+			sum.SkippedCorruptGenerations, sum.Runs[0].SkippedCorruptGenerations)
+	}
+	if sum.NewestSnapshotGenerationsSkipped != 0 || sum.Runs[0].NewestSnapshotGenerationSkipped {
+		t.Fatalf("expected NewestSnapshotGenerationSkipped=false, got summary=%d run=%v",
+			sum.NewestSnapshotGenerationsSkipped, sum.Runs[0].NewestSnapshotGenerationSkipped)
+	}
+	obs := fakeConv.observedByRun["run-beyond-k"]
+	if len(obs) != 2 || obs[0].Generation != 2 || obs[1].Generation != 1 {
+		t.Fatalf("expected generations [2, 1], got %+v", obs)
 	}
 }

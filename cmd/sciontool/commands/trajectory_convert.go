@@ -128,7 +128,7 @@ Exit codes:
 	f.StringVar(&flags.parserVersion, "parser-version", "", "Override the registry parser_version (must be implemented by this binary)")
 	f.BoolVar(&flags.reconvert, "reconvert", false, "Ignore existing completion markers (writes remain create-if-absent with hash verification)")
 	f.IntVar(&flags.maxRuns, "max-runs", 0, "Maximum number of eligible runs to process in this invocation (0 = unlimited)")
-	f.StringVar(&flags.workDir, "work-dir", "", "Scratch directory for per-run spooling (default $TMPDIR; on Cloud Run gen2 /tmp is in-memory and counts against container memory; tmpfs, ext4, or xfs enables spool_mode=o_tmpfile, while overlayfs falls back to create_unlink)")
+	f.StringVar(&flags.workDir, "work-dir", "", "Scratch directory for per-run spooling (default $TMPDIR; snapshot runs peak at ~7x largest snapshot; on Cloud Run gen2 /tmp is memory-backed and counts against container memory — prefer a dedicated size-limited volume where available; tmpfs/ext4/xfs enables spool_mode=o_tmpfile while overlayfs falls back to create_unlink)")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Discover and evaluate eligible runs without writing any objects")
 	f.StringVar(&flags.format, "format", "text", "Output summary format: text or json")
 	f.DurationVar(&flags.timeout, "timeout", convjob.DefaultConverterTimeout, "Per-run converter subprocess wall-clock timeout")
@@ -242,6 +242,9 @@ func writeTrajectoryConvertSummary(w io.Writer, summary *convjob.Summary, format
 	if summary.SkippedCorruptGenerations > 0 {
 		summaryLine += fmt.Sprintf(" skipped_corrupt_generations=%d", summary.SkippedCorruptGenerations)
 	}
+	if summary.NewestSnapshotGenerationsSkipped > 0 {
+		summaryLine += fmt.Sprintf(" newest_snapshot_generations_skipped=%d", summary.NewestSnapshotGenerationsSkipped)
+	}
 	_, err := fmt.Fprintln(w, summaryLine)
 	if err != nil {
 		return err
@@ -278,6 +281,9 @@ func writeTrajectoryConvertSummary(w io.Writer, summary *convjob.Summary, format
 		}
 		if r.SkippedCorruptGenerations > 0 {
 			line += fmt.Sprintf(" skipped_corrupt_generations=%d", r.SkippedCorruptGenerations)
+		}
+		if r.NewestSnapshotGenerationSkipped {
+			line += " newest_snapshot_generation_skipped=true"
 		}
 		if r.Error != "" {
 			line += fmt.Sprintf(" error=%q", r.Error)
