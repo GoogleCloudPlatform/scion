@@ -482,7 +482,9 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 	case "atif_step":
 		if sa, ok := p.out.Sessions[normEnvSessionID]; ok && sa.ATIFDegraded {
 			// Session already degraded (e.g. exceeded ATIF cap or session count
-			// cap); skip remaining steps without failing the run or losing Tier A.
+			// cap); count and skip remaining steps without failing the run or
+			// losing Tier A.
+			sa.DroppedStepCount++
 			return nil
 		}
 		prevStepID := 0
@@ -507,6 +509,7 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 			return err
 		}
 		if sa.ATIFDegraded {
+			sa.DroppedStepCount++
 			return nil
 		}
 		if err := v1_8.ValidateStepJSON(step.Raw); err != nil {

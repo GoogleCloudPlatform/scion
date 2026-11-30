@@ -624,3 +624,32 @@ func TestCheckMemorySlope_RejectsLeakyUsageOnlyConverter(t *testing.T) {
 		})
 	})
 }
+
+func TestValidateOutputLines_Rejects10001FullSessionsEvenWhenConverterUnlimited(t *testing.T) {
+	// A converter configured UnlimitedSessions emitting atif_step for 10,001
+	// sessions must FAIL ValidateOutputLines because the production convert
+	// job's stream parser enforces DefaultMaxSessionsPerRun (10,000) and drops
+	// the 10,001st session's step.
+	const totalSessions = 10_001
+	lines := make([][]byte, 0, totalSessions*2)
+	for i := 0; i < totalSessions; i++ {
+		sid := fmt.Sprintf("s-%05d", i)
+		lines = append(lines, []byte(fmt.Sprintf(
+			`{"type":"atif_step","session_id":%q,"step":{"step_id":1,"source":"user","message":"hi","extra":{"scion":{"scion_input_channel":"unknown"}}}}`,
+			sid,
+		)))
+	}
+	for i := 0; i < totalSessions; i++ {
+		sid := fmt.Sprintf("s-%05d", i)
+		lines = append(lines, []byte(fmt.Sprintf(
+			`{"type":"session_meta","session_id":%q,"native_relative_path":".claude/projects/-w/%s.jsonl","agent":{"name":"claude-code","version":"2.1.0"},"is_subagent":false,"parent_session_id":null}`,
+			sid, sid,
+		)))
+	}
+
+	expectKitTestFailure(t, "dropped 1 atif_step", func(tb testing.TB) {
+		kittest.ValidateOutputLines(tb, "claude", lines, &kittest.ConformanceOptions{
+			MaxSessionsPerRun: kit.UnlimitedSessions,
+		})
+	})
+}

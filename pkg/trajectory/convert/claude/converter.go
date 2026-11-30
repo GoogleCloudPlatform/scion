@@ -711,7 +711,7 @@ func (st *fileState) switchSessionIfNeeded(nextSID, nextParent, nextSubID string
 		st.run.curSession = defaultTarget
 	}
 
-	if nextSID == st.sessionID {
+	if st.run.sessions.NormalizeID(nextSID) == st.sessionID {
 		return nil
 	}
 
