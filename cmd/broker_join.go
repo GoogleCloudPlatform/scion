@@ -228,17 +228,16 @@ func runBrokerJoin(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	gp := projectPath
-	if gp == "" && globalMode {
-		gp = "global"
-	}
-	resolvedPath, _, err := config.ResolveProjectPath(gp)
+	globalDir, err := config.GetGlobalDir()
 	if err != nil {
-		return fmt.Errorf("failed to resolve project path: %w", err)
+		return fmt.Errorf("failed to get global directory: %w", err)
 	}
-	settings, err := config.LoadSettings(resolvedPath)
+	// Load the broker's own global settings so the advertised profiles and
+	// default profile do not depend on any project .scion discovered from
+	// the working directory (ptone/scion#7311).
+	settings, err := config.LoadSettings(globalDir)
 	if err != nil {
-		return fmt.Errorf("failed to load settings: %w", err)
+		return fmt.Errorf("failed to load global settings: %w", err)
 	}
 
 	endpoint := invocationHubEndpoint()
@@ -271,11 +270,6 @@ func runBrokerJoin(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "Warning: failed to migrate legacy credentials: %v\n", migrationErr)
 	} else if migrated {
 		fmt.Fprintf(os.Stderr, "Migrated legacy credentials to %s\n", multiStore.Dir())
-	}
-
-	globalDir, err := config.GetGlobalDir()
-	if err != nil {
-		return fmt.Errorf("failed to get global directory: %w", err)
 	}
 
 	if err := checkBrokerJoinTarget(multiStore, globalDir, hubName, brokerID, brokerJoinForce); err != nil {
