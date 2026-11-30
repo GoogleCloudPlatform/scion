@@ -252,9 +252,11 @@ func TestProgenyListPredicate_NarrowerThanPointRead(t *testing.T) {
 	// The source agent's delegator holds template.read on the record it owns,
 	// and not on the bare kind.
 	record := Resource{Type: "template", ID: src.ID, OwnerID: sourceUser}
-	holds, detail := f.authz.relationshipSourceDelegationHolds(ctx, sourceAgent, record, "template.read")
+	holds, detail, err := f.authz.relationshipSourceDelegationHolds(ctx, sourceAgent, record, "template.read")
+	require.NoError(t, err)
 	require.True(t, holds, "record-level delegation: %s", detail)
-	holds, _ = f.authz.relationshipSourceDelegationHolds(ctx, sourceAgent, Resource{Type: "template"}, "template.read")
+	holds, _, err = f.authz.relationshipSourceDelegationHolds(ctx, sourceAgent, Resource{Type: "template"}, "template.read")
+	require.NoError(t, err)
 	require.False(t, holds, "kind-level delegation")
 
 	d := decidePerm(f.authz, reader, record, ActionRead, "template.read", true)

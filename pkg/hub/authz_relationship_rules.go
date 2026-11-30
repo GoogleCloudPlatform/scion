@@ -584,8 +584,8 @@ func (a *AuthzService) relationshipSourceStage(ctx context.Context, principal Pr
 	}
 	// An agent-owned source must hold the permission through its
 	// delegation chain.
-	if holds, detail := a.relationshipSourceDelegationHolds(ctx, src.OwnerID, resource, permissionID); !holds {
-		return false, detail, nil
+	if holds, detail, err := a.relationshipSourceDelegationHolds(ctx, src.OwnerID, resource, permissionID); !holds {
+		return false, detail, err
 	}
 	return true, "", nil
 }
@@ -641,33 +641,41 @@ func (a *AuthzService) relationshipSourceActive(ctx context.Context, ownerID str
 // source holds permissionID for resource through its delegation chain,
 // using the shared chain evaluation. A user owner has no delegation chain and
 // holds (its activity is checked by relationshipSourceActive). Any lookup
-// failure reports false.
-func (a *AuthzService) relationshipSourceDelegationHolds(ctx context.Context, ownerID string, resource Resource, permissionID string) (bool, string) {
+// failure reports false and returns a non-nil error so callers can tag the
+// deny as indeterminate.
+func (a *AuthzService) relationshipSourceDelegationHolds(ctx context.Context, ownerID string, resource Resource, permissionID string) (bool, string, error) {
 	if a.store == nil {
-		return false, "store not available"
+		return false, "store not available", errors.New("store not available")
 	}
 	agent, err := a.store.GetAgent(ctx, ownerID)
 	if errors.Is(err, store.ErrNotFound) {
-		return true, ""
+		return true, "", nil
 	}
-	if err != nil || agent == nil {
-		return false, "sharing source owner agent lookup failed"
+	if err != nil {
+		return false, "sharing source owner agent lookup failed", err
+	}
+	if agent == nil {
+		return false, "sharing source owner agent lookup failed", errors.New("sharing source owner agent lookup returned nil")
 	}
 	scopeID := agent.ProjectID
 	if rp := resourceProjectScope(resource); rp != "" && rp != scopeID {
 		scopeID = rp
 	}
 	if scopeID == "" {
-		return false, "sharing source owner agent has no project"
+		return false, "sharing source owner agent has no project", nil
 	}
-	allowed, _, err := a.walkDelegationChain(ctx, resource, ActionRead, permissionID, agent.ID, true, store.RoleScopeProject, scopeID, nil)
+	var cause DenyCause
+	allowed, reason, err := a.walkDelegationChainWithCause(ctx, resource, ActionRead, permissionID, agent.ID, true, store.RoleScopeProject, scopeID, nil, &cause)
 	if err != nil {
-		return false, "sharing source owner agent delegation lookup failed"
+		return false, "sharing source owner agent delegation lookup failed", err
+	}
+	if !allowed && (cause == DenyCauseResolutionError || cause == DenyCauseCeilingError) {
+		return false, "sharing source owner agent delegation lookup failed", errors.New(reason)
 	}
 	if !allowed {
-		return false, "sharing source owner agent's delegation does not hold the permission"
+		return false, "sharing source owner agent's delegation does not hold the permission", nil
 	}
-	return true, ""
+	return true, "", nil
 }
 
 // =============================================================================
@@ -1082,7 +1090,7 @@ func (a *AuthzService) ProgenyListPredicate(ctx context.Context, principal Princ
 			// therefore absent here. A point read evaluates the full
 			// resource, so it can admit a source the list omits.
 			for _, id := range admittedPerms {
-				if holds, _ := a.relationshipSourceDelegationHolds(ctx, ownerID, Resource{Type: kind}, id); holds {
+				if holds, _, _ := a.relationshipSourceDelegationHolds(ctx, ownerID, Resource{Type: kind}, id); holds {
 					return true
 				}
 			}

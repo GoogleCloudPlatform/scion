@@ -307,13 +307,13 @@ const (
 	// role-binding resolution (Step 3), role-definition resolution (Step 4),
 	// access-constraint load failure (Step 7c, detected after Step 9 because
 	// the failure there is folded into a deny-all restriction rather than an
-	// early return), and relationship-candidate lookup faults in Step 9
-	// (project access, isCurrentHubMember, progenySourceFor, and
-	// relationshipSourceActive). The bearer gate (evaluateBearerGate) also
-	// sets it when the live project access lookup for a user access token
-	// fails on a store fault, and the delegation-ceiling walk sets it when a
-	// user delegator's relationship authority (the ceiling hop) fails on a
-	// store or resolution lookup fault.
+	// early return), and tagged relationship-candidate lookup faults in
+	// Step 9 (project access, isCurrentHubMember, progenySourceFor,
+	// relationshipSourceActive, and relationshipSourceDelegationHolds). The
+	// bearer gate (evaluateBearerGate) also sets it when the live project
+	// access lookup for a user access token fails on a store fault, and the
+	// delegation-ceiling walk sets it when a user delegator's relationship
+	// authority (the ceiling hop) fails on a tagged lookup fault.
 	DenyCauseResolutionError DenyCause = "resolution_error"
 
 	// DenyCauseCeilingUnrecorded marks a deny where the source credential's
@@ -361,9 +361,15 @@ const (
 // principal kind read, principal, role-binding, role-definition and
 // access-constraint resolution in decide(), relationship-candidate lookup
 // failures (project access, isCurrentHubMember, progenySourceFor,
-// relationshipSourceActive), the user-access-token live project access
-// lookup (evaluateBearerGate), relationship lookup faults on the
-// delegation-ceiling user hop, and the delegation-ceiling error.
+// relationshipSourceActive, relationshipSourceDelegationHolds), the
+// user-access-token live project access lookup (evaluateBearerGate),
+// relationship lookup faults on the delegation-ceiling user hop, and the
+// delegation-ceiling error. Not yet tagged: execution-project admission
+// (executionProjectAdmission, stage 2b), creator-label and
+// material-association relationship facts (creatorLabelCandidate,
+// materialAssociationCandidate, stage 3), and hub-delivery source checks
+// (hubDeliverySourceHolds, stage 4). An empty DenyCause from those
+// candidates does not prove a policy deny.
 func (d Decision) IsIndeterminate() bool {
 	return !d.Allowed && (d.DenyCause == DenyCauseResolutionError || d.DenyCause == DenyCauseCeilingError)
 }
@@ -1122,9 +1128,11 @@ func (a *AuthzService) decide(ctx context.Context, request AuthzRequest) Decisio
 	if !kernelAdmits || request.Explain {
 		rel := a.evaluateRelationshipCandidates(maskAllAuthzMemo(ctx), principal, request.Resource, request.Action, permissionID, restrictions, !request.Explain,
 			&relationshipProjectAccess{memo: admissionMemo, requestCtx: ctx})
-		// A project-access (stage 2c), relationship-fact (stage 3), or
-		// source-active (stage 4) lookup fault that leaves the request denied
-		// is a resolution error, not a policy fact.
+		// A project-access (stage 2c), tagged relationship-fact (stage 3:
+		// isCurrentHubMember, progenySourceFor), or tagged source check
+		// (stage 4: relationshipSourceActive, relationshipSourceDelegationHolds)
+		// lookup fault that leaves the request denied is a resolution error,
+		// not a policy fact.
 		if !kernelAdmits && rel.accepted == nil && (rel.projectAccessFault || rel.lookupFault) {
 			relationshipFault = true
 		}

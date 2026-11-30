@@ -199,15 +199,19 @@ func TestDecision_IsIndeterminate_CeilingPolicyCausesAreDenies(t *testing.T) {
 // progenySourceFor, and relationshipSourceActive.
 type authzLookupFaultStore struct {
 	store.Store
-	getUserErr            error
-	getUserAfter          int32 // if > 0, fail GetUser calls strictly after this count
-	getUserCalls          atomic.Int32
-	getUserErrID          string // if non-empty, fail GetUser only for this ID
-	getAgentErr           error
-	getAgentErrID         string // if non-empty, fail GetAgent only for this ID
-	getGroupBySlugErr     error
-	getGroupMembershipErr error
-	listProgenySecretsErr error
+	getUserErr                   error
+	getUserAfter                 int32 // if > 0, fail GetUser calls strictly after this count
+	getUserCalls                 atomic.Int32
+	getUserErrID                 string // if non-empty, fail GetUser only for this ID
+	getAgentErr                  error
+	getAgentAfter                int32 // if > 0, fail GetAgent calls strictly after this count (for getAgentErrID when set)
+	getAgentCalls                atomic.Int32
+	getAgentErrID                string // if non-empty, fail GetAgent only for this ID
+	getGroupBySlugErr            error
+	getGroupMembershipErr        error
+	listProgenySecretsErr        error
+	getDelegationEdgesErr        error
+	getDelegationEdgesDelegateID string // if non-empty, fail GetDelegationEdgesForDelegate only for this delegateID
 }
 
 func (f *authzLookupFaultStore) GetUser(ctx context.Context, id string) (*store.User, error) {
@@ -225,9 +229,19 @@ func (f *authzLookupFaultStore) GetUser(ctx context.Context, id string) (*store.
 
 func (f *authzLookupFaultStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
 	if f.getAgentErr != nil && (f.getAgentErrID == "" || id == f.getAgentErrID) {
-		return nil, f.getAgentErr
+		n := f.getAgentCalls.Add(1)
+		if f.getAgentAfter == 0 || n > f.getAgentAfter {
+			return nil, f.getAgentErr
+		}
 	}
 	return f.Store.GetAgent(ctx, id)
+}
+
+func (f *authzLookupFaultStore) GetDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
+	if f.getDelegationEdgesErr != nil && (f.getDelegationEdgesDelegateID == "" || delegateID == f.getDelegationEdgesDelegateID) {
+		return nil, f.getDelegationEdgesErr
+	}
+	return f.Store.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
 }
 
 func (f *authzLookupFaultStore) GetGroupBySlug(ctx context.Context, slug string) (*store.Group, error) {
@@ -640,4 +654,172 @@ func TestAuthz_IsIndeterminate_RelationshipSourceActiveLookupError(t *testing.T)
 		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
 		assert.True(t, d.IsIndeterminate())
 	})
+}
+
+// TestAuthz_IsIndeterminate_RelationshipSourceDelegationLookupError proves
+// that store errors inside relationshipSourceDelegationHolds (stage 4:
+// GetAgent or walkDelegationChainWithCause on an agent-owned sharing source)
+// produce DenyCauseResolutionError / IsIndeterminate()==true, while a genuine
+// missing-permission deny remains determinate.
+func TestAuthz_IsIndeterminate_RelationshipSourceDelegationLookupError(t *testing.T) {
+	f := newGoldenFixture(t)
+	ctx := context.Background()
+
+	activeRoot := f.projectOwnerID
+	// Agent owner delegated by activeRoot (holds project.secret_read in projectAlpha).
+	okAgentID := tid("rsd-owner-agent-ok")
+	seedExecutionAgent(t, f.store, okAgentID, f.projectAlpha.ID, []string{activeRoot}, []string{activeRoot})
+
+	// Agent owner whose delegator lacks project.secret_read (visitor/unprivileged user).
+	noPermUserID := tid("rsd-noperm-user")
+	require.NoError(t, f.store.CreateUser(ctx, &store.User{
+		ID: noPermUserID, Email: "rsd-noperm@test.com", DisplayName: "NoPerm", Role: "member", Status: store.UserStatusActive,
+	}))
+	noPermAgentID := tid("rsd-owner-agent-noperm")
+	seedExecutionAgent(t, f.store, noPermAgentID, f.projectAlpha.ID, []string{noPermUserID}, []string{noPermUserID})
+
+	readerID := tid("rsd-reader-agent")
+	ancestry := []string{activeRoot, okAgentID, noPermAgentID}
+	seedExecutionAgent(t, f.store, readerID, f.projectAlpha.ID, ancestry, []string{activeRoot})
+	reader := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: readerID},
+		ProjectID: f.projectAlpha.ID,
+		Ancestry:  ancestry,
+		Scopes:    allRegisteredAgentScopes(),
+	}}
+
+	optIn := func(id, owner string) SharingSource {
+		return SharingSource{Kind: "secret", ID: id, OwnerID: owner, Policy: SharingPolicyOptInRequired, OptedIn: true}
+	}
+	newSvc := func(st store.Store) *AuthzService {
+		svc := NewAuthzService(st, slog.Default())
+		releaseBuiltinProgenyAdapter(t, svc, "secret")
+		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
+			kind:  "secret",
+			perms: []string{permissionProjectSecretRead},
+			sources: []SharingSource{
+				optIn("rsd-s-ok", okAgentID),
+				optIn("rsd-s-noperm", noPermAgentID),
+			},
+		}))
+		return svc
+	}
+
+	healthy := newSvc(f.store)
+
+	// Control 1: agent owner whose delegation holds permission is allowed.
+	d := decidePerm(healthy, reader, Resource{Type: "secret", ID: "rsd-s-ok"}, ActionRead, permissionProjectSecretRead, false)
+	require.True(t, d.Allowed, "control: agent owner with delegation allowed: %s", d.Reason)
+	assert.False(t, d.IsIndeterminate())
+
+	// Control 2: agent owner whose delegation lacks permission is denied determinately.
+	d = decidePerm(healthy, reader, Resource{Type: "secret", ID: "rsd-s-noperm"}, ActionRead, permissionProjectSecretRead, false)
+	require.False(t, d.Allowed)
+	assert.Equal(t, DenyCause(""), d.DenyCause)
+	assert.False(t, d.IsIndeterminate(), "delegator lacking permission must not be indeterminate")
+
+	t.Run("walkDelegationChain_store_error", func(t *testing.T) {
+		failing := &authzLookupFaultStore{
+			Store:                        f.store,
+			getDelegationEdgesErr:        errors.New("injected GetDelegationEdgesForDelegate failure"),
+			getDelegationEdgesDelegateID: okAgentID,
+		}
+		svc := newSvc(failing)
+		d := decidePerm(svc, reader, Resource{Type: "secret", ID: "rsd-s-ok"}, ActionRead, permissionProjectSecretRead, true)
+		assert.False(t, d.Allowed)
+		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
+		assert.True(t, d.IsIndeterminate())
+		r := relationshipResult(t, d, RelationshipRuleProgeny)
+		assert.Equal(t, "sharing source owner agent delegation lookup failed", r.Detail)
+	})
+
+	t.Run("GetAgent_store_error", func(t *testing.T) {
+		// Call 1 is relationshipSourceActive's GetAgent(okAgentID) (succeeds);
+		// call 2 is relationshipSourceDelegationHolds's GetAgent(okAgentID) (fails).
+		failing := &authzLookupFaultStore{
+			Store:         f.store,
+			getAgentErr:   errors.New("injected delegation-holds GetAgent failure"),
+			getAgentErrID: okAgentID,
+			getAgentAfter: 1,
+		}
+		svc := newSvc(failing)
+		d := decidePerm(svc, reader, Resource{Type: "secret", ID: "rsd-s-ok"}, ActionRead, permissionProjectSecretRead, true)
+		assert.False(t, d.Allowed)
+		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
+		assert.True(t, d.IsIndeterminate())
+		assert.Equal(t, int32(2), failing.getAgentCalls.Load(), "must succeed in relationshipSourceActive (call 1) and fail in relationshipSourceDelegationHolds (call 2)")
+		r := relationshipResult(t, d, RelationshipRuleProgeny)
+		assert.Equal(t, "sharing source owner agent lookup failed", r.Detail)
+	})
+}
+
+// TestAuthz_IsIndeterminate_CeilingUserHopRelationshipLookupFault proves that
+// a relationship lookup fault on a user delegator hop during delegation-ceiling
+// evaluation (for example isCurrentHubMember failing on GetGroupMembership
+// while checking hub-scoped SA assignment) returns
+// errCeilingRelationshipLookupFault from userRelationshipAuthority and is
+// recorded as DenyCauseResolutionError by walkDelegationChainWithCause.
+func TestAuthz_IsIndeterminate_CeilingUserHopRelationshipLookupFault(t *testing.T) {
+	f := newGoldenFixture(t)
+	ctx := context.Background()
+
+	memberID := tid("cuh-member")
+	require.NoError(t, f.store.CreateUser(ctx, &store.User{
+		ID: memberID, Email: "cuh-member@test.com", DisplayName: "Member", Role: "member", Status: store.UserStatusActive,
+	}))
+	hubGroup, err := f.store.GetGroupBySlug(ctx, hubMembersSlug)
+	require.NoError(t, err)
+	require.NoError(t, f.store.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: hubGroup.ID, MemberType: store.GroupMemberTypeUser, MemberID: memberID, Role: store.GroupMemberRoleMember,
+	}))
+	memberUser, err := f.store.GetUser(ctx, memberID)
+	require.NoError(t, err)
+
+	nonMemberID := tid("cuh-nonmember")
+	require.NoError(t, f.store.CreateUser(ctx, &store.User{
+		ID: nonMemberID, Email: "cuh-nonmember@test.com", DisplayName: "NonMember", Role: "member", Status: store.UserStatusActive,
+	}))
+	nonMemberUser, err := f.store.GetUser(ctx, nonMemberID)
+	require.NoError(t, err)
+
+	agentID := tid("cuh-agent")
+	seedExecutionAgent(t, f.store, agentID, f.projectAlpha.ID, []string{memberID}, []string{memberID})
+	nonMemberAgentID := tid("cuh-nonmember-agent")
+	seedExecutionAgent(t, f.store, nonMemberAgentID, f.projectAlpha.ID, []string{nonMemberID}, []string{nonMemberID})
+
+	saRes := Resource{Type: "gcp_service_account", ID: tid("cuh-hub-sa")}
+
+	// Control 1: healthy store allows hub member's relationship authority.
+	ok, _, err := f.authz.userRelationshipAuthority(ctx, memberUser, saRes, ActionAssign, "gcp_service_account.assign")
+	require.NoError(t, err)
+	assert.True(t, ok, "control: hub member holds hub-scoped SA assign")
+
+	// Control 2: non-member fails determinately (not a lookup fault).
+	ok, _, err = f.authz.userRelationshipAuthority(ctx, nonMemberUser, saRes, ActionAssign, "gcp_service_account.assign")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	var detCause DenyCause
+	allowed, _, err := f.authz.walkDelegationChainWithCause(ctx, saRes, ActionAssign, "gcp_service_account.assign", nonMemberAgentID, true, store.RoleScopeProject, f.projectAlpha.ID, nil, &detCause)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+	assert.Equal(t, DenyCauseCeilingDelegatorLacksPermission, detCause)
+	assert.False(t, Decision{Allowed: false, DenyCause: detCause}.IsIndeterminate())
+
+	// Fault: GetGroupMembership fails during userRelationshipAuthority and the ceiling walk.
+	failing := &authzLookupFaultStore{
+		Store:                 f.store,
+		getGroupMembershipErr: errors.New("injected ceiling hub-member GetGroupMembership failure"),
+	}
+	svc := NewAuthzService(failing, slog.Default())
+
+	ok, _, err = svc.userRelationshipAuthority(ctx, memberUser, saRes, ActionAssign, "gcp_service_account.assign")
+	require.ErrorIs(t, err, errCeilingRelationshipLookupFault)
+	assert.False(t, ok)
+
+	var cause DenyCause
+	allowed, _, err = svc.walkDelegationChainWithCause(ctx, saRes, ActionAssign, "gcp_service_account.assign", agentID, true, store.RoleScopeProject, f.projectAlpha.ID, nil, &cause)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+	assert.Equal(t, DenyCauseResolutionError, cause)
+	assert.True(t, Decision{Allowed: false, DenyCause: cause}.IsIndeterminate())
 }
