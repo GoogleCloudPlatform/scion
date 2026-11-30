@@ -205,6 +205,8 @@ var fixtureCreateSites = []fixtureCreateSite{
 	// ── Test support outside _test.go files ───────────────────────────
 	{"pkg/hub/internal/hubtestutil/authz_sqlite.go", "s.CreateProject(ctx, &store.Project{", false,
 		"CreateDelegateTestProject: test fixture helper writing a store directly; hubtestutil is imported only by _test.go files (TestOnlyTestCodeImportsHubtestutil)"},
+	{"pkg/hub/internal/hubstorefakes/hook_store.go", "return h.Store.CreateAgent(ctx, agent)", false,
+		"HookStore.CreateAgent: test-only store.Store pass-through wrapper; hubstorefakes is declared testsupport in hack/areadag/dag.txt and never imported by production code"},
 
 	// ── Not store creates (broker / hub client RPCs of the same name) ─
 	{"pkg/hub/brokerclient.go", "c.transport.CreateAgent(", false, "broker RPC: starts an agent already created by commitAgentCreate"},
