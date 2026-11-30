@@ -2609,4 +2609,109 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     });
     expect(pageEl.shadowRoot?.querySelector('[data-sources-header]')).toBeNull();
   });
+
+  it('isolates throwing pre-existing P6 trigger UI render hooks (source card, form authoring, event detail) (#10169)', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    registerSourceCard('broken-card', {
+      render: () => {
+        throw new Error('boom source card');
+      },
+    });
+    registerSourceCard('healthy-card', {
+      render: () => html`<div data-healthy-card>Healthy Card</div>`,
+    });
+
+    registerSourceKind('broken-form', {
+      label: 'Broken Form Source',
+      sourceIdMode: 'none',
+    });
+    registerFormAuthoring('broken-form', {
+      label: 'Broken Form',
+      render: () => {
+        throw new Error('boom form authoring');
+      },
+    });
+
+    registerEventDetail('broken-detail', {
+      render: () => {
+        throw new Error('boom event detail');
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/trigger-events/ev-broken')) {
+          return Promise.resolve(
+            jsonResponse({
+              id: 'ev-broken',
+              projectId: 'proj-1',
+              type: 'demo.ping',
+              source: { kind: 'broken-detail', id: 'src-1' },
+              status: 'processed',
+              receivedAt: '2026-11-28T10:00:00Z',
+              dedupKey: 'dk-1',
+              payloadBytes: 12,
+              payload: { ok: true },
+              matchCount: 0,
+              fireCount: 0,
+            })
+          );
+        }
+        if (url.includes('/triggers'))
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        if (url.includes('/webhook-endpoints'))
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        if (url.includes('/trigger-events'))
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        if (url.includes('/trigger-fires'))
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        if (url.includes('/agents')) return Promise.resolve(jsonResponse({ agents: [] }));
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Demo Project' }));
+      })
+    );
+
+    // 1. Throwing source card render must not break the Triggers page or sibling cards.
+    const pageEl = document.createElement(
+      'scion-page-project-triggers'
+    ) as ScionPageProjectTriggers;
+    pageEl.projectId = 'proj-1';
+    document.body.appendChild(pageEl);
+    await vi.waitFor(() => {
+      expect(pageEl.shadowRoot?.querySelector('sl-tab-group')).toBeTruthy();
+      expect(pageEl.shadowRoot?.querySelector('[data-healthy-card]')).toBeTruthy();
+    });
+    expect(pageEl.shadowRoot?.querySelector('[data-source-card="broken-card"]')).toBeNull();
+    pageEl.remove();
+
+    // 2. Throwing form authoring render must not break the Rules create dialog; falls back to CEL.
+    const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    listEl.projectId = 'proj-1';
+    document.body.appendChild(listEl);
+    await vi.waitFor(() => {
+      expect(listEl.shadowRoot?.querySelector('[data-trigger-dialog]')).toBeTruthy();
+    });
+    listEl.openCreateDialog('broken-form');
+    await vi.waitFor(() => {
+      expect(listEl.shadowRoot?.querySelector('scion-trigger-where-editor')).toBeTruthy();
+    });
+    expect(listEl.shadowRoot?.querySelector('[data-form-authoring-pane]')).toBeNull();
+    listEl.remove();
+
+    // 3. Throwing event detail render must not break the Event detail dialog.
+    const evListEl = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    evListEl.projectId = 'proj-1';
+    document.body.appendChild(evListEl);
+    await evListEl.openEventDetail('ev-broken');
+    await vi.waitFor(() => {
+      const dialog = evListEl.shadowRoot?.querySelector('[data-event-detail-dialog]');
+      expect(dialog?.textContent).toContain('ev-broken');
+    });
+    expect(evListEl.shadowRoot?.querySelector('[data-ext-event-detail]')).toBeNull();
+    evListEl.remove();
+
+    expect(errSpy).toHaveBeenCalled();
+  });
 });

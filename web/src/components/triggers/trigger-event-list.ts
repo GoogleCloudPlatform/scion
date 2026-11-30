@@ -40,6 +40,7 @@ import {
   getEventColumnsRegistration,
   getEventDetail,
   renderEventColumnCell,
+  renderEventDetail,
   type EventColumnDef,
 } from './source-extensions.js';
 
@@ -467,6 +468,8 @@ export class ScionTriggerEventList extends LitElement {
   private renderDetailDialog() {
     const ev = this.detailEvent;
     const detailExt = ev ? getEventDetail(ev.source.kind) : undefined;
+    const detailExtContent =
+      ev && detailExt ? renderEventDetail(ev.source.kind, detailExt, ev) : nothing;
     const overflowDownloadUrl = ev
       ? `/api/v1/projects/${encodeURIComponent(this.projectId)}/trigger-events/${encodeURIComponent(ev.id)}?payload=1`
       : '';
@@ -526,11 +529,9 @@ export class ScionTriggerEventList extends LitElement {
                     </table>
                   </div>
 
-                  ${detailExt
+                  ${detailExtContent !== nothing
                     ? html`
-                        <div class="detail-section" data-ext-event-detail>
-                          ${detailExt.render(ev)}
-                        </div>
+                        <div class="detail-section" data-ext-event-detail>${detailExtContent}</div>
                       `
                     : nothing}
                   ${ev.attributes && Object.keys(ev.attributes).length > 0

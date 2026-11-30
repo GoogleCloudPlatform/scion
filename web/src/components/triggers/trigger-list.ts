@@ -56,6 +56,7 @@ import {
   getManagedRuleLink,
   getRegisteredSourceKinds,
   getSourceKind,
+  renderFormAuthoring,
   type FormAuthoringOutput,
   type SourceIdMode,
 } from './source-extensions.js';
@@ -1287,6 +1288,20 @@ export class ScionTriggerList extends LitElement {
         ? getCreateRedirectUrl(this.formSourceKind, this.projectId, this.formPresetId || undefined)
         : null;
     const sourceKindLabel = getSourceKind(this.formSourceKind)?.label || this.formSourceKind;
+    const formPaneContent =
+      !createRedirectUrl && formExt && this.activeAuthoringPane === 'form'
+        ? renderFormAuthoring(this.formSourceKind, formExt, {
+            projectId: this.projectId,
+            sourceId: this.formSourceId,
+            ...(this.formPresetId ? { presetId: this.formPresetId } : {}),
+            initialForm: this.formMatchForm,
+            initialTypes: this.formTypes,
+            initialRules: this.formRules,
+            onChange: (out) => this.handleFormAuthoringOutput(out),
+          })
+        : null;
+    const effectiveAuthoringPane: 'form' | 'cel' =
+      formExt && this.activeAuthoringPane === 'form' && formPaneContent !== null ? 'form' : 'cel';
 
     return html`
       <sl-dialog
@@ -1428,7 +1443,7 @@ export class ScionTriggerList extends LitElement {
                       <sl-radio-group
                         label="Authoring mode"
                         size="small"
-                        .value=${this.activeAuthoringPane}
+                        .value=${effectiveAuthoringPane}
                         data-authoring-mode
                         @sl-change=${(e: Event) => {
                           const group = e.target as HTMLInputElement;
@@ -1457,20 +1472,8 @@ export class ScionTriggerList extends LitElement {
                         : nothing}
                     `
                   : nothing}
-                ${formExt && this.activeAuthoringPane === 'form'
-                  ? html`
-                      <div data-form-authoring-pane>
-                        ${formExt.render({
-                          projectId: this.projectId,
-                          sourceId: this.formSourceId,
-                          ...(this.formPresetId ? { presetId: this.formPresetId } : {}),
-                          initialForm: this.formMatchForm,
-                          initialTypes: this.formTypes,
-                          initialRules: this.formRules,
-                          onChange: (out) => this.handleFormAuthoringOutput(out),
-                        })}
-                      </div>
-                    `
+                ${effectiveAuthoringPane === 'form'
+                  ? html` <div data-form-authoring-pane>${formPaneContent}</div> `
                   : html`
                       <div>
                         <div class="detail-label">Event Types</div>
@@ -1620,7 +1623,7 @@ export class ScionTriggerList extends LitElement {
                     this.formNotify = e.detail.notify;
                   }}
                 ></scion-trigger-notify-editor>
-                ${this.activeAuthoringPane === 'form' &&
+                ${effectiveAuthoringPane === 'form' &&
                 !this.formAuthoringValid &&
                 this.formAuthoringErrors.length > 0
                   ? html`
@@ -1649,7 +1652,7 @@ export class ScionTriggerList extends LitElement {
                 variant="primary"
                 ?loading=${this.saving}
                 ?disabled=${this.saving ||
-                (this.activeAuthoringPane === 'form' && !this.formAuthoringValid)}
+                (effectiveAuthoringPane === 'form' && !this.formAuthoringValid)}
                 data-submit-trigger
                 @click=${() => this.submitTriggerForm()}
               >
