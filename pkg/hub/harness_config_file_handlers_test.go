@@ -152,3 +152,49 @@ func TestHandleHarnessConfigFileUpload_PersistsModelAliases(t *testing.T) {
 		t.Errorf("expected Config.ModelAliases[large] = %q after multipart upload, got %+v", "upload-large-model", updated.Config)
 	}
 }
+
+func TestHandleHarnessConfigFileUpload_OversizedBodyRefused(t *testing.T) {
+	const testLimit int64 = 4096
+	srv, s, _ := testHarnessConfigFileServer(t)
+	srv.workspaceBodyLimitForTest = testLimit
+	ctx := context.Background()
+
+	hc := createTestHarnessConfigWithFiles(t, s, nil, nil)
+	stor := srv.GetStorage().(*contentMockStorage)
+
+	req := harnessConfigMultipartRequest(t, hc.ID, map[string][]byte{
+		"big.bin": []byte(strings.Repeat("b", int(2*testLimit))),
+	})
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "payload_too_large") {
+		t.Errorf("expected payload_too_large error code, got %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), formatByteSize(testLimit)) {
+		t.Errorf("expected formatted limit %q in body, got %s", formatByteSize(testLimit), w.Body.String())
+	}
+	if len(stor.content) != 0 {
+		t.Errorf("expected no objects written on oversized upload, got %d", len(stor.content))
+	}
+
+	// An upload under the limit still succeeds.
+	smallReq := harnessConfigMultipartRequest(t, hc.ID, map[string][]byte{
+		"small.txt": []byte("small"),
+	})
+	smallW := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(smallW, smallReq)
+	if smallW.Code != http.StatusOK {
+		t.Fatalf("expected 200 for small upload, got %d: %s", smallW.Code, smallW.Body.String())
+	}
+	updated, err := s.GetHarnessConfig(ctx, hc.ID)
+	if err != nil {
+		t.Fatalf("failed to get updated harness config: %v", err)
+	}
+	if _, ok := templateFileByPath(updated.Files, "small.txt"); !ok {
+		t.Errorf("expected small.txt in manifest after upload, got %+v", updated.Files)
+	}
+}

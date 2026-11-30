@@ -1777,8 +1777,8 @@ func writeWorkspaceFileError(w http.ResponseWriter, kind, relPath string, err er
 	}
 }
 
-// workspaceBodyLimit returns the request body cap for workspace file writes
-// and uploads: maxUploadTotalSize, unless a test lowered it through
+// workspaceBodyLimit returns the request body cap for file writes and uploads:
+// maxUploadTotalSize, unless a test lowered it through
 // workspaceBodyLimitForTest.
 func (s *Server) workspaceBodyLimit() int64 {
 	if s.workspaceBodyLimitForTest > 0 {
@@ -1788,15 +1788,14 @@ func (s *Server) workspaceBodyLimit() int64 {
 }
 
 // writeWorkspaceBodyTooLarge answers 413 when err is, or wraps, the error
-// http.MaxBytesReader returns past the workspace body limit, and reports
-// whether it did.
+// http.MaxBytesReader returns past the body limit, and reports whether it did.
 func writeWorkspaceBodyTooLarge(w http.ResponseWriter, err error) bool {
 	var tooLarge *http.MaxBytesError
 	if !errors.As(err, &tooLarge) {
 		return false
 	}
 	writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large",
-		fmt.Sprintf("Request body exceeds the %d byte limit", tooLarge.Limit), nil)
+		fmt.Sprintf("Request body exceeds the %s limit", formatByteSize(tooLarge.Limit)), nil)
 	return true
 }
 

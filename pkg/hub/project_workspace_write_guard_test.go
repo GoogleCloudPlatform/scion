@@ -32,37 +32,68 @@ import (
 // tests stay small.
 const testWorkspaceBodyLimit = 4096
 
-// assertNoEntry fails when rel exists under the workspace.
-func assertNoEntry(t *testing.T, workspacePath, rel string) {
+// assertNoEntry fails when rel exists under rootPath.
+func assertNoEntry(t *testing.T, rootPath, rel string) {
 	t.Helper()
-	_, err := os.Lstat(filepath.Join(workspacePath, filepath.FromSlash(rel)))
+	_, err := os.Lstat(filepath.Join(rootPath, filepath.FromSlash(rel)))
 	assert.True(t, os.IsNotExist(err), "%s exists (err %v)", rel, err)
+}
+
+type workspaceWriteGuardTarget struct {
+	name     string
+	baseURL  string
+	rootPath string
+}
+
+func workspaceWriteGuardTargets(t *testing.T, srv *Server, projectName string) []workspaceWriteGuardTarget {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	project, workspacePath := createTestHubManagedProject(t, srv, projectName)
+	const sharedDirName = "shared"
+	addSharedDirToProject(t, srv, project.ID, sharedDirName)
+	sharedDirPath := resolveTestSharedDirPath(t, project, sharedDirName)
+	return []workspaceWriteGuardTarget{
+		{
+			name:     "workspace",
+			baseURL:  fmt.Sprintf("/api/v1/projects/%s/workspace/files", project.ID),
+			rootPath: workspacePath,
+		},
+		{
+			name:     "shared-dir",
+			baseURL:  fmt.Sprintf("/api/v1/projects/%s/shared-dirs/%s/files", project.ID, sharedDirName),
+			rootPath: sharedDirPath,
+		},
+	}
 }
 
 func TestProjectWorkspaceWrite_DotGitPathRefused(t *testing.T) {
 	srv, _ := testServer(t)
-	project, workspacePath := createTestHubManagedProject(t, srv, "WS Write DotGit")
+	targets := workspaceWriteGuardTargets(t, srv, "WS Write DotGit")
 
-	for name, p := range map[string]string{
-		"top":       ".git/config",
-		"uppercase": ".GIT/config",
-		"nested":    "a/.git/b",
-	} {
-		t.Run(name, func(t *testing.T) {
-			body := ProjectWorkspaceWriteRequest{Content: "[core]\n"}
-			rec := doRequest(t, srv, http.MethodPut, fmt.Sprintf("/api/v1/projects/%s/workspace/files/%s", project.ID, p), body)
-			assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
-			assert.Contains(t, rec.Body.String(), ".git component")
-			assertNoEntry(t, workspacePath, p)
-			// Nothing is created on the way either.
-			assertNoEntry(t, workspacePath, strings.SplitN(p, "/", 2)[0])
+	for _, target := range targets {
+		t.Run(target.name, func(t *testing.T) {
+			for name, p := range map[string]string{
+				"top":       ".git/config",
+				"uppercase": ".GIT/config",
+				"nested":    "a/.git/b",
+			} {
+				t.Run(name, func(t *testing.T) {
+					body := ProjectWorkspaceWriteRequest{Content: "[core]\n"}
+					rec := doRequest(t, srv, http.MethodPut, target.baseURL+"/"+p, body)
+					assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+					assert.Contains(t, rec.Body.String(), ".git component")
+					assertNoEntry(t, target.rootPath, p)
+					// Nothing is created on the way either.
+					assertNoEntry(t, target.rootPath, strings.SplitN(p, "/", 2)[0])
+				})
+			}
 		})
 	}
 }
 
 func TestProjectWorkspaceUpload_DotGitPathRefused(t *testing.T) {
 	srv, _ := testServer(t)
-	project, workspacePath := createTestHubManagedProject(t, srv, "WS Upload DotGit")
+	targets := workspaceWriteGuardTargets(t, srv, "WS Upload DotGit")
 
 	// A refused name refuses the whole upload: no allowed file in the same
 	// request is written either. The handler walks the form's file map, whose
@@ -77,69 +108,89 @@ func TestProjectWorkspaceUpload_DotGitPathRefused(t *testing.T) {
 	for i := range allowedFiles {
 		files[fmt.Sprintf("ok-%02d.txt", i)] = []byte("fine")
 	}
-	for round := range uploadRounds {
-		rec := doMultipartRequest(t, srv, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/workspace/files", project.ID), files)
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "round %d body: %s", round, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), ".git component")
-		for name := range files {
-			assertNoEntry(t, workspacePath, name)
-		}
-		assertNoEntry(t, workspacePath, ".Git")
+	for _, target := range targets {
+		t.Run(target.name, func(t *testing.T) {
+			for round := range uploadRounds {
+				rec := doMultipartRequest(t, srv, http.MethodPost, target.baseURL, files)
+				assert.Equal(t, http.StatusBadRequest, rec.Code, "round %d body: %s", round, rec.Body.String())
+				assert.Contains(t, rec.Body.String(), ".git component")
+				for name := range files {
+					assertNoEntry(t, target.rootPath, name)
+				}
+				assertNoEntry(t, target.rootPath, ".Git")
+			}
+		})
 	}
 }
 
 func TestProjectWorkspaceDelete_DotGitPathRefused(t *testing.T) {
 	srv, _ := testServer(t)
-	project, workspacePath := createTestHubManagedProject(t, srv, "WS Delete DotGit")
+	targets := workspaceWriteGuardTargets(t, srv, "WS Delete DotGit")
 
-	cfg := filepath.Join(workspacePath, ".git", "config")
-	require.NoError(t, os.MkdirAll(filepath.Dir(cfg), 0o755))
-	require.NoError(t, os.WriteFile(cfg, []byte("[core]\n"), 0o644))
+	for _, target := range targets {
+		t.Run(target.name, func(t *testing.T) {
+			cfg := filepath.Join(target.rootPath, ".git", "config")
+			require.NoError(t, os.MkdirAll(filepath.Dir(cfg), 0o755))
+			require.NoError(t, os.WriteFile(cfg, []byte("[core]\n"), 0o644))
 
-	rec := doRequest(t, srv, http.MethodDelete, fmt.Sprintf("/api/v1/projects/%s/workspace/files/.git/config", project.ID), nil)
-	assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
-	_, err := os.Stat(cfg)
-	assert.NoError(t, err, ".git/config was removed")
+			rec := doRequest(t, srv, http.MethodDelete, target.baseURL+"/.git/config", nil)
+			assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+			_, err := os.Stat(cfg)
+			assert.NoError(t, err, ".git/config was removed")
+		})
+	}
 }
 
 func TestProjectWorkspaceWrite_OversizedBodyRefused(t *testing.T) {
 	srv, _ := testServer(t)
 	srv.workspaceBodyLimitForTest = testWorkspaceBodyLimit
-	project, workspacePath := createTestHubManagedProject(t, srv, "WS Write Oversized")
+	targets := workspaceWriteGuardTargets(t, srv, "WS Write Oversized")
 
-	body := ProjectWorkspaceWriteRequest{Content: strings.Repeat("a", 2*testWorkspaceBodyLimit)}
-	rec := doRequest(t, srv, http.MethodPut, fmt.Sprintf("/api/v1/projects/%s/workspace/files/big.txt", project.ID), body)
-	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, "body: %s", rec.Body.String())
-	assertNoEntry(t, workspacePath, "big.txt")
+	for _, target := range targets {
+		t.Run(target.name, func(t *testing.T) {
+			body := ProjectWorkspaceWriteRequest{Content: strings.Repeat("a", 2*testWorkspaceBodyLimit)}
+			rec := doRequest(t, srv, http.MethodPut, target.baseURL+"/big.txt", body)
+			assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, "body: %s", rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "payload_too_large")
+			assert.Contains(t, rec.Body.String(), formatByteSize(testWorkspaceBodyLimit))
+			assertNoEntry(t, target.rootPath, "big.txt")
 
-	// A body under the limit is still written.
-	small := ProjectWorkspaceWriteRequest{Content: "small"}
-	rec = doRequest(t, srv, http.MethodPut, fmt.Sprintf("/api/v1/projects/%s/workspace/files/docs/small.txt", project.ID), small)
-	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
-	content, err := os.ReadFile(filepath.Join(workspacePath, "docs", "small.txt"))
-	require.NoError(t, err)
-	assert.Equal(t, "small", string(content))
+			// A body under the limit is still written.
+			small := ProjectWorkspaceWriteRequest{Content: "small"}
+			rec = doRequest(t, srv, http.MethodPut, target.baseURL+"/docs/small.txt", small)
+			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+			content, err := os.ReadFile(filepath.Join(target.rootPath, "docs", "small.txt"))
+			require.NoError(t, err)
+			assert.Equal(t, "small", string(content))
+		})
+	}
 }
 
 func TestProjectWorkspaceUpload_OversizedBodyRefused(t *testing.T) {
 	srv, _ := testServer(t)
 	srv.workspaceBodyLimitForTest = testWorkspaceBodyLimit
-	project, workspacePath := createTestHubManagedProject(t, srv, "WS Upload Oversized")
+	targets := workspaceWriteGuardTargets(t, srv, "WS Upload Oversized")
 
-	files := map[string][]byte{
-		"big.bin": []byte(strings.Repeat("b", 2*testWorkspaceBodyLimit)),
+	for _, target := range targets {
+		t.Run(target.name, func(t *testing.T) {
+			files := map[string][]byte{
+				"big.bin": []byte(strings.Repeat("b", 2*testWorkspaceBodyLimit)),
+			}
+			rec := doMultipartRequest(t, srv, http.MethodPost, target.baseURL, files)
+			assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, "body: %s", rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "payload_too_large")
+			assert.Contains(t, rec.Body.String(), formatByteSize(testWorkspaceBodyLimit))
+			assertNoEntry(t, target.rootPath, "big.bin")
+
+			// An upload under the limit is still written.
+			rec = doMultipartRequest(t, srv, http.MethodPost, target.baseURL,
+				map[string][]byte{"small.txt": []byte("small")})
+			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+			content, err := os.ReadFile(filepath.Join(target.rootPath, "small.txt"))
+			require.NoError(t, err)
+			assert.Equal(t, "small", string(content))
+		})
 	}
-	rec := doMultipartRequest(t, srv, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/workspace/files", project.ID), files)
-	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, "body: %s", rec.Body.String())
-	assertNoEntry(t, workspacePath, "big.bin")
-
-	// An upload under the limit is still written.
-	rec = doMultipartRequest(t, srv, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/workspace/files", project.ID),
-		map[string][]byte{"small.txt": []byte("small")})
-	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
-	content, err := os.ReadFile(filepath.Join(workspacePath, "small.txt"))
-	require.NoError(t, err)
-	assert.Equal(t, "small", string(content))
 }
 
 func TestProjectWorkspaceUpload_ConfigurablePerFileLimit(t *testing.T) {
