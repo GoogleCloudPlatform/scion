@@ -31,25 +31,23 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-type finalizeBrokerReadFaultStore struct {
-	store.Store
-	fault       *storeFaultSwitch
-	err         error
-	failOnCallN int32 // 0 = fail every call while armed; >0 = fail only on call N (1-based)
-	calls       atomic.Int32
-}
-
-func (s *finalizeBrokerReadFaultStore) GetRuntimeBroker(ctx context.Context, id string) (*store.RuntimeBroker, error) {
-	if s.fault != nil && s.fault.Active() {
-		n := s.calls.Add(1)
-		if s.failOnCallN == 0 || n == s.failOnCallN {
-			return nil, s.err
-		}
+func newBrokerReadFaultHookStore(inner store.Store, fault *storeFaultSwitch, faultErr error, failOnCallN int32) *hubstorefakes.HookStore {
+	var calls atomic.Int32
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnGetRuntimeBroker: func(ctx context.Context, id string) (*store.RuntimeBroker, error) {
+			n := calls.Add(1)
+			if failOnCallN == 0 || n == failOnCallN {
+				return nil, faultErr
+			}
+			return inner.GetRuntimeBroker(ctx, id)
+		},
 	}
-	return s.Store.GetRuntimeBroker(ctx, id)
 }
 
 func TestFinalizeEnv_BrokerRecordReadFailureReturns503(t *testing.T) {
@@ -82,13 +80,8 @@ func TestFinalizeEnv_BrokerRecordReadFailureReturns503(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, rawStore, faultStore, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *finalizeBrokerReadFaultStore {
-				return &finalizeBrokerReadFaultStore{
-					Store:       inner,
-					fault:       f,
-					err:         tc.faultErr,
-					failOnCallN: tc.failOnCallN,
-				}
+			srv, rawStore, faultStore, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return newBrokerReadFaultHookStore(inner, f, tc.faultErr, tc.failOnCallN)
 			})
 
 			ctx := context.Background()
@@ -155,8 +148,8 @@ func TestPlainCreateDispatch_BrokerRecordReadFailureReturns503(t *testing.T) {
 
 	t.Run("DispatchAgentCreate", func(t *testing.T) {
 		ctx := context.Background()
-		_, rawStore, faultStore, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *finalizeBrokerReadFaultStore {
-			return &finalizeBrokerReadFaultStore{Store: inner, fault: f, err: faultErr}
+		_, rawStore, faultStore, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return newBrokerReadFaultHookStore(inner, f, faultErr, 0)
 		})
 		agent := setupFinalizeEnvTest(t, ctx, rawStore, nil)
 
@@ -188,8 +181,8 @@ func TestPlainCreateDispatch_BrokerRecordReadFailureReturns503(t *testing.T) {
 
 	t.Run("DispatchAgentCreateWithGather", func(t *testing.T) {
 		ctx := context.Background()
-		_, rawStore, faultStore, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *finalizeBrokerReadFaultStore {
-			return &finalizeBrokerReadFaultStore{Store: inner, fault: f, err: faultErr}
+		_, rawStore, faultStore, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return newBrokerReadFaultHookStore(inner, f, faultErr, 0)
 		})
 		agent := setupFinalizeEnvTest(t, ctx, rawStore, nil)
 
@@ -219,8 +212,8 @@ func TestPlainCreateDispatch_BrokerRecordReadFailureReturns503(t *testing.T) {
 
 	t.Run("HTTP POST /api/v1/agents create dispatch", func(t *testing.T) {
 		ctx := context.Background()
-		srv, rawStore, _, _ := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *finalizeBrokerReadFaultStore {
-			return &finalizeBrokerReadFaultStore{Store: inner, fault: f, err: faultErr}
+		srv, rawStore, _, _ := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return newBrokerReadFaultHookStore(inner, f, faultErr, 0)
 		})
 		broker := &store.RuntimeBroker{
 			ID:       tid("broker-plain-create"),
@@ -248,7 +241,7 @@ func TestPlainCreateDispatch_BrokerRecordReadFailureReturns503(t *testing.T) {
 		// resolution succeeds and the failure occurs inside create dispatch's
 		// getProvisioningBrokerEndpoint.
 		dispatchFault := &storeFaultSwitch{}
-		dispatchFaultStore := &finalizeBrokerReadFaultStore{Store: rawStore, fault: dispatchFault, err: faultErr}
+		dispatchFaultStore := newBrokerReadFaultHookStore(rawStore, dispatchFault, faultErr, 0)
 		var logBuf bytes.Buffer
 		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 		mockClient := &mockRuntimeBrokerClient{}
