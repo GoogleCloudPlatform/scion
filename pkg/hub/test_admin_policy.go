@@ -779,6 +779,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.FederationProjectVisitors:       testAdminPolicyDeny,
 	experiments.AsyncAgentLaunch:                testAdminPolicyDeny,
 	experiments.AsyncAgentStart:                 testAdminPolicyDeny,
+	experiments.MessageDeliveryStatus:           testAdminPolicyDeny,
 	experiments.AgentDelegation:                 testAdminPolicyDeny,
 	experiments.K8sNFSHome:                      testAdminPolicyDeny,
 	experiments.CloudRunNativeIdentity:          testAdminPolicyDeny,

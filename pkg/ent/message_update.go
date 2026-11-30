@@ -275,6 +275,26 @@ func (_u *MessageUpdate) ClearDispatchedAt() *MessageUpdate {
 	return _u
 }
 
+// SetDeliveredAt sets the "delivered_at" field.
+func (_u *MessageUpdate) SetDeliveredAt(v time.Time) *MessageUpdate {
+	_u.mutation.SetDeliveredAt(v)
+	return _u
+}
+
+// SetNillableDeliveredAt sets the "delivered_at" field if the given value is not nil.
+func (_u *MessageUpdate) SetNillableDeliveredAt(v *time.Time) *MessageUpdate {
+	if v != nil {
+		_u.SetDeliveredAt(*v)
+	}
+	return _u
+}
+
+// ClearDeliveredAt clears the value of the "delivered_at" field.
+func (_u *MessageUpdate) ClearDeliveredAt() *MessageUpdate {
+	_u.mutation.ClearDeliveredAt()
+	return _u
+}
+
 // SetDeliveryID sets the "delivery_id" field.
 func (_u *MessageUpdate) SetDeliveryID(v string) *MessageUpdate {
 	_u.mutation.SetDeliveryID(v)
@@ -693,6 +713,12 @@ func (_u *MessageUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.DispatchedAtCleared() {
 		_spec.ClearField(message.FieldDispatchedAt, field.TypeTime)
 	}
+	if value, ok := _u.mutation.DeliveredAt(); ok {
+		_spec.SetField(message.FieldDeliveredAt, field.TypeTime, value)
+	}
+	if _u.mutation.DeliveredAtCleared() {
+		_spec.ClearField(message.FieldDeliveredAt, field.TypeTime)
+	}
 	if value, ok := _u.mutation.DeliveryID(); ok {
 		_spec.SetField(message.FieldDeliveryID, field.TypeString, value)
 	}
@@ -1049,6 +1075,26 @@ func (_u *MessageUpdateOne) SetNillableDispatchedAt(v *time.Time) *MessageUpdate
 // ClearDispatchedAt clears the value of the "dispatched_at" field.
 func (_u *MessageUpdateOne) ClearDispatchedAt() *MessageUpdateOne {
 	_u.mutation.ClearDispatchedAt()
+	return _u
+}
+
+// SetDeliveredAt sets the "delivered_at" field.
+func (_u *MessageUpdateOne) SetDeliveredAt(v time.Time) *MessageUpdateOne {
+	_u.mutation.SetDeliveredAt(v)
+	return _u
+}
+
+// SetNillableDeliveredAt sets the "delivered_at" field if the given value is not nil.
+func (_u *MessageUpdateOne) SetNillableDeliveredAt(v *time.Time) *MessageUpdateOne {
+	if v != nil {
+		_u.SetDeliveredAt(*v)
+	}
+	return _u
+}
+
+// ClearDeliveredAt clears the value of the "delivered_at" field.
+func (_u *MessageUpdateOne) ClearDeliveredAt() *MessageUpdateOne {
+	_u.mutation.ClearDeliveredAt()
 	return _u
 }
 
@@ -1499,6 +1545,12 @@ func (_u *MessageUpdateOne) sqlSave(ctx context.Context) (_node *Message, err er
 	}
 	if _u.mutation.DispatchedAtCleared() {
 		_spec.ClearField(message.FieldDispatchedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.DeliveredAt(); ok {
+		_spec.SetField(message.FieldDeliveredAt, field.TypeTime, value)
+	}
+	if _u.mutation.DeliveredAtCleared() {
+		_spec.ClearField(message.FieldDeliveredAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.DeliveryID(); ok {
 		_spec.SetField(message.FieldDeliveryID, field.TypeString, value)

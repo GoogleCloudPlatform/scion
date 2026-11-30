@@ -2597,6 +2597,7 @@ var (
 		{Name: "dispatch_state", Type: field.TypeString, Default: "pending"},
 		{Name: "dispatch_failure_reason", Type: field.TypeString, Nullable: true},
 		{Name: "dispatched_at", Type: field.TypeTime, Nullable: true},
+		{Name: "delivered_at", Type: field.TypeTime, Nullable: true},
 		{Name: "delivery_id", Type: field.TypeString, Nullable: true, Size: 64},
 		{Name: "delivering_at", Type: field.TypeTime, Nullable: true},
 		{Name: "delivery_outcome", Type: field.TypeString, Nullable: true, Size: 256},
@@ -2697,7 +2698,7 @@ var (
 			{
 				Name:    "message_delivering_at",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[17]},
+				Columns: []*schema.Column{MessagesColumns[18]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'delivering'",
 				},

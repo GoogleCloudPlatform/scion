@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -116,12 +117,17 @@ type messageDeliveryFailure struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// messageDeliveryConfirmation is one successful session injection reported by
-// a broker (ptone/scion#9015).
+// messageDeliveryConfirmation is one delivery outcome reported by a broker
+// (ptone/scion#9015, #4484 / #9749). Outcome fields are optional and additive.
 type messageDeliveryConfirmation struct {
 	MessageID string `json:"messageId"`
 	AgentID   string `json:"agentId,omitempty"`
 	ProjectID string `json:"projectId,omitempty"`
+	Outcome   string `json:"outcome,omitempty"`
+	Stage     string `json:"stage,omitempty"`
+	Verified  *bool  `json:"verified,omitempty"`
+	Verify    string `json:"verify,omitempty"`
+	Attempts  int    `json:"attempts,omitempty"`
 }
 
 // messageDeliveryFailuresRequest is the body of a message-failures report.
@@ -328,20 +334,22 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 		return brokerFailureIgnored
 	}
 
-	// Hold-until-ready CAS (ptone/scion#10319, W3): when a broker reports
-	// code=awaiting_session with reason=not_ready (e.g. in-container
-	// not_ready_timeout), hold the dispatched row with hold_kind=ready on both
-	// exec and Conduit runtimes.
+	// Hold-until-ready CAS (ptone/scion#10319, W3; design §3.2/§3.3): when a
+	// broker reports code=awaiting_session with reason=not_ready (e.g.
+	// in-container not_ready_timeout), hold the pending/dispatched row with
+	// hold_kind=ready and the structured not_ready outcome on both exec and
+	// Conduit runtimes.
 	if f.Code == messageFailureCodeAwaitingSession &&
 		strings.EqualFold(strings.TrimSpace(f.Reason), messageFailureReasonNotReady) &&
-		msg.DispatchState == store.MessageDispatchDispatched {
+		(msg.DispatchState == store.MessageDispatchDispatched || msg.DispatchState == store.MessageDispatchPending) {
 		finCtx, finCancel := finalizationContext(ctx)
 		held, hErr := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
-			MessageID: msg.ID,
-			AgentID:   agent.ID,
-			HoldTTL:   s.messageReadyHoldTTL(),
-			MaxHeld:   s.heldMessagesCap(),
-			HoldKind:  store.MessageHoldKindReady,
+			MessageID:       msg.ID,
+			AgentID:         agent.ID,
+			HoldTTL:         s.messageReadyHoldTTL(),
+			MaxHeld:         s.heldMessagesCap(),
+			HoldKind:        store.MessageHoldKindReady,
+			DeliveryOutcome: `{"outcome":"not_ready","stage":"ready"}`,
 		})
 		finCancel()
 		if hErr != nil {
@@ -482,7 +490,31 @@ func (s *Server) applyBrokerMessageDeliveryOutcome(ctx context.Context, brokerID
 
 	finCtx, finCancel := finalizationContext(ctx)
 	defer finCancel()
-	won, err := s.store.MarkMessageDelivered(finCtx, msg.ID)
+
+	outcomeJSON := marshalBrokerDeliveryOutcome(d)
+	if d.Outcome == "unconfirmed" {
+		won, err := s.store.MarkMessageUnconfirmed(finCtx, msg.ID, outcomeJSON)
+		if err != nil {
+			slog.Error("message-failures: failed to mark message unconfirmed",
+				"broker_id", brokerID, "message_id", msg.ID, "error", err)
+			return false
+		}
+		if !won {
+			return false
+		}
+		if s.messageLog != nil {
+			s.messageLog.Warn("message delivery unconfirmed by broker; marked partial",
+				"message_id", msg.ID,
+				"agent_id", agent.ID,
+				"project_id", agent.ProjectID,
+				"broker_id", brokerID,
+				"attempts", d.Attempts,
+			)
+		}
+		return true
+	}
+
+	won, err := s.store.MarkMessageDelivered(finCtx, msg.ID, outcomeJSON)
 	if err != nil {
 		slog.Error("message-failures: failed to mark message delivered",
 			"broker_id", brokerID, "message_id", msg.ID, "error", err)
@@ -502,6 +534,27 @@ func (s *Server) applyBrokerMessageDeliveryOutcome(ctx context.Context, brokerID
 
 	s.notifyStoredMessageSenderDelivered(finCtx, msg)
 	return true
+}
+
+func marshalBrokerDeliveryOutcome(d messageDeliveryConfirmation) string {
+	if d.Outcome == "" && d.Stage == "" && d.Verified == nil && d.Verify == "" && d.Attempts == 0 {
+		return ""
+	}
+	out := store.DeliveryOutcome{
+		Outcome:  d.Outcome,
+		Stage:    d.Stage,
+		Verified: d.Verified,
+		Verify:   d.Verify,
+		Attempts: d.Attempts,
+	}
+	if out.Outcome == "" {
+		out.Outcome = "delivered"
+	}
+	b, err := json.Marshal(out)
+	if err != nil || len(b) > 256 {
+		return ""
+	}
+	return string(b)
 }
 
 // notifyStoredMessageSenderDelivered pushes a live SSE update to connected

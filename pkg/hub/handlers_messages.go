@@ -17,12 +17,15 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -140,10 +143,21 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 
 // handleMessageRoutes handles requests under /api/v1/messages/.
 // Routes:
-//   - GET  /api/v1/messages/{id}        — Get a single message
-//   - POST /api/v1/messages/{id}/read   — Mark a message as read
-//   - POST /api/v1/messages/read-all    — Mark all messages as read
+//   - GET  /api/v1/messages/{id}          — Get a single message
+//   - GET  /api/v1/messages/{id}/delivery — Get body-free delivery status (experiment-gated)
+//   - POST /api/v1/messages/{id}/read     — Mark a message as read
+//   - POST /api/v1/messages/read-all      — Mark all messages as read
 func (s *Server) handleMessageRoutes(w http.ResponseWriter, r *http.Request) {
+	id, action := extractAction(r, "/api/v1/messages")
+
+	// GET /api/v1/messages/{id}/delivery (experiment-gated; user and agent tokens allowed).
+	if action == "delivery" {
+		s.requireExperiment(experiments.MessageDeliveryStatus, func(w http.ResponseWriter, r *http.Request) {
+			s.handleGetMessageDelivery(w, r, id)
+		})(w, r)
+		return
+	}
+
 	user := GetUserIdentityFromContext(r.Context())
 	if user == nil {
 		Forbidden(w)
@@ -154,8 +168,6 @@ func (s *Server) handleMessageRoutes(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-
-	id, action := extractAction(r, "/api/v1/messages")
 
 	// POST /api/v1/messages/read-all
 	if id == "read-all" && action == "" && r.Method == http.MethodPost {
@@ -237,6 +249,146 @@ func (s *Server) handleMessageRoutes(w http.ResponseWriter, r *http.Request) {
 	} else {
 		MethodNotAllowed(w, http.MethodGet)
 	}
+}
+
+// messageDeliveryStatusResponse is the body-free projection returned by
+// GET /api/v1/messages/{id}/delivery (design §3.7).
+type messageDeliveryStatusResponse struct {
+	ID             string                 `json:"id"`
+	ConversationID string                 `json:"conversationId,omitempty"`
+	RecipientID    string                 `json:"recipientId,omitempty"`
+	RecipientKind  string                 `json:"recipientKind,omitempty"`
+	DeliveryStatus string                 `json:"deliveryStatus"`
+	DispatchState  string                 `json:"dispatchState"`
+	Verified       *bool                  `json:"verified,omitempty"`
+	AcceptedAt     time.Time              `json:"acceptedAt"`
+	DispatchedAt   *time.Time             `json:"dispatchedAt,omitempty"`
+	DeliveredAt    *time.Time             `json:"deliveredAt,omitempty"`
+	Outcome        *store.DeliveryOutcome `json:"outcome,omitempty"`
+	FailureReason  *string                `json:"failureReason"`
+	Held           bool                   `json:"held"`
+}
+
+// handleGetMessageDelivery handles GET /api/v1/messages/{id}/delivery.
+// Gated by experiments.MessageDeliveryStatus. Allows user and agent tokens.
+// Authorized for the message's sender, recipient, or a reader of the message's
+// conversation; any other caller receives 404 so message IDs are not leaked.
+func (s *Server) handleGetMessageDelivery(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodGet {
+		MethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if id == "" {
+		NotFound(w, "Message")
+		return
+	}
+
+	ctx := r.Context()
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil {
+		Forbidden(w)
+		return
+	}
+	cls, token, ok := requireInboxCredential(w, r)
+	if !ok {
+		return
+	}
+	var scopedToken *ScopedUserIdentity
+	if cls == inboxCredentialToken {
+		scopedToken = token
+	}
+
+	msg, err := s.store.GetMessage(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			NotFound(w, "Message")
+			return
+		}
+		writeErrorFromErr(w, err, "Message")
+		return
+	}
+
+	if !s.canReadMessageDelivery(ctx, identity, scopedToken, msg) {
+		NotFound(w, "Message")
+		return
+	}
+
+	recipientKind := ""
+	switch {
+	case strings.HasPrefix(msg.Recipient, "agent:"):
+		recipientKind = "agent"
+	case strings.HasPrefix(msg.Recipient, "user:"):
+		recipientKind = "user"
+	}
+
+	var verified *bool
+	if msg.DeliveryOutcome != nil && msg.DeliveryOutcome.Verified != nil {
+		v := *msg.DeliveryOutcome.Verified
+		verified = &v
+	}
+
+	status := msg.DeliveryStatus
+	if status == "" {
+		status = store.DeriveDeliveryStatus(msg.DispatchState)
+	}
+
+	resp := messageDeliveryStatusResponse{
+		ID:             msg.ID,
+		ConversationID: msg.ConversationID,
+		RecipientID:    msg.RecipientID,
+		RecipientKind:  recipientKind,
+		DeliveryStatus: status,
+		DispatchState:  msg.DispatchState,
+		Verified:       verified,
+		AcceptedAt:     msg.CreatedAt,
+		DispatchedAt:   msg.DispatchedAt,
+		DeliveredAt:    msg.DeliveredAt,
+		Outcome:        msg.DeliveryOutcome,
+		FailureReason:  msg.DispatchFailureReason,
+		Held:           msg.DispatchState == store.MessageDispatchAwaitingSession,
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) canReadMessageDelivery(ctx context.Context, identity Identity, token *ScopedUserIdentity, msg *store.Message) bool {
+	if identity == nil || msg == nil {
+		return false
+	}
+	callerID := identity.ID()
+	isParticipant := (msg.SenderID != "" && msg.SenderID == callerID) ||
+		(msg.RecipientID != "" && msg.RecipientID == callerID)
+
+	if isParticipant {
+		if token != nil {
+			if boundary := tokenBoundaryProject(token); boundary != "" && msg.ProjectID != boundary {
+				return false
+			}
+		}
+		return true
+	}
+
+	if msg.ConversationID == "" {
+		return false
+	}
+	conv, err := s.store.GetConversation(ctx, msg.ConversationID)
+	if err != nil || conv == nil {
+		return false
+	}
+	if conv.Kind == "direct" {
+		if !authorizeDMRead(conv, identity.Type(), callerID) {
+			return false
+		}
+	} else {
+		if err := s.checkGroupConversationAccess(ctx, identity, conv, ActionRead); err != nil {
+			return false
+		}
+	}
+	if token != nil {
+		if boundary := tokenBoundaryProject(token); boundary != "" && (conv.ProjectID == nil || *conv.ProjectID != boundary) {
+			return false
+		}
+	}
+	return true
 }
 
 // markVisibleMessagesReadPageSize is the page size markVisibleMessagesRead

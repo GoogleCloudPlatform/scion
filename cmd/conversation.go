@@ -833,8 +833,18 @@ func writeGetMessageText(ctx context.Context, client hubclient.Client, out io.Wr
 	_, _ = fmt.Fprintf(tw, "CHANNEL\t%s\n", msg.Channel)
 	_, _ = fmt.Fprintf(tw, "THREAD ID\t%s\n", msg.ThreadID)
 	_, _ = fmt.Fprintf(tw, "CREATED\t%s\n", clitime.Format(msg.CreatedAt, clitime.Full))
+	deliveredAt := "-"
+	if msg.DeliveredAt != nil {
+		deliveredAt = clitime.Format(*msg.DeliveredAt, clitime.Full)
+	}
+	var verifiedPtr *bool
+	if msg.DeliveryOutcome != nil {
+		verifiedPtr = msg.DeliveryOutcome.Verified
+	}
 	_, _ = fmt.Fprintf(tw, "DISPATCH STATE\t%s\n", msg.DispatchState)
 	_, _ = fmt.Fprintf(tw, "DISPATCHED AT\t%s\n", dispatchedAt)
+	_, _ = fmt.Fprintf(tw, "DELIVERED AT\t%s\n", deliveredAt)
+	_, _ = fmt.Fprintf(tw, "VERIFIED\t%s\n", formatVerifiedStatus(verifiedPtr))
 	_, _ = fmt.Fprintf(tw, "DISPATCH FAILURE REASON\t%s\n", dispatchFailureReason)
 	if err := tw.Flush(); err != nil {
 		return err

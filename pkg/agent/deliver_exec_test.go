@@ -29,11 +29,11 @@ import (
 
 type deliverExecMockRuntime struct {
 	runtime.MockRuntime
-	mu           sync.Mutex
-	agents       []api.AgentInfo
-	execCalls    [][]string
-	stdinCalls   []string
-	execHandler  func(cmd []string, stdin string) (string, error)
+	mu          sync.Mutex
+	agents      []api.AgentInfo
+	execCalls   [][]string
+	stdinCalls  []string
+	execHandler func(cmd []string, stdin string) (string, error)
 }
 
 func (r *deliverExecMockRuntime) List(_ context.Context, _ map[string]string) ([]api.AgentInfo, error) {

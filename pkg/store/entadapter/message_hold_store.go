@@ -503,10 +503,11 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 // HoldMessageAwaitingSession implements store.MessageHoldStore.
 func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p store.HoldMessageParams) (bool, error) {
 	isReadyHold := p.HoldKind == store.MessageHoldKindReady
+	skipProof := isReadyHold || p.SkipProof
 	if p.MessageID == "" || p.AgentID == "" || p.HoldTTL <= 0 || p.MaxHeld <= 0 {
 		return false, nil
 	}
-	if !isReadyHold && p.MaxProofAge <= 0 {
+	if !skipProof && p.MaxProofAge <= 0 {
 		return false, nil
 	}
 	agentUID, err := parseUUID(p.AgentID)
@@ -573,7 +574,7 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 		}
 
 		var n int
-		if isReadyHold {
+		if skipProof {
 			upd := c.Message.Update().
 				Where(
 					message.IDEQ(msgUID),
@@ -584,17 +585,22 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 				).
 				SetDispatchState(store.MessageDispatchAwaitingSession).
 				SetHoldUntil(effectiveHoldUntil).
-				SetHoldKind(store.MessageHoldKindReady).
 				ClearNotReached().
 				ClearNotReachedAt().
 				ClearDispatchedAt()
-			if msgRow.HoldLaunchID == nil || *msgRow.HoldLaunchID == "" {
-				upd = setOrClearHoldLaunchID(upd, agentRow.RunID)
+			if isReadyHold {
+				upd = upd.SetHoldKind(store.MessageHoldKindReady)
+				if msgRow.HoldLaunchID == nil || *msgRow.HoldLaunchID == "" {
+					upd = setOrClearHoldLaunchID(upd, agentRow.RunID)
+				}
+			}
+			if p.DeliveryOutcome != "" {
+				upd = upd.SetDeliveryOutcome(p.DeliveryOutcome)
 			}
 			n, err = upd.Save(ctx)
 		} else {
 			proofCutoff := now.Add(-p.MaxProofAge)
-			n, err = c.Message.Update().
+			upd := c.Message.Update().
 				Where(
 					message.IDEQ(msgUID),
 					message.RecipientIDEQ(p.AgentID),
@@ -610,8 +616,11 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 				ClearHoldKind().
 				ClearNotReached().
 				ClearNotReachedAt().
-				ClearDispatchedAt().
-				Save(ctx)
+				ClearDispatchedAt()
+			if p.DeliveryOutcome != "" {
+				upd = upd.SetDeliveryOutcome(p.DeliveryOutcome)
+			}
+			n, err = upd.Save(ctx)
 		}
 		if err != nil {
 			return mapError(err)

@@ -2430,11 +2430,17 @@ type BrokerDispatchStore interface {
 	MarkMessageDispatched(ctx context.Context, id string) (dispatched bool, err error)
 
 	// MarkMessageDelivered CAS-flips a pending or dispatched message to
-	// delivered when the runtime broker confirms session injection succeeded.
-	// Terminal or conduit-bound states (failed, delivered, deferred,
+	// delivered when the runtime broker confirms session injection succeeded,
+	// setting delivered_at and (when non-empty) delivery_outcome in the same
+	// UPDATE. Terminal or conduit-bound states (failed, delivered, deferred,
 	// no_recipient, delivering, partial, awaiting_session) are never
 	// overwritten. It reports whether this call made the transition.
-	MarkMessageDelivered(ctx context.Context, id string) (bool, error)
+	MarkMessageDelivered(ctx context.Context, id string, outcome string) (bool, error)
+
+	// MarkMessageUnconfirmed CAS-flips a pending or dispatched message to
+	// partial with the stored delivery_outcome JSON when verified delivery
+	// exhausted retries without confirmation (design §3.2 W2).
+	MarkMessageUnconfirmed(ctx context.Context, id string, outcome string) (bool, error)
 
 	// MarkMessageFailed sets a message's dispatch_state to "failed" with a
 	// reason. A failed or delivered row is left alone; a delivering row

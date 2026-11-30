@@ -124,6 +124,32 @@ func TestRecordPromptEventAndMsReadyMarker(t *testing.T) {
 		t.Fatalf("unexpected prompt-events after model-start: %+v", pe)
 	}
 
+	// model-start with invocationNum >= 1 (post-tool continuation) must NOT advance seq.
+	recordPromptEvent(&hooks.Event{
+		Name: hooks.EventModelStart,
+		Data: hooks.EventData{Raw: map[string]any{"invocationNum": float64(1)}},
+	})
+	raw, err = os.ReadFile(promptEventsFilePath)
+	if err != nil {
+		t.Fatalf("read prompt-events after continuation: %v", err)
+	}
+	if err := json.Unmarshal(raw, &pe); err != nil {
+		t.Fatalf("unmarshal prompt-events: %v", err)
+	}
+	if pe.Seq != 2 {
+		t.Fatalf("continuation model-start (invocationNum=1) must not advance seq; got %d, want 2", pe.Seq)
+	}
+
+	// SessionStart with source=compact must not write or reset readiness marker.
+	_ = os.Remove(harnessReadyFilePath)
+	markHarnessReady(&hooks.Event{
+		Name: hooks.EventSessionStart,
+		Data: hooks.EventData{Source: "compact"},
+	})
+	if _, err := os.Stat(harnessReadyFilePath); !os.IsNotExist(err) {
+		t.Fatalf("SessionStart source=compact must not write ready marker, err=%v", err)
+	}
+
 	// New init run removes stale prompt-events file.
 	if _, err := writeInitRunFile(api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: time.Second}); err != nil {
 		t.Fatalf("second writeInitRunFile: %v", err)

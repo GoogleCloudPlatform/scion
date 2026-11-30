@@ -2596,15 +2596,15 @@ func init() {
 	// message.DefaultDispatchState holds the default value on creation for the dispatch_state field.
 	message.DefaultDispatchState = messageDescDispatchState.Default.(string)
 	// messageDescDeliveryID is the schema descriptor for delivery_id field.
-	messageDescDeliveryID := messageFields[16].Descriptor()
+	messageDescDeliveryID := messageFields[17].Descriptor()
 	// message.DeliveryIDValidator is a validator for the "delivery_id" field. It is called by the builders before save.
 	message.DeliveryIDValidator = messageDescDeliveryID.Validators[0].(func(string) error)
 	// messageDescDeliveryOutcome is the schema descriptor for delivery_outcome field.
-	messageDescDeliveryOutcome := messageFields[18].Descriptor()
+	messageDescDeliveryOutcome := messageFields[19].Descriptor()
 	// message.DeliveryOutcomeValidator is a validator for the "delivery_outcome" field. It is called by the builders before save.
 	message.DeliveryOutcomeValidator = messageDescDeliveryOutcome.Validators[0].(func(string) error)
 	// messageDescHoldLaunchID is the schema descriptor for hold_launch_id field.
-	messageDescHoldLaunchID := messageFields[20].Descriptor()
+	messageDescHoldLaunchID := messageFields[21].Descriptor()
 	// message.HoldLaunchIDValidator is a validator for the "hold_launch_id" field. It is called by the builders before save.
 	message.HoldLaunchIDValidator = messageDescHoldLaunchID.Validators[0].(func(string) error)
 	// messageDescHoldKind is the schema descriptor for hold_kind field.

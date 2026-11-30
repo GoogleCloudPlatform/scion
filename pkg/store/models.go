@@ -2878,6 +2878,48 @@ type HoldMessageParams struct {
 	// (MessageHoldKindReady) holds a pending or dispatched row awaiting
 	// harness readiness without requiring a Conduit no_session proof.
 	HoldKind string
+	// SkipProof, when true, holds a pending/dispatched row without requiring a
+	// hub-stamped conduit not_reached=no_session proof (used for exec-path
+	// not_ready_timeout holds; design §3.2/§3.3).
+	SkipProof bool
+	// DeliveryOutcome, when non-empty, is persisted alongside the hold transition.
+	DeliveryOutcome string
+}
+
+// DeliveryOutcome is the parsed JSON stored in messages.delivery_outcome
+// (design §3.3, §3.7).
+type DeliveryOutcome struct {
+	Outcome  string `json:"outcome,omitempty"`
+	Stage    string `json:"stage,omitempty"`
+	Verified *bool  `json:"verified,omitempty"`
+	Verify   string `json:"verify,omitempty"`
+	Attempts int    `json:"attempts,omitempty"`
+}
+
+// Derived coarse delivery status values (design §3.7).
+const (
+	DeliveryStatusAccepted    = "accepted"
+	DeliveryStatusDelivered   = "delivered"
+	DeliveryStatusUnconfirmed = "unconfirmed"
+	DeliveryStatusFailed      = "failed"
+)
+
+// DeriveDeliveryStatus maps a stored dispatch_state to the coarse
+// deliveryStatus vocabulary (design §3.7). Returns "" for empty dispatch_state.
+func DeriveDeliveryStatus(dispatchState string) string {
+	switch dispatchState {
+	case MessageDispatchPending, MessageDispatchDispatched, MessageDispatchDelivering,
+		MessageDispatchAwaitingSession, MessageDispatchDeferred:
+		return DeliveryStatusAccepted
+	case MessageDispatchDelivered:
+		return DeliveryStatusDelivered
+	case MessageDispatchPartial:
+		return DeliveryStatusUnconfirmed
+	case MessageDispatchFailed, MessageDispatchNoRecipient:
+		return DeliveryStatusFailed
+	default:
+		return ""
+	}
 }
 
 // DeliveryOutcomeUnknownPartial is the delivery_outcome stored when a row
@@ -3989,9 +4031,13 @@ type Message struct {
 	// DispatchState tracks cross-node delivery of the message to the broker:
 	// pending|dispatched|failed. The message row is its own durable dispatch
 	// intent (design §5.2/§6.1).
-	DispatchState         string     `json:"dispatchState,omitempty"`
-	DispatchedAt          *time.Time `json:"dispatchedAt,omitempty"`
-	DispatchFailureReason *string    `json:"dispatchFailureReason,omitempty"`
+	DispatchState         string           `json:"dispatchState,omitempty"`
+	DispatchedAt          *time.Time       `json:"dispatchedAt,omitempty"`
+	DeliveredAt           *time.Time       `json:"deliveredAt,omitempty"`
+	DeliveringAt          *time.Time       `json:"deliveringAt,omitempty"`
+	DeliveryOutcome       *DeliveryOutcome `json:"deliveryOutcome,omitempty"`
+	DeliveryStatus        string           `json:"deliveryStatus,omitempty"`
+	DispatchFailureReason *string          `json:"dispatchFailureReason,omitempty"`
 
 	// Hold-until-session re-drive fields (ptone/scion#7881, #10319). Internal
 	// store fields only — never serialized to API, history, or SSE responses.

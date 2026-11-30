@@ -76494,6 +76494,7 @@ type MessageMutation struct {
 	dispatch_state          *string
 	dispatch_failure_reason *string
 	dispatched_at           *time.Time
+	delivered_at            *time.Time
 	delivery_id             *string
 	delivering_at           *time.Time
 	delivery_outcome        *string
@@ -77240,6 +77241,55 @@ func (m *MessageMutation) DispatchedAtCleared() bool {
 func (m *MessageMutation) ResetDispatchedAt() {
 	m.dispatched_at = nil
 	delete(m.clearedFields, message.FieldDispatchedAt)
+}
+
+// SetDeliveredAt sets the "delivered_at" field.
+func (m *MessageMutation) SetDeliveredAt(t time.Time) {
+	m.delivered_at = &t
+}
+
+// DeliveredAt returns the value of the "delivered_at" field in the mutation.
+func (m *MessageMutation) DeliveredAt() (r time.Time, exists bool) {
+	v := m.delivered_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeliveredAt returns the old "delivered_at" field's value of the Message entity.
+// If the Message object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MessageMutation) OldDeliveredAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeliveredAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeliveredAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeliveredAt: %w", err)
+	}
+	return oldValue.DeliveredAt, nil
+}
+
+// ClearDeliveredAt clears the value of the "delivered_at" field.
+func (m *MessageMutation) ClearDeliveredAt() {
+	m.delivered_at = nil
+	m.clearedFields[message.FieldDeliveredAt] = struct{}{}
+}
+
+// DeliveredAtCleared returns if the "delivered_at" field was cleared in this mutation.
+func (m *MessageMutation) DeliveredAtCleared() bool {
+	_, ok := m.clearedFields[message.FieldDeliveredAt]
+	return ok
+}
+
+// ResetDeliveredAt resets all changes to the "delivered_at" field.
+func (m *MessageMutation) ResetDeliveredAt() {
+	m.delivered_at = nil
+	delete(m.clearedFields, message.FieldDeliveredAt)
 }
 
 // SetDeliveryID sets the "delivery_id" field.
@@ -78248,6 +78298,9 @@ func (m *MessageMutation) Fields() []string {
 	if m.dispatched_at != nil {
 		fields = append(fields, message.FieldDispatchedAt)
 	}
+	if m.delivered_at != nil {
+		fields = append(fields, message.FieldDeliveredAt)
+	}
 	if m.delivery_id != nil {
 		fields = append(fields, message.FieldDeliveryID)
 	}
@@ -78343,6 +78396,8 @@ func (m *MessageMutation) Field(name string) (ent.Value, bool) {
 		return m.DispatchFailureReason()
 	case message.FieldDispatchedAt:
 		return m.DispatchedAt()
+	case message.FieldDeliveredAt:
+		return m.DeliveredAt()
 	case message.FieldDeliveryID:
 		return m.DeliveryID()
 	case message.FieldDeliveringAt:
@@ -78420,6 +78475,8 @@ func (m *MessageMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldDispatchFailureReason(ctx)
 	case message.FieldDispatchedAt:
 		return m.OldDispatchedAt(ctx)
+	case message.FieldDeliveredAt:
+		return m.OldDeliveredAt(ctx)
 	case message.FieldDeliveryID:
 		return m.OldDeliveryID(ctx)
 	case message.FieldDeliveringAt:
@@ -78571,6 +78628,13 @@ func (m *MessageMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetDispatchedAt(v)
+		return nil
+	case message.FieldDeliveredAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeliveredAt(v)
 		return nil
 	case message.FieldDeliveryID:
 		v, ok := value.(string)
@@ -78768,6 +78832,9 @@ func (m *MessageMutation) ClearedFields() []string {
 	if m.FieldCleared(message.FieldDispatchedAt) {
 		fields = append(fields, message.FieldDispatchedAt)
 	}
+	if m.FieldCleared(message.FieldDeliveredAt) {
+		fields = append(fields, message.FieldDeliveredAt)
+	}
 	if m.FieldCleared(message.FieldDeliveryID) {
 		fields = append(fields, message.FieldDeliveryID)
 	}
@@ -78850,6 +78917,9 @@ func (m *MessageMutation) ClearField(name string) error {
 		return nil
 	case message.FieldDispatchedAt:
 		m.ClearDispatchedAt()
+		return nil
+	case message.FieldDeliveredAt:
+		m.ClearDeliveredAt()
 		return nil
 	case message.FieldDeliveryID:
 		m.ClearDeliveryID()
@@ -78954,6 +79024,9 @@ func (m *MessageMutation) ResetField(name string) error {
 		return nil
 	case message.FieldDispatchedAt:
 		m.ResetDispatchedAt()
+		return nil
+	case message.FieldDeliveredAt:
+		m.ResetDeliveredAt()
 		return nil
 	case message.FieldDeliveryID:
 		m.ResetDeliveryID()

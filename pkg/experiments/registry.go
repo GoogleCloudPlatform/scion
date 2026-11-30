@@ -398,6 +398,10 @@ const AsyncAgentLaunch = "hub.async_agent_launch"
 // node.
 const AsyncAgentStart = "hub.async_agent_start"
 
+// MessageDeliveryStatus gates GET /api/v1/messages/{id}/delivery and
+// `scion message status` (ptone/scion#10318, #4484).
+const MessageDeliveryStatus = "hub.message_delivery_status"
+
 // AgentBadges gates the agent badges (ptone/scion#5503): a harness vendor
 // mark and a model size chip in the upper-left of agent cards, table rows
 // and graph nodes. It is web-only and presentation-only: the hub sends the
@@ -1006,6 +1010,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#5900",
 		Owner:       "telemetry",
 		ReviewBy:    "2027-03-31",
+	},
+	{
+		Name:        MessageDeliveryStatus,
+		Title:       "Message delivery status endpoint",
+		Description: "Enables GET /api/v1/messages/{id}/delivery and `scion message status` so senders (users and agents), recipients, and conversation readers can query a body-free delivery status projection by bare message ID. While off, the endpoint answers 404.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10318",
+		Owner:       "lifecycle",
+		ReviewBy:    "2027-06-01",
 	},
 	{
 		Name:        AsyncAgentStart,

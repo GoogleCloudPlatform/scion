@@ -75,6 +75,7 @@ var agentAllowed = map[string]bool{
 	"logs":                        true,
 	"look":                        true,
 	"message":                     true,
+	"message.status":              true,
 	"reincarnate":                 true,
 	"resume":                      true,
 	"start":                       true,

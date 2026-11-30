@@ -133,6 +133,11 @@ func markHarnessReady(ev *hooks.Event) {
 	if !hooks.IsReadinessEvent(ev) {
 		return
 	}
+	// Claude auto-compaction fires a mid-turn SessionStart with source=compact
+	// (P0 Claude probe). Ignore it so it is never treated as a fresh boot.
+	if ev != nil && ev.Name == hooks.EventSessionStart && isCompactSessionStart(ev) {
+		return
+	}
 	data, err := dirfd.ReadFileNoFollow(initRunFilePath, readinessFileMaxBytes)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -159,8 +164,15 @@ func markHarnessReady(ev *hooks.Event) {
 // on normalised prompt-submit and model-start events so in-container delivery
 // verification can confirm that the harness accepted a pasted prompt. It never
 // fails or delays the hook.
+//
+// For model-start (e.g. Antigravity PreInvocation), continuation invocations
+// within an in-flight turn carry invocationNum >= 1 and must not advance seq
+// (P0 Antigravity probe).
 func recordPromptEvent(ev *hooks.Event) {
 	if ev == nil || (ev.Name != hooks.EventPromptSubmit && ev.Name != hooks.EventModelStart) {
+		return
+	}
+	if ev.Name == hooks.EventModelStart && isContinuationModelStart(ev) {
 		return
 	}
 	data, err := dirfd.ReadFileNoFollow(initRunFilePath, readinessFileMaxBytes)
@@ -201,6 +213,42 @@ func recordPromptEvent(ev *hooks.Event) {
 	if err := writeFileAtomicNoFollow(promptEventsFilePath, raw, readinessFileMode); err != nil {
 		log.Debug("prompt events: write: %v", err)
 	}
+}
+
+func isCompactSessionStart(ev *hooks.Event) bool {
+	if ev == nil {
+		return false
+	}
+	if ev.Data.Source == "compact" {
+		return true
+	}
+	if raw, ok := ev.Data.Raw["source"].(string); ok && raw == "compact" {
+		return true
+	}
+	return false
+}
+
+func isContinuationModelStart(ev *hooks.Event) bool {
+	if ev == nil || ev.Data.Raw == nil {
+		return false
+	}
+	v, ok := ev.Data.Raw["invocationNum"]
+	if !ok || v == nil {
+		return false
+	}
+	switch n := v.(type) {
+	case float64:
+		return n >= 1
+	case int:
+		return n >= 1
+	case int64:
+		return n >= 1
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return i >= 1
+		}
+	}
+	return false
 }
 
 // writeFileAtomicNoFollow writes data to path by creating a temp file with a

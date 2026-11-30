@@ -209,6 +209,7 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	// /api/v1/messages/
 	{prefix: "/api/v1/messages/", pattern: "/api/v1/messages/read-all", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/messages/", pattern: "/api/v1/messages/{id}", methods: []string{http.MethodGet}},
+	{prefix: "/api/v1/messages/", pattern: "/api/v1/messages/{id}/delivery", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/messages/", pattern: "/api/v1/messages/{id}/read", methods: []string{http.MethodPost}},
 
 	// /api/v1/metrics/
