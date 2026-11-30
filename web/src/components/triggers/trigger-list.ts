@@ -58,6 +58,7 @@ import {
   getSourceKind,
   renderFormAuthoring,
   type FormAuthoringOutput,
+  type ManagedRuleDetachConfig,
   type SourceIdMode,
 } from './source-extensions.js';
 import { createDefaultMessageAction } from './action-editor.js';
@@ -137,6 +138,14 @@ export class ScionTriggerList extends LitElement {
   @state() private previewError: string | null = null;
   @state() private previewEventId = '';
   @state() private previewResult: TriggerRenderResponse | null = null;
+
+  // Detach form confirmation dialog state
+  @state() private detachTarget: {
+    trigger: TriggerDefinition;
+    detach: ManagedRuleDetachConfig;
+  } | null = null;
+  @state() private detaching = false;
+  @state() private detachError: string | null = null;
 
   // Delete confirm dialog state
   @state() private deleteTarget: TriggerDefinition | null = null;
@@ -933,6 +942,37 @@ export class ScionTriggerList extends LitElement {
     }
   }
 
+  private async confirmDetach(): Promise<void> {
+    if (!this.detachTarget || this.detaching) return;
+    this.detaching = true;
+    this.detachError = null;
+    try {
+      const target = this.detachTarget.trigger;
+      const matchPatch: { rules?: TriggerMatchRuleSpec[]; form: null } = { form: null };
+      if (Array.isArray(target.match.rules)) {
+        matchPatch.rules = target.match.rules;
+      }
+      const res = await apiFetch(
+        `/api/v1/projects/${encodeURIComponent(this.projectId)}/triggers/${encodeURIComponent(target.id)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ match: matchPatch }),
+        }
+      );
+      if (!res.ok) {
+        this.detachError = await extractApiError(res, `HTTP ${res.status}`);
+        return;
+      }
+      this.detachTarget = null;
+      await this.loadTriggers();
+    } catch (err) {
+      this.detachError = err instanceof Error ? err.message : 'Failed to detach form';
+    } finally {
+      this.detaching = false;
+    }
+  }
+
   private async confirmDelete(): Promise<void> {
     if (!this.deleteTarget) return;
     this.deleting = true;
@@ -1168,6 +1208,26 @@ export class ScionTriggerList extends LitElement {
                                 >
                                   ${managed.label}
                                 </a>
+                                ${managed.detach
+                                  ? html`
+                                      <sl-button
+                                        size="small"
+                                        variant="text"
+                                        data-detach-trigger=${tr.id}
+                                        @click=${() => {
+                                          if (managed.detach) {
+                                            this.detachError = null;
+                                            this.detachTarget = {
+                                              trigger: tr,
+                                              detach: managed.detach,
+                                            };
+                                          }
+                                        }}
+                                      >
+                                        ${managed.detach.label}
+                                      </sl-button>
+                                    `
+                                  : nothing}
                               `
                             : html`
                                 <sl-icon-button
@@ -1276,7 +1336,8 @@ export class ScionTriggerList extends LitElement {
               </table>
             </div>
           `}
-      ${this.renderFormDialog()} ${this.renderPreviewDialog()} ${this.renderDeleteDialog()}
+      ${this.renderFormDialog()} ${this.renderPreviewDialog()} ${this.renderDetachDialog()}
+      ${this.renderDeleteDialog()}
     `;
   }
 
@@ -1740,6 +1801,52 @@ export class ScionTriggerList extends LitElement {
           }}
         >
           Close
+        </sl-button>
+      </sl-dialog>
+    `;
+  }
+
+  private renderDetachDialog() {
+    const target = this.detachTarget;
+    return html`
+      <sl-dialog
+        label=${target?.detach.label || 'Detach form'}
+        ?open=${Boolean(target)}
+        data-detach-trigger-dialog
+        @sl-after-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.detachTarget = null;
+          this.detachError = null;
+        }}
+      >
+        <p data-detach-confirm-text>${target?.detach.confirmText}</p>
+        ${this.detachError
+          ? html`
+              <sl-alert variant="danger" open data-detach-error>
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                ${this.detachError}
+              </sl-alert>
+            `
+          : nothing}
+        <sl-button
+          slot="footer"
+          variant="default"
+          data-cancel-detach-trigger
+          @click=${() => {
+            this.detachTarget = null;
+            this.detachError = null;
+          }}
+        >
+          Cancel
+        </sl-button>
+        <sl-button
+          slot="footer"
+          variant="warning"
+          ?loading=${this.detaching}
+          data-confirm-detach-trigger
+          @click=${() => void this.confirmDetach()}
+        >
+          ${target?.detach.label || 'Detach form'}
         </sl-button>
       </sl-dialog>
     `;

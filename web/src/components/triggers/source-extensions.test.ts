@@ -2714,4 +2714,175 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
 
     expect(errSpy).toHaveBeenCalled();
   });
+
+  it('supports ManagedRuleLink.detach confirm dialog, cancel no-op, and byte-identical PATCH with match.form: null (Triggers Ruling 2)', async () => {
+    registerSourceKind('demo-managed', {
+      label: 'Demo Managed',
+      sourceIdMode: 'none',
+      manage: (rule) => {
+        if (!rule.match.form) return null;
+        return {
+          href: `/projects/${rule.projectId}/demo-managed`,
+          label: 'Edit on Demo page',
+          badge: 'Managed on Demo',
+          detach: {
+            label: 'Detach form',
+            confirmText:
+              'Convert this rule to a CEL-only rule? Re-attaching a form is only possible on the Demo page.',
+          },
+        };
+      },
+    });
+
+    // Malformed detach config (blank confirmText) is stripped by getManagedRuleLink.
+    registerSourceKind('demo-bad-detach', {
+      label: 'Demo Bad Detach',
+      sourceIdMode: 'none',
+      manage: () => ({
+        href: '/projects/proj-1/demo',
+        label: 'Edit on Demo',
+        detach: { label: 'Detach', confirmText: '   ' },
+      }),
+    });
+    expect(
+      getManagedRuleLink({
+        id: 'tr-bad-detach',
+        projectId: 'proj-1',
+        name: 'bad-detach',
+        source: { kind: 'demo-bad-detach', id: '' },
+        match: { types: ['demo.ev'], rules: [], form: { preset: 'demo.p' } },
+        actions: [{ type: 'message', agentId: 'a1', message: 'hi' }],
+        subject: { mode: 'new' },
+        status: 'active',
+        authorizationRevision: 1,
+        fireCount: 0,
+        errorCount: 0,
+        createdAt: '2026-11-28T10:00:00Z',
+        updatedAt: '2026-11-28T10:00:00Z',
+      })
+    ).toEqual({
+      href: '/projects/proj-1/demo',
+      label: 'Edit on Demo',
+    });
+
+    const storedRules = [
+      { dialect: 'cel', expr: 'event.attributes.topic == "release"' },
+      { dialect: 'cel', expr: 'event.attributes.priority == "high"' },
+    ];
+    const storedActions = [{ type: 'dispatch_agent', template: 'triage', task: 'Handle release' }];
+    let currentTrigger = {
+      id: 'tr-detach-1',
+      projectId: 'proj-1',
+      name: 'demo-managed-rule',
+      source: { kind: 'demo-managed', id: '' },
+      match: {
+        types: ['demo.event'],
+        rules: storedRules,
+        form: { preset: 'demo.preset', version: 1, fields: { topic: 'release' } } as unknown,
+      },
+      actions: storedActions,
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+
+    const patchBodies: Array<{ url: string; rawBody: string; parsed: Record<string, unknown> }> =
+      [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH' && url.endsWith('/triggers/tr-detach-1')) {
+          const rawBody = typeof init.body === 'string' ? init.body : '{}';
+          patchBodies.push({
+            url,
+            rawBody,
+            parsed: JSON.parse(rawBody) as Record<string, unknown>,
+          });
+          currentTrigger = {
+            ...currentTrigger,
+            match: {
+              types: currentTrigger.match.types,
+              rules: currentTrigger.match.rules,
+              form: undefined,
+            },
+          };
+          return Promise.resolve(jsonResponse(currentTrigger));
+        }
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [currentTrigger], totalCount: 1 }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    listEl.projectId = 'proj-1';
+    document.body.appendChild(listEl);
+
+    await vi.waitFor(() => {
+      expect(listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-detach-1"]')).toBeTruthy();
+    });
+    await listEl.updateComplete;
+
+    expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-detach-1"]')).toBeNull();
+    expect(
+      listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-detach-1"]')?.textContent?.trim()
+    ).toBe('Detach form');
+
+    // Open confirm dialog and click Cancel -> no PATCH request sent.
+    (
+      listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-detach-1"]') as HTMLElement
+    ).click();
+    await listEl.updateComplete;
+    const dialog = listEl.shadowRoot?.querySelector('[data-detach-trigger-dialog]') as HTMLElement;
+    expect(dialog.hasAttribute('open')).toBe(true);
+    expect(listEl.shadowRoot?.querySelector('[data-detach-confirm-text]')?.textContent).toContain(
+      'Re-attaching a form is only possible on the Demo page.'
+    );
+
+    (listEl.shadowRoot?.querySelector('[data-cancel-detach-trigger]') as HTMLElement).click();
+    await listEl.updateComplete;
+    expect(dialog.hasAttribute('open')).toBe(false);
+    expect(patchBodies).toHaveLength(0);
+
+    // Re-open confirm dialog and confirm -> PATCH body has { match: { rules: <identical>, form: null } } and no actions.
+    (
+      listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-detach-1"]') as HTMLElement
+    ).click();
+    await listEl.updateComplete;
+    (listEl.shadowRoot?.querySelector('[data-confirm-detach-trigger]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(patchBodies).toHaveLength(1);
+      expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-detach-1"]')).toBeTruthy();
+    });
+    await listEl.updateComplete;
+
+    expect(patchBodies[0].parsed).toEqual({
+      match: {
+        rules: storedRules,
+        form: null,
+      },
+    });
+    expect(Object.prototype.hasOwnProperty.call(patchBodies[0].parsed, 'actions')).toBe(false);
+    expect(
+      JSON.stringify((patchBodies[0].parsed['match'] as Record<string, unknown>)['rules'])
+    ).toBe(JSON.stringify(storedRules));
+
+    // After detach, badge/link/detach button are gone and rule is editable on Triggers page.
+    expect(listEl.shadowRoot?.querySelector('[data-managed-rule-badge="tr-detach-1"]')).toBeNull();
+    expect(listEl.shadowRoot?.querySelector('[data-managed-rule-link="tr-detach-1"]')).toBeNull();
+    expect(listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-detach-1"]')).toBeNull();
+    expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-detach-1"]')).toBeTruthy();
+  });
 });
