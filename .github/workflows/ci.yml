@@ -1017,8 +1017,8 @@ jobs:
     name: Go tests (fast) ${{ matrix.shard }}
     if: ${{ (github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion' }}
     runs-on: ubuntu-latest
-    # 25m: ~3m setup + 15m watchdog deadline + 1m grace + diagnostics + cache save.
-    timeout-minutes: 25
+    # 30m: ~3m setup + up to ~10m cold prebuild + 15m watchdog deadline + 1m grace + diagnostics + cache save.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -1066,6 +1066,17 @@ jobs:
         uses: ./.github/actions/setup-go-cache
         with:
           workload: ${{ steps.shard.outputs.workload }}
+
+      # Prebuild test binaries outside the 900s Run Tests hang watchdog so
+      # cold-cache module downloads and compilation (fork PRs, day-1 runs, or
+      # go.sum bumps) do not eat into the test-execution watchdog budget.
+      # `-exec true` compiles every test binary into GOCACHE without executing
+      # TestMain or caching test results.
+      - name: Prebuild test binaries
+        timeout-minutes: 15
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: make build-fast-ci-shard SHARD="$SHARD"
 
       # Run Tests with the diagnostic hang watchdog (ptone/scion#3183).
       # 900s (15m) deadline per shard, step timeout 18m as backstop.
