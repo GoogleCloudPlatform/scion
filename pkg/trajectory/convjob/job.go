@@ -52,6 +52,12 @@ const (
 	// allows ~4.19M unique usage records per run while preventing a hostile
 	// event-dense run from exhausting parent heap.
 	DefaultMaxRunMemoryBytes = int64(128) << 20 // 128 MiB
+
+	// DefaultSnapshotFSizeFactor multiplies the largest snapshot artifact's
+	// uncompressed size to size the converter subprocess's RLIMIT_FSIZE (rounded
+	// up to MiB, minimum 1 MiB) when a run contains snapshot artifacts. Runs
+	// without snapshot artifacts keep RLIMIT_FSIZE=0.
+	DefaultSnapshotFSizeFactor = 4
 )
 
 // Per-run outcome statuses reported in the job summary.
@@ -124,6 +130,12 @@ type Options struct {
 	// MaxSessionsPerRun optionally overrides the per-run ATIF session cap
 	// (default DefaultMaxSessionsPerRun = 10,000, contract-v3 §F).
 	MaxSessionsPerRun int
+	// SnapshotFSizeFactor optionally overrides the multiplier applied to the
+	// largest snapshot artifact's uncompressed size when computing RLIMIT_FSIZE
+	// for converter subprocesses on runs containing snapshot artifacts (default
+	// DefaultSnapshotFSizeFactor = 4). Ignored for runs with no snapshots,
+	// which keep RLIMIT_FSIZE=0.
+	SnapshotFSizeFactor int
 	// SingleRunLimits configures resource limits for per-run child worker
 	// processes (default RLIMIT_AS 6144 MiB, RLIMIT_FSIZE 4096 MiB, contract-v3 §F).
 	SingleRunLimits trajectory.NormalizeLimits
@@ -230,19 +242,20 @@ func (s *Summary) ExitCode() int {
 }
 
 type resolvedConfig struct {
-	hubID             string
-	baseURI           string
-	workDir           string
-	converterCommand  func(harness, parserVersion string) ([]string, error)
-	limits            trajectory.NormalizeLimits
-	goMemLimit        string
-	maxStdoutBytes    int64
-	maxRunMemoryBytes int64
-	maxATIFBytes      int64
-	maxSessionsPerRun int
-	timeout           time.Duration
-	maxRowsPerChunk   int
-	onStdoutLineHook  func([]byte) error
+	hubID               string
+	baseURI             string
+	workDir             string
+	converterCommand    func(harness, parserVersion string) ([]string, error)
+	limits              trajectory.NormalizeLimits
+	goMemLimit          string
+	maxStdoutBytes      int64
+	maxRunMemoryBytes   int64
+	maxATIFBytes        int64
+	maxSessionsPerRun   int
+	snapshotFSizeFactor int
+	timeout             time.Duration
+	maxRowsPerChunk     int
+	onStdoutLineHook    func([]byte) error
 }
 
 func buildResolvedConfig(opts Options, hubID, baseURI string) resolvedConfig {
@@ -281,20 +294,25 @@ func buildResolvedConfig(opts Options, hubID, baseURI string) resolvedConfig {
 	if maxSessions == 0 {
 		maxSessions = DefaultMaxSessionsPerRun
 	}
+	snapFactor := opts.SnapshotFSizeFactor
+	if snapFactor <= 0 {
+		snapFactor = DefaultSnapshotFSizeFactor
+	}
 	return resolvedConfig{
-		hubID:             hubID,
-		baseURI:           baseURI,
-		workDir:           opts.WorkDir,
-		converterCommand:  cmdFn,
-		limits:            limits,
-		goMemLimit:        goMemLimit,
-		maxStdoutBytes:    maxStdout,
-		maxRunMemoryBytes: maxRunMem,
-		maxATIFBytes:      maxATIF,
-		maxSessionsPerRun: maxSessions,
-		timeout:           timeout,
-		maxRowsPerChunk:   opts.MaxRowsPerChunk,
-		onStdoutLineHook:  opts.onStdoutLineHook,
+		hubID:               hubID,
+		baseURI:             baseURI,
+		workDir:             opts.WorkDir,
+		converterCommand:    cmdFn,
+		limits:              limits,
+		goMemLimit:          goMemLimit,
+		maxStdoutBytes:      maxStdout,
+		maxRunMemoryBytes:   maxRunMem,
+		maxATIFBytes:        maxATIF,
+		maxSessionsPerRun:   maxSessions,
+		snapshotFSizeFactor: snapFactor,
+		timeout:             timeout,
+		maxRowsPerChunk:     opts.MaxRowsPerChunk,
+		onStdoutLineHook:    opts.onStdoutLineHook,
 	}
 }
 
@@ -363,6 +381,9 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	}
 	if opts.MaxSessionsPerRun < 0 {
 		return nil, fmt.Errorf("--max-sessions-per-run must be non-negative (got %d)", opts.MaxSessionsPerRun)
+	}
+	if opts.SnapshotFSizeFactor < 0 {
+		return nil, fmt.Errorf("snapshot_fsize_factor must be non-negative (got %d)", opts.SnapshotFSizeFactor)
 	}
 
 	store := opts.Storage

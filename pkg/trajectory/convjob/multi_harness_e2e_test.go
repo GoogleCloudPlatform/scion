@@ -157,27 +157,41 @@ func (e *registryDispatchExecutor) Execute(ctx context.Context, req trajectory.N
 	}
 	e.routed = append(e.routed, fmt.Sprintf("%s:%s", in.Harness, in.ParserVersion))
 
+	type trackerKey struct {
+		key string
+		gen int
+	}
 	var files []convert.File
+	trackers := make(map[trackerKey]*convert.SeekableLineTracker, len(in.Artifacts))
 	var opened []*os.File
 	defer func() {
 		for _, f := range opened {
 			_ = f.Close()
 		}
 	}()
-	offsets := make(map[string]int64, len(in.Artifacts))
 	for _, art := range in.Artifacts {
 		f, err := os.Open(art.Path)
 		if err != nil {
 			return &trajectory.NormalizeExecResult{ExitCode: 1, Stderr: []byte(err.Error())}, nil
 		}
 		opened = append(opened, f)
+		tracker := convert.NewSeekableLineTracker(f, art.FileOffsetBase)
+		trackers[trackerKey{key: art.Key, gen: art.Generation}] = tracker
+		size := art.Size
+		if size <= 0 {
+			if info, statErr := f.Stat(); statErr == nil {
+				size = info.Size()
+			}
+		}
 		files = append(files, convert.File{
 			NativeRelativePath: art.Key,
+			Kind:               art.Kind,
+			SnapshotMethod:     art.SnapshotMethod,
 			Generation:         art.Generation,
-			Reader:             f,
+			Size:               size,
+			Reader:             tracker,
 			EndOffset:          art.EndOffset,
 		})
-		offsets[art.Key] = art.EndOffset
 	}
 
 	var outLines [][]byte
@@ -197,6 +211,7 @@ func (e *registryDispatchExecutor) Execute(ctx context.Context, req trajectory.N
 		HarnessVersion: in.HarnessVersion,
 		RunID:          in.Run.RunID,
 		AgentID:        in.Run.AgentID,
+		WorkDir:        in.WorkDir,
 	}, func(rec convert.Record) error {
 		b, err := convert.MarshalRecord(rec)
 		if err != nil {
@@ -206,6 +221,18 @@ func (e *registryDispatchExecutor) Execute(ctx context.Context, req trajectory.N
 	})
 	if err != nil {
 		return &trajectory.NormalizeExecResult{ExitCode: 1, Stderr: []byte(err.Error())}, nil
+	}
+
+	offsets := make(map[string]int64, len(in.Artifacts))
+	maxGenByKey := make(map[string]int, len(in.Artifacts))
+	for _, art := range in.Artifacts {
+		if tr, ok := trackers[trackerKey{key: art.Key, gen: art.Generation}]; ok {
+			prevGen, seen := maxGenByKey[art.Key]
+			if !seen || art.Generation >= prevGen {
+				maxGenByKey[art.Key] = art.Generation
+				offsets[art.Key] = tr.ParsedOffset()
+			}
+		}
 	}
 
 	po, _ := json.Marshal(map[string]any{"type": "parsed_offsets", "offsets": offsets})

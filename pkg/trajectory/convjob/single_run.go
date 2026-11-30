@@ -105,6 +105,7 @@ type SingleRunInput struct {
 	MaxRunMemoryBytes        int64         `json:"max_run_memory_bytes,omitempty"`
 	MaxATIFAccumulationBytes int64         `json:"max_atif_accumulation_bytes,omitempty"`
 	MaxSessionsPerRun        int           `json:"max_sessions_per_run,omitempty"`
+	SnapshotFSizeFactor      int           `json:"snapshot_fsize_factor,omitempty"`
 }
 
 // SingleRunResult is the small structured JSON line emitted on stdout by a
@@ -210,6 +211,9 @@ func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Rea
 		}
 		if input.MaxSessionsPerRun > 0 {
 			opts.MaxSessionsPerRun = input.MaxSessionsPerRun
+		}
+		if input.SnapshotFSizeFactor > 0 {
+			opts.SnapshotFSizeFactor = input.SnapshotFSizeFactor
 		}
 	} else {
 		foundCand, found, err := DiscoverSingleRunCandidate(ctx, store, hubID, key)
@@ -449,6 +453,7 @@ func executeSingleRunChild(
 		MaxRunMemoryBytes:        cfg.maxRunMemoryBytes,
 		MaxATIFAccumulationBytes: cfg.maxATIFBytes,
 		MaxSessionsPerRun:        cfg.maxSessionsPerRun,
+		SnapshotFSizeFactor:      cfg.snapshotFSizeFactor,
 	}
 	inputBytes, err := json.Marshal(input)
 	if err != nil {
