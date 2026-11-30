@@ -298,6 +298,113 @@ func TestProjectBundle_AuthzAndExperimentGate(t *testing.T) {
 
 	impAgentRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, []byte("x"), "Bearer "+agentToken)
 	assert.Equal(t, http.StatusForbidden, impAgentRec.Code)
+
+	// 3. Non-owner user gets 403 on export; user without hub project.create gets 403 on import.
+	outsider := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "outsider-bundle@example.com",
+		DisplayName: "Outsider",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	require.NoError(t, s.CreateUser(ctx, outsider))
+
+	expOutsider := doRequestAsUser(t, srv, outsider, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", nil)
+	assert.Equal(t, http.StatusForbidden, expOutsider.Code, "non-owner user must not export project")
+
+	outsiderToken, _, _, err := srv.userTokenService.GenerateTokenPair(outsider.ID, outsider.Email, outsider.DisplayName, outsider.Role, ClientTypeWeb)
+	require.NoError(t, err)
+	impNoCreate := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, []byte("x"), "Bearer "+outsiderToken)
+	assert.Equal(t, http.StatusForbidden, impNoCreate.Code, "user without hub project.create must not import project")
+}
+
+func TestProjectBundle_ScopedTokenAuthz(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	src := seedProjectWithTemplate(t, srv, s, "uat-src", "coder", map[string]string{
+		"scion-agent.yaml": "harness: claude\n",
+	})
+
+	// Create a real super-admin user with a project-owner binding on src so
+	// CreateTokenWithParams can mint project:update, project:export,
+	// project:create, and project:import tokens.
+	superUserID := api.NewUUID()
+	createTestUserWithRole(t, s, superUserID, "bundle-super@example.com", "admin", store.SystemRoleSuperAdmin)
+	ownerRD, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      superUserID,
+		RoleDefinitionID: ownerRD.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          src.ID,
+	})
+	require.NoError(t, err)
+
+	// Seed a valid bundle payload for import probes.
+	now := time.Now().UTC()
+	var bundleBuf bytes.Buffer
+	_, err = projectbundle.Write(&bundleBuf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{
+			Name:       "uat-bundle",
+			ExportedAt: &now,
+		},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "coder", Name: "coder", Path: "templates/coder"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/coder/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	mintIdentity := NewAuthenticatedUser(superUserID, "bundle-super@example.com", "Bundle Super", "admin", string(ClientTypeAPI))
+	mintCtx := contextWithCredentialContext(contextWithIdentity(ctx, mintIdentity), CredentialContext{Kind: CredentialKindInteractive, ID: "test-session"})
+
+	// Export: token with project:update only (missing project:export) -> 403.
+	noExportKey, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:   superUserID,
+		Name:     "no-export",
+		Boundary: hubBoundary(),
+		Scopes:   []string{"project:update"},
+	})
+	require.NoError(t, err)
+	recNoExport := doRequestWithToken(t, srv, noExportKey, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", nil)
+	assert.Equal(t, http.StatusForbidden, recNoExport.Code, recNoExport.Body.String())
+
+	// Export: token with project:update + project:export -> 200.
+	withExportKey, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:   superUserID,
+		Name:     "with-export",
+		Boundary: hubBoundary(),
+		Scopes:   []string{"project:update", "project:export"},
+	})
+	require.NoError(t, err)
+	recWithExport := doRequestWithToken(t, srv, withExportKey, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", nil)
+	assert.Equal(t, http.StatusOK, recWithExport.Code, recWithExport.Body.String())
+
+	// Import: hub token with project:create only (missing project:import) -> 403.
+	noImportKey, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:   superUserID,
+		Name:     "no-import",
+		Boundary: hubBoundary(),
+		Scopes:   []string{"project:create"},
+	})
+	require.NoError(t, err)
+	recNoImport := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, bundleBuf.Bytes(), "Bearer "+noImportKey)
+	assert.Equal(t, http.StatusForbidden, recNoImport.Code, recNoImport.Body.String())
+
+	// Import: hub token with project:create + project:import -> 200 on dryRun.
+	withImportKey, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:   superUserID,
+		Name:     "with-import",
+		Boundary: hubBoundary(),
+		Scopes:   []string{"project:create", "project:import"},
+	})
+	require.NoError(t, err)
+	recWithImport := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, bundleBuf.Bytes(), "Bearer "+withImportKey)
+	assert.Equal(t, http.StatusOK, recWithImport.Code, recWithImport.Body.String())
 }
 
 func TestProjectBundle_HostedGuardAndGlobalShadow(t *testing.T) {
@@ -348,16 +455,78 @@ func TestProjectBundle_HostedGuardAndGlobalShadow(t *testing.T) {
 	// Real import must refuse and write nothing.
 	realRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: false}, buf.Bytes(), "")
 	assert.Equal(t, http.StatusConflict, realRec.Code, realRec.Body.String())
+
+	// Non-shadowing hosted-mode hostile bundle hits 422 validation_error directly (no conflict).
+	var hostileOnly bytes.Buffer
+	_, err = projectbundle.Write(&hostileOnly, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{
+			Name:       "hostile-no-shadow",
+			ExportedAt: &now,
+		},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "evil-coder", Name: "evil-coder", Path: "templates/evil-coder"},
+		},
+	}, []projectbundle.FileContent{
+		{
+			Path: "templates/evil-coder/scion-agent.yaml",
+			Data: []byte("harness: claude\nvolumes:\n  - source: /etc\n    target: /host-etc\n"),
+			Mode: 0o644,
+		},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	dryHostile := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, hostileOnly.Bytes(), "")
+	require.Equal(t, http.StatusOK, dryHostile.Code, dryHostile.Body.String())
+	var hostilePlan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(dryHostile.Body).Decode(&hostilePlan))
+	assert.Empty(t, hostilePlan.Conflicts)
+	require.NotEmpty(t, hostilePlan.Violations)
+	assert.Equal(t, hostedguard.ErrorCode, hostilePlan.Violations[0].Code)
+
+	realHostile := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: false}, hostileOnly.Bytes(), "")
+	assert.Equal(t, http.StatusUnprocessableEntity, realHostile.Code, realHostile.Body.String())
+
+	// Unparseable scion-agent.yaml surfaces a plan violation in hosted mode instead of being swallowed.
+	var badYAML bytes.Buffer
+	_, err = projectbundle.Write(&badYAML, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{
+			Name:       "bad-agent-yaml",
+			ExportedAt: &now,
+		},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "broken", Name: "broken", Path: "templates/broken"},
+		},
+	}, []projectbundle.FileContent{
+		{
+			Path: "templates/broken/scion-agent.yaml",
+			Data: []byte("harness: [unterminated\n"),
+			Mode: 0o644,
+		},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	dryBad := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, badYAML.Bytes(), "")
+	require.Equal(t, http.StatusOK, dryBad.Code, dryBad.Body.String())
+	var badPlan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(dryBad.Body).Decode(&badPlan))
+	require.NotEmpty(t, badPlan.Violations, "unparseable scion-agent.yaml must surface as a plan violation")
 }
 
 type failCreateTemplateStore struct {
 	store.Store
-	fault *storeFaultSwitch
+	fault          *storeFaultSwitch
+	failOnCall     int
+	calls          int
+	capturedProjID string
 }
 
 func (f *failCreateTemplateStore) CreateTemplate(ctx context.Context, tmpl *store.Template) error {
 	if f.fault.Active() {
-		return errors.New("injected CreateTemplate failure")
+		f.calls++
+		f.capturedProjID = tmpl.ScopeID
+		if f.failOnCall <= 0 || f.calls >= f.failOnCall {
+			return errors.New("injected CreateTemplate failure")
+		}
 	}
 	return f.Store.CreateTemplate(ctx, tmpl)
 }
@@ -366,7 +535,9 @@ func TestProjectBundle_ImportRollback(t *testing.T) {
 	srv, s := setupBundleTestServer(t, true)
 	ctx := context.Background()
 
-	// Build a valid bundle.
+	// Build a 2-template bundle so the 1st template succeeds (writing both a
+	// template row and storage blobs) and the 2nd fails, verifying full LIFO
+	// rollback of project, templates, storage prefix, and role bindings.
 	now := time.Now().UTC()
 	var buf bytes.Buffer
 	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
@@ -375,12 +546,18 @@ func TestProjectBundle_ImportRollback(t *testing.T) {
 			ExportedAt: &now,
 		},
 		Templates: []projectbundle.TemplateEntry{
-			{Slug: "coder", Name: "coder", Path: "templates/coder"},
+			{Slug: "alpha", Name: "alpha", Path: "templates/alpha"},
+			{Slug: "beta", Name: "beta", Path: "templates/beta"},
 		},
 	}, []projectbundle.FileContent{
 		{
-			Path: "templates/coder/scion-agent.yaml",
+			Path: "templates/alpha/scion-agent.yaml",
 			Data: []byte("harness: claude\n"),
+			Mode: 0o644,
+		},
+		{
+			Path: "templates/beta/scion-agent.yaml",
+			Data: []byte("harness: gemini\n"),
 			Mode: 0o644,
 		},
 	}, projectbundle.HostedLimits())
@@ -389,8 +566,8 @@ func TestProjectBundle_ImportRollback(t *testing.T) {
 	projectsBefore, err := s.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{Limit: 100})
 	require.NoError(t, err)
 
-	_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *failCreateTemplateStore {
-		return &failCreateTemplateStore{Store: inner, fault: sw}
+	wrapped, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *failCreateTemplateStore {
+		return &failCreateTemplateStore{Store: inner, fault: sw, failOnCall: 2}
 	})
 	fault.Arm()
 
@@ -401,6 +578,7 @@ func TestProjectBundle_ImportRollback(t *testing.T) {
 	}, buf.Bytes(), "")
 
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	require.NotEmpty(t, wrapped.capturedProjID, "expected first template create to capture project ID")
 
 	// Verify project row was rolled back cleanly (AC-F10).
 	projectsAfter, err := s.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{Limit: 100})
@@ -409,4 +587,23 @@ func TestProjectBundle_ImportRollback(t *testing.T) {
 
 	_, err = s.GetProjectBySlug(ctx, "rollback-project")
 	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Verify template rows were rolled back cleanly.
+	tmplsAfter, err := s.ListTemplates(ctx, store.TemplateFilter{
+		Scope:   store.TemplateScopeProject,
+		ScopeID: wrapped.capturedProjID,
+	}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	assert.Empty(t, tmplsAfter.Items, "failed import must roll back created template rows")
+
+	// Verify template storage blobs were rolled back cleanly.
+	prefix := storage.DirPrefix(storage.TemplateStoragePath(srv.HubID(), store.TemplateScopeProject, wrapped.capturedProjID, ""))
+	objs, err := srv.GetStorage().List(ctx, storage.ListOptions{Prefix: prefix})
+	require.NoError(t, err)
+	assert.Empty(t, objs.Objects, "failed import must roll back uploaded template blobs")
+
+	// Verify project role bindings were rolled back cleanly.
+	bindings, err := s.ListRoleBindingsForScope(ctx, store.RoleScopeProject, wrapped.capturedProjID)
+	require.NoError(t, err)
+	assert.Empty(t, bindings, "failed import must roll back project role bindings")
 }

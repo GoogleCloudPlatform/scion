@@ -197,6 +197,12 @@ func (s *Server) authorizeProjectBundleImport(ctx context.Context, w http.Respon
 		return nil, errors.New("non-user identity")
 	}
 
+	if reason := projectBundleTokenDenial(userIdent, "project.import"); reason != "" {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"Insufficient permission to import projects", nil)
+		return nil, errors.New("forbidden: " + reason)
+	}
+
 	if !s.projectCreateDecision(ctx, userIdent).Allowed {
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"Insufficient permission to import projects", nil)
@@ -225,7 +231,7 @@ func writeBundleError(w http.ResponseWriter, err error) bool {
 	switch be.Code {
 	case projectbundle.ErrCodeBundleTooLarge:
 		writeError(w, http.StatusRequestEntityTooLarge, be.Code, be.Message, details)
-	case projectbundle.ErrCodeUnsupportedVersion, projectbundle.ErrCodeIntegrityMismatch:
+	case projectbundle.ErrCodeInvalidBundle, projectbundle.ErrCodeUnsupportedVersion, projectbundle.ErrCodeIntegrityMismatch:
 		writeError(w, http.StatusUnprocessableEntity, be.Code, be.Message, details)
 	default:
 		writeError(w, http.StatusBadRequest, be.Code, be.Message, details)

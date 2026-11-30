@@ -97,6 +97,8 @@ const (
 	ActionSuspend        = "suspend"
 	ActionPromote        = "promote"
 	ActionClone          = "clone"
+	ActionExport         = "export"
+	ActionImport         = "import"
 	ActionExecute        = "execute"
 	ActionEvaluate       = "evaluate"
 	ActionMessage        = "message"
@@ -467,6 +469,8 @@ var Registry = []Permission{
 	{ID: "user.delete", Resource: ResourceUser, Action: ActionDelete, CapabilityKind: CapabilityResource, UATScope: "user:delete", Description: "Delete users", Enforcement: []string{"pkg/hub/handlers_users_core.go"}},
 	{ID: "user.list", Resource: ResourceUser, Action: ActionList, CapabilityKind: CapabilityScope, UATScope: "user:list", Description: "List users", Enforcement: []string{"pkg/hub/handlers_users_core.go:listUsers"}},
 	{ID: "project.clone", Resource: ResourceProject, Action: ActionClone, CapabilityKind: CapabilityResource, UATScope: "project:clone", Description: "Clone projects", NonRouteUse: []string{"Phase 2 D4 route guard conversion"}},
+	{ID: "project.export", Resource: ResourceProject, Action: ActionExport, CapabilityKind: CapabilityResource, UATScope: "project:export", Description: "Export projects as portable template bundles", NonRouteUse: []string{"Scoped-token ceiling selector checked in authorizeProjectExport"}},
+	{ID: "project.import", Resource: ResourceProject, Action: ActionImport, CapabilityKind: CapabilityResource, UATScope: "project:import", Description: "Import portable project template bundles", NonRouteUse: []string{"Scoped-token ceiling selector checked in authorizeProjectBundleImport"}},
 	{ID: "project.list", Resource: ResourceProject, Action: ActionList, CapabilityKind: CapabilityScope, UATScope: "project:list", Description: "List projects", Enforcement: []string{"pkg/hub/handlers_projects_core.go:listProjects", "pkg/hub/skill_handlers.go:listSkills", "pkg/hub/authz_list.go"}},
 	{ID: "skill.register", Resource: ResourceSkill, Action: ActionRegister, CapabilityKind: CapabilityScope, UATScope: "skill:register", Description: "Register skills in registries", NonRouteUse: []string{"Phase 2 D4 route guard conversion"}},
 

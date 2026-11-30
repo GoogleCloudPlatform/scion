@@ -128,7 +128,31 @@ func (s *Server) authorizeProjectExport(ctx context.Context, w http.ResponseWrit
 			"Insufficient permission to export project: exporting needs project owner or admin access", nil)
 		return errors.New("forbidden: cannot update source")
 	}
+
+	if reason := projectBundleTokenDenial(userIdent, "project.export"); reason != "" {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"Insufficient permission to export project", nil)
+		return errors.New("forbidden: " + reason)
+	}
 	return nil
+}
+
+// projectBundleTokenDenial returns a denial reason when a scoped user access
+// token does not carry permissionID in its ceiling or when permissionID is not
+// eligible for the token's boundary kind. Non-scoped identities return "".
+func projectBundleTokenDenial(identity Identity, permissionID string) string {
+	scoped, ok := identity.(*ScopedUserIdentity)
+	if !ok {
+		return ""
+	}
+	if scoped == nil || !scoped.Ceiling().Allows(permissionID) {
+		return "token ceiling does not allow " + permissionID
+	}
+	boundary := scoped.Boundary()
+	if !boundary.Valid() || !permissionEligibleForBoundary(permissionID, boundary.Kind) {
+		return permissionID + " is not eligible for this token boundary"
+	}
+	return ""
 }
 
 func bundleExportFilename(name, ver string) string {

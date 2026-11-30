@@ -149,6 +149,8 @@ var testAdminPermissionPolicy = map[string]testAdminPolicy{
 	// agent of a project (and override the hub hook).
 	"project.manage_pre_start_hooks": testAdminPolicyDeny,
 	"project.clone":                  testAdminPolicyAllow,
+	"project.export":                 testAdminPolicyAllow,
+	"project.import":                 testAdminPolicyAllow,
 	"project.list":                   testAdminPolicyAllow,
 	// Posting into a project's chat threads, held by the built-in
 	// project roles.

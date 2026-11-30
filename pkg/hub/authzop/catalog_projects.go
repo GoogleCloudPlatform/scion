@@ -879,7 +879,7 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "project.export",
 		Domain:      "project",
-		Description: "Export a project as a portable .scion-project.tgz template bundle. Requires project.update on the source project; user identities only (404 while project.template_bundles is off)",
+		Description: "Export a project as a portable .scion-project.tgz template bundle. Requires project.update on the source project; a scoped token also needs the project:export selector; user identities only (404 while project.template_bundles is off)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/export", Method: "POST"},
 		},
@@ -894,14 +894,15 @@ var projectOperations = []OperationSpec{
 		TestRefs: []TestRef{
 			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
 			{Package: "pkg/hub", Function: "TestProjectBundle_AuthzAndExperimentGate"},
+			{Package: "pkg/hub", Function: "TestProjectBundle_ScopedTokenAuthz"},
 		},
 		Bearer: BearerDisposition{Kind: BearerAdmit, Target: BearerTargetProjectPath,
-			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectBundle_AuthzAndExperimentGate"},
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectBundle_ScopedTokenAuthz"},
 	},
 	{
 		ID:          "project.import",
 		Domain:      "project",
-		Description: "Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; user identities only (404 while project.template_bundles is off)",
+		Description: "Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; user identities only (404 while project.template_bundles is off)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/import", Method: "POST"},
 		},
@@ -925,9 +926,10 @@ var projectOperations = []OperationSpec{
 		TestRefs: []TestRef{
 			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
 			{Package: "pkg/hub", Function: "TestProjectBundle_AuthzAndExperimentGate"},
+			{Package: "pkg/hub", Function: "TestProjectBundle_ScopedTokenAuthz"},
 		},
 		Bearer: BearerDisposition{Kind: BearerAdmit, Target: BearerTargetHubCollection,
-			Boundaries: []BearerBoundary{BearerBoundaryHub}, Pin: "TestProjectBundle_AuthzAndExperimentGate"},
+			Boundaries: []BearerBoundary{BearerBoundaryHub}, Pin: "TestProjectBundle_ScopedTokenAuthz"},
 	},
 
 	// =====================================================================

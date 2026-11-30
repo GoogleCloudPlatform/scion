@@ -182,7 +182,14 @@ func (s *Server) validatePlannedTemplates(ctx context.Context, b *projectbundle.
 		}
 		if cfgName != "" {
 			if !s.workstation {
-				if cfg, parseErr := config.ParseScionAgentConfig(cfgName, data); parseErr == nil && cfg != nil {
+				cfg, parseErr := config.ParseScionAgentConfig(cfgName, data)
+				if parseErr != nil {
+					plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+						ItemID:  itemID,
+						Code:    ErrCodeValidationError,
+						Message: fmt.Sprintf("template %q: invalid %s: %v", pt.Entry.Slug, cfgName, parseErr),
+					})
+				} else if cfg != nil {
 					if herr := hostedguard.CheckMemberConfig(cfg, hostedguard.Origin{Kind: hostedguard.OriginAgentConfig}, ""); herr != nil {
 						plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
 							ItemID:  itemID,

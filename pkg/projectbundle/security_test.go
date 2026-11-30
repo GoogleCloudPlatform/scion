@@ -78,6 +78,11 @@ func buildRawTarGz(t *testing.T, entries []rawTarEntry) []byte {
 	return buf.Bytes()
 }
 
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 func validManifestYAML(fileData []byte, mode string) []byte {
 	sum := sha256.Sum256(fileData)
 	return []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
@@ -279,6 +284,122 @@ futureField: true
 `)},
 			},
 			wantCode: ErrCodeUnsupportedVersion,
+		},
+		{
+			name: "template name with path traversal",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+templates:
+  - slug: coder
+    name: ../../evil
+    path: templates/coder
+files:
+  - path: templates/coder/scion-agent.yaml
+    sha256: %s
+    size: %d
+    mode: "0644"
+`, sha256Hex(agentFile), len(agentFile)))},
+				{name: "bundle/templates/coder/scion-agent.yaml", body: agentFile},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "unsupported section preStartHook",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+preStartHook:
+  slug: setup
+  path: hooks/pre-start/setup.sh
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "unsupported section envVars",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+envVars:
+  - key: LOG_LEVEL
+    value: debug
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "unsupported section settings",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+settings:
+  defaultModel: large
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "unsupported section harnessConfigs",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+harnessConfigs:
+  - slug: claude
+    path: harness-configs/claude
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "unsupported section skills",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skills:
+  - slug: lint
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "unsupported section skillInjections",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skillInjections:
+  - uri: skill://scion/global/scion@^1.0
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "unsupported section requiredSecrets",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+requiredSecrets:
+  - key: API_KEY
+    type: environment
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
 		},
 	}
 

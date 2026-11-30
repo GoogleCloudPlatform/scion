@@ -243,6 +243,10 @@ func validateManifest(m *Manifest, l Limits) error {
 			return newError(ErrCodeInvalidBundle, ManifestFilename,
 				fmt.Sprintf("template slug %q is invalid", tmpl.Slug), nil)
 		}
+		if tmpl.Name != "" && !api.IsSingleNameComponent(tmpl.Name) {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("template %q name %q must be a single name component", tmpl.Slug, tmpl.Name), nil)
+		}
 		if seenTemplates[tmpl.Slug] {
 			return newError(ErrCodeInvalidBundle, ManifestFilename,
 				fmt.Sprintf("duplicate template slug %q", tmpl.Slug), nil)
@@ -253,6 +257,33 @@ func validateManifest(m *Manifest, l Limits) error {
 			return newError(ErrCodeInvalidBundle, tmpl.Path,
 				fmt.Sprintf("template %q path must be %q", tmpl.Slug, wantPath), nil)
 		}
+	}
+
+	// Refuse non-empty resource sections not yet supported by this release so
+	// callers never have bundle sections silently accepted and dropped.
+	if m.Project != nil {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"project\" is not supported yet", nil)
+	}
+	if len(m.Settings) > 0 {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"settings\" is not supported yet", nil)
+	}
+	if len(m.HarnessConfigs) > 0 {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"harnessConfigs\" is not supported yet", nil)
+	}
+	if len(m.Skills) > 0 {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"skills\" is not supported yet", nil)
+	}
+	if len(m.SkillInjections) > 0 {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"skillInjections\" is not supported yet", nil)
+	}
+	if len(m.EnvVars) > 0 {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"envVars\" is not supported yet", nil)
+	}
+	if len(m.RequiredSecrets) > 0 {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"requiredSecrets\" is not supported yet", nil)
+	}
+	if m.PreStartHook != nil {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"preStartHook\" is not supported yet", nil)
 	}
 
 	seenFiles := make(map[string]bool, len(m.Files))

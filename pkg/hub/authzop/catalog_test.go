@@ -298,6 +298,8 @@ func TestRegisteredPermissionsConsumed(t *testing.T) {
 
 		// User/project permissions — NonRouteUse only
 		"project.clone":                "Checked as a token selector in authorizeProjectClone and with project.update by set-template; neither is a route base permission",
+		"project.export":               "Checked as a token selector in authorizeProjectExport alongside project.update on the source project",
+		"project.import":               "Checked as a token selector in authorizeProjectBundleImport alongside hub project.create",
 		"project.register":             "Reserved in the permission registry: project register checks project.create",
 		"project.set_messaging_policy": "Inline admin/owner check in project_messaging_policy.go, not route-enforced",
 		"agent.grant_hub_mode":         "Inline authorization in authorize_message_mode_grant.go, not route-enforced",
