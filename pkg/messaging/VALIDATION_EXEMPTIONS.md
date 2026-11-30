@@ -70,12 +70,12 @@ reachable caller and no test:
    check above it fires first, always. No input can reach this branch.
 
 2. **ReplyToID empty-string check** (`msg.ReplyToID != nil && *msg.ReplyToID == ""`).
-   Unreachable only because the legacy mapping is the sole caller.
-   `EnvelopeFromStructured` (envelope_compat.go) sets `ReplyToID` by taking the
-   address of a non-empty `ThreadID` inside a non-empty guard, so it can
-   never produce a pointer to `""`. This branch becomes reachable and
-   untested the moment Tranche G adds a native validation entry point;
-   whoever adds that entry point owes a test for this branch.
+   Unreachable only because `EnvelopeFromStructured` is the sole caller.
+   `EnvelopeFromStructured` (envelope_compat.go) leaves `ReplyToID` nil
+   (after `StructuredMessage.ThreadID` was removed in P5d), so it can never
+   produce a pointer to `""`. This branch becomes reachable and untested the
+   moment Tranche G adds a native validation entry point; whoever adds that
+   entry point owes a test for this branch.
 
 Neither branch is deleted -- removing defensive checks is a behaviour change
 and out of scope for this cleanup.

@@ -297,11 +297,15 @@ func main() {
 		hbia, hbiaPath, "handleBrokerAttachmentsUpload", "authorizeBrokerAttachmentRequest", 1)
 
 	// REQUIRED: validateAndBindBrokerInboundSurface x1 in handleBrokerInbound
+	// and handleBrokerInboundRouted.
 	// Binds inbound surface/channel to the authenticated plugin identity and
 	// refuses native/missing surfaces (P5d).
 	assertRequired(
 		"validateAndBindBrokerInboundSurface in handleBrokerInbound (P5d — inbound surface binding)",
 		hbi, hbiPath, "handleBrokerInbound", "validateAndBindBrokerInboundSurface", 1)
+	assertRequired(
+		"validateAndBindBrokerInboundSurface in handleBrokerInboundRouted (P5d — inbound surface binding)",
+		hbir, hbirPath, "handleBrokerInboundRouted", "validateAndBindBrokerInboundSurface", 1)
 
 	// =========================================================================
 	// SECTION 2: Validation choke-point gates (DEF-50)

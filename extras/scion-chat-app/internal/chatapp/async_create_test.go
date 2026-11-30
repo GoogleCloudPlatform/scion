@@ -546,6 +546,9 @@ func TestCmdThread_AsyncInstructionOnlyAfterRunning(t *testing.T) {
 	if th := hub.sendOpts[0].ThreadRef; th != "spaces/test/threads/m1" {
 		t.Errorf("instruction thread_ref = %q, want the kickoff thread spaces/test/threads/m1", th)
 	}
+	if ch := hub.sends[0].Channel; ch != "" {
+		t.Errorf("instruction structured_message.Channel = %q, want empty (P5d)", ch)
+	}
 }
 
 func TestCmdThread_AsyncFailure_NoSend_FailurePosted(t *testing.T) {

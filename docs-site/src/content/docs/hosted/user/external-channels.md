@@ -272,7 +272,7 @@ The Microsoft Teams integration (powered by the `scion-plugin-teams` plugin) bri
 
 ### Key Capabilities
 
-- **Bidirectional Messaging**: Users interact with agents in Channels or Group Chats. The inbound message path correctly maps inbound message Types (`"instruction"`), Channels (`"teams"`), ThreadIDs (fallback to normalized conversation IDs), and Recipient attributes (`agent:<slug>`).
+- **Bidirectional Messaging**: Users interact with agents in Channels or Group Chats. The inbound message path maps inbound message Types (`"instruction"`), top-level `surface` (`"teams"`), conversation references (`external_ref` / `parent_ref` / `legacy_ref`, falling back to normalized conversation IDs), and Recipient attributes (`agent:<slug>`).
 - **Interactive Setup Cards**: Confirm setups using modern adaptive cards switching from standard submit actions to Azure Bot Framework `Action.Execute` (invoke activities), with mutex-safe state management.
 - **Card-Level Agent Attribution**: While Teams utilizes a single bot identity (as defined in the downloadable App Manifest), outbound cards are styled as **Adaptive Cards** and explicitly display the sending agent's name (bolded, accent-colored) and project slug in the header for clear attribution.
 - **Resilient Suffix Normalization**: Automatically normalizes conversation IDs using `stripThreadSuffix()` across all channel links, ensuring setup confirmation persistence succeeds across Teams restarts and multi-instance deployments.
