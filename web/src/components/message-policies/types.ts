@@ -95,6 +95,8 @@ export interface MessagePolicy {
   system_one_refs?: string[];
   steps?: MessagePolicyStep[];
   needs_reauthoring?: boolean;
+  /** Read-only compatibility field from pre-R-A servers (`'legacy_mapped'` | `'authored'`); never sent on requests. */
+  readonly chain_source?: string;
   chain_authoring?: ChainAuthoringCapabilities;
   on_uncertain?: string;
   on_failed: string;
@@ -270,12 +272,14 @@ export function hasSystemOneRule(policy: MessagePolicy): boolean {
 
 /**
  * Returns true when a policy is an old-format (legacy) row returned read-only
- * by GET: marked with `needs_reauthoring: true` on R-A hubs, or (fallback)
- * no `steps[]` array with `violation_rule` / `system_one_rule` present.
- * R-A removed `chain_source` from API responses.
+ * by GET:
+ * 1. `needs_reauthoring === true` (R-A server marker, including rows with mapped steps);
+ * 2. `chain_source === 'legacy_mapped'` (pre-R-A server shape with mapped steps);
+ * 3. No `steps[]` array with a legacy `violation_rule` or `system_one_rule` present.
  */
 export function isLegacyFormatPolicy(policy: MessagePolicy): boolean {
   if (policy.needs_reauthoring === true) return true;
+  if (policy.chain_source === 'legacy_mapped') return true;
   const hasSteps = Array.isArray(policy.steps) && policy.steps.length > 0;
   if (hasSteps) return false;
   return Boolean(

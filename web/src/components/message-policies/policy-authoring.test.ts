@@ -42,6 +42,7 @@ import {
   extractChainAuthoringCapabilities,
   sanitizeChainAuthoringCapabilities,
 } from './capabilities.js';
+import { isLegacyFormatPolicy } from './types.js';
 import {
   MAX_TRACE_STEPS,
   POLICY_TRACE_DIALECT_LABELS,
@@ -631,6 +632,125 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
     });
     expect('violation_rule' in patchBodies[1]).toBe(false);
     expect('chain_source' in patchBodies[1]).toBe(false);
+  });
+
+  it('R1: detects legacy rows across all 3 shapes (mapped steps + needs_reauthoring, mapped steps + chain_source=legacy_mapped, bare legacy) as read-only with notice and NO prefill', async () => {
+    const mappedStepExpr = "message.body.contains('MAPPED_LEGACY_SECRET')";
+    const legacyVariants: Array<{ label: string; policy: MessagePolicy }> = [
+      {
+        label: 'mapped steps + needs_reauthoring: true',
+        policy: {
+          ...LEGACY_POLICY,
+          id: 'pol-leg-needs-reauth',
+          name: 'leg-needs-reauth',
+          needs_reauthoring: true,
+          steps: [{ id: 'violation', role: 'violation', dialect: 'cel', expr: mappedStepExpr }],
+        },
+      },
+      {
+        label: 'mapped steps + chain_source: legacy_mapped (pre-R-A server, no needs_reauthoring)',
+        policy: {
+          ...LEGACY_POLICY,
+          id: 'pol-leg-pre-ra',
+          name: 'leg-pre-ra',
+          needs_reauthoring: undefined,
+          chain_source: 'legacy_mapped',
+          steps: [{ id: 'violation', role: 'violation', dialect: 'cel', expr: mappedStepExpr }],
+        },
+      },
+      {
+        label: 'bare legacy row (no steps, no needs_reauthoring, no chain_source)',
+        policy: {
+          ...LEGACY_POLICY,
+          id: 'pol-leg-bare',
+          name: 'leg-bare',
+          needs_reauthoring: undefined,
+          chain_source: undefined,
+          steps: undefined,
+        },
+      },
+    ];
+
+    // Negative control: ordinary authored steps policy is NOT legacy
+    expect(isLegacyFormatPolicy(CHAIN_POLICY)).toBe(false);
+
+    for (const { label, policy } of legacyVariants) {
+      expect(isLegacyFormatPolicy(policy), label).toBe(true);
+
+      // 1. Form opens with replacement notice and EMPTY steps (no prefill)
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.policy = policy;
+      form.coverage = COVERAGE;
+      form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const notice = form.shadowRoot!.querySelector('[data-replace-legacy-notice]');
+      expect(notice, `${label}: replace notice`).not.toBeNull();
+      expect(notice!.textContent, `${label}: deletion notice text`).toContain('will be deleted');
+
+      const stepEditor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      expect(stepEditor.steps, `${label}: single empty step`).toHaveLength(1);
+      expect((stepEditor.steps[0] as { expr?: string }).expr, `${label}: no prefill`).toBe('');
+      expect(form.shadowRoot!.textContent, `${label}: no mapped expr leak`).not.toContain(
+        mappedStepExpr
+      );
+      expect(form.shadowRoot!.textContent, `${label}: no violation_rule leak`).not.toContain(
+        "message.body.contains('FORBIDDEN')"
+      );
+      form.remove();
+
+      // 2. List renders read-only legacy row (legacy format badge, no regular edit/mode toggle, detail notice)
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({
+          policies: [policy],
+          coverage: COVERAGE,
+          chain_authoring: W_PRESENT_CHAIN_CAPABILITIES,
+          total_count: 1,
+        })
+      );
+      const list = document.createElement('scion-message-policy-list') as ScionMessagePolicyList;
+      list.projectId = 'proj-1';
+      list.canManage = true;
+      document.body.appendChild(list);
+
+      await vi.waitFor(() => {
+        expect(list.shadowRoot!.querySelector(`[data-policy-row="${policy.id}"]`)).not.toBeNull();
+      });
+      expect(
+        list.shadowRoot!.querySelector(
+          `[data-policy-row="${policy.id}"] [data-legacy-format-badge]`
+        )?.textContent,
+        `${label}: legacy badge`
+      ).toContain('legacy format');
+      expect(
+        list.shadowRoot!.querySelector(`[data-policy-edit="${policy.id}"]`),
+        `${label}: no regular edit`
+      ).toBeNull();
+      expect(
+        list.shadowRoot!.querySelector(`[data-policy-mode-toggle="${policy.id}"]`),
+        `${label}: no standalone mode toggle`
+      ).toBeNull();
+      expect(
+        list.shadowRoot!.querySelector(`[data-policy-replace-steps="${policy.id}"]`),
+        `${label}: replace with steps button`
+      ).not.toBeNull();
+
+      fetchSpy.mockResolvedValueOnce(jsonResponse(policy));
+      (
+        list.shadowRoot!.querySelector(`[data-policy-name="${policy.name}"]`) as HTMLElement
+      ).click();
+      await list.updateComplete;
+      const detailNotice = list.shadowRoot!.querySelector('[data-detail-legacy-notice]');
+      expect(detailNotice, `${label}: detail deletion notice`).not.toBeNull();
+      expect(detailNotice!.textContent).toContain('will be deleted');
+      expect(list.shadowRoot!.querySelector('[data-detail-edit-policy]')).toBeNull();
+      expect(list.shadowRoot!.querySelector('[data-detail-replace-steps]')).not.toBeNull();
+      list.remove();
+    }
   });
 
   it('R1(a)/(b): edit-form Mode and Enabled changes require confirmation dialog before PATCH', async () => {
