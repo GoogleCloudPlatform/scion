@@ -138,12 +138,41 @@ func (c *Client) Endpoint() Endpoint { return c.endpoint }
 //   - Unambiguous ref: queries /repos/{o}/{r}/commits/{PathEscape(ref)} with
 //     Accept: application/vnd.github.sha.
 func (c *Client) ResolveRef(ctx context.Context, s Source, cred Credential) (ResolvedRef, Source, error) {
+	res, resolved, _, err := c.ResolveRefConditional(ctx, s, cred, "")
+	return res, resolved, err
+}
+
+// MaxETagBytes bounds the length of an ETag accepted for conditional
+// If-None-Match requests or returned in ResolvedRef.ETag. Standard HTTP/GitHub
+// ETags are ~30-70 bytes; values longer than this (or containing CR/LF) are
+// dropped as defense in depth against oversized or malformed headers.
+const MaxETagBytes = 256
+
+func sanitizeETag(etag string) string {
+	if etag == "" || len(etag) > MaxETagBytes || strings.ContainsAny(etag, "\r\n") {
+		return ""
+	}
+	return etag
+}
+
+// ResolveRefConditional resolves s like ResolveRef, sending If-None-Match when
+// ifNoneMatch is non-empty (both for unambiguous refs via commits/{ref} and for
+// multi-segment /tree/<rest> RefAmbiguous URLs via git/matching-refs). ETags
+// containing CR/LF or exceeding MaxETagBytes are dropped. When GitHub answers
+// 304 Not Modified, notModified is true, res.ETag carries the sanitized
+// response ETag (or ifNoneMatch when omitted), and res.CommitSHA is empty so
+// the caller retains its cached SHA and extends TTL without re-listing the
+// tree. If GitHub rejects a conditional request (one that actually sent
+// If-None-Match) with 412 or 400, ResolveRefConditional falls back once to an
+// unconditional resolve; unconditional requests are never retried on 400/412.
+func (c *Client) ResolveRefConditional(ctx context.Context, s Source, cred Credential, ifNoneMatch string) (res ResolvedRef, resolved Source, notModified bool, err error) {
 	if s.Owner == "" || s.Repo == "" {
-		return ResolvedRef{}, s, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "missing owner or repo"}
+		return ResolvedRef{}, s, false, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "missing owner or repo"}
 	}
 	if strings.Contains(s.Ref, ":") {
-		return ResolvedRef{}, s, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "ref must not contain ':'"}
+		return ResolvedRef{}, s, false, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "ref must not contain ':'"}
 	}
+	ifNoneMatch = sanitizeETag(ifNoneMatch)
 
 	// Fast path: unambiguous full 40-hex commit SHA requires no network call.
 	if len(s.RefAmbiguous) == 0 && IsFullCommitSHA(s.Ref) {
@@ -151,16 +180,22 @@ func (c *Client) ResolveRef(ctx context.Context, s Source, cred Credential) (Res
 			CommitSHA: s.Ref,
 			Ref:       s.Ref,
 			Kind:      RefSHA,
-		}, s, nil
+		}, s, false, nil
 	}
 
 	// Disambiguate multi-segment /tree/<rest> URLs via git/matching-refs.
 	if len(s.RefAmbiguous) > 0 {
-		matched, sha, kind, objType, rest, err := c.disambiguateRef(ctx, s, cred)
+		matched, sha, kind, objType, rest, etag, notMod, err := c.disambiguateRef(ctx, s, cred, ifNoneMatch)
 		if err != nil {
-			return ResolvedRef{}, s, err
+			return ResolvedRef{}, s, false, err
 		}
-		resolved := s
+		if notMod {
+			return ResolvedRef{
+				Kind: kind,
+				ETag: etag,
+			}, s, true, nil
+		}
+		resolved = s
 		resolved.Ref = matched
 		resolved.Path = strings.Join(rest, "/")
 		resolved.RefAmbiguous = nil
@@ -169,50 +204,38 @@ func (c *Client) ResolveRef(ctx context.Context, s Source, cred Credential) (Res
 				CommitSHA: sha,
 				Ref:       matched,
 				Kind:      kind,
-			}, resolved, nil
+				ETag:      etag,
+			}, resolved, false, nil
 		}
 		// Annotated tags (object.type == "tag") or non-commit refs: dereference
-		// to the commit SHA via commits/{ref}.
-		res, _, err := c.resolveCommitSHA(ctx, resolved, matched, kind, cred, "")
+		// to the commit SHA via commits/{ref}, preserving the matching-refs ETag
+		// so subsequent conditional calls on the ambiguous source match.
+		res, _, err = c.resolveCommitSHA(ctx, resolved, matched, kind, cred, "")
 		if err != nil {
-			return ResolvedRef{}, s, err
+			return ResolvedRef{}, s, false, err
 		}
-		return res, resolved, nil
+		if etag != "" {
+			res.ETag = etag
+		}
+		return res, resolved, false, nil
 	}
 
 	// Empty ref: fetch repository metadata to discover default_branch.
 	if s.Ref == "" {
 		defBranch, err := c.fetchDefaultBranch(ctx, s, cred)
 		if err != nil {
-			return ResolvedRef{}, s, err
+			return ResolvedRef{}, s, false, err
 		}
-		resolved := s
+		resolved = s
 		resolved.Ref = defBranch
-		res, _, err := c.resolveCommitSHA(ctx, resolved, defBranch, RefDefault, cred, "")
+		res, notMod, err := c.resolveCommitSHA(ctx, resolved, defBranch, RefDefault, cred, ifNoneMatch)
 		if err != nil {
-			return ResolvedRef{}, s, err
+			return ResolvedRef{}, s, false, err
 		}
-		return res, resolved, nil
+		return res, resolved, notMod, nil
 	}
 
 	// Unambiguous non-empty ref.
-	res, _, err := c.resolveCommitSHA(ctx, s, s.Ref, RefBranch, cred, "")
-	if err != nil {
-		return ResolvedRef{}, s, err
-	}
-	return res, s, nil
-}
-
-// ResolveRefConditional resolves s like ResolveRef, sending If-None-Match when
-// ifNoneMatch is non-empty and s has an unambiguous non-SHA ref. When GitHub
-// answers 304 Not Modified, notModified is true, res.ETag carries the response
-// ETag (or ifNoneMatch when omitted), and res.CommitSHA is empty so the caller
-// retains its cached SHA and extends TTL without re-listing the tree.
-func (c *Client) ResolveRefConditional(ctx context.Context, s Source, cred Credential, ifNoneMatch string) (res ResolvedRef, resolved Source, notModified bool, err error) {
-	if ifNoneMatch == "" || s.Owner == "" || s.Repo == "" || s.Ref == "" || len(s.RefAmbiguous) > 0 || IsFullCommitSHA(s.Ref) || strings.Contains(s.Ref, ":") {
-		res, resolved, err = c.ResolveRef(ctx, s, cred)
-		return res, resolved, false, err
-	}
 	res, notModified, err = c.resolveCommitSHA(ctx, s, s.Ref, RefBranch, cred, ifNoneMatch)
 	if err != nil {
 		return ResolvedRef{}, s, false, err
@@ -240,7 +263,18 @@ type matchingRefEntry struct {
 	} `json:"object"`
 }
 
-func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential) (refName, sha string, kind RefKind, objType string, pathRest []string, err error) {
+// isInvalidConditionalError reports whether err is a 412 or 400 status that may
+// indicate upstream rejected a conditional If-None-Match header. Callers must
+// only consult this when the failed request actually sent If-None-Match.
+func isInvalidConditionalError(err error) bool {
+	var ghe *Error
+	if !errors.As(err, &ghe) {
+		return false
+	}
+	return ghe.Status == http.StatusPreconditionFailed || ghe.Status == http.StatusBadRequest
+}
+
+func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential, ifNoneMatch string) (refName, sha string, kind RefKind, objType string, pathRest []string, etag string, notModified bool, err error) {
 	firstSeg := s.RefAmbiguous[0]
 
 	// Try heads first (matches git ls-remote --heads precedence), then tags.
@@ -258,19 +292,44 @@ func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential)
 		u := c.endpoint.APIBase + "/repos/" + url.PathEscape(s.Owner) + "/" + url.PathEscape(s.Repo) +
 			"/git/matching-refs/" + apiPath
 		hdr := http.Header{"Accept": {"application/vnd.github+json"}}
+		sentIfNoneMatch := ifNoneMatch != ""
+		if sentIfNoneMatch {
+			hdr.Set("If-None-Match", ifNoneMatch)
+		}
 		resp, err := c.doAPI(ctx, Request{URL: u, Header: hdr, MaxBytes: maxTreeResponseBytes}, s.RepoSlug(), cred)
+		if err != nil && sentIfNoneMatch && isInvalidConditionalError(err) {
+			ifNoneMatch = ""
+			hdr = http.Header{"Accept": {"application/vnd.github+json"}}
+			resp, err = c.doAPI(ctx, Request{URL: u, Header: hdr, MaxBytes: maxTreeResponseBytes}, s.RepoSlug(), cred)
+		}
 		if err != nil {
 			var ghe *Error
 			if errors.As(err, &ghe) && ghe.Kind == KindNotFound {
 				continue
 			}
-			return "", "", "", "", nil, err
+			return "", "", "", "", nil, "", false, err
+		}
+		if resp.Status == http.StatusNotModified {
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			outETag := ifNoneMatch
+			if resp.Header != nil {
+				if got := sanitizeETag(resp.Header.Get("ETag")); got != "" {
+					outETag = got
+				}
+			}
+			return "", "", ns.kind, "", nil, outETag, true, nil
+		}
+		var respETag string
+		if resp.Header != nil {
+			respETag = sanitizeETag(resp.Header.Get("ETag"))
 		}
 		var entries []matchingRefEntry
 		decErr := json.NewDecoder(io.LimitReader(resp.Body, maxTreeResponseBytes)).Decode(&entries)
 		_ = resp.Body.Close()
 		if decErr != nil {
-			return "", "", "", "", nil, &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "invalid matching-refs response", Err: decErr}
+			return "", "", "", "", nil, "", false, &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "invalid matching-refs response", Err: decErr}
 		}
 		bestSegs := 0
 		for _, e := range entries {
@@ -292,11 +351,11 @@ func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential)
 			}
 		}
 		if bestSegs > 0 {
-			return refName, sha, kind, objType, pathRest, nil
+			return refName, sha, kind, objType, pathRest, respETag, false, nil
 		}
 	}
 
-	return "", "", "", "", nil, &Error{
+	return "", "", "", "", nil, "", false, &Error{
 		Kind:     KindNotFound,
 		Provider: scm.GitHub,
 		Status:   http.StatusNotFound,
@@ -331,11 +390,15 @@ func (c *Client) resolveCommitSHA(ctx context.Context, s Source, ref string, kin
 	u := c.endpoint.APIBase + "/repos/" + url.PathEscape(s.Owner) + "/" + url.PathEscape(s.Repo) +
 		"/commits/" + url.PathEscape(ref)
 	hdr := http.Header{"Accept": {"application/vnd.github.sha"}}
-	if ifNoneMatch != "" {
+	sentIfNoneMatch := ifNoneMatch != ""
+	if sentIfNoneMatch {
 		hdr.Set("If-None-Match", ifNoneMatch)
 	}
 	resp, err := c.doAPI(ctx, Request{URL: u, Header: hdr, MaxBytes: 1024}, s.RepoSlug(), cred)
 	if err != nil {
+		if sentIfNoneMatch && isInvalidConditionalError(err) {
+			return c.resolveCommitSHA(ctx, s, ref, kind, cred, "")
+		}
 		return ResolvedRef{}, false, err
 	}
 	if resp.Status == http.StatusNotModified {
@@ -344,7 +407,7 @@ func (c *Client) resolveCommitSHA(ctx context.Context, s Source, ref string, kin
 		}
 		etag := ifNoneMatch
 		if resp.Header != nil {
-			if got := resp.Header.Get("ETag"); got != "" {
+			if got := sanitizeETag(resp.Header.Get("ETag")); got != "" {
 				etag = got
 			}
 		}
@@ -365,7 +428,7 @@ func (c *Client) resolveCommitSHA(ctx context.Context, s Source, ref string, kin
 	}
 	var etag string
 	if resp.Header != nil {
-		etag = resp.Header.Get("ETag")
+		etag = sanitizeETag(resp.Header.Get("ETag"))
 	}
 	return ResolvedRef{
 		CommitSHA: sha,

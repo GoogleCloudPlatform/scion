@@ -41,6 +41,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 )
 
 type recordedDriftReq struct {
@@ -1570,4 +1571,192 @@ func TestTemplateDrift_BarePathSourceURL(t *testing.T) {
 	assert.Equal(t, "main", target.src.Ref)
 	assert.Equal(t, "templates/my-template", target.src.Path)
 	assert.Equal(t, commitSHA, target.sourceCommit)
+}
+
+func TestTemplateDrift_ETag304And200WithResolutionStore(t *testing.T) {
+	const (
+		commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		commitB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		treeA   = "1111111111111111111111111111111111111111"
+		treeB   = "2222222222222222222222222222222222222222"
+	)
+
+	srv, _, project, _ := setupWorkspaceProject(t, "drift-etag")
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	setExperimentOverrides(t, srv, map[string]bool{experiments.TemplateDriftWarning: true})
+
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	srv.templateDrift.now = func() time.Time { return now }
+	srv.ghNow = func() time.Time { return now }
+	srv.ghRandFloat64 = func() float64 { return 0.5 }
+
+	project.GitRemote = "https://github.com/acme/repo.git"
+	sourceURL := "https://github.com/acme/repo/tree/main/templates/my-template"
+	tmpl := &store.Template{
+		ID:           tid("tmpl-drift-etag"),
+		Name:         "my-template",
+		Slug:         "my-template",
+		SourceURL:    sourceURL,
+		SourceCommit: commitA,
+	}
+
+	fg := newHTTPTestDriftGitHub(t)
+	fg.branches["main"] = commitA
+	fg.trees[commitA+":templates/my-template"] = treeA
+	fg.trees[commitB+":templates/my-template"] = treeB
+
+	var (
+		etagMu      sync.Mutex
+		currentETag = `"drift-e1"`
+		inmSeen     []string
+		status304s  int
+	)
+	fg.override = func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.Contains(r.URL.Path, "/git/matching-refs/") {
+			return false
+		}
+		etagMu.Lock()
+		et := currentETag
+		inm := r.Header.Get("If-None-Match")
+		inmSeen = append(inmSeen, inm)
+		if et != "" && inm == et {
+			status304s++
+			etagMu.Unlock()
+			w.Header().Set("ETag", et)
+			w.WriteHeader(http.StatusNotModified)
+			return true
+		}
+		etagMu.Unlock()
+		w.Header().Set("ETag", et)
+		return false
+	}
+
+	client := fg.newClient(srv.githubCooldown(), func() time.Time { return now })
+	srv.templateDrift.client = client
+
+	target := srv.resolveTemplateDriftTarget(project, tmpl)
+	require.NotNil(t, target)
+
+	ctx := context.Background()
+	refKey := githubfetch.RefCacheKey(client.Endpoint().APIHost(), "acme", "repo", "ambig:main/templates/my-template", githubfetch.AnonScope)
+
+	// First check: 200 with ETag "drift-e1" + commitA (matches SourceCommit -> no drift).
+	warn := srv.checkTemplateDrift(ctx, project, tmpl, target, "agent-1")
+	assert.Empty(t, warn)
+
+	row1, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	require.NotNil(t, row1, "drift check must populate github_resolution_cache")
+	assert.Equal(t, commitA, row1.CommitSHA)
+	assert.Equal(t, `"drift-e1"`, row1.ETag)
+	firstExpiry := row1.ExpiresAt
+
+	// Advance clock past in-memory 60s branch TTL -> second check sends If-None-Match: "drift-e1", gets 304.
+	now = now.Add(2 * time.Minute)
+	warn = srv.checkTemplateDrift(ctx, project, tmpl, target, "agent-2")
+	assert.Empty(t, warn)
+
+	etagMu.Lock()
+	assert.Equal(t, 1, status304s, "second drift check after branch TTL expiry must hit 304")
+	assert.Equal(t, []string{"", `"drift-e1"`}, inmSeen)
+	etagMu.Unlock()
+
+	row2, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	require.NotNil(t, row2)
+	assert.True(t, row2.ExpiresAt.After(firstExpiry), "304 on drift check must extend cached TTL")
+
+	// Advance upstream to commitB with new ETag "drift-e2" and expire in-memory TTL -> detects drift.
+	now = now.Add(2 * time.Minute)
+	fg.mu.Lock()
+	fg.branches["main"] = commitB
+	fg.mu.Unlock()
+	etagMu.Lock()
+	currentETag = `"drift-e2"`
+	etagMu.Unlock()
+
+	warn = srv.checkTemplateDrift(ctx, project, tmpl, target, "agent-3")
+	assert.Contains(t, warn, "may be out of date")
+
+	row3, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	require.NotNil(t, row3)
+	assert.Equal(t, commitB, row3.CommitSHA)
+	assert.Equal(t, `"drift-e2"`, row3.ETag)
+}
+
+func TestTemplateDrift_AuthoritativeDenialPurgesScopeCache(t *testing.T) {
+	const commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	srv, _, project, _ := setupWorkspaceProject(t, "drift-denial")
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	setExperimentOverrides(t, srv, map[string]bool{experiments.TemplateDriftWarning: true})
+
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	srv.templateDrift.now = func() time.Time { return now }
+	srv.ghNow = func() time.Time { return now }
+	srv.ghRandFloat64 = func() float64 { return 0.5 }
+
+	project.GitRemote = "https://github.com/acme/repo.git"
+	sourceURL := "https://github.com/acme/repo/tree/main/templates/my-template"
+	tmpl := &store.Template{
+		ID:           tid("tmpl-drift-denial"),
+		Name:         "my-template",
+		Slug:         "my-template",
+		SourceURL:    sourceURL,
+		SourceCommit: commitA,
+	}
+
+	fg := newHTTPTestDriftGitHub(t)
+	fg.override = func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.Contains(r.URL.Path, "/git/matching-refs/") {
+			http.Error(w, "not found", http.StatusNotFound)
+			return true
+		}
+		return false
+	}
+
+	client := fg.newClient(srv.githubCooldown(), func() time.Time { return now })
+	srv.templateDrift.client = client
+
+	ctx := context.Background()
+	refKey := githubfetch.RefCacheKey(client.Endpoint().APIHost(), "acme", "repo", "ambig:main/templates/my-template", githubfetch.AnonScope)
+	otherAnonKey := githubfetch.RefCacheKey(client.Endpoint().APIHost(), "acme", "repo", "ambig:other/templates/my-template", githubfetch.AnonScope)
+	otherScopeKey := githubfetch.RefCacheKey(client.Endpoint().APIHost(), "acme", "repo", "ambig:main/templates/my-template", "secret:other")
+
+	for _, entry := range []struct {
+		key   string
+		scope string
+	}{
+		{refKey, githubfetch.AnonScope},
+		{otherAnonKey, githubfetch.AnonScope},
+		{otherScopeKey, "secret:other"},
+	} {
+		require.NoError(t, srv.ghResolutionStore.Put(ctx, entry.key, GitHubCacheEntry{
+			CommitSHA:   commitA,
+			BundleHash:  "ref:main",
+			TokenScope:  entry.scope,
+			ETag:        `"e1"`,
+			ExpiresAt:   now.Add(5 * time.Minute),
+			OriginalURI: sourceURL,
+		}))
+	}
+
+	target := srv.resolveTemplateDriftTarget(project, tmpl)
+	require.NotNil(t, target)
+
+	warn := srv.checkTemplateDrift(ctx, project, tmpl, target, "agent-1")
+	assert.Empty(t, warn)
+
+	rowTarget, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	assert.Nil(t, rowTarget, "anon 404 on drift must purge the failing ref key")
+
+	rowOtherAnon, err := srv.ghResolutionStore.load(ctx, otherAnonKey)
+	require.NoError(t, err)
+	assert.NotNil(t, rowOtherAnon, "anon 404 on drift must NOT purge unrelated anon ref keys")
+
+	rowOtherScope, err := srv.ghResolutionStore.load(ctx, otherScopeKey)
+	require.NoError(t, err)
+	assert.NotNil(t, rowOtherScope, "anon 404 on drift must NOT purge other principal scopes")
 }

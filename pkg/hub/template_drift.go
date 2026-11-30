@@ -484,7 +484,7 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 		}
 
 		if !hasBranch {
-			resolved, rSrc, err := client.ResolveRef(ctx, src, cred)
+			resolved, rSrc, err := s.resolveTemplateGitHubRef(ctx, client, src, tmpl.SourceURL, cred)
 			if err != nil {
 				s.handleTemplateDriftError(project, tmpl, target, agentID, err)
 				return ""

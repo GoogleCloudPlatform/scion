@@ -23,17 +23,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1359,4 +1363,747 @@ func TestTemplateReimport_RateLimitedGuardRails(t *testing.T) {
 			assert.NotContains(t, rec.Body.String(), ReimportStatusNotRefreshed)
 		})
 	}
+}
+
+// etagReimportDoer wraps fakeReimportGitHub to add HTTP ETag / If-None-Match
+// 304 handling, status overrides (e.g. 412/404/403), and per-endpoint call
+// recording for PR2a ETag/ref caching tests.
+type etagReimportDoer struct {
+	mu          sync.Mutex
+	inner       *fakeReimportGitHub
+	etag        string
+	forceStatus int // if non-zero, returned on matching-refs/commits when If-None-Match matches or unconditionally
+	forceOnINM  bool
+	inmHeaders  []string
+	treeURLs    []string
+	refCalls    int
+	treeCalls   int
+	status304s  int
+}
+
+func (d *etagReimportDoer) Open(ctx context.Context, r githubfetch.Request) (*githubfetch.Response, error) {
+	isRef := strings.Contains(r.URL, "/git/matching-refs/") || strings.Contains(r.URL, "/commits/")
+	isTree := strings.Contains(r.URL, "/git/trees/")
+
+	d.mu.Lock()
+	etag := d.etag
+	forceStatus := d.forceStatus
+	forceOnINM := d.forceOnINM
+	if isRef {
+		d.refCalls++
+		d.inmHeaders = append(d.inmHeaders, r.Header.Get("If-None-Match"))
+	}
+	if isTree {
+		d.treeCalls++
+		d.treeURLs = append(d.treeURLs, r.URL)
+	}
+	d.mu.Unlock()
+
+	if isRef {
+		inm := ""
+		if r.Header != nil {
+			inm = r.Header.Get("If-None-Match")
+		}
+		if forceStatus != 0 && (!forceOnINM || inm != "") {
+			return &githubfetch.Response{
+				Status: forceStatus,
+				Header: http.Header{},
+				Body:   io.NopCloser(strings.NewReader("forced status")),
+			}, nil
+		}
+		if etag != "" && inm == etag {
+			d.mu.Lock()
+			d.status304s++
+			d.mu.Unlock()
+			return &githubfetch.Response{
+				Status: http.StatusNotModified,
+				Header: http.Header{"Etag": {etag}},
+				Body:   io.NopCloser(strings.NewReader("")),
+			}, nil
+		}
+	}
+
+	resp, err := d.inner.Open(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if isRef && etag != "" && resp.Status == http.StatusOK {
+		if resp.Header == nil {
+			resp.Header = http.Header{}
+		}
+		resp.Header.Set("ETag", etag)
+	}
+	return resp, nil
+}
+
+func (d *etagReimportDoer) setETag(etag string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.etag = etag
+}
+
+func (d *etagReimportDoer) setForceStatus(status int, onlyOnINM bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.forceStatus = status
+	d.forceOnINM = onlyOnINM
+}
+
+func (d *etagReimportDoer) stats() (refCalls, treeCalls, status304s int, inms []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]string, len(d.inmHeaders))
+	copy(out, d.inmHeaders)
+	return d.refCalls, d.treeCalls, d.status304s, out
+}
+
+func (d *etagReimportDoer) recordedTreeURLs() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]string, len(d.treeURLs))
+	copy(out, d.treeURLs)
+	return out
+}
+
+func newETagReimportClient(d githubfetch.Doer) *githubfetch.Client {
+	return githubfetch.New(githubfetch.Options{
+		Endpoint:   githubfetch.DefaultEndpoint(),
+		Doer:       d,
+		Cooldown:   githubfetch.NewCooldown(nil),
+		MaxRetries: 0,
+	})
+}
+
+func TestTemplateReimport_ETag304SkipsListTreeAndExtendsTTL(t *testing.T) {
+	srv, s, _ := testTemplateBootstrapServer(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	srv.ghNow = func() time.Time { return now }
+	srv.ghRandFloat64 = func() float64 { return 0.5 }
+
+	ctx := context.Background()
+	admin := newReimportAdmin(t, s)
+	sourceURL := reimportTestSource + "/my-template"
+	tmpl := createReimportTemplate(t, s, "tmpl-etag-304", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+	const commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	inner := &fakeReimportGitHub{}
+	inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/README.md", body: "v1"},
+	}))
+	doer := &etagReimportDoer{inner: inner, etag: `"abc"`}
+	srv.templateGitHubClient = newETagReimportClient(doer)
+	reimportPath := "/api/v1/templates/" + tmpl.ID + "/reimport"
+
+	// First reimport: 200 with ETag "abc" + commitA.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	got1, err := s.GetTemplate(ctx, tmpl.ID)
+	require.NoError(t, err)
+	assert.Equal(t, commitA, got1.SourceCommit)
+
+	refKey := githubfetch.RefCacheKey(githubfetch.DefaultEndpoint().APIHost(), "acme", "repo", "ambig:main/templates/my-template", githubfetch.AnonScope)
+	row1, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	require.NotNil(t, row1, "first reimport must populate github_resolution_cache")
+	assert.Equal(t, commitA, row1.CommitSHA)
+	assert.Equal(t, `"abc"`, row1.ETag)
+	firstExpiry := row1.ExpiresAt
+
+	refCalls1, treeCalls1, s304_1, inms1 := doer.stats()
+	assert.Equal(t, 1, refCalls1)
+	assert.Equal(t, 1, treeCalls1)
+	assert.Equal(t, 0, s304_1)
+	assert.Equal(t, []string{""}, inms1)
+
+	// Advance clock and reimport again: sends If-None-Match: "abc", gets 304,
+	// retains commitA, extends TTL, and skips ListTree.
+	now = now.Add(2 * time.Minute)
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	got2, err := s.GetTemplate(ctx, tmpl.ID)
+	require.NoError(t, err)
+	assert.Equal(t, commitA, got2.SourceCommit)
+	assert.Equal(t, got1.ContentHash, got2.ContentHash)
+
+	refCalls2, treeCalls2, s304_2, inms2 := doer.stats()
+	assert.Equal(t, 2, refCalls2)
+	assert.Equal(t, 1, treeCalls2, "ListTree must be skipped when 304 retains prevCommit")
+	assert.Equal(t, 1, s304_2, "second reimport must hit 304 Not Modified")
+	assert.Equal(t, []string{"", `"abc"`}, inms2)
+	assert.Len(t, inner.recordedRawURLs(), 2, "no second download on 304")
+
+	row2, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	require.NotNil(t, row2)
+	assert.Equal(t, commitA, row2.CommitSHA)
+	assert.Equal(t, `"abc"`, row2.ETag)
+	assert.True(t, row2.ExpiresAt.After(firstExpiry), "304 must extend cached TTL")
+}
+
+func TestTemplateReimport_ETag200AdvancesRefAndRefreshes(t *testing.T) {
+	srv, s, _ := testTemplateBootstrapServer(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	ctx := context.Background()
+	admin := newReimportAdmin(t, s)
+	sourceURL := reimportTestSource + "/my-template"
+	tmpl := createReimportTemplate(t, s, "tmpl-etag-200", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+	const commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const commitB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	inner := &fakeReimportGitHub{}
+	inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/README.md", body: "v1"},
+	}))
+	doer := &etagReimportDoer{inner: inner, etag: `"abc"`}
+	srv.templateGitHubClient = newETagReimportClient(doer)
+	reimportPath := "/api/v1/templates/" + tmpl.ID + "/reimport"
+
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	first, err := s.GetTemplate(ctx, tmpl.ID)
+	require.NoError(t, err)
+	assert.Equal(t, commitA, first.SourceCommit)
+
+	// Ref advances to commitB with new ETag "def" and modified content.
+	inner.setCommitBody(commitB, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitB},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/README.md", body: "v2"},
+	}))
+	doer.setETag(`"def"`)
+
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	second, err := s.GetTemplate(ctx, tmpl.ID)
+	require.NoError(t, err)
+	assert.Equal(t, commitB, second.SourceCommit)
+	assert.NotEqual(t, first.ContentHash, second.ContentHash)
+
+	_, _, s304, inms := doer.stats()
+	assert.Equal(t, 0, s304)
+	assert.Equal(t, []string{"", `"abc"`}, inms)
+
+	refKey := githubfetch.RefCacheKey(githubfetch.DefaultEndpoint().APIHost(), "acme", "repo", "ambig:main/templates/my-template", githubfetch.AnonScope)
+	row, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	assert.Equal(t, commitB, row.CommitSHA)
+	assert.Equal(t, `"def"`, row.ETag)
+}
+
+func TestTemplateReimport_SlashedBranchETag304PreservesDisambiguation(t *testing.T) {
+	srv, s, _ := testTemplateBootstrapServer(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	ctx := context.Background()
+	admin := newReimportAdmin(t, s)
+
+	const commitV1 = "1111111111111111111111111111111111111111"
+	const commitV2 = "2222222222222222222222222222222222222222"
+	urlV1 := "https://github.com/acme/repo/tree/release/v1/templates/my-template"
+	urlV2 := "https://github.com/acme/repo/tree/release/v2/templates/other-template"
+	tmplV1 := createReimportTemplate(t, s, "tmpl-slash-v1", "my-template", store.TemplateScopeGlobal, "", urlV1)
+	tmplV2 := createReimportTemplate(t, s, "tmpl-slash-v2", "other-template", store.TemplateScopeGlobal, "", urlV2)
+
+	inner := &fakeReimportGitHub{branches: []string{"release/v1"}}
+	inner.setCommitBody(commitV1, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitV1},
+		{name: "repo-release/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-release/templates/my-template/README.md", body: "v1"},
+	}))
+	doer := &etagReimportDoer{inner: inner, etag: `"rel-v1"`}
+	srv.templateGitHubClient = newETagReimportClient(doer)
+
+	// First reimport on release/v1 disambiguates and caches.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmplV1.ID+"/reimport", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	got1, err := s.GetTemplate(ctx, tmplV1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, commitV1, got1.SourceCommit)
+
+	// Second reimport on release/v1 hits 304 and skips ListTree.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmplV1.ID+"/reimport", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	_, treeCalls, s304, _ := doer.stats()
+	assert.Equal(t, 1, s304)
+	assert.Equal(t, 1, treeCalls)
+
+	// Separate slashed branch release/v2 must NOT collide with release/v1's cache key.
+	inner.mu.Lock()
+	inner.branches = []string{"release/v2"}
+	inner.mu.Unlock()
+	inner.setCommitBody(commitV2, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitV2},
+		{name: "repo-release/templates/other-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-release/templates/other-template/README.md", body: "v2"},
+	}))
+	doer.setETag(`"rel-v2"`)
+
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmplV2.ID+"/reimport", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	got2, err := s.GetTemplate(ctx, tmplV2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, commitV2, got2.SourceCommit)
+}
+
+func TestTemplateReimport_SlashedBranchETag304WhenCachedCommitAdvanced(t *testing.T) {
+	const (
+		commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		commitB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+
+	cases := []struct {
+		name        string
+		branch      string
+		sourceURL   string
+		ambigRefKey string
+	}{
+		{
+			name:        "main branch with subfolder",
+			branch:      "main",
+			sourceURL:   "https://github.com/acme/repo/tree/main/templates/my-template",
+			ambigRefKey: "ambig:main/templates/my-template",
+		},
+		{
+			name:        "slashed branch with subfolder",
+			branch:      "release/v1",
+			sourceURL:   "https://github.com/acme/repo/tree/release/v1/templates/my-template",
+			ambigRefKey: "ambig:release/v1/templates/my-template",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, _ := testTemplateBootstrapServer(t)
+			srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+			ctx := context.Background()
+			admin := newReimportAdmin(t, s)
+			tmpl := createReimportTemplate(t, s, "tmpl-304-adv-"+tc.branch, "my-template", store.TemplateScopeGlobal, "", tc.sourceURL)
+
+			// Initial import at commitA populates template content and SourceCommit=commitA.
+			inner := &fakeReimportGitHub{branches: []string{tc.branch}}
+			inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+				{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+				{name: "repo-head/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+				{name: "repo-head/templates/my-template/README.md", body: "v1"},
+			}))
+			initDoer := &etagReimportDoer{inner: inner, etag: `"etag-a"`}
+			srv.templateGitHubClient = newETagReimportClient(initDoer)
+
+			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			afterA, err := s.GetTemplate(ctx, tmpl.ID)
+			require.NoError(t, err)
+			require.Equal(t, commitA, afterA.SourceCommit)
+			require.NotEmpty(t, afterA.ContentHash)
+
+			// Simulate a drift check or sibling caller advancing the shared cache row
+			// to commitB while the template itself is still at commitA.
+			refKey := githubfetch.RefCacheKey(githubfetch.DefaultEndpoint().APIHost(), "acme", "repo", tc.ambigRefKey, githubfetch.AnonScope)
+			require.NoError(t, srv.ghResolutionStore.Put(ctx, refKey, GitHubCacheEntry{
+				CommitSHA:   commitB,
+				BundleHash:  "ref:" + tc.branch,
+				TokenScope:  githubfetch.AnonScope,
+				ETag:        `"etag-b"`,
+				ExpiresAt:   time.Now().Add(5 * time.Minute),
+				OriginalURI: tc.sourceURL,
+			}))
+
+			// Upstream now holds commitB and answers 304 to If-None-Match: "etag-b".
+			inner.setCommitBody(commitB, buildTarGz(t, []tarEntry{
+				{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitB},
+				{name: "repo-head/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+				{name: "repo-head/templates/my-template/README.md", body: "v2-from-b"},
+			}))
+			doerB := &etagReimportDoer{inner: inner, etag: `"etag-b"`}
+			srv.templateGitHubClient = newETagReimportClient(doerB)
+
+			rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			_, treeCalls, s304, inms := doerB.stats()
+			assert.Equal(t, 1, s304, "reimport must hit 304 for cached commitB ETag")
+			assert.Equal(t, []string{`"etag-b"`}, inms)
+			assert.GreaterOrEqual(t, treeCalls, 1, "ListTree must run when cached commitB != tmpl.SourceCommit")
+
+			treeURLs := doerB.recordedTreeURLs()
+			wantTreeFragment := "/git/trees/" + commitB + ":templates/my-template?recursive=1"
+			assert.Contains(t, treeURLs, "https://api.github.com/repos/acme/repo"+wantTreeFragment,
+				"ListTree after 304 on RefAmbiguous URL must use restored disambiguated path, got %v", treeURLs)
+			for _, u := range treeURLs {
+				assert.Contains(t, u, ":templates/my-template", "every ListTree call must carry restored path: %s", u)
+			}
+
+			gotB, err := s.GetTemplate(ctx, tmpl.ID)
+			require.NoError(t, err)
+			assert.Equal(t, commitB, gotB.SourceCommit)
+			assert.NotEqual(t, afterA.ContentHash, gotB.ContentHash)
+		})
+	}
+}
+
+func TestTemplateReimport_StaleOrCorruptedCacheFallback(t *testing.T) {
+	const commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	sourceURL := reimportTestSource + "/my-template"
+	refKey := githubfetch.RefCacheKey(githubfetch.DefaultEndpoint().APIHost(), "acme", "repo", "ambig:main/templates/my-template", githubfetch.AnonScope)
+
+	t.Run("corrupted cached SHA falls back to unconditional resolve", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+		ctx := context.Background()
+		admin := newReimportAdmin(t, s)
+		tmpl := createReimportTemplate(t, s, "tmpl-corrupt-sha", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+		// Pre-seed cache with non-SHA CommitSHA and an ETag.
+		require.NoError(t, srv.ghResolutionStore.Put(ctx, refKey, GitHubCacheEntry{
+			CommitSHA:   "not-a-valid-sha",
+			BundleHash:  "ref:main",
+			TokenScope:  githubfetch.AnonScope,
+			ETag:        `"stale"`,
+			ExpiresAt:   time.Now().Add(5 * time.Minute),
+			OriginalURI: sourceURL,
+		}))
+
+		inner := &fakeReimportGitHub{}
+		inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		}))
+		doer := &etagReimportDoer{inner: inner, etag: `"fresh"`}
+		srv.templateGitHubClient = newETagReimportClient(doer)
+
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		got, err := s.GetTemplate(ctx, tmpl.ID)
+		require.NoError(t, err)
+		assert.Equal(t, commitA, got.SourceCommit)
+
+		_, _, s304, inms := doer.stats()
+		assert.Equal(t, 0, s304)
+		assert.Equal(t, []string{""}, inms, "corrupted cache entry must not send stale ETag")
+
+		row, err := srv.ghResolutionStore.load(ctx, refKey)
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		assert.Equal(t, commitA, row.CommitSHA)
+		assert.Equal(t, `"fresh"`, row.ETag)
+	})
+
+	t.Run("upstream 412 on stale ETag falls back to unconditional resolve", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+		ctx := context.Background()
+		admin := newReimportAdmin(t, s)
+		tmpl := createReimportTemplate(t, s, "tmpl-412-etag", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+		require.NoError(t, srv.ghResolutionStore.Put(ctx, refKey, GitHubCacheEntry{
+			CommitSHA:   commitA,
+			BundleHash:  "ref:main",
+			TokenScope:  githubfetch.AnonScope,
+			ETag:        `"rejected"`,
+			ExpiresAt:   time.Now().Add(5 * time.Minute),
+			OriginalURI: sourceURL,
+		}))
+
+		inner := &fakeReimportGitHub{}
+		inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		}))
+		doer := &etagReimportDoer{inner: inner, etag: `"recovered"`}
+		doer.setForceStatus(http.StatusPreconditionFailed, true)
+		srv.templateGitHubClient = newETagReimportClient(doer)
+
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		got, err := s.GetTemplate(ctx, tmpl.ID)
+		require.NoError(t, err)
+		assert.Equal(t, commitA, got.SourceCommit)
+
+		_, _, _, inms := doer.stats()
+		assert.Equal(t, []string{`"rejected"`, ""}, inms, "412 must fall back to unconditional resolve")
+
+		row, err := srv.ghResolutionStore.load(ctx, refKey)
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		assert.Equal(t, `"recovered"`, row.ETag)
+	})
+
+	t.Run("non-prefix cached disambiguation ref falls back to unconditional resolve", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+		ctx := context.Background()
+		admin := newReimportAdmin(t, s)
+		tmpl := createReimportTemplate(t, s, "tmpl-bad-prefix-disambig", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+		// Pre-seed cache with valid CommitSHA and ETag, but a BundleHash ref that
+		// is NOT a segment prefix of ["main", "templates", "my-template"].
+		require.NoError(t, srv.ghResolutionStore.Put(ctx, refKey, GitHubCacheEntry{
+			CommitSHA:   commitA,
+			BundleHash:  "ref:other",
+			TokenScope:  githubfetch.AnonScope,
+			ETag:        `"stale"`,
+			ExpiresAt:   time.Now().Add(5 * time.Minute),
+			OriginalURI: sourceURL,
+		}))
+
+		inner := &fakeReimportGitHub{}
+		inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		}))
+		// If the non-prefix cached entry were accepted, sending "stale" would hit 304.
+		doer := &etagReimportDoer{inner: inner, etag: `"stale"`}
+		srv.templateGitHubClient = newETagReimportClient(doer)
+
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		refCalls, _, s304, inms := doer.stats()
+		assert.Equal(t, 1, refCalls)
+		assert.Equal(t, 0, s304, "non-prefix cached disambiguation must not hit 304")
+		assert.Equal(t, []string{""}, inms, "non-prefix cached disambiguation must not send cached ETag")
+
+		row, err := srv.ghResolutionStore.load(ctx, refKey)
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		assert.Equal(t, "ref:main", row.BundleHash)
+	})
+
+	t.Run("missing cached disambiguation does not send ETag", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+		ctx := context.Background()
+		admin := newReimportAdmin(t, s)
+		tmpl := createReimportTemplate(t, s, "tmpl-missing-disambig", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+		require.NoError(t, srv.ghResolutionStore.Put(ctx, refKey, GitHubCacheEntry{
+			CommitSHA:   commitA,
+			BundleHash:  "sha256:not-a-ref",
+			TokenScope:  githubfetch.AnonScope,
+			ETag:        `"stale"`,
+			ExpiresAt:   time.Now().Add(5 * time.Minute),
+			OriginalURI: sourceURL,
+		}))
+
+		inner := &fakeReimportGitHub{}
+		inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		}))
+		doer := &etagReimportDoer{inner: inner, etag: `"stale"`}
+		srv.templateGitHubClient = newETagReimportClient(doer)
+
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		refCalls, _, s304, inms := doer.stats()
+		assert.Equal(t, 1, refCalls, "missing cached disambiguation must resolve in a single unconditional call")
+		assert.Equal(t, 0, s304)
+		assert.Equal(t, []string{""}, inms)
+
+		row, err := srv.ghResolutionStore.load(ctx, refKey)
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		assert.Equal(t, "ref:main", row.BundleHash)
+	})
+}
+
+func TestTemplateReimport_PrincipalIsolationAndDenialPurge(t *testing.T) {
+	srv, s, _ := testTemplateBootstrapServer(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	ctx := context.Background()
+	admin := newReimportAdmin(t, s)
+
+	proj := &store.Project{ID: tid("proj-etag-iso"), Name: "proj-etag-iso", Slug: "proj-etag-iso"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	srv.SetSecretBackend(&importCredSecretBackend{
+		scope:     secret.ScopeProject,
+		projectID: proj.ID,
+		values:    map[string]string{"GITHUB_TOKEN": "ghp_secret_scope_a_token"},
+	})
+
+	sourceURL := reimportTestSource + "/my-template"
+	tmplScopeA := createReimportTemplate(t, s, "tmpl-scope-a", "my-template", store.TemplateScopeProject, proj.ID, sourceURL)
+	tmplScopeB := createReimportTemplate(t, s, "tmpl-scope-b", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+	const commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	inner := &fakeReimportGitHub{}
+	inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+	}))
+	doer := &etagReimportDoer{inner: inner, etag: `"etag-a"`}
+	srv.templateGitHubClient = newETagReimportClient(doer)
+
+	// Scope A (project secret) populates its scoped cache row.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmplScopeA.ID+"/reimport", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Scope B (global / anon) must NOT receive Scope A's ETag.
+	doer.setETag(`"etag-b"`)
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmplScopeB.ID+"/reimport", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	_, _, s304, inms := doer.stats()
+	assert.Equal(t, 0, s304, "Scope B must not hit Scope A's ETag")
+	assert.Equal(t, []string{"", ""}, inms, "Scope B must not send Scope A's ETag")
+
+	// Also seed a second anon ref entry for the same repo to verify anon 404 isolation.
+	otherAnonKey := githubfetch.RefCacheKey(githubfetch.DefaultEndpoint().APIHost(), "acme", "repo", "ambig:other/templates/my-template", githubfetch.AnonScope)
+	require.NoError(t, srv.ghResolutionStore.Put(ctx, otherAnonKey, GitHubCacheEntry{
+		CommitSHA:   commitA,
+		BundleHash:  "ref:other",
+		TokenScope:  githubfetch.AnonScope,
+		ETag:        `"other-anon"`,
+		ExpiresAt:   time.Now().Add(5 * time.Minute),
+		OriginalURI: "https://github.com/acme/repo/tree/other/templates/my-template",
+	}))
+
+	// Authoritative denial (403) on Scope A purges Scope A's entries without purging Scope B.
+	doer.setForceStatus(http.StatusForbidden, false)
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmplScopeA.ID+"/reimport", nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+	scopeACred := srv.githubCredential(ctx, ghCredRequest{Scope: store.TemplateScopeProject, ScopeID: proj.ID, Owner: "acme", Repo: "repo"})
+	scopeAKey := githubfetch.RefCacheKey(githubfetch.DefaultEndpoint().APIHost(), "acme", "repo", "ambig:main/templates/my-template", scopeACred.EffectiveScope())
+	scopeBKey := githubfetch.RefCacheKey(githubfetch.DefaultEndpoint().APIHost(), "acme", "repo", "ambig:main/templates/my-template", githubfetch.AnonScope)
+
+	rowA, err := srv.ghResolutionStore.load(ctx, scopeAKey)
+	require.NoError(t, err)
+	assert.Nil(t, rowA, "403 on Scope A must purge Scope A cache entry")
+
+	rowB, err := srv.ghResolutionStore.load(ctx, scopeBKey)
+	require.NoError(t, err)
+	assert.NotNil(t, rowB, "403 on Scope A must NOT purge Scope B cache entry")
+
+	// Anon 404 on Scope B's ref purges ONLY that ref key, keeping otherAnonKey intact.
+	doer.setForceStatus(http.StatusNotFound, false)
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmplScopeB.ID+"/reimport", nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+	rowB, err = srv.ghResolutionStore.load(ctx, scopeBKey)
+	require.NoError(t, err)
+	assert.Nil(t, rowB, "anon 404 must purge the failing anon ref key")
+
+	rowOtherAnon, err := srv.ghResolutionStore.load(ctx, otherAnonKey)
+	require.NoError(t, err)
+	assert.NotNil(t, rowOtherAnon, "anon 404 must NOT purge unrelated anon rows for the same repo")
+}
+
+// TestTemplateReimport_ETagCacheRateLimitedReturnsNotRefreshedAndPreservesCache
+// verifies the interaction between PR2a's ETag/ref cache and PR3's transient
+// not_refreshed rate-limit status:
+//  1. A rate limit (429) on a conditional If-None-Match reimport returns HTTP 200
+//     status=not_refreshed keeping the prior commit and preserves the cached ETag.
+//  2. An immediate follow-up during active cooldown also returns not_refreshed
+//     without making a new upstream call.
+//  3. Once cooldown expires and the rate limit lifts, the preserved ETag still
+//     yields a 304 Not Modified normal refresh (status="", count=1) without
+//     calling ListTree.
+func TestTemplateReimport_ETagCacheRateLimitedReturnsNotRefreshedAndPreservesCache(t *testing.T) {
+	srv, s, _ := testTemplateBootstrapServer(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	srv.ghNow = func() time.Time { return now }
+	srv.ghRandFloat64 = func() float64 { return 0.5 }
+
+	ctx := context.Background()
+	admin := newReimportAdmin(t, s)
+	sourceURL := reimportTestSource + "/my-template"
+	tmpl := createReimportTemplate(t, s, "tmpl-etag-rate-limit", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+	const commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	inner := &fakeReimportGitHub{}
+	inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/README.md", body: "v1"},
+	}))
+	doer := &etagReimportDoer{inner: inner, etag: `"etag-rl"`}
+	cd := githubfetch.NewCooldown(func() time.Time { return now })
+	srv.templateGitHubClient = githubfetch.New(githubfetch.Options{
+		Endpoint:   githubfetch.DefaultEndpoint(),
+		Doer:       doer,
+		Cooldown:   cd,
+		Clock:      func() time.Time { return now },
+		MaxRetries: 0,
+	})
+	reimportPath := "/api/v1/templates/" + tmpl.ID + "/reimport"
+
+	// 1. Initial reimport populates SourceCommit, ContentHash, and ETag cache.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	refKey := githubfetch.RefCacheKey(githubfetch.DefaultEndpoint().APIHost(), "acme", "repo", "ambig:main/templates/my-template", githubfetch.AnonScope)
+	row1, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	require.NotNil(t, row1)
+	assert.Equal(t, `"etag-rl"`, row1.ETag)
+
+	// 2. Conditional If-None-Match request hits HTTP 429: must return
+	// status=not_refreshed keeping commitA and preserve the ETag cache row.
+	doer.setForceStatus(http.StatusTooManyRequests, true)
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var rlResp ImportTemplatesResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rlResp))
+	assert.Equal(t, ReimportStatusNotRefreshed, rlResp.Status)
+	assert.Equal(t, commitA, rlResp.KeptCommit)
+	assert.Greater(t, rlResp.RetryAfterSeconds, int64(0))
+	assert.Equal(t, 0, rlResp.Count)
+	assert.Empty(t, rlResp.Templates)
+
+	refCallsAfter429, treeCallsAfter429, _, inmsAfter429 := doer.stats()
+	assert.Equal(t, 2, refCallsAfter429)
+	assert.Equal(t, 1, treeCallsAfter429)
+	assert.Equal(t, []string{"", `"etag-rl"`}, inmsAfter429)
+
+	rowAfter429, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	require.NotNil(t, rowAfter429, "rate limit must NOT purge ETag cache row")
+	assert.Equal(t, `"etag-rl"`, rowAfter429.ETag)
+	assert.Equal(t, commitA, rowAfter429.CommitSHA)
+
+	// 3. Immediate follow-up during active cooldown short-circuits upstream and
+	// still returns status=not_refreshed.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var cdResp ImportTemplatesResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cdResp))
+	assert.Equal(t, ReimportStatusNotRefreshed, cdResp.Status)
+	assert.Equal(t, commitA, cdResp.KeptCommit)
+	assert.Greater(t, cdResp.RetryAfterSeconds, int64(0))
+
+	refCallsDuringCD, _, _, _ := doer.stats()
+	assert.Equal(t, refCallsAfter429, refCallsDuringCD, "active cooldown must not make upstream calls")
+
+	// 4. After cooldown expires and rate limit lifts, preserved ETag yields 304
+	// Not Modified and a normal up-to-date refresh (status="", count=1, no ListTree).
+	now = now.Add(2 * time.Minute)
+	doer.setForceStatus(0, false)
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var okResp ImportTemplatesResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &okResp))
+	assert.Empty(t, okResp.Status)
+	assert.Equal(t, 1, okResp.Count)
+	assert.Equal(t, []string{"my-template"}, okResp.Templates)
+
+	refCallsAfter304, treeCallsAfter304, s304, inmsAfter304 := doer.stats()
+	assert.Equal(t, 3, refCallsAfter304)
+	assert.Equal(t, 1, treeCallsAfter304, "ListTree must be skipped on 304 after rate limit lifts")
+	assert.Equal(t, 1, s304)
+	assert.Equal(t, []string{"", `"etag-rl"`, `"etag-rl"`}, inmsAfter304)
 }
