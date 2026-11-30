@@ -59,6 +59,7 @@ export const MAX_TRACE_STEPS_PER_CANDIDATE = 64;
 export const MAX_TRACE_UNEXECUTED_PER_CANDIDATE = 64;
 export const MAX_TRACE_ACTIONS_PER_CANDIDATE = 32;
 export const MAX_TRACE_NOTES = 16;
+export const MAX_TRACE_NOTE_LENGTH = 512;
 export const MAX_TRACE_EVENT_ATTRIBUTES = 64;
 
 /**
@@ -93,7 +94,17 @@ export const TRIGGER_REASON_LABELS: Readonly<StepTraceOutcomeLabels> = Object.fr
   paused: Object.freeze({ label: 'Paused', variant: 'neutral' as const }),
   not_evaluated: Object.freeze({ label: 'Not evaluated', variant: 'neutral' as const }),
   source_unauthorized: Object.freeze({ label: 'Source unauthorized', variant: 'danger' as const }),
+  source_mismatch: Object.freeze({ label: 'Source mismatch', variant: 'neutral' as const }),
   corrupt_actions: Object.freeze({ label: 'Corrupt actions', variant: 'danger' as const }),
+  agent_not_allowed: Object.freeze({ label: 'Agent not allowed', variant: 'danger' as const }),
+  initiator_not_authorized: Object.freeze({
+    label: 'Initiator not authorized',
+    variant: 'danger' as const,
+  }),
+  source_kind_disabled: Object.freeze({
+    label: 'Source kind disabled',
+    variant: 'warning' as const,
+  }),
   budget_exhausted: Object.freeze({ label: 'Budget exhausted', variant: 'warning' as const }),
   compile_budget_exhausted: Object.freeze({
     label: 'Compile budget exhausted',
@@ -172,6 +183,15 @@ export const ACTION_CHECK_LABELS: Readonly<StepTraceOutcomeLabels> = Object.free
 export const LIMIT_PREVIEW_LABELS: Readonly<StepTraceOutcomeLabels> = Object.freeze({
   ok: Object.freeze({ label: 'OK', variant: 'success' as const }),
   would_skip: Object.freeze({ label: 'Would skip', variant: 'warning' as const }),
+  unknown: Object.freeze({ label: 'Unknown', variant: 'neutral' as const }),
+});
+
+/** Closed source enrichment status vocabulary (I1; matches `pkg/hub/trigger/evaluate.go` EnrichmentStatus*). */
+export const ENRICHMENT_STATUS_LABELS: Readonly<StepTraceOutcomeLabels> = Object.freeze({
+  stored: Object.freeze({ label: 'Stored', variant: 'neutral' as const }),
+  run: Object.freeze({ label: 'Run now', variant: 'warning' as const }),
+  failed: Object.freeze({ label: 'Failed', variant: 'danger' as const }),
+  'skipped(budget)': Object.freeze({ label: 'Skipped (budget)', variant: 'warning' as const }),
 });
 
 export interface CappedList<T> {
@@ -295,6 +315,19 @@ export function adaptCandidateToStepTrace(candidate: CandidateTrace): AdaptedCan
 
 function isRulesChangedNote(note: string): boolean {
   return /rules changed since this event/i.test(note);
+}
+
+function isSourceKindDisabledNote(note: string): boolean {
+  return /source kind is disabled/i.test(note);
+}
+
+function parseEnrichmentNote(note: string): string | null {
+  const m = /^enrichment:\s*(.+)$/i.exec(note.trim());
+  return m ? m[1].trim() : null;
+}
+
+function capNoteText(note: string): string {
+  return note.length > MAX_TRACE_NOTE_LENGTH ? `${note.slice(0, MAX_TRACE_NOTE_LENGTH)}…` : note;
 }
 
 @customElement('scion-trigger-match-trace')
@@ -572,16 +605,58 @@ export class ScionTriggerMatchTrace extends LitElement {
 
     const notesTruncated = rawNotes.length > MAX_TRACE_NOTES;
     const capped = notesTruncated ? rawNotes.slice(0, MAX_TRACE_NOTES) : rawNotes;
-    const rulesChanged = capped.filter(isRulesChangedNote);
-    const otherNotes = capped.filter((n) => !isRulesChangedNote(n));
+
+    const sourceKindDisabled: string[] = [];
+    const rulesChanged: string[] = [];
+    const enrichmentStatuses: string[] = [];
+    const otherNotes: string[] = [];
+
+    for (const note of capped) {
+      const enrichToken = parseEnrichmentNote(note);
+      if (enrichToken !== null) {
+        enrichmentStatuses.push(enrichToken);
+      } else if (isSourceKindDisabledNote(note)) {
+        sourceKindDisabled.push(capNoteText(note));
+      } else if (isRulesChangedNote(note)) {
+        rulesChanged.push(capNoteText(note));
+      } else {
+        otherNotes.push(capNoteText(note));
+      }
+    }
 
     return html`
+      ${sourceKindDisabled.length > 0
+        ? html`
+            <sl-alert variant="warning" open data-source-kind-disabled-banner>
+              <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+              ${sourceKindDisabled.map((note) => html`<div>${note}</div>`)}
+            </sl-alert>
+          `
+        : nothing}
       ${rulesChanged.length > 0
         ? html`
             <sl-alert variant="warning" open data-rules-changed-banner>
               <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
               ${rulesChanged.map((note) => html`<div>${note}</div>`)}
             </sl-alert>
+          `
+        : nothing}
+      ${enrichmentStatuses.length > 0
+        ? html`
+            <div class="inline-fields" data-enrichment-notes>
+              ${enrichmentStatuses.map(
+                (statusToken) => html`
+                  <span class="field-pair">
+                    <span class="muted">Enrichment:</span>
+                    ${this.renderClosedChip(
+                      statusToken,
+                      ENRICHMENT_STATUS_LABELS,
+                      'enrichment-status'
+                    )}
+                  </span>
+                `
+              )}
+            </div>
           `
         : nothing}
       ${otherNotes.length > 0

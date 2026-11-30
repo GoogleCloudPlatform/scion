@@ -649,4 +649,121 @@ describe('scion-trigger-match-trace', () => {
     expect(adapted.steps).toHaveLength(MAX_TRACE_STEPS_PER_CANDIDATE);
     expect(adapted.decidingIndex).toBeUndefined();
   });
+
+  it('renders new A1 candidate reasons, undetermined checker error, and unknown limits via closed maps', async () => {
+    const cases: ReadonlyArray<{
+      outcome: string;
+      reason: string;
+      expectedOutcome: string;
+      expectedReason: string;
+    }> = [
+      {
+        outcome: 'skipped',
+        reason: 'agent_not_allowed',
+        expectedOutcome: 'Skipped',
+        expectedReason: 'Agent not allowed',
+      },
+      {
+        outcome: 'skipped',
+        reason: 'initiator_not_authorized',
+        expectedOutcome: 'Skipped',
+        expectedReason: 'Initiator not authorized',
+      },
+      {
+        outcome: 'skipped',
+        reason: 'source_kind_disabled',
+        expectedOutcome: 'Skipped',
+        expectedReason: 'Source kind disabled',
+      },
+      {
+        outcome: 'skipped',
+        reason: 'source_mismatch',
+        expectedOutcome: 'Skipped',
+        expectedReason: 'Source mismatch',
+      },
+      {
+        outcome: 'undetermined',
+        reason: 'failed',
+        expectedOutcome: 'Undetermined',
+        expectedReason: 'Failed',
+      },
+    ];
+
+    const el = await mountTrace({
+      candidates: cases.map((tc, i) =>
+        makeCandidate({
+          trigger: { id: `tr-new-${i}`, name: `Case ${i}`, revision: 1, status: 'active' },
+          elements: [],
+          unexecuted: [],
+          matched_through: '0/0',
+          outcome: tc.outcome,
+          reason: tc.reason,
+          limits: i === 0 ? { rate: 'unknown', concurrency: 'unknown' } : undefined,
+        })
+      ),
+    });
+
+    const rows = el.shadowRoot?.querySelectorAll('[data-candidate-row]') ?? [];
+    expect(rows).toHaveLength(cases.length);
+    cases.forEach((tc, i) => {
+      const outcomeChip = rows[i].querySelector('[data-token-kind="candidate-outcome"]');
+      const reasonChip = rows[i].querySelector('[data-token-kind="candidate-reason"]');
+      expect(outcomeChip?.textContent?.trim()).toBe(tc.expectedOutcome);
+      expect(outcomeChip?.hasAttribute('data-unknown-token')).toBe(false);
+      expect(reasonChip?.textContent?.trim()).toBe(tc.expectedReason);
+      expect(reasonChip?.hasAttribute('data-unknown-token')).toBe(false);
+    });
+
+    const rateChip = rows[0].querySelector('[data-token-kind="limit-rate"]');
+    const concChip = rows[0].querySelector('[data-token-kind="limit-concurrency"]');
+    for (const chip of [rateChip, concChip]) {
+      expect(chip?.textContent?.trim()).toBe('Unknown');
+      expect(chip?.hasAttribute('data-unknown-token')).toBe(false);
+    }
+  });
+
+  it('renders source-kind-disabled banner, D1 note, enrichment run-now note, and closed enrichment status chips', async () => {
+    const el = await mountTrace({
+      candidates: [],
+      notes: [
+        'source kind is disabled; candidates not evaluated',
+        'System One instance allow-list (D1) is not evaluated in dry run',
+        'source enrichment run now, not as of the event',
+        'enrichment: stored',
+        'enrichment: run',
+        'enrichment: failed',
+        'enrichment: skipped(budget)',
+        'enrichment: evil_unmapped_enrichment_status',
+      ],
+    });
+
+    const disabledBanner = el.shadowRoot?.querySelector('[data-source-kind-disabled-banner]');
+    expect(disabledBanner).toBeTruthy();
+    expect(disabledBanner?.getAttribute('variant')).toBe('warning');
+    expect(disabledBanner?.textContent).toContain(
+      'source kind is disabled; candidates not evaluated'
+    );
+
+    const traceNotes = el.shadowRoot?.querySelector('[data-trace-notes]');
+    expect(traceNotes?.textContent).toContain(
+      'System One instance allow-list (D1) is not evaluated in dry run'
+    );
+    expect(traceNotes?.textContent).toContain('source enrichment run now, not as of the event');
+
+    const chips = el.shadowRoot?.querySelectorAll('[data-token-kind="enrichment-status"]') ?? [];
+    expect(chips).toHaveLength(5);
+    expect(chips[0].textContent?.trim()).toBe('Stored');
+    expect(chips[0].hasAttribute('data-unknown-token')).toBe(false);
+    expect(chips[1].textContent?.trim()).toBe('Run now');
+    expect(chips[1].hasAttribute('data-unknown-token')).toBe(false);
+    expect(chips[2].textContent?.trim()).toBe('Failed');
+    expect(chips[2].hasAttribute('data-unknown-token')).toBe(false);
+    expect(chips[3].textContent?.trim()).toBe('Skipped (budget)');
+    expect(chips[3].hasAttribute('data-unknown-token')).toBe(false);
+
+    // Unmapped enrichment status renders neutral "unknown" and never echoes raw token (I1)
+    expect(chips[4].textContent?.trim()).toBe('unknown');
+    expect(chips[4].hasAttribute('data-unknown-token')).toBe(true);
+    expect(el.shadowRoot?.innerHTML).not.toContain('evil_unmapped_enrichment_status');
+  });
 });
