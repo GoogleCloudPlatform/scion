@@ -481,7 +481,7 @@ func TestChainDisableOnlyPatch_SkipsFullRevalidation(t *testing.T) {
 
 	// Non-disable edit on the invalid stored chain fails validation (400).
 	desc := "should fail validation"
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+invalidStoredChain.ID, PatchMessagePolicyRequest{Description: &desc})
+	rr := f.ownerReq(t, http.MethodPatch, base+"/"+invalidStoredChain.ID, PatchMessagePolicyRequest{Description: &desc})
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 
 	// Disable-only PATCH succeeds (200) even with flag ON.
@@ -495,6 +495,23 @@ func TestChainDisableOnlyPatch_SkipsFullRevalidation(t *testing.T) {
 	// combining enabled:false with any other mutable field (mode, scope, steps,
 	// violation_rule, or on_failed_reasons) must NOT bypass full chain validation
 	// and must leave the stored policy unchanged at the same revision.
+	admitPol := &store.MessagePolicy{
+		ProjectID:     f.project.ID,
+		Name:          "p3-neg-disable-target",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
+		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("p3-neg-disable-target"),
+		Chain: &store.MessagePolicyChain{
+			Version: store.MessagePolicyChainVersion,
+			Steps: []store.MessagePolicyStep{
+				{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `message.body.contains("BLOCK")`},
+			},
+		},
+		OnFailed: store.MessagePolicyOutcomeAdmit,
+	}
+	require.NoError(t, f.s.CreateMessagePolicy(ctx, admitPol))
 	beforeNeg, err := f.s.GetMessagePolicy(ctx, admitPol.ID)
 	require.NoError(t, err)
 	require.True(t, beforeNeg.Enabled)

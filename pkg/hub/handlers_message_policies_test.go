@@ -360,7 +360,7 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 		ID:       created.ID,
 		Revision: 2,
 	}, invals[1].scope)
-	assert.Equal(t, 0, celEng.CacheStats().Entries, "DELETE Invalidate must evict the cached revision 2 program")
+	assert.Equal(t, 0, chainCELEng.CacheStats().Entries, "DELETE Invalidate must evict the cached revision 2 program")
 
 	getAfterDel := mphSessionDo(t, f.srv, f.owner, http.MethodGet, base+"/"+created.ID, nil)
 	assert.Equal(t, http.StatusNotFound, getAfterDel.Code)

@@ -159,11 +159,11 @@ func rcrfSendOutbound(t *testing.T, srv *Server, sender *store.Agent, recipientU
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+sender.ID+"/outbound-message", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
-	ident := NewAgentIdentity(&AgentTokenClaims{
-		RegisteredClaims: jwt.RegisteredClaims{Subject: sender.ID},
-		ProjectID:        sender.ProjectID,
-		Scopes:           []AgentTokenScope{ScopeAgentNotify},
-	})
+	ident := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: sender.ID},
+		ProjectID: sender.ProjectID,
+		Scopes:    []AgentTokenScope{ScopeAgentNotify},
+	}}
 	req = req.WithContext(contextWithIdentity(req.Context(), ident))
 	rr := httptest.NewRecorder()
 	srv.handleAgentOutboundMessage(rr, req, sender.ID)
