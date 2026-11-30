@@ -430,10 +430,10 @@ func TestPhase5_BrokerSkillInstall_HTTPSProxyHonoured(t *testing.T) {
 		return
 	}
 
-	// Parent process: start a local CONNECT proxy that records the target host
+	// Parent process: start a local CONNECT proxy that records the target hosts
 	// and rejects with 502 so no external network traffic ever leaves the host.
 	var mu sync.Mutex
-	var connectTarget string
+	connectTargets := make(map[string]bool)
 	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen proxy: %v", err)
@@ -442,9 +442,7 @@ func TestPhase5_BrokerSkillInstall_HTTPSProxyHonoured(t *testing.T) {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodConnect {
 				mu.Lock()
-				if connectTarget == "" {
-					connectTarget = r.Host
-				}
+				connectTargets[r.Host] = true
 				mu.Unlock()
 			}
 			w.WriteHeader(http.StatusBadGateway)
@@ -463,6 +461,8 @@ func TestPhase5_BrokerSkillInstall_HTTPSProxyHonoured(t *testing.T) {
 		"HTTPS_PROXY=http://"+proxyLn.Addr().String(),
 		"NO_PROXY=",
 		"no_proxy=",
+		"GITHUB_TOKEN=",
+		"GH_TOKEN=",
 		"HOME="+t.TempDir(),
 	)
 	out, err := cmd.CombinedOutput()
@@ -471,10 +471,12 @@ func TestPhase5_BrokerSkillInstall_HTTPSProxyHonoured(t *testing.T) {
 	}
 
 	mu.Lock()
-	got := connectTarget
+	gotGitHub := connectTargets["github.com:443"]
+	gotAPI := connectTargets["api.github.com:443"]
 	mu.Unlock()
-	if got != "api.github.com:443" {
-		t.Fatalf("proxy CONNECT target = %q, want %q (NetworkSystem must honour HTTPS_PROXY)", got, "api.github.com:443")
+	if !gotGitHub || !gotAPI {
+		t.Fatalf("proxy CONNECT targets = %v, want both %q (smart-HTTP) and %q (REST fallback) (NetworkSystem must honour HTTPS_PROXY)",
+			connectTargets, "github.com:443", "api.github.com:443")
 	}
 }
 

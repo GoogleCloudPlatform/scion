@@ -1179,11 +1179,15 @@ func TestTemplateReimport_RateLimitedKeepsPriorCommit(t *testing.T) {
 	assert.Equal(t, before.ContentHash, after.ContentHash, "ContentHash must not change")
 
 	// Immediate follow-up hits active githubfetch.Cooldown (zero new upstream
-	// calls) and also returns HTTP 200 "not_refreshed" keeping commit1.
+	// REST calls; anonymous smart-HTTP info/refs is intentionally not gated by
+	// REST cooldown) and also returns HTTP 200 "not_refreshed" keeping commit1.
 	urlsBefore := len(fetcher.recordedURLs())
 	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, urlsBefore, len(fetcher.recordedURLs()), "active cooldown must short-circuit upstream fetch")
+	for _, u := range fetcher.recordedURLs()[urlsBefore:] {
+		assert.Contains(t, u, "/info/refs?service=git-upload-pack",
+			"active REST cooldown must short-circuit non-smart-HTTP upstream fetches; got %s", u)
+	}
 
 	var cdResp ImportTemplatesResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cdResp))
