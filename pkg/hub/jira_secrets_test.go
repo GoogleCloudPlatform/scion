@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -68,11 +69,13 @@ func TestIsJiraReservedSecretKey(t *testing.T) {
 func TestJiraReservedSecretGuard_GenericAPIsReject(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
+	srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher))
 
 	project := &store.Project{
-		ID:      "proj-jira-guard",
+		ID:      tid("proj_jira_guard"),
 		Name:    "Jira Guard Project",
 		Slug:    "jira-guard-project",
+		OwnerID: DevUserID,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
