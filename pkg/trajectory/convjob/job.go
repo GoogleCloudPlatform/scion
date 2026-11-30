@@ -52,6 +52,19 @@ const (
 	// allows ~4.19M unique usage records per run while preventing a hostile
 	// event-dense run from exhausting parent heap.
 	DefaultMaxRunMemoryBytes = int64(128) << 20 // 128 MiB
+
+	// DefaultSnapshotFSizeFactor multiplies the largest snapshot artifact's
+	// uncompressed size to size the converter subprocess's RLIMIT_FSIZE (rounded
+	// up to MiB, minimum 1 MiB) when a run contains snapshot artifacts. Runs
+	// without snapshot artifacts keep RLIMIT_FSIZE=0.
+	DefaultSnapshotFSizeFactor = 4
+
+	// DefaultMaxSnapshotGenerations caps how many complete whole-file
+	// snapshot/export generations per NativeRelativePath are passed to a
+	// converter (newest first) so a converter can fall back if the newest
+	// generation fails database integrity checks without spooling every
+	// periodic snapshot from a long run.
+	DefaultMaxSnapshotGenerations = 3
 )
 
 // Per-run outcome statuses reported in the job summary.
@@ -124,6 +137,16 @@ type Options struct {
 	// MaxSessionsPerRun optionally overrides the per-run ATIF session cap
 	// (default DefaultMaxSessionsPerRun = 10,000, contract-v3 §F).
 	MaxSessionsPerRun int
+	// SnapshotFSizeFactor optionally overrides the multiplier applied to the
+	// largest snapshot artifact's uncompressed size when computing RLIMIT_FSIZE
+	// for converter subprocesses on runs containing snapshot artifacts (default
+	// DefaultSnapshotFSizeFactor = 4). Ignored for runs with no snapshots,
+	// which keep RLIMIT_FSIZE=0.
+	SnapshotFSizeFactor int
+	// MaxSnapshotGenerations optionally overrides how many complete whole-file
+	// snapshot/export generations per NativeRelativePath are passed to the
+	// converter (newest first; default DefaultMaxSnapshotGenerations = 3).
+	MaxSnapshotGenerations int
 	// SingleRunLimits configures resource limits for per-run child worker
 	// processes (default RLIMIT_AS 6144 MiB, RLIMIT_FSIZE 4096 MiB, contract-v3 §F).
 	SingleRunLimits trajectory.NormalizeLimits
@@ -157,28 +180,30 @@ type Options struct {
 
 // RunOutcome describes the result of evaluating or converting one run.
 type RunOutcome struct {
-	ProjectID             string `json:"project_id"`
-	AgentID               string `json:"agent_id"`
-	RunID                 string `json:"run_id"`
-	Harness               string `json:"harness"`
-	ParserVersion         string `json:"parser_version,omitempty"`
-	InventorySeq          int    `json:"inventory_seq"`
-	DT                    string `json:"dt,omitempty"`
-	Status                string `json:"status"`
-	UsageRecordCount      int    `json:"usage_record_count,omitempty"`
-	SessionCount          int    `json:"session_count,omitempty"`
-	ObjectsWritten        int    `json:"objects_written,omitempty"`
-	ObjectsVerified       int    `json:"objects_verified,omitempty"`
-	PeakRSSBytes          int64  `json:"peak_rss_bytes,omitempty"`
-	ChildPeakRSSBytes     int64  `json:"child_peak_rss_bytes,omitempty"`
-	AttributionConflicts  int    `json:"attribution_conflicts,omitempty"`
-	AttributionIncomplete bool   `json:"attribution_incomplete,omitempty"`
-	DroppedLines          int    `json:"dropped_lines,omitempty"`
-	FirstDropError        string `json:"first_drop_error,omitempty"`
-	StrippedDimensions    int    `json:"stripped_dimensions,omitempty"`
-	DuplicateUsageMerged  int    `json:"duplicate_usage_merged,omitempty"`
-	MarkerPath            string `json:"marker_path,omitempty"`
-	Error                 string `json:"error,omitempty"`
+	ProjectID                 string `json:"project_id"`
+	AgentID                   string `json:"agent_id"`
+	RunID                     string `json:"run_id"`
+	Harness                   string `json:"harness"`
+	ParserVersion             string `json:"parser_version,omitempty"`
+	InventorySeq              int    `json:"inventory_seq"`
+	DT                        string `json:"dt,omitempty"`
+	Status                    string `json:"status"`
+	UsageRecordCount          int    `json:"usage_record_count,omitempty"`
+	SessionCount              int    `json:"session_count,omitempty"`
+	ObjectsWritten            int    `json:"objects_written,omitempty"`
+	ObjectsVerified           int    `json:"objects_verified,omitempty"`
+	PeakRSSBytes              int64  `json:"peak_rss_bytes,omitempty"`
+	ChildPeakRSSBytes         int64  `json:"child_peak_rss_bytes,omitempty"`
+	AttributionConflicts      int    `json:"attribution_conflicts,omitempty"`
+	AttributionIncomplete     bool   `json:"attribution_incomplete,omitempty"`
+	DroppedLines              int    `json:"dropped_lines,omitempty"`
+	FirstDropError            string `json:"first_drop_error,omitempty"`
+	StrippedDimensions        int    `json:"stripped_dimensions,omitempty"`
+	DuplicateUsageMerged      int    `json:"duplicate_usage_merged,omitempty"`
+	SkippedCorruptGenerations int    `json:"skipped_corrupt_generations,omitempty"`
+	SpoolMode                 string `json:"spool_mode,omitempty"`
+	MarkerPath                string `json:"marker_path,omitempty"`
+	Error                     string `json:"error,omitempty"`
 }
 
 // ProjectError records a transient storage listing error for a single project
@@ -197,15 +222,16 @@ type ProjectError struct {
 // not grow with hub history. Runs retains entries for converted, parse_failed,
 // skipped_unsettled, skipped_max_runs, and dry_run outcomes.
 type Summary struct {
-	HubID           string         `json:"hub_id"`
-	DryRun          bool           `json:"dry_run"`
-	DiscoveredRuns  int            `json:"discovered_runs"`
-	ConvertedRuns   int            `json:"converted_runs"`
-	ParseFailedRuns int            `json:"parse_failed_runs"`
-	SkippedRuns     int            `json:"skipped_runs"`
-	SkipCounts      map[string]int `json:"skip_counts,omitempty"`
-	ProjectErrors   []ProjectError `json:"project_errors,omitempty"`
-	Runs            []RunOutcome   `json:"runs"`
+	HubID                     string         `json:"hub_id"`
+	DryRun                    bool           `json:"dry_run"`
+	DiscoveredRuns            int            `json:"discovered_runs"`
+	ConvertedRuns             int            `json:"converted_runs"`
+	ParseFailedRuns           int            `json:"parse_failed_runs"`
+	SkippedRuns               int            `json:"skipped_runs"`
+	SkippedCorruptGenerations int            `json:"skipped_corrupt_generations,omitempty"`
+	SkipCounts                map[string]int `json:"skip_counts,omitempty"`
+	ProjectErrors             []ProjectError `json:"project_errors,omitempty"`
+	Runs                      []RunOutcome   `json:"runs"`
 }
 
 func (s *Summary) recordRoutineSkip(status string) {
@@ -230,19 +256,23 @@ func (s *Summary) ExitCode() int {
 }
 
 type resolvedConfig struct {
-	hubID             string
-	baseURI           string
-	workDir           string
-	converterCommand  func(harness, parserVersion string) ([]string, error)
-	limits            trajectory.NormalizeLimits
-	goMemLimit        string
-	maxStdoutBytes    int64
-	maxRunMemoryBytes int64
-	maxATIFBytes      int64
-	maxSessionsPerRun int
-	timeout           time.Duration
-	maxRowsPerChunk   int
-	onStdoutLineHook  func([]byte) error
+	hubID                   string
+	baseURI                 string
+	workDir                 string
+	converterCommand        func(harness, parserVersion string) ([]string, error)
+	limits                  trajectory.NormalizeLimits
+	goMemLimit              string
+	maxStdoutBytes          int64
+	maxRunMemoryBytes       int64
+	maxATIFBytes            int64
+	maxSessionsPerRun       int
+	snapshotFSizeFactor     int
+	maxSnapshotGenerations  int
+	singleRunMaxFileSizeMiB int
+	isSingleRunWorker       bool
+	timeout                 time.Duration
+	maxRowsPerChunk         int
+	onStdoutLineHook        func([]byte) error
 }
 
 func buildResolvedConfig(opts Options, hubID, baseURI string) resolvedConfig {
@@ -281,20 +311,35 @@ func buildResolvedConfig(opts Options, hubID, baseURI string) resolvedConfig {
 	if maxSessions == 0 {
 		maxSessions = DefaultMaxSessionsPerRun
 	}
+	snapFactor := opts.SnapshotFSizeFactor
+	if snapFactor <= 0 {
+		snapFactor = DefaultSnapshotFSizeFactor
+	}
+	maxSnapGens := opts.MaxSnapshotGenerations
+	if maxSnapGens <= 0 {
+		maxSnapGens = DefaultMaxSnapshotGenerations
+	}
+	singleRunMaxFSize := opts.SingleRunLimits.MaxFileSizeMiB
+	if singleRunMaxFSize <= 0 {
+		singleRunMaxFSize = DefaultSingleRunMaxFileSizeMiB
+	}
 	return resolvedConfig{
-		hubID:             hubID,
-		baseURI:           baseURI,
-		workDir:           opts.WorkDir,
-		converterCommand:  cmdFn,
-		limits:            limits,
-		goMemLimit:        goMemLimit,
-		maxStdoutBytes:    maxStdout,
-		maxRunMemoryBytes: maxRunMem,
-		maxATIFBytes:      maxATIF,
-		maxSessionsPerRun: maxSessions,
-		timeout:           timeout,
-		maxRowsPerChunk:   opts.MaxRowsPerChunk,
-		onStdoutLineHook:  opts.onStdoutLineHook,
+		hubID:                   hubID,
+		baseURI:                 baseURI,
+		workDir:                 opts.WorkDir,
+		converterCommand:        cmdFn,
+		limits:                  limits,
+		goMemLimit:              goMemLimit,
+		maxStdoutBytes:          maxStdout,
+		maxRunMemoryBytes:       maxRunMem,
+		maxATIFBytes:            maxATIF,
+		maxSessionsPerRun:       maxSessions,
+		snapshotFSizeFactor:     snapFactor,
+		maxSnapshotGenerations:  maxSnapGens,
+		singleRunMaxFileSizeMiB: singleRunMaxFSize,
+		timeout:                 timeout,
+		maxRowsPerChunk:         opts.MaxRowsPerChunk,
+		onStdoutLineHook:        opts.onStdoutLineHook,
 	}
 }
 
@@ -363,6 +408,12 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	}
 	if opts.MaxSessionsPerRun < 0 {
 		return nil, fmt.Errorf("--max-sessions-per-run must be non-negative (got %d)", opts.MaxSessionsPerRun)
+	}
+	if opts.SnapshotFSizeFactor < 0 {
+		return nil, fmt.Errorf("snapshot FSize factor must be non-negative (got %d)", opts.SnapshotFSizeFactor)
+	}
+	if opts.MaxSnapshotGenerations < 0 {
+		return nil, fmt.Errorf("--max-snapshot-generations must be non-negative (got %d)", opts.MaxSnapshotGenerations)
 	}
 
 	store := opts.Storage
@@ -626,6 +677,7 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 			default:
 				summary.SkippedRuns++
 			}
+			summary.SkippedCorruptGenerations += outcome.SkippedCorruptGenerations
 			summary.Runs = append(summary.Runs, outcome)
 			return nil
 		})

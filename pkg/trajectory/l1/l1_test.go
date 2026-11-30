@@ -440,3 +440,58 @@ func TestStamping_CaseInsensitiveReservedKeysDropped(t *testing.T) {
 		}
 	})
 }
+
+func TestSegmentManifest_ParsesProducerSnapshotFields(t *testing.T) {
+	for _, method := range []string{
+		telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+	} {
+		t.Run(method, func(t *testing.T) {
+			size := int64(123456)
+			producer := telemetrycontract.TrajectorySegmentManifest{
+				SchemaVersion:      telemetrycontract.TrajectoryManifestSchemaVersion,
+				HubID:              "hub-1",
+				ProjectID:          "proj-1",
+				AgentID:            "agent-1",
+				RunID:              "run-1",
+				Harness:            "antigravity",
+				NativeRelativePath: ".gemini/antigravity/state.vscdb",
+				ArtifactKind:       telemetrycontract.TrajectoryArtifactKindSnapshot,
+				Generation:         2,
+				ByteStart:          0,
+				ByteEnd:            size,
+				RawSHA256:          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				CompressedSize:     4096,
+				CompressedSHA256:   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+				ArtifactSize:       &size,
+				ArtifactSHA256:     "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+				SnapshotMethod:     method,
+				UploadSource:       telemetrycontract.TrajectoryUploadSourceBrokerHarvest,
+				ObjectPath:         "hub-1/trajectories/v1/raw/project=proj-1/agent=agent-1/run=run-1/antigravity/.gemini/antigravity/state.vscdb/g2-0000000000000000.seg.gz",
+				CommittedAt:        "2026-11-30T06:00:00Z",
+				ManifestDigest:     "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+			}
+			raw, err := json.Marshal(producer)
+			if err != nil {
+				t.Fatalf("marshal producer manifest: %v", err)
+			}
+			var got SegmentManifest
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("unmarshal into SegmentManifest: %v", err)
+			}
+			if got.ArtifactKind != telemetrycontract.TrajectoryArtifactKindSnapshot {
+				t.Fatalf("ArtifactKind = %q, want snapshot", got.ArtifactKind)
+			}
+			if got.SnapshotMethod != method {
+				t.Fatalf("SnapshotMethod = %q, want %q", got.SnapshotMethod, method)
+			}
+			if got.ArtifactSize == nil || *got.ArtifactSize != size {
+				t.Fatalf("ArtifactSize = %v, want %d", got.ArtifactSize, size)
+			}
+			if got.ArtifactSHA256 != producer.ArtifactSHA256 {
+				t.Fatalf("ArtifactSHA256 = %q, want %q", got.ArtifactSHA256, producer.ArtifactSHA256)
+			}
+		})
+	}
+}

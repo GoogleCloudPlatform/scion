@@ -125,6 +125,9 @@ type SegmentManifest struct {
 	ContentEncoding    string  `json:"content_encoding"`
 	IncompleteTail     bool    `json:"incomplete_tail"`
 	SessionID          string  `json:"session_id,omitempty"`
+	ArtifactSize       *int64  `json:"artifact_size,omitempty"`
+	ArtifactSHA256     string  `json:"artifact_sha256,omitempty"`
+	SnapshotMethod     string  `json:"snapshot_method,omitempty"`
 	ObjectPath         string  `json:"object_path"`
 	CommittedAt        string  `json:"committed_at"`
 	ManifestDigest     string  `json:"manifest_digest"`

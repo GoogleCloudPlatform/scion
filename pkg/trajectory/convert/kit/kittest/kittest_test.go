@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit/kittest"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob/stream"
 )
 
 // miniConverter is a tiny kit-backed converter used to exercise kittest.
@@ -622,5 +623,66 @@ func TestCheckMemorySlope_RejectsLeakyUsageOnlyConverter(t *testing.T) {
 			SampleEveryRecords: 1000,
 			MaxBytesPerRequest: 256.0,
 		})
+	})
+}
+
+func TestValidateOutputLines_Rejects10001FullSessionsEvenWhenConverterUnlimited(t *testing.T) {
+	// A converter configured UnlimitedSessions emitting atif_step for 10,001
+	// sessions must FAIL ValidateOutputLines because the production convert
+	// job's stream parser enforces DefaultMaxSessionsPerRun (10,000) and drops
+	// the 10,001st session's step.
+	const totalSessions = 10_001
+	lines := make([][]byte, 0, totalSessions*2)
+	for i := 0; i < totalSessions; i++ {
+		sid := fmt.Sprintf("s-%05d", i)
+		lines = append(lines, []byte(fmt.Sprintf(
+			`{"type":"atif_step","session_id":%q,"step":{"step_id":1,"source":"user","message":"hi","extra":{"scion":{"scion_input_channel":"unknown"}}}}`,
+			sid,
+		)))
+	}
+	for i := 0; i < totalSessions; i++ {
+		sid := fmt.Sprintf("s-%05d", i)
+		lines = append(lines, []byte(fmt.Sprintf(
+			`{"type":"session_meta","session_id":%q,"native_relative_path":".claude/projects/-w/%s.jsonl","agent":{"name":"claude-code","version":"2.1.0"},"is_subagent":false,"parent_session_id":null}`,
+			sid, sid,
+		)))
+	}
+
+	expectKitTestFailure(t, "dropped 1 atif_step", func(tb testing.TB) {
+		kittest.ValidateOutputLines(tb, "claude", lines, &kittest.ConformanceOptions{
+			MaxSessionsPerRun: kit.UnlimitedSessions,
+		})
+	})
+}
+
+func TestVerifyConverterStream_RejectsATIFByteCapDegradation(t *testing.T) {
+	// Feed one session with 67 steps of ~990 KiB each so only the 67th step
+	// crosses MaxATIFAccumulationBytes (64 MiB). Even though
+	// closeAndRemoveStepWriter clears the session's step spool handles,
+	// VerifyConverterStream must still distinguish ATIF-byte-cap degradation
+	// from OverSessionCap and report DroppedSteps == 1, DegradedSessions == 1,
+	// causing ValidateOutputLines to reject.
+	const numSteps = 67
+	bigMsg := strings.Repeat("a", 990*1024)
+	lines := make([][]byte, 0, numSteps+1)
+	for i := 1; i <= numSteps; i++ {
+		lines = append(lines, []byte(fmt.Sprintf(
+			`{"type":"atif_step","session_id":"big-sess","step":{"step_id":%d,"source":"user","message":%q,"extra":{"scion":{"scion_input_channel":"unknown"}}}}`,
+			i, bigMsg,
+		)))
+	}
+	lines = append(lines, []byte(`{"type":"session_meta","session_id":"big-sess","native_relative_path":".claude/projects/-w/big-sess.jsonl","agent":{"name":"claude-code","version":"2.1.0"},"is_subagent":false,"parent_session_id":null}`))
+
+	res, err := stream.VerifyConverterStream(lines, stream.VerifyOptions{Harness: "claude"})
+	if err != nil {
+		t.Fatalf("VerifyConverterStream unexpected error: %v", err)
+	}
+	if res.DroppedSteps != 1 || res.DegradedSessions != 1 || res.ATIFTrajectories != 0 {
+		t.Fatalf("VerifyConverterStream = {DroppedSteps:%d DegradedSessions:%d ATIFTrajectories:%d}, want {1, 1, 0}",
+			res.DroppedSteps, res.DegradedSessions, res.ATIFTrajectories)
+	}
+
+	expectKitTestFailure(t, "ATIF exceeds 67108864 byte cap", func(tb testing.TB) {
+		kittest.ValidateOutputLines(tb, "claude", lines, nil)
 	})
 }

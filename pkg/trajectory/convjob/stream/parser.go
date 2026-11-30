@@ -24,14 +24,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -76,9 +79,19 @@ const (
 	// sessionErrors entry in addition to exact key and first_error byte sizes.
 	sessionErrorOverheadBytes = 64
 
-	// maxOpenStepWriters caps simultaneously open ATIF step spool file
-	// descriptors per run to avoid hitting ulimit -n while keeping I/O fast.
+	// maxOpenStepWriters caps simultaneously buffered ATIF step writers
+	// (64 KiB each = max 512 KiB bufio memory) regardless of session count.
+	// Eviction flushes the buffer without closing unlinked O_TMPFILE FDs.
 	maxOpenStepWriters = 8
+
+	// Spool mode values reported on ParsedOutput.SpoolMode and RunOutcome.SpoolMode.
+	// On filesystems without O_TMPFILE support (such as overlayfs /tmp), spools
+	// fall back to create_unlink and in-place tampering is detected on read-back
+	// via parent-held size+SHA-256 verification (failing closed with
+	// ErrSpoolIntegrity) rather than prevented by path absence.
+	SpoolModeOTmpfile     = "o_tmpfile"
+	SpoolModeCreateUnlink = "create_unlink"
+	SpoolModeNamed        = "named"
 )
 
 // ErrProtocol marks permanent converter stdout protocol violations.
@@ -86,6 +99,10 @@ var ErrProtocol = errors.New("protocol error")
 
 // ErrBudgetExceeded marks per-run parent memory budget exhaustion.
 var ErrBudgetExceeded = errors.New("memory budget exceeded")
+
+// ErrSpoolIntegrity marks a parent-side spool read-back SHA-256 or length
+// mismatch (for example, tampering by a same-UID subprocess).
+var ErrSpoolIntegrity = errors.New("spool integrity error")
 
 type wrappedSentinelError struct {
 	sentinel error
@@ -104,6 +121,40 @@ func protocolErr(err error) error {
 
 func budgetErr(err error) error {
 	return &wrappedSentinelError{sentinel: ErrBudgetExceeded, err: err}
+}
+
+func spoolIntegrityErr(err error) error {
+	return &wrappedSentinelError{sentinel: ErrSpoolIntegrity, err: err}
+}
+
+type hashingWriter struct {
+	w io.Writer
+	h hash.Hash
+	n int64
+}
+
+func (hw *hashingWriter) Write(p []byte) (int, error) {
+	n, err := hw.w.Write(p)
+	if n > 0 {
+		_, _ = hw.h.Write(p[:n])
+		hw.n += int64(n)
+	}
+	return n, err
+}
+
+type countingHashReader struct {
+	r io.Reader
+	h hash.Hash
+	n int64
+}
+
+func (cr *countingHashReader) Read(p []byte) (int, error) {
+	n, err := cr.r.Read(p)
+	if n > 0 {
+		_, _ = cr.h.Write(p[:n])
+		cr.n += int64(n)
+	}
+	return n, err
 }
 
 // ATIFValidationError distinguishes ATIF schema-validation failures (which
@@ -137,7 +188,11 @@ func TruncateErrorSnippet(s string) string {
 
 // ParsedOutput holds the validated, spooled output of a single converter run.
 type ParsedOutput struct {
+	SpoolMode            string
 	UsageSpoolPath       string
+	UsageSpoolFile       *os.File
+	UsageSpoolBytes      int64
+	UsageSpoolSHA256     string
 	UsageRecordCount     int
 	Sessions             map[string]*SessionAccum
 	SessionErrors        map[string]*telemetrycontract.ParseErrorSummary
@@ -152,16 +207,29 @@ type SessionAccum struct {
 	Meta             telemetrycontract.SessionMeta
 	HasMeta          bool
 	StepsFile        string
+	StepsHandle      *os.File
+	StepsSHA256      string
 	StepsBytes       int64
 	StepCount        int
 	DroppedStepCount int
 	ATIFDegraded     bool
+	OverSessionCap   bool
 	PrevStepID       int
 	PromptSum        int64
 	CompSum          int64
 	CachedSum        int64
 	CostSum          float64
 	HasCost          bool
+
+	stepsHash       hash.Hash
+	overflowFile    *os.File
+	overflowOrdinal uint32
+}
+
+// HasStepSpool reports whether this session has an attached step spool (an
+// unlinked O_TMPFILE handle, a shared overflow O_TMPFILE, or a named file).
+func (sa *SessionAccum) HasStepSpool() bool {
+	return sa.StepsHandle != nil || sa.overflowFile != nil || sa.StepsFile != ""
 }
 
 // ShouldEmitATIF reports whether this session is eligible for an ATIF object.
@@ -170,39 +238,49 @@ func (sa *SessionAccum) ShouldEmitATIF() bool {
 }
 
 type openStepWriter struct {
-	file *os.File
-	buf  *bufio.Writer
+	file     *os.File
+	buf      *bufio.Writer
+	unlinked bool
 }
 
 // Parser parses converter JSONL stdout incrementally without holding a run's
 // usage records or ATIF steps in memory. Validated usage records are spooled
-// straight to usageSpoolPath while deduplication tracks only a 16-byte
-// truncated SHA-256 per unique dedupe_key.
+// straight to an unlinked anonymous file while deduplication tracks only a
+// 16-byte truncated SHA-256 per unique dedupe_key.
 type Parser struct {
-	harness           string
-	stepsDir          string
-	usageSpoolPath    string
-	usageSpoolFile    *os.File
-	usageSpoolWriter  *bufio.Writer
-	out               *ParsedOutput
-	seenDedupeKeys    map[[16]byte]struct{}
-	stepWriters       map[string]*openStepWriter
-	stepWriterOrder   []string
-	maxRunMemoryBytes int64
-	maxATIFBytes      int64
-	maxSessionsPerRun int
-	trackedBytes      int64
-	sawParsedOffsets  bool
-	sawState          bool
-	stepFileCounter   int
-	linesSeen         int
-	closed            bool
-	onLineHook        func([]byte) error
+	harness            string
+	stepsDir           string
+	usageSpoolPath     string
+	usageSpoolFile     *os.File
+	usageSpoolHW       *hashingWriter
+	usageSpoolWriter   *bufio.Writer
+	out                *ParsedOutput
+	seenDedupeKeys     map[[16]byte]struct{}
+	stepWriters        map[string]*openStepWriter
+	stepWriterOrder    []string
+	unlinkedStepFDs    int
+	maxUnlinkedStepFDs int
+	overflowStepFile   *os.File
+	overflowStepPath   string
+	overflowStepWriter *bufio.Writer
+	overflowNextOrd    uint32
+	maxRunMemoryBytes  int64
+	maxATIFBytes       int64
+	maxSessionsPerRun  int
+	trackedBytes       int64
+	sawParsedOffsets   bool
+	sawState           bool
+	linesSeen          int
+	closed             bool
+	onLineHook         func([]byte) error
 }
 
-// NewParser initializes a streaming converter output parser.
+// NewParser initializes a streaming converter output parser. The usage spool
+// file is created in filepath.Dir(usageSpoolPath) and immediately unlinked on
+// Unix so same-UID converter subprocesses cannot open or overwrite it by path.
 func NewParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxATIFBytes int64, maxSessionsPerRun int) (*Parser, error) {
-	f, err := os.OpenFile(usageSpoolPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	spoolDir := filepath.Dir(usageSpoolPath)
+	f, namedPath, spoolMode, err := OpenUnlinkedSpoolFileWithMode(spoolDir, "usage-spool-*.jsonl")
 	if err != nil {
 		return nil, fmt.Errorf("create usage spool: %w", err)
 	}
@@ -212,23 +290,37 @@ func NewParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxA
 	if maxSessionsPerRun <= 0 {
 		maxSessionsPerRun = DefaultMaxSessionsPerRun
 	}
+	hw := &hashingWriter{w: f, h: sha256.New()}
 	return &Parser{
 		harness:          harness,
 		stepsDir:         stepsDir,
-		usageSpoolPath:   usageSpoolPath,
+		usageSpoolPath:   namedPath,
 		usageSpoolFile:   f,
-		usageSpoolWriter: bufio.NewWriterSize(f, 64*1024),
+		usageSpoolHW:     hw,
+		usageSpoolWriter: bufio.NewWriterSize(hw, 64*1024),
 		out: &ParsedOutput{
-			UsageSpoolPath: usageSpoolPath,
+			SpoolMode:      spoolMode,
+			UsageSpoolPath: namedPath,
+			UsageSpoolFile: f,
 			Sessions:       make(map[string]*SessionAccum),
 			SessionErrors:  make(map[string]*telemetrycontract.ParseErrorSummary),
 		},
-		seenDedupeKeys:    make(map[[16]byte]struct{}),
-		stepWriters:       make(map[string]*openStepWriter, maxOpenStepWriters),
-		maxRunMemoryBytes: maxRunMemoryBytes,
-		maxATIFBytes:      maxATIFBytes,
-		maxSessionsPerRun: maxSessionsPerRun,
+		seenDedupeKeys:     make(map[[16]byte]struct{}),
+		stepWriters:        make(map[string]*openStepWriter, maxOpenStepWriters),
+		maxUnlinkedStepFDs: maxUnlinkedStepFDsForProcess(),
+		maxRunMemoryBytes:  maxRunMemoryBytes,
+		maxATIFBytes:       maxATIFBytes,
+		maxSessionsPerRun:  maxSessionsPerRun,
 	}, nil
+}
+
+// SpoolMode returns the active spool creation mode (SpoolModeOTmpfile,
+// SpoolModeCreateUnlink, or SpoolModeNamed) used for this parser's spools.
+func (p *Parser) SpoolMode() string {
+	if p == nil || p.out == nil {
+		return ""
+	}
+	return p.out.SpoolMode
 }
 
 // SetOnLineHook installs an optional hook invoked on every raw line before
@@ -256,7 +348,9 @@ func (p *Parser) chargeMemory(additional int64) error {
 	return nil
 }
 
-// Close flushes and closes all open spool file writers.
+// Close flushes and closes all open spool file writers and unlinked spool
+// descriptors. Callers that need to read ParsedOutput spools after Finalize
+// must keep the Parser open until read-back finishes (e.g. via defer p.Close()).
 func (p *Parser) Close() error {
 	if p.closed {
 		return nil
@@ -274,29 +368,105 @@ func (p *Parser) Close() error {
 			firstErr = err
 		}
 		p.usageSpoolFile = nil
+		if p.out != nil {
+			p.out.UsageSpoolFile = nil
+		}
 	}
+	if p.usageSpoolPath != "" {
+		_ = os.Remove(p.usageSpoolPath)
+	}
+	if p.overflowStepWriter != nil {
+		if err := p.overflowStepWriter.Flush(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		p.overflowStepWriter = nil
+	}
+	if p.overflowStepFile != nil {
+		if err := p.overflowStepFile.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		p.overflowStepFile = nil
+	}
+	if p.overflowStepPath != "" {
+		_ = os.Remove(p.overflowStepPath)
+		p.overflowStepPath = ""
+	}
+	closedFiles := make(map[*os.File]struct{}, len(p.stepWriters))
 	for id, w := range p.stepWriters {
 		if err := w.buf.Flush(); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		if err := w.file.Close(); err != nil && firstErr == nil {
-			firstErr = err
+		if w.file != nil {
+			closedFiles[w.file] = struct{}{}
+			if err := w.file.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
 		delete(p.stepWriters, id)
 	}
 	p.stepWriterOrder = nil
+	if p.out != nil {
+		for _, sa := range p.out.Sessions {
+			if sa.StepsHandle != nil {
+				if _, already := closedFiles[sa.StepsHandle]; !already {
+					if err := sa.StepsHandle.Close(); err != nil && firstErr == nil {
+						firstErr = err
+					}
+				}
+				sa.StepsHandle = nil
+			}
+			sa.overflowFile = nil
+		}
+	}
 	return firstErr
 }
 
-func (p *Parser) writeStepLine(sessionID, stepsFile string, line []byte) error {
+func (p *Parser) writeStepLine(sessionID string, sa *SessionAccum, line []byte) error {
+	// If this session already uses the shared O_TMPFILE overflow spool, append
+	// a framed record [uint32 ordinal][uint32 payloadLen][line+'\n'].
+	if sa.overflowFile != nil {
+		return p.writeOverflowStepLine(sa, line)
+	}
 	w, ok := p.stepWriters[sessionID]
 	if !ok {
+		if sa.StepsHandle == nil && sa.StepsFile == "" {
+			if p.unlinkedStepFDs < p.maxUnlinkedStepFDs {
+				f, namedPath, err := OpenUnlinkedSpoolFile(p.stepsDir, "atif-step-*.jsonl")
+				if err != nil {
+					return err
+				}
+				sa.StepsHandle = f
+				sa.StepsFile = namedPath
+				p.unlinkedStepFDs++
+			} else {
+				// Past the per-session FD budget: spill into a single shared
+				// O_TMPFILE overflow spool so NO named step file is ever created.
+				if p.overflowStepFile == nil {
+					f, namedPath, err := OpenUnlinkedSpoolFile(p.stepsDir, "atif-steps-overflow-*.bin")
+					if err != nil {
+						return err
+					}
+					p.overflowStepFile = f
+					p.overflowStepPath = namedPath
+					p.overflowStepWriter = bufio.NewWriterSize(f, 64*1024)
+				}
+				p.overflowNextOrd++
+				sa.overflowOrdinal = p.overflowNextOrd
+				sa.overflowFile = p.overflowStepFile
+				return p.writeOverflowStepLine(sa, line)
+			}
+		}
+		// Cap live 64 KiB bufio.Writers at maxOpenStepWriters (max 512 KiB).
+		// Eviction flushes the buffer WITHOUT closing unlinked O_TMPFILE FDs.
 		if len(p.stepWriters) >= maxOpenStepWriters && len(p.stepWriterOrder) > 0 {
 			evictID := p.stepWriterOrder[0]
 			p.stepWriterOrder = p.stepWriterOrder[1:]
 			if ew, exists := p.stepWriters[evictID]; exists {
 				fErr := ew.buf.Flush()
-				cErr := ew.file.Close()
+				var cErr error
+				if !ew.unlinked {
+					cErr = ew.file.Close()
+				}
 				delete(p.stepWriters, evictID)
 				if fErr != nil {
 					return fErr
@@ -306,24 +476,63 @@ func (p *Parser) writeStepLine(sessionID, stepsFile string, line []byte) error {
 				}
 			}
 		}
-		f, err := os.OpenFile(stepsFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			return err
+		if sa.StepsHandle != nil {
+			w = &openStepWriter{file: sa.StepsHandle, buf: bufio.NewWriterSize(sa.StepsHandle, 64*1024), unlinked: true}
+		} else {
+			f, err := os.OpenFile(sa.StepsFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+			if err != nil {
+				return err
+			}
+			w = &openStepWriter{file: f, buf: bufio.NewWriterSize(f, 64*1024)}
 		}
-		w = &openStepWriter{file: f, buf: bufio.NewWriterSize(f, 64*1024)}
 		p.stepWriters[sessionID] = w
 		p.stepWriterOrder = append(p.stepWriterOrder, sessionID)
 	}
 	if _, err := w.buf.Write(line); err != nil {
 		return err
 	}
-	return w.buf.WriteByte('\n')
+	if err := w.buf.WriteByte('\n'); err != nil {
+		return err
+	}
+	if sa.stepsHash == nil {
+		sa.stepsHash = sha256.New()
+	}
+	_, _ = sa.stepsHash.Write(line)
+	_, _ = sa.stepsHash.Write([]byte{'\n'})
+	return nil
 }
 
-func (p *Parser) closeAndRemoveStepWriter(sessionID, stepsFile string) {
+func (p *Parser) writeOverflowStepLine(sa *SessionAccum, line []byte) error {
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], sa.overflowOrdinal)
+	binary.BigEndian.PutUint32(hdr[4:8], uint32(len(line)+1))
+	if _, err := p.overflowStepWriter.Write(hdr[:]); err != nil {
+		return err
+	}
+	if _, err := p.overflowStepWriter.Write(line); err != nil {
+		return err
+	}
+	if err := p.overflowStepWriter.WriteByte('\n'); err != nil {
+		return err
+	}
+	if sa.stepsHash == nil {
+		sa.stepsHash = sha256.New()
+	}
+	_, _ = sa.stepsHash.Write(line)
+	_, _ = sa.stepsHash.Write([]byte{'\n'})
+	return nil
+}
+
+func (p *Parser) closeAndRemoveStepWriter(sessionID string, sa *SessionAccum) {
 	if w, ok := p.stepWriters[sessionID]; ok {
 		_ = w.buf.Flush()
 		_ = w.file.Close()
+		if w.unlinked && p.unlinkedStepFDs > 0 {
+			p.unlinkedStepFDs--
+		}
+		if sa.StepsHandle == w.file {
+			sa.StepsHandle = nil
+		}
 		delete(p.stepWriters, sessionID)
 		for i, id := range p.stepWriterOrder {
 			if id == sessionID {
@@ -332,9 +541,21 @@ func (p *Parser) closeAndRemoveStepWriter(sessionID, stepsFile string) {
 			}
 		}
 	}
-	if stepsFile != "" {
-		_ = os.Remove(stepsFile)
+	if sa.StepsHandle != nil {
+		_ = sa.StepsHandle.Close()
+		sa.StepsHandle = nil
+		if p.unlinkedStepFDs > 0 {
+			p.unlinkedStepFDs--
+		}
 	}
+	if sa.StepsFile != "" {
+		_ = os.Remove(sa.StepsFile)
+		sa.StepsFile = ""
+	}
+	sa.overflowFile = nil
+	sa.overflowOrdinal = 0
+	sa.stepsHash = nil
+	sa.StepsSHA256 = ""
 }
 
 func (p *Parser) getSession(rawSessionID string) (*SessionAccum, error) {
@@ -342,15 +563,9 @@ func (p *Parser) getSession(rawSessionID string) (*SessionAccum, error) {
 	sa, ok := p.out.Sessions[sessionID]
 	if !ok {
 		overCap := p.maxSessionsPerRun > 0 && len(p.out.Sessions) >= p.maxSessionsPerRun
-		stepsFile := ""
-		if !overCap {
-			p.stepFileCounter++
-			stepsFile = filepath.Join(p.stepsDir, fmt.Sprintf("sess-%04d.jsonl", p.stepFileCounter))
-		}
-		// Charge fixed struct overhead plus exact attacker-controlled key/path lengths
-		// (using only the deterministic basename of stepsFile so budget accounting
-		// does not depend on random temp-dir path length).
-		cost := sessionStructOverheadBytes + int64(len(sessionID)) + int64(len(filepath.Base(stepsFile)))
+		// Charge fixed struct overhead plus exact attacker-controlled key length
+		// (plus a fixed 16-byte allowance for the deterministic step spool name).
+		cost := sessionStructOverheadBytes + int64(len(sessionID)) + 16
 		if err := p.chargeMemory(cost); err != nil {
 			return nil, err
 		}
@@ -358,11 +573,11 @@ func (p *Parser) getSession(rawSessionID string) (*SessionAccum, error) {
 			Meta: telemetrycontract.SessionMeta{
 				SessionID: sessionID,
 			},
-			StepsFile: stepsFile,
 		}
 		p.out.Sessions[sessionID] = sa
 		if overCap {
 			sa.ATIFDegraded = true
+			sa.OverSessionCap = true
 			sa.DroppedStepCount++
 			if err := p.addSessionErrorsBudgeted(sessionID, 1, fmt.Sprintf("session count exceeds %d per-run cap", p.maxSessionsPerRun)); err != nil {
 				return nil, err
@@ -482,7 +697,9 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 	case "atif_step":
 		if sa, ok := p.out.Sessions[normEnvSessionID]; ok && sa.ATIFDegraded {
 			// Session already degraded (e.g. exceeded ATIF cap or session count
-			// cap); skip remaining steps without failing the run or losing Tier A.
+			// cap); count and skip remaining steps without failing the run or
+			// losing Tier A.
+			sa.DroppedStepCount++
 			return nil
 		}
 		prevStepID := 0
@@ -507,6 +724,7 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 			return err
 		}
 		if sa.ATIFDegraded {
+			sa.DroppedStepCount++
 			return nil
 		}
 		if err := v1_8.ValidateStepJSON(step.Raw); err != nil {
@@ -529,13 +747,13 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 		if sa.StepsBytes+int64(len(compactStep))+1 > p.maxATIFBytes {
 			// Degrade ONLY this session to an index-only entry (atif_object: null)
 			// and keep processing the run's Tier A usage_records and other sessions.
-			p.closeAndRemoveStepWriter(sessionID, sa.StepsFile)
+			p.closeAndRemoveStepWriter(sessionID, sa)
 			sa.ATIFDegraded = true
 			sa.DroppedStepCount++
 			p.recordLineErr(sessionID, fmt.Sprintf("ATIF exceeds %d byte cap", p.maxATIFBytes))
 			return nil
 		}
-		if err := p.writeStepLine(sessionID, sa.StepsFile, compactStep); err != nil {
+		if err := p.writeStepLine(sessionID, sa, compactStep); err != nil {
 			return fmt.Errorf("spool ATIF step: %w", err)
 		}
 		sa.StepsBytes += int64(len(compactStep)) + 1
@@ -634,11 +852,44 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 	return nil
 }
 
-// Finalize flushes spools, verifies required protocol trailers, and returns
-// the parsed output.
+// Finalize flushes all spool writers, records parent-computed SHA-256 digests
+// and byte counts on ParsedOutput, verifies required protocol trailers, and
+// returns the parsed output with unlinked spool handles kept open for read-back
+// until Parser.Close is called.
 func (p *Parser) Finalize() (*ParsedOutput, error) {
-	if err := p.Close(); err != nil {
-		return nil, fmt.Errorf("flush output spool: %w", err)
+	if p.usageSpoolWriter != nil {
+		if err := p.usageSpoolWriter.Flush(); err != nil {
+			return nil, fmt.Errorf("flush usage spool: %w", err)
+		}
+		p.usageSpoolWriter = nil
+	}
+	if p.usageSpoolHW != nil {
+		p.out.UsageSpoolBytes = p.usageSpoolHW.n
+		p.out.UsageSpoolSHA256 = hex.EncodeToString(p.usageSpoolHW.h.Sum(nil))
+	}
+	if p.overflowStepWriter != nil {
+		if err := p.overflowStepWriter.Flush(); err != nil {
+			return nil, fmt.Errorf("flush overflow step spool: %w", err)
+		}
+		p.overflowStepWriter = nil
+	}
+	for id, w := range p.stepWriters {
+		if err := w.buf.Flush(); err != nil {
+			return nil, fmt.Errorf("flush step spool %s: %w", id, err)
+		}
+		if !w.unlinked {
+			if err := w.file.Close(); err != nil {
+				return nil, fmt.Errorf("close step spool %s: %w", id, err)
+			}
+			delete(p.stepWriters, id)
+		}
+	}
+	p.stepWriterOrder = nil
+	for _, sa := range p.out.Sessions {
+		if sa.stepsHash != nil && sa.StepCount > 0 {
+			sa.StepsSHA256 = hex.EncodeToString(sa.stepsHash.Sum(nil))
+		}
+		sa.stepsHash = nil
 	}
 	// Release the dedupe key set immediately so GC can reclaim its memory
 	// before chunk streaming and ATIF assembly.
@@ -651,6 +902,61 @@ func (p *Parser) Finalize() (*ParsedOutput, error) {
 		return nil, protocolErr(errors.New("protocol error: missing required state line"))
 	}
 	return p.out, nil
+}
+
+// VerifyUsageSpool verifies the full contents of the spooled usage file against
+// the parent-computed UsageSpoolBytes and UsageSpoolSHA256 and returns an open
+// *os.File positioned at offset 0 (plus whether the caller must close it). Any
+// size or digest mismatch returns ErrSpoolIntegrity so the caller fails closed
+// before publishing any output objects.
+func VerifyUsageSpool(out *ParsedOutput) (file *os.File, mustClose bool, err error) {
+	if out.UsageSpoolFile != nil {
+		file = out.UsageSpoolFile
+	} else {
+		f, oErr := os.Open(out.UsageSpoolPath)
+		if oErr != nil {
+			return nil, false, fmt.Errorf("open usage spool: %w", oErr)
+		}
+		file = f
+		mustClose = true
+	}
+	if _, sErr := file.Seek(0, io.SeekStart); sErr != nil {
+		if mustClose {
+			_ = file.Close()
+		}
+		return nil, false, fmt.Errorf("seek usage spool: %w", sErr)
+	}
+	if out.UsageSpoolBytes > 0 && out.UsageSpoolSHA256 == "" {
+		if mustClose {
+			_ = file.Close()
+		}
+		return nil, false, spoolIntegrityErr(errors.New("usage spool missing expected sha256 digest"))
+	}
+	if out.UsageSpoolSHA256 != "" {
+		h := sha256.New()
+		n, cErr := io.Copy(h, file)
+		if cErr != nil {
+			if mustClose {
+				_ = file.Close()
+			}
+			return nil, false, fmt.Errorf("hash usage spool: %w", cErr)
+		}
+		gotSHA := hex.EncodeToString(h.Sum(nil))
+		if n != out.UsageSpoolBytes || !strings.EqualFold(gotSHA, out.UsageSpoolSHA256) {
+			if mustClose {
+				_ = file.Close()
+			}
+			return nil, false, spoolIntegrityErr(fmt.Errorf("usage spool integrity mismatch: got %d bytes sha256=%s, want %d bytes sha256=%s",
+				n, gotSHA, out.UsageSpoolBytes, out.UsageSpoolSHA256))
+		}
+		if _, sErr := file.Seek(0, io.SeekStart); sErr != nil {
+			if mustClose {
+				_ = file.Close()
+			}
+			return nil, false, fmt.Errorf("rewind usage spool: %w", sErr)
+		}
+	}
+	return file, mustClose, nil
 }
 
 // extractStatsParseError reads converter-reported native parse errors from
@@ -769,8 +1075,31 @@ func AssignATIFObjects(
 // directly into a deterministic gzip file on disk without holding the full
 // steps slice or marshalled JSON in memory.
 func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parserVersion, outPath string) error {
+	outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create ATIF output file: %w", err)
+	}
+	_, _, buildErr := BuildAndValidateATIFToHandle(sa, attr, parserVersion, outFile)
+	closeErr := outFile.Close()
+	if buildErr != nil {
+		return buildErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close ATIF file: %w", closeErr)
+	}
+	return nil
+}
+
+// BuildAndValidateATIFToHandle streams the assembled ATIF-v1.8 JSON trajectory
+// directly into dst (for example an unlinked *os.File) as deterministic gzip
+// without holding the full steps slice or marshalled JSON in memory, returning
+// the exact compressed byte count and SHA-256 hex digest written to dst.
+func BuildAndValidateATIFToHandle(sa *SessionAccum, attr l1.RunAttribution, parserVersion string, dst io.Writer) (int64, string, error) {
 	if sa.StepCount <= 0 {
-		return &ATIFValidationError{Err: errors.New("cannot build ATIF trajectory with 0 steps")}
+		return 0, "", &ATIFValidationError{Err: errors.New("cannot build ATIF trajectory with 0 steps")}
+	}
+	if (sa.StepsHandle != nil || sa.overflowFile != nil) && sa.StepsBytes > 0 && sa.StepsSHA256 == "" {
+		return 0, "", spoolIntegrityErr(fmt.Errorf("step spool for session %s missing expected sha256 digest", sa.Meta.SessionID))
 	}
 
 	agent := telemetrycontract.ATIFAgent{
@@ -802,40 +1131,58 @@ func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parser
 	}
 	envJSON, err := json.Marshal(envelope)
 	if err != nil {
-		return fmt.Errorf("marshal ATIF envelope: %w", err)
+		return 0, "", fmt.Errorf("marshal ATIF envelope: %w", err)
 	}
 	if err := v1_8.ValidateTrajectoryJSON(envJSON); err != nil {
-		return &ATIFValidationError{Err: err}
+		return 0, "", &ATIFValidationError{Err: err}
 	}
 
 	schemaJSON, err := json.Marshal(telemetrycontract.ATIFSchemaVersionV18)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	sessIDJSON, err := json.Marshal(sa.Meta.SessionID)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	agentJSON, err := json.Marshal(agent)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	fmJSON, err := json.Marshal(fm)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 
-	inFile, err := os.Open(sa.StepsFile)
-	if err != nil {
-		return fmt.Errorf("open spooled steps: %w", err)
+	var inReader io.Reader
+	var closeInFile *os.File
+	if sa.overflowFile != nil {
+		if _, err := sa.overflowFile.Seek(0, io.SeekStart); err != nil {
+			return 0, "", fmt.Errorf("seek overflow spooled steps: %w", err)
+		}
+		inReader = &overflowSessionReader{
+			r:       bufio.NewReaderSize(sa.overflowFile, 64*1024),
+			ordinal: sa.overflowOrdinal,
+		}
+	} else if sa.StepsHandle != nil {
+		if _, err := sa.StepsHandle.Seek(0, io.SeekStart); err != nil {
+			return 0, "", fmt.Errorf("seek spooled steps: %w", err)
+		}
+		inReader = sa.StepsHandle
+	} else {
+		f, err := os.Open(sa.StepsFile)
+		if err != nil {
+			return 0, "", fmt.Errorf("open spooled steps: %w", err)
+		}
+		inReader = f
+		closeInFile = f
 	}
-	defer func() { _ = inFile.Close() }()
+	if closeInFile != nil {
+		defer func() { _ = closeInFile.Close() }()
+	}
 
-	outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("create ATIF output file: %w", err)
-	}
-	bufOut := bufio.NewWriterSize(outFile, 64*1024)
+	hw := &hashingWriter{w: dst, h: sha256.New()}
+	bufOut := bufio.NewWriterSize(hw, 64*1024)
 	gz := gzip.NewWriter(bufOut)
 	gz.ModTime = time.Time{}
 	gz.Name = ""
@@ -868,7 +1215,8 @@ func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parser
 	}
 
 	if writeErr == nil {
-		scanner := bufio.NewScanner(inFile)
+		cr := &countingHashReader{r: inReader, h: sha256.New()}
+		scanner := bufio.NewScanner(cr)
 		scanner.Buffer(make([]byte, 0, 64*1024), telemetrycontract.MaxNormalizerLineBytes+1024)
 		first := true
 		for scanner.Scan() {
@@ -888,7 +1236,18 @@ func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parser
 		}
 		if writeErr == nil {
 			if err := scanner.Err(); err != nil {
-				writeErr = fmt.Errorf("read spooled steps: %w", err)
+				if errors.Is(err, bufio.ErrTooLong) && sa.StepsSHA256 != "" {
+					writeErr = spoolIntegrityErr(fmt.Errorf("step spool line exceeds maximum length for session %s: %w", sa.Meta.SessionID, err))
+				} else {
+					writeErr = fmt.Errorf("read spooled steps: %w", err)
+				}
+			}
+		}
+		if writeErr == nil && sa.StepsSHA256 != "" {
+			gotSHA := hex.EncodeToString(cr.h.Sum(nil))
+			if cr.n != sa.StepsBytes || !strings.EqualFold(gotSHA, sa.StepsSHA256) {
+				writeErr = spoolIntegrityErr(fmt.Errorf("step spool integrity mismatch for session %s: got %d bytes sha256=%s, want %d bytes sha256=%s",
+					sa.Meta.SessionID, cr.n, gotSHA, sa.StepsBytes, sa.StepsSHA256))
 			}
 		}
 	}
@@ -903,20 +1262,16 @@ func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parser
 
 	gzCloseErr := gz.Close()
 	flushErr := bufOut.Flush()
-	fileCloseErr := outFile.Close()
 	if writeErr != nil {
-		return writeErr
+		return 0, "", writeErr
 	}
 	if gzCloseErr != nil {
-		return fmt.Errorf("close ATIF gzip writer: %w", gzCloseErr)
+		return 0, "", fmt.Errorf("close ATIF gzip writer: %w", gzCloseErr)
 	}
 	if flushErr != nil {
-		return fmt.Errorf("flush ATIF buffer: %w", flushErr)
+		return 0, "", fmt.Errorf("flush ATIF buffer: %w", flushErr)
 	}
-	if fileCloseErr != nil {
-		return fmt.Errorf("close ATIF file: %w", fileCloseErr)
-	}
-	return nil
+	return hw.n, hex.EncodeToString(hw.h.Sum(nil)), nil
 }
 
 func compactCanonicalJSON(raw []byte) ([]byte, error) {
@@ -927,4 +1282,39 @@ func compactCanonicalJSON(raw []byte) ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(v)
+}
+
+// overflowSessionReader streams only the step records belonging to ordinal from
+// a shared framed overflow O_TMPFILE ([uint32 ordinal][uint32 len][payload]).
+type overflowSessionReader struct {
+	r       *bufio.Reader
+	ordinal uint32
+	rem     int64
+}
+
+func (o *overflowSessionReader) Read(p []byte) (int, error) {
+	for o.rem == 0 {
+		var hdr [8]byte
+		if _, err := io.ReadFull(o.r, hdr[:]); err != nil {
+			if errors.Is(err, io.EOF) {
+				return 0, io.EOF
+			}
+			return 0, err
+		}
+		ord := binary.BigEndian.Uint32(hdr[0:4])
+		n := int64(binary.BigEndian.Uint32(hdr[4:8]))
+		if ord == o.ordinal {
+			o.rem = n
+			break
+		}
+		if _, err := io.CopyN(io.Discard, o.r, n); err != nil {
+			return 0, err
+		}
+	}
+	if int64(len(p)) > o.rem {
+		p = p[:o.rem]
+	}
+	n, err := o.r.Read(p)
+	o.rem -= int64(n)
+	return n, err
 }

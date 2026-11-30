@@ -28,9 +28,13 @@ import (
 // TruncationMarker is appended to text fields shortened to fit size budgets.
 const TruncationMarker = "... [truncated]"
 
-// SortFiles returns a deterministic copy of files sorted by
-// (NativeRelativePath, Generation) so converter output never depends on input
-// slice order.
+// SortFiles returns a shallow copy of files sorted deterministically by
+// NativeRelativePath ascending. Within a path, jsonl_append artifacts precede
+// whole-file snapshot/export artifacts (ensuring a strict weak ordering even
+// if kinds are ever mixed on one path); whole-file snapshot/export artifacts
+// are ordered newest-first (descending Generation) so converters try the latest
+// generation first and fall back to earlier generations only on integrity
+// failure, while jsonl_append artifacts are ordered ascending by Generation.
 func SortFiles(files []convert.File) []convert.File {
 	out := make([]convert.File, len(files))
 	copy(out, files)
@@ -38,9 +42,22 @@ func SortFiles(files []convert.File) []convert.File {
 		if out[i].NativeRelativePath != out[j].NativeRelativePath {
 			return out[i].NativeRelativePath < out[j].NativeRelativePath
 		}
+		wi := isWholeFileKind(out[i].Kind)
+		wj := isWholeFileKind(out[j].Kind)
+		if wi != wj {
+			return !wi
+		}
+		if wi {
+			return out[i].Generation > out[j].Generation
+		}
 		return out[i].Generation < out[j].Generation
 	})
 	return out
+}
+
+func isWholeFileKind(kind string) bool {
+	return kind == telemetrycontract.TrajectoryArtifactKindSnapshot ||
+		kind == telemetrycontract.TrajectoryArtifactKindExport
 }
 
 // NormalizeTimestampStrict returns a canonical UTC RFC3339Nano timestamp only

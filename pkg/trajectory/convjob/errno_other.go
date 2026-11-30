@@ -19,3 +19,7 @@ package convjob
 func isFileSizeLimitErr(_ error) bool {
 	return false
 }
+
+func isNoSpaceErr(_ error) bool {
+	return false
+}

@@ -105,6 +105,9 @@ type SingleRunInput struct {
 	MaxRunMemoryBytes        int64         `json:"max_run_memory_bytes,omitempty"`
 	MaxATIFAccumulationBytes int64         `json:"max_atif_accumulation_bytes,omitempty"`
 	MaxSessionsPerRun        int           `json:"max_sessions_per_run,omitempty"`
+	SnapshotFSizeFactor      int           `json:"snapshot_fsize_factor,omitempty"`
+	MaxSnapshotGenerations   int           `json:"max_snapshot_generations,omitempty"`
+	SingleRunMaxFileSizeMiB  int           `json:"single_run_max_file_size_mib,omitempty"`
 }
 
 // SingleRunResult is the small structured JSON line emitted on stdout by a
@@ -122,6 +125,13 @@ type SingleRunResult struct {
 // parent orchestrator, it uses that candidate directly; when stdin is empty, it
 // discovers the target run from storage.
 func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Reader) (*SingleRunResult, error) {
+	// Mark the single-run worker as a Linux child subreaper so any converter
+	// descendant that escapes the process group (e.g. via setsid) is reparented
+	// to this worker and killed/reaped before any output is built or uploaded.
+	if err := enableChildSubreaper(); err != nil {
+		return nil, err
+	}
+
 	key, err := ParseRunKey(runKeyStr)
 	if err != nil {
 		return nil, err
@@ -211,6 +221,15 @@ func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Rea
 		if input.MaxSessionsPerRun > 0 {
 			opts.MaxSessionsPerRun = input.MaxSessionsPerRun
 		}
+		if input.SnapshotFSizeFactor > 0 {
+			opts.SnapshotFSizeFactor = input.SnapshotFSizeFactor
+		}
+		if input.MaxSnapshotGenerations > 0 {
+			opts.MaxSnapshotGenerations = input.MaxSnapshotGenerations
+		}
+		if input.SingleRunMaxFileSizeMiB > 0 {
+			opts.SingleRunLimits.MaxFileSizeMiB = input.SingleRunMaxFileSizeMiB
+		}
 	} else {
 		foundCand, found, err := DiscoverSingleRunCandidate(ctx, store, hubID, key)
 		if err != nil {
@@ -234,6 +253,7 @@ func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Rea
 	}
 
 	cfg := buildResolvedConfig(opts, hubID, baseURI)
+	cfg.isSingleRunWorker = true
 	ensureExecutor := makeLazySandboxExecutor(opts.Executor, opts.WorkDir, opts.SelfExe)
 
 	res := executeSingleRunInProcess(ctx, store, cfg, ensureExecutor, cand, pv, since, until, settle, now, opts.DryRun)
@@ -449,6 +469,9 @@ func executeSingleRunChild(
 		MaxRunMemoryBytes:        cfg.maxRunMemoryBytes,
 		MaxATIFAccumulationBytes: cfg.maxATIFBytes,
 		MaxSessionsPerRun:        cfg.maxSessionsPerRun,
+		SnapshotFSizeFactor:      cfg.snapshotFSizeFactor,
+		MaxSnapshotGenerations:   cfg.maxSnapshotGenerations,
+		SingleRunMaxFileSizeMiB:  cfg.singleRunMaxFileSizeMiB,
 	}
 	inputBytes, err := json.Marshal(input)
 	if err != nil {

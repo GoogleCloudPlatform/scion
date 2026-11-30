@@ -35,14 +35,34 @@ const (
 	RecordTypeSessionMeta = "session_meta"
 )
 
-// File represents a single L0 native transcript file streamed in byte order.
+// File represents a single L0 native transcript or snapshot artifact streamed
+// in byte order.
 type File struct {
 	// NativeRelativePath is the home-relative path (e.g.
 	// ".claude/projects/-workspace/<uuid>.jsonl").
 	NativeRelativePath string
+	// Kind is the L0 artifact kind ("jsonl_append", "snapshot", or "export").
+	// Empty defaults to "jsonl_append" for legacy callers.
+	Kind string
+	// SnapshotMethod is the capture method for snapshot artifacts
+	// ("vacuum_into", "raw_copy_tar", "raw_copy", or "" for non-snapshots).
+	SnapshotMethod string
 	// Generation is the L0 file generation ordinal (0-based).
+	//
+	// For whole-file snapshot/export artifacts, the convert job passes up to the
+	// latest K complete generations per NativeRelativePath (default K=3) ordered
+	// newest-first (descending Generation). Converters must try the newest
+	// generation first (falling back to earlier generations only if the newest
+	// fails database integrity checks) and must not double-count records across
+	// generations of the same artifact. For jsonl_append artifacts, all
+	// generations are passed in ascending Generation order.
 	Generation int
-	// Reader streams the file's full content in byte order.
+	// Size is the verified uncompressed byte size of the artifact when known.
+	Size int64
+	// Reader streams the file's full content in byte order. In production
+	// (sciontool internal trajectory-convert and the convjob e2e executor),
+	// Reader implements io.ReadSeeker so multi-pass converters can seek back
+	// to offset 0 and re-read.
 	Reader io.Reader
 	// EndOffset is the optional end byte offset in the native file. When <= 0,
 	// callers may derive the offset from bytes read.
@@ -55,6 +75,11 @@ type Input struct {
 	HarnessVersion string
 	RunID          string
 	AgentID        string
+	// WorkDir is a private, writable, per-run scratch directory the converter
+	// may use (for example to unpack raw_copy_tar archives or materialize
+	// SQLite snapshot files) under a bounded per-file size limit. It is empty
+	// when the run contains no snapshot artifacts.
+	WorkDir string
 }
 
 // ParseErrorStats summarizes malformed or skipped lines encountered while

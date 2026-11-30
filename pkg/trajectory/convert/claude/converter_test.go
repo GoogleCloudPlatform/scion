@@ -718,3 +718,48 @@ func TestClaudeConverter_UnparseableStepTimestampOmitted(t *testing.T) {
 		}
 	}
 }
+
+// TestClaudeConverter_SwitchSessionNormalizesNextSIDWithInvalidUTF8Path
+// verifies that switchSessionIfNeeded compares the normalized nextSID against
+// st.sessionID so a raw invalid-UTF-8 path whose filename-derived session ID
+// normalized to U+FFFD does not trigger spurious mid-turn flushes when events
+// carry the matching UTF-8 sessionId.
+func TestClaudeConverter_SwitchSessionNormalizesNextSIDWithInvalidUTF8Path(t *testing.T) {
+	// Raw path contains invalid UTF-8 byte 0xff in the filename stem;
+	// NormalizeID turns "s\xff" into "s\ufffd".
+	rawPath := ".claude/projects/-workspace/s\xff.jsonl"
+	// Streaming assistant chunks for the SAME msg_1 carrying sessionId "s\ufffd"
+	// must collapse into ONE assistant turn (not flush mid-turn on every chunk).
+	lines := strings.Join([]string{
+		`{"type":"assistant","uuid":"a1","sessionId":"s` + "\ufffd" + `","requestId":"req_01AAAAAAAAAAAAAAAA","timestamp":"2026-11-30T06:00:00Z","version":"2.1.296","message":{"id":"msg_1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"part1"}],"usage":{"input_tokens":10,"output_tokens":3}}}`,
+		`{"type":"assistant","uuid":"a2","sessionId":"s` + "\ufffd" + `","requestId":"req_01AAAAAAAAAAAAAAAA","timestamp":"2026-11-30T06:00:01Z","version":"2.1.296","message":{"id":"msg_1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"part1 part2"}],"usage":{"input_tokens":10,"output_tokens":6}}}`,
+	}, "\n") + "\n"
+
+	recs := runConvert(t, []convert.File{
+		{NativeRelativePath: rawPath, Reader: strings.NewReader(lines)},
+	}, "2.1.296")
+
+	var steps, usages, metas int
+	for _, r := range recs {
+		switch r.Type {
+		case convert.RecordTypeATIFStep:
+			steps++
+			if r.SessionID != "s\ufffd" {
+				t.Errorf("step session_id = %q, want %q", r.SessionID, "s\ufffd")
+			}
+		case convert.RecordTypeUsage:
+			usages++
+			if r.Usage.Output == nil || *r.Usage.Output != 6 {
+				t.Errorf("usage output = %v, want 6 (collapsed final streaming chunk)", r.Usage.Output)
+			}
+		case convert.RecordTypeSessionMeta:
+			metas++
+			if r.SessionMeta.SessionID != "s\ufffd" {
+				t.Errorf("meta session_id = %q, want %q", r.SessionMeta.SessionID, "s\ufffd")
+			}
+		}
+	}
+	if steps != 1 || usages != 1 || metas != 1 {
+		t.Fatalf("expected 1 collapsed step, 1 usage, 1 meta; got steps=%d usages=%d metas=%d", steps, usages, metas)
+	}
+}

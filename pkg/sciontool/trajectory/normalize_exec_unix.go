@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -156,9 +157,22 @@ func (e *SandboxExecutor) buildCommand(ctx context.Context, req NormalizeExecReq
 		return nil, err
 	}
 
-	env, err := BuildNormalizeEnvWithExtra(e.cfg.HomeDir, req.ExtraEnv)
+	homeDir := e.cfg.HomeDir
+	workDir := "/"
+	if req.WorkDir != "" {
+		if !filepath.IsAbs(req.WorkDir) || strings.ContainsAny(req.WorkDir, "\x00\r\n") {
+			return nil, fmt.Errorf("trajectory normalize executor: WorkDir must be a valid absolute path, got %q", req.WorkDir)
+		}
+		homeDir = req.WorkDir
+		workDir = req.WorkDir
+	}
+
+	env, err := BuildNormalizeEnvWithExtra(homeDir, req.ExtraEnv)
 	if err != nil {
 		return nil, err
+	}
+	if req.WorkDir != "" {
+		env = append(env, "TMPDIR="+req.WorkDir)
 	}
 
 	shimArgs := make([]string, 0, 9+len(req.Command))
@@ -174,7 +188,7 @@ func (e *SandboxExecutor) buildCommand(ctx context.Context, req NormalizeExecReq
 	shimArgs = append(shimArgs, req.Command...)
 
 	cmd := exec.CommandContext(ctx, e.selfExe, shimArgs...)
-	cmd.Dir = "/"
+	cmd.Dir = workDir
 	cmd.Env = env
 
 	sysAttr := &syscall.SysProcAttr{

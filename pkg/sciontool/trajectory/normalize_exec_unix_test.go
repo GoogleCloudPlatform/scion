@@ -1166,3 +1166,55 @@ func TestCappedWriters_NoWritesAfterFinalize(t *testing.T) {
 		}
 	})
 }
+
+func TestSandboxExecutor_WorkDirSetsHomeTmpdirAndCwd(t *testing.T) {
+	e := newTestExecutor(t)
+	workDir := t.TempDir()
+
+	cmd, err := e.buildCommand(context.Background(), NormalizeExecRequest{
+		Command: []string{"/bin/true"},
+		WorkDir: workDir,
+	})
+	if err != nil {
+		t.Fatalf("buildCommand with WorkDir: %v", err)
+	}
+	if cmd.Dir != workDir {
+		t.Errorf("cmd.Dir = %q, want %q", cmd.Dir, workDir)
+	}
+	var gotHome, gotTmp string
+	for _, kv := range cmd.Env {
+		if v, ok := strings.CutPrefix(kv, "HOME="); ok {
+			gotHome = v
+		}
+		if v, ok := strings.CutPrefix(kv, "TMPDIR="); ok {
+			gotTmp = v
+		}
+	}
+	if gotHome != workDir {
+		t.Errorf("HOME = %q, want %q", gotHome, workDir)
+	}
+	if gotTmp != workDir {
+		t.Errorf("TMPDIR = %q, want %q", gotTmp, workDir)
+	}
+
+	// Empty WorkDir preserves legacy "/" cwd and SandboxExecutorConfig.HomeDir.
+	cmdDefault, err := e.buildCommand(context.Background(), NormalizeExecRequest{
+		Command: []string{"/bin/true"},
+	})
+	if err != nil {
+		t.Fatalf("buildCommand default: %v", err)
+	}
+	if cmdDefault.Dir != "/" {
+		t.Errorf("default cmd.Dir = %q, want /", cmdDefault.Dir)
+	}
+
+	// Relative or newline-containing WorkDir is rejected.
+	for _, bad := range []string{"relative/dir", "/tmp/bad\nline"} {
+		if _, err := e.buildCommand(context.Background(), NormalizeExecRequest{
+			Command: []string{"/bin/true"},
+			WorkDir: bad,
+		}); err == nil {
+			t.Errorf("expected error for invalid WorkDir %q", bad)
+		}
+	}
+}
