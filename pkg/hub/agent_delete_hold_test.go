@@ -808,14 +808,54 @@ func TestAgentDeleteHold_O3_HeldRetryGenericBrokerErrorStaysHeld(t *testing.T) {
 	now = now.Add(1*time.Minute + time.Second)
 	srv.runDeletionHoldRetryTick(ctx)
 
-	// Row must STAY held (never rolled back to failed or running) with bumped backoff.
+	// Row must STAY held (never rolled back to failed or running) with bumped
+	// backoff and a refreshed summary naming the latest retry error (P6.2 O1/O3).
 	held2, err := st.GetAgent(ctx, ag.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.DeletionStateHeld, held2.DeletionState, "generic retry error must keep row held")
 	assert.Equal(t, store.DeletionCodeCapturePending, held2.DeletionCode)
 	assert.Equal(t, string(state.PhaseStopped), held2.Phase, "held row must stay stopped, never roll back to running")
-	assert.Equal(t, origSummary, held2.DeletionError)
+	assert.NotEqual(t, origSummary, held2.DeletionError, "retry error must refresh stale capture summary (O1)")
+	assert.Contains(t, held2.DeletionError, "runtime_error")
+	assert.NotContains(t, held2.DeletionError, "hub_unavailable")
 	assert.Equal(t, 2, held2.DeletionRetryCount)
 	require.NotNil(t, held2.DeletionNextRetryAt)
 	assert.Equal(t, now.Add(2*time.Minute), held2.DeletionNextRetryAt.UTC())
+}
+
+func TestAgentDeleteHold_O2_ContainerStopFailedDoesNotMarkStopped(t *testing.T) {
+	srv, st, disp := newCaptureHoldTestServer(t, true)
+	_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+	ctx := context.Background()
+
+	// Broker answers 409 capture_pending with container_stop_failed=true.
+	body, _ := json.Marshal(map[string]interface{}{
+		"error": map[string]interface{}{
+			"code":    api.BrokerErrCodeCapturePending,
+			"message": "Agent files retained: trajectory capture harvest pending",
+			"details": map[string]interface{}{
+				"pending_bytes":         0,
+				"usage_events_pending":  0,
+				"error_code":            "harvest_not_run",
+				"container_stop_failed": true,
+			},
+		},
+	})
+	disp.deleteErr = &brokerStatusError{StatusCode: http.StatusConflict, Body: string(body)}
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+testDevToken)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+
+	heldRow, err := st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DeletionStateHeld, heldRow.DeletionState)
+	assert.Equal(t, store.DeletionCodeCapturePending, heldRow.DeletionCode)
+	assert.Contains(t, heldRow.DeletionError, "harvest_not_run")
+	assert.Contains(t, heldRow.DeletionError, "container_stop_failed")
+	assert.NotEqual(t, string(state.PhaseStopped), heldRow.Phase,
+		"Hub must not record phase=stopped when broker reported container_stop_failed (O2)")
 }

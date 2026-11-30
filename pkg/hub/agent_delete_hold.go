@@ -82,10 +82,11 @@ func (s *Server) shouldCaptureHold(ctx context.Context, agent *store.Agent, forc
 // capturePendingInfo carries the parsed details from a broker 409
 // capture_pending refusal (P6.2 H2).
 type capturePendingInfo struct {
-	PendingBytes       int64
-	OldestPendingAt    *time.Time
-	UsageEventsPending int
-	ErrorCode          string
+	PendingBytes        int64
+	OldestPendingAt     *time.Time
+	UsageEventsPending  int
+	ErrorCode           string
+	ContainerStopFailed bool
 }
 
 // capturePendingDetails extracts capturePendingInfo when err is a broker 409
@@ -113,6 +114,9 @@ func capturePendingDetails(err error) (*capturePendingInfo, bool) {
 		if ts, perr := time.Parse(time.RFC3339, strings.TrimSpace(v)); perr == nil {
 			info.OldestPendingAt = &ts
 		}
+	}
+	if v, ok := details["container_stop_failed"].(bool); ok {
+		info.ContainerStopFailed = v
 	}
 	return info, true
 }
@@ -156,6 +160,9 @@ func formatCaptureHoldSummary(info *capturePendingInfo, now time.Time) string {
 		}
 		if code := sanitizeHoldErrorCode(info.ErrorCode); code != "" {
 			parts = append(parts, code)
+		}
+		if info.ContainerStopFailed {
+			parts = append(parts, "container_stop_failed")
 		}
 	}
 	if len(parts) == 0 {
@@ -206,8 +213,6 @@ func (e *deletionEngine) holdCapturePending(info *capturePendingInfo) deletionOu
 		Code:         &code,
 		Error:        &summary,
 		ClearLeaseAt: true,
-		Phase:        &stopped,
-		Activity:     &noActivity,
 		Derive: func(cur *store.Agent, f *store.DeletionFields) {
 			delay := deletionHoldBackoff(cur.DeletionRetryCount)
 			nextCount := cur.DeletionRetryCount + 1
@@ -215,6 +220,12 @@ func (e *deletionEngine) holdCapturePending(info *capturePendingInfo) deletionOu
 			f.RetryCount = &nextCount
 			f.NextRetryAt = &nextAt
 		},
+	}
+	// Only record phase=stopped when the broker did not report a failed
+	// container stop on the 409 refusal (P6.2 O2).
+	if info == nil || !info.ContainerStopFailed {
+		set.Phase = &stopped
+		set.Activity = &noActivity
 	}
 
 	n, err := e.s.store.UpdateAgentDeletion(ctx, e.agentID(), e.claimPred(store.DeletionStateDeleting), set)
@@ -232,11 +243,33 @@ func (e *deletionEngine) holdCapturePending(info *capturePendingInfo) deletionOu
 	return deletionOutcome{kind: deletionOutcomeHeld, code: code, message: summary}
 }
 
+// formatRetryHoldSummary formats a refreshed deletion_error summary when a
+// non-forced retry of a held delete fails with a non-capture broker error
+// (P6.2 O1) so operators see the latest error instead of stale capture figures.
+func formatRetryHoldSummary(err error) string {
+	code := "broker_retry_error"
+	switch {
+	case isStaleDeleteDispatch(err):
+		code = "stale_dispatch"
+	default:
+		var se *brokerStatusError
+		if errors.As(err, &se) {
+			if c := sanitizeHoldErrorCode(se.brokerErrorCode()); c != "" {
+				code = c
+			} else if se.StatusCode > 0 {
+				code = fmt.Sprintf("broker_http_%d", se.StatusCode)
+			}
+		}
+	}
+	return "awaiting trajectory capture harvest (held after broker error: " + code + ")"
+}
+
 // holdRetryError keeps a previously held row in deletion_state=held
 // (deletion_code=capture_pending, phase=stopped) with bumped exponential
-// backoff when a non-forced retry encounters a generic broker/transport error,
-// so a held agent never silently rolls back to failed or running (P6.2 O3).
-func (e *deletionEngine) holdRetryError(_ error) deletionOutcome {
+// backoff and a refreshed summary naming the latest broker error when a
+// non-forced retry encounters a generic broker/transport error, so a held
+// agent never silently rolls back to failed or running (P6.2 O1/O3).
+func (e *deletionEngine) holdRetryError(err error) deletionOutcome {
 	e.stopRenewal()
 	ctx, cancel := context.WithTimeout(e.base, deleteStepTimeout)
 	defer cancel()
@@ -244,10 +277,7 @@ func (e *deletionEngine) holdRetryError(_ error) deletionOutcome {
 	now := deleteClock()
 	held := store.DeletionStateHeld
 	code := store.DeletionCodeCapturePending
-	summary := e.plan.priorHoldSummary
-	if strings.TrimSpace(summary) == "" {
-		summary = formatCaptureHoldSummary(&capturePendingInfo{ErrorCode: "broker_retry_error"}, now)
-	}
+	summary := formatRetryHoldSummary(err)
 	stopped := string(state.PhaseStopped)
 	noActivity := ""
 

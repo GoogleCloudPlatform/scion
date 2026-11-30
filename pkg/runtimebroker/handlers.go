@@ -3782,10 +3782,27 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 		if captureHold && willRemoveFiles && !softDelete && shouldHoldPreDelete(rep) {
 			span.SetStatus(codes.Error, "capture pending custody hold")
 			if rep == nil {
+				// H2 ("the container stays stopped"): runPreDeleteHarvest
+				// returned nil before reaching StopTarget (fence budget <= 0
+				// or no harvest engine/hub client resolvable). Perform a
+				// bounded stop before refusing so the container does not keep
+				// running while held; report stop failure in 409 details so
+				// the Hub does not falsely record phase=stopped (P6.2 O2).
+				stopFailed := false
+				if target.containerID != "" && target.mgr != nil {
+					stopCtx, stopCancel := context.WithTimeout(ctx, 5*time.Second)
+					stopErr := target.mgr.StopTarget(stopCtx, deleteRunRef(target, runID))
+					stopCancel()
+					if stopErr != nil {
+						stopFailed = true
+						s.agentLifecycleLog.Warn("Agent delete held (harvest_not_run): failed to stop container before 409",
+							"agent_id", id, "project_id", agentProjectID, "run_id", runID, "error", stopErr)
+					}
+				}
 				s.agentLifecycleLog.Info("Agent delete held: pre_delete harvest did not run under captureHold; files kept intact",
 					"agent_id", id, "project_id", agentProjectID, "run_id", runID,
-					"error_code", errCodeHarvestNotRun)
-				CapturePending(w, 0, nil, 0, errCodeHarvestNotRun)
+					"error_code", errCodeHarvestNotRun, "container_stop_failed", stopFailed)
+				CapturePendingWithStopStatus(w, 0, nil, 0, errCodeHarvestNotRun, stopFailed)
 				return
 			}
 			s.agentLifecycleLog.Info("Agent delete held: pre_delete harvest left capture pending; files kept intact",

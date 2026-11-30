@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -540,11 +541,128 @@ func TestDeleteAgentFenced_CaptureHold_Modes(t *testing.T) {
 		if ec, _ := errBody.Error.Details["error_code"].(string); ec != harvest.ErrCodeHarvestNotRun {
 			t.Fatalf("error_code = %q, want %q", ec, harvest.ErrCodeHarvestNotRun)
 		}
+		if csf, _ := errBody.Error.Details["container_stop_failed"].(bool); csf {
+			t.Fatalf("container_stop_failed should not be true when StopTarget succeeds")
+		}
+		if mgr.stopTargetCalls != 1 {
+			t.Fatalf("StopTarget called %d times, want 1 before 409 harvest_not_run (O2)", mgr.stopTargetCalls)
+		}
 		if mgr.deleteTargetCalls != 0 {
 			t.Fatalf("DeleteTarget called %d times, want 0 when no harvest engine is resolvable", mgr.deleteTargetCalls)
 		}
 		if _, err := os.Stat(filepath.Join(homeDir, ".claude", "projects", "p", "s.jsonl")); err != nil {
 			t.Fatalf("files must remain intact after 409 harvest_not_run: %v", err)
+		}
+	})
+
+	t.Run("no harvest engine with StopTarget failure reports container_stop_failed in 409 details (O2)", func(t *testing.T) {
+		agentUUID := api.NewUUID()
+		projID := api.NewUUID()
+		projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-hold-stopfail", projID)
+
+		rt := scionrt.NewDockerRuntime()
+		mgr := &harvestHandlerManager{
+			rt:            rt,
+			stopErr: errors.New("docker daemon unreachable"),
+			listAgents: []api.AgentInfo{{
+				Name:        "ag-hold-stopfail",
+				ContainerID: "cid-hold-stopfail",
+				ProjectID:   projID,
+				ProjectPath: projDir,
+				RunID:       "run-stopfail",
+				Labels:      map[string]string{api.LabelAgentID: agentUUID},
+			}},
+		}
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/v1/agents/ag-hold-stopfail?projectId="+projID+"&agentId="+agentUUID+"&runId=run-stopfail&deleteFiles=true&captureHold=true&projectPath="+projDir,
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409 capture_pending (body=%s)", rec.Code, rec.Body.String())
+		}
+		var errBody struct {
+			Error struct {
+				Code    string                 `json:"code"`
+				Details map[string]interface{} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+			t.Fatalf("unmarshal error body: %v", err)
+		}
+		if errBody.Error.Code != api.BrokerErrCodeCapturePending {
+			t.Fatalf("error.code = %q, want %q", errBody.Error.Code, api.BrokerErrCodeCapturePending)
+		}
+		if ec, _ := errBody.Error.Details["error_code"].(string); ec != harvest.ErrCodeHarvestNotRun {
+			t.Fatalf("error_code = %q, want %q", ec, harvest.ErrCodeHarvestNotRun)
+		}
+		if csf, _ := errBody.Error.Details["container_stop_failed"].(bool); !csf {
+			t.Fatalf("container_stop_failed = %v, want true when StopTarget failed (details=%+v)", errBody.Error.Details["container_stop_failed"], errBody.Error.Details)
+		}
+		if mgr.stopTargetCalls != 1 {
+			t.Fatalf("StopTarget called %d times, want 1", mgr.stopTargetCalls)
+		}
+		if mgr.deleteTargetCalls != 0 {
+			t.Fatalf("DeleteTarget called %d times, want 0", mgr.deleteTargetCalls)
+		}
+		if _, err := os.Stat(filepath.Join(homeDir, ".claude", "projects", "p", "s.jsonl")); err != nil {
+			t.Fatalf("files must remain intact: %v", err)
+		}
+	})
+
+	t.Run("post-round accounting failure sets PendingUnknown and holds under captureHold (O4)", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("chmod 0000 does not prevent root reads")
+		}
+		agentUUID := api.NewUUID()
+		projID := api.NewUUID()
+		projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-hold-acctfail", projID)
+		artifactPath := filepath.Join(homeDir, ".claude", "projects", "p", "s.jsonl")
+		// Make the tracked artifact unreadable so both the round and post-round
+		// PendingBytesForTrackedChecked fail to open it (non-NotExist error),
+		// exercising PendingUnknown=true on post-round accounting failure.
+		if err := os.Chmod(artifactPath, 0o000); err != nil {
+			t.Fatalf("chmod 0000: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(artifactPath, 0o600) })
+
+		fakeHub := &failingHoldFakeHub{}
+		rt := scionrt.NewDockerRuntime()
+		mgr := &harvestHandlerManager{
+			rt: rt,
+			listAgents: []api.AgentInfo{{
+				Name:        "ag-hold-acctfail",
+				ContainerID: "cid-hold-acctfail",
+				ProjectID:   projID,
+				ProjectPath: projDir,
+				RunID:       "run-acctfail",
+				Labels:      map[string]string{api.LabelAgentID: agentUUID},
+			}},
+		}
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/v1/agents/ag-hold-acctfail?projectId="+projID+"&agentId="+agentUUID+"&runId=run-acctfail&deleteFiles=true&captureHold=true&projectPath="+projDir,
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409 capture_pending when post-round accounting fails (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !bytes.Contains(rec.Body.Bytes(), []byte(api.BrokerErrCodeCapturePending)) {
+			t.Fatalf("expected capture_pending body, got %s", rec.Body.String())
+		}
+		if mgr.deleteTargetCalls != 0 {
+			t.Fatalf("DeleteTarget called %d times, want 0 when post-round accounting is incomplete", mgr.deleteTargetCalls)
 		}
 	})
 

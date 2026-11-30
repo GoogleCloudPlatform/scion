@@ -562,13 +562,14 @@ func (e *Engine) harvestTrajectory(
 	report.SegmentsCommitted = totalSegments
 	report.BytesCommitted = totalBytes
 
-	computePostPending := func() (int64, time.Time) {
-		if stAfter, okAfter, _ := shipper.LoadState(target.HomeDir); okAfter && stAfter != nil {
-			acctCtx, cancel := accountingContext(parentCtx)
-			defer cancel()
-			return shipper.PendingBytesForTracked(acctCtx, target.HomeDir, spec, stAfter)
+	computePostPending := func() (int64, time.Time, bool) {
+		stAfter, okAfter, loadErr := shipper.LoadState(target.HomeDir)
+		if loadErr != nil || !okAfter || stAfter == nil {
+			return 0, time.Time{}, true
 		}
-		return 0, time.Time{}
+		acctCtx, cancel := accountingContext(parentCtx)
+		defer cancel()
+		return shipper.PendingBytesForTrackedChecked(acctCtx, target.HomeDir, spec, stAfter)
 	}
 
 	switch {
@@ -584,11 +585,18 @@ func (e *Engine) harvestTrajectory(
 		} else {
 			report.Trajectory = TrajectoryNothingPending
 		}
-		pb, ot := computePostPending()
+		pb, ot, incomplete := computePostPending()
+		if incomplete {
+			report.PendingUnknown = true
+		}
 		return pb, ot, true, "", ""
 	case hadError:
 		report.Trajectory = TrajectoryError
-		pendingBytes, oldest = computePostPending()
+		var incomplete bool
+		pendingBytes, oldest, incomplete = computePostPending()
+		if incomplete {
+			report.PendingUnknown = true
+		}
 		code := classifyShipperError(firstErr)
 		msg := ""
 		if firstErr != nil {
@@ -596,10 +604,20 @@ func (e *Engine) harvestTrajectory(
 		}
 		return pendingBytes, oldest, false, code, msg
 	default:
-		// Defence in depth (Pass 5 R1): compute post-round tracked pending bytes
-		// even on a nominally clean path so unshipped tracked bytes are never
-		// masked as nothing_pending/complete.
-		pendingBytes, oldest = computePostPending()
+		// Defence in depth (Pass 5 R1, P6.2 O4): compute post-round tracked
+		// pending bytes even on a nominally clean path so unshipped or
+		// unaccountable tracked bytes are never masked as nothing_pending/complete.
+		var incomplete bool
+		pendingBytes, oldest, incomplete = computePostPending()
+		if incomplete {
+			report.Trajectory = TrajectoryError
+			report.PendingUnknown = true
+			code := ErrCodeHomeUnreadable
+			if ctx.Err() != nil {
+				code = ErrCodeDeadline
+			}
+			return pendingBytes, oldest, false, code, "post-round tracked trajectory pending accounting was incomplete"
+		}
 		if pendingBytes > 0 {
 			report.Trajectory = TrajectoryError
 			code := ErrCodeHubUnavailable
