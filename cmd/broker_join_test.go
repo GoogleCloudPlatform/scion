@@ -653,3 +653,156 @@ func TestBrokerJoinTokenConstantsMatchHub(t *testing.T) {
 	assert.Equal(t, time.Duration(hub.MinJoinTokenTTLSeconds)*time.Second, minBrokerJoinTokenTTL)
 	assert.Equal(t, time.Duration(hub.MaxJoinTokenTTLSeconds)*time.Second, maxBrokerJoinTokenTTL)
 }
+
+// Regression test for ptone/scion#7311 and ptone/scion#7312:
+// runtime-broker join and register must advertise profiles and default_profile
+// from the broker's global settings ($HOME/.scion), independent of any .scion
+// directory found via the working directory, and drop local-only profiles
+// (such as built-in local) when the broker's default runtime is not local-only.
+func TestBrokerJoinAndRegister_UseGlobalSettingsNotCwdAndFilterLocalOnly(t *testing.T) {
+	setupDistinctHomeAndCwd := func(t *testing.T) {
+		t.Helper()
+		isolateJoinEnv(t)
+		t.Setenv("SCION_PROJECT", "")
+		t.Setenv("SCION_PROJECT_ID", "")
+		t.Setenv("SCION_HUB_PROJECT_ID", "")
+		t.Setenv("SCION_ACTIVE_PROFILE", "")
+
+		_, globalDir := brokerTestHome(t)
+		require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: gke
+runtimes:
+  gke-rt:
+    type: kubernetes
+profiles:
+  gke:
+    runtime: gke-rt
+`), 0o600))
+
+		otherDir := t.TempDir()
+		cwdScion := filepath.Join(otherDir, ".scion")
+		require.NoError(t, os.MkdirAll(cwdScion, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(cwdScion, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: cwd-prof
+runtimes:
+  cwd-rt:
+    type: kubernetes
+profiles:
+  cwd-prof:
+    runtime: cwd-rt
+`), 0o600))
+
+		t.Chdir(otherDir)
+	}
+
+	assertJoinBody := func(t *testing.T, body map[string]any) {
+		t.Helper()
+		assert.Equal(t, "gke", body["defaultProfile"], "defaultProfile must come from global settings, not cwd .scion")
+		rawProfiles, ok := body["profiles"].([]any)
+		require.True(t, ok, "join body must include profiles: %#v", body["profiles"])
+		byName := map[string]string{}
+		for _, item := range rawProfiles {
+			m, ok := item.(map[string]any)
+			require.True(t, ok)
+			name, _ := m["name"].(string)
+			rtType, _ := m["type"].(string)
+			byName[name] = rtType
+		}
+		assert.Equal(t, "kubernetes", byName["gke"], "global profile gke must be advertised with resolved type kubernetes")
+		assert.NotContains(t, byName, "cwd-prof", "profile from cwd .scion must not be advertised")
+		assert.NotContains(t, byName, "local", "built-in local docker profile must be dropped on a kubernetes broker")
+	}
+
+	t.Run("runtime-broker join", func(t *testing.T) {
+		setupDistinctHomeAndCwd(t)
+		fake := newRecordingHub(t)
+		t.Setenv("SCION_HUB_ENDPOINT", fake.URL)
+		setBrokerFlagForTest(t, brokerJoinCmd, "port", strconv.Itoa(unusedPort(t)))
+		t.Setenv(envBrokerJoinToken, "scion_join_cwd_isolation")
+		brokerJoinBrokerID = "55555555-2222-3333-4444-555555555555"
+
+		captureStdoutStderr(t, func() {
+			require.NoError(t, runBrokerJoin(brokerJoinCmd, nil))
+		})
+
+		reqs := fake.recorded()
+		require.Len(t, reqs, 1)
+		assert.Equal(t, "/api/v1/brokers/join", reqs[0].Path)
+		assertJoinBody(t, reqs[0].Body)
+	})
+
+	t.Run("runtime-broker register", func(t *testing.T) {
+		clearAppTokenSources(t)
+		setupDistinctHomeAndCwd(t)
+
+		// Fake local broker /healthz server so runBrokerRegister passes step 1.
+		localBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "version": "test"})
+		}))
+		t.Cleanup(localBroker.Close)
+		brokerPortStr := localBroker.URL[strings.LastIndex(localBroker.URL, ":")+1:]
+
+		// Fake Hub answering /healthz, /api/v1/brokers, and /api/v1/brokers/join.
+		var mu sync.Mutex
+		var joinBody map[string]any
+		fakeHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/healthz":
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+			case "/api/v1/brokers":
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"brokerId":  "66666666-2222-3333-4444-555555555555",
+					"joinToken": "scion_join_from_register",
+				})
+			case "/api/v1/brokers/join":
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
+				joinBody = body
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"brokerId":    body["brokerId"],
+					"secretKey":   base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")),
+					"hubEndpoint": "http://" + r.Host,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(fakeHub.Close)
+
+		t.Setenv("SCION_HUB_ENDPOINT", fakeHub.URL)
+		t.Setenv("SCION_HUB_TOKEN", "scion_pat_register_cwd_isolation")
+		setBrokerFlagForTest(t, brokerRegisterCmd, "port", brokerPortStr)
+		prevAutoConfirm := autoConfirm
+		prevForce := brokerForceRegister
+		prevAutoProvide := brokerAutoProvide
+		prevAdminManaged := brokerAdminManaged
+		prevInstance := brokerRegisterInstance
+		autoConfirm = true
+		brokerForceRegister = false
+		brokerAutoProvide = false
+		brokerAdminManaged = false
+		brokerRegisterInstance = ""
+		t.Cleanup(func() {
+			autoConfirm = prevAutoConfirm
+			brokerForceRegister = prevForce
+			brokerAutoProvide = prevAutoProvide
+			brokerAdminManaged = prevAdminManaged
+			brokerRegisterInstance = prevInstance
+		})
+
+		captureStdoutStderr(t, func() {
+			require.NoError(t, runBrokerRegister(brokerRegisterCmd, nil))
+		})
+
+		mu.Lock()
+		got := joinBody
+		mu.Unlock()
+		require.NotNil(t, got, "register must have posted to /api/v1/brokers/join")
+		assertJoinBody(t, got)
+	})
+}

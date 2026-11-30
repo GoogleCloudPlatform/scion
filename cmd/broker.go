@@ -592,14 +592,22 @@ func runBrokerRegister(cmd *cobra.Command, args []string) error {
 		hubName = "default"
 	}
 
-	// Get or generate a stable broker UUID
+	// Get or generate a stable broker UUID and load the broker's own global
+	// settings for join profile / default_profile reporting (independent of
+	// any project .scion discovered from the working directory, ptone/scion#7311).
 	var stableBrokerID string
 	stableBrokerIDSaved := false
+	var globalSettings *config.Settings
 	if globalDirErr == nil {
-		globalSettings, gsErr := config.LoadSettings(globalDir)
-		if gsErr == nil && globalSettings.Hub != nil && globalSettings.Hub.BrokerID != "" {
-			stableBrokerID = globalSettings.Hub.BrokerID
-			stableBrokerIDSaved = true
+		gs, gsErr := config.LoadSettings(globalDir)
+		if gsErr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to load global settings for broker registration: %v\n", gsErr)
+		} else {
+			globalSettings = gs
+			if globalSettings.Hub != nil && globalSettings.Hub.BrokerID != "" {
+				stableBrokerID = globalSettings.Hub.BrokerID
+				stableBrokerIDSaved = true
+			}
 		}
 	}
 	if stableBrokerID == "" {
@@ -640,7 +648,7 @@ func runBrokerRegister(cmd *cobra.Command, args []string) error {
 			AutoProvide:   brokerAutoProvide,
 			AdminManaged:  brokerAdminManaged,
 			Force:         brokerForceRegister,
-			Settings:      settings,
+			Settings:      globalSettings,
 			HubName:       hubName,
 			Endpoint:      endpoint,
 		})
@@ -2483,13 +2491,18 @@ func brokerRegistrationCapabilities() []string {
 
 // buildBrokerProfiles builds BrokerProfile objects from settings.Profiles.
 // It converts the user-defined profiles in settings.yaml to the format expected by the Hub.
+// When the broker's default runtime (derived from its global settings) is not
+// local-only (e.g. cloudrun, kubernetes), profiles whose resolved runtime type
+// is local-only (docker, podman, container) are dropped — matching the broker's
+// /info (buildInfoProfiles) and the embedded broker registration
+// (buildStoreBrokerProfiles).
 func buildBrokerProfiles(settings *config.Settings) []hubclient.BrokerProfile {
 	if settings == nil || len(settings.Profiles) == 0 {
 		return nil
 	}
 
-	// GSA-to-KSA mappings are read from the broker's global settings only,
-	// the same source the broker resolves them from at dispatch
+	// GSA-to-KSA mappings and runtime types are read from the broker's global
+	// settings only, the same source the broker resolves them from at dispatch
 	// (resolveKubernetesAssignIdentity). If they cannot be read, profiles
 	// are reported without them (MappingsReported=false: unknown).
 	mappingVS, mappingErr := loadBrokerMappingSettings()
@@ -2497,17 +2510,35 @@ func buildBrokerProfiles(settings *config.Settings) []hubclient.BrokerProfile {
 		fmt.Fprintf(os.Stderr, "Warning: could not read global settings for kubernetes_service_account_mappings and runtime types; the Hub will treat this broker's mappings as unknown and see each profile's runtime key as its type: %v\n", mappingErr)
 	}
 
+	defaultRuntimeType := brokerDefaultRuntimeType(settings, mappingVS, mappingErr)
+
+	names := make([]string, 0, len(settings.Profiles))
+	for name := range settings.Profiles {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
 	var profiles []hubclient.BrokerProfile
-	for name, profileCfg := range settings.Profiles {
+	for _, name := range names {
+		profileCfg := settings.Profiles[name]
 		// Determine runtime type from the profile's runtime reference:
 		// the resolved type of the runtime entry it names (the same rule
 		// as the broker's /info), else the key itself.
 		runtimeType := profileCfg.Runtime
 		if runtimeType == "" {
-			runtimeType = "docker" // default
+			if defaultRuntimeType != "" {
+				runtimeType = defaultRuntimeType
+			} else {
+				runtimeType = "docker" // default
+			}
 		} else if mappingErr == nil {
 			runtimeType = resolveProfileRuntimeType(mappingVS, name, profileCfg.Runtime)
 		}
+
+		if defaultRuntimeType != "" && !isLocalOnlyRuntime(defaultRuntimeType) && isLocalOnlyRuntime(runtimeType) {
+			continue
+		}
+
 		mappings, reported := brokerProfileSAMappings(mappingVS, mappingErr, name)
 
 		// Look up runtime config to get additional info (context, namespace for K8s)
@@ -2530,7 +2561,36 @@ func buildBrokerProfiles(settings *config.Settings) []hubclient.BrokerProfile {
 		})
 	}
 
+	if len(profiles) == 0 && defaultRuntimeType != "" {
+		return []hubclient.BrokerProfile{
+			{Name: "default", Type: defaultRuntimeType, Available: true},
+		}
+	}
+
 	return profiles
+}
+
+// brokerDefaultRuntimeType derives the broker's default runtime type from its
+// active profile, preferring settings.ActiveProfile (which includes env
+// overrides such as SCION_ACTIVE_PROFILE) and resolving its runtime type
+// through mappingVS when available, then falling back to mappingVS's own
+// active profile. Returns "" when no active profile's runtime can be
+// determined.
+func brokerDefaultRuntimeType(settings *config.Settings, mappingVS *config.VersionedSettings, mappingErr error) string {
+	if settings != nil && settings.ActiveProfile != "" {
+		if profileCfg, ok := settings.Profiles[settings.ActiveProfile]; ok && profileCfg.Runtime != "" {
+			if mappingErr == nil && mappingVS != nil {
+				return resolveProfileRuntimeType(mappingVS, settings.ActiveProfile, profileCfg.Runtime)
+			}
+			return profileCfg.Runtime
+		}
+	}
+	if mappingErr == nil && mappingVS != nil {
+		if _, rtType, err := mappingVS.ResolveRuntime(""); err == nil && rtType != "" {
+			return rtType
+		}
+	}
+	return ""
 }
 
 // resolveProfileRuntimeType returns the resolved runtime type

@@ -123,6 +123,141 @@ func TestBuildBrokerProfiles_SettingsLoadErrorKeepsRuntimeKey(t *testing.T) {
 	assert.Equal(t, "docker-local", profileByName(t, profiles, "docker-local").Type)
 }
 
+// On a broker whose default runtime is not local-only (e.g. kubernetes or
+// cloudrun), buildBrokerProfiles drops profiles whose resolved runtime type is
+// local-only (docker, podman, container), matching /info and the embedded
+// broker registration (ptone/scion#7312).
+func TestBuildBrokerProfiles_DropsLocalOnlyProfilesOnNonLocalDefault(t *testing.T) {
+	t.Run("kubernetes default drops local-only profiles by resolved type", func(t *testing.T) {
+		vs := runtimeTypeSettings()
+		vs.ActiveProfile = "gke"
+		vs.Profiles["local"] = config.V1ProfileConfig{Runtime: "docker-plain"}
+		vs.Profiles["podman-prof"] = config.V1ProfileConfig{Runtime: "podman"}
+		vs.Profiles["container-prof"] = config.V1ProfileConfig{Runtime: "container"}
+		vs.Runtimes["docker-plain"] = config.V1RuntimeConfig{Type: "docker"}
+		vs.Runtimes["podman"] = config.V1RuntimeConfig{}
+		vs.Runtimes["container"] = config.V1RuntimeConfig{}
+		stubBrokerMappingSettings(t, vs, nil)
+
+		legacy := runtimeTypeLegacySettings("gke", "docker-k8s", "docker-local", "plain-k8s")
+		legacy.ActiveProfile = "gke"
+		legacy.Profiles["local"] = config.ProfileConfig{Runtime: "docker-plain"}
+		legacy.Profiles["podman-prof"] = config.ProfileConfig{Runtime: "podman"}
+		legacy.Profiles["container-prof"] = config.ProfileConfig{Runtime: "container"}
+
+		profiles := buildBrokerProfiles(legacy)
+		names := map[string]string{}
+		for _, p := range profiles {
+			names[p.Name] = p.Type
+		}
+		assert.Equal(t, "kubernetes", names["gke"], "gke (type kubernetes) must be kept")
+		assert.Equal(t, "kubernetes", names["docker-k8s"], "key docker / type kubernetes must be kept")
+		assert.Equal(t, "kubernetes", names["plain-k8s"], "plain kubernetes must be kept")
+		assert.NotContains(t, names, "docker-local", "key docker-local / type docker must be dropped")
+		assert.NotContains(t, names, "local", "built-in local docker profile must be dropped")
+		assert.NotContains(t, names, "podman-prof", "podman profile must be dropped")
+		assert.NotContains(t, names, "container-prof", "container profile must be dropped")
+	})
+
+	t.Run("cloudrun default drops local-only profiles", func(t *testing.T) {
+		vs := &config.VersionedSettings{
+			ActiveProfile: "cloudrun",
+			Profiles: map[string]config.V1ProfileConfig{
+				"local":    {Runtime: "docker"},
+				"remote":   {Runtime: "kubernetes"},
+				"cloudrun": {Runtime: "cr-entry"},
+			},
+			Runtimes: map[string]config.V1RuntimeConfig{
+				"docker":     {},
+				"kubernetes": {},
+				"cr-entry":   {Type: "cloudrun"},
+			},
+		}
+		stubBrokerMappingSettings(t, vs, nil)
+
+		legacy := &config.Settings{
+			ActiveProfile: "cloudrun",
+			Profiles: map[string]config.ProfileConfig{
+				"local":    {Runtime: "docker"},
+				"remote":   {Runtime: "kubernetes"},
+				"cloudrun": {Runtime: "cr-entry"},
+			},
+		}
+
+		profiles := buildBrokerProfiles(legacy)
+		names := map[string]string{}
+		for _, p := range profiles {
+			names[p.Name] = p.Type
+		}
+		assert.Equal(t, map[string]string{
+			"cloudrun": "cloudrun",
+			"remote":   "kubernetes",
+		}, names)
+	})
+
+	t.Run("docker default keeps local-only and non-local profiles", func(t *testing.T) {
+		vs := runtimeTypeSettings()
+		vs.ActiveProfile = "docker-local"
+		stubBrokerMappingSettings(t, vs, nil)
+
+		legacy := runtimeTypeLegacySettings("gke", "docker-local", "plain-k8s")
+		legacy.ActiveProfile = "docker-local"
+
+		profiles := buildBrokerProfiles(legacy)
+		names := map[string]string{}
+		for _, p := range profiles {
+			names[p.Name] = p.Type
+		}
+		assert.Equal(t, map[string]string{
+			"gke":          "kubernetes",
+			"docker-local": "docker",
+			"plain-k8s":    "kubernetes",
+		}, names)
+	})
+
+	t.Run("settings active profile override wins over mappingVS active profile", func(t *testing.T) {
+		// Mirrors SCION_ACTIVE_PROFILE=gke overriding a file whose active_profile is docker-local.
+		vs := runtimeTypeSettings()
+		vs.ActiveProfile = "docker-local"
+		stubBrokerMappingSettings(t, vs, nil)
+
+		legacy := runtimeTypeLegacySettings("gke", "docker-local")
+		legacy.ActiveProfile = "gke"
+
+		profiles := buildBrokerProfiles(legacy)
+		require.Len(t, profiles, 1)
+		assert.Equal(t, "gke", profiles[0].Name)
+		assert.Equal(t, "kubernetes", profiles[0].Type)
+	})
+
+	t.Run("all profiles filtered falls back to default profile", func(t *testing.T) {
+		vs := &config.VersionedSettings{
+			ActiveProfile: "cloudrun",
+			Profiles: map[string]config.V1ProfileConfig{
+				"cloudrun": {Runtime: "cloudrun"},
+				"local":    {Runtime: "docker"},
+			},
+			Runtimes: map[string]config.V1RuntimeConfig{
+				"cloudrun": {},
+				"docker":   {},
+			},
+		}
+		stubBrokerMappingSettings(t, vs, nil)
+
+		legacy := &config.Settings{
+			Profiles: map[string]config.ProfileConfig{
+				"local": {Runtime: "docker"},
+			},
+		}
+
+		profiles := buildBrokerProfiles(legacy)
+		require.Len(t, profiles, 1)
+		assert.Equal(t, "default", profiles[0].Name)
+		assert.Equal(t, "cloudrun", profiles[0].Type)
+		assert.True(t, profiles[0].Available)
+	})
+}
+
 func TestBuildStoreBrokerProfiles_RegistersResolvedRuntimeType(t *testing.T) {
 	profiles := buildStoreBrokerProfiles(runtimeTypeLegacySettings(), runtimeTypeSettings(), "docker", nil)
 
