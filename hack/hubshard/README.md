@@ -1,9 +1,10 @@
 # hubshard
 
 `hack/hubshard` splits the `pkg/hub` **test files** into build-tag shards, so
-a shard's test binary compiles with a fraction of the memory the full
-`pkg/hub` test binary needs (about 6 GiB instead of 12). Production code is
-not touched.
+a shard's test binary compiles with a fraction of the memory an unsharded
+`pkg/hub` test binary needs (~7.63 GiB peak RSS per shard after R0 embed
+reduction, down from 12.38 GiB pre-R0; never compile unsharded `go test
+./pkg/hub`). Production code is not touched.
 
 **The tags are never committed.** Every run computes the shards from the
 tree and writes the tagged copies of the test files to a temporary
@@ -262,7 +263,25 @@ exists only in that file's shard binary. Under `-tags hubshard,hubshard_K`,
 pass it only to that shard; the other shards' binaries reject it as an
 unknown flag. The default build has every flag.
 
-## Current numbers (N=6, as of commit 90546a309)
+## Measured shard RSS (N=10)
+
+Shard-1 `go test -c` (`GOGC=25 -p 1`) measurements tracking the R0 common
+`store.Store` embed reduction:
+
+| Stage | Common `store.Store` embeds | Shard-1 peak RSS | Wall time |
+|---|---:|---:|---:|
+| Pre-R0 baseline (`933cc471`) | 96 | 12.38 GiB | 498.6 s |
+| Post-R0-1 (`#5993`, `split.go` helper split) | 82 | 11.70 GiB | — |
+| Post-R0-2 (`hubstorefakes.HookStore` + embed ratchet) | 5 | 7.63 GiB | 280.9 s |
+
+Keep `pkg/hub` shard compiles serialized to 1 at a time on 2-CPU / 16 GiB
+containers, and never compile unsharded `go test ./pkg/hub`.
+`hack/hubshard/hubshard.sh` and `make hubshard-parity` print the current
+shard counts and sizes. When shard RSS drifts upward again, raise
+`defaultShards` in `main.go`: the CI matrix, the make targets and the nightly
+loops all take the shard list from `hack/hubshard/hubshard.sh -shards`.
+
+## Historical numbers (N=6, commit 90546a309)
 
 1395 test files, 625,431 lines as the generator counts them. The common set
 is 186 files, 49,581 lines (7.9%), with 119 test functions. Each shard gets
@@ -300,8 +319,5 @@ common:
 | shard 5 | 142,432 | 172 s | 5.55 GiB | 2,375 |
 | shard 6 | 142,414 | 165 s | 5.80 GiB | 2,420 |
 
-The peak grows by about 1.45 GiB per 100k test lines, so the present
-shards (about 145.6k lines each) project to about 6 GiB. When the shards
-drift well past that, raise `defaultShards` in `main.go`: the CI matrix, the
-make targets and the nightly loops all take the shard list from
-`hack/hubshard/hubshard.sh -shards`.
+At that N=6 snapshot, the peak grew by about 1.45 GiB per 100k test lines
+(before `store.Store` embed growth became the dominant driver of shard RSS).
