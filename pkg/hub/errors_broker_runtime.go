@@ -299,8 +299,7 @@ func brokerProfileUnresolved(err error) (brokerProfileUnresolvedDetail, bool) {
 	if reason, _ := details[api.BrokerErrorDetailReason].(string); reason != api.BrokerErrorReasonProfileUnresolved {
 		return brokerProfileUnresolvedDetail{}, false
 	}
-	raw, present := details[api.BrokerErrorDetailProfile]
-	if profile, ok := raw.(string); present && ok {
+	if profile, ok := details[api.BrokerErrorDetailProfile].(string); ok {
 		if profile == "" {
 			return brokerProfileUnresolvedDetail{UnsetDefault: true}, true
 		}
