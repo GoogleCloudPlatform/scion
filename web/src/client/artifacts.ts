@@ -25,7 +25,7 @@ import { wakeOfferFromErrorBody } from './wake-offer.js';
 import type { WakeOffer } from './wake-offer.js';
 import { withDownloadParam } from '../utils/download-url.js';
 
-export { ARTIFACTS_FLAG, ATTACHMENT_ARTIFACTS_FLAG } from './artifacts-flag.js';
+export { ARTIFACTS_FLAG, ATTACHMENT_ARTIFACTS_FLAG } from '../utils/feature-flags.js';
 
 export interface ArtifactFile {
   path: string;

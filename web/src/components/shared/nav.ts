@@ -32,7 +32,6 @@ import {
   PROJECT_GITHUB_VISIBILITY_EVENT,
   type ProjectGitHubVisibilityDetail,
 } from '../../client/project-github.js';
-import { ARTIFACTS_FLAG } from '../../client/artifacts-flag.js';
 import {
   INBOX_SUMMARY_CHANGED_EVENT,
   ensureInboxSummaryStarted,
@@ -40,6 +39,7 @@ import {
 } from '../../client/inbox-summary-loader.js';
 import {
   ACCESS_CONSTRAINTS_FLAG,
+  ARTIFACTS_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
   INBOX_DASHBOARD_FLAG,
   isFeatureEnabled,

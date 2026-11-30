@@ -22,6 +22,8 @@
  * flags are retained and default-on.
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as featureFlags from './feature-flags.js';
 import * as chatScheduled from '../client/chat-scheduled.js';
@@ -545,5 +547,291 @@ describe('messagePoliciesEnabled (hub.message_policies)', () => {
 
     setFeatureFlag('hub.message_policies', false);
     expect(messagePoliciesEnabled()).toBe(false);
+  });
+});
+
+describe('ARTIFACTS_FLAG and ATTACHMENT_ARTIFACTS_FLAG (ptone/scion#7407)', () => {
+  it('exports ARTIFACTS_FLAG (default ON) and ATTACHMENT_ARTIFACTS_FLAG (default OFF)', async () => {
+    const { ARTIFACTS_FLAG, ATTACHMENT_ARTIFACTS_FLAG } = await import('./feature-flags.js');
+    expect(ARTIFACTS_FLAG).toBe('hub.artifacts');
+    expect(isFeatureEnabled(ARTIFACTS_FLAG)).toBe(true);
+    expect(ATTACHMENT_ARTIFACTS_FLAG).toBe('hub.attachment_artifacts');
+    expect(isFeatureEnabled(ATTACHMENT_ARTIFACTS_FLAG)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Registry structure guard (ptone/scion#9774)
+// ---------------------------------------------------------------------------
+
+/** Core runtime exports that are not per-flag `*Enabled()` helpers. */
+const CORE_FEATURE_FLAG_EXPORTS = new Set([
+  'FEATURE_FLAGS_CHANGED_EVENT',
+  'isFeatureEnabled',
+  'resetServerFlagStateForTests',
+  'setFeatureFlag',
+  'setServerFlags',
+]);
+
+function compareCodePoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Describes the exact alphabetical insertion slot for `item` within `others`
+ * (which need not be pre-sorted) so guard failures tell contributors exactly
+ * where to place a new entry.
+ */
+function describeInsertionSlot(item: string, others: readonly string[]): string {
+  const sorted = [...new Set(others)].filter((x) => x !== item).sort(compareCodePoint);
+  if (sorted.length === 0) return 'at the start of the list';
+  const nextIdx = sorted.findIndex((x) => compareCodePoint(item, x) < 0);
+  if (nextIdx === 0) return `before \`${sorted[0]}\``;
+  if (nextIdx === -1) return `after \`${sorted[sorted.length - 1]}\``;
+  return `between \`${sorted[nextIdx - 1]}\` and \`${sorted[nextIdx]}\``;
+}
+
+/**
+ * Validates the merge-friendly structure of `web/src/utils/feature-flags.ts`:
+ * 1. `DEFAULT_ON_FLAGS` exists, has no duplicates, and is sorted alphabetically.
+ * 2. Exported `*_FLAG` constants have unique names, unique string values, and
+ *    are sorted alphabetically by constant name.
+ * 3. Every exported `*Enabled()` helper has a unique name, calls
+ *    `isFeatureEnabled(<FLAG_CONST>)` for an existing `*_FLAG` constant, and
+ *    appears directly below that constant.
+ */
+function validateFeatureFlagsSource(rawSrc: string): string[] {
+  const src = rawSrc.replace(/\r\n/g, '\n');
+  const errors: string[] = [];
+
+  // 1. DEFAULT_ON_FLAGS
+  const defaultOnMatch = src.match(/DEFAULT_ON_FLAGS\s*=\s*new Set\(\[([^\]]*)\]\)/);
+  if (!defaultOnMatch) {
+    errors.push(
+      'DEFAULT_ON_FLAGS literal not found (expected `const DEFAULT_ON_FLAGS = new Set([...])` with string literals).'
+    );
+  } else {
+    const entries = Array.from(defaultOnMatch[1].matchAll(/'([^']+)'/g), (m) => m[1]);
+    const seenDefaultOn = new Set<string>();
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (seenDefaultOn.has(entry)) {
+        errors.push(`Duplicate DEFAULT_ON_FLAGS entry \`${entry}\`. Remove the duplicate entry.`);
+      }
+      seenDefaultOn.add(entry);
+      if (i > 0 && compareCodePoint(entries[i - 1], entry) > 0) {
+        const slot = describeInsertionSlot(entry, entries);
+        errors.push(
+          `DEFAULT_ON_FLAGS entry \`${entry}\` is out of alphabetical order (found after \`${entries[i - 1]}\`). ` +
+            `Insert \`${entry}\` ${slot} — keeping DEFAULT_ON_FLAGS sorted avoids EOF merge/rebase conflicts between concurrent PRs.`
+        );
+      }
+    }
+  }
+
+  // 2 & 3. Exported *_FLAG constants and *Enabled() helpers in declaration order
+  type Decl =
+    | { kind: 'flag'; name: string; value: string }
+    | { kind: 'helper'; name: string; body: string };
+
+  const decls: Decl[] = [];
+  const declRe =
+    /^export\s+(?:const\s+([A-Z0-9_]+_FLAG)\s*=\s*['"]([^'"]+)['"]\s*;|function\s+([A-Za-z0-9_]+Enabled)\s*\([^)]*\)(?:\s*:\s*boolean)?\s*\{([\s\S]*?)^\})/gm;
+
+  for (const m of src.matchAll(declRe)) {
+    if (m[1]) {
+      decls.push({ kind: 'flag', name: m[1], value: m[2] });
+    } else if (m[3] && !CORE_FEATURE_FLAG_EXPORTS.has(m[3])) {
+      decls.push({ kind: 'helper', name: m[3], body: m[4] });
+    }
+  }
+
+  const allFlagNames = decls.filter((d) => d.kind === 'flag').map((d) => d.name);
+  const allFlagNameSet = new Set(allFlagNames);
+  const seenFlagNames = new Set<string>();
+  const seenFlagValues = new Map<string, string>();
+  const seenHelperNames = new Set<string>();
+  let prevFlagName: string | null = null;
+  let lastFlagForHelper: string | null = null;
+
+  for (const decl of decls) {
+    if (decl.kind === 'flag') {
+      if (seenFlagNames.has(decl.name)) {
+        errors.push(
+          `Duplicate feature flag constant \`${decl.name}\`. Remove the duplicate export.`
+        );
+      }
+      seenFlagNames.add(decl.name);
+
+      const existingConst = seenFlagValues.get(decl.value);
+      if (existingConst && existingConst !== decl.name) {
+        errors.push(
+          `Duplicate feature flag value '${decl.value}' on \`${decl.name}\` (already declared on \`${existingConst}\`). Each experiment name may only be exported once.`
+        );
+      } else {
+        seenFlagValues.set(decl.value, decl.name);
+      }
+
+      if (prevFlagName !== null && compareCodePoint(prevFlagName, decl.name) > 0) {
+        const slot = describeInsertionSlot(decl.name, allFlagNames);
+        errors.push(
+          `Feature flag constant \`${decl.name}\` is out of alphabetical order (found after \`${prevFlagName}\`). ` +
+            `Insert \`${decl.name}\` (with its \`*Enabled()\` helper directly below it, if any) ${slot} — ` +
+            'keeping declarations sorted alphabetically avoids EOF rebase conflicts between concurrent PRs.'
+        );
+      }
+      prevFlagName = decl.name;
+      lastFlagForHelper = decl.name;
+    } else {
+      if (seenHelperNames.has(decl.name)) {
+        errors.push(
+          `Duplicate feature flag helper \`${decl.name}()\`. Remove the duplicate export.`
+        );
+      }
+      seenHelperNames.add(decl.name);
+
+      const refMatch = decl.body.match(/isFeatureEnabled\(\s*([A-Z0-9_]+_FLAG)\s*\)/);
+      if (!refMatch) {
+        errors.push(
+          `Helper \`${decl.name}()\` does not call \`isFeatureEnabled(<FLAG_CONST>)\` with a \`*_FLAG\` constant. ` +
+            'Define its `*_FLAG` constant in alphabetical order and place the helper directly below it.'
+        );
+        continue;
+      }
+      const targetFlag = refMatch[1];
+      if (!allFlagNameSet.has(targetFlag)) {
+        errors.push(
+          `Helper \`${decl.name}()\` references missing flag constant \`${targetFlag}\`. ` +
+            `Declare \`export const ${targetFlag} = '...';\` in alphabetical order directly above \`${decl.name}()\`.`
+        );
+        continue;
+      }
+      if (lastFlagForHelper !== targetFlag) {
+        errors.push(
+          `Helper \`${decl.name}()\` is detached from \`${targetFlag}\` (found after ${lastFlagForHelper ? `\`${lastFlagForHelper}\`` : 'no flag constant'}). ` +
+            `Move \`${decl.name}()\` directly below \`${targetFlag}\` so each flag and its helper stay together as one sorted block.`
+        );
+      }
+    }
+  }
+
+  return errors;
+}
+
+describe('feature-flags: registry structure guard (ptone/scion#9774)', () => {
+  const realSource = readFileSync(resolve(__dirname, './feature-flags.ts'), 'utf8');
+
+  it('keeps DEFAULT_ON_FLAGS, *_FLAG constants, and *Enabled() helpers sorted and consistent', () => {
+    expect(validateFeatureFlagsSource(realSource)).toEqual([]);
+  });
+
+  const validFixture = [
+    'const DEFAULT_ON_FLAGS = new Set([',
+    "  'hub.alpha',",
+    "  'web.beta',",
+    ']);',
+    '',
+    "export const ALPHA_FLAG = 'hub.alpha';",
+    '',
+    'export function alphaEnabled(): boolean {',
+    '  return isFeatureEnabled(ALPHA_FLAG);',
+    '}',
+    '',
+    "export const BETA_FLAG = 'web.beta';",
+    '',
+    "export const GAMMA_FLAG = 'web.gamma';",
+    '',
+    'export function gammaEnabled(): boolean {',
+    '  return isFeatureEnabled(GAMMA_FLAG);',
+    '}',
+  ].join('\n');
+
+  it('accepts a valid sorted fixture', () => {
+    expect(validateFeatureFlagsSource(validFixture)).toEqual([]);
+  });
+
+  it('fails with exact insertion guidance when DEFAULT_ON_FLAGS is unsorted', () => {
+    const broken = validFixture.replace(
+      "  'hub.alpha',\n  'web.beta',",
+      "  'web.beta',\n  'hub.alpha',"
+    );
+    const errs = validateFeatureFlagsSource(broken);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toContain('DEFAULT_ON_FLAGS entry `hub.alpha` is out of alphabetical order');
+    expect(errs[0]).toContain('before `web.beta`');
+    expect(errs[0]).toContain('avoids EOF merge/rebase conflicts');
+  });
+
+  it('fails when DEFAULT_ON_FLAGS contains a duplicate entry', () => {
+    const broken = validFixture.replace("  'web.beta',", "  'hub.alpha',\n  'web.beta',");
+    const errs = validateFeatureFlagsSource(broken);
+    expect(errs.some((e) => e.includes('Duplicate DEFAULT_ON_FLAGS entry `hub.alpha`'))).toBe(true);
+  });
+
+  it('fails with exact insertion guidance when a *_FLAG constant is appended out of order', () => {
+    const broken = `${validFixture}\n\nexport const DELTA_FLAG = 'web.delta';\n`;
+    const errs = validateFeatureFlagsSource(broken);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toContain('Feature flag constant `DELTA_FLAG` is out of alphabetical order');
+    expect(errs[0]).toContain('between `BETA_FLAG` and `GAMMA_FLAG`');
+    expect(errs[0]).toContain('avoids EOF rebase conflicts');
+  });
+
+  it('fails on duplicate *_FLAG constant names', () => {
+    const broken = validFixture.replace(
+      "export const BETA_FLAG = 'web.beta';",
+      "export const ALPHA_FLAG = 'web.alpha_dup';"
+    );
+    const errs = validateFeatureFlagsSource(broken);
+    expect(errs.some((e) => e.includes('Duplicate feature flag constant `ALPHA_FLAG`'))).toBe(true);
+  });
+
+  it('fails on duplicate flag string values across different constants', () => {
+    const broken = validFixture.replace(
+      "export const BETA_FLAG = 'web.beta';",
+      "export const BETA_FLAG = 'hub.alpha';"
+    );
+    const errs = validateFeatureFlagsSource(broken);
+    expect(
+      errs.some(
+        (e) =>
+          e.includes("Duplicate feature flag value 'hub.alpha'") &&
+          e.includes('`BETA_FLAG`') &&
+          e.includes('`ALPHA_FLAG`')
+      )
+    ).toBe(true);
+  });
+
+  it('fails when a *Enabled() helper is detached from its *_FLAG constant', () => {
+    const broken = validFixture
+      .replace(
+        '\nexport function alphaEnabled(): boolean {\n  return isFeatureEnabled(ALPHA_FLAG);\n}\n',
+        '\n'
+      )
+      .concat(
+        '\n\nexport function alphaEnabled(): boolean {\n  return isFeatureEnabled(ALPHA_FLAG);\n}\n'
+      );
+    const errs = validateFeatureFlagsSource(broken);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toContain('Helper `alphaEnabled()` is detached from `ALPHA_FLAG`');
+    expect(errs[0]).toContain('Move `alphaEnabled()` directly below `ALPHA_FLAG`');
+  });
+
+  it('fails when a *Enabled() helper references a missing *_FLAG constant', () => {
+    const broken = `${validFixture}\n\nexport function orphanEnabled(): boolean {\n  return isFeatureEnabled(ORPHAN_FLAG);\n}\n`;
+    const errs = validateFeatureFlagsSource(broken);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toContain(
+      'Helper `orphanEnabled()` references missing flag constant `ORPHAN_FLAG`'
+    );
+  });
+
+  it('fails when a *Enabled() helper omits a *_FLAG constant reference', () => {
+    const broken = `${validFixture}\n\nexport function literalEnabled(): boolean {\n  return isFeatureEnabled('web.literal');\n}\n`;
+    const errs = validateFeatureFlagsSource(broken);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toContain(
+      'Helper `literalEnabled()` does not call `isFeatureEnabled(<FLAG_CONST>)`'
+    );
   });
 });
