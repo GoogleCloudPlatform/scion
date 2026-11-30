@@ -558,10 +558,20 @@ func TestInboxCommand_SandboxVector(t *testing.T) {
 	require.Equal(t, "scion", other[4])
 }
 
+// emptyExecUserRuntime is a minimal Runtime stub whose ExecUser() returns ""
+// to exercise inboxCommand's fail-safe fallback to inboxAgentUser ("scion").
+type emptyExecUserRuntime struct {
+	scionrt.Runtime
+}
+
+func (emptyExecUserRuntime) Name() string     { return "docker" }
+func (emptyExecUserRuntime) ExecUser() string { return "" }
+
 // TestInboxCommand_PodmanSingleUID: in single-UID rootless Podman mode
 // (ExecUser() == "root"), inboxCommand must not wrap in ExecAsUserCmd("scion")
-// because the scion UID is unmapped in the user namespace; rootful and
-// multi-UID rootless Podman keep the ExecAsUserCmd("scion") wrapper.
+// because the scion UID is unmapped in the user namespace; rootful,
+// multi-UID rootless Podman, and an empty ExecUser() fallback all keep the
+// ExecAsUserCmd("scion") wrapper.
 func TestInboxCommand_PodmanSingleUID(t *testing.T) {
 	singleUID := &scionrt.PodmanRuntime{Rootless: true, SingleUID: true}
 	cmd := inboxCommand(singleUID, inboxWriteScript, "m1", "r1")
@@ -569,10 +579,11 @@ func TestInboxCommand_PodmanSingleUID(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		rt   *scionrt.PodmanRuntime
+		rt   scionrt.Runtime
 	}{
 		{name: "rootful", rt: &scionrt.PodmanRuntime{Rootless: false, SingleUID: false}},
 		{name: "rootless multi-UID", rt: &scionrt.PodmanRuntime{Rootless: true, SingleUID: false}},
+		{name: "empty ExecUser fallback", rt: emptyExecUserRuntime{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := inboxCommand(tc.rt, inboxWriteScript, "m1", "r1")
