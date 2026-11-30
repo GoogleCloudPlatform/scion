@@ -52,19 +52,32 @@ rest          1      *
    itself) has its own `hub` shard so packages extracted out of `pkg/hub` under
    `ptone/scion#10119` land in one isolated, visible shard.
 
-## Baseline Estimates (2026-11-30, upstream `3fdba234`)
+## Measured Fork CI Timings (2026-11-30, `ptone/scion#10312`)
 
-Estimated from upstream `main` runs `142005498184` (CI fast) and `141947693653`
-(CI slow) on `ubuntu-latest` (4 vCPU), prior to fork CI measurement:
+Measured across fork CI runs on `ubuntu-latest` (4 vCPU, cold Go cache absorbed
+by the `Prebuild test binaries` step via `make build-fast-ci-shard` so the 900s
+hang watchdog and `Shard report` measure test execution cleanly):
 
-| Shard | Packages | Pkg-time sum | Slowest package | Est. exec wall | Est. margin vs 900s (incl. ~60s compile) |
-|---|---|---:|---|---:|---:|
-| `agent-1`, `agent-2` | `pkg/agent` (1 pkg, ~1,100 tests/part) | 334s (383s) total | — | ~167s (~191s) each | ~3.6x–4.0x |
-| `runtime` | `pkg/runtime/...`, `pkg/runtimebroker/...` | ~422s | `pkg/runtime` 230.5s | ~231s | ~3.1x |
-| `trajectory` | `pkg/trajectory/...` | 438.7s | `convert/codex` 119.5s | ~120s (~145s) | ~4.4x–5.0x |
-| `tool-cmd` | `pkg/sciontool/...`, `cmd/...` | ~395s | `sciontool/telemetry` 139.7s | ~140s | ~4.5x |
-| `hub` | `pkg/hub/...` (excl. `pkg/hub`) | 46.5s (57.5s) | `trigger/github` 10–16s | ~20s | >10x (sized for `#10119` growth) |
-| `rest` | all other non-hub packages (`*`) | ~560s | `hack/pkgmove` 96s (129s) | ~140s (~170s) | ~4.0x |
+| Shard | Packages | Run 1 (`46493522518`) | Run 2 (`46499462460`) | Worst margin vs 900s |
+|---|---|---:|---:|---:|
+| `agent-1` | `pkg/agent` (part 1/2, 1,102 tests) | 109s (8.26x) | 144s (6.25x) | 6.25x |
+| `agent-2` | `pkg/agent` (part 2/2, 1,102 tests) | 112s (8.04x) | 149s (6.04x) | 6.04x |
+| `runtime` | `pkg/runtime/...`, `pkg/runtimebroker/...` (5 pkgs) | 283s (3.18x) | 233s (3.86x) | 3.18x |
+| `trajectory` | `pkg/trajectory/...` (13 pkgs) | 150s (6.00x) | 147s (6.12x) | 6.00x |
+| `tool-cmd` | `pkg/sciontool/...`, `cmd/...` (40 pkgs) | 163s (5.52x) | 153s (5.88x) | 5.52x |
+| `hub` | `pkg/hub/...` excl. `pkg/hub` (32 pkgs) | 22s (40.91x) | 17s (52.94x) | 40.91x |
+| `rest` | all other non-hub packages (`*`, 349 pkgs) | 273s (3.30x) | 243s (3.70x) | 3.30x |
+
+Every shard stays ≤ 300s (≥ 3x margin under the 900s watchdog), with `runtime`
+(`pkg/runtime` single-package floor) and `rest` as the binding shards.
+
+## Prebuild Step (`make build-fast-ci-shard`)
+
+In `.github/workflows/ci.yml`, each `fast-test` leg runs `make build-fast-ci-shard`
+(`go test -tags no_sqlite -count=1 -exec true`) before `Run Tests`. `-exec true`
+populates `GOCACHE` and downloads modules without executing `TestMain` or
+caching test results, preventing cold-cache compilation (on fork PRs or after
+`go.sum` bumps) from eating into the 900s `Run Tests` hang watchdog.
 
 ## Runtime Balance Check (`report.sh`)
 
