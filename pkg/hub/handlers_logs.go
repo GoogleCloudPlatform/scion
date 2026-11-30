@@ -44,6 +44,20 @@ const brokerCodeRuntimeLogsUnsupported = "runtime_logs_unsupported"
 // verbatim under the hub's response.
 const runtimeLogsUnsupportedMessage = "agent logs are not available on this agent's runtime"
 
+// isClientCanceled reports whether err was caused by the request context
+// being canceled by the client, rather than a server-side or upstream
+// failure (ptone/scion#7137).
+func isClientCanceled(ctx context.Context, err error) bool {
+	return errors.Is(ctx.Err(), context.Canceled) && errors.Is(err, context.Canceled)
+}
+
+// writeLogsClientCanceled logs a client-canceled logs request at DEBUG and
+// writes 499 (Client Closed Request) so access logs do not record a 5xx.
+func writeLogsClientCanceled(w http.ResponseWriter, msg string, attrs ...any) {
+	slog.Debug(msg, attrs...)
+	writeError(w, 499, "request_canceled", "request canceled by client", nil)
+}
+
 // authorizeAgentLogsRead enforces ActionRead on agent, and for execution
 // containers (shell harness) additionally requires ActionAttach via
 // authorizeAgentLifecycle so container stdout / rendered tmux pane output
@@ -76,6 +90,10 @@ func (s *Server) handleAgentLogs(w http.ResponseWriter, r *http.Request, agentID
 
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "agent log request canceled", "agent_id", agentID, "error", err)
+			return
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
@@ -108,6 +126,10 @@ func (s *Server) handleAgentLogs(w http.ResponseWriter, r *http.Request, agentID
 
 	logs, err := dispatcher.DispatchAgentLogs(ctx, agent, tail)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "agent log relay canceled", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
+			return
+		}
 		slog.Error("agent log relay failed", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
 		// The dispatcher's placement backstop refused before anything was
 		// sent: its own 409 and code.
@@ -158,6 +180,10 @@ func (s *Server) handleAgentCloudLogs(w http.ResponseWriter, r *http.Request, ag
 	// Verify agent exists and caller has read access
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "agent log request canceled", "agent_id", agentID, "error", err)
+			return
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
@@ -189,6 +215,10 @@ func (s *Server) handleAgentCloudLogs(w http.ResponseWriter, r *http.Request, ag
 
 	result, err := s.logQueryService.Query(ctx, opts)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "cloud log query canceled", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
+			return
+		}
 		slog.Error("cloud log query failed", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
 			"Failed to query cloud logs", nil)
@@ -283,6 +313,10 @@ func (s *Server) handleAgentCloudLogsStream(w http.ResponseWriter, r *http.Reque
 	// Verify agent exists and caller has read access
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "agent log request canceled", "agent_id", agentID, "error", err)
+			return
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
@@ -333,6 +367,10 @@ func (s *Server) handleAgentCloudLogsStream(w http.ResponseWriter, r *http.Reque
 	// Open a Tail stream via the Cloud Logging Tail API
 	tailCh, tailCancel, err := s.logQueryService.Tail(ctx, opts)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			slog.Debug("cloud log tail stream canceled", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
+			return
+		}
 		slog.Error("failed to open tail stream", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
 		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"message\":\"failed to open log stream\"}\n\n")
 		flusher.Flush()
@@ -399,6 +437,10 @@ func (s *Server) handleAgentMessageLogs(w http.ResponseWriter, r *http.Request, 
 
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "agent log request canceled", "agent_id", agentID, "error", err)
+			return
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
@@ -452,6 +494,10 @@ func (s *Server) handleAgentMessageLogs(w http.ResponseWriter, r *http.Request, 
 
 	result, err := s.logQueryService.Query(ctx, opts)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "message log query canceled", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
+			return
+		}
 		slog.Error("message log query failed", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
 			"Failed to query message logs", nil)
@@ -485,6 +531,10 @@ func (s *Server) handleAgentMessageLogsStream(w http.ResponseWriter, r *http.Req
 
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "agent log request canceled", "agent_id", agentID, "error", err)
+			return
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
@@ -541,6 +591,10 @@ func (s *Server) handleAgentMessageLogsStream(w http.ResponseWriter, r *http.Req
 
 	tailCh, tailCancel, err := s.logQueryService.Tail(ctx, opts)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			slog.Debug("message log tail stream canceled", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
+			return
+		}
 		slog.Error("failed to open message log tail stream", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
 		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"message\":\"failed to open message log stream\"}\n\n")
 		flusher.Flush()
@@ -604,6 +658,10 @@ func (s *Server) handleProjectMessageLogs(w http.ResponseWriter, r *http.Request
 
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "project log request canceled", "project_id", projectID, "error", err)
+			return
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
@@ -651,6 +709,10 @@ func (s *Server) handleProjectMessageLogs(w http.ResponseWriter, r *http.Request
 
 	result, err := s.logQueryService.Query(ctx, opts)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "project message log query canceled", "project_id", projectID, "error", err)
+			return
+		}
 		slog.Error("project message log query failed", "project_id", projectID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
 			"Failed to query message logs", nil)
@@ -681,6 +743,10 @@ func (s *Server) handleProjectMessageLogsStream(w http.ResponseWriter, r *http.R
 
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			writeLogsClientCanceled(w, "project log request canceled", "project_id", projectID, "error", err)
+			return
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
@@ -723,6 +789,10 @@ func (s *Server) handleProjectMessageLogsStream(w http.ResponseWriter, r *http.R
 
 	tailCh, tailCancel, err := s.logQueryService.Tail(ctx, opts)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			slog.Debug("project message log tail stream canceled", "project_id", projectID, "error", err)
+			return
+		}
 		slog.Error("failed to open project message log tail stream", "project_id", projectID, "error", err)
 		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"message\":\"failed to open message log stream\"}\n\n")
 		flusher.Flush()

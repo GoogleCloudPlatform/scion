@@ -17,7 +17,12 @@
 package hub
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -494,5 +499,156 @@ func TestHandleAgentCloudLogs_SeverityCheckOrder(t *testing.T) {
 		if resp.Error.Code != ErrCodeValidationError || resp.Error.Details["field"] != "severity" {
 			t.Errorf("%s with no log service: code %q field %v, want %q severity", suffix, resp.Error.Code, resp.Error.Details["field"], ErrCodeValidationError)
 		}
+	}
+}
+
+type cancelLogsDispatcher struct {
+	createAgentDispatcher
+	onLogs func(ctx context.Context) (string, error)
+}
+
+func (d *cancelLogsDispatcher) DispatchAgentLogs(ctx context.Context, _ *store.Agent, _ int) (string, error) {
+	return d.onLogs(ctx)
+}
+
+type cancelLogQuerier struct {
+	fakeLogQuerier
+	onQuery func(ctx context.Context) (*LogQueryResult, error)
+}
+
+func (q *cancelLogQuerier) Query(ctx context.Context, _ LogQueryOptions) (*LogQueryResult, error) {
+	return q.onQuery(ctx)
+}
+
+// TestHandleAgentLogs_ClientCanceled verifies that a client-canceled agent
+// logs relay returns 499 request_canceled without an error-level log line,
+// while a non-canceled failure still logs at ERROR and answers 502
+// (ptone/scion#7137).
+func TestHandleAgentLogs_ClientCanceled(t *testing.T) {
+	srv, s := testServer(t)
+	agent := createTestAgent(t, s)
+
+	var logBuf bytes.Buffer
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(origLogger) })
+
+	// 1. Client cancels request mid-relay -> 499, no ERROR log.
+	ctx, cancel := context.WithCancel(context.Background())
+	srv.SetDispatcher(&cancelLogsDispatcher{
+		onLogs: func(ctx context.Context) (string, error) {
+			cancel()
+			return "", fmt.Errorf("broker relay: %w", ctx.Err())
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agent.ID+"/logs", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+testDevToken)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != 499 {
+		t.Fatalf("client-canceled /logs status = %d, want 499; body = %s", w.Code, w.Body.String())
+	}
+	var errResp ErrorResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("unmarshal 499 body: %v", err)
+	}
+	if errResp.Error.Code != "request_canceled" {
+		t.Errorf("error code = %q, want %q", errResp.Error.Code, "request_canceled")
+	}
+	if strings.Contains(logBuf.String(), `"level":"ERROR"`) {
+		t.Errorf("expected no ERROR log on client cancel, got:\n%s", logBuf.String())
+	}
+
+	// 2. Non-cancel error (request context still live) -> 502 and ERROR log.
+	logBuf.Reset()
+	srv.SetDispatcher(&cancelLogsDispatcher{
+		onLogs: func(context.Context) (string, error) {
+			return "", errors.New("broker unreachable")
+		},
+	})
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agent.ID+"/logs", nil)
+	req2.Header.Set("Authorization", "Bearer "+testDevToken)
+	w2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w2, req2)
+
+	if w2.Code != http.StatusBadGateway {
+		t.Fatalf("broker-error /logs status = %d, want 502; body = %s", w2.Code, w2.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), `"level":"ERROR"`) {
+		t.Errorf("expected ERROR log on broker failure, got:\n%s", logBuf.String())
+	}
+}
+
+// TestHandleAgentCloudLogs_ClientCanceled verifies that client-canceled cloud
+// and message log queries return 499 request_canceled without an ERROR log,
+// while non-canceled backend errors still log at ERROR and answer 500
+// (ptone/scion#7137).
+func TestHandleAgentCloudLogs_ClientCanceled(t *testing.T) {
+	srv, s := testServer(t)
+	agent := createTestAgent(t, s)
+
+	var logBuf bytes.Buffer
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(origLogger) })
+
+	endpoints := []string{
+		"/api/v1/agents/" + agent.ID + "/cloud-logs",
+		"/api/v1/agents/" + agent.ID + "/message-logs",
+		"/api/v1/projects/" + agent.ProjectID + "/message-logs",
+	}
+
+	for _, path := range endpoints {
+		t.Run("canceled_"+path, func(t *testing.T) {
+			logBuf.Reset()
+			ctx, cancel := context.WithCancel(context.Background())
+			srv.logQueryService = &cancelLogQuerier{
+				onQuery: func(ctx context.Context) (*LogQueryResult, error) {
+					cancel()
+					return nil, fmt.Errorf("cloud logging: %w", ctx.Err())
+				},
+			}
+
+			req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, req)
+
+			if w.Code != 499 {
+				t.Fatalf("GET %s status = %d, want 499; body = %s", path, w.Code, w.Body.String())
+			}
+			var errResp ErrorResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+				t.Fatalf("unmarshal 499 body: %v", err)
+			}
+			if errResp.Error.Code != "request_canceled" {
+				t.Errorf("error code = %q, want %q", errResp.Error.Code, "request_canceled")
+			}
+			if strings.Contains(logBuf.String(), `"level":"ERROR"`) {
+				t.Errorf("GET %s: expected no ERROR log on client cancel, got:\n%s", path, logBuf.String())
+			}
+		})
+	}
+
+	// Non-cancel backend error still logs at ERROR and answers 500.
+	logBuf.Reset()
+	srv.logQueryService = &cancelLogQuerier{
+		onQuery: func(context.Context) (*LogQueryResult, error) {
+			return nil, errors.New("cloud logging unavailable")
+		},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agent.ID+"/cloud-logs", nil)
+	req.Header.Set("Authorization", "Bearer "+testDevToken)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("backend-error /cloud-logs status = %d, want 500; body = %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), `"level":"ERROR"`) {
+		t.Errorf("expected ERROR log on cloud logging backend failure, got:\n%s", logBuf.String())
 	}
 }

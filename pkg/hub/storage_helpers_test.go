@@ -92,3 +92,29 @@ func TestValidateManifestFilePaths_RejectsRepeatedPath(t *testing.T) {
 	assert.True(t, pathErr.duplicate)
 	assert.NoError(t, validateManifestFilePaths([]store.TemplateFile{{Path: "a"}, {Path: "b"}}))
 }
+
+func TestValidateManifestFilePaths_RejectsDirectoryPrefixConflict(t *testing.T) {
+	conflicts := [][]store.TemplateFile{
+		{{Path: "SKILL.md"}, {Path: "SKILL.md/x"}},
+		{{Path: "SKILL.md/x"}, {Path: "SKILL.md"}},
+		{{Path: "a/b"}, {Path: "a/b/c/d"}},
+		{{Path: "a/b/c/d"}, {Path: "a/b"}},
+	}
+	for _, files := range conflicts {
+		err := validateManifestFilePaths(files)
+		var pathErr *invalidFilePathError
+		require.ErrorAs(t, err, &pathErr, "expected conflict for %+v", files)
+		assert.True(t, pathErr.conflict, "expected conflict flag for %+v", files)
+		assert.NotContains(t, err.Error(), files[0].Path, "error message must not echo submitted path")
+	}
+
+	// Non-conflicting siblings and shared string prefixes (not directory prefixes) are allowed.
+	allowed := [][]store.TemplateFile{
+		{{Path: "SKILL.md"}, {Path: "SKILL.md.bak"}},
+		{{Path: "a/b"}, {Path: "a/bc/d"}},
+		{{Path: "a/b"}, {Path: "a/c"}},
+	}
+	for _, files := range allowed {
+		assert.NoError(t, validateManifestFilePaths(files), "expected no error for %+v", files)
+	}
+}
