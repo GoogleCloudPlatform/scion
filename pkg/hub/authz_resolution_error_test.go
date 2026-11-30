@@ -212,6 +212,10 @@ type authzLookupFaultStore struct {
 	listProgenySecretsErr        error
 	getDelegationEdgesErr        error
 	getDelegationEdgesDelegateID string // if non-empty, fail GetDelegationEdgesForDelegate only for this delegateID
+	listRoleBindingsErr          error
+	listRoleBindingsPrincipalID  string // if non-empty, fail ListRoleBindingsForPrincipals only when principals includes this ID
+	listRoleBindingsAfter        int32  // if > 0, fail matching ListRoleBindingsForPrincipals calls strictly after this count
+	listRoleBindingsCalls        atomic.Int32
 }
 
 func (f *authzLookupFaultStore) GetUser(ctx context.Context, id string) (*store.User, error) {
@@ -242,6 +246,25 @@ func (f *authzLookupFaultStore) GetDelegationEdgesForDelegate(ctx context.Contex
 		return nil, f.getDelegationEdgesErr
 	}
 	return f.Store.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
+}
+
+func (f *authzLookupFaultStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
+	if f.listRoleBindingsErr != nil {
+		matched := f.listRoleBindingsPrincipalID == ""
+		for _, p := range principals {
+			if p.ID == f.listRoleBindingsPrincipalID {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			n := f.listRoleBindingsCalls.Add(1)
+			if f.listRoleBindingsAfter == 0 || n > f.listRoleBindingsAfter {
+				return nil, f.listRoleBindingsErr
+			}
+		}
+	}
+	return f.Store.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
 }
 
 func (f *authzLookupFaultStore) GetGroupBySlug(ctx context.Context, slug string) (*store.Group, error) {
@@ -750,6 +773,73 @@ func TestAuthz_IsIndeterminate_RelationshipSourceDelegationLookupError(t *testin
 		assert.Equal(t, int32(2), failing.getAgentCalls.Load(), "must succeed in relationshipSourceActive (call 1) and fail in relationshipSourceDelegationHolds (call 2)")
 		r := relationshipResult(t, d, RelationshipRuleProgeny)
 		assert.Equal(t, "sharing source owner agent lookup failed", r.Detail)
+	})
+
+	t.Run("walkDelegationChain_cause_tagged_fault", func(t *testing.T) {
+		// Exercises the cause-tagged branch in relationshipSourceDelegationHolds
+		// where walkDelegationChainWithCause returns (false, reason, nil) with
+		// cause == DenyCauseResolutionError (a user delegator's owner-relationship
+		// stage-2c project-access lookup fault -> errCeilingProjectAccessFault).
+		withTestProgenyPolicyRow(t, "template", "template.read")
+
+		relOwnerUserID := tid("rsd-relowner-user")
+		require.NoError(t, f.store.CreateUser(ctx, &store.User{
+			ID: relOwnerUserID, Email: "rsd-relowner@test.com", DisplayName: "RelOwner", Role: "member", Status: store.UserStatusActive,
+		}))
+		relOwnerAgentID := tid("rsd-relowner-agent")
+		seedExecutionAgent(t, f.store, relOwnerAgentID, f.projectBeta.ID, []string{relOwnerUserID}, []string{relOwnerUserID})
+
+		tmplReaderID := tid("rsd-tmpl-reader")
+		tmplAncestry := []string{activeRoot, relOwnerAgentID}
+		seedExecutionAgent(t, f.store, tmplReaderID, f.projectAlpha.ID, tmplAncestry, []string{activeRoot})
+		tmplReader := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: tmplReaderID},
+			ProjectID: f.projectAlpha.ID,
+			Ancestry:  tmplAncestry,
+			Scopes:    allRegisteredAgentScopes(),
+		}}
+
+		tmplRes := Resource{
+			Type:       "template",
+			ID:         "rsd-t-owner",
+			ParentType: "project",
+			ParentID:   f.projectBeta.ID,
+			ScopeKind:  "project",
+			OwnerID:    relOwnerUserID,
+		}
+		// Calls 1-3 for relOwnerUserID are IsSystemAdmin, project-scope
+		// getEffectivePermissions, and system-scope getEffectivePermissions in
+		// evaluateUserDelegatorAuthority (all succeed with 0 bindings so it
+		// falls through to userRelationshipAuthority); call 4 is stage 2c
+		// ProjectTargetAdmission for the owner candidate (fails ->
+		// errCeilingProjectAccessFault -> walk returns err=nil,
+		// cause=DenyCauseResolutionError).
+		failing := &authzLookupFaultStore{
+			Store:                       f.store,
+			listRoleBindingsErr:         errors.New("injected delegator project-access binding failure"),
+			listRoleBindingsPrincipalID: relOwnerUserID,
+			listRoleBindingsAfter:       3,
+		}
+		svc := NewAuthzService(failing, slog.Default())
+		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
+			kind:  "template",
+			perms: []string{"template.read"},
+			sources: []SharingSource{{
+				Kind:    "template",
+				ID:      tmplRes.ID,
+				OwnerID: relOwnerAgentID,
+				Policy:  SharingPolicyOptInRequired,
+				OptedIn: true,
+			}},
+		}))
+
+		d := decidePerm(svc, tmplReader, tmplRes, ActionRead, "template.read", true)
+		assert.False(t, d.Allowed)
+		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
+		assert.True(t, d.IsIndeterminate())
+		assert.GreaterOrEqual(t, failing.listRoleBindingsCalls.Load(), int32(4), "must reach stage-2c project-access binding read (4th call)")
+		r := relationshipResult(t, d, RelationshipRuleProgeny)
+		assert.Equal(t, "sharing source owner agent delegation lookup failed", r.Detail)
 	})
 }
 
