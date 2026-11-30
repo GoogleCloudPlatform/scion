@@ -470,6 +470,11 @@ export class ScionPageProjectMessagePolicies extends LitElement {
                   this.policies = e.detail.policies;
                 }
               }}
+              @policy-mutated=${() => {
+                if (this.canManagePolicies) {
+                  void this.loadAllPoliciesForFilter();
+                }
+              }}
               @view-policy-outcomes=${(e: CustomEvent<{ policyId: string }>) => {
                 this.handleViewPolicyOutcomes(e.detail.policyId);
               }}

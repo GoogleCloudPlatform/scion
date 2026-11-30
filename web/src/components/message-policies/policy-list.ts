@@ -15,8 +15,9 @@
  */
 
 /**
- * Read-only Message Policy list, coverage banner, and policy detail drawer
- * (U1 slice — current veto-set model, no authoring or chain UI).
+ * Message Policy list, coverage banner, policy detail drawer, authoring drawers
+ * (create/edit form + synthetic CEL test panel), and mode/enable/delete
+ * confirmation dialogs (U1 + U2).
  */
 
 import { LitElement, html, css, nothing } from 'lit';
@@ -25,16 +26,69 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelativeTime } from '../../utils/time.js';
+import '../shared/step-list-editor.js';
+import type {
+  StepDialectRenderers,
+  StepListStep,
+  StepRoleBadge,
+} from '../shared/step-list-editor.js';
+import './policy-form.js';
+import './policy-test-panel.js';
+import {
+  DISABLED_CHAIN_CAPABILITIES,
+  extractChainAuthoringCapabilities,
+  sanitizeChainAuthoringCapabilities,
+  type ChainAuthoringCapabilities,
+} from './capabilities.js';
 import {
   formatSurfaceLabel,
+  getPolicyStepsView,
   hasSystemOneRule,
+  isAuthoredChainPolicy,
+  parsePolicyApiError,
   type CoverageInfo,
   type ListMessagePoliciesResponse,
   type MessagePolicy,
+  type MessagePolicyInlineSpec,
+  type MessagePolicyMode,
+  type MessagePolicyStep,
   type ProjectAgentSummary,
 } from './types.js';
 
 const PAGE_LIMIT = 50;
+
+const DETAIL_ROLE_BADGES: Record<string, StepRoleBadge> = {
+  guard: { label: 'GUARD', variant: 'primary' },
+  violation: { label: 'VIOLATION', variant: 'danger' },
+  judgment: { label: 'JUDGMENT', variant: 'warning' },
+};
+
+const READONLY_STEP_RENDERERS: StepDialectRenderers<StepListStep> = {
+  cel: (ctx) => {
+    const step = ctx.step as MessagePolicyStep;
+    return html`
+      <div>
+        ${step.id
+          ? html`<div class="muted mono" style="margin-bottom: 0.25rem;">id: ${step.id}</div>`
+          : nothing}
+        <pre class="code-block" data-readonly-step-expr=${ctx.index}>${step.expr ?? ''}</pre>
+      </div>
+    `;
+  },
+  '*': (ctx) => {
+    const step = ctx.step as MessagePolicyStep;
+    return html`<div class="muted mono">
+      ${step.role} (${step.dialect})${step.id ? ` — ${step.id}` : ''}
+    </div>`;
+  },
+};
+
+interface ConfirmActionState {
+  kind: 'mode' | 'enable' | 'delete';
+  policy: MessagePolicy;
+  nextMode?: MessagePolicyMode;
+  nextEnabled?: boolean;
+}
 
 @customElement('scion-message-policy-list')
 export class ScionMessagePolicyList extends LitElement {
@@ -51,6 +105,8 @@ export class ScionMessagePolicyList extends LitElement {
 
   @property({ type: Array })
   agents: ProjectAgentSummary[] = [];
+
+  @state() private chainCapabilities: ChainAuthoringCapabilities = DISABLED_CHAIN_CAPABILITIES;
 
   @state() private policies: MessagePolicy[] = [];
   @state() private coverage: CoverageInfo | null = null;
@@ -70,6 +126,22 @@ export class ScionMessagePolicyList extends LitElement {
   @state() private detailPolicy: MessagePolicy | null = null;
   @state() private detailLoading = false;
   @state() private detailError: string | null = null;
+
+  @state() private formOpen = false;
+  @state() private editingPolicy: MessagePolicy | null = null;
+
+  @state() private testOpen = false;
+  @state() private testPolicy: MessagePolicy | null = null;
+  @state() private testInlineSpec: MessagePolicyInlineSpec | null = null;
+
+  @state() private confirmAction: ConfirmActionState | null = null;
+  @state() private confirmBusy = false;
+  @state() private confirmError: string | null = null;
+  @state() private confirmConflict: {
+    expected?: number | undefined;
+    current?: number | undefined;
+    message: string;
+  } | null = null;
 
   private loadSeq = 0;
   private detailSeq = 0;
@@ -351,6 +423,42 @@ export class ScionMessagePolicyList extends LitElement {
       color: var(--scion-text);
     }
 
+    .row-actions-cell {
+      white-space: nowrap;
+    }
+
+    .row-actions-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+    }
+
+    .drawer-footer-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .confirm-body {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      font-size: 0.875rem;
+      color: var(--scion-text);
+    }
+
+    .confirm-body p {
+      margin: 0;
+    }
+
+    .dialog-footer-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.5rem;
+    }
+
     @media (max-width: 640px) {
       .coverage-grid,
       .kv-grid {
@@ -410,6 +518,8 @@ export class ScionMessagePolicyList extends LitElement {
 
       this.policies = Array.isArray(data.policies) ? data.policies : [];
       this.coverage = data.coverage ?? null;
+      // Read CAP `chain_authoring` from GET list response; absent -> disabled (older hub).
+      this.chainCapabilities = extractChainAuthoringCapabilities(data);
       this.totalCount =
         typeof data.total_count === 'number' ? data.total_count : this.policies.length;
       this.nextCursor = data.next_cursor ?? '';
@@ -478,6 +588,7 @@ export class ScionMessagePolicyList extends LitElement {
       const fresh = (await res.json()) as MessagePolicy;
       if (!this.isConnected || !this.detailOpen || seq !== this.detailSeq) return;
       this.detailPolicy = fresh;
+      this.chainCapabilities = extractChainAuthoringCapabilities(fresh);
     } catch (err) {
       if (!this.isConnected || !this.detailOpen || seq !== this.detailSeq) return;
       this.detailError = err instanceof Error ? err.message : 'Failed to load policy details';
@@ -502,6 +613,149 @@ export class ScionMessagePolicyList extends LitElement {
         composed: true,
       })
     );
+  }
+
+  private get effectiveCapabilities(): ChainAuthoringCapabilities {
+    return sanitizeChainAuthoringCapabilities(this.chainCapabilities);
+  }
+
+  private canSwitchModeForPolicy(policy: MessagePolicy): boolean {
+    const targetMode: MessagePolicyMode = policy.mode === 'enforce' ? 'shadow' : 'enforce';
+    if (isAuthoredChainPolicy(policy)) {
+      const caps = this.effectiveCapabilities;
+      return caps.enabled && caps.modes.includes(targetMode);
+    }
+    return true;
+  }
+
+  public openCreateForm(): void {
+    if (!this.canManage) return;
+    this.editingPolicy = null;
+    this.formOpen = true;
+  }
+
+  public openEditForm(policy: MessagePolicy): void {
+    if (!this.canManage) return;
+    this.detailOpen = false;
+    this.editingPolicy = policy;
+    this.formOpen = true;
+  }
+
+  public openTestForPolicy(policy: MessagePolicy): void {
+    this.testPolicy = policy;
+    this.testInlineSpec = null;
+    this.testOpen = true;
+  }
+
+  public openTestForInlineSpec(spec: MessagePolicyInlineSpec): void {
+    this.testPolicy = null;
+    this.testInlineSpec = spec;
+    this.testOpen = true;
+  }
+
+  public requestModeSwitch(policy: MessagePolicy): void {
+    if (!this.canManage || !this.canSwitchModeForPolicy(policy)) return;
+    const nextMode: MessagePolicyMode = policy.mode === 'enforce' ? 'shadow' : 'enforce';
+    this.confirmError = null;
+    this.confirmConflict = null;
+    this.confirmAction = { kind: 'mode', policy, nextMode };
+  }
+
+  public requestEnableToggle(policy: MessagePolicy): void {
+    if (!this.canManage) return;
+    this.confirmError = null;
+    this.confirmConflict = null;
+    this.confirmAction = { kind: 'enable', policy, nextEnabled: !policy.enabled };
+  }
+
+  public requestDelete(policy: MessagePolicy): void {
+    if (!this.canManage) return;
+    this.confirmError = null;
+    this.confirmConflict = null;
+    this.confirmAction = { kind: 'delete', policy };
+  }
+
+  private notifyMutated(): void {
+    this.dispatchEvent(new CustomEvent('policy-mutated', { bubbles: true, composed: true }));
+  }
+
+  private async executeConfirmAction(): Promise<void> {
+    const act = this.confirmAction;
+    if (!act || this.confirmBusy || !this.projectId) return;
+
+    this.confirmBusy = true;
+    this.confirmError = null;
+    this.confirmConflict = null;
+
+    const url = `/api/v1/projects/${encodeURIComponent(this.projectId)}/message-policies/${encodeURIComponent(act.policy.id)}`;
+
+    try {
+      let res: Response;
+      if (act.kind === 'delete') {
+        res = await apiFetch(url, { method: 'DELETE' });
+      } else if (act.kind === 'mode') {
+        res = await apiFetch(url, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: act.nextMode,
+            expected_revision: act.policy.revision,
+          }),
+        });
+      } else {
+        res = await apiFetch(url, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: act.nextEnabled,
+            expected_revision: act.policy.revision,
+          }),
+        });
+      }
+
+      if (!this.isConnected) return;
+
+      if (!res.ok) {
+        const parsed = await parsePolicyApiError(res, `HTTP ${res.status}`);
+        if (
+          parsed.status === 409 &&
+          (parsed.code === 'revision_conflict' || parsed.details?.current_revision !== undefined)
+        ) {
+          this.confirmConflict = {
+            expected: parsed.details?.expected_revision,
+            current: parsed.details?.current_revision,
+            message: parsed.message,
+          };
+          return;
+        }
+        this.confirmError = parsed.message;
+        return;
+      }
+
+      if (act.kind === 'delete' && this.detailPolicy?.id === act.policy.id) {
+        this.detailOpen = false;
+        this.detailPolicy = null;
+      }
+      if (this.confirmAction === act) {
+        this.confirmAction = null;
+      }
+      this.notifyMutated();
+      await this.loadPolicies();
+    } catch (err) {
+      if (!this.isConnected) return;
+      this.confirmError = err instanceof Error ? err.message : 'Action failed';
+    } finally {
+      if (this.isConnected) {
+        this.confirmBusy = false;
+      }
+    }
+  }
+
+  private async handleConfirmConflictReload(): Promise<void> {
+    this.confirmAction = null;
+    this.confirmConflict = null;
+    this.confirmError = null;
+    await this.loadPolicies();
   }
 
   private renderCoverageBanner() {
@@ -650,11 +904,37 @@ export class ScionMessagePolicyList extends LitElement {
 
                 <sl-divider></sl-divider>
 
-                <div class="drawer-section">
-                  <h4>Violation rule (CEL)</h4>
-                  <pre class="code-block" data-detail-violation-rule>${p.violation_rule}</pre>
-                </div>
-
+                ${isAuthoredChainPolicy(p)
+                  ? html`
+                      <div class="drawer-section" data-detail-chain-steps>
+                        <h4>Ordered chain steps</h4>
+                        <scion-step-list-editor
+                          heading="Chain steps"
+                          .steps=${getPolicyStepsView(p)}
+                          .admittedDialects=${[{ dialect: 'cel', admitted: true, label: 'CEL' }]}
+                          .readonly=${true}
+                          .roles=${DETAIL_ROLE_BADGES}
+                          .renderers=${READONLY_STEP_RENDERERS}
+                        ></scion-step-list-editor>
+                      </div>
+                    `
+                  : html`
+                      <div class="drawer-section">
+                        <h4>Violation rule (CEL)</h4>
+                        <pre class="code-block" data-detail-violation-rule>${p.violation_rule}</pre>
+                      </div>
+                      <div class="drawer-section" data-detail-legacy-chain-view>
+                        <h4>Legacy policy as chain (read-only)</h4>
+                        <scion-step-list-editor
+                          heading="Mapped steps"
+                          .steps=${getPolicyStepsView(p)}
+                          .admittedDialects=${[{ dialect: 'cel', admitted: true, label: 'CEL' }]}
+                          .readonly=${true}
+                          .roles=${DETAIL_ROLE_BADGES}
+                          .renderers=${READONLY_STEP_RENDERERS}
+                        ></scion-step-list-editor>
+                      </div>
+                    `}
                 ${this.systemOneEnabled && hasSystemOneRule(p)
                   ? html`
                       <sl-divider></sl-divider>
@@ -732,7 +1012,24 @@ ${p.system_one_rule}</pre
 
                 ${this.canManage
                   ? html`
-                      <div slot="footer">
+                      <div slot="footer" class="drawer-footer-actions">
+                        <sl-button
+                          size="small"
+                          variant="primary"
+                          data-detail-edit-policy
+                          @click=${() => this.openEditForm(p)}
+                        >
+                          <sl-icon slot="prefix" name="pencil"></sl-icon>
+                          Edit
+                        </sl-button>
+                        <sl-button
+                          size="small"
+                          data-detail-test-policy
+                          @click=${() => this.openTestForPolicy(p)}
+                        >
+                          <sl-icon slot="prefix" name="play-circle"></sl-icon>
+                          Test (synthetic)
+                        </sl-button>
                         <sl-button
                           size="small"
                           data-view-policy-outcomes
@@ -747,6 +1044,195 @@ ${p.system_one_rule}</pre
               `
             : nothing}
       </sl-drawer>
+    `;
+  }
+
+  private renderFormDrawer() {
+    if (!this.canManage) return nothing;
+    return html`
+      <sl-drawer
+        label=${this.editingPolicy
+          ? `Edit policy: ${this.editingPolicy.name}`
+          : 'New message policy'}
+        ?open=${this.formOpen}
+        style="--size: 46rem;"
+        data-policy-form-drawer
+        @sl-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.formOpen = false;
+        }}
+      >
+        ${this.formOpen
+          ? html`
+              <scion-message-policy-form
+                .projectId=${this.projectId}
+                .policy=${this.editingPolicy}
+                .coverage=${this.coverage}
+                .chainCapabilities=${this.effectiveCapabilities}
+                .agents=${this.agents}
+                @policy-saved=${(e: CustomEvent<{ policy: MessagePolicy }>) => {
+                  this.formOpen = false;
+                  this.editingPolicy = null;
+                  if (this.detailPolicy?.id === e.detail.policy.id) {
+                    this.detailPolicy = e.detail.policy;
+                  }
+                  this.notifyMutated();
+                  void this.loadPolicies();
+                }}
+                @policy-reloaded=${(e: CustomEvent<{ policy: MessagePolicy }>) => {
+                  this.editingPolicy = e.detail.policy;
+                  this.chainCapabilities = extractChainAuthoringCapabilities(e.detail.policy);
+                  void this.loadPolicies();
+                }}
+                @form-cancel=${() => {
+                  this.formOpen = false;
+                }}
+                @test-inline-policy=${(e: CustomEvent<{ spec: MessagePolicyInlineSpec }>) => {
+                  this.openTestForInlineSpec(e.detail.spec);
+                }}
+              ></scion-message-policy-form>
+            `
+          : nothing}
+      </sl-drawer>
+    `;
+  }
+
+  private renderTestDrawer() {
+    return html`
+      <sl-drawer
+        label=${this.testPolicy
+          ? `Synthetic test: ${this.testPolicy.name}`
+          : 'Synthetic test: Draft policy'}
+        ?open=${this.testOpen}
+        style="--size: 42rem;"
+        data-policy-test-drawer
+        @sl-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.testOpen = false;
+        }}
+      >
+        ${this.testOpen
+          ? html`
+              <scion-message-policy-test-panel
+                .projectId=${this.projectId}
+                .policy=${this.testPolicy}
+                .inlineSpec=${this.testInlineSpec}
+                .chainCapabilities=${this.effectiveCapabilities}
+              ></scion-message-policy-test-panel>
+            `
+          : nothing}
+      </sl-drawer>
+    `;
+  }
+
+  private renderConfirmDialog() {
+    const act = this.confirmAction;
+    if (!this.canManage) return nothing;
+
+    let title = 'Confirm action';
+    let description = '';
+    let confirmLabel = 'Confirm';
+    let confirmVariant: 'primary' | 'warning' | 'danger' = 'primary';
+
+    if (act) {
+      if (act.kind === 'mode') {
+        const toEnforce = act.nextMode === 'enforce';
+        title = toEnforce
+          ? `Switch "${act.policy.name}" to ENFORCE?`
+          : `Switch "${act.policy.name}" to shadow?`;
+        description = toEnforce
+          ? 'Matching agent sends will be REJECTED (HTTP 422) before they are stored or delivered. Senders will see the reject reason.'
+          : 'Matching agent sends will be recorded in shadow mode only and will not be rejected.';
+        confirmLabel = toEnforce ? 'Switch to enforce' : 'Switch to shadow';
+        confirmVariant = toEnforce ? 'danger' : 'warning';
+      } else if (act.kind === 'enable') {
+        title = act.nextEnabled ? `Enable "${act.policy.name}"?` : `Disable "${act.policy.name}"?`;
+        description = act.nextEnabled
+          ? 'This policy will resume evaluating matching agent sends.'
+          : 'Disabling stops evaluation for this policy immediately.';
+        confirmLabel = act.nextEnabled ? 'Enable policy' : 'Disable policy';
+        confirmVariant = act.nextEnabled ? 'primary' : 'warning';
+      } else {
+        title = `Delete "${act.policy.name}"?`;
+        description =
+          'This permanently deletes the policy. Past policy outcomes are retained until retention trims them.';
+        confirmLabel = 'Delete policy';
+        confirmVariant = 'danger';
+      }
+    }
+
+    return html`
+      <sl-dialog
+        label=${title}
+        ?open=${Boolean(act)}
+        data-policy-confirm-dialog
+        data-confirm-kind=${act?.kind ?? ''}
+        @sl-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          if (!this.confirmBusy) {
+            this.confirmAction = null;
+            this.confirmError = null;
+            this.confirmConflict = null;
+          }
+        }}
+      >
+        <div class="confirm-body">
+          <p data-confirm-description>${description}</p>
+          ${this.confirmConflict
+            ? html`
+                <sl-alert variant="warning" open data-confirm-revision-conflict>
+                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                  <div>
+                    <strong>Changed elsewhere — reload and re-apply.</strong>
+                    <div>${this.confirmConflict.message}</div>
+                  </div>
+                  <sl-button
+                    size="small"
+                    variant="warning"
+                    style="margin-top: 0.5rem;"
+                    data-confirm-reload
+                    @click=${() => void this.handleConfirmConflictReload()}
+                  >
+                    <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+                    Reload policies
+                  </sl-button>
+                </sl-alert>
+              `
+            : nothing}
+          ${this.confirmError
+            ? html`
+                <sl-alert variant="danger" open data-confirm-error>
+                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                  ${this.confirmError}
+                </sl-alert>
+              `
+            : nothing}
+        </div>
+        <div slot="footer" class="dialog-footer-actions">
+          <sl-button
+            size="small"
+            variant="default"
+            ?disabled=${this.confirmBusy}
+            data-confirm-cancel
+            @click=${() => {
+              this.confirmAction = null;
+              this.confirmError = null;
+              this.confirmConflict = null;
+            }}
+          >
+            Cancel
+          </sl-button>
+          <sl-button
+            size="small"
+            variant=${confirmVariant}
+            ?loading=${this.confirmBusy}
+            data-confirm-submit
+            @click=${() => void this.executeConfirmAction()}
+          >
+            ${confirmLabel}
+          </sl-button>
+        </div>
+      </sl-dialog>
     `;
   }
 
@@ -806,14 +1292,24 @@ ${p.system_one_rule}</pre
           </sl-select>
         </div>
 
-        ${!this.canManage
+        ${this.canManage
           ? html`
+              <sl-button
+                size="small"
+                variant="primary"
+                data-new-policy-btn
+                @click=${() => this.openCreateForm()}
+              >
+                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                New policy
+              </sl-button>
+            `
+          : html`
               <div class="readonly-banner" data-readonly-indicator>
                 <sl-icon name="eye"></sl-icon>
                 <span>Read-only access</span>
               </div>
-            `
-          : nothing}
+            `}
       </div>
 
       ${this.error
@@ -853,6 +1349,20 @@ ${p.system_one_rule}</pre
                     ? 'Try clearing or adjusting the mode and enabled filters.'
                     : 'Message policies evaluate outbound agent sends on covered surfaces before they are stored or delivered.'}
                 </p>
+                ${!hasFilters && this.canManage
+                  ? html`
+                      <sl-button
+                        size="small"
+                        variant="primary"
+                        style="margin-top: 1rem;"
+                        data-empty-new-policy-btn
+                        @click=${() => this.openCreateForm()}
+                      >
+                        <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                        Create first policy
+                      </sl-button>
+                    `
+                  : nothing}
               </div>
             `
           : !this.error
@@ -870,6 +1380,7 @@ ${p.system_one_rule}</pre
                           : nothing}
                         <th>Rev</th>
                         <th>Updated</th>
+                        ${this.canManage ? html`<th>Actions</th>` : nothing}
                       </tr>
                     </thead>
                     <tbody>
@@ -885,6 +1396,11 @@ ${p.system_one_rule}</pre
                               >
                                 ${p.name}
                               </button>
+                              ${isAuthoredChainPolicy(p)
+                                ? html`<sl-badge variant="primary" style="margin-left: 0.375rem;"
+                                    >chain</sl-badge
+                                  >`
+                                : nothing}
                               ${p.description
                                 ? html`<div class="policy-desc">${p.description}</div>`
                                 : nothing}
@@ -924,6 +1440,52 @@ ${p.system_one_rule}</pre
                             <td class="muted" title=${formatInstantWithZone(p.updated_at)}>
                               ${formatRelativeTime(p.updated_at)}
                             </td>
+                            ${this.canManage
+                              ? html`
+                                  <td class="row-actions-cell">
+                                    <div class="row-actions-group">
+                                      <sl-icon-button
+                                        name="pencil"
+                                        label=${`Edit ${p.name}`}
+                                        data-policy-edit=${p.id}
+                                        @click=${() => this.openEditForm(p)}
+                                      ></sl-icon-button>
+                                      <sl-icon-button
+                                        name="play-circle"
+                                        label=${`Test ${p.name}`}
+                                        data-policy-test=${p.id}
+                                        @click=${() => this.openTestForPolicy(p)}
+                                      ></sl-icon-button>
+                                      ${this.canSwitchModeForPolicy(p)
+                                        ? html`
+                                            <sl-icon-button
+                                              name="arrow-left-right"
+                                              label=${p.mode === 'enforce'
+                                                ? `Switch ${p.name} to shadow`
+                                                : `Switch ${p.name} to enforce`}
+                                              data-policy-mode-toggle=${p.id}
+                                              @click=${() => this.requestModeSwitch(p)}
+                                            ></sl-icon-button>
+                                          `
+                                        : nothing}
+                                      <sl-icon-button
+                                        name=${p.enabled ? 'pause-circle' : 'play-circle'}
+                                        label=${p.enabled
+                                          ? `Disable ${p.name}`
+                                          : `Enable ${p.name}`}
+                                        data-policy-enable-toggle=${p.id}
+                                        @click=${() => this.requestEnableToggle(p)}
+                                      ></sl-icon-button>
+                                      <sl-icon-button
+                                        name="trash"
+                                        label=${`Delete ${p.name}`}
+                                        data-policy-delete=${p.id}
+                                        @click=${() => this.requestDelete(p)}
+                                      ></sl-icon-button>
+                                    </div>
+                                  </td>
+                                `
+                              : nothing}
                           </tr>
                         `
                       )}
@@ -959,7 +1521,8 @@ ${p.system_one_rule}</pre
                 </div>
               `
             : nothing}
-      ${this.renderDetailDrawer()}
+      ${this.renderDetailDrawer()} ${this.renderFormDrawer()} ${this.renderTestDrawer()}
+      ${this.renderConfirmDialog()}
     `;
   }
 }

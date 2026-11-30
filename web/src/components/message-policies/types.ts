@@ -15,15 +15,33 @@
  */
 
 /**
- * Shared TypeScript types for the Project Message Policies UI (U1 read-only).
+ * Shared TypeScript types for the Project Message Policies UI (U1 read-only + U2 CEL authoring/chains).
  * Mirrors `pkg/store/message_policy_store.go`, `pkg/messagepolicy/validate.go`,
- * `pkg/messagepolicy/projection.go`, and `pkg/hub/handlers_message_policies.go`.
+ * `pkg/messagepolicy/chain.go`, `pkg/messagepolicy/projection.go`,
+ * and `pkg/hub/handlers_message_policies.go`.
  */
 
 export type MessagePolicyMode = 'shadow' | 'enforce';
 export type MessagePolicyOutcome = 'admit' | 'reject';
 export type MessagePolicyClass = 'pass' | 'violation' | 'uncertain' | 'failed';
 export type MessagePolicyDecisionAction = 'admitted' | 'rejected' | 'shadow';
+export type MessagePolicyStepRole = 'guard' | 'violation' | 'judgment';
+export type MessagePolicyStepDialect = 'cel' | 'system_one';
+export type MessagePolicyChainSource = 'authored' | 'legacy_mapped';
+
+export const MAX_CHAIN_STEPS = 8;
+
+export interface MessagePolicyStep {
+  id: string;
+  role: MessagePolicyStepRole;
+  dialect: MessagePolicyStepDialect;
+  expr?: string;
+  system_one?: unknown;
+  reason?: string;
+  remediation?: string;
+  verdict_mapping?: unknown;
+  readonly?: boolean;
+}
 
 export interface CoverageInfo {
   enforced_surfaces: string[];
@@ -46,6 +64,25 @@ export interface MessagePolicyScope {
   recipient?: MessagePolicyRecipientSelector;
 }
 
+export interface ChainStepKind {
+  readonly role: MessagePolicyStepRole;
+  readonly dialect: MessagePolicyStepDialect;
+}
+
+/**
+ * Server-advertised structural admission for ordered rule-chain authoring
+ * (CAP contract on GET list and GET single message-policy responses).
+ * Describes structural admission only; mutations still gate on `_capabilities.actions`.
+ */
+export interface ChainAuthoringCapabilities {
+  readonly enabled: boolean;
+  readonly chain_version: number;
+  readonly surfaces: readonly string[];
+  readonly modes: readonly MessagePolicyMode[];
+  readonly step_kinds: readonly ChainStepKind[];
+  readonly max_steps: number;
+}
+
 export interface MessagePolicy {
   id: string;
   project_id: string;
@@ -57,6 +94,9 @@ export interface MessagePolicy {
   violation_rule: string;
   system_one_rule?: string;
   system_one_refs?: string[];
+  steps?: MessagePolicyStep[];
+  chain_source?: MessagePolicyChainSource;
+  chain_authoring?: ChainAuthoringCapabilities;
   on_uncertain?: string;
   on_failed: string;
   on_failed_reasons?: Record<string, string>;
@@ -73,6 +113,7 @@ export interface MessagePolicy {
 export interface ListMessagePoliciesResponse {
   policies: MessagePolicy[];
   coverage: CoverageInfo;
+  chain_authoring?: ChainAuthoringCapabilities;
   next_cursor?: string;
   total_count: number;
 }
@@ -223,6 +264,257 @@ export function formatSurfaceLabel(surface: string): string {
 export function hasSystemOneRule(policy: MessagePolicy): boolean {
   return Boolean(
     (policy.system_one_rule && policy.system_one_rule.trim().length > 0) ||
-    (policy.system_one_refs && policy.system_one_refs.length > 0)
+    (policy.system_one_refs && policy.system_one_refs.length > 0) ||
+    (policy.steps && policy.steps.some((s) => s.dialect === 'system_one' || s.role === 'judgment'))
   );
 }
+
+export function isAuthoredChainPolicy(policy: MessagePolicy): boolean {
+  return policy.chain_source === 'authored';
+}
+
+/**
+ * Returns the read-only chain projection for any policy:
+ * - Authored chains return their `steps` directly.
+ * - Legacy policies return `policy.steps` if the server returned `legacy_mapped`,
+ *   otherwise synthesize `[judgment?, violation]` matching `MapLegacyToSteps` in Go.
+ */
+export function getPolicyStepsView(policy: MessagePolicy): MessagePolicyStep[] {
+  if (Array.isArray(policy.steps) && policy.steps.length > 0) {
+    return policy.steps;
+  }
+  const out: MessagePolicyStep[] = [];
+  if (policy.system_one_rule && policy.system_one_rule.trim().length > 0) {
+    out.push({
+      id: 'judgment',
+      role: 'judgment',
+      dialect: 'system_one',
+      system_one: policy.system_one_rule,
+      readonly: true,
+    });
+  }
+  if (policy.violation_rule && policy.violation_rule.trim().length > 0) {
+    out.push({
+      id: 'violation',
+      role: 'violation',
+      dialect: 'cel',
+      expr: policy.violation_rule,
+    });
+  }
+  return out;
+}
+
+export interface CreateMessagePolicyRequest {
+  name: string;
+  description?: string;
+  enabled?: boolean;
+  mode?: MessagePolicyMode;
+  scope: MessagePolicyScope;
+  violation_rule?: string;
+  steps?: MessagePolicyStep[];
+  on_failed: MessagePolicyOutcome;
+  on_failed_reasons?: Record<string, MessagePolicyOutcome>;
+  reject_reason?: string;
+  reject_remediation?: string;
+}
+
+export interface PatchMessagePolicyRequest {
+  name?: string;
+  description?: string;
+  enabled?: boolean;
+  mode?: MessagePolicyMode;
+  scope?: MessagePolicyScope;
+  violation_rule?: string;
+  steps?: MessagePolicyStep[];
+  on_failed?: MessagePolicyOutcome;
+  on_failed_reasons?: Record<string, MessagePolicyOutcome>;
+  reject_reason?: string;
+  reject_remediation?: string;
+  expected_revision?: number;
+}
+
+export interface MessagePolicyInlineSpec {
+  name?: string;
+  description?: string;
+  mode?: MessagePolicyMode;
+  scope?: MessagePolicyScope;
+  violation_rule?: string;
+  steps?: MessagePolicyStep[];
+  on_failed?: MessagePolicyOutcome;
+  on_failed_reasons?: Record<string, MessagePolicyOutcome>;
+  reject_reason?: string;
+  reject_remediation?: string;
+}
+
+export interface MessagePolicyTestSample {
+  surface?: string;
+  body: string;
+  type?: string;
+  has_choices?: boolean;
+  urgent?: boolean;
+  attachment_count?: number;
+  sender?: {
+    kind?: string;
+    id?: string;
+    slug?: string;
+  };
+  recipient?: {
+    kind?: string;
+    id?: string;
+    slug?: string;
+  };
+}
+
+export interface TestMessagePolicyRequest {
+  policy?: MessagePolicyInlineSpec;
+  sample: MessagePolicyTestSample;
+}
+
+export interface TestMessagePolicyDecidingStep {
+  id: string;
+  role: string;
+}
+
+export interface TestMessagePolicyStepResult {
+  index: number;
+  id: string;
+  role: string;
+  dialect: string;
+  executed: boolean;
+  class?: string;
+  consumer_handling?: string;
+  reason?: string;
+  duration_ms?: number;
+}
+
+/**
+ * Content-free response from `POST .../message-policies[/id]/test`.
+ * Never echoes the sample message body.
+ */
+export interface TestMessagePolicyResponse {
+  policy_id?: string;
+  policy_name: string;
+  policy_revision?: number;
+  mode: string;
+  surface: string;
+  scope_matched: boolean;
+  class: string;
+  reason_code?: string;
+  outcome: string;
+  action: string;
+  reason?: string;
+  remediation?: string;
+  elapsed_ms: number;
+  body_bytes: number;
+  body_truncated: boolean;
+  through?: number;
+  deciding_step?: TestMessagePolicyDecidingStep;
+  verdict?: string;
+  steps?: TestMessagePolicyStepResult[];
+}
+
+export interface StructuredPolicyErrorDetails {
+  field?: string;
+  path?: string;
+  line?: number;
+  column?: number;
+  category?: string;
+  reason?: string;
+  step?: string;
+  role?: string;
+  policy?: string;
+  remediation?: string;
+  expected_revision?: number;
+  current_revision?: number;
+  enforced_surfaces?: string[];
+  uncovered_agent_paths?: string[];
+  experiment?: string;
+}
+
+export interface StructuredPolicyError {
+  status: number;
+  code: string;
+  message: string;
+  details?: StructuredPolicyErrorDetails | undefined;
+}
+
+/**
+ * Parses a non-OK Hub API response into a structured error carrying status,
+ * error code, message, and typed `details` (line/column, step/role, revision).
+ */
+export async function parsePolicyApiError(
+  res: Response,
+  fallbackMessage: string
+): Promise<StructuredPolicyError> {
+  let code = '';
+  let message = fallbackMessage;
+  let details: StructuredPolicyErrorDetails | undefined;
+
+  try {
+    const data = (await res.json()) as {
+      error?:
+        | string
+        | {
+            code?: string;
+            message?: string;
+            details?: StructuredPolicyErrorDetails;
+          };
+      message?: string;
+      code?: string;
+      details?: StructuredPolicyErrorDetails;
+    };
+
+    if (data && typeof data.error === 'object' && data.error !== null) {
+      if (typeof data.error.code === 'string') code = data.error.code;
+      if (typeof data.error.message === 'string' && data.error.message) {
+        message = data.error.message;
+      }
+      if (data.error.details && typeof data.error.details === 'object') {
+        details = data.error.details;
+      }
+    } else {
+      if (typeof data?.code === 'string') code = data.code;
+      if (typeof data?.error === 'string' && data.error) {
+        message = data.error;
+      } else if (typeof data?.message === 'string' && data.message) {
+        message = data.message;
+      }
+      if (data?.details && typeof data.details === 'object') {
+        details = data.details;
+      }
+    }
+  } catch {
+    // Non-JSON error body: fall back to status/fallbackMessage.
+  }
+
+  return { status: res.status, code, message, details };
+}
+
+/**
+ * Known CEL-only failure reasons accepted in `on_failed_reasons`
+ * (mirrors `KnownFailureReasons()` in `pkg/messagepolicy/validate.go`).
+ */
+export const KNOWN_CEL_FAILURE_REASONS: readonly string[] = [
+  'body_truncated',
+  'budget_exhausted',
+  'canceled',
+  'chain_disabled',
+  'chain_unsupported',
+  'compile_error',
+  'consumer_not_registered',
+  'cost_limit',
+  'dialect_not_allowed',
+  'empty_consumer',
+  'facts_unavailable',
+  'invalid_compiled_program',
+  'io_not_allowed',
+  'missing_input',
+  'policy_cap_exceeded',
+  'runtime',
+  'system_one_cap_exceeded',
+  'timeout',
+  'type',
+  'uninitialized_program',
+  'unknown_dialect',
+  'unsupported_dialect',
+];
