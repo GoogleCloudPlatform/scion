@@ -26,9 +26,11 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -408,7 +410,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 
 	// Step 1: Experiment gate (404 when either hub.system_one or hub.system_one_evaluate is off).
 	if !s.experimentEnabled(experiments.SystemOne) || !s.experimentEnabled(experiments.SystemOneEvaluate) {
-		s.recordSystemOneEvaluateRefusal(ctx, projectID, ErrCodeExperimentDisabled)
+		s.recordSystemOneEvaluateRefusal(ctx, sanitizeUnresolvedSystemOneProjectID(projectID), ErrCodeExperimentDisabled)
 		NotFound(w, "Endpoint")
 		return
 	}
@@ -420,7 +422,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	// Step 2: Authentication, project resolution, cross-project agent isolation, and authz.
 	identity := GetIdentityFromContext(ctx)
 	if isNilIdentity(identity) {
-		s.recordSystemOneEvaluateRefusal(ctx, projectID, ErrCodeUnauthorized)
+		s.recordSystemOneEvaluateRefusal(ctx, sanitizeUnresolvedSystemOneProjectID(projectID), ErrCodeUnauthorized)
 		Unauthorized(w)
 		return
 	}
@@ -428,7 +430,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
 		if err == store.ErrNotFound {
-			s.recordSystemOneEvaluateRefusal(ctx, projectID, ErrCodeNotFound)
+			s.recordSystemOneEvaluateRefusal(ctx, sanitizeUnresolvedSystemOneProjectID(projectID), ErrCodeNotFound)
 			NotFound(w, "Project")
 			return
 		}
@@ -1003,6 +1005,20 @@ func LogSystemOneEvaluationRefusalEvent(ctx context.Context, logger AuditLogger,
 	if a, ok := logger.(systemOneEvaluationRefusalAuditor); ok {
 		_ = a.LogSystemOneEvaluationRefusalEvent(ctx, event)
 	}
+}
+
+// sanitizeUnresolvedSystemOneProjectID bounds a caller-supplied URL project
+// segment on pre-resolution refusals (experiment_disabled, project not_found)
+// so arbitrary or oversized caller text never enters the structured audit log:
+// canonical UUID-shaped segments are preserved; any other value is replaced
+// with its byte length ("unresolved:len=<n>").
+func sanitizeUnresolvedSystemOneProjectID(raw string) string {
+	if len(raw) == 36 {
+		if u, err := uuid.Parse(raw); err == nil {
+			return u.String()
+		}
+	}
+	return "unresolved:len=" + strconv.Itoa(len(raw))
 }
 
 func closedSystemOneEvaluateRefusalCode(code string) string {

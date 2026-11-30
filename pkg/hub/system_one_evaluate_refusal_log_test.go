@@ -430,7 +430,21 @@ func TestProjectSystemOneEvaluate_RefusalAttributionMatrix(t *testing.T) {
 			wantLogCount:   1,
 			wantCallerKind: "user",
 			wantCallerID:   h.member.ID,
-			wantProjectID:  "nonexistent-project-id",
+			wantProjectID:  "unresolved:len=22",
+			wantRefusal:    ErrCodeNotFound,
+		},
+		{
+			name:           "missing_project_uuid_not_found",
+			ident:          memberIdent,
+			cc:             memberCC,
+			path:           "/api/v1/projects/11111111-2222-3333-4444-555555555555/system-one/evaluations",
+			body:           refusalValidReq("inst-hub"),
+			wantStatus:     http.StatusNotFound,
+			wantErrCode:    ErrCodeNotFound,
+			wantLogCount:   1,
+			wantCallerKind: "user",
+			wantCallerID:   h.member.ID,
+			wantProjectID:  "11111111-2222-3333-4444-555555555555",
 			wantRefusal:    ErrCodeNotFound,
 		},
 		{
@@ -891,4 +905,90 @@ func TestProjectSystemOneEvaluate_DelegatedAgentRefused(t *testing.T) {
 				"agent_delegated must fail closed in mode %q", mode)
 		}
 	})
+}
+
+// TestProjectSystemOneEvaluate_RefusalUnresolvedProjectIDBounded verifies that
+// pre-resolution refusals (experiment_disabled and project not_found) never
+// log arbitrary or oversized caller-supplied URL project segments verbatim:
+// sentinel strings and 64 KiB segments are replaced with a bounded length form
+// while canonical UUID segments are preserved.
+func TestProjectSystemOneEvaluate_RefusalUnresolvedProjectIDBounded(t *testing.T) {
+	h := newRefusalLogHarness(t)
+	memberIdent := NewAuthenticatedUser(h.member.ID, h.member.Email, h.member.DisplayName, h.member.Role, string(ClientTypeAPI))
+	memberCC := CredentialContext{Kind: CredentialKindInteractive, ID: "sess-unresolved-proj"}
+
+	const sentinelSegment = "SENTINEL_UNRESOLVED_PROJECT_9505"
+	hugeSegment := strings.Repeat("p", 64*1024)
+
+	cases := []struct {
+		name           string
+		experimentOn   bool
+		segment        string
+		wantProjectID  string
+		wantRefusal    string
+		forbidVerbatim string
+	}{
+		{
+			name:           "not_found_sentinel_not_logged_verbatim",
+			experimentOn:   true,
+			segment:        sentinelSegment,
+			wantProjectID:  "unresolved:len=32",
+			wantRefusal:    ErrCodeNotFound,
+			forbidVerbatim: sentinelSegment,
+		},
+		{
+			name:           "not_found_64kib_segment_bounded",
+			experimentOn:   true,
+			segment:        hugeSegment,
+			wantProjectID:  "unresolved:len=65536",
+			wantRefusal:    ErrCodeNotFound,
+			forbidVerbatim: hugeSegment,
+		},
+		{
+			name:           "experiment_disabled_sentinel_not_logged_verbatim",
+			experimentOn:   false,
+			segment:        sentinelSegment,
+			wantProjectID:  "unresolved:len=32",
+			wantRefusal:    ErrCodeExperimentDisabled,
+			forbidVerbatim: sentinelSegment,
+		},
+		{
+			name:           "experiment_disabled_64kib_segment_bounded",
+			experimentOn:   false,
+			segment:        hugeSegment,
+			wantProjectID:  "unresolved:len=65536",
+			wantRefusal:    ErrCodeExperimentDisabled,
+			forbidVerbatim: hugeSegment,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			setServerExperimentDefault(t, h.srv, experiments.SystemOneEvaluate, c.experimentOn)
+			defer setServerExperimentDefault(t, h.srv, experiments.SystemOneEvaluate, true)
+
+			h.srv.systemOneEvalRefusalLogLimiter = newKeysRateLimiter(systemOneEvalRefusalLogRatePerSecond, systemOneEvalRefusalLogBurst)
+			h.logBuf.Reset()
+			h.providerCalls.Store(0)
+			h.secrets.reads.Store(0)
+
+			path := "/api/v1/projects/" + c.segment + "/system-one/evaluations"
+			rec := refusalDoIdentityReq(t, h.srv, memberIdent, memberCC, path, refusalValidReq("inst-hub"))
+			require.Equal(t, http.StatusNotFound, rec.Code)
+
+			assert.Equal(t, int64(0), h.providerCalls.Load())
+			assert.Equal(t, int64(0), h.secrets.reads.Load())
+
+			rawLogs := h.logBuf.String()
+			assert.NotContains(t, rawLogs, c.forbidVerbatim, "unresolved URL project segment must not appear verbatim in refusal logs")
+			assert.Less(t, len(rawLogs), 4096, "refusal log line must remain bounded in size")
+
+			lines := parseRefusalLogLines(t, rawLogs)
+			require.Len(t, lines, 1, "raw logs: %s", rawLogs)
+			assert.Equal(t, c.wantProjectID, lines[0]["project_id"])
+			assert.Equal(t, c.wantRefusal, lines[0]["refusal"])
+			assert.Equal(t, "user", lines[0]["caller_kind"])
+			assert.Equal(t, h.member.ID, lines[0]["caller_id"])
+		})
+	}
 }
