@@ -80,3 +80,15 @@ func (s *Server) InvalidateJiraASACache(asaID string) {
 		m.Invalidate(asaID)
 	}
 }
+
+// ProbeJiraASAMCPKey loads an already-stored hub-internal Rovo MCP API key
+// ("mcp_api_key" or "mcp_read_api_key") for asaID and runs a non-blocking MCP
+// initialize probe without exposing the raw key value to callers. Returns
+// (result, true) when a key is stored, or (zero, false) when absent.
+func (s *Server) ProbeJiraASAMCPKey(ctx context.Context, asaID, field string) (jiraapp.MCPProbeResult, bool) {
+	key, err := s.loadJiraASAMCPKey(ctx, asaID, field)
+	if err != nil || key == "" {
+		return jiraapp.MCPProbeResult{}, false
+	}
+	return s.JiraClient().ProbeMCP(ctx, key), true
+}
