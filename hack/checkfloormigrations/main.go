@@ -197,6 +197,15 @@ var (
 		regexp.MustCompile(`^pkg/store/entadapter/premigrate[^/]*\.go$`),
 		regexp.MustCompile(`^cmd/([^/]*data_migration[^/]*|server_dm_migration)\.go$`),
 	}
+	// notMigrationFiles match a migration file pattern but hold no
+	// migration: keep each entry's reason next to it. A file listed here
+	// that later gains migration logic must be removed from the list.
+	notMigrationFiles = map[string]string{
+		// Transaction-bound ent client for the SQLite-to-Postgres copy in
+		// pkg/servermigrate (GoogleCloudPlatform/scion#5994); no schema or
+		// stored-value change.
+		"pkg/ent/entc/migrate_copy.go": "ent client helper for server migrate",
+	}
 	// client.go: added or removed drop logic in AutoMigrate.
 	entcClientRE = regexp.MustCompile(`^pkg/ent/entc/client\.go$`)
 	dropLineRE   = regexp.MustCompile(`(?i)\bdrop`)
@@ -238,6 +247,9 @@ func handWritten(base, head string) ([]string, error) {
 			continue
 		}
 		for _, re := range migrationFileREs {
+			if _, skip := notMigrationFiles[path]; skip {
+				break
+			}
 			if re.MatchString(path) {
 				verb := "modified"
 				if status == "A" {

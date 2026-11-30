@@ -739,3 +739,35 @@ func init() {
 		t.Errorf("FK between new tables: got %q, want nothing", got)
 	}
 }
+
+// GoogleCloudPlatform/scion#5994 added pkg/ent/entc/migrate_copy.go, an ent
+// client helper that matches the migrate_*.go pattern but holds no migration.
+func TestNotMigrationFilesSkipped(t *testing.T) {
+	dir, git, write := gitRepo(t)
+	write("pkg/ent/entc/client.go", "package entc\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	base := git("rev-parse", "HEAD")
+	write("pkg/ent/entc/migrate_copy.go", "package entc\n")
+	write("pkg/ent/entc/migrate_real.go", "package entc\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "head")
+	chdir(t, dir)
+	got, err := handWritten(base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"hand-written migration added: pkg/ent/entc/migrate_real.go"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for path := range notMigrationFiles {
+		matched := false
+		for _, re := range migrationFileREs {
+			matched = matched || re.MatchString(path)
+		}
+		if !matched {
+			t.Errorf("notMigrationFiles entry %s matches no migration pattern; remove it", path)
+		}
+	}
+}
