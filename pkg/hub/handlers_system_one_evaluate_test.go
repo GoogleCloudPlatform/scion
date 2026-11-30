@@ -317,7 +317,8 @@ func (h *evalTestHarness) seedHubInstance(t *testing.T, name string, opts map[st
 func (h *evalTestHarness) configureProjectEval(t *testing.T, proj *store.Project, mode string, allowed, subset []string, defInst string) {
 	t.Helper()
 	ctx := context.Background()
-	require.NoError(t, h.store.SetProjectSystemOneInstances(ctx, proj.ID, allowed))
+	_, _, err := h.store.SetProjectSystemOneInstances(ctx, proj.ID, allowed)
+	require.NoError(t, err)
 	fresh, err := h.store.GetProject(ctx, proj.ID)
 	require.NoError(t, err)
 	if fresh.Annotations == nil {
