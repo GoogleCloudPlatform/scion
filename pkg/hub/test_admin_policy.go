@@ -316,15 +316,15 @@ var testAdminPermissionPolicy = map[string]testAdminPolicy{
 	"webhook_endpoint.send":   testAdminPolicyAllow,
 	"webhook_endpoint.delete": testAdminPolicyAllow,
 
-	// GitHub App triggers (ptone/scion#8090): github_trigger.comment is held
-	// by the built-in project-member, project-admin, and project-owner roles;
-	// like project.chat_post, keeping it allow preserves test-admin group
-	// delegation of project-member while exercising it still requires the
-	// hub.github_triggers experiment (deny for test admins) plus an authorized
-	// GitHub App association on a test-class hub. Configuring project GitHub
-	// trigger source settings (github_trigger.configure) stays deny for direct
-	// exercise and grantable at project scope (testAdminGrantableAtProjectScope).
-	"github_trigger.comment":   testAdminPolicyAllow,
+	// GitHub App triggers (ptone/scion#8090, ptone/scion#10041): both
+	// github_trigger.comment and github_trigger.configure are deny for direct
+	// exercise by test admins. Both remain grantable at project scope
+	// (testAdminGrantableAtProjectScope) so built-in project roles stay
+	// assignable by test admins; github_trigger.comment is also scope-aware
+	// grantable through project-scoped group bindings
+	// (testAdminGroupGrantableAtProjectScope) so test-admin group delegation
+	// of project-member stays working.
+	"github_trigger.comment":   testAdminPolicyDeny,
 	"github_trigger.configure": testAdminPolicyDeny,
 
 	// Material delivery and runtime retrieval of secret values.
@@ -361,6 +361,7 @@ var testAdminGrantableAtProjectScope = map[string]bool{
 	"project.manage_visitors":             true,
 	"project.manage_system_one_instances": true,
 	"project.trajectory.read":             true,
+	"github_trigger.comment":              true,
 	"github_trigger.configure":            true,
 }
 
@@ -373,6 +374,33 @@ func testAdminGrantRefuses(permissionID, scopeType string) bool {
 		return false
 	}
 	return scopeType != store.RoleScopeProject || !testAdminGrantableAtProjectScope[permissionID]
+}
+
+// testAdminGroupGrantableAtProjectScope names the subset of
+// testAdminGrantableAtProjectScope permissions that an admin-kind test
+// identity may also confer through a group-membership grant when the
+// group closure's role binding is validly project-scoped (ptone/scion#10041).
+//
+// Only permissions held by built-in project-member belong here so that
+// test-admin group delegation of project-member keeps working while
+// project-admin / project-owner group delegation stays refused (Review N5,
+// TestTestAdminPolicy_GroupWithProjectRoleRefused). The census pins every
+// member as deny-classified, in testAdminGrantableAtProjectScope, and held
+// by project-member.
+var testAdminGroupGrantableAtProjectScope = map[string]bool{
+	"github_trigger.comment": true,
+}
+
+// testAdminGroupGrantRefuses reports whether an admin-kind test identity is
+// refused a group-membership grant whose closure binding confers permissionID
+// at bindingScopeType: every deny-classified permission is refused unless it
+// is in testAdminGroupGrantableAtProjectScope and bindingScopeType is
+// store.RoleScopeProject.
+func testAdminGroupGrantRefuses(permissionID, bindingScopeType string) bool {
+	if !testAdminPermissionDenied(permissionID) {
+		return false
+	}
+	return bindingScopeType != store.RoleScopeProject || !testAdminGroupGrantableAtProjectScope[permissionID]
 }
 
 // testAdminMustDenyPermissions is the initial deny set of the admin tier

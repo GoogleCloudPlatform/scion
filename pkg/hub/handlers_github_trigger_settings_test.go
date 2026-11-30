@@ -160,10 +160,10 @@ func TestGitHubTriggerPermissions_RoleMatrixAndTestAdminPolicy(t *testing.T) {
 		})
 	}
 
-	// github_trigger.comment is allow under test-admin policy (like project.chat_post,
-	// preserving group-based project-member delegation; exercise still needs
-	// hub.github_triggers, which is deny for test admins), while github_trigger.configure
-	// is denied at step 0c and remains grantable at project scope.
+	// github_trigger.comment and github_trigger.configure are both deny under
+	// test-admin policy at step 0c, while remaining grantable at project scope
+	// (github_trigger.comment is also scope-aware grantable via project-scoped
+	// group memberships; ptone/scion#10041).
 	dComment := srv.authzService.Decide(ctx, AuthzRequest{
 		Principal:  principalContextForIdentity(testSuperIdent),
 		Credential: credentialContextForIdentity(testSuperIdent),
@@ -171,7 +171,8 @@ func TestGitHubTriggerPermissions_RoleMatrixAndTestAdminPolicy(t *testing.T) {
 		Action:     Action(permissions.ActionComment),
 		Permission: "github_trigger.comment",
 	})
-	assert.True(t, dComment.Allowed, "test_super_admin github_trigger.comment should pass step 0c: %s", dComment.Reason)
+	assert.False(t, dComment.Allowed, "test_super_admin must be denied github_trigger.comment")
+	assert.Equal(t, DeniedByTestAdminPolicy, dComment.DeniedBy, "test_super_admin github_trigger.comment denial reason: %s", dComment.Reason)
 
 	dConfigure := srv.authzService.Decide(ctx, AuthzRequest{
 		Principal:  principalContextForIdentity(testSuperIdent),
