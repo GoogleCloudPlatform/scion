@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
@@ -194,18 +195,16 @@ func TestDecision_IsIndeterminate_CeilingPolicyCausesAreDenies(t *testing.T) {
 		"control: a ceiling fault is indeterminate")
 }
 
-// authzLookupFaultStore wraps store.Store and injects targeted faults into
-// the specific store methods exercised by step 0c, isCurrentHubMember,
-// progenySourceFor, and relationshipSourceActive.
-type authzLookupFaultStore struct {
-	store.Store
+// authzLookupFaultConfig configures targeted faults on hubstorefakes.HookStore
+// for the store methods exercised by step 0c, isCurrentHubMember,
+// progenySourceFor, relationshipSourceActive, and
+// relationshipSourceDelegationHolds.
+type authzLookupFaultConfig struct {
 	getUserErr                   error
-	getUserAfter                 int32 // if > 0, fail GetUser calls strictly after this count
-	getUserCalls                 atomic.Int32
+	getUserAfter                 int32  // if > 0, fail GetUser calls strictly after this count
 	getUserErrID                 string // if non-empty, fail GetUser only for this ID
 	getAgentErr                  error
-	getAgentAfter                int32 // if > 0, fail GetAgent calls strictly after this count (for getAgentErrID when set)
-	getAgentCalls                atomic.Int32
+	getAgentAfter                int32  // if > 0, fail GetAgent calls strictly after this count (for getAgentErrID when set)
 	getAgentErrID                string // if non-empty, fail GetAgent only for this ID
 	getGroupBySlugErr            error
 	getGroupMembershipErr        error
@@ -215,77 +214,85 @@ type authzLookupFaultStore struct {
 	listRoleBindingsErr          error
 	listRoleBindingsPrincipalID  string // if non-empty, fail ListRoleBindingsForPrincipals only when principals includes this ID
 	listRoleBindingsAfter        int32  // if > 0, fail matching ListRoleBindingsForPrincipals calls strictly after this count
-	listRoleBindingsCalls        atomic.Int32
 }
 
-func (f *authzLookupFaultStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	n := f.getUserCalls.Add(1)
-	if f.getUserErr != nil {
-		if f.getUserErrID != "" && id != f.getUserErrID {
-			return f.Store.GetUser(ctx, id)
-		}
-		if f.getUserAfter == 0 || n > f.getUserAfter {
-			return nil, f.getUserErr
-		}
-	}
-	return f.Store.GetUser(ctx, id)
+type authzLookupFaultCounts struct {
+	getUserCalls          atomic.Int32
+	getAgentCalls         atomic.Int32
+	listRoleBindingsCalls atomic.Int32
 }
 
-func (f *authzLookupFaultStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if f.getAgentErr != nil && (f.getAgentErrID == "" || id == f.getAgentErrID) {
-		n := f.getAgentCalls.Add(1)
-		if f.getAgentAfter == 0 || n > f.getAgentAfter {
-			return nil, f.getAgentErr
-		}
-	}
-	return f.Store.GetAgent(ctx, id)
-}
-
-func (f *authzLookupFaultStore) GetDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
-	if f.getDelegationEdgesErr != nil && (f.getDelegationEdgesDelegateID == "" || delegateID == f.getDelegationEdgesDelegateID) {
-		return nil, f.getDelegationEdgesErr
-	}
-	return f.Store.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
-}
-
-func (f *authzLookupFaultStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
-	if f.listRoleBindingsErr != nil {
-		matched := f.listRoleBindingsPrincipalID == ""
-		for _, p := range principals {
-			if p.ID == f.listRoleBindingsPrincipalID {
-				matched = true
-				break
+func newAuthzLookupFaultStore(base store.Store, cfg authzLookupFaultConfig) (*hubstorefakes.HookStore, *authzLookupFaultCounts) {
+	counts := &authzLookupFaultCounts{}
+	hs := &hubstorefakes.HookStore{Store: base}
+	if cfg.getUserErr != nil {
+		hs.OnGetUser = func(ctx context.Context, id string) (*store.User, error) {
+			n := counts.getUserCalls.Add(1)
+			if cfg.getUserErrID != "" && id != cfg.getUserErrID {
+				return base.GetUser(ctx, id)
 			}
-		}
-		if matched {
-			n := f.listRoleBindingsCalls.Add(1)
-			if f.listRoleBindingsAfter == 0 || n > f.listRoleBindingsAfter {
-				return nil, f.listRoleBindingsErr
+			if cfg.getUserAfter == 0 || n > cfg.getUserAfter {
+				return nil, cfg.getUserErr
 			}
+			return base.GetUser(ctx, id)
 		}
 	}
-	return f.Store.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
-}
-
-func (f *authzLookupFaultStore) GetGroupBySlug(ctx context.Context, slug string) (*store.Group, error) {
-	if f.getGroupBySlugErr != nil && slug == hubMembersSlug {
-		return nil, f.getGroupBySlugErr
+	if cfg.getAgentErr != nil {
+		hs.OnGetAgent = func(ctx context.Context, id string) (*store.Agent, error) {
+			if cfg.getAgentErrID == "" || id == cfg.getAgentErrID {
+				n := counts.getAgentCalls.Add(1)
+				if cfg.getAgentAfter == 0 || n > cfg.getAgentAfter {
+					return nil, cfg.getAgentErr
+				}
+			}
+			return base.GetAgent(ctx, id)
+		}
 	}
-	return f.Store.GetGroupBySlug(ctx, slug)
-}
-
-func (f *authzLookupFaultStore) GetGroupMembership(ctx context.Context, groupID string, memberType string, memberID string) (*store.GroupMember, error) {
-	if f.getGroupMembershipErr != nil {
-		return nil, f.getGroupMembershipErr
+	if cfg.getGroupBySlugErr != nil {
+		hs.OnGetGroupBySlug = func(ctx context.Context, slug string) (*store.Group, error) {
+			if slug == hubMembersSlug {
+				return nil, cfg.getGroupBySlugErr
+			}
+			return base.GetGroupBySlug(ctx, slug)
+		}
 	}
-	return f.Store.GetGroupMembership(ctx, groupID, memberType, memberID)
-}
-
-func (f *authzLookupFaultStore) ListProgenySecrets(ctx context.Context, ancestry []string) ([]store.Secret, error) {
-	if f.listProgenySecretsErr != nil {
-		return nil, f.listProgenySecretsErr
+	if cfg.getGroupMembershipErr != nil {
+		hs.OnGetGroupMembership = func(ctx context.Context, groupID, memberType, memberID string) (*store.GroupMember, error) {
+			return nil, cfg.getGroupMembershipErr
+		}
 	}
-	return f.Store.ListProgenySecrets(ctx, ancestry)
+	if cfg.listProgenySecretsErr != nil {
+		hs.OnListProgenySecrets = func(ctx context.Context, ancestry []string) ([]store.Secret, error) {
+			return nil, cfg.listProgenySecretsErr
+		}
+	}
+	if cfg.getDelegationEdgesErr != nil {
+		hs.OnGetDelegationEdgesForDelegate = func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
+			if cfg.getDelegationEdgesDelegateID == "" || delegateID == cfg.getDelegationEdgesDelegateID {
+				return nil, cfg.getDelegationEdgesErr
+			}
+			return base.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
+		}
+	}
+	if cfg.listRoleBindingsErr != nil {
+		hs.OnListRoleBindingsForPrincipals = func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
+			matched := cfg.listRoleBindingsPrincipalID == ""
+			for _, p := range principals {
+				if p.ID == cfg.listRoleBindingsPrincipalID {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				n := counts.listRoleBindingsCalls.Add(1)
+				if cfg.listRoleBindingsAfter == 0 || n > cfg.listRoleBindingsAfter {
+					return nil, cfg.listRoleBindingsErr
+				}
+			}
+			return base.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+		}
+	}
+	return hs, counts
 }
 
 // TestAuthz_IsIndeterminate_Step0cKindReadError proves that a store error
@@ -364,11 +371,10 @@ func TestAuthz_IsIndeterminate_Step0cKindReadError(t *testing.T) {
 	assert.False(t, d.IsIndeterminate(), "a genuine test-admin policy deny must not be indeterminate")
 
 	// Fault: account-status gate's GetUser (call 1) succeeds; step 0c kind read (call 2) fails.
-	failing := &authzLookupFaultStore{
-		Store:        s,
+	failing, _ := newAuthzLookupFaultStore(s, authzLookupFaultConfig{
 		getUserErr:   errors.New("injected step-0c kind read failure"),
 		getUserAfter: 1,
-	}
+	})
 	svc := NewAuthzService(failing, slog.Default())
 	setAuthzTestAdminTier(svc, func(string) bool { return true }, time.Now)
 
@@ -420,10 +426,9 @@ func TestAuthz_IsIndeterminate_HubMemberLookupError(t *testing.T) {
 	assert.False(t, d.IsIndeterminate(), "non-member policy deny must not be indeterminate")
 
 	t.Run("GetGroupBySlug_error", func(t *testing.T) {
-		failing := &authzLookupFaultStore{
-			Store:             s,
+		failing, _ := newAuthzLookupFaultStore(s, authzLookupFaultConfig{
 			getGroupBySlugErr: errors.New("injected GetGroupBySlug failure"),
-		}
+		})
 		d := NewAuthzService(failing, slog.Default()).CheckAccess(ctx, memberIdent, saRes, ActionAssign)
 		assert.False(t, d.Allowed)
 		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
@@ -431,10 +436,9 @@ func TestAuthz_IsIndeterminate_HubMemberLookupError(t *testing.T) {
 	})
 
 	t.Run("GetGroupMembership_error", func(t *testing.T) {
-		failing := &authzLookupFaultStore{
-			Store:                 s,
+		failing, _ := newAuthzLookupFaultStore(s, authzLookupFaultConfig{
 			getGroupMembershipErr: errors.New("injected GetGroupMembership failure"),
-		}
+		})
 		d := NewAuthzService(failing, slog.Default()).CheckAccess(ctx, memberIdent, saRes, ActionAssign)
 		assert.False(t, d.Allowed)
 		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
@@ -446,11 +450,10 @@ func TestAuthz_IsIndeterminate_HubMemberLookupError(t *testing.T) {
 		// does not warm kindCache). Call 1 is the account-status gate GetUser;
 		// call 2 is kindForPrincipal inside isCurrentHubMember ->
 		// testAdminPrincipalLive.
-		failing := &authzLookupFaultStore{
-			Store:        s,
+		failing, counts := newAuthzLookupFaultStore(s, authzLookupFaultConfig{
 			getUserErr:   errors.New("injected hub-member kind read failure"),
 			getUserAfter: 1,
-		}
+		})
 		d := NewAuthzService(failing, slog.Default()).Decide(ctx, AuthzRequest{
 			Principal:  principalContextForIdentity(nonMemberIdent),
 			Credential: credentialContextForIdentity(nonMemberIdent),
@@ -461,7 +464,7 @@ func TestAuthz_IsIndeterminate_HubMemberLookupError(t *testing.T) {
 		assert.False(t, d.Allowed)
 		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
 		assert.True(t, d.IsIndeterminate())
-		assert.Equal(t, int32(2), failing.getUserCalls.Load(), "must reach isCurrentHubMember's kind read (2nd GetUser call)")
+		assert.Equal(t, int32(2), counts.getUserCalls.Load(), "must reach isCurrentHubMember's kind read (2nd GetUser call)")
 		r := relationshipResult(t, d, RelationshipRuleHubMemberSAAssign)
 		assert.Equal(t, "hub membership lookup failed", r.Detail)
 	})
@@ -517,10 +520,9 @@ func TestAuthz_IsIndeterminate_ProgenySourceLookupError(t *testing.T) {
 	assert.False(t, d.IsIndeterminate(), "unshared secret policy deny must not be indeterminate")
 
 	// Fault: ListProgenySecrets returns a store error.
-	failing := &authzLookupFaultStore{
-		Store:                 f.store,
+	failing, _ := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
 		listProgenySecretsErr: errors.New("injected ListProgenySecrets failure"),
-	}
+	})
 	svc := NewAuthzService(failing, slog.Default())
 	d = decidePerm(svc, agent, Resource{Type: "secret", ID: secretID}, ActionRead, permissionProjectSecretRead, false)
 	assert.False(t, d.Allowed)
@@ -611,11 +613,10 @@ func TestAuthz_IsIndeterminate_RelationshipSourceActiveLookupError(t *testing.T)
 			Ancestry:  []string{activeRoot, errUserID},
 			Scopes:    allRegisteredAgentScopes(),
 		}}
-		failing := &authzLookupFaultStore{
-			Store:        f.store,
+		failing, _ := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
 			getUserErr:   errors.New("injected source user GetUser failure"),
 			getUserErrID: errUserID,
-		}
+		})
 		svc := NewAuthzService(failing, slog.Default())
 		releaseBuiltinProgenyAdapter(t, svc, "secret")
 		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
@@ -630,11 +631,10 @@ func TestAuthz_IsIndeterminate_RelationshipSourceActiveLookupError(t *testing.T)
 	})
 
 	t.Run("agent_owner_GetAgent_error", func(t *testing.T) {
-		failing := &authzLookupFaultStore{
-			Store:         f.store,
+		failing, _ := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
 			getAgentErr:   errors.New("injected source agent GetAgent failure"),
 			getAgentErrID: ownerAgentID,
-		}
+		})
 		svc := newSvc(failing)
 		d := decidePerm(svc, reader, Resource{Type: "secret", ID: "rsa-s-agent"}, ActionRead, permissionProjectSecretRead, false)
 		assert.False(t, d.Allowed)
@@ -660,11 +660,10 @@ func TestAuthz_IsIndeterminate_RelationshipSourceActiveLookupError(t *testing.T)
 			Ancestry:  []string{activeRoot, ownerAgent2ID},
 			Scopes:    allRegisteredAgentScopes(),
 		}}
-		failing := &authzLookupFaultStore{
-			Store:        f.store,
+		failing, _ := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
 			getUserErr:   errors.New("injected agent root GetUser failure"),
 			getUserErrID: agentRootID,
-		}
+		})
 		svc := NewAuthzService(failing, slog.Default())
 		releaseBuiltinProgenyAdapter(t, svc, "secret")
 		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
@@ -742,11 +741,10 @@ func TestAuthz_IsIndeterminate_RelationshipSourceDelegationLookupError(t *testin
 	assert.False(t, d.IsIndeterminate(), "delegator lacking permission must not be indeterminate")
 
 	t.Run("walkDelegationChain_store_error", func(t *testing.T) {
-		failing := &authzLookupFaultStore{
-			Store:                        f.store,
+		failing, _ := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
 			getDelegationEdgesErr:        errors.New("injected GetDelegationEdgesForDelegate failure"),
 			getDelegationEdgesDelegateID: okAgentID,
-		}
+		})
 		svc := newSvc(failing)
 		d := decidePerm(svc, reader, Resource{Type: "secret", ID: "rsd-s-ok"}, ActionRead, permissionProjectSecretRead, true)
 		assert.False(t, d.Allowed)
@@ -759,18 +757,17 @@ func TestAuthz_IsIndeterminate_RelationshipSourceDelegationLookupError(t *testin
 	t.Run("GetAgent_store_error", func(t *testing.T) {
 		// Call 1 is relationshipSourceActive's GetAgent(okAgentID) (succeeds);
 		// call 2 is relationshipSourceDelegationHolds's GetAgent(okAgentID) (fails).
-		failing := &authzLookupFaultStore{
-			Store:         f.store,
+		failing, counts := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
 			getAgentErr:   errors.New("injected delegation-holds GetAgent failure"),
 			getAgentErrID: okAgentID,
 			getAgentAfter: 1,
-		}
+		})
 		svc := newSvc(failing)
 		d := decidePerm(svc, reader, Resource{Type: "secret", ID: "rsd-s-ok"}, ActionRead, permissionProjectSecretRead, true)
 		assert.False(t, d.Allowed)
 		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
 		assert.True(t, d.IsIndeterminate())
-		assert.Equal(t, int32(2), failing.getAgentCalls.Load(), "must succeed in relationshipSourceActive (call 1) and fail in relationshipSourceDelegationHolds (call 2)")
+		assert.Equal(t, int32(2), counts.getAgentCalls.Load(), "must succeed in relationshipSourceActive (call 1) and fail in relationshipSourceDelegationHolds (call 2)")
 		r := relationshipResult(t, d, RelationshipRuleProgeny)
 		assert.Equal(t, "sharing source owner agent lookup failed", r.Detail)
 	})
@@ -814,12 +811,11 @@ func TestAuthz_IsIndeterminate_RelationshipSourceDelegationLookupError(t *testin
 		// ProjectTargetAdmission for the owner candidate (fails ->
 		// errCeilingProjectAccessFault -> walk returns err=nil,
 		// cause=DenyCauseResolutionError).
-		failing := &authzLookupFaultStore{
-			Store:                       f.store,
+		failing, counts := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
 			listRoleBindingsErr:         errors.New("injected delegator project-access binding failure"),
 			listRoleBindingsPrincipalID: relOwnerUserID,
 			listRoleBindingsAfter:       3,
-		}
+		})
 		svc := NewAuthzService(failing, slog.Default())
 		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
 			kind:  "template",
@@ -837,7 +833,7 @@ func TestAuthz_IsIndeterminate_RelationshipSourceDelegationLookupError(t *testin
 		assert.False(t, d.Allowed)
 		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
 		assert.True(t, d.IsIndeterminate())
-		assert.GreaterOrEqual(t, failing.listRoleBindingsCalls.Load(), int32(4), "must reach stage-2c project-access binding read (4th call)")
+		assert.GreaterOrEqual(t, counts.listRoleBindingsCalls.Load(), int32(4), "must reach stage-2c project-access binding read (4th call)")
 		r := relationshipResult(t, d, RelationshipRuleProgeny)
 		assert.Equal(t, "sharing source owner agent delegation lookup failed", r.Detail)
 	})
@@ -896,10 +892,9 @@ func TestAuthz_IsIndeterminate_CeilingUserHopRelationshipLookupFault(t *testing.
 	assert.False(t, Decision{Allowed: false, DenyCause: detCause}.IsIndeterminate())
 
 	// Fault: GetGroupMembership fails during userRelationshipAuthority and the ceiling walk.
-	failing := &authzLookupFaultStore{
-		Store:                 f.store,
+	failing, _ := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
 		getGroupMembershipErr: errors.New("injected ceiling hub-member GetGroupMembership failure"),
-	}
+	})
 	svc := NewAuthzService(failing, slog.Default())
 
 	ok, _, err = svc.userRelationshipAuthority(ctx, memberUser, saRes, ActionAssign, "gcp_service_account.assign")
