@@ -62,13 +62,13 @@ func TestMessageDeliveryStatus_AuthzAndExperiment(t *testing.T) {
 
 	// Create a group conversation in projectID so readerUser has conversation read access.
 	groupConv := &store.Conversation{
-		ID:        api.NewUUID(),
-		Kind:      "group",
-		ProjectID: &projectID,
-		Title:     "delivery-test-group",
-		CreatedBy: senderUser.ID,
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
+		ID:             api.NewUUID(),
+		Kind:           "group",
+		Surface:        "native",
+		ProjectID:      &projectID,
+		DisplayName:    "delivery-test-group",
+		CreatedAt:      time.Now().UTC(),
+		LastActivityAt: time.Now().UTC(),
 	}
 	require.NoError(t, s.CreateConversation(ctx, groupConv))
 
@@ -121,7 +121,6 @@ func TestMessageDeliveryStatus_AuthzAndExperiment(t *testing.T) {
 		req = req.WithContext(contextWithIdentity(req.Context(), &testAgentIdentity{
 			id:        a.ID,
 			projectID: a.ProjectID,
-			scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
 		}))
 		rr := httptest.NewRecorder()
 		srv.handleMessageRoutes(rr, req)
@@ -207,7 +206,7 @@ func TestBrokerMessageDeliveryOutcomeMapping_AndUnknownFields(t *testing.T) {
 
 	postRaw := func(rawBody string) (*httptest.ResponseRecorder, messageDeliveryFailuresResponse) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/runtime-brokers/"+target.RuntimeBrokerID+"/message-failures", bytes.NewBufferString(rawBody))
-		req = req.WithContext(contextWithBrokerIdentity(req.Context(), &testBrokerIdentity{brokerID: target.RuntimeBrokerID}))
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(target.RuntimeBrokerID)))
 		rr := httptest.NewRecorder()
 		srv.handleBrokerMessageFailures(rr, req, target.RuntimeBrokerID)
 		var resp messageDeliveryFailuresResponse
