@@ -471,7 +471,7 @@ func TestTest_PerStep(t *testing.T) {
 		Mode:     store.MessagePolicyModeShadow,
 		Steps:    steps,
 		OnFailed: store.MessagePolicyOutcomeReject,
-		Sample:   &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "SECRET"},
+		Sample:   &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "TOP_SECRET"},
 	})
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	var shadowTestResp TestMessagePolicyResponse
