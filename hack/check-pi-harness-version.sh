@@ -2,8 +2,8 @@
 # Checks that harnesses/pi/Dockerfile's default ARG PI_VERSION matches the
 # pinned @earendil-works/pi-coding-agent version in harnesses/pi/package.json
 # and harnesses/pi/package-lock.json, and that the lockfile carries verified
-# https:// tarballs and integrity hashes while the Dockerfile keeps npm ci
-# and --ignore-scripts.
+# https://registry.npmjs.org/ tarballs and sha512- integrity hashes while the
+# Dockerfile keeps the locked-path guard, npm ci, and --ignore-scripts.
 #
 # Why: harnesses/pi/Dockerfile only takes the locked `npm ci` path when
 # PI_VERSION equals package.json's pinned version; a package-only bump (such
@@ -67,13 +67,15 @@ const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const errors = [];
 
 const dockerfile = fs.readFileSync(dockerfilePath, 'utf8');
+const code = dockerfile.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
 
-const argMatches = [...dockerfile.matchAll(/^[ \t]*ARG[ \t]+PI_VERSION=([^\s#]+)/gm)];
+const declMatches = [...code.matchAll(/^[ \t]*(?:ARG|ENV)\b[^\n]*\bPI_VERSION\b/gim)];
+const argMatches = [...code.matchAll(/^[ \t]*ARG[ \t]+PI_VERSION=([^\s#]+)/gim)];
 let dockerVer = null;
 if (argMatches.length === 0) {
   errors.push(`${dockerfilePath}: missing "ARG PI_VERSION=<X.Y.Z>"`);
-} else if (argMatches.length > 1) {
-  errors.push(`${dockerfilePath}: multiple "ARG PI_VERSION=..." declarations found (${argMatches.length})`);
+} else if (declMatches.length !== 1 || argMatches.length !== 1) {
+  errors.push(`${dockerfilePath}: multiple ARG/ENV PI_VERSION declarations found (${Math.max(declMatches.length, argMatches.length)})`);
 } else {
   dockerVer = argMatches[0][1];
   if (!SEMVER_RE.test(dockerVer)) {
@@ -81,16 +83,19 @@ if (argMatches.length === 0) {
   }
 }
 
-if (/@latest|:latest|PI_VERSION=latest/i.test(dockerfile)) {
+if (/@latest|:latest|PI_VERSION=latest/i.test(code)) {
   errors.push(`${dockerfilePath}: floating "latest" tag is forbidden`);
 }
-if (!dockerfile.includes('--ignore-scripts')) {
-  errors.push(`${dockerfilePath}: missing --ignore-scripts flag on npm install/ci`);
+if (!/\bif\s+\[\s*"\$\{PI_VERSION\}"\s*=\s*"\$\{locked_ver\}"\s*\]/.test(code)) {
+  errors.push(`${dockerfilePath}: missing locked-path guard 'if [ "\${PI_VERSION}" = "\${locked_ver}" ]'`);
 }
-if (!dockerfile.includes('npm ci')) {
-  errors.push(`${dockerfilePath}: missing "npm ci" locked install path`);
+if (!/\bnpm ci\b[^\n]*--ignore-scripts/.test(code)) {
+  errors.push(`${dockerfilePath}: npm ci must use --ignore-scripts`);
 }
-if (!dockerfile.includes(`${PKG_NAME}@\${PI_VERSION}`)) {
+if (!/\bnpm install -g\b[^\n]*--ignore-scripts/.test(code)) {
+  errors.push(`${dockerfilePath}: npm install -g must use --ignore-scripts`);
+}
+if (!code.includes(`${PKG_NAME}@\${PI_VERSION}`)) {
   errors.push(`${dockerfilePath}: missing "${PKG_NAME}@\${PI_VERSION}" reference`);
 }
 
@@ -146,11 +151,11 @@ if (lock) {
 
     for (const [entryPath, entry] of Object.entries(packages)) {
       if (entryPath === '') continue;
-      if (!entry || typeof entry.resolved !== 'string' || !entry.resolved.startsWith('https://')) {
-        errors.push(`${lockPath}: ${entryPath} missing https:// resolved tarball URL`);
+      if (!entry || typeof entry.resolved !== 'string' || !entry.resolved.startsWith('https://registry.npmjs.org/')) {
+        errors.push(`${lockPath}: ${entryPath} resolved URL must start with https://registry.npmjs.org/`);
       }
-      if (!entry || typeof entry.integrity !== 'string' || !entry.integrity.startsWith('sha')) {
-        errors.push(`${lockPath}: ${entryPath} missing sha* integrity hash`);
+      if (!entry || typeof entry.integrity !== 'string' || !entry.integrity.startsWith('sha512-')) {
+        errors.push(`${lockPath}: ${entryPath} missing sha512- integrity hash`);
       }
     }
   }
@@ -176,30 +181,55 @@ self_test() {
     local name="$1" dver="$2" pver="$3" lroot="$4" lver="$5" linteg="$6" lres="$7" extra_flags="${8:-ok}"
     local dir="$tmp/$name"
     mkdir -p "$dir"
-    if [[ "$extra_flags" == "no-arg" ]]; then
-      cat >"$dir/Dockerfile" <<'DOCKER'
+
+    local arg_lines="ARG PI_VERSION=${dver}"
+    local guard_line='if [ "${PI_VERSION}" = "${locked_ver}" ]; then \'
+    local ci_line='     npm ci --prefix /opt/scion-pi --omit=dev --ignore-scripts --no-audit --no-fund \'
+    local global_line='     npm install -g --ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@${PI_VERSION}"; \'
+
+    case "$extra_flags" in
+      ok) ;;
+      no-arg)
+        arg_lines=""
+        ;;
+      lowercase-arg-override)
+        arg_lines=$'ARG PI_VERSION='"${dver}"$'\narg PI_VERSION=1.3.0'
+        ;;
+      env-override)
+        arg_lines=$'ARG PI_VERSION='"${dver}"$'\nENV PI_VERSION=1.3.0'
+        ;;
+      no-ignore-scripts-ci)
+        ci_line='     npm ci --prefix /opt/scion-pi --omit=dev --no-audit --no-fund \'
+        ;;
+      no-ignore-scripts-global)
+        global_line='     npm install -g --no-audit --no-fund "@earendil-works/pi-coding-agent@${PI_VERSION}"; \'
+        ;;
+      no-npm-ci)
+        ci_line='     npm install --prefix /opt/scion-pi --omit=dev --ignore-scripts --no-audit --no-fund \'
+        ;;
+      broken-if-guard)
+        guard_line='if false; then \'
+        ;;
+      *)
+        echo "self-test internal error: unknown extra_flags=$extra_flags" >&2
+        return 1
+        ;;
+    esac
+
+    cat >"$dir/Dockerfile" <<DOCKER
 FROM \${BASE_IMAGE}
-RUN npm ci --ignore-scripts && echo "@earendil-works/pi-coding-agent@${PI_VERSION}"
+${arg_lines}
+# --ignore-scripts: install no lifecycle scripts from the dependency tree.
+# Default builds (matching package.json) install via \`npm ci\` from the committed
+# package-lock.json so every transitive dependency is pinned to a verified
+RUN locked_ver="\$(node -p "require('/opt/scion-pi/package.json').dependencies['@earendil-works/pi-coding-agent']")" \\
+  && ${guard_line}
+  ${ci_line}
+     && ln -sf /opt/scion-pi/node_modules/.bin/pi /usr/local/bin/pi; \\
+   else \\
+  ${global_line}
+   fi
 DOCKER
-    elif [[ "$extra_flags" == "no-ignore-scripts" ]]; then
-      cat >"$dir/Dockerfile" <<DOCKER
-FROM \${BASE_IMAGE}
-ARG PI_VERSION=${dver}
-RUN npm ci && echo "@earendil-works/pi-coding-agent@\${PI_VERSION}"
-DOCKER
-    elif [[ "$extra_flags" == "no-npm-ci" ]]; then
-      cat >"$dir/Dockerfile" <<DOCKER
-FROM \${BASE_IMAGE}
-ARG PI_VERSION=${dver}
-RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@\${PI_VERSION}"
-DOCKER
-    else
-      cat >"$dir/Dockerfile" <<DOCKER
-FROM \${BASE_IMAGE}
-ARG PI_VERSION=${dver}
-RUN npm ci --ignore-scripts && echo "@earendil-works/pi-coding-agent@\${PI_VERSION}"
-DOCKER
-    fi
 
     cat >"$dir/package.json" <<PKG
 {
@@ -245,9 +275,15 @@ LOCK
     "floating-latest-arg|latest|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|ok|1"
     "missing-integrity|1.6.1|1.6.1|1.6.1|1.6.1||${ok_res}|ok|1"
     "insecure-http-resolved|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|http://example.com/pi.tgz|ok|1"
+    "non-npmjs-resolved|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|https://evil.example/pi.tgz|ok|1"
+    "weak-sha1-integrity|1.6.1|1.6.1|1.6.1|1.6.1|sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA=|${ok_res}|ok|1"
     "missing-arg|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|no-arg|1"
-    "missing-ignore-scripts|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|no-ignore-scripts|1"
+    "lowercase-arg-override|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|lowercase-arg-override|1"
+    "env-override|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|env-override|1"
+    "missing-ignore-scripts-ci|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|no-ignore-scripts-ci|1"
+    "missing-ignore-scripts-global|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|no-ignore-scripts-global|1"
     "missing-npm-ci|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|no-npm-ci|1"
+    "broken-locked-if-guard|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|broken-if-guard|1"
   )
 
   local c name dver pver lroot lver linteg lres extra want got failed=0
