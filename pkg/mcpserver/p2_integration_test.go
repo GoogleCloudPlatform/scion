@@ -811,6 +811,190 @@ func testIntegrationP2ShutdownDrainsInFlightWaitForMessages(t *testing.T, mode m
 	}
 }
 
+// TestIntegration_P2_ShutdownWithoutCursorCapturesHead verifies that
+// wait_for_messages called without a cursor captures the conversation head at
+// call start and returns that cursor on graceful shutdown in both embedded and
+// standalone modes, so a client retry does not start from a newer head and
+// skip messages.
+func TestIntegration_P2_ShutdownWithoutCursorCapturesHead(t *testing.T) {
+	for _, mode := range []mcpMode{modeEmbedded, modeStandalone} {
+		t.Run(string(mode), func(t *testing.T) {
+			runP2ShutdownWithoutCursor(t, mode)
+		})
+	}
+}
+
+func runP2ShutdownWithoutCursor(t *testing.T, mode mcpMode) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	hubSrv, st, ops := newIntegrationHub(t)
+	setMCPServerExperiment(t, ctx, st, ops, true)
+
+	user := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "drain-nocursor@example.com",
+		DisplayName: "Drain NoCursor",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	hubMemberRole, err := st.GetRoleDefinitionByName(ctx, "hub-member", store.RoleScopeSystem)
+	if err != nil {
+		t.Fatalf("GetRoleDefinitionByName: %v", err)
+	}
+	if _, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		PrincipalType:    "user",
+		PrincipalID:      user.ID,
+		RoleDefinitionID: hubMemberRole.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        user.ID,
+	}); err != nil {
+		t.Fatalf("CreateRoleBinding: %v", err)
+	}
+
+	userJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      user.ID,
+		Email:       user.Email,
+		DisplayName: user.DisplayName,
+		Role:        user.Role,
+		ClientType:  hub.ClientTypeCLI,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken: %v", err)
+	}
+
+	inProcHub := &http.Client{Transport: &mcpserver.InProcessTransport{Handler: hubSrv.Handler()}}
+	userHub, err := hubclient.New("http://in-process",
+		hubclient.WithHTTPClient(inProcHub),
+		hubclient.WithBearerToken(userJWT),
+		hubclient.WithTransportAuth(nil, 0),
+	)
+	if err != nil {
+		t.Fatalf("hubclient.New: %v", err)
+	}
+	proj, err := userHub.Projects().Create(ctx, &hubclient.CreateProjectRequest{Name: "Drain NoCursor Proj", Slug: "drain-nocursor-proj"})
+	if err != nil {
+		t.Fatalf("Projects.Create: %v", err)
+	}
+	agent := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "drain-nocursor-agent",
+		Name:            "drain-nocursor-agent",
+		ProjectID:       proj.ID,
+		OwnerID:         user.ID,
+		CreatedBy:       user.ID,
+		RuntimeBrokerID: uuid.NewString(),
+		Phase:           "running",
+		MessageMode:     "project",
+		RunID:           "run-drain-nocursor-1",
+	}
+	if err := st.CreateAgent(ctx, agent); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	sendResp, err := userHub.ProjectAgents(proj.ID).SendStructuredMessageWithOptions(ctx, agent.Slug, &messages.StructuredMessage{
+		Version: messages.Version,
+		Msg:     "initial message before cursorless wait",
+		Type:    messages.TypeInstruction,
+	}, hubclient.SendMessageOptions{})
+	if err != nil {
+		t.Fatalf("seed message: %v", err)
+	}
+	headWatch, err := userHub.Conversations().Watch(ctx, sendResp.ConversationID, hubclient.WatchOptions{
+		Filter:    "others",
+		Immediate: true,
+	})
+	if err != nil || headWatch.NextCursor == "" {
+		t.Fatalf("initial head Watch: res=%+v err=%v", headWatch, err)
+	}
+	wantHeadCursor := headWatch.NextCursor
+
+	endpoint, mcpSrv, cleanup := startMCPServerForModeWithOpts(t, ctx, mode, hubSrv, nil, func(o *mcpserver.Options) {
+		o.ShutdownContext = func(parent context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(parent, 5*time.Second)
+		}
+	})
+	defer cleanup()
+
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "p2-shutdown-nocursor-client", Version: "1.0"}, nil)
+	sess, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: endpoint,
+		HTTPClient: &http.Client{
+			Transport: &headerRoundTripper{
+				base:    &http.Transport{DisableKeepAlives: true},
+				headers: map[string]string{"Authorization": "Bearer " + userJWT},
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	// Launch wait_for_messages WITHOUT a cursor.
+	type waitResult struct {
+		res *mcp.CallToolResult
+		err error
+	}
+	waitDone := make(chan waitResult, 1)
+	go func() {
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name: "wait_for_messages",
+			Arguments: map[string]any{
+				"conversation_id": sendResp.ConversationID,
+				"timeout_seconds": 30,
+			},
+		})
+		waitDone <- waitResult{res: res, err: err}
+	}()
+	time.Sleep(250 * time.Millisecond)
+
+	if mode == modeEmbedded {
+		hubSrv.BeginShutdown()
+	}
+	mcpSrv.BeginShutdown()
+	srvDone := make(chan struct{})
+	go func() {
+		cleanup()
+		close(srvDone)
+	}()
+
+	select {
+	case <-srvDone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("mode=%s: mcpSrv.Serve did not drain within 5s", mode)
+	}
+
+	select {
+	case wr := <-waitDone:
+		if wr.err != nil {
+			t.Fatalf("mode=%s: cursorless wait_for_messages returned transport error on shutdown: %v", mode, wr.err)
+		}
+		if wr.res == nil || wr.res.IsError {
+			t.Fatalf("mode=%s: cursorless wait_for_messages returned tool error on shutdown: %+v", mode, wr.res)
+		}
+		var out mcpserver.WaitForMessagesOutput
+		if err := json.Unmarshal([]byte(wr.res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+			t.Fatalf("mode=%s: unmarshal WaitForMessagesOutput: %v", mode, err)
+		}
+		if len(out.Messages) != 0 {
+			t.Fatalf("mode=%s: expected empty Messages on shutdown, got %+v", mode, out.Messages)
+		}
+		if out.NextCursor != wantHeadCursor {
+			t.Fatalf("mode=%s: shutdown NextCursor = %q, want call-start head %q", mode, out.NextCursor, wantHeadCursor)
+		}
+		if mode == modeStandalone && !out.TimedOut {
+			t.Fatalf("mode=%s: expected TimedOut=true on standalone shutdown, got %+v", mode, out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("mode=%s: cursorless wait_for_messages did not end on shutdown", mode)
+	}
+}
+
 // TestIntegration_P2_GroupConversationSendAndWait exercises:
 //   - R1: send_message{conversation_id} to a project group conversation backed
 //     by a real WebChatStore (both user JWT and UAT), read_messages sees it,

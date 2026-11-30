@@ -486,13 +486,45 @@ func (s *Server) handleWaitForMessages(ctx context.Context, req *mcp.CallToolReq
 		}()
 	}
 
+	watchCtx = withClientNameFromRequest(watchCtx, req, auth.UserAgent)
+
+	// When the caller omits cursor, capture the conversation head cursor at call
+	// start so that (a) messages committed between head capture and the long-poll
+	// are not skipped, and (b) if graceful shutdown interrupts the wait, we
+	// return a next_cursor positioned at the call-start head rather than ""
+	// (preventing a client retry from jumping to a newer head and skipping
+	// messages).
+	if cursor == "" {
+		headRes, headErr := s.backend.Watch(watchCtx, auth.Credential, in.ConversationID, hubclient.WatchOptions{
+			Filter:    filter,
+			Immediate: true,
+		})
+		if headErr != nil {
+			if shutdownTriggered.Load() || (s.shuttingDown.Load() && watchCtx.Err() != nil) {
+				out := WaitForMessagesOutput{
+					Messages:   []MessageDTO{},
+					NextCursor: cursor,
+					TimedOut:   true,
+					Truncated:  false,
+				}
+				s.auditToolCall(req, auth, "wait_for_messages", in.ConversationID, "shutdown", http.StatusOK, time.Since(start))
+				return jsonToolResult(out), out, nil
+			}
+			status := hubStatusCode(headErr)
+			s.auditToolCall(req, auth, "wait_for_messages", in.ConversationID, "error", status, time.Since(start))
+			return toolErrorResult(formatHubToolError(headErr)), WaitForMessagesOutput{}, nil
+		}
+		if headRes != nil && headRes.NextCursor != "" {
+			cursor = headRes.NextCursor
+		}
+	}
+
 	watchOpts := hubclient.WatchOptions{
 		Cursor: cursor,
 		Filter: filter,
 		Wait:   time.Duration(waitSec) * time.Second,
 	}
 
-	watchCtx = withClientNameFromRequest(watchCtx, req, auth.UserAgent)
 	wRes, err := s.backend.Watch(watchCtx, auth.Credential, in.ConversationID, watchOpts)
 	if err != nil {
 		if shutdownTriggered.Load() || (s.shuttingDown.Load() && watchCtx.Err() != nil) {

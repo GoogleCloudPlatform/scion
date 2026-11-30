@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -48,6 +49,7 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 	"github.com/knadh/koanf/v2"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -1887,6 +1889,31 @@ func TestIntegration_VisitorSendAndWatchOwnDM(t *testing.T) {
 			}
 			if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "403") {
 				t.Fatalf("%s: expected 403 refusal, got: %s", tc.name, text)
+			}
+		}
+	})
+
+	// 8f. MCP resource templates scion://conversations/{id} and
+	// scion://conversations/{id}/messages/{mid} rely on Hub routes that refuse
+	// visitors (GET /api/v1/conversations/{id} and .../messages/{mid}), so all
+	// resource reads by a visitor are consistently refused with CodeResourceForbidden.
+	t.Run("resources_refused_for_visitor", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			uri  string
+		}{
+			{"own DM metadata", "scion://conversations/" + sendOut.ConversationID},
+			{"own DM message", "scion://conversations/" + sendOut.ConversationID + "/messages/" + sendOut.MessageID},
+			{"other user DM metadata", "scion://conversations/" + otherDM.ID},
+			{"group metadata", "scion://conversations/" + groupConv.ID},
+		} {
+			_, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: tc.uri})
+			if err == nil {
+				t.Fatalf("%s (%s): expected visitor refusal, got nil error", tc.name, tc.uri)
+			}
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != mcpserver.CodeResourceForbidden {
+				t.Fatalf("%s (%s): err = %v, want JSON-RPC %d (CodeResourceForbidden)", tc.name, tc.uri, err, mcpserver.CodeResourceForbidden)
 			}
 		}
 	})
