@@ -91,6 +91,31 @@ var messagingOperations = []OperationSpec{
 		},
 	},
 	{
+		ID:          "inbox.messages.stream",
+		Domain:      "inbox",
+		Description: "Stream best-effort inbox messages for the authenticated user across conversations over SSE (user.<id>.chat.message, user.<id>.chat.dm, user.<id>.message), carrying each message's per-conversation eventfeed cursor. Admits interactive sessions, dev credentials, user access tokens with inbox:read (each delivered message is additionally checked against the token's REST conversation read rules — agent:read for agent DMs, project:read for project topics, hub boundary for user-to-user DMs and projectless groups, project-boundary containment — every token strips session-only metadata, and streams terminate on token revocation or lost project membership), and project visitors while both federation.project_visitors and hub.mcp_server are enabled (delivering only messages in the visitor's own DMs with agents in projects where the visitor holds an active grant, and terminating on grant revocation or user suspension). Refuses agents, non-visitor federated users, and UATs without inbox:read with 403; unsupported methods get 405; 404 while hub.mcp_server is off",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointSSE, Pattern: "/api/v1/users/me/messages/stream", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver: "self-principal",
+		BasePermission:   "inbox.read",
+		Effects:          []SecurityEffect{EffectListScoped},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestUserMeMessagesStream_AuthAndExperiment"},
+		},
+		Bearer: BearerDisposition{
+			Kind:       BearerAdmit,
+			Target:     BearerTargetSelfRecord,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub},
+			Pin:        "TestUserMeMessagesStream_AuthAndExperiment",
+		},
+	},
+	{
 		ID:          "inbox.message.read",
 		Domain:      "inbox",
 		Description: "List and read the caller's own inbox messages. A project token lists only messages of its boundary project",

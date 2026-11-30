@@ -15,10 +15,16 @@
 package hubclient
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -47,6 +53,10 @@ type MessageService interface {
 
 	// ListChannels returns the registered message broker channels.
 	ListChannels(ctx context.Context) ([]MessageChannel, error)
+
+	// Stream opens the best-effort SSE inbox stream at
+	// GET /api/v1/users/me/messages/stream.
+	Stream(ctx context.Context) (*UserMessageStream, error)
 }
 
 // messageService is the implementation of MessageService.
@@ -152,4 +162,149 @@ func (s *messageService) ListChannels(ctx context.Context) ([]MessageChannel, er
 		return nil, fmt.Errorf("decoding message channels: %w", err)
 	}
 	return result.Channels, nil
+}
+
+// UserMessageStreamAttachment is an attachment reference carried on a
+// UserMessageStreamEvent from GET /api/v1/users/me/messages/stream.
+// JSON tags match Hub's AttachmentRef (id, name, mime, size).
+type UserMessageStreamAttachment struct {
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name"`
+	ContentType string `json:"mime,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+	URI         string `json:"uri,omitempty"`
+}
+
+// UserMessageStreamEvent is the JSON payload of a message frame on
+// GET /api/v1/users/me/messages/stream.
+type UserMessageStreamEvent struct {
+	ID             string                        `json:"id"`
+	ProjectID      string                        `json:"projectId"`
+	Sender         string                        `json:"sender"`
+	SenderID       string                        `json:"senderId"`
+	Recipient      string                        `json:"recipient"`
+	RecipientID    string                        `json:"recipientId"`
+	Msg            string                        `json:"msg"`
+	Type           string                        `json:"type"`
+	AgentID        string                        `json:"agentId"`
+	CreatedAt      time.Time                     `json:"createdAt"`
+	Channel        string                        `json:"channel,omitempty"`
+	ThreadID       string                        `json:"threadId,omitempty"`
+	ConversationID string                        `json:"conversationId,omitempty"`
+	Cursor         string                        `json:"cursor,omitempty"`
+	Attachments    []UserMessageStreamAttachment `json:"attachments,omitempty"`
+}
+
+// UserMessageStreamFrame is a single parsed SSE frame from UserMessageStream.
+type UserMessageStreamFrame struct {
+	// Kind is one of "message", "heartbeat", "timeout", or "error".
+	Kind     string
+	Message  *UserMessageStreamEvent
+	ErrorMsg string
+}
+
+// UserMessageStream reads Server-Sent Events from GET /api/v1/users/me/messages/stream.
+type UserMessageStream struct {
+	resp    *http.Response
+	scanner *bufio.Scanner
+}
+
+// NewUserMessageStream wraps an SSE *http.Response as a UserMessageStream.
+func NewUserMessageStream(resp *http.Response) *UserMessageStream {
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), watchStreamMaxFrameSize)
+	return &UserMessageStream{resp: resp, scanner: sc}
+}
+
+// Close closes the underlying HTTP response body.
+func (s *UserMessageStream) Close() error {
+	if s == nil || s.resp == nil || s.resp.Body == nil {
+		return nil
+	}
+	return s.resp.Body.Close()
+}
+
+// Next reads the next SSE frame from the stream. Returns io.EOF when the server
+// closes the stream cleanly.
+func (s *UserMessageStream) Next() (*UserMessageStreamFrame, error) {
+	if s == nil || s.scanner == nil {
+		return nil, io.EOF
+	}
+	var (
+		eventType string
+		dataLines []string
+	)
+	for s.scanner.Scan() {
+		line := s.scanner.Text()
+		if line == "" {
+			if eventType == "" && len(dataLines) == 0 {
+				continue
+			}
+			return parseUserMessageSSEFrame(eventType, strings.Join(dataLines, "\n"))
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		field, val, _ := strings.Cut(line, ":")
+		val = strings.TrimPrefix(val, " ")
+		switch field {
+		case "event":
+			eventType = val
+		case "data":
+			dataLines = append(dataLines, val)
+		}
+	}
+	if err := s.scanner.Err(); err != nil {
+		return nil, err
+	}
+	if eventType != "" || len(dataLines) > 0 {
+		return parseUserMessageSSEFrame(eventType, strings.Join(dataLines, "\n"))
+	}
+	return nil, io.EOF
+}
+
+func parseUserMessageSSEFrame(eventType, data string) (*UserMessageStreamFrame, error) {
+	if eventType == "" {
+		eventType = "message"
+	}
+	frame := &UserMessageStreamFrame{Kind: eventType}
+	switch eventType {
+	case "message":
+		var msg UserMessageStreamEvent
+		if err := json.Unmarshal([]byte(data), &msg); err != nil {
+			return nil, fmt.Errorf("hubclient: decode user messages SSE frame: %w", err)
+		}
+		frame.Message = &msg
+	case "error", "timeout":
+		var payload struct {
+			Message string `json:"message"`
+		}
+		if data != "" && json.Unmarshal([]byte(data), &payload) == nil && payload.Message != "" {
+			frame.ErrorMsg = payload.Message
+		} else {
+			frame.ErrorMsg = data
+		}
+	}
+	return frame, nil
+}
+
+// Stream opens the best-effort SSE inbox stream at GET /api/v1/users/me/messages/stream.
+func (s *messageService) Stream(ctx context.Context) (*UserMessageStream, error) {
+	headers := make(http.Header)
+	headers.Set("Accept", "text/event-stream")
+
+	reqCtx := apiclient.WithRequestTimeout(ctx, watchStreamTimeout)
+	resp, err := s.c.get(reqCtx, "/api/v1/users/me/messages/stream", headers)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, apiclient.CheckResponse(resp)
+	}
+	ct := resp.Header.Get("Content-Type")
+	if !strings.Contains(strings.ToLower(ct), "text/event-stream") {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("hubclient: unexpected content-type %q from user messages stream", ct)
+	}
+	return NewUserMessageStream(resp), nil
 }

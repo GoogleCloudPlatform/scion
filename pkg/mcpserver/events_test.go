@@ -264,16 +264,19 @@ func TestEvents_CapabilitiesListPollAndStreamUnit(t *testing.T) {
 		t.Fatalf("expected extension %q in capabilities, got %+v", EventsExtensionID, initRes.Capabilities.Extensions)
 	}
 
-	// 2. events/list returns conversation.message.created with poll and push delivery.
+	// 2. events/list returns conversation.message.created and inbox.message.created.
 	listRes, err := mcp.CallCustomMethod[*EventsListParams, *EventsListResult](ctx, sess, "events/list", &EventsListParams{})
 	if err != nil {
 		t.Fatalf("events/list: %v", err)
 	}
-	if listRes.ResultType != "complete" || len(listRes.Events) != 1 {
+	if listRes.ResultType != "complete" || len(listRes.Events) != 2 {
 		t.Fatalf("unexpected events/list result: %+v", listRes)
 	}
 	if listRes.Events[0].Name != EventNameConversationMessageCreated {
-		t.Fatalf("event name = %q, want %q", listRes.Events[0].Name, EventNameConversationMessageCreated)
+		t.Fatalf("event[0] name = %q, want %q", listRes.Events[0].Name, EventNameConversationMessageCreated)
+	}
+	if listRes.Events[1].Name != EventNameInboxMessageCreated {
+		t.Fatalf("event[1] name = %q, want %q", listRes.Events[1].Name, EventNameInboxMessageCreated)
 	}
 
 	// 3. events/poll: 410 resets to head with truncated:true; 400 -> -32602.
@@ -286,7 +289,7 @@ func TestEvents_CapabilitiesListPollAndStreamUnit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("events/poll (expired cursor): %v", err)
 	}
-	if !pollTrunc.Truncated || pollTrunc.Cursor != "cur-head" {
+	if !pollTrunc.Truncated || pollTrunc.Cursor == nil || *pollTrunc.Cursor != "cur-head" {
 		t.Fatalf("expected truncated=true and cursor=cur-head, got %+v", pollTrunc)
 	}
 

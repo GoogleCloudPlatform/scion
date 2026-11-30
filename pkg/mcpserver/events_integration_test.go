@@ -516,7 +516,10 @@ func TestIntegration_Events_B2_B3_B4_B5_B6(t *testing.T) {
 	// Resume stream from events/poll cursor.
 	f.agentReply(t, ctx, sendOut.ConversationID, "b4-via-stream")
 	b4Ctx, b4Cancel := context.WithCancel(ctx)
-	r4, ch4 := f.openStream(t, b4Ctx, f.endpoint, f.fullUAT.Token, sendOut.ConversationID, pollRes.Cursor)
+	if pollRes.Cursor == nil || *pollRes.Cursor == "" {
+		t.Fatalf("B4 events/poll returned nil/empty cursor")
+	}
+	r4, ch4 := f.openStream(t, b4Ctx, f.endpoint, f.fullUAT.Token, sendOut.ConversationID, *pollRes.Cursor)
 	<-ch4 // active
 	f4 := readNonHeartbeatIntSSEFrame(t, ch4, 3*time.Second, "B4 stream event")
 	if f4.Method != "notifications/events/event" {
@@ -597,7 +600,7 @@ func TestIntegration_Events_B2_B3_B4_B5_B6(t *testing.T) {
 	if err != nil {
 		t.Fatalf("B6 poll ahead cursor: %v", err)
 	}
-	if !pollAhead.Truncated || pollAhead.Cursor == "" || pollAhead.Cursor == aheadCursor {
+	if !pollAhead.Truncated || pollAhead.Cursor == nil || *pollAhead.Cursor == "" || *pollAhead.Cursor == aheadCursor {
 		t.Fatalf("B6 poll ahead cursor expected truncated=true and fresh head cursor, got %+v", pollAhead)
 	}
 

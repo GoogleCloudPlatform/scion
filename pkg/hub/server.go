@@ -8932,6 +8932,9 @@ func (s *Server) registerRoutes() {
 	// Profile inbox summary across categories (/users/me/inbox/summary)
 	s.mux.HandleFunc("/api/v1/users/me/inbox/summary", s.guarded("/api/v1/users/me/inbox/summary", s.handleUserMeInboxSummary))
 
+	// User-wide best-effort inbox message stream (/users/me/messages/stream, gated by hub.mcp_server)
+	s.mux.HandleFunc("/api/v1/users/me/messages/stream", s.guarded("/api/v1/users/me/messages/stream", s.handleUserMeMessagesStream))
+
 	// User-scoped template endpoints (/users/me/templates)
 	s.mux.HandleFunc("/api/v1/users/me/templates", s.guarded("/api/v1/users/me/templates", s.handleUserMeTemplates))
 	s.mux.HandleFunc("/api/v1/users/me/templates/", s.guarded("/api/v1/users/me/templates/", func(w http.ResponseWriter, r *http.Request) {

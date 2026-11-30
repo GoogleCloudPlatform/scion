@@ -142,21 +142,23 @@ type MessageSenderDTO struct {
 
 // MessageAttachmentDTO is the minimal attachment projection in MessageDTO.
 type MessageAttachmentDTO struct {
-	Name string `json:"name"`
-	URI  string `json:"uri,omitempty"`
+	Name        string `json:"name"`
+	URI         string `json:"uri,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
 }
 
 // MessageDTO is the stable MCP projection of a conversation message.
 // Raw store.Message rows are never returned directly on the MCP wire.
 type MessageDTO struct {
-	ID             string                 `json:"id"`
-	ConversationID string                 `json:"conversation_id"`
-	Sender         MessageSenderDTO       `json:"sender"`
-	Recipients     []string               `json:"recipients,omitempty"`
-	Text           string                 `json:"text"`
-	CreatedAt      time.Time              `json:"created_at"`
-	ResourceURI    string                 `json:"resource_uri,omitempty"`
-	Attachments    []MessageAttachmentDTO `json:"attachments,omitempty"`
+	ID                 string                 `json:"id"`
+	ConversationID     string                 `json:"conversation_id"`
+	ConversationCursor string                 `json:"conversation_cursor,omitempty"`
+	Sender             MessageSenderDTO       `json:"sender"`
+	Recipients         []string               `json:"recipients,omitempty"`
+	Text               string                 `json:"text"`
+	CreatedAt          time.Time              `json:"created_at"`
+	ResourceURI        string                 `json:"resource_uri,omitempty"`
+	Attachments        []MessageAttachmentDTO `json:"attachments,omitempty"`
 }
 
 // projectMessageDTO converts a Hub WatchEvent into a stable MessageDTO.
@@ -211,8 +213,52 @@ func projectHubMessageDTO(msg *hubclient.Message, convID string) MessageDTO {
 		dto.Attachments = make([]MessageAttachmentDTO, 0, len(msg.Attachments))
 		for _, a := range msg.Attachments {
 			dto.Attachments = append(dto.Attachments, MessageAttachmentDTO{
-				Name: a.Name,
-				URI:  a.Ref,
+				Name:        a.Name,
+				URI:         a.Ref,
+				ContentType: a.ContentType,
+			})
+		}
+	}
+	return dto
+}
+
+// projectInboxMessageDTO converts a hubclient.UserMessageStreamEvent from
+// GET /api/v1/users/me/messages/stream into a stable MessageDTO carrying the
+// message's conversation_id and per-conversation eventfeed cursor.
+func projectInboxMessageDTO(msg *hubclient.UserMessageStreamEvent) MessageDTO {
+	if msg == nil {
+		return MessageDTO{}
+	}
+	dto := MessageDTO{
+		ID:                 msg.ID,
+		ConversationID:     msg.ConversationID,
+		ConversationCursor: msg.Cursor,
+		Text:               msg.Msg,
+		CreatedAt:          msg.CreatedAt.UTC(),
+	}
+	if msg.ConversationID != "" && msg.ID != "" {
+		dto.ResourceURI = fmt.Sprintf("scion://conversations/%s/messages/%s", msg.ConversationID, msg.ID)
+	}
+	senderKind, senderDisplay := parsePrincipalLabel(msg.Sender)
+	dto.Sender = MessageSenderDTO{
+		Kind:    senderKind,
+		ID:      msg.SenderID,
+		Display: senderDisplay,
+	}
+	if msg.Recipient != "" {
+		dto.Recipients = []string{msg.Recipient}
+	}
+	if len(msg.Attachments) > 0 {
+		dto.Attachments = make([]MessageAttachmentDTO, 0, len(msg.Attachments))
+		for _, a := range msg.Attachments {
+			uri := a.URI
+			if uri == "" && a.ID != "" {
+				uri = "scion://attachment/" + a.ID
+			}
+			dto.Attachments = append(dto.Attachments, MessageAttachmentDTO{
+				Name:        a.Name,
+				URI:         uri,
+				ContentType: a.ContentType,
 			})
 		}
 	}
