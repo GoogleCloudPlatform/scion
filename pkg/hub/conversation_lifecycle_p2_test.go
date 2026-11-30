@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -735,30 +736,20 @@ func TestConversationLifecycle_GroupArchiveAndDelete_PositiveUAT(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
 
-type failingDMConversationsStore struct {
-	store.Store
-	fault *storeFaultSwitch
-	err   error
-}
-
-func (s *failingDMConversationsStore) GetConversationsByExternalRefs(ctx context.Context, surface string, refs []string) (map[string]*store.Conversation, error) {
-	if s.fault.Active() {
-		return nil, s.err
-	}
-	return s.Store.GetConversationsByExternalRefs(ctx, surface, refs)
-}
-
 func TestConversationLifecycle_ChatDMs_ConversationLookupFault(t *testing.T) {
 	ctx := context.Background()
 	srv, s, wcs, _, alice, _, _, agent, _ := setupLifecycleHub(t)
 
 	dmKey := makeDMKey(agent.ID, alice.ID)
 	_ = seedLifecycleDirectConversation(t, ctx, s, wcs, "native", dmKey, "user", alice.ID, "agent", agent.ID)
-	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *failingDMConversationsStore {
-		return &failingDMConversationsStore{
+	injectedErr := errors.New("injected conversations lookup failure")
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
 			Store: inner,
-			fault: f,
-			err:   errors.New("injected conversations lookup failure"),
+			Fault: f,
+			OnGetConversationsByExternalRefs: func(context.Context, string, []string) (map[string]*store.Conversation, error) {
+				return nil, injectedErr
+			},
 		}
 	})
 	fault.Arm()
