@@ -247,20 +247,19 @@ type rawUsage struct {
 // pendingStep buffers one in-progress Muse Code agent step until its tool
 // results arrive or the turn/run ends.
 type pendingStep struct {
-	sessionID       string
-	runID           string
-	responseID      string
-	timestamp       string
-	modelName       string
-	message         strings.Builder
-	reasoning       strings.Builder
-	toolCalls       []atifv18.ToolCall
-	toolCallIndex   map[string]bool
-	observations    []atifv18.ObservationResult
-	obsByCallID     map[string]int
-	metrics         *atifv18.Metrics
-	hasUsage        bool
-	hasModelResults bool
+	sessionID     string
+	runID         string
+	responseID    string
+	timestamp     string
+	modelName     string
+	message       strings.Builder
+	reasoning     strings.Builder
+	toolCalls     []atifv18.ToolCall
+	toolCallIndex map[string]bool
+	observations  []atifv18.ObservationResult
+	obsByCallID   map[string]int
+	metrics       *atifv18.Metrics
+	hasUsage      bool
 }
 
 func (p *pendingStep) hasContent() bool {
