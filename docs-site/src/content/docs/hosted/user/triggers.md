@@ -515,7 +515,7 @@ scion trigger github primary set acme/backend --project backend-prod
 
 ## GitHub
 
-When `hub.github_triggers` is enabled, GitHub App repository sources (`source_kind: "github"`) are configured from the project's **GitHub** page (`/projects/{id}/github`) rather than here. See [Working with GitHub](/scion/hosted/user/github/) for GitHub commands, event automations, unmatched-command replies, and how GitHub-managed rules appear on the Triggers page.
+When `hub.github_triggers` is enabled, GitHub triggers are usually configured from the project's **GitHub** page (`/projects/{id}/github`); CEL-only GitHub rules can still be written here or with `scion trigger`. See [Working with GitHub](/scion/hosted/user/github/) for GitHub commands, event automations, unmatched-command replies, and how GitHub-managed rules appear on the Triggers page.
 
 ## CLI Reference
 
