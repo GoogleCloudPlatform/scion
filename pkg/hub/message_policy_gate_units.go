@@ -310,7 +310,7 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 		// failed/chain_unsupported via the row's stored on_failed_reasons /
 		// on_failed. The next startup deletes the row.
 		if !p.HasChain() {
-			s.recordMessagePolicyLegacyRowSkipped(p)
+			s.recordMessagePolicyLegacyRowUnsupported(p)
 		}
 		var matchedIdxs []int
 		for ui := range units {

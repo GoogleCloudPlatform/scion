@@ -67,15 +67,15 @@ const (
 // OTelMessagePolicyMetrics exports content-free message policy counters and
 // latency histograms (consumer design §5.8).
 type OTelMessagePolicyMetrics struct {
-	evaluations          metric.Int64Counter
-	durationMs           metric.Float64Histogram
-	shadowDrops          metric.Int64Counter
-	admissionErrors      metric.Int64Counter
-	uncovered            metric.Int64Counter
-	selfExemptions       metric.Int64Counter
-	legacyRowsDeleted    metric.Int64Counter
-	legacyRowsSkipped    metric.Int64Counter
-	startupCleanupErrors metric.Int64Counter
+	evaluations           metric.Int64Counter
+	durationMs            metric.Float64Histogram
+	shadowDrops           metric.Int64Counter
+	admissionErrors       metric.Int64Counter
+	uncovered             metric.Int64Counter
+	selfExemptions        metric.Int64Counter
+	legacyRowsDeleted     metric.Int64Counter
+	legacyRowsUnsupported metric.Int64Counter
+	startupCleanupErrors  metric.Int64Counter
 }
 
 // NewOTelMessagePolicyMetrics constructs OTel instruments for the message
@@ -121,10 +121,10 @@ func NewOTelMessagePolicyMetrics(mp metric.MeterProvider) (*OTelMessagePolicyMet
 	if err != nil {
 		return nil, err
 	}
-	legacySkipped, err := meter.Int64Counter(
-		"scion.hub.message_policy.legacy_rows_skipped",
+	legacyUnsupported, err := meter.Int64Counter(
+		"scion.hub.message_policy.legacy_rows_unsupported",
 		metric.WithUnit("{policy}"),
-		metric.WithDescription("Old-format (chain IS NULL) message policies skipped by the runtime loader"),
+		metric.WithDescription("Old-format (chain IS NULL) message policies evaluated as failed/chain_unsupported by the runtime gate"),
 	)
 	if err != nil {
 		return nil, err
@@ -138,15 +138,15 @@ func NewOTelMessagePolicyMetrics(mp metric.MeterProvider) (*OTelMessagePolicyMet
 		return nil, err
 	}
 	return &OTelMessagePolicyMetrics{
-		evaluations:          evals,
-		durationMs:           dur,
-		shadowDrops:          drops,
-		admissionErrors:      admErrs,
-		uncovered:            uncov,
-		selfExemptions:       selfExempt,
-		legacyRowsDeleted:    legacyDeleted,
-		legacyRowsSkipped:    legacySkipped,
-		startupCleanupErrors: cleanupErrs,
+		evaluations:           evals,
+		durationMs:            dur,
+		shadowDrops:           drops,
+		admissionErrors:       admErrs,
+		uncovered:             uncov,
+		selfExemptions:        selfExempt,
+		legacyRowsDeleted:     legacyDeleted,
+		legacyRowsUnsupported: legacyUnsupported,
+		startupCleanupErrors:  cleanupErrs,
 	}, nil
 }
 
@@ -165,10 +165,10 @@ func (s *Server) recordMessagePolicyLegacyRowsDeleted(count int64) {
 	}
 }
 
-func (s *Server) recordMessagePolicyLegacyRowSkipped(pol *store.MessagePolicy) {
-	s.messagePolicyGate.legacyRowsSkippedCount.Add(1)
-	if m := s.messagePolicyMetrics.Load(); m != nil && m.legacyRowsSkipped != nil {
-		m.legacyRowsSkipped.Add(context.Background(), 1)
+func (s *Server) recordMessagePolicyLegacyRowUnsupported(pol *store.MessagePolicy) {
+	s.messagePolicyGate.legacyRowsUnsupportedCount.Add(1)
+	if m := s.messagePolicyMetrics.Load(); m != nil && m.legacyRowsUnsupported != nil {
+		m.legacyRowsUnsupported.Add(context.Background(), 1)
 	}
 	if pol != nil {
 		slog.Warn("message policy gate encountered legacy row with NULL chain; resolving as failed/chain_unsupported",
@@ -297,11 +297,11 @@ type messagePolicyGateRuntime struct {
 	evaluator *messagepolicy.Evaluator
 
 	// Startup cleanup / activation audit state (R-C/R-F fail-closed gate).
-	startupReady           atomic.Bool
-	startupFailed          atomic.Bool
-	startupErr             atomic.Pointer[string]
-	startupCleanupErrCount atomic.Int64
-	legacyRowsSkippedCount atomic.Int64
+	startupReady               atomic.Bool
+	startupFailed              atomic.Bool
+	startupErr                 atomic.Pointer[string]
+	startupCleanupErrCount     atomic.Int64
+	legacyRowsUnsupportedCount atomic.Int64
 
 	// Test seams (nil/zero in production).
 	newSendBudget        func() *ruleengine.BudgetTracker

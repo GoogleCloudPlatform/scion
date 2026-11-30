@@ -317,7 +317,7 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 
 	rr := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello from mixed version reject")
 	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
-	assert.Equal(t, int64(1), srv1.messagePolicyGate.legacyRowsSkippedCount.Load())
+	assert.Equal(t, int64(1), srv1.messagePolicyGate.legacyRowsUnsupportedCount.Load())
 
 	decList, err := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
 		ProjectID: proj.ID,
@@ -346,7 +346,7 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 	//    counter increments again, decision recorded (never skipped).
 	rr2 := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello from mixed version admit")
 	require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
-	assert.Equal(t, int64(2), srv1.messagePolicyGate.legacyRowsSkippedCount.Load())
+	assert.Equal(t, int64(2), srv1.messagePolicyGate.legacyRowsUnsupportedCount.Load())
 
 	decList2, err := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
 		ProjectID: proj.ID,
@@ -358,12 +358,43 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 	assert.Equal(t, messagepolicy.ReasonChainUnsupported, decList2.Items[0].CELErrorReason)
 	assert.Equal(t, store.MessagePolicyActionAdmitted, decList2.Items[0].Action)
 
-	// 3. Next startup cleans up and audits the remaining newly-written chain IS NULL row.
+	// 3. Shadow-mode NULL-chain row (N2): delivers 200 even with on_failed=reject,
+	//    counter increments, and async shadow job persists failed/chain_unsupported.
+	require.NoError(t, cs.DeleteMessagePolicy(ctx, mixedAdmit.ID))
+	mixedShadow := &store.MessagePolicy{
+		ProjectID:     proj.ID,
+		Name:          "mixed-version-legacy-shadow",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeShadow,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		ViolationRule: `true`,
+		OnFailed:      store.MessagePolicyOutcomeReject,
+	}
+	require.NoError(t, cs.CreateMessagePolicy(ctx, mixedShadow))
+
+	rr3 := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello from mixed version shadow")
+	require.Equal(t, http.StatusOK, rr3.Code, rr3.Body.String())
+	assert.Equal(t, int64(3), srv1.messagePolicyGate.legacyRowsUnsupportedCount.Load())
+
+	require.Eventually(t, func() bool {
+		dl, lErr := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
+			ProjectID: proj.ID,
+			PolicyID:  mixedShadow.ID,
+		}, store.ListOptions{})
+		if lErr != nil || len(dl.Items) != 1 {
+			return false
+		}
+		return dl.Items[0].Class == messagepolicy.ClassFailed &&
+			dl.Items[0].CELErrorReason == messagepolicy.ReasonChainUnsupported &&
+			dl.Items[0].Action == store.MessagePolicyActionShadow
+	}, 3*time.Second, 20*time.Millisecond, "shadow NULL-chain row must persist failed/chain_unsupported shadow decision")
+
+	// 4. Next startup cleans up and audits the remaining newly-written chain IS NULL row.
 	srv2, err := New(testServerConfig(), cs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv2.Shutdown(context.Background()) })
 
-	_, err = cs.GetMessagePolicy(ctx, mixedAdmit.ID)
+	_, err = cs.GetMessagePolicy(ctx, mixedShadow.ID)
 	require.ErrorIs(t, err, store.ErrNotFound)
 
 	_, delTotal, err := cs.ListMutationAudits(ctx, store.MutationAuditFilter{
@@ -439,7 +470,8 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			health := srv.GetHealthInfo(ctx)
 			assert.Contains(t, health.Checks[messagePolicyStartupCheckKey], "degraded")
 
-			// (1) Policies ON + fault -> 503 message_policy_gate_unavailable, zero deliveries.
+			// (1) Policies ON + fault -> 503 message_policy_gate_unavailable, zero deliveries,
+			//     while /readyz stays HTTP 200 with non-failing degraded detail (R1 / arch e6a3a153 #1).
 			setServerExperimentDefault(t, srv, experiments.MessagePolicies, true)
 			rr1 := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked by startup fault")
 			require.Equal(t, http.StatusServiceUnavailable, rr1.Code, rr1.Body.String())
@@ -447,7 +479,11 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 
 			readyRR := httptest.NewRecorder()
 			srv.handleReadyz(readyRR, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-			assert.Equal(t, http.StatusServiceUnavailable, readyRR.Code)
+			require.Equal(t, http.StatusOK, readyRR.Code, "/readyz must stay 200 while gated dispatch 503s")
+			var readyBody map[string]any
+			require.NoError(t, json.Unmarshal(readyRR.Body.Bytes(), &readyBody))
+			assert.Equal(t, "ready", readyBody["status"])
+			assert.Contains(t, readyBody["degraded"], messagePolicyGateUnavailableCode)
 
 			// (2) Policies OFF + fault -> delivered (200), health still reports degraded.
 			setServerExperimentDefault(t, srv, experiments.MessagePolicies, false)
@@ -473,7 +509,11 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 
 			readyOK := httptest.NewRecorder()
 			srv.handleReadyz(readyOK, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-			assert.Equal(t, http.StatusOK, readyOK.Code)
+			require.Equal(t, http.StatusOK, readyOK.Code)
+			var readyOKBody map[string]any
+			require.NoError(t, json.Unmarshal(readyOK.Body.Bytes(), &readyOKBody))
+			assert.Equal(t, "ready", readyOKBody["status"])
+			assert.NotContains(t, readyOKBody, "degraded")
 
 			// Clean message admitted (200), violating message rejected (422) by the active chain policy.
 			rrOK := rcrfSendOutbound(t, srv, sender, alice.ID, "clean message after recovery")

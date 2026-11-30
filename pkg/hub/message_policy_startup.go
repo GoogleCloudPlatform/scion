@@ -189,11 +189,11 @@ func (s *Server) checkMessagePolicyStartupHealth(checks map[string]string) {
 	checks[messagePolicyStartupCheckKey] = "degraded: startup cleanup pending retry"
 }
 
-// messagePolicyGateNotReadyReason reports /readyz unavailability when startup
-// cleanup has not succeeded and hub.message_policies is enabled.
-func (s *Server) messagePolicyGateNotReadyReason() string {
-	if s.messagePolicyStartupFailed() && s.experimentEnabled(experiments.MessagePolicies) {
-		return messagePolicyGateUnavailableCode + ": startup cleanup pending retry"
-	}
-	return ""
+// messagePolicyGateDegraded reports whether /readyz should include non-failing
+// degraded detail for the message-policy gate (startup cleanup has not
+// succeeded and hub.message_policies is enabled). /readyz MUST stay HTTP 200
+// so Kubernetes startupProbe/readinessProbe do not restart or isolate the Hub
+// while operators mitigate or background retry recovers (arch e6a3a153 #1).
+func (s *Server) messagePolicyGateDegraded() bool {
+	return s.messagePolicyStartupFailed() && s.experimentEnabled(experiments.MessagePolicies)
 }

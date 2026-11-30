@@ -725,12 +725,13 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check message policy startup cleanup readiness when hub.message_policies
-	// is enabled (R-C/R-F fail-closed gate).
-	if reason := s.messagePolicyGateNotReadyReason(); reason != "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"status": "not_ready",
-			"reason": reason,
+	// Surface message-policy startup cleanup failure as non-failing readiness
+	// detail (HTTP 200) so the Hub stays reachable and Kubernetes startup/readiness
+	// probes do not restart the pod while only gated dispatch fails closed (503).
+	if s.messagePolicyGateDegraded() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "ready",
+			"degraded": []string{messagePolicyGateUnavailableCode},
 		})
 		return
 	}
