@@ -70,6 +70,8 @@ var implicitMultipartParsers = map[string]bool{
 //     in a sibling branch does not count.
 //  4. Server.uploadFormMemoryForTest is referenced (read, set, incremented or
 //     addressed) only in uploadFormMaxMemory; tests set it.
+//  5. Server.workspaceBodyLimitForTest is referenced (read, set, incremented
+//     or addressed) only in workspaceBodyLimit; tests set it.
 //
 // The check is syntactic: it matches method names, not types, so a FormValue
 // method on another type is checked too (conservative), and a ParseForm is
@@ -184,6 +186,10 @@ func (p *multipartPin) scanFile(f *ast.File) {
 				if fnName != "uploadFormMaxMemory" {
 					p.report(x.Pos(), "uploadFormMemoryForTest is referenced outside uploadFormMaxMemory")
 				}
+			case "workspaceBodyLimitForTest":
+				if fnName != "workspaceBodyLimit" {
+					p.report(x.Pos(), "workspaceBodyLimitForTest is referenced outside workspaceBodyLimit")
+				}
 			default:
 				if afterParseForm, ok := implicitMultipartParsers[name]; ok {
 					if !parsedBefore(stack, x, afterParseForm) {
@@ -192,8 +198,13 @@ func (p *multipartPin) scanFile(f *ast.File) {
 				}
 			}
 		case *ast.KeyValueExpr:
-			if id, ok := x.Key.(*ast.Ident); ok && id.Name == "uploadFormMemoryForTest" {
-				p.report(id.Pos(), "uploadFormMemoryForTest is referenced outside uploadFormMaxMemory")
+			if id, ok := x.Key.(*ast.Ident); ok {
+				switch id.Name {
+				case "uploadFormMemoryForTest":
+					p.report(id.Pos(), "uploadFormMemoryForTest is referenced outside uploadFormMaxMemory")
+				case "workspaceBodyLimitForTest":
+					p.report(id.Pos(), "workspaceBodyLimitForTest is referenced outside workspaceBodyLimit")
+				}
 			}
 		}
 		return true
