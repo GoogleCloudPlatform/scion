@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1310,7 +1311,7 @@ func TestConversationWatch_SSEMode(t *testing.T) {
 	assert.NotEmpty(t, msgFrame.id)
 	assert.Contains(t, msgFrame.data, "hello via sse")
 
-	// Expect heartbeat frame after wait (500ms).
+	// Expect heartbeat frame after wait (clamped to 1s floor).
 	var hbFrame sseFrame
 	hbDeadline := time.After(3 * time.Second)
 	for {
@@ -1472,7 +1473,7 @@ func TestConversationWatch_SSEMode(t *testing.T) {
 	// on the next poll/heartbeat iteration with no error frame (P3 audit L3).
 	expCtx, cancelExp := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelExp()
-	expReq, err := http.NewRequestWithContext(expCtx, http.MethodGet, ts.URL+"/api/v1/conversations/"+conv.ID+"/watch?wait=200ms&filter=all", nil)
+	expReq, err := http.NewRequestWithContext(expCtx, http.MethodGet, ts.URL+"/api/v1/conversations/"+conv.ID+"/watch?wait=1s&filter=all", nil)
 	require.NoError(t, err)
 	expReq.Header.Set("Authorization", "Bearer "+memberTok)
 	expReq.Header.Set("Accept", "text/event-stream")
@@ -1503,8 +1504,8 @@ func TestConversationWatch_SSEMode(t *testing.T) {
 	}()
 	select {
 	case <-expClosed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("SSE stream did not close within 2s after hub.mcp_server was disabled")
+	case <-time.After(3 * time.Second):
+		t.Fatal("SSE stream did not close within 3s after hub.mcp_server was disabled")
 	}
 	assert.NotContains(t, expTail.String(), "event: error")
 	cancelExp()
@@ -1544,4 +1545,135 @@ func TestConversationWatch_SSEMode(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("SSE stream did not close promptly on BeginShutdown")
 	}
+}
+
+// countingFeedStore wraps an eventfeed.Store to count Poll invocations
+// (ConversationHeadSeq is called once per eventfeed.Feed.Poll).
+type countingFeedStore struct {
+	inner     eventfeed.Store
+	headCalls atomic.Int64
+}
+
+func (c *countingFeedStore) ConversationHeadSeq(ctx context.Context, conversationID string) (int64, error) {
+	c.headCalls.Add(1)
+	return c.inner.ConversationHeadSeq(ctx, conversationID)
+}
+
+func (c *countingFeedStore) MessageConversationSeq(ctx context.Context, conversationID, messageID string) (int64, error) {
+	return c.inner.MessageConversationSeq(ctx, conversationID, messageID)
+}
+
+func (c *countingFeedStore) ListConversationFeed(ctx context.Context, q store.ConversationFeedQuery) (store.ConversationFeedPage, error) {
+	return c.inner.ListConversationFeed(ctx, q)
+}
+
+func TestConversationWatch_SSEWaitFloor(t *testing.T) {
+	t.Run("clampSSEWatchWait unit cases", func(t *testing.T) {
+		cases := []struct {
+			name string
+			in   time.Duration
+			want time.Duration
+		}{
+			{"zero defaults to 30s", 0, defaultConversationWatchWait},
+			{"negative defaults to 30s", -5 * time.Second, defaultConversationWatchWait},
+			{"1ms clamped to 1s floor", time.Millisecond, minConversationWatchSSEWait},
+			{"500ms clamped to 1s floor", 500 * time.Millisecond, minConversationWatchSSEWait},
+			{"999ms clamped to 1s floor", 999 * time.Millisecond, minConversationWatchSSEWait},
+			{"1s preserved", time.Second, time.Second},
+			{"2s preserved", 2 * time.Second, 2 * time.Second},
+			{"30s preserved", 30 * time.Second, 30 * time.Second},
+			{"55s preserved", 55 * time.Second, 55 * time.Second},
+			{"120s clamped to 55s ceiling", 120 * time.Second, eventfeed.DefaultMaxWait},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				assert.Equal(t, tc.want, clampSSEWatchWait(tc.in))
+			})
+		}
+	})
+
+	srv, s := testServer(t)
+	ep := NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	srv.SetEventPublisher(ep)
+	ctx := context.Background()
+
+	countingStore := &countingFeedStore{inner: s}
+	srv.conversationFeed = eventfeed.NewFeed(countingStore, &feedWaker{events: srv.getEventPublisher})
+
+	projID := uuid.NewString()
+	require.NoError(t, s.CreateProject(ctx, &store.Project{ID: projID, Name: "SSE Floor Proj", Slug: "sse-floor-" + projID[:8]}))
+	member := watchTestUser(t, s, projID, store.ProjectRoleMember)
+	conv := watchTestGroupConv(t, s, projID)
+	memberTok, _, err := srv.GetUserTokenService().MintAccessToken(UserTokenSubject{
+		UserID: member.ID, Email: member.Email, DisplayName: member.DisplayName, Role: member.Role, ClientType: ClientTypeCLI,
+	})
+	require.NoError(t, err)
+
+	setExperimentOverrides(t, srv, map[string]bool{experiments.MCPServer: true})
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	runSSEWindow := func(t *testing.T, query string, window time.Duration) (polls int64, heartbeats int) {
+		t.Helper()
+		countingStore.headCalls.Store(0)
+
+		streamCtx, cancel := context.WithTimeout(ctx, window)
+		defer cancel()
+
+		req, reqErr := http.NewRequestWithContext(streamCtx, http.MethodGet, ts.URL+"/api/v1/conversations/"+conv.ID+"/watch"+query, nil)
+		require.NoError(t, reqErr)
+		req.Header.Set("Authorization", "Bearer "+memberTok)
+		req.Header.Set("Accept", "text/event-stream")
+
+		resp, doErr := http.DefaultClient.Do(req)
+		require.NoError(t, doErr)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Contains(t, resp.Header.Get("Content-Type"), "text/event-stream")
+
+		buf := make([]byte, 4096)
+		var body strings.Builder
+		for {
+			n, rErr := resp.Body.Read(buf)
+			if n > 0 {
+				body.Write(buf[:n])
+			}
+			if rErr != nil {
+				break
+			}
+		}
+		raw := body.String()
+		assert.Contains(t, raw, "event: active\n")
+		return countingStore.headCalls.Load(), strings.Count(raw, "event: heartbeat\n")
+	}
+
+	t.Run("wait=1ms is clamped to 1s floor", func(t *testing.T) {
+		polls, heartbeats := runSSEWindow(t, "?wait=1ms&filter=all", 2500*time.Millisecond)
+		// 1 initial immediate poll + at most 3 Watch iterations in 2.5s (not hundreds).
+		assert.GreaterOrEqual(t, polls, int64(2), "expected initial poll plus at least one Watch poll")
+		assert.LessOrEqual(t, polls, int64(5), "SSE /watch?wait=1ms polled too frequently: %d polls in 2.5s", polls)
+		assert.GreaterOrEqual(t, heartbeats, 1, "expected at least one heartbeat over 2.5s at 1s floor")
+		assert.LessOrEqual(t, heartbeats, 3, "SSE /watch?wait=1ms emitted too many heartbeats: %d in 2.5s", heartbeats)
+	})
+
+	t.Run("wait=0 uses 30s default rather than busy-looping", func(t *testing.T) {
+		polls, heartbeats := runSSEWindow(t, "?wait=0&filter=all", 1500*time.Millisecond)
+		// 1 initial immediate poll + 1 Watch iteration parked on 30s wait.
+		assert.LessOrEqual(t, polls, int64(2), "SSE /watch?wait=0 polled too frequently: %d polls in 1.5s", polls)
+		assert.Equal(t, 0, heartbeats, "SSE /watch?wait=0 should use 30s default and not heartbeat within 1.5s")
+	})
+
+	t.Run("normal wait=3s is unaffected", func(t *testing.T) {
+		// Over 1.5s (1.5s below 3s, 0.5s above the 1s floor), wait=3s should not have heartbeated yet.
+		pollsShort, hbShort := runSSEWindow(t, "?wait=3s&filter=all", 1500*time.Millisecond)
+		assert.LessOrEqual(t, pollsShort, int64(2))
+		assert.Equal(t, 0, hbShort, "wait=3s should not heartbeat within 1.5s")
+
+		// Over 4.5s (1.5s margin above 3s and 1.5s below 6s), wait=3s should emit exactly 1 heartbeat.
+		pollsLong, hbLong := runSSEWindow(t, "?wait=3s&filter=all", 4500*time.Millisecond)
+		assert.LessOrEqual(t, pollsLong, int64(3))
+		assert.Equal(t, 1, hbLong, "wait=3s should emit 1 heartbeat within 4.5s")
+	})
 }
