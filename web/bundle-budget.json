@@ -115,6 +115,12 @@
       "roots": ["src/client/main.ts"],
       "pathPattern": "src/(client/view-as-member\\.ts|components/shared/view-as-member-banner\\.ts|client/chat-recent-files\\.ts|utils/chat-file-links\\.ts)$",
       "allow": []
+    },
+    {
+      "$comment": "Notification tray and chat desktop notifications (ptone/scion#10290) load lazily outside the initial entry bundle.",
+      "roots": ["src/client/main.ts"],
+      "pathPattern": "src/(components/shared/notification-tray\\.ts|client/chat-notifications\\.ts|utils/audio\\.ts)$",
+      "allow": []
     }
   ]
 }
