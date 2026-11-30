@@ -61,6 +61,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
@@ -199,6 +200,12 @@ type Config struct {
 type Fetcher struct {
 	cfg      Config
 	resolver Resolver
+
+	// Lazily initialized shared transport for NetworkSystem mode so sequential
+	// and parallel calls reuse TCP/TLS connections. NetworkVetted never uses
+	// this field and keeps a per-hop IP-pinned transport with DisableKeepAlives.
+	systemTransportOnce sync.Once
+	systemTransport     *http.Transport
 
 	// Test seams, unexported so production code cannot relax them. In
 	// production denied is isDenied, port is "443" and rootCAs is nil (the
@@ -681,33 +688,53 @@ func (f *Fetcher) get(ctx context.Context, u *url.URL, addr netip.Addr, mode fet
 	return f.sendRequest(ctx, transport, u, target, mode, authorization, reqHeader)
 }
 
-// getSystem sends one request using a clone of http.DefaultTransport (honouring
-// HTTPS_PROXY and without the IP denylist).
+// getSystemTransport lazily initializes and returns the shared *http.Transport
+// used by NetworkSystem requests. Reusing one transport per Fetcher keeps
+// TCP/TLS connections alive across sequential and parallel fetches while
+// preserving HTTPS_PROXY, TLS >= 1.2, DisableCompression, and header limits.
+func (f *Fetcher) getSystemTransport() *http.Transport {
+	f.systemTransportOnce.Do(func() {
+		var transport *http.Transport
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+			transport = dt.Clone()
+		} else {
+			transport = &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
+			}
+		}
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		} else {
+			transport.TLSClientConfig = transport.TLSClientConfig.Clone()
+			if transport.TLSClientConfig.MinVersion < tls.VersionTLS12 {
+				transport.TLSClientConfig.MinVersion = tls.VersionTLS12
+			}
+		}
+		if f.rootCAs != nil {
+			transport.TLSClientConfig.RootCAs = f.rootCAs
+		}
+		transport.TLSHandshakeTimeout = f.cfg.ConnectTimeout
+		transport.DisableKeepAlives = false
+		transport.DisableCompression = true
+		transport.MaxResponseHeaderBytes = 64 << 10
+		if transport.MaxIdleConns == 0 || transport.MaxIdleConns > 32 {
+			transport.MaxIdleConns = 32
+		}
+		if transport.MaxIdleConnsPerHost < 8 {
+			transport.MaxIdleConnsPerHost = 8
+		}
+		if transport.IdleConnTimeout == 0 {
+			transport.IdleConnTimeout = 90 * time.Second
+		}
+		f.systemTransport = transport
+	})
+	return f.systemTransport
+}
+
+// getSystem sends one request using the Fetcher's shared clone of
+// http.DefaultTransport (honouring HTTPS_PROXY and without the IP denylist).
 func (f *Fetcher) getSystem(ctx context.Context, u *url.URL, mode fetchMode, authorization string, reqHeader http.Header) (*http.Response, error) {
-	var transport *http.Transport
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
-		transport = dt.Clone()
-	} else {
-		transport = &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-		}
-	}
-	if transport.TLSClientConfig == nil {
-		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	} else {
-		transport.TLSClientConfig = transport.TLSClientConfig.Clone()
-		if transport.TLSClientConfig.MinVersion < tls.VersionTLS12 {
-			transport.TLSClientConfig.MinVersion = tls.VersionTLS12
-		}
-	}
-	if f.rootCAs != nil {
-		transport.TLSClientConfig.RootCAs = f.rootCAs
-	}
-	transport.TLSHandshakeTimeout = f.cfg.ConnectTimeout
-	transport.DisableKeepAlives = true
-	transport.DisableCompression = true
-	transport.MaxResponseHeaderBytes = 64 << 10
-	return f.sendRequest(ctx, transport, u, u.Host, mode, authorization, reqHeader)
+	return f.sendRequest(ctx, f.getSystemTransport(), u, u.Host, mode, authorization, reqHeader)
 }
 
 func (f *Fetcher) sendRequest(ctx context.Context, transport *http.Transport, u *url.URL, target string, mode fetchMode, authorization string, reqHeader http.Header) (*http.Response, error) {

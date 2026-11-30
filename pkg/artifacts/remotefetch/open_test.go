@@ -25,6 +25,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -265,6 +267,7 @@ func TestOpen_NetworkSystem(t *testing.T) {
 		AllowedHosts: []string{"127.0.0.1"},
 	})
 	f.rootCAs = srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	t.Cleanup(func() { f.getSystemTransport().CloseIdleConnections() })
 
 	// Loopback succeeds in NetworkSystem when host is in AllowedHosts.
 	resp, err := f.Open(context.Background(), Request{URL: srv.URL + "/ok"})
@@ -440,4 +443,103 @@ func TestOpen_NetworkSystem(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestOpen_NetworkSystem_ReusesConnections(t *testing.T) {
+	var newConns atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	f := New(Config{
+		Network:      NetworkSystem,
+		MaxBytes:     1024,
+		AllowedHosts: []string{"127.0.0.1"},
+	})
+	f.rootCAs = srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	t.Cleanup(func() { f.getSystemTransport().CloseIdleConnections() })
+
+	const n = 10
+	for i := 0; i < n; i++ {
+		resp, err := f.Open(context.Background(), Request{URL: srv.URL + "/file"})
+		if err != nil {
+			t.Fatalf("Open #%d: %v", i, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("ReadAll #%d: %v", i, err)
+		}
+		if string(body) != "ok" {
+			t.Fatalf("body #%d = %q, want ok", i, string(body))
+		}
+	}
+
+	if got := newConns.Load(); got != 1 {
+		t.Fatalf("NetworkSystem opened %d TCP/TLS connections for %d sequential requests, want 1 (transport reuse)", got, n)
+	}
+
+	// Verify concurrent Open calls safely share the system transport under -race.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := f.Open(context.Background(), Request{URL: srv.URL + "/concurrent"})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			_, err = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				errCh <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent Open: %v", err)
+	}
+}
+
+func TestOpen_NetworkVetted_DoesNotReuseConnections(t *testing.T) {
+	env := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("vetted-ok"))
+	}, Config{
+		Network:      NetworkVetted,
+		MaxBytes:     1024,
+		AllowedHosts: []string{"example.com"},
+	})
+
+	const n = 5
+	for i := 0; i < n; i++ {
+		resp, err := env.fetcher.Open(context.Background(), Request{URL: env.url("example.com", "/file")})
+		if err != nil {
+			t.Fatalf("Open #%d: %v", i, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("ReadAll #%d: %v", i, err)
+		}
+		if string(body) != "vetted-ok" {
+			t.Fatalf("body #%d = %q, want vetted-ok", i, string(body))
+		}
+	}
+
+	if got := env.connections(); got != n {
+		t.Fatalf("NetworkVetted opened %d connections for %d sequential requests, want %d (IP-pinned per-hop transport must disable keep-alives)", got, n, n)
+	}
 }

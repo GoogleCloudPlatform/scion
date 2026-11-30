@@ -92,6 +92,12 @@ type GitHubSkillResolver struct {
 	// maxConcurrent bounds the refs one Resolve call resolves at once; zero
 	// means githubResolveConcurrency.
 	maxConcurrent int
+
+	// maxFileConcurrent bounds concurrent raw-file downloads across this
+	// resolver; zero means githubFileFetchConcurrency.
+	maxFileConcurrent int
+	fileSem           chan struct{}
+	fileSemOnce       sync.Once
 }
 
 // durationOr returns d, or def when d is unset.
@@ -589,6 +595,14 @@ func (r *GitHubSkillResolver) Resolve(ctx context.Context, refs []api.SkillRefer
 // resolves at once.
 const githubResolveConcurrency = 4
 
+// githubFileFetchConcurrency bounds the total number of raw-file downloads
+// a GitHubSkillResolver runs concurrently across all in-flight skill
+// resolutions. Sharing one semaphore across the resolver prevents
+// multiplicative concurrency (githubResolveConcurrency × per-skill workers),
+// avoiding GitHub secondary rate limits and file-descriptor spikes while
+// keeping large skills (50-100+ files) well within githubResolveBudget.
+const githubFileFetchConcurrency = 8
+
 // refOutcome is the result of resolving one ref: exactly one of skill and
 // rerr is set.
 type refOutcome struct {
@@ -644,6 +658,23 @@ func (r *GitHubSkillResolver) concurrency() int {
 		return r.maxConcurrent
 	}
 	return githubResolveConcurrency
+}
+
+// fileConcurrency returns the resolver-wide bound on concurrent raw-file downloads.
+func (r *GitHubSkillResolver) fileConcurrency() int {
+	if r.maxFileConcurrent > 0 {
+		return r.maxFileConcurrent
+	}
+	return githubFileFetchConcurrency
+}
+
+// fileDownloadSem returns the resolver-wide semaphore bounding concurrent
+// FetchFile calls across all in-flight skill resolutions.
+func (r *GitHubSkillResolver) fileDownloadSem() chan struct{} {
+	r.fileSemOnce.Do(func() {
+		r.fileSem = make(chan struct{}, r.fileConcurrency())
+	})
+	return r.fileSem
 }
 
 // panicOutcome reports a panic recovered while resolving ref.
@@ -849,30 +880,94 @@ func (r *GitHubSkillResolver) fetchOne(ctx context.Context, ghRef *GitHubSkillRe
 	}
 
 	dlClient := r.githubClient(durationOr(r.downloadTimeout, githubDownloadRequestTimeout))
-	var resolvedFiles []ResolvedFile
-	var fileInfos []transfer.FileInfo
+	resolvedFiles := make([]ResolvedFile, len(tree.Files))
+	fileInfos := make([]transfer.FileInfo, len(tree.Files))
 
-	for _, f := range tree.Files {
+	workers := r.fileConcurrency()
+	if workers > len(tree.Files) {
+		workers = len(tree.Files)
+	}
+	fileSem := r.fileDownloadSem()
+
+	fetchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	jobs := make(chan int, len(tree.Files))
+	for i := range tree.Files {
+		jobs <- i
+	}
+	close(jobs)
+
+	var (
+		errMu    sync.Mutex
+		firstErr error
+	)
+	recordErr := func(repoPath string, err error) {
+		errMu.Lock()
+		if firstErr == nil {
+			// Classify against the parent ctx so our own sibling cancellation
+			// on fetchCtx does not mask the triggering fetch error as Canceled.
+			firstErr = fmt.Errorf("failed to download %s for skill %s: %w",
+				repoPath, ghRef.Raw, r.classifyGitHubFetchError(ctx, err, true))
+		}
+		errMu.Unlock()
+		cancel()
+	}
+
+	downloadOne := func(idx int) bool {
+		if fetchCtx.Err() != nil {
+			return false
+		}
+		select {
+		case fileSem <- struct{}{}:
+		case <-fetchCtx.Done():
+			return false
+		}
+		defer func() { <-fileSem }()
+
+		f := tree.Files[idx]
 		repoPath := resolvedSrc.Path + "/" + f.Path
 		var buf bytes.Buffer
-		if err := dlClient.FetchFile(ctx, resolvedSrc, commitSHA, f, cred, &buf); err != nil {
-			return ResolvedSkill{}, fmt.Errorf("failed to download %s for skill %s: %w",
-				repoPath, ghRef.Raw, r.classifyGitHubFetchError(ctx, err, true))
+		if err := dlClient.FetchFile(fetchCtx, resolvedSrc, commitSHA, f, cred, &buf); err != nil {
+			recordErr(repoPath, err)
+			return false
 		}
 
 		content := buf.Bytes()
 		hash := fmt.Sprintf("sha256:%x", sha256.Sum256(content))
 		modeStr := fmt.Sprintf("%04o", f.Mode.Perm())
 
-		resolvedFiles = append(resolvedFiles, ResolvedFile{
+		resolvedFiles[idx] = ResolvedFile{
 			Path:    f.Path,
 			URL:     ep.RawURL(resolvedSrc, commitSHA, f.Path),
 			Hash:    hash,
 			Size:    int64(len(content)),
 			Mode:    modeStr,
 			Content: content, // Carry bytes so install phase skips unauthenticated re-download.
-		})
-		fileInfos = append(fileInfos, transfer.FileInfo{Path: f.Path, Hash: hash})
+		}
+		fileInfos[idx] = transfer.FileInfo{Path: f.Path, Hash: hash}
+		return true
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if !downloadOne(idx) {
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		return ResolvedSkill{}, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return ResolvedSkill{}, err
 	}
 
 	bundleHash := transfer.ComputeContentHashV1(fileInfos)
