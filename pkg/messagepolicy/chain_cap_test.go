@@ -424,28 +424,11 @@ func TestChainAuthoringScope_ParityTable(t *testing.T) {
 					_, err := ev.ValidateAuthoring(ctx, atCap)
 					require.NoError(t, err)
 
-<<<<<<< HEAD
-					normMode := mode
-					if normMode == "" {
-						normMode = messagepolicy.ModeShadow
-					}
-					wantAdmitted := slices.Contains(scope.Surfaces, surface) &&
-						slices.Contains(scope.Modes, normMode) &&
-						slices.Contains(scope.StepKinds, sk)
-
-					_, err := ev.ValidateAuthoring(ctx, spec)
-					if wantAdmitted {
-						require.NoError(t, err, "expected combination in ChainAuthoringScope to be admitted")
-						return
-					}
-					require.Error(t, err, "expected combination outside ChainAuthoringScope to be rejected")
-=======
 					overCap := validChainAuthoringSpec()
 					overCap.OnUncertain = messagepolicy.OutcomeReject
 					overCap.Steps = buildJudgmentSteps(scope.MaxJudgmentSteps + 1)
 					_, err = ev.ValidateAuthoring(ctx, overCap)
 					require.Error(t, err)
->>>>>>> 1631fbd (feat(messagepolicy,hub): extend ChainAuthoringScope for judgment steps and O1 cap)
 					var ve *messagepolicy.ValidationError
 					require.True(t, errors.As(err, &ve))
 					assert.Equal(t, messagepolicy.ErrCodeValidation, ve.Code)

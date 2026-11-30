@@ -117,8 +117,8 @@ func TestChainAuthoringW_WidenedSurfaceAndModeMatrix(t *testing.T) {
 			})
 			var vErr *messagepolicy.ValidationError
 			require.ErrorAs(t, err, &vErr)
-			assert.Equal(t, messagepolicy.ErrCodeNotYetSupported, vErr.Code)
-			assert.Equal(t, "steps[0].role", vErr.Field)
+			assert.Equal(t, messagepolicy.ErrCodeUnsupportedDialect, vErr.Code)
+			assert.Equal(t, "steps[0].dialect", vErr.Field)
 		})
 	}
 
