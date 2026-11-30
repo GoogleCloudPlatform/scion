@@ -136,6 +136,15 @@ type ProjectService interface {
 	// ResetGitHubPermissions resets the project's GitHub App token permissions
 	// back to defaults (DELETE /api/v1/projects/{id}/github-permissions).
 	ResetGitHubPermissions(ctx context.Context, projectID string) error
+
+	// SetGitHubExtraRepos replaces the project's extra read-only repositories
+	// list with compare-and-set version checking
+	// (PUT /api/v1/projects/{id}/github-extra-repos).
+	SetGitHubExtraRepos(ctx context.Context, projectID string, repos []string, expectedVersion string) (*ProjectGitHubExtraRepos, error)
+
+	// ClearGitHubExtraRepos removes all extra read-only repositories from a
+	// project (DELETE /api/v1/projects/{id}/github-extra-repos).
+	ClearGitHubExtraRepos(ctx context.Context, projectID string, expectedVersion string) (*ProjectGitHubExtraRepos, error)
 }
 
 // projectService is the implementation of ProjectService.

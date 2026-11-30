@@ -185,6 +185,10 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `project github permissions` | Y | Y |
 | `project github permissions set` | Y | - (project update operation, ptone/scion#9328) |
 | `project github permissions reset` | Y | - (project update operation, ptone/scion#9328) |
+| `project github repos` | Y | Y |
+| `project github repos list` | Y | Y |
+| `project github repos add` | Y | - (mutating GitHub integration settings, ptone/scion#9336) |
+| `project github repos remove` | Y | - (mutating GitHub integration settings, ptone/scion#9336) |
 | `project leave` | Y | - (an agent must not drop its user's membership; the hub also refuses agent credentials, ptone/scion#7494) |
 | `harness-config` (all) | Y | - |
 | `hub status` | Y | Y (runtime: only with a target-hub profile for another hub, ptone/scion#4240) |

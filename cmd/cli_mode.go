@@ -164,12 +164,15 @@ var agentAllowed = map[string]bool{
 	// (add, mint, verify, remove) and list stay out (ptone, ptone/scion#4018).
 	"project.service-accounts":      true,
 	"project.service-accounts.show": true,
-	// Read-only GitHub App status for the project (ptone/scion#9327).
-	// project.github.bind and project.github.unbind are deliberately absent:
-	// binding and unbinding are human/admin operations.
+	// Read-only GitHub App status for the project (ptone/scion#9327, #9336).
+	// project.github.bind, unbind, permissions.set/reset, and repos.add/remove
+	// are deliberately absent: mutating GitHub integration settings is a
+	// human/admin operation.
 	"project.github":             true,
 	"project.github.status":      true,
 	"project.github.permissions": true,
+	"project.github.repos":       true,
+	"project.github.repos.list":  true,
 	"set-message-mode":           true,
 	"conversation":               true,
 	"conversation.list":          true,

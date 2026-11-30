@@ -38,7 +38,11 @@ import { current, projectTrail, projectsRoot, type Named } from '../../client/cr
 import { replaceSearch } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
-import { FEATURE_FLAGS_CHANGED_EVENT, githubTriggersEnabled } from '../../utils/feature-flags.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  githubTriggersEnabled,
+  isFeatureEnabled,
+} from '../../utils/feature-flags.js';
 import '../shared/breadcrumb.js';
 import '../shared/integration-readiness.js';
 import type { IntegrationReadiness } from '../shared/integration-readiness.js';
@@ -146,6 +150,7 @@ export class ScionPageProjectGithub extends LitElement {
   private userSelectedTab = false;
   private unsubscribeTabs: (() => void) | null = null;
   private automationRegisterRequested = false;
+  private extraReposModuleRequested = false;
 
   private maybeLoadAutomationTab(): void {
     if (this.automationRegisterRequested || !githubTriggersEnabled()) return;
@@ -155,8 +160,21 @@ export class ScionPageProjectGithub extends LitElement {
     });
   }
 
+  private maybeLoadExtraReposSection(): void {
+    if (this.extraReposModuleRequested || !isFeatureEnabled('hub.github_extra_repos')) return;
+    this.extraReposModuleRequested = true;
+    void import('../shared/project-github-extra-repos.js')
+      .then(() => {
+        this.requestUpdate();
+      })
+      .catch(() => {
+        this.extraReposModuleRequested = false;
+      });
+  }
+
   private boundOnTabsOrFlagsChanged = (): void => {
     this.maybeLoadAutomationTab();
+    this.maybeLoadExtraReposSection();
     if (!githubTriggersEnabled()) {
       this.triggerReadiness = null;
       this.triggerRouting = null;
@@ -373,6 +391,7 @@ export class ScionPageProjectGithub extends LitElement {
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnTabsOrFlagsChanged);
     window.addEventListener('popstate', this.boundOnPopState);
     this.maybeLoadAutomationTab();
+    this.maybeLoadExtraReposSection();
     this.extractRouteParams();
     void this.loadData();
   }
@@ -429,6 +448,17 @@ export class ScionPageProjectGithub extends LitElement {
               ctx.onInfoChanged(e.detail.info);
             }}
           ></scion-project-github-card>
+          ${isFeatureEnabled('hub.github_extra_repos') && ctx.info.extra_repos
+            ? html`
+                <scion-project-github-extra-repos
+                  .projectId=${ctx.projectId}
+                  .info=${ctx.info}
+                  @github-info-changed=${(e: CustomEvent<{ info: ProjectGitHubInfo }>) => {
+                    ctx.onInfoChanged(e.detail.info);
+                  }}
+                ></scion-project-github-extra-repos>
+              `
+            : nothing}
         `,
       },
       {

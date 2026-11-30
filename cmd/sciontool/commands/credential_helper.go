@@ -15,15 +15,20 @@
 package commands
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // credentialHelperCmd implements a git credential helper that returns fresh
@@ -31,6 +36,12 @@ import (
 // from the refreshable token file (written by the background refresh loop).
 // If the token file is missing or stale, it attempts an on-demand refresh
 // from the Hub.
+//
+// When git passes a repository path (via credential.<scope>.useHttpPath = true)
+// that differs from the project's primary repo (api.EnvGitTokenRemote), the
+// helper requests a lazy, HTTP-only extra_read token from the Hub without
+// writing it to disk, env, or logs, falling back to the primary path on any
+// other outcome.
 //
 // Usage in git config:
 //
@@ -40,7 +51,11 @@ var credentialHelperCmd = &cobra.Command{
 	Short:  "Git credential helper for GitHub App tokens",
 	Hidden: true,
 	Run: func(cmd *cobra.Command, args []string) {
-		runCredentialHelper()
+		if len(args) > 0 && args[0] != "get" {
+			// store/erase are no-ops: this helper does not cache credentials.
+			return
+		}
+		runCredentialHelperIO(cmd.InOrStdin(), cmd.OutOrStdout())
 	},
 }
 
@@ -48,16 +63,117 @@ func init() {
 	rootCmd.AddCommand(credentialHelperCmd)
 }
 
-func runCredentialHelper() {
+type gitCredentialRequest struct {
+	Protocol string
+	Host     string
+	Path     string
+}
+
+// readGitCredentialRequest parses git's credential-helper stdin protocol
+// (key=value lines terminated by an empty line or EOF).
+func readGitCredentialRequest(r io.Reader) gitCredentialRequest {
+	var req gitCredentialRequest
+	if r == nil {
+		return req
+	}
+	scanner := bufio.NewScanner(io.LimitReader(r, 16*1024))
+	for scanner.Scan() {
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+		if line == "" {
+			break
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "protocol":
+			req.Protocol = val
+		case "host":
+			req.Host = val
+		case "path":
+			req.Path = val
+		}
+	}
+	return req
+}
+
+// parseCredentialOwnerRepo extracts "owner/name" from a git credential request
+// path (e.g. "acme/shared-lib.git", "/acme/shared-lib", "Acme/Shared-Lib.GIT").
+// Returns "" if the path is empty or not an owner/name pair.
+func parseCredentialOwnerRepo(rawPath string) string {
+	p := strings.TrimSpace(rawPath)
+	p = strings.TrimPrefix(p, "/")
+	p = strings.TrimSuffix(p, "/")
+	if p == "" {
+		return ""
+	}
+	owner, repo, ok := strings.Cut(p, "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return ""
+	}
+	if len(repo) > 4 && strings.EqualFold(repo[len(repo)-4:], ".git") {
+		repo = repo[:len(repo)-4]
+	}
+	if repo == "" {
+		return ""
+	}
+	return owner + "/" + repo
+}
+
+const extraReadRefreshTimeout = 10 * time.Second
+
+// primaryHostAndRepoFromRemote extracts host and "owner/name" from
+// api.EnvGitTokenRemote using util.NormalizeGitRemote. Returns "", "" if unset
+// or unparseable.
+func primaryHostAndRepoFromRemote(tokenRemote string) (string, string) {
+	norm := util.NormalizeGitRemote(tokenRemote)
+	if norm == "" {
+		return "", ""
+	}
+	host, path, ok := strings.Cut(norm, "/")
+	if !ok || host == "" {
+		return "", ""
+	}
+	return host, parseCredentialOwnerRepo(path)
+}
+
+func runCredentialHelperIO(in io.Reader, out io.Writer) {
+	req := readGitCredentialRequest(in)
+
 	// If GitHub App is not enabled, fall back to GITHUB_TOKEN env var
 	if !hub.IsGitHubAppEnabled() {
 		token := os.Getenv("GITHUB_TOKEN")
 		if token != "" {
-			fmt.Printf("username=oauth2\npassword=%s\n", token)
+			_, _ = fmt.Fprintf(out, "username=oauth2\npassword=%s\n", token)
 		}
 		return
 	}
 
+	// Extra read-only repo path (M3.3 §3.4.5):
+	// When git supplies a host matching the primary remote's host and a path
+	// naming an owner/repo different from the project's primary repo, lazily
+	// request an extra_read token over HTTP. Accept only when
+	// purpose == "extra_read"; never persist to disk, env, or logs. On any
+	// other outcome fall through to the primary token path.
+	if reqRepo := parseCredentialOwnerRepo(req.Path); reqRepo != "" {
+		primaryHost, primaryRepo := primaryHostAndRepoFromRemote(os.Getenv(api.EnvGitTokenRemote))
+		hostMatches := primaryHost != "" && req.Host != "" && strings.EqualFold(req.Host, primaryHost)
+		if hostMatches && (primaryRepo == "" || !strings.EqualFold(reqRepo, primaryRepo)) {
+			hubClient := hub.NewClient()
+			if hubClient != nil && hubClient.IsConfigured() {
+				ctx, cancel := context.WithTimeout(context.Background(), extraReadRefreshTimeout)
+				extraToken, err := hubClient.RefreshGitHubExtraReadToken(ctx, reqRepo)
+				cancel()
+				if err == nil && extraToken != "" {
+					_, _ = fmt.Fprintf(out, "username=oauth2\npassword=%s\n", extraToken)
+					return
+				}
+			}
+		}
+	}
+
+	// Primary token path (unchanged).
 	// Try reading from the token file first (fastest path)
 	tokenPath := hub.GitHubTokenPath()
 	token := hub.ReadGitHubTokenFile(tokenPath)
@@ -107,6 +223,6 @@ func runCredentialHelper() {
 	}
 
 	if token != "" {
-		fmt.Printf("username=oauth2\npassword=%s\n", token)
+		_, _ = fmt.Fprintf(out, "username=oauth2\npassword=%s\n", token)
 	}
 }

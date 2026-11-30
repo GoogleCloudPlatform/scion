@@ -1406,9 +1406,22 @@ func TestGitHubExtraRepos_CreatorProofEnforcement(t *testing.T) {
 	assert.Equal(t, []string{"acme/lib-a"}, repos2)
 	assert.Equal(t, libACallsAfterFirstMint, getCheckCount("acme/lib-a"), "second mint must reuse githubAccessCache for acme/lib-a")
 
+	privCallsBeforeGet := getCheckCount("acme/skills-private")
 	getRec := doRequestAsUser(t, f.srv, creator, http.MethodGet, "/api/v1/projects/"+creatorProj.ID+"/github", nil)
 	require.Equal(t, http.StatusOK, getRec.Code)
 	assert.Equal(t, libACallsAfterFirstMint, getCheckCount("acme/lib-a"), "GET /github must not trigger extra-repo access checks")
+	assert.Equal(t, privCallsBeforeGet, getCheckCount("acme/skills-private"), "GET /github must not trigger extra-repo access checks for denied repos")
+
+	var ghResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &ghResp))
+	require.NotNil(t, ghResp.ExtraRepos)
+	statusByRepo := make(map[string]string, len(ghResp.ExtraRepos.Repos))
+	for _, entry := range ghResp.ExtraRepos.Repos {
+		statusByRepo[entry.Repo] = entry.Status
+	}
+	assert.Equal(t, extraRepoStatusOK, statusByRepo["acme/lib-a"], "cached readable repo should show ok")
+	assert.Equal(t, extraRepoStatusCreatorNoAccess, statusByRepo["acme/skills-private"], "cached creator denial should surface as creator_no_access without a GitHub call")
+	assert.Equal(t, extraRepoStatusOK, statusByRepo["acme/lib-b"], "uncached repo should fall back to existing ok status without a GitHub call")
 
 	// 6. admin_binding keeps current behaviour: no creator check on PUT or mint,
 	// even for acme/skills-private.

@@ -1838,6 +1838,95 @@ type GitHubTokenRefreshResponse struct {
 	ExpiresAt string `json:"expires_at"`
 }
 
+// GitHubExtraReadTokenResponse is the response from the GitHub token refresh
+// endpoint when requesting an extra-read scoped token.
+type GitHubExtraReadTokenResponse struct {
+	Token     string   `json:"token"`
+	ExpiresAt string   `json:"expires_at"`
+	Purpose   string   `json:"purpose"`
+	Repos     []string `json:"repos"`
+}
+
+// ErrExtraReadFallback indicates that the Hub did not return an extra_read
+// token (for example 404 not_extra_repo, or an older Hub that omitted purpose),
+// so the credential helper should fall back to the primary token path.
+var ErrExtraReadFallback = errors.New("extra-read token unavailable; fall back to primary")
+
+// RefreshGitHubExtraReadToken calls the Hub refresh-token endpoint with
+// {"scope": {"purpose": "extra_read", "repo": repo}}. It accepts the response
+// only when the HTTP status is 200 and response.Purpose == "extra_read" with a
+// non-empty token. On any other outcome (404, missing/unexpected purpose from
+// an older Hub, or transport/server error) it discards the response and returns
+// an error without writing anything to disk, env, or logs.
+func (c *Client) RefreshGitHubExtraReadToken(ctx context.Context, repo string) (string, error) {
+	if !c.IsConfigured() {
+		return "", fmt.Errorf("hub client not configured")
+	}
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		return "", fmt.Errorf("%w: empty repository", ErrExtraReadFallback)
+	}
+
+	endpoint := fmt.Sprintf("%s/api/v1/agents/%s/refresh-token",
+		strings.TrimSuffix(c.hubURL, "/"), c.agentID)
+
+	payload, err := json.Marshal(struct {
+		Scope struct {
+			Purpose string `json:"purpose"`
+			Repo    string `json:"repo"`
+		} `json:"scope"`
+	}{
+		Scope: struct {
+			Purpose string `json:"purpose"`
+			Repo    string `json:"repo"`
+		}{
+			Purpose: "extra_read",
+			Repo:    repo,
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to encode extra-read refresh request: %w", err)
+	}
+
+	// Read current Hub auth token under lock
+	c.tokenMu.RLock()
+	currentToken := c.token
+	c.tokenMu.RUnlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	c.setAgentAuth(req.Header, currentToken)
+
+	resp, err := c.do(req)
+	if err != nil {
+		return "", fmt.Errorf("GitHub extra-read token request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	// Bounded read; never include response body in errors or logs so no token can leak.
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%w: hub returned status %d", ErrExtraReadFallback, resp.StatusCode)
+	}
+
+	var result GitHubExtraReadTokenResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return "", fmt.Errorf("%w: failed to parse response", ErrExtraReadFallback)
+	}
+
+	// An older Hub ignores the request body and returns the primary token
+	// without a "purpose" field. Require purpose == "extra_read" explicitly.
+	if result.Purpose != "extra_read" || result.Token == "" {
+		return "", fmt.Errorf("%w: unexpected purpose %q", ErrExtraReadFallback, result.Purpose)
+	}
+
+	return result.Token, nil
+}
+
 // RefreshGitHubToken calls the Hub to mint a fresh GitHub App installation token.
 // Returns the new token, its expiry time, and any error.
 func (c *Client) RefreshGitHubToken(ctx context.Context) (string, time.Time, error) {

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 )
@@ -31,7 +32,26 @@ type ProjectGitHub struct {
 	Status            *GitHubAppProjectStatus         `json:"status"`
 	Permissions       ProjectGitHubPermissions        `json:"permissions"`
 	TriggersReadiness *GitHubTriggersProjectReadiness `json:"triggers_readiness,omitempty"`
+	ExtraRepos        *ProjectGitHubExtraRepos        `json:"extra_repos,omitempty"`
 	Can               ProjectGitHubCapabilities       `json:"can"`
+}
+
+// ProjectGitHubExtraRepoEntry is one entry in ProjectGitHubExtraRepos.
+type ProjectGitHubExtraRepoEntry struct {
+	Repo                      string     `json:"repo"`
+	Status                    string     `json:"status"`
+	AddedBy                   string     `json:"added_by,omitempty"`
+	AddedAt                   time.Time  `json:"added_at"`
+	RemovedFromInstallationAt *time.Time `json:"removed_from_installation_at,omitempty"`
+}
+
+// ProjectGitHubExtraRepos is the extra_repos block of GET /api/v1/projects/{id}/github
+// and the response body of PUT/DELETE /api/v1/projects/{id}/github-extra-repos.
+type ProjectGitHubExtraRepos struct {
+	Policy  string                        `json:"policy"`
+	Max     int                           `json:"max"`
+	Version string                        `json:"version"`
+	Repos   []ProjectGitHubExtraRepoEntry `json:"repos"`
 }
 
 // ProjectGitHubApp describes non-sensitive GitHub App configuration.
@@ -169,4 +189,41 @@ func (s *projectService) ResetGitHubPermissions(ctx context.Context, projectID s
 		return err
 	}
 	return apiclient.CheckResponse(resp)
+}
+
+func (s *projectService) SetGitHubExtraRepos(ctx context.Context, projectID string, repos []string, expectedVersion string) (*ProjectGitHubExtraRepos, error) {
+	if projectID == "" {
+		return nil, errors.New("project ID is required")
+	}
+	if repos == nil {
+		repos = []string{}
+	}
+	path := "/api/v1/projects/" + url.PathEscape(projectID) + "/github-extra-repos"
+	body := struct {
+		Repos           []string `json:"repos"`
+		ExpectedVersion string   `json:"expected_version"`
+	}{
+		Repos:           repos,
+		ExpectedVersion: expectedVersion,
+	}
+	resp, err := s.c.put(ctx, path, body, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectGitHubExtraRepos](resp)
+}
+
+func (s *projectService) ClearGitHubExtraRepos(ctx context.Context, projectID string, expectedVersion string) (*ProjectGitHubExtraRepos, error) {
+	if projectID == "" {
+		return nil, errors.New("project ID is required")
+	}
+	path := "/api/v1/projects/" + url.PathEscape(projectID) + "/github-extra-repos"
+	if expectedVersion != "" {
+		path += "?expected_version=" + url.QueryEscape(expectedVersion)
+	}
+	resp, err := s.c.delete(ctx, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectGitHubExtraRepos](resp)
 }

@@ -40,6 +40,19 @@ type fakeProjectGitHubProjects struct {
 	setPermsErr   error
 	resetPermsHit bool
 	resetPermsErr error
+
+	setExtraReposCalls  []setExtraReposCall
+	setExtraReposResp   *hubclient.ProjectGitHubExtraRepos
+	setExtraReposErr    error
+	clearExtraReposVer  string
+	clearExtraReposHit  bool
+	clearExtraReposResp *hubclient.ProjectGitHubExtraRepos
+	clearExtraReposErr  error
+}
+
+type setExtraReposCall struct {
+	repos           []string
+	expectedVersion string
 }
 
 func (f *fakeProjectGitHubProjects) GetGitHub(_ context.Context, _ string) (*hubclient.ProjectGitHub, error) {
@@ -80,6 +93,46 @@ func (f *fakeProjectGitHubProjects) SetGitHubPermissions(_ context.Context, _ st
 func (f *fakeProjectGitHubProjects) ResetGitHubPermissions(_ context.Context, _ string) error {
 	f.resetPermsHit = true
 	return f.resetPermsErr
+}
+
+func (f *fakeProjectGitHubProjects) SetGitHubExtraRepos(_ context.Context, _ string, repos []string, expectedVersion string) (*hubclient.ProjectGitHubExtraRepos, error) {
+	f.setExtraReposCalls = append(f.setExtraReposCalls, setExtraReposCall{
+		repos:           append([]string(nil), repos...),
+		expectedVersion: expectedVersion,
+	})
+	if f.setExtraReposErr != nil {
+		return nil, f.setExtraReposErr
+	}
+	if f.setExtraReposResp != nil {
+		return f.setExtraReposResp, nil
+	}
+	entries := make([]hubclient.ProjectGitHubExtraRepoEntry, 0, len(repos))
+	for _, r := range repos {
+		entries = append(entries, hubclient.ProjectGitHubExtraRepoEntry{Repo: r, Status: "ok"})
+	}
+	return &hubclient.ProjectGitHubExtraRepos{
+		Policy:  "project_admin",
+		Max:     20,
+		Version: "v-next",
+		Repos:   entries,
+	}, nil
+}
+
+func (f *fakeProjectGitHubProjects) ClearGitHubExtraRepos(_ context.Context, _ string, expectedVersion string) (*hubclient.ProjectGitHubExtraRepos, error) {
+	f.clearExtraReposHit = true
+	f.clearExtraReposVer = expectedVersion
+	if f.clearExtraReposErr != nil {
+		return nil, f.clearExtraReposErr
+	}
+	if f.clearExtraReposResp != nil {
+		return f.clearExtraReposResp, nil
+	}
+	return &hubclient.ProjectGitHubExtraRepos{
+		Policy:  "project_admin",
+		Max:     20,
+		Version: "v-empty",
+		Repos:   []hubclient.ProjectGitHubExtraRepoEntry{},
+	}, nil
 }
 
 type fakeProjectGitHubApp struct {
@@ -856,16 +909,21 @@ func TestProjectGitHub_SanitizesSingleLineAndBidi(t *testing.T) {
 }
 
 func TestProjectGitHub_AgentModeAndWindowsGates(t *testing.T) {
-	// Agent mode: status and permissions (read) allowed; bind, unbind, set, reset NOT allowed.
+	// Agent mode: status, permissions (read), and repos list allowed;
+	// bind, unbind, permissions set/reset, and repos add/remove NOT allowed.
 	assert.True(t, agentAllowed["project.github"], "project.github must be allowed in agent mode")
 	assert.True(t, agentAllowed["project.github.status"], "project.github.status must be allowed in agent mode")
 	assert.True(t, agentAllowed["project.github.permissions"], "project.github.permissions must be allowed in agent mode")
+	assert.True(t, agentAllowed["project.github.repos"], "project.github.repos must be allowed in agent mode")
+	assert.True(t, agentAllowed["project.github.repos.list"], "project.github.repos.list must be allowed in agent mode")
 	assert.False(t, agentAllowed["project.github.bind"], "project.github.bind must NOT be allowed in agent mode")
 	assert.False(t, agentAllowed["project.github.unbind"], "project.github.unbind must NOT be allowed in agent mode")
 	assert.False(t, agentAllowed["project.github.permissions.set"], "project.github.permissions.set must NOT be allowed in agent mode")
 	assert.False(t, agentAllowed["project.github.permissions.reset"], "project.github.permissions.reset must NOT be allowed in agent mode")
+	assert.False(t, agentAllowed["project.github.repos.add"], "project.github.repos.add must NOT be allowed in agent mode")
+	assert.False(t, agentAllowed["project.github.repos.remove"], "project.github.repos.remove must NOT be allowed in agent mode")
 
-	// Windows gate: all subcommands + parents allowed.
+	// Windows gate: all subcommands + parents allowed (pure Hub API).
 	root, ran := gateTestTree(t)
 	applyPlatformRestrictions(root, "windows")
 	for _, args := range [][]string{
@@ -875,6 +933,10 @@ func TestProjectGitHub_AgentModeAndWindowsGates(t *testing.T) {
 		{"project", "github", "permissions"},
 		{"project", "github", "permissions", "set"},
 		{"project", "github", "permissions", "reset"},
+		{"project", "github", "repos"},
+		{"project", "github", "repos", "list"},
+		{"project", "github", "repos", "add"},
+		{"project", "github", "repos", "remove"},
 	} {
 		*ran = nil
 		root.SetArgs(args)
@@ -882,4 +944,133 @@ func TestProjectGitHub_AgentModeAndWindowsGates(t *testing.T) {
 		require.NoError(t, err, "expected %v to be allowed on Windows", args)
 		assert.NotEmpty(t, *ran, "expected %v to execute on Windows", args)
 	}
+}
+
+func TestProjectGitHubRepos_ListAddRemove(t *testing.T) {
+	t.Run("experiment off returns clear error", func(t *testing.T) {
+		projects := &fakeProjectGitHubProjects{
+			info: &hubclient.ProjectGitHub{ProjectID: "proj-1", ExtraRepos: nil},
+		}
+		var buf bytes.Buffer
+		err := runProjectGitHubReposList(context.Background(), projects, "proj-1", &buf)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "hub.github_extra_repos")
+	})
+
+	t.Run("list renders table and policy", func(t *testing.T) {
+		projects := &fakeProjectGitHubProjects{
+			info: &hubclient.ProjectGitHub{
+				ProjectID: "proj-1",
+				ExtraRepos: &hubclient.ProjectGitHubExtraRepos{
+					Policy:  "project_admin",
+					Max:     20,
+					Version: "v1",
+					Repos: []hubclient.ProjectGitHubExtraRepoEntry{
+						{Repo: "acme/shared-lib", Status: "ok", AddedBy: "alice"},
+						{Repo: "acme/skills", Status: "removed_from_installation", AddedBy: "bob"},
+					},
+				},
+			},
+		}
+		var buf bytes.Buffer
+		require.NoError(t, runProjectGitHubReposList(context.Background(), projects, "proj-1", &buf))
+		out := buf.String()
+		assert.Contains(t, out, "Extra Read-Only Repositories (2 of 20, policy: project_admin)")
+		assert.Contains(t, out, "acme/shared-lib")
+		assert.Contains(t, out, "removed_from_installation")
+	})
+
+	t.Run("add merges into existing list with expected version", func(t *testing.T) {
+		projects := &fakeProjectGitHubProjects{
+			info: &hubclient.ProjectGitHub{
+				ProjectID: "proj-1",
+				ExtraRepos: &hubclient.ProjectGitHubExtraRepos{
+					Policy:  "project_admin",
+					Max:     20,
+					Version: "v1",
+					Repos: []hubclient.ProjectGitHubExtraRepoEntry{
+						{Repo: "acme/shared-lib", Status: "ok"},
+					},
+				},
+			},
+		}
+		var buf bytes.Buffer
+		require.NoError(t, runProjectGitHubReposAdd(context.Background(), projects, "proj-1", []string{"acme/protos"}, &buf))
+		require.Len(t, projects.setExtraReposCalls, 1)
+		assert.Equal(t, []string{"acme/shared-lib", "acme/protos"}, projects.setExtraReposCalls[0].repos)
+		assert.Equal(t, "v1", projects.setExtraReposCalls[0].expectedVersion)
+		assert.Contains(t, buf.String(), "Added acme/protos")
+	})
+
+	t.Run("add rejects invalid format and duplicates", func(t *testing.T) {
+		projects := &fakeProjectGitHubProjects{
+			info: &hubclient.ProjectGitHub{
+				ProjectID: "proj-1",
+				ExtraRepos: &hubclient.ProjectGitHubExtraRepos{
+					Policy:  "project_admin",
+					Max:     20,
+					Version: "v1",
+					Repos:   []hubclient.ProjectGitHubExtraRepoEntry{{Repo: "acme/shared-lib", Status: "ok"}},
+				},
+			},
+		}
+		var buf bytes.Buffer
+		err := runProjectGitHubReposAdd(context.Background(), projects, "proj-1", []string{"not-a-repo"}, &buf)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "expected owner/name")
+
+		err = runProjectGitHubReposAdd(context.Background(), projects, "proj-1", []string{"ACME/SHARED-LIB"}, &buf)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "already in")
+	})
+
+	t.Run("remove partial uses PUT and remove last uses DELETE", func(t *testing.T) {
+		projects := &fakeProjectGitHubProjects{
+			info: &hubclient.ProjectGitHub{
+				ProjectID: "proj-1",
+				ExtraRepos: &hubclient.ProjectGitHubExtraRepos{
+					Policy:  "project_admin",
+					Max:     20,
+					Version: "v2",
+					Repos: []hubclient.ProjectGitHubExtraRepoEntry{
+						{Repo: "acme/shared-lib", Status: "ok"},
+						{Repo: "acme/protos", Status: "ok"},
+					},
+				},
+			},
+		}
+		var buf bytes.Buffer
+		require.NoError(t, runProjectGitHubReposRemove(context.Background(), projects, "proj-1", []string{"ACME/SHARED-LIB"}, &buf))
+		require.Len(t, projects.setExtraReposCalls, 1)
+		assert.Equal(t, []string{"acme/protos"}, projects.setExtraReposCalls[0].repos)
+		assert.Equal(t, "v2", projects.setExtraReposCalls[0].expectedVersion)
+		assert.False(t, projects.clearExtraReposHit)
+
+		// Now remove the last remaining repo -> calls DELETE (ClearGitHubExtraRepos).
+		projects.info.ExtraRepos.Repos = []hubclient.ProjectGitHubExtraRepoEntry{{Repo: "acme/protos", Status: "ok"}}
+		projects.info.ExtraRepos.Version = "v3"
+		buf.Reset()
+		require.NoError(t, runProjectGitHubReposRemove(context.Background(), projects, "proj-1", []string{"acme/protos"}, &buf))
+		assert.True(t, projects.clearExtraReposHit)
+		assert.Equal(t, "v3", projects.clearExtraReposVer)
+		assert.Contains(t, buf.String(), "No extra read-only repositories configured.")
+	})
+
+	t.Run("remove rejects repo not in list", func(t *testing.T) {
+		projects := &fakeProjectGitHubProjects{
+			info: &hubclient.ProjectGitHub{
+				ProjectID: "proj-1",
+				ExtraRepos: &hubclient.ProjectGitHubExtraRepos{
+					Policy:  "project_admin",
+					Max:     20,
+					Version: "v1",
+					Repos:   []hubclient.ProjectGitHubExtraRepoEntry{{Repo: "acme/shared-lib", Status: "ok"}},
+				},
+			},
+		}
+		var buf bytes.Buffer
+		err := runProjectGitHubReposRemove(context.Background(), projects, "proj-1", []string{"acme/missing"}, &buf)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not in the project's extra repositories list")
+	})
 }

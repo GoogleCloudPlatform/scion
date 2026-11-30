@@ -173,6 +173,13 @@ import (
 //   - Reincarnation:
 //     Server.reincarnateConfig (reincarnate_config.go) -> sticky: preserves
 //     "installation" if either AppliedConfig or CreateInputs carries it.
+//   - Pull (lazy extra-read repository token: POST /api/v1/agents/{id}/refresh-token
+//     with scope.purpose == "extra_read"):
+//     Server.handleAgentGitHubTokenRefresh (handlers_agent_messaging.go) ->
+//     extra-read mint path (handlers_github_extra_repos.go); returns a
+//     read-only GitHub App installation token over HTTP directly to
+//     sciontool credential-helper (never written to env, files, or logs, and
+//     never a PAT; compatible with installation-only agents).
 //
 // Scope limits (documented by design):
 //   - Credential redirection via ~/.gitconfig or ~/.config/git/config

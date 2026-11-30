@@ -306,7 +306,12 @@ export interface ProjectGitHubInfo {
     version: string;
     repos: Array<{
       repo: string;
-      status: 'ok' | 'not_in_installation' | 'owner_mismatch' | 'removed_from_installation';
+      status:
+        | 'ok'
+        | 'not_in_installation'
+        | 'owner_mismatch'
+        | 'removed_from_installation'
+        | 'creator_no_access';
       added_by?: string;
       added_at: string;
       removed_from_installation_at?: string;
