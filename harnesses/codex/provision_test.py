@@ -1412,6 +1412,150 @@ class CodexProvisionTest(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
 
 
+class CodexMcpHeaderMappingTest(unittest.TestCase):
+    """ptone/scion#10228: map ${VAR} MCP headers to Codex env-backed fields."""
+
+    def test_bearer_token_env_var_mapping(self) -> None:
+        for transport in ("streamable-http", "sse"):
+            for header_name, header_val, expected_var in (
+                ("Authorization", "Bearer ${SCION_MCP_TOKEN}", "SCION_MCP_TOKEN"),
+                ("authorization", "bearer ${MY_TOKEN}", "MY_TOKEN"),
+                ("AUTHORIZATION", "BEARER  ${UPPER_TOKEN}", "UPPER_TOKEN"),
+            ):
+                with self.subTest(transport=transport, header=header_name, val=header_val):
+                    section = provision._build_mcp_section(
+                        "scion",
+                        {
+                            "transport": transport,
+                            "url": "https://hub.example.com/mcp",
+                            "headers": {header_name: header_val},
+                        },
+                    )
+                    self.assertIsNotNone(section)
+                    assert section is not None
+                    self.assertNotIn("${", section)
+                    parsed = tomllib.loads(section)["mcp_servers"]["scion"]
+                    self.assertEqual(parsed["url"], "https://hub.example.com/mcp")
+                    self.assertEqual(parsed["bearer_token_env_var"], expected_var)
+                    self.assertNotIn("http_headers", parsed)
+                    self.assertNotIn("env_http_headers", parsed)
+
+    def test_env_http_headers_mapping(self) -> None:
+        section = provision._build_mcp_section(
+            "scion",
+            {
+                "transport": "streamable-http",
+                "url": "https://hub.example.com/mcp",
+                "headers": {
+                    "X-Scion-Federation-Token": "${SCION_FEDERATION_TOKEN}",
+                    "X-Api-Key": "${API_KEY}",
+                },
+            },
+        )
+        self.assertIsNotNone(section)
+        assert section is not None
+        self.assertNotIn("${", section)
+        parsed = tomllib.loads(section)["mcp_servers"]["scion"]
+        self.assertEqual(
+            parsed["env_http_headers"],
+            {
+                "X-Api-Key": "API_KEY",
+                "X-Scion-Federation-Token": "SCION_FEDERATION_TOKEN",
+            },
+        )
+        self.assertNotIn("bearer_token_env_var", parsed)
+        self.assertNotIn("http_headers", parsed)
+
+    def test_authorization_non_bearer_env_var_uses_env_http_headers(self) -> None:
+        section = provision._build_mcp_section(
+            "scion",
+            {
+                "transport": "streamable-http",
+                "url": "https://hub.example.com/mcp",
+                "headers": {"Authorization": "${RAW_AUTH_HEADER}"},
+            },
+        )
+        self.assertIsNotNone(section)
+        assert section is not None
+        self.assertNotIn("${", section)
+        parsed = tomllib.loads(section)["mcp_servers"]["scion"]
+        self.assertEqual(parsed["env_http_headers"], {"Authorization": "RAW_AUTH_HEADER"})
+        self.assertNotIn("bearer_token_env_var", parsed)
+        self.assertNotIn("http_headers", parsed)
+
+    def test_literal_headers_remain_in_http_headers(self) -> None:
+        section = provision._build_mcp_section(
+            "scion",
+            {
+                "transport": "streamable-http",
+                "url": "https://hub.example.com/mcp",
+                "headers": {
+                    "Authorization": "Bearer literal-static-value",
+                    "X-Client": "scion",
+                },
+            },
+        )
+        self.assertIsNotNone(section)
+        assert section is not None
+        parsed = tomllib.loads(section)["mcp_servers"]["scion"]
+        self.assertEqual(
+            parsed["http_headers"],
+            {
+                "Authorization": "Bearer literal-static-value",
+                "X-Client": "scion",
+            },
+        )
+        self.assertNotIn("bearer_token_env_var", parsed)
+        self.assertNotIn("env_http_headers", parsed)
+
+    def test_mixed_headers_split_cleanly_and_never_write_token_to_config_toml(self) -> None:
+        secret_bearer = "super-secret-bearer-token-value"
+        secret_fed = "super-secret-federation-token-value"
+        spec = {
+            "transport": "streamable-http",
+            "url": "https://hub.example.com/mcp",
+            "headers": {
+                "Authorization": "Bearer ${SCION_MCP_TOKEN}",
+                "X-Scion-Federation-Token": "${SCION_FEDERATION_TOKEN}",
+                "X-Client": "scion",
+                "Accept": "application/json",
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with temporary_home(tmp), mock.patch.dict(
+                os.environ,
+                {
+                    "SCION_MCP_TOKEN": secret_bearer,
+                    "SCION_FEDERATION_TOKEN": secret_fed,
+                },
+            ):
+                section = provision._build_mcp_section("scion", spec)
+                self.assertIsNotNone(section)
+                assert section is not None
+                ctx = _test_ctx()
+                provision._write_mcp_to_config(ctx, {"scion": section})
+                config_path = os.path.join(tmp, ".codex", "config.toml")
+                with open(config_path, encoding="utf-8") as f:
+                    raw = f.read()
+
+        self.assertNotIn(secret_bearer, raw)
+        self.assertNotIn(secret_fed, raw)
+        self.assertNotIn("${SCION_MCP_TOKEN}", raw)
+        self.assertNotIn("${SCION_FEDERATION_TOKEN}", raw)
+
+        parsed = tomllib.loads(raw)["mcp_servers"]["scion"]
+        self.assertEqual(parsed["url"], "https://hub.example.com/mcp")
+        self.assertEqual(parsed["bearer_token_env_var"], "SCION_MCP_TOKEN")
+        self.assertEqual(
+            parsed["env_http_headers"],
+            {"X-Scion-Federation-Token": "SCION_FEDERATION_TOKEN"},
+        )
+        self.assertEqual(
+            parsed["http_headers"],
+            {"Accept": "application/json", "X-Client": "scion"},
+        )
+
+
 class CodexShippedHookConfigTest(unittest.TestCase):
     """The shipped home/.codex/config.toml wires every hook event Scion maps.
 
