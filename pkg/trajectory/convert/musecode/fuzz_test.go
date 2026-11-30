@@ -61,8 +61,11 @@ func FuzzMuseCodeConverter(f *testing.F) {
 			`{"schema_version":1,"id":"e2","stream":{"id":"` + strings.Repeat("a", 500) + `"},"recorded_at":"2026-11-29T18:00:01Z","payload":{"kind":"run","run_id":"r1","source_run_record_id":"sr2","event":{"kind":"tool_result_batch_committed","results":[{"tool_call_id":"c1","text":"ok"},{"tool_call_id":"orphan","text":"orphan-out"}]}}}` + "\n" +
 			`{"schema_version":1,"id":"e3","stream":{"id":"` + strings.Repeat("a", 500) + `"},"recorded_at":1795888802000000,"payload":{"kind":"run","run_id":"r1","source_run_record_id":"sr3","event":{"kind":"automated_review_completed","usage":{"input_tokens":9223372036854775807,"cache_read_tokens":9223372036854775800,"cache_write_tokens":100,"output_tokens":10,"cost_usd":1e309}}}}` + "\n",
 	))
+	// Keep fuzz seeds compact so Go's corpus minimizer does not stall on
+	// multi-MiB blobs (>1 MiB degradation is covered directly by
+	// TestMuseCodeConverter_OversizedLineDegradesAndPreservesMetrics).
 	f.Add([]byte(
-		`{"schema_version":1,"id":"big1","stream":{"id":"s-big"},"recorded_at":1795888800000000,"payload":{"kind":"run","run_id":"r1","event":{"kind":"assistant_message_committed","text":"` + strings.Repeat("Z", 1200000) + `"}}}` + "\n" +
+		`{"schema_version":1,"id":"big1","stream":{"id":"s-big"},"recorded_at":1795888800000000,"payload":{"kind":"run","run_id":"r1","event":{"kind":"assistant_message_committed","text":"` + strings.Repeat("Z", 8192) + `"}}}` + "\n" +
 			`{"schema_version":1,"id":"big2","stream":{"id":"s-big"},"recorded_at":1795888801000000,"payload":{"kind":"run","run_id":"r1","event":{"kind":"model_completed","usage":{"input_tokens":500,"cached_tokens":100,"output_tokens":20}}}}` + "\n",
 	))
 
