@@ -1196,7 +1196,7 @@ func TestProjectSystemOneEvaluate_GateCapacityUnaffected(t *testing.T) {
 func TestProjectSystemOneEvaluate_CancellationNoRetry(t *testing.T) {
 	inFlight := make(chan struct{})
 	stopHandler := make(chan struct{})
-	t.Cleanup(func() { close(stopHandler) })
+	defer close(stopHandler)
 	h := newEvalTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-inFlight:
