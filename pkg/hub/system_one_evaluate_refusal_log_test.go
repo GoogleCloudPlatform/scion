@@ -263,7 +263,7 @@ func (h *refusalLogHarness) seedAgent(t *testing.T, projectID string) (AgentIden
 		Scopes:    AgentRoleScopes(AgentRoleBaseline),
 	}
 	claims.Subject = ag.ID
-	return NewAuthenticatedAgent(claims), CredentialContext{Kind: CredentialKindAgentJWT, ID: ag.ID}
+	return NewAuthenticatedAgent(claims), CredentialContext{Kind: CredentialKindAgentJWT, ID: "agent-jwt-cred-" + api.NewUUID()[:8]}
 }
 
 func refusalDoIdentityReq(t *testing.T, srv *Server, ident Identity, cc CredentialContext, path string, body any) *httptest.ResponseRecorder {
@@ -746,6 +746,9 @@ func TestProjectSystemOneEvaluate_RefusalAttributionMatrix(t *testing.T) {
 
 			rawLogs := h.logBuf.String()
 			assertRefusalLogContentFree(t, rawLogs, h.tlsSrv.URL)
+			if c.cc.ID != "" {
+				assert.NotContains(t, rawLogs, c.cc.ID, "refusal log must not include credential context / session ID")
+			}
 
 			lines := parseRefusalLogLines(t, rawLogs)
 			require.Len(t, lines, c.wantLogCount, "raw logs: %s", rawLogs)
