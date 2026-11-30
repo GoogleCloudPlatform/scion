@@ -75,10 +75,13 @@ func (m *materializedSnapshot) Close() {
 // materializeSnapshot returns an error without writing anywhere on disk.
 //
 // Dispatch rules (P6 §S4 / p7-followups #21):
-//   - method == "vacuum_into": single SQLite 3 file.
-//   - method == "raw_copy_tar": deterministic uncompressed POSIX tar with
-//     members "db" and optional "wal" ONLY (no other members, no path
-//     traversal, no links/directories, bounded size).
+//   - method == "vacuum_into": single SQLite 3 file; when declaredSize > 0,
+//     actual bytes written must equal declaredSize.
+//   - method == "raw_copy_tar": deterministic uncompressed POSIX USTAR tar
+//     (FormatUSTAR only, no PAX/GNU extensions or sparse members) with regular
+//     file members "db" and optional "wal" ONLY. Each member and total
+//     extracted bytes are bounded by declaredSize (when > 0), maxBytes, and
+//     remainingWorkDirBytes.
 //   - method == "raw_copy": explicitly rejected (unsupported legacy constant;
 //     GoogleCloudPlatform/scion#6015 broker harvest produces "raw_copy_tar").
 //   - method == "": sniff the first 512 bytes for SQLite magic vs USTAR tar
@@ -92,6 +95,7 @@ func materializeSnapshot(
 	convID string,
 	workDir string,
 	maxBytes int64,
+	remainingWorkDirBytes *int64,
 ) (*materializedSnapshot, error) {
 	if r == nil {
 		return nil, errors.New("nil snapshot reader")
@@ -102,8 +106,20 @@ func materializeSnapshot(
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxSnapshotBytes
 	}
-	if declaredSize > maxBytes {
-		return nil, fmt.Errorf("snapshot declared size %d exceeds max limit %d", declaredSize, maxBytes)
+	effectiveMax := maxBytes
+	if remainingWorkDirBytes != nil {
+		if *remainingWorkDirBytes <= 0 {
+			return nil, errors.New("snapshot WorkDir byte budget exhausted")
+		}
+		if *remainingWorkDirBytes < effectiveMax {
+			effectiveMax = *remainingWorkDirBytes
+		}
+	}
+	if declaredSize > effectiveMax {
+		return nil, fmt.Errorf("snapshot declared size %d exceeds max limit %d", declaredSize, effectiveMax)
+	}
+	if declaredSize > 0 && declaredSize < effectiveMax {
+		effectiveMax = declaredSize
 	}
 
 	resolvedMethod := strings.TrimSpace(method)
@@ -160,9 +176,17 @@ func materializeSnapshot(
 			cleanup()
 			return nil, errors.New("vacuum_into snapshot does not start with SQLite header")
 		}
-		if err := writeBoundedFile(ctx, dbPath, combined, maxBytes); err != nil {
+		written, err := writeBoundedFile(ctx, dbPath, combined, effectiveMax)
+		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("materialize vacuum_into snapshot: %w", err)
+		}
+		if declaredSize > 0 && written != declaredSize {
+			cleanup()
+			return nil, fmt.Errorf("vacuum_into snapshot size %d does not match declared File.Size %d", written, declaredSize)
+		}
+		if remainingWorkDirBytes != nil {
+			*remainingWorkDirBytes -= written
 		}
 		return &materializedSnapshot{
 			DBPath:  dbPath,
@@ -172,10 +196,13 @@ func materializeSnapshot(
 		}, nil
 
 	case SnapshotMethodRawCopyTar:
-		hasWAL, err := unpackRawCopyTar(ctx, combined, dbPath, maxBytes)
+		hasWAL, extracted, err := unpackRawCopyTar(ctx, combined, dbPath, declaredSize, effectiveMax)
 		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("unpack raw_copy_tar: %w", err)
+		}
+		if remainingWorkDirBytes != nil {
+			*remainingWorkDirBytes -= extracted
 		}
 		return &materializedSnapshot{
 			DBPath:  dbPath,
@@ -199,42 +226,59 @@ func isTarHeader(head []byte) bool {
 	return bytes.Equal(head[257:262], []byte("ustar"))
 }
 
-// unpackRawCopyTar extracts a deterministic raw_copy_tar archive into dbPath
-// (and dbPath+"-wal" if a "wal" member is present).
+// unpackRawCopyTar extracts a deterministic POSIX USTAR raw_copy_tar archive
+// into dbPath (and dbPath+"-wal" if a "wal" member is present).
 //
-// Security invariants (P6 §S4):
+// Security invariants (P6 §S4 / p7-followups #21):
+//   - Only plain POSIX USTAR headers (Format == tar.FormatUSTAR, no PAXRecords
+//     or Xattrs) are accepted — rejects PAX sparse amplification, GNU sparse,
+//     and GNU long-name extensions.
+//   - Only regular file entries (TypeReg) are permitted (no symlinks, hard
+//     links, directories, sparse entries, or device nodes).
 //   - Only exact member names "db" and "wal" are permitted (no paths, no
 //     traversal, no leading "./", no extra members, no duplicates).
-//   - Only regular file entries (TypeReg / TypeRegA) are permitted (no
-//     symlinks, hard links, directories, or device nodes).
-//   - Both raw archive bytes and extracted member bytes are bounded by maxBytes.
+//   - Each member's size and total extracted bytes are bounded by declaredSize
+//     (including 512-byte USTAR header overhead) and maxBytes.
 //   - Member "db" is mandatory and must begin with the SQLite 3 header magic.
-func unpackRawCopyTar(ctx context.Context, r io.Reader, dbPath string, maxBytes int64) (hasWAL bool, err error) {
-	limitedStream := io.LimitReader(r, maxBytes+1)
+func unpackRawCopyTar(ctx context.Context, r io.Reader, dbPath string, declaredSize, maxBytes int64) (hasWAL bool, totalExtracted int64, err error) {
+	streamCap := maxBytes
+	if declaredSize > 0 && declaredSize < streamCap {
+		streamCap = declaredSize
+	}
+	limitedStream := io.LimitReader(r, streamCap+1)
 	tr := tar.NewReader(limitedStream)
 
 	var (
-		seenDB         bool
-		seenWAL        bool
-		totalExtracted int64
+		seenDB      bool
+		seenWAL     bool
+		memberCount int64
 	)
 
 	for {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return false, totalExtracted, err
 		}
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return false, fmt.Errorf("read tar header: %w", err)
+			return false, totalExtracted, fmt.Errorf("read tar header: %w", err)
 		}
 
-		// Refuse non-regular entries (symlinks, hard links, dirs, FIFOs, etc.).
+		// Refuse non-USTAR formats (PAX, GNU, V7) and any PAX/xattr extensions
+		// (blocks PAX 1.0 sparse amplification and GNU sparse/long-name extensions).
+		if hdr.Format != tar.FormatUSTAR {
+			return false, totalExtracted, fmt.Errorf("refused non-USTAR tar member %q (format %v)", hdr.Name, hdr.Format)
+		}
+		if len(hdr.PAXRecords) > 0 || len(hdr.Xattrs) > 0 { //nolint:staticcheck // belt-and-suspenders check on legacy Xattrs too
+			return false, totalExtracted, fmt.Errorf("refused tar member %q with PAX/xattr extensions", hdr.Name)
+		}
+
+		// Refuse non-regular entries (symlinks, hard links, dirs, GNU sparse, FIFOs, etc.).
 		// Go's tar.Reader normalizes legacy NUL ('\x00') typeflags to tar.TypeReg.
 		if hdr.Typeflag != tar.TypeReg {
-			return false, fmt.Errorf("refused non-regular tar member %q (type %q)", hdr.Name, hdr.Typeflag)
+			return false, totalExtracted, fmt.Errorf("refused non-regular tar member %q (type %q)", hdr.Name, hdr.Typeflag)
 		}
 
 		// Refuse any member name other than exact "db" or "wal".
@@ -242,75 +286,82 @@ func unpackRawCopyTar(ctx context.Context, r io.Reader, dbPath string, maxBytes 
 		switch hdr.Name {
 		case "db":
 			if seenDB {
-				return false, errors.New("duplicate tar member \"db\"")
+				return false, totalExtracted, errors.New("duplicate tar member \"db\"")
 			}
 			seenDB = true
 			dstPath = dbPath
 		case "wal":
 			if seenWAL {
-				return false, errors.New("duplicate tar member \"wal\"")
+				return false, totalExtracted, errors.New("duplicate tar member \"wal\"")
 			}
 			seenWAL = true
 			hasWAL = true
 			dstPath = dbPath + "-wal"
 		default:
-			return false, fmt.Errorf("refused tar member %q (only \"db\" and \"wal\" allowed)", hdr.Name)
+			return false, totalExtracted, fmt.Errorf("refused tar member %q (only \"db\" and \"wal\" allowed)", hdr.Name)
 		}
 
 		if hdr.Size < 0 {
-			return false, fmt.Errorf("negative size %d for tar member %q", hdr.Size, hdr.Name)
+			return false, totalExtracted, fmt.Errorf("negative size %d for tar member %q", hdr.Size, hdr.Name)
 		}
 		if hdr.Size > maxBytes || totalExtracted > maxBytes-hdr.Size {
-			return false, fmt.Errorf("tar member %q size %d exceeds max snapshot limit %d", hdr.Name, hdr.Size, maxBytes)
+			return false, totalExtracted, fmt.Errorf("tar member %q size %d exceeds max snapshot limit %d", hdr.Name, hdr.Size, maxBytes)
+		}
+		if declaredSize > 0 {
+			headerOverhead := 512 * (memberCount + 1)
+			if hdr.Size > declaredSize || totalExtracted > declaredSize-hdr.Size || totalExtracted+hdr.Size > declaredSize-headerOverhead {
+				return false, totalExtracted, fmt.Errorf("tar member %q size %d exceeds declared File.Size %d", hdr.Name, hdr.Size, declaredSize)
+			}
 		}
 
 		if err := writeExactFile(ctx, dstPath, tr, hdr.Size); err != nil {
-			return false, fmt.Errorf("extract tar member %q: %w", hdr.Name, err)
+			return false, totalExtracted, fmt.Errorf("extract tar member %q: %w", hdr.Name, err)
 		}
 		totalExtracted += hdr.Size
+		memberCount++
 	}
 
 	if !seenDB {
-		return false, errors.New("raw_copy_tar missing required \"db\" member")
+		return false, totalExtracted, errors.New("raw_copy_tar missing required \"db\" member")
 	}
 
 	// Verify the extracted "db" starts with SQLite 3 magic before handing it to SQLite.
 	f, err := os.Open(dbPath)
 	if err != nil {
-		return false, fmt.Errorf("open extracted db: %w", err)
+		return false, totalExtracted, fmt.Errorf("open extracted db: %w", err)
 	}
 	var magic [16]byte
 	n, rerr := io.ReadFull(f, magic[:])
 	_ = f.Close()
 	if rerr != nil || n < len(sqliteMagic) || !bytes.Equal(magic[:], sqliteMagic) {
-		return false, errors.New("extracted \"db\" member does not start with SQLite header")
+		return false, totalExtracted, errors.New("extracted \"db\" member does not start with SQLite header")
 	}
 
-	return hasWAL, nil
+	return hasWAL, totalExtracted, nil
 }
 
-func writeBoundedFile(ctx context.Context, dstPath string, r io.Reader, maxBytes int64) error {
+func writeBoundedFile(ctx context.Context, dstPath string, r io.Reader, maxBytes int64) (int64, error) {
 	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var written int64
 	buf := make([]byte, 32*1024)
 	for {
 		if err := ctx.Err(); err != nil {
 			_ = f.Close()
-			return err
+			return written, err
 		}
 		n, rerr := r.Read(buf)
 		if n > 0 {
 			written += int64(n)
 			if written > maxBytes {
 				_ = f.Close()
-				return fmt.Errorf("snapshot size exceeds limit %d bytes", maxBytes)
+				return written, fmt.Errorf("snapshot size exceeds limit %d bytes", maxBytes)
 			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				_ = f.Close()
-				return werr
+				return written, werr
 			}
 		}
 		if errors.Is(rerr, io.EOF) {
@@ -318,10 +369,10 @@ func writeBoundedFile(ctx context.Context, dstPath string, r io.Reader, maxBytes
 		}
 		if rerr != nil {
 			_ = f.Close()
-			return rerr
+			return written, rerr
 		}
 	}
-	return f.Close()
+	return written, f.Close()
 }
 
 func writeExactFile(ctx context.Context, dstPath string, r io.Reader, expected int64) error {
@@ -364,15 +415,12 @@ func writeExactFile(ctx context.Context, dstPath string, r io.Reader, expected i
 	return f.Close()
 }
 
-// checkSQLiteIntegrity runs PRAGMA integrity_check(1) on dbPath.
-//
-// When hasWAL is true (an unpacked raw_copy_tar with a companion -wal file in
-// our private throwaway temp dir), the database is opened read-write first so
-// SQLite can create the -shm index and replay the WAL before running
-// PRAGMA integrity_check(1). Subsequent decoding by agydecode opens the file
-// read-only.
-func checkSQLiteIntegrity(ctx context.Context, dbPath string, hasWAL bool) error {
-	dsn, err := buildSQLiteDSN(dbPath, !hasWAL)
+// checkSQLiteIntegrity runs PRAGMA integrity_check(1) on dbPath opened
+// read-only inside our private 0700 work directory (SQLite replays any
+// companion -wal file in the writable directory without requiring a read-write
+// open on hostile bytes).
+func checkSQLiteIntegrity(ctx context.Context, dbPath string, _ bool) error {
+	dsn, err := buildSQLiteDSN(dbPath, true)
 	if err != nil {
 		return err
 	}

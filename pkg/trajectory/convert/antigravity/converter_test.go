@@ -21,8 +21,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"flag"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1502,4 +1505,496 @@ func TestAntigravityConverter_CorruptLatestGenFallsBackToEarlierValidGen(t *test
 	if !ok || pe["count"] == nil {
 		t.Fatalf("expected corrupt gen 1 counted in stats.parse_error, got %+v", res.Metas[0].Stats)
 	}
+}
+
+// buildPAXSparseAmplificationTar constructs a small (~15 KiB) PAX-1.0 sparse
+// tar archive whose GNU.sparse.realsize claims 256 MiB for member "db",
+// wrapping validDB at offset 0. Go's archive/tar reports this as TypeReg,
+// Name="db", Size=256 MiB, so any unpacker that does not reject PAX/sparse
+// formats or check File.Size expands it 17,000x on disk.
+func buildPAXSparseAmplificationTar(t testing.TB, validDB []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+
+	// Build PAX 1.0 sparse map header + validDB data block.
+	sparseMap := fmt.Sprintf("1\n0\n%d\n", len(validDB))
+	mapPad := (512 - (len(sparseMap) % 512)) % 512
+	var body bytes.Buffer
+	body.WriteString(sparseMap)
+	body.Write(make([]byte, mapPad))
+	body.Write(validDB)
+
+	// Build PAX extended header records.
+	paxRecord := func(k, v string) string {
+		rec := fmt.Sprintf(" %s=%s\n", k, v)
+		n := len(rec) + 1
+		for {
+			s := fmt.Sprintf("%d%s", n, rec)
+			if len(s) == n {
+				return s
+			}
+			n = len(s)
+		}
+	}
+	paxData := paxRecord("GNU.sparse.major", "1") +
+		paxRecord("GNU.sparse.minor", "0") +
+		paxRecord("GNU.sparse.name", "db") +
+		paxRecord("GNU.sparse.realsize", "268435456")
+
+	writeRawBlock := func(name string, typeflag byte, size int64, data []byte) {
+		var blk [512]byte
+		copy(blk[0:100], name)
+		copy(blk[100:108], "0000600\x00")
+		copy(blk[108:116], "0000000\x00")
+		copy(blk[116:124], "0000000\x00")
+		copy(blk[124:136], fmt.Sprintf("%011o\x00", size))
+		copy(blk[136:148], "00000000000\x00")
+		for i := 148; i < 156; i++ {
+			blk[i] = ' '
+		}
+		blk[156] = typeflag
+		copy(blk[257:263], "ustar\x00")
+		copy(blk[263:265], "00")
+		var sum int64
+		for _, b := range blk {
+			sum += int64(b)
+		}
+		copy(blk[148:156], fmt.Sprintf("%06o\x00 ", sum))
+		buf.Write(blk[:])
+		if len(data) > 0 {
+			buf.Write(data)
+			if rem := len(data) % 512; rem != 0 {
+				buf.Write(make([]byte, 512-rem))
+			}
+		}
+	}
+
+	writeRawBlock("PaxHeaders.0/db", tar.TypeXHeader, int64(len(paxData)), []byte(paxData))
+	writeRawBlock("GNUSparseFile.0/db", tar.TypeReg, int64(body.Len()), body.Bytes())
+	buf.Write(make([]byte, 1024)) // EOF trailer
+	return buf.Bytes()
+}
+
+// buildGNUSparseTar constructs a GNU 'S' (TypeGNUSparse) tar archive.
+func buildGNUSparseTar(t testing.TB, validDB []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	var blk [512]byte
+	copy(blk[0:100], "db")
+	copy(blk[100:108], "0000600\x00")
+	copy(blk[108:116], "0000000\x00")
+	copy(blk[116:124], "0000000\x00")
+	copy(blk[124:136], fmt.Sprintf("%011o\x00", len(validDB)))
+	copy(blk[136:148], "00000000000\x00")
+	for i := 148; i < 156; i++ {
+		blk[i] = ' '
+	}
+	blk[156] = tar.TypeGNUSparse
+	copy(blk[257:265], "ustar  \x00") // GNU magic
+	// First sparse entry: offset 0, numbytes len(validDB)
+	copy(blk[386:398], fmt.Sprintf("%011o\x00", 0))
+	copy(blk[398:410], fmt.Sprintf("%011o\x00", len(validDB)))
+	// Real size = 256 MiB at offset 483..495
+	copy(blk[483:495], fmt.Sprintf("%011o\x00", 268435456))
+	var sum int64
+	for _, b := range blk {
+		sum += int64(b)
+	}
+	copy(blk[148:156], fmt.Sprintf("%06o\x00 ", sum))
+	buf.Write(blk[:])
+	buf.Write(validDB)
+	if rem := len(validDB) % 512; rem != 0 {
+		buf.Write(make([]byte, 512-rem))
+	}
+	buf.Write(make([]byte, 1024))
+	return buf.Bytes()
+}
+
+func TestAntigravityConverter_TarAmplificationAndSizeEnforcement(t *testing.T) {
+	validDB := standardJoinedDB(t)
+
+	t.Run("pax_sparse_amplification_refused", func(t *testing.T) {
+		paxTar := buildPAXSparseAmplificationTar(t, validDB)
+		workDir := t.TempDir()
+		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "1.5.18",
+				WorkDir:        workDir,
+				Files: []convert.File{{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-pax-sparse.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+					Size:               int64(len(paxTar)),
+					Reader:             bytes.NewReader(paxTar),
+				}},
+			}
+		}, nil)
+		if len(res.Usage) != 0 {
+			t.Fatalf("expected 0 usage on PAX sparse tar, got %d", len(res.Usage))
+		}
+		if _, ok := res.Metas[0].Stats["parse_error"].(map[string]any); !ok {
+			t.Fatalf("expected stats.parse_error on PAX sparse tar, got %+v", res.Metas[0].Stats)
+		}
+		entries, _ := os.ReadDir(workDir)
+		if len(entries) != 0 {
+			t.Fatalf("expected WorkDir clean after refusal, found %d entries", len(entries))
+		}
+	})
+
+	t.Run("gnu_sparse_refused", func(t *testing.T) {
+		gnuTar := buildGNUSparseTar(t, validDB)
+		workDir := t.TempDir()
+		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "1.5.18",
+				WorkDir:        workDir,
+				Files: []convert.File{{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-gnu-sparse.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+					Size:               int64(len(gnuTar)),
+					Reader:             bytes.NewReader(gnuTar),
+				}},
+			}
+		}, nil)
+		if len(res.Usage) != 0 {
+			t.Fatalf("expected 0 usage on GNU sparse tar, got %d", len(res.Usage))
+		}
+		if _, ok := res.Metas[0].Stats["parse_error"].(map[string]any); !ok {
+			t.Fatalf("expected stats.parse_error on GNU sparse tar, got %+v", res.Metas[0].Stats)
+		}
+	})
+
+	t.Run("ustar_member_exceeds_file_size_refused", func(t *testing.T) {
+		tarBytes := buildSyntheticRawCopyTar(t, validDB, nil)
+		workDir := t.TempDir()
+		// Declare File.Size smaller than the actual tar / db member size.
+		smallDeclared := int64(len(validDB) - 1024)
+		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "1.5.18",
+				WorkDir:        workDir,
+				Files: []convert.File{{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-oversize-member.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+					Size:               smallDeclared,
+					Reader:             bytes.NewReader(tarBytes),
+				}},
+			}
+		}, nil)
+		if len(res.Usage) != 0 {
+			t.Fatalf("expected 0 usage when tar member exceeds File.Size, got %d", len(res.Usage))
+		}
+		if _, ok := res.Metas[0].Stats["parse_error"].(map[string]any); !ok {
+			t.Fatalf("expected stats.parse_error when tar member exceeds File.Size, got %+v", res.Metas[0].Stats)
+		}
+	})
+
+	t.Run("valid_db_with_symlink_wal_refused", func(t *testing.T) {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg, Name: "db", Size: int64(len(validDB)), Mode: 0o600,
+			ModTime: time.Unix(0, 0).UTC(), Format: tar.FormatUSTAR,
+		}); err != nil {
+			t.Fatalf("write db header: %v", err)
+		}
+		if _, err := tw.Write(validDB); err != nil {
+			t.Fatalf("write db body: %v", err)
+		}
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeSymlink, Name: "wal", Linkname: "/etc/passwd", Mode: 0o600,
+			ModTime: time.Unix(0, 0).UTC(), Format: tar.FormatUSTAR,
+		}); err != nil {
+			t.Fatalf("write wal symlink header: %v", err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatalf("close tar: %v", err)
+		}
+		tarBytes := buf.Bytes()
+		workDir := t.TempDir()
+		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "1.5.18",
+				WorkDir:        workDir,
+				Files: []convert.File{{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-sym-wal.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+					Size:               int64(len(tarBytes)),
+					Reader:             bytes.NewReader(tarBytes),
+				}},
+			}
+		}, nil)
+		if len(res.Usage) != 0 {
+			t.Fatalf("expected 0 usage when wal is symlink, got %d", len(res.Usage))
+		}
+		if _, ok := res.Metas[0].Stats["parse_error"].(map[string]any); !ok {
+			t.Fatalf("expected stats.parse_error when wal is symlink, got %+v", res.Metas[0].Stats)
+		}
+	})
+
+	t.Run("vacuum_into_size_mismatch_refused", func(t *testing.T) {
+		workDir := t.TempDir()
+		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "1.5.18",
+				WorkDir:        workDir,
+				Files: []convert.File{{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-vac-mismatch.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					Size:               int64(len(validDB) + 512),
+					Reader:             bytes.NewReader(validDB),
+				}},
+			}
+		}, nil)
+		if len(res.Usage) != 0 {
+			t.Fatalf("expected 0 usage on vacuum_into File.Size mismatch, got %d", len(res.Usage))
+		}
+		if _, ok := res.Metas[0].Stats["parse_error"].(map[string]any); !ok {
+			t.Fatalf("expected stats.parse_error on vacuum_into File.Size mismatch, got %+v", res.Metas[0].Stats)
+		}
+	})
+}
+
+// hostilePendingTranscriptReader streams 64 distinct 2 MiB RUNNING planner
+// lines followed by 1 tool-call PLANNER_RESPONSE and 64 x 2 MiB GENERIC
+// observations (~256 MiB total) without materializing the full transcript.
+type hostilePendingTranscriptReader struct {
+	stage   int // 0=64 RUNNING lines, 1=tool_call PLANNER_RESPONSE, 2=64 GENERIC obs, 3=done
+	idx     int
+	payload string
+	cur     []byte
+	pos     int
+}
+
+func newHostilePendingTranscriptReader() *hostilePendingTranscriptReader {
+	return &hostilePendingTranscriptReader{
+		payload: strings.Repeat("A", 2<<20), // 2 MiB per line
+	}
+}
+
+func (r *hostilePendingTranscriptReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.cur) {
+		switch r.stage {
+		case 0:
+			if r.idx < 64 {
+				r.cur = []byte(fmt.Sprintf(
+					`{"step_index":%d,"type":"PLANNER_RESPONSE","source":"MODEL","status":"RUNNING","created_at":"2026-11-26T13:33:20Z","model":"gemini-4-neon","content":"%s"}`+"\n",
+					r.idx, r.payload,
+				))
+				r.idx++
+				r.pos = 0
+			} else {
+				r.stage = 1
+				return r.Read(p)
+			}
+		case 1:
+			r.cur = []byte(`{"step_index":100,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-11-26T13:33:25Z","model":"gemini-4-neon","tool_calls":[{"name":"run_command","args":{"cmd":"echo"}}]}` + "\n")
+			r.stage = 2
+			r.idx = 0
+			r.pos = 0
+		case 2:
+			if r.idx < 64 {
+				r.cur = []byte(fmt.Sprintf(
+					`{"step_index":%d,"type":"GENERIC","source":"MODEL","status":"DONE","created_at":"2026-11-26T13:33:26Z","content":"%s"}`+"\n",
+					101+r.idx, r.payload,
+				))
+				r.idx++
+				r.pos = 0
+			} else {
+				r.stage = 3
+				return 0, io.EOF
+			}
+		default:
+			return 0, io.EOF
+		}
+	}
+	n := copy(p, r.cur[r.pos:])
+	r.pos += n
+	return n, nil
+}
+
+func TestAntigravityConverter_HostilePendingBufferByteBudget(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping hostile pending-buffer byte-budget test in -short mode")
+	}
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	var (
+		peakHeap  uint64
+		steps     int
+		evictions int
+	)
+	err := antigravity.New().Convert(context.Background(), convert.Input{
+		HarnessVersion: "1.5.18",
+		Files: []convert.File{{
+			NativeRelativePath: ".gemini/antigravity-cli/brain/conv-hostile-buf/.system_generated/logs/transcript_full.jsonl",
+			Kind:               telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+			Reader:             newHostilePendingTranscriptReader(),
+		}},
+	}, func(rec convert.Record) error {
+		switch rec.Type {
+		case convert.RecordTypeATIFStep:
+			steps++
+			if steps%8 == 0 {
+				runtime.GC()
+				var ms runtime.MemStats
+				runtime.ReadMemStats(&ms)
+				if ms.HeapAlloc > peakHeap {
+					peakHeap = ms.HeapAlloc
+				}
+			}
+		case convert.RecordTypeSessionMeta:
+			if rec.SessionMeta != nil {
+				if v, ok := rec.SessionMeta.Stats["pending_buffer_evictions"].(int); ok {
+					evictions = v
+				} else if v, ok := rec.SessionMeta.Stats["pending_buffer_evictions"].(float64); ok {
+					evictions = int(v)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Convert failed: %v", err)
+	}
+	if steps == 0 {
+		t.Fatal("expected emitted steps")
+	}
+	if evictions == 0 {
+		t.Fatalf("expected pending_buffer_evictions > 0 for 256 MiB hostile transcript, got %d", evictions)
+	}
+	peakMiB := float64(peakHeap) / (1 << 20)
+	t.Logf("hostile 256 MiB pending-buffer test: steps=%d evictions=%d peak_live_heap=%.1f MiB", steps, evictions, peakMiB)
+	if peakMiB > 64.0 {
+		t.Fatalf("peak live heap %.1f MiB exceeded 64 MiB byte budget", peakMiB)
+	}
+}
+
+// TestAntigravityConverter_UnverifiedForkDedupeAndVersionDetection verifies:
+//   - when Input.HarnessVersion is empty and no version is detected, cross-DB
+//     growth-delta and identity-key-bridging deduplication STILL work accurately
+//     while emitting token_status="unverified";
+//   - when Input.HarnessVersion is empty and a seekable transcript carries a
+//     verified version field, the converter detects it and emits "reported".
+func TestAntigravityConverter_UnverifiedForkDedupeAndVersionDetection(t *testing.T) {
+	baseSec := uint64(time.Date(2026, 11, 26, 14, 45, 0, 0, time.UTC).Unix())
+
+	t.Run("empty_version_fork_growth_and_bridging", func(t *testing.T) {
+		origDB := buildSyntheticDBBytes(t, nil, []testStepRow{
+			{
+				idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec,
+				primary: &testPBUsage{
+					modelID: 1466, hasInput: true, input: 100, hasOutput: true, output: 20,
+					id11: "req-unv-grow",
+				},
+			},
+			{
+				idx: 2, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec + 5,
+				primary: &testPBUsage{
+					modelID: 1466, hasInput: true, input: 200, hasOutput: true, output: 30,
+					id11: "req-unv-b11", id12: "req-unv-b12",
+				},
+			},
+		})
+		forkDB := buildSyntheticDBBytes(t, nil, []testStepRow{
+			{
+				idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec + 10,
+				primary: &testPBUsage{
+					modelID: 1466, hasInput: true, input: 150, hasOutput: true, output: 35,
+					id11: "req-unv-grow",
+				},
+			},
+			{
+				idx: 2, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec + 15,
+				primary: &testPBUsage{
+					modelID: 1466, hasInput: true, input: 200, hasOutput: true, output: 30,
+					id12: "req-unv-b12", id7: "req-unv-b7",
+				},
+			},
+		})
+		workDir := t.TempDir()
+		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "", // empty harness_version
+				WorkDir:        workDir,
+				Files: []convert.File{
+					{
+						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-a-orig.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+						Size:               int64(len(origDB)),
+						Reader:             bytes.NewReader(origDB),
+					},
+					{
+						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-b-fork.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+						Size:               int64(len(forkDB)),
+						Reader:             bytes.NewReader(forkDB),
+					},
+				},
+			}
+		}, nil)
+
+		var totalIn, totalOut int64
+		for _, u := range res.Usage {
+			if u.TokenStatus != telemetrycontract.TokenStatusUnverified {
+				t.Errorf("token_status = %q, want unverified", u.TokenStatus)
+			}
+			if u.Input != nil {
+				totalIn += *u.Input
+			}
+			if u.Output != nil {
+				totalOut += *u.Output
+			}
+		}
+		if totalIn != 350 || totalOut != 65 {
+			t.Fatalf("empty_version fork totals = (in=%d, out=%d), want (350, 65)", totalIn, totalOut)
+		}
+	})
+
+	t.Run("detect_version_from_seekable_transcript", func(t *testing.T) {
+		dbBytes := standardJoinedDB(t)
+		transcript := `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"2026-11-26T13:33:20Z","agy_version":"1.5.18","content":"hi"}` + "\n"
+		workDir := t.TempDir()
+		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "", // empty -> detect from seekable transcript
+				WorkDir:        workDir,
+				Files: []convert.File{
+					{
+						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-verdetect.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+						Size:               int64(len(dbBytes)),
+						Reader:             bytes.NewReader(dbBytes),
+					},
+					{
+						NativeRelativePath: ".gemini/antigravity-cli/brain/conv-verdetect/.system_generated/logs/transcript_full.jsonl",
+						Kind:               telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+						Size:               int64(len(transcript)),
+						Reader:             strings.NewReader(transcript),
+					},
+				},
+			}
+		}, nil)
+
+		if len(res.Usage) != 2 {
+			t.Fatalf("usage count = %d, want 2", len(res.Usage))
+		}
+		for _, u := range res.Usage {
+			if u.TokenStatus != telemetrycontract.TokenStatusReported {
+				t.Errorf("token_status = %q, want reported after detecting 1.5.18", u.TokenStatus)
+			}
+		}
+		if res.Metas[0].Agent.Version != "1.5.18" {
+			t.Errorf("agent.version = %q, want 1.5.18", res.Metas[0].Agent.Version)
+		}
+	})
 }

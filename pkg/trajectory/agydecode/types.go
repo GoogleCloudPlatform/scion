@@ -212,12 +212,20 @@ type Options struct {
 	// Cursor resumes reading strictly after the given rowids.
 	Cursor Cursor
 	// Dedupe is an optional persistent union-find + per-channel high-water-mark
-	// state shared across polls/restarts. When non-nil AND AgyVersion is verified,
-	// DecodeFile updates it in place, suppresses duplicates whose channels did not
-	// increase, and emits only positive per-channel deltas (IsDelta=true) when a
-	// later copy carries higher counts. When AgyVersion is unverified, Dedupe is
-	// neither consulted nor mutated so unverified decodes cannot poison state.
+	// state shared across polls/restarts. When non-nil AND (AgyVersion is
+	// verified OR DedupeUnverified is true), DecodeFile updates it in place,
+	// suppresses duplicates whose channels did not increase, and emits only
+	// positive per-channel deltas (IsDelta=true) when a later copy carries
+	// higher counts. When AgyVersion is unverified and DedupeUnverified is
+	// false (the default for Track 1 live tailers), Dedupe is neither consulted
+	// nor mutated so unverified polls cannot poison persisted state.
 	Dedupe *DedupeState
+	// DedupeUnverified opts in to consulting and updating Dedupe even when
+	// AgyVersion is empty or unverified. Decoded records still carry
+	// StatusUnverified; Track 2 whole-run converters set this so cross-DB fork
+	// deduplication (growth deltas and union-find bridging) remains accurate
+	// before harness_version is plumbed.
+	DedupeUnverified bool
 	// SkipSteps skips scanning the steps table when true (gen_metadata only).
 	SkipSteps bool
 	// BusyTimeoutMs overrides the SQLite busy_timeout pragma (default 2000ms).

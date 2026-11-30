@@ -64,8 +64,18 @@ const (
 	maxTranscriptLineBytes = 4 << 20 // 4 MiB
 
 	// maxPendingSnapshots bounds the in-flight non-terminal (RUNNING) snapshot
-	// window per transcript file so streaming memory stays O(1).
+	// window per transcript file by entry count.
 	maxPendingSnapshots = 64
+
+	// maxPendingTranscriptBytes bounds total live bytes buffered across
+	// in-flight RUNNING snapshots and pending tool-call observations so a
+	// hostile transcript with megabyte lines cannot inflate heap past a few
+	// MiB (stays far below GOMEMLIMIT).
+	maxPendingTranscriptBytes = 8 << 20 // 8 MiB
+
+	// defaultMaxWorkDirBytes bounds cumulative snapshot bytes materialized
+	// into WorkDir across all DB artifacts in a single run (2 GiB).
+	defaultMaxWorkDirBytes int64 = telemetrycontract.DefaultTrajectoryMaxRunRawBytes
 
 	// maxEmittedKeysPerSession bounds the per-session (step_index, type, source)
 	// deduplication set across transcript generations.
@@ -95,6 +105,8 @@ func init() {
 type Options struct {
 	// MaxSnapshotBytes overrides defaultMaxSnapshotBytes (512 MiB).
 	MaxSnapshotBytes int64
+	// MaxWorkDirBytes overrides defaultMaxWorkDirBytes (2 GiB).
+	MaxWorkDirBytes int64
 }
 
 // Converter implements convert.Converter for the Antigravity CLI harness.
@@ -212,13 +224,26 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		sess.RecordParseError(fmt.Sprintf("unsupported artifact kind %q for %s", cf.file.Kind, path.Base(cf.file.NativeRelativePath)))
 	}
 
+	// Resolve harness version: use Input.HarnessVersion when provided, else
+	// attempt best-effort detection from seekable transcript metadata before
+	// decoding DBs. Unknown/empty versions still decode and dedupe across forks
+	// via DedupeUnverified, while marking records token_status="unverified".
+	resolvedVersion := strings.TrimSpace(in.HarnessVersion)
+	if resolvedVersion == "" {
+		resolvedVersion = detectHarnessVersionFromTranscripts(transcripts)
+	}
+
+	remainingWorkDirBytes := c.opts.MaxWorkDirBytes
+	if remainingWorkDirBytes <= 0 {
+		remainingWorkDirBytes = defaultMaxWorkDirBytes
+	}
+
 	// Phase 1: Decode all SQLite DBs in deterministic sorted order with ONE
 	// shared agydecode.DedupeState across all DBs in the run (forked-DB
 	// deduplication, union-find bridging, and growth-delta max-merge,
-	// ptone/scion#9563). Never prune sharedDedupe per-DB so large (>4096-root)
-	// forks retain every root for cross-DB delta and bridging accuracy. When a
-	// run has only one DB path, DecodeFile's internal per-file DedupeState is
-	// sufficient without retaining DedupeState maps across files.
+	// ptone/scion#9563). When a run has only one DB path, DecodeFile's internal
+	// per-file DedupeState is sufficient without retaining DedupeState maps
+	// across files.
 	var sharedDedupe *agydecode.DedupeState
 	if len(dbGroups) > 1 {
 		sharedDedupe = agydecode.NewDedupeState()
@@ -240,7 +265,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		// records a counted parse error; older valid generations are never
 		// silently discarded by a torn latest snapshot.
 		for gi := len(grp.gens) - 1; gi >= 0; gi-- {
-			decoded, err := c.processDBFile(ctx, em, sess, grp.gens[gi], in.HarnessVersion, in.WorkDir, sharedDedupe, joinMap)
+			decoded, err := c.processDBFile(ctx, em, sess, grp.gens[gi], resolvedVersion, in.WorkDir, &remainingWorkDirBytes, sharedDedupe, joinMap)
 			if err != nil {
 				return err
 			}
@@ -280,11 +305,50 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	}
 
 	// Phase 3: Emit exactly one session_meta per session_id across the run.
-	agentVersion := agydecode.NormalizeVersion(in.HarnessVersion)
-	if agentVersion == "" && strings.TrimSpace(in.HarnessVersion) != "" {
-		agentVersion = kit.CapIdentifier(strings.TrimSpace(in.HarnessVersion), kit.DefaultMaxIdentifierBytes)
+	agentVersion := agydecode.NormalizeVersion(resolvedVersion)
+	if agentVersion == "" && resolvedVersion != "" {
+		agentVersion = kit.CapIdentifier(resolvedVersion, kit.DefaultMaxIdentifierBytes)
 	}
 	return em.EmitAllSessionMeta(agentVersion, nil)
+}
+
+// detectHarnessVersionFromTranscripts peeks the opening lines of any seekable
+// transcript reader for a semver version field (agy_version, cli_version,
+// harness_version, version) and rewinds the reader to offset 0.
+func detectHarnessVersionFromTranscripts(transcripts []classifiedFile) string {
+	for _, cf := range transcripts {
+		rs, ok := cf.file.Reader.(io.ReadSeeker)
+		if !ok {
+			continue
+		}
+		var buf [8192]byte
+		n, _ := io.ReadFull(rs, buf[:])
+		_, _ = rs.Seek(0, io.SeekStart)
+		if n == 0 {
+			continue
+		}
+		for _, line := range bytes.Split(buf[:n], []byte{'\n'}) {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				continue
+			}
+			var meta struct {
+				AgyVersion     kit.FlexString `json:"agy_version"`
+				CLIVersion     kit.FlexString `json:"cli_version"`
+				HarnessVersion kit.FlexString `json:"harness_version"`
+				Version        kit.FlexString `json:"version"`
+			}
+			if json.Unmarshal(trimmed, &meta) != nil {
+				continue
+			}
+			for _, cand := range []string{string(meta.AgyVersion), string(meta.CLIVersion), string(meta.HarnessVersion), string(meta.Version)} {
+				if norm := agydecode.NormalizeVersion(cand); norm != "" {
+					return norm
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (c *Converter) processDBFile(
@@ -294,6 +358,7 @@ func (c *Converter) processDBFile(
 	file convert.File,
 	harnessVersion string,
 	workDir string,
+	remainingWorkDirBytes *int64,
 	sharedDedupe *agydecode.DedupeState,
 	dbUsageBySession map[string]map[int64][]dbStepUsage,
 ) (bool, error) {
@@ -305,7 +370,7 @@ func (c *Converter) processDBFile(
 	// Materialize snapshot (vacuum_into or raw_copy_tar) into a private 0700
 	// subdirectory of workDir and run PRAGMA integrity_check before decoding.
 	// If workDir is empty, materializeSnapshot fails without writing outside it.
-	snap, err := materializeSnapshot(ctx, file.Reader, file.SnapshotMethod, file.Size, sess.SessionID, workDir, c.opts.MaxSnapshotBytes)
+	snap, err := materializeSnapshot(ctx, file.Reader, file.SnapshotMethod, file.Size, sess.SessionID, workDir, c.opts.MaxSnapshotBytes, remainingWorkDirBytes)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return false, err
@@ -324,8 +389,9 @@ func (c *Converter) processDBFile(
 	}
 
 	res, err := agydecode.DecodeFile(ctx, snap.DBPath, agydecode.Options{
-		AgyVersion: harnessVersion,
-		Dedupe:     sharedDedupe,
+		AgyVersion:       harnessVersion,
+		Dedupe:           sharedDedupe,
+		DedupeUnverified: true,
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -494,6 +560,7 @@ type snapshotKey struct {
 type pendingSnapshot struct {
 	key  snapshotKey
 	line transcriptLine
+	size int
 }
 
 type pendingAgentStep struct {
@@ -501,6 +568,7 @@ type pendingAgentStep struct {
 	pendingCallIDs []string
 	nextObsCallIdx int
 	obsResultCount int
+	bufferedBytes  int
 }
 
 func (c *Converter) processTranscriptFile(
@@ -517,9 +585,10 @@ func (c *Converter) processTranscriptFile(
 
 	br := bufio.NewReaderSize(file.Reader, 64*1024)
 	var (
-		lineNo       int
-		pendingSnaps []pendingSnapshot
-		pendingAgent *pendingAgentStep
+		lineNo            int
+		pendingSnaps      []pendingSnapshot
+		pendingSnapsBytes int
+		pendingAgent      *pendingAgentStep
 	)
 
 	flushPendingAgent := func() error {
@@ -595,6 +664,7 @@ func (c *Converter) processTranscriptFile(
 				pendingAgent = &pendingAgentStep{
 					step:           step,
 					pendingCallIDs: callIDs,
+					bufferedBytes:  len(text) + len(thinking),
 				}
 				return nil
 			}
@@ -603,23 +673,29 @@ func (c *Converter) processTranscriptFile(
 		default:
 			// Tool observation / GENERIC / system output.
 			obsText := formatObservationContent(rec)
-			if pendingAgent != nil && pendingAgent.obsResultCount < maxObsResultsPerStep {
-				var sourceCallID *string
-				if pendingAgent.nextObsCallIdx < len(pendingAgent.pendingCallIDs) {
-					cid := pendingAgent.pendingCallIDs[pendingAgent.nextObsCallIdx]
-					sourceCallID = &cid
-					pendingAgent.nextObsCallIdx++
+			if pendingAgent != nil {
+				if pendingAgent.obsResultCount < maxObsResultsPerStep &&
+					len(obsText) <= telemetrycontract.MaxNormalizerLineBytes &&
+					pendingAgent.bufferedBytes+len(obsText) <= maxPendingTranscriptBytes {
+					var sourceCallID *string
+					if pendingAgent.nextObsCallIdx < len(pendingAgent.pendingCallIDs) {
+						cid := pendingAgent.pendingCallIDs[pendingAgent.nextObsCallIdx]
+						sourceCallID = &cid
+						pendingAgent.nextObsCallIdx++
+					}
+					msg := atifv18.TextMessage(obsText)
+					if pendingAgent.step.Observation == nil {
+						pendingAgent.step.Observation = &atifv18.Observation{}
+					}
+					pendingAgent.step.Observation.Results = append(pendingAgent.step.Observation.Results, atifv18.ObservationResult{
+						SourceCallID: sourceCallID,
+						Content:      &msg,
+					})
+					pendingAgent.obsResultCount++
+					pendingAgent.bufferedBytes += len(obsText)
+					return nil
 				}
-				msg := atifv18.TextMessage(obsText)
-				if pendingAgent.step.Observation == nil {
-					pendingAgent.step.Observation = &atifv18.Observation{}
-				}
-				pendingAgent.step.Observation.Results = append(pendingAgent.step.Observation.Results, atifv18.ObservationResult{
-					SourceCallID: sourceCallID,
-					Content:      &msg,
-				})
-				pendingAgent.obsResultCount++
-				return nil
+				sess.AddStat("pending_buffer_evictions", 1)
 			}
 			if err := flushPendingAgent(); err != nil {
 				return err
@@ -697,9 +773,9 @@ func (c *Converter) processTranscriptFile(
 		}
 		status := strings.ToUpper(strings.TrimSpace(string(rec.Status)))
 
-		// Non-terminal snapshots (RUNNING / PENDING) are buffered in a bounded
-		// window and tombstoned when a newer snapshot for the same
-		// (step_index, type, source) arrives (Harbor antigravity_cli.py:930-947).
+		// Non-terminal snapshots (RUNNING / PENDING) are buffered in a count-
+		// and byte-bounded window and tombstoned when a newer snapshot for the
+		// same (step_index, type, source) arrives (Harbor antigravity_cli.py:930-947).
 		if key.hasIndex && (status == "RUNNING" || status == "PENDING") {
 			if emittedKeys.Has(dedupeKeyString(key)) {
 				if errors.Is(rerr, io.EOF) {
@@ -707,18 +783,26 @@ func (c *Converter) processTranscriptFile(
 				}
 				continue
 			}
+			lineSize := len(trimmed)
 			replaced := false
 			for i := range pendingSnaps {
 				if pendingSnaps[i].key == key {
+					pendingSnapsBytes -= pendingSnaps[i].size
 					pendingSnaps[i].line = rec
+					pendingSnaps[i].size = lineSize
+					pendingSnapsBytes += lineSize
 					replaced = true
 					break
 				}
 			}
 			if !replaced {
-				if len(pendingSnaps) >= maxPendingSnapshots {
+				// Evict oldest pending snapshots until both count and byte
+				// budgets have room (keeps buffered heap <= maxPendingTranscriptBytes).
+				for len(pendingSnaps) > 0 && (len(pendingSnaps) >= maxPendingSnapshots || pendingSnapsBytes+lineSize > maxPendingTranscriptBytes) {
 					oldest := pendingSnaps[0]
 					pendingSnaps = pendingSnaps[1:]
+					pendingSnapsBytes -= oldest.size
+					sess.AddStat("pending_buffer_evictions", 1)
 					kStr := dedupeKeyString(oldest.key)
 					if !emittedKeys.Has(kStr) {
 						emittedKeys.Add(kStr)
@@ -727,7 +811,21 @@ func (c *Converter) processTranscriptFile(
 						}
 					}
 				}
-				pendingSnaps = append(pendingSnaps, pendingSnapshot{key: key, line: rec})
+				if lineSize > maxPendingTranscriptBytes/2 {
+					// Single oversized RUNNING line: emit immediately instead of
+					// holding megabytes in the pending window (Emitter degrades
+					// >1 MiB steps with counted degraded_records).
+					kStr := dedupeKeyString(key)
+					if !emittedKeys.Has(kStr) {
+						emittedKeys.Add(kStr)
+						if err := emitTranscriptRecord(rec); err != nil {
+							return err
+						}
+					}
+				} else {
+					pendingSnaps = append(pendingSnaps, pendingSnapshot{key: key, line: rec, size: lineSize})
+					pendingSnapsBytes += lineSize
+				}
 			}
 		} else {
 			// Terminal (or unindexed) line: remove any earlier non-terminal
@@ -735,6 +833,7 @@ func (c *Converter) processTranscriptFile(
 			if key.hasIndex {
 				for i := range pendingSnaps {
 					if pendingSnaps[i].key == key {
+						pendingSnapsBytes -= pendingSnaps[i].size
 						pendingSnaps = append(pendingSnaps[:i], pendingSnaps[i+1:]...)
 						break
 					}
@@ -756,6 +855,13 @@ func (c *Converter) processTranscriptFile(
 		if errors.Is(rerr, io.EOF) {
 			break
 		}
+	}
+
+	// Close any open pendingAgent BEFORE flushing leftover EOF RUNNING-only
+	// snapshots so earlier RUNNING records cannot attach as observations to a
+	// later agent step.
+	if err := flushPendingAgent(); err != nil {
+		return err
 	}
 
 	// Flush any remaining non-terminal snapshots in arrival order at EOF.
