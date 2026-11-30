@@ -209,14 +209,38 @@ func isDispatchPayloadType(t, target types.Type) bool {
 	return types.Identical(t, target) || types.Identical(t.Underlying(), target.Underlying())
 }
 
-func isDispatchPayloadValueType(t, target types.Type) bool {
+// containsDispatchPayloadByValue reports whether t is target (by value) or a
+// struct/array type that contains target by value (through embedded or named
+// fields, recursively). Pointers, slices, and maps are skipped because writes
+// through them are checked at their own dereference/index/copy sites.
+func containsDispatchPayloadByValue(t, target types.Type, seen map[types.Type]bool) bool {
 	if t == nil || target == nil {
 		return false
 	}
 	if _, ok := t.(*types.Pointer); ok {
 		return false
 	}
-	return types.Identical(t, target) || types.Identical(t.Underlying(), target.Underlying())
+	if types.Identical(t, target) || types.Identical(t.Underlying(), target.Underlying()) {
+		return true
+	}
+	if seen == nil {
+		seen = map[types.Type]bool{}
+	}
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch u := t.Underlying().(type) {
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if containsDispatchPayloadByValue(u.Field(i).Type(), target, seen) {
+				return true
+			}
+		}
+	case *types.Array:
+		return containsDispatchPayloadByValue(u.Elem(), target, seen)
+	}
+	return false
 }
 
 func isGuardedField(name string) bool {
@@ -380,8 +404,18 @@ func inspectDecl(
 					recordWrite(lhs.Pos(), field)
 					continue
 				}
-				if node.Tok == token.ASSIGN && isDispatchPayloadValueType(info.TypeOf(lhs), payloadType) {
+				if node.Tok == token.ASSIGN && containsDispatchPayloadByValue(info.TypeOf(lhs), payloadType, nil) {
 					recordWrite(lhs.Pos(), "<whole-struct>")
+				}
+			}
+		case *ast.CallExpr:
+			if ident, ok := node.Fun.(*ast.Ident); ok && len(node.Args) >= 1 {
+				if b, ok := info.Uses[ident].(*types.Builtin); ok && b.Name() == "copy" {
+					if dstType := info.TypeOf(node.Args[0]); dstType != nil {
+						if sl, ok := dstType.Underlying().(*types.Slice); ok && containsDispatchPayloadByValue(sl.Elem(), payloadType, nil) {
+							recordWrite(node.Pos(), "<slice-copy>")
+						}
+					}
 				}
 			}
 		case *ast.UnaryExpr:
@@ -432,6 +466,10 @@ type EmbeddedWrapper struct {
 	DispatchAgentEventPayload
 }
 
+type Holder struct {
+	P DispatchAgentEventPayload
+}
+
 type Server struct{}
 
 func (s *Server) nextDispatchRole(p *DispatchAgentEventPayload) {
@@ -439,13 +477,17 @@ func (s *Server) nextDispatchRole(p *DispatchAgentEventPayload) {
 	p.AgentRoleSource = "installation_default"
 }
 
-func (s *Server) rogueWriter(p, other *DispatchAgentEventPayload, w *EmbeddedWrapper) {
+func (s *Server) rogueWriter(p, other *DispatchAgentEventPayload, w, w2 *EmbeddedWrapper, h, h2 *Holder, dst, src []DispatchAgentEventPayload) {
 	p.AgentRole = "full"
 	p.AgentRoleSource = "explicit"
 	_ = &p.AgentRole
 	w.AgentRole = "full"
 	*p = *other
 	*p = DispatchAgentEventPayload{Task: p.Task}
+	*w = *w2
+	*w = EmbeddedWrapper{*other}
+	*h = *h2
+	copy(dst, src)
 }
 
 func (s *Server) rogueLiteral() DispatchAgentEventPayload {
@@ -500,8 +542,8 @@ func (s *Server) unrelatedWriter(u *UnrelatedConfig) {
 	if len(stale) != 0 {
 		return fmt.Errorf("unexpected stale entries: %v", stale)
 	}
-	if len(findings) != 8 {
-		return fmt.Errorf("expected 8 planted findings (2 writes + 1 addr-of + 1 embedded + 2 whole-struct + 1 rogue literal + 1 disallowed literal key), got %d: %v", len(findings), findings)
+	if len(findings) != 12 {
+		return fmt.Errorf("expected 12 planted findings (2 writes + 1 addr-of + 1 embedded + 2 whole-struct + 2 wrapper whole-struct + 1 holder whole-struct + 1 slice copy + 1 rogue literal + 1 disallowed literal key), got %d: %v", len(findings), findings)
 	}
 	for _, f := range findings {
 		if f.declKey == "(*Server).unrelatedWriter" || f.declKey == "(*Server).nextDispatchRole" {

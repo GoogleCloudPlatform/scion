@@ -206,3 +206,56 @@ func (s *Server) authorizeInput() DispatchAgentEventPayload {
 		t.Fatalf("expected 1 finding for disallowed AgentRoleSource literal key, got %d: %v", len(findings), findings)
 	}
 }
+
+func TestCheckDispatchRole_CatchesWrapperHolderWholeAssignAndSliceCopy(t *testing.T) {
+	const src = `package synthetic
+
+type DispatchAgentEventPayload struct {
+	AgentRole       string
+	AgentRoleSource string
+	Task            string
+}
+
+type wrapper struct {
+	DispatchAgentEventPayload
+}
+
+type holder struct {
+	P DispatchAgentEventPayload
+}
+
+type Server struct{}
+
+func (s *Server) nextDispatchRole(p *DispatchAgentEventPayload) {
+	p.AgentRole = "baseline"
+}
+
+func (s *Server) wrapperAssign(w, w2 *wrapper) {
+	*w = *w2
+}
+
+func (s *Server) wrapperLitAssign(w *wrapper, q DispatchAgentEventPayload) {
+	*w = wrapper{q}
+}
+
+func (s *Server) holderAssign(h, h2 *holder) {
+	*h = *h2
+}
+
+func (s *Server) sliceCopy(dst, src []DispatchAgentEventPayload) {
+	copy(dst, src)
+}
+`
+	allow := dispatchRoleAllowLists{
+		writeAllowed: map[string]map[string]bool{
+			"action_dispatch_agent.go": {"(*Server).nextDispatchRole": true},
+		},
+	}
+	findings, stale := checkSynthetic(t, "action_dispatch_agent.go", src, allow, true)
+	if len(stale) != 0 {
+		t.Fatalf("unexpected stale entries: %v", stale)
+	}
+	if len(findings) != 4 {
+		t.Fatalf("expected 4 findings (wrapper assign, wrapper lit, holder assign, slice copy), got %d: %v", len(findings), findings)
+	}
+}

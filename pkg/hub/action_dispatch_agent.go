@@ -111,6 +111,7 @@ type dispatchAgentAuthoringOpts struct {
 	provenance     *store.AuthorityProvenance
 	prevPayload    *DispatchAgentEventPayload
 	pairingMode    dispatchActionPairingMode
+	outChanged     *bool
 	outCause       *dispatchRoleChangeCause
 }
 
@@ -479,7 +480,7 @@ func (a *dispatchAgentAction) validateForAuthoring(
 	if prevSourceKind == "" {
 		prevSourceKind = opts.sourceKind
 	}
-	_, _, _, cause, err := a.srv.nextDispatchRole(
+	_, _, changed, cause, err := a.srv.nextDispatchRole(
 		ctx,
 		opts.prevPayload,
 		&payload,
@@ -493,6 +494,9 @@ func (a *dispatchAgentAction) validateForAuthoring(
 	)
 	if err != nil {
 		return "", err
+	}
+	if opts.outChanged != nil {
+		*opts.outChanged = changed
 	}
 	if opts.outCause != nil {
 		*opts.outCause = cause
@@ -553,6 +557,18 @@ type dispatchActionInput struct {
 type dispatchActionPairing struct {
 	Mode dispatchActionPairingMode
 	Prev *DispatchAgentEventPayload
+}
+
+// dispatchRoleChangeRecord carries the single-pass pairing and nextDispatchRole
+// outcome from authorizeTriggerActionSpecs/authorizeStoredTriggerActions to
+// emitTriggerAgentRoleChangeAudits so the emitter never re-pairs or re-derives
+// causes (ptone/scion#9837 RQ5-1).
+type dispatchRoleChangeRecord struct {
+	ActionIndex int
+	Prev        *DispatchAgentEventPayload
+	Mode        dispatchActionPairingMode
+	Changed     bool
+	Cause       dispatchRoleChangeCause
 }
 
 type dispatchActionContentKey struct {
@@ -616,35 +632,16 @@ func dispatchInputsFromTriggerActionSpecs(specs []TriggerActionSpec) []dispatchA
 	return out
 }
 
-func isRoleSourcePermutation(prev, submitted []dispatchActionInput) bool {
-	if len(prev) != len(submitted) {
-		return false
-	}
-	type rs struct{ role, source string }
-	counts := make(map[rs]int, len(prev))
-	for _, p := range prev {
-		counts[rs{p.AgentRole, p.AgentRoleSource}]++
-	}
-	for _, s := range submitted {
-		k := rs{s.AgentRole, s.AgentRoleSource}
-		if counts[k] == 0 {
-			return false
-		}
-		counts[k]--
-	}
-	return true
-}
-
 // pairDispatchActions pairs submitted dispatch_agent actions against previous
-// dispatch_agent actions (ptone/scion#9837 RQ4-3). It is called before
-// nextDispatchRole and shared by BOTH authorizeTriggerActionSpecs and
-// emitTriggerAgentRoleChangeAudits so raw array-index pairing is gone from both.
+// dispatch_agent actions (ptone/scion#9837 RQ4-3 / RQ5-1). It is called ONCE
+// in authorizeTriggerActionSpecs before nextDispatchRole, and its per-action
+// result is carried to emitTriggerAgentRoleChangeAudits.
 //
-// Rules:
+// Rules (verbatim):
 //  1. If prev is empty -> create.
 //  2. If dispatch_agent actions' count and order are unchanged -> pair by index.
 //  3. Otherwise (positional-unsafe), for each submitted dispatch_agent action:
-//     - if its (agentRole, agentRoleSource) equals that of SOME prev
+//     - if its (agentRole, agentRoleSource, noAuth) equals that of SOME prev
 //     dispatch_agent action -> verbatim pass-through (no audit);
 //     - else if it carries an explicit role -> explicit_set (no ambiguous audit);
 //     - else -> refuse 400 invalid_rule {category: agent_role_pairing}.
@@ -672,23 +669,21 @@ func pairDispatchActions(prev, submitted []dispatchActionInput) (map[int]dispatc
 		}
 	}
 	if sameCountAndOrder && len(prev) > 1 {
-		for k := range prev {
-			if contentKeyOfDispatchAction(prev[k]) != contentKeyOfDispatchAction(submitted[k]) {
-				sameCountAndOrder = false
-				break
+		// Detect a reorder or delete+insert where an existing action moved to a
+		// different slot, while allowing pure in-place content edits (P9).
+		for k := range submitted {
+			subKey := contentKeyOfDispatchAction(submitted[k])
+			if subKey == contentKeyOfDispatchAction(prev[k]) {
+				continue
 			}
-		}
-		if sameCountAndOrder {
-			anyDiff := false
-			for k := range prev {
-				if prev[k].AgentRole != submitted[k].AgentRole ||
-					(submitted[k].AgentRoleSource != "" && prev[k].AgentRoleSource != submitted[k].AgentRoleSource) {
-					anyDiff = true
+			for j := range prev {
+				if j != k && contentKeyOfDispatchAction(prev[j]) == subKey {
+					sameCountAndOrder = false
 					break
 				}
 			}
-			if anyDiff && isRoleSourcePermutation(prev, submitted) {
-				sameCountAndOrder = false
+			if !sameCountAndOrder {
+				break
 			}
 		}
 	}
@@ -710,7 +705,7 @@ func pairDispatchActions(prev, submitted []dispatchActionInput) (map[int]dispatc
 			if p.Payload == nil {
 				continue
 			}
-			if p.AgentRole == s.AgentRole && p.AgentRoleSource == s.AgentRoleSource {
+			if p.AgentRole == s.AgentRole && p.AgentRoleSource == s.AgentRoleSource && p.NoAuth == s.NoAuth {
 				score := 1
 				if p.GithubToken == s.GithubToken {
 					score++
@@ -1224,6 +1219,7 @@ type triggerAgentRoleChangeAuditSummary struct {
 	TriggerID             string `json:"trigger_id"`
 	ProjectID             string `json:"project_id"`
 	ActionIndex           int    `json:"action_index"`
+	Paired                bool   `json:"paired"`
 	AgentRoleBefore       string `json:"agent_role_before"`
 	AgentRoleAfter        string `json:"agent_role_after"`
 	AgentRoleSourceBefore string `json:"agent_role_source_before"`
@@ -1234,62 +1230,62 @@ type triggerAgentRoleChangeAuditSummary struct {
 func (s *Server) emitTriggerAgentRoleChangeAudits(
 	ctx context.Context,
 	projectID, triggerID string,
-	oldSourceKind string,
-	oldActions []store.TriggerAction,
-	newSourceKind string,
 	newActions []store.TriggerAction,
-	causes map[int]dispatchRoleChangeCause,
+	records []dispatchRoleChangeRecord,
 ) {
 	if s == nil {
 		return
 	}
-	oldInputs := dispatchInputsFromTriggerActions(oldActions)
-	newInputs := dispatchInputsFromTriggerActions(newActions)
-	pairings, pErr := pairDispatchActions(oldInputs, newInputs)
-	if pErr != nil {
-		return
-	}
-	for _, ni := range newInputs {
-		if ni.Payload == nil {
+	for _, rec := range records {
+		// Consume authorize's single-pass pairing and nextDispatchRole outcome
+		// directly: never re-pair and never re-derive causes (RQ5-1, O5-1).
+		if !rec.Changed {
 			continue
 		}
-		p, ok := pairings[ni.ActionIndex]
-		// Only emit role-change audits for unambiguous by-index pairs; never
-		// emit a role-change audit for create, verbatim pass-through, or
-		// ambiguous positional-unsafe pairs (RQ4-3).
-		if !ok || p.Mode != dispatchPairByIndex || p.Prev == nil {
+		if rec.ActionIndex < 0 || rec.ActionIndex >= len(newActions) {
 			continue
 		}
-		prevP := *p.Prev
-		nextP := *ni.Payload
-		if prevP.AgentRole == nextP.AgentRole && prevP.AgentRoleSource == nextP.AgentRoleSource {
+		if newActions[rec.ActionIndex].Type != store.TriggerActionDispatchAgent {
 			continue
 		}
-		var cause dispatchRoleChangeCause
-		if causes != nil {
-			cause = causes[ni.ActionIndex]
+		var nextP DispatchAgentEventPayload
+		if json.Unmarshal([]byte(newActions[rec.ActionIndex].Payload), &nextP) != nil {
+			continue
 		}
-		if cause == dispatchRoleCauseNone {
-			prevTok := resolveEffectiveDispatchGitHubToken(prevP.GithubToken, oldSourceKind)
-			nextTok := resolveEffectiveDispatchGitHubToken(nextP.GithubToken, newSourceKind)
-			switch {
-			case prevTok != nextTok && (nextP.AgentRoleSource == AgentRoleSourceInstallationDefault || nextP.AgentRoleSource == AgentRoleSourceLadder):
-				cause = dispatchRoleCauseTokenChange
-			case nextP.AgentRoleSource == AgentRoleSourceExplicit:
-				cause = dispatchRoleCauseExplicitSet
-			default:
-				cause = dispatchRoleCauseClear
+		var (
+			paired       bool
+			roleBefore   string
+			sourceBefore string
+		)
+		switch rec.Mode {
+		case dispatchPairByIndex:
+			if rec.Prev == nil {
+				continue
 			}
+			if rec.Prev.AgentRole == nextP.AgentRole && rec.Prev.AgentRoleSource == nextP.AgentRoleSource {
+				continue
+			}
+			paired = true
+			roleBefore = rec.Prev.AgentRole
+			sourceBefore = rec.Prev.AgentRoleSource
+		case dispatchPairExplicitSet:
+			// O5-1: unpaired action with an explicit role in a positional-unsafe
+			// PATCH emits 1 audit with paired=false and empty before-fields.
+			paired = false
+		default:
+			// dispatchPairCreate and dispatchPairVerbatim emit 0 role-change audits.
+			continue
 		}
 		summaryBytes, _ := json.Marshal(triggerAgentRoleChangeAuditSummary{
 			TriggerID:             triggerID,
 			ProjectID:             projectID,
-			ActionIndex:           ni.ActionIndex,
-			AgentRoleBefore:       prevP.AgentRole,
+			ActionIndex:           rec.ActionIndex,
+			Paired:                paired,
+			AgentRoleBefore:       roleBefore,
 			AgentRoleAfter:        nextP.AgentRole,
-			AgentRoleSourceBefore: prevP.AgentRoleSource,
+			AgentRoleSourceBefore: sourceBefore,
 			AgentRoleSourceAfter:  nextP.AgentRoleSource,
-			Cause:                 string(cause),
+			Cause:                 string(rec.Cause),
 		})
 		audit := newTriggerAudit(ctx, mutationTypeTriggerAgentRoleChange, triggerID)
 		audit.CanDelegateResult = "allow"

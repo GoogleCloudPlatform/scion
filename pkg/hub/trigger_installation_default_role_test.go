@@ -2858,6 +2858,7 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		assert.Equal(t, "agent_role_pairing", apiErr.Error.Details["category"])
 		assert.Equal(t, "set agentRole explicitly on each dispatch_agent action, or reorder in a separate PATCH", apiErr.Error.Message)
 		assert.Empty(t, countAudits(t, tr.ID))
+		assert.Equal(t, before, readAllPayloads(t, tr.ID), "refused reorder must store nothing")
 	})
 
 	// RQ4-3d: Duplicate identical actions survive shift/reorder verbatim with 0 audits.
@@ -3131,44 +3132,373 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(audits[0].AfterSummary), &sum))
 		assert.Equal(t, string(dispatchRoleCauseClear), sum["cause"])
 	})
+
+	// RQ5-1 P3: In-place explicit role swap at unchanged positions/content ->
+	// index pairing, 2 explicit_set audits.
+	t.Run("rq5_1_p3_in_place_explicit_swap", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq51-p3",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "x", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleFull)},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "y", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		x, y := specFromPayload(before[0]), specFromPayload(before[1])
+		x.AgentRole, y.AgentRole = string(AgentRoleReadOnly), string(AgentRoleFull)
+		specs := []TriggerActionSpec{x, y}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		assert.Equal(t, string(AgentRoleReadOnly), after[0].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[0].AgentRoleSource)
+		assert.Equal(t, string(AgentRoleFull), after[1].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[1].AgentRoleSource)
+		newAudits := countAudits(t, tr.ID)[n0:]
+		require.Len(t, newAudits, 2)
+		for _, a := range newAudits {
+			var sum map[string]any
+			require.NoError(t, json.Unmarshal([]byte(a.AfterSummary), &sum))
+			assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum["cause"])
+		}
+	})
+
+	// RQ5-1 P3b: Same in-place explicit swap with agentRoleSource omitted by API client -> 2 audits.
+	t.Run("rq5_1_p3b_in_place_explicit_swap_no_source", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq51-p3b",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "x", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleFull)},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "y", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		x, y := specFromPayload(before[0]), specFromPayload(before[1])
+		x.AgentRole, y.AgentRole = string(AgentRoleReadOnly), string(AgentRoleFull)
+		x.AgentRoleSource, y.AgentRoleSource = "", ""
+		specs := []TriggerActionSpec{x, y}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		assert.Equal(t, string(AgentRoleReadOnly), after[0].AgentRole)
+		assert.Equal(t, string(AgentRoleFull), after[1].AgentRole)
+		newAudits := countAudits(t, tr.ID)[n0:]
+		require.Len(t, newAudits, 2)
+	})
+
+	// RQ5-1 P4: In-place token swap between ladder and installation_default actions ->
+	// both re-resolve with 2 token_change audits.
+	t.Run("rq5_1_p4_in_place_token_swap", func(t *testing.T) {
+		f.setHubRoleDefaults(string(AgentRoleReadOnly), "")
+		defer f.setHubRoleDefaults("", "")
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq51-p4",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "x", "githubToken": DispatchAgentGitHubTokenUserPreferred},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "y", "githubToken": DispatchAgentGitHubTokenInstallation},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		x, y := specFromPayload(before[0]), specFromPayload(before[1])
+		x.GithubToken, y.GithubToken = y.GithubToken, x.GithubToken
+		specs := []TriggerActionSpec{x, y}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		assert.Equal(t, string(AgentRoleReadOnly), after[0].AgentRole)
+		assert.Equal(t, AgentRoleSourceInstallationDefault, after[0].AgentRoleSource)
+		assert.Equal(t, string(AgentRoleFull), after[1].AgentRole)
+		assert.Equal(t, AgentRoleSourceLadder, after[1].AgentRoleSource)
+		newAudits := countAudits(t, tr.ID)[n0:]
+		require.Len(t, newAudits, 2)
+		for _, a := range newAudits {
+			var sum map[string]any
+			require.NoError(t, json.Unmarshal([]byte(a.AfterSummary), &sum))
+			assert.Equal(t, string(dispatchRoleCauseTokenChange), sum["cause"])
+		}
+	})
+
+	// RQ5-1 P9: In-place task text edit on action 0 + explicit role change on action 1 ->
+	// order unchanged, action 0 keeps its defaulted role/source, action 1 gets 1 explicit_set audit.
+	t.Run("rq5_1_p9_task_edit_plus_role_change", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq51-p9",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "x", "githubToken": DispatchAgentGitHubTokenUserPreferred},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "y", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		x, y := specFromPayload(before[0]), specFromPayload(before[1])
+		x.Task = "x-edited"
+		y.AgentRole = string(AgentRoleBaseline)
+		specs := []TriggerActionSpec{x, y}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		assert.Equal(t, before[0].AgentRole, after[0].AgentRole)
+		assert.Equal(t, before[0].AgentRoleSource, after[0].AgentRoleSource)
+		assert.Equal(t, string(AgentRoleBaseline), after[1].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[1].AgentRoleSource)
+		newAudits := countAudits(t, tr.ID)[n0:]
+		require.Len(t, newAudits, 1)
+		var sum map[string]any
+		require.NoError(t, json.Unmarshal([]byte(newAudits[0].AfterSummary), &sum))
+		assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum["cause"])
+	})
+
+	// RQ5-1 P10: Client-supplied agentRoleSource is ignored (hub-derived only);
+	// swapping (role, source) at unchanged positions must store explicit on Y and write 2 audits.
+	t.Run("rq5_1_p10_source_transplant_ignored", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq51-p10",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "x", "githubToken": DispatchAgentGitHubTokenUserPreferred},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "y", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		x, y := specFromPayload(before[0]), specFromPayload(before[1])
+		x.AgentRole, x.AgentRoleSource, y.AgentRole, y.AgentRoleSource = y.AgentRole, y.AgentRoleSource, x.AgentRole, x.AgentRoleSource
+		specs := []TriggerActionSpec{x, y}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		assert.Equal(t, string(AgentRoleReadOnly), after[0].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[0].AgentRoleSource)
+		assert.Equal(t, string(AgentRoleFull), after[1].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[1].AgentRoleSource, "client-supplied ladder source must not transplant onto Y")
+		newAudits := countAudits(t, tr.ID)[n0:]
+		require.Len(t, newAudits, 2)
+		for _, a := range newAudits {
+			var sum map[string]any
+			require.NoError(t, json.Unmarshal([]byte(a.AfterSummary), &sum))
+			assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum["cause"])
+		}
+	})
+
+	// O5-3 (M4): Verbatim branch enforces caller authoring authority — reordering
+	// an explicit full action after project max-agent-role is lowered to readonly must 403.
+	t.Run("o5_3_verbatim_branch_enforces_authority_M4", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-o53-m4",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a-exp-full", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleFull)},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "b-exp-ro", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+
+		f.setProjectAnnotation(t, projectSettingMaxAgentRole, string(AgentRoleReadOnly))
+		defer f.setProjectAnnotation(t, projectSettingMaxAgentRole, "")
+
+		swapped := []TriggerActionSpec{specFromPayload(before[1]), specFromPayload(before[0])}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &swapped})
+		require.Equal(t, http.StatusForbidden, rec.Code, "verbatim branch must refuse explicit full above lowered project max: %s", rec.Body.String())
+	})
+
+	// O5-3 (M3): prevSourceKind threading — github -> webhook source-kind PATCH on
+	// a stored ""-token defaulted row detects the effective token switch (installation -> user_preferred)
+	// and records 1 token_change audit.
+	t.Run("o5_3_prev_source_kind_github_to_webhook_empty_token_M3", func(t *testing.T) {
+		raw, err := json.Marshal(DispatchAgentEventPayload{
+			Template:        "developer",
+			Task:            "src-switch",
+			GithubToken:     "",
+			AgentRole:       string(AgentRoleBaseline),
+			AgentRoleSource: AgentRoleSourceInstallationDefault,
+		})
+		require.NoError(t, err)
+		trRow := &store.Trigger{
+			ID:          uuid.NewString(),
+			ProjectID:   f.proj.ID,
+			Name:        "reg-o53-m3",
+			SourceKind:  store.TriggerSourceKindGitHub,
+			MatchTypes:  []string{"github.pull_request.opened"},
+			Actions:     []store.TriggerAction{{Type: store.TriggerActionDispatchAgent, Payload: string(raw)}},
+			SubjectMode: store.TriggerSubjectModeNew,
+			Status:      store.TriggerStatusActive,
+			CreatedBy:   f.creator.ID,
+			CreatedAt:   time.Now().UTC(),
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+				InitiatorPrincipalID:    f.creator.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+				AttributionVersion:      1,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, trRow))
+
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+trRow.ID, UpdateTriggerRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: f.endpoint.ID},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		afterRole, afterSource := readStored(t, trRow.ID)
+		assert.Equal(t, string(AgentRoleFull), afterRole)
+		assert.Equal(t, AgentRoleSourceLadder, afterSource)
+		audits := countAudits(t, trRow.ID)
+		require.Len(t, audits, 1)
+		var sum map[string]any
+		require.NoError(t, json.Unmarshal([]byte(audits[0].AfterSummary), &sum))
+		assert.Equal(t, string(dispatchRoleCauseTokenChange), sum["cause"])
+		assert.Equal(t, string(AgentRoleBaseline), sum["agent_role_before"])
+		assert.Equal(t, string(AgentRoleFull), sum["agent_role_after"])
+	})
+
+	// O5-1: Reorder plus an explicit role change on B -> B stored with explicit_set
+	// and exactly 1 audit carrying paired:false, empty before-fields, and new after-fields;
+	// verbatim-matched A emits 0 audits.
+	t.Run("o5_1_reorder_plus_explicit_change_audits_unpaired", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-o51-reorder-explicit",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a-def", "githubToken": DispatchAgentGitHubTokenUserPreferred},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "b-exp", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		b := specFromPayload(before[1])
+		b.AgentRole = string(AgentRoleBaseline)
+		specs := []TriggerActionSpec{b, specFromPayload(before[0])}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		assert.Equal(t, string(AgentRoleBaseline), after[0].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[0].AgentRoleSource)
+		assert.Equal(t, before[0].AgentRole, after[1].AgentRole)
+		assert.Equal(t, before[0].AgentRoleSource, after[1].AgentRoleSource)
+
+		newAudits := countAudits(t, tr.ID)[n0:]
+		require.Len(t, newAudits, 1, "unpaired explicit_set must emit exactly 1 audit while verbatim A emits 0")
+		var sum map[string]any
+		require.NoError(t, json.Unmarshal([]byte(newAudits[0].AfterSummary), &sum))
+		assert.Equal(t, false, sum["paired"])
+		assert.Equal(t, "", sum["agent_role_before"])
+		assert.Equal(t, "", sum["agent_role_source_before"])
+		assert.Equal(t, string(AgentRoleBaseline), sum["agent_role_after"])
+		assert.Equal(t, AgentRoleSourceExplicit, sum["agent_role_source_after"])
+		assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum["cause"])
+	})
 }
 
 // TestInstallationAgentDefaultRole_PairDispatchActionsNegativeControl proves
-// structurally that BOTH authorizeTriggerActionSpecs (handlers_triggers.go) and
-// emitTriggerAgentRoleChangeAudits (action_dispatch_agent.go) call
-// pairDispatchActions and neither indexes prevActions/oldActions directly (RQ4-3).
+// structurally that authorizeTriggerActionSpecs (handlers_triggers.go) calls
+// pairDispatchActions once without raw prevActions[i] indexing, and that
+// emitTriggerAgentRoleChangeAudits (action_dispatch_agent.go) does NOT call
+// pairDispatchActions (or index oldActions) and consumes authorize's
+// []dispatchRoleChangeRecord result directly (RQ5-1, O5-2).
 func TestInstallationAgentDefaultRole_PairDispatchActionsNegativeControl(t *testing.T) {
-	checkFunc := func(t *testing.T, filePath, funcName, forbiddenIndexedIdent string) {
+	findFunc := func(t *testing.T, filePath, funcName string) *ast.FuncDecl {
 		t.Helper()
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, filePath, nil, 0)
 		require.NoError(t, err)
-		var target *ast.FuncDecl
 		for _, decl := range file.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == funcName {
-				target = fn
-				break
+				return fn
 			}
 		}
-		require.NotNil(t, target, "function %s not found in %s", funcName, filePath)
-
-		calledPair := false
-		ast.Inspect(target.Body, func(n ast.Node) bool {
-			switch node := n.(type) {
-			case *ast.CallExpr:
-				if id, ok := node.Fun.(*ast.Ident); ok && id.Name == "pairDispatchActions" {
-					calledPair = true
-				}
-			case *ast.IndexExpr:
-				if id, ok := node.X.(*ast.Ident); ok && id.Name == forbiddenIndexedIdent {
-					t.Errorf("%s in %s directly indexes %s (raw array-index pairing forbidden by RQ4-3)", funcName, filePath, forbiddenIndexedIdent)
-				}
-			}
-			return true
-		})
-		assert.True(t, calledPair, "%s in %s must call pairDispatchActions", funcName, filePath)
+		t.Fatalf("function %s not found in %s", funcName, filePath)
+		return nil
 	}
 
-	checkFunc(t, "handlers_triggers.go", "authorizeTriggerActionSpecs", "prevActions")
-	checkFunc(t, "action_dispatch_agent.go", "emitTriggerAgentRoleChangeAudits", "oldActions")
+	authFn := findFunc(t, "handlers_triggers.go", "authorizeTriggerActionSpecs")
+	authCalledPair := false
+	ast.Inspect(authFn.Body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			if id, ok := node.Fun.(*ast.Ident); ok && id.Name == "pairDispatchActions" {
+				authCalledPair = true
+			}
+		case *ast.IndexExpr:
+			if id, ok := node.X.(*ast.Ident); ok && id.Name == "prevActions" {
+				t.Errorf("authorizeTriggerActionSpecs directly indexes prevActions (raw array-index pairing forbidden by RQ4-3)")
+			}
+		}
+		return true
+	})
+	assert.True(t, authCalledPair, "authorizeTriggerActionSpecs must call pairDispatchActions")
+
+	emitFn := findFunc(t, "action_dispatch_agent.go", "emitTriggerAgentRoleChangeAudits")
+	emitCalledPair := false
+	ast.Inspect(emitFn.Body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			if id, ok := node.Fun.(*ast.Ident); ok && id.Name == "pairDispatchActions" {
+				emitCalledPair = true
+			}
+		case *ast.IndexExpr:
+			if id, ok := node.X.(*ast.Ident); ok && id.Name == "oldActions" {
+				t.Errorf("emitTriggerAgentRoleChangeAudits directly indexes oldActions (forbidden by RQ5-1)")
+			}
+		}
+		return true
+	})
+	assert.False(t, emitCalledPair, "emitTriggerAgentRoleChangeAudits must NOT re-run pairDispatchActions (O5-2)")
+
+	hasRecordsParam := false
+	for _, field := range emitFn.Type.Params.List {
+		if arr, ok := field.Type.(*ast.ArrayType); ok {
+			if id, ok := arr.Elt.(*ast.Ident); ok && id.Name == "dispatchRoleChangeRecord" {
+				hasRecordsParam = true
+			}
+		}
+	}
+	assert.True(t, hasRecordsParam, "emitTriggerAgentRoleChangeAudits must consume []dispatchRoleChangeRecord from authorize (O5-2)")
 }

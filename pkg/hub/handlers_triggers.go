@@ -246,7 +246,7 @@ func (s *Server) authorizeTriggerActionSpecs(
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
 	prevActions ...store.TriggerAction,
-) ([]store.TriggerAction, map[int]dispatchRoleChangeCause, bool) {
+) ([]store.TriggerAction, []dispatchRoleChangeRecord, bool) {
 	pairings, pairErr := pairDispatchActions(
 		dispatchInputsFromTriggerActions(prevActions),
 		dispatchInputsFromTriggerActionSpecs(specs),
@@ -257,7 +257,7 @@ func (s *Server) authorizeTriggerActionSpecs(
 	}
 
 	out := make([]store.TriggerAction, 0, len(specs))
-	causes := make(map[int]dispatchRoleChangeCause)
+	var roleChanges []dispatchRoleChangeRecord
 	for i := range specs {
 		spec := specs[i]
 		actionType := strings.TrimSpace(spec.Type)
@@ -273,12 +273,19 @@ func (s *Server) authorizeTriggerActionSpecs(
 			actionPayload, ok = s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
 		case store.TriggerActionDispatchAgent:
 			pairing := pairings[i]
+			var changed bool
 			var cause dispatchRoleChangeCause
-			actionPayload, cause, ok = s.authorizeTriggerDispatchAgentAuthoring(
+			actionPayload, changed, cause, ok = s.authorizeTriggerDispatchAgentAuthoring(
 				w, r, projectID, prevSourceKind, sourceKind, ep, &spec, ceiling, prov, pairing.Prev, pairing.Mode,
 			)
-			if ok && cause != dispatchRoleCauseNone {
-				causes[i] = cause
+			if ok {
+				roleChanges = append(roleChanges, dispatchRoleChangeRecord{
+					ActionIndex: i,
+					Prev:        pairing.Prev,
+					Mode:        pairing.Mode,
+					Changed:     changed,
+					Cause:       cause,
+				})
 			}
 		case store.TriggerActionExec:
 			actionPayload, _, ok = s.authorizeTriggerExecAuthoring(w, r, projectID, sourceKind, ep, subjectMode, &spec, ceiling, prov)
@@ -304,7 +311,7 @@ func (s *Server) authorizeTriggerActionSpecs(
 		})
 		return nil, nil, false
 	}
-	return out, causes, true
+	return out, roleChanges, true
 }
 
 func (s *Server) authorizeStoredTriggerActions(
@@ -319,23 +326,24 @@ func (s *Server) authorizeStoredTriggerActions(
 	stored []store.TriggerAction,
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
-) ([]store.TriggerAction, map[int]dispatchRoleChangeCause, bool) {
+) ([]store.TriggerAction, []dispatchRoleChangeRecord, bool) {
 	if len(stored) == 0 || len(stored) > store.MaxTriggerActions {
 		writeCorruptTriggerActionsError(w)
 		return nil, nil, false
 	}
 	out := make([]store.TriggerAction, 0, len(stored))
-	causes := make(map[int]dispatchRoleChangeCause)
+	var roleChanges []dispatchRoleChangeRecord
 	for i, act := range stored {
-		normalizedPayload, cause, ok := s.authorizeStoredTriggerAction(
+		normalizedPayload, rec, ok := s.authorizeStoredTriggerAction(
 			w, r, projectID, prevSourceKind, sourceKind, ep, matchTypes, subjectMode,
 			act.Type, act.Payload, ceiling, prov,
 		)
 		if !ok {
 			return nil, nil, false
 		}
-		if cause != dispatchRoleCauseNone {
-			causes[i] = cause
+		if rec != nil {
+			rec.ActionIndex = i
+			roleChanges = append(roleChanges, *rec)
 		}
 		out = append(out, store.TriggerAction{
 			Type:    act.Type,
@@ -349,7 +357,7 @@ func (s *Server) authorizeStoredTriggerActions(
 		})
 		return nil, nil, false
 	}
-	return out, causes, true
+	return out, roleChanges, true
 }
 
 // verifyActiveWebhookSourceInTx re-reads the resolved webhook endpoint inside
@@ -1190,31 +1198,40 @@ func (s *Server) authorizeStoredTriggerAction(
 	rawPayload string,
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
-) (string, dispatchRoleChangeCause, bool) {
+) (string, *dispatchRoleChangeRecord, bool) {
 	spec := buildTriggerActionSpecRaw(actionType, rawPayload)
 	switch actionType {
 	case store.TriggerActionMessage:
 		payload, ok := s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
-		return payload, dispatchRoleCauseNone, ok
+		return payload, nil, ok
 	case store.TriggerActionDispatchAgent:
 		var prev *DispatchAgentEventPayload
 		var p DispatchAgentEventPayload
 		if json.Unmarshal([]byte(rawPayload), &p) == nil {
 			prev = &p
 		}
-		return s.authorizeTriggerDispatchAgentAuthoring(
+		payload, changed, cause, ok := s.authorizeTriggerDispatchAgentAuthoring(
 			w, r, projectID, prevSourceKind, sourceKind, ep, &spec, ceiling, prov, prev, dispatchPairByIndex,
 		)
+		if !ok {
+			return "", nil, false
+		}
+		return payload, &dispatchRoleChangeRecord{
+			Prev:    prev,
+			Mode:    dispatchPairByIndex,
+			Changed: changed,
+			Cause:   cause,
+		}, true
 	case store.TriggerActionExec:
 		payload, _, ok := s.authorizeTriggerExecAuthoring(w, r, projectID, sourceKind, ep, subjectMode, &spec, ceiling, prov)
-		return payload, dispatchRoleCauseNone, ok
+		return payload, nil, ok
 	case store.TriggerActionGitHubComment:
 		payload, ok := s.authorizeTriggerGitHubCommentAuthoring(w, r, projectID, sourceKind, matchTypes, &spec)
-		return payload, dispatchRoleCauseNone, ok
+		return payload, nil, ok
 	default:
 		ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s)",
 			actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment), nil)
-		return "", dispatchRoleCauseNone, false
+		return "", nil, false
 	}
 }
 
@@ -1540,7 +1557,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 
 	var newAttr *store.InitiatorAttribution
-	var roleChangeCauses map[int]dispatchRoleChangeCause
+	var roleChangeRecords []dispatchRoleChangeRecord
 	if changesFutureDispatch {
 		// Re-authorizing future dispatch requires the editor to hold access to
 		// both the source and EVERY target action of the resulting trigger, and
@@ -1668,11 +1685,11 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			if oldActionsErr == nil {
 				prevActions = oldActions
 			}
-			newActions, causes, ok := s.authorizeTriggerActionSpecs(w, r, projectID, oldSourceKind, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, reqActionSpecs, ceiling, prov, prevActions...)
+			newActions, records, ok := s.authorizeTriggerActionSpecs(w, r, projectID, oldSourceKind, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, reqActionSpecs, ceiling, prov, prevActions...)
 			if !ok {
 				return
 			}
-			roleChangeCauses = causes
+			roleChangeRecords = records
 			tr.Actions = newActions
 			tr.ActionsCorrupt = false
 			tr.ActionType = ""
@@ -1682,11 +1699,11 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 				writeCorruptTriggerActionsError(w)
 				return
 			}
-			normalizedActions, causes, ok := s.authorizeStoredTriggerActions(w, r, projectID, oldSourceKind, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, oldActions, ceiling, prov)
+			normalizedActions, records, ok := s.authorizeStoredTriggerActions(w, r, projectID, oldSourceKind, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, oldActions, ceiling, prov)
 			if !ok {
 				return
 			}
-			roleChangeCauses = causes
+			roleChangeRecords = records
 			tr.Actions = normalizedActions
 			tr.ActionsCorrupt = false
 			tr.ActionType = ""
@@ -1790,7 +1807,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 
 	if changesFutureDispatch {
 		if oldActionsErr == nil {
-			s.emitTriggerAgentRoleChangeAudits(ctx, projectID, triggerID, oldSourceKind, oldActions, tr.SourceKind, tr.Actions, roleChangeCauses)
+			s.emitTriggerAgentRoleChangeAudits(ctx, projectID, triggerID, tr.Actions, roleChangeRecords)
 		}
 		s.invalidateTriggerRuleCache(projectID, triggerID, int64(prevRevision))
 	}
