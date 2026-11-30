@@ -19,7 +19,9 @@ package hub
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -293,5 +295,159 @@ func TestServer_SystemOneEvaluateRuleConsumerRegistration(t *testing.T) {
 			ruleengine.EnvironmentRef{Consumer: other, Name: systemonespec.EvaluateEnvironmentName},
 		)
 		require.Error(t, err, "consumer %q must not compile against evaluate environment", other)
+	}
+}
+
+// TestProjectSettings_SystemOneEvaluationOwnerOrAdminGuard pins the
+// projectSystemOneOwnerOrAdminRule call site in
+// validateSystemOneEvaluationSettings (ptone/scion#10138, review R2).
+// Both callers hold project.update (proven by a 200 positive control on an
+// unrelated setting) so removing the guard while ActionUpdate passes would
+// silently admit their writes:
+//   - a test_hub_admin identity (refused by testAdminPolicyRefuses), and
+//   - a human Hub admin's hub-boundary scoped UAT with project:update who is
+//     not a project owner or admin on the target project.
+func TestProjectSettings_SystemOneEvaluationOwnerOrAdminGuard(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	srv.testAdminGate = testAdminGate{hubAdmin: true, hubID: "test-hub", hubClass: "test"}
+
+	owner := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "s1a-guard-owner@example.com",
+		DisplayName: "Guard Owner",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, s.CreateUser(ctx, owner))
+
+	proj := &store.Project{
+		ID:      api.NewUUID(),
+		Name:    "S1a Guard Project",
+		Slug:    "s1a-guard-proj",
+		OwnerID: owner.ID,
+	}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	bindEvalProjectRole(t, s, owner.ID, proj.ID, store.ProjectRoleOwner)
+
+	seedTestSystemOneInstance(t, s, "inst-hub", true, map[string]string{
+		systemoneprovider.OptionSecretScope: systemoneprovider.SecretScopeHub,
+	})
+	_, _, err := s.SetProjectSystemOneInstances(ctx, proj.ID, []string{"inst-hub"})
+	require.NoError(t, err)
+
+	hubAdminRole, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+
+	// Caller 1: test_hub_admin identity (holds hub-admin -> project.update is
+	// testAdminPolicyAllow, but projectSystemOneOwnerOrAdminRule refuses).
+	exp := time.Now().Add(30 * time.Minute)
+	issuedBy := owner.ID
+	issuanceID := api.NewUUID()
+	testAdmin := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "s1a-guard-test-admin@" + store.TestHubAdminEmailDomain,
+		DisplayName: "Test Hub Admin",
+		Role:        store.TestAdminRole(store.UserKindTestHubAdmin),
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindTestHubAdmin,
+		ExpiresAt:   &exp,
+		IssuedBy:    &issuedBy,
+		IssuanceID:  &issuanceID,
+	}
+	_, err = s.CreateTestAdminUser(ctx, testAdmin, hubAdminRole.ID)
+	require.NoError(t, err)
+
+	// Caller 2: human Hub admin's hub-boundary scoped UAT with project:update
+	// (not bound as owner or admin on proj).
+	hubAdmin := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "s1a-guard-hub-admin@example.com",
+		DisplayName: "Hub Admin",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, s.CreateUser(ctx, hubAdmin))
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: hubAdminRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      hubAdmin.ID,
+		ScopeType:        store.RoleScopeSystem,
+	})
+	require.NoError(t, err)
+	hubAdminUAT := mintEvalUAT(t, srv, hubAdmin, hubBoundary(), "project:update")
+
+	settingsPath := "/api/v1/projects/" + proj.ID + "/settings"
+
+	evalBodies := []struct {
+		name string
+		body map[string]any
+	}{
+		{
+			name: "systemOneEvaluation",
+			body: map[string]any{"systemOneEvaluation": "users"},
+		},
+		{
+			name: "systemOneEvaluationInstances",
+			body: map[string]any{"systemOneEvaluationInstances": []string{"inst-hub"}},
+		},
+		{
+			name: "systemOneEvaluationDefaultInstance",
+			body: map[string]any{"systemOneEvaluationDefaultInstance": "inst-hub"},
+		},
+	}
+
+	callers := []struct {
+		name      string
+		maxTurns  int
+		doRequest func(body map[string]any) *httptest.ResponseRecorder
+	}{
+		{
+			name:     "test_hub_admin",
+			maxTurns: 10,
+			doRequest: func(body map[string]any) *httptest.ResponseRecorder {
+				return doRequestAsUser(t, srv, testAdmin, http.MethodPut, settingsPath, body)
+			},
+		},
+		{
+			name:     "hub_admin_scoped_uat",
+			maxTurns: 12,
+			doRequest: func(body map[string]any) *httptest.ResponseRecorder {
+				return doEvalBearerReq(t, srv, http.MethodPut, settingsPath, hubAdminUAT, body)
+			},
+		},
+	}
+
+	for _, c := range callers {
+		t.Run(c.name, func(t *testing.T) {
+			// Positive control: caller passes ActionUpdate on an unrelated setting.
+			posRec := c.doRequest(map[string]any{"defaultMaxTurns": c.maxTurns})
+			require.Equal(t, http.StatusOK, posRec.Code,
+				"positive control PUT defaultMaxTurns must succeed: %s", posRec.Body.String())
+
+			before, err := s.GetProject(ctx, proj.ID)
+			require.NoError(t, err)
+			wantMode := before.Annotations[projectSettingSystemOneEvaluation]
+			wantInstances := before.Annotations[projectSettingSystemOneEvaluationInstances]
+			wantDefault := before.Annotations[projectSettingSystemOneEvaluationDefaultInstance]
+
+			// Each System One evaluation key must be refused with 403 and leave annotations unchanged.
+			for _, tc := range evalBodies {
+				rec := c.doRequest(tc.body)
+				assert.Equal(t, http.StatusForbidden, rec.Code,
+					"%s PUT %s must be refused by projectSystemOneOwnerOrAdminRule: %s",
+					c.name, tc.name, rec.Body.String())
+
+				after, err := s.GetProject(ctx, proj.ID)
+				require.NoError(t, err)
+				assert.Equal(t, wantMode, after.Annotations[projectSettingSystemOneEvaluation],
+					"mode annotation must stay unchanged after refused %s PUT", tc.name)
+				assert.Equal(t, wantInstances, after.Annotations[projectSettingSystemOneEvaluationInstances],
+					"instances annotation must stay unchanged after refused %s PUT", tc.name)
+				assert.Equal(t, wantDefault, after.Annotations[projectSettingSystemOneEvaluationDefaultInstance],
+					"default instance annotation must stay unchanged after refused %s PUT", tc.name)
+			}
+		})
 	}
 }
