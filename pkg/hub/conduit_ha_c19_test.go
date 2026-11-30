@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -624,7 +625,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 	//    PASSes planned_drain_4503 (accepted stream on hub-b, 4503 in deadline
 	//    window, reconnect + agent replacement work) AND all mode bars.
 	//  - Injecting a 500 error on surviving hub-a during the drain window FAILS.
-	runLBDrainSubtest := func(t *testing.T, mode string, failSurvivingHubA bool, extraArgsFn func(denv *conduitHAEnv) []string) (c19driver.Report, string) {
+	runLBDrainSubtest := func(t *testing.T, mode string, failSurvivingHubA bool, injectDrainPOST503 int64, extraArgsFn func(denv *conduitHAEnv, lbURL string) []string) (c19driver.Report, string) {
 		t.Helper()
 		// Fresh HA env per drain subtest because DrainConduitForShutdown
 		// transitions Hub B's relay into draining state.
@@ -673,6 +674,9 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		var drained atomic.Bool
 		ctl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if drained.CompareAndSwap(false, true) {
+				if injectDrainPOST503 > 0 {
+					lb.drainMsg503Remaining.Store(injectDrainPOST503)
+				}
 				go func() {
 					denv.HubB.Server.DrainConduitForShutdown(6*time.Second, true)
 					lb.removed[1].Store(true)
@@ -718,7 +722,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			"--output=" + outFile,
 		}
 		if extraArgsFn != nil {
-			args = append(args, extraArgsFn(denv)...)
+			args = append(args, extraArgsFn(denv, lbURL)...)
 		}
 		var buf bytes.Buffer
 		rep, runErr := c19cli.RunArgs(ctx, args, func(k string) string { return envMap[k] }, &buf, &buf)
@@ -743,7 +747,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 
 	t.Run("lb_phase2_drain", func(t *testing.T) {
 		t.Run("healthy_drain_passes", func(t *testing.T) {
-			rep, out := runLBDrainSubtest(t, "phase2", false, nil)
+			rep, out := runLBDrainSubtest(t, "phase2", false, 0, nil)
 			assertBarPass(t, rep, c19driver.BarSessionStall)
 			assertBarPass(t, rep, c19driver.BarHTTP429Count)
 			assertBarPass(t, rep, c19driver.BarHubRSSPeak)
@@ -766,14 +770,14 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		})
 
 		t.Run("surviving_node_error_fails", func(t *testing.T) {
-			rep, out := runLBDrainSubtest(t, "phase2", true, nil)
+			rep, out := runLBDrainSubtest(t, "phase2", true, 0, nil)
 			assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "surviving-node error during phase2 drain must FAIL:\n%s", out)
 			assert.Greater(t, rep.Counts.ControlProbeErrors+rep.Counts.PTYEchoErrors, int64(0))
 		})
 	})
 
 	t.Run("lb_broker_rpc_drain", func(t *testing.T) {
-		extra := func(denv *conduitHAEnv) []string {
+		extra := func(denv *conduitHAEnv, _ string) []string {
 			return []string{
 				"--broker-hub-url=" + denv.HubA.Public.URL,
 				"--rpc-concurrency=128",
@@ -782,7 +786,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			}
 		}
 		t.Run("healthy_drain_passes", func(t *testing.T) {
-			rep, out := runLBDrainSubtest(t, "broker-rpc", false, extra)
+			rep, out := runLBDrainSubtest(t, "broker-rpc", false, 0, extra)
 			assertBarPass(t, rep, c19driver.BarSessionStall)
 			assertBarPass(t, rep, c19driver.BarHTTP429Count)
 			assertBarPass(t, rep, c19driver.BarBrokerRPCErrors)
@@ -802,14 +806,14 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 		})
 
 		t.Run("surviving_node_error_fails", func(t *testing.T) {
-			rep, out := runLBDrainSubtest(t, "broker-rpc", true, extra)
+			rep, out := runLBDrainSubtest(t, "broker-rpc", true, 0, extra)
 			assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "surviving-node error during broker-rpc drain must FAIL:\n%s", out)
 			assert.Greater(t, rep.Counts.ControlProbeErrors+rep.Counts.PTYEchoErrors+rep.Counts.BrokerRPCErrors, int64(0))
 		})
 	})
 
 	t.Run("lb_deliver_drain", func(t *testing.T) {
-		extra := func(denv *conduitHAEnv) []string {
+		extra := func(denv *conduitHAEnv, _ string) []string {
 			return []string{
 				"--message-hub-url=" + denv.HubA.Public.URL,
 				"--broker-hub-url=" + denv.HubA.Public.URL,
@@ -828,7 +832,7 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			}
 		}
 		t.Run("healthy_drain_passes", func(t *testing.T) {
-			rep, out := runLBDrainSubtest(t, "deliver", false, extra)
+			rep, out := runLBDrainSubtest(t, "deliver", false, 0, extra)
 			assertBarPass(t, rep, c19driver.BarSessionStall)
 			assertBarPass(t, rep, c19driver.BarHTTP429Count)
 			assertBarPass(t, rep, c19driver.BarDeliverErrors)
@@ -852,8 +856,45 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 			_ = out
 		})
 
+		t.Run("drain_window_post_503_retried_and_pg_rows_match", func(t *testing.T) {
+			// Mirror the live L6c case: message POSTs traverse the LB (--hub-url)
+			// unpinned, 2 POSTs hit the draining hub-b during the drain window and
+			// receive pre-row HTTP 503 refusals, and conduit-c19 retries them
+			// through --hub-url so every intended message ends as exactly 1
+			// delivered PG row with the retries disclosed.
+			extraUnpinned := func(denv *conduitHAEnv, lbURL string) []string {
+				return []string{
+					"--message-hub-url=" + lbURL,
+					"--broker-hub-url=" + denv.HubA.Public.URL,
+					"--drain-after=4s",
+					"--deliver-interval=2s",
+					"--large-body-count=2",
+					"--rpc-concurrency=128",
+					"--rpc-pacing=300ms",
+					"--broker-rpc-latency=4500ms",
+					"--broker-debounce=400ms",
+					"--extra-submits=2",
+					"--extra-submit-delay=50ms",
+					"--message-ids-file=" + filepath.Join(t.TempDir(), "ids-o3.txt"),
+					"--pg-dsn=" + denv.DSN,
+					"--allow-unevaluated=rotate_token_mix",
+				}
+			}
+			rep, out := runLBDrainSubtest(t, "deliver", false, 2, extraUnpinned)
+			assertBarPass(t, rep, c19driver.BarDeliverErrors)
+			assertBarPass(t, rep, c19driver.BarPGRowsDelivered)
+			assert.Equal(t, int64(2), rep.Counts.MessagePOSTDrainRetries, "must disclose exactly 2 drain-window POST retries:\n%s", out)
+			assert.Equal(t, int64(0), rep.Counts.DeliverErrors)
+			assert.Equal(t, int64(0), rep.Counts.DrainExcusedDeliverErrors)
+			assert.True(t, rep.PGCheck.Checked)
+			assert.Equal(t, rep.Counts.MessagePOSTAttempts, rep.PGCheck.Total, "every intended message must end as exactly 1 PG row")
+			assert.Equal(t, rep.PGCheck.Total, rep.PGCheck.Delivered, "every PG row must reach delivered")
+			t.Logf("lb_deliver_drain O3 retries=%d post_attempts=%d pg_found=%d pg_delivered=%d",
+				rep.Counts.MessagePOSTDrainRetries, rep.Counts.MessagePOSTAttempts, rep.PGCheck.Total, rep.PGCheck.Delivered)
+		})
+
 		t.Run("surviving_node_error_fails", func(t *testing.T) {
-			rep, out := runLBDrainSubtest(t, "deliver", true, extra)
+			rep, out := runLBDrainSubtest(t, "deliver", true, 0, extra)
 			assert.Equal(t, c19driver.VerdictFail, rep.Verdict, "surviving-node error during deliver drain must FAIL:\n%s", out)
 			assert.Greater(t, rep.Counts.ControlProbeErrors+rep.Counts.PTYEchoErrors+rep.Counts.BrokerRPCErrors+rep.Counts.DeliverErrors, int64(0))
 		})
@@ -861,19 +902,38 @@ func TestConduitHA_C19_LiveCLI(t *testing.T) {
 }
 
 type c19RRProxy struct {
-	targets          []*url.URL
-	names            []string
-	removed          []atomic.Bool
-	down             []atomic.Bool
-	fail             []atomic.Bool
-	n                atomic.Int64
-	conduitN         atomic.Int64
-	hits             []atomic.Int64
-	pinFirstBrokerTo int
-	brokerPinned     atomic.Bool
+	targets              []*url.URL
+	names                []string
+	removed              []atomic.Bool
+	down                 []atomic.Bool
+	fail                 []atomic.Bool
+	drainMsg503Remaining atomic.Int64
+	n                    atomic.Int64
+	conduitN             atomic.Int64
+	hits                 []atomic.Int64
+	pinFirstBrokerTo     int
+	brokerPinned         atomic.Bool
 }
 
 func (p *c19RRProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Simulate pre-row 503 refusals from draining hub-b on POST /message
+	// during the drain window (before /readyz removes hub-b from the LB pool).
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message") {
+		for {
+			rem := p.drainMsg503Remaining.Load()
+			if rem <= 0 {
+				break
+			}
+			if p.drainMsg503Remaining.CompareAndSwap(rem, rem-1) {
+				w.Header().Set("X-Cdt-Upstream", "hub-b")
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "10")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":{"code":"unavailable","message":"the server is shutting down; retry shortly"}}`)
+				return
+			}
+		}
+	}
 	var i int
 	if p.pinFirstBrokerTo >= 0 && r.URL.Path == "/api/v1/conduit" &&
 		r.Header.Get("X-Scion-Broker-ID") != "" && p.brokerPinned.CompareAndSwap(false, true) {

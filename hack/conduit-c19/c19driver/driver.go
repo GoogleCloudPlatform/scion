@@ -91,6 +91,7 @@ type HTTPStatusError struct {
 	Status     int
 	Session429 bool
 	Upstream   string
+	NonExcused bool
 	Err        error
 }
 
@@ -662,6 +663,9 @@ func ShouldExcuseServingNodeError(inDrainWindow bool, err error, agentRelayID, d
 	}
 	var se *HTTPStatusError
 	if errors.As(err, &se) {
+		if se.NonExcused {
+			return false
+		}
 		if se.Upstream != "" && drainedUpstream != "" && se.Upstream == drainedUpstream {
 			return true
 		}
@@ -671,6 +675,24 @@ func ShouldExcuseServingNodeError(inDrainWindow bool, err error, agentRelayID, d
 		return false
 	}
 	return drainedRelayID != "" && agentRelayID == drainedRelayID
+}
+
+// VerifiedDrainedUpstream cross-validates drainedUpstream against
+// upstreamRelayMap and drainedRelayID. If upstreamRelayMap is empty or
+// drainedUpstream does not map to drainedRelayID, effective is returned empty
+// (disabling upstream-header excusal/retry) alongside a non-empty mismatch
+// reason.
+func VerifiedDrainedUpstream(drainedUpstream, drainedRelayID string, upstreamRelayMap map[string]string) (effective string, mismatch string) {
+	if drainedUpstream == "" || drainedRelayID == "" {
+		return drainedUpstream, ""
+	}
+	if len(upstreamRelayMap) == 0 {
+		return "", fmt.Sprintf("drained_upstream %q is unverified (empty upstream_relay_map)", drainedUpstream)
+	}
+	if mappedRelay, ok := upstreamRelayMap[drainedUpstream]; !ok || mappedRelay != drainedRelayID {
+		return "", fmt.Sprintf("drained_upstream %q maps to %q, expected drained_relay_id %q", drainedUpstream, mappedRelay, drainedRelayID)
+	}
+	return drainedUpstream, ""
 }
 
 func updateHighWater(high *atomic.Int64, cur int64) {
@@ -860,16 +882,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	// DrainedRelayInstanceID, disable upstream-header excusal so a mislabelled
 	// or unverified hub can NEVER excuse surviving-node failures, and record
 	// DrainedUpstreamMismatch for reporting.
-	effectiveDrainedUpstream := cfg.DrainedUpstream
-	if cfg.DrainedUpstream != "" && cfg.DrainedRelayInstanceID != "" {
-		if len(cfg.UpstreamRelayMap) == 0 {
-			res.DrainedUpstreamMismatch = fmt.Sprintf("drained_upstream %q is unverified (empty upstream_relay_map)", cfg.DrainedUpstream)
-			effectiveDrainedUpstream = ""
-		} else if mappedRelay, ok := cfg.UpstreamRelayMap[cfg.DrainedUpstream]; !ok || mappedRelay != cfg.DrainedRelayInstanceID {
-			res.DrainedUpstreamMismatch = fmt.Sprintf("drained_upstream %q maps to %q, expected drained_relay_id %q", cfg.DrainedUpstream, mappedRelay, cfg.DrainedRelayInstanceID)
-			effectiveDrainedUpstream = ""
-		}
-	}
+	effectiveDrainedUpstream, mismatch := VerifiedDrainedUpstream(cfg.DrainedUpstream, cfg.DrainedRelayInstanceID, cfg.UpstreamRelayMap)
+	res.DrainedUpstreamMismatch = mismatch
 
 	var brokerInitialRelay string
 	if cfg.BrokerSessionStats != nil {
