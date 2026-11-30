@@ -1257,3 +1257,131 @@ func TestEvaluate_DryRun_SourceKindDisabled(t *testing.T) {
 	assert.Zero(t, sa.calls, "disabled source kind must not call SourceAuthorizer")
 	assert.Zero(t, enr.calls, "disabled source kind must not call SourceEnricher")
 }
+
+type countingSourceAuthorizer struct {
+	authorized bool
+	err        error
+	calls      int
+}
+
+func (c *countingSourceAuthorizer) AuthorizeEventSource(_ context.Context, _ *store.TriggerEvent) (bool, error) {
+	c.calls++
+	return c.authorized, c.err
+}
+
+func TestEvaluate_DryRun_SourceUnauthorized_Differential(t *testing.T) {
+	ctx := context.Background()
+	rules := newTestCELRules(t)
+
+	ev := &hubfire.FireEvent{
+		ID: "ev-src-unauth-1", ProjectID: "proj-1",
+		SourceKind: store.TriggerSourceKindGitHub, SourceID: "99001",
+		Type: "github.issue_comment.created", Payload: []byte(`{"action":"created"}`),
+	}
+	tr1 := &store.Trigger{
+		ID: "tr-gh-u1", ProjectID: "proj-1", Name: "gh-u1",
+		Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindGitHub, SourceID: "",
+		MatchTypes: []string{"github.issue_comment.created"},
+		ActionType: store.TriggerActionMessage, ActionPayload: `{"agentId":"ag-1","message":"hi"}`,
+	}
+	tr2 := &store.Trigger{
+		ID: "tr-gh-u2", ProjectID: "proj-1", Name: "gh-u2",
+		Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindGitHub, SourceID: "",
+		MatchTypes: []string{"github.issue_comment.created"},
+		ActionType: store.TriggerActionMessage, ActionPayload: `{"agentId":"ag-2","message":"hi"}`,
+	}
+	policy := trigger.SourceKindPolicy{
+		RequiresAssociationAuth: true,
+		MatchesAnySourceID:      true,
+	}
+
+	t.Run("unauthorized source refuses identically in live and dry run, authorizer called once, enricher never", func(t *testing.T) {
+		for _, mode := range []trigger.EvalMode{trigger.EvalLive, trigger.EvalDryRun} {
+			t.Run(string(mode), func(t *testing.T) {
+				sa := &countingSourceAuthorizer{authorized: false}
+				enr := &panicSourceEnricher{}
+				res, err := trigger.Evaluate(ctx, trigger.EvalInput{
+					Event:    ev,
+					Triggers: []*store.Trigger{tr1, tr2},
+					Mode:     mode,
+				}, trigger.EvalDeps{
+					Rules:            rules,
+					SourcePolicy:     &policy,
+					SourceAuthorizer: sa,
+					SourceEnricher:   enr,
+				})
+				require.NoError(t, err)
+				require.Len(t, res.Candidates, 2)
+				for i, c := range res.Candidates {
+					assert.Equal(t, trigger.CandidateOutcomeSkipped, c.Outcome, "candidate %d", i)
+					assert.Equal(t, trigger.CandidateReasonSourceUnauthorized, c.Reason, "candidate %d", i)
+					assert.Equal(t, trigger.ErrFireSourceAssociationUnauthorized, c.SkipReason, "candidate %d", i)
+					assert.Equal(t, "source_association_unauthorized", c.AuditReason, "candidate %d", i)
+					assert.True(t, c.SourceRefused, "candidate %d", i)
+					assert.Equal(t, "0/0", c.MatchedThrough, "candidate %d", i)
+				}
+				assert.Equal(t, 1, sa.calls, "SourceAuthorizer must be called exactly once per event")
+				assert.Zero(t, enr.calls, "SourceEnricher must not be called when source is unauthorized")
+			})
+		}
+	})
+
+	t.Run("unregistered source kind fails closed in both live and dry run", func(t *testing.T) {
+		unregEv := *ev
+		unregEv.SourceKind = "unregistered-source-kind-rb"
+		for _, mode := range []trigger.EvalMode{trigger.EvalLive, trigger.EvalDryRun} {
+			t.Run(string(mode), func(t *testing.T) {
+				enr := &panicSourceEnricher{}
+				res, err := trigger.Evaluate(ctx, trigger.EvalInput{
+					Event:    &unregEv,
+					Triggers: []*store.Trigger{tr1},
+					Mode:     mode,
+				}, trigger.EvalDeps{
+					Rules:          rules,
+					SourcePolicy:   nil, // force LookupSourceKind
+					SourceEnricher: enr,
+				})
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "unregistered source kind")
+				assert.Empty(t, res.Candidates)
+				assert.Zero(t, enr.calls)
+			})
+		}
+	})
+
+	t.Run("nil SourceAuthorizer fails closed in both live and dry run", func(t *testing.T) {
+		enrLive := &panicSourceEnricher{}
+		_, liveErr := trigger.Evaluate(ctx, trigger.EvalInput{
+			Event:    ev,
+			Triggers: []*store.Trigger{tr1},
+			Mode:     trigger.EvalLive,
+		}, trigger.EvalDeps{
+			Rules:            rules,
+			SourcePolicy:     &policy,
+			SourceAuthorizer: nil,
+			SourceEnricher:   enrLive,
+		})
+		require.Error(t, liveErr)
+		assert.Contains(t, liveErr.Error(), "source authorizer unavailable")
+		assert.Zero(t, enrLive.calls)
+
+		enrDry := &panicSourceEnricher{}
+		dryRes, dryErr := trigger.Evaluate(ctx, trigger.EvalInput{
+			Event:    ev,
+			Triggers: []*store.Trigger{tr1},
+			Mode:     trigger.EvalDryRun,
+		}, trigger.EvalDeps{
+			Rules:            rules,
+			SourcePolicy:     &policy,
+			SourceAuthorizer: nil,
+			SourceEnricher:   enrDry,
+		})
+		require.NoError(t, dryErr)
+		require.Len(t, dryRes.Candidates, 1)
+		assert.Equal(t, trigger.CandidateOutcomeSkipped, dryRes.Candidates[0].Outcome)
+		assert.Equal(t, trigger.CandidateReasonSourceUnauthorized, dryRes.Candidates[0].Reason)
+		assert.Equal(t, trigger.ErrFireSourceAssociationUnauthorized, dryRes.Candidates[0].SkipReason)
+		assert.True(t, dryRes.Candidates[0].SourceRefused)
+		assert.Zero(t, enrDry.calls)
+	})
+}
