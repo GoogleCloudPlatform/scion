@@ -2145,7 +2145,7 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 			}
 			// Single named exception (app-shaped-source-seams.md §2.1 Amendment,
 			// enforced by TestAckCommentAfterRecordHookCallSiteGuard): only
-			// (*dispatchAgentAction).Fire may invoke AckComment.AfterRecord.
+			// (*dispatchAgentAction).fireTriggerDispatchAgent may invoke AckComment.AfterRecord.
 			var afterRecord func(context.Context)
 			if da.payload.AckComment != nil {
 				if reg, ok := LookupTriggerSourceHub(ev.SourceKind); ok && reg.AckComment != nil && reg.AckComment.AfterRecord != nil {
