@@ -1914,6 +1914,24 @@ func validateMCPGlobalConfig(gc *GlobalConfig) error {
 // (server.broker.host) used when settings do not set one.
 const DefaultBrokerHost = "0.0.0.0"
 
+// DefaultBrokerCORSAllowedHeaders returns a fresh copy of the default CORS
+// allowed headers for the Runtime Broker, including the broker HMAC signing
+// headers. Both DefaultGlobalConfig and runtimebroker.DefaultServerConfig use
+// this so the two defaults cannot drift.
+func DefaultBrokerCORSAllowedHeaders() []string {
+	return []string{
+		"Authorization",
+		"Content-Type",
+		"X-Scion-Broker-Token",
+		"X-API-Key",
+		"X-Scion-Broker-ID",
+		"X-Scion-Timestamp",
+		"X-Scion-Nonce",
+		"X-Scion-Signature",
+		"X-Scion-Signed-Headers",
+	}
+}
+
 // DefaultGlobalConfig returns the default global configuration.
 func DefaultGlobalConfig() GlobalConfig {
 	return GlobalConfig{
@@ -1938,7 +1956,7 @@ func DefaultGlobalConfig() GlobalConfig {
 			CORSEnabled:                   false,             // off by default with no origins: nothing calls the broker from a browser (opt in with server.broker.cors)
 			CORSAllowedOrigins:            []string{},
 			CORSAllowedMethods:            []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-			CORSAllowedHeaders:            []string{"Authorization", "Content-Type", "X-Scion-Broker-Token", "X-API-Key"},
+			CORSAllowedHeaders:            DefaultBrokerCORSAllowedHeaders(),
 			CORSMaxAge:                    3600,
 			AllowContainerScriptHarnesses: true,
 		},
@@ -3021,9 +3039,22 @@ func embeddedAgentDefaultsKoanfMap() map[string]interface{} {
 	return out
 }
 
-// commaSplitKoanfKeys lists koanf paths that represent list values and may
-// arrive as comma-separated strings from environment variables.
-var commaSplitKoanfKeys = []string{
+// corsListKoanfKeys lists the six CORS list settings whose string values are
+// always normalized with parseCommaSeparatedList (split on commas, trimmed,
+// empty entries dropped) even when no comma is present, matching
+// normalizeCORSList in the startup loader.
+var corsListKoanfKeys = []string{
+	"server.hub.cors.allowed_origins",
+	"server.hub.cors.allowed_methods",
+	"server.hub.cors.allowed_headers",
+	"server.broker.cors.allowed_origins",
+	"server.broker.cors.allowed_methods",
+	"server.broker.cors.allowed_headers",
+}
+
+// commaSplitBaseKoanfKeys lists non-CORS koanf paths that represent list values
+// and may arrive as comma-separated strings from environment variables.
+var commaSplitBaseKoanfKeys = []string{
 	"server.hub.admin_emails",
 	"server.auth.authorized_domains",
 	"server.hub.conduit.peer_service_accounts",
@@ -3031,6 +3062,12 @@ var commaSplitKoanfKeys = []string{
 	"server.hub.conduit.deny_ports",
 	"server.federation.algorithms",
 }
+
+// commaSplitKoanfKeys lists all koanf paths that represent list values and may
+// arrive as comma-separated strings from environment variables. Built from
+// commaSplitBaseKoanfKeys and corsListKoanfKeys so the CORS keys are defined
+// in one place and cannot drift.
+var commaSplitKoanfKeys = append(append([]string(nil), commaSplitBaseKoanfKeys...), corsListKoanfKeys...)
 
 // envListConfigKeys are the GlobalConfig koanf keys (as mapped by
 // envKeyToConfigKey) of list settings whose SCION_SERVER_* env var holds a
@@ -3048,12 +3085,17 @@ var envListConfigKeys = []string{
 // for known list keys. Koanf's env provider loads all values as strings, but
 // list fields must be slices for correct JSON serialization by ExtractSectionFromKoanf.
 func splitCommaSeparatedKoanfKeys(k *koanf.Koanf) {
-	splitKoanfListKeys(k, commaSplitKoanfKeys)
+	splitKoanfListKeys(k, commaSplitBaseKoanfKeys)
+	splitKoanfListKeysWithMode(k, corsListKoanfKeys, true)
 }
 
 // splitKoanfListKeys replaces a string value of each listed key with the
 // comma-separated list it holds (entries trimmed, empty entries dropped).
 func splitKoanfListKeys(k *koanf.Koanf, keys []string) {
+	splitKoanfListKeysWithMode(k, keys, false)
+}
+
+func splitKoanfListKeysWithMode(k *koanf.Koanf, keys []string, alwaysNormalize bool) {
 	for _, key := range keys {
 		if !k.Exists(key) {
 			continue
@@ -3063,7 +3105,7 @@ func splitKoanfListKeys(k *koanf.Koanf, keys []string) {
 		if !ok {
 			continue
 		}
-		if strings.Contains(s, ",") {
+		if alwaysNormalize || strings.Contains(s, ",") {
 			parts := parseCommaSeparatedList(s)
 			sliceVal := make([]interface{}, len(parts))
 			for i, p := range parts {

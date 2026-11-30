@@ -457,7 +457,7 @@ CORS headers are added only to requests that pass broker authentication. Broker 
 | `enabled` | bool | `false` | Enable CORS on the broker API. A missing `server.broker.cors` block means off. |
 | `allowed_origins` | list | `[]` | Origins that get CORS headers on authenticated broker requests. Enabling CORS without listing origins allows none. `"*"` allows every origin; the broker logs a warning at startup when it is set. |
 | `allowed_methods` | list | `GET, POST, PUT, PATCH, DELETE, OPTIONS` | Methods sent in `Access-Control-Allow-Methods` for an allowed origin. |
-| `allowed_headers` | list | `Authorization, Content-Type, X-Scion-Broker-Token, X-API-Key` | Headers sent in `Access-Control-Allow-Headers` for an allowed origin. |
+| `allowed_headers` | list | `Authorization, Content-Type, X-Scion-Broker-Token, X-API-Key, X-Scion-Broker-ID, X-Scion-Timestamp, X-Scion-Nonce, X-Scion-Signature, X-Scion-Signed-Headers` | Headers sent in `Access-Control-Allow-Headers` for an allowed origin. |
 | `max_age` | int | `3600` | Preflight cache lifetime in seconds. |
 
 Env: `SCION_SERVER_RUNTIMEBROKER_CORS_ENABLED`, `SCION_SERVER_RUNTIMEBROKER_CORS_ALLOWEDORIGINS` (comma-separated), and the matching names for methods, headers and max age.

@@ -327,7 +327,7 @@ func DefaultServerConfig() ServerConfig {
 		CORSEnabled:          false, // off by default: nothing calls the broker from a browser (opt in with server.broker.cors)
 		CORSAllowedOrigins:   []string{},
 		CORSAllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		CORSAllowedHeaders:   []string{"Authorization", "Content-Type", "X-Scion-Broker-Token", "X-API-Key", "X-Scion-Broker-ID", "X-Scion-Timestamp", "X-Scion-Nonce", "X-Scion-Signature", "X-Scion-Signed-Headers"},
+		CORSAllowedHeaders:   config.DefaultBrokerCORSAllowedHeaders(),
 		CORSMaxAge:           3600,
 		BrokerAuthEnabled:    true,
 		BrokerAuthStrictMode: true,

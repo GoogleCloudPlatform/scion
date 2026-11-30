@@ -38,7 +38,7 @@ func DecodeSettingsKey(k *koanf.Koanf, key string) (*VersionedSettings, error) {
 	if err := single.Set(key, k.Get(key)); err != nil {
 		return nil, err
 	}
-	splitKoanfListKeys(single, commaSplitKoanfKeys)
+	splitCommaSeparatedKoanfKeys(single)
 	vs, ok := settingsProbeStruct(true).(*VersionedSettings)
 	if !ok {
 		return nil, fmt.Errorf("unexpected settings probe type")

@@ -177,11 +177,32 @@ func TestDecodeSettingsKey_SplitsCommaSeparatedListEnv(t *testing.T) {
 // merge itself holds for the key (LoadBootstrapKoanf().Get, read directly, so
 // the bootstrap side does not go through DecodeSettingsKey). The keys the
 // bootstrap splits (commaSplitKoanfKeys) give two entries; the others keep
-// the single string, in both.
+// the single string, in both. For keys loaded into GlobalConfig at startup,
+// LoadGlobalConfig must agree as well.
 func TestDecodeSettingsKey_ListEnvMatchesBootstrapMerge(t *testing.T) {
 	split := map[string]bool{}
 	for _, k := range commaSplitKoanfKeys {
 		split[k] = true
+	}
+	intListToStrings := func(in []int) []string {
+		out := make([]string, len(in))
+		for i, v := range in {
+			out[i] = fmt.Sprint(v)
+		}
+		return out
+	}
+	startupListGetters := map[string]func(*GlobalConfig) []string{
+		"server.hub.admin_emails":                  func(gc *GlobalConfig) []string { return gc.Hub.AdminEmails },
+		"server.auth.authorized_domains":           func(gc *GlobalConfig) []string { return gc.Auth.AuthorizedDomains },
+		"server.hub.conduit.peer_service_accounts": func(gc *GlobalConfig) []string { return gc.Hub.Conduit.PeerServiceAccounts },
+		"server.hub.conduit.tcp_allowed_ports":     func(gc *GlobalConfig) []string { return intListToStrings(gc.Hub.Conduit.TCPAllowedPorts) },
+		"server.hub.conduit.deny_ports":            func(gc *GlobalConfig) []string { return intListToStrings(gc.Hub.Conduit.DenyPorts) },
+		"server.hub.cors.allowed_origins":          func(gc *GlobalConfig) []string { return gc.Hub.CORSAllowedOrigins },
+		"server.hub.cors.allowed_methods":          func(gc *GlobalConfig) []string { return gc.Hub.CORSAllowedMethods },
+		"server.hub.cors.allowed_headers":          func(gc *GlobalConfig) []string { return gc.Hub.CORSAllowedHeaders },
+		"server.broker.cors.allowed_origins":       func(gc *GlobalConfig) []string { return gc.RuntimeBroker.CORSAllowedOrigins },
+		"server.broker.cors.allowed_methods":       func(gc *GlobalConfig) []string { return gc.RuntimeBroker.CORSAllowedMethods },
+		"server.broker.cors.allowed_headers":       func(gc *GlobalConfig) []string { return gc.RuntimeBroker.CORSAllowedHeaders },
 	}
 	var listKeys []ServerEnvEntry
 	for _, e := range ServerEnvEntries() {
@@ -248,7 +269,135 @@ func TestDecodeSettingsKey_ListEnvMatchesBootstrapMerge(t *testing.T) {
 			if len(list) != wantN {
 				t.Errorf("decoded %d element(s) %#v, want %d", len(list), list, wantN)
 			}
+			if getStartup, ok := startupListGetters[e.Path]; ok {
+				cfg, err := LoadGlobalConfig("")
+				if err != nil {
+					t.Fatalf("LoadGlobalConfig: %v", err)
+				}
+				startup := getStartup(cfg)
+				if !reflect.DeepEqual(startup, want) {
+					t.Errorf("startup loader entries %#v != bootstrap merge entries %#v", startup, want)
+				}
+			}
 		})
+	}
+}
+
+// TestDecodeSettingsKey_CORSListNormalization verifies that all six CORS list
+// settings apply the same comma splitting, whitespace trimming, and empty-entry
+// dropping across DecodeSettingsKey(LoadEnvKoanf()), LoadBootstrapKoanf(), and
+// LoadGlobalConfig("") (ptone/scion#6076).
+func TestDecodeSettingsKey_CORSListNormalization(t *testing.T) {
+	type corsKey struct {
+		path       string
+		envVar     string
+		fromVS     func(*VersionedSettings) []string
+		fromGlobal func(*GlobalConfig) []string
+	}
+	keys := []corsKey{
+		{
+			path:       "server.hub.cors.allowed_origins",
+			envVar:     "SCION_SERVER_HUB_CORSALLOWEDORIGINS",
+			fromVS:     func(vs *VersionedSettings) []string { return vs.Server.Hub.CORS.AllowedOrigins },
+			fromGlobal: func(gc *GlobalConfig) []string { return gc.Hub.CORSAllowedOrigins },
+		},
+		{
+			path:       "server.hub.cors.allowed_methods",
+			envVar:     "SCION_SERVER_HUB_CORSALLOWEDMETHODS",
+			fromVS:     func(vs *VersionedSettings) []string { return vs.Server.Hub.CORS.AllowedMethods },
+			fromGlobal: func(gc *GlobalConfig) []string { return gc.Hub.CORSAllowedMethods },
+		},
+		{
+			path:       "server.hub.cors.allowed_headers",
+			envVar:     "SCION_SERVER_HUB_CORSALLOWEDHEADERS",
+			fromVS:     func(vs *VersionedSettings) []string { return vs.Server.Hub.CORS.AllowedHeaders },
+			fromGlobal: func(gc *GlobalConfig) []string { return gc.Hub.CORSAllowedHeaders },
+		},
+		{
+			path:       "server.broker.cors.allowed_origins",
+			envVar:     "SCION_SERVER_RUNTIMEBROKER_CORSALLOWEDORIGINS",
+			fromVS:     func(vs *VersionedSettings) []string { return vs.Server.Broker.CORS.AllowedOrigins },
+			fromGlobal: func(gc *GlobalConfig) []string { return gc.RuntimeBroker.CORSAllowedOrigins },
+		},
+		{
+			path:       "server.broker.cors.allowed_methods",
+			envVar:     "SCION_SERVER_RUNTIMEBROKER_CORSALLOWEDMETHODS",
+			fromVS:     func(vs *VersionedSettings) []string { return vs.Server.Broker.CORS.AllowedMethods },
+			fromGlobal: func(gc *GlobalConfig) []string { return gc.RuntimeBroker.CORSAllowedMethods },
+		},
+		{
+			path:       "server.broker.cors.allowed_headers",
+			envVar:     "SCION_SERVER_RUNTIMEBROKER_CORSALLOWEDHEADERS",
+			fromVS:     func(vs *VersionedSettings) []string { return vs.Server.Broker.CORS.AllowedHeaders },
+			fromGlobal: func(gc *GlobalConfig) []string { return gc.RuntimeBroker.CORSAllowedHeaders },
+		},
+	}
+	cases := []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{
+			name: "comma separated with spaces and empties",
+			raw:  " https://a.example , , https://b.example , ",
+			want: []string{"https://a.example", "https://b.example"},
+		},
+		{
+			name: "single padded entry without comma",
+			raw:  "  https://only.example  ",
+			want: []string{"https://only.example"},
+		},
+		{
+			name: "whitespace only dropped",
+			raw:  "   ",
+			want: []string{},
+		},
+	}
+
+	for _, k := range keys {
+		for _, tc := range cases {
+			t.Run(k.path+"/"+tc.name, func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				t.Setenv(k.envVar, tc.raw)
+
+				vs, err := DecodeSettingsKey(LoadEnvKoanf(), k.path)
+				if err != nil {
+					t.Fatalf("DecodeSettingsKey: %v", err)
+				}
+				gotEnv := k.fromVS(vs)
+				if gotEnv == nil {
+					gotEnv = []string{}
+				}
+				if !reflect.DeepEqual(gotEnv, tc.want) {
+					t.Errorf("DecodeSettingsKey = %#v, want %#v", gotEnv, tc.want)
+				}
+
+				rawBoot := LoadBootstrapKoanf().Get(k.path)
+				bootSlice, ok := rawBoot.([]any)
+				if !ok {
+					t.Fatalf("LoadBootstrapKoanf().Get(%q) = %#v (%T), want []any", k.path, rawBoot, rawBoot)
+				}
+				gotBoot := make([]string, len(bootSlice))
+				for i, x := range bootSlice {
+					gotBoot[i] = fmt.Sprint(x)
+				}
+				if !reflect.DeepEqual(gotBoot, tc.want) {
+					t.Errorf("LoadBootstrapKoanf = %#v, want %#v", gotBoot, tc.want)
+				}
+
+				cfg, err := LoadGlobalConfig("")
+				if err != nil {
+					t.Fatalf("LoadGlobalConfig: %v", err)
+				}
+				gotStartup := k.fromGlobal(cfg)
+				if gotStartup == nil {
+					gotStartup = []string{}
+				}
+				if !reflect.DeepEqual(gotStartup, tc.want) {
+					t.Errorf("LoadGlobalConfig = %#v, want %#v", gotStartup, tc.want)
+				}
+			})
+		}
 	}
 }
 
