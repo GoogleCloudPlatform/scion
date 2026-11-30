@@ -88,10 +88,15 @@ func TestLimitsExceededStop_SelfReportStopsOnceAfterShutdown(t *testing.T) {
 
 func TestLimitsExceededStop_HeartbeatStopsOnce(t *testing.T) {
 	f := newHaltFixture(t)
-	f.restartingRuntime(t, false)
+	// Gate the armed stop until after the second "running" heartbeat lands:
+	// without the gate, the ungated stop goroutine can write phase=stopped
+	// between the second heartbeat's agent read and its status write,
+	// letting that stale heartbeat overwrite phase back to running.
+	release := f.restartingRuntime(t, true)
 	hb := brokerAgentHeartbeat{Phase: "running", Activity: "limits_exceeded", Message: limitsMsg, RunID: "run-1"}
 	f.heartbeat(t, hb)
 	f.heartbeat(t, hb)
+	release()
 	assert.Equal(t, 1, f.limitsStops(t))
 	got := f.get(t)
 	assert.Equal(t, string(state.PhaseStopped), got.Phase)
