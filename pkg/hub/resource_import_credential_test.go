@@ -271,11 +271,36 @@ func TestImportCredential_GHKeyBeatsGitHubApp(t *testing.T) {
 		}
 	})
 
+	// Provision-credential secret types (on_demand, file) are admitted for
+	// Hub-side GitHub credentials just like environment secrets, so a matching
+	// GH_ repo key of either type wins over the GitHub App without minting.
+	for i, admittedType := range []string{store.SecretTypeOnDemand, store.SecretTypeFile} {
+		t.Run("admitted "+admittedType+" GH key wins without minting", func(t *testing.T) {
+			projectID := tid("project-import-cred-admitted-" + admittedType)
+			srv, s, backend, _ := newImportCredServer(t, projectID, map[string]string{
+				"GH_ACME_CORP__TEMPLATES": "fake-" + admittedType + "-repo-cred",
+				"GITHUB_TOKEN":            "fake-" + admittedType + "-default-cred",
+			})
+			backend.metas = map[string]secret.SecretMeta{
+				"GH_ACME_CORP__TEMPLATES": {SecretType: admittedType},
+				"GITHUB_TOKEN":            {SecretType: admittedType},
+			}
+			createAppInstalledProject(t, srv, s, projectID, int64(92050+i))
+			want := "fake-" + admittedType + "-repo-cred"
+			if got := srv.importCredential(context.Background(), store.TemplateScopeProject, projectID, sourceURL); got != want {
+				t.Errorf("importCredential = %q, want %q", got, want)
+			}
+			if status := projectAppStatus(t, s, projectID); status != nil {
+				t.Errorf("GitHub App status = %+v, want untouched (no mint attempted)", status)
+			}
+		})
+	}
+
 	// When a project has both a GitHub App and a PAT whose secret type is
-	// refused by the broker's delivery selector (on_demand, internal, file),
+	// refused by isProvisionCredentialSecretType (internal or unknown types),
 	// importCredential must skip the refused PAT and fall through to the App
-	// mint rather than returning the non-deliverable PAT.
-	for i, refusedType := range []string{store.SecretTypeOnDemand, store.SecretTypeInternal, store.SecretTypeFile} {
+	// mint rather than returning it.
+	for i, refusedType := range []string{store.SecretTypeInternal, "bogus"} {
 		t.Run("refused "+refusedType+" PAT falls through to GitHub App", func(t *testing.T) {
 			projectID := tid("project-import-cred-refused-" + refusedType)
 			srv, s, backend, _ := newImportCredServer(t, projectID, map[string]string{
@@ -293,6 +318,50 @@ func TestImportCredential_GHKeyBeatsGitHubApp(t *testing.T) {
 			status := projectAppStatus(t, s, projectID)
 			if status == nil || status.State != store.GitHubAppStateError {
 				t.Errorf("GitHub App status = %+v, want an error state proving the App mint was attempted", status)
+			}
+		})
+	}
+}
+
+// TestImportCredential_SecretTypesWithoutApp verifies that credentialForImport
+// admits on_demand and file GitHub credentials (for both GITHUB_TOKEN and
+// GH_<OWNER>__<REPO>) and refuses internal and unknown secret types when no
+// GitHub App is installed.
+func TestImportCredential_SecretTypesWithoutApp(t *testing.T) {
+	const (
+		sourceURL = "https://github.com/acme-corp/templates/tree/main/.scion/templates"
+		repoKey   = "GH_ACME_CORP__TEMPLATES"
+	)
+
+	tests := []struct {
+		name       string
+		secretName string
+		secretType string
+		want       string
+	}{
+		{name: "on_demand GITHUB_TOKEN is used", secretName: "GITHUB_TOKEN", secretType: store.SecretTypeOnDemand, want: "fake-ondemand-default"},
+		{name: "file GITHUB_TOKEN is used", secretName: "GITHUB_TOKEN", secretType: store.SecretTypeFile, want: "fake-file-default"},
+		{name: "on_demand repo key is used", secretName: repoKey, secretType: store.SecretTypeOnDemand, want: "fake-ondemand-repo"},
+		{name: "file repo key is used", secretName: repoKey, secretType: store.SecretTypeFile, want: "fake-file-repo"},
+		{name: "internal GITHUB_TOKEN is refused", secretName: "GITHUB_TOKEN", secretType: store.SecretTypeInternal, want: ""},
+		{name: "unknown type GITHUB_TOKEN is refused", secretName: "GITHUB_TOKEN", secretType: "bogus", want: ""},
+		{name: "internal repo key is refused", secretName: repoKey, secretType: store.SecretTypeInternal, want: ""},
+		{name: "unknown type repo key is refused", secretName: repoKey, secretType: "bogus", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			projectID := tid("project-import-cred-type")
+			val := "fake-" + tt.secretType + "-val"
+			if tt.want != "" {
+				val = tt.want
+			}
+			srv, _, backend, _ := newImportCredServer(t, projectID, map[string]string{tt.secretName: val})
+			backend.metas = map[string]secret.SecretMeta{
+				tt.secretName: {SecretType: tt.secretType},
+			}
+			got := srv.importCredential(context.Background(), store.TemplateScopeProject, projectID, sourceURL)
+			if got != tt.want {
+				t.Errorf("importCredential = %q, want %q", got, tt.want)
 			}
 		})
 	}
