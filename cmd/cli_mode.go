@@ -316,6 +316,11 @@ var agentAllowed = map[string]bool{
 	"message-policy":      true,
 	"message-policy.list": true,
 	"message-policy.get":  true,
+
+	// Standalone System One evaluation (ptone/scion#10138, D7(a)):
+	// Hub enforces hub.system_one_evaluate, project opt-in, and project isolation.
+	"system-one":          true,
+	"system-one.evaluate": true,
 }
 
 // resolveMode determines the active CLI mode from environment and settings.

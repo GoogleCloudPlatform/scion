@@ -165,6 +165,11 @@ var windowsAllowed = map[string]bool{
 	"message-policy.test":      true,
 	"message-policy.decisions": true,
 
+	// Standalone System One evaluation (ptone/scion#10138, D7(a)): pure Hub API
+	// call and read-only user input files (--spec, --input); no local writes.
+	"system-one":          true,
+	"system-one.evaluate": true,
+
 	// 'scion use' and its alias 'scion project use' run on Windows. Their
 	// local writes all go through the private-file primitives:
 	// ~/.scion/context.yaml with its directory and lock (Tree.MkdirAll
