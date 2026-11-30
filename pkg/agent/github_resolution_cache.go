@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand"
 	"net/http"
 	"os"
@@ -1001,14 +1002,16 @@ func (c *GitHubResolutionCache) coalesceFetchAccept(
 		// deliberately makes it unrecoverable once there is a channel
 		// waiter). Recovering here, inside the function singleflight runs,
 		// converts it into a normal error instead, delivered to every waiter
-		// through resultCh like any other failure. logRef, not flightKey, goes
-		// in the message: flightKey and credentialID carry a fingerprint of
-		// the credential value plus its project/user scope, and this error
-		// can reach a caller (see ResolveOpts/Resolve), so it must never
-		// carry anything derived from the credential itself.
+		// through resultCh like any other failure. Log only the credential-free
+		// logRef and panic type (never the raw panic value or stack) and return
+		// a generic error: flightKey and credentialID carry a fingerprint of
+		// the credential value plus its project/user scope, and a panic value
+		// on a fetch path can carry tokens or response bodies.
 		defer func() {
 			if r := recover(); r != nil {
-				ferr = fmt.Errorf("panic during GitHub skill resolution for %s: %v", logRef, r)
+				slog.Error("github: panic during skill resolution",
+					"uri", logRef, "panic_type", fmt.Sprintf("%T", r))
+				ferr = errors.New("internal error during GitHub skill resolution")
 			}
 		}()
 
