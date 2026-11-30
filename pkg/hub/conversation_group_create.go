@@ -245,10 +245,22 @@ func (s *Server) setGroupDefaultAgent(ctx context.Context, conv *store.Conversat
 		return err
 	}
 
+	var oldDefaultAgentID string
+	if conv.DefaultAgentID != nil {
+		oldDefaultAgentID = *conv.DefaultAgentID
+	}
+	var projectID string
+	if conv.ProjectID != nil {
+		projectID = *conv.ProjectID
+	}
+
 	var newDefaultAgentID *string
+	var newID, newSlug string
 	if agent != nil {
 		id := agent.ID
 		newDefaultAgentID = &id
+		newID = agent.ID
+		newSlug = agent.Slug
 	}
 
 	if topic == nil {
@@ -257,6 +269,15 @@ func (s *Server) setGroupDefaultAgent(ctx context.Context, conv *store.Conversat
 		conv.DefaultAgentID = newDefaultAgentID
 		if err := s.store.UpdateConversation(ctx, conv); err != nil {
 			return fmt.Errorf("setGroupDefaultAgent: update conversation: %w", err)
+		}
+		if oldDefaultAgentID != newID {
+			s.auditConversationDefaultAgentChange(ctx, conversationDefaultAgentAuditParams{
+				ConversationID:    conv.ID,
+				ProjectID:         projectID,
+				OldDefaultAgentID: oldDefaultAgentID,
+				NewDefaultAgent:   newSlug,
+				NewDefaultAgentID: newID,
+			})
 		}
 		return nil
 	}
@@ -268,21 +289,32 @@ func (s *Server) setGroupDefaultAgent(ctx context.Context, conv *store.Conversat
 		return errors.New("setGroupDefaultAgent: webchat store unavailable")
 	}
 
+	oldDefaultAgent := topic.DefaultAgent
+	if topic.ProjectID != "" {
+		projectID = topic.ProjectID
+	}
+
 	// The projection value is the agent slug — the form the UI shows and
 	// the web send path resolves first (design doc §3.1); the owner value
 	// is always the UUID. Both go through one TopicUpdate so UpdateTopic
 	// converges them in the same transaction.
-	slug, id := "", ""
-	if agent != nil {
-		slug, id = agent.Slug, agent.ID
-	}
 	if err := wcs.UpdateTopic(ctx, topic.ID, TopicUpdate{
-		DefaultAgent:   &slug,
-		DefaultAgentID: &id,
+		DefaultAgent:   &newSlug,
+		DefaultAgentID: &newID,
 	}); err != nil {
 		return fmt.Errorf("setGroupDefaultAgent: update topic: %w", err)
 	}
 	conv.DefaultAgentID = newDefaultAgentID
+
+	s.auditConversationDefaultAgentChange(ctx, conversationDefaultAgentAuditParams{
+		ConversationID:    conv.ID,
+		TopicID:           topic.ID,
+		ProjectID:         projectID,
+		OldDefaultAgent:   oldDefaultAgent,
+		OldDefaultAgentID: oldDefaultAgentID,
+		NewDefaultAgent:   newSlug,
+		NewDefaultAgentID: newID,
+	})
 
 	updated, err := wcs.GetTopic(ctx, topic.ID)
 	if err != nil {

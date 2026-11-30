@@ -1224,13 +1224,17 @@ func (p *eventBuilder) PublishChatMemberMessage(ctx context.Context, msg *store.
 
 // PublishChatTopicEvent publishes a topic lifecycle event on
 // project.<projectID>.chat.topic.
-func (p *eventBuilder) PublishChatTopicEvent(_ context.Context, projectID string, action string, topic WebChatTopic) {
+func (p *eventBuilder) PublishChatTopicEvent(ctx context.Context, projectID string, action string, topic WebChatTopic) {
 	if projectID == "" {
 		return
 	}
 	evt := TopicEvent{
 		Action: action,
 		Topic:  topic,
+	}
+	if actor := topicEventActorFromContext(ctx); actor.Kind != "" || actor.ID != "" {
+		evt.ActorKind = actor.Kind
+		evt.ActorID = actor.ID
 	}
 	p.sink("project."+projectID+".chat.topic", evt)
 }

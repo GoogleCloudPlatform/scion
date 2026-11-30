@@ -942,6 +942,13 @@ func (s *Server) handleTopicPatch(w http.ResponseWriter, r *http.Request, topicI
 		return
 	}
 
+	var oldDefaultAgentID string
+	if updates.DefaultAgent != nil && *updates.DefaultAgent != topic.DefaultAgent && topic.ConversationID != "" {
+		if conv, err := s.store.GetConversation(r.Context(), topic.ConversationID); err == nil && conv != nil && conv.DefaultAgentID != nil {
+			oldDefaultAgentID = *conv.DefaultAgentID
+		}
+	}
+
 	if err := wcs.UpdateTopic(r.Context(), topicID, updates); err != nil {
 		if isTopicNameConflict(err) {
 			ValidationError(w, "a thread with that name already exists in this space", nil)
@@ -949,6 +956,22 @@ func (s *Server) handleTopicPatch(w http.ResponseWriter, r *http.Request, topicI
 		}
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to update thread", nil)
 		return
+	}
+
+	if updates.DefaultAgent != nil && *updates.DefaultAgent != topic.DefaultAgent {
+		var newDefaultAgentID string
+		if updates.DefaultAgentID != nil {
+			newDefaultAgentID = *updates.DefaultAgentID
+		}
+		s.auditConversationDefaultAgentChange(r.Context(), conversationDefaultAgentAuditParams{
+			ConversationID:    topic.ConversationID,
+			TopicID:           topic.ID,
+			ProjectID:         topic.ProjectID,
+			OldDefaultAgent:   topic.DefaultAgent,
+			OldDefaultAgentID: oldDefaultAgentID,
+			NewDefaultAgent:   *updates.DefaultAgent,
+			NewDefaultAgentID: newDefaultAgentID,
+		})
 	}
 
 	// Fetch updated topic for response.
@@ -1101,13 +1124,29 @@ func (s *Server) ClearTopicDefaultAgent(ctx context.Context, agentID, agentSlug,
 		}
 		// Design doc §3.1 F1 table: also clears conversations.default_agent_id
 		// on any linked conversation, in the same UpdateTopic transaction.
+		oldDefaultAgent := t.DefaultAgent
 		if err := wcs.UpdateTopic(ctx, t.ID, TopicUpdate{DefaultAgent: &cleared, DefaultAgentID: &cleared}); err != nil {
 			slog.Warn("Failed to clear deleted agent as thread default",
 				"topic_id", t.ID, "agent_id", agentID, "error", err)
 			continue
 		}
+		s.auditConversationDefaultAgentChange(ctx, conversationDefaultAgentAuditParams{
+			ConversationID:    t.ConversationID,
+			TopicID:           t.ID,
+			ProjectID:         projectID,
+			OldDefaultAgent:   oldDefaultAgent,
+			OldDefaultAgentID: agentID,
+			NewDefaultAgent:   "",
+			NewDefaultAgentID: "",
+			ActorKind:         "system",
+			ActorID:           defaultAgentSystemActorAgentDeleted,
+			Reason:            defaultAgentSystemActorAgentDeleted,
+		})
 		t.DefaultAgent = ""
-		s.events.PublishChatTopicEvent(ctx, projectID, "updated", t)
+		s.events.PublishChatTopicEvent(
+			withTopicEventActor(ctx, "system", defaultAgentSystemActorAgentDeleted),
+			projectID, "updated", t,
+		)
 	}
 }
 
