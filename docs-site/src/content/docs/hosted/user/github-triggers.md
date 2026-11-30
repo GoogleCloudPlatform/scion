@@ -267,7 +267,7 @@ event.attributes.is_default_branch == 'true' &&
 `subject.coalesce_window` accepts a whole-second Go duration from `0s` (disabled) up to `10m` (for example `30s`, `2m`).
 
 - Coalescing is **latest-wins** per `(trigger_id, action_index, subject)`: when a new matching event arrives during the window, the earlier coalescing fire is marked `skipped` (`coalesced`) and the new fire's `not_before` is set to `now + coalesce_window`.
-- **No maximum coalesce wait:** There is no upper bound on how many times the window can slide. A subject receiving matching events faster than `coalesce_window` does not fire until the burst stops for one full window.
+- **No maximum coalesce wait:** There is no upper bound on how many times the window can slide. A subject receiving matching events faster than `coalesce_window` does not fire until the burst stops for one full window. For a subject that receives matching events continuously, use a shorter `coalesce_window` (or disable it with `0s`) so the trigger fires.
 
 ### Own-App bot-loop guard
 
