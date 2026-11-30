@@ -511,26 +511,49 @@ func ExtractTarGz(r io.Reader, dst *os.Root, opts TarExtractOptions) (ExtractRes
 	return ExtractResult{Files: callFiles, Bytes: callWritten, Skipped: skipped}, nil
 }
 
-func parseStrictTarPath(rawName string, top *string, prov scm.Provider, repo string) (string, error) {
-	if rawName == "" || strings.HasPrefix(rawName, "/") || strings.ContainsAny(rawName, "\x00\\") {
-		return "", &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "unsafe archive entry path"}
+func validateArchiveEntrySegments(rawName string, prov scm.Provider, repo string) ([]string, error) {
+	if rawName == "" || strings.ContainsAny(rawName, "\\\x00") {
+		return nil, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "unsafe archive entry path"}
+	}
+	if strings.HasPrefix(rawName, "/") {
+		return nil, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains absolute path"}
+	}
+	if hasWindowsDrivePrefix(rawName) {
+		return nil, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains drive-letter path"}
 	}
 	trimmed := strings.TrimSuffix(rawName, "/")
 	if trimmed == "" {
-		return "", &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "unsafe archive entry path"}
+		return nil, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "unsafe archive entry path"}
 	}
-	for _, c := range strings.Split(trimmed, "/") {
-		if c == "" || c == ".." || c == "." {
-			return "", &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains unsafe path segment"}
+	segs := strings.Split(trimmed, "/")
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return nil, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains unsafe path segment"}
 		}
 	}
-	head, rel, _ := strings.Cut(trimmed, "/")
+	return segs, nil
+}
+
+func hasWindowsDrivePrefix(p string) bool {
+	if len(p) < 2 || p[1] != ':' {
+		return false
+	}
+	c := p[0]
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+func parseStrictTarPath(rawName string, top *string, prov scm.Provider, repo string) (string, error) {
+	segs, err := validateArchiveEntrySegments(rawName, prov, repo)
+	if err != nil {
+		return "", err
+	}
+	head := segs[0]
 	if *top == "" {
 		*top = head
 	} else if head != *top {
 		return "", &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive has more than one top-level directory"}
 	}
-	return rel, nil
+	return strings.Join(segs[1:], "/"), nil
 }
 
 func checkTopDirContains(rawName string, top *string, substr string, prov scm.Provider, repo string) error {
@@ -592,20 +615,9 @@ func stripTarPath(rawName, subPath string, prov scm.Provider, repo string) (stri
 		}
 	}
 
-	if rawName == "" || strings.ContainsAny(rawName, "\\\x00") {
-		return "", false, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "unsafe archive entry path"}
-	}
-	if strings.HasPrefix(rawName, "/") {
-		return "", false, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains absolute path"}
-	}
-	if trimmed == "" {
-		return "", false, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "unsafe archive entry path"}
-	}
-	segs := strings.Split(trimmed, "/")
-	for _, seg := range segs {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", false, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains unsafe path segment"}
-		}
+	segs, err := validateArchiveEntrySegments(rawName, prov, repo)
+	if err != nil {
+		return "", false, err
 	}
 	if len(segs) == 1 {
 		if subPath == "" {

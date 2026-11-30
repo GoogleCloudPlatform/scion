@@ -251,6 +251,9 @@ func New(cfg Config) *Fetcher {
 // NetworkSystem).
 func (f *Fetcher) NetworkMode() NetworkMode { return f.cfg.Network }
 
+// RedirectsDisabled reports whether HTTP redirects are refused on this Fetcher.
+func (f *Fetcher) RedirectsDisabled() bool { return f.cfg.DisableRedirects }
+
 // AllowedHosts returns a copy of the Fetcher's configured host allowlist.
 func (f *Fetcher) AllowedHosts() []string {
 	if len(f.cfg.AllowedHosts) == 0 {

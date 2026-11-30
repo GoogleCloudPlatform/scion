@@ -170,11 +170,12 @@ func TestExtractZip_StripTopDirAndSubPath(t *testing.T) {
 	defer func() { _ = root.Close() }()
 
 	res, err := scmfetch.ExtractZip(bytes.NewReader(data), root, scmfetch.ZipExtractOptions{
-		Provider:    scm.AzureDevOps,
-		Repo:        "org/proj/repo",
-		StripTopDir: true,
-		SubPath:     "templates/go",
-		Limits:      defaultTestZipLimits(),
+		Provider:       scm.AzureDevOps,
+		Repo:           "org/proj/repo",
+		StripTopDir:    true,
+		ExpectedTopDir: "repo-abc",
+		SubPath:        "templates/go",
+		Limits:         defaultTestZipLimits(),
 	})
 	if err != nil {
 		t.Fatalf("ExtractZip: %v", err)
@@ -189,6 +190,24 @@ func TestExtractZip_StripTopDirAndSubPath(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "other.txt")); !os.IsNotExist(err) {
 		t.Errorf("other.txt outside SubPath should not be extracted")
 	}
+
+	// Mismatched ExpectedTopDir must be rejected.
+	dirMismatch := t.TempDir()
+	rootMismatch, err := os.OpenRoot(dirMismatch)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = rootMismatch.Close() }()
+	_, err = scmfetch.ExtractZip(bytes.NewReader(data), rootMismatch, scmfetch.ZipExtractOptions{
+		Provider:       scm.AzureDevOps,
+		Repo:           "org/proj/repo",
+		StripTopDir:    true,
+		ExpectedTopDir: "wrong-top",
+		SubPath:        "templates/go",
+		Limits:         defaultTestZipLimits(),
+	})
+	assertZipErrorKind(t, err, scmfetch.KindUnsupportedContent)
+	assertDirEmpty(t, dirMismatch)
 
 	// Multiple top-level directories must be rejected when StripTopDir is true.
 	multi := buildTestZip(t, []testZipEntry{
@@ -711,6 +730,63 @@ func TestExtractZip_TreeVerification(t *testing.T) {
 			t.Errorf("Skipped.ExportIgnored = %d, want 1", res.Skipped.ExportIgnored)
 		}
 	})
+
+	t.Run("missing tree file fails with KindUpstream when RequireAllTreeFiles is set", func(t *testing.T) {
+		data := buildTestZip(t, []testZipEntry{
+			{name: "a.txt", body: []byte("ok"), mode: 0o644},
+		})
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		tree := &scmfetch.Tree{
+			Files: []scmfetch.File{
+				{Path: "a.txt", Mode: 0o644, Size: -1, BlobSHA: testGitBlobSHA([]byte("ok"))},
+				{Path: "missing.txt", Mode: 0o644, Size: -1, BlobSHA: testGitBlobSHA([]byte("x"))},
+			},
+		}
+		_, err = scmfetch.ExtractZip(bytes.NewReader(data), root, scmfetch.ZipExtractOptions{
+			Provider:            scm.AzureDevOps,
+			Repo:                "org/proj/repo",
+			Tree:                tree,
+			RequireAllTreeFiles: true,
+			Limits:              defaultTestZipLimits(),
+		})
+		assertZipErrorKind(t, err, scmfetch.KindUpstream)
+		assertDirEmpty(t, dir)
+	})
+}
+
+func TestExtractZip_EntryFloodGuard(t *testing.T) {
+	// With MaxFiles=1, the entry-count flood ceiling is 8*1+1024 = 1032.
+	entries := make([]testZipEntry, 1033)
+	for i := range entries {
+		entries[i] = testZipEntry{name: fmt.Sprintf("f%04d.txt", i), body: nil, useStore: true}
+	}
+	data := buildTestZip(t, entries)
+
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	lim := defaultTestZipLimits()
+	lim.MaxFiles = 1
+	_, err = scmfetch.ExtractZip(bytes.NewReader(data), root, scmfetch.ZipExtractOptions{
+		Provider: scm.AzureDevOps,
+		Repo:     "org/proj/repo",
+		Limits:   lim,
+	})
+	assertZipErrorKind(t, err, scmfetch.KindTooLarge)
+	if !strings.Contains(err.Error(), "entry count") {
+		t.Errorf("error = %q, want mention of entry count", err.Error())
+	}
+	assertDirEmpty(t, dir)
 }
 
 func assertZipErrorKind(t *testing.T, err error, want scmfetch.Kind) {

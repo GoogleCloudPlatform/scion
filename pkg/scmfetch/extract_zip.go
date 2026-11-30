@@ -64,11 +64,18 @@ type ZipExtractOptions struct {
 	SubPath string
 	// StripTopDir, when true, requires a single top-level directory (like
 	// ExtractTarGz) and strips it before matching SubPath. When false, entries
-	// are rooted directly at the archive root (as in Azure DevOps zip downloads).
+	// are rooted directly at the archive root (as in Azure DevOps root zip downloads).
 	StripTopDir bool
+	// ExpectedTopDir, when non-empty and StripTopDir is true, requires the
+	// stripped top-level directory name to match ExpectedTopDir exactly.
+	ExpectedTopDir string
 	// Tree, when non-nil and not truncated, is verified against the written
 	// files and their git blob SHAs.
 	Tree *Tree
+	// RequireAllTreeFiles, when true and Tree is non-nil and not truncated,
+	// fails with KindUpstream if any file listed in Tree.Files is missing from
+	// the archive (instead of counting it as SkipCounts.ExportIgnored).
+	RequireAllTreeFiles bool
 	// SkipSymlinkPaths lists normalized destination-relative paths known from
 	// the provider's tree listing to be symlinks. Providers whose zip archives
 	// omit Unix mode bits (for example Azure DevOps with external_attr 0) pack
@@ -211,7 +218,7 @@ func ExtractZip(r io.Reader, dst *os.Root, opts ZipExtractOptions) (ExtractResul
 	subPath := strings.Trim(opts.SubPath, "/")
 
 	for _, zf := range zr.File {
-		rel, inSub, err := parseZipEntryPath(zf.Name, subPath, opts.StripTopDir, &top, prov, repo)
+		rel, inSub, err := parseZipEntryPath(zf.Name, subPath, opts.StripTopDir, opts.ExpectedTopDir, &top, prov, repo)
 		if err != nil {
 			return fail(skipped, err)
 		}
@@ -443,6 +450,9 @@ func ExtractZip(r io.Reader, dst *os.Root, opts ZipExtractOptions) (ExtractResul
 		}
 		for _, tf := range opts.Tree.Files {
 			if _, ok := actualBlobs[tf.Path]; !ok {
+				if opts.RequireAllTreeFiles {
+					return fail(skipped, &Error{Kind: KindUpstream, Provider: prov, Repo: repo, Hint: "archive is missing files listed in git tree"})
+				}
 				skipped.ExportIgnored++
 			}
 		}
@@ -508,31 +518,19 @@ func bufferZipStream(r io.Reader, maxBytes, memCap int64) (io.ReaderAt, int64, f
 
 // parseZipEntryPath validates a raw zip entry name against zip-slip, absolute
 // paths, Windows drive letters, backslashes, NUL bytes, and "."/".." segments,
-// optionally strips a single top-level directory, and filters by subPath.
-func parseZipEntryPath(rawName, subPath string, stripTopDir bool, top *string, prov scm.Provider, repo string) (string, bool, error) {
-	if rawName == "" || strings.ContainsAny(rawName, "\\\x00") {
-		return "", false, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "unsafe archive entry path"}
-	}
-	if strings.HasPrefix(rawName, "/") {
-		return "", false, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains absolute path"}
-	}
-	if hasWindowsDrivePrefix(rawName) {
-		return "", false, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains drive-letter path"}
-	}
-
-	trimmed := strings.TrimSuffix(rawName, "/")
-	if trimmed == "" {
-		return "", false, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "unsafe archive entry path"}
-	}
-	segs := strings.Split(trimmed, "/")
-	for _, seg := range segs {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", false, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains unsafe path segment"}
-		}
+// optionally strips a single top-level directory (checking expectedTopDir when
+// set), and filters by subPath.
+func parseZipEntryPath(rawName, subPath string, stripTopDir bool, expectedTopDir string, top *string, prov scm.Provider, repo string) (string, bool, error) {
+	segs, err := validateArchiveEntrySegments(rawName, prov, repo)
+	if err != nil {
+		return "", false, err
 	}
 
 	if stripTopDir {
 		head := segs[0]
+		if expectedTopDir != "" && head != expectedTopDir {
+			return "", false, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive top-level directory does not match expected folder"}
+		}
 		if *top == "" {
 			*top = head
 		} else if head != *top {
@@ -558,14 +556,6 @@ func parseZipEntryPath(rawName, subPath string, stripTopDir bool, top *string, p
 		return strings.TrimPrefix(rel, subPath+"/"), true, nil
 	}
 	return "", false, nil
-}
-
-func hasWindowsDrivePrefix(p string) bool {
-	if len(p) < 2 || p[1] != ':' {
-		return false
-	}
-	c := p[0]
-	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
 }
 
 func safeMulAdd(a, b, add int64) int64 {

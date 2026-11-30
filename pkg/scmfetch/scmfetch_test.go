@@ -557,3 +557,77 @@ func TestShouldUseRawAndWriteRawFiles(t *testing.T) {
 		}
 	})
 }
+
+func TestNewNoRedirectDoerAndGuardedDisableRedirects(t *testing.T) {
+	d := scmfetch.NewNoRedirectDoer([]string{"dev.azure.com"}, remotefetch.NetworkVetted, 1<<20, 5*time.Second, nil)
+	rfd, ok := d.(*scmfetch.RemoteFetchDoer)
+	if !ok || rfd.Fetcher == nil {
+		t.Fatalf("expected *scmfetch.RemoteFetchDoer with non-nil Fetcher, got %T", d)
+	}
+	if !rfd.Fetcher.RedirectsDisabled() {
+		t.Fatalf("NewNoRedirectDoer must set RedirectsDisabled() = true")
+	}
+
+	targetHit := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/final", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	ou, _ := url.Parse(origin.URL)
+	tu, _ := url.Parse(target.URL)
+	gd := scmfetch.NewGuardedHTTPDoer(origin.Client().Transport, []string{ou.Hostname(), tu.Hostname()}, 3)
+	gd.DisableRedirects = true
+
+	_, err := gd.Open(context.Background(), scmfetch.Request{URL: origin.URL + "/start"})
+	var rfe *remotefetch.Error
+	if !errors.As(err, &rfe) || rfe.Reason != remotefetch.ReasonRedirects {
+		t.Fatalf("err = %v, want *remotefetch.Error with ReasonRedirects", err)
+	}
+	if targetHit {
+		t.Fatal("redirect target must not be contacted when DisableRedirects is true")
+	}
+}
+
+func TestExtractTarGz_DriveLetterRejected(t *testing.T) {
+	var buf bytes.Buffer
+	gzw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gzw)
+	body := []byte("evil")
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "C:evil.txt",
+		Typeflag: tar.TypeReg,
+		Size:     int64(len(body)),
+		Mode:     0o644,
+	}); err != nil {
+		t.Fatalf("WriteHeader: %v", err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	_ = tw.Close()
+	_ = gzw.Close()
+
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	_, err = scmfetch.ExtractTarGz(&buf, root, scmfetch.TarExtractOptions{
+		Provider: scm.GitLab,
+		Repo:     "grp/proj",
+		Limits:   scmfetch.ImportHostedLimits(),
+	})
+	var se *scmfetch.Error
+	if !errors.As(err, &se) || se.Kind != scmfetch.KindUnsupportedContent {
+		t.Fatalf("err = %v, want KindUnsupportedContent", err)
+	}
+}
