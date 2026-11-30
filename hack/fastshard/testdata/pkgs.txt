@@ -1,0 +1,8 @@
+example.com/mod/pkg/agent
+example.com/mod/pkg/agent/state
+example.com/mod/pkg/runtime
+example.com/mod/pkg/runtime/docker
+example.com/mod/pkg/runtimebroker
+example.com/mod/pkg/hub/auth
+example.com/mod/pkg/hub/trigger
+example.com/mod/pkg/util

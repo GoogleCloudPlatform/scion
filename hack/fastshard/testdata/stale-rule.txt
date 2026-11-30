@@ -1,0 +1,3 @@
+agent     2   pkg/agent
+ghost     1   pkg/doesnotexist/...
+rest      1   *

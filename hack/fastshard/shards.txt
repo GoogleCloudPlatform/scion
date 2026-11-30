@@ -1,0 +1,19 @@
+# Fast CI test shards (ptone/scion#10301).
+#
+# Columns:
+#   shard     group name (lowercase alphanumeric + '-', no prefix collisions)
+#   parts     number of test-name parts via hack/testpart.sh (must be 1 unless
+#             the shard resolves to exactly one package)
+#   patterns  space-separated module-relative package patterns:
+#               x/...   matches x and every subpackage under x
+#               x       exact package match
+#               *       catch-all (must be the final rule, parts=1)
+#
+# First matching rule wins. See hack/fastshard/README.md for balance estimates
+# and the rebalancing procedure.
+agent         2      pkg/agent
+runtime       1      pkg/runtime/...  pkg/runtimebroker/...
+trajectory    1      pkg/trajectory/...
+tool-cmd      1      pkg/sciontool/...  cmd/...
+hub           1      pkg/hub/...
+rest          1      *
