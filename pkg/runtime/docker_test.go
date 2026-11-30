@@ -91,8 +91,9 @@ func TestDockerRuntime_Run_PidsLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runtime.Run failed: %v", err)
 	}
-	if !strings.Contains(out, "--pids-limit 4096") {
-		t.Errorf("expected '--pids-limit 4096' in run args, got %q", out)
+	expectedArg := "--pids-limit " + strconv.Itoa(defaultAgentPidsLimit)
+	if !strings.Contains(out, expectedArg) {
+		t.Errorf("expected %q in run args, got %q", expectedArg, out)
 	}
 }
 
