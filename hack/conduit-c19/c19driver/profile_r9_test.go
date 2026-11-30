@@ -243,6 +243,33 @@ func TestTunnelFallbackWithinNonDrainedRealignsBaseline(t *testing.T) {
 	}
 }
 
+// driveFakeClock advances fakeClk in small deterministic steps across duration,
+// waiting at each step until all expectedTimers (load deadline + sampler +
+// workers) are parked on fakeClk so occupancy samples are completely
+// independent of goroutine scheduling and host CPU load.
+func driveFakeClock(t *testing.T, fakeClk *clock.Fake, duration time.Duration, expectedTimers int) func() {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		const stepSize = 2 * time.Millisecond
+		for elapsed := time.Duration(0); elapsed < duration; {
+			if !fakeClk.WaitFor(30*time.Second, func(n int) bool { return n >= expectedTimers }) {
+				t.Errorf("driveFakeClock: timed out waiting for %d pending timers (have %d) at elapsed=%s",
+					expectedTimers, fakeClk.Pending(), elapsed)
+				return
+			}
+			step := stepSize
+			if rem := duration - elapsed; rem < step {
+				step = rem
+			}
+			fakeClk.Advance(step)
+			elapsed += step
+		}
+	}()
+	return func() { <-done }
+}
+
 // TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses proves
 // that full-cycle staggering with pacing << latency (4.5:0.3 ratio) sustains
 // >= 70% occupancy at >= 116 in-flight (PASS), whereas the old square-wave
@@ -255,13 +282,20 @@ func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *test
 
 	runProfile := func(t *testing.T, latency, pacing time.Duration) (*Result, BarResult) {
 		t.Helper()
+		const (
+			workers  = 128
+			duration = 2200 * time.Millisecond
+		)
+		fakeClk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+		waitClock := driveFakeClock(t, fakeClk, duration, 1+1+workers)
 		var inFlight, hw atomic.Int64
 		res, err := Run(context.Background(), Config{
 			Mode:                   ModeBrokerRPC,
 			Agents:                 targets,
-			Duration:               2200 * time.Millisecond,
+			Duration:               duration,
+			Clock:                  fakeClk,
 			BrokerRPCContinuous:    true,
-			BrokerRPCConcurrency:   128,
+			BrokerRPCConcurrency:   workers,
 			BrokerRPCLatency:       latency,
 			BrokerRPCPacing:        pacing,
 			BrokerSessionHighWater: func() int64 { return hw.Load() },
@@ -276,14 +310,17 @@ func TestSustainedBrokerRPCConcurrency_SquareWaveFailsAndSustainedPasses(t *test
 				if seq%2 == 1 {
 					upstream = "hub-b"
 				}
+				ch, stop := clock.After(fakeClk, latency)
 				select {
 				case <-ctx.Done():
+					stop()
 					return upstream, ctx.Err()
-				case <-time.After(latency):
+				case <-ch:
 					return upstream, nil
 				}
 			},
 		})
+		waitClock()
 		require.NoError(t, err)
 		// Set AgentCount=50 and Duration=30s so profile deviations do not mask
 		// the concurrency bar's own PASS/FAIL evaluation.
@@ -319,33 +356,129 @@ func TestFullCycleWorkerStaggerSmoothsOccupancy(t *testing.T) {
 	targets := []AgentTarget{
 		{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL},
 	}
+	const (
+		workers  = 128
+		duration = 1500 * time.Millisecond
+		latency  = 200 * time.Millisecond
+		pacing   = 100 * time.Millisecond
+	)
+	fakeClk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	waitClock := driveFakeClock(t, fakeClk, duration, 1+1+workers)
 	var inFlight, hw atomic.Int64
 	res, err := Run(context.Background(), Config{
 		Mode:                   ModeBrokerRPC,
 		Agents:                 targets,
-		Duration:               1500 * time.Millisecond,
+		Duration:               duration,
+		Clock:                  fakeClk,
 		BrokerRPCContinuous:    true,
-		BrokerRPCConcurrency:   128,
-		BrokerRPCLatency:       200 * time.Millisecond,
-		BrokerRPCPacing:        100 * time.Millisecond,
+		BrokerRPCConcurrency:   workers,
+		BrokerRPCLatency:       latency,
+		BrokerRPCPacing:        pacing,
 		BrokerSessionHighWater: func() int64 { return hw.Load() },
 		BrokerSessionInFlight:  func() int64 { return inFlight.Load() },
 		BrokerRPC: func(ctx context.Context, _ int) error {
 			cur := inFlight.Add(1)
 			updateHighWater(&hw, cur)
 			defer inFlight.Add(-1)
+			ch, stop := clock.After(fakeClk, latency)
 			select {
 			case <-ctx.Done():
+				stop()
 				return ctx.Err()
-			case <-time.After(200 * time.Millisecond):
+			case <-ch:
 				return nil
 			}
 		},
 	})
+	waitClock()
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, res.BrokerSessionConcP10, int64(70),
 		"full-cycle stagger must keep steady-state p10 near 85 (got p10=%d, p50=%d, hw=%d)",
 		res.BrokerSessionConcP10, res.BrokerSessionConcP50, res.MaxConcurrentBrokerSessionRPCs)
+}
+
+// TestDefaultClock_LoadDeadlinePropagatedToCallbacks pins that when Config.Clock
+// is unset (the default real clock), loadCtx is created with context.WithDeadline
+// so load-phase callbacks (ControlProbe and continuous BrokerRPC) observe the
+// load-window deadline via ctx.Deadline() rather than only their 10s/15s
+// per-call timeout.
+func TestDefaultClock_LoadDeadlinePropagatedToCallbacks(t *testing.T) {
+	t.Run("control_probe_sees_load_deadline", func(t *testing.T) {
+		hubA := startFakeRelayServer(t, "hub-a")
+		var (
+			calls       atomic.Int64
+			loadCalls   atomic.Int64
+			withLoadDL  atomic.Int64
+			maxObserved atomic.Int64
+		)
+		const dur = 300 * time.Millisecond
+		_, err := Run(context.Background(), Config{
+			Mode:                   ModePhase2,
+			Duration:               dur,
+			ControlProbeRate:       20.0,
+			BaselineControlSamples: 2,
+			Agents: []AgentTarget{
+				{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL},
+			},
+			ControlProbe: func(ctx context.Context, _ string) error {
+				c := calls.Add(1)
+				if c > 4 { // 2 warmup + 2 baseline
+					loadCalls.Add(1)
+					if dl, ok := ctx.Deadline(); ok {
+						rem := time.Until(dl)
+						updateHighWater(&maxObserved, int64(rem))
+						// Load deadline is <= 300ms away (well below the 10s per-call timeout).
+						if rem <= 2*time.Second {
+							withLoadDL.Add(1)
+						}
+					}
+				}
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.Greater(t, loadCalls.Load(), int64(0), "expected at least one load-phase ControlProbe call")
+		assert.Equal(t, loadCalls.Load(), withLoadDL.Load(),
+			"every load-phase ControlProbe must see the load deadline via ctx.Deadline() (max remaining=%s)",
+			time.Duration(maxObserved.Load()))
+	})
+
+	t.Run("broker_rpc_continuous_sees_load_deadline", func(t *testing.T) {
+		hubA := startFakeRelayServer(t, "hub-a")
+		var (
+			rpcCalls    atomic.Int64
+			withLoadDL  atomic.Int64
+			maxObserved atomic.Int64
+		)
+		const dur = 300 * time.Millisecond
+		_, err := Run(context.Background(), Config{
+			Mode:                 ModeBrokerRPC,
+			Duration:             dur,
+			BrokerRPCContinuous:  true,
+			BrokerRPCConcurrency: 2,
+			BrokerRPCPacing:      50 * time.Millisecond,
+			Agents: []AgentTarget{
+				{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubA.URL},
+			},
+			BrokerRPC: func(ctx context.Context, _ int) error {
+				rpcCalls.Add(1)
+				if dl, ok := ctx.Deadline(); ok {
+					rem := time.Until(dl)
+					updateHighWater(&maxObserved, int64(rem))
+					// Load deadline is <= 300ms away (well below the 15s per-call timeout).
+					if rem <= 2*time.Second {
+						withLoadDL.Add(1)
+					}
+				}
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.Greater(t, rpcCalls.Load(), int64(0), "expected at least one continuous BrokerRPC call")
+		assert.Equal(t, rpcCalls.Load(), withLoadDL.Load(),
+			"every continuous BrokerRPC must see the load deadline via ctx.Deadline() (max remaining=%s)",
+			time.Duration(maxObserved.Load()))
+	})
 }
 
 type admittedAgentSess struct {
@@ -381,7 +514,7 @@ func (a captureAdmitter) Refresh(_ context.Context, _ *conduitv1.AuthRefresh) er
 // startFakeRelayWithTunnel starts a fake Conduit relay with a real Ed25519
 // grant key so tests can open authorized TCP tunnel streams into the agent's
 // DialLocal bulk producer.
-func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.Server, func(agentID string) (conduit.Stream, conduit.LocalSession, error)) {
+func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.Server, func(ctx context.Context, agentID string) (conduit.Stream, conduit.LocalSession, error)) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -391,6 +524,7 @@ func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.S
 	var (
 		mu       sync.Mutex
 		sessions = make(map[string]admittedAgentSess)
+		notifyCh = make(chan struct{})
 	)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -419,6 +553,8 @@ func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.S
 			ls := s.(conduit.LocalSession)
 			mu.Lock()
 			sessions[principalID] = admittedAgentSess{ls: ls, sessionID: sid, inc: inc}
+			close(notifyCh)
+			notifyCh = make(chan struct{})
 			mu.Unlock()
 			<-ls.Done()
 		default:
@@ -427,12 +563,24 @@ func startFakeRelayWithTunnel(t *testing.T, relayInstanceID string) (*httptest.S
 	}))
 	t.Cleanup(srv.Close)
 
-	openTCP := func(agentID string) (conduit.Stream, conduit.LocalSession, error) {
-		mu.Lock()
-		as, ok := sessions[agentID]
-		mu.Unlock()
-		if !ok {
-			return nil, nil, errors.New("agent session not admitted")
+	openTCP := func(ctx context.Context, agentID string) (conduit.Stream, conduit.LocalSession, error) {
+		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var as admittedAgentSess
+		for {
+			mu.Lock()
+			var ok bool
+			as, ok = sessions[agentID]
+			ch := notifyCh
+			mu.Unlock()
+			if ok {
+				break
+			}
+			select {
+			case <-ch:
+			case <-waitCtx.Done():
+				return nil, nil, errors.New("agent session not admitted")
+			}
 		}
 		params := map[string]string{grant.ParamHost: "127.0.0.1", grant.ParamPort: "8080"}
 		now := time.Now().Truncate(time.Second)
@@ -478,24 +626,39 @@ func TestStalledTunnel_MidRunDeathAndNoResumeKilled(t *testing.T) {
 		targets := []AgentTarget{
 			{AgentID: "agent-0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: srv.URL},
 		}
-		var openedStream conduit.Stream
+		var (
+			openedStream conduit.Stream
+			sessionMu    sync.Mutex
+			openedSess   conduit.LocalSession
+			closeOnce    sync.Once
+		)
 		res, err := Run(context.Background(), Config{
-			Mode:                     ModePhase2,
-			Agents:                   targets,
-			Duration:                 600 * time.Millisecond,
-			MemorySampleInterval:     100 * time.Millisecond,
-			MemorySampler:            func(context.Context) (MemorySample, error) { return MemorySample{Bytes: 1024, Source: "test"}, nil },
+			Mode:                 ModePhase2,
+			Agents:               targets,
+			Duration:             600 * time.Millisecond,
+			MemorySampleInterval: 100 * time.Millisecond,
+			MemorySampler: func(context.Context) (MemorySample, error) {
+				// The initial sample runs before StalledTunnel opens; the first
+				// periodic sample runs strictly inside the load window after the
+				// 500ms backpressure settle completes, so closing the session here
+				// deterministically triggers a mid-run tunnel loss without a
+				// wall-clock sleep.
+				sessionMu.Lock()
+				ls := openedSess
+				sessionMu.Unlock()
+				if ls != nil {
+					closeOnce.Do(func() { _ = ls.Close() })
+				}
+				return MemorySample{Bytes: 1024, Source: "test"}, nil
+			},
 			EnableBulkTunnelOnAgent0: true,
-			StalledTunnel: func(_ context.Context, agentID string) (StalledTunnelHandle, error) {
-				st, ls, oerr := openTCP(agentID)
+			StalledTunnel: func(ctx context.Context, agentID string) (StalledTunnelHandle, error) {
+				st, ls, oerr := openTCP(ctx, agentID)
 				require.NoError(t, oerr)
 				openedStream = st
-				// Tear down the session 800ms after open (300ms into the 600ms
-				// load window, after the 500ms initial backpressure settle completes).
-				go func() {
-					time.Sleep(800 * time.Millisecond)
-					_ = ls.Close()
-				}()
+				sessionMu.Lock()
+				openedSess = ls
+				sessionMu.Unlock()
 				return StalledTunnelHandle{
 					// Return synthetic positive bytes so ONLY StalledTunnelLostAt
 					// can catch the mid-run death.
@@ -522,8 +685,8 @@ func TestStalledTunnel_MidRunDeathAndNoResumeKilled(t *testing.T) {
 			Agents:                   targets,
 			Duration:                 300 * time.Millisecond,
 			EnableBulkTunnelOnAgent0: true,
-			StalledTunnel: func(_ context.Context, agentID string) (StalledTunnelHandle, error) {
-				st, _, oerr := openTCP(agentID)
+			StalledTunnel: func(ctx context.Context, agentID string) (StalledTunnelHandle, error) {
+				st, _, oerr := openTCP(ctx, agentID)
 				require.NoError(t, oerr)
 				return StalledTunnelHandle{
 					// Do not read any bytes from st: producer stays blocked and
@@ -552,6 +715,7 @@ func TestDriver_RelayClassificationInversionKillsEqualityMutant(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		sessions = map[string]conduit.LocalSession{}
+		notifyCh = make(chan struct{})
 	)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -577,6 +741,8 @@ func TestDriver_RelayClassificationInversionKillsEqualityMutant(t *testing.T) {
 		ls := s.(conduit.LocalSession)
 		mu.Lock()
 		sessions[principal] = ls
+		close(notifyCh)
+		notifyCh = make(chan struct{})
 		mu.Unlock()
 		<-ls.Done()
 	}))
@@ -598,11 +764,22 @@ func TestDriver_RelayClassificationInversionKillsEqualityMutant(t *testing.T) {
 		},
 		ControlProbe: func(_ context.Context, _ string) error { return nil },
 		Deliver: func(ctx context.Context, agentID, body string) (int, string, error) {
-			mu.Lock()
-			ls := sessions[agentID]
-			mu.Unlock()
-			if ls == nil {
-				return 503, "", errors.New("agent not connected")
+			waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			var ls conduit.LocalSession
+			for {
+				mu.Lock()
+				ls = sessions[agentID]
+				ch := notifyCh
+				mu.Unlock()
+				if ls != nil {
+					break
+				}
+				select {
+				case <-ch:
+				case <-waitCtx.Done():
+					return 503, "", errors.New("agent not connected")
+				}
 			}
 			seqStr := time.Now().Format("150405")
 			idNum := delSeq.Add(1)

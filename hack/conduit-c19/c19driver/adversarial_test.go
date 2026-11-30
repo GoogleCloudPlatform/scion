@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1432,8 +1433,14 @@ func TestDriver_DrainedUpstreamMislabelDoesNotExcuseSurvivor(t *testing.T) {
 // instead of being silently dropped at load end.
 func TestDriver_EndWindowStallLast10PctFails(t *testing.T) {
 	hubA := startFakeRelayServer(t, "hub-a")
-	var total atomic.Int64
-	// 4s @ 25 Hz = 100 expected ticks; stall from load call 91 (last 10%, ~400ms = ~10 ticks).
+	var (
+		total       atomic.Int64
+		firstLoadNS atomic.Int64
+	)
+	// 4s @ 25 Hz = 100 expected ticks; stall once we enter the final 10%
+	// (~3.6s into the 4s window, ~400ms / ~10 ticks remaining). Keying on
+	// elapsed load time rather than call count avoids drifting past the
+	// deadline if earlier ticks are omitted under CPU contention.
 	cfg := Config{
 		Mode:                   ModePhase2,
 		Duration:               4 * time.Second,
@@ -1443,9 +1450,15 @@ func TestDriver_EndWindowStallLast10PctFails(t *testing.T) {
 	}
 	cfg.ControlProbe = func(ctx context.Context, _ string) error {
 		c := total.Add(1)
-		if c > 27+90 {
-			<-ctx.Done()
-			return ctx.Err()
+		if c > 27 { // 2 warmup + 25 baseline
+			now := time.Now().UnixNano()
+			firstLoadNS.CompareAndSwap(0, now)
+			// First load probe fires at ~40ms (one 25 Hz tick), so +3560ms
+			// lands at ~3.6s (final 10% of the 4s load window).
+			if time.Duration(now-firstLoadNS.Load()) >= 3560*time.Millisecond {
+				<-ctx.Done()
+				return ctx.Err()
+			}
 		}
 		time.Sleep(2 * time.Millisecond)
 		return nil
@@ -1690,6 +1703,8 @@ func TestDriver_DrainRefuseProbeAcceptsFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hubB := startFakeRelayServer(t, "hub-b")
+			var probeOnce sync.Once
+			probeRan := make(chan struct{})
 			res, err := Run(context.Background(), Config{
 				Mode:                   ModePhase2,
 				Duration:               1500 * time.Millisecond,
@@ -1704,10 +1719,14 @@ func TestDriver_DrainRefuseProbeAcceptsFails(t *testing.T) {
 				OnDrainTrigger:         func(context.Context) error { return nil },
 				DrainAcceptedStream: func(ctx context.Context, _ string, ready chan<- struct{}) error {
 					close(ready)
-					<-ctx.Done()
+					select {
+					case <-probeRan:
+					case <-ctx.Done():
+					}
 					return nil
 				},
 				DrainRefuseProbe: func(context.Context, string) error {
+					probeOnce.Do(func() { close(probeRan) })
 					return tc.probeErr
 				},
 			})
