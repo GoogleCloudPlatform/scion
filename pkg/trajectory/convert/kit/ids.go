@@ -67,14 +67,27 @@ func HashKey16(s string) [16]byte {
 	return out
 }
 
-// sanitizeUTF8 replaces invalid UTF-8 byte sequences with U+FFFD (matching
-// encoding/json's wire representation) with zero allocations when s is already
-// valid UTF-8.
+// sanitizeUTF8 replaces each invalid UTF-8 byte with U+FFFD, matching Go's
+// encoding/json marshal/unmarshal wire semantics byte-for-byte (unlike
+// strings.ToValidUTF8, which collapses contiguous invalid-byte runs into a
+// single U+FFFD). Zero allocations when s is already valid UTF-8.
 func sanitizeUTF8(s string) string {
 	if utf8.ValidString(s) {
 		return s
 	}
-	return strings.ToValidUTF8(s, "\ufffd")
+	var b strings.Builder
+	b.Grow(len(s) + 16)
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteRune(utf8.RuneError)
+			i++
+			continue
+		}
+		b.WriteString(s[i : i+size])
+		i += size
+	}
+	return b.String()
 }
 
 // CapIdentifier bounds an ingested identifier string to maxBytes. If

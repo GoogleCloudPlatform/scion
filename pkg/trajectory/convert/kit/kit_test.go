@@ -1003,3 +1003,81 @@ func TestEmitter_RejectsRawIDAndPreventsHashPrefixCollision(t *testing.T) {
 		t.Fatalf("expected 1 step each for A (%s) and B (%s), got %+v", a.SessionID, b.SessionID, stepsBySession)
 	}
 }
+
+func TestSanitizeUTF8_MatchesJSONRoundTripAndPreservesRunLength(t *testing.T) {
+	// Verify NormalizeSessionID matches Go encoding/json's per-invalid-byte
+	// U+FFFD replacement across single invalid bytes, runs, and truncated UTF-8.
+	inputs := []string{
+		"plain-ascii",
+		"k\xff",
+		"k\xff\xfe",
+		"k\xff\xfe\x80",
+		"k\ufffd",
+		"k\ufffd\xff",
+		"a\xc3b",
+		"a\xe2\x82b",
+		"a\xf0\x9f\x98b",
+		"valid-\u2603-end",
+	}
+	for _, raw := range inputs {
+		marshaled, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatalf("json.Marshal(%q): %v", raw, err)
+		}
+		var want string
+		if err := json.Unmarshal(marshaled, &want); err != nil {
+			t.Fatalf("json.Unmarshal(%q): %v", raw, err)
+		}
+		got := kit.NormalizeSessionID(raw, kit.MaxSessionIDBytes)
+		if got != want {
+			t.Errorf("NormalizeSessionID(%x) = %x, want JSON round-trip %x", []byte(raw), []byte(got), []byte(want))
+		}
+	}
+
+	// Keys differing only in invalid-byte run length ("claude:x\xff" vs
+	// "claude:x\xff\xfe") must BOTH emit with distinct wire keys and 0 duplicates.
+	var usageKeys []string
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:       "claude",
+		ParserVersion: "claude-1",
+		AgentName:     "claude-code",
+	}, func(r convert.Record) error {
+		if r.Type == convert.RecordTypeUsage && r.Usage != nil {
+			usageKeys = append(usageKeys, r.Usage.DedupeKey)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+	s1 := em.Sessions().Ensure("sess\xff", ".claude/projects/-w/s1.jsonl", false, "", "")
+	s2 := em.Sessions().Ensure("sess\xff\xfe", ".claude/projects/-w/s2.jsonl", false, "", "")
+	if s1.SessionID == s2.SessionID {
+		t.Fatalf("sessions differing in invalid-byte run length falsely merged: %q", s1.SessionID)
+	}
+
+	inTok := int64(10)
+	for _, rawKey := range []string{"claude:x\xff", "claude:x\xff\xfe"} {
+		if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
+			SessionID:   s1.SessionID,
+			DedupeKey:   rawKey,
+			EventTS:     "2026-11-28T10:00:00Z",
+			Model:       "claude-sonnet-4-6",
+			Status:      telemetrycontract.UsageRecordStatusOK,
+			Calls:       1,
+			Input:       &inTok,
+			TokenStatus: telemetrycontract.TokenStatusReported,
+		}); err != nil {
+			t.Fatalf("EmitUsage(%x): %v", []byte(rawKey), err)
+		}
+	}
+	if len(usageKeys) != 2 {
+		t.Fatalf("got %d emitted usage keys (%q), want 2 distinct keys", len(usageKeys), usageKeys)
+	}
+	if usageKeys[0] != "claude:x\ufffd" || usageKeys[1] != "claude:x\ufffd\ufffd" {
+		t.Fatalf("unexpected wire usage keys: %q", usageKeys)
+	}
+	if s1.DuplicateUsageSkipped != 0 {
+		t.Fatalf("DuplicateUsageSkipped = %d, want 0", s1.DuplicateUsageSkipped)
+	}
+}
