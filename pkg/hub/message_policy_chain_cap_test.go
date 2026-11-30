@@ -44,11 +44,10 @@ type mpCapFixture struct {
 	otherAgent   *store.Agent
 }
 
-func newMPCapFixture(t *testing.T, policiesOn, chainsOn bool) *mpCapFixture {
+func newMPCapFixture(t *testing.T, policiesOn, _ bool) *mpCapFixture {
 	t.Helper()
 	srv, s := testServer(t)
 	setServerExperimentDefault(t, srv, experiments.MessagePolicies, policiesOn)
-	setServerExperimentDefault(t, srv, experiments.MessagePolicyChains, chainsOn)
 
 	ctx := context.Background()
 
@@ -160,77 +159,20 @@ func (f *mpCapFixture) anonReq(method, path string) *httptest.ResponseRecorder {
 }
 
 // TestMessagePolicyChainAuthoring_ExperimentOff verifies CAP behavior when
-// hub.message_policy_chains is off (enabled=false, typed ints, non-null empty
-// arrays, create/PATCH chain -> experiment_disabled) and when
-// hub.message_policies is off (404 as today).
+// hub.message_policies is off: chainAuthoringScope reports enabled=false with
+// typed ints and non-null empty arrays, and /message-policies routes answer 404.
 func TestMessagePolicyChainAuthoring_ExperimentOff(t *testing.T) {
-	f := newMPCapFixture(t, true, false)
+	f := newMPCapFixture(t, false, false)
 	base := "/api/v1/projects/" + f.project.ID + "/message-policies"
 
-	// Seed an old-format policy directly in the store while chains experiment is off.
-	legacy := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "legacy-off-check",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `message.body.contains("FORBIDDEN")`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		Revision:      1,
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(context.Background(), legacy))
-
 	const wantOffJSON = `{"enabled":false,"chain_version":1,"surfaces":[],"modes":[],"step_kinds":[],"max_steps":0,"max_judgment_steps":0,"judgment_mapping":{"ops":[],"verdicts":[],"portable_metrics":[]}}`
+	gotScope, err := json.Marshal(f.srv.chainAuthoringScope())
+	require.NoError(t, err)
+	assert.Equal(t, wantOffJSON, string(gotScope))
 
-	// GET single: chain_authoring has enabled=false, chain_version=1, max_steps=0, non-null empty arrays.
-	getRR := f.userReq(t, f.owner, http.MethodGet, base+"/"+legacy.ID, nil)
-	require.Equal(t, http.StatusOK, getRR.Code, getRR.Body.String())
-	var getRaw map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(getRR.Body.Bytes(), &getRaw))
-	require.Contains(t, getRaw, "chain_authoring")
-	assert.Equal(t, wantOffJSON, string(getRaw["chain_authoring"]))
-
-	// GET list: top-level and per-policy chain_authoring both match wantOffJSON.
-	listRR := f.userReq(t, f.owner, http.MethodGet, base, nil)
-	require.Equal(t, http.StatusOK, listRR.Code, listRR.Body.String())
-	var listRaw map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(listRR.Body.Bytes(), &listRaw))
-	require.Contains(t, listRaw, "chain_authoring")
-	assert.Equal(t, wantOffJSON, string(listRaw["chain_authoring"]))
-
-	// POST chain while experiment off -> 400 experiment_disabled.
-	chainSteps := []store.MessagePolicyStep{
-		{
-			ID:      "no_secret",
-			Role:    store.MessagePolicyStepRoleViolation,
-			Dialect: store.MessagePolicyStepDialectCEL,
-			Expr:    `message.body.contains("SECRET")`,
-		},
-	}
-	createChainRR := f.userReq(t, f.owner, http.MethodPost, base, CreateMessagePolicyRequest{
-		Name: "blocked-chain-create",
-		Mode: store.MessagePolicyModeEnforce,
-		Scope: store.MessagePolicyScope{
-			Surfaces: []string{store.MessagePolicySurfaceAgentToUser},
-		},
-		Steps:    chainSteps,
-		OnFailed: store.MessagePolicyOutcomeReject,
-	})
-	assert.Equal(t, http.StatusBadRequest, createChainRR.Code, createChainRR.Body.String())
-	assert.Contains(t, createChainRR.Body.String(), ErrCodeExperimentDisabled)
-
-	// PATCH legacy policy with steps while experiment off -> 400 experiment_disabled.
-	patchChainRR := f.userReq(t, f.owner, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-		Steps:            &chainSteps,
-		ExpectedRevision: 1,
-	})
-	assert.Equal(t, http.StatusBadRequest, patchChainRR.Code, patchChainRR.Body.String())
-	assert.Contains(t, patchChainRR.Body.String(), ErrCodeExperimentDisabled)
-
-	// hub.message_policies off -> 404 on both GET list and GET single.
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicies, false)
+	// hub.message_policies off -> 404 on GET list, POST create, and GET single.
 	assert.Equal(t, http.StatusNotFound, f.userReq(t, f.owner, http.MethodGet, base, nil).Code)
-	assert.Equal(t, http.StatusNotFound, f.userReq(t, f.owner, http.MethodGet, base+"/"+legacy.ID, nil).Code)
+	assert.Equal(t, http.StatusNotFound, f.userReq(t, f.owner, http.MethodPost, base, CreateMessagePolicyRequest{Name: "blocked-chain-create"}).Code)
 }
 
 // TestMessagePolicyChainAuthoring_ResponseGoldens locks the GET single and GET

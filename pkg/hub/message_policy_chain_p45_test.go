@@ -61,7 +61,7 @@ func newP45HubFixture(t *testing.T, instanceName string, handler http.HandlerFun
 	var active []experiments.Experiment
 	for _, e := range experiments.Default().All() {
 		switch e.Name {
-		case experiments.MessagePolicies, experiments.MessagePolicyChains, experiments.Decisions, experiments.SystemOne, experiments.Triggers:
+		case experiments.MessagePolicies, experiments.Decisions, experiments.SystemOne, experiments.Triggers:
 			e.Default = true
 		}
 		active = append(active, e)
@@ -245,7 +245,7 @@ func p45MakeUnit(projectID, surface, senderID, recipientKind, recipientID, body 
 			msgBody:       body,
 		},
 		facts:    facts,
-		act:      messagepolicy.NewActivation(facts),
+		act:      messagepolicy.NewChainBaseActivation(facts),
 		hasFacts: true,
 	}
 }
@@ -272,11 +272,11 @@ func TestNewChainCap_Executions(t *testing.T) {
 		"inputs": ["message.body", "recipient.slug"]
 	}`)
 
-	// 1) Legacy System One policy with U = 11 (L = 11), placed AFTER chains in matches order.
-	// 2) 4 dependent 2-judgment chains (4 * 22 = 88 -> L + Wc = 99 <= 110): admitted.
-	// 3) 5th dependent 2-judgment chain (99 + 22 = 121 > 110): CUT -> capped.
-	// 4) 6th 1-judgment chain (weight 1, would fit if bin-packed!): MUST BE CAPPED (no bin-packing).
-	// 5) 7th CEL-only chain (J = 0): MUST BE ADMITTED even after cut.
+	// Uniform cap (R-C §1.2): Σ J·U ≤ 110 over all policies in name order.
+	// 1) 5 dependent 2-judgment chains (5 * 22 = 110 <= 110): all admitted.
+	// 2) 6th 1-judgment chain (110 + 1 = 111 > 110): CUT -> capped.
+	// 3) 7th 1-judgment chain (weight 1): MUST BE CAPPED (no bin-packing).
+	// 4) 8th CEL-only chain (J = 0): MUST BE ADMITTED even after cut.
 	makeDep2J := func(id string) store.MessagePolicy {
 		return store.MessagePolicy{
 			ID: id, Name: id, Revision: 1, Mode: store.MessagePolicyModeEnforce,
@@ -292,29 +292,31 @@ func TestNewChainCap_Executions(t *testing.T) {
 		}
 	}
 
+	make1J := func(id string) store.MessagePolicy {
+		return store.MessagePolicy{
+			ID: id, Name: id, Revision: 1, Mode: store.MessagePolicyModeEnforce,
+			OnUncertain: store.MessagePolicyOutcomeAdmit, OnFailed: store.MessagePolicyOutcomeAdmit,
+			Chain: &store.MessagePolicyChain{
+				Version: 1,
+				Steps: []store.MessagePolicyStep{
+					{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: p45HubBinarySpec("cap-inst", "asks_choice")},
+					{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `false`},
+				},
+			},
+		}
+	}
+
 	matches := []matchedPolicyUnits{
 		{policy: makeDep2J("a-chain-1"), unitIdxs: allUnits},
 		{policy: makeDep2J("a-chain-2"), unitIdxs: allUnits},
 		{policy: makeDep2J("a-chain-3"), unitIdxs: allUnits},
 		{policy: makeDep2J("a-chain-4"), unitIdxs: allUnits},
-		{policy: makeDep2J("a-chain-5-cut"), unitIdxs: allUnits},
+		{policy: makeDep2J("a-chain-5"), unitIdxs: allUnits},
+		{policy: make1J("a-chain-6-cut"), unitIdxs: []int{0}},
+		{policy: make1J("a-chain-7-nobinpack"), unitIdxs: []int{0}},
 		{
 			policy: store.MessagePolicy{
-				ID: "a-chain-6-nobinpack", Name: "a-chain-6-nobinpack", Revision: 1, Mode: store.MessagePolicyModeEnforce,
-				OnUncertain: store.MessagePolicyOutcomeAdmit, OnFailed: store.MessagePolicyOutcomeAdmit,
-				Chain: &store.MessagePolicyChain{
-					Version: 1,
-					Steps: []store.MessagePolicyStep{
-						{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: p45HubBinarySpec("cap-inst", "asks_choice")},
-						{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `false`},
-					},
-				},
-			},
-			unitIdxs: []int{0},
-		},
-		{
-			policy: store.MessagePolicy{
-				ID: "a-chain-7-celonly", Name: "a-chain-7-celonly", Revision: 1, Mode: store.MessagePolicyModeEnforce,
+				ID: "a-chain-8-celonly", Name: "a-chain-8-celonly", Revision: 1, Mode: store.MessagePolicyModeEnforce,
 				OnFailed: store.MessagePolicyOutcomeReject,
 				Chain: &store.MessagePolicyChain{
 					Version: 1,
@@ -325,30 +327,20 @@ func TestNewChainCap_Executions(t *testing.T) {
 			},
 			unitIdxs: []int{0},
 		},
-		{
-			policy: store.MessagePolicy{
-				ID: "z-legacy-s1", Name: "z-legacy-s1", Revision: 1, Mode: store.MessagePolicyModeEnforce,
-				ViolationRule: `false`, SystemOneRule: string(depS1),
-				OnUncertain: store.MessagePolicyOutcomeAdmit, OnFailed: store.MessagePolicyOutcomeReject,
-			},
-			unitIdxs: allUnits,
-		},
 	}
 
 	isIndep := make([]bool, len(matches))
-	capped, L, Wc := computeChainExecutionCap(matches, isIndep, true)
-	assert.Equal(t, 11, L, "legacy weight L must be counted first")
-	assert.Equal(t, 88, Wc, "4 dependent 2-judgment chains = 88")
-	assert.LessOrEqual(t, L+Wc, maxSystemOneExecutionsPerMode, "invariant L+Wc <= 110")
+	capped, Wc := computeChainExecutionCap(matches, isIndep)
+	assert.Equal(t, 110, Wc, "5 dependent 2-judgment chains = 110")
+	assert.LessOrEqual(t, Wc, maxSystemOneExecutionsPerMode, "invariant Wc <= 110")
 	assert.False(t, capped[0])
-	assert.False(t, capped[3])
-	assert.True(t, capped[4], "5th chain exceeds 110-L and triggers cut")
-	assert.True(t, capped[5], "6th chain with J=1 must be capped after cut (no bin-packing)")
-	assert.False(t, capped[6], "7th CEL-only chain (J=0) must be admitted even after cut")
-	assert.False(t, capped[7], "legacy policy is NEVER capped even when sorting after chains")
+	assert.False(t, capped[4])
+	assert.True(t, capped[5], "6th chain exceeds 110 and triggers cut")
+	assert.True(t, capped[6], "7th chain with J=1 must be capped after cut (no bin-packing)")
+	assert.False(t, capped[7], "8th CEL-only chain (J=0) must be admitted even after cut")
 
-	// End-to-end cap verification (Review R2):
-	// Fill L = 110 with 10 legacy dependent System One policies (10 * 11 = 110),
+	// End-to-end uniform cap verification:
+	// Fill Wc = 110 with 10 dependent 1-judgment chains (10 * 11 = 110),
 	// then append a 1-judgment chain (unique question "capped_q", unitIdxs [0, 1, 2])
 	// and a CEL-only chain (J = 0). Verify:
 	//  - capped chain emits EXACTLY 1 row on its first matched unit (unit 0)
@@ -389,9 +381,16 @@ func TestNewChainCap_Executions(t *testing.T) {
 	for k := 0; k < 10; k++ {
 		e2eMatches = append(e2eMatches, matchedPolicyUnits{
 			policy: store.MessagePolicy{
-				ID: fmt.Sprintf("leg-%02d", k), Name: fmt.Sprintf("leg-%02d", k), Revision: 1,
-				Mode: store.MessagePolicyModeEnforce, ViolationRule: `false`, SystemOneRule: string(e2eDepS1),
+				ID: fmt.Sprintf("fill-%02d", k), Name: fmt.Sprintf("fill-%02d", k), Revision: 1,
+				Mode:        store.MessagePolicyModeEnforce,
 				OnUncertain: store.MessagePolicyOutcomeAdmit, OnFailed: store.MessagePolicyOutcomeAdmit,
+				Chain: &store.MessagePolicyChain{
+					Version: 1,
+					Steps: []store.MessagePolicyStep{
+						{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: e2eDepS1},
+						{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `false`},
+					},
+				},
 			},
 			unitIdxs: allUnits,
 		})
@@ -949,14 +948,6 @@ func TestSecurityProbes_P45(t *testing.T) {
 		rows = f.srv.evaluateMatchedPoliciesAcrossUnits(cctx, []matchedPolicyUnits{{policy: pol, unitIdxs: []int{0}}}, []policyEvalUnit{unit}, f.project.ID, messagepolicy.NewSendBudget(), 2*time.Second, store.MessagePolicyModeEnforce)
 		require.Len(t, rows, 1)
 		assert.Equal(t, messagepolicy.ClassFailed, rows[0].classification.Class)
-		assert.Equal(t, int32(0), f.calls.Load())
-
-		// (c) chain_disabled
-		setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, false)
-		defer setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, true)
-		rows = f.srv.evaluateMatchedPoliciesAcrossUnits(ctx, []matchedPolicyUnits{{policy: pol, unitIdxs: []int{0}}}, []policyEvalUnit{unit}, f.project.ID, messagepolicy.NewSendBudget(), 2*time.Second, store.MessagePolicyModeEnforce)
-		require.Len(t, rows, 1)
-		assert.Equal(t, messagepolicy.ReasonChainDisabled, rows[0].classification.Reason)
 		assert.Equal(t, int32(0), f.calls.Load())
 	})
 

@@ -132,7 +132,6 @@ func TestMessagePolicySystemOne_AuthoringMatrixAndPolicyTest(t *testing.T) {
 			"usage": {"input_tokens": 18, "output_tokens": 1}
 		}`))
 	})
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, true)
 
 	base := f.basePath()
 	decodeErr := func(rec *httptest.ResponseRecorder) APIError {
@@ -179,7 +178,7 @@ func TestMessagePolicySystemOne_AuthoringMatrixAndPolicyTest(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(context.Background(), seeded))
+	seedChainPolicy(t, context.Background(), f.s, seeded)
 
 	testRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+seeded.ID+"/test", TestMessagePolicyRequest{
 		Sample: &MessagePolicyTestSample{
@@ -227,7 +226,7 @@ func TestMessagePolicySystemOne_ShadowDeliveryAndContentFreeProjection(t *testin
 		RejectReason:      "Prose choice menu detected.",
 		RejectRemediation: "Resend with --choices-file.",
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(context.Background(), pol))
+	seedChainPolicy(t, context.Background(), f.s, pol)
 
 	rr := f.sendOutbound(t, OutboundMessageRequest{
 		Recipient: "user:" + f.alice.Email,
@@ -342,7 +341,7 @@ func TestMessagePolicySystemOne_EnforceOutcomesAndFailClosedMatrix(t *testing.T)
 		RejectReason:      "Policy {policy}: prose choices are not allowed.",
 		RejectRemediation: "Resend with --choices-file.",
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, prosePol))
+	seedChainPolicy(t, ctx, f.s, prosePol)
 
 	handlerMode.Store(0)
 	f.recordChannel.reset()
@@ -440,7 +439,7 @@ func TestMessagePolicySystemOne_EnforceOutcomesAndFailClosedMatrix(t *testing.T)
 		RejectReason:      "Message classified as {judgment.topic} by {policy}.",
 		RejectRemediation: "Keep messages on topic.",
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, topicPol))
+	seedChainPolicy(t, ctx, f.s, topicPol)
 
 	// Mixed CEL enforce policy (passes for normal body, rejects on "FORBIDDEN_CEL") + shadow policy (never blocks).
 	celPol := &store.MessagePolicy{
@@ -453,7 +452,7 @@ func TestMessagePolicySystemOne_EnforceOutcomesAndFailClosedMatrix(t *testing.T)
 		OnFailed:      store.MessagePolicyOutcomeReject,
 		RejectReason:  "CEL policy rejected message.",
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, celPol))
+	seedChainPolicy(t, ctx, f.s, celPol)
 
 	shadowPol := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
@@ -465,7 +464,7 @@ func TestMessagePolicySystemOne_EnforceOutcomesAndFailClosedMatrix(t *testing.T)
 		OnFailed:      store.MessagePolicyOutcomeReject,
 		RejectReason:  "Shadow only.",
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, shadowPol))
+	seedChainPolicy(t, ctx, f.s, shadowPol)
 
 	// 5a. Uncertain with on_uncertain=reject -> 422 class=uncertain.
 	handlerMode.Store(1)
@@ -657,7 +656,7 @@ func TestMessagePolicySystemOne_I3AuthorizedProjectIDAndProjectScopedSecret(t *t
 		OnFailed:      store.MessagePolicyOutcomeReject,
 		RejectReason:  "Rejected via I3 project-scoped secret.",
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, pol))
+	seedChainPolicy(t, ctx, f.s, pol)
 
 	rr := f.sendOutbound(t, OutboundMessageRequest{
 		Recipient: "user:" + f.alice.Email,
@@ -808,7 +807,7 @@ func TestMessagePolicySystemOne_FullBodyLimitsRunBeforeCredentialIO(t *testing.T
 		OnFailed:      store.MessagePolicyOutcomeReject,
 		RejectReason:  "Oversize rejected.",
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, rejectPol))
+	seedChainPolicy(t, ctx, f.s, rejectPol)
 
 	// CEL-only policy on the same send keeps exact M1 body_truncated behavior.
 	celPol := &store.MessagePolicy{
@@ -820,7 +819,7 @@ func TestMessagePolicySystemOne_FullBodyLimitsRunBeforeCredentialIO(t *testing.T
 		ViolationRule: `false`,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, celPol))
+	seedChainPolicy(t, ctx, f.s, celPol)
 
 	sBefore := countingSecrets.getCalls.Load()
 	mBefore := adcMints.Load()
@@ -973,7 +972,7 @@ func TestMessagePolicySystemOne_P2bAllowlistAndCapacityEnforcement(t *testing.T)
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, shadowCreated))
+	seedChainPolicy(t, ctx, f.s, shadowCreated)
 
 	enforceCreated := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
@@ -988,7 +987,7 @@ func TestMessagePolicySystemOne_P2bAllowlistAndCapacityEnforcement(t *testing.T)
 		OnFailed:      store.MessagePolicyOutcomeReject,
 		RejectReason:  "Policy failed.",
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, enforceCreated))
+	seedChainPolicy(t, ctx, f.s, enforceCreated)
 
 	setEnabled := func(policyID string, on bool) {
 		p, gErr := f.s.GetMessagePolicy(ctx, policyID)
@@ -1137,7 +1136,7 @@ func TestMessagePolicySystemOne_H2DialectDisabledShadowEnforceMixed(t *testing.T
 		OnFailed:        store.MessagePolicyOutcomeAdmit,
 		OnFailedReasons: map[string]string{systemone.ReasonDialectDisabled: store.MessagePolicyOutcomeReject},
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, shadowPol))
+	seedChainPolicy(t, ctx, f.s, shadowPol)
 
 	enforcePol := &store.MessagePolicy{
 		ProjectID:       f.project.ID,
@@ -1153,7 +1152,7 @@ func TestMessagePolicySystemOne_H2DialectDisabledShadowEnforceMixed(t *testing.T
 		OnFailedReasons: map[string]string{systemone.ReasonDialectDisabled: store.MessagePolicyOutcomeReject},
 		RejectReason:    "System One dialect is disabled.",
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, enforcePol))
+	seedChainPolicy(t, ctx, f.s, enforcePol)
 
 	celPol := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
@@ -1164,7 +1163,7 @@ func TestMessagePolicySystemOne_H2DialectDisabledShadowEnforceMixed(t *testing.T
 		ViolationRule: `false`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, celPol))
+	seedChainPolicy(t, ctx, f.s, celPol)
 
 	// Flip hub.system_one OFF (keep hub.message_policies ON).
 	var exps []experiments.Experiment
@@ -1287,7 +1286,7 @@ func TestMessagePolicySystemOne_R2GroupSendCELOnlySkipsAgentListing(t *testing.T
 		ViolationRule: `message.body.contains("FORBIDDEN")`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, celPol))
+	seedChainPolicy(t, ctx, f.s, celPol)
 
 	// Arm a ListAgents fault: CEL-only policy must NOT list project agents on a
 	// group send without prose @-mentions, so the send admits with 0 ListAgents calls.
@@ -1356,7 +1355,7 @@ func TestMessagePolicySystemOne_R1PureDisableSkipsBindingValidation(t *testing.T
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeReject,
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, pol))
+		seedChainPolicy(t, ctx, f.s, pol)
 		return pol
 	}
 
@@ -1490,7 +1489,7 @@ func TestMessagePolicySystemOne_ND1EscapedInputNameThroughH2Send(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, pol))
+	seedChainPolicy(t, ctx, f.s, pol)
 
 	const unrefBodyCanary = "UNREFERENCED_BODY_CANARY_9911"
 	rr := f.sendOutbound(t, OutboundMessageRequest{
@@ -1610,9 +1609,9 @@ func TestMessagePolicySystemOne_R2FaultIsolationKillsR2Join(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, polNeeds))
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, polCEL))
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, polS1Other))
+	seedChainPolicy(t, ctx, f.s, polNeeds)
+	seedChainPolicy(t, ctx, f.s, polCEL)
+	seedChainPolicy(t, ctx, f.s, polS1Other)
 
 	byName := func(decs []store.MessagePolicyDecision) map[string]store.MessagePolicyDecision {
 		m := make(map[string]store.MessagePolicyDecision, len(decs))

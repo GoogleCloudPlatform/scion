@@ -54,7 +54,6 @@ func newMPChainWFixture(t *testing.T, policiesOn, chainsOn bool) *mpChainWFixtur
 	t.Helper()
 	srv, s := testServer(t)
 	setServerExperimentDefault(t, srv, experiments.MessagePolicies, policiesOn)
-	setServerExperimentDefault(t, srv, experiments.MessagePolicyChains, chainsOn)
 
 	ctx := context.Background()
 	db := openTestMemorySQLite(t, "sqlite")

@@ -111,7 +111,7 @@ func TestHubGroups_EnforceOneExecutionPerGroupAndProvenance(t *testing.T) {
 		},
 	}
 	for _, p := range pols {
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, p))
+		seedChainPolicy(t, ctx, f.s, p)
 	}
 
 	// Send 1: provider succeeds with asks_choice=true. Expect 1 provider call,
@@ -219,7 +219,7 @@ func TestShadow_GroupsOwnPoliciesNoEnforceReuse(t *testing.T) {
 
 	// 1. N=3 identical shadow policies alone -> exactly 1 shadow provider call.
 	for _, name := range []string{"s-zeta", "s-alpha", "s-mid"} {
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID:       f.project.ID,
 			Name:            name,
 			Enabled:         true,
@@ -231,7 +231,7 @@ func TestShadow_GroupsOwnPoliciesNoEnforceReuse(t *testing.T) {
 			OnUncertain:     store.MessagePolicyOutcomeAdmit,
 			OnFailed:        store.MessagePolicyOutcomeReject,
 			OnFailedReasons: map[string]string{string(provider.FailUnavailable): store.MessagePolicyOutcomeAdmit},
-		}))
+		})
 	}
 
 	rr1 := f.sendOutbound(t, OutboundMessageRequest{
@@ -265,7 +265,7 @@ func TestShadow_GroupsOwnPoliciesNoEnforceReuse(t *testing.T) {
 	//   - enforce succeeds and admits the send (HTTP 200);
 	//   - shadow group fails together in 1 shadow call, sharing the failure
 	//     among shadow members only with shadow provenance links.
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "e-identical",
 		Enabled:       true,
@@ -276,7 +276,7 @@ func TestShadow_GroupsOwnPoliciesNoEnforceReuse(t *testing.T) {
 		SystemOneRefs: []string{"ts-shadow-grp"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	providerCalls.Store(0)
 	failAfterFirst.Store(true)
@@ -395,7 +395,7 @@ func TestHubGroups_IndependentConcurrentAndCompileFailureUngrouped(t *testing.T)
 			OnFailedReasons: map[string]string{messagepolicy.ReasonCompileError: store.MessagePolicyOutcomeAdmit},
 		},
 	} {
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, p))
+		seedChainPolicy(t, ctx, f.s, p)
 	}
 
 	rr := f.sendOutbound(t, OutboundMessageRequest{
@@ -439,7 +439,7 @@ func TestHubGroups_SoCtxCancelOnRequestDisconnect(t *testing.T) {
 
 	rule := mpgGroupBinaryRule("ts-cancel", "Slow question for cancel test")
 	for _, name := range []string{"c-pol-1", "c-pol-2"} {
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID:     f.project.ID,
 			Name:          name,
 			Enabled:       true,
@@ -449,7 +449,7 @@ func TestHubGroups_SoCtxCancelOnRequestDisconnect(t *testing.T) {
 			SystemOneRule: rule,
 			SystemOneRefs: []string{"ts-cancel"},
 			OnFailed:      store.MessagePolicyOutcomeReject,
-		}))
+		})
 	}
 
 	reqCtx, cancelReq := context.WithTimeout(context.Background(), 3*time.Second)
@@ -534,22 +534,40 @@ func TestHubGroups_SoCtxCancelOnRequestDisconnect(t *testing.T) {
 		},
 	}
 
+	for i := range pols {
+		pols[i] = *makeChainFromLegacyFields(&pols[i])
+	}
+
 	facts := messagepolicy.Facts{
 		Surface:   messagepolicy.SurfaceAgentToUser,
 		Sender:    messagepolicy.SenderFacts{Kind: "agent", ID: f.sender.ID, Slug: f.sender.Slug, ProjectID: f.project.ID},
 		Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: f.alice.ID, Slug: f.alice.Email},
 		Message:   messagepolicy.MessageFacts{Type: "message", Body: "cancel per-member test"},
 	}
-	act := messagepolicy.NewActivation(facts)
+	act := messagepolicy.NewChainBaseActivation(facts)
 	budget := f.srv.messagePolicyGate.makeSendBudget()
 	soCtx, soCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer soCancel()
 
+	matches := make([]matchedPolicyUnits, len(pols))
+	for i := range pols {
+		matches[i] = matchedPolicyUnits{policy: pols[i], unitIdxs: []int{0}}
+	}
+	units := []policyEvalUnit{{
+		isOrigin: true,
+		snap:     h2FactSnapshot{surface: messagepolicy.SurfaceAgentToUser, projectID: f.project.ID},
+		facts:    facts,
+		act:      act,
+		hasFacts: true,
+	}}
 	results := make([]policyEvalResult, len(pols))
 	directDone := make(chan struct{})
 	go func() {
 		defer close(directDone)
-		f.srv.evalPlannedSystemOnePolicies(soCtx, pols, store.MaxActiveMatchingMessagePolicies, f.project.ID, facts, act, budget, 3*time.Second, false, results)
+		phaseA := f.srv.runPhaseAChainPartitions(soCtx, matches, units, make([]bool, len(pols)), make([]bool, len(pols)), f.project.ID, budget, 3*time.Second, store.MessagePolicyModeEnforce)
+		for i, r := range phaseA.originRes {
+			results[i] = r
+		}
 	}()
 
 	<-entered2

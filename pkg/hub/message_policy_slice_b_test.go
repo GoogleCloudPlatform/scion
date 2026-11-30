@@ -154,7 +154,7 @@ func TestSelectorEligibility_OncePerSurface(t *testing.T) {
 
 	rule := mpgGroupBinaryRule("ts-sel", "Does the message contain a secret?")
 	// Policy matches ONLY a1 and a2 on mention_delivery (not a3).
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID: f.project.ID,
 		Name:      "indep-selected",
 		Enabled:   true,
@@ -168,7 +168,7 @@ func TestSelectorEligibility_OncePerSurface(t *testing.T) {
 		SystemOneRefs: []string{"ts-sel"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	// 1. Mention only a3 (not in scope): 0 provider calls, 0 decision rows.
 	rr := sliceBSendE3a(t, f, "hello @"+a3.Slug)
@@ -226,7 +226,7 @@ func TestDependent_PerRecipient(t *testing.T) {
 	mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-dep", sliceBS1Handler(&providerCalls, false))
 
 	rule := `{"dialect":"system_one","inputs":["message.body","recipient.slug"],"spec":{"version":1,"binding":{"instance":"ts-dep"},"questions":[{"id":"asks_choice","type":"binary","instructions":"is bad?"}]}}`
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "dep-per-recip",
 		Enabled:       true,
@@ -237,7 +237,7 @@ func TestDependent_PerRecipient(t *testing.T) {
 		SystemOneRefs: []string{"ts-dep"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	rr := sliceBSendE3a(t, f, "ping @"+a1.Slug+" @"+a2.Slug)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
@@ -266,7 +266,7 @@ func TestResourceBounds_UnitsVsRows(t *testing.T) {
 
 	// Create 25 enforce policies (10 active + 15 cap-exceeded) and 25 shadow policies (10 active + 15 dropped) = 50 total.
 	for i := 1; i <= 25; i++ {
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID: f.project.ID,
 			Name:      fmt.Sprintf("enf-%02d", i),
 			Enabled:   true,
@@ -276,10 +276,10 @@ func TestResourceBounds_UnitsVsRows(t *testing.T) {
 			},
 			ViolationRule: `false`,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
-		}))
+		})
 	}
 	for i := 1; i <= 25; i++ {
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID: f.project.ID,
 			Name:      fmt.Sprintf("shd-%02d", i),
 			Enabled:   true,
@@ -289,7 +289,7 @@ func TestResourceBounds_UnitsVsRows(t *testing.T) {
 			},
 			ViolationRule: `false`,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
-		}))
+		})
 	}
 
 	msg := "hello " + string(bytes.Join(func() [][]byte {
@@ -358,7 +358,7 @@ func TestSingleResolution_PlanEqualsDelivery(t *testing.T) {
 	m1 := sliceBMakeAgent(t, f, "sr-m1")
 	m2 := sliceBMakeAgent(t, f, "sr-m2")
 
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "sr-audit",
 		Enabled:       true,
@@ -366,7 +366,7 @@ func TestSingleResolution_PlanEqualsDelivery(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
 		ViolationRule: `false`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	// E3a
 	sliceBResetDispatcher(f.dispatcher)
@@ -465,7 +465,7 @@ func TestCopyFacts_DMNotYetCreated(t *testing.T) {
 	require.NoError(t, err)
 
 	// Reject on mention_delivery so we prove NO DM conversation was created pre-effect.
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "reject-copy-dm",
 		Enabled:       true,
@@ -473,7 +473,7 @@ func TestCopyFacts_DMNotYetCreated(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
 		ViolationRule: `conversation.kind == "direct" && size(conversation.agent_participant_ids) == 0`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	rr := sliceBSendE3a(t, f, "hello @"+m1.Slug)
 	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
@@ -489,7 +489,7 @@ func TestCopyFacts_LookupError_FactsUnavailable(t *testing.T) {
 	ctx := context.Background()
 	f := newMpgFixture(t, true)
 
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "copy-facts-unavail",
 		Enabled:       true,
@@ -497,7 +497,7 @@ func TestCopyFacts_LookupError_FactsUnavailable(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
 		ViolationRule: `false`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	f.faultWrapper.failListParticipants.Store(true)
 	defer f.faultWrapper.failListParticipants.Store(false)
@@ -626,7 +626,7 @@ func TestCopyProvenance_StrippedAdmissionRefused(t *testing.T) {
 		return messagepolicy.Classification{Class: messagepolicy.ClassPass}, true
 	}
 
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "strip-watch",
 		Enabled:       true,
@@ -634,7 +634,7 @@ func TestCopyProvenance_StrippedAdmissionRefused(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM, store.MessagePolicySurfaceMentionDelivery}},
 		ViolationRule: `false`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	dmKey, err := messages.DMConversationKey("agent", f.sender.ID, "agent", m1.ID)
 	require.NoError(t, err)
@@ -704,7 +704,7 @@ func TestCopyProvenance_OrdinaryCallerEvaluates(t *testing.T) {
 	ctx := context.Background()
 	f := newMpgFixture(t, true)
 
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "block-dm-secret",
 		Enabled:       true,
@@ -712,7 +712,7 @@ func TestCopyProvenance_OrdinaryCallerEvaluates(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
 		ViolationRule: `message.body.contains("SECRET")`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	_, dmErr := f.srv.ExecuteAgentDM(ctx, &AgentDMInput{
 		SenderAgent:    f.sender,
@@ -733,7 +733,7 @@ func TestCopyProvenance_RequestMetadataUntrusted(t *testing.T) {
 	ctx := context.Background()
 	f := newMpgFixture(t, true)
 
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "block-origin-dm",
 		Enabled:       true,
@@ -741,7 +741,7 @@ func TestCopyProvenance_RequestMetadataUntrusted(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
 		ViolationRule: `message.body.contains("FORBIDDEN")`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	rr := sliceBSendE3b(t, f, f.sender, f.peerAgent, map[string]any{
 		"structured_message": map[string]any{
@@ -766,7 +766,7 @@ func TestCopyInput_Binding(t *testing.T) {
 	f := newMpgFixture(t, true)
 	m1 := sliceBMakeAgent(t, f, "input-m1")
 
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "check-copy-body",
 		Enabled:       true,
@@ -774,7 +774,7 @@ func TestCopyInput_Binding(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
 		ViolationRule: `surface == "mention_delivery" && message.body.contains("COPY_TRIGGER")`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	rr := f.sendOutbound(t, OutboundMessageRequest{
 		Recipient: "user:" + f.alice.Email,
@@ -794,7 +794,7 @@ func TestOriginCopy_NoSharingAcrossSurface(t *testing.T) {
 	mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-noshare", sliceBS1Handler(&providerCalls, false))
 
 	rule := mpgGroupBinaryRule("ts-noshare", "is bad?")
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID: f.project.ID,
 		Name:      "both-surfaces",
 		Enabled:   true,
@@ -807,7 +807,7 @@ func TestOriginCopy_NoSharingAcrossSurface(t *testing.T) {
 		SystemOneRefs: []string{"ts-noshare"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	rr := sliceBSendE3a(t, f, "hello @"+m1.Slug)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
@@ -941,7 +941,7 @@ func TestWholeSend_422NoDeliveryEffects(t *testing.T) {
 	f := newMpgFixture(t, true)
 	m1 := sliceBMakeAgent(t, f, "whole-m1")
 
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "reject-copy-whole",
 		Enabled:       true,
@@ -949,7 +949,7 @@ func TestWholeSend_422NoDeliveryEffects(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
 		ViolationRule: `message.body.contains("BLOCK_WHOLE")`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	sliceBResetDispatcher(f.dispatcher)
 	rr := sliceBSendE3a(t, f, "BLOCK_WHOLE @"+m1.Slug)
@@ -1030,7 +1030,7 @@ func TestGate_AfterAuthzZeroCalls(t *testing.T) {
 
 	var providerCalls atomic.Int32
 	mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-403", sliceBS1Handler(&providerCalls, true))
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "block-all-dm",
 		Enabled:       true,
@@ -1041,7 +1041,7 @@ func TestGate_AfterAuthzZeroCalls(t *testing.T) {
 		SystemOneRefs: []string{"ts-403"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	rr := sliceBSendE3b(t, f, f.sender, silentTarget, map[string]any{"message": "should be 403"})
 	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
@@ -1082,7 +1082,7 @@ func TestEvalProject_IsSender(t *testing.T) {
 	require.NoError(t, f.s.CreateAgent(ctx, otherTarget))
 
 	// Put a reject-all policy in TARGET's project (must NOT apply) and a pass policy in SENDER's project (MUST apply).
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     otherProj.ID,
 		Name:          "target-proj-reject-all",
 		Enabled:       true,
@@ -1090,8 +1090,8 @@ func TestEvalProject_IsSender(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
 		ViolationRule: `true`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	})
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "sender-proj-check",
 		Enabled:       true,
@@ -1099,7 +1099,7 @@ func TestEvalProject_IsSender(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
 		ViolationRule: `message.body.contains("SENDER_BLOCK")`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	// 1. Clean cross-project E3b DM: admitted (target's project policy ignored, sender's project policy evaluated).
 	rr := sliceBSendE3b(t, f, f.sender, otherTarget, map[string]any{"message": "clean cross-project"})
@@ -1119,7 +1119,7 @@ func TestGate_WakeIndependent(t *testing.T) {
 	heldTarget.Phase = "suspended"
 	require.NoError(t, f.s.UpdateAgent(ctx, heldTarget))
 
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "reject-before-wake",
 		Enabled:       true,
@@ -1127,7 +1127,7 @@ func TestGate_WakeIndependent(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
 		ViolationRule: `message.body.contains("POLICY_REJECT")`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	var beforeWakeCalled atomic.Bool
 	_, dmErr := f.srv.ExecuteAgentDM(ctx, &AgentDMInput{
@@ -1151,7 +1151,7 @@ func TestE3c_Gated(t *testing.T) {
 	ctx := context.Background()
 	f := newMpgFixture(t, true)
 
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "e3c-block",
 		Enabled:       true,
@@ -1159,7 +1159,7 @@ func TestE3c_Gated(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
 		ViolationRule: `message.body.contains("E3C_BLOCK")`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	// 1. Policy reject -> 422, zero message row, zero dispatch.
 	sliceBResetDispatcher(f.dispatcher)
@@ -1202,7 +1202,7 @@ func TestShadow_OwnGroups_NoEnforceReuse(t *testing.T) {
 	})
 
 	rule := mpgGroupBinaryRule("ts-shd", "is bad?")
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "enf-copy",
 		Enabled:       true,
@@ -1213,8 +1213,8 @@ func TestShadow_OwnGroups_NoEnforceReuse(t *testing.T) {
 		SystemOneRefs: []string{"ts-shd"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	})
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "shd-copy",
 		Enabled:       true,
@@ -1225,7 +1225,7 @@ func TestShadow_OwnGroups_NoEnforceReuse(t *testing.T) {
 		SystemOneRefs: []string{"ts-shd"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	rr := sliceBSendE3a(t, f, "hello @"+m1.Slug)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
@@ -1354,7 +1354,7 @@ func TestD5_StoreProjectPrecedence_Boundaries(t *testing.T) {
 	// Distinct policies in A vs B:
 	// - Project A rejects when body contains "TRIGGER_A" && judgment_flags.asks_choice
 	// - Project B rejects EVERYTHING on agent_dm (violation_rule: "true", uses B's secret if evaluated)
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "policy-a-dm",
 		Enabled:       true,
@@ -1366,8 +1366,8 @@ func TestD5_StoreProjectPrecedence_Boundaries(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 		RejectReason:  "rejected-by-project-A",
-	}))
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	})
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     projB.ID,
 		Name:          "policy-b-dm",
 		Enabled:       true,
@@ -1379,9 +1379,9 @@ func TestD5_StoreProjectPrecedence_Boundaries(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 		RejectReason:  "rejected-by-project-B",
-	}))
+	})
 	// Shadow policy in A on mention_delivery to verify shadow + copy admission propagate store project A.
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "policy-a-copy-shadow",
 		Enabled:       true,
@@ -1389,7 +1389,7 @@ func TestD5_StoreProjectPrecedence_Boundaries(t *testing.T) {
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
 		ViolationRule: `false`,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
-	}))
+	})
 
 	sendE3bWithClaim := func(claimProjectID, msg string) *httptest.ResponseRecorder {
 		raw, mErr := json.Marshal(map[string]any{"message": msg})

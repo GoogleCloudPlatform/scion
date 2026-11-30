@@ -59,7 +59,7 @@ func TestSelfDelivery_AgentDM_SkipsEnforceShadowAndProvider(t *testing.T) {
 
 	rule := mpgGroupBinaryRule("ts-self-dm", "Always flag as violation.")
 	// Enforce policy matching agent_dm (always rejects if evaluated).
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "self-dm-enforce",
 		Enabled:       true,
@@ -71,9 +71,9 @@ func TestSelfDelivery_AgentDM_SkipsEnforceShadowAndProvider(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 		RejectReason:  "blocked-by-enforce",
-	}))
+	})
 	// Shadow policy matching agent_dm (would call provider and write shadow row if evaluated).
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "self-dm-shadow",
 		Enabled:       true,
@@ -84,7 +84,7 @@ func TestSelfDelivery_AgentDM_SkipsEnforceShadowAndProvider(t *testing.T) {
 		SystemOneRefs: []string{"ts-self-dm"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	// 1. E3a outbound self-DM.
 	sliceBResetDispatcher(f.dispatcher)
@@ -178,7 +178,7 @@ func TestSelfDelivery_AgentDM_WithMentionCopies(t *testing.T) {
 
 	rule := mpgGroupBinaryRule("ts-self-copy", "Does message violate policy?")
 	// Policy covers BOTH agent_dm and mention_delivery.
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID: f.project.ID,
 		Name:      "self-and-copy-policy",
 		Enabled:   true,
@@ -195,7 +195,7 @@ func TestSelfDelivery_AgentDM_WithMentionCopies(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 		RejectReason:  "copy-disallowed",
-	}))
+	})
 
 	// Case 1: Mention copy is disallowed -> whole send rejected with 422.
 	sliceBResetDispatcher(f.dispatcher)
@@ -253,7 +253,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 		var providerCalls atomic.Int32
 		mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-neg-del", sliceBS1Handler(&providerCalls, true))
 		rule := mpgGroupBinaryRule("ts-neg-del", "Always flag.")
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID:     f.project.ID,
 			Name:          "neg-delegated",
 			Enabled:       true,
@@ -264,7 +264,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 			SystemOneRefs: []string{"ts-neg-del"},
 			OnUncertain:   store.MessagePolicyOutcomeReject,
 			OnFailed:      store.MessagePolicyOutcomeReject,
-		}))
+		})
 
 		delegated := &DelegatedAgentIdentity{
 			agentID:           f.sender.ID,
@@ -320,7 +320,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 		var providerCalls atomic.Int32
 		mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-neg-sib", sliceBS1Handler(&providerCalls, true))
 		rule := mpgGroupBinaryRule("ts-neg-sib", "Always flag.")
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID:     f.project.ID,
 			Name:          "neg-sibling-policy",
 			Enabled:       true,
@@ -331,7 +331,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 			SystemOneRefs: []string{"ts-neg-sib"},
 			OnUncertain:   store.MessagePolicyOutcomeReject,
 			OnFailed:      store.MessagePolicyOutcomeReject,
-		}))
+		})
 
 		rr := sliceBSendE3b(t, f, f.sender, sibling, map[string]any{
 			"structured_message": map[string]any{
@@ -359,7 +359,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 		var providerCalls atomic.Int32
 		mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-neg-grp-self", sliceBS1Handler(&providerCalls, true))
 		rule := mpgGroupBinaryRule("ts-neg-grp-self", "Always flag.")
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID:     f.project.ID,
 			Name:          "neg-group-self-dm",
 			Enabled:       true,
@@ -371,7 +371,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 			OnUncertain:   store.MessagePolicyOutcomeReject,
 			OnFailed:      store.MessagePolicyOutcomeReject,
 			RejectReason:  "group-self-dm-blocked",
-		}))
+		})
 
 		// Self-endpoint POST with a group conversation_id must NOT be exempt:
 		// ExecuteAgentDM receives convKind="group", so policy evaluates and rejects.
@@ -417,7 +417,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 		f := newMpgFixture(t, true)
 		defaultAgent := sliceBMakeAgent(t, f, "neg-def-wake")
 
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID: f.project.ID,
 			Name:      "neg-group-and-wake",
 			Enabled:   true,
@@ -430,7 +430,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 			},
 			ViolationRule: `true`,
 			OnFailed:      store.MessagePolicyOutcomeReject,
-		}))
+		})
 
 		// Group post origin + default-agent wake copy unit: neither is self.
 		_, rej := f.srv.evaluateOriginMessagePolicies(ctx, originPolicyEvalInput{

@@ -116,12 +116,17 @@ func TestMessagePolicyRules_AdmissionGuard_Target9a(t *testing.T) {
 
 	ev, err := messagepolicy.New(re)
 	require.NoError(t, err)
-	res := ev.EvaluateViolation(ctx, "pol-hub-1", 1, `recipient.kind != "agent" && !message.has_choices`, messagepolicy.NewActivation(messagepolicy.Facts{
+	res := ev.EvaluateChain(ctx, "pol-hub-1", 1, []messagepolicy.ChainStepInput{{
+		ID:      "v1",
+		Role:    messagepolicy.StepRoleViolation,
+		Dialect: messagepolicy.StepDialectCEL,
+		Expr:    `recipient.kind != "agent" && !message.has_choices`,
+	}}, "", "", messagepolicy.Facts{
 		Surface:   messagepolicy.SurfaceAgentToUser,
 		Sender:    messagepolicy.SenderFacts{Kind: "agent"},
 		Recipient: messagepolicy.RecipientFacts{Kind: "user"},
 		Message:   messagepolicy.MessageFacts{Type: "instruction", Body: "Pick option A or B"},
-	}))
+	})
 	assert.Equal(t, messagepolicy.ClassViolation, res.Class)
 
 	// 2. Non-nil Enabled gate fails closed when hub.system_one is OFF (0 provider calls).
@@ -214,12 +219,12 @@ func TestMessagePolicyRules_AdmissionGuard_Target9a(t *testing.T) {
 	require.Error(t, srv.registerMessagePolicyRules(), "duplicate environment registration must fail closed")
 
 	// 7. Evaluation-time admission failure maps to ClassFailed (never pass/admit by default).
-	compiledCEL, err := re.Compile(ctx, ruleengine.DialectCEL, `true`, messagepolicy.KindViolation, messagepolicy.ViolationEnvironmentRef())
+	compiledCEL, err := re.Compile(ctx, ruleengine.DialectCEL, `true`, ruleengine.KindFilter, messagepolicy.ChainStepEnvironmentRef())
 	require.NoError(t, err)
 	require.NoError(t, re.AllowConsumerDialects(messagepolicy.ConsumerName)) // revoke all dialect grants
 
 	_, evalErr := re.Evaluate(ctx, compiledCEL, ruleengine.Input{
-		Activation: messagepolicy.NewActivation(messagepolicy.Facts{Surface: messagepolicy.SurfaceAgentToUser}).Map(),
+		Activation: messagepolicy.NewChainBaseActivation(messagepolicy.Facts{Surface: messagepolicy.SurfaceAgentToUser}).Map(),
 	}, ruleengine.Budget{})
 	require.Error(t, evalErr)
 	classified := messagepolicy.ClassifyError(evalErr)
@@ -230,9 +235,14 @@ func TestMessagePolicyRules_AdmissionGuard_Target9a(t *testing.T) {
 		classified.Class, classified.Reason, "", messagepolicy.OutcomeReject, nil,
 	))
 
-	evalRes := ev.EvaluateViolation(ctx, "pol-revoked", 2, `true`, messagepolicy.NewActivation(messagepolicy.Facts{
+	evalRes := ev.EvaluateChain(ctx, "pol-revoked", 2, []messagepolicy.ChainStepInput{{
+		ID:      "v1",
+		Role:    messagepolicy.StepRoleViolation,
+		Dialect: messagepolicy.StepDialectCEL,
+		Expr:    `true`,
+	}}, "", "", messagepolicy.Facts{
 		Surface: messagepolicy.SurfaceAgentToUser,
-	}))
+	})
 	assert.Equal(t, messagepolicy.ClassFailed, evalRes.Class)
 	assert.Equal(t, ruleengine.ReasonDialectNotAllowed, evalRes.Reason)
 	assert.True(t, evalRes.AdmissionError)

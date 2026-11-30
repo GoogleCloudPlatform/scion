@@ -30,7 +30,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
-	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -43,11 +42,10 @@ type mpLegacyRAFixture struct {
 	sender  *store.Agent
 }
 
-func newMPLegacyRAFixture(t *testing.T, policiesOn, chainsOn bool) *mpLegacyRAFixture {
+func newMPLegacyRAFixture(t *testing.T, policiesOn, _ bool) *mpLegacyRAFixture {
 	t.Helper()
 	srv, s := testServer(t)
 	setServerExperimentDefault(t, srv, experiments.MessagePolicies, policiesOn)
-	setServerExperimentDefault(t, srv, experiments.MessagePolicyChains, chainsOn)
 
 	ctx := context.Background()
 	db := openTestMemorySQLite(t, "sqlite")
@@ -248,322 +246,82 @@ func TestMessagePolicyLegacyRA_RetiredFieldsRejected400(t *testing.T) {
 	assert.Equal(t, ErrCodeValidationError, apiErr.Code)
 	assert.Equal(t, "steps", apiErr.Details["field"])
 
-	// Retired top-level fields on POST, PATCH (chain & legacy), and /test (top-level & nested policy.*),
-	// tested both with chains ON and chains OFF.
-	for _, chainsOn := range []bool{true, false} {
-		setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, chainsOn)
-		flagLabel := "chains_on"
-		if !chainsOn {
-			flagLabel = "chains_off"
-		}
-		for _, field := range []string{"violation_rule", "system_one_rule", "chain_source"} {
-			t.Run(flagLabel+"/create/"+field, func(t *testing.T) {
-				body := map[string]any{
-					"name":      "ra-retired-" + field,
-					"scope":     map[string]any{"surfaces": []string{store.MessagePolicySurfaceAgentToUser}},
-					"steps":     validSteps,
-					"on_failed": store.MessagePolicyOutcomeReject,
-					field:       "retired-value",
-				}
-				rr := f.ownerReq(t, http.MethodPost, base, body)
-				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-				e := raDecodeErr(t, rr)
-				assert.Equal(t, ErrCodeValidationError, e.Code)
-				assert.Equal(t, field, e.Details["field"])
-			})
-
-			t.Run(flagLabel+"/patch_chain/"+field, func(t *testing.T) {
-				rr := f.ownerReq(t, http.MethodPatch, base+"/"+chainPol.ID, map[string]any{field: "retired-value"})
-				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-				e := raDecodeErr(t, rr)
-				assert.Equal(t, ErrCodeValidationError, e.Code)
-				assert.Equal(t, field, e.Details["field"])
-			})
-
-			t.Run(flagLabel+"/patch_legacy/"+field, func(t *testing.T) {
-				rr := f.ownerReq(t, http.MethodPatch, base+"/"+legacyPol.ID, map[string]any{field: "retired-value"})
-				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-				e := raDecodeErr(t, rr)
-				assert.Equal(t, ErrCodeValidationError, e.Code)
-				assert.Equal(t, field, e.Details["field"])
-			})
-
-			t.Run(flagLabel+"/test_top/"+field, func(t *testing.T) {
-				rr := f.ownerReq(t, http.MethodPost, base+"/test", map[string]any{
-					"steps":     validSteps,
-					"on_failed": store.MessagePolicyOutcomeReject,
-					field:       "retired-value",
-					"sample":    map[string]any{"surface": store.MessagePolicySurfaceAgentToUser, "body": "hi"},
-				})
-				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-				e := raDecodeErr(t, rr)
-				assert.Equal(t, ErrCodeValidationError, e.Code)
-				assert.Equal(t, field, e.Details["field"])
-			})
-
-			t.Run(flagLabel+"/test_nested/"+field, func(t *testing.T) {
-				rr := f.ownerReq(t, http.MethodPost, base+"/test", map[string]any{
-					"policy": map[string]any{
-						"steps":     validSteps,
-						"on_failed": store.MessagePolicyOutcomeReject,
-						field:       "retired-value",
-					},
-					"sample": map[string]any{"surface": store.MessagePolicySurfaceAgentToUser, "body": "hi"},
-				})
-				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-				e := raDecodeErr(t, rr)
-				assert.Equal(t, ErrCodeValidationError, e.Code)
-				assert.Equal(t, "policy."+field, e.Details["field"])
-			})
-		}
-
-		// Retired legacy /test synthetic judgment sample fields.
-		for _, sampleField := range []string{"judgments", "judgment_flags", "judgment_labels"} {
-			t.Run(flagLabel+"/test_sample/"+sampleField, func(t *testing.T) {
-				rr := f.ownerReq(t, http.MethodPost, base+"/"+chainPol.ID+"/test", map[string]any{
-					"sample": map[string]any{
-						"surface":   store.MessagePolicySurfaceAgentToUser,
-						"body":      "hi",
-						sampleField: map[string]any{"q1": true},
-					},
-				})
-				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-				e := raDecodeErr(t, rr)
-				assert.Equal(t, ErrCodeValidationError, e.Code)
-				assert.Equal(t, "sample."+sampleField, e.Details["field"])
-			})
-		}
-	}
-}
-
-// TestMessagePolicyLegacyRA_OldFormatReadOnlyAndInPlaceReplacement verifies the
-// complete R-A contract for existing old-format (chain == NULL) rows:
-//   - GET omits steps, chain_source, and needs_reauthoring; keeps legacy rule visible;
-//   - enable/disable-only PATCH succeeds with chains ON or OFF;
-//   - partial PATCH without steps returns 400 validation_error;
-//   - /test on old-format row without steps override returns 400 validation_error;
-//   - full-steps replacement requires expected_revision (missing -> 400, stale -> 409,
-//     matching -> 200 with fail-closed sentinel, cleared system_one_refs, no auto-derivation,
-//     and runtime evaluation switched to the new steps).
-func TestMessagePolicyLegacyRA_OldFormatReadOnlyAndInPlaceReplacement(t *testing.T) {
-	f := newMPLegacyRAFixture(t, true, true)
-	ctx := context.Background()
-	base := f.basePath()
-
-	legacy := &store.MessagePolicy{
-		ProjectID:         f.project.ID,
-		Name:              "ra-old-format",
-		Enabled:           true,
-		Mode:              store.MessagePolicyModeEnforce,
-		Scope:             store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule:     `message.body.contains("OLD_TOKEN")`,
-		SystemOneRefs:     []string{"stale-inst"},
-		OnFailed:          store.MessagePolicyOutcomeReject,
-		RejectReason:      "Old format rejected",
-		RejectRemediation: "Old remediation",
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacy))
-	require.Equal(t, int64(1), legacy.Revision)
-
-	// 1. GET returns read-only old-format shape: no steps, no chain_source, needs_reauthoring: true.
-	getRec := f.ownerReq(t, http.MethodGet, base+"/"+legacy.ID, nil)
-	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
-	rawBody := getRec.Body.String()
-	assert.NotContains(t, rawBody, `"steps"`)
-	assert.NotContains(t, rawBody, `"chain_source"`)
-	assert.Contains(t, rawBody, `"needs_reauthoring":true`)
-	var got MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &got))
-	assert.True(t, got.NeedsReauthoring)
-	assert.Equal(t, `message.body.contains("OLD_TOKEN")`, got.ViolationRule)
-	assert.Equal(t, "Old format rejected", got.RejectReason)
-	assert.Equal(t, "Old remediation", got.RejectRemediation)
-
-	// 2. Runtime evaluation of the old-format row works unchanged (even with chains OFF).
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, false)
-	sendRec := f.sendOutbound(t, "leaking OLD_TOKEN")
-	require.Equal(t, http.StatusUnprocessableEntity, sendRec.Code, sendRec.Body.String())
-	assert.Contains(t, sendRec.Body.String(), "Old format rejected")
-
-	// 3. Enable/disable-only PATCH succeeds with chains OFF (rev 1 -> 2 -> 3).
-	disabled := false
-	enabled := true
-	disRec := f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{Enabled: &disabled})
-	require.Equal(t, http.StatusOK, disRec.Code, disRec.Body.String())
-	var disResp MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(disRec.Body.Bytes(), &disResp))
-	assert.False(t, disResp.Enabled)
-	assert.Equal(t, int64(2), disResp.Revision)
-
-	enRec := f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{Enabled: &enabled})
-	require.Equal(t, http.StatusOK, enRec.Code, enRec.Body.String())
-	var enResp MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(enRec.Body.Bytes(), &enResp))
-	assert.True(t, enResp.Enabled)
-	assert.Equal(t, int64(3), enResp.Revision)
-
-	// 4. Chains OFF: no legacy authoring fallback; POST/PATCH-steps/test all return 400 experiment_disabled.
-	newSteps := []store.MessagePolicyStep{
-		{ID: "v_new", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `message.body.contains("NEW_TOKEN")`},
-	}
-	assertExpDisabled := func(t *testing.T, rr *httptest.ResponseRecorder) {
-		t.Helper()
-		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-		assert.Equal(t, ErrCodeExperimentDisabled, raDecodeErr(t, rr).Code)
-	}
-	assertExpDisabled(t, f.ownerReq(t, http.MethodPost, base, CreateMessagePolicyRequest{
-		Name:     "blocked-when-chains-off",
-		Scope:    store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		Steps:    newSteps,
-		OnFailed: store.MessagePolicyOutcomeReject,
-	}))
-	assertExpDisabled(t, f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-		Steps:            &newSteps,
-		ExpectedRevision: 3,
-	}))
-	assertExpDisabled(t, f.ownerReq(t, http.MethodPost, base+"/test", TestMessagePolicyRequest{
-		Steps:    newSteps,
-		OnFailed: store.MessagePolicyOutcomeReject,
-		Sample:   &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "NEW_TOKEN"},
-	}))
-	assertExpDisabled(t, f.ownerReq(t, http.MethodPost, base+"/"+legacy.ID+"/test", TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "OLD_TOKEN"},
-	}))
-
-	// 5. Turn chains ON: partial edits on old-format row without steps -> 400 validation_error.
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, true)
-	desc := "cannot edit description on legacy row"
-	shadowMode := store.MessagePolicyModeShadow
-	newReason := "cannot edit reason alone"
-	for _, tc := range []struct {
-		name string
-		req  PatchMessagePolicyRequest
-	}{
-		{"description_only", PatchMessagePolicyRequest{Description: &desc}},
-		{"mode_only", PatchMessagePolicyRequest{Mode: &shadowMode}},
-		{"reject_reason_only", PatchMessagePolicyRequest{RejectReason: &newReason}},
-		{"enabled_plus_description", PatchMessagePolicyRequest{Enabled: &disabled, Description: &desc}},
-	} {
-		t.Run("partial_legacy_patch_rejected/"+tc.name, func(t *testing.T) {
-			rr := f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, tc.req)
+	// Retired top-level fields on POST, PATCH (chain & legacy), and /test (top-level & nested policy.*).
+	for _, field := range []string{"violation_rule", "system_one_rule", "chain_source"} {
+		t.Run("create/"+field, func(t *testing.T) {
+			body := map[string]any{
+				"name":      "ra-retired-" + field,
+				"scope":     map[string]any{"surfaces": []string{store.MessagePolicySurfaceAgentToUser}},
+				"steps":     validSteps,
+				"on_failed": store.MessagePolicyOutcomeReject,
+				field:       "retired-value",
+			}
+			rr := f.ownerReq(t, http.MethodPost, base, body)
 			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-			assert.Equal(t, ErrCodeValidationError, raDecodeErr(t, rr).Code)
+			e := raDecodeErr(t, rr)
+			assert.Equal(t, ErrCodeValidationError, e.Code)
+			assert.Equal(t, field, e.Details["field"])
+		})
+
+		t.Run("patch_chain/"+field, func(t *testing.T) {
+			rr := f.ownerReq(t, http.MethodPatch, base+"/"+chainPol.ID, map[string]any{field: "retired-value"})
+			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			e := raDecodeErr(t, rr)
+			assert.Equal(t, ErrCodeValidationError, e.Code)
+			assert.Equal(t, field, e.Details["field"])
+		})
+
+		t.Run("patch_legacy/"+field, func(t *testing.T) {
+			rr := f.ownerReq(t, http.MethodPatch, base+"/"+legacyPol.ID, map[string]any{field: "retired-value"})
+			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			e := raDecodeErr(t, rr)
+			assert.Equal(t, ErrCodeValidationError, e.Code)
+			assert.Equal(t, field, e.Details["field"])
+		})
+
+		t.Run("test_top/"+field, func(t *testing.T) {
+			rr := f.ownerReq(t, http.MethodPost, base+"/test", map[string]any{
+				"steps":     validSteps,
+				"on_failed": store.MessagePolicyOutcomeReject,
+				field:       "retired-value",
+				"sample":    map[string]any{"surface": store.MessagePolicySurfaceAgentToUser, "body": "hi"},
+			})
+			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			e := raDecodeErr(t, rr)
+			assert.Equal(t, ErrCodeValidationError, e.Code)
+			assert.Equal(t, field, e.Details["field"])
+		})
+
+		t.Run("test_nested/"+field, func(t *testing.T) {
+			rr := f.ownerReq(t, http.MethodPost, base+"/test", map[string]any{
+				"policy": map[string]any{
+					"steps":     validSteps,
+					"on_failed": store.MessagePolicyOutcomeReject,
+					field:       "retired-value",
+				},
+				"sample": map[string]any{"surface": store.MessagePolicySurfaceAgentToUser, "body": "hi"},
+			})
+			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			e := raDecodeErr(t, rr)
+			assert.Equal(t, ErrCodeValidationError, e.Code)
+			assert.Equal(t, "policy."+field, e.Details["field"])
 		})
 	}
 
-	// /test on old-format row without steps override -> 400 validation_error (field: steps).
-	legacyTestRec := f.ownerReq(t, http.MethodPost, base+"/"+legacy.ID+"/test", TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "OLD_TOKEN"},
-	})
-	require.Equal(t, http.StatusBadRequest, legacyTestRec.Code, legacyTestRec.Body.String())
-	assert.Equal(t, ErrCodeValidationError, raDecodeErr(t, legacyTestRec).Code)
-	assert.Equal(t, "steps", raDecodeErr(t, legacyTestRec).Details["field"])
-
-	// 6. Full-steps replacement on old-format row requires expected_revision:
-	//    omitted -> 400 validation_error (field: expected_revision); stale -> 409 revision_conflict.
-	missingRevRec := f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-		Steps: &newSteps,
-	})
-	require.Equal(t, http.StatusBadRequest, missingRevRec.Code, missingRevRec.Body.String())
-	missingErr := raDecodeErr(t, missingRevRec)
-	assert.Equal(t, ErrCodeValidationError, missingErr.Code)
-	assert.Equal(t, "expected_revision", missingErr.Details["field"])
-
-	staleRevRec := f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-		Steps:            &newSteps,
-		ExpectedRevision: 2, // current is 3
-	})
-	require.Equal(t, http.StatusConflict, staleRevRec.Code, staleRevRec.Body.String())
-	assert.Equal(t, ErrCodeRevisionConflict, raDecodeErr(t, staleRevRec).Code)
-
-	// 7. Valid full-steps replacement with matching expected_revision=3 and companion fields
-	//    succeeds (200), clears needs_reauthoring, writes fail-closed sentinel, clears
-	//    system_one_refs, bumps revision 3 -> 4, and does NOT auto-derive steps from the old rule.
-	newDesc := "Replaced in place with chain steps"
-	newRejectReason := "New chain default reason"
-	newRejectRemediation := "New chain default remediation"
-	replaceRec := f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-		Description:       &newDesc,
-		Steps:             &newSteps,
-		RejectReason:      &newRejectReason,
-		RejectRemediation: &newRejectRemediation,
-		ExpectedRevision:  3,
-	})
-	require.Equal(t, http.StatusOK, replaceRec.Code, replaceRec.Body.String())
-	assert.NotContains(t, replaceRec.Body.String(), `"needs_reauthoring"`)
-	var replaced MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(replaceRec.Body.Bytes(), &replaced))
-	assert.Equal(t, int64(4), replaced.Revision)
-	assert.False(t, replaced.NeedsReauthoring)
-	assert.Equal(t, newDesc, replaced.Description)
-	assert.Equal(t, newRejectReason, replaced.RejectReason)
-	assert.Equal(t, newRejectRemediation, replaced.RejectRemediation)
-	assert.Equal(t, newSteps, replaced.Steps)
-	assert.Empty(t, replaced.SystemOneRefs)
-	assert.Empty(t, replaced.ViolationRule)
-
-	stored, err := f.s.GetMessagePolicy(ctx, legacy.ID)
-	require.NoError(t, err)
-	require.NotNil(t, stored.Chain)
-	assert.Equal(t, newSteps, stored.Chain.Steps)
-	assert.Equal(t, messagepolicy.ChainLegacySentinelViolationRule, stored.ViolationRule)
-	assert.Empty(t, stored.SystemOneRefs)
-
-	// Runtime evaluation now uses NEW_TOKEN (OLD_TOKEN is admitted, NEW_TOKEN is rejected).
-	oldSend := f.sendOutbound(t, "contains OLD_TOKEN only")
-	require.Equal(t, http.StatusOK, oldSend.Code, oldSend.Body.String())
-
-	newSend := f.sendOutbound(t, "contains NEW_TOKEN")
-	require.Equal(t, http.StatusUnprocessableEntity, newSend.Code, newSend.Body.String())
-
-	// 8. O3: Replacing a legacy row with RejectReason="Old" using PATCH {steps, expected_revision}
-	//    with NO reject_* fields clears chain-level reasons (does not inherit legacy RejectReason)
-	//    and never exposes the downgrade sentinel.
-	t.Run("replace_legacy_omitting_reject_defaults_clears_chain_reason", func(t *testing.T) {
-		legacyWithOldReason := &store.MessagePolicy{
-			ProjectID:         f.project.ID,
-			Name:              "ra-old-reason-omit",
-			Enabled:           true,
-			Mode:              store.MessagePolicyModeEnforce,
-			Scope:             store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule:     `message.body.contains("OLD")`,
-			OnFailed:          store.MessagePolicyOutcomeReject,
-			RejectReason:      "Old",
-			RejectRemediation: "Old remediation",
-		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyWithOldReason))
-
-		repRec := f.ownerReq(t, http.MethodPatch, base+"/"+legacyWithOldReason.ID, PatchMessagePolicyRequest{
-			Steps:            &newSteps,
-			ExpectedRevision: 1,
+	// Retired legacy /test synthetic judgment sample fields.
+	for _, sampleField := range []string{"judgments", "judgment_flags", "judgment_labels"} {
+		t.Run("test_sample/"+sampleField, func(t *testing.T) {
+			rr := f.ownerReq(t, http.MethodPost, base+"/"+chainPol.ID+"/test", map[string]any{
+				"sample": map[string]any{
+					"surface":   store.MessagePolicySurfaceAgentToUser,
+					"body":      "hi",
+					sampleField: map[string]any{"q1": true},
+				},
+			})
+			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			e := raDecodeErr(t, rr)
+			assert.Equal(t, ErrCodeValidationError, e.Code)
+			assert.Equal(t, "sample."+sampleField, e.Details["field"])
 		})
-		require.Equal(t, http.StatusOK, repRec.Code, repRec.Body.String())
-		assert.NotContains(t, repRec.Body.String(), "requires a newer Hub")
-		assert.NotContains(t, repRec.Body.String(), `"needs_reauthoring"`)
-		var repResp MessagePolicyResponse
-		require.NoError(t, json.Unmarshal(repRec.Body.Bytes(), &repResp))
-		assert.Empty(t, repResp.RejectReason)
-		assert.Empty(t, repResp.RejectRemediation)
-
-		storedRep, err := f.s.GetMessagePolicy(ctx, legacyWithOldReason.ID)
-		require.NoError(t, err)
-		require.NotNil(t, storedRep.Chain)
-		assert.Empty(t, storedRep.Chain.RejectReason)
-		assert.Empty(t, storedRep.Chain.RejectRemediation)
-	})
-
-	// 9. Delete of an old-format row succeeds even with chains OFF.
-	legacyToDelete := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "ra-old-delete",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeShadow,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `false`,
-		OnFailed:      store.MessagePolicyOutcomeAdmit,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyToDelete))
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, false)
-	delRec := f.ownerReq(t, http.MethodDelete, base+"/"+legacyToDelete.ID, nil)
-	assert.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
 }
