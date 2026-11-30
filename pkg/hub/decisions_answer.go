@@ -752,6 +752,9 @@ func (s *Server) publishDecisionResponse(ctx context.Context, m *store.Message, 
 	pubCtx := context.WithoutCancel(ctx)
 	opt := withDecisionEvent(&decisionEventPayload{Response: &view})
 	s.touchConversationActivity(pubCtx, m.ThreadID, m.ID)
+	if strings.HasPrefix(m.Sender, "user:") {
+		s.autoAdvanceSenderReadState(pubCtx, m.SenderID, m.ThreadID, m.ID)
+	}
 	s.events.PublishUserMessage(pubCtx, m, nil, nil, opt)
 	if !strings.HasPrefix(m.ThreadID, "dm:") {
 		s.fanOutThreadMessageToMembersAsync(pubCtx, m, nil, nil, opt)
