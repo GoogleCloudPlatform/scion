@@ -888,7 +888,7 @@ func TestTriggerSimulate(t *testing.T) {
 		// CanDelegate(AgentRoleFull) -> canAgentDelegateToAgent returns Allowed=false and reaches
 		// the MH1b emitMutationAudit guard in action_dispatch_agent.go:850-861).
 		deactivated, err := f.store.DeactivateDelegationEdge(ctx, store.DelegationPrincipalAgent, agentCD.ID, cdInitEdgeID, store.Deactivation{
-			Cause: store.EdgeDeactivationProvenanceAdopted,
+			Cause: store.EdgeDeactivationReincarnateReplaced,
 			OpID:  "sim-cd-narrow",
 		})
 		require.NoError(t, err)
