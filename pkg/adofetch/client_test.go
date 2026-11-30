@@ -1,0 +1,557 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package adofetch_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch/adofake"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
+)
+
+const (
+	testSHA1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testSHA2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	testSHA3 = "cccccccccccccccccccccccccccccccccccccccc"
+	testTagO = "dddddddddddddddddddddddddddddddddddddddd"
+	testTree = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+)
+
+func newTestClient(fake *adofake.Server, extraAllowed ...string) *adofetch.Client {
+	return adofetch.New(adofetch.Options{
+		Endpoint: adofetch.Endpoint{
+			APIBase:           "https://dev.azure.com",
+			WebHost:           "dev.azure.com",
+			ExtraAllowedHosts: extraAllowed,
+		},
+		Doer:     fake.Doer(extraAllowed...),
+		Cooldown: scmfetch.NewCooldown(nil),
+	})
+}
+
+func testLimits() scmfetch.Limits {
+	return scmfetch.Limits{
+		MaxFiles:     100,
+		MaxNameBytes: 4096,
+		MaxFileBytes: 1 << 20,
+		MaxTotal:     4 << 20,
+		MaxDownload:  4 << 20,
+		MaxUnpacked:  8 << 20,
+		OnSymlink:    scmfetch.PolicySkip,
+		OnSubmodule:  scmfetch.PolicySkip,
+	}
+}
+
+func TestDefaultEndpointAllowedHosts(t *testing.T) {
+	ep := adofetch.DefaultEndpoint()
+	got := ep.AllowedHosts()
+	if len(got) != 1 || got[0] != "dev.azure.com" {
+		t.Fatalf("DefaultEndpoint().AllowedHosts() = %v, want [dev.azure.com]", got)
+	}
+}
+
+func TestResolveRef_DefaultBranchTagAnnotatedAndSHA(t *testing.T) {
+	fake := adofake.New()
+	defer fake.Close()
+
+	repo := adofake.NewRepo("acme", "proj", "repo")
+	repo.DefaultBranch = "main"
+	repo.Branches["main"] = testSHA1
+	repo.Branches["release/2026/q4"] = testSHA2
+	repo.Tags["v1.0.0"] = testSHA2
+	repo.AnnotatedTags["v2.0.0"] = [2]string{testTagO, testSHA3}
+	repo.AddCommit(testSHA1, map[string][]byte{"README.md": []byte("main")})
+	repo.AddCommit(testSHA2, map[string][]byte{"README.md": []byte("rel")})
+	repo.AddCommit(testSHA3, map[string][]byte{"README.md": []byte("v2")})
+	fake.AddRepo(repo)
+
+	client := newTestClient(fake)
+	ctx := context.Background()
+
+	t.Run("default branch", func(t *testing.T) {
+		src, err := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo")
+		if err != nil {
+			t.Fatalf("ParseWebURL: %v", err)
+		}
+		res, outSrc, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
+		if err != nil {
+			t.Fatalf("ResolveRef: %v", err)
+		}
+		if res.CommitSHA != testSHA1 || res.Kind != scmfetch.RefDefault || outSrc.Ref != "main" {
+			t.Errorf("got (%+v, %+v), want sha=%s default main", res, outSrc, testSHA1)
+		}
+	})
+
+	t.Run("slashed branch", func(t *testing.T) {
+		src, err := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBrelease/2026/q4")
+		if err != nil {
+			t.Fatalf("ParseWebURL: %v", err)
+		}
+		res, _, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
+		if err != nil {
+			t.Fatalf("ResolveRef: %v", err)
+		}
+		if res.CommitSHA != testSHA2 || res.Kind != scmfetch.RefBranch {
+			t.Errorf("got %+v, want sha=%s branch", res, testSHA2)
+		}
+	})
+
+	t.Run("lightweight tag", func(t *testing.T) {
+		src, err := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GTv1.0.0")
+		if err != nil {
+			t.Fatalf("ParseWebURL: %v", err)
+		}
+		res, _, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
+		if err != nil {
+			t.Fatalf("ResolveRef: %v", err)
+		}
+		if res.CommitSHA != testSHA2 || res.Kind != scmfetch.RefTag {
+			t.Errorf("got %+v, want sha=%s tag", res, testSHA2)
+		}
+	})
+
+	t.Run("annotated tag uses peeledObjectId", func(t *testing.T) {
+		src, err := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GTv2.0.0")
+		if err != nil {
+			t.Fatalf("ParseWebURL: %v", err)
+		}
+		res, _, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
+		if err != nil {
+			t.Fatalf("ResolveRef: %v", err)
+		}
+		if res.CommitSHA != testSHA3 || res.Kind != scmfetch.RefTag {
+			t.Errorf("got %+v, want peeled sha=%s tag", res, testSHA3)
+		}
+	})
+
+	t.Run("commit SHA", func(t *testing.T) {
+		src, err := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GC" + testSHA1)
+		if err != nil {
+			t.Fatalf("ParseWebURL: %v", err)
+		}
+		res, _, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
+		if err != nil {
+			t.Fatalf("ResolveRef: %v", err)
+		}
+		if res.CommitSHA != testSHA1 || res.Kind != scmfetch.RefSHA {
+			t.Errorf("got %+v, want sha=%s RefSHA", res, testSHA1)
+		}
+	})
+}
+
+func TestListTree_SubPathSizesAndPolicies(t *testing.T) {
+	fake := adofake.New()
+	defer fake.Close()
+
+	repo := adofake.NewRepo("acme", "proj", "repo")
+	repo.Branches["main"] = testSHA1
+	c := repo.AddCommit(testSHA1, map[string][]byte{
+		"templates/go/main.go": []byte("package main\n"),
+		"other/ignore.txt":     []byte("other"),
+	})
+	c.TreeSHA = testTree
+	f := c.Files["templates/go/main.go"]
+	f.IncludeSize = true
+	c.Files["templates/go/main.go"] = f
+	c.Files["templates/go/link"] = adofake.FileEntry{Content: []byte("main.go"), IsSymLink: true}
+	c.Files["templates/go/submod"] = adofake.FileEntry{Content: []byte("sub"), Type: "commit"}
+	fake.AddRepo(repo)
+
+	client := newTestClient(fake)
+	src, err := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?path=/templates/go&version=GBmain")
+	if err != nil {
+		t.Fatalf("ParseWebURL: %v", err)
+	}
+
+	tree, err := client.ListTree(context.Background(), src, testSHA1, scmfetch.Credential{}, testLimits())
+	if err != nil {
+		t.Fatalf("ListTree: %v", err)
+	}
+	if len(tree.Files) != 1 || tree.Files[0].Path != "main.go" || tree.Files[0].Size != int64(len("package main\n")) {
+		t.Fatalf("ListTree files = %+v, want single main.go with size", tree.Files)
+	}
+	if tree.Files[0].BlobSHA != adofake.GitBlobSHA([]byte("package main\n")) {
+		t.Errorf("BlobSHA = %q, want %q", tree.Files[0].BlobSHA, adofake.GitBlobSHA([]byte("package main\n")))
+	}
+
+	// PolicyReject on symlink.
+	lim := testLimits()
+	lim.OnSymlink = scmfetch.PolicyReject
+	_, err = client.ListTree(context.Background(), src, testSHA1, scmfetch.Credential{}, lim)
+	assertErrorKind(t, err, scmfetch.KindUnsupportedContent)
+
+	// PolicyReject on submodule.
+	lim = testLimits()
+	lim.OnSubmodule = scmfetch.PolicyReject
+	_, err = client.ListTree(context.Background(), src, testSHA1, scmfetch.Credential{}, lim)
+	assertErrorKind(t, err, scmfetch.KindUnsupportedContent)
+}
+
+func TestFetchFile_BlobObjectIDAndVerification(t *testing.T) {
+	fake := adofake.New()
+	defer fake.Close()
+
+	content := []byte("hello from ado blob\n")
+	repo := adofake.NewRepo("acme", "proj", "repo")
+	repo.Private = true
+	repo.AcceptedTokens = []string{"fake-ado-pat-value"}
+	repo.Branches["main"] = testSHA1
+	repo.AddCommit(testSHA1, map[string][]byte{"dir/hello.txt": content})
+	fake.AddRepo(repo)
+
+	client := newTestClient(fake)
+	src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?path=/dir&version=GBmain")
+	cred := scmfetch.Credential{Token: "fake-ado-pat-value", Kind: scmfetch.CredSecret, Scope: "azuredevops:secret:abc"}
+
+	var out bytes.Buffer
+	file := scmfetch.File{
+		Path:    "hello.txt",
+		Size:    -1,
+		BlobSHA: adofake.GitBlobSHA(content),
+	}
+	if err := client.FetchFile(context.Background(), src, testSHA1, file, cred, &out); err != nil {
+		t.Fatalf("FetchFile: %v", err)
+	}
+	if out.String() != string(content) {
+		t.Errorf("content = %q, want %q", out.String(), string(content))
+	}
+
+	// Verify Basic ":PAT" auth and blobs/{objectId}?$format=octetstream endpoint.
+	reqs := fake.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("expected 1 request, got %d", len(reqs))
+	}
+	if reqs[0].Authorization != scm.AzureDevOps.APIAuth("fake-ado-pat-value") {
+		t.Errorf("Authorization = %q, want Basic :PAT", reqs[0].Authorization)
+	}
+	if !strings.Contains(reqs[0].Path, "/blobs/"+file.BlobSHA) {
+		t.Errorf("Path = %q, want /blobs/%s", reqs[0].Path, file.BlobSHA)
+	}
+
+	// Tampered blob SHA must fail as KindUpstream.
+	badFile := scmfetch.File{
+		Path:    "hello.txt",
+		Size:    -1,
+		BlobSHA: adofake.GitBlobSHA([]byte("wrong")),
+	}
+	var out2 bytes.Buffer
+	err := client.FetchFile(context.Background(), src, testSHA1, badFile, cred, &out2)
+	if err == nil {
+		t.Fatal("expected error for wrong blob SHA")
+	}
+}
+
+func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
+	t.Run("private repo via legacy visualstudio.com URL", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Private = true
+		repo.AcceptedTokens = []string{"fake-ado-pat-123"}
+		repo.Branches["main"] = testSHA1
+		c := repo.AddCommit(testSHA1, map[string][]byte{
+			"tmpl/scion-template.yaml": []byte("name: demo\n"),
+			"tmpl/scripts/run.sh":      []byte("#!/bin/sh\n"),
+		})
+		sh := c.Files["tmpl/scripts/run.sh"]
+		sh.Mode = 0o755
+		c.Files["tmpl/scripts/run.sh"] = sh
+		fake.AddRepo(repo)
+
+		reg := scmfetch.NewRegistry(nil)
+		adofetch.Register(reg, newTestClient(fake))
+
+		f, src, err := reg.ForURL("https://acme.visualstudio.com/proj/_git/repo?path=/tmpl&version=GBmain")
+		if err != nil {
+			t.Fatalf("Registry.ForURL: %v", err)
+		}
+
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		cred := scmfetch.Credential{Token: "fake-ado-pat-123", Kind: scmfetch.CredSecret}
+		res, err := f.FetchFolder(context.Background(), src, cred, root, testLimits())
+		if err != nil {
+			t.Fatalf("FetchFolder: %v", err)
+		}
+		if res.Strategy != scmfetch.StrategyZip || res.Files != 2 || res.CommitSHA != testSHA1 {
+			t.Errorf("FolderResult = %+v, want zip, 2 files, sha=%s", res, testSHA1)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "scion-template.yaml"))
+		if err != nil || string(got) != "name: demo\n" {
+			t.Fatalf("scion-template.yaml = %q, err=%v", string(got), err)
+		}
+	})
+
+	t.Run("203 HTML sign-in page classifies as auth_rejected without leaking token", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Private = true
+		repo.SignInOnUnauth = true
+		repo.Branches["main"] = testSHA1
+		fake.AddRepo(repo)
+
+		client := newTestClient(fake)
+		src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBmain")
+		const secretPAT = "super-secret-ado-pat-999"
+		cred := scmfetch.Credential{Token: secretPAT, Kind: scmfetch.CredSecret}
+
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		_, err = client.FetchFolder(context.Background(), src, cred, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindAuthRejected)
+		if strings.Contains(err.Error(), secretPAT) {
+			t.Errorf("error leaked PAT: %q", err.Error())
+		}
+	})
+
+	t.Run("tampered zip content fails blob verification and cleans up", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Branches["main"] = testSHA1
+		c := repo.AddCommit(testSHA1, map[string][]byte{
+			"a.txt": []byte("expected"),
+		})
+		fe := c.Files["a.txt"]
+		fe.ArchiveContent = []byte("tampered")
+		c.Files["a.txt"] = fe
+		fake.AddRepo(repo)
+
+		client := newTestClient(fake)
+		src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBmain")
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		_, err = client.FetchFolder(context.Background(), src, scmfetch.Credential{}, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindUpstream)
+		entries, _ := os.ReadDir(dir)
+		if len(entries) != 0 {
+			t.Errorf("expected empty dir after failed fetch, got %d entries", len(entries))
+		}
+	})
+
+	t.Run("zip-slip in zip archive fails and cleans up", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Branches["main"] = testSHA1
+		c := repo.AddCommit(testSHA1, map[string][]byte{"ok.txt": []byte("ok")})
+		c.ExtraZipEntries = []adofake.ZipEntry{
+			{Name: "../escape.txt", Body: []byte("evil"), Mode: 0o644},
+		}
+		fake.AddRepo(repo)
+
+		client := newTestClient(fake)
+		src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBmain")
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		_, err = client.FetchFolder(context.Background(), src, scmfetch.Credential{}, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindUnsupportedContent)
+		entries, _ := os.ReadDir(dir)
+		if len(entries) != 0 {
+			t.Errorf("expected empty dir after zip-slip failure, got %d entries", len(entries))
+		}
+	})
+
+	t.Run("redirect to allowlisted host strips Authorization; non-allowlisted fails unreachable", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Private = true
+		repo.AcceptedTokens = []string{"fake-pat-redir"}
+		repo.Branches["main"] = testSHA1
+		repo.AddCommit(testSHA1, map[string][]byte{"a.txt": []byte("hello")})
+		fake.AddRepo(repo)
+
+		// Redirect to an unallowlisted host must fail as KindUnreachable without
+		// ever contacting that host.
+		evilHit := false
+		fake.AddHost("evil.example.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			evilHit = true
+			w.WriteHeader(http.StatusOK)
+		}))
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.Contains(r.URL.RawQuery, "format=zip") {
+				http.Redirect(w, r, "https://evil.example.com/archive.zip", http.StatusFound)
+				return true
+			}
+			return false
+		})
+
+		client := newTestClient(fake)
+		src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBmain")
+		cred := scmfetch.Credential{Token: "fake-pat-redir", Kind: scmfetch.CredSecret}
+		dir := t.TempDir()
+		root, _ := os.OpenRoot(dir)
+		defer func() { _ = root.Close() }()
+
+		_, err := client.FetchFolder(context.Background(), src, cred, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindUnreachable)
+		if evilHit {
+			t.Fatal("non-allowlisted redirect host was contacted")
+		}
+
+		// Redirect to an extra allowlisted host MUST NOT carry Authorization.
+		fake.ResetRequests()
+		var gotAuthOnRedirect string
+		fake.AddHost("cdn.ado.test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAuthOnRedirect = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("not-a-zip"))
+		}))
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.Contains(r.URL.RawQuery, "format=zip") {
+				http.Redirect(w, r, "https://cdn.ado.test/archive.zip", http.StatusFound)
+				return true
+			}
+			return false
+		})
+
+		client2 := newTestClient(fake, "cdn.ado.test")
+		_, _ = client2.FetchFolder(context.Background(), src, cred, root, testLimits())
+		if gotAuthOnRedirect != "" {
+			t.Fatalf("redirect hop received Authorization header %q, want empty", gotAuthOnRedirect)
+		}
+	})
+}
+
+func TestClassifyStatus_AllCases(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	cred := scmfetch.Credential{Token: "fake-pat", Kind: scmfetch.CredSecret}
+
+	tests := []struct {
+		name      string
+		status    int
+		headers   http.Header
+		body      string
+		wantKind  scmfetch.Kind
+		wantRetry time.Duration
+	}{
+		{
+			name:     "203 HTML sign-in",
+			status:   http.StatusNonAuthoritativeInfo,
+			headers:  http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+			body:     "<!DOCTYPE html><html>Sign in</html>",
+			wantKind: scmfetch.KindAuthRejected,
+		},
+		{
+			name:     "200 HTML sign-in with UTF-8 BOM",
+			status:   http.StatusOK,
+			headers:  http.Header{},
+			body:     "\xef\xbb\xbf<!DOCTYPE html><html>Sign in</html>",
+			wantKind: scmfetch.KindAuthRejected,
+		},
+		{
+			name:     "401 unauthorized",
+			status:   http.StatusUnauthorized,
+			wantKind: scmfetch.KindAuthRejected,
+		},
+		{
+			name:     "403 forbidden",
+			status:   http.StatusForbidden,
+			wantKind: scmfetch.KindForbidden,
+		},
+		{
+			name:      "403 with X-RateLimit-Remaining 0",
+			status:    http.StatusForbidden,
+			headers:   http.Header{"X-RateLimit-Remaining": {"0"}, "Retry-After": {"45"}},
+			wantKind:  scmfetch.KindRateLimited,
+			wantRetry: 45 * time.Second,
+		},
+		{
+			name:      "429 with Retry-After",
+			status:    http.StatusTooManyRequests,
+			headers:   http.Header{"Retry-After": {"30"}},
+			wantKind:  scmfetch.KindRateLimited,
+			wantRetry: 30 * time.Second,
+		},
+		{
+			name:     "404 HTML unknown org is NotFound",
+			status:   http.StatusNotFound,
+			headers:  http.Header{"Content-Type": {"text/html"}},
+			body:     "<!DOCTYPE html><html>404</html>",
+			wantKind: scmfetch.KindNotFound,
+		},
+		{
+			name:      "503 with Retry-After",
+			status:    http.StatusServiceUnavailable,
+			headers:   http.Header{"Retry-After": {"10"}},
+			wantKind:  scmfetch.KindUpstream,
+			wantRetry: 10 * time.Second,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			se := adofetch.ClassifyStatus(tc.status, tc.headers, []byte(tc.body), "acme/proj/repo", cred, now)
+			if se.Kind != tc.wantKind {
+				t.Errorf("Kind = %q, want %q", se.Kind, tc.wantKind)
+			}
+			if tc.wantRetry > 0 && se.RetryAfter != tc.wantRetry {
+				t.Errorf("RetryAfter = %v, want %v", se.RetryAfter, tc.wantRetry)
+			}
+		})
+	}
+}
+
+func assertErrorKind(t *testing.T, err error, want scmfetch.Kind) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error with kind %q, got nil", want)
+	}
+	var se *scmfetch.Error
+	if !errors.As(err, &se) {
+		t.Fatalf("expected *scmfetch.Error, got %T: %v", err, err)
+	}
+	if se.Kind != want {
+		t.Fatalf("Error.Kind = %q, want %q (err: %v)", se.Kind, want, err)
+	}
+}

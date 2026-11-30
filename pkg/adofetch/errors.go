@@ -1,0 +1,147 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package adofetch
+
+import (
+	"bytes"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
+)
+
+// ClassifyStatus maps a non-2xx (or 203/HTML sign-in) Azure DevOps HTTP
+// status, allowlisted response headers, and bounded body snippet into a typed
+// *scmfetch.Error.
+//
+// Classification rules:
+//   - 429: KindRateLimited with RetryAfter derived from Retry-After or
+//     X-RateLimit-Reset / RateLimit-Reset.
+//   - 5xx: KindUpstream (preserving Retry-After if present).
+//   - 203 Non-Authoritative Information (Azure DevOps sign-in redirect/page):
+//     KindAuthRejected.
+//   - 404: KindNotFound (even when ADO returns an HTML 404 page for an
+//     unknown organization).
+//   - 401: KindAuthRejected.
+//   - 403: KindRateLimited if X-RateLimit-Remaining is "0" or Retry-After is
+//     set, else KindForbidden.
+//   - HTML response on any other non-404 status (e.g. 200/302 sign-in page):
+//     KindAuthRejected.
+//   - other: KindUpstream.
+func ClassifyStatus(status int, header http.Header, body []byte, repo string, cred scmfetch.Credential, now time.Time) *scmfetch.Error {
+	base := &scmfetch.Error{
+		Provider: scm.AzureDevOps,
+		Status:   status,
+		Repo:     repo,
+		CredKind: cred.Kind,
+		Hint:     cred.Hint,
+	}
+	if cred.IsAnonymous() {
+		base.CredKind = scmfetch.CredAnonymous
+	}
+
+	if status == http.StatusTooManyRequests {
+		base.Kind = scmfetch.KindRateLimited
+		base.RetryAfter = scmfetch.CooldownDuration(header, now)
+		return base
+	}
+
+	if status >= 500 && status <= 599 {
+		base.Kind = scmfetch.KindUpstream
+		if _, d, ok := scmfetch.ParseRetryAfterHeader(header, now); ok {
+			base.RetryAfter = d
+		}
+		return base
+	}
+
+	if status == http.StatusNonAuthoritativeInfo {
+		base.Kind = scmfetch.KindAuthRejected
+		return base
+	}
+
+	if status == http.StatusNotFound {
+		base.Kind = scmfetch.KindNotFound
+		return base
+	}
+
+	if status == http.StatusUnauthorized {
+		base.Kind = scmfetch.KindAuthRejected
+		return base
+	}
+
+	if status == http.StatusForbidden {
+		if isRateLimited(header) {
+			base.Kind = scmfetch.KindRateLimited
+			base.RetryAfter = scmfetch.CooldownDuration(header, now)
+			return base
+		}
+		base.Kind = scmfetch.KindForbidden
+		return base
+	}
+
+	if isHTMLResponse(header, body) {
+		base.Kind = scmfetch.KindAuthRejected
+		return base
+	}
+
+	base.Kind = scmfetch.KindUpstream
+	return base
+}
+
+// ClassifyRemoteFetchError maps a remotefetch error (or generic transport
+// error) into a typed *scmfetch.Error using Azure DevOps's status classifier.
+// Error strings never contain tokens, query strings, or redirect URLs.
+func ClassifyRemoteFetchError(err error, repo string, cred scmfetch.Credential, now time.Time) *scmfetch.Error {
+	return scmfetch.ClassifyRemoteFetchError(err, scm.AzureDevOps, repo, cred, now, ClassifyStatus)
+}
+
+func isRateLimited(header http.Header) bool {
+	if header == nil {
+		return false
+	}
+	for _, key := range []string{"X-RateLimit-Remaining", "RateLimit-Remaining"} {
+		if strings.TrimSpace(header.Get(key)) == "0" {
+			return true
+		}
+	}
+	if strings.TrimSpace(header.Get("Retry-After")) != "" {
+		return true
+	}
+	return false
+}
+
+func isHTMLResponse(header http.Header, body []byte) bool {
+	if header != nil {
+		ct := strings.ToLower(strings.TrimSpace(header.Get("Content-Type")))
+		if strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml+xml") {
+			return true
+		}
+	}
+	trimmed := bytes.TrimSpace(body)
+	// Strip UTF-8 BOM if present (observed on Azure DevOps HTML responses).
+	trimmed = bytes.TrimPrefix(trimmed, []byte{0xef, 0xbb, 0xbf})
+	trimmed = bytes.TrimSpace(trimmed)
+	if len(trimmed) == 0 {
+		return false
+	}
+	prefixLen := len(trimmed)
+	if prefixLen > 16 {
+		prefixLen = 16
+	}
+	lower := strings.ToLower(string(trimmed[:prefixLen]))
+	return strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html")
+}
