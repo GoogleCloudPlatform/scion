@@ -4,7 +4,7 @@ description: Connect external MCP clients and Scion harnesses to Scion agents fo
 ---
 
 :::caution[Experimental]
-The MCP server is gated by the `hub.mcp_server` [experiment](/scion/reference/experiments/) (off by default). While it is off, `/mcp` answers `404` and project visitors are not admitted to conversation message or watch routes. Because `hub.mcp_server` is classified `deny` for test-admin identities, a human hub administrator must enable it on the Hub.
+The MCP server is gated by the `hub.mcp_server` [experiment](/scion/reference/experiments/) (off by default). While it is off, `/mcp` and `GET /api/v1/users/me/messages/stream` answer `404` and project visitors are not admitted to conversation message, watch, or inbox stream routes. Because `hub.mcp_server` is classified `deny` for test-admin identities, a human hub administrator must enable it on the Hub.
 :::
 
 ## Overview
@@ -79,7 +79,7 @@ A linked project visitor authenticates with the `X-Scion-Federation-Token: <oidc
 
 Visitor capabilities on MCP match the Hub's visitor admission rules:
 
-- **Allowed:** `list_agents` (for granted projects), `send_message` using `{project, agent}` (returns `conversation_id` and `cursor`), and `read_messages`, `wait_for_messages`, `events/poll`, and `events/stream` on the visitor's own direct-message conversations.
+- **Allowed:** `list_agents` (for granted projects), `send_message` using `{project, agent}` (returns `conversation_id` and `cursor`), `read_messages`, `wait_for_messages`, `events/poll`, and `events/stream` (`conversation.message.created`) on the visitor's own direct-message conversations, and `inbox.message.created` (backed by `GET /api/v1/users/me/messages/stream`, which admits project visitors for their own DMs with agents in granted projects and terminates on grant revocation or user suspension).
 - **Not available / refused:** `list_conversations` returns a structured `not_available` result (visitors obtain `conversation_id` from `send_message`). Resource reads (`scion://conversations/...`) are refused (Hub `403`, JSON-RPC `-32023`), and `send_message` by `conversation_id`, another user's DM, and group conversations are refused (`403`).
 
 ## Harness configuration snippets
@@ -87,10 +87,10 @@ Visitor capabilities on MCP match the Hub's visitor admission rules:
 Built-in Scion harnesses (`claude`, `codex`, and `antigravity`) support Streamable HTTP MCP servers through the universal `mcp_servers` block in `scion-agent.yaml` (see [Agent Configuration](/scion/reference/agent-config/)). Always declare the bearer token as a [Scion secret](/scion/hosted/user/secrets/) (`secrets: [{key: SCION_MCP_TOKEN}]`) — never hardcode a token in a template or task prompt.
 
 :::note[Secret expansion in `mcp_servers.headers` depends on the harness]
-Scion stages `mcp_servers` verbatim into each harness's native config file and does **not** expand `${VAR}` placeholders in `headers` or `url` itself. Whether `${SCION_MCP_TOKEN}` in `headers` is expanded at runtime depends on the harness:
+Scion never expands `${VAR}` placeholders into literal secrets on disk. How `${SCION_MCP_TOKEN}` in `headers` is handled at runtime depends on the harness:
 
 - **`claude`:** `harnesses/claude/provision.py` writes `mcpServers` into `~/.claude.json` unchanged; Claude Code natively expands `${VAR}` in `headers` (verify end-to-end on your target Claude Code version).
-- **`codex`:** `harnesses/codex/provision.py` writes `headers` verbatim into Codex's static `http_headers` table in `~/.codex/config.toml`. Codex does **not** expand `${VAR}` inside `http_headers` — passing `"Bearer ${SCION_MCP_TOKEN}"` sends the literal string and gets `401`. Codex cannot use a secret-backed `Authorization` header through `mcp_servers.headers` today; use Codex's native `bearer_token_env_var` / `env_http_headers` in `~/.codex/config.toml` instead (shown below).
+- **`codex`:** `harnesses/codex/provision.py` translates `${VAR}` entries in `headers` into Codex's env-backed TOML fields in `~/.codex/config.toml` so token values never appear on disk: `Authorization: "Bearer ${VAR}"` becomes `bearer_token_env_var = "VAR"`, any other `${VAR}` header (such as `X-Scion-Federation-Token: "${SCION_FEDERATION_TOKEN}"`) becomes `env_http_headers = { "<Header>" = "VAR" }`, and literal headers stay in `http_headers`.
 - **`antigravity`:** `harnesses/antigravity/provision.py` writes `mcpServers` into `~/.gemini/config/mcp_config.json` unchanged. Antigravity's `mcp_config.json` does not document `${VAR}` expansion for `headers` (unverified); if your Antigravity build sends `${SCION_MCP_TOKEN}` literally, render `~/.gemini/config/mcp_config.json` from `$SCION_MCP_TOKEN` in a pre-start hook instead of committing a literal token.
 :::
 
@@ -111,28 +111,19 @@ mcp_servers:
 
 ### Codex (`codex`)
 
-Because `harnesses/codex/provision.py` emits static `http_headers` rather than `bearer_token_env_var` or `env_http_headers`, declare the secret in `scion-agent.yaml` and configure `[mcp_servers.scion]` directly in `~/.codex/config.toml` (for example via a pre-start hook):
+`harnesses/codex/provision.py` maps `Authorization: "Bearer ${SCION_MCP_TOKEN}"` to `bearer_token_env_var = "SCION_MCP_TOKEN"` (and any other `${VAR}` header to `env_http_headers`) in `~/.codex/config.toml`, so Codex uses the same `mcp_servers` block in `scion-agent.yaml`:
 
 ```yaml
 schema_version: "1"
 default_harness_config: codex
 secrets:
   - key: SCION_MCP_TOKEN
-```
-
-```toml
-# ~/.codex/config.toml
-[mcp_servers.scion]
-url = "https://mcp.example.com/mcp"
-bearer_token_env_var = "SCION_MCP_TOKEN"
-```
-
-For a federated visitor on Codex, use `env_http_headers` in `~/.codex/config.toml` instead of `bearer_token_env_var`:
-
-```toml
-[mcp_servers.scion]
-url = "https://mcp.example.com/mcp"
-env_http_headers = { "X-Scion-Federation-Token" = "SCION_FEDERATION_TOKEN" }
+mcp_servers:
+  scion:
+    transport: streamable-http
+    url: https://mcp.example.com/mcp
+    headers:
+      Authorization: "Bearer ${SCION_MCP_TOKEN}"
 ```
 
 ### Antigravity (`antigravity`)
@@ -154,7 +145,7 @@ mcp_servers:
 `harnesses/antigravity/provision.py` writes `headers` verbatim to `~/.gemini/config/mcp_config.json`. Confirm that your Antigravity build expands `${SCION_MCP_TOKEN}` in `headers`; otherwise render `~/.gemini/config/mcp_config.json` from the `SCION_MCP_TOKEN` environment variable in a pre-start hook.
 :::
 
-For a federated visitor client on Claude (or Antigravity when `${VAR}` expansion is supported), replace the `Authorization` header with `X-Scion-Federation-Token: "${SCION_FEDERATION_TOKEN}"` and declare `key: SCION_FEDERATION_TOKEN` under `secrets:`.
+For a federated visitor client on Claude or Codex (or Antigravity when `${VAR}` expansion is supported), replace the `Authorization` header with `X-Scion-Federation-Token: "${SCION_FEDERATION_TOKEN}"` and declare `key: SCION_FEDERATION_TOKEN` under `secrets:`.
 
 ## Tools
 
@@ -177,11 +168,13 @@ The server exposes two read-only resource templates matching `eventfeed` `resour
 
 The server advertises the `io.modelcontextprotocol/events` extension (SEP-3415) for programmatic clients that want real-time push delivery or cursor-based polling:
 
-- **`events/list`** — lists available event definitions. Currently advertises `conversation.message.created` (arguments: `conversation_id` required, `filter` optional `others` | `addressed` | `all`, delivery: `["poll", "push"]`).
-- **`events/poll`** — immediate cursor-based poll returning `{events, cursor, hasMore, truncated, nextPollMs}`.
-- **`events/stream`** — opens a long-lived SSE stream on the `POST /mcp` response emitting `notifications/events/active`, `notifications/events/event`, `notifications/events/heartbeat`, `notifications/events/error`, and `notifications/events/terminated` (for example on UAT revocation or lost project membership).
+- **`events/list`** — lists available event definitions:
+  - `conversation.message.created` (arguments: `conversation_id` required, `filter` optional `others` | `addressed` | `all`, delivery: `["poll", "push"]`) — durable, cursor-resumable per-conversation stream backed by `GET /api/v1/conversations/{id}/watch`.
+  - `inbox.message.created` (arguments: none, delivery: `["poll", "push"]`) — best-effort inbox-wide stream across all of the caller's conversations, backed by `GET /api/v1/users/me/messages/stream` (which admits interactive sessions, UATs with `inbox:read` plus the same per-message REST conversation read scopes, and project visitors for their own DMs with agents in granted projects).
+- **`events/poll`** — for `conversation.message.created`, performs an immediate cursor-based poll returning `{events, cursor, hasMore, truncated, nextPollMs}`. For `inbox.message.created` (which has no durable inbox cursor), verifies authorization and returns an empty `events` list with `cursor: null` (setting `truncated: true` if a cursor was supplied); use `events/stream` for live push.
+- **`events/stream`** — opens a long-lived SSE stream on the `POST /mcp` response emitting `notifications/events/active`, `notifications/events/event`, `notifications/events/heartbeat`, `notifications/events/error`, and `notifications/events/terminated` (for example on UAT revocation, lost project membership, or visitor grant revocation). For `inbox.message.created`, `active`, `event`, and `heartbeat` notifications all carry `cursor: null` (best-effort, no replay); each `inbox.message.created` occurrence carries `data.conversation_id` and `data.conversation_cursor` (that conversation's opaque `eventfeed` cursor) so clients can reconcile missed messages after a disconnect via `read_messages`, `wait_for_messages`, or `conversation.message.created`.
 
-Cursors are opaque Hub `eventfeed` cursors and are interchangeable across `send_message`, `read_messages`, `wait_for_messages`, `events/poll`, and `events/stream`, and across standalone replicas. Delivery is at-least-once and ordered within a conversation; deduplicate by `eventId` (or message `id`).
+Conversation cursors (`conversation.message.created` and `data.conversation_cursor` on `inbox.message.created`) are opaque Hub `eventfeed` cursors and are interchangeable across `send_message`, `read_messages`, `wait_for_messages`, `events/poll`, and `events/stream`, and across standalone replicas. Delivery for `conversation.message.created` is at-least-once and ordered within a conversation (deduplicate by `eventId` or message `id`), while `inbox.message.created` is best-effort (`cursor: null`) with per-conversation reconciliation via `conversation_cursor`.
 
 ## Request limits and security
 

@@ -71,5 +71,12 @@ func TestMCPServerDocsSnippets_LoadAsScionConfig(t *testing.T) {
 		if len(cfg.Secrets) == 0 || cfg.Secrets[0].Key == "" {
 			t.Errorf("snippet #%d (%s): expected non-empty Secrets[0].Key, got %+v", i+1, cfg.DefaultHarnessConfig, cfg.Secrets)
 		}
+		if len(cfg.MCPServers) == 0 {
+			t.Errorf("snippet #%d (%s): expected non-empty mcp_servers block", i+1, cfg.DefaultHarnessConfig)
+			continue
+		}
+		if err := api.ValidateMCPServers(cfg.MCPServers); err != nil {
+			t.Errorf("snippet #%d (%s): ValidateMCPServers failed: %v", i+1, cfg.DefaultHarnessConfig, err)
+		}
 	}
 }
