@@ -483,3 +483,65 @@ func safeDBStem(convID string) string {
 	}
 	return b.String() + "-" + suffix
 }
+
+// sanitizeSnapshotError strips materialized temp paths (dbPath, its agy-snap-*
+// parent directory, and workDir) from an error string before recording it in
+// session_meta.stats.parse_error so output is strictly deterministic across
+// distinct WorkDirs and never leaks host paths.
+func sanitizeSnapshotError(msg, dbPath, workDir, stableName string) string {
+	if msg == "" {
+		return ""
+	}
+	if stableName == "" {
+		stableName = "snapshot.db"
+	}
+	replacePathVariants := func(s, target, repl string) string {
+		if target == "" {
+			return s
+		}
+		candidates := []string{target}
+		if cleaned := filepath.Clean(target); cleaned != target {
+			candidates = append(candidates, cleaned)
+		}
+		if abs, err := filepath.Abs(target); err == nil && abs != target {
+			candidates = append(candidates, abs)
+		}
+		for _, c := range candidates {
+			s = strings.ReplaceAll(s, c, repl)
+			if slashed := filepath.ToSlash(c); slashed != c {
+				s = strings.ReplaceAll(s, slashed, repl)
+			}
+		}
+		return s
+	}
+
+	out := msg
+	if dbPath != "" {
+		out = replacePathVariants(out, dbPath+"-wal", stableName+"-wal")
+		out = replacePathVariants(out, dbPath, stableName)
+		out = replacePathVariants(out, filepath.Dir(dbPath), "<snapshot-dir>")
+	}
+	if workDir != "" {
+		out = replacePathVariants(out, workDir, "<workdir>")
+	}
+	// Strip any residual "agy-snap-<random>" token (e.g., if materializeSnapshot
+	// failed after MkdirTemp before returning dbPath, or via a symlinked root).
+	const prefix = "agy-snap-"
+	for {
+		idx := strings.Index(out, prefix)
+		if idx < 0 {
+			break
+		}
+		end := idx + len(prefix)
+		for end < len(out) {
+			b := out[end]
+			if (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_' || b == '.' {
+				end++
+				continue
+			}
+			break
+		}
+		out = out[:idx] + "<snapshot-dir>" + out[end:]
+	}
+	return out
+}

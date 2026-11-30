@@ -64,10 +64,16 @@ func FuzzAntigravityConverter(f *testing.F) {
 	_ = tw.Close()
 	craftedTar := craftedTarBuf.Bytes()
 
+	// Valid SQLite DB with wrong schema (passes PRAGMA integrity_check, fails agydecode).
+	wrongSchemaDB := buildSchemaDriftDBBytes(f, `CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER);`)
+	wrongSchemaTar := buildSyntheticRawCopyTar(f, wrongSchemaDB, nil)
+
 	// Valid DB & tar seeds across explicit and auto-sniffed snapshot methods.
 	f.Add(transcriptSeed, validDB, "1.5.18", uint8(1))         // vacuum_into
 	f.Add(transcriptSeed, validTarNoWAL, "1.5.18", uint8(2))   // raw_copy_tar (no WAL)
 	f.Add(transcriptSeed, validTarWithWAL, "1.5.18", uint8(2)) // raw_copy_tar (with WAL)
+	f.Add([]byte(nil), wrongSchemaDB, "1.5.18", uint8(1))      // valid SQLite, wrong schema (vacuum_into)
+	f.Add([]byte(nil), wrongSchemaTar, "1.5.18", uint8(2))     // valid SQLite, wrong schema (raw_copy_tar)
 	f.Add([]byte(nil), validDB, "", uint8(0))                  // auto-sniff + unknown version
 	f.Add([]byte(nil), craftedTar, "1.5.18", uint8(2))         // crafted symlink tar
 	f.Add([]byte(nil), validDB, "1.5.18", uint8(3))            // rejected raw_copy method
@@ -95,9 +101,9 @@ func FuzzAntigravityConverter(f *testing.F) {
 	})
 
 	f.Fuzz(func(t *testing.T, transcriptData []byte, dbData []byte, version string, methodIdx uint8) {
-		workDir := t.TempDir()
 		method := methods[int(methodIdx)%len(methods)]
 		makeInput := func() convert.Input {
+			workDir := t.TempDir()
 			var files []convert.File
 			if len(transcriptData) < 8 {
 				files = append(files, convert.File{

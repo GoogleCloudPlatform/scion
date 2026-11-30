@@ -1876,13 +1876,14 @@ func TestAntigravityConverter_HostilePendingBufferByteBudget(t *testing.T) {
 	}
 }
 
-// TestAntigravityConverter_UnverifiedForkDedupeAndVersionDetection verifies:
-//   - when Input.HarnessVersion is empty and no version is detected, cross-DB
-//     growth-delta and identity-key-bridging deduplication STILL work accurately
-//     while emitting token_status="unverified";
-//   - when Input.HarnessVersion is empty and a seekable transcript carries a
-//     verified version field, the converter detects it and emits "reported".
-func TestAntigravityConverter_UnverifiedForkDedupeAndVersionDetection(t *testing.T) {
+// TestAntigravityConverter_UnverifiedForkDedupeAndTranscriptVersionIgnored verifies:
+//   - when Input.HarnessVersion is empty, cross-DB growth-delta and
+//     identity-key-bridging deduplication STILL work accurately while emitting
+//     token_status="unverified";
+//   - when Input.HarnessVersion is empty and a transcript line carries
+//     version/agy_version keys, the converter ignores them so token_status
+//     remains "unverified" and agent.version remains empty.
+func TestAntigravityConverter_UnverifiedForkDedupeAndTranscriptVersionIgnored(t *testing.T) {
 	baseSec := uint64(time.Date(2026, 11, 26, 14, 45, 0, 0, time.UTC).Unix())
 
 	t.Run("empty_version_fork_growth_and_bridging", func(t *testing.T) {
@@ -1959,24 +1960,27 @@ func TestAntigravityConverter_UnverifiedForkDedupeAndVersionDetection(t *testing
 		}
 	})
 
-	t.Run("detect_version_from_seekable_transcript", func(t *testing.T) {
+	t.Run("empty_version_ignores_transcript_version_keys", func(t *testing.T) {
 		dbBytes := standardJoinedDB(t)
-		transcript := `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"2026-11-26T13:33:20Z","agy_version":"1.5.18","content":"hi"}` + "\n"
+		transcript := strings.Join([]string{
+			`{"version":"1.5.18","agy_version":"1.5.18","cli_version":"1.5.18","harness_version":"1.5.18"}`,
+			`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"2026-11-26T13:33:20Z","agy_version":"1.5.18","content":"hi"}`,
+		}, "\n") + "\n"
 		workDir := t.TempDir()
 		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
 			return convert.Input{
-				HarnessVersion: "", // empty -> detect from seekable transcript
+				HarnessVersion: "", // empty must remain unverified regardless of transcript keys
 				WorkDir:        workDir,
 				Files: []convert.File{
 					{
-						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-verdetect.db",
+						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-verignore.db",
 						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
 						SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 						Size:               int64(len(dbBytes)),
 						Reader:             bytes.NewReader(dbBytes),
 					},
 					{
-						NativeRelativePath: ".gemini/antigravity-cli/brain/conv-verdetect/.system_generated/logs/transcript_full.jsonl",
+						NativeRelativePath: ".gemini/antigravity-cli/brain/conv-verignore/.system_generated/logs/transcript_full.jsonl",
 						Kind:               telemetrycontract.TrajectoryArtifactKindJSONLAppend,
 						Size:               int64(len(transcript)),
 						Reader:             strings.NewReader(transcript),
@@ -1989,12 +1993,136 @@ func TestAntigravityConverter_UnverifiedForkDedupeAndVersionDetection(t *testing
 			t.Fatalf("usage count = %d, want 2", len(res.Usage))
 		}
 		for _, u := range res.Usage {
-			if u.TokenStatus != telemetrycontract.TokenStatusReported {
-				t.Errorf("token_status = %q, want reported after detecting 1.5.18", u.TokenStatus)
+			if u.TokenStatus != telemetrycontract.TokenStatusUnverified {
+				t.Errorf("token_status = %q, want unverified when HarnessVersion is empty", u.TokenStatus)
 			}
 		}
-		if res.Metas[0].Agent.Version != "1.5.18" {
-			t.Errorf("agent.version = %q, want 1.5.18", res.Metas[0].Agent.Version)
+		if res.Metas[0].Agent.Version != "unknown" {
+			t.Errorf("agent.version = %q, want %q when HarnessVersion is empty", res.Metas[0].Agent.Version, "unknown")
 		}
 	})
+}
+
+// buildSchemaDriftDBBytes creates a valid SQLite database with custom DDL that
+// passes PRAGMA integrity_check(1) but fails agydecode schema queries.
+func buildSchemaDriftDBBytes(t testing.TB, ddl string) []byte {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "drift.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open drift db: %v", err)
+	}
+	if _, err := db.Exec(ddl); err != nil {
+		_ = db.Close()
+		t.Fatalf("exec ddl %q: %v", ddl, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close drift db: %v", err)
+	}
+	raw, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("read drift db: %v", err)
+	}
+	return raw
+}
+
+// TestAntigravityConverter_SchemaDriftErrorDeterminism verifies that when a
+// valid SQLite snapshot passes PRAGMA integrity_check but fails agydecode
+// (e.g., schema drift with a missing steps.metadata or gen_metadata.data
+// column), session_meta.stats.parse_error.first_error never embeds WorkDir or
+// random agy-snap-* temp paths and conversion output is byte-identical across
+// 20 distinct WorkDirs.
+func TestAntigravityConverter_SchemaDriftErrorDeterminism(t *testing.T) {
+	stepsMissingMetadata := buildSchemaDriftDBBytes(t, `CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER); INSERT INTO steps(idx, step_type) VALUES (1, 15);`)
+	stepsMissingMetadataTar := buildSyntheticRawCopyTar(t, stepsMissingMetadata, nil)
+	genMetaMissingData := buildSchemaDriftDBBytes(t, `CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY); INSERT INTO gen_metadata(idx) VALUES (1);`)
+
+	cases := []struct {
+		name   string
+		method string
+		data   []byte
+	}{
+		{
+			name:   "steps_missing_metadata_vacuum_into",
+			method: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+			data:   stepsMissingMetadata,
+		},
+		{
+			name:   "steps_missing_metadata_raw_copy_tar",
+			method: telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+			data:   stepsMissingMetadataTar,
+		},
+		{
+			name:   "gen_metadata_missing_data_vacuum_into",
+			method: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+			data:   genMetaMissingData,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conv := antigravity.New()
+			var baseline []byte
+			for run := 0; run < 20; run++ {
+				workDir := t.TempDir()
+				var buf bytes.Buffer
+				var firstErr string
+				err := conv.Convert(context.Background(), convert.Input{
+					HarnessVersion: "1.5.18",
+					WorkDir:        workDir,
+					Files: []convert.File{{
+						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-drift.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     tc.method,
+						Size:               int64(len(tc.data)),
+						Reader:             bytes.NewReader(tc.data),
+					}},
+				}, func(rec convert.Record) error {
+					b, err := json.Marshal(rec)
+					if err != nil {
+						return err
+					}
+					buf.Write(b)
+					buf.WriteByte('\n')
+					if rec.Type == convert.RecordTypeSessionMeta && rec.SessionMeta != nil {
+						if pe, ok := rec.SessionMeta.Stats["parse_error"].(map[string]any); ok {
+							if s, ok := pe["first_error"].(string); ok {
+								firstErr = s
+							}
+						}
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("run %d Convert failed: %v", run, err)
+				}
+				if firstErr == "" {
+					t.Fatalf("run %d expected non-empty stats.parse_error.first_error", run)
+				}
+				if strings.Contains(firstErr, workDir) || strings.Contains(firstErr, "agy-snap-") {
+					t.Fatalf("run %d first_error leaked temp path: %q (workDir=%q)", run, firstErr, workDir)
+				}
+				if run == 0 {
+					baseline = append([]byte(nil), buf.Bytes()...)
+				} else if !bytes.Equal(baseline, buf.Bytes()) {
+					t.Fatalf("run %d output differed from run 0:\nrun 0: %s\nrun %d: %s", run, baseline, run, buf.Bytes())
+				}
+			}
+
+			// Also verify full kit conformance with distinct WorkDirs per invocation.
+			kittest.CheckConformance(t, conv, func() convert.Input {
+				return convert.Input{
+					HarnessVersion: "1.5.18",
+					WorkDir:        t.TempDir(),
+					Files: []convert.File{{
+						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-drift.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     tc.method,
+						Size:               int64(len(tc.data)),
+						Reader:             bytes.NewReader(tc.data),
+					}},
+				}
+			}, nil)
+		})
+	}
 }

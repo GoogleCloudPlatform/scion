@@ -224,14 +224,11 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		sess.RecordParseError(fmt.Sprintf("unsupported artifact kind %q for %s", cf.file.Kind, path.Base(cf.file.NativeRelativePath)))
 	}
 
-	// Resolve harness version: use Input.HarnessVersion when provided, else
-	// attempt best-effort detection from seekable transcript metadata before
-	// decoding DBs. Unknown/empty versions still decode and dedupe across forks
-	// via DedupeUnverified, while marking records token_status="unverified".
+	// Use Input.HarnessVersion directly; do not infer a harness version from
+	// transcript JSON fields. When absent, agydecode emits StatusUnverified
+	// (token_status="unverified") while still deduplicating across forked DBs
+	// via DedupeUnverified.
 	resolvedVersion := strings.TrimSpace(in.HarnessVersion)
-	if resolvedVersion == "" {
-		resolvedVersion = detectHarnessVersionFromTranscripts(transcripts)
-	}
 
 	remainingWorkDirBytes := c.opts.MaxWorkDirBytes
 	if remainingWorkDirBytes <= 0 {
@@ -312,45 +309,6 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	return em.EmitAllSessionMeta(agentVersion, nil)
 }
 
-// detectHarnessVersionFromTranscripts peeks the opening lines of any seekable
-// transcript reader for a semver version field (agy_version, cli_version,
-// harness_version, version) and rewinds the reader to offset 0.
-func detectHarnessVersionFromTranscripts(transcripts []classifiedFile) string {
-	for _, cf := range transcripts {
-		rs, ok := cf.file.Reader.(io.ReadSeeker)
-		if !ok {
-			continue
-		}
-		var buf [8192]byte
-		n, _ := io.ReadFull(rs, buf[:])
-		_, _ = rs.Seek(0, io.SeekStart)
-		if n == 0 {
-			continue
-		}
-		for _, line := range bytes.Split(buf[:n], []byte{'\n'}) {
-			trimmed := bytes.TrimSpace(line)
-			if len(trimmed) == 0 || trimmed[0] != '{' {
-				continue
-			}
-			var meta struct {
-				AgyVersion     kit.FlexString `json:"agy_version"`
-				CLIVersion     kit.FlexString `json:"cli_version"`
-				HarnessVersion kit.FlexString `json:"harness_version"`
-				Version        kit.FlexString `json:"version"`
-			}
-			if json.Unmarshal(trimmed, &meta) != nil {
-				continue
-			}
-			for _, cand := range []string{string(meta.AgyVersion), string(meta.CLIVersion), string(meta.HarnessVersion), string(meta.Version)} {
-				if norm := agydecode.NormalizeVersion(cand); norm != "" {
-					return norm
-				}
-			}
-		}
-	}
-	return ""
-}
-
 func (c *Converter) processDBFile(
 	ctx context.Context,
 	em *kit.Emitter,
@@ -362,8 +320,9 @@ func (c *Converter) processDBFile(
 	sharedDedupe *agydecode.DedupeState,
 	dbUsageBySession map[string]map[int64][]dbStepUsage,
 ) (bool, error) {
+	stableName := path.Base(file.NativeRelativePath)
 	if file.Reader == nil {
-		sess.RecordParseError(fmt.Sprintf("db %s: nil reader", file.NativeRelativePath))
+		sess.RecordParseError(fmt.Sprintf("db %s: nil reader", stableName))
 		return false, nil
 	}
 
@@ -375,7 +334,7 @@ func (c *Converter) processDBFile(
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return false, err
 		}
-		sess.RecordParseError(fmt.Sprintf("db %s: %v", path.Base(file.NativeRelativePath), err))
+		sess.RecordParseError(fmt.Sprintf("db %s: %s", stableName, sanitizeSnapshotError(err.Error(), "", workDir, stableName)))
 		return false, nil
 	}
 	defer snap.Close()
@@ -384,7 +343,7 @@ func (c *Converter) processDBFile(
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return false, err
 		}
-		sess.RecordParseError(fmt.Sprintf("db %s: %v", path.Base(file.NativeRelativePath), err))
+		sess.RecordParseError(fmt.Sprintf("db %s: %s", stableName, sanitizeSnapshotError(err.Error(), snap.DBPath, workDir, stableName)))
 		return false, nil
 	}
 
@@ -397,12 +356,12 @@ func (c *Converter) processDBFile(
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return false, err
 		}
-		sess.RecordParseError(fmt.Sprintf("decode %s: %v", path.Base(file.NativeRelativePath), err))
+		sess.RecordParseError(fmt.Sprintf("decode %s: %s", stableName, sanitizeSnapshotError(err.Error(), snap.DBPath, workDir, stableName)))
 		return false, nil
 	}
 
 	for _, decErr := range res.Errors {
-		sess.RecordParseError(fmt.Sprintf("%s row %d: %s", decErr.Source, decErr.RowID, decErr.Error))
+		sess.RecordParseError(fmt.Sprintf("%s row %d: %s", decErr.Source, decErr.RowID, sanitizeSnapshotError(decErr.Error, snap.DBPath, workDir, stableName)))
 	}
 
 	for _, rec := range res.Records {
@@ -410,7 +369,7 @@ func (c *Converter) processDBFile(
 			return true, err
 		}
 		if rec.Status == agydecode.StatusMalformed {
-			msg := rec.Error
+			msg := sanitizeSnapshotError(rec.Error, snap.DBPath, workDir, stableName)
 			if msg == "" {
 				msg = fmt.Sprintf("malformed %s row %d", rec.Source, rec.RowID)
 			}
