@@ -199,44 +199,83 @@ func decodeStrictJSON(data []byte, dst any) error {
 	return nil
 }
 
-func findJSONObjectKey(m map[string]json.RawMessage, canonical string) string {
-	if _, ok := m[canonical]; ok {
-		return canonical
+// decodeCanonicalJSONObject decodes raw as a JSON object while rejecting any
+// non-canonical-case key (any uppercase character) or duplicate key (exact or
+// case-insensitive). This closes case-variant key smuggling across Go's
+// case-insensitive struct decoder (security audit Delta 3 M1).
+func decodeCanonicalJSONObject(raw []byte, level string) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("decode %s object: %w", level, err)
 	}
-	for k := range m {
-		if strings.EqualFold(k, canonical) {
-			return k
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return nil, fmt.Errorf("%s must be a JSON object", level)
+	}
+	out := make(map[string]json.RawMessage)
+	seenLower := make(map[string]struct{})
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("decode %s key: %w", level, err)
 		}
+		k, ok := keyTok.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s key must be a string", level)
+		}
+		lower := strings.ToLower(k)
+		if k != lower {
+			return nil, fmt.Errorf("%s contains non-canonical key %q", level, k)
+		}
+		if _, dup := seenLower[lower]; dup {
+			return nil, fmt.Errorf("%s contains duplicate key %q", level, k)
+		}
+		seenLower[lower] = struct{}{}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return nil, fmt.Errorf("decode %s.%s: %w", level, k, err)
+		}
+		out[k] = val
 	}
-	return canonical
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("decode %s closing delimiter: %w", level, err)
+	}
+	if d, ok := endTok.(json.Delim); !ok || d != '}' {
+		return nil, fmt.Errorf("%s missing closing brace", level)
+	}
+	return out, nil
 }
 
-// patchSystemOneRuleBindingInstance patches only spec.binding.instance on a
-// raw-JSON view of rawRule so empty-vs-absent fields (such as required: [],
-// inputs: [], payload_paths: [], params: {}) survive intact into spec.Compile
-// instead of being dropped by omitempty struct re-encoding.
+// patchSystemOneRuleBindingInstance validates canonical-case, non-duplicate
+// keys on the envelope, spec, and binding objects and patches only
+// spec.binding.instance on the raw-JSON view so empty-vs-absent fields
+// (required: [], inputs, payload_paths, params) survive intact into
+// spec.Compile without allowing case-variant key smuggling (review2 O1,
+// security audit Delta 3 M1).
 func patchSystemOneRuleBindingInstance(rawRule []byte, resolvedInstance string) ([]byte, error) {
-	var envMap map[string]json.RawMessage
-	if err := json.Unmarshal(rawRule, &envMap); err != nil || envMap == nil {
-		return nil, fmt.Errorf("decode rule envelope object: %w", err)
+	envMap, err := decodeCanonicalJSONObject(rawRule, "rule")
+	if err != nil {
+		return nil, err
 	}
-	specKey := findJSONObjectKey(envMap, "spec")
-	rawSpec, ok := envMap[specKey]
+	rawSpec, ok := envMap["spec"]
 	if !ok {
 		return nil, errors.New("rule envelope missing spec object")
 	}
-	var specMap map[string]json.RawMessage
-	if err := json.Unmarshal(rawSpec, &specMap); err != nil || specMap == nil {
-		return nil, fmt.Errorf("decode rule spec object: %w", err)
+	specMap, err := decodeCanonicalJSONObject(rawSpec, "rule.spec")
+	if err != nil {
+		return nil, err
 	}
 
-	bindingKey := findJSONObjectKey(specMap, "binding")
 	var bindingMap map[string]json.RawMessage
-	if rawBinding, hasBinding := specMap[bindingKey]; hasBinding &&
-		len(bytes.TrimSpace(rawBinding)) > 0 &&
-		!bytes.Equal(bytes.TrimSpace(rawBinding), []byte("null")) {
-		if err := json.Unmarshal(rawBinding, &bindingMap); err != nil {
-			return nil, fmt.Errorf("decode spec binding object: %w", err)
+	if rawBinding, hasBinding := specMap["binding"]; hasBinding {
+		trimmed := bytes.TrimSpace(rawBinding)
+		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			bindingMap, err = decodeCanonicalJSONObject(rawBinding, "rule.spec.binding")
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if bindingMap == nil {
@@ -247,22 +286,44 @@ func patchSystemOneRuleBindingInstance(rawRule []byte, resolvedInstance string) 
 	if err != nil {
 		return nil, fmt.Errorf("encode resolved instance: %w", err)
 	}
-	instKey := findJSONObjectKey(bindingMap, "instance")
-	bindingMap[instKey] = instJSON
+	bindingMap["instance"] = instJSON
 
 	patchedBinding, err := json.Marshal(bindingMap)
 	if err != nil {
 		return nil, fmt.Errorf("encode spec binding object: %w", err)
 	}
-	specMap[bindingKey] = patchedBinding
+	specMap["binding"] = patchedBinding
 
 	patchedSpec, err := json.Marshal(specMap)
 	if err != nil {
 		return nil, fmt.Errorf("encode rule spec object: %w", err)
 	}
-	envMap[specKey] = patchedSpec
+	envMap["spec"] = patchedSpec
 
 	return json.Marshal(envMap)
+}
+
+func verifyCompiledSpecBinding(cs *spec.Compiled, resolvedInstance string) error {
+	if cs == nil {
+		return errors.New("compiled rule missing System One spec")
+	}
+	if cs.Spec.Binding.Instance != resolvedInstance || cs.Spec.Binding.Pool != "" {
+		return fmt.Errorf("compiled rule binding (%q, pool=%q) does not match resolved instance %q",
+			cs.Spec.Binding.Instance, cs.Spec.Binding.Pool, resolvedInstance)
+	}
+	return nil
+}
+
+// verifyCompiledSystemOneBinding enforces defence in depth after spec.Compile:
+// the compiled rule MUST target exactly resolvedInstance with an empty pool
+// binding, regardless of how the submitted JSON was encoded (security audit
+// Delta 3 M1).
+func verifyCompiledSystemOneBinding(compiled ruleengine.Compiled, resolvedInstance string) error {
+	cs, ok := systemone.CompiledSpec(compiled)
+	if !ok {
+		return errors.New("compiled rule missing System One spec")
+	}
+	return verifyCompiledSpecBinding(cs, resolvedInstance)
 }
 
 func resolveEvaluateKind(reqKind string, sp *spec.Spec) (spec.Kind, error) {
@@ -449,6 +510,31 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	// the resolved instance into the compiled binding (design §4.3, §5 seam 3).
 	ruleRef := buildSystemOneEvaluateRuleRef(rawRule)
 
+	// Reject non-canonical-case or duplicate keys at envelope/spec/binding
+	// levels before struct decoding and instance resolution (Delta 3 M1).
+	if envMap, err := decodeCanonicalJSONObject(rawRule, "rule"); err != nil {
+		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
+		return
+	} else if rawSpec, ok := envMap["spec"]; ok {
+		specMap, err := decodeCanonicalJSONObject(rawSpec, "rule.spec")
+		if err != nil {
+			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
+			return
+		}
+		if rawBinding, hasBinding := specMap["binding"]; hasBinding {
+			trimmed := bytes.TrimSpace(rawBinding)
+			if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+				if _, err := decodeCanonicalJSONObject(rawBinding, "rule.spec.binding"); err != nil {
+					s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+					writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
+					return
+				}
+			}
+		}
+	}
+
 	var env spec.Envelope
 	if err := decodeStrictJSON(rawRule, &env); err != nil {
 		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
@@ -617,6 +703,12 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 		}
 		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
+		return
+	}
+
+	if err := verifyCompiledSystemOneBinding(compiled, resolvedInstance); err != nil {
+		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, "rule binding does not match the resolved instance", nil)
 		return
 	}
 

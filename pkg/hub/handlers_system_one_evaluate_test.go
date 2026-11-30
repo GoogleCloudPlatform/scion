@@ -44,6 +44,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
@@ -769,6 +770,82 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, rec.Code)
 			assert.Equal(t, ErrCodeUnsupportedVersion, decodeEvalAPIErrorCode(t, rec))
 			assertZeroIO(t)
+		}
+	})
+
+	t.Run("case_variant_binding_smuggling", func(t *testing.T) {
+		smuggleRules := []struct {
+			name string
+			rule json.RawMessage
+		}{
+			{
+				name: "binding_level_case_variants",
+				rule: json.RawMessage(`{
+					"dialect": "system_one",
+					"inputs": ["input.text"],
+					"spec": {
+						"version": 1,
+						"binding": {"Instance": "inst-not-subset", "INSTANCE": "inst-hub"},
+						"questions": [{"id": "is_urgent", "type": "binary", "instructions": "Is this urgent?"}],
+						"output": {"question": "is_urgent"}
+					}
+				}`),
+			},
+			{
+				name: "spec_level_binding_case_variants",
+				rule: json.RawMessage(`{
+					"dialect": "system_one",
+					"inputs": ["input.text"],
+					"spec": {
+						"version": 1,
+						"Binding": {"instance": "inst-not-subset"},
+						"BINDING": {"instance": "inst-hub"},
+						"questions": [{"id": "is_urgent", "type": "binary", "instructions": "Is this urgent?"}],
+						"output": {"question": "is_urgent"}
+					}
+				}`),
+			},
+			{
+				name: "non_canonical_single_instance_key",
+				rule: json.RawMessage(`{
+					"dialect": "system_one",
+					"inputs": ["input.text"],
+					"spec": {
+						"version": 1,
+						"binding": {"Instance": "inst-hub"},
+						"questions": [{"id": "is_urgent", "type": "binary", "instructions": "Is this urgent?"}],
+						"output": {"question": "is_urgent"}
+					}
+				}`),
+			},
+			{
+				name: "non_canonical_single_binding_key",
+				rule: json.RawMessage(`{
+					"dialect": "system_one",
+					"inputs": ["input.text"],
+					"spec": {
+						"version": 1,
+						"Binding": {"instance": "inst-hub"},
+						"questions": [{"id": "is_urgent", "type": "binary", "instructions": "Is this urgent?"}],
+						"output": {"question": "is_urgent"}
+					}
+				}`),
+			},
+		}
+
+		for _, tc := range smuggleRules {
+			t.Run(tc.name, func(t *testing.T) {
+				for i := 0; i < 50; i++ {
+					rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, SystemOneEvaluateRequest{
+						V:     1,
+						Rule:  tc.rule,
+						Input: &SystemOneEvaluateInput{Text: &sampleText},
+					})
+					require.Equal(t, http.StatusBadRequest, rec.Code, "iter=%d body=%s", i, rec.Body.String())
+					require.Equal(t, ErrCodeInvalidRule, decodeEvalAPIErrorCode(t, rec), "iter=%d", i)
+					assertZeroIO(t)
+				}
+			})
 		}
 	})
 
@@ -1620,4 +1697,39 @@ func TestProjectSystemOneEvaluate_HugeTimeoutMSClamped(t *testing.T) {
 	var resp SystemOneEvaluateResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	assert.Equal(t, string(systemone.ClassSuccess), resp.Class)
+}
+
+// TestVerifyCompiledSystemOneBinding unit-tests the post-compile defence-in-depth
+// assertion (security audit Delta 3 M1): matching instance with empty pool
+// passes; mismatched instance, non-empty pool, or missing compiled spec fails
+// closed.
+func TestVerifyCompiledSystemOneBinding(t *testing.T) {
+	h := newEvalTestHarness(t, nil)
+	h.seedHubInstance(t, "inst-hub", nil)
+	h.configureProjectEval(t, h.project, SystemOneEvaluationModeUsersAndAgents,
+		[]string{"inst-hub"}, []string{"inst-hub"}, "inst-hub")
+
+	compileCtx := systemone.WithHubScopedCredentialsOnly(systemone.WithProjectID(context.Background(), h.project.ID))
+	compiled, err := h.srv.RuleEngine().Compile(
+		compileCtx,
+		systemone.DialectName,
+		string(binaryEvalRule("inst-hub")),
+		ruleengine.Kind(spec.KindJudgmentBool),
+		ruleengine.EnvironmentRef{
+			Name:         spec.EvaluateEnvironmentName,
+			Consumer:     systemone.EvaluateConsumerName,
+			MaxRuleBytes: MaxSystemOneEvaluateRuleBytes,
+		},
+	)
+	require.NoError(t, err)
+
+	assert.NoError(t, verifyCompiledSystemOneBinding(compiled, "inst-hub"))
+	assert.Error(t, verifyCompiledSystemOneBinding(compiled, "inst-other"))
+	assert.Error(t, verifyCompiledSystemOneBinding(ruleengine.Compiled{}, "inst-hub"))
+	assert.Error(t, verifyCompiledSpecBinding(&spec.Compiled{
+		Spec: spec.Spec{
+			Binding: spec.Binding{Instance: "inst-hub", Pool: "any-pool"},
+		},
+	}, "inst-hub"))
+	assert.Error(t, verifyCompiledSpecBinding(nil, "inst-hub"))
 }
