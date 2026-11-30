@@ -520,7 +520,7 @@ func TestDispatchDelivery_LegacyFallbackKeepsEarlierDenials(t *testing.T) {
 	m := newLDFixture(t, "lg-earlier", ldOptions{noEdge: true})
 	m.env(t, "LG_PROJECT_ENV", "p", store.ScopeProject, m.agent.ProjectID, false)
 	m.env(t, "LG_HUB_ENV", "h", store.ScopeHub, m.hubID, false)
-	hdWithStore(t, m.authz, &ldProjectEnvHiddenStore{Store: m.store})
+	hdWithStore(t, m.authz, newLDProjectEnvHiddenStore(m.store))
 
 	sel := newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	env, _, err := m.d.selectDeliveryEnv(context.Background(), sel, m.agent, nil)

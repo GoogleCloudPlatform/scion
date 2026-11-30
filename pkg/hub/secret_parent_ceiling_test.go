@@ -604,7 +604,7 @@ func TestUserSecretParentCeiling_SingleFaultDenies(t *testing.T) {
 			// the row accepts either step (cagedSteps below).
 			// A fresh service, so no kind read from the base check is cached.
 			f.st.userKind = map[string]string{f.userID: store.UserKindTestHubAdmin}
-			f.a = NewAuthzService(f.st, slog.Default())
+			f.a = NewAuthzService(f.st.asStore(), slog.Default())
 			setAuthzTestAdminTier(f.a, func(string) bool { return true }, time.Now)
 			return base(f)
 		}, DenyCauseCeilingDelegatorLacksPermission, ""},

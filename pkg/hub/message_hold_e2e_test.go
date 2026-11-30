@@ -463,7 +463,7 @@ func newHoldE2EFixture(t *testing.T) *holdE2EFixture {
 			return newConduitFaultStore(inner)
 		})
 		if srv.authzService != nil {
-			srv.authzService.store = fs
+			srv.authzService.store = fs.asStore()
 		}
 	}, func(o *ConduitRelayOptions) {
 		o.InternalEndpoint = internalA.URL

@@ -425,7 +425,7 @@ func (s *notificationWriteCountStore) asStore() store.Store { return s.hook }
 // notification write per user regardless of host CPU scheduling.
 func TestDecisionsBell_DebounceCoalescesBurst(t *testing.T) {
 	srv, baseStore, alice, bob, project, spy, fault := setupDemoPolicyTestWithFault(t, newNotificationWriteCountStore)
-	f := newDecisionsFixtureOn(t, srv, spy, alice, bob, project)
+	f := newDecisionsFixtureOn(t, srv, spy.asStore(), alice, bob, project)
 	fault.Arm()
 	setDecisionsExperiment(t, f.srv, true)
 	setFastDecisionBell(t, f.srv, 30*time.Millisecond)
@@ -587,7 +587,7 @@ func TestDecisionsBell_DeterministicIDConcurrentRace(t *testing.T) {
 //     after responding, and performs zero writes when already in sync.
 func TestDecisionsBell_B8TopicCapAndB6Reconcile(t *testing.T) {
 	srv, _, alice, bob, project, spy, fault := setupDemoPolicyTestWithFault(t, newNotificationWriteCountStore)
-	f := newDecisionsFixtureOn(t, srv, spy, alice, bob, project)
+	f := newDecisionsFixtureOn(t, srv, spy.asStore(), alice, bob, project)
 	fault.Arm()
 	setDecisionsExperiment(t, f.srv, true)
 	setFastDecisionBell(t, f.srv, 15*time.Millisecond)

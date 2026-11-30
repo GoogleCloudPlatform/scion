@@ -88,7 +88,7 @@ func clearDecisionBellQueuedUsers(srv *Server) {
 // and does not enqueue an async recompute.
 func TestDecisionsBell_ReconcileReuse_SessionUnfiltered(t *testing.T) {
 	srv, _, alice, bob, project, spy, fault := setupDemoPolicyTestWithFault(t, newNotificationWriteCountStore)
-	f := newDecisionsFixtureOn(t, srv, spy, alice, bob, project)
+	f := newDecisionsFixtureOn(t, srv, spy.asStore(), alice, bob, project)
 	fault.Arm()
 	setDecisionsExperiment(t, f.srv, true)
 	holdDecisionBellWorkers(t, f.srv)
