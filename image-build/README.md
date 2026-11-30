@@ -578,7 +578,7 @@ Individual harness bundles can also carry their own
 - a top-level block-style `images:` list (one `- '$_REGISTRY/<name>:$_TAG'` item per line); or
 - steps with `--push` and `-t`/`--tag` `$_REGISTRY/<name>:$_TAG` in either a single-line flow `args: [...]` or a block-style `args:` list.
 
-Avoid flow-style `images: [...]`, multi-line flow `args: [`, `]#` inside a quoted argument on a flow `args: [...]` line, separate `docker push` steps, or `bash -c` push steps: `scripts/test-build-release-images.sh` runs a guard test over every `image-build/cloudbuild*.yaml` config and fails if the parser output disagrees with the `Steps:` banner (outside the explicit exceptions for `cloudbuild-omni.yaml` and `cloudbuild-hub-gke.yaml`).
+Avoid flow-style `images: [...]`, multi-line flow `args: [`, `]#` inside a quoted argument on a flow `args: [...]` line, separate `docker push` steps, or `bash -c` push steps: `scripts/test-build-release-images.sh` runs a guard test over every `image-build/cloudbuild*.yaml` config and fails if any unsupported form is detected (including in the exception configs `cloudbuild-omni.yaml` and `cloudbuild-hub-gke.yaml`) or if the parser output disagrees with the `Steps:` banner outside those two exceptions.
 
 ## GKE Hub Image (`cloudbuild-hub-gke.yaml`)
 

@@ -1808,9 +1808,10 @@ fi
 # Only the two known, intentional differences are allowed:
 #   - image-build/cloudbuild-omni.yaml: pushes only scion-omni (via images:)
 #   - image-build/cloudbuild-hub-gke.yaml: pushes only :$_SHORT_SHA (no :$_TAG;
-#     not a build-images.sh target; parser returns empty and falls back to banner)
-# Any other mismatch fails with an instructive message naming the config and
-# any unsupported YAML form detected in it.
+#     not a build-images.sh target; parser returns empty)
+# Any other mismatch, or any unsupported YAML form detected in any config
+# (including the two exception configs), fails with an instructive message
+# naming the config and any unsupported YAML form detected in it.
 
 cb_banner_steps() {
   local steps
@@ -1927,12 +1928,17 @@ check_cloudbuild_config_guard() {
       ;;
   esac
 
-  if [ "${parsed}" = "${want_parsed}" ]; then
+  reasons="$(cb_detect_unsupported_forms "${cfg}")"
+
+  if [ "${parsed}" = "${want_parsed}" ] && [ -z "${reasons}" ]; then
     return 0
   fi
 
-  reasons="$(cb_detect_unsupported_forms "${cfg}")"
-  printf 'config %s: cloudbuild_pushed_images disagrees with expected Steps banner\n' "${label}" >&2
+  if [ "${parsed}" = "${want_parsed}" ]; then
+    printf 'config %s: contains unsupported YAML form(s) that cloudbuild_pushed_images cannot parse\n' "${label}" >&2
+  else
+    printf 'config %s: cloudbuild_pushed_images disagrees with expected Steps banner\n' "${label}" >&2
+  fi
   printf '       banner: %s\n' "${banner:-<empty>}" >&2
   printf '       want:   %s\n' "${want_parsed:-<empty>}" >&2
   printf '       parsed: %s\n' "${parsed:-<empty>}" >&2
@@ -1956,7 +1962,7 @@ if [ -n "${cb_parser_fn}" ] && eval "${cb_parser_fn}"; then
     if check_cloudbuild_config_guard "${cb_cfg}" "${cb_rel}"; then
       pass "cloudbuild parser guard: ${cb_rel} matches expected pushed images"
     else
-      fail "cloudbuild parser guard: ${cb_rel} disagreed with Steps banner"
+      fail "cloudbuild parser guard: ${cb_rel} failed parser guard"
     fi
   done < <(find "${REPO_ROOT_FOR_CANARY}/image-build" -type f \( -name 'cloudbuild*.yaml' -o -name 'cloudbuild*.yml' \) | LC_ALL=C sort)
   if [ "${cb_guard_count}" -gt 0 ]; then
@@ -2006,16 +2012,62 @@ steps:
     entrypoint: 'bash'
     args: ['-c', 'docker buildx build -t $_REGISTRY/scion-mutant:$_TAG --push .']
 YAML
+  cat > "${CB_MUTANTS}/omni-extra-docker-push.yaml" <<'YAML'
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-scion-claude'
+    args: ['build', '-t', '$_REGISTRY/scion-claude:$_TAG', '.']
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'push-scion-claude'
+    args: ['push', '$_REGISTRY/scion-claude:$_TAG']
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-scion-omni'
+    args: ['build', '-t', '$_REGISTRY/scion-omni:$_TAG', '.']
+images:
+  - '$_REGISTRY/scion-omni:$_TAG'
+YAML
+  cat > "${CB_MUTANTS}/omni-extra-bash-c-push.yaml" <<'YAML'
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-scion-claude'
+    entrypoint: 'bash'
+    args: ['-c', 'docker buildx build -t $_REGISTRY/scion-claude:$_TAG --push .']
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-scion-omni'
+    args: ['build', '-t', '$_REGISTRY/scion-omni:$_TAG', '.']
+images:
+  - '$_REGISTRY/scion-omni:$_TAG'
+YAML
+  cat > "${CB_MUTANTS}/omni-flow-images.yaml" <<'YAML'
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-scion-omni'
+    args: ['build', '-t', '$_REGISTRY/scion-omni:$_TAG', '.']
+images: ['$_REGISTRY/scion-claude:$_TAG']
+images:
+  - '$_REGISTRY/scion-omni:$_TAG'
+YAML
+  cat > "${CB_MUTANTS}/hub-gke-extra-docker-push.yaml" <<'YAML'
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-scion-hub-gke'
+    args: ['build', '-t', '$_REGISTRY/scion-hub-gke:$_SHORT_SHA', '.']
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'push-scion-hub-gke'
+    args: ['push', '$_REGISTRY/scion-hub-gke:$_SHORT_SHA']
+YAML
   for spec in \
-    "cloudbuild-flow-images.yaml|flow-style images: list" \
-    "cloudbuild-multiline-flow-args.yaml|multi-line flow-style args:" \
-    "cloudbuild-bracket-hash-arg.yaml|']#' inside a quoted argument" \
-    "cloudbuild-docker-push.yaml|docker push step" \
-    "cloudbuild-bash-c-push.yaml|bash -c / sh -c push step"
+    "cloudbuild-flow-images.yaml|image-build/cloudbuild-flow-images.yaml|flow-style images: list" \
+    "cloudbuild-multiline-flow-args.yaml|image-build/cloudbuild-multiline-flow-args.yaml|multi-line flow-style args:" \
+    "cloudbuild-bracket-hash-arg.yaml|image-build/cloudbuild-bracket-hash-arg.yaml|']#' inside a quoted argument" \
+    "cloudbuild-docker-push.yaml|image-build/cloudbuild-docker-push.yaml|docker push step" \
+    "cloudbuild-bash-c-push.yaml|image-build/cloudbuild-bash-c-push.yaml|bash -c / sh -c push step" \
+    "omni-extra-docker-push.yaml|image-build/cloudbuild-omni.yaml|docker push step" \
+    "omni-extra-bash-c-push.yaml|image-build/cloudbuild-omni.yaml|bash -c / sh -c push step" \
+    "omni-flow-images.yaml|image-build/cloudbuild-omni.yaml|flow-style images: list" \
+    "hub-gke-extra-docker-push.yaml|image-build/cloudbuild-hub-gke.yaml|docker push step"
   do
-    mfile="${spec%%|*}"
-    mwant="${spec#*|}"
-    mlabel="image-build/${mfile}"
+    IFS='|' read -r mfile mlabel mwant <<< "${spec}"
     set +e
     mout="$(check_cloudbuild_config_guard "${CB_MUTANTS}/${mfile}" "${mlabel}" 2>&1)"
     mrc=$?
