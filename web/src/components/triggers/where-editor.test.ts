@@ -18,8 +18,14 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { html } from 'lit';
 import './where-editor.js';
 import {
+  PROJECT_SYSTEM_ONE_INSTANCES_SETTINGS_ROUTE,
+  SYSTEM_ONE_ADD_INSTANCE_CLI,
+  SYSTEM_ONE_ASK_ADMIN_HINT,
+  SYSTEM_ONE_NEUTRAL_REMEDIATION_HINT,
+  SYSTEM_ONE_NO_USABLE_REASON_TEXT,
   SYSTEM_ONE_REACHABILITY_HINT,
   TRIGGER_SYSTEM_ONE_MAX_BYTES,
+  buildProjectSystemOneInstancesSettingsPath,
   readSystemOneSpecInstance,
   readSystemOneSpecPool,
   writeSystemOneSpecInstance,
@@ -1303,5 +1309,347 @@ describe('scion-trigger-where-editor', () => {
     await el.updateComplete;
     expect(latest[0]).toBe(celRule);
     expect(latest[1]).toEqual({ dialect: 'system_one', expr: '{"question":"updated"}' });
+  });
+
+  it('builds the System One instance settings link from the single route constant with URL encoding (#10187)', () => {
+    expect(PROJECT_SYSTEM_ONE_INSTANCES_SETTINGS_ROUTE).toBe(
+      '/projects/{projectId}/settings?tab=system-one-instances'
+    );
+    expect(buildProjectSystemOneInstancesSettingsPath('proj-1')).toBe(
+      '/projects/proj-1/settings?tab=system-one-instances'
+    );
+    expect(buildProjectSystemOneInstancesSettingsPath('org/proj?a=1')).toBe(
+      '/projects/org%2Fproj%3Fa%3D1/settings?tab=system-one-instances'
+    );
+    expect(buildProjectSystemOneInstancesSettingsPath('')).toBeNull();
+    expect(buildProjectSystemOneInstancesSettingsPath('   ')).toBeNull();
+  });
+
+  it('shows permission-gated WHY/HOW hint, settings link, 404 neutral copy, and resets probe on project switch (#10187)', async () => {
+    let availableStatus = 200;
+    let resolveDeferred: ((res: Response) => void) | null = null;
+    const serverBody = JSON.stringify({
+      error: { message: '<img src=x onerror=alert(1)> raw-server-leak' },
+      instances: [],
+    });
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/projects/proj-member/system-one/available-instances')) {
+        return new Promise<Response>((resolve) => {
+          resolveDeferred = resolve;
+        });
+      }
+      if (url.includes('/projects/proj-net-err/system-one/available-instances')) {
+        return Promise.reject(new Error('network down'));
+      }
+      if (url.includes('/system-one/available-instances')) {
+        return Promise.resolve(
+          new Response(serverBody, {
+            status: availableStatus,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. User WITH ActionManageSystemOneInstances (200 on available-instances) sees WHY, link, and CLI fix.
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-admin';
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: false, reason: 'no_usable_instance' },
+    ];
+    el.rules = [{ dialect: 'cel', expr: 'true' }];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // Disabled dialect option still shows the closed DIAL reason.
+    const s1Opt = el.shadowRoot?.querySelector(
+      '[data-where-dialect="0"] sl-option[value="system_one"]'
+    );
+    expect(s1Opt?.hasAttribute('disabled')).toBe(true);
+    expect(s1Opt?.textContent?.trim()).toBe('System One (no usable instance)');
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector(
+          '[data-where-system-one-unavailable] [data-where-system-one-settings-link]'
+        )
+      ).toBeTruthy();
+    });
+    const adminBanner = el.shadowRoot?.querySelector('[data-where-system-one-unavailable]');
+    expect(adminBanner?.textContent).toContain(SYSTEM_ONE_NO_USABLE_REASON_TEXT);
+    expect(adminBanner?.textContent).toContain(SYSTEM_ONE_ADD_INSTANCE_CLI);
+    expect(adminBanner?.textContent).not.toContain(SYSTEM_ONE_ASK_ADMIN_HINT);
+    expect(adminBanner?.textContent).not.toContain('raw-server-leak');
+    expect(adminBanner?.querySelector('img')).toBeNull();
+
+    const link = adminBanner?.querySelector(
+      'a[data-where-system-one-settings-link]'
+    ) as HTMLAnchorElement;
+    expect(link).toBeTruthy();
+    expect(link.getAttribute('href')).toBe(
+      '/projects/proj-admin/settings?tab=system-one-instances'
+    );
+
+    // 2. Switching to a new project immediately resets the probe BEFORE the new response resolves
+    //    and shows closed neutral copy (no link, no ask-admin) while pending (kills M3 & M8).
+    el.projectId = 'proj-member';
+    await el.updateComplete;
+    const pendingBanner = el.shadowRoot?.querySelector('[data-where-system-one-unavailable]');
+    expect(pendingBanner?.querySelector('[data-where-system-one-settings-link]')).toBeNull();
+    expect(pendingBanner?.querySelector('a')).toBeNull();
+    expect(pendingBanner?.textContent).toContain(SYSTEM_ONE_NO_USABLE_REASON_TEXT);
+    expect(pendingBanner?.textContent).toContain(SYSTEM_ONE_NEUTRAL_REMEDIATION_HINT);
+    expect(pendingBanner?.textContent).toContain(SYSTEM_ONE_ADD_INSTANCE_CLI);
+    expect(pendingBanner?.textContent).not.toContain(SYSTEM_ONE_ASK_ADMIN_HINT);
+
+    // Resolve deferred probe with 403 -> member copy, no link, no CLI, no raw server text.
+    await vi.waitFor(() => {
+      expect(resolveDeferred).toBeTruthy();
+    });
+    resolveDeferred!(
+      new Response(serverBody, { status: 403, headers: { 'Content-Type': 'application/json' } })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await el.updateComplete;
+
+    const memberBanner = el.shadowRoot?.querySelector('[data-where-system-one-unavailable]');
+    expect(memberBanner?.textContent).toContain(SYSTEM_ONE_NO_USABLE_REASON_TEXT);
+    expect(memberBanner?.textContent).toContain(SYSTEM_ONE_ASK_ADMIN_HINT);
+    expect(memberBanner?.textContent).not.toContain(SYSTEM_ONE_ADD_INSTANCE_CLI);
+    expect(memberBanner?.textContent).not.toContain('raw-server-leak');
+    expect(memberBanner?.querySelector('a')).toBeNull();
+    expect(memberBanner?.querySelector('[data-where-system-one-settings-link]')).toBeNull();
+
+    // 3. 404 on available-instances (e.g. hub.system_one on, hub.message_policies off) -> closed neutral copy, no link (R2).
+    availableStatus = 404;
+    el.projectId = 'proj-404';
+    await el.updateComplete;
+    await vi.waitFor(() => {
+      const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+      expect(
+        urls.some((u) => u.includes('/projects/proj-404/system-one/available-instances'))
+      ).toBe(true);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await el.updateComplete;
+
+    const neutralBanner = el.shadowRoot?.querySelector('[data-where-system-one-unavailable]');
+    expect(neutralBanner?.textContent).toContain(SYSTEM_ONE_NO_USABLE_REASON_TEXT);
+    expect(neutralBanner?.textContent).toContain(SYSTEM_ONE_NEUTRAL_REMEDIATION_HINT);
+    expect(neutralBanner?.textContent).toContain(SYSTEM_ONE_ADD_INSTANCE_CLI);
+    expect(neutralBanner?.textContent).not.toContain(SYSTEM_ONE_ASK_ADMIN_HINT);
+    expect(neutralBanner?.textContent).not.toContain('raw-server-leak');
+    expect(neutralBanner?.querySelector('a')).toBeNull();
+    expect(neutralBanner?.querySelector('[data-where-system-one-settings-link]')).toBeNull();
+
+    // 4. Network error on available-instances -> closed neutral copy, no link, no ask-admin, no raw error (kills M9).
+    el.projectId = 'proj-net-err';
+    await el.updateComplete;
+    await vi.waitFor(() => {
+      const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+      expect(
+        urls.some((u) => u.includes('/projects/proj-net-err/system-one/available-instances'))
+      ).toBe(true);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await el.updateComplete;
+
+    const netErrBanner = el.shadowRoot?.querySelector('[data-where-system-one-unavailable]');
+    expect(netErrBanner?.textContent).toContain(SYSTEM_ONE_NO_USABLE_REASON_TEXT);
+    expect(netErrBanner?.textContent).toContain(SYSTEM_ONE_NEUTRAL_REMEDIATION_HINT);
+    expect(netErrBanner?.textContent).toContain(SYSTEM_ONE_ADD_INSTANCE_CLI);
+    expect(netErrBanner?.textContent).not.toContain(SYSTEM_ONE_ASK_ADMIN_HINT);
+    expect(netErrBanner?.textContent).not.toContain('network down');
+    expect(netErrBanner?.querySelector('a')).toBeNull();
+    expect(netErrBanner?.querySelector('[data-where-system-one-settings-link]')).toBeNull();
+
+    // 5. Other non-admission reasons (experiment_off, not_granted) do NOT render the no_usable_instance banner.
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: false, reason: 'experiment_off' },
+    ];
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-unavailable]')).toBeNull();
+
+    vi.restoreAllMocks();
+  });
+
+  it('shows permission-gated remediation and settings link in where-editor empty and zero-usable instance states (#10187)', async () => {
+    let availableStatus = 200;
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/system-one/available-instances')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              availableStatus === 200
+                ? { instances: [] }
+                : { error: { message: 'forbidden-raw-server-text' } }
+            ),
+            { status: availableStatus, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url.includes('/system-one/instances')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ instances: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-empty-admin';
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    el.rules = [{ dialect: 'system_one', expr: '{"spec":{"version":1,"questions":[]}}' }];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // 1. Empty state ({total: 0, usable: 0}) with manage permission -> WHY + link + CLI.
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector(
+          '[data-where-system-one-remediation="0"] [data-where-system-one-settings-link]'
+        )
+      ).toBeTruthy();
+    });
+    const emptyAdminRem = el.shadowRoot?.querySelector('[data-where-system-one-remediation="0"]');
+    expect(emptyAdminRem?.textContent).toContain(SYSTEM_ONE_NO_USABLE_REASON_TEXT);
+    expect(emptyAdminRem?.textContent).toContain(SYSTEM_ONE_ADD_INSTANCE_CLI);
+    const emptyLink = emptyAdminRem?.querySelector(
+      'a[data-where-system-one-settings-link]'
+    ) as HTMLAnchorElement;
+    expect(emptyLink.getAttribute('href')).toBe(
+      '/projects/proj-empty-admin/settings?tab=system-one-instances'
+    );
+
+    // 2. Zero-usable state ({total: 2, usable: 0}) with manage permission -> count hint + link + CLI.
+    const picker = el.shadowRoot?.querySelector(
+      '[data-where-system-one-picker="0"]'
+    ) as ScionSystemOneInstancePicker;
+    picker.dispatchEvent(
+      new CustomEvent('instances-loaded', { detail: { total: 2, usable: 0 }, bubbles: true })
+    );
+    await el.updateComplete;
+    expect(
+      el.shadowRoot?.querySelector('[data-where-system-one-instances-hint="0"]')?.textContent
+    ).toContain('0 of 2 enabled and allow-listed');
+    const zeroUsableRem = el.shadowRoot?.querySelector('[data-where-system-one-remediation="0"]');
+    expect(
+      zeroUsableRem?.querySelector('a[data-where-system-one-settings-link]')?.getAttribute('href')
+    ).toBe('/projects/proj-empty-admin/settings?tab=system-one-instances');
+    expect(zeroUsableRem?.textContent).toContain(SYSTEM_ONE_ADD_INSTANCE_CLI);
+
+    // 3. When usable > 0, remediation disappears.
+    picker.dispatchEvent(
+      new CustomEvent('instances-loaded', { detail: { total: 2, usable: 1 }, bubbles: true })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-remediation="0"]')).toBeNull();
+
+    // 4. Member (403) when DIAL reports no_usable_instance -> row remediation shows Ask a project admin, NO link, NO CLI, NO raw text.
+    availableStatus = 403;
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: false, reason: 'no_usable_instance' },
+    ];
+    el.projectId = 'proj-empty-member';
+    await el.updateComplete;
+    await vi.waitFor(() => {
+      const rem = el.shadowRoot?.querySelector('[data-where-system-one-remediation="0"]');
+      expect(rem?.textContent).toContain(SYSTEM_ONE_ASK_ADMIN_HINT);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await el.updateComplete;
+    const memberRem = el.shadowRoot?.querySelector('[data-where-system-one-remediation="0"]');
+    expect(memberRem?.textContent).toContain(SYSTEM_ONE_ASK_ADMIN_HINT);
+    expect(memberRem?.textContent).not.toContain(SYSTEM_ONE_ADD_INSTANCE_CLI);
+    expect(memberRem?.textContent).not.toContain('forbidden-raw-server-text');
+    expect(memberRem?.querySelector('a')).toBeNull();
+    expect(memberRem?.querySelector('[data-where-system-one-settings-link]')).toBeNull();
+
+    vi.restoreAllMocks();
+  });
+
+  it('never shows row remediation to a non-admin member when system_one is admitted with an allowlisted instance (#10187 R1)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/system-one/available-instances')) {
+          return Promise.resolve(
+            new Response('{}', { status: 403, headers: { 'Content-Type': 'application/json' } })
+          );
+        }
+        if (url.includes('/system-one/instances')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ instances: ['prod-judge'] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 404 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-member-admitted';
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    el.rules = [{ dialect: 'system_one', expr: '{"spec":{"version":1,"questions":[]}}' }];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-where-system-one-instances-hint="0"]')
+      ).toBeTruthy();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-remediation="0"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-unavailable]')).toBeNull();
+    expect(el.shadowRoot?.textContent ?? '').not.toContain(SYSTEM_ONE_ASK_ADMIN_HINT);
+
+    vi.restoreAllMocks();
+  });
+
+  it('does not probe available-instances lazily when system_one is admitted or disabled for other reasons (#10187 M4)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-lazy';
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    el.rules = [{ dialect: 'cel', expr: 'true' }];
+    document.body.appendChild(el);
+    await el.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: false, reason: 'experiment_off' },
+    ];
+    await el.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.restoreAllMocks();
   });
 });

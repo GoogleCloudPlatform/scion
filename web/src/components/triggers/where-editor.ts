@@ -36,6 +36,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { apiFetch } from '../../client/api.js';
 import {
   StepListEditorController,
   renderStepListEditor,
@@ -67,6 +68,49 @@ const TRIGGER_SYSTEM_ONE_PLACEHOLDER =
 /** Reachability and cost hint rendered in the help slot for `system_one` rows (J16 §2). */
 export const SYSTEM_ONE_REACHABILITY_HINT =
   'Runs only when every earlier row passes; a model call per matching event; not evaluated in dry runs.';
+
+/**
+ * App-relative route template for the project System One instances settings
+ * panel (ptone/scion#10188). Kept in one constant so it is easy to adjust if
+ * System One's review changes the tab or path.
+ */
+export const PROJECT_SYSTEM_ONE_INSTANCES_SETTINGS_ROUTE =
+  '/projects/{projectId}/settings?tab=system-one-instances';
+
+/** CLI command shown to users who can manage project System One instances. */
+export const SYSTEM_ONE_ADD_INSTANCE_CLI = 'scion project system-one add <instance>';
+
+/** Closed explanation rendered when System One has no usable instance for the project. */
+export const SYSTEM_ONE_NO_USABLE_REASON_TEXT =
+  'System One is unavailable because no enabled instance is allow-listed for this project.';
+
+/** Closed remediation copy rendered for users without `ActionManageSystemOneInstances` (403). */
+export const SYSTEM_ONE_ASK_ADMIN_HINT =
+  'Ask a project admin to allow a System One instance for this project.';
+
+/**
+ * Closed neutral remediation copy rendered when permission cannot be determined
+ * (e.g. 404 when `hub.message_policies` is off, network error, or probe pending).
+ * Makes no permission claim and omits the settings link (fail-closed).
+ */
+export const SYSTEM_ONE_NEUTRAL_REMEDIATION_HINT = 'A project admin can allow an instance with';
+
+/** Tri-state result of probing `GET /api/v1/projects/{id}/system-one/available-instances`. */
+export type SystemOneManagePermissionState = 'allowed' | 'denied' | 'unknown';
+
+/**
+ * Builds the in-app path to the project's System One instances settings panel,
+ * or null when `projectId` is empty. Uses an app-relative path so the router's
+ * click interception handles the configured base path.
+ */
+export function buildProjectSystemOneInstancesSettingsPath(projectId: string): string | null {
+  const trimmed = (projectId ?? '').trim();
+  if (!trimmed) return null;
+  return PROJECT_SYSTEM_ONE_INSTANCES_SETTINGS_ROUTE.replace(
+    '{projectId}',
+    encodeURIComponent(trimmed)
+  );
+}
 
 /** Closed host label shown when a dialect is server-admitted but its renderer is still a read-only stub. */
 const STUB_EDITOR_UNAVAILABLE_REASON = 'editor not yet available';
@@ -233,6 +277,51 @@ function formatInstancesLoadedHint(info: InstancesLoadedDetail | null | undefine
   return `${info.usable} usable System One instance${info.usable === 1 ? '' : 's'} allow-listed for this project.`;
 }
 
+/**
+ * Renders closed remediation guidance for System One "no usable instance"
+ * states (ptone/scion#10187). Never interpolates server strings: all copy comes
+ * from closed constants and `projectId` is URL-encoded into the single settings
+ * route constant.
+ *
+ * - `'allowed'` (200): settings link + CLI command.
+ * - `'denied'` (403): member copy ("Ask a project admin…"), no link, no CLI.
+ * - `'unknown'` (404, network error, or pending): neutral copy with CLI only,
+ *   no permission claim and no link (fail-closed).
+ */
+function renderSystemOneNoUsableRemediation(
+  manageState: SystemOneManagePermissionState,
+  projectId: string,
+  includeReason: boolean
+): TemplateResult {
+  if (manageState === 'denied') {
+    return includeReason
+      ? html`${SYSTEM_ONE_NO_USABLE_REASON_TEXT} ${SYSTEM_ONE_ASK_ADMIN_HINT}`
+      : html`${SYSTEM_ONE_ASK_ADMIN_HINT}`;
+  }
+  if (manageState === 'unknown') {
+    return html`
+      ${includeReason
+        ? html`${SYSTEM_ONE_NO_USABLE_REASON_TEXT} `
+        : nothing}${SYSTEM_ONE_NEUTRAL_REMEDIATION_HINT}
+      <code class="system-one-cli">${SYSTEM_ONE_ADD_INSTANCE_CLI}</code>.
+    `;
+  }
+  const settingsPath = buildProjectSystemOneInstancesSettingsPath(projectId);
+  return html`
+    ${includeReason ? html`${SYSTEM_ONE_NO_USABLE_REASON_TEXT} ` : nothing}${settingsPath
+      ? html`Allow an instance in
+          <a
+            class="system-one-settings-link"
+            href=${settingsPath}
+            data-where-system-one-settings-link
+            >System One instance settings</a
+          >
+          or run <code class="system-one-cli">${SYSTEM_ONE_ADD_INSTANCE_CLI}</code>.`
+      : html`Run <code class="system-one-cli">${SYSTEM_ONE_ADD_INSTANCE_CLI}</code> to allow an
+          instance.`}
+  `;
+}
+
 /** Context passed to each per-dialect row renderer in `scion-trigger-where-editor`. */
 export interface WhereDialectRenderContext extends StepBodyRenderContext<TriggerMatchRuleSpec> {
   /** Project ID for project-scoped row controls (e.g. `<scion-system-one-instance-picker>`). */
@@ -241,6 +330,10 @@ export interface WhereDialectRenderContext extends StepBodyRenderContext<Trigger
   error?: TriggerRuleRowError | undefined;
   /** Host-tracked summary from the last `instances-loaded` event for the current project. */
   instancesInfo?: InstancesLoadedDetail | null | undefined;
+  /** True when server DIAL admission reports `system_one` unavailable with `no_usable_instance`. */
+  systemOneNoUsableInstance?: boolean | undefined;
+  /** Probed permission state for `ActionManageSystemOneInstances` in this project. */
+  manageSystemOneState?: SystemOneManagePermissionState | undefined;
   /** Callback to update host-tracked `instances-loaded` state. */
   onInstancesLoaded?: ((detail: InstancesLoadedDetail) => void) | undefined;
   /** True when the user explicitly revealed the instance picker on a pool-bound row. */
@@ -381,6 +474,8 @@ export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
     readonly,
     projectId,
     instancesInfo,
+    systemOneNoUsableInstance,
+    manageSystemOneState,
     onChange,
     onInstancesLoaded,
     poolPickerRevealed,
@@ -388,6 +483,18 @@ export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
     onKeepPool,
   }) => {
     const instancesHint = formatInstancesLoadedHint(instancesInfo);
+    const manageState: SystemOneManagePermissionState = manageSystemOneState ?? 'unknown';
+    // Never infer "no usable instance" for a non-admin member from the picker
+    // alone (members get 403 on available-instances so picker usable is always 0
+    // even when System One is admitted and working). Show row remediation only
+    // when server DIAL reports `no_usable_instance`, or when an admin's picker
+    // authoritatively reports 0 usable instances.
+    const showRowRemediation =
+      Boolean(systemOneNoUsableInstance) ||
+      (manageState === 'allowed' &&
+        instancesInfo !== null &&
+        instancesInfo !== undefined &&
+        instancesInfo.usable === 0);
     const boundInstance = readSystemOneSpecInstance(step.expr);
     const boundPool = !boundInstance ? readSystemOneSpecPool(step.expr) : undefined;
     const showPicker = !boundPool || (!readonly && Boolean(poolPickerRevealed));
@@ -461,6 +568,13 @@ export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
               </div>
             `
           : nothing}
+        ${showPicker && showRowRemediation
+          ? html`
+              <div class="system-one-hint" data-where-system-one-remediation=${index}>
+                ${renderSystemOneNoUsableRemediation(manageState, projectId, !instancesHint)}
+              </div>
+            `
+          : nothing}
       </div>
     `;
   },
@@ -501,6 +615,13 @@ export class ScionTriggerWhereEditor extends LitElement {
   /** Host-tracked summary from `<scion-system-one-instance-picker>` `instances-loaded`. */
   @state()
   private systemOneInstancesInfo: InstancesLoadedDetail | null = null;
+
+  /** Host-probed `ActionManageSystemOneInstances` state (`null` = not yet probed). */
+  @state()
+  private probedManageState: SystemOneManagePermissionState | null = null;
+
+  private manageProbeProjectId = '';
+  private manageProbeSeq = 0;
 
   /**
    * Host-tracked step keys where the user explicitly chose "Use an instance
@@ -558,12 +679,96 @@ export class ScionTriggerWhereEditor extends LitElement {
         font-size: 0.75rem;
         color: var(--scion-text-muted);
       }
+
+      .system-one-unavailable-hint {
+        margin-top: 0.5rem;
+        padding: 0.5rem 0.625rem;
+        font-size: 0.75rem;
+        color: var(--scion-text-muted);
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius-sm);
+      }
+
+      .system-one-settings-link {
+        color: var(--scion-primary);
+        text-decoration: underline;
+      }
+
+      .system-one-cli {
+        font-family: var(--scion-font-mono);
+        font-size: 0.75rem;
+      }
     `,
   ];
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    if (this.probedManageState === null) {
+      this.manageProbeProjectId = '';
+    }
+  }
 
   override willUpdate(changed: Map<string, unknown>): void {
     if (changed.has('projectId')) {
       this.systemOneInstancesInfo = null;
+      this.probedManageState = null;
+      this.manageProbeProjectId = '';
+      this.manageProbeSeq++;
+    }
+  }
+
+  override updated(): void {
+    if (
+      this.projectId &&
+      this.needsManageInstancesSignal &&
+      this.manageProbeProjectId !== this.projectId
+    ) {
+      void this.probeManageSystemOneInstances(this.projectId);
+    }
+  }
+
+  private get hasSystemOneNoUsableInstance(): boolean {
+    return this.admittedDialects.some(
+      (d) => d.dialect === 'system_one' && !d.admitted && d.reason === 'no_usable_instance'
+    );
+  }
+
+  private get needsManageInstancesSignal(): boolean {
+    return (
+      this.hasSystemOneNoUsableInstance ||
+      (this.systemOneInstancesInfo !== null && this.systemOneInstancesInfo.usable === 0)
+    );
+  }
+
+  private get effectiveManageSystemOneState(): SystemOneManagePermissionState {
+    return this.probedManageState ?? 'unknown';
+  }
+
+  private async probeManageSystemOneInstances(projectId: string): Promise<void> {
+    this.manageProbeProjectId = projectId;
+    const seq = ++this.manageProbeSeq;
+    const fetchOpts = { authErrors: 'caller' as const, suppressAccessDeniedToast: true };
+    try {
+      const res = await apiFetch(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/system-one/available-instances`,
+        fetchOpts
+      );
+      if (!this.isConnected || seq !== this.manageProbeSeq || this.projectId !== projectId) {
+        return;
+      }
+      if (res.ok) {
+        this.probedManageState = 'allowed';
+      } else if (res.status === 403) {
+        this.probedManageState = 'denied';
+      } else {
+        this.probedManageState = 'unknown';
+      }
+    } catch {
+      if (!this.isConnected || seq !== this.manageProbeSeq || this.projectId !== projectId) {
+        return;
+      }
+      this.probedManageState = 'unknown';
     }
   }
 
@@ -637,6 +842,8 @@ export class ScionTriggerWhereEditor extends LitElement {
       ...ctx,
       projectId: this.projectId,
       instancesInfo: this.systemOneInstancesInfo,
+      systemOneNoUsableInstance: this.hasSystemOneNoUsableInstance,
+      manageSystemOneState: this.effectiveManageSystemOneState,
       onInstancesLoaded: (detail: InstancesLoadedDetail): void => {
         this.systemOneInstancesInfo = detail;
       },
@@ -698,30 +905,43 @@ export class ScionTriggerWhereEditor extends LitElement {
   }
 
   override render(): TemplateResult {
-    return renderStepListEditor<TriggerMatchRuleSpec>({
-      controller: this.ctrl,
-      steps: this.rules,
-      admittedDialects: this.toStepAdmissions(),
-      rowErrors: this.rowErrors,
-      readonly: this.readonly,
-      showDisabledDialects: true,
-      suppressRowError: (step) => Boolean(this.getRowRenderer(step.dialect)?.handlesErrors),
-      renderers: this.buildBaseRenderers(),
-      rowSlots: this.buildBaseRowSlots(),
-      createStep: (dialect) => ({ dialect, expr: '' }),
-      copy: WHERE_LIST_COPY,
-      attrs: WHERE_LIST_ATTRS,
-      onStepsChanged: (next) => this.emitRules(next),
-      onStepSelect: (index) => {
-        this.dispatchEvent(
-          new CustomEvent<{ index: number }>('step-select', {
-            detail: { index },
-            bubbles: true,
-            composed: true,
-          })
-        );
-      },
-    });
+    return html`
+      ${renderStepListEditor<TriggerMatchRuleSpec>({
+        controller: this.ctrl,
+        steps: this.rules,
+        admittedDialects: this.toStepAdmissions(),
+        rowErrors: this.rowErrors,
+        readonly: this.readonly,
+        showDisabledDialects: true,
+        suppressRowError: (step) => Boolean(this.getRowRenderer(step.dialect)?.handlesErrors),
+        renderers: this.buildBaseRenderers(),
+        rowSlots: this.buildBaseRowSlots(),
+        createStep: (dialect) => ({ dialect, expr: '' }),
+        copy: WHERE_LIST_COPY,
+        attrs: WHERE_LIST_ATTRS,
+        onStepsChanged: (next) => this.emitRules(next),
+        onStepSelect: (index) => {
+          this.dispatchEvent(
+            new CustomEvent<{ index: number }>('step-select', {
+              detail: { index },
+              bubbles: true,
+              composed: true,
+            })
+          );
+        },
+      })}
+      ${this.hasSystemOneNoUsableInstance
+        ? html`
+            <div class="system-one-unavailable-hint" data-where-system-one-unavailable>
+              ${renderSystemOneNoUsableRemediation(
+                this.effectiveManageSystemOneState,
+                this.projectId,
+                true
+              )}
+            </div>
+          `
+        : nothing}
+    `;
   }
 }
 
