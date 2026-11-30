@@ -558,13 +558,21 @@ class StaticBundleTest(unittest.TestCase):
 
     def test_dockerfile_pins_version_and_ignores_scripts(self) -> None:
         d = self._read("Dockerfile")
-        m = re.search(r"ARG PI_VERSION=(\d+\.\d+\.\d+)\n", d)
+        code = re.sub(
+            r"\\\n",
+            " ",
+            "\n".join(line for line in d.splitlines() if not re.match(r"^\s*#", line)),
+        )
+        decls = re.findall(r"(?im)^[ \t]*(?:ARG|ENV)\b[^\n]*\bPI_VERSION\b", code)
+        self.assertEqual(len(decls), 1, f"expected 1 ARG/ENV PI_VERSION declaration, got {decls}")
+        m = re.search(r"(?im)^[ \t]*ARG[ \t]+PI_VERSION=(\d+\.\d+\.\d+)\s*$", code)
         self.assertIsNotNone(m)
         pi_version = m.group(1)
-        self.assertIn("--ignore-scripts", d)
-        self.assertIn("npm ci", d)
-        self.assertNotRegex(d, r"(?i)@latest|:latest|PI_VERSION=latest")
-        self.assertIn("@earendil-works/pi-coding-agent@${PI_VERSION}", d)
+        self.assertRegex(code, r'\bif\s+\[\s*"\$\{PI_VERSION\}"\s*=\s*"\$\{locked_ver\}"\s*\]')
+        self.assertRegex(code, r"\bnpm ci\b[^;&|\n]*--ignore-scripts")
+        self.assertRegex(code, r"\bnpm install -g\b[^;&|\n]*--ignore-scripts")
+        self.assertNotRegex(code, r"(?i)@latest|:latest|PI_VERSION=latest")
+        self.assertIn("@earendil-works/pi-coding-agent@${PI_VERSION}", code)
 
         pkg = json.loads(self._read("package.json"))
         self.assertEqual(
@@ -581,12 +589,12 @@ class StaticBundleTest(unittest.TestCase):
             if not path:
                 continue
             self.assertTrue(
-                entry.get("resolved", "").startswith("https://"),
-                f"{path} missing resolved tarball URL in package-lock.json",
+                entry.get("resolved", "").startswith("https://registry.npmjs.org/"),
+                f"{path} resolved URL must start with https://registry.npmjs.org/ in package-lock.json",
             )
             self.assertTrue(
-                entry.get("integrity", "").startswith("sha"),
-                f"{path} missing integrity hash in package-lock.json",
+                entry.get("integrity", "").startswith("sha512-"),
+                f"{path} missing sha512- integrity hash in package-lock.json",
             )
 
     def test_config_declares_pi_and_safe_env(self) -> None:

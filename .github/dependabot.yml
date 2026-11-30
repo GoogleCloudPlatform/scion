@@ -1,0 +1,30 @@
+# Dependabot configuration for harnesses/pi.
+#
+# This repository uses GitHub Dependabot security updates (not scheduled version
+# updates). Setting open-pull-requests-limit: 0 keeps scheduled version-update
+# PRs disabled while grouping all /harnesses/pi security updates into a single
+# PR (preventing duplicate concurrent PRs for transitive advisories).
+#
+# IMPORTANT: Dependabot cannot edit harnesses/pi/Dockerfile. When Dependabot
+# opens a grouped security PR for /harnesses/pi, CI's "Check Pi Harness Version
+# Sync" (hack/check-pi-harness-version.sh) will fail loudly until a maintainer
+# completes the bump on that branch (or in a superseding PR) by updating:
+#   1. ARG PI_VERSION in harnesses/pi/Dockerfile
+#   2. harnesses/pi/package-lock.json (npm install --package-lock-only --ignore-scripts)
+#   3. Pinned version references in harnesses/pi/README.md and
+#      docs-site/src/content/docs/supported-harnesses.md
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/harnesses/pi"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    # Disable scheduled version updates; security updates still run.
+    open-pull-requests-limit: 0
+    groups:
+      pi-harness-security:
+        applies-to: security-updates
+        patterns:
+          - "*"

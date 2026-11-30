@@ -18,7 +18,7 @@ FROM ${BASE_IMAGE}
 
 # Exact pi release; bump deliberately together with package.json and
 # package-lock.json. Never use a floating tag.
-ARG PI_VERSION=1.3.0
+ARG PI_VERSION=1.6.1
 
 RUN mkdir -p /home/scion/.pi/agent/extensions /home/scion/.pi/agent/skills \
       /home/scion/.pi/agent/sessions && \
