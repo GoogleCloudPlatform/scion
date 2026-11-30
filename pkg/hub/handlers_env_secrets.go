@@ -660,6 +660,9 @@ func (s *Server) setEnvVar(w http.ResponseWriter, r *http.Request, key string) {
 		if rejectWebhookEndpointReservedSecretWrite(w, key) {
 			return
 		}
+		if rejectJiraReservedSecretWrite(w, key) {
+			return
+		}
 
 		input := &secret.SetSecretInput{
 			Name:          key,
@@ -699,6 +702,9 @@ func (s *Server) setEnvVar(w http.ResponseWriter, r *http.Request, key string) {
 
 	// Plain env var write
 	if rejectWebhookEndpointReservedSecretWrite(w, key) {
+		return
+	}
+	if rejectJiraReservedSecretWrite(w, key) {
 		return
 	}
 	injectionMode := req.InjectionMode
@@ -1447,6 +1453,9 @@ func (s *Server) setSecret(w http.ResponseWriter, r *http.Request, key string) {
 	if rejectWebhookEndpointReservedSecretWrite(w, key) {
 		return
 	}
+	if rejectJiraReservedSecretWrite(w, key) {
+		return
+	}
 
 	// allowProgeny is only valid on user-scoped secrets.
 	// Unlike env vars, secrets do NOT require injectionMode=always when
@@ -1552,6 +1561,9 @@ func (s *Server) patchSecretValidateAndUpdate(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if rejectWebhookEndpointReservedSecretWrite(w, key) {
+		return
+	}
+	if rejectJiraReservedSecretWrite(w, key) {
 		return
 	}
 
@@ -2036,6 +2048,9 @@ func (s *Server) handleAgentSecrets(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 		if rejectWebhookEndpointReservedSecretWrite(w, key) {
+			return
+		}
+		if rejectJiraReservedSecretWrite(w, key) {
 			return
 		}
 	}
@@ -2716,6 +2731,9 @@ func (s *Server) handleScopedEnvVarByKey(w http.ResponseWriter, r *http.Request,
 			if rejectWebhookEndpointReservedSecretWrite(w, key) {
 				return
 			}
+			if rejectJiraReservedSecretWrite(w, key) {
+				return
+			}
 			input := &secret.SetSecretInput{
 				Name:          key,
 				Value:         req.Value,
@@ -2746,6 +2764,9 @@ func (s *Server) handleScopedEnvVarByKey(w http.ResponseWriter, r *http.Request,
 		}
 
 		if rejectWebhookEndpointReservedSecretWrite(w, key) {
+			return
+		}
+		if rejectJiraReservedSecretWrite(w, key) {
 			return
 		}
 		injectionMode := req.InjectionMode
@@ -3066,6 +3087,9 @@ func (s *Server) handleScopedSecretByKey(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		if rejectWebhookEndpointReservedSecretWrite(w, key) {
+			return
+		}
+		if rejectJiraReservedSecretWrite(w, key) {
 			return
 		}
 		input := &secret.SetSecretInput{

@@ -89,6 +89,9 @@ func (s *Server) validateAgentSecretWriteConstraints(w http.ResponseWriter, ctx 
 	if rejectWebhookEndpointReservedSecretWrite(w, key) {
 		return false
 	}
+	if rejectJiraReservedSecretWrite(w, key) {
+		return false
+	}
 	if s.refuseInternalSecretMutation(w, ctx, key, store.ScopeAgent, agentID) {
 		return false
 	}

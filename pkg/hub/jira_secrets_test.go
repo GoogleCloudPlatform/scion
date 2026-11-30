@@ -1,0 +1,218 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+func TestIsJiraReservedSecretKey(t *testing.T) {
+	reserved := []string{
+		"jira.asa.123.client_secret",
+		"jira.asa.123.mcp_api_key",
+		"jira.asa.123.mcp_read_api_key",
+		"jira.custom",
+		"JIRA.ASA.123.CLIENT_SECRET",
+		"Jira.Something",
+		"jira-asa-123-client_secret",
+		"JIRA-FOO",
+		"  jira.padded  ",
+		"  jira-padded  ",
+		"jira:colon", // ':' sanitizes to '-' in GCP Secret Manager IDs
+	}
+	for _, k := range reserved {
+		assert.True(t, isJiraReservedSecretKey(k), "expected %q to be reserved", k)
+	}
+
+	allowed := []string{
+		"",
+		"JIRA_WEBHOOK_SECRET",
+		"JIRA_WEBHOOK_SECRET_PREVIOUS",
+		"JIRA_TOKEN",
+		"JIRA_API_TOKEN",
+		"jira_token",
+		"my_jira.key",
+		"xjira.foo",
+		"jira",
+	}
+	for _, k := range allowed {
+		assert.False(t, isJiraReservedSecretKey(k), "expected %q not to be reserved", k)
+	}
+}
+
+func TestJiraReservedSecretGuard_GenericAPIsReject(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	project := &store.Project{
+		ID:      "proj-jira-guard",
+		Name:    "Jira Guard Project",
+		Slug:    "jira-guard-project",
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	require.NoError(t, s.CreateProject(ctx, project))
+
+	reservedKeys := []string{
+		JiraASASecretKey("asa-1", JiraASASecretFieldClientSecret),
+		"jira.custom.key",
+		"JIRA.ASA.asa-1.client_secret",
+		"jira-asa-asa-1-client_secret",
+		"JIRA-CUSTOM",
+	}
+
+	assertValidationReserved := func(t *testing.T, code int, body []byte) {
+		t.Helper()
+		require.Equal(t, http.StatusBadRequest, code, string(body))
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(body, &errResp), string(body))
+		assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
+		assert.Contains(t, errResp.Error.Message, "jira.")
+	}
+
+	for _, key := range reservedKeys {
+		escaped := url.PathEscape(key)
+
+		// Global PUT /api/v1/secrets/{key} across hub, project, user scopes.
+		for _, sc := range []struct {
+			scope   string
+			scopeID string
+		}{
+			{store.ScopeHub, ""},
+			{store.ScopeProject, project.ID},
+			{store.ScopeUser, ""},
+		} {
+			rec := doRequest(t, srv, http.MethodPut, "/api/v1/secrets/"+escaped, map[string]any{
+				"value":    "planted",
+				"encoding": "raw",
+				"type":     "environment",
+				"scope":    sc.scope,
+				"scopeId":  sc.scopeID,
+			})
+			assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+		}
+
+		// Global PUT /api/v1/env/{key} (plain env var and secret=true).
+		for _, asSecret := range []bool{false, true} {
+			rec := doRequest(t, srv, http.MethodPut, "/api/v1/env/"+escaped, map[string]any{
+				"value":   "planted",
+				"scope":   store.ScopeProject,
+				"scopeId": project.ID,
+				"secret":  asSecret,
+			})
+			assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+		}
+	}
+
+	// An already-stored internal ASA secret still answers 409 internal_secret
+	// on mutation attempts (refuseInternalSecretMutation runs before prefix guard).
+	asaKey := JiraASASecretKey("asa-existing", JiraASASecretFieldClientSecret)
+	require.NoError(t, srv.SetJiraASASecret(ctx, "asa-existing", JiraASASecretFieldClientSecret, "top-secret", DevUserID))
+
+	rec := doRequest(t, srv, http.MethodPut, "/api/v1/secrets/"+url.PathEscape(asaKey), map[string]any{
+		"value":    "overwrite",
+		"encoding": "raw",
+		"type":     "environment",
+		"scope":    store.ScopeHub,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+	// A1's JIRA_WEBHOOK_SECRET rotation continues to work through its internal path.
+	srv.SetExperiments(experiments.NewSnapshot(map[string]bool{
+		experiments.JiraIntegration: true,
+	}))
+	rotRec := doRequest(t, srv, http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil)
+	require.Equal(t, http.StatusOK, rotRec.Code, rotRec.Body.String())
+	assert.True(t, srv.hasStoredJiraSecret(ctx, JiraSecretWebhookSecret))
+}
+
+func TestJiraASASecrets_Lifecycle(t *testing.T) {
+	srv, _ := testServer(t)
+	ctx := context.Background()
+	asaID := "11111111-2222-3333-4444-555555555555"
+
+	// Validation errors.
+	assert.ErrorIs(t, srv.SetJiraASASecret(ctx, "", JiraASASecretFieldClientSecret, "v", DevUserID), store.ErrInvalidInput)
+	assert.ErrorIs(t, srv.SetJiraASASecret(ctx, asaID, "unknown_field", "v", DevUserID), store.ErrInvalidInput)
+	assert.ErrorIs(t, srv.SetJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret, "", DevUserID), store.ErrInvalidInput)
+	assert.ErrorIs(t, srv.DeleteJiraASASecret(ctx, "", JiraASASecretFieldClientSecret), store.ErrInvalidInput)
+	assert.ErrorIs(t, srv.DeleteJiraASASecret(ctx, asaID, "unknown_field"), store.ErrInvalidInput)
+	assert.ErrorIs(t, srv.DeleteAllJiraASASecrets(ctx, ""), store.ErrInvalidInput)
+
+	// Initially absent.
+	assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret))
+	assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey))
+	assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey))
+	_, err := srv.loadJiraASAClientSecret(ctx, asaID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Set all three secrets.
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret, "sec-oauth", DevUserID))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey, "sec-mcp-rw", DevUserID))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey, "sec-mcp-ro", DevUserID))
+
+	assert.True(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret))
+	assert.True(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey))
+	assert.True(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey))
+
+	// Stored metadata must be ScopeHub + SecretTypeInternal.
+	meta, err := srv.secretBackend.GetMeta(ctx, JiraASASecretKey(asaID, JiraASASecretFieldClientSecret), store.ScopeHub, srv.hubID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScopeHub, meta.Scope)
+	assert.Equal(t, store.SecretTypeInternal, meta.SecretType)
+
+	// Hub-internal loaders return the values.
+	gotCS, err := srv.loadJiraASAClientSecret(ctx, asaID)
+	require.NoError(t, err)
+	assert.Equal(t, "sec-oauth", gotCS)
+
+	gotRW, err := srv.loadJiraASAMCPKey(ctx, asaID, JiraASASecretFieldMCPAPIKey)
+	require.NoError(t, err)
+	assert.Equal(t, "sec-mcp-rw", gotRW)
+
+	gotRO, err := srv.loadJiraASAMCPKey(ctx, asaID, JiraASASecretFieldMCPReadAPIKey)
+	require.NoError(t, err)
+	assert.Equal(t, "sec-mcp-ro", gotRO)
+
+	// loadJiraASAMCPKey refuses client_secret.
+	_, err = srv.loadJiraASAMCPKey(ctx, asaID, JiraASASecretFieldClientSecret)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Delete a single field (idempotent).
+	require.NoError(t, srv.DeleteJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey))
+	require.NoError(t, srv.DeleteJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey))
+	assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey))
+	assert.True(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret))
+	assert.True(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey))
+
+	// DeleteAllJiraASASecrets cleans up the remaining secrets.
+	require.NoError(t, srv.DeleteAllJiraASASecrets(ctx, asaID))
+	assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret))
+	assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey))
+	assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey))
+}
