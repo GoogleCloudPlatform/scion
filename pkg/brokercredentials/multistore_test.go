@@ -759,3 +759,153 @@ func TestMultiStore_DeleteRejectsInvalidName(t *testing.T) {
 		t.Error("Expected valid to be gone after Delete")
 	}
 }
+
+func TestDeriveHubName_LongAndOddInputs(t *testing.T) {
+	dir := t.TempDir()
+	store := NewMultiStore(dir)
+
+	// Exact MaxNameLength (63 chars) must remain unchanged.
+	exact63Host := strings.Repeat("a", 59) + ".dev" // slug: 59*'a' + "-dev" = 63 chars
+	if got := DeriveHubName("https://" + exact63Host); got != strings.Repeat("a", 59)+"-dev" {
+		t.Errorf("exact 63-char slug should be unchanged: got %q (len %d)", got, len(got))
+	}
+
+	inputs := []struct {
+		name     string
+		endpoint string
+	}{
+		{"64_char_slug", "https://" + strings.Repeat("a", 60) + ".dev"},
+		{"very_long_subdomain", "https://very-long-organization-subdomain-prefix-for-production.us-east1.hub.example.com"},
+		{"long_host_with_port", "https://very-long-organization-subdomain-prefix-for-production.example.com:9443"},
+		{"hyphen_at_truncation_boundary", "https://" + strings.Repeat("a", 53) + "." + strings.Repeat("b", 20) + ".example.com"},
+		{"malformed_url", "://bad-url-with-" + strings.Repeat("x", 70)},
+		{"non_ascii", "https://bücher-" + strings.Repeat("a", 60) + ".example.com"},
+		{"punctuation_only", "https://---/"},
+		{"whitespace_only", "   "},
+		{"ipv6_with_port", "http://[::1]:9090"},
+		{"uppercase", "https://UPPER.EXAMPLE.COM"},
+	}
+
+	for _, tc := range inputs {
+		t.Run(tc.name, func(t *testing.T) {
+			got := DeriveHubName(tc.endpoint)
+			if err := ValidateName(got); err != nil {
+				t.Fatalf("DeriveHubName(%q) = %q (len %d), failed ValidateName: %v", tc.endpoint, got, len(got), err)
+			}
+
+			creds := &BrokerCredentials{
+				Name:        got,
+				BrokerID:    "broker-" + tc.name,
+				SecretKey:   "c2VjcmV0",
+				HubEndpoint: tc.endpoint,
+				AuthMode:    AuthModeHMAC,
+			}
+			if err := store.Save(creds); err != nil {
+				t.Fatalf("Save(%q) failed: %v", got, err)
+			}
+			loaded, err := store.Load(got)
+			if err != nil {
+				t.Fatalf("Load(%q) failed: %v", got, err)
+			}
+			if loaded.Name != got {
+				t.Errorf("loaded Name = %q, want %q", loaded.Name, got)
+			}
+			if err := store.Delete(got); err != nil {
+				t.Fatalf("Delete(%q) failed: %v", got, err)
+			}
+		})
+	}
+
+	// Distinct long endpoints sharing a long prefix must not collide.
+	epA := "https://very-long-organization-subdomain-prefix-for-production.us-east1.hub.example.com"
+	epB := "https://very-long-organization-subdomain-prefix-for-production.us-west1.hub.example.com"
+	nameA := DeriveHubName(epA)
+	nameB := DeriveHubName(epB)
+	if nameA == nameB {
+		t.Errorf("distinct long endpoints collided on %q", nameA)
+	}
+	if got := DeriveHubName(epA); got != nameA {
+		t.Errorf("DeriveHubName is not deterministic: %q != %q", got, nameA)
+	}
+}
+
+func TestMultiStore_MigrateFromLegacy_LongEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	store := NewMultiStore(filepath.Join(dir, "hub-credentials"))
+
+	longEndpoint := "https://very-long-organization-subdomain-prefix-for-production.us-east1.hub.example.com"
+	legacyCreds := &BrokerCredentials{
+		BrokerID:     "legacy-long-broker",
+		SecretKey:    base64.StdEncoding.EncodeToString([]byte("legacy-secret")),
+		HubEndpoint:  longEndpoint,
+		RegisteredAt: time.Now().Truncate(time.Second),
+	}
+	legacyData, err := json.MarshalIndent(legacyCreds, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal legacy creds: %v", err)
+	}
+	legacyPath := filepath.Join(dir, "broker-credentials.json")
+	if err := os.WriteFile(legacyPath, legacyData, 0600); err != nil {
+		t.Fatalf("write legacy file: %v", err)
+	}
+
+	if err := store.MigrateFromLegacy(legacyPath); err != nil {
+		t.Fatalf("MigrateFromLegacy failed: %v", err)
+	}
+
+	derivedName := DeriveHubName(longEndpoint)
+	if err := ValidateName(derivedName); err != nil {
+		t.Fatalf("derived name %q failed ValidateName: %v", derivedName, err)
+	}
+
+	loaded, err := store.Load(derivedName)
+	if err != nil {
+		t.Fatalf("Load(%q) after migration failed: %v", derivedName, err)
+	}
+	if loaded.BrokerID != "legacy-long-broker" {
+		t.Errorf("BrokerID = %q, want legacy-long-broker", loaded.BrokerID)
+	}
+	if err := store.Save(loaded); err != nil {
+		t.Fatalf("Save(%q) after migration failed: %v", derivedName, err)
+	}
+	if err := store.Delete(derivedName); err != nil {
+		t.Fatalf("Delete(%q) after migration failed: %v", derivedName, err)
+	}
+	if store.Exists(derivedName) {
+		t.Errorf("expected %q to be deleted", derivedName)
+	}
+}
+
+func TestMultiStore_EmptyNameErrorConsistent(t *testing.T) {
+	dir := t.TempDir()
+	store := NewMultiStore(dir)
+
+	want := ValidateName("")
+	if want == nil {
+		t.Fatal("ValidateName(\"\") returned nil")
+	}
+
+	saveErr := store.Save(&BrokerCredentials{
+		Name:      "",
+		BrokerID:  "broker-1",
+		SecretKey: "c2VjcmV0",
+	})
+	_, loadErr := store.Load("")
+	deleteErr := store.Delete("")
+
+	for _, tc := range []struct {
+		op  string
+		err error
+	}{
+		{"Save", saveErr},
+		{"Load", loadErr},
+		{"Delete", deleteErr},
+	} {
+		if !errors.Is(tc.err, ErrInvalidName) {
+			t.Errorf("%s(\"\") error = %v, want ErrInvalidName", tc.op, tc.err)
+		}
+		if tc.err == nil || tc.err.Error() != want.Error() {
+			t.Errorf("%s(\"\") error = %q, want %q", tc.op, tc.err, want.Error())
+		}
+	}
+}
