@@ -1,0 +1,441 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package geminicli_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/geminicli"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit/kittest"
+)
+
+var updateGolden = flag.Bool("update", false, "rewrite golden testdata files")
+
+func runConvert(t *testing.T, in convert.Input) []convert.Record {
+	t.Helper()
+	var records []convert.Record
+	if err := geminicli.New().Convert(context.Background(), in, func(r convert.Record) error {
+		records = append(records, r)
+		return nil
+	}); err != nil {
+		t.Fatalf("Convert failed: %v", err)
+	}
+	return records
+}
+
+func TestGeminiCLIConverter_GoldenAndConformance(t *testing.T) {
+	mainBytes, err := os.ReadFile(filepath.Join("testdata", "session_basic.jsonl"))
+	if err != nil {
+		t.Fatalf("read session_basic.jsonl: %v", err)
+	}
+	subBytes, err := os.ReadFile(filepath.Join("testdata", "session_subagent.jsonl"))
+	if err != nil {
+		t.Fatalf("read session_subagent.jsonl: %v", err)
+	}
+
+	makeInput := func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".gemini/tmp/workspace/chats/session-2026-11-29T18-18-11111111.jsonl",
+					Generation:         0,
+					Reader:             bytes.NewReader(mainBytes),
+				},
+				{
+					NativeRelativePath: ".gemini/tmp/workspace/chats/session-2026-11-29T18-18-aaaaaaaa.jsonl",
+					Generation:         0,
+					Reader:             bytes.NewReader(subBytes),
+				},
+			},
+		}
+	}
+
+	// Full kit conformance (convjob stream oracle, <= 1 MiB, ATIF schema, >= 20 determinism runs).
+	res := kittest.CheckConformance(t, geminicli.New(), makeInput, nil)
+	if len(res.Usage) != 3 {
+		t.Fatalf("usage count = %d, want 3 (2 main + 1 subagent)", len(res.Usage))
+	}
+	if len(res.Metas) != 2 {
+		t.Fatalf("session_meta count = %d, want 2", len(res.Metas))
+	}
+
+	// Verify exact Track 1 token math on g-001:
+	// raw: input=1500, cached=1000, output=80, thoughts=20, tool=50
+	// canonical: Input = 1500 - 1000 + 50 = 550, Output = 80 + 20 = 100, CacheRead = 1000, Reasoning = 20, CacheWrite = nil.
+	u0 := res.Usage[0]
+	if u0.Input == nil || *u0.Input != 550 {
+		t.Fatalf("u0.Input = %v, want 550", u0.Input)
+	}
+	if u0.Output == nil || *u0.Output != 100 {
+		t.Fatalf("u0.Output = %v, want 100", u0.Output)
+	}
+	if u0.CacheRead == nil || *u0.CacheRead != 1000 {
+		t.Fatalf("u0.CacheRead = %v, want 1000", u0.CacheRead)
+	}
+	if u0.Reasoning == nil || *u0.Reasoning != 20 {
+		t.Fatalf("u0.Reasoning = %v, want 20", u0.Reasoning)
+	}
+	if u0.CacheWrite != nil {
+		t.Fatalf("u0.CacheWrite = %v, want nil", *u0.CacheWrite)
+	}
+	if u0.InputDerivation != telemetrycontract.InputDerivationDerived {
+		t.Fatalf("u0.InputDerivation = %q, want derived", u0.InputDerivation)
+	}
+	if u0.TokenStatus != telemetrycontract.TokenStatusReported {
+		t.Fatalf("u0.TokenStatus = %q, want reported", u0.TokenStatus)
+	}
+
+	// Build trajectories and compare against golden files.
+	records := runConvert(t, makeInput())
+	trajs, err := geminicli.BuildTrajectories(records)
+	if err != nil {
+		t.Fatalf("BuildTrajectories: %v", err)
+	}
+	if len(trajs) != 1 {
+		t.Fatalf("expected 1 top-level trajectory (with embedded subagent), got %d", len(trajs))
+	}
+	if len(trajs[0].SubagentTrajectories) != 1 {
+		t.Fatalf("expected 1 embedded subagent trajectory, got %d", len(trajs[0].SubagentTrajectories))
+	}
+	// Verify upsert-by-id collapsed g-001 (3 lines -> 1 step) and pure functionResponse u-002 was skipped:
+	// main steps: u-001 (user), g-001 (agent with tool_calls + observation), g-002 (agent) = 3 steps.
+	if len(trajs[0].Steps) != 3 {
+		t.Fatalf("main steps = %d, want 3", len(trajs[0].Steps))
+	}
+	if len(trajs[0].Steps[1].ToolCalls) != 1 || trajs[0].Steps[1].Observation == nil || len(trajs[0].Steps[1].Observation.Results) != 1 {
+		t.Fatalf("expected g-001 to carry merged tool_calls + observation, got %+v", trajs[0].Steps[1])
+	}
+
+	gotATIF, err := json.MarshalIndent(trajs[0], "", "  ")
+	if err != nil {
+		t.Fatalf("marshal ATIF: %v", err)
+	}
+	gotATIF = append(gotATIF, '\n')
+
+	gotUsage, err := json.MarshalIndent(res.Usage, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal usage: %v", err)
+	}
+	gotUsage = append(gotUsage, '\n')
+
+	atifGoldenPath := filepath.Join("testdata", "golden", "session_basic.atif.json")
+	usageGoldenPath := filepath.Join("testdata", "golden", "session_basic.usage.json")
+	if *updateGolden {
+		if err := os.MkdirAll(filepath.Dir(atifGoldenPath), 0o755); err != nil {
+			t.Fatalf("mkdir golden: %v", err)
+		}
+		if err := os.WriteFile(atifGoldenPath, gotATIF, 0o644); err != nil {
+			t.Fatalf("write atif golden: %v", err)
+		}
+		if err := os.WriteFile(usageGoldenPath, gotUsage, 0o644); err != nil {
+			t.Fatalf("write usage golden: %v", err)
+		}
+	}
+
+	wantATIF, err := os.ReadFile(atifGoldenPath)
+	if err != nil {
+		t.Fatalf("read golden ATIF (run with -update to create): %v", err)
+	}
+	if !bytes.Equal(gotATIF, wantATIF) {
+		t.Fatalf("ATIF golden mismatch.\n--- got ---\n%s\n--- want ---\n%s", gotATIF, wantATIF)
+	}
+
+	wantUsage, err := os.ReadFile(usageGoldenPath)
+	if err != nil {
+		t.Fatalf("read golden usage (run with -update to create): %v", err)
+	}
+	if !bytes.Equal(gotUsage, wantUsage) {
+		t.Fatalf("usage golden mismatch.\n--- got ---\n%s\n--- want ---\n%s", gotUsage, wantUsage)
+	}
+}
+
+func TestGeminiCLIConverter_RewindCountsUsageAndReplaysATIF(t *testing.T) {
+	rewindBytes, err := os.ReadFile(filepath.Join("testdata", "session_rewind.jsonl"))
+	if err != nil {
+		t.Fatalf("read session_rewind.jsonl: %v", err)
+	}
+	makeInput := func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{{
+				NativeRelativePath: ".gemini/tmp/workspace/chats/session-rewind.jsonl",
+				Generation:         0,
+				Reader:             bytes.NewReader(rewindBytes),
+			}},
+		}
+	}
+
+	res := kittest.CheckConformance(t, geminicli.New(), makeInput, nil)
+
+	// Usage MUST include all 3 model calls (g-1, rewound g-2, post-rewind g-2) with distinct injective dedupe keys.
+	if len(res.Usage) != 3 {
+		t.Fatalf("usage count = %d, want 3 (g-1 + rewound g-2 + new g-2)", len(res.Usage))
+	}
+	keys := map[string]bool{}
+	for _, u := range res.Usage {
+		if keys[u.DedupeKey] {
+			t.Fatalf("duplicate dedupe_key %q across rewind", u.DedupeKey)
+		}
+		keys[u.DedupeKey] = true
+	}
+	// Verify post-rewind g-2 got the :rw1 injective suffix.
+	foundRW := false
+	for k := range keys {
+		if strings.HasSuffix(k, ":rw1") {
+			foundRW = true
+		}
+	}
+	if !foundRW {
+		t.Fatalf("expected post-rewind reused ID to have :rw1 dedupe suffix, keys=%v", keys)
+	}
+
+	// ATIF MUST reflect the replayed final state: u-1, g-1, u-2 (corrected), g-2 (corrected) = 4 steps.
+	// The rewound "Wrong direction" / "Draft response to be rewound" must NOT appear in ATIF.
+	if len(res.Steps) != 4 {
+		t.Fatalf("ATIF steps = %d, want 4", len(res.Steps))
+	}
+	for _, st := range res.Steps {
+		if strings.Contains(st.Message.Text, "Wrong direction") || strings.Contains(st.Message.Text, "Draft response to be rewound") {
+			t.Fatalf("rewound message leaked into ATIF step %d: %q", st.StepID, st.Message.Text)
+		}
+	}
+	if !strings.Contains(res.Steps[2].Message.Text, "Corrected second question") {
+		t.Fatalf("step 3 = %q, want Corrected second question", res.Steps[2].Message.Text)
+	}
+	if !strings.Contains(res.Steps[3].Message.Text, "Final corrected answer") {
+		t.Fatalf("step 4 = %q, want Final corrected answer", res.Steps[3].Message.Text)
+	}
+}
+
+func TestGeminiCLIConverter_MessageUpdateInOrderAndOutOfOrder(t *testing.T) {
+	input := strings.Join([]string{
+		`{"sessionId":"sess-upd","startTime":"2026-11-29T19:00:00Z","kind":"main"}`,
+		// Out-of-order update arrives BEFORE g-out appears:
+		`{"type":"message_update","id":"g-out","tokens":{"thoughts":15,"tool":10}}`,
+		`{"id":"g-in","timestamp":"2026-11-29T19:00:01Z","type":"gemini","content":"initial","tokens":{"input":500,"cached":100,"output":20},"model":"gemini-2.5-pro"}`,
+		// In-order update merges additional tokens and updated content:
+		`{"type":"message_update","id":"g-in","content":"final text","tokens":{"output":30,"thoughts":5}}`,
+		`{"id":"g-out","timestamp":"2026-11-29T19:00:02Z","type":"gemini","content":"after update","tokens":{"input":400,"cached":50,"output":25},"model":"gemini-2.5-pro"}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, geminicli.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{{
+				NativeRelativePath: ".gemini/tmp/workspace/chats/session-upd.jsonl",
+				Generation:         0,
+				Reader:             strings.NewReader(input),
+			}},
+		}
+	}, nil)
+
+	if len(res.Usage) != 2 {
+		t.Fatalf("usage count = %d, want 2", len(res.Usage))
+	}
+	// g-in: input=500-100=400, output=30+5=35, cached=100, reasoning=5
+	if *res.Usage[0].Input != 400 || *res.Usage[0].Output != 35 || *res.Usage[0].Reasoning != 5 {
+		t.Fatalf("g-in merged tokens mismatch: %+v", res.Usage[0])
+	}
+	// g-out: input=400-50+10=360, output=25+15=40, cached=50, reasoning=15
+	if *res.Usage[1].Input != 360 || *res.Usage[1].Output != 40 || *res.Usage[1].Reasoning != 15 {
+		t.Fatalf("g-out merged tokens mismatch: %+v", res.Usage[1])
+	}
+	if res.Steps[0].Message.Text != "final text" {
+		t.Fatalf("step 1 text = %q, want %q", res.Steps[0].Message.Text, "final text")
+	}
+}
+
+func TestGeminiCLIConverter_VersionGating(t *testing.T) {
+	line := strings.Join([]string{
+		`{"sessionId":"sess-ver","startTime":"2026-11-29T19:00:00Z","kind":"main"}`,
+		`{"id":"g-1","timestamp":"2026-11-29T19:00:01Z","type":"gemini","content":"hi","tokens":{"input":100,"cached":20,"output":10,"thoughts":0,"tool":0},"model":"gemini-2.5-pro"}`,
+	}, "\n") + "\n"
+
+	cases := []struct {
+		ver        string
+		wantStatus string
+	}{
+		{"0.62.0", telemetrycontract.TokenStatusReported},
+		{"0.71.1", telemetrycontract.TokenStatusReported},
+		{"", telemetrycontract.TokenStatusReported},
+		{"0.39.0", telemetrycontract.TokenStatusUnverified},
+		{"1.0.0", telemetrycontract.TokenStatusUnverified},
+		{"9.9.9-beta", telemetrycontract.TokenStatusUnverified},
+	}
+	for _, tc := range cases {
+		t.Run("ver="+tc.ver, func(t *testing.T) {
+			res := kittest.CheckConformance(t, geminicli.New(), func() convert.Input {
+				return convert.Input{
+					HarnessVersion: tc.ver,
+					Files: []convert.File{{
+						NativeRelativePath: ".gemini/tmp/workspace/chats/session-ver.jsonl",
+						Generation:         0,
+						Reader:             strings.NewReader(line),
+					}},
+				}
+			}, nil)
+			if len(res.Usage) != 1 {
+				t.Fatalf("usage count = %d, want 1", len(res.Usage))
+			}
+			if res.Usage[0].TokenStatus != tc.wantStatus {
+				t.Fatalf("TokenStatus = %q, want %q", res.Usage[0].TokenStatus, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestGeminiCLIConverter_MalformedTokensAndMissingTimestamp(t *testing.T) {
+	input := strings.Join([]string{
+		`{"sessionId":"sess-edge","startTime":"2026-11-29T19:00:00Z","kind":"main"}`,
+		// cached > input -> malformed
+		`{"id":"g-mal-1","timestamp":"2026-11-29T19:00:01Z","type":"gemini","content":"bad cached","tokens":{"input":10,"cached":50,"output":5},"model":"gemini-2.5-pro"}`,
+		// negative output -> malformed
+		`{"id":"g-mal-2","timestamp":"2026-11-29T19:00:02Z","type":"gemini","content":"neg out","tokens":{"input":10,"cached":0,"output":-1},"model":"gemini-2.5-pro"}`,
+		// missing timestamp -> usage skipped + parse_error recorded, step still emitted without timestamp
+		`{"id":"g-nots","type":"gemini","content":"no ts","tokens":{"input":100,"cached":0,"output":10},"model":"gemini-2.5-pro"}`,
+		// invalid JSON line -> parse_error recorded
+		`{not valid json`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, geminicli.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{{
+				NativeRelativePath: ".gemini/tmp/workspace/chats/session-edge.jsonl",
+				Generation:         0,
+				Reader:             strings.NewReader(input),
+			}},
+		}
+	}, nil)
+
+	if len(res.Usage) != 2 {
+		t.Fatalf("usage count = %d, want 2 (2 malformed; missing-ts skipped)", len(res.Usage))
+	}
+	for i, u := range res.Usage {
+		if u.TokenStatus != telemetrycontract.TokenStatusMalformed {
+			t.Fatalf("usage[%d].TokenStatus = %q, want malformed", i, u.TokenStatus)
+		}
+		if u.Input != nil || u.Output != nil || u.CacheRead != nil || u.Reasoning != nil {
+			t.Fatalf("malformed usage[%d] must have nil token fields: %+v", i, u)
+		}
+	}
+	// Step 3 (g-nots) must have nil Timestamp (no fabricated timestamp).
+	if len(res.Steps) != 3 {
+		t.Fatalf("steps = %d, want 3", len(res.Steps))
+	}
+	if res.Steps[2].Timestamp != nil {
+		t.Fatalf("expected nil timestamp on g-nots step, got %q", *res.Steps[2].Timestamp)
+	}
+	// Parse errors recorded in session_meta.
+	if len(res.Metas) != 1 {
+		t.Fatalf("metas = %d, want 1", len(res.Metas))
+	}
+	pe, ok := res.Metas[0].Stats["parse_error"].(map[string]any)
+	if !ok || pe["count"] != 2 {
+		t.Fatalf("expected parse_error.count == 2 (missing ts + bad JSON), got %#v", res.Metas[0].Stats["parse_error"])
+	}
+}
+
+func TestGeminiCLIConverter_MultiGenerationDedupe(t *testing.T) {
+	// Use the real 0.71.1 per-call line sequence (header, user, $set, gemini,
+	// $set, gemini toolCalls scheduled, gemini toolCalls success+result,
+	// user functionResponse, $set) across generation 0 and generation 1,
+	// including a $rewindTo in generation 1 of a message already emitted in gen 0.
+	gen0 := strings.Join([]string{
+		`{"sessionId":"sess-mg","projectHash":"projhash0001","startTime":"2026-11-29T19:00:00Z","lastUpdated":"2026-11-29T19:00:00Z","kind":"main"}`,
+		`{"id":"u-1","timestamp":"2026-11-29T19:00:01Z","type":"user","content":[{"text":"Hello"}]}`,
+		`{"$set":{"lastUpdated":"2026-11-29T19:00:01.05Z"}}`,
+		`{"id":"g-1","timestamp":"2026-11-29T19:00:02Z","type":"gemini","content":"World","thoughts":[{"subject":"Step","description":"Run echo.","timestamp":"2026-11-29T19:00:01.9Z"}],"tokens":{"input":100,"cached":0,"output":10,"thoughts":2,"tool":0,"total":112},"model":"gemini-2.5-pro"}`,
+		`{"$set":{"lastUpdated":"2026-11-29T19:00:02.05Z"}}`,
+		`{"id":"g-1","timestamp":"2026-11-29T19:00:02Z","type":"gemini","content":"World","thoughts":[{"subject":"Step","description":"Run echo.","timestamp":"2026-11-29T19:00:01.9Z"}],"toolCalls":[{"id":"tc-1","name":"run_shell_command","args":{"command":"echo hi"},"status":"scheduled","timestamp":"2026-11-29T19:00:02.1Z"}],"tokens":{"input":100,"cached":0,"output":10,"thoughts":2,"tool":0,"total":112},"model":"gemini-2.5-pro"}`,
+		`{"id":"g-1","timestamp":"2026-11-29T19:00:02Z","type":"gemini","content":"World","thoughts":[{"subject":"Step","description":"Run echo.","timestamp":"2026-11-29T19:00:01.9Z"}],"toolCalls":[{"id":"tc-1","name":"run_shell_command","args":{"command":"echo hi"},"status":"success","result":[{"functionResponse":{"id":"tc-1","name":"run_shell_command","response":{"output":"hi\n"}}}],"resultDisplay":"hi","timestamp":"2026-11-29T19:00:02.1Z"}],"tokens":{"input":100,"cached":0,"output":10,"thoughts":2,"tool":0,"total":112},"model":"gemini-2.5-pro"}`,
+		`{"id":"u-1-fr","timestamp":"2026-11-29T19:00:02.5Z","type":"user","content":[{"functionResponse":{"id":"tc-1","name":"run_shell_command","response":{"output":"hi\n"}}}]}`,
+		`{"$set":{"lastUpdated":"2026-11-29T19:00:02.55Z"}}`,
+	}, "\n") + "\n"
+	gen1 := gen0 + strings.Join([]string{
+		`{"id":"g-2","timestamp":"2026-11-29T19:00:03Z","type":"gemini","content":"Again","tokens":{"input":200,"cached":50,"output":15,"thoughts":0,"tool":0,"total":215},"model":"gemini-2.5-pro"}`,
+		`{"$set":{"lastUpdated":"2026-11-29T19:00:03.05Z"}}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, geminicli.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".gemini/tmp/workspace/chats/session-mg.jsonl",
+					Generation:         0,
+					Reader:             strings.NewReader(gen0),
+				},
+				{
+					NativeRelativePath: ".gemini/tmp/workspace/chats/session-mg.jsonl",
+					Generation:         1,
+					Reader:             strings.NewReader(gen1),
+				},
+			},
+		}
+	}, nil)
+
+	if len(res.Usage) != 2 {
+		t.Fatalf("usage count = %d, want 2 (g-1 deduped across gen0/gen1 + g-2)", len(res.Usage))
+	}
+	if len(res.Steps) != 3 {
+		t.Fatalf("steps = %d, want 3 (u-1, g-1, g-2 without cross-gen duplicates)", len(res.Steps))
+	}
+	if len(res.Metas) != 1 {
+		t.Fatalf("metas = %d, want 1", len(res.Metas))
+	}
+	if dup, _ := res.Metas[0].Stats["duplicate_usage_skipped"].(int); dup != 1 {
+		t.Fatalf("duplicate_usage_skipped = %v, want 1", res.Metas[0].Stats["duplicate_usage_skipped"])
+	}
+}
+
+func TestGeminiCLIConverter_MixedTextAndFunctionResponseUserTurn(t *testing.T) {
+	// Real 0.71.1 captures can include a user message with both text and
+	// functionResponse parts; the text must be emitted as a user step while
+	// functionResponse-only user turns are skipped.
+	input := strings.Join([]string{
+		`{"sessionId":"sess-mixed","startTime":"2026-11-29T19:00:00Z","kind":"main"}`,
+		`{"id":"u-fr-only","timestamp":"2026-11-29T19:00:01Z","type":"user","content":[{"functionResponse":{"id":"tc-1","name":"run_shell_command","response":{"output":"ok"}}}]}`,
+		`{"id":"u-mixed","timestamp":"2026-11-29T19:00:02Z","type":"user","content":[{"text":"Follow-up user note"},{"functionResponse":{"id":"tc-2","name":"run_shell_command","response":{"output":"ok"}}}]}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, geminicli.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{{
+				NativeRelativePath: ".gemini/tmp/workspace/chats/session-mixed.jsonl",
+				Generation:         0,
+				Reader:             strings.NewReader(input),
+			}},
+		}
+	}, nil)
+
+	if len(res.Steps) != 1 {
+		t.Fatalf("steps = %d, want 1 (only mixed user turn with text)", len(res.Steps))
+	}
+	if res.Steps[0].Source != "user" || res.Steps[0].Message.Text != "Follow-up user note" {
+		t.Fatalf("unexpected step: %+v", res.Steps[0])
+	}
+}

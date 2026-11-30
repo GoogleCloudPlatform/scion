@@ -1,0 +1,150 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "agent": {
+    "name": "gemini-cli",
+    "version": "0.71.1",
+    "model_name": "gemini-2.5-pro",
+    "extra": {
+      "scion": {
+        "parser_version": "gemini-cli-1"
+      }
+    }
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-11-29T18:18:01Z",
+      "source": "user",
+      "message": "Create hello.txt and check its contents."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-11-29T18:18:02Z",
+      "source": "agent",
+      "model_name": "gemini-2.5-pro",
+      "message": "I will create hello.txt now.",
+      "reasoning_content": "[Plan] Write hello.txt using a shell command.",
+      "tool_calls": [
+        {
+          "tool_call_id": "run_shell_command__call_001",
+          "function_name": "run_shell_command",
+          "arguments": {
+            "command": "printf 'hello\\n' \u003e /tmp/hello.txt"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "run_shell_command__call_001",
+            "content": "Exit code: 0\n"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 1550,
+        "completion_tokens": 100,
+        "cached_tokens": 1000,
+        "extra": {
+          "scion": {
+            "cache_read": 1000,
+            "dedupe_key": "gemini-cli:11111111-2222-4333-8444-555555555555:g-001",
+            "input": 550,
+            "input_derivation": "derived",
+            "output": 100,
+            "reasoning": 20,
+            "token_status": "reported"
+          }
+        }
+      },
+      "llm_call_count": 1
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-11-29T18:18:04Z",
+      "source": "agent",
+      "model_name": "gemini-2.5-pro",
+      "message": "Created hello.txt successfully.",
+      "reasoning_content": "[Verify] The command succeeded.",
+      "metrics": {
+        "prompt_tokens": 2000,
+        "completion_tokens": 55,
+        "cached_tokens": 1500,
+        "extra": {
+          "scion": {
+            "cache_read": 1500,
+            "dedupe_key": "gemini-cli:11111111-2222-4333-8444-555555555555:g-002",
+            "input": 500,
+            "input_derivation": "derived",
+            "output": 55,
+            "reasoning": 10,
+            "token_status": "reported"
+          }
+        }
+      },
+      "llm_call_count": 1
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 3550,
+    "total_completion_tokens": 155,
+    "total_cached_tokens": 2500,
+    "total_steps": 3
+  },
+  "subagent_trajectories": [
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "trajectory_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "agent": {
+        "name": "gemini-cli",
+        "version": "0.71.1",
+        "model_name": "gemini-2.5-flash",
+        "extra": {
+          "scion": {
+            "parser_version": "gemini-cli-1"
+          }
+        }
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "timestamp": "2026-11-29T18:18:05.1Z",
+          "source": "user",
+          "message": "Inspect /tmp/hello.txt"
+        },
+        {
+          "step_id": 2,
+          "timestamp": "2026-11-29T18:18:06Z",
+          "source": "agent",
+          "model_name": "gemini-2.5-flash",
+          "message": "The file contains hello.",
+          "metrics": {
+            "prompt_tokens": 600,
+            "completion_tokens": 30,
+            "cached_tokens": 400,
+            "extra": {
+              "scion": {
+                "cache_read": 400,
+                "dedupe_key": "gemini-cli:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee:sg-001",
+                "input": 200,
+                "input_derivation": "derived",
+                "output": 30,
+                "reasoning": 5,
+                "token_status": "reported"
+              }
+            }
+          },
+          "llm_call_count": 1
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 600,
+        "total_completion_tokens": 30,
+        "total_cached_tokens": 400,
+        "total_steps": 2
+      }
+    }
+  ]
+}

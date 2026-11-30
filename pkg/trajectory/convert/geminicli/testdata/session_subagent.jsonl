@@ -1,0 +1,4 @@
+{"sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","projectHash":"projhash0001","startTime":"2026-11-29T18:18:05.000Z","lastUpdated":"2026-11-29T18:18:05.000Z","kind":"subagent","parentSessionId":"11111111-2222-4333-8444-555555555555","subagentId":"helper-1"}
+{"id":"su-001","timestamp":"2026-11-29T18:18:05.100Z","type":"user","content":[{"text":"Inspect /tmp/hello.txt"}]}
+{"id":"sg-001","timestamp":"2026-11-29T18:18:06.000Z","type":"gemini","content":"The file contains hello.","tokens":{"input":600,"output":25,"cached":400,"thoughts":5,"tool":0,"total":630},"model":"gemini-2.5-flash"}
+{"$set":{"lastUpdated":"2026-11-29T18:18:06.100Z"}}
