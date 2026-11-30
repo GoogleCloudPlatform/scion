@@ -61,7 +61,7 @@ func TestDispatchDelivery_EndedRequestStillRefusesSuspendedRoot(t *testing.T) {
 	require.NotNil(t, sel.ident, "the selection minted its credential")
 	grant, ok := grantForDeliveryScope(store.ScopeProject)
 	require.True(t, ok)
-	res := materialDeliveryResource(MaterialKindEnvVar, materialRecordEnvVar, v.ID, v.Key, store.ScopeProject, m.agent.ProjectID, m.agent.ID, grant, PurposeRestart)
+	res := materialDeliveryResource(MaterialKindEnvVar, MaterialRecordEnvVar, v.ID, v.Key, store.ScopeProject, m.agent.ProjectID, m.agent.ID, grant, PurposeRestart)
 	d := m.d.authzService.Decide(context.WithoutCancel(ended), deliveryAuthzRequest(sel.ident, MaterialKindEnvVar, res))
 	assert.False(t, d.Allowed, "the suspended root user is refused")
 	assert.False(t, d.IsIndeterminate(), "not a tagged resolution or ceiling fault: deny_cause %q, reason %q", d.DenyCause, d.Reason)

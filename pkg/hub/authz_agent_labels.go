@@ -41,9 +41,7 @@ const permissionAgentUpdate = "agent.update"
 // It carries the agent record the handler read from the store so the
 // creator_label rule decides from that record alone.
 func agentLabelsUpdateResource(a *store.Agent) Resource {
-	r := agentResource(a)
-	r.labelEditTarget = a
-	return r
+	return agentResource(a).WithLabelEditTarget(a)
 }
 
 // creatorLabelEditHolds reports whether caller is the direct creator of the
@@ -61,7 +59,7 @@ func creatorLabelEditHolds(caller AgentIdentity, resource Resource, action Actio
 	if _, ok := caller.(*hubDeliveryIdentity); ok {
 		return false
 	}
-	target := resource.labelEditTarget
+	target := resource.LabelEditTarget()
 	if target == nil || resource.Type != "agent" || target.ID == "" || target.ID != resource.ID {
 		return false
 	}

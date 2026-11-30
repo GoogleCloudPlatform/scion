@@ -43,32 +43,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// materialRecordKind names the store a delivery item's record lives in.
-type materialRecordKind string
-
-const (
-	materialRecordSecret materialRecordKind = "secret"
-	materialRecordEnvVar materialRecordKind = "env_var"
-)
-
-// materialDeliveryItem names one stored material record a deliver request
-// is for. It is carried on Resource.deliveryItem, which only hub code can
-// set (materialDeliveryResource).
-type materialDeliveryItem struct {
-	// Record is the store the record lives in. A legacy secret-flagged env
-	// var row is requested as kind secret with Record env_var.
-	Record materialRecordKind
-	// Key, Scope and ScopeID locate the record. ScopeID is the scope ID the
-	// caller derived for this agent (the agent's project, the hub's own
-	// ID, or the agent's broker), never the record's own field.
-	Key     string
-	Scope   string
-	ScopeID string
-	// TargetAgentID is the agent the item is delivered to. It must equal
-	// the delivery credential's bound agent.
-	TargetAgentID string
-}
-
 // materialAssociationPermissions are the permissions an association
 // candidate may carry, with the resource type each is registered on.
 var materialAssociationPermissions = map[string]string{
@@ -105,7 +79,7 @@ func (a *AuthzService) materialAssociationCandidate(principal PrincipalContext, 
 	if want, ok := materialAssociationPermissions[permissionID]; !ok || resource.Type != want {
 		return relationshipCandidate{}, false
 	}
-	item := resource.deliveryItem
+	item := resource.DeliveryItem()
 	if item == nil {
 		return relationshipCandidate{}, false
 	}
@@ -163,7 +137,7 @@ func (a *AuthzService) materialAssociationFact(ctx context.Context, h *hubDelive
 	if agent.ID != h.agentID {
 		return false, "delivery credential is bound to a different agent"
 	}
-	item := resource.deliveryItem
+	item := resource.DeliveryItem()
 	if item == nil {
 		return false, "delivery item is not named"
 	}
@@ -176,9 +150,9 @@ func (a *AuthzService) materialAssociationFact(ctx context.Context, h *hubDelive
 		return false, "delivery item scope does not match the association"
 	}
 	switch {
-	case resource.Type == "env_var" && item.Record != materialRecordEnvVar:
+	case resource.Type == "env_var" && item.Record != MaterialRecordEnvVar:
 		return false, "delivery item record does not match its kind"
-	case resource.Type == "secret" && item.Record != materialRecordSecret && item.Record != materialRecordEnvVar:
+	case resource.Type == "secret" && item.Record != MaterialRecordSecret && item.Record != MaterialRecordEnvVar:
 		return false, "delivery item record does not match its kind"
 	case resource.Type != "secret" && resource.Type != "env_var":
 		return false, "delivery item kind is not deliverable by association"
@@ -244,9 +218,9 @@ func (a *AuthzService) materialAssociationFact(ctx context.Context, h *hubDelive
 
 // materialAssociationRecord re-reads the delivery item's record from the
 // store and checks it is the record the resource names (A4).
-func (a *AuthzService) materialAssociationRecord(ctx context.Context, resource Resource, item *materialDeliveryItem, scopeID string) (bool, string) {
+func (a *AuthzService) materialAssociationRecord(ctx context.Context, resource Resource, item *MaterialDeliveryItem, scopeID string) (bool, string) {
 	switch item.Record {
-	case materialRecordSecret:
+	case MaterialRecordSecret:
 		rec, err := a.store.GetSecret(ctx, item.Key, item.Scope, scopeID)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && rec == nil) {
 			return false, "material record not found"
@@ -261,7 +235,7 @@ func (a *AuthzService) materialAssociationRecord(ctx context.Context, resource R
 			return false, "material record is not deliverable"
 		}
 		return true, ""
-	case materialRecordEnvVar:
+	case MaterialRecordEnvVar:
 		rec, err := a.store.GetEnvVar(ctx, item.Key, item.Scope, scopeID)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && rec == nil) {
 			return false, "material record not found"

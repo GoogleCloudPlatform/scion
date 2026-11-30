@@ -171,7 +171,78 @@ type Resource struct {
 	// record it names from the store and decide from that record and the
 	// delivery credential's stored agent. It is unexported so no decoded
 	// request can carry it.
-	deliveryItem *materialDeliveryItem
+	deliveryItem *MaterialDeliveryItem
+}
+
+// WithLaunchedTarget returns a copy of r carrying the stored target agent for
+// the launcher status-read rule (authz_launcher_read.go). The underlying field
+// remains unexported so encoding/json, reflection, and struct literals cannot
+// carry or forge it.
+func (r Resource) WithLaunchedTarget(a *store.Agent) Resource {
+	r.launchedTarget = a
+	return r
+}
+
+// LaunchedTarget returns the stored target agent attached by
+// agentStatusReadResource, or nil when unset.
+func (r Resource) LaunchedTarget() *store.Agent {
+	return r.launchedTarget
+}
+
+// WithLabelEditTarget returns a copy of r carrying the stored target agent for
+// the creator_label rule (authz_agent_labels.go). The underlying field remains
+// unexported so encoding/json, reflection, and struct literals cannot carry or
+// forge it.
+func (r Resource) WithLabelEditTarget(a *store.Agent) Resource {
+	r.labelEditTarget = a
+	return r
+}
+
+// LabelEditTarget returns the stored target agent attached by
+// agentLabelsUpdateResource, or nil when unset.
+func (r Resource) LabelEditTarget() *store.Agent {
+	return r.labelEditTarget
+}
+
+// WithDeliveryItem returns a copy of r carrying the stored material delivery
+// item for the launch-delivery association rules (authz_material_association.go).
+// The underlying field remains unexported so encoding/json, reflection, and
+// struct literals cannot carry or forge it.
+func (r Resource) WithDeliveryItem(item *MaterialDeliveryItem) Resource {
+	r.deliveryItem = item
+	return r
+}
+
+// DeliveryItem returns the stored material delivery item attached by
+// materialDeliveryResource, or nil when unset.
+func (r Resource) DeliveryItem() *MaterialDeliveryItem {
+	return r.deliveryItem
+}
+
+// MaterialRecordKind names the store a delivery item's record lives in.
+type MaterialRecordKind string
+
+const (
+	MaterialRecordSecret MaterialRecordKind = "secret"
+	MaterialRecordEnvVar MaterialRecordKind = "env_var"
+)
+
+// MaterialDeliveryItem names one stored material record a deliver request
+// is for. It is carried on the unexported Resource.deliveryItem field, which
+// only hub code can set (materialDeliveryResource).
+type MaterialDeliveryItem struct {
+	// Record is the store the record lives in. A legacy secret-flagged env
+	// var row is requested as kind secret with Record env_var.
+	Record MaterialRecordKind
+	// Key, Scope and ScopeID locate the record. ScopeID is the scope ID the
+	// caller derived for this agent (the agent's project, the hub's own
+	// ID, or the agent's broker), never the record's own field.
+	Key     string
+	Scope   string
+	ScopeID string
+	// TargetAgentID is the agent the item is delivered to. It must equal
+	// the delivery credential's bound agent.
+	TargetAgentID string
 }
 
 // PrincipalKind describes the authenticated actor evaluated by an authorization request.

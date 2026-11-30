@@ -164,7 +164,7 @@ func (s *deliverySelector) decisionContext(ctx context.Context) (context.Context
 // credential cannot be minted; a denial is (false, nil). The credential and
 // the decision use s.decisionContext(ctx); whether the request has ended
 // (the quiet Warns below) is read from ctx itself.
-func (s *deliverySelector) authorize(ctx context.Context, kind MaterialKind, record materialRecordKind, id, key, scope, scopeID string) (bool, error) {
+func (s *deliverySelector) authorize(ctx context.Context, kind MaterialKind, record MaterialRecordKind, id, key, scope, scopeID string) (bool, error) {
 	grant, ok := grantForDeliveryScope(scope)
 	if !ok {
 		return false, nil
@@ -336,7 +336,7 @@ func (d *HTTPAgentDispatcher) selectDeliveryEnvWith(ctx context.Context, sel *de
 					continue
 				}
 			} else {
-				allowed, err := sel.authorize(ctx, envVarDeliveryKind(v), materialRecordEnvVar, v.ID, v.Key, filter.Scope, filter.ScopeID)
+				allowed, err := sel.authorize(ctx, envVarDeliveryKind(v), MaterialRecordEnvVar, v.ID, v.Key, filter.Scope, filter.ScopeID)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -544,7 +544,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 							warn = false
 						}
 					} else {
-						allowed, err := sel.authorize(ctx, MaterialKindSecret, materialRecordSecret, m.ID, m.Name, sc.scope, sc.scopeID)
+						allowed, err := sel.authorize(ctx, MaterialKindSecret, MaterialRecordSecret, m.ID, m.Name, sc.scope, sc.scopeID)
 						if err != nil {
 							return nil, nil, nil, err
 						}
@@ -572,7 +572,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 				continue
 			}
 			if sc.scope != store.ScopeUser {
-				allowed, err := sel.authorize(ctx, MaterialKindSecret, materialRecordSecret, m.ID, m.Name, sc.scope, sc.scopeID)
+				allowed, err := sel.authorize(ctx, MaterialKindSecret, MaterialRecordSecret, m.ID, m.Name, sc.scope, sc.scopeID)
 				if err != nil {
 					return nil, nil, nil, err
 				}
@@ -820,7 +820,7 @@ func secretMetaFromStore(s *store.Secret) *secret.SecretMeta {
 // against: the record counts by existence (true), and every item is still
 // authorized at start before any value is read. A credential that cannot
 // be minted for an existing agent is an error.
-func (s *deliverySelector) probe(ctx context.Context, kind MaterialKind, record materialRecordKind, id, key, scope, scopeID string) (bool, error) {
+func (s *deliverySelector) probe(ctx context.Context, kind MaterialKind, record MaterialRecordKind, id, key, scope, scopeID string) (bool, error) {
 	if s == nil {
 		return true, nil
 	}
