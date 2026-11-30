@@ -69,7 +69,7 @@ var ErrAgentProjectUnresolved = errors.New("the agent's project directory does n
 // DeleteAgentFilesForHubProject (or DeleteHubAgentFiles), so delete resolves
 // the agent's state directory with the same Hub project ID lookup uses.
 func DeleteAgentFiles(agentName string, projectPath string, removeBranch bool) (bool, error) {
-	return deleteAgentFiles(agentName, "", projectPath, "", removeBranch, false)
+	return deleteAgentFiles(agentName, "", projectPath, "", removeBranch, false, false)
 }
 
 // DeleteAgentFilesForHubProject is DeleteAgentFiles for an agent started
@@ -80,16 +80,18 @@ func DeleteAgentFiles(agentName string, projectPath string, removeBranch bool) (
 // ones DeleteAgentFiles already removes. An empty hubProjectID is exactly
 // DeleteAgentFiles.
 func DeleteAgentFilesForHubProject(agentName, projectPath, hubProjectID string, removeBranch bool) (bool, error) {
-	return deleteAgentFiles(agentName, "", projectPath, hubProjectID, removeBranch, false)
+	return deleteAgentFiles(agentName, "", projectPath, hubProjectID, removeBranch, false, false)
 }
 
 // Seams for tests that force a failure of the last sharer's worktree
 // teardown and of the directory removals in deleteAgentFiles. Every
 // removal result is handled.
 var (
-	removeWorktree      = util.RemoveWorktree
-	removeWorktreeEntry = util.RemoveWorktreeEntryIn
-	deleteBranchByName  = util.DeleteBranchIn
+	removeWorktree            = util.RemoveWorktree
+	removeWorktreeForced      = util.RemoveWorktreeForced
+	removeWorktreeEntry       = util.RemoveWorktreeEntryIn
+	removeWorktreeEntryForced = util.RemoveWorktreeEntryForcedIn
+	deleteBranchByName        = util.DeleteBranchIn
 )
 
 // DeleteHubAgentFiles is DeleteAgentFiles for a hub agent: sharerKey is the
@@ -111,7 +113,17 @@ var (
 // either removal leaves the registry entry in place and a retry finds the
 // same state.
 func DeleteHubAgentFiles(agentName, sharerKey, projectPath, hubProjectID string, removeBranch bool) (bool, error) {
-	return deleteAgentFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch, false)
+	return deleteAgentFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch, false, false)
+}
+
+// DeleteHubAgentFilesForced is DeleteHubAgentFiles for a forced delete
+// (ptone/scion#5597): for the last sharer of a shared worktree, it uses
+// forced worktree-entry removal ("git worktree remove -f -f") after all
+// containment, guard, and sharer-refcount checks pass, so a locked worktree
+// entry can be cleared and its sharer registry entry removed. Other sharers
+// and containment checks are unaffected.
+func DeleteHubAgentFilesForced(agentName, sharerKey, projectPath, hubProjectID string, removeBranch bool) (bool, error) {
+	return deleteAgentFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch, false, true)
 }
 
 // DeleteStartFailureFiles is DeleteHubAgentFiles for the cleanup after a
@@ -138,7 +150,7 @@ func DeleteHubAgentFiles(agentName, sharerKey, projectPath, hubProjectID string,
 //     the removals after the registry lookup reach. The run-owner checks
 //     before this cleanup skip files of another run.
 func DeleteStartFailureFiles(agentName, sharerKey, projectPath, hubProjectID string) error {
-	_, err := deleteAgentFiles(agentName, sharerKey, projectPath, hubProjectID, false, true)
+	_, err := deleteAgentFiles(agentName, sharerKey, projectPath, hubProjectID, false, true, false)
 	return err
 }
 
@@ -178,9 +190,9 @@ func isOwnWorktreePath(wtPath string, own []string) bool {
 	return false
 }
 
-// deleteAgentFiles implements DeleteHubAgentFiles and, with startFailure,
-// DeleteStartFailureFiles (which passes removeBranch false).
-func deleteAgentFiles(agentName, sharerKey, projectPath, hubProjectID string, removeBranch, startFailure bool) (bool, error) {
+// deleteAgentFiles implements DeleteHubAgentFiles, DeleteHubAgentFilesForced,
+// and, with startFailure, DeleteStartFailureFiles (which passes removeBranch false).
+func deleteAgentFiles(agentName, sharerKey, projectPath, hubProjectID string, removeBranch, startFailure, force bool) (bool, error) {
 	// Every path built below joins agentName onto some directory -- the
 	// project's agents dir, the external per-agent
 	// state dir, or the shared worktree base -- so an unvalidated name could
@@ -366,7 +378,7 @@ func deleteAgentFiles(agentName, sharerKey, projectPath, hubProjectID string, re
 				if startFailure {
 					ownOnly = startFailureOwnWorktreePaths(layout, resolvedProjectDir, registeredKey, agentName)
 				}
-				handled, err := teardownSharer(repoRoot, resolvedProjectDir, branch, registeredKey, removeBranch, ownOnly, guard)
+				handled, err := teardownSharer(repoRoot, resolvedProjectDir, branch, registeredKey, removeBranch, force, ownOnly, guard)
 				if handled.branchDeleted {
 					branchDeleted = true
 				}
@@ -656,7 +668,7 @@ type sharerTeardown struct {
 // sharer's removal to a worktree recorded at one of those paths
 // (isOwnWorktreePath); any other worktree is left in place and key is
 // only unregistered. A nil ownOnly changes nothing.
-func teardownSharer(repoRoot, projectDir, branch, key string, removeBranch bool, ownOnly []string, guard *agentFilesGuard) (sharerTeardown, error) {
+func teardownSharer(repoRoot, projectDir, branch, key string, removeBranch, force bool, ownOnly []string, guard *agentFilesGuard) (sharerTeardown, error) {
 	var out sharerTeardown
 	sharers, wtPath, err := provision.ListSharers(repoRoot, projectDir, branch)
 	if err != nil {
@@ -743,7 +755,13 @@ func teardownSharer(repoRoot, projectDir, branch, key string, removeBranch bool,
 		}
 	}
 	worktreeStart := time.Now()
-	deleted, rmErr := removeWorktree(repoRoot, wtPath, repoRoot, branchToDelete(removeBranch, branch))
+	rmWorktree := removeWorktree
+	rmWorktreeEntry := removeWorktreeEntry
+	if force {
+		rmWorktree = removeWorktreeForced
+		rmWorktreeEntry = removeWorktreeEntryForced
+	}
+	deleted, rmErr := rmWorktree(repoRoot, wtPath, repoRoot, branchToDelete(removeBranch, branch))
 	switch {
 	case rmErr == nil:
 		util.Debugf("delete: shared worktree removal completed in %v (branch deleted: %v)", time.Since(worktreeStart), deleted)
@@ -754,7 +772,7 @@ func teardownSharer(repoRoot, projectDir, branch, key string, removeBranch bool,
 		if _, lerr := os.Lstat(wtPath); !errors.Is(lerr, fs.ErrNotExist) {
 			return out, fmt.Errorf("delete: the worktree at %s is still present after its removal; the sharer registry entry for branch %s is kept", wtPath, branch)
 		}
-		if err := removeWorktreeEntry(repoRoot, wtPath); err != nil {
+		if err := rmWorktreeEntry(repoRoot, wtPath); err != nil {
 			return out, fmt.Errorf("delete: remove the worktree entry for %s; the sharer registry entry for branch %s is kept: %w", wtPath, branch, err)
 		}
 	case errors.Is(rmErr, util.ErrPathNotContained):

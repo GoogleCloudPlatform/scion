@@ -589,11 +589,15 @@ func (m *AgentManager) deleteResolved(ctx context.Context, agentName, sharerKey 
 		// the agent was started with; delete resolves the agent's state
 		// directory with it, as lookup does.
 		hubProjectID := api.HubProjectIDFromContext(ctx)
+		deleteHubFiles := DeleteHubAgentFiles
+		if api.IsForceDeleteFromContext(ctx) {
+			deleteHubFiles = DeleteHubAgentFilesForced
+		}
 		preDeleteImage := capturePreDeleteAgentImage(ctx, agentName, sharerKey, projectPath, hubProjectID)
-		branchDeleted, err := DeleteHubAgentFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch)
+		branchDeleted, err := deleteHubFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch)
 		if err != nil && !errors.Is(err, ErrAgentProjectUnresolved) && !errors.Is(err, ErrAgentFilesDeleteRefused) && isDeleteRepairableErr(err) {
 			if m.repairAgentHomesForDelete(ctx, agentName, sharerKey, projectPath, hubProjectID, preDeleteImage) {
-				retryBranchDeleted, retryErr := DeleteHubAgentFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch)
+				retryBranchDeleted, retryErr := deleteHubFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch)
 				branchDeleted = branchDeleted || retryBranchDeleted
 				err = retryErr
 			}

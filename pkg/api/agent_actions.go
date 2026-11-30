@@ -137,3 +137,10 @@ const PurgeRetainedQueryParam = "purgeRetained"
 // exist is fine. The delete must carry projectId and deleteFiles, and
 // cannot be combined with localOnly, softDelete or purgeRetained.
 const MoveReincarnationIDQueryParam = "moveReincarnationId"
+
+// ForceDeleteQueryParam is the query parameter ("true") on a hub-to-broker
+// delete that marks a forced delete (ptone/scion#5597). On the broker it
+// permits force-removing a locked git worktree entry for the last sharer of a
+// shared worktree after all containment, guard, sharer-refcount, and run-owner
+// checks have passed; non-forced deletes keep failing closed.
+const ForceDeleteQueryParam = "force"

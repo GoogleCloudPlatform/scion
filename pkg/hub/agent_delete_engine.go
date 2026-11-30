@@ -1006,6 +1006,9 @@ func (e *deletionEngine) dispatch() (out deletionOutcome, ok bool) {
 	now := deleteClock()
 	notAfter := deleteNotAfter(now, e.currentLease())
 	ctx = withDeleteDispatchFence(ctx, deleteDispatchFence{claim: e.plan.claim, notAfter: notAfter})
+	if req.Force {
+		ctx = api.ContextWithForceDelete(ctx)
+	}
 	s.agentLifecycleLog.Debug("delete engine: dispatching fenced delete",
 		"agent_id", agent.ID, "claim", e.plan.claim, "not_after", notAfter.UTC().Format(time.RFC3339))
 	err := dispatcher.DispatchAgentDelete(ctx, agent, req.DeleteFiles, req.RemoveBranch, req.Soft, startedAt)
@@ -1238,6 +1241,9 @@ func (e *deletionEngine) retryReportedRunDelete(ctx context.Context, first *Dele
 	s.agentLifecycleLog.Warn("delete engine: broker holds a different run than the hub recorded; deleting the run it holds",
 		"agent_id", agent.ID, "claim", e.plan.claim, "hub_run_id", first.RequestedRunID,
 		"broker_run_id", first.CurrentRunID, "reason", why, "force", req.Force, "best_effort", bestEffort)
+	if req.Force {
+		ctx = api.ContextWithForceDelete(ctx)
+	}
 	err := s.GetDispatcher().DispatchAgentDelete(ctx, &retry, req.DeleteFiles, req.RemoveBranch, req.Soft, startedAt)
 	if err == nil {
 		e.teardownConfirmed = true

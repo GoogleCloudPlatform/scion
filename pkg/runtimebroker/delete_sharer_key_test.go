@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,7 +57,11 @@ func (m *sharerFilesManager) DeleteTarget(ctx context.Context, agentName, sharer
 	if !deleteFiles {
 		return false, nil
 	}
-	deleted, err := agent.DeleteHubAgentFiles(agentName, sharerKey, projectPath, api.HubProjectIDFromContext(ctx), removeBranch)
+	deleteFn := agent.DeleteHubAgentFiles
+	if api.IsForceDeleteFromContext(ctx) {
+		deleteFn = agent.DeleteHubAgentFilesForced
+	}
+	deleted, err := deleteFn(agentName, sharerKey, projectPath, api.HubProjectIDFromContext(ctx), removeBranch)
 	if err != nil && !errors.Is(err, agent.ErrAgentProjectUnresolved) {
 		return deleted, fmt.Errorf("%w: %w", agent.ErrAgentFilesDelete, err)
 	}
@@ -477,4 +482,46 @@ func TestStartSharerKey(t *testing.T) {
 			t.Errorf("startSharerKey(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+// ptone/scion#5597: a non-forced delete of the last sharer on a locked shared
+// worktree fails closed and keeps the registry entry; a forced delete
+// (?force=true) removes the locked worktree entry and clears the registry.
+// Run-owner rules remain unaffected by force=true.
+func TestDeleteAgent_SharedWorktree_LockedForce(t *testing.T) {
+	f := newSharerFixture(t)
+	wtA := f.provision(t, "uuid-a", "locked-shared")
+	cmd := exec.Command("git", "-C", f.base, "worktree", "lock", "--reason", "broker-test", wtA)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree lock: %v\n%s", err, string(out))
+	}
+
+	entry := withAgentIDLabel(labelled("dev-a", "cid-a", scopeProjB, f.scionDir), "uuid-a")
+	entry.RunID = "run-live"
+	f.mgr.agents = []api.AgentInfo{entry}
+
+	// Run-owner mismatch must still be refused even with force=true.
+	rec := doDelete(t, f.srv, "dev-a", "projectId="+scopeProjB+"&agentId=uuid-a&runId=run-stale&force=true"+sharerDeleteFlags)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("force delete with mismatched runId: got %d, want 404: %s", rec.Code, rec.Body.String())
+	}
+	if got := f.sharers(t, "locked-shared"); !slices.Equal(got, []string{"uuid-a"}) {
+		t.Fatalf("mismatched runId must leave sharer intact, got %v", got)
+	}
+
+	// Non-forced delete for the matching run fails closed and keeps the registry.
+	rec = doDelete(t, f.srv, "dev-a", "projectId="+scopeProjB+"&agentId=uuid-a&runId=run-live"+sharerDeleteFlags)
+	if rec.Code < 500 {
+		t.Fatalf("non-forced delete on locked worktree: got %d, want 5xx: %s", rec.Code, rec.Body.String())
+	}
+	if got := f.sharers(t, "locked-shared"); !slices.Equal(got, []string{"uuid-a"}) {
+		t.Fatalf("non-forced delete must keep sharer registry entry, got %v", got)
+	}
+
+	// Forced delete clears the locked worktree entry and removes the registry.
+	rec = doDelete(t, f.srv, "dev-a", "projectId="+scopeProjB+"&agentId=uuid-a&runId=run-live&force=true"+sharerDeleteFlags)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("forced delete on locked worktree: got %d, want 204: %s", rec.Code, rec.Body.String())
+	}
+	f.assertTornDown(t, "uuid-a", wtA, "locked-shared")
 }

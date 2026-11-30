@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -618,6 +619,9 @@ func (s *Server) execDispatchDelete(ctx context.Context, d store.BrokerDispatch)
 		applyDeleteIntentRuns(agent, args)
 		if args.PurgeRetained {
 			ctx = withPurgeRetained(ctx)
+		}
+		if args.Force {
+			ctx = api.ContextWithForceDelete(ctx)
 		}
 	}
 	// A delete engine's intent applies only while the claim it was created

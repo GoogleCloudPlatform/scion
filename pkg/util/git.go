@@ -669,6 +669,19 @@ func pathResolvedUnderBase(base, candidate string) (ok bool, resolvedCandidate s
 //
 // It reports whether the branch was deleted.
 func RemoveWorktree(base, path, repoRoot, branch string) (bool, error) {
+	return removeWorktree(base, path, repoRoot, branch, false)
+}
+
+// RemoveWorktreeForced is RemoveWorktree for a forced delete (ptone/scion#5597):
+// after the same pre-removal containment validation and directory removal, it
+// removes git's worktree entry with RemoveWorktreeEntryForcedIn so a locked
+// worktree entry does not block removal or branch deletion. Containment checks
+// (ErrPathNotContained) are never bypassed.
+func RemoveWorktreeForced(base, path, repoRoot, branch string) (bool, error) {
+	return removeWorktree(base, path, repoRoot, branch, true)
+}
+
+func removeWorktree(base, path, repoRoot, branch string, force bool) (bool, error) {
 	// Every failure from here through the containment check is a pre-removal
 	// validation failure, not a removal-mechanics failure — none of them have
 	// proven path safe to act on, so all of them wrap ErrPathNotContained
@@ -740,9 +753,15 @@ func RemoveWorktree(base, path, repoRoot, branch string) (bool, error) {
 	// missing or unreadable from this process (ptone/scion#5060). Without a
 	// repository root there is no entry to target, so nothing is done.
 	if repoRoot != "" {
-		Debugf("RemoveWorktree: removing the worktree entry for %s in %s", resolvedPath, repoRoot)
-		if err := RemoveWorktreeEntryIn(repoRoot, resolvedPath); err != nil {
-			slog.Warn("remove worktree: could not remove the worktree entry", "path", resolvedPath, "repo_root", repoRoot, "error", err)
+		Debugf("RemoveWorktree: removing the worktree entry for %s in %s (force=%v)", resolvedPath, repoRoot, force)
+		var entryErr error
+		if force {
+			entryErr = RemoveWorktreeEntryForcedIn(repoRoot, resolvedPath)
+		} else {
+			entryErr = RemoveWorktreeEntryIn(repoRoot, resolvedPath)
+		}
+		if entryErr != nil {
+			slog.Warn("remove worktree: could not remove the worktree entry", "path", resolvedPath, "repo_root", repoRoot, "error", entryErr)
 		}
 	}
 
@@ -906,6 +925,18 @@ func BaseRepoGitCommand(ctx context.Context, repoRoot string, args ...string) (*
 // the same location. Any other failure (for example a locked entry) is
 // returned; callers must not fall back to a repository-wide prune.
 func RemoveWorktreeEntryIn(repoRoot, path string) error {
+	return removeWorktreeEntryIn(repoRoot, path, false)
+}
+
+// RemoveWorktreeEntryForcedIn is RemoveWorktreeEntryIn for a forced delete
+// (ptone/scion#5597): it passes "-f -f" to "git worktree remove" so a locked
+// worktree entry is removed once its directory is gone. All path-containment
+// and missing-directory checks still apply.
+func RemoveWorktreeEntryForcedIn(repoRoot, path string) error {
+	return removeWorktreeEntryIn(repoRoot, path, true)
+}
+
+func removeWorktreeEntryIn(repoRoot, path string, force bool) error {
 	if os.Getenv("SCION_HOST_UID") != "" {
 		return nil
 	}
@@ -914,9 +945,9 @@ func RemoveWorktreeEntryIn(repoRoot, path string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), baseRepoGitTimeout)
 	defer cancel()
-	return RemoveWorktreeEntry(ctx, path, func(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	return removeWorktreeEntry(ctx, path, func(ctx context.Context, args ...string) (*exec.Cmd, error) {
 		return BaseRepoGitCommand(ctx, repoRoot, args...)
-	})
+	}, force)
 }
 
 // RemoveWorktreeEntry is the contract of RemoveWorktreeEntryIn without its
@@ -938,6 +969,16 @@ func RemoveWorktreeEntryIn(repoRoot, path string) error {
 // failure is returned; callers must not fall back to a repository-wide
 // prune.
 func RemoveWorktreeEntry(ctx context.Context, path string, newCmd func(ctx context.Context, args ...string) (*exec.Cmd, error)) error {
+	return removeWorktreeEntry(ctx, path, newCmd, false)
+}
+
+// RemoveWorktreeEntryForced is RemoveWorktreeEntry with "-f -f" so a locked
+// worktree entry is removed once its directory is gone (ptone/scion#5597).
+func RemoveWorktreeEntryForced(ctx context.Context, path string, newCmd func(ctx context.Context, args ...string) (*exec.Cmd, error)) error {
+	return removeWorktreeEntry(ctx, path, newCmd, true)
+}
+
+func removeWorktreeEntry(ctx context.Context, path string, newCmd func(ctx context.Context, args ...string) (*exec.Cmd, error), force bool) error {
 	if path == "" {
 		return nil
 	}
@@ -962,22 +1003,27 @@ func RemoveWorktreeEntry(ctx context.Context, path string, newCmd func(ctx conte
 	if state == resolvedOutside {
 		return fmt.Errorf("worktree entry %s: resolves to a path other than the agent's own directory; left alone", path)
 	}
-	known, err := removeWorktreeEntryAt(ctx, newCmd, path)
+	known, err := removeWorktreeEntryAt(ctx, newCmd, path, force)
 	if err != nil || known {
 		return err
 	}
 	if state != resolvedWithin || resolved == path {
 		return nil
 	}
-	_, err = removeWorktreeEntryAt(ctx, newCmd, resolved)
+	_, err = removeWorktreeEntryAt(ctx, newCmd, resolved, force)
 	return err
 }
 
-// removeWorktreeEntryAt runs "git worktree remove target" through newCmd.
+// removeWorktreeEntryAt runs "git worktree remove [-f -f] target" through newCmd.
 // It reports known=false, with no error, when git has no worktree at
 // target.
-func removeWorktreeEntryAt(ctx context.Context, newCmd func(ctx context.Context, args ...string) (*exec.Cmd, error), target string) (known bool, err error) {
-	cmd, err := newCmd(ctx, "worktree", "remove", target)
+func removeWorktreeEntryAt(ctx context.Context, newCmd func(ctx context.Context, args ...string) (*exec.Cmd, error), target string, force bool) (known bool, err error) {
+	args := []string{"worktree", "remove"}
+	if force {
+		args = append(args, "-f", "-f")
+	}
+	args = append(args, target)
+	cmd, err := newCmd(ctx, args...)
 	if err != nil {
 		return true, fmt.Errorf("git worktree remove %s: %w", target, err)
 	}

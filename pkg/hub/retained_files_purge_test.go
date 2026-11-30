@@ -83,3 +83,26 @@ func TestDeleteDispatchArgs_PurgeRetainedRoundTrip(t *testing.T) {
 	assert.True(t, purgeRetainedFrom(ctx))
 	assert.False(t, purgeRetainedFrom(context.Background()))
 }
+
+// A forced delete sends force=true to the broker; non-forced deletes omit it
+// (ptone/scion#5597).
+func TestDeleteAgentQuery_Force(t *testing.T) {
+	q := deleteAgentQuery(context.Background(), "proj-1", DeleteAgentOptions{DeleteFiles: true, Force: true})
+	assert.Contains(t, q, "&"+api.ForceDeleteQueryParam+"=true")
+
+	plain := deleteAgentQuery(context.Background(), "proj-1", DeleteAgentOptions{DeleteFiles: true})
+	assert.False(t, strings.Contains(plain, api.ForceDeleteQueryParam))
+}
+
+// A forced delete deferred to another hub node preserves its Force flag.
+func TestDeleteDispatchArgs_ForceRoundTrip(t *testing.T) {
+	raw, err := MarshalDispatchArgs(&DeleteDispatchArgs{DeleteFiles: true, Force: true})
+	require.NoError(t, err)
+	got, err := UnmarshalDeleteArgs(raw)
+	require.NoError(t, err)
+	assert.True(t, got.Force)
+
+	ctx := api.ContextWithForceDelete(context.Background())
+	assert.True(t, api.IsForceDeleteFromContext(ctx))
+	assert.False(t, api.IsForceDeleteFromContext(context.Background()))
+}

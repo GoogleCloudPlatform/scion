@@ -121,6 +121,9 @@ type DeleteDispatchArgs struct {
 	// agent's retained files (withPurgeRetained, ptone/scion#4744); the
 	// executing node sends the delete the same way.
 	PurgeRetained bool `json:"purgeRetained,omitempty"`
+	// Force marks a forced agent delete (ptone/scion#5597); the executing
+	// node sends the delete with force=true to the broker.
+	Force bool `json:"force,omitempty"`
 }
 
 // DeleteIntentTarget is what a delete intent records about its agent so
