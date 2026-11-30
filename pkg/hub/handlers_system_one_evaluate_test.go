@@ -849,7 +849,6 @@ func TestProjectSystemOneEvaluate_TOCTOUProjectScopedRuntimeGuard(t *testing.T) 
 		[]string{"inst-toctou"}, []string{"inst-toctou"}, "inst-toctou")
 
 	fault.Arm()
-	defer fault.Disarm()
 
 	text := "synthetic toctou check"
 	path := "/api/v1/projects/" + h.project.ID + "/system-one/evaluations"
