@@ -251,6 +251,7 @@ var (
 		{Name: "soft_delete_op_id", Type: field.TypeString, Nullable: true},
 		{Name: "activity_since", Type: field.TypeTime, Nullable: true},
 		{Name: "last_delivery_at", Type: field.TypeTime, Nullable: true},
+		{Name: "last_attached_at", Type: field.TypeTime, Nullable: true},
 		{Name: "idle_suspend_claim_until", Type: field.TypeTime, Nullable: true},
 		{Name: "project_id", Type: field.TypeUUID},
 	}
@@ -262,7 +263,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "agents_projects_agents",
-				Columns:    []*schema.Column{AgentsColumns[102]},
+				Columns:    []*schema.Column{AgentsColumns[103]},
 				RefColumns: []*schema.Column{ProjectsColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -281,17 +282,17 @@ var (
 			{
 				Name:    "agent_slug_project_id",
 				Unique:  true,
-				Columns: []*schema.Column{AgentsColumns[3], AgentsColumns[102]},
+				Columns: []*schema.Column{AgentsColumns[3], AgentsColumns[103]},
 			},
 			{
 				Name:    "agent_project_id_owner_id",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[102], AgentsColumns[8]},
+				Columns: []*schema.Column{AgentsColumns[103], AgentsColumns[8]},
 			},
 			{
 				Name:    "agent_project_id_created_by",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[102], AgentsColumns[7]},
+				Columns: []*schema.Column{AgentsColumns[103], AgentsColumns[7]},
 			},
 			{
 				Name:    "agent_owner_id_phase_activity",

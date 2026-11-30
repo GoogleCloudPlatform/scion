@@ -800,14 +800,24 @@ func agentStatusEvent(agent *store.Agent, now time.Time) AgentStatusEvent {
 // from before's, both built at the same instant: whether a status write
 // changed anything a subscriber sees. LastSeen and Updated are not in the
 // event, so a write that only bumps them reports false (ptone/scion#5233).
+// ContainerStatus is also excluded from the comparison: container runtimes
+// rewrite uptime strings ("Up 1 minute" -> "Up 2 minutes", "Exited (0) 2
+// minutes ago" -> "Exited (0) 3 minutes ago") on every broker heartbeat, and
+// no SSE or notification subscriber acts on ContainerStatus alone
+// (ptone/scion#10336). ContainerStatus is still carried on AgentStatusEvent
+// whenever another visible field changes.
 // A marshal failure reports true, so the event is published.
 func agentStatusVisiblyChanged(before, after *store.Agent) bool {
 	if before == nil || after == nil {
 		return true
 	}
 	now := time.Now()
-	a, errA := json.Marshal(agentStatusEvent(before, now))
-	b, errB := json.Marshal(agentStatusEvent(after, now))
+	evtBefore := agentStatusEvent(before, now)
+	evtAfter := agentStatusEvent(after, now)
+	evtBefore.ContainerStatus = ""
+	evtAfter.ContainerStatus = ""
+	a, errA := json.Marshal(evtBefore)
+	b, errB := json.Marshal(evtAfter)
 	return errA != nil || errB != nil || !bytes.Equal(a, b)
 }
 

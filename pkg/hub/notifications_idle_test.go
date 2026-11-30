@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -937,4 +938,103 @@ func TestNotificationDispatcher_StaleLaunchErrorNotQuotedAfterSuccessfulStart(t 
 		return len(env.dispatcher.getCalls()) == 3
 	}, 2*time.Second, 20*time.Millisecond)
 	assert.Equal(t, env.watched.Slug+" is IDLE: Between assignments", env.dispatcher.getCalls()[2].Message)
+}
+
+// Regression test for ptone/scion#10336: an attached shell execution container
+// receiving repeated heartbeats (LiveWork.Kind == "attached") and ticking
+// Docker ContainerStatus uptime strings ("Up 1 minute" ... "Up About an hour")
+// must send exactly one IDLE notification per real idle period.
+func TestNotificationDispatcher_AttachedShellHeartbeatAndUptimeTicksDedupeIdle(t *testing.T) {
+	ctx := context.Background()
+	env := setupNotificationTest(t)
+
+	// Mark the watched agent as a shell execution container.
+	watched := mustGetAgent(t, env.store, env.watched.ID)
+	watched.AppliedConfig = &store.AgentAppliedConfig{
+		HarnessConfig: config.ShellHarnessConfigName,
+	}
+	require.NoError(t, env.store.UpdateAgent(ctx, watched))
+
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(
+		ctx, env.sub.ID, []string{"IDLE", "COMPLETED"},
+	))
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	// Period 1: shell container becomes ready (running/idle) -> 1st IDLE notification.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:           string(state.PhaseRunning),
+		Activity:        string(state.ActivityIdle),
+		Message:         "Execution container ready",
+		ContainerStatus: "Up 1 second",
+	}))
+	afterReady := mustGetAgent(t, env.store, env.watched.ID)
+	require.NotNil(t, afterReady.ActivitySince)
+	initialActivitySince := *afterReady.ActivitySince
+	env.pub.PublishAgentStatus(ctx, afterReady)
+
+	require.Eventually(t, func() bool {
+		return len(env.dispatcher.getCalls()) == 1
+	}, 2*time.Second, 20*time.Millisecond)
+	assert.Contains(t, env.dispatcher.getCalls()[0].Message, "IDLE")
+
+	// Simulate many heartbeats with an attached terminal and ticking ContainerStatus
+	// uptime strings. Verify:
+	//   1. ActivitySince never advances (stays at initialActivitySince).
+	//   2. LastAttachedAt is stamped on each attached heartbeat.
+	//   3. agentStatusVisiblyChanged returns false for ContainerStatus-only ticks.
+	//   4. Even when a status event is explicitly published on the bus, the
+	//      NotificationDispatcher deduplicates it and sends no second notification.
+	uptimes := []string{"Up 1 minute", "Up 2 minutes", "Up 3 minutes", "Up 59 minutes", "Up About an hour", "Up 2 hours"}
+	prev := afterReady
+	for _, cs := range uptimes {
+		time.Sleep(5 * time.Millisecond)
+		require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+			Heartbeat:       true,
+			ContainerStatus: cs,
+			LiveWork:        &store.LiveWork{Kind: "attached", SuppressStall: false, Detail: "terminal attached"},
+		}))
+		cur := mustGetAgent(t, env.store, env.watched.ID)
+		require.NotNil(t, cur.ActivitySince)
+		assert.True(t, cur.ActivitySince.Equal(initialActivitySince),
+			"attached heartbeat must not refresh activity_since (uptime %q)", cs)
+		require.NotNil(t, cur.LastAttachedAt, "attached heartbeat must record last_attached_at")
+		assert.False(t, agentStatusVisiblyChanged(prev, cur),
+			"ContainerStatus uptime tick %q must not be treated as a visible status change", cs)
+		// Also publish directly to verify NotificationDispatcher dedupes even if
+		// another event (e.g. a non-heartbeat publish) arrives during the same period.
+		env.pub.PublishAgentStatus(ctx, cur)
+		prev = cur
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	assert.Len(t, env.dispatcher.getCalls(), 1, "attached shell heartbeats and uptime ticks must not send duplicate IDLE notifications")
+
+	notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+	require.NoError(t, err)
+	assert.Len(t, notifs, 1)
+
+	// Real new period: suspend -> resume -> idle must still notify a second time.
+	time.Sleep(15 * time.Millisecond)
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseSuspended),
+	}))
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:                 string(state.PhaseRunning),
+		ClearTerminalRemnants: true,
+	}))
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:           string(state.PhaseRunning),
+		Activity:        string(state.ActivityIdle),
+		Message:         "Execution container ready",
+		ContainerStatus: "Up 1 second",
+	}))
+	resumed := mustGetAgent(t, env.store, env.watched.ID)
+	require.NotNil(t, resumed.ActivitySince)
+	assert.True(t, resumed.ActivitySince.After(initialActivitySince))
+	env.pub.PublishAgentStatus(ctx, resumed)
+
+	require.Eventually(t, func() bool {
+		return len(env.dispatcher.getCalls()) == 2
+	}, 2*time.Second, 20*time.Millisecond)
 }

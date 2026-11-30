@@ -117,12 +117,12 @@ func TestBrokerHeartbeat_PublishesOnlyVisibleChanges(t *testing.T) {
 		func(a *store.Agent) { a.ContainerStatus = "running" })
 	probe := newStatusEventProbe(t, f.srv, a.ID)
 
-	report := func(phase, activity string) {
+	report := func(phase, activity, containerStatus string) {
 		f.send(brokerHeartbeatRequest{
 			Status:    store.BrokerStatusOnline,
 			Inventory: completeInventory(),
 			Projects: []brokerProjectHeartbeat{{ProjectID: f.projectID, Agents: []brokerAgentHeartbeat{{
-				Slug: a.Slug, Phase: phase, Activity: activity, ContainerStatus: "running", RuntimeTarget: "docker",
+				Slug: a.Slug, Phase: phase, Activity: activity, ContainerStatus: containerStatus, RuntimeTarget: "docker",
 			}}}},
 		})
 	}
@@ -130,16 +130,25 @@ func TestBrokerHeartbeat_PublishesOnlyVisibleChanges(t *testing.T) {
 	// The broker reports what the hub already holds: no status event, ten
 	// times over, while last_seen moves.
 	for i := 0; i < 10; i++ {
-		report(string(state.PhaseRunning), string(state.ActivityWorking))
+		report(string(state.PhaseRunning), string(state.ActivityWorking), "running")
 	}
 	assert.Equal(t, 0, probe.drain(), "unchanged broker heartbeats publish no status event")
 	assert.Empty(t, probe.counts())
 	got := f.get(a.ID)
 	assert.WithinDuration(t, time.Now(), got.LastSeen, time.Minute, "the heartbeat still refreshes last_seen")
 
+	// Docker container uptime string ticks ("Up 1 minute" -> "Up 2 minutes" ->
+	// "Up About an hour") persist ContainerStatus without publishing a status event
+	// (ptone/scion#10336).
+	for _, cs := range []string{"Up 1 minute", "Up 2 minutes", "Up 59 minutes", "Up About an hour"} {
+		report(string(state.PhaseRunning), string(state.ActivityWorking), cs)
+	}
+	assert.Equal(t, 0, probe.drain(), "ContainerStatus uptime ticks must not publish status events")
+	assert.Equal(t, "Up About an hour", f.get(a.ID).ContainerStatus, "ContainerStatus is still persisted")
+
 	// A heartbeat that carries a real change publishes once, as
 	// trigger=change (the phase 0 review: it was counted as heartbeat).
-	report(string(state.PhaseRunning), string(state.ActivityWaitingForInput))
+	report(string(state.PhaseRunning), string(state.ActivityWaitingForInput), "Up About an hour")
 	assert.Equal(t, 1, probe.drain())
 	assert.Equal(t, string(state.ActivityWaitingForInput), f.get(a.ID).Activity)
 	assert.Equal(t, map[string]int64{
@@ -148,25 +157,32 @@ func TestBrokerHeartbeat_PublishesOnlyVisibleChanges(t *testing.T) {
 	}, probe.counts())
 
 	// And the same report again is silent.
-	report(string(state.PhaseRunning), string(state.ActivityWaitingForInput))
+	report(string(state.PhaseRunning), string(state.ActivityWaitingForInput), "Up 2 hours")
 	assert.Equal(t, 0, probe.drain())
 }
 
 func TestAgentStatusVisiblyChanged(t *testing.T) {
 	base := func() *store.Agent {
-		return &store.Agent{ID: "a1", ProjectID: "p1", Phase: "running", Activity: "working", ContainerStatus: "running"}
+		return &store.Agent{ID: "a1", ProjectID: "p1", Phase: "running", Activity: "working", ContainerStatus: "Up 1 minute"}
 	}
 	same := base()
 	same.LastSeen = time.Now()
 	same.Updated = time.Now()
 	assert.False(t, agentStatusVisiblyChanged(base(), same), "last_seen and updated are not visible")
 
+	uptimeTick := base()
+	uptimeTick.ContainerStatus = "Up 2 minutes"
+	assert.False(t, agentStatusVisiblyChanged(base(), uptimeTick), "containerStatus uptime tick alone is not a visible change")
+
+	containerOnly := base()
+	containerOnly.ContainerStatus = "exited (1)"
+	assert.False(t, agentStatusVisiblyChanged(base(), containerOnly), "containerStatus alone without phase/activity change is not visible")
+
 	for name, mutate := range map[string]func(*store.Agent){
-		"phase":     func(a *store.Agent) { a.Phase = "stopped" },
-		"activity":  func(a *store.Agent) { a.Activity = "idle" },
-		"message":   func(a *store.Agent) { a.Message = "hi" },
-		"container": func(a *store.Agent) { a.ContainerStatus = "exited (1)" },
-		"tool":      func(a *store.Agent) { a.ToolName = "Bash" },
+		"phase":    func(a *store.Agent) { a.Phase = "stopped" },
+		"activity": func(a *store.Agent) { a.Activity = "idle" },
+		"message":  func(a *store.Agent) { a.Message = "hi" },
+		"tool":     func(a *store.Agent) { a.ToolName = "Bash" },
 		"activity event": func(a *store.Agent) {
 			a.LastActivityEvent = time.Now()
 		},

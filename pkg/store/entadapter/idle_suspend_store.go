@@ -234,6 +234,18 @@ func checkIdleSuspendRow(row *ent.Agent, cond store.IdleSuspendCondition, now ti
 			},
 		}
 	}
+	if row.LastAttachedAt != nil && !claimTime(*row.LastAttachedAt).Before(claimTime(*row.ActivitySince)) &&
+		(cond.IdleSuspendAfter <= 0 || !row.LastAttachedAt.Before(now.Add(-cond.IdleSuspendAfter))) {
+		return &store.IdleSuspendPreconditionError{
+			Predicate: "attached_since_activity",
+			Attrs: []any{
+				"last_attached_at", row.LastAttachedAt.UTC(),
+				"row_activity_since", row.ActivitySince.UTC(),
+				"idle_suspend_after", cond.IdleSuspendAfter,
+				"store_now", now.UTC(),
+			},
+		}
+	}
 	return nil
 }
 

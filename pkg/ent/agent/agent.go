@@ -218,6 +218,8 @@ const (
 	FieldActivitySince = "activity_since"
 	// FieldLastDeliveryAt holds the string denoting the last_delivery_at field in the database.
 	FieldLastDeliveryAt = "last_delivery_at"
+	// FieldLastAttachedAt holds the string denoting the last_attached_at field in the database.
+	FieldLastAttachedAt = "last_attached_at"
 	// FieldIdleSuspendClaimUntil holds the string denoting the idle_suspend_claim_until field in the database.
 	FieldIdleSuspendClaimUntil = "idle_suspend_claim_until"
 	// EdgeProject holds the string denoting the project edge name in mutations.
@@ -382,6 +384,7 @@ var Columns = []string{
 	FieldSoftDeleteOpID,
 	FieldActivitySince,
 	FieldLastDeliveryAt,
+	FieldLastAttachedAt,
 	FieldIdleSuspendClaimUntil,
 }
 
@@ -1057,6 +1060,11 @@ func ByActivitySince(opts ...sql.OrderTermOption) OrderOption {
 // ByLastDeliveryAt orders the results by the last_delivery_at field.
 func ByLastDeliveryAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldLastDeliveryAt, opts...).ToFunc()
+}
+
+// ByLastAttachedAt orders the results by the last_attached_at field.
+func ByLastAttachedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldLastAttachedAt, opts...).ToFunc()
 }
 
 // ByIdleSuspendClaimUntil orders the results by the idle_suspend_claim_until field.

@@ -521,6 +521,11 @@ func LastDeliveryAt(v time.Time) predicate.Agent {
 	return predicate.Agent(sql.FieldEQ(FieldLastDeliveryAt, v))
 }
 
+// LastAttachedAt applies equality check predicate on the "last_attached_at" field. It's identical to LastAttachedAtEQ.
+func LastAttachedAt(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldLastAttachedAt, v))
+}
+
 // IdleSuspendClaimUntil applies equality check predicate on the "idle_suspend_claim_until" field. It's identical to IdleSuspendClaimUntilEQ.
 func IdleSuspendClaimUntil(v time.Time) predicate.Agent {
 	return predicate.Agent(sql.FieldEQ(FieldIdleSuspendClaimUntil, v))
@@ -6279,6 +6284,56 @@ func LastDeliveryAtIsNil() predicate.Agent {
 // LastDeliveryAtNotNil applies the NotNil predicate on the "last_delivery_at" field.
 func LastDeliveryAtNotNil() predicate.Agent {
 	return predicate.Agent(sql.FieldNotNull(FieldLastDeliveryAt))
+}
+
+// LastAttachedAtEQ applies the EQ predicate on the "last_attached_at" field.
+func LastAttachedAtEQ(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldLastAttachedAt, v))
+}
+
+// LastAttachedAtNEQ applies the NEQ predicate on the "last_attached_at" field.
+func LastAttachedAtNEQ(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldNEQ(FieldLastAttachedAt, v))
+}
+
+// LastAttachedAtIn applies the In predicate on the "last_attached_at" field.
+func LastAttachedAtIn(vs ...time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldIn(FieldLastAttachedAt, vs...))
+}
+
+// LastAttachedAtNotIn applies the NotIn predicate on the "last_attached_at" field.
+func LastAttachedAtNotIn(vs ...time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldNotIn(FieldLastAttachedAt, vs...))
+}
+
+// LastAttachedAtGT applies the GT predicate on the "last_attached_at" field.
+func LastAttachedAtGT(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldGT(FieldLastAttachedAt, v))
+}
+
+// LastAttachedAtGTE applies the GTE predicate on the "last_attached_at" field.
+func LastAttachedAtGTE(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldGTE(FieldLastAttachedAt, v))
+}
+
+// LastAttachedAtLT applies the LT predicate on the "last_attached_at" field.
+func LastAttachedAtLT(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldLT(FieldLastAttachedAt, v))
+}
+
+// LastAttachedAtLTE applies the LTE predicate on the "last_attached_at" field.
+func LastAttachedAtLTE(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldLTE(FieldLastAttachedAt, v))
+}
+
+// LastAttachedAtIsNil applies the IsNil predicate on the "last_attached_at" field.
+func LastAttachedAtIsNil() predicate.Agent {
+	return predicate.Agent(sql.FieldIsNull(FieldLastAttachedAt))
+}
+
+// LastAttachedAtNotNil applies the NotNil predicate on the "last_attached_at" field.
+func LastAttachedAtNotNil() predicate.Agent {
+	return predicate.Agent(sql.FieldNotNull(FieldLastAttachedAt))
 }
 
 // IdleSuspendClaimUntilEQ applies the EQ predicate on the "idle_suspend_claim_until" field.

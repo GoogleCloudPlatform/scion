@@ -1381,6 +1381,20 @@ func (_c *AgentCreate) SetNillableLastDeliveryAt(v *time.Time) *AgentCreate {
 	return _c
 }
 
+// SetLastAttachedAt sets the "last_attached_at" field.
+func (_c *AgentCreate) SetLastAttachedAt(v time.Time) *AgentCreate {
+	_c.mutation.SetLastAttachedAt(v)
+	return _c
+}
+
+// SetNillableLastAttachedAt sets the "last_attached_at" field if the given value is not nil.
+func (_c *AgentCreate) SetNillableLastAttachedAt(v *time.Time) *AgentCreate {
+	if v != nil {
+		_c.SetLastAttachedAt(*v)
+	}
+	return _c
+}
+
 // SetIdleSuspendClaimUntil sets the "idle_suspend_claim_until" field.
 func (_c *AgentCreate) SetIdleSuspendClaimUntil(v time.Time) *AgentCreate {
 	_c.mutation.SetIdleSuspendClaimUntil(v)
@@ -2220,6 +2234,10 @@ func (_c *AgentCreate) createSpec() (*Agent, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.LastDeliveryAt(); ok {
 		_spec.SetField(agent.FieldLastDeliveryAt, field.TypeTime, value)
 		_node.LastDeliveryAt = &value
+	}
+	if value, ok := _c.mutation.LastAttachedAt(); ok {
+		_spec.SetField(agent.FieldLastAttachedAt, field.TypeTime, value)
+		_node.LastAttachedAt = &value
 	}
 	if value, ok := _c.mutation.IdleSuspendClaimUntil(); ok {
 		_spec.SetField(agent.FieldIdleSuspendClaimUntil, field.TypeTime, value)
@@ -4033,6 +4051,24 @@ func (u *AgentUpsert) UpdateLastDeliveryAt() *AgentUpsert {
 // ClearLastDeliveryAt clears the value of the "last_delivery_at" field.
 func (u *AgentUpsert) ClearLastDeliveryAt() *AgentUpsert {
 	u.SetNull(agent.FieldLastDeliveryAt)
+	return u
+}
+
+// SetLastAttachedAt sets the "last_attached_at" field.
+func (u *AgentUpsert) SetLastAttachedAt(v time.Time) *AgentUpsert {
+	u.Set(agent.FieldLastAttachedAt, v)
+	return u
+}
+
+// UpdateLastAttachedAt sets the "last_attached_at" field to the value that was provided on create.
+func (u *AgentUpsert) UpdateLastAttachedAt() *AgentUpsert {
+	u.SetExcluded(agent.FieldLastAttachedAt)
+	return u
+}
+
+// ClearLastAttachedAt clears the value of the "last_attached_at" field.
+func (u *AgentUpsert) ClearLastAttachedAt() *AgentUpsert {
+	u.SetNull(agent.FieldLastAttachedAt)
 	return u
 }
 
@@ -6053,6 +6089,27 @@ func (u *AgentUpsertOne) UpdateLastDeliveryAt() *AgentUpsertOne {
 func (u *AgentUpsertOne) ClearLastDeliveryAt() *AgentUpsertOne {
 	return u.Update(func(s *AgentUpsert) {
 		s.ClearLastDeliveryAt()
+	})
+}
+
+// SetLastAttachedAt sets the "last_attached_at" field.
+func (u *AgentUpsertOne) SetLastAttachedAt(v time.Time) *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetLastAttachedAt(v)
+	})
+}
+
+// UpdateLastAttachedAt sets the "last_attached_at" field to the value that was provided on create.
+func (u *AgentUpsertOne) UpdateLastAttachedAt() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateLastAttachedAt()
+	})
+}
+
+// ClearLastAttachedAt clears the value of the "last_attached_at" field.
+func (u *AgentUpsertOne) ClearLastAttachedAt() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearLastAttachedAt()
 	})
 }
 
@@ -8243,6 +8300,27 @@ func (u *AgentUpsertBulk) UpdateLastDeliveryAt() *AgentUpsertBulk {
 func (u *AgentUpsertBulk) ClearLastDeliveryAt() *AgentUpsertBulk {
 	return u.Update(func(s *AgentUpsert) {
 		s.ClearLastDeliveryAt()
+	})
+}
+
+// SetLastAttachedAt sets the "last_attached_at" field.
+func (u *AgentUpsertBulk) SetLastAttachedAt(v time.Time) *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetLastAttachedAt(v)
+	})
+}
+
+// UpdateLastAttachedAt sets the "last_attached_at" field to the value that was provided on create.
+func (u *AgentUpsertBulk) UpdateLastAttachedAt() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateLastAttachedAt()
+	})
+}
+
+// ClearLastAttachedAt clears the value of the "last_attached_at" field.
+func (u *AgentUpsertBulk) ClearLastAttachedAt() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearLastAttachedAt()
 	})
 }
 
