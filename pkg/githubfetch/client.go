@@ -132,6 +132,9 @@ func (c *Client) Endpoint() Endpoint { return c.endpoint }
 // Source (with Ref and Path finalized and RefAmbiguous cleared).
 //
 //   - Full 40-hex SHA: no network call.
+//   - Anonymous credentials (CredAnonymous): tries git smart-HTTP info/refs
+//     first so public ref resolution does not spend GitHub's 60/hr REST quota,
+//     falling back to the REST paths below on error or unadvertised refs.
 //   - Ambiguous /tree/a/b/c: queries git/matching-refs/heads/{a} then
 //     git/matching-refs/tags/{a} and picks the longest matching segment prefix.
 //   - Empty ref: queries /repos/{o}/{r} for default_branch, then resolves it.
@@ -158,13 +161,22 @@ func sanitizeETag(etag string) string {
 // ResolveRefConditional resolves s like ResolveRef, sending If-None-Match when
 // ifNoneMatch is non-empty (both for unambiguous refs via commits/{ref} and for
 // multi-segment /tree/<rest> RefAmbiguous URLs via git/matching-refs). ETags
-// containing CR/LF or exceeding MaxETagBytes are dropped. When GitHub answers
-// 304 Not Modified, notModified is true, res.ETag carries the sanitized
-// response ETag (or ifNoneMatch when omitted), and res.CommitSHA is empty so
-// the caller retains its cached SHA and extends TTL without re-listing the
-// tree. If GitHub rejects a conditional request (one that actually sent
-// If-None-Match) with 412 or 400, ResolveRefConditional falls back once to an
-// unconditional resolve; unconditional requests are never retried on 400/412.
+// containing CR/LF or exceeding MaxETagBytes are dropped.
+//
+// For anonymous credentials (CredAnonymous), git smart-HTTP info/refs is tried
+// first regardless of ifNoneMatch because GitHub counts anonymous 304 responses
+// against the 60/hr REST rate limit. When smart-HTTP succeeds, notModified is
+// false and res.ETag is "" so callers compare the fresh CommitSHA and clear any
+// previously stored ETag; if smart-HTTP fails or the ref is unadvertised, the
+// request falls back to conditional REST with ifNoneMatch.
+//
+// When GitHub REST answers 304 Not Modified, notModified is true, res.ETag
+// carries the sanitized response ETag (or ifNoneMatch when omitted), and
+// res.CommitSHA is empty so the caller retains its cached SHA and extends TTL
+// without re-listing the tree. If GitHub rejects a conditional request (one
+// that actually sent If-None-Match) with 412 or 400, ResolveRefConditional
+// falls back once to an unconditional resolve; unconditional requests are never
+// retried on 400/412.
 func (c *Client) ResolveRefConditional(ctx context.Context, s Source, cred Credential, ifNoneMatch string) (res ResolvedRef, resolved Source, notModified bool, err error) {
 	if s.Owner == "" || s.Repo == "" {
 		return ResolvedRef{}, s, false, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "missing owner or repo"}
@@ -181,6 +193,22 @@ func (c *Client) ResolveRefConditional(ctx context.Context, s Source, cred Crede
 			Ref:       s.Ref,
 			Kind:      RefSHA,
 		}, s, false, nil
+	}
+
+	// Anonymous ref resolution: try git smart-HTTP info/refs first regardless
+	// of ifNoneMatch so public repos do not spend GitHub's 60/hr REST API quota
+	// (GitHub still counts anonymous 304 responses against the primary rate
+	// limit). On success, return notModified=false with ETag "" so callers
+	// compare the SHA and clear any stale ETag on the cache row. Any error,
+	// oversize response, malformed pkt-line, or unadvertised ref falls back to
+	// the (conditional) REST API path below (unless ctx is already cancelled).
+	if cred.IsAnonymous() && cred.Kind == CredAnonymous {
+		if res, resolved, ok := c.tryResolveRefSmartHTTP(ctx, s); ok {
+			return res, resolved, false, nil
+		}
+		if ctx.Err() != nil {
+			return ResolvedRef{}, s, false, ClassifyRemoteFetchError(ctx.Err(), s.RepoSlug(), cred, c.clock())
+		}
 	}
 
 	// Disambiguate multi-segment /tree/<rest> URLs via git/matching-refs.
