@@ -357,7 +357,9 @@ func TestProbe_RunB7_RealMCPServerAndRevokeRoute(t *testing.T) {
 	go func() { srvDone <- mcpSrv.Serve(srvCtx, ln) }()
 	defer func() {
 		srvCancel()
-		<-srvDone
+		if err := <-srvDone; err != nil {
+			t.Errorf("mcpSrv.Serve: %v", err)
+		}
 	}()
 
 	probe, err := NewProbe(Config{
