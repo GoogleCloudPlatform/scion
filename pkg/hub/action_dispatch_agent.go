@@ -533,11 +533,9 @@ const (
 	dispatchPairByIndex dispatchActionPairingMode = iota
 	// dispatchPairCreate indicates prev had no dispatch_agent actions at all.
 	dispatchPairCreate
-	// dispatchPairVerbatim indicates positional-unsafe pairing where submitted's
-	// (agentRole, agentRoleSource) matched some prev dispatch_agent action.
-	dispatchPairVerbatim
-	// dispatchPairExplicitSet indicates positional-unsafe pairing where submitted
-	// carries an explicit role (never takes create, never writes an ambiguous audit).
+	// dispatchPairExplicitSet indicates positional-unsafe pairing where every
+	// submitted dispatch_agent action carries an explicit role (never takes
+	// create; audited with paired=false and empty before-fields).
 	dispatchPairExplicitSet
 )
 
@@ -633,18 +631,18 @@ func dispatchInputsFromTriggerActionSpecs(specs []TriggerActionSpec) []dispatchA
 }
 
 // pairDispatchActions pairs submitted dispatch_agent actions against previous
-// dispatch_agent actions (ptone/scion#9837 RQ4-3 / RQ5-1). It is called ONCE
-// in authorizeTriggerActionSpecs before nextDispatchRole, and its per-action
-// result is carried to emitTriggerAgentRoleChangeAudits.
+// dispatch_agent actions (ptone/scion#9837 §8 pre-selected fallback). It is
+// called ONCE in authorizeTriggerActionSpecs before nextDispatchRole, and its
+// per-action result is carried to emitTriggerAgentRoleChangeAudits.
 //
-// Rules (verbatim):
+// Rules:
 //  1. If prev is empty -> create.
 //  2. If dispatch_agent actions' count and order are unchanged -> pair by index.
-//  3. Otherwise (positional-unsafe), for each submitted dispatch_agent action:
-//     - if its (agentRole, agentRoleSource, noAuth) equals that of SOME prev
-//     dispatch_agent action -> verbatim pass-through (no audit);
-//     - else if it carries an explicit role -> explicit_set (no ambiguous audit);
-//     - else -> refuse 400 invalid_rule {category: agent_role_pairing}.
+//  3. Otherwise (positional-unsafe), accept ONLY if EVERY submitted
+//     dispatch_agent action carries an explicit agentRole (non-empty agentRole
+//     or noAuth, with agentRoleSource "" or "explicit") -> explicit_set
+//     (audited with paired=false and empty before-fields); otherwise refuse
+//     400 invalid_rule {category: agent_role_pairing}.
 //
 // It NEVER takes the create branch for a non-empty prev list.
 func pairDispatchActions(prev, submitted []dispatchActionInput) (map[int]dispatchActionPairing, *dispatchAgentValidationError) {
@@ -697,48 +695,21 @@ func pairDispatchActions(prev, submitted []dispatchActionInput) (map[int]dispatc
 		return out, nil
 	}
 
-	// Positional-unsafe pairing with a non-empty prev list.
+	// Positional-unsafe pairing with a non-empty prev list: accept ONLY if every
+	// submitted dispatch_agent action carries an explicit role (ptone/scion#9837 §8 fallback).
 	for _, s := range submitted {
-		var matched *DispatchAgentEventPayload
-		var bestScore int
-		for _, p := range prev {
-			if p.Payload == nil {
-				continue
-			}
-			if p.AgentRole == s.AgentRole && p.AgentRoleSource == s.AgentRoleSource && p.NoAuth == s.NoAuth {
-				score := 1
-				if p.GithubToken == s.GithubToken {
-					score++
-				}
-				if contentKeyOfDispatchAction(p) == contentKeyOfDispatchAction(s) {
-					score += 2
-				}
-				if matched == nil || score > bestScore {
-					matched = p.Payload
-					bestScore = score
-				}
-			}
-		}
-		if matched != nil {
-			out[s.ActionIndex] = dispatchActionPairing{
-				Mode: dispatchPairVerbatim,
-				Prev: matched,
-			}
-			continue
-		}
 		carriesExplicit := (s.AgentRole != "" || s.NoAuth) &&
 			(s.AgentRoleSource == "" || s.AgentRoleSource == AgentRoleSourceExplicit)
-		if carriesExplicit {
-			out[s.ActionIndex] = dispatchActionPairing{
-				Mode: dispatchPairExplicitSet,
+		if !carriesExplicit {
+			return nil, &dispatchAgentValidationError{
+				status:  http.StatusBadRequest,
+				code:    ErrCodeInvalidRule,
+				message: "set agentRole explicitly on each dispatch_agent action, or reorder in a separate PATCH",
+				details: map[string]any{"category": "agent_role_pairing"},
 			}
-			continue
 		}
-		return nil, &dispatchAgentValidationError{
-			status:  http.StatusBadRequest,
-			code:    ErrCodeInvalidRule,
-			message: "set agentRole explicitly on each dispatch_agent action, or reorder in a separate PATCH",
-			details: map[string]any{"category": "agent_role_pairing"},
+		out[s.ActionIndex] = dispatchActionPairing{
+			Mode: dispatchPairExplicitSet,
 		}
 	}
 	return out, nil
@@ -769,34 +740,6 @@ func (s *Server) nextDispatchRole(
 	prov *store.AuthorityProvenance,
 ) (role string, source string, changed bool, cause dispatchRoleChangeCause, err error) {
 	nextEffTok := resolveEffectiveDispatchGitHubToken(submitted.GithubToken, sourceKind)
-
-	// Positional-unsafe verbatim pass-through from pairDispatchActions:
-	// validate authoring authority against the matched prev role/source, then
-	// keep prev verbatim with no change and no audit.
-	if pairingMode == dispatchPairVerbatim && prev != nil {
-		if submitted.NoAuth {
-			if _, vErr := s.validateDispatchAgentAuthoringAuthority(
-				ctx, caller, projectID, AgentRole(submitted.AgentRole), true, nextEffTok, "", ceiling, prov,
-			); vErr != nil {
-				return "", "", false, dispatchRoleCauseNone, vErr
-			}
-		} else if prev.AgentRole == "" {
-			if _, vErr := s.validateDispatchAgentAuthoringAuthority(
-				ctx, caller, projectID, "", false, nextEffTok, "", ceiling, prov,
-			); vErr != nil {
-				return "", "", false, dispatchRoleCauseNone, vErr
-			}
-		} else {
-			if _, vErr := s.validateDispatchAgentAuthoringAuthority(
-				ctx, caller, projectID, AgentRole(prev.AgentRole), false, nextEffTok, prev.AgentRoleSource, ceiling, prov,
-			); vErr != nil {
-				return "", "", false, dispatchRoleCauseNone, vErr
-			}
-		}
-		submitted.AgentRole = prev.AgentRole
-		submitted.AgentRoleSource = prev.AgentRoleSource
-		return prev.AgentRole, prev.AgentRoleSource, false, dispatchRoleCauseNone, nil
-	}
 
 	// Positional-unsafe explicit set from pairDispatchActions: NEVER takes the
 	// create branch when prev list was non-empty.
@@ -1273,7 +1216,7 @@ func (s *Server) emitTriggerAgentRoleChangeAudits(
 			// PATCH emits 1 audit with paired=false and empty before-fields.
 			paired = false
 		default:
-			// dispatchPairCreate and dispatchPairVerbatim emit 0 role-change audits.
+			// dispatchPairCreate emits 0 role-change audits.
 			continue
 		}
 		summaryBytes, _ := json.Marshal(triggerAgentRoleChangeAuditSummary{

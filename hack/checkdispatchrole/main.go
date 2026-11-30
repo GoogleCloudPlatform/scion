@@ -19,16 +19,34 @@
 // one-time audited startup backfill and the authoring input-deserialization
 // struct literal passed directly into Validate -> nextDispatchRole).
 //
-// Checked shapes (type-based via go/packages + go/types):
+// Checked shapes (tripwire scope, type-based via go/packages + go/types):
 //  1. Direct assignment, compound assignment, or address-of targeting
-//     DispatchAgentEventPayload.AgentRole or .AgentRoleSource (resolved via
-//     go/types info.Selections, so unrelated structs with same-named fields
-//     are never flagged).
-//  2. Composite literal of type DispatchAgentEventPayload (or alias/defined
+//     DispatchAgentEventPayload.AgentRole or .AgentRoleSource (including
+//     through embedded wrappers, resolved via go/types info.Selections and
+//     Selection.Index(), so unrelated structs with same-named fields are never
+//     flagged).
+//  2. Whole-struct assignments (`=`) whose LHS type is or contains
+//     DispatchAgentEventPayload by value (including embedded wrappers and
+//     named-field holders), plus builtin copy() on slices whose element type
+//     contains the payload by value.
+//  3. Composite literal of type DispatchAgentEventPayload (or alias/defined
 //     type with the same underlying struct) setting AgentRole or
-//     AgentRoleSource outside the allow-list.
-//  3. Stale allow-list check when scanning ./pkg/hub/...: every allow-listed
-//     (file, declKey) must match at least one guarded shape.
+//     AgentRoleSource outside the key-scoped allow-list.
+//  4. Stale allow-list check when scanning ./pkg/hub/...: every allow-listed
+//     (file, declKey[, field]) must match at least one guarded shape.
+//
+// Explicitly OUT OF SCOPE for this static tripwire (ptone/scion#9837 §8):
+//   - Generic helper functions / generic container methods (e.g.
+//     `func set[T any](dst *T, v T) { *dst = v }`, generic slice/struct/copy
+//     helpers).
+//   - Slice backing-array overwrite via `append(ps[:0], q)`.
+//   - Reflection, `json.Unmarshal` into a payload, or map/RawMessage edits of
+//     marshalled JSON.
+//
+// Compensating control: the behavioural registry and seeded property tests in
+// pkg/hub/trigger_installation_default_role_test.go
+// (TestInstallationAgentDefaultRole_PathRegistryInvariant and
+// TestInstallationAgentDefaultRole_PropertyPairing).
 //
 // Exit codes: 0 pass, 1 findings, 2 could not analyse.
 package main

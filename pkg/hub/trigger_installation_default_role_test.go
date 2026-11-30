@@ -20,10 +20,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"log/slog"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -2732,9 +2734,10 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		}
 	}
 
-	// RQ4-3a: Verbatim reorder [A(full, ladder), B(readonly, explicit)] -> [B, A]
-	// preserves both (role, source) verbatim with 0 audits.
-	t.Run("rq4_3_verbatim_reorder_unchanged_zero_audits", func(t *testing.T) {
+	// RQ4-3a (fallback): Reorder [A(full, ladder), B(readonly, explicit)] -> [B, A]
+	// where A carries defaulted source "ladder" is refused 400 invalid_rule
+	// {category: agent_role_pairing} with nothing stored and 0 audits.
+	t.Run("rq4_3_reorder_with_defaulted_action_refused_400", func(t *testing.T) {
 		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
 			"name":   "reg-rq43-reorder",
 			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
@@ -2757,20 +2760,26 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		beforeAudits := len(countAudits(t, tr.ID))
 		swapped := []TriggerActionSpec{specFromPayload(before[1]), specFromPayload(before[0])}
 		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &swapped})
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-
-		after := readAllPayloads(t, tr.ID)
-		require.Len(t, after, 2)
-		assert.Equal(t, string(AgentRoleReadOnly), after[0].AgentRole)
-		assert.Equal(t, AgentRoleSourceExplicit, after[0].AgentRoleSource)
-		assert.Equal(t, string(AgentRoleFull), after[1].AgentRole)
-		assert.Equal(t, AgentRoleSourceLadder, after[1].AgentRoleSource)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		var apiErr struct {
+			Error struct {
+				Code    string         `json:"code"`
+				Message string         `json:"message"`
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &apiErr))
+		assert.Equal(t, ErrCodeInvalidRule, apiErr.Error.Code)
+		assert.Equal(t, "agent_role_pairing", apiErr.Error.Details["category"])
+		assert.Equal(t, "set agentRole explicitly on each dispatch_agent action, or reorder in a separate PATCH", apiErr.Error.Message)
+		assert.Equal(t, before, readAllPayloads(t, tr.ID), "refused reorder must store nothing")
 		assert.Equal(t, 0, len(countAudits(t, tr.ID))-beforeAudits)
 	})
 
-	// RQ4-3b: Index shift [message, dispatch(empty)] -> [dispatch] keeps empty role
-	// empty (never takes create branch for non-empty prev list) with 0 audits.
-	t.Run("rq4_3_index_shift_keeps_empty_role_empty_zero_audits", func(t *testing.T) {
+	// RQ4-3b (fallback): Index shift [message, dispatch(empty)] -> [dispatch(empty)]
+	// is refused 400 (never takes create branch for non-empty prev list), leaving
+	// the empty role untouched with 0 audits.
+	t.Run("rq4_3_index_shift_empty_role_refused_400", func(t *testing.T) {
 		msgRaw, err := json.Marshal(map[string]any{"agentName": "someone", "message": "hi"})
 		require.NoError(t, err)
 		emptyRaw, err := json.Marshal(DispatchAgentEventPayload{
@@ -2812,7 +2821,8 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			GithubToken: DispatchAgentGitHubTokenUserPreferred,
 		}}
 		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+trRow.ID, UpdateTriggerRequest{Actions: &only})
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "agent_role_pairing")
 
 		after := readAllPayloads(t, trRow.ID)
 		require.Len(t, after, 1)
@@ -2861,8 +2871,10 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		assert.Equal(t, before, readAllPayloads(t, tr.ID), "refused reorder must store nothing")
 	})
 
-	// RQ4-3d: Duplicate identical actions survive shift/reorder verbatim with 0 audits.
-	t.Run("rq4_3_duplicate_identical_actions_verbatim", func(t *testing.T) {
+	// RQ4-3d (fallback): Shifting duplicate defaulted actions past a leading message
+	// is refused 400 (nothing stored, 0 audits); shifting with explicit roles succeeds
+	// with paired:false explicit_set audits.
+	t.Run("rq4_3_duplicate_identical_actions_shift_fallback", func(t *testing.T) {
 		msgRaw, err := json.Marshal(map[string]any{"agentName": "someone", "message": "hi"})
 		require.NoError(t, err)
 		dupRaw, err := json.Marshal(DispatchAgentEventPayload{
@@ -2902,18 +2914,26 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		before := readAllPayloads(t, trRow.ID)
 		require.Len(t, before, 2)
 
-		// Drop leading message action so both identical dispatch actions shift index.
+		// Echoing defaulted "ladder" sources across an index shift -> 400, 0 audits.
 		shifted := []TriggerActionSpec{specFromPayload(before[0]), specFromPayload(before[1])}
 		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+trRow.ID, UpdateTriggerRequest{Actions: &shifted})
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "agent_role_pairing")
+		assert.Equal(t, before, readAllPayloads(t, trRow.ID))
+		assert.Empty(t, countAudits(t, trRow.ID))
 
+		// Setting explicit roles on both actions -> 200, 2 paired:false explicit_set audits.
+		explicitShifted := []TriggerActionSpec{
+			{Type: store.TriggerActionDispatchAgent, Template: "developer", Task: "dup", GithubToken: DispatchAgentGitHubTokenUserPreferred, AgentRole: string(AgentRoleFull)},
+			{Type: store.TriggerActionDispatchAgent, Template: "developer", Task: "dup", GithubToken: DispatchAgentGitHubTokenUserPreferred, AgentRole: string(AgentRoleFull)},
+		}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+trRow.ID, UpdateTriggerRequest{Actions: &explicitShifted})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		after := readAllPayloads(t, trRow.ID)
 		require.Len(t, after, 2)
-		assert.Equal(t, before[0].AgentRole, after[0].AgentRole)
-		assert.Equal(t, before[0].AgentRoleSource, after[0].AgentRoleSource)
-		assert.Equal(t, before[1].AgentRole, after[1].AgentRole)
-		assert.Equal(t, before[1].AgentRoleSource, after[1].AgentRoleSource)
-		assert.Empty(t, countAudits(t, trRow.ID))
+		assert.Equal(t, AgentRoleSourceExplicit, after[0].AgentRoleSource)
+		assert.Equal(t, AgentRoleSourceExplicit, after[1].AgentRoleSource)
+		require.Len(t, countAudits(t, trRow.ID), 2)
 	})
 
 	// RQ4-4: Legacy noAuth row with source "" (and noAuth with source "explicit")
@@ -3317,9 +3337,9 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		}
 	})
 
-	// O5-3 (M4): Verbatim branch enforces caller authoring authority — reordering
-	// an explicit full action after project max-agent-role is lowered to readonly must 403.
-	t.Run("o5_3_verbatim_branch_enforces_authority_M4", func(t *testing.T) {
+	// O5-3 (M4): Positional-unsafe explicit reorder enforces caller authoring authority —
+	// reordering an explicit full action after project max-agent-role is lowered to readonly must 403.
+	t.Run("o5_3_explicit_reorder_enforces_authority_M4", func(t *testing.T) {
 		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
 			"name":   "reg-o53-m4",
 			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
@@ -3339,7 +3359,7 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 
 		swapped := []TriggerActionSpec{specFromPayload(before[1]), specFromPayload(before[0])}
 		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &swapped})
-		require.Equal(t, http.StatusForbidden, rec.Code, "verbatim branch must refuse explicit full above lowered project max: %s", rec.Body.String())
+		require.Equal(t, http.StatusForbidden, rec.Code, "explicit reorder must refuse explicit full above lowered project max: %s", rec.Body.String())
 	})
 
 	// O5-3 (M3): prevSourceKind threading — github -> webhook source-kind PATCH on
@@ -3393,16 +3413,16 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		assert.Equal(t, string(AgentRoleFull), sum["agent_role_after"])
 	})
 
-	// O5-1: Reorder plus an explicit role change on B -> B stored with explicit_set
-	// and exactly 1 audit carrying paired:false, empty before-fields, and new after-fields;
-	// verbatim-matched A emits 0 audits.
-	t.Run("o5_1_reorder_plus_explicit_change_audits_unpaired", func(t *testing.T) {
+	// O5-1 (fallback): Reorder with all explicit roles (plus explicit change on B) ->
+	// every dispatch_agent action is stored as explicit_set and audited with
+	// paired:false, empty before-fields, and new after-fields.
+	t.Run("o5_1_reorder_explicit_roles_audits_unpaired", func(t *testing.T) {
 		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
 			"name":   "reg-o51-reorder-explicit",
 			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
 			"match":  map[string]any{"types": []string{"webhook.received"}},
 			"actions": []map[string]any{
-				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a-def", "githubToken": DispatchAgentGitHubTokenUserPreferred},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a-exp", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleFull)},
 				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "b-exp", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
 			},
 		})
@@ -3421,19 +3441,243 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		after := readAllPayloads(t, tr.ID)
 		assert.Equal(t, string(AgentRoleBaseline), after[0].AgentRole)
 		assert.Equal(t, AgentRoleSourceExplicit, after[0].AgentRoleSource)
-		assert.Equal(t, before[0].AgentRole, after[1].AgentRole)
-		assert.Equal(t, before[0].AgentRoleSource, after[1].AgentRoleSource)
+		assert.Equal(t, string(AgentRoleFull), after[1].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[1].AgentRoleSource)
 
 		newAudits := countAudits(t, tr.ID)[n0:]
-		require.Len(t, newAudits, 1, "unpaired explicit_set must emit exactly 1 audit while verbatim A emits 0")
-		var sum map[string]any
-		require.NoError(t, json.Unmarshal([]byte(newAudits[0].AfterSummary), &sum))
-		assert.Equal(t, false, sum["paired"])
-		assert.Equal(t, "", sum["agent_role_before"])
-		assert.Equal(t, "", sum["agent_role_source_before"])
-		assert.Equal(t, string(AgentRoleBaseline), sum["agent_role_after"])
-		assert.Equal(t, AgentRoleSourceExplicit, sum["agent_role_source_after"])
-		assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum["cause"])
+		require.Len(t, newAudits, 2, "accepted explicit reorder must emit 1 paired:false audit per dispatch_agent action")
+		for idx, a := range newAudits {
+			var sum map[string]any
+			require.NoError(t, json.Unmarshal([]byte(a.AfterSummary), &sum))
+			assert.Equal(t, false, sum["paired"])
+			assert.Equal(t, "", sum["agent_role_before"])
+			assert.Equal(t, "", sum["agent_role_source_before"])
+			assert.Equal(t, after[idx].AgentRole, sum["agent_role_after"])
+			assert.Equal(t, AgentRoleSourceExplicit, sum["agent_role_source_after"])
+			assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum["cause"])
+		}
+	})
+
+	// RQ6-1 Q1: Delete C + explicit role change on A colliding with B's (role, source) ->
+	// accepted with paired:false explicit_set audits (never 0 audits for A).
+	t.Run("rq6_1_q1_delete_plus_role_change_colliding_with_sibling", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq61-q1",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleFull)},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "b", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "c", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleBaseline)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		a, b := specFromPayload(before[0]), specFromPayload(before[1])
+		a.AgentRole = string(AgentRoleReadOnly)
+		specs := []TriggerActionSpec{a, b}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		assert.Equal(t, string(AgentRoleReadOnly), after[0].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[0].AgentRoleSource)
+		newAudits := countAudits(t, tr.ID)[n0:]
+		require.Len(t, newAudits, 2)
+		var sum0 map[string]any
+		require.NoError(t, json.Unmarshal([]byte(newAudits[0].AfterSummary), &sum0))
+		assert.Equal(t, float64(0), sum0["action_index"])
+		assert.Equal(t, false, sum0["paired"])
+		assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum0["cause"])
+	})
+
+	// RQ6-1 Q1i: Insert N + explicit role change on A colliding with B ->
+	// accepted with paired:false explicit_set audits (index 0 audited).
+	t.Run("rq6_1_q1i_insert_plus_role_change_colliding_with_sibling", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq61-q1i",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleFull)},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "b", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		a, b := specFromPayload(before[0]), specFromPayload(before[1])
+		a.AgentRole = string(AgentRoleReadOnly)
+		n := TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "developer", Task: "new", GithubToken: DispatchAgentGitHubTokenUserPreferred, AgentRole: string(AgentRoleBaseline)}
+		specs := []TriggerActionSpec{a, b, n}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		assert.Equal(t, string(AgentRoleReadOnly), after[0].AgentRole)
+		newAudits := countAudits(t, tr.ID)[n0:]
+		require.Len(t, newAudits, 3)
+		var sum0 map[string]any
+		require.NoError(t, json.Unmarshal([]byte(newAudits[0].AfterSummary), &sum0))
+		assert.Equal(t, float64(0), sum0["action_index"])
+		assert.Equal(t, false, sum0["paired"])
+		assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum0["cause"])
+	})
+
+	// RQ6-1 Q3: In-place edit colliding with sibling's content key AND role ->
+	// audited (never 0 audits for slot 0).
+	t.Run("rq6_1_q3_in_place_edit_collides_with_sibling_key", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq61-q3",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleFull)},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "b", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		a, b := specFromPayload(before[0]), specFromPayload(before[1])
+		a.Task = "b"
+		a.AgentRole = string(AgentRoleReadOnly)
+		specs := []TriggerActionSpec{a, b}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		assert.Equal(t, string(AgentRoleReadOnly), after[0].AgentRole)
+		newAudits := countAudits(t, tr.ID)[n0:]
+		require.NotEmpty(t, newAudits, "slot 0 full->readonly must be audited")
+		var sum0 map[string]any
+		require.NoError(t, json.Unmarshal([]byte(newAudits[0].AfterSummary), &sum0))
+		assert.Equal(t, float64(0), sum0["action_index"])
+		assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum0["cause"])
+	})
+
+	// RQ6-1 Case 208: Client sends agentRoleSource:"ladder" on an explicit installation
+	// action while shifting indices via a message insert -> 400 invalid_rule
+	// {category: agent_role_pairing}, nothing stored, 0 audits.
+	t.Run("rq6_1_case208_client_ladder_source_plus_message_insert_refused_400", func(t *testing.T) {
+		msgTarget := &store.Agent{
+			ID:        uuid.NewString(),
+			Slug:      "reg-case208-target",
+			Name:      "reg-case208-target",
+			ProjectID: f.proj.ID,
+			Phase:     string(state.PhaseRunning),
+			CreatedBy: f.creator.ID,
+			OwnerID:   f.creator.ID,
+			Ancestry:  []string{f.creator.ID},
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, msgTarget))
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq61-case208",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "t1", "githubToken": DispatchAgentGitHubTokenInstallation},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "t6", "githubToken": DispatchAgentGitHubTokenInstallation, "agentRole": string(AgentRoleFull)},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "t3", "githubToken": DispatchAgentGitHubTokenUserPreferred},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		y := specFromPayload(before[1])
+		y.AgentRoleSource = AgentRoleSourceLadder // client-supplied spoofed source
+		specs := []TriggerActionSpec{
+			specFromPayload(before[0]),
+			y,
+			{Type: store.TriggerActionMessage, AgentID: msgTarget.ID, Message: "hi"},
+			specFromPayload(before[2]),
+		}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "agent_role_pairing")
+		assert.Equal(t, before, readAllPayloads(t, tr.ID), "refused PATCH must store nothing")
+		assert.Equal(t, 0, len(countAudits(t, tr.ID))-n0)
+	})
+
+	// RQ6-2 Q5: Reorder + token switch (user_preferred -> installation) on a defaulted
+	// action -> refused 400 agent_role_pairing (nothing stored, 0 audits; never leaves
+	// a ladder role on an installation token).
+	t.Run("rq6_2_q5_reorder_plus_token_switch_on_defaulted_refused_400", func(t *testing.T) {
+		f.setHubRoleDefaults(string(AgentRoleReadOnly), "")
+		defer f.setHubRoleDefaults("", "")
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq62-q5",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a", "githubToken": DispatchAgentGitHubTokenUserPreferred},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "b", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		a, b := specFromPayload(before[0]), specFromPayload(before[1])
+		a.GithubToken = DispatchAgentGitHubTokenInstallation
+		specs := []TriggerActionSpec{b, a}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "agent_role_pairing")
+		assert.Equal(t, before, readAllPayloads(t, tr.ID), "refused reorder+token-switch must store nothing")
+		assert.Equal(t, 0, len(countAudits(t, tr.ID))-n0)
+	})
+
+	// Q4 (inherent without stable ids #10209): Swap with both contents edited is
+	// indistinguishable from two in-place edits; every changed slot is audited
+	// (never 0 audits with a changed stored role).
+	t.Run("rq6_q4_swap_with_both_contents_edited_audited", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq6-q4",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a", "githubToken": DispatchAgentGitHubTokenUserPreferred},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "b", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		n0 := len(countAudits(t, tr.ID))
+
+		a, b := specFromPayload(before[0]), specFromPayload(before[1])
+		a.Task, b.Task = "a2", "b2"
+		specs := []TriggerActionSpec{b, a}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &specs})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		changedSlots := 0
+		for i := range after {
+			if after[i].AgentRole != before[i].AgentRole || after[i].AgentRoleSource != before[i].AgentRoleSource {
+				changedSlots++
+			}
+		}
+		require.Equal(t, 2, changedSlots)
+		newAudits := countAudits(t, tr.ID)[n0:]
+		require.Len(t, newAudits, changedSlots, "every changed slot must be audited")
 	})
 }
 
@@ -3501,4 +3745,299 @@ func TestInstallationAgentDefaultRole_PairDispatchActionsNegativeControl(t *test
 		}
 	}
 	assert.True(t, hasRecordsParam, "emitTriggerAgentRoleChangeAudits must consume []dispatchRoleChangeRecord from authorize (O5-2)")
+}
+
+// TestInstallationAgentDefaultRole_PropertyPairing is the deterministic seeded
+// property test (ported from review-6's adversarial fuzzer) verifying the
+// ptone/scion#9837 §8 fallback invariant across random multi-action PATCH
+// sequences (permutes, swaps, inserts, deletes, content edits, token switches,
+// explicit role sets with spoofed sources, and clears):
+//   - Refused (400/403) => stored actions byte-identical and 0 audits.
+//   - Accepted (200) => every changed dispatch_agent (role, source) has
+//     exact 1 audit with a justified cause (paired:true on index-paired slots,
+//     paired:false with empty before-fields and hub-derived explicit source on
+//     positional-unsafe explicit PATCHes), and nothing else changed unaudited.
+func TestInstallationAgentDefaultRole_PropertyPairing(t *testing.T) {
+	type propAudit struct {
+		ActionIndex  int    `json:"action_index"`
+		Paired       bool   `json:"paired"`
+		RoleBefore   string `json:"agent_role_before"`
+		RoleAfter    string `json:"agent_role_after"`
+		SourceBefore string `json:"agent_role_source_before"`
+		SourceAfter  string `json:"agent_role_source_after"`
+		Cause        string `json:"cause"`
+	}
+
+	f := newInstDefaultRoleFixture(t, "prop-pairing")
+	ctx := context.Background()
+	// Installation default readonly so installation_default != ladder role (full).
+	f.setHubRoleDefaults(string(AgentRoleReadOnly), "")
+	defer f.setHubRoleDefaults("", "")
+
+	msgTarget := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "prop-msg-target",
+		Name:      "prop-msg-target",
+		ProjectID: f.proj.ID,
+		Phase:     string(state.PhaseRunning),
+		CreatedBy: f.creator.ID,
+		OwnerID:   f.creator.ID,
+		Ancestry:  []string{f.creator.ID},
+	}
+	require.NoError(t, f.store.CreateAgent(ctx, msgTarget))
+
+	basePath := "/api/v1/projects/" + f.proj.ID + "/triggers"
+	decodePayload := func(a store.TriggerAction) DispatchAgentEventPayload {
+		var p DispatchAgentEventPayload
+		if a.Type == store.TriggerActionDispatchAgent {
+			_ = json.Unmarshal([]byte(a.Payload), &p)
+		}
+		return p
+	}
+	specOf := func(p DispatchAgentEventPayload) TriggerActionSpec {
+		return TriggerActionSpec{
+			Type:            store.TriggerActionDispatchAgent,
+			Template:        p.Template,
+			Task:            p.Task,
+			GithubToken:     p.GithubToken,
+			AgentRole:       p.AgentRole,
+			AgentRoleSource: p.AgentRoleSource,
+			NoAuth:          p.NoAuth,
+		}
+	}
+	readAudits := func(t *testing.T, trID string) []propAudit {
+		t.Helper()
+		recs, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: mutationTypeTriggerAgentRoleChange,
+			TargetID:     trID,
+			Limit:        1000,
+		})
+		require.NoError(t, err)
+		out := make([]propAudit, 0, len(recs))
+		for _, r := range recs {
+			var a propAudit
+			require.NoError(t, json.Unmarshal([]byte(r.AfterSummary), &a), r.AfterSummary)
+			out = append(out, a)
+		}
+		return out
+	}
+
+	roles := []string{"", string(AgentRoleReadOnly), string(AgentRoleBaseline), string(AgentRoleFull)}
+	toks := []string{DispatchAgentGitHubTokenUserPreferred, DispatchAgentGitHubTokenInstallation, ""}
+	srcs := []string{"", AgentRoleSourceExplicit, AgentRoleSourceLadder, AgentRoleSourceInstallationDefault}
+	tasks := []string{"t1", "t2", "t3", "t4", "t5", "t6"}
+
+	for _, seed := range []int64{9837006, 1} {
+		t.Run(fmt.Sprintf("seed_%d", seed), func(t *testing.T) {
+			rng := rand.New(rand.NewSource(seed))
+			newDispatch := func() TriggerActionSpec {
+				s := TriggerActionSpec{
+					Type:        store.TriggerActionDispatchAgent,
+					Template:    "developer",
+					Task:        tasks[rng.Intn(len(tasks))],
+					GithubToken: toks[rng.Intn(len(toks))],
+					AgentRole:   roles[rng.Intn(len(roles))],
+				}
+				if rng.Intn(3) == 0 {
+					s.AgentRoleSource = srcs[rng.Intn(len(srcs))]
+				}
+				return s
+			}
+			newMsg := func() TriggerActionSpec {
+				return TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: msgTarget.ID, Message: "hi"}
+			}
+			isD := func(s TriggerActionSpec) bool { return s.Type == store.TriggerActionDispatchAgent }
+
+			const ncases = 50
+			const nsteps = 3
+			var ok200, refused int
+
+			for c := 0; c < ncases; c++ {
+				n := 2 + rng.Intn(3)
+				initSpecs := make([]TriggerActionSpec, 0, n)
+				for i := 0; i < n; i++ {
+					if rng.Intn(4) == 0 {
+						initSpecs = append(initSpecs, newMsg())
+					} else {
+						initSpecs = append(initSpecs, newDispatch())
+					}
+				}
+				if !isD(initSpecs[0]) && !isD(initSpecs[len(initSpecs)-1]) {
+					initSpecs[0] = newDispatch()
+				}
+				for i := range initSpecs {
+					initSpecs[i].AgentRoleSource = ""
+				}
+				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+					"name":    fmt.Sprintf("prop-%d-%d", seed, c),
+					"source":  map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+					"match":   map[string]any{"types": []string{"webhook.received"}},
+					"actions": initSpecs,
+				})
+				require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+				var created TriggerResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+				trID := created.ID
+
+				tr, err := f.store.GetTrigger(ctx, trID)
+				require.NoError(t, err)
+				stored := tr.Actions
+
+				for step := 0; step < nsteps; step++ {
+					specs := make([]TriggerActionSpec, len(stored))
+					for i, a := range stored {
+						if a.Type == store.TriggerActionDispatchAgent {
+							specs[i] = specOf(decodePayload(a))
+						} else {
+							specs[i] = newMsg()
+						}
+					}
+					nops := 1 + rng.Intn(3)
+					for o := 0; o < nops; o++ {
+						dIdx := func() int {
+							var ds []int
+							for i, sp := range specs {
+								if isD(sp) {
+									ds = append(ds, i)
+								}
+							}
+							if len(ds) == 0 {
+								return -1
+							}
+							return ds[rng.Intn(len(ds))]
+						}
+						switch rng.Intn(9) {
+						case 0:
+							rng.Shuffle(len(specs), func(i, j int) { specs[i], specs[j] = specs[j], specs[i] })
+						case 1:
+							if len(specs) >= 2 {
+								i, j := rng.Intn(len(specs)), rng.Intn(len(specs))
+								specs[i], specs[j] = specs[j], specs[i]
+							}
+						case 2:
+							if len(specs) < 4 {
+								pos := rng.Intn(len(specs) + 1)
+								var sp TriggerActionSpec
+								if rng.Intn(4) == 0 {
+									sp = newMsg()
+								} else {
+									sp = newDispatch()
+								}
+								specs = append(specs[:pos], append([]TriggerActionSpec{sp}, specs[pos:]...)...)
+							}
+						case 3:
+							if len(specs) > 2 {
+								pos := rng.Intn(len(specs))
+								specs = append(specs[:pos], specs[pos+1:]...)
+							}
+						case 4:
+							if i := dIdx(); i >= 0 {
+								specs[i].Task = tasks[rng.Intn(len(tasks))]
+							}
+						case 5:
+							if i := dIdx(); i >= 0 {
+								specs[i].GithubToken = toks[rng.Intn(len(toks))]
+							}
+						case 6, 7:
+							if i := dIdx(); i >= 0 {
+								specs[i].AgentRole = roles[1+rng.Intn(3)]
+								if rng.Intn(2) == 0 {
+									specs[i].AgentRoleSource = srcs[rng.Intn(len(srcs))]
+								}
+							}
+						case 8:
+							if i := dIdx(); i >= 0 {
+								specs[i].AgentRole = ""
+								if rng.Intn(2) == 0 {
+									specs[i].AgentRoleSource = ""
+								}
+							}
+						}
+					}
+
+					pairings, pairErr := pairDispatchActions(
+						dispatchInputsFromTriggerActions(stored),
+						dispatchInputsFromTriggerActionSpecs(specs),
+					)
+					a0 := len(readAudits(t, trID))
+					pRec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+trID, UpdateTriggerRequest{Actions: &specs})
+					trAfter, gErr := f.store.GetTrigger(ctx, trID)
+					require.NoError(t, gErr)
+					after := trAfter.Actions
+					audits := readAudits(t, trID)[a0:]
+
+					if pRec.Code != http.StatusOK {
+						require.Contains(t, []int{http.StatusBadRequest, http.StatusForbidden}, pRec.Code, "seed=%d case=%d step=%d body=%s", seed, c, step, pRec.Body.String())
+						refused++
+						require.Equal(t, stored, after, "seed=%d case=%d step=%d refused PATCH must not modify stored actions", seed, c, step)
+						require.Empty(t, audits, "seed=%d case=%d step=%d refused PATCH must emit 0 audits", seed, c, step)
+						continue
+					}
+
+					require.Nil(t, pairErr, "seed=%d case=%d step=%d accepted PATCH cannot have pairErr", seed, c, step)
+					ok200++
+					auditsAt := map[int][]propAudit{}
+					for _, a := range audits {
+						auditsAt[a.ActionIndex] = append(auditsAt[a.ActionIndex], a)
+					}
+
+					for i, sp := range specs {
+						if !isD(sp) {
+							require.Empty(t, auditsAt[i], "seed=%d case=%d step=%d non-dispatch index %d must have 0 audits", seed, c, step, i)
+							continue
+						}
+						nowP := decodePayload(after[i])
+						p := pairings[i]
+						as := auditsAt[i]
+
+						switch p.Mode {
+						case dispatchPairCreate:
+							require.Empty(t, as, "seed=%d case=%d step=%d create index %d emits 0 role-change audits", seed, c, step, i)
+						case dispatchPairExplicitSet:
+							require.Equal(t, AgentRoleSourceExplicit, nowP.AgentRoleSource, "seed=%d case=%d step=%d index %d must store hub-derived explicit source", seed, c, step, i)
+							require.Len(t, as, 1, "seed=%d case=%d step=%d positional-unsafe explicit index %d must emit 1 audit", seed, c, step, i)
+							assert.False(t, as[0].Paired)
+							assert.Equal(t, "", as[0].RoleBefore)
+							assert.Equal(t, "", as[0].SourceBefore)
+							assert.Equal(t, nowP.AgentRole, as[0].RoleAfter)
+							assert.Equal(t, AgentRoleSourceExplicit, as[0].SourceAfter)
+							assert.Equal(t, string(dispatchRoleCauseExplicitSet), as[0].Cause)
+						case dispatchPairByIndex:
+							require.NotNil(t, p.Prev)
+							prevP := *p.Prev
+							changed := prevP.AgentRole != nowP.AgentRole || prevP.AgentRoleSource != nowP.AgentRoleSource
+							if !changed {
+								require.Empty(t, as, "seed=%d case=%d step=%d unchanged index %d must emit 0 audits", seed, c, step, i)
+								continue
+							}
+							require.Len(t, as, 1, "seed=%d case=%d step=%d changed index %d must emit 1 audit", seed, c, step, i)
+							a := as[0]
+							assert.True(t, a.Paired)
+							assert.Equal(t, prevP.AgentRole, a.RoleBefore)
+							assert.Equal(t, prevP.AgentRoleSource, a.SourceBefore)
+							assert.Equal(t, nowP.AgentRole, a.RoleAfter)
+							assert.Equal(t, nowP.AgentRoleSource, a.SourceAfter)
+
+							effPrev := resolveEffectiveDispatchGitHubToken(prevP.GithubToken, store.TriggerSourceKindWebhook)
+							effNow := resolveEffectiveDispatchGitHubToken(sp.GithubToken, store.TriggerSourceKindWebhook)
+							switch a.Cause {
+							case string(dispatchRoleCauseExplicitSet):
+								assert.True(t, sp.AgentRole != "" && sp.AgentRole != prevP.AgentRole, "unjustified explicit_set")
+							case string(dispatchRoleCauseClear):
+								assert.True(t, sp.AgentRole == "" && prevP.AgentRole != "", "unjustified clear")
+							case string(dispatchRoleCauseTokenChange):
+								assert.True(t, effPrev != effNow && sp.AgentRole == prevP.AgentRole, "unjustified token_change")
+							default:
+								t.Fatalf("unexpected audit cause %q", a.Cause)
+							}
+						}
+					}
+					stored = after
+				}
+				require.NoError(t, f.store.DeleteTrigger(ctx, trID))
+			}
+			require.Greater(t, ok200, 0, "control: property test exercised accepted PATCHes")
+			require.Greater(t, refused, 0, "control: property test exercised refused PATCHes")
+		})
+	}
 }
