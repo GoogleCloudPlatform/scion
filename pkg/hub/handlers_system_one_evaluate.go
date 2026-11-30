@@ -164,9 +164,9 @@ type SystemOneEvaluateInputFingerprint struct {
 	SHA256 string                       `json:"sha256,omitempty"`
 }
 
-// hashSubmittedSystemOneRule computes the canonical sha256 content hash of the
-// rule JSON as submitted by the caller (before resolved-instance injection;
-// design §4.3, §5 condition 3).
+// hashSubmittedSystemOneRule computes the sha256 digest of the rule JSON bytes
+// as submitted by the caller (trimming only outer whitespace, with no JSON
+// canonicalisation, before resolved-instance injection; design §4.3, §5 condition 3).
 func hashSubmittedSystemOneRule(rawRule []byte) string {
 	sum := sha256.Sum256(bytes.TrimSpace(rawRule))
 	return "sha256:" + hex.EncodeToString(sum[:])
