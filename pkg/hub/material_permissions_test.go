@@ -354,7 +354,7 @@ func TestMaterialUse_CeilingStoreErrorDenies(t *testing.T) {
 		Store:                            f.Store,
 		getDelegationEdgesForDelegateErr: errors.New("injected edge lookup failure"),
 	}
-	f.Server.authzService = NewAuthzService(failing, logging.Subsystem("hub.auth"))
+	f.Server.authzService = NewAuthzService(failing.asStore(), logging.Subsystem("hub.auth"))
 
 	d := f.Server.authzService.Decide(ctx, request)
 	if d.Allowed {

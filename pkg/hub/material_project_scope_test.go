@@ -85,10 +85,10 @@ func TestAgentSecretRead_ProjectScopeCeilingLookupFailureDenies(t *testing.T) {
 	setBackfillCompleted(t, f.Store)
 	seedSecret(t, f.Server.secretBackend, "CEILING_KEY", "v", "", "", f.ProjectID)
 
-	f.Server.authzService = NewAuthzService(&materialFailingStore{
+	f.Server.authzService = NewAuthzService((&materialFailingStore{
 		Store:                            f.Store,
 		getDelegationEdgesForDelegateErr: errors.New("injected edge lookup failure"),
-	}, logging.Subsystem("hub.auth"))
+	}).asStore(), logging.Subsystem("hub.auth"))
 
 	assertProjectDenied(t, f, f.AgentID, f.Token, "CEILING_KEY")
 }
@@ -116,7 +116,7 @@ func TestAgentSecretRead_ProjectScopeDuplicateActiveEdgesDenies(t *testing.T) {
 	setBackfillCompleted(t, f.Store)
 	seedSecret(t, f.Server.secretBackend, "DUP_KEY", "v", "", "", f.ProjectID)
 
-	f.Server.authzService = NewAuthzService(&materialFailingStore{
+	f.Server.authzService = NewAuthzService((&materialFailingStore{
 		Store: f.Store,
 		delegationEdgesOverride: []*store.DelegationEdge{
 			{ID: "dup-edge-1", DelegatorType: store.DelegationPrincipalUser, DelegatorID: f.UserID,
@@ -126,7 +126,7 @@ func TestAgentSecretRead_ProjectScopeDuplicateActiveEdgesDenies(t *testing.T) {
 				DelegateType: store.DelegationPrincipalAgent, DelegateID: f.AgentID,
 				ScopeType: store.RoleScopeProject, ScopeID: f.ProjectID, Role: string(AgentRoleFull), Active: true},
 		},
-	}, logging.Subsystem("hub.auth"))
+	}).asStore(), logging.Subsystem("hub.auth"))
 
 	assertProjectDenied(t, f, f.AgentID, f.Token, "DUP_KEY")
 }

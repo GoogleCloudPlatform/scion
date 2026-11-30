@@ -17,20 +17,36 @@ package hub
 import (
 	"context"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 func newInviteFlowStore() *inviteFlowStore {
-	return &inviteFlowStore{users: make(map[string]*store.User)}
+	s := &inviteFlowStore{users: make(map[string]*store.User)}
+	s.hook = &hubstorefakes.HookStore{
+		OnGetUserByEmail:               s.GetUserByEmail,
+		OnCreateUser:                   s.CreateUser,
+		OnUpdateUser:                   s.UpdateUser,
+		OnIsUserInvitedOrActive:        s.IsUserInvitedOrActive,
+		OnIsEmailAllowListed:           s.IsEmailAllowListed,
+		OnWithTx:                       s.WithTx,
+		OnLockUserRow:                  s.LockUserRow,
+		OnGetGroupBySlug:               s.GetGroupBySlug,
+		OnAddGroupMember:               s.AddGroupMember,
+		OnListRoleBindingsForPrincipal: s.ListRoleBindingsForPrincipal,
+	}
+	return s
 }
 
 // inviteFlowStore is a minimal in-memory store for testing the auth gate
 // changes related to the invite flow. It implements only the methods
 // used by checkUserAuthorized and provisionUser.
 type inviteFlowStore struct {
-	store.Store
+	hook  *hubstorefakes.HookStore
 	users map[string]*store.User
 }
+
+func (s *inviteFlowStore) asStore() store.Store { return s.hook }
 
 func (s *inviteFlowStore) GetUserByEmail(_ context.Context, email string) (*store.User, error) {
 	for _, u := range s.users {
@@ -65,7 +81,7 @@ func (s *inviteFlowStore) IsEmailAllowListed(_ context.Context, _ string) (bool,
 }
 
 func (s *inviteFlowStore) WithTx(_ context.Context, fn func(tx store.Store) error) error {
-	return fn(s)
+	return fn(s.hook)
 }
 
 func (s *inviteFlowStore) LockUserRow(context.Context, string, bool) error {

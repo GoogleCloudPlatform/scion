@@ -143,7 +143,7 @@ func TestProvisionUser_HonoursRuntimeUserAccessModeChange(t *testing.T) {
 	// newInviteFlowStore: provisionUser only needs the user and invite
 	// lookups, so the smaller existing store is enough.
 	st := newInviteFlowStore()
-	srv := newLiveModeServer(st, "invite_only")
+	srv := newLiveModeServer(st.asStore(), "invite_only")
 	ctx := context.Background()
 
 	_, err := srv.provisionUser(ctx, &ExternalUserInfo{Email: "first@other.example"})

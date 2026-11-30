@@ -155,13 +155,13 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 	newHubDeliveryTestAgent(t, f.store, validAgentID, f.projectAlpha.ID, f.superAdminID)
 	newHubDeliveryTestAgent(t, f.store, otherAgentID, f.projectAlpha.ID, f.superAdminID)
 
-	failing := NewAuthzService(&materialFailingStore{
+	failing := NewAuthzService((&materialFailingStore{
 		Store:                            f.store,
 		getUserErr:                       errors.New("injected user lookup failure"),
 		listRoleBindingsForPrincipalErr:  errors.New("injected role binding lookup failure"),
 		listRoleBindingsForPrincipalsErr: errors.New("injected role binding lookup failure"),
 		getDelegationEdgesForDelegateErr: errors.New("injected edge lookup failure"),
-	}, slog.Default())
+	}).asStore(), slog.Default())
 
 	secretRes := Resource{Type: "secret", ID: f.secretID}
 

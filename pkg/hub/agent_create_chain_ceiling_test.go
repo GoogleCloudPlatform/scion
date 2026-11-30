@@ -145,8 +145,9 @@ func TestAgentCreateDeliverIDs_NonDeliverControl(t *testing.T) {
 		fs := &materialFailingStore{Store: f.store}
 		var labels []string
 		fs.getDelegationEdgesForDelegateHook = func(int) { labels = append(labels, edgeReadCaller()) }
-		f.srv.store = fs
-		f.srv.authzService.store = fs
+		st := fs.asStore()
+		f.srv.store = st
+		f.srv.authzService.store = st
 		t.Cleanup(func() {
 			f.srv.store = fs.Store
 			f.srv.authzService.store = fs.Store

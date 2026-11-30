@@ -37,7 +37,7 @@ func TestCheckUserAuthorized_InviteOnly_InvitedUser(t *testing.T) {
 		Status: store.UserStatusInvited,
 	}
 
-	result := checkUserAuthorized(context.Background(), "invited@example.com", nil, nil, "invite_only", st)
+	result := checkUserAuthorized(context.Background(), "invited@example.com", nil, nil, "invite_only", st.asStore())
 	assert.True(t, result, "invited user should be authorized in invite_only mode")
 }
 
@@ -49,7 +49,7 @@ func TestCheckUserAuthorized_InviteOnly_ActiveUser(t *testing.T) {
 		Status: store.UserStatusActive,
 	}
 
-	result := checkUserAuthorized(context.Background(), "active@example.com", nil, nil, "invite_only", st)
+	result := checkUserAuthorized(context.Background(), "active@example.com", nil, nil, "invite_only", st.asStore())
 	assert.True(t, result, "active user should be authorized in invite_only mode")
 }
 
@@ -61,42 +61,42 @@ func TestCheckUserAuthorized_InviteOnly_SuspendedUser(t *testing.T) {
 		Status: store.UserStatusSuspended,
 	}
 
-	result := checkUserAuthorized(context.Background(), "suspended@example.com", nil, nil, "invite_only", st)
+	result := checkUserAuthorized(context.Background(), "suspended@example.com", nil, nil, "invite_only", st.asStore())
 	assert.False(t, result, "suspended user should NOT be authorized in invite_only mode")
 }
 
 func TestCheckUserAuthorized_InviteOnly_NoUser(t *testing.T) {
 	st := newInviteFlowStore()
 
-	result := checkUserAuthorized(context.Background(), "unknown@example.com", nil, nil, "invite_only", st)
+	result := checkUserAuthorized(context.Background(), "unknown@example.com", nil, nil, "invite_only", st.asStore())
 	assert.False(t, result, "nonexistent user should NOT be authorized in invite_only mode")
 }
 
 func TestCheckUserAuthorized_OpenMode(t *testing.T) {
 	st := newInviteFlowStore()
 
-	result := checkUserAuthorized(context.Background(), "anyone@example.com", nil, nil, "open", st)
+	result := checkUserAuthorized(context.Background(), "anyone@example.com", nil, nil, "open", st.asStore())
 	assert.True(t, result, "any user should be authorized in open mode")
 }
 
 func TestCheckUserAuthorized_DomainRestricted_Allowed(t *testing.T) {
 	st := newInviteFlowStore()
 
-	result := checkUserAuthorized(context.Background(), "user@allowed.com", []string{"allowed.com"}, nil, "domain_restricted", st)
+	result := checkUserAuthorized(context.Background(), "user@allowed.com", []string{"allowed.com"}, nil, "domain_restricted", st.asStore())
 	assert.True(t, result, "user in authorized domain should be authorized")
 }
 
 func TestCheckUserAuthorized_DomainRestricted_Blocked(t *testing.T) {
 	st := newInviteFlowStore()
 
-	result := checkUserAuthorized(context.Background(), "user@blocked.com", []string{"allowed.com"}, nil, "domain_restricted", st)
+	result := checkUserAuthorized(context.Background(), "user@blocked.com", []string{"allowed.com"}, nil, "domain_restricted", st.asStore())
 	assert.False(t, result, "user NOT in authorized domain should be rejected")
 }
 
 func TestCheckUserAuthorized_AdminBypass(t *testing.T) {
 	st := newInviteFlowStore()
 
-	result := checkUserAuthorized(context.Background(), "admin@example.com", nil, []string{"admin@example.com"}, "invite_only", st)
+	result := checkUserAuthorized(context.Background(), "admin@example.com", nil, []string{"admin@example.com"}, "invite_only", st.asStore())
 	assert.True(t, result, "admin email should bypass all checks")
 }
 
@@ -117,7 +117,7 @@ func TestProvisionUser_InvitedToActive(t *testing.T) {
 	}
 
 	srv := &Server{
-		store:       st,
+		store:       st.asStore(),
 		auditLogger: &LogAuditLogger{},
 		config: ServerConfig{
 			UserAccessMode: "invite_only",
@@ -149,7 +149,7 @@ func TestProvisionUser_SuspendedUser_Rejected(t *testing.T) {
 	}
 
 	srv := &Server{
-		store:       st,
+		store:       st.asStore(),
 		auditLogger: &LogAuditLogger{},
 		config: ServerConfig{
 			UserAccessMode: "open", // suspended rejection is independent of access mode
@@ -166,7 +166,7 @@ func TestProvisionUser_NewUser_OpenMode(t *testing.T) {
 	st := newInviteFlowStore()
 
 	srv := &Server{
-		store:       st,
+		store:       st.asStore(),
 		auditLogger: &LogAuditLogger{},
 		config: ServerConfig{
 			UserAccessMode: "open",
@@ -197,7 +197,7 @@ func TestProvisionUser_ExistingBehavior_ActiveUserLogin(t *testing.T) {
 	}
 
 	srv := &Server{
-		store:       st,
+		store:       st.asStore(),
 		auditLogger: &LogAuditLogger{},
 		config: ServerConfig{
 			UserAccessMode: "open",
@@ -219,7 +219,7 @@ func TestProvisionUser_NewUser_HasID(t *testing.T) {
 	st := newInviteFlowStore()
 
 	srv := &Server{
-		store:       st,
+		store:       st.asStore(),
 		auditLogger: &LogAuditLogger{},
 		config: ServerConfig{
 			UserAccessMode: "open",

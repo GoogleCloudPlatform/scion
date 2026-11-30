@@ -194,7 +194,7 @@ func TestGoogleIdentityResolver_NewUserRefusalAudit(t *testing.T) {
 	for _, tc := range signInDenialAuditCases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newInviteFlowStore()
-			srv := newLiveModeServer(st, tc.mode)
+			srv := newLiveModeServer(st.asStore(), tc.mode)
 			srv.config.AuthorizedDomains = tc.domains
 			rec := &inviteAuditRecorder{}
 			srv.auditLogger = rec
@@ -212,7 +212,7 @@ func TestGoogleIdentityResolver_NewUserAllowedNoRefusalAudit(t *testing.T) {
 	for _, tc := range signInAllowedAuditCases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newInviteFlowStore()
-			srv := newLiveModeServer(st, tc.mode)
+			srv := newLiveModeServer(st.asStore(), tc.mode)
 			srv.config.AuthorizedDomains = tc.domains
 			srv.config.AdminEmails = tc.admins
 			rec := &inviteAuditRecorder{}

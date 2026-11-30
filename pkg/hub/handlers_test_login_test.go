@@ -138,8 +138,7 @@ func TestHandleTestLogin_InvalidEmail(t *testing.T) {
 }
 
 func TestHandleTestLogin_DBError(t *testing.T) {
-	ws, tokenSvc := newTestLoginWebServer(t, true)
-	mockStore := ws.store.(*testLoginStore)
+	ws, tokenSvc, mockStore := newTestLoginWebServerWithStore(t, true)
 	mockStore.errOnLookup = fmt.Errorf("connection refused")
 
 	body := `{"email":"test@example.com","role":"admin"}`
@@ -181,10 +180,9 @@ func TestHandleTestLogin_InvalidJSON(t *testing.T) {
 }
 
 func TestHandleTestLogin_ExistingUser(t *testing.T) {
-	ws, tokenSvc := newTestLoginWebServer(t, true)
+	ws, tokenSvc, mockStore := newTestLoginWebServerWithStore(t, true)
 
 	// Pre-populate a user
-	mockStore := ws.store.(*testLoginStore)
 	mockStore.users["existing@example.com"] = &store.User{
 		ID:          "existing-id",
 		Email:       "existing@example.com",
@@ -434,8 +432,8 @@ func TestHandleTestLogin_ServicesUnavailable(t *testing.T) {
 }
 
 func TestHandleTestLogin_CreateUserError(t *testing.T) {
-	ws, tokenSvc := newTestLoginWebServer(t, true)
-	ws.store.(*testLoginStore).errOnCreate = fmt.Errorf("disk full")
+	ws, tokenSvc, mockStore := newTestLoginWebServerWithStore(t, true)
+	mockStore.errOnCreate = fmt.Errorf("disk full")
 
 	body := `{"email":"new@example.com","role":"member"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/test-login", strings.NewReader(body))

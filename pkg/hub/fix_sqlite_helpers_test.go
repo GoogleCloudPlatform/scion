@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/managedagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -373,7 +374,7 @@ func setWorkspaceCheckTimeout(t *testing.T, d time.Duration) {
 // store.DeleteAgent calls, inside a transaction or not. The agent ID is
 // taken from the first row delete of either kind.
 type rollbackClaimStore struct {
-	store.Store
+	hook          *hubstorefakes.HookStore
 	fault         *storeFaultSwitch
 	finalizeErr   error
 	mu            sync.Mutex
@@ -382,6 +383,51 @@ type rollbackClaimStore struct {
 	deleteCalls   int
 	agentID       string
 }
+
+func newRollbackClaimStore(inner store.Store, fault *storeFaultSwitch, finalizeErr error) *rollbackClaimStore {
+	s := &rollbackClaimStore{fault: fault, finalizeErr: finalizeErr}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnFinalizeAgentDeletion: func(ctx context.Context, id string, pred store.DeletionPredicate, mode store.DeletionFinalizeMode, set store.DeletionFields, hook store.DeletionFinalizeHook) (int, error) {
+			if !s.fault.Active() {
+				return inner.FinalizeAgentDeletion(ctx, id, pred, mode, set, hook)
+			}
+			call := s.noteDelete(id, true)
+			s.mu.Lock()
+			on := s.onFinalize
+			s.mu.Unlock()
+			if on != nil {
+				on(call, id)
+			}
+			if s.finalizeErr != nil {
+				return 0, s.finalizeErr
+			}
+			return inner.FinalizeAgentDeletion(ctx, id, pred, mode, set, hook)
+		},
+		OnDeleteAgent: func(ctx context.Context, id string) error {
+			if s.fault.Active() {
+				s.noteDelete(id, false)
+			}
+			return inner.DeleteAgent(ctx, id)
+		},
+		OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+			return inner.WithTx(ctx, func(tx store.Store) error {
+				return fn(&hubstorefakes.HookStore{
+					Store: tx,
+					OnDeleteAgent: func(ctx context.Context, id string) error {
+						if s.fault.Active() {
+							s.noteDelete(id, false)
+						}
+						return tx.DeleteAgent(ctx, id)
+					},
+				})
+			})
+		},
+	}
+	return s
+}
+
+func (s *rollbackClaimStore) asStore() store.Store { return s.hook }
 
 // rollbackFaults are the store faults of one failed create: the run-intent
 // write fails (runIntentErrStore), the compensation's audit insert fails so
@@ -413,7 +459,7 @@ func installRollbackStore(t *testing.T, srv *Server, s store.Store, faults rollb
 		if faults.compensation || faults.assignDeactErr != nil {
 			inner = (&createTxFaultStore{auditErrFor: mutationTypeAgentCreateDispatchFailed, assignDeactErr: faults.assignDeactErr}).wrap(inner)
 		}
-		return &rollbackClaimStore{Store: inner, fault: f, finalizeErr: faults.finalizeErr}
+		return newRollbackClaimStore(inner, f, faults.finalizeErr)
 	})
 	if faults.onFinalize != nil {
 		cs.onFinalize = func(call int, id string) { faults.onFinalize(t, s, call, id) }
@@ -733,36 +779,6 @@ func (s *rollbackClaimStore) noteDelete(id string, finalize bool) (call int) {
 	return s.finalizeCalls
 }
 
-func (s *rollbackClaimStore) FinalizeAgentDeletion(ctx context.Context, id string, pred store.DeletionPredicate, mode store.DeletionFinalizeMode, set store.DeletionFields, hook store.DeletionFinalizeHook) (int, error) {
-	if !s.fault.Active() {
-		return s.Store.FinalizeAgentDeletion(ctx, id, pred, mode, set, hook)
-	}
-	call := s.noteDelete(id, true)
-	s.mu.Lock()
-	on := s.onFinalize
-	s.mu.Unlock()
-	if on != nil {
-		on(call, id)
-	}
-	if s.finalizeErr != nil {
-		return 0, s.finalizeErr
-	}
-	return s.Store.FinalizeAgentDeletion(ctx, id, pred, mode, set, hook)
-}
-
-func (s *rollbackClaimStore) DeleteAgent(ctx context.Context, id string) error {
-	if s.fault.Active() {
-		s.noteDelete(id, false)
-	}
-	return s.Store.DeleteAgent(ctx, id)
-}
-
-func (s *rollbackClaimStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
-	return s.Store.WithTx(ctx, func(tx store.Store) error {
-		return fn(&rollbackClaimTx{Store: tx, parent: s})
-	})
-}
-
 func (s *rollbackClaimStore) snapshot() (agentID string, finalizeCalls, deleteCalls int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -805,12 +821,6 @@ func setupSlowLaunchServerWithDelay(t *testing.T, delay time.Duration) (*Server,
 	shortenSyncDispatchTimeout(t, 3*time.Second)
 	require.Greater(t, delay, slowPathWriteTimeout)
 	return setupCreateAgentServer(t, &slowLaunchDispatcher{delay: delay})
-}
-
-// rollbackClaimTx counts a transaction's DeleteAgent calls on its parent.
-type rollbackClaimTx struct {
-	store.Store
-	parent *rollbackClaimStore
 }
 
 // gatedStopDispatcher records each stop dispatch and holds it until it is
@@ -877,13 +887,6 @@ func (b *interactionLedgerBackend) inProgress() []string {
 		}
 	}
 	return out
-}
-
-func (tx *rollbackClaimTx) DeleteAgent(ctx context.Context, id string) error {
-	if tx.parent.fault.Active() {
-		tx.parent.noteDelete(id, false)
-	}
-	return tx.Store.DeleteAgent(ctx, id)
 }
 
 func (d *gatedStopDispatcher) DispatchAgentStop(ctx context.Context, agent *store.Agent) error {

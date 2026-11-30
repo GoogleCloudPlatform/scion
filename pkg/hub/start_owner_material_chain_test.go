@@ -1624,7 +1624,7 @@ func TestOwnerMaterialChain_WebCreateUserSecretAuthDetection(t *testing.T) {
 		// treating the agent as not-yet-persisted.
 		injected := errors.New("injected GetAgent fault")
 		faultSrv := &Server{
-			store:        &materialFailingStore{Store: f.Store, getAgentErr: injected, getAgentErrID: noEdgeID},
+			store:        (&materialFailingStore{Store: f.Store, getAgentErr: injected, getAgentErrID: noEdgeID}).asStore(),
 			authzService: f.Server.authzService,
 			hubID:        f.Server.hubID,
 		}
