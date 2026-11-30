@@ -93,16 +93,17 @@ func TestHomeBootstrapFiles_SkipsSymlinkFifoSocketAndCountsThem(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	sockPath := filepath.Join(home, "a.sock")
 	if len(sockPath) >= 108 {
-		if shortHome, err := os.MkdirTemp("/tmp", "s"); err == nil && len(filepath.Join(shortHome, "a.sock")) < 108 {
-			t.Cleanup(func() { _ = os.RemoveAll(shortHome) })
-			home = shortHome
-			sockPath = filepath.Join(home, "a.sock")
-		} else {
-			if shortHome != "" {
-				_ = os.RemoveAll(shortHome)
-			}
+		shortHome, err := os.MkdirTemp("/tmp", "s")
+		if err != nil {
 			t.Skipf("unix socket path %q (%d bytes) exceeds 107-byte sun_path limit", sockPath, len(sockPath))
 		}
+		t.Cleanup(func() { _ = os.RemoveAll(shortHome) })
+		shortSockPath := filepath.Join(shortHome, "a.sock")
+		if len(shortSockPath) >= 108 {
+			t.Skipf("unix socket path %q (%d bytes) exceeds 107-byte sun_path limit", shortSockPath, len(shortSockPath))
+		}
+		home = shortHome
+		sockPath = shortSockPath
 	}
 
 	// A regular file, which must be shipped.
