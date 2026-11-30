@@ -28,7 +28,7 @@ import (
 //
 // Both must stay sorted; the assertions compare sorted slices.
 var (
-	expectedResolvedWrapperFields = []string{"project", "settings"}
+	expectedResolvedWrapperFields = []string{"project", "revision", "settings"}
 	expectedResolvedEntryFields   = []string{"ceiling", "effective", "hubDefault", "hubValue", "lockedBy", "projectSet", "projectValue", "storedValue"}
 )
 

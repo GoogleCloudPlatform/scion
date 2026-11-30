@@ -377,6 +377,7 @@ func TestResolvedSettings_EndpointReturnsNoEffectiveValue(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 
 	require.Contains(t, body, "project")
+	require.Contains(t, body, "revision")
 	require.Contains(t, body, "settings")
 	assert.Lenf(t, body, len(expectedResolvedWrapperFields),
 		"unexpected top-level keys in the resolved response. If you added a field on "+
@@ -556,4 +557,35 @@ func TestResolvedSettings_NonHubMemberForbidden(t *testing.T) {
 		"a hub member who is not a project member should get 403 after "+
 			"hub-member-read-all was narrowed; body: %s",
 		rec.Body.String())
+}
+
+// TestResolvedSettings_IncludesRevisionForCAS verifies that GET /settings/resolved
+// returns the project's settings revision and that it tracks PUT /settings CAS
+// writes so the Web UI can send expected_revision without a second GET.
+func TestResolvedSettings_IncludesRevisionForCAS(t *testing.T) {
+	srv, s := testServer(t)
+	project := createTestProjectForSettings(t, s)
+
+	resolvedPath := "/api/v1/projects/" + project.ID + "/settings/resolved"
+	settingsPath := "/api/v1/projects/" + project.ID + "/settings"
+
+	rec := doRequest(t, srv, http.MethodGet, resolvedPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	var resolved hubclient.ResolvedProjectSettings
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resolved))
+	initialRev := resolved.Revision
+
+	// PUT with the revision from /settings/resolved succeeds and advances it.
+	rec = doRequest(t, srv, http.MethodPut, settingsPath, map[string]any{
+		"defaultTemplate":   "tmpl-cas",
+		"expected_revision": initialRev,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	rec = doRequest(t, srv, http.MethodGet, resolvedPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resolved))
+	assert.Equal(t, initialRev+1, resolved.Revision)
+	assert.Equal(t, "tmpl-cas", resolved.Project.DefaultTemplate)
 }

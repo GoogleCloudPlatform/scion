@@ -1600,6 +1600,9 @@ export class ScionPageAdminServerConfig extends LitElement {
   @state() private scratchpadEnabled = true;
   @state() private scratchpadApiAvailable = true;
   @state() private scratchpadLoading = false;
+  @state() private projectDefaultsRevision: number | null = null;
+  @state() private scratchpadError: string | null = null;
+  @state() private scratchpadConflict: ConflictInfo | null = null;
 
   // Server
   @state() private serverMode = '';
@@ -2638,8 +2641,14 @@ export class ScionPageAdminServerConfig extends LitElement {
         return;
       }
       if (!res.ok) return;
-      const data = (await res.json()) as { default_scratchpad?: boolean };
+      const data = (await res.json()) as {
+        default_scratchpad?: boolean;
+        revision?: number;
+      };
       this.scratchpadEnabled = data.default_scratchpad !== false;
+      this.projectDefaultsRevision = typeof data.revision === 'number' ? data.revision : null;
+      this.scratchpadConflict = null;
+      this.scratchpadError = null;
       this.scratchpadApiAvailable = true;
     } catch {
       this.scratchpadApiAvailable = false;
@@ -2647,18 +2656,56 @@ export class ScionPageAdminServerConfig extends LitElement {
   }
 
   private async saveScratchpadDefault(enabled: boolean): Promise<void> {
+    const previous = this.scratchpadEnabled;
+    this.scratchpadEnabled = enabled;
     this.scratchpadLoading = true;
+    this.scratchpadError = null;
+    this.scratchpadConflict = null;
     try {
+      const payload: { default_scratchpad: boolean; expected_revision?: number } = {
+        default_scratchpad: enabled,
+      };
+      if (this.projectDefaultsRevision !== null) {
+        payload.expected_revision = this.projectDefaultsRevision;
+      }
       const res = await apiFetch('/api/v1/admin/project-defaults', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ default_scratchpad: enabled }),
+        body: JSON.stringify(payload),
       });
-      if (res.ok) {
-        this.scratchpadEnabled = enabled;
+      if (!res.ok) {
+        this.scratchpadEnabled = previous;
+        const err = await readSettingsSaveError(res, {
+          sectionKoanfPaths: this.sectionKoanfPaths ?? undefined,
+          defaultSection: 'project_defaults',
+        });
+        if (err.kind === 'conflict') {
+          this.scratchpadConflict = {
+            message: err.message || 'Project defaults changed concurrently; reload and save again.',
+            conflicted: err.conflicted,
+            appliedKeys: err.appliedKeys,
+            pendingRestart: err.pendingRestart,
+            skipped: err.skipped,
+          };
+          return;
+        }
+        this.scratchpadError = genericSaveErrorText(
+          err,
+          `Failed to save project defaults: HTTP ${res.status}`
+        );
+        return;
+      }
+      const data = (await res.json()) as {
+        default_scratchpad?: boolean;
+        revision?: number;
+      };
+      this.scratchpadEnabled = data.default_scratchpad ?? enabled;
+      if (typeof data.revision === 'number') {
+        this.projectDefaultsRevision = data.revision;
       }
     } catch {
-      // Silently fail — the toggle will revert visually on reload
+      this.scratchpadEnabled = previous;
+      this.scratchpadError = 'Failed to save project defaults.';
     } finally {
       this.scratchpadLoading = false;
     }
@@ -4878,6 +4925,39 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
+  private renderScratchpadConflictBanner(): typeof nothing | ReturnType<typeof html> {
+    if (!this.scratchpadConflict) return nothing;
+    return html`
+      <div class="conflict-banner" role="alert" data-conflict-banner="project_defaults">
+        <div class="conflict-banner-title">
+          <sl-icon name="exclamation-triangle"></sl-icon>
+          Project defaults have been changed since you loaded this page
+        </div>
+        <div>Reload to see the latest value, then try your change again.</div>
+        ${this.scratchpadConflict.conflicted.length > 0
+          ? html`<div class="conflict-banner-sections">
+              Changed:
+              ${this.scratchpadConflict.conflicted.map((c) => html` <code>${c.section}</code>`)}
+            </div>`
+          : nothing}
+        <div class="conflict-banner-actions">
+          <sl-button
+            size="small"
+            variant="warning"
+            @click=${() => {
+              this.scratchpadConflict = null;
+              this.scratchpadError = null;
+              void this.loadProjectDefaults();
+            }}
+          >
+            <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+            Reload
+          </sl-button>
+        </div>
+      </div>
+    `;
+  }
+
   private renderSafetyNetNotice(): typeof nothing | ReturnType<typeof html> {
     if (!this.safetyNetKeys || this.safetyNetKeys.length === 0) return nothing;
     return html`
@@ -5801,8 +5881,18 @@ export class ScionPageAdminServerConfig extends LitElement {
       <!-- Card 3: Project Default Settings -->
       ${this.scratchpadApiAvailable
         ? html`
-            <div class="section">
+            <div class="section" data-section="project_defaults">
               <h3 class="section-title">Project Default Settings</h3>
+              ${this.renderScratchpadConflictBanner()}
+              ${this.scratchpadError
+                ? html`<div
+                    class="status-message error"
+                    role="alert"
+                    style="margin-bottom: 0.75rem"
+                  >
+                    ${this.scratchpadError}
+                  </div>`
+                : nothing}
               <div class="form-grid">
                 <div class="form-field full-width">
                   ${
