@@ -894,8 +894,10 @@ func (d *HTTPAgentDispatcher) repairTemplate(ctx context.Context, agent *store.A
 // The HybridBrokerClient will route through the control channel when
 // available; only the HTTP fallback path requires a non-empty endpoint.
 func (d *HTTPAgentDispatcher) getBrokerEndpoint(ctx context.Context, brokerID string) (string, error) {
-	if err := d.checkShutdownGate(); err != nil {
-		return "", err
+	if !isShutdownDrainDispatch(ctx) {
+		if err := d.checkShutdownGate(); err != nil {
+			return "", err
+		}
 	}
 	broker, err := d.store.GetRuntimeBroker(ctx, brokerID)
 	if err != nil {

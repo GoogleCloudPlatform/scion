@@ -1309,7 +1309,7 @@ func (s *Server) fireScheduledMessage(ctx context.Context, sms ScheduledMessageS
 		// detached resume completed) leave no stored message row. If the
 		// sweeper was cut short, hand the row back to pending so the next
 		// sweep retries it instead of recording a false failure.
-		if (serr.wakeFailure != "" || serr.notPersisted) && cutShort() {
+		if (serr.wakeFailure != "" || serr.notPersisted) && (cutShort() || (serr.Code == ErrCodeUnavailable && s.ShuttingDown())) {
 			return s.releaseScheduledMessage(base, sms, m)
 		}
 		scheduledSendLog().Info("scheduled send: delivery refused", "id", m.ID, "status", serr.Status, "code", serr.Code)

@@ -3669,6 +3669,15 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			return
 		}
 
+		// Refuse before persisting if the hub began shutting down while the
+		// request was in flight (auth, conversation resolution, wake), so the
+		// caller gets a retryable 503 with no persisted row instead of
+		// persisting a row that dispatchShutdownGate would reject.
+		if s.ShuttingDown() {
+			writeShuttingDown(w)
+			return
+		}
+
 		logReceivedForDelivery(storeMsg.ConversationID)
 
 		// #2257 P1 (design auto-offload-large-dm §4.2 item 1): strip
@@ -3857,6 +3866,13 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			dispatchCtx := ctx
 			if persistedMsgID != "" {
 				dispatchCtx = withDispatchMessageID(ctx, persistedMsgID)
+				// The row was persisted before shutdown (checked before
+				// CreateMessage above); allow this in-flight dispatch to finish
+				// during HTTP drain rather than failing at dispatchShutdownGate.
+				dispatchCtx = withShutdownDrainDispatch(dispatchCtx)
+			} else if s.ShuttingDown() {
+				writeShuttingDown(w)
+				return
 			}
 			retryCtx, retryCancel := context.WithTimeout(dispatchCtx, 30*time.Second)
 			defer retryCancel()
@@ -3915,7 +3931,9 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 						s.messageLog.Error("Failed to mark message as failed", "id", persistedMsgID, "error", markErr)
 					}
 				}
-				if errors.Is(err, ErrBrokerTimeout) {
+				if errors.Is(err, ErrHubShuttingDown) {
+					writeShuttingDownWithMessageID(w, persistedMsgID)
+				} else if errors.Is(err, ErrBrokerTimeout) {
 					GatewayTimeout(w, "Broker unreachable after 30s deadline")
 				} else if isBrokerAgentNotFound(err) {
 					// The broker answered that the agent has no running
@@ -4177,6 +4195,11 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 	}
 	recipientsSet := messages.FormatGroupRecipients(msg.Sender, recipientStrs)
 
+	if s.ShuttingDown() {
+		writeShuttingDown(w)
+		return
+	}
+
 	groupID := api.NewUUID()
 	results := make([]GroupMessageRecipientResult, len(recipients))
 	delivered := 0
@@ -4393,7 +4416,7 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 			// post-acceptance broker failure is reported against this row.
 			groupDispatchCtx := ctx
 			if persisted {
-				groupDispatchCtx = withDispatchMessageID(ctx, storeMsg.ID)
+				groupDispatchCtx = withShutdownDrainDispatch(withDispatchMessageID(ctx, storeMsg.ID))
 			}
 			retryCtx, retryCancel := context.WithTimeout(groupDispatchCtx, 30*time.Second)
 			groupMsgID := ""
@@ -4903,6 +4926,10 @@ func (s *Server) writeBroadcastResponse(w http.ResponseWriter, total, targeted, 
 // (already excluding the sender) from the same ListAgents query used for targeting counts.
 // Returns true on success (caller writes 202 response), false if an error response was written.
 func (s *Server) broadcastDirect(w http.ResponseWriter, r *http.Request, projectID string, msg *messages.StructuredMessage, interrupt bool, runningAgents []store.Agent) bool {
+	if s.ShuttingDown() {
+		writeShuttingDown(w)
+		return false
+	}
 	ctx := r.Context()
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
@@ -4983,7 +5010,7 @@ func (s *Server) broadcastDirect(w http.ResponseWriter, r *http.Request, project
 		// no row would point the broker's report at nothing.
 		broadcastDispatchCtx := ctx
 		if persisted {
-			broadcastDispatchCtx = withDispatchMessageID(ctx, storeMsg.ID)
+			broadcastDispatchCtx = withShutdownDrainDispatch(withDispatchMessageID(ctx, storeMsg.ID))
 		}
 		retryCtx, retryCancel := context.WithTimeout(broadcastDispatchCtx, 30*time.Second)
 		broadcastMsgID := ""

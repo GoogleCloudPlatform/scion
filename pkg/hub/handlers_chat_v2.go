@@ -2124,6 +2124,9 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		storeMsg.CreatedAt = now
 		msg.Timestamp = now.UTC().Format(time.RFC3339)
 	}
+	if s.ShuttingDown() {
+		return nil, prePersistErr(newChatSendError(http.StatusServiceUnavailable, ErrCodeUnavailable, "the server is shutting down; retry shortly", nil))
+	}
 	storeMsg.ChatV2Origin = true
 	if err := s.store.CreateMessage(ctx, storeMsg); err != nil {
 		s.messageLog.Error("Failed to persist agent-routed message", "error", err)
@@ -2324,7 +2327,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		// withDispatchMessageID carries the hub message ID to the broker so a
 		// later buffered-delivery failure report (#1820) can mark this row
 		// failed even though this synchronous call returns nil (message_delivery_failures.go).
-		retryCtx, cancel := context.WithTimeout(withDispatchMessageID(ctx, storeMsg.ID), 30*time.Second)
+		retryCtx, cancel := context.WithTimeout(withShutdownDrainDispatch(withDispatchMessageID(ctx, storeMsg.ID)), 30*time.Second)
 		defer cancel()
 		// interrupt applies to this primary and to each @mention secondary
 		// below, as routed inbound (dispatchRoutedRecipient, which shares
