@@ -181,10 +181,17 @@ func TestJiraASASecrets_Lifecycle(t *testing.T) {
 	assert.True(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey))
 
 	// Stored metadata must be ScopeHub + SecretTypeInternal.
-	meta, err := srv.secretBackend.GetMeta(ctx, JiraASASecretKey(asaID, JiraASASecretFieldClientSecret), store.ScopeHub, srv.hubID)
-	require.NoError(t, err)
-	assert.Equal(t, store.ScopeHub, meta.Scope)
-	assert.Equal(t, store.SecretTypeInternal, meta.SecretType)
+	if srv.secretBackend != nil {
+		meta, err := srv.secretBackend.GetMeta(ctx, JiraASASecretKey(asaID, JiraASASecretFieldClientSecret), store.ScopeHub, srv.hubID)
+		require.NoError(t, err)
+		assert.Equal(t, store.ScopeHub, meta.Scope)
+		assert.Equal(t, store.SecretTypeInternal, meta.SecretType)
+	} else {
+		sec, err := srv.store.GetSecret(ctx, JiraASASecretKey(asaID, JiraASASecretFieldClientSecret), store.ScopeHub, srv.hubID)
+		require.NoError(t, err)
+		assert.Equal(t, store.ScopeHub, sec.Scope)
+		assert.Equal(t, store.SecretTypeInternal, sec.SecretType)
+	}
 
 	// Hub-internal loaders return the values.
 	gotCS, err := srv.loadJiraASAClientSecret(ctx, asaID)
