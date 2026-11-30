@@ -85,6 +85,10 @@ type ConversationService interface {
 	// Unarchive unarchives a conversation (POST /api/v1/conversations/{id}/unarchive).
 	Unarchive(ctx context.Context, conversationID string) (*ConversationDetail, error)
 
+	// Bulk previews (default dryRun=true) or executes bulk archive/delete of
+	// inactive conversations (POST /api/v1/conversations/bulk).
+	Bulk(ctx context.Context, req BulkLifecycleRequest) (*BulkLifecycleResponse, error)
+
 	// Watch performs one long-poll request against GET /api/v1/conversations/{id}/watch.
 	Watch(ctx context.Context, conversationID string, opts WatchOptions) (*WatchResult, error)
 
@@ -187,6 +191,42 @@ type ConversationListResult struct {
 	Total         int                  `json:"total"`
 	Truncated     bool                 `json:"truncated"`
 	Cursor        string               `json:"cursor,omitempty"`
+}
+
+// BulkLifecycleRequest is the request body for POST /api/v1/conversations/bulk.
+type BulkLifecycleRequest struct {
+	Action          string     `json:"action"`
+	InactiveDays    *int       `json:"inactiveDays,omitempty"`
+	InactiveBefore  *time.Time `json:"inactiveBefore,omitempty"`
+	Kinds           []string   `json:"kinds,omitempty"`
+	PeerKind        string     `json:"peerKind,omitempty"`
+	ProjectID       string     `json:"projectId,omitempty"`
+	IncludeArchived *bool      `json:"includeArchived,omitempty"`
+	DryRun          *bool      `json:"dryRun,omitempty"`
+	Limit           *int       `json:"limit,omitempty"`
+}
+
+// BulkLifecycleResponse is the response from POST /api/v1/conversations/bulk.
+type BulkLifecycleResponse struct {
+	DryRun         bool                `json:"dryRun"`
+	Action         string              `json:"action"`
+	InactiveBefore time.Time           `json:"inactiveBefore"`
+	Items          []BulkLifecycleItem `json:"items"`
+	Truncated      bool                `json:"truncated"`
+}
+
+// BulkLifecycleItem describes a single candidate conversation in a bulk lifecycle response.
+type BulkLifecycleItem struct {
+	ConversationID string            `json:"conversationId"`
+	Kind           string            `json:"kind"`
+	Key            string            `json:"key"`
+	Peer           *ConversationPeer `json:"peer"`
+	ProjectID      *string           `json:"projectId"`
+	DisplayName    string            `json:"displayName"`
+	LastActivityAt time.Time         `json:"lastActivityAt"`
+	ArchivedAt     *time.Time        `json:"archivedAt"`
+	Status         string            `json:"status"`
+	Reason         *string           `json:"reason"`
 }
 
 // WatchOptions configures a single long-poll call to ConversationService.Watch.
@@ -460,7 +500,31 @@ func (s *conversationService) Unarchive(ctx context.Context, conversationID stri
 const (
 	defaultWatchWaitFallback = 30 * time.Second
 	watchClientTimeoutGrace  = 15 * time.Second
+	bulkExecuteClientTimeout = 5 * time.Minute
 )
+
+// Bulk previews or executes bulk archive/delete of inactive conversations.
+// Execute requests (dryRun=false) extend the per-request HTTP timeout to
+// bulkExecuteClientTimeout so a full 500-item page does not hit the default
+// client timeout.
+func (s *conversationService) Bulk(ctx context.Context, req BulkLifecycleRequest) (*BulkLifecycleResponse, error) {
+	reqCtx := ctx
+	if req.DryRun != nil && !*req.DryRun {
+		reqCtx = apiclient.WithRequestTimeout(ctx, bulkExecuteClientTimeout)
+	}
+	resp, err := s.c.post(reqCtx, "/api/v1/conversations/bulk", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	result, err := apiclient.DecodeRequired[BulkLifecycleResponse](resp)
+	if err != nil {
+		return nil, err
+	}
+	if result.Items == nil {
+		result.Items = []BulkLifecycleItem{}
+	}
+	return result, nil
+}
 
 // Watch performs one long-poll request against GET /api/v1/conversations/{id}/watch.
 // It extends the per-request HTTP timeout via apiclient.WithRequestTimeout to

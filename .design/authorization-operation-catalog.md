@@ -181,6 +181,7 @@
 - [inbox.conversation.leave](#inboxconversationleave) — Leave a conversation the caller takes part in. A token needs inbox:write for the conversation
 - [inbox.conversation.delete](#inboxconversationdelete) — Soft-delete a native DM (both participants) or project group thread (delegating to DeleteTopic with last-active-thread protection) behind hub.conversation_lifecycle. Human callers only (session or scoped UAT with inbox:write, plus agent:read on the DM peer or project.chat_post on a group); agents are refused with 403 and invisible conversations get 404
 - [inbox.conversation.archive](#inboxconversationarchive) — Archive or unarchive a native DM or project group thread behind hub.conversation_lifecycle (idempotent; enforces last-active-thread protection on group archive). Human callers only (session or scoped UAT with inbox:write, plus agent:read on the DM peer or project.chat_post on a group); agents are refused with 403 and invisible conversations get 404
+- [inbox.conversation.bulk](#inboxconversationbulk) — Preview (default dryRun=true) or execute bulk archive or soft-delete of inactive native DMs or project group threads behind hub.conversation_lifecycle. Human callers only (session or scoped UAT with inbox:write; group kinds also require project:read, project-scoped inbox:write, and project.chat_post). Never acts outside the caller's DMs or the named project, re-checks inactivity inside each item's transaction, and enforces last-active-thread protection per group item
 - [inbox.conversation.resolve](#inboxconversationresolve) — Resolve a conversation reference. A group reference needs project:read on its project and an agent reference needs agent:read on the agent, for every user caller; a token also needs inbox:read for the result
 - [project.threadgroup.list](#projectthreadgrouplist) — List a project's chat thread groups. Needs project:read on the project; an agent must belong to it
 - [project.threadgroup.read](#projectthreadgroupread) — Read a chat thread group. Needs project:read on the group's project; an agent must belong to it
@@ -7291,6 +7292,47 @@
 ### Tests
 
 - `pkg/hub:TestConversationLifecycle_ArchiveUnarchive_AuthzMatrix`
+
+---
+
+## inbox.conversation.bulk
+
+**Domain:** inbox
+
+**Description:** Preview (default dryRun=true) or execute bulk archive or soft-delete of inactive native DMs or project group threads behind hub.conversation_lifecycle. Human callers only (session or scoped UAT with inbox:write; group kinds also require project:read, project-scoped inbox:write, and project.chat_post). Never acts outside the caller's DMs or the named project, re-checks inactivity inside each item's transaction, and enforces last-active-thread protection per group item
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/conversations/bulk` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `self_record`; boundaries `project`, `hub`)
+
+**Base Permission:** `inbox.write`
+
+**Resource Resolver:** self-principal
+
+**Effects:** `delete-resource`, `update-resource`
+
+### Audit
+
+- **Event Type:** `inbox.conversation.bulk`
+- **Context Fields:** actor_id
+- **Before Fields:** action, inactive_before
+- **Atomic:** No
+- **Non-Atomic Justification:** Bulk runs per-item transactions through the single-item lifecycle service so last-thread or became-active skips do not abort other items; lifecycle events publish per mutated item post-commit
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestConversationLifecycle_Bulk_AuthzMatrix`
+- `pkg/hub:TestConversationLifecycle_Bulk_DirectDryRunExecuteAndScoping`
 
 ---
 

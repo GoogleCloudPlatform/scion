@@ -16,9 +16,11 @@ package hubclient
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/stretchr/testify/assert"
@@ -92,4 +94,58 @@ func TestConversationService_ArchiveUnarchiveAndListArchived(t *testing.T) {
 	_, err = c.Conversations().Archive(context.Background(), "missing")
 	require.Error(t, err)
 	assert.True(t, apiclient.IsNotFoundError(err))
+}
+
+func TestConversationService_Bulk(t *testing.T) {
+	cutoff := time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)
+	var gotReq BulkLifecycleRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/api/v1/conversations/bulk", r.URL.Path)
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&gotReq))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(BulkLifecycleResponse{
+			DryRun:         true,
+			Action:         gotReq.Action,
+			InactiveBefore: cutoff,
+			Items: []BulkLifecycleItem{
+				{
+					ConversationID: "conv-1",
+					Kind:           "direct",
+					Key:            "dm:agent:a:user:u",
+					Peer:           &ConversationPeer{Kind: "agent", ID: "a", Name: "Alpha"},
+					DisplayName:    "Alpha",
+					LastActivityAt: cutoff.Add(-24 * time.Hour),
+					Status:         "would_archive",
+				},
+			},
+			Truncated: true,
+		})
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	days := 90
+	limit := 50
+	dryRun := true
+	resp, err := c.Conversations().Bulk(context.Background(), BulkLifecycleRequest{
+		Action:       "archive",
+		InactiveDays: &days,
+		Kinds:        []string{"direct"},
+		PeerKind:     "agent",
+		DryRun:       &dryRun,
+		Limit:        &limit,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "archive", gotReq.Action)
+	require.NotNil(t, gotReq.InactiveDays)
+	assert.Equal(t, 90, *gotReq.InactiveDays)
+	assert.True(t, resp.DryRun)
+	assert.True(t, resp.Truncated)
+	assert.True(t, resp.InactiveBefore.Equal(cutoff))
+	require.Len(t, resp.Items, 1)
+	assert.Equal(t, "conv-1", resp.Items[0].ConversationID)
+	assert.Equal(t, "would_archive", resp.Items[0].Status)
 }
