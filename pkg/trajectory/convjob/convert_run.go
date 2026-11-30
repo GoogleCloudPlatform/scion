@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
@@ -111,14 +112,27 @@ func dirTotalBytes(root string) (int64, error) {
 	return total, err
 }
 
+// workDirQuotaPollInterval controls how frequently the live WorkDir quota
+// monitor polls dirTotalBytes while a snapshot converter subprocess is running.
+var workDirQuotaPollInterval = 100 * time.Millisecond
+
 // classifyRunFailureForMode wraps classifyRunFailure for the live converter
-// Execute error path: ENOSPC raised while a snapshot converter is live (with
-// non-zero RLIMIT_FSIZE and writable WorkDir) is attempt-counted as
-// file_size_exceeded, whereas post-Execute parent ENOSPC remains transient per
-// contract-v3 §F.
-func classifyRunFailureForMode(err error, hasSnapshot bool) (string, string) {
+// Execute error path. On snapshot runs (non-zero RLIMIT_FSIZE and writable
+// WorkDir), ENOSPC is attempt-counted as file_size_exceeded ONLY when this
+// run's converter actually caused the exhaustion (WorkDir measurement failed,
+// WorkDir exceeded its quota, or WorkDir consumed at least half of the pre-run
+// available space when the filesystem had room for maxWorkDirBytes). Otherwise
+// ENOSPC stays transient per contract-v3 §F so an externally full disk cannot
+// poison healthy runs.
+func classifyRunFailureForMode(err error, hasSnapshot bool, workDirUsed, maxWorkDirBytes, availBefore int64, workDirMeasureErr error) (string, string) {
 	if hasSnapshot && isNoSpaceErr(err) {
-		return FailureKindAttempt, FailureClassFileSizeExceeded
+		converterCaused := workDirMeasureErr != nil ||
+			(maxWorkDirBytes > 0 && workDirUsed > maxWorkDirBytes) ||
+			(workDirUsed > 0 && availBefore > 0 && availBefore >= maxWorkDirBytes && workDirUsed >= availBefore/2)
+		if converterCaused {
+			return FailureKindAttempt, FailureClassFileSizeExceeded
+		}
+		return FailureKindTransient, ""
 	}
 	return classifyRunFailure(err)
 }
@@ -404,7 +418,42 @@ func convertRunIsolated(
 		return streamParser.ProcessLine(b)
 	}
 
-	execRes, err := executor.Execute(ctx, trajectory.NormalizeExecRequest{
+	var availBefore int64
+	if hasSnapshot && convWorkDir != "" {
+		availBefore = statfsAvailBytes(convWorkDir)
+	}
+
+	execCtx, cancelExec := context.WithCancel(ctx)
+	var liveQuotaExceeded atomic.Bool
+	var liveQuotaBytes atomic.Int64
+	var watchDone chan struct{}
+	if hasSnapshot && convWorkDir != "" && maxWorkDirBytes > 0 {
+		watchDone = make(chan struct{})
+		poll := workDirQuotaPollInterval
+		if poll <= 0 {
+			poll = 100 * time.Millisecond
+		}
+		go func() {
+			defer close(watchDone)
+			ticker := time.NewTicker(poll)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-execCtx.Done():
+					return
+				case <-ticker.C:
+					if used, uErr := dirTotalBytes(convWorkDir); uErr == nil && used > maxWorkDirBytes {
+						liveQuotaBytes.Store(used)
+						liveQuotaExceeded.Store(true)
+						cancelExec()
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	execRes, err := executor.Execute(execCtx, trajectory.NormalizeExecRequest{
 		Command:             cmdArgs,
 		Input:               reqBytes,
 		Limits:              execLimits,
@@ -414,8 +463,14 @@ func convertRunIsolated(
 		MaxStdoutTotalBytes: cfg.maxStdoutBytes,
 		OnStdoutLine:        safeOnStdoutLine,
 	})
+	cancelExec()
+	if watchDone != nil {
+		<-watchDone
+	}
 	var reapErr error
 	var workDirQuotaErr error
+	var workDirUsed int64
+	var workDirMeasureErr error
 	if cfg.isSingleRunWorker {
 		// Kill and reap ALL surviving descendants (including setsid/setpgid
 		// escapees on both JSONL and snapshot runs) and confirm none remain
@@ -427,12 +482,18 @@ func convertRunIsolated(
 		// the quota check by chmodding a subdirectory to 000; fail closed on
 		// any walk error.
 		_ = makeTreeWritable(convWorkDir)
-		if maxWorkDirBytes > 0 {
-			usedBytes, szErr := dirTotalBytes(convWorkDir)
-			if szErr != nil {
-				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("measure converter WorkDir size: %w", szErr))
-			} else if usedBytes > maxWorkDirBytes {
-				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeds %d byte cap", usedBytes, maxWorkDirBytes))
+		workDirUsed, workDirMeasureErr = dirTotalBytes(convWorkDir)
+		if liveQuotaExceeded.Load() {
+			observed := liveQuotaBytes.Load()
+			if workDirUsed > observed {
+				observed = workDirUsed
+			}
+			workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeded %d byte cap during execution", observed, maxWorkDirBytes))
+		} else if maxWorkDirBytes > 0 {
+			if workDirMeasureErr != nil {
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("measure converter WorkDir size: %w", workDirMeasureErr))
+			} else if workDirUsed > maxWorkDirBytes {
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeds %d byte cap", workDirUsed, maxWorkDirBytes))
 			}
 		}
 		_ = os.RemoveAll(convWorkDir)
@@ -443,15 +504,22 @@ func convertRunIsolated(
 		fk, fc := classifyRunFailure(reapErr)
 		return outcome, fk, fc, nil
 	}
+	if workDirQuotaErr != nil && liveQuotaExceeded.Load() && ctx.Err() == nil {
+		outcome.Status = RunStatusParseFailed
+		outcome.Error = workDirQuotaErr.Error()
+		fk, fc := classifyRunFailure(workDirQuotaErr)
+		return outcome, fk, fc, nil
+	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return outcome, FailureKindFatalCancel, "", ctxErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("execute converter: %v", err)
-		// Unclassified errors remain FailureKindTransient per contract-v3 §F,
-		// except ENOSPC raised while a snapshot converter is live (attempt-counted).
-		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+		// Unclassified errors remain FailureKindTransient per contract-v3 §F.
+		// Live ENOSPC on snapshot runs is attempt-counted only when this run's
+		// converter caused the exhaustion (not an externally full disk).
+		fk, fc := classifyRunFailureForMode(err, hasSnapshot, workDirUsed, maxWorkDirBytes, availBefore, workDirMeasureErr)
 		return outcome, fk, fc, nil
 	}
 	if workDirQuotaErr != nil {
@@ -1684,11 +1752,14 @@ func createPrivateRunDir(baseWorkDir, runID string) (string, error) {
 }
 
 func makeTreeWritable(root string) error {
-	return filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if info.IsDir() {
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
 			_ = os.Chmod(p, 0o700) //winsec:not-protection cleanup permission restore
 		} else {
 			_ = os.Chmod(p, 0o600) //winsec:not-protection cleanup permission restore

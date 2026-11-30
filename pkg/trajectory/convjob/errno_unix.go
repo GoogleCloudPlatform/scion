@@ -18,7 +18,10 @@ package convjob
 
 import (
 	"errors"
+	"math"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func isFileSizeLimitErr(err error) bool {
@@ -27,4 +30,22 @@ func isFileSizeLimitErr(err error) bool {
 
 func isNoSpaceErr(err error) bool {
 	return errors.Is(err, syscall.ENOSPC)
+}
+
+// statfsAvailBytes returns the number of free bytes available to an
+// unprivileged user on the filesystem containing path, or 0 if unavailable.
+func statfsAvailBytes(path string) int64 {
+	var st unix.Statfs_t
+	if err := unix.Statfs(path, &st); err != nil {
+		return 0
+	}
+	if st.Bsize <= 0 || st.Bavail == 0 {
+		return 0
+	}
+	bsize := uint64(st.Bsize)
+	bavail := uint64(st.Bavail)
+	if bavail > uint64(math.MaxInt64)/bsize {
+		return math.MaxInt64
+	}
+	return int64(bavail * bsize)
 }
