@@ -84,14 +84,18 @@ Visitor capabilities on MCP match the Hub's visitor admission rules:
 
 ## Harness configuration snippets
 
-Built-in Scion harnesses (`claude`, `codex`, and `antigravity`) support Streamable HTTP MCP servers through the universal `mcp_servers` block in `scion-agent.yaml` (see [Agent Configuration](/scion/reference/agent-config/)). Always declare the bearer token as a [Scion secret](/scion/hosted/user/secrets/) (`secrets: [{key: SCION_MCP_TOKEN}]`) — never hardcode a token in a template or task prompt.
+Built-in Scion harnesses (`claude`, `codex`, and `antigravity`) support Streamable HTTP MCP servers through the universal `mcp_servers` block in `scion-agent.yaml` (see [Agent Configuration](/scion/reference/agent-config/)). Always declare the bearer token as a [Scion secret](/scion/hosted/user/secrets/) (`secrets: [{key: MCP_TOKEN}]`) using a non-reserved name (the Hub rejects `SCION_*` environment secret targets) — never hardcode a token in a template or task prompt.
+
+:::note[Secret `injectionMode` with inline `--config`]
+Hub environment secrets default to `injectionMode: as_needed`, which is injected only when requested during broker env-gather (from a template's `secrets:`, settings, harness config, or profile). Inline `--config` files do **not** feed broker env-gather, so when starting an agent with `--config` instead of a template, set the stored secret's `injectionMode` to `always` (for example `scion hub secret update MCP_TOKEN --injection-mode always`).
+:::
 
 :::note[Secret expansion in `mcp_servers.headers` depends on the harness]
-Scion never expands `${VAR}` placeholders into literal secrets on disk. How `${SCION_MCP_TOKEN}` in `headers` is handled at runtime depends on the harness:
+Scion never expands `${VAR}` placeholders into literal secrets on disk. How `${MCP_TOKEN}` in `headers` is handled at runtime depends on the harness:
 
-- **`claude`:** `harnesses/claude/provision.py` writes `mcpServers` into `~/.claude.json` unchanged; Claude Code natively expands `${VAR}` in `headers` (verify end-to-end on your target Claude Code version).
-- **`codex`:** `harnesses/codex/provision.py` translates `${VAR}` entries in `headers` into Codex's env-backed TOML fields in `~/.codex/config.toml` so token values never appear on disk: `Authorization: "Bearer ${VAR}"` becomes `bearer_token_env_var = "VAR"`, any other `${VAR}` header (such as `X-Scion-Federation-Token: "${SCION_FEDERATION_TOKEN}"`) becomes `env_http_headers = { "<Header>" = "VAR" }`, and literal headers stay in `http_headers`.
-- **`antigravity`:** `harnesses/antigravity/provision.py` writes `mcpServers` into `~/.gemini/config/mcp_config.json` unchanged. Antigravity's `mcp_config.json` does not document `${VAR}` expansion for `headers` (unverified); if your Antigravity build sends `${SCION_MCP_TOKEN}` literally, render `~/.gemini/config/mcp_config.json` from `$SCION_MCP_TOKEN` in a pre-start hook instead of committing a literal token.
+- **`claude`:** `harnesses/claude/provision.py` writes `mcpServers` into `~/.claude.json` unchanged; Claude Code natively expands `${VAR}` in `headers` (confirmed end-to-end in live testing).
+- **`codex`:** `harnesses/codex/provision.py` translates `${VAR}` entries in `headers` into Codex's env-backed TOML fields in `~/.codex/config.toml` so token values never appear on disk: `Authorization: "Bearer ${VAR}"` becomes `bearer_token_env_var = "VAR"`, any other `${VAR}` header (such as `X-Scion-Federation-Token: "${MCP_FEDERATION_TOKEN}"`) becomes `env_http_headers = { "<Header>" = "VAR" }`, and literal headers stay in `http_headers`.
+- **`antigravity`:** `harnesses/antigravity/provision.py` writes `mcpServers` into `~/.gemini/config/mcp_config.json` unchanged. Antigravity's `mcp_config.json` does not document `${VAR}` expansion for `headers` (unverified); if your Antigravity build sends `${MCP_TOKEN}` literally, render `~/.gemini/config/mcp_config.json` from `$MCP_TOKEN` in a pre-start hook instead of committing a literal token.
 :::
 
 ### Claude (`claude`)
@@ -100,30 +104,30 @@ Scion never expands `${VAR}` placeholders into literal secrets on disk. How `${S
 schema_version: "1"
 default_harness_config: claude
 secrets:
-  - key: SCION_MCP_TOKEN
+  - key: MCP_TOKEN
 mcp_servers:
   scion:
     transport: streamable-http
     url: https://mcp.example.com/mcp
     headers:
-      Authorization: "Bearer ${SCION_MCP_TOKEN}"
+      Authorization: "Bearer ${MCP_TOKEN}"
 ```
 
 ### Codex (`codex`)
 
-`harnesses/codex/provision.py` maps `Authorization: "Bearer ${SCION_MCP_TOKEN}"` to `bearer_token_env_var = "SCION_MCP_TOKEN"` (and any other `${VAR}` header to `env_http_headers`) in `~/.codex/config.toml`, so Codex uses the same `mcp_servers` block in `scion-agent.yaml`:
+`harnesses/codex/provision.py` maps `Authorization: "Bearer ${MCP_TOKEN}"` to `bearer_token_env_var = "MCP_TOKEN"` (and any other `${VAR}` header to `env_http_headers`) in `~/.codex/config.toml`, so Codex uses the same `mcp_servers` block in `scion-agent.yaml`:
 
 ```yaml
 schema_version: "1"
 default_harness_config: codex
 secrets:
-  - key: SCION_MCP_TOKEN
+  - key: MCP_TOKEN
 mcp_servers:
   scion:
     transport: streamable-http
     url: https://mcp.example.com/mcp
     headers:
-      Authorization: "Bearer ${SCION_MCP_TOKEN}"
+      Authorization: "Bearer ${MCP_TOKEN}"
 ```
 
 ### Antigravity (`antigravity`)
@@ -132,20 +136,20 @@ mcp_servers:
 schema_version: "1"
 default_harness_config: antigravity
 secrets:
-  - key: SCION_MCP_TOKEN
+  - key: MCP_TOKEN
 mcp_servers:
   scion:
     transport: streamable-http
     url: https://mcp.example.com/mcp
     headers:
-      Authorization: "Bearer ${SCION_MCP_TOKEN}"
+      Authorization: "Bearer ${MCP_TOKEN}"
 ```
 
 :::caution[Antigravity header expansion unverified]
-`harnesses/antigravity/provision.py` writes `headers` verbatim to `~/.gemini/config/mcp_config.json`. Confirm that your Antigravity build expands `${SCION_MCP_TOKEN}` in `headers`; otherwise render `~/.gemini/config/mcp_config.json` from the `SCION_MCP_TOKEN` environment variable in a pre-start hook.
+`harnesses/antigravity/provision.py` writes `headers` verbatim to `~/.gemini/config/mcp_config.json`. Confirm that your Antigravity build expands `${MCP_TOKEN}` in `headers`; otherwise render `~/.gemini/config/mcp_config.json` from the `MCP_TOKEN` environment variable in a pre-start hook.
 :::
 
-For a federated visitor client on Claude or Codex (or Antigravity when `${VAR}` expansion is supported), replace the `Authorization` header with `X-Scion-Federation-Token: "${SCION_FEDERATION_TOKEN}"` and declare `key: SCION_FEDERATION_TOKEN` under `secrets:`.
+For a federated visitor client on Claude or Codex (or Antigravity when `${VAR}` expansion is supported), replace the `Authorization` header with `X-Scion-Federation-Token: "${MCP_FEDERATION_TOKEN}"` and declare `key: MCP_FEDERATION_TOKEN` under `secrets:`.
 
 ## Tools
 
