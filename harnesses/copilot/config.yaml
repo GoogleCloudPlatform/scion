@@ -65,6 +65,16 @@ env_template:
   NO_COLOR: "1"
   CI: "1"
 
+env:
+  # No D-Bus session bus in the container, in every auth mode. Without an
+  # address, a keychain lookup autolaunches a private dbus-daemon plus a
+  # gnome-keyring-daemon that are never reaped (one pair per start when signed
+  # in, a dozen within a minute when the sign-in fails). "disabled:" makes the
+  # lookup fail at once; Copilot then keeps its sign-in in
+  # ~/.copilot/config.json, as in no-auth mode. no-auth-env.yaml still names a
+  # missing bus path, but this value is already set, so it is kept.
+  DBUS_SESSION_BUS_ADDRESS: "disabled:"
+
 mcp:
   global_config_file: .copilot/mcp-config.json
   global_config_path: mcpServers
