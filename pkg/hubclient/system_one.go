@@ -68,6 +68,11 @@ type SystemOneService interface {
 
 	// RemoveProjectInstance removes a hub instance name from the project's allowlist (idempotent).
 	RemoveProjectInstance(ctx context.Context, projectID, instanceName string) (*ProjectSystemOneInstancesResponse, error)
+
+	// Evaluate runs a standalone System One evaluation against a project
+	// (POST /api/v1/projects/{projectId}/system-one/evaluations).
+	// Always sends v: 1, uses no-retry transport, and refuses unknown response v.
+	Evaluate(ctx context.Context, projectID string, req *SystemOneEvaluateRequest) (*SystemOneEvaluateResponse, error)
 }
 
 type systemOneService struct {
