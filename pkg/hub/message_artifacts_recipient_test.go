@@ -589,7 +589,8 @@ func TestArtifactRecipientWarning_ChainWalkFailureIsSilent(t *testing.T) {
 	to := directAgentRecipient(target, "")
 
 	fst := &materialFailingStore{Store: s}
-	srv.store, srv.authzService.store = fst, fst
+	st := fst.asStore()
+	srv.store, srv.authzService.store = st, st
 	t.Cleanup(func() { srv.store, srv.authzService.store = s, s })
 
 	// Healthy run: find the first delegation edge read made by the

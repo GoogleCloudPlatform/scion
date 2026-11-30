@@ -515,7 +515,7 @@ func TestDevSignIn_RecordsLastLogin(t *testing.T) {
 	require.NoError(t, s.CreateUser(context.Background(), &store.User{
 		ID: DevUserID, Email: "dev@localhost", Status: store.UserStatusActive, Role: "admin",
 	}))
-	e.ws.store = s
+	e.ws.store = s.asStore()
 
 	before := time.Now()
 	sess := sessionCookieOf(e.signIn(e.mintCode(t).SignInPath))
@@ -587,7 +587,7 @@ func TestDevSignIn_LastLoginWriteFailure(t *testing.T) {
 		ID: DevUserID, Email: "dev@localhost", Status: store.UserStatusActive, Role: "admin",
 	}))
 	s.lastLoginUpdateErr = errors.New("last login write failed")
-	e.ws.store = s
+	e.ws.store = s.asStore()
 
 	rec := e.signIn(e.mintCode(t).SignInPath)
 	assert.Equal(t, http.StatusSeeOther, rec.Code)

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -961,38 +962,35 @@ func TestFederatedVisitor_IssuerFlagCheckedOnEveryRequest(t *testing.T) {
 // errVisitorAuditFault is visitorAuditFaultStore's injected failure.
 var errVisitorAuditFault = errors.New("injected visitor audit write fault")
 
-// visitorAuditFaultStore fails the audit write of a visitor grant, window
+// newVisitorAuditFaultStore fails the audit write of a visitor grant, window
 // update, revoke or first-contact link, inside transactions too, once its
 // switch is armed.
-type visitorAuditFaultStore struct {
-	store.Store
-	fault *storeFaultSwitch
-}
-
-func (s *visitorAuditFaultStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
-	return s.Store.WithTx(ctx, func(tx store.Store) error {
-		return fn(&visitorAuditFaultStore{Store: tx, fault: s.fault})
-	})
-}
-
-func (s *visitorAuditFaultStore) CreateMutationAudit(ctx context.Context, r *store.MutationAuditRecord) error {
-	if s.fault.Active() {
-		switch r.MutationType {
-		case mutationTypeProjectVisitorGrant, mutationTypeProjectVisitorUpdate, mutationTypeProjectVisitorRevoke, mutationTypeVisitorLinked:
-			return errVisitorAuditFault
-		}
+func newVisitorAuditFaultStore(inner store.Store, fault *storeFaultSwitch) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+			return inner.WithTx(ctx, func(tx store.Store) error {
+				return fn(newVisitorAuditFaultStore(tx, fault))
+			})
+		},
+		OnCreateMutationAudit: func(ctx context.Context, r *store.MutationAuditRecord) error {
+			if fault.Active() {
+				switch r.MutationType {
+				case mutationTypeProjectVisitorGrant, mutationTypeProjectVisitorUpdate, mutationTypeProjectVisitorRevoke, mutationTypeVisitorLinked:
+					return errVisitorAuditFault
+				}
+			}
+			return inner.CreateMutationAudit(ctx, r)
+		},
 	}
-	return s.Store.CreateMutationAudit(ctx, r)
 }
 
-// installVisitorAuditFault installs a visitorAuditFaultStore on the server
+// installVisitorAuditFault installs newVisitorAuditFaultStore on the server
 // and on its membership service, which revokes visitor grants with its own
 // store, and returns the fault switch.
 func installVisitorAuditFault(t *testing.T, srv *Server) *storeFaultSwitch {
 	t.Helper()
-	wrapped, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *visitorAuditFaultStore {
-		return &visitorAuditFaultStore{Store: inner, fault: sw}
-	})
+	wrapped, fault := installStoreFault(t, srv, newVisitorAuditFaultStore)
 	srv.membershipService.store = wrapped
 	return fault
 }

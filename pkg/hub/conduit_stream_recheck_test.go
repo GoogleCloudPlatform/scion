@@ -198,8 +198,8 @@ func TestStreamRecheck_ThreeEntriesSameClass(t *testing.T) {
 		}, want: recheckTargetGone},
 		{name: "project mismatch", mutGrant: func(c *grant.Claims) { c.ProjectID = otherProject }, want: recheckDeny},
 		{name: "store error", before: func(t *testing.T, f *relayRenewalFixture) {
-			_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *agentReadFaultStore {
-				return &agentReadFaultStore{Store: inner, err: errors.New("injected agent read fault"), fault: sw}
+			_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) store.Store {
+				return newAgentReadFaultStore(inner, errors.New("injected agent read fault"), sw)
 			})
 			fault.Arm()
 		}, want: recheckUnavailable},
@@ -328,8 +328,8 @@ func TestRelayStreamRecheck_InactivePrincipal(t *testing.T) {
 func TestRelayStreamRecheck_UnavailableCarriesNoDeadline(t *testing.T) {
 	f := newRelayRenewalFixture(t)
 	tok, open := f.openGrant(t, grant.ViaProxy, tcpHeader("3000"), nil)
-	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *agentReadFaultStore {
-		return &agentReadFaultStore{Store: inner, err: errors.New("injected agent read fault"), fault: sw}
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) store.Store {
+		return newAgentReadFaultStore(inner, errors.New("injected agent read fault"), sw)
 	})
 	fault.Arm()
 	res := f.relayRecheck(t, f.item(tok, open, 7))

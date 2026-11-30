@@ -49,7 +49,7 @@ func TestDeliverToUser_SkipsPublishOnPersistFailure(t *testing.T) {
 	b := eventbus.NewInProcessEventBus(slog.Default())
 	defer func() { _ = b.Close() }()
 
-	failStore := &createMessageFailStore{Store: realStore}
+	failStore := newCreateMessageFailStore(realStore)
 	proxy := NewMessageBrokerProxy(b, failStore, spy, func() AgentDispatcher { return nil }, slog.Default())
 
 	msg := messages.NewInstruction("agent:agent-a", "user:bob", "hello")
@@ -116,7 +116,7 @@ func TestHandleAgentMessage_SkipsPublishOnPersistFailure(t *testing.T) {
 
 	spy := &spyEventPublisher{}
 	srv.events = spy
-	srv.store = &createMessageFailStore{Store: s}
+	srv.store = newCreateMessageFailStore(s)
 
 	structuredMsg := &messages.StructuredMessage{
 		Sender:    "user:tester",
@@ -169,7 +169,7 @@ func TestHandleAgentMessage_ResponseStatusNotDeliveredOnPersistFailure(t *testin
 
 	spy := &spyEventPublisher{}
 	srv.events = spy
-	srv.store = &createMessageFailStore{Store: s}
+	srv.store = newCreateMessageFailStore(s)
 
 	structuredMsg := &messages.StructuredMessage{
 		Sender:    "user:tester",
@@ -314,7 +314,7 @@ func TestHandleGroupMessage_SkipsPublishOnPersistFailure(t *testing.T) {
 
 	spy := &spyEventPublisher{}
 	srv.events = spy
-	srv.store = &createMessageFailStore{Store: s}
+	srv.store = newCreateMessageFailStore(s)
 
 	// Message to group[agent:target,user:groupuser@example.com]
 	structuredMsg := &messages.StructuredMessage{
@@ -467,7 +467,7 @@ func TestProcessMentions_SkipsPublishOnPersistFailure(t *testing.T) {
 
 	spy := &spyEventPublisher{}
 	srv.events = spy
-	srv.store = &createMessageFailStore{Store: s}
+	srv.store = newCreateMessageFailStore(s)
 
 	originalMsg := &messages.StructuredMessage{
 		Sender:    "user:tester",

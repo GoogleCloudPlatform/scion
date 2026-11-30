@@ -1010,8 +1010,9 @@ func installFailStore(srv *Server, fs *r2FailingStore) func() {
 	origStore := srv.store
 	origAuthzStore := srv.authzService.store
 	fs.Store = origStore
-	srv.store = fs
-	srv.authzService.store = fs
+	st := fs.asStore()
+	srv.store = st
+	srv.authzService.store = st
 	return func() {
 		srv.store = origStore
 		srv.authzService.store = origAuthzStore

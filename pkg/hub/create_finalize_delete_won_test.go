@@ -127,8 +127,8 @@ func TestSubmitAgentEnv_DeleteWonAfterLanding_Answers409(t *testing.T) {
 // it could not check (the handler's own re-read still sees a live agent).
 func TestWorkspaceFinalize_Live_ReturnsDispatchWarnings(t *testing.T) {
 	srv, f, c := newLandingCompletionServer(t)
-	fs := &failingGetStore{Store: f.store}
-	d := NewHTTPAgentDispatcherWithClient(fs, c, false, slog.Default())
+	fs := newFailingGetStore(f.store, false)
+	d := NewHTTPAgentDispatcherWithClient(fs.asStore(), c, false, slog.Default())
 	d.SetAsyncLaunchSettingsProvider(func() AsyncLaunchSettings { return AsyncLaunchSettings{} })
 	srv.SetDispatcher(d)
 	agent := f.agent(t, "fin-warn", string(state.PhaseProvisioning), false)
@@ -157,8 +157,8 @@ func TestWorkspaceFinalize_EmptyPerAgent_ReturnsBothWarnings(t *testing.T) {
 	require.True(t, project.IsEmptyPerAgent())
 
 	c := &landingClient{mockRuntimeBrokerClient: &mockRuntimeBrokerClient{}, reportRunID: true}
-	fs := &failingGetStore{Store: s}
-	d := NewHTTPAgentDispatcherWithClient(fs, c, false, slog.Default())
+	fs := newFailingGetStore(s, false)
+	d := NewHTTPAgentDispatcherWithClient(fs.asStore(), c, false, slog.Default())
 	d.SetAsyncLaunchSettingsProvider(func() AsyncLaunchSettings { return AsyncLaunchSettings{} })
 	srv.SetDispatcher(d)
 	agent := f.agent(t, "fin-epa", string(state.PhaseProvisioning), false)

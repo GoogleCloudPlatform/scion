@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -232,23 +233,30 @@ func fileModePutServerConfig(t *testing.T, srv *Server, body string) (*httptest.
 // when the server is built (newTestDBServerWithStore, or store: in the
 // Server literal).
 type settingsAuditStore struct {
-	store.Store
+	hook *hubstorefakes.HookStore
 	mu   sync.Mutex
 	recs []*store.MutationAuditRecord
 }
 
-func (s *settingsAuditStore) CreateMutationAudit(_ context.Context, rec *store.MutationAuditRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.recs = append(s.recs, rec)
-	return nil
+func newSettingsAuditStore() *settingsAuditStore {
+	s := &settingsAuditStore{}
+	s.hook = &hubstorefakes.HookStore{
+		OnCreateMutationAudit: func(_ context.Context, rec *store.MutationAuditRecord) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.recs = append(s.recs, rec)
+			return nil
+		},
+		// ListRuntimeBrokers reports no brokers: the admin settings GET lists
+		// them for the image_registry provenance (ptone/scion#3916).
+		OnListRuntimeBrokers: func(context.Context, store.RuntimeBrokerFilter, store.ListOptions) (*store.ListResult[store.RuntimeBroker], error) {
+			return &store.ListResult[store.RuntimeBroker]{}, nil
+		},
+	}
+	return s
 }
 
-// ListRuntimeBrokers reports no brokers: the admin settings GET lists them
-// for the image_registry provenance (ptone/scion#3916).
-func (s *settingsAuditStore) ListRuntimeBrokers(context.Context, store.RuntimeBrokerFilter, store.ListOptions) (*store.ListResult[store.RuntimeBroker], error) {
-	return &store.ListResult[store.RuntimeBroker]{}, nil
-}
+func (s *settingsAuditStore) asStore() store.Store { return s.hook }
 
 // records returns the audit records written so far.
 func (s *settingsAuditStore) records() []*store.MutationAuditRecord {

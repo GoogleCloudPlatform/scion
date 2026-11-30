@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/rebuildpreflight"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -132,7 +133,7 @@ func newFullAgentIdentity(agentID, projectID string, ancestry []string, scopes [
 // unreachable through normal store writes (see
 // TestDelegationCeiling_DuplicateEdgesFailClosed, delegation_ceiling_test.go).
 type materialFailingStore struct {
-	store.Store
+	Store store.Store
 
 	getUserErr error
 	// getUserErrAfterCalls, if > 0, makes getUserErr apply starting with that
@@ -182,45 +183,76 @@ type materialFailingStore struct {
 	createAgentCalls int
 }
 
-func (f *materialFailingStore) CreateAgent(ctx context.Context, agent *store.Agent) error {
-	f.createAgentCalls++
-	return f.Store.CreateAgent(ctx, agent)
-}
-
-// WithTx runs fn on the underlying transaction store, wrapped so CreateAgent
-// calls inside the transaction are counted.
-func (f *materialFailingStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
-	return f.Store.WithTx(ctx, func(tx store.Store) error {
-		return fn(&createAgentCountingStore{Store: tx, calls: &f.createAgentCalls})
-	})
-}
-
-// createAgentCountingStore counts CreateAgent calls into a shared counter.
-type createAgentCountingStore struct {
-	store.Store
-	calls *int
-}
-
-func (c *createAgentCountingStore) CreateAgent(ctx context.Context, agent *store.Agent) error {
-	*c.calls++
-	return c.Store.CreateAgent(ctx, agent)
-}
-
-func (f *materialFailingStore) ListProgenySecrets(ctx context.Context, ancestorIDs []string) ([]store.Secret, error) {
-	if f.listProgenySecretsErr != nil {
-		return nil, f.listProgenySecretsErr
+func (f *materialFailingStore) asStore() store.Store {
+	inner := f.Store
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnCreateAgent: func(ctx context.Context, agent *store.Agent) error {
+			f.createAgentCalls++
+			return inner.CreateAgent(ctx, agent)
+		},
+		OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+			return inner.WithTx(ctx, func(tx store.Store) error {
+				return fn(&hubstorefakes.HookStore{
+					Store: tx,
+					OnCreateAgent: func(ctx context.Context, agent *store.Agent) error {
+						f.createAgentCalls++
+						return tx.CreateAgent(ctx, agent)
+					},
+				})
+			})
+		},
+		OnListProgenySecrets: func(ctx context.Context, ancestorIDs []string) ([]store.Secret, error) {
+			if f.listProgenySecretsErr != nil {
+				return nil, f.listProgenySecretsErr
+			}
+			return inner.ListProgenySecrets(ctx, ancestorIDs)
+		},
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			if f.getAgentNotFoundID != "" && id == f.getAgentNotFoundID {
+				return nil, store.ErrNotFound
+			}
+			if f.getAgentErr != nil && (f.getAgentErrID == "" || id == f.getAgentErrID) {
+				return nil, f.getAgentErr
+			}
+			return inner.GetAgent(ctx, id)
+		},
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			f.getUserCalls++
+			if f.getUserErrCaller != "" && f.getUserErr != nil {
+				if materialCallerOnStack(f.getUserErrCaller) {
+					f.getUserErrCallerFired++
+					return nil, f.getUserErr
+				}
+				return inner.GetUser(ctx, id)
+			}
+			if f.getUserErr != nil && (f.getUserErrAfterCalls == 0 || f.getUserCalls > f.getUserErrAfterCalls) {
+				return nil, f.getUserErr
+			}
+			return inner.GetUser(ctx, id)
+		},
+		OnListRoleBindingsForPrincipal: func(ctx context.Context, principalType, principalID string) ([]*store.RoleBinding, error) {
+			if f.listRoleBindingsForPrincipalErr != nil {
+				return nil, f.listRoleBindingsForPrincipalErr
+			}
+			return inner.ListRoleBindingsForPrincipal(ctx, principalType, principalID)
+		},
+		OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
+			if f.listRoleBindingsForPrincipalsErr != nil {
+				return nil, f.listRoleBindingsForPrincipalsErr
+			}
+			return inner.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+		},
+		OnGetDelegationEdgesForDelegate: func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
+			f.getDelegationEdgesForDelegateCalls++
+			if f.getDelegationEdgesForDelegateHook != nil {
+				f.getDelegationEdgesForDelegateHook(f.getDelegationEdgesForDelegateCalls)
+			}
+			edges, err := f.getDelegationEdgesForDelegate(ctx, delegateType, delegateID)
+			f.getDelegationEdgesForDelegateResults = append(f.getDelegationEdgesForDelegateResults, err)
+			return edges, err
+		},
 	}
-	return f.Store.ListProgenySecrets(ctx, ancestorIDs)
-}
-
-func (f *materialFailingStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if f.getAgentNotFoundID != "" && id == f.getAgentNotFoundID {
-		return nil, store.ErrNotFound
-	}
-	if f.getAgentErr != nil && (f.getAgentErrID == "" || id == f.getAgentErrID) {
-		return nil, f.getAgentErr
-	}
-	return f.Store.GetAgent(ctx, id)
 }
 
 // materialCallerOnStack reports whether a function named name (a plain
@@ -238,45 +270,6 @@ func materialCallerOnStack(name string) bool {
 			return false
 		}
 	}
-}
-
-func (f *materialFailingStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	f.getUserCalls++
-	if f.getUserErrCaller != "" && f.getUserErr != nil {
-		if materialCallerOnStack(f.getUserErrCaller) {
-			f.getUserErrCallerFired++
-			return nil, f.getUserErr
-		}
-		return f.Store.GetUser(ctx, id)
-	}
-	if f.getUserErr != nil && (f.getUserErrAfterCalls == 0 || f.getUserCalls > f.getUserErrAfterCalls) {
-		return nil, f.getUserErr
-	}
-	return f.Store.GetUser(ctx, id)
-}
-
-func (f *materialFailingStore) ListRoleBindingsForPrincipal(ctx context.Context, principalType, principalID string) ([]*store.RoleBinding, error) {
-	if f.listRoleBindingsForPrincipalErr != nil {
-		return nil, f.listRoleBindingsForPrincipalErr
-	}
-	return f.Store.ListRoleBindingsForPrincipal(ctx, principalType, principalID)
-}
-
-func (f *materialFailingStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
-	if f.listRoleBindingsForPrincipalsErr != nil {
-		return nil, f.listRoleBindingsForPrincipalsErr
-	}
-	return f.Store.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
-}
-
-func (f *materialFailingStore) GetDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
-	f.getDelegationEdgesForDelegateCalls++
-	if f.getDelegationEdgesForDelegateHook != nil {
-		f.getDelegationEdgesForDelegateHook(f.getDelegationEdgesForDelegateCalls)
-	}
-	edges, err := f.getDelegationEdgesForDelegate(ctx, delegateType, delegateID)
-	f.getDelegationEdgesForDelegateResults = append(f.getDelegationEdgesForDelegateResults, err)
-	return edges, err
 }
 
 func (f *materialFailingStore) getDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {

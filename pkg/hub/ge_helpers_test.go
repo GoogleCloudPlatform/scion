@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -66,7 +67,7 @@ type fakeGoogleValidator struct {
 }
 
 type fakeUserStore struct {
-	store.Store
+	store.UserStore
 	mu                   sync.Mutex
 	users                map[string]*store.User // by ID
 	usersByEmail         map[string]*store.User // by email (normalized lower-case key)
@@ -75,6 +76,28 @@ type fakeUserStore struct {
 	updateCalls          int
 	lastLoginUpdateCalls int
 	lastLoginUpdateErr   error
+}
+
+// asStore wraps fakeUserStore in a hubstorefakes.HookStore for callers that
+// require a full store.Store (such as WebServer.store).
+func (s *fakeUserStore) asStore() store.Store {
+	var h *hubstorefakes.HookStore
+	h = &hubstorefakes.HookStore{
+		OnGetUser:               s.GetUser,
+		OnGetUserByEmail:        s.GetUserByEmail,
+		OnCreateUser:            s.CreateUser,
+		OnUpdateUser:            s.UpdateUser,
+		OnUpdateUserLastLogin:   s.UpdateUserLastLogin,
+		OnDeleteUser:            s.DeleteUser,
+		OnIsUserInvitedOrActive: s.IsUserInvitedOrActive,
+		OnClose:                 s.Close,
+		OnPing:                  s.Ping,
+		OnMigrate:               s.Migrate,
+		OnWithTx: func(_ context.Context, fn func(tx store.Store) error) error {
+			return fn(h)
+		},
+	}
+	return h
 }
 
 func newFakeUserStore() *fakeUserStore {
@@ -296,7 +319,7 @@ func (s *fakeUserStore) Close() error                    { return nil }
 func (s *fakeUserStore) Ping(_ context.Context) error    { return nil }
 func (s *fakeUserStore) Migrate(_ context.Context) error { return nil }
 func (s *fakeUserStore) WithTx(_ context.Context, fn func(tx store.Store) error) error {
-	return fn(s)
+	return fn(s.asStore())
 }
 
 type memExtIDStore struct {

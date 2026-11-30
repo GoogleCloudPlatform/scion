@@ -194,12 +194,12 @@ func TestGoogleIdentityResolver_NewUserRefusalAudit(t *testing.T) {
 	for _, tc := range signInDenialAuditCases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newInviteFlowStore()
-			srv := newLiveModeServer(st, tc.mode)
+			srv := newLiveModeServer(st.asStore(), tc.mode)
 			srv.config.AuthorizedDomains = tc.domains
 			rec := &inviteAuditRecorder{}
 			srv.auditLogger = rec
 
-			_, err := resolveNewUser(newAuditResolver(st, srv), tc.email)
+			_, err := resolveNewUser(newAuditResolver(st.asStore(), srv), tc.email)
 			require.ErrorIs(t, err, ErrAccessDenied)
 			_, err = st.GetUserByEmail(context.Background(), tc.email)
 			require.Error(t, err)
@@ -212,13 +212,13 @@ func TestGoogleIdentityResolver_NewUserAllowedNoRefusalAudit(t *testing.T) {
 	for _, tc := range signInAllowedAuditCases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newInviteFlowStore()
-			srv := newLiveModeServer(st, tc.mode)
+			srv := newLiveModeServer(st.asStore(), tc.mode)
 			srv.config.AuthorizedDomains = tc.domains
 			srv.config.AdminEmails = tc.admins
 			rec := &inviteAuditRecorder{}
 			srv.auditLogger = rec
 
-			user, err := resolveNewUser(newAuditResolver(st, srv), tc.email)
+			user, err := resolveNewUser(newAuditResolver(st.asStore(), srv), tc.email)
 			require.NoError(t, err)
 			require.NotNil(t, user)
 			assert.Equal(t, tc.email, user.Email)

@@ -46,8 +46,7 @@ func TestHandleTestLogin_RefusesFixtureDomainOnCreate(t *testing.T) {
 		"sub@x." + store.TestFixtureEmailDomain,
 	} {
 		t.Run(email, func(t *testing.T) {
-			ws, svc := newTestLoginWebServer(t, true)
-			mockStore := ws.store.(*testLoginStore)
+			ws, svc, mockStore := newTestLoginWebServerWithStore(t, true)
 
 			rec := postTestLogin(t, ws, svc, `{"email":"`+email+`","role":"admin"}`)
 
@@ -61,8 +60,7 @@ func TestHandleTestLogin_RefusesFixtureDomainOnCreate(t *testing.T) {
 // ... and signing in as an existing reserved-domain row is refused too,
 // with the row left untouched.
 func TestHandleTestLogin_RefusesFixtureDomainOnExisting(t *testing.T) {
-	ws, svc := newTestLoginWebServer(t, true)
-	mockStore := ws.store.(*testLoginStore)
+	ws, svc, mockStore := newTestLoginWebServerWithStore(t, true)
 	email := "test-identity-abc@" + store.TestFixtureEmailDomain
 	exp := time.Now().Add(time.Hour)
 	orig := store.User{ID: "fixture-id", Email: email, DisplayName: "Fixture", Role: "member", Status: "active",
@@ -79,8 +77,7 @@ func TestHandleTestLogin_RefusesFixtureDomainOnExisting(t *testing.T) {
 // testLoginRefusesUser refuses a test-fixture row by kind, independently of
 // the domain check.
 func TestHandleTestLogin_RefusesTestFixtureKind(t *testing.T) {
-	ws, svc := newTestLoginWebServer(t, true)
-	mockStore := ws.store.(*testLoginStore)
+	ws, svc, mockStore := newTestLoginWebServerWithStore(t, true)
 	exp := time.Now().Add(time.Hour)
 	orig := store.User{ID: "fixture-id", Email: "odd@example.com", DisplayName: "Fixture", Role: "viewer", Status: "active",
 		Kind: store.UserKindTestFixture, ExpiresAt: &exp}
@@ -99,8 +96,7 @@ func TestHandleTestLogin_RefusesTestFixtureKind(t *testing.T) {
 // usable: the refusal matches the reserved domain exactly, not any
 // ".invalid" address.
 func TestHandleTestLogin_ScionTestInvalidStillWorks(t *testing.T) {
-	ws, svc := newTestLoginWebServer(t, true)
-	mockStore := ws.store.(*testLoginStore)
+	ws, svc, mockStore := newTestLoginWebServerWithStore(t, true)
 
 	// Create.
 	rec := postTestLogin(t, ws, svc, `{"email":"test-fixture-0123456789abcdef@scion-test.invalid","role":"member"}`)

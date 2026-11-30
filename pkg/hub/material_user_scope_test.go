@@ -294,10 +294,10 @@ func assertSourceAgentRefusal(t *testing.T, uf *userScopeCeilingFixture, agentID
 // backend_error, distinct from a definite not-found.
 func TestAgentSecretRead_SharingSourceLookupErrorDenies(t *testing.T) {
 	f := newMaterialFixture(t, "source-lookup-error")
-	f.Server.store = &materialFailingStore{
+	f.Server.store = (&materialFailingStore{
 		Store:      f.Store,
 		getUserErr: errors.New("injected source lookup failure"),
-	}
+	}).asStore()
 
 	live, _, reason, err := f.Server.progenySourceLive(context.Background(), secret.SecretMeta{CreatedBy: tid("whoever")})
 	if live || err == nil || reason != ReasonBackendError {

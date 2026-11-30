@@ -27,6 +27,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -97,7 +98,7 @@ func doTestLogin(t *testing.T, ws *WebServer, svc *UserTokenService, body, remot
 }
 
 type testLoginStore struct {
-	store.Store
+	hook        *hubstorefakes.HookStore
 	users       map[string]*store.User
 	errOnLookup error
 	errOnCreate error
@@ -107,6 +108,14 @@ type testLoginStore struct {
 // the UserTokenService so callers can mint challenge tokens.
 func newTestLoginWebServer(t *testing.T, enableTestLogin bool) (*WebServer, *UserTokenService) {
 	t.Helper()
+	ws, tokenSvc, _ := newTestLoginWebServerWithStore(t, enableTestLogin)
+	return ws, tokenSvc
+}
+
+// newTestLoginWebServerWithStore is newTestLoginWebServer plus the underlying
+// *testLoginStore for tests that seed users or inject errors directly.
+func newTestLoginWebServerWithStore(t *testing.T, enableTestLogin bool) (*WebServer, *UserTokenService, *testLoginStore) {
+	t.Helper()
 	cfg := WebServerConfig{
 		EnableTestLogin: enableTestLogin,
 	}
@@ -114,8 +123,9 @@ func newTestLoginWebServer(t *testing.T, enableTestLogin bool) (*WebServer, *Use
 	tokenSvc, err := NewUserTokenService(UserTokenConfig{})
 	require.NoError(t, err)
 	ws.SetUserTokenService(tokenSvc)
-	ws.SetStore(newTestLoginStore())
-	return ws, tokenSvc
+	st := newTestLoginStore()
+	ws.SetStore(st.asStore())
+	return ws, tokenSvc, st
 }
 
 // testLoginAuthHeader mints a valid test-login challenge token and returns
@@ -139,53 +149,49 @@ func assertTestLoginJSONError(t *testing.T, rec *httptest.ResponseRecorder, stat
 	assert.Equal(t, message, resp.Error.Message)
 }
 
-func (s *testLoginStore) WithTx(_ context.Context, fn func(tx store.Store) error) error {
-	return fn(s)
-}
-
-func (s *testLoginStore) CreateMutationAudit(context.Context, *store.MutationAuditRecord) error {
-	return nil
-}
-
-func (s *testLoginStore) GetUserByEmail(_ context.Context, email string) (*store.User, error) {
-	if s.errOnLookup != nil {
-		return nil, s.errOnLookup
-	}
-	if u, ok := s.users[email]; ok {
-		return u, nil
-	}
-	return nil, store.ErrNotFound
-}
-
-func (s *testLoginStore) CreateUser(_ context.Context, user *store.User) error {
-	if s.errOnCreate != nil {
-		return s.errOnCreate
-	}
-	s.users[user.Email] = user
-	return nil
-}
-
-func (s *testLoginStore) UpdateUser(_ context.Context, user *store.User) error {
-	s.users[user.Email] = user
-	return nil
-}
-
-func (s *testLoginStore) LockUserRow(context.Context, string, bool) error {
-	return nil
-}
-
-func (s *testLoginStore) GetGroupBySlug(_ context.Context, _ string) (*store.Group, error) {
-	return nil, fmt.Errorf("not found")
-}
-
-func (s *testLoginStore) GetRoleDefinitionByName(_ context.Context, _ string, _ string) (*store.RoleDefinition, error) {
-	return nil, store.ErrNotFound
-}
-
-func (s *testLoginStore) ListRoleBindingsForPrincipal(_ context.Context, _ string, _ string) ([]*store.RoleBinding, error) {
-	return nil, nil
-}
+func (s *testLoginStore) asStore() store.Store { return s.hook }
 
 func newTestLoginStore() *testLoginStore {
-	return &testLoginStore{users: make(map[string]*store.User)}
+	s := &testLoginStore{users: make(map[string]*store.User)}
+	s.hook = &hubstorefakes.HookStore{
+		OnWithTx: func(_ context.Context, fn func(tx store.Store) error) error {
+			return fn(s.hook)
+		},
+		OnCreateMutationAudit: func(context.Context, *store.MutationAuditRecord) error {
+			return nil
+		},
+		OnGetUserByEmail: func(_ context.Context, email string) (*store.User, error) {
+			if s.errOnLookup != nil {
+				return nil, s.errOnLookup
+			}
+			if u, ok := s.users[email]; ok {
+				return u, nil
+			}
+			return nil, store.ErrNotFound
+		},
+		OnCreateUser: func(_ context.Context, user *store.User) error {
+			if s.errOnCreate != nil {
+				return s.errOnCreate
+			}
+			s.users[user.Email] = user
+			return nil
+		},
+		OnUpdateUser: func(_ context.Context, user *store.User) error {
+			s.users[user.Email] = user
+			return nil
+		},
+		OnLockUserRow: func(context.Context, string, bool) error {
+			return nil
+		},
+		OnGetGroupBySlug: func(_ context.Context, _ string) (*store.Group, error) {
+			return nil, fmt.Errorf("not found")
+		},
+		OnGetRoleDefinitionByName: func(_ context.Context, _ string, _ string) (*store.RoleDefinition, error) {
+			return nil, store.ErrNotFound
+		},
+		OnListRoleBindingsForPrincipal: func(_ context.Context, _ string, _ string) ([]*store.RoleBinding, error) {
+			return nil, nil
+		},
+	}
+	return s
 }

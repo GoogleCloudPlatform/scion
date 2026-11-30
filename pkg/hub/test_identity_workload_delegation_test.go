@@ -823,7 +823,7 @@ func TestWorkloadDelegation_NeverReachesExternalBearerOrResolver(t *testing.T) {
 	workloadGoogle := &x2FakeGoogle{}
 	cfg.WorkloadIssuer = &workloadIssuerAuthenticator{
 		audience: testIssuerAudience(x2HubID), allowlist: map[string]string{x2Sub: config.WorkloadIssuerTierMember},
-		validator: workloadGoogle, store: userStore,
+		validator: workloadGoogle, store: userStore.asStore(),
 	}
 
 	serve := func(path, token, delegationID string) *httptest.ResponseRecorder {

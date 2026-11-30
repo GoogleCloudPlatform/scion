@@ -405,7 +405,7 @@ func TestHubDelivery_Step10Admission(t *testing.T) {
 	failingWith := func(f *goldenFixture, mutate func(m *materialFailingStore)) *AuthzService {
 		m := &materialFailingStore{Store: f.store}
 		mutate(m)
-		return NewAuthzService(m, slog.Default())
+		return NewAuthzService(m.asStore(), slog.Default())
 	}
 
 	rows := []denyRow{
@@ -813,7 +813,7 @@ func TestHubDelivery_LivenessCausesMatchOrdinaryWalk(t *testing.T) {
 				return c
 			},
 			authz: func(f *goldenFixture) *AuthzService {
-				return NewAuthzService(&materialFailingStore{Store: f.store, getAgentNotFoundID: tid("hd-live-agent-not-found-a")}, slog.Default())
+				return NewAuthzService((&materialFailingStore{Store: f.store, getAgentNotFoundID: tid("hd-live-agent-not-found-a")}).asStore(), slog.Default())
 			},
 			want: DenyCauseCeilingOrphaned,
 		},
@@ -953,12 +953,12 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 		return &SharingSource{Kind: "secret", ID: f.secretID, OwnerID: owner, Policy: SharingPolicyOptInRequired, OptedIn: true}
 	}
 	secret := Resource{Type: "secret", ID: f.secretID}
-	allFailing := NewAuthzService(&materialFailingStore{
+	allFailing := NewAuthzService((&materialFailingStore{
 		Store:                            f.store,
 		getUserErr:                       errors.New("injected user failure"),
 		getAgentErr:                      errors.New("injected agent failure"),
 		getDelegationEdgesForDelegateErr: errors.New("injected edge failure"),
-	}, slog.Default())
+	}).asStore(), slog.Default())
 
 	t.Run("user_source/holds", func(t *testing.T) {
 		holds, detail := f.authz.hubDeliverySourceHolds(ctx, h, src(f.projectOwnerID), secret, ActionDeliver, "secret.deliver")
@@ -1020,9 +1020,9 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 			name: "user_source/not_live", h: literal(tid("hd-s4-ghost-child"), []string{tid("hd-s4-ghost-user")}),
 			src: src(tid("hd-s4-ghost-user")), wantDetail: "delivery source user " + tid("hd-s4-ghost-user") + " is not live",
 		},
-		{name: "lookup_error/agent_probe", authz: NewAuthzService(&materialFailingStore{Store: f.store, getAgentErr: errors.New("injected agent failure")}, slog.Default()),
+		{name: "lookup_error/agent_probe", authz: NewAuthzService((&materialFailingStore{Store: f.store, getAgentErr: errors.New("injected agent failure")}).asStore(), slog.Default()),
 			h: h, src: src(f.projectOwnerID), wantDetail: "delivery source check failed (fail-closed): injected agent failure"},
-		{name: "lookup_error/user", authz: NewAuthzService(&materialFailingStore{Store: f.store, getUserErr: errors.New("injected user failure")}, slog.Default()),
+		{name: "lookup_error/user", authz: NewAuthzService((&materialFailingStore{Store: f.store, getUserErr: errors.New("injected user failure")}).asStore(), slog.Default()),
 			h: h, src: src(f.projectOwnerID), wantDetail: "delivery source check failed (fail-closed): injected user failure"},
 	}
 	for _, row := range rows {
@@ -1465,7 +1465,7 @@ func TestHubDelivery_DecideRows(t *testing.T) {
 			}
 			authz := f.authz
 			if r.faults != nil {
-				authz = hdWithStore(t, f.authz, r.faults(f, c))
+				authz = hdWithStore(t, f.authz, r.faults(f, c).asStore())
 			}
 			res := Resource{Type: "secret", ID: f.secretID}
 			if r.resource != nil {
@@ -1509,7 +1509,7 @@ func TestHubDelivery_DecideRows(t *testing.T) {
 		c := withEdge("user-err", nil)(t, f)
 		h := hdIdentity(t, f.authz, c)
 		m := &materialFailingStore{Store: f.store, getUserErr: errors.New("injected user failure"), getUserErrCaller: "hubDeliveryDelegatorLiveness"}
-		authz := hdWithStore(t, f.authz, m)
+		authz := hdWithStore(t, f.authz, m.asStore())
 		d := decidePerm(authz, h, Resource{Type: "secret", ID: f.secretID}, ActionDeliver, "secret.deliver", true)
 		assert.False(t, d.Allowed, "reason %q", d.Reason)
 		assert.Equal(t, "delivery ceiling check failed (fail-closed): injected user failure", d.Reason)

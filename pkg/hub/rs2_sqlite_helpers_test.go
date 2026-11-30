@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,7 +125,7 @@ func snapshotBinding(t *testing.T, s store.Store, rb *store.RoleBinding) *store.
 //   - failListProjects: resource list failure
 //   - failListAgents: resource list failure
 type r2FailingStore struct {
-	store.Store
+	Store                  store.Store
 	failGetEffectiveGroups error
 	failListBindings       error
 	failGetRoleDefinition  error
@@ -133,58 +134,57 @@ type r2FailingStore struct {
 	failListAgents         error
 }
 
-func (s *r2FailingStore) GetEffectiveGroups(ctx context.Context, userID string) ([]string, error) {
-	if s.failGetEffectiveGroups != nil {
-		return nil, s.failGetEffectiveGroups
+func (s *r2FailingStore) asStore() store.Store {
+	inner := s.Store
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetEffectiveGroups: func(ctx context.Context, userID string) ([]string, error) {
+			if s.failGetEffectiveGroups != nil {
+				return nil, s.failGetEffectiveGroups
+			}
+			return inner.GetEffectiveGroups(ctx, userID)
+		},
+		OnGetEffectiveGroupsForAgent: func(ctx context.Context, agentID string) ([]string, error) {
+			if s.failGetEffectiveGroups != nil {
+				return nil, s.failGetEffectiveGroups
+			}
+			return inner.GetEffectiveGroupsForAgent(ctx, agentID)
+		},
+		OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
+			if s.failListBindings != nil {
+				return nil, s.failListBindings
+			}
+			return inner.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+		},
+		OnGetRoleDefinition: func(ctx context.Context, id string) (*store.RoleDefinition, error) {
+			if s.failGetRoleDefinition != nil {
+				return nil, s.failGetRoleDefinition
+			}
+			return inner.GetRoleDefinition(ctx, id)
+		},
+		OnGetRoleDefinitionsByIDs: func(ctx context.Context, ids []string) (map[string]*store.RoleDefinition, error) {
+			if s.failGetRoleDefinition != nil {
+				return nil, s.failGetRoleDefinition
+			}
+			return inner.GetRoleDefinitionsByIDs(ctx, ids)
+		},
+		OnListAccessConstraints: func(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error) {
+			if s.failListConstraints != nil {
+				return nil, s.failListConstraints
+			}
+			return inner.ListAccessConstraints(ctx, limit, offset)
+		},
+		OnListProjects: func(ctx context.Context, filter store.ProjectFilter, opts store.ListOptions) (*store.ListResult[store.Project], error) {
+			if s.failListProjects != nil {
+				return nil, s.failListProjects
+			}
+			return inner.ListProjects(ctx, filter, opts)
+		},
+		OnListAgents: func(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
+			if s.failListAgents != nil {
+				return nil, s.failListAgents
+			}
+			return inner.ListAgents(ctx, filter, opts)
+		},
 	}
-	return s.Store.GetEffectiveGroups(ctx, userID)
-}
-
-func (s *r2FailingStore) GetEffectiveGroupsForAgent(ctx context.Context, agentID string) ([]string, error) {
-	if s.failGetEffectiveGroups != nil {
-		return nil, s.failGetEffectiveGroups
-	}
-	return s.Store.GetEffectiveGroupsForAgent(ctx, agentID)
-}
-
-func (s *r2FailingStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
-	if s.failListBindings != nil {
-		return nil, s.failListBindings
-	}
-	return s.Store.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
-}
-
-func (s *r2FailingStore) GetRoleDefinition(ctx context.Context, id string) (*store.RoleDefinition, error) {
-	if s.failGetRoleDefinition != nil {
-		return nil, s.failGetRoleDefinition
-	}
-	return s.Store.GetRoleDefinition(ctx, id)
-}
-
-func (s *r2FailingStore) GetRoleDefinitionsByIDs(ctx context.Context, ids []string) (map[string]*store.RoleDefinition, error) {
-	if s.failGetRoleDefinition != nil {
-		return nil, s.failGetRoleDefinition
-	}
-	return s.Store.GetRoleDefinitionsByIDs(ctx, ids)
-}
-
-func (s *r2FailingStore) ListAccessConstraints(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error) {
-	if s.failListConstraints != nil {
-		return nil, s.failListConstraints
-	}
-	return s.Store.ListAccessConstraints(ctx, limit, offset)
-}
-
-func (s *r2FailingStore) ListProjects(ctx context.Context, filter store.ProjectFilter, opts store.ListOptions) (*store.ListResult[store.Project], error) {
-	if s.failListProjects != nil {
-		return nil, s.failListProjects
-	}
-	return s.Store.ListProjects(ctx, filter, opts)
-}
-
-func (s *r2FailingStore) ListAgents(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
-	if s.failListAgents != nil {
-		return nil, s.failListAgents
-	}
-	return s.Store.ListAgents(ctx, filter, opts)
 }

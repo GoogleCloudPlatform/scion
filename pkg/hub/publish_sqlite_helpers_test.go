@@ -22,6 +22,7 @@ import (
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -41,9 +42,14 @@ type stubWebChatStore struct {
 	WebChatStore
 }
 
-// createMessageFailStore wraps a real store and makes CreateMessage return an error.
-type createMessageFailStore struct {
-	store.Store
+// newCreateMessageFailStore wraps a real store and makes CreateMessage return an error.
+func newCreateMessageFailStore(inner store.Store) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnCreateMessage: func(_ context.Context, _ *store.Message) error {
+			return errors.New("injected CreateMessage failure")
+		},
+	}
 }
 
 func (s *spyEventPublisher) PublishUserMessage(_ context.Context, msg *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, _ ...ChatEventOption) {
@@ -58,8 +64,4 @@ func (s *spyEventPublisher) getUserMessages() []*store.Message {
 	out := make([]*store.Message, len(s.userMsgs))
 	copy(out, s.userMsgs)
 	return out
-}
-
-func (s *createMessageFailStore) CreateMessage(_ context.Context, _ *store.Message) error {
-	return errors.New("injected CreateMessage failure")
 }

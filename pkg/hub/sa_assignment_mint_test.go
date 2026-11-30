@@ -137,7 +137,7 @@ func TestSAParentCeiling_GCPTokenScopeNeedsAssignmentCeiling(t *testing.T) {
 			}
 			a := f.a
 			if tc.twoRow {
-				a = f.authz(&spcTwoRowsStore{Store: f.store}, false, false)
+				a = f.authz(newSPCTwoRowsStore(f.store), false, false)
 			}
 			assertGCPScope(t, a, ag, tc.want)
 		})
@@ -294,7 +294,7 @@ func TestSAParentCeiling_DevLocalAssignmentWithheldAtMintWhenDevUserInactive(t *
 func TestSAParentCeiling_AssignmentLookupErrorFailsMint(t *testing.T) {
 	f := newProvenanceFixture(t, "assignerr", false)
 	ag := assignModeChild(t, f, "assignerr", ceilPrincip)
-	a := f.authz(&mintAssignErrStore{Store: f.store}, false, false)
+	a := f.authz(newMintAssignErrStore(f.store), false, false)
 	_, err := a.ceilingFilteredAgentScopes(context.Background(), ag, a.mintCandidateScopes(ag))
 	require.ErrorIs(t, err, errSPCInjected, "a lookup error is never read as no assignment")
 	_, _, err = a.EffectiveAgentAuthority(context.Background(), ag, AgentAuthorityOptions{})

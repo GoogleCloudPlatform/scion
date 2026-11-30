@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,10 +56,10 @@ func TestCheckSignInDenial_Reasons(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := checkSignInDenial(context.Background(), tc.email, tc.domains, tc.admins, tc.mode, st)
+			got := checkSignInDenial(context.Background(), tc.email, tc.domains, tc.admins, tc.mode, st.asStore())
 			assert.Equal(t, tc.want, got)
 			assert.Equal(t, tc.want == "",
-				checkUserAuthorized(context.Background(), tc.email, tc.domains, tc.admins, tc.mode, st),
+				checkUserAuthorized(context.Background(), tc.email, tc.domains, tc.admins, tc.mode, st.asStore()),
 				"checkUserAuthorized must agree with checkSignInDenial")
 		})
 	}
@@ -105,12 +106,12 @@ func TestOAuthCallback_DenialReasonCode(t *testing.T) {
 func TestProvisionUser_DenialReason(t *testing.T) {
 	ctx := context.Background()
 
-	inviteSrv := newLiveModeServer(newInviteFlowStore(), "invite_only")
+	inviteSrv := newLiveModeServer(newInviteFlowStore().asStore(), "invite_only")
 	_, err := inviteSrv.provisionUser(ctx, &ExternalUserInfo{Email: "uninvited@other.example"})
 	require.ErrorIs(t, err, ErrAccessDenied)
 	require.ErrorIs(t, err, ErrInviteRequired)
 
-	domainSrv := newLiveModeServer(newInviteFlowStore(), "domain_restricted")
+	domainSrv := newLiveModeServer(newInviteFlowStore().asStore(), "domain_restricted")
 	domainSrv.config.AuthorizedDomains = []string{"allowed.example"}
 	_, err = domainSrv.provisionUser(ctx, &ExternalUserInfo{Email: "user@other.example"})
 	require.ErrorIs(t, err, ErrAccessDenied)
@@ -200,7 +201,7 @@ func TestSignInDenialAuditReason_UnknownCode(t *testing.T) {
 func TestProvisionUser_DenialAuditReason(t *testing.T) {
 	for _, tc := range signInDenialAuditCases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := newLiveModeServer(newInviteFlowStore(), tc.mode)
+			srv := newLiveModeServer(newInviteFlowStore().asStore(), tc.mode)
 			srv.config.AuthorizedDomains = tc.domains
 			rec := &inviteAuditRecorder{}
 			srv.auditLogger = rec
@@ -223,7 +224,7 @@ func TestProvisionUser_DenialAuditReason(t *testing.T) {
 func TestSignInPolicyDeps_AuditDeniedReason(t *testing.T) {
 	for _, tc := range signInDenialAuditCases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := newLiveModeServer(newInviteFlowStore(), tc.mode)
+			srv := newLiveModeServer(newInviteFlowStore().asStore(), tc.mode)
 			srv.config.AuthorizedDomains = tc.domains
 			rec := &inviteAuditRecorder{}
 			srv.auditLogger = rec
@@ -250,6 +251,13 @@ type countingLookupStore struct {
 	results []bool
 }
 
+func (s *countingLookupStore) asStore() store.Store {
+	return &hubstorefakes.HookStore{
+		Store:                   s.inviteFlowStore.asStore(),
+		OnIsUserInvitedOrActive: s.IsUserInvitedOrActive,
+	}
+}
+
 func (s *countingLookupStore) IsUserInvitedOrActive(ctx context.Context, email string) (bool, error) {
 	s.lookups++
 	if len(s.results) == 0 {
@@ -266,7 +274,7 @@ func (s *countingLookupStore) IsUserInvitedOrActive(ctx context.Context, email s
 // lookup and records the decision's reason (ptone/scion#4519).
 func TestProvisionUser_InviteOnlyRefusalSingleLookup(t *testing.T) {
 	st := &countingLookupStore{inviteFlowStore: newInviteFlowStore()}
-	srv := newLiveModeServer(st, "invite_only")
+	srv := newLiveModeServer(st.asStore(), "invite_only")
 	rec := &inviteAuditRecorder{}
 	srv.auditLogger = rec
 
@@ -282,7 +290,7 @@ func TestProvisionUser_InviteOnlyRefusalSingleLookup(t *testing.T) {
 // second lookup (ptone/scion#4519).
 func TestSignInPolicyDeps_InviteOnlyRefusalSingleLookup(t *testing.T) {
 	st := &countingLookupStore{inviteFlowStore: newInviteFlowStore()}
-	srv := newLiveModeServer(st, "invite_only")
+	srv := newLiveModeServer(st.asStore(), "invite_only")
 	rec := &inviteAuditRecorder{}
 	srv.auditLogger = rec
 
@@ -301,7 +309,7 @@ func TestSignInPolicyDeps_InviteOnlyRefusalSingleLookup(t *testing.T) {
 // (ptone/scion#4519).
 func TestSignInPolicyDeps_AuditReasonMatchesDecisionAfterChange(t *testing.T) {
 	st := &countingLookupStore{inviteFlowStore: newInviteFlowStore(), results: []bool{false, true}}
-	srv := newLiveModeServer(st, "invite_only")
+	srv := newLiveModeServer(st.asStore(), "invite_only")
 	rec := &inviteAuditRecorder{}
 	srv.auditLogger = rec
 
@@ -328,7 +336,7 @@ func TestSignInPolicyDeps_AuditReasonMatchesDecisionAfterChange(t *testing.T) {
 // still records the refusal reason (ptone/scion#4519).
 func TestSignInPolicyDeps_AuditReasonMatchesDecisionAfterStateChange(t *testing.T) {
 	st := &countingLookupStore{inviteFlowStore: newInviteFlowStore(), results: []bool{false, true}}
-	srv := newLiveModeServer(st, "invite_only")
+	srv := newLiveModeServer(st.asStore(), "invite_only")
 	srv.config.AuthorizedDomains = []string{"other.example"}
 	rec := &inviteAuditRecorder{}
 	srv.auditLogger = rec
@@ -348,11 +356,11 @@ func TestSignInPolicyDeps_AuditReasonMatchesDecisionAfterStateChange(t *testing.
 func TestGoogleIdentityResolver_InviteOnlyRefusalSingleLookup(t *testing.T) {
 	st := &countingLookupStore{inviteFlowStore: newInviteFlowStore(), results: []bool{false, true}}
 	st.users["u1"] = &store.User{ID: "u1", Email: "user@gmail.com", Status: store.UserStatusActive}
-	srv := newLiveModeServer(st, "invite_only")
+	srv := newLiveModeServer(st.asStore(), "invite_only")
 	rec := &inviteAuditRecorder{}
 	srv.auditLogger = rec
 
-	resolver := NewGoogleIdentityResolver(st, newMemExtIDStore(), srv.isUserAuthorized, nil, nil)
+	resolver := NewGoogleIdentityResolver(st.asStore(), newMemExtIDStore(), srv.isUserAuthorized, nil, nil)
 	resolver.SetSignInDenial(srv.signInDenial)
 	resolver.SetSignInPolicyDeps(srv.signInPolicyDeps())
 

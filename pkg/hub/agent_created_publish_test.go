@@ -435,7 +435,7 @@ func TestPublishAgentCreatedIfLive_DeletionStates(t *testing.T) {
 			}
 
 			if tc.readFails {
-				srv.store = &failingGetStore{Store: s, fail: true}
+				srv.store = newFailingGetStore(s, true).asStore()
 			}
 
 			live := srv.publishAgentCreatedIfLive(ctx, agent)

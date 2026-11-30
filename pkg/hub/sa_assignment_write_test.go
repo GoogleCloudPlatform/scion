@@ -491,7 +491,7 @@ func TestSAParentCeiling_PatchSourceCeilingDenied(t *testing.T) {
 
 	// An agent source whose row cannot be read: 503.
 	saved := f.srv.authzService.store
-	f.srv.authzService.store = &spcFaultStore{Store: saved, agentID: f.caller.ID}
+	f.srv.authzService.store = (&spcFaultStore{Store: saved, agentID: f.caller.ID}).asStore()
 	t.Cleanup(func() { f.srv.authzService.store = saved })
 	rec = httptest.NewRecorder()
 	r = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/a", nil).WithContext(
@@ -518,7 +518,7 @@ func TestSAParentCeiling_PatchWithoutAssignModeSkipsSourceCeiling(t *testing.T) 
 	f := bypassAgentsSetup(t)
 	agent := pendingAgentForPatch(t, f, "sa-rec-block-patch")
 	saved := f.srv.authzService.store
-	f.srv.authzService.store = &mintAssignErrStore{Store: saved}
+	f.srv.authzService.store = newMintAssignErrStore(saved)
 	t.Cleanup(func() { f.srv.authzService.store = saved })
 	rec := patchGCPIdentityAsOwner(t, f, agent.ID, map[string]interface{}{"metadata_mode": store.GCPMetadataModeBlock})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -830,7 +830,7 @@ func TestSAParentCeiling_ReincarnateRequestRecordsRequester(t *testing.T) {
 		// The requester's ceiling reads its own assignment rows; that read
 		// fails.
 		saved := srv.authzService.store
-		srv.authzService.store = &mintAssignErrStore{Store: saved}
+		srv.authzService.store = newMintAssignErrStore(saved)
 		t.Cleanup(func() { srv.authzService.store = saved })
 
 		// Every check before the claim passes under the fault: a dry run is

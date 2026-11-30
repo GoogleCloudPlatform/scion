@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -64,10 +65,7 @@ var errRefStoreFault = errors.New("store fault for test")
 
 func newRefFixture(t *testing.T) *refFixture {
 	t.Helper()
-	srv, st, _, _, projA, faults, fault := setupDemoPolicyTestWithFault(t,
-		func(inner store.Store, fault *storeFaultSwitch) *refFaultStore {
-			return &refFaultStore{Store: inner, fault: fault, gets: map[string]int{}, creates: map[string]int{}}
-		})
+	srv, st, _, _, projA, faults, fault := setupDemoPolicyTestWithFault(t, newRefFaultStore)
 	db := openTestMemorySQLite(t, "sqlite")
 	wcs := NewWebChatStore(db, "sqlite")
 	require.NoError(t, wcs.Init())
@@ -333,7 +331,7 @@ func (f *refFixture) postGroupMessage(t *testing.T, recipient string) refAnswer 
 // refFaultStore fails selected store calls once its switch is armed. Set
 // the fields before arming.
 type refFaultStore struct {
-	store.Store
+	hook                *hubstorefakes.HookStore
 	fault               *storeFaultSwitch
 	failGetMessage      bool
 	failConvByExtRef    bool
@@ -375,21 +373,85 @@ type refFaultStore struct {
 	creates map[string]int
 }
 
+func newRefFaultStore(inner store.Store, fault *storeFaultSwitch) *refFaultStore {
+	r := &refFaultStore{
+		fault:   fault,
+		gets:    map[string]int{},
+		creates: map[string]int{},
+	}
+	r.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnCreateMessage: func(ctx context.Context, m *store.Message) error {
+			r.getsMu.Lock()
+			if r.creates != nil && m != nil {
+				r.creates[m.Msg]++
+			}
+			r.getsMu.Unlock()
+			return inner.CreateMessage(ctx, m)
+		},
+		OnGetMessage: func(ctx context.Context, id string) (*store.Message, error) {
+			r.getsMu.Lock()
+			if r.gets != nil {
+				r.gets[id]++
+			}
+			r.getsMu.Unlock()
+			if r.failGetMessage && r.fault.Active() {
+				return nil, errRefStoreFault
+			}
+			return inner.GetMessage(ctx, id)
+		},
+		OnGetConversationByExternalRef: func(ctx context.Context, surface, ref string) (*store.Conversation, error) {
+			if r.failConvByExtRef && r.fault.Active() {
+				return nil, errRefStoreFault
+			}
+			return inner.GetConversationByExternalRef(ctx, surface, ref)
+		},
+		OnUpsertConversationByExternalRef: func(ctx context.Context, c *store.Conversation) (*store.Conversation, error) {
+			if r.failUpsertConv && r.fault.Active() {
+				return nil, errRefStoreFault
+			}
+			return inner.UpsertConversationByExternalRef(ctx, c)
+		},
+		OnGetProject: func(ctx context.Context, id string) (*store.Project, error) {
+			if (r.failGetProject || (r.failGetProjectID != "" && id == r.failGetProjectID)) && r.fault.Active() {
+				return nil, errRefStoreFault
+			}
+			return inner.GetProject(ctx, id)
+		},
+		OnGetConversation: func(ctx context.Context, id string) (*store.Conversation, error) {
+			if r.nilGetConversation && r.fault.Active() {
+				return nil, nil
+			}
+			if r.failGetConversation && r.fault.Active() {
+				r.conversationCalls++
+				if r.conversationCalls > r.conversationCallsOK {
+					return nil, errRefStoreFault
+				}
+			}
+			return inner.GetConversation(ctx, id)
+		},
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			if r.nilGetAgent && r.fault.Active() && (r.nilGetAgentMax == 0 || r.nilGetAgentN < r.nilGetAgentMax) {
+				r.nilGetAgentN++
+				return nil, nil
+			}
+			if r.failGetAgent && r.fault.Active() {
+				return nil, errRefStoreFault
+			}
+			return inner.GetAgent(ctx, id)
+		},
+	}
+	return r
+}
+
+func (r *refFaultStore) asStore() store.Store { return r.hook }
+
 // messageCreates returns how many times CreateMessage was called for a
 // message with body text.
 func (r *refFaultStore) messageCreates(text string) int {
 	r.getsMu.Lock()
 	defer r.getsMu.Unlock()
 	return r.creates[text]
-}
-
-func (r *refFaultStore) CreateMessage(ctx context.Context, m *store.Message) error {
-	r.getsMu.Lock()
-	if r.creates != nil && m != nil {
-		r.creates[m.Msg]++
-	}
-	r.getsMu.Unlock()
-	return r.Store.CreateMessage(ctx, m)
 }
 
 // messageGets returns how many times GetMessage was called for id.
@@ -418,61 +480,4 @@ func postAgentMessageAs(t *testing.T, srv *Server, withCtx func(context.Context)
 	rr := httptest.NewRecorder()
 	srv.handleAgentMessage(rr, r, target.ID)
 	return refAnswer{status: rr.Code, body: rr.Body.String()}
-}
-
-func (r *refFaultStore) GetMessage(ctx context.Context, id string) (*store.Message, error) {
-	r.getsMu.Lock()
-	if r.gets != nil {
-		r.gets[id]++
-	}
-	r.getsMu.Unlock()
-	if r.failGetMessage && r.fault.Active() {
-		return nil, errRefStoreFault
-	}
-	return r.Store.GetMessage(ctx, id)
-}
-
-func (r *refFaultStore) GetConversationByExternalRef(ctx context.Context, surface, ref string) (*store.Conversation, error) {
-	if r.failConvByExtRef && r.fault.Active() {
-		return nil, errRefStoreFault
-	}
-	return r.Store.GetConversationByExternalRef(ctx, surface, ref)
-}
-
-func (r *refFaultStore) UpsertConversationByExternalRef(ctx context.Context, c *store.Conversation) (*store.Conversation, error) {
-	if r.failUpsertConv && r.fault.Active() {
-		return nil, errRefStoreFault
-	}
-	return r.Store.UpsertConversationByExternalRef(ctx, c)
-}
-
-func (r *refFaultStore) GetProject(ctx context.Context, id string) (*store.Project, error) {
-	if (r.failGetProject || (r.failGetProjectID != "" && id == r.failGetProjectID)) && r.fault.Active() {
-		return nil, errRefStoreFault
-	}
-	return r.Store.GetProject(ctx, id)
-}
-
-func (r *refFaultStore) GetConversation(ctx context.Context, id string) (*store.Conversation, error) {
-	if r.nilGetConversation && r.fault.Active() {
-		return nil, nil
-	}
-	if r.failGetConversation && r.fault.Active() {
-		r.conversationCalls++
-		if r.conversationCalls > r.conversationCallsOK {
-			return nil, errRefStoreFault
-		}
-	}
-	return r.Store.GetConversation(ctx, id)
-}
-
-func (r *refFaultStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if r.nilGetAgent && r.fault.Active() && (r.nilGetAgentMax == 0 || r.nilGetAgentN < r.nilGetAgentMax) {
-		r.nilGetAgentN++
-		return nil, nil
-	}
-	if r.failGetAgent && r.fault.Active() {
-		return nil, errRefStoreFault
-	}
-	return r.Store.GetAgent(ctx, id)
 }

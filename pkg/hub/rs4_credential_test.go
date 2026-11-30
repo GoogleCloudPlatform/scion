@@ -1205,7 +1205,7 @@ func TestRS4_FailureInjection_AuditFailMintRollback(t *testing.T) {
 		createMutationAuditErr: errors.New("injected: audit write failure"),
 	}
 	origStore := srv.uatService.store
-	srv.uatService.store = fs
+	srv.uatService.store = fs.asStore()
 	defer func() { srv.uatService.store = origStore }()
 
 	mintCtx := rs4MintContext(ownerID)
@@ -1243,7 +1243,7 @@ func TestRS4_FailureInjection_CreateFailNoAudit(t *testing.T) {
 		createUserAccessTokenErr: errors.New("injected: token create failure"),
 	}
 	origStore := srv.uatService.store
-	srv.uatService.store = fs
+	srv.uatService.store = fs.asStore()
 	defer func() { srv.uatService.store = origStore }()
 
 	mintCtx := rs4MintContext(ownerID)
@@ -1287,7 +1287,7 @@ func TestRS4_FailureInjection_AuditFailRevokeUnchanged(t *testing.T) {
 		createMutationAuditErr: errors.New("injected: audit write failure"),
 	}
 	origStore := srv.uatService.store
-	srv.uatService.store = fs
+	srv.uatService.store = fs.asStore()
 	defer func() { srv.uatService.store = origStore }()
 
 	revokeErr := srv.uatService.RevokeToken(mintCtx, ownerID, token.ID)
@@ -1317,7 +1317,7 @@ func TestRS4_FailureInjection_CommitFailNoResponse(t *testing.T) {
 		commitErr: errors.New("injected: commit failure"),
 	}
 	origStore := srv.uatService.store
-	srv.uatService.store = fs
+	srv.uatService.store = fs.asStore()
 	defer func() { srv.uatService.store = origStore }()
 
 	mintCtx := rs4MintContext(ownerID)

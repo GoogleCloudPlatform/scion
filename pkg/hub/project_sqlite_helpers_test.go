@@ -35,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -255,9 +256,28 @@ func membersGroupFor(t *testing.T, s store.Store, project *store.Project) *store
 
 // backfillFailingStore makes selected BackfillRoleBindings steps fail.
 type backfillFailingStore struct {
-	store.Store
+	Store          store.Store
 	failListUsers  bool
 	failListGroups bool
+}
+
+func (b *backfillFailingStore) asStore() store.Store {
+	inner := b.Store
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnListUsers: func(ctx context.Context, f store.UserFilter, o store.ListOptions) (*store.ListResult[store.User], error) {
+			if b.failListUsers {
+				return nil, errors.New("injected ListUsers failure")
+			}
+			return inner.ListUsers(ctx, f, o)
+		},
+		OnListGroups: func(ctx context.Context, f store.GroupFilter, o store.ListOptions) (*store.ListResult[store.Group], error) {
+			if b.failListGroups {
+				return nil, errors.New("injected ListGroups failure")
+			}
+			return inner.ListGroups(ctx, f, o)
+		},
+	}
 }
 
 // grpBind writes a project-scope binding directly to the store (fixture
@@ -470,10 +490,27 @@ func mmrServiceIdentity(userID, email string) UserIdentity {
 // is the lock). swap mutates the underlying store directly, outside of any
 // transaction, modelling an already-committed concurrent write.
 type mmrAuthoritySwapStore struct {
-	store.Store
+	hook    *hubstorefakes.HookStore
 	swap    func()
 	didSwap bool
 }
+
+func newMMRAuthoritySwapStore(inner store.Store) *mmrAuthoritySwapStore {
+	s := &mmrAuthoritySwapStore{}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+			if !s.didSwap {
+				s.didSwap = true
+				s.swap()
+			}
+			return inner.WithTx(ctx, fn)
+		},
+	}
+	return s
+}
+
+func (s *mmrAuthoritySwapStore) asStore() store.Store { return s.hook }
 
 // mmrDeleteSystemHubAdminBindings deletes userID's system-scope hub-admin
 // binding(s) directly on s, modelling a concurrent revocation of the hub
@@ -999,28 +1036,6 @@ func (m *cloneMockStorage) hasObject(objectPath string) bool {
 	defer m.mu.Unlock()
 	_, ok := m.objects[objectPath]
 	return ok
-}
-
-func (b *backfillFailingStore) ListUsers(ctx context.Context, f store.UserFilter, o store.ListOptions) (*store.ListResult[store.User], error) {
-	if b.failListUsers {
-		return nil, errors.New("injected ListUsers failure")
-	}
-	return b.Store.ListUsers(ctx, f, o)
-}
-
-func (b *backfillFailingStore) ListGroups(ctx context.Context, f store.GroupFilter, o store.ListOptions) (*store.ListResult[store.Group], error) {
-	if b.failListGroups {
-		return nil, errors.New("injected ListGroups failure")
-	}
-	return b.Store.ListGroups(ctx, f, o)
-}
-
-func (s *mmrAuthoritySwapStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
-	if !s.didSwap {
-		s.didSwap = true
-		s.swap()
-	}
-	return s.Store.WithTx(ctx, fn)
 }
 
 // setAnnotations writes project annotations straight to the store.

@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -34,12 +35,29 @@ var hubInstanceT0 = time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
 // fakeClockHubInstanceStore wraps a real store and serves ListHubInstances
 // from fixed rows and a fixed store clock.
 type fakeClockHubInstanceStore struct {
-	store.Store
+	hook   *hubstorefakes.HookStore
 	rows   []store.HubInstance
 	now    time.Time
 	err    error
 	window time.Duration
 }
+
+func newFakeClockHubInstanceStore(inner store.Store, rows []store.HubInstance, now time.Time, err error) *fakeClockHubInstanceStore {
+	f := &fakeClockHubInstanceStore{rows: rows, now: now, err: err}
+	f.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnListHubInstances: func(_ context.Context, window time.Duration) ([]store.HubInstance, time.Time, error) {
+			f.window = window
+			if f.err != nil {
+				return nil, time.Time{}, f.err
+			}
+			return f.rows, f.now, nil
+		},
+	}
+	return f
+}
+
+func (f *fakeClockHubInstanceStore) asStore() store.Store { return f.hook }
 
 func getHubInstancesSummary(t *testing.T, srv *Server) (HealthSummaryResponse, map[string]json.RawMessage) {
 	t.Helper()
@@ -101,14 +119,6 @@ func newHubReplica(t *testing.T, s store.Store) *Server {
 type pluginCallCountingManager struct {
 	*healthSummaryPluginDouble
 	calls atomic.Int32
-}
-
-func (f *fakeClockHubInstanceStore) ListHubInstances(_ context.Context, window time.Duration) ([]store.HubInstance, time.Time, error) {
-	f.window = window
-	if f.err != nil {
-		return nil, time.Time{}, f.err
-	}
-	return f.rows, f.now, nil
 }
 
 func (d *healthSummaryPluginDouble) BrokerInfo(name string) (string, string, []string, error) {

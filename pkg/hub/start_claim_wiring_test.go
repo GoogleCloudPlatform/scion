@@ -382,8 +382,8 @@ func TestStartClaimWiring_RestartStatusWriteFailureIsNotAFailedStart(t *testing.
 	a := f.addAgent("restarting-live", "running", "working")
 	// The fixture and addAgent only write through the raw store, before any
 	// audited setup.
-	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) failRunningStatusStore {
-		return failRunningStatusStore{Store: inner, agentID: a.ID, fault: sw}
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) store.Store {
+		return newFailRunningStatusStore(inner, a.ID, sw)
 	})
 	ctx := context.Background()
 	setBrokerAgentCeiling(t, f.s, 5)
@@ -698,7 +698,7 @@ func TestStartClaimWiring_CreateClaimRefusedByDeleteRollsBack(t *testing.T) {
 	for _, gather := range []bool{false, true} {
 		t.Run(fmt.Sprintf("gather=%v", gather), func(t *testing.T) {
 			srv, s, project := setupCreateAgentServer(t, &createAgentDispatcher{})
-			srv.store = claimRefusingStore{Store: srv.store, err: store.ErrDeleteInProgress}
+			srv.store = newClaimRefusingStore(srv.store, store.ErrDeleteInProgress)
 			req := CreateAgentRequest{Name: fmt.Sprintf("claim-refused-by-delete-%v", gather), ProjectID: project.ID, Task: "do something", GatherEnv: gather}
 
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", req)
@@ -732,7 +732,7 @@ func TestStartClaimWiring_CreateClaimRefusalKeepsTheRecord(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			disp := &createAgentDispatcher{}
 			srv, s, project := setupCreateAgentServer(t, disp)
-			srv.store = claimRefusingStore{Store: srv.store, err: tc.err}
+			srv.store = newClaimRefusingStore(srv.store, tc.err)
 			req := CreateAgentRequest{Name: "claim-refused-" + tidSlugSafe(tc.name), ProjectID: project.ID, Task: "do something"}
 
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", req)
@@ -982,8 +982,8 @@ func TestStartClaimWiring_StartLostWithoutADeleteIsAbandoned(t *testing.T) {
 func TestStartClaimWiring_StatusWriteFailureHeartbeatClearsExitFields(t *testing.T) {
 	f, d, a := newClaimFixture(t)
 	// The fixture only writes through the raw store, before any audited setup.
-	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) failRunningStatusStore {
-		return failRunningStatusStore{Store: inner, agentID: a.ID, fault: sw}
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) store.Store {
+		return newFailRunningStatusStore(inner, a.ID, sw)
 	})
 	dispatched := false
 	d.start = func(context.Context, *store.Agent) error { dispatched = true; return nil }

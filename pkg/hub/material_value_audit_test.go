@@ -802,7 +802,7 @@ func TestAgentListSecrets_LivenessErrorRecordsAuditItem(t *testing.T) {
 		getUserErr:       errors.New("injected liveness lookup failure"),
 		getUserErrCaller: "progenySourceLive",
 	}
-	f.Server.store = failing
+	f.Server.store = failing.asStore()
 
 	auditor := newRecordingMaterialAuditor()
 	f.Server.SetAuditLogger(auditor)

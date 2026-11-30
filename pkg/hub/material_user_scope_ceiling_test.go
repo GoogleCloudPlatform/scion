@@ -718,8 +718,8 @@ func TestAgentSecretList_RecordedChainLoads(t *testing.T) {
 		for i := 0; i < n; i++ {
 			f.shareUserSecret(t, f.UserID, "USCW_KEY_"+string(rune('A'+i)), f.UserID)
 		}
-		counter := &uspStore{Store: f.Server.authzService.store}
-		f.Server.authzService.store = counter
+		counter := newUSPStore(f.Server.authzService.store)
+		f.Server.authzService.store = counter.asStore()
 		code, keys := f.listKeys(t, f.AgentID, f.Token, scope)
 		require.Equal(t, http.StatusOK, code)
 		userKeys := 0
@@ -744,7 +744,9 @@ func TestAgentSecretList_RecordedChainLoads(t *testing.T) {
 	})
 	t.Run("constraint load failure lists no user key", func(t *testing.T) {
 		f := newUserScopeCeilingFixture(t, "uscw-fault", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
-		f.Server.authzService.store = &uspStore{Store: f.Server.authzService.store, failConstraints: true}
+		fault := newUSPStore(f.Server.authzService.store)
+		fault.failConstraints = true
+		f.Server.authzService.store = fault.asStore()
 		code, keys := f.listKeys(t, f.AgentID, f.Token, store.ScopeUser)
 		assert.Equal(t, http.StatusInternalServerError, code)
 		assert.Empty(t, keys)
@@ -754,8 +756,9 @@ func TestAgentSecretList_RecordedChainLoads(t *testing.T) {
 		// the request-scoped load reads the table, then builds the terminal
 		// user's closure, so the fault lands there and nowhere earlier.
 		f := newUserScopeCeilingFixture(t, "uscw-closure-fault", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
-		counter := &uspStore{Store: f.Server.authzService.store, failGroupsAfterConstraints: true}
-		f.Server.authzService.store = counter
+		counter := newUSPStore(f.Server.authzService.store)
+		counter.failGroupsAfterConstraints = true
+		f.Server.authzService.store = counter.asStore()
 		code, keys := f.listKeys(t, f.AgentID, f.Token, store.ScopeUser)
 		assert.Equal(t, http.StatusInternalServerError, code)
 		assert.Empty(t, keys)

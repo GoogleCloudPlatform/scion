@@ -1527,7 +1527,7 @@ func TestHasAnyProjectBinding_ConstraintLoadErrorReturnsError(t *testing.T) {
 	require.NoError(t, err)
 
 	failing := &r2FailingStore{Store: s, failListConstraints: errors.New("injected: constraint load failure")}
-	authz := NewAuthzService(failing, slog.Default())
+	authz := NewAuthzService(failing.asStore(), slog.Default())
 
 	ok, err := authz.hasAnyProjectBinding(ctx, activeUserPrincipal(userID), "agent.read")
 	require.Error(t, err)
@@ -1552,7 +1552,7 @@ func TestHasRelevantProjectAdmission_ConstraintLoadErrorReturnsError(t *testing.
 	createTestUserWithProjectRole(t, s, userID, "hrpacle@test.com", projectID, store.ProjectRoleMember)
 
 	failing := &r2FailingStore{Store: s, failListConstraints: errors.New("injected: constraint load failure")}
-	authz := NewAuthzService(failing, slog.Default())
+	authz := NewAuthzService(failing.asStore(), slog.Default())
 
 	ok, err := authz.hasRelevantProjectAdmission(ctx, activeUserPrincipal(userID), "agent.attach")
 	require.Error(t, err)
@@ -1821,7 +1821,7 @@ func TestCanMintSelector_ConstraintLoadErrorReturnsError(t *testing.T) {
 		createTestUserWithRole(t, s, userID, "cmsclehub@test.com", "member", store.SystemRoleHubMember)
 
 		failing := &r2FailingStore{Store: s, failListConstraints: errors.New("injected: constraint load failure")}
-		authz := NewAuthzService(failing, slog.Default())
+		authz := NewAuthzService(failing.asStore(), slog.Default())
 
 		// Mirrors TestCanMintSelector_HubBoundary_CatalogOnlyGrantEligible:
 		// a hub-member's catalog-only skill:read reaches MintTimeSystemGrant,
@@ -1841,7 +1841,7 @@ func TestCanMintSelector_ConstraintLoadErrorReturnsError(t *testing.T) {
 		createTestUserWithProjectRole(t, s, userID, "cmscleproj@test.com", projectID, store.ProjectRoleMember)
 
 		failing := &r2FailingStore{Store: s, failListConstraints: errors.New("injected: constraint load failure")}
-		authz := NewAuthzService(failing, slog.Default())
+		authz := NewAuthzService(failing.asStore(), slog.Default())
 
 		// Mirrors TestCanMintSelector_RelationshipEligibility_AgentAttach_NoExistingTargetRequired:
 		// an ordinary member's agent:attach under a Project boundary reaches
@@ -1863,7 +1863,7 @@ func TestCanMintSelector_ConstraintLoadErrorReturnsError(t *testing.T) {
 		createTestUserWithProjectRole(t, s, userID, "cmscleflat@test.com", projectID, store.ProjectRoleAdmin)
 
 		failing := &r2FailingStore{Store: s, failListConstraints: errors.New("injected: constraint load failure")}
-		authz := NewAuthzService(failing, slog.Default())
+		authz := NewAuthzService(failing.asStore(), slog.Default())
 
 		// Mirrors TestCanMintSelector_ProjectBoundary_SuperAdminWithoutMembership_AdmittedButFlatIneligible's
 		// flat-descriptor selector: agent:delete has no MintEligibilityRegistry
@@ -1891,7 +1891,7 @@ func TestHasProjectRoleFlatPermission_BindingListErrorWrapsSentinel(t *testing.T
 	createTestUserWithProjectRole(t, s, userID, "hprfpble@test.com", projectID, store.ProjectRoleAdmin)
 
 	failing := &r2FailingStore{Store: s, failListBindings: errors.New("injected: binding list failure")}
-	authz := NewAuthzService(failing, slog.Default())
+	authz := NewAuthzService(failing.asStore(), slog.Default())
 
 	ok, err := authz.hasProjectRoleFlatPermission(ctx, activeUserPrincipal(userID), projectID, "agent.delete")
 	require.Error(t, err)
@@ -1916,7 +1916,7 @@ func TestGetProjectScopedPermissions_GroupResolutionFailureLogsAndErrors(t *test
 
 	failing := &r2FailingStore{Store: s, failGetEffectiveGroups: errors.New("injected: group resolution failure")}
 	logger, buf := federationAuthCaptureBuffer()
-	authz := NewAuthzService(failing, logger)
+	authz := NewAuthzService(failing.asStore(), logger)
 
 	_, err := authz.getProjectScopedPermissions(ctx, store.RoleBindingPrincipalUser, userID, projectID)
 	require.Error(t, err)
@@ -1952,7 +1952,7 @@ func TestGetProjectScopedPermissions_ConstraintLoadFailureDeniesAllWithoutError(
 	require.NoError(t, err)
 
 	failing := &r2FailingStore{Store: s, failListConstraints: errors.New("injected: constraint load failure")}
-	authz := NewAuthzService(failing, slog.Default())
+	authz := NewAuthzService(failing.asStore(), slog.Default())
 
 	perms, err := authz.getProjectScopedPermissions(ctx, store.RoleBindingPrincipalUser, userID, projectID)
 	require.NoError(t, err)

@@ -9,8 +9,8 @@ pkg/hub/access_constraint_governance_auditevent_test.go | 2
 pkg/hub/access_constraint_governance_test.go | 5
 pkg/hub/access_constraint_recovery_history_test.go | 1
 pkg/hub/access_constraint_update_history_test.go | 2
+pkg/hub/access_helpers_test.go | 1
 pkg/hub/action_inbox_test.go | 1
-pkg/hub/admin_helpers_test.go | 1
 pkg/hub/admin_maintenance_run_test.go | 1
 pkg/hub/admin_settings_placement_preflight_sqlite_test.go | 1
 pkg/hub/admin_user_invite_test.go | 5
@@ -22,8 +22,7 @@ pkg/hub/agent_config_unlimited_sqlite_test.go | 1
 pkg/hub/agent_create_decode_limits_test.go | 1
 pkg/hub/agent_create_headless_test.go | 3
 pkg/hub/agent_created_publish_test.go | 1
-pkg/hub/agent_credential_status_test.go | 2
-pkg/hub/agent_delegation_chain_test.go | 2
+pkg/hub/agent_credential_status_test.go | 1
 pkg/hub/agent_delegation_lifecycle_test.go | 6
 pkg/hub/agent_delegation_reincarnate_race_test.go | 2
 pkg/hub/agent_delete_engine_routed_test.go | 4
@@ -62,8 +61,6 @@ pkg/hub/async_start_d3b_sqlite_test.go | 3
 pkg/hub/async_start_d3b_test.go | 1
 pkg/hub/attachments_d2_test.go | 1
 pkg/hub/auth_me_timezone_test.go | 1
-pkg/hub/authorize_sqlite_helpers_test.go | 1
-pkg/hub/authz_actor_status_view_helpers_test.go | 1
 pkg/hub/authz_boundary_test.go | 3
 pkg/hub/authz_ceiling_store_error_test.go | 1
 pkg/hub/authz_delegator_execution_admission_test.go | 1
@@ -114,14 +111,12 @@ pkg/hub/cloned_project_identity_test.go | 3
 pkg/hub/cloudrun_native_identity_test.go | 2
 pkg/hub/command_requests_inbox_test.go | 1
 pkg/hub/command_run_exec_test.go | 1
-pkg/hub/conduit_agent_refresh_test.go | 2
-pkg/hub/conduit_broker_revoke_test.go | 1
+pkg/hub/conduit_agent_refresh_test.go | 1
 pkg/hub/conduit_exec_control_nilrow_test.go | 1
 pkg/hub/conduit_exec_control_test.go | 1
 pkg/hub/conduit_nil_lookup_test.go | 2
 pkg/hub/conduit_placement_memo_test.go | 1
 pkg/hub/conduit_relay_ops_test.go | 1
-pkg/hub/conduit_sqlite_helpers_test.go | 1
 pkg/hub/conduit_stream_recheck_test.go | 3
 pkg/hub/conduit_tunnel_recheck_test.go | 1
 pkg/hub/conduit_tunnel_test.go | 3
@@ -136,9 +131,8 @@ pkg/hub/decisions_agent_test.go | 2
 pkg/hub/decisions_batch_test.go | 1
 pkg/hub/decisions_bell_preload_test.go | 1
 pkg/hub/decisions_bell_reconcile_reuse_test.go | 1
-pkg/hub/decisions_bell_test.go | 6
+pkg/hub/decisions_bell_test.go | 5
 pkg/hub/decisions_dismiss_bell_test.go | 1
-pkg/hub/decisions_project_search_test.go | 1
 pkg/hub/decisions_project_test.go | 1
 pkg/hub/decisions_test.go | 1
 pkg/hub/default_user_role_grants_test.go | 4
@@ -162,7 +156,6 @@ pkg/hub/fix_3471_dm_wake_detached_test.go | 2
 pkg/hub/fix_3557_managed_create_unrecorded_test.go | 1
 pkg/hub/fix_3746_managed_create_conflict_retry_test.go | 1
 pkg/hub/fix_4211_stop_detached_test.go | 1
-pkg/hub/fix_sqlite_helpers_test.go | 2
 pkg/hub/fixture_provenance_test.go | 2
 pkg/hub/flat_capacity_test.go | 1
 pkg/hub/flat_refusal_settlement_test.go | 1
@@ -178,7 +171,6 @@ pkg/hub/gcp_sa_workload_identity_sqlite_test.go | 1
 pkg/hub/gcs_link_sa_admission_test.go | 1
 pkg/hub/gcs_link_sa_use_test.go | 1
 pkg/hub/gcs_link_test.go | 2
-pkg/hub/ge_helpers_test.go | 1
 pkg/hub/github_app_association_authz_test.go | 1
 pkg/hub/github_app_repo_routing_test.go | 1
 pkg/hub/github_credential_test.go | 1
@@ -233,7 +225,6 @@ pkg/hub/handlers_health_summary_fleet_test.go | 3
 pkg/hub/handlers_health_summary_paused_schedules_test.go | 2
 pkg/hub/handlers_health_summary_schedules_test.go | 1
 pkg/hub/handlers_health_summary_test.go | 3
-pkg/hub/handlers_helpers_test.go | 1
 pkg/hub/handlers_hooks_ingress_test.go | 2
 pkg/hub/handlers_integrations_test.go | 3
 pkg/hub/handlers_project_provider_localpath_test.go | 1
@@ -255,7 +246,6 @@ pkg/hub/handlers_user_terminal_workspace_test.go | 2
 pkg/hub/handlers_users_provision_test.go | 3
 pkg/hub/harness_config_commit_test.go | 1
 pkg/hub/harness_config_global_slug_test.go | 1
-pkg/hub/health_sqlite_helpers_test.go | 1
 pkg/hub/health_summary_hub_instances_test.go | 1
 pkg/hub/health_summary_integrations_test.go | 2
 pkg/hub/host_sa_record_scope_test.go | 1
@@ -274,10 +264,8 @@ pkg/hub/inbox_chat_test.go | 1
 pkg/hub/inbox_reviews_test.go | 3
 pkg/hub/inbox_summary_decisions_test.go | 3
 pkg/hub/inbox_summary_test.go | 5
-pkg/hub/invite_helpers_test.go | 1
-pkg/hub/invited_user_bindings_test.go | 7
+pkg/hub/invited_user_bindings_test.go | 8
 pkg/hub/keystatus_test.go | 1
-pkg/hub/landed_sqlite_helpers_test.go | 1
 pkg/hub/launch_dispatch_test.go | 1
 pkg/hub/launch_paths_test.go | 1
 pkg/hub/launch_reaper_handler_test.go | 1
@@ -285,12 +273,11 @@ pkg/hub/launch_report_settle_test.go | 1
 pkg/hub/lifecycle_echo_test.go | 1
 pkg/hub/lifecycle_landed_delete_test.go | 2
 pkg/hub/lifecycle_post_reload_delete_test.go | 3
-pkg/hub/lifecycle_sqlite_helpers_test.go | 1
 pkg/hub/maintenance_releases_test.go | 1
 pkg/hub/maintenance_unitstatus_test.go | 2
 pkg/hub/material_delivery_legacy_test.go | 1
-pkg/hub/material_delivery_test.go | 4
-pkg/hub/material_test_helpers_test.go | 3
+pkg/hub/material_delivery_test.go | 3
+pkg/hub/material_test_helpers_test.go | 1
 pkg/hub/material_user_scope_ceiling_test.go | 1
 pkg/hub/membership_loss_test.go | 7
 pkg/hub/message_delivery_failures_test.go | 1
@@ -314,7 +301,7 @@ pkg/hub/passthrough_sandbox_translation_test.go | 1
 pkg/hub/perftrace_sqlite_helpers_test.go | 1
 pkg/hub/perftrace_test.go | 2
 pkg/hub/placement_guard_delete_test.go | 1
-pkg/hub/placement_guard_test.go | 2
+pkg/hub/placement_guard_test.go | 1
 pkg/hub/platform_skills_seed_test.go | 1
 pkg/hub/plugin_prune_test.go | 1
 pkg/hub/profile_references_test.go | 1
@@ -331,9 +318,8 @@ pkg/hub/project_previous_ids_test.go | 1
 pkg/hub/project_profile_default_sa_test.go | 1
 pkg/hub/project_quota_race_test.go | 1
 pkg/hub/project_quota_reincarnate_test.go | 1
-pkg/hub/project_sqlite_helpers_test.go | 2
 pkg/hub/project_update_owner_race_test.go | 1
-pkg/hub/project_visitor_grants_test.go | 2
+pkg/hub/project_visitor_grants_test.go | 1
 pkg/hub/project_visitor_revoke_test.go | 1
 pkg/hub/project_visitor_rules_test.go | 5
 pkg/hub/promote_dm_busy_test.go | 1
@@ -342,7 +328,6 @@ pkg/hub/provisioned_start_test.go | 1
 pkg/hub/pty_conduit_test.go | 1
 pkg/hub/pty_managed_runtime_test.go | 1
 pkg/hub/public_url_settings_test.go | 1
-pkg/hub/publish_sqlite_helpers_test.go | 1
 pkg/hub/queued_stop_delete_test.go | 1
 pkg/hub/queued_stop_refused_start_test.go | 1
 pkg/hub/queued_stop_settle_race_test.go | 1
@@ -351,7 +336,6 @@ pkg/hub/quota_scope_conflict_test.go | 4
 pkg/hub/quota_sqlite_helpers_test.go | 1
 pkg/hub/quota_test.go | 1
 pkg/hub/reference_authz_conversations_test.go | 1
-pkg/hub/reference_sqlite_helpers_test.go | 1
 pkg/hub/reincarnate_assignment_restore_test.go | 1
 pkg/hub/reincarnate_force_move_worker_test.go | 2
 pkg/hub/reincarnate_keep_edge_test.go | 1
@@ -361,15 +345,11 @@ pkg/hub/reincarnate_repair_assignment_test.go | 1
 pkg/hub/reincarnate_repair_chain_test.go | 4
 pkg/hub/reincarnation_gate_r3_test.go | 1
 pkg/hub/reincarnation_gate_r9_test.go | 1
-pkg/hub/reincarnation_sqlite_helpers_test.go | 2
 pkg/hub/reprovision_gathered_env_test.go | 1
 pkg/hub/role_constraint_admin_token_test.go | 1
 pkg/hub/rs1_extended_test.go | 5
-pkg/hub/rs1_sqlite_helpers_test.go | 1
 pkg/hub/rs2_r1_fixes_test.go | 2
-pkg/hub/rs2_sqlite_helpers_test.go | 1
 pkg/hub/rs3_project_delete_test.go | 1
-pkg/hub/rs4_sqlite_helpers_test.go | 1
 pkg/hub/run_id_delete_e2e_test.go | 1
 pkg/hub/run_id_dispatch_test.go | 1
 pkg/hub/run_id_stop_miss_test.go | 1
@@ -378,7 +358,6 @@ pkg/hub/runtime_target_presentation_test.go | 1
 pkg/hub/sa_assign_ceiling_reason_test.go | 1
 pkg/hub/sa_assignment_mint_test.go | 1
 pkg/hub/sa_assignment_write_test.go | 1
-pkg/hub/sa_sqlite_helpers_test.go | 3
 pkg/hub/sa_unavailable_message_test.go | 1
 pkg/hub/schedule_agent_scope_test.go | 2
 pkg/hub/schedule_creator_pause_test.go | 2
@@ -393,7 +372,7 @@ pkg/hub/scheduled_message_authority_test.go | 1
 pkg/hub/scheduled_message_wake_test.go | 3
 pkg/hub/scheduler_helpers_test.go | 1
 pkg/hub/scheduler_test.go | 1
-pkg/hub/secret_parent_ceiling_test.go | 2
+pkg/hub/secret_parent_ceiling_test.go | 1
 pkg/hub/seed_members_group_nil_test.go | 1
 pkg/hub/server_jwt_keyring_test.go | 1
 pkg/hub/session_generation_test.go | 1
@@ -410,8 +389,6 @@ pkg/hub/start_noauth_delivery_test.go | 1
 pkg/hub/start_owner_material_chain_test.go | 3
 pkg/hub/start_owner_material_chain_testadmin_test.go | 1
 pkg/hub/start_presend_failure_test.go | 1
-pkg/hub/start_sqlite_helpers_test.go | 2
-pkg/hub/store_fault_helpers_test.go | 2
 pkg/hub/suspend_path_hardening_test.go | 1
 pkg/hub/suspend_revoke_audit_test.go | 1
 pkg/hub/suspend_revoke_hardening_test.go | 1

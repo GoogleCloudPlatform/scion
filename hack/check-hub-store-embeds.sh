@@ -21,11 +21,21 @@
 #     the baseline is a ratchet, so lower the count (or delete the entry) in
 #     the same change that migrates or removes embeds.
 #
-# Comment lines are ignored. LIMITATIONS: the check is textual and
-# line-oriented. It matches standalone `store.Store` embed lines and single-line
-# `struct{ store.Store }` declarations in top-level pkg/hub/*_test.go files.
-# Counts are per file, so a change that removes one embed and adds another in
-# the same file passes.
+# Comment lines are ignored. In addition to direct `store.Store` embeds, the
+# check guards against indirect embeds of `*hubstorefakes.HookStore` /
+# `hubstorefakes.HookStore` and `*proxyAuthStore` / `proxyAuthStore` (embedding
+# a struct that itself embeds `store.Store` synthesizes the same ~1,976 promoted
+# wrapper methods; hold a named `hook *hubstorefakes.HookStore` field instead).
+# It also enforces hard caps on the internal test-support packages:
+#   - pkg/hub/internal/hubtestutil:   0 store.Store embeds
+#   - pkg/hub/internal/hubstorefakes: <= 1 store.Store embed (HookStore only)
+#
+# LIMITATIONS: the check is textual and line-oriented. It matches standalone
+# embed lines and single-line `struct{ ... }` declarations in top-level
+# pkg/hub/*_test.go files for `store.Store`, `[*]hubstorefakes.HookStore`, and
+# `[*]proxyAuthStore`, but does not transitively trace arbitrary other local
+# helper structs that embed `store.Store`. Counts are per file, so a change that
+# removes one embed and adds another in the same file passes.
 #
 # Severity: FORMATTING-GRADE (test hygiene)
 #   Missing rg:          exit 3 (nothing analysed; see hack/lib/require-tool.sh)
@@ -52,15 +62,33 @@ require_tool rg "$name" "ripgrep (rg)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# Matches a struct field embedding store.Store, either on its own line
+# Matches a struct field embedding store.Store (or indirectly embedding
+# hubstorefakes.HookStore / proxyAuthStore), either on its own line
 # (`\tstore.Store`) or in a single-line struct (`struct{ store.Store }`).
-pattern='(struct[[:space:]]*\{[[:space:]]*store\.Store([[:space:];}]|$)|^[[:space:]]*store\.Store([[:space:]]*(//.*)?$))'
+embed_type='(store\.Store|\*?hubstorefakes\.HookStore|\*?proxyAuthStore)'
+pattern="(struct[[:space:]]*\{[[:space:]]*${embed_type}([[:space:];}]|\$)|^[[:space:]]*${embed_type}([[:space:]]*(//.*)?\$))"
+
+# Matches store.Store (or HookStore) embeds inside pkg/hub/internal/hubtestutil
+# and pkg/hub/internal/hubstorefakes.
+internal_embed_type='(store\.Store|\*?hubstorefakes\.HookStore|\*?HookStore)'
+internal_pattern="(struct[[:space:]]*\{[[:space:]]*${internal_embed_type}([[:space:];}]|\$)|^[[:space:]]*${internal_embed_type}([[:space:]]*(//.*)?\$))"
 
 helper_hint() {
-  echo "Do not add new structs embedding store.Store in pkg/hub/*_test.go." >&2
-  echo "Use hubstorefakes.HookStore (pkg/hub/internal/hubstorefakes) instead:" >&2
-  echo "HookStore embeds store.Store once and provides per-method hooks and an" >&2
-  echo "optional *hubtestutil.StoreFaultSwitch without inflating cmd/compile RSS." >&2
+  echo "Do not add new structs embedding store.Store (or *hubstorefakes.HookStore / *proxyAuthStore) in pkg/hub/*_test.go." >&2
+  echo "Use hubstorefakes.HookStore (pkg/hub/internal/hubstorefakes) as a named field" >&2
+  echo "or return *hubstorefakes.HookStore directly: HookStore embeds store.Store once" >&2
+  echo "and provides per-method hooks and an optional *hubtestutil.StoreFaultSwitch" >&2
+  echo "without inflating cmd/compile RSS." >&2
+}
+
+# count_dir_embeds <root> <rel_dir> <pat>
+# Counts non-comment matching embed lines across all *.go files under <root>/<rel_dir>.
+count_dir_embeds() {
+  local root="$1" rel_dir="$2" pat="$3"
+  (cd "$root" || exit 4
+   rg -n --no-heading --color never -e "$pat" --glob '*.go' "$rel_dir" 2>/dev/null || true) \
+    | awk -F: '{ text = $0; sub(/^[^:]*:[^:]*:/, "", text); if (text !~ /^[[:space:]]*\/\//) c++ }
+               END { print c + 0 }'
 }
 
 # scan <root> <baseline> <label>
@@ -125,12 +153,43 @@ scan() {
     echo "Lower the count, or delete the entry, in $baseline." >&2
     rc=1
   fi
+
+  # Enforce hard caps on internal test-support packages when present.
+  if [[ -d "$root/pkg/hub/internal/hubtestutil" ]]; then
+    local util_count
+    util_count="$(count_dir_embeds "$root" "pkg/hub/internal/hubtestutil" "$internal_pattern")"
+    if [[ "$util_count" -gt 0 ]]; then
+      echo "$name: pkg/hub/internal/hubtestutil must have 0 store.Store embeds (found ${util_count})" >&2
+      rc=1
+    fi
+  fi
+  if [[ -d "$root/pkg/hub/internal/hubstorefakes" ]]; then
+    local fakes_count
+    fakes_count="$(count_dir_embeds "$root" "pkg/hub/internal/hubstorefakes" "$internal_pattern")"
+    if [[ "$fakes_count" -gt 1 ]]; then
+      echo "$name: pkg/hub/internal/hubstorefakes must have at most 1 store.Store embed (HookStore only; found ${fakes_count})" >&2
+      rc=1
+    fi
+  fi
   return "$rc"
 }
 
 self_test() {
   local dir="$work/fixture" failed=0 rc out
-  mkdir -p "$dir/pkg/hub/subpkg"
+  mkdir -p "$dir/pkg/hub/subpkg" "$dir/pkg/hub/internal/hubtestutil" "$dir/pkg/hub/internal/hubstorefakes"
+
+  cat >"$dir/pkg/hub/internal/hubtestutil/util.go" <<'EOF'
+package hubtestutil
+type helper struct {
+	s store.Store
+}
+EOF
+  cat >"$dir/pkg/hub/internal/hubstorefakes/hook_store.go" <<'EOF'
+package hubstorefakes
+type HookStore struct {
+	store.Store
+}
+EOF
 
   cat >"$dir/pkg/hub/a_test.go" <<'EOF'
 package hub
@@ -140,9 +199,12 @@ type multiLine struct {
 }
 type oneLine struct{ store.Store }
 type namedField struct {
-	s store.Store
+	s    store.Store
+	hook *hubstorefakes.HookStore
+	p    *proxyAuthStore
 }
 // store.Store
+// *hubstorefakes.HookStore
 EOF
   cat >"$dir/pkg/hub/a.go" <<'EOF'
 package hub
@@ -195,6 +257,40 @@ EOF
   printf 'pkg/hub/a_test.go | 3\npkg/hub/b_test.go | 1\n' >"$dir/baseline"
   rc=0; scan "$dir/missing" "$dir/baseline" fixture 2>/dev/null || rc=$?
   [[ $rc -eq 4 ]] || { echo "self-test FAIL: missing root: rc=$rc (want 4)" >&2; failed=1; }
+
+  # Indirect *hubstorefakes.HookStore embed must be flagged.
+  printf 'package hub\ntype badHook struct {\n\t*hubstorefakes.HookStore\n}\n' >"$dir/pkg/hub/c_test.go"
+  rc=0; scan "$dir" "$dir/baseline" fixture 2>/dev/null || rc=$?
+  [[ $rc -eq 1 ]] || { echo "self-test FAIL: indirect *hubstorefakes.HookStore embed: rc=$rc (want 1)" >&2; failed=1; }
+
+  # Indirect value hubstorefakes.HookStore embed must be flagged.
+  printf 'package hub\ntype badHookVal struct{ hubstorefakes.HookStore }\n' >"$dir/pkg/hub/c_test.go"
+  rc=0; scan "$dir" "$dir/baseline" fixture 2>/dev/null || rc=$?
+  [[ $rc -eq 1 ]] || { echo "self-test FAIL: indirect hubstorefakes.HookStore embed: rc=$rc (want 1)" >&2; failed=1; }
+
+  # Indirect *proxyAuthStore embed must be flagged when unbaselined.
+  printf 'package hub\ntype badProxy struct {\n\t*proxyAuthStore\n}\n' >"$dir/pkg/hub/c_test.go"
+  rc=0; scan "$dir" "$dir/baseline" fixture 2>/dev/null || rc=$?
+  [[ $rc -eq 1 ]] || { echo "self-test FAIL: indirect *proxyAuthStore embed: rc=$rc (want 1)" >&2; failed=1; }
+  rm -f "$dir/pkg/hub/c_test.go"
+
+  # hubtestutil must stay at 0 store.Store embeds.
+  printf 'package hubtestutil\ntype bad struct {\n\tstore.Store\n}\n' >"$dir/pkg/hub/internal/hubtestutil/bad.go"
+  rc=0; out="$(scan "$dir" "$dir/baseline" fixture 2>&1)" || rc=$?
+  [[ $rc -eq 1 && "$out" == *"hubtestutil must have 0"* ]] ||
+    { echo "self-test FAIL: hubtestutil embed cap: rc=$rc (want 1 with cap error)" >&2; failed=1; }
+  rm -f "$dir/pkg/hub/internal/hubtestutil/bad.go"
+
+  # hubstorefakes must stay at <= 1 store.Store embed.
+  printf 'package hubstorefakes\ntype extra struct {\n\tstore.Store\n}\n' >"$dir/pkg/hub/internal/hubstorefakes/extra.go"
+  rc=0; out="$(scan "$dir" "$dir/baseline" fixture 2>&1)" || rc=$?
+  [[ $rc -eq 1 && "$out" == *"hubstorefakes must have at most 1"* ]] ||
+    { echo "self-test FAIL: hubstorefakes embed cap: rc=$rc (want 1 with cap error)" >&2; failed=1; }
+  rm -f "$dir/pkg/hub/internal/hubstorefakes/extra.go"
+
+  # Clean again after removing internal violations.
+  rc=0; scan "$dir" "$dir/baseline" fixture 2>/dev/null || rc=$?
+  [[ $rc -eq 0 ]] || { echo "self-test FAIL: clean after internal cap cleanup: rc=$rc (want 0)" >&2; failed=1; }
 
   if [[ $failed -ne 0 ]]; then
     return 1

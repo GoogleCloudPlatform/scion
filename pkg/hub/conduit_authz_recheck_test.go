@@ -334,9 +334,9 @@ func TestConduitAuthzRecheck_StoreFaultDefers(t *testing.T) {
 			f := newRecheckFixture(t, nil, 60*time.Second)
 			w := f.open(t, f.u1, grant.StreamKindPTY, 1)
 			require.NoError(t, f.store.DeleteRoleBinding(context.Background(), f.attachBind[f.u1.ID()]))
-			fs := &conduitFaultStore{Store: f.srv.store}
+			fs := newConduitFaultStore(f.srv.store)
 			tc.fault(fs)
-			f.srv.store = fs
+			f.srv.store = fs.asStore()
 
 			f.srv.publishConduitAuthzChanged(conduitAuthzMatch{UserID: f.u1.ID()})
 			f.metrics.wait(t, "notify/deferred_unavailable/pty", 1)
@@ -358,9 +358,9 @@ func TestConduitAuthzRecheck_StoreFaultDefers(t *testing.T) {
 func TestConduitAuthzRecheck_AuthzLookupFaultDefers(t *testing.T) {
 	f := newRecheckFixture(t, nil, -1)
 	w := f.open(t, f.u1, grant.StreamKindPTY, 1)
-	fs := &conduitFaultStore{Store: f.srv.authzService.store}
+	fs := newConduitFaultStore(f.srv.authzService.store)
 	fs.failBindingsList.Store(true)
-	f.srv.authzService.store = fs
+	f.srv.authzService.store = fs.asStore()
 	t.Cleanup(func() { f.srv.authzService.store = fs.Store })
 
 	f.srv.publishConduitAuthzChanged(conduitAuthzMatch{UserID: f.u1.ID()})
@@ -375,10 +375,10 @@ func TestConduitAuthzRecheck_DenyWithStoreProbeFailureDefers(t *testing.T) {
 	f := newRecheckFixture(t, nil, -1)
 	w := f.open(t, f.u1, grant.StreamKindPTY, 1)
 	require.NoError(t, f.store.DeleteRoleBinding(context.Background(), f.attachBind[f.u1.ID()]))
-	fs := &conduitFaultStore{Store: f.srv.store}
+	fs := newConduitFaultStore(f.srv.store)
 	fs.getAgentOKCalls.Store(1) // the check's agent read succeeds, the probe after the deny fails
 	fs.failGetAgent.Store(true)
-	f.srv.store = fs
+	f.srv.store = fs.asStore()
 	t.Cleanup(func() { f.srv.store = fs.Store })
 
 	f.a.Recheck(context.Background(), conduitAuthzTriggerNotify, conduitAuthzMatch{})

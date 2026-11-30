@@ -80,7 +80,7 @@ func TestPutServerConfigDB_PublicURLRejected(t *testing.T) {
 // pending a restart.
 func TestPutServerConfigDB_PublicURLNormalized(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	srv, fake, ops := newTestDBServerWithStore(t, &settingsAuditStore{})
+	srv, fake, ops := newTestDBServerWithStore(t, newSettingsAuditStore().asStore())
 	rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"public_url":"HTTPS://hub.example.com/"}}}`)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	got, ok := storedEndpointsPublicURL(t, fake)
@@ -106,8 +106,8 @@ func newBootstrapPublicURLServer(t *testing.T, fileURL string, seeded bool) (*Se
 	ops := NewOperationalSettings(fake, newFileKoanf(t, map[string]any{config.PublicURLKey: fileURL}), emptyKoanf())
 	_, err := ops.Refresh(context.Background())
 	require.NoError(t, err)
-	audits := &settingsAuditStore{}
-	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: audits}
+	audits := newSettingsAuditStore()
+	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: audits.asStore()}
 	srv.SetOperationalSettings(ops)
 	return srv, fake, ops, audits
 }
@@ -218,7 +218,7 @@ func newManagedPublicURLServer(t *testing.T, bootURL, savedURL, pin string) (*Se
 	ops := NewOperationalSettings(fake, newFileKoanf(t, map[string]any{config.PublicURLKey: bootURL}), emptyKoanf())
 	_, err := ops.Refresh(context.Background())
 	require.NoError(t, err)
-	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: &settingsAuditStore{}}
+	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: newSettingsAuditStore().asStore()}
 	source := "file"
 	if pin != "" {
 		source = "env"
@@ -261,7 +261,7 @@ func TestGetServerConfigDB_PinnedPublicURLKeepsSiblingsSuperseded(t *testing.T) 
 	}), emptyKoanf())
 	_, err := ops.Refresh(context.Background())
 	require.NoError(t, err)
-	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: &settingsAuditStore{}}
+	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: newSettingsAuditStore().asStore()}
 	srv.config.HubEndpoints = &HubEndpoints{Operator: bootURL, OperatorSource: "env", Pin: "SCION_SERVER_HUB_ENDPOINT", Public: bootURL, PublicSource: "env"}
 	srv.SetOperationalSettings(ops)
 
@@ -544,8 +544,8 @@ func newSeededPublicURLServer(t *testing.T, seedURL, fileURL, operator string, s
 	require.Empty(t, stored, "startup ignores seeded rows")
 	endpoints, _ := resolveForTest(t, base, stored)
 
-	audits := &settingsAuditStore{}
-	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: audits}
+	audits := newSettingsAuditStore()
+	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: audits.asStore()}
 	srv.config.HubEndpoints = &endpoints
 	srv.SetOperationalSettings(ops)
 	return srv, fake, ops, audits

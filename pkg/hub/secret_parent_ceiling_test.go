@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -48,8 +49,8 @@ var errUSPFault = errors.New("usp: injected store fault")
 // override a user's kind and the progeny rows, and counts the loads the
 // evaluator makes.
 type uspStore struct {
-	store.Store
-	mu sync.Mutex
+	hook *hubstorefakes.HookStore
+	mu   sync.Mutex
 
 	failEdges, failAgent, failHold, failUser bool
 	failBindings, failConstraints            bool
@@ -72,6 +73,107 @@ type uspStore struct {
 
 	calls map[string]int
 }
+
+func newUSPStore(inner store.Store) *uspStore {
+	s := &uspStore{}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetDelegationEdgesForDelegate: func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
+			s.count("GetDelegationEdgesForDelegate")
+			if s.failEdges {
+				return nil, errUSPFault
+			}
+			edges, err := inner.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
+			if err != nil {
+				return nil, err
+			}
+			mut, ok := s.edgeMutate[delegateID]
+			if !ok {
+				return edges, nil
+			}
+			out := make([]*store.DelegationEdge, 0, len(edges))
+			for _, e := range edges {
+				c := *e
+				mut(&c)
+				out = append(out, &c)
+			}
+			return out, nil
+		},
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			s.count("GetAgent")
+			if s.failAgent {
+				return nil, errUSPFault
+			}
+			return inner.GetAgent(ctx, id)
+		},
+		OnHasActiveAgentHold: func(ctx context.Context, agentID string) (bool, error) {
+			s.count("HasActiveAgentHold")
+			if s.failHold {
+				return false, errUSPFault
+			}
+			return inner.HasActiveAgentHold(ctx, agentID)
+		},
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			s.count("GetUser")
+			if s.failUser && (s.failUserID == "" || s.failUserID == id) {
+				return nil, errUSPFault
+			}
+			u, err := inner.GetUser(ctx, id)
+			if err == nil && u != nil {
+				if k, ok := s.userKind[id]; ok {
+					c := *u
+					c.Kind = k
+					return &c, nil
+				}
+			}
+			return u, err
+		},
+		OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
+			s.count("ListRoleBindingsForPrincipals")
+			if s.failBindings {
+				return nil, errUSPFault
+			}
+			return inner.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+		},
+		OnListAccessConstraints: func(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error) {
+			s.count("ListAccessConstraints")
+			if s.failConstraints {
+				return nil, errUSPFault
+			}
+			return inner.ListAccessConstraints(ctx, limit, offset)
+		},
+		OnListProgenySecrets: func(ctx context.Context, ancestorIDs []string) ([]store.Secret, error) {
+			s.count("ListProgenySecrets")
+			if s.failProgeny {
+				return nil, errUSPFault
+			}
+			rows, err := inner.ListProgenySecrets(ctx, ancestorIDs)
+			if err != nil {
+				return nil, err
+			}
+			return append(rows, s.extraProgeny...), nil
+		},
+		OnGetEffectiveGroups: func(ctx context.Context, userID string) ([]string, error) {
+			s.count("GetEffectiveGroups")
+			if s.failGroups {
+				return nil, errUSPFault
+			}
+			s.mu.Lock()
+			late := s.failGroupsAfterConstraints && s.calls["ListAccessConstraints"] > 0
+			if late {
+				s.groupFaults++
+			}
+			s.mu.Unlock()
+			if late {
+				return nil, errUSPFault
+			}
+			return inner.GetEffectiveGroups(ctx, userID)
+		},
+	}
+	return s
+}
+
+func (s *uspStore) asStore() store.Store { return s.hook }
 
 func (s *uspStore) count(name string) {
 	s.mu.Lock()
@@ -96,105 +198,6 @@ func (s *uspStore) totalCalls() int {
 		n += c
 	}
 	return n
-}
-
-func (s *uspStore) GetDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
-	s.count("GetDelegationEdgesForDelegate")
-	if s.failEdges {
-		return nil, errUSPFault
-	}
-	edges, err := s.Store.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
-	if err != nil {
-		return nil, err
-	}
-	mut, ok := s.edgeMutate[delegateID]
-	if !ok {
-		return edges, nil
-	}
-	out := make([]*store.DelegationEdge, 0, len(edges))
-	for _, e := range edges {
-		c := *e
-		mut(&c)
-		out = append(out, &c)
-	}
-	return out, nil
-}
-
-func (s *uspStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	s.count("GetAgent")
-	if s.failAgent {
-		return nil, errUSPFault
-	}
-	return s.Store.GetAgent(ctx, id)
-}
-
-func (s *uspStore) HasActiveAgentHold(ctx context.Context, agentID string) (bool, error) {
-	s.count("HasActiveAgentHold")
-	if s.failHold {
-		return false, errUSPFault
-	}
-	return s.Store.HasActiveAgentHold(ctx, agentID)
-}
-
-func (s *uspStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	s.count("GetUser")
-	if s.failUser && (s.failUserID == "" || s.failUserID == id) {
-		return nil, errUSPFault
-	}
-	u, err := s.Store.GetUser(ctx, id)
-	if err == nil && u != nil {
-		if k, ok := s.userKind[id]; ok {
-			c := *u
-			c.Kind = k
-			return &c, nil
-		}
-	}
-	return u, err
-}
-
-func (s *uspStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
-	s.count("ListRoleBindingsForPrincipals")
-	if s.failBindings {
-		return nil, errUSPFault
-	}
-	return s.Store.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
-}
-
-func (s *uspStore) ListAccessConstraints(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error) {
-	s.count("ListAccessConstraints")
-	if s.failConstraints {
-		return nil, errUSPFault
-	}
-	return s.Store.ListAccessConstraints(ctx, limit, offset)
-}
-
-func (s *uspStore) ListProgenySecrets(ctx context.Context, ancestorIDs []string) ([]store.Secret, error) {
-	s.count("ListProgenySecrets")
-	if s.failProgeny {
-		return nil, errUSPFault
-	}
-	rows, err := s.Store.ListProgenySecrets(ctx, ancestorIDs)
-	if err != nil {
-		return nil, err
-	}
-	return append(rows, s.extraProgeny...), nil
-}
-
-func (s *uspStore) GetEffectiveGroups(ctx context.Context, userID string) ([]string, error) {
-	s.count("GetEffectiveGroups")
-	if s.failGroups {
-		return nil, errUSPFault
-	}
-	s.mu.Lock()
-	late := s.failGroupsAfterConstraints && s.calls["ListAccessConstraints"] > 0
-	if late {
-		s.groupFaults++
-	}
-	s.mu.Unlock()
-	if late {
-		return nil, errUSPFault
-	}
-	return s.Store.GetEffectiveGroups(ctx, userID)
 }
 
 // uspFixture is base shape K: a plain project-owner user U, an agent in U's
@@ -233,8 +236,8 @@ func newUSPFixture(t *testing.T, name string) *uspFixture {
 	setBackfillCompleted(t, s)
 	f.edge = f.recordEdge(t, store.DelegationPrincipalUser, f.userID, f.agentID, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, nil)
 	f.secretID = f.userSecret(t, f.userID, uspSecretKey, f.userID, true, store.SecretTypeEnvironment)
-	f.st = &uspStore{Store: s}
-	f.a = NewAuthzService(f.st, slog.Default())
+	f.st = newUSPStore(s)
+	f.a = NewAuthzService(f.st.asStore(), slog.Default())
 	return f
 }
 
@@ -601,7 +604,7 @@ func TestUserSecretParentCeiling_SingleFaultDenies(t *testing.T) {
 			// the row accepts either step (cagedSteps below).
 			// A fresh service, so no kind read from the base check is cached.
 			f.st.userKind = map[string]string{f.userID: store.UserKindTestHubAdmin}
-			f.a = NewAuthzService(f.st, slog.Default())
+			f.a = NewAuthzService(f.st.asStore(), slog.Default())
 			setAuthzTestAdminTier(f.a, func(string) bool { return true }, time.Now)
 			return base(f)
 		}, DenyCauseCeilingDelegatorLacksPermission, ""},
@@ -707,7 +710,7 @@ func TestUserSecretParentCeiling_DuplicateEdgesAmbiguous(t *testing.T) {
 	f := newUSPFixture(t, "dup")
 	dup := *f.edge
 	dup.ID = "usp-dup-edge"
-	a := NewAuthzService(newExtraEdgeStore(f.st, f.agentID, &dup), slog.Default())
+	a := NewAuthzService(newExtraEdgeStore(f.st.asStore(), f.agentID, &dup), slog.Default())
 	var explain []DecisionStep
 	d, _ := a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingProvenanceAmbiguous, "duplicate_edges")
@@ -742,7 +745,7 @@ func TestUserSecretParentCeiling_InternalSecretMissing(t *testing.T) {
 // referenced, so the lookup reports not found.
 func TestUserSecretParentCeiling_TerminalUserMissingOrphaned(t *testing.T) {
 	f := newUSPFixture(t, "nouser")
-	a := NewAuthzService(&userNotFoundStore{Store: f.st, id: f.userID}, slog.Default())
+	a := NewAuthzService(&userNotFoundStore{Store: f.st.asStore(), id: f.userID}, slog.Default())
 	var explain []DecisionStep
 	d, _ := a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingOrphaned, "source_not_live")

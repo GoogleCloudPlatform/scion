@@ -34,6 +34,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -817,22 +818,25 @@ func TestDispatchDelivery_DeniedHigherScopeDoesNotMaskLower(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "from-project", env["MD_SHARED_KEY"], "control: project outranks broker")
 
-	hdWithStore(t, m.authz, &ldProjectEnvHiddenStore{Store: m.store})
+	hdWithStore(t, m.authz, newLDProjectEnvHiddenStore(m.store))
 	sel = newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	env, _, err = m.d.selectDeliveryEnv(context.Background(), sel, m.agent, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "from-broker", env["MD_SHARED_KEY"], "the refused project row does not mask the broker row")
 }
 
-// ldProjectEnvHiddenStore answers not-found for project-scope env var reads
+// newLDProjectEnvHiddenStore answers not-found for project-scope env var reads
 // by key (the association's record check) only.
-type ldProjectEnvHiddenStore struct{ store.Store }
-
-func (s *ldProjectEnvHiddenStore) GetEnvVar(ctx context.Context, key, scope, scopeID string) (*store.EnvVar, error) {
-	if scope == store.ScopeProject {
-		return nil, store.ErrNotFound
+func newLDProjectEnvHiddenStore(inner store.Store) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetEnvVar: func(ctx context.Context, key, scope, scopeID string) (*store.EnvVar, error) {
+			if scope == store.ScopeProject {
+				return nil, store.ErrNotFound
+			}
+			return inner.GetEnvVar(ctx, key, scope, scopeID)
+		},
 	}
-	return s.Store.GetEnvVar(ctx, key, scope, scopeID)
 }
 
 // TestDispatchDelivery_PreservedFilters: the filters launch selection kept

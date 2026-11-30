@@ -336,7 +336,7 @@ func TestOffload_I7_CreateMessageFails_DeliversInlineNoStub(t *testing.T) {
 	dispatcher := &recordingDispatcher{}
 	srv.SetDispatcher(dispatcher)
 	enableOffload(t, srv, 4000, true)
-	srv.store = &createMessageFailStore{Store: s}
+	srv.store = newCreateMessageFailStore(s)
 
 	body := strings.Repeat("f", 12000)
 	rr := doRequest(t, srv, http.MethodPost,

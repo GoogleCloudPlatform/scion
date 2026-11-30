@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -61,39 +62,46 @@ func rs4ExtractError(resp map[string]interface{}) string {
 
 // rs4FailingStore extends the RS1 failingStore pattern for UAT operations.
 type rs4FailingStore struct {
-	store.Store
+	Store                    store.Store
 	createMutationAuditErr   error
 	createUserAccessTokenErr error
 	commitErr                error
 }
 
-func (f *rs4FailingStore) CreateMutationAudit(ctx context.Context, record *store.MutationAuditRecord) error {
-	if f.createMutationAuditErr != nil {
-		return f.createMutationAuditErr
-	}
-	return f.Store.CreateMutationAudit(ctx, record)
+func (f *rs4FailingStore) asStore() store.Store {
+	return f.wrap(f.Store)
 }
 
-func (f *rs4FailingStore) CreateUserAccessToken(ctx context.Context, token *store.UserAccessToken) error {
-	if f.createUserAccessTokenErr != nil {
-		return f.createUserAccessTokenErr
+func (f *rs4FailingStore) wrap(inner store.Store) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnCreateMutationAudit: func(ctx context.Context, record *store.MutationAuditRecord) error {
+			if f.createMutationAuditErr != nil {
+				return f.createMutationAuditErr
+			}
+			return inner.CreateMutationAudit(ctx, record)
+		},
+		OnCreateUserAccessToken: func(ctx context.Context, token *store.UserAccessToken) error {
+			if f.createUserAccessTokenErr != nil {
+				return f.createUserAccessTokenErr
+			}
+			return inner.CreateUserAccessToken(ctx, token)
+		},
+		OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+			return inner.WithTx(ctx, func(tx store.Store) error {
+				wrappedTx := (&rs4FailingStore{
+					Store:                    tx,
+					createMutationAuditErr:   f.createMutationAuditErr,
+					createUserAccessTokenErr: f.createUserAccessTokenErr,
+				}).asStore()
+				if err := fn(wrappedTx); err != nil {
+					return err
+				}
+				if f.commitErr != nil {
+					return f.commitErr
+				}
+				return nil
+			})
+		},
 	}
-	return f.Store.CreateUserAccessToken(ctx, token)
-}
-
-func (f *rs4FailingStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
-	return f.Store.WithTx(ctx, func(tx store.Store) error {
-		wrappedTx := &rs4FailingStore{
-			Store:                    tx,
-			createMutationAuditErr:   f.createMutationAuditErr,
-			createUserAccessTokenErr: f.createUserAccessTokenErr,
-		}
-		if err := fn(wrappedTx); err != nil {
-			return err
-		}
-		if f.commitErr != nil {
-			return f.commitErr
-		}
-		return nil
-	})
 }

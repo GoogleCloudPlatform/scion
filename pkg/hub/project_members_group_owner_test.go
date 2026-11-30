@@ -781,7 +781,7 @@ func TestBackfillRoleBindings_ClearRunsWhenEarlierStepFails(t *testing.T) {
 		g.OwnerID = f.creator.ID
 		require.NoError(t, f.s.UpdateGroup(ctx, g))
 
-		err := BackfillRoleBindings(ctx, &backfillFailingStore{Store: f.s, failListUsers: true})
+		err := BackfillRoleBindings(ctx, (&backfillFailingStore{Store: f.s, failListUsers: true}).asStore())
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "backfill user role bindings")
 		assert.Contains(t, err.Error(), "injected ListUsers failure")
@@ -794,7 +794,7 @@ func TestBackfillRoleBindings_ClearRunsWhenEarlierStepFails(t *testing.T) {
 	t.Run("both fail, both errors reported", func(t *testing.T) {
 		f, _, _ := setupStaleOwnerMembersGroup(t)
 		err := BackfillRoleBindings(context.Background(),
-			&backfillFailingStore{Store: f.s, failListUsers: true, failListGroups: true})
+			(&backfillFailingStore{Store: f.s, failListUsers: true, failListGroups: true}).asStore())
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "injected ListUsers failure")
 		assert.Contains(t, err.Error(), "injected ListGroups failure")

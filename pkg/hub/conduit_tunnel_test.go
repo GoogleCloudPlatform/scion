@@ -1475,8 +1475,8 @@ func TestConduitTunnel_TransientFaults(t *testing.T) {
 	// running goroutine sees a field change.
 	t.Run("stream_authz_unavailable", func(t *testing.T) {
 		tf := newTunnelFixture(t)
-		fs := &conduitFaultStore{Store: tf.srv.authzService.store}
-		tf.srv.authzService.store = fs
+		fs := newConduitFaultStore(tf.srv.authzService.store)
+		tf.srv.authzService.store = fs.asStore()
 		t.Cleanup(func() { tf.srv.authzService.store = fs.Store })
 		tf.startAgent(t, tf.public.URL, tf.launched)
 		c := tf.ownerClient(t)

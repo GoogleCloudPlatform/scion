@@ -75,7 +75,7 @@ func newADTFixture(t *testing.T, name string) *adtFixture {
 	f := &adtFixture{uatCreateFixture: newUATCreateFixture(t, name)}
 	f.faults, _ = installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *adtFaultStore {
 		sw.Arm() // adtFaultStore gates on its own per-test enable
-		return &adtFaultStore{Store: inner}
+		return newADTFaultStore(inner)
 	})
 	adtSetExperiment(t, f.srv, true)
 	f.alice = f.creator

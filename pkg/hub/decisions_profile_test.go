@@ -1063,9 +1063,7 @@ func TestUserMeDecisions_ProjectCap200AndTimeout(t *testing.T) {
 		assert.Contains(t, rec.Body.String(), "SEARCH_TIMEOUT", tab)
 	}
 
-	intSrv, intStore, intAlice, intBob, intProj, _, _ := setupDemoPolicyTestWithFault(t, func(inner store.Store, _ *storeFaultSwitch) *interruptingDecisionStore {
-		return &interruptingDecisionStore{Store: inner}
-	})
+	intSrv, intStore, intAlice, intBob, intProj, _, _ := setupDemoPolicyTestWithFault(t, newInterruptingDecisionStore)
 	intFix := newDecisionsFixtureOn(t, intSrv, intStore, intAlice, intBob, intProj)
 	setDecisionsExperiment(t, intFix.srv, true)
 	intFix.topicPrompt(t, `[{"id":"ship-now","question":"Deploy?","choices":["yes","no"]}]`, false)

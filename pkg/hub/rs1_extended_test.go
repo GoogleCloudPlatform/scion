@@ -1440,7 +1440,7 @@ func TestRS1_D4_IndexInstallationFailClosed(t *testing.T) {
 	_ = s.DeleteHubSetting(context.Background(), "migration_delegation_edge_backfill_v1")
 
 	// Wrap the store in a type that hides the DB() method.
-	noDBStore := &noDBStore{Store: s}
+	noDBStore := newNoDBStore(s)
 
 	cfg := DefaultServerConfig()
 	cfg.DevAuthToken = testDevToken

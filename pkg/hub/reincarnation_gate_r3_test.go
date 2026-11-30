@@ -54,9 +54,7 @@ import (
 func TestSendAgentRouted_R1_MigratingSecondaryPersistFailureIsErrorNotDeferred(t *testing.T) {
 	// Installed before createProjectOwnerRoleBinding below, whose mutation
 	// audit goroutine reads srv.store (ptone/scion#3184).
-	srv, s, failing, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *failCreateMessageForAgentStore {
-		return &failCreateMessageForAgentStore{Store: inner, fault: f}
-	})
+	srv, s, failing, fault := testServerWithStoreFault(t, newFailCreateMessageForAgentStore)
 	ctx := context.Background()
 	seedRoleDefinitions(ctx, s)
 	broker := &store.RuntimeBroker{ID: tid("r1-b"), Name: "b", Slug: "b", Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline}

@@ -165,7 +165,7 @@ func TestChatV2_A2511_O1_UserSlot_StoreError_NoPhantomRow(t *testing.T) {
 	srv, s, _, _, _ := setupSendTest(t)
 
 	peerID := tid("a2511-o1-user-peer")
-	srv.store = &getUserErrStore{Store: s, failID: peerID}
+	srv.store = newGetUserErrStore(s, peerID)
 
 	key, err := messages.DMConversationKey("user", DevUserID, "user", peerID)
 	require.NoError(t, err)

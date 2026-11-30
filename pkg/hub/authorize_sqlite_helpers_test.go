@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
@@ -131,11 +132,35 @@ func decodeKeysError(t *testing.T, body []byte) keysErrorEnvelope {
 // both methods return a generic (non-ErrNotFound) error instead of
 // delegating, simulating a store outage (round-2 review finding 4).
 type agentKeysLookupSpyStore struct {
-	store.Store
+	hook                *hubstorefakes.HookStore
 	getAgentCalls       int32
 	getAgentBySlugCalls int32
 	failLookups         bool
 }
+
+func newAgentKeysLookupSpyStore(inner store.Store, failLookups bool) *agentKeysLookupSpyStore {
+	s := &agentKeysLookupSpyStore{failLookups: failLookups}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			atomic.AddInt32(&s.getAgentCalls, 1)
+			if s.failLookups {
+				return nil, errAgentKeysSpyStoreFailure
+			}
+			return inner.GetAgent(ctx, id)
+		},
+		OnGetAgentBySlug: func(ctx context.Context, projectID, slug string) (*store.Agent, error) {
+			atomic.AddInt32(&s.getAgentBySlugCalls, 1)
+			if s.failLookups {
+				return nil, errAgentKeysSpyStoreFailure
+			}
+			return inner.GetAgentBySlug(ctx, projectID, slug)
+		},
+	}
+	return s
+}
+
+func (s *agentKeysLookupSpyStore) asStore() store.Store { return s.hook }
 
 // assertKeysDenialOutcome asserts rec matches (wantStatus, wantCode), that
 // the message is the exact fixed string for that outcome (never
@@ -521,22 +546,6 @@ type keysErrorEnvelope struct {
 	Code    string                 `json:"code"`
 	Message string                 `json:"message"`
 	Details map[string]interface{} `json:"details"`
-}
-
-func (s *agentKeysLookupSpyStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	atomic.AddInt32(&s.getAgentCalls, 1)
-	if s.failLookups {
-		return nil, errAgentKeysSpyStoreFailure
-	}
-	return s.Store.GetAgent(ctx, id)
-}
-
-func (s *agentKeysLookupSpyStore) GetAgentBySlug(ctx context.Context, projectID, slug string) (*store.Agent, error) {
-	atomic.AddInt32(&s.getAgentBySlugCalls, 1)
-	if s.failLookups {
-		return nil, errAgentKeysSpyStoreFailure
-	}
-	return s.Store.GetAgentBySlug(ctx, projectID, slug)
 }
 
 func (s *agentKeysLookupSpyStore) lookupCount() int32 {

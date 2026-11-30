@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -391,41 +392,40 @@ func TestDecisionsBell_B2LifecycleAndG6Scenario(t *testing.T) {
 }
 
 type notificationWriteCountStore struct {
-	store.Store
-	fault   *storeFaultSwitch
+	hook    *hubstorefakes.HookStore
 	creates atomic.Int64
 	updates atomic.Int64
 }
 
-func (s *notificationWriteCountStore) CreateNotification(ctx context.Context, notif *store.Notification) error {
-	if s.fault == nil || s.fault.Active() {
-		s.creates.Add(1)
+func newNotificationWriteCountStore(inner store.Store, fault *storeFaultSwitch) *notificationWriteCountStore {
+	s := &notificationWriteCountStore{}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnCreateNotification: func(ctx context.Context, notif *store.Notification) error {
+			s.creates.Add(1)
+			return inner.CreateNotification(ctx, notif)
+		},
+		OnUpdateNotificationState: func(ctx context.Context, id, message, resourceID string, acknowledged bool) error {
+			s.updates.Add(1)
+			return inner.UpdateNotificationState(ctx, id, message, resourceID, acknowledged)
+		},
+		OnUpdateNotificationStateIfAcknowledged: func(ctx context.Context, id, message, resourceID string, observedAcknowledged bool) error {
+			s.updates.Add(1)
+			return inner.UpdateNotificationStateIfAcknowledged(ctx, id, message, resourceID, observedAcknowledged)
+		},
 	}
-	return s.Store.CreateNotification(ctx, notif)
+	return s
 }
 
-func (s *notificationWriteCountStore) UpdateNotificationState(ctx context.Context, id, message, resourceID string, acknowledged bool) error {
-	if s.fault == nil || s.fault.Active() {
-		s.updates.Add(1)
-	}
-	return s.Store.UpdateNotificationState(ctx, id, message, resourceID, acknowledged)
-}
-
-func (s *notificationWriteCountStore) UpdateNotificationStateIfAcknowledged(ctx context.Context, id, message, resourceID string, observedAcknowledged bool) error {
-	if s.fault == nil || s.fault.Active() {
-		s.updates.Add(1)
-	}
-	return s.Store.UpdateNotificationStateIfAcknowledged(ctx, id, message, resourceID, observedAcknowledged)
-}
+func (s *notificationWriteCountStore) asStore() store.Store { return s.hook }
 
 // TestDecisionsBell_DebounceCoalescesBurst verifies B5: a 10-row prompt and a
 // rapid 10-event burst in the debounce queue coalesce into a single
 // notification write per user regardless of host CPU scheduling.
 func TestDecisionsBell_DebounceCoalescesBurst(t *testing.T) {
-	srv, baseStore, alice, bob, project, spy, fault := setupDemoPolicyTestWithFault(t, func(inner store.Store, f *storeFaultSwitch) *notificationWriteCountStore {
-		return &notificationWriteCountStore{Store: inner, fault: f}
-	})
-	f := newDecisionsFixtureOn(t, srv, spy, alice, bob, project)
+	srv, baseStore, alice, bob, project, spy, fault := setupDemoPolicyTestWithFault(t, newNotificationWriteCountStore)
+	f := newDecisionsFixtureOn(t, srv, spy.asStore(), alice, bob, project)
 	fault.Arm()
 	setDecisionsExperiment(t, f.srv, true)
 	setFastDecisionBell(t, f.srv, 30*time.Millisecond)
@@ -586,10 +586,8 @@ func TestDecisionsBell_DeterministicIDConcurrentRace(t *testing.T) {
 //     GET /api/v1/projects/{id}/decisions?tab=pending heals skipped/missed rows
 //     after responding, and performs zero writes when already in sync.
 func TestDecisionsBell_B8TopicCapAndB6Reconcile(t *testing.T) {
-	srv, _, alice, bob, project, spy, fault := setupDemoPolicyTestWithFault(t, func(inner store.Store, f *storeFaultSwitch) *notificationWriteCountStore {
-		return &notificationWriteCountStore{Store: inner, fault: f}
-	})
-	f := newDecisionsFixtureOn(t, srv, spy, alice, bob, project)
+	srv, _, alice, bob, project, spy, fault := setupDemoPolicyTestWithFault(t, newNotificationWriteCountStore)
+	f := newDecisionsFixtureOn(t, srv, spy.asStore(), alice, bob, project)
 	fault.Arm()
 	setDecisionsExperiment(t, f.srv, true)
 	setFastDecisionBell(t, f.srv, 15*time.Millisecond)

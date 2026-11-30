@@ -156,7 +156,7 @@ func TestCreateToken_HubBoundaryAuditFailureStoresNoToken(t *testing.T) {
 	require.NoError(t, err)
 
 	orig := f.srv.uatService.store
-	f.srv.uatService.store = &rs4FailingStore{Store: f.store, createMutationAuditErr: errors.New("injected: audit write failure")}
+	f.srv.uatService.store = (&rs4FailingStore{Store: f.store, createMutationAuditErr: errors.New("injected: audit write failure")}).asStore()
 	defer func() { f.srv.uatService.store = orig }()
 
 	_, _, err = f.srv.uatService.CreateTokenWithParams(rs4MintContext(f.ownerA), CreateTokenParams{

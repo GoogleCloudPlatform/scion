@@ -551,7 +551,7 @@ func TestDevLocalEdgeDeniedWhenDevUserInactive(t *testing.T) {
 		f := newMintFixture(t, "devu-fault")
 		a := f.agent(t, "devu-fault-agent", AgentRoleFull, state.PhaseRunning)
 		f.edge(t, store.DelegationPrincipalUser, DevUserID, a.ID, ceilPrincip, provDevLocal)
-		f.srv.authzService.store = &getUserErrStore{Store: f.store, failID: DevUserID}
+		f.srv.authzService.store = newGetUserErrStore(f.store, DevUserID)
 
 		rec := f.refresh(t, a, a.Ancestry)
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())

@@ -268,7 +268,7 @@ func TestHandleHealthSummary_DatabaseUnreadableIs503(t *testing.T) {
 // does not change.
 func TestHandleHealthSummary_RegistryReadFailureIsWarningOnly(t *testing.T) {
 	srv, _, _, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *fakeClockHubInstanceStore {
-		return &fakeClockHubInstanceStore{Store: inner, err: errors.New("registry read failed")}
+		return newFakeClockHubInstanceStore(inner, nil, time.Time{}, errors.New("registry read failed"))
 	})
 
 	resp, raw := getHubInstancesSummary(t, srv)

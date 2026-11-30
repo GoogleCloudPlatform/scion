@@ -628,7 +628,7 @@ func TestBackfillRoleBindings_ReferenceRemovalRunsWhenEarlierStepFails(t *testin
 	ctx := context.Background()
 	_ = captureWarnLogs(t)
 
-	err := BackfillRoleBindings(ctx, &backfillFailingStore{Store: f.s, failListUsers: true})
+	err := BackfillRoleBindings(ctx, (&backfillFailingStore{Store: f.s, failListUsers: true}).asStore())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "injected ListUsers failure")
 	assert.NotContains(t, err.Error(), "list project members groups")
