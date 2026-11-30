@@ -172,6 +172,34 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 		oc.Rules[0].Kind != TrajectoryArtifactKindSnapshot {
 		t.Fatalf("unexpected opencode rules: %+v", oc.Rules)
 	}
+
+	// Muse Code: ~/.local/share/muse/sessions/**/session.jsonl (jsonl_append),
+	// built-in converter muse-code-1, no native Track 1 rid1 request IDs.
+	mc, ok := HarnessTrajectorySpecFor("muse-code")
+	if !ok {
+		t.Fatal("HarnessTrajectorySpecFor(muse-code) = false, want true")
+	}
+	if mc.Harness != "muse-code" || len(mc.Rules) != 1 {
+		t.Fatalf("unexpected muse-code spec: %+v", mc)
+	}
+	if mc.Rules[0].Root != ".local/share/muse/sessions" ||
+		mc.Rules[0].Suffix != ".jsonl" ||
+		mc.Rules[0].PathPattern != "" ||
+		mc.Rules[0].Kind != TrajectoryArtifactKindJSONLAppend {
+		t.Fatalf("unexpected muse-code rule: %+v", mc.Rules[0])
+	}
+	if mc.ConverterParserVersion != "muse-code-1" {
+		t.Fatalf("muse-code ConverterParserVersion = %q, want %q", mc.ConverterParserVersion, "muse-code-1")
+	}
+	if err := ValidateParserVersion(mc.ConverterParserVersion); err != nil {
+		t.Fatalf("muse-code ConverterParserVersion %q failed validation: %v", mc.ConverterParserVersion, err)
+	}
+	if mc.RequestIDScope != "" || mc.RequestIDEvent != "" {
+		t.Fatalf("muse-code must not set RequestIDScope/RequestIDEvent (got %q / %q)", mc.RequestIDScope, mc.RequestIDEvent)
+	}
+	if got := NativeRequestIDHashForHarness("muse-code", "req-123"); got != "" {
+		t.Fatalf("NativeRequestIDHashForHarness(muse-code) = %q, want empty", got)
+	}
 }
 
 // TestRegistryHasNoConverterDependency enforces contract-v2 §B (AC8): the

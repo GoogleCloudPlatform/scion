@@ -97,6 +97,12 @@ func TestValidateTrajectoryRelativePath(t *testing.T) {
 		{"opencode", ".local/share/opencode/opencode-dev.db", TrajectoryArtifactKindSnapshot, false},
 		{"opencode", ".local/share/opencode/other.db", "", true},
 		{"opencode", ".local/share/opencode/sub/opencode.db", "", true},
+		{"muse-code", ".local/share/muse/sessions/2026/11/29/00000001-0000-4000-8000-000000000001/session.jsonl", TrajectoryArtifactKindJSONLAppend, false},
+		{"muse-code", ".local/share/muse/sessions/2026/11/29/00000001-0000-4000-8000-000000000001/subagents/00000002-0000-4000-8000-000000000002/session.jsonl", TrajectoryArtifactKindJSONLAppend, false},
+		{"muse-code", ".local/share/muse/sessions/2026/11/29/00000001-0000-4000-8000-000000000001/observers/00000003-0000-4000-8000-000000000003/session.jsonl", TrajectoryArtifactKindJSONLAppend, false},
+		{"muse-code", ".local/share/muse/plugins/installed.json", "", true},
+		{"muse-code", ".local/share/muse/sessions/2026/11/29/sid/session.json", "", true},
+		{"muse-code", ".local/share/muse/sessions/../etc/passwd.jsonl", "", true},
 	}
 	for _, tc := range ruleTests {
 		rule, err := MatchTrajectoryArtifactRule(tc.harness, tc.path)

@@ -212,6 +212,17 @@ var harnessTrajectoryRegistry = map[string]HarnessTrajectorySpec{
 			},
 		},
 	},
+	"muse-code": {
+		Harness: "muse-code",
+		Rules: []TrajectoryArtifactRule{
+			{
+				Root:   ".local/share/muse/sessions",
+				Suffix: ".jsonl",
+				Kind:   TrajectoryArtifactKindJSONLAppend,
+			},
+		},
+		ConverterParserVersion: "muse-code-1",
+	},
 }
 
 // HarnessTrajectorySpecFor returns a defensive copy of the built-in trajectory

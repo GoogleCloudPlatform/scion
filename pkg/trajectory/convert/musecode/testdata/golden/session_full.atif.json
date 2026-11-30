@@ -1,0 +1,133 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "00000001-0000-4000-8000-000000000001",
+  "agent": {
+    "name": "muse-code",
+    "version": "1.4.25-R9361.1",
+    "model_name": "muse-spark-1.2",
+    "extra": {
+      "scion": {
+        "parser_version": "muse-code-1"
+      }
+    }
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-11-28T18:00:01Z",
+      "source": "user",
+      "message": "List files in /workspace and summarize."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-11-28T18:00:01.1Z",
+      "source": "system",
+      "message": "You are a coding assistant."
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-11-28T18:00:02Z",
+      "source": "agent",
+      "model_name": "muse-spark-1.2",
+      "message": "Listing workspace files.",
+      "reasoning_content": "I will list files in /workspace first.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call-1",
+          "function_name": "shell",
+          "arguments": {
+            "command": "ls -1 /workspace"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call-1",
+            "content": "README.md\ngo.mod\n"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 1000,
+        "completion_tokens": 120,
+        "cached_tokens": 250,
+        "cost_usd": 0.0025,
+        "extra": {
+          "scion": {
+            "cache_read": 250,
+            "cache_write": 50,
+            "dedupe_key": "muse-code:src:rec-007",
+            "input": 700,
+            "input_derivation": "derived",
+            "output": 120,
+            "reasoning": 40,
+            "token_status": "reported"
+          }
+        }
+      }
+    },
+    {
+      "step_id": 4,
+      "timestamp": "2026-11-28T18:00:04Z",
+      "source": "agent",
+      "model_name": "muse-spark-1.2",
+      "message": "The workspace contains README.md and go.mod.",
+      "metrics": {
+        "prompt_tokens": 1200,
+        "completion_tokens": 150,
+        "cached_tokens": 600,
+        "cost_usd": 0.0018,
+        "extra": {
+          "scion": {
+            "cache_read": 600,
+            "cache_write": 0,
+            "dedupe_key": "muse-code:src:rec-012",
+            "input": 600,
+            "input_derivation": "derived",
+            "output": 150,
+            "reasoning": 30,
+            "token_status": "reported"
+          }
+        }
+      }
+    },
+    {
+      "step_id": 5,
+      "timestamp": "2026-11-28T18:00:05Z",
+      "source": "agent",
+      "model_name": "muse-spark-review",
+      "message": "Automated review passed.",
+      "metrics": {
+        "prompt_tokens": 500,
+        "completion_tokens": 50,
+        "cached_tokens": 100,
+        "cost_usd": 0.0007,
+        "extra": {
+          "scion": {
+            "cache_read": 100,
+            "dedupe_key": "muse-code:src:rec-013",
+            "input": 400,
+            "input_derivation": "derived",
+            "output": 50,
+            "reasoning": 10,
+            "token_status": "reported"
+          }
+        }
+      }
+    },
+    {
+      "step_id": 6,
+      "timestamp": "2026-11-28T18:00:05.5Z",
+      "source": "system",
+      "message": "Context compacted"
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 2700,
+    "total_completion_tokens": 320,
+    "total_cached_tokens": 950,
+    "total_cost_usd": 0.005,
+    "total_steps": 6
+  }
+}
