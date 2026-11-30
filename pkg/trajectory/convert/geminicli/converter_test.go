@@ -742,4 +742,52 @@ func TestGeminiCLIConverter_PendingUpdatesMemoryBounded(t *testing.T) {
 			t.Fatalf("expected pending_updates_dropped > 0 from byte budget, got %v", metas[0].Stats["pending_updates_dropped"])
 		}
 	})
+
+	t.Run("under_2mib_entries_byte_budget_eviction", func(t *testing.T) {
+		// 256 unknown-id updates whose per-call args stay under the 64 KiB cap
+		// AND whose per-entry estimated size stays under maxPendingUpdateBytes
+		// (2 MiB): 3 tool calls x (63 KiB args + 120 KiB result) + 250 KiB
+		// content + 250 KiB thoughts (~1.6 MiB estimated per entry).
+		// Neither the args cap, nor the single-update strip, nor the 256-entry
+		// count cap fires — ONLY byte-budget eviction bounds live heap.
+		reader := &hostilePendingUpdateReader{
+			totalLines:  256,
+			toolCalls:   3,
+			argsPayload: strings.Repeat("a", 63*1024),
+			textPayload: strings.Repeat("b", 250*1024),
+			resPayload:  strings.Repeat("c", 120*1024),
+			sampleEvery: 32,
+		}
+		var metas []convert.SessionMeta
+		err := geminicli.New().Convert(context.Background(), convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{{
+				NativeRelativePath: ".gemini/tmp/workspace/chats/session-hostile-evict.jsonl",
+				Generation:         0,
+				Reader:             reader,
+			}},
+		}, func(rec convert.Record) error {
+			if rec.Type == convert.RecordTypeSessionMeta && rec.SessionMeta != nil {
+				metas = append(metas, *rec.SessionMeta)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Convert failed: %v", err)
+		}
+		peakMiB := float64(reader.peakLive) / (1024 * 1024)
+		t.Logf("under_2mib_entries_byte_budget_eviction peak live HeapAlloc = %.1f MiB", peakMiB)
+		if peakMiB > 64.0 {
+			t.Fatalf("peak live HeapAlloc = %.1f MiB exceeds 64.0 MiB bound", peakMiB)
+		}
+		if len(metas) != 1 {
+			t.Fatalf("expected 1 session_meta, got %d", len(metas))
+		}
+		if trunc, _ := metas[0].Stats["truncated_tool_args"].(int); trunc != 0 {
+			t.Fatalf("expected truncated_tool_args == 0 (all args under 64 KiB cap), got %d", trunc)
+		}
+		if dropped, _ := metas[0].Stats["pending_updates_dropped"].(int); dropped < 200 {
+			t.Fatalf("expected pending_updates_dropped >= 200 from byte-budget eviction, got %v", metas[0].Stats["pending_updates_dropped"])
+		}
+	})
 }
