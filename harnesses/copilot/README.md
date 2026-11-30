@@ -80,10 +80,15 @@ browser-based OAuth device flow, then capture credentials:
 python3 /home/scion/.scion/harness/capture_auth.py
 ```
 
-In no-auth mode Copilot runs with no session bus (`no-auth-env.yaml` sets
-`DBUS_SESSION_BUS_ADDRESS` to a path that never exists), and the sign-in is
-kept in `~/.copilot/config.json`, the file the capture script reads. Starts
-with a token or a captured credential file do not set it.
+Copilot always runs with no session bus: `config.yaml` sets
+`DBUS_SESSION_BUS_ADDRESS` to `disabled:` for every start, so a keychain
+lookup fails at once instead of starting a `dbus-daemon` and
+`gnome-keyring-daemon` that are never reaped. The sign-in is therefore kept in
+`~/.copilot/config.json`, the file the capture script reads. (`no-auth-env.yaml`
+still names a missing bus path for no-auth mode; the value from `config.yaml`
+is already set, so it is kept.) To give Copilot a real keyring, run a session
+bus in your image and override the variable for the `copilot` harness, for
+example in `harness_overrides`.
 
 ### Credential File (`COPILOT_CONFIG`)
 

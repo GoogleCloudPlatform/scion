@@ -19,7 +19,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -173,27 +172,24 @@ func TestSeedHarnessConfigFromDir_NoAuthEnvSidecarAtRoot(t *testing.T) {
 	}
 }
 
-// TestCopilotConfig_NoAuthEnvScoped (HC6): the shipped Copilot bundle sets
-// DBUS_SESSION_BUS_ADDRESS only in its no-auth env, never in env_template
-// (which applies to every start) or in config.yaml, and runs no automatic
-// login in no-auth mode.
-func TestCopilotConfig_NoAuthEnvScoped(t *testing.T) {
+// TestCopilotConfig_NoSessionBusEveryStart (HC6): the shipped Copilot bundle
+// sets DBUS_SESSION_BUS_ADDRESS to "disabled:" in its env for every start, so
+// a keychain lookup never autolaunches a session bus that is not reaped; keeps
+// its no-auth env (a missing bus path, kept as is because the variable is
+// already set); and runs no automatic login in no-auth mode.
+func TestCopilotConfig_NoSessionBusEveryStart(t *testing.T) {
 	const key = "DBUS_SESSION_BUS_ADDRESS"
-	raw, err := fs.ReadFile(harnesses.FS, "copilot/config.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), key) {
-		t.Errorf("copilot config.yaml mentions %s; it belongs only in %s", key, NoAuthEnvSidecarFile)
-	}
 	hc, err := LoadHarnessConfigFromFiles("copilot", "copilot", func(name string) ([]byte, error) {
 		return fs.ReadFile(harnesses.FS, "copilot/"+name)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := hc.Config.Env[key]; got != "disabled:" {
+		t.Errorf("env %s = %q, want %q for every start", key, got, "disabled:")
+	}
 	if _, ok := hc.Config.EnvTemplate[key]; ok {
-		t.Errorf("env_template sets %s for every start", key)
+		t.Errorf("env_template also sets %s; it belongs in env", key)
 	}
 	if hc.Config.NoAuthConfig == nil {
 		t.Fatal("copilot has no no_auth block")
