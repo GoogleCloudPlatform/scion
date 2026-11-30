@@ -360,7 +360,7 @@ func TestGoogleIdentityResolver_InviteOnlyRefusalSingleLookup(t *testing.T) {
 	rec := &inviteAuditRecorder{}
 	srv.auditLogger = rec
 
-	resolver := NewGoogleIdentityResolver(st, newMemExtIDStore(), srv.isUserAuthorized, nil, nil)
+	resolver := NewGoogleIdentityResolver(st.asStore(), newMemExtIDStore(), srv.isUserAuthorized, nil, nil)
 	resolver.SetSignInDenial(srv.signInDenial)
 	resolver.SetSignInPolicyDeps(srv.signInPolicyDeps())
 
