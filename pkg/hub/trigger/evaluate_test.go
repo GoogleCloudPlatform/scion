@@ -1182,3 +1182,78 @@ func TestEvaluate_DryRun_SystemOne_D2_M1_Differential(t *testing.T) {
 		assert.Zero(t, fakeS1.evalCalls.Load())
 	})
 }
+
+type panicSourceAuthorizer struct {
+	calls int
+}
+
+func (p *panicSourceAuthorizer) AuthorizeEventSource(_ context.Context, _ *store.TriggerEvent) (bool, error) {
+	p.calls++
+	return false, errors.New("should not be called when source kind is disabled")
+}
+
+type panicSourceEnricher struct {
+	calls int
+}
+
+func (p *panicSourceEnricher) NeedsEnrichment(_ *hubfire.FireEvent) bool {
+	p.calls++
+	return true
+}
+
+func (p *panicSourceEnricher) Enrich(_ context.Context, _ *hubfire.FireEvent) (map[string]string, map[string][]string, error) {
+	p.calls++
+	return nil, nil, errors.New("should not be called when source kind is disabled")
+}
+
+func TestEvaluate_DryRun_SourceKindDisabled(t *testing.T) {
+	ctx := context.Background()
+	rules := newTestCELRules(t)
+	sa := &panicSourceAuthorizer{}
+	enr := &panicSourceEnricher{}
+
+	ev := &hubfire.FireEvent{
+		ID: "ev-disabled-1", ProjectID: "proj-1",
+		SourceKind: store.TriggerSourceKindGitHub, SourceID: "99001",
+		Type: "github.issue_comment.created", Payload: []byte(`{"action":"created"}`),
+	}
+	tr1 := &store.Trigger{
+		ID: "tr-gh-1", ProjectID: "proj-1", Name: "gh-1",
+		Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindGitHub, SourceID: "",
+		MatchTypes: []string{"github.issue_comment.created"},
+		ActionType: store.TriggerActionMessage, ActionPayload: `{"agentId":"ag-1","message":"hi"}`,
+	}
+	tr2 := &store.Trigger{
+		ID: "tr-gh-2", ProjectID: "proj-1", Name: "gh-2",
+		Status: store.TriggerStatusActive, SourceKind: store.TriggerSourceKindGitHub, SourceID: "",
+		MatchTypes: []string{"github.issue_comment.created"},
+		ActionType: store.TriggerActionMessage, ActionPayload: `{"agentId":"ag-2","message":"hi"}`,
+	}
+	policy := trigger.SourceKindPolicy{
+		ExperimentName:          "hub.github_triggers",
+		RequiresAssociationAuth: true,
+		MatchesAnySourceID:      true,
+	}
+
+	res, err := trigger.Evaluate(ctx, trigger.EvalInput{
+		Event:    ev,
+		Triggers: []*store.Trigger{tr1, tr2},
+		Mode:     trigger.EvalDryRun,
+	}, trigger.EvalDeps{
+		Rules:            rules,
+		SourcePolicy:     &policy,
+		Experiment:       func(name string) bool { return false },
+		SourceAuthorizer: sa,
+		SourceEnricher:   enr,
+	})
+	require.NoError(t, err)
+	assert.True(t, res.SourceKindDisabled)
+	require.Len(t, res.Candidates, 2)
+	for i, c := range res.Candidates {
+		assert.Equal(t, trigger.CandidateOutcomeSkipped, c.Outcome, "candidate %d", i)
+		assert.Equal(t, trigger.CandidateReasonSourceKindDisabled, c.Reason, "candidate %d", i)
+		assert.Equal(t, "0/0", c.MatchedThrough, "candidate %d", i)
+	}
+	assert.Zero(t, sa.calls, "disabled source kind must not call SourceAuthorizer")
+	assert.Zero(t, enr.calls, "disabled source kind must not call SourceEnricher")
+}

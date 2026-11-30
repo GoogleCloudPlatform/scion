@@ -1418,13 +1418,11 @@ func (d *Dispatcher) sourceKindPolicy(kind string) (SourceKindPolicy, bool) {
 }
 
 func (d *Dispatcher) isSourceKindEnabled(ctx context.Context, policy SourceKindPolicy) bool {
-	if policy.Enabled != nil {
-		return policy.Enabled(ctx)
+	var exp func(string) bool
+	if d != nil && d.core != nil {
+		exp = d.core.Experiment
 	}
-	if policy.ExperimentName != "" && d != nil && d.core != nil {
-		return d.core.Experiment(policy.ExperimentName)
-	}
-	return true
+	return isSourceKindPolicyEnabled(ctx, policy, exp)
 }
 
 // deferReuseFire defers a reuse fire row non-terminally with bounded backoff

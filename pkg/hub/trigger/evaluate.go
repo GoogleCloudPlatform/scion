@@ -62,6 +62,7 @@ const (
 	CandidateReasonCorruptActions         = "corrupt_actions"
 	CandidateReasonAgentNotAllowed        = AuditReasonAgentNotAllowed
 	CandidateReasonInitiatorNotAuthorized = AuditReasonInitiatorNotAuthorized
+	CandidateReasonSourceKindDisabled     = "source_kind_disabled"
 )
 
 // Closed CandidateSubjectTrace.Preview values.
@@ -232,6 +233,7 @@ type EvalDeps struct {
 	Store                    store.TriggerStore
 	SubjectClaims            SubjectClaims
 	SourcePolicy             *SourceKindPolicy
+	Experiment               func(name string) bool
 	SourceAuthorizer         SourceAuthorizer
 	SourceEnricher           SourceEnricher
 	RecordedAuthorityChecker RecordedAuthorityChecker
@@ -256,10 +258,21 @@ type EvalDeps struct {
 // (possibly in-memory enriched) event, and the content-free enrichment outcome
 // from Evaluate.
 type EvalResult struct {
-	Candidates       []CandidateTrace
-	BudgetUsed       time.Duration
-	EnrichedEvent    *hubfire.FireEvent
-	EnrichmentStatus string
+	Candidates         []CandidateTrace
+	BudgetUsed         time.Duration
+	EnrichedEvent      *hubfire.FireEvent
+	EnrichmentStatus   string
+	SourceKindDisabled bool
+}
+
+func isSourceKindPolicyEnabled(ctx context.Context, policy SourceKindPolicy, experiment func(string) bool) bool {
+	if policy.Enabled != nil {
+		return policy.Enabled(ctx)
+	}
+	if policy.ExperimentName != "" && experiment != nil {
+		return experiment(policy.ExperimentName)
+	}
+	return true
 }
 
 // Evaluate runs the trigger dispatcher's per-event decision logic over
@@ -343,6 +356,36 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			}, errors.New("trigger: unregistered source kind")
 		}
 		sourcePolicy = p
+	}
+
+	// D-R parity with live HandleItem: when the source kind's policy gate is
+	// off in dry run, skip every candidate with source_kind_disabled without
+	// running association auth, enrichment, rule evaluation, or action preview.
+	if isDryRun && !isSourceKindPolicyEnabled(ctx, sourcePolicy, deps.Experiment) {
+		results := make([]CandidateTrace, 0, len(in.Triggers))
+		for _, tr := range in.Triggers {
+			if tr == nil {
+				continue
+			}
+			results = append(results, CandidateTrace{
+				Trigger: CandidateTriggerRef{
+					ID:        tr.ID,
+					Name:      tr.Name,
+					Revision:  tr.AuthorizationRevision,
+					Status:    tr.Status,
+					UpdatedAt: tr.UpdatedAt,
+				},
+				Outcome:        CandidateOutcomeSkipped,
+				Reason:         CandidateReasonSourceKindDisabled,
+				MatchedThrough: "0/0",
+				TriggerObj:     tr,
+			})
+		}
+		return EvalResult{
+			Candidates:         results,
+			EnrichedEvent:      &baseEvent,
+			SourceKindDisabled: true,
+		}, nil
 	}
 
 	budget := ruleengine.NewBudgetTracker(ruleBudget)

@@ -222,6 +222,7 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 		Rules:                    s.TriggerRules(),
 		Store:                    s.store,
 		SubjectClaims:            trigger.NewSubjectClaims(s.store, s.store, nil),
+		Experiment:               s.experimentEnabled,
 		SourceAuthorizer:         dryRunSourceAuthorizer{srv: s},
 		SourceEnricher:           dryRunSourceEnricher{srv: s},
 		RecordedAuthorityChecker: dryRunRecordedAuthorityChecker{srv: s},
@@ -259,6 +260,9 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 				}
 			}
 		}
+	}
+	if evalRes.SourceKindDisabled {
+		notes = append(notes, "source kind is disabled; candidates not evaluated")
 	}
 	if rulesChanged {
 		notes = append(notes, "rules changed since this event; trace reflects current rules")

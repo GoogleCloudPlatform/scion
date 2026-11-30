@@ -1260,6 +1260,21 @@ func TestTriggerSimulate(t *testing.T) {
 		assert.Equal(t, int32(2), mintCount.Load(), "stored-enriched event must NOT re-mint")
 		assert.Equal(t, int32(2), prFetchCount.Load(), "stored-enriched event must NOT re-fetch PR metadata")
 
+		// 7b. Source kind disabled parity (D-R): while hub.github_triggers is off, every candidate
+		// is skipped/source_kind_disabled with ONE response note, zero provider/enrichment calls,
+		// and zero DB/audit/event side effects (checked by the surrounding full-table census).
+		setExperimentDefaultForTest(t, f.srv, experiments.GitHubTriggers, false)
+		respGHDisabled := simCall(ghEvRun.ID, []string{trGHCommentAllow.ID, trGHCommentDeny.ID})
+		setExperimentDefaultForTest(t, f.srv, experiments.GitHubTriggers, true)
+		require.Len(t, respGHDisabled.Candidates, 2)
+		for i, c := range respGHDisabled.Candidates {
+			assert.Equal(t, trigger.CandidateOutcomeSkipped, c.Outcome, "candidate %d", i)
+			assert.Equal(t, trigger.CandidateReasonSourceKindDisabled, c.Reason, "candidate %d", i)
+		}
+		assert.Contains(t, respGHDisabled.Notes, "source kind is disabled; candidates not evaluated")
+		assert.Equal(t, int32(2), mintCount.Load(), "disabled source kind must NOT mint")
+		assert.Equal(t, int32(2), prFetchCount.Load(), "disabled source kind must NOT fetch PR metadata")
+
 		// 8. System One D2 (agent-authored), M1 (de-roled principal lacking trigger.create),
 		// and D1+S1 (authorized principal -> not_evaluated) inside the full purity census window.
 		respS1 := simCall(ev.ID, []string{trS1Agent.ID, trS1Revoked.ID, trS1Allowed.ID})
