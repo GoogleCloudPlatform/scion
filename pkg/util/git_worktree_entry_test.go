@@ -197,7 +197,7 @@ func TestRemoveWorktreeEntryIn(t *testing.T) {
 }
 
 // RemoveWorktreeEntry runs git only through the caller's command builder,
-// with just "worktree remove <path>" (no -C of its own), and returns a
+// with just "worktree remove -- <path>" (no -C of its own), and returns a
 // builder error without falling back.
 func TestRemoveWorktreeEntry_UsesCommandBuilder(t *testing.T) {
 	repo, own, sibling, restore := hiddenSiblingRepo(t)
@@ -213,8 +213,8 @@ func TestRemoveWorktreeEntry_UsesCommandBuilder(t *testing.T) {
 	if err := RemoveWorktreeEntry(t.Context(), own, builder); err != nil {
 		t.Fatalf("RemoveWorktreeEntry: %v", err)
 	}
-	if len(calls) != 1 || strings.Join(calls[0], " ") != "worktree remove "+own {
-		t.Errorf("builder calls = %q, want one call with worktree remove %s", calls, own)
+	if len(calls) != 1 || strings.Join(calls[0], " ") != "worktree remove -- "+own {
+		t.Errorf("builder calls = %q, want one call with worktree remove -- %s", calls, own)
 	}
 	if list := worktreeEntries(t, repo); strings.Contains(list, "branch refs/heads/own") {
 		t.Errorf("own entry should be removed; worktree list:\n%s", list)

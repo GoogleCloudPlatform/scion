@@ -142,3 +142,96 @@ func TestWithWorkspaceProvisionLocks_ReleasesOnPanic(t *testing.T) {
 		t.Fatalf("locks not released after a panic: %v", err)
 	}
 }
+
+func TestWithSharerLock_SharedBaseExcludesProvisioner(t *testing.T) {
+	withFastFileLockTiming(t)
+
+	for _, withStateDir := range []bool{false, true} {
+		name := "without-state-dir"
+		if withStateDir {
+			name = "with-state-dir"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			ws := filepath.Join(root, "workspace")
+			if err := os.MkdirAll(ws, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			shapes := map[string]ProvisionInput{
+				"project-root": {Resolved: ResolvedWorkspace{HostPath: ws}},
+			}
+			if withStateDir {
+				stateDir := ProjectStateDir(ws)
+				if err := os.MkdirAll(stateDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				shapes["state-dir"] = ProvisionInput{Resolved: ResolvedWorkspace{HostPath: ws}, SentinelDir: stateDir}
+			}
+
+			err := WithSharerLock(context.Background(), ws, true, false, func(context.Context) error {
+				for shapeName, in := range shapes {
+					ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+					h, lockErr := acquireProvisionLock(ctx, in, resolveSentinelDir(in))
+					cancel()
+					if lockErr == nil {
+						_ = h.release()
+						return errors.New(shapeName + ": acquired provisioning lock while WithSharerLock held it")
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// After release every shape acquires cleanly.
+			for shapeName, in := range shapes {
+				h, lockErr := acquireProvisionLock(context.Background(), in, resolveSentinelDir(in))
+				if lockErr != nil {
+					t.Fatalf("%s: acquire after release: %v", shapeName, lockErr)
+				}
+				if err := h.release(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestWithSharerLock_LocalCheckout(t *testing.T) {
+	withFastFileLockTiming(t)
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// createDir=false does not create .git/scion-sharers when absent.
+	called := false
+	if err := WithSharerLock(context.Background(), repo, false, false, func(context.Context) error {
+		called = true
+		return nil
+	}); err != nil {
+		t.Fatalf("createDir=false: %v", err)
+	}
+	if !called {
+		t.Fatal("callback not invoked")
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".git", sharerDir)); !os.IsNotExist(err) {
+		t.Fatalf("expected .git/%s to remain absent, got err=%v", sharerDir, err)
+	}
+
+	// createDir=true creates .git/scion-sharers and excludes a concurrent caller.
+	err := WithSharerLock(context.Background(), repo, false, true, func(context.Context) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		err := WithSharerLock(ctx, repo, false, false, func(context.Context) error {
+			return errors.New("concurrent caller entered while sharer lock was held")
+		})
+		if err == nil {
+			return errors.New("expected concurrent WithSharerLock to block and fail on timeout")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

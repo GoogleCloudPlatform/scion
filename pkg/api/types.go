@@ -1228,6 +1228,19 @@ func HubProjectIDFromContext(ctx context.Context) string {
 	return v
 }
 
+type forceDeleteContextKey struct{}
+
+// ContextWithForceDelete marks ctx as a forced agent delete (ptone/scion#5597).
+func ContextWithForceDelete(ctx context.Context) context.Context {
+	return context.WithValue(ctx, forceDeleteContextKey{}, true)
+}
+
+// IsForceDeleteFromContext reports whether ctx was marked by ContextWithForceDelete.
+func IsForceDeleteFromContext(ctx context.Context) bool {
+	v, _ := ctx.Value(forceDeleteContextKey{}).(bool)
+	return v
+}
+
 type emptyPerAgentWorkspaceContextKey struct{}
 
 // ContextWithEmptyPerAgentWorkspace returns a new context marking the agent's

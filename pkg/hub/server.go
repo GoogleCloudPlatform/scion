@@ -1469,6 +1469,11 @@ type DeleteAgentOptions struct {
 	// (api.MoveReincarnationIDQueryParam): the broker removes nothing
 	// unless every agent directory that exists carries that move's marker.
 	MoveReincarnationID string
+	// Force marks a forced agent delete (api.ForceDeleteQueryParam,
+	// ptone/scion#5597): permits the broker to force-remove a locked git
+	// worktree entry for the last sharer after containment and refcount
+	// checks pass.
+	Force bool
 }
 
 // deleteAgentQuery renders opts (and the context's linked-project path) as
@@ -1498,6 +1503,9 @@ func deleteAgentQuery(ctx context.Context, projectID string, opts DeleteAgentOpt
 	}
 	if opts.MoveReincarnationID != "" {
 		query += "&" + api.MoveReincarnationIDQueryParam + "=" + url.QueryEscape(opts.MoveReincarnationID)
+	}
+	if opts.Force {
+		query += "&" + api.ForceDeleteQueryParam + "=true"
 	}
 	// The recorded runtime (GoogleCloudPlatform/scion#2423) rides on ctx, as
 	// for every other existing-agent operation, so both transports send it
