@@ -833,8 +833,9 @@ func TestTriggerSimulate(t *testing.T) {
 			Updated: time.Now().UTC(),
 		}
 		require.NoError(t, f.store.CreateAgent(ctx, agentCD))
+		cdInitEdgeID := api.NewUUID()
 		require.NoError(t, f.store.CreateDelegationEdge(ctx, &store.DelegationEdge{
-			ID:            api.NewUUID(),
+			ID:            cdInitEdgeID,
 			DelegatorType: store.DelegationPrincipalUser,
 			DelegatorID:   cdDelegator.ID,
 			DelegateType:  store.DelegationPrincipalAgent,
@@ -842,6 +843,12 @@ func TestTriggerSimulate(t *testing.T) {
 			ScopeType:     store.RoleScopeProject,
 			ScopeID:       f.projectID,
 			Role:          string(AgentRoleFull),
+			AuthorityProvenance: store.AuthorityProvenance{
+				ProvenanceVersion:    store.ProvenanceVersionV1,
+				SourcePrincipalKind:  store.DelegationPrincipalUser,
+				SourcePrincipalID:    cdDelegator.ID,
+				SourceCredentialKind: store.SourceCredentialSession,
+			},
 			EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
 			Active:        true,
 			CreatedAt:     time.Now().UTC(),
@@ -873,8 +880,45 @@ func TestTriggerSimulate(t *testing.T) {
 		storedCD.SourceID = ep.ID
 		require.NoError(t, f.store.UpdateTrigger(ctx, storedCD, store.TriggerFieldMask{SourceID: true}, storedCD.AuthorizationRevision, storedCD.AuthorizationRevision != 0, nil))
 
-		// Demote cdDelegator to ["agent.read", "agent.create"] only so agentCD keeps
-		// ScopeAgentCreate (passing agentCreateDecision) but loses full-role scopes (failing CanDelegate).
+		// Replace agentCD's active delegation edge with the narrow bounded ceiling verbatim from
+		// firecore_test.go:1417-1441 (PermissionIDs: ["agent.create"]) and demote cdDelegator to
+		// ["agent.read", "agent.create"] (firecore_test.go:1414). At fire time, resolveFireAgent
+		// filters agentCD's scopes through ceilingFilteredAgentScopes (keeping ScopeAgentCreate so
+		// agentCreateDecision passes, while dropping the remaining AgentRoleFull scopes so
+		// CanDelegate(AgentRoleFull) -> canAgentDelegateToAgent returns Allowed=false and reaches
+		// the MH1b emitMutationAudit guard in action_dispatch_agent.go:850-861).
+		deactivated, err := f.store.DeactivateDelegationEdge(ctx, store.DelegationPrincipalAgent, agentCD.ID, cdInitEdgeID, store.Deactivation{
+			Cause: store.EdgeDeactivationProvenanceAdopted,
+			OpID:  "sim-cd-narrow",
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, deactivated)
+		require.NoError(t, f.store.CreateDelegationEdge(ctx, &store.DelegationEdge{
+			ID:            api.NewUUID(),
+			DelegatorType: store.DelegationPrincipalUser,
+			DelegatorID:   cdDelegator.ID,
+			DelegateType:  store.DelegationPrincipalAgent,
+			DelegateID:    agentCD.ID,
+			ScopeType:     store.RoleScopeProject,
+			ScopeID:       f.projectID,
+			Role:          string(AgentRoleFull),
+			Active:        true,
+			AuthorityProvenance: store.AuthorityProvenance{
+				ProvenanceVersion:    store.ProvenanceVersionV1,
+				SourcePrincipalKind:  store.DelegationPrincipalUser,
+				SourcePrincipalID:    cdDelegator.ID,
+				SourceCredentialKind: store.SourceCredentialUAT,
+				SourceCredentialID:   "uat-narrow",
+			},
+			EffectCeiling: store.EffectCeiling{
+				Kind:              store.EffectCeilingBounded,
+				Version:           permissions.CeilingVersionV1,
+				PermissionIDs:     []string{"agent.create"},
+				BoundaryKind:      string(permissions.BoundaryKindProject),
+				BoundaryProjectID: f.projectID,
+			},
+			CreatedAt: time.Now().UTC(),
+		}))
 		require.NoError(t, f.store.DeleteRoleBinding(ctx, cdDelegatorBinding.ID))
 		cdCreateOnlyRD, err := f.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
 			ID:          api.NewUUID(),
