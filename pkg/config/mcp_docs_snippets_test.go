@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 )
 
 // TestMCPServerDocsSnippets_LoadAsScionConfig validates every scion-agent.yaml
@@ -70,6 +71,28 @@ func TestMCPServerDocsSnippets_LoadAsScionConfig(t *testing.T) {
 		}
 		if len(cfg.Secrets) == 0 || cfg.Secrets[0].Key == "" {
 			t.Errorf("snippet #%d (%s): expected non-empty Secrets[0].Key, got %+v", i+1, cfg.DefaultHarnessConfig, cfg.Secrets)
+		}
+		for _, sec := range cfg.Secrets {
+			if sec.Key == "" {
+				t.Errorf("snippet #%d (%s): secret entry has empty key", i+1, cfg.DefaultHarnessConfig)
+				continue
+			}
+			if sec.Type == "" || sec.Type == "environment" {
+				target := sec.Target
+				if target == "" {
+					target = sec.Key
+				}
+				if secret.IsReservedEnvTarget(target) {
+					t.Errorf("snippet #%d (%s): secret %q targets reserved env prefix (rejected by Hub)", i+1, cfg.DefaultHarnessConfig, target)
+				}
+			}
+		}
+		if len(cfg.MCPServers) == 0 {
+			t.Errorf("snippet #%d (%s): expected non-empty mcp_servers block", i+1, cfg.DefaultHarnessConfig)
+			continue
+		}
+		if err := api.ValidateMCPServers(cfg.MCPServers); err != nil {
+			t.Errorf("snippet #%d (%s): ValidateMCPServers failed: %v", i+1, cfg.DefaultHarnessConfig, err)
 		}
 	}
 }
