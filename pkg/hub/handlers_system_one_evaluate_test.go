@@ -1042,6 +1042,8 @@ func TestProjectSystemOneEvaluate_TwoProjectIsolation(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, int64(1), h.providerCalls.Load())
+	assert.Greater(t, h.secrets.reads.Load(), int64(0),
+		"positive control: successful evaluation must exercise the counting secret backend so zero-read refusal assertions cannot be vacuous")
 }
 
 // TestProjectSystemOneEvaluate_ResponseExcludesAuthAndSecrets proves the
