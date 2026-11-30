@@ -248,11 +248,11 @@ func TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			agentID := api.NewUUID()
-			agentIdent := &agentIdentityWrapper{claims: &AgentTokenClaims{
+			agentIdent := &agentIdentityWrapper{AgentTokenClaims: &AgentTokenClaims{
 				ProjectID: tc.projID,
 				Scopes:    ScopesForRole(tc.role),
 			}}
-			agentIdent.claims.Subject = agentID
+			agentIdent.Subject = agentID
 			rec := doEvalIdentityReq(t, srv, agentIdent, CredentialContext{
 				Kind: CredentialKindAgentJWT,
 				ID:   "ajwt-" + tc.name,

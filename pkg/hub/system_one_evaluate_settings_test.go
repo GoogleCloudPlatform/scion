@@ -115,11 +115,11 @@ func TestProjectSettings_SystemOneEvaluationValidationAndAuthz(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
 	// 2. Agent caller refused (403).
-	agentIdent := &agentIdentityWrapper{claims: &AgentTokenClaims{
+	agentIdent := &agentIdentityWrapper{AgentTokenClaims: &AgentTokenClaims{
 		ProjectID: proj.ID,
 		Scopes:    ScopesForRole(AgentRoleFull),
 	}}
-	agentIdent.claims.Subject = api.NewUUID()
+	agentIdent.Subject = api.NewUUID()
 	rec = doEvalIdentityReq(t, srv, agentIdent, CredentialContext{
 		Kind: CredentialKindAgentJWT,
 		ID:   "ajwt-settings",
