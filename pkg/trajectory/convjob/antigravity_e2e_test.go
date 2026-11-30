@@ -15,147 +15,37 @@
 package convjob
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
-	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/antigravity" // register built-in antigravity converter
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"      // register built-in claude converter
 	"google.golang.org/protobuf/encoding/protowire"
 	_ "modernc.org/sqlite"
 )
 
-// snapshotAwareDispatchExecutor mirrors registryDispatchExecutor while also
-// supplying convert.Input.WorkDir and convert.File.Kind/Size for snapshot runs
-// (matching the convsnap converter interface).
-type snapshotAwareDispatchExecutor struct {
-	workDir string
-}
-
-func (e *snapshotAwareDispatchExecutor) Execute(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
-	var in converterRequest
-	if err := json.Unmarshal(req.Input, &in); err != nil {
-		return nil, fmt.Errorf("decode request: %w", err)
-	}
-	conv, ok := convert.Lookup(in.Harness, in.ParserVersion)
-	if !ok {
-		return &trajectory.NormalizeExecResult{
-			ExitCode: 1,
-			Stderr:   []byte(fmt.Sprintf("no converter registered for harness %q parser_version %q", in.Harness, in.ParserVersion)),
-		}, nil
-	}
-
-	var files []convert.File
-	var opened []*os.File
-	defer func() {
-		for _, f := range opened {
-			_ = f.Close()
-		}
-	}()
-	offsets := make(map[string]int64, len(in.Artifacts))
-	hasSnapshot := false
-	for _, art := range in.Artifacts {
-		f, err := os.Open(art.Path)
-		if err != nil {
-			return &trajectory.NormalizeExecResult{ExitCode: 1, Stderr: []byte(err.Error())}, nil
-		}
-		opened = append(opened, f)
-		kind := art.Kind
-		if strings.HasSuffix(art.Key, ".db") {
-			kind = telemetrycontract.TrajectoryArtifactKindSnapshot
-			hasSnapshot = true
-		}
-		files = append(files, convert.File{
-			NativeRelativePath: art.Key,
-			Kind:               kind,
-			Generation:         art.Generation,
-			Size:               art.EndOffset,
-			Reader:             f,
-			EndOffset:          art.EndOffset,
-		})
-		offsets[art.Key] = art.EndOffset
-	}
-
-	var outLines [][]byte
-	emitLine := func(b []byte) error {
-		if len(b) == 0 {
-			return nil
-		}
-		if req.OnStdoutLine != nil {
-			return req.OnStdoutLine(b)
-		}
-		outLines = append(outLines, b)
-		return nil
-	}
-
-	convIn := convert.Input{
-		Files:          files,
-		HarnessVersion: in.HarnessVersion,
-		RunID:          in.Run.RunID,
-		AgentID:        in.Run.AgentID,
-	}
-	if hasSnapshot {
-		convIn.WorkDir = e.workDir
-	}
-	err := conv.Convert(ctx, convIn, func(rec convert.Record) error {
-		b, err := convert.MarshalRecord(rec)
-		if err != nil {
-			return err
-		}
-		return emitLine(b)
-	})
-	if err != nil {
-		return &trajectory.NormalizeExecResult{ExitCode: 1, Stderr: []byte(err.Error())}, nil
-	}
-
-	po, _ := json.Marshal(map[string]any{"type": "parsed_offsets", "offsets": offsets})
-	if err := emitLine(po); err != nil {
-		return nil, err
-	}
-	st, _ := json.Marshal(map[string]any{"type": "state", "state": map[string]any{}})
-	if err := emitLine(st); err != nil {
-		return nil, err
-	}
-
-	return &trajectory.NormalizeExecResult{ExitCode: 0, StdoutLines: outLines}, nil
-}
-
-func buildE2EAntigravityDB(t *testing.T, tsSecs uint64) []byte {
-	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "e2e-agy.db")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);`); err != nil {
-		t.Fatalf("create schema: %v", err)
-	}
-
-	// Build minimal agy 1.5.18 step_metadata protobuf for step idx=1.
+func encodeE2EAntigravityStepMeta(tsSecs, input, output, reasoning, nonReason uint64, reqID string) []byte {
 	var usage []byte
 	usage = protowire.AppendTag(usage, 1, protowire.VarintType)
 	usage = protowire.AppendVarint(usage, 1466)
 	usage = protowire.AppendTag(usage, 2, protowire.VarintType)
-	usage = protowire.AppendVarint(usage, 17943)
+	usage = protowire.AppendVarint(usage, input)
 	usage = protowire.AppendTag(usage, 3, protowire.VarintType)
-	usage = protowire.AppendVarint(usage, 283)
+	usage = protowire.AppendVarint(usage, output)
 	usage = protowire.AppendTag(usage, 9, protowire.VarintType)
-	usage = protowire.AppendVarint(usage, 121)
+	usage = protowire.AppendVarint(usage, reasoning)
 	usage = protowire.AppendTag(usage, 10, protowire.VarintType)
-	usage = protowire.AppendVarint(usage, 162)
+	usage = protowire.AppendVarint(usage, nonReason)
 	usage = protowire.AppendTag(usage, 11, protowire.BytesType)
-	usage = protowire.AppendString(usage, "req-e2e-agy-1")
+	usage = protowire.AppendString(usage, reqID)
 
 	var ts []byte
 	ts = protowire.AppendTag(ts, 1, protowire.VarintType)
@@ -174,7 +64,21 @@ func buildE2EAntigravityDB(t *testing.T, tsSecs uint64) []byte {
 	meta = protowire.AppendBytes(meta, usage)
 	meta = protowire.AppendTag(meta, 24, protowire.BytesType)
 	meta = protowire.AppendBytes(meta, modelMsg)
+	return meta
+}
 
+func buildE2EAntigravityDB(t *testing.T, tsSecs uint64) []byte {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "e2e-agy.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);`); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	meta := encodeE2EAntigravityStepMeta(tsSecs, 17943, 283, 121, 162, "req-e2e-agy-1")
 	if _, err := db.Exec(`INSERT INTO steps (idx, step_type, metadata) VALUES (1, 15, ?)`, meta); err != nil {
 		t.Fatalf("insert step: %v", err)
 	}
@@ -188,9 +92,81 @@ func buildE2EAntigravityDB(t *testing.T, tsSecs uint64) []byte {
 	return b
 }
 
-// TestAntigravityAndClaudeLocalStorageEndToEnd converts a real Antigravity run
-// (SQLite conversation DB + brain transcript_full.jsonl) alongside a Claude run
-// end to end through convjob.Run over LocalStorage.
+func buildE2EAntigravityRawCopyTarWithWAL(t *testing.T, tsSecs uint64) []byte {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "e2e-agy-wal.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;`); err != nil {
+		t.Fatalf("enable wal: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);`); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	baseMeta := encodeE2EAntigravityStepMeta(tsSecs, 1000, 100, 30, 70, "req-e2e-wal-base")
+	if _, err := db.Exec(`INSERT INTO steps (idx, step_type, metadata) VALUES (1, 15, ?)`, baseMeta); err != nil {
+		t.Fatalf("insert base step: %v", err)
+	}
+	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`); err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+	walMeta := encodeE2EAntigravityStepMeta(tsSecs+10, 2500, 200, 50, 150, "req-e2e-wal-tail")
+	if _, err := db.Exec(`INSERT INTO steps (idx, step_type, metadata) VALUES (4, 15, ?)`, walMeta); err != nil {
+		t.Fatalf("insert wal step: %v", err)
+	}
+
+	dbBytes, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("read db: %v", err)
+	}
+	walBytes, err := os.ReadFile(dbPath + "-wal")
+	if err != nil {
+		t.Fatalf("read wal: %v", err)
+	}
+	if len(walBytes) == 0 {
+		t.Fatal("expected non-empty -wal file")
+	}
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{"db", dbBytes},
+		{"wal", walBytes},
+	} {
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg,
+			Name:     entry.name,
+			Size:     int64(len(entry.data)),
+			Mode:     0o600,
+			ModTime:  time.Unix(0, 0).UTC(),
+			Format:   tar.FormatUSTAR,
+		}); err != nil {
+			t.Fatalf("write tar header %s: %v", entry.name, err)
+		}
+		if _, err := tw.Write(entry.data); err != nil {
+			t.Fatalf("write tar body %s: %v", entry.name, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// TestAntigravityAndClaudeLocalStorageEndToEnd drives real Antigravity runs
+// (one vacuum_into multi-segment snapshot + transcript, and one raw_copy_tar
+// snapshot with WAL + transcript) alongside a Claude run end to end through
+// convjob.Run and the real registryDispatchExecutor (which forwards job-side
+// Kind, SnapshotMethod, Size, and WorkDir directly from convjob's snapshot
+// reassembly path).
 func TestAntigravityAndClaudeLocalStorageEndToEnd(t *testing.T) {
 	const hubID = "hub-agy-e2e"
 	rootDir := t.TempDir()
@@ -209,6 +185,7 @@ func TestAntigravityAndClaudeLocalStorageEndToEnd(t *testing.T) {
 	}
 	tCommit := time.Date(2026, 11, 26, 13, 33, 25, 0, time.UTC)
 	agyDB := buildE2EAntigravityDB(t, uint64(tCommit.Unix()))
+	agyTarWAL := buildE2EAntigravityRawCopyTarWithWAL(t, uint64(tCommit.Unix()))
 
 	// 1. Claude run.
 	writeRawSegment(t, loc, testSegmentSpec{
@@ -217,19 +194,33 @@ func TestAntigravityAndClaudeLocalStorageEndToEnd(t *testing.T) {
 		generation: 0, byteStart: 0, raw: claudeFixture, committedAt: tCommit, v2: true,
 	})
 
-	// 2. Antigravity run (SQLite DB snapshot + transcript_full.jsonl).
-	writeRawSegment(t, loc, testSegmentSpec{
-		hubID: hubID, projectID: "proj-e2e", agentID: "agent-agy", runID: "run-agy-e2e",
-		harness: "antigravity", relPath: ".gemini/antigravity-cli/conversations/conv-e2e-1.db",
-		generation: 0, byteStart: 0, raw: agyDB, committedAt: tCommit.Add(time.Minute), v2: true,
+	// 2. Antigravity run with vacuum_into snapshot (split into 2 segments) + transcript.
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-e2e", agentID: "agent-agy", runID: "run-agy-vacuum",
+		harness: "antigravity", relPath: ".gemini/antigravity-cli/conversations/conv-e2e-vac.db",
+		generation: 0, snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload: agyDB, chunkSize: len(agyDB)/2 + 1, committedAt: tCommit.Add(time.Minute),
 	})
 	writeRawSegment(t, loc, testSegmentSpec{
-		hubID: hubID, projectID: "proj-e2e", agentID: "agent-agy", runID: "run-agy-e2e",
-		harness: "antigravity", relPath: ".gemini/antigravity-cli/brain/conv-e2e-1/.system_generated/logs/transcript_full.jsonl",
+		hubID: hubID, projectID: "proj-e2e", agentID: "agent-agy", runID: "run-agy-vacuum",
+		harness: "antigravity", relPath: ".gemini/antigravity-cli/brain/conv-e2e-vac/.system_generated/logs/transcript_full.jsonl",
 		generation: 0, byteStart: 0, raw: agyTranscript, committedAt: tCommit.Add(2 * time.Minute), v2: true,
 	})
 
-	exec := &snapshotAwareDispatchExecutor{workDir: t.TempDir()}
+	// 3. Antigravity run with raw_copy_tar (db + wal) snapshot + transcript.
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-e2e", agentID: "agent-agy", runID: "run-agy-tarwal",
+		harness: "antigravity", relPath: ".gemini/antigravity-cli/conversations/conv-e2e-wal.db",
+		generation: 0, snapshotMethod: telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+		fullPayload: agyTarWAL, chunkSize: len(agyTarWAL)/2 + 1, committedAt: tCommit.Add(3 * time.Minute),
+	})
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-e2e", agentID: "agent-agy", runID: "run-agy-tarwal",
+		harness: "antigravity", relPath: ".gemini/antigravity-cli/brain/conv-e2e-wal/.system_generated/logs/transcript_full.jsonl",
+		generation: 0, byteStart: 0, raw: agyTranscript, committedAt: tCommit.Add(4 * time.Minute), v2: true,
+	})
+
+	exec := &registryDispatchExecutor{}
 	sum, err := Run(context.Background(), Options{
 		Storage:   loc,
 		HubID:     hubID,
@@ -246,7 +237,7 @@ func TestAntigravityAndClaudeLocalStorageEndToEnd(t *testing.T) {
 	if sum.ExitCode() != ExitCodeOK {
 		t.Fatalf("ExitCode = %d, want 0 (summary=%+v)", sum.ExitCode(), sum)
 	}
-	if sum.DiscoveredRuns != 2 || sum.ConvertedRuns != 2 || sum.ParseFailedRuns != 0 {
+	if sum.DiscoveredRuns != 3 || sum.ConvertedRuns != 3 || sum.ParseFailedRuns != 0 {
 		t.Fatalf("unexpected summary counts: discovered=%d converted=%d failed=%d runs=%+v",
 			sum.DiscoveredRuns, sum.ConvertedRuns, sum.ParseFailedRuns, sum.Runs)
 	}
@@ -262,10 +253,17 @@ func TestAntigravityAndClaudeLocalStorageEndToEnd(t *testing.T) {
 	}
 	verifyStampedUsageAndATIF(t, loc, hubID, "proj-e2e", "agent-claude", "run-claude-e2e", "claude", "claude-1", 1, claudeOut.DT)
 
-	agyOut := byRun["run-agy-e2e"]
-	if agyOut.Status != RunStatusConverted || agyOut.Harness != "antigravity" || agyOut.ParserVersion != "antigravity-1" || agyOut.UsageRecordCount != 1 {
-		t.Fatalf("unexpected antigravity outcome: %+v", agyOut)
+	// vacuum_into run: 2 snapshot segments + 1 transcript segment => InventorySeq = 3, 1 usage record.
+	vacOut := byRun["run-agy-vacuum"]
+	if vacOut.Status != RunStatusConverted || vacOut.Harness != "antigravity" || vacOut.ParserVersion != "antigravity-1" || vacOut.UsageRecordCount != 1 {
+		t.Fatalf("unexpected antigravity vacuum_into outcome: %+v", vacOut)
 	}
-	// InventorySeq is 2 (two raw segments: .db + transcript_full.jsonl).
-	verifyStampedUsageAndATIF(t, loc, hubID, "proj-e2e", "agent-agy", "run-agy-e2e", "antigravity", "antigravity-1", 2, agyOut.DT)
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-e2e", "agent-agy", "run-agy-vacuum", "antigravity", "antigravity-1", 3, vacOut.DT)
+
+	// raw_copy_tar + WAL run: 2 snapshot segments + 1 transcript segment => InventorySeq = 3, 2 usage records (base + WAL).
+	walOut := byRun["run-agy-tarwal"]
+	if walOut.Status != RunStatusConverted || walOut.Harness != "antigravity" || walOut.ParserVersion != "antigravity-1" || walOut.UsageRecordCount != 2 {
+		t.Fatalf("unexpected antigravity raw_copy_tar+WAL outcome: %+v", walOut)
+	}
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-e2e", "agent-agy", "run-agy-tarwal", "antigravity", "antigravity-1", 3, walOut.DT)
 }
