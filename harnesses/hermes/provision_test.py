@@ -168,11 +168,18 @@ _VERTEX_ENV_KEYS = [
 
 @contextmanager
 def clean_vertex_env():
-    """Temporarily unset Vertex/GCP env vars so tests aren't affected by the host."""
-    saved = {k: os.environ.pop(k) for k in _VERTEX_ENV_KEYS if k in os.environ}
+    """Temporarily unset Vertex/GCP and SCION_* env vars so tests aren't affected by the host."""
+    keys = [
+        k for k in os.environ
+        if k in _VERTEX_ENV_KEYS or k.startswith("SCION_")
+    ]
+    saved = {k: os.environ.pop(k) for k in keys}
     try:
         yield
     finally:
+        for k in list(os.environ):
+            if k in _VERTEX_ENV_KEYS or k.startswith("SCION_"):
+                os.environ.pop(k, None)
         os.environ.update(saved)
 
 
@@ -352,7 +359,7 @@ class NoAuthModeTest(unittest.TestCase):
         """auth-candidates.json always has metadata (schema_version etc.) even
         with zero credentials. The no-auth check must look at env_keys, not
         at whether the candidates dict is truthy."""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, clean_vertex_env():
             home = os.path.join(tmp, "home")
             bundle = os.path.join(tmp, "bundle")
             os.makedirs(os.path.join(bundle, "outputs"))

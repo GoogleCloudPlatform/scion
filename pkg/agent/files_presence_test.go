@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,13 +28,14 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 )
 
-func presenceGit(t *testing.T, dir string, args ...string) {
+func presenceGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com", "GIT_CONFIG_GLOBAL=/dev/null")
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "git %v: %s", args, out)
+	return string(out)
 }
 
 // presenceProject makes a project directory (with its .scion) at a fresh
@@ -84,10 +86,40 @@ func TestAgentFilesPresence(t *testing.T) {
 		wt := filepath.Join(root, config.DotScion, "agents", "worker", "workspace")
 		presenceGit(t, root, "worktree", "add", "-q", "--detach", wt)
 		require.NoError(t, os.RemoveAll(filepath.Join(root, config.DotScion, "agents", "worker")))
-		assert.Equal(t, FilesPresent, AgentFilesPresence("worker", root, ""), "the stale entry is the agent's")
+
+		before := presenceGit(t, root, "worktree", "list", "--porcelain")
+		normBefore := strings.ReplaceAll(before, "\r\n", "\n")
+		wantPaths := map[string]bool{filepath.Clean(wt): true}
+		if evalRoot, err := filepath.EvalSymlinks(root); err == nil {
+			wantPaths[filepath.Join(evalRoot, config.DotScion, "agents", "worker", "workspace")] = true
+		}
+		var foundEntry, foundPrunable bool
+		for _, stanza := range strings.Split(normBefore, "\n\n") {
+			lines := strings.Split(strings.TrimSpace(stanza), "\n")
+			if len(lines) == 0 {
+				continue
+			}
+			entryPath, ok := strings.CutPrefix(lines[0], "worktree ")
+			if !ok || !wantPaths[filepath.Clean(entryPath)] {
+				continue
+			}
+			foundEntry = true
+			for _, line := range lines[1:] {
+				if line == "prunable" || strings.HasPrefix(line, "prunable ") {
+					foundPrunable = true
+				}
+			}
+		}
+		require.True(t, foundEntry && foundPrunable,
+			"precondition: expected stale worktree entry for %s to be listed as prunable\ngit worktree list --porcelain:\n%s", wt, before)
+
+		assert.Equal(t, FilesPresent, AgentFilesPresence("worker", root, ""),
+			"the stale entry is the agent's\ngit worktree list --porcelain:\n%s", before)
 		_, err := DeleteAgentFilesForHubProject("worker", root, "", true)
 		require.NoError(t, err)
-		assert.Equal(t, FilesAbsent, AgentFilesPresence("worker", root, ""))
+		after := presenceGit(t, root, "worktree", "list", "--porcelain")
+		assert.Equal(t, FilesAbsent, AgentFilesPresence("worker", root, ""),
+			"expected stale worktree entry to be removed\nporcelain before delete:\n%s\nporcelain after delete:\n%s", before, after)
 	})
 	t.Run("shared-base worktree", func(t *testing.T) {
 		root := presenceProject(t, false)
