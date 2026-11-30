@@ -121,6 +121,10 @@ func Run(ctx context.Context, src, dst *ent.Client, opts Options) (*Report, erro
 		return nil, RedactError(err)
 	}
 
+	if err := checkLedgerCurrency(ctx, srcTx, dstDB, plan); err != nil {
+		return nil, RedactError(err)
+	}
+
 	// Single write transaction on PostgreSQL so any failure leaves the target empty.
 	dstTx, err := dstDB.BeginTx(ctx, nil)
 	if err != nil {
@@ -161,7 +165,10 @@ func Run(ctx context.Context, src, dst *ent.Client, opts Options) (*Report, erro
 			continue
 		}
 
-		if !phase1Tables[tp.Name] {
+		// Phase 3 enables all RawCopy tables (all webchat_*, artifact*,
+		// ledgers, and M2M join tables). EntCopy tables outside phase1Tables
+		// remain gated until Phase 2 lands.
+		if tp.Strategy == StrategyEntCopy && !phase1Tables[tp.Name] {
 			report.Tables = append(report.Tables, TableReport{
 				Table:    tp.Name,
 				Strategy: tp.Strategy,
@@ -185,6 +192,12 @@ func Run(ctx context.Context, src, dst *ent.Client, opts Options) (*Report, erro
 			tr.Filtered = stats.Filtered
 			tr.Target = stats.Inserted
 		case StrategyRawCopy:
+			if tp.IsLedger {
+				if err := clearTargetLedger(ctx, dstTx, tp.Name); err != nil {
+					return report, RedactError(err)
+				}
+				tr.Note = "ledger"
+			}
 			n, err := copyRawTable(ctx, srcTx, dstTx, tp, opts.BatchSize)
 			if err != nil {
 				return report, RedactError(fmt.Errorf("copying raw table %s: %w", tp.Name, err))

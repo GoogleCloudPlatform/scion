@@ -143,30 +143,96 @@ func TestServerMigrate_Phase1_Postgres(t *testing.T) {
 	}
 	t.Logf("A2 confirmed: all non-ledger tables in %d-table plan have 0 rows after Init", len(plan.Tables))
 
-	// 3. Phase 1 vertical slice commit run.
+	// Phase 3 unit guard §6.1 item 7 (Postgres half): fresh SQLite Init() ledger
+	// sets must equal fresh Postgres Init() ledger sets.
+	srcDrv, ok := entc.SQLDriver(src.Driver())
+	if !ok {
+		t.Fatal("source driver not sql")
+	}
+	srcReadTx, err := srcDrv.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("begin source read tx for ledger parity: %v", err)
+	}
+	for _, ledger := range []string{"artifact_migrations", "webchat_migrations"} {
+		srcSteps, err := readSQLiteLedgerSteps(ctx, srcReadTx, ledger)
+		if err != nil {
+			_ = srcReadTx.Rollback()
+			t.Fatalf("read SQLite %s: %v", ledger, err)
+		}
+		dstSteps, err := readPostgresLedgerSteps(ctx, dstDB, ledger)
+		if err != nil {
+			_ = srcReadTx.Rollback()
+			t.Fatalf("read Postgres %s: %v", ledger, err)
+		}
+		canonSrc := canonicalLedgerSteps(ledger, srcSteps)
+		if len(canonSrc) != len(dstSteps) {
+			_ = srcReadTx.Rollback()
+			t.Fatalf("ledger parity mismatch for %s: sqlite(canon)=%v postgres=%v", ledger, canonSrc, dstSteps)
+		}
+		for step := range canonSrc {
+			if !dstSteps[step] {
+				_ = srcReadTx.Rollback()
+				t.Fatalf("ledger parity mismatch for %s: step %q in sqlite(canon) but not postgres", ledger, step)
+			}
+		}
+	}
+	_ = srcReadTx.Rollback()
+
+	// 3. Phase 1 + Phase 3 commit run (all 26 non-Ent tables + Phase 1 Ent slice).
 	report, err := Run(ctx, src, dst, Options{
 		AllowPhase1Slice: true,
-		Logf:             func(format string, args ...any) { t.Logf("[phase1-run] "+format, args...) },
+		Logf:             func(format string, args ...any) { t.Logf("[phase1-3-run] "+format, args...) },
 	})
 	if err != nil {
-		t.Fatalf("Phase 1 Run failed: %v", err)
+		t.Fatalf("Phase 1+3 Run failed: %v", err)
 	}
 	if !report.Committed {
 		t.Fatal("expected report.Committed == true")
 	}
 
 	byTable := make(map[string]TableReport, len(report.Tables))
-	for _, tr := range report.Tables {
+	posByTable := make(map[string]int, len(report.Tables))
+	for i, tr := range report.Tables {
 		byTable[tr.Table] = tr
+		posByTable[tr.Table] = i
 	}
+	// Verify non-Ent FK ordering in the executed plan: artifact -> artifact_version -> artifact_file.
+	if posByTable["artifact"] >= posByTable["artifact_version"] {
+		t.Errorf("artifact (pos %d) did not precede artifact_version (pos %d)", posByTable["artifact"], posByTable["artifact_version"])
+	}
+	if posByTable["artifact_version"] >= posByTable["artifact_file"] {
+		t.Errorf("artifact_version (pos %d) did not precede artifact_file (pos %d)", posByTable["artifact_version"], posByTable["artifact_file"])
+	}
+
 	wantCounts := map[string]int{
-		"users":                 2,
-		"groups":                2,
-		"group_child_groups":    1,
-		"hub_encryption_policy": 1,
-		"webchat_thread":        1,
-		"artifact":              1,
-		"artifact_version":      1,
+		"users":                        2,
+		"groups":                       2,
+		"group_child_groups":           1,
+		"hub_encryption_policy":        1,
+		"webchat_thread":               1,
+		"webchat_conversation_context": 1,
+		"webchat_thread_prefs":         1,
+		"webchat_topic":                1,
+		"webchat_read_state":           1,
+		"webchat_user_prefs":           1,
+		"webchat_dm":                   1,
+		"webchat_attachment":           1,
+		"webchat_message_attachment":   1,
+		"webchat_message_ext":          1,
+		"webchat_mention":              1,
+		"webchat_scheduled_message":    1,
+		"webchat_message_star":         1,
+		"artifact":                     1,
+		"artifact_blob":                1,
+		"artifact_event":               1,
+		"artifact_delivery_redemption": 1,
+		"artifact_version":             1,
+		"artifact_grant":               1,
+		"artifact_message_ref":         1,
+		"artifact_review_session":      1,
+		"artifact_review_draft":        1,
+		"artifact_review_request":      1,
+		"artifact_file":                1,
 	}
 	for tbl, want := range wantCounts {
 		tr, ok := byTable[tbl]
@@ -176,6 +242,16 @@ func TestServerMigrate_Phase1_Postgres(t *testing.T) {
 		}
 		if tr.Status != StatusOK || tr.Source != want || tr.Target != want {
 			t.Errorf("%s: got %+v, want status=ok source=%d target=%d", tbl, tr, want, want)
+		}
+	}
+	for _, ledger := range []string{"webchat_migrations", "artifact_migrations"} {
+		tr, ok := byTable[ledger]
+		if !ok {
+			t.Errorf("report missing ledger table %s", ledger)
+			continue
+		}
+		if tr.Status != StatusOK || tr.Note != "ledger" || tr.Source == 0 || tr.Target != tr.Source {
+			t.Errorf("ledger %s: got %+v, want status=ok note=ledger source==target>0", ledger, tr)
 		}
 	}
 
@@ -250,7 +326,38 @@ func TestServerMigrate_Phase1_Postgres(t *testing.T) {
 		seed.versionID, seed.artifactID).Scan(&verCount); err != nil || verCount != 1 {
 		t.Errorf("migrated artifact_version lookup count = %d (err=%v), want 1", verCount, err)
 	}
-	t.Log("A3 confirmed: store-API-written SQLite TEXT timestamps in webchat_thread, artifact, and artifact_version parsed and round-tripped cleanly")
+
+	// Verify typed round-trips for BOOLEAN, BIGINT, and TIMESTAMPTZ across non-Ent tables.
+	var showState, showA2A, muted bool
+	if err := dstDB.QueryRowContext(ctx,
+		`SELECT show_state_changes, show_agent_to_agent, muted FROM webchat_thread_prefs WHERE user_id = $1 AND project_id = $2 AND agent_id = $3`,
+		seed.user1ID.String(), seed.projectRef, "agent-p1",
+	).Scan(&showState, &showA2A, &muted); err != nil || !showState || !showA2A || !muted {
+		t.Errorf("webchat_thread_prefs booleans = (%v, %v, %v, err=%v), want (true, true, true, nil)", showState, showA2A, muted, err)
+	}
+	var wake bool
+	var fireAt time.Time
+	if err := dstDB.QueryRowContext(ctx,
+		`SELECT wake, fire_at FROM webchat_scheduled_message WHERE id = 'sched-p3'`,
+	).Scan(&wake, &fireAt); err != nil || !wake || !fireAt.Equal(wantActivity) {
+		t.Errorf("webchat_scheduled_message = (wake=%v, fire_at=%v, err=%v), want (true, %v, nil)", wake, fireAt, err, wantActivity)
+	}
+	var fileSize int64
+	var fileReceived bool
+	if err := dstDB.QueryRowContext(ctx,
+		`SELECT size, received FROM artifact_file WHERE version_id = $1 AND path = 'README.md'`,
+		seed.versionID,
+	).Scan(&fileSize, &fileReceived); err != nil || fileSize != 128 || !fileReceived {
+		t.Errorf("artifact_file = (size=%d, received=%v, err=%v), want (128, true, nil)", fileSize, fileReceived, err)
+	}
+	var dirty bool
+	if err := dstDB.QueryRowContext(ctx,
+		`SELECT dirty FROM artifact_review_session WHERE artifact_id = $1 AND session_id = 'sess-p3'`,
+		seed.artifactID,
+	).Scan(&dirty); err != nil || !dirty {
+		t.Errorf("artifact_review_session dirty = (%v, err=%v), want (true, nil)", dirty, err)
+	}
+	t.Log("A3 confirmed: all 14 webchat_* and 12 artifact* tables migrated and typed round-trips passed")
 
 	// 4. Empty-target refusal on a second run.
 	_, err = Run(ctx, src, dst, Options{AllowPhase1Slice: true})
@@ -279,6 +386,96 @@ func TestServerMigrate_Phase1_Postgres(t *testing.T) {
 	if n, err := dst2.User.Query().Count(ctx); err != nil || n != 0 {
 		t.Fatalf("after mid-copy rollback: dst2 users count = %d (err=%v), want 0", n, err)
 	}
+
+	// 6. Phase 3 ledger currency and replace semantics against Postgres.
+	t.Run("Phase3_LedgerCurrencyAndReplace", func(t *testing.T) {
+		runLedgerCase := func(t *testing.T, mutateSQL string) (*sql.DB, error) {
+			t.Helper()
+			caseDir := t.TempDir()
+			caseSrcPath := filepath.Join(caseDir, "hub.db")
+			seedPhase1SQLiteSource(t, ctx, caseSrcPath)
+			if mutateSQL != "" {
+				rw, err := entc.OpenSQLite("file:"+caseSrcPath+"?cache=shared", entc.PoolConfig{MaxOpenConns: 1})
+				if err != nil {
+					t.Fatalf("open sqlite rw: %v", err)
+				}
+				drv, _ := entc.SQLDriver(rw.Driver())
+				if _, err := drv.DB().ExecContext(ctx, mutateSQL); err != nil {
+					_ = rw.Close()
+					t.Fatalf("mutate sqlite ledger (%s): %v", mutateSQL, err)
+				}
+				_ = rw.Close()
+			}
+			roSrc, err := entc.OpenSQLiteReadOnly("file:" + caseSrcPath + "?cache=shared")
+			if err != nil {
+				t.Fatalf("open sqlite ro: %v", err)
+			}
+			t.Cleanup(func() { _ = roSrc.Close() })
+
+			caseDSN := newIsolatedPostgresSchema(t, baseDSN)
+			caseDst, err := entc.OpenPostgres(caseDSN, entc.PoolConfig{MaxOpenConns: 5, MaxIdleConns: 2})
+			if err != nil {
+				t.Fatalf("open case postgres: %v", err)
+			}
+			t.Cleanup(func() { _ = caseDst.Close() })
+			if err := entc.AutoMigrate(ctx, caseDst); err != nil {
+				t.Fatalf("auto-migrate case postgres: %v", err)
+			}
+			_, runErr := Run(ctx, roSrc, caseDst, Options{AllowPhase1Slice: true})
+			dDrv, _ := entc.SQLDriver(caseDst.Driver())
+			return dDrv.DB(), runErr
+		}
+
+		t.Run("0012_sponsor_backfill_preserved", func(t *testing.T) {
+			caseDstDB, err := runLedgerCase(t, `INSERT INTO artifact_migrations (name, applied_at) VALUES ('0012_sponsor_backfill', '2026-06-15T12:00:00.000000000Z')`)
+			if err != nil {
+				t.Fatalf("expected migration with 0012_sponsor_backfill to succeed, got: %v", err)
+			}
+			steps, err := readPostgresLedgerSteps(ctx, caseDstDB, "artifact_migrations")
+			if err != nil {
+				t.Fatalf("read target artifact_migrations: %v", err)
+			}
+			if !steps["0012_sponsor_backfill"] {
+				t.Errorf("expected 0012_sponsor_backfill to be preserved in target artifact_migrations")
+			}
+		})
+
+		t.Run("0014_review_ladder_deferred_omitted", func(t *testing.T) {
+			caseDstDB, err := runLedgerCase(t, `DELETE FROM artifact_migrations WHERE name = '0014_review_ladder'`)
+			if err != nil {
+				t.Fatalf("expected migration with deferred 0014_review_ladder to succeed, got: %v", err)
+			}
+			steps, err := readPostgresLedgerSteps(ctx, caseDstDB, "artifact_migrations")
+			if err != nil {
+				t.Fatalf("read target artifact_migrations: %v", err)
+			}
+			if steps["0014_review_ladder"] {
+				t.Errorf("expected deferred 0014_review_ladder to be absent from target artifact_migrations after replace")
+			}
+		})
+
+		t.Run("missing_required_schema_step_refused", func(t *testing.T) {
+			caseDstDB, err := runLedgerCase(t, `DELETE FROM artifact_migrations WHERE name = '0016_review_requests'`)
+			if err == nil || !strings.Contains(err.Error(), "start the Hub once") || !strings.Contains(err.Error(), "0016_review_requests") {
+				t.Fatalf("expected missing schema step refusal, got: %v", err)
+			}
+			var n int
+			if qErr := caseDstDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n); qErr != nil || n != 0 {
+				t.Errorf("expected empty target after refusal, got users=%d err=%v", n, qErr)
+			}
+		})
+
+		t.Run("unknown_future_step_refused", func(t *testing.T) {
+			caseDstDB, err := runLedgerCase(t, `INSERT INTO webchat_migrations (name, completed_at) VALUES ('9999_future_step', '2026-06-15T12:00:00Z')`)
+			if err == nil || !strings.Contains(err.Error(), "newer scion") || !strings.Contains(err.Error(), "9999_future_step") {
+				t.Fatalf("expected newer scion refusal, got: %v", err)
+			}
+			var n int
+			if qErr := caseDstDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n); qErr != nil || n != 0 {
+				t.Errorf("expected empty target after refusal, got users=%d err=%v", n, qErr)
+			}
+		})
+	})
 }
 
 type phase1Seed struct {
@@ -378,6 +575,82 @@ func seedPhase1SQLiteSource(t *testing.T, ctx context.Context, path string) phas
 		t.Fatalf("seed webchat_thread: %v", err)
 	}
 
+	// Seed the remaining 12 non-ledger webchat_* tables (webchat_migrations is
+	// populated by wcStore.Init()).
+	tsRFC := seed.activityTime.Format(time.RFC3339Nano)
+	tsArt := seed.artifactTime.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	webchatSeeds := []struct {
+		name string
+		sql  string
+		args []any
+	}{
+		{
+			"webchat_conversation_context",
+			`INSERT INTO webchat_conversation_context (user_id, project_id, agent_id, last_channel, last_message_at) VALUES (?, ?, ?, ?, ?)`,
+			[]any{seed.user1ID.String(), seed.projectRef, "agent-p1", "web", tsRFC},
+		},
+		{
+			"webchat_thread_prefs",
+			`INSERT INTO webchat_thread_prefs (user_id, project_id, agent_id, visibility_mode, show_state_changes, show_agent_to_agent, muted) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			[]any{seed.user1ID.String(), seed.projectRef, "agent-p1", "all", 1, 1, 1},
+		},
+		{
+			"webchat_topic",
+			`INSERT INTO webchat_topic (id, project_id, name, is_general, default_agent, conversation_id, created_by, created_at, last_message_id, last_activity_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"topic-p3", seed.projectRef, "general", 1, "agent-p1", "conv-p3", seed.user1ID.String(), tsRFC, "msg-p1", tsRFC},
+		},
+		{
+			"webchat_read_state",
+			`INSERT INTO webchat_read_state (user_id, conversation_key, last_read_message_id, last_read_at, pinned, muted) VALUES (?, ?, ?, ?, ?, ?)`,
+			[]any{seed.user1ID.String(), "topic:topic-p3", "msg-p1", tsRFC, 1, 1},
+		},
+		{
+			"webchat_user_prefs",
+			`INSERT INTO webchat_user_prefs (user_id, space_sort_mode, space_order, thread_sort_mode, thread_order, thread_groups, thread_groups_migrated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			[]any{seed.user1ID.String(), "activity", `["p1"]`, "activity", `["t1"]`, `[]`, tsRFC},
+		},
+		{
+			"webchat_dm",
+			`INSERT INTO webchat_dm (conversation_key, participant_id, peer_id, peer_kind, last_message_id, last_activity_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			[]any{"dm:u1:u2", seed.user1ID.String(), seed.user2ID.String(), "user", "msg-p1", tsRFC},
+		},
+		{
+			"webchat_attachment",
+			`INSERT INTO webchat_attachment (id, project_id, filename, mime_type, size, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"att-p3", seed.projectRef, "notes.txt", "text/plain", int64(4096), seed.user1ID.String(), tsRFC},
+		},
+		{
+			"webchat_message_attachment",
+			`INSERT INTO webchat_message_attachment (message_id, attachment_id) VALUES (?, ?)`,
+			[]any{"msg-p1", "att-p3"},
+		},
+		{
+			"webchat_message_ext",
+			`INSERT INTO webchat_message_ext (message_id, reply_to_id, edited_at, deleted_at) VALUES (?, ?, ?, ?)`,
+			[]any{"msg-p1", "msg-p0", tsRFC, nil},
+		},
+		{
+			"webchat_mention",
+			`INSERT INTO webchat_mention (user_id, conversation_key, message_id) VALUES (?, ?, ?)`,
+			[]any{seed.user2ID.String(), "topic:topic-p3", "msg-p1"},
+		},
+		{
+			"webchat_scheduled_message",
+			`INSERT INTO webchat_scheduled_message (id, sender_user_id, conversation_key, project_id, content, idempotency_key, fire_at, wake, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"sched-p3", seed.user1ID.String(), "topic:topic-p3", seed.projectRef, "hello later", "idem-p3", tsRFC, 1, "pending", tsRFC, tsRFC},
+		},
+		{
+			"webchat_message_star",
+			`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES (?, ?, ?, ?, ?)`,
+			[]any{seed.user1ID.String(), "msg-p1", "topic:topic-p3", seed.projectRef, tsRFC},
+		},
+	}
+	for _, s := range webchatSeeds {
+		if _, err := db.ExecContext(ctx, s.sql, s.args...); err != nil {
+			t.Fatalf("seed %s: %v", s.name, err)
+		}
+	}
+
 	art := &artifacts.Artifact{
 		ID:         seed.artifactID,
 		ScopeKind:  "project",
@@ -398,14 +671,77 @@ func seedPhase1SQLiteSource(t *testing.T, ctx context.Context, path string) phas
 		EntryPath:     "README.md",
 		Note:          "initial",
 		TotalBytes:    128,
-		FileCount:     0,
+		FileCount:     1,
 		CreatedByKind: "user",
 		CreatedByRef:  seed.user1ID.String(),
 		CreatedAt:     seed.artifactTime,
 		State:         "ready",
 	}
-	if err := artStore.CreatePublished(ctx, art, ver, nil, nil); err != nil {
-		t.Fatalf("seed artifact + artifact_version: %v", err)
+	files := []artifacts.File{
+		{
+			VersionID: seed.versionID,
+			Path:      "README.md",
+			Size:      128,
+			SHA256:    strings.Repeat("a", 64),
+			MediaType: "text/markdown",
+		},
+	}
+	if err := artStore.CreatePublished(ctx, art, ver, files, nil); err != nil {
+		t.Fatalf("seed artifact + artifact_version + artifact_file: %v", err)
+	}
+
+	// Seed the remaining 8 non-ledger artifact* tables (artifact_migrations is
+	// populated by artStore.Init()).
+	artifactSeeds := []struct {
+		name string
+		sql  string
+		args []any
+	}{
+		{
+			"artifact_blob",
+			`INSERT INTO artifact_blob (sha256, touched_at, unreferenced_since, generation) VALUES (?, ?, ?, ?)`,
+			[]any{strings.Repeat("a", 64), tsArt, nil, int64(42)},
+		},
+		{
+			"artifact_event",
+			`INSERT INTO artifact_event (id, artifact_id, at, action, actor_kind, actor_ref, authority, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"evt-p3", seed.artifactID, tsArt, "publish", "user", seed.user1ID.String(), "owner", `{"seq":1}`},
+		},
+		{
+			"artifact_delivery_redemption",
+			`INSERT INTO artifact_delivery_redemption (nonce, redeemed_at) VALUES (?, ?)`,
+			[]any{"nonce-p3", tsArt},
+		},
+		{
+			"artifact_grant",
+			`INSERT INTO artifact_grant (id, artifact_id, subject_kind, subject_ref, permission, created_by_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"grant-p3", seed.artifactID, "user", seed.user2ID.String(), "read", seed.user1ID.String(), tsArt},
+		},
+		{
+			"artifact_message_ref",
+			`INSERT INTO artifact_message_ref (message_id, artifact_id, seq) VALUES (?, ?, ?)`,
+			[]any{"msg-p1", seed.artifactID, 1},
+		},
+		{
+			"artifact_review_session",
+			`INSERT INTO artifact_review_session (artifact_id, principal_kind, principal_ref, session_id, base_seq, started_at, last_seen_at, last_edit_at, dirty) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{seed.artifactID, "user", seed.user2ID.String(), "sess-p3", 1, tsArt, tsArt, tsArt, 1},
+		},
+		{
+			"artifact_review_draft",
+			`INSERT INTO artifact_review_draft (artifact_id, principal_kind, principal_ref, rev, base_seq, entry_path, body, note, created_at, updated_at, client_saved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{seed.artifactID, "user", seed.user2ID.String(), 1, 1, "README.md", "draft body", "draft note", tsArt, tsArt, tsArt},
+		},
+		{
+			"artifact_review_request",
+			`INSERT INTO artifact_review_request (id, artifact_id, reviewer_kind, reviewer_ref, requester_kind, requester_ref, requested_seq, note, access, state, response_note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"revreq-p3", seed.artifactID, "user", seed.user2ID.String(), "user", seed.user1ID.String(), 1, "please review", "comment", "open", "", tsArt, tsArt},
+		},
+	}
+	for _, s := range artifactSeeds {
+		if _, err := db.ExecContext(ctx, s.sql, s.args...); err != nil {
+			t.Fatalf("seed %s: %v", s.name, err)
+		}
 	}
 
 	return seed

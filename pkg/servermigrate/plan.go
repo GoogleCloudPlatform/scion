@@ -39,6 +39,7 @@ type ColumnMeta struct {
 	Name       string
 	DataType   string
 	IsNullable bool
+	HasDefault bool
 	Ordinal    int
 }
 
