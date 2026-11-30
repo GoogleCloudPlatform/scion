@@ -185,4 +185,157 @@ describe('scion-page-profile-slack', () => {
       })
     );
   });
+
+  it('ignores re-entrant submit while a verification request is already in flight', async () => {
+    window.history.replaceState({}, '', '/profile/slack?code=DBL123');
+    let resolveFetch!: (resp: Response) => void;
+    const fetchMock = vi.fn(
+      (_url: string | URL | Request, _init?: RequestInit): Promise<Response> =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-page-profile-slack') as ScionPageProfileSlack;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const form = el.shadowRoot!.querySelector('form.code-form') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    resolveFetch(
+      new Response(JSON.stringify({ status: 'confirmed' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('.result-success')).not.toBeNull();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats an empty 200 response body as success without tripping the error handler', async () => {
+    window.history.replaceState({}, '', '/profile/slack?code=EMP200');
+    const fetchMock = vi.fn(
+      (_url: string | URL | Request, _init?: RequestInit): Promise<Response> =>
+        Promise.resolve(new Response(null, { status: 200 }))
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-page-profile-slack') as ScionPageProfileSlack;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const form = el.shadowRoot!.querySelector('form.code-form') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('.result-success')).not.toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('.result-error')).toBeNull();
+  });
+
+  it('does not show confirm-notice for short/non-alphanumeric ?code= and keeps submit disabled', async () => {
+    window.history.replaceState({}, '', '/profile/slack?code=ab!1');
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-page-profile-slack') as ScionPageProfileSlack;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    const input = el.shadowRoot!.querySelector('sl-input') as HTMLElement & { value: string };
+    expect(input.value).toBe('AB1');
+    expect(input.getAttribute('label')).toBe('6-character verification code');
+    expect(el.shadowRoot!.querySelector('.confirm-notice')).toBeNull();
+    const button = el.shadowRoot!.querySelector('sl-button[type="submit"]') as HTMLElement;
+    expect(button.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('clears confirm-notice and stale error banner when the user edits the code input', async () => {
+    window.history.replaceState({}, '', '/profile/slack?code=PRE123');
+    const fetchMock = vi.fn(
+      (_url: string | URL | Request, _init?: RequestInit): Promise<Response> =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { code: 'not_found', message: 'bad code' } }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-page-profile-slack') as ScionPageProfileSlack;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const notice = el.shadowRoot!.querySelector('.confirm-notice');
+    expect(notice?.getAttribute('role')).toBe('status');
+
+    const input = el.shadowRoot!.querySelector('sl-input') as HTMLElement & { value: string };
+    input.value = 'ABC123';
+    input.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.confirm-notice')).toBeNull();
+
+    const form = el.shadowRoot!.querySelector('form.code-form') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => {
+      const errBanner = el.shadowRoot!.querySelector('.result-error');
+      expect(errBanner).not.toBeNull();
+      expect(errBanner!.getAttribute('role')).toBe('alert');
+    });
+
+    input.value = 'ABC12';
+    input.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.result-error')).toBeNull();
+  });
+
+  it('validates short code on submit without calling fetch and handles rejected network fetch', async () => {
+    window.history.replaceState({}, '', '/profile/slack');
+    const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError('network down'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-page-profile-slack') as ScionPageProfileSlack;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const input = el.shadowRoot!.querySelector('sl-input') as HTMLElement & { value: string };
+    input.value = 'ABC';
+    input.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+
+    const form = el.shadowRoot!.querySelector('form.code-form') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await el.updateComplete;
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    const shortErr = el.shadowRoot!.querySelector('.result-error');
+    expect(shortErr?.getAttribute('role')).toBe('alert');
+    expect(shortErr?.textContent).toContain('Please enter the full 6-character code.');
+
+    input.value = 'NET123';
+    input.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => {
+      const netErr = el.shadowRoot!.querySelector('.result-error');
+      expect(netErr?.getAttribute('role')).toBe('alert');
+      expect(netErr?.textContent).toContain('Failed to connect to the server. Please try again.');
+    });
+
+    const icons = [...el.shadowRoot!.querySelectorAll('sl-icon')];
+    expect(icons.length).toBeGreaterThan(0);
+    for (const icon of icons) {
+      expect(icon.getAttribute('aria-hidden')).toBe('true');
+    }
+  });
 });

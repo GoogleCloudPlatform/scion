@@ -98,4 +98,33 @@ describe('scion-profile-shell template detail support', () => {
     const templatesLink = nav.shadowRoot!.querySelector('a[href="/profile/templates"]');
     expect(templatesLink?.classList.contains('active')).toBe(true);
   });
+
+  it.each([
+    ['/profile/telegram', 'Telegram'],
+    ['/profile/teams', 'Microsoft Teams'],
+    ['/profile/discord', 'Discord'],
+    ['/profile/slack', 'Slack'],
+    ['/profile/slack?code=ABC123', 'Slack'],
+    ['/profile/slack/', 'Slack'],
+    ['/profile/discord#top', 'Discord'],
+  ])('sets header pageTitle and document.title for chat-linking route %s', async (path, title) => {
+    const el = await mount(path);
+    const header = el.shadowRoot!.querySelector('scion-header') as HTMLElement & {
+      pageTitle: string;
+    };
+    expect(header.pageTitle).toBe(title);
+    expect(document.title).toBe(`${title} — Profile — Scion`);
+  });
+
+  it.each(['/profile', '/profile/', '/profile/unknown'])(
+    'avoids duplicating Profile in document.title for %s',
+    async (path) => {
+      const el = await mount(path);
+      const header = el.shadowRoot!.querySelector('scion-header') as HTMLElement & {
+        pageTitle: string;
+      };
+      expect(header.pageTitle).toBe('Profile');
+      expect(document.title).toBe('Profile — Scion');
+    }
+  );
 });

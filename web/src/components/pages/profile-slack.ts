@@ -65,7 +65,7 @@ export class ScionPageProfileSlack extends LitElement {
       });
 
       if (resp.ok) {
-        await resp.json();
+        await resp.json().catch(() => null);
         this._status = 'success';
         this._message =
           'Slack account linked successfully! You can close this page and return to Slack.';
@@ -177,6 +177,19 @@ export class ScionPageProfileSlack extends LitElement {
       flex: 0 0 auto;
     }
 
+    .code-input sl-input::part(form-control-label) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
     .code-input sl-input::part(input) {
       font-family: monospace;
       font-size: 1.25rem;
@@ -220,10 +233,16 @@ export class ScionPageProfileSlack extends LitElement {
       .replace(/[^A-Z0-9]/g, '')
       .slice(0, 6);
     input.value = this._code;
+    this._prefilledFromLink = false;
+    if (this._status === 'error' || this._status === 'success') {
+      this._status = 'idle';
+      this._message = '';
+    }
   }
 
   private async _handleSubmit(e: Event): Promise<void> {
     e.preventDefault();
+    if (this._status === 'submitting') return;
     if (this._code.length !== 6) {
       this._status = 'error';
       this._message = 'Please enter the full 6-character code.';
@@ -244,7 +263,7 @@ export class ScionPageProfileSlack extends LitElement {
 
       <div class="settings-card">
         <h2 class="section-title">
-          <sl-icon name="link-45deg"></sl-icon>
+          <sl-icon name="link-45deg" aria-hidden="true"></sl-icon>
           Link Slack Account
         </h2>
 
@@ -260,8 +279,8 @@ export class ScionPageProfileSlack extends LitElement {
 
         ${this._prefilledFromLink && this._status !== 'success'
           ? html`
-              <div class="confirm-notice">
-                <sl-icon name="info-circle"></sl-icon>
+              <div class="confirm-notice" role="status">
+                <sl-icon name="info-circle" aria-hidden="true"></sl-icon>
                 <span>
                   Confirm that you requested this link in Slack, review the code below, and click
                   <strong>Link Slack Account</strong> to continue.
@@ -273,6 +292,7 @@ export class ScionPageProfileSlack extends LitElement {
         <form class="code-form" @submit=${this._handleSubmit}>
           <div class="code-input">
             <sl-input
+              label="6-character verification code"
               placeholder="XXXXXX"
               maxlength="6"
               size="large"
@@ -294,16 +314,16 @@ export class ScionPageProfileSlack extends LitElement {
 
         ${this._status === 'success'
           ? html`
-              <div class="result-message result-success">
-                <sl-icon name="check-circle"></sl-icon>
+              <div class="result-message result-success" role="status">
+                <sl-icon name="check-circle" aria-hidden="true"></sl-icon>
                 ${this._message}
               </div>
             `
           : nothing}
         ${this._status === 'error'
           ? html`
-              <div class="result-message result-error">
-                <sl-icon name="exclamation-circle"></sl-icon>
+              <div class="result-message result-error" role="alert">
+                <sl-icon name="exclamation-circle" aria-hidden="true"></sl-icon>
                 ${this._message}
               </div>
             `

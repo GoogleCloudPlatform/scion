@@ -200,7 +200,7 @@ func TestChatLinkStore_ConsumePending(t *testing.T) {
 
 	_, _ = store.VerifyCode(ctx, "CON001", chatlinkcode.ProviderTelegram, "scion-user-1", "user@example.com")
 
-	store.ConsumePending(ctx, chatlinkcode.ProviderTelegram, "tg-user-1")
+	require.NoError(t, store.ConsumePending(ctx, chatlinkcode.ProviderTelegram, "tg-user-1"))
 
 	status, _, _ := store.GetStatusByUser(ctx, chatlinkcode.ProviderTelegram, "tg-user-1")
 	assert.Equal(t, "not_found", status)
@@ -340,4 +340,39 @@ func TestChatLinkStore_ConcurrentVerify_AtomicUpdate(t *testing.T) {
 	// state transition (via the conditional UPDATE), and all others either see
 	// the confirmed state or get code_not_found.
 	assert.Greater(t, successCount, 0, "at least one concurrent verify should succeed")
+}
+
+func TestSlackLinkService_FallsBackToInMemory_OnStoreError(t *testing.T) {
+	client := enttest.NewClient(t)
+	require.NoError(t, client.Close())
+
+	svc := NewSlackLinkService()
+	defer svc.Close()
+	svc.SetStore(NewChatLinkStore(client))
+
+	svc.RegisterCode("FBK001", "slack-user-fallback")
+
+	svc.mu.Lock()
+	_, inMem := svc.pending["FBK001"]
+	svc.mu.Unlock()
+	require.True(t, inMem, "failed DB RegisterCode should fall back to in-memory map")
+
+	uid, reason := svc.VerifyCode("FBK001", "user-1", "user@test.com")
+	assert.Empty(t, reason)
+	assert.Equal(t, "slack-user-fallback", uid)
+
+	status, userID, email := svc.GetStatusBySlackUser("slack-user-fallback")
+	assert.Equal(t, "confirmed", status)
+	assert.Equal(t, "user-1", userID)
+	assert.Equal(t, "user@test.com", email)
+
+	svc.ConsumePending("slack-user-fallback")
+
+	status, _, _ = svc.GetStatusBySlackUser("slack-user-fallback")
+	assert.Equal(t, "not_found", status)
+
+	svc.mu.Lock()
+	_, stillInMem := svc.pending["FBK001"]
+	svc.mu.Unlock()
+	require.False(t, stillInMem, "failed DB ConsumePending should fall back to deleting the in-memory entry")
 }
