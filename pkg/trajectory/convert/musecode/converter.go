@@ -209,7 +209,7 @@ type rawRunEvent struct {
 	Text             kit.FlexString  `json:"text"`
 	Summary          kit.FlexString  `json:"summary"`
 	Phase            kit.FlexString  `json:"phase"`
-	Model            kit.FlexString  `json:"model"`
+	Model            json.RawMessage `json:"model"`
 	Status           kit.FlexString  `json:"status"`
 	Error            kit.FlexString  `json:"error"`
 	ToolCalls        json.RawMessage `json:"tool_calls"`
@@ -507,7 +507,7 @@ func (fs *fileState) handleRunPayload(sess *kit.Session, env *rawEnvelope, paylo
 	sourceRecID := kit.CapIdentifier(strings.TrimSpace(string(payload.SourceRunRecordID)), kit.DefaultMaxIdentifierBytes)
 
 	if sourceRecID != "" {
-		rrKey := sess.SessionID + "\x00" + runID + "\x00" + sourceRecID
+		rrKey := sess.SessionID + "\x00" + sourceRecID
 		if fs.rs.seenRunRecordIDs.Has(rrKey) {
 			sess.AddStat("duplicate_run_records_skipped", 1)
 			return nil
@@ -619,7 +619,7 @@ func (fs *fileState) handleRunPayload(sess *kit.Session, env *rawEnvelope, paylo
 		return fs.handleModelCompleted(sess, runID, sourceRecID, envID, ts, payloadSchemaVer, &ev)
 
 	case "automated_review_completed":
-		return fs.handleAutomatedReviewCompleted(sess, runID, sourceRecID, envID, ts, payloadSchemaVer, &ev)
+		return fs.handleAutomatedReviewCompleted(sess, sourceRecID, envID, ts, payloadSchemaVer, &ev)
 
 	case "tool_result":
 		return fs.handleToolResults(sess, runID, ts, []rawToolResult{{
@@ -661,7 +661,7 @@ func (fs *fileState) handleModelCompleted(
 		return err
 	}
 
-	evModel := kit.CapIdentifier(strings.TrimSpace(string(ev.Model)), kit.DefaultMaxIdentifierBytes)
+	evModel := decodeEventModel(ev.Model)
 	if evModel != "" {
 		fs.currentModel = evModel
 		if sess.DefaultModel == "" {
@@ -672,7 +672,7 @@ func (fs *fileState) handleModelCompleted(
 		ps.modelName = fs.currentModel
 	}
 
-	dedupeKey := buildMuseDedupeKey(runID, sourceRecID, envID, sess.SessionID, fs.lineNo)
+	dedupeKey := buildMuseDedupeKey(sourceRecID, envID, sess.SessionID, fs.lineNo)
 	usageRec, metrics, malformedErr := fs.decodeUsage(sess, dedupeKey, ts, evModel, ev, payloadSchemaVer)
 	if malformedErr != nil {
 		sess.RecordParseError(malformedErr.Error())
@@ -701,7 +701,7 @@ func (fs *fileState) handleModelCompleted(
 
 func (fs *fileState) handleAutomatedReviewCompleted(
 	sess *kit.Session,
-	runID, sourceRecID, envID, ts string,
+	sourceRecID, envID, ts string,
 	payloadSchemaVer int64,
 	ev *rawRunEvent,
 ) error {
@@ -709,12 +709,12 @@ func (fs *fileState) handleAutomatedReviewCompleted(
 		return err
 	}
 
-	evModel := kit.CapIdentifier(strings.TrimSpace(string(ev.Model)), kit.DefaultMaxIdentifierBytes)
+	evModel := decodeEventModel(ev.Model)
 	if evModel != "" && sess.DefaultModel == "" {
 		sess.DefaultModel = evModel
 	}
 
-	dedupeKey := buildMuseDedupeKey(runID, sourceRecID, envID, sess.SessionID, fs.lineNo)
+	dedupeKey := buildMuseDedupeKey(sourceRecID, envID, sess.SessionID, fs.lineNo)
 	usageRec, metrics, malformedErr := fs.decodeUsage(sess, dedupeKey, ts, evModel, ev, payloadSchemaVer)
 	if malformedErr != nil {
 		sess.RecordParseError(malformedErr.Error())
@@ -954,8 +954,17 @@ func (fs *fileState) decodeUsage(
 		return nil, nil, nil
 	}
 
-	modelStr := kit.FirstNonEmpty(evModel, fs.currentModel, sess.DefaultModel)
-	model, modelSource := kit.ResolveModel(modelStr)
+	var model, modelSource string
+	if evModel != "" {
+		model = evModel
+		modelSource = telemetrycontract.ModelSourceEvent
+	} else if fallback := kit.FirstNonEmpty(fs.currentModel, sess.DefaultModel); fallback != "" {
+		model = fallback
+		modelSource = telemetrycontract.ModelSourceUnknown
+	} else {
+		model = "unknown"
+		modelSource = telemetrycontract.ModelSourceUnknown
+	}
 
 	rec := telemetrycontract.UsageRecordInput{
 		SessionID:   sess.SessionID,
@@ -1118,19 +1127,49 @@ func buildATIFMetrics(rec *telemetrycontract.UsageRecordInput, costUSD *float64)
 }
 
 // buildMuseDedupeKey builds an injective, run-wide dedupe_key starting with
-// "muse-code:" (required by ValidateUsageRecordLine). Distinct tag prefixes
-// prevent collisions across fallback tiers even if raw IDs contain ":" or "%".
-func buildMuseDedupeKey(runID, sourceRecID, envID, sessionID string, lineNo int) string {
+// "muse-code:" (required by ValidateUsageRecordLine). It keys on
+// source_run_record_id alone when present (matching t3code) so records copied
+// across observer/review paths under different run_ids or envelope IDs are
+// never double-counted. Distinct tag prefixes prevent collisions across
+// fallback tiers even if raw IDs contain ":" or "%".
+func buildMuseDedupeKey(sourceRecID, envID, sessionID string, lineNo int) string {
 	switch {
-	case runID != "" && sourceRecID != "":
-		return kit.BuildDedupeKey(HarnessName, "run", runID, sourceRecID)
-	case runID != "" && envID != "":
-		return kit.BuildDedupeKey(HarnessName, "run_env", runID, envID)
+	case sourceRecID != "":
+		return kit.BuildDedupeKey(HarnessName, "src", sourceRecID)
 	case envID != "":
 		return kit.BuildDedupeKey(HarnessName, "env", envID)
 	default:
 		return kit.BuildDedupeKey(HarnessName, "pos", sessionID, strconv.Itoa(lineNo))
 	}
+}
+
+// decodeEventModel extracts an event's model identifier type-tolerantly,
+// accepting either a JSON string ("muse-spark-1.2") or an object carrying
+// model_id ({"model_id": "muse-spark-review"}), matching t3code's
+// provider-muse schema. Returns "" for missing, empty, or other JSON types.
+func decodeEventModel(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err == nil {
+			if s = strings.TrimSpace(s); s != "" {
+				return kit.CapIdentifier(s, kit.DefaultMaxIdentifierBytes)
+			}
+		}
+		return ""
+	}
+	var obj struct {
+		ModelID kit.FlexString `json:"model_id"`
+	}
+	if kit.DecodeJSONObjectIfObject(trimmed, &obj) {
+		if s := strings.TrimSpace(string(obj.ModelID)); s != "" {
+			return kit.CapIdentifier(s, kit.DefaultMaxIdentifierBytes)
+		}
+	}
+	return ""
 }
 
 // parseMuseTimestamp parses Muse Code's recorded_at field, which is normally

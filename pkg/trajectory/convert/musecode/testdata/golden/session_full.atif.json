@@ -57,7 +57,7 @@
           "scion": {
             "cache_read": 250,
             "cache_write": 50,
-            "dedupe_key": "muse-code:run:run-001:rec-007",
+            "dedupe_key": "muse-code:src:rec-007",
             "input": 700,
             "input_derivation": "derived",
             "output": 120,
@@ -82,7 +82,7 @@
           "scion": {
             "cache_read": 600,
             "cache_write": 0,
-            "dedupe_key": "muse-code:run:run-001:rec-012",
+            "dedupe_key": "muse-code:src:rec-012",
             "input": 600,
             "input_derivation": "derived",
             "output": 150,
@@ -106,7 +106,7 @@
         "extra": {
           "scion": {
             "cache_read": 100,
-            "dedupe_key": "muse-code:run:run-001:rec-013",
+            "dedupe_key": "muse-code:src:rec-013",
             "input": 400,
             "input_derivation": "derived",
             "output": 50,

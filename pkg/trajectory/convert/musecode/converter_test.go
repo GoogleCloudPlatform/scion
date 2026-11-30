@@ -292,8 +292,9 @@ func TestMuseCodeConverter_ReplayVersionsErrorsAndMalformed(t *testing.T) {
 	raw := readTestdata(t, "session_replay_and_versions.jsonl")
 	relPath := ".local/share/muse/sessions/2026/11/29/00000003-0000-4000-8000-000000000003/session.jsonl"
 
-	// Replay the same file across two generations + a forked copy path to prove
-	// run-wide dedupe_key uniqueness and single session_meta per session_id.
+	// Replay the same file across two generations to prove run-wide
+	// dedupe_key uniqueness, step-level replay dedupe, and single session_meta
+	// per session_id.
 	res := kittest.CheckConformance(t, musecode.New(), func() convert.Input {
 		return convert.Input{
 			Files: []convert.File{
@@ -311,6 +312,24 @@ func TestMuseCodeConverter_ReplayVersionsErrorsAndMalformed(t *testing.T) {
 	pe, ok := meta.Stats["parse_error"].(map[string]any)
 	if !ok || pe["count"] == nil {
 		t.Fatalf("expected stats.parse_error, got %+v", meta.Stats)
+	}
+
+	// Step-level replay dedupe: in-file duplicate (rec-v2-3 under a new
+	// envelope id) and generation-1 replay must NOT emit duplicate ATIF steps
+	// or inflate step metrics. Expected 4 distinct steps: started (user),
+	// resp-v2-1 (prompt_tokens=600), resp-v2-err (error, nil prompt_tokens),
+	// and resp-v2-nots (recorded_at=0, prompt_tokens=100) -> sum=700.
+	if len(res.Steps) != 4 {
+		t.Fatalf("len(Steps) = %d, want 4 (step-level replay dedupe failed): %+v", len(res.Steps), res.Steps)
+	}
+	var sumPromptTokens int64
+	for _, st := range res.Steps {
+		if st.Metrics != nil && st.Metrics.PromptTokens != nil {
+			sumPromptTokens += *st.Metrics.PromptTokens
+		}
+	}
+	if sumPromptTokens != 700 {
+		t.Fatalf("sum(Step.Metrics.PromptTokens) = %d, want 700 (duplicate step metrics emitted)", sumPromptTokens)
 	}
 
 	// Expect 3 usage records:
@@ -354,5 +373,115 @@ func TestMuseCodeConverter_OversizedLineDegradesAndPreservesMetrics(t *testing.T
 
 	if len(res.Usage) != 1 || res.Usage[0].Input == nil || *res.Usage[0].Input != 400 {
 		t.Fatalf("usage metrics not preserved on huge line: %+v", res.Usage)
+	}
+}
+
+func TestMuseCodeConverter_ObjectFormModelAndSourceTruthfulness(t *testing.T) {
+	withMeta := strings.Join([]string{
+		`{"schema_version":1,"id":"m1","stream":{"kind":"session","id":"sess-obj-model"},"sequence":1,"recorded_at":1795888800000000,"payload":{"kind":"metadata","record":{"model_id":"muse-spark-1.2","build":{"semver":"1.4.25-R9361.1"}}}}`,
+		`{"schema_version":1,"id":"m2","stream":{"kind":"session","id":"sess-obj-model"},"sequence":2,"recorded_at":1795888801000000,"payload":{"kind":"run","run_id":"r1","source_run_record_id":"sr-obj-1","event":{"kind":"model_completed","response_id":"resp-1","model":{"model_id":"muse-spark-object"},"usage":{"input_tokens":500,"cache_read_tokens":100,"output_tokens":40}}}}`,
+		`{"schema_version":1,"id":"m3","stream":{"kind":"session","id":"sess-obj-model"},"sequence":3,"recorded_at":1795888802000000,"payload_schema_version":3,"payload":{"kind":"run","run_id":"r1","source_run_record_id":"sr-obj-2","event":{"kind":"automated_review_completed","model":{"model_id":"review-model"},"summary":"Review OK","usage":{"input_tokens":300,"cache_read_tokens":50,"output_tokens":20}}}}`,
+		`{"schema_version":1,"id":"m4","stream":{"kind":"session","id":"sess-obj-model"},"sequence":4,"recorded_at":1795888803000000,"payload_schema_version":3,"payload":{"kind":"run","run_id":"r1","source_run_record_id":"sr-obj-3","event":{"kind":"automated_review_completed","model":{},"summary":"Review empty model obj","usage":{"input_tokens":200,"cache_read_tokens":0,"output_tokens":10}}}}`,
+	}, "\n") + "\n"
+
+	noMeta := `{"schema_version":1,"id":"n1","stream":{"kind":"session","id":"sess-no-meta"},"sequence":1,"recorded_at":1795888804000000,"payload":{"kind":"run","run_id":"r2","source_run_record_id":"sr-nometa-1","event":{"kind":"model_completed","response_id":"resp-n1","model":{"other":"ignored"},"usage":{"input_tokens":100,"output_tokens":10}}}}` + "\n"
+
+	res := kittest.CheckConformance(t, musecode.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".local/share/muse/sessions/2026/11/29/sess-obj-model/session.jsonl",
+					Generation:         0,
+					Reader:             strings.NewReader(withMeta),
+				},
+				{
+					NativeRelativePath: ".local/share/muse/sessions/2026/11/29/sess-no-meta/session.jsonl",
+					Generation:         0,
+					Reader:             strings.NewReader(noMeta),
+				},
+			},
+		}
+	}, nil)
+
+	if len(res.Usage) != 4 {
+		t.Fatalf("len(Usage) = %d, want 4: %+v", len(res.Usage), res.Usage)
+	}
+	byDedupe := map[string]telemetrycontract.UsageRecordInput{}
+	for _, u := range res.Usage {
+		byDedupe[u.DedupeKey] = u
+	}
+
+	u1 := byDedupe["muse-code:src:sr-obj-1"]
+	if u1.Model != "muse-spark-object" || u1.ModelSource != telemetrycontract.ModelSourceEvent {
+		t.Fatalf("model_completed object model = (%q, %q), want (muse-spark-object, event)", u1.Model, u1.ModelSource)
+	}
+	u2 := byDedupe["muse-code:src:sr-obj-2"]
+	if u2.Model != "review-model" || u2.ModelSource != telemetrycontract.ModelSourceEvent {
+		t.Fatalf("automated_review_completed object model = (%q, %q), want (review-model, event)", u2.Model, u2.ModelSource)
+	}
+	u3 := byDedupe["muse-code:src:sr-obj-3"]
+	if u3.Model != "muse-spark-object" || u3.ModelSource != telemetrycontract.ModelSourceUnknown {
+		t.Fatalf("empty object model fallback = (%q, %q), want (muse-spark-object, unknown)", u3.Model, u3.ModelSource)
+	}
+	u4 := byDedupe["muse-code:src:sr-nometa-1"]
+	if u4.Model != "unknown" || u4.ModelSource != telemetrycontract.ModelSourceUnknown {
+		t.Fatalf("no-meta object without model_id = (%q, %q), want (unknown, unknown)", u4.Model, u4.ModelSource)
+	}
+
+	// Verify ATIF step model_name on the object-form calls.
+	var sawObjModelStep, sawReviewModelStep bool
+	for _, st := range res.Steps {
+		if st.ModelName == nil {
+			continue
+		}
+		switch *st.ModelName {
+		case "muse-spark-object":
+			sawObjModelStep = true
+		case "review-model":
+			sawReviewModelStep = true
+		}
+	}
+	if !sawObjModelStep || !sawReviewModelStep {
+		t.Fatalf("expected ATIF steps with object-form model_name (muse-spark-object=%v, review-model=%v)", sawObjModelStep, sawReviewModelStep)
+	}
+}
+
+func TestMuseCodeConverter_ObserverAndReviewDedupeBySourceRecordID(t *testing.T) {
+	// Observer emits model_completed under run_id="obs-run-1" with
+	// source_run_record_id="shared:rec%1". Parent copies the same record into
+	// automated_review_completed under a different run_id="parent-run-1" and
+	// different envelope id. Keying on source_run_record_id alone must dedupe
+	// them to a single usage_record with an injective escaped key.
+	observerRaw := strings.Join([]string{
+		`{"schema_version":1,"id":"obs-env-1","stream":{"kind":"session","id":"sess-obs-1"},"sequence":1,"recorded_at":1795888801000000,"payload":{"kind":"run","run_id":"obs-run-1","source_run_record_id":"shared:rec%1","event":{"kind":"model_completed","response_id":"obs-resp-1","model":"muse-spark-review","usage":{"input_tokens":400,"cache_read_tokens":100,"output_tokens":50}}}}`,
+	}, "\n") + "\n"
+
+	parentRaw := strings.Join([]string{
+		`{"schema_version":1,"id":"parent-env-1","stream":{"kind":"session","id":"sess-parent-1"},"sequence":1,"recorded_at":1795888802000000,"payload_schema_version":3,"payload":{"kind":"run","run_id":"parent-run-1","source_run_record_id":"shared:rec%1","event":{"kind":"automated_review_completed","model":{"model_id":"muse-spark-review"},"summary":"Copied review","usage":{"input_tokens":400,"cache_read_tokens":100,"output_tokens":50}}}}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, musecode.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".local/share/muse/sessions/2026/11/29/sess-parent-1/session.jsonl",
+					Generation:         0,
+					Reader:             strings.NewReader(parentRaw),
+				},
+				{
+					NativeRelativePath: ".local/share/muse/sessions/2026/11/29/sess-parent-1/observers/sess-obs-1/session.jsonl",
+					Generation:         0,
+					Reader:             strings.NewReader(observerRaw),
+				},
+			},
+		}
+	}, nil)
+
+	if len(res.Usage) != 1 {
+		t.Fatalf("len(Usage) = %d, want 1 (observer/review copy double-counted): %+v", len(res.Usage), res.Usage)
+	}
+	wantKey := "muse-code:src:shared%3Arec%251"
+	if res.Usage[0].DedupeKey != wantKey {
+		t.Fatalf("DedupeKey = %q, want %q", res.Usage[0].DedupeKey, wantKey)
 	}
 }

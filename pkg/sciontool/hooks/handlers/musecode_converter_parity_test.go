@@ -65,11 +65,13 @@ func TestMuseCodeTrack1Track2PerModelParity(t *testing.T) {
 	h.Analytics = analytics
 
 	// Track 1: synthetic PostLLMCall hook payloads matching
-	// pkg/sciontool/hooks/dialects/testdata/muse-code/session-usage-1.4.25.jsonl:
-	//   - Turn 1 step 0: input=800, cache_read=200, cache_write=0, output=120, reasoning=40
-	//   - Turn 1 step 1 (cumulative in hook: input=2000, cache_read=800, cache_write=0, output=270, reasoning=70
-	//     -> per-step increment: input=1200, cache_read=600, cache_write=0, output=150, reasoning=30)
-	//   - Subagent turn: input=500, cache_read=50, cache_write=0, output=60, reasoning=0
+	// pkg/sciontool/hooks/dialects/testdata/muse-code/session-usage-1.4.25.jsonl
+	// with non-zero cache_write_tokens so parity defends the full
+	// input = input_tokens - cache_read - cache_write derivation:
+	//   - Turn 1 step 0: input=800, cache_read=200, cache_write=50, output=120, reasoning=40 (excl input=550)
+	//   - Turn 1 step 1 (cumulative in hook: input=2000, cache_read=800, cache_write=120, output=270, reasoning=70
+	//     -> per-step increment: input=1200, cache_read=600, cache_write=70, output=150, reasoning=30; excl input=530)
+	//   - Subagent turn: input=500, cache_read=50, cache_write=25, output=60, reasoning=0 (excl input=425)
 	hookPayloads := []map[string]interface{}{
 		{
 			"hook_event_name": "PostLLMCall",
@@ -85,7 +87,7 @@ func TestMuseCodeTrack1Track2PerModelParity(t *testing.T) {
 				"input_tokens":       float64(800),
 				"cache_read_tokens":  float64(200),
 				"cached_tokens":      float64(200),
-				"cache_write_tokens": float64(0),
+				"cache_write_tokens": float64(50),
 				"output_tokens":      float64(120),
 				"reasoning_tokens":   float64(40),
 			},
@@ -104,7 +106,7 @@ func TestMuseCodeTrack1Track2PerModelParity(t *testing.T) {
 				"input_tokens":       float64(2000),
 				"cache_read_tokens":  float64(800),
 				"cached_tokens":      float64(800),
-				"cache_write_tokens": float64(0),
+				"cache_write_tokens": float64(120),
 				"output_tokens":      float64(270),
 				"reasoning_tokens":   float64(70),
 			},
@@ -123,7 +125,7 @@ func TestMuseCodeTrack1Track2PerModelParity(t *testing.T) {
 				"input_tokens":       float64(500),
 				"cache_read_tokens":  float64(50),
 				"cached_tokens":      float64(50),
-				"cache_write_tokens": float64(0),
+				"cache_write_tokens": float64(25),
 				"output_tokens":      float64(60),
 				"reasoning_tokens":   float64(0),
 			},
@@ -180,13 +182,13 @@ func TestMuseCodeTrack1Track2PerModelParity(t *testing.T) {
 	rootCommon := strings.Join([]string{
 		`{"schema_version":1,"id":"e1","stream":{"kind":"session","id":"00000001-0000-4000-8000-000000000001"},"sequence":1,"recorded_at":1795888800000000,"payload":{"kind":"metadata","record":{"model_id":"muse-spark-1.2","build":{"semver":"1.4.25-R9361.1"}}}}`,
 		`{"schema_version":1,"id":"e2","stream":{"kind":"session","id":"00000001-0000-4000-8000-000000000001"},"sequence":2,"recorded_at":1795888801000000,"payload":{"kind":"run","run_id":"turn-001","source_run_record_id":"sr1","event":{"kind":"started","prompt":"Run step loop"}}}`,
-		`{"schema_version":1,"id":"e3","stream":{"kind":"session","id":"00000001-0000-4000-8000-000000000001"},"sequence":3,"recorded_at":1795888802000000,"payload":{"kind":"run","run_id":"turn-001","source_run_record_id":"sr2","event":{"kind":"model_completed","response_id":"resp_step0","model":"muse-spark-1.2","usage":{"input_tokens":800,"cache_read_tokens":200,"cache_write_tokens":0,"output_tokens":120,"reasoning_tokens":40}}}}`,
-		`{"schema_version":1,"id":"e4","stream":{"kind":"session","id":"00000001-0000-4000-8000-000000000001"},"sequence":4,"recorded_at":1795888803000000,"payload":{"kind":"run","run_id":"turn-001","source_run_record_id":"sr3","event":{"kind":"model_completed","response_id":"resp_step1","model":"muse-spark-1.2","usage":{"input_tokens":1200,"cache_read_tokens":600,"cache_write_tokens":0,"output_tokens":150,"reasoning_tokens":30}}}}`,
+		`{"schema_version":1,"id":"e3","stream":{"kind":"session","id":"00000001-0000-4000-8000-000000000001"},"sequence":3,"recorded_at":1795888802000000,"payload":{"kind":"run","run_id":"turn-001","source_run_record_id":"sr2","event":{"kind":"model_completed","response_id":"resp_step0","model":"muse-spark-1.2","usage":{"input_tokens":800,"cache_read_tokens":200,"cache_write_tokens":50,"output_tokens":120,"reasoning_tokens":40}}}}`,
+		`{"schema_version":1,"id":"e4","stream":{"kind":"session","id":"00000001-0000-4000-8000-000000000001"},"sequence":4,"recorded_at":1795888803000000,"payload":{"kind":"run","run_id":"turn-001","source_run_record_id":"sr3","event":{"kind":"model_completed","response_id":"resp_step1","model":"muse-spark-1.2","usage":{"input_tokens":1200,"cache_read_tokens":600,"cache_write_tokens":70,"output_tokens":150,"reasoning_tokens":30}}}}`,
 	}, "\n") + "\n"
 
 	subCommon := strings.Join([]string{
 		`{"schema_version":1,"id":"s1","stream":{"kind":"session","id":"00000002-0000-4000-8000-000000000002"},"sequence":1,"recorded_at":1795888804000000,"payload":{"kind":"metadata","record":{"model_id":"muse-spark-1.2","build":{"semver":"1.4.25-R9361.1"}}}}`,
-		`{"schema_version":1,"id":"s2","stream":{"kind":"session","id":"00000002-0000-4000-8000-000000000002"},"sequence":2,"recorded_at":1795888804500000,"payload":{"kind":"run","run_id":"sub-turn-001","source_run_record_id":"sub-sr1","event":{"kind":"model_completed","response_id":"resp_sub0","model":"muse-spark-1.2","usage":{"input_tokens":500,"cache_read_tokens":50,"cache_write_tokens":0,"output_tokens":60,"reasoning_tokens":0}}}}`,
+		`{"schema_version":1,"id":"s2","stream":{"kind":"session","id":"00000002-0000-4000-8000-000000000002"},"sequence":2,"recorded_at":1795888804500000,"payload":{"kind":"run","run_id":"sub-turn-001","source_run_record_id":"sub-sr1","event":{"kind":"model_completed","response_id":"resp_sub0","model":"muse-spark-1.2","usage":{"input_tokens":500,"cache_read_tokens":50,"cache_write_tokens":25,"output_tokens":60,"reasoning_tokens":0}}}}`,
 	}, "\n") + "\n"
 
 	reviewLine := `{"schema_version":1,"id":"e5","stream":{"kind":"session","id":"00000001-0000-4000-8000-000000000001"},"sequence":5,"recorded_at":1795888805000000,"payload_schema_version":3,"payload":{"kind":"run","run_id":"turn-001","source_run_record_id":"sr4","event":{"kind":"automated_review_completed","model":"muse-spark-review","summary":"ok","usage":{"input_tokens":400,"cache_read_tokens":100,"output_tokens":50,"reasoning_tokens":10}}}}` + "\n"
@@ -251,9 +253,9 @@ func TestMuseCodeTrack1Track2PerModelParity(t *testing.T) {
 	}
 
 	// Expected totals for muse-spark-1.2:
-	//   Calls=3, Input=(600+600+450)=1650, Output=(120+150+60)=330,
-	//   CacheRead=(200+600+50)=850, CacheWrite=0, Reasoning=(40+30+0)=70.
-	wantSpark := modelTotals{Calls: 3, Input: 1650, Output: 330, CacheRead: 850, CacheWrite: 0, Reasoning: 70}
+	//   Calls=3, Input=(550+530+425)=1505, Output=(120+150+60)=330,
+	//   CacheRead=(200+600+50)=850, CacheWrite=(50+70+25)=145, Reasoning=(40+30+0)=70.
+	wantSpark := modelTotals{Calls: 3, Input: 1505, Output: 330, CacheRead: 850, CacheWrite: 145, Reasoning: 70}
 	if got := t2Common["muse-spark-1.2"]; got != wantSpark {
 		t.Fatalf("muse-spark-1.2 totals = %+v, want %+v", got, wantSpark)
 	}

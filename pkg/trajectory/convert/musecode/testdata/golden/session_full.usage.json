@@ -1,7 +1,7 @@
 [
   {
     "session_id": "00000001-0000-4000-8000-000000000001",
-    "dedupe_key": "muse-code:run:run-001:rec-007",
+    "dedupe_key": "muse-code:src:rec-007",
     "event_ts": "2026-11-28T18:00:02.5Z",
     "model": "muse-spark-1.2",
     "model_source": "event",
@@ -20,7 +20,7 @@
   },
   {
     "session_id": "00000001-0000-4000-8000-000000000001",
-    "dedupe_key": "muse-code:run:run-001:rec-012",
+    "dedupe_key": "muse-code:src:rec-012",
     "event_ts": "2026-11-28T18:00:04.5Z",
     "model": "muse-spark-1.2",
     "model_source": "event",
@@ -39,7 +39,7 @@
   },
   {
     "session_id": "00000001-0000-4000-8000-000000000001",
-    "dedupe_key": "muse-code:run:run-001:rec-013",
+    "dedupe_key": "muse-code:src:rec-013",
     "event_ts": "2026-11-28T18:00:05Z",
     "model": "muse-spark-review",
     "model_source": "event",
