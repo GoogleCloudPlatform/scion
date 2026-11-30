@@ -34,7 +34,7 @@ func acquireDeliverLock(ctx context.Context, path string, sleep func(context.Con
 	if path == "" {
 		return func() {}, nil
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("open deliver lock %s: %w", path, err)
 	}

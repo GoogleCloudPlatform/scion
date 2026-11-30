@@ -169,8 +169,8 @@ func TestDeliveryFlush_SkipsInnerListOnContainerRuntimes(t *testing.T) {
 			}
 
 			lists, execs := countContainerCalls(t, logPath)
-			if lists != 3 || execs != 9 {
-				t.Fatalf("%s delivery flush counts: lists=%d execs=%d, want lists=3 execs=9", spec.name, lists, execs)
+			if lists != 3 || execs != 10 {
+				t.Fatalf("%s delivery flush counts: lists=%d execs=%d, want lists=3 execs=10", spec.name, lists, execs)
 			}
 		})
 	}

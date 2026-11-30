@@ -360,9 +360,8 @@ func (s *Server) canReadMessageDelivery(ctx context.Context, identity Identity, 
 
 	if isParticipant {
 		if token != nil {
-			if boundary := tokenBoundaryProject(token); boundary != "" && msg.ProjectID != boundary {
-				return false
-			}
+			ok, _ := s.newSelfScopeCheck(ctx, token, permInboxRead).decide(msg.ProjectID)
+			return ok
 		}
 		return true
 	}
@@ -378,13 +377,17 @@ func (s *Server) canReadMessageDelivery(ctx context.Context, identity Identity, 
 		if !authorizeDMRead(conv, identity.Type(), callerID) {
 			return false
 		}
+		if err := s.checkCrossProjectReadGate(ctx, conv, msg); err != nil {
+			return false
+		}
 	} else {
 		if err := s.checkGroupConversationAccess(ctx, identity, conv, ActionRead); err != nil {
 			return false
 		}
 	}
 	if token != nil {
-		if boundary := tokenBoundaryProject(token); boundary != "" && (conv.ProjectID == nil || *conv.ProjectID != boundary) {
+		ok, err := s.tokenMayReadConversation(ctx, token, s.newSelfScopeCheck(ctx, token, permInboxRead), conv)
+		if err != nil || !ok {
 			return false
 		}
 	}

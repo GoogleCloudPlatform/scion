@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 	"github.com/spf13/cobra"
 )
@@ -47,6 +48,7 @@ var (
 	deliverCapabilitiesFlag bool
 	deliverMessageIDs       []string
 	deliverInterrupt        bool
+	deliverNoReadyWait      bool
 	deliverDeadline         time.Duration
 	deliverSpecJSON         string
 	deliverInterruptKeys    []string
@@ -66,6 +68,7 @@ func init() {
 	deliverCmd.Flags().BoolVar(&deliverCapabilitiesFlag, "capabilities", false, "Print supported delivery capabilities as JSON and exit")
 	deliverCmd.Flags().StringArrayVar(&deliverMessageIDs, "message-id", nil, "Hub message ID(s) carried in this delivery (informational)")
 	deliverCmd.Flags().BoolVar(&deliverInterrupt, "interrupt", false, "Send interrupt keys before pasting")
+	deliverCmd.Flags().BoolVar(&deliverNoReadyWait, "no-ready-wait", false, "Skip the readiness wait before pasting (used for interrupts on verify=none harnesses)")
 	deliverCmd.Flags().DurationVar(&deliverDeadline, "deadline", defaultDeliverDeadline, "Overall deadline for readiness, paste, and confirmation")
 	deliverCmd.Flags().StringVar(&deliverSpecJSON, "spec-json", "", "JSON override for the delivery spec (same schema as SCION_HARNESS_DELIVERY)")
 	deliverCmd.Flags().StringArrayVar(&deliverInterruptKeys, "interrupt-key", nil, "Tmux key(s) to send when --interrupt is set")
@@ -107,11 +110,13 @@ func runDeliver(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	res := tmuxdeliver.DeliverVerified(ctx, spec, string(rawStdin), tmuxdeliver.VerifiedOptions{
-		Runner:           &sciontoolTmuxRunner{},
-		Interrupt:        deliverInterrupt,
-		InitRunPath:      initRunFilePath,
-		ReadyMarkerPath:  harnessReadyFilePath,
-		PromptEventsPath: promptEventsFilePath,
+		Runner:            &sciontoolTmuxRunner{},
+		Interrupt:         deliverInterrupt,
+		SkipReadyWait:     deliverNoReadyWait,
+		InitRunPath:       initRunFilePath,
+		ReadyMarkerPath:   harnessReadyFilePath,
+		ReadyTimedOutPath: readyTimedOutFilePath,
+		PromptEventsPath:  promptEventsFilePath,
 	})
 
 	b, err := json.Marshal(res)
@@ -145,6 +150,8 @@ func resolveDeliverVerifiedSpec(getenv func(string) string, specJSON string, int
 	if rawDel := strings.TrimSpace(getenv(state.HarnessDeliveryEnv)); rawDel != "" {
 		if parsed, err := state.ParseDeliverySpecEnv(rawDel); err == nil {
 			deliverySpec = parsed
+		} else {
+			log.Warn("sciontool deliver: failed to parse %s, using defaults (verify=none): %v", state.HarnessDeliveryEnv, err)
 		}
 	}
 	if strings.TrimSpace(specJSON) != "" {

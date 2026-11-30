@@ -36,10 +36,11 @@ import (
 // qualifying event and updates the prompt-events counter on prompt-submit and
 // model-start events. Variables only so tests can point them at a temp directory.
 var (
-	initRunFilePath      = state.HarnessInitRunFile
-	harnessReadyFilePath = state.HarnessReadyFile
-	promptEventsFilePath = state.HarnessPromptEventsFile
-	readyNowFn           = time.Now
+	initRunFilePath       = state.HarnessInitRunFile
+	harnessReadyFilePath  = state.HarnessReadyFile
+	promptEventsFilePath  = state.HarnessPromptEventsFile
+	readyTimedOutFilePath = state.HarnessReadyTimedOutFile
+	readyNowFn            = time.Now
 )
 
 // readinessFileMode is the mode of both files. init may run as root, and the
@@ -69,7 +70,7 @@ const promptEventsFileMaxBytes = 1024
 // its own ready marker. That only affects message delivery timing for that
 // agent's own harness.
 func writeInitRunFile(spec api.ReadySpec) (string, error) {
-	for _, p := range []string{harnessReadyFilePath, initRunFilePath, promptEventsFilePath} {
+	for _, p := range []string{harnessReadyFilePath, initRunFilePath, promptEventsFilePath, readyTimedOutFilePath} {
 		if err := removeNoFollow(p); err != nil {
 			log.Warn("Harness readiness: removing stale %s: %v", p, err)
 		}

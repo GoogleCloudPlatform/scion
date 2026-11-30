@@ -79,15 +79,17 @@ type VerifiedSpec struct {
 
 // VerifiedOptions configures DeliverVerified's I/O and clock dependencies.
 type VerifiedOptions struct {
-	Runner     Runner
-	Interrupt  bool
-	BufferName string
+	Runner        Runner
+	Interrupt     bool
+	SkipReadyWait bool
+	BufferName    string
 
-	InitRunPath      string
-	ReadyMarkerPath  string
-	PromptEventsPath string
-	LockPath         string
-	AgentInfoPath    string
+	InitRunPath       string
+	ReadyMarkerPath   string
+	ReadyTimedOutPath string
+	PromptEventsPath  string
+	LockPath          string
+	AgentInfoPath     string
 
 	// IsBusy overrides local agent-info.json busy detection when non-nil.
 	IsBusy func() bool
@@ -146,6 +148,10 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 	readyMarkerPath := opts.ReadyMarkerPath
 	if readyMarkerPath == "" {
 		readyMarkerPath = state.HarnessReadyFile
+	}
+	readyTimedOutPath := opts.ReadyTimedOutPath
+	if readyTimedOutPath == "" {
+		readyTimedOutPath = state.HarnessReadyTimedOutFile
 	}
 	promptEventsPath := opts.PromptEventsPath
 	if promptEventsPath == "" {
@@ -209,24 +215,35 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		res.Attempts = attempt
 
-		// 1. Wait for readiness (ms precision).
-		readyStart := now()
-		readyOK, nonce := waitReadyInContainer(ctx, opts.Runner, spec, initRunPath, readyMarkerPath, readyPoll, now, sleep)
-		totalReady += now().Sub(readyStart)
-		res.ReadyMS = totalReady.Milliseconds()
-		if !readyOK {
-			if ctx.Err() != nil {
-				res.Outcome = OutcomeNotReadyTimeout
-				res.Stage = StageReady
-				return res
+		// 1. Wait for readiness (ms precision), unless SkipReadyWait is set
+		// (e.g. interrupt on verify=none).
+		var nonce string
+		if opts.SkipReadyWait {
+			if raw, ok := readRegularFileBounded(initRunPath, maxReadFileBytes); ok {
+				if run, parsed := state.ParseInitRunSpec(raw); parsed {
+					nonce = run.Nonce
+				}
 			}
-			if verifyMode != state.DeliveryVerifyNone {
-				// Never paste blind when verification is enabled (design §3.3).
-				res.Outcome = OutcomeNotReadyTimeout
-				res.Stage = StageReady
-				return res
+		} else {
+			readyStart := now()
+			var readyOK bool
+			readyOK, nonce = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, initRunPath, readyMarkerPath, readyTimedOutPath, readyPoll, now, sleep)
+			totalReady += now().Sub(readyStart)
+			res.ReadyMS = totalReady.Milliseconds()
+			if !readyOK {
+				if ctx.Err() != nil {
+					res.Outcome = OutcomeNotReadyTimeout
+					res.Stage = StageReady
+					return res
+				}
+				if verifyMode != state.DeliveryVerifyNone {
+					// Never paste blind when verification is enabled (design §3.3).
+					res.Outcome = OutcomeNotReadyTimeout
+					res.Stage = StageReady
+					return res
+				}
+				// verify == "none": preserve legacy blind-paste-on-timeout behavior.
 			}
-			// verify == "none": preserve legacy blind-paste-on-timeout behavior.
 		}
 
 		// 2. Acquire cross-process delivery lock.
@@ -356,7 +373,8 @@ func waitReadyInContainer(
 	ctx context.Context,
 	runner Runner,
 	spec VerifiedSpec,
-	initRunPath, readyMarkerPath string,
+	verifyMode string,
+	initRunPath, readyMarkerPath, readyTimedOutPath string,
 	pollInterval time.Duration,
 	now func() time.Time,
 	sleep func(context.Context, time.Duration) bool,
@@ -400,6 +418,19 @@ func waitReadyInContainer(
 		}
 	}
 
+	// Under verify=none in hook mode, match broker-side WaitRunTimedOut: if an
+	// earlier delivery for this init-run nonce already timed out and the ready
+	// marker is still absent, do not re-wait the full deadline.
+	if verifyMode == state.DeliveryVerifyNone && strategy == state.ReadyStrategyHook && nonce != "" {
+		if _, readyNow := readReadyMarkerTime(readyMarkerPath, nonce); !readyNow {
+			if rawTO, ok := readRegularFileBounded(readyTimedOutPath, maxReadFileBytes); ok {
+				if toNonce, parsed := state.ParseReadyMarker(rawTO); parsed && toNonce == nonce {
+					return false, nonce
+				}
+			}
+		}
+	}
+
 	start := now()
 	deadline := start.Add(timeout)
 
@@ -426,25 +457,22 @@ func waitReadyInContainer(
 					}
 					return true, nonce
 				}
-			} else {
+			} else if sessionCreated > 0 {
 				// Delay / idle strategy: wait until session_created + settle.
-				if sessionCreated > 0 {
-					elapsed := now().Sub(time.Unix(sessionCreated, 0))
-					if elapsed >= settle {
-						return true, nonce
-					}
-					remSettle := settle - elapsed
-					remDeadline := deadline.Sub(now())
-					if remDeadline <= 0 {
-						return false, nonce
-					}
-					if !sleep(ctx, min(remSettle, remDeadline)) {
-						return false, nonce
-					}
-					// Re-check on next iteration.
-					continue
+				elapsed := now().Sub(time.Unix(sessionCreated, 0))
+				if elapsed >= settle {
+					return true, nonce
 				}
-				return true, nonce
+				remSettle := settle - elapsed
+				remDeadline := deadline.Sub(now())
+				if remDeadline <= 0 {
+					return false, nonce
+				}
+				if !sleep(ctx, min(remSettle, remDeadline)) {
+					return false, nonce
+				}
+				// Re-check on next iteration.
+				continue
 			}
 		}
 
@@ -453,6 +481,9 @@ func waitReadyInContainer(
 		}
 		rem := deadline.Sub(now())
 		if rem <= 0 {
+			if verifyMode == state.DeliveryVerifyNone && strategy == state.ReadyStrategyHook && nonce != "" && readyTimedOutPath != "" {
+				_ = os.WriteFile(readyTimedOutPath, []byte(state.FormatReadyMarker(nonce)), 0o644)
+			}
 			return false, nonce
 		}
 		if !sleep(ctx, min(pollInterval, rem)) {

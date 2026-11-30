@@ -1689,7 +1689,12 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 	// subcommand when the container advertises it (ptone/scion#4484); fall
 	// back to the legacy multi-exec tmux sequence otherwise (design §3.3).
 	if m.probeDeliverSubcommand(ctx, agent.ContainerID) {
-		res, ok, _ := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs)
+		// Interrupts on verify=none skip the readiness wait so they fire
+		// immediately (matching legacy broker behavior). Interrupts on
+		// verify=hook still wait for readiness so they never blind-paste
+		// into an unready harness.
+		noReadyWait := (req.Op == tmuxdeliver.OpInterruptPaste || req.Op == tmuxdeliver.OpInterruptSubmit) && ds.Verify != state.DeliveryVerifyHook
+		res, ok, _ := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
 		if ok {
 			switch res.Outcome {
 			case tmuxdeliver.OutcomeDelivered:

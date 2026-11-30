@@ -206,3 +206,81 @@ func TestDeliverExec_LegacyFallbackWithOldImage(t *testing.T) {
 		t.Fatalf("expected delivered verified=false verify=legacy, got %+v", gotOutcome)
 	}
 }
+
+func TestDeliverExec_TransientProbeErrorNotCached(t *testing.T) {
+	var capsProbes int
+	var sciontoolDeliverCalls int
+	rt := &deliverExecMockRuntime{
+		agents: []api.AgentInfo{{ID: "trans-1", Name: "trans-1", ContainerID: "ctr-trans-1", ContainerStatus: "running"}},
+		execHandler: func(cmd []string, _ string) (string, error) {
+			joined := strings.Join(cmd, " ")
+			if joined == "sciontool deliver --capabilities" {
+				capsProbes++
+				if capsProbes == 1 {
+					return "", context.DeadlineExceeded
+				}
+				return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}`, nil
+			}
+			if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+				sciontoolDeliverCalls++
+				return `{"v":1,"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}`, nil
+			}
+			return "", nil
+		},
+	}
+
+	mgr := NewManager(rt)
+	defer mgr.Close()
+
+	var outcomes []tmuxdeliver.Result
+	ctx := WithDeliveryOutcomeHandler(context.Background(), func(res tmuxdeliver.Result) {
+		outcomes = append(outcomes, res)
+	})
+
+	// First delivery: probe times out -> falls back to legacy without caching false.
+	if err := mgr.Message(ctx, "trans-1", "", "first", true); err != nil {
+		t.Fatalf("first Message failed: %v", err)
+	}
+	// Second delivery: probe succeeds -> uses sciontool deliver.
+	if err := mgr.Message(ctx, "trans-1", "", "second", true); err != nil {
+		t.Fatalf("second Message failed: %v", err)
+	}
+
+	if capsProbes != 2 {
+		t.Fatalf("expected 2 capabilities probes after transient error, got %d", capsProbes)
+	}
+	if sciontoolDeliverCalls != 1 {
+		t.Fatalf("expected second delivery to use sciontool deliver, got %d calls", sciontoolDeliverCalls)
+	}
+	if len(outcomes) != 2 || outcomes[0].Verify != "legacy" || !outcomes[1].Verified {
+		t.Fatalf("unexpected outcomes: %+v", outcomes)
+	}
+}
+
+func TestDeliverExec_InterruptPassesNoReadyWaitOnVerifyNone(t *testing.T) {
+	var deliverArgv []string
+	rt := &deliverExecMockRuntime{
+		agents: []api.AgentInfo{{ID: "int-1", Name: "int-1", ContainerID: "ctr-int-1", ContainerStatus: "running"}},
+		execHandler: func(cmd []string, _ string) (string, error) {
+			if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+				return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}`, nil
+			}
+			if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+				deliverArgv = append([]string(nil), cmd...)
+				return `{"v":1,"outcome":"delivered","stage":"submit","verified":false,"verify":"none","attempts":1}`, nil
+			}
+			return "", nil
+		},
+	}
+
+	mgr := NewManager(rt)
+	defer mgr.Close()
+
+	if err := mgr.Message(context.Background(), "int-1", "", "stop now", true); err != nil {
+		t.Fatalf("interrupt Message failed: %v", err)
+	}
+	joined := strings.Join(deliverArgv, " ")
+	if !strings.Contains(joined, "--interrupt") || !strings.Contains(joined, "--no-ready-wait") {
+		t.Fatalf("expected --interrupt and --no-ready-wait for verify=none interrupt, got %q", joined)
+	}
+}

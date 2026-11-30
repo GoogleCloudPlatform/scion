@@ -80,15 +80,45 @@ func TestRecordPromptEventAndMsReadyMarker(t *testing.T) {
 		t.Fatalf("writeInitRunFile: %v", err)
 	}
 
-	// markHarnessReady writes unix ms into the marker.
+	// markHarnessReady writes a two-line marker: line 1 byte-identical
+	// "nonce=HEX" for older brokers (which read head -n 1 and require a single
+	// field), line 2 "at_ms=MS" for millisecond settle.
 	markHarnessReady(&hooks.Event{Name: hooks.EventSessionStart})
+	rawMarker, err := os.ReadFile(harnessReadyFilePath)
+	if err != nil {
+		t.Fatalf("read ready marker: %v", err)
+	}
+	// Golden backward-compat check: apply the base one-field rule on line 1.
+	line1 := string(bytes.Split(rawMarker, []byte("\n"))[0])
+	if line1 != "nonce="+nonce {
+		t.Fatalf("line 1 of ready marker = %q, want %q (must stay single-field for old brokers)", line1, "nonce="+nonce)
+	}
+	if fields := bytes.Fields([]byte(line1)); len(fields) != 1 {
+		t.Fatalf("line 1 must have exactly 1 field for old-broker ParseReadyMarker compat, got %d (%q)", len(fields), line1)
+	}
 	gotAt, ok := harnessReadyMarkerTime(nonce)
 	if !ok {
-		t.Fatal("harnessReadyMarkerTime returned ok=false")
+		t.Fatal("harnessReadyMarkerTime returned ok=false on two-line marker")
 	}
 	if gotAt.UnixMilli() != fixed.UnixMilli() {
 		t.Fatalf("marker time = %d, want %d", gotAt.UnixMilli(), fixed.UnixMilli())
 	}
+
+	// Verify new readers also accept a legacy one-line marker (falling back to mtime).
+	oneLinePath := filepath.Join(dir, "ready-oneline")
+	if err := os.WriteFile(oneLinePath, []byte(state.FormatReadyMarker(nonce)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotNonce, _, hasTime, ok := state.ParseReadyMarkerWithTime(state.FormatReadyMarker(nonce))
+	if !ok || gotNonce != nonce || hasTime {
+		t.Fatalf("ParseReadyMarkerWithTime(one-line) = (%q, _, %v, %v), want (%q, _, false, true)", gotNonce, hasTime, ok, nonce)
+	}
+	savedReady := harnessReadyFilePath
+	harnessReadyFilePath = oneLinePath
+	if _, ok := harnessReadyMarkerTime(nonce); !ok {
+		t.Fatal("harnessReadyMarkerTime failed on legacy one-line marker")
+	}
+	harnessReadyFilePath = savedReady
 
 	// recordPromptEvent ignores non-prompt/model-start events.
 	recordPromptEvent(&hooks.Event{Name: hooks.EventSessionStart})

@@ -78,9 +78,10 @@ func (s *deliverCapsStore) set(containerID string, supported bool) {
 }
 
 // probeDeliverSubcommand reports whether containerID has the `sciontool deliver`
-// subcommand, caching the result per container ID. Any probe error, exit!=0,
-// or invalid JSON is cached as false so older images fall back to the legacy
-// multi-exec tmux sequence without repeated probes.
+// subcommand, caching positive results and definitive unavailability (exit 127
+// or cobra's `unknown command "deliver"`) per container ID. Transient probe
+// failures (e.g. timeouts or transport errors during container startup) fall
+// back to the legacy path for that delivery only without poisoning the cache.
 func (m *AgentManager) probeDeliverSubcommand(ctx context.Context, containerID string) bool {
 	if containerID == "" || m.Runtime == nil {
 		return false
@@ -92,12 +93,22 @@ func (m *AgentManager) probeDeliverSubcommand(ctx context.Context, containerID s
 	defer cancel()
 	out, err := m.execRunner(containerID).Run(pctx, []string{"sciontool", "deliver", "--capabilities"}, nil)
 	if err != nil {
-		m.deliverCaps.set(containerID, false)
+		if isDefinitiveDeliverUnavailable(out, err) {
+			m.deliverCaps.set(containerID, false)
+		}
 		return false
 	}
 	supported := parseDeliverCapabilities(out)
 	m.deliverCaps.set(containerID, supported)
 	return supported
+}
+
+func isDefinitiveDeliverUnavailable(out string, err error) bool {
+	combined := strings.ToLower(out + " " + err.Error())
+	return strings.Contains(combined, `unknown command "deliver"`) ||
+		strings.Contains(combined, "exit status 127") ||
+		strings.Contains(combined, "executable file not found") ||
+		strings.Contains(combined, "command not found")
 }
 
 func parseDeliverCapabilities(out string) bool {
@@ -120,7 +131,7 @@ func parseDeliverCapabilities(out string) bool {
 // exec, passing req.Text on stdin and parsing the single JSON Result line on
 // stdout. When ok is false, the invocation failed as a tool error (exit!=0 or
 // unparseable output) and the caller should fall back to the legacy path.
-func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string) (tmuxdeliver.Result, bool, error) {
+func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool) (tmuxdeliver.Result, bool, error) {
 	argv := []string{"sciontool", "deliver"}
 	for _, id := range messageIDs {
 		if id != "" {
@@ -134,6 +145,9 @@ func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID stri
 				argv = append(argv, "--interrupt-key", k)
 			}
 		}
+	}
+	if noReadyWait {
+		argv = append(argv, "--no-ready-wait")
 	}
 
 	out, err := m.execRunner(containerID).Run(ctx, argv, strings.NewReader(req.Text))

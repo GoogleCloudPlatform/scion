@@ -271,6 +271,144 @@ func TestDeliverVerified_VerifyNonePastesOnTimeout(t *testing.T) {
 	}
 }
 
+func TestDeliverVerified_VerifyNoneTimeoutMemoSkipsSecondWait(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready")
+	timedOutPath := filepath.Join(dir, "ready-timedout")
+	lockPath := filepath.Join(dir, "deliver.lock")
+
+	const nonce = "44444444444444444444444444444444"
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   1500 * time.Millisecond,
+		Timeout:  10 * time.Second,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	curTime := time.Unix(1000, 0)
+	var sleeps int
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: 999}
+	opts := VerifiedOptions{
+		Runner:            runner,
+		InitRunPath:       initPath,
+		ReadyMarkerPath:   readyPath,
+		ReadyTimedOutPath: timedOutPath,
+		LockPath:          lockPath,
+		ReadyPollInterval: 5 * time.Second,
+		Now:               func() time.Time { return curTime },
+		Sleep: func(_ context.Context, d time.Duration) bool {
+			sleeps++
+			curTime = curTime.Add(d)
+			return true
+		},
+	}
+	spec := VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   1500 * time.Millisecond,
+		ReadyTimeout:  10 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyNone,
+	}
+
+	res1 := DeliverVerified(context.Background(), spec, "first", opts)
+	if res1.Outcome != OutcomeDelivered || sleeps == 0 {
+		t.Fatalf("first delivery: expected delivered after waiting, got res=%+v sleeps=%d", res1, sleeps)
+	}
+	sleepsAfterFirst := sleeps
+	res2 := DeliverVerified(context.Background(), spec, "second", opts)
+	if res2.Outcome != OutcomeDelivered || sleeps != sleepsAfterFirst {
+		t.Fatalf("second delivery must skip readiness wait via timeout memo: res=%+v sleeps=%d (was %d)", res2, sleeps, sleepsAfterFirst)
+	}
+}
+
+func TestDeliverVerified_SkipReadyWaitRunsNoReadinessProbe(t *testing.T) {
+	dir := t.TempDir()
+	runner := &fakeVerifiedRunner{hasSession: false}
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadyTimeout:  90 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		InterruptKeys: []string{"C-c"},
+		Verify:        state.DeliveryVerifyNone,
+	}, "interrupt-msg", VerifiedOptions{
+		Runner:        runner,
+		Interrupt:     true,
+		SkipReadyWait: true,
+		InitRunPath:   filepath.Join(dir, "init-run"),
+		LockPath:      filepath.Join(dir, "deliver.lock"),
+	})
+	if res.Outcome != OutcomeDelivered || runner.pasteCount != 1 {
+		t.Fatalf("expected immediate interrupt paste, got res=%+v pasteCount=%d", res, runner.pasteCount)
+	}
+	for _, argv := range runner.calls {
+		if len(argv) >= 2 && (argv[1] == "has-session" || argv[1] == "display-message") {
+			t.Fatalf("SkipReadyWait must not run readiness probe, saw %v", argv)
+		}
+	}
+}
+
+func TestDeliverVerified_PromptEventsNonceMismatchIgnored(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready")
+	eventsPath := filepath.Join(dir, "events")
+	lockPath := filepath.Join(dir, "deliver.lock")
+
+	const currentNonce = "55555555555555555555555555555555"
+	const staleNonce = "66666666666666666666666666666666"
+	curTime := time.Unix(2000, 0)
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(currentNonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   100 * time.Millisecond,
+		Timeout:  10 * time.Second,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(currentNonce, curTime.Add(-time.Second))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeVerifiedRunner{
+		hasSession: true,
+		createdAt:  1990,
+		onPaste: func(_ int, _ string) {
+			// Write prompt-events with a mismatched nonce from an earlier run.
+			writePromptEvents(t, eventsPath, staleNonce, 5, state.DeliveryVerifyEventPromptSubmit, map[string]int64{
+				state.DeliveryVerifyEventPromptSubmit: 5,
+			})
+		},
+	}
+
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   100 * time.Millisecond,
+		ReadyTimeout:  10 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyHook,
+		VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+		VerifyTimeout: 200 * time.Millisecond,
+		Retries:       0,
+	}, "must-not-confirm", VerifiedOptions{
+		Runner:              runner,
+		InitRunPath:         initPath,
+		ReadyMarkerPath:     readyPath,
+		PromptEventsPath:    eventsPath,
+		LockPath:            lockPath,
+		ConfirmPollInterval: 50 * time.Millisecond,
+		IsBusy:              func() bool { return false },
+		Now:                 func() time.Time { return curTime },
+		Sleep: func(_ context.Context, d time.Duration) bool {
+			curTime = curTime.Add(d)
+			return true
+		},
+	})
+	if res.Outcome != OutcomeUnconfirmed || res.Verified {
+		t.Fatalf("mismatched nonce in prompt-events must not confirm delivery, got %+v", res)
+	}
+}
+
 func TestDeliverVerified_RetryOnIdleAndBusyNoRetry(t *testing.T) {
 	dir := t.TempDir()
 	initPath := filepath.Join(dir, "init-run")

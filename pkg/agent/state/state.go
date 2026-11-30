@@ -135,6 +135,12 @@ const HarnessPromptEventsFile = "/tmp/scion-prompt-events"
 // `sciontool deliver`, the Conduit deliver-message route, and interrupts.
 const HarnessDeliverLockFile = "/tmp/scion-deliver.lock"
 
+// HarnessReadyTimedOutFile records the init-run nonce once a hook-mode
+// readiness wait has timed out under verify=none, so subsequent deliveries
+// in the same run do not re-wait the full deadline (matching broker-side
+// WaitRunTimedOut).
+const HarnessReadyTimedOutFile = "/tmp/scion-ready-timedout"
+
 // Delivery verification modes and limits, shared by harness-config validation
 // and in-container delivery verification.
 const (
@@ -436,9 +442,11 @@ func FormatReadyMarker(nonce string) string {
 }
 
 // FormatReadyMarkerAt renders the HarnessReadyFile content for nonce with a
-// millisecond-precision unix timestamp, including the trailing newline.
+// millisecond-precision unix timestamp on line 2. Line 1 stays byte-identical
+// to FormatReadyMarker ("nonce=HEX\n") so older brokers that read `head -n 1`
+// and require a single field continue to parse it.
 func FormatReadyMarkerAt(nonce string, at time.Time) string {
-	return "nonce=" + nonce + " at_ms=" + strconv.FormatInt(at.UnixMilli(), 10) + "\n"
+	return "nonce=" + nonce + "\nat_ms=" + strconv.FormatInt(at.UnixMilli(), 10) + "\n"
 }
 
 // ParseInitRun parses line 1 of HarnessInitRunFile content; any later line
@@ -528,37 +536,49 @@ func parseMillis(s string) (time.Duration, bool) {
 	return time.Duration(n) * time.Millisecond, true
 }
 
-// ParseReadyMarker parses HarnessReadyFile content. ok is false when the
-// content is not a well-formed "nonce=HEX" (with optional "at_ms=MS") line.
+// ParseReadyMarker parses line 1 of HarnessReadyFile content. ok is false when
+// line 1 is not a well-formed single-field "nonce=HEX" line. Any optional
+// second line (such as "at_ms=MS") is ignored.
 func ParseReadyMarker(content string) (nonce string, ok bool) {
-	nonce, _, _, ok = ParseReadyMarkerWithTime(content)
-	return nonce, ok
+	line1, _, _ := strings.Cut(content, "\n")
+	fields, ok := parseReadinessFields(line1)
+	if !ok || len(fields) != 1 || !validNonce(fields["nonce"]) {
+		return "", false
+	}
+	return fields["nonce"], true
 }
 
 // ParseReadyMarkerWithTime parses HarnessReadyFile content, returning the
-// nonce and, when present, the unix-millisecond timestamp written by
-// markHarnessReady.
+// nonce from line 1 and, when present on line 2, the unix-millisecond
+// timestamp written by markHarnessReady. Accepts both one-line (old image)
+// and two-line markers.
 func ParseReadyMarkerWithTime(content string) (nonce string, at time.Time, hasTime bool, ok bool) {
-	fields, ok := parseReadinessFields(content)
-	if !ok || !validNonce(fields["nonce"]) {
+	line1, rest, hasRest := strings.Cut(content, "\n")
+	nonce, ok = ParseReadyMarker(line1)
+	if !ok {
 		return "", time.Time{}, false, false
 	}
-	switch len(fields) {
-	case 1:
-		return fields["nonce"], time.Time{}, false, true
-	case 2:
-		rawMS, exists := fields["at_ms"]
-		if !exists {
-			return "", time.Time{}, false, false
-		}
-		ms, err := strconv.ParseInt(rawMS, 10, 64)
-		if err != nil || ms <= 0 || strings.HasPrefix(rawMS, "+") {
-			return "", time.Time{}, false, false
-		}
-		return fields["nonce"], time.UnixMilli(ms), true, true
-	default:
-		return "", time.Time{}, false, false
+	if !hasRest {
+		return nonce, time.Time{}, false, true
 	}
+	line2, _, _ := strings.Cut(rest, "\n")
+	line2 = strings.TrimSuffix(line2, "\r")
+	if strings.TrimSpace(line2) == "" {
+		return nonce, time.Time{}, false, true
+	}
+	fields, ok2 := parseReadinessFields(line2)
+	if !ok2 || len(fields) != 1 {
+		return nonce, time.Time{}, false, true
+	}
+	rawMS, exists := fields["at_ms"]
+	if !exists {
+		return nonce, time.Time{}, false, true
+	}
+	ms, err := strconv.ParseInt(rawMS, 10, 64)
+	if err != nil || ms <= 0 || strings.HasPrefix(rawMS, "+") {
+		return nonce, time.Time{}, false, true
+	}
+	return nonce, time.UnixMilli(ms), true, true
 }
 
 // maxNonceLen bounds an accepted nonce; writers use 32 hex characters.
