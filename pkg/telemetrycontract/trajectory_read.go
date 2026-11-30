@@ -108,6 +108,7 @@ type TrajectoryRunsListResponse struct {
 	ProjectID  string                 `json:"project_id"`
 	Runs       []TrajectoryRunSummary `json:"runs"`
 	NextCursor string                 `json:"next_cursor,omitempty"`
+	Truncated  bool                   `json:"truncated,omitempty"`
 }
 
 // TrajectorySessionSummary describes one converted session in a run's latest

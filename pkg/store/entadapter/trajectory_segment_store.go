@@ -662,7 +662,7 @@ func (s *TrajectorySegmentStore) ListCommittedTrajectoryRuns(ctx context.Context
 			trajectorysegment.FieldRunID,
 			"MIN("+trajectorysegment.FieldHarness+")",
 			"COUNT(*)",
-			"COALESCE(SUM("+rawExpr+"), 0)",
+			sqlBigIntSumExpr(drv.Dialect(), rawExpr),
 			"MAX("+trajectorysegment.FieldCommittedAt+")",
 		).
 		From(entsql.Table(trajectorysegment.Table)).

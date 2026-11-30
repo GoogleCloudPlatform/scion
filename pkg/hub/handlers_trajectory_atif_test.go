@@ -541,6 +541,128 @@ func TestTrajectoryATIF_ListingTruncationAndIndexSizeCap(t *testing.T) {
 	assert.Equal(t, http.StatusBadGateway, overRec.Code)
 }
 
+func TestTrajectoryATIF_TruncationBoundaryNeverMislabelsRun(t *testing.T) {
+	// Case A: failed.p1.s1 + sessions.p1.s2 in one run, cut between them at 1 object.
+	// Must report "unknown" (never "parse_failed") and truncated=true.
+	t.Run("failed_and_sessions_cut_between", func(t *testing.T) {
+		f := setupATIFReadFixture(t)
+		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+		tok := f.sessionTok(t, f.ownerA)
+
+		runID := "run-boundary-a"
+		f.commitRawSegment(t, runID, "claude", ".claude/projects/-w/a.jsonl", 0, 100, now)
+		f.putJSON(t, l1.FailedMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 1), l1.FailedMarker{
+			SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: 1, Status: "parse_failed", Reason: "old failure",
+		})
+		f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 2), l1.SessionIndex{
+			SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: 2,
+		})
+
+		origMaxObj := atifListMaxObjects
+		atifListMaxObjects = 1
+		t.Cleanup(func() { atifListMaxObjects = origMaxObj })
+
+		rec := f.doGet(t, telemetrycontract.TrajectoryRunsListAgentPath(f.agentA.ID), tok)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp telemetrycontract.TrajectoryRunsListResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.True(t, resp.Truncated)
+		require.Len(t, resp.Runs, 1)
+		assert.Equal(t, telemetrycontract.TrajectoryConversionStatusUnknown, resp.Runs[0].ConversionStatus)
+		assert.Empty(t, resp.Runs[0].ParserVersion)
+		assert.Zero(t, resp.Runs[0].InventorySeq)
+	})
+
+	// Case B: two sessions markers (s1 and s2) in one run, cut between them at 1 object.
+	// Must report "unknown" (never stale s1) and truncated=true.
+	t.Run("two_sessions_markers_cut_between", func(t *testing.T) {
+		f := setupATIFReadFixture(t)
+		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+		tok := f.sessionTok(t, f.ownerA)
+
+		runID := "run-boundary-b"
+		f.commitRawSegment(t, runID, "claude", ".claude/projects/-w/b.jsonl", 0, 100, now)
+		f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 1), l1.SessionIndex{
+			SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: 1,
+		})
+		f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 2), l1.SessionIndex{
+			SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: 2,
+		})
+
+		origMaxObj := atifListMaxObjects
+		atifListMaxObjects = 1
+		t.Cleanup(func() { atifListMaxObjects = origMaxObj })
+
+		rec := f.doGet(t, telemetrycontract.TrajectoryRunsListAgentPath(f.agentA.ID), tok)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp telemetrycontract.TrajectoryRunsListResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.True(t, resp.Truncated)
+		require.Len(t, resp.Runs, 1)
+		assert.Equal(t, telemetrycontract.TrajectoryConversionStatusUnknown, resp.Runs[0].ConversionStatus)
+		assert.Empty(t, resp.Runs[0].ParserVersion)
+		assert.Zero(t, resp.Runs[0].InventorySeq)
+	})
+}
+
+func TestTrajectoryATIF_SessionPaginationPinnedAcrossReleaseChange(t *testing.T) {
+	f := setupATIFReadFixture(t)
+	tok := f.sessionTok(t, f.ownerA)
+	runID := "run-pinned"
+
+	atif1 := l1.ATIFObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, l1.SessionKey(".claude/projects/-w/1.jsonl"), "claude-1", 1, "json", "gzip")
+	f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 1), l1.SessionIndex{
+		SchemaVersion:     1,
+		RunID:             runID,
+		ParserVersion:     "claude-1",
+		InventorySeq:      1,
+		ATIFSchemaVersion: telemetrycontract.ATIFSchemaVersionV18,
+		FileFormat:        telemetrycontract.ATIFFileFormatJSON,
+		Sessions: []l1.SessionIndexEntry{
+			{SessionID: "sess-a", NativeRelativePath: ".claude/projects/-w/1.jsonl", ATIFObject: &atif1, StepCount: 1, NormalizeStatus: "ok"},
+			{SessionID: "sess-b", NativeRelativePath: ".claude/projects/-w/2.jsonl", ATIFObject: &atif1, StepCount: 2, NormalizeStatus: "ok"},
+		},
+	})
+
+	// Page 1 reads from s1.
+	basePath := telemetrycontract.TrajectoryRunSessionsListAgentPath(f.agentA.ID, runID)
+	rec1 := f.doGet(t, basePath+"?limit=1", tok)
+	require.Equal(t, http.StatusOK, rec1.Code)
+	var page1 telemetrycontract.TrajectoryRunSessionsResponse
+	require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &page1))
+	assert.Equal(t, "claude-1", page1.ParserVersion)
+	assert.Equal(t, 1, page1.InventorySeq)
+	require.Len(t, page1.Sessions, 1)
+	assert.Equal(t, "sess-a", page1.Sessions[0].SessionID)
+	require.NotEmpty(t, page1.NextCursor)
+
+	// New release s2 lands mid-pagination with different session ordering and count.
+	f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 2), l1.SessionIndex{
+		SchemaVersion:     1,
+		RunID:             runID,
+		ParserVersion:     "claude-1",
+		InventorySeq:      2,
+		ATIFSchemaVersion: telemetrycontract.ATIFSchemaVersionV18,
+		FileFormat:        telemetrycontract.ATIFFileFormatJSON,
+		Sessions: []l1.SessionIndexEntry{
+			{SessionID: "sess-x", NativeRelativePath: ".claude/projects/-w/x.jsonl", ATIFObject: &atif1, StepCount: 9, NormalizeStatus: "ok"},
+			{SessionID: "sess-y", NativeRelativePath: ".claude/projects/-w/y.jsonl", ATIFObject: &atif1, StepCount: 9, NormalizeStatus: "ok"},
+			{SessionID: "sess-z", NativeRelativePath: ".claude/projects/-w/z.jsonl", ATIFObject: &atif1, StepCount: 9, NormalizeStatus: "ok"},
+		},
+	})
+
+	// Page 2 using cursor from page 1 must stay pinned to s1 and return sess-b.
+	rec2 := f.doGet(t, basePath+"?limit=1&cursor="+url.QueryEscape(page1.NextCursor), tok)
+	require.Equal(t, http.StatusOK, rec2.Code)
+	var page2 telemetrycontract.TrajectoryRunSessionsResponse
+	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &page2))
+	assert.Equal(t, "claude-1", page2.ParserVersion)
+	assert.Equal(t, 1, page2.InventorySeq)
+	require.Len(t, page2.Sessions, 1)
+	assert.Equal(t, "sess-b", page2.Sessions[0].SessionID)
+	assert.Empty(t, page2.NextCursor)
+}
+
 func TestTrajectoryATIF_LocalHMACDownloadEndToEnd(t *testing.T) {
 	f := setupATIFReadFixture(t)
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)

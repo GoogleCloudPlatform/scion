@@ -68,11 +68,12 @@ func TestHandleAuthScopes_Authenticated(t *testing.T) {
 		if scope.Description == "" {
 			t.Errorf("scope %q has empty description", scope.ID)
 		}
-		if !strings.HasSuffix(scope.ID, ":"+scope.Action) {
-			t.Errorf("scope ID %q does not end in the action %q", scope.ID, ":"+scope.Action)
-		}
-		if expected := selectorForPermissionID(scope.PermissionID); scope.ID != expected {
-			t.Errorf("scope ID %q of permission %q does not match the derived selector %q", scope.ID, scope.PermissionID, expected)
+		if err := validateUATScopeFormat(permissions.Permission{
+			ID:       scope.PermissionID,
+			Action:   scope.Action,
+			UATScope: scope.ID,
+		}); err != nil {
+			t.Error(err)
 		}
 	}
 

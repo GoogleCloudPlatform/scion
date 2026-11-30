@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/spf13/cobra"
 )
 
@@ -109,6 +110,19 @@ func sanitizeTrajectoryFilenamePart(s string) string {
 		out = out[:120]
 	}
 	return out
+}
+
+func sanitizeTrajectoryTerminalText(s string) string {
+	cleaned := util.StripANSI(s)
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func formatTrajectoryBytes(n int64) string {

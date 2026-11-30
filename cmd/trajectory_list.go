@@ -131,26 +131,39 @@ func writeTrajectoryRunsText(w io.Writer, resp *telemetrycontract.TrajectoryRuns
 			committed = "—"
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
-			run.RunID, harness, run.ConversionStatus, pv, seqStr,
-			run.SegmentCount, formatTrajectoryBytes(run.RawBytes), committed)
+			sanitizeTrajectoryTerminalText(run.RunID),
+			sanitizeTrajectoryTerminalText(harness),
+			sanitizeTrajectoryTerminalText(run.ConversionStatus),
+			sanitizeTrajectoryTerminalText(pv),
+			seqStr,
+			run.SegmentCount, formatTrajectoryBytes(run.RawBytes),
+			sanitizeTrajectoryTerminalText(committed))
 	}
 	_ = tw.Flush()
+	if resp.Truncated {
+		_, _ = fmt.Fprintln(w, "\nNote: run list or conversion status resolution was truncated at server bounds.")
+	}
 	if resp.NextCursor != "" {
 		_, _ = fmt.Fprintf(w, "\nNext cursor: %s\n", resp.NextCursor)
 	}
 }
 
 func writeTrajectoryRunSessionsText(w io.Writer, resp *telemetrycontract.TrajectoryRunSessionsResponse) {
-	_, _ = fmt.Fprintf(w, "Run: %s  Status: %s", resp.RunID, resp.ConversionStatus)
+	_, _ = fmt.Fprintf(w, "Run: %s  Status: %s",
+		sanitizeTrajectoryTerminalText(resp.RunID),
+		sanitizeTrajectoryTerminalText(resp.ConversionStatus))
 	if resp.ParserVersion != "" {
-		_, _ = fmt.Fprintf(w, "  Parser: %s  Seq: %d", resp.ParserVersion, resp.InventorySeq)
+		_, _ = fmt.Fprintf(w, "  Parser: %s  Seq: %d",
+			sanitizeTrajectoryTerminalText(resp.ParserVersion), resp.InventorySeq)
 	}
 	if resp.ATIFSchemaVersion != "" {
-		_, _ = fmt.Fprintf(w, "  Schema: %s (%s)", resp.ATIFSchemaVersion, resp.FileFormat)
+		_, _ = fmt.Fprintf(w, "  Schema: %s (%s)",
+			sanitizeTrajectoryTerminalText(resp.ATIFSchemaVersion),
+			sanitizeTrajectoryTerminalText(resp.FileFormat))
 	}
 	_, _ = fmt.Fprintln(w)
 	if resp.FailureReason != "" {
-		_, _ = fmt.Fprintf(w, "Failure: %s\n", resp.FailureReason)
+		_, _ = fmt.Fprintf(w, "Failure: %s\n", sanitizeTrajectoryTerminalText(resp.FailureReason))
 	}
 	if len(resp.Sessions) == 0 {
 		_, _ = fmt.Fprintln(w, "No converted sessions.")
@@ -168,8 +181,9 @@ func writeTrajectoryRunSessionsText(w io.Writer, resp *telemetrycontract.Traject
 			subStr = "yes"
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%d\t%s\t%s\t%s\n",
-			s.SessionID, s.StepCount, s.NormalizeStatus, s.ParseErrorCount,
-			atifStr, subStr, s.NativeRelativePath)
+			sanitizeTrajectoryTerminalText(s.SessionID), s.StepCount,
+			sanitizeTrajectoryTerminalText(s.NormalizeStatus), s.ParseErrorCount,
+			atifStr, subStr, sanitizeTrajectoryTerminalText(s.NativeRelativePath))
 	}
 	_ = tw.Flush()
 	if resp.NextCursor != "" {

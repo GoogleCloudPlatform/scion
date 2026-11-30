@@ -191,10 +191,13 @@ func exportWholeTrajectoryRun(
 		}
 		if firstResp == nil {
 			firstResp = resp
+		} else if resp.ParserVersion != firstResp.ParserVersion || resp.InventorySeq != firstResp.InventorySeq {
+			return fmt.Errorf("run %s release changed mid-pagination (%s s%d -> %s s%d); retry export",
+				runID, firstResp.ParserVersion, firstResp.InventorySeq, resp.ParserVersion, resp.InventorySeq)
 		}
 		if resp.ConversionStatus != telemetrycontract.TrajectoryConversionStatusConverted {
 			if resp.FailureReason != "" {
-				return fmt.Errorf("run %s is not converted (status=%s: %s)", runID, resp.ConversionStatus, resp.FailureReason)
+				return fmt.Errorf("run %s is not converted (status=%s: %s)", runID, resp.ConversionStatus, sanitizeTrajectoryTerminalText(resp.FailureReason))
 			}
 			return fmt.Errorf("run %s is not converted (status=%s)", runID, resp.ConversionStatus)
 		}
@@ -226,7 +229,7 @@ func exportWholeTrajectoryRun(
 		Exported:      make([]trajectoryExportedFile, 0, len(allSessions)),
 	}
 	seq := firstResp.InventorySeq
-	usedNames := make(map[string]int)
+	usedNames := make(map[string]bool)
 
 	for _, sess := range allSessions {
 		if !sess.HasATIF {
@@ -245,13 +248,8 @@ func exportWholeTrajectoryRun(
 			return fmt.Errorf("download session %s: %w", sess.SessionID, err)
 		}
 
-		name := defaultATIFSessionFilename(sess.SessionID, dl.FileFormat, dl.ContentEncoding, gunzip)
-		if count := usedNames[name]; count > 0 {
-			ext := filepath.Ext(name)
-			stem := strings.TrimSuffix(name, ext)
-			name = fmt.Sprintf("%s-%d%s", stem, count+1, ext)
-		}
-		usedNames[name]++
+		baseName := defaultATIFSessionFilename(sess.SessionID, dl.FileFormat, dl.ContentEncoding, gunzip)
+		name := allocateUniqueTrajectoryFilename(baseName, usedNames)
 
 		targetPath := filepath.Join(absOutDir, name)
 		if _, err := pathcanon.Within(absOutDir, targetPath); err != nil {
@@ -259,19 +257,10 @@ func exportWholeTrajectoryRun(
 			return fmt.Errorf("output path escapes target directory: %w", err)
 		}
 
-		fOut, err := tree.Create(name, false, privatefs.Private)
-		if err != nil {
-			_ = rc.Close()
-			return fmt.Errorf("create %s: %w", targetPath, err)
-		}
-		written, copyErr := copyTrajectoryStream(fOut, rc, dl.ContentEncoding, gunzip)
-		closeErr := fOut.Close()
+		written, writeErr := writePrivateTrajectoryFileInTree(tree, name, rc, dl.ContentEncoding, gunzip)
 		_ = rc.Close()
-		if copyErr != nil {
-			return fmt.Errorf("write %s: %w", targetPath, copyErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("close %s: %w", targetPath, closeErr)
+		if writeErr != nil {
+			return fmt.Errorf("write %s: %w", targetPath, writeErr)
 		}
 
 		summary.Exported = append(summary.Exported, trajectoryExportedFile{
@@ -287,6 +276,27 @@ func exportWholeTrajectoryRun(
 	}
 
 	return writeTrajectoryExportSummary(cmd.OutOrStdout(), summary, format)
+}
+
+func allocateUniqueTrajectoryFilename(baseName string, used map[string]bool) string {
+	if !used[baseName] {
+		used[baseName] = true
+		return baseName
+	}
+	stem, rest, hasATIF := strings.Cut(baseName, ".atif.")
+	for n := 2; ; n++ {
+		var candidate string
+		if hasATIF {
+			candidate = fmt.Sprintf("%s-%d.atif.%s", stem, n, rest)
+		} else {
+			ext := filepath.Ext(baseName)
+			candidate = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(baseName, ext), n, ext)
+		}
+		if !used[candidate] {
+			used[candidate] = true
+			return candidate
+		}
+	}
 }
 
 func defaultATIFSessionFilename(sessionID, fileFormat, contentEncoding string, gunzip bool) string {
@@ -314,26 +324,39 @@ func writePrivateTrajectoryFile(outPath string, src io.Reader, contentEncoding s
 	}
 	dir := filepath.Dir(absPath)
 	base := filepath.Base(absPath)
-	if _, err := pathcanon.Within(dir, absPath); err != nil {
-		return 0, fmt.Errorf("invalid output path %q: %w", outPath, err)
-	}
 	tree, err := privatefs.OpenTree(dir, privatefs.TreeOptions{CreateAnchor: true})
 	if err != nil {
 		return 0, fmt.Errorf("open output directory: %w", err)
 	}
 	defer func() { _ = tree.Close() }()
 
-	f, err := tree.Create(base, false, privatefs.Private)
+	return writePrivateTrajectoryFileInTree(tree, base, src, contentEncoding, gunzip)
+}
+
+// writePrivateTrajectoryFileInTree streams src into a private temporary file
+// inside tree and atomically renames it onto targetName so overwriting an
+// existing longer file never leaves stale trailing bytes.
+func writePrivateTrajectoryFileInTree(tree *privatefs.Tree, targetName string, src io.Reader, contentEncoding string, gunzip bool) (int64, error) {
+	tmpFile, tmpRel, err := tree.CreateTemp("", ".trajectory-export-*.tmp", privatefs.Private)
 	if err != nil {
-		return 0, fmt.Errorf("create output file %s: %w", outPath, err)
+		return 0, fmt.Errorf("create temp file: %w", err)
 	}
-	written, copyErr := copyTrajectoryStream(f, src, contentEncoding, gunzip)
-	closeErr := f.Close()
+	cleanup := func() {
+		_ = tree.Remove(tmpRel)
+	}
+	written, copyErr := copyTrajectoryStream(tmpFile, src, contentEncoding, gunzip)
+	closeErr := tmpFile.Close()
 	if copyErr != nil {
+		cleanup()
 		return 0, copyErr
 	}
 	if closeErr != nil {
+		cleanup()
 		return 0, closeErr
+	}
+	if err := tree.Rename(tmpRel, targetName); err != nil {
+		cleanup()
+		return 0, fmt.Errorf("rename temp file to %s: %w", targetName, err)
 	}
 	return written, nil
 }

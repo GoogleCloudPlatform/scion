@@ -81,7 +81,7 @@ func (s *trajectoryService) ListRuns(ctx context.Context, agentID string, opts *
 	if err != nil {
 		return nil, err
 	}
-	return apiclient.DecodeResponse[telemetrycontract.TrajectoryRunsListResponse](resp)
+	return apiclient.DecodeRequired[telemetrycontract.TrajectoryRunsListResponse](resp)
 }
 
 func (s *trajectoryService) ListRunSessions(ctx context.Context, agentID, runID string, opts *TrajectoryListOptions) (*telemetrycontract.TrajectoryRunSessionsResponse, error) {
@@ -104,7 +104,7 @@ func (s *trajectoryService) ListRunSessions(ctx context.Context, agentID, runID 
 	if err != nil {
 		return nil, err
 	}
-	return apiclient.DecodeResponse[telemetrycontract.TrajectoryRunSessionsResponse](resp)
+	return apiclient.DecodeRequired[telemetrycontract.TrajectoryRunSessionsResponse](resp)
 }
 
 func (s *trajectoryService) GetSessionATIFDownload(ctx context.Context, agentID, runID, sessionID string, opts *TrajectoryDownloadOptions) (*telemetrycontract.TrajectorySessionATIFDownloadResponse, error) {
@@ -130,7 +130,7 @@ func (s *trajectoryService) GetSessionATIFDownload(ctx context.Context, agentID,
 	if err != nil {
 		return nil, err
 	}
-	return apiclient.DecodeResponse[telemetrycontract.TrajectorySessionATIFDownloadResponse](resp)
+	return apiclient.DecodeRequired[telemetrycontract.TrajectorySessionATIFDownloadResponse](resp)
 }
 
 func (s *trajectoryService) DownloadSignedURL(ctx context.Context, rawURL string) (io.ReadCloser, error) {

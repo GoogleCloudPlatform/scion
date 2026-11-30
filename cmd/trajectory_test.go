@@ -199,6 +199,145 @@ func TestTrajectoryExportCLI_SingleAndWholeRun(t *testing.T) {
 	assert.Equal(t, gzBytes, diskBytes)
 }
 
+func TestTrajectoryExportCLI_OverwriteTruncatesAndCollisionsAreUnique(t *testing.T) {
+	payloads := map[string][]byte{
+		"a/b":   []byte("short-1"),
+		"a_b-2": []byte("short-2"),
+		"a:b":   []byte("short-3"),
+	}
+	svc := &stubTrajectoryService{
+		listRunSessionsFn: func(_ context.Context, agentID, runID string, _ *hubclient.TrajectoryListOptions) (*telemetrycontract.TrajectoryRunSessionsResponse, error) {
+			return &telemetrycontract.TrajectoryRunSessionsResponse{
+				AgentID:          agentID,
+				RunID:            runID,
+				ConversionStatus: telemetrycontract.TrajectoryConversionStatusConverted,
+				ParserVersion:    "claude-1",
+				InventorySeq:     1,
+				Sessions: []telemetrycontract.TrajectorySessionSummary{
+					{SessionID: "a/b", StepCount: 1, HasATIF: true},
+					{SessionID: "a_b-2", StepCount: 1, HasATIF: true},
+					{SessionID: "a:b", StepCount: 1, HasATIF: true},
+				},
+			}, nil
+		},
+		getDownloadFn: func(_ context.Context, agentID, runID, sessionID string, _ *hubclient.TrajectoryDownloadOptions) (*telemetrycontract.TrajectorySessionATIFDownloadResponse, error) {
+			return &telemetrycontract.TrajectorySessionATIFDownloadResponse{
+				AgentID:           agentID,
+				RunID:             runID,
+				SessionID:         sessionID,
+				ParserVersion:     "claude-1",
+				InventorySeq:      1,
+				ATIFSchemaVersion: telemetrycontract.ATIFSchemaVersionV18,
+				FileFormat:        telemetrycontract.ATIFFileFormatJSON,
+				ContentEncoding:   "identity",
+				URL:               sessionID,
+				Method:            "GET",
+				ContentType:       "application/json",
+			}, nil
+		},
+		downloadURLFn: func(_ context.Context, rawURL string) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(payloads[rawURL])), nil
+		},
+	}
+	withStubTrajectoryClient(t, svc)
+
+	// 1. Overwrite an existing longer file: must not leave trailing bytes.
+	target := filepath.Join(t.TempDir(), "existing.atif.json")
+	require.NoError(t, os.WriteFile(target, []byte("LONGER-PREEXISTING-CONTENT-1234567890"), 0o600))
+	var out bytes.Buffer
+	cmdSingle := newTrajectoryExportCmd()
+	cmdSingle.SetOut(&out)
+	cmdSingle.SetArgs([]string{"agent-1", "--run", "run-1", "--session", "a/b", "--out", target})
+	require.NoError(t, cmdSingle.Execute())
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("short-1"), got)
+
+	// 2. Whole-run export with colliding sanitized IDs (including one literally
+	// matching the "-2" suffix of the first) must produce 3 distinct files.
+	outDir := filepath.Join(t.TempDir(), "colliding")
+	out.Reset()
+	cmdAll := newTrajectoryExportCmd()
+	cmdAll.SetOut(&out)
+	cmdAll.SetArgs([]string{"agent-1", "--run", "run-1", "--out", outDir, "--format", "json"})
+	require.NoError(t, cmdAll.Execute())
+
+	var summary trajectoryExportSummary
+	require.NoError(t, json.Unmarshal(out.Bytes(), &summary))
+	require.Len(t, summary.Exported, 3)
+
+	seenPaths := map[string]bool{}
+	for _, f := range summary.Exported {
+		assert.False(t, seenPaths[f.Path], "duplicate export path %s", f.Path)
+		seenPaths[f.Path] = true
+		data, err := os.ReadFile(f.Path)
+		require.NoError(t, err)
+		assert.Equal(t, payloads[f.SessionID], data)
+	}
+}
+
+func TestTrajectoryExportCLI_ReleaseMismatchMidPaginationFails(t *testing.T) {
+	calls := 0
+	svc := &stubTrajectoryService{
+		listRunSessionsFn: func(_ context.Context, agentID, runID string, _ *hubclient.TrajectoryListOptions) (*telemetrycontract.TrajectoryRunSessionsResponse, error) {
+			calls++
+			if calls == 1 {
+				return &telemetrycontract.TrajectoryRunSessionsResponse{
+					AgentID:          agentID,
+					RunID:            runID,
+					ConversionStatus: telemetrycontract.TrajectoryConversionStatusConverted,
+					ParserVersion:    "claude-1",
+					InventorySeq:     1,
+					Sessions:         []telemetrycontract.TrajectorySessionSummary{{SessionID: "s1", HasATIF: true}},
+					NextCursor:       "page-2",
+				}, nil
+			}
+			return &telemetrycontract.TrajectoryRunSessionsResponse{
+				AgentID:          agentID,
+				RunID:            runID,
+				ConversionStatus: telemetrycontract.TrajectoryConversionStatusConverted,
+				ParserVersion:    "claude-1",
+				InventorySeq:     2,
+				Sessions:         []telemetrycontract.TrajectorySessionSummary{{SessionID: "s2", HasATIF: true}},
+			}, nil
+		},
+	}
+	withStubTrajectoryClient(t, svc)
+
+	cmd := newTrajectoryExportCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetArgs([]string{"agent-1", "--run", "run-1", "--out", t.TempDir()})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "release changed mid-pagination")
+}
+
+func TestTrajectoryListCLI_StripsANSIAndControlChars(t *testing.T) {
+	svc := &stubTrajectoryService{
+		listRunSessionsFn: func(_ context.Context, agentID, runID string, _ *hubclient.TrajectoryListOptions) (*telemetrycontract.TrajectoryRunSessionsResponse, error) {
+			return &telemetrycontract.TrajectoryRunSessionsResponse{
+				AgentID:          agentID,
+				RunID:            runID,
+				ConversionStatus: telemetrycontract.TrajectoryConversionStatusParseFailed,
+				FailureReason:    "\x1b[31mbad\x07\nreason\x1b[0m",
+				Sessions: []telemetrycontract.TrajectorySessionSummary{
+					{SessionID: "s\x1b[2J1", NativeRelativePath: ".claude/a\x00\x1b[1mb.jsonl", NormalizeStatus: "ok\r\n", StepCount: 1},
+				},
+			}, nil
+		},
+	}
+	withStubTrajectoryClient(t, svc)
+
+	var out bytes.Buffer
+	cmd := newTrajectoryListCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"agent-1", "--run", "run-1"})
+	require.NoError(t, cmd.Execute())
+	assert.NotContains(t, out.String(), "\x1b")
+	assert.NotContains(t, out.String(), "\x07")
+	assert.Contains(t, out.String(), "badreason")
+}
+
 func TestTrajectoryCLI_ModeAndPlatformGates(t *testing.T) {
 	assert.False(t, agentAllowed["trajectory"], "trajectory must remain human-only in agent mode")
 	assert.False(t, agentAllowed["trajectory.list"], "trajectory.list must remain human-only in agent mode")

@@ -229,6 +229,10 @@ func (s *Server) requireUserTrajectoryReadAuth(w http.ResponseWriter, r *http.Re
 // holds project.trajectory.read on agent's project. Never bundled into
 // agent.read; cross-project callers are refused with 403.
 func (s *Server) authorizeAgentTrajectoryRead(w http.ResponseWriter, r *http.Request, agent *store.Agent) bool {
+	if s.authzService == nil {
+		RuntimeError(w, "Authorization service is not configured")
+		return false
+	}
 	if agent == nil || agent.ProjectID == "" {
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"Access denied: project.trajectory.read is required", nil)

@@ -291,9 +291,22 @@ func TestTrajectoryRead_AuthzMatrixAndReadAudit(t *testing.T) {
 	assert.Equal(t, http.StatusOK, doTrajectoryUserGet(t, srv, dlPath, uatWithScope).Code)
 	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 4)
 
-	// UAT with project_trajectory:read on projB cannot read projA's agent.
-	uatWrongProject, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminB.ID), CreateTokenParams{
-		UserID:   adminB.ID,
+	// UAT for adminA (who DOES have project.trajectory.read on projA) bounded
+	// to projB must still be denied 403 on projA's agent (proves UAT project
+	// boundary enforcement independent of underlying user role).
+	roleAdmin, err := s.GetRoleDefinitionByName(context.Background(), store.ProjectRoleAdmin, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(context.Background(), &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: roleAdmin.ID,
+		PrincipalType:    "user",
+		PrincipalID:      adminA.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projB.ID,
+	})
+	require.NoError(t, err)
+	uatWrongProject, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminA.ID), CreateTokenParams{
+		UserID:   adminA.ID,
 		Name:     "traj-uat-wrong-project",
 		Boundary: projectBoundary(projB.ID),
 		Scopes:   []string{"project_trajectory:read"},
