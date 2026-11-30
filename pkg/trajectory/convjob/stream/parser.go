@@ -83,6 +83,15 @@ const (
 	// (64 KiB each = max 512 KiB bufio memory) regardless of session count.
 	// Eviction flushes the buffer without closing unlinked O_TMPFILE FDs.
 	maxOpenStepWriters = 8
+
+	// Spool mode values reported on ParsedOutput.SpoolMode and RunOutcome.SpoolMode.
+	// On filesystems without O_TMPFILE support (such as overlayfs /tmp), spools
+	// fall back to create_unlink and in-place tampering is detected on read-back
+	// via parent-held size+SHA-256 verification (failing closed with
+	// ErrSpoolIntegrity) rather than prevented by path absence.
+	SpoolModeOTmpfile     = "o_tmpfile"
+	SpoolModeCreateUnlink = "create_unlink"
+	SpoolModeNamed        = "named"
 )
 
 // ErrProtocol marks permanent converter stdout protocol violations.
@@ -179,6 +188,7 @@ func TruncateErrorSnippet(s string) string {
 
 // ParsedOutput holds the validated, spooled output of a single converter run.
 type ParsedOutput struct {
+	SpoolMode            string
 	UsageSpoolPath       string
 	UsageSpoolFile       *os.File
 	UsageSpoolBytes      int64
@@ -203,6 +213,7 @@ type SessionAccum struct {
 	StepCount        int
 	DroppedStepCount int
 	ATIFDegraded     bool
+	OverSessionCap   bool
 	PrevStepID       int
 	PromptSum        int64
 	CompSum          int64
@@ -269,7 +280,7 @@ type Parser struct {
 // Unix so same-UID converter subprocesses cannot open or overwrite it by path.
 func NewParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxATIFBytes int64, maxSessionsPerRun int) (*Parser, error) {
 	spoolDir := filepath.Dir(usageSpoolPath)
-	f, namedPath, err := OpenUnlinkedSpoolFile(spoolDir, "usage-spool-*.jsonl")
+	f, namedPath, spoolMode, err := OpenUnlinkedSpoolFileWithMode(spoolDir, "usage-spool-*.jsonl")
 	if err != nil {
 		return nil, fmt.Errorf("create usage spool: %w", err)
 	}
@@ -288,6 +299,7 @@ func NewParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxA
 		usageSpoolHW:     hw,
 		usageSpoolWriter: bufio.NewWriterSize(hw, 64*1024),
 		out: &ParsedOutput{
+			SpoolMode:      spoolMode,
 			UsageSpoolPath: namedPath,
 			UsageSpoolFile: f,
 			Sessions:       make(map[string]*SessionAccum),
@@ -300,6 +312,15 @@ func NewParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxA
 		maxATIFBytes:       maxATIFBytes,
 		maxSessionsPerRun:  maxSessionsPerRun,
 	}, nil
+}
+
+// SpoolMode returns the active spool creation mode (SpoolModeOTmpfile,
+// SpoolModeCreateUnlink, or SpoolModeNamed) used for this parser's spools.
+func (p *Parser) SpoolMode() string {
+	if p == nil || p.out == nil {
+		return ""
+	}
+	return p.out.SpoolMode
 }
 
 // SetOnLineHook installs an optional hook invoked on every raw line before
@@ -556,6 +577,7 @@ func (p *Parser) getSession(rawSessionID string) (*SessionAccum, error) {
 		p.out.Sessions[sessionID] = sa
 		if overCap {
 			sa.ATIFDegraded = true
+			sa.OverSessionCap = true
 			sa.DroppedStepCount++
 			if err := p.addSessionErrorsBudgeted(sessionID, 1, fmt.Sprintf("session count exceeds %d per-run cap", p.maxSessionsPerRun)); err != nil {
 				return nil, err

@@ -141,7 +141,7 @@ func VerifyConverterStream(lines [][]byte, opts VerifyOptions) (VerifyResult, er
 		if !sa.HasMeta {
 			res.MissingMetaSessions = append(res.MissingMetaSessions, sa.Meta.SessionID)
 		}
-		if !sa.HasStepSpool() {
+		if sa.OverSessionCap {
 			// Over-cap index_only session: getSession initializes
 			// ATIFDegraded=true and DroppedStepCount=1 even for compliant
 			// 0-step index-only sessions. Only extra dropped steps indicate a
