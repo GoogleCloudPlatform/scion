@@ -24,6 +24,7 @@
  */
 
 import { apiFetch } from './api.js';
+import { can, type Agent } from '../shared/types.js';
 
 /** Single approved streamable-HTTP server name in the P1 vertical slice. */
 export const MCP_AUTH_APPROVED_SERVER = 'auth-probe';
@@ -33,6 +34,175 @@ export const MCP_AUTH_DEFAULT_CALLBACK_PORT = 18541;
 
 /** Polling interval while an attempt is in an active state (design.md §3). */
 export const MCP_AUTH_POLL_INTERVAL_MS = 2000;
+
+const VALID_ATTEMPT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export interface McpAuthHrefOptions {
+  /** Safe relative in-app path (e.g. `/chat/dm/...` or `/chat/space/.../thread/...`). */
+  returnTo?: string | null;
+  /** Conversation key used to seed a non-secret continuation draft on explicit return. */
+  conversationKey?: string | null;
+}
+
+export interface McpAuthReturnContext {
+  returnTo: string | null;
+  conversationKey: string | null;
+  attemptId: string | null;
+}
+
+export type McpAuthUnsupportedCode =
+  | 'non_creator'
+  | 'no_attach_permission'
+  | 'unsupported_client'
+  | 'unsupported_runtime'
+  | 'configuration_mismatch'
+  | 'agent_not_running';
+
+export interface McpAuthUnsupportedReason {
+  code: McpAuthUnsupportedCode;
+  title: string;
+  detail: string;
+}
+
+/** Validates that a return path is a safe relative in-app route (no scheme or protocol-relative URL). */
+export function sanitizeMcpAuthReturnPath(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const trimmed = path.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  if (/[\r\n]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * Builds the private review view path (`/agents/:id/mcp-auth`) with optional
+ * return-to-chat navigation context. Never embeds attempt-private data or secrets.
+ */
+export function mcpAuthHref(agentId: string, options?: McpAuthHrefOptions): string {
+  const base = `/agents/${encodeURIComponent(agentId)}/mcp-auth`;
+  if (!options) return base;
+  const params = new URLSearchParams();
+  const safeReturn = sanitizeMcpAuthReturnPath(options.returnTo);
+  if (safeReturn) {
+    params.set('returnTo', safeReturn);
+  }
+  const conv = options.conversationKey?.trim();
+  if (conv && !/[\r\n]/.test(conv)) {
+    params.set('conv', conv);
+  }
+  const q = params.toString();
+  return q ? `${base}?${q}` : base;
+}
+
+/** Parses optional return context and attempt ID from `window.location.search`. */
+export function parseMcpAuthReturnContext(search: string): McpAuthReturnContext {
+  const params = new URLSearchParams(search);
+  const returnTo = sanitizeMcpAuthReturnPath(params.get('returnTo'));
+  const rawConv = params.get('conv')?.trim() ?? '';
+  const conversationKey = rawConv && !/[\r\n]/.test(rawConv) ? rawConv : null;
+  const rawAttempt = params.get('attempt')?.trim() ?? '';
+  const attemptId = VALID_ATTEMPT_ID_RE.test(rawAttempt) ? rawAttempt : null;
+  return { returnTo, conversationKey, attemptId };
+}
+
+/**
+ * Selects the creator-owned current attempt from a newest-first list returned by
+ * `GET /api/v1/agents/{id}/mcp-auth/attempts`: prefers the newest non-terminal
+ * attempt, otherwise falls back to the newest recorded attempt.
+ */
+export function selectCurrentMcpAuthAttempt(attempts: McpAuthAttempt[]): McpAuthAttempt | null {
+  if (!attempts || attempts.length === 0) return null;
+  const active = attempts.find((a) => !isTerminalMcpAuthState(a.state));
+  return active ?? attempts[0] ?? null;
+}
+
+/**
+ * Returns a non-secret suggested continuation draft for the chat composer
+ * after an attempt reaches `ready` (design.md §2). Never auto-sent.
+ */
+export function buildMcpAuthContinuationDraft(
+  serverName: string = MCP_AUTH_APPROVED_SERVER
+): string {
+  const safeName = /^[a-zA-Z0-9._-]{1,128}$/.test(serverName)
+    ? serverName
+    : MCP_AUTH_APPROVED_SERVER;
+  return `MCP server ${safeName} is connected and verified. Please continue and run the auth_probe check.`;
+}
+
+/**
+ * Evaluates client-visible v1 capability/eligibility preconditions for an agent
+ * so unsupported states are explained clearly before attempting login.
+ *
+ * When optional fields are absent on compact/partial payloads, returns null and
+ * leaves enforcement to the Hub (which is always authoritative).
+ */
+export function evaluateMcpAuthSupport(
+  agent: Agent | null | undefined,
+  currentUserId?: string | null
+): McpAuthUnsupportedReason | null {
+  if (!agent) return null;
+
+  if (agent.createdBy && currentUserId && agent.createdBy !== currentUserId) {
+    return {
+      code: 'non_creator',
+      title: 'Creator-only authorization',
+      detail:
+        'Only the human user who created this agent can manage its private MCP authorization in v1. Shared multi-user agents and visitor sessions are not supported.',
+    };
+  }
+
+  if (agent._capabilities && !can(agent._capabilities, 'attach')) {
+    return {
+      code: 'no_attach_permission',
+      title: 'Attach permission required',
+      detail:
+        'You do not have attach-level runtime permission on this agent, so native MCP authorization cannot be started.',
+    };
+  }
+
+  if (agent.runtime && agent.runtime.trim().toLowerCase() !== 'docker') {
+    return {
+      code: 'unsupported_runtime',
+      title: 'Unsupported runtime',
+      detail: `Native MCP client authorization is only supported for agents running on the Docker runtime (this agent uses ${agent.runtime}).`,
+    };
+  }
+
+  const harness = (agent.resolvedHarness || agent.harnessConfig || '').trim();
+  if (harness && !harness.toLowerCase().includes('claude')) {
+    return {
+      code: 'unsupported_client',
+      title: 'Unsupported MCP client',
+      detail: `Native MCP client authorization is currently supported only for pinned Claude Code agents (this agent uses ${harness}).`,
+    };
+  }
+
+  if (agent.appliedConfig !== undefined) {
+    const cfg = agent.appliedConfig?.inlineConfig?.mcp_servers?.[MCP_AUTH_APPROVED_SERVER];
+    const transport = cfg?.transport?.trim().toLowerCase() ?? '';
+    const hasStaticAuthHeader = Object.keys(cfg?.headers ?? {}).some(
+      (k) => k.trim().toLowerCase() === 'authorization'
+    );
+    const validTransport = transport === 'streamable-http' || transport === 'http';
+    if (!cfg || !validTransport || !cfg.url?.trim() || hasStaticAuthHeader) {
+      return {
+        code: 'configuration_mismatch',
+        title: 'Server configuration mismatch',
+        detail:
+          'This agent must be configured with the approved streamable-HTTP auth-probe MCP server and no static Authorization header before connecting.',
+      };
+    }
+  }
+
+  if (agent.phase && agent.phase !== 'running') {
+    return {
+      code: 'agent_not_running',
+      title: 'Agent is not running',
+      detail: `Start or resume this agent before connecting or checking its MCP authorization (current phase: ${agent.phase}).`,
+    };
+  }
+
+  return null;
+}
 
 export type McpAuthMode = 'login' | 'check';
 
@@ -329,6 +499,27 @@ async function parseApiError(res: Response, fallbackMessage: string): Promise<Mc
 
 function mcpAuthBasePath(agentId: string): string {
   return `/api/v1/agents/${encodeURIComponent(agentId)}/mcp-auth`;
+}
+
+/**
+ * Lists creator-owned sanitized attempts ordered newest-first
+ * (`GET /attempts`, optional `?server_name=` filter, `Cache-Control: no-store`).
+ */
+export async function listMcpAuthAttempts(
+  agentId: string,
+  serverName?: string
+): Promise<McpAuthAttempt[]> {
+  const query = serverName ? `?server_name=${encodeURIComponent(serverName)}` : '';
+  const res = await apiFetch(`${mcpAuthBasePath(agentId)}/attempts${query}`, {
+    method: 'GET',
+    cache: 'no-store',
+    suppressAccessDeniedToast: true,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res, 'Failed to load MCP authorization attempts');
+  }
+  const body = (await res.json()) as { attempts?: McpAuthAttempt[] };
+  return Array.isArray(body?.attempts) ? body.attempts : [];
 }
 
 /**
