@@ -123,6 +123,7 @@ func entMessageToStore(e *ent.Message) *store.Message {
 		DispatchFailureReason: e.DispatchFailureReason,
 		HoldUntil:             timePtrUTC(e.HoldUntil),
 		HoldLaunchID:          derefString(e.HoldLaunchID),
+		HoldKind:              derefString(e.HoldKind),
 		NotReached:            derefString(e.NotReached),
 		NotReachedAt:          timePtrUTC(e.NotReachedAt),
 		ScheduledEventID:      derefString(e.ScheduledEventID),
@@ -279,6 +280,9 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		}
 		if msg.HoldLaunchID != "" {
 			create.SetHoldLaunchID(msg.HoldLaunchID)
+		}
+		if msg.HoldKind != "" {
+			create.SetHoldKind(msg.HoldKind)
 		}
 		if msg.NotReached != "" {
 			create.SetNotReached(msg.NotReached)

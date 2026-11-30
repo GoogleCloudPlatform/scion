@@ -48,6 +48,26 @@ func messageDispatchAwaitingSessionLiteral() predicate.Message {
 	}
 }
 
+// holdKindsPredicate builds an Ent predicate matching any hold_kind in kinds
+// ("" matches SQL NULL / session holds). Returns nil when kinds is empty.
+func holdKindsPredicate(kinds []string) predicate.Message {
+	if len(kinds) == 0 {
+		return nil
+	}
+	preds := make([]predicate.Message, 0, len(kinds))
+	for _, k := range kinds {
+		if k == store.MessageHoldKindSession {
+			preds = append(preds, message.HoldKindIsNil())
+		} else {
+			preds = append(preds, message.HoldKindEQ(k))
+		}
+	}
+	if len(preds) == 1 {
+		return preds[0]
+	}
+	return message.Or(preds...)
+}
+
 // holdNow reads the store clock on drv: a test override when set, Postgres
 // SELECT now() on drv, or Go UTC wall clock on SQLite.
 func (s *BrokerDispatchStore) holdNow(ctx context.Context, drv dialect.Driver) (time.Time, error) {
@@ -410,6 +430,16 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 					if msgRow.HoldUntil != nil {
 						holdUntil = *msgRow.HoldUntil
 					}
+					hasReadyHold, rErr := c.Message.Query().
+						Where(
+							messageDispatchAwaitingSessionLiteral(),
+							message.RecipientIDEQ(agentID),
+							message.HoldKindEQ(store.MessageHoldKindReady),
+						).
+						Exist(ctx)
+					if rErr != nil {
+						return mapError(rErr)
+					}
 					upd := c.Message.Update().
 						Where(
 							message.IDEQ(msgUID),
@@ -420,6 +450,9 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 						SetDispatchState(store.MessageDispatchAwaitingSession).
 						SetHoldUntil(holdUntil).
 						ClearDispatchedAt()
+					if hasReadyHold {
+						upd = upd.SetHoldKind(store.MessageHoldKindReady)
+					}
 					upd = setOrClearHoldLaunchID(upd, launchID)
 					n, err := upd.Save(ctx)
 					if err != nil {
@@ -458,7 +491,11 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 
 // HoldMessageAwaitingSession implements store.MessageHoldStore.
 func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p store.HoldMessageParams) (bool, error) {
-	if p.MessageID == "" || p.AgentID == "" || p.MaxProofAge <= 0 || p.HoldTTL <= 0 || p.MaxHeld <= 0 {
+	isReadyHold := p.HoldKind == store.MessageHoldKindReady
+	if p.MessageID == "" || p.AgentID == "" || p.HoldTTL <= 0 || p.MaxHeld <= 0 {
+		return false, nil
+	}
+	if !isReadyHold && p.MaxProofAge <= 0 {
 		return false, nil
 	}
 	agentUID, err := parseUUID(p.AgentID)
@@ -506,6 +543,7 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 			message.FieldNotReached,
 			message.FieldNotReachedAt,
 			message.FieldHoldUntil,
+			message.FieldHoldLaunchID,
 		).Only(ctx)
 		if err != nil {
 			if ent.IsNotFound(err) {
@@ -523,24 +561,47 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 			return nil
 		}
 
-		proofCutoff := now.Add(-p.MaxProofAge)
-		n, err := c.Message.Update().
-			Where(
-				message.IDEQ(msgUID),
-				message.RecipientIDEQ(p.AgentID),
-				message.DispatchStateEQ(store.MessageDispatchDispatched),
-				message.DeliveryIDIsNil(),
-				message.NotReachedEQ(store.MessageNotReachedNoSession),
-				message.NotReachedAtNotNil(),
-				message.NotReachedAtGTE(proofCutoff),
-				message.Or(message.HoldUntilIsNil(), message.HoldUntilGT(now)),
-			).
-			SetDispatchState(store.MessageDispatchAwaitingSession).
-			SetHoldUntil(effectiveHoldUntil).
-			ClearNotReached().
-			ClearNotReachedAt().
-			ClearDispatchedAt().
-			Save(ctx)
+		var n int
+		if isReadyHold {
+			upd := c.Message.Update().
+				Where(
+					message.IDEQ(msgUID),
+					message.RecipientIDEQ(p.AgentID),
+					message.DispatchStateIn(store.MessageDispatchPending, store.MessageDispatchDispatched),
+					message.DeliveryIDIsNil(),
+					message.Or(message.HoldUntilIsNil(), message.HoldUntilGT(now)),
+				).
+				SetDispatchState(store.MessageDispatchAwaitingSession).
+				SetHoldUntil(effectiveHoldUntil).
+				SetHoldKind(store.MessageHoldKindReady).
+				ClearNotReached().
+				ClearNotReachedAt().
+				ClearDispatchedAt()
+			if msgRow.HoldLaunchID == nil || *msgRow.HoldLaunchID == "" {
+				upd = setOrClearHoldLaunchID(upd, agentRow.RunID)
+			}
+			n, err = upd.Save(ctx)
+		} else {
+			proofCutoff := now.Add(-p.MaxProofAge)
+			n, err = c.Message.Update().
+				Where(
+					message.IDEQ(msgUID),
+					message.RecipientIDEQ(p.AgentID),
+					message.DispatchStateEQ(store.MessageDispatchDispatched),
+					message.DeliveryIDIsNil(),
+					message.NotReachedEQ(store.MessageNotReachedNoSession),
+					message.NotReachedAtNotNil(),
+					message.NotReachedAtGTE(proofCutoff),
+					message.Or(message.HoldUntilIsNil(), message.HoldUntilGT(now)),
+				).
+				SetDispatchState(store.MessageDispatchAwaitingSession).
+				SetHoldUntil(effectiveHoldUntil).
+				ClearHoldKind().
+				ClearNotReached().
+				ClearNotReachedAt().
+				ClearDispatchedAt().
+				Save(ctx)
+		}
 		if err != nil {
 			return mapError(err)
 		}
@@ -570,6 +631,7 @@ func (s *BrokerDispatchStore) ClaimHeldMessages(ctx context.Context, agentID str
 		return nil, err
 	}
 	leaseOwner := store.RedriveLeaseOwnerFromContext(ctx)
+	holdKindPred := holdKindsPredicate(store.ClaimHoldKindsFromContext(ctx))
 
 	preNow, err := s.holdNow(ctx, s.client.Driver())
 	if err != nil {
@@ -580,12 +642,16 @@ func (s *BrokerDispatchStore) ClaimHeldMessages(ctx context.Context, agentID str
 	// read and conditional updates without deadlocking SQLite's single-writer
 	// connection pool. Atomicity comes exclusively from the per-row conditional
 	// UPDATE inside withHoldTx below (A2-S7).
+	candPreds := []predicate.Message{
+		messageDispatchAwaitingSessionLiteral(),
+		message.RecipientIDEQ(agentID),
+		message.Or(message.HoldUntilIsNil(), message.HoldUntilGT(preNow)),
+	}
+	if holdKindPred != nil {
+		candPreds = append(candPreds, holdKindPred)
+	}
 	candidates, err := s.client.Message.Query().
-		Where(
-			messageDispatchAwaitingSessionLiteral(),
-			message.RecipientIDEQ(agentID),
-			message.Or(message.HoldUntilIsNil(), message.HoldUntilGT(preNow)),
-		).
+		Where(candPreds...).
 		Order(ent.Asc(message.FieldCreated), ent.Asc(message.FieldID)).
 		Limit(limit).
 		All(ctx)
@@ -626,13 +692,17 @@ func (s *BrokerDispatchStore) ClaimHeldMessages(ctx context.Context, agentID str
 		}
 		claimed = make([]store.Message, 0, len(candidates))
 		for _, cand := range candidates {
+			updPreds := []predicate.Message{
+				message.IDEQ(cand.ID),
+				message.RecipientIDEQ(agentID),
+				messageDispatchAwaitingSessionLiteral(),
+				message.Or(message.HoldUntilIsNil(), message.HoldUntilGT(now)),
+			}
+			if holdKindPred != nil {
+				updPreds = append(updPreds, holdKindPred)
+			}
 			n, err := c.Message.Update().
-				Where(
-					message.IDEQ(cand.ID),
-					message.RecipientIDEQ(agentID),
-					messageDispatchAwaitingSessionLiteral(),
-					message.Or(message.HoldUntilIsNil(), message.HoldUntilGT(now)),
-				).
+				Where(updPreds...).
 				SetDispatchState(store.MessageDispatchDispatched).
 				SetDispatchedAt(now).
 				Save(ctx)
@@ -992,6 +1062,10 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadline(ctx context.Context
 		affectedAgents := make(map[string]struct{})
 		expired = make([]store.Message, 0, len(candidates))
 		for _, cand := range candidates {
+			rowReason := reason
+			if derefString(cand.HoldKind) == store.MessageHoldKindReady {
+				rowReason = store.MessageHoldFailReasonReadyTimeout
+			}
 			n, err := c.Message.Update().
 				Where(
 					message.IDEQ(cand.ID),
@@ -1000,7 +1074,7 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadline(ctx context.Context
 					message.HoldUntilLTE(now),
 				).
 				SetDispatchState(store.MessageDispatchFailed).
-				SetNillableDispatchFailureReason(&reason).
+				SetNillableDispatchFailureReason(&rowReason).
 				ClearNotReached().
 				ClearNotReachedAt().
 				Save(ctx)
@@ -1015,7 +1089,7 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadline(ctx context.Context
 			}
 			sm := *entMessageToStore(cand)
 			sm.DispatchState = store.MessageDispatchFailed
-			rCopy := reason
+			rCopy := rowReason
 			sm.DispatchFailureReason = &rCopy
 			sm.NotReached = ""
 			sm.NotReachedAt = nil
@@ -1066,6 +1140,10 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadlineForAgent(ctx context
 		}
 		expired = make([]store.Message, 0, len(candidates))
 		for _, cand := range candidates {
+			rowReason := reason
+			if derefString(cand.HoldKind) == store.MessageHoldKindReady {
+				rowReason = store.MessageHoldFailReasonReadyTimeout
+			}
 			n, err := c.Message.Update().
 				Where(
 					message.IDEQ(cand.ID),
@@ -1074,7 +1152,7 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadlineForAgent(ctx context
 					message.HoldUntilLTE(now),
 				).
 				SetDispatchState(store.MessageDispatchFailed).
-				SetNillableDispatchFailureReason(&reason).
+				SetNillableDispatchFailureReason(&rowReason).
 				ClearNotReached().
 				ClearNotReachedAt().
 				Save(ctx)
@@ -1086,7 +1164,7 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadlineForAgent(ctx context
 			}
 			sm := *entMessageToStore(cand)
 			sm.DispatchState = store.MessageDispatchFailed
-			rCopy := reason
+			rCopy := rowReason
 			sm.DispatchFailureReason = &rCopy
 			sm.NotReached = ""
 			sm.NotReachedAt = nil

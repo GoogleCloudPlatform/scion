@@ -76497,6 +76497,7 @@ type MessageMutation struct {
 	delivery_outcome        *string
 	hold_until              *time.Time
 	hold_launch_id          *string
+	hold_kind               *string
 	not_reached             *string
 	not_reached_at          *time.Time
 	chat_v2_origin          *bool
@@ -77484,6 +77485,55 @@ func (m *MessageMutation) ResetHoldLaunchID() {
 	delete(m.clearedFields, message.FieldHoldLaunchID)
 }
 
+// SetHoldKind sets the "hold_kind" field.
+func (m *MessageMutation) SetHoldKind(s string) {
+	m.hold_kind = &s
+}
+
+// HoldKind returns the value of the "hold_kind" field in the mutation.
+func (m *MessageMutation) HoldKind() (r string, exists bool) {
+	v := m.hold_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHoldKind returns the old "hold_kind" field's value of the Message entity.
+// If the Message object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MessageMutation) OldHoldKind(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHoldKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHoldKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHoldKind: %w", err)
+	}
+	return oldValue.HoldKind, nil
+}
+
+// ClearHoldKind clears the value of the "hold_kind" field.
+func (m *MessageMutation) ClearHoldKind() {
+	m.hold_kind = nil
+	m.clearedFields[message.FieldHoldKind] = struct{}{}
+}
+
+// HoldKindCleared returns if the "hold_kind" field was cleared in this mutation.
+func (m *MessageMutation) HoldKindCleared() bool {
+	_, ok := m.clearedFields[message.FieldHoldKind]
+	return ok
+}
+
+// ResetHoldKind resets all changes to the "hold_kind" field.
+func (m *MessageMutation) ResetHoldKind() {
+	m.hold_kind = nil
+	delete(m.clearedFields, message.FieldHoldKind)
+}
+
 // SetNotReached sets the "not_reached" field.
 func (m *MessageMutation) SetNotReached(s string) {
 	m.not_reached = &s
@@ -78150,7 +78200,7 @@ func (m *MessageMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MessageMutation) Fields() []string {
-	fields := make([]string, 0, 33)
+	fields := make([]string, 0, 34)
 	if m.project_id != nil {
 		fields = append(fields, message.FieldProjectID)
 	}
@@ -78210,6 +78260,9 @@ func (m *MessageMutation) Fields() []string {
 	}
 	if m.hold_launch_id != nil {
 		fields = append(fields, message.FieldHoldLaunchID)
+	}
+	if m.hold_kind != nil {
+		fields = append(fields, message.FieldHoldKind)
 	}
 	if m.not_reached != nil {
 		fields = append(fields, message.FieldNotReached)
@@ -78298,6 +78351,8 @@ func (m *MessageMutation) Field(name string) (ent.Value, bool) {
 		return m.HoldUntil()
 	case message.FieldHoldLaunchID:
 		return m.HoldLaunchID()
+	case message.FieldHoldKind:
+		return m.HoldKind()
 	case message.FieldNotReached:
 		return m.NotReached()
 	case message.FieldNotReachedAt:
@@ -78373,6 +78428,8 @@ func (m *MessageMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldHoldUntil(ctx)
 	case message.FieldHoldLaunchID:
 		return m.OldHoldLaunchID(ctx)
+	case message.FieldHoldKind:
+		return m.OldHoldKind(ctx)
 	case message.FieldNotReached:
 		return m.OldNotReached(ctx)
 	case message.FieldNotReachedAt:
@@ -78548,6 +78605,13 @@ func (m *MessageMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetHoldLaunchID(v)
 		return nil
+	case message.FieldHoldKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHoldKind(v)
+		return nil
 	case message.FieldNotReached:
 		v, ok := value.(string)
 		if !ok {
@@ -78717,6 +78781,9 @@ func (m *MessageMutation) ClearedFields() []string {
 	if m.FieldCleared(message.FieldHoldLaunchID) {
 		fields = append(fields, message.FieldHoldLaunchID)
 	}
+	if m.FieldCleared(message.FieldHoldKind) {
+		fields = append(fields, message.FieldHoldKind)
+	}
 	if m.FieldCleared(message.FieldNotReached) {
 		fields = append(fields, message.FieldNotReached)
 	}
@@ -78796,6 +78863,9 @@ func (m *MessageMutation) ClearField(name string) error {
 		return nil
 	case message.FieldHoldLaunchID:
 		m.ClearHoldLaunchID()
+		return nil
+	case message.FieldHoldKind:
+		m.ClearHoldKind()
 		return nil
 	case message.FieldNotReached:
 		m.ClearNotReached()
@@ -78897,6 +78967,9 @@ func (m *MessageMutation) ResetField(name string) error {
 		return nil
 	case message.FieldHoldLaunchID:
 		m.ResetHoldLaunchID()
+		return nil
+	case message.FieldHoldKind:
+		m.ResetHoldKind()
 		return nil
 	case message.FieldNotReached:
 		m.ResetNotReached()

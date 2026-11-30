@@ -115,6 +115,14 @@ func (Message) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			MaxLen(128),
+		// hold_kind distinguishes why an awaiting_session row is held
+		// (ptone/scion#10319): NULL/empty is the original Conduit session
+		// hold, "ready" holds a message until the agent's harness becomes
+		// ready (AcceptsInput).
+		field.String("hold_kind").
+			Optional().
+			Nillable().
+			MaxLen(32),
 		field.String("not_reached").
 			Optional().
 			Nillable().

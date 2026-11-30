@@ -2662,6 +2662,31 @@ func RedriveLeaseOwnerFromContext(ctx context.Context) string {
 	return v
 }
 
+type claimHoldKindsKey struct{}
+
+// WithClaimHoldKinds restricts ClaimHeldMessages to rows whose hold_kind
+// matches one of kinds ("" matches SQL NULL / session holds, "ready" matches
+// ready holds). Omitting it claims all awaiting_session rows regardless of
+// hold_kind.
+func WithClaimHoldKinds(ctx context.Context, kinds ...string) context.Context {
+	if len(kinds) == 0 {
+		return ctx
+	}
+	cp := make([]string, len(kinds))
+	copy(cp, kinds)
+	return context.WithValue(ctx, claimHoldKindsKey{}, cp)
+}
+
+// ClaimHoldKindsFromContext returns the hold_kind filter attached by
+// WithClaimHoldKinds, or nil when unfiltered.
+func ClaimHoldKindsFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(claimHoldKindsKey{}).([]string)
+	return v
+}
+
 // TemplateStore defines template persistence operations.
 type TemplateStore interface {
 	// CreateTemplate creates a new template record.

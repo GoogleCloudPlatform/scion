@@ -2833,6 +2833,15 @@ type PrepareOrHoldResult struct {
 	HoldLaunchID string
 }
 
+// MessageHoldKind values stored in messages.hold_kind (ptone/scion#10319).
+// Empty (SQL NULL) represents the original Conduit session hold; "ready" holds
+// a message until the agent's harness becomes ready (AcceptsInput).
+const (
+	MessageHoldKindSession            = ""
+	MessageHoldKindReady              = "ready"
+	MessageHoldFailReasonReadyTimeout = "agent did not become ready"
+)
+
 // HoldMessageParams carries the inputs for HoldMessageAwaitingSession's
 // atomic compare-and-set transition into awaiting_session.
 type HoldMessageParams struct {
@@ -2841,6 +2850,11 @@ type HoldMessageParams struct {
 	MaxProofAge time.Duration
 	HoldTTL     time.Duration
 	MaxHeld     int
+	// HoldKind selects the hold reason: "" (MessageHoldKindSession, default)
+	// requires a fresh no_session proof on a dispatched row; "ready"
+	// (MessageHoldKindReady) holds a pending or dispatched row awaiting
+	// harness readiness without requiring a Conduit no_session proof.
+	HoldKind string
 }
 
 // DeliveryOutcomeUnknownPartial is the delivery_outcome stored when a row
@@ -3960,6 +3974,7 @@ type Message struct {
 	// fields only — never serialized to API, history, or SSE responses.
 	HoldUntil        *time.Time `json:"-"`
 	HoldLaunchID     string     `json:"-"`
+	HoldKind         string     `json:"holdKind,omitempty"`
 	NotReached       string     `json:"-"`
 	NotReachedAt     *time.Time `json:"-"`
 	ScheduledEventID string     `json:"-"`
