@@ -200,9 +200,10 @@ func decodeStrictJSON(data []byte, dst any) error {
 }
 
 // decodeCanonicalJSONObject decodes raw as a JSON object while rejecting any
-// non-canonical-case key (any uppercase character) or duplicate key (exact or
-// case-insensitive). This closes case-variant key smuggling across Go's
-// case-insensitive struct decoder (security audit Delta 3 M1).
+// non-ASCII key, non-canonical-case key (any uppercase character), or
+// duplicate key (exact or case-insensitive). This closes case-variant and
+// Unicode case-folding key smuggling (e.g. U+017F long s) across Go's
+// case-insensitive struct decoder (security audit Delta 3 M1, Delta 4 I5).
 func decodeCanonicalJSONObject(raw []byte, level string) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
@@ -223,6 +224,11 @@ func decodeCanonicalJSONObject(raw []byte, level string) (map[string]json.RawMes
 		k, ok := keyTok.(string)
 		if !ok {
 			return nil, fmt.Errorf("%s key must be a string", level)
+		}
+		for i := 0; i < len(k); i++ {
+			if k[i] >= 0x80 {
+				return nil, fmt.Errorf("%s contains non-ASCII key %q", level, k)
+			}
 		}
 		lower := strings.ToLower(k)
 		if k != lower {

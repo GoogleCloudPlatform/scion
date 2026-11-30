@@ -852,6 +852,32 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 					}
 				}`),
 			},
+			{
+				name: "long_s_binding_instance_key",
+				rule: json.RawMessage(`{
+					"dialect": "system_one",
+					"inputs": ["input.text"],
+					"spec": {
+						"version": 1,
+						"binding": {"in\u017ftance": "inst-not-subset", "instance": "inst-hub"},
+						"questions": [{"id": "is_urgent", "type": "binary", "instructions": "Is this urgent?"}],
+						"output": {"question": "is_urgent"}
+					}
+				}`),
+			},
+			{
+				name: "long_s_envelope_spec_key",
+				rule: json.RawMessage(`{
+					"dialect": "system_one",
+					"inputs": ["input.text"],
+					"\u017fpec": {
+						"version": 1,
+						"binding": {"instance": "inst-not-subset"},
+						"questions": [{"id": "is_urgent", "type": "binary", "instructions": "Is this urgent?"}],
+						"output": {"question": "is_urgent"}
+					}
+				}`),
+			},
 		}
 
 		for _, tc := range smuggleRules {
