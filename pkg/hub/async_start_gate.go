@@ -176,11 +176,23 @@ func (s *Server) refreshAsyncStartGate(ctx context.Context) {
 	if recovered != nil {
 		value, reason = false, asyncStartGatePanicked
 	}
+	type logKind int
+	const (
+		logNone logKind = iota
+		logPanic
+		logReadFailed
+		logEnabled
+		logDisabled
+	)
+	var (
+		kind       logKind
+		suppressed int
+	)
 	g := &s.asyncStartGate
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.inFlight = false
 	if ctx.Err() != nil {
+		g.mu.Unlock()
 		return
 	}
 	now := asyncStartGateNow()
@@ -191,16 +203,45 @@ func (s *Server) refreshAsyncStartGate(ctx context.Context) {
 	if readFailed {
 		g.reason = asyncStartGateReadFailed
 	}
-	log := s.asyncStartGateLog()
 	switch {
 	case recovered != nil:
 		if !g.panicWarnedAt.IsZero() && now.Sub(g.panicWarnedAt) < hubInstanceWarnEvery {
 			g.panicSuppressed++
-			return
+		} else {
+			suppressed = g.panicSuppressed
+			g.panicSuppressed = 0
+			g.panicWarnedAt = now
+			g.logged = false
+			kind = logPanic
 		}
-		suppressed := g.panicSuppressed
-		g.panicSuppressed = 0
-		g.panicWarnedAt = now
+	case readFailed:
+		if !g.readFailWarnedAt.IsZero() && now.Sub(g.readFailWarnedAt) < hubInstanceWarnEvery {
+			g.readFailSuppressed++
+		} else {
+			suppressed = g.readFailSuppressed
+			g.readFailSuppressed = 0
+			g.readFailWarnedAt = now
+			g.logged = false
+			kind = logReadFailed
+		}
+	case g.logged && g.loggedValue == value && g.loggedReason == reason:
+		// Unchanged since the last answer logged by this rule.
+	default:
+		g.logged, g.loggedValue, g.loggedReason = true, value, reason
+		if value {
+			kind = logEnabled
+		} else {
+			kind = logDisabled
+		}
+	}
+	g.mu.Unlock()
+
+	if kind == logNone {
+		return
+	}
+	log := s.asyncStartGateLog()
+	switch kind {
+	case logPanic:
 		if len(stack) > hubInstancePanicStackBytes {
 			stack = stack[:hubInstancePanicStackBytes]
 		}
@@ -208,26 +249,12 @@ func (s *Server) refreshAsyncStartGate(ctx context.Context) {
 			"panic", fmt.Sprint(recovered),
 			"suppressed_since_last_log", suppressed,
 			"stack", string(stack))
-		g.logged = false
-	case readFailed:
-		if !g.readFailWarnedAt.IsZero() && now.Sub(g.readFailWarnedAt) < hubInstanceWarnEvery {
-			g.readFailSuppressed++
-			return
-		}
-		suppressed := g.readFailSuppressed
-		g.readFailSuppressed = 0
-		g.readFailWarnedAt = now
+	case logReadFailed:
 		log.Warn("async start disabled: "+reason, "suppressed_since_last_log", suppressed)
-		g.logged = false
-	case g.logged && g.loggedValue == value && g.loggedReason == reason:
-		// Unchanged since the last answer logged by this rule.
-	default:
-		g.logged, g.loggedValue, g.loggedReason = true, value, reason
-		if value {
-			log.Info("async start enabled: every live hub instance advertises " + api.HubInstanceFeatureAsyncStartV1)
-		} else {
-			log.Warn("async start disabled: " + reason)
-		}
+	case logEnabled:
+		log.Info("async start enabled: every live hub instance advertises " + api.HubInstanceFeatureAsyncStartV1)
+	case logDisabled:
+		log.Warn("async start disabled: " + reason)
 	}
 }
 
