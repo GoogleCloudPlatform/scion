@@ -150,6 +150,7 @@ var dispatchHubSentinels = []struct {
 	{"start_broker_not_connected", errStartBrokerNotConnected},
 	{"start_request_not_sent", errStartRequestNotSent},
 	{"start_run_not_begun", errStartRunNotBegun},
+	{"broker_record_unreadable", errBrokerRecordUnreadable},
 }
 
 // messageDispatchHubSentinels are sentinel errors carried only for cross-node

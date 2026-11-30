@@ -320,6 +320,11 @@ func isConfirmedStartNotActedOnError(err error) bool {
 	if isSecretResolutionError(err) {
 		return true
 	}
+	// A broker-record read failure stops the dispatch before any token is
+	// minted or anything is sent to the broker (ptone/scion#6131).
+	if errors.Is(err, errBrokerRecordUnreadable) {
+		return true
+	}
 	// A flat Runtime Broker refusal is raised before anything is sent.
 	var refusal *RuntimeTargetRefusal
 	if errors.As(err, &refusal) {

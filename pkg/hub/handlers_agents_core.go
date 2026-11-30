@@ -4579,6 +4579,9 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 		if writeSecretResolutionError(w, err) {
 			return
 		}
+		if writeBrokerRecordReadError(w, err) {
+			return
+		}
 		if writeWorkspaceModeCapabilityError(w, err) {
 			return
 		}
@@ -7363,6 +7366,9 @@ func dispatchCreateErrorResponseForBroker(w http.ResponseWriter, err error, agen
 		return
 	}
 	if writeSecretResolutionError(w, err) {
+		return
+	}
+	if writeBrokerRecordReadError(w, err) {
 		return
 	}
 	// The project's clone URL is one provisioning refuses: 422 with the

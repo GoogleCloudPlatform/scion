@@ -24,6 +24,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +33,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +42,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	tc "github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
@@ -486,4 +489,138 @@ func TestLifecycleEvents_ForcedProjectDelete(t *testing.T) {
 	for _, e := range evs {
 		assert.Equal(t, agent.ID, e.AgentID)
 	}
+}
+
+type secondPassFailSecretBackend struct {
+	*mockSecretBackend
+	calls    atomic.Int32
+	failCall atomic.Int32 // 1-based Resolve call on which to return failErr; 0 disables
+	failErr  error
+}
+
+func (b *secondPassFailSecretBackend) Resolve(ctx context.Context, userID, projectID, brokerID string, opts *secret.ResolveOpts) ([]secret.SecretWithValue, error) {
+	n := b.calls.Add(1)
+	if fc := b.failCall.Load(); fc > 0 && n == fc {
+		return nil, b.failErr
+	}
+	return b.mockSecretBackend.Resolve(ctx, userID, projectID, brokerID, opts)
+}
+
+// TestLifecycleEvents_GatherCreateSecondPassFailure (ptone/scion#6350):
+// when DispatchAgentCreateWithGather receives env needs on pass 1 and fails in
+// pass 2 (as-needed env resolution returns an error), the create rolls back and
+// emits created, launch_failed(create_rolled_back), deleted(create_rolled_back)
+// in order.
+func TestLifecycleEvents_GatherCreateSecondPassFailure(t *testing.T) {
+	srv, ls, projectID, sink, client := lcDispatchServer(t, "running", true)
+	sb := &secondPassFailSecretBackend{
+		mockSecretBackend: &mockSecretBackend{},
+		failErr:           fmt.Errorf("injected decrypt failure: %w", secret.ErrResolveDecrypt),
+	}
+	// Pass 1 (buildCreateRequestFor) succeeds on Resolve call 1; pass 2
+	// (resolveAsNeededForKeys) fails on Resolve call 2.
+	sb.failCall.Store(2)
+	disp, ok := srv.GetDispatcher().(*HTTPAgentDispatcher)
+	require.True(t, ok)
+	disp.SetSecretBackend(sb)
+
+	var gatherCalls atomic.Int32
+	client.createWithGatherFunc = func(_ context.Context, _, _ string, req *RemoteCreateAgentRequest) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		gatherCalls.Add(1)
+		return nil, &RemoteEnvRequirementsResponse{
+			AgentID: req.ID,
+			Needs:   []string{"API_KEY"},
+		}, nil
+	}
+
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+		Name:      "lc-gather-pass2-fail",
+		ProjectID: projectID,
+		Task:      "x",
+		GatherEnv: true,
+	})
+	require.GreaterOrEqual(t, rec.Code, 400, rec.Body.String())
+	assert.Equal(t, int32(1), gatherCalls.Load(), "first pass should contact broker once")
+	assert.Equal(t, int32(2), sb.calls.Load(), "second pass as-needed resolution should run and fail")
+
+	lifecycleDrain(t, ls, sink, func() time.Time { return time.Now().Add(time.Hour) })
+	seen := map[string][]byte{}
+	var evs []*tc.LifecycleEvent
+	for _, p := range sink.Delivered() {
+		e := lifecycleDecode(t, [][]byte{p})[0]
+		if first, ok := seen[e.EventID]; ok {
+			assert.Equal(t, string(first), string(p), "redelivered event_id %s must be byte-identical", e.EventID)
+			continue
+		}
+		seen[e.EventID] = p
+		evs = append(evs, e)
+	}
+	sort.Slice(evs, func(i, j int) bool { return evs[i].TransitionRevision < evs[j].TransitionRevision })
+	require.Len(t, evs, 3, lcSeqFull(evs))
+	assertDense(t, evs)
+	assert.Equal(t, "created@1 launch_failed@2(create_rolled_back) deleted@3(create_rolled_back)", lcSeqFull(evs))
+	assert.Equal(t, tc.TransitionCreated, evs[0].Transition)
+	assert.Equal(t, tc.TransitionLaunchFailed, evs[1].Transition)
+	assert.Equal(t, tc.EndReasonCreateRolledBack, evs[1].EndReason)
+	assert.Equal(t, tc.TransitionDeleted, evs[2].Transition)
+	assert.Equal(t, tc.DeleteModeCreateRolledBack, evs[2].DeleteMode)
+}
+
+// TestLifecycleEvents_FinalizeEnvSecondPassFailure (ptone/scion#6350):
+// when finalizeEnv's second pass fails (as-needed env resolution returns an
+// error after the broker responds with remaining env needs), the agent row is
+// kept and no lifecycle event is emitted.
+func TestLifecycleEvents_FinalizeEnvSecondPassFailure(t *testing.T) {
+	srv, ls, projectID, sink, client := lcDispatchServer(t, "running", true)
+	sb := &secondPassFailSecretBackend{
+		mockSecretBackend: &mockSecretBackend{},
+		failErr:           fmt.Errorf("injected decrypt failure: %w", secret.ErrResolveDecrypt),
+	}
+	disp, ok := srv.GetDispatcher().(*HTTPAgentDispatcher)
+	require.True(t, ok)
+	disp.SetSecretBackend(sb)
+
+	client.createWithGatherFunc = func(_ context.Context, _, _ string, req *RemoteCreateAgentRequest) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		return nil, &RemoteEnvRequirementsResponse{
+			AgentID: req.ID,
+			Needs:   []string{"API_KEY"},
+		}, nil
+	}
+
+	// Step 1: initial GatherEnv create leaves the agent in provisioning waiting on POST /env.
+	createRec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+		Name:      "lc-finalize-pass2-fail",
+		ProjectID: projectID,
+		Task:      "x",
+		GatherEnv: true,
+	})
+	require.Equal(t, http.StatusAccepted, createRec.Code, createRec.Body.String())
+	var createResp CreateAgentResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &createResp))
+	require.NotNil(t, createResp.Agent)
+	agentID := createResp.Agent.ID
+
+	baselineEvs := lcEvents(t, ls, sink, agentID)
+	require.Equal(t, "created@1", lcSeqFull(baselineEvs))
+
+	// Step 2: POST /env hits finalizeEnv; pass 1 Resolve succeeds, broker still
+	// reports API_KEY needed, pass 2 resolveAsNeededForKeys fails.
+	sb.calls.Store(0)
+	sb.failCall.Store(2)
+
+	envRec := doRequest(t, srv, http.MethodPost,
+		"/api/v1/projects/"+projectID+"/agents/"+agentID+"/env",
+		SubmitEnvRequest{Env: map[string]string{"OTHER_KEY": "val"}},
+	)
+	require.GreaterOrEqual(t, envRec.Code, 400, envRec.Body.String())
+	assert.Equal(t, int32(2), sb.calls.Load(), "finalizeEnv second pass as-needed resolution should run and fail")
+
+	// Agent row is kept (not deleted).
+	kept, err := srv.store.GetAgent(context.Background(), agentID)
+	require.NoError(t, err, "agent row must be kept when finalizeEnv second pass fails")
+	assert.True(t, kept.DeletedAt.IsZero(), "agent row must remain active")
+
+	// No new lifecycle event was emitted.
+	afterEvs := lcEvents(t, ls, sink, agentID)
+	assert.Equal(t, "created@1", lcSeqFull(afterEvs), "finalizeEnv second-pass failure must not emit any lifecycle event")
 }

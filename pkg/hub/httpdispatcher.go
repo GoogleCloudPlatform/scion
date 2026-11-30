@@ -914,11 +914,23 @@ func (d *HTTPAgentDispatcher) getBrokerEndpoint(ctx context.Context, brokerID st
 // missing project skips the check. Stop, delete and other non-provisioning
 // dispatches keep using getBrokerEndpoint.
 func (d *HTTPAgentDispatcher) getProvisioningBrokerEndpoint(ctx context.Context, agent *store.Agent) (string, error) {
+	return d.getProvisioningBrokerEndpointFor(ctx, agent, "")
+}
+
+// getProvisioningBrokerEndpointFor is getProvisioningBrokerEndpoint, mapping a
+// broker-record read failure to *brokerRecordReadError(verb) when verb is
+// non-empty (keeping the underlying store error in the server log only).
+func (d *HTTPAgentDispatcher) getProvisioningBrokerEndpointFor(ctx context.Context, agent *store.Agent, verb string) (string, error) {
 	if err := d.checkShutdownGate(); err != nil {
 		return "", err
 	}
 	broker, err := d.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
 	if err != nil {
+		if verb != "" {
+			d.log.WarnContext(ctx, "failed to read the agent's runtime broker; nothing sent",
+				"agent_id", agent.ID, "broker_id", agent.RuntimeBrokerID, "action", verb, "error", err)
+			return "", &brokerRecordReadError{verb: verb, err: err}
+		}
 		return "", fmt.Errorf("failed to get runtime broker: %w", err)
 	}
 	if agent.ProjectID != "" {
@@ -2320,7 +2332,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreate(ctx context.Context, agent *st
 		return nil, err
 	}
 
-	endpoint, err := d.getProvisioningBrokerEndpoint(ctx, agent)
+	endpoint, err := d.getProvisioningBrokerEndpointFor(ctx, agent, "created")
 	if err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
@@ -2756,7 +2768,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreateWithGather(ctx context.Context,
 		return nil, err
 	}
 
-	endpoint, err := d.getProvisioningBrokerEndpoint(ctx, agent)
+	endpoint, err := d.getProvisioningBrokerEndpointFor(ctx, agent, "created")
 	if err != nil {
 		return nil, err
 	}
@@ -2946,8 +2958,16 @@ func (d *HTTPAgentDispatcher) DispatchFinalizeEnv(ctx context.Context, agent *st
 	// One owner material chain verdict per dispatch (start_owner_material_chain.go).
 	ctx = withOwnerChainMemo(ctx)
 	// Flat placement backstop: the first pass pinned the agent, so this
-	// refuses only a pin corrupted between the two passes.
+	// refuses only a pin corrupted between the two passes. A failed
+	// broker-record read that is not a refusal is mapped to the fixed 503
+	// (errBrokerRecordUnreadable) for "created" (ptone/scion#6131).
 	if err := d.placementBackstop(ctx, agent); err != nil {
+		err = mapPlacementBackstopBrokerReadError(err, "created")
+		var readErr *brokerRecordReadError
+		if errors.As(err, &readErr) {
+			d.log.WarnContext(ctx, "DispatchFinalizeEnv: failed to read the agent's runtime broker; nothing sent",
+				"agent_id", agent.ID, "broker_id", agent.RuntimeBrokerID, "error", readErr.err)
+		}
 		return nil, err
 	}
 	return d.finalizeEnv(ctx, agent, env, false)
@@ -2984,7 +3004,7 @@ func (d *HTTPAgentDispatcher) finalizeEnv(ctx context.Context, agent *store.Agen
 		return nil, err
 	}
 
-	endpoint, err := d.getProvisioningBrokerEndpoint(ctx, agent)
+	endpoint, err := d.getProvisioningBrokerEndpointFor(ctx, agent, "created")
 	if err != nil {
 		return nil, err
 	}
