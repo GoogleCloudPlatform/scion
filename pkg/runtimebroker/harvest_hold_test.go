@@ -562,7 +562,7 @@ func TestDeleteAgentFenced_CaptureHold_Modes(t *testing.T) {
 
 		rt := scionrt.NewDockerRuntime()
 		mgr := &harvestHandlerManager{
-			rt:            rt,
+			rt:      rt,
 			stopErr: errors.New("docker daemon unreachable"),
 			listAgents: []api.AgentInfo{{
 				Name:        "ag-hold-stopfail",
