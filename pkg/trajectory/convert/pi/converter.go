@@ -34,6 +34,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -75,6 +76,24 @@ const (
 	maxLineReadBytes = 32 << 20 // 32 MiB
 	// maxCostUSD guards against float64->int64 micro-dollar overflow.
 	maxCostUSD = 1e12
+
+	// maxTreeNodes caps the number of id-bearing entries indexed when resolving
+	// a branched session's active parentId path (~35–50 MiB temporary peak,
+	// well within convjob's 768 MiB GOMEMLIMIT / 2 GiB RLIMIT_AS). Branched
+	// files exceeding this cap emit all Tier A usage_records and record a
+	// counted parse error rather than emitting partial/unfiltered ATIF or OOMing.
+	maxTreeNodes = 500_000
+
+	// maxReplayIDs caps the total number of 16-byte entry ID hashes tracked
+	// across distinct files sharing one session_id (~35 MiB max). Sessions
+	// exceeding this cap record a counted parse error and stop emitting
+	// cross-file ATIF steps rather than growing memory with request-free entries.
+	maxReplayIDs = 500_000
+)
+
+var (
+	errTreeNodeCapExceeded = errors.New("pi converter: branched tree node cap exceeded")
+	errReplayCapExceeded   = errors.New("pi converter: cross-file ATIF replay dedupe cap exceeded")
 )
 
 // testedPiVersionPatterns lists the pi version globs validated against this
@@ -106,22 +125,18 @@ func (*Converter) ParserVersion() string { return ParserVersion }
 // --- Native Pi JSONL wire types (type-tolerant via kit.Flex*) ---
 
 type rawEntry struct {
-	Type          kit.FlexString   `json:"type"`
-	ID            kit.FlexString   `json:"id"`
-	ParentID      kit.FlexString   `json:"parentId"`
-	Timestamp     json.RawMessage  `json:"timestamp"`
-	Provider      kit.FlexString   `json:"provider"`
-	ModelID       kit.FlexString   `json:"modelId"`
-	Model         kit.FlexString   `json:"model"`
-	ResponseModel kit.FlexString   `json:"responseModel"`
-	Summary       kit.FlexString   `json:"summary"`
-	TokensBefore  kit.FlexInt64Ptr `json:"tokensBefore"`
-	FromID        kit.FlexString   `json:"fromId"`
-	CustomType    kit.FlexString   `json:"customType"`
-	Content       json.RawMessage  `json:"content"`
-	Message       json.RawMessage  `json:"message"`
-	Usage         json.RawMessage  `json:"usage"`
-	ParentSession kit.FlexString   `json:"parentSession"`
+	Type          kit.FlexString  `json:"type"`
+	ID            kit.FlexString  `json:"id"`
+	ParentID      kit.FlexString  `json:"parentId"`
+	Timestamp     json.RawMessage `json:"timestamp"`
+	Provider      kit.FlexString  `json:"provider"`
+	ModelID       kit.FlexString  `json:"modelId"`
+	Model         kit.FlexString  `json:"model"`
+	ResponseModel kit.FlexString  `json:"responseModel"`
+	Summary       kit.FlexString  `json:"summary"`
+	Content       json.RawMessage `json:"content"`
+	Message       json.RawMessage `json:"message"`
+	Usage         json.RawMessage `json:"usage"`
 }
 
 type rawMessage struct {
@@ -130,24 +145,20 @@ type rawMessage struct {
 	Provider      kit.FlexString  `json:"provider"`
 	Model         kit.FlexString  `json:"model"`
 	ResponseModel kit.FlexString  `json:"responseModel"`
-	ResponseID    kit.FlexString  `json:"responseId"`
 	StopReason    kit.FlexString  `json:"stopReason"`
 	ErrorMessage  kit.FlexString  `json:"errorMessage"`
 	Timestamp     json.RawMessage `json:"timestamp"`
 	ToolCallID    kit.FlexString  `json:"toolCallId"`
-	ToolName      kit.FlexString  `json:"toolName"`
-	IsError       kit.FlexBool    `json:"isError"`
 	Usage         json.RawMessage `json:"usage"`
 }
 
 type rawUsage struct {
-	Input       kit.FlexInt64Ptr `json:"input"`
-	Output      kit.FlexInt64Ptr `json:"output"`
-	CacheRead   kit.FlexInt64Ptr `json:"cacheRead"`
-	CacheWrite  kit.FlexInt64Ptr `json:"cacheWrite"`
-	Reasoning   kit.FlexInt64Ptr `json:"reasoning"`
-	TotalTokens kit.FlexInt64Ptr `json:"totalTokens"`
-	Cost        json.RawMessage  `json:"cost"`
+	Input      kit.FlexInt64Ptr `json:"input"`
+	Output     kit.FlexInt64Ptr `json:"output"`
+	CacheRead  kit.FlexInt64Ptr `json:"cacheRead"`
+	CacheWrite kit.FlexInt64Ptr `json:"cacheWrite"`
+	Reasoning  kit.FlexInt64Ptr `json:"reasoning"`
+	Cost       json.RawMessage  `json:"cost"`
 }
 
 type rawCost struct {
@@ -186,22 +197,101 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	}
 
 	files := kit.SortFiles(in.Files)
-	// Exact per-session set of 16-byte entry ID hashes (O(entries), ~32–59
-	// B/entry, matching kit.DedupeGuard) used to suppress duplicate ATIF steps
-	// across multi-generation replays. Allocated only when a run contains more
-	// than one file so single-file conversions pay zero extra per-entry memory.
-	var seenATIFBySess map[string]map[[16]byte]struct{}
-	if len(files) > 1 {
-		seenATIFBySess = make(map[string]map[[16]byte]struct{})
+
+	// Pass 1: scan ALL files and generations in deterministic
+	// (NativeRelativePath, Generation) order to emit every Tier A usage_record
+	// (abandoned branches and superseded generations still incurred spend).
+	// Retain only the newest generation per NativeRelativePath for Pass 2 ATIF
+	// emission so a generation bump + tree navigation can never leak an
+	// abandoned branch from an earlier generation into ATIF.
+	type atifCandidate struct {
+		relPath  string
+		rs       io.ReadSeeker
+		startPos int64
+		p1       pass1Result
 	}
-	for _, f := range files {
+	var candidates []atifCandidate
+	atifFilesBySess := make(map[string]int)
+
+	for i, f := range files {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if f.Reader == nil {
 			continue
 		}
-		if err := convertFile(ctx, f, em, forceUnverified, seenATIFBySess); err != nil {
+		isNewestGen := i == len(files)-1 || files[i+1].NativeRelativePath != f.NativeRelativePath
+		if !isNewestGen {
+			// Superseded generation: emit usage_records only; skip ATIF.
+			if _, err := runPass1UsageAndDetectBranch(ctx, f.NativeRelativePath, f.Reader, em, forceUnverified); err != nil {
+				return err
+			}
+			continue
+		}
+
+		rs, startPos, usageOnly, err := prepareSeekableForNewestGen(ctx, f, em, forceUnverified)
+		if err != nil {
+			return err
+		}
+		if usageOnly {
+			continue
+		}
+		p1, err := runPass1UsageAndDetectBranch(ctx, f.NativeRelativePath, rs, em, forceUnverified)
+		if err != nil {
+			return err
+		}
+		if p1.sess == nil {
+			continue
+		}
+		candidates = append(candidates, atifCandidate{
+			relPath:  f.NativeRelativePath,
+			rs:       rs,
+			startPos: startPos,
+			p1:       p1,
+		})
+		atifFilesBySess[p1.sess.SessionID]++
+	}
+
+	// Pass 2: emit ATIF-v1.8 steps along the active root-to-leaf path for each
+	// newest-generation file. Cross-file replay dedupe is enabled only for
+	// sessions spanned by >= 2 distinct NativeRelativePaths and is strictly
+	// capped at maxReplayIDs.
+	replay := &replayIDTracker{
+		maxTotal: maxReplayIDs,
+		bySess:   make(map[string]map[[16]byte]struct{}),
+	}
+	for _, c := range candidates {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var active *lineBitset
+		if c.p1.hasBranch {
+			if _, err := c.rs.Seek(c.startPos, io.SeekStart); err != nil {
+				return fmt.Errorf("pi converter: rewind %s for tree pass: %w", c.relPath, err)
+			}
+			active, err = buildActiveLineBitset(ctx, c.rs, c.p1.totalLines, maxTreeNodes)
+			if errors.Is(err, errTreeNodeCapExceeded) {
+				c.p1.sess.RecordParseError(fmt.Sprintf("branched session exceeds %d tree node cap; ATIF skipped to stay within memory budget", maxTreeNodes))
+				continue
+			}
+			if err != nil {
+				return err
+			}
+		}
+
+		if _, err := c.rs.Seek(c.startPos, io.SeekStart); err != nil {
+			return fmt.Errorf("pi converter: rewind %s for ATIF pass: %w", c.relPath, err)
+		}
+		var sessReplay *replayIDTracker
+		if atifFilesBySess[c.p1.sess.SessionID] > 1 {
+			sessReplay = replay
+		}
+		err := runPass2ATIF(ctx, c.relPath, c.rs, em, c.p1.sess, active, forceUnverified, sessReplay)
+		if errors.Is(err, errReplayCapExceeded) {
+			c.p1.sess.RecordParseError(fmt.Sprintf("cross-file ATIF replay dedupe exceeds %d entry cap; remaining ATIF skipped to stay within memory budget", maxReplayIDs))
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -209,9 +299,13 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	return em.EmitAllSessionMeta(explicitVer, defaultSessionStatKeys)
 }
 
-func convertFile(ctx context.Context, f convert.File, em *kit.Emitter, forceUnverified bool, seenATIFBySess map[string]map[[16]byte]struct{}) error {
+func prepareSeekableForNewestGen(ctx context.Context, f convert.File, em *kit.Emitter, forceUnverified bool) (io.ReadSeeker, int64, bool, error) {
 	if rs, ok := f.Reader.(io.ReadSeeker); ok {
-		return convertSeekableFile(ctx, f.NativeRelativePath, rs, em, forceUnverified, seenATIFBySess)
+		startPos, err := rs.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return nil, 0, false, fmt.Errorf("pi converter: seek %s: %w", f.NativeRelativePath, err)
+		}
+		return rs, startPos, false, nil
 	}
 
 	// Non-seekable io.Reader: buffer up to maxNonSeekableBufferBytes. If EOF is
@@ -221,51 +315,17 @@ func convertFile(ctx context.Context, f convert.File, em *kit.Emitter, forceUnve
 	lr := io.LimitReader(f.Reader, maxNonSeekableBufferBytes+1)
 	prefix, err := io.ReadAll(lr)
 	if err != nil {
-		return fmt.Errorf("pi converter: read %s: %w", f.NativeRelativePath, err)
+		return nil, 0, false, fmt.Errorf("pi converter: read %s: %w", f.NativeRelativePath, err)
 	}
 	if int64(len(prefix)) <= maxNonSeekableBufferBytes {
-		return convertSeekableFile(ctx, f.NativeRelativePath, bytes.NewReader(prefix), em, forceUnverified, seenATIFBySess)
+		return bytes.NewReader(prefix), 0, false, nil
 	}
 
 	combined := io.MultiReader(bytes.NewReader(prefix), f.Reader)
-	return convertNonSeekableUsageOnly(ctx, f.NativeRelativePath, combined, em, forceUnverified)
-}
-
-// convertSeekableFile runs Pass 1 (all-lines usage_records + branch detection)
-// and Pass 2 (active-branch ATIF steps). When no branching is detected, zero
-// tree maps are allocated so memory remains strictly O(requests).
-func convertSeekableFile(ctx context.Context, relPath string, rs io.ReadSeeker, em *kit.Emitter, forceUnverified bool, seenATIFBySess map[string]map[[16]byte]struct{}) error {
-	startPos, err := rs.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return fmt.Errorf("pi converter: seek %s: %w", relPath, err)
+	if err := convertNonSeekableUsageOnly(ctx, f.NativeRelativePath, combined, em, forceUnverified); err != nil {
+		return nil, 0, true, err
 	}
-
-	// Pass 1: emit usage_records for ALL lines, track session metadata, record
-	// parse errors, and detect whether any parentId branching occurs.
-	p1, err := runPass1UsageAndDetectBranch(ctx, relPath, rs, em, forceUnverified)
-	if err != nil {
-		return err
-	}
-	if p1.sess == nil {
-		return nil
-	}
-
-	var active *lineBitset
-	if p1.hasBranch {
-		if _, err := rs.Seek(startPos, io.SeekStart); err != nil {
-			return fmt.Errorf("pi converter: rewind %s for tree pass: %w", relPath, err)
-		}
-		active, err = buildActiveLineBitset(ctx, rs, p1.totalLines)
-		if err != nil {
-			return err
-		}
-	}
-
-	// Pass 2: emit ATIF-v1.8 steps along the active root-to-leaf path.
-	if _, err := rs.Seek(startPos, io.SeekStart); err != nil {
-		return fmt.Errorf("pi converter: rewind %s for ATIF pass: %w", relPath, err)
-	}
-	return runPass2ATIF(ctx, relPath, rs, em, p1.sess, active, forceUnverified, seenATIFBySess)
+	return nil, 0, true, nil
 }
 
 // convertNonSeekableUsageOnly handles non-seekable streams larger than
@@ -434,12 +494,16 @@ type treeNode struct {
 // buildActiveLineBitset performs a lightweight tree-edge scan over a branched
 // session file, indexing only id-bearing entries via compact [16]byte ID hashes
 // and 8-byte treeNode records (no message bodies, zero allocation for blank or
-// malformed lines), then walks parentId pointers from the active leaf to the
-// root to produce the active-line bitset.
-func buildActiveLineBitset(ctx context.Context, r io.Reader, totalLines int) (*lineBitset, error) {
+// malformed lines), bounded by nodeCap. When the file exceeds nodeCap, it
+// returns errTreeNodeCapExceeded so the caller degrades cleanly to usage-only.
+func buildActiveLineBitset(ctx context.Context, r io.Reader, totalLines, nodeCap int) (*lineBitset, error) {
 	br := bufio.NewReaderSize(r, 64*1024)
-	idToNode := make(map[[16]byte]int32, min(totalLines, 1024))
-	nodes := make([]treeNode, 0, min(totalLines, 1024))
+	initCap := min(totalLines, 1024)
+	if nodeCap > 0 && initCap > nodeCap {
+		initCap = nodeCap
+	}
+	idToNode := make(map[[16]byte]int32, initCap)
+	nodes := make([]treeNode, 0, initCap)
 
 	var (
 		lineIdx    int
@@ -498,6 +562,9 @@ func buildActiveLineBitset(ctx context.Context, r io.Reader, totalLines int) (*l
 			}
 			continue
 		}
+		if nodeCap > 0 && len(nodes) >= nodeCap {
+			return nil, errTreeNodeCapExceeded
+		}
 		var parentNode int32 = -1
 		if parentID != "" {
 			if pNode, ok := idToNode[kit.HashKey16(parentID)]; ok {
@@ -537,16 +604,34 @@ func buildActiveLineBitset(ctx context.Context, r io.Reader, totalLines int) (*l
 	return bs, nil
 }
 
-func seenATIFSetFor(m map[string]map[[16]byte]struct{}, sid string) map[[16]byte]struct{} {
-	if m == nil {
-		return nil
+// replayIDTracker tracks exact 16-byte entry ID hashes per session across
+// distinct files sharing a session_id, bounded run-wide by maxTotal so
+// request-free multi-file sessions cannot exhaust memory.
+type replayIDTracker struct {
+	maxTotal int
+	total    int
+	bySess   map[string]map[[16]byte]struct{}
+}
+
+// checkAndMark returns (duplicate, capExceeded).
+func (r *replayIDTracker) checkAndMark(sid string, kh [16]byte) (bool, bool) {
+	if r == nil {
+		return false, false
 	}
-	if s, ok := m[sid]; ok {
-		return s
+	s, ok := r.bySess[sid]
+	if !ok {
+		s = make(map[[16]byte]struct{})
+		r.bySess[sid] = s
 	}
-	s := make(map[[16]byte]struct{})
-	m[sid] = s
-	return s
+	if _, dup := s[kh]; dup {
+		return true, false
+	}
+	if r.maxTotal > 0 && r.total >= r.maxTotal {
+		return false, true
+	}
+	s[kh] = struct{}{}
+	r.total++
+	return false, false
 }
 
 func runPass2ATIF(
@@ -557,14 +642,14 @@ func runPass2ATIF(
 	sess *kit.Session,
 	active *lineBitset,
 	forceUnverified bool,
-	seenATIFBySess map[string]map[[16]byte]struct{},
+	replay *replayIDTracker,
 ) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	state := &atifStreamState{
 		em:              em,
 		sess:            sess,
 		forceUnverified: forceUnverified,
-		seenEntryIDs:    seenATIFSetFor(seenATIFBySess, sess.SessionID),
+		replay:          replay,
 	}
 
 	lineIdx := 0
@@ -906,7 +991,7 @@ type atifStreamState struct {
 	currentModel    string
 	pendingStep     *atifv18.Step
 	pendingCallIDs  map[string]struct{}
-	seenEntryIDs    map[[16]byte]struct{}
+	replay          *replayIDTracker
 }
 
 func (s *atifStreamState) flushPending() error {
@@ -927,16 +1012,20 @@ func (s *atifStreamState) processEntry(entry *rawEntry, lineIdx int) error {
 		}
 		return nil
 	}
-	// Deduplicate replayed ATIF entries across multi-generation files of the
-	// same session using an exact per-session set of 16-byte entry ID hashes
-	// (model_change still updates currentModel above).
-	if s.seenEntryIDs != nil {
+	// Deduplicate replayed ATIF entries across distinct files sharing one
+	// session_id using a bounded exact per-session set of 16-byte entry ID
+	// hashes (model_change still updates currentModel above).
+	if s.replay != nil {
 		if entryID := kit.CapIdentifier(strings.TrimSpace(string(entry.ID)), kit.DefaultMaxIdentifierBytes); entryID != "" {
-			kh := kit.HashKey16(entryID)
-			if _, dup := s.seenEntryIDs[kh]; dup {
+			dup, capHit := s.replay.checkAndMark(s.sess.SessionID, kit.HashKey16(entryID))
+			if capHit {
+				s.pendingStep = nil
+				s.pendingCallIDs = nil
+				return errReplayCapExceeded
+			}
+			if dup {
 				return nil
 			}
-			s.seenEntryIDs[kh] = struct{}{}
 		}
 	}
 	switch entryType {
@@ -1350,12 +1439,19 @@ func parsePiTimestamp(raw json.RawMessage) string {
 	return t.Format(time.RFC3339Nano)
 }
 
+// buildPiDedupeKey returns an injective dedupe_key:
+//   - normal (3 escaped components): pi:<entry.id>:<event_ts>:<model>
+//   - fallback (4 escaped components): pi:pos:v1:<session_id>:<line_ordinal>
+//
+// Because kit.BuildDedupeKey escapes ':' as '%3A', the 3-component normal form
+// and 4-component positional fallback form have disjoint unescaped-colon counts
+// and can never collide even on crafted inputs.
 func buildPiDedupeKey(sessionID, rawEntryID, eventTS, model string, lineIdx int) string {
 	entryID := kit.CapIdentifier(strings.TrimSpace(rawEntryID), kit.DefaultMaxIdentifierBytes)
 	if entryID != "" {
 		return kit.BuildDedupeKey(HarnessName, entryID, eventTS, model)
 	}
-	return kit.BuildDedupeKey(HarnessName, "pos", sessionID, strconv.Itoa(lineIdx))
+	return kit.BuildDedupeKey(HarnessName, "pos", "v1", sessionID, strconv.Itoa(lineIdx))
 }
 
 func deriveSessionIDFromPath(relPath string) string {

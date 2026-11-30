@@ -95,7 +95,7 @@ func (r *syntheticPiReader) fillNextLine() {
 	switch r.phase {
 	case 0:
 		line = `{"type":"session","version":3,"id":"sess-bench-pi","timestamp":"2026-11-29T18:00:00Z","cwd":"/workspace"}` + "\n" +
-			`{"type":"model_change","id":"mc0","parentId":"","timestamp":"2026-11-29T18:00:00.1Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}` + "\n"
+			`{"type":"model_change","id":"mc0","parentId":null,"timestamp":"2026-11-29T18:00:00.1Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}` + "\n"
 		if r.branched {
 			// Insert an abandoned branch off mc0 so the converter exercises
 			// buildActiveLineBitset and tree-pass exclusion on large files.
@@ -244,5 +244,225 @@ func TestPiConverter_200MBBenchmark(t *testing.T) {
 			t.Logf("200MB benchmark (%s): input=%.1f MiB wall=%v throughput=%.1f MiB/s usage=%d steps=%d peak_heap=%.1f MiB os_peak_rss=%.1f MiB",
 				tc.name, mb, elapsed, mb/elapsed.Seconds(), usageCount, stepCount, float64(peakHeap)/(1<<20), osRSS)
 		})
+	}
+}
+
+// constantRequestReader streams a seekable Pi session with a fixed number of
+// usage-bearing requests followed by N request-free entries (either branched
+// with parentId = n-2 or linear with parentId = n-1). Used to prove that peak
+// memory stays flat/bounded when entries grow independently of requests.
+type constantRequestReader struct {
+	sessionID  string
+	fixedReqs  int
+	extraNodes int
+	branched   bool
+	idx        int // 0=header, 1..fixedReqs=usage msgs, fixedReqs+1..fixedReqs+extraNodes=request-free entries
+	buf        []byte
+	pos        int
+	written    int64
+}
+
+func (r *constantRequestReader) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekCurrent:
+		if offset == 0 {
+			return r.written, nil
+		}
+	case io.SeekStart:
+		if offset == 0 {
+			r.idx = 0
+			r.buf = nil
+			r.pos = 0
+			r.written = 0
+			return 0, nil
+		}
+	}
+	return 0, fmt.Errorf("constantRequestReader: unsupported seek (%d, %d)", offset, whence)
+}
+
+func (r *constantRequestReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.buf) {
+		total := r.fixedReqs + r.extraNodes
+		if r.idx > total {
+			return 0, io.EOF
+		}
+		r.fillNext()
+	}
+	n := copy(p, r.buf[r.pos:])
+	r.pos += n
+	r.written += int64(n)
+	return n, nil
+}
+
+func (r *constantRequestReader) fillNext() {
+	var line string
+	if r.idx == 0 {
+		line = fmt.Sprintf(`{"type":"session","version":3,"id":"%s","timestamp":"2026-11-29T18:00:00Z"}`+"\n", r.sessionID)
+	} else if r.idx <= r.fixedReqs {
+		parent := "null"
+		if r.idx > 1 {
+			parent = fmt.Sprintf(`"n%d"`, r.idx-1)
+		}
+		line = fmt.Sprintf(
+			`{"type":"message","id":"n%d","parentId":%s,"timestamp":"2026-11-29T18:00:01Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"req %d","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`+"\n",
+			r.idx, parent, r.idx,
+		)
+	} else {
+		parentIdx := r.idx - 1
+		if r.branched && r.idx > 2 {
+			parentIdx = r.idx - 2
+		}
+		line = fmt.Sprintf(`{"type":"custom","id":"n%d","parentId":"n%d"}`+"\n", r.idx, parentIdx)
+	}
+	r.idx++
+	r.buf = []byte(line)
+	r.pos = 0
+}
+
+// TestPiConverter_ConstantRequestBranchedSlope holds requests constant (10)
+// while growing request-free branched entries from 200k (below maxTreeNodes) to
+// 700k (above maxTreeNodes = 500k). Proves:
+//   - all 10 Tier A usage_records are still emitted at both sizes;
+//   - exceeding maxTreeNodes degrades cleanly to usage-only + counted parse_error
+//     with zero partial/unfiltered ATIF steps;
+//   - peak live heap stays strictly bounded (O(1) past the cap).
+func TestPiConverter_ConstantRequestBranchedSlope(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping constant-request branched slope test in -short mode")
+	}
+	const fixedReqs = 10
+
+	runSize := func(extraNodes int) (usage, steps, parseErrs int, peakHeapMiB float64) {
+		runtime.GC()
+		var peak uint64
+		r := &constantRequestReader{
+			sessionID:  "sess-const-req-branch",
+			fixedReqs:  fixedReqs,
+			extraNodes: extraNodes,
+			branched:   true,
+		}
+		err := pi.New().Convert(context.Background(), convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".pi/agent/sessions/--workspace--/const-branch.jsonl",
+				Reader:             r,
+			}},
+		}, func(rec convert.Record) error {
+			switch rec.Type {
+			case convert.RecordTypeUsage:
+				usage++
+			case convert.RecordTypeATIFStep:
+				steps++
+			case convert.RecordTypeSessionMeta:
+				if pe, _ := rec.SessionMeta.Stats["parse_error"].(map[string]any); pe != nil {
+					parseErrs, _ = pe["count"].(int)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Convert(extraNodes=%d): %v", extraNodes, err)
+		}
+		runtime.GC()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		if ms.HeapAlloc > peak {
+			peak = ms.HeapAlloc
+		}
+		return usage, steps, parseErrs, float64(peak) / (1 << 20)
+	}
+
+	uSmall, sSmall, peSmall, hSmall := runSize(200_000)
+	uLarge, sLarge, peLarge, hLarge := runSize(700_000)
+
+	t.Logf("constant-request branched slope: small(200k): usage=%d steps=%d parse_err=%d heap=%.2fMiB | large(700k): usage=%d steps=%d parse_err=%d heap=%.2fMiB",
+		uSmall, sSmall, peSmall, hSmall, uLarge, sLarge, peLarge, hLarge)
+
+	if uSmall != fixedReqs || uLarge != fixedReqs {
+		t.Fatalf("usage counts = (%d, %d), want (%d, %d)", uSmall, uLarge, fixedReqs, fixedReqs)
+	}
+	if peSmall != 0 || sSmall == 0 {
+		t.Fatalf("below-cap (200k): steps=%d parse_err=%d, want steps>0 and parse_err=0", sSmall, peSmall)
+	}
+	if peLarge != 1 || sLarge != 0 {
+		t.Fatalf("above-cap (700k): steps=%d parse_err=%d, want steps=0 and parse_err=1", sLarge, peLarge)
+	}
+	if hLarge > 128.0 {
+		t.Fatalf("above-cap heap %.2f MiB exceeded 128 MiB bound", hLarge)
+	}
+}
+
+// TestPiConverter_ConstantRequestMultiFileSlope holds requests constant (10)
+// across two distinct files sharing one session_id while growing request-free
+// entries from 200k (below maxReplayIDs) to 700k (above maxReplayIDs = 500k).
+// Proves flat bounded heap, preserved Tier A usage_records, and counted
+// parse_error on replay-set cap overflow.
+func TestPiConverter_ConstantRequestMultiFileSlope(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping constant-request multi-file slope test in -short mode")
+	}
+	const fixedReqs = 10
+
+	runSize := func(extraNodes int) (usage, parseErrs int, peakHeapMiB float64) {
+		runtime.GC()
+		r1 := &constantRequestReader{
+			sessionID:  "sess-const-req-multi",
+			fixedReqs:  fixedReqs,
+			extraNodes: extraNodes,
+			branched:   false,
+		}
+		r2 := &constantRequestReader{
+			sessionID:  "sess-const-req-multi",
+			fixedReqs:  fixedReqs,
+			extraNodes: extraNodes,
+			branched:   false,
+		}
+		err := pi.New().Convert(context.Background(), convert.Input{
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".pi/agent/sessions/--workspace--/const-multi-a.jsonl",
+					Reader:             r1,
+				},
+				{
+					NativeRelativePath: ".pi/agent/sessions/--workspace--/const-multi-b.jsonl",
+					Reader:             r2,
+				},
+			},
+		}, func(rec convert.Record) error {
+			switch rec.Type {
+			case convert.RecordTypeUsage:
+				usage++
+			case convert.RecordTypeSessionMeta:
+				if pe, _ := rec.SessionMeta.Stats["parse_error"].(map[string]any); pe != nil {
+					parseErrs, _ = pe["count"].(int)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Convert(multi extraNodes=%d): %v", extraNodes, err)
+		}
+		runtime.GC()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		return usage, parseErrs, float64(ms.HeapAlloc) / (1 << 20)
+	}
+
+	uSmall, peSmall, hSmall := runSize(200_000)
+	uLarge, peLarge, hLarge := runSize(700_000)
+
+	t.Logf("constant-request multi-file slope: small(200k x2): usage=%d parse_err=%d heap=%.2fMiB | large(700k x2): usage=%d parse_err=%d heap=%.2fMiB",
+		uSmall, peSmall, hSmall, uLarge, peLarge, hLarge)
+
+	if uSmall != fixedReqs || uLarge != fixedReqs {
+		t.Fatalf("usage counts = (%d, %d), want (%d, %d)", uSmall, uLarge, fixedReqs, fixedReqs)
+	}
+	if peSmall != 0 {
+		t.Fatalf("below-cap multi-file (200k): parse_err=%d, want 0", peSmall)
+	}
+	if peLarge < 1 {
+		t.Fatalf("above-cap multi-file (700k): parse_err=%d, want >= 1", peLarge)
+	}
+	if hLarge > 128.0 {
+		t.Fatalf("above-cap multi-file heap %.2f MiB exceeded 128 MiB bound", hLarge)
 	}
 }

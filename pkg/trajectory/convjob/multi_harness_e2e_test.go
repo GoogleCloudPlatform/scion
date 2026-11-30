@@ -760,7 +760,7 @@ func TestConvertJob_MultiHarness_PiAndClaudeE2E(t *testing.T) {
 	}
 	piSession := []byte(strings.Join([]string{
 		`{"type":"session","version":3,"id":"pi-sess-e2e","timestamp":"2026-11-29T18:00:00Z","cwd":"/workspace"}`,
-		`{"type":"model_change","id":"e1","parentId":"","timestamp":"2026-11-29T18:00:01Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}`,
+		`{"type":"model_change","id":"e1","parentId":null,"timestamp":"2026-11-29T18:00:01Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}`,
 		`{"type":"message","id":"e2","parentId":"e1","timestamp":"2026-11-29T18:00:02Z","message":{"role":"user","content":"List files in workspace."}}`,
 		`{"type":"message","id":"e3","parentId":"e2","timestamp":"2026-11-29T18:00:03Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"thinking","thinking":"Inspect directory."},{"type":"toolCall","id":"tc1","name":"bash","arguments":{"command":"ls"}}],"usage":{"input":300,"output":40,"cacheRead":100,"cacheWrite":20,"reasoning":10,"cost":{"total":0.0025}},"stopReason":"toolUse"}}`,
 		`{"type":"message","id":"e4","parentId":"e3","timestamp":"2026-11-29T18:00:04Z","message":{"role":"toolResult","toolCallId":"tc1","toolName":"bash","content":[{"type":"text","text":"README.md\n"}],"isError":false}}`,

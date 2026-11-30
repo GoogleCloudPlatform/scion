@@ -141,7 +141,7 @@ func TestPiTrack1Track2PerModelParity(t *testing.T) {
 	// branch_summary call that Track 1 cannot observe.
 	piSession := strings.Join([]string{
 		`{"type":"session","version":3,"id":"sess-parity","timestamp":"2026-11-29T18:00:00Z"}`,
-		`{"type":"model_change","id":"e1","parentId":"","timestamp":"2026-11-29T18:00:01Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}`,
+		`{"type":"model_change","id":"e1","parentId":null,"timestamp":"2026-11-29T18:00:01Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}`,
 		`{"type":"message","id":"e2","parentId":"e1","timestamp":"2026-11-29T18:00:02Z","message":{"role":"user","content":"Parity test."}}`,
 		`{"type":"message","id":"e3","parentId":"e2","timestamp":1795975203000,"message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","responseModel":"claude-sonnet-4-5-20261001","responseId":"resp-1","content":[{"type":"text","text":"First reply."}],"usage":{"input":380,"output":45,"cacheRead":120,"cacheWrite":25,"reasoning":15},"stopReason":"stop"}}`,
 		`{"type":"message","id":"e5","parentId":"e3","timestamp":1795975205000,"message":{"role":"assistant","provider":"openai","model":"gpt-4.1","responseId":"resp-2","content":[{"type":"text","text":"Second reply."}],"usage":{"input":210,"output":30,"cacheRead":90,"cacheWrite":0,"reasoning":5},"stopReason":"stop"}}`,

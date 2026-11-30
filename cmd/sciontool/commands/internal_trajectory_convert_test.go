@@ -650,7 +650,7 @@ func TestInternalTrajectoryConvert_PiBranchedOver4MiB(t *testing.T) {
 	const activeTurns = 5000
 	var sb strings.Builder
 	sb.WriteString(`{"type":"session","version":3,"id":"sess-cmd-big-branch","timestamp":"2026-11-29T18:00:00Z","cwd":"/workspace"}` + "\n")
-	sb.WriteString(`{"type":"model_change","id":"mc0","parentId":"","timestamp":"2026-11-29T18:00:01Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}` + "\n")
+	sb.WriteString(`{"type":"model_change","id":"mc0","parentId":null,"timestamp":"2026-11-29T18:00:01Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}` + "\n")
 	sb.WriteString(`{"type":"message","id":"u0","parentId":"mc0","timestamp":"2026-11-29T18:00:02Z","message":{"role":"user","content":"Start task."}}` + "\n")
 	sb.WriteString(`{"type":"message","id":"abandoned-1","parentId":"u0","timestamp":"2026-11-29T18:00:03Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ABANDONED_CMD_SENTINEL"}],"usage":{"input":200,"output":25,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}` + "\n")
 

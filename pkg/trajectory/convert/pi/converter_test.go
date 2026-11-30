@@ -453,8 +453,34 @@ func TestPiConverter_ReplayDedupeBeyond8192Entries(t *testing.T) {
 	if meta == nil {
 		t.Fatal("missing session_meta")
 	}
-	if dup, _ := meta.Stats["duplicate_usage_skipped"].(int); dup != n {
-		t.Errorf("duplicate_usage_skipped = %v, want %d", meta.Stats["duplicate_usage_skipped"], n)
+	// Also test two distinct NativeRelativePaths sharing one session_id so the
+	// cross-file replayIDTracker path is exercised past 8,192 entries.
+	recsTwoPaths := runConvert(t, convert.Input{
+		HarnessVersion: "1.3.0",
+		Files: []convert.File{
+			{
+				NativeRelativePath: ".pi/agent/sessions/--workspace--/replay-10k-a.jsonl",
+				Generation:         0,
+				Reader:             bytes.NewReader(raw),
+			},
+			{
+				NativeRelativePath: ".pi/agent/sessions/--workspace--/replay-10k-b.jsonl",
+				Generation:         0,
+				Reader:             bytes.NewReader(raw),
+			},
+		},
+	})
+	var twoPathSteps, twoPathUsage int
+	for _, r := range recsTwoPaths {
+		switch r.Type {
+		case convert.RecordTypeATIFStep:
+			twoPathSteps++
+		case convert.RecordTypeUsage:
+			twoPathUsage++
+		}
+	}
+	if twoPathSteps != n || twoPathUsage != n {
+		t.Fatalf("two-path same-session replay: steps=%d usage=%d, want exact %d/%d", twoPathSteps, twoPathUsage, n, n)
 	}
 }
 
@@ -532,8 +558,101 @@ func TestPiConverter_TokenSemanticsAndVersionGate(t *testing.T) {
 	if len(legacyUsage) != 1 {
 		t.Fatalf("legacy usage = %d, want 1", len(legacyUsage))
 	}
-	if !strings.HasPrefix(legacyUsage[0].DedupeKey, "pi:pos:sess-pi-legacy-003:") {
-		t.Errorf("legacy dedupe_key = %q, want pi:pos:sess-pi-legacy-003:*", legacyUsage[0].DedupeKey)
+	if !strings.HasPrefix(legacyUsage[0].DedupeKey, "pi:pos:v1:sess-pi-legacy-003:") {
+		t.Errorf("legacy dedupe_key = %q, want pi:pos:v1:sess-pi-legacy-003:*", legacyUsage[0].DedupeKey)
+	}
+}
+
+// TestPiConverter_DedupeKeyInjectivity proves that crafted normal entries
+// (id="pos", session_id matching an RFC3339 timestamp, model="3") can never
+// collide with the positional fallback dedupe key pi:pos:v1:<sid>:<line>.
+func TestPiConverter_DedupeKeyInjectivity(t *testing.T) {
+	raw := strings.Join([]string{
+		`{"type":"session","version":3,"id":"2026-11-29T18:00:01Z","timestamp":"2026-11-29T18:00:00Z"}`,
+		`{"type":"message","id":"pos","parentId":null,"timestamp":"2026-11-29T18:00:01Z","message":{"role":"assistant","model":"3","content":"crafted normal","usage":{"input":10,"output":5}}}`,
+		`{"type":"message","timestamp":"2026-11-29T18:00:01Z","message":{"role":"assistant","model":"3","content":"legacy no-id at line 3","usage":{"input":20,"output":7}}}`,
+	}, "\n") + "\n"
+
+	recs := runConvert(t, convert.Input{
+		HarnessVersion: "1.3.0",
+		Files: []convert.File{{
+			NativeRelativePath: ".pi/agent/sessions/--workspace--/injective.jsonl",
+			Reader:             strings.NewReader(raw),
+		}},
+	})
+
+	var keys []string
+	for _, r := range recs {
+		if r.Type == convert.RecordTypeUsage {
+			keys = append(keys, r.Usage.DedupeKey)
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatalf("usage_records = %d, want 2 (crafted normal and legacy fallback must not collide): keys=%v", len(keys), keys)
+	}
+	if keys[0] == keys[1] {
+		t.Fatalf("dedupe_key collision: %q == %q", keys[0], keys[1])
+	}
+}
+
+// TestPiConverter_CrossGenerationAbandonedBranchExcluded verifies that when a
+// session undergoes a generation bump followed by tree navigation
+// (gen0: A, B, C(parent B); gen1: A, B, C, D(parent B)), the abandoned entry C
+// is NEVER leaked into ATIF while still billed in usage_records, and
+// abandoned_branch_entries_skipped is counted once (not inflated per generation).
+func TestPiConverter_CrossGenerationAbandonedBranchExcluded(t *testing.T) {
+	gen0 := strings.Join([]string{
+		`{"type":"session","version":3,"id":"sess-xgen","timestamp":"2026-11-29T18:00:00Z"}`,
+		`{"type":"message","id":"A","parentId":null,"timestamp":"2026-11-29T18:00:01Z","message":{"role":"user","content":"Step A"}}`,
+		`{"type":"message","id":"B","parentId":"A","timestamp":"2026-11-29T18:00:02Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"Step B","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+		`{"type":"message","id":"C","parentId":"B","timestamp":"2026-11-29T18:00:03Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"Step C-ABANDONED","usage":{"input":110,"output":11,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+	}, "\n") + "\n"
+
+	gen1 := gen0 + `{"type":"message","id":"D","parentId":"B","timestamp":"2026-11-29T18:00:04Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"Step D-ACTIVE","usage":{"input":120,"output":12,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}` + "\n"
+
+	recs := runConvert(t, convert.Input{
+		HarnessVersion: "1.3.0",
+		Files: []convert.File{
+			{
+				NativeRelativePath: ".pi/agent/sessions/--workspace--/xgen.jsonl",
+				Generation:         0,
+				Reader:             strings.NewReader(gen0),
+			},
+			{
+				NativeRelativePath: ".pi/agent/sessions/--workspace--/xgen.jsonl",
+				Generation:         1,
+				Reader:             strings.NewReader(gen1),
+			},
+		},
+	})
+
+	var stepMsgs []string
+	var usageCount int
+	var meta *convert.SessionMeta
+	for _, r := range recs {
+		switch r.Type {
+		case convert.RecordTypeATIFStep:
+			stepMsgs = append(stepMsgs, r.ATIFStep.Message.Text)
+		case convert.RecordTypeUsage:
+			usageCount++
+		case convert.RecordTypeSessionMeta:
+			meta = r.SessionMeta
+		}
+	}
+
+	// Active path in gen1 is A, B, D (3 steps). C must NOT appear in ATIF.
+	if len(stepMsgs) != 3 || stepMsgs[0] != "Step A" || stepMsgs[1] != "Step B" || stepMsgs[2] != "Step D-ACTIVE" {
+		t.Fatalf("ATIF steps = %v, want [Step A, Step B, Step D-ACTIVE]", stepMsgs)
+	}
+	// All 3 model calls (B, C, D) must be billed in usage_records.
+	if usageCount != 3 {
+		t.Fatalf("usage_records = %d, want 3 (B, C, D)", usageCount)
+	}
+	if meta == nil {
+		t.Fatal("missing session_meta")
+	}
+	if skipped, _ := meta.Stats["abandoned_branch_entries_skipped"].(int); skipped != 1 {
+		t.Errorf("abandoned_branch_entries_skipped = %v, want 1", meta.Stats["abandoned_branch_entries_skipped"])
 	}
 }
 
