@@ -128,7 +128,9 @@ export interface TriggerActionSpec {
   branch?: string;
   labels?: Record<string, string>;
   ephemeral?: boolean;
+  githubToken?: string;
   agentRole?: string;
+  agentRoleSource?: string;
   reuseMessage?: string;
   untrustedVars?: string[];
   noAuth?: boolean;

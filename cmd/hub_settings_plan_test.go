@@ -30,7 +30,7 @@ import (
 // the sections the planning rules care about.
 func testSettingsSchema() map[string]hubclient.ServerConfigSectionSchema {
 	return map[string]hubclient.ServerConfigSectionSchema{
-		"agent_defaults": {KoanfPaths: []string{"default_max_turns", "default_model", "default_resources", "default_max_agent_role", "default_agent_role"}},
+		"agent_defaults": {KoanfPaths: []string{"default_max_turns", "default_model", "default_resources", "default_max_agent_role", "default_agent_role", "default_installation_agent_role"}},
 		"endpoints":      {KoanfPaths: []string{"server.hub.public_url", "image_registry"}, RestartRequired: []string{"server.hub.public_url"}},
 		"access":         {KoanfPaths: []string{"server.hub.admin_emails", "server.auth.default_user_role"}},
 		"telemetry": {KoanfPaths: []string{
@@ -153,7 +153,7 @@ func TestBuildSettingsWrite_UnsetSendsNull(t *testing.T) {
 
 func TestBuildSettingsWrite_UnsetRefusedKeys(t *testing.T) {
 	ix := newSettingsKeyIndex(testSettingsSchema())
-	for _, k := range []string{"server.hub.gcp_iam_check_mode", "server.hub.gcp_iam_deny_unknown_policy", "default_max_agent_role", "default_agent_role", "server.github_app"} {
+	for _, k := range []string{"server.hub.gcp_iam_check_mode", "server.hub.gcp_iam_deny_unknown_policy", "default_max_agent_role", "default_agent_role", "default_installation_agent_role", "server.github_app"} {
 		_, err := buildSettingsWrite(testServerConfig(t), ix, []settingsChange{{Key: k, Unset: true}}, settingsPlanOptions{})
 		require.Error(t, err, k)
 		assert.Contains(t, err.Error(), "cannot unset", k)

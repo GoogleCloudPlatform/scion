@@ -149,6 +149,7 @@ type TriggerActionSpec struct {
 	Ephemeral       bool                     `json:"ephemeral,omitempty"`
 	GithubToken     string                   `json:"githubToken,omitempty"`
 	AgentRole       string                   `json:"agentRole,omitempty"`
+	AgentRoleSource string                   `json:"agentRoleSource,omitempty"`
 	ReuseMessage    string                   `json:"reuseMessage,omitempty"`
 	AckComment      *DispatchAgentAckComment `json:"ackComment,omitempty"`
 	UntrustedVars   []string                 `json:"untrustedVars,omitempty"`
@@ -502,6 +503,7 @@ func buildTriggerActionSpec(rev *execRevealer, actionType, rawPayload string) Tr
 			spec.Ephemeral = p.Ephemeral
 			spec.GithubToken = p.GithubToken
 			spec.AgentRole = p.AgentRole
+			spec.AgentRoleSource = p.AgentRoleSource
 			spec.ReuseMessage = p.ReuseMessage
 			if p.AckComment != nil {
 				cp := *p.AckComment

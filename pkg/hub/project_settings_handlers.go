@@ -73,8 +73,9 @@ const (
 	projectSettingDefaultResourcesDisk   = "scion.io/default-resources-disk"
 
 	// Agent authorization
-	projectSettingMaxAgentRole     = "scion.io/max-agent-role"
-	projectSettingDefaultAgentRole = "scion.io/default-agent-role"
+	projectSettingMaxAgentRole                 = "scion.io/max-agent-role"
+	projectSettingDefaultAgentRole             = "scion.io/default-agent-role"
+	projectSettingDefaultInstallationAgentRole = "scion.io/default-installation-agent-role"
 
 	// Usage / token budget policy
 	projectSettingUsageUnmeasuredPolicy = "scion.io/usage-unmeasured-policy"
@@ -184,6 +185,7 @@ var projectSettingKeys = []string{
 	// Agent authorization
 	projectSettingMaxAgentRole,
 	projectSettingDefaultAgentRole,
+	projectSettingDefaultInstallationAgentRole,
 
 	// Usage / token budget policy
 	projectSettingUsageUnmeasuredPolicy,
@@ -349,6 +351,11 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 
 		if present[projectSettingsFieldDefaultAgentRole] && merged.DefaultAgentRole != "" && !ValidAgentRole(AgentRole(merged.DefaultAgentRole)) {
 			BadRequest(w, "defaultAgentRole must be one of none, readonly, baseline, full")
+			return
+		}
+
+		if present[projectSettingsFieldDefaultInstallationAgentRole] && merged.DefaultInstallationAgentRole != "" && !ValidAgentRole(AgentRole(merged.DefaultInstallationAgentRole)) {
+			BadRequest(w, "defaultInstallationAgentRole must be one of none, readonly, baseline, full")
 			return
 		}
 
@@ -911,8 +918,9 @@ const (
 	projectSettingsFieldTelemetryEnabled         = "telemetryEnabled"
 	projectSettingsFieldTrajectoryCapture        = "trajectoryCapture"
 	projectSettingsFieldAutoExposePortsEnabled   = "autoExposePortsEnabled"
-	projectSettingsFieldMaxAgentRole             = "maxAgentRole"
-	projectSettingsFieldDefaultAgentRole         = "defaultAgentRole"
+	projectSettingsFieldMaxAgentRole                 = "maxAgentRole"
+	projectSettingsFieldDefaultAgentRole             = "defaultAgentRole"
+	projectSettingsFieldDefaultInstallationAgentRole = "defaultInstallationAgentRole"
 	projectSettingsFieldUsageUnmeasuredPolicy    = "usageUnmeasuredPolicy"
 	projectSettingsFieldGCPIdentityMode          = "defaultGCPIdentityMode"
 	projectSettingsFieldGCPIdentitySAID          = "defaultGCPIdentityServiceAccountID"
@@ -1167,6 +1175,7 @@ func projectSettingsFromAnnotations(project *store.Project) *hubclient.ProjectSe
 	// Agent authorization
 	settings.MaxAgentRole = project.Annotations[projectSettingMaxAgentRole]
 	settings.DefaultAgentRole = project.Annotations[projectSettingDefaultAgentRole]
+	settings.DefaultInstallationAgentRole = project.Annotations[projectSettingDefaultInstallationAgentRole]
 
 	// Usage / token budget policy
 	settings.UsageUnmeasuredPolicy = project.Annotations[projectSettingUsageUnmeasuredPolicy]
@@ -1258,6 +1267,7 @@ func applyProjectSettingsToAnnotations(project *store.Project, settings *hubclie
 	// Agent authorization
 	setOrDelete(project.Annotations, projectSettingMaxAgentRole, settings.MaxAgentRole)
 	setOrDelete(project.Annotations, projectSettingDefaultAgentRole, settings.DefaultAgentRole)
+	setOrDelete(project.Annotations, projectSettingDefaultInstallationAgentRole, settings.DefaultInstallationAgentRole)
 
 	// Usage / token budget policy
 	setOrDelete(project.Annotations, projectSettingUsageUnmeasuredPolicy, settings.UsageUnmeasuredPolicy)

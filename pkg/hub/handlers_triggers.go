@@ -244,6 +244,7 @@ func (s *Server) authorizeTriggerActionSpecs(
 	specs []TriggerActionSpec,
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
+	prevActions ...store.TriggerAction,
 ) ([]store.TriggerAction, bool) {
 	out := make([]store.TriggerAction, 0, len(specs))
 	for i := range specs {
@@ -260,7 +261,14 @@ func (s *Server) authorizeTriggerActionSpecs(
 		case store.TriggerActionMessage:
 			actionPayload, ok = s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
 		case store.TriggerActionDispatchAgent:
-			actionPayload, ok = s.authorizeTriggerDispatchAgentAuthoring(w, r, projectID, sourceKind, ep, &spec, ceiling, prov)
+			var prev *DispatchAgentEventPayload
+			if i < len(prevActions) && prevActions[i].Type == store.TriggerActionDispatchAgent {
+				var p DispatchAgentEventPayload
+				if json.Unmarshal([]byte(prevActions[i].Payload), &p) == nil {
+					prev = &p
+				}
+			}
+			actionPayload, ok = s.authorizeTriggerDispatchAgentAuthoring(w, r, projectID, sourceKind, ep, &spec, ceiling, prov, prev)
 		case store.TriggerActionExec:
 			actionPayload, _, ok = s.authorizeTriggerExecAuthoring(w, r, projectID, sourceKind, ep, subjectMode, &spec, ceiling, prov)
 		case store.TriggerActionGitHubComment:
@@ -732,6 +740,8 @@ func validateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "githubToken"
 		case spec.AgentRole != "":
 			badField = "agentRole"
+		case spec.AgentRoleSource != "":
+			badField = "agentRoleSource"
 		case spec.ReuseMessage != "":
 			badField = "reuseMessage"
 		case spec.AckComment != nil:
@@ -802,6 +812,8 @@ func validateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "githubToken"
 		case spec.AgentRole != "":
 			badField = "agentRole"
+		case spec.AgentRoleSource != "":
+			badField = "agentRoleSource"
 		case spec.ReuseMessage != "":
 			badField = "reuseMessage"
 		case spec.AckComment != nil:
@@ -1167,7 +1179,12 @@ func (s *Server) authorizeStoredTriggerAction(
 	case store.TriggerActionMessage:
 		return s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
 	case store.TriggerActionDispatchAgent:
-		return s.authorizeTriggerDispatchAgentAuthoring(w, r, projectID, sourceKind, ep, &spec, ceiling, prov)
+		var prev *DispatchAgentEventPayload
+		var p DispatchAgentEventPayload
+		if json.Unmarshal([]byte(rawPayload), &p) == nil {
+			prev = &p
+		}
+		return s.authorizeTriggerDispatchAgentAuthoring(w, r, projectID, sourceKind, ep, &spec, ceiling, prov, prev)
 	case store.TriggerActionExec:
 		payload, _, ok := s.authorizeTriggerExecAuthoring(w, r, projectID, sourceKind, ep, subjectMode, &spec, ceiling, prov)
 		return payload, ok
@@ -1625,7 +1642,11 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			}
 		}
 		if updatingActions {
-			newActions, ok := s.authorizeTriggerActionSpecs(w, r, projectID, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, reqActionSpecs, ceiling, prov)
+			var prevActions []store.TriggerAction
+			if oldActionsErr == nil {
+				prevActions = oldActions
+			}
+			newActions, ok := s.authorizeTriggerActionSpecs(w, r, projectID, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, reqActionSpecs, ceiling, prov, prevActions...)
 			if !ok {
 				return
 			}

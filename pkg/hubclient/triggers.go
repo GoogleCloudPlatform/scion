@@ -313,6 +313,7 @@ type TriggerActionSpec struct {
 	Ephemeral       bool                     `json:"ephemeral,omitempty"`
 	GithubToken     string                   `json:"githubToken,omitempty"`
 	AgentRole       string                   `json:"agentRole,omitempty"`
+	AgentRoleSource string                   `json:"agentRoleSource,omitempty"`
 	ReuseMessage    string                   `json:"reuseMessage,omitempty"`
 	AckComment      *DispatchAgentAckComment `json:"ackComment,omitempty"`
 	UntrustedVars   []string                 `json:"untrustedVars,omitempty"`
@@ -365,9 +366,11 @@ type TriggerRenderError struct {
 
 // TriggerRenderResponse is the response from POST /triggers/{id}/render?eventId=<id>.
 type TriggerRenderResponse struct {
-	Slots  TriggerRenderSlots   `json:"slots"`
-	Errors []TriggerRenderError `json:"errors"`
-	Notes  []string             `json:"notes,omitempty"`
+	Slots              TriggerRenderSlots   `json:"slots"`
+	Errors             []TriggerRenderError `json:"errors"`
+	Notes              []string             `json:"notes,omitempty"`
+	EffectiveAgentRole string               `json:"effectiveAgentRole,omitempty"`
+	AgentRoleSource    string               `json:"agentRoleSource,omitempty"`
 }
 
 // TriggerSubjectSpec configures per-subject handling for a trigger.

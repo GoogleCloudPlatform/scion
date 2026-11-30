@@ -3959,6 +3959,7 @@ var serverConfigTokenKeys = map[string]settingsTokenClass{
 	// agent_defaults
 	"default_max_agent_role":                  settingsTokenRefused, // authority granted to agents
 	"default_agent_role":                      settingsTokenRefused, // authority granted to agents
+	"default_installation_agent_role":         settingsTokenRefused, // authority granted to installation agents
 	"default_gcp_identity_mode":               settingsTokenRefused, // cloud identity agents run with
 	"default_gcp_identity_service_account_id": settingsTokenRefused, // cloud identity agents run with
 	"default_template":                        settingsTokenRefused, // code agents run with

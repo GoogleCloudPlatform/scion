@@ -233,8 +233,9 @@ var layer1RoundTripSamples = map[string]string{
 // layer1RoundTripExempt lists the Layer-1 koanf keys the round trip does
 // not cover, with the reason.
 var layer1RoundTripExempt = map[string]string{
-	"default_max_agent_role": "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
-	"default_agent_role":     "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
+	"default_max_agent_role":          "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
+	"default_agent_role":              "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
+	"default_installation_agent_role": "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"server.github_app":      "the whole github_app object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
 	"server.jira":            "the whole jira object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
 	"server.hub.branding":    "the whole branding object; each of its fields is covered on its own",

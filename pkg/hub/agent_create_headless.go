@@ -114,8 +114,9 @@ type HeadlessCreate struct {
 	// ladder capped by projectSettingMaxAgentRole, the edge ceiling, and (for
 	// agent principals) the parent agent's role; if no role fits the ceiling,
 	// the create fails with errHeadlessNoUsableRole.
-	AgentRole AgentRole
-	NoAuth    bool
+	AgentRole       AgentRole
+	AgentRoleSource string
+	NoAuth          bool
 
 	// resolvedRole, when populated by dispatchAgentAction.Authorize, supplies
 	// the exact pre-cap role tuple approved by CanDelegate so Fire never
@@ -218,6 +219,36 @@ func (s *Server) projectDefaultAgentRole(project *store.Project) AgentRole {
 	return AgentRoleFull
 }
 
+// projectDefaultInstallationAgentRole returns the installation-agent default
+// role ladder (ptone/scion#9837): project annotation
+// scion.io/default-installation-agent-role -> hub
+// agent_defaults.default_installation_agent_role -> baseline.
+func (s *Server) projectDefaultInstallationAgentRole(project *store.Project) AgentRole {
+	if project != nil && project.Annotations != nil {
+		if defStr, ok := project.Annotations[projectSettingDefaultInstallationAgentRole]; ok && defStr != "" {
+			if ValidAgentRole(AgentRole(defStr)) {
+				return AgentRole(defStr)
+			}
+		}
+	}
+	if hubDefault := s.hubAgentDefaults().DefaultInstallationAgentRole; hubDefault != "" {
+		if ValidAgentRole(AgentRole(hubDefault)) {
+			return AgentRole(hubDefault)
+		}
+	}
+	return AgentRoleBaseline
+}
+
+// effectiveMaxAgentRole returns the effective maximum agent role cap for a
+// project: min(scion.io/max-agent-role, hub agent_defaults.default_max_agent_role).
+func (s *Server) effectiveMaxAgentRole(project *store.Project) AgentRole {
+	maxRole := projectMaxAgentRole(project)
+	if hubMax := s.hubAgentDefaults().DefaultMaxAgentRole; hubMax != "" && ValidAgentRole(AgentRole(hubMax)) {
+		maxRole = minRole(maxRole, AgentRole(hubMax))
+	}
+	return maxRole
+}
+
 func (s *Server) resolveHeadlessOwnerAndAncestry(ctx context.Context, hc HeadlessCreate) (ownerID string, ancestry []string, err error) {
 	switch hc.Authority.PrincipalKind {
 	case store.DelegationPrincipalUser:
@@ -267,8 +298,28 @@ func (s *Server) resolveHeadlessPreCapRole(
 	requestedRole AgentRole,
 	noAuth bool,
 ) (preCapRole AgentRole, roleExplicit bool, parentMessageMode string, err error) {
-	projectMax := projectMaxAgentRole(project)
+	return s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, "")
+}
+
+func (s *Server) resolveHeadlessPreCapRoleForToken(
+	ctx context.Context,
+	project *store.Project,
+	auth FireAuthority,
+	requestedRole AgentRole,
+	noAuth bool,
+	githubToken string,
+) (preCapRole AgentRole, roleExplicit bool, parentMessageMode string, err error) {
+	isInstallation := githubToken == DispatchAgentGitHubTokenInstallation
+	var projectMax AgentRole
+	if isInstallation {
+		projectMax = s.effectiveMaxAgentRole(project)
+	} else {
+		projectMax = projectMaxAgentRole(project)
+	}
 	defaultAgentRole := s.projectDefaultAgentRole(project)
+	if isInstallation {
+		defaultAgentRole = s.projectDefaultInstallationAgentRole(project)
+	}
 	if requestedRole != "" {
 		if !ValidAgentRole(requestedRole) {
 			return "", false, "", fmt.Errorf("invalid agent role %q", requestedRole)
@@ -287,10 +338,17 @@ func (s *Server) resolveHeadlessPreCapRole(
 		parentRole, msgMode := s.fireParentAgentRoleCeiling(ctx, auth)
 		parentMessageMode = msgMode
 		if !roleExplicit {
-			requestedRole = parentRole
+			if isInstallation {
+				requestedRole = minRole(defaultAgentRole, parentRole)
+			} else {
+				requestedRole = parentRole
+			}
 		}
 		if roleExplicit && CompareRoles(requestedRole, parentRole) > 0 {
 			return "", false, "", fmt.Errorf("cannot grant sub-agent role %q: parent agent role is %q", requestedRole, parentRole)
+		}
+		if roleExplicit && CompareRoles(requestedRole, projectMax) > 0 {
+			return "", false, "", fmt.Errorf("cannot grant agent role %q: project maximum is %q", requestedRole, projectMax)
 		}
 		return minRole(requestedRole, parentRole, projectMax), roleExplicit, parentMessageMode, nil
 	}
@@ -718,10 +776,21 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		CanDelegateResult:  "allow",
 		AfterSummary:       createAuditAfterSummaryWithSecrets(validatedSecrets),
 	}
-	if effectiveGitHubToken != "" {
-		if summaryBytes, mErr := json.Marshal(map[string]string{
-			"github_token_preference": effectiveGitHubToken,
-		}); mErr == nil {
+	if effectiveGitHubToken != "" || hc.AgentRoleSource != "" {
+		summary := map[string]any{}
+		if scheduledDispatchAudit.AfterSummary != "" {
+			_ = json.Unmarshal([]byte(scheduledDispatchAudit.AfterSummary), &summary)
+		}
+		if effectiveGitHubToken != "" {
+			summary["github_token_preference"] = effectiveGitHubToken
+		}
+		if childRole != "" {
+			summary["agent_role"] = string(childRole)
+		}
+		if hc.AgentRoleSource != "" {
+			summary["agent_role_source"] = hc.AgentRoleSource
+		}
+		if summaryBytes, mErr := json.Marshal(summary); mErr == nil {
 			scheduledDispatchAudit.AfterSummary = string(summaryBytes)
 		}
 	}

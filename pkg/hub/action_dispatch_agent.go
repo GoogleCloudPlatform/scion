@@ -52,6 +52,11 @@ const (
 	// DispatchAgentGitHubTokenInstallation drops user PATs in favor of the GitHub App installation token (P1c-3).
 	DispatchAgentGitHubTokenInstallation = "installation"
 
+	// AgentRoleSource values recorded on dispatch_agent trigger payloads (ptone/scion#9837).
+	AgentRoleSourceExplicit            = "explicit"
+	AgentRoleSourceInstallationDefault = "installation_default"
+	AgentRoleSourceLadder              = "ladder"
+
 	// Hub-applied trigger provenance labels (§5.4). Reserved at authoring; hub wins at fire.
 	triggerLabelKeyTrigger       = "trigger"
 	triggerLabelKeyTriggerEvent  = "trigger_event"
@@ -98,10 +103,11 @@ func (e *dispatchAgentValidationError) Error() string {
 }
 
 type dispatchAgentAuthoringOpts struct {
-	sourceKind string
-	endpoint   *store.WebhookEndpoint
-	ceiling    *store.EffectCeiling
-	provenance *store.AuthorityProvenance
+	sourceKind  string
+	endpoint    *store.WebhookEndpoint
+	ceiling     *store.EffectCeiling
+	provenance  *store.AuthorityProvenance
+	prevPayload *DispatchAgentEventPayload
 }
 
 type dispatchAgentAuthoringOptsKey struct{}
@@ -134,6 +140,7 @@ type dispatchAgentAuthorized struct {
 	edgeCeiling    store.EffectCeiling
 	edgeProvenance store.AuthorityProvenance
 	resolvedRole   headlessResolvedRole
+	roleSource     string
 	project        *store.Project
 	projectName    string
 	sourceName     string
@@ -277,6 +284,9 @@ func (a *dispatchAgentAction) validateForAuthoring(
 			details: map[string]any{"field": "githubToken"},
 		}
 	}
+
+	// Never trust client-supplied agentRoleSource; the hub always derives and stores it.
+	payload.AgentRoleSource = ""
 
 	// AgentRole syntax validation (§5.1, rev 2.2).
 	if payload.AgentRole != "" && !ValidAgentRole(AgentRole(payload.AgentRole)) {
@@ -463,17 +473,39 @@ func (a *dispatchAgentAction) validateForAuthoring(
 		}
 	}
 
-	// Caller authority, standing, role capping, and UAT-hop ceiling (§5.1).
-	if err := a.srv.validateDispatchAgentAuthoringAuthority(
+	// Caller authority, standing, role capping, and UAT-hop ceiling (§5.1, ptone/scion#9837).
+	roleOmitted := payload.AgentRole == "" && !payload.NoAuth
+	resolvedRole, err := a.srv.validateDispatchAgentAuthoringAuthority(
 		ctx,
 		caller,
 		projectID,
 		AgentRole(payload.AgentRole),
 		payload.NoAuth,
+		payload.GithubToken,
 		opts.ceiling,
 		opts.provenance,
-	); err != nil {
+	)
+	if err != nil {
 		return "", err
+	}
+
+	// Store the resolved effective role and its source at authoring so later
+	// project/hub default changes cannot re-point existing rules (ptone/scion#9837).
+	payload.AgentRole = string(resolvedRole)
+	switch {
+	case roleOmitted:
+		if payload.GithubToken == DispatchAgentGitHubTokenInstallation {
+			payload.AgentRoleSource = AgentRoleSourceInstallationDefault
+		} else {
+			payload.AgentRoleSource = AgentRoleSourceLadder
+		}
+	case !payload.NoAuth && opts.prevPayload != nil &&
+		opts.prevPayload.AgentRole == payload.AgentRole &&
+		opts.prevPayload.GithubToken == payload.GithubToken &&
+		opts.prevPayload.AgentRoleSource != "":
+		payload.AgentRoleSource = opts.prevPayload.AgentRoleSource
+	default:
+		payload.AgentRoleSource = AgentRoleSourceExplicit
 	}
 
 	normalized, err := json.Marshal(payload)
@@ -625,9 +657,10 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 	projectID string,
 	requestedRole AgentRole,
 	noAuth bool,
+	githubToken string,
 	ceiling *store.EffectCeiling,
 	prov *store.AuthorityProvenance,
-) error {
+) (AgentRole, error) {
 	if d := s.authorizeAgentCreateDecision(ctx, caller, projectID); d != nil {
 		code := ErrCodeForbidden
 		if d.status == http.StatusUnauthorized {
@@ -637,7 +670,7 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 		if msg == "" && d.status == http.StatusForbidden {
 			msg = agentCreateDenyMessage
 		}
-		return &dispatchAgentValidationError{
+		return "", &dispatchAgentValidationError{
 			status:   d.status,
 			code:     code,
 			message:  msg,
@@ -650,63 +683,47 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return &dispatchAgentValidationError{
+			return "", &dispatchAgentValidationError{
 				status:  http.StatusNotFound,
 				code:    ErrCodeNotFound,
 				message: "project not found",
 			}
 		}
-		return fmt.Errorf("resolve project %q: %w", projectID, err)
+		return "", fmt.Errorf("resolve project %q: %w", projectID, err)
 	}
 
 	auth := FireAuthority{
 		PrincipalKind: principalKindForIdentity(caller),
 		PrincipalID:   caller.ID(),
 	}
-	preCapRole, roleExplicit, _, err := s.resolveHeadlessPreCapRole(ctx, project, auth, requestedRole, noAuth)
+	preCapRole, roleExplicit, _, err := s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, githubToken)
 	if err != nil {
-		return &dispatchAgentValidationError{
+		return "", &dispatchAgentValidationError{
 			status:  http.StatusForbidden,
 			code:    ErrCodeForbidden,
 			message: err.Error(),
 		}
 	}
 
-	if s.authzService != nil {
-		delegateDecision := s.authzService.CanDelegate(ctx, caller, GrantDescriptor{
-			Type:      GrantTypeAgentDelegation,
-			AgentRole: string(preCapRole),
-			ProjectID: projectID,
-			ScopeType: store.RoleScopeProject,
-			ScopeID:   projectID,
-		})
-		if !delegateDecision.Allowed {
-			return &dispatchAgentValidationError{
-				status:  http.StatusForbidden,
-				code:    ErrCodeForbidden,
-				message: fmt.Sprintf("cannot delegate agent role %q: %s", preCapRole, delegateDecision.Reason),
-			}
-		}
-	}
-
 	resolvedCeiling, resolvedProv, err := s.resolveDispatchAgentAuthoringCeiling(ctx, caller, ceiling, prov)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Enforce the caller's hop effect ceiling against both explicit and
 	// omitted (default-ladder) agentRole (mirrors interactive create's
 	// applyCreateEffectCeiling; §5.1).
-	if _, cause, fits := childRoleWithinCeiling(
+	effectiveRole, cause, fits := childRoleWithinCeiling(
 		uatHopEffectCeiling(resolvedProv.SourcePrincipalKind, resolvedProv.SourcePrincipalID, resolvedProv, resolvedCeiling),
 		preCapRole,
 		roleExplicit,
-	); !fits {
+	)
+	if !fits {
 		msg := "requested agentRole exceeds caller's delegation ceiling: " + string(cause)
 		if !roleExplicit {
 			msg = "no agent role fits caller's delegation ceiling: " + string(cause)
 		}
-		return &dispatchAgentValidationError{
+		return "", &dispatchAgentValidationError{
 			status:   http.StatusForbidden,
 			code:     ErrCodeForbidden,
 			message:  msg,
@@ -715,7 +732,24 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 		}
 	}
 
-	return nil
+	if s.authzService != nil {
+		delegateDecision := s.authzService.CanDelegate(ctx, caller, GrantDescriptor{
+			Type:      GrantTypeAgentDelegation,
+			AgentRole: string(effectiveRole),
+			ProjectID: projectID,
+			ScopeType: store.RoleScopeProject,
+			ScopeID:   projectID,
+		})
+		if !delegateDecision.Allowed {
+			return "", &dispatchAgentValidationError{
+				status:  http.StatusForbidden,
+				code:    ErrCodeForbidden,
+				message: fmt.Sprintf("cannot delegate agent role %q: %s", effectiveRole, delegateDecision.Reason),
+			}
+		}
+	}
+
+	return effectiveRole, nil
 }
 
 func principalKindForIdentity(identity Identity) string {
@@ -789,6 +823,7 @@ func (s *Server) authorizeDispatchAgentFire(
 	identity Identity,
 	requestedRole AgentRole,
 	noAuth bool,
+	githubToken string,
 ) (headlessResolvedRole, *store.Project, error) {
 	// Mirror authorizeAgentCreate's identity rules at fire time (P1c-5b
 	// security L2): reject nil, enforce agent project equality + ScopeAgentCreate,
@@ -825,7 +860,7 @@ func (s *Server) authorizeDispatchAgentFire(
 		}
 		return headlessResolvedRole{}, nil, fmt.Errorf("%w: failed to resolve project %q: %w", errDispatchAgentProjectLookup, projectID, err)
 	}
-	preCapRole, roleExplicit, parentMessageMode, err := s.resolveHeadlessPreCapRole(ctx, project, auth, requestedRole, noAuth)
+	preCapRole, roleExplicit, parentMessageMode, err := s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, githubToken)
 	if err != nil {
 		return headlessResolvedRole{}, nil, err
 	}
@@ -918,9 +953,28 @@ func (a *dispatchAgentAction) Authorize(
 	}
 
 	fireID := req.Authority.FireID
-	var requestedRole AgentRole
+	var (
+		requestedRole        AgentRole
+		effectiveGitHubToken string
+		roleSource           string
+	)
 	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger {
 		requestedRole = AgentRole(payload.AgentRole)
+		evSourceKind := ""
+		if req.Event != nil {
+			evSourceKind = req.Event.SourceKind
+		}
+		effectiveGitHubToken = resolveEffectiveDispatchGitHubToken(payload.GithubToken, evSourceKind)
+		roleSource = payload.AgentRoleSource
+		if roleSource == "" {
+			if payload.NoAuth || payload.AgentRole != "" {
+				roleSource = AgentRoleSourceExplicit
+			} else if effectiveGitHubToken == DispatchAgentGitHubTokenInstallation {
+				roleSource = AgentRoleSourceInstallationDefault
+			} else {
+				roleSource = AgentRoleSourceLadder
+			}
+		}
 	}
 	resolvedRole, project, err := s.authorizeDispatchAgentFire(
 		ctx,
@@ -931,6 +985,7 @@ func (a *dispatchAgentAction) Authorize(
 		identity,
 		requestedRole,
 		payload.NoAuth,
+		effectiveGitHubToken,
 	)
 	if err != nil {
 		if errors.Is(err, errDispatchAgentProjectLookup) {
@@ -982,6 +1037,7 @@ func (a *dispatchAgentAction) Authorize(
 		edgeCeiling:    edgeCeiling,
 		edgeProvenance: edgeProvenance,
 		resolvedRole:   resolvedRole,
+		roleSource:     roleSource,
 		project:        project,
 		projectName:    projectName,
 		sourceName:     sourceName,
@@ -1523,8 +1579,9 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 			CreatorName:    da.creatorName,
 			EdgeCeiling:    da.edgeCeiling,
 			EdgeProvenance: da.edgeProvenance,
-			AgentRole:      AgentRole(da.payload.AgentRole),
-			NoAuth:         da.payload.NoAuth,
+			AgentRole:       AgentRole(da.payload.AgentRole),
+			AgentRoleSource: da.roleSource,
+			NoAuth:          da.payload.NoAuth,
 			resolvedRole:   &resolvedRole,
 			Name:           candidate,
 			Template:       da.payload.Template,

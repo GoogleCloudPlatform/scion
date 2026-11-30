@@ -118,7 +118,11 @@ func printTriggerActionDetail(act hubclient.TriggerActionSpec, prefix string) {
 			fmt.Printf("%sGH Token:    %s\n", prefix, triggerTerminalText(act.GithubToken, false))
 		}
 		if act.AgentRole != "" {
-			fmt.Printf("%sAgent Role:  %s\n", prefix, triggerTerminalText(act.AgentRole, false))
+			roleDisplay := triggerTerminalText(act.AgentRole, false)
+			if act.AgentRoleSource != "" {
+				roleDisplay += " (" + triggerTerminalText(act.AgentRoleSource, false) + ")"
+			}
+			fmt.Printf("%sAgent Role:  %s\n", prefix, roleDisplay)
 		}
 		if act.ReuseMessage != "" {
 			fmt.Printf("%sReuse Msg:   %s\n", prefix, triggerTerminalText(act.ReuseMessage, true))

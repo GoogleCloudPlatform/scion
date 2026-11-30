@@ -450,7 +450,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Apply hub-level default agent roles to new projects.
-	if defaults := s.hubAgentDefaults(); defaults.DefaultMaxAgentRole != "" || defaults.DefaultAgentRole != "" {
+	if defaults := s.hubAgentDefaults(); defaults.DefaultMaxAgentRole != "" || defaults.DefaultAgentRole != "" || defaults.DefaultInstallationAgentRole != "" {
 		if project.Annotations == nil {
 			project.Annotations = make(map[string]string)
 		}
@@ -462,6 +462,11 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		if defaults.DefaultAgentRole != "" {
 			if _, exists := project.Annotations[projectSettingDefaultAgentRole]; !exists {
 				project.Annotations[projectSettingDefaultAgentRole] = defaults.DefaultAgentRole
+			}
+		}
+		if defaults.DefaultInstallationAgentRole != "" {
+			if _, exists := project.Annotations[projectSettingDefaultInstallationAgentRole]; !exists {
+				project.Annotations[projectSettingDefaultInstallationAgentRole] = defaults.DefaultInstallationAgentRole
 			}
 		}
 	}
@@ -2292,7 +2297,7 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Apply hub-level default agent roles to new projects.
-		if defaults := s.hubAgentDefaults(); defaults.DefaultMaxAgentRole != "" || defaults.DefaultAgentRole != "" {
+		if defaults := s.hubAgentDefaults(); defaults.DefaultMaxAgentRole != "" || defaults.DefaultAgentRole != "" || defaults.DefaultInstallationAgentRole != "" {
 			if project.Annotations == nil {
 				project.Annotations = make(map[string]string)
 			}
@@ -2304,6 +2309,11 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 			if defaults.DefaultAgentRole != "" {
 				if _, exists := project.Annotations[projectSettingDefaultAgentRole]; !exists {
 					project.Annotations[projectSettingDefaultAgentRole] = defaults.DefaultAgentRole
+				}
+			}
+			if defaults.DefaultInstallationAgentRole != "" {
+				if _, exists := project.Annotations[projectSettingDefaultInstallationAgentRole]; !exists {
+					project.Annotations[projectSettingDefaultInstallationAgentRole] = defaults.DefaultInstallationAgentRole
 				}
 			}
 		}

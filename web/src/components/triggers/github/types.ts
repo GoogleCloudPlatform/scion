@@ -445,6 +445,7 @@ export function sanitizeCommandActionForSave(action: TriggerActionSpec): Record<
     'ephemeral',
     'githubToken',
     'agentRole',
+    'agentRoleSource',
     'reuseMessage',
     'ackComment',
     'untrustedVars',
@@ -609,11 +610,16 @@ export function setActionGitHubToken(
   action: TriggerActionSpec,
   token: GitHubTokenPolicy
 ): TriggerActionSpec {
+  const prev = getActionGitHubToken(action);
   const copy = { ...(action as unknown as Record<string, unknown>) };
   if (token === '') {
     delete copy['githubToken'];
   } else {
     copy['githubToken'] = token;
+  }
+  if (prev !== token && copy['agentRoleSource'] !== 'explicit') {
+    delete copy['agentRole'];
+    delete copy['agentRoleSource'];
   }
   return copy as unknown as TriggerActionSpec;
 }

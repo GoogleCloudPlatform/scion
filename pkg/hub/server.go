@@ -7290,9 +7290,10 @@ type DispatchAgentEventPayload struct {
 	Branch        string                   `json:"branch,omitempty"`
 	Labels        map[string]string        `json:"labels,omitempty"`
 	Ephemeral     bool                     `json:"ephemeral,omitempty"`
-	GithubToken   string                   `json:"githubToken,omitempty"`
-	AgentRole     string                   `json:"agentRole,omitempty"`
-	ReuseMessage  string                   `json:"reuseMessage,omitempty"`
+	GithubToken     string                   `json:"githubToken,omitempty"`
+	AgentRole       string                   `json:"agentRole,omitempty"`
+	AgentRoleSource string                   `json:"agentRoleSource,omitempty"`
+	ReuseMessage    string                   `json:"reuseMessage,omitempty"`
 	AckComment    *DispatchAgentAckComment `json:"ackComment,omitempty"`
 	UntrustedVars []string                 `json:"untrustedVars,omitempty"`
 	NoAuth        bool                     `json:"noAuth,omitempty"`

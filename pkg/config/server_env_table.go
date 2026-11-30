@@ -117,6 +117,7 @@ var serverEnvTopLevelKeys = []string{
 	"default_gcp_identity_mode",
 	"default_gcp_identity_service_account_id",
 	"default_harness_config",
+	"default_installation_agent_role",
 	"default_max_agent_role",
 	"default_max_duration",
 	"default_max_model_calls",

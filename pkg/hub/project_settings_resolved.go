@@ -375,6 +375,11 @@ var resolvedSettingDescriptors = map[string]resolvedSettingDescriptor{
 		path:              []string{"default_agent_role"},
 		absentWhenMissing: false,
 	},
+	projectSettingDefaultInstallationAgentRole: {
+		source:            hubSourceAgentDefaults,
+		path:              []string{"default_installation_agent_role"},
+		absentWhenMissing: false,
+	},
 
 	// Usage / token budget policy
 	projectSettingUsageUnmeasuredPolicy: {

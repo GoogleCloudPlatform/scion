@@ -357,6 +357,8 @@ func unsupportedScheduledDispatchField(p DispatchAgentEventPayload) string {
 		return "githubToken"
 	case p.AgentRole != "":
 		return "agentRole"
+	case p.AgentRoleSource != "":
+		return "agentRoleSource"
 	case p.ReuseMessage != "":
 		return "reuseMessage"
 	case p.AckComment != nil:

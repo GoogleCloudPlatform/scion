@@ -724,6 +724,7 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"default_thinking_level":                           testAdminPolicyDeny,
 	"default_max_agent_role":                           testAdminPolicyDeny,
 	"default_agent_role":                               testAdminPolicyDeny,
+	"default_installation_agent_role":                  testAdminPolicyDeny,
 	"default_runtime_broker":                           testAdminPolicyDeny,
 	"default_timezone":                                 testAdminPolicyDeny,
 	"default_gcp_identity_mode":                        testAdminPolicyDeny,

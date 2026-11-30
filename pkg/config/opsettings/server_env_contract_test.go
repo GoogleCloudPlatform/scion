@@ -560,6 +560,7 @@ const (
 var envContractNoField = map[string]string{
 	"globalconfig auto_expose_ports.enabled":                    noFieldGlobalConfigNotModeled,
 	"globalconfig default_agent_role":                           noFieldGlobalConfigNotModeled,
+	"globalconfig default_installation_agent_role":              noFieldGlobalConfigNotModeled,
 	"globalconfig default_max_agent_role":                       noFieldGlobalConfigNotModeled,
 	"globalconfig default_max_duration":                         noFieldGlobalConfigNotModeled,
 	"globalconfig default_max_model_calls":                      noFieldGlobalConfigNotModeled,

@@ -78,6 +78,14 @@ func printTriggerRenderResult(resp *hubclient.TriggerRenderResponse) {
 	}
 
 	printedAny := false
+	if resp.EffectiveAgentRole != "" {
+		roleDisplay := triggerTerminalText(resp.EffectiveAgentRole, false)
+		if resp.AgentRoleSource != "" {
+			roleDisplay += " (" + triggerTerminalText(resp.AgentRoleSource, false) + ")"
+		}
+		fmt.Printf("Effective Role: %s\n", roleDisplay)
+		printedAny = true
+	}
 	printSlot := func(name string, slot *hubclient.TriggerRenderSlotResult, keepLines bool) {
 		if slot == nil {
 			return

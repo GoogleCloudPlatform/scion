@@ -54,6 +54,7 @@ import (
 var dbUnwrittenLayer1Paths = [][]string{
 	{"default_max_agent_role"},
 	{"default_agent_role"},
+	{"default_installation_agent_role"},
 	{"server", "federation"},
 }
 

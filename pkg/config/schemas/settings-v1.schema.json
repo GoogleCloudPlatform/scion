@@ -352,6 +352,13 @@
       "x-scope": "any",
       "x-since": "1"
     },
+    "default_installation_agent_role": {
+      "type": "string",
+      "enum": ["none", "readonly", "baseline", "full"],
+      "description": "Default role assigned to GitHub installation-token trigger agents when agentRole is omitted (defaults to baseline when unset).",
+      "x-scope": "any",
+      "x-since": "1"
+    },
     "default_gcp_identity_mode": {
       "type": "string",
       "enum": ["", "block", "passthrough", "assign"],

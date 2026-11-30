@@ -78,6 +78,7 @@ func agentDefaultsEqual(a, b opsettings.AgentDefaultsSettings) bool {
 		a.DefaultModel != b.DefaultModel ||
 		a.DefaultMaxAgentRole != b.DefaultMaxAgentRole ||
 		a.DefaultAgentRole != b.DefaultAgentRole ||
+		a.DefaultInstallationAgentRole != b.DefaultInstallationAgentRole ||
 		a.DefaultRuntimeBroker != b.DefaultRuntimeBroker ||
 		a.DefaultTimezone != b.DefaultTimezone ||
 		a.DefaultGCPIdentityMode != b.DefaultGCPIdentityMode ||

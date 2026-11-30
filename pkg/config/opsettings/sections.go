@@ -102,8 +102,9 @@ type AgentDefaultsSettings struct {
 	DefaultResources     *api.ResourceSpec `json:"default_resources,omitempty"`
 	DefaultModel         string            `json:"default_model,omitempty"`
 	DefaultThinkingLevel *int              `json:"default_thinking_level,omitempty"`
-	DefaultMaxAgentRole  string            `json:"default_max_agent_role,omitempty"`
-	DefaultAgentRole     string            `json:"default_agent_role,omitempty"`
+	DefaultMaxAgentRole          string            `json:"default_max_agent_role,omitempty"`
+	DefaultAgentRole             string            `json:"default_agent_role,omitempty"`
+	DefaultInstallationAgentRole string            `json:"default_installation_agent_role,omitempty"`
 	DefaultRuntimeBroker string            `json:"default_runtime_broker,omitempty"`
 	// DefaultTimezone is the hub-level IANA timezone fallback (e.g.
 	// "America/Los_Angeles") for agent containers: applied as TZ when the

@@ -57,8 +57,9 @@ type layer1LiveProbe struct {
 // dbUnwrittenLayer1Paths; when one becomes writable it needs a probe or the
 // restart_required flag.
 var layer1NotWritableKeys = map[string]string{
-	"default_max_agent_role": "accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
-	"default_agent_role":     "accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
+	"default_max_agent_role":          "accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
+	"default_agent_role":              "accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
+	"default_installation_agent_role": "accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 }
 
 func observeLocked[T any](f func(s *Server) T) func(s *Server, _ *OperationalSettings) any {

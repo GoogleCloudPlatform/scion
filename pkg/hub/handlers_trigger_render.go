@@ -67,9 +67,11 @@ type TriggerRenderError struct {
 // POST /api/v1/projects/{projectId}/triggers/{id}/render?eventId=<id> (Stage 2 §5.8).
 // Expanded event values appear only in this response and are never logged.
 type TriggerRenderResponse struct {
-	Slots  TriggerRenderSlots   `json:"slots"`
-	Errors []TriggerRenderError `json:"errors"`
-	Notes  []string             `json:"notes,omitempty"`
+	Slots              TriggerRenderSlots   `json:"slots"`
+	Errors             []TriggerRenderError `json:"errors"`
+	Notes              []string             `json:"notes,omitempty"`
+	EffectiveAgentRole string               `json:"effectiveAgentRole,omitempty"`
+	AgentRoleSource    string               `json:"agentRoleSource,omitempty"`
 }
 
 // renderTrigger handles POST /api/v1/projects/{projectId}/triggers/{id}/render?eventId=<id>.
@@ -207,6 +209,23 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 		// note from the stored githubToken mode and the project's GitHub App
 		// installation without evaluating the trigger's recorded FireAuthority.
 		effectiveGitHubToken := resolveEffectiveDispatchGitHubToken(p.GithubToken, ev.SourceKind)
+		if p.NoAuth {
+			resp.EffectiveAgentRole = string(AgentRoleNone)
+			resp.AgentRoleSource = AgentRoleSourceExplicit
+		} else if p.AgentRole != "" {
+			resp.EffectiveAgentRole = p.AgentRole
+			if p.AgentRoleSource != "" {
+				resp.AgentRoleSource = p.AgentRoleSource
+			} else {
+				resp.AgentRoleSource = AgentRoleSourceExplicit
+			}
+		} else if effectiveGitHubToken == DispatchAgentGitHubTokenInstallation {
+			resp.EffectiveAgentRole = string(minRole(s.projectDefaultInstallationAgentRole(project), s.effectiveMaxAgentRole(project)))
+			resp.AgentRoleSource = AgentRoleSourceInstallationDefault
+		} else {
+			resp.EffectiveAgentRole = string(minRole(s.projectDefaultAgentRole(project), projectMaxAgentRole(project)))
+			resp.AgentRoleSource = AgentRoleSourceLadder
+		}
 		githubAccessUnavailable := effectiveGitHubToken == DispatchAgentGitHubTokenInstallation &&
 			!s.hasProjectGitHubMintInstallation(project)
 		frameOpt := triggertemplate.WithFrame(buildDispatchFrameContext(

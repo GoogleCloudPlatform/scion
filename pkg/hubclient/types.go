@@ -313,8 +313,9 @@ type ProjectSettings struct {
 	DefaultGCPIdentityServiceAccountIDByBroker map[string]string `json:"defaultGCPIdentityServiceAccountIDByBroker"`
 
 	// Agent authorization
-	MaxAgentRole     string `json:"maxAgentRole,omitempty"`
-	DefaultAgentRole string `json:"defaultAgentRole,omitempty"`
+	MaxAgentRole                 string `json:"maxAgentRole,omitempty"`
+	DefaultAgentRole             string `json:"defaultAgentRole,omitempty"`
+	DefaultInstallationAgentRole string `json:"defaultInstallationAgentRole,omitempty"`
 
 	// Usage / token budget policy (gated by tokenomics.token_budgets).
 	// UsageUnmeasuredPolicy controls admission when an active non-zero token

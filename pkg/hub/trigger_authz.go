@@ -704,6 +704,7 @@ func (s *Server) authorizeTriggerDispatchAgentAuthoring(
 	spec *TriggerActionSpec,
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
+	prevPayload *DispatchAgentEventPayload,
 ) (string, bool) {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
@@ -751,10 +752,11 @@ func (s *Server) authorizeTriggerDispatchAgentAuthoring(
 
 	action := &dispatchAgentAction{srv: s}
 	authCtx := withDispatchAgentAuthoringOpts(ctx, dispatchAgentAuthoringOpts{
-		sourceKind: sourceKind,
-		endpoint:   ep,
-		ceiling:    &ceiling,
-		provenance: &prov,
+		sourceKind:  sourceKind,
+		endpoint:    ep,
+		ceiling:     &ceiling,
+		provenance:  &prov,
+		prevPayload: prevPayload,
 	})
 	normalized, err := action.Validate(authCtx, identity, projectID, string(raw))
 	if err != nil {
