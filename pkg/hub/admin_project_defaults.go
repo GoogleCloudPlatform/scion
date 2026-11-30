@@ -62,13 +62,36 @@ func (s *Server) handleAdminProjectDefaults(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// projectDefaultsResponse is the GET/PUT response shape for
+// /api/v1/admin/project-defaults. Embedding ProjectDefaultsSettings keeps the
+// setting keys at the top level while adding the section revision for
+// optimistic concurrency control.
+type projectDefaultsResponse struct {
+	opsettings.ProjectDefaultsSettings
+	Revision int64 `json:"revision"`
+}
+
+// projectDefaultsPutRequest extends ProjectDefaultsSettings with an optional
+// expected_revision for compare-and-set writes.
+type projectDefaultsPutRequest struct {
+	opsettings.ProjectDefaultsSettings
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+}
+
 // handleGetProjectDefaults returns the current project defaults, merging
 // the DB row with the compiled default. When no DB row exists, the compiled
-// default is returned (default_scratchpad: true).
+// default is returned (default_scratchpad: true) with revision 0.
 func (s *Server) handleGetProjectDefaults(w http.ResponseWriter) {
 	enabled := s.defaultScratchpadEnabled()
-	writeJSON(w, http.StatusOK, opsettings.ProjectDefaultsSettings{
-		DefaultScratchpad: &enabled,
+	var rev int64
+	if ops := s.GetOperationalSettings(); ops != nil {
+		rev = ops.SectionRevision("project_defaults")
+	}
+	writeJSON(w, http.StatusOK, projectDefaultsResponse{
+		ProjectDefaultsSettings: opsettings.ProjectDefaultsSettings{
+			DefaultScratchpad: &enabled,
+		},
+		Revision: rev,
 	})
 }
 
@@ -104,7 +127,7 @@ func (s *Server) handlePutProjectDefaults(w http.ResponseWriter, r *http.Request
 	if rejectRepeatedJSONMembers(w, rawBody) {
 		return
 	}
-	var body opsettings.ProjectDefaultsSettings
+	var body projectDefaultsPutRequest
 	if err := json.Unmarshal(rawBody, &body); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
 		return
@@ -114,7 +137,7 @@ func (s *Server) handlePutProjectDefaults(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	doc, err := json.Marshal(body)
+	doc, err := json.Marshal(body.ProjectDefaultsSettings)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
 			"Failed to marshal settings", nil)
@@ -153,11 +176,22 @@ func (s *Server) handlePutProjectDefaults(w http.ResponseWriter, r *http.Request
 			writeSettingsValidation(w, "", sectionValidationEntries("project_defaults", errs), nil)
 			return
 		}
-		if _, same := unchangedManagedRow(r.Context(), ops, "project_defaults", merged, baseRev); !same {
-			if _, err := ops.Update(r.Context(), "project_defaults", merged, updatedBy, baseRev, "managed"); err != nil {
+		expectedRev := baseRev
+		if body.ExpectedRevision != nil {
+			expectedRev = *body.ExpectedRevision
+			if expectedRev != baseRev {
+				writeSettingsRevisionConflict(w, "Project defaults changed concurrently; reload and save again.",
+					[]map[string]interface{}{settingsConflictEntry("project_defaults", expectedRev, baseRev)}, nil)
+				return
+			}
+		}
+		var rev int64
+		if unchangedRev, same := unchangedManagedRow(r.Context(), ops, "project_defaults", merged, expectedRev); !same {
+			newRev, err := ops.Update(r.Context(), "project_defaults", merged, updatedBy, expectedRev, "managed")
+			if err != nil {
 				if errors.Is(err, store.ErrRevisionConflict) {
 					writeSettingsRevisionConflict(w, "Project defaults changed concurrently; reload and save again.",
-						[]map[string]interface{}{settingsConflictEntry("project_defaults", baseRev,
+						[]map[string]interface{}{settingsConflictEntry("project_defaults", expectedRev,
 							s.getCurrentRevision(ops, "project_defaults"))}, nil)
 					return
 				}
@@ -165,12 +199,18 @@ func (s *Server) handlePutProjectDefaults(w http.ResponseWriter, r *http.Request
 					"Failed to update project defaults: "+err.Error(), nil)
 				return
 			}
+			rev = newRev
+		} else {
+			rev = unchangedRev
 		}
 
 		// Read back the applied state.
 		enabled := ops.ProjectDefaultScratchpad()
-		writeJSON(w, http.StatusOK, opsettings.ProjectDefaultsSettings{
-			DefaultScratchpad: &enabled,
+		writeJSON(w, http.StatusOK, projectDefaultsResponse{
+			ProjectDefaultsSettings: opsettings.ProjectDefaultsSettings{
+				DefaultScratchpad: &enabled,
+			},
+			Revision: rev,
 		})
 		return
 	}

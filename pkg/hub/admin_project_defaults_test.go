@@ -200,3 +200,143 @@ func TestHandleAdminProjectDefaults_FileSQLiteMode_PutNotImplemented(t *testing.
 		t.Fatalf("expected 501, got %d: %s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestHandleAdminProjectDefaults_RevisionAndExpectedRevision(t *testing.T) {
+	srv := newAdminProjectDefaultsServer(t, newFakeHubSettingStore())
+
+	doGet := func() projectDefaultsResponse {
+		t.Helper()
+		req := adminContext(httptest.NewRequest(http.MethodGet, "/api/v1/admin/project-defaults", nil))
+		rr := httptest.NewRecorder()
+		srv.handleAdminProjectDefaults(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp projectDefaultsResponse
+		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode GET: %v", err)
+		}
+		return resp
+	}
+
+	doPut := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/project-defaults", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req = adminContext(req)
+		rr := httptest.NewRecorder()
+		srv.handleAdminProjectDefaults(rr, req)
+		return rr
+	}
+
+	assertConflict := func(rr *httptest.ResponseRecorder, wantExpected, wantCurrent int64) {
+		t.Helper()
+		if rr.Code != http.StatusConflict {
+			t.Fatalf("expected 409, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var env struct {
+			Error struct {
+				Code    string `json:"code"`
+				Details struct {
+					Conflicted []struct {
+						Section          string `json:"section"`
+						ExpectedRevision int64  `json:"expected_revision"`
+						CurrentRevision  int64  `json:"current_revision"`
+					} `json:"conflicted"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode 409: %v (%s)", err, rr.Body.String())
+		}
+		if env.Error.Code != ErrCodeRevisionConflict {
+			t.Fatalf("error.code = %q, want %q", env.Error.Code, ErrCodeRevisionConflict)
+		}
+		if len(env.Error.Details.Conflicted) != 1 {
+			t.Fatalf("conflicted len = %d, want 1 (%s)", len(env.Error.Details.Conflicted), rr.Body.String())
+		}
+		c := env.Error.Details.Conflicted[0]
+		if c.Section != "project_defaults" || c.ExpectedRevision != wantExpected || c.CurrentRevision != wantCurrent {
+			t.Fatalf("conflicted[0] = %+v, want section=project_defaults expected=%d current=%d", c, wantExpected, wantCurrent)
+		}
+	}
+
+	// 1. Initial GET returns revision 0.
+	got := doGet()
+	if got.Revision != 0 {
+		t.Fatalf("initial GET revision = %d, want 0", got.Revision)
+	}
+
+	// 2. PUT with matching expected_revision 0 succeeds and bumps to 1.
+	rr := doPut(`{"default_scratchpad":false,"expected_revision":0}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT rev 0 expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var putResp projectDefaultsResponse
+	if err := json.NewDecoder(rr.Body).Decode(&putResp); err != nil {
+		t.Fatalf("decode PUT: %v", err)
+	}
+	if putResp.Revision != 1 || putResp.DefaultScratchpad == nil || *putResp.DefaultScratchpad != false {
+		t.Fatalf("PUT rev 0 resp = %+v, want revision=1 default_scratchpad=false", putResp)
+	}
+	if got = doGet(); got.Revision != 1 {
+		t.Fatalf("GET after first PUT revision = %d, want 1", got.Revision)
+	}
+
+	// 3. PUT with matching expected_revision 1 succeeds and bumps to 2.
+	rr = doPut(`{"default_scratchpad":true,"expected_revision":1}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT rev 1 expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&putResp); err != nil {
+		t.Fatalf("decode PUT: %v", err)
+	}
+	if putResp.Revision != 2 || putResp.DefaultScratchpad == nil || *putResp.DefaultScratchpad != true {
+		t.Fatalf("PUT rev 1 resp = %+v, want revision=2 default_scratchpad=true", putResp)
+	}
+
+	// 4. PUT with stale expected_revision 1 fails with 409 revision_conflict
+	//    and leaves the stored value untouched.
+	assertConflict(doPut(`{"default_scratchpad":false,"expected_revision":1}`), 1, 2)
+	if got = doGet(); got.Revision != 2 || got.DefaultScratchpad == nil || *got.DefaultScratchpad != true {
+		t.Fatalf("after stale PUT, GET = %+v, want revision=2 default_scratchpad=true", got)
+	}
+
+	// 5. PUT with stale expected_revision 1 on an unchanged value still conflicts.
+	assertConflict(doPut(`{"default_scratchpad":true,"expected_revision":1}`), 1, 2)
+
+	// 6. Negative expected_revision must never bypass CAS.
+	assertConflict(doPut(`{"default_scratchpad":false,"expected_revision":-1}`), -1, 2)
+
+	// 7. PUT with matching expected_revision 2 on an unchanged value is a no-op
+	//    and keeps revision 2.
+	rr = doPut(`{"default_scratchpad":true,"expected_revision":2}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("no-op PUT rev 2 expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&putResp); err != nil {
+		t.Fatalf("decode no-op PUT: %v", err)
+	}
+	if putResp.Revision != 2 {
+		t.Fatalf("no-op PUT revision = %d, want 2", putResp.Revision)
+	}
+
+	// 8. PUT without expected_revision preserves backwards-compatible behavior
+	//    and bumps revision to 3.
+	rr = doPut(`{"default_scratchpad":false}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT without expected_revision expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&putResp); err != nil {
+		t.Fatalf("decode PUT: %v", err)
+	}
+	if putResp.Revision != 3 || putResp.DefaultScratchpad == nil || *putResp.DefaultScratchpad != false {
+		t.Fatalf("PUT without expected_revision resp = %+v, want revision=3 default_scratchpad=false", putResp)
+	}
+
+	// 9. Invalid expected_revision type returns 400.
+	rr = doPut(`{"default_scratchpad":true,"expected_revision":"two"}`)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid expected_revision expected 400, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
