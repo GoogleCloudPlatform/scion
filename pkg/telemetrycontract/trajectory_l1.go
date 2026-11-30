@@ -233,6 +233,7 @@ var harnessTrajectoryRegistry = map[string]HarnessTrajectorySpec{
 				Kind:        TrajectoryArtifactKindJSONLAppend,
 			},
 		},
+		ConverterParserVersion: "antigravity-1",
 	},
 	"opencode": {
 		Harness: "opencode",

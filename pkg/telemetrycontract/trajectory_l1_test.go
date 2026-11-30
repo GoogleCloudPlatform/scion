@@ -163,8 +163,11 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 	if !ok {
 		t.Fatal("HarnessTrajectorySpecFor(antigravity) = false, want true")
 	}
-	if agy.ConverterParserVersion != "" {
-		t.Fatalf("antigravity ConverterParserVersion = %q, want empty", agy.ConverterParserVersion)
+	if agy.ConverterParserVersion != "antigravity-1" {
+		t.Fatalf("antigravity ConverterParserVersion = %q, want antigravity-1", agy.ConverterParserVersion)
+	}
+	if agy.RequestIDScope != "" || agy.RequestIDEvent != "" {
+		t.Fatalf("antigravity must not set RequestIDScope/RequestIDEvent, got %q/%q", agy.RequestIDScope, agy.RequestIDEvent)
 	}
 	if len(agy.Rules) != 2 {
 		t.Fatalf("antigravity rules len = %d, want 2: %+v", len(agy.Rules), agy.Rules)

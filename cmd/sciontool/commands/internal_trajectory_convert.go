@@ -25,11 +25,12 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
-	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"    // register built-in claude converter
-	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/codex"     // register built-in codex converter
-	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/geminicli" // register built-in gemini-cli converter
-	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/musecode"  // register built-in muse-code converter
-	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/pi"        // register built-in pi converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/antigravity" // register built-in antigravity converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"      // register built-in claude converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/codex"       // register built-in codex converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/geminicli"   // register built-in gemini-cli converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/musecode"    // register built-in muse-code converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/pi"          // register built-in pi converter
 	"github.com/spf13/cobra"
 )
 
