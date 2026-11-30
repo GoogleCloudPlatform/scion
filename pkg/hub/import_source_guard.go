@@ -347,6 +347,11 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 		defer cancel()
 	}
 
+	defaultProvider := scm.Provider("")
+	if config.DetectRemoteType(fetchURI) == config.RemoteTypeGitHub {
+		defaultProvider = scm.GitHub
+	}
+
 	reg := s.getImportSCMRegistry(lim)
 	fetcher, src, err := reg.ForURL(fetchURI)
 	if err != nil {
@@ -365,7 +370,7 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 				}
 			}
 		}
-		return nil, mapSCMImportError(err, scm.Provider(""))
+		return nil, mapSCMImportError(err, defaultProvider)
 	}
 
 	cred := s.scmCredential(ctx, scmCredRequest{
@@ -376,12 +381,20 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 
 	stagingDir, err := createSCMImportStagingDir(fetchURI)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create staging directory: %w", err)
+		if s.resourceLog != nil {
+			s.resourceLog.Warn("SCM import failed to create staging directory",
+				"provider", src.Repo.Provider, "repo", src.Repo.Canonical(), "error", err)
+		}
+		return nil, mapSCMImportError(err, src.Repo.Provider)
 	}
 	root, err := os.OpenRoot(stagingDir)
 	if err != nil {
 		_ = os.RemoveAll(stagingDir)
-		return nil, fmt.Errorf("failed to open staging directory: %w", err)
+		if s.resourceLog != nil {
+			s.resourceLog.Warn("SCM import failed to open staging directory",
+				"provider", src.Repo.Provider, "repo", src.Repo.Canonical(), "error", err)
+		}
+		return nil, mapSCMImportError(err, src.Repo.Provider)
 	}
 
 	res, fetchErr := fetcher.FetchFolder(ctx, src, cred, root, lim)
@@ -401,7 +414,11 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 	}
 	if closeErr != nil {
 		_ = os.RemoveAll(stagingDir)
-		return nil, fmt.Errorf("failed to close staging directory: %w", closeErr)
+		if s.resourceLog != nil {
+			s.resourceLog.Warn("SCM import failed to close staging directory",
+				"provider", src.Repo.Provider, "repo", src.Repo.Canonical(), "error", closeErr)
+		}
+		return nil, mapSCMImportError(closeErr, src.Repo.Provider)
 	}
 
 	return &config.RemoteFetchResult{

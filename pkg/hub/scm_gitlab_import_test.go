@@ -23,6 +23,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -862,5 +864,33 @@ func TestSCMImport_ExperimentOffAndUnsupportedProviders(t *testing.T) {
 			assert.Equal(t, tc.wantMsg, resp.Error.Message, tc.url)
 			assert.False(t, downloadCalled, "must not fall back to generic archive download for %q", tc.url)
 		}
+	})
+
+	t.Run("workstation hub with experiment off preserves invalid GitHub source URL wording", func(t *testing.T) {
+		wsSrv, _ := setupGitLabImportTestServer(t, false)
+		wsSrv.workstation = true
+
+		for _, raw := range []string{
+			"http://github.com/acme/repo",
+			"https://github.com:8443/acme/repo",
+		} {
+			_, err := wsSrv.fetchRemoteForImport(ctx, store.TemplateScopeProject, project.ID, raw)
+			require.Error(t, err, raw)
+			assert.Equal(t, "invalid GitHub source URL", importFetchErrorMessage(err), raw)
+		}
+	})
+
+	t.Run("staging directory failure returns fixed message without leaking server path", func(t *testing.T) {
+		setSCMMultiProviderExperiment(t, srv, true)
+		// Point HOME at a regular file so MkdirAll(filepath.Join(HOME, ".scion", ...)) fails.
+		blockingFile := filepath.Join(t.TempDir(), "not-a-dir")
+		require.NoError(t, os.WriteFile(blockingFile, []byte("x"), 0o644))
+		t.Setenv("HOME", blockingFile)
+
+		_, err := srv.fetchRemoteForImport(ctx, store.TemplateScopeProject, project.ID, "https://gitlab.com/grp/proj/-/tree/main/tmpl")
+		require.Error(t, err)
+		msg := importFetchErrorMessage(err)
+		assert.Equal(t, "could not download the GitLab source", msg)
+		assert.NotContains(t, msg, blockingFile)
 	})
 }
