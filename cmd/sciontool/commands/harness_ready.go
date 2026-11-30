@@ -17,6 +17,7 @@ package commands
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -32,11 +33,13 @@ import (
 
 // Harness readiness files. `sciontool init` writes the init-run file at the
 // start of each run; `sciontool hook` writes the ready marker on the first
-// qualifying event. The agent runtime reads both before pasting a buffered
-// message. Variables only so tests can point them at a temp directory.
+// qualifying event and updates the prompt-events counter on prompt-submit and
+// model-start events. Variables only so tests can point them at a temp directory.
 var (
 	initRunFilePath      = state.HarnessInitRunFile
 	harnessReadyFilePath = state.HarnessReadyFile
+	promptEventsFilePath = state.HarnessPromptEventsFile
+	readyNowFn           = time.Now
 )
 
 // readinessFileMode is the mode of both files. init may run as root, and the
@@ -48,12 +51,15 @@ const readinessFileMode os.FileMode = 0o644
 // two short lines and the marker one. It equals the runtime probe's cap.
 const readinessFileMaxBytes = 256
 
-// writeInitRunFile starts a new readiness run: it removes any init-run file
-// and ready marker left by an earlier run, then atomically writes a new
-// init-run file with a fresh nonce and the harness's ready spec (line 1 the
-// mode, line 2 the spec; see state.FormatInitRunSpec). It returns the nonce.
-// Removing the stale marker first means a marker from the previous run can
-// never satisfy the runtime's readiness check.
+// promptEventsFileMaxBytes bounds reads of HarnessPromptEventsFile.
+const promptEventsFileMaxBytes = 1024
+
+// writeInitRunFile starts a new readiness run: it removes any init-run file,
+// ready marker, and prompt-events file left by an earlier run, then atomically
+// writes a new init-run file with a fresh nonce and the harness's ready spec
+// (line 1 the mode, line 2 the spec; see state.FormatInitRunSpec). It returns
+// the nonce. Removing the stale marker first means a marker from the previous
+// run can never satisfy the runtime's readiness check.
 //
 // A failure to remove a stale file (other than it not existing) is logged at
 // Warn and is not fatal: a stale marker carries the previous run's nonce, so
@@ -63,7 +69,7 @@ const readinessFileMaxBytes = 256
 // its own ready marker. That only affects message delivery timing for that
 // agent's own harness.
 func writeInitRunFile(spec api.ReadySpec) (string, error) {
-	for _, p := range []string{harnessReadyFilePath, initRunFilePath} {
+	for _, p := range []string{harnessReadyFilePath, initRunFilePath, promptEventsFilePath} {
 		if err := removeNoFollow(p); err != nil {
 			log.Warn("Harness readiness: removing stale %s: %v", p, err)
 		}
@@ -90,9 +96,12 @@ func harnessReadyMarkerTime(nonce string) (time.Time, bool) {
 	if err != nil {
 		return time.Time{}, false
 	}
-	got, ok := state.ParseReadyMarker(string(data))
+	got, at, hasTime, ok := state.ParseReadyMarkerWithTime(string(data))
 	if !ok || got != nonce {
 		return time.Time{}, false
+	}
+	if hasTime {
+		return at, true
 	}
 	fi, err := os.Lstat(harnessReadyFilePath)
 	if err != nil || !fi.Mode().IsRegular() {
@@ -104,6 +113,10 @@ func harnessReadyMarkerTime(nonce string) (time.Time, bool) {
 // markHarnessReadyFn is markHarnessReady; a variable so tests can observe
 // when the marker is written relative to the local status write.
 var markHarnessReadyFn = markHarnessReady
+
+// recordPromptEventFn is recordPromptEvent; a variable so tests can observe
+// prompt-event recording.
+var recordPromptEventFn = recordPromptEvent
 
 // markHarnessReady writes the ready marker for the current init run when ev
 // is a qualifying readiness event. It never fails the hook and never waits:
@@ -137,8 +150,56 @@ func markHarnessReady(ev *hooks.Event) {
 			return
 		}
 	}
-	if err := writeFileAtomicNoFollow(harnessReadyFilePath, []byte(state.FormatReadyMarker(run.Nonce)), readinessFileMode); err != nil {
+	if err := writeFileAtomicNoFollow(harnessReadyFilePath, []byte(state.FormatReadyMarkerAt(run.Nonce, readyNowFn())), readinessFileMode); err != nil {
 		log.Debug("harness ready marker: write: %v", err)
+	}
+}
+
+// recordPromptEvent updates HarnessPromptEventsFile ({nonce, seq, at_ms, ...})
+// on normalised prompt-submit and model-start events so in-container delivery
+// verification can confirm that the harness accepted a pasted prompt. It never
+// fails or delays the hook.
+func recordPromptEvent(ev *hooks.Event) {
+	if ev == nil || (ev.Name != hooks.EventPromptSubmit && ev.Name != hooks.EventModelStart) {
+		return
+	}
+	data, err := dirfd.ReadFileNoFollow(initRunFilePath, readinessFileMaxBytes)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Debug("prompt events: reading init-run file: %v", err)
+		}
+		return
+	}
+	run, ok := state.ParseInitRunSpec(string(data))
+	if !ok {
+		log.Debug("prompt events: init-run file is not well formed")
+		return
+	}
+
+	var cur state.PromptEvents
+	if existing, err := dirfd.ReadFileNoFollow(promptEventsFilePath, promptEventsFileMaxBytes); err == nil {
+		var parsed state.PromptEvents
+		if jerr := json.Unmarshal(existing, &parsed); jerr == nil && parsed.Nonce == run.Nonce {
+			cur = parsed
+		}
+	}
+	cur.Nonce = run.Nonce
+	cur.Seq++
+	cur.AtMS = readyNowFn().UnixMilli()
+	cur.Event = ev.Name
+	if cur.EventSeq == nil {
+		cur.EventSeq = make(map[string]int64, 2)
+	}
+	cur.EventSeq[ev.Name]++
+
+	raw, err := json.Marshal(cur)
+	if err != nil {
+		log.Debug("prompt events: marshal: %v", err)
+		return
+	}
+	raw = append(raw, '\n')
+	if err := writeFileAtomicNoFollow(promptEventsFilePath, raw, readinessFileMode); err != nil {
+		log.Debug("prompt events: write: %v", err)
 	}
 }
 

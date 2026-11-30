@@ -1734,6 +1734,7 @@ authDone:
 	// a template or start env value must not override them.
 	if h != nil {
 		opts.Env[state.HarnessReadyEnv] = state.FormatReadySpecEnv(h.ReadySpec())
+		opts.Env[state.HarnessDeliveryEnv] = state.FormatDeliverySpecEnv(h.DeliverySpec())
 		if h.DeliverySpec().Disabled {
 			opts.Env[state.HarnessDeliveryDisabledEnv] = "1"
 		} else {

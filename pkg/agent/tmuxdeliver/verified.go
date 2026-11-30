@@ -1,0 +1,576 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package tmuxdeliver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+)
+
+// Result outcomes (load-bearing wire contract between `sciontool deliver` and
+// the runtime broker / hub; design §3.3, §10).
+const (
+	OutcomeDelivered       = "delivered"
+	OutcomeUnconfirmed     = "unconfirmed"
+	OutcomeNotReadyTimeout = "not_ready_timeout"
+	OutcomePasteFailed     = "paste_failed"
+	OutcomeDisabled        = "disabled"
+)
+
+// Result stages (in addition to StageSubmit / StageExtraSubmit in deliver.go).
+const (
+	StageReady   = "ready"
+	StageLock    = "lock"
+	StagePaste   = "paste"
+	StageConfirm = "confirm"
+)
+
+// Result is the structured outcome of DeliverVerified and the single JSON line
+// written to stdout by `sciontool deliver`.
+type Result struct {
+	V         int    `json:"v"`
+	Outcome   string `json:"outcome"`
+	Stage     string `json:"stage"`
+	Verified  bool   `json:"verified"`
+	Verify    string `json:"verify,omitempty"`
+	Attempts  int    `json:"attempts"`
+	ReadyMS   int64  `json:"ready_ms"`
+	ConfirmMS int64  `json:"confirm_ms"`
+}
+
+// VerifiedSpec carries the resolved readiness and delivery parameters for
+// DeliverVerified. Plain value fields keep tmuxdeliver a leaf package.
+type VerifiedSpec struct {
+	ReadyStrategy string
+	ReadySettle   time.Duration
+	ReadyTimeout  time.Duration
+
+	Disabled         bool
+	SubmitKeys       []string
+	ExtraSubmits     int
+	ExtraSubmitDelay time.Duration
+	InterruptKeys    []string
+
+	Verify        string
+	VerifyEvents  []string
+	VerifyTimeout time.Duration
+	Retries       int
+}
+
+// VerifiedOptions configures DeliverVerified's I/O and clock dependencies.
+type VerifiedOptions struct {
+	Runner     Runner
+	Interrupt  bool
+	BufferName string
+
+	InitRunPath      string
+	ReadyMarkerPath  string
+	PromptEventsPath string
+	LockPath         string
+	AgentInfoPath    string
+
+	// IsBusy overrides local agent-info.json busy detection when non-nil.
+	IsBusy func() bool
+
+	// ReadyPollInterval and ConfirmPollInterval override the default poll
+	// cadences (100ms ready, 50ms confirm).
+	ReadyPollInterval   time.Duration
+	ConfirmPollInterval time.Duration
+
+	Now   func() time.Time
+	Sleep func(ctx context.Context, d time.Duration) bool
+}
+
+const (
+	defaultVerifiedReadyPoll   = 100 * time.Millisecond
+	defaultVerifiedConfirmPoll = 50 * time.Millisecond
+	maxReadFileBytes           = 4096
+)
+
+var (
+	sessionCreatedArgv = []string{"tmux", "display-message", "-p", "-t", "scion:", "#{session_created}"}
+	hasSessionArgv     = []string{"tmux", "has-session", "-t", "scion"}
+)
+
+// DeliverVerified runs the full in-container verified delivery sequence
+// (design §3.3):
+//  1. Wait for harness readiness with millisecond precision (no blind paste
+//     on timeout when Verify != "none").
+//  2. Acquire flock(/tmp/scion-deliver.lock) to serialise across processes.
+//  3. Snapshot /tmp/scion-prompt-events seq and whether the harness is busy.
+//  4. Paste and submit via Deliver.
+//  5. When Verify == "hook", wait up to VerifyTimeout for seq > seq0.
+//  6. If unconfirmed: return verified=false, verify="busy" when the harness
+//     was busy; retry from step 1 up to Retries times when idle and still
+//     idle; otherwise return OutcomeUnconfirmed.
+func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts VerifiedOptions) Result {
+	res := Result{V: 1}
+	if spec.Disabled {
+		res.Outcome = OutcomeDisabled
+		res.Stage = StageReady
+		return res
+	}
+
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	sleep := opts.Sleep
+	if sleep == nil {
+		sleep = sleepCtx
+	}
+	initRunPath := opts.InitRunPath
+	if initRunPath == "" {
+		initRunPath = state.HarnessInitRunFile
+	}
+	readyMarkerPath := opts.ReadyMarkerPath
+	if readyMarkerPath == "" {
+		readyMarkerPath = state.HarnessReadyFile
+	}
+	promptEventsPath := opts.PromptEventsPath
+	if promptEventsPath == "" {
+		promptEventsPath = state.HarnessPromptEventsFile
+	}
+	lockPath := opts.LockPath
+	if lockPath == "" {
+		lockPath = state.HarnessDeliverLockFile
+	}
+	readyPoll := opts.ReadyPollInterval
+	if readyPoll <= 0 {
+		readyPoll = defaultVerifiedReadyPoll
+	}
+	confirmPoll := opts.ConfirmPollInterval
+	if confirmPoll <= 0 {
+		confirmPoll = defaultVerifiedConfirmPoll
+	}
+	isBusy := opts.IsBusy
+	if isBusy == nil {
+		infoPath := opts.AgentInfoPath
+		if infoPath == "" {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				infoPath = filepath.Join(home, "agent-info.json")
+			}
+		}
+		isBusy = func() bool { return agentInfoIsBusy(infoPath) }
+	}
+
+	verifyMode := spec.Verify
+	if verifyMode == "" {
+		verifyMode = state.DeliveryVerifyNone
+	}
+	verifyTimeout := spec.VerifyTimeout
+	if verifyTimeout <= 0 {
+		verifyTimeout = state.DefaultDeliveryVerifyTimeout
+	}
+	maxAttempts := 1
+	if verifyMode == state.DeliveryVerifyHook && spec.Retries > 0 {
+		maxAttempts = 1 + spec.Retries
+	}
+
+	submitKeys := spec.SubmitKeys
+	if len(submitKeys) == 0 {
+		submitKeys = []string{"Enter"}
+	}
+	reqOp := OpPaste
+	if opts.Interrupt {
+		reqOp = OpInterruptPaste
+	}
+	if text == "" {
+		if opts.Interrupt {
+			reqOp = OpInterruptSubmit
+		} else {
+			reqOp = OpSubmitOnly
+		}
+	}
+
+	var totalReady time.Duration
+	var totalConfirm time.Duration
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		res.Attempts = attempt
+
+		// 1. Wait for readiness (ms precision).
+		readyStart := now()
+		readyOK, nonce := waitReadyInContainer(ctx, opts.Runner, spec, initRunPath, readyMarkerPath, readyPoll, now, sleep)
+		totalReady += now().Sub(readyStart)
+		res.ReadyMS = totalReady.Milliseconds()
+		if !readyOK {
+			if ctx.Err() != nil {
+				res.Outcome = OutcomeNotReadyTimeout
+				res.Stage = StageReady
+				return res
+			}
+			if verifyMode != state.DeliveryVerifyNone {
+				// Never paste blind when verification is enabled (design §3.3).
+				res.Outcome = OutcomeNotReadyTimeout
+				res.Stage = StageReady
+				return res
+			}
+			// verify == "none": preserve legacy blind-paste-on-timeout behavior.
+		}
+
+		// 2. Acquire cross-process delivery lock.
+		unlock, lockErr := acquireDeliverLock(ctx, lockPath, sleep)
+		if lockErr != nil {
+			res.Outcome = OutcomePasteFailed
+			res.Stage = StageLock
+			return res
+		}
+
+		// 3. Snapshot confirm counter & busy state before pasting.
+		var seq0 int64
+		var busyBefore bool
+		if verifyMode == state.DeliveryVerifyHook {
+			seq0, _ = readPromptEventSeq(promptEventsPath, nonce, spec.VerifyEvents)
+			busyBefore = isBusy()
+		}
+
+		// 4. Paste and submit.
+		bufName := opts.BufferName
+		if bufName == "" {
+			bufName = fmt.Sprintf("scion-del-%d-%d", now().UnixNano(), attempt)
+		} else if attempt > 1 {
+			bufName = fmt.Sprintf("%s-r%d", bufName, attempt)
+		}
+		req := Request{
+			Op:               reqOp,
+			Text:             text,
+			BufferName:       bufName,
+			SubmitKeys:       submitKeys,
+			ExtraSubmits:     spec.ExtraSubmits,
+			ExtraSubmitDelay: spec.ExtraSubmitDelay,
+			InterruptKeys:    spec.InterruptKeys,
+		}
+		deliverErr := Deliver(ctx, opts.Runner, req)
+		if deliverErr != nil {
+			unlock()
+			res.Outcome = OutcomePasteFailed
+			res.Stage = StagePaste
+			if pe, ok := deliverErr.(*PartialError); ok {
+				res.Stage = pe.Stage
+			}
+			return res
+		}
+
+		if verifyMode != state.DeliveryVerifyHook {
+			unlock()
+			res.Outcome = OutcomeDelivered
+			res.Stage = StageSubmit
+			res.Verified = false
+			res.Verify = state.DeliveryVerifyNone
+			return res
+		}
+
+		// 5. Confirm via /tmp/scion-prompt-events.
+		confirmStart := now()
+		confirmDeadline := confirmStart.Add(verifyTimeout)
+		confirmed := false
+		confirmedEvent := ""
+		for {
+			curSeq, curEv := readPromptEventSeq(promptEventsPath, nonce, spec.VerifyEvents)
+			if curSeq > seq0 {
+				confirmed = true
+				confirmedEvent = curEv
+				break
+			}
+			rem := confirmDeadline.Sub(now())
+			if rem <= 0 {
+				break
+			}
+			if !sleep(ctx, min(confirmPoll, rem)) {
+				break
+			}
+		}
+		totalConfirm += now().Sub(confirmStart)
+		res.ConfirmMS = totalConfirm.Milliseconds()
+
+		if confirmed {
+			unlock()
+			res.Outcome = OutcomeDelivered
+			res.Stage = StageConfirm
+			res.Verified = true
+			if confirmedEvent != "" {
+				res.Verify = "hook:" + confirmedEvent
+			} else {
+				res.Verify = "hook"
+			}
+			return res
+		}
+
+		// 6. Unconfirmed: handle busy vs idle retry.
+		busyAfter := isBusy()
+		unlock()
+
+		if busyBefore {
+			res.Outcome = OutcomeDelivered
+			res.Stage = StageConfirm
+			res.Verified = false
+			res.Verify = "busy"
+			return res
+		}
+		if ctx.Err() != nil {
+			res.Outcome = OutcomeUnconfirmed
+			res.Stage = StageConfirm
+			res.Verified = false
+			return res
+		}
+		if !busyAfter && attempt < maxAttempts {
+			continue
+		}
+
+		res.Outcome = OutcomeUnconfirmed
+		res.Stage = StageConfirm
+		res.Verified = false
+		return res
+	}
+
+	res.Outcome = OutcomeUnconfirmed
+	res.Stage = StageConfirm
+	res.Verified = false
+	return res
+}
+
+// waitReadyInContainer waits for the harness readiness rule in-container with
+// millisecond precision. Returns (ready, nonce).
+func waitReadyInContainer(
+	ctx context.Context,
+	runner Runner,
+	spec VerifiedSpec,
+	initRunPath, readyMarkerPath string,
+	pollInterval time.Duration,
+	now func() time.Time,
+	sleep func(context.Context, time.Duration) bool,
+) (bool, string) {
+	strategy := spec.ReadyStrategy
+	settle := spec.ReadySettle
+	timeout := spec.ReadyTimeout
+
+	// Read init-run file if present to obtain nonce and any image-side spec.
+	nonce := ""
+	if raw, ok := readRegularFileBounded(initRunPath, maxReadFileBytes); ok {
+		if run, parsed := state.ParseInitRunSpec(raw); parsed {
+			nonce = run.Nonce
+			if strategy == "" {
+				strategy = run.Spec.Strategy
+			}
+			if run.HasSpec {
+				if settle <= 0 {
+					settle = run.Spec.Settle
+				}
+				if timeout <= 0 && run.Mode == state.ReadyModeHook {
+					timeout = run.Spec.Timeout
+				}
+			}
+		}
+	}
+	if strategy == "" {
+		strategy = state.ReadyStrategyDelay
+	}
+	def := state.DefaultReadySpec(strategy)
+	if settle < 0 {
+		settle = def.Settle
+	}
+	if timeout <= 0 {
+		if strategy == state.ReadyStrategyHook {
+			timeout = def.Timeout
+		} else {
+			// Bound delay-strategy session wait by at least settle + 30s so a
+			// missing tmux session doesn't hang forever.
+			timeout = settle + 30*time.Second
+		}
+	}
+
+	start := now()
+	deadline := start.Add(timeout)
+
+	for {
+		// Re-read init-run file if we didn't have a nonce yet.
+		if nonce == "" {
+			if raw, ok := readRegularFileBounded(initRunPath, maxReadFileBytes); ok {
+				if run, parsed := state.ParseInitRunSpec(raw); parsed {
+					nonce = run.Nonce
+				}
+			}
+		}
+
+		sessionCreated, hasSess := probeSessionCreated(ctx, runner)
+		if hasSess {
+			if strategy == state.ReadyStrategyHook {
+				if markerAt, ok := readReadyMarkerTime(readyMarkerPath, nonce); ok {
+					elapsed := now().Sub(markerAt)
+					if elapsed < settle {
+						remSettle := settle - elapsed
+						if !sleep(ctx, remSettle) {
+							return false, nonce
+						}
+					}
+					return true, nonce
+				}
+			} else {
+				// Delay / idle strategy: wait until session_created + settle.
+				if sessionCreated > 0 {
+					elapsed := now().Sub(time.Unix(sessionCreated, 0))
+					if elapsed >= settle {
+						return true, nonce
+					}
+					remSettle := settle - elapsed
+					remDeadline := deadline.Sub(now())
+					if remDeadline <= 0 {
+						return false, nonce
+					}
+					if !sleep(ctx, min(remSettle, remDeadline)) {
+						return false, nonce
+					}
+					// Re-check on next iteration.
+					continue
+				}
+				return true, nonce
+			}
+		}
+
+		if ctx.Err() != nil {
+			return false, nonce
+		}
+		rem := deadline.Sub(now())
+		if rem <= 0 {
+			return false, nonce
+		}
+		if !sleep(ctx, min(pollInterval, rem)) {
+			return false, nonce
+		}
+	}
+}
+
+func probeSessionCreated(ctx context.Context, runner Runner) (int64, bool) {
+	if runner == nil {
+		return 0, false
+	}
+	pctx, cancel := context.WithTimeout(ctx, ReadyProbeTimeout)
+	defer cancel()
+	if _, err := runner.Run(pctx, hasSessionArgv, nil); err != nil {
+		return 0, false
+	}
+	out, err := runner.Run(pctx, sessionCreatedArgv, nil)
+	if err != nil {
+		return 0, true
+	}
+	created, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil || created <= 0 {
+		return 0, true
+	}
+	return created, true
+}
+
+// readReadyMarkerTime reads readyMarkerPath (no-follow, regular file) and
+// returns its millisecond-precision timestamp when its nonce matches (or when
+// expectedNonce is empty). Falls back to file mtime if an older marker omits
+// at_ms.
+func readReadyMarkerTime(path, expectedNonce string) (time.Time, bool) {
+	raw, ok := readRegularFileBounded(path, maxReadFileBytes)
+	if !ok {
+		return time.Time{}, false
+	}
+	nonce, at, hasTime, parsed := state.ParseReadyMarkerWithTime(raw)
+	if !parsed {
+		return time.Time{}, false
+	}
+	if expectedNonce != "" && nonce != expectedNonce {
+		return time.Time{}, false
+	}
+	if hasTime {
+		return at, true
+	}
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return time.Time{}, false
+	}
+	return fi.ModTime(), true
+}
+
+// readPromptEventSeq returns the current confirmation sequence number for the
+// configured verifyEvents (or overall seq if verifyEvents is empty or event_seq
+// is absent) and the most recent event name.
+func readPromptEventSeq(path, expectedNonce string, verifyEvents []string) (int64, string) {
+	raw, ok := readRegularFileBounded(path, maxReadFileBytes)
+	if !ok {
+		return 0, ""
+	}
+	var pe state.PromptEvents
+	if err := json.Unmarshal([]byte(raw), &pe); err != nil {
+		return 0, ""
+	}
+	if expectedNonce != "" && pe.Nonce != expectedNonce {
+		return 0, ""
+	}
+	if len(verifyEvents) == 0 || len(pe.EventSeq) == 0 {
+		return pe.Seq, pe.Event
+	}
+	var total int64
+	matchedEvent := ""
+	for _, ev := range verifyEvents {
+		if c := pe.EventSeq[ev]; c > 0 {
+			total += c
+			if pe.Event == ev || matchedEvent == "" {
+				matchedEvent = ev
+			}
+		}
+	}
+	return total, matchedEvent
+}
+
+func readRegularFileBounded(path string, maxBytes int64) (string, bool) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return "", false
+	}
+	if fi.Size() > maxBytes {
+		return "", false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+func agentInfoIsBusy(path string) bool {
+	if path == "" {
+		return false
+	}
+	raw, ok := readRegularFileBounded(path, 64*1024)
+	if !ok {
+		return false
+	}
+	var info struct {
+		Activity string `json:"activity"`
+	}
+	if err := json.Unmarshal([]byte(raw), &info); err != nil {
+		return false
+	}
+	switch state.Activity(strings.ToLower(strings.TrimSpace(info.Activity))) {
+	case state.ActivityWorking, state.ActivityThinking, state.ActivityExecuting:
+		return true
+	default:
+		return false
+	}
+}

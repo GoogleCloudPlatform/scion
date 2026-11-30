@@ -57,6 +57,9 @@ const execAuditRoot = "cmd/sciontool/commands"
 // that won't ship with the code. Adding a file needs that same kind of
 // confirmation, not just enough to make this test pass.
 var execAuditFileAllowlist = map[string]string{
+	"cmd/sciontool/commands/deliver.go": "root.go wires deliverCmd as its own top-level cobra " +
+		"command (`sciontool deliver`), invoked via broker container exec; runInit never calls into it, " +
+		"and StartReaper is only started by runInit",
 	"cmd/sciontool/commands/doctor.go": "root.go wires doctorCmd as its own top-level cobra " +
 		"command (`sciontool doctor`); runInit never calls into it, and StartReaper is only " +
 		"started by runInit",

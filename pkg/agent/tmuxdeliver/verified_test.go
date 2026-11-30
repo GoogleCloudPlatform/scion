@@ -1,0 +1,503 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package tmuxdeliver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+)
+
+type fakeVerifiedRunner struct {
+	mu          sync.Mutex
+	calls       [][]string
+	pastedTexts []string
+	hasSession  bool
+	createdAt   int64
+	onPaste     func(attempt int, text string)
+	pasteCount  int
+}
+
+func (f *fakeVerifiedRunner) Run(_ context.Context, argv []string, stdin io.Reader) (string, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, append([]string(nil), argv...))
+	hasSess := f.hasSession
+	created := f.createdAt
+	f.mu.Unlock()
+
+	if len(argv) >= 2 && argv[0] == "tmux" {
+		switch argv[1] {
+		case "has-session":
+			if !hasSess {
+				return "", fmt.Errorf("can't find session: scion")
+			}
+			return "", nil
+		case "display-message":
+			return fmt.Sprintf("%d\n", created), nil
+		case "load-buffer":
+			var data []byte
+			if stdin != nil {
+				data, _ = io.ReadAll(stdin)
+			}
+			f.mu.Lock()
+			f.pastedTexts = append(f.pastedTexts, string(data))
+			f.mu.Unlock()
+			return "", nil
+		case "paste-buffer":
+			f.mu.Lock()
+			f.pasteCount++
+			attempt := f.pasteCount
+			text := ""
+			if len(f.pastedTexts) > 0 {
+				text = f.pastedTexts[len(f.pastedTexts)-1]
+			}
+			cb := f.onPaste
+			f.mu.Unlock()
+			if cb != nil {
+				cb(attempt, text)
+			}
+			return "", nil
+		}
+	}
+	return "", nil
+}
+
+func writePromptEvents(t *testing.T, path, nonce string, seq int64, ev string, evSeq map[string]int64) {
+	t.Helper()
+	b, err := json.Marshal(state.PromptEvents{
+		Nonce:    nonce,
+		Seq:      seq,
+		AtMS:     time.Now().UnixMilli(),
+		Event:    ev,
+		EventSeq: evSeq,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestDeliverVerified_MillisecondSettleNoTruncation (repro 4a):
+// Marker written at t=100.9s, first probe at t=102.0s (elapsed 1.1s < 1.5s).
+// DeliverVerified must sleep the remaining 400ms rather than truncating to
+// whole seconds (102 - 100 = 2s >= 1.5s).
+func TestDeliverVerified_MillisecondSettleNoTruncation(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready")
+	eventsPath := filepath.Join(dir, "events")
+	lockPath := filepath.Join(dir, "deliver.lock")
+
+	const nonce = "0123456789abcdef0123456789abcdef"
+	markerTime := time.Unix(100, 900*int64(time.Millisecond))
+	curTime := time.Unix(102, 0)
+
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   1500 * time.Millisecond,
+		Timeout:  90 * time.Second,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, markerTime)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var slept []time.Duration
+	runner := &fakeVerifiedRunner{
+		hasSession: true,
+		createdAt:  95,
+		onPaste: func(_ int, _ string) {
+			writePromptEvents(t, eventsPath, nonce, 1, state.DeliveryVerifyEventPromptSubmit, map[string]int64{
+				state.DeliveryVerifyEventPromptSubmit: 1,
+			})
+		},
+	}
+
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   1500 * time.Millisecond,
+		ReadyTimeout:  90 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyHook,
+		VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+		VerifyTimeout: 2 * time.Second,
+		Retries:       1,
+	}, "hello", VerifiedOptions{
+		Runner:           runner,
+		InitRunPath:      initPath,
+		ReadyMarkerPath:  readyPath,
+		PromptEventsPath: eventsPath,
+		LockPath:         lockPath,
+		IsBusy:           func() bool { return false },
+		Now:              func() time.Time { return curTime },
+		Sleep: func(_ context.Context, d time.Duration) bool {
+			slept = append(slept, d)
+			curTime = curTime.Add(d)
+			return true
+		},
+	})
+
+	if res.Outcome != OutcomeDelivered || !res.Verified || res.Verify != "hook:prompt-submit" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if len(slept) == 0 || slept[0] != 400*time.Millisecond {
+		t.Fatalf("expected initial settle sleep of 400ms (1.5s - 1.1s), got slept=%v", slept)
+	}
+}
+
+// TestDeliverVerified_HookTimeoutDoesNotPaste (repro 4b):
+// When verify=hook and ready.timeout expires without a ready marker,
+// DeliverVerified must return not_ready_timeout WITHOUT pasting.
+func TestDeliverVerified_HookTimeoutDoesNotPaste(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready")
+	eventsPath := filepath.Join(dir, "events")
+	lockPath := filepath.Join(dir, "deliver.lock")
+
+	const nonce = "abcdef0123456789abcdef0123456789"
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   1500 * time.Millisecond,
+		Timeout:  10 * time.Second,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	curTime := time.Unix(1000, 0)
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: 999}
+
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   1500 * time.Millisecond,
+		ReadyTimeout:  10 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyHook,
+		VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+		VerifyTimeout: 5 * time.Second,
+		Retries:       1,
+	}, "must-not-paste", VerifiedOptions{
+		Runner:            runner,
+		InitRunPath:       initPath,
+		ReadyMarkerPath:   readyPath,
+		PromptEventsPath:  eventsPath,
+		LockPath:          lockPath,
+		ReadyPollInterval: 2 * time.Second,
+		IsBusy:            func() bool { return false },
+		Now:               func() time.Time { return curTime },
+		Sleep: func(_ context.Context, d time.Duration) bool {
+			curTime = curTime.Add(d)
+			return true
+		},
+	})
+
+	if res.Outcome != OutcomeNotReadyTimeout || res.Stage != StageReady || res.Verified {
+		t.Fatalf("got %+v, want not_ready_timeout at stage ready", res)
+	}
+	if runner.pasteCount != 0 || len(runner.pastedTexts) != 0 {
+		t.Fatalf("expected 0 pastes on hook timeout with verify=hook, got pasteCount=%d", runner.pasteCount)
+	}
+}
+
+func TestDeliverVerified_VerifyNonePastesOnTimeout(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready")
+	lockPath := filepath.Join(dir, "deliver.lock")
+
+	const nonce = "abcdef0123456789abcdef0123456789"
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   1500 * time.Millisecond,
+		Timeout:  10 * time.Second,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	curTime := time.Unix(1000, 0)
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: 999}
+
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   1500 * time.Millisecond,
+		ReadyTimeout:  10 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyNone,
+	}, "legacy-paste", VerifiedOptions{
+		Runner:            runner,
+		InitRunPath:       initPath,
+		ReadyMarkerPath:   readyPath,
+		LockPath:          lockPath,
+		ReadyPollInterval: 5 * time.Second,
+		Now:               func() time.Time { return curTime },
+		Sleep: func(_ context.Context, d time.Duration) bool {
+			curTime = curTime.Add(d)
+			return true
+		},
+	})
+
+	if res.Outcome != OutcomeDelivered || res.Verified || res.Verify != state.DeliveryVerifyNone {
+		t.Fatalf("got %+v, want delivered verified=false verify=none", res)
+	}
+	if runner.pasteCount != 1 {
+		t.Fatalf("expected 1 paste on verify=none timeout, got %d", runner.pasteCount)
+	}
+}
+
+func TestDeliverVerified_RetryOnIdleAndBusyNoRetry(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready")
+	eventsPath := filepath.Join(dir, "events")
+	lockPath := filepath.Join(dir, "deliver.lock")
+
+	const nonce = "11111111111111111111111111111111"
+	curTime := time.Unix(2000, 0)
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   100 * time.Millisecond,
+		Timeout:  10 * time.Second,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, curTime.Add(-5*time.Second))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("idle retries once and confirms on second attempt", func(t *testing.T) {
+		_ = os.Remove(eventsPath)
+		runner := &fakeVerifiedRunner{
+			hasSession: true,
+			createdAt:  1990,
+			onPaste: func(attempt int, _ string) {
+				if attempt == 2 {
+					writePromptEvents(t, eventsPath, nonce, 1, state.DeliveryVerifyEventPromptSubmit, map[string]int64{
+						state.DeliveryVerifyEventPromptSubmit: 1,
+					})
+				}
+			},
+		}
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy: state.ReadyStrategyHook,
+			ReadySettle:   100 * time.Millisecond,
+			ReadyTimeout:  10 * time.Second,
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout: 200 * time.Millisecond,
+			Retries:       1,
+		}, "retry-msg", VerifiedOptions{
+			Runner:              runner,
+			InitRunPath:         initPath,
+			ReadyMarkerPath:     readyPath,
+			PromptEventsPath:    eventsPath,
+			LockPath:            lockPath,
+			ConfirmPollInterval: 50 * time.Millisecond,
+			IsBusy:              func() bool { return false },
+			Now:                 func() time.Time { return curTime },
+			Sleep: func(_ context.Context, d time.Duration) bool {
+				curTime = curTime.Add(d)
+				return true
+			},
+		})
+		if res.Outcome != OutcomeDelivered || !res.Verified || res.Attempts != 2 {
+			t.Fatalf("got %+v, want delivered verified=true attempts=2", res)
+		}
+	})
+
+	t.Run("busy target returns delivered verified=false verify=busy without retry", func(t *testing.T) {
+		_ = os.Remove(eventsPath)
+		runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1990}
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy: state.ReadyStrategyHook,
+			ReadySettle:   100 * time.Millisecond,
+			ReadyTimeout:  10 * time.Second,
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout: 200 * time.Millisecond,
+			Retries:       1,
+		}, "busy-msg", VerifiedOptions{
+			Runner:              runner,
+			InitRunPath:         initPath,
+			ReadyMarkerPath:     readyPath,
+			PromptEventsPath:    eventsPath,
+			LockPath:            lockPath,
+			ConfirmPollInterval: 50 * time.Millisecond,
+			IsBusy:              func() bool { return true },
+			Now:                 func() time.Time { return curTime },
+			Sleep: func(_ context.Context, d time.Duration) bool {
+				curTime = curTime.Add(d)
+				return true
+			},
+		})
+		if res.Outcome != OutcomeDelivered || res.Verified || res.Verify != "busy" || res.Attempts != 1 {
+			t.Fatalf("got %+v, want delivered verified=false verify=busy attempts=1", res)
+		}
+		if runner.pasteCount != 1 {
+			t.Fatalf("busy target must not retry, got pasteCount=%d", runner.pasteCount)
+		}
+	})
+}
+
+// TestDeliverVerified_RealTmux exercises DeliverVerified against a real tmux
+// server on an isolated socket (-L):
+//   - delayed reader: first paste is missed, reader mounts before second paste
+//     and bumps /tmp/scion-prompt-events -> delivered, verified=true, attempts=2.
+//   - never-mounting reader: no confirmation across retries -> unconfirmed.
+func TestDeliverVerified_RealTmux(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+
+	newIsolatedTmux := func(t *testing.T, shellCmd string) Runner {
+		t.Helper()
+		socket := fmt.Sprintf("scion-ver-%d-%d", os.Getpid(), time.Now().UnixNano())
+		create := exec.Command("tmux", "-L", socket, "new-session", "-d", "-s", "scion", shellCmd)
+		if out, err := create.CombinedOutput(); err != nil {
+			t.Fatalf("tmux new-session failed: %v (%s)", err, string(out))
+		}
+		t.Cleanup(func() {
+			_ = exec.Command("tmux", "-L", socket, "kill-server").Run()
+		})
+		return realTmuxSocketRunner{socket: socket}
+	}
+
+	t.Run("delayed reader retries and confirms", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		readyPath := filepath.Join(dir, "ready")
+		eventsPath := filepath.Join(dir, "events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		const nonce = "22222222222222222222222222222222"
+
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   50 * time.Millisecond,
+			Timeout:  10 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, time.Now().Add(-time.Second))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Shell sleeps 700ms (missing the first paste + 500ms confirm window),
+		// then drains any unread input and waits for a line; upon reading a
+		// line containing "hello-delayed", writes the prompt-events file.
+		script := fmt.Sprintf(`sleep 0.7; while read -r line; do case "$line" in *hello-delayed*) printf '{"nonce":"%s","seq":1,"at_ms":1,"event":"prompt-submit","event_seq":{"prompt-submit":1}}\n' > %q; break;; esac; done; sleep 10`, nonce, eventsPath)
+		runner := newIsolatedTmux(t, script)
+
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy: state.ReadyStrategyHook,
+			ReadySettle:   50 * time.Millisecond,
+			ReadyTimeout:  10 * time.Second,
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout: 500 * time.Millisecond,
+			Retries:       2,
+		}, "hello-delayed", VerifiedOptions{
+			Runner:           runner,
+			InitRunPath:      initPath,
+			ReadyMarkerPath:  readyPath,
+			PromptEventsPath: eventsPath,
+			LockPath:         lockPath,
+			IsBusy:           func() bool { return false },
+		})
+
+		if res.Outcome != OutcomeDelivered || !res.Verified || res.Attempts < 2 {
+			t.Fatalf("expected delayed reader to confirm on retry, got %+v", res)
+		}
+	})
+
+	t.Run("never-mounting reader returns unconfirmed", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		readyPath := filepath.Join(dir, "ready")
+		eventsPath := filepath.Join(dir, "events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		const nonce = "33333333333333333333333333333333"
+
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   50 * time.Millisecond,
+			Timeout:  10 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, time.Now().Add(-time.Second))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		runner := newIsolatedTmux(t, "sleep 30")
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy: state.ReadyStrategyHook,
+			ReadySettle:   50 * time.Millisecond,
+			ReadyTimeout:  10 * time.Second,
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout: 250 * time.Millisecond,
+			Retries:       1,
+		}, "hello-unmounted", VerifiedOptions{
+			Runner:           runner,
+			InitRunPath:      initPath,
+			ReadyMarkerPath:  readyPath,
+			PromptEventsPath: eventsPath,
+			LockPath:         lockPath,
+			IsBusy:           func() bool { return false },
+		})
+
+		if res.Outcome != OutcomeUnconfirmed || res.Verified || res.Attempts != 2 {
+			t.Fatalf("expected unconfirmed after 2 attempts, got %+v", res)
+		}
+	})
+}
+
+type realTmuxSocketRunner struct {
+	socket string
+}
+
+var _ atomic.Bool // keep sync/atomic imported if needed
+
+func (r realTmuxSocketRunner) Run(ctx context.Context, argv []string, stdin io.Reader) (string, error) {
+	if len(argv) == 0 || argv[0] != "tmux" {
+		return "", fmt.Errorf("unexpected argv: %v", argv)
+	}
+	args := append([]string{"-L", r.socket}, argv[1:]...)
+	cmd := exec.CommandContext(ctx, "tmux", args...)
+	cmd.Stdin = stdin
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("tmux %s: %w (%s)", strings.Join(argv[1:], " "), err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
