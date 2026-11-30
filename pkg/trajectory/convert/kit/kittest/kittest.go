@@ -201,7 +201,9 @@ func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, opts *Con
 
 	// 1. Primary oracle: run the convert job's REAL per-line ingestion and
 	// ATIF trajectory assembly path (pkg/trajectory/convjob/stream), asserting
-	// zero drops/merges/degradations.
+	// zero drops/merges/degradations. The oracle always models the production
+	// convert job's DefaultMaxSessionsPerRun (10,000) cap, even when a legacy
+	// converter (such as claude-1) disables its own kit-side cap.
 	if len(lines) > 0 {
 		pv := cfg.ParserVersion
 		if pv == "" {
@@ -210,7 +212,7 @@ func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, opts *Con
 		verifyRes, err := stream.VerifyConverterStream(lines, stream.VerifyOptions{
 			Harness:           harness,
 			ParserVersion:     pv,
-			MaxSessionsPerRun: cfg.MaxSessionsPerRun,
+			MaxSessionsPerRun: stream.DefaultMaxSessionsPerRun,
 		})
 		if err != nil {
 			t.Fatalf("convjob acceptance oracle rejected stream: %v", err)
