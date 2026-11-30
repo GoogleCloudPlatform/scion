@@ -67,6 +67,7 @@ type HookStore struct {
 	OnListAccessConstraints                func(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error)
 	OnListAgentMembers                     func(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error)
 	OnListAgents                           func(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error)
+	OnListMessages                         func(ctx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error)
 	OnListProjectMembers                   func(ctx context.Context, projectID string) ([]*store.ProjectMembership, error)
 	OnListRoleBindingsForPrincipals        func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error)
 	OnPing                                 func(ctx context.Context) error
@@ -281,6 +282,13 @@ func (h *HookStore) ListAgents(ctx context.Context, filter store.AgentFilter, op
 		return h.OnListAgents(ctx, filter, opts)
 	}
 	return h.Store.ListAgents(ctx, filter, opts)
+}
+
+func (h *HookStore) ListMessages(ctx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error) {
+	if h.OnListMessages != nil && h.Fault.Active() {
+		return h.OnListMessages(ctx, filter, opts)
+	}
+	return h.Store.ListMessages(ctx, filter, opts)
 }
 
 func (h *HookStore) ListProjectMembers(ctx context.Context, projectID string) ([]*store.ProjectMembership, error) {
