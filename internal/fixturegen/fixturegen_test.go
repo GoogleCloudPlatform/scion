@@ -255,6 +255,11 @@ func TestFixtureLoadable(t *testing.T) {
 	require.NoError(t, err, "webhook_endpoints fixture row must be readable via TriggerStore")
 	assert.Equal(t, "fixture-webhook", ep.Name)
 
+	jiraSA, err := composite.GetJiraServiceAccount(ctx, "9d000000-0000-0000-0000-000000000001")
+	require.NoError(t, err, "jira_service_accounts fixture row must be readable via JiraServiceAccountStore")
+	assert.Equal(t, "eng-agents", jiraSA.Name)
+	assert.Equal(t, store.JiraASAStateOK, jiraSA.Status.State)
+
 	tr, err := composite.GetTrigger(ctx, triggerID)
 	require.NoError(t, err, "triggers fixture row must be readable via TriggerStore")
 	assert.Equal(t, "fixture-trigger", tr.Name)

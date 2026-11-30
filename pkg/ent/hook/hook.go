@@ -717,6 +717,18 @@ func (f InviteCodeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, 
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.InviteCodeMutation", m)
 }
 
+// The JiraServiceAccountFunc type is an adapter to allow the use of ordinary
+// function as JiraServiceAccount mutator.
+type JiraServiceAccountFunc func(context.Context, *ent.JiraServiceAccountMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f JiraServiceAccountFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.JiraServiceAccountMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.JiraServiceAccountMutation", m)
+}
+
 // The LaunchReaperStateFunc type is an adapter to allow the use of ordinary
 // function as LaunchReaperState mutator.
 type LaunchReaperStateFunc func(context.Context, *ent.LaunchReaperStateMutation) (ent.Value, error)

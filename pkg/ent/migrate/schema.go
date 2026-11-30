@@ -2415,6 +2415,29 @@ var (
 			},
 		},
 	}
+	// JiraServiceAccountsColumns holds the columns for the "jira_service_accounts" table.
+	JiraServiceAccountsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "name", Type: field.TypeString, Unique: true},
+		{Name: "client_id", Type: field.TypeString},
+		{Name: "account_id", Type: field.TypeString, Unique: true},
+		{Name: "display_name", Type: field.TypeString, Default: ""},
+		{Name: "granted_scopes", Type: field.TypeJSON, Nullable: true},
+		{Name: "mcp_key_present", Type: field.TypeBool, Default: false},
+		{Name: "mcp_read_key_present", Type: field.TypeBool, Default: false},
+		{Name: "mcp_key_set_at", Type: field.TypeTime, Nullable: true},
+		{Name: "mcp_read_key_set_at", Type: field.TypeTime, Nullable: true},
+		{Name: "status", Type: field.TypeJSON, Nullable: true},
+		{Name: "created_by", Type: field.TypeString, Nullable: true},
+		{Name: "created", Type: field.TypeTime},
+		{Name: "updated", Type: field.TypeTime},
+	}
+	// JiraServiceAccountsTable holds the schema information for the "jira_service_accounts" table.
+	JiraServiceAccountsTable = &schema.Table{
+		Name:       "jira_service_accounts",
+		Columns:    JiraServiceAccountsColumns,
+		PrimaryKey: []*schema.Column{JiraServiceAccountsColumns[0]},
+	}
 	// LaunchReaperStatesColumns holds the columns for the "launch_reaper_states" table.
 	LaunchReaperStatesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeString},
@@ -5648,6 +5671,7 @@ var (
 		IntegrationConfigsTable,
 		IntegrationUpdatesTable,
 		InviteCodesTable,
+		JiraServiceAccountsTable,
 		LaunchReaperStatesTable,
 		LifecycleHooksTable,
 		LifecycleHookAgentPhasesTable,
@@ -5880,6 +5904,9 @@ func init() {
 	}
 	InviteCodesTable.Annotation = &entsql.Annotation{
 		Table: "invite_codes",
+	}
+	JiraServiceAccountsTable.Annotation = &entsql.Annotation{
+		Table: "jira_service_accounts",
 	}
 	LifecycleHookAgentPhasesTable.Annotation = &entsql.Annotation{
 		Table: "lifecycle_hook_agent_phases",
