@@ -1420,17 +1420,28 @@ describe('U2b follow-up: R-F chain_disabled, ID reconciliation, empty-spec bindi
       await editForm.updateComplete;
 
       const storedRow = editForm.shadowRoot!.querySelector('[data-failed-reason-row="0"]')!;
-      const storedSelect = storedRow.querySelector('sl-select') as HTMLSelectElement;
-      expect(storedSelect.value).toBe('chain_disabled');
+      const storedSelects = storedRow.querySelectorAll('sl-select');
+      const storedReasonSelect = storedSelects[0] as HTMLSelectElement;
+      const storedOutcomeSelect = storedSelects[1] as HTMLSelectElement;
+      expect(storedReasonSelect.value).toBe('chain_disabled');
+      // Stored retired-key row must include its own <sl-option> so it does not render blank
+      const storedReasonOptions = Array.from(storedReasonSelect.querySelectorAll('sl-option')).map(
+        (el) => el.getAttribute('value')
+      );
+      expect(storedReasonOptions).toContain('chain_disabled');
+      // Retired-key row locks outcome select so flipping admit<->reject cannot trigger R-F 400
+      expect(storedOutcomeSelect.hasAttribute('disabled')).toBe(true);
 
-      // Adding a second override must NOT offer `chain_disabled` on the new row
+      // Adding a second override must NOT offer `chain_disabled` on the new row, and its outcome is editable
       (editForm.shadowRoot!.querySelector('[data-add-failed-reason]') as HTMLElement).click();
       await editForm.updateComplete;
       const addedRow = editForm.shadowRoot!.querySelector('[data-failed-reason-row="1"]')!;
-      const addedOptions = Array.from(
-        addedRow.querySelectorAll('sl-select:first-of-type sl-option')
-      ).map((el) => el.getAttribute('value'));
+      const addedSelects = addedRow.querySelectorAll('sl-select');
+      const addedOptions = Array.from(addedSelects[0].querySelectorAll('sl-option')).map((el) =>
+        el.getAttribute('value')
+      );
       expect(addedOptions).not.toContain('chain_disabled');
+      expect(addedSelects[1].hasAttribute('disabled')).toBe(false);
 
       // Remove the newly added row so only the stored `chain_disabled` remains, then save
       (addedRow.querySelector('sl-icon-button[name="trash"]') as HTMLElement).click();
@@ -1469,6 +1480,15 @@ describe('U2b follow-up: R-F chain_disabled, ID reconciliation, empty-spec bindi
     const mutatedA: MessagePolicyStep = { ...stepA, dialect: 'system_one' };
     const rejected = reconcileChainStepChanges([stepA, stepX], [mutatedA, stepX], 2);
     expect(rejected).toEqual([stepA, stepX]);
+
+    // F1: duplicate step IDs on an in-place forbidden dialect switch must restore the same-slot row
+    // without duplicating the later row or dropping the earlier one.
+    const dupA: MessagePolicyStep = { id: 'dup', role: 'guard', dialect: 'cel', expr: 'A' };
+    const dupB: MessagePolicyStep = { id: 'dup', role: 'violation', dialect: 'cel', expr: 'B' };
+    const mutatedDupA: MessagePolicyStep = { ...dupA, dialect: 'system_one' };
+    const dupReconciled = reconcileChainStepChanges([dupA, dupB], [mutatedDupA, dupB], 2);
+    expect(dupReconciled).toEqual([dupA, dupB]);
+    expect(dupReconciled.map((s) => s.expr)).toEqual(['A', 'B']);
   });
 
   it('Item 3: updateSpecBoundInstance on empty spec emits a valid minimal Envelope with 1 question (never questions: [])', () => {

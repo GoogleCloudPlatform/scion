@@ -166,8 +166,10 @@ export function reconcileChainStepChanges(
   maxJudgmentSteps: number
 ): MessagePolicyStep[] {
   const prevById = new Map<string, MessagePolicyStep>();
+  const idCount = new Map<string, number>();
   for (const s of prevSteps) {
     if (s.id) {
+      idCount.set(s.id, (idCount.get(s.id) ?? 0) + 1);
       prevById.set(s.id, s);
     }
   }
@@ -177,11 +179,13 @@ export function reconcileChainStepChanges(
     if (isValidRoleDialectPair(st.role, st.dialect)) {
       return st;
     }
-    const prev = st.id
-      ? prevById.get(st.id)
-      : sameLength && prevSteps[idx] && !prevSteps[idx].id
-        ? prevSteps[idx]
-        : undefined;
+    const sameSlot = sameLength ? prevSteps[idx] : undefined;
+    const prev =
+      sameSlot && sameSlot.id === st.id
+        ? sameSlot
+        : st.id && idCount.get(st.id) === 1
+          ? prevById.get(st.id)
+          : undefined;
     if (prev && isValidRoleDialectPair(prev.role, prev.dialect)) {
       return prev;
     }
@@ -2093,11 +2097,12 @@ export class ScionMessagePolicyForm extends LitElement {
                 : KNOWN_CEL_FAILURE_REASONS;
               // Preserve any already-stored legacy reason (e.g. `chain_disabled`) on its
               // existing row so it renders and round-trips untouched on save without being
-              // offered for new selections.
-              const rowReasons =
-                ov.reason && !selectableReasons.includes(ov.reason)
-                  ? [ov.reason, ...selectableReasons]
-                  : selectableReasons;
+              // offered for new selections. Lock outcome edits on retired keys because R-F
+              // rejects value changes (only keeping unchanged or removing is allowed).
+              const isRetiredReason = Boolean(ov.reason && !selectableReasons.includes(ov.reason));
+              const rowReasons = isRetiredReason
+                ? [ov.reason, ...selectableReasons]
+                : selectableReasons;
               return html`
                 <div class="override-row" data-failed-reason-row=${idx}>
                   <sl-select
@@ -2105,6 +2110,7 @@ export class ScionMessagePolicyForm extends LitElement {
                     label="Failure reason"
                     hoist
                     .value=${ov.reason}
+                    help-text=${isRetiredReason ? 'Retired reason; keep unchanged or remove.' : ''}
                     @sl-change=${(e: Event) => {
                       const next = [...this.onFailedReasons];
                       next[idx] = { ...ov, reason: (e.target as HTMLSelectElement).value };
@@ -2117,8 +2123,10 @@ export class ScionMessagePolicyForm extends LitElement {
                     size="small"
                     label="Outcome"
                     hoist
+                    ?disabled=${isRetiredReason}
                     .value=${ov.outcome}
                     @sl-change=${(e: Event) => {
+                      if (isRetiredReason) return;
                       const next = [...this.onFailedReasons];
                       next[idx] = {
                         ...ov,
