@@ -306,10 +306,8 @@ func (d *ConduitDialer) decide(end conduit.End, delay time.Duration) (time.Durat
 		d.log.Error("Conduit: protocol error; reconnecting after the maximum backoff", "cause", cause, "retry_in", conduit.BackoffMax)
 		return conduit.BackoffMax, nil
 	case closeSupersededIncarnation:
-		// The hub keeps no authoritative broker incarnation yet, so it
-		// cannot send 4409 to a broker. Once it does, 4409 must follow
-		// the close-code table in full: the maximum backoff, and a
-		// terminal stop after refusals have persisted for 10 minutes.
+		// A broker 4409 is never terminal (design §3.3.1, v2.21.37):
+		// always reconnect after the maximum backoff.
 		d.log.Error("Conduit: incarnation refused; reconnecting after the maximum backoff", "cause", cause, "retry_in", conduit.BackoffMax)
 		return conduit.BackoffMax, nil
 	}

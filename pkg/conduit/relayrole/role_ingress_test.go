@@ -19,9 +19,12 @@ package relayrole
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay/relaytest"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport/ws"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 )
 
@@ -248,6 +252,8 @@ func TestRoleIngressLifetimeCap(t *testing.T) {
 		{name: "below 90s", header: []string{"89"}, wantHint: relayHint, invalid: true},
 		{name: "above 24h", header: []string{"86401"}, wantHint: relayHint, invalid: true},
 		{name: "too many digits", header: []string{"000600"}, wantHint: relayHint, invalid: true},
+		{name: "two headers: first value wins", header: []string{"600", "120"}, wantHint: 540},
+		{name: "two headers: invalid first is not rescued by second", header: []string{"abc", "600"}, wantHint: relayHint, invalid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := f.role.IngressCapInvalidCount()
@@ -327,5 +333,147 @@ func TestRoleIngressSessionsCarryTheInstance(t *testing.T) {
 	}
 	if n := f.node.Relay.DrainIngress(peer, 0); n != 1 {
 		t.Fatalf("drain matched %d sessions, want the 1 ingress session", n)
+	}
+}
+
+// warnRecord captures one WARN slog record for deterministic log-volume tests.
+type warnRecord struct {
+	cause    string
+	instance string
+	count    uint64
+}
+
+type warnCaptureHandler struct {
+	mu      sync.Mutex
+	records []warnRecord
+}
+
+func (h *warnCaptureHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelWarn
+}
+
+func (h *warnCaptureHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Level != slog.LevelWarn {
+		return nil
+	}
+	var rec warnRecord
+	r.Attrs(func(a slog.Attr) bool {
+		switch a.Key {
+		case "cause":
+			rec.cause = a.Value.String()
+		case "ingress_instance":
+			rec.instance = a.Value.String()
+		case "count":
+			rec.count = a.Value.Uint64()
+		}
+		return true
+	})
+	h.mu.Lock()
+	h.records = append(h.records, rec)
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *warnCaptureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *warnCaptureHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *warnCaptureHandler) invalidCapWarns() []warnRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []warnRecord
+	for _, r := range h.records {
+		if r.cause == "ingress_cap_invalid" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// TestRoleIngressLifetimeCap_InvalidWarnRateLimited verifies that absent or
+// invalid ingress cap headers are always counted, while WARN logs are
+// rate-limited per ingress instance (first immediately, then once per
+// ingressCapWarnInterval).
+func TestRoleIngressLifetimeCap_InvalidWarnRateLimited(t *testing.T) {
+	f := newRoleFixture(t)
+	h := &warnCaptureHandler{}
+	f.role.log = slog.New(h)
+
+	sendInvalid := func(peer string) {
+		req := httptest.NewRequest(http.MethodGet, ConduitPath, nil)
+		req.Header.Set(relay.HeaderIngressInstance, peer)
+		w := httptest.NewRecorder()
+		f.role.ServeIngress(w, req, peer)
+	}
+
+	// First absent cap from hub-a logs immediately.
+	sendInvalid("hub-a")
+	// Repeated absent caps from hub-a within the interval are counted but not logged.
+	sendInvalid("hub-a")
+	sendInvalid("hub-a")
+	if got := f.role.IngressCapInvalidCount(); got != 3 {
+		t.Fatalf("IngressCapInvalidCount() = %d, want 3", got)
+	}
+	if warns := h.invalidCapWarns(); len(warns) != 1 || warns[0].instance != "hub-a" || warns[0].count != 1 {
+		t.Fatalf("warns after 3 dials from hub-a = %+v, want 1 warn for hub-a (count=1)", warns)
+	}
+
+	// A different ingress instance gets its own first-seen WARN immediately.
+	sendInvalid("hub-b")
+	sendInvalid("hub-b")
+	if got := f.role.IngressCapInvalidCount(); got != 5 {
+		t.Fatalf("IngressCapInvalidCount() = %d, want 5", got)
+	}
+	if warns := h.invalidCapWarns(); len(warns) != 2 || warns[1].instance != "hub-b" || warns[1].count != 4 {
+		t.Fatalf("warns after 2 dials from hub-b = %+v, want 2 warns (second for hub-b, count=4)", warns)
+	}
+
+	// Just before the interval elapses, hub-a is still suppressed.
+	f.clk.Advance(ingressCapWarnInterval - time.Second)
+	sendInvalid("hub-a")
+	if got := f.role.IngressCapInvalidCount(); got != 6 {
+		t.Fatalf("IngressCapInvalidCount() = %d, want 6", got)
+	}
+	if warns := h.invalidCapWarns(); len(warns) != 2 {
+		t.Fatalf("warns before interval elapsed = %+v, want still 2", warns)
+	}
+
+	// Once the interval elapses, hub-a logs again with the cumulative count.
+	f.clk.Advance(time.Second)
+	sendInvalid("hub-a")
+	if got := f.role.IngressCapInvalidCount(); got != 7 {
+		t.Fatalf("IngressCapInvalidCount() = %d, want 7", got)
+	}
+	warns := h.invalidCapWarns()
+	if len(warns) != 3 || warns[2].instance != "hub-a" || warns[2].count != 7 {
+		t.Fatalf("warns after interval elapsed = %+v, want 3 warns (third for hub-a, count=7)", warns)
+	}
+}
+
+// TestIngressLifetimeCap_DigitBoundDerivedFromMax (ptone/scion#5498) pins
+// that the ingress cap header digit limit is derived from
+// config.ConduitMaxLifetimeCap rather than hard-coded to 5 digits.
+func TestIngressLifetimeCap_DigitBoundDerivedFromMax(t *testing.T) {
+	maxSecs := strconv.FormatInt(int64(config.ConduitMaxLifetimeCap/time.Second), 10)
+	if got := ingressLifetimeCapMaxDigits(config.ConduitMaxLifetimeCap); got != len(maxSecs) {
+		t.Fatalf("ingressLifetimeCapMaxDigits(ConduitMaxLifetimeCap) = %d, want %d", got, len(maxSecs))
+	}
+	if d, ok := ingressLifetimeCap(maxSecs); !ok || d != config.ConduitMaxLifetimeCap {
+		t.Fatalf("ingressLifetimeCap(%q) = (%v, %v), want (%v, true)", maxSecs, d, ok, config.ConduitMaxLifetimeCap)
+	}
+	if d, ok := ingressLifetimeCap("0" + maxSecs); ok || d != 0 {
+		t.Fatalf("ingressLifetimeCap(%q) = (%v, %v), want (0, false)", "0"+maxSecs, d, ok)
+	}
+
+	// A max exceeding 99999s (6 digits) must accept 6-digit values up to max
+	// and reject 7-digit values.
+	const biggerMax = 48 * time.Hour // 172800s (6 digits)
+	if got := ingressLifetimeCapMaxDigits(biggerMax); got != 6 {
+		t.Fatalf("ingressLifetimeCapMaxDigits(48h) = %d, want 6", got)
+	}
+	if d, ok := ingressLifetimeCapWithin("172800", config.ConduitMinLifetimeCap, biggerMax); !ok || d != biggerMax {
+		t.Fatalf("ingressLifetimeCapWithin(172800, 90s, 48h) = (%v, %v), want (%v, true)", d, ok, biggerMax)
+	}
+	if d, ok := ingressLifetimeCapWithin("0172800", config.ConduitMinLifetimeCap, biggerMax); ok || d != 0 {
+		t.Fatalf("ingressLifetimeCapWithin(0172800, 90s, 48h) = (%v, %v), want (0, false)", d, ok)
 	}
 }
