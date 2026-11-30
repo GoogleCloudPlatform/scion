@@ -4138,9 +4138,10 @@ func (e *HarnessConfigEntry) ResolvedDelivery() DeliverySpec {
 	if verifyErr != nil {
 		warnResolveFallback(e.Harness, verifyErr)
 	}
-	if verifyVal == "" {
+	switch verifyVal {
+	case "":
 		applyDefaultDeliveryVerify(e.Harness, &spec)
-	} else if verifyVal == state.DeliveryVerifyHook {
+	case state.DeliveryVerifyHook:
 		spec.Verify = state.DeliveryVerifyHook
 	}
 	if spec.VerifyEvents, err = d.verifyEvents(); err != nil {
