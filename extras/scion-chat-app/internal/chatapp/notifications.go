@@ -235,14 +235,47 @@ func (n *NotificationRelay) handleAgentNotification(ctx context.Context, project
 	return nil
 }
 
-// handleUserMessage relays a user-targeted message to chat.
-// It maps the Hub user ID (RecipientID) back to a chat platform user and delivers
-// the message to all spaces linked to the project. Direct messages from agents do
-// not require the user to have any subscriptions — subscriptions only control
-// @mentions in agent notification broadcasts.
+// isAgentDirectMessageType reports whether msgType should be delivered as an
+// agent message card (with direct @mention and thread routing) rather than
+// broadcast through handleAgentNotification.
+func isAgentDirectMessageType(msgType string) bool {
+	return msgType == messages.TypeInstruction || msgType == messages.TypeDecisionPrompt
+}
+
+// isThreadConversationMessage reports whether msg addresses a group/thread
+// conversation rather than a single Hub user. It matches both messages with an
+// empty RecipientID that carry thread/conversation addressing and hub-populated
+// thread:/conv: recipients whose RecipientID holds a thread or conversation ID.
+func isThreadConversationMessage(msg *messages.StructuredMessage, convTarget plugin.ConversationTarget) bool {
+	if msg == nil {
+		return false
+	}
+	if strings.HasPrefix(msg.Recipient, "thread:") || strings.HasPrefix(msg.Recipient, "conv:") {
+		return true
+	}
+	if msg.RecipientID != "" {
+		return false
+	}
+	if convTarget.Kind == "group" {
+		return true
+	}
+	if convTarget.Kind == "direct" {
+		return false
+	}
+	if resolveChatAppThreadID(msg, convTarget) != "" {
+		return true
+	}
+	return msg.ConversationID != ""
+}
+
+// handleUserMessage relays a user-targeted or thread-addressed message to chat.
+// For direct user messages, it maps the Hub user ID (RecipientID) back to a chat
+// platform user and delivers the message with an @mention; unmapped users are
+// skipped. For thread/group conversation messages (no direct user recipient),
+// it delivers to the mapped Google Chat space and thread, or to all linked
+// spaces for the project when no specific space is identified.
 func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID string, msg *messages.StructuredMessage) error {
-	if msg.RecipientID == "" {
-		n.log.Debug("user message has no recipient ID, skipping relay")
+	if msg == nil {
 		return nil
 	}
 
@@ -255,7 +288,15 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 		return nil
 	}
 
-	if msg.Type != messages.TypeInstruction {
+	convTarget := plugin.ResolveConversationTarget(msg)
+	isThread := isThreadConversationMessage(msg, convTarget)
+
+	if msg.RecipientID == "" && !isThread {
+		n.log.Debug("user message has no recipient ID, skipping relay")
+		return nil
+	}
+
+	if !isAgentDirectMessageType(msg.Type) {
 		n.log.Debug("routing non-instruction user message to notification path",
 			"type", msg.Type,
 			"sender", msg.Sender,
@@ -264,16 +305,20 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 		return n.handleAgentNotification(ctx, projectID, msg)
 	}
 
-	// Look up the chat platform user for this Hub user
-	mapping, err := n.store.GetUserMappingByHubID(msg.RecipientID)
-	if err != nil {
-		return fmt.Errorf("looking up user mapping: %w", err)
-	}
-	if mapping == nil {
-		n.log.Debug("no chat platform mapping for hub user, skipping relay",
-			"hub_user_id", msg.RecipientID,
-		)
-		return nil
+	// Look up the chat platform user for direct user messages.
+	var mapping *state.UserMapping
+	if !isThread {
+		var err error
+		mapping, err = n.store.GetUserMappingByHubID(msg.RecipientID)
+		if err != nil {
+			return fmt.Errorf("looking up user mapping: %w", err)
+		}
+		if mapping == nil {
+			n.log.Debug("no chat platform mapping for hub user, skipping relay",
+				"hub_user_id", msg.RecipientID,
+			)
+			return nil
+		}
 	}
 
 	// Extract agent identity from sender
@@ -283,7 +328,7 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 	}
 
 	// Resolve outbound mentions (replace hub emails with @mentions).
-	msg.Msg = n.resolveOutboundMentions(msg.Msg)
+	body := n.resolveOutboundMentions(msg.Msg)
 
 	// Find spaces linked to the project from the message topic
 	links, err := n.store.ListSpaceLinks()
@@ -291,28 +336,46 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 		return fmt.Errorf("listing space links: %w", err)
 	}
 
+	threadID, threadKey := resolveChatAppThreadRouting(msg, convTarget)
+	targetSpaceID := resolveChatAppSpaceID(convTarget, threadID)
+	platform := ""
+	recipientPlatformID := ""
+	if mapping != nil {
+		platform = mapping.Platform
+		recipientPlatformID = mapping.PlatformUserID
+	}
+
+	// Filter links to the spaces targeted by this message.
+	var targetLinks []state.SpaceLink
+	for _, link := range links {
+		if link.ProjectID != projectID {
+			continue
+		}
+		if platform != "" && link.Platform != platform {
+			continue
+		}
+		if targetSpaceID != "" && link.SpaceID != targetSpaceID {
+			continue
+		}
+		targetLinks = append(targetLinks, link)
+	}
+	if len(targetLinks) == 0 {
+		return nil
+	}
+
 	// Resolve outbound attachments from agent-side paths.
 	var attachments []Attachment
-	var projectSlug string
 	if len(msg.Attachments) > 0 {
-		for _, link := range links {
-			if link.ProjectID == projectID {
-				projectSlug = link.ProjectSlug
-				attachments = ResolveOutboundAttachments(n.log, msg.Attachments, link.ProjectSlug, link.ProjectID)
-				break
-			}
-		}
+		projectSlug := targetLinks[0].ProjectSlug
+		attachments = ResolveOutboundAttachments(n.log, msg.Attachments, projectSlug, projectID)
 
-		// Check for oversized files and send error cards.
+		// Check for oversized files and send error cards to the same target spaces and thread.
 		if projectSlug != "" {
-			n.sendOversizeErrorCards(ctx, msg.Attachments, projectSlug, projectID, mapping.Platform, links)
+			n.sendOversizeErrorCards(ctx, msg.Attachments, projectSlug, projectID, platform, targetSpaceID, threadID, threadKey, targetLinks)
 		}
 	}
 
-	for _, link := range links {
-		if link.ProjectID != projectID || link.Platform != mapping.Platform {
-			continue
-		}
+	for _, link := range targetLinks {
 
 		card := Card{
 			Header: CardHeader{
@@ -321,7 +384,7 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 			Sections: []CardSection{
 				{
 					Widgets: []Widget{
-						{Type: WidgetText, Content: msg.Msg},
+						{Type: WidgetText, Content: body},
 					},
 				},
 			},
@@ -329,12 +392,12 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 
 		// @mentions go in the text body (not inside card widgets) so the
 		// Chat API renders them as interactive user pills.
-		mentions := n.buildMentions(mapping.PlatformUserID, agentSlug, link)
+		mentions := n.buildMentions(recipientPlatformID, agentSlug, link)
 
-		convTarget := plugin.ResolveConversationTarget(msg)
 		sendReq := SendMessageRequest{
 			SpaceID:     link.SpaceID,
-			ThreadID:    resolveChatAppThreadID(msg, convTarget),
+			ThreadID:    threadID,
+			ThreadKey:   threadKey,
 			Text:        mentions,
 			Card:        &card,
 			Attachments: attachments,
@@ -361,6 +424,39 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 	}
 
 	return nil
+}
+
+// resolveChatAppThreadRouting maps conversation addressing onto Google Chat's
+// thread.name (ThreadID, for "spaces/.../threads/..." resource names) or
+// thread.threadKey (ThreadKey, for native topic/conversation identifiers).
+func resolveChatAppThreadRouting(msg *messages.StructuredMessage, convTarget plugin.ConversationTarget) (threadID, threadKey string) {
+	raw := resolveChatAppThreadID(msg, convTarget)
+	if raw != "" {
+		if strings.HasPrefix(raw, "spaces/") {
+			return raw, ""
+		}
+		return "", raw
+	}
+	if msg != nil && msg.ConversationID != "" && (convTarget.Kind == "group" || strings.HasPrefix(msg.Recipient, "conv:")) {
+		return "", msg.ConversationID
+	}
+	return "", ""
+}
+
+// resolveChatAppSpaceID extracts the target Google Chat space resource name
+// (e.g. "spaces/AAQAx") from conversation metadata or a Google Chat thread
+// resource name ("spaces/<space>/threads/<thread>"). Returns "" when the
+// conversation is not bound to a specific Google Chat space.
+func resolveChatAppSpaceID(convTarget plugin.ConversationTarget, threadID string) string {
+	if strings.HasPrefix(convTarget.ParentRef, "spaces/") {
+		return convTarget.ParentRef
+	}
+	if strings.HasPrefix(threadID, "spaces/") {
+		if idx := strings.Index(threadID, "/threads/"); idx > 0 {
+			return threadID[:idx]
+		}
+	}
+	return ""
 }
 
 // resolveChatAppThreadID selects the Google Chat thread name for an outbound
@@ -623,8 +719,8 @@ func (n *NotificationRelay) resolveOutboundMentions(text string) string {
 }
 
 // sendOversizeErrorCards checks agent-side attachment paths for files exceeding
-// the size limit and sends error cards to the relevant spaces.
-func (n *NotificationRelay) sendOversizeErrorCards(ctx context.Context, attachPaths []string, projectSlug, projectID, platform string, links []state.SpaceLink) {
+// the size limit and sends error cards to the relevant spaces and thread.
+func (n *NotificationRelay) sendOversizeErrorCards(ctx context.Context, attachPaths []string, projectSlug, projectID, platform, targetSpaceID, threadID, threadKey string, links []state.SpaceLink) {
 	for _, agentPath := range attachPaths {
 		if agentPath == "" {
 			continue
@@ -645,10 +741,30 @@ func (n *NotificationRelay) sendOversizeErrorCards(ctx context.Context, attachPa
 		if fi.Size() > MaxAttachmentSize {
 			errCard := SizeLimitErrorCard(fi.Name(), fi.Size())
 			for _, link := range links {
-				if link.ProjectID != projectID || link.Platform != platform {
+				if link.ProjectID != projectID {
 					continue
 				}
-				if _, sendErr := n.messenger.SendCard(ctx, link.SpaceID, errCard); sendErr != nil {
+				if platform != "" && link.Platform != platform {
+					continue
+				}
+				if targetSpaceID != "" && link.SpaceID != targetSpaceID {
+					continue
+				}
+				req := SendMessageRequest{
+					SpaceID:   link.SpaceID,
+					ThreadID:  threadID,
+					ThreadKey: threadKey,
+					Card:      &errCard,
+				}
+				var sendErr error
+				if n.sendQueue != nil {
+					_, sendErr = n.sendQueue.Send(ctx, req)
+				} else if n.messenger != nil {
+					_, sendErr = n.messenger.SendMessage(ctx, req)
+				} else {
+					continue
+				}
+				if sendErr != nil {
 					n.log.Error("failed to send size limit error card",
 						"space_id", link.SpaceID, "error", sendErr)
 				}
@@ -657,13 +773,17 @@ func (n *NotificationRelay) sendOversizeErrorCards(ctx context.Context, attachPa
 	}
 }
 
-// buildMentions returns a formatted @mention string for a user-targeted message.
-// It always includes the direct recipient and appends any subscribers to the
-// agent in that space, deduplicating against the recipient.
+// buildMentions returns a formatted @mention string for a user-targeted or
+// thread-addressed message. When recipientPlatformID is non-empty, it always
+// includes the direct recipient and appends any subscribers to the agent in
+// that space, deduplicating against the recipient.
 func (n *NotificationRelay) buildMentions(recipientPlatformID, agentSlug string, link state.SpaceLink) string {
-	// Start with the direct recipient
-	seen := map[string]bool{recipientPlatformID: true}
-	mentions := []string{fmt.Sprintf("<%s>", recipientPlatformID)}
+	seen := map[string]bool{}
+	var mentions []string
+	if recipientPlatformID != "" {
+		seen[recipientPlatformID] = true
+		mentions = append(mentions, fmt.Sprintf("<%s>", recipientPlatformID))
+	}
 
 	// Add subscribers for this agent/project, skipping the recipient to avoid duplication
 	subs, err := n.store.ListAgentSubscriptions(agentSlug, link.ProjectID)
