@@ -295,16 +295,18 @@ func (h *evalTestHarness) seedHubInstance(t *testing.T, name string, opts map[st
 	secretKey, err := h.srv.setSystemOneInstanceSecret(ctx, instID, "sk-synthetic-"+name, h.member.ID)
 	require.NoError(t, err)
 	inst := &store.SystemOneInstance{
-		ID:           instID,
-		Name:         name,
-		Adapter:      "typesafe",
-		Endpoint:     h.tlsSrv.URL,
-		Model:        "jev-1.14.0",
-		AuthType:     "api_key",
-		APISecretKey: secretKey,
-		Enabled:      true,
-		Revision:     1,
-		Options:      opts,
+		ID:       instID,
+		Name:     name,
+		Adapter:  "typesafe",
+		Endpoint: h.tlsSrv.URL,
+		Model:    "jev-1.14.0",
+		Auth: store.SystemOneInstanceAuth{
+			Kind:       store.SystemOneAuthKindAPIKey,
+			SecretName: secretKey,
+		},
+		Enabled:  true,
+		Revision: 1,
+		Options:  opts,
 	}
 	require.NoError(t, h.store.CreateSystemOneInstance(ctx, inst))
 	// Reset secret counter after setup.
