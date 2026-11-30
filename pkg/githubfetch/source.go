@@ -117,12 +117,18 @@ func ParseURL(raw string) (Source, error) {
 			}
 		}
 		if len(treeSegs) == 1 {
+			if strings.Contains(treeSegs[0], ":") {
+				return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+			}
 			src.Ref = treeSegs[0]
 			return src, nil
 		}
 		// Multiple segments after /tree/. A full 40-hex SHA cannot contain '/',
 		// so treat it as unambiguous; otherwise record RefAmbiguous for
 		// ResolveRef while setting the 1-segment split as the tentative default.
+		if strings.Contains(treeSegs[0], ":") {
+			return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+		}
 		src.Ref = treeSegs[0]
 		src.Path = strings.Join(treeSegs[1:], "/")
 		if !IsFullCommitSHA(treeSegs[0]) {

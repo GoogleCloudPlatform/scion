@@ -110,7 +110,7 @@ func parseGHShorthand(uri string) (*GitHubSkillRef, error) {
 	if idx := strings.LastIndex(rest, "@"); idx >= 0 {
 		ref = rest[idx+1:]
 		rest = rest[:idx]
-		if ref == "" || ref == "." || ref == ".." {
+		if ref == "" || ref == "." || ref == ".." || strings.Contains(ref, ":") {
 			return nil, fmt.Errorf("invalid gh:// URI %q: invalid ref %q", shown, ref)
 		}
 	}
@@ -207,7 +207,7 @@ func parseGitHubFullURL(uri string) (*GitHubSkillRef, error) {
 		return nil, fmt.Errorf("invalid GitHub URL %q: missing skill path after ref", shown)
 	}
 	ref := refParts[0]
-	if ref == "." || ref == ".." {
+	if ref == "." || ref == ".." || strings.Contains(ref, ":") {
 		return nil, fmt.Errorf("invalid GitHub URL %q: invalid ref %q", shown, ref)
 	}
 	skillFullPath := refParts[1]

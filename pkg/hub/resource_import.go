@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/templateimport"
 	"github.com/GoogleCloudPlatform/scion/pkg/ghauth"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -355,10 +356,10 @@ func (s *Server) ghConventionCredential(ctx context.Context, credScope, scopeID,
 }
 
 // credentialForImport returns the value of the credential named key in
-// credScope/scopeID, or "" if it is unset, empty, or no credential backend is
-// configured. A lookup failure other than not-found is logged (without any
-// value) and treated as unset, so the cascade falls through to the next
-// source.
+// credScope/scopeID, or "" if it is unset, empty, refused by the broker secret
+// delivery-selector predicate, or no credential backend is configured. A lookup
+// failure other than not-found is logged (without any value) and treated as
+// unset, so the cascade falls through to the next source.
 func (s *Server) credentialForImport(ctx context.Context, credScope, scopeID, key string) string {
 	sb := s.GetSecretBackend()
 	if sb == nil {
@@ -371,10 +372,39 @@ func (s *Server) credentialForImport(ctx context.Context, credScope, scopeID, ke
 		}
 		return ""
 	}
-	if sec == nil {
+	if !isDeliverableImportEnvSecret(credScope, sec) {
 		return ""
 	}
 	return sec.Value
+}
+
+// isDeliverableImportEnvSecret reports whether sec would be admitted as an
+// environment-variable credential by the broker's secret delivery selector.
+// Only deliverable environment-typed secrets (SecretTypeEnvironment or legacy
+// "") qualify; internal, on_demand, file, and variable secrets, reserved
+// control-plane env targets, and non-deliverable hub-scope injection modes are
+// refused so the credential cascade falls through (for example, to a project's
+// GitHub App installation token).
+func isDeliverableImportEnvSecret(credScope string, sec *secret.SecretWithValue) bool {
+	if sec == nil || sec.Value == "" {
+		return false
+	}
+	if !secret.DeliverableType(sec.SecretType) || (sec.SecretType != store.SecretTypeEnvironment && sec.SecretType != "") {
+		return false
+	}
+	if sec.Target != "" && secret.IsReservedEnvTarget(sec.Target) {
+		return false
+	}
+	if credScope == secret.ScopeHub && sec.InjectionMode != "" {
+		meta := sec.SecretMeta
+		if meta.Scope == "" {
+			meta.Scope = credScope
+		}
+		if !secret.HubSecretDeliverable(meta) {
+			return false
+		}
+	}
+	return true
 }
 
 // discoverResourceDirs returns the resource directories at root, classifying by

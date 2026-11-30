@@ -619,6 +619,48 @@ func TestGitHubSkillResolver_UnknownClientError_StaysUnclassified(t *testing.T) 
 		}
 	})
 
+	t.Run("403 forbidden is credential_rejected", func(t *testing.T) {
+		server, mux := newTestGitHubServer(t)
+		mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration"}`))
+		})
+		resolver := newTestGitHubResolver(server)
+		result, err := resolver.Resolve(context.Background(), []api.SkillReference{
+			{URI: "gh://owner/repo/my-skill@main"},
+		}, ResolveOpts{})
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if len(result.Errors) != 1 || result.Errors[0].Code != SkillErrCodeCredentialRejected {
+			t.Errorf("expected code %s, got %+v", SkillErrCodeCredentialRejected, result.Errors)
+		}
+		if len(result.Errors) == 1 && result.Errors[0].Status != http.StatusForbidden {
+			t.Errorf("expected status %d, got %d", http.StatusForbidden, result.Errors[0].Status)
+		}
+	})
+
+	t.Run("403 SAML SSO is credential_rejected", func(t *testing.T) {
+		server, mux := newTestGitHubServer(t)
+		mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-GitHub-SSO", "required; url=https://github.com/orgs/owner/sso")
+			w.WriteHeader(http.StatusForbidden)
+		})
+		resolver := newTestGitHubResolver(server)
+		result, err := resolver.Resolve(context.Background(), []api.SkillReference{
+			{URI: "gh://owner/repo/my-skill@main"},
+		}, ResolveOpts{})
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if len(result.Errors) != 1 || result.Errors[0].Code != SkillErrCodeCredentialRejected {
+			t.Errorf("expected code %s, got %+v", SkillErrCodeCredentialRejected, result.Errors)
+		}
+		if len(result.Errors) == 1 && result.Errors[0].Status != http.StatusForbidden {
+			t.Errorf("expected status %d, got %d", http.StatusForbidden, result.Errors[0].Status)
+		}
+	})
+
 	t.Run("422 stays resolve_failed", func(t *testing.T) {
 		server, mux := newTestGitHubServer(t)
 		mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, _ *http.Request) {

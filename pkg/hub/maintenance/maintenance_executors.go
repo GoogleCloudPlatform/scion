@@ -35,6 +35,7 @@ import (
 	cloudbuildpb "cloud.google.com/go/cloudbuild/apiv1/v2/cloudbuildpb"
 	gcstorage "cloud.google.com/go/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/rebuildpreflight"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/unitdrift"
 	"github.com/GoogleCloudPlatform/scion/pkg/preflight"
@@ -1769,27 +1770,6 @@ func ExtractScionBinary(tarballPath, destDir string, logger io.Writer) (string, 
 // errExtractTooLarge reports a tarball that decompresses past the cap.
 var errExtractTooLarge = errors.New("release archive exceeds the extraction size limit")
 
-// cappedReader returns errExtractTooLarge once more than n bytes were read.
-type cappedReader struct {
-	r io.Reader
-	n int64 // bytes still allowed
-}
-
-func (c *cappedReader) Read(p []byte) (int, error) {
-	if c.n < 0 {
-		return 0, errExtractTooLarge
-	}
-	if int64(len(p)) > c.n+1 {
-		p = p[:c.n+1]
-	}
-	n, err := c.r.Read(p)
-	c.n -= int64(n)
-	if c.n < 0 {
-		return n, errExtractTooLarge
-	}
-	return n, err
-}
-
 func extractScionBinary(tarballPath, destDir string, logger io.Writer, maxBytes int64) (string, error) {
 	return extractRootEntry(tarballPath, destDir, "scion", logger, maxBytes)
 }
@@ -1812,7 +1792,7 @@ func extractRootEntry(tarballPath, destDir, entry string, logger io.Writer, maxB
 	}
 	defer func() { _ = gz.Close() }()
 
-	tr := tar.NewReader(&cappedReader{r: gz, n: maxBytes})
+	tr := tar.NewReader(githubfetch.NewStreamCapReader(gz, maxBytes, errExtractTooLarge))
 	extractDir := filepath.Join(destDir, "extracted")
 	if err := os.MkdirAll(extractDir, 0o755); err != nil {
 		return "", fmt.Errorf("create extract directory: %w", err)

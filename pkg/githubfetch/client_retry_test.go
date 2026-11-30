@@ -181,3 +181,107 @@ func TestClientDo_BackoffLogsWarnWithoutSecrets(t *testing.T) {
 		t.Fatalf("backoff log must not contain secret token or scope, got: %s", out)
 	}
 }
+
+// hideDeadlineCtx wraps a context with a real timeout while hiding Deadline()
+// from Client.do's pre-check so the test deterministically exercises the
+// select{case <-ctx.Done():} branch during backoff sleep.
+type hideDeadlineCtx struct {
+	context.Context
+}
+
+func (hideDeadlineCtx) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func TestClientDo_DeadlineAndCancelDuringBackoff(t *testing.T) {
+	t.Run("deadline exceeded during backoff returns lastErr", func(t *testing.T) {
+		var calls atomic.Int32
+		c := New(Options{
+			Doer: doerFunc(func(_ context.Context, _ Request) (*Response, error) {
+				calls.Add(1)
+				return &Response{
+					Status: http.StatusServiceUnavailable,
+					Header: http.Header{"Retry-After": {"5"}},
+					Body:   io.NopCloser(strings.NewReader("unavailable")),
+				}, nil
+			}),
+			Cooldown:   NewCooldown(nil),
+			MaxRetries: 2,
+		})
+
+		baseCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+		_, _, err := c.ResolveRef(hideDeadlineCtx{baseCtx}, Source{Owner: "acme", Repo: "repo", Ref: "main"}, Credential{Scope: AnonScope})
+		if elapsed := time.Since(start); elapsed >= time.Second {
+			t.Fatalf("expected deadline to abort 5s backoff promptly, took %s", elapsed)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("calls = %d, want 1", got)
+		}
+		var ghe *Error
+		if !errors.As(err, &ghe) || ghe.Kind != KindUpstream || ghe.Status != http.StatusServiceUnavailable {
+			t.Fatalf("err = %v, want Kind=%s Status=503", err, KindUpstream)
+		}
+	})
+
+	t.Run("canceled during backoff returns KindTimeout", func(t *testing.T) {
+		var calls atomic.Int32
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		c := New(Options{
+			Doer: doerFunc(func(_ context.Context, _ Request) (*Response, error) {
+				calls.Add(1)
+				go func() {
+					time.Sleep(30 * time.Millisecond)
+					cancel()
+				}()
+				return &Response{
+					Status: http.StatusServiceUnavailable,
+					Header: http.Header{"Retry-After": {"5"}},
+					Body:   io.NopCloser(strings.NewReader("unavailable")),
+				}, nil
+			}),
+			Cooldown:   NewCooldown(nil),
+			MaxRetries: 2,
+		})
+
+		start := time.Now()
+		_, _, err := c.ResolveRef(ctx, Source{Owner: "acme", Repo: "repo", Ref: "main"}, Credential{Scope: AnonScope})
+		if elapsed := time.Since(start); elapsed >= time.Second {
+			t.Fatalf("expected cancel to abort 5s backoff promptly, took %s", elapsed)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("calls = %d, want 1", got)
+		}
+		var ghe *Error
+		if !errors.As(err, &ghe) || ghe.Kind != KindTimeout {
+			t.Fatalf("err = %v, want Kind=%s", err, KindTimeout)
+		}
+	})
+}
+
+func TestClientResolveRef_RejectsColonInRef(t *testing.T) {
+	var calls atomic.Int32
+	c := New(Options{
+		Doer: doerFunc(func(_ context.Context, _ Request) (*Response, error) {
+			calls.Add(1)
+			return nil, errors.New("unexpected network call")
+		}),
+		Cooldown: NewCooldown(nil),
+	})
+
+	src := Source{Owner: "acme", Repo: "repo", Ref: "main:skills/a"}
+	_, _, err := c.ResolveRef(context.Background(), src, Credential{Scope: AnonScope})
+	var ghe *Error
+	if !errors.As(err, &ghe) || ghe.Kind != KindInvalidSource {
+		t.Fatalf("ResolveRef err = %v, want KindInvalidSource", err)
+	}
+	_, _, _, err = c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, `"etag"`)
+	if !errors.As(err, &ghe) || ghe.Kind != KindInvalidSource {
+		t.Fatalf("ResolveRefConditional err = %v, want KindInvalidSource", err)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("calls = %d, want 0", got)
+	}
+}

@@ -4919,14 +4919,16 @@ func legacyAgentsInProject(agents []api.AgentInfo, projectID string) []api.Agent
 	return filtered
 }
 
-// projectScopedTarget resolves an agent slug to its project-scoped container
-// identifier (container ID for docker/podman, pod name for k8s) via
-// lookupAgentTarget, together with the agent.Manager whose runtime reported
-// that identifier. When multiple projects on this broker have an agent with
-// the same slug, this ensures single-container operations act on the agent
-// in the requested project rather than whichever the slug matches first,
-// and the returned manager is the one the identifier came from, so the
-// operation is dispatched to that same runtime.
+// projectScopedTargetFrom resolves an agent slug from a lookupAgentMatch
+// result to its project-scoped container identifier (container ID for
+// docker/podman, pod name for k8s), together with the agent.Manager whose
+// runtime reported that identifier, so callers such as restart can also read
+// the agent's project path from the same entry they stop. When multiple
+// projects on this broker have an agent with the same slug, this ensures
+// single-container operations act on the agent in the requested project rather
+// than whichever the slug matches first, and the returned manager is the one
+// the identifier came from, so the operation is dispatched to that same
+// runtime.
 //
 // When a projectID is supplied but the agent cannot be resolved, it returns
 // "" and a nil manager — callers must treat that as "not found in this
@@ -4948,14 +4950,6 @@ func legacyAgentsInProject(agents []api.AgentInfo, projectID string) []api.Agent
 // container id (e.g. a malformed or partial runtime entry that carries no
 // container id — nothing addressable to stop): that case is folded into
 // the same "not found" outcome as a genuine no-match.
-func (s *Server) projectScopedTarget(ctx context.Context, id, projectID string) (string, agent.Manager, error) {
-	m, err := s.lookupAgentMatch(ctx, id, projectID)
-	return s.projectScopedTargetFrom(ctx, id, projectID, m, err)
-}
-
-// projectScopedTargetFrom applies projectScopedTarget's rules to a
-// lookupAgentMatch result the caller already has, so restart can read the
-// agent's project path from the same entry it stops.
 func (s *Server) projectScopedTargetFrom(ctx context.Context, id, projectID string, m agentMatch, err error) (string, agent.Manager, error) {
 	if err == nil && m.containerID != "" {
 		return m.containerID, m.manager, nil

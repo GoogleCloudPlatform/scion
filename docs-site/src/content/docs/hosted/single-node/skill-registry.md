@@ -77,7 +77,7 @@ The old `scion://` scheme is no longer supported and is rejected during validati
 :::
 
 :::note
-For private repository skills, the resolver preserves credentials end-to-end to prevent unauthenticated 404 errors during multi-step downloading. See [Secrets & Environment — Convention-based project secrets](/scion/hosted/user/secrets/#naming-convention) for configuring credentials for external private repositories.
+For private repository skills, the resolver preserves credentials end-to-end to prevent unauthenticated 404 errors during multi-step downloading. See [Secrets & Environment — Convention-based project secrets](/scion/hosted/user/secrets/#naming-convention) for configuring credentials for external private repositories, and [GitHub skill URIs — Private repository resolution](/scion/local/skills/#private-repository-resolution) for the metadata-visibility scope of project-level `GITHUB_TOKEN` PATs.
 :::
 
 ### GCP Vertex AI source (`gcp-skill://`)

@@ -143,6 +143,13 @@ func ClassifyStatus(status int, header http.Header, body []byte, repo string, cr
 			}
 		}
 		return base
+	case http.StatusUnprocessableEntity:
+		if isUnknownRef422(body) {
+			base.Kind = KindNotFound
+			return base
+		}
+		base.Kind = KindUpstream
+		return base
 	default:
 		base.Kind = KindUpstream
 		if status >= 500 && status <= 599 {
@@ -152,6 +159,14 @@ func ClassifyStatus(status int, header http.Header, body []byte, repo string, cr
 		}
 		return base
 	}
+}
+
+// isUnknownRef422 reports whether a GitHub HTTP 422 response body indicates an
+// unknown ref or commit SHA (for example GET /repos/{owner}/{repo}/commits/{ref}
+// for a deleted branch, which GitHub rejects with
+// {"message":"No commit found for SHA: ..."}).
+func isUnknownRef422(body []byte) bool {
+	return strings.Contains(strings.ToLower(string(body)), "no commit found for sha")
 }
 
 // ClassifyRemoteFetchError maps a remotefetch error (or generic transport

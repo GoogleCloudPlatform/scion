@@ -155,6 +155,9 @@ func (c *Client) ResolveRef(ctx context.Context, s Source, cred Credential) (Res
 	if s.Owner == "" || s.Repo == "" {
 		return ResolvedRef{}, s, &Error{Kind: KindInvalidSource, Hint: "missing owner or repo"}
 	}
+	if strings.Contains(s.Ref, ":") {
+		return ResolvedRef{}, s, &Error{Kind: KindInvalidSource, Repo: s.RepoSlug(), Hint: "ref must not contain ':'"}
+	}
 
 	// Fast path: unambiguous full 40-hex commit SHA requires no network call.
 	if len(s.RefAmbiguous) == 0 && IsFullCommitSHA(s.Ref) {
@@ -220,7 +223,7 @@ func (c *Client) ResolveRef(ctx context.Context, s Source, cred Credential) (Res
 // ETag (or ifNoneMatch when omitted), and res.CommitSHA is empty so the caller
 // retains its cached SHA and extends TTL without re-listing the tree.
 func (c *Client) ResolveRefConditional(ctx context.Context, s Source, cred Credential, ifNoneMatch string) (res ResolvedRef, resolved Source, notModified bool, err error) {
-	if ifNoneMatch == "" || s.Owner == "" || s.Repo == "" || s.Ref == "" || len(s.RefAmbiguous) > 0 || IsFullCommitSHA(s.Ref) {
+	if ifNoneMatch == "" || s.Owner == "" || s.Repo == "" || s.Ref == "" || len(s.RefAmbiguous) > 0 || IsFullCommitSHA(s.Ref) || strings.Contains(s.Ref, ":") {
 		res, resolved, err = c.ResolveRef(ctx, s, cred)
 		return res, resolved, false, err
 	}
@@ -444,6 +447,17 @@ func (c *Client) FetchFile(ctx context.Context, s Source, commitSHA string, f Fi
 }
 
 var errRawStreamTooLarge = errors.New("stream exceeds byte limit")
+
+// NewStreamCapReader returns an io.Reader that reads at most maxBytes from r
+// and returns tooLargeErr (or a default limit error if nil) as soon as r
+// produces a byte beyond maxBytes.
+func NewStreamCapReader(r io.Reader, maxBytes int64, tooLargeErr error) io.Reader {
+	return &streamCapReader{
+		r:           r,
+		remaining:   maxBytes,
+		tooLargeErr: tooLargeErr,
+	}
+}
 
 type streamCapReader struct {
 	r           io.Reader

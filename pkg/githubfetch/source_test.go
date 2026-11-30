@@ -130,6 +130,8 @@ func TestParseURL(t *testing.T) {
 		"https://github.com/acme/repo/tree/main/t#frag",
 		"https://github.com/acme/repo/tree/main/../../etc/passwd",
 		"https://github.com/acme/repo/tree",
+		"https://github.com/acme/repo/tree/main:bad",
+		"https://github.com/acme/repo/tree/main:bad/t",
 		"https://github.com/acme",
 		"https://github.com/acme/repo/templates/../escape",
 	}

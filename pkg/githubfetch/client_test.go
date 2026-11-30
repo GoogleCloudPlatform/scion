@@ -947,6 +947,8 @@ func TestErrorClassificationAndNoTokenLeak(t *testing.T) {
 		{"403 plain", 403, nil, "forbidden", secretCred, KindForbidden, "denied access"},
 		{"403 rate limit header", 403, map[string]string{"X-RateLimit-Remaining": "0", "Retry-After": "45"}, "", secretCred, KindRateLimited, "rate limit"},
 		{"403 secondary rate limit", 403, nil, "You have exceeded a secondary rate limit", secretCred, KindRateLimited, "rate limit"},
+		{"422 unknown ref", 422, nil, `{"message":"No commit found for SHA: deleted-branch"}`, secretCred, KindNotFound, "not found"},
+		{"422 other", 422, nil, `{"message":"Validation Failed"}`, secretCred, KindUpstream, "HTTP 422"},
 		{"429", 429, map[string]string{"Retry-After": "30"}, "", secretCred, KindRateLimited, "rate limit"},
 	}
 

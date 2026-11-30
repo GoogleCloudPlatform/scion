@@ -40,6 +40,7 @@ type importCredSecretBackend struct {
 	scope     string // secret scope served; "" means secret.ScopeProject
 	projectID string // scope ID served
 	values    map[string]string
+	metas     map[string]secret.SecretMeta // optional metadata overrides per secret name
 	getErr    error
 	gets      int // number of Get calls
 }
@@ -60,7 +61,14 @@ func (b *importCredSecretBackend) Get(_ context.Context, name, scope, scopeID st
 	if !ok {
 		return nil, store.ErrNotFound
 	}
-	return &secret.SecretWithValue{SecretMeta: secret.SecretMeta{Name: name}, Value: val}, nil
+	meta := secret.SecretMeta{Name: name}
+	if override, has := b.metas[name]; has {
+		meta = override
+		if meta.Name == "" {
+			meta.Name = name
+		}
+	}
+	return &secret.SecretWithValue{SecretMeta: meta, Value: val}, nil
 }
 
 // newImportCredServer returns a server whose secret backend serves values for
@@ -262,6 +270,32 @@ func TestImportCredential_GHKeyBeatsGitHubApp(t *testing.T) {
 			t.Errorf("GitHub App status = %+v, want an error state from the attempted mint", status)
 		}
 	})
+
+	// When a project has both a GitHub App and a PAT whose secret type is
+	// refused by the broker's delivery selector (on_demand, internal, file),
+	// importCredential must skip the refused PAT and fall through to the App
+	// mint rather than returning the non-deliverable PAT.
+	for i, refusedType := range []string{store.SecretTypeOnDemand, store.SecretTypeInternal, store.SecretTypeFile} {
+		t.Run("refused "+refusedType+" PAT falls through to GitHub App", func(t *testing.T) {
+			projectID := tid("project-import-cred-refused-" + refusedType)
+			srv, s, backend, _ := newImportCredServer(t, projectID, map[string]string{
+				"GH_ACME_CORP__TEMPLATES": "fake-refused-repo-cred",
+				"GITHUB_TOKEN":            "fake-refused-default-cred",
+			})
+			backend.metas = map[string]secret.SecretMeta{
+				"GH_ACME_CORP__TEMPLATES": {SecretType: refusedType},
+				"GITHUB_TOKEN":            {SecretType: refusedType},
+			}
+			createAppInstalledProject(t, srv, s, projectID, int64(92100+i))
+			if got := srv.importCredential(context.Background(), store.TemplateScopeProject, projectID, sourceURL); got != "" {
+				t.Errorf("importCredential = %q, want empty (refused %s PATs skipped after failed App mint)", got, refusedType)
+			}
+			status := projectAppStatus(t, s, projectID)
+			if status == nil || status.State != store.GitHubAppStateError {
+				t.Errorf("GitHub App status = %+v, want an error state proving the App mint was attempted", status)
+			}
+		})
+	}
 }
 
 // TestImportCredential_DotGitURLUsesRepoKey verifies that a clone-style URL

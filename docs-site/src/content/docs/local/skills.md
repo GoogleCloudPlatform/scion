@@ -165,6 +165,10 @@ For private repositories, Scion resolves skills using the project's configured g
    Scion retrieves the secret from the `ProvisionCredentials` channel during provisioning. The secret value is processed completely in memory and is **never** forwarded to the agent's container environment or harness scripts.
 3. **Runtime Broker fallback**: when the project's environment supplies no `GITHUB_TOKEN`, a plain `gh://` URI uses `GITHUB_TOKEN` from the environment of the Runtime Broker process (on a workstation, the `scion server` process). It takes precedence over a `GITHUB_TOKEN` project secret that is not an environment secret.
 
+:::caution[Project `GITHUB_TOKEN` metadata visibility]
+When a project configures a project-level `GITHUB_TOKEN` Personal Access Token (PAT), every principal authorized to resolve skills for that project can use Hub-side `gh://` skill resolution (`POST /api/v1/skills/resolve`) to inspect repository metadata—such as resolved commit SHAs and file listings under `skills/`—for any repository that PAT can read. Prefer a [GitHub App installation](/scion/hosted/single-node/github-app/) (scoped to the project's repository and any explicit extra read-only repositories) or a least-privilege, repository-scoped `GH_<OWNER>__<REPO>` secret ([Secrets & Environment](/scion/hosted/user/secrets/#naming-convention)) when you want to limit which private repositories project skill readers can inspect.
+:::
+
 #### Input validation & auto-normalization
 
 To make adding skills as seamless as possible, Scion automatically validates and transforms full GitHub browser URLs to canonical `gh://` shorthand. This is supported in the CLI, Web UI, and Hub API:
