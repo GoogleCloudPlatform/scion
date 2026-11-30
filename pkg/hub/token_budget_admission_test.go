@@ -960,8 +960,15 @@ func TestTokenBudgetAdmission_UnmeasuredPolicy(t *testing.T) {
 	require.Equal(t, http.StatusOK, recOffAfter.Code)
 	assert.NotContains(t, recOffAfter.Body.String(), projectSettingUsageUnmeasuredPolicy)
 	assert.NotContains(t, recOffAfter.Body.String(), "usageUnmeasuredPolicy")
-	assert.JSONEq(t, recOffBefore.Body.String(), recOffAfter.Body.String(),
-		"experiment-off /settings/resolved must be identical even when annotation is stored")
+	var beforeBody, afterBody map[string]any
+	require.NoError(t, json.Unmarshal(recOffBefore.Body.Bytes(), &beforeBody))
+	require.NoError(t, json.Unmarshal(recOffAfter.Body.Bytes(), &afterBody))
+	// Settings writes while the experiment was on advance the monotonic
+	// settings revision; everything else in /settings/resolved must match.
+	delete(beforeBody, "revision")
+	delete(afterBody, "revision")
+	assert.Equal(t, beforeBody, afterBody,
+		"experiment-off /settings/resolved must be identical (aside from revision) even when annotation is stored")
 }
 
 func TestTokenBudgetAdmission_ReincarnateHarnessSwitch(t *testing.T) {
