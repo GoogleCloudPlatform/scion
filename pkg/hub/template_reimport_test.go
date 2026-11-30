@@ -1375,6 +1375,7 @@ type etagReimportDoer struct {
 	forceStatus int // if non-zero, returned on matching-refs/commits when If-None-Match matches or unconditionally
 	forceOnINM  bool
 	inmHeaders  []string
+	treeURLs    []string
 	refCalls    int
 	treeCalls   int
 	status304s  int
@@ -1394,6 +1395,7 @@ func (d *etagReimportDoer) Open(ctx context.Context, r githubfetch.Request) (*gi
 	}
 	if isTree {
 		d.treeCalls++
+		d.treeURLs = append(d.treeURLs, r.URL)
 	}
 	d.mu.Unlock()
 
@@ -1453,6 +1455,14 @@ func (d *etagReimportDoer) stats() (refCalls, treeCalls, status304s int, inms []
 	out := make([]string, len(d.inmHeaders))
 	copy(out, d.inmHeaders)
 	return d.refCalls, d.treeCalls, d.status304s, out
+}
+
+func (d *etagReimportDoer) recordedTreeURLs() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]string, len(d.treeURLs))
+	copy(out, d.treeURLs)
+	return out
 }
 
 func newETagReimportClient(d githubfetch.Doer) *githubfetch.Client {
@@ -1642,6 +1652,102 @@ func TestTemplateReimport_SlashedBranchETag304PreservesDisambiguation(t *testing
 	assert.Equal(t, commitV2, got2.SourceCommit)
 }
 
+func TestTemplateReimport_SlashedBranchETag304WhenCachedCommitAdvanced(t *testing.T) {
+	const (
+		commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		commitB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+
+	cases := []struct {
+		name        string
+		branch      string
+		sourceURL   string
+		ambigRefKey string
+	}{
+		{
+			name:        "main branch with subfolder",
+			branch:      "main",
+			sourceURL:   "https://github.com/acme/repo/tree/main/templates/my-template",
+			ambigRefKey: "ambig:main/templates/my-template",
+		},
+		{
+			name:        "slashed branch with subfolder",
+			branch:      "release/v1",
+			sourceURL:   "https://github.com/acme/repo/tree/release/v1/templates/my-template",
+			ambigRefKey: "ambig:release/v1/templates/my-template",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, _ := testTemplateBootstrapServer(t)
+			srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+			ctx := context.Background()
+			admin := newReimportAdmin(t, s)
+			tmpl := createReimportTemplate(t, s, "tmpl-304-adv-"+tc.branch, "my-template", store.TemplateScopeGlobal, "", tc.sourceURL)
+
+			// Initial import at commitA populates template content and SourceCommit=commitA.
+			inner := &fakeReimportGitHub{branches: []string{tc.branch}}
+			inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+				{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+				{name: "repo-head/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+				{name: "repo-head/templates/my-template/README.md", body: "v1"},
+			}))
+			initDoer := &etagReimportDoer{inner: inner, etag: `"etag-a"`}
+			srv.templateGitHubClient = newETagReimportClient(initDoer)
+
+			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			afterA, err := s.GetTemplate(ctx, tmpl.ID)
+			require.NoError(t, err)
+			require.Equal(t, commitA, afterA.SourceCommit)
+			require.NotEmpty(t, afterA.ContentHash)
+
+			// Simulate a drift check or sibling caller advancing the shared cache row
+			// to commitB while the template itself is still at commitA.
+			refKey := githubfetch.RefCacheKey(githubfetch.DefaultEndpoint().APIHost(), "acme", "repo", tc.ambigRefKey, githubfetch.AnonScope)
+			require.NoError(t, srv.ghResolutionStore.Put(ctx, refKey, GitHubCacheEntry{
+				CommitSHA:   commitB,
+				BundleHash:  "ref:" + tc.branch,
+				TokenScope:  githubfetch.AnonScope,
+				ETag:        `"etag-b"`,
+				ExpiresAt:   time.Now().Add(5 * time.Minute),
+				OriginalURI: tc.sourceURL,
+			}))
+
+			// Upstream now holds commitB and answers 304 to If-None-Match: "etag-b".
+			inner.setCommitBody(commitB, buildTarGz(t, []tarEntry{
+				{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitB},
+				{name: "repo-head/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+				{name: "repo-head/templates/my-template/README.md", body: "v2-from-b"},
+			}))
+			doerB := &etagReimportDoer{inner: inner, etag: `"etag-b"`}
+			srv.templateGitHubClient = newETagReimportClient(doerB)
+
+			rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			_, treeCalls, s304, inms := doerB.stats()
+			assert.Equal(t, 1, s304, "reimport must hit 304 for cached commitB ETag")
+			assert.Equal(t, []string{`"etag-b"`}, inms)
+			assert.GreaterOrEqual(t, treeCalls, 1, "ListTree must run when cached commitB != tmpl.SourceCommit")
+
+			treeURLs := doerB.recordedTreeURLs()
+			wantTreeFragment := "/git/trees/" + commitB + ":templates/my-template?recursive=1"
+			assert.Contains(t, treeURLs, "https://api.github.com/repos/acme/repo"+wantTreeFragment,
+				"ListTree after 304 on RefAmbiguous URL must use restored disambiguated path, got %v", treeURLs)
+			for _, u := range treeURLs {
+				assert.Contains(t, u, ":templates/my-template", "every ListTree call must carry restored path: %s", u)
+			}
+
+			gotB, err := s.GetTemplate(ctx, tmpl.ID)
+			require.NoError(t, err)
+			assert.Equal(t, commitB, gotB.SourceCommit)
+			assert.NotEqual(t, afterA.ContentHash, gotB.ContentHash)
+		})
+	}
+}
+
 func TestTemplateReimport_StaleOrCorruptedCacheFallback(t *testing.T) {
 	const commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	sourceURL := reimportTestSource + "/my-template"
@@ -1729,6 +1835,85 @@ func TestTemplateReimport_StaleOrCorruptedCacheFallback(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, row)
 		assert.Equal(t, `"recovered"`, row.ETag)
+	})
+
+	t.Run("non-prefix cached disambiguation ref falls back to unconditional resolve", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+		ctx := context.Background()
+		admin := newReimportAdmin(t, s)
+		tmpl := createReimportTemplate(t, s, "tmpl-bad-prefix-disambig", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+		// Pre-seed cache with valid CommitSHA and ETag, but a BundleHash ref that
+		// is NOT a segment prefix of ["main", "templates", "my-template"].
+		require.NoError(t, srv.ghResolutionStore.Put(ctx, refKey, GitHubCacheEntry{
+			CommitSHA:   commitA,
+			BundleHash:  "ref:other",
+			TokenScope:  githubfetch.AnonScope,
+			ETag:        `"stale"`,
+			ExpiresAt:   time.Now().Add(5 * time.Minute),
+			OriginalURI: sourceURL,
+		}))
+
+		inner := &fakeReimportGitHub{}
+		inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		}))
+		// If the non-prefix cached entry were accepted, sending "stale" would hit 304.
+		doer := &etagReimportDoer{inner: inner, etag: `"stale"`}
+		srv.templateGitHubClient = newETagReimportClient(doer)
+
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		refCalls, _, s304, inms := doer.stats()
+		assert.Equal(t, 1, refCalls)
+		assert.Equal(t, 0, s304, "non-prefix cached disambiguation must not hit 304")
+		assert.Equal(t, []string{""}, inms, "non-prefix cached disambiguation must not send cached ETag")
+
+		row, err := srv.ghResolutionStore.load(ctx, refKey)
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		assert.Equal(t, "ref:main", row.BundleHash)
+	})
+
+	t.Run("missing cached disambiguation does not send ETag", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+		ctx := context.Background()
+		admin := newReimportAdmin(t, s)
+		tmpl := createReimportTemplate(t, s, "tmpl-missing-disambig", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+		require.NoError(t, srv.ghResolutionStore.Put(ctx, refKey, GitHubCacheEntry{
+			CommitSHA:   commitA,
+			BundleHash:  "sha256:not-a-ref",
+			TokenScope:  githubfetch.AnonScope,
+			ETag:        `"stale"`,
+			ExpiresAt:   time.Now().Add(5 * time.Minute),
+			OriginalURI: sourceURL,
+		}))
+
+		inner := &fakeReimportGitHub{}
+		inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		}))
+		doer := &etagReimportDoer{inner: inner, etag: `"stale"`}
+		srv.templateGitHubClient = newETagReimportClient(doer)
+
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		refCalls, _, s304, inms := doer.stats()
+		assert.Equal(t, 1, refCalls, "missing cached disambiguation must resolve in a single unconditional call")
+		assert.Equal(t, 0, s304)
+		assert.Equal(t, []string{""}, inms)
+
+		row, err := srv.ghResolutionStore.load(ctx, refKey)
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		assert.Equal(t, "ref:main", row.BundleHash)
 	})
 }
 

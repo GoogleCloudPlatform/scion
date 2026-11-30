@@ -142,24 +142,37 @@ func (c *Client) ResolveRef(ctx context.Context, s Source, cred Credential) (Res
 	return res, resolved, err
 }
 
+// MaxETagBytes bounds the length of an ETag accepted for conditional
+// If-None-Match requests or returned in ResolvedRef.ETag. Standard HTTP/GitHub
+// ETags are ~30-70 bytes; values longer than this (or containing CR/LF) are
+// dropped as defense in depth against oversized or malformed headers.
+const MaxETagBytes = 256
+
+func sanitizeETag(etag string) string {
+	if etag == "" || len(etag) > MaxETagBytes || strings.ContainsAny(etag, "\r\n") {
+		return ""
+	}
+	return etag
+}
+
 // ResolveRefConditional resolves s like ResolveRef, sending If-None-Match when
 // ifNoneMatch is non-empty (both for unambiguous refs via commits/{ref} and for
-// multi-segment /tree/<rest> RefAmbiguous URLs via git/matching-refs). When
-// GitHub answers 304 Not Modified, notModified is true, res.ETag carries the
+// multi-segment /tree/<rest> RefAmbiguous URLs via git/matching-refs). ETags
+// containing CR/LF or exceeding MaxETagBytes are dropped. When GitHub answers
+// 304 Not Modified, notModified is true, res.ETag carries the sanitized
 // response ETag (or ifNoneMatch when omitted), and res.CommitSHA is empty so
 // the caller retains its cached SHA and extends TTL without re-listing the
-// tree. If GitHub rejects a stale or invalid If-None-Match value with 412 or
-// 400, ResolveRefConditional falls back to an unconditional resolve.
+// tree. If GitHub rejects a conditional request (one that actually sent
+// If-None-Match) with 412 or 400, ResolveRefConditional falls back once to an
+// unconditional resolve; unconditional requests are never retried on 400/412.
 func (c *Client) ResolveRefConditional(ctx context.Context, s Source, cred Credential, ifNoneMatch string) (res ResolvedRef, resolved Source, notModified bool, err error) {
 	if s.Owner == "" || s.Repo == "" {
 		return ResolvedRef{}, s, false, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "missing owner or repo"}
 	}
-	if strings.ContainsAny(ifNoneMatch, "\r\n") {
-		ifNoneMatch = ""
-	}
 	if strings.Contains(s.Ref, ":") {
 		return ResolvedRef{}, s, false, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "ref must not contain ':'"}
 	}
+	ifNoneMatch = sanitizeETag(ifNoneMatch)
 
 	// Fast path: unambiguous full 40-hex commit SHA requires no network call.
 	if len(s.RefAmbiguous) == 0 && IsFullCommitSHA(s.Ref) {
@@ -250,6 +263,9 @@ type matchingRefEntry struct {
 	} `json:"object"`
 }
 
+// isInvalidConditionalError reports whether err is a 412 or 400 status that may
+// indicate upstream rejected a conditional If-None-Match header. Callers must
+// only consult this when the failed request actually sent If-None-Match.
 func isInvalidConditionalError(err error) bool {
 	var ghe *Error
 	if !errors.As(err, &ghe) {
@@ -276,11 +292,12 @@ func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential,
 		u := c.endpoint.APIBase + "/repos/" + url.PathEscape(s.Owner) + "/" + url.PathEscape(s.Repo) +
 			"/git/matching-refs/" + apiPath
 		hdr := http.Header{"Accept": {"application/vnd.github+json"}}
-		if ifNoneMatch != "" {
+		sentIfNoneMatch := ifNoneMatch != ""
+		if sentIfNoneMatch {
 			hdr.Set("If-None-Match", ifNoneMatch)
 		}
 		resp, err := c.doAPI(ctx, Request{URL: u, Header: hdr, MaxBytes: maxTreeResponseBytes}, s.RepoSlug(), cred)
-		if err != nil && ifNoneMatch != "" && isInvalidConditionalError(err) {
+		if err != nil && sentIfNoneMatch && isInvalidConditionalError(err) {
 			ifNoneMatch = ""
 			hdr = http.Header{"Accept": {"application/vnd.github+json"}}
 			resp, err = c.doAPI(ctx, Request{URL: u, Header: hdr, MaxBytes: maxTreeResponseBytes}, s.RepoSlug(), cred)
@@ -298,7 +315,7 @@ func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential,
 			}
 			outETag := ifNoneMatch
 			if resp.Header != nil {
-				if got := resp.Header.Get("ETag"); got != "" {
+				if got := sanitizeETag(resp.Header.Get("ETag")); got != "" {
 					outETag = got
 				}
 			}
@@ -306,7 +323,7 @@ func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential,
 		}
 		var respETag string
 		if resp.Header != nil {
-			respETag = resp.Header.Get("ETag")
+			respETag = sanitizeETag(resp.Header.Get("ETag"))
 		}
 		var entries []matchingRefEntry
 		decErr := json.NewDecoder(io.LimitReader(resp.Body, maxTreeResponseBytes)).Decode(&entries)
@@ -373,12 +390,13 @@ func (c *Client) resolveCommitSHA(ctx context.Context, s Source, ref string, kin
 	u := c.endpoint.APIBase + "/repos/" + url.PathEscape(s.Owner) + "/" + url.PathEscape(s.Repo) +
 		"/commits/" + url.PathEscape(ref)
 	hdr := http.Header{"Accept": {"application/vnd.github.sha"}}
-	if ifNoneMatch != "" {
+	sentIfNoneMatch := ifNoneMatch != ""
+	if sentIfNoneMatch {
 		hdr.Set("If-None-Match", ifNoneMatch)
 	}
 	resp, err := c.doAPI(ctx, Request{URL: u, Header: hdr, MaxBytes: 1024}, s.RepoSlug(), cred)
 	if err != nil {
-		if ifNoneMatch != "" && isInvalidConditionalError(err) {
+		if sentIfNoneMatch && isInvalidConditionalError(err) {
 			return c.resolveCommitSHA(ctx, s, ref, kind, cred, "")
 		}
 		return ResolvedRef{}, false, err
@@ -389,7 +407,7 @@ func (c *Client) resolveCommitSHA(ctx context.Context, s Source, ref string, kin
 		}
 		etag := ifNoneMatch
 		if resp.Header != nil {
-			if got := resp.Header.Get("ETag"); got != "" {
+			if got := sanitizeETag(resp.Header.Get("ETag")); got != "" {
 				etag = got
 			}
 		}
@@ -410,7 +428,7 @@ func (c *Client) resolveCommitSHA(ctx context.Context, s Source, ref string, kin
 	}
 	var etag string
 	if resp.Header != nil {
-		etag = resp.Header.Get("ETag")
+		etag = sanitizeETag(resp.Header.Get("ETag"))
 	}
 	return ResolvedRef{
 		CommitSHA: sha,

@@ -421,6 +421,146 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 			t.Fatalf("got notMod=%v INM=%q res=%+v", notMod, gotINM, res)
 		}
 	})
+
+	t.Run("unconditional 400 and 412 do not retry", func(t *testing.T) {
+		for _, status := range []int{http.StatusBadRequest, http.StatusPreconditionFailed} {
+			t.Run("unambiguous "+http.StatusText(status), func(t *testing.T) {
+				calls := 0
+				c := New(Options{
+					Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+						calls++
+						if inm := r.Header.Get("If-None-Match"); inm != "" {
+							t.Fatalf("unexpected If-None-Match %q on unconditional request", inm)
+						}
+						return &Response{
+							Status: status,
+							Header: http.Header{},
+							Body:   io.NopCloser(strings.NewReader("bad request")),
+						}, nil
+					}),
+					Cooldown: NewCooldown(nil),
+				})
+				src := Source{Owner: "acme", Repo: "repo", Ref: "main", Path: "templates/x"}
+				_, _, _, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "")
+				if err == nil {
+					t.Fatalf("expected error on unconditional %d", status)
+				}
+				if calls != 1 {
+					t.Fatalf("expected 1 call without retry on unconditional %d, got %d", status, calls)
+				}
+			})
+
+			t.Run("ambiguous "+http.StatusText(status), func(t *testing.T) {
+				calls := 0
+				c := New(Options{
+					Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+						calls++
+						if inm := r.Header.Get("If-None-Match"); inm != "" {
+							t.Fatalf("unexpected If-None-Match %q on unconditional request", inm)
+						}
+						return &Response{
+							Status: status,
+							Header: http.Header{},
+							Body:   io.NopCloser(strings.NewReader("bad request")),
+						}, nil
+					}),
+					Cooldown: NewCooldown(nil),
+				})
+				src, err := ParseURL("https://github.com/acme/repo/tree/main/templates/x")
+				if err != nil {
+					t.Fatalf("ParseURL err = %v", err)
+				}
+				_, _, _, err = c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "")
+				if err == nil {
+					t.Fatalf("expected error on unconditional %d", status)
+				}
+				if calls != 1 {
+					t.Fatalf("expected 1 call without retry on unconditional %d, got %d", status, calls)
+				}
+			})
+		}
+	})
+
+	t.Run("ETag length is capped at MaxETagBytes on request and response", func(t *testing.T) {
+		exactETag := `"` + strings.Repeat("a", MaxETagBytes-2) + `"`
+		if len(exactETag) != MaxETagBytes {
+			t.Fatalf("exactETag len = %d, want %d", len(exactETag), MaxETagBytes)
+		}
+		oversizedETag := `"` + strings.Repeat("a", MaxETagBytes-1) + `"`
+
+		// Incoming oversized ETag is dropped and sent unconditionally; oversized
+		// response ETag is dropped; exact-boundary ETag is preserved.
+		var gotINMs []string
+		respETags := []string{oversizedETag, exactETag, "\"ok\"\r\nX-Bad: 1"}
+		idx := 0
+		c := New(Options{
+			Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+				gotINMs = append(gotINMs, r.Header.Get("If-None-Match"))
+				et := respETags[idx]
+				idx++
+				return &Response{
+					Status: http.StatusOK,
+					Header: http.Header{"Etag": {et}},
+					Body:   io.NopCloser(strings.NewReader(sha + "\n")),
+				}, nil
+			}),
+			Cooldown: NewCooldown(nil),
+		})
+		src := Source{Owner: "acme", Repo: "repo", Ref: "main"}
+
+		res1, _, notMod1, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, oversizedETag)
+		if err != nil || notMod1 {
+			t.Fatalf("call 1: err=%v notMod=%v", err, notMod1)
+		}
+		if res1.ETag != "" {
+			t.Fatalf("oversized response ETag must be dropped, got len=%d", len(res1.ETag))
+		}
+
+		res2, _, notMod2, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, exactETag)
+		if err != nil || notMod2 {
+			t.Fatalf("call 2: err=%v notMod=%v", err, notMod2)
+		}
+		if res2.ETag != exactETag {
+			t.Fatalf("boundary-length response ETag must be preserved, got len=%d", len(res2.ETag))
+		}
+
+		res3, _, notMod3, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "")
+		if err != nil || notMod3 {
+			t.Fatalf("call 3: err=%v notMod=%v", err, notMod3)
+		}
+		if res3.ETag != "" {
+			t.Fatalf("CRLF response ETag must be dropped, got %q", res3.ETag)
+		}
+
+		if len(gotINMs) != 3 || gotINMs[0] != "" || gotINMs[1] != exactETag || gotINMs[2] != "" {
+			t.Fatalf("If-None-Match headers = %q", gotINMs)
+		}
+
+		// Also verify ambiguous response drops oversized ETag.
+		ambigSrc, err := ParseURL("https://github.com/acme/repo/tree/main/templates/x")
+		if err != nil {
+			t.Fatalf("ParseURL err = %v", err)
+		}
+		cAmbig := New(Options{
+			Doer: doerFunc(func(_ context.Context, _ Request) (*Response, error) {
+				return &Response{
+					Status: http.StatusOK,
+					Header: http.Header{"Etag": {oversizedETag}},
+					Body: io.NopCloser(strings.NewReader(
+						`[{"ref":"refs/heads/main","object":{"type":"commit","sha":"` + sha + `"}}]`,
+					)),
+				}, nil
+			}),
+			Cooldown: NewCooldown(nil),
+		})
+		resAmbig, _, _, err := cAmbig.ResolveRefConditional(context.Background(), ambigSrc, Credential{Scope: AnonScope}, "")
+		if err != nil {
+			t.Fatalf("ambig call err = %v", err)
+		}
+		if resAmbig.ETag != "" {
+			t.Fatalf("oversized ambiguous response ETag must be dropped, got len=%d", len(resAmbig.ETag))
+		}
+	})
 }
 
 type doerFunc func(ctx context.Context, r Request) (*Response, error)
