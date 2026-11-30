@@ -183,35 +183,27 @@ func TestChainAuthoring_Validation(t *testing.T) {
 			wantFld:  "steps",
 		},
 		{
-			name: "P1 rejects shadow mode",
+			name: "uncovered surface group_post rejected",
 			mutate: func(s *messagepolicy.AuthoringSpec) {
-				s.Mode = messagepolicy.ModeShadow
+				s.Scope.Surfaces = []string{messagepolicy.SurfaceGroupPost}
 			},
-			wantCode: messagepolicy.ErrCodeNotYetSupported,
-			wantFld:  "mode",
-		},
-		{
-			name: "P1 rejects empty mode defaulting to shadow",
-			mutate: func(s *messagepolicy.AuthoringSpec) {
-				s.Mode = ""
-			},
-			wantCode: messagepolicy.ErrCodeNotYetSupported,
-			wantFld:  "mode",
-		},
-		{
-			name: "P1 rejects agent_dm surface",
-			mutate: func(s *messagepolicy.AuthoringSpec) {
-				s.Scope.Surfaces = []string{messagepolicy.SurfaceAgentDM}
-			},
-			wantCode: messagepolicy.ErrCodeNotYetSupported,
+			wantCode: messagepolicy.ErrCodeSurfaceNotCovered,
 			wantFld:  "scope.surfaces",
 		},
 		{
-			name: "P1 rejects mention_delivery surface",
+			name: "uncovered surface group_set rejected",
 			mutate: func(s *messagepolicy.AuthoringSpec) {
-				s.Scope.Surfaces = []string{messagepolicy.SurfaceMentionDelivery}
+				s.Scope.Surfaces = []string{messagepolicy.SurfaceGroupSet}
 			},
-			wantCode: messagepolicy.ErrCodeNotYetSupported,
+			wantCode: messagepolicy.ErrCodeSurfaceNotCovered,
+			wantFld:  "scope.surfaces",
+		},
+		{
+			name: "uncovered surface mention_fanout rejected",
+			mutate: func(s *messagepolicy.AuthoringSpec) {
+				s.Scope.Surfaces = []string{messagepolicy.SurfaceMentionFanout}
+			},
+			wantCode: messagepolicy.ErrCodeSurfaceNotCovered,
 			wantFld:  "scope.surfaces",
 		},
 		{

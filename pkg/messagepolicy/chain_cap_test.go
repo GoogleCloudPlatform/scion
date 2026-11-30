@@ -29,7 +29,7 @@ import (
 )
 
 func TestChainAuthoringScope_ValuesAndJSON(t *testing.T) {
-	t.Run("experiment_enabled_pre_W_values", func(t *testing.T) {
+	t.Run("experiment_enabled_post_W_values", func(t *testing.T) {
 		got := messagepolicy.ChainAuthoringScope(true)
 		assert.Equal(t, messagepolicy.ChainAuthoringScopeInfo{
 			Enabled:      true,
@@ -37,9 +37,12 @@ func TestChainAuthoringScope_ValuesAndJSON(t *testing.T) {
 			Surfaces: []string{
 				messagepolicy.SurfaceAgentToUser,
 				messagepolicy.SurfaceAgentToConversation,
+				messagepolicy.SurfaceAgentDM,
+				messagepolicy.SurfaceMentionDelivery,
 			},
 			Modes: []string{
 				messagepolicy.ModeEnforce,
+				messagepolicy.ModeShadow,
 			},
 			StepKinds: []messagepolicy.ChainAuthoringStepKind{
 				{Role: messagepolicy.StepRoleGuard, Dialect: messagepolicy.StepDialectCEL},
@@ -53,8 +56,8 @@ func TestChainAuthoringScope_ValuesAndJSON(t *testing.T) {
 		assert.JSONEq(t, `{
 			"enabled": true,
 			"chain_version": 1,
-			"surfaces": ["agent_to_user", "agent_to_conversation"],
-			"modes": ["enforce"],
+			"surfaces": ["agent_to_user", "agent_to_conversation", "agent_dm", "mention_delivery"],
+			"modes": ["enforce", "shadow"],
 			"step_kinds": [
 				{"role": "guard", "dialect": "cel"},
 				{"role": "violation", "dialect": "cel"}
@@ -235,8 +238,12 @@ func TestChainAuthoringScope_ParityTable(t *testing.T) {
 						OnFailed: messagepolicy.OutcomeReject,
 					}
 
+					normMode := mode
+					if normMode == "" {
+						normMode = messagepolicy.ModeShadow
+					}
 					wantAdmitted := slices.Contains(scope.Surfaces, surface) &&
-						slices.Contains(scope.Modes, mode) &&
+						slices.Contains(scope.Modes, normMode) &&
 						slices.Contains(scope.StepKinds, sk)
 
 					_, err := ev.ValidateAuthoring(ctx, spec)

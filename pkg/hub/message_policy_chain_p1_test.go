@@ -234,14 +234,18 @@ func TestMessagePolicyChainsP1_AuthoringFlagOffAndValidatorMatrix(t *testing.T) 
 	assert.Empty(t, stored.SystemOneRule)
 	require.NotNil(t, stored.Chain)
 
-	// 3. PATCH mode->shadow and scope->agent_dm rejected 400 not_yet_supported (phase acceptance invariant).
-	shadow := store.MessagePolicyModeShadow
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+created.ID, PatchMessagePolicyRequest{Mode: &shadow})
+	// 3. W phase acceptance invariant: uncovered surfaces -> 400 surface_not_covered,
+	// judgment steps -> 400 not_yet_supported.
+	uncoveredScope := store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceGroupPost}}
+	rr = f.ownerReq(t, http.MethodPatch, base+"/"+created.ID, PatchMessagePolicyRequest{Scope: &uncoveredScope})
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeSurfaceNotCovered)
 
-	dmScope := store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}}
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+created.ID, PatchMessagePolicyRequest{Scope: &dmScope})
+	judgmentSteps := []store.MessagePolicyStep{
+		{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{}`)},
+		{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `true`},
+	}
+	rr = f.ownerReq(t, http.MethodPatch, base+"/"+created.ID, PatchMessagePolicyRequest{Steps: &judgmentSteps})
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
 
