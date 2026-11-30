@@ -43,6 +43,16 @@ type RegistrationHandler struct {
 
 	mu      sync.Mutex
 	pending map[string]*pendingLinkReg // telegramUserID → pending registration
+
+	// onLinkChange, when set, is called after a user's link mapping is saved
+	// or deleted so the broker can invalidate per-sender caches.
+	onLinkChange func(telegramUserID string)
+}
+
+func (h *RegistrationHandler) notifyLinkChange(telegramUserID string) {
+	if h.onLinkChange != nil {
+		h.onLinkChange(telegramUserID)
+	}
 }
 
 // pendingLinkReg holds state for an in-progress hub-based linking registration.
@@ -281,6 +291,7 @@ func (h *RegistrationHandler) HandleUnregister(msg *TGMessage) {
 		h.sendReply(chatID, "Failed to unlink your account. Please try again.")
 		return
 	}
+	h.notifyLinkChange(telegramUserID)
 
 	h.sendReply(chatID, "Your Telegram account has been unlinked.")
 	h.log.Info("User unregistered",
@@ -322,6 +333,7 @@ func (h *RegistrationHandler) ImportV1Mappings(ctx context.Context, mappings map
 			}
 			continue
 		}
+		h.notifyLinkChange(telegramUserID)
 		imported++
 	}
 
@@ -399,6 +411,7 @@ func (h *RegistrationHandler) completeRegistration(msg *TGMessage, reg *pendingL
 		h.sendReply(reg.ChatID, "Failed to save registration. Please try again.")
 		return
 	}
+	h.notifyLinkChange(reg.TelegramUserID)
 
 	h.mu.Lock()
 	if reg.pollCancel != nil {
@@ -437,6 +450,7 @@ func (h *RegistrationHandler) completeRegistrationFromPoll(reg *pendingLinkReg, 
 		h.log.Error("Failed to save user mapping from poll", "error", err, "telegram_user_id", reg.TelegramUserID)
 		return
 	}
+	h.notifyLinkChange(reg.TelegramUserID)
 
 	h.mu.Lock()
 	delete(h.pending, reg.TelegramUserID)
