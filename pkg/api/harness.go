@@ -123,6 +123,12 @@ type DeliverySpec struct {
 	ExtraSubmits int
 	// ExtraSubmitDelay is the wait before each extra submit.
 	ExtraSubmitDelay time.Duration
+	// EscapeJSONSlashCommands, when true, escapes whitespace-preceded
+	// slash-plus-letter tokens (e.g. " /plan", "\n/compact") as "\/" inside
+	// JSON message envelopes before pasting into the harness terminal,
+	// preventing TUI inline slash-command expansion while keeping the JSON
+	// valid. Plain (non-envelope) deliveries are left untouched.
+	EscapeJSONSlashCommands bool
 }
 
 // ReadySpec is the resolved form of a harness-config ready block: how the
