@@ -16,7 +16,9 @@ package convert
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"os"
 )
 
 // SeekableLineTracker wraps an io.ReadSeeker (such as an *os.File) and tracks
@@ -77,4 +79,49 @@ func (t *SeekableLineTracker) ParsedOffset() int64 {
 		return t.lastNewlineEnd
 	}
 	return t.baseOffset
+}
+
+// SpooledFileSpec describes a reassembled L0 artifact file on disk to open for
+// a Converter invocation.
+type SpooledFileSpec struct {
+	NativeRelativePath string
+	Path               string
+	Kind               string
+	SnapshotMethod     string
+	Generation         int
+	Size               int64
+	EndOffset          int64
+	FileOffsetBase     int64
+}
+
+// OpenSpooledFile opens a spooled artifact file on disk, wraps it in a
+// SeekableLineTracker, fills in Size via os.Stat when spec.Size <= 0, and
+// returns the populated File, its SeekableLineTracker, and the underlying
+// *os.File (which the caller must close). Both `sciontool internal
+// trajectory-convert` and the convjob in-process e2e executor use this helper
+// so production and test wrapping cannot drift.
+func OpenSpooledFile(spec SpooledFileSpec) (File, *SeekableLineTracker, *os.File, error) {
+	if spec.Path == "" {
+		return File{}, nil, nil, fmt.Errorf("artifact %q has empty path", spec.NativeRelativePath)
+	}
+	f, err := os.Open(spec.Path)
+	if err != nil {
+		return File{}, nil, nil, fmt.Errorf("open artifact %q (%s): %w", spec.NativeRelativePath, spec.Path, err)
+	}
+	tracker := NewSeekableLineTracker(f, spec.FileOffsetBase)
+	size := spec.Size
+	if size <= 0 {
+		if info, statErr := f.Stat(); statErr == nil {
+			size = info.Size()
+		}
+	}
+	return File{
+		NativeRelativePath: spec.NativeRelativePath,
+		Kind:               spec.Kind,
+		SnapshotMethod:     spec.SnapshotMethod,
+		Generation:         spec.Generation,
+		Size:               size,
+		Reader:             tracker,
+		EndOffset:          spec.EndOffset,
+	}, tracker, f, nil
 }

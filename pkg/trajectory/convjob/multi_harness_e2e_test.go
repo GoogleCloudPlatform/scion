@@ -170,28 +170,22 @@ func (e *registryDispatchExecutor) Execute(ctx context.Context, req trajectory.N
 		}
 	}()
 	for _, art := range in.Artifacts {
-		f, err := os.Open(art.Path)
+		file, tracker, f, err := convert.OpenSpooledFile(convert.SpooledFileSpec{
+			NativeRelativePath: art.Key,
+			Path:               art.Path,
+			Kind:               art.Kind,
+			SnapshotMethod:     art.SnapshotMethod,
+			Generation:         art.Generation,
+			Size:               art.Size,
+			EndOffset:          art.EndOffset,
+			FileOffsetBase:     art.FileOffsetBase,
+		})
 		if err != nil {
 			return &trajectory.NormalizeExecResult{ExitCode: 1, Stderr: []byte(err.Error())}, nil
 		}
 		opened = append(opened, f)
-		tracker := convert.NewSeekableLineTracker(f, art.FileOffsetBase)
 		trackers[trackerKey{key: art.Key, gen: art.Generation}] = tracker
-		size := art.Size
-		if size <= 0 {
-			if info, statErr := f.Stat(); statErr == nil {
-				size = info.Size()
-			}
-		}
-		files = append(files, convert.File{
-			NativeRelativePath: art.Key,
-			Kind:               art.Kind,
-			SnapshotMethod:     art.SnapshotMethod,
-			Generation:         art.Generation,
-			Size:               size,
-			Reader:             tracker,
-			EndOffset:          art.EndOffset,
-		})
+		files = append(files, file)
 	}
 
 	var outLines [][]byte

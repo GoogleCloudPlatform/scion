@@ -55,6 +55,7 @@ type trajectoryConvertFlags struct {
 	maxStdoutBytes              int64
 	maxRunMemoryBytes           int64
 	maxSessionsPerRun           int
+	maxSnapshotGenerations      int
 	goMemLimit                  string
 }
 
@@ -74,6 +75,7 @@ func newTrajectoryConvertCmd() *cobra.Command {
 		maxStdoutBytes:              convjob.DefaultConverterMaxStdoutBytes,
 		maxRunMemoryBytes:           convjob.DefaultMaxRunMemoryBytes,
 		maxSessionsPerRun:           convjob.DefaultMaxSessionsPerRun,
+		maxSnapshotGenerations:      convjob.DefaultMaxSnapshotGenerations,
 		goMemLimit:                  convjob.DefaultConverterGoMemLimit,
 	}
 
@@ -136,6 +138,7 @@ Exit codes:
 	f.Int64Var(&flags.maxStdoutBytes, "max-stdout-bytes", convjob.DefaultConverterMaxStdoutBytes, "Per-run streaming converter stdout byte cap")
 	f.Int64Var(&flags.maxRunMemoryBytes, "max-run-memory-bytes", convjob.DefaultMaxRunMemoryBytes, "Per-run parent state memory budget in bytes")
 	f.IntVar(&flags.maxSessionsPerRun, "max-sessions-per-run", convjob.DefaultMaxSessionsPerRun, "Maximum full ATIF sessions per run before degrading extras to index-only")
+	f.IntVar(&flags.maxSnapshotGenerations, "max-snapshot-generations", convjob.DefaultMaxSnapshotGenerations, "Maximum complete snapshot/export generations passed per path (newest first)")
 	f.StringVar(&flags.goMemLimit, "gomemlimit", convjob.DefaultConverterGoMemLimit, "GOMEMLIMIT value passed to Go converter subprocesses via ExtraEnv")
 
 	return cmd
@@ -167,8 +170,9 @@ func runTrajectoryConvert(cmd *cobra.Command, flags *trajectoryConvertFlags) err
 		Timeout:           flags.timeout,
 		MaxStdoutBytes:    flags.maxStdoutBytes,
 		MaxRunMemoryBytes: flags.maxRunMemoryBytes,
-		MaxSessionsPerRun: flags.maxSessionsPerRun,
-		GoMemLimit:        flags.goMemLimit,
+		MaxSessionsPerRun:      flags.maxSessionsPerRun,
+		MaxSnapshotGenerations: flags.maxSnapshotGenerations,
+		GoMemLimit:             flags.goMemLimit,
 		Limits: trajectory.NormalizeLimits{
 			CPUSeconds:         flags.cpuSeconds,
 			MaxAddressSpaceMiB: flags.maxAddressSpaceMiB,

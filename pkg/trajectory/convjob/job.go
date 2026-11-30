@@ -58,6 +58,13 @@ const (
 	// up to MiB, minimum 1 MiB) when a run contains snapshot artifacts. Runs
 	// without snapshot artifacts keep RLIMIT_FSIZE=0.
 	DefaultSnapshotFSizeFactor = 4
+
+	// DefaultMaxSnapshotGenerations caps how many complete whole-file
+	// snapshot/export generations per NativeRelativePath are passed to a
+	// converter (newest first) so a converter can fall back if the newest
+	// generation fails database integrity checks without spooling every
+	// periodic snapshot from a long run.
+	DefaultMaxSnapshotGenerations = 3
 )
 
 // Per-run outcome statuses reported in the job summary.
@@ -136,6 +143,10 @@ type Options struct {
 	// DefaultSnapshotFSizeFactor = 4). Ignored for runs with no snapshots,
 	// which keep RLIMIT_FSIZE=0.
 	SnapshotFSizeFactor int
+	// MaxSnapshotGenerations optionally overrides how many complete whole-file
+	// snapshot/export generations per NativeRelativePath are passed to the
+	// converter (newest first; default DefaultMaxSnapshotGenerations = 3).
+	MaxSnapshotGenerations int
 	// SingleRunLimits configures resource limits for per-run child worker
 	// processes (default RLIMIT_AS 6144 MiB, RLIMIT_FSIZE 4096 MiB, contract-v3 §F).
 	SingleRunLimits trajectory.NormalizeLimits
@@ -251,9 +262,11 @@ type resolvedConfig struct {
 	maxStdoutBytes      int64
 	maxRunMemoryBytes   int64
 	maxATIFBytes        int64
-	maxSessionsPerRun   int
-	snapshotFSizeFactor int
-	timeout             time.Duration
+	maxSessionsPerRun       int
+	snapshotFSizeFactor     int
+	maxSnapshotGenerations  int
+	singleRunMaxFileSizeMiB int
+	timeout                 time.Duration
 	maxRowsPerChunk     int
 	onStdoutLineHook    func([]byte) error
 }
@@ -298,21 +311,31 @@ func buildResolvedConfig(opts Options, hubID, baseURI string) resolvedConfig {
 	if snapFactor <= 0 {
 		snapFactor = DefaultSnapshotFSizeFactor
 	}
+	maxSnapGens := opts.MaxSnapshotGenerations
+	if maxSnapGens <= 0 {
+		maxSnapGens = DefaultMaxSnapshotGenerations
+	}
+	singleRunMaxFSize := opts.SingleRunLimits.MaxFileSizeMiB
+	if singleRunMaxFSize <= 0 {
+		singleRunMaxFSize = DefaultSingleRunMaxFileSizeMiB
+	}
 	return resolvedConfig{
-		hubID:               hubID,
-		baseURI:             baseURI,
-		workDir:             opts.WorkDir,
-		converterCommand:    cmdFn,
-		limits:              limits,
-		goMemLimit:          goMemLimit,
-		maxStdoutBytes:      maxStdout,
-		maxRunMemoryBytes:   maxRunMem,
-		maxATIFBytes:        maxATIF,
-		maxSessionsPerRun:   maxSessions,
-		snapshotFSizeFactor: snapFactor,
-		timeout:             timeout,
-		maxRowsPerChunk:     opts.MaxRowsPerChunk,
-		onStdoutLineHook:    opts.onStdoutLineHook,
+		hubID:                   hubID,
+		baseURI:                 baseURI,
+		workDir:                 opts.WorkDir,
+		converterCommand:        cmdFn,
+		limits:                  limits,
+		goMemLimit:              goMemLimit,
+		maxStdoutBytes:          maxStdout,
+		maxRunMemoryBytes:       maxRunMem,
+		maxATIFBytes:            maxATIF,
+		maxSessionsPerRun:       maxSessions,
+		snapshotFSizeFactor:     snapFactor,
+		maxSnapshotGenerations:  maxSnapGens,
+		singleRunMaxFileSizeMiB: singleRunMaxFSize,
+		timeout:                 timeout,
+		maxRowsPerChunk:         opts.MaxRowsPerChunk,
+		onStdoutLineHook:        opts.onStdoutLineHook,
 	}
 }
 
@@ -383,7 +406,10 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 		return nil, fmt.Errorf("--max-sessions-per-run must be non-negative (got %d)", opts.MaxSessionsPerRun)
 	}
 	if opts.SnapshotFSizeFactor < 0 {
-		return nil, fmt.Errorf("snapshot_fsize_factor must be non-negative (got %d)", opts.SnapshotFSizeFactor)
+		return nil, fmt.Errorf("snapshot FSize factor must be non-negative (got %d)", opts.SnapshotFSizeFactor)
+	}
+	if opts.MaxSnapshotGenerations < 0 {
+		return nil, fmt.Errorf("--max-snapshot-generations must be non-negative (got %d)", opts.MaxSnapshotGenerations)
 	}
 
 	store := opts.Storage

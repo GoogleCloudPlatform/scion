@@ -48,6 +48,14 @@ type File struct {
 	// ("vacuum_into", "raw_copy_tar", "raw_copy", or "" for non-snapshots).
 	SnapshotMethod string
 	// Generation is the L0 file generation ordinal (0-based).
+	//
+	// For whole-file snapshot/export artifacts, the convert job passes up to the
+	// latest K complete generations per NativeRelativePath (default K=3) ordered
+	// newest-first (descending Generation). Converters must try the newest
+	// generation first (falling back to earlier generations only if the newest
+	// fails database integrity checks) and must not double-count records across
+	// generations of the same artifact. For jsonl_append artifacts, all
+	// generations are passed in ascending Generation order.
 	Generation int
 	// Size is the verified uncompressed byte size of the artifact when known.
 	Size int64

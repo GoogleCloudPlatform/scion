@@ -142,34 +142,22 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 	}()
 
 	for _, art := range req.Artifacts {
-		if art.Path == "" {
-			return fmt.Errorf("artifact %q has empty path", art.Key)
-		}
-		f, err := os.Open(art.Path)
-		if err != nil {
-			return fmt.Errorf("open artifact %q (%s): %w", art.Key, art.Path, err)
-		}
-		opened = append(opened, f)
-
-		tracker := convert.NewSeekableLineTracker(f, art.FileOffsetBase)
-		trackers[trackerKey{key: art.Key, gen: art.Generation}] = tracker
-
-		size := art.Size
-		if size <= 0 {
-			if info, statErr := f.Stat(); statErr == nil {
-				size = info.Size()
-			}
-		}
-
-		files = append(files, convert.File{
+		file, tracker, f, err := convert.OpenSpooledFile(convert.SpooledFileSpec{
 			NativeRelativePath: art.Key,
+			Path:               art.Path,
 			Kind:               art.Kind,
 			SnapshotMethod:     art.SnapshotMethod,
 			Generation:         art.Generation,
-			Size:               size,
-			Reader:             tracker,
+			Size:               art.Size,
 			EndOffset:          art.EndOffset,
+			FileOffsetBase:     art.FileOffsetBase,
 		})
+		if err != nil {
+			return err
+		}
+		opened = append(opened, f)
+		trackers[trackerKey{key: art.Key, gen: art.Generation}] = tracker
+		files = append(files, file)
 	}
 
 	bw := bufio.NewWriterSize(cmd.OutOrStdout(), 64*1024)

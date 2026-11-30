@@ -115,11 +115,15 @@ type converterArtifact struct {
 
 // computeSnapshotFSizeMiB sizes RLIMIT_FSIZE (in MiB, rounded up, minimum 1 MiB)
 // for a converter subprocess that handles snapshot artifacts, equal to
-// maxSnapshotBytes * factor. Capped at DefaultSingleRunMaxFileSizeMiB so the
-// converter never requests a larger RLIMIT_FSIZE than its parent worker.
-func computeSnapshotFSizeMiB(maxSnapshotBytes int64, factor int) int {
+// maxSnapshotBytes * factor. Capped at maxFSizeMiB (defaulting to
+// DefaultSingleRunMaxFileSizeMiB) so the converter never requests a larger
+// RLIMIT_FSIZE than its parent worker.
+func computeSnapshotFSizeMiB(maxSnapshotBytes int64, factor, maxFSizeMiB int) int {
 	if factor <= 0 {
 		factor = DefaultSnapshotFSizeFactor
+	}
+	if maxFSizeMiB <= 0 {
+		maxFSizeMiB = DefaultSingleRunMaxFileSizeMiB
 	}
 	if maxSnapshotBytes <= 0 {
 		return 1
@@ -127,16 +131,16 @@ func computeSnapshotFSizeMiB(maxSnapshotBytes int64, factor int) int {
 	const mib = int64(1 << 20)
 	// Avoid int64 overflow on hostile sizes by computing in MiB directly when large.
 	limitBytes := maxSnapshotBytes
-	if limitBytes > (int64(DefaultSingleRunMaxFileSizeMiB)*mib)/int64(factor) {
-		return DefaultSingleRunMaxFileSizeMiB
+	if limitBytes > (int64(maxFSizeMiB)*mib)/int64(factor) {
+		return maxFSizeMiB
 	}
 	limitBytes *= int64(factor)
 	res := int((limitBytes + mib - 1) / mib)
 	if res < 1 {
 		res = 1
 	}
-	if res > DefaultSingleRunMaxFileSizeMiB {
-		res = DefaultSingleRunMaxFileSizeMiB
+	if res > maxFSizeMiB {
+		res = maxFSizeMiB
 	}
 	return res
 }
@@ -215,7 +219,7 @@ func convertRunIsolated(
 
 	// 1. Reassemble and verify contiguity, length bounds, and raw_sha256,
 	// reading strictly from the authoritative listed storage paths.
-	artifacts, err := reassembleSegments(ctx, store, snap.Segments, spoolDir)
+	artifacts, err := reassembleSegments(ctx, store, snap.Segments, spoolDir, cfg.maxSnapshotGenerations)
 	if err != nil {
 		if err := ctx.Err(); err != nil {
 			return outcome, FailureKindFatalCancel, "", err
@@ -229,6 +233,11 @@ func convertRunIsolated(
 		fk, fc := classifyRunFailure(err)
 		return outcome, fk, fc, nil
 	}
+
+	// Defence in depth: mark the raw input spool directory read-only before
+	// launching the converter subprocess (files inside are already 0444).
+	// The deferred makeTreeWritable(runDir) restores permissions before cleanup.
+	_ = os.Chmod(spoolDir, 0o500) //winsec:not-protection unix-only sciontool converter spool dir read-only guard
 
 	// 2. Run converter subprocess under sandbox executor with incremental
 	// streaming stdout parsing. When (and only when) the run contains snapshot
@@ -257,12 +266,8 @@ func convertRunIsolated(
 			outcome.Error = fmt.Sprintf("create converter work dir: %v", err)
 			return outcome, FailureKindTransient, "", nil
 		}
-		defer func() {
-			_ = makeTreeWritable(convWorkDir)
-			_ = os.RemoveAll(convWorkDir)
-		}()
 		if execLimits.MaxFileSizeMiB <= 0 {
-			execLimits.MaxFileSizeMiB = computeSnapshotFSizeMiB(maxSnapshotBytes, cfg.snapshotFSizeFactor)
+			execLimits.MaxFileSizeMiB = computeSnapshotFSizeMiB(maxSnapshotBytes, cfg.snapshotFSizeFactor, cfg.singleRunMaxFileSizeMiB)
 		}
 	}
 
@@ -332,6 +337,7 @@ func convertRunIsolated(
 		Input:               reqBytes,
 		Limits:              execLimits,
 		Timeout:             cfg.timeout,
+		WorkDir:             convWorkDir,
 		ExtraEnv:            extraEnv,
 		MaxStdoutTotalBytes: cfg.maxStdoutBytes,
 		OnStdoutLine:        safeOnStdoutLine,
@@ -437,11 +443,13 @@ func convertRunIsolated(
 			_ = os.Remove(outFile)
 			var valErr *atifValidationError
 			if !errors.As(err, &valErr) {
-				// Local I/O error (e.g. ENOSPC) while building ATIF must NEVER
-				// complete a release with a degraded session; abort as transient.
+				// Spool integrity failure is permanent (tampered spool); local
+				// I/O errors (e.g. ENOSPC) remain transient so a complete release
+				// is never published with a degraded session.
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = fmt.Sprintf("build ATIF for session %s: %v", sa.Meta.SessionID, err)
-				return outcome, FailureKindTransient, "", nil
+				fk, fc := classifyRunFailure(err)
+				return outcome, fk, fc, nil
 			}
 			// Schema validation failure: degrade ONLY this session to an
 			// index-only entry rather than losing the run's Tier A usage records.
@@ -474,7 +482,7 @@ func convertRunIsolated(
 	}
 	wCount, vCount, streamErr := streamUsageChunksAndInventory(
 		ctx, store, cfg, snap, parserVersion, attr, sessionURIByID,
-		parsed.UsageSpoolPath, runDir, maxPerChunk,
+		parsed, runDir, maxPerChunk,
 	)
 	if streamErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -714,10 +722,21 @@ func streamUsageChunksAndInventory(
 	parserVersion string,
 	attr l1.RunAttribution,
 	sessionURIByID map[string]string,
-	usageSpoolPath string,
+	parsed *parsedOutput,
 	runDir string,
 	maxPerChunk int,
 ) (objectsWritten int, objectsVerified int, err error) {
+	// Verify full usage spool integrity (byte count + SHA-256 computed in
+	// parent memory while writing) BEFORE opening or uploading any chunk so a
+	// tampered spool fails closed and publishes nothing.
+	spoolFile, closeSpool, err := stream.VerifyUsageSpool(parsed)
+	if err != nil {
+		return 0, 0, err
+	}
+	if closeSpool {
+		defer func() { _ = spoolFile.Close() }()
+	}
+
 	invFilePath := filepath.Join(runDir, "run_inventory.json")
 	invFile, err := os.OpenFile(invFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -744,12 +763,6 @@ func streamUsageChunksAndInventory(
 		telemetrycontract.TrajectoryL1InventorySchemaVersion, runIDJSON, pvJSON, snap.InventorySeq); err != nil {
 		return 0, 0, fmt.Errorf("write run_inventory header: %w", err)
 	}
-
-	spoolFile, err := os.Open(usageSpoolPath)
-	if err != nil {
-		return 0, 0, fmt.Errorf("open usage spool: %w", err)
-	}
-	defer func() { _ = spoolFile.Close() }()
 
 	scanner := bufio.NewScanner(spoolFile)
 	scanner.Buffer(make([]byte, 0, 64*1024), telemetrycontract.MaxNormalizerLineBytes+1024)
@@ -967,90 +980,212 @@ func (s *spoolTrackingWriter) Write(p []byte) (int, error) {
 // checks contiguity starting at byte_start=0, enforces per-segment and per-run
 // raw byte budgets, downloads strictly from the authoritative listed path,
 // streams each decompressed segment through io.LimitReader(gz, wantLen+1) to
-// prevent decompression bombs, and verifies exact length and non-empty raw_sha256.
+// reassembleSegments downloads and verifies raw L0 segments into spoolDir.
+//
+// For whole-file snapshot/export artifacts, only complete generations
+// (contiguous byte ranges from 0 summing to manifest artifact_size, with
+// consistent artifact_kind, snapshot_method, artifact_size, and artifact_sha256
+// across all segments) are eligible. Up to maxSnapshotGens (default
+// DefaultMaxSnapshotGenerations = 3) complete generations per
+// NativeRelativePath are selected in newest-first (descending Generation) order
+// so converters can fall back if the newest generation fails database integrity
+// checks while incomplete trailing generations never shadow a complete earlier
+// capture. For jsonl_append artifacts, all generations are reassembled in
+// ascending Generation order.
 func reassembleSegments(
 	ctx context.Context,
 	store storage.Storage,
 	segments []VerifiedSegment,
 	spoolDir string,
+	maxSnapshotGens int,
 ) ([]converterArtifact, error) {
+	if maxSnapshotGens <= 0 {
+		maxSnapshotGens = DefaultMaxSnapshotGenerations
+	}
 	type fileGenKey struct {
 		path string
 		gen  int
 	}
 	groups := make(map[fileGenKey][]VerifiedSegment)
-	var keys []fileGenKey
+	keysByPath := make(map[string][]fileGenKey)
+	var paths []string
 	for _, vs := range segments {
 		k := fileGenKey{path: vs.Manifest.NativeRelativePath, gen: vs.Manifest.Generation}
 		if _, ok := groups[k]; !ok {
-			keys = append(keys, k)
+			if _, seenPath := keysByPath[k.path]; !seenPath {
+				paths = append(paths, k.path)
+			}
+			keysByPath[k.path] = append(keysByPath[k.path], k)
 		}
 		groups[k] = append(groups[k], vs)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].path != keys[j].path {
-			return keys[i].path < keys[j].path
-		}
-		return keys[i].gen < keys[j].gen
-	})
+	sort.Strings(paths)
 
-	// For whole-file snapshot/export artifacts, each generation is a complete
-	// point-in-time capture of the underlying file/DB. Pass only the latest
-	// (highest Generation) capture per NativeRelativePath so converters do not
-	// duplicate rows from superseded periodic snapshots. JSONL append files
-	// keep all generations in order.
-	latestSnapshotGen := make(map[string]int)
-	for _, k := range keys {
-		kind := groups[k][0].Manifest.ArtifactKind
-		if kind == telemetrycontract.TrajectoryArtifactKindSnapshot || kind == telemetrycontract.TrajectoryArtifactKindExport {
-			if prev, ok := latestSnapshotGen[k.path]; !ok || k.gen > prev {
-				latestSnapshotGen[k.path] = k.gen
+	type preparedGroup struct {
+		key              fileGenKey
+		segs             []VerifiedSegment
+		artifactKind     string
+		snapshotMethod   string
+		isWholeFile      bool
+		wantArtifactSize int64
+		hasArtifactSize  bool
+		wantArtifactSHA  string
+	}
+
+	var selected []preparedGroup
+	for _, path := range paths {
+		pathKeys := keysByPath[path]
+		sort.Slice(pathKeys, func(i, j int) bool {
+			return pathKeys[i].gen < pathKeys[j].gen
+		})
+
+		var (
+			wholeFileComplete []preparedGroup
+			sawWholeFile      bool
+			latestWholeGen    int
+			jsonlGroups       []preparedGroup
+		)
+
+		for _, k := range pathKeys {
+			segs := groups[k]
+			sort.Slice(segs, func(i, j int) bool {
+				return segs[i].Manifest.ByteStart < segs[j].Manifest.ByteStart
+			})
+
+			artifactKind := segs[0].Manifest.ArtifactKind
+			if artifactKind == "" {
+				artifactKind = telemetrycontract.TrajectoryArtifactKindJSONLAppend
+			}
+			isSnapshot := artifactKind == telemetrycontract.TrajectoryArtifactKindSnapshot
+			isExport := artifactKind == telemetrycontract.TrajectoryArtifactKindExport
+			isWholeFile := isSnapshot || isExport
+
+			// Validate per-segment artifact_kind agreement for every generation.
+			for _, vs := range segs {
+				segKind := vs.Manifest.ArtifactKind
+				if segKind == "" {
+					segKind = telemetrycontract.TrajectoryArtifactKindJSONLAppend
+				}
+				if segKind != artifactKind {
+					return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s artifact_kind %q disagrees with generation kind %q", vs.ListedPath, segKind, artifactKind))
+				}
+			}
+
+			snapshotMethod := segs[0].Manifest.SnapshotMethod
+			var (
+				wantArtifactSize int64
+				hasArtifactSize  bool
+				wantArtifactSHA  string
+			)
+			if isWholeFile {
+				sawWholeFile = true
+				if k.gen > latestWholeGen {
+					latestWholeGen = k.gen
+				}
+				if segs[0].Manifest.ArtifactSize == nil || *segs[0].Manifest.ArtifactSize < 0 {
+					return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing valid artifact_size", artifactKind, k.path, k.gen))
+				}
+				if strings.TrimSpace(segs[0].Manifest.ArtifactSHA256) == "" {
+					return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing required artifact_sha256", artifactKind, k.path, k.gen))
+				}
+				wantArtifactSize = *segs[0].Manifest.ArtifactSize
+				hasArtifactSize = true
+				wantArtifactSHA = segs[0].Manifest.ArtifactSHA256
+
+				// Validate per-segment metadata agreement and manifest-level
+				// completeness (contiguous from 0 summing to artifact_size)
+				// before downloading any segment bytes.
+				var expectedOffset int64
+				complete := len(segs) > 0
+				for _, vs := range segs {
+					seg := vs.Manifest
+					if seg.SnapshotMethod != snapshotMethod {
+						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s segment %s snapshot_method %q disagrees with %q", artifactKind, vs.ListedPath, seg.SnapshotMethod, snapshotMethod))
+					}
+					if seg.ArtifactSize == nil || *seg.ArtifactSize != wantArtifactSize {
+						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s segment %s artifact_size disagrees with generation size %d", artifactKind, vs.ListedPath, wantArtifactSize))
+					}
+					if !strings.EqualFold(seg.ArtifactSHA256, wantArtifactSHA) {
+						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s segment %s artifact_sha256 disagrees with generation sha256", artifactKind, vs.ListedPath))
+					}
+					if seg.ByteEnd < seg.ByteStart {
+						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s has invalid byte range [%d,%d)", vs.ListedPath, seg.ByteStart, seg.ByteEnd))
+					}
+					if seg.ByteStart != expectedOffset {
+						complete = false
+					} else {
+						expectedOffset = seg.ByteEnd
+					}
+				}
+				if expectedOffset != wantArtifactSize {
+					complete = false
+				}
+				if !complete {
+					// Incomplete generation (for example a trailing upload
+					// interrupted before its final segment or missing its
+					// opening segment): ignore so an earlier complete
+					// generation can still be converted.
+					continue
+				}
+				wholeFileComplete = append(wholeFileComplete, preparedGroup{
+					key:              k,
+					segs:             segs,
+					artifactKind:     artifactKind,
+					snapshotMethod:   snapshotMethod,
+					isWholeFile:      true,
+					wantArtifactSize: wantArtifactSize,
+					hasArtifactSize:  hasArtifactSize,
+					wantArtifactSHA:  wantArtifactSHA,
+				})
+			} else {
+				if segs[0].Manifest.ArtifactSize != nil {
+					if *segs[0].Manifest.ArtifactSize < 0 {
+						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d has negative artifact_size %d", k.path, k.gen, *segs[0].Manifest.ArtifactSize))
+					}
+					wantArtifactSize = *segs[0].Manifest.ArtifactSize
+					hasArtifactSize = true
+					wantArtifactSHA = segs[0].Manifest.ArtifactSHA256
+				}
+				jsonlGroups = append(jsonlGroups, preparedGroup{
+					key:              k,
+					segs:             segs,
+					artifactKind:     artifactKind,
+					snapshotMethod:   snapshotMethod,
+					isWholeFile:      false,
+					wantArtifactSize: wantArtifactSize,
+					hasArtifactSize:  hasArtifactSize,
+					wantArtifactSHA:  wantArtifactSHA,
+				})
 			}
 		}
+
+		if sawWholeFile {
+			if len(wholeFileComplete) == 0 {
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no complete generation (latest gen %d incomplete)", path, latestWholeGen))
+			}
+			// Order newest-first (descending Generation) and keep at most K.
+			sort.Slice(wholeFileComplete, func(i, j int) bool {
+				return wholeFileComplete[i].key.gen > wholeFileComplete[j].key.gen
+			})
+			if len(wholeFileComplete) > maxSnapshotGens {
+				wholeFileComplete = wholeFileComplete[:maxSnapshotGens]
+			}
+			selected = append(selected, wholeFileComplete...)
+		}
+		selected = append(selected, jsonlGroups...)
 	}
 
 	var totalDeclaredBytes int64
-	artifacts := make([]converterArtifact, 0, len(keys))
-	for idx, k := range keys {
-		segs := groups[k]
-		sort.Slice(segs, func(i, j int) bool {
-			return segs[i].Manifest.ByteStart < segs[j].Manifest.ByteStart
-		})
-
-		artifactKind := segs[0].Manifest.ArtifactKind
-		if artifactKind == "" {
-			artifactKind = telemetrycontract.TrajectoryArtifactKindJSONLAppend
-		}
-		isSnapshot := artifactKind == telemetrycontract.TrajectoryArtifactKindSnapshot
-		isWholeFile := isSnapshot || artifactKind == telemetrycontract.TrajectoryArtifactKindExport
-		if isWholeFile && k.gen < latestSnapshotGen[k.path] {
-			continue
-		}
-
-		snapshotMethod := segs[0].Manifest.SnapshotMethod
-		var (
-			wantArtifactSize int64
-			hasArtifactSize  bool
-			wantArtifactSHA  string
-		)
-		if isSnapshot {
-			if segs[0].Manifest.ArtifactSize == nil || *segs[0].Manifest.ArtifactSize < 0 {
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("snapshot %s gen %d missing valid artifact_size", k.path, k.gen))
-			}
-			if strings.TrimSpace(segs[0].Manifest.ArtifactSHA256) == "" {
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("snapshot %s gen %d missing required artifact_sha256", k.path, k.gen))
-			}
-			wantArtifactSize = *segs[0].Manifest.ArtifactSize
-			hasArtifactSize = true
-			wantArtifactSHA = segs[0].Manifest.ArtifactSHA256
-		} else if segs[0].Manifest.ArtifactSize != nil {
-			if *segs[0].Manifest.ArtifactSize < 0 {
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d has negative artifact_size %d", k.path, k.gen, *segs[0].Manifest.ArtifactSize))
-			}
-			wantArtifactSize = *segs[0].Manifest.ArtifactSize
-			hasArtifactSize = true
-			wantArtifactSHA = segs[0].Manifest.ArtifactSHA256
-		}
+	artifacts := make([]converterArtifact, 0, len(selected))
+	for idx, grp := range selected {
+		k := grp.key
+		segs := grp.segs
+		artifactKind := grp.artifactKind
+		snapshotMethod := grp.snapshotMethod
+		isWholeFile := grp.isWholeFile
+		wantArtifactSize := grp.wantArtifactSize
+		hasArtifactSize := grp.hasArtifactSize
+		wantArtifactSHA := grp.wantArtifactSHA
 
 		outPath := filepath.Join(spoolDir, fmt.Sprintf("%04d.raw", idx))
 		outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -1068,28 +1203,6 @@ func reassembleSegments(
 			}
 			seg := vs.Manifest
 			listedPath := vs.ListedPath
-			segKind := seg.ArtifactKind
-			if segKind == "" {
-				segKind = telemetrycontract.TrajectoryArtifactKindJSONLAppend
-			}
-			if segKind != artifactKind {
-				_ = outFile.Close()
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s artifact_kind %q disagrees with generation kind %q", listedPath, segKind, artifactKind))
-			}
-			if isSnapshot {
-				if seg.SnapshotMethod != snapshotMethod {
-					_ = outFile.Close()
-					return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("snapshot segment %s snapshot_method %q disagrees with %q", listedPath, seg.SnapshotMethod, snapshotMethod))
-				}
-				if seg.ArtifactSize == nil || *seg.ArtifactSize != wantArtifactSize {
-					_ = outFile.Close()
-					return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("snapshot segment %s artifact_size disagrees with generation size %d", listedPath, wantArtifactSize))
-				}
-				if !strings.EqualFold(seg.ArtifactSHA256, wantArtifactSHA) {
-					_ = outFile.Close()
-					return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("snapshot segment %s artifact_sha256 disagrees with generation sha256", listedPath))
-				}
-			}
 			if seg.ByteEnd < seg.ByteStart {
 				_ = outFile.Close()
 				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s has invalid byte range [%d,%d)", listedPath, seg.ByteStart, seg.ByteEnd))
