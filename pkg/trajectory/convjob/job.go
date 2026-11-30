@@ -18,7 +18,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
@@ -466,6 +469,10 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	// Executor/onStdoutLineHook mock is supplied by unit tests).
 	useSubprocess := !opts.InProcess && (opts.SingleRunExecutor != nil || (opts.Storage == nil && opts.StorageURL != "" && opts.Executor == nil && opts.onStdoutLineHook == nil))
 
+	if !opts.DryRun {
+		warnIfWorkDirSharedFS(cfg.workDir, opts.StorageURL, log.Printf)
+	}
+
 	if useSubprocess && !opts.DryRun {
 		// Mark the orchestrator as a Linux child subreaper so any converter
 		// descendant orphaned when a single-run worker is SIGKILLed or hits its
@@ -834,4 +841,48 @@ func defaultConverterCommand(harness, parserVersion string) ([]string, error) {
 		"--harness", harness,
 		"--parser-version", parserVersion,
 	}, nil
+}
+
+// sameFilesystemDeviceFn is overridable in unit tests.
+var sameFilesystemDeviceFn = sameFilesystemDevice
+
+// existingAncestor walks up from path until it finds an existing filesystem
+// entry so st_dev can be inspected even when --work-dir has not been created yet.
+func existingAncestor(path string) string {
+	cur := filepath.Clean(path)
+	for {
+		if _, err := os.Stat(cur); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cur
+		}
+		cur = parent
+	}
+}
+
+// warnIfWorkDirSharedFS logs a startup warning (never an error) when
+// --work-dir shares a filesystem device (st_dev) with "/" or with a file://
+// storage root (contract-v3 §G).
+func warnIfWorkDirSharedFS(workDir, storageURL string, logf func(format string, args ...any)) {
+	if logf == nil {
+		return
+	}
+	dir := strings.TrimSpace(workDir)
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	probeDir := existingAncestor(dir)
+	if same, err := sameFilesystemDeviceFn(probeDir, "/"); err == nil && same {
+		logf("convjob: WARNING: --work-dir %q shares filesystem device with \"/\"; use a dedicated filesystem (Cloud Run in-memory /tmp, tmpfs, or a dedicated volume) so ambient disk writes cannot trigger live quota cancellation or attempt-counted ENOSPC on honest runs", dir)
+	}
+	if strings.HasPrefix(strings.TrimSpace(storageURL), "file://") {
+		if target, err := ParseStorageURL(storageURL); err == nil && target.LocalDir != "" {
+			probeStore := existingAncestor(target.LocalDir)
+			if same, err := sameFilesystemDeviceFn(probeDir, probeStore); err == nil && same {
+				logf("convjob: WARNING: --work-dir %q shares filesystem device with file:// storage root %q; use a dedicated filesystem for --work-dir so storage writes and converter scratch do not interfere", dir, target.LocalDir)
+			}
+		}
+	}
 }

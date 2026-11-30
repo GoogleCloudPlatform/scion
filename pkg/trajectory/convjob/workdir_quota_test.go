@@ -331,13 +331,13 @@ func TestConvertJob_LiveMonitorAndENOSPC_HiddenDiskFillAttemptCounted(t *testing
 		statfsAvailBytesFn = origStatfs
 	})
 
-	// (a) Unlinked-but-open fd fill on a bounded work-dir volume (3 MiB free):
-	// WorkDir walk sees 0 bytes, but statfs free space drops by 2 MiB (> 1 MiB
-	// cap and >= half of free space) -> live monitor cancels AND attempt 1
-	// marker is written.
+	// (a) Unlinked-but-open fd fill on a dedicated work-dir volume (500 MiB free,
+	// 1 MiB cap): WorkDir walk sees 0 bytes, but statfs free space drops by 2 MiB
+	// (> 1 MiB cap, well below availBefore/2) -> live monitor cancels immediately
+	// AND attempt 1 marker is written.
 	t.Run("unlinked_open_fd_canceled_live_and_attempt_counted", func(t *testing.T) {
 		var simulatedAvail atomic.Int64
-		simulatedAvail.Store(3 << 20)
+		simulatedAvail.Store(500 << 20)
 		statfsAvailBytesFn = func(_ string) int64 { return simulatedAvail.Load() }
 
 		var canceled atomic.Bool
@@ -416,6 +416,74 @@ func TestConvertJob_LiveMonitorAndENOSPC_HiddenDiskFillAttemptCounted(t *testing
 		}
 		if hasAttempt1Marker(t, loc, "hub-ext-full") {
 			t.Fatalf("expected NO attempt marker for genuine external full-disk ENOSPC")
+		}
+	})
+}
+
+// TestWarnIfWorkDirSharedFS verifies startup warnings when --work-dir shares a
+// filesystem device (st_dev) with "/" or with a file:// storage root.
+func TestWarnIfWorkDirSharedFS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix st_dev check")
+	}
+
+	// 1. Real st_dev check: two directories under t.TempDir() share a device,
+	// so using one as --work-dir and the other as a file:// storage root must
+	// emit a storage-root warning (and never fail).
+	t.Run("real_shared_file_storage_root_warns", func(t *testing.T) {
+		base := t.TempDir()
+		workDir := filepath.Join(base, "work")
+		storeDir := filepath.Join(base, "store", "hub-1")
+		if err := os.MkdirAll(workDir, 0o700); err != nil {
+			t.Fatalf("mkdir workDir: %v", err)
+		}
+		if err := os.MkdirAll(storeDir, 0o700); err != nil {
+			t.Fatalf("mkdir storeDir: %v", err)
+		}
+		var msgs []string
+		warnIfWorkDirSharedFS(workDir, "file://"+storeDir+"/", func(format string, args ...any) {
+			msgs = append(msgs, fmt.Sprintf(format, args...))
+		})
+		foundStorageWarn := false
+		for _, m := range msgs {
+			if strings.Contains(m, "file:// storage root") {
+				foundStorageWarn = true
+			}
+		}
+		if !foundStorageWarn {
+			t.Fatalf("expected file:// storage root warning, got %v", msgs)
+		}
+	})
+
+	// 2. Deterministic hook: shares device with "/" -> root warning.
+	t.Run("shares_root_device_warns", func(t *testing.T) {
+		orig := sameFilesystemDeviceFn
+		t.Cleanup(func() { sameFilesystemDeviceFn = orig })
+		sameFilesystemDeviceFn = func(_, b string) (bool, error) {
+			return b == "/", nil
+		}
+		var msgs []string
+		warnIfWorkDirSharedFS(t.TempDir(), "gs://bucket/hub-1/", func(format string, args ...any) {
+			msgs = append(msgs, fmt.Sprintf(format, args...))
+		})
+		if len(msgs) != 1 || !strings.Contains(msgs[0], `shares filesystem device with "/"`) {
+			t.Fatalf("expected 1 root-fs warning, got %v", msgs)
+		}
+	})
+
+	// 3. Dedicated device (differs from both "/" and file:// storage root) -> 0 warnings.
+	t.Run("dedicated_device_no_warning", func(t *testing.T) {
+		orig := sameFilesystemDeviceFn
+		t.Cleanup(func() { sameFilesystemDeviceFn = orig })
+		sameFilesystemDeviceFn = func(_, _ string) (bool, error) {
+			return false, nil
+		}
+		var msgs []string
+		warnIfWorkDirSharedFS(t.TempDir(), "file://"+t.TempDir()+"/hub-1/", func(format string, args ...any) {
+			msgs = append(msgs, fmt.Sprintf(format, args...))
+		})
+		if len(msgs) != 0 {
+			t.Fatalf("expected 0 warnings on dedicated device, got %v", msgs)
 		}
 	})
 }

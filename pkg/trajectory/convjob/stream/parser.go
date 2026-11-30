@@ -524,6 +524,9 @@ func (p *Parser) writeOverflowStepLine(sa *SessionAccum, line []byte) error {
 	if err := p.overflowStepWriter.WriteByte('\n'); err != nil {
 		return err
 	}
+	// Count the 8-byte framing header (ProcessLine counts len(line)+1 after
+	// writeStepLine returns nil).
+	p.spoolBytesWritten.Add(int64(len(hdr)))
 	if sa.stepsHash == nil {
 		sa.stepsHash = sha256.New()
 	}

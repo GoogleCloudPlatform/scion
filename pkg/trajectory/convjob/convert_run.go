@@ -430,18 +430,19 @@ func convertRunIsolated(
 
 	// recordStatfsSample measures the current filesystem free-space drop net
 	// of the parent's own spool bytes written and updates maxNetFSConsumed.
-	// Returns (netConsumed, availNow).
-	recordStatfsSample := func() (int64, int64) {
+	// Returns the current net consumed bytes (0 when statfs is unavailable or
+	// free space did not drop).
+	recordStatfsSample := func() int64 {
 		if availBefore <= 0 || convWorkDir == "" {
-			return 0, 0
+			return 0
 		}
 		availNow := statfsAvailBytesFn(convWorkDir)
 		if availNow < 0 {
-			return 0, 0
+			return 0
 		}
 		netConsumed := availBefore - availNow - streamParser.SpoolBytesWritten()
 		if netConsumed <= 0 {
-			return 0, availNow
+			return 0
 		}
 		for {
 			prev := maxNetFSConsumed.Load()
@@ -449,19 +450,7 @@ func convertRunIsolated(
 				break
 			}
 		}
-		return netConsumed, availNow
-	}
-
-	// statfsThreatensExhaustion reports whether a live filesystem free-space
-	// drop indicates real converter-driven exhaustion (exceeding maxWorkDirBytes
-	// AND either consuming >= half of pre-run free space or leaving <=
-	// maxWorkDirBytes free), avoiding false positives from small ambient writes
-	// by unrelated processes on large shared filesystems.
-	statfsThreatensExhaustion := func(netFS, availNow int64) bool {
-		if availBefore <= 0 || maxWorkDirBytes <= 0 || netFS <= maxWorkDirBytes {
-			return false
-		}
-		return netFS >= availBefore/2 || availNow <= maxWorkDirBytes
+		return netConsumed
 	}
 
 	safeOnStdoutLine := func(b []byte) (lineErr error) {
@@ -501,10 +490,10 @@ func convertRunIsolated(
 					return
 				case <-ticker.C:
 					// 1. Check filesystem free-space delta net of parent spool
-					// bytes: catches unlinked-but-open files, chmod-000 dirs,
-					// and writes outside WorkDir that threaten filesystem
-					// exhaustion on the work-dir volume.
-					if netFS, availNow := recordStatfsSample(); statfsThreatensExhaustion(netFS, availNow) {
+					// bytes on the dedicated --work-dir filesystem: catches
+					// unlinked-but-open files, chmod-000 dirs, and writes
+					// outside WorkDir as soon as net consumption exceeds cap.
+					if netFS := recordStatfsSample(); netFS > maxWorkDirBytes {
 						liveQuotaBytes.Store(netFS)
 						liveQuotaExceeded.Store(true)
 						cancelExec()

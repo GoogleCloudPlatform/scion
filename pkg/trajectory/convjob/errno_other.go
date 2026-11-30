@@ -27,3 +27,7 @@ func isNoSpaceErr(_ error) bool {
 func statfsAvailBytes(_ string) int64 {
 	return 0
 }
+
+func sameFilesystemDevice(_, _ string) (bool, error) {
+	return false, nil
+}

@@ -49,3 +49,16 @@ func statfsAvailBytes(path string) int64 {
 	}
 	return int64(bavail * bsize)
 }
+
+// sameFilesystemDevice reports whether paths a and b reside on the same
+// filesystem device (st_dev).
+func sameFilesystemDevice(a, b string) (bool, error) {
+	var stA, stB unix.Stat_t
+	if err := unix.Stat(a, &stA); err != nil {
+		return false, err
+	}
+	if err := unix.Stat(b, &stB); err != nil {
+		return false, err
+	}
+	return stA.Dev == stB.Dev, nil
+}
