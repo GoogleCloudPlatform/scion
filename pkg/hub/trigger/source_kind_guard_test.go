@@ -524,11 +524,11 @@ func rogueDirectMethodAckCall(ctx context.Context, srv *Server, req hubfire.Fire
 // allowedTriggerGitHubImportFiles lists every non-test Go file under pkg/hub
 // (outside pkg/hub/trigger/github/) permitted to import pkg/hub/trigger/github.
 var allowedTriggerGitHubImportFiles = map[string]string{
-	"pkg/hub/action_github_comment.go":         "GitHub-only comment action and post-fire hooks",
-	"pkg/hub/github_source_registration.go":    "GitHub source-kind and preset catalog registration",
-	"pkg/hub/github_source_seams.go":           "GitHub implementations of pkg/hub/trigger/source seams",
-	"pkg/hub/github_trigger_enrichment.go":     "GitHub PR-comment trigger enricher",
-	"pkg/hub/githubapp/githubapp.go":           "GitHub App webhook signature verification helper",
+	"pkg/hub/action_github_comment.go":           "GitHub-only comment action and post-fire hooks",
+	"pkg/hub/github_source_registration.go":      "GitHub source-kind and preset catalog registration",
+	"pkg/hub/github_source_seams.go":             "GitHub implementations of pkg/hub/trigger/source seams",
+	"pkg/hub/github_trigger_enrichment.go":       "GitHub PR-comment trigger enricher",
+	"pkg/hub/githubapp/githubapp.go":             "GitHub App webhook signature verification helper",
 	"pkg/hub/handlers_project_github_options.go": "GitHub-only project preset options endpoint",
 }
 
