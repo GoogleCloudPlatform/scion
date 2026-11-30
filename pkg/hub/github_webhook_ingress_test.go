@@ -45,8 +45,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-const GitHubWebhookSkipReasonAttributesCeiling = "attributes_ceiling"
-
 type ghIngressLogBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

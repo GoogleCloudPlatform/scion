@@ -321,7 +321,7 @@ func (s *Server) postGitHubTriggerComment(
 
 	comment, err := s.PostGitHubCommentIdempotent(ctx, token, opts)
 	if err != nil {
-		res := s.classifyGitHubCommentPostError(ctx, project, project.ID, opts.FireID, opts.Owner+"/"+opts.Repo, opts.IssueNumber, err)
+		res := s.classifyGitHubCommentPostError(ctx, project.ID, opts.FireID, opts.Owner+"/"+opts.Repo, opts.IssueNumber, err)
 		return nil, &hubfire.FireOutcome{
 			Status: hubfire.FireStatus(res.Status),
 			Error:  res.Error,

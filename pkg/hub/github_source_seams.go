@@ -329,11 +329,9 @@ func classifyGitHubCommentMintError(err error) (source.ActionFireResult, bool) {
 
 // classifyGitHubCommentPostError classifies a GitHub comment post failure,
 // emits content-free warning logs, and degrades the project's GitHub App
-// status on ErrCommentRefused. If project is nil on refusal, it is loaded from
-// s.store using projectID.
+// status on ErrCommentRefused.
 func (s *Server) classifyGitHubCommentPostError(
 	ctx context.Context,
-	project *store.Project,
 	projectID, fireID, repoFullName string,
 	number int,
 	err error,
@@ -352,14 +350,11 @@ func (s *Server) classifyGitHubCommentPostError(
 			"number", number,
 			"error", err,
 			"upstream", upstreamText(upstream))
-		if project == nil && s.store != nil && projectID != "" {
-			if p, pErr := s.store.GetProject(ctx, projectID); pErr == nil {
-				project = p
+		if s.store != nil && projectID != "" {
+			if project, pErr := s.store.GetProject(ctx, projectID); pErr == nil && project != nil {
+				s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateDegraded,
+					githubapp.ErrCodePermissionDenied, githubAppStatusMessage(githubapp.ErrCodePermissionDenied))
 			}
-		}
-		if project != nil {
-			s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateDegraded,
-				githubapp.ErrCodePermissionDenied, githubAppStatusMessage(githubapp.ErrCodePermissionDenied))
 		}
 		return source.ActionFireResult{
 			Status: "failed",
@@ -401,7 +396,7 @@ func (s *Server) GitHubSourceCommentAction() source.ProviderAction {
 			return classifyGitHubCommentMintError(err)
 		},
 		ClassifyPostError: func(ctx context.Context, req source.ActionFireRequest, target triggithub.CommentTarget, err error) (source.ActionFireResult, bool) {
-			return s.classifyGitHubCommentPostError(ctx, nil, req.Target.ProjectID, req.FireID, target.RepoFullName, target.Number, err), true
+			return s.classifyGitHubCommentPostError(ctx, req.Target.ProjectID, req.FireID, target.RepoFullName, target.Number, err), true
 		},
 	}
 }

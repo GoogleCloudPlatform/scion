@@ -35,10 +35,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
-// GitHub App content-event ingress rate-limit, header, status, and audit
-// constants (Stage 3 design §4.1–§4.4). Status, routing, and response aliases
-// point directly at the provider-neutral source package definitions so tests
-// and callers cannot drift from RouteDeps.ServeHTTP.
+// GitHub App content-event ingress rate-limit, header, and audit constants
+// (Stage 3 design §4.1–§4.4).
 const (
 	GitHubWebhookVerifiedRatePerSecond = 100.0
 	GitHubWebhookVerifiedBurst         = 500
@@ -46,22 +44,8 @@ const (
 	GitHubAuditEventRejected              = "trigger.github.rejected"
 	GitHubAuditRejectReasonTargetMismatch = "target_mismatch"
 
-	GitHubWebhookStatusQueued              = source.RouteStatusQueued
-	GitHubWebhookStatusDuplicate           = source.RouteStatusDuplicate
-	GitHubWebhookStatusSkipped             = source.RouteStatusSkipped
-	GitHubWebhookStatusIgnored             = source.RouteStatusIgnored
-	GitHubWebhookStatusUnknownInstallation = source.RouteStatusUnknownInstallation
-	GitHubWebhookStatusNoProject           = source.RouteStatusNoProject
-	GitHubWebhookStatusError               = source.RouteStatusError
-
 	sourceEventSkipReasonQueueFull    = "queue_full"
 	sourceEventSkipReasonInvalidEvent = "invalid_event"
-
-	GitHubWebhookSkipReasonQueueFull    = sourceEventSkipReasonQueueFull
-	GitHubWebhookSkipReasonInvalidEvent = sourceEventSkipReasonInvalidEvent
-
-	GitHubWebhookRoutingRoutedToPrimary = source.RoutingRoutedToPrimary
-	GitHubWebhookRoutingStalePrimary    = source.RoutingStalePrimary
 
 	githubTargetMismatchAuditInterval = time.Minute
 	githubStalePrimaryWarnInterval    = time.Hour
@@ -77,15 +61,6 @@ var (
 	errSourceProjectQueueFull        = errors.New("source trigger event queue full for project")
 	errSourceMissingPendingCounterTx = errors.New("transaction store does not implement DurableQueuePendingCounter")
 )
-
-// GitHubWebhookProjectEvent is an alias for source.AcceptedEvent.
-type GitHubWebhookProjectEvent = source.AcceptedEvent
-
-// GitHubWebhookSkippedProject is an alias for source.SkippedTarget.
-type GitHubWebhookSkippedProject = source.SkippedTarget
-
-// GitHubWebhookAcceptedResponse is an alias for source.AcceptedResponse.
-type GitHubWebhookAcceptedResponse = source.AcceptedResponse
 
 type githubStalePrimaryKey struct {
 	installationID int64
@@ -103,8 +78,8 @@ type githubReceiptAuditRecord struct {
 	Routing            string
 	BypassedProjectIDs []string
 	ProjectIDs         []string
-	Events             []GitHubWebhookProjectEvent
-	SkippedProjects    []GitHubWebhookSkippedProject
+	Events             []source.AcceptedEvent
+	SkippedProjects    []source.SkippedTarget
 }
 
 // githubWebhookIngressState holds the per-Server verified token bucket,
@@ -331,7 +306,7 @@ func (st *githubWebhookIngressState) maybeWarnStalePrimary(installationID int64,
 	l.Warn("GitHub trigger primary project is stale; fanning out to all candidate projects",
 		"installation_id", installationID,
 		"repo", repo,
-		"routing", GitHubWebhookRoutingStalePrimary,
+		"routing", source.RoutingStalePrimary,
 	)
 }
 
