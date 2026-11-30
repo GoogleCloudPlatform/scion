@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package authzkernel
 
-import "github.com/GoogleCloudPlatform/scion/pkg/store"
+import (
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
 
 // Action represents an authorization action.
 type Action string
@@ -177,7 +180,9 @@ type Resource struct {
 // WithLaunchedTarget returns a copy of r carrying the stored target agent for
 // the launcher status-read rule (authz_launcher_read.go). The underlying field
 // remains unexported so encoding/json, reflection, and struct literals cannot
-// carry or forge it.
+// carry or forge it; production call sites are pinned to
+// agentStatusReadResource by
+// TestResourceInternalTargetSetters_PinnedToConstructors.
 func (r Resource) WithLaunchedTarget(a *store.Agent) Resource {
 	r.launchedTarget = a
 	return r
@@ -192,7 +197,8 @@ func (r Resource) LaunchedTarget() *store.Agent {
 // WithLabelEditTarget returns a copy of r carrying the stored target agent for
 // the creator_label rule (authz_agent_labels.go). The underlying field remains
 // unexported so encoding/json, reflection, and struct literals cannot carry or
-// forge it.
+// forge it; production call sites are pinned to agentLabelsUpdateResource by
+// TestResourceInternalTargetSetters_PinnedToConstructors.
 func (r Resource) WithLabelEditTarget(a *store.Agent) Resource {
 	r.labelEditTarget = a
 	return r
@@ -207,7 +213,9 @@ func (r Resource) LabelEditTarget() *store.Agent {
 // WithDeliveryItem returns a copy of r carrying the stored material delivery
 // item for the launch-delivery association rules (authz_material_association.go).
 // The underlying field remains unexported so encoding/json, reflection, and
-// struct literals cannot carry or forge it.
+// struct literals cannot carry or forge it; production call sites are pinned to
+// materialDeliveryResource by
+// TestResourceInternalTargetSetters_PinnedToConstructors.
 func (r Resource) WithDeliveryItem(item *MaterialDeliveryItem) Resource {
 	r.deliveryItem = item
 	return r
@@ -228,8 +236,9 @@ const (
 )
 
 // MaterialDeliveryItem names one stored material record a deliver request
-// is for. It is carried on the unexported Resource.deliveryItem field, which
-// only hub code can set (materialDeliveryResource).
+// is for. It is carried on the unexported Resource.deliveryItem field, whose
+// WithDeliveryItem setter is pinned to materialDeliveryResource by the
+// module-wide AST guard (TestResourceInternalTargetSetters_PinnedToConstructors).
 type MaterialDeliveryItem struct {
 	// Record is the store the record lives in. A legacy secret-flagged env
 	// var row is requested as kind secret with Record env_var.
@@ -274,5 +283,5 @@ const (
 type PrincipalContext struct {
 	Kind     PrincipalKind
 	ID       string
-	Identity Identity
+	Identity principal.Identity
 }

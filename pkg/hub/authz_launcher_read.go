@@ -49,7 +49,7 @@ func agentStatusReadResource(a *store.Agent) Resource {
 // of resource, directly or through its descendants, in caller's project,
 // for a single-agent read.
 //
-// Every fact about the target comes from resource.launchedTarget, the
+// Every fact about the target comes from resource.LaunchedTarget(), the
 // handler's store record: the caller is an entry of its stored Ancestry
 // (written at create from the creator's authenticated identity and its
 // own stored Ancestry, and never rewritten), and its stored ProjectID must

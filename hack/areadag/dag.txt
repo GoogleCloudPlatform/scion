@@ -27,6 +27,7 @@ leaf        eventstreams
 leaf        githubapp               # imports trigger/github, trigger/source
 leaf        hubfire                 # imports internal/principal
 leaf        imagecheck
+leaf        internal/authzkernel
 leaf        internal/keymaterial
 leaf        internal/portview
 leaf        internal/principal      # imports permissions
