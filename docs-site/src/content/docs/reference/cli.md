@@ -814,6 +814,36 @@ scion usage --all --since 7d --by project
 scion usage --since 7d --json
 ```
 
+### `scion usage budgets`
+
+Shows raw-token budgets with their cap, consumption, state (`ok`, `warn` or `exhausted`), window and any override. Requires the `tokenomics.usage_ledger` and `tokenomics.token_budgets` [experiments](/scion/reference/experiments/) on the Hub. By default, it shows the current project's budgets when invoked inside one (or the calling agent's own project in agent mode), and otherwise your own user budgets (`/api/v1/me/usage/budgets`).
+
+**Usage:** `scion usage budgets [flags]`
+
+- **Flags:**
+    - `--project <slug|id>` (global flag): Show that project's budgets.
+    - `--user <id|me>`: Show a user's budgets (`me` for your own). Human mode only.
+    - `--group <id|slug>`: Show a group's pooled budgets. Human mode only.
+    - `--json` (or global `--format json`): Print the raw Hub API JSON response.
+    - At most one of `--project` (or `--global`), `--user` and `--group` may be given.
+
+`scion usage budgets override <budget-id>` sets or clears a temporary override on a budget, which returns it to `ok` until the override expires without raising the cap. It targets the current project (or `--project`): this needs `project.manage`, and only project and user-in-project budgets of that project can be overridden. `--user` targets a user's budget instead, which only a hub admin may override. The command reads the budget's current version first and retries once if the Hub reports a conflict (`412`).
+
+- **Flags:**
+    - `--until <ts|duration>`: When the override ends, as an RFC 3339 timestamp or a positive duration (`30m`, `2h`, `1d`). It may not be later than the end of the budget's window.
+    - `--clear`: Clear an active override. Exactly one of `--until` and `--clear` is required.
+    - `--user <id|me>`: Override a user's budget (hub admin only). Cannot be combined with `--project`.
+    - `--reason <text>`: A reason recorded in the audit log.
+    - `--json`: Print the raw Hub API JSON response.
+- Not available in agent mode (`scion usage budgets` itself is). Available on Windows.
+
+```bash
+scion usage budgets
+scion usage budgets --group platform
+scion usage budgets override <budget-id> --until 2h --reason "release crunch"
+scion usage budgets override <budget-id> --clear --project my-proj
+```
+
 ### `scion logs`
 
 Displays the logs of an agent.
