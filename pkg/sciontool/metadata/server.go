@@ -278,15 +278,19 @@ type Server struct {
 	idFetches map[string]chan struct{}
 
 	cancel context.CancelFunc
-	// lnMu guards srv, ln and stopped. srv and ln are the HTTP server and
-	// listener currently serving (installed by Start or a health-check
-	// restart, always under lnMu); Stop shuts srv down and closes ln.
-	// stopped is set by Stop so that neither Start nor a restart installs a
-	// server afterwards. Read srv through currentSrv.
-	lnMu     sync.Mutex
-	ln       net.Listener
-	stopped  bool
-	stopOnce sync.Once
+	// lnMu guards srv, ln, boundAddr, boundPort, and stopped. srv and ln are
+	// the HTTP server and listener currently serving (installed by Start or a
+	// health-check restart, always under lnMu); Stop shuts srv down and closes
+	// ln. stopped is set by Stop so that neither Start nor a restart installs
+	// a server afterwards. Read srv through currentSrv.
+	lnMu      sync.Mutex
+	ln        net.Listener
+	boundAddr string
+	boundPort int
+	serveDone chan struct{}
+	serveWG   sync.WaitGroup
+	stopped   bool
+	stopOnce  sync.Once
 
 	healthMu     sync.Mutex
 	restartCount int
@@ -486,6 +490,25 @@ func (s *Server) ProbeToken() string {
 	return s.probeToken
 }
 
+// Addr returns the bound listener address (host:port) after Start binds a
+// listener, or "" if no listener has been bound.
+func (s *Server) Addr() string {
+	s.lnMu.Lock()
+	defer s.lnMu.Unlock()
+	return s.boundAddr
+}
+
+// listenPort returns the actual bound port if a listener has been bound,
+// falling back to the configured port.
+func (s *Server) listenPort() int {
+	s.lnMu.Lock()
+	defer s.lnMu.Unlock()
+	if s.boundPort != 0 {
+		return s.boundPort
+	}
+	return s.config.Port
+}
+
 func (s *Server) buildMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleRoot)
@@ -529,7 +552,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.resolvedBindIP = bindIP
 	addr := fmt.Sprintf("%s:%d", bindIP, s.config.Port)
 
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listenTCP("tcp", addr)
 	if err != nil && errors.Is(err, syscall.EADDRINUSE) {
 		log.Info("Metadata server port %d already in use, attempting to reclaim", s.config.Port)
 
@@ -554,7 +577,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 		for attempt := 1; attempt <= 3; attempt++ {
 			time.Sleep(time.Duration(attempt) * 250 * time.Millisecond)
-			ln, err = net.Listen("tcp", addr)
+			ln, err = listenTCP("tcp", addr)
 			if err == nil {
 				log.Info("Reclaimed metadata server port %d after %d retries", s.config.Port, attempt)
 				break
@@ -567,6 +590,14 @@ func (s *Server) Start(ctx context.Context) error {
 	if err != nil {
 		cancel()
 		return fmt.Errorf("metadata server listen: %w", err)
+	}
+
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		s.lnMu.Lock()
+		s.boundPort = tcpAddr.Port
+		s.boundAddr = tcpAddr.String()
+		s.lnMu.Unlock()
+		addr = tcpAddr.String()
 	}
 
 	if err := s.ensureShutdownToken(); err != nil {
@@ -584,7 +615,8 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	// Backstop for a Stop that lands between the entry check and here:
 	// setServing then refuses and closes ln, and Start unwinds.
-	if !s.setServing(ln, srv) {
+	serveDone, ok := s.setServing(ln, srv)
+	if !ok {
 		cancel()
 		if rmErr := os.Remove(s.shutdownTokenPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			log.Debug("Failed to remove metadata shutdown token file %s: %v", s.shutdownTokenPath, rmErr)
@@ -598,6 +630,8 @@ func (s *Server) Start(ctx context.Context) error {
 	activeServerMu.Unlock()
 
 	go func() {
+		defer s.serveWG.Done()
+		defer close(serveDone)
 		log.Info("Metadata server started on %s (mode=%s)", addr, s.config.Mode)
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Error("Metadata server error: %v", err)
@@ -623,17 +657,19 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// Seams for tests: the iptables helpers need root and NET_ADMIN.
+// Seams for tests: the iptables helpers need root and NET_ADMIN, and
+// listenTCP lets tests observe listener close ordering deterministically.
 var (
 	runSetupIPTablesRedirect  = setupIPTablesRedirect
 	runSetupMetadataBlock     = setupMetadataBlock
 	runSetupIPv6MetadataBlock = setupIPv6MetadataBlock
 	runNetnsHasIPv6           = NetnsHasIPv6
+	listenTCP                 = net.Listen
 )
 
-// Stop gracefully shuts down the server. It closes the listener synchronously
-// so the port is released before Stop returns. The background goroutine handles
-// iptables cleanup separately.
+// Stop gracefully shuts down the server, closes the listener, and waits for
+// all serving goroutines to exit before returning. The background goroutine
+// handles iptables cleanup separately.
 //
 // Stop is idempotent: only the first call does anything, so sciontool init
 // can stop the server from a deferred call on every return path and again
@@ -655,17 +691,20 @@ var (
 // setServing backstop.
 var startBeforeServeHook func(*Server)
 
-// setServing installs srv and ln as what Stop must shut down. If Stop has
-// already run, it closes ln instead and returns false.
-func (s *Server) setServing(ln net.Listener, srv *http.Server) bool {
+// setServing installs srv and ln as what Stop must shut down and registers one
+// serving goroutine in serveWG. If Stop has already run, it closes ln instead
+// and returns (nil, false).
+func (s *Server) setServing(ln net.Listener, srv *http.Server) (chan struct{}, bool) {
 	s.lnMu.Lock()
 	defer s.lnMu.Unlock()
 	if s.stopped {
 		_ = ln.Close()
-		return false
+		return nil, false
 	}
-	s.ln, s.srv = ln, srv
-	return true
+	done := make(chan struct{})
+	s.ln, s.srv, s.serveDone = ln, srv, done
+	s.serveWG.Add(1)
+	return done, true
 }
 
 // currentSrv returns the HTTP server currently installed, or nil.
@@ -715,6 +754,9 @@ func (s *Server) stop() {
 			log.Warn("Metadata server: closing listener: %v", err)
 		}
 	}
+	// Wait for all Serve goroutines to exit so the listener socket has been
+	// fully closed and no serving goroutine outlives Stop.
+	s.serveWG.Wait()
 	if s.shutdownTokenPath != "" {
 		if err := os.Remove(s.shutdownTokenPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Debug("Failed to remove metadata shutdown token file %s: %v", s.shutdownTokenPath, err)
@@ -790,7 +832,7 @@ func (s *Server) ensureShutdownToken() error {
 		return err
 	}
 	s.shutdownToken = hex.EncodeToString(tokenBytes)
-	s.shutdownTokenPath = shutdownTokenPath(s.config.Port)
+	s.shutdownTokenPath = shutdownTokenPath(s.listenPort())
 	return writeShutdownToken(s.shutdownTokenPath, s.shutdownToken)
 }
 
@@ -805,7 +847,7 @@ func (s *Server) probeHealth() bool {
 		bindIP = "127.0.0.1"
 	}
 	client := &http.Client{Timeout: healthCheckTimeout}
-	resp, err := client.Get(fmt.Sprintf("http://%s:%d/", bindIP, s.config.Port))
+	resp, err := client.Get(fmt.Sprintf("http://%s:%d/", bindIP, s.listenPort()))
 	if err != nil {
 		return false
 	}
@@ -876,17 +918,26 @@ func (s *Server) restartHTTP(ctx context.Context) error {
 		return fmt.Errorf("restart limit reached")
 	}
 
-	if old := s.currentSrv(); old != nil {
+	s.lnMu.Lock()
+	oldSrv, oldLn, oldDone := s.srv, s.ln, s.serveDone
+	s.lnMu.Unlock()
+	if oldSrv != nil {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = old.Shutdown(shutdownCtx)
+		_ = oldSrv.Shutdown(shutdownCtx)
 		shutdownCancel()
+	}
+	if oldLn != nil {
+		_ = oldLn.Close()
+	}
+	if oldDone != nil {
+		<-oldDone
 	}
 
 	bindIP := s.resolvedBindIP
 	if bindIP == "" {
 		bindIP = "127.0.0.1"
 	}
-	addr := fmt.Sprintf("%s:%d", bindIP, s.config.Port)
+	addr := fmt.Sprintf("%s:%d", bindIP, s.listenPort())
 	// Check stopped, bind and install under one hold of lnMu, so a Stop
 	// either runs first (and the restart binds nothing) or runs after the
 	// new listener is installed (and closes it).
@@ -895,21 +946,31 @@ func (s *Server) restartHTTP(ctx context.Context) error {
 		s.lnMu.Unlock()
 		return errRestartAfterStop
 	}
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listenTCP("tcp", addr)
 	if err != nil {
 		s.lnMu.Unlock()
 		return fmt.Errorf("restart listen: %w", err)
+	}
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		s.boundPort = tcpAddr.Port
+		s.boundAddr = tcpAddr.String()
+		addr = tcpAddr.String()
 	}
 	srv := &http.Server{
 		Addr:    addr,
 		Handler: s.buildMux(),
 	}
-	s.ln, s.srv = ln, srv
+	serveDone := make(chan struct{})
+	s.ln, s.srv, s.serveDone = ln, srv, serveDone
+	s.serveWG.Add(1)
 	s.lnMu.Unlock()
 
+	restartAttempt := s.restartCount
 	go func() {
+		defer s.serveWG.Done()
+		defer close(serveDone)
 		log.Info("Metadata server restarted on %s (attempt %d/%d)",
-			addr, s.restartCount, maxRestarts)
+			addr, restartAttempt, maxRestarts)
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Error("Metadata server error after restart: %v", err)
 		}
@@ -920,7 +981,6 @@ func (s *Server) restartHTTP(ctx context.Context) error {
 		return fmt.Errorf("restarted server failed immediate health check")
 	}
 
-	restartAttempt := s.restartCount
 	go func() {
 		select {
 		case <-time.After(60 * time.Second):

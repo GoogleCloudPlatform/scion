@@ -23,7 +23,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestConfigFromEnv_InterceptionRequired(t *testing.T) {
@@ -113,30 +116,94 @@ func stubInterception(t *testing.T, redirectErr, blockErr error) (redirectCalled
 	return &r, &b
 }
 
+// observedListener wraps a net.Listener to record whether Close was called
+// without relying on re-binding a released OS ephemeral port (which races
+// with parallel test processes sharing the host's ephemeral port pool).
+type observedListener struct {
+	net.Listener
+	closed atomic.Bool
+}
+
+func (l *observedListener) Close() error {
+	l.closed.Store(true)
+	return l.Listener.Close()
+}
+
+// observeListeners intercepts listenTCP for one test and returns a snapshot
+// helper reporting every listener created and whether it was closed.
+func observeListeners(t *testing.T) func() []*observedListener {
+	t.Helper()
+	orig := listenTCP
+	var mu sync.Mutex
+	var listeners []*observedListener
+	listenTCP = func(network, address string) (net.Listener, error) {
+		ln, err := orig(network, address)
+		if err != nil {
+			return nil, err
+		}
+		ol := &observedListener{Listener: ln}
+		mu.Lock()
+		listeners = append(listeners, ol)
+		mu.Unlock()
+		return ol, nil
+	}
+	t.Cleanup(func() { listenTCP = orig })
+	return func() []*observedListener {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]*observedListener, len(listeners))
+		copy(out, listeners)
+		return out
+	}
+}
+
+// assertServeExited verifies that the server's current Serve goroutine has
+// already exited (serveDone is closed) without blocking.
+func assertServeExited(t *testing.T, s *Server) {
+	t.Helper()
+	s.lnMu.Lock()
+	done := s.serveDone
+	s.lnMu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("Serve goroutine still running after Stop returned")
+	}
+}
+
 // TestStop_Idempotent: sciontool init stops the server from a deferred call
 // on every return path and again on normal shutdown, so a second Stop on a
 // started server, and Stop on a server that never started, must be safe and
-// leave the port free.
+// close the listener.
 func TestStop_Idempotent(t *testing.T) {
 	stubInterception(t, nil, nil)
 
 	t.Run("started", func(t *testing.T) {
-		port := freePort(t)
-		s := New(Config{Mode: modeBlock, Port: port})
+		getListeners := observeListeners(t)
+		s := New(Config{Mode: modeBlock, Port: 0})
 		if err := s.Start(context.Background()); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		s.Stop()
-		s.Stop()
-		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err != nil {
-			t.Fatalf("port %d still bound after two Stops: %v", port, err)
+		if s.Addr() == "" {
+			t.Fatal("Addr() = empty after Start")
 		}
-		_ = ln.Close()
+		s.Stop()
+		s.Stop()
+		assertServeExited(t, s)
+		lns := getListeners()
+		if len(lns) != 1 {
+			t.Fatalf("listen count = %d, want 1", len(lns))
+		}
+		if !lns[0].closed.Load() {
+			t.Fatalf("listener %s still open after two Stops", lns[0].Addr())
+		}
 	})
 
 	t.Run("never started", func(t *testing.T) {
-		s := New(Config{Mode: modeAssign, Port: freePort(t)})
+		s := New(Config{Mode: modeAssign, Port: 0})
 		s.Stop()
 		s.Stop()
 	})
@@ -154,32 +221,191 @@ func freePort(t *testing.T) int {
 	return port
 }
 
-// portFree reports whether 127.0.0.1:port can be bound right now.
-func portFree(t *testing.T, port int) bool {
-	t.Helper()
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		return false
-	}
-	_ = ln.Close()
-	return true
+// delayedCloseListener wraps a real TCP listener so that Close unblocks Accept
+// while Accept takes 50ms to unwind and close the underlying listener.
+// In Go 1.26, poll.FD.Close already waits for fd destruction and
+// http.Server.Shutdown waits on listenerGroup once Serve has registered its
+// listener; this wrapper pins that Stop does not return while an in-progress
+// Accept is still unwinding.
+type delayedCloseListener struct {
+	net.Listener
+	acceptEntered chan struct{}
+	enterOnce     sync.Once
+	closed        chan struct{}
+	closeOnce     sync.Once
+	acceptExited  atomic.Bool
+}
+
+func (l *delayedCloseListener) Accept() (net.Conn, error) {
+	l.enterOnce.Do(func() { close(l.acceptEntered) })
+	<-l.closed
+	time.Sleep(50 * time.Millisecond)
+	_ = l.Listener.Close()
+	l.acceptExited.Store(true)
+	return nil, net.ErrClosed
+}
+
+func (l *delayedCloseListener) Close() error {
+	l.closeOnce.Do(func() { close(l.closed) })
+	return nil
+}
+
+// TestStop_WaitsForServeToExit verifies that no Serve goroutine outlives Stop:
+// "accept in progress" pins that Stop waits while an active Accept is still
+// unwinding (covered by http.Server.Shutdown's listenerGroup wait), and
+// "immediate stop after start" guards the case where Stop runs before Serve
+// registers its listener with http.Server (covered by Server.serveWG.Wait).
+func TestStop_WaitsForServeToExit(t *testing.T) {
+	stubInterception(t, nil, nil)
+
+	t.Run("accept in progress", func(t *testing.T) {
+		origListen := listenTCP
+		var wrapped *delayedCloseListener
+		listenTCP = func(network, address string) (net.Listener, error) {
+			ln, err := origListen(network, address)
+			if err != nil {
+				return nil, err
+			}
+			wrapped = &delayedCloseListener{
+				Listener:      ln,
+				acceptEntered: make(chan struct{}),
+				closed:        make(chan struct{}),
+			}
+			return wrapped, nil
+		}
+		t.Cleanup(func() { listenTCP = origListen })
+
+		s := New(Config{Mode: modeBlock, Port: 0})
+		if err := s.Start(context.Background()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		t.Cleanup(func() {
+			if wrapped != nil {
+				_ = wrapped.Listener.Close()
+			}
+		})
+		if s.Addr() == "" {
+			t.Fatal("Addr() = empty after Start")
+		}
+		<-wrapped.acceptEntered
+
+		s.Stop()
+
+		if !wrapped.acceptExited.Load() {
+			t.Fatal("Stop returned before Serve goroutine exited Accept")
+		}
+		assertServeExited(t, s)
+	})
+
+	t.Run("immediate stop after start", func(t *testing.T) {
+		getListeners := observeListeners(t)
+		s := New(Config{Mode: modeBlock, Port: 0})
+		if err := s.Start(context.Background()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		s.Stop()
+		assertServeExited(t, s)
+		lns := getListeners()
+		if len(lns) != 1 || !lns[0].closed.Load() {
+			t.Fatalf("listener not closed after immediate Stop (count=%d)", len(lns))
+		}
+	})
 }
 
 // TestRestartHTTP_AfterStop: a health-check restart that runs after Stop
-// must not bind the port again.
+// must not bind the port again, and Stop must have closed the original
+// listener and waited for Serve to exit.
 func TestRestartHTTP_AfterStop(t *testing.T) {
 	stubInterception(t, nil, nil)
-	port := freePort(t)
-	s := New(Config{Mode: modeBlock, Port: port})
+	getListeners := observeListeners(t)
+	s := New(Config{Mode: modeBlock, Port: 0})
 	if err := s.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	addr := s.Addr()
+	if addr == "" {
+		t.Fatal("Addr() = empty after Start")
+	}
 	s.Stop()
+	assertServeExited(t, s)
 	if err := s.restartHTTP(context.Background()); !errors.Is(err, errRestartAfterStop) {
 		t.Fatalf("restartHTTP after Stop = %v, want errRestartAfterStop", err)
 	}
-	if !portFree(t, port) {
-		t.Fatalf("port %d bound after a restart following Stop", port)
+	lns := getListeners()
+	if len(lns) != 1 {
+		t.Fatalf("listen count = %d after restart following Stop, want 1", len(lns))
+	}
+	if !lns[0].closed.Load() {
+		t.Fatalf("listener %s still open after a restart following Stop", addr)
+	}
+	if _, err := lns[0].Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Accept on stopped listener %s = %v, want net.ErrClosed", addr, err)
+	}
+}
+
+// TestRestartHTTP_RebindsAndStopsCleanly verifies that restartHTTP on a
+// running server started on an ephemeral port cleanly shuts down the previous
+// listener, requests a rebind of the previously bound port, serves health
+// checks, and stops cleanly. The second listenTCP call binds :0 instead of
+// re-binding the released ephemeral port to avoid racing external processes
+// sharing the host's ephemeral port pool.
+func TestRestartHTTP_RebindsAndStopsCleanly(t *testing.T) {
+	stubInterception(t, nil, nil)
+	origListen := listenTCP
+	var mu sync.Mutex
+	var listeners []*observedListener
+	var requestedAddrs []string
+	listenTCP = func(network, address string) (net.Listener, error) {
+		mu.Lock()
+		requestedAddrs = append(requestedAddrs, address)
+		callNum := len(requestedAddrs)
+		mu.Unlock()
+		bindAddr := address
+		if callNum > 1 {
+			bindAddr = "127.0.0.1:0"
+		}
+		ln, err := origListen(network, bindAddr)
+		if err != nil {
+			return nil, err
+		}
+		ol := &observedListener{Listener: ln}
+		mu.Lock()
+		listeners = append(listeners, ol)
+		mu.Unlock()
+		return ol, nil
+	}
+	t.Cleanup(func() { listenTCP = origListen })
+
+	s := New(Config{Mode: modeBlock, Port: 0})
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(s.Stop)
+
+	addr := s.Addr()
+	if addr == "" {
+		t.Fatal("Addr() = empty after Start")
+	}
+	if err := s.restartHTTP(context.Background()); err != nil {
+		t.Fatalf("restartHTTP: %v", err)
+	}
+	mu.Lock()
+	lns := append([]*observedListener(nil), listeners...)
+	reqs := append([]string(nil), requestedAddrs...)
+	mu.Unlock()
+	if len(lns) != 2 {
+		t.Fatalf("listen count = %d, want 2", len(lns))
+	}
+	if !lns[0].closed.Load() {
+		t.Fatal("original listener still open after restartHTTP")
+	}
+	if got := reqs[1]; got != addr {
+		t.Fatalf("restartHTTP requested addr = %s, want %s", got, addr)
+	}
+	s.Stop()
+	assertServeExited(t, s)
+	if !lns[1].closed.Load() {
+		t.Fatal("restarted listener still open after Stop")
 	}
 }
 
@@ -187,12 +413,12 @@ func TestRestartHTTP_AfterStop(t *testing.T) {
 // before binding or installing any interception.
 func TestStart_AfterStop(t *testing.T) {
 	redirectCalled, blockCalled := stubInterception(t, nil, nil)
+	getListeners := observeListeners(t)
 	orig := startBeforeServeHook
 	startBeforeServeHook = func(*Server) { t.Error("Start went past its entry check on a stopped server") }
 	t.Cleanup(func() { startBeforeServeHook = orig })
 
-	port := freePort(t)
-	s := New(Config{Mode: modeBlock, Port: port})
+	s := New(Config{Mode: modeBlock, Port: 0})
 	s.Stop()
 	if err := s.Start(context.Background()); !errors.Is(err, errStartAfterStop) {
 		t.Fatalf("Start after Stop = %v, want errStartAfterStop", err)
@@ -200,8 +426,11 @@ func TestStart_AfterStop(t *testing.T) {
 	if *redirectCalled || *blockCalled {
 		t.Errorf("interception attempted on a stopped server (redirect %v, block %v)", *redirectCalled, *blockCalled)
 	}
-	if !portFree(t, port) {
-		t.Fatalf("port %d bound by Start on a stopped server", port)
+	if lns := getListeners(); len(lns) != 0 {
+		t.Fatalf("Start on a stopped server opened %d listener(s), want 0", len(lns))
+	}
+	if got := s.Addr(); got != "" {
+		t.Fatalf("Addr() = %q on a stopped server, want empty", got)
 	}
 }
 
@@ -210,17 +439,24 @@ func TestStart_AfterStop(t *testing.T) {
 // startBeforeServeHook) makes Start refuse and release the port.
 func TestStart_StopBeforeServe_Backstop(t *testing.T) {
 	stubInterception(t, nil, nil)
+	getListeners := observeListeners(t)
 	orig := startBeforeServeHook
 	startBeforeServeHook = func(s *Server) { s.Stop() }
 	t.Cleanup(func() { startBeforeServeHook = orig })
 
-	port := freePort(t)
-	s := New(Config{Mode: modeBlock, Port: port})
+	s := New(Config{Mode: modeBlock, Port: 0})
 	if err := s.Start(context.Background()); !errors.Is(err, errStartAfterStop) {
 		t.Fatalf("Start with a Stop before serve = %v, want errStartAfterStop", err)
 	}
-	if !portFree(t, port) {
-		t.Fatalf("port %d still bound after the backstop refused", port)
+	lns := getListeners()
+	if len(lns) != 1 {
+		t.Fatalf("listen count = %d, want 1", len(lns))
+	}
+	if !lns[0].closed.Load() {
+		t.Fatalf("listener %s still open after the backstop refused", lns[0].Addr())
+	}
+	if _, err := lns[0].Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Accept on closed backstop listener = %v, want net.ErrClosed", err)
 	}
 }
 
@@ -298,10 +534,9 @@ func TestProbeHandler_ExactPathEveryMode(t *testing.T) {
 
 func TestStart_RuntimeSourceSkipsInContainerInterception(t *testing.T) {
 	redirectCalled, blockCalled := stubInterception(t, errors.New("should not run"), errors.New("should not run"))
-	port := freePort(t)
 	s := New(Config{
 		Mode:                 modeBlock,
-		Port:                 port,
+		Port:                 0,
 		InterceptionRequired: true,
 		InterceptionSource:   InterceptionSourceRuntime,
 	})
