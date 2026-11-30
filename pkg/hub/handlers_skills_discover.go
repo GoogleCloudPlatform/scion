@@ -224,7 +224,16 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, msg, nil)
 		return
 	}
-	if src.Ref == "" || (src.Repo.Provider == scm.GitLab && strings.Contains(u.Path, "/-/blob/")) {
+	hasDirPath := false
+	switch src.Repo.Provider {
+	case scm.GitHub:
+		hasDirPath = strings.Contains(u.Path, "/tree/")
+	case scm.GitLab:
+		hasDirPath = strings.Contains(u.Path, "/-/tree/")
+	default:
+		hasDirPath = src.Ref != ""
+	}
+	if !hasDirPath {
 		msg := "sourceUrl must point to a directory in a GitHub repository " +
 			"(e.g. https://github.com/org/repo/tree/main/skills)"
 		if multiProvider {
