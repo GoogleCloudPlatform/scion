@@ -791,45 +791,92 @@ func main() {
 		committedAt:    tCommit,
 	})
 
-	sandboxExec, err := trajectory.NewSandboxExecutor(trajectory.SandboxExecutorConfig{
-		HomeDir:             jobWorkDir,
-		AllowCurrentNonRoot: true,
-		SelfExe:             sciontoolBin,
-	})
-	if err != nil {
-		t.Fatalf("NewSandboxExecutor: %v", err)
+	// Ensure any escapee spawned on non-Linux hosts (where PR_SET_CHILD_SUBREAPER
+	// is unavailable) is killed before test teardown.
+	killEscapee := func() {
+		raw, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || pid <= 0 {
+			return
+		}
+		if proc, err := os.FindProcess(pid); err == nil {
+			_ = proc.Kill()
+		}
+	}
+	t.Cleanup(killEscapee)
+
+	var markerPath string
+	if runtime.GOOS == "linux" {
+		// Run through the isolated --single-run worker helper so
+		// PR_SET_CHILD_SUBREAPER and killAndReapAllDescendants reap the setsid
+		// escapee before deferred os.RemoveAll(runDir) runs.
+		testExe, err := os.Executable()
+		if err != nil {
+			t.Fatalf("os.Executable: %v", err)
+		}
+		cmd := exec.Command(testExe, "-test.v", "-test.run=^TestHelperSingleRunWorkerProcess$")
+		cmd.Env = append(os.Environ(),
+			"CONVJOB_TEST_HELPER_WORKER=1",
+			"CONVJOB_HELPER_STORE="+storeRoot,
+			"CONVJOB_HELPER_HUB="+hubID,
+			"CONVJOB_HELPER_RUNKEY=proj-p/ag-1/run-probe",
+			"CONVJOB_HELPER_PV=antigravity-1",
+			"CONVJOB_HELPER_HARNESS=antigravity",
+			"CONVJOB_HELPER_SCIONTOOL="+sciontoolBin,
+			"CONVJOB_HELPER_CONVBIN="+probeBin,
+			"CONVJOB_HELPER_WORKDIR="+jobWorkDir,
+			"CONVJOB_HELPER_PID_FILE="+pidFile,
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("single-run worker helper failed: %v\n%s", err, string(out))
+		}
+		markerPath = l1.CompletionMarkerObjectPath(hubID, "proj-p", "ag-1", "run-probe", "antigravity-1", 1)
+	} else {
+		sandboxExec, err := trajectory.NewSandboxExecutor(trajectory.SandboxExecutorConfig{
+			HomeDir:             jobWorkDir,
+			AllowCurrentNonRoot: true,
+			SelfExe:             sciontoolBin,
+		})
+		if err != nil {
+			t.Fatalf("NewSandboxExecutor: %v", err)
+		}
+
+		sum, err := Run(context.Background(), Options{
+			Storage:                 loc,
+			HubID:                   hubID,
+			BaseURI:                 "file://" + filepath.Join(storeRoot, hubID),
+			WorkDir:                 jobWorkDir,
+			Settle:                  0,
+			SettleSet:               true,
+			Now:                     func() time.Time { return tCommit.Add(4 * time.Hour) },
+			Executor:                sandboxExec,
+			InProcess:               true,
+			ParserVersion:           "antigravity-1",
+			SupportedParserVersions: map[string][]string{"antigravity": {"antigravity-1"}},
+			ConverterCommand: func(harness, parserVersion string) ([]string, error) {
+				return []string{probeBin}, nil
+			},
+		})
+		killEscapee()
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if sum.ConvertedRuns != 1 || sum.ParseFailedRuns != 0 {
+			t.Fatalf("expected 1 converted run, got %+v", sum)
+		}
+		if sum.Runs[0].UsageRecordCount != 1 {
+			t.Fatalf("expected UsageRecordCount=1, got %d", sum.Runs[0].UsageRecordCount)
+		}
+		markerPath = sum.Runs[0].MarkerPath
 	}
 
-	sum, err := Run(context.Background(), Options{
-		Storage:                 loc,
-		HubID:                   hubID,
-		BaseURI:                 "file://" + filepath.Join(storeRoot, hubID),
-		WorkDir:                 jobWorkDir,
-		Settle:                  0,
-		SettleSet:               true,
-		Now:                     func() time.Time { return tCommit.Add(4 * time.Hour) },
-		Executor:                sandboxExec,
-		InProcess:               true,
-		ParserVersion:           "antigravity-1",
-		SupportedParserVersions: map[string][]string{"antigravity": {"antigravity-1"}},
-		ConverterCommand: func(harness, parserVersion string) ([]string, error) {
-			return []string{probeBin}, nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("Run failed: %v", err)
-	}
-	if sum.ConvertedRuns != 1 || sum.ParseFailedRuns != 0 {
-		t.Fatalf("expected 1 converted run, got %+v", sum)
-	}
-	if sum.Runs[0].UsageRecordCount != 1 {
-		t.Fatalf("expected UsageRecordCount=1, got %d", sum.Runs[0].UsageRecordCount)
-	}
-
-	// Even in InProcess mode (where killAndReapAllDescendants intentionally does
-	// not run; single-run worker reaping is tested in snapshot_security_linux_test.go),
-	// unlinked output FDs and parent-memory SHA-256 verification ensure nothing
-	// INJECTED can reach any published L1 object.
+	// Unlinked output FDs, parent-memory SHA-256 verification, and (on Linux)
+	// single-run descendant reaping ensure nothing INJECTED can reach any
+	// published L1 object.
 	l1Prefix := hubID + "/"
 	listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: l1Prefix})
 	if err != nil {
@@ -879,7 +926,7 @@ func main() {
 		if strings.Contains(obj.Name, "/atif/") && strings.HasSuffix(obj.Name, ".gz") {
 			sawATIF = true
 		}
-		if obj.Name == sum.Runs[0].MarkerPath {
+		if obj.Name == markerPath {
 			sawMarker = true
 		}
 	}
@@ -887,13 +934,16 @@ func main() {
 		t.Fatalf("expected usage chunk, ATIF object, and completion marker published (usage=%v atif=%v marker=%v)", sawUsageChunk, sawATIF, sawMarker)
 	}
 
-	// Verify jobWorkDir has no leftover stray files or run directories.
-	entries, err := os.ReadDir(jobWorkDir)
-	if err != nil {
-		t.Fatalf("readdir jobWorkDir: %v", err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("expected empty jobWorkDir after run, found %d leftover entries", len(entries))
+	// On Linux, the single-run worker reaped the escapee before os.RemoveAll(runDir),
+	// so jobWorkDir must be completely empty.
+	if runtime.GOOS == "linux" {
+		entries, err := os.ReadDir(jobWorkDir)
+		if err != nil {
+			t.Fatalf("readdir jobWorkDir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected empty jobWorkDir after run, found %d leftover entries", len(entries))
+		}
 	}
 }
 
@@ -1073,10 +1123,25 @@ func TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete(t *testin
 	if sum.ConvertedRuns != 3 || sum.ParseFailedRuns != 2 {
 		t.Fatalf("expected 3 converted and 2 parse_failed runs, got %+v", sum)
 	}
+	if sum.SkippedCorruptGenerations != 3 {
+		t.Fatalf("expected summary SkippedCorruptGenerations=3 (1 on run-bad-sha-gen1, 2 on run-all-bad-sha), got %d", sum.SkippedCorruptGenerations)
+	}
 
 	statusByRun := make(map[string]RunOutcome, len(sum.Runs))
 	for _, r := range sum.Runs {
 		statusByRun[r.RunID] = r
+	}
+	if got := statusByRun["run-missing-last"].SkippedCorruptGenerations; got != 0 {
+		t.Errorf("run-missing-last SkippedCorruptGenerations = %d, want 0", got)
+	}
+	if got := statusByRun["run-missing-first"].SkippedCorruptGenerations; got != 0 {
+		t.Errorf("run-missing-first SkippedCorruptGenerations = %d, want 0", got)
+	}
+	if got := statusByRun["run-bad-sha-gen1"].SkippedCorruptGenerations; got != 1 {
+		t.Errorf("run-bad-sha-gen1 SkippedCorruptGenerations = %d, want 1", got)
+	}
+	if got := statusByRun["run-all-bad-sha"].SkippedCorruptGenerations; got != 2 {
+		t.Errorf("run-all-bad-sha SkippedCorruptGenerations = %d, want 2", got)
 	}
 	for _, okRun := range []string{"run-missing-last", "run-missing-first", "run-bad-sha-gen1"} {
 		if statusByRun[okRun].Status != RunStatusConverted {
@@ -1563,6 +1628,14 @@ func TestConvertJob_SnapshotBadFallbackGenerationSkipped(t *testing.T) {
 	}
 	if sum.ConvertedRuns != 2 || sum.ParseFailedRuns != 0 {
 		t.Fatalf("expected 2 converted runs skipping bad fallbacks, got %+v", sum)
+	}
+	if sum.SkippedCorruptGenerations != 2 {
+		t.Fatalf("expected summary SkippedCorruptGenerations=2, got %d", sum.SkippedCorruptGenerations)
+	}
+	for _, r := range sum.Runs {
+		if r.SkippedCorruptGenerations != 1 {
+			t.Errorf("%s SkippedCorruptGenerations = %d, want 1", r.RunID, r.SkippedCorruptGenerations)
+		}
 	}
 	obs1 := fakeConv.observedByRun["run-bad-fb-sha"]
 	if len(obs1) != 2 || obs1[0].Generation != 2 || obs1[1].Generation != 0 {

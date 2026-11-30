@@ -283,7 +283,11 @@ func convertRunIsolated(
 
 	// 1. Reassemble and verify contiguity, length bounds, and raw_sha256,
 	// reading strictly from the authoritative listed storage paths.
-	artifacts, err := reassembleSegments(ctx, store, snap.Segments, spoolDir, cfg.maxSnapshotGenerations)
+	artifacts, skippedCorruptGens, err := reassembleSegments(ctx, store, snap.Segments, spoolDir, cfg.maxSnapshotGenerations)
+	outcome.SkippedCorruptGenerations = skippedCorruptGens
+	if skippedCorruptGens > 0 {
+		log.Printf("convjob: run=%s skipped_corrupt_generations=%d", snap.Key.RunID, skippedCorruptGens)
+	}
 	if err != nil {
 		if err := ctx.Err(); err != nil {
 			return outcome, FailureKindFatalCancel, "", err
@@ -1172,7 +1176,7 @@ func reassembleSegments(
 	segments []VerifiedSegment,
 	spoolDir string,
 	maxSnapshotGens int,
-) ([]converterArtifact, error) {
+) ([]converterArtifact, int, error) {
 	if maxSnapshotGens <= 0 {
 		maxSnapshotGens = DefaultMaxSnapshotGenerations
 	}
@@ -1400,6 +1404,7 @@ func reassembleSegments(
 	}
 
 	artifacts := make([]converterArtifact, 0, len(groups))
+	skippedCorruptGens := 0
 	outIdx := 0
 	for _, path := range paths {
 		pathKeys := keysByPath[path]
@@ -1455,9 +1460,10 @@ func reassembleSegments(
 					if firstManifestErr == nil {
 						firstManifestErr = genKindErr
 					}
+					skippedCorruptGens++
 					continue
 				}
-				return nil, genKindErr
+				return nil, skippedCorruptGens, genKindErr
 			}
 
 			snapshotMethod := segs[0].Manifest.SnapshotMethod
@@ -1475,6 +1481,7 @@ func reassembleSegments(
 					if firstManifestErr == nil {
 						firstManifestErr = mErr
 					}
+					skippedCorruptGens++
 				}
 				if segs[0].Manifest.ArtifactSize == nil || *segs[0].Manifest.ArtifactSize < 0 {
 					recordManifestErr(permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing valid artifact_size", artifactKind, k.path, k.gen)))
@@ -1539,7 +1546,7 @@ func reassembleSegments(
 				sawJSONL = true
 				if segs[0].Manifest.ArtifactSize != nil {
 					if *segs[0].Manifest.ArtifactSize < 0 {
-						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d has negative artifact_size %d", k.path, k.gen, *segs[0].Manifest.ArtifactSize))
+						return nil, skippedCorruptGens, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d has negative artifact_size %d", k.path, k.gen, *segs[0].Manifest.ArtifactSize))
 					}
 					wantArtifactSize = *segs[0].Manifest.ArtifactSize
 					hasArtifactSize = true
@@ -1559,15 +1566,15 @@ func reassembleSegments(
 		}
 
 		if sawWholeFile && sawJSONL {
-			return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s mixes whole-file and jsonl_append artifact_kind across generations", path))
+			return nil, skippedCorruptGens, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s mixes whole-file and jsonl_append artifact_kind across generations", path))
 		}
 
 		if sawWholeFile {
 			if len(wholeFileComplete) == 0 {
 				if firstManifestErr != nil {
-					return nil, firstManifestErr
+					return nil, skippedCorruptGens, firstManifestErr
 				}
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no complete generation (latest gen %d incomplete)", path, latestWholeGen))
+				return nil, skippedCorruptGens, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no complete generation (latest gen %d incomplete)", path, latestWholeGen))
 			}
 			// wholeFileComplete is already ordered newest-first (descending Generation).
 			// Any generation (including the newest) that fails permanent
@@ -1587,9 +1594,10 @@ func reassembleSegments(
 						if firstVerifyErr == nil {
 							firstVerifyErr = err
 						}
+						skippedCorruptGens++
 						continue
 					}
-					return nil, err
+					return nil, skippedCorruptGens, err
 				}
 				outIdx++
 				kept++
@@ -1597,23 +1605,23 @@ func reassembleSegments(
 			}
 			if kept == 0 {
 				if firstVerifyErr != nil {
-					return nil, firstVerifyErr
+					return nil, skippedCorruptGens, firstVerifyErr
 				}
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no verified generation (latest gen %d failed)", path, latestWholeGen))
+				return nil, skippedCorruptGens, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no verified generation (latest gen %d failed)", path, latestWholeGen))
 			}
 		} else {
 			// Restore ascending generation order for jsonl_append.
 			for i := len(jsonlGroups) - 1; i >= 0; i-- {
 				art, err := reassembleOne(outIdx, jsonlGroups[i])
 				if err != nil {
-					return nil, err
+					return nil, skippedCorruptGens, err
 				}
 				outIdx++
 				artifacts = append(artifacts, art)
 			}
 		}
 	}
-	return artifacts, nil
+	return artifacts, skippedCorruptGens, nil
 }
 
 func buildTrajectoryURI(baseURI, objPath string) string {

@@ -128,7 +128,7 @@ Exit codes:
 	f.StringVar(&flags.parserVersion, "parser-version", "", "Override the registry parser_version (must be implemented by this binary)")
 	f.BoolVar(&flags.reconvert, "reconvert", false, "Ignore existing completion markers (writes remain create-if-absent with hash verification)")
 	f.IntVar(&flags.maxRuns, "max-runs", 0, "Maximum number of eligible runs to process in this invocation (0 = unlimited)")
-	f.StringVar(&flags.workDir, "work-dir", "", "Scratch directory for per-run spooling (default $TMPDIR; on Cloud Run gen2 /tmp is in-memory and counts against container memory)")
+	f.StringVar(&flags.workDir, "work-dir", "", "Scratch directory for per-run spooling (default $TMPDIR; on Cloud Run gen2 /tmp is in-memory and counts against container memory; tmpfs, ext4, or xfs enables spool_mode=o_tmpfile, while overlayfs falls back to create_unlink)")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Discover and evaluate eligible runs without writing any objects")
 	f.StringVar(&flags.format, "format", "text", "Output summary format: text or json")
 	f.DurationVar(&flags.timeout, "timeout", convjob.DefaultConverterTimeout, "Per-run converter subprocess wall-clock timeout")
@@ -237,8 +237,12 @@ func writeTrajectoryConvertSummary(w io.Writer, summary *convjob.Summary, format
 		enc.SetIndent("", "  ")
 		return enc.Encode(summary)
 	}
-	_, err := fmt.Fprintf(w, "hub=%q discovered=%d converted=%d parse_failed=%d skipped=%d dry_run=%v\n",
+	summaryLine := fmt.Sprintf("hub=%q discovered=%d converted=%d parse_failed=%d skipped=%d dry_run=%v",
 		summary.HubID, summary.DiscoveredRuns, summary.ConvertedRuns, summary.ParseFailedRuns, summary.SkippedRuns, summary.DryRun)
+	if summary.SkippedCorruptGenerations > 0 {
+		summaryLine += fmt.Sprintf(" skipped_corrupt_generations=%d", summary.SkippedCorruptGenerations)
+	}
+	_, err := fmt.Fprintln(w, summaryLine)
 	if err != nil {
 		return err
 	}
@@ -271,6 +275,9 @@ func writeTrajectoryConvertSummary(w io.Writer, summary *convjob.Summary, format
 		}
 		if r.ChildPeakRSSBytes > 0 {
 			line += fmt.Sprintf(" child_peak_rss_bytes=%d", r.ChildPeakRSSBytes)
+		}
+		if r.SkippedCorruptGenerations > 0 {
+			line += fmt.Sprintf(" skipped_corrupt_generations=%d", r.SkippedCorruptGenerations)
 		}
 		if r.Error != "" {
 			line += fmt.Sprintf(" error=%q", r.Error)

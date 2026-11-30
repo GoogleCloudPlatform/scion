@@ -91,40 +91,54 @@ func TestHelperSingleRunWorkerProcess(t *testing.T) {
 		t.Fatalf("RunSingle status = %q (err=%s), want converted", res.Outcome.Status, res.Outcome.Error)
 	}
 
-	// Verify BEFORE this worker process exits that every escapee PID reported
-	// in the published ATIF output is already dead and reaped.
-	listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: hubID + "/"})
-	if err != nil {
-		t.Fatalf("list l1 objects: %v", err)
-	}
-	pidRe := regexp.MustCompile(`escaped_pid=(\d+)`)
+	// Verify BEFORE this worker process exits that the escapee PID is already
+	// dead and reaped. Callers may supply the PID either via a pid file
+	// (CONVJOB_HELPER_PID_FILE) or embedded in published ATIF output
+	// (escaped_pid=<N>).
 	foundPID := 0
-	for _, obj := range listed.Objects {
-		if !strings.Contains(obj.Name, "/atif/") || !strings.HasSuffix(obj.Name, ".gz") {
-			continue
-		}
-		rc, _, err := loc.Download(context.Background(), obj.Name)
+	if pidFile := os.Getenv("CONVJOB_HELPER_PID_FILE"); pidFile != "" {
+		raw, err := os.ReadFile(pidFile)
 		if err != nil {
-			t.Fatalf("download %s: %v", obj.Name, err)
+			t.Fatalf("read escapee pid file %s: %v", pidFile, err)
 		}
-		gz, err := gzip.NewReader(rc)
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || pid <= 0 {
+			t.Fatalf("invalid escapee pid %q: %v", string(raw), err)
+		}
+		foundPID = pid
+	} else {
+		listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: hubID + "/"})
 		if err != nil {
+			t.Fatalf("list l1 objects: %v", err)
+		}
+		pidRe := regexp.MustCompile(`escaped_pid=(\d+)`)
+		for _, obj := range listed.Objects {
+			if !strings.Contains(obj.Name, "/atif/") || !strings.HasSuffix(obj.Name, ".gz") {
+				continue
+			}
+			rc, _, err := loc.Download(context.Background(), obj.Name)
+			if err != nil {
+				t.Fatalf("download %s: %v", obj.Name, err)
+			}
+			gz, err := gzip.NewReader(rc)
+			if err != nil {
+				_ = rc.Close()
+				t.Fatalf("gzip %s: %v", obj.Name, err)
+			}
+			body, err := io.ReadAll(gz)
+			_ = gz.Close()
 			_ = rc.Close()
-			t.Fatalf("gzip %s: %v", obj.Name, err)
+			if err != nil {
+				t.Fatalf("read %s: %v", obj.Name, err)
+			}
+			if m := pidRe.FindSubmatch(body); len(m) == 2 {
+				pid, _ := strconv.Atoi(string(m[1]))
+				foundPID = pid
+			}
 		}
-		body, err := io.ReadAll(gz)
-		_ = gz.Close()
-		_ = rc.Close()
-		if err != nil {
-			t.Fatalf("read %s: %v", obj.Name, err)
+		if foundPID <= 0 {
+			t.Fatalf("did not find escaped_pid=<N> in published ATIF output")
 		}
-		if m := pidRe.FindSubmatch(body); len(m) == 2 {
-			pid, _ := strconv.Atoi(string(m[1]))
-			foundPID = pid
-		}
-	}
-	if foundPID <= 0 {
-		t.Fatalf("did not find escaped_pid=<N> in published ATIF output")
 	}
 	if _, statErr := os.Stat(fmt.Sprintf("/proc/%d", foundPID)); !os.IsNotExist(statErr) {
 		t.Fatalf("escaped descendant pid %d is STILL ALIVE after RunSingle returned", foundPID)

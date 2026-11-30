@@ -180,29 +180,30 @@ type Options struct {
 
 // RunOutcome describes the result of evaluating or converting one run.
 type RunOutcome struct {
-	ProjectID             string `json:"project_id"`
-	AgentID               string `json:"agent_id"`
-	RunID                 string `json:"run_id"`
-	Harness               string `json:"harness"`
-	ParserVersion         string `json:"parser_version,omitempty"`
-	InventorySeq          int    `json:"inventory_seq"`
-	DT                    string `json:"dt,omitempty"`
-	Status                string `json:"status"`
-	UsageRecordCount      int    `json:"usage_record_count,omitempty"`
-	SessionCount          int    `json:"session_count,omitempty"`
-	ObjectsWritten        int    `json:"objects_written,omitempty"`
-	ObjectsVerified       int    `json:"objects_verified,omitempty"`
-	PeakRSSBytes          int64  `json:"peak_rss_bytes,omitempty"`
-	ChildPeakRSSBytes     int64  `json:"child_peak_rss_bytes,omitempty"`
-	AttributionConflicts  int    `json:"attribution_conflicts,omitempty"`
-	AttributionIncomplete bool   `json:"attribution_incomplete,omitempty"`
-	DroppedLines          int    `json:"dropped_lines,omitempty"`
-	FirstDropError        string `json:"first_drop_error,omitempty"`
-	StrippedDimensions    int    `json:"stripped_dimensions,omitempty"`
-	DuplicateUsageMerged  int    `json:"duplicate_usage_merged,omitempty"`
-	SpoolMode             string `json:"spool_mode,omitempty"`
-	MarkerPath            string `json:"marker_path,omitempty"`
-	Error                 string `json:"error,omitempty"`
+	ProjectID                 string `json:"project_id"`
+	AgentID                   string `json:"agent_id"`
+	RunID                     string `json:"run_id"`
+	Harness                   string `json:"harness"`
+	ParserVersion             string `json:"parser_version,omitempty"`
+	InventorySeq              int    `json:"inventory_seq"`
+	DT                        string `json:"dt,omitempty"`
+	Status                    string `json:"status"`
+	UsageRecordCount          int    `json:"usage_record_count,omitempty"`
+	SessionCount              int    `json:"session_count,omitempty"`
+	ObjectsWritten            int    `json:"objects_written,omitempty"`
+	ObjectsVerified           int    `json:"objects_verified,omitempty"`
+	PeakRSSBytes              int64  `json:"peak_rss_bytes,omitempty"`
+	ChildPeakRSSBytes         int64  `json:"child_peak_rss_bytes,omitempty"`
+	AttributionConflicts      int    `json:"attribution_conflicts,omitempty"`
+	AttributionIncomplete     bool   `json:"attribution_incomplete,omitempty"`
+	DroppedLines              int    `json:"dropped_lines,omitempty"`
+	FirstDropError            string `json:"first_drop_error,omitempty"`
+	StrippedDimensions        int    `json:"stripped_dimensions,omitempty"`
+	DuplicateUsageMerged      int    `json:"duplicate_usage_merged,omitempty"`
+	SkippedCorruptGenerations int    `json:"skipped_corrupt_generations,omitempty"`
+	SpoolMode                 string `json:"spool_mode,omitempty"`
+	MarkerPath                string `json:"marker_path,omitempty"`
+	Error                     string `json:"error,omitempty"`
 }
 
 // ProjectError records a transient storage listing error for a single project
@@ -221,15 +222,16 @@ type ProjectError struct {
 // not grow with hub history. Runs retains entries for converted, parse_failed,
 // skipped_unsettled, skipped_max_runs, and dry_run outcomes.
 type Summary struct {
-	HubID           string         `json:"hub_id"`
-	DryRun          bool           `json:"dry_run"`
-	DiscoveredRuns  int            `json:"discovered_runs"`
-	ConvertedRuns   int            `json:"converted_runs"`
-	ParseFailedRuns int            `json:"parse_failed_runs"`
-	SkippedRuns     int            `json:"skipped_runs"`
-	SkipCounts      map[string]int `json:"skip_counts,omitempty"`
-	ProjectErrors   []ProjectError `json:"project_errors,omitempty"`
-	Runs            []RunOutcome   `json:"runs"`
+	HubID                     string         `json:"hub_id"`
+	DryRun                    bool           `json:"dry_run"`
+	DiscoveredRuns            int            `json:"discovered_runs"`
+	ConvertedRuns             int            `json:"converted_runs"`
+	ParseFailedRuns           int            `json:"parse_failed_runs"`
+	SkippedRuns               int            `json:"skipped_runs"`
+	SkippedCorruptGenerations int            `json:"skipped_corrupt_generations,omitempty"`
+	SkipCounts                map[string]int `json:"skip_counts,omitempty"`
+	ProjectErrors             []ProjectError `json:"project_errors,omitempty"`
+	Runs                      []RunOutcome   `json:"runs"`
 }
 
 func (s *Summary) recordRoutineSkip(status string) {
@@ -675,6 +677,7 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 			default:
 				summary.SkippedRuns++
 			}
+			summary.SkippedCorruptGenerations += outcome.SkippedCorruptGenerations
 			summary.Runs = append(summary.Runs, outcome)
 			return nil
 		})
