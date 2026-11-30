@@ -122,3 +122,77 @@ jobs:
           name: race-detection-hub-results
           path: race-detection-hub-output.txt
           retention-days: 30
+
+  race-detection-extras:
+    name: Race Detection — extras modules (reporting only)
+    if: ${{ (github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: 'go.mod'
+          # No Go cache (ptone/scion#4251): avoid evicting main caches.
+          cache: false
+      - name: Run extras module tests with race detector
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -o pipefail
+          # Same exclusion as .github/workflows/extras-ci.yml:
+          # extras/agent-viz requires a Vite web build for go:embed dist/*.
+          EXCLUDED_MODULES="extras/agent-viz"
+          ALL_MODULES=$(find extras -maxdepth 2 -name go.mod -printf '%h\n' | sort)
+          if [ -z "$ALL_MODULES" ]; then
+            echo "::error::No extras modules discovered"
+            exit 1
+          fi
+          {
+            rc=0
+            for mod in $ALL_MODULES; do
+              if printf '%s\n' $EXCLUDED_MODULES | grep -qxF "$mod"; then
+                echo "=== SKIP $mod (explicitly excluded: requires non-Go build step) ==="
+                continue
+              fi
+              echo "=== Testing $mod with -race ==="
+              if ! (cd "$mod" && go test -race -count=1 -timeout 20m ./...); then
+                echo "::warning::Race or test failure in $mod"
+                rc=1
+              fi
+            done
+            exit "$rc"
+          } 2>&1 | tee race-detection-extras-output.txt
+      - name: Summarize race findings
+        if: always()
+        run: |
+          echo "## Race Detection Results — extras/* Modules" >> "$GITHUB_STEP_SUMMARY"
+          RACES=$(grep -c "^WARNING: DATA RACE" race-detection-extras-output.txt 2>/dev/null || true)
+          FAILS=$(grep -c "^--- FAIL:" race-detection-extras-output.txt 2>/dev/null || true)
+          RACES=${RACES:-0}
+          FAILS=${FAILS:-0}
+          echo "- Data races found: ${RACES}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Test failures: ${FAILS}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RACES" -gt 0 ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "Race details are in the uploaded artifact." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$RACES" -eq 0 ] && [ "$FAILS" -eq 0 ]; then
+            echo "All testable extras modules passed with race detector enabled." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "---" >> "$GITHUB_STEP_SUMMARY"
+          echo "_Scope: all extras/* Go modules except extras/agent-viz (requires Vite web build)._" >> "$GITHUB_STEP_SUMMARY"
+          echo "_The Go race detector instruments shared-memory access in exercised code paths only._" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload race detection results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: race-detection-extras-results
+          path: race-detection-extras-output.txt
+          retention-days: 30

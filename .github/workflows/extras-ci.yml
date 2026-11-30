@@ -284,3 +284,109 @@ jobs:
           TEST_REQUIRE_DATABASE: "1"
         run: |
           ./scripts/run-integration-ci.sh
+
+  telegram-postgres-integration:
+    name: extras/scion-telegram PostgreSQL Integration
+    if: ${{ (github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # Pulled through the Google Docker Hub mirror to avoid the Docker Hub unauthenticated pull limit (ptone/scion#4147).
+        image: mirror.gcr.io/library/postgres:16
+        env:
+          POSTGRES_USER: scion
+          POSTGRES_PASSWORD: scion
+          POSTGRES_DB: telegram_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+          --tmpfs /var/lib/postgresql/data
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: 'extras/scion-telegram/go.mod'
+          # No Go cache (see build-and-test above).
+          cache: false
+
+      - name: Run PostgreSQL Tests
+        working-directory: extras/scion-telegram
+        env:
+          TELEGRAM_TEST_POSTGRES_URL: postgres://scion:scion@127.0.0.1:5432/telegram_test?sslmode=disable
+        run: |
+          set -o pipefail
+          go test -v -count=1 ./... -run '^(TestPostgres_|TestMigrateSQLiteToPostgres)' 2>&1 | tee pg-test-output.txt
+          RUN_COUNT=$(grep -cF '=== RUN' pg-test-output.txt || true)
+          SKIP_COUNT=$(grep -cF -- '--- SKIP:' pg-test-output.txt || true)
+          echo "Tests executed: $RUN_COUNT, skipped: $SKIP_COUNT"
+          if [ "$RUN_COUNT" -eq 0 ]; then
+            echo "::error::Zero PostgreSQL tests ran in extras/scion-telegram"
+            exit 1
+          fi
+          if [ "$SKIP_COUNT" -gt 0 ]; then
+            echo "::error::$SKIP_COUNT PostgreSQL test(s) skipped in extras/scion-telegram"
+            exit 1
+          fi
+
+  discord-postgres-integration:
+    name: extras/scion-discord PostgreSQL Integration
+    if: ${{ (github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # Pulled through the Google Docker Hub mirror to avoid the Docker Hub unauthenticated pull limit (ptone/scion#4147).
+        image: mirror.gcr.io/library/postgres:16
+        env:
+          POSTGRES_USER: scion
+          POSTGRES_PASSWORD: scion
+          POSTGRES_DB: discord_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+          --tmpfs /var/lib/postgresql/data
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: 'extras/scion-discord/go.mod'
+          # No Go cache (see build-and-test above).
+          cache: false
+
+      - name: Run Integration Tests
+        working-directory: extras/scion-discord
+        env:
+          SCION_TEST_POSTGRES_URL: postgres://scion:scion@127.0.0.1:5432/discord_test?sslmode=disable
+        run: |
+          set -o pipefail
+          go test -tags integration -v -count=1 ./... -run '^(TestAdvisoryLock_|TestPostgres_|TestMigrateSQLiteToPostgres)' 2>&1 | tee pg-test-output.txt
+          RUN_COUNT=$(grep -cF '=== RUN' pg-test-output.txt || true)
+          SKIP_COUNT=$(grep -cF -- '--- SKIP:' pg-test-output.txt || true)
+          echo "Tests executed: $RUN_COUNT, skipped: $SKIP_COUNT"
+          if [ "$RUN_COUNT" -eq 0 ]; then
+            echo "::error::Zero PostgreSQL integration tests ran in extras/scion-discord"
+            exit 1
+          fi
+          if [ "$SKIP_COUNT" -gt 0 ]; then
+            echo "::error::$SKIP_COUNT PostgreSQL integration test(s) skipped in extras/scion-discord"
+            exit 1
+          fi
