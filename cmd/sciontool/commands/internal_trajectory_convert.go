@@ -16,7 +16,6 @@ package commands
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +40,7 @@ type trajectoryConvertRequest struct {
 	Mode             string                      `json:"mode"` // ignored (contract-v2/v3)
 	Run              trajectoryConvertRunInfo    `json:"run"`
 	Artifacts        []trajectoryConvertArtifact `json:"artifacts"`
+	WorkDir          string                      `json:"work_dir,omitempty"`
 	State            json.RawMessage             `json:"state"`
 }
 
@@ -53,7 +53,9 @@ type trajectoryConvertArtifact struct {
 	Key            string `json:"key"`
 	Path           string `json:"path"`
 	Kind           string `json:"kind"`
+	SnapshotMethod string `json:"snapshot_method,omitempty"`
 	Generation     int    `json:"generation"`
+	Size           int64  `json:"size,omitempty"`
 	ParsedOffset   int64  `json:"parsed_offset"`
 	EndOffset      int64  `json:"end_offset"`
 	FileOffsetBase int64  `json:"file_offset_base"`
@@ -67,34 +69,6 @@ type parsedOffsetsLine struct {
 type stateLine struct {
 	Type  string         `json:"type"`
 	State map[string]any `json:"state"`
-}
-
-// lastNewlineTracker wraps an io.Reader and tracks the byte offset immediately
-// after the last '\n' consumed, so parsed_offsets always sits on a line
-// boundary and excludes any ignored partial trailing line (O4).
-type lastNewlineTracker struct {
-	r              io.Reader
-	baseOffset     int64
-	bytesRead      int64
-	lastNewlineEnd int64
-}
-
-func (t *lastNewlineTracker) Read(p []byte) (int, error) {
-	n, err := t.r.Read(p)
-	if n > 0 {
-		if idx := bytes.LastIndexByte(p[:n], '\n'); idx >= 0 {
-			t.lastNewlineEnd = t.baseOffset + t.bytesRead + int64(idx) + 1
-		}
-		t.bytesRead += int64(n)
-	}
-	return n, err
-}
-
-func (t *lastNewlineTracker) ParsedOffset() int64 {
-	if t.lastNewlineEnd > 0 {
-		return t.lastNewlineEnd
-	}
-	return t.baseOffset
 }
 
 func newInternalTrajectoryConvertCmd() *cobra.Command {
@@ -159,7 +133,7 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 		gen int
 	}
 	files := make([]convert.File, 0, len(req.Artifacts))
-	trackers := make(map[trackerKey]*lastNewlineTracker, len(req.Artifacts))
+	trackers := make(map[trackerKey]*convert.SeekableLineTracker, len(req.Artifacts))
 	var opened []*os.File
 	defer func() {
 		for _, f := range opened {
@@ -177,15 +151,22 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 		}
 		opened = append(opened, f)
 
-		tracker := &lastNewlineTracker{
-			r:          f,
-			baseOffset: art.FileOffsetBase,
-		}
+		tracker := convert.NewSeekableLineTracker(f, art.FileOffsetBase)
 		trackers[trackerKey{key: art.Key, gen: art.Generation}] = tracker
+
+		size := art.Size
+		if size <= 0 {
+			if info, statErr := f.Stat(); statErr == nil {
+				size = info.Size()
+			}
+		}
 
 		files = append(files, convert.File{
 			NativeRelativePath: art.Key,
+			Kind:               art.Kind,
+			SnapshotMethod:     art.SnapshotMethod,
 			Generation:         art.Generation,
+			Size:               size,
 			Reader:             tracker,
 			EndOffset:          art.EndOffset,
 		})
@@ -214,6 +195,7 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 		HarnessVersion: req.HarnessVersion,
 		RunID:          req.Run.RunID,
 		AgentID:        req.Run.AgentID,
+		WorkDir:        req.WorkDir,
 	}
 
 	err := conv.Convert(cmd.Context(), in, func(rec convert.Record) error {

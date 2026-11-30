@@ -16,7 +16,10 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -519,5 +522,119 @@ func TestInternalTrajectoryConvert_SpecConvertersAreRegistered(t *testing.T) {
 			t.Errorf("converter %q parser_version %q does not match telemetrycontract ConverterParserVersion %q",
 				h, c.ParserVersion(), spec.ConverterParserVersion)
 		}
+	}
+}
+
+type seekSnapshotProbeConverter struct {
+	harness string
+	pv      string
+	seenIn  convert.Input
+	pass1   []byte
+	pass2   []byte
+}
+
+func (c *seekSnapshotProbeConverter) Harness() string       { return c.harness }
+func (c *seekSnapshotProbeConverter) ParserVersion() string { return c.pv }
+func (c *seekSnapshotProbeConverter) Convert(_ context.Context, in convert.Input, _ func(convert.Record) error) error {
+	c.seenIn = in
+	if len(in.Files) != 1 {
+		return fmt.Errorf("got %d files, want 1", len(in.Files))
+	}
+	rs, ok := in.Files[0].Reader.(io.ReadSeeker)
+	if !ok {
+		return fmt.Errorf("convert.File.Reader does not implement io.ReadSeeker (got %T)", in.Files[0].Reader)
+	}
+	var err error
+	c.pass1, err = io.ReadAll(rs)
+	if err != nil {
+		return fmt.Errorf("pass1 read: %w", err)
+	}
+	if pos, err := rs.Seek(0, io.SeekStart); err != nil || pos != 0 {
+		return fmt.Errorf("seek back to 0: pos=%d err=%v", pos, err)
+	}
+	c.pass2, err = io.ReadAll(rs)
+	if err != nil {
+		return fmt.Errorf("pass2 read: %w", err)
+	}
+	return nil
+}
+
+func TestInternalTrajectoryConvert_SeekableReaderAndSnapshotFields(t *testing.T) {
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "conv-work")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatalf("mkdir workDir: %v", err)
+	}
+	payload := []byte("first-line\nsecond-line\ntrailing-partial")
+	snapPath := filepath.Join(dir, "0000.raw")
+	if err := os.WriteFile(snapPath, payload, 0o600); err != nil {
+		t.Fatalf("write payload: %v", err)
+	}
+
+	probe := &seekSnapshotProbeConverter{harness: "seekprobe", pv: "seekprobe-1"}
+	t.Cleanup(convert.RegisterTemporary(probe))
+
+	req := trajectoryConvertRequest{
+		InterfaceVersion: 1,
+		Harness:          "seekprobe",
+		ParserVersion:    "seekprobe-1",
+		Run:              trajectoryConvertRunInfo{RunID: "run-seek", AgentID: "agent-seek"},
+		WorkDir:          workDir,
+		Artifacts: []trajectoryConvertArtifact{
+			{
+				Key:            ".probe/state.vscdb",
+				Path:           snapPath,
+				Kind:           telemetrycontract.TrajectoryArtifactKindSnapshot,
+				SnapshotMethod: telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+				Generation:     3,
+				Size:           int64(len(payload)),
+				EndOffset:      int64(len(payload)),
+				FileOffsetBase: 10,
+			},
+		},
+		State: json.RawMessage(`{}`),
+	}
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal req: %v", err)
+	}
+
+	cmd := newInternalTrajectoryConvertCmd()
+	cmd.SetIn(bytes.NewReader(reqBytes))
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"--harness", "seekprobe", "--parser-version", "seekprobe-1"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute trajectory-convert: %v", err)
+	}
+
+	if !bytes.Equal(probe.pass1, payload) || !bytes.Equal(probe.pass2, payload) {
+		t.Fatalf("two-pass seek read mismatch: pass1=%q pass2=%q want=%q", probe.pass1, probe.pass2, payload)
+	}
+	if probe.seenIn.WorkDir != workDir {
+		t.Fatalf("Input.WorkDir = %q, want %q", probe.seenIn.WorkDir, workDir)
+	}
+	f := probe.seenIn.Files[0]
+	if f.Kind != telemetrycontract.TrajectoryArtifactKindSnapshot ||
+		f.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodRawCopyTar ||
+		f.Size != int64(len(payload)) ||
+		f.Generation != 3 {
+		t.Fatalf("unexpected File metadata: %+v", f)
+	}
+
+	// Confirm parsed_offsets still reflects the exact newline boundary (10 + len("first-line\nsecond-line\n") = 33).
+	var sawOffsets bool
+	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		var po parsedOffsetsLine
+		if err := json.Unmarshal([]byte(line), &po); err == nil && po.Type == "parsed_offsets" {
+			sawOffsets = true
+			if got := po.Offsets[".probe/state.vscdb"]; got != 10+int64(len("first-line\nsecond-line\n")) {
+				t.Fatalf("parsed_offsets = %d, want %d", got, 10+len("first-line\nsecond-line\n"))
+			}
+		}
+	}
+	if !sawOffsets {
+		t.Fatalf("missing parsed_offsets line in stdout:\n%s", stdout.String())
 	}
 }
