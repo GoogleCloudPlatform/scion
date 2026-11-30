@@ -191,7 +191,13 @@ func serveStandalone() {
 	defer rt.Stop()
 
 	// Open Telegram Postgres store.
-	telegramStore, err := telegram.NewPostgresStore(databaseURL)
+	dbMaxOpenConns := 0
+	if v := os.Getenv("DATABASE_MAX_OPEN_CONNS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			dbMaxOpenConns = n
+		}
+	}
+	telegramStore, err := telegram.NewPostgresStoreWithMaxConns(databaseURL, dbMaxOpenConns)
 	if err != nil {
 		log.Error("Failed to open Telegram Postgres store", "error", err)
 		os.Exit(1)
@@ -203,6 +209,9 @@ func serveStandalone() {
 	// Only the lock holder calls RegisterWebhook().
 	cfg := rt.Config()
 	cfg["database_url"] = databaseURL
+	if dbMaxOpenConns > 0 {
+		cfg["database_max_open_conns"] = strconv.Itoa(dbMaxOpenConns)
+	}
 	cfg["skip_set_webhook"] = "true"
 
 	// F8: Validate merged config rejects poll mode before forcing webhook.
@@ -219,6 +228,9 @@ func serveStandalone() {
 
 	rt.SetReconfigure(func(newCfg map[string]string) error {
 		newCfg["database_url"] = databaseURL
+		if dbMaxOpenConns > 0 {
+			newCfg["database_max_open_conns"] = strconv.Itoa(dbMaxOpenConns)
+		}
 		newCfg["skip_set_webhook"] = "true"
 		if v, ok := newCfg["inbound_mode"]; ok && strings.EqualFold(v, "poll") {
 			return fmt.Errorf("HA/standalone Telegram requires webhook mode; inbound_mode=poll rejected")

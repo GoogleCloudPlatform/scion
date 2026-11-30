@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -16,11 +17,42 @@ type postgresStore struct {
 	db *sql.DB
 }
 
+// DefaultPostgresMaxOpenConns is the default database/sql MaxOpenConns cap for
+// the Discord Postgres store (1 connection may be held by the HA advisory lock
+// plus concurrent queries).
+const DefaultPostgresMaxOpenConns = 5
+
+func parsePostgresMaxOpenConns(config map[string]string) int {
+	if v, ok := config["database_max_open_conns"]; ok && v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func applyPostgresPoolCaps(db *sql.DB, maxOpenConns int) {
+	// Treat <= 1 as unset: in HA mode TryAdvisoryLock pins one connection for
+	// the primary's lifetime, so a 1-connection pool self-deadlocks on queries.
+	if maxOpenConns <= 1 {
+		maxOpenConns = DefaultPostgresMaxOpenConns
+	}
+	db.SetMaxOpenConns(maxOpenConns)
+	db.SetMaxIdleConns(min(2, maxOpenConns))
+	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+}
+
 func NewPostgresStore(databaseURL string) (Store, error) {
+	return NewPostgresStoreWithMaxConns(databaseURL, 0)
+}
+
+func NewPostgresStoreWithMaxConns(databaseURL string, maxOpenConns int) (Store, error) {
 	db, err := sql.Open("pgx", databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("open postgres database: %w", err)
 	}
+	applyPostgresPoolCaps(db, maxOpenConns)
 
 	if err := db.Ping(); err != nil {
 		db.Close()

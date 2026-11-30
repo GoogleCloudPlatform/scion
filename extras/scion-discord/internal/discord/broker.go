@@ -386,7 +386,7 @@ func (b *DiscordBroker) Configure(config map[string]string) error {
 		dbDriver, hasDriver := config["database_driver"]
 		dbURL, hasURL := config["database_url"]
 		if hasDriver && dbDriver == "postgres" && hasURL && dbURL != "" {
-			store, err := NewPostgresStore(dbURL)
+			store, err := NewPostgresStoreWithMaxConns(dbURL, parsePostgresMaxOpenConns(config))
 			if err != nil {
 				return fmt.Errorf("init postgres store: %w", err)
 			}

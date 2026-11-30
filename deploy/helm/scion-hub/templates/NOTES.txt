@@ -257,27 +257,21 @@ CLOUD SQL
   DOES open. Do not budget with it as though it were an observation, and do not
   substitute it for S:
 
-    S_max = 2 * max(4, NumCPU) + 2
+    S_max = event_pool_max_conns + command_bus_max_conns + 2
+          = 8  (with defaults: 4 + 2 + 2)
 
   per replica, when database.driver is postgres. Its terms:
 
     - The Postgres event publisher's pool (NewPostgresEventPublisher,
-      pkg/hub/events_postgres.go) and the Postgres command bus's pool
-      (NewPostgresCommandBus, pkg/hub/command_bus.go). Both call
-      pgxpool.ParseConfig on this same DSN and neither overrides MaxConns -
-      applyEventPoolKeepalives sets only idle time and lifetime - and the DSN
-      the chart renders carries no pool_max_conns. So each defaults to
-      max(4, runtime.NumCPU()) (pgx v5.9.2, defaultMaxConns, pgxpool/pool.go).
+      pkg/hub/events_postgres.go), capped at server.database.event_pool_max_conns
+      (default 4), and the Postgres command bus's pool (NewPostgresCommandBus,
+      pkg/hub/command_bus.go), capped at server.database.command_bus_max_conns
+      (default 2). Override either through settings.extra if you need a
+      different cap.
     - One dedicated LISTEN connection each, outside those pools, held open for
       the process lifetime (PostgresEventPublisher.runListener and
       PostgresCommandBus.runListener). These
       two are not a maximum; they are always open.
-
-  NumCPU IS THE NODE'S CPU COUNT, NOT YOUR CPU LIMIT. The hub does not set
-  GOMAXPROCS and does not vendor automaxprocs, so a pod with a 500m limit on a
-  64-core node still reads 64. S_max there is 130 per replica, from a container
-  you sized at half a core. If you are on large nodes, this term dominates
-  everything else in the budget.
 
   WHY IT IS A CEILING AND NOT A COUNT: pgxpool opens connections on demand and
   closes them when idle, so a quiet hub sits far below this. How far below is

@@ -2589,6 +2589,18 @@
           "type": "integer",
           "description": "Maximum number of idle connections in the pool. For postgres a value of 1 or less takes the default (2). For sqlite a value of 0 or less takes the default (1)."
         },
+        "event_pool_max_conns": {
+          "type": "integer",
+          "description": "PostgreSQL only. Maximum connections in the event publisher pgxpool (default 4; 0 or less takes the default). The dedicated LISTEN connection is outside this pool. Ignored on SQLite."
+        },
+        "command_bus_max_conns": {
+          "type": "integer",
+          "description": "PostgreSQL only. Maximum connections in the command bus pgxpool (default 2; 0 or less takes the default). The dedicated LISTEN connection is outside this pool. Ignored on SQLite."
+        },
+        "plugin_max_open_conns": {
+          "type": "integer",
+          "description": "PostgreSQL only. Maximum open connections injected into hub-managed broker plugins as database_max_open_conns (default 5; 1 or less takes the default because HA plugins pin one connection for an advisory lock). Ignored on SQLite."
+        },
         "conn_max_lifetime": {
           "type": "string",
           "description": "Maximum time a connection may be reused (Go duration, e.g. '30m'). Empty takes the driver default (postgres: 30m; sqlite: unlimited). '0' means unlimited."

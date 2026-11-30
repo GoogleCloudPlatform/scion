@@ -2550,12 +2550,15 @@ func (t *V1RuntimeTargetConfig) KubernetesRuntimeConfig() V1RuntimeConfig {
 
 // V1DatabaseConfig holds database settings.
 type V1DatabaseConfig struct {
-	Driver          string `json:"driver,omitempty" yaml:"driver,omitempty" koanf:"driver"`
-	URL             string `json:"url,omitempty" yaml:"url,omitempty" koanf:"url"`
-	MaxOpenConns    int    `json:"max_open_conns,omitempty" yaml:"max_open_conns,omitempty" koanf:"max_open_conns"`
-	MaxIdleConns    int    `json:"max_idle_conns,omitempty" yaml:"max_idle_conns,omitempty" koanf:"max_idle_conns"`
-	ConnMaxLifetime string `json:"conn_max_lifetime,omitempty" yaml:"conn_max_lifetime,omitempty" koanf:"conn_max_lifetime"`
-	ConnMaxIdleTime string `json:"conn_max_idle_time,omitempty" yaml:"conn_max_idle_time,omitempty" koanf:"conn_max_idle_time"`
+	Driver             string `json:"driver,omitempty" yaml:"driver,omitempty" koanf:"driver"`
+	URL                string `json:"url,omitempty" yaml:"url,omitempty" koanf:"url"`
+	MaxOpenConns       int    `json:"max_open_conns,omitempty" yaml:"max_open_conns,omitempty" koanf:"max_open_conns"`
+	MaxIdleConns       int    `json:"max_idle_conns,omitempty" yaml:"max_idle_conns,omitempty" koanf:"max_idle_conns"`
+	EventPoolMaxConns  int    `json:"event_pool_max_conns,omitempty" yaml:"event_pool_max_conns,omitempty" koanf:"event_pool_max_conns"`
+	CommandBusMaxConns int    `json:"command_bus_max_conns,omitempty" yaml:"command_bus_max_conns,omitempty" koanf:"command_bus_max_conns"`
+	PluginMaxOpenConns int    `json:"plugin_max_open_conns,omitempty" yaml:"plugin_max_open_conns,omitempty" koanf:"plugin_max_open_conns"`
+	ConnMaxLifetime    string `json:"conn_max_lifetime,omitempty" yaml:"conn_max_lifetime,omitempty" koanf:"conn_max_lifetime"`
+	ConnMaxIdleTime    string `json:"conn_max_idle_time,omitempty" yaml:"conn_max_idle_time,omitempty" koanf:"conn_max_idle_time"`
 	// AllowShadowedSchema lets the hub start (and the maintenance commands
 	// that migrate its database run) on PostgreSQL when the migration would
 	// create a new table set that hides existing hub tables
@@ -5287,6 +5290,15 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		if v1.Database.MaxIdleConns != 0 {
 			gc.Database.MaxIdleConns = v1.Database.MaxIdleConns
 		}
+		if v1.Database.EventPoolMaxConns != 0 {
+			gc.Database.EventPoolMaxConns = v1.Database.EventPoolMaxConns
+		}
+		if v1.Database.CommandBusMaxConns != 0 {
+			gc.Database.CommandBusMaxConns = v1.Database.CommandBusMaxConns
+		}
+		if v1.Database.PluginMaxOpenConns != 0 {
+			gc.Database.PluginMaxOpenConns = v1.Database.PluginMaxOpenConns
+		}
 		if v1.Database.ConnMaxLifetime != "" {
 			gc.Database.ConnMaxLifetime = v1.Database.ConnMaxLifetime
 		}
@@ -5848,12 +5860,15 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 
 	// Database config
 	v1.Database = &V1DatabaseConfig{
-		Driver:          gc.Database.Driver,
-		URL:             gc.Database.URL,
-		MaxOpenConns:    gc.Database.MaxOpenConns,
-		MaxIdleConns:    gc.Database.MaxIdleConns,
-		ConnMaxLifetime: gc.Database.ConnMaxLifetime,
-		ConnMaxIdleTime: gc.Database.ConnMaxIdleTime,
+		Driver:             gc.Database.Driver,
+		URL:                gc.Database.URL,
+		MaxOpenConns:       gc.Database.MaxOpenConns,
+		MaxIdleConns:       gc.Database.MaxIdleConns,
+		EventPoolMaxConns:  gc.Database.EventPoolMaxConns,
+		CommandBusMaxConns: gc.Database.CommandBusMaxConns,
+		PluginMaxOpenConns: gc.Database.PluginMaxOpenConns,
+		ConnMaxLifetime:    gc.Database.ConnMaxLifetime,
+		ConnMaxIdleTime:    gc.Database.ConnMaxIdleTime,
 
 		AllowShadowedSchema: gc.Database.AllowShadowedSchema,
 		RelayRole:           gc.Database.RelayRole,

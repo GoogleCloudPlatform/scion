@@ -603,7 +603,7 @@ func TestNewCommandBus_ConduitHA(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			resetServerFlags()
 			hostedMode, enableHub = tt.hosted, true
-			startPostgresCommandBus = func(context.Context, string, func(string) bool, func(context.Context, string), *slog.Logger) (hub.CommandBus, error) {
+			startPostgresCommandBus = func(context.Context, string, func(string) bool, func(context.Context, string), *slog.Logger, ...hub.PostgresCommandBusOption) (hub.CommandBus, error) {
 				if tt.busErr != nil {
 					return nil, tt.busErr
 				}

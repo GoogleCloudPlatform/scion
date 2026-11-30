@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -28,14 +29,55 @@ type postgresStore struct {
 	db *sql.DB
 }
 
+// DefaultPostgresMaxOpenConns is the default database/sql MaxOpenConns cap for
+// the Teams Postgres store (1 connection may be held by the HA advisory lock
+// plus concurrent queries).
+const DefaultPostgresMaxOpenConns = 5
+
+// parsePostgresMaxOpenConns parses the Postgres pool cap from a plugin config
+// map. The hub-injected database_max_open_conns key takes precedence over the
+// plugin-specific db_max_open_conns key when both are set. Returns 0 when unset
+// or invalid.
+func parsePostgresMaxOpenConns(config map[string]string) int {
+	for _, key := range []string{"database_max_open_conns", "db_max_open_conns"} {
+		if v, ok := config[key]; ok && v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func applyPostgresPoolCaps(db *sql.DB, maxOpenConns int) {
+	// Treat <= 1 as unset: in HA mode TryAdvisoryLock pins one connection for
+	// the primary's lifetime, so a 1-connection pool self-deadlocks on queries.
+	if maxOpenConns <= 1 {
+		maxOpenConns = DefaultPostgresMaxOpenConns
+	}
+	db.SetMaxOpenConns(maxOpenConns)
+	db.SetMaxIdleConns(min(2, maxOpenConns))
+	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+}
+
 // NewPostgresStore opens a PostgreSQL database using the given connection
-// string and initialises the schema. The returned Store must be closed when
-// no longer needed.
+// string and initialises the schema with the default pool cap. The returned
+// Store must be closed when no longer needed.
 func NewPostgresStore(connString string) (Store, error) {
+	return NewPostgresStoreWithMaxConns(connString, 0)
+}
+
+// NewPostgresStoreWithMaxConns opens a PostgreSQL database using the given
+// connection string, applies an explicit MaxOpenConns cap (defaulting to
+// DefaultPostgresMaxOpenConns when maxOpenConns <= 0), and initialises the
+// schema.
+func NewPostgresStoreWithMaxConns(connString string, maxOpenConns int) (Store, error) {
 	db, err := sql.Open("pgx", connString)
 	if err != nil {
 		return nil, fmt.Errorf("open postgres database: %w", err)
 	}
+	applyPostgresPoolCaps(db, maxOpenConns)
 
 	if err := db.Ping(); err != nil {
 		db.Close()

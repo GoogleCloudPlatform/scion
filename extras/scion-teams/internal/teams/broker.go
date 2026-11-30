@@ -49,6 +49,7 @@ type Config struct {
 	DBPath         string
 	DBType         string // "sqlite" (default) or "postgres"
 	DBDSN          string // PostgreSQL DSN (required when DBType=postgres)
+	DBMaxOpenConns int    // PostgreSQL MaxOpenConns cap (<=0 uses DefaultPostgresMaxOpenConns)
 	MentionRouting bool
 
 	// Phase 2: Hub connection.
@@ -145,6 +146,11 @@ func (b *TeamsBroker) Configure(config map[string]string) error {
 	if v, ok := config["db_dsn"]; ok {
 		b.config.DBDSN = v
 	}
+	// Hub-injected database_max_open_conns takes precedence over the
+	// plugin-specific db_max_open_conns when both are present.
+	if n := parsePostgresMaxOpenConns(config); n > 0 {
+		b.config.DBMaxOpenConns = n
+	}
 	if v, ok := config["mention_routing"]; ok {
 		b.config.MentionRouting = v != "false"
 	}
@@ -164,7 +170,7 @@ func (b *TeamsBroker) Configure(config map[string]string) error {
 				if b.config.DBDSN == "" {
 					return fmt.Errorf("db_dsn is required when db_type=postgres")
 				}
-				b.store, storeErr = NewPostgresStore(b.config.DBDSN)
+				b.store, storeErr = NewPostgresStoreWithMaxConns(b.config.DBDSN, b.config.DBMaxOpenConns)
 			} else {
 				b.store, storeErr = NewSQLiteStore(b.config.DBPath)
 			}
