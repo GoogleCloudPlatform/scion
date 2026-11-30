@@ -97,6 +97,11 @@ type MessageBrokerProxy struct {
 	subscribedTopics    map[string]bool                    // dedup guard for project-level subscriptions
 	runningSeen         map[string]bool                    // agent IDs whose running status already ensured subscriptions
 	stopped             bool                               // set by Stop; no subscription is registered afterwards
+	// pluginSubMu serializes RequestSubscription and CancelSubscription across
+	// bus Subscribe/Unsubscribe calls so concurrent duplicate requests never
+	// double-subscribe and unsubscribe a pattern-keyed plugin spoke. Never
+	// taken by delivery paths or Stop (lock order: pluginSubMu before mu).
+	pluginSubMu sync.Mutex
 	// userSubLocks holds one mutex per user-message topic (guarded by mu;
 	// entries are never removed, so the map is bounded by project count).
 	// A topic's mutex is held across its first Subscribe, so a caller that
@@ -207,28 +212,33 @@ func (p *MessageBrokerProxy) Stop() {
 		close(p.stopCh)
 		p.wg.Wait()
 
-		// Unsubscribe all broker subscriptions
+		// Snapshot and clear all broker subscriptions under p.mu, then
+		// unsubscribe outside the lock. Each in-process Unsubscribe waits for
+		// its subscriber queue to drain, and an in-flight delivery can take
+		// p.mu (e.g. via idleSuspendGateActive), which would deadlock if p.mu
+		// were held across Unsubscribe.
 		p.mu.Lock()
+		var toUnsubscribe []eventbus.Subscription
 		for projectID, subs := range p.subscriptions {
-			for _, sub := range subs {
-				_ = sub.Unsubscribe()
-			}
+			toUnsubscribe = append(toUnsubscribe, subs...)
 			delete(p.subscriptions, projectID)
 		}
 		for pattern, sub := range p.pluginSubscriptions {
-			_ = sub.Unsubscribe()
+			toUnsubscribe = append(toUnsubscribe, sub)
 			delete(p.pluginSubscriptions, pattern)
 		}
-		globalSub := p.globalSubscription
-		p.globalSubscription = nil
+		if p.globalSubscription != nil {
+			toUnsubscribe = append(toUnsubscribe, p.globalSubscription)
+			p.globalSubscription = nil
+		}
 		p.subscribedTopics = make(map[string]bool)
 		p.runningSeen = make(map[string]bool)
 		p.mu.Unlock()
 
-		// Unsubscribe waits for an in-flight broadcast handler, so it runs
-		// without p.mu held.
-		if globalSub != nil {
-			_ = globalSub.Unsubscribe()
+		for _, sub := range toUnsubscribe {
+			if sub != nil {
+				_ = sub.Unsubscribe()
+			}
 		}
 
 		p.log.Info("Message broker proxy stopped")
@@ -240,13 +250,20 @@ func (p *MessageBrokerProxy) Stop() {
 // broker's Publish method. Plugin-initiated subscriptions coexist with
 // proxy-managed subscriptions; duplicate patterns are no-ops.
 func (p *MessageBrokerProxy) RequestSubscription(pattern string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.pluginSubMu.Lock()
+	defer p.pluginSubMu.Unlock()
 
+	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		return eventbus.ErrEventBusClosed
+	}
 	if _, exists := p.pluginSubscriptions[pattern]; exists {
+		p.mu.Unlock()
 		p.log.Debug("Plugin subscription already exists", "pattern", pattern)
 		return nil
 	}
+	p.mu.Unlock()
 
 	// With FanOutBroker, all plugin spokes receive Publish() calls directly
 	// for every message. Re-publishing via p.bus.Publish() here would
@@ -257,27 +274,44 @@ func (p *MessageBrokerProxy) RequestSubscription(pattern string) error {
 		return fmt.Errorf("failed to subscribe for plugin pattern %q: %w", pattern, err)
 	}
 
+	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		_ = sub.Unsubscribe()
+		return eventbus.ErrEventBusClosed
+	}
 	p.pluginSubscriptions[pattern] = sub
+	p.mu.Unlock()
+
 	p.log.Info("Plugin-initiated subscription created", "pattern", pattern)
 	return nil
 }
 
 // CancelSubscription handles a plugin's request to cancel a previously
-// requested subscription.
+// requested subscription. If Unsubscribe fails, the entry is restored (unless
+// Stop has already run) so a retry or Stop can still clean it up.
 func (p *MessageBrokerProxy) CancelSubscription(pattern string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.pluginSubMu.Lock()
+	defer p.pluginSubMu.Unlock()
 
+	p.mu.Lock()
 	sub, exists := p.pluginSubscriptions[pattern]
 	if !exists {
+		p.mu.Unlock()
 		return nil
 	}
+	delete(p.pluginSubscriptions, pattern)
+	p.mu.Unlock()
 
 	if err := sub.Unsubscribe(); err != nil {
+		p.mu.Lock()
+		if !p.stopped {
+			p.pluginSubscriptions[pattern] = sub
+		}
+		p.mu.Unlock()
 		return fmt.Errorf("failed to unsubscribe plugin pattern %q: %w", pattern, err)
 	}
 
-	delete(p.pluginSubscriptions, pattern)
 	p.log.Info("Plugin-initiated subscription cancelled", "pattern", pattern)
 	return nil
 }
