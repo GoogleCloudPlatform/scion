@@ -4111,12 +4111,35 @@ type MessageAddressee struct {
 	FailureReason *string `json:"failureReason,omitempty"`
 }
 
+// ArchivedFilter controls whether archived conversations are excluded,
+// included, or exclusively returned by list queries.
+type ArchivedFilter string
+
+const (
+	// ArchivedExclude omits archived conversations (the default when empty).
+	ArchivedExclude ArchivedFilter = "exclude"
+	// ArchivedInclude returns both active and archived conversations.
+	ArchivedInclude ArchivedFilter = "include"
+	// ArchivedOnly returns only archived conversations.
+	ArchivedOnly ArchivedFilter = "only"
+)
+
+// ArchivePredicate carries optional row-level conditions evaluated inside
+// SetConversationArchived's predicated UPDATE.
+type ArchivePredicate struct {
+	// InactiveBefore, when non-nil, requires last_activity_at < *InactiveBefore
+	// so bulk archive does not archive a conversation that became active
+	// concurrently.
+	InactiveBefore *time.Time
+}
+
 // ConversationFilter defines query parameters for listing conversations.
 type ConversationFilter struct {
 	ProjectID  string
 	Kind       string
 	Surface    string
 	DriftState string
+	Archived   ArchivedFilter // "" or "exclude" (default) | "include" | "only"
 }
 
 // =============================================================================

@@ -86,6 +86,10 @@ func (w *spacesCountingWCS) ListTopics(ctx context.Context, projectID string) ([
 }
 
 func (w *spacesCountingWCS) ListTopicsByProjects(ctx context.Context, ids []string) ([]WebChatTopic, error) {
+	return w.ListTopicsByProjectsWithFilter(ctx, ids, store.ArchivedInclude)
+}
+
+func (w *spacesCountingWCS) ListTopicsByProjectsWithFilter(ctx context.Context, ids []string, archived store.ArchivedFilter) ([]WebChatTopic, error) {
 	w.mu.Lock()
 	w.topicsBatch++
 	fail := w.failTopicsBatch
@@ -93,7 +97,7 @@ func (w *spacesCountingWCS) ListTopicsByProjects(ctx context.Context, ids []stri
 	if fail {
 		return nil, errors.New("injected topics batch failure")
 	}
-	return w.WebChatStore.ListTopicsByProjects(ctx, ids)
+	return w.WebChatStore.ListTopicsByProjectsWithFilter(ctx, ids, archived)
 }
 
 func (w *spacesCountingWCS) GetReadStates(ctx context.Context, userID string, keys []string) ([]WebChatReadState, error) {

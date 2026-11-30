@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -113,10 +114,15 @@ type WebChatStore interface {
 	// state. Returns nil if not found.
 	GetTopicIncludingDeleted(ctx context.Context, topicID string) (*WebChatTopic, error)
 
-	// ListTopics returns all non-deleted topics for a project, ordered by
-	// last_activity_at DESC. It creates nothing; EnsureGeneralTopic is what
-	// creates a project's #general topic.
+	// ListTopics returns all non-deleted topics for a project (including
+	// archived topics), ordered by last_activity_at DESC. It creates nothing;
+	// EnsureGeneralTopic is what creates a project's #general topic.
 	ListTopics(ctx context.Context, projectID string) ([]WebChatTopic, error)
+
+	// ListTopicsWithFilter returns non-deleted topics for a project, filtered
+	// by their linked conversation's archived state ("exclude" default |
+	// "include" | "only"), ordered by last_activity_at DESC.
+	ListTopicsWithFilter(ctx context.Context, projectID string, archived store.ArchivedFilter) ([]WebChatTopic, error)
 
 	// ListTopicsIncludingDeleted returns all topics (including soft-deleted
 	// ones) for a project, ordered by last_activity_at DESC.
@@ -128,19 +134,36 @@ type WebChatStore interface {
 	// at 500 project IDs. Empty projectIDs returns (nil, nil) without querying.
 	ListTopicsIncludingDeletedForProjects(ctx context.Context, projectIDs []string) (map[string][]WebChatTopic, error)
 
-	// ListTopicsByProjects returns the non-deleted topics of every project
-	// in projectIDs in one query: the union of ListTopics over those
-	// projects, ordered by project_id and then last_activity_at DESC. It
-	// creates nothing. Callers bound len(projectIDs) to stay under the
-	// driver's bind-parameter limit.
+	// ListTopicsByProjects returns all non-deleted topics (including archived
+	// topics) of every project in projectIDs in one query: the union of
+	// ListTopics over those projects, ordered by project_id and then
+	// last_activity_at DESC. It creates nothing. Callers bound len(projectIDs)
+	// to stay under the driver's bind-parameter limit.
 	ListTopicsByProjects(ctx context.Context, projectIDs []string) ([]WebChatTopic, error)
+
+	// ListTopicsByProjectsWithFilter returns non-deleted topics for several
+	// projects, filtered by their linked conversation's archived state
+	// ("exclude" default | "include" | "only").
+	ListTopicsByProjectsWithFilter(ctx context.Context, projectIDs []string, archived store.ArchivedFilter) ([]WebChatTopic, error)
 
 	// UpdateTopic applies partial updates (rename, set/clear default_agent).
 	UpdateTopic(ctx context.Context, topicID string, updates TopicUpdate) error
 
-	// DeleteTopic soft-deletes a topic (sets deleted_at). Returns an error
-	// if the topic is #general.
+	// DeleteTopic soft-deletes a topic (sets deleted_at). Returns ErrLastThread
+	// if it is the last remaining thread in the project.
 	DeleteTopic(ctx context.Context, topicID string) error
+
+	// DeleteTopicWithOptions soft-deletes a topic and its linked conversation
+	// in one transaction, optionally enforcing the archived-aware last-active-
+	// thread rule and an inactivity predicate.
+	DeleteTopicWithOptions(ctx context.Context, topicID string, opts DeleteTopicOptions) error
+
+	// ArchiveTopicGuarded sets (at != nil) or clears (at == nil) archived_at on
+	// the topic's linked conversation in a transaction holding the project
+	// topic lock. Archiving enforces the last-active-thread rule (ErrLastThread)
+	// and preserves an existing archived_at timestamp idempotently. Returns
+	// ErrConversationNotLinked if the topic has no linked conversation_id.
+	ArchiveTopicGuarded(ctx context.Context, topicID string, at *time.Time, inactiveBefore *time.Time) error
 
 	// TouchTopicActivity updates last_message_id and last_activity_at.
 	TouchTopicActivity(ctx context.Context, topicID, messageID string) error
@@ -385,6 +408,7 @@ type WebChatTopic struct {
 	CreatedAt      time.Time  `json:"createdAt"`
 	LastMessageID  string     `json:"lastMessageId,omitempty"`
 	LastActivityAt time.Time  `json:"lastActivityAt"`
+	ArchivedAt     *time.Time `json:"archivedAt,omitempty"`   // nil = active; sourced from conversations.archived_at
 	DeletedAt      *time.Time `json:"deletedAt,omitempty"`    // nil = not deleted
 	MessageCount   int        `json:"messageCount,omitempty"` // populated by PromoteDM
 
@@ -549,10 +573,40 @@ type SqliteWebChatStore struct {
 	// searchDB is the read-only search handle (WithSearchDB), or nil to
 	// search on db.
 	searchDB *sql.DB
+	// hasConversations caches whether the Ent conversations table exists.
+	// Sticky once true so hot-path reads (GetTopic, ListTopics) avoid a
+	// sqlite_master lookup per call.
+	hasConversations atomic.Bool
+	// hasConvArchivedAt caches whether conversations.archived_at exists
+	// (an isolated test or pre-migration schema may have conversations
+	// without archived_at).
+	hasConvArchivedAt atomic.Bool
+}
+
+func (s *SqliteWebChatStore) hasConversationsTable() bool {
+	if s.hasConversations.Load() {
+		return true
+	}
+	if s.hasTable("conversations") {
+		s.hasConversations.Store(true)
+		return true
+	}
+	return false
+}
+
+func (s *SqliteWebChatStore) hasConversationArchivedAt() bool {
+	if s.hasConvArchivedAt.Load() {
+		return true
+	}
+	if s.hasConversationsTable() && s.hasTableColumn("conversations", "archived_at") {
+		s.hasConvArchivedAt.Store(true)
+		return true
+	}
+	return false
 }
 
 // SearchDB returns the separate read-only search handle configured via
-// WithSearchDB, or nil if searches run on the main handle.
+// WithSearchDB, or nil when searching on the main handle.
 func (s *SqliteWebChatStore) SearchDB() *sql.DB {
 	return s.searchDB
 }
@@ -961,6 +1015,46 @@ func (s *SqliteWebChatStore) CreateTopic(ctx context.Context, topic WebChatTopic
 
 // GetTopic returns a topic by ID. Returns nil if not found or soft-deleted.
 func (s *SqliteWebChatStore) GetTopic(ctx context.Context, topicID string) (*WebChatTopic, error) {
+	if s.hasConversationArchivedAt() {
+		const query = `
+SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
+       COALESCE(t.conversation_id, ''),
+       t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
+       COALESCE(t.last_activity_at, ''), t.deleted_at, c.archived_at
+  FROM webchat_topic t
+  LEFT JOIN conversations c ON c.id = t.conversation_id
+ WHERE t.id = ? AND t.deleted_at IS NULL
+`
+		var t WebChatTopic
+		var isGeneral int
+		var createdAtStr, activityStr string
+		var deletedAtStr *string
+		var archivedAtRaw any
+		err := s.db.QueryRowContext(ctx, query, topicID).Scan(
+			&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
+			&t.ConversationID,
+			&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr, &archivedAtRaw)
+		if err != nil {
+			if err == sql.ErrNoRows {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("webchat store: get topic: %w", err)
+		}
+		t.IsGeneral = isGeneral != 0
+		t.CreatedAt = parseSQLiteTime(createdAtStr)
+		t.LastActivityAt = parseSQLiteTime(activityStr)
+		if deletedAtStr != nil && *deletedAtStr != "" {
+			parsed := parseSQLiteTime(*deletedAtStr)
+			t.DeletedAt = &parsed
+		}
+		if archivedAtRaw != nil {
+			if parsed, ok := parseSQLiteTimestamp(archivedAtRaw); ok {
+				t.ArchivedAt = &parsed
+			}
+		}
+		return &t, nil
+	}
+
 	const query = `
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
@@ -1028,9 +1122,28 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	return &t, nil
 }
 
-// ListTopics returns non-deleted topics for a project, ordered by last_activity_at DESC.
+// topicArchivedWhereClause returns the SQL WHERE suffix for filtering topics
+// joined with conversations c on c.archived_at.
+func topicArchivedWhereClause(archived store.ArchivedFilter) string {
+	switch archived {
+	case store.ArchivedInclude:
+		return ""
+	case store.ArchivedOnly:
+		return " AND c.archived_at IS NOT NULL"
+	default:
+		return " AND c.archived_at IS NULL"
+	}
+}
+
+// ListTopics returns all non-deleted topics (including archived) for a project, ordered by last_activity_at DESC.
 func (s *SqliteWebChatStore) ListTopics(ctx context.Context, projectID string) ([]WebChatTopic, error) {
-	return s.listTopics(ctx, projectID, false)
+	return s.ListTopicsWithFilter(ctx, projectID, store.ArchivedInclude)
+}
+
+// ListTopicsWithFilter returns non-deleted topics for a project filtered by
+// their linked conversation's archived state, ordered by last_activity_at DESC.
+func (s *SqliteWebChatStore) ListTopicsWithFilter(ctx context.Context, projectID string, archived store.ArchivedFilter) ([]WebChatTopic, error) {
+	return s.listTopics(ctx, projectID, false, archived)
 }
 
 const webChatTopicsBatchChunkSize = 500
@@ -1054,7 +1167,7 @@ func dedupeNonEmptyStrings(items []string) []string {
 // ListTopicsIncludingDeleted returns all topics (including soft-deleted ones)
 // for a project, ordered by last_activity_at DESC.
 func (s *SqliteWebChatStore) ListTopicsIncludingDeleted(ctx context.Context, projectID string) ([]WebChatTopic, error) {
-	return s.listTopics(ctx, projectID, true)
+	return s.listTopics(ctx, projectID, true, store.ArchivedInclude)
 }
 
 // ListTopicsIncludingDeletedForProjects returns all topics (including
@@ -1121,8 +1234,13 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	return out, nil
 }
 
-func (s *SqliteWebChatStore) listTopics(ctx context.Context, projectID string, includeDeleted bool) ([]WebChatTopic, error) {
-	query := `
+func (s *SqliteWebChatStore) listTopics(ctx context.Context, projectID string, includeDeleted bool, archived store.ArchivedFilter) ([]WebChatTopic, error) {
+	hasConv := s.hasConversationArchivedAt()
+	if !hasConv {
+		if !includeDeleted && archived == store.ArchivedOnly {
+			return nil, nil
+		}
+		query := `
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
        created_by, created_at, COALESCE(last_message_id, ''),
@@ -1131,8 +1249,8 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
  WHERE project_id = ? AND deleted_at IS NULL
  ORDER BY last_activity_at DESC
 `
-	if includeDeleted {
-		query = `
+		if includeDeleted {
+			query = `
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
        created_by, created_at, COALESCE(last_message_id, ''),
@@ -1141,7 +1259,53 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
  WHERE project_id = ?
  ORDER BY last_activity_at DESC
 `
+		}
+		rows, err := s.db.QueryContext(ctx, query, projectID)
+		if err != nil {
+			return nil, fmt.Errorf("webchat store: list topics: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+
+		var topics []WebChatTopic
+		for rows.Next() {
+			var t WebChatTopic
+			var isGeneral int
+			var createdAtStr, activityStr string
+			var deletedAtStr *string
+			if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
+				&t.ConversationID,
+				&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr); err != nil {
+				return nil, fmt.Errorf("webchat store: scan topic: %w", err)
+			}
+			t.IsGeneral = isGeneral != 0
+			t.CreatedAt = parseSQLiteTime(createdAtStr)
+			t.LastActivityAt = parseSQLiteTime(activityStr)
+			if deletedAtStr != nil && *deletedAtStr != "" {
+				parsed := parseSQLiteTime(*deletedAtStr)
+				t.DeletedAt = &parsed
+			}
+			topics = append(topics, t)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("webchat store: list topics rows: %w", err)
+		}
+		return topics, nil
 	}
+
+	whereClause := "t.project_id = ?"
+	if !includeDeleted {
+		whereClause += " AND t.deleted_at IS NULL" + topicArchivedWhereClause(archived)
+	}
+	query := `
+SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
+       COALESCE(t.conversation_id, ''),
+       t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
+       COALESCE(t.last_activity_at, ''), t.deleted_at, c.archived_at
+  FROM webchat_topic t
+  LEFT JOIN conversations c ON c.id = t.conversation_id
+ WHERE ` + whereClause + `
+ ORDER BY t.last_activity_at DESC
+`
 	rows, err := s.db.QueryContext(ctx, query, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("webchat store: list topics: %w", err)
@@ -1154,9 +1318,10 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 		var isGeneral int
 		var createdAtStr, activityStr string
 		var deletedAtStr *string
+		var archivedAtRaw any
 		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
 			&t.ConversationID,
-			&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr); err != nil {
+			&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr, &archivedAtRaw); err != nil {
 			return nil, fmt.Errorf("webchat store: scan topic: %w", err)
 		}
 		t.IsGeneral = isGeneral != 0
@@ -1165,6 +1330,11 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 		if deletedAtStr != nil && *deletedAtStr != "" {
 			parsed := parseSQLiteTime(*deletedAtStr)
 			t.DeletedAt = &parsed
+		}
+		if archivedAtRaw != nil {
+			if parsed, ok := parseSQLiteTimestamp(archivedAtRaw); ok {
+				t.ArchivedAt = &parsed
+			}
 		}
 		topics = append(topics, t)
 	}
@@ -1175,10 +1345,20 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	return topics, nil
 }
 
-// ListTopicsByProjects returns non-deleted topics for several projects in
-// one query, ordered by project_id and then last_activity_at DESC.
+// ListTopicsByProjects returns all non-deleted topics (including archived) for
+// several projects in one query, ordered by project_id and then last_activity_at DESC.
 func (s *SqliteWebChatStore) ListTopicsByProjects(ctx context.Context, projectIDs []string) ([]WebChatTopic, error) {
+	return s.ListTopicsByProjectsWithFilter(ctx, projectIDs, store.ArchivedInclude)
+}
+
+// ListTopicsByProjectsWithFilter returns non-deleted topics for several
+// projects, filtered by their linked conversation's archived state.
+func (s *SqliteWebChatStore) ListTopicsByProjectsWithFilter(ctx context.Context, projectIDs []string, archived store.ArchivedFilter) ([]WebChatTopic, error) {
 	if len(projectIDs) == 0 {
+		return nil, nil
+	}
+	hasConv := s.hasConversationArchivedAt()
+	if !hasConv && archived == store.ArchivedOnly {
 		return nil, nil
 	}
 	placeholders := make([]string, len(projectIDs))
@@ -1187,7 +1367,8 @@ func (s *SqliteWebChatStore) ListTopicsByProjects(ctx context.Context, projectID
 		placeholders[i] = "?"
 		args[i] = id
 	}
-	query := fmt.Sprintf(`
+	if !hasConv {
+		query := fmt.Sprintf(`
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
        created_by, created_at, COALESCE(last_message_id, ''),
@@ -1196,6 +1377,44 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
  WHERE project_id IN (%s) AND deleted_at IS NULL
  ORDER BY project_id, last_activity_at DESC
 `, strings.Join(placeholders, ","))
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("webchat store: list topics by projects: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+
+		var topics []WebChatTopic
+		for rows.Next() {
+			var t WebChatTopic
+			var isGeneral int
+			var createdAtStr, activityStr string
+			var deletedAtStr *string
+			if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
+				&t.ConversationID,
+				&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr); err != nil {
+				return nil, fmt.Errorf("webchat store: scan topic: %w", err)
+			}
+			t.IsGeneral = isGeneral != 0
+			t.CreatedAt = parseSQLiteTime(createdAtStr)
+			t.LastActivityAt = parseSQLiteTime(activityStr)
+			topics = append(topics, t)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("webchat store: list topics by projects rows: %w", err)
+		}
+		return topics, nil
+	}
+
+	query := fmt.Sprintf(`
+SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
+       COALESCE(t.conversation_id, ''),
+       t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
+       COALESCE(t.last_activity_at, ''), t.deleted_at, c.archived_at
+  FROM webchat_topic t
+  LEFT JOIN conversations c ON c.id = t.conversation_id
+ WHERE t.project_id IN (%s) AND t.deleted_at IS NULL%s
+ ORDER BY t.project_id, t.last_activity_at DESC
+`, strings.Join(placeholders, ","), topicArchivedWhereClause(archived))
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("webchat store: list topics by projects: %w", err)
@@ -1208,14 +1427,20 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 		var isGeneral int
 		var createdAtStr, activityStr string
 		var deletedAtStr *string
+		var archivedAtRaw any
 		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
 			&t.ConversationID,
-			&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr); err != nil {
+			&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr, &archivedAtRaw); err != nil {
 			return nil, fmt.Errorf("webchat store: scan topic: %w", err)
 		}
 		t.IsGeneral = isGeneral != 0
 		t.CreatedAt = parseSQLiteTime(createdAtStr)
 		t.LastActivityAt = parseSQLiteTime(activityStr)
+		if archivedAtRaw != nil {
+			if parsed, ok := parseSQLiteTimestamp(archivedAtRaw); ok {
+				t.ArchivedAt = &parsed
+			}
+		}
 		topics = append(topics, t)
 	}
 	if err := rows.Err(); err != nil {
@@ -1293,17 +1518,32 @@ func (s *SqliteWebChatStore) UpdateTopic(ctx context.Context, topicID string, up
 }
 
 // DeleteTopic soft-deletes a topic and its linked conversation in the same
-// transaction. Returns an error if it is the last thread.
-// The count-check and soft-delete are wrapped in a transaction to prevent a
-// TOCTOU race where two concurrent deletes both see count=2 and leave 0
-// threads. SQLite transactions serialize writes by default, so FOR UPDATE is
-// not needed.
+// transaction. Returns ErrLastThread if it is the last thread. Calling
+// DeleteTopic on an already-deleted or missing topic is a no-op (returns nil).
 func (s *SqliteWebChatStore) DeleteTopic(ctx context.Context, topicID string) error {
+	err := s.DeleteTopicWithOptions(ctx, topicID, DeleteTopicOptions{})
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// DeleteTopicWithOptions soft-deletes a topic and its linked conversation in
+// the same transaction. Returns store.ErrNotFound if the topic is missing or
+// already deleted (including when deleted concurrently before the transaction
+// acquires the lock). When opts.ArchivedAware is true, archived threads do
+// not count toward the remaining active threads (ErrLastThread if 0 other
+// active threads would remain). When opts.InactiveBefore is non-nil, returns
+// ErrLifecycleSkipped if the topic's last activity is not strictly before it.
+func (s *SqliteWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID string, opts DeleteTopicOptions) error {
+	hasConv := s.hasConversationsTable()
+	hasArchivedAt := opts.ArchivedAware && s.hasConversationArchivedAt()
+
 	var projectID string
 	err := s.db.QueryRowContext(ctx, "SELECT project_id FROM webchat_topic WHERE id = ? AND deleted_at IS NULL", topicID).Scan(&projectID)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil
+			return store.ErrNotFound
 		}
 		return fmt.Errorf("webchat store: delete topic check: %w", err)
 	}
@@ -1317,41 +1557,60 @@ func (s *SqliteWebChatStore) DeleteTopic(ctx context.Context, topicID string) er
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	// Count active topics within the transaction by selecting individual rows.
-	// This mirrors the Postgres path (which uses FOR UPDATE) and avoids
-	// relying on an aggregate count that could be stale under concurrency.
-	rows, err := tx.QueryContext(ctx,
-		"SELECT id FROM webchat_topic WHERE project_id = ? AND deleted_at IS NULL",
-		projectID)
-	if err != nil {
-		return fmt.Errorf("webchat store: delete topic lock: %w", err)
-	}
-	var count int
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("webchat store: delete topic scan: %w", err)
-		}
-		count++
-	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("webchat store: delete topic rows: %w", err)
-	}
-	if count <= 1 {
-		return fmt.Errorf("webchat store: delete topic: cannot delete the last thread")
-	}
-
 	var convID sql.NullString
+	var topicActivityStr string
 	if err := tx.QueryRowContext(ctx,
-		"SELECT conversation_id FROM webchat_topic WHERE id = ? AND deleted_at IS NULL",
-		topicID).Scan(&convID); err != nil && err != sql.ErrNoRows {
+		"SELECT conversation_id, COALESCE(last_activity_at, '') FROM webchat_topic WHERE id = ? AND deleted_at IS NULL",
+		topicID).Scan(&convID, &topicActivityStr); err != nil {
+		if err == sql.ErrNoRows {
+			return store.ErrNotFound
+		}
 		return fmt.Errorf("webchat store: delete topic conversation lookup: %w", err)
 	}
 
+	if opts.InactiveBefore != nil {
+		var lastActivity time.Time
+		var ok bool
+		if hasConv && convID.Valid && convID.String != "" {
+			var rawConvActivity any
+			if err := tx.QueryRowContext(ctx,
+				`SELECT last_activity_at FROM conversations WHERE id = ? AND deleted_at IS NULL`,
+				convID.String).Scan(&rawConvActivity); err == nil {
+				lastActivity, ok = parseSQLiteTimestamp(rawConvActivity)
+			}
+		}
+		if !ok && topicActivityStr != "" {
+			lastActivity = parseSQLiteTime(topicActivityStr)
+			ok = !lastActivity.IsZero()
+		}
+		if !ok || !lastActivity.Before(*opts.InactiveBefore) {
+			return ErrLifecycleSkipped
+		}
+	}
+
+	// Count other active threads in the project within the transaction.
+	var otherActive int
+	if hasArchivedAt {
+		err = tx.QueryRowContext(ctx, `
+SELECT COUNT(*)
+  FROM webchat_topic t
+  LEFT JOIN conversations c ON c.id = t.conversation_id
+ WHERE t.project_id = ? AND t.deleted_at IS NULL AND t.id <> ? AND c.archived_at IS NULL
+`, projectID, topicID).Scan(&otherActive)
+	} else {
+		err = tx.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM webchat_topic WHERE project_id = ? AND deleted_at IS NULL AND id <> ?",
+			projectID, topicID).Scan(&otherActive)
+	}
+	if err != nil {
+		return fmt.Errorf("webchat store: delete topic lock: %w", err)
+	}
+	if otherActive < 1 {
+		return ErrLastThread
+	}
+
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if convID.Valid && convID.String != "" {
+	if hasConv && convID.Valid && convID.String != "" {
 		// Soft-delete the authoritative conversations row first.
 		// conversations is an Ent table: bind a time.Time, not RFC3339 text.
 		if _, err := tx.ExecContext(ctx,
@@ -1371,6 +1630,100 @@ func (s *SqliteWebChatStore) DeleteTopic(ctx context.Context, topicID string) er
 	if _, err := tx.ExecContext(ctx,
 		"DELETE FROM webchat_mention WHERE conversation_key = ?", topicID); err != nil {
 		return fmt.Errorf("webchat store: delete topic mentions: %w", err)
+	}
+
+	return tx.Commit()
+}
+
+// ArchiveTopicGuarded sets (at != nil) or clears (at == nil) archived_at on
+// the topic's linked conversation inside a serializable transaction. Archiving
+// enforces the last-active-thread rule and preserves an existing archived_at
+// timestamp idempotently.
+func (s *SqliteWebChatStore) ArchiveTopicGuarded(ctx context.Context, topicID string, at *time.Time, inactiveBefore *time.Time) error {
+	if !s.hasConversationArchivedAt() {
+		return ErrConversationNotLinked
+	}
+
+	var projectID string
+	var convID sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		"SELECT project_id, conversation_id FROM webchat_topic WHERE id = ? AND deleted_at IS NULL",
+		topicID).Scan(&projectID, &convID)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return store.ErrNotFound
+		}
+		return fmt.Errorf("webchat store: archive topic check: %w", err)
+	}
+	if !convID.Valid || convID.String == "" {
+		return ErrConversationNotLinked
+	}
+
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return fmt.Errorf("webchat store: archive topic begin tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	// Re-read topic inside tx in case it was deleted concurrently.
+	if err := tx.QueryRowContext(ctx,
+		"SELECT conversation_id FROM webchat_topic WHERE id = ? AND deleted_at IS NULL",
+		topicID).Scan(&convID); err != nil {
+		if err == sql.ErrNoRows {
+			return store.ErrNotFound
+		}
+		return fmt.Errorf("webchat store: archive topic lookup: %w", err)
+	}
+	if !convID.Valid || convID.String == "" {
+		return ErrConversationNotLinked
+	}
+
+	var rawArchivedAt, rawLastActivity any
+	if err := tx.QueryRowContext(ctx,
+		`SELECT archived_at, last_activity_at FROM conversations WHERE id = ? AND deleted_at IS NULL`,
+		convID.String).Scan(&rawArchivedAt, &rawLastActivity); err != nil {
+		if err == sql.ErrNoRows {
+			return store.ErrNotFound
+		}
+		return fmt.Errorf("webchat store: archive topic conversation lookup: %w", err)
+	}
+
+	if inactiveBefore != nil {
+		lastActivity, ok := parseSQLiteTimestamp(rawLastActivity)
+		if !ok || !lastActivity.Before(*inactiveBefore) {
+			return ErrLifecycleSkipped
+		}
+	}
+
+	if at != nil {
+		if rawArchivedAt != nil {
+			// Already archived — idempotent, preserve existing archived_at.
+			return tx.Commit()
+		}
+		var otherActive int
+		if err := tx.QueryRowContext(ctx, `
+SELECT COUNT(*)
+  FROM webchat_topic t
+  LEFT JOIN conversations c ON c.id = t.conversation_id
+ WHERE t.project_id = ? AND t.deleted_at IS NULL AND t.id <> ? AND c.archived_at IS NULL
+`, projectID, topicID).Scan(&otherActive); err != nil {
+			return fmt.Errorf("webchat store: archive topic active count: %w", err)
+		}
+		if otherActive < 1 {
+			return ErrLastThread
+		}
+		ts := at.UTC().Truncate(time.Microsecond)
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE conversations SET archived_at = ? WHERE id = ? AND deleted_at IS NULL AND archived_at IS NULL`,
+			ts, convID.String); err != nil {
+			return fmt.Errorf("webchat store: archive topic update: %w", err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE conversations SET archived_at = NULL WHERE id = ? AND deleted_at IS NULL`,
+			convID.String); err != nil {
+			return fmt.Errorf("webchat store: unarchive topic update: %w", err)
+		}
 	}
 
 	return tx.Commit()
@@ -1495,13 +1848,6 @@ ON CONFLICT DO NOTHING`
 		return "", false, fmt.Errorf("webchat store: ensure general topic lookup: %w", err)
 	}
 	return id, id == newID, nil
-}
-
-// hasConversationsTable checks whether the conversations table exists.
-// The conversations table is Ent-managed and may not exist in test
-// environments or during initial setup.
-func (s *SqliteWebChatStore) hasConversationsTable() bool {
-	return s.hasTable("conversations")
 }
 
 func (s *SqliteWebChatStore) hasTable(name string) bool {
@@ -3064,6 +3410,25 @@ func (s *SqliteWebChatStore) UpdateThreadID(ctx context.Context, oldThreadID, ne
 	return int(n), nil
 }
 
+// DeleteTopicOptions configures DeleteTopicWithOptions.
+type DeleteTopicOptions struct {
+	// ArchivedAware enables the last-active-thread rule (archived threads do
+	// not count as active). Enabled when hub.conversation_lifecycle is on.
+	ArchivedAware bool
+	// InactiveBefore, when non-nil, requires the target's last_activity_at to
+	// be strictly before *InactiveBefore (used by bulk delete).
+	InactiveBefore *time.Time
+}
+
+// ErrLastThread is returned when deleting or archiving a topic would leave the
+// project with zero active threads. The error text retains "last thread" for
+// compatibility with callers checking that phrase.
+var ErrLastThread = errors.New("webchat store: last thread: cannot delete or archive the last active thread")
+
+// ErrConversationNotLinked is returned when a lifecycle action requires a
+// linked conversation row but the topic has no conversation_id.
+var ErrConversationNotLinked = errors.New("webchat store: topic is not linked to a conversation")
+
 // ErrLifecycleSkipped is returned by predicated lifecycle store writes (such as
 // SoftDeleteDM with a non-nil inactiveBefore) when no live conversation matched
 // the predicate (for example, it became active concurrently).
@@ -3101,7 +3466,7 @@ func parseSQLiteTimestamp(v any) (time.Time, bool) {
 func (s *SqliteWebChatStore) SoftDeleteDM(ctx context.Context, dmKey, expectConvID string, inactiveBefore *time.Time) (string, error) {
 	// Check for optional Ent tables BEFORE starting the transaction to avoid
 	// ambient pool access inside the tx (INVARIANT U-TX-1).
-	hasConv := s.hasTable("conversations")
+	hasConv := s.hasConversationsTable()
 	hasTGM := s.hasTable("thread_group_members")
 
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})

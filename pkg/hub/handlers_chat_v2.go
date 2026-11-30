@@ -62,6 +62,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
@@ -313,7 +314,7 @@ func chatSpaceRollupsMode(ctx context.Context, wcs WebChatStore, userID string, 
 		for _, p := range projects[start:end] {
 			ids = append(ids, p.ID)
 		}
-		page, err := wcs.ListTopicsByProjects(ctx, ids)
+		page, err := wcs.ListTopicsByProjectsWithFilter(ctx, ids, store.ArchivedExclude)
 		if err != nil {
 			if strict {
 				return nil, fmt.Errorf("list topics: %w", err)
@@ -540,6 +541,11 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 
+	archivedFilter, ok := parseArchivedFilter(w, r, s.experimentEnabled(experiments.ConversationLifecycle))
+	if !ok {
+		return
+	}
+
 	s.mu.RLock()
 	wcs := s.webChatStore
 	s.mu.RUnlock()
@@ -549,7 +555,11 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 
-	topics, err := wcs.ListTopics(r.Context(), projectID)
+	listTopicsForProject := func() ([]WebChatTopic, error) {
+		return wcs.ListTopicsWithFilter(r.Context(), projectID, archivedFilter)
+	}
+
+	topics, err := listTopicsForProject()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to list threads", nil)
 		return
@@ -560,11 +570,12 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, proje
 	// The last thread of a space cannot be deleted, so zero threads never
 	// means a user removed them, and a #general a user deleted while other
 	// threads remain is not resurrected. Templates are not chat spaces.
+	// Skip when listing archived-only threads, where 0 is normal.
 	// Best-effort: if the re-list fails, answer with the original (empty)
 	// list rather than failing the open; the next open retries.
-	if len(topics) == 0 && !project.IsTemplate() {
+	if archivedFilter != store.ArchivedOnly && len(topics) == 0 && !project.IsTemplate() {
 		s.ensureProjectGeneralTopic(r.Context(), project)
-		if relisted, relistErr := wcs.ListTopics(r.Context(), projectID); relistErr != nil {
+		if relisted, relistErr := listTopicsForProject(); relistErr != nil {
 			slog.Warn("chat threads: re-list after #general backfill failed",
 				"project_id", projectID, "error", relistErr)
 		} else {
@@ -625,10 +636,12 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, proje
 			Name:           t.Name,
 			IsGeneral:      t.IsGeneral,
 			DefaultAgent:   t.DefaultAgent,
+			ConversationID: t.ConversationID,
 			CreatedBy:      t.CreatedBy,
 			CreatedAt:      t.CreatedAt,
 			LastMessageID:  t.LastMessageID,
 			LastActivityAt: t.LastActivityAt,
+			ArchivedAt:     t.ArchivedAt,
 		}
 		unread := t.LastMessageID != ""
 		if rs, ok := readMap[t.ID]; ok {
@@ -987,65 +1000,11 @@ func (s *Server) handleTopicPatch(w http.ResponseWriter, r *http.Request, topicI
 	writeJSON(w, http.StatusOK, updated)
 }
 
-// handleTopicDelete handles DELETE /api/v1/chat/topics/{topicId}. A token
-// also needs inbox:write for the topic's project.
+// handleTopicDelete handles DELETE /api/v1/chat/topics/{topicId} via the
+// shared conversationLifecycle service. A token also needs inbox:write for
+// the topic's project.
 func (s *Server) handleTopicDelete(w http.ResponseWriter, r *http.Request, topicID string) {
-	user := GetUserIdentityFromContext(r.Context())
-	if user == nil {
-		Forbidden(w)
-		return
-	}
-	token, ok := s.requireChatSelector(w, r, permInboxWrite)
-	if !ok {
-		return
-	}
-
-	s.mu.RLock()
-	wcs := s.webChatStore
-	s.mu.RUnlock()
-
-	if wcs == nil {
-		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Chat not available", nil)
-		return
-	}
-
-	topic, err := wcs.GetTopic(r.Context(), topicID)
-	if err != nil || topic == nil {
-		NotFound(w, "Thread")
-		return
-	}
-
-	project, err := s.store.GetProject(r.Context(), topic.ProjectID)
-	if err != nil {
-		NotFound(w, "Project")
-		return
-	}
-	if !s.authorize(w, r, projectResource(project), ActionRead) {
-		return
-	}
-	if !s.authorizeChatTokenProject(w, r, token, permInboxWrite, project.ID, chatRefuseForbidden) {
-		return
-	}
-	// Deleting the thread is its delete action (chatThreadAccess).
-	if !s.requireChatThreadAction(w, r, user, chatThreadRef{Key: topicID, Project: project}, "Thread", ChatActionDelete) {
-		return
-	}
-
-	if err := wcs.DeleteTopic(r.Context(), topicID); err != nil {
-		if strings.Contains(err.Error(), "last thread") {
-			ValidationError(w, "cannot delete the last thread", nil)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete thread", nil)
-		return
-	}
-
-	s.events.PublishChatTopicEvent(r.Context(), topic.ProjectID, "deleted", *topic)
-	s.deleteScheduledMessagesOfConversation(r.Context(), topicID)
-	s.deleteMessageStarsOfConversation(r.Context(), topicID)
-	s.removeDeletedTopicFromThreadGroups(r.Context(), topic)
-
-	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+	s.lifecycle().DeleteTopicRoute(w, r, topicID)
 }
 
 // validateDefaultAgent checks that the given identifier (slug or UUID) is a
@@ -4233,7 +4192,7 @@ func (s *Server) writeConversationReadState(
 // recent messages, newest first — the (created_at, id) DESC order
 // ListMessages uses by default, the same order handleConversationRead's
 // monotonic guard reasons in. It resolves the same filter
-// handleConversationHistory and the DM list (nativeDMLastMessages) use so
+// handleConversationHistory and the DM list (nativeDMLastMessagesFromConversations) use so
 // mark-unread sees the same message set the history view and the DM list's
 // "last message" do.
 //
@@ -4244,7 +4203,7 @@ func (s *Server) conversationRecentMessages(
 ) ([]store.Message, error) {
 	var filter store.MessageFilter
 	if isDM {
-		// Mention fan-out copies are excluded, matching nativeDMLastMessages —
+		// Mention fan-out copies are excluded, matching nativeDMLastMessagesFromConversations —
 		// chat-thread does not display them, so they must not count as the
 		// "latest message" mark-unread reasons about.
 		parts := strings.Split(key, ":")
@@ -4256,7 +4215,7 @@ func (s *Server) conversationRecentMessages(
 			return nil, err
 		}
 		if conv == nil {
-			// Never-used DM: matches nativeDMLastMessages' behaviour exactly.
+			// Never-used DM: matches nativeDMLastMessagesFromConversations' behaviour exactly.
 			return nil, nil
 		}
 		filter = store.MessageFilter{
@@ -4976,43 +4935,15 @@ func (s *Server) handleSpaceEmoji(w http.ResponseWriter, r *http.Request, projec
 // display them.
 //
 // conversationRecentMessages (mark-unread's "unread from what") and
-// nativeDMLastMessages (the DM list's "unread compared to what") both build
+// nativeDMLastMessagesFromConversations (the DM list's "unread compared to what") both build
 // their filters from it, so a mention-exclusion fix cannot reach only one
 // of them and let a mention row mask mark-unread's effect.
 var nativeDMMessageScope = store.LatestMessageOptions{Channel: "web", ExcludeType: messages.TypeMention}
 
-// nativeDMLastMessages returns the last visible message of each DM for the
-// DM list — for every key, the message conversationRecentMessages(key,
-// isDM, limit 1) would return — with a constant number of store queries:
-// one conversation lookup plus one latest-message lookup. The result maps
-// a conversation key to its last visible message; keys with no visible
-// message are absent.
-//
-// A failed batched read is logged and degrades rather than failing the
-// list: every DM it covered is listed without last-message enrichment.
-// Callers that must not report a degraded answer use
-// nativeDMLastMessagesStrict.
-func (s *Server) nativeDMLastMessages(ctx context.Context, keys []string) map[string]*store.Message {
-	result, err := s.nativeDMLastMessagesStrict(ctx, keys)
-	if err != nil {
-		slog.Warn("chat dms: batched last-message read failed",
-			"dms", len(keys), "error", err)
-		return make(map[string]*store.Message)
-	}
-	return result
-}
-
-// nativeDMLastMessagesStrict is nativeDMLastMessages without the
-// degradation: a failed batched read is returned as an error.
-func (s *Server) nativeDMLastMessagesStrict(ctx context.Context, keys []string) (map[string]*store.Message, error) {
-	result := make(map[string]*store.Message, len(keys))
-	if len(keys) == 0 {
-		return result, nil
-	}
-
-	// Resolve each key to its DM conversation, then read by conversation ID.
-	// A key that does not resolve (malformed, or a never-used DM) has no last
-	// message.
+// resolveDMConversations normalizes a slice of DM conversation keys to their
+// canonical native external refs and batch-loads the corresponding
+// conversations in a single store query. Invalid keys are logged and skipped.
+func (s *Server) resolveDMConversations(ctx context.Context, keys []string) (map[string]string, map[string]*store.Conversation, error) {
 	refByKey := make(map[string]string, len(keys))
 	refs := make([]string, 0, len(keys))
 	for _, key := range keys {
@@ -5030,15 +4961,30 @@ func (s *Server) nativeDMLastMessagesStrict(ctx context.Context, keys []string) 
 		refs = append(refs, ref)
 	}
 	if len(refs) == 0 {
-		return result, nil
+		return refByKey, nil, nil
 	}
 	convs, err := s.store.GetConversationsByExternalRefs(ctx, "native", refs)
 	if err != nil {
-		return nil, fmt.Errorf("DM conversations: %w", err)
+		return nil, nil, fmt.Errorf("DM conversations: %w", err)
 	}
-	convIDs := make([]string, 0, len(convs))
-	for _, conv := range convs {
-		if conv != nil {
+	return refByKey, convs, nil
+}
+
+// nativeDMLastMessagesFromConversations fetches the latest visible message for
+// each key using a pre-resolved map from resolveDMConversations, avoiding a
+// second GetConversationsByExternalRefs call.
+func (s *Server) nativeDMLastMessagesFromConversations(ctx context.Context, keys []string, refByKey map[string]string, convs map[string]*store.Conversation) (map[string]*store.Message, error) {
+	result := make(map[string]*store.Message, len(keys))
+	if len(keys) == 0 || len(convs) == 0 {
+		return result, nil
+	}
+	convIDs := make([]string, 0, len(keys))
+	for _, key := range keys {
+		ref, ok := refByKey[key]
+		if !ok {
+			continue
+		}
+		if conv := convs[ref]; conv != nil {
 			convIDs = append(convIDs, conv.ID)
 		}
 	}
@@ -5049,7 +4995,11 @@ func (s *Server) nativeDMLastMessagesStrict(ctx context.Context, keys []string) 
 	if err != nil {
 		return nil, fmt.Errorf("latest DM conversation messages: %w", err)
 	}
-	for key, ref := range refByKey {
+	for _, key := range keys {
+		ref, ok := refByKey[key]
+		if !ok {
+			continue
+		}
 		conv := convs[ref]
 		if conv == nil {
 			continue
@@ -5083,6 +5033,12 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	lifecycleEnabled := s.experimentEnabled(experiments.ConversationLifecycle)
+	archivedFilter, ok := parseArchivedFilter(w, r, lifecycleEnabled)
+	if !ok {
+		return
+	}
+
 	s.mu.RLock()
 	wcs := s.webChatStore
 	s.mu.RUnlock()
@@ -5108,9 +5064,57 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 		dms = visible
 	}
 
+	// Batch-load linked native conversations (one query, shared with last-message
+	// resolution below) to obtain conversationId and archivedAt for filtering and
+	// response enrichment.
+	allKeys := make([]string, 0, len(dms))
+	for _, dm := range dms {
+		allKeys = append(allKeys, dm.ConversationKey)
+	}
+	var refByKey map[string]string
+	var convsByRef map[string]*store.Conversation
+	if len(allKeys) > 0 {
+		refByKey, convsByRef, err = s.resolveDMConversations(ctx, allKeys)
+		if err != nil {
+			if lifecycleEnabled && archivedFilter != store.ArchivedInclude {
+				// Fail closed when archived filtering is active so archived
+				// DMs cannot leak into exclude/only responses.
+				writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to load DM conversations", nil)
+				return
+			}
+			// When the lifecycle experiment is off or archived=include needs
+			// no filtering, degrade as before: list DMs without conversation
+			// or last-message enrichment.
+			slog.Warn("chat dms: batched conversation read failed",
+				"dms", len(allKeys), "error", err)
+			refByKey = nil
+			convsByRef = nil
+		} else {
+			filteredDMs := dms[:0]
+			for _, dm := range dms {
+				conv := convsByRef[refByKey[dm.ConversationKey]]
+				isArchived := conv != nil && conv.ArchivedAt != nil
+				switch archivedFilter {
+				case store.ArchivedOnly:
+					if !isArchived {
+						continue
+					}
+				case store.ArchivedInclude:
+					// keep all
+				default: // store.ArchivedExclude
+					if isArchived {
+						continue
+					}
+				}
+				filteredDMs = append(filteredDMs, dm)
+			}
+			dms = filteredDMs
+		}
+	}
+
 	// Every per-DM lookup below is batched across the whole list, so the
 	// request costs a constant number of store queries however many DMs the
-	// caller has: one each for last messages (two in envelope mode), user
+	// caller has: one each for conversations (above), latest messages, user
 	// peers, agent peers, and read states.
 	keys := make([]string, 0, len(dms))
 	var userPeerIDs, agentPeerIDs []string
@@ -5124,7 +5128,12 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	lastMessages := s.nativeDMLastMessages(ctx, keys)
+	lastMessages, err := s.nativeDMLastMessagesFromConversations(ctx, keys, refByKey, convsByRef)
+	if err != nil {
+		slog.Warn("chat dms: batched last-message read failed",
+			"dms", len(keys), "error", err)
+		lastMessages = make(map[string]*store.Message)
+	}
 
 	// Peer enrichment is best effort, as it was per DM: a failed lookup
 	// leaves the peer fields empty rather than failing the list.
@@ -5169,6 +5178,10 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 			PeerID:          dm.PeerID,
 			PeerKind:        dm.PeerKind,
 			LastActivityAt:  dm.LastActivityAt,
+		}
+		if conv := convsByRef[refByKey[dm.ConversationKey]]; conv != nil {
+			entry.ConversationID = conv.ID
+			entry.ArchivedAt = conv.ArchivedAt
 		}
 		if lastMessage := lastMessages[dm.ConversationKey]; lastMessage != nil {
 			entry.LastMessageID = lastMessage.ID
@@ -6550,19 +6563,21 @@ type chatTopicListResponse struct {
 }
 
 type chatTopicEntry struct {
-	ID                string    `json:"id"`
-	ProjectID         string    `json:"projectId"`
-	Name              string    `json:"name"`
-	IsGeneral         bool      `json:"isGeneral"`
-	DefaultAgent      string    `json:"defaultAgent,omitempty"`
-	CreatedBy         string    `json:"createdBy"`
-	CreatedAt         time.Time `json:"createdAt"`
-	LastMessageID     string    `json:"lastMessageId,omitempty"`
-	LastActivityAt    time.Time `json:"lastActivityAt"`
-	LastReadMessageID string    `json:"lastReadMessageId,omitempty"`
-	Pinned            bool      `json:"pinned"`
-	Muted             bool      `json:"muted"`
-	HasUnread         bool      `json:"hasUnread"`
+	ID                string     `json:"id"`
+	ProjectID         string     `json:"projectId"`
+	Name              string     `json:"name"`
+	IsGeneral         bool       `json:"isGeneral"`
+	DefaultAgent      string     `json:"defaultAgent,omitempty"`
+	ConversationID    string     `json:"conversationId,omitempty"`
+	CreatedBy         string     `json:"createdBy"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	LastMessageID     string     `json:"lastMessageId,omitempty"`
+	LastActivityAt    time.Time  `json:"lastActivityAt"`
+	ArchivedAt        *time.Time `json:"archivedAt,omitempty"`
+	LastReadMessageID string     `json:"lastReadMessageId,omitempty"`
+	Pinned            bool       `json:"pinned"`
+	Muted             bool       `json:"muted"`
+	HasUnread         bool       `json:"hasUnread"`
 	// HasUnreadMention is true when an unread message (after the caller's
 	// read watermark) in this thread mentions the caller.
 	HasUnreadMention bool `json:"hasUnreadMention"`
@@ -6678,17 +6693,19 @@ type chatDMListResponse struct {
 }
 
 type chatDMEntry struct {
-	ConversationKey   string    `json:"conversationKey"`
-	PeerID            string    `json:"peerId"`
-	PeerKind          string    `json:"peerKind"`
-	PeerName          string    `json:"peerName,omitempty"`
-	PeerEmail         string    `json:"peerEmail,omitempty"`
-	PeerSlug          string    `json:"peerSlug,omitempty"`
-	LastMessageID     string    `json:"lastMessageId,omitempty"`
-	LastActivityAt    time.Time `json:"lastActivityAt"`
-	LastReadMessageID string    `json:"-"`
-	HasUnread         bool      `json:"hasUnread"`
-	Muted             bool      `json:"muted"`
+	ConversationKey   string     `json:"conversationKey"`
+	ConversationID    string     `json:"conversationId,omitempty"`
+	PeerID            string     `json:"peerId"`
+	PeerKind          string     `json:"peerKind"`
+	PeerName          string     `json:"peerName,omitempty"`
+	PeerEmail         string     `json:"peerEmail,omitempty"`
+	PeerSlug          string     `json:"peerSlug,omitempty"`
+	LastMessageID     string     `json:"lastMessageId,omitempty"`
+	LastActivityAt    time.Time  `json:"lastActivityAt"`
+	ArchivedAt        *time.Time `json:"archivedAt,omitempty"`
+	LastReadMessageID string     `json:"-"`
+	HasUnread         bool       `json:"hasUnread"`
+	Muted             bool       `json:"muted"`
 
 	// PeerDeleted is true when the peer is an agent that has been deleted
 	// (soft-deleted, or no longer has an agent row). Such a DM is kept

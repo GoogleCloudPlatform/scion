@@ -50,3 +50,46 @@ func TestConversationService_Delete(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, apiclient.IsNotFoundError(err))
 }
+
+func TestConversationService_ArchiveUnarchiveAndListArchived(t *testing.T) {
+	var gotArchivedQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/conversations/conv-1/archive":
+			_, _ = w.Write([]byte(`{"conversation":{"id":"conv-1","kind":"direct","surface":"native","archivedAt":"2026-11-28T12:00:00Z"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/conversations/conv-1/unarchive":
+			_, _ = w.Write([]byte(`{"conversation":{"id":"conv-1","kind":"direct","surface":"native"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/conversations":
+			gotArchivedQuery = r.URL.Query().Get("archived")
+			_, _ = w.Write([]byte(`{"conversations":[],"total":0,"truncated":false}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"Conversation not found"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	archived, err := c.Conversations().Archive(context.Background(), "conv-1")
+	require.NoError(t, err)
+	require.NotNil(t, archived)
+	assert.Equal(t, "conv-1", archived.ID)
+	require.NotNil(t, archived.ArchivedAt)
+
+	unarchived, err := c.Conversations().Unarchive(context.Background(), "conv-1")
+	require.NoError(t, err)
+	require.NotNil(t, unarchived)
+	assert.Equal(t, "conv-1", unarchived.ID)
+	assert.Nil(t, unarchived.ArchivedAt)
+
+	_, err = c.Conversations().List(context.Background(), &ListConversationsOptions{Archived: "only"})
+	require.NoError(t, err)
+	assert.Equal(t, "only", gotArchivedQuery)
+
+	_, err = c.Conversations().Archive(context.Background(), "missing")
+	require.Error(t, err)
+	assert.True(t, apiclient.IsNotFoundError(err))
+}

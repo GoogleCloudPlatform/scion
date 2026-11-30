@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -107,11 +108,18 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	archivedFilter, ok := parseArchivedFilter(w, r, s.experimentEnabled(experiments.ConversationLifecycle))
+	if !ok {
+		return
+	}
+
 	principalKind := normalizeFeedPrincipalKind(identity.Type())
 	principalID := identity.ID()
 
-	// Get all conversations for the caller.
-	conversations, err := s.store.GetConversationsForPrincipal(ctx, principalKind, principalID)
+	// Get all conversations for the caller matching the archived filter.
+	conversations, err := s.store.GetConversationsForPrincipalFiltered(ctx, principalKind, principalID, store.ConversationFilter{
+		Archived: archivedFilter,
+	})
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -144,7 +152,7 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 	// dropped. Without include_project_groups, behavior is unchanged, to
 	// avoid enumerating every project a caller belongs to.
 	if includeProjectGroups != "" && s.canReadProject(ctx, identity, includeProjectGroups) {
-		groupConvs, groupErr := s.listAllGroupConversations(ctx, includeProjectGroups)
+		groupConvs, groupErr := s.listAllGroupConversations(ctx, includeProjectGroups, archivedFilter)
 		if groupErr != nil {
 			slog.WarnContext(ctx, "handleListConversations: include_project_groups union failed",
 				"projectID", includeProjectGroups, "error", groupErr)
@@ -452,6 +460,10 @@ func (s *Server) handleConversationRoutes(w http.ResponseWriter, r *http.Request
 		s.handleAddParticipant(w, r, id)
 	case "leave":
 		s.handleLeaveConversation(w, r, id)
+	case "archive":
+		s.handleArchiveConversation(w, r, id)
+	case "unarchive":
+		s.handleUnarchiveConversation(w, r, id)
 	default:
 		NotFound(w, "Conversation action")
 	}
@@ -1737,7 +1749,7 @@ var listAllGroupConversationsPageSize = 200
 // #3: the listing union must include every group in the project, not just
 // the first page — AC-10 says "every group"). maxIterations is a defensive
 // cap against a store bug that never returns an empty NextCursor.
-func (s *Server) listAllGroupConversations(ctx context.Context, projectID string) ([]store.Conversation, error) {
+func (s *Server) listAllGroupConversations(ctx context.Context, projectID string, archived store.ArchivedFilter) ([]store.Conversation, error) {
 	const maxIterations = 1000 // 200k conversations at the default page size; well beyond any real project
 
 	var all []store.Conversation
@@ -1746,6 +1758,7 @@ func (s *Server) listAllGroupConversations(ctx context.Context, projectID string
 		page, err := s.store.ListConversations(ctx, store.ConversationFilter{
 			ProjectID: projectID,
 			Kind:      "group",
+			Archived:  archived,
 		}, store.ListOptions{Limit: listAllGroupConversationsPageSize, Cursor: cursor, SkipTotalCount: true})
 		if err != nil {
 			return all, err

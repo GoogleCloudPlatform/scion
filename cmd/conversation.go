@@ -36,12 +36,14 @@ import (
 )
 
 var (
-	convKind    string
-	convSurface string
-	convProject string
-	convJSON    bool
-	convLimit   int
-	convAll     bool
+	convKind            string
+	convSurface         string
+	convProject         string
+	convJSON            bool
+	convLimit           int
+	convAll             bool
+	convArchivedOnly    bool
+	convIncludeArchived bool
 
 	convMsgLimit  int
 	convMsgAll    bool
@@ -301,6 +303,8 @@ func init() {
 		cmd.Flags().BoolVar(&convJSON, "json", false, "Output in JSON format")
 		cmd.Flags().IntVar(&convLimit, "limit", 50, "Maximum number of conversations to show")
 		cmd.Flags().BoolVar(&convAll, "all", false, "Return all conversations without a limit")
+		cmd.Flags().BoolVar(&convArchivedOnly, "archived", false, "Show only archived conversations (ignored on hubs without hub.conversation_lifecycle, where active conversations are listed)")
+		cmd.Flags().BoolVar(&convIncludeArchived, "include-archived", false, "Include archived conversations in the list (ignored on hubs without hub.conversation_lifecycle, where active conversations are listed)")
 	}
 
 	// Messages flags
@@ -339,6 +343,9 @@ func runConversationList(cmd *cobra.Command, args []string) error {
 	if err := validateListLimitFlags(cmd, convLimit, convAll, "limit", "all"); err != nil {
 		return err
 	}
+	if convArchivedOnly && convIncludeArchived {
+		return fmt.Errorf("--archived and --include-archived are mutually exclusive")
+	}
 
 	if convJSON {
 		outputFormat = "json"
@@ -357,10 +364,18 @@ func runConversationList(cmd *cobra.Command, args []string) error {
 		limit = 0
 	}
 
+	archivedFilter := ""
+	if convArchivedOnly {
+		archivedFilter = "only"
+	} else if convIncludeArchived {
+		archivedFilter = "include"
+	}
+
 	opts := &hubclient.ListConversationsOptions{
-		Kind:    convKind,
-		Surface: convSurface,
-		Limit:   limit,
+		Kind:     convKind,
+		Surface:  convSurface,
+		Archived: archivedFilter,
+		Limit:    limit,
 	}
 
 	// Review round 1 finding #2 / design §3.2 addendum: project_id keeps

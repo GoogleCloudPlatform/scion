@@ -24,11 +24,13 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -136,7 +138,7 @@ func (w *dmCountingWebChatStore) GetReadStates(ctx context.Context, userID strin
 
 // nativeDMLastMessage is the single-DM last-message read the DM list made
 // before its lookups were batched: conversationRecentMessages with limit 1.
-// It is the reference nativeDMLastMessages must agree with for every key.
+// It is the reference nativeDMLastMessagesFromConversations must agree with for every key.
 func (s *Server) nativeDMLastMessage(ctx context.Context, key string) (*store.Message, error) {
 	recent, err := s.conversationRecentMessages(ctx, key, true, nil, 1)
 	if err != nil {
@@ -166,6 +168,17 @@ func perDMReferenceEntries(t *testing.T, srv *Server, wcs WebChatStore, userID s
 			PeerID:          dm.PeerID,
 			PeerKind:        dm.PeerKind,
 			LastActivityAt:  dm.LastActivityAt,
+		}
+		if parts := strings.Split(dm.ConversationKey, ":"); len(parts) == 5 {
+			if ref, ok := messaging.DMReadExternalRef(srv.messageLog, parts[1], parts[2], parts[3], parts[4]); ok {
+				if conv, err := srv.store.GetConversationByExternalRef(ctx, "native", ref); err == nil && conv != nil {
+					if conv.ArchivedAt != nil {
+						continue
+					}
+					entry.ConversationID = conv.ID
+					entry.ArchivedAt = conv.ArchivedAt
+				}
+			}
 		}
 		if last, err := srv.nativeDMLastMessage(ctx, dm.ConversationKey); err == nil && last != nil {
 			entry.LastMessageID = last.ID

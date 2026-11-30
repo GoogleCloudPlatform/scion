@@ -363,7 +363,7 @@ var messagingOperations = []OperationSpec{
 	{
 		ID:          "inbox.conversation.delete",
 		Domain:      "inbox",
-		Description: "Soft-delete a native DM conversation (both participants) behind hub.conversation_lifecycle. Human callers only (session or scoped UAT with inbox:write for the conversation and agent:read on the peer agent); agents are refused with 403 and non-participants get 404",
+		Description: "Soft-delete a native DM (both participants) or project group thread (delegating to DeleteTopic with last-active-thread protection) behind hub.conversation_lifecycle. Human callers only (session or scoped UAT with inbox:write, plus agent:read on the DM peer or project.chat_post on a group); agents are refused with 403 and invisible conversations get 404",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/conversations/{id}", Method: "DELETE"},
 		},
@@ -378,11 +378,33 @@ var messagingOperations = []OperationSpec{
 			EventType:              "inbox.conversation.delete",
 			ContextFields:          []string{"actor_id"},
 			BeforeFields:           []string{"conversation_id"},
-			NonAtomicJustification: "DM soft-delete records conversations.deleted_at in one transaction; messages remain until chat retention Phase B and lifecycle events publish post-commit",
+			NonAtomicJustification: "Soft-delete records conversations.deleted_at in one transaction; messages remain until chat retention Phase B and lifecycle events publish post-commit",
 		},
 		DenialCodes: []DenialCode{DenialForbidden, DenialResourceNotFound},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub", Function: "TestConversationLifecycle_DeleteDM_AuthzMatrix"},
+			{Package: "pkg/hub", Function: "TestConversationLifecycle_GroupDelete_AuthzAndLastThread"},
+		},
+		Bearer: AdmitOn(BearerTargetSelfRecord, BearerBoundaryProject, BearerBoundaryHub),
+	},
+	{
+		ID:          "inbox.conversation.archive",
+		Domain:      "inbox",
+		Description: "Archive or unarchive a native DM or project group thread behind hub.conversation_lifecycle (idempotent; enforces last-active-thread protection on group archive). Human callers only (session or scoped UAT with inbox:write, plus agent:read on the DM peer or project.chat_post on a group); agents are refused with 403 and invisible conversations get 404",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/conversations/{id}/archive", Method: "POST"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/conversations/{id}/unarchive", Method: "POST"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver: "self-principal",
+		BasePermission:   "inbox.write",
+		Effects:          []SecurityEffect{EffectUpdateResource},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestConversationLifecycle_ArchiveUnarchive_AuthzMatrix"},
 		},
 		Bearer: AdmitOn(BearerTargetSelfRecord, BearerBoundaryProject, BearerBoundaryHub),
 	},

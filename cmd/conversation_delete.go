@@ -44,7 +44,7 @@ var (
 var conversationDeleteCmd = &cobra.Command{
 	Use:   "delete <conversation-ref>...",
 	Short: "Delete one or more conversations",
-	Long: `Soft-delete one or more native direct-message conversations for both participants.
+	Long: `Soft-delete one or more native direct-message or project group conversations for all participants.
 
 Conversation references:
   conv:<uuid>     Direct conversation ID (full 36-character UUID)
@@ -70,6 +70,7 @@ func init() {
 type deleteTarget struct {
 	ref   string
 	id    string
+	kind  string
 	label string
 }
 
@@ -116,6 +117,7 @@ func executeConversationDelete(ctx context.Context, cmd *cobra.Command, client h
 		targets = append(targets, deleteTarget{
 			ref:   ref,
 			id:    id,
+			kind:  detail.Kind,
 			label: conversationDeleteLabel(detail),
 		})
 	}
@@ -125,14 +127,21 @@ func executeConversationDelete(ctx context.Context, cmd *cobra.Command, client h
 			return errors.New("confirmation required: pass --yes to delete conversations non-interactively")
 		}
 		errOut := cmd.ErrOrStderr()
+		scopePhrase := "for both participants"
+		for _, t := range targets {
+			if t.kind != "direct" {
+				scopePhrase = "for all participants"
+				break
+			}
+		}
 		if len(targets) == 1 {
 			if targets[0].label != "" && targets[0].label != targets[0].id {
-				_, _ = fmt.Fprintf(errOut, "Delete conversation %s (%s) for both participants? [y/N]: ", targets[0].label, targets[0].id)
+				_, _ = fmt.Fprintf(errOut, "Delete conversation %s (%s) %s? [y/N]: ", targets[0].label, targets[0].id, scopePhrase)
 			} else {
-				_, _ = fmt.Fprintf(errOut, "Delete conversation %s for both participants? [y/N]: ", targets[0].id)
+				_, _ = fmt.Fprintf(errOut, "Delete conversation %s %s? [y/N]: ", targets[0].id, scopePhrase)
 			}
 		} else {
-			_, _ = fmt.Fprintf(errOut, "Conversations to delete for both participants:\n")
+			_, _ = fmt.Fprintf(errOut, "Conversations to delete %s:\n", scopePhrase)
 			for _, t := range targets {
 				if t.label != "" && t.label != t.id {
 					_, _ = fmt.Fprintf(errOut, "  - %s (%s)\n", t.label, t.id)
@@ -140,7 +149,7 @@ func executeConversationDelete(ctx context.Context, cmd *cobra.Command, client h
 					_, _ = fmt.Fprintf(errOut, "  - %s\n", t.id)
 				}
 			}
-			_, _ = fmt.Fprintf(errOut, "Delete %d conversations for both participants? [y/N]: ", len(targets))
+			_, _ = fmt.Fprintf(errOut, "Delete %d conversations %s? [y/N]: ", len(targets), scopePhrase)
 		}
 		reader := bufio.NewReader(cmd.InOrStdin())
 		line, readErr := reader.ReadString('\n')

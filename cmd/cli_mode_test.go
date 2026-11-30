@@ -868,6 +868,8 @@ func TestAgentModeGatedSubcommandsFail(t *testing.T) {
 		"shared-dir.create",
 		"skills.create",
 		"conversation.delete",
+		"conversation.archive",
+		"conversation.unarchive",
 		"conversation.group.delete",
 		"hub.test-identity.delegate",
 		"artifact.share",

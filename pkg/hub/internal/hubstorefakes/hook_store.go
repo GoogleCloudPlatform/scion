@@ -52,6 +52,7 @@ type HookStore struct {
 	OnGetAgent                             func(ctx context.Context, id string) (*store.Agent, error)
 	OnGetAgentBySlug                       func(ctx context.Context, projectID, slug string) (*store.Agent, error)
 	OnGetAgentsByIDs                       func(ctx context.Context, ids []string) (map[string]*store.Agent, error)
+	OnGetConversationsByExternalRefs       func(ctx context.Context, surface string, refs []string) (map[string]*store.Conversation, error)
 	OnGetDelegationEdgesForDelegate        func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error)
 	OnGetEffectiveGroups                   func(ctx context.Context, userID string) ([]string, error)
 	OnGetEffectiveGroupsForAgent           func(ctx context.Context, agentID string) ([]string, error)
@@ -177,6 +178,13 @@ func (h *HookStore) GetAgentsByIDs(ctx context.Context, ids []string) (map[strin
 		return h.OnGetAgentsByIDs(ctx, ids)
 	}
 	return h.Store.GetAgentsByIDs(ctx, ids)
+}
+
+func (h *HookStore) GetConversationsByExternalRefs(ctx context.Context, surface string, refs []string) (map[string]*store.Conversation, error) {
+	if h.OnGetConversationsByExternalRefs != nil && h.Fault.Active() {
+		return h.OnGetConversationsByExternalRefs(ctx, surface, refs)
+	}
+	return h.Store.GetConversationsByExternalRefs(ctx, surface, refs)
 }
 
 func (h *HookStore) GetDelegationEdgesForDelegate(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {

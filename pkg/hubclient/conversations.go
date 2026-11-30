@@ -79,6 +79,12 @@ type ConversationService interface {
 	// Delete soft-deletes a conversation (DELETE /api/v1/conversations/{id}).
 	Delete(ctx context.Context, conversationID string) error
 
+	// Archive archives a conversation (POST /api/v1/conversations/{id}/archive).
+	Archive(ctx context.Context, conversationID string) (*ConversationDetail, error)
+
+	// Unarchive unarchives a conversation (POST /api/v1/conversations/{id}/unarchive).
+	Unarchive(ctx context.Context, conversationID string) (*ConversationDetail, error)
+
 	// Watch performs one long-poll request against GET /api/v1/conversations/{id}/watch.
 	Watch(ctx context.Context, conversationID string, opts WatchOptions) (*WatchResult, error)
 
@@ -111,7 +117,10 @@ type ListConversationsOptions struct {
 	// AgentID narrows the list to conversations that both the caller and
 	// this agent actively participate in.
 	AgentID string
-	Limit   int
+	// Archived controls whether archived conversations are excluded ("exclude",
+	// default), included ("include"), or exclusively returned ("only").
+	Archived string
+	Limit    int
 }
 
 // ConversationMessagesOptions configures message listing within a conversation.
@@ -234,6 +243,9 @@ func (s *conversationService) List(ctx context.Context, opts *ListConversationsO
 		}
 		if opts.AgentID != "" {
 			query.Set("agent_id", opts.AgentID)
+		}
+		if opts.Archived != "" {
+			query.Set("archived", opts.Archived)
 		}
 		if opts.Limit > 0 {
 			query.Set("limit", strconv.Itoa(opts.Limit))
@@ -413,6 +425,36 @@ func (s *conversationService) Delete(ctx context.Context, conversationID string)
 		return err
 	}
 	return apiclient.CheckResponse(resp)
+}
+
+type archiveConversationResponse struct {
+	Conversation *ConversationDetail `json:"conversation"`
+}
+
+// Archive archives a conversation.
+func (s *conversationService) Archive(ctx context.Context, conversationID string) (*ConversationDetail, error) {
+	resp, err := s.c.post(ctx, "/api/v1/conversations/"+url.PathEscape(conversationID)+"/archive", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	envelope, err := apiclient.DecodeRequired[archiveConversationResponse](resp)
+	if err != nil {
+		return nil, err
+	}
+	return envelope.Conversation, nil
+}
+
+// Unarchive unarchives a conversation.
+func (s *conversationService) Unarchive(ctx context.Context, conversationID string) (*ConversationDetail, error) {
+	resp, err := s.c.post(ctx, "/api/v1/conversations/"+url.PathEscape(conversationID)+"/unarchive", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	envelope, err := apiclient.DecodeRequired[archiveConversationResponse](resp)
+	if err != nil {
+		return nil, err
+	}
+	return envelope.Conversation, nil
 }
 
 const (

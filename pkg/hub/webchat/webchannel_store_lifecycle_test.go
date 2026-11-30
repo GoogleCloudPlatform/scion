@@ -257,3 +257,184 @@ func TestSoftDeleteDM_Postgres(t *testing.T) {
 
 	testSoftDeleteDMParity(t, wcs, db, true)
 }
+
+func testTopicArchiveAndDeleteParity(t *testing.T, wcs WebChatStore, db *sql.DB, isPostgres bool) {
+	t.Helper()
+	ctx := context.Background()
+
+	rebind := func(q string) string {
+		if !isPostgres {
+			return q
+		}
+		var out []byte
+		arg := 1
+		for i := 0; i < len(q); i++ {
+			if q[i] == '?' {
+				out = append(out, fmt.Sprintf("$%d", arg)...)
+				arg++
+			} else {
+				out = append(out, q[i])
+			}
+		}
+		return string(out)
+	}
+
+	projID := uuid.NewString()
+	userID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	oldActivity := now.Add(-24 * time.Hour)
+
+	insertGroupConv := func(id, topicID string, lastAct time.Time) {
+		_, err := db.ExecContext(ctx, rebind(`
+			INSERT INTO conversations (id, project_id, kind, surface, external_ref, parent_ref, display_name, drift_state, last_activity_at, last_message_seq, created_at)
+			VALUES (?, ?, 'group', 'native', ?, '', '', 'active', ?, 0, ?)
+		`), id, projID, fmt.Sprintf("thread:%s:%s", projID, topicID), lastAct, lastAct)
+		require.NoError(t, err)
+	}
+
+	// Create #general (topicGen) and topicB, both linked to conversations.
+	topicGenID := uuid.NewString()
+	convGenID := uuid.NewString()
+	insertGroupConv(convGenID, topicGenID, oldActivity)
+	require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+		ID:             topicGenID,
+		ProjectID:      projID,
+		Name:           "general",
+		IsGeneral:      true,
+		ConversationID: convGenID,
+		CreatedBy:      userID,
+		CreatedAt:      oldActivity,
+		LastActivityAt: oldActivity,
+	}))
+
+	topicBID := uuid.NewString()
+	convBID := uuid.NewString()
+	insertGroupConv(convBID, topicBID, oldActivity)
+	require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+		ID:             topicBID,
+		ProjectID:      projID,
+		Name:           "design",
+		ConversationID: convBID,
+		CreatedBy:      userID,
+		CreatedAt:      oldActivity,
+		LastActivityAt: oldActivity,
+	}))
+
+	// 1. Inactivity predicate mismatch -> ErrLifecycleSkipped.
+	tooOld := oldActivity.Add(-time.Hour)
+	err := wcs.ArchiveTopicGuarded(ctx, topicGenID, &now, &tooOld)
+	require.ErrorIs(t, err, ErrLifecycleSkipped)
+
+	// 2. Archive #general while topicB is active -> allowed.
+	archTime1 := now.Add(-10 * time.Minute)
+	require.NoError(t, wcs.ArchiveTopicGuarded(ctx, topicGenID, &archTime1, nil))
+
+	gotGen, err := wcs.GetTopic(ctx, topicGenID)
+	require.NoError(t, err)
+	require.NotNil(t, gotGen)
+	require.NotNil(t, gotGen.ArchivedAt)
+	assert.True(t, gotGen.ArchivedAt.Equal(archTime1), "GetTopic must return persisted archivedAt")
+
+	// 3. Idempotent archive preserves original archivedAt.
+	archTime2 := now
+	require.NoError(t, wcs.ArchiveTopicGuarded(ctx, topicGenID, &archTime2, nil))
+	gotGenAgain, err := wcs.GetTopic(ctx, topicGenID)
+	require.NoError(t, err)
+	require.NotNil(t, gotGenAgain.ArchivedAt)
+	assert.True(t, gotGenAgain.ArchivedAt.Equal(archTime1), "idempotent archive must preserve original archivedAt")
+
+	// 4. ListTopics / ListTopicsByProjects return all non-deleted topics (including archived);
+	// ListTopicsWithFilter / ListTopicsByProjectsWithFilter honour exclude / only / include.
+	allTopics, err := wcs.ListTopics(ctx, projID)
+	require.NoError(t, err)
+	assert.Len(t, allTopics, 2, "ListTopics must include archived topics")
+
+	activeOnly, err := wcs.ListTopicsWithFilter(ctx, projID, store.ArchivedExclude)
+	require.NoError(t, err)
+	require.Len(t, activeOnly, 1)
+	assert.Equal(t, topicBID, activeOnly[0].ID)
+	assert.Nil(t, activeOnly[0].ArchivedAt)
+
+	archivedOnly, err := wcs.ListTopicsWithFilter(ctx, projID, store.ArchivedOnly)
+	require.NoError(t, err)
+	require.Len(t, archivedOnly, 1)
+	assert.Equal(t, topicGenID, archivedOnly[0].ID)
+	require.NotNil(t, archivedOnly[0].ArchivedAt)
+
+	included, err := wcs.ListTopicsWithFilter(ctx, projID, store.ArchivedInclude)
+	require.NoError(t, err)
+	assert.Len(t, included, 2)
+
+	byProjAll, err := wcs.ListTopicsByProjects(ctx, []string{projID})
+	require.NoError(t, err)
+	assert.Len(t, byProjAll, 2, "ListTopicsByProjects must include archived topics")
+
+	byProjActive, err := wcs.ListTopicsByProjectsWithFilter(ctx, []string{projID}, store.ArchivedExclude)
+	require.NoError(t, err)
+	require.Len(t, byProjActive, 1)
+	assert.Equal(t, topicBID, byProjActive[0].ID)
+
+	byProjArchived, err := wcs.ListTopicsByProjectsWithFilter(ctx, []string{projID}, store.ArchivedOnly)
+	require.NoError(t, err)
+	require.Len(t, byProjArchived, 1)
+	assert.Equal(t, topicGenID, byProjArchived[0].ID)
+	require.NotNil(t, byProjArchived[0].ArchivedAt)
+
+	// 5. Last-active-thread rule: topicGen is archived, topicB is the only active thread.
+	// Archiving topicB -> ErrLastThread.
+	require.ErrorIs(t, wcs.ArchiveTopicGuarded(ctx, topicBID, &now, nil), ErrLastThread)
+	// Deleting topicB with ArchivedAware=true -> ErrLastThread.
+	require.ErrorIs(t, wcs.DeleteTopicWithOptions(ctx, topicBID, DeleteTopicOptions{ArchivedAware: true}), ErrLastThread)
+
+	// 6. Unarchive #general -> now both are active; deleting #general succeeds.
+	require.NoError(t, wcs.ArchiveTopicGuarded(ctx, topicGenID, nil, nil))
+	gotGenUnarch, err := wcs.GetTopic(ctx, topicGenID)
+	require.NoError(t, err)
+	assert.Nil(t, gotGenUnarch.ArchivedAt)
+
+	// Delete #general with ArchivedAware=true -> succeeds because topicB is active.
+	require.NoError(t, wcs.DeleteTopicWithOptions(ctx, topicGenID, DeleteTopicOptions{ArchivedAware: true}))
+	// Deleting an already-deleted topic via DeleteTopicWithOptions returns store.ErrNotFound.
+	require.ErrorIs(t, wcs.DeleteTopicWithOptions(ctx, topicGenID, DeleteTopicOptions{ArchivedAware: true}), store.ErrNotFound)
+	// Now topicB is the last thread -> delete refused.
+	require.ErrorIs(t, wcs.DeleteTopicWithOptions(ctx, topicBID, DeleteTopicOptions{ArchivedAware: true}), ErrLastThread)
+
+	// 7. Unlinked topic (no conversation_id) -> ArchiveTopicGuarded returns ErrConversationNotLinked.
+	unlinkedID := uuid.NewString()
+	_, err = db.ExecContext(ctx, rebind(`
+		INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_at, last_activity_at)
+		VALUES (?, ?, 'unlinked', ?, '', ?, ?, ?)
+	`), unlinkedID, projID, false, userID, oldActivity, oldActivity)
+	require.NoError(t, err)
+	require.ErrorIs(t, wcs.ArchiveTopicGuarded(ctx, unlinkedID, &now, nil), ErrConversationNotLinked)
+}
+
+func TestTopicArchiveAndDelete_SQLite(t *testing.T) {
+	wcs, _, db := newEntWebChatStore(t)
+	testTopicArchiveAndDeleteParity(t, wcs, db, false)
+}
+
+func TestTopicArchiveAndDelete_Postgres(t *testing.T) {
+	dsn := hubtestutil.RequirePostgresDSN(t)
+	ctx := context.Background()
+	schema := fmt.Sprintf("test_topic_archive_%d", time.Now().UnixNano())
+
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	cfg.RuntimeParams["search_path"] = schema
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err = db.ExecContext(ctx, "CREATE SCHEMA "+schema)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = db.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE") })
+
+	drv := entsql.OpenDB(dialect.Postgres, db)
+	client := ent.NewClient(ent.Driver(drv))
+	require.NoError(t, entc.AutoMigrate(ctx, client))
+
+	wcs := NewWebChatStore(db, "postgres")
+	require.NoError(t, wcs.Init())
+
+	testTopicArchiveAndDeleteParity(t, wcs, db, true)
+}

@@ -553,6 +553,11 @@ func (s *inboxChatCountingWebChatStore) ListTopicsByProjects(ctx context.Context
 	return s.WebChatStore.ListTopicsByProjects(ctx, projectIDs)
 }
 
+func (s *inboxChatCountingWebChatStore) ListTopicsByProjectsWithFilter(ctx context.Context, projectIDs []string, archived store.ArchivedFilter) ([]WebChatTopic, error) {
+	s.listTopicsCalls.Add(1)
+	return s.WebChatStore.ListTopicsByProjectsWithFilter(ctx, projectIDs, archived)
+}
+
 func (s *inboxChatCountingWebChatStore) GetReadStates(ctx context.Context, userID string, keys []string) ([]WebChatReadState, error) {
 	s.readStatesCalls.Add(1)
 	return s.WebChatStore.GetReadStates(ctx, userID, keys)

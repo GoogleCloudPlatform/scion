@@ -397,6 +397,49 @@ func (m *mockConversationStore) ListParticipants(_ context.Context, conversation
 	return result, nil
 }
 
+func (m *mockConversationStore) SetConversationArchived(_ context.Context, id string, at *time.Time, _ store.ArchivePredicate) (*store.Conversation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.conversations {
+		c := &m.conversations[i]
+		if c.ID != id || c.DeletedAt != nil {
+			continue
+		}
+		if at != nil && c.ArchivedAt == nil {
+			ts := *at
+			c.ArchivedAt = &ts
+		} else if at == nil {
+			c.ArchivedAt = nil
+		}
+		cp := *c
+		return &cp, nil
+	}
+	return nil, store.ErrNotFound
+}
+
+func (m *mockConversationStore) GetConversationsForPrincipalFiltered(ctx context.Context, principalKind, principalID string, filter store.ConversationFilter) ([]store.Conversation, error) {
+	all, err := m.GetConversationsForPrincipal(ctx, principalKind, principalID)
+	if err != nil {
+		return nil, err
+	}
+	var result []store.Conversation
+	for _, c := range all {
+		switch filter.Archived {
+		case store.ArchivedInclude:
+		case store.ArchivedOnly:
+			if c.ArchivedAt == nil {
+				continue
+			}
+		default:
+			if c.ArchivedAt != nil {
+				continue
+			}
+		}
+		result = append(result, c)
+	}
+	return result, nil
+}
+
 func (m *mockConversationStore) GetConversationsForPrincipal(_ context.Context, principalKind, principalID string) ([]store.Conversation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

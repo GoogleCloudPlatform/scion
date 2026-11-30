@@ -389,7 +389,15 @@ scion conversation participants "#sprint-planning"
 # Join or leave a conversation
 scion conversation join "#sprint-planning" user user-id
 scion conversation leave "#sprint-planning"
+
+# Archive, unarchive, or delete a conversation (human-only, requires hub.conversation_lifecycle)
+scion conversation archive conv:a1b2c3d4-...
+scion conversation unarchive conv:a1b2c3d4-...
+scion conversation list --archived
+scion conversation delete conv:a1b2c3d4-...
 ```
+
+Archived conversations are hidden from default lists and unread counts, remain readable and postable by reference, and automatically unarchive when they receive a new message. Deleting a conversation soft-deletes it for all participants; its messages are purged permanently only when the `hub.chat_retention` sweep is enabled.
 
 A direct conversation registers both participants, so DMs you send or receive appear in `scion conversation list`.
 
