@@ -515,6 +515,13 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 			var hasHeadTree bool
 			branchTree, hasHeadTree = s.templateDrift.getCommitTree(headTreeKey)
 			if !hasHeadTree {
+				if memoSHA, ok := s.lookupTemplateBatchTreeSHA(client.Endpoint().APIHost(), resolvedSrc.Owner, resolvedSrc.Repo, headCommit, resolvedPath, scope); ok {
+					branchTree = memoSHA
+					s.templateDrift.putCommitTree(headTreeKey, branchTree)
+					hasHeadTree = true
+				}
+			}
+			if !hasHeadTree {
 				tree, err := client.ListTreeShallow(ctx, resolvedSrc, headCommit, cred, lim)
 				if err != nil {
 					s.handleTemplateDriftError(project, tmpl, target, agentID, err)
@@ -546,6 +553,13 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 			scope: scope,
 		}
 		commitTree, hasCommit = s.templateDrift.getCommitTree(commitKey)
+		if !hasCommit {
+			if memoSHA, ok := s.lookupTemplateBatchTreeSHA(client.Endpoint().APIHost(), resolvedSrc.Owner, resolvedSrc.Repo, target.sourceCommit, resolvedPath, scope); ok {
+				commitTree = memoSHA
+				s.templateDrift.putCommitTree(commitKey, commitTree)
+				hasCommit = true
+			}
+		}
 		if !hasCommit {
 			tree, err := client.ListTreeShallow(ctx, resolvedSrc, target.sourceCommit, cred, lim)
 			if err != nil {

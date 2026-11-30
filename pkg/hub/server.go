@@ -3210,6 +3210,10 @@ type Server struct {
 	// templateDrift holds the caches and optional test seams for the Hub-side
 	// template drift check at agent creation (template_drift.go).
 	templateDrift templateDriftChecker
+	// templateBatch holds the bounded in-process per-repo ref and root-tree
+	// batch memo with singleflight coalescing for template reimports and drift
+	// checks (template_batch_memo.go).
+	templateBatch templateBatchMemo
 
 	// welcome holds the welcome project flow's previews and test seams
 	// (welcome_project.go).

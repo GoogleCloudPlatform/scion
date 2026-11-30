@@ -38,41 +38,137 @@ type File = scmfetch.File
 // Tree is the decoded listing of a folder's git tree at a commit.
 type Tree = scmfetch.Tree
 
+type rawTreeEntry struct {
+	Path string `json:"path"`
+	Mode string `json:"mode"`
+	Type string `json:"type"`
+	SHA  string `json:"sha"`
+	Size int64  `json:"size"`
+}
+
+// RootTree is a decoded recursive root git tree for a commit, suitable for
+// memoizing across multiple subfolder lookups at the same commit.
+type RootTree struct {
+	TreeSHA   string
+	Truncated bool
+	repo      string
+	entries   []rawTreeEntry
+	estBytes  int64
+}
+
+// EstimatedBytes returns a conservative in-memory size estimate for rt, used
+// by callers to bound memo memory.
+func (rt RootTree) EstimatedBytes() int64 {
+	return rt.estBytes
+}
+
+// Slice extracts the subfolder at subpath from rt and validates its entries
+// against l using the same rules as ListTree. When rt.Truncated is true, Slice
+// returns (Tree{Truncated: true}, false, nil). When subpath is non-empty and
+// no matching "tree" entry exists in rt, Slice returns (Tree{}, false, nil) so
+// callers can fall back to per-path ListTree.
+func (rt RootTree) Slice(subpath string, l Limits) (Tree, bool, error) {
+	if rt.Truncated {
+		return Tree{Truncated: true}, false, nil
+	}
+	trimmed := strings.Trim(subpath, "/")
+	if trimmed == "" {
+		tree, err := validateTreeEntries(rt.repo, rt.TreeSHA, rt.entries, l)
+		return tree, true, err
+	}
+
+	prefix := trimmed + "/"
+	var (
+		treeSHA    string
+		found      bool
+		subEntries []rawTreeEntry
+	)
+	for _, e := range rt.entries {
+		if e.Path == trimmed && e.Type == "tree" {
+			treeSHA = e.SHA
+			found = true
+			continue
+		}
+		if strings.HasPrefix(e.Path, prefix) {
+			sub := e
+			sub.Path = strings.TrimPrefix(e.Path, prefix)
+			subEntries = append(subEntries, sub)
+		}
+	}
+	if !found {
+		return Tree{}, false, nil
+	}
+	tree, err := validateTreeEntries(rt.repo, treeSHA, subEntries, l)
+	return tree, true, err
+}
+
+func decodeRootTree(body io.Reader, repo string) (RootTree, error) {
+	var resp struct {
+		SHA       string         `json:"sha"`
+		Truncated bool           `json:"truncated"`
+		Tree      []rawTreeEntry `json:"tree"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, maxTreeResponseBytes)).Decode(&resp); err != nil {
+		return RootTree{}, &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: repo, Hint: "invalid git tree response", Err: err}
+	}
+	if resp.Truncated {
+		return RootTree{
+			TreeSHA:   resp.SHA,
+			Truncated: true,
+			repo:      repo,
+			estBytes:  128,
+		}, nil
+	}
+	est := int64(128 + len(resp.SHA) + len(repo))
+	for _, e := range resp.Tree {
+		est += int64(80 + len(e.Path) + len(e.Mode) + len(e.Type) + len(e.SHA))
+	}
+	return RootTree{
+		TreeSHA:  resp.SHA,
+		repo:     repo,
+		entries:  resp.Tree,
+		estBytes: est,
+	}, nil
+}
+
 // decodeTree decodes a GitHub git trees API JSON response and enforces l's
 // pre-download limits (truncated tree, file count, per-file size, total size,
 // name length, submodule/symlink policies, and unsafe path rejection).
 func decodeTree(body io.Reader, repo string, l Limits) (Tree, error) {
 	l = l.WithDefaults()
 	var resp struct {
-		SHA       string `json:"sha"`
-		Truncated bool   `json:"truncated"`
-		Tree      []struct {
-			Path string `json:"path"`
-			Mode string `json:"mode"`
-			Type string `json:"type"`
-			SHA  string `json:"sha"`
-			Size int64  `json:"size"`
-		} `json:"tree"`
+		SHA       string         `json:"sha"`
+		Truncated bool           `json:"truncated"`
+		Tree      []rawTreeEntry `json:"tree"`
 	}
 	if err := json.NewDecoder(io.LimitReader(body, maxTreeResponseBytes)).Decode(&resp); err != nil {
 		return Tree{}, &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: repo, Hint: "invalid git tree response", Err: err}
 	}
 
-	tree := Tree{
-		TreeSHA:   resp.SHA,
-		Truncated: resp.Truncated,
-	}
 	if resp.Truncated && l.MaxFiles > 0 {
-		return tree, &Error{
-			Kind:     KindTooLarge,
-			Provider: scm.GitHub,
-			Repo:     repo,
-			Hint:     "GitHub truncated the directory tree (too many entries)",
-		}
+		return Tree{
+				TreeSHA:   resp.SHA,
+				Truncated: resp.Truncated,
+			}, &Error{
+				Kind:     KindTooLarge,
+				Provider: scm.GitHub,
+				Repo:     repo,
+				Hint:     "GitHub truncated the directory tree (too many entries)",
+			}
+	}
+	tree, err := validateTreeEntries(repo, resp.SHA, resp.Tree, l)
+	tree.Truncated = resp.Truncated
+	return tree, err
+}
+
+func validateTreeEntries(repo, treeSHA string, entries []rawTreeEntry, l Limits) (Tree, error) {
+	l = l.WithDefaults()
+	tree := Tree{
+		TreeSHA: treeSHA,
 	}
 
 	var totalBytes int64
-	for _, e := range resp.Tree {
+	for _, e := range entries {
 		if e.Type == "commit" || e.Mode == gitModeSubmodule {
 			if l.OnSubmodule == PolicyReject {
 				return Tree{}, &Error{

@@ -269,6 +269,47 @@ func (f *fakeReimportGitHub) Open(_ context.Context, r githubfetch.Request) (*gi
 		}
 		_, _, files := archiveForSHA(reqSHA)
 		var treeEntries []map[string]any
+		// When serving the root tree (subPath == ""), also emit "type": "tree"
+		// entries for every directory prefix with the exact same synthetic
+		// TreeSHA that a per-path /git/trees/{sha}:{dir} request would return.
+		if subPath == "" {
+			dirSet := make(map[string]struct{})
+			var dirs []string
+			for _, af := range files {
+				parts := strings.Split(af.rel, "/")
+				for i := 1; i < len(parts); i++ {
+					dir := strings.Join(parts[:i], "/")
+					if _, exists := dirSet[dir]; !exists {
+						dirSet[dir] = struct{}{}
+						dirs = append(dirs, dir)
+					}
+				}
+			}
+			for _, dir := range dirs {
+				dh := sha1.New() //nolint:gosec // synthetic git tree SHA for tests
+				pfx := dir + "/"
+				for _, af := range files {
+					if !strings.HasPrefix(af.rel, pfx) {
+						continue
+					}
+					modeStr := "100644"
+					if af.mode&0o111 != 0 {
+						modeStr = "100755"
+					}
+					_, _ = fmt.Fprintf(dh, "%s %s %s\n", modeStr, strings.TrimPrefix(af.rel, pfx), af.blobSHA)
+				}
+				dirSHA := treeOverride
+				if dirSHA == "" {
+					dirSHA = hex.EncodeToString(dh.Sum(nil))
+				}
+				treeEntries = append(treeEntries, map[string]any{
+					"path": dir,
+					"mode": "040000",
+					"type": "tree",
+					"sha":  dirSHA,
+				})
+			}
+		}
 		h := sha1.New() //nolint:gosec // synthetic git tree SHA for tests
 		for _, af := range files {
 			rel := af.rel
