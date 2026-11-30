@@ -72,8 +72,8 @@ func registerGitHubTriggerSource() {
 			AfterRecord:        githubDispatchAgentAckAfterRecord,
 		},
 		Dispatch: &TriggerSourceDispatchHooks{
-			DefaultGitHubTokenOnAuthoring: DispatchAgentGitHubTokenInstallation,
-			DefaultGitHubTokenAtRuntime:   DispatchAgentGitHubTokenInstallation,
+			DefaultCredentialModeOnAuthoring: DispatchAgentGitHubTokenInstallation,
+			DefaultCredentialModeAtRuntime:   DispatchAgentGitHubTokenInstallation,
 		},
 		Presets: &TriggerSourcePresetProvider{
 			Catalog: &triggithub.PresetCatalog{},

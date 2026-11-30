@@ -16,7 +16,9 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -82,15 +84,18 @@ type TriggerSourceAckCommentHook struct {
 	AfterRecord func(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized, createdAgent *store.Agent) func(context.Context)
 }
 
-// TriggerSourceDispatchHooks holds per-kind dispatch_agent defaults that live
-// in pkg/hub without coupling provider-free pkg/hub/trigger to provider names.
+// TriggerSourceDispatchHooks holds per-kind dispatch_agent credential-mode
+// defaults that live in pkg/hub without coupling provider-free pkg/hub/trigger
+// to provider names. Only GitHub supplies values today; action_dispatch_agent
+// maps the returned credential mode onto the stored payload field githubToken.
 type TriggerSourceDispatchHooks struct {
-	// DefaultGitHubTokenOnAuthoring returns the default action.githubToken value
-	// when omitted during trigger authoring. Empty falls back to user_preferred.
-	DefaultGitHubTokenOnAuthoring string
-	// DefaultGitHubTokenAtRuntime returns the effective githubToken when a
-	// stored dispatch_agent payload has an empty githubToken.
-	DefaultGitHubTokenAtRuntime string
+	// DefaultCredentialModeOnAuthoring is the default credential mode (in the
+	// source kind's credential-mode vocabulary) when omitted during trigger
+	// authoring. Empty falls back to user_preferred.
+	DefaultCredentialModeOnAuthoring string
+	// DefaultCredentialModeAtRuntime is the effective credential mode when a
+	// stored dispatch_agent payload has an empty credential mode.
+	DefaultCredentialModeAtRuntime string
 }
 
 // TriggerPresetFieldError describes a content-free validation error on a single
@@ -143,20 +148,110 @@ var (
 	triggerSourceHubOrder []string
 )
 
+func hubFuncPtrEqual(a, b any) bool {
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	aNil := !va.IsValid() || va.IsNil()
+	bNil := !vb.IsValid() || vb.IsNil()
+	if aNil || bNil {
+		return aNil == bNil
+	}
+	return va.Pointer() == vb.Pointer()
+}
+
+func authoringHooksEqual(a, b *TriggerSourceAuthoringHooks) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return hubFuncPtrEqual(a.ValidateCreate, b.ValidateCreate) &&
+		hubFuncPtrEqual(a.AuthorizeCreate, b.AuthorizeCreate) &&
+		hubFuncPtrEqual(a.ValidateAndAuthorizeUpdate, b.ValidateAndAuthorizeUpdate) &&
+		hubFuncPtrEqual(a.ReauthorizeStored, b.ReauthorizeStored) &&
+		hubFuncPtrEqual(a.ValidateSourceChangeWithoutActions, b.ValidateSourceChangeWithoutActions) &&
+		hubFuncPtrEqual(a.AuthorizeResume, b.AuthorizeResume) &&
+		hubFuncPtrEqual(a.SourceLimitMessage, b.SourceLimitMessage)
+}
+
+func ackCommentHookEqual(a, b *TriggerSourceAckCommentHook) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return hubFuncPtrEqual(a.ParsePayload, b.ParsePayload) &&
+		hubFuncPtrEqual(a.AuthorizeAuthoring, b.AuthorizeAuthoring) &&
+		hubFuncPtrEqual(a.AfterRecord, b.AfterRecord)
+}
+
+func dispatchHooksEqual(a, b *TriggerSourceDispatchHooks) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func presetProviderEqual(a, b *TriggerSourcePresetProvider) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return reflect.TypeOf(a.Catalog) == reflect.TypeOf(b.Catalog) &&
+		hubFuncPtrEqual(a.Compile, b.Compile)
+}
+
+func triggerSourceHubRegEqual(a, b TriggerSourceHubRegistration) bool {
+	return hubFuncPtrEqual(a.Authorizer, b.Authorizer) &&
+		hubFuncPtrEqual(a.PostEvalHook, b.PostEvalHook) &&
+		authoringHooksEqual(a.Authoring, b.Authoring) &&
+		ackCommentHookEqual(a.AckComment, b.AckComment) &&
+		dispatchHooksEqual(a.Dispatch, b.Dispatch) &&
+		presetProviderEqual(a.Presets, b.Presets) &&
+		hubFuncPtrEqual(a.SettingsHandler, b.SettingsHandler)
+}
+
 // RegisterTriggerSourceHub registers hub-layer hooks for a trigger source kind.
-// Subsequent calls for the same kind replace the previous registration while
-// preserving its original registration order.
+// Re-registering an identical registration for the same kind is a no-op;
+// registering a conflicting registration for an already-registered kind panics.
 func RegisterTriggerSourceHub(kind string, reg TriggerSourceHubRegistration) {
 	k := strings.TrimSpace(kind)
 	if k == "" {
 		return
 	}
 	triggerSourceHubMu.Lock()
-	if _, exists := triggerSourceHubRegs[k]; !exists {
+	defer triggerSourceHubMu.Unlock()
+	if existing, exists := triggerSourceHubRegs[k]; exists {
+		if triggerSourceHubRegEqual(existing, reg) {
+			return
+		}
+		panic(fmt.Sprintf("hub: conflicting TriggerSourceHubRegistration for source kind %q", k))
+	}
+	triggerSourceHubOrder = append(triggerSourceHubOrder, k)
+	triggerSourceHubRegs[k] = reg
+}
+
+// RegisterTestTriggerSourceHub installs reg for kind for the duration of test t
+// and restores the previous registry state in t.Cleanup.
+func RegisterTestTriggerSourceHub(t trigger.TestCleanup, kind string, reg TriggerSourceHubRegistration) {
+	t.Helper()
+	k := strings.TrimSpace(kind)
+	if k == "" {
+		return
+	}
+	triggerSourceHubMu.Lock()
+	prev, hadPrev := triggerSourceHubRegs[k]
+	prevOrder := append([]string(nil), triggerSourceHubOrder...)
+	if !hadPrev {
 		triggerSourceHubOrder = append(triggerSourceHubOrder, k)
 	}
 	triggerSourceHubRegs[k] = reg
 	triggerSourceHubMu.Unlock()
+
+	t.Cleanup(func() {
+		triggerSourceHubMu.Lock()
+		if hadPrev {
+			triggerSourceHubRegs[k] = prev
+		} else {
+			delete(triggerSourceHubRegs, k)
+		}
+		triggerSourceHubOrder = prevOrder
+		triggerSourceHubMu.Unlock()
+	})
 }
 
 // LookupTriggerSourceHub returns the registered hub-layer hooks for kind.

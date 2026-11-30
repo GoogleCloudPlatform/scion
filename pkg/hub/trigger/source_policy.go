@@ -16,6 +16,9 @@ package trigger
 
 import (
 	"context"
+	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -137,20 +140,116 @@ var (
 	}
 )
 
+func funcPtrEqual(a, b any) bool {
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	aNil := !va.IsValid() || va.IsNil()
+	bNil := !vb.IsValid() || vb.IsNil()
+	if aNil || bNil {
+		return aNil == bNil
+	}
+	return va.Pointer() == vb.Pointer()
+}
+
+// sourceKindPolicyEqual reports whether a and b declare the exact same
+// SourceKindPolicy. Value and slice fields are compared by value; hook
+// functions are compared by function pointer (nil == nil) so idempotent
+// re-registration from the same registration function is a no-op while any
+// conflicting policy or callback panics.
+func sourceKindPolicyEqual(a, b SourceKindPolicy) bool {
+	return funcPtrEqual(a.Enabled, b.Enabled) &&
+		a.ExperimentName == b.ExperimentName &&
+		slices.Equal(a.RequiredExperiments, b.RequiredExperiments) &&
+		a.RequiresAssociationAuth == b.RequiresAssociationAuth &&
+		a.MatchesAnySourceID == b.MatchesAnySourceID &&
+		a.ReplayProtected == b.ReplayProtected &&
+		funcPtrEqual(a.VerifiedLabel, b.VerifiedLabel) &&
+		a.MetricsLabel == b.MetricsLabel &&
+		a.AuthoringSupported == b.AuthoringSupported &&
+		a.DisplayName == b.DisplayName &&
+		a.FrameSourceLabel == b.FrameSourceLabel &&
+		a.AgentCallerSelfTargetOnly == b.AgentCallerSelfTargetOnly
+}
+
 // RegisterSourceKind registers dispatcher and hub policy for a trigger source
-// kind. Subsequent calls for the same kind replace the previous registration
-// while preserving its original registration order.
+// kind. Re-registering an identical policy for the same kind is a no-op;
+// registering a conflicting policy for an already-registered kind panics.
 func RegisterSourceKind(kind string, p SourceKindPolicy) {
 	k := strings.TrimSpace(kind)
 	if k == "" {
 		return
 	}
 	sourceKindPolicyMu.Lock()
-	if _, exists := sourceKindPolicies[k]; !exists {
+	defer sourceKindPolicyMu.Unlock()
+	if existing, exists := sourceKindPolicies[k]; exists {
+		if sourceKindPolicyEqual(existing, p) {
+			return
+		}
+		panic(fmt.Sprintf("trigger: conflicting SourceKindPolicy registration for source kind %q", k))
+	}
+	sourceKindOrder = append(sourceKindOrder, k)
+	sourceKindPolicies[k] = p
+}
+
+// TestCleanup is satisfied by *testing.T, *testing.B, and testing.TB without
+// importing package testing into production binaries.
+type TestCleanup interface {
+	Helper()
+	Cleanup(func())
+}
+
+// RegisterTestSourceKind installs p for kind for the duration of test t and
+// restores the previous registry state (including registration order) in
+// t.Cleanup. It allows tests to register or override source kinds without
+// triggering RegisterSourceKind's conflict panic or leaking global state.
+func RegisterTestSourceKind(t TestCleanup, kind string, p SourceKindPolicy) {
+	t.Helper()
+	k := strings.TrimSpace(kind)
+	if k == "" {
+		return
+	}
+	sourceKindPolicyMu.Lock()
+	prev, hadPrev := sourceKindPolicies[k]
+	prevOrder := append([]string(nil), sourceKindOrder...)
+	if !hadPrev {
 		sourceKindOrder = append(sourceKindOrder, k)
 	}
 	sourceKindPolicies[k] = p
 	sourceKindPolicyMu.Unlock()
+
+	t.Cleanup(func() {
+		sourceKindPolicyMu.Lock()
+		if hadPrev {
+			sourceKindPolicies[k] = prev
+		} else {
+			delete(sourceKindPolicies, k)
+		}
+		sourceKindOrder = prevOrder
+		sourceKindPolicyMu.Unlock()
+	})
+}
+
+// RegisterTestActionPolicy installs p for actionType for the duration of test t
+// and restores the previous action policy in t.Cleanup.
+func RegisterTestActionPolicy(t TestCleanup, actionType string, p ActionPolicy) {
+	t.Helper()
+	at := strings.TrimSpace(actionType)
+	if at == "" {
+		return
+	}
+	actionPolicyMu.Lock()
+	prev, hadPrev := actionPolicies[at]
+	actionPolicies[at] = p
+	actionPolicyMu.Unlock()
+
+	t.Cleanup(func() {
+		actionPolicyMu.Lock()
+		if hadPrev {
+			actionPolicies[at] = prev
+		} else {
+			delete(actionPolicies, at)
+		}
+		actionPolicyMu.Unlock()
+	})
 }
 
 // LookupSourceKind returns the registered SourceKindPolicy for kind, if any.
