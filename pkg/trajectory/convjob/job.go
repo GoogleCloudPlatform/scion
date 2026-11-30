@@ -875,7 +875,7 @@ func warnIfWorkDirSharedFS(workDir, storageURL string, logf func(format string, 
 	}
 	probeDir := existingAncestor(dir)
 	if same, err := sameFilesystemDeviceFn(probeDir, "/"); err == nil && same {
-		logf("convjob: WARNING: --work-dir %q shares filesystem device with \"/\"; use a dedicated filesystem (Cloud Run in-memory /tmp, tmpfs, or a dedicated volume) so ambient disk writes cannot trigger live quota cancellation or attempt-counted ENOSPC on honest runs", dir)
+		logf("convjob: WARNING: --work-dir %q shares filesystem device with \"/\"; use a dedicated filesystem (a Cloud Run in-memory empty_dir volume, tmpfs, or a dedicated volume) so ambient disk writes cannot trigger live quota cancellation or attempt-counted ENOSPC on honest runs", dir)
 	}
 	if strings.HasPrefix(strings.TrimSpace(storageURL), "file://") {
 		if target, err := ParseStorageURL(storageURL); err == nil && target.LocalDir != "" {

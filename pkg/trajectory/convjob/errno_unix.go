@@ -50,6 +50,16 @@ func statfsAvailBytes(path string) int64 {
 	return int64(bavail * bsize)
 }
 
+// statfsBlockSize returns the filesystem block size for path (defaulting to
+// 4096 if statfs fails or reports a non-positive block size).
+func statfsBlockSize(path string) int64 {
+	var st unix.Statfs_t
+	if err := unix.Statfs(path, &st); err != nil || st.Bsize <= 0 {
+		return 4096
+	}
+	return int64(st.Bsize)
+}
+
 // sameFilesystemDevice reports whether paths a and b reside on the same
 // filesystem device (st_dev).
 func sameFilesystemDevice(a, b string) (bool, error) {

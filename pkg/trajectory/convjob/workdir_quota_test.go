@@ -332,9 +332,9 @@ func TestConvertJob_LiveMonitorAndENOSPC_HiddenDiskFillAttemptCounted(t *testing
 	})
 
 	// (a) Unlinked-but-open fd fill on a dedicated work-dir volume (500 MiB free,
-	// 1 MiB cap): WorkDir walk sees 0 bytes, but statfs free space drops by 2 MiB
-	// (> 1 MiB cap, well below availBefore/2) -> live monitor cancels immediately
-	// AND attempt 1 marker is written.
+	// 1 MiB cap + ~1 MiB slack): WorkDir walk sees 0 bytes, but statfs free
+	// space drops by 3 MiB (> cap + slack, well below availBefore/2) -> live
+	// monitor cancels immediately AND attempt 1 marker is written.
 	t.Run("unlinked_open_fd_canceled_live_and_attempt_counted", func(t *testing.T) {
 		var simulatedAvail atomic.Int64
 		simulatedAvail.Store(500 << 20)
@@ -350,11 +350,11 @@ func TestConvertJob_LiveMonitorAndENOSPC_HiddenDiskFillAttemptCounted(t *testing
 				}
 				_ = os.Remove(p) // unlink while keeping fd open
 				defer func() { _ = f.Close() }()
-				if _, err := f.Write(bytes.Repeat([]byte("u"), 2<<20)); err != nil {
+				if _, err := f.Write(bytes.Repeat([]byte("u"), 3<<20)); err != nil {
 					return nil, err
 				}
-				// Reflect the 2 MiB drop deterministically in statfs.
-				simulatedAvail.Add(-(2 << 20))
+				// Reflect the 3 MiB drop deterministically in statfs.
+				simulatedAvail.Add(-(3 << 20))
 				select {
 				case <-ctx.Done():
 					canceled.Store(true)
@@ -484,6 +484,184 @@ func TestWarnIfWorkDirSharedFS(t *testing.T) {
 		})
 		if len(msgs) != 0 {
 			t.Fatalf("expected 0 warnings on dedicated device, got %v", msgs)
+		}
+	})
+}
+
+// TestConvertJob_DedicatedTmpfsHonestSpoolAndHiddenFill verifies both sides of
+// the allocated-block statfs guard on a real dedicated tmpfs (/dev/shm):
+//  1. An honest converter writing 900 KiB inside WorkDir (1 MiB cap) while
+//     streaming ~24 MiB of valid ATIF steps across 100 sessions completes
+//     cleanly without false cancellation from parent spool block rounding.
+//  2. A hostile converter writing 3 MiB to an unlinked-but-open fd (above
+//     1 MiB cap + slack) is canceled live by real statfs and attempt-counted.
+func TestConvertJob_DedicatedTmpfsHonestSpoolAndHiddenFill(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux /dev/shm tmpfs test")
+	}
+	if avail := statfsAvailBytes("/dev/shm"); avail < 40<<20 {
+		t.Skipf("/dev/shm has only %d bytes free (need >= 40 MiB)", avail)
+	}
+	tmpfsWorkDir, err := os.MkdirTemp("/dev/shm", "convjob-tmpfs-test-*")
+	if err != nil {
+		t.Skipf("cannot create temp dir in /dev/shm: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpfsWorkDir) })
+
+	origPoll := workDirQuotaPollInterval
+	workDirQuotaPollInterval = 20 * time.Millisecond
+	t.Cleanup(func() { workDirQuotaPollInterval = origPoll })
+
+	t.Run("honest_900KiB_workdir_24MiB_spool_100_sessions_completes", func(t *testing.T) {
+		const hubID = "hub-tmpfs-honest"
+		storeRoot := t.TempDir()
+		loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: storeRoot})
+		if err != nil {
+			t.Fatalf("NewLocal: %v", err)
+		}
+		tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+		writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+			hubID: hubID, projectID: "proj-h", agentID: "ag-h", runID: "run-honest-tmpfs",
+			harness: "antigravity", relPath: ".gemini/antigravity/state.vscdb", generation: 0,
+			snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+			fullPayload:    []byte("tiny-snapshot-bytes"),
+			committedAt:    tCommit,
+		})
+
+		honestWorkDir := filepath.Join(tmpfsWorkDir, "honest")
+		if err := os.MkdirAll(honestWorkDir, 0o700); err != nil {
+			t.Fatalf("mkdir honestWorkDir: %v", err)
+		}
+
+		// ~900 bytes message payload -> ~1 KiB per step × 24,000 steps ≈ 24 MiB spool across 100 sessions.
+		msgBody := strings.Repeat("m", 900)
+		sum, err := Run(context.Background(), Options{
+			Storage:                 loc,
+			HubID:                   hubID,
+			WorkDir:                 honestWorkDir,
+			Settle:                  0,
+			SettleSet:               true,
+			Now:                     func() time.Time { return tCommit.Add(4 * time.Hour) },
+			Timeout:                 60 * time.Second,
+			Limits:                  trajectory.NormalizeLimits{MaxFileSizeMiB: 1}, // 1 MiB cap
+			InProcess:               true,
+			ParserVersion:           "antigravity-1",
+			SupportedParserVersions: map[string][]string{"antigravity": {"antigravity-1"}},
+			ConverterCommand:        func(_, _ string) ([]string, error) { return []string{"/bin/true"}, nil },
+			Executor: &quotaFuncExecutor{
+				fn: func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+					// Write 900 KiB visible scratch inside WorkDir (within 1 MiB cap).
+					if err := os.WriteFile(filepath.Join(req.WorkDir, "scratch.bin"), bytes.Repeat([]byte("s"), 900<<10), 0o600); err != nil {
+						return nil, err
+					}
+					emit := func(line string) error {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
+						return req.OnStdoutLine([]byte(line))
+					}
+					const numSessions = 100
+					const stepsPerSession = 240 // 24,000 steps total (~24 MiB)
+					for stepID := 1; stepID <= stepsPerSession; stepID++ {
+						for s := 1; s <= numSessions; s++ {
+							line := fmt.Sprintf(`{"type":"atif_step","session_id":"sess-%03d","step":{"step_id":%d,"source":"user","message":%q,"extra":{"scion":{"scion_input_channel":"unknown"}}}}`, s, stepID, msgBody)
+							if err := emit(line); err != nil {
+								return nil, err
+							}
+						}
+					}
+					for s := 1; s <= numSessions; s++ {
+						meta := fmt.Sprintf(`{"type":"session_meta","session_id":"sess-%03d","native_relative_path":".gemini/antigravity-cli/brain/sess-%03d/.system_generated/logs/transcript_full.jsonl","agent":{"name":"antigravity","version":"1.0"}}`, s, s)
+						if err := emit(meta); err != nil {
+							return nil, err
+						}
+					}
+					if err := emit(`{"type":"parsed_offsets","offsets":{}}`); err != nil {
+						return nil, err
+					}
+					if err := emit(`{"type":"state","state":{}}`); err != nil {
+						return nil, err
+					}
+					return &trajectory.NormalizeExecResult{ExitCode: 0}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Run fatal err: %v", err)
+		}
+		if sum.ConvertedRuns != 1 || sum.ParseFailedRuns != 0 {
+			t.Fatalf("expected honest 900 KiB WorkDir + 24 MiB spool run to convert cleanly, got %+v", sum)
+		}
+	})
+
+	t.Run("hidden_3MiB_unlinked_fill_on_real_tmpfs_canceled_live", func(t *testing.T) {
+		const hubID = "hub-tmpfs-hidden"
+		storeRoot := t.TempDir()
+		loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: storeRoot})
+		if err != nil {
+			t.Fatalf("NewLocal: %v", err)
+		}
+		tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+		writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+			hubID: hubID, projectID: "proj-x", agentID: "ag-x", runID: "run-hidden-tmpfs",
+			harness: "antigravity", relPath: ".gemini/antigravity/state.vscdb", generation: 0,
+			snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+			fullPayload:    []byte("tiny-snapshot-bytes"),
+			committedAt:    tCommit,
+		})
+
+		hiddenWorkDir := filepath.Join(tmpfsWorkDir, "hidden")
+		if err := os.MkdirAll(hiddenWorkDir, 0o700); err != nil {
+			t.Fatalf("mkdir hiddenWorkDir: %v", err)
+		}
+
+		var canceled atomic.Bool
+		sum, err := Run(context.Background(), Options{
+			Storage:                 loc,
+			HubID:                   hubID,
+			WorkDir:                 hiddenWorkDir,
+			Settle:                  0,
+			SettleSet:               true,
+			Now:                     func() time.Time { return tCommit.Add(4 * time.Hour) },
+			Timeout:                 30 * time.Second,
+			Limits:                  trajectory.NormalizeLimits{MaxFileSizeMiB: 1}, // 1 MiB cap
+			InProcess:               true,
+			ParserVersion:           "antigravity-1",
+			SupportedParserVersions: map[string][]string{"antigravity": {"antigravity-1"}},
+			ConverterCommand:        func(_, _ string) ([]string, error) { return []string{"/bin/true"}, nil },
+			Executor: &quotaFuncExecutor{
+				fn: func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+					p := filepath.Join(req.WorkDir, "u")
+					f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+					if err != nil {
+						return nil, err
+					}
+					_ = os.Remove(p)
+					defer func() { _ = f.Close() }()
+					if _, err := f.Write(bytes.Repeat([]byte("u"), 3<<20)); err != nil {
+						return nil, err
+					}
+					select {
+					case <-ctx.Done():
+						canceled.Store(true)
+						return nil, ctx.Err()
+					case <-time.After(5 * time.Second):
+						return nil, errors.New("real tmpfs statfs guard did not cancel 3 MiB hidden fill")
+					}
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Run fatal err: %v", err)
+		}
+		if !canceled.Load() {
+			t.Fatalf("expected live monitor to cancel 3 MiB hidden fill on real /dev/shm tmpfs")
+		}
+		if sum.ParseFailedRuns != 1 || sum.ConvertedRuns != 0 {
+			t.Fatalf("expected 1 parse_failed run, got %+v", sum)
+		}
+		if !hasAttempt1Marker(t, loc, hubID) {
+			t.Fatalf("expected attempt 1 marker for hidden fill on real tmpfs")
 		}
 	})
 }

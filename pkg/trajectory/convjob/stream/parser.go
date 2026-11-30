@@ -35,6 +35,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -256,6 +257,8 @@ type Parser struct {
 	usageSpoolHW       *hashingWriter
 	usageSpoolWriter   *bufio.Writer
 	spoolBytesWritten  atomic.Int64
+	spoolFDsMu         sync.Mutex
+	openSpoolFDs       []*os.File
 	out                *ParsedOutput
 	seenDedupeKeys     map[[16]byte]struct{}
 	stepWriters        map[string]*openStepWriter
@@ -313,6 +316,7 @@ func NewParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxA
 		maxRunMemoryBytes:  maxRunMemoryBytes,
 		maxATIFBytes:       maxATIFBytes,
 		maxSessionsPerRun:  maxSessionsPerRun,
+		openSpoolFDs:       []*os.File{f},
 	}, nil
 }
 
@@ -350,11 +354,50 @@ func (p *Parser) chargeMemory(additional int64) error {
 	return nil
 }
 
-// SpoolBytesWritten returns the cumulative number of bytes written by the
-// parent stream parser to its usage and ATIF step spools so far. Safe to call
-// concurrently from a live disk-quota monitor while ProcessLine is active.
+// SpoolBytesWritten returns the cumulative number of logical bytes written by
+// the parent stream parser to its usage and ATIF step spools so far. Safe to
+// call concurrently from a live disk-quota monitor while ProcessLine is active.
 func (p *Parser) SpoolBytesWritten() int64 {
 	return p.spoolBytesWritten.Load()
+}
+
+func (p *Parser) registerSpoolFD(f *os.File) {
+	if f == nil {
+		return
+	}
+	p.spoolFDsMu.Lock()
+	p.openSpoolFDs = append(p.openSpoolFDs, f)
+	p.spoolFDsMu.Unlock()
+}
+
+func (p *Parser) unregisterSpoolFD(f *os.File) {
+	if f == nil {
+		return
+	}
+	p.spoolFDsMu.Lock()
+	for i, cur := range p.openSpoolFDs {
+		if cur == f {
+			p.openSpoolFDs[i] = p.openSpoolFDs[len(p.openSpoolFDs)-1]
+			p.openSpoolFDs[len(p.openSpoolFDs)-1] = nil
+			p.openSpoolFDs = p.openSpoolFDs[:len(p.openSpoolFDs)-1]
+			break
+		}
+	}
+	p.spoolFDsMu.Unlock()
+}
+
+// SpoolAllocatedBytes returns the sum of on-disk allocated bytes (fstat
+// Blocks*512) across all currently open parent spool file descriptors, along
+// with the number of open spool descriptors. Safe to call concurrently from a
+// live disk-quota monitor while ProcessLine is active.
+func (p *Parser) SpoolAllocatedBytes() (allocatedBytes int64, openSpools int) {
+	p.spoolFDsMu.Lock()
+	defer p.spoolFDsMu.Unlock()
+	var total int64
+	for _, f := range p.openSpoolFDs {
+		total += fileAllocatedBytes(f)
+	}
+	return total, len(p.openSpoolFDs)
 }
 
 // Close flushes and closes all open spool file writers and unlinked spool
@@ -365,6 +408,9 @@ func (p *Parser) Close() error {
 		return nil
 	}
 	p.closed = true
+	p.spoolFDsMu.Lock()
+	p.openSpoolFDs = nil
+	p.spoolFDsMu.Unlock()
 	var firstErr error
 	if p.usageSpoolWriter != nil {
 		if err := p.usageSpoolWriter.Flush(); err != nil && firstErr == nil {
@@ -447,6 +493,7 @@ func (p *Parser) writeStepLine(sessionID string, sa *SessionAccum, line []byte) 
 				sa.StepsHandle = f
 				sa.StepsFile = namedPath
 				p.unlinkedStepFDs++
+				p.registerSpoolFD(f)
 			} else {
 				// Past the per-session FD budget: spill into a single shared
 				// O_TMPFILE overflow spool so NO named step file is ever created.
@@ -458,6 +505,7 @@ func (p *Parser) writeStepLine(sessionID string, sa *SessionAccum, line []byte) 
 					p.overflowStepFile = f
 					p.overflowStepPath = namedPath
 					p.overflowStepWriter = bufio.NewWriterSize(f, 64*1024)
+					p.registerSpoolFD(f)
 				}
 				p.overflowNextOrd++
 				sa.overflowOrdinal = p.overflowNextOrd
@@ -538,6 +586,7 @@ func (p *Parser) writeOverflowStepLine(sa *SessionAccum, line []byte) error {
 func (p *Parser) closeAndRemoveStepWriter(sessionID string, sa *SessionAccum) {
 	if w, ok := p.stepWriters[sessionID]; ok {
 		_ = w.buf.Flush()
+		p.unregisterSpoolFD(w.file)
 		_ = w.file.Close()
 		if w.unlinked && p.unlinkedStepFDs > 0 {
 			p.unlinkedStepFDs--
@@ -554,6 +603,7 @@ func (p *Parser) closeAndRemoveStepWriter(sessionID string, sa *SessionAccum) {
 		}
 	}
 	if sa.StepsHandle != nil {
+		p.unregisterSpoolFD(sa.StepsHandle)
 		_ = sa.StepsHandle.Close()
 		sa.StepsHandle = nil
 		if p.unlinkedStepFDs > 0 {

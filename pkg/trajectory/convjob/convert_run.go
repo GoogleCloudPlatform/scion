@@ -422,27 +422,37 @@ func convertRunIsolated(
 		extraEnv = map[string]string{"GOMEMLIMIT": cfg.goMemLimit}
 	}
 
+	const statfsFixedSlackBytes int64 = 1 << 20
+
 	var availBefore int64
+	var fsBlockSize int64 = 4096
 	var maxNetFSConsumed atomic.Int64
 	if hasSnapshot && convWorkDir != "" {
 		availBefore = statfsAvailBytesFn(convWorkDir)
+		fsBlockSize = statfsBlockSize(convWorkDir)
 	}
 
 	// recordStatfsSample measures the current filesystem free-space drop net
-	// of the parent's own spool bytes written and updates maxNetFSConsumed.
-	// Returns the current net consumed bytes (0 when statfs is unavailable or
-	// free space did not drop).
-	recordStatfsSample := func() int64 {
+	// of the parent's own spool allocation (the larger of allocated on-disk
+	// blocks via fstat Blocks*512 and logical SpoolBytesWritten so buffered
+	// bytes are also accounted for) and updates maxNetFSConsumed. Returns
+	// (netConsumed, openSpools).
+	recordStatfsSample := func() (int64, int) {
 		if availBefore <= 0 || convWorkDir == "" {
-			return 0
+			return 0, 0
 		}
 		availNow := statfsAvailBytesFn(convWorkDir)
 		if availNow < 0 {
-			return 0
+			return 0, 0
 		}
-		netConsumed := availBefore - availNow - streamParser.SpoolBytesWritten()
+		parentAllocated, openSpools := streamParser.SpoolAllocatedBytes()
+		parentSpool := streamParser.SpoolBytesWritten()
+		if parentAllocated > parentSpool {
+			parentSpool = parentAllocated
+		}
+		netConsumed := availBefore - availNow - parentSpool
 		if netConsumed <= 0 {
-			return 0
+			return 0, openSpools
 		}
 		for {
 			prev := maxNetFSConsumed.Load()
@@ -450,7 +460,7 @@ func convertRunIsolated(
 				break
 			}
 		}
-		return netConsumed
+		return netConsumed, openSpools
 	}
 
 	safeOnStdoutLine := func(b []byte) (lineErr error) {
@@ -464,7 +474,7 @@ func convertRunIsolated(
 			// Sample filesystem free space immediately while the converter is
 			// still alive so unlinked-but-open files that caused this ENOSPC
 			// are captured even if they exit before the next monitor tick.
-			recordStatfsSample()
+			_, _ = recordStatfsSample()
 		}
 		return lErr
 	}
@@ -489,11 +499,12 @@ func convertRunIsolated(
 				case <-execCtx.Done():
 					return
 				case <-ticker.C:
-					// 1. Check filesystem free-space delta net of parent spool
-					// bytes on the dedicated --work-dir filesystem: catches
-					// unlinked-but-open files, chmod-000 dirs, and writes
-					// outside WorkDir as soon as net consumption exceeds cap.
-					if netFS := recordStatfsSample(); netFS > maxWorkDirBytes {
+					// 1. Check filesystem free-space delta net of parent
+					// allocated spool bytes on the dedicated --work-dir
+					// filesystem, with bounded slack (1 block per open parent
+					// spool + 1 MiB) so block rounding on honest spools or
+					// small converter files cannot trip the guard.
+					if netFS, openSpools := recordStatfsSample(); netFS > maxWorkDirBytes+int64(openSpools)*fsBlockSize+statfsFixedSlackBytes {
 						liveQuotaBytes.Store(netFS)
 						liveQuotaExceeded.Store(true)
 						cancelExec()
@@ -536,7 +547,7 @@ func convertRunIsolated(
 	if hasSnapshot && convWorkDir != "" {
 		// Sample once more after Execute returns (before RemoveAll) to capture
 		// fast bursts or files written outside WorkDir on the same filesystem.
-		recordStatfsSample()
+		_, _ = recordStatfsSample()
 	}
 	var reapErr error
 	var workDirQuotaErr error
