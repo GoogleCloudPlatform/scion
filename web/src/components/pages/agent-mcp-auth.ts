@@ -34,28 +34,38 @@ import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch } from '../../client/api.js';
+import { seedChatDraft } from '../../client/chat-drafts.js';
+import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.js';
 import {
   MCP_AUTH_APPROVED_SERVER,
   MCP_AUTH_DEFAULT_CALLBACK_PORT,
   MCP_AUTH_POLL_INTERVAL_MS,
   McpAuthApiError,
+  buildMcpAuthContinuationDraft,
   buildTunnelCommand,
   cancelMcpAuthAttempt,
   checkMcpAuthAttempt,
   createMcpAuthAttempt,
   describeMcpAuthError,
+  evaluateMcpAuthSupport,
   fetchMcpAuthAuthorizationLink,
   generateRequestId,
   getMcpAuthAttempt,
   isActivePollingState,
   isAttemptReadyFresh,
   isTerminalMcpAuthState,
+  listMcpAuthAttempts,
+  parseMcpAuthReturnContext,
+  selectCurrentMcpAuthAttempt,
   type McpAuthAttempt,
   type McpAuthAttemptState,
   type McpAuthErrorCode,
+  type McpAuthReturnContext,
+  type McpAuthUnsupportedReason,
 } from '../../client/mcp-auth.js';
 import { navigateTo } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
+import { stateManager } from '../../client/state.js';
 import type { Agent, AgentMCPServerConfig } from '../../shared/types.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, mcpClientAuthEnabled } from '../../utils/feature-flags.js';
 import { formatInstantWithZone } from '../../utils/time.js';
@@ -97,7 +107,14 @@ export class ScionPageAgentMcpAuth extends LitElement {
   private requestedScope: string | null = null;
 
   @state()
-  private actionPending: 'connect' | 'open-link' | 'check' | 'recheck' | 'cancel' | null = null;
+  private actionPending:
+    | 'connect'
+    | 'open-link'
+    | 'check'
+    | 'recheck'
+    | 'cancel'
+    | 'cancel-retry'
+    | null = null;
 
   @state()
   private inlineError: InlineErrorState | null = null;
@@ -106,10 +123,22 @@ export class ScionPageAgentMcpAuth extends LitElement {
   private authorizationOpened = false;
 
   @state()
+  private restoringAttempt = false;
+
+  @state()
+  private restoredFromReload = false;
+
+  @state()
   private copiedTunnelCmd = false;
 
   @state()
   private freshnessTick = 0;
+
+  private returnContext: McpAuthReturnContext = {
+    returnTo: null,
+    conversationKey: null,
+    attemptId: null,
+  };
 
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private freshnessTimer: ReturnType<typeof setTimeout> | null = null;
@@ -347,12 +376,22 @@ export class ScionPageAgentMcpAuth extends LitElement {
       padding: 2rem 0;
       color: var(--scion-text-muted);
     }
+
+    .continuation-draft {
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-sm);
+      padding: 0.6rem 0.75rem;
+      font-size: var(--scion-font-size-sm);
+      color: var(--scion-text);
+    }
   `;
 
   override connectedCallback(): void {
     super.connectedCallback();
     this.destroyed = false;
     this.featureEnabled = mcpClientAuthEnabled();
+    this.returnContext = parseMcpAuthReturnContext(window.location.search);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
 
     if (!this.agentId) {
@@ -413,6 +452,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
       const loaded = 'agent' in data && data.agent ? data.agent : (data as Agent);
       this.agent = loaded;
       dispatchPageTitle(this, `MCP Authorization — ${loaded.name || loaded.slug || this.agentId}`);
+      await this.restoreSavedAttempt();
     } catch {
       if (!this.destroyed) {
         this.agentLoadError = 'Unable to reach the Hub to load agent details.';
@@ -421,6 +461,60 @@ export class ScionPageAgentMcpAuth extends LitElement {
     } finally {
       if (!this.destroyed) {
         this.loadingAgent = false;
+      }
+    }
+  }
+
+  private resolveCurrentUserId(): string {
+    const fromState = stateManager.getCurrentUserId();
+    if (fromState) return fromState;
+    const fromWindow = (window as { __SCION_DATA__?: { user?: { id?: string } } }).__SCION_DATA__
+      ?.user?.id;
+    return fromWindow ?? '';
+  }
+
+  private get unsupportedReason(): McpAuthUnsupportedReason | null {
+    return evaluateMcpAuthSupport(this.agent, this.resolveCurrentUserId());
+  }
+
+  /**
+   * Restores the creator-owned current attempt on mount/reload via
+   * `GET /api/v1/agents/{id}/mcp-auth/attempts?server_name=auth-probe`
+   * (or explicit `?attempt=<id>`), never silently starting a second login
+   * or storing attempt state in browser storage (p1-functional-assessment.md #1).
+   */
+  private async restoreSavedAttempt(): Promise<void> {
+    if (!this.agentId || this.destroyed) return;
+    const unsupported = this.unsupportedReason;
+    if (unsupported?.code === 'non_creator' || unsupported?.code === 'no_attach_permission') {
+      return;
+    }
+
+    this.restoringAttempt = true;
+    try {
+      let current: McpAuthAttempt | null = null;
+      if (this.returnContext.attemptId) {
+        current = await getMcpAuthAttempt(this.agentId, this.returnContext.attemptId);
+      } else {
+        const attempts = await listMcpAuthAttempts(this.agentId, MCP_AUTH_APPROVED_SERVER);
+        current = selectCurrentMcpAuthAttempt(attempts);
+      }
+      if (this.destroyed || !current) return;
+      this.restoredFromReload = !isTerminalMcpAuthState(current.state) || current.state === 'ready';
+      this.applyAttemptUpdate(current);
+    } catch (err) {
+      if (this.destroyed) return;
+      if (
+        err instanceof McpAuthApiError &&
+        (err.status === 404 || err.status === 403 || err.status === 405 || err.status === 410)
+      ) {
+        return;
+      }
+      // Transient error restoring attempt: surface inline so user can retry without starting a second login.
+      this.setErrorFromApi(err);
+    } finally {
+      if (!this.destroyed) {
+        this.restoringAttempt = false;
       }
     }
   }
@@ -592,6 +686,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
     this.clearFreshnessTimer();
     this.actionPending = mode === 'login' ? 'connect' : 'recheck';
     this.inlineError = null;
+    this.restoredFromReload = false;
     if (mode === 'login') {
       this.authHost = null;
       this.requestedScope = null;
@@ -688,6 +783,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
     this.stopPolling();
     this.actionPending = 'cancel';
     this.inlineError = null;
+    this.restoredFromReload = false;
     try {
       const updated = await cancelMcpAuthAttempt(
         this.agentId,
@@ -699,12 +795,87 @@ export class ScionPageAgentMcpAuth extends LitElement {
     } catch (err) {
       if (!this.destroyed) {
         this.setErrorFromApi(err);
+        if (this.attempt) {
+          void this.pollAttemptOnce();
+        }
       }
     } finally {
       if (!this.destroyed) {
         this.actionPending = null;
       }
     }
+  }
+
+  /**
+   * Explicitly cancels the current non-terminal attempt using CAS `version`,
+   * preserving attempt history, and starts a fresh login attempt only after
+   * cancellation is confirmed. Never silently starts a second login or deletes
+   * prior attempts (p1-functional-assessment.md #1).
+   */
+  private async handleCancelAndRetry(): Promise<void> {
+    if (!this.agentId || !this.attempt || this.actionPending) return;
+    this.stopPolling();
+    this.clearFreshnessTimer();
+    this.actionPending = 'cancel-retry';
+    this.inlineError = null;
+    this.restoredFromReload = false;
+    try {
+      const cancelled = await cancelMcpAuthAttempt(
+        this.agentId,
+        this.attempt.id,
+        this.attempt.version
+      );
+      if (this.destroyed) return;
+      this.applyAttemptUpdate(cancelled);
+      // If a previously committed `ready` won over cancellation, keep `ready` and do not start a new login.
+      if (cancelled.state === 'ready') {
+        return;
+      }
+      this.authHost = null;
+      this.requestedScope = null;
+      this.authorizationOpened = false;
+      const created = await createMcpAuthAttempt(this.agentId, {
+        serverName: MCP_AUTH_APPROVED_SERVER,
+        requestId: generateRequestId(),
+        mode: 'login',
+      });
+      if (this.destroyed) return;
+      this.applyAttemptUpdate(created);
+    } catch (err) {
+      if (!this.destroyed) {
+        this.setErrorFromApi(err);
+        if (this.attempt) {
+          void this.pollAttemptOnce();
+        }
+      }
+    } finally {
+      if (!this.destroyed) {
+        this.actionPending = null;
+      }
+    }
+  }
+
+  /**
+   * Explicit user-triggered continuation after `ready` (design.md §2).
+   * Seeds a non-secret suggested continuation draft in the chat composer and
+   * navigates back to chat without ever sending a message automatically.
+   */
+  private handleContinueInChat(): void {
+    const serverName = this.attempt?.server_name || MCP_AUTH_APPROVED_SERVER;
+    const draft = buildMcpAuthContinuationDraft(serverName);
+    const currentUserId = this.resolveCurrentUserId();
+    const conversationKey =
+      this.returnContext.conversationKey || buildAgentDMKey(this.agentId, currentUserId);
+
+    if (conversationKey) {
+      seedChatDraft(conversationKey, draft);
+    }
+
+    const targetPath =
+      this.returnContext.returnTo ||
+      (conversationKey ? chatConversationPath({ conversationKey }) : null) ||
+      `/agents/${encodeURIComponent(this.agentId)}`;
+    navigateTo(targetPath);
   }
 
   private async handleCopyTunnelCommand(): Promise<void> {
@@ -853,6 +1024,61 @@ export class ScionPageAgentMcpAuth extends LitElement {
     `;
   }
 
+  private renderUnsupportedNotice(): TemplateResult | typeof nothing {
+    const reason = this.unsupportedReason;
+    if (!reason) return nothing;
+    return html`
+      <div
+        class="callout callout-warning"
+        role="status"
+        data-testid="mcp-auth-unsupported"
+        data-reason=${reason.code}
+      >
+        <div class="callout-header">
+          <sl-icon name="exclamation-triangle"></sl-icon>
+          <span>${reason.title}</span>
+          <span class="error-code">${reason.code}</span>
+        </div>
+        <p>${reason.detail}</p>
+      </div>
+    `;
+  }
+
+  private renderRestoredNotice(): TemplateResult | typeof nothing {
+    if (!this.restoredFromReload || !this.attempt) return nothing;
+    const active = !isTerminalMcpAuthState(this.attempt.state);
+    return html`
+      <div class="callout" role="status" data-testid="mcp-auth-restored-notice">
+        <div class="callout-header">
+          <sl-icon name="arrow-clockwise"></sl-icon>
+          <span>${active ? 'Restored active attempt' : 'Restored latest attempt'}</span>
+        </div>
+        <p>
+          ${active
+            ? 'Your current creator-owned authorization attempt was restored after reload. Continue below, or use Cancel / Cancel & retry to end it cleanly before starting a new sign-in.'
+            : 'Your last recorded verification attempt was restored after reload.'}
+        </p>
+      </div>
+    `;
+  }
+
+  private renderCancelRetryButton(): TemplateResult {
+    return html`
+      <sl-button
+        variant="default"
+        ?loading=${this.actionPending === 'cancel-retry'}
+        ?disabled=${this.actionPending !== null || this.unsupportedReason !== null}
+        data-testid="mcp-auth-cancel-retry-btn"
+        @click=${(): void => {
+          void this.handleCancelAndRetry();
+        }}
+      >
+        <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+        Cancel &amp; retry
+      </sl-button>
+    `;
+  }
+
   private renderInlineError(): TemplateResult | typeof nothing {
     if (!this.inlineError) return nothing;
     return html`
@@ -873,7 +1099,17 @@ export class ScionPageAgentMcpAuth extends LitElement {
     // Reference freshnessTick so Lit re-renders when the ready freshness timer fires.
     void this.freshnessTick;
 
+    if (this.restoringAttempt) {
+      return html`
+        <div class="progress-row" data-testid="mcp-auth-restoring">
+          <sl-spinner></sl-spinner>
+          <p class="muted">Restoring your current authorization attempt…</p>
+        </div>
+      `;
+    }
+
     const attempt = this.attempt;
+    const blockedBySupport = this.unsupportedReason !== null;
 
     if (!attempt) {
       return html`
@@ -888,7 +1124,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
           <sl-button
             variant="primary"
             ?loading=${this.actionPending === 'connect'}
-            ?disabled=${this.actionPending !== null}
+            ?disabled=${this.actionPending !== null || blockedBySupport}
             data-testid="mcp-auth-connect-btn"
             @click=${(): void => {
               void this.handleStartAttempt('login');
@@ -900,7 +1136,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
           <sl-button
             variant="default"
             ?loading=${this.actionPending === 'recheck'}
-            ?disabled=${this.actionPending !== null}
+            ?disabled=${this.actionPending !== null || blockedBySupport}
             data-testid="mcp-auth-initial-check-btn"
             @click=${(): void => {
               void this.handleStartAttempt('check');
@@ -938,6 +1174,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
             >
               Cancel
             </sl-button>
+            ${this.renderCancelRetryButton()}
           </div>
         `;
 
@@ -988,6 +1225,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
             >
               Cancel
             </sl-button>
+            ${this.renderCancelRetryButton()}
           </div>
         `;
 
@@ -1030,6 +1268,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
             >
               Cancel
             </sl-button>
+            ${this.renderCancelRetryButton()}
           </div>
         `;
 
@@ -1113,6 +1352,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
             >
               Cancel
             </sl-button>
+            ${this.renderCancelRetryButton()}
           </div>
         `;
       }
@@ -1120,6 +1360,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
       case 'ready': {
         const fresh = isAttemptReadyFresh(attempt);
         if (fresh) {
+          const continuationDraft = buildMcpAuthContinuationDraft(attempt.server_name);
           return html`
             <div class="status-row" data-testid="mcp-auth-state-ready">
               <sl-badge variant="success" pill>Ready</sl-badge>
@@ -1130,10 +1371,9 @@ export class ScionPageAgentMcpAuth extends LitElement {
                 <span>${attempt.server_name} is verified and ready</span>
               </div>
               <p>
-                Authenticated MCP access succeeded for this agent container. You can return to the
-                agent to send a normal request. If an already-running conversational session does
-                not recognize the new connection, restart the agent explicitly and run a fresh
-                check.
+                Authenticated MCP access succeeded for this agent container. If an already-running
+                conversational session does not recognize the new connection, restart the agent
+                explicitly and run a fresh check.
               </p>
             </div>
             <div class="kv-list" data-testid="mcp-auth-ready-meta">
@@ -1152,9 +1392,33 @@ export class ScionPageAgentMcpAuth extends LitElement {
                 </span>
               </div>
             </div>
+            <div class="callout" data-testid="mcp-auth-continuation-box">
+              <div class="callout-header">
+                <sl-icon name="chat-dots"></sl-icon>
+                <span>Continue your task manually</span>
+              </div>
+              <p class="muted">
+                Task continuation is never automatic. Choosing <strong>Continue in chat</strong>
+                returns to chat with this non-secret suggestion placed in the composer for you to
+                review and send:
+              </p>
+              <div class="continuation-draft" data-testid="mcp-auth-continuation-draft">
+                ${continuationDraft}
+              </div>
+            </div>
             <div class="actions">
               <sl-button
                 variant="primary"
+                data-testid="mcp-auth-continue-chat-btn"
+                @click=${(): void => {
+                  this.handleContinueInChat();
+                }}
+              >
+                <sl-icon slot="prefix" name="chat-dots"></sl-icon>
+                Continue in chat
+              </sl-button>
+              <sl-button
+                variant="default"
                 data-testid="mcp-auth-return-agent-btn"
                 @click=${(): void => {
                   navigateTo(`/agents/${encodeURIComponent(this.agentId)}`);
@@ -1209,7 +1473,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
             <sl-button
               variant="primary"
               ?loading=${this.actionPending === 'recheck'}
-              ?disabled=${this.actionPending !== null}
+              ?disabled=${this.actionPending !== null || blockedBySupport}
               data-testid="mcp-auth-check-again-btn"
               @click=${(): void => {
                 void this.handleStartAttempt('check');
@@ -1221,7 +1485,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
             <sl-button
               variant="default"
               ?loading=${this.actionPending === 'connect'}
-              ?disabled=${this.actionPending !== null}
+              ?disabled=${this.actionPending !== null || blockedBySupport}
               data-testid="mcp-auth-reconnect-btn"
               @click=${(): void => {
                 void this.handleStartAttempt('login');
@@ -1276,19 +1540,19 @@ export class ScionPageAgentMcpAuth extends LitElement {
             <sl-button
               variant="primary"
               ?loading=${this.actionPending === 'connect'}
-              ?disabled=${this.actionPending !== null}
+              ?disabled=${this.actionPending !== null || blockedBySupport}
               data-testid="mcp-auth-connect-btn"
               @click=${(): void => {
                 void this.handleStartAttempt('login');
               }}
             >
               <sl-icon slot="prefix" name="shield-lock"></sl-icon>
-              Connect
+              Retry connection
             </sl-button>
             <sl-button
               variant="default"
               ?loading=${this.actionPending === 'recheck'}
-              ?disabled=${this.actionPending !== null}
+              ?disabled=${this.actionPending !== null || blockedBySupport}
               data-testid="mcp-auth-recheck-btn"
               @click=${(): void => {
                 void this.handleStartAttempt('check');
@@ -1308,11 +1572,24 @@ export class ScionPageAgentMcpAuth extends LitElement {
       return html`<scion-page-404></scion-page-404>`;
     }
 
+    const unsupported = this.unsupportedReason;
+    const hideTunnelForUnsupported =
+      unsupported?.code === 'non_creator' ||
+      unsupported?.code === 'no_attach_permission' ||
+      unsupported?.code === 'unsupported_client' ||
+      unsupported?.code === 'unsupported_runtime';
+
     const showTunnelPrereq =
-      !this.attempt ||
-      this.attempt.state === 'starting' ||
-      this.attempt.state === 'awaiting_authorization' ||
-      isTerminalMcpAuthState(this.attempt.state);
+      !hideTunnelForUnsupported &&
+      (!this.attempt ||
+        this.attempt.state === 'starting' ||
+        this.attempt.state === 'awaiting_authorization' ||
+        isTerminalMcpAuthState(this.attempt.state));
+
+    const backHref = this.returnContext.returnTo || `/agents/${encodeURIComponent(this.agentId)}`;
+    const backLabel = this.returnContext.returnTo?.startsWith('/chat/')
+      ? 'Back to chat'
+      : 'Back to agent';
 
     return html`
       <div class="page" data-testid="mcp-auth-review-page">
@@ -1328,11 +1605,11 @@ export class ScionPageAgentMcpAuth extends LitElement {
                   variant="default"
                   data-testid="mcp-auth-back-btn"
                   @click=${(): void => {
-                    navigateTo(`/agents/${encodeURIComponent(this.agentId)}`);
+                    navigateTo(backHref);
                   }}
                 >
                   <sl-icon slot="prefix" name="arrow-left"></sl-icon>
-                  Back to agent
+                  ${backLabel}
                 </sl-button>
               `
             : nothing}
@@ -1367,9 +1644,10 @@ export class ScionPageAgentMcpAuth extends LitElement {
                 ${this.renderSteps()}
                 <div class="card">
                   <h3>Connection summary</h3>
-                  ${this.renderReviewSummary()}
+                  ${this.renderReviewSummary()} ${this.renderUnsupportedNotice()}
                   ${showTunnelPrereq ? this.renderTunnelPrerequisite() : nothing}
-                  ${this.renderInlineError()} ${this.renderStateBody()}
+                  ${this.renderRestoredNotice()} ${this.renderInlineError()}
+                  ${this.renderStateBody()}
                 </div>
               `}
       </div>

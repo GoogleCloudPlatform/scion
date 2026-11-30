@@ -15,19 +15,27 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Agent } from '../shared/types.js';
 import {
   McpAuthApiError,
+  buildMcpAuthContinuationDraft,
   buildTunnelCommand,
   cancelMcpAuthAttempt,
   checkMcpAuthAttempt,
   createMcpAuthAttempt,
   describeMcpAuthError,
+  evaluateMcpAuthSupport,
   fetchMcpAuthAuthorizationLink,
   generateRequestId,
   getMcpAuthAttempt,
   isActivePollingState,
   isAttemptReadyFresh,
   isTerminalMcpAuthState,
+  listMcpAuthAttempts,
+  mcpAuthHref,
+  parseMcpAuthReturnContext,
+  sanitizeMcpAuthReturnPath,
+  selectCurrentMcpAuthAttempt,
   type McpAuthAttempt,
   type McpAuthErrorCode,
 } from './mcp-auth.js';
@@ -122,6 +130,166 @@ describe('mcp-auth client helpers', () => {
   it('generates UUID-formatted request IDs', () => {
     const id = generateRequestId();
     expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  });
+
+  it('builds and parses safe mcp-auth links while rejecting open redirects', () => {
+    expect(mcpAuthHref('agent-1')).toBe('/agents/agent-1/mcp-auth');
+    expect(
+      mcpAuthHref('agent-1', {
+        returnTo: '/chat/dm/dm%3Aagent%3Aagent-1%3Auser%3Auser-1',
+        conversationKey: 'dm:agent:agent-1:user:user-1',
+      })
+    ).toBe(
+      '/agents/agent-1/mcp-auth?returnTo=%2Fchat%2Fdm%2Fdm%253Aagent%253Aagent-1%253Auser%253Auser-1&conv=dm%3Aagent%3Aagent-1%3Auser%3Auser-1'
+    );
+
+    // Reject external and protocol-relative return URLs.
+    expect(sanitizeMcpAuthReturnPath('https://evil.example/phish')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('//evil.example/phish')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/chat/dm/x\nEvil')).toBeNull();
+    expect(
+      mcpAuthHref('agent-1', {
+        returnTo: 'https://evil.example/phish',
+        conversationKey: 'topic-1',
+      })
+    ).toBe('/agents/agent-1/mcp-auth?conv=topic-1');
+
+    expect(
+      parseMcpAuthReturnContext(
+        '?returnTo=%2Fchat%2Fspace%2Fp1%2Fthread%2Ft1&conv=t1&attempt=att_1'
+      )
+    ).toEqual({
+      returnTo: '/chat/space/p1/thread/t1',
+      conversationKey: 't1',
+      attemptId: 'att_1',
+    });
+    expect(parseMcpAuthReturnContext('?returnTo=//evil.example&attempt=bad/id')).toEqual({
+      returnTo: null,
+      conversationKey: null,
+      attemptId: null,
+    });
+  });
+
+  it('builds non-secret continuation draft text', () => {
+    const draft = buildMcpAuthContinuationDraft('auth-probe');
+    expect(draft).toContain('auth-probe');
+    expect(draft).toContain('auth_probe');
+    expect(draft).not.toContain('http://');
+    expect(draft).not.toContain('https://');
+  });
+
+  it('evaluates unsupported states accurately without false positives on partial agents', () => {
+    const validAgent: Agent = {
+      id: 'a-1',
+      name: 'Claude Probe',
+      slug: 'claude-probe',
+      projectId: 'p-1',
+      template: 'claude',
+      phase: 'running',
+      runtime: 'docker',
+      resolvedHarness: 'claude',
+      createdBy: 'user-1',
+      _capabilities: { actions: ['attach'] },
+      appliedConfig: {
+        inlineConfig: {
+          mcp_servers: {
+            'auth-probe': {
+              transport: 'streamable-http',
+              url: 'https://probe.example/mcp',
+            },
+          },
+        },
+      },
+    };
+
+    expect(evaluateMcpAuthSupport(validAgent, 'user-1')).toBeNull();
+    expect(evaluateMcpAuthSupport(validAgent, 'user-2')?.code).toBe('non_creator');
+    expect(
+      evaluateMcpAuthSupport({ ...validAgent, _capabilities: { actions: ['read'] } }, 'user-1')
+        ?.code
+    ).toBe('no_attach_permission');
+    expect(evaluateMcpAuthSupport({ ...validAgent, runtime: 'kubernetes' }, 'user-1')?.code).toBe(
+      'unsupported_runtime'
+    );
+    expect(
+      evaluateMcpAuthSupport({ ...validAgent, resolvedHarness: 'gemini' }, 'user-1')?.code
+    ).toBe('unsupported_client');
+    expect(
+      evaluateMcpAuthSupport(
+        {
+          ...validAgent,
+          appliedConfig: {
+            inlineConfig: {
+              mcp_servers: {
+                'auth-probe': {
+                  transport: 'streamable-http',
+                  url: 'https://probe.example/mcp',
+                  headers: { Authorization: 'Bearer static' },
+                },
+              },
+            },
+          },
+        },
+        'user-1'
+      )?.code
+    ).toBe('configuration_mismatch');
+    expect(
+      evaluateMcpAuthSupport({ ...validAgent, appliedConfig: { inlineConfig: {} } }, 'user-1')?.code
+    ).toBe('configuration_mismatch');
+    expect(evaluateMcpAuthSupport({ ...validAgent, phase: 'stopped' }, 'user-1')?.code).toBe(
+      'agent_not_running'
+    );
+  });
+
+  it('selects newest non-terminal attempt or newest terminal attempt from list', () => {
+    const terminalOlder: McpAuthAttempt = {
+      id: 'att-1',
+      agent_id: 'agent-1',
+      server_name: 'auth-probe',
+      state: 'cancelled',
+      version: 2,
+      expires_at: '2026-11-29T18:05:00Z',
+      callback_port: 18541,
+      can_check: false,
+    };
+    const active: McpAuthAttempt = {
+      ...terminalOlder,
+      id: 'att-2',
+      state: 'awaiting_authorization',
+    };
+    const terminalNewer: McpAuthAttempt = {
+      ...terminalOlder,
+      id: 'att-3',
+      state: 'ready',
+    };
+
+    expect(selectCurrentMcpAuthAttempt([])).toBeNull();
+    expect(selectCurrentMcpAuthAttempt([terminalNewer, active, terminalOlder])?.id).toBe('att-2');
+    expect(selectCurrentMcpAuthAttempt([terminalNewer, terminalOlder])?.id).toBe('att-3');
+  });
+
+  it('GETs /attempts with optional server_name filter and no-store cache', async () => {
+    const sample: McpAuthAttempt = {
+      id: 'att-list-1',
+      agent_id: 'agent-1',
+      server_name: 'auth-probe',
+      state: 'awaiting_authorization',
+      version: 2,
+      expires_at: '2026-11-29T18:05:00Z',
+      callback_port: 18541,
+      can_check: false,
+    };
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ attempts: [sample] }));
+
+    const result = await listMcpAuthAttempts('agent-1', 'auth-probe');
+    expect(result).toEqual([sample]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('/api/v1/agents/agent-1/mcp-auth/attempts?server_name=auth-probe');
+    expect(init?.method).toBe('GET');
+    expect(init?.cache).toBe('no-store');
   });
 });
 
