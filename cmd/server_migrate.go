@@ -15,8 +15,10 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -163,32 +165,12 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("destination relay role grants: %w", err)
 	}
 
-	_, _ = fmt.Fprintf(statusOut, "Notice: %s\n", servermigrate.OperatorNotice)
-	_, _ = fmt.Fprintln(statusOut, "Migrating Hub tables...")
-	report, err := servermigrate.Run(ctx, src, dst, servermigrate.Options{
-		BatchSize:          migrateBatchSize,
-		IgnoreSourceTables: migrateIgnoreSourceTables,
-		SourceRunningOK:    migrateSourceRunningOK,
-		Logf: func(format string, args ...any) {
-			_, _ = fmt.Fprintf(statusOut, "  "+format+"\n", args...)
-		},
-	})
-	if report != nil {
-		if migrateJSON {
-			enc := json.NewEncoder(out)
-			enc.SetIndent("", "  ")
-			if encErr := enc.Encode(report); encErr != nil && err == nil {
-				return fmt.Errorf("encoding JSON report: %w", encErr)
-			}
-		} else {
-			report.FormatTable(out)
-		}
+	opts := buildServerMigrateOptions(statusOut)
+	if err := executeServerMigrate(ctx, out, statusOut, migrateJSON, opts, func(ctx context.Context, o servermigrate.Options) (*servermigrate.Report, error) {
+		return servermigrate.Run(ctx, src, dst, o)
+	}); err != nil {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("migration failed: %w", err)
-	}
-
-	_, _ = fmt.Fprintf(statusOut, "Notice: %s\n", servermigrate.OperatorNotice)
 
 	if migrateDropSource {
 		_ = src.Close()
@@ -202,6 +184,45 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 		_, _ = fmt.Fprintf(statusOut, "Source left in place: %s\n", srcPath)
 	}
 
+	return nil
+}
+
+func buildServerMigrateOptions(statusOut io.Writer) servermigrate.Options {
+	return servermigrate.Options{
+		BatchSize:          migrateBatchSize,
+		IgnoreSourceTables: append([]string(nil), migrateIgnoreSourceTables...),
+		SourceRunningOK:    migrateSourceRunningOK,
+		Logf: func(format string, args ...any) {
+			_, _ = fmt.Fprintf(statusOut, "  "+format+"\n", args...)
+		},
+	}
+}
+
+func executeServerMigrate(
+	ctx context.Context,
+	out, statusOut io.Writer,
+	jsonOut bool,
+	opts servermigrate.Options,
+	runFn func(context.Context, servermigrate.Options) (*servermigrate.Report, error),
+) error {
+	_, _ = fmt.Fprintf(statusOut, "Notice: %s\n", servermigrate.OperatorNotice)
+	_, _ = fmt.Fprintln(statusOut, "Migrating Hub tables...")
+	report, err := runFn(ctx, opts)
+	if report != nil {
+		if jsonOut {
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			if encErr := enc.Encode(report); encErr != nil && err == nil {
+				return fmt.Errorf("encoding JSON report: %w", encErr)
+			}
+		} else {
+			report.FormatTable(out)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("migration failed: %w", err)
+	}
+	_, _ = fmt.Fprintf(statusOut, "Notice: %s\n", servermigrate.OperatorNotice)
 	return nil
 }
 

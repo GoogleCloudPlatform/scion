@@ -17,18 +17,11 @@ package servermigrate
 import (
 	"errors"
 	"fmt"
-	"net/url"
-	"regexp"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
-)
 
-var (
-	urlPassRe        = regexp.MustCompile(`(://[^/\s:@]*):[^/\s]+@`)
-	schemelessPassRe = regexp.MustCompile(`(^|[\s/])([^/\s:@]*):[^/\s]+@`)
-	queryPassRe      = regexp.MustCompile(`(?i)([?&]password=)([^&#\s]*)`)
-	kvPassRe         = regexp.MustCompile(`(?i)(\bpassword\s*=\s*)('(?:\\.|[^'])*'|"(?:\\.|[^"])*"|\S+)`)
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 // RedactError sanitizes an error returned by the migration orchestrator so no
@@ -106,28 +99,17 @@ func (e *redactedPgError) Unwrap() error {
 	return e.pg
 }
 
-// RedactDSN returns raw with any embedded password replaced by "<redacted>".
-// It handles URL-style DSNs (including query-parameter passwords and malformed
-// URLs), schemeless user:pass@ strings (including passwords containing '@'),
-// and libpq keyword/value DSNs.
+// RedactDSN returns raw with any embedded password or sslpassword masked,
+// failing closed to "<redacted>" for unrecognized or ambiguous shapes.
+// It delegates to config.RedactDatabaseURL("postgres", raw) and also fails
+// closed on schemeless strings containing '@' alongside '='.
 func RedactDSN(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	if strings.Contains(raw, "://") {
-		out := raw
-		if u, err := url.Parse(raw); err == nil {
-			if u.User != nil {
-				if _, hasPass := u.User.Password(); hasPass {
-					out = strings.Replace(u.Redacted(), ":xxxxx@", ":<redacted>@", 1)
-				}
-			}
-		} else {
-			out = urlPassRe.ReplaceAllString(out, "$1:<redacted>@")
-		}
-		return queryPassRe.ReplaceAllString(out, "${1}<redacted>")
+	out := config.RedactDatabaseURL("postgres", raw)
+	if !strings.Contains(raw, "://") && strings.Contains(out, "@") {
+		return "<redacted>"
 	}
-	out := kvPassRe.ReplaceAllString(raw, "$1<redacted>")
-	out = queryPassRe.ReplaceAllString(out, "${1}<redacted>")
-	return schemelessPassRe.ReplaceAllString(out, "$1$2:<redacted>@")
+	return out
 }

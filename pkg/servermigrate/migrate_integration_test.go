@@ -21,6 +21,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
@@ -725,6 +727,12 @@ func TestServerMigrate_AllTables_Postgres(t *testing.T) {
 		if !strings.Contains(runErr.Error(), "23505") {
 			t.Errorf("expected SQLSTATE 23505 in redacted error, got: %v", runErr)
 		}
+		var pgErr *pgconn.PgError
+		if !errors.As(runErr, &pgErr) {
+			t.Errorf("expected errors.As(*pgconn.PgError) to succeed on redacted error: %v", runErr)
+		} else if pgErr.Detail != "" || pgErr.Where != "" {
+			t.Errorf("redacted *pgconn.PgError retained Detail=%q Where=%q", pgErr.Detail, pgErr.Where)
+		}
 	})
 
 	// 9. Liveness preflight against Postgres: live heartbeat refused, --source-running-ok succeeds.
@@ -779,6 +787,55 @@ func TestServerMigrate_AllTables_Postgres(t *testing.T) {
 		})
 		if err != nil || !rep.Committed {
 			t.Fatalf("expected --source-running-ok to succeed, got rep=%v err=%v", rep, err)
+		}
+	})
+
+	// 10. Unclassified source table refused without IgnoreSourceTables and allowed with it.
+	t.Run("IgnoreSourceTable_RefusedWithoutFlagAllowedWithFlag", func(t *testing.T) {
+		extraDir := t.TempDir()
+		extraPath := filepath.Join(extraDir, "extra.db")
+		seedAllTablesSQLiteSource(t, ctx, extraPath)
+
+		rw, err := entc.OpenSQLite("file:"+extraPath+"?cache=shared", entc.PoolConfig{MaxOpenConns: 1})
+		if err != nil {
+			t.Fatalf("open extra sqlite rw: %v", err)
+		}
+		rwDrv, _ := entc.SQLDriver(rw.Driver())
+		if _, err := rwDrv.DB().ExecContext(ctx, `CREATE TABLE legacy_unclassified_tbl (id TEXT PRIMARY KEY)`); err != nil {
+			_ = rw.Close()
+			t.Fatalf("create unclassified table: %v", err)
+		}
+		_ = rw.Close()
+
+		roSrc, err := entc.OpenSQLiteReadOnly("file:" + extraPath + "?cache=shared")
+		if err != nil {
+			t.Fatalf("open extra sqlite ro: %v", err)
+		}
+		defer func() { _ = roSrc.Close() }()
+
+		extraDstDSN := newIsolatedPostgresSchema(t, baseDSN)
+		extraDst, err := entc.OpenPostgres(extraDstDSN, entc.PoolConfig{MaxOpenConns: 5, MaxIdleConns: 2})
+		if err != nil {
+			t.Fatalf("open extra postgres: %v", err)
+		}
+		defer func() { _ = extraDst.Close() }()
+		if err := entc.AutoMigrate(ctx, extraDst); err != nil {
+			t.Fatalf("auto-migrate extra postgres: %v", err)
+		}
+
+		// Refused without --ignore-source-table.
+		_, err = Run(ctx, roSrc, extraDst, Options{currentVersion: "v0.5.0"})
+		if err == nil || !strings.Contains(err.Error(), "legacy_unclassified_tbl") || !strings.Contains(err.Error(), "--ignore-source-table") {
+			t.Fatalf("expected unclassified-table refusal naming legacy_unclassified_tbl, got: %v", err)
+		}
+
+		// Succeeds when acknowledged via IgnoreSourceTables.
+		rep, err := Run(ctx, roSrc, extraDst, Options{
+			currentVersion:     "v0.5.0",
+			IgnoreSourceTables: []string{"legacy_unclassified_tbl"},
+		})
+		if err != nil || !rep.Committed {
+			t.Fatalf("expected migration with IgnoreSourceTables to succeed, got rep=%v err=%v", rep, err)
 		}
 	})
 }

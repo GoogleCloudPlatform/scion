@@ -567,8 +567,14 @@ func TestRedactDSN(t *testing.T) {
 		{"notpostgres://scion:p@ss@word@bad host:5432/scion?password=qSecret", "qSecret"},
 		{"scion:hunter2@db.example.com:5432/scion", "hunter2"},
 		{"scion:p@ss@word@db.example.com:5432/scion", "p@ss@word"},
+		{"scion:ab/cd@db/x", "ab/cd"},
+		{"postgress://u:ab/cd@h", "ab/cd"},
+		{"scion:pa ss@db/scion", "pa ss"},
+		{"scion:pa ss@db/scion?sslmode=require", "pa ss"},
 		{"host=db.example.com user=scion password=kvSecretPassword dbname=scion", "kvSecretPassword"},
 		{"host=db.example.com password='quoted secret' dbname=scion", "quoted secret"},
+		{"hostaddr=1.2.3.4 sslpassword=SSLKW password=PW", "SSLKW"},
+		{"hostaddr=1.2.3.4 sslpassword=SSLKW password=PW", "PW"},
 	}
 	for _, tc := range cases {
 		out := RedactDSN(tc.in)
