@@ -779,7 +779,8 @@ func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNot
 	appendCrashLeftOutboxEvent(t, homeDir, "hub-1", agentUUID, "run-f1")
 
 	baseNow := time.Date(2026, 11, 28, 21, 0, 0, 0, time.UTC)
-	notAfter := baseNow.Add(10 * time.Second)
+	const fenceHarvestBudget = 2 * time.Second
+	notAfter := baseNow.Add(deleteHarvestFenceMargin + fenceHarvestBudget)
 	var wallStart time.Time
 	deleteNow := func() time.Time {
 		return baseNow.Add(time.Since(wallStart))
@@ -798,9 +799,12 @@ func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNot
 			},
 		},
 	}
+	var attemptDL time.Time
+	var hasAttemptDL bool
 	fakeHub := &seamFakeHub{
 		onPrepare: func(ctx context.Context) {
-			// Block until the harvest attempt context expires.
+			attemptDL, hasAttemptDL = ctx.Deadline()
+			// Block until the reserved harvest attempt context expires.
 			<-ctx.Done()
 		},
 	}
@@ -810,9 +814,8 @@ func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNot
 		DeleteClock: deleteNow,
 	}, mgr, rt, config.RuntimeBuildRecord{})
 	srv.SetHarvestEngine(harvest.New(harvest.Config{
-		Hub:            fakeHub,
-		HubID:          "hub-1",
-		AttemptTimeout: 20 * time.Millisecond,
+		Hub:   fakeHub,
+		HubID: "hub-1",
 	}))
 
 	req := httptest.NewRequest(
@@ -827,6 +830,12 @@ func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNot
 
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if !hasAttemptDL {
+		t.Fatalf("expected harvest attempt context to have a fence-derived deadline")
+	}
+	if maxAttemptDL := wallStart.Add(fenceHarvestBudget); attemptDL.After(maxAttemptDL) {
+		t.Fatalf("harvest attempt deadline %v exceeds fence harvest budget %v", attemptDL, maxAttemptDL)
 	}
 	if mgr.deleteTargetCalls != 1 {
 		t.Fatalf("DeleteTarget calls = %d, want 1", mgr.deleteTargetCalls)
